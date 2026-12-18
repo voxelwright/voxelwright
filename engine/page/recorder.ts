@@ -10,6 +10,7 @@ import type { Marcher, View } from './march.ts'
 import type { Me } from './person.ts'
 import type { NearCarFact, Street } from './street-api.ts'
 import { FRAME } from './bay.ts'
+import type { CoreBuild } from './core-meta.ts'
 import {
   buildFeedbackFormData,
   createFeedbackQueue,
@@ -470,6 +471,8 @@ export interface SessionTrace {
     pathname: string
     search: string
     build: string
+    /** The core.wasm the page loads: compiler, optimiser, size and hash (core-meta.ts). Null when it cannot be had. */
+    coreBuild?: CoreBuild | null
     release: string | null
     frame: string | null
     bay: boolean
@@ -583,6 +586,8 @@ export interface RecorderDeps {
   bay: boolean
   env: () => Record<string, unknown>
   release: () => Promise<string | null>
+  /** `loadCoreBuild` (core-meta.ts), asked once. */
+  coreBuild?: () => Promise<CoreBuild | null>
   gpuFaults: () => readonly string[]
   input: Input
   pose: { x: number; y: number; z: number; yaw: number; pitch: number }
@@ -859,6 +864,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let bootRecoveryRan = false
   let releaseSha: string | null = null
   const releaseReady = Promise.resolve(deps.release()).then((r) => { releaseSha = r }, () => {})
+  let coreBuild: CoreBuild | null = null
+  void Promise.resolve(deps.coreBuild?.()).then((c) => { coreBuild = c ?? null }, () => {})
 
   const keyframes: Keyframe[] = []
   const events: TraceEvent[] = []
@@ -2045,6 +2052,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           pathname: typeof location !== 'undefined' ? location.pathname : '',
           search: typeof location !== 'undefined' ? location.search : '',
           build: deps.build,
+          coreBuild,
           release: releaseSha,
           frame: deps.bay ? FRAME : null,
           bay: deps.bay,

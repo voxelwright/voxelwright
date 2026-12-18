@@ -10,13 +10,19 @@
 // `--browser` builds the slim browser wasm (`--no-default-features`, omitting offline-tools and test-ffi, #1489).
 // `--out <path>` writes `core.wasm` to an explicit path instead of `page/core.wasm`.
 //
+// A release build is then optimised by binaryen's `wasm-opt` when it is on PATH (`VW_REQUIRE_WASM_OPT=1`, set by the
+// deploy, fails without it). Every build is stamped with its compiler and optimiser (page/core-meta.ts), which a flight
+// recorder report carries as `meta.coreBuild` with the file's size and hash (#1924).
+//
 //   npm run core                     (node core/build.mjs [--fast | --release] [--browser] [--out <path>] [--no-cache])
 //   npm --prefix engine run core -- --release
 //   npm --prefix engine run core:browser
 import { execFileSync } from 'node:child_process'
-import { constants, copyFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { stampCore } from '../page/core-meta.ts'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
 const args = process.argv.slice(2)
@@ -39,6 +45,14 @@ const wasmOptVersion = () => {
   catch { return null }
 }
 const optVersion = profile === 'release' ? wasmOptVersion() : null
+if (profile === 'release' && !optVersion && process.env.VW_REQUIRE_WASM_OPT) { console.error('core: VW_REQUIRE_WASM_OPT is set and wasm-opt is not on PATH'); process.exit(1) }
+// -O3 alone inlines every function with one caller, which made `bodies_advance` one 360 KB function: V8 compiles it
+// whole on the mover's first step. The limit (binaryen's instruction count) keeps the large callees apart, and the file
+// comes out smaller (measured, #1924).
+const OPT_FLAGS = ['-O3', '--one-caller-inline-max-function-size=2000']
+const WASM_FEATURES = ['--enable-simd', '--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int', '--enable-mutable-globals', '--enable-multivalue']
+const short = (data) => createHash('sha256').update(data).digest('hex').slice(0, 12)
+const told = (path) => { const bytes = readFileSync(path); return `${(bytes.length / 1024).toFixed(1)} KB, sha256 ${short(bytes)}` }
 
 /** A clone where the disk can (APFS), a copy elsewhere, written beside and renamed so a reader never sees half. */
 const place = (from, to) => {
@@ -65,41 +79,43 @@ const key = () => {
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
     const tree = run('git', ['rev-parse', 'HEAD:./'])
     const rustc = run('rustc', ['-V']).replace(/[^\w.-]+/g, '_')
-    const optTag = profile === 'release' ? (optVersion ? `-${optVersion.replace(/[^\w.-]+/g, '_')}` : '-noopt') : ''
-    return `${tree}-${rustc}-${REMAPPED}-${profile}-${featureTag}${optTag}`
+    const optTag = profile === 'release' ? (optVersion ? `-${optVersion.replace(/[^\w.-]+/g, '_')}-${short(OPT_FLAGS.join(' '))}` : '-noopt') : ''
+    // The stamp is written by a file outside core/.
+    const stamp = short(readFileSync(join(engine, 'page', 'core-meta.ts')))
+    return `${tree}-${rustc}-${REMAPPED}-${profile}-${featureTag}${optTag}-${stamp}`
   } catch { return null }
 }
 
 const k = key(), kept = k && join(cache, `${k}.wasm`)
 if (kept && existsSync(kept)) {
   place(kept, out)
-  console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}`)
+  console.log(`core: kept ${profile} (${featureTag}) build ${k.slice(0, 12)}: ${told(out)}`)
 } else {
   execFileSync('cargo', ['build', '--profile', profile, '--target', 'wasm32-unknown-unknown', ...cargoTargetDirArgs, ...cargoFeatureArgs, ...remap()], { cwd: core, stdio: 'inherit' })
   let source = built
-  let tempOpt = null
-  if (profile === 'release') {
-    if (optVersion) {
-      const beforeBytes = statSync(built).size
-      tempOpt = `${built}.${process.pid}.opt.wasm`
-      execFileSync(
-        'wasm-opt',
-        ['-O3', '--enable-simd', '--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int', '--enable-mutable-globals', '--enable-multivalue', built, '-o', tempOpt],
-        { cwd: core, stdio: 'inherit' },
-      )
-      const afterBytes = statSync(tempOpt).size
-      const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
-      console.log(`core: wasm-opt -O3 (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
-      source = tempOpt
-    } else {
-      console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
-    }
-  }
+  const temps = []
+  const temp = (tag) => { const path = `${built}.${process.pid}.${tag}.wasm`; temps.push(path); return path }
   try {
-    place(source, out)
-    if (kept) { mkdirSync(cache, { recursive: true }); place(source, kept) }
+    if (profile === 'release') {
+      if (optVersion) {
+        const beforeBytes = statSync(built).size
+        source = temp('opt')
+        execFileSync('wasm-opt', [...OPT_FLAGS, ...WASM_FEATURES, built, '-o', source], { cwd: core, stdio: 'inherit' })
+        const afterBytes = statSync(source).size
+        const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
+        console.log(`core: wasm-opt ${OPT_FLAGS.join(' ')} (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
+      } else {
+        console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')
+      }
+    }
+    const stamp = { rustc: run('rustc', ['-V']), wasmOpt: optVersion, optFlags: optVersion && OPT_FLAGS.join(' ') }
+    const stamped = temp('stamped')
+    writeFileSync(stamped, stampCore(readFileSync(source), stamp))
+    place(stamped, out)
+    if (kept) { mkdirSync(cache, { recursive: true }); place(stamped, kept) }
+    console.log(`core: ${profile} (${featureTag}), ${stamp.rustc}, ${stamp.wasmOpt ?? 'no wasm-opt'}: ${told(out)}`)
   } finally {
-    if (tempOpt) rmSync(tempOpt, { force: true })
+    for (const path of temps) rmSync(path, { force: true })
   }
 }
 

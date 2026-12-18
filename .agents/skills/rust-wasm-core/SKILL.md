@@ -18,8 +18,10 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
 
 - `rustup target add wasm32-unknown-unknown` is the only required toolchain addition. No
   wasm-bindgen, wasm-pack, or emscripten: nothing generates glue. When `wasm-opt` (Binaryen) is
-  installed in `PATH`, `engine/core/build.mjs --release` also runs `wasm-opt -O3 --enable-simd --enable-bulk-memory`
-  (plus Rust's standard Wasm features) post-link and includes its version in the cache key.
+  installed in `PATH`, `engine/core/build.mjs --release` also runs `wasm-opt -O3 --one-caller-inline-max-function-size=2000`
+  (with Rust's standard Wasm features) post-link and includes its version and flags in the cache key. Keep the limit:
+  plain `-O3` folds one-caller functions into a 360 KB `bodies_advance` (#1924). Each build is stamped with compiler and
+  flags (`engine/page/core-meta.ts`), reported as `meta.coreBuild`.
 - `engine/core/.cargo/config.toml` turns on `+simd128,+bulk-memory` for the wasm target.
   The probe page found 128-bit SIMD in every browser it met. `fine.rs` uses `core::arch::wasm32`
   SIMD (`i32x4_add`) for 3D prefix sums in `facesWithSmooth`; the rest comes from the compiler.

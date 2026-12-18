@@ -193,7 +193,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     unsubscribeFirstUse = onPipelineFirstUse(dev, emitFirstUse)
   }
 
-  const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../../../../../engine/page/recorder.ts'), import('../../../../../engine/page/feedback.ts')]).then(([{ createRecorder }, { feedbackUi }]) => {
+  const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../../../../../engine/page/recorder.ts'), import('../../../../../engine/page/feedback.ts'), import('../../../../../engine/page/core-meta.ts')]).then(([{ createRecorder }, { feedbackUi }, { loadCoreBuild }]) => {
     telemetry = createRecorder({
       projectCell,
       build: LOCAL?.commit ? `city-4@${LOCAL.commit}` : 'city-4',
@@ -201,6 +201,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       bay: BAY_ON,
       env: () => report.env,
       release: () => (BAY_ON ? where().then((s) => s.release, () => null) : Promise.resolve(null)),
+      coreBuild: () => loadCoreBuild(),
       gpuFaults: () => gpu.faults,
       input: controls,
       pose,
