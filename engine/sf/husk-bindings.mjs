@@ -16,7 +16,8 @@
 // pieces (welded by position, since the atlas splits vertices at chart seams), and each piece of at least
 // MIN_PANE_CM2 is a pane. Every pane has the window zone page/crash-field.ts cracks and living.ts shatters
 // (`glassCrack[z]`, `shatteredGlass` bit z: 0 front, 1 rear, 2 left, 3 right), from its area-weighted normal.
-// Glass triangles take part GLASS_FIXED, before any panel.
+// Glass triangles take part GLASS_FIXED, before any panel. A lamp's clear cover (`pane_lamp_*`, #1970) is no window:
+// it takes part LAMPS_FRONT and no pane.
 //
 // Levels. Level 0 is classified as above; every other level's triangle takes the label of the nearest level-0
 // triangle facing its way, so pane ids and panels mean the same thing at every level. Each part's index buffer is
@@ -29,7 +30,7 @@ import { PACK_VERTEX_FLOATS } from './oracle-diff.mjs'
 import { PANEL_NAMES, PANEL_ZONES } from './chassis.mjs'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { MM_PER_FINE } from './husk-read.mjs'
+import { lampCover, MM_PER_FINE } from './husk-read.mjs'
 
 const F = PACK_VERTEX_FLOATS
 /** Fine cells (2.5 cm) per body cell (10 cm). */
@@ -717,6 +718,8 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
         }
       }
       labels.set(p.name, L)
+    } else if (lampCover(p.name)) {
+      labels.set(p.name, { part: new Uint8Array(t).fill(HERO_PART_ID.LAMPS_FRONT), pane: new Int16Array(t).fill(-1), geo: triangleGeometry(p.vertex, p.index) })
     } else if (p.kind === 'glass') {
       const geo = triangleGeometry(p.vertex, p.index), w = weighted(Array.from({ length: t }, (_, i) => i), geo)
       const id = panes.length, zone = paneNodeZone(p.name) ?? windowZone(w.normal)

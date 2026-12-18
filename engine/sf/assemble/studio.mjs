@@ -59,7 +59,12 @@ async function save(buffer, url) {
 }
 
 export async function render({ upload, wheel, size, poses, tiers }) {
-  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' })
+  // A browser with a warm profile gets here before its GPU process is up, and the first request then answers null.
+  let adapter
+  for (let tries = 0; navigator.gpu && !adapter && tries < 20; tries++) {
+    if (tries) await new Promise(done => setTimeout(done, 100))
+    adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' })
+  }
   if (!adapter) throw new Error('No WebGPU adapter for car review')
   const device = await adapter.requestDevice()
   const errors = []

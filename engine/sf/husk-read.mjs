@@ -13,6 +13,8 @@ export const MM_PER_FINE = 25
 export const PART_KINDS = Object.freeze({ paint: 0, badge: 0, cabin: 2, glass: 3 })
 /** A node's part kind by its name: `outside` and `lamp_*` paint, `badge` (and `badge_*`, the brand's emblem, #1373) badge, `cabin`, `pane_*` glass. */
 export const partKind = (name) => name === 'outside' || /^lamp_[a-z0-9_]+$/.test(name) ? 'paint' : /^badge(_[a-z0-9_]+)?$/.test(name) ? 'badge' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
+/** A clear cover over a lamp cut into the body (#1970): drawn as glass, but no window, so it has no pane or zone and never cracks with one. */
+export const lampCover = (name) => /^pane_lamp_[a-z0-9_]+$/.test(name)
 
 /** Every node of a GLB with one primitive each: name, positions, normals, UVs (or null), u32 indices and its material. */
 export function readGlbParts(glbBytes) {
