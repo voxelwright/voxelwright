@@ -452,11 +452,11 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
   const view = { eye: [0, 20, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
   const lights = createLocalLights(mockDevice)
   const HEADER_FLOATS = 8, CELLS_U32 = 128, ITEMS_BASE = HEADER_FLOATS + CELLS_U32, STRIDE = 16
-  const readEmitted = (quality, lampMask) => {
+  const readEmitted = (quality, lampMask, player = true) => {
     writes.length = 0
     lights.beginFrame(view, 0, 0, 0, quality, 1.0, 0.0)
     // Car at (100, 0, 0) facing +x (fwd=[1,0,0], right=[0,0,1], up=[0,1,0]), halfLen=20, halfWide=10, height=14.
-    lights.addVehicle(100, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 20, 10, 14, 1.0, 0.0, 0.0, 0.0, 0.0, true, lampMask)
+    lights.addVehicle(100, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 20, 10, 14, 1.0, 0.0, 0.0, 0.0, 0.0, player, lampMask)
     lights.finishFrame()
     const last = writes[writes.length - 1]
     const f32 = new Float32Array(last.buffer)
@@ -470,11 +470,12 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     return items
   }
 
-  // High preset (useTwin=true): default emits 2 headlights (pz < 0 left, pz > 0 right) + 1 taillight (dx < 0).
+  // The player's car: 2 headlights and 2 taillights (dx < 0), one each side (pz < 0 left, pz > 0 right) (#1984).
   const fullHigh = readEmitted('high', undefined)
   const fullHeads = fullHigh.filter((l) => l.dx > 0)
   const fullTails = fullHigh.filter((l) => l.dx < 0)
-  check(fullHeads.length === 2 && fullTails.length === 1, 'high preset default emits twin headlights + rear taillight')
+  check(fullHeads.length === 2 && fullTails.length === 2 && fullTails[0].pz < -3 && fullTails[1].pz > 3, 'high preset default emits twin headlights + twin taillights')
+  const tailSum = fullTails.reduce((sum, l) => sum + l.cr, 0)
 
   // One-eyed (FR broken: [1, 0, 1, 1]) -> emits ONLY left headlight (pz < 0)!
   const leftOnly = readEmitted('high', [1, 0, 1, 1])
@@ -490,10 +491,10 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
   const noHeads = readEmitted('high', [0.01, 0.02, 1, 1]).filter((l) => l.dx > 0)
   check(noHeads.length === 0, 'headlights with corner factor <= 0.02 are skipped completely')
 
-  // Medium preset (!useTwin): intact vs one-eyed shifts toward surviving lamp & scales intensity by 0.55!
-  const intactMed = readEmitted('medium', [1, 1, 1, 1]).filter((l) => l.dx > 0)
-  const oneEyedMedL = readEmitted('medium', [1, 0, 1, 1]).filter((l) => l.dx > 0)
-  const oneEyedMedR = readEmitted('medium', [0, 1, 1, 1]).filter((l) => l.dx > 0)
+  // Another car on Medium (one light between the lamps): intact vs one-eyed shifts toward surviving lamp & scales intensity by 0.55!
+  const intactMed = readEmitted('medium', [1, 1, 1, 1], false).filter((l) => l.dx > 0)
+  const oneEyedMedL = readEmitted('medium', [1, 0, 1, 1], false).filter((l) => l.dx > 0)
+  const oneEyedMedR = readEmitted('medium', [0, 1, 1, 1], false).filter((l) => l.dx > 0)
   check(intactMed.length === 1 && Math.abs(intactMed[0].pz) < 1e-4, 'medium intact emits centered single headlight')
   check(
     oneEyedMedL.length === 1 && oneEyedMedL[0].pz < -5 && Math.abs(oneEyedMedL[0].cr / intactMed[0].cr - 0.55) < 1e-4,
@@ -504,12 +505,15 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     `medium one-eyed right shifts to z=${oneEyedMedR[0]?.pz.toFixed(2)} and scales intensity to ${(oneEyedMedR[0]?.cr / intactMed[0]?.cr).toFixed(2)}x`,
   )
 
+  const playerMed = readEmitted('medium', undefined)
+  check(playerMed.filter((l) => l.dx > 0).length === 2 && playerMed.filter((l) => l.dx < 0).length === 2, 'the player\'s car keeps a light at each lamp on medium')
+
   // Rear taillight scaling: one rear lamp out halves intensity; both out skips taillight!
   const halfTail = readEmitted('high', [1, 1, 1, 0]).filter((l) => l.dx < 0)
   const zeroTail = readEmitted('high', [1, 1, 0, 0]).filter((l) => l.dx < 0)
   check(
-    halfTail.length === 1 && Math.abs(halfTail[0].cr / fullTails[0].cr - 0.5) < 1e-4,
-    'one broken taillight scales rear glow by 0.5x',
+    halfTail.length === 1 && halfTail[0].pz < -3 && Math.abs(halfTail[0].cr / tailSum - 0.5) < 1e-4,
+    'one broken taillight leaves the other lamp alone, half the rear glow',
   )
   check(zeroTail.length === 0, 'both broken taillights suppress rear glow completely')
 }

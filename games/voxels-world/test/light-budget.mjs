@@ -145,7 +145,7 @@ await ok('wet roads retain all 80 heads along 380 m and 40 off axis regardless o
 
 await ok('lightsBudget: 48 clustered lights by importance, no per-cluster truncation below staged count; the road ahead and the player\'s beams first', () => {
   const full = street()
-  assert.equal(full.count, 123, 'unshed: every lamp and the player\'s lamps staged, as before')
+  assert.equal(full.count, 124, 'unshed: every lamp and the player\'s two head and two tail lamps staged')
   assert.equal(full.perCluster, 64)
   setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
   const lean = street()
