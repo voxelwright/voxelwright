@@ -437,9 +437,12 @@ impl Bodies {
     /// Counts a call that moves no time on (a blast, a release, a cut, a shot) as `advance` counts its own, and
     /// publishes what it did in place of the last step's (#1924): a slow answer to one of them says where it went.
     /// What is counted is the same few numbers `advance` keeps; nothing is timed.
+    /// Its voxel queries and pair points are its own: the last step's are let go (`advance` starts them at 0 too).
     pub fn counted<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
         stats::begin();
+        stats::tally(|t| t.support_jobs = stats::count(self.support_jobs.len()));
         let (born_from, builds_from, edits_from) = (self.next, (stats::sector_builds(), stats::column_builds()), self.ground.edits.len());
+        (self.tried, self.paired) = (0, 0);
         let said = call(self);
         self.tally_step(0, 0, born_from, builds_from, edits_from);
         said

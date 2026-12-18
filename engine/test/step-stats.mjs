@@ -107,7 +107,10 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   assert.ok(blasted.timing.stages.work.edits > 0, JSON.stringify(blasted.timing.stages.work))
   // So does a slow shot or cut, whatever it did (here nothing: no such body).
   const cut = await ask({ combat: { op: 'carveSphere', body: 999_999, at: [0, 0, 0], radius: 1 } })
-  assert.deepEqual([cut.timing.stages?.work?.substeps, cut.timing.stages?.work?.edits], [0, 0])
+  // Its own: no voxel query or pair point of the step before, and the support queue as it found it.
+  const did = cut.timing.stages?.work
+  assert.deepEqual([did?.substeps, did?.edits, did?.voxelQueries, did?.pairPoints], [0, 0, 0, 0], JSON.stringify(did))
+  assert.equal(did.supportJobs, did.supportLeft, JSON.stringify(did))
 
   // An ask that only flushes has laps but no counts of its own: the last step's are not told again.
   const flushed = await ask({ tick: 0, repair: 4_000_000 })

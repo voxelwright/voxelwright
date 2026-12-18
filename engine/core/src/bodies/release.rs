@@ -953,7 +953,7 @@ impl Bodies {
         let max_merged = if self.tier == Tier::Phone {
             [64, 96, 64]
         } else {
-            [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
+            crate::SETTLE_MERGED
         };
         if self.support_jobs.iter_mut().any(|j| {
             j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag)
