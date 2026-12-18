@@ -400,6 +400,8 @@ const CAND_STRIDE = 16 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, 
 const CLUSTER_CAND_STRIDE = 15 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow
 /** How far behind its lamp a tail light starts (cells: 30 mm), clear of the lens it would light from inside. */
 const TAIL_STAND_OFF = 0.3
+/** How far behind the midpoint of a car's tail lamps the one light for the pair starts (cells: 120 mm). */
+const TAIL_PAIR_STAND_OFF = 1.2
 /** World-space reach (cells) for the 512-light 3D frustum-clustered backend (400 m = DEFAULT_CLUSTER_Z_FAR). */
 const CLUSTER_REACH = DEFAULT_CLUSTER_Z_FAR
 
@@ -983,7 +985,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
             const only = oneEyed ? (fr > fl ? right : left) : null
             const fwdOff = only ? only[0] : a && b ? (a[0] + b[0]) * 0.5 : boxFwd
             const up = only ? only[1] : a && b ? (a[1] + b[1]) * 0.5 : lampY
-            const lat = only ? only[2] : a && b ? (a[2] + b[2]) * 0.5 : oneEyed ? (fr > fl ? latOff : -latOff) : 0
+            // One light for a pair sits on the centreline, as it always has: lamp centres that differ a little from
+            // side to side must not pull it off.
+            const lat = only ? only[2] : left && right ? 0 : a ? a[2] : oneEyed ? (fr > fl ? latOff : -latOff) : 0
             pushEmit(
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
@@ -1036,9 +1040,11 @@ export function createLocalLights(device: GPUDevice): LocalLights {
             }
           } else if (loneCorner > 0.02) {
             const a = left ?? right, b = right ?? left
-            const back = a && b ? (a[0] + b[0]) * 0.5 + TAIL_STAND_OFF : halfLen + 1.2
+            // The middle of a car's tail stands further back than its lamps on most bodies, so one light for the pair
+            // keeps the old clearance: 30 mm behind the lamps' midpoint is inside the body on three of the fleet.
+            const back = a && b ? (a[0] + b[0]) * 0.5 + TAIL_PAIR_STAND_OFF : halfLen + 1.2
             const up = a && b ? (a[1] + b[1]) * 0.5 : tailY
-            const lat = a && b ? (a[2] + b[2]) * 0.5 : 0
+            const lat = left && right ? 0 : a ? a[2] : 0
             const power = full * tailMask
             pushEmit(
               tailUniform, tailCluster,

@@ -88,7 +88,10 @@ try {
     lights.recordVehicleEmitters = true
     await new Promise((done) => { let n = 3; const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() })
     // A summoned car is drawn from the living things, a woken street car from the street's list.
-    const car = e.alive.riding, id = car.husk?.id ?? car.modelId
+    const car = e.alive.riding
+    // The game can put the player out of a street car when the preset changes: say so, do not crash.
+    if (!car) return { lost: true, quality: lights.quality }
+    const id = car.husk?.id ?? car.modelId
     const pose = [...e.alive.huskCars(id, []), ...e.street.huskCars(id, [])].find((c) => c.key === car.id)
     const eye = e.view().eye
     const out = {
@@ -188,6 +191,8 @@ try {
         const got = await read()
         await hold('Space', false)
         const what = `${preset} (${got.quality}) ${braking ? 'braking' : 'tail'}`
+        check(!got.lost, `${what}: the player is still in the car`)
+        if (got.lost) continue
         check(Math.abs(got.kmh) < 2, `${what}: the car stands (${got.kmh.toFixed(1)} km/h)`)
         check(!!got.pose, `${what}: the mesh pass draws the driven car`)
         if (!got.pose) continue
@@ -216,8 +221,10 @@ try {
             const mid = [0, 1, 2].map((i) => same.reduce((sum, l) => sum + local(l.at)[i], 0) / same.length)
             for (const e of emitted) {
               const [ahead, up, right] = local(e.at)
-              check(Math.abs(ahead - mid[0]) <= TOLERANCE && Math.abs(up - mid[1]) <= TOLERANCE,
-                `${what}: ${role} light is ${mm(Math.abs(ahead - mid[0]))} fore-aft and ${mm(Math.abs(up - mid[1]))} in height from the lamps' midpoint (limit 50 mm)`)
+              // One tail light for the pair stands 120 mm behind the lamps' midpoint, clear of the body between them.
+              const want = mid[0] - (role === 'tail' ? 1.2 : 0)
+              check(Math.abs(ahead - want) <= TOLERANCE && Math.abs(up - mid[1]) <= TOLERANCE,
+                `${what}: ${role} light is ${mm(Math.abs(ahead - want))} fore-aft and ${mm(Math.abs(up - mid[1]))} in height from its place at the lamps' midpoint (limit 50 mm)`)
               check(Math.abs(right) <= TOLERANCE, `${what}: ${role} light is ${mm(Math.abs(right))} off the centreline (limit 50 mm)`)
             }
             continue

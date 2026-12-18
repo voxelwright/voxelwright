@@ -530,6 +530,18 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     low.filter((l) => l.dx > 0).length === 1 && low.filter((l) => l.dx < 0).length === 1 && low.every((l) => Math.abs(l.pz) < 1e-4),
     'low: the player\'s car has one head and one tail light, on the centreline',
   )
+  // Lamp centres that differ from side to side, as a pack's mask can leave them: one light for the pair stays on the
+  // centreline, and the tail's stands 120 mm (1.2 cells) behind the lamps' midpoint, clear of the body between them.
+  const uneven = huskLampAt({ head: [[72, 24, -28], [72, 24, 35]], tail: [[-76, 28, -30], [-80, 28, 38]] })
+  const tailBack = (uneven.tail[0][0] + uneven.tail[1][0]) / 2
+  for (const [quality, player] of [['low', true], ['medium', false]]) {
+    const lit = readEmitted(quality, undefined, player, uneven)
+    const tails = lit.filter((l) => l.dx < 0)
+    check(
+      lit.length === 2 && lit.every((l) => Math.abs(l.pz) < 1e-4) && tails.length === 1 && Math.abs(tails[0].px - (100 - tailBack - 1.2)) < 1e-3,
+      `${quality}${player ? ', the player\'s car' : ', another car'}: one light for uneven lamps is on the centreline, the tail's 120 mm behind their midpoint (z ${lit.map((l) => l.pz.toFixed(2)).join()}, tail x ${tails[0]?.px.toFixed(2)})`,
+    )
+  }
   for (const [broken, mask, pz] of [['right', [1, 0, 1, 0], -1], ['left', [0, 1, 0, 1], 1]]) {
     const lit = readEmitted('high', mask, true, packed)
     check(
