@@ -23,9 +23,7 @@ export const LINES: Record<Cue, Line[]> = {
   ],
   call: [
     ['Mack', 'Hey—tell me that’s you lighting up my scanner.'],
-    ['Mack', 'Why is half the SFPD locking down both bridges over one Toro?'],
-    ['Mack', 'Never mind—don’t answer, just drive. Hit the boost on the straightaway'],
-    ['Mack', 'and get off the main grid before the cops pin you in.'],
+    ['Mack', 'Hit the boost on the straightaway and get off the main grid before the cops pin you in.'],
   ],
   boost: [
     ['Unit 22', 'Suspect just blew through the Financial District at one-forty!'],

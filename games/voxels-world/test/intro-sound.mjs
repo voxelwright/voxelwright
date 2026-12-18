@@ -87,7 +87,7 @@ test('every clip in the table is in the pack and under the ceiling as it decodes
 })
 
 test('every clip the score can ask for at any beat exists, and loops are whole bars', () => {
-  const kinds = ['begun', 'smash', 'cutoff', 'downtown', 'boost', 'creak', 'drop', 'caught', 'through', 'air', 'land', 'print', 'hide', 'lost', 'hot', 'clear', 'delivered', 'boxed', 'wreck', 'failed', 'flank', 'pincer', 'broke']
+  const kinds = ['begun', 'retry', 'smash', 'cutoff', 'downtown', 'boost', 'creak', 'drop', 'caught', 'through', 'air', 'land', 'print', 'hide', 'lost', 'hot', 'clear', 'delivered', 'boxed', 'wreck', 'failed', 'flank', 'pincer', 'broke']
   for (const kind of kinds) {
     const move = moveFor({ kind })
     assert.ok(move, `nothing happens at ${kind}`)
@@ -191,7 +191,15 @@ test('the score is where the chase is, one section at a time, and lets go of the
     assert.deepEqual(p.live(), ['clear'])
     beat('wreck'); await run(1)
     assert.deepEqual(p.live(), [])
-    beat('retry', 'downtown'); beat('begun'); await turn(); await run(1)
+    // Beat-checkpoint retries (`again()` in features/intro.ts) emit `retry` with the beat id and no `begun`.
+    beat('retry', 'downtown'); await turn(); await run(1)
+    assert.deepEqual(p.live(), ['downtown'], 'retry alone resumes the score for that beat')
+    beat('boxed'); await run(1)
+    assert.deepEqual(p.live(), [])
+    beat('retry', 'hide'); await turn(); await run(1)
+    assert.deepEqual(p.live(), ['hide'])
+    beat('wreck'); await run(1)
+    beat('retry', 'downtown'); await turn(); await run(1)
     assert.deepEqual(p.live(), ['downtown'])
     sceneMusic.picked = true; await run(2)
     assert.deepEqual(p.live(), [], 'a station the player picks wins')

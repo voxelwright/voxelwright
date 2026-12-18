@@ -137,11 +137,12 @@ for (const lanes of [3, 4, 5]) {
   const take = await playIntro({ driver: passive, opening: { holding: () => hold }, until: (s) => { hold = s.t < 4.2; return s.t > 4.6 } })
   const given = has(take, 'handover')
   check(given && Math.abs(given.t - 4.2) < 0.2 && Math.abs(given.s - 1980) < 25 && !take.events.some((e) => e.t < given.t && ['flank', 'smash'].includes(e.kind)), `the opening's take hands over at ${given?.t} s, ${given?.s} m`)
-  // The solver runs behind the loader: the car is at the start, at speed, when the picture comes.
+  // The solver runs behind the loader: even a 60-second cold warmup keeps the car pinned on the start and hands over at 1980 m.
   let up = true
-  const lifted = await playIntro({ driver: passive, opening: { holding: () => hold, covered: () => up }, until: (s) => { up = s.t < 9; hold = s.t < 13.2; return s.t > 14 } })
-  const seen = lifted.samples.find((p) => p.t > 9.1), late = has(lifted, 'handover')
-  check(seen.m < 1815 && seen.v > 38 && Math.abs(late.s - 1980) < 25 && !lifted.events.some((e) => e.kind === 'barricade' && e.t < 9), `nine seconds of loader cost the player none of the road (${seen.m.toFixed(0)} m as it lifts, the wheel at ${late?.s} m)`)
+  const lifted = await playIntro({ driver: passive, opening: { holding: () => hold, covered: () => up }, until: (s) => { up = s.t < 60; hold = s.t < 64.2; return s.t > 65 }, most: 70 })
+  const maxDrift = Math.max(...lifted.samples.filter((p) => p.t < 60).map((p) => p.m - 1800))
+  const seen = lifted.samples.find((p) => p.t > 60.1), late = has(lifted, 'handover')
+  check(maxDrift < 20 && seen.m < 1815 && seen.v > 38 && Math.abs(late.s - 1980) < 25 && !lifted.events.some((e) => e.kind === 'barricade' && e.t < 60), `sixty seconds of loader cost the player none of the road (max drift ${maxDrift.toFixed(1)} m, ${seen.m.toFixed(0)} m as it lifts, the wheel at ${late?.s} m)`)
   // A fallen load's cruiser is gone for good downtown.
   let cut = null
   const drop = attentive(), lostOne = await playIntro({ driver: drop, until: (s) => { const left = s.events.some((e) => e.kind === 'left the route'); if (left && !cut && s.car.s > 40_900) { const c = [...s.things.values()].find((v) => v.pilot?.follow); if (c) { cut = { id: c.id, t: s.t }; c.state.wrecked = true } } return cut && s.t > cut.t + 12 }, most: 120 })

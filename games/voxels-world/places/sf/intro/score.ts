@@ -30,8 +30,9 @@ export interface Move {
 /** What the music does at a beat of the chase, or null for nothing. All of the score's taste is in this table. */
 export function moveFor({ kind, note }: Pick<Beat, 'kind' | 'note'>): Move | null {
   switch (kind) {
-    // After a retry, its note says where the run was taken up again.
-    case 'begun': return note === 'downtown' ? { section: 'downtown', level: 0.75, open: 2600, on: 0 }
+    // Start or beat-checkpoint retry (`again()` emits `retry` with the beat id, never `begun`).
+    case 'begun':
+    case 'retry': return note === 'downtown' ? { section: 'downtown', level: 0.75, open: 2600, on: 0 }
       : note === 'hide' ? { section: 'hide', level: 0.5, open: 5000, on: 0 } : { section: 'bridge', level: 0.7, open: 9000, on: 0 }
     case 'flank':
     case 'pincer': return { level: 1, open: 20000 }

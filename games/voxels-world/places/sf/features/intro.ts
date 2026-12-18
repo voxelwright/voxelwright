@@ -3,7 +3,7 @@
 // test retains its automatic handover and full-width roadblock via ?route=101.
 import { roadblocks } from '../../../../../engine/page/road-stream.ts'
 import { boxes } from '../../../../../engine/page/edits.ts'
-import { BayRun, FORK_M, OPENING_SPEED, bridgeBarricade, downtownRoute, meetsPlanks, seesCar, type Scene } from '../intro/act-zero.ts'
+import { BayRun, FORK_M, OPENING_SPEED, bridgeBarricade, downtownRoute, exitMarker, meetsPlanks, seesCar, type Scene } from '../intro/act-zero.ts'
 import { GATES, HIDE_GAPS_M, HIDE_MS, HELD_S, PINCER_AHEAD_M, PINCER_M, PINCER_MS, PRESS_FROM_M, PRESS_M, Pressure, SHAKEN_MS, TOWN_GAPS_M, beatFor, roomBeside, type BeatId, type Near, type PressFrame } from '../intro/pressure.ts'
 import { introStage, type StageFrame } from '../intro/stage.ts'
 import type { MackStory } from '../intro/mack.ts'
@@ -141,12 +141,14 @@ const CRUMB_CELLS = 50, CRUMBS = 80
 const TRAIL_S = 0.5, TRAIL_PAST = 450
 /** Nobody follows through a wall the car has just gone through: for this long (seconds) the cruisers take the streets round. */
 const DETOUR_S = 6
-/** What the car creeps at behind the loader (m/s). */
-const COVERED_MS = 3
+/** What the car creeps at behind the loader (m/s), and how far it may creep before re-seating on the warmed start. */
+const COVERED_MS = 0.5, COVERED_MAX_M = 12
+/** Seconds a downtown cruiser holds last-seen tracking through a brief occlusion (curb, pillar, traffic car). */
+const SIGHT_GRACE_S = 0.6
 
 let route = new Route()
 let run: BayRun | null = null
-let nextSight = 0, nearest = Infinity, recovering = false, missedFor = 0
+let nextSight = 0, nearest = Infinity, lastSeenAt = -Infinity, recovering = false, missedFor = 0
 const dots: RaceMapCop[] = []
 const radar: RaceMapState = { route: [], loop: false, checkpoints: [], next: 0, rivals: [], cops: dots, markers: [], time: 0 }
 let o: IntroInit | null = null
@@ -177,6 +179,7 @@ const pose = new Float64Array(5)
 // ── The opening's own: the press, the barricades, the beat a failed run goes back to ──
 const pressure = new Pressure((kind, note) => log(kind, note))
 let laid: ({ boxes: Int32Array; box: [number, number, number, number, number, number] } | null)[] = GATES.map(() => null)
+let exitGuide: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
 let passed = new Set<string>(), prevS = 0
 let pincer: { id: number; thing: Thing | null; at: number; moves: boolean; ramp: boolean } | null = null
 /** The way driven through town (x, z cells and the metre of the way), while a cruiser saw it. */
@@ -327,7 +330,7 @@ function reform(init: IntroInit, s: number): void {
 
 /** A run from `scene` on, with every clock of the last one put back. */
 function newRun(init: IntroInit, scene: Scene): BayRun {
-  nextSight = 0; nearest = Infinity; lost = 0; missedFor = 0; left = false; wreckAt = -1; prevS = fix.s; corner = NaN; detour = -1
+  nextSight = 0; nearest = Infinity; lastSeenAt = -Infinity; lost = 0; missedFor = 0; left = false; wreckAt = -1; prevS = fix.s; corner = NaN; detour = -1
   pressure.reset()
   passed = new Set(GATES.filter((g) => g.at < fix.s / M).map((g) => `gate ${g.at}`))
   for (const m of PRESS_M) if (m + 60 < fix.s / M) passed.add(`press ${m}`)
@@ -470,7 +473,13 @@ function clearBlock(street: IntroStreet | null): void {
     for (let i = 6; i < air.length; i += 7) air[i] = 0
     o.lay(boxes(air, g.box))
   }
+  if (exitGuide && o) {
+    const air = exitGuide.boxes.slice()
+    for (let i = 6; i < air.length; i += 7) air[i] = 0
+    o.lay(boxes(air, exitGuide.box))
+  }
   laid = GATES.map(() => null)
+  exitGuide = null
   pincer = null
   roadblocks.length = 0
   blockEdit = null
@@ -725,6 +734,17 @@ function stepGates(init: IntroInit, m: number): void {
     // Between two ticks the car goes several metres: level is a crossing, not a place. Its nose is 2 m ahead of it.
     if (laid[i] && prevS / M < g.at - 2 && m >= g.at - 2 && once(`gate ${g.at}`)) log(meetsPlanks(fix.right, g.side) ? 'smash' : 'threaded', i ? 'gate' : 'barricade')
   })
+  if (!exitGuide && m > FORK_M - 325 && m < FORK_M - 10) {
+    const p = route.spot((FORK_M - 65) * M)
+    if (init.ready(p.x, p.z)) {
+      const data = exitMarker(route, init.roadTop)
+      if (data.length) {
+        const box = boxesBox(data)
+        exitGuide = { boxes: data, box }
+        init.lay(boxes(data, box))
+      }
+    }
+  }
   prevS = fix.s
 }
 
@@ -821,7 +841,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
         const [x, y, z, heading] = pose
         const distance = Math.hypot(at[0] - x, at[2] - z) / M
         const alert = seesCar({ x, y, z, heading }, at, init.solid, init.los)
-        if (alert) nearest = Math.min(nearest, distance)
+        if (alert) { nearest = Math.min(nearest, distance); lastSeenAt = clock }
         dots.push({ x: x / M, z: z / M, yaw: heading + Math.PI / 2, range: 180, fov: 2 * Math.acos(0.48), alert })
       }
     }
@@ -834,9 +854,10 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     introStage.step(stage)
   }
   const before = story.scene
+  const seen = nearest !== Infinity || (left && clock - lastSeenAt < SIGHT_GRACE_S)
   story.tick(dt, {
     downtown: fromEnd <= 3 && fix.d < 16 * M,
-    boosted: open.boosted(), onAir: open.hud.onAir, seen: nearest !== Infinity, nearest, speed: k3Speed / M,
+    boosted: open.boosted(), onAir: open.hud.onAir, seen, nearest, speed: k3Speed / M,
     wreck: !k3.alive || !!k3.state?.wrecked || !open.inCar(k3) || !!at && (at[1] < -15 || !at.every(Number.isFinite)),
     held: pressure.held >= HELD_S,
   })
@@ -898,7 +919,7 @@ export const introFeature: IntroFeature = {
     state = 'waiting'
     since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity; lastWarmX = NaN; lastWarmZ = NaN
     events.length = 0
-    back = null; trail = []; trailS = 0; hideAt = null; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); pressure.reset()
+    back = null; trail = []; trailS = 0; hideAt = null; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); exitGuide = null; pressure.reset()
     clearPack(null)
     if (init.opening?.mack.resuming) {
       state = 'escaped'
@@ -989,8 +1010,13 @@ export const introFeature: IntroFeature = {
     if (init.opening && run && state === 'pursuit') {
       // The camera's opening take: the core drives, the cruisers hold their gaps, and no clock of the run's has started.
       if (covered >= 0) {
-        // Creeping along out of sight, so that nothing on the road is met before the player can see it.
-        if (init.opening.covered?.()) { init.alive.pilot(k3, null, offsetTold, COVERED_MS * M); stepPack(street); return }
+        // Stay pinned on the warmed bridge start while the loader is up so long shader warmups never drift past it.
+        if (init.opening.covered?.()) {
+          if (fix.s - covered > COVERED_MAX_M * M) putK3(covered, COVERED_MS * M)
+          init.alive.pilot(k3, null, offsetTold, COVERED_MS * M)
+          stepPack(street)
+          return
+        }
         reform(init, covered)
         covered = -1
       }

@@ -33,17 +33,16 @@ export const INTRO_CAST = {
 
 /** Mack in his garage: heard in the room, not over a phone. Act 0's own lines are read from intro/radio.ts. */
 export const MACK_LINES = {
-  arrival: "Hah—they didn't lie about you. Half the force locks down the bridges and you still bring it in without a scratch on the paint.",
-  core: "…Okay. Yeah. Nobody seals two bridges over a V12. Whoever's paying us forgot to mention this little brick under the hood.",
-  case: "Look, the buyer's gonna need time to figure out what the hell we actually pulled out of Oakland—and how to even turn it on. Until then, your face is on every scanner from here to the Golden Gate.",
-  name: "What's your name again? I might need someone with skills like yours.",
-  id: "We're burning your old record and printing you a clean pass. Pick a face, punch in a name—make it something you'll actually answer to.",
+  arrival: "Hah—half the force locks down the bridges and you still bring it in clean.",
+  core: "…Okay. Nobody seals two bridges over a V12. What is this brick under the hood?",
+  case: "Buyer needs time to figure out what we pulled from Oakland. Locking it up—you're on every scanner now.",
+  name: "What's your name? We're burning your old record.",
+  id: "Pick a face, punch in a name—make it something you'll answer to.",
   // The caption has the player's own name in it. The clip leaves it out (`spoken` in intro/radio.ts).
-  hash: "Nice to meet you. Bad news: the bridges are running live ID checks right now, and it takes a while for a fresh hash to clear the city registry. So you're stuck inside San Francisco until it propagates.",
-  bridges: "Honestly? Don't sweat it. Nothing's worth seeing past the toll booths anyway—bridge grid's been dead all week.",
-  offer: "Here, you'll need this—had a customer for it, but they will not be picking it up. Take your pick.",
-  keys: 'Solid choice. Keys are in it, plates are clean—for now.',
-  heat: "One more thing before you hit the street. If the cops clock you again, you can come into the shop anytime and I'll help you lose the heat—scrub the transponder, swap the tags. Just make sure you're not followed. I don't need them tearing my bay apart.",
+  hash: "Nice to meet you. Bad news: bridge grid's dead with live ID checks—you're stuck in SF until the hash clears.",
+  offer: "You'll need clean wheels. Customer never showed—take your pick.",
+  keys: 'Solid choice. Keys are in it, plates are clean.',
+  heat: "If the cops clock you again, duck in here unfollowed and I'll swap your tags. Go.",
   hoshi: 'Hoshi WRT. All-wheel grip, eats San Francisco hills for breakfast. Built for tight corners and bad decisions.',
   valor: "Valor Duelist. Loud, heavy, sideways at thirty. If you want to shove a cruiser through a barrier, that's your hammer.",
   marconi: 'Marconi 3. Instant torque, whisper quiet. Slip past a patrol car before they even hear you roll.',

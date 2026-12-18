@@ -3,7 +3,8 @@ import { buildingQuery } from '../../../engine/test/style-c-anchors.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { startOpening, afterOpening } from '../places/sf/intro/opening.ts'
-import { BARRIER_M, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, TORO, bridgeBarricade, downtownRoute, seesCar } from '../places/sf/intro/act-zero.ts'
+import { BARRIER_M, BOOST_CALL_MS, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, PINNED_S, TORO, bridgeBarricade, downtownRoute, exitMarker, seesCar } from '../places/sf/intro/act-zero.ts'
+import { LOOSE } from '../../../engine/page/racing/pursuit-breakers.ts'
 import { M } from '../places/sf/intro/chase.ts'
 import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../../../engine/page/hero-livery.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
@@ -50,6 +51,12 @@ test('the bridge has breakable timber, striped cones, and an open way through', 
   }
   assert.ok(timber > 0 && cones >= 4)
   assert.ok(right < 30 && right > 0)
+  // Exit chevrons guide the right lane into the Downtown ramp without blocking the road.
+  const guide = exitMarker(route, () => 600)
+  assert.ok(guide.length >= 7 * 18)
+  for (let i = 0; i < guide.length; i += 7) {
+    assert.ok((guide[i + 6] & LOOSE) !== 0, 'exit chevron cells must be breakable (LOOSE)')
+  }
 })
 
 test('sight respects the car heading, range, other decks and walls that open', () => {
@@ -60,6 +67,9 @@ test('sight respects the car heading, range, other decks and walls that open', (
     assert.ok(!seesCar(cop, car, x => x === lo || x === lo + 1), 'two-cell wall at ' + lo)
   }
   assert.ok(!seesCar(cop, car, x => x > 400 && x < 410))
+  // A low curb or bumper-height obstacle does not blind a cruiser; a full building wall does.
+  assert.ok(seesCar(cop, car, (x, y) => x > 400 && x < 410 && y <= 14))
+  assert.ok(!seesCar(cop, car, (x, y) => x > 400 && x < 410 && y <= 24))
   assert.ok(!seesCar(cop, [-850, 5, 0], air))
   assert.ok(seesCar(cop, [-190, 5, 0], air))
   assert.ok(!seesCar(cop, [50, 86, 0], air))
@@ -115,6 +125,26 @@ test('no boost charge cannot strand a driver and a pause cannot advance capture'
   const wreck = play()
   wreck.step(1, { wreck: true })
   assert.equal(wreck.run.failure, 'wreck')
+})
+
+test('stationary capture warns before BOXED IN and low-speed boost does not trigger high-speed callout', () => {
+  const { run, cues, step } = play()
+  step(1, { downtown: true })
+  // Crawling at 38 mph (~17 m/s) while tapping boost should not trigger Unit 22's "one-forty" line.
+  step(10, { boosted: true, speed: BOOST_CALL_MS - 5 })
+  assert.ok(!cues.includes('boost'))
+  step(1, { boosted: true, speed: BOOST_CALL_MS + 2 })
+  assert.ok(cues.includes('boost'))
+  // Sitting still near a cruiser surfaces a closing-in warning before BOXED IN triggers.
+  step(20, { speed: 0, nearest: 6 })
+  assert.ok(run.pinned >= 1.9 && run.pinned < PINNED_S)
+  assert.equal(run.failure, null)
+  const warn = drivingPrompt(run, 4050, 0, 'keyboard')
+  assert.equal(warn[0], 'Cops closing in')
+  assert.match(warn[1], /Move now/)
+  // Driving away clears the warning immediately.
+  step(1, { speed: 12, nearest: 6 })
+  assert.equal(run.pinned, 0)
 })
 
 test('captions work without sound and a retry or clean escape displaces stale radio', () => {

@@ -9,6 +9,10 @@ export const FORK_M = CHASE_ROUTE.marks.anchorage
 // Three and a half seconds to choose a lane before the first hit at 95 mph.
 export const BARRIER_M = OPENING_M + 150
 export const CLEAR_S = 8
+/** Seconds stationary beside a cruiser before containment triggers (`BOXED IN`). */
+export const PINNED_S = 5
+/** Minimum car speed (m/s, ~50 mph) before Unit 22 calls the player out as flying at 140. */
+export const BOOST_CALL_MS = 22
 export const TORO = { model: 'furia', respray: { colour: '#ff670b', finish: 1 } } as const
 
 /** Share the surveyed upper deck with the highway checks. At Rincon the
@@ -41,6 +45,33 @@ export function bridgeBarricade(route: Route, top: (x: number, z: number, layer:
   return Int32Array.from(blocks)
 }
 
+/** High-visibility breakable right-edge chevrons and cones guiding the driver into the Downtown right exit (`FORK_M`). */
+export function exitMarker(route: Route, top: (x: number, z: number, layer: number) => number) {
+  const blocks: number[] = []
+  for (const back of [120, 65, 20]) {
+    const p = route.spot((FORK_M - back) * M), ax = p.dx, az = p.dz, rx = -az, rz = ax
+    // Right edge of the 5-lane deck (~75 cells right of centre): clear of the open right exit lanes, breakable if clipped.
+    const edge = (p.lanes * 33) / 2 - 4
+    const ox = p.x + rx * edge, oz = p.z + rz * edge
+    const road = top(Math.round(ox), Math.round(oz), p.layer)
+    // Two staggered striped orange/white pylons per station so the right lane reads as an exit from 150+ m out.
+    for (let j = 0; j < 2; j++) {
+      const cx = Math.round(ox - ax * j * 16 - rx * j * 6), cz = Math.round(oz - az * j * 16 - rz * j * 6)
+      const y = top(cx, cz, p.layer)
+      for (let k = 0; k < 12; k++) {
+        const r = k < 2 ? 2 : 1
+        blocks.push(cx - r, cx + r + 1, y + k, y + k + 1, cz - r, cz + r + 1, 10 | LOOSE | ((k % 4 < 2 ? 39 : 1) << 8))
+      }
+    }
+    // Raised reflective gold/white chevron board just inside the right parapet, pointing into the exit.
+    const bx = Math.round(ox + rx * 2), bz = Math.round(oz + rz * 2)
+    for (let k = 8; k < 20; k += 4) {
+      blocks.push(bx - 1, bx + 2, road + k, road + k + 4, bz - 1, bz + 2, 10 | LOOSE | ((k === 12 ? 1 : 39) << 8))
+    }
+  }
+  return Int32Array.from(blocks)
+}
+
 export type Scene = 'bridge' | 'boost' | 'hide' | 'garage' | 'done'
 export type Cue = 'opening' | 'call' | 'boost' | 'hide' | 'lost' | 'hot' | 'clear' | 'boxed' | 'wreck'
 export type Failure = 'boxed' | 'wreck'
@@ -61,13 +92,18 @@ export function seesCar(
   if (d > 180 * M || (d > 24 * M && dx * Math.cos(c.heading) + dz * Math.sin(c.heading) < 0.48 * d)) return false
   const y0 = c.y + 8, dy = at[1] + 5 - y0
   if (Math.abs(dy) > Math.max(45, d * 0.45)) return false
-  if (los) return los(c.x, y0, c.z, at[0], at[1] + 5, at[2])
-  const n = Math.ceil(d / 2) // Two-cell outer walls must not fall between samples.
-  for (let i = 1; i < n; i++) {
-    const t = i / n
-    if (solid(Math.floor(c.x + dx * t), Math.floor(y0 + dy * t), Math.floor(c.z + dz * t))) return false
+  // Check both bumper-level and roof/lightbar-level rays so a low curb or passing sedan on a straight street
+  // cannot blind a cruiser; real buildings and corners still block both heights.
+  const clearRay = (ya: number, yb: number) => {
+    if (los) return los(c.x, ya, c.z, at[0], yb, at[2])
+    const n = Math.ceil(d / 2), span = yb - ya // Two-cell outer walls must not fall between samples.
+    for (let i = 1; i < n; i++) {
+      const t = i / n
+      if (solid(Math.floor(c.x + dx * t), Math.floor(ya + span * t), Math.floor(c.z + dz * t))) return false
+    }
+    return true
   }
-  return true
+  return clearRay(y0, at[1] + 5) || clearRay(c.y + 14, at[1] + 12)
 }
 
 export interface RunFrame {
@@ -88,11 +124,13 @@ export class BayRun {
   seen = true
   boosted = false
   failure: Failure | null = null
-  private pinned = 0
+  private _pinned = 0
   private inScene = 0
   private spotted = 0
   private warned = false
   private calledSearch = false
+  /** Seconds spent stationary within 12 m of a cruiser (0..PINNED_S), so the HUD warns before BOXED IN. */
+  get pinned(): number { return this._pinned }
   /** The press on the car now, for the prompt: what it is and the cruiser's side. */
   press: { stage: 'tail' | 'flank' | 'squeeze' | 'box'; side: number } = { stage: 'tail', side: 1 }
   private readonly say: (cue: Cue) => void
@@ -109,8 +147,8 @@ export class BayRun {
     if (this.scene === 'done' || this.failure || dt <= 0) return
     this.inScene += dt
     this.seen = f.seen
-    this.pinned = this.scene !== 'garage' && f.nearest < 12 && f.seen && f.speed < 1.5 ? this.pinned + dt : 0
-    if (f.wreck || this.pinned >= 5 || (f.held && this.scene !== 'garage')) {
+    this._pinned = this.scene !== 'garage' && f.nearest < 12 && f.seen && f.speed < 1.5 ? this._pinned + dt : 0
+    if (f.wreck || this._pinned >= PINNED_S || (f.held && this.scene !== 'garage')) {
       this.failure = f.wreck ? 'wreck' : 'boxed'
       this.say(this.failure)
       return
@@ -121,7 +159,7 @@ export class BayRun {
       return
     }
     if (this.scene === 'boost') {
-      if (f.boosted && !this.boosted) { this.boosted = true; this.say('boost'); return }
+      if (f.boosted && f.speed >= BOOST_CALL_MS && !this.boosted) { this.boosted = true; this.say('boost'); return }
       // An empty bottle or a different turn must never lock a player in the tutorial.
       // Finish the exchange about boost before telling the driver to hide.
       // The caption clock runs even on devices with no speech support.
