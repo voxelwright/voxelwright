@@ -18,7 +18,7 @@ import {
   blastLumps,
 } from '../page/paged-predict.ts'
 import { MISSING, READY, STALE } from '../page/world-slots.ts'
-import { UNREADY, World } from '../page/world.ts'
+import { columnKey, UNREADY, World } from '../page/world.ts'
 import { stageWorldSettled } from '../player/stage.ts'
 import { materials } from '../page/march/materials.ts'
 import { pagedSectors } from './lib/paged-sectors.mjs'
@@ -1588,4 +1588,71 @@ test('the mover can switch paged and ordinary SBV limits on every device tier', 
     core.world_forget()
     assert.equal(core.bodies_sbv_tier_budget(0), ordinary)
   }
+})
+
+test('a promoted blast keeps its callback ID while worker patches and page predictions commit in order', async () => {
+  const { world } = setup()
+  const eye = open(), seen = [], commits = []
+  eye.world_podium(1)
+  world.onPagePatch = (p, damage) => {
+    assert.equal(confirm(eye, p, damage), 1)
+    if (p) commits.push(p[3])
+  }
+  try {
+    // The opening turn is outstanding. All three writes travel together.
+    column(world, 0, 8, make(0x2203), 1)
+    const receive = reply => seen.push(reply.intent)
+    for (const x of [900, 901]) {
+      const e = rows([x, x + 1, 550, 31, 0x5518], [x, 550, 31, x + 1, 551, 32])
+      world.paged.stampRubble(e.words, e.box, { receive })
+    }
+    world.edit(ball(31, 550, 31, 3, 0), {
+      request: { impact: { at: [31, 550, 31], radius: 3, rubble: false } }, receive,
+    })
+    await drain(world)
+    assert.deepEqual(seen, [3, 1, 2])
+    assert.deepEqual(commits, [1, 2, 3])
+    assert.equal(world.paged.stats.lastAckIntent, 3)
+    assert.equal(world.paged.prediction.ring.length, 0)
+    assert.equal(world.paged.pendingEdits, false)
+    assert.equal(eye.world_kind(900, 550, 31), 0x5518)
+    assert.equal(eye.world_kind(31, 550, 31), 0)
+  } finally { world.destroy() }
+})
+
+test('a blast confirmed ahead of a stamp leaves prediction while the next blast stays pinned', () => {
+  const state = new PredictionState()
+  state.submitNonBlast(1, [900, 550, 31, 901, 551, 32])
+  for (const id of [2, 3]) assert.equal(state.submitBlast(id, [31, 550, 31], 3, () => true).status, 'predicted')
+  state.reconcileDelta(1, 0, { committed: [{ intent: 2 }] })
+  assert.deepEqual(state.ring.map(r => r.seq), [3])
+  assert.equal(state.lastAckedIntent, 0)
+  assert.ok(state.isPinned(0, 0, 8, 0))
+  state.reconcileDelta(2, 2)
+  assert.deepEqual(state.ring.map(r => r.seq), [3])
+  state.reconcileDelta(3, 3)
+  assert.equal(state.ring.length, 0)
+  assert.equal(state.pinned.size, 0)
+})
+
+test('one answer of upload capacity goes to the nearest road column first', async () => {
+  const { world, l } = setup()
+  try {
+    await drain(world)
+    world.uploadBudgetBytes = 1
+    world.takeBudgetMs = 100
+    for (const x of [-1, 1, 0]) {
+      const id = x + 2, words = make(0x2203, true, x)
+      assert.ok(l.dispatch(l.slot(x, 8, 0), id))
+      world.pendingTakes.push({ id, level: 0, sx: x, sz: 0, y0: 8, ms: 1, refused: 0, words, sizes: Uint32Array.of(words.length) })
+    }
+    world.road.set(columnKey(0, 1, 0), -3)
+    world.road.set(columnKey(0, 0, 0), -5)
+    assert.equal(world.drainPendingTakes(), 1)
+    assert.equal(world.paged.commands[0].x, 0)
+    assert.equal(world.pendingTakeCount, 2)
+    world.drainPendingTakes(0)
+    assert.deepEqual(world.paged.commands.map(c => c.x), [0, 1, -1])
+    await drain(world)
+  } finally { world.destroy() }
 })

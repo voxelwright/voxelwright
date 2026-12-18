@@ -9,6 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { ball, rows } from '../page/edits.ts'
 import { PagedRuntime } from '../page/paged-runtime.ts'
+import { columnKey } from '../page/world-types.ts'
 
 const MiB = 1 << 20
 const module = new WebAssembly.Module(readFileSync(new URL('../page/core.wasm', import.meta.url)))
@@ -115,8 +116,9 @@ test('a drop never lets a seed held before it resurrect the sector, and waits fo
   const slow = runtime(() => new Promise(done => { release = done }))
   await slow.r.run({ budget: 0, commands: [seed(0)] })
   const held = await slow.r.run({ budget: 0, commands: [paint(1, 31, 0x5518), drop(0), seed(5)] })
-  assert.equal(held.remaining, 3)
-  assert.equal(slow.c.paged_stat(6), 1, 'the drop passed the write')
+  assert.equal(held.remaining, 2)
+  assert.equal(held.roots[7], 6)
+  assert.equal(slow.c.paged_stat(6), 2, 'the drop passed the write')
   release(true)
   await wait(1)
   const done = await slow.r.run({ budget: 0, commands: [] })
@@ -209,4 +211,118 @@ test('an impact whose smoke reaches above the crater reads the held seed there',
   assert.ok(sa && sb)
   assert.ok(solid(sa) > 0)
   assert.equal(solid(sb), solid(sa), 'the impact sampled the cold survey past a held seed')
+})
+
+function stamp(intent, x) {
+  const { words, box } = paint(intent, x, 0x5518).edit
+  return { type: 'rubbleStamp', intent, words, box }
+}
+function impact(intent, x) {
+  return { ...rocket(intent, x), request: { impact: { at: [x, 550, 31], radius: 3, rubble: false } } }
+}
+
+test('a blast passes 200 unrelated stamps and 5,000 expired seeds on a one-op turn', async () => {
+  const { r } = runtime()
+  const saved = PagedRuntime.turnMs
+  PagedRuntime.turnMs = 0
+  try {
+    const commands = [seed(2), seed(3)]
+    for (let i = 0; i < 200; i++) {
+      commands.push(stamp(i + 1, 1000 + i))
+      for (let j = 0; j < 25; j++) {
+        const x = 100 + 25 * i + j
+        commands.push({ ...drop(x), type: 'seed', ask: x, provisional: 0, data: new Uint32Array() }, drop(x))
+      }
+    }
+    commands.push(impact(201, 31))
+    const first = await r.run({ commands, budget: 1 })
+    console.log('flood: first reaction', first.reactions[0]?.intent, 'remaining', first.remaining)
+    assert.equal(first.reactions[0]?.intent, 201)
+    assert.ok(first.reactions[0].impact)
+    assert.equal(first.remaining, 201)
+    assert.deepEqual(r.queue.byType, { seed: 1, rubbleStamp: 200 })
+  } finally { PagedRuntime.turnMs = saved }
+})
+
+test('a pending stamp holds only its own drop and re-ask, and an overlapping cut observes the stamp', async () => {
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  const { r, c } = runtime(box => box[0] === 31 ? slow : Promise.resolve(true))
+  await r.run({ commands: [seed(0), seed(2)], budget: 0 })
+  const a = await r.run({ commands: [stamp(1, 31), drop(0), seed(0, 20), drop(2), seed(3)], budget: 0 })
+  assert.equal(a.remaining, 3)
+  assert.equal(a.roots[7], 4)
+  assert.equal(c.paged_stat(6), 2)
+  const b = await r.run({ commands: [impact(2, 31)], budget: 0 })
+  assert.equal(b.reactions.length, 0)
+  release(true)
+  const d = await r.run({ commands: [], budget: 0 })
+  assert.deepEqual(d.reactions.map(rx => rx.intent), [1, 2])
+  assert.equal(d.reactions[1].impact.kind, 0x5518)
+  assert.equal(c.paged_kind(31, 550, 31), 0)
+  assert.equal(d.remaining, 0)
+})
+
+test('a blast can interrupt an unrelated pending rubble survey across turns', async () => {
+  let release
+  const slow = new Promise(resolve => { release = resolve })
+  const { r } = runtime(box => box[0] === 900 ? slow : Promise.resolve(true))
+  await r.run({ commands: [stamp(1, 900)], budget: 0 })
+  const blast = await r.run({ commands: [impact(2, 31)], budget: 0 })
+  assert.deepEqual(blast.reactions.map(rx => rx.intent), [2])
+  release(true)
+  const last = await r.run({ commands: [], budget: 0 })
+  assert.deepEqual(last.reactions.map(rx => rx.intent), [1])
+  assert.equal(last.reactions[0].patch[3], 2)
+})
+
+test('held uploads follow a new L0 road plan before an older peripheral ask', async () => {
+  const { r } = runtime()
+  await r.run({ commands: [seed(0), seed(1), seed(2)], budget: 1 })
+  const road = new Map([[columnKey(0, 3, 0), -3.5], [columnKey(0, 2, 0), -2.5]])
+  const next = await r.run({ commands: [seed(3)], budget: 1, road, eyeY: 8 })
+  assert.equal(next.roots[7], 4)
+  assert.equal(next.remaining, 2)
+  const changed = await r.run({ commands: [], budget: 1, road, eyeY: 8 })
+  assert.equal(changed.roots[7], 3)
+  const last = await r.run({ commands: [], budget: 1 })
+  assert.equal(last.roots[7], 2)
+})
+
+test('overlapping rubble, cut and later stamp stay ordered', async () => {
+  const { r, c } = runtime()
+  const commands = [stamp(1, 31), impact(2, 31), stamp(3, 31), impact(4, 31)]
+  const result = await r.run({ commands, budget: 0 })
+  assert.deepEqual(result.reactions.map(rx => rx.intent), [1, 2, 3, 4])
+  assert.equal(result.reactions[1].impact.kind, 0x5518)
+  assert.equal(result.reactions[3].impact.kind, 0x5518)
+  assert.equal(c.paged_kind(31, 550, 31), 0)
+})
+
+test('an expiring seed still supplies the pre-image to a blast before its drop', async () => {
+  const { r, c } = runtime()
+  const turn = await r.run({ commands: [seed(2), seed(0), impact(1, 31), drop(0)], budget: 0 })
+  assert.equal(turn.reactions[0].impact.kind, 0x2203)
+  assert.equal(turn.remaining, 0)
+  assert.equal(c.paged_stat(6), 1)
+})
+
+test('a full arena can reclaim an overlapping address and still finish the logical drop after retry', async () => {
+  const core = open()
+  let full = true
+  const c = { ...core,
+    paged_edit: (...args) => full && args[0] === 2 ? -4 : core.paged_edit(...args),
+    paged_drop: (...args) => { full = false; return core.paged_drop(...args) },
+  }
+  const r = new PagedRuntime(c, { levels: 1, words: 4 * MiB, podium: true }, async () => true)
+  // A real edit (unlike a maker-only fixture colour) must survive eviction
+  // via the cold overlay. It must still be cut when the sector returns.
+  const first = await r.run({ commands: [seed(0), paint(1, 31, 0x5518), impact(2, 31)], budget: 0 })
+  assert.ok(first.blocked)
+  const retry = await r.run({ commands: [drop(0), seed(0, 8)], budget: 0 })
+  assert.equal(retry.blocked, false)
+  assert.equal(retry.reactions[0].impact.kind, 0x5518)
+  assert.equal(retry.remaining, 0)
+  assert.equal(retry.roots.at(-2), 8)
+  assert.equal(c.paged_kind(31, 550, 31), 0)
 })
