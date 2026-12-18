@@ -1526,8 +1526,96 @@ export function createHuskGpu(device: GPUDevice) {
     }
     l.vertex.destroy(); l.frame.destroy(); l.index.destroy(); for (const t of l.textures) t.destroy()
   }
+  /**
+   * Exercises already-compiled `lit-solid`, `glass-solid`, `lit` (carved), and `glass` (carved) pipelines
+   * for `format` (both `vel=1` and `vel=0` when compiled) on a hidden warmup target with zero persistent state (#1658, #1924).
+   */
+  const warmDrawPipelines = (
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+    world: HuskWorld,
+    format: GPUTextureFormat,
+    tubeLights: GPUBuffer,
+    knobs: GPUBuffer,
+  ): boolean => {
+    if (gpuDestroyed) return false
+    const velPipes: GPURenderPipeline[] = []
+    const colPipes: GPURenderPipeline[] = []
+    for (const kind of ['lit-solid', 'glass-solid', 'lit', 'glass'] as const) {
+      const pv = pipelines.get(`${kind}:${format}:1:0:0`)
+      if (pv) velPipes.push(pv)
+      const pc = pipelines.get(`${kind}:${format}:0:0:0`)
+      if (pc) colPipes.push(pc)
+    }
+    if (velPipes.length === 0 && colPipes.length === 0) return false
+    const uniformBuf = device.createBuffer({ label: 'warmup-husk-u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM })
+    const carBuf = device.createBuffer({ label: 'warmup-husk-car', size: CAR_REC_WORDS * 4, usage: GPUBufferUsage.STORAGE })
+    const vbo0 = device.createBuffer({ label: 'warmup-husk-v0', size: 3 * VERTEX_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
+    const vbo1 = device.createBuffer({ label: 'warmup-husk-v1', size: 3 * 36, usage: GPUBufferUsage.VERTEX })
+    const ibo = device.createBuffer({ label: 'warmup-husk-i', size: 12, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(ibo, 0, new Uint32Array([0, 1, 2]))
+    ctx.deferDestroy(uniformBuf)
+    ctx.deferDestroy(carBuf)
+    ctx.deferDestroy(vbo0)
+    ctx.deferDestroy(vbo1)
+    ctx.deferDestroy(ibo)
+    const bg0 = device.createBindGroup({
+      label: 'warmup-husk-bg0',
+      layout: bindLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuf } },
+        { binding: 1, resource: noMaskView },
+        { binding: 2, resource: sampler },
+        { binding: 3, resource: { buffer: tubeLights } },
+        { binding: 4, resource: { buffer: knobs } },
+        { binding: 5, resource: flatView },
+        { binding: 6, resource: noMaskView },
+        { binding: 7, resource: { buffer: carBuf } },
+        { binding: 8, resource: matDefaults.defaultMatView },
+        { binding: 9, resource: dummyOccView },
+        { binding: 10, resource: dummyCrashView },
+        { binding: 11, resource: crashSampler },
+        { binding: 12, resource: { buffer: dummyVisibleIds } },
+        { binding: 13, resource: { buffer: dummyMaterials } },
+      ],
+    })
+    const bg1 = worldGroup(world)
+    const drawBatch = (label: string, batch: readonly GPURenderPipeline[], colorAttachments: GPURenderPassColorAttachment[]) => {
+      const pass = encoder.beginRenderPass({
+        label,
+        colorAttachments,
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      pass.setBindGroup(0, bg0, [0])
+      pass.setBindGroup(1, bg1)
+      pass.setVertexBuffer(0, vbo0)
+      pass.setVertexBuffer(1, vbo1)
+      pass.setIndexBuffer(ibo, 'uint32')
+      for (let i = 0; i < batch.length; i++) {
+        pass.setPipeline(batch[i])
+        pass.drawIndexed(3)
+      }
+      pass.end()
+    }
+    if (velPipes.length > 0) {
+      drawBatch('warmup-husk-vel', velPipes, [
+        { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+        { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+      ])
+    }
+    if (colPipes.length > 0) {
+      drawBatch('warmup-husk-col', colPipes, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+    }
+    return true
+  }
+
   return {
-    sampler, bindLayout, worldLayout, worldGroup, describe, pipelineFor, warmPipelineFor, pipelines, load, loadSliced, destroy,
+    sampler, bindLayout, worldLayout, worldGroup, describe, pipelineFor, warmPipelineFor, warmDrawPipelines, pipelines, load, loadSliced, destroy,
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, flatView, noMaskView, dummyOccView, dummyCrashView, crashSampler,

@@ -405,6 +405,17 @@ export interface GpuParticles {
   step(encoder: GPUCommandEncoder, options: GpuParticlesStepOptions): void
   /** Encode `pass.drawIndirect(indirectBuffer, 0)` with soft-particle depth fade and linear HDR shading. */
   draw(renderPass: GPURenderPassEncoder, options: GpuParticlesDrawOptions): void
+  /** Exercises particle (and optional shard) compute + reactive/plain render pipelines on hidden warmup targets and clears GPU state (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly reactiveView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+    },
+  ): boolean
   /** Reset all GPU particle slots to dead and clear pending CPU spawns. */
   clear(encoder: GPUCommandEncoder): void
   /** Destroy all GPU resources owned by this particle system. */
@@ -1748,6 +1759,98 @@ export async function createGpuParticles(
     shardsSys?.clear(encoder)
   }
 
+  function warmDraw(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly reactiveView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+    },
+  ): boolean {
+    const prevPending = pendingSpawns
+    const prevLiveUntil = liveUntil
+    uniformF32.fill(0)
+    uniformF32[0] = 0; uniformF32[1] = 0; uniformF32[2] = 0; uniformF32[3] = 0.016
+    uniformF32[4] = 1; uniformF32[5] = 0; uniformF32[6] = 0; uniformF32[7] = ctx.width / Math.max(1, ctx.height)
+    uniformF32[8] = 0; uniformF32[9] = 1; uniformF32[10] = 0; uniformF32[11] = 1
+    uniformF32[12] = 0; uniformF32[13] = 0; uniformF32[14] = -1; uniformF32[15] = NEAR
+    uniformF32[19] = FAR
+    uniformF32[20] = 0; uniformF32[21] = 1; uniformF32[22] = 0; uniformF32[23] = 1
+    uniformF32[24] = -98
+    uniformF32[28] = 6; uniformF32[29] = 1.2; uniformF32[30] = ctx.width; uniformF32[31] = ctx.height
+    uniformU32[32] = capacity; uniformU32[33] = capacityMask; uniformU32[34] = 1; uniformU32[35] = 0
+    device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
+    encoder.copyBufferToBuffer(indirectResetBuffer, 0, indirectBuffer, 0, DRAW_INDIRECT_BYTES)
+
+    // One-off bind groups so temporary warmup depthView is never retained in cachedComputeBG / cachedRenderBG.
+    const tmpComputeBG = device.createBindGroup({
+      label: 'warmup-gpu-particles-compute-bg',
+      layout: computeBGL,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: particleBuffer } },
+        { binding: 2, resource: { buffer: spawnBuffer } },
+        { binding: 3, resource: { buffer: simStateBuffer } },
+        { binding: 4, resource: { buffer: visibleIndicesBuffer } },
+        { binding: 5, resource: { buffer: indirectBuffer } },
+        { binding: 6, resource: ctx.depthView },
+        { binding: 7, resource: { buffer: dummyVoxelBuf } },
+        { binding: 8, resource: { buffer: dummyVoxelBuf } },
+      ],
+    })
+    const tmpRenderBG = device.createBindGroup({
+      label: 'warmup-gpu-particles-render-bg',
+      layout: renderBGL,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: particleBuffer } },
+        { binding: 2, resource: { buffer: visibleIndicesBuffer } },
+        { binding: 3, resource: ctx.depthView },
+      ],
+    })
+    const cpass = encoder.beginComputePass({ label: 'warmup-gpu-particles-compute' })
+    cpass.setBindGroup(0, tmpComputeBG)
+    cpass.setPipeline(spawnPipe)
+    cpass.dispatchWorkgroups(1)
+    cpass.setPipeline(stepPipe)
+    cpass.dispatchWorkgroups(1)
+    cpass.end()
+
+    const depthAttach = options.depthAttachmentFormat
+      ? { depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true as const } }
+      : {}
+    if (renderReactivePipe) {
+      const rpass = encoder.beginRenderPass({
+        label: 'warmup-gpu-particles-reactive',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.reactiveView, loadOp: 'load', storeOp: 'store' },
+        ],
+        ...depthAttach,
+      })
+      rpass.setPipeline(renderReactivePipe)
+      rpass.setBindGroup(0, tmpRenderBG)
+      rpass.drawIndirect(indirectBuffer, 0)
+      rpass.end()
+    }
+    const rpassCol = encoder.beginRenderPass({
+      label: 'warmup-gpu-particles-render',
+      colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+      ...depthAttach,
+    })
+    rpassCol.setPipeline(renderPipe)
+    rpassCol.setBindGroup(0, tmpRenderBG)
+    rpassCol.drawIndirect(indirectBuffer, 0)
+    rpassCol.end()
+
+    clear(encoder)
+    pendingSpawns = prevPending
+    liveUntil = prevLiveUntil
+    return true
+  }
+
   function destroy(): void {
     shardsSys?.destroy()
     uniformBuffer.destroy()
@@ -1795,6 +1898,7 @@ export async function createGpuParticles(
     setAnchor,
     step,
     draw,
+    warmDraw,
     clear,
     destroy,
   }

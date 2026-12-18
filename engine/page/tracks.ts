@@ -52,6 +52,8 @@ export interface Tracks {
   record(pass: GPURenderPassEncoder): void
   /** Draws active skidmarks. */
   draw(encoder: GPUCommandEncoder, to: Target, view: View, ground: (x: number, y: number, z: number) => number, sharedPass?: GPURenderPassEncoder): void
+  /** Exercises compiled skid pipelines on a hidden warmup target without creating persistent marks (#1658, #1924). */
+  warmDraw?(encoder: GPUCommandEncoder, ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView }): boolean
   readonly count: number
   warm?(): Promise<void>
   destroy?(): void
@@ -174,6 +176,38 @@ export async function tracks(device: GPUDevice, format: GPUTextureFormat, option
       preparedSkid = 0
     },
     warm,
+    warmDraw(encoder, ctx) {
+      if (!skidPipe || !skidPipeVel) return false
+      uData[0] = 1; uData[1] = 0; uData[2] = 0; uData[3] = 1
+      uData[4] = 0; uData[5] = 1; uData[6] = 0; uData[7] = 1
+      uData[8] = 0; uData[9] = 0; uData[10] = -1; uData[11] = 0
+      uData[12] = 0; uData[13] = 0; uData[14] = 0; uData[15] = 0
+      device.queue.writeBuffer(uniforms, 0, uData)
+      const velPass = encoder.beginRenderPass({
+        label: 'warmup-tracks-skid-vel',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      velPass.setPipeline(skidPipeVel)
+      velPass.setBindGroup(0, skidBind)
+      velPass.setVertexBuffer(0, skidBuf)
+      velPass.draw(3)
+      velPass.end()
+      const colPass = encoder.beginRenderPass({
+        label: 'warmup-tracks-skid',
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      colPass.setPipeline(skidPipe)
+      colPass.setBindGroup(0, skidBind)
+      colPass.setVertexBuffer(0, skidBuf)
+      colPass.draw(3)
+      colPass.end()
+      return true
+    },
     prepare(to, view, ground, temporal) {
       if (!segs.length || !skidPipe || !skidPipeVel) {
         preparedSkid = 0

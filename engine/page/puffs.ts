@@ -655,6 +655,18 @@ export interface Puffs {
   /** How many times over the smoke of the last `prepare()` covered the picture, and how much smaller than the picture that had it drawn: 1, 2 or 4 (#1878). */
   readonly cover: { layers: number; step: number }
   warm?(): Promise<void>
+  /** Exercises full, reactive, shrink, half, and spread pipelines on hidden warmup targets with zero persistent state (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly reactiveView: GPUTextureView
+      readonly width: number
+      readonly height: number
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?: Marcher, options?: { defer?: boolean }): Promise<Puffs> {
@@ -1809,6 +1821,108 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       preparedOwnBind = null
       ownBind = null
       releaseSmall()
+    },
+    warmDraw(encoder, ctx) {
+      if (!pipeline || !pipelineReact || !halfPipeline || !spreadPipeline || !spreadReact || !shrinkPipeline) return false
+      const halfW = Math.max(1, Math.ceil(ctx.width / 2))
+      const halfH = Math.max(1, Math.ceil(ctx.height / 2))
+      const tmpSmallTex = device.createTexture({
+        label: 'warmup-puffs-small',
+        size: [halfW, halfH],
+        format: SMALL_SMOKE_FORMAT,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      const tmpNotes = SMALL_SMOKE_NOTES.map(({ format: f }, idx) => device.createTexture({
+        label: `warmup-puffs-notes-${idx}`,
+        size: [halfW, halfH],
+        format: f,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      }))
+      const tmpDeep = device.createTexture({
+        label: 'warmup-puffs-depth',
+        size: [halfW, halfH],
+        format: DEPTH,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      })
+      ctx.deferDestroy(tmpSmallTex)
+      for (const t of tmpNotes) ctx.deferDestroy(t)
+      ctx.deferDestroy(tmpDeep)
+      const tmpSmallView = tmpSmallTex.createView()
+      const tmpNotesViews = tmpNotes.map((t) => t.createView())
+      const tmpDeepView = tmpDeep.createView()
+      const tmpFullOwn = ownGroup(ctx.depthView)
+      const tmpHalfOwn = ownGroup(tmpDeepView)
+      const tmpHalfGroup = device.createBindGroup({
+        layout: halfLayout,
+        entries: [
+          { binding: 0, resource: tmpSmallView },
+          { binding: 1, resource: tmpDeepView },
+          ...tmpNotesViews.map((resource, i) => ({ binding: 2 + i, resource })),
+        ],
+      })
+      const { group: wGroup, hasWorld } = worldFor()
+      uF32[0] = 0; uF32[1] = 0; uF32[2] = 0; uF32[3] = 1
+      uF32[4] = 1; uF32[5] = 0; uF32[6] = 0; uF32[7] = ctx.width / Math.max(1, ctx.height)
+      uF32[8] = 0; uF32[9] = 1; uF32[10] = 0; uF32[11] = ctx.width
+      uF32[12] = 0; uF32[13] = 0; uF32[14] = -1; uF32[15] = ctx.height
+      uF32[16] = 0; uF32[17] = 1; uF32[18] = 0; uF32[19] = 1
+      uU32[20] = hasWorld; uF32[21] = smokeGain; uF32[22] = flameGain; uU32[23] = 2
+      device.queue.writeBuffer(uniforms, 0, uBlock)
+
+      const shrinkPass = encoder.beginRenderPass({
+        label: 'warmup-puffs-shrink',
+        colorAttachments: [tmpSmallView, ...tmpNotesViews].map((view) => ({ view, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } })),
+        depthStencilAttachment: { view: tmpDeepView, depthLoadOp: 'clear', depthClearValue: 0, depthStoreOp: 'store' },
+      })
+      shrinkPass.setPipeline(shrinkPipeline)
+      shrinkPass.setBindGroup(0, tmpFullOwn)
+      shrinkPass.draw(3)
+      shrinkPass.end()
+
+      const halfPass = encoder.beginRenderPass({
+        label: 'warmup-puffs-half',
+        colorAttachments: [tmpSmallView, ...tmpNotesViews].map((view) => ({ view, loadOp: 'load', storeOp: 'store' })),
+      })
+      halfPass.setPipeline(halfPipeline)
+      halfPass.setBindGroup(0, tmpHalfOwn)
+      halfPass.setBindGroup(1, wGroup)
+      halfPass.setVertexBuffer(0, instances)
+      halfPass.draw(4, 1)
+      halfPass.end()
+
+      const reactPass = encoder.beginRenderPass({
+        label: 'warmup-puffs-react',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.reactiveView, loadOp: 'load', storeOp: 'store' },
+        ],
+      })
+      reactPass.setPipeline(pipelineReact)
+      reactPass.setBindGroup(0, tmpFullOwn)
+      reactPass.setBindGroup(1, wGroup)
+      reactPass.setVertexBuffer(0, instances)
+      reactPass.draw(4, 1)
+      reactPass.setPipeline(spreadReact)
+      reactPass.setBindGroup(0, tmpFullOwn)
+      reactPass.setBindGroup(1, tmpHalfGroup)
+      reactPass.draw(3)
+      reactPass.end()
+
+      const fullPass = encoder.beginRenderPass({
+        label: 'warmup-puffs-full',
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+      })
+      fullPass.setPipeline(pipeline)
+      fullPass.setBindGroup(0, tmpFullOwn)
+      fullPass.setBindGroup(1, wGroup)
+      fullPass.setVertexBuffer(0, instances)
+      fullPass.draw(4, 1)
+      fullPass.setPipeline(spreadPipeline)
+      fullPass.setBindGroup(0, tmpFullOwn)
+      fullPass.setBindGroup(1, tmpHalfGroup)
+      fullPass.draw(3)
+      fullPass.end()
+      return true
     },
     destroy() {
       try { billowsInst.dispose() } catch { /* ignore */ }

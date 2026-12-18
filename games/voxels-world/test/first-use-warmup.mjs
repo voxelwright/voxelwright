@@ -10,13 +10,13 @@ import test from 'node:test'
 import { firstUseWarmupProviders } from '../places/sf/main/first-use-warmup.ts'
 import { createDynamicSbvRenderer, warmDynamicSbvPipelines } from '../../../engine/page/dynamic-sbv.ts'
 import { createSbvEnsureGate } from '../places/sf/main/sbv-ensure-gate.ts'
-import { warmCharacterPipelines } from '../../../kits/characters/characters.ts'
+import { warmCharacterPipelines, warmDrawCharacterPipelines } from '../../../kits/characters/characters.ts'
 import { warmHizPipelines } from '../../../engine/page/hiz-cull.ts'
 import { createHeroRenderer, warmHeroShadowPipelines } from '../../../engine/page/hero-mesh.ts'
 import { warmAvbdRubblePipelines } from '../../../engine/page/avbd-rubble.ts'
 import { warmCleavePipelines } from '../../../engine/page/cleave.ts'
 import { warmNormalOctPipelines } from '../../../engine/page/normal-oct.ts'
-import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed } from '../../../engine/page/pipeline-registry.ts'
+import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed, runHiddenWarmupFrames } from '../../../engine/page/pipeline-registry.ts'
 import { warmStorefrontSignPipelines } from '../../../engine/page/storefront-signs.ts'
 
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
@@ -389,6 +389,89 @@ test('characters: a phone warms lit, velocity and aux pipelines and allocates no
   assert.equal(device.compiled.length, 6, 'once a device')
   await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: true })
   assert.equal(device.compiled.length, 12)
+})
+
+test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dismiss with zero leaks or post-dismiss cold_draws (#1658, #1924)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const setPipelines = []
+  class MockRenderPassEncoder {
+    setPipeline(p) { setPipelines.push(p) }
+    setBindGroup() {}
+    setVertexBuffer() {}
+    setIndexBuffer() {}
+    draw() {}
+    drawIndexed() {}
+    end() {}
+  }
+  globalThis.GPURenderPassEncoder = MockRenderPassEncoder
+  t.after(() => { globalThis.GPURenderPassEncoder = prevRenderPass })
+
+  const base = mockDevice()
+  let liveWarmupBuffers = 0
+  let liveWarmupTextures = 0
+  const device = new Proxy(Object.assign(base, {
+    createBuffer: (d) => {
+      const w = String(d?.label ?? '').startsWith('warmup-')
+      if (w) liveWarmupBuffers++
+      return {
+        label: d?.label ?? '',
+        size: d?.size ?? 0,
+        getMappedRange: () => new ArrayBuffer(d?.size ?? 0),
+        unmap() {},
+        destroy() { if (w) liveWarmupBuffers-- },
+        mapAsync: async () => {},
+      }
+    },
+    createTexture: (d) => {
+      const w = String(d?.label ?? '').startsWith('warmup-')
+      if (w) liveWarmupTextures++
+      return {
+        label: d?.label ?? '',
+        createView: () => stub('view'),
+        destroy() { if (w) liveWarmupTextures-- },
+      }
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => new MockRenderPassEncoder(),
+      finish: () => ({}),
+    }),
+    queue: {
+      submit() {},
+      writeBuffer() {},
+      onSubmittedWorkDone: async () => {},
+    },
+  }), { get: (target, k) => (k in target ? target[k] : stub(String(k))) })
+
+  initPipelineRegistry(device)
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: false })
+  const march = {
+    globals: stub('globals'),
+    sun: { all: stub('sun-all') },
+    localLights: { buffer: stub('localLights') },
+    tubeLights: { buffer: stub('tubeLights') },
+    knobs: { buffer: stub('knobs') },
+    dynShadowSource: () => ({ uniform: stub('dynU'), view: stub('dynV'), sampler: stub('dynS') }),
+  }
+  const res = await runHiddenWarmupFrames(device, {
+    sceneFormat: 'rg11b10ufloat',
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      sceneVel: (ctx) => ctx.frameIndex === 0 ? warmDrawCharacterPipelines(device, ctx.encoder, 'rg11b10ufloat', march, ctx) : true,
+    },
+  })
+  assert.deepEqual(res.coveredEffects, ['sceneVel'])
+  assert.equal(liveWarmupBuffers, 0, 'temporary character warmup buffers destroyed')
+  assert.equal(liveWarmupTextures, 0, 'temporary character warmup textures destroyed')
+  const warmed = new Set(setPipelines.map((p) => p.label))
+  assert.ok(warmed.has('char-vel:rg11b10ufloat:0'), 'char-vel warmed pre-dismiss')
+  assert.ok(warmed.has('char-lit:rg11b10ufloat:0'), 'char-lit warmed pre-dismiss')
+
+  markLoaderDismissed(device)
+  const postPass = new MockRenderPassEncoder()
+  for (const p of setPipelines.slice()) postPass.setPipeline(p)
+  const snap = getPipelineRegistrySnapshot(device)
+  assert.equal(snap.coldDrawCount, 0, `expected 0 post-dismiss cold_draws, got ${snap.coldDrawLabels.join(', ')}`)
 })
 
 // ── physics-bridge: a build from a device that has been replaced settles into nothing ─────────────────────────────────

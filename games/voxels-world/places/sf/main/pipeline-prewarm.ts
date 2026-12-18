@@ -2,6 +2,7 @@
 // the hidden offscreen frames run before the loader goes.
 import { CATENARY_WIRES_ON, FURNITURE_ON, ON as BAY_ON } from '../../../../../engine/page/bay.ts'
 import { furnitureView } from '../../../../../engine/page/street-furniture.ts'
+import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { postFx } from '../../../../../engine/page/glow.ts'
 import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
@@ -82,6 +83,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         : tier2OverlaysExpected
           ? tier2OverlaysReady.then((p) => p)
           : Promise.resolve()
+      let normalOctMod: typeof import('../../../../../engine/page/normal-oct.ts') | null = null
+      let charsMod: typeof import('../../../../../kits/characters/characters.ts') | null = null
       const allWarmups = Promise.allSettled([
         overlappedPrewarmPromise ?? Promise.resolve(),
         waitTier2Overlays,
@@ -89,7 +92,21 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         blit.warmFx(),
         ctrl.smoke?.warm?.(),
         ctrl.debris?.warm?.(),
+        ctrl.roadTracks?.warm?.(),
+        ctrl.falling?.warm?.(),
+        ctrl.carWheels?.warm?.(),
+        ctrl.folk?.warm?.(),
+        ctrl.heroRenderer?.whenWarm?.(),
         ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
+        hasCompute && query.get('debris_gpu') !== '0' && !ctrl.debrisParticles ? ensureDebrisParticles() : Promise.resolve(),
+        import('../../../../../engine/page/normal-oct.ts').then((m) => {
+          normalOctMod = m
+          return m.warmNormalOctPipelines(device)
+        }),
+        import('../../../../../kits/characters/characters.ts').then((m) => {
+          charsMod = m
+          return m.warmCharacterPipelines(device, gpu.sceneFormat, { skinCache: !phone && query.get('charCompute') === '1' })
+        }),
       ])
       let warmupTimeoutId: ReturnType<typeof setTimeout> | null = null
       await Promise.race([
@@ -120,6 +137,20 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         at: [warmView.eye[0] + warmView.forward[0] * 30, warmView.eye[1] + warmView.forward[1] * 30, warmView.eye[2] + warmView.forward[2] * 30],
         radius: 0.2,
         power: 0.35,
+      }
+      const ranOnce = {
+        tracks: false,
+        puffs: false,
+        pieces: false,
+        husk: false,
+        debrisShards: false,
+        gpuParticles: false,
+        sceneVel: false,
+      }
+      const worldRef = {
+        globals: march.globals,
+        sunMap: march.sun.all,
+        localLights: march.localLights.buffer,
       }
       return runHiddenWarmupFrames(device, {
         sceneFormat: gpu.sceneFormat,
@@ -252,6 +283,59 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
             )
             return true
           },
+          tracks: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.tracks
+            ranOnce.tracks = Boolean(ctrl.roadTracks?.warmDraw?.(ctx.encoder, ctx))
+            return ranOnce.tracks
+          },
+          puffs: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.puffs
+            ranOnce.puffs = Boolean(ctrl.smoke?.warmDraw?.(ctx.encoder, ctx))
+            return ranOnce.puffs
+          },
+          pieces: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.pieces
+            ranOnce.pieces = Boolean(ctrl.falling?.warmDraw?.(ctx.encoder, ctx))
+            return ranOnce.pieces
+          },
+          husk: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.husk
+            ranOnce.husk = Boolean(huskStreet()?.warmDraw?.(ctx.encoder, ctx, worldRef, gpu.sceneFormat, march.tubeLights.buffer, march.knobs.buffer))
+            return ranOnce.husk
+          },
+          debrisShards: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.debrisShards
+            ranOnce.debrisShards = Boolean(ctrl.debrisParticles?.shards?.warmDraw?.(ctx.encoder, ctx))
+            return ranOnce.debrisShards
+          },
+          gpuParticles: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.gpuParticles
+            const ranDebris = Boolean(ctrl.debrisParticles?.warmDraw?.(ctx.encoder, ctx))
+            const ranRooster = Boolean(ctrl.roosterParticles?.warmDraw?.(ctx.encoder, ctx))
+            ranOnce.gpuParticles = ranDebris || ranRooster
+            return ranOnce.gpuParticles
+          },
+          sceneVel: (ctx) => {
+            if (ctx.frameIndex > 0) return ranOnce.sceneVel
+            let any = false
+            const runSafely = (label: string, fn: () => boolean | undefined) => {
+              try {
+                if (fn()) any = true
+              } catch (err) {
+                console.warn(`pipeline-prewarm sceneVel "${label}" failed:`, err)
+              }
+            }
+            runSafely('normal-oct', () => normalOctMod?.warmDrawNormalOctPipelines(device, ctx.encoder, ctx.deferDestroy))
+            runSafely('catenary-wires', () => ctrl.catenaryWires?.warmDraw?.(ctx.encoder, ctx))
+            runSafely('street-furniture', () => furnitureView()?.warmDraw?.(ctx.encoder, ctx, worldRef))
+            runSafely('characters', () => charsMod?.warmDrawCharacterPipelines(device, ctx.encoder, gpu.sceneFormat, march, ctx))
+            runSafely('wheels', () => ctrl.carWheels?.warmDraw?.(ctx.encoder, ctx))
+            runSafely('people', () => ctrl.folk?.warmDraw?.(ctx.encoder, ctx))
+            runSafely('hero-mesh', () => ctrl.heroRenderer?.warmDraw?.(ctx.encoder, ctx, gpu.sceneFormat))
+            runSafely('far', () => farModel.warmDraw?.(ctx.encoder, ctx))
+            ranOnce.sceneVel = any
+            return any
+          },
         },
       })
     })()
@@ -312,8 +396,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       if (ctrl.skyLutEnabled && !ctrl.skyLut && hasCompute) {
         first5mTasks.push({ id: 'sky-lut', warmPhase: 'first5m', minTier: 'min', run: () => ensureSkyLut() })
       }
-      if (initUpscaleNow !== 'off' && !ctrl.taaPass && hasCompute && !bootFeatsNow.fastShade) {
-        first5mTasks.push({ id: 'taa', warmPhase: 'first5m', minTier: 'med', run: () => ensureTaa(initUpscaleNow) })
+      if (initUpscaleNow !== 'off' && !ctrl.taaPass && hasCompute) {
+        first5mTasks.push({ id: 'taa', warmPhase: 'first5m', minTier: 'min', run: () => ensureTaa(initUpscaleNow) })
       }
       if (ctrl.dynShadowsEnabled && !ctrl.dynShadows && !bootFeatsNow.fastShade) {
         first5mTasks.push({ id: 'dyn-shadows', warmPhase: 'first5m', minTier: 'med', run: () => ensureDynShadows() })

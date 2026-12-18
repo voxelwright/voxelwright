@@ -495,6 +495,16 @@ export interface Pieces {
   /** Keep colour rendering until the velocity attachments for a requested TSR switch are ready. */
   ensureVelocity?(): boolean
   warmReflection(): Promise<void>
+  /** Exercises compiled solid + glass (`fs_near`, `fs_tint`, `fs_glint`, and `_vel`) pipelines on hidden targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 /** One local-space light cluster automatically extracted from a Born's LAMP (material 15) faces. */
@@ -1699,6 +1709,49 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     },
     warm, warmReflection,
     ensureVelocity: options?.warmVelocity === false ? ensureVelocity : undefined,
+    warmDraw(encoder, ctx) {
+      if (!velocity && !colour) return false
+      const dummyVbo = device.createBuffer({ label: 'warmup-pieces-vbo', size: 24, usage: GPUBufferUsage.VERTEX })
+      const dummyPanes = device.createTexture({ label: 'warmup-pieces-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      ctx.deferDestroy(dummyVbo)
+      ctx.deferDestroy(dummyPanes)
+      const sharedBg = device.createBindGroup({
+        layout: shared,
+        entries: [
+          { binding: 0, resource: { buffer: march.globals } },
+          { binding: 1, resource: march.sun.all },
+          { binding: 2, resource: dummyPanes.createView() },
+          { binding: 3, resource: { buffer: march.localLights.buffer } },
+          { binding: 4, resource: { buffer: march.tubeLights.buffer } },
+          { binding: 5, resource: { buffer: march.knobs.buffer } },
+        ],
+      })
+      const runSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
+        const pass = encoder.beginRenderPass({
+          label,
+          colorAttachments,
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        pass.setBindGroup(0, ownBind, [0])
+        pass.setBindGroup(1, sharedBg)
+        pass.setVertexBuffer(0, dummyVbo)
+        for (let i = 0; i < pipes.length; i++) {
+          pass.setPipeline(pipes[i])
+          pass.draw(4, 1)
+        }
+        pass.end()
+      }
+      if (velocity) {
+        runSet('warmup-pieces-vel', velocity, [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ])
+      }
+      if (colour) {
+        runSet('warmup-pieces-col', colour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+      }
+      return true
+    },
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
       preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer

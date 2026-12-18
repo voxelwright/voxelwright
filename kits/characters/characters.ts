@@ -550,11 +550,15 @@ interface CharBase {
  * draw and `warmCharacterPipelines` use them, so a pipeline warmed behind the loader is the one the kit draws with.
  */
 const charBaseMemo = new WeakMap<GPUDevice, Promise<CharBase>>()
+const charBaseResolved = new WeakMap<GPUDevice, CharBase>()
 
 function charBaseFor(device: GPUDevice): Promise<CharBase> {
   let made = charBaseMemo.get(device)
   if (!made) {
-    const building = buildCharBase(device)
+    const building = buildCharBase(device).then((base) => {
+      charBaseResolved.set(device, base)
+      return base
+    })
     made = building
     charBaseMemo.set(device, building)
     // A failed build is forgotten so the next caller can try again.
@@ -692,6 +696,123 @@ export async function warmCharacterPipelines(device: GPUDevice, format: GPUTextu
     }
   }
   await Promise.all(jobs)
+}
+
+/**
+ * Exercises already-compiled `char-vel:*` and `char-lit:*` pipelines for `format` on a hidden warmup target
+ * using tiny temporary buffers/1x1 textures registered with `ctx.deferDestroy` (zero persistent GPU memory, #1658, #1924).
+ */
+export function warmDrawCharacterPipelines(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  format: GPUTextureFormat,
+  march: Marcher,
+  ctx: {
+    readonly colorView: GPUTextureView
+    readonly velocityView: GPUTextureView
+    readonly depthView: GPUTextureView
+    readonly deferDestroy: (resource: { destroy(): void }) => void
+  },
+): boolean {
+  const base = charBaseResolved.get(device)
+  const made = charPipelineMemo.get(device)
+  if (!base || !made || made.size === 0) return false
+  const velPipes: GPURenderPipeline[] = []
+  const litPipes: GPURenderPipeline[] = []
+  for (const doubleSided of [false, true]) {
+    const pv = made.get(charPipelineKey('vel', format, doubleSided, false))
+    if (pv) velPipes.push(pv)
+    const pl = made.get(charPipelineKey('lit', format, doubleSided, false))
+    if (pl) litPipes.push(pl)
+  }
+  if (velPipes.length === 0 && litPipes.length === 0) return false
+  const frameBuf = device.createBuffer({ label: 'warmup-char-frame', size: FRAME_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM })
+  const instBuf = device.createBuffer({ label: 'warmup-char-inst', size: INSTANCE_FLOATS * 4, usage: GPUBufferUsage.STORAGE })
+  const jointBuf = device.createBuffer({ label: 'warmup-char-joints', size: 64, usage: GPUBufferUsage.STORAGE })
+  const giBuf = device.createBuffer({ label: 'warmup-char-gi', size: 6 * 16, usage: GPUBufferUsage.STORAGE })
+  const matBuf = device.createBuffer({ label: 'warmup-char-mat', size: MAT_UNIFORM_FLOATS * 4, usage: GPUBufferUsage.UNIFORM })
+  const vbo0 = device.createBuffer({ label: 'warmup-char-v0', size: 3 * CHR_STATIC_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
+  const vbo1 = device.createBuffer({ label: 'warmup-char-v1', size: 3 * 16, usage: GPUBufferUsage.VERTEX })
+  const vbo2 = device.createBuffer({ label: 'warmup-char-v2', size: 3 * 4, usage: GPUBufferUsage.VERTEX })
+  const panesTex = device.createTexture({ label: 'warmup-char-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const tex2d = device.createTexture({ label: 'warmup-char-tex', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+  const samp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+  ctx.deferDestroy(frameBuf)
+  ctx.deferDestroy(instBuf)
+  ctx.deferDestroy(jointBuf)
+  ctx.deferDestroy(giBuf)
+  ctx.deferDestroy(matBuf)
+  ctx.deferDestroy(vbo0)
+  ctx.deferDestroy(vbo1)
+  ctx.deferDestroy(vbo2)
+  ctx.deferDestroy(panesTex)
+  ctx.deferDestroy(tex2d)
+  const tex2dView = tex2d.createView()
+  const dyn = march.dynShadowSource()
+  const bg0 = device.createBindGroup({
+    label: 'warmup-char-bg0',
+    layout: base.bgl0,
+    entries: [
+      { binding: 0, resource: { buffer: frameBuf } },
+      { binding: 1, resource: { buffer: instBuf } },
+      { binding: 2, resource: { buffer: jointBuf } },
+      { binding: 3, resource: { buffer: jointBuf } },
+    ],
+  })
+  const bg1 = device.createBindGroup({
+    label: 'warmup-char-bg1',
+    layout: base.bgl1,
+    entries: [
+      { binding: 0, resource: { buffer: march.globals } },
+      { binding: 1, resource: march.sun.all },
+      { binding: 2, resource: panesTex.createView() },
+      { binding: 3, resource: { buffer: march.localLights.buffer } },
+      { binding: 4, resource: { buffer: dyn.uniform } },
+      { binding: 5, resource: dyn.view },
+      { binding: 6, resource: dyn.sampler },
+      { binding: 7, resource: { buffer: giBuf } },
+      { binding: 8, resource: tex2dView },
+    ],
+  })
+  const bg2 = device.createBindGroup({
+    label: 'warmup-char-bg2',
+    layout: base.bgl2,
+    entries: [
+      { binding: 0, resource: { buffer: matBuf } },
+      { binding: 1, resource: tex2dView },
+      { binding: 2, resource: tex2dView },
+      { binding: 3, resource: tex2dView },
+      { binding: 4, resource: samp },
+    ],
+  })
+  const drawBatch = (label: string, batch: readonly GPURenderPipeline[], colorAttachments: GPURenderPassColorAttachment[]) => {
+    const pass = encoder.beginRenderPass({
+      label,
+      colorAttachments,
+      depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+    })
+    pass.setBindGroup(0, bg0)
+    pass.setBindGroup(1, bg1)
+    pass.setBindGroup(2, bg2)
+    pass.setVertexBuffer(0, vbo0)
+    pass.setVertexBuffer(1, vbo1)
+    pass.setVertexBuffer(2, vbo2)
+    for (let i = 0; i < batch.length; i++) {
+      pass.setPipeline(batch[i])
+      pass.draw(3, 1)
+    }
+    pass.end()
+  }
+  if (velPipes.length > 0) {
+    drawBatch('warmup-char-vel', velPipes, [
+      { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+      { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+    ])
+  }
+  if (litPipes.length > 0) {
+    drawBatch('warmup-char-lit', litPipes, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+  }
+  return true
 }
 
 interface CharGpuState {

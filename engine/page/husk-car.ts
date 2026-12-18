@@ -516,6 +516,20 @@ export interface HuskStreetPass {
   demoteToLod2?(name: string): boolean
   /** Releases GPU resources for all loaded models (#1495). */
   unload?(): void
+  /** Exercises compiled HSK1 solid + carved lit/glass pipelines on hidden warmup targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+    world: { readonly globals: GPUBuffer; readonly sunMap: GPUTextureView; readonly localLights: GPUBuffer },
+    format: GPUTextureFormat,
+    tubeLights: GPUBuffer,
+    knobs: GPUBuffer,
+  ): boolean
 }
 
 let current: HuskStreetPass | null = null

@@ -1775,6 +1775,16 @@ export interface People {
   /** Records skinned character albedo-demodulation aux draws into `march.surfaceAuxView` when TSR is active. */
   recordAux(pass: GPURenderPassEncoder): void
   warm?(): Promise<void>
+  /** Exercises compiled `-vel` and colour people/shadow/sign/held-weapon pipelines without allocating the 8 MB sign sheet (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
   destroy?(): void
 }
 
@@ -2210,6 +2220,125 @@ export async function people(device: GPUDevice, format: GPUTextureFormat, march:
   let shadowPeopleCount = 0
   const self: People = {
     warm,
+    warmDraw(encoder, ctx) {
+      if (destroyed || !bodies || !bodiesVel || !shadows || !shadowsVel || !signed || !signedVel) return false
+      const dummyPanes = device.createTexture({ label: 'warmup-people-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const dummySign = device.createTexture({ label: 'warmup-people-sign', size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING })
+      const dummySampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+      ctx.deferDestroy(dummyPanes)
+      ctx.deferDestroy(dummySign)
+      const tmpLit = device.createBindGroup({
+        layout: bgl1,
+        entries: [
+          { binding: 0, resource: { buffer: march.globals } },
+          { binding: 1, resource: march.sun.all },
+          { binding: 2, resource: dummyPanes.createView() },
+          { binding: 3, resource: { buffer: march.localLights.buffer } },
+        ],
+      })
+      const tmpSignBg = device.createBindGroup({
+        layout: signBgl1,
+        entries: [
+          { binding: 0, resource: dummySign.createView() },
+          { binding: 1, resource: dummySampler },
+        ],
+      })
+      let tmpWeaponVbo: GPUBuffer | null = null
+      let tmpGlbVbo: GPUBuffer | null = null
+      let tmpGlbIbo: GPUBuffer | null = null
+      let tmpGlbMatBg: GPUBindGroup | null = null
+      if (weapons || weaponsVel) {
+        tmpWeaponVbo = device.createBuffer({ label: 'warmup-weapon-vbo', size: 3 * WEAPON_VERTEX_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
+        ctx.deferDestroy(tmpWeaponVbo)
+      }
+      if (weaponsGlb || weaponsGlbVel || weaponsGlbBlend || weaponsGlbBlendVel) {
+        tmpGlbVbo = device.createBuffer({ label: 'warmup-weapon-glb-vbo', size: 3 * WEAPON_GLB_VERTEX_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
+        tmpGlbIbo = device.createBuffer({ label: 'warmup-weapon-glb-ibo', size: 12, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+        const tmpMatBuf = device.createBuffer({ label: 'warmup-weapon-glb-mat', size: 48, usage: GPUBufferUsage.UNIFORM })
+        device.queue.writeBuffer(tmpGlbIbo, 0, new Uint32Array([0, 1, 2]))
+        ctx.deferDestroy(tmpGlbVbo)
+        ctx.deferDestroy(tmpGlbIbo)
+        ctx.deferDestroy(tmpMatBuf)
+        tmpGlbMatBg = device.createBindGroup({
+          layout: bglWeaponMat,
+          entries: [
+            { binding: 0, resource: { buffer: tmpMatBuf } },
+            { binding: 1, resource: dummySign.createView() },
+            { binding: 2, resource: dummySign.createView() },
+            { binding: 3, resource: dummySampler },
+          ],
+        })
+      }
+      const runMode = (
+        label: string,
+        colorAttachments: GPURenderPassColorAttachment[],
+        pBody: GPURenderPipeline,
+        pShadow: GPURenderPipeline,
+        pSign: GPURenderPipeline,
+        pWeapon: GPURenderPipeline | null,
+        pGlb: GPURenderPipeline | null,
+        pGlbBlend: GPURenderPipeline | null,
+      ) => {
+        const pass = encoder.beginRenderPass({
+          label,
+          colorAttachments,
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        pass.setBindGroup(0, view0)
+        pass.setBindGroup(1, tmpLit)
+        pass.setPipeline(pShadow)
+        pass.setVertexBuffer(0, lain)
+        pass.draw(6, 1)
+        pass.setPipeline(pBody)
+        pass.setVertexBuffer(0, boxes)
+        pass.setVertexBuffer(1, boxPersonBuf)
+        pass.draw(36, 1)
+        if (pWeapon && tmpWeaponVbo) {
+          pass.setPipeline(pWeapon)
+          pass.setVertexBuffer(0, tmpWeaponVbo)
+          pass.setVertexBuffer(1, weaponInstanceBuffer)
+          pass.draw(3, 1)
+        }
+        if (tmpGlbVbo && tmpGlbIbo && tmpGlbMatBg) {
+          if (pGlb) {
+            pass.setPipeline(pGlb)
+            pass.setBindGroup(2, tmpGlbMatBg)
+            pass.setVertexBuffer(0, tmpGlbVbo)
+            pass.setVertexBuffer(1, weaponInstanceBuffer)
+            pass.setIndexBuffer(tmpGlbIbo, 'uint32')
+            pass.drawIndexed(3, 1)
+          }
+          if (pGlbBlend) {
+            pass.setPipeline(pGlbBlend)
+            pass.setBindGroup(2, tmpGlbMatBg)
+            pass.setVertexBuffer(0, tmpGlbVbo)
+            pass.setVertexBuffer(1, weaponInstanceBuffer)
+            pass.setIndexBuffer(tmpGlbIbo, 'uint32')
+            pass.drawIndexed(3, 1)
+          }
+        }
+        pass.setPipeline(pSign)
+        pass.setBindGroup(0, signView)
+        pass.setBindGroup(1, tmpSignBg)
+        pass.setVertexBuffer(0, boards)
+        pass.draw(6, 1)
+        pass.end()
+      }
+      runMode(
+        'warmup-people-vel',
+        [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ],
+        bodiesVel, shadowsVel, signedVel, weaponsVel, weaponsGlbVel, weaponsGlbBlendVel,
+      )
+      runMode(
+        'warmup-people',
+        [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        bodies, shadows, signed, weapons, weaponsGlb, weaponsGlbBlend,
+      )
+      return true
+    },
     from: [],
     drawn,
     characters: null,

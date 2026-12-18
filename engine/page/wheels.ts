@@ -652,6 +652,16 @@ export interface Wheels {
   /** Per-vehicle runtime wheel states for checks and debugging. */
   readonly state: ReadonlyMap<number, { steer: number; wheels: readonly WheelDebug[]; surface: VehicleSurface }>
   warm?(): Promise<void>
+  /** Exercises `wheels-vel` and `wheels` pipelines on hidden warmup targets without mutating vehicle state (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 const turned = (q: readonly number[], v: readonly number[]): [number, number, number] => {
@@ -2451,6 +2461,45 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
       pass.setScissorRect(0, 0, to.size[0], to.size[1])
       self.record(pass)
       pass.end()
+    },
+    warmDraw(encoder, ctx) {
+      if (!pipeline || !pipelineVel) return false
+      const vbuf = device.createBuffer({ label: 'warmup-wheels-vbo', size: 3 * VERT_FLOATS * 4, usage: GPUBufferUsage.VERTEX })
+      const ibuf = device.createBuffer({ label: 'warmup-wheels-ibo', size: 8, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(ibuf, 0, new Uint16Array([0, 1, 2, 0]))
+      ctx.deferDestroy(vbuf)
+      ctx.deferDestroy(ibuf)
+      const wGroup = worldGroup()
+      const velPass = encoder.beginRenderPass({
+        label: 'warmup-wheels-vel',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      velPass.setPipeline(pipelineVel)
+      velPass.setBindGroup(0, bind, [0])
+      velPass.setBindGroup(1, wGroup)
+      velPass.setVertexBuffer(0, vbuf)
+      velPass.setVertexBuffer(1, instBuf)
+      velPass.setIndexBuffer(ibuf, 'uint16')
+      velPass.drawIndexed(3, 1)
+      velPass.end()
+      const colPass = encoder.beginRenderPass({
+        label: 'warmup-wheels',
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      colPass.setPipeline(pipeline)
+      colPass.setBindGroup(0, bind, [0])
+      colPass.setBindGroup(1, wGroup)
+      colPass.setVertexBuffer(0, vbuf)
+      colPass.setVertexBuffer(1, instBuf)
+      colPass.setIndexBuffer(ibuf, 'uint16')
+      colPass.drawIndexed(3, 1)
+      colPass.end()
+      return true
     },
   }
   return self
