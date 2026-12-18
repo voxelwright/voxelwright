@@ -24,6 +24,7 @@ import { join, posix } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
 import { badgeHashes, createRunner, gateRows } from '../factory/runner.mjs'
 import { generatedPicture } from '../factory/agy.mjs'
+import { checkLiveResourceHeadroom, checkLocalMeshPrereqs, normalizeLocalMeshParams, probeLiveResources, runLocalMesh, validateCanonicalGlb } from '../factory/local-mesh.mjs'
 import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
 import { QUEUE } from '../factory/fal.mjs'
@@ -49,9 +50,30 @@ const carLocal = resolveWorkflow('car-local', undefined, () => null)
 assert.equal(estimate(carLocal).total, 0, 'car-local has zero fal cost')
 assert.equal(estimate(carLocal).paid, 0, 'car-local has zero paid fal calls')
 assert.equal(estimate(carLocal).subscription, 3, 'car-local uses subscription image steps')
-assert.equal(estimate(carLocal).dropIn, 1, 'car-local expects an imported local mesh')
-assert.equal(carLocal.nodes.find((n) => n.id === 'mesh').provider, 'import')
+assert.equal(estimate(carLocal).local, 1, 'car-local runs one automated local GPU mesh step')
+assert.equal(estimate(carLocal).dropIn, 0, 'car-local needs no manual mesh drop-in')
+const localMeshNode = carLocal.nodes.find((n) => n.id === 'mesh')
+assert.equal(localMeshNode.provider, 'local')
+assert.equal(localMeshNode.model, 'pixal3d-geom')
+assert.equal(localMeshNode.slot, 'heavy')
+assert.equal(localMeshNode.params.resolution, 1536)
+assert.equal(localMeshNode.params.fovDeg, 20)
+assert.equal(localMeshNode.params.seed, 42)
+assert.equal(localMeshNode.params.sparseProjection, true)
+assert.equal(localMeshNode.params.lowVram, true)
+assert.equal(localMeshNode.params.stripInnerShell, 'auto')
+assert.equal(localMeshNode.params.blenderClean, true)
+assert.equal(localMeshNode.params.blenderThreads, 4)
 assert.ok(carLocal.nodes.every((n) => n.provider !== 'fal'), 'car-local has zero fal fallback')
+const localAsmArgs = carLocal.nodes.find((n) => n.id === 'assemble').args
+assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'xatlas', 'car-local assemble uses --reduce xatlas')
+const carLocalReplay = resolveWorkflow('car-local-replay', undefined, () => null)
+assert.equal(estimate(carLocalReplay).total, 0, 'car-local-replay has zero fal cost')
+assert.equal(estimate(carLocalReplay).paid, 0)
+assert.equal(estimate(carLocalReplay).subscription, 0)
+assert.equal(estimate(carLocalReplay).local, 0)
+assert.equal(carLocalReplay.nodes.find((n) => n.id === 'mesh').provider, 'import')
+assert.ok(carLocalReplay.nodes.every((n) => n.provider !== 'fal' && n.provider !== 'agy'), 'car-local-replay is strictly offline import')
 const { args: asmArgs, deps: asmDeps } = car.nodes.find(n => n.id === 'assemble')
 // The queue may skip the entire assembler. Each renderer input must also
 // invalidate the outer step, or a shader edit can leave old pictures valid.
@@ -81,7 +103,13 @@ assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'cut').program = 'engine/
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{nowheels.image}'] }).some((f) => f.includes('is no earlier node')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'sheet').images = ['{badge.image}'] }).some((f) => f.includes('runs only when')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'no-such-model' }).some((f) => f.includes('is none of')))
-ok('a missing program, a step read before it runs, an optional step read by a plain one and an unknown model each fault')
+const brokenLocal = (f) => { const w = structuredClone(carLocal); f(w); return workflowFaults(w) }
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'tripo-h35' }).some((f) => f.includes('is none of')))
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.resolution = 100 }).some((f) => f.includes('resolution')))
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.fovDeg = 0 }).some((f) => f.includes('fovDeg')))
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.stripInnerShell = 'bogus' }).some((f) => f.includes('stripInnerShell')))
+assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'pixal3d-geom' }).some((f) => f.includes('is none of')))
+ok('a missing program, a step read before it runs, an optional step read by a plain one, bad local params and mismatched provider/models each fault')
 
 { // A job's or a step's status is also a class on its pill, dot or row: a rule that starts with a status name styles
   // every element with that status. `.review` once laid out the review panel and stretched every "ready for review" pill.
@@ -856,45 +884,574 @@ try {
   assert.equal(calls.length, 8, 'plain retry must not replay the interrupted edit')
   ok('subscription is disabled offline, edits overlap, image metadata persists/reconciles across reload/retry, mask-only changes reuse the mesh and restart cannot send twice')
 
-  // Deliverable 2: car-local workflow validates, imports local mesh, and cannot submit a paid fal request.
+  // ---- #1970 local Pixal3D mesh provider: prereqs, heavy.mjs orchestration, provenance, failure/interruption & replay ----
+  const makeCanonicalGlb = (tag = 'ok', { webp = false, missingNormal = false } = {}) => {
+    const pos = Buffer.from(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer)
+    const nrm = Buffer.from(new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]).buffer)
+    const uv = Buffer.from(new Float32Array([0, 0, 1, 0, 0, 1]).buffer)
+    const idx = Buffer.from(new Uint32Array([0, 1, 2]).buffer)
+    const imgBytes = Buffer.concat([PNG, Buffer.from(tag)])
+    const pad4 = (b) => (b.length % 4 ? Buffer.concat([b, Buffer.alloc(4 - (b.length % 4))]) : b)
+    const parts = []
+    const bvs = []
+    let off = 0
+    const put = (b) => {
+      const p = pad4(b)
+      const i = bvs.length
+      bvs.push({ buffer: 0, byteOffset: off, byteLength: b.length })
+      parts.push(p)
+      off += p.length
+      return i
+    }
+    const attrs = { POSITION: 0, TEXCOORD_0: 2 }
+    if (!missingNormal) attrs.NORMAL = 1
+    const gltf = {
+      asset: { version: '2.0', generator: 'factory-test' },
+      ...(webp ? { extensionsUsed: ['EXT_texture_webp'] } : {}),
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: 'body', mesh: 0 }],
+      meshes: [{ name: 'body', primitives: [{ attributes: attrs, indices: 3, material: 0 }] }],
+      materials: [{ name: 'body', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } }],
+      textures: [{ source: 0 }],
+      images: [{ bufferView: 4, mimeType: webp ? 'image/webp' : 'image/png' }],
+      accessors: [
+        { bufferView: put(pos), componentType: 5126, count: 3, type: 'VEC3', min: [0, 0, 0], max: [1, 1, 0] },
+        { bufferView: put(nrm), componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: put(uv), componentType: 5126, count: 3, type: 'VEC2' },
+        { bufferView: put(idx), componentType: 5125, count: 3, type: 'SCALAR' },
+      ],
+      bufferViews: [...bvs],
+      buffers: [{ byteLength: 0 }],
+    }
+    gltf.images[0].bufferView = put(imgBytes)
+    gltf.bufferViews = bvs
+    const bin = Buffer.concat(parts)
+    gltf.buffers[0].byteLength = bin.length
+    let js = Buffer.from(JSON.stringify(gltf), 'utf8')
+    if (js.length % 4) js = Buffer.concat([js, Buffer.alloc(4 - (js.length % 4), 0x20)])
+    const header = Buffer.alloc(20)
+    header.write('glTF', 0, 'ascii')
+    header.writeUInt32LE(2, 4)
+    header.writeUInt32LE(12 + 8 + js.length + 8 + bin.length, 8)
+    header.writeUInt32LE(js.length, 12)
+    header.writeUInt32LE(0x4E4F534A, 16)
+    const binHead = Buffer.alloc(8)
+    binHead.writeUInt32LE(bin.length, 0)
+    binHead.writeUInt32LE(0x004E4942, 4)
+    return Buffer.concat([header, js, binHead, bin])
+  }
+
+  // Canonical GLB validator accepts valid PNG GLB and rejects corrupt, WebP, or bare GLBs.
+  const validGlb = makeCanonicalGlb('v1')
+  const glbCheck = validateCanonicalGlb(validGlb)
+  assert.equal(glbCheck.vertices, 3)
+  assert.equal(glbCheck.triangles, 1)
+  assert.equal(glbCheck.mimeType, 'image/png')
+  assert.throws(() => validateCanonicalGlb(Buffer.from('not-a-glb')), /not a valid GLB/)
+  assert.throws(() => validateCanonicalGlb(makeCanonicalGlb('webp', { webp: true })), /EXT_texture_webp/)
+  assert.throws(() => validateCanonicalGlb(makeCanonicalGlb('bare', { missingNormal: true })), /NORMAL/)
+  assert.throws(() => validateCanonicalGlb(validGlb.subarray(0, validGlb.length - 8)), /header mismatch/)
+
+  // Real pixal_prepare_views.py check when assembler Python is present (CPU-only, negligible RAM).
+  if (existsSync(python)) {
+    const pvDir = mkdtempSync(join(data, 'pixal-views-test-'))
+    const pvIn = join(pvDir, 'in'), pvOut = join(pvDir, 'out')
+    mkdirSync(pvIn, { recursive: true })
+    const mkViews = `
+import sys
+from PIL import Image, ImageDraw
+d = sys.argv[1]
+for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853, 397, (45, 93, 800, 312)), ('rear', 491, 359, (110, 54, 444, 270)), ('right', 853, 359, (46, 57, 802, 277))):
+    im = Image.new('RGB', (w, h), (128, 128, 128))
+    ImageDraw.Draw(im).rectangle(rect, fill=(210, 40, 40))
+    im.save(d + '/' + name + '.png')
+`
+    const madeV = spawnSync(python, ['-I', '-c', mkViews, pvIn], { encoding: 'utf8' })
+    assert.equal(madeV.status, 0, madeV.stderr)
+    const prepRun = spawnSync(python, ['-I', '-B', join(here, '../factory/programs/pixal_prepare_views.py'), pvIn, pvOut, '--fov-deg', '20'], { encoding: 'utf8' })
+    assert.equal(prepRun.status, 0, prepRun.stderr)
+    const tf = JSON.parse(readFileSync(join(pvOut, 'transforms.json'), 'utf8'))
+    assert.equal(tf.frames.length, 4)
+    assert.ok(Math.abs(tf.camera_angle_x - (20 * Math.PI) / 180) < 1e-9)
+    assert.ok(Math.abs(Math.abs(tf.frames[0].transform_matrix[1][3]) - 3.119205) < 1e-4)
+    for (const f of tf.frames) assert.ok(existsSync(join(pvOut, f.file_path)))
+    ok('pixal_prepare_views.py produces 4 centered RGBA views and canonical set-a transforms.json (fov=20, d=3.119)')
+  }
+
+  // Prerequisite failure fails fast with actionable message and zero execCmd invocations.
+  const stubRoot = mkdtempSync(join(data, 'local-prereq-'))
+  const stubViews = join(stubRoot, 'views')
+  mkdirSync(stubViews, { recursive: true })
+  for (const v of ['front', 'left', 'rear', 'right']) writeFileSync(join(stubViews, `${v}.png`), PNG)
+  const missingCfg = {
+    localMeshPython: join(stubRoot, 'missing-venv/bin/python'),
+    localMeshModel: join(stubRoot, 'missing-model'),
+    localMeshPixalDir: join(stubRoot, 'missing-pixal'),
+    localMeshNafDir: join(stubRoot, 'missing-naf'),
+    python: join(stubRoot, 'missing-asm/bin/python'),
+    blender: join(stubRoot, 'missing-blender'),
+  }
+  const preFail = checkLocalMeshPrereqs({ config: missingCfg, viewsDir: stubViews })
+  assert.equal(preFail.ok, false)
+  assert.ok(preFail.missing.some((m) => m.name.includes('Pixal3D zero-nvdiffrast venv')))
+  let execCallsOnFail = 0
+  await assert.rejects(
+    runLocalMesh({
+      model: 'pixal3d-geom',
+      params: localMeshNode.params,
+      viewsDir: stubViews,
+      outDir: join(stubRoot, 'out-missing'),
+      config: missingCfg,
+      execCmd: async () => { execCallsOnFail++; return { code: 0, stdout: '', stderr: '' } },
+    }),
+    /missing prerequisites.*VW_LOCAL_MESH_PYTHON.*No paid fallback will be attempted/,
+  )
+  assert.equal(execCallsOnFail, 0, 'missing prerequisites must fail before running any command')
+
+  // Direct runLocalMesh test with stubbed execCmd: verifies heavy.mjs submit ml --exclusive + wait (with 124 poll)
+  // + repair_geom + canonical_import + blender_clean + provenance, plus failure/nvdiffrast/corrupt/cancel cleanup!
+  const fakeEnvRoot = join(stubRoot, 'fake-install')
+  const fakeCfg = {
+    localMeshPython: join(fakeEnvRoot, 'venv-clean/bin/python'),
+    localMeshModel: join(fakeEnvRoot, 'model'),
+    localMeshPixalDir: join(fakeEnvRoot, 'Pixal3D'),
+    localMeshNafDir: join(fakeEnvRoot, 'NAF'),
+    localMeshHome: join(fakeEnvRoot, 'home'),
+    python: join(fakeEnvRoot, 'asm-venv/bin/python'),
+    blender: join(fakeEnvRoot, 'blender'),
+    systemPython: join(fakeEnvRoot, 'python3'),
+  }
+  for (const d of [join(fakeEnvRoot, 'venv-clean/bin'), fakeCfg.localMeshModel, fakeCfg.localMeshPixalDir, fakeCfg.localMeshNafDir, join(fakeEnvRoot, 'asm-venv/bin')]) {
+    mkdirSync(d, { recursive: true })
+  }
+  for (const f of [fakeCfg.localMeshPython, join(fakeCfg.localMeshPixalDir, 'inference_mv.py'), fakeCfg.python, fakeCfg.blender, fakeCfg.systemPython]) {
+    writeFileSync(f, '')
+  }
+  const fakePipelineJson = join(fakeCfg.localMeshModel, 'pipeline_mv.json')
+  writeFileSync(fakePipelineJson, JSON.stringify({ args: { rembg_model: { name: 'BiRefNet' } } }))
+  const rembgFail = checkLocalMeshPrereqs({ config: fakeCfg, viewsDir: stubViews })
+  assert.equal(rembgFail.ok, false, 'unpatched pipeline_mv.json with rembg_model must be rejected')
+  assert.ok(rembgFail.missing.some((m) => m.name.includes('rembg_model')))
+  writeFileSync(fakePipelineJson, JSON.stringify({ args: { rembg_model: null } }))
+
+  function healthyResources() {
+    return {
+      memAvailableMiB: 16384,
+      swapFreeMiB: 8192,
+      cgroupCurrentMiB: 4096,
+      cgroupLimitMiB: 22528,
+      cgroupHeadroomMiB: 18432,
+      psiSomeAvg10: 0.4,
+      psiLine: 'some avg10=0.40 avg60=0.20 avg300=0.10 total=100',
+      vramFreeMiB: 21500,
+      vramTotalMiB: 24564,
+      vramUsedMiB: 3064,
+    }
+  }
+
+  // Live host RAM (/proc/meminfo + cgroup + PSI) and nvidia-smi VRAM preflight checks (100% mocked, zero GPU).
+  {
+    const parsed = probeLiveResources({
+      readText: (p) => {
+        if (p === '/proc/meminfo') return 'MemTotal: 32768000 kB\nMemAvailable: 14336000 kB\nSwapFree: 4096000 kB\n'
+        if (p === '/proc/self/cgroup') return '0::/user.slice/app-t3code-agents.slice/agent.scope\n'
+        if (p.endsWith('/memory.current')) return String(14 * 1024 * 1024 * 1024)
+        if (p.endsWith('/memory.stat')) return 'anon 8589934592\ninactive_file 6442450944\n'
+        if (p.endsWith('/memory.high')) return String(22 * 1024 * 1024 * 1024)
+        if (p.endsWith('/memory.max')) return String(26 * 1024 * 1024 * 1024)
+        if (p === '/proc/pressure/memory') return 'some avg10=1.25 avg60=0.50 avg300=0.10 total=42\n'
+        throw new Error(`unexpected read ${p}`)
+      },
+      queryVram: () => ({ freeMiB: 21000, totalMiB: 24564, usedMiB: 3564 }),
+    })
+    assert.equal(parsed.memAvailableMiB, 14000)
+    assert.equal(parsed.cgroupInactiveFileMiB, 6144)
+    assert.equal(parsed.cgroupHeadroomMiB, 14336, 'cgroup headroom subtracts reclaimable inactive_file cache')
+    assert.equal(parsed.psiSomeAvg10, 1.25)
+    assert.equal(parsed.vramFreeMiB, 21000)
+    assert.equal(checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => parsed }).ok, true)
+
+    // Unsafe 16-19 GiB VRAM window must be refused for a 20,000 MiB job, and minFreeVramMb < vramMb rejected.
+    for (const unsafeVram of [16000, 18500, 19500]) {
+      const check = checkLiveResourceHeadroom({
+        params: localMeshNode.params,
+        probe: () => ({ ...healthyResources(), vramFreeMiB: unsafeVram }),
+      })
+      assert.equal(check.ok, false, `unsafe ${unsafeVram} MiB free VRAM must be refused`)
+      assert.ok(check.problems.some((s) => s.includes(`${unsafeVram} MiB GPU VRAM free`)))
+    }
+    assert.equal(
+      checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => ({ ...healthyResources(), vramFreeMiB: 20500 }) }).ok,
+      true,
+      '20500 MiB free VRAM meets threshold',
+    )
+    assert.throws(
+      () => normalizeLocalMeshParams({ vramMb: 20000, minFreeVramMb: 16000 }),
+      /minFreeVramMb \(16000\) must be >= vramMb \(20000\)/,
+    )
+
+    // Low VRAM blocks submission before heavy.mjs is invoked.
+    let calledOnLowVram = 0
+    await assert.rejects(
+      runLocalMesh({
+        model: 'pixal3d-geom',
+        params: localMeshNode.params,
+        viewsDir: stubViews,
+        outDir: join(stubRoot, 'out-low-vram'),
+        config: fakeCfg,
+        probeResources: () => ({ ...healthyResources(), vramFreeMiB: 9000 }),
+        execCmd: async () => { calledOnLowVram++; return { code: 0, stdout: '', stderr: '' } },
+      }),
+      (err) => err.retryable === true && /only 9000 MiB GPU VRAM free/.test(err.message) && /no paid fallback/.test(err.message),
+    )
+    assert.equal(calledOnLowVram, 0, 'low VRAM preflight must block before heavy.mjs submit')
+
+    // Low host RAM blocks submission before heavy.mjs is invoked.
+    await assert.rejects(
+      runLocalMesh({
+        model: 'pixal3d-geom',
+        params: localMeshNode.params,
+        viewsDir: stubViews,
+        outDir: join(stubRoot, 'out-low-ram'),
+        config: fakeCfg,
+        probeResources: () => ({ ...healthyResources(), memAvailableMiB: 4096 }),
+        execCmd: async () => { throw new Error('should not execute on low RAM') },
+      }),
+      (err) => err.retryable === true && /only 4096 MiB host RAM available/.test(err.message),
+    )
+
+    // Low cgroup headroom and high memory PSI each block submission.
+    const cgCheck = checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => ({ ...healthyResources(), cgroupHeadroomMiB: 3000 }) })
+    assert.equal(cgCheck.ok, false)
+    assert.ok(cgCheck.problems.some((s) => s.includes('cgroup memory headroom')))
+    const psiCheck = checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => ({ ...healthyResources(), psiSomeAvg10: 42.5 }) })
+    assert.equal(psiCheck.ok, false)
+    assert.ok(psiCheck.problems.some((s) => s.includes('PSI')))
+    const noGpuCheck = checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => ({ ...healthyResources(), vramFreeMiB: null }) })
+    assert.equal(noGpuCheck.ok, false)
+    assert.ok(noGpuCheck.problems.some((s) => s.includes('nvidia-smi')))
+  }
+
+  const runStubbedLocal = async (scenario = 'ok', abortCtrl = null) => {
+    const outDir = join(stubRoot, `out-${scenario}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
+    const commands = []
+    let waitPolls = 0
+    const execCmd = async (cmd, args, opts = {}) => {
+      commands.push({ cmd, args })
+      if (args.some((a) => String(a).endsWith('pixal_prepare_views.py'))) {
+        const dst = args[args.length - 3]
+        mkdirSync(dst, { recursive: true })
+        writeFileSync(join(dst, 'views-meta.json'), JSON.stringify({ fov_deg: 20, camera_distance: 3.119205, seconds: 0.4 }))
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+      if (args[1] === 'submit' && args[2] === 'ml') {
+        assert.ok(args.includes('--exclusive'), 'GPU ML job must be submitted with --exclusive')
+        assert.ok(args.includes('--vram') && args[args.indexOf('--vram') + 1] === '20000')
+        return { code: 0, stdout: JSON.stringify({ id: 'heavy-ml-123' }) + '\n', stderr: '' }
+      }
+      if (args[1] === 'wait' && args[2] === 'heavy-ml-123') {
+        waitPolls++
+        if (scenario === 'cancel') {
+          abortCtrl.abort()
+          return { code: 143, stdout: '', stderr: 'terminated' }
+        }
+        if (waitPolls === 1) return { code: 124, stdout: 'still going', stderr: '' }
+        if (scenario === 'gpu-fail') return { code: 3, stdout: '', stderr: 'only 8000 MiB of GPU video memory free' }
+        const gpuDir = join(outDir, 'gpu')
+        writeFileSync(join(gpuDir, 'c-shell.glb'), GLB)
+        writeFileSync(join(gpuDir, 'run.json'), JSON.stringify({
+          requested_resolution: 1536,
+          actual_resolution: 1536,
+          tokens: 22618,
+          ss_tokens: 2147,
+          generate_s: 66.5,
+          torch_peak_MiB: 7225,
+          host: { VmHWM: 20468, VmSwap: 512 },
+          forbidden_modules: scenario === 'nvdiffrast' ? ['nvdiffrast.torch'] : [],
+          nvdiffrast_spec: scenario === 'nvdiffrast' ? 'ModuleSpec(name="nvdiffrast")' : 'None',
+          files: { 'a-raw.glb': 'a'.repeat(64), 'shape-latent.npz': 'b'.repeat(64) },
+        }))
+        writeFileSync(join(gpuDir, 'c-shell.json'), JSON.stringify({
+          resolution: 1536,
+          seconds: 5.2,
+          sha256: 'c'.repeat(64),
+          nvdiff_modules: [],
+        }))
+        writeFileSync(join(gpuDir, 'gpu-report.json'), JSON.stringify({
+          geom: { seconds: 68.1, process_peak_MiB: 11200, card_peak_MiB: 13200 },
+          shell: { seconds: 5.2, process_peak_MiB: 6400, card_peak_MiB: 8200 },
+          process_peak_MiB: 11200,
+          card_peak_MiB: 13200,
+        }))
+        return { code: 0, stdout: 'done', stderr: '' }
+      }
+      if (args[1] === 'cancel' && args[2] === 'heavy-ml-123') {
+        return { code: 0, stdout: 'cancelled', stderr: '' }
+      }
+      if (args.some((a) => String(a).endsWith('repair_geom.py'))) {
+        const outGlb = args[args.length - 3]
+        const rep = args[args.length - 1]
+        writeFileSync(outGlb, GLB)
+        writeFileSync(rep, JSON.stringify({ triangles_out: 998000, boundary_edges: 0, nonmanifold_edges: 0, seconds: 2.8 }))
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+      if (args.some((a) => String(a).endsWith('canonical_import.py'))) {
+        assert.ok(args.includes('--nose=-z') && args.includes('--strip-inner-shell') && args.includes('--views'))
+        const outGlb = args[args.indexOf('--views') - 1]
+        const rep = args[args.indexOf('--report') + 1]
+        writeFileSync(outGlb, validGlb)
+        writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 4.1 }))
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+      if (args.some((a) => String(a).endsWith('blender_clean.py'))) {
+        const dash = args.indexOf('--')
+        const outGlb = args[dash + 2]
+        const rep = args[args.indexOf('--report') + 1]
+        writeFileSync(outGlb, scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
+        writeFileSync(rep, JSON.stringify({ after: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 6.4 }))
+        return { code: 0, stdout: '{}', stderr: '' }
+      }
+      throw new Error(`unexpected command: ${cmd} ${args.join(' ')}`)
+    }
+    const res = await runLocalMesh({
+      model: 'pixal3d-geom',
+      params: localMeshNode.params,
+      viewsDir: stubViews,
+      outDir,
+      config: fakeCfg,
+      signal: abortCtrl?.signal,
+      probeResources: healthyResources,
+      execCmd,
+    })
+    return { res, outDir, commands }
+  }
+
+  const goodLocal = await runStubbedLocal('ok')
+  assert.ok(existsSync(join(goodLocal.outDir, 'raw.glb')))
+  assert.ok(!existsSync(join(goodLocal.outDir, 'raw.glb.part')))
+  assert.equal(goodLocal.res.sha256, glbCheck.sha256)
+  assert.equal(goodLocal.res.provenance.model, 'pixal3d-geom')
+  assert.equal(goodLocal.res.provenance.seed, 42)
+  assert.equal(goodLocal.res.provenance.requestedResolution, 1536)
+  assert.equal(goodLocal.res.provenance.actualResolution, 1536)
+  assert.equal(goodLocal.res.provenance.zeroNvdiffrast, true)
+  assert.equal(goodLocal.res.provenance.heavyJobId, 'heavy-ml-123')
+  assert.equal(goodLocal.res.provenance.preflight.vramFreeMiB, 21500)
+  assert.equal(goodLocal.res.provenance.preflight.memAvailableMiB, 16384)
+  assert.equal(goodLocal.res.provenance.ramPeakMiB, 20468)
+  assert.equal(goodLocal.res.provenance.vramPeakMiB, 11200)
+  assert.ok(Array.isArray(goodLocal.res.provenance.licenceChain) && goodLocal.res.provenance.licenceChain.length >= 5)
+  assert.equal(goodLocal.res.provenance.timings.geomS, 66.5)
+  assert.equal(goodLocal.res.provenance.timings.shellS, 5.2)
+  assert.equal(goodLocal.res.provenance.timings.blenderCleanS, 6.4)
+  assert.deepEqual(JSON.parse(readFileSync(join(goodLocal.outDir, 'provenance.json'), 'utf8')).sha256, glbCheck.sha256)
+
+  await assert.rejects(runStubbedLocal('gpu-fail'), /exited 3[\s\S]*8000 MiB/)
+  await assert.rejects(runStubbedLocal('nvdiffrast'), /zero-nvdiffrast policy/)
+  await assert.rejects(runStubbedLocal('corrupt-glb'), /not a valid GLB/)
+  const cancelCtrl = new AbortController()
+  let cancelledHeavy = false
+  const cancelOut = join(stubRoot, 'out-cancel-check')
+  await assert.rejects(
+    runLocalMesh({
+      model: 'pixal3d-geom',
+      params: localMeshNode.params,
+      viewsDir: stubViews,
+      outDir: cancelOut,
+      config: fakeCfg,
+      signal: cancelCtrl.signal,
+      probeResources: healthyResources,
+      execCmd: async (_cmd, args) => {
+        if (args.some((a) => String(a).endsWith('pixal_prepare_views.py'))) {
+          const dst = args[args.length - 3]
+          mkdirSync(dst, { recursive: true })
+          writeFileSync(join(dst, 'views-meta.json'), JSON.stringify({ fov_deg: 20, camera_distance: 3.119205, seconds: 0.1 }))
+          return { code: 0, stdout: '{}', stderr: '' }
+        }
+        if (args[1] === 'submit') return { code: 0, stdout: JSON.stringify({ id: 'heavy-ml-cancel' }) + '\n', stderr: '' }
+        if (args[1] === 'wait') { cancelCtrl.abort(); return { code: 143, stdout: '', stderr: '' } }
+        if (args[1] === 'cancel' && args[2] === 'heavy-ml-cancel') { cancelledHeavy = true; return { code: 0, stdout: '', stderr: '' } }
+        return { code: 0, stdout: '', stderr: '' }
+      },
+    }),
+    /stopped/,
+  )
+  assert.equal(cancelledHeavy, true, 'aborting local mesh cancels the queued/running heavy.mjs ticket')
+  assert.ok(!existsSync(join(cancelOut, 'raw.glb')) && !existsSync(join(cancelOut, 'raw.glb.part')))
+  ok('local-mesh.mjs validates prereqs, serializes GPU via heavy.mjs --exclusive, enforces zero-nvdiffrast & canonical GLB, and cleans up on failure/cancel')
+
+  // End-to-end Runner tests for car-local (automated local provider, zero paid fal fallback, reload/reuse,
+  // step-key invalidation on param & view edits, failure/interruption reconciliation, and factory_step_import replay).
   const localBranch = structuredClone(carLocal)
   localBranch.nodes = localBranch.nodes.slice(0, 6)
   Object.assign(localBranch.nodes[4], { tool: 'node', program: 'engine/test/fixtures/factory/step.mjs',
     args: ['copy', '{nowheels.image}', '{dir}/views', '{key.image}'], out: { views: 'views' } })
   writeFileSync(join(bases, 'car-local.json'), JSON.stringify(localBranch))
+
+  const replayBranch = structuredClone(carLocalReplay)
+  replayBranch.nodes = replayBranch.nodes.slice(0, 6)
+  Object.assign(replayBranch.nodes[4], { tool: 'node', program: 'engine/test/fixtures/factory/step.mjs',
+    args: ['copy', '{nowheels.image}', '{dir}/views', '{key.image}'], out: { views: 'views' } })
+  writeFileSync(join(bases, 'car-local-replay.json'), JSON.stringify(replayBranch))
+
   const localData = join(data, 'car-local')
-  const localFactory = createFactory({
+  const forbidFetch = async (url) => { throw new Error(`car-local must never submit a paid fal request (tried ${url})`) }
+  let localMeshCalls = 0
+  let failLocalMesh = null
+  const localMeshProvider = async ({ model, params, outDir, outFile, onProgress }) => {
+    localMeshCalls++
+    onProgress({ phase: 'gpu_inference', heavyJobId: `stub-heavy-${localMeshCalls}` })
+    if (failLocalMesh) {
+      // Leave a partial file behind to verify runner cleans it up on failure.
+      writeFileSync(join(outDir, `${outFile}.part`), Buffer.from('partial-trash'))
+      throw new Error(failLocalMesh)
+    }
+    const bytes = makeCanonicalGlb(`seed-${params.seed}-call-${localMeshCalls}`)
+    const digest = sha256(bytes)
+    const outPath = join(outDir, outFile)
+    writeFileSync(outPath, bytes)
+    return {
+      glbPath: outPath,
+      sha256: digest,
+      provenance: {
+        provider: 'local',
+        model,
+        venv: fakeCfg.localMeshPython,
+        seed: params.seed,
+        requestedResolution: params.resolution,
+        actualResolution: params.resolution,
+        sha256: digest,
+        zeroNvdiffrast: true,
+        heavyJobId: `stub-heavy-${localMeshCalls}`,
+        licenceChain: [{ component: 'Pixal3D', licence: 'MIT' }],
+        timings: { prepareViewsS: 0.2, geomS: 64.0, shellS: 4.5, repairS: 2.8, canonicalImportS: 3.9, blenderCleanS: 5.1, totalS: 80.5 },
+      },
+    }
+  }
+
+  let localFactory = createFactory({
     data: localData,
     bases,
     keyFn: () => 'test-key',
-    fetchImpl: async (url) => { throw new Error(`car-local must never submit a paid fal request (tried ${url})`) },
-  })
-  const localRunner = createRunner({
-    store: localFactory.store,
-    bases,
-    keyFn: () => 'test-key',
-    fetchImpl: async (url) => { throw new Error(`car-local must never submit a paid fal request (tried ${url})`) },
+    fetchImpl: forbidFetch,
     imageProvider,
+    localMeshProvider,
   })
-  localRunner.recover()
-  const localJob = localRunner.createJob({ workflow: 'car-local', inputs: { photos: [localFactory.store.saveUpload(PNG).id] }, by: 'test' })
-  const untilLocal = async (want, ms = 20_000) => {
+  localFactory.runner.recover()
+
+  const untilLocal = async (jobId, want, ms = 20_000) => {
     const end = Date.now() + ms
     for (;;) {
-      const j = localRunner.job(localJob.id)
+      const j = localFactory.runner.job(jobId)
       if ([want].flat().includes(j.status)) return j
-      if (Date.now() > end) throw new Error(`car-local job ${localJob.id} is ${j.status}, not ${want}`)
+      if (Date.now() > end) throw new Error(`car-local job ${jobId} is ${j.status}, not ${want}:\n${j.events.map((e) => e.msg).join('\n')}`)
       await new Promise((r) => setTimeout(r, 50))
     }
   }
-  const waitingLocal = await untilLocal('waiting')
-  assert.equal(waitingLocal.nodes.mesh.status, 'waiting', 'car-local pauses for imported local mesh instead of calling fal')
-  const localGlbId = localFactory.store.saveUpload(GLB).id
-  localRunner.importStep(localJob.id, 'mesh', localGlbId, { by: 'test' })
-  const reviewLocal = await untilLocal('review')
-  assert.equal(reviewLocal.nodes.mesh.imported, localGlbId)
-  assert.equal(localRunner.summary(reviewLocal).cost, 0)
-  ok('car-local accepts an imported local mesh and cannot submit a paid fal request')
+
+  const localJob = localFactory.runner.createJob({ workflow: 'car-local', inputs: { photos: [localFactory.store.saveUpload(PNG).id] }, by: 'test' })
+  // Release the two parallel subscription edits from imageProvider
+  for (let t = Date.now(); releases.length < 2; await new Promise((r) => setTimeout(r, 10))) if (Date.now() - t > 5000) throw new Error('edits did not start')
+  releases.splice(0).forEach((r) => r())
+  const reviewLocal = await untilLocal(localJob.id, 'review')
+  assert.equal(localMeshCalls, 1)
+  assert.equal(localFactory.runner.summary(reviewLocal).cost, 0)
+  assert.equal(reviewLocal.nodes.mesh.provenance.model, 'pixal3d-geom')
+  assert.equal(reviewLocal.nodes.mesh.provenance.seed, 42)
+  assert.equal(reviewLocal.nodes.mesh.provenance.actualResolution, 1536)
+  assert.equal(reviewLocal.nodes.mesh.provenance.zeroNvdiffrast, true)
+  assert.equal(reviewLocal.nodes.mesh.sha256, reviewLocal.nodes.mesh.provenance.sha256)
+  assert.ok(existsSync(join(localFactory.runner.nodeDir(reviewLocal, 'mesh'), 'raw.glb')))
+
+  // Survives daemon reload and step reuse without rerunning local mesh; exposed via MCP factory_job.
+  localFactory = createFactory({ data: localData, bases, keyFn: () => 'test-key', fetchImpl: forbidFetch, imageProvider, localMeshProvider })
+  localFactory.runner.recover()
+  const reloadedLocal = localFactory.store.readJob(localJob.id)
+  assert.equal(reloadedLocal.nodes.mesh.provenance.actualResolution, 1536)
+  assert.equal(reloadedLocal.nodes.mesh.provenance.zeroNvdiffrast, true)
+  const mcpLocalRes = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'factory_job', arguments: { id: localJob.id } } }, {
+    data: localData,
+    daemon: { url: 'http://127.0.0.1:1/', token: 'x' },
+    fetchImpl: async () => new Response(JSON.stringify({ ...reloadedLocal, summary: localFactory.runner.summary(reloadedLocal) }), { status: 200 }),
+  })
+  const mcpLocalStep = JSON.parse(mcpLocalRes.result.content[0].text).steps.find((s) => s.id === 'mesh')
+  assert.equal(mcpLocalStep.provider, 'local')
+  assert.equal(mcpLocalStep.provenance.seed, 42)
+  assert.equal(mcpLocalStep.provenance.zeroNvdiffrast, true)
+  assert.ok(mcpLocalStep.log.endsWith('/nodes/mesh/log.txt'))
+
+  localFactory.runner.retry(localJob.id, { by: 'test' })
+  const reusedLocal = await untilLocal(localJob.id, 'review')
+  assert.equal(reusedLocal.nodes.mesh.reused, true)
+  assert.equal(localMeshCalls, 1, 'unchanged car-local retry reuses local mesh')
+  assert.equal(reusedLocal.nodes.mesh.provenance.seed, 42)
+
+  // Step-key invalidation 1: editing local params (seed 42 -> 43) reruns mesh & updates provenance.
+  localFactory.editWorkflow('car-local', { node: 'mesh', change: { params: { seed: 43 } }, note: 'seed 43', by: 'test' })
+  assert.throws(
+    () => localFactory.editWorkflow('car-local', { node: 'mesh', change: { model: 'tripo-h35' }, note: 'accidental paid', by: 'test' }),
+    /would switch a local step to paid provider "fal"/,
+    'model-only edit on car-local must not silently switch local -> fal',
+  )
+  localFactory.runner.retry(localJob.id, { latest: true, by: 'test' })
+  const seed43 = await untilLocal(localJob.id, 'review')
+  assert.equal(localMeshCalls, 2, 'changing local mesh seed invalidates step key and reruns')
+  assert.equal(seed43.nodes.mesh.reused, false)
+  assert.equal(seed43.nodes.mesh.provenance.seed, 43)
+
+  // Step-key invalidation 2: changing cut view bytes (via importing a new nowheels sheet) invalidates mesh step key!
+  localFactory.runner.importStep(localJob.id, 'nowheels', localFactory.store.saveUpload(makePng(32, 18)).id, { by: 'test' })
+  const afterViewChange = await untilLocal(localJob.id, 'review')
+  assert.equal(localMeshCalls, 3, 'changing wheel-less view bytes invalidates local mesh step key')
+  assert.equal(afterViewChange.nodes.mesh.reused, false)
+
+  // Failure path: local mesh provider fails -> marks failed, cleans up partial outputs, clears stale provenance, zero fal fallback.
+  failLocalMesh = 'Local mesh provider (pixal3d-geom) cannot run — missing prerequisites: VW_LOCAL_MESH_PYTHON'
+  localFactory.runner.retry(localJob.id, { from: 'mesh', by: 'test' })
+  const failedLocal = await untilLocal(localJob.id, 'failed')
+  assert.equal(failedLocal.nodes.mesh.status, 'failed')
+  assert.match(failedLocal.nodes.mesh.error, /missing prerequisites/)
+  assert.equal(failedLocal.nodes.mesh.provenance, undefined)
+  assert.ok(!existsSync(join(localFactory.runner.nodeDir(failedLocal, 'mesh'), 'raw.glb')))
+  assert.ok(!existsSync(join(localFactory.runner.nodeDir(failedLocal, 'mesh'), 'raw.glb.part')))
+  failLocalMesh = null
+
+  // Interruption reconciliation: a daemon crash while local mesh is running never marks done and cleans partial .part!
+  const crashLocal = localFactory.store.readJob(localJob.id)
+  const crashMeshDir = localFactory.runner.nodeDir(crashLocal, 'mesh')
+  mkdirSync(crashMeshDir, { recursive: true })
+  writeFileSync(join(crashMeshDir, 'raw.glb.part'), Buffer.from('interrupted-part'))
+  Object.assign(crashLocal.nodes.mesh, { status: 'running', lastKey: null, local: { heavyJobId: 'heavy-crashed-1' } })
+  crashLocal.status = 'running'
+  localFactory.store.writeJob(crashLocal)
+  localFactory = createFactory({ data: localData, bases, keyFn: () => 'test-key', fetchImpl: forbidFetch, imageProvider, localMeshProvider })
+  localFactory.runner.recover()
+  const recoveredCrash = await untilLocal(localJob.id, 'failed')
+  assert.equal(recoveredCrash.nodes.mesh.status, 'failed')
+  assert.match(recoveredCrash.nodes.mesh.error, /interrupted before completing/)
+  assert.ok(!existsSync(join(crashMeshDir, 'raw.glb.part')), 'recover() removes partial .part output')
+
+  // Replay via factory_step_import still works cleanly on car-local (even after failure) and on car-local-replay!
+  const localGlbId = localFactory.store.saveUpload(validGlb).id
+  localFactory.runner.importStep(localJob.id, 'mesh', localGlbId, { by: 'test' })
+  const importedLocal = await untilLocal(localJob.id, 'review')
+  assert.equal(importedLocal.nodes.mesh.imported, localGlbId)
+  assert.equal(importedLocal.nodes.mesh.provenance, undefined)
+  assert.equal(localFactory.runner.summary(importedLocal).cost, 0)
+
+  const replayJob = localFactory.runner.createJob({ workflow: 'car-local-replay', inputs: { photos: [localFactory.store.saveUpload(PNG).id] }, by: 'test' })
+  assert.equal((await untilLocal(replayJob.id, 'waiting')).nodes.sheet.status, 'waiting')
+  localFactory.runner.importStep(replayJob.id, 'sheet', localFactory.store.saveUpload(PNG).id, { by: 'test' })
+  await untilLocal(replayJob.id, 'waiting')
+  localFactory.runner.importStep(replayJob.id, 'nowheels', localFactory.store.saveUpload(PNG).id, { by: 'test' })
+  localFactory.runner.importStep(replayJob.id, 'key', localFactory.store.saveUpload(PNG).id, { by: 'test' })
+  assert.equal((await untilLocal(replayJob.id, 'waiting')).nodes.mesh.status, 'waiting')
+  localFactory.runner.importStep(replayJob.id, 'mesh', localGlbId, { by: 'test' })
+  const doneReplay = await untilLocal(replayJob.id, 'review')
+  assert.equal(doneReplay.nodes.mesh.imported, localGlbId)
+  assert.equal(localFactory.runner.summary(doneReplay).cost, 0)
+  ok('car-local runs hands-off with zero fal fallback, persists/reuses provenance, invalidates on param/view edits, reconciles failures/crashes, and supports offline import replay')
 } finally {
   delete process.env.FACTORY_TEST_FAIL
   rmSync(data, { recursive: true, force: true })

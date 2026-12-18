@@ -91,7 +91,7 @@ async function costNote() {
     const wf = await api('GET', `/api/workflows/${encodeURIComponent(id)}`)
     const e = wf.estimate
     const extra = e.sometimes.map((x) => `+$${x.cost.toFixed(2)} for ${x.label.toLowerCase()} when needed`).join(', ')
-    $('#cost-note').textContent = `${e.paid} paid model call${e.paid === 1 ? '' : 's'}, about $${e.total.toFixed(2)}${extra ? ` (${extra})` : ''}.${e.subscription ? ` ${e.subscription} image step${e.subscription > 1 ? 's use' : ' uses'} your agy subscription.` : ''}${e.dropIn ? ` ${e.dropIn} step${e.dropIn > 1 ? 's take' : ' takes'} a dropped-in file.` : ''}`
+    $('#cost-note').textContent = `${e.paid} paid model call${e.paid === 1 ? '' : 's'}, about $${e.total.toFixed(2)}${extra ? ` (${extra})` : ''}.${e.subscription ? ` ${e.subscription} image step${e.subscription > 1 ? 's use' : ' uses'} your agy subscription.` : ''}${e.local ? ` ${e.local} step${e.local > 1 ? 's run' : ' runs'} locally on GPU ($0).` : ''}${e.dropIn ? ` ${e.dropIn} step${e.dropIn > 1 ? 's take' : ' takes'} a dropped-in file.` : ''}`
   } catch (e) { $('#cost-note').textContent = e.message }
 }
 
@@ -279,9 +279,16 @@ function renderStep(j, n) {
     if (n.id === 'cut' && st.status === 'done') {
       parts.push(`<div class="views">${Object.keys(n.out).filter((k) => k !== 'report').map((k) => ['front', 'left', 'rear', 'right'].map((v) => { const u = fileUrl(j.id, `nodes/${n.id}/${n.out[k]}/${v}.png`); return `<button data-img="${u}" data-cap="${k} ${v}"><img src="${u}" alt="${k} ${v}" loading="lazy"></button>` }).join('')).join('')}</div>`)
     }
-    if (n.kind === 'mesh' && st.status === 'done') parts.push(`<p class="small"><a href="${fileUrl(j.id, outs[0][1])}" download>Download the mesh</a></p>`)
+    if (n.kind === 'mesh' && st.status === 'done') {
+      parts.push(`<p class="small"><a href="${fileUrl(j.id, outs[0][1])}" download>Download the mesh</a></p>`)
+      if (st.provenance) {
+        const pv = st.provenance
+        const meshMeta = [pv.model, pv.actualResolution ? `res ${pv.actualResolution}` : null, pv.seed != null ? `seed ${pv.seed}` : null, pv.zeroNvdiffrast ? 'zero-nvdiffrast' : null, pv.sha256 ? `sha256 ${pv.sha256.slice(0, 12)}` : null].filter(Boolean)
+        if (meshMeta.length) parts.push(`<p class="small">${esc(meshMeta.join(' · '))}</p>`)
+      }
+    }
     if (n.assembler && j.assembler) parts.push(`<table class="sub"><thead><tr><th>Assembler step</th><th>Time</th><th></th></tr></thead><tbody>${j.assembler.map((a) => `<tr class="${a.failed ? 'failed' : ''}"><td>${a.failed ? '✕ ' : ''}${esc(a.name)}${a.when ? ' <small>optional</small>' : ''}${a.failed ? ' <small>failed</small>' : ''}</td><td>${a.ms != null ? secs(a.ms) : ''}</td><td>${a.log ? `<button class="link" data-sublog="${esc(a.name)}">log</button>` : ''}</td></tr>`).join('')}</tbody></table><pre class="log" id="sublog" hidden></pre>`)
-    if (n.kind === 'program') parts.push(`<pre class="log" data-log="${esc(n.id)}">…</pre>`)
+    if (n.kind === 'program' || (n.kind === 'mesh' && n.provider === 'local')) parts.push(`<pre class="log" data-log="${esc(n.id)}">…</pre>`)
     const btns = []
     if (!busy && j.status !== 'added' && st.status !== 'skipped') btns.push(`<button class="vx-button small" data-retry="${esc(n.id)}">${n.kind === 'program' ? 'Run again from here' : 'New take from here'}</button>`)
     if (n.kind !== 'program' && j.status !== 'added' && st.status !== 'running') btns.push(`<label class="vx-button small file">Drop in a file<input type="file" data-import="${esc(n.id)}" accept="${n.kind === 'image' ? 'image/png,image/jpeg,image/webp' : '.glb,model/gltf-binary'}" hidden></label>`)
@@ -387,7 +394,7 @@ function renderWfNode(n, readOnly) {
   const ro = readOnly ? 'disabled' : ''
   const head = `<header><b>${esc(n.label)}</b> <small>${esc(n.id)} · ${esc(n.kind)}${n.when ? ` · only when ${esc(n.when)}` : ''}</small></header><p class="about">${esc(n.about ?? '')}</p>`
   if (n.kind === 'program') return `<li class="wfn" id="wfn-${esc(n.id)}">${head}<p class="small"><code>${esc(n.tool)} ${esc(n.program)}</code> · runs from the checkout, so a fix to it reaches every workflow.</p></li>`
-  const providers = { fal: 'fal (paid)', agy: 'agy (subscription)', import: 'Drop in a file' }
+  const providers = { fal: 'fal (paid)', agy: 'agy (subscription)', local: 'local (GPU, free)', import: 'Drop in a file' }
   return `<li class="wfn" id="wfn-${esc(n.id)}"><form data-node="${esc(n.id)}">${head}
     <div class="row">
       <label class="field">Provider <select class="input" name="provider" ${ro}>${state.models.kinds[n.kind].map((p) => `<option value="${p}" ${p === n.provider ? 'selected' : ''}>${providers[p]}</option>`).join('')}</select></label>

@@ -1,7 +1,7 @@
 {
   "id": "car-local",
-  "name": "Car from photos (local mesh)",
-  "about": "Local-only car pipeline (#1970): subscription reference sheets, view cutting, an imported local 3D mesh with zero paid fal calls, fairing, the car assembler (#1001, uncut route), and the HSK1 pack the game draws (#961).",
+  "name": "Car from photos (local Pixal3D mesh)",
+  "about": "Hands-off local-only car pipeline (#1970): subscription reference sheets, view cutting, local zero-nvdiffrast Pixal3D 3D mesh generation via heavy.mjs + canonical_import/blender_clean adapter (zero paid fal calls or fallback), fairing, the car assembler (#1001, uncut route with xatlas reduce), and the HSK1 pack the game draws (#961).",
   "inputs": {
     "photos": { "type": "images", "label": "Photos", "min": 1, "max": 8, "about": "photos of the car from any angles; two three-quarter views are enough" },
     "name": { "type": "text", "label": "Name", "optional": true, "about": "what the car is called in the game" },
@@ -53,9 +53,23 @@
       "out": { "ref": "ref", "views": "views", "key": "key", "report": "cut.json" }
     },
     {
-      "id": "mesh", "label": "3D mesh", "kind": "mesh",
-      "about": "the sealed body with glass and empty wheel wells supplied from a local generator via file import (zero paid fal calls)",
-      "provider": "import",
+      "id": "mesh", "label": "3D mesh", "kind": "mesh", "slot": "heavy",
+      "about": "the sealed body with glass and empty wheel wells generated locally via zero-nvdiffrast Pixal3D (through engine/heavy.mjs) and normalized by canonical_import.py + blender_clean.py (zero paid fal calls)",
+      "provider": "local", "model": "pixal3d-geom",
+      "params": {
+        "resolution": 1536,
+        "fovDeg": 20,
+        "seed": 42,
+        "maxTokens": 49152,
+        "sparseProjection": true,
+        "lowVram": true,
+        "stripInnerShell": "auto",
+        "blenderClean": true,
+        "blenderThreads": 4,
+        "vramMb": 20000,
+        "minFreeVramMb": 20500,
+        "minAvailRamMb": 12288
+      },
       "views": "{cut.views}", "viewsByContent": true,
       "out": { "glb": "raw.glb" }
     },
@@ -73,7 +87,7 @@
       "program": "engine/sf/assemble/run.mjs",
       "deps": ["engine/sf/assemble", "engine/sf/interior-kit.mjs", "engine/sf/oracle-diff.mjs", "engine/sf/coarse-core.mjs", "engine/sf/core-gate.mjs", "engine/sf/husk-read.mjs", "engine/page/wheel-pack.ts", "engine/page/fine-core.ts", "engine/page/core.wasm", "engine/sf/husk-pack.mjs", "engine/sf/factory-car.mjs", "engine/sf/husk-bindings.mjs", "engine/sf/husk-windows.mjs", "engine/sf/chassis.mjs", "engine/sf/normal-carry.mjs", "engine/sf/trim-settle.mjs", "engine/sf/detail.mjs", "engine/sf/packed-review.mjs", "engine/sf/husk-charts.mjs", "engine/page/pipeline-registry.ts", "engine/page/oracle-glb.ts", "engine/page/gi/sample.ts", "engine/page/husk-car.ts", "engine/page/husk-candidate.ts", "engine/page/husk-view.ts", "engine/page/husk-materials.ts", "engine/page/hero-limits.mjs", "engine/page/workbench.ts", "engine/page/workbench-lights.ts", "engine/probe/gpu.ts", "engine/page/workbench-knobs.ts", "engine/page/tube-lights.ts", "engine/page/march/globals.ts", "engine/page/march/config.ts", "engine/page/lights.ts", "engine/page/wheels.ts", "engine/page/normal-oct.ts", "engine/test/kit.mjs", "games/voxels-world/places/sf/main/stage-boot.ts", "engine/page/bay.ts", "engine/page/crash-field.ts", "engine/page/hero-vehicle.ts", "engine/page/husk-mips.ts", "engine/page/light-budget.ts", "engine/page/march-shade-wgsl.ts", "engine/page/march.ts", "engine/page/studio/workbench-presets.ts", "engine/page/style.ts", "engine/page/tex-compress.ts", "engine/page/vehicle-finishes.ts", "engine/page/vehicle-surface.ts", "engine/page/wasm.ts", "engine/page/wheel-carve.ts", "engine/page/wheel-spec.ts"],
       "args": ["--route", "uncut", "--body", "{fair.glb}", "--views", "{cut.views}", "--key-views", "{cut.key}", "--ref-views", "{cut.ref}", "--length-mm", "{input.lengthMm}",
-        "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}", "--render", "packed"],
+        "--out", "{dir}/out", "--python", "{python}", "--blender", "{blender}", "--reduce", "xatlas", "--render", "packed"],
       "out": { "car": "out/car.glb", "manifest": "out/car.json", "core": "out/car-core.json", "gate": "out/gate.json", "wheelgate": "out/wheelgate.json", "coregate": "out/gates/coregate.json", "gates": "out/gates", "pics": "out/game/pics", "capture": "out/game/capture.json", "desktop": "out/game/car.bin", "phone": "out/game/car.phone.bin" }
     },
     {

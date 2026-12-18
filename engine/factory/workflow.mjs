@@ -9,6 +9,7 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { normalizeLocalMeshParams } from './local-mesh.mjs'
 
 export const HERE = dirname(fileURLToPath(import.meta.url))
 export const REPO = resolve(HERE, '../..')
@@ -16,7 +17,7 @@ export const BASE_DIR = join(HERE, 'workflows')
 
 export const KINDS = Object.freeze({
   image: { providers: ['agy', 'fal', 'import'], slot: 'remote' },
-  mesh: { providers: ['fal', 'import'], slot: 'remote' },
+  mesh: { providers: ['fal', 'local', 'import'], slot: 'remote' },
   program: { providers: ['local'], slot: 'light' },
 })
 export const TOOLS = ['node', 'python', 'blender']
@@ -32,6 +33,7 @@ export const MODELS = Object.freeze({
     'fal-ai/nano-banana-2/edit': { label: 'Nano Banana 2 edit', needsImages: true, cost: (p) => ({ '0.5K': 0.06, '2K': 0.12, '4K': 0.16 })[p?.resolution] ?? 0.08 },
   },
   mesh: {
+    'pixal3d-geom': { provider: 'local', label: 'Pixal3D geometry (local, zero-nvdiffrast)', cost: () => 0 },
     'tripo-h35': { label: 'Tripo H3.5 multi-view', cost: (p) => (p?.textureQuality === 'extreme' ? 0.60 : 0.50) + 0.15 },
     'tripo-h31': { label: 'Tripo H3.1 multi-view', cost: () => 0.50 },
     'hunyuan3d-pro': { label: 'Hunyuan3D v3.1 Pro', cost: () => 0.40 },
@@ -101,7 +103,14 @@ export function workflowFaults(wf, exists = (p) => existsSync(join(REPO, p))) {
       if (!node.out?.image) faults.push(`${at}: an image node writes out.image`)
     } else if (node.kind === 'mesh') {
       if (typeof node.views !== 'string') faults.push(`${at}: no views folder`)
-      if (node.provider === 'fal' && !MODELS.mesh[node.model]) faults.push(`${at}: model ${node.model} is none of ${Object.keys(MODELS.mesh).join(', ')}`)
+      if (node.provider !== 'import') {
+        const allowed = Object.entries(MODELS.mesh).filter(([, m]) => (m.provider ?? 'fal') === node.provider).map(([id]) => id)
+        if (!allowed.includes(node.model)) faults.push(`${at}: model ${node.model} is none of ${allowed.join(', ')}`)
+      }
+      if (node.provider === 'local') {
+        try { normalizeLocalMeshParams(node.params ?? {}) } catch (e) { faults.push(`${at}: ${e.message}`) }
+        for (const d of node.deps ?? []) if (!exists(d)) faults.push(`${at}: dependency ${d} is missing`)
+      }
       if (!node.out?.glb) faults.push(`${at}: a mesh node writes out.glb`)
     } else {
       if (!TOOLS.includes(node.tool)) faults.push(`${at}: tool ${node.tool} is none of ${TOOLS.join(', ')}`)
@@ -157,6 +166,19 @@ function applyChange(node, change) {
       if (change.provider === 'fal' && out.model === 'nano-banana-3') out.model = node.images?.length ? 'fal-ai/nano-banana-pro/edit' : 'fal-ai/nano-banana-pro'
     }
   }
+  if (node.kind === 'mesh') {
+    if (change.model && !change.provider && node.provider !== 'import') {
+      const targetProvider = MODELS.mesh[change.model]?.provider ?? 'fal'
+      if (node.provider === 'local' && targetProvider !== 'local') {
+        throw new Error(`node ${node.id}: changing model to "${change.model}" would switch a local step to paid provider "${targetProvider}"; pass provider explicitly to opt in`)
+      }
+      out.provider = targetProvider
+    }
+    if (change.provider && !change.model && change.provider !== node.provider) {
+      if (change.provider === 'local') out.model = 'pixal3d-geom'
+      if (change.provider === 'fal' && (MODELS.mesh[out.model]?.provider ?? 'fal') !== 'fal') out.model = 'tripo-h35'
+    }
+  }
   return out
 }
 
@@ -207,10 +229,11 @@ export function resolveWorkflow(id, version, readOverlay, baseDir = BASE_DIR) {
 /** What one run of a resolved workflow costs on fal, from each step's model and settings. Steps that run only
  *  sometimes (a badge for a new brand) are listed apart; steps that take a dropped-in file cost nothing here. */
 export function estimate(wf) {
-  const out = { paid: 0, total: 0, sometimes: [], dropIn: 0, subscription: 0 }
+  const out = { paid: 0, total: 0, sometimes: [], dropIn: 0, subscription: 0, local: 0 }
   for (const n of wf.nodes) {
     if (n.kind === 'program' || n.enabled === false) continue
     if (n.provider === 'agy') { if (!n.when) out.subscription++; continue }
+    if (n.provider === 'local') { if (!n.when) out.local++; continue }
     if (n.provider === 'import') { out.dropIn++; continue }
     const cost = MODELS[n.kind]?.[n.model]?.cost(n.params ?? {}) ?? 0
     if (n.when) out.sometimes.push({ id: n.id, label: n.label, when: n.when, cost })
