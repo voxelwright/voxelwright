@@ -4,7 +4,8 @@
 //
 // Loads each level-0 tile into this checkout's core (`npm run core`), as the page does, reads every trunk it would
 // draw with `bay_street_probe`, and compares them with the DataSF Street Tree Inventory (a square's `trees.geojson`).
-// Fails on (a) a palm with no palm in the record beside it and (b) a recorded palm drawn as a broadleaf. It reports
+// Fails when it matched no recorded tree, on (a) a palm with no palm in the record beside it and on (b) a recorded
+// palm drawn as a broadleaf. It reports
 // (c) recorded trees with a trunk in the pack that the game does not draw (fails on them too with `--strict`: a
 // trunk against a wall, a narrow crown taken for a pole, or no pavement within reach), heights by trunk diameter, and
 // how wide each recorded tree's crown is drawn (a note: a box on a post shows as a narrow side of under a metre or
