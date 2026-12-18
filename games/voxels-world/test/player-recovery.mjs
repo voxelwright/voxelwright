@@ -11,7 +11,7 @@ import { POLICE_STATIONS } from '../../../engine/sf/map.mjs'
 // A small, resident Bay tile enables water detection without the streaming server.
 globalThis.location = new URL('http://localhost/?bay=1_1')
 const { ON, place } = await import('../../../engine/page/bay.ts')
-const { createRecovery, RECOVERY_EDGES } = await import('../places/sf/main/recovery.ts')
+const { createRecovery, RECOVERY_EDGES, recoveryMove } = await import('../places/sf/main/recovery.ts')
 const { actions } = await import('../../../engine/page/actions.ts')
 const { policeFeature } = await import('../places/sf/features/police.ts')
 const { jumpSpeedOf } = await import('../../../engine/page/person.ts')
@@ -357,6 +357,7 @@ for (const hit of [
 ]) test(`${hit.kind} death reaches the hospital nearest the fatal hit and returns control`, { timeout: 4000 }, async () => {
   const elements = recoveryDocument()
   let locked = false, relocations = 0, releaseControl
+  const moves = []
   const recovered = new Promise((resolve) => { releaseControl = resolve })
   const deaths = []
   const health = new PlayerHealth((death) => { deaths.push(death); controller.onDeath(death) },
@@ -397,6 +398,7 @@ for (const hit of [
     occupied: () => false, prepare: async () => () => {},
     jumpEye: (to) => Object.assign(pose, to),
     onRelocate: () => { relocations++ },
+    onMoved: (move) => moves.push(move),
     onFacilityRecovered() { health.restore(); releaseControl() },
     onPlayerDeath: () => police.onPlayerDeath(),
   })
@@ -432,6 +434,12 @@ for (const hit of [
     equal(walking, true)
     equal(down, 0)
     equal(relocations, 1)
+    // The move is told from where the player stood as it was made (the far hospital), not where the fatal hit was.
+    equal(moves.length, 1)
+    deepEqual({ kind: moves[0].kind, car: moves[0].car, from: moves[0].from.slice(0, 1), to: [moves[0].to[0], moves[0].to[2]] },
+      { kind: 'wasted', car: false, from: [hospitals[1].x], to: [hospitals[0].x, hospitals[0].z] })
+    equal(moves[0].distM, 140)
+    deepEqual(moves[0], recoveryMove('wasted', [hospitals[1].x * 10, 11, hospitalZ], [hospitals[0].x * 10, moves[0].to[1] * 10, hospitals[0].z * 10], false))
     equal(deaths.length, 1)
     equal(pose.x, hospitals[0].x)
     equal(pose.z, hospitals[0].z)
@@ -1355,4 +1363,14 @@ test('every move between states the machine allows was taken, and nothing else',
   const allowed = new Set(Object.entries(RECOVERY_EDGES).flatMap(([from, tos]) => tos.map((to) => `${from}>${to}`)))
   deepEqual([...allowed].filter((edge) => !seen.has(edge)), [], 'an allowed transition no test takes')
   deepEqual([...seen].filter((edge) => !allowed.has(edge)), [])
+})
+
+test('a recovery move is told to the flight recorder as recovery_move, in metres, however far (#1924)', () => {
+  // A 654 m jump across the ground, as a trace saw with nothing to say what it was.
+  deepEqual(recoveryMove('shore', [500000, 120, 678000], [506540, 31, 678000], true),
+    { kind: 'shore', from: [50000, 12, 67800], to: [50654, 3.1, 67800], distM: 654, car: true })
+  equal(recoveryMove('unstuck', [0, 0, 0], [300, 0, 400], false).distM, 50)
+  // The game sends each one on, as it is, to the recorder.
+  const wiring = readFileSync(new URL('../places/sf/main/tier2-recovery.ts', import.meta.url), 'utf8')
+  ok(/onMoved: \(move\) => worldUi\.telemetry\?\.event\('recovery_move', \{ \.\.\.move \}\)/.test(wiring), 'tier2-recovery tells recovery_move')
 })

@@ -17,6 +17,25 @@ import { wasmView } from '../../../../../engine/page/wasm.ts'
 import { headingQuat, M, type Core } from '../../../../../engine/page/main/types.ts'
 
 type RecoveryReason = 'unstuck' | 'shore' | 'busted' | 'wasted'
+/**
+ * One move recovery made, for the flight recorder (`recovery_move`, #1924): why, where the player was as they were moved
+ * and where they landed (metres, to 0.1 m), and how far across the ground that was, as the mover's `bayJumpCells` counts
+ * a jump. A trace then never has to guess what a jump was.
+ */
+export interface RecoveryMove {
+  kind: RecoveryReason
+  from: [number, number, number]
+  to: [number, number, number]
+  distM: number
+  /** The player was moved in their car, not on foot. */
+  car: boolean
+}
+const tenth = (cells: number) => Math.round(cells / M * 10) / 10
+/** A move as `RecoveryMove` tells it, from two points in cells. */
+export function recoveryMove(kind: RecoveryReason, from: readonly number[], to: readonly number[], car: boolean): RecoveryMove {
+  const distM = tenth(Math.hypot(to[0] - from[0], to[2] - from[2]))
+  return { kind, from: [tenth(from[0]), tenth(from[1]), tenth(from[2])], to: [tenth(to[0]), tenth(to[1]), tenth(to[2])], distM, car }
+}
 type FacilityOutcome = 'busted' | 'wasted'
 
 /**
@@ -81,6 +100,8 @@ interface RecoveryOptions {
   prepare(x: number, z: number, radius: number): Promise<(() => void) | null>
   jumpEye(to: Partial<Pose>): void
   onRelocate(): void
+  /** Recovery moved the player (telemetry's `recovery_move`). */
+  onMoved?(move: RecoveryMove): void
   /** An arrest or death finished its move. */
   onFacilityRecovered?(): void
   /** A death was owed a recovery. */
@@ -544,6 +565,8 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     const open = move.choice!.yaw
     const turns = !moving || footingAt(move.ground, x, z, { ...move.body, wheels: move.wheelsFor(open) }, BAY_ON, move.choice!.level) !== null
     const yaw = turns ? open : move.yaw
+    // Where the player is now, not where the move was asked from: an owed arrest or death leaves play free meanwhile.
+    const at = (moving ? alive.where(car)?.at : me.feet?.at) ?? [pose.x * M, pose.y * M, pose.z * M]
     if (moving) {
       // The solver's place command clears velocity, spin and water stall while retaining damage and the rider.
       alive.place(car, [x, y + (seated.com?.[1] ?? car.size[1] / 2) + 5, z], headingQuat(car.motor.front, yaw - Math.PI / 2))
@@ -558,6 +581,7 @@ export function createRecovery(o: RecoveryOptions, tiles: Tiles = pageTiles) {
     }
     // The player is already there. A hook that throws must not send this move round again.
     try { o.onRelocate() } catch (error) { console.warn('Player recovery hook failed:', error) }
+    try { o.onMoved?.(recoveryMove(reason, at, [x, y, z], Boolean(moving))) } catch (error) { console.warn('Player recovery telemetry failed:', error) }
     sense.lastDry = { x, z }
     o.hud.notice(destination ? (reason === 'busted' ? `Released at ${destination}.` : `Recovered at ${destination}.`)
       : reason === 'shore' ? 'Back on dry ground.'
