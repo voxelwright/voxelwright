@@ -21,8 +21,8 @@ const DT = 1 / 30, WIDE = 20, LONG = 46
 /** What a car can do here (cells a second, a second), and how fast the core's pilot shifts lane. */
 const PULL = 80, BRAKE = 100, SHIFT = 20
 
-/** The town after the ramp: Fremont, then right on Mission (sf-act-zero.mjs drives the same corner). */
-const TOWN = [[533259, 674673], [532628, 674045], [531862, 673282], [531350, 672770], [531200, 672700], [530337, 673463], [528854, 674960], [526300, 677495], [523173, 680697]]
+/** The town after the ramp, as sf-act-zero.mjs drives it: Fremont, left, then into Ecker's alley and out the other end. */
+const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673280], [531350, 672770], [531200, 672648], [531110, 672688], [530337, 673463], [529910, 673890], [529760, 674001], [529682, 673965], [529324, 673620], [529224, 673577], [528704, 674091], [528390, 674415], [528381, 674491], [528774, 674878], [528780, 675007], [528464, 675355], [527788, 676042], [526300, 677495], [523173, 680697]]
 
 /**
  * Drives one opening. `driver(seen)` is asked every tick for { speed (m/s), right (cells), boost?, wreck? } and is told
@@ -117,7 +117,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       car.state.speed = car.v
     }
     introFeature.onTick(seconds, { worldRate: 1 })
-    samples.push({ t, m: car.s / 10, right: car.right, v: car.v / 10, scene: introFeature.scene, state: introFeature.state })
+    samples.push({ t, m: car.s / 10, right: car.right, v: car.v / 10, scene: introFeature.scene, state: introFeature.state, cops: introFeature.police.length })
     await 0; await 0; await 0; await 0
   }
   const events = introFeature.events.map((e) => ({ ...e }))
@@ -133,12 +133,13 @@ export const passive = ({ m }) => ({ speed: m > 3330 ? 26 : 42.5 })
  * know left, right, gas and brake, and follow what the prompt says. Nothing here reads the chase's own state.
  */
 export function attentive({ late = 1, cruise = 42.5 } = {}) {
-  let seen = '', since = 0, said = ['', ''], lane = 0, brake = 0
+  const told = []
+  let seen = '', lane = 0, brake = 0, said = ['', '']
   return ({ t, m, right, speed, prompt, half, town, cops, car }) => {
     const key = prompt.join('|').replace(/\d+ m/, '')
-    if (key !== seen) { seen = key; since = t }
-    if (t - since >= late && key !== said.join('|').replace(/\d+ m/, '')) {
-      said = prompt
+    if (key !== seen) { seen = key; told.push({ t: t + late, prompt }) }
+    while (told.length && t >= told[0].t) {
+      said = told.shift().prompt
       const [head, detail] = said
       if (/Gap on the right|Exit right/.test(head + detail)) lane = 50
       else if (/Gap on the left/.test(detail)) lane = -50

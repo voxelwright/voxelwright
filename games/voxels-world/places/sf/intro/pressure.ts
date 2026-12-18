@@ -42,8 +42,10 @@ export function beatFor(scene: string, m: number, length: number): { id: BeatId;
 export const GATES = [{ at: OPENING_M + 150, side: -1 }, { at: 2640, side: 1 }, { at: 2790, side: -1 }] as const
 /** The slow cruiser at the fork: made when the player is here, this far ahead of them, and what it goes at. */
 export const PINCER_M = FORK_M - 352, PINCER_AHEAD_M = 170, PINCER_MS = 16
+/** The first seven seconds are the player's to learn the steering in: no cruiser comes alongside before this. */
+export const PRESS_FROM_M = OPENING_M + 300
 /** A press that comes whatever the player does, once the car is this far. */
-export const PRESS_M: readonly number[] = [2200, 3845]
+export const PRESS_M: readonly number[] = [PRESS_FROM_M, 3845]
 
 // ── The press ──
 
@@ -72,6 +74,8 @@ export interface Order { role: 'tail' | 'beside' | 'front'; aside: number; speed
 export const LEVEL_ASIDE = 27, LEAN_ASIDE = 16, PASS_ASIDE = 60
 /** How long a cruiser holds level before it leans, seconds: time to see it and choose. */
 export const LEVEL_S = 1.4
+/** Shaken cruisers in town go no faster than this (m/s) for this long (seconds), and keep these gaps (metres). */
+export const SHAKEN_MS = 18, SHAKEN_S = 3.5, TOWN_GAPS_M = [22, 32]
 const LEAN_S = 1.2, REST_S = 5, TRY_S = 7
 /** Held to one lane, or to one way in town, this long (seconds) draws a press. So does crawling. */
 export const STILL_S = 3.5, SLOW_S = 1.5
@@ -80,7 +84,7 @@ const DODGE = 22, TURN = 0.45, SLOW_ROAD = 20, SLOW_CITY = 12
 const FRONT_M = 9, FRONT_BRAKE = 7
 /** A press is off when the blocker is this far ahead (the player braked) or the one beside this far behind (pulled away). */
 const PAST_M = 3.5
-const SLIPPED_M = 20, OUTRUN_M = 9
+const SLIPPED_M = 15, OUTRUN_M = 9
 /** The slowest the player can go with a blocker against them and not be held (m/s), and how long they are held for. */
 export const HELD_MS = 4, HELD_S = 2.5
 
@@ -97,10 +101,13 @@ export class Pressure {
   private slow = 0
   private ref = 0
   private anchor = { right: 0, way: 0, speed: 0 }
-  private cap = 0
+  private cap = Infinity
   private readonly say: (kind: string, note?: string) => void
   readonly orders: Order[] = [{ role: 'tail', aside: 0, speed: 0 }, { role: 'tail', aside: 0, speed: 0 }]
   constructor(say: (kind: string, note?: string) => void) { this.say = say }
+
+  /** Just shaken off: in town the cruisers are slow to come again, so an answer wins the metres it takes to get out of sight. */
+  get shaken(): boolean { return this.rest > REST_S - SHAKEN_S }
 
   reset(): void { this.off(null); this.rest = 0; for (const o of this.orders) { o.role = 'tail'; o.aside = 0 } }
 
@@ -125,7 +132,7 @@ export class Pressure {
       if (near && wide && !f.hold && a?.live && (f.due || this.slow >= SLOW_S || (this.rest <= 0 && this.still >= STILL_S))) {
         this.side = f.open >= f.left ? 1 : -1
         this.anchor = { right: f.right, way: f.way, speed: f.speed }
-        this.level = 0; this.held = 0
+        this.level = 0; this.held = 0; this.cap = Infinity
         this.enter('flank')
       }
     } else {
@@ -143,10 +150,10 @@ export class Pressure {
         const ahead = !!front?.live && front.ahead >= FRONT_M - 2
         if (this.stage === 'flank' && this.level >= LEVEL_S) this.enter(f.city ? 'box' : 'squeeze')
         else if (this.stage === 'squeeze' && this.t >= LEAN_S && ahead) this.enter('box')
-        if (this.stage === 'box' && this.t === 0) this.cap = Math.max(this.anchor.speed, front!.ahead < 0 ? PACK_TOP / M : f.speed)
         if (this.stage === 'box') {
-          // Only once it is across the car's own lane does it brake: until then the way round it is open.
-          if (front!.ahead > PAST_M && Math.abs(front!.aside) < 17) this.cap = Math.max(0, Math.min(this.cap, f.speed + 2) - FRONT_BRAKE * f.dt)
+          // Only once it is across the car's own lane does it brake, and then at its own rate: a player who brakes harder
+          // sees it slide away ahead, and has the lane behind it to turn into.
+          if (front!.ahead > PAST_M && Math.abs(front!.aside) < 17) this.cap = Math.max(0, (this.cap === Infinity ? f.speed + 2 : this.cap) - FRONT_BRAKE * f.dt)
           this.held = front!.ahead > PAST_M && front!.ahead < 12 && Math.abs(front!.aside) < 20 && f.speed < HELD_MS ? this.held + f.dt : 0
         }
       }

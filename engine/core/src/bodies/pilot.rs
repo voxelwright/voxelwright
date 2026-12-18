@@ -430,6 +430,46 @@ mod driven {
         }
     }
 
+    /// The opening's box (games/voxels-world/places/sf/intro/pressure.ts): a driver who holds the gas and never steers,
+    /// with a parapet on the left, a cruiser leaning from the right and one ahead braking at 7 m/s a second. The
+    /// machine's own tests move points about; this one asks the solver whether the blow and the push really stop a car.
+    #[test]
+    fn two_cruisers_stop_a_car_that_holds_the_gas_and_never_steers() {
+        let mut bodies = Bodies::new();
+        let low = pad(&mut bodies);
+        let parapet: Vec<Run> = (2400..2411).flat_map(|y| (914..920).map(move |z| Run { x0: 0, x1: 14000, y, z, kind: kind(crate::kinds::CONCRETE, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(parapet), false, None);
+        let line = [1000.0f32, 1000.0, 13500.0, 1000.0];
+        let car = fleet(&mut bodies, "turbo", low);
+        let beside = fleet(&mut bodies, "patrol", [low[0] - 10, low[1], low[2] + 27]);
+        let front = fleet(&mut bodies, "patrol", [low[0] + 100, low[1], low[2] - 10]);
+        run(&mut bodies, 0.5, car, [0.0; 3]);
+        for id in [car, beside, front] { bodies.kick(id, [425.0, 0.0, 0.0]); }
+        bodies.keep(car, true);
+        assert!(bodies.pilot(beside, &line, 16.0, 555.0) && bodies.follow(beside, car, 0.0));
+        assert!(bodies.pilot(front, &line, -10.0, 425.0));
+        let (mut cap, mut held, mut first) = (425.0f32, 0.0f32, None);
+        for step in 0..(60 * 20) {
+            bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let at = spot(&bodies, car);
+            let v = { let b = the(&bodies, car); (b.vel[0] * b.vel[0] + b.vel[2] * b.vel[2]).sqrt() };
+            if step % 2 == 0 {
+                cap = (cap.min(v + 20.0) - 70.0 / 30.0).max(0.0);
+                bodies.pilot(front, &[], at[2] - 1000.0 - 10.0, cap);
+                bodies.pilot(beside, &[], at[2] - 1000.0 + 16.0, 555.0);
+            }
+            if step % 60 == 0 {
+                let f = spot(&bodies, front);
+                eprintln!("{:.0} s: {:.1} m/s, across {:.1}, front {:.1} m ahead {:.1} across", step as f32 / 60.0, v / 10.0, at[2] - 1000.0, (f[0] - at[0]) / 10.0, f[2] - at[2]);
+            }
+            held = if v < 40.0 { held + 1.0 / 60.0 } else { 0.0 };
+            if held >= 2.5 { first = Some(step as f32 / 60.0); break; }
+        }
+        assert!(first.is_some_and(|t| t < 16.0), "held under 4 m/s for 2.5 s within 16 s of the box closing: {first:?}");
+    }
+
     #[test]
     fn a_pilot_comes_off_and_leaves_the_car_to_what_it_is_told() {
         let mut bodies = Bodies::new();
