@@ -273,7 +273,7 @@ train.py read $OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # 
 
 `train.py` without a command lists them all, and `IDEAS` in it says what each change does. `real.py blank FOLDER` cuts sheets of walls without a label, for `teach`.
 
-**On Colab or on this PC.** The commands are the same. On Colab, torch and transformers are what the machine ships and `train.py` runs straight. On this PC (RTX 4090, shared) they run from `~/.village/engine/bay/recon-1867/venv-torch` (how to make it: the [facade-evidence skill](../../../.agents/skills/facade-evidence/SKILL.md)), every GPU job goes through `engine/heavy.mjs gpu` and stays under five minutes, and a training runs as `train_here.py`, which takes `run`'s arguments:
+**On Colab or on this PC.** The commands are the same. On Colab, torch and transformers are what the machine ships and `train.py` runs straight. On this PC (RTX 4090, shared) they run from `~/.village/engine/bay/recon-1867/venv-torch` (how to make it: the [facade-evidence skill](../../../.agents/skills/facade-evidence/SKILL.md)), every GPU job goes through `engine/heavy.mjs ml` with the `--vram` it uses and stays under five minutes, and a training runs as `train_here.py`, which takes `run`'s arguments:
 
 ```sh
 export HF_HOME=~/.cache/vw-1867-staging/trainhere/hf       # DINOv2's weights (Apache-2.0, no account)
@@ -281,7 +281,7 @@ T=~/.village/engine/bay/recon-1867/venv-torch/bin/python   # from the repository
 L=engine/bay/recon/learn
 CUDA_VISIBLE_DEVICES= $T $L/train.py features STORE --made FOLDER --real FOLDER --pictures     # CPU, once STORE/basis.pt is there
 $T $L/train_here.py STORE OUT tune:0 --always eighth-E09,jones-E01 --steps 600 240 --together ...
-node engine/heavy.mjs gpu --label vw1867-train -- env HF_HOME=$HF_HOME $T $L/train.py read $OUT/tune-0-E01.pt STORE FOLDER ANSWERS.npz
+node engine/heavy.mjs ml --label vw1867-train --vram 4000 -- env HF_HOME=$HF_HOME $T $L/train.py read $OUT/tune-0-E01.pt STORE FOLDER ANSWERS.npz
 ```
 
 `train_here.py` queues one job after another. Each trains for 3.5 minutes (`--minutes`), saves the whole state in `OUT/keep` (weights in full precision, optimizer, schedule, random number states) and gives the card back. Stopping it loses nothing: the same command goes on. A job waits its turn in the machine's queue, so the wall-clock time of a training depends on who else is on the card. `VW_HALF=float16` reads and trains in the precision of a T4; without it the 4090 uses bfloat16.

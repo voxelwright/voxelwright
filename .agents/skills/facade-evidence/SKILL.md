@@ -189,7 +189,7 @@ cd ~/.village/engine/bay/recon-1867
 uv venv venv-torch --python 3.13
 uv pip freeze -p venv/bin/python > /tmp/base.txt      # or: certifi laspy lazrs numpy opencv-python-headless pillow pyproj scipy shapely tifffile
 uv pip install -p venv-torch/bin/python -r /tmp/base.txt torch==2.15.0 transformers==5.23.0
-node ~/voxelwright/engine/heavy.mjs gpu -- $PWD/venv-torch/bin/python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name())"
+node ~/voxelwright/engine/heavy.mjs ml --vram 2000 -- $PWD/venv-torch/bin/python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name())"
 HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from huggingface_hub import snapshot_download as s; s('facebook/dinov2-with-registers-base', revision='a1d738ccfa7ae170945f210395d99dde8adb1805')"
 ```
 
@@ -197,7 +197,7 @@ HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from hug
   transformers 5.23.0, driver 620.85.02. Colab's logs do not name its versions, so these are the ones above.
 - `facebook/dinov2-with-registers-base` @ `a1d738cc`, Apache-2.0, anonymous download.
 - The 4090 (capability 8.9) computes in bfloat16, a T4 in float16. `VW_HALF=float16` does as the T4 did.
-- The card is shared: only through `engine/heavy.mjs gpu`, jobs under five minutes. A step that does not touch the card
+- The card is shared: only through `engine/heavy.mjs ml --vram <mb>`, jobs under five minutes. A step that does not touch the card
   (`features --pictures`, scoring) runs with `CUDA_VISIBLE_DEVICES=`.
 - A stopped training goes on from `OUT/keep`: weights whole (the saved `.pt` halve them), AdamW, the schedule, the
   scaler and both random number states. `test_train_here.py` cuts a small run and compares it with whole ones.
