@@ -53,6 +53,12 @@ class Entrance(unittest.TestCase):
         self.assertTrue(14 <= left < right <= 26)
         self.assertEqual(depth, -10)
 
+    def test_another_entrance_keeps_its_door(self):
+        answer = sheet([[4, 10, -6]])                           # the reader's next door, beside this recess
+        answer['kind'][rows(0, 22), 4:12], answer['out'][rows(0, 22), 4:12] = DOOR, -6
+        entrance.apply(answer, [form()], [(GROUND, GROUND)], False)
+        np.testing.assert_array_equal(answer['kind'][rows(0, 22), 4:10], DOOR)
+
     def test_the_pane_of_a_cheek_ends_at_the_head_and_the_frame_runs_on(self):
         answer = sheet()
         entrance.apply(answer, [form(cheeks=dict(left='slant', right='slant', glass=.9))], [(GROUND, GROUND)], False)

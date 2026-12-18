@@ -138,8 +138,9 @@ def foot(answer, form, ground):
     return int(moved.any(0).sum()), int(moved.sum())
 
 
-def stray(answer, form, others):
-    """The reader's door and its dark run on past the recess: there they become what stands next to them."""
+def stray(answer, form, others, ways):
+    """The reader's door and its dark run on past the recess: there they become what stands next to them. `ways`: the
+    reader's other approaches, whose doors are their own."""
     a, b = cut(*form['outer'])
     way = np.isin(answer['kind'][-30:], (DOOR, OPENING))
     owner, _ = label(way)
@@ -147,6 +148,8 @@ def stray(answer, form, others):
     taken = np.zeros(way.shape[1], bool)
     for other in others:
         taken[slice(*cut(*other['outer']))] = True
+    for left, right, _ in ways:
+        taken[left:right] = True
     out = 0
     for columns, step in ((range(a - 1, max(a - STRAY, 0) - 1, -1), -1), (range(b, min(b + STRAY, way.shape[1])), 1)):
         at = np.isin(owner, mine)
@@ -300,7 +303,7 @@ def apply(answer, forms, grounds, foot_only):
             paints[mine] = leaf_paint(form)
         said['foot'] = foot(answer, form, ground)         # columns, cells over the pavement
         if not foot_only and not form.get('open'):
-            said['stray'] = stray(answer, form, [f for f in forms if f is not form])
+            said['stray'] = stray(answer, form, [f for f in forms if f is not form], ways[~mine])
             way = draw(answer, form, ground, highest)
             keep, first = ~mine, np.flatnonzero(mine)
             if way and len(first):          # in its own place: leaves.OPEN names approaches by their number
