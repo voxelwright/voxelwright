@@ -68,10 +68,9 @@ try {
     lights.recordVehicleEmitters = true
     await new Promise((done) => { let n = 3; const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() })
     const car = e.alive.riding, pose = e.alive.huskCars(car.husk.id, []).find((c) => c.key === car.id)
-    const floor = e.alive.placeOf(car, [car.size[0] / 2, 0, car.size[2] / 2])
     const eye = e.view().eye
     const out = {
-      quality: lights.quality, floor: [...floor], eye: [...eye], emitters: lights.vehicleEmitters(),
+      quality: lights.quality, eye: [...eye], emitters: lights.vehicleEmitters(),
       pose: pose && { pos: [...pose.pos], rot: [...pose.rot], off: [...pose.off], size: [...pose.size] },
       kmh: e.alive.telemetry?.kmh ?? 0,
     }
@@ -106,7 +105,9 @@ try {
         for (const role of ['head', 'tail']) {
           (header.lamps[role] ?? []).forEach((p, i) => { if (p) lamps.push({ role, side: i === 0 ? 'left' : 'right', at: transformPoint(matrix, p) }) })
         }
-        const ofCar = (e) => Math.hypot(e.base[0] - got.floor[0], e.base[1] - got.floor[1], e.base[2] - got.floor[2]) < 1
+        // The pack's origin is the bottom middle of the car's box, which the lights module knows the car by.
+        const floor = transformPoint(matrix, [0, 0, 0])
+        const ofCar = (e) => Math.hypot(e.base[0] - floor[0], e.base[1] - floor[1], e.base[2] - floor[2]) < 1
         const mine = got.emitters.filter((e) => (e.role === 'head' || e.role === 'tail') && ofCar(e))
         const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
         const mm = (cells) => `${Math.round(cells * 100)} mm`
