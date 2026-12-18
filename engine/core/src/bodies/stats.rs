@@ -74,8 +74,8 @@ pub struct StepStats {
     pub fire_cells: u32,
     pub body_flames: u32,
     pub water_cells: u32,
-    /// Bay columns worked out whole for single cells the column cache could not answer (`bay::column_for_min_y`):
-    /// what a body's points pressed into an unedited building cost, which no other count sees (#1924).
+    /// Bay columns worked out whole in the call (`bay::column_for_min_y`, for whatever asked): mostly single cells
+    /// that neither column cache could answer, as a body's points pressed into an unedited building ask (#1924).
     pub bay_columns: u32,
 }
 

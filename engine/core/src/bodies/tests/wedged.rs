@@ -105,3 +105,49 @@ fn what_changes_a_cell_renews_the_bay() {
     assert!(!bumps(&|| { crate::bay::furniture::set_lockstep(false, 512); }), "a tile size while off moves no post");
     assert!(!bumps(&|| { crate::landmarks::drop_pack(9_999); }), "dropping what was never loaded");
 }
+
+/// What one Bay column costs on the city's own tiles, worked out for single cells round the streets of the Action
+/// Slice's captured blasts, and what the kept cells save. Run by hand:
+///
+///     SF_TILES=<engine/dist-sf/sf/releases/…/tiles/0> cargo test --release city_column_cost -- --ignored --nocapture
+#[test]
+#[ignore = "reads a city build's tiles (SF_TILES) and prints times"]
+fn city_column_cost() {
+    let _bay = BayClearGuard;
+    let tiles = std::path::PathBuf::from(std::env::var_os("SF_TILES").expect("SF_TILES: a release's tiles/0"));
+    crate::bay::clear();
+    crate::bay::begin();
+    let spots: [[i32; 2]; 3] = [[499217, 678875], [501526, 678430], [500702, 678497]];
+    let mut held = std::collections::BTreeSet::new();
+    for [x, z] in spots {
+        for tx in (x - 1196).div_euclid(2500)..=(x + 1196).div_euclid(2500) {
+            for tz in (z - 1196).div_euclid(2500)..=(z + 1196).div_euclid(2500) {
+                if !held.insert((tx, tz)) {
+                    continue;
+                }
+                let tile = std::fs::read(tiles.join(format!("{tx}_{tz}.bay"))).expect("a tile of the captured street");
+                let room = crate::bay::room(tile.len());
+                // SAFETY: `room` gives room for that many bytes, and nothing else is told between.
+                unsafe { std::ptr::copy_nonoverlapping(tile.as_ptr(), room, tile.len()) };
+                assert_ne!(crate::bay::load(), 0);
+            }
+        }
+    }
+    for [x0, z0] in spots {
+        let g = crate::bay::ground(x0, z0);
+        // A body's height over the street, in a square 12 m on a side: kerbs, walls, trees and the air between.
+        let cells: Vec<[i32; 3]> = (x0 - 60..x0 + 60).step_by(3).flat_map(|x| (z0 - 60..z0 + 60).step_by(3).flat_map(move |z| (g..g + 24).step_by(2).map(move |y| [x, y, z]))).collect();
+        crate::bay::bump_public_gen();
+        let (built, t) = (stats::column_builds(), std::time::Instant::now());
+        let solid = cells.iter().filter(|&&[x, y, z]| crate::bay::solid_single(x, y, z)).count();
+        let (cold, built) = (t.elapsed().as_secs_f64() * 1e3, stats::column_builds().wrapping_sub(built));
+        let t = std::time::Instant::now();
+        let again = cells.iter().filter(|&&[x, y, z]| crate::bay::solid_single(x, y, z)).count();
+        let warm = t.elapsed().as_secs_f64() * 1e3;
+        assert_eq!(solid, again);
+        eprintln!(
+            "({x0}, {z0}) ground {g}: {} cells, {solid} solid; first {cold:.2} ms with {built} columns ({:.2} µs a column), again {warm:.2} ms",
+            cells.len(), cold * 1e3 / built.max(1) as f64
+        );
+    }
+}
