@@ -164,6 +164,10 @@ class Graft(unittest.TestCase):
         self.assertTrue((deep & (at[:, 1] < 8)).any())                 # rows the sheet changed: down to the old depth
         self.assertFalse((deep & (at[:, 1] >= 8)).any())               # the walking height: never behind the leaf
         self.assertEqual(at[:, 1].max(), graft.WAY - 1)
+        mine = graft.merged(before, after | dict(colour=np.zeros_like(after['colour'])), [(14, 26)])
+        np.testing.assert_array_equal(mine['colour'][:, :14], before['colour'][:, :14])       # the sheet outside the recess
+        np.testing.assert_array_equal(mine['kind'][:, 14:26], after['kind'][:, 14:26])
+        self.assertTrue((mine['colour'][:, 14:26] == 0).all())
         x, z = at[0, 0], at[0, 2]
         left = graft.held(at, [(x, z, 0)])
         self.assertFalse(((left[:, 0] == x) & (left[:, 2] == z)).any())

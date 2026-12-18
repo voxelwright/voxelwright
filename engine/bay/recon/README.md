@@ -589,7 +589,8 @@ A street built that way also moves things the entrance never asked for: the rebu
 braces other displays and repaints around them. So the streets compared are not those. `learn/graft.py BASE SOURCE OUT`
 takes the finished cells of the street as it is (BASE) and replaces only each labelled entrance's own, from a rebuild of
 the fronts that have forms (SOURCE: their sheets and solids): in the recess's columns, the rows the sheet changed and
-the walking height in front of the face the sheet shows. A cell whose material stays keeps its paint, and a column the
+the walking height in front of the deepest face the sheet shows in that row of the recess. The sheets it writes are
+likewise BASE's outside those columns. A cell whose material stays keeps its paint, and a column the
 structural solver calls loose stays as BASE has it. OUT is therefore not `street.py`'s output: say so wherever it is
 shown, and `check_paints.py` does not speak for it.
 

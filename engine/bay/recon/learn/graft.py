@@ -6,7 +6,8 @@ BASE: a finished street.py folder. SOURCE: a folder holding, for the fronts with
 solids built from them. A build from changed sheets also moves things nobody asked it to (linings, braces, paint), so OUT is
 BASE's solids with only the cells of each labelled entrance taken from SOURCE, in the recess's columns: in the rows the
 sheet changed, from just before the wall line to the deepest of the old and new faces; in the other rows a person walks
-through, in every column of a recess that changed at all, only up to the face the new sheet shows, so what the rebuild made of the rooms behind stays out. A cell whose material stays is
+through, in every column of a recess that changed at all, only up to the deepest face the new sheet shows in that row of
+the recess, so what the rebuild made of the rooms behind stays out. A cell whose material stays is
 BASE's, and so is its paint; a new one takes the tint of the nearest BASE cell of its material. OUT is not street.py's
 output, and check_paints.py does not speak for it. Needs VW_RECON. Nothing here reads a photograph."""
 import argparse
@@ -66,7 +67,7 @@ def volume(f, base, forms, before, after, also=()):
             rows = np.arange(h) if whole else h - 1 - np.flatnonzero(changed[:, c])          # from the foot
             here = (col == c) & (f.d <= NEAR)
             way = np.setdiff1d(np.arange(min(WAY, h)), rows)
-            for r, back in [*((r, deep + NEAR) for r in rows), *((r, -after['out'][h - 1 - r, c] / 10 + SKIN) for r in way)]:
+            for r, back in [*((r, deep + NEAR) for r in rows), *((r, -after['out'][h - 1 - r, a:b].min() / 10 + SKIN) for r in way)]:
                 columns = f.xz[here & (f.d >= -back)]
                 out.append(np.c_[columns[:, 0], np.full(len(columns), base + r), columns[:, 1]])
     return np.unique(np.concatenate(out), axis=0) if out else np.empty((0, 3), np.int64)
@@ -109,6 +110,18 @@ def held(xyz, hold):
     return xyz
 
 
+def merged(before, after, spans):
+    """`before`'s sheet with the columns of `spans` as `after` has them, so the sheet still says what the cells are
+    everywhere else. The lists of approaches are `after`'s: entrance.py leaves the others' alone."""
+    out = dict(after)
+    for key, old in before.items():
+        if key in out and old.shape[:2] == before['kind'].shape and out[key].shape == old.shape:
+            out[key] = old.copy()
+            for a, b in spans:
+                out[key][:, a:b] = after[key][:, a:b]
+    return out
+
+
 def street(base, source, out, forms, root, also, hold):
     """Write OUT's sheets, solids, tiles and names. Returns {front: cells changed}."""
     out.mkdir(parents=True)
@@ -128,7 +141,8 @@ def street(base, source, out, forms, root, also, hold):
         xyz = volume(f, int(cells.index(mass['y'][0])) - sea, mine, sheet(base, name), sheet(source, name), also.get(name, ()))
         made, at, _ = graft(solid, other, held(xyz, hold.get(name, ())))
         (out / 'solids' / f'{name}.json').write_text(json.dumps(made, separators=(',', ':')))
-        shutil.copy(source / f'{name}-0.npz', out)
+        spans = [entrance.cut(*q['outer']) for q in mine] + list(also.get(name, ()))
+        np.savez_compressed(out / f'{name}-0.npz', **merged(sheet(base, name), sheet(source, name), spans))
         said[name] = len(at)
     return said
 
