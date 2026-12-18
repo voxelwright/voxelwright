@@ -35,6 +35,7 @@ DESIGN = {
     'guide': {'start': 0.24, 'end': 0.50, 'inset': 21.0, 'half_width': 8.5, 'tip': 2.0, 'top': 9.0, 'foot': 24.0},
     'projector': {'radius': 29.0, 'bezel': 38.0, 'clear': 13.0, 'at': None},
     'reflector': {'radius': 32.0, 'clear': 10.0, 'apart': 112.0, 'at': None},
+    'setback': 90.0,           # how far behind the cover an optic may sit
     'leak': 0.004,             # sight lines through the cover that may miss the lamp
     'ring': 72,                # points round the outline
 }
@@ -299,10 +300,16 @@ def module(frame, sheet, hit, lens, D):
     # Optics look straight ahead whatever the cover's sweep.
     ahead = np.array([1.0, 0, 0]); grid_lo, grid_hi = lens.min(0), lens.max(0); span = np.ptp(lens[:, 0]); g = np.stack(np.meshgrid(np.arange(grid_lo[0], grid_hi[0], 3), np.arange(grid_lo[1], grid_hi[1], 3)), -1).reshape(-1, 2); room = -signed(lens, g)
     def seat(spec, allowed, shell):
-        ab = g[allowed][np.argmax(room[allowed])] if spec['at'] is None else np.array([lens[:, 0].min() + spec['at'][0] * span, lens[:, 1].min() + spec['at'][1] * np.ptp(lens[:, 1])])
-        return ab, axis_seat(frame, sheet, lens, ab, shell, spec['clear'], ahead)
+        place = lambda ab: (ab, axis_seat(frame, sheet, lens, ab, shell, spec['clear'], ahead))
+        if spec['at'] is not None: return place(np.array([lens[:, 0].min() + spec['at'][0] * span, lens[:, 1].min() + spec['at'][1] * np.ptp(lens[:, 1])]))
+        # The roomiest spot, or where the cover sweeps back too fast there for an optic to sit near it, the closest spot where it can.
+        best = g[allowed][np.argmax(room[allowed])]; fits = g[allowed & (room >= min(shell, room[allowed].max()))]
+        for ab in fits[np.argsort(np.linalg.norm(fits - best, axis=1), kind='stable')]:
+            ab, c = place(ab)
+            if np.linalg.norm(c - at(ab[None], 0)[0]) <= D['setback']: return ab, c
+        return place(best)
     P = D['projector']; pa, c = seat(P, np.ones(len(g), bool), P['bezel']); r, b = P['radius'], P['bezel']
-    R = D['reflector']; far = g[:, 0] < pa[0] - R['apart']; second = far.any() and (R['at'] is not None or room[far].max() > R['radius'] * 0.6); discs = [(c, b)]
+    R = D['reflector']; lateral = (c - at(g, 0))[:, 2]; far = (g[:, 0] < pa[0] - R['apart']) & (lateral > b + R['radius'] + 6); second = far.any() and (R['at'] is not None or room[far].max() > R['radius'] * 0.6); discs = [(c, b)]
     if second: rr = min(R['radius'], room[far].max() - 10) if R['at'] is None else R['radius']; ab2, c2 = seat(R, far, rr + 2); discs.append((c2, rr + 3))
     def floor_at(q):
         """How deep the housing lies: its profile, and never in front of a disc it holds."""
