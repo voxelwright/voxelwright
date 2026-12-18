@@ -25,7 +25,7 @@ import type {
   ThrusterPartSpec,
 } from './contraptions.ts'
 import { BAY, bootCoreModule, bootCoreURL, workerBuild, DEVICE, FURNITURE_ON, levels as bayLevels, lookaheadOf, ON as BAY_ON, recordBreadcrumb, share, TIER, TIER_CODE } from './bay.ts'
-import { BrickPages, type EditHooks, type PageHooks } from './paged-bricks.ts'
+import { BrickPages, type EditHooks, type PageHooks, type PagedHealth } from './paged-bricks.ts'
 import { Level, SLOT, mod } from './world-slots.ts'
 // Slot states (world-slots.ts owns them) as this module's own constants: hot loops below compare against them per
 // slot, and an imported binding is read through its module cell on every use, which measured ~6% slower (#1685).
@@ -131,10 +131,26 @@ export {
 
 export const SIDE = 64
 
+/** A paged world event worth a report (#1658/#1924). */
+export interface PagedEvent {
+  kind: 'stalled' | 'recovered' | 'halted'
+  reason: string
+  recovered: number
+  health?: PagedHealth
+}
+
 export class World {
   levels: Level[]
   paged?: BrickPages
   onPagePatch: ((patch: Uint32Array | null, damage?: Uint32Array) => void) | null = null
+  /** Told when the paged world stalls, is opened again after losing its worker, or halts for good (#1658/#1924). */
+  onPagedEvent: ((event: PagedEvent) => void) | null = null
+  /** When the paged world was last opened again; a fourth within `PAGED_RECOVERY_WINDOW_MS` halts it instead. */
+  private pagedRecoveries: number[] = []
+  /** How many times the paged world has been opened again after a fault or a silent worker. */
+  pagedRecovered = 0
+  static readonly PAGED_RECOVERY_LIMIT = 3
+  static readonly PAGED_RECOVERY_WINDOW_MS = 120_000
   onPageRetire: ((id: number, transient?: TransientEditGroup) => EditHooks) | null = null
   poolBuffer: GPUBuffer
   topBuffer: GPUBuffer
@@ -827,8 +843,31 @@ export class World {
     failed: message => {
       this.stats.crashed++
       this.stats.lastFailure = { cause: 'failed', message, level: 0, sx: 0, sz: 0 }
+      // Every unanswered write was cancelled by close(): nothing stale is
+      // replayed. Open the world again from its committed log instead of
+      // leaving an empty city (#1658/#1924), unless it keeps failing.
+      const now = performance.now()
+      this.pagedRecoveries = this.pagedRecoveries.filter(t => now - t < World.PAGED_RECOVERY_WINDOW_MS)
+      if (this.pagedRecoveries.length < World.PAGED_RECOVERY_LIMIT) {
+        this.pagedRecoveries.push(now)
+        this.pagedRecovered++
+        this.resetPages(true)
+        console.warn('Paged world opened again after:', message)
+        this.onPagedEvent?.({ kind: 'recovered', reason: message, recovered: this.pagedRecovered })
+        return
+      }
       console.error('Paged world halted. Reload the page.', message)
+      this.onPagedEvent?.({ kind: 'halted', reason: message, recovered: this.pagedRecovered })
     },
+    stalled: health => {
+      this.onPagedEvent?.({ kind: 'stalled', reason: `A write waited ${Math.round(health.stallMs)} ms`, recovered: this.pagedRecovered, health })
+    },
+  }
+
+  /** The paged world's state for a report (`diagnostics.paged`), or null without one. */
+  pagedHealth(): (PagedHealth & { pendingTakes: number; recovered: number }) | null {
+    if (!this.paged) return null
+    return { ...this.paged.health, pendingTakes: this.pendingTakeCount, recovered: this.pagedRecovered }
   }
 
   /** Switches all sector-making workers into or out of pure Studio Podium mode (#630). */
