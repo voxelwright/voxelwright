@@ -18,7 +18,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true } catch (e) { r
 // Under ~/.cache like the queue's own temp files, never /tmp.
 const ROOT = join(homedir(), '.cache', 'vw-heavy-test')
 mkdirSync(ROOT, { recursive: true })
-const clean = { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2' }
+const clean = { ENGINE_TURN: '', ENGINE_TURN_LEASE_REF: '', ENGINE_QUIET: '', ENGINE_QUIET_REF: '', ENGINE_TURNS: '2', VW_HEAVY_VRAM_FREE_MB: '20000' }
 const fresh = () => {
   const home = mkdtempSync(join(ROOT, 'home-'))
   mkdirSync(join(home, '.village'), { recursive: true })
@@ -48,9 +48,10 @@ const spans = (file) => {
 const homes = []
 
 try {
-  // ── Order: first come first served, a high priority ahead of those waiting, never two at once ──
+  // ── Order: first come first served, a high priority ahead of those waiting, never two at once (overlap off) ──
   {
     const { home, env } = fresh(); homes.push(home)
+    check(heavy(env, ['config', 'overlap', 'off']).code === 0, 'overlap can be switched off for strict serial mode')
     const file = join(home, 'order.txt')
     submit(env, ['cpu', '--label', 'a', '--input', 'in.txt', '--output', file, ...marker(file, 'a', 1500)])
     await sleep(300)
@@ -83,6 +84,7 @@ try {
   // ── A lane still on `flock ~/.village/heavy.lock` excludes the queue, and the other way round ──
   {
     const { home, env } = fresh(); homes.push(home)
+    heavy(env, ['config', 'overlap', 'off'])
     const lock = join(home, '.village', 'heavy.lock')
     writeFileSync(lock, '')
     const legacy = spawn('flock', [lock, 'sleep', '1.5'], { stdio: 'ignore' })
@@ -132,6 +134,7 @@ try {
   // ── A GPU job takes its turn before it waits for heavy.lock (daemons outside the queue take turns without the lock) ──
   {
     const { home, env } = fresh(); homes.push(home)
+    heavy(env, ['config', 'overlap', 'off'])
     const lock = join(home, '.village', 'heavy.lock')
     writeFileSync(lock, '')
     const legacy = spawn('flock', [lock, 'sleep', '2'], { stdio: 'ignore' })
@@ -185,10 +188,11 @@ try {
     check(s.c?.end < s.g?.start, 'a cpu job behind it was not held up while every turn was held elsewhere')
   }
 
-  // ── Overlap on: one cpu and one gpu job at once, still never two of a class, and a lane on flock still excluded ──
+  // ── Overlap on (1 cpu + 1 gpu): one cpu and one gpu job at once, never two of a class, and a lane on flock still excluded ──
   {
     const { home, env } = fresh(); homes.push(home)
     check(heavy(env, ['config', 'overlap', 'on']).code === 0, 'overlap can be switched on')
+    check(heavy(env, ['config', 'cpu-slots', '1']).code === 0 && heavy(env, ['config', 'gpu-slots', '1']).code === 0, 'cpu-slots and gpu-slots can be configured')
     const lock = join(home, '.village', 'heavy.lock')
     writeFileSync(lock, '')
     const legacy = spawn('flock', [lock, 'sleep', '1'], { stdio: 'ignore' })
@@ -256,6 +260,57 @@ try {
     await logged(home, 2)
     const ran = readFileSync(join(home, 'ran.txt'), 'utf8').trim().split('\n').sort()
     check(ran[0] === 'one bake car.glb --id x --offline' && ran[1] === 'two bake car.glb --id x --offline', `each bake ran its own worktree's workbench.mjs (${ran.join('; ')})`)
+  }
+
+  // ── Default multi-slot GPU concurrency (3 GPU slots, 4 turns): 3 GPU jobs run at once, 4th waits ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_VRAM_FREE_MB: '18000' }
+    const file = join(home, 'multi-gpu.txt')
+    for (const name of ['g1', 'g2', 'g3', 'g4']) {
+      submit(env, ['gpu', '--label', name, ...marker(file, name, 1200)])
+      await sleep(40)
+    }
+    await logged(home, 4)
+    const s = spans(file)
+    const firstThreeOverlap = Math.max(s.g1.start, s.g2.start, s.g3.start) < Math.min(s.g1.end, s.g2.end, s.g3.end)
+    const fourthWaited = s.g4.start >= Math.min(s.g1.end, s.g2.end, s.g3.end)
+    check(firstThreeOverlap, '3 GPU jobs ran concurrently under default gpuSlots=3')
+    check(fourthWaited, '4th GPU job waited until one of the 3 GPU slots freed')
+  }
+
+  // ── VRAM headroom gating & backfill: big ml job fits alone, small gpu job backfills when headroom allows ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    // 11000 MB free, 2048 MB headroom: ml1 (6144 MB) starts -> 4856 MB left -> ml2 (6144 MB) cannot fit (needs 8192),
+    // but small gpu (1536 MB, needs 3584) CAN backfill!
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_VRAM_FREE_MB: '11000' }
+    const file = join(home, 'vram.txt')
+    submit(env, ['ml', '--label', 'ml1', ...marker(file, 'ml1', 1500)])
+    await sleep(150)
+    submit(env, ['ml', '--label', 'ml2', ...marker(file, 'ml2', 300)])
+    await sleep(150)
+    submit(env, ['gpu', '--label', 'small', ...marker(file, 'small', 300)])
+    await logged(home, 3)
+    const s = spans(file)
+    check(s.ml2.start >= s.ml1.end, 'second ml job waited for VRAM headroom instead of overcommitting')
+    check(s.small.start < s.ml1.end, 'small WebGPU job backfilled alongside ml1 while VRAM headroom allowed')
+  }
+
+  // ── --exclusive GPU job drains running GPU jobs and blocks jobs behind it ──
+  {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_VRAM_FREE_MB: '20000' }
+    const file = join(home, 'exclusive.txt')
+    submit(env, ['gpu', '--label', 'before', ...marker(file, 'before', 900)])
+    await sleep(150)
+    submit(env, ['gpu', '--exclusive', '--label', 'solo', ...marker(file, 'solo', 900)])
+    await sleep(150)
+    submit(env, ['gpu', '--label', 'after', ...marker(file, 'after', 200)])
+    await logged(home, 3)
+    const s = spans(file)
+    check(s.solo.start >= s.before.end, '--exclusive GPU job waited for running GPU job to drain')
+    check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
   }
 } finally {
   for (const h of homes) rmSync(h, { recursive: true, force: true })

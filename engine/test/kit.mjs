@@ -3,6 +3,7 @@
 // one server and the one browser that it started (ENGINE_KIT says where).
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 
@@ -240,13 +241,47 @@ export function chromeLaunchEnv(baseEnv = process.env) {
   return { dir, env: { ...baseEnv, TMPDIR: dir }, cleanup }
 }
 
-/** Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431). */
+/**
+ * Has a blank page ask for the GPU before any page that matters does, and says at which try it was given (0: never).
+ *
+ * On Linux with NVIDIA's driver a fresh headless Chromium answers its first `navigator.gpu.requestAdapter()` with null
+ * and every later one with the card: three browsers of three on knz-omarchy's RTX 4090 (December 18, 2026, about
+ * 0.3 s), and on Colab's L4 the day before. The game asks once (`probe/gpu.ts` `openGpu`) and then says it could not
+ * start WebGPU, so every page check failed on that card. The page is served from 127.0.0.1 because `navigator.gpu`
+ * exists only in a secure context. Elsewhere the first try is given and this costs one empty page. A browser that
+ * never gives an adapter is left to the check, whose own page says so; this never throws.
+ */
+export async function warmAdapter(browser, { tries = 20, pause = 100 } = {}) {
+  let server = null, page = null
+  try {
+    server = createServer((_, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<!doctype html><title>warm</title>') })
+    await new Promise((done, fail) => { server.once('error', fail); server.listen(0, '127.0.0.1', done) })
+    page = await browser.newPage()
+    await page.goto(`http://127.0.0.1:${server.address().port}/`)
+    return await page.evaluate(async ({ tries, pause }) => {
+      for (let i = 1; i <= tries; i++) {
+        if (await navigator.gpu?.requestAdapter().catch(() => null)) return i
+        await new Promise((r) => setTimeout(r, pause))
+      }
+      return 0
+    }, { tries, pause })
+  } catch { return 0 } finally {
+    await page?.close().catch(() => {})
+    server?.close()
+  }
+}
+
+/**
+ * Launches Chromium with a short private `TMPDIR` when the caller's `TMPDIR` would overflow `SingletonSocket` (#431),
+ * and on Linux has it give its adapter once before any page asks (`warmAdapter`).
+ */
 export async function launchChrome(options = CHROME) {
   const { chromium } = await loadPlaywright()
   const { dir, env, cleanup } = chromeLaunchEnv(options?.env ?? process.env)
   try {
     const browser = await chromium.launch(dir ? { ...options, env } : options)
     if (dir) browser.once('disconnected', cleanup)
+    if (process.platform === 'linux') await warmAdapter(browser)
     return browser
   } catch (err) {
     cleanup()
@@ -287,7 +322,7 @@ export const browsers = {
 // which processes hold them (ENGINE_QUIET), so a check that runs other checks, or a wrapper that holds the GPU for a
 // command, is not waited on by what it started (#450: a check under a private wrapper once waited 90 minutes on its own
 // parent). A wait names who holds the turns and fails after twenty minutes (ENGINE_TURN_WAIT, in seconds), rather than hang.
-const TURNS = Number(process.env.ENGINE_TURNS ?? 2), PLACES = join(homedir(), '.village', 'engine', 'turns')
+const TURNS = Number(process.env.ENGINE_TURNS ?? 4), PLACES = join(homedir(), '.village', 'engine', 'turns')
 /** Staging folder for atomic reclaim (`renameSync` out of PLACES so two waiters never race on `rmSync`). */
 const RECLAIMED = join(homedir(), '.village', 'engine', 'turns-reclaimed')
 /** Who wants every turn and waits for them (`quiet`): a file each, named by its process, saying since when. */
@@ -760,7 +795,11 @@ export async function timed({ check, measure, passes, say, first, firstAlone = f
 export async function chrome(opts) {
   await turn(opts)
   const shared = process.env.ENGINE_KIT ? JSON.parse(process.env.ENGINE_KIT) : null
-  return shared ? (await loadPlaywright()).chromium.connect(shared.ws) : launchChrome(CHROME)
+  if (!shared) return launchChrome(CHROME)
+  // A shared browser was started as a server, which no page of ours has asked yet: the first check to connect does.
+  const browser = await (await loadPlaywright()).chromium.connect(shared.ws)
+  if (process.platform === 'linux') await warmAdapter(browser)
+  return browser
 }
 
 /** Starts the page server on a port of its own; reports it is sent are thrown away unless a file is named. */

@@ -179,11 +179,12 @@ The owner had been first to spot six visible faults in 14 days.
 
 - Never work around a block on a tool, model or account. Ask the owner
   instead.
-- Development runs on `knz-omarchy`, `steamdeck` and Colab. The owner's MacBook
-  is retired as a development host (owner, December 14, 2026): don't schedule,
-  delegate, SSH into or run anything on it, even if its T3 environment is still
-  linked. Apple Silicon Macs, Safari and iOS stay player targets; a check that
-  needs macOS has no host, so report it as not run.
+- Development runs on `knz-omarchy` (RTX 4090 24 GB) and Colab. Both the
+  owner's MacBook (December 14, 2026) and `steamdeck` (December 18, 2026) are
+  retired as development hosts: don't schedule, delegate, SSH into or run
+  anything on them, even if their T3 environments are still linked. Apple
+  Silicon Macs, Safari and iOS stay player targets; a check that needs macOS
+  has no host, so report it as not run.
 - Choose each agent's model by the kind of work, how ambiguous it is, and
   the thinking level it needs (owner, November 20 & November 28, 2026):
   - **Claude Opus 5.5** (`claudeAgent`, `claude-opus-5-5`, `effort` tuned to

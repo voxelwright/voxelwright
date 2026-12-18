@@ -41,6 +41,7 @@ export interface WorldDispatchHost {
   readonly fineScale: number
   readonly farFrom: number
   readonly compactL0Enabled: boolean
+  readonly road: Map<number, number>
   readonly takeBudgetMs: number
   readonly maxPendingTakes: number
   readonly pendingTakeCount: number
@@ -65,6 +66,9 @@ export function sendToOp(host: WorldDispatchHost, w: Maker, maxPerCall: number):
   while (w.busy < 2 && dispatched < maxPerCall && host.asks.length) {
     let pickIdx = host.asks.length - 1
     const topAsk = host.asks[pickIdx]
+    // A second peripheral column cannot be recalled on a turn. Leave
+    // the next slot open for a newly visible strip of road.
+    if (host.road.size && w.busy && topAsk.rank >= -1) break
     const affinityMinRank = host.compactL0Enabled ? 1.5 : 2.0
     if (BAY_ON && topAsk.rank >= affinityMinRank && pickIdx > 0) {
       const [topBayLvl, topTile] = host.askBayTile(topAsk.level, topAsk.sx, topAsk.sz)

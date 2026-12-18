@@ -569,6 +569,36 @@ test('all.mjs --changed --no-draw and --changed --ci report excluded checks', ()
   assert.match(rCi.stdout, /\bnothing\b/)
 })
 
+/** A browser whose pages answer `requestAdapter` with null `nulls` times, then with a card: what NVIDIA's driver does once. */
+function fakeBrowser(nulls, log = []) {
+  let asked = 0
+  return {
+    log,
+    newPage: async () => ({
+      goto: async (url) => { log.push(`goto ${new URL(url).hostname}`) },
+      // The real page runs the function in the browser; here it runs against a stand-in for `navigator`.
+      evaluate: async (fn, arg) => {
+        const had = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+        Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { gpu: { requestAdapter: async () => (asked++ < nulls ? null : {}) } } })
+        try { return await fn(arg) } finally { if (had) Object.defineProperty(globalThis, 'navigator', had); else delete globalThis.navigator }
+      },
+      close: async () => { log.push('closed') },
+    }),
+  }
+}
+
+test('kit.mjs warmAdapter asks again after a first null adapter, on a secure page, and closes its page (#1867)', async () => {
+  const { warmAdapter } = await import('./kit.mjs')
+  const first = fakeBrowser(1)
+  assert.equal(await warmAdapter(first, { pause: 1 }), 2, 'given at the second try, as on the RTX 4090')
+  assert.deepEqual(first.log, ['goto 127.0.0.1', 'closed'])
+  assert.equal(await warmAdapter(fakeBrowser(0), { pause: 1 }), 1, 'given at once elsewhere')
+  const never = fakeBrowser(Infinity)
+  assert.equal(await warmAdapter(never, { tries: 3, pause: 1 }), 0, 'never given: says 0 and leaves it to the check')
+  assert.deepEqual(never.log, ['goto 127.0.0.1', 'closed'])
+  assert.equal(await warmAdapter({ newPage: async () => { throw new Error('browser gone') } }), 0, 'never throws')
+})
+
 test('kit.mjs Linux Vulkan flags omit --disable-vulkan-surface so canvas readback and screenshots work (#319)', async () => {
   const kit = await import('./kit.mjs')
   assert.ok(!kit.CHROME.args.includes('--disable-vulkan-surface'), `CHROME.args must not disable Vulkan surface: ${kit.CHROME.args.join(' ')}`)
