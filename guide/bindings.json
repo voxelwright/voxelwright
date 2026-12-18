@@ -13,6 +13,10 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
+  ".agents/skills/blender-hard-surface/SKILL.md": {
+    "engine/sf/assemble/blender_clean.py": "lines:^def (clean_glb|_cap_boundary_loops_manifold|_symmetrize_bmesh)|export_image_format",
+    "engine/sf/assemble/canonical_import.py": "lines:^def (canonicalize|detect_canonical_basis|strip_inner_shell)"
+  },
   ".agents/skills/brotli-decoder/SKILL.md": {
     "engine/core/brotli/Cargo.toml": "lines:brotli-decompressor|^opt-level|^lto|^panic",
     "engine/core/brotli/src/far.rs": "lines:pub extern \"C\" fn",
