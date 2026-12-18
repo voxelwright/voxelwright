@@ -497,6 +497,9 @@ export interface CoreTestExports {
   perception_vision_pairs_len(): number
   // ffi/bodies.rs
   world_warm_sector(sx: number, sy: number, sz: number): number
+  // ffi/living.rs
+  living_spec_get(id: number): number
+  living_spec_ptr(): number
   // ffi/nav.rs
   nav_reset(): void
   nav_mark_dirty(x0: number, z0: number, x1: number, z1: number): void

@@ -65,7 +65,7 @@ Before replacing a driving record, run `node scripts/fleet-factory.mjs --compare
 A workflow is a list of steps. Each step reads files and writes files, and is one of three kinds:
 
 - **Image** steps accept a prompt, settings and optional input pictures. Use `agy` with `nano-banana-3` for the subscription or select a fal model.
-- **mesh**: a multi-view 3D model on fal (`tripo-h35` and others, through `engine/sf/generate-car-glb.mjs`).
+- **mesh**: a multi-view 3D model, either locally on GPU (`provider: "local"`, model `pixal3d-geom` through `local-mesh.mjs` and `engine/heavy.mjs`, zero `nvdiffrast`, zero paid fallback) or on fal (`tripo-h35` and others, through `engine/sf/generate-car-glb.mjs`).
 - **program**: a program in this repository, run with `node`, the assembler's Python, or Blender.
 
 The `import` provider pauses any image or mesh step for a file.
@@ -84,7 +84,9 @@ The base workflows are in [workflows/](workflows/) and change by pull request. [
 
 The base workflow uses three subscription images, plus one for a new badge when needed. Its one paid fal mesh request is estimated at $0.75. Import the saved sheets and mesh for an offline replay.
 
-[car-local.json](workflows/car-local.json) keeps the same subscription image steps, sheet cutting, fairing, assembly, and game pack review, while switching `mesh` to `provider: "import"` so a local 3D mesh is supplied via `factory_step_import` or **Drop in a file** with zero paid `fal` calls.
+[car-local.json](workflows/car-local.json) runs hands-off automated local mesh generation (#1970): it keeps the same subscription image steps, sheet cutting, fairing, assembly (`--reduce xatlas`), and game pack review, while switching `mesh` to `provider: "local"` (`model: "pixal3d-geom"`, slot `heavy`). Before queueing GPU inference exclusively through `node engine/heavy.mjs submit ml --vram 20000 --exclusive`, the local provider validates both installed prerequisites (`VW_LOCAL_MESH_PYTHON`, `VW_LOCAL_MESH_MODEL`, `PIXAL3D_DIR`, `PIXAL3D_NAF_DIR`, assembler Python, Blender 4.2, and repo adapter scripts) and live host RAM (`/proc/meminfo` `MemAvailable`, cgroup headroom, `/proc/pressure/memory` PSI) plus actual `nvidia-smi` free VRAM, failing cleanly with an actionable retryable message if headroom is low. It then extracts a closed shell, runs CPU topology repair (`repair_geom.py`), normalizes into the canonical `+X` nose / `+Y` up / `+Z` right PNG-textured `raw.glb` contract (`canonical_import.py` + `blender_clean.py`), and persists full provenance (`model`, `venv`, `seed`, `requestedResolution`, `actualResolution`, `sha256`, `zeroNvdiffrast`, `licenceChain`, live preflight snapshot, and stage timings) on `job.nodes.mesh`. It never falls back to `fal` or any paid provider.
+
+[car-local-replay.json](workflows/car-local-replay.json) sets `sheet`, `nowheels`, `key`, and `mesh` to `provider: "import"` (with `--reduce xatlas` on `assemble`) for zero-GPU, zero-network offline replay via `factory_step_import` or **Drop in a file**. Any step on `car-local` can also be overridden with `factory_step_import`.
 
 When the subscription image tool draws more than once in a conversation, `generatedPicture` (`agy.mjs`) validates every candidate file in that conversation directory, selects the newest valid fresh image (breaking timestamp ties by filename), and the runner records `drawCount`, `sha256`, `requestedSize`, and `actualSize` (`width`, `height`) on the step so retries, restarts, the MCP tools, and the Factory page display the real returned dimensions and draw count.
 
@@ -123,6 +125,7 @@ The factory listens on this machine only. Requests must name one of its own host
 | `workflow.mjs` | Workflows: checks, versions and forks, references, models and prices. |
 | `store.mjs` | The data folder: jobs, uploads, brands, garage. |
 | `fal.mjs` | fal's queue API: submit, wait, fetch a result. |
+| `local-mesh.mjs` | Local zero-`nvdiffrast` Pixal3D mesh provider (`heavy.mjs` ML serialization, `canonical_import.py` + `blender_clean.py` adapter, provenance). |
 | `mcp.mjs` | The MCP tools. |
 | `agy.mjs` | The Antigravity subscription image tool (`generatedPicture`, `generateImage`, pixel-dimension decoding). |
 | `public/` | The page, on the Voxelmorphism kit's plain CSS. |

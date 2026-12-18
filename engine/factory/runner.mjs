@@ -7,13 +7,14 @@
 //   - a program is run again (programs are free and write their outputs whole).
 // A step is reused without running when its key (its settings, the programs it runs, and its inputs' keys) matches
 // the one it last finished with, so an edit to one prompt reruns that step and the steps after it, and nothing else.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
 import { generateImage, imageDimensions } from './agy.mjs'
+import { LOCAL_MESH_DEPS, runLocalMesh } from './local-mesh.mjs'
 import { CAR_ID, EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 import { isValidWheelId } from '../page/wheel-pack.ts'
@@ -84,8 +85,9 @@ export function gateRows(outDir) {
   return rows
 }
 
-export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true, engineFetch = fetch, imageProvider = generateImage }) {
+export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = fetch, keyFn = falKey, slots = { remote: 4, heavy: 1, light: 2 }, mesh = null, bases = BASE_DIR, ownsLock = () => true, engineFetch = fetch, imageProvider = generateImage, localMeshProvider = runLocalMesh }) {
   const busy = { remote: 0, heavy: 0, light: 0 }
+  const slotOf = (node) => node.slot ?? (node.kind === 'mesh' && node.provider === 'local' ? 'heavy' : KINDS[node.kind].slot)
   const running = new Map() // `${job}/${node}` -> { abort, child }
   const tools = { repo: REPO, python: config.python, blender: config.blender }
   let ticking = false, again = false, lost = false
@@ -152,7 +154,12 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const h = createHash('sha256')
     const def = { kind: node.kind, provider: node.provider, model: node.model, params: node.params ?? null, tool: node.tool, program: node.program }
     if (node.kind === 'image') { def.prompt = fill(node.prompt, ctx); def.images = fill(node.images ?? [], ctx).map((p) => contentHash(p)) }
-    if (node.kind === 'mesh') def.views = fill(node.views, ctx)
+    if (node.kind === 'mesh') {
+      def.views = fill(node.views, ctx)
+      if (node.provider === 'local') {
+        def.code = [...new Set([...LOCAL_MESH_DEPS, ...(node.deps ?? [])])].map((p) => contentHash(join(REPO, p)))
+      }
+    }
     if (node.kind === 'program') {
       def.args = fill(node.args, ctx)
       def.env = { ...fill(node.env ?? {}, ctx), VW_WHEEL_ID: wheelIdOf(job), ...badgeEnv(job, node) }
@@ -363,6 +370,11 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     delete st.requestedSize
     delete st.actualSize
   }
+  function clearMeshMeta(st) {
+    delete st.provenance
+    delete st.local
+    delete st.sha256
+  }
 
   async function runImage(job, node, dir, signal, track) {
     const ctx = ctxOf(job, node)
@@ -408,11 +420,66 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     applyImageMeta(st, node, bytes, kind)
   }
 
-  async function runMesh(job, node, dir, signal) {
-    if (node.provider !== 'fal') throw new Error(`mesh step ${node.id} has provider ${node.provider}, refusing fal request`)
-    meshLib ??= await import(pathToFileURL(join(REPO, 'engine/sf/generate-car-glb.mjs')).href)
+  async function runMesh(job, node, dir, signal, track) {
     const ctx = ctxOf(job, node)
     const st = job.nodes[node.id]
+    if (node.provider === 'local') {
+      const viewsDir = fill(node.views, ctx)
+      writeFileSync(join(dir, 'request.json'), JSON.stringify({
+        provider: 'local',
+        model: node.model,
+        views: relative(store.jobDir(job.id), viewsDir),
+        params: node.params ?? {},
+      }, null, 1))
+      const outPath = join(dir, node.out.glb)
+      const partPath = `${outPath}.part`
+      try {
+        const result = await localMeshProvider({
+          model: node.model,
+          params: node.params ?? {},
+          viewsDir,
+          outDir: dir,
+          outFile: node.out.glb,
+          config,
+          env: cleanEnv(),
+          repo: REPO,
+          signal,
+          track,
+          label: `factory-${job.id}-${node.id}`,
+          timeoutMin: node.timeoutMin ?? 45,
+          onProgress(info) {
+            st.local = { ...(st.local ?? {}), ...info }
+            save(job)
+          },
+        })
+        signal.throwIfAborted()
+        let bytes
+        if (result?.bytes && (Buffer.isBuffer(result.bytes) || result.bytes instanceof Uint8Array)) {
+          bytes = Buffer.from(result.bytes)
+          if (sniff(bytes) !== 'glb') throw new Error(`local mesh provider (${node.model}) returned bytes that are not a GLB`)
+          writeFileSync(partPath, bytes)
+          renameSync(partPath, outPath)
+        } else {
+          if (!existsSync(outPath)) throw new Error(`local mesh provider (${node.model}) did not write ${node.out.glb}`)
+          bytes = readFileSync(outPath)
+          if (sniff(bytes) !== 'glb') throw new Error(`local mesh provider (${node.model}) wrote a file that is not a GLB`)
+        }
+        const sha256 = typeof result?.sha256 === 'string' ? result.sha256 : createHash('sha256').update(bytes).digest('hex')
+        st.sha256 = sha256
+        st.cost = 0
+        if (result?.provenance && typeof result.provenance === 'object') {
+          st.provenance = { ...result.provenance, sha256 }
+        }
+        return
+      } catch (e) {
+        rmSync(partPath, { force: true })
+        rmSync(outPath, { force: true })
+        clearMeshMeta(st)
+        throw e
+      }
+    }
+    if (node.provider !== 'fal') throw new Error(`mesh step ${node.id} has provider ${node.provider}, refusing fal request`)
+    meshLib ??= await import(pathToFileURL(join(REPO, 'engine/sf/generate-car-glb.mjs')).href)
     const views = meshLib.loadViewDataUris(fill(node.views, ctx))
     const { endpoint, body } = meshLib.buildProviderPayload(node.model, views, { textureQuality: node.params?.textureQuality ?? 'detailed', prompt: node.params?.prompt ?? '' })
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ endpoint, views: Object.keys(views), params: node.params ?? {} }, null, 1))
@@ -427,9 +494,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
 
   function start(job, node, key, { resume = false } = {}) {
     const st = job.nodes[node.id]
-    const slot = node.slot ?? KINDS[node.kind].slot
+    const slot = slotOf(node)
     busy[slot]++
-    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null; st.unsure = null; clearImageMeta(st) }
+    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null; st.unsure = null; clearImageMeta(st); clearMeshMeta(st) }
     Object.assign(st, { status: 'running', key, started: resume ? st.started : iso(), ended: null, error: null })
     const dir = resume ? nodeDir(job, node.id) : prepareDir(job, node, st)
     mkdirSync(dir, { recursive: true })
@@ -441,7 +508,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const t0 = Date.now()
     const work = node.kind === 'program' ? runProgram(job, node, dir, abort.signal, track)
       : node.kind === 'image' ? runImage(job, node, dir, abort.signal, track)
-        : runMesh(job, node, dir, abort.signal)
+        : runMesh(job, node, dir, abort.signal, track)
     // A worker that was stopped and outlived its stop must not touch the step a later take owns.
     const mine = () => running.get(`${job.id}/${node.id}`) === track
     work.then(() => {
@@ -524,7 +591,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
               log(job, `${node.id}: waiting for its file to be dropped in`)
               continue
             }
-            const slot = node.slot ?? KINDS[node.kind].slot
+            const slot = slotOf(node)
             if (busy[slot] >= slots[slot]) continue
             start(job, node, key, { resume: PAID(node) && live(st, key) })
             changed = false // start() saved
@@ -706,8 +773,9 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ imported: uploadId, by }, null, 1))
     const key = keyOf(job, node)
     clearImageMeta(st)
+    clearMeshMeta(st)
+    st.sha256 = createHash('sha256').update(srcBytes).digest('hex')
     if (node.kind === 'image') {
-      st.sha256 = createHash('sha256').update(srcBytes).digest('hex')
       const dims = imageDimensions(srcBytes, kind)
       if (dims) st.actualSize = dims
     }
@@ -915,6 +983,24 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         if (n.provider === 'agy' && st.unsure) {
           Object.assign(st, { status: 'failed', error: 'The image request was interrupted. Check the result and drop it in, or take this step again.' })
           log(job, `${n.id}: interrupted subscription image, no automatic retry`)
+        } else if (n.kind === 'mesh' && n.provider === 'local') {
+          const dir = nodeDir(job, n.id)
+          rmSync(join(dir, `${n.out.glb}.part`), { force: true })
+          const heavyId = st.local?.heavyJobId
+          if (heavyId) {
+            try {
+              spawnSync(process.execPath, [join(REPO, 'engine/heavy.mjs'), 'cancel', heavyId], {
+                cwd: REPO, stdio: 'ignore', timeout: 5000,
+              })
+            } catch { /* best-effort orphan cancellation */ }
+          }
+          const heavyNote = heavyId ? ` (heavy job ${heavyId})` : ''
+          clearMeshMeta(st)
+          Object.assign(st, {
+            status: 'failed',
+            error: `The local mesh run${heavyNote} was interrupted before completing. Retry this step to run again, or drop in a mesh file.`,
+          })
+          log(job, `${n.id}: interrupted local mesh run${heavyNote}, cancelled any live heavy job and marked failed`)
         } else if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
         else if (live(st, st.key)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; waiting on request ${st.remote.requestId} again`) }
         else if (st.remote.requestId) {

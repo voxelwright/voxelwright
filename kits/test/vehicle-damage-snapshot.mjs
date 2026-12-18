@@ -120,7 +120,7 @@ function makeFakeHeroRenderer() {
   }
 }
 
-function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer } = {}) {
+function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer, send = () => {} } = {}) {
   const pieces = new Map()
   const made = makeThings()
   const worldStub = baseUrl ? {
@@ -154,7 +154,7 @@ function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer } = {}) {
     pose: { x: 76, y: 242, z: 407, yaw: 0, pitch: 0 },
     ground: () => 240,
     solid: () => false,
-    send() {},
+    send,
     wake() {},
     hud: {
       panel: () => globalThis.document.createElement('div'),
@@ -274,6 +274,23 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   assert.equal(huskControlsOf({ id: '../bad' }), null, 'malformed HSK1 id rejected')
   assert.equal(huskControlsOf({ id: 'ok', url: '/sf/../bad.bin' }), null, 'traversal HSK1 url rejected')
   console.log('  ok   validation & security bounds (damageOf, heroControlsOf, huskControlsOf)')
+}
+
+// ── What the page asks the core for when a car is spawned (#2017): its weight and traits, though its record has neither ──
+{
+  const sent = []
+  const { alive } = makeHeadlessClient({ send: (ask) => sent.push(ask) })
+  const motor = { front: 0, grip: 1.38, power: 112, top: 475, steer: 0.58, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 380, feet: [] }
+  const making = { name: 'Marconi 3', cells: new Int32Array(1), size: [1, 1, 1], low: [0, 0, 0], motor }
+  const asked = (more) => { void alive.spawn({ ...making, ...more }); return sent.at(-1).spawn }
+  for (const [how, more] of [['its model id', { modelId: 'saloon' }], ['its mesh', { husk: { id: 'saloon' } }]]) {
+    const spawn = asked(more)
+    assert.deepEqual(spawn.mass, { mass: 1680 }, `a car known by ${how} is told its weight`)
+    assert.deepEqual([...spawn.motor.slice(11)].map((v) => +v.toFixed(2)), [0.45, 0], `and its traits`)
+  }
+  assert.deepEqual(asked({ modelId: 'saloon', motor: { ...motor, mass: { mass: 900 }, sport: 0, heavy: 1 } }).mass, { mass: 900 }, 'what a record says is kept')
+  assert.equal(asked({}).mass, undefined, 'a made thing weighs its cells')
+  console.log('  ok   a spawned car is told its weight and traits, by model id or mesh')
 }
 
 // ── 2. Direct core.wasm + living.ts cleave (cutKind=2 planes) + panel (cutKind=5 partMask) + STRUCK + charred + HMS1 ──
@@ -632,7 +649,9 @@ try {
   const gInfo = await (await fetch(`${server.url}/world/at?x=780&y=2400&z=4080`)).json()
   const low = [760, gInfo.ground + 3, 4074]
   const baseCar = car(low)
-  const making = { ...baseCar, motor: { ...baseCar.motor, power: 180, top: 135, tough: 145 }, hero: SAMPLE_HERO, husk: SAMPLE_HUSK }
+  // A weight of its own, not its model's: what follows must keep it (#2017).
+  const OWN_WEIGHT = 1500
+  const making = { ...baseCar, motor: { ...baseCar.motor, power: 180, top: 135, tough: 145, mass: { mass: OWN_WEIGHT } }, hero: SAMPLE_HERO, husk: SAMPLE_HUSK }
   const spawned = await clientA.alive.spawn(making)
   assert.ok(spawned.alive && spawned.ref, 'shared spawn succeeded')
 
@@ -739,7 +758,7 @@ try {
         id: spawned.ref,
         controls: {
           scheme: 'drive',
-          motor: { ...baseCar.motor, power: 190, top: 140, tough: 145 },
+          motor: { ...baseCar.motor, power: 190, top: 140, tough: 145, mass: undefined },
           hero: recBefore.controls.hero,
           husk: SAMPLE_HUSK,
         },
@@ -761,6 +780,8 @@ try {
   const finalDurDmg = recPreStop?.controls?.damage
   assert.ok(finalDurDmg && finalDurDmg.rev >= durDmg.rev, `retuning controls preserved durable damage (rev=${finalDurDmg?.rev})`)
   assert.equal(finalDurDmg.partMask >>> 0, durDmg.partMask >>> 0, 'retuning controls preserved durable partMask')
+  assert.equal(recPreStop.controls.motor.mass?.mass, OWN_WEIGHT, 'controls that name no weight keep the one the car was given')
+  assert.equal(recPreStop.controls.motor.power, 190, 'and the rest of the new motor is taken')
   await waitFor(() => spawned.appliedDamageRev >= finalDurDmg.rev, 4000)
   const defPreStop = clientA.alive.damage(spawned)
 
@@ -777,6 +798,7 @@ try {
   assert.equal(recAfter?.controls?.damage?.rev, finalDurDmg.rev, `restarted server kept controls.damage rev=${recAfter?.controls?.damage?.rev}`)
   assert.equal(recAfter?.controls?.hero?.descriptor?.sha256, SHA_A, 'restarted server kept HMS1 hero descriptor')
   assert.equal(recAfter?.controls?.husk?.id, 'toro_furia_60', 'restarted server kept HSK1 husk reference')
+  assert.equal(recAfter?.controls?.motor?.mass?.mass, OWN_WEIGHT, 'restarted server kept the weight the car was given')
 
   const heroRestored = makeFakeHeroRenderer()
   const clientRestored = makeHeadlessClient({ baseUrl: server.url, heroRenderer: heroRestored.renderer })

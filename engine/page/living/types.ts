@@ -2,6 +2,7 @@
 import { isWornLook } from "../hero-limits.mjs"
 import { damageOf, heroControlsOf, huskControlsOf, type SharedHuskRef, type VehicleDamageSnapshot } from "../vehicle-damage.ts"
 import type { VehicleHero } from "../hero-vehicle.ts"
+import { withCurb } from "./motor.ts"
 
 import type { Piece } from "../pieces.ts"
 import type { Struck, Told } from "../told.ts"
@@ -263,7 +264,8 @@ export function controlsOf(value: unknown): Controls | null {
   const husk = c.husk !== undefined ? huskControlsOf(c.husk) : null
   const powertrain = c.powertrain === 'combustion' || c.powertrain === 'electric' || c.powertrain === 'scooter' ? c.powertrain : undefined
   const damage = c.damage !== undefined ? damageOf(c.damage) : null
-  return { scheme: c.scheme, motor, ...seats, ...eye, ...bare, ...fine, ...(hero ? { hero } : {}), ...(husk ? { husk } : {}), ...(powertrain ? { powertrain } : {}), ...(damage ? { damage } : {}), ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
+  // A car saved before cars were told their weight (#2017) is told it here, or it would weigh 27 of the same car made since.
+  return { scheme: c.scheme, motor: withCurb(motor, husk?.id), ...seats, ...eye, ...bare, ...fine, ...(hero ? { hero } : {}), ...(husk ? { husk } : {}), ...(powertrain ? { powertrain } : {}), ...(damage ? { damage } : {}), ...(rest ? { rest } : {}), ...(c.driven === true ? { driven: true as const } : {}) }
 }
 
 /**

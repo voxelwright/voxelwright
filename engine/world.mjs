@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
 import { controlsOf, numbers } from './page/living.ts'
+import { tellMass, tellMotor } from './page/living/motor.ts'
 import { blastReach } from './page/damage-events.ts'
 import {
   accumulateGlassCrack,
@@ -496,9 +497,14 @@ function live(id, value, rows, fresh, name = '', beforePost) {
   const known = alive.get(id)
   if (known) {
     if (known.body) syncPhysicalIntoDamage(known)
-    const prev = known.controls
+    const prev = known.controls, was = prev.motor?.mass
+    // Asked by its own words, not by the weight `controlsOf` gives a model that names none: a car given its own weight
+    // keeps it through controls that say nothing of it. The body keeps it too, and is told it again when it next rises.
+    const asked = value?.motor?.mass === undefined && was ? was : cleanControls.motor.mass
+    const weighing = (mass) => { const { mass: _, ...motor } = cleanControls.motor; return mass ? { ...motor, mass } : motor }
     known.controls = {
       ...cleanControls,
+      motor: weighing(asked),
       ...(prev.rest !== undefined && cleanControls.rest === undefined ? { rest: prev.rest } : {}),
       ...(prev.driven && !cleanControls.driven ? { driven: true } : {}),
       ...(prev.damage !== undefined && cleanControls.damage === undefined ? { damage: prev.damage } : {}),
@@ -506,9 +512,8 @@ function live(id, value, rows, fresh, name = '', beforePost) {
     if (name) known.name = name
     if (known.body) {
       const { ok, trimmed } = applyMotorWithDamage(known, cleanControls.motor, cleanControls.scheme)
-      if (ok && cleanControls.motor.mass && JSON.stringify(prev.motor?.mass ?? null) !== JSON.stringify(cleanControls.motor.mass)) {
-        massOf(known.body, cleanControls.motor.mass)
-      }
+      // The core may not take it (a cut car is not weighed again): what is written is what it weighs.
+      if (ok && asked && JSON.stringify(was ?? null) !== JSON.stringify(asked) && !massOf(known.body, asked)) known.controls = { ...known.controls, motor: weighing(was) }
       if (ok && trimmed && known.damage) {
         known.damage.rev++
         known.lastDamageSig = damageSignature(known.damage)
@@ -542,14 +547,9 @@ function live(id, value, rows, fresh, name = '', beforePost) {
   if (!rise(id, a, fresh, g, beforePost)) alive.delete(id)
 }
 /** Gives a body its motor. False where the core will not take it (a number past what it reads). */
-const motorOf = (body, motor) => { const room = core.edits_room(motor.length); new Float32Array(core.memory.buffer, room, motor.length).set(motor); return core.living_motor(body, motor.length) }
+const motorOf = (body, motor) => tellMotor(core, body, motor)
 /** Applies an optional intact mass / ballast spec to a living vehicle (#1497). Must be called after consuming `living_spawn` output words. */
-const massOf = (body, mass) => {
-  if (!mass || typeof core.living_mass !== 'function') return
-  const [cx, cy, cz] = mass.com ?? [Number.NaN, Number.NaN, Number.NaN]
-  const [ix, iy, iz] = mass.moments ?? [0, 0, 0]
-  core.living_mass(body, mass.mass ?? 0, cx, cy, cz, ix, iy, iz)
-}
+const massOf = (body, mass) => tellMass(core, body, mass)
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
 function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!g) return false

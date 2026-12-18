@@ -49,7 +49,7 @@ export const HEAVY_WORLD_GPU = ['city', 'blast', 'falls']
 export const ENGINE_PROFILES = {
   car: {
     about: 'driving, cars and their input: no GPU',
-    checks: ['drive-touch', 'drive-cam', 'riding', 'fleet-handling', 'turns', 'driver-headroom', 'coupe-liner', 'car-detail', 'car-cabin', 'sculpt-cars', 'robotaxi-shape', 'seated-rider', 'keys', 'gamepad', 'feature-registry'],
+    checks: ['drive-touch', 'drive-cam', 'riding', 'fleet-handling', 'drive-lab', 'turns', 'driver-headroom', 'coupe-liner', 'car-detail', 'car-cabin', 'sculpt-cars', 'robotaxi-shape', 'seated-rider', 'keys', 'gamepad', 'feature-registry'],
     seconds: 40,
   },
   render: {

@@ -6,6 +6,7 @@ import { coarser } from './car-sculpt.ts'
 import { faces as facesOf } from './fine.ts'
 import { wasmBuildOjaiLods } from './fine-core.ts'
 import type { Foot, Making, Motor } from './living.ts'
+import { CURB } from './living/motor.ts'
 import { FONT_5X7, OJAI_KINDS, OJAI_SPEC, sculptOjai } from './ojai-sculpt.ts'
 import { ROBOTAXI_HANDLING, type RobotaxiService } from './robotaxi-services.ts'
 import { POLISHED } from './spells.ts'
@@ -234,6 +235,7 @@ export function buildRobotaxiModel(service: RobotaxiService): RobotaxiModel {
     tough: ROBOTAXI_HANDLING.tough,
     sport: ROBOTAXI_HANDLING.sport,
     heavy: ROBOTAXI_HANDLING.heavy,
+    mass: { mass: CURB.paymo.mass },
     feet: [
       foot(wx0 * 10, 1, false),
       foot(wx0 * 10, bSize[2] - 1, false),

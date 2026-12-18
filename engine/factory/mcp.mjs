@@ -25,8 +25,8 @@ export const TOOLS = [
     markings: { type: 'array', items: str('approved in-game lettering and position') },
     studies: { type: 'array', items: str('local path of an additional generated reference image') },
   }, ['id']) },
-  { name: 'factory_status', description: 'The Car Factory: whether it runs, where its data is, whether Python, Blender and the fal key are found, and how many jobs are queued, running, waiting, ready for review or failed.', inputSchema: obj({}) },
-  { name: 'factory_car_create', description: 'Ask for a new car: photos of it (local files), optionally a name, a brand from factory_brands or a new brand (with an optional badge picture; without one a badge is drawn), and its length in mm. Queues a job on the shared workflow and returns its id. The base workflow uses the agy subscription for images and about $0.75 on fal for the mesh. Model steps start automatically.',
+  { name: 'factory_status', description: 'The Car Factory: whether it runs, where its data is, whether Python, Blender, the local Pixal3D mesh stack and the fal key are found, and how many jobs are queued, running, waiting, ready for review or failed.', inputSchema: obj({}) },
+  { name: 'factory_car_create', description: 'Ask for a new car: photos of it (local files), optionally a name, a brand from factory_brands or a new brand (with an optional badge picture; without one a badge is drawn), and its length in mm. Queues a job on the shared workflow and returns its id. Use workflow "car-local" for hands-off local Pixal3D mesh generation (zero fal cost), "car-local-replay" for offline file imports, or default "car" (~$0.75 on fal for the mesh). Model steps start automatically.',
     inputSchema: obj({
       photos: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8, description: 'absolute paths of photos of the car (PNG, JPEG or WebP)' },
       name: str('what the car is called in the game'),
@@ -47,7 +47,7 @@ export const TOOLS = [
   { name: 'factory_step_import', description: "Give an image or mesh step a file made elsewhere (for example a sheet drawn with your own image tool): a step waiting for a file, or one whose output you replace. The steps after it run again.", inputSchema: obj({ id: str('job id'), step: str('step id'), file: str('absolute path of the picture (PNG/JPEG/WebP) or GLB') }, ['id', 'step', 'file']) },
   { name: 'factory_workflows', description: 'List workflows: the bases in the repository and the saved edits and forks, with their versions.', inputSchema: obj({}) },
   { name: 'factory_workflow', description: "A workflow as a job would run it: each step's kind, provider, model, prompt, settings and what it reads and writes.", inputSchema: obj({ id: str('workflow id (default "car")'), version: { type: 'integer', description: 'a saved version (default the latest)' } }) },
-  { name: 'factory_workflow_edit', description: "Change one step of a workflow (prompt, provider agy|fal|import, model, params, enabled) as a new version. Edits to a base workflow are saved as its own versions; the repository file is not touched. A fix that every car needs belongs in the repository's workflow or stage program instead.", inputSchema: obj({ id: str('workflow id'), step: str('step id'), prompt: str('new prompt'), provider: str('agy for images, fal, or import'), model: str('model id from the factory models list'), params: { type: 'object', description: 'settings merged into the step params' }, enabled: { type: 'boolean' }, note: str('why') }, ['id', 'step']) },
+  { name: 'factory_workflow_edit', description: "Change one step of a workflow (prompt, provider agy|fal|local|import, model, params, enabled) as a new version. Edits to a base workflow are saved as its own versions; the repository file is not touched. A fix that every car needs belongs in the repository's workflow or stage program instead.", inputSchema: obj({ id: str('workflow id'), step: str('step id'), prompt: str('new prompt'), provider: str('agy for images, local for local 3D mesh, fal, or import'), model: str('model id from the factory models list'), params: { type: 'object', description: 'settings merged into the step params' }, enabled: { type: 'boolean' }, note: str('why') }, ['id', 'step']) },
   { name: 'factory_workflow_fork', description: 'Fork a workflow under a new name, to try other prompts or models without changing the original. A fork follows its parent and the base, so their fixes reach it.', inputSchema: obj({ id: str('workflow to fork'), name: str('name of the fork') }, ['id', 'name']) },
   { name: 'factory_brands', description: 'The car brands: the ones whose badges ship with the engine and the ones added in the factory.', inputSchema: obj({}) },
 ]
@@ -123,8 +123,10 @@ function forAgent(job, data) {
         ...(st.sha256 ? { sha256: st.sha256 } : {}),
         ...(st.requestedSize ? { requestedSize: st.requestedSize } : {}),
         ...(st.actualSize ? { actualSize: st.actualSize } : {}),
+        ...(st.provenance ? { provenance: st.provenance } : {}),
+        ...(st.local ? { local: st.local } : {}),
         files: st.status === 'done' ? Object.fromEntries(Object.entries(n.out).map(([k, p]) => [k, join(dir, 'nodes', n.id, p)])) : undefined,
-        log: n.kind === 'program' ? join(dir, 'nodes', n.id, 'log.txt') : undefined,
+        log: n.kind === 'program' || (n.kind === 'mesh' && n.provider === 'local') ? join(dir, 'nodes', n.id, 'log.txt') : undefined,
       }
     }),
     review: job.review ? { fails: job.review.fails, failing: job.review.rows.filter((r) => !r.pass), rows: job.review.rows.length, renders: job.review.pics.map((p) => join(dir, p)) } : null,

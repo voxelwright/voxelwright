@@ -22,6 +22,7 @@ import { decomposeSimilarity, faceBindForward } from './character-ragdoll.ts'
 
 /** Only bake these for playable avatars and NPCs that actually use them. */
 export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
+  'strike', 'kick',
   'pistolAim1h', 'pistolFire1h', 'pistolAim2h', 'pistolFire67', 'pistolFireDeagle',
   'rifleAim', 'rifleFire', 'awpFire', 'rifleHold', 'pistolHold2h',
   'pistolDraw', 'rifleDraw', 'pistolHolster', 'rifleHolster', 'pistolSwap', 'pistolToRifle', 'rifleToPistol',
@@ -29,14 +30,16 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
 
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
-  'getUpProne', 'hitArmed', 'hit', 'drive', 'sit', 'phoneRead', 'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
+  'getUpProne', 'hitArmed', 'hitUnarmed', 'hit', 'drive', 'sit', 'phoneRead', 'film', 'yell',
+  'crouch', 'crouchWalk', 'cower', 'startle', 'fall', 'land', 'idleFidget1', 'idleFidget2',
+  'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
   'briskWalk', 'stroll', ...ACTION_CLIPS,
 ]
 
 const BAKE_FPS = 30
 
 /** Slots that hold the hands up to the body, where hand joints outside the hands' skin show at once. */
-const NEEDS_HANDS: ReadonlySet<CanonicalClipKey> = new Set(['phoneRead'])
+const NEEDS_HANDS: ReadonlySet<CanonicalClipKey> = new Set(['phoneRead', 'film'])
 /**
  * The furthest the middle of a hand's skin may be from its wrist joint, in forearm lengths. A hand is shorter than a
  * forearm, so a well rigged one is far inside this (the shipped packs stay under 0.25; the clerk was at 2.7 before #1319).

@@ -29,6 +29,8 @@ pub use living::{
     LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
     LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
 };
+#[cfg(feature = "test-ffi")]
+pub use living::LIVING_SPEC_FLOATS;
 mod pilot;
 mod sleep;
 pub(crate) mod stats;

@@ -29,11 +29,18 @@ export type CanonicalClipKey =
   | 'sprint'
   | 'jump'
   | 'fall'
+  | 'land'
   | 'crouch'
   | 'crouchWalk'
+  | 'cower'
+  | 'startle'
   | 'drive'
   | 'sit'
   | 'phoneRead'
+  | 'film'
+  | 'yell'
+  | 'idleFidget1'
+  | 'idleFidget2'
   | 'wave'
   | 'cheer'
   | 'clap'
@@ -44,6 +51,7 @@ export type CanonicalClipKey =
   | 'throw'
   | 'hit'
   | 'hitArmed'
+  | 'hitUnarmed'
   | 'pistolHold2h'
   | 'pistolAim2h'
   | 'pistolLower'
@@ -475,10 +483,17 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['walk', [/^walk$/i, /^walking/i, /\bwalk\b/i]],
   ['idle', [/^idle$/i, /standing.*idle/i, /breathing.*idle/i, /\bidle\b/i, /stand/i]],
   ['jump', [/^jump$/i, /jumping/i, /\bjump\b/i, /leap/i]],
-  ['fall', [/^fall$/i, /falling/i, /airborne/i, /freefall/i]],
+  ['fall', [/^fall$/i, /falling/i, /airborne/i, /freefall/i, /^fall loop$/i]],
+  ['land', [/^soft landing$/i, /\blanding\b/i, /^land$/i]],
+  ['cower', [/^cower$/i, /cower/i, /^duck$/i]],
+  ['startle', [/^startle$/i, /startle/i]],
   ['drive', [/^driving$/i, /^drive$/i, /driving/i, /steering/i]],
   ['sit', [/^sit$/i, /^sitting/i, /seated/i]],
-  ['phoneRead', [/^texting while standing$/i]],
+  ['phoneRead', [/^texting while standing$/i, /^phone read$/i]],
+  ['film', [/^film phone$/i, /\bfilm\b/i, /filming/i]],
+  ['yell', [/^yell confront$/i, /^yell$/i, /confront/i]],
+  ['idleFidget1', [/^idle look around$/i, /idle.*look/i]],
+  ['idleFidget2', [/^idle stretch$/i, /idle.*stretch/i]],
   ['wave', [/^wave$/i, /waving/i, /\bwave\b/i, /greet/i]],
   ['cheer', [/cheer/i, /celebrat/i, /victory/i]],
   ['clap', [/clap/i, /applau/i]],
@@ -508,6 +523,7 @@ const CLIP_PATTERNS: readonly (readonly [CanonicalClipKey, readonly RegExp[]])[]
   ['rifleHolster', [/rifle.*holster/i]],
   // Damage, cover vault & prone get-up
   ['hitArmed', [/hit.*reaction.*armed/i, /hit.*reaction/i]],
+  ['hitUnarmed', [/^unarmed hit$/i, /hit.*unarmed/i, /unarmed.*hit/i]],
   ['hit', [/^hit$/i, /hit.*reaction/i, /impact/i, /flinch/i]],
   ['vaultLow', [/vault.*low/i, /\bvault\b/i]],
   ['getUpProne', [/get.*up.*prone/i, /get[- ]?up/i, /stand.*up/i]],

@@ -9,6 +9,7 @@
 // feet are, in the thing's own cells from its low corner.
 
 import { sculptCoupe, sculptKart } from '../page/car-sculpt.ts'
+import { CURB } from '../page/living/motor.ts'
 import { POLISHED } from '../page/spells.ts'
 
 const STEEL = 12, GLASS = 11, LAMP = 15, WOOD = 10
@@ -39,7 +40,7 @@ export const KEPT = {
     for (const z of [4, 9]) set(23, 4, z, kind(LAMP))
     wheels(set, [2, 16], [0, 13], 6)
     const look = fineOnce(`kart:${paint}`, () => sculptKart({ paint: paint | POLISHED, per: 4 }))
-    return { name: 'kart', size, cells, scheme: 'drive', seats: [[9, 4, 7]], eye: [9.5, 11, 7], fine: [{ size: look.size, per: 4, low: [0, 0, 0], cells: look.cells }], motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, feet: feet([5, 19], [1, 13], 3, 6) } }
+    return { name: 'kart', size, cells, scheme: 'drive', seats: [[9, 4, 7]], eye: [9.5, 11, 7], fine: [{ size: look.size, per: 4, low: [0, 0, 0], cells: look.cells }], motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, mass: { mass: CURB.kart.mass }, feet: feet([5, 19], [1, 13], 3, 6) } }
   },
   /** A car: 4.2 m, wearing the 2.5 cm sculpted coupe look (#61), two seats. 20 m/s. */
   car(colour) {
@@ -53,7 +54,7 @@ export const KEPT = {
     for (const z of [3, 4, 13, 14]) for (const y of [3, 4]) set(41, y, z, kind(LAMP))
     wheels(set, [4, 32], [0, 17], 6)
     const look = fineOnce(`car:${paint}`, () => sculptCoupe({ L: 4.2, H: 1.3, W: 1.8, per: 4, wheels: [0.7, 3.5], wheelY: 0.3, wheelR: 0.3, tyreW: 0.22, eye: [1.9, 1.0, 0.55], paint: paint | POLISHED }))
-    return { name: 'car', size, cells, scheme: 'drive', seats: [[19.5, 2.3, 5.5], [19.5, 2.3, 12.5]], eye: [19, 10, 5.5], fine: [{ size: look.size, per: 4, low: [0, 0, 0], cells: look.cells }], motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: feet([7, 35], [1, 17], 3, 5) } }
+    return { name: 'car', size, cells, scheme: 'drive', seats: [[19.5, 2.3, 5.5], [19.5, 2.3, 12.5]], eye: [19, 10, 5.5], fine: [{ size: look.size, per: 4, low: [0, 0, 0], cells: look.cells }], motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, mass: { mass: CURB.coupe.mass }, feet: feet([7, 35], [1, 17], 3, 5) } }
   },
   /** A broom: 2 m of wood that hangs a metre over the ground and flies, one astride. */
   broom() {

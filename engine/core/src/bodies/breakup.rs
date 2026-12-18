@@ -437,7 +437,9 @@ impl Bodies {
                 grid[c[0] - lo[0] + size[0] * (c[2] - lo[2] + size[2] * (c[1] - lo[1]))] = whole.cells[i as usize];
             }
             let born = [whole.born[0] + lo[0] as i32, whole.born[1] + lo[1] as i32, whole.born[2] + lo[2] as i32];
-            let mut body = Body::new(self.next, grid, size, born).seat(self.origin);
+            let mut body = Body::new(self.next, grid, size, born);
+            carve::weigh_as_part(&mut body, whole.ballast.as_deref());
+            let mut body = body.seat(self.origin);
             self.next += 1;
             // Its own middle of mass, as it sat in the whole.
             let own = turn(whole.rot, sub(add([lo[0] as f32, lo[1] as f32, lo[2] as f32], body.com), whole.com));
@@ -689,11 +691,7 @@ impl Bodies {
                     whole.born[2] + lo[2] as i32,
                 ];
                 let mut hulk = Body::new(self.next, grid, size, born);
-                // A car told its weight keeps it in its wreck (ballast.rs): weighed again with it before it is placed.
-                if let Some(ballast) = whole.ballast.clone() {
-                    hulk.ballast = Some(ballast);
-                    carve::reweigh(&mut hulk);
-                }
+                carve::weigh_as_part(&mut hulk, whole.ballast.as_deref());
                 let mut hulk = hulk.seat(self.origin);
                 self.next += 1;
                 let own = turn(
@@ -843,7 +841,9 @@ impl Bodies {
                 whole.born[1] + use_lo[1] as i32,
                 whole.born[2] + use_lo[2] as i32,
             ];
-            let mut panel = Body::new(self.next, grid, p_size, born).seat(self.origin);
+            let mut panel = Body::new(self.next, grid, p_size, born);
+            carve::weigh_as_part(&mut panel, whole.ballast.as_deref());
+            let mut panel = panel.seat(self.origin);
             self.next += 1;
             let own = turn(
                 whole.rot,
