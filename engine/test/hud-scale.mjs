@@ -43,6 +43,7 @@ const HARNESS = `<!doctype html>
   Object.defineProperty(controls, 'locked', { get: () => window.__locked === true })
   window.__tick = () => { for (const fn of watchers) fn(16) }
   const over = hud(controls)
+  window.__over = over
   const watchers = new Set()
   const tools = ['Hammer', 'Charge', 'Rifle', 'Laser']
   let hour = 12, tool = 0
@@ -214,7 +215,8 @@ try {
   console.log('\nthe gear and the held tool\'s pod as the pointer locks and unlocks')
   for (const [width, height] of [[2565, 1343], [1920, 1080], [1024, 640]]) {
     const { ctx, page } = await open({ viewport: { width, height } })
-    await page.evaluate(() => { window.__be('on foot'); document.getElementById('realm').classList.remove('open'); window.__tick() })
+    // An unread message drops the pod below the phone's key until the pointer locks: the wanted stars ride with it.
+    await page.evaluate(() => { window.__be('on foot'); document.getElementById('realm').classList.remove('open'); window.__over.panel('phone-trigger').classList.add('has-unread'); window.__tick() })
     await page.waitForTimeout(700)
     for (const locked of [true, false]) {
       // Every frame of the change, as the recorder's probe would see it (`recorder/hud-probe.ts`).
@@ -223,7 +225,7 @@ try {
         window.__tick()
         const out = [], end = performance.now() + 900
         do {
-          out.push(['#realm .fold', '#realm .held'].flatMap((name) => {
+          out.push(['#realm .fold', '#realm .held', '.police-hud .ph-wanted'].flatMap((name) => {
             const el = document.querySelector(name)
             if (!el || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return []
             const b = el.getBoundingClientRect()
@@ -235,8 +237,9 @@ try {
       }, locked)
       const hit = frames.flatMap((items) => auditHudLayout(items, [width, height]).overlaps)
       const last = frames.at(-1)
+      check(last.some((i) => i.name === '.police-hud .ph-wanted'), `${width} x ${height}: the wanted stars are up`)
       const held = last.find((i) => i.name === '#realm .held'), gear = last.find((i) => i.name === '#realm .fold')
-      check(hit.length === 0, `${width} x ${height}, ${locked ? 'locking' : 'unlocking'}: no frame of ${frames.length} has the pod over the gear${hit.length ? ` (${hit.length} do, up to ${Math.max(...hit.map((o) => o.overlapPx))} px²)` : ''}`)
+      check(hit.length === 0, `${width} x ${height}, ${locked ? 'locking' : 'unlocking'}: no frame of ${frames.length} has the pod over the gear or the wanted stars${hit.length ? ` (${hit.length} do, up to ${Math.max(...hit.map((o) => o.overlapPx))} px²)` : ''}`)
       if (locked) check(!gear && !!held && width - held.right < 40, `${width} x ${height}, locked: the gear is gone and the pod has the corner (${held ? Math.round(width - held.right) : 'no pod'} px in)`)
       else check(!!gear && !!held && held.right <= gear.left, `${width} x ${height}, unlocked: the pod stands left of the gear`)
       if (shots) await page.screenshot({ path: join(shots, `corner-${width}x${height}-${locked ? 'locked' : 'unlocked'}.png`) })

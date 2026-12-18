@@ -251,9 +251,12 @@ interface DeviceRegistryState {
   warmupMs: number
   coldDrawCount: number
   coldDrawLabels: string[]
-  readonly undrawn: Map<GPURenderPipeline | GPUComputePipeline, Undrawn>
-  /** A pipeline has been made since the last warm sweep started. */
-  freshUndrawn: boolean
+  /** Labels of pipelines no pass has set yet, under the id `unused` holds them by. */
+  readonly undrawn: Map<number, string>
+  /** Those of them a warm draw can still set. */
+  readonly warmable: Map<GPURenderPipeline | GPUComputePipeline, Warmable>
+  /** Warm sweeps under way. */
+  sweeping: number
   /** Set around a warm draw's encoding, so its first use is not counted as one in play. */
   warming: boolean
   asyncCompileLimit: number
@@ -338,7 +341,8 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       coldDrawCount: 0,
       coldDrawLabels: [],
       undrawn: new Map(),
-      freshUndrawn: false,
+      warmable: new Map(),
+      sweeping: 0,
       warming: false,
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
       asyncCompileInFlight: 0,
@@ -513,13 +517,15 @@ export function onLatePipelineCompile(
 }
 
 /** A pipeline made here that no pass has set yet (#1658). */
-const unused = new WeakMap<object, { readonly label: string; readonly st: DeviceRegistryState }>()
+const unused = new WeakMap<object, { readonly id: number; readonly label: string; readonly st: DeviceRegistryState }>()
+let lastPipelineId = 0
 const watched = new WeakSet<object>()
 const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBundleEncoder'] as const
 
-function firstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+function firstUse(pipeline: object, id: number, label: string, st: DeviceRegistryState): void {
   unused.delete(pipeline)
-  st.undrawn.delete(pipeline as GPURenderPipeline)
+  st.undrawn.delete(id)
+  st.warmable.delete(pipeline as GPURenderPipeline)
   if (!st.loaderDismissed || st.warming) return
   st.coldDrawCount++
   if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
@@ -538,10 +544,12 @@ function watchFirstUse(
   phase: WarmPhase,
   descriptor: GPURenderPipelineDescriptor | GPUComputePipelineDescriptor,
 ): void {
-  unused.set(pipeline, { label, st })
+  const id = ++lastPipelineId
+  unused.set(pipeline, { id, label, st })
   if (phase !== 'studio') {
-    st.undrawn.set(pipeline, { label, shape: drawShape(descriptor), tried: false })
-    st.freshUndrawn = true
+    st.undrawn.set(id, label)
+    const shape = drawShape(descriptor)
+    if (shape.groups) st.warmable.set(pipeline, { id, label, shape })
   }
   for (const name of ENCODERS) {
     const proto = (globalThis as unknown as Record<string, { prototype?: { setPipeline?: (p: object) => void } } | undefined>)[name]?.prototype
@@ -550,7 +558,7 @@ function watchFirstUse(
     watched.add(proto)
     proto.setPipeline = function (this: unknown, p: object) {
       const u = unused.get(p)
-      if (u !== undefined) firstUse(p, u.label, u.st)
+      if (u !== undefined) firstUse(p, u.id, u.label, u.st)
       set.call(this, p)
     }
   }
@@ -595,7 +603,7 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     warmupMs: st.warmupMs,
     coldDrawCount: st.coldDrawCount,
     coldDrawLabels: st.coldDrawLabels.slice(),
-    undrawnLabels: Array.from(st.undrawn.values(), (u) => u.label),
+    undrawnLabels: Array.from(st.undrawn.values()),
   }
 }
 
@@ -818,8 +826,8 @@ export function createComputePipeline(
 
 // Warm draws (#1658). A driver finishes some of a pipeline's work at its first use, which in play is a stall of
 // hundreds of milliseconds at the first crash, drive or nightfall. Each pipeline nothing has set yet is therefore set
-// once on scratch resources, built from the layout it was made with, with a draw that covers no pixel and a dispatch of
-// no workgroups: no shader loop runs on the zeroed data.
+// once on scratch resources, built from the layout it was made with, by a draw or dispatch read from a zeroed indirect
+// buffer: no vertex, fragment or compute shader runs, so none can loop on zeroed data or write anything.
 
 /** What setting a pipeline takes. `groups` is null when its layout was not seen being made (`layout: 'auto'`). */
 interface DrawShape {
@@ -833,10 +841,11 @@ interface DrawShape {
   }
 }
 
-interface Undrawn {
+/** A pipeline a warm draw can still set: held only until that, or a pass, sets it. */
+interface Warmable {
+  readonly id: number
   readonly label: string
   readonly shape: DrawShape
-  tried: boolean
 }
 
 /** Each bind group's entries in binding order; null for a slot the pipeline layout leaves empty. */
@@ -973,8 +982,7 @@ function encodeWarmDraw(
     const pass = encoder.beginComputePass({ label: `warm-draw ${label}` })
     pass.setPipeline(pipeline as GPUComputePipeline)
     bind(pass)
-    // Indirect, from zeros: a literal dispatch of nothing is warned about in the console.
-    pass.dispatchWorkgroupsIndirect(scratch.buffer('indirect', 12, GPUBufferUsage.INDIRECT), 0)
+    pass.dispatchWorkgroupsIndirect(scratch.buffer('indirect', 16, GPUBufferUsage.INDIRECT), 0)
     pass.end()
   } else {
     const { colors, depth, samples, vertexSlots } = target
@@ -992,9 +1000,8 @@ function encodeWarmDraw(
     })
     pass.setPipeline(pipeline as GPURenderPipeline)
     bind(pass)
-    pass.setScissorRect(0, 0, 0, 0)
     for (const slot of vertexSlots) pass.setVertexBuffer(slot, scratch.buffer('vertex', WARM_UNIFORM_BYTES, GPUBufferUsage.VERTEX))
-    pass.draw(3)
+    pass.drawIndirect(scratch.buffer('indirect', 16, GPUBufferUsage.INDIRECT), 0)
     pass.end()
   }
   device.queue.submit([encoder.finish()])
@@ -1006,30 +1013,43 @@ export interface WarmSweepResult {
   readonly errors: readonly string[]
 }
 
+export interface WarmSweepOptions {
+  readonly isStopped?: () => boolean
+  /** At most this many pipelines. */
+  readonly limit?: number
+  /** Starts no warm draw after this long; the rest wait for quiet frames. */
+  readonly maxMs?: number
+}
+
+/** What the hidden frames give the sweep: it took under a second for 70 pipelines on an RTX 4090. */
+const BOOT_SWEEP_MS = 4_000
+
+/** Between two warm draws in play: long enough for a frame or two to be drawn. */
+const WARM_GAP_MS = 32
+
 /**
- * Sets every pipeline of `device` that no pass has set yet, once. One whose layout is unknown stays in
- * `undrawnLabels`. Behind the loader they go eight at a time; in play one per finished submit, so frames come between.
+ * Sets the pipelines of `device` that no pass has set yet, each once. One whose layout is unknown, or whose warm draw
+ * fails, stays in `undrawnLabels`. Behind the loader they go eight to a queue drain; in play one at a time, with
+ * frames between.
  */
-export async function warmUndrawnPipelines(
-  device: GPUDevice,
-  opts: { readonly isStopped?: () => boolean } = {},
-): Promise<WarmSweepResult> {
+export async function warmUndrawnPipelines(device: GPUDevice, opts: WarmSweepOptions = {}): Promise<WarmSweepResult> {
   const st = stateFor(device)
-  st.freshUndrawn = false
   const drawn: string[] = []
   const errors: string[] = []
-  const todo = Array.from(st.undrawn).filter(([, u]) => !u.tried && u.shape.groups !== null)
+  const todo = Array.from(st.warmable).slice(0, opts.limit)
   if (todo.length === 0) return { drawn, errors }
   const scratch = warmScratch(device)
   const checks: Promise<void>[] = []
+  const startedAt = perfNow()
+  const maxMs = opts.maxMs ?? Infinity
   let inBatch = 0
+  st.sweeping++
   try {
-    for (const [pipeline, undrawn] of todo) {
-      if (opts.isStopped?.()) break
+    for (let i = 0; i < todo.length; i++) {
+      if (opts.isStopped?.() || perfNow() - startedAt >= maxMs) break
+      const [pipeline, { id, label, shape }] = todo[i]
       // A frame, or another sweep, may have reached it since the list was taken.
-      if (undrawn.tried || !st.undrawn.has(pipeline)) continue
-      undrawn.tried = true
-      const { label, shape } = undrawn
+      if (!st.warmable.delete(pipeline)) continue
       let thrown: unknown = null
       device.pushErrorScope('validation')
       st.warming = true
@@ -1042,10 +1062,19 @@ export async function warmUndrawnPipelines(
       }
       checks.push(device.popErrorScope().then((gpuError) => {
         const failed = thrown ?? gpuError
-        if (failed === null) drawn.push(label)
-        else errors.push(`${label}: ${(failed as { message?: string }).message ?? String(failed)}`)
-      }))
-      if (++inBatch >= (st.loaderDismissed ? 1 : 8)) {
+        if (failed === null) {
+          drawn.push(label)
+          return
+        }
+        errors.push(`${label}: ${(failed as { message?: string }).message ?? String(failed)}`)
+        // Setting it took it off the lists, but nothing drew: its first use is still to be paid and counted.
+        unused.set(pipeline, { id, label, st })
+        st.undrawn.set(id, label)
+      }, () => {}))
+      if (i === todo.length - 1) break
+      if (st.loaderDismissed) {
+        await new Promise<void>((resolve) => setTimeout(resolve, WARM_GAP_MS))
+      } else if (++inBatch >= 8) {
         inBatch = 0
         await device.queue.onSubmittedWorkDone()
       }
@@ -1055,6 +1084,7 @@ export async function warmUndrawnPipelines(
   } catch (error) {
     console.warn('pipeline warm sweep stopped', error)
   } finally {
+    st.sweeping--
     scratch.destroy()
   }
   if (errors.length > 0) console.warn(`pipeline warm draws failed:\n${errors.join('\n')}`)
@@ -1217,8 +1247,12 @@ export function tickIdlePrewarm(
   // Pick the first task eligible for the current tier without dropping higher-tier tasks (L3: raising tier later warms them).
   const idx = st.idleQueue.findIndex((c) => tierAllows(st.activeTier, c.minTier))
   if (idx < 0) {
-    // A quiet frame with nothing queued: warm whatever was compiled since the last sweep.
-    if (st.freshUndrawn && st.asyncCompileInFlight === 0) void warmUndrawnPipelines(device, { isStopped: opts.isStopped })
+    // A quiet frame with nothing queued sets one pipeline made since the last sweep, at the queue's own pace.
+    if (st.warmable.size > 0 && st.sweeping === 0 && st.asyncCompileInFlight === 0) {
+      st.lastIdleCompileAtMs = opts.nowMs
+      void warmUndrawnPipelines(device, { isStopped: opts.isStopped, limit: 1 })
+      return false
+    }
     opts.onDrained?.()
     return false
   }
@@ -1389,8 +1423,8 @@ export async function runHiddenWarmupFrames(
       framesRun++
     }
 
-    // Whatever the hooks above did not reach.
-    errors.push(...(await warmUndrawnPipelines(device, { isStopped: opts.isStopped })).errors)
+    // Whatever the hooks above did not reach, within a budget: the loader has a deadline of its own.
+    errors.push(...(await warmUndrawnPipelines(device, { isStopped: opts.isStopped, maxMs: BOOT_SWEEP_MS })).errors)
 
     const waitStart = perfNow()
     if (typeof device.queue.onSubmittedWorkDone === 'function') {

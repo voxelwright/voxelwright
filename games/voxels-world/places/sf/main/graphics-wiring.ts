@@ -99,10 +99,13 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         p.farModel.releaseScreenTargets()
         p.smoke?.releaseScreenTargets?.()
       },
+      onTierApplied: (applied) => {
+        // After the settings are on the GPU, so the passes they make are there to be warmed (#1658).
+        void applied.then(() => gpuSvc.pipelines?.rewarmPasses())
+      },
       onTierChanged: (tier, spec) => {
         mountHwUiIfWanted(ctx)
         gpuSvc.pipelines?.updatePhase6Tier(tier)
-        void gpuSvc.pipelines?.rewarmPasses()
         if (env.query.get('surfaceMask') !== '0') gpuSvc.pipelines?.applyHeroSurfaceMask(spec.heroSurface !== 'basic')
         const hr = gpuSvc.pipelines?.heroRenderer
         if (hr?.warmMode && gpuSvc.graphics) {

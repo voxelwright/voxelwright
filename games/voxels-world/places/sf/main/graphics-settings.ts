@@ -244,6 +244,8 @@ export interface GraphicsSettingsDeps {
   readonly onWakeEggsAudio?: () => void
   /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
   readonly onTierChanged?: (tier: QualityTier, spec: QualitySpec) => void
+  /** The new tier's settings are on the GPU: `applied` settles when their passes have opened. */
+  readonly onTierApplied?: (applied: Promise<unknown>) => void
   readonly onUpscaleModeChanged?: (mode: UpscaleMode) => void
   /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
   readonly onCharPbrLod?: (lod: CharPbrLod) => void
@@ -990,6 +992,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
         lastApply = Promise.resolve('failed')
       }
     }
+    if (prev !== tier) deps.onTierApplied?.(lastApply ?? Promise.resolve())
   }
 
   let autoDetectCtrlRef: AutoDetectController | null = null

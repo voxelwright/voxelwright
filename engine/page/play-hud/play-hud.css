@@ -287,7 +287,7 @@ html:not(.away):has([data-panel="phone-trigger"].has-unread) { --wp-top: calc(va
 /* The pod takes the corner only once the gear has faded out of it (the fade above lasts 0.35s). It moved there at once,
    over a gear still on screen: "HUD overlap: .fold collides with .sm.held (3031 px²)" at 2565x1343 (test/hud-scale.mjs).
    Coming back it moves at once, ahead of the gear fading in. */
-html:not(.first)[data-hud="wheel"].away #realm .held { transition: opacity 0.25s ease-out, right 0s linear 0.4s, top 0s linear 0.4s; }
+html:not(.first)[data-hud="wheel"].away #realm .held { transition: opacity 0.25s ease-out, right 0s linear 0.4s; }
 html:not(.first)[data-hud="wheel"] #realm .held {
   position: absolute;
   top: var(--wp-top);
