@@ -246,6 +246,12 @@ export class PagedRuntime {
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
           settle(bounds)
+          // The impact's smoke can sample above or below the crater itself.
+          const region = cmd.request?.impact?.region
+          if (region) {
+            const { origin: [x, y, z], step, side } = region, n = step * side
+            settle([x, y, z, x + n, y + n, z + n])
+          }
           const ready = await this.surveyed(cmd, bounds)
           if (ready === 'pending') return 'held'
           if (!ready) throw new Error('Missing survey for paged edit ' + cmd.intent)
@@ -295,7 +301,7 @@ export class PagedRuntime {
           if (s.type === 'seed' && s.x === cmd.x && s.y === cmd.y && s.z === cmd.z && s.level === cmd.level) kept.splice(k, 1)
         }
         c.paged_drop(cmd.x, cmd.y, cmd.z, cmd.level)
-      } else if (cmd.type === 'furniture' && (seedsHeld || opsHeld)) {
+      } else if (cmd.type === 'furniture' && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
         // Seeds behind a furniture switch were made in the new style.
         barrier = i
         break

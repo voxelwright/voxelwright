@@ -460,12 +460,15 @@ export class BrickPages {
    * rocket) is cancelled: landing it seconds late is worse than not at all.
    * A rubble stamp is cancelled too; the mover is told it was refused. Every
    * other unanswered write already happened elsewhere, so it is carried to
-   * whoever opens the world again, without its impact (no late smoke). */
+   * whoever opens the world again, without its impact (no late smoke) and
+   * without its distant-tile request (the new worker is not seeded yet). */
   private fail(reason: string, hooks: PageHooks) {
     const carried: Unanswered[] = []
     for (const [intent, entry] of this.receivers) {
       if (entry.stamp || entry.hooks.fleeting) continue
-      const { impact: _late, ...request } = entry.hooks.request
+      // The new worker's distant-tile exclusions are seeded by the next
+      // ordinary write; an index from this one would overwrite another.
+      const { impact: _late, farSize: _size, farSeed: _seed, ...request } = entry.hooks.request
       carried.push({ edit: entry.edit, hooks: { ...entry.hooks, request } })
       this.receivers.delete(intent)
     }

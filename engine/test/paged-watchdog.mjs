@@ -66,8 +66,8 @@ function rocket() {
 }
 /** A write that already happened elsewhere (a shared world's echo, the mover's solver): it must not be lost. */
 function echo(request = {}) {
-  const seen = { received: 0, cancelled: 0, impact: false }
-  return { seen, hooks: { request, receive(reply) { seen.received++; seen.impact ||= !!reply.impact }, cancel() { seen.cancelled++ } } }
+  const seen = { received: 0, cancelled: 0, impact: false, far: 0 }
+  return { seen, hooks: { request, receive(reply) { seen.received++; seen.impact ||= !!reply.impact; seen.far += reply.far.length }, cancel() { seen.cancelled++ } } }
 }
 
 const saved = { watchdog: BrickPages.watchdogMs, open: BrickPages.openWatchdogMs, gap: BrickPages.flushGapMs, stall: BrickPages.stallMs }
@@ -229,7 +229,7 @@ test('writes that already happened elsewhere go to the reopened world in order; 
     const lost = world.paged
     lost.worker.postMessage = () => {}
     BrickPages.watchdogMs = 200
-    const first = echo({ impact: { at: [40, 550, 31], radius: 2, rubble: false } }), shot = rocket(), second = echo()
+    const first = echo({ impact: { at: [40, 550, 31], radius: 2, rubble: false }, farSize: 256 }), shot = rocket(), second = echo()
     const a = paint(0x6603, 40), b = paint(0x7701, 41)
     world.edit(a, first.hooks)
     world.edit(paint(0x1101, 42), shot.hooks)
@@ -239,8 +239,9 @@ test('writes that already happened elsewhere go to the reopened world in order; 
     assert.deepEqual(events.map(e => e.kind), ['reopened'])
     assert.deepEqual(shot.seen, { received: 0, cancelled: 1 })
     await drain(world)
-    assert.deepEqual(first.seen, { received: 1, cancelled: 0, impact: false }, 'an echo was lost, or its smoke came late')
-    assert.deepEqual(second.seen, { received: 1, cancelled: 0, impact: false })
+    assert.deepEqual(first.seen, { received: 1, cancelled: 0, impact: false, far: 0 }, 'an echo was lost, or its smoke came late')
+    // Its distant-tile index would overwrite another in an unseeded worker.
+    assert.deepEqual(second.seen, { received: 1, cancelled: 0, impact: false, far: 0 })
     const done = world.done()
     assert.equal(done.length, 3)
     assert.deepEqual([...done[1].words], [...a.words])

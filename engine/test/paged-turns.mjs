@@ -173,3 +173,40 @@ test('a read of a sector whose seed is held answers from that seed, not the surv
   assert.equal(solid(b.samples[0]), solid(a.samples[0]), 'the sample read the cold survey past a held seed')
   assert.equal(tight.c.paged_kind(95, 550, 31), free.c.paged_kind(95, 550, 31))
 })
+
+test('a furniture switch past the turn time still stops the seeds behind it', { timeout: 5000 }, async () => {
+  let now = 0
+  const real = Object.getOwnPropertyDescriptor(performance, 'now')
+  Object.defineProperty(performance, 'now', { value: () => now, configurable: true })
+  try {
+    const exports = open()
+    const c = Object.assign(Object.create(null), exports)
+    c.paged_install = (...a) => { now += 30; return exports.paged_install(...a) }
+    const r = new PagedRuntime(c, { levels: 1, words: 4 * MiB, furniture: false, podium: true, fine: false }, async () => true)
+    // Seed 4 was made in the new style: it must not go in before the switch.
+    const first = await r.run({ budget: 0, commands: [rocket(1, 31), seed(3), { type: 'furniture' }, seed(4)] })
+    const asks = []
+    for (let k = 7; k < first.roots.length; k += 9) if (first.roots[k] !== -1) asks.push(first.roots[k])
+    assert.deepEqual(asks, [4], 'a new-style seed passed the furniture switch')
+    assert.equal(first.remaining, 2)
+  } finally {
+    if (real) Object.defineProperty(performance, 'now', real)
+    else delete performance.now
+  }
+})
+
+test('an impact whose smoke reaches above the crater reads the held seed there', { timeout: 5000 }, async () => {
+  // The crater is in sector (1, 7, 0); its smoke box covers sector (1, 8, 0),
+  // whose only solid cell is in the held seed 1.
+  const region = { origin: [64, 512, 0], step: 1, side: 64 }
+  const blast = intent => ({ type: 'edit', intent, group: 0, edit: ball(95, 480, 31, 3, 0),
+    request: { impact: { at: [95, 480, 31], radius: 3, region, rubble: false } } })
+  const solid = mask => mask.reduce((n, v) => n + (v ? 1 : 0), 0)
+  const free = runtime(), tight = runtime()
+  const a = await free.r.run({ budget: 0, commands: [seed(0), seed(1), blast(1)] })
+  const b = await tight.r.run({ budget: 1, commands: [seed(0), seed(1), blast(1)] })
+  const sa = a.reactions[0].impact?.smoke, sb = b.reactions[0].impact?.smoke
+  assert.ok(sa && sb)
+  assert.ok(solid(sa) > 0)
+  assert.equal(solid(sb), solid(sa), 'the impact sampled the cold survey past a held seed')
+})
