@@ -288,11 +288,17 @@ export interface Person {
   struck?: {
     t: number
     way: readonly [number, number, number]
+    /** Impulse magnitude in cells/s when known (`>= 55` plays a full/upper hit stagger clip; lighter pushes reel directionally, #1131). */
+    force?: number
+    /** Monotonic hit counter so repeat blows inertialize smoothly instead of snapping `drivenTime` back to 0. */
+    seq?: number
     steps?: FootPlants
     pronePhase?: number
     /** The planted left shoe in world cells when a driver has room only to turn. */
     catchAt?: readonly [number, number, number]
   }
+  /** True when horizontal movement input is actively requested (defined even while crouched or strafing, independent of `footMotion`). */
+  moveInput?: boolean
   /** What they hold up before them and look at (a phone), 0 to 1. */
   reading?: number
   /** World-space palm contacts for a two-handed prop, in cells. */

@@ -65,6 +65,21 @@ import {
 import { rotate, turnOf, type StreetModelsRender } from './models-render.ts'
 import type { StreetWorldGraph } from './world-graph.ts'
 
+/** Pre-impact threat readability (#1812): stepping out of a brisk oncoming car's path raises a defensive flinch,
+ * a fast close shave within 0.5 m (`sideGap < 5` cells) at `>= 2.8 m/s` flinches mildly, and calm passing cars
+ * (slow crawl or safe lateral clearance) stay at a glance only (`0`). */
+export function carYieldFlinch(cy: Pick<RollingCarYield, 'action' | 'urgency' | 'sideGap' | 'speed'> | null): number {
+  if (!cy) return 0
+  if (cy.action === 'step') {
+    return cy.speed >= 20 && cy.urgency > 0.30 && cy.sideGap < 6 ? Math.min(0.85, 0.38 + cy.urgency * 0.50) : 0
+  }
+  if (cy.sideGap < 5 && cy.speed >= 28 && cy.urgency > 0.65) {
+    const closeness = 1 - Math.max(0, cy.sideGap) / 5
+    return Math.min(0.62, (cy.urgency - 0.65) * 1.45 * closeness)
+  }
+  return 0
+}
+
 export interface PedSystemHooks {
   isEnabled: () => boolean
   begin: () => void
@@ -2062,7 +2077,9 @@ export function createPedSystem(
       p.umbrella = pr.rainSheltered ? false : ev.umbrella
       p.time = seconds
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
-      p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
+      const cy = pr.mode === 'yield' ? pr.carYield : null
+      const yieldFlinch = carYieldFlinch(cy)
+      p.flinch = Math.max(flinch, hornFlinch, panicFlinch, yieldFlinch)
       p.down = Math.max(down, pr.shockDown)
       p.struck = undefined
       p.glance = glance

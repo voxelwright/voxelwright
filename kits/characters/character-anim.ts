@@ -9,6 +9,8 @@ import {
   ALOFT_GRACE_SECONDS,
   CLIP_BLEND_SECONDS,
   LANDING_MIN_ALOFT,
+  LANDING_RUN_BEAT,
+  RUN_ENTER_PACE,
   limitedByGround,
   COMBAT_BLEND_SECONDS,
   RAGDOLL_IN_SECONDS,
@@ -260,6 +262,8 @@ export interface CharacterAnimInstance {
   trailingZ: number
   /** Signed look into a turn (radians), eased independently of the root. */
   lookAhead: number
+  /** Smoothed pedestrian/character head glance toward nearby threats or vehicles (radians, from `p.glance`). */
+  glanceYaw: number
   /** Supporting toe in world cells during a free turn. -1 between contacts. */
   turnToe: number
   turnX: number
@@ -408,6 +412,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     trailingX: 0,
     trailingZ: 0,
     lookAhead: 0,
+    glanceYaw: 0,
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
@@ -1301,6 +1306,7 @@ function adjustPose(
   }
   const gmx = inst.slopeGX, gmz = inst.slopeGZ
   const sloped = Math.abs(gmx) + Math.abs(gmz) > 0.02
+  const hitClipActive = inst.activeState === 'struck' || (plan.upper !== null && (plan.upper.clip === asset.clipAliases.hitUnarmed || plan.upper.clip === asset.clipAliases.hitArmed))
   const reel = p.struck && (p.down ?? 0) < 0.5 ? reelEnvelope(p.struck.t) : 0
   const standing = (!plan.upper || plan.upper.lowCarry) && !reel && isStandingClip(asset, plan.base.clip)
   // The difference between two filtered ground velocities points into a
@@ -1312,7 +1318,11 @@ function adjustPose(
   const dz = free ? inst.velZ - inst.trailingZ : 0
   const shifting = Math.abs(dx) + Math.abs(dz) > 0.12
   const look = free && Math.abs(inst.lookAhead) > 0.001 ? inst.lookAhead : 0
-  if (!shifting && !look && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround) return
+  const glance = grounded && !isAimingFacing(p) && Math.abs(inst.glanceYaw) > 0.002 ? inst.glanceYaw : 0
+  const headYaw = Math.max(-0.9, Math.min(0.9, look + glance))
+  const runLandRem = grounded && inst.activeState === 'locomotion' ? (inst.loco.runLandingRem ?? 0) : 0
+  const runLandingDip = runLandRem > 0 ? -0.75 * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
+  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1340,7 +1350,8 @@ function adjustPose(
     const wx = p.struck.way[0], wz = p.struck.way[2]
     let mx = c * wx + s * wz, mz = -s * wx + c * wz
     const ml = Math.hypot(mx, mz)
-    if (ml > 1e-4) { mx /= ml; mz /= ml; tx += mx * REEL_CHEST_MAX * reel; tz += mz * REEL_CHEST_MAX * reel }
+    const leanScale = hitClipActive ? 0.65 : 1
+    if (ml > 1e-4) { mx /= ml; mz /= ml; tx += mx * REEL_CHEST_MAX * reel * leanScale; tz += mz * REEL_CHEST_MAX * reel * leanScale }
   }
   if (shifting) {
     const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
@@ -1348,9 +1359,9 @@ function adjustPose(
     tx += Math.max(-0.15, Math.min(0.15, (c * dx + s * dz) * 0.009))
     tz += Math.max(-0.09, Math.min(0.09, (c * dz - s * dx) * 0.005))
   }
-  if (look) {
+  if (headYaw) {
     const head = rig.neck >= 0 ? rig.neck : rig.head
-    rotateNodeModelAxis(asset, wm, inst.localR, head, 0, 1, 0, -look)
+    rotateNodeModelAxis(asset, wm, inst.localR, head, 0, 1, 0, -headYaw)
   }
   const tilt = Math.hypot(tx, tz)
   if (tilt > 1e-4) {
@@ -1361,8 +1372,8 @@ function adjustPose(
     forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   }
 
-  // 3. Reeling, the arms go out a little for balance (never up before the face).
-  if (reel) {
+  // 3. Reeling, the arms go out a little for balance (never up before the face, and skipped when a full hit clip already owns the arms).
+  if (reel && !hitClipActive) {
     const chest = rig.spine[n - 1]
     for (const arm of [rig.armL, rig.armR]) {
       if (!arm) continue
@@ -1374,7 +1385,7 @@ function adjustPose(
   // 4. Per-foot grounding & slope IK (#1176, #1078): each foot is placed on its ground (sampled per shoe footprint
   // when available, or the slope plane through the origin), with the hips shifted so neither leg stretches past reach
   // nor clips into a +1-voxel camber/terrace step. Flat terraces yield zero offset.
-  if (rig.legL && rig.legR && (sloped || hasFootSample || inst.hasFootGround)) {
+  if (rig.legL && rig.legR && (sloped || hasFootSample || inst.hasFootGround || runLandingDip !== 0)) {
     const legs = [rig.legL, rig.legR] as const
     const scale = inst.variety.heightScale || 1
     let shiftL = 0, shiftR = 0, hipShift = 0
@@ -1439,6 +1450,8 @@ function adjustPose(
       shiftR += gmx * FOOT_AT[3] + gmz * FOOT_AT[5]
       hipShift = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(hipShift, shiftL, shiftR))
     }
+
+    if (runLandingDip !== 0) hipShift += runLandingDip
 
     const tiltAnkle = sloped && !hasFootSample
     if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
@@ -1942,6 +1955,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.facing = target
     inst.hasFacing = true
     inst.lookAhead = 0
+    inst.glanceYaw = 0
     return
   }
   const free = !armed(p) || followsTravel(p)
@@ -1952,6 +1966,8 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
   inst.facing = wrapAngle(inst.facing + Math.max(-limit, Math.min(limit, delta)))
   const look = free ? Math.max(-0.32, Math.min(0.32, error * 0.7)) : 0
   inst.lookAhead += (look - inst.lookAhead) * (1 - Math.exp(-dt * 22))
+  const rawGlance = p.glance !== undefined && Number.isFinite(p.glance) ? Math.max(-0.85, Math.min(0.85, p.glance)) : 0
+  inst.glanceYaw += (rawGlance - inst.glanceYaw) * (1 - Math.exp(-dt * 14))
 }
 
 // Per-rig scale factor (model cells per joint-local translation unit) so inertializer translation speed caps
@@ -2003,6 +2019,8 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
       const k = 1 - Math.exp(-dt * 10)
       inst.velX += (dx / dt - inst.velX) * k
       inst.velZ += (dz / dt - inst.velZ) * k
+      const curVelY = inst.loco.velY ?? 0
+      inst.loco.velY = curVelY + (dy / dt - curVelY) * (1 - Math.exp(-dt * 14))
       const follow = 1 - Math.exp(-dt * 7)
       inst.trailingX += (inst.velX - inst.trailingX) * follow
       inst.trailingZ += (inst.velZ - inst.trailingZ) * follow
@@ -2019,7 +2037,14 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   if (teleported || p.inCar || p.carEntry || p.ragdollPose) {
     inst.velX = inst.trailingX = 0
     inst.velZ = inst.trailingZ = 0
+    inst.loco.velY = 0
+    inst.loco.jumpedUp = false
     inst.grade = 0
+  } else if (!p.aloft) {
+    inst.loco.velY = 0
+    inst.loco.jumpedUp = false
+  } else if ((inst.loco.velY ?? 0) > 12) {
+    inst.loco.jumpedUp = true
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
@@ -2028,18 +2053,47 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   if (teleported || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.crouching || (p.down ?? 0) > 0.05) {
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
+    inst.loco.runLandingRem = 0
   } else if (p.aloft) {
     inst.loco.landingRem = 0
+    inst.loco.runLandingRem = 0
   } else if (wasAloft >= LANDING_MIN_ALOFT) {
     const landIdx = inst.asset.clipAliases.land
     if (landIdx !== undefined) {
-      const clipDur = inst.asset.clips[landIdx].duration
-      const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
-      inst.loco.landingDur = dur
-      inst.loco.landingRem = dur
+      const reqPace = p.footMotion ? p.footMotion.requested : (p.pace ?? 0)
+      const sprinting = (p.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE
+      if (sprinting) {
+        inst.loco.landingRem = 0
+        inst.loco.landingDur = 0
+        inst.loco.runLandingRem = LANDING_RUN_BEAT
+      } else {
+        const clipDur = inst.asset.clips[landIdx].duration
+        const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
+        inst.loco.landingDur = dur
+        inst.loco.landingRem = dur
+        inst.loco.runLandingRem = 0
+      }
     }
-  } else if ((inst.loco.landingRem ?? 0) > 0) {
-    inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
+  } else {
+    if ((inst.loco.landingRem ?? 0) > 0) inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
+    if ((inst.loco.runLandingRem ?? 0) > 0) inst.loco.runLandingRem = Math.max(0, (inst.loco.runLandingRem ?? 0) - dt)
+  }
+  // Track continuous flinch time across LOD tiers so non-looping Startle never freezes on its last frame.
+  if (teleported || (p.flinch ?? 0) <= 0.15) {
+    inst.loco.startleElapsed = 0
+  } else if ((p.flinch ?? 0) > 0.28) {
+    inst.loco.startleElapsed = (inst.loco.startleElapsed ?? 0) + dt
+  }
+  // Detect repeat heavy hits even when callers do not pass `struck.seq`.
+  if (teleported || !p.struck) {
+    inst.loco.prevStruckT = undefined
+  } else {
+    if (p.struck.seq !== undefined) {
+      inst.loco.struckSeq = p.struck.seq
+    } else if (inst.loco.prevStruckT !== undefined && p.struck.t + 0.04 < inst.loco.prevStruckT) {
+      inst.loco.struckSeq = (inst.loco.struckSeq ?? 0) + 1
+    }
+    inst.loco.prevStruckT = p.struck.t
   }
   return teleported
 }
@@ -2440,7 +2494,7 @@ export function stepCharacterAnim(
   inst.loco.pivoting = error > (inst.loco.pivoting ? BACK_EXIT : BACK_ENTER)
   const motion = p.footMotion
   inst.loco.limitedFor = motion && !teleported && !override?.clip && !inst.loco.pivoting &&
-    motion.measured > 1 && motion.measured < motion.requested * 0.8
+    motion.requested >= 1 && motion.measured < motion.requested * 0.8
     ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
   advanceIdleFidget(inst, p, dt, teleported, override)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
