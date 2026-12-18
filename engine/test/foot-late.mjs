@@ -25,16 +25,18 @@ const DT = 1 / 55, RUN = 45
  * Someone put down in the street at (x, z), facing `yaw`, who holds W and Shift throughout. The step asked at `holdAt`
  * seconds is answered `hold` seconds late; every other one by the next frame. `wall`: cells put in both worlds.
  */
-const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, keys = () => ['KeyW', 'ShiftLeft'] }) => {
+const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null, jumpAt = Infinity, up = 0, pushAt = Infinity, push = [0, 60, 0], head = false, keys = () => ['KeyW', 'ShiftLeft'] }) => {
   const [page, mover] = await Promise.all([0, 1].map(async () => (await WebAssembly.instantiate(wasm, {})).exports))
   const tell = (c, words) => { const at = c.edits_room(words.length); new Int32Array(c.memory.buffer, at, words.length).set(words); c.world_edit(-1) }
   if (wall) for (const c of [page, mover]) tell(c, wall)
   const floor = page.ground_at(x, z)
-  const pose = { x: x / 10, y: (floor + 17) / 10, z: z / 10, yaw, pitch: -0.1 }
+  const pose = { x: x / 10, y: (floor + 17 + up) / 10, z: z / 10, yaw, pitch: -0.1 }
   let now = 0, key = null
   const queue = [], rows = []
   const me = person({ send: (a) => queue.push(a), wake() {}, own: false, kind: (a, b, c) => page.world_kind(a, b, c), input: { held: (k) => keys(now).includes(k), turn: () => [0, 0], stick: [0, 0], push: (m) => { key = m.key; return () => {} } }, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
   me.walk(true)
+  // (In the head's view the keys are forward and aside of where it looks; from behind it turns to go there.)
+  if (head) me.view = 'head'
   const words = (n) => new Uint32Array(mover.memory.buffer, mover.bodies_words(), n).slice()
   const view = (T, at, n) => new T(mover.memory.buffer, at, n).slice()
   const numbers = (id, list) => { const at = mover.edits_room(list.length); new Float32Array(mover.memory.buffer, at, list.length).set(list); mover.living_motor(id, list.length) }
@@ -51,7 +53,7 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
     const n = mover.bodies_advance(a.tick), w = words(n), at = mover.bodies_draw_moves()
     return { step: true, words: w, steps: mover.bodies_last_steps(), steppedSeconds: mover.bodies_last_dt(), simDt: mover.bodies_last_pose_dt(), poseHorizon: mover.bodies_pose_horizon(), drawMoves: view(Uint32Array, at, 2 + view(Uint32Array, at, 2)[1]), bodies: mover.bodies_count() }
   }
-  let out = false, owed = 0, freeAt = 0, held = false, jumped = false
+  let out = false, owed = 0, freeAt = 0, held = false, jumped = false, pushed = false
   while (now < seconds) {
     // The worker: first in, first out, and nothing of it while it is held.
     while (queue.length && now >= freeAt) {
@@ -66,12 +68,13 @@ const run = async ({ x, z, yaw, holdAt = 1, hold = 3.9, seconds = 7, wall = null
     }
     now += DT
     if (now >= jumpAt && !jumped) { jumped = true; key('Space') }
+    if (now >= pushAt && !pushed) { pushed = true; me.push(push) }
     me.frame(DT)
     // The bridge's `fallOn`: one step out at a time, a tenth of a second at the most, and another owed.
     owed = Math.min(owed + DT, 0.2)
     if (!out && me.id) { const tick = Math.min(owed, 0.1); owed -= tick; out = true; me.asked(owed); queue.push({ tick }) }
     const f = me.feet
-    if (f) rows.push({ t: now, at: [...f.at], drawn: [...me.figure.at], held: now < freeAt })
+    if (f) rows.push({ t: now, canopy: me.canopy, at: [...f.at], drawn: [...me.figure.at], held: now < freeAt })
   }
   return { rows, floor, core: page, mover, me }
 }
@@ -117,5 +120,46 @@ const STREET = { x: 600, z: 4070, yaw: Math.PI / 2 }
   const during = between(rows, 2, 3), up = Math.max(...during.map((r) => r.at[1])) - during[0].at[1], end = between(rows, 3, 4)[0].at[1]
   assert.ok(up > 5 && up < 10, `jumped ${up.toFixed(1)} cells`)
   assert.ok(Math.abs(end - during[0].at[1]) < 3, 'and came down')
+}
+const height = (rows) => Math.max(...rows.map((r) => r.at[1])) - rows[0].at[1]
+// A jump is made once and soon whenever it is asked: just before the step that is late, between that and the page's taking the
+// body over, and as the core is given it back (lost, 4 s late and cut short, as the review of #1924 found them).
+// (Stood still: the street climbs, and a run up it looks like a leap.)
+for (const jumpAt of [0.995, 1.04, 4.86, 4.9, 4.92, 4.95]) {
+  const { rows } = await run({ ...STREET, jumpAt, keys: () => [] })
+  const from = jumpAt - 0.05, soon = height(between(rows, from, jumpAt + 0.6)), later = height(between(rows, jumpAt + 1, 7))
+  assert.ok(soon > 5 && soon < 10, `a jump at ${jumpAt} s went up ${soon.toFixed(2)} cells`)
+  assert.ok(later < 3, `a jump at ${jumpAt} s was made again later (${later.toFixed(2)} cells)`)
+  // (The first step after the hold goes on 0.1 s at once, 6 cells of a jump; eased, under 4 of them are seen in one frame.)
+  assert.ok(leap(between(rows, 0.8, 7)) < 4, `a jump at ${jumpAt} s: drawn at one place and the next frame at another`)
+}
+// So is a push, whoever has the body.
+{
+  const asUsual = height(between((await run({ ...STREET, hold: 0, pushAt: 2, keys: () => [] })).rows, 1.95, 3))
+  assert.ok(asUsual > 12, `a push of 60 goes up ${asUsual.toFixed(1)} cells`)
+  for (const pushAt of [0.995, 1.04, 2, 4.9, 4.92]) {
+    const { rows } = await run({ ...STREET, pushAt, keys: () => [] })
+    const up = height(between(rows, pushAt - 0.05, pushAt + 1)), later = height(between(rows, pushAt + 1.6, 7))
+    assert.ok(Math.abs(up - asUsual) < 0.25 * asUsual && later < 3, `a push at ${pushAt} s went up ${up.toFixed(1)} cells and ${later.toFixed(1)} later, and ${asUsual.toFixed(1)} from the core`)
+  }
+}
+// Forward and aside at once is no faster than forward.
+{
+  const { rows } = await run({ ...STREET, hold: 3, seconds: 4, head: true, keys: () => ['KeyW', 'KeyD', 'ShiftLeft'] })
+  const held = between(rows, 1.5, 2.5), pace = far(held[0], held.at(-1)) / (held.at(-1).t - held[0].t)
+  assert.ok(pace > 0.9 * RUN && pace < 1.05 * RUN, `went ${pace.toFixed(1)} cells a second forward and aside, and runs ${RUN}`)
+}
+// From high over the street it falls, the faster the longer.
+{
+  const { rows } = await run({ ...STREET, up: 800, keys: () => [], hold: 3 })
+  const at = (t) => between(rows, t, 9)[0].at[1], first = at(1.5) - at(2), next = at(2) - at(2.5)
+  assert.ok(first > 20 && next > first + 10, `80 m up it fell ${first.toFixed(1)} cells in half a second and then ${next.toFixed(1)}`)
+}
+// A canopy opened while the core is held is opened where the fall has got to.
+{
+  const { rows } = await run({ ...STREET, up: 350, keys: () => [], jumpAt: 2.5 })
+  assert.ok(rows.at(-1).canopy || rows.some((r) => r.canopy), 'the canopy opened')
+  const rose = Math.max(...rows.slice(1).map((r, i) => r.at[1] - rows[i].at[1]))
+  assert.ok(rose < 3, `opening a canopy it was ${rose.toFixed(1)} cells higher the next frame`)
 }
 console.log('foot-late: ok')

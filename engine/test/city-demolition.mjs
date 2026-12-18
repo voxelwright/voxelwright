@@ -92,18 +92,22 @@ export async function replay({ bodies, fires = 120_000, keeps = 128, theta = 0.8
   }
   const ticks = steps.filter((s) => s.kind === 'tick'), ms = ticks.map((s) => s.ms).sort((a, b) => a - b), at = (q) => ms[Math.floor((ms.length - 1) * q)]
   const busy = ticks.filter((s) => s.awake > bodies * 0.6), gap = busy.length ? busy.reduce((sum, s) => sum + s.ms, 0) / busy.length : 0
-  return { bodies, paced, steps: ticks.length, busyMs: gap, perSubstep: busy.reduce((sum, s) => sum + s.ms, 0) / Math.max(1, busy.reduce((sum, s) => sum + s.substeps, 0)), cuts: steps.filter((s) => s.kind === 'cleave').map((s) => Math.round(s.ms)).join(','), p50: at(0.5), p95: at(0.95), p99: at(0.99), worst, over100: ms.filter((m) => m > 100).length, peak, peakAwake, backlog, mb: c.memory.buffer.byteLength / 1048576, all: steps }
+  const busyTimes = busy.map((s) => s.ms).sort((a, b) => a - b)
+  return { bodies, paced, steps: ticks.length, busy: busy.length, busyMs: gap, busyP95: busyTimes[Math.floor((busyTimes.length - 1) * 0.95)] ?? 0, perSubstep: busy.reduce((sum, s) => sum + s.ms, 0) / Math.max(1, busy.reduce((sum, s) => sum + s.substeps, 0)), cuts: steps.filter((s) => s.kind === 'cleave').map((s) => Math.round(s.ms)).join(','), p50: at(0.5), p95: at(0.95), p99: at(0.99), worst, over100: ms.filter((m) => m > 100).length, peak, peakAwake, backlog, mb: c.memory.buffer.byteLength / 1048576, all: steps }
 }
 
 if (process.argv[1]?.endsWith('city-demolition.mjs') && process.argv.includes('--made') && !arg('bodies')) {
   const { maxBodies: bodies, maxFires: fires, moverKeeps: keeps } = BUDGETS.ultra
-  const told = await replay({ bodies, fires, keeps, made: true, fixed: 0.05, until: 62 })
-  console.log(`ultra, ${bodies} bodies: ${told.peak} at the most, a busy step ${told.busyMs.toFixed(0)} ms, ${(told.backlog / 1e6).toFixed(2)} M cells of rubble waiting, ${told.mb.toFixed(0)} MB`)
+  const told = await replay({ bodies, fires, keeps, made: true, fixed: 0.05 })
+  console.log(`ultra, ${bodies} bodies: ${told.peak} at the most, ${told.busy} busy steps of ${told.busyMs.toFixed(0)} ms, 19 in 20 within ${told.busyP95.toFixed(0)} ms, ${(told.backlog / 1e6).toFixed(2)} M cells of rubble waiting, ${told.mb.toFixed(0)} MB`)
   assert.ok(told.peak > bodies * 0.9, 'the city falls hard enough to fill the cap')
   // (What a cut holds in the air is out of the list while it hangs, and comes back over the cap.)
   assert.ok(told.peak <= bodies * 1.2 && told.peak <= 288, `${told.peak} loose bodies`)
   // Asked for 30 times a second; a checker's machine may be half as fast again as slow, and no slower than 20 a second.
+  assert.ok(told.busy >= 200, `only ${told.busy} busy steps: nothing is measured by so few`)
   assert.ok(told.busyMs <= 50, `a busy step took ${told.busyMs.toFixed(0)} ms of the thread's own time`)
+  // A step moves the world on by 0.1 s at the most: one that takes longer cannot keep up, however it averages out.
+  assert.ok(told.busyP95 <= 100, `one busy step in 20 took over ${told.busyP95.toFixed(0)} ms`)
   // Three queues of 512 Ki cells, and what one step adds.
   assert.ok(told.backlog <= 3 * (1 << 19) + 200_000, `${told.backlog} cells wait to be laid`)
   assert.ok(told.mb <= 340, `the mover's core grew to ${told.mb.toFixed(0)} MB`)

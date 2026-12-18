@@ -534,6 +534,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const samples = new WeakMap<Went, { from: Placed; to: Placed; step: number }>()
   let poseHorizon = Infinity
   let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickPostedAt = 0, tickWorldDt = 0, stepped = 0
+  /** How much time a step moved on (s): the core takes less than it was asked for when it is busy, and the mover asks for less. */
+  const steppedFor = (answer: Pick<Answer, 'steps' | 'steppedSeconds'>) => answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
   // Only the rider needs continuity across a late reply. Keep the previous
@@ -979,7 +981,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
       // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
-      if (!far || far.live) streaks.heard(told, far ? undefined : step ? tickWorldDt : 0)
+      if (!far || far.live) streaks.heard(told, far ? undefined : step ? steppedFor(answer) : 0)
       if (!far) me.heard(answer, told)
       if (speed > 0) {
         const at = rideAt ?? me.feet?.at
@@ -1083,7 +1085,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (w && w.step === stepped - 1) writePiecePose(piece, w, w.toPos[0], w.toPos[1], w.toPos[2], w.toRot[0], w.toRot[1], w.toRot[2], w.toRot[3])
         }
       }
-      const stepDt = answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
+      const stepDt = steppedFor(answer)
       // A blast or placement can flush the entire world at the same sample time.
       // Preserve both the history and the drawn pose of every unchanged body.
       for (let i = 0; i < told.moves.length; i++) {

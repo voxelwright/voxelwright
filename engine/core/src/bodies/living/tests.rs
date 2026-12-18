@@ -742,6 +742,24 @@ fn a_person_walks_up_the_street_steps_aside_jumps_and_is_stopped_by_a_wall() {
 /// Whatever the frames (#367): told to run for two seconds in calls of a sixtieth, a thirtieth and a fifteenth
 /// of a second, a person gets as far. Held to three steps a call it got three quarters and three eighths as far.
 #[test]
+fn a_jump_asked_before_it_was_placed_is_not_made_where_it_was_placed() {
+    let mut bodies = Bodies::new();
+    let id = person(&mut bodies, [X - 14, city::ground(X, Z) + 5, Z + 9], 45.0);
+    for _ in 0..120 {
+        bodies.advance(1.0 / 60.0);
+    }
+    let (stood, rot) = (spot(&bodies, id), the(&bodies, id).rot);
+    bodies.walk(id, 0.0, 0.0, 0.0, 0.0, true);
+    assert!(bodies.place(id, stood, rot));
+    let mut high = stood[1];
+    for _ in 0..30 {
+        bodies.advance(1.0 / 60.0);
+        high = high.max(spot(&bodies, id)[1]);
+    }
+    assert!(high - stood[1] < 1.0, "it jumped {} cells where it was put", high - stood[1]);
+}
+
+#[test]
 fn a_person_runs_as_far_whatever_the_frames() {
     let ground = city::ground(X, Z);
     let far = |per: f32| {
