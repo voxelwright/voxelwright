@@ -537,6 +537,44 @@ fn party(r: &Region, allowed: &[bool], seen: &mut [bool]) -> Vec<(usize, [i32; 3
     covers
 }
 
+// The far end of an awning or a sign can outlast the columns that a
+// neighbour's lot takes out of its middle. What touched a cut cell and now
+// touches nothing that stands goes with the cut. A piece that came in loose
+// stays, for the support check to refuse.
+fn drop_orphans(r: &mut Region, before: &[u16]) -> usize {
+    let layer = r.size[0] * r.size[2];
+    let mut done = vec![false; r.cells.len()];
+    let mut dropped = 0;
+    for i in 0..r.cells.len() {
+        if done[i] || r.cells[i] == 0 || material(r.cells[i]) == EARTH {
+            continue;
+        }
+        let mut piece = vec![i];
+        done[i] = true;
+        let (mut at, mut stands, mut cut) = (0, i < layer, false);
+        while at < piece.len() {
+            for j in neighbours(piece[at], r.size) {
+                if r.cells[j] == 0 {
+                    cut |= before[j] != 0;
+                } else if material(r.cells[j]) == EARTH {
+                    stands = true;
+                } else if !done[j] {
+                    done[j] = true;
+                    piece.push(j);
+                }
+            }
+            at += 1;
+        }
+        if cut && !stands {
+            dropped += piece.len();
+            for p in piece {
+                r.cells[p] = 0;
+            }
+        }
+    }
+    dropped
+}
+
 // Seat slabs on the surveyed grade. Ground is a temporary support anchor,
 // never copied into a landmark. The original street owns it at runtime.
 fn seat(
@@ -556,6 +594,7 @@ fn seat(
     let mut party = 0;
     let mut beside = 0;
     let mut lost = Vec::new();
+    let before = r.cells.clone();
     for z in 0..nz {
         for x in 0..nx {
             let i = x + z * nx;
@@ -635,6 +674,7 @@ fn seat(
         }
     }
     assert!(found, "lot missing from release");
+    let hanging = drop_orphans(r, &before);
     let kept = owns.iter().filter(|&&o| o != 0).count();
     let given = lost.len();
     assert!(
@@ -671,7 +711,7 @@ fn seat(
         "the ground buries {clipped} cells and leaves {solid}"
     );
     println!(
-        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}, trim columns left to the next front {beside}",
+        "grade {}..{}, buried cells {clipped}, party wall trim {party}, columns left to a neighbour {given} of {}, trim columns left to the next front {beside}, cells the trim left hanging {hanging}",
         ground.iter().min().unwrap(),
         ground.iter().max().unwrap(),
         given + kept
@@ -1166,6 +1206,41 @@ mod tests {
         assert!(support::loose(&r)[trim]);
         assert_eq!(r.cells[trim + 1], 0);
         assert_eq!(r.cells[trim], kind(PLASTER, 9));
+    }
+
+    #[test]
+    fn what_a_trim_leaves_hanging_goes_with_it() {
+        let mut r = Region::new([0; 3], [32, 16, 16]);
+        r.cells[..512].fill(EARTH.into());
+        let awning = kind(village_core::kinds::WOOD, 3);
+        for x in 2..30 {
+            for (y, z) in [(8, 4), (9, 4), (9, 5), (9, 6)] {
+                let i = r.at(x, y, z);
+                r.cells[i] = awning;
+            }
+        }
+        for x in 2..12 {
+            for y in 1..14 {
+                let i = r.at(x, y, 7);
+                r.cells[i] = kind(PLASTER, 9);
+            }
+        }
+        // Loose from the start, and beside no cut: not ours to hide.
+        let stray = r.at(28, 13, 12);
+        r.cells[stray] = kind(PLASTER, 9);
+        let before = r.cells.clone();
+        assert_eq!(drop_orphans(&mut r, &before), 0);
+        assert!(r.cells == before);
+        for x in 14..20 {
+            for (y, z) in [(8, 4), (9, 4), (9, 5), (9, 6)] {
+                let i = r.at(x, y, z);
+                r.cells[i] = 0;
+            }
+        }
+        assert_eq!(drop_orphans(&mut r, &before), 10 * 4);
+        assert_eq!(r.cells[r.at(25, 9, 5)], 0);
+        assert_eq!(r.cells[r.at(5, 9, 5)], awning);
+        assert_eq!(r.cells[stray], kind(PLASTER, 9));
     }
 
     #[test]

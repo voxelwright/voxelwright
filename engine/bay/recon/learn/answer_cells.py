@@ -9,7 +9,7 @@ import sys
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
-from scipy.ndimage import distance_transform_edt, minimum_filter
+from scipy.ndimage import distance_transform_edt, label, minimum_filter
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parent), str(HERE.parent.parent)]
@@ -242,6 +242,77 @@ def join_steps(f, near, step, side, vacant, keep, kinds):
         push = dest
 
 
+def join_tips(rows, depth, foot):
+    """Give a piece that meets the front only along an edge a face to hold it by.
+
+    The game holds a cell by its faces. A member one sample wide is a straight rod only on a wall along the grid: on any
+    other it steps sideways as it runs in, and where its neighbours are set back (a rib between door leaves, the end of a
+    guessed pier) its tip meets the next cell along an edge. `join_steps` does this for what stands proud of the wall line.
+    Here it is done wherever the tip is, with the cell farthest in of those that touch both. A guessed lining takes no more
+    cells to hold it: a tip of it, one column of cells, goes. `rows`: x, y, z, kind, source. `depth`: how far out each row's column is. Pieces on the
+    bottom course `foot` stand on the ground."""
+    at = rows[:, :3] - rows[:, :3].min(0) + 1
+    shape = at.max(0) + 2
+    where = np.full(shape, -1)
+    where[tuple(at.T)] = np.arange(len(rows))
+    full = np.zeros(shape, bool)
+    full[tuple(at.T)] = rows[:, 3] != 0
+    piece, n = label(full)
+    if n < 2:
+        return rows
+    size = np.bincount(piece.ravel())
+    size[0] = 0
+    main = size.argmax()
+    stands = np.unique(piece[tuple(at[(rows[:, 1] == foot) & (rows[:, 3] != 0)].T)])
+    faces = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]])
+    held = np.zeros(n + 1, bool)
+    held[stands] = held[main] = True
+    held[0] = False
+    out = np.full(shape[[0, 2]], np.nan)
+    out[at[:, 0], at[:, 2]] = depth
+    own = piece[tuple(at.T)]
+    order = np.argsort(own, kind='stable')
+    start = np.searchsorted(own[order], np.arange(n + 2))
+    rows, more, low = rows.copy(), [], rows[:, :3].min(0) - 1
+    waiting = []
+    for i in np.flatnonzero(~held[1:]) + 1:
+        mine = order[start[i]:start[i + 1]]
+        if (rows[mine, 4] == GUESSED).all() and (rows[mine, 3] == (7 | LINING << 8)).all():
+            if np.ptp(at[mine][:, [0, 2]], axis=0).any():
+                continue        # a back wall or a tie: the shell holds it
+            rows[mine, 3] = 0
+            full[tuple(at[mine].T)] = False
+        else:
+            waiting.append((i, mine))
+    # A rib can be a chain of such tips, each held by the one before it.
+    while waiting:
+        later = []
+        for i, mine in waiting:
+            tie = {}
+            for m in mine:
+                for p in at[m] + faces:
+                    if not full[tuple(p)] and held[piece[tuple((p + faces).T)]].any() and np.isfinite(out[p[0], p[2]]):
+                        # one tie a course: the farthest in
+                        best = tie.get(p[1])
+                        if best is None or out[p[0], p[2]] < best[0]:
+                            tie[p[1]] = out[p[0], p[2]], tuple(p), rows[m, 3]
+            if not tie:
+                later.append((i, mine))
+                continue
+            held[i] = True
+            for _, p, kind in tie.values():
+                cell, body = where[p], kind & ~15 | MATERIAL['wall']
+                full[p], piece[p] = True, i
+                if cell >= 0:
+                    rows[cell, 3:] = body, GUESSED
+                else:
+                    more.append([*(np.array(p) + low), body, GUESSED])
+        if len(later) == len(waiting):
+            break
+        waiting = later
+    return np.r_[rows, more] if more else rows
+
+
 def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
     paint, depth, fill, stats = surface(m, answer, plain, own)
     gate = answer.get('gates') if answer is not None else None
@@ -311,7 +382,7 @@ def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
     top = cells.index(np.interp(f.along, *np.transpose(m['top']))) if 'top' in m else np.full(len(col), y1)
 
     near, step = inward(f)
-    rows = []
+    rows, deep = [], []
     if y1 <= y0:
         raise ValueError('empty mass')
     for y in range(y0, y1):
@@ -402,7 +473,9 @@ def fold(spec, m, answer, plain, framed, *, bearing=False, own=None):
         x, z = f.xz[keep].T
         src = np.where(fill[row, col] | (~skin & ~air), GUESSED, build.SOURCES['seen'])
         rows.append(np.column_stack([x, np.full_like(x, y), z, kinds[keep], src[keep]]))
-    return np.concatenate(rows), stats
+        deep.append(f.d[keep])
+    rows = np.concatenate(rows)
+    return (join_tips(rows, np.concatenate(deep), y0) if framed else rows), stats
 
 
 def front(spec, answers, *, framed=False, bearing=False, own=None):
