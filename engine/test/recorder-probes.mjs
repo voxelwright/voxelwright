@@ -905,6 +905,56 @@ test('frame_stall cooldown never drops escalating or cold_draw-adjacent stalls w
   const afterSpike = rec.anomalies.filter(a => a.kind === 'frame_stall')
   assert.equal(afterSpike.length, 40)
   assert.ok(afterSpike.some(a => a.detail.gapMs === 750), 'worst-N retention keeps the 750 ms spike')
+
+  // Sliding 5 s burst cap holds strictly at <= 8 stalls across escalation, new firstUse, and cooldown expiry.
+  rec.clear()
+  clearBusy()
+  now = 200_000
+  for (let i = 0; i < 12; i++) {
+    now += 350
+    noteFirstUse(`burst-pipe-${i}`, now - 10)
+    rec.frame(0.1, 160 + i * 250, now)
+  }
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 8, 'sliding 5 s burst cap allows at most 8 stalls')
+  // Advancing past 5 s from the oldest opens a new slot.
+  now = 205_400
+  rec.frame(0.1, 300, now)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 9)
+
+  // Cooldown uses the rAF clock consistently even if the second callback executes late on performance.now().
+  rec.clear()
+  clearBusy()
+  now = 300_000
+  rec.frame(0.1, 200, 300_000)
+  now = 302_500 // wall clock jumped +2.5 s, but rAF timestamp is only +200 ms later
+  rec.frame(0.1, 200, 300_200)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 1, 'late callback for a +200 ms rAF stall stays suppressed')
+
+  // Forty 200 ms firstUse stalls never discard a subsequent 3000 ms freeze.
+  rec.clear()
+  clearBusy()
+  now = 400_000
+  for (let i = 0; i < 40; i++) {
+    now += 2100
+    noteFirstUse(`fu-${i}`, now - 10)
+    rec.frame(0.1, 200, now)
+  }
+  assert.equal(rec.anomalies.filter(a => a.kind === 'frame_stall').length, 40)
+  now += 2100
+  rec.frame(0.1, 3000, now)
+  assert.ok(rec.anomalies.some(a => a.kind === 'frame_stall' && a.detail.gapMs === 3000), '3000 ms freeze beats 200 ms firstUse stalls')
+
+  // Below the 40-stall quota, a stall in a full 120-entry buffer never evicts a runtime_error.
+  rec.clear()
+  clearBusy()
+  now = 500_000
+  for (let i = 0; i < 119; i++) rec.error(new Error(`err-${i}`), `src-${i}`)
+  rec.frame(0.1, 200, now)
+  assert.equal(rec.anomalies.length, 120)
+  now += 2100
+  rec.frame(0.1, 450, now)
+  assert.equal(rec.anomalies.filter(a => a.kind === 'runtime_error').length, 119, 'frame_stall never evicts unrelated runtime_error')
+  assert.ok(rec.anomalies.some(a => a.kind === 'frame_stall' && a.detail.gapMs === 450))
 })
 
 test('playCompilesStarted/Pending/Labels and post-cold_draw frame gaps appear in summary and meta (#1658/#1924)', async t => {
@@ -952,9 +1002,11 @@ test('playCompilesStarted/Pending/Labels and post-cold_draw frame gaps appear in
   jobs[0].resolve({})
   await idleDone
 
-  // In-play cold_draw followed by 24 ms then 95 ms (< STALL_MS) then unrelated 400 ms on frame 3.
+  // In-play cold_draw ignores delayed rAF timestamps preceding the event, then captures the next 2 post-event frames.
   now = 10_000
   rec.event('cold_draw', { pipeline: 'pieces fs_near_vel' })
+  // Pre-event delayed rAF (now = 9_990 <= 10_000): must NOT consume one of the 2 post-event frames.
+  rec.frame(0.1, 190, 9_990)
   now = 10_024
   rec.frame(0.024, 24, now)
   now = 10_119

@@ -82,30 +82,50 @@ export function duePacedRefresh(pacing: Pick<PacingFeature, 'due' | 'retry'>, no
  * they run (#1658). `record` is the flight recorder and the pacer's fixed step, `living` the riding and living bodies.
  */
 const STEER_PARTS = ['record', 'input', 'ahead', 'interior', 'living', 'carEntry', 'me', 'walk', 'hud', 'governor', 'spells', 'features', 'view', 'fit', 'room', 'staff', 'ears', 'hands'] as const
-/** The parts of the `draw` phase (`renderPrepared`, from scene pass through post-submit), in execution order (#1658/#1924). */
-const DRAW_PARTS = ['scene', 'overlays', 'spells', 'taa', 'acquire', 'blit', 'submit', 'ui', 'afterSubmit'] as const
+/** The parts of the `draw` lap (`renderPrepared`, excluding `present`/`ui` intervals owned by separate parent laps), in execution order (#1658/#1924). */
+const DRAW_PARTS = ['scene', 'overlays', 'spells', 'taa', 'blit', 'afterSubmit'] as const
 /** The parts of the `overlay` phase (`renderPrepared`, from HUD projection through feature overlays), in execution order (#1658/#1924). */
 const OVERLAY_PARTS = ['playHud', 'hud', 'interiors', 'social', 'gpuTimes', 'status', 'readiness', 'features'] as const
 
 export interface PartTimer<P extends string = string> {
   readonly timeline: FrameTimeline
-  begin(): void
+  begin(now?: number): void
+  /** Advances the active cursor without recording a sub-lap (for interleaved intervals owned by another parent lap). */
+  skip(now?: number): void
   end(part: P, now?: number): void
   keep(began: number, totalMs: number): void
 }
 
 /** Zero-allocation sub-lap timer: stamps pre-allocated `Float64Array` slots and commits only when `totalMs > thresholdMs`. */
 export function createPartTimer<const P extends readonly string[]>(parts: P, thresholdMs: number): PartTimer<P[number]> {
-  const at = new Float64Array(parts.length)
+  const starts = new Float64Array(parts.length)
+  const ends = new Float64Array(parts.length)
   const timeline = new FrameTimeline()
+  let cursor = 0
   return {
     timeline,
-    begin() { at.fill(0) },
-    end(part: P[number], now = performance.now()) { at[parts.indexOf(part)] = now },
-    keep(began: number, totalMs: number) {
+    begin(now = performance.now()) {
+      starts.fill(0)
+      ends.fill(0)
+      cursor = now
+    },
+    skip(now = performance.now()) {
+      cursor = now
+    },
+    end(part: P[number], now = performance.now()) {
+      const i = parts.indexOf(part)
+      starts[i] = cursor
+      ends[i] = now
+      cursor = now
+    },
+    keep(_began: number, totalMs: number) {
       if (!(totalMs > thresholdMs)) return
-      timeline.begin(began)
-      for (let i = 0; i < at.length; i++) if (at[i] > 0) timeline.end(parts[i], at[i])
+      for (let i = 0; i < parts.length; i++) {
+        if (ends[i] > starts[i]) {
+          timeline.begin(starts[i])
+          timeline.end(parts[i], ends[i])
+        }
+      }
     },
   }
 }
@@ -573,7 +593,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       }
       const began = mark = performance.now()
       timeline.begin(began)
-      steerParts.begin()
+      steerParts.begin(began)
       const rawGap = Math.max(0, now - frameClock.last)
       // A frame's time is when it was scheduled, which can be before a long task held the thread (#330): the gap is also
       // measured from when the last frame ran, or the watchdogs take a 3 s stall for a stalled worker.
@@ -967,7 +987,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       if (moving) sunRoom.owed -= sunDrew * sunRoom.tileMs
       lap('tend')
       const drawBegan = mark
-      drawParts.begin()
+      drawParts.begin(drawBegan)
       const flags = getFlags()
       const eyeJumpM = taaPrevValid ? Math.hypot(v.eye[0] - taaPrevEyeScratch[0], v.eye[1] - taaPrevEyeScratch[1], v.eye[2] - taaPrevEyeScratch[2]) / M : 0
       const fwdDot = taaPrevValid ? v.forward[0] * taaPrevFwdScratch[0] + v.forward[1] * taaPrevFwdScratch[1] + v.forward[2] * taaPrevFwdScratch[2] : 1
@@ -1066,7 +1086,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         backbufferView = context.getCurrentTexture().createView()
       }
       const texEnd = performance.now()
-      drawParts.end('acquire', texEnd)
+      drawParts.skip(texEnd)
       timeline.end('draw', texBegan)
       timeline.end('present', texEnd)
       const texMs = texEnd - texBegan
@@ -1121,14 +1141,13 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       surveyScheduler.kickAfterSubmit()
       // Submit the scene first. A failed UI pass must never invalidate the player's picture.
       const uiBegan = performance.now()
-      drawParts.end('submit', uiBegan)
       if (drawUi) {
         hwUiSizeScratch[0] = canvas.width; hwUiSizeScratch[1] = canvas.height
         hwUi.submit(blitSrc, backbufferView, hwUiSizeScratch, blit.exposure())
       } else hwUi?.deactivate()
       // DOM measurement and encoding are CPU work, even after the scene submit.
       const uiEnd = performance.now()
-      drawParts.end('ui', uiEnd)
+      drawParts.skip(uiEnd)
       timeline.end('draw', subBegan)
       timeline.end('present', uiBegan)
       timeline.end('ui', uiEnd)
@@ -1171,7 +1190,7 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       drawParts.end('afterSubmit', drawEnd)
       drawParts.keep(drawBegan, (texBegan - drawBegan) + (subBegan - texEnd) + (drawEnd - uiEnd))
       const overlayBegan = drawEnd
-      overlayParts.begin()
+      overlayParts.begin(overlayBegan)
       const playHudParts = getPlayedHud()?.parts()
       overlayParts.end('playHud')
       over.frame(project, playHudParts)

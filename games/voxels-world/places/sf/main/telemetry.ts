@@ -260,7 +260,19 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
       gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
-      pipelineRegistry: () => getPipelineRegistrySnapshot(bootDevice),
+      pipelineRegistry: () => {
+        const boot = getPipelineRegistrySnapshot(bootDevice)
+        const cur = activeDevice()
+        if (cur === bootDevice) return boot
+        // Keep loader-dismissal metrics from bootDevice, while combining play compiles from any post-recovery device (#1658/#1924).
+        const live = getPipelineRegistrySnapshot(cur)
+        return {
+          ...boot,
+          playCompilesStarted: boot.playCompilesStarted + live.playCompilesStarted,
+          playCompilesPending: boot.playCompilesPending + live.playCompilesPending,
+          playCompileLabels: [...boot.playCompileLabels, ...live.playCompileLabels].slice(0, 64),
+        }
+      },
       latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
       latePipelineCompileCount: () => getPipelineRegistrySnapshot(activeDevice()).latePipelineCompiles,
       pageWasmBytes: () => core.memory.buffer.byteLength,

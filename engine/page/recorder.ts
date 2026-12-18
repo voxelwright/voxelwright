@@ -960,6 +960,8 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (prev !== undefined && t - prev < cooldownMs) return false
     let stallDropIdx = -1
     if (kind === 'frame_stall') {
+      const scoreStall = (gap: number, hasFirstUse: boolean, isBoot: boolean) =>
+        gap + (hasFirstUse ? 500 : 0) + (isBoot ? 0 : 250)
       let stallCount = 0
       let worstDropScore = Infinity
       for (let i = 0; i < anomalies.length; i++) {
@@ -969,20 +971,31 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         if (item === firstCriticalAnomaly || item === recoveredCrashAnomaly) continue
         const gap = typeof item.detail.gapMs === 'number' ? item.detail.gapMs : 0
         const hasFirstUse = Array.isArray(item.detail.firstUse) && item.detail.firstUse.length > 0
-        const score = gap + (hasFirstUse ? 10_000 : 0) + (item.behindLoader ? 0 : 1_000)
+        const score = scoreStall(gap, hasFirstUse, item.behindLoader)
         if (score < worstDropScore) {
           worstDropScore = score
           stallDropIdx = i
         }
       }
-      if (stallCount >= FRAME_STALL_ANOMALIES_MAX) {
+      // Never let frame_stall exceed its 40-slot quota or evict non-stall anomalies from a full buffer.
+      if (stallCount >= FRAME_STALL_ANOMALIES_MAX || (anomalies.length >= ANOMALIES_MAX && stallCount > 0)) {
         const newGap = typeof detail.gapMs === 'number' ? detail.gapMs : 0
         const newFirstUse = Array.isArray(detail.firstUse) && detail.firstUse.length > 0
-        const newScore = newGap + (newFirstUse ? 10_000 : 0) + (boot ? 0 : 1_000)
+        const newScore = scoreStall(newGap, newFirstUse, boot)
         if (!(stallDropIdx >= 0 && newScore > worstDropScore)) {
           cooldowns.set(cooldownKey, t)
           return false
         }
+      } else if (anomalies.length >= ANOMALIES_MAX) {
+        // Buffer is full of non-stall anomalies: never evict critical/high faults for a medium frame_stall.
+        const evictable = anomalies.findIndex((item) =>
+          item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly && item.severity !== 'critical' && item.severity !== 'high',
+        )
+        if (evictable < 0) {
+          cooldowns.set(cooldownKey, t)
+          return false
+        }
+        stallDropIdx = evictable
       } else {
         stallDropIdx = -1
       }
@@ -1011,7 +1024,11 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     if (stallDropIdx >= 0) anomalies.splice(stallDropIdx, 1)
     anomalies.push(a)
     if (anomalies.length > ANOMALIES_MAX) {
-      const dropIdx = anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      // Prefer evicting a frame_stall before dropping unrelated anomalies.
+      const dropStall = anomalies.findIndex((item) => item.kind === 'frame_stall' && item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
+      const dropIdx = dropStall >= 0
+        ? dropStall
+        : anomalies.findIndex((item) => item !== firstCriticalAnomaly && item !== recoveredCrashAnomaly)
       anomalies.splice(dropIdx >= 0 ? dropIdx : 0, 1)
     }
     pushEvent('anomaly', { kind, severity, summary })

@@ -128,17 +128,30 @@ export interface TimingProbe extends RecorderProbe {
 interface StallGate {
   lastAtMs: number
   windowMaxMs: number
-  burstStartMs: number
+  burstAt: Float64Array
+  burstHead: number
   burstCount: number
-  burstMaxMs: number
 }
+
+const makeStallGate = (): StallGate => ({
+  lastAtMs: -Infinity,
+  windowMaxMs: 0,
+  burstAt: new Float64Array(STALL_BURST_MAX),
+  burstHead: 0,
+  burstCount: 0,
+})
 
 const resetStallGate = (g: StallGate): void => {
   g.lastAtMs = -Infinity
   g.windowMaxMs = 0
-  g.burstStartMs = -Infinity
+  g.burstAt.fill(0)
+  g.burstHead = 0
   g.burstCount = 0
-  g.burstMaxMs = 0
+}
+
+interface ColdDrawTrack {
+  readonly atMs: number
+  readonly gap: ColdDrawGap
 }
 
 export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
@@ -174,21 +187,24 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
   let lastHoldEndedAt = -Infinity
 
   // Per-phase stall cooldown/escalation gates (boot vs play kept separate so a boot freeze never hides a play hitch).
-  const bootGate: StallGate = { lastAtMs: -Infinity, windowMaxMs: 0, burstStartMs: -Infinity, burstCount: 0, burstMaxMs: 0 }
-  const playGate: StallGate = { lastAtMs: -Infinity, windowMaxMs: 0, burstStartMs: -Infinity, burstCount: 0, burstMaxMs: 0 }
+  const bootGate = makeStallGate()
+  const playGate = makeStallGate()
   const reportedFirstUses = new Set<string>()
 
   // Post-`cold_draw` active frame gap tracking (zero steady-state per-frame allocations when `pendingColdDraws === 0`).
-  const coldDrawGaps: ColdDrawGap[] = []
+  const coldDrawTracks: ColdDrawTrack[] = []
   let pendingColdDraws = 0
   let inPlayColdDraws = 0
   let worstInPlayColdDrawGapMs = 0
 
-  const observeColdDrawGap = (activeMs: number): void => {
+  const observeColdDrawGap = (activeMs: number, frameEndMs: number): void => {
     const gap = r1(activeMs)
-    for (let i = coldDrawGaps.length - 1; i >= 0; i--) {
-      const entry = coldDrawGaps[i]
+    for (let i = coldDrawTracks.length - 1; i >= 0; i--) {
+      const tr = coldDrawTracks[i]
+      const entry = tr.gap
       if (entry.frames >= COLD_DRAW_FOLLOW_FRAMES) break
+      // Delayed rAF timestamps preceding the cold_draw event must not consume its post-event window.
+      if (!(frameEndMs > tr.atMs)) continue
       if (gap > entry.maxGapMs) {
         entry.maxGapMs = gap
         if (!entry.behindLoader && gap > worstInPlayColdDrawGapMs) worstInPlayColdDrawGapMs = gap
@@ -301,14 +317,14 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       if (!reportedFirstUses.has(firstUse[i])) { hasNewFirstUse = true; break }
     }
     const sinceLast = endMs - gate.lastAtMs
-    const inBurst = endMs - gate.burstStartMs < STALL_BURST_WINDOW_MS
-    const burstCount = inBurst ? gate.burstCount : 0
-    const burstMaxMs = inBurst ? gate.burstMaxMs : 0
+    // True sliding 5 s window cap: once `STALL_BURST_MAX` stalls have fired within the last 5 s, hold until the oldest ages out.
+    const burstFull = gate.burstCount >= STALL_BURST_MAX && (endMs - gate.burstAt[gate.burstHead]) < STALL_BURST_WINDOW_MS
     const cooldownExpired = !(sinceLast < STALL_COOLDOWN_MS)
     const escalates = stallMs > gate.windowMaxMs * STALL_ESCALATION_RATIO
-    const extreme = inBurst && stallMs > burstMaxMs * 1.5
-    const canBypass = (hasNewFirstUse || escalates) && (burstCount < STALL_BURST_MAX || extreme)
-    const cooldownMs = cooldownExpired || canBypass ? 0 : STALL_COOLDOWN_MS
+    const allow = !burstFull && (cooldownExpired || hasNewFirstUse || escalates)
+    // Pass 0 when allowed and Infinity when suppressed so recorder.ts enforces timingProbe's single rAF-clock decision
+    // instead of mixing callback-time `performance.now()` against rAF `endMs` (#1658/#1924).
+    const cooldownMs = allow ? 0 : Infinity
     const pushed = opts.pushAnomaly(
       'frame_stall',
       'medium',
@@ -337,14 +353,9 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     if (pushed) {
       gate.windowMaxMs = cooldownExpired ? stallMs : Math.max(gate.windowMaxMs, stallMs)
       gate.lastAtMs = endMs
-      if (!inBurst) {
-        gate.burstStartMs = endMs
-        gate.burstCount = 1
-        gate.burstMaxMs = stallMs
-      } else {
-        gate.burstCount++
-        if (stallMs > gate.burstMaxMs) gate.burstMaxMs = stallMs
-      }
+      gate.burstAt[gate.burstHead] = endMs
+      gate.burstHead = gate.burstHead + 1 === STALL_BURST_MAX ? 0 : gate.burstHead + 1
+      if (gate.burstCount < STALL_BURST_MAX) gate.burstCount++
       for (let i = 0; i < firstUse.length; i++) reportedFirstUses.add(firstUse[i])
     }
   }
@@ -410,7 +421,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       resetStallGate(bootGate)
       resetStallGate(playGate)
       reportedFirstUses.clear()
-      coldDrawGaps.length = 0
+      coldDrawTracks.length = 0
       pendingColdDraws = 0
       inPlayColdDraws = 0
       worstInPlayColdDrawGapMs = 0
@@ -428,17 +439,17 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
     noteColdDraw(pipeline, atMs, t) {
       const boot = opts.behindLoader?.(atMs) ?? false
       if (!boot) inPlayColdDraws++
-      const entry: ColdDrawGap = { t, pipeline, maxGapMs: 0, frames: 0, ...(boot ? { behindLoader: true } : {}) }
-      coldDrawGaps.push(entry)
+      const gap: ColdDrawGap = { t, pipeline, maxGapMs: 0, frames: 0, ...(boot ? { behindLoader: true } : {}) }
+      coldDrawTracks.push({ atMs, gap })
       pendingColdDraws++
-      if (coldDrawGaps.length > COLD_DRAW_GAPS_MAX) {
-        const dropped = coldDrawGaps.shift()
-        if (dropped && dropped.frames < COLD_DRAW_FOLLOW_FRAMES) pendingColdDraws = Math.max(0, pendingColdDraws - 1)
+      if (coldDrawTracks.length > COLD_DRAW_GAPS_MAX) {
+        const dropped = coldDrawTracks.shift()
+        if (dropped && dropped.gap.frames < COLD_DRAW_FOLLOW_FRAMES) pendingColdDraws = Math.max(0, pendingColdDraws - 1)
       }
     },
 
     coldDrawGapsSnapshot() {
-      return coldDrawGaps.map((g) => ({ ...g }))
+      return coldDrawTracks.map((tr) => ({ ...tr.gap }))
     },
 
     sampleFrame(gapMs, now, p, rawPerf) {
@@ -478,12 +489,12 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
           if (sliceMs > activeMaxMs) activeMaxMs = sliceMs
           measureActive(sliceMs, now, gapMs, p, rawPerf)
         }
-        if (pendingColdDraws > 0 && activeMaxMs > 0) observeColdDrawGap(activeMaxMs)
+        if (pendingColdDraws > 0 && activeMaxMs > 0) observeColdDrawGap(activeMaxMs, now)
         return // Partial frames do not belong in the frame-rate distribution.
       }
       if (skip || paused) return
       measureActive(gapMs, now, gapMs, p, rawPerf)
-      if (pendingColdDraws > 0 && gapMs > 0) observeColdDrawGap(gapMs)
+      if (pendingColdDraws > 0 && gapMs > 0) observeColdDrawGap(gapMs, now)
       gapRing[gapHead] = gapMs
       gapHead = gapHead + 1 === GAPS_MAX ? 0 : gapHead + 1
       if (gapCount < GAPS_MAX) gapCount++
@@ -574,7 +585,7 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       resetStallGate(bootGate)
       resetStallGate(playGate)
       reportedFirstUses.clear()
-      coldDrawGaps.length = 0
+      coldDrawTracks.length = 0
       pendingColdDraws = 0
       inPlayColdDraws = 0
       worstInPlayColdDrawGapMs = 0
