@@ -57,6 +57,7 @@ SETS = {
                           skip=['/hf/**', '/store/**'], licence=MAPILLARY,
                           what='Heads trained on this PC, their saved training states and the reading checks against Colab'),
     'recon-curve': dict(local=HOME / '.cache/vw-1867-staging/carry', remote='recon-1867-curve', most=15, licence=MAPILLARY,
+                        skip=['/curve/store/**', '/curve/resumetest/**'],
                         what='The carry-over and label-curve runs: reader features by wall, checkpoints and trained weights'),
 }
 
