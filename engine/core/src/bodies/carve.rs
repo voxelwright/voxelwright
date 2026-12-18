@@ -1299,7 +1299,7 @@ fn weigh_plain(body: &mut Body) {
 /// none, it weighs its cells. A bumper off a car told 1.7 t weighed 4.8 t without this (#2017).
 pub(super) fn weigh_as_part(piece: &mut Body, whole: Option<&super::ballast::Ballast>) {
     if let Some(ballast) = whole {
-        piece.ballast = Some(Box::new(ballast.clone()));
+        piece.ballast = Some(Box::new(*ballast));
         reweigh(piece);
     }
 }

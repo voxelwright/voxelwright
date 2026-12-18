@@ -159,16 +159,22 @@ const scripted = (script) => {
 /** A trace's fingerprint, to the last bit: two runs that differ anywhere differ here. */
 export const hashOf = (run) => createHash('sha256').update(Float64Array.from(run.rows.flatMap((r) => Object.values(r)))).digest('hex').slice(0, 16)
 
+/** A run's last frame, and its first. A car wrecked in its first frame has neither, and every number of it is unknown. */
+const NONE = { kmh: NaN, yaw: NaN, slip: NaN, z: NaN }
+const endOf = (run) => run.rows.at(-1) ?? NONE, startOf = (run) => run.rows[0] ?? NONE
+
 /** How a slide went, from frame `from` (the wheel let go, or the correction begun) to the end of the trace. */
 export function slideOf(run, from) {
   const slip = run.rows.map((r) => Math.abs(r.slip)), way = Math.sign(run.rows[from]?.slip || 1)
-  const peak = Math.max(...slip), after = run.rows.slice(from)
+  const peak = slip.length ? Math.max(...slip) : NaN, after = run.rows.slice(from)
+  // Wrecked before the part that is measured: there is nothing to say of it.
+  if (!after.length) return { peak, at1s: NaN, caught: NaN, over: NaN, snap: NaN, exit: endOf(run).kmh, fullLock: NaN }
   // Caught: the first frame from which it stays under 5 degrees and 10 degrees a second.
   let caught = after.length
   while (caught > 0 && Math.abs(after[caught - 1].slip) < 5 && Math.abs(after[caught - 1].yaw) < 10) caught--
   return {
     peak,
-    at1s: Math.abs(after[Math.min(59, after.length - 1)].slip),
+    at1s: run.broken && after.length < 60 ? NaN : Math.abs(after[Math.min(59, after.length - 1)].slip),
     caught: caught === after.length ? NaN : caught * DT,
     /** How far it swung past straight to the other side, and how fast it came back at most. */
     over: Math.max(0, ...after.map((r) => -way * r.slip)),
@@ -177,7 +183,7 @@ export function slideOf(run, from) {
       const was = i ? after[i - 1] : run.rows[from - 1]
       return was && Math.min(was.kmh, r.kmh) > 10 ? Math.max(top, (-Math.sign(was.slip) * wrapAngle((r.slip - was.slip) / DEG) * DEG) / DT) : top
     }, 0),
-    exit: run.rows.at(-1).kmh,
+    exit: endOf(run).kmh,
     fullLock: after.filter((r) => Math.abs(r.steer) > 30).length * DT,
   }
 }
@@ -194,7 +200,7 @@ export function crest(grade, run = 400, flat = 60, from = 3000) {
 }
 
 const hold = (kmh) => (s) => Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15))
-const most = (rows, of) => Math.max(...rows.map((r) => Math.abs(of(r))))
+const most = (rows, of) => (rows.length ? Math.max(...rows.map((r) => Math.abs(of(r)))) : NaN)
 /** Metres from where the brakes went on to where it first stands still. Held longer, the same pedal backs it up. */
 export const stopOf = (run) => { const r = run.rows.find((f) => f.ahead <= 0.2); return r ? Math.hypot(r.x - run.start[0], r.z - run.start[2]) / 10 : NaN }
 /** Seconds in the air: no wheel down and nothing else of it touching either. On its roof it is not flying. */
@@ -210,21 +216,21 @@ export const DRIVES = {
   brake: { options: { approach: 100, script: [[180, { go: -1 }]] }, read: (r) => ({ 'm to stop': stopOf(r) }) },
   slalom: {
     options: { approach: 70, frames: 300, script: (i, s) => ({ go: hold(70)(s), turn: Math.floor(i / 36) % 2 ? -1 : 1 }) },
-    read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'peak yaw/s': most(r.rows, (f) => f.yaw), 'exit km/h': r.rows.at(-1).kmh }),
+    read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'peak yaw/s': most(r.rows, (f) => f.yaw), 'exit km/h': endOf(r).kmh }),
   },
   lane: {
     options: { approach: 110, script: [[21, { go: 0.6, turn: 0.6 }], [21, { go: 0.6, turn: -0.6 }], [60, { go: 0.6 }]] },
-    read: (r) => ({ 'm across': Math.abs(r.rows.at(-1).z - r.rows[0].z) / 10, 'peak slip': most(r.rows, (f) => f.slip), 'left yaw/s': Math.abs(r.rows.at(-1).yaw) }),
+    read: (r) => ({ 'm across': Math.abs(endOf(r).z - startOf(r).z) / 10, 'peak slip': most(r.rows, (f) => f.slip), 'left yaw/s': Math.abs(endOf(r).yaw) }),
   },
-  release: { options: { approach: 150, script: [[60, full], [60, { go: 1 }]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left yaw/s': Math.abs(r.rows.at(-1).yaw) }) },
-  lift: { options: { approach: 100, script: [[30, full], [45, { go: 0, turn: 1 }], [45, {}]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left slip': Math.abs(r.rows.at(-1).slip) }) },
-  wet: { options: { approach: 90, rain: 1, script: [[60, full], [60, { go: 1 }]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left slip': Math.abs(r.rows.at(-1).slip) }) },
+  release: { options: { approach: 150, script: [[60, full], [60, { go: 1 }]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left yaw/s': Math.abs(endOf(r).yaw) }) },
+  lift: { options: { approach: 100, script: [[30, full], [45, { go: 0, turn: 1 }], [45, {}]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left slip': Math.abs(endOf(r).slip) }) },
+  wet: { options: { approach: 90, rain: 1, script: [[60, full], [60, { go: 1 }]] }, read: (r) => ({ 'peak slip': most(r.rows, (f) => f.slip), 'left slip': Math.abs(endOf(r).slip) }) },
   tap: { options: { approach: 80, script: [[15, { ...full, rise: 1 }], [30, full], [120, { go: 1 }]] }, read: (r) => slideRead(r, 45) },
   slide: { options: { approach: 80, script: [[36, { ...full, rise: 1 }], [144, full], [150, { go: 1 }]] }, read: (r) => ({ 'held slip': mean(r.rows.slice(100, 180).map((f) => Math.abs(f.slip))), ...slideRead(r, 180) }) },
   catch: { options: { approach: 80, script: [[36, { ...full, rise: 1 }], [24, full], [30, { go: 1, turn: -1 }], [120, { go: 1 }]] }, read: (r) => slideRead(r, 60) },
   crest: {
     options: { boxes: crest(0.18), at: [2400, PAD_Y + 3, 4040], approach: 90, frames: 480, script: (i, s) => ({ go: hold(90)(s) }) },
-    read: (r) => ({ 's aloft': airOf(r), 'least up': Math.min(...r.rows.map((f) => f.up)), 'm aside': Math.abs(r.rows.at(-1).z - r.rows[0].z) / 10, 'exit km/h': r.rows.at(-1).kmh }),
+    read: (r) => ({ 's aloft': airOf(r), 'least up': r.rows.length ? Math.min(...r.rows.map((f) => f.up)) : NaN, 'm aside': Math.abs(endOf(r).z - startOf(r).z) / 10, 'exit km/h': endOf(r).kmh }),
   },
 }
 const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length

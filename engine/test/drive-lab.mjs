@@ -48,7 +48,7 @@ if (has('sweep')) {
 }
 if (has('trace')) {
   const { run } = driveOn(core, loadCar(cars[0]), arg('trace'))
-  console.log(Object.keys(run.rows[0]).join())
+  console.log(Object.keys(run.rows[0] ?? {}).join())
   for (const r of run.rows) console.log(Object.values(r).map((v) => +v.toFixed(3)).join())
   process.exit(0)
 }
@@ -100,6 +100,11 @@ console.log('The measures read what they say:')
   check(stopOf(back) === 25, 'a stop is read where it first stands still, not where it backs up to')
   check(airOf({ rows: [row({ feet: 0 }), row({ feet: 0, touches: 3 }), row({})] }) === 1 / 60, 'a car sliding on its roof is not in the air')
   check(near(slideOf({ rows: [row({ slip: 1 }), row({ slip: -1 })] }, 1).snap, 120), 'a slide that swings through straight is read through it')
+  // A car wrecked before the measured part, or at once: its numbers are unknown, and nothing throws.
+  const cut = slideOf({ broken: true, rows: Array.from({ length: 30 }, () => row({ slip: 12 })) }, 45), gone = { broken: true, start: [0, 0, 0], rows: [], wheels: [] }
+  check(cut.peak === 12 && cut.exit === 50 && Number.isNaN(cut.at1s) && Number.isNaN(cut.snap), 'a car wrecked mid-slide says what it did until then, and nothing of after')
+  const said = Object.entries(DRIVES).flatMap(([name, d]) => Object.entries(d.read(gone)).filter(([what, v]) => !Number.isNaN(v) && what !== 's aloft').map(([what]) => `${name} ${what}`))
+  check(said.length === 0, `a car wrecked at once has no numbers (${said.join() || 'none'})`)
   for (const held of [0, 21, 45]) check(holdScript(held).slice(0, -1).reduce((n, [f]) => n + f, 0) === 45 && holdScript(held).reduce((n, [f, c]) => n + (c.rise ? f : 0), 0) === held, `a hold of ${held} frames is ${held} frames of 45`)
   // Into a wall its bumper goes and it is born again, and a weak enough car is a wreck. Neither may read as a jump.
   const wall = [[0, 6000, PAD_Y - 2, PAD_Y, 3000, 5000, WIDE_PAD[0][6]], [4000, 4040, PAD_Y, PAD_Y + 60, 3000, 5000, WIDE_PAD[0][6]]], saloon = loadCar('saloon')

@@ -176,6 +176,8 @@ function buildMakingFromDoc(
   detailId: number,
   url: string,
   exteriorCounts?: Uint32Array,
+  /** The model it is, for a record that does not say: what it weighs goes by it. */
+  modelId: string | undefined = doc.id,
 ): { making: Making; primarySurface?: Uint32Array; primaryKinds?: Uint16Array } {
   const variants = doc.variants ?? []
   const variant = variants[variantIdx]
@@ -226,7 +228,7 @@ function buildMakingFromDoc(
     cells,
     size: [...doc.size] as [number, number, number],
     low,
-    motor: withCurb(doc.motor, doc.id),
+    motor: withCurb(doc.motor, modelId),
     controls: doc.controls ?? 'drive',
     ...(doc.seats ? { seats: doc.seats } : {}),
     ...(doc.eye ? { eye: doc.eye } : {}),
@@ -281,7 +283,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       Math.round(anchor[2] - doc.size[2] / 2),
     ]
 
-    const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId, spec.url ?? location.href, exteriorCounts)
+    const { making, primarySurface, primaryKinds } = buildMakingFromDoc(doc, variantIdx, low, detailId, spec.url ?? location.href, exteriorCounts, doc.id ?? spec.id)
     const before = new Set(host.pieces.list())
     const thing = await alive.spawn({ ...making, parked: false, strobes: true })
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
