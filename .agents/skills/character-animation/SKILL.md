@@ -89,7 +89,7 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - If a clip fails (`"fix"`), remove it with `remove_clip { clip: "<clipName>" }` and retry with another Mixamo take/arm-space or HY-Motion `--seed` / prompt phrasing.
 5. **Export `.glb` from Just Add Z:**
    - Run `export` with `{ format: "glb" }`. Just Add Z writes the updated master `.glb` to `~/.local/share/just-add-z/exports/`.
-6. **Pack into `style-c.chr`:**
+6. **Pack into `style-c.chr`** (a whole master; for new clips only, use the [graft step](#add-a-clip-to-the-donor-pack) instead):
    ```sh
    node engine/sf/character-pack.mjs --latest --name style-c --base-tex 2048 --ship
    ```
@@ -100,3 +100,22 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
    - Add the new key to `CanonicalClipKey` and `CLIP_PATTERNS` in `engine/page/character-format.ts`.
    - Add the key to `BORROWED_CLIPS` in `kits/characters/character-borrow.ts` so all 21 other packs borrow it at runtime.
    - Wire playback in `kits/characters/character-anim.ts` and verify in `kits/test/character-skin.mjs`.
+
+## Add a clip to the donor pack
+
+A new clip goes into `style-c.chr` by graft (`engine/sf/character-graft.mjs`). It appends the named clips and leaves the mesh, skin, textures, nodes and every earlier clip byte-identical. Packing the whole master again does not.
+
+1. Fit the motion onto the Style C rig as above and pass `motion_check`. The studio names a clip after its file, so name the file as the clip should be called. Check the name against `CLIP_PATTERNS`: it must not take a slot you do not mean it to (`Standing Jump` matches the `idle` and `jump` patterns).
+2. Export a `.glb` from the studio and graft the clips from it, one `--clip` each:
+
+```sh
+node engine/sf/character-graft.mjs export.glb --clip "Big Wave"
+```
+
+   It refuses a source whose skeleton differs from the pack's (joint names and order, parents, rest and bind transforms), a name the pack already has, and a name that would move an existing alias. It updates the pack's `manifest.json` entry, and says so if a name also fills an empty gameplay slot.
+3. For a generated clip, add its generator, checkpoint and code commits, prompt, seed, sample, length, date, rights and keyframe hash to `engine/sf/characters/clip-sources.json`. Never put a path from your machine there.
+4. State in `kits/test/character-donor.mjs` what the clip does (thresholds in metres), then run it. A failing hash assertion prints the pack's value.
+
+```sh
+node kits/test/character-donor.mjs
+```

@@ -311,6 +311,7 @@ let checks = [
   ['people', 'node', ['test/people.mjs'], true],
   ['people-night', 'node', ['test/people-night.mjs'], true],
   ['character-skin', 'node', ['../kits/test/character-skin.mjs'], false, here, { noCore: true }],
+  ['character-donor', 'node', ['../kits/test/character-donor.mjs'], false, here, { noCore: true }],
   ['rain-cover', 'node', ['test/rain-cover.mjs'], false, here, { noCore: true }],
   ['character-motion', 'node', ['../kits/test/character-motion.mjs'], false, here, { noCore: true }],
   ['character-street', 'node', ['../kits/test/character-street.mjs'], false],

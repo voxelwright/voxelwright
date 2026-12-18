@@ -138,7 +138,7 @@ export function listPackedCharacters({ localDir = LOCAL_CHARACTERS_DIR, shippedD
 
 const manifestQueues = new Map()
 
-function writeManifestSerialized(dir, entry) {
+export function writeManifestSerialized(dir, entry) {
   const key = resolve(dir)
   const prev = manifestQueues.get(key) ?? Promise.resolve()
   const next = prev.then(() => {
