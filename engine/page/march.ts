@@ -109,7 +109,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
   // The end of the marks buffer holds the finishes of reconstructed walls and, last, their own paints.
   const paintWords = world.options.surveyedWalls ? LOCAL?.bay?.wallPaintWords ?? 0 : 0
   const finishWords = world.options.surveyedWalls ? (LOCAL?.bay?.wallFinishWords ?? 0) + paintWords : 0
-  if (!Number.isSafeInteger(finishWords) || !Number.isSafeInteger(paintWords) || paintWords < 0 || finishWords < paintWords || (SIDEWALK_WORDS + finishWords + 8) * 4 > device.limits.maxStorageBufferBindingSize) {
+  if (!Number.isSafeInteger(finishWords) || !Number.isSafeInteger(paintWords) || paintWords < 0 || finishWords < paintWords || (finishWords > 0 && (SIDEWALK_WORDS + finishWords + 8) * 4 > device.limits.maxStorageBufferBindingSize)) {
     throw new Error('Invalid wall finish field size')
   }
   const finishConstants: Record<string, number> = finishWords ? { WALL_FINISH_WORDS: finishWords, ...(paintWords && OWN_PAINTS_ON ? { WALL_PAINT_WORDS: paintWords } : {}) } : {}
