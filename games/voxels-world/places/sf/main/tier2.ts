@@ -1033,7 +1033,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     finishLoading: finishLoadingWithGate,
     awaitBootGate: honestBoot ? () => bootGateDone.then(() => undefined) : undefined,
     laid, jumpEye,
-    getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, setShot: (by) => { camera.shot = by },
+    getFov: () => camera.fov, setFov: (v) => { camera.fov = v }, getShot: () => camera.shot, setShot: (by) => { camera.shot = by },
     smoke, debris, getCombat: () => cs.combat, getTelemetry: () => worldUi.telemetry,
     getPodiumActive, getRacing: () => racingBoot?.racing ?? null, folkSeen, shotFolkSeeds, limp: cs.limp,
     getPlayerSiren: () => playerSiren, getResetInProgress: () => worldUi.resetInProgress,
