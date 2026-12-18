@@ -102,6 +102,7 @@
       "summary": "Recognizable, fleet-consistent mesh cars; clearcoat & taillight/headlight bounce on paint, asphalt, cars & smoke; 3 starters + Caliber Hawk rename.",
       "gates": [
         "node engine/test/fleet-handling.mjs",
+        "node engine/test/drive-lab.mjs",
         "node engine/test/car-lights.mjs",
         "node engine/test/car-detail.mjs",
         "node engine/test/car-rear.mjs"
@@ -121,6 +122,7 @@
       ],
       "subchecks": [
         { "id": "cars-handling", "text": "Responsive arcade steering with perceptible weight transfer. Ordinary powered turns hold grip across the fleet, while deliberate handbrake slides stay recoverable.", "done": false },
+        { "id": "cars-fleet-feel", "text": "Driving the five launch cars back to back, a player can tell them apart by feel: Toro Furia 6.0 explosive and sharp, Hoshi WRT confident all-wheel traction, Valor Duelist heavy with slides held on the throttle, Marconi 3 smooth and immediate, Caliber Hawk stable in pursuit. Judged live on the bridge, downtown and in North Beach.", "done": false },
         { "id": "cars-collision-feel", "text": "Collisions feel satisfying in play. A driver can tell a scrape, a breakthrough and a heavy hit apart and use what happened to change their next approach.", "done": false },
         { "id": "cars-road-contact", "text": "Continuous running and tire contact on hills, perceptible separator bumps and progressive grip across surface and water conditions. Repairs, covers and drainage change local contact across city neighbourhoods. Large voxel cuts remove support and its fine surface together.", "done": false },
         { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },

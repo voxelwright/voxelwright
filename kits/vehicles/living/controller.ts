@@ -23,6 +23,7 @@ import {
   type Scheme, type Thing,
 } from "../../../engine/page/living/types.ts"
 import { type Air } from "../../../engine/page/living/cabin.ts"
+import { withCurb } from "../../../engine/page/living/motor.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
 import type { Broke, ChunkSkin, LivingOptions, LivingShared, OrigSkin, Worn } from "./state.ts"
 import { createLivingSkin } from "./skin.ts"
@@ -970,7 +971,9 @@ export function living(o: LivingOptions): Living {
       }
     },
     get near() { return ls.near },
-    spawn: (making) => new Promise((done) => {
+    spawn: (asked) => new Promise((done) => {
+      // A car record is packed without what the car weighs, and an older one without its traits (#2017).
+      const motor = withCurb(asked.motor, asked.modelId ?? asked.husk?.id), making = motor === asked.motor ? asked : { ...asked, motor }
       if (o.world) {
         // In a shared world it is made as any thing is, its record and its cells together, and its controls with them: the world brings it to life.
         const ref = `${making.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 24) || 'thing'}-${Math.random().toString(36).slice(2, 8)}`, r = rows(making)

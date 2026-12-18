@@ -9,6 +9,7 @@ import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
 import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
 import type { Foot, Living, Making, Thing, WheelLook } from './living.ts'
+import { CURB } from './living/motor.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street-api.ts'
 
@@ -117,7 +118,7 @@ function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyK
     motor: {
       front: 0, grip: 1.24, power: 142, top: 590, steer: 0.62,
       hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420,
-      sport: 0.90, heavy: 0,
+      sport: 0.90, heavy: 0, mass: { mass: CURB.coupe.mass },
       feet: [foot(xr, 1, false), foot(xr, bd - 1, false), foot(xf, 1, true), foot(xf, bd - 1, true)],
     },
     seats: [[ex * 10 + 0.5, 2.3, ez * 10], [ex * 10 + 0.5, 2.3, bd - ez * 10]],
@@ -325,7 +326,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       data = {
         name: 'kart', controls: 'drive', size: body.size, cells: Int32Array.from(body.kinds),
         seats: [[9, 4, 7]], eye: [9.5, 11, 7], fine: [{ cells, size, per: 4, low: [0, 0, 0] }],
-        motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300,
+        motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, mass: { mass: CURB.kart.mass },
           feet: [foot(5, 1, false), foot(5, 13, false), foot(19, 1, true), foot(19, 13, true)] },
       }
     } else {

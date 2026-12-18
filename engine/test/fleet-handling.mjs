@@ -8,164 +8,24 @@
 //   - 2-wheeler centerline 2-foot dynamic stability: straight accel, full-lock turn, S-turn, braking, 15% hill, 1-cell kerb
 //
 //   node engine/test/fleet-handling.mjs [--report-only]
-import { readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { buildDeliveryScooter, defaultUpgrades, getVehicleDef } from '../page/delivery-vehicles.ts'
-import { numbers as motorNumbers } from '../page/living.ts'
-import { unrun } from '../page/runs.ts'
-import { createToldScratch, readInto } from '../page/told.ts'
+import { ASPHALT, createLab, DT, FLAT_STRIP, loadCar, openCore, PAD_Y, rotate as rotateVec, SKIDPAD } from './lib/drive-lab.mjs'
 
-function loadFleetVehicle(vehicleId, upgrades = defaultUpgrades()) {
-  if (vehicleId === 'scooter') return buildDeliveryScooter(upgrades)
-  const rec = JSON.parse(readFileSync(new URL(`../page/valet/${vehicleId}.json`, import.meta.url), 'utf8'))
-  const [w, h, d] = rec.size
-  const cells = unrun(rec.body.runs, w * h * d, rec.body.palette)
-  return { name: rec.name, cells: Int32Array.from(cells), size: rec.size, motor: rec.motor }
-}
+const loadFleetVehicle = (id, upgrades = defaultUpgrades()) => (id === 'scooter' ? { id, ...buildDeliveryScooter(upgrades) } : loadCar(id))
 
 const reportOnly = process.argv.includes('--report-only')
-const DT = 1 / 60
 const G_M = 9.81
-const PAD_Y = 2400
-const ASPHALT = 6
+const wasmModule = openCore()
 
-const wasmBytes = await readFile(new URL('../page/core.wasm', import.meta.url))
-const wasmModule = await WebAssembly.compile(wasmBytes)
-const { exports: core } = await WebAssembly.instantiate(wasmModule, {})
-const scratch = createToldScratch()
-
-const writeInt32 = (values) => {
-  const ptr = core.edits_room(values.length)
-  new Int32Array(core.memory.buffer, ptr, values.length).set(values)
-}
-const writeFloat32 = (values) => {
-  const ptr = core.edits_room(values.length)
-  new Float32Array(core.memory.buffer, ptr, values.length).set(values)
-}
-
-/** Pushes an `Edit::Boxes` batch (`boxes` = array of `[x0, x1, y0, y1, z0, z1, kind]`). */
-const editBoxes = (boxes) => {
-  const words = new Int32Array(2 + boxes.length * 7)
-  words[0] = 5
-  words[1] = boxes.length
-  let k = 2
-  for (const b of boxes) {
-    for (let i = 0; i < 7; i++) words[k++] = b[i]
-  }
-  writeInt32(words)
-  core.world_edit(-1)
-}
-
-const rotateVec = (q, v) => {
-  const [qx, qy, qz, qw] = q
-  const [vx, vy, vz] = v
-  const tx = 2 * (qy * vz - qz * vy)
-  const ty = 2 * (qz * vx - qx * vz)
-  const tz = 2 * (qx * vy - qy * vx)
-  return [
-    vx + qw * tx + (qy * tz - qz * ty),
-    vy + qw * ty + (qz * tx - qx * tz),
-    vz + qw * tz + (qx * ty - qy * tx),
-  ]
-}
-
-const wrapAngle = (a) => {
-  let d = a
-  while (d > Math.PI) d -= Math.PI * 2
-  while (d < -Math.PI) d += Math.PI * 2
-  return d
-}
-
+/** A fresh core for every measurement, so none sees what the last one left. */
 function createHarness(boxes, rain = 0) {
-  core.world_forget()
-  core.bodies_set_env(0, 0, rain)
-  editBoxes(boxes)
-  const state = new Map()
-  let broken = new Set()
-
-  const ingest = (nWords) => {
-    const ptr = core.bodies_words()
-    const words = new Uint32Array(core.memory.buffer, ptr, nWords)
-    const told = readInto(words, scratch)
-    for (const b of told.born) {
-      state.set(b.id, {
-        pos: [b.low[0] + b.com[0], b.low[1] + b.com[1], b.low[2] + b.com[2]],
-        rot: [0, 0, 0, 1],
-        speed: 0,
-        feet: 0,
-        touches: 0,
-        steerRad: 0,
-        prevPos: null,
-        prevYaw: null,
-        yawRate: 0,
-        vel: [0, 0, 0],
-      })
-    }
-    for (const m of told.moves) {
-      const s = state.get(m.id)
-      if (!s) continue
-      s.prevPos = [s.pos[0], s.pos[1], s.pos[2]]
-      const prevFwd = rotateVec(s.rot, [1, 0, 0])
-      s.prevYaw = Math.atan2(prevFwd[2], prevFwd[0])
-      s.pos = [m.pos[0], m.pos[1], m.pos[2]]
-      s.rot = [m.rot[0], m.rot[1], m.rot[2], m.rot[3]]
-      s.vel = [
-        (s.pos[0] - s.prevPos[0]) / DT,
-        (s.pos[1] - s.prevPos[1]) / DT,
-        (s.pos[2] - s.prevPos[2]) / DT,
-      ]
-      const fwd = rotateVec(s.rot, [1, 0, 0])
-      const yaw = Math.atan2(fwd[2], fwd[0])
-      s.yawRate = wrapAngle(yaw - s.prevYaw) / DT
-    }
-    for (const l of told.live) {
-      const s = state.get(l.id)
-      if (!s) continue
-      s.speed = l.speed
-      s.boosting = l.boosting
-      s.feet = l.feet
-      s.touches = l.touches
-      s.steerRad = l.frame[0]
-    }
-    for (const id of told.broke) broken.add(id)
-    return told
-  }
-
-  const spawn = (vehicleId, low, upgrades = defaultUpgrades()) => {
+  const lab = createLab(wasmModule, boxes, { rain })
+  const spawn = (vehicleId, low, upgrades) => {
     const making = loadFleetVehicle(vehicleId, upgrades)
-    const [w, h, d] = making.size
-    writeInt32(making.cells)
-    const n = core.living_spawn(w, h, d, low[0], low[1], low[2], 0)
-    ingest(n)
-    const id = core.living_last()
-    if (!id) throw new Error(`living_spawn failed for ${vehicleId}`)
-    const mNums = motorNumbers(making.motor)
-    writeFloat32(mNums)
-    if (!core.living_motor(id, mNums.length)) throw new Error(`living_motor failed for ${vehicleId}`)
-    return { id, making }
+    return { id: lab.spawn(making, low), making }
   }
-
-  const step = (id, go, turn = 0, rise = 0, boost = false) => {
-    core.living_drive(id, go, turn, rise, 0, 0)
-    if (boost) core.living_drive_aux(id, 1, NaN, NaN)
-    const n = core.bodies_advance(DT)
-    ingest(n)
-    return state.get(id)
-  }
-
-  const settle = (id, secs = 1.0) => {
-    const steps = Math.round(secs / DT)
-    let s = state.get(id)
-    for (let i = 0; i < steps; i++) s = step(id, 0, 0, 0)
-    return s
-  }
-
-  const isBroken = (id) => broken.has(id)
-  return { spawn, step, settle, isBroken, get: (id) => state.get(id) }
+  return { ...lab, spawn }
 }
-
-const FLAT_STRIP = [[0, 40000, PAD_Y - 2, PAD_Y, 3800, 4300, ASPHALT]]
-const SKIDPAD = [[0, 5000, PAD_Y - 2, PAD_Y, 2000, 7000, ASPHALT]]
 
 function buildHillBoxes(grade, runCells = 420) {
   // Flat approach [0..400], rising ramp [400..400+runCells], flat plateau [400+runCells..1200]
@@ -717,7 +577,7 @@ function poweredTurn(car, kmh, turn, frames, { handbrakeFrames = 0, rain = 0, bo
   return { peak, heading, settled, note }
 }
 
-for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious', 'hoshi_wrt']) {
+for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'adler', 'paymo', 'pious', 'hoshi_wrt', 'toro_furia_60', 'valor_duelist', 'caliber_hawk']) {
   // Stay below the game's drift threshold (~10°). A key tap corrects a lane,
   // a sustained input must still make the bend and half stick must be useful.
   for (const [kmh, turn, frames, min, max] of [
@@ -728,7 +588,7 @@ for (const car of ['saloon', 'patrol', 'furia', 'suv', 'steiner', 'polygon', 'ad
   }
 }
 // Small sideslip can hide sustained yaw after release at highway speeds.
-for (const car of ['furia', 'patrol', 'adler', 'steiner', 'polygon', 'hoshi_wrt']) {
+for (const car of ['furia', 'patrol', 'adler', 'steiner', 'polygon', 'hoshi_wrt', 'toro_furia_60', 'valor_duelist', 'saloon', 'caliber_hawk']) {
   for (const boost of [false, true]) {
     const r = poweredTurn(car, boost ? 120 : 150, 1, 60, { boost })
     check(r.settled && r.peak < 9 && r.heading > 8 && r.heading < 25,

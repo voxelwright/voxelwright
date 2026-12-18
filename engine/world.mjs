@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { parentPort, workerData } from 'node:worker_threads'
 import { gzipSync } from 'node:zlib'
 import { controlsOf, numbers } from './page/living.ts'
+import { tellMass, tellMotor } from './page/living/motor.ts'
 import { blastReach } from './page/damage-events.ts'
 import {
   accumulateGlassCrack,
@@ -542,14 +543,9 @@ function live(id, value, rows, fresh, name = '', beforePost) {
   if (!rise(id, a, fresh, g, beforePost)) alive.delete(id)
 }
 /** Gives a body its motor. False where the core will not take it (a number past what it reads). */
-const motorOf = (body, motor) => { const room = core.edits_room(motor.length); new Float32Array(core.memory.buffer, room, motor.length).set(motor); return core.living_motor(body, motor.length) }
+const motorOf = (body, motor) => tellMotor(core, body, motor)
 /** Applies an optional intact mass / ballast spec to a living vehicle (#1497). Must be called after consuming `living_spawn` output words. */
-const massOf = (body, mass) => {
-  if (!mass || typeof core.living_mass !== 'function') return
-  const [cx, cy, cz] = mass.com ?? [Number.NaN, Number.NaN, Number.NaN]
-  const [ix, iy, iz] = mass.moments ?? [0, 0, 0]
-  core.living_mass(body, mass.mass ?? 0, cx, cy, cz, ix, iy, iz)
-}
+const massOf = (body, mass) => tellMass(core, body, mass)
 /** Has the core make a living thing's body, from its cells (`g`, or its rows as it was made), where it last slept. False where it could not. */
 function rise(id, a, fresh, g = grid(a.rows, false), beforePost) {
   if (!g) return false

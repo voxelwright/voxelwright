@@ -120,7 +120,7 @@ function makeFakeHeroRenderer() {
   }
 }
 
-function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer } = {}) {
+function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer, send = () => {} } = {}) {
   const pieces = new Map()
   const made = makeThings()
   const worldStub = baseUrl ? {
@@ -154,7 +154,7 @@ function makeHeadlessClient({ baseUrl, dropState = false, heroRenderer } = {}) {
     pose: { x: 76, y: 242, z: 407, yaw: 0, pitch: 0 },
     ground: () => 240,
     solid: () => false,
-    send() {},
+    send,
     wake() {},
     hud: {
       panel: () => globalThis.document.createElement('div'),
@@ -274,6 +274,23 @@ const waitFor = async (fn, ms = 8000, every = 50) => {
   assert.equal(huskControlsOf({ id: '../bad' }), null, 'malformed HSK1 id rejected')
   assert.equal(huskControlsOf({ id: 'ok', url: '/sf/../bad.bin' }), null, 'traversal HSK1 url rejected')
   console.log('  ok   validation & security bounds (damageOf, heroControlsOf, huskControlsOf)')
+}
+
+// ── What the page asks the core for when a car is spawned (#2017): its weight and traits, though its record has neither ──
+{
+  const sent = []
+  const { alive } = makeHeadlessClient({ send: (ask) => sent.push(ask) })
+  const motor = { front: 0, grip: 1.38, power: 112, top: 475, steer: 0.58, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 380, feet: [] }
+  const making = { name: 'Marconi 3', cells: new Int32Array(1), size: [1, 1, 1], low: [0, 0, 0], motor }
+  const asked = (more) => { void alive.spawn({ ...making, ...more }); return sent.at(-1).spawn }
+  for (const [how, more] of [['its model id', { modelId: 'saloon' }], ['its mesh', { husk: { id: 'saloon' } }]]) {
+    const spawn = asked(more)
+    assert.deepEqual(spawn.mass, { mass: 1680 }, `a car known by ${how} is told its weight`)
+    assert.deepEqual([...spawn.motor.slice(11)].map((v) => +v.toFixed(2)), [0.45, 0], `and its traits`)
+  }
+  assert.deepEqual(asked({ modelId: 'saloon', motor: { ...motor, mass: { mass: 900 }, sport: 0, heavy: 1 } }).mass, { mass: 900 }, 'what a record says is kept')
+  assert.equal(asked({}).mass, undefined, 'a made thing weighs its cells')
+  console.log('  ok   a spawned car is told its weight and traits, by model id or mesh')
 }
 
 // ── 2. Direct core.wasm + living.ts cleave (cutKind=2 planes) + panel (cutKind=5 partMask) + STRUCK + charred + HMS1 ──

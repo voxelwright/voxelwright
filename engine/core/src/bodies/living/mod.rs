@@ -611,6 +611,11 @@ pub const LIVING_DAMAGE_WHEEL_HEALTH: usize = 5;
 pub const LIVING_DAMAGE_PANEL_HEALTH: usize = 9;
 pub const LIVING_DAMAGE_HULL_CRUSH: usize = 15;
 
+/// Floats in what a rolling vehicle was told it is (`living_spec_get`, #2017): what its motor, mass and controls came to
+/// in the core, read back so that a check can hold a record against the car that is really driven.
+#[cfg(feature = "test-ffi")]
+pub const LIVING_SPEC_FLOATS: usize = 20;
+
 impl Body {
     fn kind_at(&self, r: V) -> Kind {
         let c = add(back(self.rot, r), self.com).map(|v| v.round() as i32);
@@ -842,6 +847,11 @@ impl Bodies {
         self.broadphase_stale = true;
         self.list[idx].rouse();
         let b = &self.list[idx];
+        // Told a weight alone, its middle is where it was and nothing that is drawn has changed. A car is told its weight
+        // as it is spawned (#2017), and its faces are not made and sent a second time for it.
+        if b.born == old_born && (0..3).all(|a| (b.com[a] - old_com[a]).abs() < 1e-3) {
+            return true;
+        }
         let faces = super::carve::rebuild_faces(b);
         self.emit_born(b.id, b.count, b.size, b.com, b.born, faces);
         true
@@ -1309,6 +1319,41 @@ impl Bodies {
             out[LIVING_DAMAGE_HULL_CRUSH + i] = crush[i].max(0.0).to_bits();
         }
         Some(out)
+    }
+
+    /// What a rolling vehicle is, as the core holds it: mass (kg), middle of mass (its grid's cells), the moment about
+    /// each of its own axes (kg·m²), `sport`, `heavy`, grip, power, top, steer, tough, front, feet, driving feet, then the
+    /// controls it holds (go, turn, rise).
+    #[cfg(feature = "test-ffi")]
+    pub fn vehicle_spec(&self, id: u32) -> Option<[f32; LIVING_SPEC_FLOATS]> {
+        let b = self.list.iter().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))?;
+        let live = b.live.as_ref()?;
+        let veh = live.vehicle()?;
+        // `invert` reads a small determinant as none, so a car's inverse inertia is brought near one first.
+        const NEAR_ONE: f32 = 1.0e6;
+        let moment = super::invert(&b.inv_inertia.map(|row| scale(row, NEAR_ONE))).map(|row| scale(row, NEAR_ONE));
+        Some([
+            1.0 / b.inv_mass,
+            b.com[0],
+            b.com[1],
+            b.com[2],
+            moment[0][0] / super::ballast::KG_M2,
+            moment[1][1] / super::ballast::KG_M2,
+            moment[2][2] / super::ballast::KG_M2,
+            veh.sport,
+            veh.heavy,
+            live.grip,
+            live.power,
+            live.top,
+            live.steer,
+            live.tough,
+            live.front as f32,
+            live.feet.len() as f32,
+            live.feet.iter().filter(|f| f.drives).count() as f32,
+            live.go,
+            live.turn,
+            live.rise,
+        ])
     }
 
     /// Restores a rolling vehicle's authoritative physical damage snapshot from `LIVING_DAMAGE_WORDS` packed u32 words (#1151).

@@ -3,6 +3,7 @@
 // what the blast threw out and loosened, and then asks it every frame to move the bodies on. It answers in the core's own
 // words (told.ts reads them). Everything is done in the order asked.
 import { dropped, ground, holds, levels, owning, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
+import { tellMass, tellMotor } from './living/motor.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
 import { stepBudget } from './step-budget.ts'
 import { readStepWork, spin, type StepLaps, type StepStages } from './step-stats.ts'
@@ -598,7 +599,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)
     if (ask.vanish !== undefined) core.living_vanish(ask.vanish)
-    const motor = (id: number, numbers: Float32Array) => { const room = core.edits_room(numbers.length); wasmView(Float32Array, core.memory, room, numbers.length).set(numbers); return core.living_motor(id, numbers.length) }
+    const motor = (id: number, numbers: Float32Array) => tellMotor(core, id, numbers)
     if (ask.motor) motor(ask.motor.id, ask.motor.numbers)
     if (ask.pilot) {
       const line = ask.pilot.line
@@ -709,19 +710,13 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (action.kind === 'spawn') {
       const { cells, size, low, take, motor, mass } = action.value
       // The room first, then the memory: making room may grow it.
-      let room = core.edits_room(cells.length)
+      const room = core.edits_room(cells.length)
       wasmView(Int32Array, core.memory, room, cells.length).set(cells)
       const n = core.living_spawn(size[0], size[1], size[2], low[0], low[1], low[2], take ? 1 : 0), at = core.bodies_words()
       const words = wasmView(Uint32Array, core.memory, at, n).slice(), spawned = core.living_last()
-      room = core.edits_room(motor.length)
-      wasmView(Float32Array, core.memory, room, motor.length).set(motor)
       if (spawned) {
-        core.living_motor(spawned, motor.length)
-        if (mass) {
-          const [cx, cy, cz] = mass.com ?? [Number.NaN, Number.NaN, Number.NaN]
-          const [ix, iy, iz] = mass.moments ?? [0, 0, 0]
-          core.living_mass?.(spawned, mass.mass ?? 0, cx, cy, cz, ix, iy, iz)
-        }
+        tellMotor(core, spawned, motor)
+        tellMass(core, spawned, mass)
       }
       reply({ words, ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, spawned })
       return

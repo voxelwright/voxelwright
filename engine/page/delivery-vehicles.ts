@@ -4,6 +4,7 @@
 // cargo/mount and lighting upgrades for any of their vehicles in the DoorSmash app.
 import { coarser } from './car-sculpt.ts'
 import type { Foot, Making, Motor, Thing } from './living.ts'
+import { CURB } from './living/motor.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
 import { POLISHED } from './spells.ts'
 import { fleetModels } from './valet-models.ts'
@@ -359,6 +360,7 @@ export function buildDeliveryScooter(up: VehicleUpgrades = defaultUpgrades(), pa
     tough: 320 + shockBoost,
     sport: 0,
     heavy: 0,
+    mass: { mass: CURB.scooter.mass },
     feet: [foot(xr, bd * 0.5, false), foot(xf, bd * 0.5, true)],
   }
   const [ex, ey, ez] = sculpted.eye

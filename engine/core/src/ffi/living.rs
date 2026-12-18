@@ -164,6 +164,31 @@ pub extern "C" fn living_damage_ptr() -> *const u32 {
     LIVING_DAMAGE_OUT.with_borrow(|out| out.as_ptr())
 }
 
+#[cfg(feature = "test-ffi")]
+thread_local! {
+    static LIVING_SPEC_OUT: RefCell<[f32; bodies::LIVING_SPEC_FLOATS]> =
+        const { RefCell::new([0.0f32; bodies::LIVING_SPEC_FLOATS]) };
+}
+
+/// Reads back what a rolling vehicle is in the core (`Bodies::vehicle_spec`: mass, middle of mass, moments, traits,
+/// motor and held controls) into `living_spec_ptr()`. Returns how many floats, 0 if it is no rolling vehicle (#2017).
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn living_spec_get(id: u32) -> u32 {
+    let Some(spec) = INSTANCE.with_borrow_mut(|i| moving(i).vehicle_spec(id)) else {
+        return 0;
+    };
+    LIVING_SPEC_OUT.with_borrow_mut(|out| *out = spec);
+    bodies::LIVING_SPEC_FLOATS as u32
+}
+
+/// Pointer to the floats written by the last `living_spec_get`.
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn living_spec_ptr() -> *const f32 {
+    LIVING_SPEC_OUT.with_borrow(|out| out.as_ptr())
+}
+
 /// Restores a rolling vehicle's physical damage snapshot from `count` u32 words written into `edits_room` (#1151).
 /// Returns 1 on success, 0 if invalid or not a rolling vehicle.
 #[unsafe(no_mangle)]
