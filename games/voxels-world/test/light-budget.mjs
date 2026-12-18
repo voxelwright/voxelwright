@@ -145,7 +145,7 @@ await ok('wet roads retain all 80 heads along 380 m and 40 off axis regardless o
 
 await ok('lightsBudget: 48 clustered lights by importance, no per-cluster truncation below staged count; the road ahead and the player\'s beams first', () => {
   const full = street()
-  assert.equal(full.count, 123, 'unshed: every lamp and the player\'s lamps staged, as before')
+  assert.equal(full.count, 124, 'unshed: every lamp and the player\'s two head and two tail lamps staged')
   assert.equal(full.perCluster, 64)
   setLightBudget(lightBudgetFor({ ...none, lightsBudget: true }))
   const lean = street()
@@ -205,6 +205,56 @@ await ok('fastShade: caps clustered lights to LEAN.fastShadeClusterLights (20) o
   setLightBudget(b)
   const fast = street()
   assert.equal(fast.count, LEAN.fastShadeClusterLights)
+})
+
+// ── The driven car's lamps against the street's (#1984) ──────────────────────────────────────────────────────────
+/**
+ * A crowded night street: `posts` street lamps down both kerbs, `others` braking traffic cars in the two lanes and the
+ * player's car. How many lights of the street's lamps and of the traffic reach the GPU, from each backend.
+ */
+const crowd = async (quality, others, posts, steps) => {
+  setLightBudget(lightBudgetFor({ ...none, ...steps }))
+  const light = createLocalLights(device)
+  await light.initClustered()
+  light.beginFrame(view, 0, 0, 0, quality, 1, 0)
+  const lamps = []
+  for (let i = 0; i < posts; i++) lamps.push(i % 2 ? 90 : -90, 80, 100 + i * 95)
+  light.addStreetLamps(lamps)
+  for (let i = 0; i < others; i++) light.addVehicle(i % 2 ? 40 : -40, 0, 70 + i * 55, 0, 0, 1, 1, 0, 0, 0, 1, 0, 20, 9, 14, 1, 1, 0, 0, 0, false)
+  light.addVehicle(0, 0, 20, 0, 0, 1, 1, 0, 0, 0, 1, 0, 20, 9, 14, 1, 0, 0, 0, 0, true)
+  writes.length = 0
+  light.finishFrame()
+  const kept = (xs) => ({ street: xs.filter((x) => Math.abs(x) >= 80).length, traffic: xs.filter((x) => Math.abs(x) >= 20 && Math.abs(x) < 80).length })
+  const bytes = last(/^local lights$/).bytes, floats = new Float32Array(bytes)
+  const uniform = Array.from({ length: new Uint32Array(bytes)[4] }, (_, i) => floats[8 + 128 + 16 * i])
+  writes.length = 0
+  light.dispatchCluster(encoder, view, 1.7)
+  const staged = new Float32Array(last(/^lights-cluster-lights$/).bytes)
+  return { uniform: kept(uniform), cluster: kept(Array.from({ length: light.clusterCount }, (_, i) => staged[16 * i])) }
+}
+const lean = { lightsBudget: true }, fast = { lightsBudget: true, fastShade: true }
+/** What main kept before #1984, `[street, traffic]` of the uniform list then of the clusters: [others, posts, steps]. */
+const LOW_BEFORE = [
+  [8, 5, {}, [3, 7], [5, 16]], [8, 5, lean, [3, 7], [5, 16]], [8, 5, fast, [3, 7], [2, 16]],
+  [24, 14, {}, [3, 7], [14, 48]], [24, 14, lean, [3, 7], [4, 42]], [24, 14, fast, [3, 7], [1, 17]],
+]
+const MEDIUM_BEFORE = [
+  [8, 5, {}, [5, 16], [5, 16]], [8, 5, lean, [5, 16], [5, 16]],
+  [24, 14, {}, [7, 19], [14, 48]], [24, 14, lean, [7, 19], [4, 42]],
+]
+const pairOf = (k) => [k.street, k.traffic]
+await ok('#1984: on Low the driven car takes no street lamp or traffic light it did not take before', async () => {
+  for (const [others, posts, steps, uniform, cluster] of LOW_BEFORE) {
+    const now = await crowd('low', others, posts, steps)
+    assert.deepEqual([pairOf(now.uniform), pairOf(now.cluster)], [uniform, cluster], `${others} cars, ${posts} lamps, ${JSON.stringify(steps)}`)
+  }
+})
+await ok('#1984: on Medium no street lamp is lost to the driven car\'s second head and tail lights', async () => {
+  for (const [others, posts, steps, uniform, cluster] of MEDIUM_BEFORE) {
+    const now = await crowd('medium', others, posts, steps)
+    assert.ok(now.uniform.street >= uniform[0] && now.cluster.street >= cluster[0],
+      `${others} cars, ${posts} lamps, ${JSON.stringify(steps)}: ${now.uniform.street} of ${uniform[0]} uniform, ${now.cluster.street} of ${cluster[0]} clustered`)
+  }
 })
 
 // ── What turns the night shader on by day (#1880) ────────────────────────────────────────────────────────────────
