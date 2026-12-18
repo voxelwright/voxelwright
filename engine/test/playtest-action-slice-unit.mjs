@@ -768,7 +768,7 @@ test('a car set down faces along the street, whichever way its motor calls its f
 /** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind (and higher, looking down, as
  *  the page's camera is), walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170, also, rise = 0, set, spares, ignored, struck, drift, closes, road = false, feet = true, t }) {
+async function shoot({ walls, car = 170, also, rise = 0, set, spares, ignored, uncounted, struck, drift, closes, road = false, feet = true, t }) {
   const shots = [], edits = [], places = []
   let blasts = 0, presses = 0, launched = 0, tool = 0, carFar = car, looked = 0, summoned = 0
   const EYE = 18.5, BACK = 100
@@ -802,7 +802,7 @@ async function shoot({ walls, car = 170, also, rise = 0, set, spares, ignored, s
     },
     summonCar: async () => { summoned++; return (spares ? summoned > (spares.failed ?? 0) : set) ? { motor: { front: 0 } } : null },
     // (`ignored`: the presses, by number, that launch nothing.)
-    combat: { state: () => ({ rocket: { blasts, inFlight: 0, ...(ignored ? { fired: launched } : {}) } }) }, recorder: { edits },
+    combat: { state: () => ({ rocket: { blasts, inFlight: 0, ...(uncounted ? {} : { fired: launched }) } }) }, recorder: { edits },
   }, (s) => {
     globalThis.engine.input.use = () => {
       // (`height`: how high over the feet the look passes `car` cells off.)
@@ -946,6 +946,13 @@ test('a Rocket that did not launch is not counted as aimed at the car, and is sa
   assert.ok(got.notes.includes('a Rocket aimed at a car did not launch'), got.notes.join('; '))
   const none = await shoot({ ...open, ignored: Array.from({ length: 40 }, (_, i) => i + 1) })
   assert.deepEqual(none.tools.filter((t) => t === 'Rocket'), [], none.fired.join())
+})
+
+test('a Rocket whose launch cannot be told is not counted as a shot', async () => {
+  const got = await shoot({ walls: 300, ignored: [1], uncounted: true })
+  assert.deepEqual(got.tools.filter((t) => t === 'Rocket'), [], got.fired.join())
+  assert.ok(!got.fired.includes('car'), got.fired.join())
+  assert.ok(got.notes.some((n) => n.endsWith('did not launch')), got.notes.join())
 })
 
 test('no Big charge is fired with no distance to go by', async () => {

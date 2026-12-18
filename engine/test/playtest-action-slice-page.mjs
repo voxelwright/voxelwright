@@ -376,7 +376,7 @@ export function inPage(route) {
       eng.input.use()
       await sleep(1700)
       // (A press that launched nothing is no shot at anything.)
-      if (launches !== undefined && !(rocket()?.fired > launches)) {
+      if (tool === 'Rocket' && !(rocket()?.fired > launches)) {
         slice.notes.push(`a Rocket aimed at a ${target.kind} did not launch`)
         return refuse('it did not launch')
       }

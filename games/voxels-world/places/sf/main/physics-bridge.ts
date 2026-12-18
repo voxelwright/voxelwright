@@ -600,13 +600,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // both frames were drawn at it, and the driven car stood for a frame and then turned a whole answer at once
       // (#1924). While the next step is out it goes on past the horizon, at the pace that step will cover its ask (the
       // solver takes no more than the horizon of it), and never past where that step's answer would draw it at the same
-      // moment. An answer every frame draws as before. Not when it was knocked.
+      // moment (which is no more than twice its step past the sample). An answer every frame draws as before. Not when it was knocked.
       const capped = piece === rider && poseHorizon < AHEAD_MOST - 1e-6
       const next = Math.min(tickWorldDt, poseHorizon)
       let horizon = poseHorizon
       if (capped && getTicking() && tickAt > w.at && tickWorldDt > 0 && !rideKnocked && knockedOf === drivingStep && getAlive().riding?.id === drivingStep) {
         const out = (now - tickAt) * pace / 1000
-        horizon += Math.max(0, Math.min(out * next / tickWorldDt, next - Math.max(SOLVER_STEP, poseHorizon - out)))
+        horizon += Math.max(0, Math.min(out * next / tickWorldDt, next - Math.max(SOLVER_STEP, poseHorizon - out, poseHorizon - AHEAD_K_MOST * next)))
       }
       const extended = horizon > poseHorizon
       const ahead = Math.min((now - w.at) * pace / 1000, horizon)

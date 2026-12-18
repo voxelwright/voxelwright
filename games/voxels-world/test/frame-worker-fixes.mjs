@@ -666,6 +666,11 @@ await check('#1924: a capped car is never drawn backwards, whatever frames its a
     step(33.3, false)
     for (let i = 0; i < 8; i++) step(33.3, true)
     step(16.7, true); step(33.3, false); step(33.3, false); step(16.7, true)
+    // An ask shorter still (its answer is drawn on by no more than twice what it steps), at every phase of the owed time.
+    for (let short = 12; short <= 20; short += 0.5) for (let lead = 4; lead < 12; lead++) {
+      for (let i = 0; i < lead; i++) step(33.3, true)
+      step(short, true); step(33.3, false); step(33.3, false); step(short, true)
+    }
     for (let i = 0; i < 4000; i++) {
       // Frames long enough that a step covering one is as long as the horizon can change by.
       const answer = random() < 0.55 || waiting > 3
@@ -676,6 +681,18 @@ await check('#1924: a capped car is never drawn backwards, whatever frames its a
     process.exit(0)
   `)
   assert.ok(result.frames > 4000 && result.worst > -0.05, JSON.stringify(result))
+  // With no time owed the horizon is 41.7 ms, past what a 12.5 ms step's answer draws (37.5 ms). Drawing on from there went
+  // 1.7 cells back; the 0.08 left is the horizon's own, with nothing drawn on.
+  const short = runFreshWorkerProbe(cappedBridge + `
+    const step = (ms, answer) => { if (answer) hear({ spin: 1 }); return draw(ms).x }
+    step(33.33, false)
+    for (let i = 0; i < 8; i++) step(33.33, true)
+    step(12.5, true); step(33.33, false)
+    const was = step(33.33, false)
+    console.log(JSON.stringify({ back: step(12.5, true) - was }))
+    process.exit(0)
+  `)
+  assert.ok(short.back > -0.1, JSON.stringify(short))
 })
 
 // With a new answer on every frame nothing stands, and nothing is drawn differently: the car is where the step left it, drawn on by
