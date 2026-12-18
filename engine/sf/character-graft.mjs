@@ -9,13 +9,17 @@
 // alias would move to another clip.
 //
 // Usage:
-//   node engine/sf/character-graft.mjs <source.glb|source.chr> --clip "Name" [--clip "Name"] [--into pack.chr]
+//   node engine/sf/character-graft.mjs <source.glb|source.chr> --clip "Name" [--clip "Name"] [--into pack.chr] [--ground]
+//
+// `--ground` is for a clip that starts in a stand: it moves the clip's hips up or down by one amount for the whole
+// clip, so the lowest point of the pack's shoes meets the floor in the clip's first frame. A fitted take can arrive
+// a centimetre or two off it, and the player would rise by that much each time the clip started from the idle.
 
 import { readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { pathToFileURL } from 'node:url'
-import { parseCharacterAuto, parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../page/character-format.ts'
+import { CHR_STATIC_FLOATS, parseCharacterAuto, parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../page/character-format.ts'
 import { SHIPPED_CHARACTERS_DIR, writeManifestSerialized } from './character-pack.mjs'
 
 /** How far a source skeleton may differ from the pack's: rest transforms in source units (1 unit is about 1 m) and
@@ -124,13 +128,78 @@ function checkChannel(clip, ch) {
   if (!ch.values.every(Number.isFinite)) throw new Error(`${where}: a value is not finite`)
 }
 
+// ── Standing a clip on the floor ──
+
+/** The most a clip may be moved to meet the floor, in cells (10 cm). A take further off than this is wrong some other way. */
+export const GROUND_LIMIT_CELLS = 0.5
+
+/** A node's world matrix in the pack's own space: cells, Y up, the floor at 0. */
+const inCells = (pack, nodes, i) => multiply(Array.from(pack.rootNorm), bindWorld(nodes, i))
+
+/** Height of the lowest point of the pack's shoes over the floor in the clip's first frame, in cells. */
+export function firstFrameSole(pack, clip) {
+  const pose = pack.nodes.map((n) => ({ translation: [...n.translation], rotation: [...n.rotation], scale: [...n.scale], parent: n.parent }))
+  for (const ch of clip.channels) {
+    const comps = ch.path === 'rotation' ? 4 : 3, from = ch.interpolation === 'CUBICSPLINE' ? comps : 0
+    pose[ch.node][ch.path] = Array.from(ch.values.slice(from, from + comps))
+  }
+  // The same measure as the soles check in kits/test/character-motion.mjs (#1078): the vertices the foot and toe joints mostly move.
+  const feet = new Set()
+  pack.jointNodes.forEach((node, j) => { if (/foot|toe/i.test(pack.nodes[node].name)) feet.add(j) })
+  if (feet.size < 2) throw new Error('the pack has no foot joints to stand a clip on')
+  const palette = new Map()
+  const joint = (j) => {
+    if (!palette.has(j)) palette.set(j, multiply(inCells(pack, pose, pack.jointNodes[j]), Array.from(pack.inverseBindMatrices.subarray(j * 16, j * 16 + 16))))
+    return palette.get(j)
+  }
+  let sole = Infinity
+  const V = pack.staticVertices
+  for (let v = 0; v < pack.vertexCount; v++) {
+    let onFoot = 0
+    for (let i = 0; i < 4; i++) if (feet.has(pack.skinJoints[v * 4 + i])) onFoot += pack.skinWeights[v * 4 + i] / 65535
+    if (onFoot <= 0.5) continue
+    const o = v * CHR_STATIC_FLOATS, x = V[o], y = V[o + 1], z = V[o + 2]
+    let wy = 0
+    for (let i = 0; i < 4; i++) {
+      const w = pack.skinWeights[v * 4 + i] / 65535
+      if (!w) continue
+      const m = joint(pack.skinJoints[v * 4 + i])
+      wy += w * (m[1] * x + m[5] * y + m[9] * z + m[13])
+    }
+    if (wy < sole) sole = wy
+  }
+  if (!Number.isFinite(sole)) throw new Error('no vertex of the pack is mostly moved by its feet')
+  return sole
+}
+
+/** The clip with its hips moved by one amount, so its first frame stands with the soles on the floor. */
+export function groundClip(pack, clip) {
+  const hips = pack.bones.hips
+  const at = clip.channels.findIndex((ch) => ch.node === hips && ch.path === 'translation')
+  if (at < 0) throw new Error(`clip "${clip.name}" does not move the hips, so it cannot be stood on the floor`)
+  const sole = firstFrameSole(pack, clip)
+  if (Math.abs(sole) > GROUND_LIMIT_CELLS) throw new Error(`clip "${clip.name}" starts with its soles ${(sole * 10).toFixed(1)} cm off the floor, more than --ground moves (${GROUND_LIMIT_CELLS * 10} cm)`)
+  // The world's up, as the hips' parent sees it: the hips' own translation is in that frame.
+  const p = inCells(pack, pack.nodes, pack.nodes[hips].parent)
+  const det = p[0] * (p[5] * p[10] - p[9] * p[6]) - p[4] * (p[1] * p[10] - p[9] * p[2]) + p[8] * (p[1] * p[6] - p[5] * p[2])
+  const up = [(p[8] * p[6] - p[4] * p[10]) / det, (p[0] * p[10] - p[8] * p[2]) / det, (p[4] * p[2] - p[0] * p[6]) / det] // the middle column of the inverse
+  const ch = clip.channels[at], triple = ch.interpolation === 'CUBICSPLINE'
+  const values = Float32Array.from(ch.values)
+  for (let k = 0; k < ch.times.length; k++) {
+    const o = triple ? k * 9 + 3 : k * 3 // a spline key holds its tangents on either side of the value: they are slopes and stay
+    for (let c = 0; c < 3; c++) values[o + c] -= sole * up[c]
+  }
+  return { clip: { ...clip, channels: clip.channels.map((c, i) => (i === at ? { ...ch, values } : c)) }, movedCells: -sole }
+}
+
 /** The pack with the named clips of `source` appended. Throws rather than change anything the pack already holds. */
-export function graftClips(pack, source, names) {
+export function graftClips(pack, source, names, { ground = false } = {}) {
   if (!names.length) throw new Error('name at least one clip to take (--clip "Name")')
   const problems = skeletonProblems(pack, source)
   if (problems.length) throw new Error(`the source skeleton does not match the pack's:\n  ${problems.join('\n  ')}`)
   const at = byUniqueName(pack, skeletonNodes(pack), 'pack')
   const taken = new Set(pack.clips.map((c) => c.name.trim().toLowerCase()))
+  const moved = []
   const added = names.map((name) => {
     if (taken.has(name.trim().toLowerCase())) throw new Error(`a clip called "${name}" is already in the pack`)
     taken.add(name.trim().toLowerCase())
@@ -144,7 +213,11 @@ export function graftClips(pack, source, names) {
       if (!at.has(node)) throw new Error(`clip "${name}" moves "${node}", which is not in the pack's skeleton`)
       return { ...ch, node: at.get(node) }
     })
-    return { name: clip.name, duration: clip.duration, channels }
+    const fitted = { name: clip.name, duration: clip.duration, channels }
+    if (!ground) return fitted
+    const stood = groundClip(pack, fitted)
+    moved.push(stood.movedCells)
+    return stood.clip
   })
   const clips = [...pack.clips, ...added]
   const before = resolveClipAliases(pack.clips), after = resolveClipAliases(clips)
@@ -152,7 +225,7 @@ export function graftClips(pack, source, names) {
   if (lost.length) {
     throw new Error(`existing aliases would move: ${lost.map((k) => `${k} from "${clips[before[k]].name}" to "${clips[after[k]]?.name}"`).join(', ')}`)
   }
-  return { asset: { ...pack, clips, clipAliases: after }, added, newSlots: Object.keys(after).filter((key) => !(key in before)) }
+  return { asset: { ...pack, clips, clipAliases: after }, added, moved, newSlots: Object.keys(after).filter((key) => !(key in before)) }
 }
 
 /** The header and section bytes of a `CHR1` file as written, without decoding any of it. */
@@ -185,11 +258,11 @@ const read = (path) => {
 }
 
 /** Grafts `names` from `sourcePath` into the pack at `packPath` and brings its folder's manifest entry up to date. */
-export async function graftCharacterClips({ packPath, sourcePath, names }) {
+export async function graftCharacterClips({ packPath, sourcePath, names, ground = false }) {
   const beforeBytes = new Uint8Array(read(packPath))
   const pack = parseCharacterPack(beforeBytes.buffer)
   const source = parseCharacterAuto(read(sourcePath), { name: pack.name, source: basename(sourcePath) })
-  const { asset, added, newSlots } = graftClips(pack, source, names)
+  const { asset, added, moved, newSlots } = graftClips(pack, source, names, { ground })
   const bytes = writeCharacterPack(asset)
   assertOnlyAppended(beforeBytes, bytes, added.length)
   const tmp = `${packPath}.tmp.${process.pid}`
@@ -208,24 +281,26 @@ export async function graftCharacterClips({ packPath, sourcePath, names }) {
       updatedAt: new Date().toISOString(),
     })
   }
-  return { added, newSlots, bytesBefore: beforeBytes.byteLength, bytesAfter: bytes.byteLength, clips: asset.clips.length, manifest: Boolean(entry) }
+  return { added, moved, newSlots, bytesBefore: beforeBytes.byteLength, bytesAfter: bytes.byteLength, clips: asset.clips.length, manifest: Boolean(entry) }
 }
 
 async function main() {
   const argv = process.argv.slice(2)
   const names = []
-  let sourcePath, packPath = join(SHIPPED_CHARACTERS_DIR, 'style-c.chr')
+  let sourcePath, packPath = join(SHIPPED_CHARACTERS_DIR, 'style-c.chr'), ground = false
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === '--clip' && argv[i + 1]) names.push(argv[++i])
     else if (argv[i] === '--into' && argv[i + 1]) packPath = resolve(argv[++i])
+    else if (argv[i] === '--ground') ground = true
     else if (!argv[i].startsWith('-') && !sourcePath) sourcePath = resolve(argv[i])
     else throw new Error(`unknown argument "${argv[i]}"`)
   }
-  if (!sourcePath) throw new Error('usage: node engine/sf/character-graft.mjs <source.glb|source.chr> --clip "Name" [--into pack.chr]')
-  const res = await graftCharacterClips({ packPath, sourcePath, names })
+  if (!sourcePath) throw new Error('usage: node engine/sf/character-graft.mjs <source.glb|source.chr> --clip "Name" [--into pack.chr] [--ground]')
+  const res = await graftCharacterClips({ packPath, sourcePath, names, ground })
   console.log([
     `Added ${res.added.map((c) => `"${c.name}" (${c.duration.toFixed(2)} s)`).join(', ')} to ${packPath}`,
     `  clips: ${res.clips}; ${res.bytesBefore} -> ${res.bytesAfter} bytes; everything already in the pack is byte-identical`,
+    ...res.moved.map((cells, i) => `  "${res.added[i].name}" moved ${Math.abs(cells * 10).toFixed(1)} cm ${cells < 0 ? 'down' : 'up'} to stand on the floor`),
     `  manifest entry ${res.manifest ? 'updated' : 'not found, left alone'}`,
     ...(res.newSlots.length ? [`  these names also fill gameplay slots the pack had empty: ${res.newSlots.join(', ')}`] : []),
   ].join('\n'))

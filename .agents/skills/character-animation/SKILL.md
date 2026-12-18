@@ -118,7 +118,10 @@ node engine/sf/character-graft.mjs export.glb --clip "Big Wave"
 ```
 
    It refuses a source whose skeleton differs from the pack's (joint names and order, parents, rest and bind transforms), a name the pack already has, and a name that would move an existing alias. It updates the pack's `manifest.json` entry, and says so if a name also fills an empty gameplay slot.
-3. For a generated clip, add its generator, checkpoint and code commits, prompt, seed, sample, length, date, rights and keyframe hash to `engine/sf/characters/clip-sources.json`. Never put a path from your machine there.
+   - A fitted take can arrive standing a centimetre or two above the floor (the recorded laugh came 1.9 cm up). The donor check holds a grafted clip's first frame to within 0.5 cm of it. Add `--ground` for a clip that starts in a stand: it moves the hips by one amount for the whole clip so the soles meet the floor in the first frame, prints how far, and refuses more than 5 cm. Do not raise the check's limit for one clip.
+3. Add the clip to `engine/sf/characters/clip-sources.json` with a `kind`. Never put a path from your machine there.
+   - `"generated"`: generator, checkpoint and code commits, prompt, seed, sample, length (`seconds`), date, rights and keyframe hash.
+   - `"recorded"`: `source` (database, URL, subject, trial, its description, and the `from`/`to` seconds of the raw take), who made the file format `conversion`, every one of the `changes` made to the motion, `seconds`, date, rights (quote the source's terms) and keyframe hash. Add the source's credit line and terms to `CREDITS.md`.
 4. State in `kits/test/character-donor.mjs` what the clip does (thresholds in metres), then run it. A failing hash assertion prints the pack's value.
 
 ```sh
