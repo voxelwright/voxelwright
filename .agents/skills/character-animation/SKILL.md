@@ -54,9 +54,11 @@ For a shared 24 GB GPU use the [local setup](../../../tools/animation-colab/READ
 
 ```sh
 export HYMOTION_ROOT="$HOME/.village/engine/hymotion-local"
-node engine/heavy.mjs gpu --label 1812-hymotion -- env OMP_NUM_THREADS=8 "$HYMOTION_ROOT/.venv/bin/python" \
-  tools/animation-colab/hymotion_colab.py --skip-setup --cpu-text \
+cat > "$HYMOTION_ROOT/batch.sh" <<'EOF'
+OMP_NUM_THREADS=8 exec "$HYMOTION_ROOT/.venv/bin/python" tools/animation-colab/hymotion_colab.py --skip-setup --cpu-text \
   --batch '[{"name":"wave","prompt":"A person waves.","duration":3,"seeds":[11,22,33]}]'
+EOF
+node engine/heavy.mjs gpu --label 1812-hymotion -- bash "$HYMOTION_ROOT/batch.sh"
 ```
 
 Local BVHs go to `$HYMOTION_ROOT/out` unless the batch sets `out_dir`. On the shared RTX 4090, Lite ran out of memory loading everything on CUDA. With `--cpu-text`, 15 takes took 49.9 s each at the median (37.4–139.7 s), peaking at 4,190 MiB of PyTorch CUDA allocation.
