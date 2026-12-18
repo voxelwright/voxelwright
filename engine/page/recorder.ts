@@ -148,6 +148,7 @@ export type AnomalyKind =
   | 'unclean_exit'
   | 'invisible_hit'
   | 'late_sector_in_frustum'
+  | 'paged_stall'
 
 export interface HudRect {
   name: string
@@ -542,6 +543,8 @@ export interface SessionTrace {
     fineCore?: { mode: 'wasm' | 'ts'; error: string | null }
     spent?: Record<string, number>
     notes?: string[]
+    /** The paged world worker's state: turn in flight, queues, unanswered writes, faults (#1658/#1924). */
+    paged?: Record<string, unknown> | null
   }
 }
 
@@ -739,6 +742,8 @@ export interface Recorder {
   recordInvisibleHit(at: readonly [number, number, number], detail: { kind: 'pole' | 'sector' | 'predicted_opening'; speed?: number; tile?: string }): void
   /** Records near-frustum L0 columns encountered un-uploaded after `seen.near` (`lateSectorInFrustum`, #1613). */
   recordLateSectorInFrustum(count: number, at: readonly [number, number, number]): void
+  /** Records the paged world stalling on a write, opening again after losing its worker, or halting (#1658/#1924). */
+  recordPaged(event: { kind: 'stalled' | 'recovered' | 'halted'; reason: string; recovered: number; health?: object }): void
   /** Resets jump/teleport baselines (for physics_explosion) on deliberate moves (place, summon, mount, teleport, district jump). */
   noteTeleport(info?: { thingId?: number; target?: readonly [number, number, number] | null; reason?: string }): void
   /**
@@ -1863,6 +1868,18 @@ export function createRecorder(deps: RecorderDeps): Recorder {
         'late_sector_in_frustum',
         4000,
       )
+    },
+
+    recordPaged(e) {
+      if (!enabled) return
+      const detail: Record<string, unknown> = { kind: e.kind, reason: e.reason.slice(0, 400), recovered: e.recovered, ...(e.health ? { health: e.health } : {}) }
+      pushEvent('paged', { kind: e.kind, reason: e.reason.slice(0, 180), recovered: e.recovered })
+      const summary = e.kind === 'stalled'
+        ? `Paged world stalled: ${e.reason.slice(0, 120)}`
+        : e.kind === 'recovered'
+          ? `Paged world opened again (${e.recovered}): ${e.reason.slice(0, 110)}`
+          : `Paged world halted: ${e.reason.slice(0, 120)}`
+      pushAnomaly('paged_stall', e.kind === 'halted' ? 'critical' : 'high', summary, detail, playerCell(), `paged_stall:${e.kind}`, 4000)
     },
 
     edit(e) {
