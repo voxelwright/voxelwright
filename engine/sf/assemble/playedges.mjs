@@ -3,7 +3,8 @@
 //        --pack before=<pack.bin> --pack after=<pack.bin> [--car hoshi_wrt] [--measure-only]
 // `--hue` is partmaps.json's `pigment`, the source picture's paint colour. `--regions` says where the lamps and the rear pane
 // are: its own lamp and glass outlines, projected with the frame's camera, so every variant is read in the same places.
-//   lamp: pixels of the source paint's hue on a lamp or within 8 px of it. Over LAMP_PX a person sees a coloured line.
+//   lamp: pixels of the source paint's hue within 8 px outside a lamp (a lens's own bluish reflections are inside it).
+//     Over LAMP_PX a person sees a coloured line.
 //   pane: the share of the rear pane brighter than PANE_LUMA. Over PANE_SHARE a person sees paint or a patch on the glass.
 // Bounds are for the chase camera at 3384 px wide, about 3.5 mm a pixel: a 1 px line 40 px long is 14 cm of a lamp's
 // outline, and a tenth of a rear window is a patch the size of a hand. A sun glint is far smaller than that.
@@ -66,7 +67,7 @@ function paintRegions({ p, of }, meta) {
 }
 
 /** One frame's numbers: source-coloured pixels round each lamp in sight, and the rear pane's bright share. */
-export function measure(frame, map, hue) {
+export function measure(frame, map, hue, counted = null) {
   const { width: w, height: h, data } = frame
   const source = (i) => {
     const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], lo = Math.min(r, g, b), ch = Math.max(r, g, b) - lo
@@ -85,7 +86,7 @@ export function measure(frame, map, hue) {
     }
     if (lamp < 200) continue                                     // under 200 px of lamp it is turned away from this camera
     let n = 0
-    for (let i = 0; i < near.length; i++) if (near[i] && source(i)) n++
+    for (let i = 0; i < near.length; i++) if (near[i] && !map[i] && source(i)) { n++; counted?.push(i) }
     out[name] = n
   }
   let pane = 0, bright = 0
@@ -161,9 +162,10 @@ mkdirSync(out, { recursive: true })
 if (!args['measure-only']) await shoot({ dist: resolve(args.dist), out, car: args.car, packs })
 const regions = regionsOf(readFileSync(args.regions)), hue = args.hue.split(',').map(Number), frames = JSON.parse(readFileSync(join(out, 'frames.json'))), report = {}
 for (const [name, meta] of Object.entries(frames)) {
-  const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), got = measure(frame, map, hue), faults = faultsOf(got)
-  // Where it read: lamps green, the rear pane yellow. A number is only as good as this picture.
+  const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got)
+  // Where it read: lamps green, the rear pane yellow, each counted pixel cyan. A number is only as good as this picture.
   for (let i = 0; i < map.length; i++) if (map[i]) frame.data.set(map[i] === 5 ? [255, 255, 0] : [0, 255, 0], i * 4)
+  for (const i of counted) frame.data.set([0, 255, 255], i * 4)
   writeFileSync(join(out, `${name}.regions.png`), writePng(frame.width, frame.height, frame.data, 1))
   report[name] = { ...got, PASS: !faults.length }
   console.log(`${name.padEnd(22)} ${faults.length ? 'FAIL' : 'PASS'} ${JSON.stringify(got)}`)
