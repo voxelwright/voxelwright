@@ -79,6 +79,7 @@ let checks = [
   ['intro-set-pieces', 'node', ['../games/voxels-world/test/intro-set-pieces.mjs'], false, here, { ciSkip: 'requires the built SF tiles' }],
   ['intro-hud-rules', 'node', ['../games/voxels-world/test/intro-hud-rules.mjs'], false, here, { noCore: true }],
   ['intro-director', 'node', ['../games/voxels-world/test/intro-director.mjs'], false, here, { noCore: true }],
+  ['intro-sound', 'node', ['../games/voxels-world/test/intro-sound.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['../games/voxels-world/test/res-governor.mjs'], false, here, { noCore: true }],
   ['governor-upscaler-gpu', 'node', ['test/governor-upscaler-gpu.mjs'], true],

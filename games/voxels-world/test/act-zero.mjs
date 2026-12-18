@@ -123,7 +123,7 @@ test('captions work without sound and a retry or clean escape displaces stale ra
   radio.cue('opening')
   radio.frame(0)
   assert.equal(text.length, 0)
-  radio.frame(0.1)
+  for (let i = 0; i < 42; i++) radio.frame(0.1) // the first line waits for the picture
   assert.equal(text.at(-1)[0], 'Dispatch')
   for (let i = 0; i < 300; i++) radio.frame(0.1)
   assert.ok(text.some(([who]) => who === 'Unit 14'))
@@ -169,10 +169,10 @@ test('a returning sighting cancels Dispatch’s lost call and its queued second 
   assert.equal(text, '')
 })
 
-test('FM reports follow radio and music levels, while scanner speech follows effects and both respect mute', () => {
+test('FM reports follow radio and music levels and mute, and the mission’s lines never use the browser’s voice', () => {
   const heard = [], signal = { master: 0.5, sfx: 0.25, music: 0.75, muted: false }
   let clicks = 0, stops = 0, station = 0.4
-  const sound = { running: true, getVolume: () => signal, play: () => clicks++ }
+  const sound = { running: true, context: { currentTime: 0 }, getVolume: () => signal, play: () => clicks++ }
   const device = {
     getVoices: () => [{ localService: false, lang: 'en-US' }, { localService: true, lang: 'en-US' }],
     speak: line => heard.push(line), cancel: () => { stops++ },
@@ -189,15 +189,14 @@ test('FM reports follow radio and music levels, while scanner speech follows eff
     fm.check(sound)
     assert.equal(stops, 1)
     fm.say(sound, 'Bay', 'Off air')
-    scanner.say(sound, 'Mack', 'You’re clear.')
-    assert.equal(heard.length, 2)
-    assert.equal(heard[1].volume, 0.5 * 0.25 * 0.84)
-    assert.equal(clicks, 1)
+    assert.equal(scanner.say(sound, 'Mack', 'You’re clear.'), false)
+    assert.equal(heard.length, 1)
+    assert.equal(clicks, 0)
+    station = 0.4
     signal.muted = true
-    scanner.check(sound)
-    assert.equal(stops, 2)
+    fm.say(sound, 'Bay', 'Muted.')
     scanner.say(sound, 'Mack', 'Muted.')
-    assert.equal(heard.length, 2)
+    assert.equal(heard.length, 1)
   } finally { for (const k of Object.keys(globals)) delete globalThis[k] }
 })
 

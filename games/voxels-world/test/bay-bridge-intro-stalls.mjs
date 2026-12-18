@@ -270,7 +270,7 @@ console.log('\n3. Browser localSpeech off-rAF deferral & voice caching')
   globalThis.SpeechSynthesisUtterance = FakeUtterance
   const sound = { running: true, getVolume: () => ({ master: 1, sfx: 1, music: 1, muted: false }), play() {} }
   try {
-    const sp = localSpeech()
+    const sp = localSpeech(() => 1) // the station's reports: the mission's own lines are clips (intro-sound.mjs)
     sp.say(sound, 'Dispatch', 'Line one.')
     // Synchronous rAF lap('steer') call MUST NOT touch speechSynthesis XPC!
     check(getVoicesCalls === 0 && speakCalls === 0 && cancelCalls === 0,
