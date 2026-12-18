@@ -121,6 +121,7 @@
       ],
       "subchecks": [
         { "id": "cars-handling", "text": "Responsive arcade steering with perceptible weight transfer. Ordinary powered turns hold grip across the fleet, while deliberate handbrake slides stay recoverable.", "done": false },
+        { "id": "cars-collision-feel", "text": "Collisions feel satisfying in play. A driver can tell a scrape, a breakthrough and a heavy hit apart and use what happened to change their next approach.", "done": false },
         { "id": "cars-road-contact", "text": "Continuous running and tire contact on hills, perceptible separator bumps and progressive grip across surface and water conditions. Repairs, covers and drainage change local contact across city neighbourhoods. Large voxel cuts remove support and its fine surface together.", "done": false },
         { "id": "cars-bespoke-wheels", "text": "Pipeline generates bespoke reference-matched reusable wheels rendered on par with car body materials & lighting", "done": false },
         { "id": "cars-reference-fit", "text": "The refined Factory car keeps the photographed proportions and clean paint. Check the shape, optics and fit of all four lamps against the original photos. Each visible emblem and wordmark uses our own artwork and maker, model or trim name in the corresponding position.", "done": false },

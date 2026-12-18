@@ -8,6 +8,8 @@ Canonical product spec and launch bar for **Public Release 1** (single-player Sa
 
 > **Goal:** Consistency and an enjoyable baseline experience across the whole vertical slice. The game does not need to be feature-complete for Launch 1, but every visible system must feel intentional, cohesive, and free of glaring rough edges or soft-locks.
 
+**What matters most in play (owner, December 18).** Give players something fun to do with cars they love looking at and driving. Collisions should be fun in their own right. Judge character movement at gameplay speed against the standard of a polished modern open-world game.
+
 ---
 
 ## Pillar 1 — Performance & Loading (`v1:perf`)
@@ -57,6 +59,7 @@ Owner bar (verbatim):
 
 - **Road feel (#1406, December 11):** Running and driving should follow continuous pavement, including on steep streets. Preserve destructible voxel structure underneath and let cuts, craters and real curbs interrupt the surface. Give each tire progressive traction across dry, damp and pooled water, paint and rails, with small distinct bumps at visible lane separators.
 - **Car handling (#1816, December 15)** Give drivers responsive arcade steering with a real sense of weight. Keep the rear planted through ordinary turns under power. Let drivers feel load transfer as they brake and turn, start a slide deliberately with the handbrake and catch it by unwinding the steering. Speed, road grip and the car’s own chassis should still determine how tight a bend it can take.
+- **Collision feel (#1924, December 18)** During the driving playtest, try brushing another car, smashing through a barrier and taking a hard hit. Can the driver feel the difference, understand how their approach affected the outcome and use that knowledge on the next attempt?
 - **Street character and destruction (#1418, December 11)** Give streets their local markings, including transit lanes, bike crossings, legends and stop bars. Let headlights pick out reflective paint and raised markers. Worn wheel paths, patched asphalt, metal covers and drainage should change what drivers and runners see and feel. Keep large craters affordable by cutting the supporting voxel structure at coarse resolution and dropping surface detail wherever support is gone.
 - **San Francisco sidewalks (#1430, December 11)** Bring the space between roads and buildings to life across the city. Match the supplied street art and the character of real SF blocks, from hillside homes to busy shop corners. Look along the sidewalk and across it from the car in daylight and wet weather. Use public city data for sidewalk widths across San Francisco. Check the route a person can actually walk separately from the total width. Keep the route to the crossing and the shop door open. At hillside parks, use street photos and measured grades to keep the bank, trees and retaining walls behind a continuous walk around the corner (Hyde and Lombard, December 12).
 - **Street lamps, stop signs and poles (#1450, December 12)** Build them beautifully from the real San Francisco ones, and keep them physical: a car breaks into them and they fall down. An electrical post that a car can realistically knock down falls with good-looking sparks that light the world round it.
