@@ -152,6 +152,10 @@ class Graft(unittest.TestCase):
         self.assertTrue((got[low] >> 8 == 5).all())                                 # carried down in its own paint
         self.assertEqual(made['frontGuesses'][0], 0)
         self.assertEqual(made['runs'][:len(a['runs'])], a['runs'])
+        asked = graft.flat(made)
+        where = cells.unpack(asked['runs'])[0]
+        self.assertEqual(len(np.unique(where, axis=0)), len(where))                 # no run lies over another
+        np.testing.assert_array_equal(graft.values(asked, xyz), got)
 
     def test_in_the_way_to_a_door_only_what_is_before_its_face_is_taken(self):
         f = build.Front(HandSetLeaf.FRONT['masses'][0]['front'], [0., 0.], [1., 0.], 2.5)

@@ -592,7 +592,8 @@ the fronts that have forms (SOURCE: their sheets and solids): in the recess's co
 the walking height in front of the deepest face the sheet shows in that row of the recess. The sheets it writes are
 likewise BASE's outside those columns. A cell whose material stays keeps its paint, and a column the
 structural solver calls loose stays as BASE has it. OUT is therefore not `street.py`'s output: say so wherever it is
-shown, and `check_paints.py` does not speak for it.
+shown, and `check_paints.py` does not speak for it. For `check_pack.mjs` use `OUT/asked`: the same solids with no
+run laid over another, as that check asks every run for its own kind.
 
 ```sh
 python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist DIST --entrances FORMS.json [--foot-only]

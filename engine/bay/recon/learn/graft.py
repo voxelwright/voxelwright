@@ -1,6 +1,6 @@
 """Put rebuilt entrances into a finished street and leave every other cell as it was (#1867).
 
-    graft.py BASE SOURCE OUT --entrances FORMS.json --dist DIST [--also E01:120-126 ...]
+    graft.py BASE SOURCE OUT --entrances FORMS.json --dist DIST [--also X01:10-20 ...]
 
 BASE: a finished street.py folder. SOURCE: a folder holding, for the fronts with forms, the sheets entrance.py changed and the
 solids built from them. A build from changed sheets also moves things nobody asked it to (linings, braces, paint), so OUT is
@@ -96,6 +96,16 @@ def graft(solid, source, xyz):
     made = dict(solid, runs=list(solid['runs']) + added.ravel().tolist(),
                 frontGuesses=list(solid.get('frontGuesses', [])) + list(range(count, count + len(added))))
     return made, at, kind
+
+
+def flat(solid):
+    """The same cells with no run laid over another, for check_pack.mjs, which asks every run for its own kind. The pack
+    is built from the appended rows as they are: pack.mjs lets the later win."""
+    runs = np.asarray(solid['runs'], np.int64).reshape(-1, 5)
+    xyz, kinds = cells.unpack(runs)
+    order = np.lexsort((np.repeat(np.arange(len(runs)), runs[:, 1] - runs[:, 0]), *xyz.T))
+    last = order[np.r_[(np.diff(xyz[order], axis=0) != 0).any(1), True]]
+    return dict(solid, runs=cells.runs(xyz[last].astype(np.int32), kinds[last]).ravel().tolist(), frontGuesses=[])
 
 
 def sheet(folder, name):
@@ -199,6 +209,10 @@ def main():
         raise ValueError(f'still loose: {loose}')
     subprocess.run([*pack, '--check-skin'], check=True)
     signs.seat(args.out, args.out / 'game', root)
+    (args.out / 'asked').mkdir()
+    for path in (args.out / 'solids').glob('*.json'):
+        (args.out / 'asked' / path.name).write_text(json.dumps(flat(json.loads(path.read_text())), separators=(',', ':')))
+    print('check the page with check_pack.mjs', args.out / 'asked', args.out / 'game')
 
 
 if __name__ == '__main__':
