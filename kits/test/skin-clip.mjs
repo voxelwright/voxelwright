@@ -466,7 +466,7 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     const items = []
     for (let i = 0; i < count; i++) {
       const o = ITEMS_BASE + i * STRIDE
-      items.push({ px: f32[o], py: f32[o + 1], pz: f32[o + 2], dx: f32[o + 4], cr: f32[o + 8], cg: f32[o + 9], cb: f32[o + 10] })
+      items.push({ px: f32[o], py: f32[o + 1], pz: f32[o + 2], dx: f32[o + 4], cone: f32[o + 7], cr: f32[o + 8], cg: f32[o + 9], cb: f32[o + 10] })
     }
     return items
   }
@@ -517,6 +517,10 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     'one broken taillight leaves the other lamp alone, half the rear glow',
   )
   check(zeroTail.length === 0, 'both broken taillights suppress rear glow completely')
+
+  // On Low the player's car throws the single beam's wide cone, as any other car does; on Medium, the pair's narrow one.
+  const cones = (quality, player) => readEmitted(quality, undefined, player).filter((l) => l.dx > 0).map((l) => l.cone.toFixed(2)).join()
+  check(cones('low', true) === cones('low', false) && cones('medium', true) === cones('high', true) && cones('low', true) === '0.42' && cones('high', true) === '0.77,0.77', `head cones: low ${cones('low', true)}, medium ${cones('medium', true)}, high ${cones('high', true)}`)
 
   // With lamp positions, as a mesh car's pack carries them (fine cells, left then right), through `huskLampAt` (#1984).
   const raw = { head: [[72, 24, -28], [72, 24, 28]], tail: [[-76, 28, -30], [-76, 28, 30]] }
