@@ -132,9 +132,11 @@ An `id` is up to 40 lower-case letters, digits and dashes, and `center` and `rad
 
 ## Check a change
 
+Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+
 ```sh
 cd engine
-npm ci
+npm ci  # unlinked checkout only
 npm run core        # build the core to page/core.wasm
 npm run check                 # cargo test, tsc, then page checks in Chrome
 node test/all.mjs --changed   # only the checks that cover your branch's changes
@@ -143,7 +145,7 @@ node test/all.mjs --no-draw --ci  # pure-Node checks eligible for GPU-free CI
 
 `node test/bench.mjs` (in `engine/`) measures frame cost. Run it before and after a change to the march or the frame. When `core` fails solely on wall-clock timing assertions in `--lib`, `test/all.mjs` reruns those failed timing tests once alone with `--test-threads=1` (pinned to P-cores on hybrid Linux CPUs), then runs `--test '*'` and `--doc`, and notes the flake in the summary; any non-timing or logic failure stays red.
 
-Checks that draw share the machine's GPU through a renewable turn lease (`engine/test/kit.mjs`, `ENGINE_TURNS` default 4, checked by `node test/turns.mjs` in `engine/`; `engine/heavy.mjs` schedules up to 3 GPU + 2 CPU heavy jobs with live VRAM headroom gating while leaving 1 turn for interactive checks and keeping `quiet()` exclusive for timing gates). A holder renews its lease on a heartbeat (`ENGINE_TURN_LEASE`, default 120 s) and is bounded by a maximum turn length (`ENGINE_TURN_MAX`, default 3600 s; long checks such as `street` declare a longer `maxMs`). If a holder stops renewing or runs past its maximum, the next waiter atomically reclaims the turn, logs who held it, for how long and why, optionally signals the stale holder's child test browser (`ENGINE_TURN_KILL_BROWSER=0` disables), and the stale holder's own next lock call fails loudly (`assertTurn()`) rather than drawing concurrently. On Linux, `launchChrome` (and `chrome()` when it joins a shared browser) first has a blank page on `127.0.0.1` ask for the GPU (`warmAdapter`): with NVIDIA's driver a fresh headless Chromium answers its first `navigator.gpu.requestAdapter()` with null and every later one with the card, and the game asks once.
+Checks that draw share the machine's GPU through a renewable turn lease (`engine/test/kit.mjs`, `ENGINE_TURNS` default 4, checked by `node test/turns.mjs` in `engine/`; `engine/heavy.mjs` schedules up to 3 GPU + 2 CPU heavy jobs with live VRAM headroom gating while leaving 1 turn for interactive checks and keeping `quiet()` exclusive for timing gates). A holder renews its lease on a heartbeat (`ENGINE_TURN_LEASE`, default 120 s) and is bounded by a maximum turn length (`ENGINE_TURN_MAX`, default 3600 s; long checks such as `street` declare a longer `maxMs`). Idle headless Studio MCP sessions (`engine/studio/game-hub.mjs`) pause rendering and release their GPU turn after 90 s without a tool call (`VW_STUDIO_TURN_IDLE_MS`; not while a recording runs), re-acquiring a turn and resuming transparently on the next call (which fails, leaving the session paused, if no turn comes in 9 min) so idle sessions do not occupy the interactive turn or starve `quiet()` timing gates. If a holder stops renewing or runs past its maximum, the next waiter atomically reclaims the turn, logs who held it, for how long and why, optionally signals the stale holder's child test browser (`ENGINE_TURN_KILL_BROWSER=0` disables), and the stale holder's own next lock call fails loudly (`assertTurn()`) rather than drawing concurrently. On Linux, `launchChrome` (and `chrome()` when it joins a shared browser) first has a blank page on `127.0.0.1` ask for the GPU (`warmAdapter`): with NVIDIA's driver a fresh headless Chromium answers its first `navigator.gpu.requestAdapter()` with null and every later one with the card, and the game asks once.
 
 ### Collect-all QA mega-sweep (`engine/qa-sweep.mjs`)
 

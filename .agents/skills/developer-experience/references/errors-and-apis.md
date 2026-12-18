@@ -21,7 +21,7 @@ Applied here, an error from a check, a script, a hook or a world call says:
 
 1. what was wrong, with the value it got (`aim: nobody called "<name>" has a body here`);
 2. the form it expects (`where to go is to: [x, z] ... or null to stop`);
-3. where to look or what to run next (`world.people says who has`; `npm ci --prefix home`);
+3. where to look or what to run next (`world.people says who has`; `node scripts/worktree-link.mjs`);
 4. once, not once per downstream symptom.
 
 For agents, a fifth part: say something on success. SWE-agent (Yang et al. 2024) prints "Your command ran successfully and did not

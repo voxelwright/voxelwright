@@ -70,6 +70,7 @@ shape comes from (#262).
   claimed tickets `in-progress` (and owner-gated tickets `needs-owner`), check
   progress with `node scripts/release-status.mjs`, and pick next unblocked
   tasks via `node scripts/release-status.mjs --next --lane <gpu|headless>`.
+- Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
 - **Autonomous PR & merge loop:** Every worktree worker starts with
   `node scripts/worktree-link.mjs`, runs only the targeted checks covering its
   changes (never the full ~1 h drawing suite unless changing the full drawing

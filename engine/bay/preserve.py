@@ -30,7 +30,7 @@ JUNK = ['__pycache__/**', '*.part', '*.lock', 'node_modules/**']
 # beside them cannot. `most` is the GB a set that agents write to may reach. Beyond it nothing is copied until someone has looked: on its first
 # day recon-work went from 1.3 to 68 GB, nearly all of it built cities that can be made again.
 SETS = {
-    'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**'], most=60, licence=MAPILLARY,
+    'recon': dict(local=BAY / 'recon-1867', remote='recon-1867', skip=['/venv/**', '/venv-torch/**'], most=60, licence=MAPILLARY,
                   what='Street reconstruction by area: full-size photographs, every lidar return, solved cameras, fronts, parses, labels'),
     'colab': dict(local=BAY / 'colab-1867', remote='colab-1867', licence=MAPILLARY,
                   what='Colab benchmark bundles, inputs and outputs'),
@@ -50,6 +50,14 @@ SETS = {
     'recon-work': dict(local=HOME / '.cache/vw-1867', remote='recon-1867-work', cities=True, most=20,
                        licence=MAPILLARY,
                        what='Scripts, notes and measurements behind the reconstruction, with the game photographed from real cameras'),
+    'recon-judging': dict(local=HOME / '.cache/vw-1867-judging', remote='recon-1867-judging', cities=True, most=5,
+                          licence=MAPILLARY,
+                          what='Blind judging sittings of the reconstructed street: the pictures shown, the grades and the entrance audit'),
+    'recon-trained': dict(local=HOME / '.cache/vw-1867-staging/trainhere', remote='recon-1867-trained', most=5,
+                          skip=['/hf/**', '/store/**'], licence=MAPILLARY,
+                          what='Heads trained on this PC, their saved training states and the reading checks against Colab'),
+    'recon-curve': dict(local=HOME / '.cache/vw-1867-staging/carry', remote='recon-1867-curve', most=15, licence=MAPILLARY,
+                        what='The carry-over and label-curve runs: reader features by wall, checkpoints and trained weights'),
 }
 
 

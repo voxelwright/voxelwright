@@ -96,8 +96,12 @@ node scripts/docs.mjs mentions              # paths, links and commands only
 node scripts/doc-coverage.mjs               # every changed component has a reviewed page
 npm run check -- --list                     # every check and whether CI runs it
 npm run check -- --profile=fast             # only the root's static checks, about 3 s (also car, render, ai, audio: slices of the engine's checks, none of them city, blast or falls)
-node scripts/worktree-link.mjs              # link the main checkout's built engine/dist-sf and its engine/ and home/ node_modules into this worktree
+node scripts/worktree-link.mjs              # share the main SF build and link read-only packages
 node scripts/check-remote.mjs --host=<box>  # run the heavy GPU checks on a desktop GPU box over ssh (--dry-run prints the plan)
 node scripts/pipeline-registry-lint.mjs     # static <1 s CI lint enforcing central pipeline-registry.ts, warmPhase, and deterministic WGSL (#1610)
 npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push check (3-camera GPU pass diff vs engine/perf-baseline.json + First-5-Min smoke burst asserting latePipelineCompiles === 0); wired into .githooks/pre-push
 ```
+
+The linker installs packages once per lockfile hash under `~/.cache/vw-node-modules`. Set `VW_NODE_MODULES_STORE` to use another cache root. It replaces old links to the main checkout automatically and leaves real directories alone. The root gate checks packages before running other checks. Use `node scripts/worktree-link.mjs --check` to check the SF build too.
+
+Never run `npm ci` in a linked worktree. Avoid `npm install` there too. Some npm versions replace the link with a private directory, which the linker leaves alone. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.

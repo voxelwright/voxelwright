@@ -339,7 +339,12 @@ const YIELD = 10 * 60_000
 /** How long `quiet` holds what it has before it stands aside for a while (ENGINE_TURN_WATCH, seconds: shorter in test/turns.mjs). */
 const WATCH = Number(process.env.ENGINE_TURN_WATCH ?? 120) * 1000
 const running = (pid) => { try { process.kill(pid, 0); return true } catch (e) { return e.code === 'EPERM' } }
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+/** Waits `ms`, or less if `signal` fires first. */
+const sleep = (ms, signal) => new Promise((r) => {
+  const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); r() }
+  const timer = setTimeout(done, ms)
+  signal?.addEventListener('abort', done, { once: true })
+})
 const fmtDuration = (ms) => {
   const s = Math.max(0, Math.round(ms / 1000))
   return s < 120 ? `${s} s` : `${Math.round(s / 60)} min (${s} s)`
@@ -677,13 +682,18 @@ let own = null
  * `back.env`). `maxMs` declares a longer or shorter maximum turn length than `ENGINE_TURN_MAX` (3600 s default);
  * `leaseMs` overrides `ENGINE_TURN_LEASE` (120 s default). While another process waits for every turn (`quiet`), it
  * stands aside for up to ten minutes of that wait, so that a timing is not starved by checks that hand turns on to
- * each other.
+ * each other. `waitMs` gives up sooner than `ENGINE_TURN_WAIT`; `signal` (an AbortSignal) ends the wait at once with its
+ * reason, taking nothing.
  */
-export async function turn({ mine = true, maxMs, leaseMs, onLost } = {}) {
+export async function turn({ mine = true, maxMs, leaseMs, onLost, waitMs, signal } = {}) {
+  signal?.throwIfAborted()
   assertTurn()
   if (process.env.ENGINE_TURN || hasEveryTurn()) return () => {}
-  const wait = waiter('a turn', WAIT, false)
-  for (;;) {
+  const wait = waiter('a turn', Math.min(WAIT, waitMs ?? WAIT), false)
+  for (let asked = false; ; asked = true) {
+    signal?.throwIfAborted()
+    // A caller with its own limit takes nothing after it, not even a turn that came free since the last look.
+    if (asked && waitMs !== undefined) wait()
     assertTurn()
     const back = wishes().some(([since]) => Date.now() - since < YIELD) ? null : take({ mine, maxMs, leaseMs, onLost })
     if (back) {
@@ -694,7 +704,7 @@ export async function turn({ mine = true, maxMs, leaseMs, onLost } = {}) {
       return () => { own?.back?.(); own = null; delete process.env.ENGINE_TURN; delete process.env.ENGINE_TURN_LEASE_REF }
     }
     wait()
-    await sleep(500)
+    await sleep(500, signal)
   }
 }
 /**

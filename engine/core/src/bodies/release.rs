@@ -990,6 +990,28 @@ impl Bodies {
         self.max_bodies
     }
 
+    /// Keeps what waits to be laid as rubble to `RUBBLE_WAITS` cells in each of its queues (#1924). What stops in the city is
+    /// laid 1,024 or 2,048 cells to a 60 Hz slice, and a street of falling buildings brings cells far faster: 5.4 million
+    /// waited, 119 MB and a minute and a half of laying, seen by nobody meanwhile. Past the cap the slabs that have waited
+    /// longest, none of them begun, are given up as dust (the one being laid is finished), and of loose cells the highest,
+    /// which would be laid last.
+    pub(crate) fn bound_rubble(&mut self) {
+        let most = RUBBLE_WAITS[(self.tier != Tier::Phone) as usize];
+        let mut left: usize = self.pours.iter().map(settle::Pour::left).sum();
+        while left > most && self.pours.len() > 1 {
+            left -= self.pours.remove(1).map_or(0, |p| p.left());
+        }
+        for waits in [&mut self.spilt, &mut self.spilt_sbv] {
+            if waits.len() > most {
+                // (An eighth under the cap, so that it is not gone through again on every call.)
+                let keep = most - most / 8;
+                waits.select_nth_unstable_by_key(keep, |c| c.0[1]);
+                waits.truncate(keep);
+                waits.shrink_to(most);
+            }
+        }
+    }
+
     /// Small-fragment budget before new small pieces (`< SMALL` cells) turn directly into dust.
     #[inline]
     pub(super) fn debris_small_limit(&self) -> usize {

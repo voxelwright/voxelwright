@@ -37,6 +37,7 @@
     "kits/characters/characters.ts": "lines:^function (donorSlugs|stepBorrow)\\(|^const out: string\\[\\] = \\[SF_PLAYER_SKIN\\]|^if \\(.*\\) out\\.push\\(|failedDonors|m\\.id === SF_PLAYER_SKIN|m\\.borrow(For|Keys)|borrowClips\\(",
     "engine/page/character-format.ts": "lines:^export const DEFAULT_CHARACTER_HEIGHT_CELLS|^export type CanonicalClipKey|^export function resolveClipAliases",
     "engine/sf/character-pack.mjs": "lines:^export const (SHIPPED_CHARACTERS_DIR|JUST_ADD_Z_EXPORTS_DIR)|^export async function importCharacterGlb|--name|--ship|--latest",
+    "engine/sf/character-graft.mjs": "lines:^export (async )?function|--clip|--into",
     "tools/animation-colab/generate_motion.mjs": "options"
   },
   ".agents/skills/claude-agent-sdk/SKILL.md": {
