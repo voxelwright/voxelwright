@@ -230,8 +230,10 @@ def draw(answer, form, ground, highest=0):
         wall = paint_near(old, (WALL, TRIM), *((a - STRAY, a) if side == 'left' else (b, b + STRAY)), slice(-16, None))
         for c, out in zip(columns, slope(len(columns), depth, cheeks.get(side, 'straight'))):
             put(c, 0, h, WALL, wall, out)
-            if pane is not None:
-                put(c, int(round(pane * 10)), h, GLASS, glass, out)
+            if pane is not None:        # the pane ends at the leaf's head, and the frame over the leaf runs on across it
+                rail = min(head, tops[c - a] - 1)
+                put(c, int(round(pane * 10)), rail, GLASS, glass, out)
+                put(c, rail, h, FRAME, sash, out)
     wood = FRAME if gate else DOOR
     for c in range(l, r):
         edge = c < l + frame or c >= r - frame
