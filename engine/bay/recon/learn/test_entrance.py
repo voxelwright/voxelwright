@@ -130,11 +130,14 @@ class Graft(unittest.TestCase):
         xyz = np.array([[x, y, z] for x, z in xz.tolist() for y in range(30)], np.int32)
         where = col_of(f, xyz)
         door = (where >= 14) & (where < 26) & (xyz[:, 1] >= 8) & (xyz[:, 1] < 26)
-        a = dict(runs=cells.runs(xyz, np.where(door, leaf, wall)).ravel().tolist(), guessed=[], frontGuesses=[0])
+        lining = xyz[:, 1] == 2                                                  # a course of lining, not a paint
+        a = dict(runs=cells.runs(xyz, np.where(door, leaf, np.where(lining, 7 | ac.LINING << 8, wall))).ravel().tolist(),
+                 guessed=[], frontGuesses=[0])
         # The rebuild painted everything another way, braced a column far off, and carried the leaf to the foot.
         way = (where >= 14) & (where < 26) & (xyz[:, 1] < 26)
         braced = where >= 35
         rebuilt = np.where(way, other, np.where(braced, ac.MATERIAL['metalwork'] | 1 << 8, self.WALL | 7 << 8))
+        rebuilt = np.where(lining, 7 | 3 << 8, rebuilt)
         source = dict(runs=cells.runs(xyz, rebuilt).ravel().tolist(), guessed=[])
         before, after = sheet(), sheet()
         before['kind'][rows(8, 26), 14:26] = DOOR
@@ -143,12 +146,28 @@ class Graft(unittest.TestCase):
         at = graft.volume(f, 0, [form()], before, after)
         made, changed, _ = graft.graft(a, source, at)
         got = graft.values(made, xyz)
-        low = way & (xyz[:, 1] < 8)
+        low = way & (xyz[:, 1] < 8) & ~lining
         np.testing.assert_array_equal(got[~low], graft.values(a, xyz)[~low])        # outside it, and the leaf that stood
         self.assertTrue((got[low] & 15 == self.DOOR).all())
         self.assertTrue((got[low] >> 8 == 5).all())                                 # carried down in its own paint
         self.assertEqual(made['frontGuesses'][0], 0)
         self.assertEqual(made['runs'][:len(a['runs'])], a['runs'])
+
+    def test_in_the_way_to_a_door_only_what_is_before_its_face_is_taken(self):
+        f = build.Front(HandSetLeaf.FRONT['masses'][0]['front'], [0., 0.], [1., 0.], 2.5)
+        before, after = sheet(), sheet()
+        before['kind'][rows(8, 26), 14:26], before['out'][rows(8, 26), 14:26] = DOOR, -6
+        after['kind'][rows(0, 26), 14:26], after['out'][rows(0, 26), 14:26] = DOOR, -6
+        at = graft.volume(f, 0, [form()], before, after)
+        d = dict(zip(map(tuple, f.xz.tolist()), f.d.tolist()))
+        deep = np.array([d[x, z] < -.75 for x, _, z in at.tolist()])
+        self.assertTrue((deep & (at[:, 1] < 8)).any())                 # rows the sheet changed: down to the old depth
+        self.assertFalse((deep & (at[:, 1] >= 8)).any())               # the walking height: never behind the leaf
+        self.assertEqual(at[:, 1].max(), graft.WAY - 1)
+        x, z = at[0, 0], at[0, 2]
+        left = graft.held(at, [(x, z, 0)])
+        self.assertFalse(((left[:, 0] == x) & (left[:, 2] == z)).any())
+        self.assertTrue(len(left))
 
     def test_a_hand_set_leaf_takes_the_paint_the_front_had(self):
         answer = sheet()

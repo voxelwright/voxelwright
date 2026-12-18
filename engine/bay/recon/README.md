@@ -579,14 +579,23 @@ A failed check exits with an error. Play the resulting `NEW_FOLDER/game/dist`.
 (with `--dist`) redraws, after every paint step, the ground floor entrances of the fronts the file names; other fronts
 are not touched. `--foot-only` only clears what stands before a read leaf and carries it down to the pavement. Without
 it each entrance also takes a form set by hand from its label and photographs (leaf, glass, head, depth, cheeks,
-gate). **That street is a ceiling for a comparison** (how much form alone could give) and is never shipped or called
+gate). Paint is held: a leaf, frame or pane takes what was measured on that front, not the label's colour. **That street is a ceiling for a comparison** (how much form alone could give) and is never shipped or called
 a result. The file names real fronts, so it stays private. The pavement is the one the build seats under the fronts.
 The build leaves a hand-set leaf as it is drawn; lining it keeps across the leaf for load takes the door's paint, and
 it may brace displays beside a deep entrance as it does elsewhere. A wall sheet has one depth a cell, so a slanted
 cheek is stairs; a leaf standing open, a soffit, the meeting line of a pair and mesh finer than a cell are not drawn.
 
+A street built that way also moves things the entrance never asked for: the rebuild refits the linings of the rooms,
+braces other displays and repaints around them. So the streets compared are not those. `learn/graft.py BASE SOURCE OUT`
+takes the finished cells of the street as it is (BASE) and replaces only each labelled entrance's own, from a rebuild of
+the fronts that have forms (SOURCE: their sheets and solids): in the recess's columns, the rows the sheet changed and
+the walking height in front of the face the sheet shows. A cell whose material stays keeps its paint, and a column the
+structural solver calls loose stays as BASE has it. OUT is therefore not `street.py`'s output: say so wherever it is
+shown, and `check_paints.py` does not speak for it.
+
 ```sh
 python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist DIST --entrances FORMS.json [--foot-only]
+python learn/graft.py BASE SOURCE OUT --entrances FORMS.json --dist DIST
 python learn/test_entrance.py
 ```
 

@@ -4,15 +4,18 @@
 
 BASE: a finished street.py folder. SOURCE: a folder holding, for the fronts with forms, the sheets entrance.py changed and the
 solids built from them. A build from changed sheets also moves things nobody asked it to (linings, braces, paint), so OUT is
-BASE's solids with only the cells of each labelled entrance taken from SOURCE: in the recess's columns, in the rows the
-sheet changed, from just before the wall line to the deepest of the old and new faces. A cell whose material stays is
+BASE's solids with only the cells of each labelled entrance taken from SOURCE, in the recess's columns: in the rows the
+sheet changed, from just before the wall line to the deepest of the old and new faces; in the other rows a person walks
+through, only up to the face the new sheet shows, so what the rebuild made of the rooms behind stays out. A cell whose material stays is
 BASE's, and so is its paint; a new one takes the tint of the nearest BASE cell of its material. OUT is not street.py's
 output, and check_paints.py does not speak for it. Needs VW_RECON. Nothing here reads a photograph."""
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +27,8 @@ import cells
 import entrance
 
 NEAR = .35              # metres before the wall line and behind the deepest face that belong to an entrance
+WAY = 24                # cells over the foot: the height somebody walking up to a door needs
+SKIN = .15              # metres behind the face a sheet shows that are still that face
 PAINTED = (9, 10, 11, 12)       # the materials whose tint is a paint: wall, joinery, glass, metalwork
 
 
@@ -57,10 +62,13 @@ def volume(f, base, forms, before, after, also=()):
         deep = max([depth, *(v / 10 for v in faces)])
         for c in range(a, b):
             rows = np.arange(h) if whole else h - 1 - np.flatnonzero(changed[:, c])          # from the foot
-            columns = f.xz[(col == c) & (f.d <= NEAR) & (f.d >= -deep - NEAR)]
-            if len(rows) and len(columns):
-                at = np.repeat(columns, len(rows), axis=0)
-                out.append(np.c_[at[:, 0], base + np.tile(rows, len(columns)), at[:, 1]])
+            if not len(rows):
+                continue
+            here = (col == c) & (f.d <= NEAR)
+            way = np.setdiff1d(np.arange(min(WAY, h)), rows)
+            for r, back in [*((r, deep + NEAR) for r in rows), *((r, -after['out'][h - 1 - r, c] / 10 + SKIN) for r in way)]:
+                columns = f.xz[here & (f.d >= -back)]
+                out.append(np.c_[columns[:, 0], np.full(len(columns), base + r), columns[:, 1]])
     return np.unique(np.concatenate(out), axis=0) if out else np.empty((0, 3), np.int64)
 
 
@@ -94,9 +102,17 @@ def sheet(folder, name):
         return dict(z)
 
 
-def street(base, source, out, forms, root, also):
+def held(xyz, hold):
+    """`xyz` without the plan columns in `hold`, [(x, z, radius)]: those stay BASE's."""
+    for x, z, radius in hold:
+        xyz = xyz[np.maximum(np.abs(xyz[:, 0] - x), np.abs(xyz[:, 2] - z)) > radius]
+    return xyz
+
+
+def street(base, source, out, forms, root, also, hold):
     """Write OUT's sheets, solids, tiles and names. Returns {front: cells changed}."""
     out.mkdir(parents=True)
+    (out / 'graft.txt').write_text(f'{base}\n{source}\n')
     shutil.copytree(base / 'solids', out / 'solids')
     shutil.copytree(base / 'names', out / 'names')
     for path in base.glob('*.npz'):
@@ -110,7 +126,7 @@ def street(base, source, out, forms, root, also):
         solid = json.loads((base / 'solids' / f'{name}.json').read_text())
         other = json.loads((source / 'solids' / f'{name}.json').read_text())
         xyz = volume(f, int(cells.index(mass['y'][0])) - sea, mine, sheet(base, name), sheet(source, name), also.get(name, ()))
-        made, at, _ = graft(solid, other, xyz)
+        made, at, _ = graft(solid, other, held(xyz, hold.get(name, ())))
         (out / 'solids' / f'{name}.json').write_text(json.dumps(made, separators=(',', ':')))
         shutil.copy(source / f'{name}-0.npz', out)
         said[name] = len(at)
@@ -121,21 +137,48 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('base', type=Path)
     parser.add_argument('source', type=Path)
-    parser.add_argument('out', type=Path)
+    parser.add_argument('out', type=Path, help='a folder of this program: made again if it is there')
     parser.add_argument('--entrances', type=Path, required=True)
     parser.add_argument('--dist', type=Path, required=True)
     parser.add_argument('--also', action='append', default=[], metavar='ID:A-B', help='columns taken whole, for braces')
     args = parser.parse_args()
+    if args.out.exists() and not (args.out / 'graft.txt').is_file():
+        parser.error('OUT is there and graft.py did not make it')
     also = {}
     for item in args.also:
         name, span = item.split(':')
         also.setdefault(name, []).append(tuple(map(int, span.split('-'))))
     root = Path(os.environ['VW_RECON'])
-    print('cells taken into each front', street(args.base, args.source, args.out, json.loads(args.entrances.read_text()), root, also))
+    forms = json.loads(args.entrances.read_text())
+    import shop_support
     import signs
     recon = Path(__file__).resolve().parents[1]
     pack = ['node', recon / 'pack.mjs', args.out / 'solids', args.dist, args.out / 'game']
-    subprocess.run(pack, check=True)
+    hold = {}
+    for radius in (0, 3, 8, 14, 22):
+        shutil.rmtree(args.out, ignore_errors=True)
+        print('cells taken into each front', street(args.base, args.source, args.out, forms, root, also, hold), flush=True)
+        made = subprocess.run(pack, capture_output=True, text=True)
+        print(made.stdout, made.stderr[-2000:], flush=True)
+        if not made.returncode:
+            break
+        order = sorted(p.stem for p in (args.out / 'solids').glob('*.json'))
+        names = [order[int(i) - 10000] for i in re.findall(r'^skin (\d+) checked .* loose [1-9]', made.stdout, re.M)]
+        if not names:
+            raise ValueError('pack.mjs rejected the street, and not for a loose cell')
+        with tempfile.TemporaryDirectory() as tmp:
+            trial = Path(tmp)
+            shutil.copytree(args.out / 'solids/tiles', trial / 'tiles')
+            for name in names:
+                shutil.copy(args.out / 'solids' / f'{name}.json', trial)
+            said = subprocess.run(['node', recon / 'pack.mjs', trial, args.dist, '-', '--diagnose'], capture_output=True, text=True)
+        loose = shop_support.failures(said)
+        # What the solver calls loose stays as it stood, a ring wider at every try.
+        for name, points in loose.items():
+            print('loose, held as BASE has it', name, radius, points, flush=True)
+            hold.setdefault(name, []).extend((x, z, radius) for x, z in points)
+    else:
+        raise ValueError(f'still loose: {loose}')
     subprocess.run([*pack, '--check-skin'], check=True)
     signs.seat(args.out, args.out / 'game', root)
 
