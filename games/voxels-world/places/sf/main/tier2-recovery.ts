@@ -229,6 +229,7 @@ export function wireTier2Recovery(deps: {
         world.noteTeleport()
         worldUi.telemetry?.noteTeleport({ reason: 'teleport' })
       },
+      onMoved: (move) => worldUi.telemetry?.event('recovery_move', { ...move }),
     })
     const controller = recovery
     localUi.resetting.add(() => { controller.reset(); playerHealth.restore() })

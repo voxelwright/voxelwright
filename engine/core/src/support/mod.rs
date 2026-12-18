@@ -313,12 +313,29 @@ thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
     /// How many cells of a job's region `SUPPORT_SCRATCH` keeps (`keep_settle_region`).
     static REGION_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(SCRATCH_REGION_CAP) };
+    /// Whether `SUPPORT_SCRATCH` keeps a desktop's solver buffers whole (`keep_settle_region`).
+    static KEEP_SOLVER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The cells of one `SETTLE` box, the region of a desktop blast's or fire's support job (11,468,800 bytes), and of
 /// the biggest box queued jobs are merged into (`SETTLE_MERGED`, 16,515,072 bytes).
 const SETTLE_CELLS: usize = crate::SETTLE[0] * crate::SETTLE[1] * crate::SETTLE[2];
 const MERGED_CELLS: usize = crate::SETTLE_MERGED[0] * crate::SETTLE_MERGED[1] * crate::SETTLE_MERGED[2];
+/// The words of one bit set over a box, a row of x 64 cells to a word (`SupportJob::init_after_gather`).
+const fn box_words(size: [usize; 3]) -> usize {
+    size[0].div_ceil(64) * size[2] * size[1]
+}
+const SETTLE_WORDS: usize = box_words(crate::SETTLE);
+const MERGED_WORDS: usize = box_words(crate::SETTLE_MERGED);
+
+/// How many words of a bit set, and bytes of a byte buffer, `SUPPORT_SCRATCH` keeps when a job gives one back: a
+/// desktop's whole, up to a merged box (`keep_settle_region`); elsewhere no more than before.
+fn bits_cap() -> usize {
+    if KEEP_SOLVER.get() { MERGED_WORDS } else { SCRATCH_BITS_CAP }
+}
+fn u8_cap() -> usize {
+    if KEEP_SOLVER.get() { MERGED_CELLS } else { SCRATCH_U8_CAP }
+}
 
 /// On a desktop, makes a whole `SETTLE` region in `SUPPORT_SCRATCH` now and keeps any region a job makes, up to a
 /// merged box (#1924). A `SETTLE` job's first gather had grown the core's memory by 11,534,336 bytes in the middle of
@@ -326,9 +343,16 @@ const MERGED_CELLS: usize = crate::SETTLE_MERGED[0] * crate::SETTLE_MERGED[1] * 
 /// asks the memory to grow for its region, and a merged one at most once. (Making a merged box here would hold
 /// 5 MB more from the start, and take the barrage's desktop peak past its 112 MiB.) Elsewhere the region is kept
 /// only as far as `SCRATCH_REGION_CAP`, as before; a phone keeps none of it (`trim_phone_scratch`).
+///
+/// The same goes for the buffers a job's solve works in (#1924): the five bit sets over the box it starts with and its
+/// two bytes a cell of cost and join (15 MB in all). Cut down after every job, they were made again by the next, and a
+/// `SETTLE` job's first solve had asked the memory to grow by 7 to 12 MB in one tick (12,451,840 bytes on the ROG Ally,
+/// with four jobs queued), once the heap was too broken up to make them where they had been. A desktop makes them whole
+/// with the region, and keeps them.
 pub fn keep_settle_region(desktop: bool) {
     let cap = if desktop { MERGED_CELLS } else { SCRATCH_REGION_CAP };
     let was = REGION_CAP.replace(cap);
+    KEEP_SOLVER.set(desktop);
     // Only a change of tier touches the scratch: a phone's heap is laid out as before, and a desktop told its budget
     // again while a job holds the region (the pool's is empty then) does not make a second one.
     if was == cap || (!desktop && was < cap) {
@@ -340,10 +364,33 @@ pub fn keep_settle_region(desktop: bool) {
             if s.region_cells.capacity() > cap {
                 s.region_cells = Vec::new();
             }
-        } else if s.region_cells.capacity() < SETTLE_CELLS {
-            // Written once, so that the pages are the core's now rather than at the first job's gather.
-            s.region_cells = vec![0; SETTLE_CELLS];
-            s.region_cells.clear();
+            let s = &mut *s;
+            for bits in [&mut s.ground_bits, &mut s.built_bits, &mut s.non_vert_built_bits, &mut s.non_ground_bits, &mut s.loose_bits, &mut s.standing_bits, &mut s.edge_bits, &mut s.seen_bits, &mut s.vert_prev] {
+                if bits.capacity() > SCRATCH_BITS_CAP {
+                    *bits = Vec::new();
+                }
+            }
+            for bytes in [&mut s.cost_enc, &mut s.join, &mut s.sub_out] {
+                if bytes.capacity() > SCRATCH_U8_CAP {
+                    *bytes = Vec::new();
+                }
+            }
+        } else {
+            // Written once, so that the pages are the core's now rather than at the first job's gather or solve.
+            fn made<T: Copy>(v: &mut Vec<T>, len: usize, zero: T) {
+                if v.capacity() < len {
+                    *v = vec![zero; len];
+                    v.clear();
+                }
+            }
+            let s = &mut *s;
+            made(&mut s.region_cells, SETTLE_CELLS, 0);
+            // The bit sets the solve starts with. The three a toppling part takes later are kept once made.
+            for bits in [&mut s.ground_bits, &mut s.built_bits, &mut s.non_vert_built_bits, &mut s.non_ground_bits, &mut s.loose_bits] {
+                made(bits, SETTLE_WORDS, 0);
+            }
+            made(&mut s.cost_enc, SETTLE_CELLS, 0);
+            made(&mut s.join, SETTLE_CELLS, 0);
         }
     });
 }
@@ -352,6 +399,17 @@ pub fn keep_settle_region(desktop: bool) {
 #[cfg(test)]
 pub(crate) fn pooled_region() -> (usize, usize) {
     SUPPORT_SCRATCH.with_borrow(|s| (s.region_cells.capacity(), s.region_cells.as_ptr() as usize))
+}
+
+/// The capacity of each buffer a desktop's solve starts with that `SUPPORT_SCRATCH` holds now, and where it is: the five
+/// bit sets, then cost and join (for tests of `keep_settle_region`).
+#[cfg(test)]
+pub(crate) fn pooled_solver() -> [(usize, usize); 7] {
+    SUPPORT_SCRATCH.with_borrow(|s| {
+        let bits = |v: &Vec<u64>| (v.capacity(), v.as_ptr() as usize);
+        let bytes = |v: &Vec<u8>| (v.capacity(), v.as_ptr() as usize);
+        [bits(&s.ground_bits), bits(&s.built_bits), bits(&s.non_vert_built_bits), bits(&s.non_ground_bits), bits(&s.loose_bits), bytes(&s.cost_enc), bytes(&s.join)]
+    })
 }
 
 /// How many cells of a job's region `SUPPORT_SCRATCH` keeps.
@@ -716,12 +774,40 @@ mod tests {
     fn a_kept_region_is_made_once_and_let_go_off_a_desktop() {
         keep_settle_region(true);
         assert!(pooled_region().0 >= SETTLE_CELLS);
+        let solver = pooled_solver().map(|(cap, _)| cap);
+        assert!(solver[..5].iter().all(|&c| c >= SETTLE_WORDS) && solver[5..].iter().all(|&c| c >= SETTLE_CELLS), "{solver:?}");
         let held = SUPPORT_SCRATCH.with_borrow_mut(|s| std::mem::take(&mut s.region_cells));
         keep_settle_region(true);
         assert_eq!(pooled_region().0, 0, "a second region was made while the first was out");
         SUPPORT_SCRATCH.with_borrow_mut(|s| s.region_cells = held);
         keep_settle_region(false);
         assert!(pooled_region().0 <= SCRATCH_REGION_CAP);
+        let solver = pooled_solver().map(|(cap, _)| cap);
+        assert!(solver[..5].iter().all(|&c| c <= SCRATCH_BITS_CAP) && solver[5..].iter().all(|&c| c <= SCRATCH_U8_CAP), "{solver:?}");
+    }
+
+    /// A box judged at once works in the same buffers as the queued jobs, and leaves a desktop's as they were (#1924).
+    #[test]
+    fn a_box_judged_at_once_leaves_a_desktops_solver_buffers() {
+        keep_settle_region(true);
+        let made = pooled_solver();
+        let [nx, ny, nz] = SETTLE;
+        let mut r = Region::new([0; 3], SETTLE);
+        // A post on the ground holding a floor low down and another near the top: what hangs spans nearly the whole box.
+        for y in 0..ny - 8 {
+            for z in 0..nz {
+                for x in 0..nx {
+                    let floor = (y == 12 || y == ny - 10) && x < nx - 1 && z < nz - 1;
+                    let k = if y < 2 { kind(EARTH, 0) } else if floor || (x < 4 && z < 4) { kind(CONCRETE, OWN) } else { 0 };
+                    r.cells[x + nx * (z + nz * y)] = k;
+                }
+            }
+        }
+        loose(&r);
+        // Cost's length is what the call worked in: past the size it is otherwise thrown away at.
+        assert!(SUPPORT_SCRATCH.with_borrow(|s| s.cost_enc.len()) > 2_500_000);
+        assert_eq!(pooled_solver()[5..], made[5..], "cost and join were thrown away");
+        keep_settle_region(false);
     }
 
     /// A box of the untouched city with its middle on the ground at (x, z).

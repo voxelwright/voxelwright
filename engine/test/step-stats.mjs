@@ -29,9 +29,14 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
     assert.equal(now.substeps, core.bodies_last_steps())
     assert.ok(now.awake <= now.bodies)
     assert.equal(now.sectorBuilds, core.bodies_sector_builds() - builds)
+    // What asked for the builds (#1924): never more than were built.
+    const asked = now.contactBuilds + now.supportBuilds + now.farBuilds + now.tallBuilds + now.breakBuilds + now.restBuilds
+    assert.ok(asked <= now.sectorBuilds, JSON.stringify(now))
+    // A tall solve's box is 768 x 256 x 768 cells, in blocks of 8.
+    assert.equal(now.tallCells, 96 * 32 * 96 * now.tallSolves, JSON.stringify(now))
     for (const name of STEP_STATS_FIELDS) total[name] = Math.max(total[name], now[name])
   }
-  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'edits', 'rested'])
+  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'tallCells', 'supportBuilds', 'edits', 'rested'])
     assert.ok(total[name] > 0, `${name} was counted over the collapse`)
   // Counts are of one call alone: an ask that moves no time on leaves none behind it.
   core.bodies_advance(0)
@@ -214,9 +219,10 @@ if (process.argv.includes('--barrage')) {
       if (name !== 'phone') desktop.push(result)
     }
   }
-  // Leave one 16 MiB growth allowance inside a 128 MiB mover envelope.
+  // A 128 MiB mover envelope. The solver kept whole for a desktop and the cells `shatter` and `sitting` hold in four
+  // bytes leave 8.75 MiB as the worst tick (a tower coming loose as bodies). Before them it was 15.1 MiB (#1924).
   const mib = 1024 * 1024
   const peak = Math.max(...desktop.map(r => r.peak))
   const growth = Math.max(...desktop.map(r => r.growth))
-  assert.ok(peak <= 112 * mib && growth <= 16 * mib, JSON.stringify({ release, peak, growth }))
+  assert.ok(peak <= 112 * mib && growth <= 10 * mib, JSON.stringify({ release, peak, growth }))
 }

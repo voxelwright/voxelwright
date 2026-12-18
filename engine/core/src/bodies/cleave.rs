@@ -72,6 +72,7 @@ impl Bodies {
     pub(super) fn let_out(&mut self) {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("let out");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Break);
         for _ in 0..OUT {
             let Some((id, vel, spin, _)) = self.outgoing.pop() else { break };
             if let Some(b) = self.list.iter_mut().find(|b| b.id == id) {

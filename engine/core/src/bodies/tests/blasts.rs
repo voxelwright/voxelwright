@@ -749,6 +749,7 @@ fn systemic_mirror_laser_ignites_wood_around_corner() {
 
 /// A desktop's support region is made as its budget is set, a `SETTLE` box, and a job's bigger one, a merged box,
 /// is kept once made (#1924): no later job makes it again or cuts it down, so none grows the core's memory for it.
+/// The buffers its solve works in are kept the same way.
 #[test]
 fn a_desktop_keeps_its_support_region_through_merged_jobs() {
     let mut b = Bodies::new();
@@ -765,11 +766,16 @@ fn a_desktop_keeps_its_support_region_through_merged_jobs() {
             calls += 1;
         }
         assert!(b.support_jobs.is_empty(), "the job did not finish in {calls} calls");
-        crate::support::pooled_region()
+        (crate::support::pooled_region(), crate::support::pooled_solver())
     };
-    let kept = run(&mut b);
-    assert!(kept.0 >= m[0] * m[1] * m[2], "{kept:?}");
-    assert_eq!(run(&mut b), kept, "the region was made again");
+    let (region, solver) = run(&mut b);
+    assert!(region.0 >= m[0] * m[1] * m[2], "{region:?}");
+    // A job solves only the layers that hold something, so a merged one's buffers need not be a whole merged box.
+    let words = s[0].div_ceil(64) * s[1] * s[2];
+    assert!(solver[..5].iter().all(|b| b.0 >= words) && solver[5..].iter().all(|b| b.0 >= s[0] * s[1] * s[2]), "{solver:?}");
+    let again = run(&mut b);
+    assert_eq!(again.0, region, "the region was made again");
+    assert_eq!(again.1, solver, "the solver's buffers were made again");
 }
 
 #[test]
