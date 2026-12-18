@@ -5,12 +5,12 @@
 // opening's listeners when one pays off.
 //
 //   'creak'    the striped leg is cut
-//   'drop'     the load lands; note 'behind' or 'ahead' of the player, then ' hit' if a police car was under it
+//   'drop'     the load lands; note 'behind' or 'ahead' of the player
+//   'caught'   a police car was under it, or ran into it as it landed (once a drop)
 //   'through'  the player's car meets the hoarding
 //   'air'      the player's wheels leave the ramp, when it will fly for AIR_S or more
 //   'land'     they are down again
-import { rampEdit, type StreetSite } from '../street-course.ts'
-import { AX, AZ, BRICK, LOOSE, STEEL, WOOD, alongOf, editOf, grey, hue, kindOf, placeOf, rightOf, turned } from './fremont.ts'
+import { AX, AZ, BRICK, CONCRETE, LOOSE, STEEL, WOOD, alongOf, editOf, grey, hue, kindOf, placeOf, rightOf, turned } from './fremont.ts'
 import { M } from './chase.ts'
 import type { StageFrame, StagePiece } from './stage.ts'
 
@@ -28,6 +28,8 @@ export const LOAD = { s: 112, bay: 2.2, bays: 4, t0: 1.2, t1: 7.4, leg: 1.95 } a
 export const CLEAR = 48, DEPTH = 16, LEG = 4
 const KERB_POST = 6.9
 const FELL_S = 0.72, DOWN_S = 1.3
+/** Until what fell has come to rest as cells, which can be swept up (the solver's last body did at 7 s). */
+const RESTS_S = 8
 const steel = kindOf(STEEL, grey(8)), rail = kindOf(STEEL, grey(4)), plank = kindOf(WOOD, hue(3, 7)), dark = kindOf(WOOD, hue(2, 8))
 const yellow = kindOf(WOOD, hue(4, 4)), black = kindOf(WOOD, grey(13)), crate = kindOf(WOOD, hue(4, 7)), pallet = kindOf(BRICK, hue(0, 7))
 
@@ -47,7 +49,8 @@ export function loadKind(a: number, b: number, y: number): number {
 }
 
 export interface Bay { cells: Int32Array; size: [number, number, number]; low: [number, number, number] }
-export interface LoadStamp { road: number; bays: Bay[]; legs: { lo: [number, number, number]; hi: [number, number, number] }[]; data: number[] }
+export interface Leg { lo: [number, number, number]; hi: [number, number, number] }
+export interface LoadStamp { road: number; bays: Bay[]; legs: Leg[]; data: number[] }
 
 export function loadStamp(top: (x: number, z: number) => number): LoadStamp {
   const { s: s0, bay, bays, t0, t1, leg } = LOAD
@@ -97,20 +100,50 @@ export function hoardingData(top: (x: number, z: number) => number, solid: World
   })
 }
 
+/** The boards as the solver's breakaway pieces, so a car at 36 km/h or more takes out every one its body meets and not
+ *  only the cells its sampled points fall in (slower, it ploughs through them, being loose). World-square boxes along the
+ *  line, each lapping the next: they are met at once, and the car pays the solver's toll for one blow. */
+const PANEL = 8, STEP = 3, OPENING = 20
+export function panels(list: ArrayLike<number>): Leg[] {
+  const road = new Map<string, number>()
+  for (let i = 0; i < list.length; i += 7) for (let x = list[i]; x < list[i + 1]; x++) {
+    const key = `${x},${list[i + 4]}`
+    road.set(key, Math.min(road.get(key) ?? Infinity, list[i + 2]))
+  }
+  const out: Leg[] = []
+  for (let s = HOARDING.s0; s < HOARDING.s1; s += STEP * Math.SQRT2 / M) {
+    const [x, z] = placeOf(s, HOARDING.t - 0.1).map((v) => Math.round(v) - PANEL / 2)
+    let low = Infinity
+    for (let i = 0; i < PANEL * PANEL; i++) low = Math.min(low, road.get(`${x + i % PANEL},${z + Math.floor(i / PANEL)}`) ?? Infinity)
+    if (low < Infinity) out.push({ lo: [x, low, z], hi: [x + PANEL, low + OPENING, z + PANEL] })
+  }
+  return out
+}
+
 // ── The ramp ──
 
-/** Its foot and lip, metres along; its middle, metres right. Free roam's own ramp (street-course.ts): 12 m by 1.2 m. */
-export const RAMP = { s: 318, lip: 330, t: 0, half: 3.8, rise: 1.2 } as const
+/** Its foot and lip, metres along; its middle, metres right; half its width and its height; how it steepens (1 is a plain
+ *  slope, which throws a car's nose down as its back wheels leave: the curve lifts the nose as it goes). */
+export const RAMP = { s: 308, lip: 330, t: 0, half: 3.8, rise: 1.2, curve: 2 } as const
 /** The least flight that counts as one, seconds of the world. */
 export const AIR_S = 0.4
+const asphalt = kindOf(CONCRETE, grey(11)), gold = kindOf(CONCRETE, hue(4, 4)), chalk = kindOf(CONCRETE, grey(1))
+/** Its top over its foot, metres, at `s`. */
+export const rampRise = (s: number) => RAMP.rise * Math.max(0, (s - RAMP.s) / (RAMP.lip - RAMP.s)) ** RAMP.curve
 /** How long a car leaving the lip at `speed` (m/s) is off the ground. */
 export function flight(speed: number): number {
-  const up = speed * RAMP.rise / Math.hypot(RAMP.rise, RAMP.lip - RAMP.s)
+  const up = speed * Math.sin(Math.atan(RAMP.curve * RAMP.rise / (RAMP.lip - RAMP.s)))
   return (up + Math.sqrt(up * up + 2 * 9.8 * RAMP.rise)) / 9.8
 }
-export function rampAt(land: StreetSite['land']) {
-  const [x, z] = placeOf(RAMP.s, RAMP.t)
-  return rampEdit(land, { x: x / M, z: z / M, ax: AX, az: AZ })
+export function rampData(top: (x: number, z: number) => number): number[] {
+  const foot = top(...placeOf(RAMP.s, RAMP.t).map(Math.round) as [number, number])
+  return turned(RAMP.s, RAMP.lip, RAMP.t - RAMP.half, RAMP.t + RAMP.half, (s, t, x, z, put) => {
+    const y = foot + Math.round(rampRise(s) * M), ground = top(x, z), side = Math.abs(t - RAMP.t)
+    if (y <= ground) return
+    // Free roam's own ramp (street-course.ts) is painted so: gold edges and lip, chalk arrows up the middle.
+    const arrow = s - RAMP.s + 0.7 * side
+    put(ground, y, side > RAMP.half - 0.5 || s > RAMP.lip - 0.4 ? gold : side < 2.5 && arrow > 5 && arrow < 19 && arrow % 3 < 0.8 ? chalk : asphalt)
+  })
 }
 
 // ── In play ──
@@ -121,10 +154,12 @@ type State = 'none' | 'arming' | 'stands' | 'falling' | 'spent'
 
 export function setPieces(host: PieceHost | null): StagePiece & { readonly state: { load: State; hoarding: State; ramp: State } } {
   let world: World | null = null, ramp: State = 'none', hoarding: State = 'none', load: State = 'none'
-  let rampData: ReturnType<typeof rampAt> | null = null, boards: number[] = [], stamp: LoadStamp | null = null
+  let boards: number[] = [], stamp: LoadStamp | null = null
   let cutAt = 0, dropped = false, flying = false, littered = false, warned = false
   /** Bays the solver still holds: a body and its part of the leg told once, until that part is cut. */
   const told = new Set<number>()
+  /** The hoarding's panels the solver holds. */
+  const held = new Map<string, Leg>()
   const struck = new Set<number>(), pose = new Float64Array(5)
   const top = (x: number, z: number) => world!.roadTop(x, z, 0)
   const near = (s: number, at: number, t = 0) => { const [x, z] = placeOf(at, t); return Math.abs(s - at) < NEAR_M && world!.ready(x, z) }
@@ -174,14 +209,22 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
       const { at, front, speed, feet } = f.car, s = alongOf(at[0], at[2]), t = rightOf(at[0], at[2])
       if (s < -NEAR_M || s > 600 || Math.abs(t) > NEAR_M) return
       if (ramp === 'none' && near(s, RAMP.lip)) {
-        rampData = rampAt({ feet_at: top })
-        if (f.world.lay(rampData)) ramp = 'stands'
+        if (f.world.lay(editOf(rampData(top)))) ramp = 'stands'
       }
       if (hoarding === 'none' && near(s, 167.5, HOARDING.t)) {
         boards = hoardingData(top, f.world.solid)
-        if (f.world.lay(editOf(boards))) hoarding = 'stands'
+        if (f.world.lay(editOf(boards))) {
+          hoarding = 'stands'
+          // Only those the solver does not hold yet: a panel nobody broke is still its own on a retry.
+          for (const leg of host ? panels(boards) : []) {
+            const key = leg.lo.join()
+            if (held.has(key)) continue
+            held.set(key, leg)
+            void host!.registerBreakaway({ ...leg, shearDip: 0.05, triggerRegion: 0 }).then((id) => { if (!id) held.delete(key) }, () => held.delete(key))
+          }
+        }
       }
-      if (load === 'none' && near(s, LOAD.s) && s < LOAD.s - 25) {
+      if (load === 'none' && near(s, LOAD.s) && s < LOAD.s - 25 && (!littered || Math.abs(f.clock - cutAt) > RESTS_S)) {
         void arm().catch((e) => { load = 'spent'; if (!warned) { warned = true; console.warn('intro: no load over Fremont Street', e) } })
       }
       if (load === 'stands' && stamp) {
@@ -197,6 +240,7 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
             if (struck.has(id) || !f.street.where(id, pose)) continue
             const cs = alongOf(pose[0], pose[2]), ct = rightOf(pose[0], pose[2])
             if (cs < LOAD.s - 1.5 || cs > LOAD.s + wide + 1.5 || ct < LOAD.t0 - 0.6 || ct > LOAD.t1 + 0.6) continue
+            if (struck.size === 0) f.emit('caught')
             struck.add(id)
             // The bodies strike it themselves; this is the rule every fallen breaker has for what is under it (features/pursuit-breakers.ts).
             f.street.hitCar(id, [pose[0], pose[1] + 14, pose[2]], [0, -1, 0], 'rocket', [0, 1, 0])
@@ -204,7 +248,7 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
         }
         if (!dropped && (struck.size > 0 || down >= 0.95)) {
           dropped = true
-          f.emit('drop', (s > LOAD.s + 2 ? 'behind' : 'ahead') + (struck.size ? ' hit' : ''))
+          f.emit('drop', s > LOAD.s + 2 ? 'behind' : 'ahead')
         }
         if (down > DOWN_S) load = 'spent'
       }
@@ -221,6 +265,11 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
     reset() {
       if (world) {
         // Boards a car went through, or none did: both are taken out, and stand whole for the next try.
+        for (const [key, { lo, hi }] of held) {
+          let stands = false
+          for (let i = 0; i < PANEL * PANEL && !stands; i++) stands = world.solid(lo[0] + i % PANEL, (lo[1] + hi[1]) >> 1, lo[2] + Math.floor(i / PANEL))
+          if (!stands) held.delete(key)
+        }
         if (boards.length) world.lay(editOf(boards, 0))
         // A load nobody brought down stands as it is (or goes on being laid). One that fell is swept up and hung again.
         if (stamp && (load === 'falling' || load === 'spent' && littered)) { standing(); load = 'none'; seen = false }

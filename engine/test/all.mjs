@@ -76,6 +76,7 @@ let checks = [
   ['cpu-steer-budget', 'node', ['../games/voxels-world/test/cpu-steer-budget.mjs'], false, here],
   ['intro-chase', 'node', ['../games/voxels-world/test/intro-chase.mjs'], false, here, { noCore: true }],
   ['intro-pacing', 'node', ['../games/voxels-world/test/intro-pacing.mjs'], false, here, { noCore: true }],
+  ['intro-set-pieces', 'node', ['../games/voxels-world/test/intro-set-pieces.mjs'], false, here, { ciSkip: 'requires the built SF tiles' }],
   ['intro-hud-rules', 'node', ['../games/voxels-world/test/intro-hud-rules.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['../games/voxels-world/test/res-governor.mjs'], false, here, { noCore: true }],

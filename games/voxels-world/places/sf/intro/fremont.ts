@@ -51,7 +51,7 @@ export function editOf(list: ArrayLike<number>, kind?: number): Edit {
 }
 
 // The core's kinds (kinds.rs): a material in the low four bits, a colour in the high byte, 16 for loose.
-export const WOOD = 10, STEEL = 12, BRICK = 8, LAMP = 15, LOOSE = 16
+export const WOOD = 10, STEEL = 12, BRICK = 8, CONCRETE = 7, LAMP = 15, LOOSE = 16
 export const grey = (step: number) => 1 + step
 export const hue = (h: number, tone: number) => 16 + h * 10 + tone
 export const kindOf = (material: number, colour: number) => material | (colour << 8)

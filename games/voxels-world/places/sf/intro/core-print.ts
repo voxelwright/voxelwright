@@ -10,7 +10,7 @@ import { AX, AZ, LAMP, STEEL, alongOf, editOf, grey, hue, kindOf, placeOf, right
 import type { StageFrame, StagePiece } from './stage.ts'
 
 /** The bridge, metres along Fremont from the ramp's end: foot, start and end of its level top, far foot; half its width. */
-export const BRIDGE = { s0: 32, up: 54, over: 70, s1: 104, half: 3 } as const
+export const BRIDGE = { s0: 28, up: 57, over: 66, s1: 104, half: 3 } as const
 /** The police line, metres along; each cruiser's place right of the route, metres, and its turn off square across (radians). */
 export const LINE = { s: 62, cars: [{ t: -9, turn: 0.2 }, { t: -4.5, turn: -0.15 }, { t: 0, turn: 0.1 }, { t: 4.5, turn: -0.2 }, { t: 9, turn: 0.15 }] } as const
 /** The top of the bridge over the road under the line (cells): a cruiser with its light bar (18), the deck, and room. */
@@ -31,10 +31,13 @@ export function bridgeTop(s: number, foot: number, line: number, far: number): n
   return far + (high - far) * (1 - ease((s - over) / (s1 - over)))
 }
 
+/** The road's height under the near foot, the police line and the far foot: read once, before the bridge is over it. */
+export type Feet = readonly [foot: number, line: number, far: number]
+export const feetOf = (top: (x: number, z: number) => number): Feet =>
+  [BRIDGE.s0, LINE.s, BRIDGE.s1].map((s) => top(...placeOf(s, 0).map(Math.round) as [number, number])) as unknown as Feet
+
 /** The rows from `a` to `b` metres along. Where the bridge is low it is filled to the road; the rest is a deck. */
-export function bridgeRows(a: number, b: number, top: (x: number, z: number) => number): number[] {
-  const road = (s: number) => top(...placeOf(s, 0).map(Math.round) as [number, number])
-  const foot = road(BRIDGE.s0), line = road(LINE.s), far = road(BRIDGE.s1)
+export function bridgeRows(a: number, b: number, top: (x: number, z: number) => number, [foot, line, far]: Feet): number[] {
   return turned(a, b, BRIDGE.half * -1, BRIDGE.half, (s, t, x, z, put) => {
     const y = Math.round(bridgeTop(s, foot, line, far)), ground = top(x, z), edge = Math.abs(t) > BRIDGE.half - 0.4
     if (y <= ground) return
@@ -49,7 +52,7 @@ export function bridgeRows(a: number, b: number, top: (x: number, z: number) => 
 
 export function corePrint(): StagePiece & { readonly rows: number } {
   let world: StageFrame['world'] | null = null, sealed = false, rows = 0, started = -1, past = -1, spent = false
-  let laid: number[][] = []
+  let laid: number[][] = [], feet: Feet = [0, 0, 0]
   const unprint = () => { if (world) for (const r of laid) if (r.length) world.lay(editOf(r, 0)); laid = [] }
   return {
     get rows() { return rows },
@@ -69,13 +72,13 @@ export function corePrint(): StagePiece & { readonly rows: number } {
         }
       }
       // It starts as the car comes round onto the street, and keeps ahead of it.
-      if (sealed && started < 0 && s > -12 && Math.abs(t) < 20) { started = f.clock; f.emit('print') }
+      if (sealed && started < 0 && s > -12 && Math.abs(t) < 20) { started = f.clock; feet = feetOf(top); f.emit('print') }
       if (started >= 0 && rows < BATCHES) {
         const step = (BRIDGE.s1 - BRIDGE.s0) / BATCHES
         const due = Math.max((f.clock - started) / PRINT_S, (s + 0.8 * speed / M - BRIDGE.s0) / (BRIDGE.s1 - BRIDGE.s0))
         // One batch a tick at most, two when late: rows a frame can carry.
         for (let n = 0; n < 2 && rows < BATCHES && rows <= due * BATCHES; n++, rows++) {
-          const list = bridgeRows(BRIDGE.s0 + rows * step, BRIDGE.s0 + (rows + 1) * step, top)
+          const list = bridgeRows(BRIDGE.s0 + rows * step, BRIDGE.s0 + (rows + 1) * step, top, feet)
           if (list.length) f.world.lay(editOf(list))
           laid.push(list)
         }
