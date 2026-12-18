@@ -258,6 +258,7 @@ try {
           { binding: 11, resource: gpu.crashSampler },
           { binding: 12, resource: { buffer: gpu.dummyVisibleIds } },
           { binding: 13, resource: { buffer: gpu.dummyMaterials } },
+          { binding: 14, resource: { buffer: gpu.partEdges[0] } },        // hard masks: every draw below is an old pack's
         ],
       })
       const bg0 = makeBg0(albedoTex.createView(), matTex.createView())
