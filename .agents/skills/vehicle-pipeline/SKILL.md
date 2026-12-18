@@ -11,7 +11,7 @@ Use **Car Factory** (`factory_car_create`, `engine/factory/workflows/car.json`, 
 
 1. **Reference and source**. The default `engine/factory/workflows/car.json` uses the subscription image generator. Its wheel removal and colour key edits run in parallel from the same studio sheet. The single mesh request uses only the wheel-less views. Recover interrupted provider outputs before paying for another take.
 2. **Source fairing**. `engine/factory/programs/fair.mjs --continuous` filters light and dark paint normals together. Review panel warnings and the source gate. Position fairing (`--shape`) is opt-in.
-3. **Assembly**. The uncut graph in `engine/sf/assemble/nodes.json` fits an archetype cabin, moving doors, wheels and glass, projects the lamp masks, bakes geometry normals, builds the coarse core and runs the gates. Uncertain detections use simpler geometry.
+3. **Assembly**. The uncut graph in `engine/sf/assemble/nodes.json` fits an archetype cabin, moving doors, wheels and glass, projects the lamp masks, writes the lamp, glass and paint distance maps from those outlines (`partmaps`, checked by `paintgate`, #2004), bakes geometry normals, builds the coarse core and runs the gates. Uncertain detections use simpler geometry.
 4. **Game packs**. The paired export shares immutable source data. The phone pack must fit the 30 MB limit on shared vertices and on Intel with separate paint corners. The factory draws both exports and verifies the frames again before Add. Generate Valet portraits after addition.
 
 ## Blender refinement before approval
