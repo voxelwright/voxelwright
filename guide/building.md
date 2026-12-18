@@ -104,4 +104,4 @@ npm --prefix engine run pre-push:shaders    # fast (~10-15 s) local GPU pre-push
 
 The linker installs packages once per lockfile hash under `~/.cache/vw-node-modules`. Set `VW_NODE_MODULES_STORE` to use another cache root. It replaces old links to the main checkout automatically and leaves real directories alone. The root gate checks packages before running other checks. Use `node scripts/worktree-link.mjs --check` to check the SF build too.
 
-Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+Never run `npm ci` in a linked worktree. Avoid `npm install` there too. Some npm versions replace the link with a private directory, which the linker leaves alone. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.

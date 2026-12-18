@@ -82,6 +82,13 @@ test('concurrent worktrees publish one sealed install that survives a real npm c
   assert.notEqual(result.status, 0)
   assert.match(result.stderr, /EACCES|EPERM/)
   assert.deepEqual(snapshot(folder), before)
+
+  // npm 11 can unlink the worktree entry and install a private copy instead of writing through it.
+  const install = spawnSync('npm', ['install', '--prefix', 'engine'], { cwd: b, env, encoding: 'utf8' })
+  if (install.status === 0) assert.ok(lstatSync(join(b, 'engine/node_modules')).isDirectory())
+  else assert.match(install.stderr, /EACCES|EPERM/)
+  assert.deepEqual(snapshot(folder), before)
+  assert.equal(readlinkSync(join(a, 'engine/node_modules')), join(folder, 'node_modules'))
 })
 
 test('migrates legacy links, detects stale, broken and incomplete installs, respects local folders', t => {
