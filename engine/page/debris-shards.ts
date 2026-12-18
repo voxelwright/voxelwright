@@ -183,6 +183,17 @@ export interface DebrisShardsSystem {
   emitShardBurst(opts: ShardBurstOptions): number
   step(encoder: GPUCommandEncoder, opts: DebrisShardsStepOptions): void
   draw(renderPass: GPURenderPassEncoder, opts: DebrisShardsDrawOptions): void
+  /** Exercises spawn, step, reactive, and plain render pipelines on hidden warmup targets and clears all GPU state (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly reactiveView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+    },
+  ): boolean
   clear(encoder: GPUCommandEncoder): void
   destroy(): void
 }
@@ -414,7 +425,7 @@ export async function createDebrisShards(
   let destroyed = false
   let pendingSpawns = 0
   let simTime = 0
-  let liveUntil = 0
+  let liveUntil = -1
   let dispatches = 0
   let seedState = 0x4c177829
   let anchorX = 0, anchorY = 0, anchorZ = 0
@@ -784,10 +795,109 @@ export async function createDebrisShards(
   function clear(encoder: GPUCommandEncoder): void {
     if (destroyed) return
     pendingSpawns = 0
-    liveUntil = simTime
+    liveUntil = -1
     encoder.clearBuffer(shardBuffer)
     encoder.clearBuffer(simStateBuffer)
     encoder.clearBuffer(indirectBuffer, 4, 4)
+  }
+
+  function warmDraw(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly reactiveView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+    },
+  ): boolean {
+    if (destroyed) return false
+    const prevPending = pendingSpawns
+    const prevLiveUntil = liveUntil
+    uniformF32.fill(0)
+    uniformF32[0] = 0; uniformF32[1] = 0; uniformF32[2] = 0; uniformF32[3] = 1
+    uniformF32[4] = 1; uniformF32[5] = 0; uniformF32[6] = 0; uniformF32[7] = ctx.width / Math.max(1, ctx.height)
+    uniformF32[8] = 0; uniformF32[9] = 1; uniformF32[10] = 0; uniformF32[11] = 0.016
+    uniformF32[12] = 0; uniformF32[13] = 0; uniformF32[14] = -1; uniformF32[15] = NEAR
+    uniformF32[16] = 0; uniformF32[17] = 1; uniformF32[18] = 0; uniformF32[19] = 1
+    uniformF32[36] = -98
+    uniformF32[38] = 12.0
+    uniformF32[40] = ctx.width; uniformF32[41] = ctx.height; uniformF32[42] = FAR; uniformF32[43] = 1
+    uniformU32[44] = capacity; uniformU32[45] = capacityMask; uniformU32[46] = 1; uniformU32[47] = 0
+    device.queue.writeBuffer(uniformBuffer, 0, uniformU32)
+    encoder.clearBuffer(indirectBuffer, 4, 4)
+
+    // One-off bind groups so the temporary warmup depthView is never cached past destruction.
+    const tmpComputeBG = device.createBindGroup({
+      label: 'warmup-debris-shards-compute-bg',
+      layout: computeBGL,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: shardBuffer } },
+        { binding: 2, resource: { buffer: spawnBuffer } },
+        { binding: 3, resource: { buffer: simStateBuffer } },
+        { binding: 4, resource: { buffer: visibleShardsBuffer } },
+        { binding: 5, resource: { buffer: indirectBuffer } },
+        { binding: 6, resource: ctx.depthView },
+        { binding: 7, resource: { buffer: dummyVoxelPool } },
+        { binding: 8, resource: { buffer: dummyVoxelTop } },
+      ],
+    })
+    const tmpRenderBG = device.createBindGroup({
+      label: 'warmup-debris-shards-render-bg',
+      layout: renderBGL,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: { buffer: shardBuffer } },
+        { binding: 2, resource: { buffer: visibleShardsBuffer } },
+        { binding: 3, resource: { buffer: meshBuffer } },
+        { binding: 4, resource: { buffer: dummySkySh } },
+        { binding: 5, resource: ctx.depthView },
+        { binding: 6, resource: dummySunView },
+      ],
+    })
+    const cpass = encoder.beginComputePass({ label: 'warmup-debris-shards-compute' })
+    cpass.setBindGroup(0, tmpComputeBG)
+    cpass.setPipeline(spawnPipe)
+    cpass.dispatchWorkgroups(1)
+    cpass.setPipeline(stepPipe)
+    cpass.dispatchWorkgroups(1)
+    cpass.end()
+
+    const depthAttach = depthFormat
+      ? { depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true as const } }
+      : {}
+    if (renderReactivePipe) {
+      const rpass = encoder.beginRenderPass({
+        label: 'warmup-debris-shards-reactive',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.reactiveView, loadOp: 'load', storeOp: 'store' },
+        ],
+        ...depthAttach,
+      })
+      rpass.setPipeline(renderReactivePipe)
+      rpass.setBindGroup(0, tmpRenderBG)
+      rpass.setIndexBuffer(indexBuffer, 'uint32')
+      rpass.drawIndexedIndirect(indirectBuffer, 0)
+      rpass.end()
+    }
+    const cpassRender = encoder.beginRenderPass({
+      label: 'warmup-debris-shards-render',
+      colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+      ...depthAttach,
+    })
+    cpassRender.setPipeline(renderPipe)
+    cpassRender.setBindGroup(0, tmpRenderBG)
+    cpassRender.setIndexBuffer(indexBuffer, 'uint32')
+    cpassRender.drawIndexedIndirect(indirectBuffer, 0)
+    cpassRender.end()
+
+    // Clear GPU buffers immediately on the same command encoder and restore CPU state untouched.
+    clear(encoder)
+    pendingSpawns = prevPending
+    liveUntil = prevLiveUntil
+    return true
   }
 
   function destroy(): void {
@@ -823,6 +933,7 @@ export async function createDebrisShards(
     emitShardBurst,
     step,
     draw,
+    warmDraw,
     clear,
     destroy,
   }

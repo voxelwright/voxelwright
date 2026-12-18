@@ -2029,6 +2029,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
     },
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
+    warmDraw(encoder, ctx, world, format, tubeLights, knobs) {
+      if (unloaded) return false
+      return gpu.warmDrawPipelines(encoder, ctx, world, format, tubeLights, knobs)
+    },
     unload,
   }
 }

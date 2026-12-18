@@ -39,6 +39,12 @@ export interface FurnitureView {
   readonly stats: { drawn: number; near: number; vertices: number; uploads: number }
   /** The same shapes for the eye that looks through a portal (#1461), with instances and uniforms of its own: two eyes in one frame would write over each other. */
   beyond(): FurnitureWindow
+  /** Exercises street-furniture velocity and colour pipelines on hidden warmup targets without mutating live instances (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView },
+    world: FurnitureWorld,
+  ): boolean
   destroy(): void
 }
 export interface FurnitureWindow {
@@ -608,6 +614,41 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
         pass.setVertexBuffer(1, instances)
         for (const d of draws) pass.draw(d.count, d.n, d.first, d.from)
       },
+      warmDraw(
+        encoder: GPUCommandEncoder,
+        ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView },
+        w: FurnitureWorld,
+      ) {
+        const wGroup = worldGroup(w)
+        const velPass = encoder.beginRenderPass({
+          label: 'warmup-street-furniture-vel',
+          colorAttachments: [
+            { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+            { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+          ],
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        velPass.setPipeline(moving)
+        velPass.setBindGroup(0, ownBindGroup)
+        velPass.setBindGroup(1, wGroup)
+        velPass.setVertexBuffer(0, vertices)
+        velPass.setVertexBuffer(1, instances)
+        velPass.draw(3, 1)
+        velPass.end()
+        const colPass = encoder.beginRenderPass({
+          label: 'warmup-street-furniture',
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        colPass.setPipeline(still)
+        colPass.setBindGroup(0, ownBindGroup)
+        colPass.setBindGroup(1, wGroup)
+        colPass.setVertexBuffer(0, vertices)
+        colPass.setVertexBuffer(1, instances)
+        colPass.draw(3, 1)
+        colPass.end()
+        return true
+      },
       destroy() { instances.destroy(); uniform.destroy() },
     }
   }
@@ -617,6 +658,7 @@ export async function createFurnitureView(device: GPUDevice, format: GPUTextureF
     stats: mine.stats,
     prepare: (to, view, w, light, _faced, temporal) => mine.prepare(to, view, w, light, temporal),
     record: mine.record,
+    warmDraw: mine.warmDraw,
     castShadows(into, eye) {
       let n = 0
       const box = (foot: readonly number[], q: readonly number[], mid: readonly [number, number, number], half: readonly [number, number, number], tilt?: readonly number[]) => {

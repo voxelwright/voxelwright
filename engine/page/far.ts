@@ -1579,6 +1579,18 @@ export interface Far {
   readonly portalMask: GPUTextureView | null
   /** Starts async background compilation of deferred `fsPortal` pipeline (idempotent). */
   warmSecondary?(): void
+  /** Exercises far-model `-vel` (`fsSeedVel`, `fsOpaqueVel`, `fsBoundaryDepthVel`, `fsVel`, `fsHorizonVel`) and colour pipelines on hidden targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
@@ -2598,6 +2610,82 @@ export async function far(
     }
     out.end()
     stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn
+  }
+  self.warmDraw = (encoder, ctx) => {
+    const activeMarch = getMarch()
+    const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
+    const tmpViewBind = device.createBindGroup({
+      layout: viewLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniforms } },
+        { binding: 1, resource: { buffer: activeMarch.globals } },
+        { binding: 2, resource: { buffer: windows } },
+        { binding: 3, resource: ctx.depthView },
+        { binding: 4, resource: activeMarch.screen.view },
+        { binding: 5, resource: { buffer: lockerTable } },
+        { binding: 6, resource: { buffer: motionBuf } },
+        { binding: 7, resource: activeMarch.aerialView },
+        { binding: 8, resource: aerialSampler },
+      ],
+    })
+    const tmpBlockBuf = device.createBuffer({ label: 'warmup-far-block', size: 64, usage: GPUBufferUsage.UNIFORM })
+    const tmpFaceBuf = device.createBuffer({ label: 'warmup-far-face', size: 20, usage: GPUBufferUsage.VERTEX })
+    const tmpOwnDepth = device.createTexture({ label: 'warmup-far-depth', size: [Math.max(1, ctx.width), Math.max(1, ctx.height)], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    ctx.deferDestroy(tmpBlockBuf)
+    ctx.deferDestroy(tmpFaceBuf)
+    ctx.deferDestroy(tmpOwnDepth)
+    const tmpBlockBind = device.createBindGroup({
+      layout: blockLayout,
+      entries: [{ binding: 0, resource: { buffer: tmpBlockBuf, offset: 0, size: 64 } }],
+    })
+    const tmpOwnDepthView = tmpOwnDepth.createView()
+    const runMode = (
+      label: string,
+      colorAttachments: GPURenderPassColorAttachment[],
+      pSeed: GPURenderPipeline,
+      pOpaque: GPURenderPipeline,
+      pBound: GPURenderPipeline,
+      pPic: GPURenderPipeline,
+      pHorizon: GPURenderPipeline | null,
+    ) => {
+      const pass = encoder.beginRenderPass({
+        label,
+        colorAttachments,
+        depthStencilAttachment: { view: tmpOwnDepthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      })
+      pass.setBindGroup(0, tmpViewBind)
+      pass.setPipeline(pSeed)
+      pass.draw(3)
+      pass.setBindGroup(1, tmpBlockBind, [0])
+      pass.setVertexBuffer(0, tmpFaceBuf)
+      pass.setPipeline(pOpaque)
+      pass.draw(4, 1)
+      pass.setPipeline(pBound)
+      pass.draw(4, 1)
+      pass.setPipeline(pPic)
+      pass.draw(4, 1)
+      if (horizonMesh && pHorizon) {
+        pass.setPipeline(pHorizon)
+        pass.setVertexBuffer(0, horizonMesh.vertex)
+        pass.setIndexBuffer(horizonMesh.index, 'uint16')
+        pass.drawIndexed(3)
+      }
+      pass.end()
+    }
+    runMode(
+      'warmup-far-vel',
+      [
+        { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+        { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+      ],
+      seedVelPipe, pictureOpaqueVel, boundaryDepthVel, pictureVel, horizonVelPipe,
+    )
+    runMode(
+      'warmup-far',
+      [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+      seedPipe, pictureOpaque, boundaryDepth, picture, horizonPipe,
+    )
+    return true
   }
   return self
 }

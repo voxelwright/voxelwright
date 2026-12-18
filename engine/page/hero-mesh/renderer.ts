@@ -316,6 +316,17 @@ export interface HeroRenderer {
   warmMode?(opts: Pick<HeroWarmOptions, 'velocityMode' | 'aux' | 'mirrored' | 'detailAtlas'>): Promise<void>
   /** Resolves once all queued core, secondary, and `warmMode` hero pipelines have finished compiling (#1611). */
   whenWarm?(): Promise<void>
+  /** Exercises already-compiled hero `colourVel` / `colour` beauty pipelines for `format` on hidden warmup targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+    format: GPUTextureFormat,
+  ): boolean
   destroy(): void
 }
 
@@ -2009,6 +2020,100 @@ export async function createHeroRenderer(
     },
     whenWarm() {
       return warmReady.then(() => warmChain)
+    },
+    warmDraw(encoder, ctx, format) {
+      if (dead || pipes.size === 0) return false
+      const velPrefix = `colourVel/${format}/false/false/beauty/`
+      const colPrefix = `colour/${format}/false/false/beauty/`
+      const velPipes: GPURenderPipeline[] = []
+      const colPipes: GPURenderPipeline[] = []
+      for (const [key, p] of pipes) {
+        if (key.includes('/merged')) continue
+        if (key.startsWith(velPrefix)) velPipes.push(p)
+        else if (key.startsWith(colPrefix)) colPipes.push(p)
+      }
+      if (velPipes.length === 0 && colPipes.length === 0) return false
+      const viewBuf = device.createBuffer({ label: 'warmup-hero-view', size: HERO_VIEW_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const tubeBuf = device.createBuffer({ label: 'warmup-hero-tubes', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const knobsBuf = device.createBuffer({ label: 'warmup-hero-knobs', size: WORKBENCH_KNOBS_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const instBuf = device.createBuffer({ label: 'warmup-hero-inst', size: HERO_INSTANCE_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const vbo0 = device.createBuffer({ label: 'warmup-hero-v0', size: 3 * VERTEX_BYTES, usage: GPUBufferUsage.VERTEX })
+      const vbo1 = device.createBuffer({ label: 'warmup-hero-v1', size: 16, usage: GPUBufferUsage.VERTEX })
+      const ibo = device.createBuffer({ label: 'warmup-hero-ibo', size: 8, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(ibo, 0, new Uint16Array([0, 1, 2, 0]))
+      ctx.deferDestroy(viewBuf)
+      ctx.deferDestroy(tubeBuf)
+      ctx.deferDestroy(knobsBuf)
+      ctx.deferDestroy(instBuf)
+      ctx.deferDestroy(vbo0)
+      ctx.deferDestroy(vbo1)
+      ctx.deferDestroy(ibo)
+      const viewBg = device.createBindGroup({
+        label: 'warmup-hero-view-bg',
+        layout: viewLayout,
+        entries: [
+          { binding: 0, resource: { buffer: viewBuf } },
+          { binding: 1, resource: { buffer: tubeBuf } },
+          { binding: 2, resource: { buffer: knobsBuf } },
+          { binding: 3, resource: { buffer: dummyGlobals } },
+          { binding: 4, resource: dummySunView },
+          { binding: 5, resource: { buffer: dummyLights } },
+          { binding: 6, resource: dummySceneView },
+          { binding: 7, resource: sampler },
+          { binding: 8, resource: { buffer: dummySkySh } },
+          { binding: 9, resource: dummyDetailView },
+          { binding: 10, resource: dummyEnvProbeView },
+          { binding: 11, resource: sampler },
+        ],
+      })
+      const assetBg = device.createBindGroup({
+        label: 'warmup-hero-asset-bg',
+        layout: assetLayout,
+        entries: [
+          { binding: 0, resource: dummyDetailView },
+          { binding: 1, resource: sampler },
+          { binding: 3, resource: dummyDetailView },
+        ],
+      })
+      const objBg = device.createBindGroup({
+        label: 'warmup-hero-obj-bg',
+        layout: objectLayout,
+        entries: [
+          { binding: 0, resource: { buffer: instBuf, offset: 0, size: HERO_INSTANCE_BYTES } },
+          { binding: 1, resource: dummyOccView },
+          { binding: 2, resource: dummyHeatView },
+          { binding: 3, resource: dummyCrashView },
+          { binding: 4, resource: crashSampler },
+        ],
+      })
+      const drawBatch = (label: string, batch: readonly GPURenderPipeline[], colorAttachments: GPURenderPassColorAttachment[]) => {
+        const pass = encoder.beginRenderPass({
+          label,
+          colorAttachments,
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        pass.setBindGroup(0, viewBg)
+        pass.setBindGroup(1, assetBg)
+        pass.setBindGroup(2, objBg, [0])
+        pass.setVertexBuffer(0, vbo0)
+        pass.setVertexBuffer(1, vbo1)
+        pass.setIndexBuffer(ibo, 'uint16')
+        for (let i = 0; i < batch.length; i++) {
+          pass.setPipeline(batch[i])
+          pass.drawIndexed(3, 1)
+        }
+        pass.end()
+      }
+      if (velPipes.length > 0) {
+        drawBatch('warmup-hero-vel', velPipes, [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ])
+      }
+      if (colPipes.length > 0) {
+        drawBatch('warmup-hero-col', colPipes, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+      }
+      return true
     },
     destroy,
   }
