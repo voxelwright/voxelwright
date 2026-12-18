@@ -18,12 +18,13 @@ import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { decodeCoarseRuns, encodeCoarseRuns } from '../sf/coarse-core.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
-import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packHuskPair, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { carryNormals } from '../sf/normal-carry.mjs'
 import { settleTrim, turnedOver } from '../sf/trim-settle.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
 import { readPng, readPng16, writePng } from '../sf/detail.mjs'
 import { assertHoodJoints, bakedJoint } from './lib/hood-joint.mjs'
+import { partEdgeFaults } from './lib/part-edges.mjs'
 import { chartJumps, lostSwatches } from '../sf/husk-charts.mjs'
 import { shadingDrift, wrongColour } from './lib/near-trim.mjs'
 import { decodeNormalOctSection, encodeNormalOctSection, mipChainBytes, NORMAL_OCT_ENCODING, normalOctRows, octDecode, octFromStored, octQuantise } from '../page/normal-oct.ts'
@@ -187,8 +188,9 @@ function glb(nodes) {
     const material = { pbrMetallicRoughness: { baseColorFactor: n.tint ?? [1, 1, 1, 1], roughnessFactor: 0.5 }, ...(n.tint ? { alphaMode: 'BLEND' } : {}) }
     if (n.basePng) material.pbrMetallicRoughness.baseColorTexture = tex(n.basePng)
     if (n.normalPng) material.normalTexture = tex(n.normalPng)
-    if (n.maskPng) material.extras = { ...(material.extras ?? {}), maskTexture: tex(n.maskPng) }
-    if (n.materialPng) material.extras = { ...(material.extras ?? {}), materialTexture: tex(n.materialPng) }
+    const edged = (bytes, edges) => ({ ...tex(bytes), ...(edges ? { extras: { edges } } : {}) })
+    if (n.maskPng) material.extras = { ...(material.extras ?? {}), maskTexture: edged(n.maskPng, n.maskEdges) }
+    if (n.materialPng) material.extras = { ...(material.extras ?? {}), materialTexture: edged(n.materialPng, n.materialEdges) }
     materials.push(material)
     meshes.push({ name: n.name, primitives: [{ attributes, indices: acc(n.indices, 'SCALAR', 5125), material: materials.length - 1 }] })
   }
@@ -290,6 +292,39 @@ function syntheticCar() {
   assert.ok(tp.header.wheels.filter((w) => w.axle === 'front').every((w) => w.centre[0] > 0), 'front wheels face +x')
   assert.deepEqual(archFaults(huskArchFit(tp.parts[0].vertex, tp.header.wheels), tp.header.wheels), [])
   ok('a car facing -x is turned to +x with its wheels still in their arches')
+}
+
+// ── Part edges as distance maps (#2004): the pack says which it carries, holds them, and an old pack still reads ──
+{
+  const { nodes, manifest } = syntheticCar()
+  // One chart, 1024 texels: a pane and two lamps as discs, paint up to a straight line. `ramp` texels of edge; 0 is a hard mask.
+  const car = (ramp, edges) => {
+    const cover = (inside) => Math.round(255 * (ramp ? Math.min(1, Math.max(0, 0.5 + inside / ramp)) : inside > 0 ? 1 : 0))
+    const disc = (u, v, x, y, r) => cover((r - Math.hypot(u - x, v - y)) * 1024)
+    const skin = grid('outside', 40, 40, (u, v) => [-2.3 + 4.6 * u, v, -LIP], {
+      basePng: png(4, 4, [200, 200, 200, 255]),
+      maskPng: patternPng(1024, 1024, (u, v) => [disc(u, v, 0.5, 0.7, 0.15), disc(u, v, 0.9, 0.5, 0.05), disc(u, v, 0.1, 0.5, 0.05), 0]),
+      materialPng: patternPng(1024, 1024, (u) => [cover((0.6 - u) * 1024), 90, 30, 200]), maskEdges: edges, materialEdges: edges })
+    return readGlbParts(glb([skin, ...nodes.slice(1)]))
+  }
+  const cap = 25 * 1024 * 1024
+  const { desktop, phone } = packHuskPair(car(5, 'distance'), manifest)
+  const near = decodeHuskPack(desktop), far = decodeHuskPack(phone)
+  assert.deepEqual(partEdgeFaults(near), [])
+  assert.deepEqual(partEdgeFaults(far), [], 'a phone pack keeps its distance maps')
+  assert.ok(desktop.byteLength <= cap && phone.byteLength <= cap, 'under the release cap')
+  const side = (pack, key) => pngDimensions(pack.parts.find((p) => p.name === 'outside')[key]).width
+  assert.deepEqual([side(near, 'maskBytes'), side(near, 'materialBytes'), side(far, 'maskBytes'), side(far, 'materialBytes')], [1024, 1024, 1024, 512], 'the paint distance map is halved for a phone, its mask is not')
+  assert.ok(near.header.lamps.head && near.header.lamps.tail, 'the lamp centres come from the same outlines')
+  assert.ok(huskDrawPlan(near.header, 0).draws.some((d) => d.edges), 'the page is told to draw them from the distance')
+  // Today's maps: hard outlines and no flag. The pack reads as before, the page draws it as before, and this check fails it.
+  const old = decodeHuskPack(packHusk(car(0), manifest))
+  assert.ok(huskDrawPlan(old.header, 0).draws.every((d) => !d.edges), 'an old pack is drawn as it was')
+  assert.ok(old.parts.find((p) => p.name === 'outside').maskBytes, 'an old pack still decodes')
+  assert.ok(partEdgeFaults(old).some((f) => /does not say/.test(f)) && partEdgeFaults(old).some((f) => /head lamp edge steps/.test(f)), `hard masks fail: ${partEdgeFaults(old)}`)
+  assert.ok(partEdgeFaults(decodeHuskPack(packHusk(car(0, 'distance'), manifest))).some((f) => /paint edge steps/.test(f)), 'a hard mask that calls itself a distance map fails')
+  assert.throws(() => packHusk(car(5, 'distance').map((q) => ({ ...q, materialEdges: null })), manifest), /must both be distance maps/, 'one map without the other is refused')
+  ok('part edges: distance maps pack with their flag under the cap (paint halved on a phone), an old pack reads as before, hard masks fail')
 }
 
 // ── Levels of detail (#961): every level within its budget, with panes and without ──
@@ -1420,6 +1455,7 @@ const faceSet = (index) => {
       const b = pack.header.bindings
       assert.ok(b.panes.some((p) => p.zone === 0) && b.panes.some((p) => p.zone === 1), `${file}: a windscreen and a rear pane`)
       assert.ok(b.panels[4].triangles > 0 && b.panels[5].triangles > 0, `${file}: both doors bind`)
+      if (pack.parts.some((p) => p.edges === 'distance')) assert.deepEqual(partEdgeFaults(pack), [], `${file}: part edges`)
       ok(`${file}: bindings, ${b.panels.filter((p) => p.triangles).map((p) => p.name).join(', ')}; ${b.panes.length} panes (${b.panes.map((p) => p.zoneName).join(', ')})${b.glass ? `; glass ${JSON.stringify(b.glass)}` : ''}`)
     }
     const shell = pack.parts.find(p => p.name === 'outside')

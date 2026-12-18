@@ -429,7 +429,10 @@ function packVariant(parts, manifest, options, shared) {
       meta.mask = `${p.name}.mask`
     }
     if (p.materialPng && p.uvs) {
-      sections[`${p.name}.material`] = downsamplePng(p.materialPng, capTex, 'linear', decode)
+      // A distance map keeps its edges when it shrinks, so a phone takes the paint one at half its texture cap: at 1024 it cost the
+      // phone's near mesh half its triangles (30 MB budget, #2004). The mask stays at the cap, for the small lamps.
+      const side = p.materialEdges === 'distance' && spec.maxTextureSize ? Math.min(capTex, spec.maxTextureSize / 2) : capTex
+      sections[`${p.name}.material`] = downsamplePng(p.materialPng, side, 'linear', decode)
       meta.material = `${p.name}.material`
     }
     if (p.normalPng && p.uvs) {
