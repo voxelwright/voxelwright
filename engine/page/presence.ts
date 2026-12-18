@@ -11,7 +11,7 @@ import { SF_PLAYER_SKIN } from './sf-resident-roster.ts'
 import type { Link, Someone } from './link.ts'
 import type { Doing, People, Person } from './people.ts'
 import { runningAt, strideAt } from './people.ts'
-import { moveOf, type Move } from './moves.ts'
+import { moveOf, NAMED, type Move } from './moves.ts'
 import { save } from './save.ts'
 
 interface Other { /** How far the head is turned to whoever spoke last (radians to the right), brought round gently. */ glance: number; who: Someone; shown: [number, number, number]; yaw: number; stride: number; walking: number; down: number; flinch: number; heard: number; says: string; until: number; pace: number; /** The move it is in: which setting, the move, when it began (seconds on the world's clock), its aim; and the one before, while this takes over. */ doing: { n: number; move: Move; since: number; aim?: [number, number, number] } | null; before: { move: Move; since: number; aim?: [number, number, number] } | null }
