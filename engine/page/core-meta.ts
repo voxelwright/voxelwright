@@ -42,37 +42,60 @@ export function stampCore(wasm: Uint8Array, stamp: CoreStamp): Uint8Array<ArrayB
   return out
 }
 
+interface Section { id: number; body: number; end: number }
+
+const leUint = (wasm: Uint8Array, at: { at: number }): number => {
+  let n = 0
+  for (let shift = 0; shift < 35; shift += 7) {
+    const byte = wasm[at.at++]
+    if (byte === undefined) return NaN
+    n += (byte & 127) * 2 ** shift
+    if (!(byte & 128)) return n
+  }
+  return NaN
+}
+
+/** A module's sections, or null when the bytes are not a whole module. */
+function sections(wasm: Uint8Array): Section[] | null {
+  if (wasm.length < 8 || wasm[0] !== 0 || wasm[1] !== 0x61 || wasm[2] !== 0x73 || wasm[3] !== 0x6d) return null
+  const found: Section[] = [], cursor = { at: 8 }
+  while (cursor.at < wasm.length) {
+    const id = wasm[cursor.at++]!, size = leUint(wasm, cursor), body = cursor.at, end = body + size
+    if (!(end <= wasm.length)) return null
+    found.push({ id, body, end })
+    cursor.at = end
+  }
+  return found
+}
+
 /** The stamp in a module's bytes, or null: an unstamped build, or bytes that are not a whole module. */
 export function readStamp(wasm: Uint8Array): CoreStamp | null {
-  if (wasm.length < 8 || wasm[0] !== 0 || wasm[1] !== 0x61 || wasm[2] !== 0x73 || wasm[3] !== 0x6d) return null
-  let at = 8
-  const read = (): number => {
-    let n = 0
-    for (let shift = 0; shift < 35; shift += 7) {
-      const byte = wasm[at++]
-      if (byte === undefined) return NaN
-      n += (byte & 127) * 2 ** shift
-      if (!(byte & 128)) return n
-    }
-    return NaN
-  }
   const text = new TextDecoder()
-  while (at < wasm.length) {
-    const id = wasm[at++], size = read(), end = at + size
-    if (!(end <= wasm.length)) return null
-    if (id === 0) {
-      const length = read(), body = at + length
-      if (body <= end && text.decode(wasm.subarray(at, body)) === CORE_SECTION) {
-        try {
-          const found = JSON.parse(text.decode(wasm.subarray(body, end))) as Partial<CoreStamp>
-          if (typeof found?.rustc !== 'string') return null
-          return { rustc: found.rustc, wasmOpt: found.wasmOpt ?? null, optFlags: found.optFlags ?? null }
-        } catch { return null }
-      }
-    }
-    at = end
+  for (const { id, body, end } of sections(wasm) ?? []) {
+    if (id !== 0) continue
+    const cursor = { at: body }, length = leUint(wasm, cursor), data = cursor.at + length
+    if (!(data <= end) || text.decode(wasm.subarray(cursor.at, data)) !== CORE_SECTION) continue
+    try {
+      const found = JSON.parse(text.decode(wasm.subarray(data, end))) as Partial<CoreStamp>
+      return typeof found?.rustc === 'string' ? { rustc: found.rustc, wasmOpt: found.wasmOpt ?? null, optFlags: found.optFlags ?? null } : null
+    } catch { return null }
   }
   return null
+}
+
+/** The bytes of the module's largest function body, or 0 where it has none. V8 compiles a function whole at its first
+ * call, so core/build.mjs bounds this (#1924). */
+export function largestFunction(wasm: Uint8Array): number {
+  const code = sections(wasm)?.find((s) => s.id === 10)
+  if (!code) return 0
+  const cursor = { at: code.body }
+  let largest = 0
+  for (let n = leUint(wasm, cursor); n > 0 && cursor.at < code.end; n--) {
+    const size = leUint(wasm, cursor)
+    largest = Math.max(largest, size)
+    cursor.at += size
+  }
+  return largest
 }
 
 export async function coreBuildOf(wasm: Uint8Array<ArrayBuffer>): Promise<CoreBuild> {

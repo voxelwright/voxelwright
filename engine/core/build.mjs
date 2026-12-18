@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto'
 import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { stampCore } from '../page/core-meta.ts'
+import { largestFunction, stampCore } from '../page/core-meta.ts'
 
 const engine = new URL('..', import.meta.url).pathname, core = join(engine, 'core')
 const args = process.argv.slice(2)
@@ -50,6 +50,9 @@ if (profile === 'release' && !optVersion && process.env.VW_REQUIRE_WASM_OPT) { c
 // whole on the mover's first step. The limit (binaryen's instruction count) keeps the large callees apart, and the file
 // comes out smaller (measured, #1924).
 const OPT_FLAGS = ['-O3', '--one-caller-inline-max-function-size=2000']
+// The most one optimised function may weigh. On the mover's first step V8 compiles it whole: 360 KB added 13 ms of a
+// 33 ms step on a desktop, so 200 KB keeps one function's compile near a third of the step.
+const MAX_FUNCTION = 200 * 1024
 const WASM_FEATURES = ['--enable-simd', '--enable-bulk-memory', '--enable-sign-ext', '--enable-nontrapping-float-to-int', '--enable-mutable-globals', '--enable-multivalue']
 const short = (data) => createHash('sha256').update(data).digest('hex').slice(0, 12)
 const told = (path) => { const bytes = readFileSync(path); return `${(bytes.length / 1024).toFixed(1)} KB, sha256 ${short(bytes)}` }
@@ -103,6 +106,8 @@ if (kept && existsSync(kept)) {
         execFileSync('wasm-opt', [...OPT_FLAGS, ...WASM_FEATURES, built, '-o', source], { cwd: core, stdio: 'inherit' })
         const afterBytes = statSync(source).size
         const pct = (((afterBytes - beforeBytes) / beforeBytes) * 100).toFixed(1)
+        const largest = largestFunction(readFileSync(source))
+        if (largest > MAX_FUNCTION) throw new Error(`core: wasm-opt made a ${(largest / 1024).toFixed(0)} KB function (at most ${MAX_FUNCTION / 1024} KB): check OPT_FLAGS and the wasm-opt version`)
         console.log(`core: wasm-opt ${OPT_FLAGS.join(' ')} (${optVersion}): ${(beforeBytes / 1024).toFixed(1)} KB -> ${(afterBytes / 1024).toFixed(1)} KB (${pct}%)`)
       } else {
         console.log('core: wasm-opt not found in PATH; skipping post-link release optimization (install binaryen for smaller core.wasm)')

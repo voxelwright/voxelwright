@@ -18,7 +18,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createAppHsm } from '../runtime/app-hsm.ts'
-import { coreBuildOf, loadCoreBuild, readStamp, stampCore } from '../page/core-meta.ts'
+import { coreBuildOf, largestFunction, loadCoreBuild, readStamp, stampCore } from '../page/core-meta.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 import { createHudProbe } from '../page/recorder/hud-probe.ts'
 import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
@@ -1114,6 +1114,12 @@ test('a report carries meta.coreBuild, null where it cannot be had (#1924)', asy
   assert.equal(await reported({ coreBuild: async () => null }), null)
   assert.equal(await reported({ coreBuild: async () => { throw new Error('no core') } }), null)
   assert.equal(await reported({}), null)
+})
+
+test('the largest function is measured, so a build can refuse a swollen one (#1924)', () => {
+  assert.equal(largestFunction(TINY), 4)
+  assert.equal(largestFunction(stampCore(TINY, STAMP)), 4)
+  assert.equal(largestFunction(TINY.subarray(0, 20)), 0)
 })
 
 const BUILT = new URL('../page/core.wasm', import.meta.url)
