@@ -723,10 +723,30 @@ const worldPos = (inst, node) => {
     const landRes = stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 0, aloft: false }, [0, 0, 0], t)
     assert.equal(landRes.activeState, 'landing', 'touchdown after drop enters landing state')
     assert.equal(landRes.activeClipIndex, player.clipAliases.land, 'landing plays Soft Landing clip')
-    // Sprinting input interrupts landing immediately for crisp controls
+    // Sprinting input interrupts landing immediately and consumes it so stopping right after does NOT restart landing!
     t += DT
     const sprintRes = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 1, running: 1, pace: 48, aloft: false }, [0, 0, 0], t)
     assert.equal(sprintRes.activeState, 'locomotion', 'sprint input interrupts landing immediately')
+    t += DT
+    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
+    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after interrupted landing does not restart landing')
+
+    // Teleporting while airborne resets continuous airtime so destination does not immediately fall or trigger landing.
+    const tpInst = createAnimInstance(player)
+    let tpT = 0
+    stepCharacterAnim(tpInst, { at: [0, 0, 0], yaw: 0, seed: 3, aloft: false }, [0, 0, 0], tpT)
+    for (let f = 1; f <= 60; f++) {
+      tpT += DT
+      stepCharacterAnim(tpInst, { at: [0, 10, 0], yaw: 0, seed: 3, aloft: true }, [0, 0, 0], tpT)
+    }
+    assert.ok(tpInst.loco.aloftFor > 0.8, 'pre-teleport airborne accumulated airtime')
+    tpT += DT
+    const tpAir = stepCharacterAnim(tpInst, { at: [500, 10, 500], yaw: 0, seed: 3, aloft: true }, [0, 0, 0], tpT)
+    assert.equal(tpInst.loco.aloftFor, 0, 'teleport while airborne resets accumulated aloftFor')
+    assert.notEqual(tpAir.activeState, 'falling', 'teleport while airborne does not immediately enter falling')
+    tpT += DT
+    const tpLand = stepCharacterAnim(tpInst, { at: [500, 10, 500], yaw: 0, seed: 3, aloft: false }, [0, 0, 0], tpT)
+    assert.notEqual(tpLand.activeState, 'landing', 'landing right after airborne teleport does not trigger stale drop landing')
   }
 
   // 3. Crouch idle & crouch walk + Living street reactive states (cower, startle, filming standing & walking, yell, unarmed hit, melee).
@@ -772,21 +792,28 @@ const worldPos = (inst, node) => {
     assert.equal(kick.base.clip, player.clipAliases.kick, 'NAMED.kick plays Front Kick')
   }
 
-  // 4. Deterministic idle fidget cycling & immediate interruption on movement.
+  // 4. Deterministic idle fidget cycling (including under LOD 2 hold frames) & immediate interruption on movement.
   {
-    const inst = createAnimInstance(resident)
-    let sawFidget = false
-    let returnedToIdle = false
-    let t = 0
-    for (let f = 0; f < 1050; f++) {
-      const res = stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 11, walking: 0 }, [0, 0, 0], t)
-      const isFidget = res.activeClipIndex === resident.clipAliases.idleFidget1 || res.activeClipIndex === resident.clipAliases.idleFidget2
-      if (isFidget) sawFidget = true
-      else if (sawFidget && res.activeClipIndex === resident.clipAliases.idle) { returnedToIdle = true; break }
-      t += DT
+    const runFidgetClock = (lodStride) => {
+      const inst = createAnimInstance(resident)
+      let startAt = -1, endAt = -1, t = 0
+      for (let f = 0; f < 1300; f++) {
+        const res = f > 0 && f % lodStride !== 0
+          ? stepCharacterRootOnly(inst, { at: [0, 0, 0], yaw: 0, seed: 11, walking: 0 }, [0, 0, 0], t)
+          : stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 11, walking: 0 }, [0, 0, 0], t)
+        const isFidget = res.activeClipIndex === resident.clipAliases.idleFidget1 || res.activeClipIndex === resident.clipAliases.idleFidget2
+        if (isFidget && startAt < 0) startAt = t
+        else if (startAt >= 0 && !isFidget && res.activeClipIndex === resident.clipAliases.idle) { endAt = t; break }
+        t += DT
+      }
+      return { startAt, endAt }
     }
-    assert.ok(sawFidget, 'calm standing character triggers real idle fidget clip')
-    assert.ok(returnedToIdle, 'completed idle fidget returns cleanly to base idle')
+    const full = runFidgetClock(1)
+    const lod2 = runFidgetClock(4)
+    assert.ok(full.startAt > 0 && full.endAt > full.startAt, 'calm standing character triggers real idle fidget and returns to idle')
+    assert.ok(lod2.startAt > 0 && lod2.endAt > lod2.startAt, 'LOD 2 hold frames still trigger and finish idle fidget cleanly')
+    assert.ok(Math.abs(lod2.startAt - full.startAt) < 0.15, `LOD 2 fidget start stays in real time (${lod2.startAt.toFixed(2)}s vs ${full.startAt.toFixed(2)}s)`)
+    assert.ok(Math.abs(lod2.endAt - full.endAt) < 0.15, `LOD 2 fidget finish stays in real time (${lod2.endAt.toFixed(2)}s vs ${full.endAt.toFixed(2)}s)`)
   }
 
   ok('open-world graph drives airborne->fall->land, crouch, cower, startle, standing/walking film, yell, unarmed hit, melee strike/kick, and deterministic idle fidgets across player & borrowed rigs')

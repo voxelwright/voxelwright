@@ -2023,8 +2023,8 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
-  const wasAloft = inst.loco.aloftFor
-  inst.loco.aloftFor = p.aloft ? wasAloft + dt : 0
+  const wasAloft = teleported ? 0 : inst.loco.aloftFor
+  inst.loco.aloftFor = !teleported && p.aloft ? wasAloft + dt : 0
   if (teleported || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.crouching || (p.down ?? 0) > 0.05) {
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
@@ -2084,7 +2084,7 @@ function advanceIdleFidget(
   const idleFor = (loco.idleFor ?? 0) + dt
   loco.idleFor = idleFor
   const seq = loco.fidgetSeq ?? 0
-  const wait = 7.5 + 5.0 * chance(p.seed, 1812 + seq)
+  const wait = 9.0 + 6.0 * chance(p.seed, 1812 + seq)
   if (idleFor >= wait) {
     const pick = f1 !== undefined && f2 !== undefined
       ? (((Math.abs(p.seed | 0) + seq) & 1) === 0 ? f1 : f2)
@@ -2354,6 +2354,7 @@ export function stepCharacterRootOnly(
 
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
   const teleported = advanceRootMotion(inst, p, dt)
+  advanceIdleFidget(inst, p, dt, teleported, null)
 
   advanceFacing(inst, p, targetYaw, dt, teleported)
 

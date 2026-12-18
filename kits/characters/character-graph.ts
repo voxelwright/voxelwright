@@ -851,9 +851,13 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       if (person.aloft || person.crouching || !loco || !(loco.landingRem && loco.landingRem > 0)) return null
       const landClip = asset.clipAliases.land
       if (landClip === undefined) return null
-      // Sprinting/running input interrupts landing recovery immediately for snappy controls.
+      // Sprinting/running input interrupts landing recovery immediately and consumes the remaining timer so releasing sprint never restarts it.
       const reqPace = person.footMotion ? person.footMotion.requested : (person.pace ?? 0)
-      if ((person.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE) return null
+      if ((person.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE) {
+        loco.landingRem = 0
+        loco.landingDur = 0
+        return null
+      }
       return {
         state: 'landing',
         base: { clip: landClip, loop: false, rate: 1, maxTime: loco.landingDur ?? asset.clips[landClip].duration },
@@ -940,7 +944,14 @@ export function evaluateAnimGraph(
     for (let i = 0; i < ANIM_GRAPH_NODES.length; i++) {
       const res = ANIM_GRAPH_NODES[i].evaluate(ctx)
       if (res) {
-        if (loco) loco.state = res.state
+        if (loco) {
+          // Consuming landing whenever a higher-priority state preempts it prevents re-entering a stale landing afterwards.
+          if (res.state !== 'landing' && res.state !== 'airborne' && res.state !== 'falling' && (loco.landingRem ?? 0) > 0) {
+            loco.landingRem = 0
+            loco.landingDur = 0
+          }
+          loco.state = res.state
+        }
         return res
       }
     }
