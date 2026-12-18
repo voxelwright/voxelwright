@@ -53,7 +53,7 @@ Village, a private home for a family with villagers, reminders and the Elder, ca
 
 ## Checks
 
-The root check runner covers skills, the documentation, hygiene, architecture lints and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, street surfaces, Greenwich steps, Mission Bay lots and hotspot geometry (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-mission-bay`, `sf-spots`). The optional `sf-highway-grades` check needs a tagged city rebake and the offline core. Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Install dependencies with `npm ci --prefix engine --ignore-scripts`, then run from the repository root:
+The root check runner covers skills, the documentation, hygiene, architecture lints and, on a machine with a built `engine/dist-sf`, its San Francisco carriageway, street surfaces, Greenwich steps, Mission Bay lots and hotspot geometry (`sf-carriageway`, `sf-streets`, `sf-steps`, `sf-mission-bay`, `sf-spots`). The optional `sf-highway-grades` check needs a tagged city rebake and the offline core. Each active part has its own tests; see [Contributing](CONTRIBUTING.md). Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root. In an unlinked checkout, install dependencies with `npm ci --prefix engine --ignore-scripts`, then run from the repository root:
 
 ```sh
 npm run check

@@ -8,7 +8,7 @@ try {
   ts = createRequire(new URL('../engine/package.json', import.meta.url))('typescript')
 } catch (error) {
   if (error.code !== 'MODULE_NOT_FOUND') throw error
-  console.error('Install the docs parser with npm ci --prefix engine --ignore-scripts')
+  console.error('Install the docs parser with node scripts/worktree-link.mjs')
   process.exit(1)
 }
 export { ts }

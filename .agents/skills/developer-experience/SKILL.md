@@ -44,9 +44,8 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
   list, and `profileProblems` in `scripts/checks.mjs` fails a list naming a check `all.mjs` lacks or `city`, `blast`
   or `falls`, the checks that time out on an integrated GPU). A worktree has no `engine/dist-sf`, and `network-opt`
   then skips three of its six checks without saying so: `node scripts/worktree-link.mjs` links the main checkout's
-  build (it reports the build's age; the build is shared, so never build into the link) and, where the worktree has
-  none, `engine/node_modules` and `home/node_modules` too, so `tsc --noEmit` and `--profile=fast` run with no `npm ci`
-  (a real folder is never replaced; to change a package in one worktree, `--unlink` and `npm ci` there).
+  build (it reports the build's age; the build is shared, so never build into the link). It also links read-only packages by lockfile hash.
+  Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
   `node scripts/check-remote.mjs --host=<box>` syncs the worktree to a GPU box and runs the heavy checks there.
 - **Iterate on what covers the change.** `npm --prefix engine run check -- --changed` (and `--list` to see why),
   then everything once on the head you report. Paths outside `engine/`, and docs and skills, map to no engine check.
@@ -60,7 +59,7 @@ Read [references/facts.md](references/facts.md) first. The load-bearing ones:
   `heavy-queue` and `workbench-daemon` (about 25 s, no GPU).
 - **The docs gate** is five root checks: `skills`, `docs`, `docs-mentions`, `docs-coverage` and `docs-site` (the
   Mintlify build, about 30 s by its estimate). `node scripts/docs.mjs`, `node scripts/doc-coverage.mjs` and
-  `node scripts/skills.mjs check` take about 1 s together once `npm ci --prefix home` has installed the parser.
+  `node scripts/skills.mjs check` take about 1 s together once `node scripts/worktree-link.mjs` has linked the parser.
 - **Creators write rules** that answer events with `on(event, (world, e) => ...)` (19 events in the world's guide on
   this date, from `start`, `said` and `tick` to `thought` and `refused`) and ask with `world.<name>(...)` calls; the
   world checks every field and reports a rejection under `error` in `GET /world/rules`.
@@ -144,7 +143,7 @@ check → the real fault stays and the check is weakened.
 **Spot it.** Messages with no value, no expected form, no path or no next step; one mistake producing several
 errors; a stack trace as the only output; success that prints nothing.
 **Copy these.** `world.mjs`: `where to go is to: [x, z] (or [x, y, z] for one that flies), or null to stop`;
-`scripts/doc-options.mjs` (printed by `node scripts/docs.mjs`): `Install the docs parser with npm ci --prefix home`. More in
+`scripts/doc-options.mjs` (printed by `node scripts/docs.mjs`): `Install the docs parser with node scripts/worktree-link.mjs`. More in
 [references/errors-and-apis.md](references/errors-and-apis.md).
 **When not.** Errors seen by players are product language (DESIGN.md), not developer hints; keep them warm and
 leave technical detail to the Workshop.

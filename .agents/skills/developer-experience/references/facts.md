@@ -60,9 +60,8 @@ and tests for `master/`.
   A page is stale when a hash differs.
 - `node scripts/doc-coverage.mjs` fails a branch that changes a component's source with no page of that component
   changed or re-verified, unless a `Docs-unchanged:` line says why.
-- Without `home/node_modules`, `node scripts/docs.mjs` prints (from `scripts/doc-options.mjs`) "Install the docs parser with npm ci --prefix home"
-  and stops. With it, the gate took about 1 s on knz-omarchy for 109 pages; `npm ci --prefix home` took under 1 s
-  with a warm cache.
+- Without `engine/node_modules`, `node scripts/docs.mjs` prints (from `scripts/doc-options.mjs`) "Install the docs parser with node scripts/worktree-link.mjs"
+  and stops.
 - `node scripts/skills.mjs check` verifies every `SKILL.md`'s frontmatter and the `.claude/skills/` links (38 skills,
   28 ms). `node scripts/skills.mjs for <path>` lists skills whose bound files cover a path: the same path, under it,
   or in the same directory.
@@ -107,4 +106,4 @@ and tests for `master/`.
 - `the world's rules hold <N> residents already: let one go first`
 
 `scripts/check.mjs`: `names go after --only: npm run check -- --only kernel notebook`.
-`scripts/doc-options.mjs`: `Install the docs parser with npm ci --prefix home`.
+`scripts/doc-options.mjs`: `Install the docs parser with node scripts/worktree-link.mjs`.
