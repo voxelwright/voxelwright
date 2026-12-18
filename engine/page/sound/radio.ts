@@ -9,6 +9,7 @@ import { BUS, SET, TIER, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
 import { tagCues } from './ai.ts'
 import { conductor } from './music/conductor.ts'
+import { sceneMusic } from './scene-music.ts'
 import type { Hud } from '../hud.ts'
 import {
   CURATED_PLAYLISTS,
@@ -808,7 +809,11 @@ export function createRadio(
     }
   }
 
+  /** The station came back by itself, not by the player's hand: a scene with its own score holds it silent (scene-music.ts). */
+  let cameBack = false
+
   const applyStation = (idx: number, optsTune: { playSfx: boolean; showUi: boolean }) => {
+    cameBack = false
     const clamped = ((idx % fmStations.length) + fmStations.length) % fmStations.length
     snapshotCurrentPosition()
     pauseAllExternal()
@@ -853,6 +858,7 @@ export function createRadio(
   }
 
   const selectPlaylist = async (playlist: PlaylistItem, optsSel: { playSfx?: boolean; showUi?: boolean } = {}): Promise<boolean> => {
+    cameBack = false
     pausedByHide = false
     pendingAutoStart = false
     const playSfx = optsSel.playSfx ?? true
@@ -1081,6 +1087,7 @@ export function createRadio(
   }
 
   const togglePlay = async (): Promise<void> => {
+    cameBack = false
     if (pendingAutoStart) {
       pendingAutoStart = false
       if (lastSource.provider === 'fm') {
@@ -1157,6 +1164,7 @@ export function createRadio(
   }
 
   const nextTrack = async (): Promise<boolean> => {
+    cameBack = false
     if (activeProvider === 'fm') {
       const st = fmStations[current]
       if (st?.mood && voice.ai?.stepStationTrack(st.mood, 1)) {
@@ -1180,6 +1188,7 @@ export function createRadio(
   }
 
   const prevTrack = async (): Promise<boolean> => {
+    cameBack = false
     if (activeProvider === 'fm') {
       const st = fmStations[current]
       if (st?.mood && voice.ai?.stepStationTrack(st.mood, -1)) {
@@ -1319,7 +1328,7 @@ export function createRadio(
     if (whooshCoolR > 0) whooshCoolR = Math.max(0, whooshCoolR - dt)
 
     // Resume remembered station from its saved playback moment once audio unlocks (or shortly after hopping into a car).
-    if (pendingAutoStart && (voice.running || lastSource.provider !== 'fm')) {
+    if (pendingAutoStart && !sceneMusic.scored && (voice.running || lastSource.provider !== 'fm')) {
       autoStartDelay -= dt
       if (autoStartDelay <= 0) {
         pendingAutoStart = false
@@ -1329,6 +1338,7 @@ export function createRadio(
         } else if (isExternalProvider(lastSource.provider) && lastSource.playlist) {
           void selectPlaylist(lastSource.playlist, { playSfx: driving, showUi: true })
         }
+        cameBack = true
       }
     }
 
@@ -1353,7 +1363,9 @@ export function createRadio(
     // Smooth radio ducking on horn & loud impacts — applied identically to procedural FM and external streaming!
     if (impactHold > 0) impactHold = Math.max(0, impactHold - dt)
     else if (impactDuck > 0) impactDuck = Math.max(0, impactDuck - dt * 1.45)
-    const targetGain = active ? Math.max(0.32, 1 - Math.max(hornHeld ? 0.6 : 0, impactDuck)) : 1
+    sceneMusic.picked = sceneMusic.scored && active && !cameBack
+    const targetGain = !active ? 1 : sceneMusic.scored && cameBack ? 0
+      : Math.max(0.32, 1 - Math.max(hornHeld ? 0.6 : 0, sceneMusic.talking ? 0.6 : 0, impactDuck))
     if (active && activeProvider !== 'fm' && Math.abs((voice.mixer?.gain[TIER.radio] ?? 1) - tierSent) > 0.01) applyVolumeNow()
     if (Math.abs(targetGain - musicGain) > 0.004) {
       const rate = targetGain < musicGain ? 14 : 3.5
