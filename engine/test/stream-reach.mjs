@@ -45,7 +45,12 @@ async function worldWith(eye, missing) {
   const uploads = new Map()
   const device = {
     createBuffer: (d) => ({ label: d.label, size: d.size }),
-    queue: { writeBuffer(buffer, offset, data) { if (buffer.label === 'boxes') uploads.set(offset, new Uint32Array(data.slice ? data.slice() : data)) } },
+    queue: { writeBuffer(buffer, offset, data, start = 0, count = data.length) {
+      // The top table is patched in ranges after the first full upload.
+      if (buffer.label !== 'boxes') return
+      if (!uploads.has(0)) uploads.set(0, new Uint32Array(buffer.size / 4))
+      uploads.get(0).set(data.subarray(start, start + count), offset / 4)
+    } },
   }
   const world = new World(device, { grid: GRID, levels: 2, poolWords: 1 << 20, workers: 2 })
   const answer = () => {

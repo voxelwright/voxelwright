@@ -322,7 +322,7 @@ export const browsers = {
 // which processes hold them (ENGINE_QUIET), so a check that runs other checks, or a wrapper that holds the GPU for a
 // command, is not waited on by what it started (#450: a check under a private wrapper once waited 90 minutes on its own
 // parent). A wait names who holds the turns and fails after twenty minutes (ENGINE_TURN_WAIT, in seconds), rather than hang.
-const TURNS = Number(process.env.ENGINE_TURNS ?? 2), PLACES = join(homedir(), '.village', 'engine', 'turns')
+const TURNS = Number(process.env.ENGINE_TURNS ?? 4), PLACES = join(homedir(), '.village', 'engine', 'turns')
 /** Staging folder for atomic reclaim (`renameSync` out of PLACES so two waiters never race on `rmSync`). */
 const RECLAIMED = join(homedir(), '.village', 'engine', 'turns-reclaimed')
 /** Who wants every turn and waits for them (`quiet`): a file each, named by its process, saying since when. */

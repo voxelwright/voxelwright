@@ -431,7 +431,7 @@ export class PredictionState {
   reconcileDelta(
     worldRev: number,
     ackedIntentId: number,
-    opts?: { refused?: boolean; expectedRev?: number; isResidentL0?: (sx: number, sy: number, sz: number) => boolean },
+    opts?: { committed?: readonly { intent: number }[]; refused?: boolean; expectedRev?: number; isResidentL0?: (sx: number, sy: number, sz: number) => boolean },
   ): ReconcileOutcome {
     if (worldRev <= this.confirmedRev || ackedIntentId < this.lastAckedIntent) {
       this.stats.staleDeltas++
@@ -457,7 +457,8 @@ export class PredictionState {
     if (opts?.refused) this.stats.rejected++
 
     let dropped = 0
-    while (this.ring.length > 0 && this.ring[0].seq <= this.lastAckedIntent) {
+    while (this.ring.length > 0 && (this.ring[0].seq <= this.lastAckedIntent ||
+      opts?.committed?.some(r => r.intent === this.ring[0].seq))) {
       this.ring.shift()
       dropped++
     }
