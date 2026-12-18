@@ -346,7 +346,7 @@ const ZONES = [
   [0.06, 0.24, 0.44, 0.74, 0.10, 0.90], [0.29, 0.69, 0.14, 0.66, 0.00, 0.18], [0.29, 0.69, 0.14, 0.66, 0.82, 1.00],
 ]
 const PANEL_PARTS = [1, 2, 3, 4, 5, 6]
-const BODY = 0, COCKPIT = 10, GLASS = 11
+const BODY = 0, COCKPIT = 10, GLASS = 11, LAMPS_FRONT = 12
 const IN_BOX = 0.85, BOX_REACH = 2
 /** What a person would see go wrong when a mesh car loses a panel or a pane: every fault, in words. */
 const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
@@ -561,6 +561,13 @@ const faceSet = (index) => {
   const cut = decodeHuskPack(packHusk(readGlbParts(glb(cutNodes)), manifest))
   assert.deepEqual(bindingFaults(cut, { panes: 3 }), [])
   assert.deepEqual(cut.header.bindings.panes.map((p) => [p.part, p.source, p.zoneName]), [['pane_windscreen', 'node', 'front'], ['pane_rear', 'node', 'rear'], ['pane_left_rear_door', 'node', 'left']])
+  // A lamp's clear cover is glass with no window (#1970): its name says left, yet the left window's crack must not reach it.
+  const covered = decodeHuskPack(packHusk(readGlbParts(glb([...cutNodes, at('pane_lamp_left', (u, v) => [1.9 + 0.05 * v, 0.6 + 0.1 * v, -0.8 + 0.2 * u])])), manifest))
+  assert.deepEqual(covered.header.bindings.panes, cut.header.bindings.panes, 'a lamp cover adds no pane')
+  const covers = covered.levels.map((l) => l.parts.find((p) => p.name === 'pane_lamp_left'))
+  assert.deepEqual(covers.map(Boolean), [true, true, false, false, false], 'a lamp cover goes where panes turn opaque')
+  for (const p of covers.slice(0, 2)) assert.deepEqual([p.kind, p.ranges], ['glass', [[LAMPS_FRONT, -1, 0, p.index.length]]])
+  ok('a lamp cover draws as clear glass near, belongs to no window, and is gone from level 2')
   ok(`cut panes: ${cut.header.bindings.panes.map((p) => `${p.part} -> ${p.zoneName}`).join(', ')}`)
 }
 
@@ -963,6 +970,25 @@ const faceSet = (index) => {
   for (const i of index) if (vertex[i * 9 + 7] === 0.5) rim.add(Math.round(vertex[i * 9 + 6] * n) % n)
   assert.equal(rim.size, n, 'keep all projected rim points through phone reduction')
   assert.ok(index.length < lamp.indices.length, 'other vertices still simplify')
+  // A pinned point on a UV seam is several vertices. The copy in a scrap of a chart may go as long as the point stays (#1970).
+  const torn = [], faces = [], pins = [...lamp.extras.nearPins]
+  for (let r = 0; r < rows; r++) for (let c = 0; c < n; c++) { const a = r * (n + 1) + c, b = a + n + 1; faces.push(a, b, a + 1, a + 1, b, b + 1) }
+  for (let i = 0; i < lamp.positions.length / 3; i++) torn.push(...[0, 1, 2].map((k) => lamp.positions[i * 3 + k] * 40), 1, 0, 0, lamp.uvs[i * 2], lamp.uvs[i * 2 + 1], 0)
+  for (const pin of lamp.extras.nearPins) {
+    const face = faces.indexOf(pin) - faces.indexOf(pin) % 3
+    for (let j = 0; j < 3; j++) {
+      const from = faces[face + j]
+      faces[face + j] = torn.length / 9
+      if (from === pin) pins.push(torn.length / 9)
+      torn.push(...torn.slice(from * 9, from * 9 + 6), j === 1 ? 0.4 : 0.1, j === 2 ? 0.4 : 0.1, 0)
+    }
+  }
+  const part = { name: lamp.name, kind: 'paint', vertex: Float32Array.from(torn), index: Uint32Array.from(faces), frame: null, nearPins: pins }
+  const [near] = buildLevels([part], [{ level: 1, body: 500 }])[0].parts
+  const points = (p, of) => new Set(Array.from(of, (i) => p.vertex.slice(i * 9, i * 9 + 3).join()))
+  const left = points(near, near.index)
+  assert.ok(near.nearPins.length < pins.length, 'this reduction does drop seam copies')
+  assert.ok([...points(part, pins)].every((p) => left.has(p)), 'and every pinned point is still there')
   parts.at(-1).extras.nearPins = [lamp.positions.length / 3]
   assert.throws(() => packHusk(parts, manifest), /nearPins/)
   ok('the pinned projector rim stays round in the phone pack')

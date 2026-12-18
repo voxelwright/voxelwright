@@ -9,7 +9,8 @@
 // origin at the middle of the `outside` node's box, on the lowest default tyre bottom (the manifest's y 0 is the body's
 // lowest vertex, the tyres hang below it). Node names decide the part: `outside` (paint, colour + normal map, clear
 // coat), `cabin` (its own colour, no coat), `pane_*` (glass), `lamp_*` (a lamp cut out as its own part, drawn as paint
-// is). The vertex's ninth float is the part kind.
+// is), `pane_lamp_*` (the clear cover over a lamp cut into the body, gone from level 2). The vertex's ninth float is
+// the part kind.
 //
 // Mask map (#961): an RGBA8 PNG on the colour texture's UVs, R glass, G head lamp, B tail lamp, A reflector, named by
 // the part's material as `extras.maskTexture` (a glTF texture info) or as an image called `<node>_mask`. The pack keeps
@@ -55,7 +56,7 @@ import { PACK_VERTEX_FLOATS, vertexTangentFrames, wheelArchFit, writeContainer }
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
-import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, lampCover, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
 import { windowFields } from './husk-windows.mjs'
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
@@ -187,7 +188,10 @@ function simplifyPart(part, target, near, trim = false) {
   let used = 0
   for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
   if (pins?.length) {
-    if (pins.some(i => to[i] < 0)) throw new Error(`${part.name}: reduction discarded pinned vertices`)
+    // A point on a UV seam is several vertices. A copy in a scrap of a chart may go as long as another still holds the point.
+    const place = (i) => `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`, gone = pins.filter((i) => to[i] < 0)
+    const kept = gone.length ? new Set(Array.from(new Set(idx), place)) : null
+    if (gone.some((i) => !kept.has(place(i)))) throw new Error(`${part.name}: reduction discarded pinned points`)
     if (idx.length / 3 > target * BUDGET_SLACK) throw new Error(`${part.name}: pinned mesh exceeds its triangle budget`)
   }
   const vertex = new Float32Array(used * F), frame = part.frame ? new Float32Array(used * 9) : null
@@ -212,7 +216,9 @@ export function buildLevels(parts, levels = HUSK_LEVELS) {
       const total = group.reduce((a, p) => a + p.index.length / 3, 0)
       for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total)), b.level <= 1, b.trim > 0))
     }
-    const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
+    const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'),
+      // Coarse levels draw panes as opaque dark parts, which would black out the lamp under a clear cover.
+      glass = parts.filter((p) => p.kind === 'glass' && !(b.level >= 2 && lampCover(p.name)))
     const trim = b.trim ? paint.filter((p) => p.name !== 'outside') : []
     if (trim.length) {
       // What little trim leaves over goes back to the shell.
