@@ -11,6 +11,8 @@
 //   7. Smoke drawn small (#1878), in a picture a quarter does not divide: as thick at the right and bottom edges as
 //      beside them, not over posts and slanting rails in front of it that are thinner than one of its pixels, whole in
 //      a gap as thin between near things, and as reactive for TAA where billows glow as they are at full size.
+//   8. Debris at night is not black (#1658): a crumb is no darker than the march's night fill leaves the stuff it broke
+//      off, a street lamp lights it, and the moon does. In daylight the night colours change nothing.
 //
 //   node engine/test/effects-compositing.mjs            (frames: COMPOSITING_FRAMES=before|after writes
 //                                                         engine/test/out/compositing/<scene>-<tag>.png)
@@ -452,10 +454,54 @@ const FAR_Z = ${FAR.toFixed(1)};
       return seen
     })()
 
-    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, thick, glow, frames }
+    // ── 8. Debris at night ──
+    const night = await (async () => {
+      const { createLocalLights } = await import('/page/lights.ts')
+      const albedo = [0.6, 0.25, 0.15], fill = [0.08, 0.118, 0.21], sun = [0.3, 0.8, 0.5]
+      const size = [480, 270]
+      const view = look([0, 20, 0], [40, 12, 0])
+      const lamps = createLocalLights(device)
+      lamps.beginFrame(view, 0, 0, 0, 'high', 1, 0)
+      lamps.addPoint(32, 24, 0, 12, 9, 5, 80, 24, 0, 10)
+      lamps.finishFrame()
+      const shot = async (options, light) => {
+        const c = await crumbs(device, FORMAT, options)
+        c.light(sun, ...light)
+        // Thrown nowhere, on ground far below: the picture is the same cubes in every shot.
+        const roll = Math.random
+        let seed = 7
+        Math.random = () => (seed = (seed * 48271) % 2147483647) / 2147483647
+        c.burst([40, 12, 0], 6, 60, albedo, 1.6, 8, 0)
+        Math.random = roll
+        c.step(1 / 60, () => -1000)
+        const to = target(size)
+        const enc = device.createCommandEncoder()
+        backdrop(enc, to, view, [], [0, 0, 0])
+        c.draw(enc, to, view)
+        device.queue.submit([enc.finish()])
+        const px = await readColor(to)
+        const lit = []
+        for (let i = 0; i < size[0] * size[1]; i++) if (lum(px, i) > 1e-5 || px[i * 4] > 1e-5) lit.push(lum(px, i))
+        lit.sort((a, b) => a - b)
+        if (wantFrames) frames[`night-${Object.keys(frames).length}`] = await png(px, size)
+        return { px: lit.length, low: lit[0] ?? 0, mean: lit.reduce((a, b) => a + b, 0) / (lit.length || 1) }
+      }
+      const dark = [0, 0]
+      const floor = 0.2126 * albedo[0] * fill[0] + 0.7152 * albedo[1] * fill[1] + 0.0722 * albedo[2] * fill[2]
+      return {
+        floor,
+        night: await shot(undefined, [...dark, [0, 0, 0], fill]),
+        lamp: await shot({ localLights: lamps.buffer }, [...dark, [0, 0, 0], fill]),
+        moon: await shot(undefined, [...dark, [0.2, 0.26, 0.4], fill]),
+        day: await shot(undefined, [1, 1]),
+        dayAfterNight: await shot(undefined, [1, 1, [0.2, 0.26, 0.4], fill]),
+      }
+    })()
+
+    return { billowNoise, tongueNoise, order, settled, skid, bounce, spark, thick, glow, night, frames }
   }, !!tag)
 
-  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark, thick, glow } = r
+  const { billowNoise: bn, tongueNoise: tn, order, settled, skid, bounce, spark, thick, glow, night } = r
   check(bn.covered > 2000 && bn.across <= 2 * bn.along + 0.002,
     `billow noise holds across the anchor line (mean |Δlum| across x=192 ${bn.across.toFixed(4)}, beside it ${bn.along.toFixed(4)}, over ${bn.covered} px)`)
   check(tn.covered > 300 && tn.across <= 2 * tn.along + 0.002,
@@ -485,6 +531,13 @@ const FAR_Z = ${FAR.toFixed(1)};
   // (A tenth of the patches may differ: the cracks and edges a half-size picture draws coarser. On the mean it is the same.)
   check(glowing.length >= 3 && glowing.every((x) => x.less < 0.1 && x.more < 0.1 && Math.abs(x.mean) < 0.02),
     `billows drawn small are as reactive as at full size (${glow.map((x) => `${x.at} s 1/${x.step}: ${pc(x.less)} of ${x.on} patches under, ${pc(x.more)} over, ${x.mean.toFixed(3)} on the mean`).join('; ')})`)
+
+  // The darkest shade a burst gives is 0.75 of the colour: that much of the night fill is the least a cube may show.
+  check(night.night.px > 200 && night.night.low >= 0.7 * night.floor,
+    `debris at night is no darker than the night fill leaves its stuff (darkest ${night.night.low.toFixed(4)}, the fill on it ${night.floor.toFixed(4)}, over ${night.night.px} px)`)
+  check(night.lamp.mean > 2 * night.night.mean, `a street lamp lights it (mean ${night.night.mean.toFixed(3)} without, ${night.lamp.mean.toFixed(3)} with)`)
+  check(night.moon.mean > 1.1 * night.night.mean, `and the moon does (mean ${night.night.mean.toFixed(3)} without, ${night.moon.mean.toFixed(3)} with)`)
+  check(Math.abs(night.day.mean - night.dayAfterNight.mean) < 0.002, `in daylight the night colours change nothing (mean ${night.day.mean.toFixed(3)} and ${night.dayAfterNight.mean.toFixed(3)})`)
 
   if (tag) {
     mkdirSync(outDir, { recursive: true })

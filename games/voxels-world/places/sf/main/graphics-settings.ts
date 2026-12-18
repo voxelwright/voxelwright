@@ -244,6 +244,8 @@ export interface GraphicsSettingsDeps {
   readonly onWakeEggsAudio?: () => void
   /** Called whenever the active graphics quality tier settles or changes (e.g. to lazy-mount `hw-ui` when leaving `min`, #1573). */
   readonly onTierChanged?: (tier: QualityTier, spec: QualitySpec) => void
+  /** Sets each pass the applied settings added once (#1658). `covered` answers whether the notice is still up. */
+  readonly warmNewPasses?: (covered: () => boolean) => Promise<unknown>
   readonly onUpscaleModeChanged?: (mode: UpscaleMode) => void
   /** Propagates Track C character PBR LOD tier (`'low' | 'med' | 'high'`) to `characters.ts` (#1600). */
   readonly onCharPbrLod?: (lod: CharPbrLod) => void
@@ -710,6 +712,13 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     if (isLost()) {
       setSettingsApplying(false)
       return 'failed'
+    }
+    // Under the notice, within the same deadline, so play does not pay the new passes' first use.
+    if (deps.warmNewPasses) {
+      let covered = true
+      await withTimeout(deps.warmNewPasses(() => covered && gen === settingsApplyGen))
+      covered = false
+      if (gen !== settingsApplyGen) return 'superseded'
     }
     // Let one rendered frame submit with the newly warmed pipelines and wait briefly for the GPU queue to drain.
     const painted = await withTimeout(waitForPaint())

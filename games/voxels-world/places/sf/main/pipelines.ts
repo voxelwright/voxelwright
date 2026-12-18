@@ -214,6 +214,9 @@ export interface ShaderWarmupStatus {
   readonly warmupFrames: number
   /** First-5-minute effect groups covered by hidden warmup frames (#1610). */
   readonly warmupCoveredEffects: readonly HiddenWarmupEffect[]
+  readonly coldDrawLabels: readonly string[]
+  /** Pipelines made but not yet set on any pass (`pipeline-registry`). */
+  readonly undrawnLabels: readonly string[]
 }
 
 export interface PipelinesController {
@@ -322,6 +325,8 @@ export interface PipelinesController {
   registerWarmupProvider(provider: ShaderWarmupProvider): () => void
   warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void>
   runHiddenWarmup(): Promise<HiddenWarmupResult>
+  /** After a tier change: makes that tier's passes and draws every registered one once on hidden targets (#1658). */
+  rewarmPasses(covered?: () => boolean): Promise<unknown>
   markTier2OverlaysExpected(): void
   setTier2OverlaysWarm(p: Promise<unknown>): void
   markShadersReady(deferMarkReady?: boolean): void
@@ -595,7 +600,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           createRestirDI(device, restirOptions(halfInitMax, m))
             .catch((e) => { console.warn('restir init failed:', e); return null }))
       : Promise.resolve<RestirDIPass | null>(null),
-    eagerAll ? import('../../../../../engine/page/crumbs.ts').then(({ crumbs }) => crumbs(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Crumbs | null>(null),
+    eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/crumbs.ts')]).then(([m, { crumbs }]) => crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: m.localLights.buffer })) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../../../../../engine/page/puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
     eagerAll ? import('../../../../../engine/page/water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
     eagerAll ? import('../../../../../engine/page/under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),
@@ -793,7 +798,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     },
   }
   const prewarm = createFirst5mPrewarm(warmupContext, isWebKitUa)
-  const { runHiddenWarmup, markTier2OverlaysExpected, setTier2OverlaysWarm } = prewarm
+  const { runHiddenWarmup, rewarmPasses, markTier2OverlaysExpected, setTier2OverlaysWarm } = prewarm
   const warmup = createSecondaryWarmup(warmupContext, runHiddenWarmup)
   const { shaders, markShadersReady, markShadersReadyFinal, registerWarmupProvider, startSecondaryWarmup, warmActiveShadersBehindLoader } = warmup
 
@@ -935,6 +940,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     registerWarmupProvider,
     warmActiveShadersBehindLoader,
     runHiddenWarmup,
+    rewarmPasses,
     markTier2OverlaysExpected,
     setTier2OverlaysWarm,
     markShadersReady,

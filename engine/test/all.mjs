@@ -225,6 +225,7 @@ let checks = [
   ['golden-hour-skyline', 'node', ['test/golden-hour-skyline.mjs'], true],
   ['effects-reset-flash', 'node', ['test/effects-reset-flash.mjs'], true],
   ['effects-compositing', 'node', ['test/effects-compositing.mjs'], true],
+  ['warm-sweep', 'node', ['test/warm-sweep.mjs'], true],
   ['keys', 'node', ['test/keys.mjs'], false],
   ['ui-gates', 'node', ['../games/voxels-world/test/ui-gates.mjs'], false, here, { noCore: true }],
   ['bayos', 'node', ['../games/voxels-world/test/bayos.mjs'], false, here, { noCore: true }],
