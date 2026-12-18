@@ -1,18 +1,18 @@
 // Builds the opening mission's clips (#1972). Raw takes are kept in ~/.village/engine/sound/ai-raw/intro, keyed by what
 // was asked for, so a second run costs nothing and only a changed entry is asked for again.
 //
-//   node engine/sound/intro-audio.mjs score [--id bridge,hide] [--force] [--dry-run]
-//   node engine/sound/intro-audio.mjs voices [--id call-0,mack-core] [--force]     what it would ask for, and the cost
-//   node engine/sound/intro-audio.mjs voices --spend [--max-calls 100]             asks the speech model (paid)
+//   node games/voxels-world/sound/intro-audio.mjs score [--id bridge,hide] [--force] [--dry-run]
+//   node games/voxels-world/sound/intro-audio.mjs voices [--id call-0,mack-core] [--force]     what it would ask for, and the cost
+//   node games/voxels-world/sound/intro-audio.mjs voices --spend [--max-calls 100]             asks the speech model (paid)
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { extractAudioFromInteraction, generateLyriaClip, probeDuration, resolveApiKey } from './generate-ai-audio.mjs'
+import { extractAudioFromInteraction, generateLyriaClip, probeDuration, resolveApiKey } from '../../../engine/sound/generate-ai-audio.mjs'
 import { INTRO_BPM, INTRO_CAST, INTRO_SCORE, MACK_LINES } from './intro-catalog.mjs'
 
-const root = new URL('../..', import.meta.url).pathname
+const root = new URL('../../..', import.meta.url).pathname
 const PACK = join(root, 'engine/page/sound/ai')
 const RAW = join(homedir(), '.village/engine/sound/ai-raw/intro')
 const TABLE = join(root, 'games/voxels-world/places/sf/intro/clips.ts')
@@ -58,7 +58,7 @@ function readTable() {
 
 function writeTable(table) {
   const sorted = Object.fromEntries(Object.entries(table).map(([k, v]) => [k, Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1)))]))
-  writeFileSync(TABLE, `// Made by engine/sound/intro-audio.mjs: do not edit. Each clip under engine/page/sound/ai/, its length, its loudest
+  writeFileSync(TABLE, `// Made by games/voxels-world/sound/intro-audio.mjs: do not edit. Each clip under engine/page/sound/ai/, its length, its loudest
 // peak (dBFS) and its loudness (LUFS). \`loop\` is how much of it goes round; \`words\` is what a voice says.
 export interface IntroClip { file: string; version: string; seconds: number; peak: number; lufs: number; source: string; loop?: number; words?: string }
 export const INTRO_CLIPS: { score: Record<string, IntroClip>; voice: Record<string, IntroClip> } = /*json*/${JSON.stringify(sorted, null, 2)}/*end*/
@@ -93,7 +93,7 @@ async function score(ids, force, dry) {
 
 /** Every line of the mission that is spoken: its name, who says it, what it is heard through. */
 export async function introLines() {
-  const { LINES, lineId } = await import('../../games/voxels-world/places/sf/intro/radio.ts')
+  const { LINES, lineId } = await import('../places/sf/intro/radio.ts')
   const act = Object.entries(LINES).flatMap(([cue, lines]) => lines.map(([who, words], i) => ({ id: lineId(cue, i), who, words, over: INTRO_CAST[who].over })))
   return [...act, ...Object.entries(MACK_LINES).map(([id, words]) => ({ id: 'mack-' + id, who: 'Mack', words, over: 'room' }))]
 }
@@ -167,5 +167,5 @@ if (process.argv[1] === new URL(import.meta.url).pathname) {
     if (!Number.isInteger(most) || most < 0 || most > MOST_CALLS) throw new Error(`--max-calls is a whole number from 0 to ${MOST_CALLS}`)
     await voices(ids, force, args.includes('--spend'), most)
   } else if (args[0] === 'score') await score(ids, force, args.includes('--dry-run'))
-  else console.log('node engine/sound/intro-audio.mjs score|voices [--id a,b] [--force] [--dry-run | --spend [--max-calls n]]')
+  else console.log('node games/voxels-world/sound/intro-audio.mjs score|voices [--id a,b] [--force] [--dry-run | --spend [--max-calls n]]')
 }

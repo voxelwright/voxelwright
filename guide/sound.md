@@ -395,16 +395,16 @@ Pass `?audio=synth` (or toggle **Google AI (Lyria)** vs **Procedural Synth** in 
 
 ## The opening mission's voices and score
 
-Act 0 has its own clips in `engine/page/sound/ai/intro/` (#1972). `engine/sound/intro-catalog.mjs` says what each one is, `engine/sound/intro-audio.mjs` makes them and writes the table the game reads (`games/voxels-world/places/sf/intro/clips.ts`). Every clip peaks at or under -12 dBFS. The builder refuses a louder one.
+Act 0 has its own clips in `engine/page/sound/ai/intro/` (#1972). `games/voxels-world/sound/intro-catalog.mjs` says what each one is, `games/voxels-world/sound/intro-audio.mjs` makes them and writes the table the game reads (`games/voxels-world/places/sf/intro/clips.ts`). Every clip peaks at or under -12 dBFS. The builder refuses a louder one.
 
 - **Score** (`intro/score.ts`): Lyria 3 sections in D minor at 120 BPM that follow the chase's beats: a muted bass on the bridge, the full band downtown, almost nothing while hidden, an easy groove once clear, one last chord at delivery. At a smash, a drop or a jump the music gets out of the way and leaves one hit. `moveFor` is the whole table of what happens when.
 - **Voices** (`intro/radio.ts`): a line is found by its words, so a rewritten line loses its old clip. Its caption lasts as long as the clip. A line with no clip is a caption only; the browser's own voice speaks none of the mission's lines. The engine, the score and any station step back while someone talks.
 - **The car's radio** (`scene-music.ts`): a station left playing last visit is held silent during Act 0 and comes back after Mack's scene. A station the player picks meanwhile wins, and the score stops.
 
 ```sh
-node engine/sound/intro-audio.mjs score             # build the score (asks Lyria only for takes it has not kept)
-node engine/sound/intro-audio.mjs voices            # list the lines without a take, and what they would cost
-node engine/sound/intro-audio.mjs voices --spend    # ask Gemini's speech model for them (paid, at most 100 calls)
+node games/voxels-world/sound/intro-audio.mjs score             # build the score (asks Lyria only for takes it has not kept)
+node games/voxels-world/sound/intro-audio.mjs voices            # list the lines without a take, and what they would cost
+node games/voxels-world/sound/intro-audio.mjs voices --spend    # ask Gemini's speech model for them (paid, at most 100 calls)
 node games/voxels-world/test/intro-sound.mjs        # the clips, their peaks, the captions, the score's hand-overs
 ```
 

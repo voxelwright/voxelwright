@@ -1,4 +1,4 @@
-// Made by engine/sound/intro-audio.mjs: do not edit. Each clip under engine/page/sound/ai/, its length, its loudest
+// Made by games/voxels-world/sound/intro-audio.mjs: do not edit. Each clip under engine/page/sound/ai/, its length, its loudest
 // peak (dBFS) and its loudness (LUFS). `loop` is how much of it goes round; `words` is what a voice says.
 export interface IntroClip { file: string; version: string; seconds: number; peak: number; lufs: number; source: string; loop?: number; words?: string }
 export const INTRO_CLIPS: { score: Record<string, IntroClip>; voice: Record<string, IntroClip> } = /*json*/{
