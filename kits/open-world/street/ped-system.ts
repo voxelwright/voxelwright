@@ -65,6 +65,14 @@ import {
 import { rotate, turnOf, type StreetModelsRender } from './models-render.ts'
 import type { StreetWorldGraph } from './world-graph.ts'
 
+/** Pre-impact threat readability (#1812): stepping urgently out of an oncoming car's path raises a defensive flinch,
+ * a close-shave curb wait flinches mildly, and a calm harmless pass stays at a glance only (`0`). */
+export function carYieldFlinch(cy: Pick<RollingCarYield, 'action' | 'urgency'> | null): number {
+  if (!cy) return 0
+  if (cy.action === 'step') return cy.urgency > 0.2 ? Math.min(0.85, 0.30 + cy.urgency * 0.65) : 0
+  return cy.urgency > 0.55 ? Math.min(0.63, (cy.urgency - 0.55) * 1.4) : 0
+}
+
 export interface PedSystemHooks {
   isEnabled: () => boolean
   begin: () => void
@@ -2062,7 +2070,9 @@ export function createPedSystem(
       p.umbrella = pr.rainSheltered ? false : ev.umbrella
       p.time = seconds
       const panicFlinch = panicRole === 'shelter' ? 0.75 * panicEnv : panicRole === 'glance' ? 0.65 * panicEnv : panicRole === 'flee' ? 0.35 * panicEnv : 0
-      p.flinch = Math.max(flinch, hornFlinch, panicFlinch)
+      const cy = pr.mode === 'yield' ? pr.carYield : null
+      const yieldFlinch = carYieldFlinch(cy)
+      p.flinch = Math.max(flinch, hornFlinch, panicFlinch, yieldFlinch)
       p.down = Math.max(down, pr.shockDown)
       p.struck = undefined
       p.glance = glance

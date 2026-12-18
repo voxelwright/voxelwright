@@ -30,6 +30,7 @@ import {
   stepPoseInertializer,
 } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
+import { carYieldFlinch } from '../open-world/street/ped-system.ts'
 import {
   CHAR_LOD1_DIST,
   CHAR_LOD2_DIST,
@@ -702,34 +703,62 @@ const worldPos = (inst, node) => {
     assert.ok(!wheelEmotes.includes(nonEmote), `gameplay clip "${nonEmote}" stays off the emote wheel`)
   }
 
-  // 2. Airborne -> sustained freefall loop -> weighty landing -> sprint interrupt.
+  // 2. Airborne -> sustained freefall loop -> weighty landing -> running landing beat -> sprint interrupt without replay.
   {
     const inst = createAnimInstance(player)
     let t = 0
     // Grounded frame 0
     stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 0, aloft: false }, [0, 0, 0], t)
-    // Stay aloft through jump takeoff (0.3s) and into prolonged freefall (1.1s)
+    // Stay aloft rising/apex (dy >= 0) so initial hop plays Jump, then prolong past jumpSpan into Fall Loop
     let sawAirborne = false, sawFalling = false
     for (let f = 1; f <= 70; f++) {
       t += DT
-      const res = stepCharacterAnim(inst, { at: [0, 20 - f * 0.2, 0], yaw: 0, seed: 3, walking: 0, aloft: true }, [0, 0, 0], t)
+      const y = f < 25 ? f * 0.15 : 3.75 - (f - 25) * 0.05
+      const res = stepCharacterAnim(inst, { at: [0, y, 0], yaw: 0, seed: 3, walking: 0, aloft: true }, [0, 0, 0], t)
       if (res.activeState === 'airborne' && res.activeClipIndex === player.clipAliases.jump) sawAirborne = true
       if (res.activeState === 'falling' && res.activeClipIndex === player.clipAliases.fall) sawFalling = true
     }
-    assert.ok(sawAirborne, 'initial aloft enters airborne jump')
+    assert.ok(sawAirborne, 'initial upward jump enters airborne Jump')
     assert.ok(sawFalling, 'prolonged aloft transitions into looping Fall Loop')
-    // Touchdown enters weighty Soft Landing state
+    // Touchdown while holding sprint plays a snappy running-landing impact beat (~0.20 s) then hands over to locomotion without stalling or replaying
+    let runningLandFrames = 0
+    let resumedLocomotion = false
+    for (let f = 0; f < 24; f++) {
+      t += DT
+      const res = stepCharacterAnim(inst, { at: [0, 0, -f * 0.8], yaw: 0, seed: 3, walking: 1, running: 1, pace: 48, aloft: false }, [0, 0, 0], t)
+      if (res.activeState === 'landing' && res.activeClipIndex === player.clipAliases.land) runningLandFrames++
+      else if (runningLandFrames > 0 && res.activeState === 'locomotion') { resumedLocomotion = true; break }
+    }
+    assert.ok(runningLandFrames >= 8 && runningLandFrames <= 16, `running landing plays crisp impact beat (got ${runningLandFrames} frames)`)
+    assert.ok(resumedLocomotion, 'running landing hands back to locomotion seamlessly')
     t += DT
-    const landRes = stepCharacterAnim(inst, { at: [0, 0, 0], yaw: 0, seed: 3, walking: 0, aloft: false }, [0, 0, 0], t)
-    assert.equal(landRes.activeState, 'landing', 'touchdown after drop enters landing state')
-    assert.equal(landRes.activeClipIndex, player.clipAliases.land, 'landing plays Soft Landing clip')
-    // Sprinting input interrupts landing immediately and consumes it so stopping right after does NOT restart landing!
-    t += DT
-    const sprintRes = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 1, running: 1, pace: 48, aloft: false }, [0, 0, 0], t)
-    assert.equal(sprintRes.activeState, 'locomotion', 'sprint input interrupts landing immediately')
-    t += DT
-    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -1], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
-    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after interrupted landing does not restart landing')
+    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -16], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
+    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after consumed landing does not restart landing')
+
+    // Normal flat-ground jump (~0.26 s aloft) triggers Soft Landing on touchdown
+    const hopInst = createAnimInstance(player)
+    let ht = 0
+    stepCharacterAnim(hopInst, { at: [0, 0, 0], yaw: 0, seed: 4, aloft: false }, [0, 0, 0], ht)
+    for (let f = 1; f <= 16; f++) {
+      ht += DT
+      stepCharacterAnim(hopInst, { at: [0, Math.sin((f / 16) * Math.PI) * 6, 0], yaw: 0, seed: 4, aloft: true }, [0, 0, 0], ht)
+    }
+    ht += DT
+    const hopLand = stepCharacterAnim(hopInst, { at: [0, 0, 0], yaw: 0, seed: 4, aloft: false }, [0, 0, 0], ht)
+    assert.equal(hopLand.activeState, 'landing', 'normal ~0.26 s flat-ground jump triggers Soft Landing')
+
+    // Walking off a ledge (rapid downward drop velY < -18 cells/s) enters Fall Loop directly past grace without 0.67 s of upward Jump
+    const dropInst = createAnimInstance(player)
+    let dtSec = 0, dropY = 60
+    stepCharacterAnim(dropInst, { at: [0, dropY, 0], yaw: 0, seed: 5, aloft: false }, [0, 0, 0], dtSec)
+    let dropEnteredFallAt = -1
+    for (let f = 1; f <= 18; f++) {
+      dtSec += DT
+      dropY -= 0.7 // -42 cells/s downward drop
+      const res = stepCharacterAnim(dropInst, { at: [0, dropY, 0], yaw: 0, seed: 5, aloft: true }, [0, 0, 0], dtSec)
+      if (res.activeState === 'falling') { dropEnteredFallAt = dtSec; break }
+    }
+    assert.ok(dropEnteredFallAt > 0 && dropEnteredFallAt <= 0.25, `rapid ledge drop enters Fall Loop promptly (${dropEnteredFallAt.toFixed(2)}s)`)
 
     // Teleporting while airborne resets continuous airtime so destination does not immediately fall or trigger landing.
     const tpInst = createAnimInstance(player)
@@ -778,7 +807,87 @@ const worldPos = (inst, node) => {
     assert.equal(startle.base.clip, resident.clipAliases.startle, 'startled stationary NPC plays Startle')
 
     const flee = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, flinch: 0.7, walking: 1, running: 1, pace: 32 })
-    assert.equal(flee.state, 'locomotion', 'fleeing NPC keeps running instead of freezing in startle')
+    assert.equal(flee.state, 'locomotion', 'fleeing/evading NPC keeps responsive running legs')
+    assert.equal(flee.upper?.clip, resident.clipAliases.startle, 'evading NPC layers Startle upper-body flinch over running legs')
+
+    // Harmless pass: glance without flinch keeps calm locomotion and turns the skinned head bone toward the car
+    const calmPass = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, flinch: 0, glance: 0.5, walking: 0 })
+    assert.equal(calmPass.state, 'locomotion')
+    assert.equal(calmPass.upper, null, 'harmless pass does not raise defensive flinch arms')
+    const glanceInst = createAnimInstance(resident)
+    stepCharacterAnim(glanceInst, { at: [0, 0, 0], yaw: 0, seed: 5, glance: 0 }, [0, 0, 0], 0)
+    for (let f = 1; f <= 12; f++) stepCharacterAnim(glanceInst, { at: [0, 0, 0], yaw: 0, seed: 5, glance: 0.6 }, [0, 0, 0], f * DT)
+    assert.ok(glanceInst.glanceYaw > 0.35, `skinned character smoothly applies p.glance head turn (got ${glanceInst.glanceYaw.toFixed(2)} rad)`)
+
+    // Car-yield pre-impact flinch mapping: urgent step evades with Startle, close curb wait flinches mildly, calm pass stays glance-only
+    assert.ok(carYieldFlinch({ action: 'step', urgency: 0.6 }) > 0.6, 'urgent evade step triggers defensive flinch (> 0.35 threshold)')
+    assert.ok(carYieldFlinch({ action: 'wait', urgency: 0.85 }) > 0.35, 'close-shave curb wait triggers standing startle flinch')
+    assert.equal(carYieldFlinch({ action: 'wait', urgency: 0.4 }), 0, 'harmless pass at safe curb distance produces zero flinch')
+    assert.equal(carYieldFlinch(null), 0, 'no carYield produces zero flinch')
+
+    // Impact force differentiation (#1812, #1131):
+    // - Light shove (`force < 55` or omitted) keeps locomotion + directional spine reel without flinging hands up.
+    // - Heavy non-knockdown blow (`force >= 55`) plays Unarmed Hit full-body standing or upper-body while moving.
+    const lightShove = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, struck: { t: 0.15, way: [0, 0, 1], force: 32 }, walking: 0 })
+    assert.equal(lightShove.state, 'locomotion', 'light shove stays on locomotion + directional spine reel (#1131)')
+    assert.equal(lightShove.upper, null)
+    const heavyHitStand = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, struck: { t: 0.15, way: [0, 0, 1], force: 70 }, walking: 0 })
+    assert.equal(heavyHitStand.state, 'struck')
+    assert.equal(heavyHitStand.base.clip, player.clipAliases.hitUnarmed, 'heavy unarmed hit standing enters struck Unarmed Hit')
+    const heavyHitMove = chooseClipPlanForPerson(player, {
+      at: [0, 0, 0], yaw: 0, seed: 5, own: true,
+      struck: { t: 0.15, way: [0, 0, 1], force: 70 },
+      walking: 1, pace: 14.5,
+      footMotion: { requested: 14.5, measured: 14.5 },
+      weaponAnim: { tool: 'sixSeven', ads: false, fireAge: Infinity },
+    })
+    assert.equal(heavyHitMove.state, 'locomotion', 'heavy hit while moving preserves responsive legs')
+    assert.equal(heavyHitMove.upper?.clip, player.clipAliases.hitUnarmed, 'heavy hit while moving with low-carried pistol layers Unarmed Hit instead of low-carry Idle')
+
+    // Knockback slide from a heavy blow while standing (requested=0, physics walking=0.45) stays in full-body struck instead of snapping to Idle
+    const heavyKnockSlide = chooseClipPlanForPerson(player, {
+      at: [0, 0, 0], yaw: 0, seed: 5, own: true,
+      struck: { t: 0.12, way: [0, 0, 1], force: 70 },
+      walking: 0.45, pace: 30,
+      footMotion: { requested: 0, measured: 30 },
+      weaponAnim: { tool: 'sixSeven', ads: false, fireAge: Infinity },
+    })
+    assert.equal(heavyKnockSlide.state, 'struck', 'knockback slide from heavy blow with no movement input stays in full-body struck')
+    assert.equal(heavyKnockSlide.base.clip, player.clipAliases.hitUnarmed)
+
+    // Wall-push anti-flicker regression (#1812): sprinting into a wall (`requested=43.2`, `measured` jittering 0.8..1.6)
+    // must settle calmly in Idle instead of flickering Idle <-> Run every frame.
+    {
+      const wallInst = createAnimInstance(player)
+      let t = 0
+      let runFramesAfterBlock = 0
+      let clipChangesAfterBlock = 0
+      let prevClip = -1
+      for (let f = 0; f < 90; f++) {
+        const measured = f % 3 === 0 ? 0.85 : 1.45
+        const xJitter = (f % 2) * 0.02
+        const res = stepCharacterAnim(wallInst, {
+          at: [xJitter, 0, 0], yaw: 0, seed: 5, own: true,
+          walking: 0.15, pace: measured,
+          footMotion: { requested: 43.2, measured },
+        }, [0, 0, 0], t)
+        if (f >= 15) {
+          if (res.activeClipIndex === player.clipAliases.run || res.activeClipIndex === player.clipAliases.sprint) runFramesAfterBlock++
+          if (prevClip >= 0 && res.activeClipIndex !== prevClip) clipChangesAfterBlock++
+          prevClip = res.activeClipIndex
+        }
+        t += DT
+      }
+      assert.equal(runFramesAfterBlock, 0, `sprinting against a wall must never flicker into Run/Sprint (saw ${runFramesAfterBlock} frames)`)
+      assert.equal(clipChangesAfterBlock, 0, `sprinting against a wall must hold steady Idle without clip flicker (saw ${clipChangesAfterBlock} switches)`)
+    }
+
+    // Knockdown with low-carried pistol does NOT flash Hit Reaction Armed on frame 1 and stays locked if weaponAnim clears mid-fall
+    const kdLoco = { gait: 0, aloftFor: 0, backwards: false, prevDown: 0, downPhase: 'none' }
+    const kd1 = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, down: 0.2, weaponAnim: { tool: 'sixSeven', ads: false, fireAge: Infinity } }, null, kdLoco)
+    assert.equal(kd1.base.clip, player.clipAliases.hitUnarmed, 'low-carried pistol knockdown uses Unarmed Hit without 1-frame armed flash')
+    const kd2 = chooseClipPlanForPerson(player, { at: [0, 0, 0], yaw: 0, seed: 5, down: 0.45 }, null, kdLoco)
+    assert.equal(kd2.base.clip, kd1.base.clip, 'knockdown fall clip stays locked if weaponAnim clears mid-fall')
 
     const unarmedFall = chooseClipPlanForPerson(resident, { at: [0, 0, 0], yaw: 0, seed: 5, down: 0.25 }, null, { gait: 0, aloftFor: 0, backwards: false, prevDown: 0, downPhase: 'none' })
     assert.equal(unarmedFall.base.clip, resident.clipAliases.hitUnarmed, 'unarmed knockdown plays Unarmed Hit instead of rifle hit')

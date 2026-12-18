@@ -288,6 +288,8 @@ export interface Person {
   struck?: {
     t: number
     way: readonly [number, number, number]
+    /** Impulse magnitude in cells/s when known (`>= 55` plays a full/upper hit stagger clip; lighter pushes reel directionally, #1131). */
+    force?: number
     steps?: FootPlants
     pronePhase?: number
     /** The planted left shoe in world cells when a driver has room only to turn. */

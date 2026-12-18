@@ -298,7 +298,7 @@ export function person(o: {
   let heading = 0, sentHeading: number | null = null, jump = false, stride = 0, speed = 0, moveSpeed = 0, walking = 0
   let crouching = false, crouchBlend = 0, weaponSpeed: number | null = null
   let downUntil = 0, lying = 0, wasDown = false
-  let gettingUpAt = -1, vaultAt = -1, struckAt = -1, hasVaultAnim = false
+  let gettingUpAt = -1, vaultAt = -1, struckAt = -1, struckForce = 0, hasVaultAnim = false
   const struckWay: [number, number, number] = [0, 0, -1]
   const VAULT_DURATION = 1.15
   const GETUP_DURATION = 1.65
@@ -432,7 +432,7 @@ export function person(o: {
       }
     }
     const struckAge = struckAt >= 0 ? now - struckAt : -1
-    const struckOut = struckAge >= 0 && struckAge < STRUCK_DURATION ? { t: struckAge, way: [struckWay[0], struckWay[1], struckWay[2]] as const } : undefined
+    const struckOut = struckAge >= 0 && struckAge < STRUCK_DURATION ? { t: struckAge, way: [struckWay[0], struckWay[1], struckWay[2]] as const, force: struckForce } : undefined
     const vaultAge = vaultAt >= 0 ? now - vaultAt : -1
     const vaultingOut = vaultAge >= 0 && vaultAge < VAULT_DURATION ? { t: vaultAge, duration: VAULT_DURATION } : undefined
     const getUpAge = gettingUpAt >= 0 ? now - gettingUpAt : -1
@@ -739,7 +739,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; struckForce = 0; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -812,6 +812,7 @@ export function person(o: {
         // bumps settle cleanly without throwing arms or chaining staggers (#1132).
         if (mag >= 24) {
           struckAt = playClock.now() / 1000
+          struckForce = mag
           struckWay[0] = speed[0] / mag
           struckWay[1] = speed[1] / mag
           struckWay[2] = speed[2] / mag

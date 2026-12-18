@@ -20,8 +20,14 @@ export const RAGDOLL_IN_SECONDS = 0.1
 export const RAGDOLL_OUT_SECONDS = 0.35
 /** Seconds off the ground before the jump clip takes the body: running down a stepped slope leaves the feet for a frame or two. */
 export const ALOFT_GRACE_SECONDS = 0.14
-/** Minimum continuous airtime (seconds) required to trigger a weighty landing absorption clip on touchdown. */
-export const LANDING_MIN_ALOFT = 0.28
+/** Minimum continuous airtime (seconds) required to trigger a weighty landing absorption clip on touchdown (covers normal flat jumps ~0.26s while ignoring curb/slope steps). */
+export const LANDING_MIN_ALOFT = 0.22
+/** Downward vertical velocity (world cells/s; 10 cells/s = 1 m/s) at which an airborne body enters `Fall Loop` immediately instead of playing upward `Jump`. */
+export const FALL_DESCEND_SPEED = -18
+/** Snappy impact-absorption beat (seconds) played at elevated rate when landing directly into a run/sprint without killing movement control. */
+export const LANDING_RUN_BEAT = 0.20
+/** Impulse magnitude (cells/s) above which a non-knockdown impact escalates from directional spine reel (#1131) to the hit-stagger clip. */
+export const HEAVY_STRUCK_FORCE = 55
 
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
@@ -81,6 +87,7 @@ export type AnimStateId =
   | 'inCar'
   | 'struckProne'
   | 'struckCatch'
+  | 'struck'
   | 'carEntry'
   | 'vault'
   | 'getUp'
@@ -122,10 +129,14 @@ export interface LocoState {
   heldPosition?: boolean
   /** Seconds off the ground in a row. */
   aloftFor: number
+  /** Smoothed vertical root velocity (world cells/s; negative = falling downward). */
+  velY?: number
   /** Remaining seconds of touchdown landing absorption playback (`land` clip). */
   landingRem?: number
   /** Active landing clip duration clamp (seconds). */
   landingDur?: number
+  /** Locked clip index for the current `knockdownFall` so mid-fall weapon holstering never flashes between armed and unarmed clips. */
+  downFallClip?: number
   /** Continuous calm unarmed standing time (seconds), used to trigger deterministic idle fidgets. */
   idleFor?: number
   /** Active idle fidget clip index (`-1` when in base `idle`). */
@@ -286,9 +297,13 @@ export function resolveWeaponLayerClip(asset: CharacterAsset, wa: PersonWeaponAn
 /** Resolves optional upper-body combat or emote overlay. */
 function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
   const { asset, person: p, deps } = ctx
+  let lowCarryFallback: ClipChoice | null = null
   if (p.weaponAnim) {
     const w = resolveWeaponLayerClip(asset, p.weaponAnim, !!p.own)
-    if (w) return w
+    if (w) {
+      if (!w.lowCarry) return w
+      lowCarryFallback = w
+    }
   }
   if (p.moveName) {
     // By its exact name or canonical key, as it is borrowed: part of a name is no name (`fire` is not "Pistol Fire Right Hand").
@@ -296,7 +311,7 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
     if (named >= 0) {
       const looping = p.move?.move.loop === true || p.move?.move.hold === true
       // Played once, it is over: the last frame is not held for as long as the name stays set (#1968).
-      if (!looping && p.move && p.move.t >= asset.clips[named].duration) return null
+      if (!looping && p.move && p.move.t >= asset.clips[named].duration) return lowCarryFallback
       // Played once, the frame shown is the one its move's age says, so one told late or started again is in step.
       return { clip: named, loop: looping, rate: 1, ...(!looping && p.move ? { drivenTime: p.move.t } : {}) }
     }
@@ -306,7 +321,23 @@ function resolveUpperAction(ctx: AnimGraphContext): ClipChoice | null {
     const filmIdx = pickClipAlias(asset, 'film', 'phoneRead')
     if (filmIdx >= 0) return { clip: filmIdx, loop: true, rate: 1 }
   }
-  return null
+  // Heavy non-knockdown impact while moving layers upper-body hit recoil over responsive feet; lighter pushes keep directional spine reel (#1131).
+  if (p.struck && (p.struck.force ?? 0) >= HEAVY_STRUCK_FORCE && p.struck.pronePhase === undefined && !p.struck.catchAt && (p.down ?? 0) <= 0.05 && p.struck.t < 0.78 && (p.walking ?? 0) > 0.12) {
+    const heavyArmed = Boolean(p.weaponAnim?.tool && (p.weaponAnim.ads || weaponAnimFamilyOf(p.weaponAnim.tool) === 'rifle'))
+    const hitIdx = heavyArmed
+      ? pickClipAlias(asset, 'hitArmed', 'hitUnarmed')
+      : (asset.clipAliases.hitUnarmed ?? -1)
+    if (hitIdx >= 0) {
+      const dur = asset.clips[hitIdx].duration
+      return { clip: hitIdx, loop: false, rate: 1, maxTime: dur, drivenTime: Math.min(dur, Math.max(0, p.struck.t * 1.15)) }
+    }
+  }
+  // Startled pedestrians evading a vehicle or blast keep responsive running legs with defensive raised arms.
+  if ((p.flinch ?? 0) > 0.35 && (p.walking ?? 0) > 0.12 && !p.crouching) {
+    const startleIdx = asset.clipAliases.startle
+    if (startleIdx !== undefined) return { clip: startleIdx, loop: false, rate: 1 }
+  }
+  return lowCarryFallback
 }
 
 // ── Knockdown sub-graph (never scrubs `getUpProne` backwards to fake a fall) ──
@@ -370,7 +401,8 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
     // Coast on a run for its last step. Between motor replies the last
     // speed can sustain a stride, but cannot start one from rest.
     const continuing = !!loco?.gait
-    walking = released ? +(pace > RUN_ENTER_PACE && continuing) : +(pace > 1 && (continuing || !loco?.heldPosition))
+    const enterPace = !continuing && limitedByGround(loco) ? 2.5 : 1
+    walking = released ? +(pace > RUN_ENTER_PACE && continuing) : +(pace > enterPace && (continuing || !loco?.heldPosition))
     running = 0
   }
   const isMoving = walking > 0.12
@@ -529,6 +561,31 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     },
   },
   {
+    id: 'struck',
+    blendDuration: COMBAT_BLEND_SECONDS,
+    transitionMode: 'inertialize',
+    evaluate: ({ asset, person }) => {
+      const st = person.struck
+      if (!st || (st.force ?? 0) < HEAVY_STRUCK_FORCE || st.pronePhase !== undefined || st.catchAt || (person.down ?? 0) > 0.05 || st.t >= 0.78) return null
+      // Only defer to locomotion+upper-body when the character is actively moving by intent (not sliding backward from the blow).
+      const wantsMove = person.footMotion ? person.footMotion.requested > 2 : (person.walking ?? 0) > 0.12
+      if (wantsMove) return null
+      const heavyArmed = Boolean(person.weaponAnim?.tool && (person.weaponAnim.ads || weaponAnimFamilyOf(person.weaponAnim.tool) === 'rifle'))
+      const c = heavyArmed
+        ? pickClipAlias(asset, 'hitArmed', 'hitUnarmed')
+        : (asset.clipAliases.hitUnarmed ?? -1)
+      if (c < 0) return null
+      const dur = asset.clips[c].duration
+      return {
+        state: 'struck',
+        base: { clip: c, loop: false, rate: 1, maxTime: dur, drivenTime: Math.min(dur, Math.max(0, st.t * 1.15)) },
+        upper: null,
+        blendDuration: COMBAT_BLEND_SECONDS,
+        transitionMode: 'inertialize',
+      }
+    },
+  },
+  {
     id: 'carEntry',
     blendDuration: CLIP_BLEND_SECONDS,
     transitionMode: 'inertialize',
@@ -648,10 +705,15 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       }
 
       // Falling (`down` increasing 0.05 -> 0.85): play a real forward hit/fall clip instead of scrubbing `getUpProne` backwards.
-      // Unarmed characters prefer `hitUnarmed` so they never grip an invisible rifle during a stagger.
-      const fallClip = person.weaponAnim?.tool
-        ? pickClipAlias(asset, 'hitArmed', 'fall', 'hitUnarmed', 'hit')
-        : pickClipAlias(asset, 'hitUnarmed', 'fall', 'hitArmed', 'hit')
+      // Only use `hitArmed` for actively raised rifles or ADS; lock the chosen clip for the fall so a 1-frame holster never pops it.
+      let fallClip = loco?.downFallClip ?? -1
+      if (fallClip < 0 || fallClip >= asset.clips.length) {
+        const heavyArmed = Boolean(person.weaponAnim?.tool && (person.weaponAnim.ads || weaponAnimFamilyOf(person.weaponAnim.tool) === 'rifle'))
+        fallClip = heavyArmed
+          ? pickClipAlias(asset, 'hitArmed', 'fall', 'hitUnarmed', 'hit')
+          : pickClipAlias(asset, 'hitUnarmed', 'fall', 'hitArmed', 'hit')
+        if (loco) loco.downFallClip = fallClip
+      }
       if (fallClip >= 0) {
         return {
           state: 'knockdownFall',
@@ -822,8 +884,9 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       if (!person.aloft || (loco && loco.aloftFor < ALOFT_GRACE_SECONDS)) return null
       const jumpClip = asset.clipAliases.jump
       const fallClip = asset.clipAliases.fall
-      const jumpSpan = jumpClip !== undefined ? Math.min(0.68, asset.clips[jumpClip].duration * 0.72) : 0
-      if (fallClip !== undefined && loco && loco.aloftFor >= ALOFT_GRACE_SECONDS + jumpSpan) {
+      const jumpSpan = jumpClip !== undefined ? Math.min(0.52, asset.clips[jumpClip].duration * 0.56) : 0
+      const descendingDrop = (loco?.velY ?? 0) < FALL_DESCEND_SPEED
+      if (fallClip !== undefined && loco && (descendingDrop || loco.aloftFor >= ALOFT_GRACE_SECONDS + jumpSpan)) {
         return {
           state: 'falling',
           base: { clip: fallClip, loop: true, rate: 1 },
@@ -851,16 +914,29 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
       if (person.aloft || person.crouching || !loco || !(loco.landingRem && loco.landingRem > 0)) return null
       const landClip = asset.clipAliases.land
       if (landClip === undefined) return null
-      // Sprinting/running input interrupts landing recovery immediately and consumes the remaining timer so releasing sprint never restarts it.
+      const dur = loco.landingDur ?? asset.clips[landClip].duration
+      const elapsed = Math.max(0, dur - loco.landingRem)
       const reqPace = person.footMotion ? person.footMotion.requested : (person.pace ?? 0)
-      if ((person.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE) {
-        loco.landingRem = 0
-        loco.landingDur = 0
-        return null
+      const sprinting = (person.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE
+      if (sprinting) {
+        // Running/sprinting landing: absorb weight in a crisp ~0.20 s beat at 1.45x rate without stalling momentum,
+        // then consume the remaining timer so stopping right after never restarts the landing clip.
+        if (elapsed >= LANDING_RUN_BEAT) {
+          loco.landingRem = 0
+          loco.landingDur = 0
+          return null
+        }
+        return {
+          state: 'landing',
+          base: { clip: landClip, loop: false, rate: 1.45, maxTime: Math.min(dur, LANDING_RUN_BEAT * 1.45) },
+          upper: resolveUpperAction(ctx),
+          blendDuration: COMBAT_BLEND_SECONDS,
+          transitionMode: 'inertialize',
+        }
       }
       return {
         state: 'landing',
-        base: { clip: landClip, loop: false, rate: 1, maxTime: loco.landingDur ?? asset.clips[landClip].duration },
+        base: { clip: landClip, loop: false, rate: 1, maxTime: dur },
         upper: resolveUpperAction(ctx),
         blendDuration: COMBAT_BLEND_SECONDS,
         transitionMode: 'inertialize',
@@ -912,10 +988,11 @@ export function evaluateAnimGraph(
   override?: CharacterClipOverride | null,
   loco?: LocoState | null,
 ): GraphEvaluation {
-  if (loco && (person.down ?? 0) <= 0.05 && (loco.downPhase !== 'none' || (loco.prevDown ?? 0) > 0.05)) {
+  if (loco && (person.down ?? 0) <= 0.05 && (loco.downPhase !== 'none' || (loco.prevDown ?? 0) > 0.05 || (loco.downFallClip ?? -1) >= 0)) {
     // Always clear knockdown history when the character recovers, even if an override or higher-priority state wins.
     loco.downPhase = 'none'
     loco.prevDown = person.down ?? 0
+    loco.downFallClip = -1
   }
   if (asset.clips.length === 0) {
     if (loco) loco.state = 'bind'
