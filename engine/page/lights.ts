@@ -18,8 +18,8 @@
 //     high   (2): up to 48 lights (max 20 street, 14 extra), left+right head and tail lights on nearby cars too,
 //                 diffuse + clearcoat specular + wet asphalt streaks + 2-tap level-1 world occlusion in march.ts
 //                 (compiled only on High via LOCAL_OCCLUDE, skipped on mirror/through-pane rays and past 60 m).
-// The player's car (every living vehicle with its lamps on) has a light at each head and tail lamp on every preset
-// (#1984); other cars have one head and one tail light between their lamps, except near ones on High.
+// The player's car (every living vehicle with its lamps on) has a light at each head and tail lamp on Medium and High
+// (#1984). On Low it, like other cars, has one head and one tail light between its lamps, except near ones on High.
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
@@ -100,12 +100,17 @@ const ROLE_HEAD = 0, ROLE_TAIL = 1, ROLE_REVERSE = 2, ROLE_HAZARD = 3, ROLE_BOOS
 /** One light a car's `addVehicle` emitted this frame, for checks (#1984). World cells. */
 export interface VehicleEmitter {
   readonly role: VehicleLampRole
+  /** Which of the pair it is: the left (-1) or right (1) lamp's own light, or 0 for one that stands for both. */
+  readonly side: -1 | 0 | 1
   /** Where the light starts. */
   readonly at: readonly [number, number, number]
   /** The bottom middle of the car's box, as the caller passed it: which car the light is. */
   readonly base: readonly [number, number, number]
 }
-/** Records kept a frame while `recordVehicleEmitters` is on: role, at, base. */
+/** A record's side of the car, kept above its role in the one number. */
+const SIDE_LEFT = 1 << 4, SIDE_RIGHT = 2 << 4
+const sideBit = (side: number) => (side < 0 ? SIDE_LEFT : SIDE_RIGHT)
+/** Records kept a frame while `recordVehicleEmitters` is on: role and side, at, base. */
 const EMITTER_STRIDE = 7, MAX_EMITTERS = 512
 
 export interface LocalLightsStats {
@@ -694,8 +699,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     vehicleEmitters() {
       const out: VehicleEmitter[] = []
       for (let i = 0; i < emittedCount; i++) {
-        const o = i * EMITTER_STRIDE
-        out.push({ role: LAMP_ROLES[emitted[o]], at: [emitted[o + 1], emitted[o + 2], emitted[o + 3]], base: [emitted[o + 4], emitted[o + 5], emitted[o + 6]] })
+        const o = i * EMITTER_STRIDE, tag = emitted[o]
+        const side = tag >= SIDE_RIGHT ? 1 : tag >= SIDE_LEFT ? -1 : 0
+        out.push({ role: LAMP_ROLES[tag & 15], side, at: [emitted[o + 1], emitted[o + 2], emitted[o + 3]], base: [emitted[o + 4], emitted[o + 5], emitted[o + 6]] })
       }
       return out
     },
@@ -898,7 +904,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       // Skip cars far behind the camera unless their forward beam shines into the view.
       if (!player && behind && (dist > 340 || facingView < 0.25)) return
 
-      carX = bx; carY = by; carZ = bz
+      if (self.recordVehicleEmitters) { carX = bx; carY = by; carZ = bz }
       const lampY = Math.min(height * 0.44, 8.8)
       const tailY = Math.min(height * 0.50, 10.2)
       const baseScore = (player ? 1000 : 120) / (1 + dist * 0.008) * (behind ? 0.45 : 1.0)
@@ -911,9 +917,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const fr = maskAt(1)
       const rl = maskAt(2)
       const rr = maskAt(3)
-      // A light at each lamp for the player's car, and on High for cars near enough to tell them apart; one between
-      // the lamps further off (#1984).
-      const twin = player || (frameQuality === 'high' && dist < frameTier.twinReach)
+      // A light at each lamp for the player's car on Medium and High, and on High for cars near enough to tell them
+      // apart; one between the lamps otherwise, so Low's 12 lights are not taken from the street (#1984).
+      const twin = (player && frameQuality !== 'low') || (frameQuality === 'high' && dist < frameTier.twinReach)
       const latOff = Math.max(3.5, halfWide * 0.68)
 
       // 1. Headlights (low beam & high beam).
@@ -935,8 +941,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const heads = lampAt?.head
         const left = heads?.[0] ?? null, right = heads?.[1] ?? null
         const boxFwd = Math.max(0, halfLen - 2.0)
-        // A car with one marked lamp keeps a single light's strength in it.
-        const power = (low * 6.4 + hi * 4.2) * (twin && (!heads || (left && right)) ? 0.76 : 1.0)
+        // A car with one marked lamp has no place for the other side's light: its one light is lit by that lamp alone.
+        const lone = !!heads && !(left && right)
+        const loneCorner = !lone ? 1 : left ? fl : fr
+        // Each lamp of a pair takes 0.76 of one beam. A lone marked lamp keeps a whole beam's strength, never more than
+        // the pair threw for the same damage.
+        const pairShare = twin && !lone ? 0.76 : 1.0
+        const power = (low * 6.4 + hi * 4.2) * pairShare
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
@@ -954,18 +965,19 @@ export function createLocalLights(device: GPUDevice): LocalLights {
             const toe = side * 0.085
             const sx = dx + rx * toe, sy = dy + ry * toe, sz = dz + rz * toe
             const invS = 1 / (Math.hypot(sx, sy, sz) || 1)
+            const lit = lone ? Math.min(corner, 0.76 * (fl + fr)) : corner
             pushEmit(
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
-              cr * corner, cg * corner, cb * corner, range, dHalf, cosOuter, cosInner,
-              1.0, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD,
+              cr * lit, cg * lit, cb * lit, range, dHalf, cosOuter, cosInner,
+              1.0, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
             )
           }
         } else {
           const oneEyed = Math.abs(fl - fr) > 0.3
           const beamScale = oneEyed ? 0.55 * Math.max(fl, fr) : 0.5 * (fl + fr)
-          if (beamScale > 0.02) {
+          if (beamScale > 0.02 && loneCorner > 0.02) {
             // Between the lamps, or in the one still working.
             const a = left ?? right, b = right ?? left
             const only = oneEyed ? (fr > fl ? right : left) : null
@@ -997,6 +1009,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
+          const lone = !!tails && !(left && right)
+          const loneCorner = !lone ? 1 : left ? rl : rr
           const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const green = braking ? 0.042 : 0.032
@@ -1005,25 +1019,24 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const spec = braking ? 1.35 : 1.05, score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {
             // Each lamp takes half, so the pair throws what the one light between them did.
-            const share = !tails || (left && right) ? 0.5 : 1.0
             for (let side = -1; side <= 1; side += 2) {
               const corner = side === -1 ? rl : rr
               const own = side === -1 ? left : right
               if (corner <= 0.02 || (tails && !own)) continue
               const back = own ? own[0] + TAIL_STAND_OFF : halfLen + 1.2, up = own ? own[1] : tailY, lat = own ? own[2] : latOff * side
-              const power = full * share * corner
+              const power = full * (lone ? Math.min(corner, tailMask) : 0.5 * corner)
               pushEmit(
                 tailUniform, tailCluster,
                 bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
                 d0x * inv0, d0y * inv0, d0z * inv0,
                 power, green * power, 0.012 * power,
                 brakeRange, brakeHalf, 0.44, 0.82,
-                0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
+                0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL | sideBit(side), true,
               )
             }
-          } else {
+          } else if (loneCorner > 0.02) {
             const a = left ?? right, b = right ?? left
-            const back = a && b ? (a[0] + b[0]) * 0.5 + 1.2 : halfLen + 1.2
+            const back = a && b ? (a[0] + b[0]) * 0.5 + TAIL_STAND_OFF : halfLen + 1.2
             const up = a && b ? (a[1] + b[1]) * 0.5 : tailY
             const lat = a && b ? (a[2] + b[2]) * 0.5 : 0
             const power = full * tailMask

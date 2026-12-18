@@ -12,6 +12,7 @@ import { GT_COUPE, outsideAir, sculptCoupeScript } from '../../engine/page/car-s
 import { buildCrashField, crashPointCpu, showCrashGrid, VehicleDeformation } from '../../engine/page/crash-field.ts'
 import { heroBackingStep, heroSupportCovered, heroSurfaceOccupancy } from '../../engine/page/hero-mesh.ts'
 import { clipHeroPlane, heroInstance, remapCoarseClip } from '../../engine/page/hero-vehicle.ts'
+import { huskLampAt } from '../../engine/page/husk-car.ts'
 import { createLocalLights } from '../../engine/page/lights.ts'
 import { puffs } from '../../engine/page/puffs.ts'
 import { read as readTold } from '../../engine/page/told.ts'
@@ -452,11 +453,11 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
   const view = { eye: [0, 20, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
   const lights = createLocalLights(mockDevice)
   const HEADER_FLOATS = 8, CELLS_U32 = 128, ITEMS_BASE = HEADER_FLOATS + CELLS_U32, STRIDE = 16
-  const readEmitted = (quality, lampMask, player = true) => {
+  const readEmitted = (quality, lampMask, player = true, lampAt = null) => {
     writes.length = 0
     lights.beginFrame(view, 0, 0, 0, quality, 1.0, 0.0)
     // Car at (100, 0, 0) facing +x (fwd=[1,0,0], right=[0,0,1], up=[0,1,0]), halfLen=20, halfWide=10, height=14.
-    lights.addVehicle(100, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 20, 10, 14, 1.0, 0.0, 0.0, 0.0, 0.0, player, lampMask)
+    lights.addVehicle(100, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 0, 20, 10, 14, 1.0, 0.0, 0.0, 0.0, 0.0, player, lampMask, lampAt)
     lights.finishFrame()
     const last = writes[writes.length - 1]
     const f32 = new Float32Array(last.buffer)
@@ -516,6 +517,59 @@ console.log('\n5. lights.ts (per-corner lampMask & one-eyed headlight behavior):
     'one broken taillight leaves the other lamp alone, half the rear glow',
   )
   check(zeroTail.length === 0, 'both broken taillights suppress rear glow completely')
+
+  // With lamp positions, as a mesh car's pack carries them (fine cells, left then right), through `huskLampAt` (#1984).
+  const raw = { head: [[72, 24, -28], [72, 24, 28]], tail: [[-76, 28, -30], [-76, 28, 30]] }
+  const packed = huskLampAt(raw)
+  const low = readEmitted('low', undefined, true, packed)
+  check(
+    low.filter((l) => l.dx > 0).length === 1 && low.filter((l) => l.dx < 0).length === 1 && low.every((l) => Math.abs(l.pz) < 1e-4),
+    'low: the player\'s car has one head and one tail light, on the centreline',
+  )
+  for (const [broken, mask, pz] of [['right', [1, 0, 1, 0], -1], ['left', [0, 1, 0, 1], 1]]) {
+    const lit = readEmitted('high', mask, true, packed)
+    check(
+      lit.length === 2 && lit.every((l) => Math.sign(l.pz) === pz && Math.abs(l.pz) > 5),
+      `${broken} lamps broken: the lights that go out are the ${broken} ones (left ${lit.filter((l) => l.pz < 0).length}, right ${lit.filter((l) => l.pz > 0).length})`,
+    )
+  }
+
+  // For the same lamp mask a car never throws more light than it did before #1984. There the pair on each lamp (the
+  // player's car on High) gave every lamp 0.76 of the single beam, the single beam was the mean of the two corners (or
+  // 0.55 of the better one), and the one tail light was the mean of the two rear corners.
+  const HEAD = 6.4, TAIL = 1.15
+  const headBefore = (twin, fl, fr) => {
+    if (twin) return 0.76 * HEAD * (fl + fr)
+    return (Math.abs(fl - fr) > 0.3 ? 0.55 * Math.max(fl, fr) : 0.5 * (fl + fr)) * HEAD
+  }
+  const tailBefore = (rl, rr) => TAIL * 0.5 * (rl + rr)
+  const markings = {
+    two: packed,
+    'the left only': huskLampAt({ head: [raw.head[0], null], tail: [raw.tail[0], null] }),
+    none: null,
+  }
+  const damage = { intact: [1, 1], 'left broken': [0, 1], 'right broken': [1, 0], 'both broken': [0, 0] }
+  const rows = []
+  for (const [way, quality, player] of [['twin', 'high', true], ['not twin', 'low', true], ['not twin, another car', 'medium', false]]) {
+    for (const [marked, lampAt] of Object.entries(markings)) {
+      for (const [state, [l, r]] of Object.entries(damage)) {
+        const lit = readEmitted(quality, [l, r, l, r], player, lampAt)
+        const sum = (ahead) => lit.filter((e) => (ahead ? e.dx > 0 : e.dx < 0)).reduce((a, e) => a + e.cr, 0)
+        const head = sum(true), tail = sum(false), was = { head: headBefore(way === 'twin', l, r), tail: tailBefore(l, r) }
+        const what = `${way}, ${marked} marked, ${state}: head ${head.toFixed(2)} of ${was.head.toFixed(2)}, tail ${tail.toFixed(2)} of ${was.tail.toFixed(2)}`
+        const gone = state === 'both broken' || (marked === 'the left only' && state === 'left broken')
+        const same = marked !== 'the left only' || (way !== 'twin' && state === 'intact')
+        rows.push({
+          what,
+          ok: head <= was.head + 1e-4 && tail <= was.tail + 1e-4 &&
+            (!gone || (head === 0 && tail === 0)) && (gone || (head > 0 && tail > 0)) &&
+            (!same || gone || (Math.abs(head - was.head) < 1e-4 && Math.abs(tail - was.tail) < 1e-4)),
+        })
+      }
+    }
+  }
+  const over = rows.filter((row) => !row.ok)
+  check(rows.length === 36 && over.length === 0, `36 cases of marked lamps and damage throw no more light than before, and none from a broken marked lamp${over.length ? `\n      ${over.map((row) => row.what).join('\n      ')}` : ''}`)
 }
 
 console.log('\n6. puffs.ts (3-stage engine steam -> oil smoke -> fire + charred hulk without out):')

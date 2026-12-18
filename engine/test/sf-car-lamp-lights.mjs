@@ -3,8 +3,8 @@
 // light its lamps emit is read from the lights module's own record (`march.localLights.vehicleEmitters()`, not from
 // pixels). The expected places come from the pack's raw left and right centres through the matrix that draws the mesh
 // (`huskModelMatrix`), not from the arithmetic lights.ts places beams by.
-//   Medium and High: every head, tail and brake light starts within 50 mm of a lamp of its class, and every pack lamp
-//   has one.
+//   Medium and High: every pack lamp has its own head, tail or brake light, the left lamp's on the car's left, starting
+//   within 50 mm of it, and there are no others.
 //   Low: one head and one tail light, within 50 mm of the midpoint of the two lamps in height and fore-aft, and on the
 //   car's centreline.
 // Each model gets a frame from behind, braking, and one from the front.
@@ -222,14 +222,16 @@ try {
             }
             continue
           }
-          for (const e of emitted) {
-            const near = Math.min(...same.map((l) => gap(e.at, l.at)))
-            check(near <= TOLERANCE, `${what}: ${role} light starts ${mm(near)} from its nearest lamp (limit 50 mm)`)
-          }
+          // By side, not by nearest: the lamp mask puts out the light marked left when the left lamp breaks, so that
+          // light must be the one at the pack's left centre, and that centre on the car's left.
           for (const l of same) {
-            const near = Math.min(...emitted.map((e) => gap(e.at, l.at)))
-            check(near <= TOLERANCE, `${what}: ${l.side} ${role} lamp has a light ${mm(near)} from it (limit 50 mm)`)
+            const side = l.side === 'left' ? -1 : 1
+            check(Math.sign(local(l.at)[2]) === side, `${what}: the pack's ${l.side} ${role} centre is on the car's ${l.side}`)
+            const own = emitted.filter((e) => e.side === side)
+            check(own.length === 1, `${what}: one ${l.side} ${role} light (${own.length})`)
+            for (const e of own) check(gap(e.at, l.at) <= TOLERANCE, `${what}: ${l.side} ${role} light starts ${mm(gap(e.at, l.at))} from the ${l.side} lamp (limit 50 mm)`)
           }
+          check(emitted.length === same.length, `${what}: no ${role} light beyond the lamps' own (${emitted.length} for ${same.length})`)
         }
         // Every car's lamp lights, by car: the driven one first, then the others at their distance from the eye.
         const cars = new Map()

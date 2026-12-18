@@ -55,6 +55,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const bx = boxFloor ? boxFloor[0] : at.at[0] - up[0] * halfH
         const by = boxFloor ? boxFloor[1] : at.at[1] - up[1] * halfH
         const bz = boxFloor ? boxFloor[2] : at.at[2] - up[2] * halfH
+        // A summoned car names its mesh in `husk`; a street car woken and taken has only its `modelId` (#1984).
+        const meshId = car.husk?.id ?? car.modelId
         sink.addVehicle(
           bx, by, bz,
           fwd[0], fwd[1], fwd[2],
@@ -62,7 +64,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           up[0], up[1], up[2],
           halfLen, halfWide, car.size[1],
           effHead, brake, rev, 0, boost, isPlayer,
-          mask, car.husk ? huskStreet()?.lampAtFor(car.husk.id) ?? null : null,
+          mask, meshId ? huskStreet()?.lampAtFor(meshId) ?? null : null,
         )
       }
       if (ls.riding && ls.riding.alive && (ls.riding.controls ?? 'drive') === 'drive') {
