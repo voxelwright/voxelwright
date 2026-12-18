@@ -18,7 +18,7 @@ import { DEPTH, FAR, NEAR, shader, viewProjection, type Target } from '../probe/
 import { GLOBALS, GLOBALS_BYTES, SUNLIT, VELOCITY_FORMAT, type Marcher, type OverlayTemporal, type View } from './march.ts'
 import { STYLE_C } from './style.ts'
 import { WIND_SAMPLE_UNIFORM_BYTES, WIND_SAMPLE_WGSL, windFieldBindings, type WindFieldPass } from './wind-field.ts'
-import { createRenderPipelineAsync } from './pipeline-registry.ts'
+import { createRenderPipelineAsync, registerWarmDraw, warmupTargets } from './pipeline-registry.ts'
 
 export const PATCH_TEXELS = 128
 export const CELLS_PER_TEXEL = 5 // 0.5 m per texel
@@ -1081,6 +1081,25 @@ export async function createGrass(device: GPUDevice, format: GPUTextureFormat, m
     }
     maskDirty = true
   }
+
+  registerWarmDraw(device, 'grass', (ctx) => {
+    const meshes = [[bladeVB, bladeSeeds, bladeIB, blade], [stemVB, flowerSeeds, stemIB, stem], [quadVB, flowerSeeds, quadIB, quad]] as const
+    const { group: sunGroup } = resolveSun()
+    for (const [pipes, velocity] of [[[bladePipe, stemPipe, headPipe], false], [[bladePipeVel, stemPipeVel, headPipeVel], true]] as const) {
+      const pass = warmupTargets(ctx, 'warmup-grass', velocity)
+      pass.setBindGroup(0, resolveOwnBind())
+      pass.setBindGroup(1, sunGroup)
+      meshes.forEach(([vertices, seeds, indices, mesh], i) => {
+        pass.setPipeline(pipes[i])
+        pass.setVertexBuffer(0, vertices)
+        pass.setVertexBuffer(1, seeds)
+        pass.setIndexBuffer(indices, 'uint16')
+        pass.drawIndexed(mesh.indices.length, 0)
+      })
+      pass.end()
+    }
+    return true
+  })
 
   return {
     sunBindGroupLayout: sunLayout,

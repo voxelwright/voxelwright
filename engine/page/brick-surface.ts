@@ -28,7 +28,7 @@ import {
   packBrickWinXZ,
   type BrickSurfPresetName,
 } from './brick-surface-wgsl.ts'
-import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { createComputePipelineAsync, registerWarmDraw, warmupDispatch, warmupBuffer, warmupGroup } from './pipeline-registry.ts'
 
 export {
   ARCH_DETAIL_WRAP,
@@ -1244,6 +1244,14 @@ export async function createBrickSurface(
     if (!encoded) skippedIdleFrames++
     return encoded
   }
+
+  // Scratch stands in for the world's pool and top buffers, which arrive with the first frame that bakes.
+  registerWarmDraw(device, 'brick', (ctx) => {
+    const pool = warmupBuffer(ctx, 65536, GPUBufferUsage.STORAGE), top = warmupBuffer(ctx, 65536, GPUBufferUsage.STORAGE)
+    warmupDispatch(ctx, scanPipe, warmupGroup(ctx, scanBgl, { buffer: scanUniformBuf }, { buffer: pool }, { buffer: top }, { buffer: workListBuf }, { buffer: indirectArgsBuf }))
+    warmupDispatch(ctx, bakePipe, warmupGroup(ctx, bakeBgl, { buffer: bakeUniformBuf }, { buffer: pool }, { buffer: top }, { buffer: workListBuf }, { buffer: brickSurfBuf }, { buffer: allocBuf }))
+    return true
+  })
 
   return {
     buffer: brickSurfBuf,

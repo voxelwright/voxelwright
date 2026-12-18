@@ -153,6 +153,8 @@ export function createSecondaryWarmup(context: WarmupContext, runHiddenWarmup: (
     },
     get warmupFrames() { return getPipelineRegistrySnapshot(device).warmupFrames },
     get warmupCoveredEffects() { return getPipelineRegistrySnapshot(device).warmupCoveredEffects },
+    get coldDrawLabels() { return getPipelineRegistrySnapshot(device).coldDrawLabels },
+    get undrawnLabels() { return getPipelineRegistrySnapshot(device).undrawnLabels },
   }
 
   /** Builds the ordered secondary pipeline manifest once for the active preset + current time-of-day. */

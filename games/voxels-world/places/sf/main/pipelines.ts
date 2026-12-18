@@ -214,6 +214,9 @@ export interface ShaderWarmupStatus {
   readonly warmupFrames: number
   /** First-5-minute effect groups covered by hidden warmup frames (#1610). */
   readonly warmupCoveredEffects: readonly HiddenWarmupEffect[]
+  readonly coldDrawLabels: readonly string[]
+  /** Pipelines made but not yet set on any pass (`pipeline-registry`). */
+  readonly undrawnLabels: readonly string[]
 }
 
 export interface PipelinesController {
@@ -322,6 +325,8 @@ export interface PipelinesController {
   registerWarmupProvider(provider: ShaderWarmupProvider): () => void
   warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void>
   runHiddenWarmup(): Promise<HiddenWarmupResult>
+  /** After a tier change: makes that tier's passes and draws every registered one once on hidden targets (#1658). */
+  rewarmPasses(): Promise<unknown>
   markTier2OverlaysExpected(): void
   setTier2OverlaysWarm(p: Promise<unknown>): void
   markShadersReady(deferMarkReady?: boolean): void
@@ -793,7 +798,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     },
   }
   const prewarm = createFirst5mPrewarm(warmupContext, isWebKitUa)
-  const { runHiddenWarmup, markTier2OverlaysExpected, setTier2OverlaysWarm } = prewarm
+  const { runHiddenWarmup, rewarmPasses, markTier2OverlaysExpected, setTier2OverlaysWarm } = prewarm
   const warmup = createSecondaryWarmup(warmupContext, runHiddenWarmup)
   const { shaders, markShadersReady, markShadersReadyFinal, registerWarmupProvider, startSecondaryWarmup, warmActiveShadersBehindLoader } = warmup
 
@@ -935,6 +940,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
     registerWarmupProvider,
     warmActiveShadersBehindLoader,
     runHiddenWarmup,
+    rewarmPasses,
     markTier2OverlaysExpected,
     setTier2OverlaysWarm,
     markShadersReady,

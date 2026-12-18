@@ -15,7 +15,7 @@
 import type { GlowSource } from './glow.ts'
 import { speedOpticsScale, type SpeedOpticsLevel } from './hud-shell.ts'
 import { createRenderGraph, RG_TRANSIENT_RGBA16F_USAGE, type RenderGraph, type RgTextureHandle } from './render-graph.ts'
-import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { createComputePipelineAsync, registerWarmDraw, warmupDispatch, warmupGroup, warmupTexture } from './pipeline-registry.ts'
 import { fittedAllocationSize } from './target-fit.ts'
 
 /** Consecutive idle frames before lazily allocated driving-optics GPU targets are released. */
@@ -445,6 +445,14 @@ export function createDrivingOptics(device: GPUDevice): DrivingOpticsPass {
     clearBindGroupCaches()
     graph.trim(0)
   }
+
+  registerWarmDraw(device, 'drivingOptics', (ctx) => {
+    if (destroyed || !extractPipe || !streakPipe || !compositePipe) return false
+    const out = warmupTexture(ctx, { label: 'warmup-driving-optics-out', size: [8, 8], format: 'rgba16float', usage: GPUTextureUsage.STORAGE_BINDING }).createView()
+    const group = warmupGroup(ctx, bgl, { buffer: ubo }, dummyView, dummyView, dummyView, linearSamp, out)
+    for (const pipe of [extractPipe, streakPipe, compositePipe]) warmupDispatch(ctx, pipe, group)
+    return true
+  })
 
   return {
     get ready() { return pipesReady && !destroyed && !pipesFailed },

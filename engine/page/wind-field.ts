@@ -28,7 +28,7 @@ import {
   WIND_SPAN_Y,
   WIND_UPDATE_UNIFORM_BYTES,
 } from './wind-field-wgsl.ts'
-import { createComputePipelineAsync } from './pipeline-registry.ts'
+import { createComputePipelineAsync, registerWarmDraw, warmupDispatch } from './pipeline-registry.ts'
 
 export {
   FOLIAGE_META_PACK_WGSL,
@@ -510,6 +510,12 @@ export async function createWindField(device: GPUDevice): Promise<WindFieldPass>
     dispatches++
     return true
   }
+
+  // No workgroups, so neither side of the ping-pong is written.
+  registerWarmDraw(device, 'wind', (ctx) => {
+    warmupDispatch(ctx, computePipeline, computeBgs[0])
+    return true
+  })
 
   return {
     update,

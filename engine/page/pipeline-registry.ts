@@ -59,9 +59,18 @@ export interface PrewarmBatchResult {
   readonly ids: readonly string[]
 }
 
+/**
+ * Passes made for a tier, each drawn once with nothing to draw, so the frame that first needs one does not pay its
+ * first use (#1658). A hook whose pass is not made returns false.
+ */
+export const PASS_EFFECTS = [
+  'drivingOptics', 'combatOptics', 'sparks', 'grass', 'cloth', 'trails', 'brick', 'wind', 'ambientAir', 'crumbs', 'hwUi',
+] as const
+
 // These passes have no frame history. Skip the second encoder, submission and validation round trip.
 export const FIRST_FRAME_EFFECTS = [
   'combatTools', 'pagedPredict', 'avbdRubble', 'billows', 'flameTongues', 'dynamicSbv', 'storefrontSigns',
+  ...PASS_EFFECTS,
 ] as const
 
 export type HiddenWarmupEffect =
@@ -147,6 +156,35 @@ export function warmupPass(ctx: HiddenWarmupFrameContext, pipeline: GPURenderPip
   return pass
 }
 
+/** Binds a compute pipeline as a frame would and dispatches no workgroups: its first use, with no state touched. */
+export function warmupDispatch(ctx: HiddenWarmupFrameContext, pipeline: GPUComputePipeline, ...groups: GPUBindGroup[]): void {
+  const pass = ctx.encoder.beginComputePass({ label: `warmup-${pipeline.label}` })
+  pass.setPipeline(pipeline)
+  for (let i = 0; i < groups.length; i++) pass.setBindGroup(i, groups[i])
+  pass.dispatchWorkgroups(0)
+  pass.end()
+}
+
+/**
+ * A pass made for this device says how to draw itself once with nothing to draw; the hidden frames run it at boot and
+ * after a tier change. The last registration of a name wins.
+ */
+export function registerWarmDraw(device: GPUDevice, effect: HiddenWarmupEffect, draw: WarmDraw): void {
+  stateFor(device).warmDraws.set(effect, draw)
+}
+
+/**
+ * A hidden render pass for a warm draw: `velocity` adds the motion target. Nothing clears it, and a draw of no
+ * instances leaves every texel as it was.
+ */
+export function warmupTargets(ctx: HiddenWarmupFrameContext, label: string, velocity: boolean): GPURenderPassEncoder {
+  return ctx.encoder.beginRenderPass({
+    label,
+    colorAttachments: (velocity ? [ctx.colorView, ctx.velocityView] : [ctx.colorView]).map(view => ({ view, loadOp: 'load' as const, storeOp: 'store' as const })),
+    depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+  })
+}
+
 export interface HiddenWarmupOptions {
   readonly sceneFormat: GPUTextureFormat
   readonly displayFormat: GPUTextureFormat
@@ -157,6 +195,8 @@ export interface HiddenWarmupOptions {
   readonly isStopped?: () => boolean
   /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. Return `false` if no real pass executed. */
   readonly effects?: Partial<Record<HiddenWarmupEffect, WarmDraw>>
+  /** A tier changed in play: draw what is registered again, without rewriting the boot warmup's record. */
+  readonly rewarm?: boolean
 }
 
 export interface HiddenWarmupResult {
@@ -202,6 +242,11 @@ export interface PipelineRegistrySnapshot {
   readonly coldDrawCount: number
   /** Labels of pipelines first set after `loaderDismissed` (capped at 128). */
   readonly coldDrawLabels: readonly string[]
+  /**
+   * Labels of pipelines made here that no pass has set yet: each is a `cold_draw` waiting for the frame that first
+   * needs it, unless a warm draw sets it first (#1658).
+   */
+  readonly undrawnLabels: readonly string[]
 }
 
 interface IdleQueueEntry {
@@ -249,6 +294,12 @@ interface DeviceRegistryState {
   warmupMs: number
   coldDrawCount: number
   coldDrawLabels: string[]
+  /** Label to the number of pipelines of that name not yet set on a pass. */
+  readonly undrawn: Map<string, number>
+  /** Warm draws the passes registered as they were made. */
+  readonly warmDraws: Map<HiddenWarmupEffect, WarmDraw>
+  /** While a hidden warm draw encodes. */
+  warming: boolean
   asyncCompileLimit: number
   asyncCompileInFlight: number
   heavyCompileInFlight: number
@@ -330,6 +381,9 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       warmupMs: 0,
       coldDrawCount: 0,
       coldDrawLabels: [],
+      undrawn: new Map(),
+      warming: false,
+      warmDraws: new Map(),
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
       asyncCompileInFlight: 0,
       heavyCompileInFlight: 0,
@@ -509,7 +563,11 @@ const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBun
 
 function firstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
   unused.delete(pipeline)
-  if (!st.loaderDismissed) return
+  const left = (st.undrawn.get(label) ?? 1) - 1
+  if (left > 0) st.undrawn.set(label, left)
+  else st.undrawn.delete(label)
+  // A warm draw on hidden targets (a tier change's, #1658) is not a frame the player waits on.
+  if (!st.loaderDismissed || st.warming) return
   st.coldDrawCount++
   if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
   noteFirstUse(label, perfNow())
@@ -522,6 +580,7 @@ function firstUse(pipeline: object, label: string, st: DeviceRegistryState): voi
 /** Has every pass encoder tell when it first sets a pipeline made here: one map lookup a call after that. */
 function watchFirstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
   unused.set(pipeline, { label, st })
+  st.undrawn.set(label, (st.undrawn.get(label) ?? 0) + 1)
   for (const name of ENCODERS) {
     const proto = (globalThis as unknown as Record<string, { prototype?: { setPipeline?: (p: object) => void } } | undefined>)[name]?.prototype
     const set = proto?.setPipeline
@@ -574,6 +633,7 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     warmupMs: st.warmupMs,
     coldDrawCount: st.coldDrawCount,
     coldDrawLabels: st.coldDrawLabels.slice(),
+    undrawnLabels: [...st.undrawn.keys()].sort(),
   }
 }
 
@@ -1068,7 +1128,7 @@ export async function runHiddenWarmupFrames(
 
       for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
         const effect = FIRST5M_WARMUP_EFFECTS[i]
-        const hook = opts.effects?.[effect]
+        const hook = opts.effects?.[effect] ?? st.warmDraws.get(effect)
         if (!hook || (f > 0 && firstFrameOnly.has(effect))) continue
         // Give each effect its own command encoder + validation error scope so a JS throw mid-pass or a
         // WebGPU validation error in one hook can never silently drop another hook's warmup draws (#1658).
@@ -1095,10 +1155,14 @@ export async function runHiddenWarmupFrames(
             height,
             deferDestroy,
           }
+          // Hooks are synchronous, so nothing but their own draws runs while this is set.
+          st.warming = true
           ran = hook(ctx)
           device.queue.submit([encoder.finish()])
         } catch (err) {
           threw = err
+        } finally {
+          st.warming = false
         }
         let gpuErr: GPUError | null = null
         if (hasErrorScope) {
@@ -1138,9 +1202,12 @@ export async function runHiddenWarmupFrames(
 
   const durationMs = round2(Math.max(0, perfNow() - t0))
   const coveredEffects = FIRST5M_WARMUP_EFFECTS.filter((e) => covered.has(e))
-  st.warmupFrames = framesRun
-  st.warmupCoveredEffects = coveredEffects.slice()
-  st.warmupMs = durationMs
+  // A later tier's re-warm leaves the boot warmup's record as it was.
+  if (!opts.rewarm) {
+    st.warmupFrames = framesRun
+    st.warmupCoveredEffects = coveredEffects.slice()
+    st.warmupMs = durationMs
+  }
 
   return {
     frames: framesRun,

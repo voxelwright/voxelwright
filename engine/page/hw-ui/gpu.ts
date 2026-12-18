@@ -13,7 +13,7 @@ import { BOARD_ASPECT, consoleBoard } from './board.ts'
 import { HW_FLAG, HW_KIND, MAX_PRIMS, PRIM_BYTES, PRIM_LAYOUT, PRIM_WORDS, packPrimitives, type HwPrimitive } from './primitives.ts'
 import { THEME_BYTES, themeFromBuild, type HwTheme } from './theme.ts'
 import { COVER_TILE, DOWN_VEC4S, DOWN_WGSL, FRAME_VEC4S, MATERIALS, materialIndex, uiWgsl } from './wgsl.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync } from '../pipeline-registry.ts'
+import { createComputePipelineAsync, createRenderPipelineAsync, registerWarmDraw, warmupBuffer, warmupDispatch, warmupGroup, warmupTexture } from '../pipeline-registry.ts'
 import { noteBusy } from '../stall-blame.ts'
 
 const meta = PRIM_LAYOUT.meta.offset / 4
@@ -615,6 +615,45 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       }
     })
   }
+
+  // The HUD's passes on scratch targets with no primitives: a panel's first showing compiles and first-sets nothing.
+  registerWarmDraw(device, 'hwUi', (ctx) => {
+    if (destroyed || !renderPipes.size) return false
+    const scratch = (format: GPUTextureFormat, usage: GPUTextureUsageFlags) => warmupTexture(ctx, { label: 'warmup-hw-ui', size: [8, 8], format, usage }).createView()
+    const target = (format: GPUTextureFormat) => scratch(format, GPUTextureUsage.RENDER_ATTACHMENT)
+    const down = computePipes.get('down')
+    if (down) warmupDispatch(ctx, down, warmupGroup(ctx, downLayout, scratch('rgba16float', GPUTextureUsage.TEXTURE_BINDING), sampler,
+      { buffer: warmupBuffer(ctx, 64, GPUBufferUsage.UNIFORM) }, scratch('rgba16float', GPUTextureUsage.STORAGE_BINDING)))
+    const frame = { buffer: frameBuf }, look = { buffer: themeBuf }
+    const ui = warmupGroup(ctx, uiLayout, frame, look, unlitView, unlitView, sampler, unlitView, unlitView)
+    const run = (keys: readonly string[], views: readonly GPUTextureView[], depth: GPUTextureView | null, group: (key: string) => GPUBindGroup) => {
+      if (!keys.length) return
+      const pass = ctx.encoder.beginRenderPass({
+        label: 'warmup-hw-ui',
+        colorAttachments: views.map((view) => ({ view, loadOp: 'clear' as const, storeOp: 'discard' as const })),
+        ...(depth ? { depthStencilAttachment: { view: depth, depthClearValue: 0, depthLoadOp: 'clear' as const, depthStoreOp: 'discard' as const } } : {}),
+      })
+      for (const key of keys) {
+        pass.setPipeline(renderPipes.get(key)!)
+        pass.setBindGroup(0, group(key))
+        pass.setVertexBuffer(0, instances)
+        pass.draw(4, 0)
+      }
+      pass.end()
+    }
+    const made = [...renderPipes.keys()]
+    run(made.filter((key) => key.startsWith('ui:bake:') || key === 'wipe' || key === 'occlude'), [target('rgba8unorm'), target('rgba8unorm')], target('depth16unorm'), () => ui)
+    run(made.filter((key) => key.startsWith('ui:direct:')), [target(options.format)], null, () => ui)
+    if (renderPipes.has('coverBlend')) {
+      const blend = device.createBindGroup({ layout: coverBlendLayout, entries: [
+        { binding: 0, resource: frame }, { binding: 1, resource: look }, { binding: 2, resource: unlitView },
+        { binding: 4, resource: sampler }, { binding: 5, resource: unlitView }, { binding: 6, resource: unlitView },
+      ] })
+      run(['coverBlend'], [target(options.format)], null, () => blend)
+    }
+    if (renderPipes.has('guide')) run(['guide'], [target(guideFormat)], null, () => guideGroup)
+    return true
+  })
 
   return {
     setTheme(build) {

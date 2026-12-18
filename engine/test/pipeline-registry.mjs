@@ -27,6 +27,7 @@ import {
   markLoaderDismissed,
   onLatePipelineCompile,
   onPipelineFirstUse,
+  registerWarmDraw,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   setPipelineRegistryTier,
@@ -247,6 +248,34 @@ test('runHiddenWarmupFrames runs 2 frames covering all first5m effects, awaits o
   const snap = getPipelineRegistrySnapshot(dev)
   assert.equal(snap.warmupFrames, 2)
   assert.deepEqual(snap.warmupCoveredEffects, [...FIRST5M_WARMUP_EFFECTS])
+})
+
+test('a registered warm draw is a tier change’s first use: no cold_draw, and nothing left undrawn (#1658)', async () => {
+  const previous = globalThis.GPURenderPassEncoder
+  class Pass { setPipeline() {} setBindGroup() {} setVertexBuffer() {} draw() {} end() {} }
+  globalThis.GPURenderPassEncoder = Pass
+  try {
+    const dev = makeMockDevice()
+    initPipelineRegistry(dev, { activeTier: 'ultra', mode: 'play' })
+    const warmed = await createRenderPipelineAsync(dev, { label: 'grass-blades-vel', fragment: {} }, { warmPhase: 'first5m' })
+    const forgotten = await createRenderPipelineAsync(dev, { label: 'no-warm-draw', fragment: {} }, { warmPhase: 'idle' })
+    assert.deepEqual(getPipelineRegistrySnapshot(dev).undrawnLabels, ['grass-blades-vel', 'no-warm-draw'])
+    markLoaderDismissed(dev)
+    registerWarmDraw(dev, 'grass', () => { new Pass().setPipeline(warmed); return true })
+    const res = await runHiddenWarmupFrames(dev, { sceneFormat: 'rgba16float', displayFormat: 'bgra8unorm', frames: 1, rewarm: true })
+    assert.deepEqual(res.coveredEffects, ['grass'])
+    let snap = getPipelineRegistrySnapshot(dev)
+    assert.equal(snap.coldDrawCount, 0, 'a warm draw on hidden targets is not a frame the player waits on')
+    assert.deepEqual(snap.undrawnLabels, ['no-warm-draw'])
+    assert.deepEqual(snap.warmupCoveredEffects, [], 'the boot warmup’s record is left as it was')
+    new Pass().setPipeline(warmed)
+    new Pass().setPipeline(forgotten)
+    snap = getPipelineRegistrySnapshot(dev)
+    assert.deepEqual(snap.coldDrawLabels, ['no-warm-draw'])
+    assert.deepEqual(snap.undrawnLabels, [])
+  } finally {
+    globalThis.GPURenderPassEncoder = previous
+  }
 })
 
 test('latePipelineCompile emits structured events after loaderDismissed outside studio only', async () => {
