@@ -30,6 +30,18 @@ Meshes, pictures, scripts and hashes are private, in
 
 The environment is `~/.village/engine/local-gen/pixal/venv-clean`. `nvdiffrast` is not installed in it.
 
+### Differences from upstream
+
+A fresh clone at these revisions does not reproduce this route. The working clones carry small patches, kept as
+`pixal3d-local.diff`, `pipeline_mv.diff` and `naf-low-memory.diff` in
+`~/.village/engine/asset-bench/local-pipeline-2026-12-18/pixal3d/`, with the reasons in the setup notes beside them:
+
+- **Encoder id.** Upstream's multi-view script names third-party copies of the encoder; ours uses Meta's own repository.
+- **No background remover.** Upstream's pipeline file loads `briaai/RMBG-2.0`, whose licence is non-commercial
+  (CC BY-NC 4.0). Ours sets `rembg_model` to null, so every view must already have an alpha channel.
+- **NAF** loads from the pinned local clone, and its attention runs one head at a time to save memory, with the same result.
+- **natten 0.17.5, not 0.21.0.** The wheel upstream points at is built for data-centre GPUs and does not run on a 4090.
+
 ## Licence: what dropping nvdiffrast does and does not settle
 
 `nvdiffrast` is licensed for "research or evaluation purposes only". The stock exporter bakes textures
@@ -42,6 +54,8 @@ That removes one restriction. It is **not** clearance to ship:
   must acknowledge it; military, ITAR, nuclear, espionage and weapons end uses are barred; the user
   indemnifies Meta. The sections we read neither bar commercial use nor grant anything about outputs.
 - Nobody has looked into what the Pixal3D and DINOv3 weights were trained on.
+- The environment also holds `plyfile` (GPL-3), `easydict` (LGPL-3) and NVIDIA's proprietary CUDA runtime wheels.
+  They matter if the environment is ever passed on.
 - The rights in the input views of the car are a separate question.
 - No one with legal authority has reviewed any of this. Say "no nvdiffrast", not "licence-clean".
 
@@ -71,22 +85,23 @@ All gate counts are from the uncut route, without the game and render nodes.
 
 | Camera, resolution, seed | Tokens | Gates |
 | --- | --- | --- |
-| 20°, 1536, 42 | 22,618 | **10 of 11**, and again in both repeats of steps 3 to 5; `badge` fails each time |
+| 20°, 1536, 42 | 22,618 | **10 of 11**; `badge` fails. Steps 3 to 5 rerun twice on the same raw mesh: the same |
 | 20°, 1536, 43 | 22,555 | 9 of 11: `paint_reflection`, `badge` |
 | 20°, 1024, 42 | 9,314 | 8 of 11: `paint_reflection`, `glass_reflection`, `badge` |
-| 20°, 1024, 43 | 9,457 | stops in fairing: one non-manifold edge our repair missed |
+| 20°, 1024, 43 | 9,457 | stops in fairing: mesh rejected; 1 non-manifold and 3 boundary edges were left, the likely cause |
 | 12°, 1024, 42 | 9,659 | stops in fairing: "asymmetric sides" |
 | 12°, 1024, 43 | 9,837 | stops in fairing: "asymmetric sides" |
 
-No local mesh made this way has passed all 11. The badge miss is small and steady: the longest broken stretch
-of rim is 3.5 to 4.0 mm against a limit of 3.0.
+No local mesh made this way has passed all 11. On the best mesh the badge miss is small: the longest broken stretch
+of rim is 3.5 to 4.0 mm against a limit of 3.0. Seed 43 at 1536 misses by far more, 55 mm at the rear.
 
 **Camera.** The four views are the same; only the assumed field of view differs. On silhouette overlap 12° is
 ahead by about 0.01 with seed 43; with seed 42 it is ahead by 0.004 on the sides and behind by 0.003 at the
 ends. On the gates 20° is ahead, because both 12° meshes are rejected. Why is not known. 12° was not run at 1536.
 
-**Looks.** 1536 is visibly cleaner than 1024 but well behind the hosted mesh we compare with, most of all in
-the lamps and grille. The open mesh has real door and bonnet shut lines; step 3 seals them over. Both
+**Looks.** 1536 is visibly cleaner than 1024, with two separate lamp units where 1024 leaves torn surfaces, but it
+is well behind the hosted mesh we compare with. The grille has no pattern, the windscreen is faceted, the boot has an
+extra lip and the rear glass an invented mark. The open mesh has real door and bonnet shut lines; step 3 seals them over. Both
 resolutions invent suspension parts inside the wheel arches.
 
 ## Time and memory
@@ -106,7 +121,8 @@ resolutions invent suspension parts inside the wheel arches.
 
 ## What repeats exactly
 
-The same seed gives the same shape latent and raw mesh, byte for byte. Everything after `cumesh`'s GPU
+At 1024 the same seed gives the same shape latent and raw mesh, byte for byte, in three runs. At 1536 each seed was
+generated once, so this is expected there but not shown. Everything after `cumesh`'s GPU
 simplifier does not: two cleaned meshes from one raw mesh differ by 0.09 mm on average and 0.29 mm at the 95th
 percentile on a 4.6 m car, with about 1% of samples more than 1 mm apart where small pieces are kept or dropped.
 A different seed moves the surface by about 12 mm. Pin and cache the raw mesh or the latent, never the cleaned one.
@@ -122,10 +138,10 @@ A different seed moves the surface by about 12 mm. Pin and cache the raw mesh or
 
 ## Parked until the factory's local route lands
 
-- **Direct3D-V3 1.1** (MIT; needs the gated DINOv3 ViT-H+ encoder). Never run. The environment works without a
-  system CUDA toolkit: `nvidia-cuda-nvcc` 13.0.88 from PyPI with conda-forge GCC 14, because CUDA 13.0 refuses the
+- **Direct3D-V3 1.1** (MIT; needs the gated DINOv3 ViT-H+ encoder). Never run, and its models
+  were never loaded. Its two CUDA kernels build and import without a system CUDA toolkit: `nvidia-cuda-nvcc` 13.0.88 from PyPI with conda-forge GCC 14, because CUDA 13.0 refuses the
   host's GCC 16. Skip the FlashAttention build, which had compiled 10 files after 11 minutes: an adapter over
-  torch's own attention matches a float64 reference. Its default command calls a non-commercial image model; pass a
+  torch's own attention matches a float64 reference on random inputs (3e-6 in float32, 1e-2 in bfloat16), not yet in the model. Its default command calls a non-commercial image model; pass a
   coarse mesh and a cut-out image instead.
 - **TRELLIS.2-4B**: not downloaded.
 
