@@ -269,12 +269,16 @@ fn huskChassisVisibility(localY: f32, hasProbe: bool) -> f32 {
   return mix(lo, 1.0, smoothstep(e0, e1, h));
 }
 
-// Per-instance paint recolouring: applied strictly where paintMask > 0.5 (preserving trim, chrome, glass, lamps, decals).
+// Per-instance paint recolouring: a hard-texel paint mask applies it strictly where paintMask > 0.5 (preserving trim, chrome, glass, lamps, decals).
 // Preserves baked AO, panel gradients, and creases via srcLum / refLum (normalised against the pack's mean paint
 // luminance so both light white bases and dark black bases recolour cleanly without flattening or muddying).
 fn huskApplyPaintTint(albedo: vec3f, paintMask: f32, tint: vec4f, refLumIn: f32) -> vec3f {
-  if (tint.a <= 0.001 || paintMask <= 0.5) { return albedo; }
-  let w = clamp(tint.a, 0.0, 1.0) * smoothstep(0.5, 0.65, paintMask);
+  return huskPaintTintAt(albedo, smoothstep(0.5, 0.65, paintMask), tint, refLumIn);
+}
+// The same recolouring at a coverage of the pixel: what a distance map gives at its edge (#2004).
+fn huskPaintTintAt(albedo: vec3f, coverage: f32, tint: vec4f, refLumIn: f32) -> vec3f {
+  if (tint.a <= 0.001 || coverage <= 0.001) { return albedo; }
+  let w = clamp(tint.a, 0.0, 1.0) * clamp(coverage, 0.0, 1.0);
   let srcLum = dot(albedo, vec3f(0.2126, 0.7152, 0.0722));
   let refLum = max(select(refLumIn, ${HUSK_DEFAULT_REF_LUM}, refLumIn <= 0.001), 0.015);
   let detail = clamp(srcLum / refLum, 0.25, 1.35);

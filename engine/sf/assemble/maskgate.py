@@ -41,6 +41,10 @@ EDGE_SMOOTH_SIGMA = 2.0
 EDGE_JAGGY_MAX, SPECK_INTERIOR_MAX_PX, SPECK_BORDER_MAX_PX, SPECK_PX_MAX = 0.18, 50, 16, 120
 GUTTER_MISS_MAX, AA_SEAM_MIN, AA_RAMP_WIDTH_MAX = 0.05, 0.80, 6.0
 RENDER_BRIGHT_SPECK_PX_MAX, RENDER_HOLE_MAX_PX, RENDER_DARK_SPECK_MAX_PX = 120, 20, 20
+# A distance map (#2004, partmaps.py) reads the same on both sides of a UV cut, so a sliver of a pane on a chart of its own is not a speck
+# and its two-texel contour has no smooth curve to stray from. The per-chart rules then judge charts of at least this many texels
+# (about 13 dm2 at 1024 px); the rendered views below still read every sliver.
+DISTANCE_CHART_MIN_PX = 3000
 
 
 def px_per_mm_inverse(cam):
@@ -48,6 +52,14 @@ def px_per_mm_inverse(cam):
     a = cam.proj(np.array([[0, 0, 0.0]]))
     steps = [np.hypot(*[(cam.proj(np.array([v]))[k] - a[k])[0] for k in (0, 1)]) for v in ([0, 0, 1000.0], [0, 1000.0, 0], [1000.0, 0, 0])]
     return 1000.0 / max(steps)
+
+
+def distance_edges(car_p):
+    """Whether the outside's mask map stores distances to outlines (partmaps.py marks its texture)."""
+    J, _ = glbw.load(car_p)
+    ni = next(i for i, n in enumerate(J['nodes']) if n.get('name') == 'outside')
+    mat = J['materials'][J['meshes'][J['nodes'][ni]['mesh']]['primitives'][0]['material']]
+    return (mat.get('extras', {}).get('maskTexture', {}).get('extras') or {}).get('edges') == 'distance'
 
 
 def read_outside_base(car_p):
@@ -86,7 +98,7 @@ def load_car(body_p, car_p, cache=None, mesh_dir=None):
     return load_car_atlas(body_p, car_p, cache, mesh_dir)[:4]
 
 
-def glass_edge_quality(glass_u8, covered, speck_interior_max_px=SPECK_INTERIOR_MAX_PX, speck_border_max_px=SPECK_BORDER_MAX_PX):
+def glass_edge_quality(glass_u8, covered, speck_interior_max_px=SPECK_INTERIOR_MAX_PX, speck_border_max_px=SPECK_BORDER_MAX_PX, min_chart_px=0):
     """Measures glass-mask edge quality directly from the 8-bit glass channel (R) and covered atlas mask (ids > 0):
     - gutter_miss_share: interior glass texels (not on a glass/paint seam) 8-adjacent to an uncovered texel with R <= 127.
     - jaggy_ratio: share of covered glass/paint seam band disagreeing with a chart-local smooth contour (sigma=2.0).
@@ -119,6 +131,7 @@ def glass_edge_quality(glass_u8, covered, speck_interior_max_px=SPECK_INTERIOR_M
         y0 = max(0, sl[0].start - pad); y1 = min(H, sl[0].stop + pad)
         x0 = max(0, sl[1].start - pad); x1 = min(W, sl[1].stop + pad)
         sub_cov = (chart_id[y0:y1, x0:x1] == cid)
+        if sub_cov.sum() < min_chart_px: continue
         sub_g = g[y0:y1, x0:x1] & sub_cov
         sub_p = sub_cov & ~sub_g
         if not sub_p.any(): continue
@@ -293,7 +306,8 @@ def measure(body_p, car_p, key_dir, mesh_dir, cache=None):
         res[v] = r
     base = read_outside_base(car_p)
     render_q = render_glass_views(body, base, out, rgba, cams) if base is not None else None
-    return res, judge_edge_quality(glass_edge_quality(rgba[..., 0], ids > 0), render_q)
+    chart_min = DISTANCE_CHART_MIN_PX if distance_edges(car_p) else 0
+    return res, judge_edge_quality(glass_edge_quality(rgba[..., 0], ids > 0, min_chart_px=chart_min), render_q)
 
 
 def main():

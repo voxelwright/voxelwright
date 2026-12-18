@@ -378,6 +378,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       { binding: 11, resource: gpu.crashSampler },
       { binding: 12, resource: { buffer: gpu.dummyVisibleIds } },
       { binding: 13, resource: { buffer: gpu.dummyMaterials } },
+      { binding: 14, resource: { buffer: gpu.partEdges[set.edges ? 1 : 0]! } },
     ] })
     cache.set(set, { group, version: set.version })
     return group
@@ -405,6 +406,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         { binding: 11, resource: gpu.crashSampler },
         { binding: 12, resource: { buffer: culler.visibleCarIdsBuffer!, offset: 0, size: culler.visibleSliceBytes } },
         { binding: 13, resource: { buffer: culler.materialsBuffer! } },
+        { binding: 14, resource: { buffer: gpu.partEdges[set.edges ? 1 : 0]! } },
       ],
     })
     megaOpaqueGroups.set(set, { group, setVer: set.version, bufVer, carsVer: megaCarsVersion })
@@ -432,6 +434,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         { binding: 11, resource: gpu.crashSampler },
         { binding: 12, resource: { buffer: culler.visibleCarIdsBuffer!, offset: 0, size: culler.visibleSliceBytes } },
         { binding: 13, resource: { buffer: culler.materialsBuffer! } },
+        { binding: 14, resource: { buffer: gpu.partEdges[0]! } },
       ],
     })
     megaGlassGroup = { group, bufVer, carsVer: megaCarsVersion }

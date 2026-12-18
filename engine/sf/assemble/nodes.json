@@ -175,6 +175,16 @@
         { "when": "badgePlace", "args": ["--place", "{badgePlace}"], "inputs": ["{badgePlace}"] }]
     },
     {
+      "name": "partmaps", "routes": ["uncut"], "tool": "python", "program": "partmaps.py",
+      "uses": ["cutlamps.py", "lampmask.py", "lampgate.py", "glbw.py", "projection.py", "optics.py"],
+      "when": "keyViews",
+      "args": ["{body}", "{work}/car-badged.glb", "{work}/projection.npz", "{keyViews}", "{keyMeshViews}", "{work}/car-parts.glb", "{work}/partmaps.json"],
+      "inputs": ["{body}", "{work}/car-badged.glb", "{work}/projection.npz",
+        "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
+        "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
+      "outputs": ["{work}/car-parts.glb", "{work}/partmaps.json"]
+    },
+    {
       "name": "paintcheck", "routes": ["twomesh"], "tool": "python", "program": "paint_check.py",
       "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
@@ -187,7 +197,7 @@
       "args": ["{work}/car-normal.json", "{work}/car-normal.npy", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.npy"],
       "outputs": ["{out}/car.glb"],
-      "optional": [{ "when": "keyViews", "args": ["{work}/car-badged.glb"], "inputs": ["{work}/car-badged.glb"] }]
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-parts.glb"], "inputs": ["{work}/car-parts.glb"] }]
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
