@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { brandForCar } from '../page/brands.ts'
 import { falKey } from './fal.mjs'
+import { checkLocalMeshPrereqs } from './local-mesh.mjs'
 import { cleanEnv, createRunner, gateRows } from './runner.mjs'
 import { DEFAULT_DATA, MAX_UPLOAD, openStore, slug, writeJsonAtomic } from './store.mjs'
 import { BASE_DIR, checkOverride, EDITABLE, estimate, HERE, KINDS, listBases, loadBase, MODELS, REPO, resolveWorkflow, workflowFaults } from './workflow.mjs'
@@ -44,7 +45,7 @@ export function loadConfig(store, flags = {}) {
   try { saved = JSON.parse(readFileSync(path, 'utf8')) } catch {}
   const which = (b) => { try { return execFileSync('which', [b], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() || null } catch { return null } }
   const keep = {}
-  for (const k of ['python', 'blender', 'workbenchDir', 'engine']) if (flags[k]) keep[k] = k === 'engine' ? flags[k] : resolve(flags[k])
+  for (const k of ['python', 'blender', 'workbenchDir', 'engine', 'localMeshRoot', 'localMeshPython', 'localMeshModel', 'localMeshPixalDir', 'localMeshNafDir', 'localMeshHome']) if (flags[k]) keep[k] = k === 'engine' ? flags[k] : resolve(flags[k])
   if (Object.keys(keep).length) writeJsonAtomic(path, { ...saved, ...keep })
   const cfg = {
     offline: Boolean(flags.offline),
@@ -52,9 +53,16 @@ export function loadConfig(store, flags = {}) {
     blender: keep.blender ?? process.env.VW_BLENDER ?? saved.blender ?? which('blender'),
     workbenchDir: keep.workbenchDir ?? saved.workbenchDir ?? join(tmpdir(), 'vw-workbench'),
     engine: keep.engine ?? saved.engine ?? 'http://127.0.0.1:5740',
+    ...(keep.localMeshRoot ?? saved.localMeshRoot ? { localMeshRoot: keep.localMeshRoot ?? saved.localMeshRoot } : {}),
+    ...(keep.localMeshPython ?? saved.localMeshPython ? { localMeshPython: keep.localMeshPython ?? saved.localMeshPython } : {}),
+    ...(keep.localMeshModel ?? saved.localMeshModel ? { localMeshModel: keep.localMeshModel ?? saved.localMeshModel } : {}),
+    ...(keep.localMeshPixalDir ?? saved.localMeshPixalDir ? { localMeshPixalDir: keep.localMeshPixalDir ?? saved.localMeshPixalDir } : {}),
+    ...(keep.localMeshNafDir ?? saved.localMeshNafDir ? { localMeshNafDir: keep.localMeshNafDir ?? saved.localMeshNafDir } : {}),
+    ...(keep.localMeshHome ?? saved.localMeshHome ? { localMeshHome: keep.localMeshHome ?? saved.localMeshHome } : {}),
   }
+  const localMesh = checkLocalMeshPrereqs({ config: cfg })
   // core.wasm is built, not checked in: the fairing step needs it (a fresh worktree has none). So are engine/'s packages.
-  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM), packages: missingPackages(), agy: !cfg.offline && Boolean(which('agy')) }
+  cfg.found = { python: Boolean(cfg.python && existsSync(cfg.python)), blender: Boolean(cfg.blender && existsSync(cfg.blender)), core: existsSync(CORE_WASM), packages: missingPackages(), agy: !cfg.offline && Boolean(which('agy')), localMesh: localMesh.ok }
   return cfg
 }
 
@@ -127,7 +135,7 @@ function tail(path, lines = 200) {
 
 const inside = (root, p) => { const r = relative(root, p); return r && !r.startsWith('..') && !r.startsWith(sep) && !r.includes(`..${sep}`) }
 
-export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock, engineFetch } = {}) {
+export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fetch, keyFn = falKey, slots, mesh, bases = BASE_DIR, ownsLock, engineFetch, imageProvider, localMeshProvider } = {}) {
   const store = openStore(data)
   const config = loadConfig(store, flags)
   if (config.offline) keyFn = () => null
@@ -139,7 +147,7 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
       try { c.write(line) } catch { clients.delete(c) }
     }
   }
-  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock, engineFetch })
+  const runner = createRunner({ store, config, emit, fetchImpl, keyFn, slots, mesh, bases, ownsLock, engineFetch, ...(imageProvider ? { imageProvider } : {}), ...(localMeshProvider ? { localMeshProvider } : {}) })
   let gitSha = null
   try { gitSha = execFileSync('git', ['-C', REPO, 'rev-parse', 'HEAD'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env: cleanEnv() }).trim() } catch {}
 
@@ -208,9 +216,16 @@ export function createFactory({ data = DEFAULT_DATA, flags = {}, fetchImpl = fet
   function status() {
     const jobs = runner.jobs()
     const count = (s) => jobs.filter((j) => j.status === s).length
+    const localMesh = checkLocalMeshPrereqs({ config })
     return {
       ok: true, repo: REPO, sha: gitSha, data: store.dirs.root,
-      tools: { python: config.python, blender: config.blender, found: { ...config.found, core: existsSync(CORE_WASM), packages: missingPackages() }, falKey: Boolean(keyFn()) },
+      tools: {
+        python: config.python,
+        blender: config.blender,
+        localMesh: { ok: localMesh.ok, python: localMesh.resolved.localMeshPython, model: localMesh.resolved.localMeshModel, missing: localMesh.missing.map((m) => m.name) },
+        found: { ...config.found, core: existsSync(CORE_WASM), packages: missingPackages(), localMesh: localMesh.ok },
+        falKey: Boolean(keyFn()),
+      },
       queue: { queued: count('queued'), running: count('running'), waiting: count('waiting'), review: count('review'), failed: count('failed') },
       busy: runner.busy(), running: runner.running(),
       engine: config.engine, workbenchDir: config.workbenchDir,
