@@ -87,3 +87,21 @@ fn a_kept_cell_is_the_one_worked_out_and_is_renewed_with_the_bay() {
     assert_eq!(renewed, first);
     assert!(stats::column_builds().wrapping_sub(worked) >= asked, "a new generation keeps nothing of the last");
 }
+
+/// The kept cells are as good as the Bay's generation: whatever changes what a cell is must bump it. Lockstep's tile
+/// size moves which posts stand (`bay/furniture.rs`), and a landmark's pack puts a building where none was.
+#[test]
+fn what_changes_a_cell_renews_the_bay() {
+    let _bay = building();
+    let bumps = |change: &dyn Fn()| {
+        let before = crate::bay::pack_gen();
+        change();
+        crate::bay::pack_gen() != before
+    };
+    assert!(bumps(&|| { crate::bay::furniture::set_lockstep(true, 1024); }));
+    assert!(bumps(&|| { crate::bay::furniture::set_lockstep(true, 256); }), "another tile size while on");
+    assert!(!bumps(&|| { crate::bay::furniture::set_lockstep(true, 256); }), "the same again changes nothing");
+    assert!(bumps(&|| { crate::bay::furniture::set_lockstep(false, 0); }));
+    assert!(!bumps(&|| { crate::bay::furniture::set_lockstep(false, 512); }), "a tile size while off moves no post");
+    assert!(!bumps(&|| { crate::landmarks::drop_pack(9_999); }), "dropping what was never loaded");
+}
