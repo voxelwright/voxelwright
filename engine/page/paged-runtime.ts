@@ -1,8 +1,9 @@
-// One FIFO in the world worker. Makers provide immutable snapshots. Only
+// One writer in the world worker. Makers provide immutable snapshots. Only
 // this core allocates GPU addresses or advances world_rev/last_ack_intent.
 import type { CoreBrowserExports } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
 import { PagedEffects, surveyBounds, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
+import { evict, footprint, prioritizeRoad, promote, sectorKey, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
@@ -43,6 +44,8 @@ export interface Turn {
   type: 'paged'
   commands: Command[]
   budget: number
+  road?: Map<number, number>
+  eyeY?: number
   open?: { module?: WebAssembly.Module; levels: number; words: number; furniture: boolean; podium: boolean; fine: boolean }
 }
 
@@ -99,24 +102,6 @@ export class PagedRuntime {
     this.effects = new PagedEffects(core)
   }
 
-  // Free evicted addresses ahead of a blocked allocation. Scan backwards
-  // so a pending seed *before* its drop cannot resurrect that sector, and
-  // a new ask for the same key *after* the drop still runs in order.
-  private releaseEvictions() {
-    if (!this.commands.some(c => c.type === 'drop')) return false
-    const dropped = new Set<string>()
-    this.commands.reverse()
-    this.commands = this.commands.filter(c => {
-      if (c.type !== 'drop' && c.type !== 'seed') return true
-      const key = [c.x, c.y, c.z, c.level].join(',')
-      if (c.type === 'seed') return !dropped.has(key)
-      dropped.add(key)
-      this.core.paged_drop(c.x, c.y, c.z, c.level)
-      return false
-    }).reverse()
-    return true
-  }
-
   /** Whether the op's survey is in: true, false (it failed or timed out), or still 'pending'. */
   private async surveyed(cmd: Command, bounds: Edit['box']): Promise<boolean | 'pending'> {
     let entry = this.survey
@@ -147,8 +132,11 @@ export class PagedRuntime {
     try {
       const ptr = c.edits_room(words.length)
       wasmView(Int32Array, c.memory, ptr, words.length).set(words)
-      if (cmd.type === 'rubbleStamp') return c.paged_stamp_rubble(cmd.intent)
-      return cmd.request?.retire ? c.paged_retire(cmd.intent, cmd.request.retire) : c.paged_edit(cmd.intent, cmd.group)
+      // Packet acknowledgements are consecutive in commit order. The
+      // reaction keeps the original submission ID for its page callback.
+      const commit = c.paged_stat(5) + 1
+      if (cmd.type === 'rubbleStamp') return c.paged_stamp_rubble(commit)
+      return cmd.request?.retire ? c.paged_retire(commit, cmd.request.retire) : c.paged_edit(commit, cmd.group)
     } finally {
       // A trap can leave INSTANCE borrowed. Preserve the original error in that case.
       try { c.edits_room(0) } catch {}
@@ -168,20 +156,26 @@ export class PagedRuntime {
           !i && seed ? seed.ask : -1, !i && seed ? seed.provisional : 0)
       }
     }
-    // An allocation failure keeps its prepared intent at the front. Let
-    // releases through to make room, without reordering two writes.
-    for (const cmd of turn.commands) this.commands.push(cmd)
-    if (this.blocked) this.releaseEvictions()
-    this.blocked = false
-    // One turn is bounded (#1658/#1924). Makers' seeds are pristine snapshots
-    // (the overlay restores every edit onto them), so a seed and a write may
-    // pass each other. Writes, rubble stamps and samples (the ops) keep their
-    // own order, and a drop never passes an op or a seed it follows. A seed
-    // past the upload budget no longer holds the ops behind it, and an op
-    // waiting on its survey or the turn's time no longer holds the seeds.
-    // Reads are not order-free (a cold sector answers from the survey, not
-    // the made seed), so an op first installs the held seeds it touches.
     const started = performance.now()
+    for (const cmd of turn.commands) this.commands.push(cmd)
+    const release = (d: Drop) => c.paged_drop(d.x, d.y, d.z, d.level)
+    evict(this.commands, release)
+    // FULL is special. The write has already read its pre-image and the
+    // page has relinquished these addresses. Free them for allocation,
+    // keeping the logical drops in order after the retry and before re-asks.
+    const reclaim = (from: number) => {
+      let freed = false
+      for (let j = from; j < this.commands.length; j++) {
+        const d = this.commands[j]
+        if (d.type === 'drop') { release(d); freed = true }
+      }
+      return freed
+    }
+    if (!this.blocked && turn.road?.size) prioritizeRoad(this.commands, turn.road, turn.eyeY ?? 0)
+    if (!this.blocked) promote(this.commands)
+    this.blocked = false
+    const heldBoxes: Edit['box'][] = []
+    const delayed = new Set<string>()
     const kept: Command[] = []
     let seedsHeld = false, opsHeld = false, barrier = this.commands.length, ran = 0
     const install = (cmd: Seed, budget: number) => {
@@ -197,16 +191,14 @@ export class PagedRuntime {
     }
     // Only resident L0 sectors answer a read (`Store::kind`); one cell of
     // margin covers neighbours. Bounded by the op's own footprint.
-    const settle = ([x0, y0, z0, x1, y1, z1]: Edit['box']) => {
+    const settle = (box: Edit['box']) => {
       if (!seedsHeld) return
-      for (let k = 0; k < kept.length; k++) {
-        const s = kept[k]
-        if (s.type !== 'seed' || s.level !== 0) continue
-        const x = s.x * 64, y = s.y * 64, z = s.z * 64
-        if (x > x1 || x + 64 < x0 || y > y1 || y + 64 < y0 || z > z1 || z + 64 < z0) continue
-        kept.splice(k--, 1)
-        install(s, 0)
+      let n = 0
+      for (const s of kept) {
+        if (s.type === 'seed' && !s.level && touches(s, box)) install(s, 0)
+        else kept[n++] = s
       }
+      kept.length = n
     }
     const op = async (cmd: Exclude<Command, Seed | Drop>): Promise<'done' | 'held' | 'blocked'> => {
       if (cmd.type === 'smoke') {
@@ -245,13 +237,7 @@ export class PagedRuntime {
       } else {
         if (this.preparedFor !== cmd) {
           const bounds = surveyBounds(cmd.edit.box, cmd.request)
-          settle(bounds)
-          // The impact's smoke can sample above or below the crater itself.
-          const region = cmd.request?.impact?.region
-          if (region) {
-            const { origin: [x, y, z], step, side } = region, n = step * side
-            settle([x, y, z, x + n, y + n, z + n])
-          }
+          settle(footprint(cmd))
           const ready = await this.surveyed(cmd, bounds)
           if (ready === 'pending') return 'held'
           if (!ready) throw new Error('Missing survey for paged edit ' + cmd.intent)
@@ -290,15 +276,15 @@ export class PagedRuntime {
     for (let i = 0; i < this.commands.length; i++) {
       const cmd = this.commands[i]
       if (cmd.type === 'seed') {
-        if (seedsHeld) { kept.push(cmd); continue }
+        if (seedsHeld || (delayed.size && delayed.has(sectorKey(cmd)))) { kept.push(cmd); continue }
         if (!install(cmd, roots.length ? turn.budget : 0)) { seedsHeld = true; kept.push(cmd) }
       } else if (cmd.type === 'drop') {
-        // A held op may still publish this key: the drop must follow it.
-        if (opsHeld) { barrier = i; break }
-        // A seed held before its own drop must never resurrect the sector.
-        if (seedsHeld) for (let k = kept.length - 1; k >= 0; k--) {
-          const s = kept[k]
-          if (s.type === 'seed' && s.x === cmd.x && s.y === cmd.y && s.z === cmd.z && s.level === cmd.level) kept.splice(k, 1)
+        // Independent releases already ran. Only this sector's new
+        // snapshot must wait behind its delayed release.
+        if (heldBoxes.some(box => touches(cmd, box))) {
+          delayed.add(sectorKey(cmd))
+          kept.push(cmd)
+          continue
         }
         c.paged_drop(cmd.x, cmd.y, cmd.z, cmd.level)
       } else if (cmd.type === 'furniture' && (seedsHeld || opsHeld || (ran && performance.now() - started >= PagedRuntime.turnMs))) {
@@ -309,12 +295,18 @@ export class PagedRuntime {
         // The first op of a turn always runs, so writes progress even when
         // seeds spent the time; no later op starts past the turn's time.
         opsHeld = true
+        if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
         kept.push(cmd)
       } else {
         ran++
-        const result = await op(cmd)
+        let result = await op(cmd)
+        if (result === 'blocked' && reclaim(i + 1)) result = await op(cmd)
         if (result === 'blocked') { this.blocked = true; barrier = i; break }
-        if (result === 'held') { opsHeld = true; kept.push(cmd); continue }
+        if (result === 'held') {
+          opsHeld = true
+          if (cmd.type !== 'resetRooms' && cmd.type !== 'furniture') heldBoxes.push(footprint(cmd))
+          kept.push(cmd)
+        }
       }
     }
     this.commands = barrier < this.commands.length ? kept.concat(this.commands.slice(barrier)) : kept
@@ -324,9 +316,6 @@ export class PagedRuntime {
       else if (n < 0) throw new Error('Invalid paged cascade')
       else publish(n)
     }
-    // A release in the same turn can already cover this retry. The
-    // waiting write or cascade remains at the head of its queue.
-    if (this.blocked && this.releaseEvictions()) this.blocked = false
     const count = c.paged_flush()
     const list = wasmView(Uint32Array, c.memory, c.paged_uploads(), count * 3)
     const ranges = new Uint32Array(count * 2)

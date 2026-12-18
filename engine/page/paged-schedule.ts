@@ -1,0 +1,142 @@
+// A sector can leave while its maker's snapshot is waiting for upload.
+// A write can pass independent debris, but never a read of its pre-image.
+import type { Edit } from './edits.ts'
+import { surveyBounds } from './paged-effects.ts'
+import type { Command, Drop, Seed } from './paged-runtime.ts'
+import { columnKey } from './world-types.ts'
+
+type Box = Edit['box']
+type Op = Exclude<Command, Seed | Drop | { type: 'furniture' | 'resetRooms' }>
+export const sectorKey = (s: Seed | Drop) => `${s.level}/${s.x}/${s.y}/${s.z}`
+
+// Solver row batches also reach the page as ordinary writes with upper
+// windows explicitly disabled. Keep replay, group changes and far-state
+// initialization in submission order.
+export function bulk(cmd: Command): boolean {
+  if (cmd.type === 'rubbleStamp') return true
+  if (cmd.type !== 'edit') return false
+  const r = cmd.request
+  return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && cmd.edit.words[0] === 1
+}
+
+export function footprint(cmd: Op): Box {
+  if (cmd.type === 'rubbleStamp') return cmd.box
+  if (cmd.type === 'smoke') {
+    const { origin: [x, y, z], side, step } = cmd.region, n = side * step
+    return [x, y, z, x + n, y + n, z + n]
+  }
+  const r = cmd.request
+  const b = surveyBounds(cmd.edit.box, r)
+  if (!r) return b
+  // Include the room behind a breached window (up to 96 cells deep),
+  // canopy probes, smoke above/below the crater and vertical floor scans.
+  const pad = r.upper || r.breach ? 128 : r.impact ? 64 : 0
+  const region = r.impact?.region
+  const floor = r.floors?.some(f => b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256) || (r.impact?.rubble && r.impact.radius >= 10)
+  return [b[0] - pad, floor ? -Infinity : Math.min(b[1] - pad, region?.origin[1] ?? Infinity), b[2] - pad,
+    b[3] + pad, floor ? Infinity : Math.max(b[4] + pad, region ? region.origin[1] + region.step * region.side : -Infinity), b[5] + pad]
+}
+
+export function touches(s: Seed | Drop, b: Box) {
+  const size = 64 << s.level, x = s.x * size, y = s.y * size, z = s.z * size
+  return x <= b[3] && x + size >= b[0] && y <= b[4] && y + size >= b[1] && z <= b[5] && z + size >= b[2]
+}
+
+function overlaps(a: Box, b: Box) {
+  return a[0] < b[3] && a[3] > b[0] && a[1] < b[4] && a[4] > b[1] && a[2] < b[5] && a[5] > b[2]
+}
+
+// Run even under arena pressure. Keep a dependent drop in place for the
+// forward pass, where it can run as soon as its last dependency commits.
+export function evict(queue: Command[], release: (drop: Drop) => void) {
+  if (!queue.some(c => c.type === 'drop')) return
+  // Remember the read count at the nearest following drop. Only reads
+  // between a snapshot and that drop can still need the snapshot.
+  const dropped = new Map<string, number>()
+  const reads: Box[] = []
+  let end = queue.length
+  for (let i = end - 1; i >= 0; i--) {
+    const cmd = queue[i]
+    if (cmd.type === 'drop') dropped.set(sectorKey(cmd), reads.length)
+    if (cmd.type === 'edit' || cmd.type === 'rubbleStamp' || cmd.type === 'smoke') reads.push(footprint(cmd))
+    if (cmd.type === 'seed') {
+      const since = dropped.get(sectorKey(cmd))
+      if (since !== undefined) {
+        let needed = false
+        if (!cmd.level) for (let j = since; j < reads.length; j++) {
+          if (touches(cmd, reads[j])) { needed = true; break }
+        }
+        if (!needed) continue
+      }
+    }
+    queue[--end] = cmd
+  }
+  reads.length = 0
+  let kept = 0, switched = false
+  for (let i = end; i < queue.length; i++) {
+    const cmd = queue[i]
+    if (cmd.type === 'furniture') switched = true
+    if (!switched && cmd.type === 'drop' && !reads.some(b => touches(cmd, b))) {
+      release(cmd)
+      continue
+    }
+    if (cmd.type === 'edit' || cmd.type === 'rubbleStamp' || cmd.type === 'smoke') reads.push(footprint(cmd))
+    queue[kept++] = cmd
+  }
+  queue.length = kept
+}
+
+// Give the next interactive write the first op of the turn. Bring any
+// earlier L0 inputs with it. A later seed must never supply its pre-image.
+export function promote(queue: Command[]) {
+  const at = queue.findIndex(c => c.type === 'edit' && !bulk(c))
+  const cmd = queue[at]
+  if (at <= 0 || cmd.type !== 'edit' || !cmd.request || cmd.request.retire) return
+  const box = footprint(cmd)
+  let start = at
+  while (start) {
+    const prev = queue[start - 1]
+    if (prev.type === 'seed' || (prev.type === 'drop' && !touches(prev, box))) { start--; continue }
+    if (prev.type !== 'edit' && prev.type !== 'rubbleStamp') break
+    if (!bulk(prev) || overlaps(box, footprint(prev))) break
+    start--
+  }
+  if (start === at) return
+  const pending = queue.slice(start, at)
+  let put = start
+  for (const s of pending) {
+    if (s.type === 'seed' && !s.level && touches(s, box)) queue[put++] = s
+  }
+  if (put === at) return
+  // Preserve both the order of snapshots for a key and the order of debris.
+  queue[put++] = cmd
+  for (const s of pending) {
+    if (s.type !== 'seed' || s.level !== 0 || !touches(s, box)) queue[put++] = s
+  }
+}
+
+// Re-score held snapshots against the current view. Sort only road inputs,
+// preserving same-key submission order. Never pull a re-ask past its drop
+// or change a pending operation's pre-image.
+export function prioritizeRoad(queue: Command[], road: Map<number, number>, eyeY: number) {
+  const urgent: Seed[] = [], prior: Box[] = [], drops = new Set<string>()
+  const score = (s: Seed) => road.get(columnKey(0, s.x, s.z))! + (s.y === eyeY || s.y === eyeY - 1 ? -4 : 0)
+  let end = queue.length
+  for (let i = 0; i < end; i++) {
+    const cmd = queue[i]
+    if (cmd.type === 'furniture') { end = i; break }
+    if (cmd.type === 'drop') drops.add(sectorKey(cmd))
+    if (cmd.type === 'edit' || cmd.type === 'rubbleStamp' || cmd.type === 'smoke') prior.push(footprint(cmd))
+    if (cmd.type !== 'seed' || cmd.level || !road.has(columnKey(0, cmd.x, cmd.z))) continue
+    if ((drops.size && drops.has(sectorKey(cmd))) || prior.some(b => touches(cmd, b))) continue
+    urgent.push(cmd)
+  }
+  if (!urgent.length) return
+  let next = urgent.length - 1, to = end
+  for (let i = end - 1; i >= 0; i--) {
+    if (queue[i] === urgent[next]) next--
+    else queue[--to] = queue[i]
+  }
+  urgent.sort((a, b) => score(a) - score(b))
+  for (let i = 0; i < urgent.length; i++) queue[i] = urgent[i]
+}

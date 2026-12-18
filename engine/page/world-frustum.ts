@@ -24,6 +24,8 @@ export interface WorldFrustumHost {
   readonly fFwdZ: number
   readonly fPlanes: Float64Array
   readonly lastEye: [number, number, number] | null
+  readonly road: Map<number, number>
+  readonly express: boolean
   readonly leadX: number
   readonly leadZ: number
   readonly farFrom: number
@@ -254,6 +256,8 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
   host.plan = false
   host.asks.length = 0
   const now = performance.now()
+  host.road.clear()
+  const express = host.express
   const driving = host.compactL0Enabled && host.streamHint && host.hasFrustum
   for (const level of host.levels) {
     const g = level.grid, o = level.origin, size = WORLD_SIDE << level.index
@@ -274,6 +278,22 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
       const inF = !host.hasFrustum || (level.index === 0 ? columnInViewFromOp(host, level, sx, sz, eye) : columnInFrustumOp(host, level, sx, sz))
       const nearL0Ring = level.index === 0 && host.isNearL0Ring(0, sx, sz)
       if (host.turnBurstActive && host.hasFrustum && !inF && !nearL0Ring && !host.protectedColumn(level.index, sx, sz)) continue
+      // Include flying columns so the same priority reaches answer drain
+      // and the worker, even when a held seed outlives the original plan.
+      let roadRank = 0
+      if (express && !level.index && inF) {
+        const dx = (sx + 0.5) * size - eye[0], dz = (sz + 0.5) * size - eye[2]
+        const along = dx * hx + dz * hz, across = Math.abs(dx * hz - dz * hx)
+        const distance = Math.hypot(dx, dz)
+        const path = along >= -size * 0.71 && across <= 125
+        if (path || distance <= 320 || (along > 0 && across <= 232)) {
+          // Protect the visible 20 m audit radius plus 200 ms at 60 m/s.
+          // Beyond it, fill the path first, then its flanks including a
+          // half-sector margin. All precede stale peripheral work (-1).
+          roadRank = (distance <= 320 ? -5 : path ? -4 : -3) + distance / (distance + reach)
+          host.road.set(columnKey(0, sx, sz), roadRank)
+        }
+      }
       if (host.holdOff.size) {
         const due = host.holdOff.get(columnKey(level.index, sx, sz))
         if (due !== undefined && due > now) continue
@@ -307,7 +327,8 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
       const urgent = driving && level.index === 0 && inF && (dist <= 240 ||
         (alongMove > 0 && alongMove <= Math.min(lead, reach) && crossMove <= 200))
       let rank: number
-      if (stale) rank = -1
+      if (roadRank) rank = roadRank
+      else if (stale) rank = -1
       else if (urgent) rank = 0.05 * dist / size
       // The L1 and L2 skirts share a physical deadline. Ranking in sectors from the
       // far lead can leave a hole beside the car while a distant L2 column bakes.
@@ -324,10 +345,10 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
   }
   const asks = host.asks
   asks.sort((a, b) => b.rank - a.rank)
-  // A phone can post four jobs at once. Keep sixteen batches while moving,
+  // Keep eight full batches for twelve desktop makers or sixteen on a phone,
   // plus any outstanding edits. Leave the rest MISSING so a turn can replace
   // them without queuing and unqueuing thousands of rear and coarse slots.
-  let drop = driving && (host.leadX || host.leadZ) ? asks.length - 64 : 0
+  let drop = express ? asks.length - 192 : driving && (host.leadX || host.leadZ) ? asks.length - 64 : 0
   while (drop > 0 && asks[drop - 1].rank < 0) drop--
   if (drop > 0) asks.splice(0, drop)
   for (const ask of asks) {
