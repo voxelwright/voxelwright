@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { place } from '../runtime/utm.ts'
+import { bay1Trunks } from './wires.mjs'
 
 const { values } = parseArgs({ options: { release: { type: 'string' }, trees: { type: 'string' }, tiles: { type: 'string' }, core: { type: 'string' }, strict: { type: 'boolean' } } })
 if (!values.release || !values.trees || !values.tiles) throw Error('usage: check-trees.mjs --release <dir> --trees <trees.geojson> --tiles <tx_tz,...>')
@@ -50,9 +51,11 @@ for (const key of values.tiles.split(',')) {
   const bytes = readFileSync(join(values.release, level.tiles[key].path))
   const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
   const [tx, tz] = key.split('_').map(Number), x0 = tx * level.size, z0 = tz * level.size, size = level.size
-  // The trunk words as baked: the header, ground, top, class, tint, rows, corners, then four words a trunk.
-  let at = 64 + 2 * h[5] ** 2 + 4 * h[9] ** 2 + 24 * h[12] + 12 * h[13]
-  const baked = Array.from({ length: h[14] }, (_, i) => ({ x: bytes.readInt32LE(at + 16 * i), z: bytes.readInt32LE(at + 16 * i + 4), known: !!(bytes.readInt32LE(at + 16 * i + 12) & 1 << 17), flags: bytes.readInt32LE(at + 16 * i + 12) }))
+  // The trunk words as baked, four a trunk.
+  const rows = bay1Trunks(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+  if (!rows || rows.end > bytes.byteLength) throw Error(`tile ${key}: not a BAY1 tile`)
+  const { at } = rows
+  const baked = Array.from({ length: rows.count }, (_, i) => ({ x: bytes.readInt32LE(at + 16 * i), z: bytes.readInt32LE(at + 16 * i + 4), known: !!(bytes.readInt32LE(at + 16 * i + 12) & 1 << 17), flags: bytes.readInt32LE(at + 16 * i + 12) }))
   give(bytes, api.bay_load)
   // Every column that holds a trunk, one in two each way: a trunk is at least three cells across.
   const trunks = []
@@ -101,7 +104,9 @@ for (const [size, list] of Object.entries(heights).sort()) {
 }
 crowns.sort((a, b) => a - b)
 if (crowns.length) console.log(`note crowns: ${crowns.length} recorded trees, median narrow side ${crowns[crowns.length >> 1].toFixed(1)} m, ${crowns.filter((w) => w < 3).length} under 3 m`)
-let failed = 0
+// No record matched means nothing was checked, not that the trees are right.
+let failed = checked ? 0 : 1
+if (!checked) console.log('FAIL no recorded tree has a trunk in these tiles: nothing was checked')
 for (const [name, list] of Object.entries(faults)) {
   const gates = name !== 'notDrawn' || values.strict
   if (gates) failed += list.length
