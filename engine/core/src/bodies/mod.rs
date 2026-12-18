@@ -2322,6 +2322,10 @@ impl Bodies {
         for job in &mut self.support_jobs {
             job.set_phone(is_phone);
         }
+        if tier != Tier::Desktop {
+            // A desktop's kept region (`bodies_keep_settle_region`) is let go by any other budget.
+            crate::support::keep_settle_region(false);
+        }
         if is_phone {
             crate::support::trim_phone_scratch();
         }

@@ -747,6 +747,31 @@ fn systemic_mirror_laser_ignites_wood_around_corner() {
     assert!(saw_fire, "burning wood wall ignited by reflected laser must emit FIRE output");
 }
 
+/// A desktop's support region is made as its budget is set, a `SETTLE` box, and a job's bigger one, a merged box,
+/// is kept once made (#1924): no later job makes it again or cuts it down, so none grows the core's memory for it.
+#[test]
+fn a_desktop_keeps_its_support_region_through_merged_jobs() {
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 64, 0, 0);
+    crate::support::keep_settle_region(true);
+    let s = crate::SETTLE;
+    assert!(crate::support::pooled_region().0 >= s[0] * s[1] * s[2]);
+    let m = crate::SETTLE_MERGED;
+    let run = |b: &mut Bodies| {
+        b.enqueue_support_job([X - m[0] as i32 / 2, city::ground(X, Z) - 48, Z - m[2] as i32 / 2], m, None);
+        let mut calls = 0;
+        while !b.support_jobs.is_empty() && calls < 3_000 {
+            b.advance(1.0 / 60.0);
+            calls += 1;
+        }
+        assert!(b.support_jobs.is_empty(), "the job did not finish in {calls} calls");
+        crate::support::pooled_region()
+    };
+    let kept = run(&mut b);
+    assert!(kept.0 >= m[0] * m[1] * m[2], "{kept:?}");
+    assert_eq!(run(&mut b), kept, "the region was made again");
+}
+
 #[test]
 fn systemic_timesliced_support_job_no_stall() {
     let ground = city::ground(X, Z);

@@ -751,7 +751,7 @@ impl SupportJob {
         if !self.phone {
             let _ = SUPPORT_SCRATCH.try_with(|cell| {
                 if let Ok(mut s) = cell.try_borrow_mut() {
-                    return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), SCRATCH_REGION_CAP);
+                    return_buf(&mut s.region_cells, std::mem::take(&mut self.region.cells), region_cap());
                     return_buf(&mut s.non_ground_bits, std::mem::take(&mut self.non_ground_bits), SCRATCH_BITS_CAP);
                     return_buf(&mut s.loose_bits, std::mem::take(&mut self.loose_bits), SCRATCH_BITS_CAP);
                     return_buf(&mut s.standing_bits, std::mem::take(&mut self.standing_bits), SCRATCH_BITS_CAP);

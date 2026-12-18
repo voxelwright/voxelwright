@@ -120,7 +120,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_step_stats' | 'bodies_sector_builds'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
-  | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
+  | 'world_budget' | 'bodies_keep_settle_region' | 'living_traits' | 'living_mass' | 'living_drive_aux'
   | 'living_keep' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
@@ -271,6 +271,8 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
     if (coreBudget.pageRetiresEdits) core.world_page_retires_edits?.()
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
+    // A desktop's blasts and fires gather into one region the size of a `SETTLE` box: made now, not mid-fight (#1924).
+    core.bodies_keep_settle_region?.(coreBudget.tier === 0 ? 1 : 0)
     applyPagedConfig(core)
   }
   applyFurnitureLockstep(core)
@@ -801,9 +803,10 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const paged = collectPagedSbv(core)
     lap('sbvMs')
     if (performance.now() - t0 >= SLOW_STEP_MS) {
-      // Only an ask that moved time on has counts of its own: the core keeps the last step's.
-      const moved = action.kind === 'tick' && action.value !== undefined && action.value > 0
-      const work = moved && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
+      // The core counts a step that moved time on, and a blast, release, cut, shot or throw (`Bodies::counted`, #1924).
+      // A flush (orders, repair) counts nothing: what the core then holds is an earlier call's.
+      const counted = action.kind === 'tick' ? action.value !== undefined && action.value > 0 : action.kind === 'blast' || action.kind === 'release' || action.kind === 'cleave' || action.kind === 'combat' || action.kind === 'ball'
+      const work = counted && core.bodies_step_stats ? readStepWork(core.memory, core.bodies_step_stats()) : undefined
       stages = { ...laps, ...(work ? { work } : {}), sectorBuilds: ((core.bodies_sector_builds?.() ?? 0) - buildsFrom) >>> 0, grownBytes: core.memory.buffer.byteLength - memoryFrom, ...spin() }
     }
     reply({ words, ...(ploughed ? { ploughed } : {}), ms, bodies, tried, released, repaired, ...(displayThrough !== undefined ? { displayThrough } : {}), ...outcome, ...(isStep ? { step: true as const, steppedSeconds, simDt, steps, drawMoves, poseHorizon } : {}), burning, flowing, wasmBytes, hanging, ...looked, ...(ask.cleave ? { cleft: true as const, cleftCells } : {}), ...(regionHandle !== undefined ? { regionHandle } : {}), ...(breakawayId !== undefined ? { breakawayId } : {}), ...paged })

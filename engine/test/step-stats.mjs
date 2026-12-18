@@ -66,7 +66,7 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
     clock += slow
     return n
   }
-  const core = { ...real, bodies_advance: held(real.bodies_advance), bodies_flush: held(real.bodies_flush) }
+  const core = { ...real, bodies_advance: held(real.bodies_advance), bodies_flush: held(real.bodies_flush), bodies_blast: held(real.bodies_blast), bodies_carve_sphere: held(real.bodies_carve_sphere) }
   globalThis.fetch = () => Promise.resolve(new Response(new Uint8Array(0)))
   WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
   const posted = []
@@ -100,6 +100,18 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   assert.ok(stages.sectorBuilds >= stages.work.sectorBuilds)
   assert.ok(stages.grownBytes >= 0 && stages.spinMs > 0 && stages.spinBestMs > 0 && stages.spinBestMs <= stages.spinMs)
 
+  // A slow blast tells what it did, not the step before it (#1924): its own counts, with no substeps.
+  const blasted = await ask({ blast: [0, 60, 0], radius: 16 })
+  assert.ok(blasted.timing.stages?.work, 'a slow blast carries its counts')
+  assert.equal(blasted.timing.stages.work.substeps, 0, 'a blast moves no time on')
+  assert.ok(blasted.timing.stages.work.edits > 0, JSON.stringify(blasted.timing.stages.work))
+  // So does a slow shot or cut, whatever it did (here nothing: no such body).
+  const cut = await ask({ combat: { op: 'carveSphere', body: 999_999, at: [0, 0, 0], radius: 1 } })
+  // Its own: no voxel query or pair point of the step before, and the support queue as it found it.
+  const did = cut.timing.stages?.work
+  assert.deepEqual([did?.substeps, did?.edits, did?.voxelQueries, did?.pairPoints], [0, 0, 0, 0], JSON.stringify(did))
+  assert.equal(did.supportJobs, did.supportLeft, JSON.stringify(did))
+
   // An ask that only flushes has laps but no counts of its own: the last step's are not told again.
   const flushed = await ask({ tick: 0, repair: 4_000_000 })
   assert.ok(flushed.timing.stages, 'a slow flush has its laps')
@@ -122,6 +134,8 @@ if (process.argv.includes('--barrage')) {
     const core = await make()
     core.bay_begin()
     core.world_budget(...budget)
+    // As the mover tells a desktop core (mover.ts `applyBudget`): the support region is made now, not mid-fight.
+    core.bodies_keep_settle_region(budget[0] === 0 ? 1 : 0)
     const hash = createHash('sha256')
     const record = (n) => {
       const address = core.bodies_words()

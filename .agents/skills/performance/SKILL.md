@@ -125,6 +125,16 @@ and obey the iOS `WebContent` jetsam ceiling (`2048 MB`, with WebGPU memory char
   low on Apple GPUs: never take it for the frame's GPU time, and never tell a governor it is. A 2D canvas kept in
   memory (`willReadFrequently`) that a GPU picture is drawn on (a WebGPU canvas, an accelerated canvas, a video) is
   read back from the GPU on upload while the thread waits: 90 to 125 ms a time in a chase.
+- **A slow first call of Wasm is compilation, not the code (#1924, 2026-12-17).** V8 compiles a Wasm function when it
+  is first called (Liftoff, on the calling thread), then again in the background (TurboFan). wasm-opt -O3 inlines
+  every function that has one caller, which made `bodies_advance` one 369 KB function: 20 ms of Liftoff on a desktop
+  at a mover's first step, and 242 ms and 107 MB of TurboFan behind it (`--trace-wasm-lazy-compilation
+  --trace-wasm-compilation-times`; names from `wasm-opt --symbolmap` on an unstripped build). A car pressed into a
+  building in a fresh core took 28 ms; the same on a module that had stepped before, 2.6 ms; with
+  `--no-wasm-lazy-compilation`, 2.3 ms. Before calling Wasm slower than native, time the same call twice on one
+  `WebAssembly.Module` (a new instance of it shares its code): a Bay column was 0.4 to 0.9 µs in the release core,
+  about native (`engine/test/bay-columns.mjs`). And read a slow step's `work` whole: the Ally's 32 to 35 ms steps
+  with 900 to 1,900 Bay columns were 6 or 7 sectors built after a crash's edit (about 1 ms a sector here).
 - **What the M1's fixed GPU time is (#957, 2026-12-08, the same chase).** Work at the output's size and vertex work,
   each the same at scale 0.35 as at 0.5: the pieces and cars (6.7 to 7.0 ms; their pass's draws 5.4 to 6.5, of which
   fragments 1.2 to 1.3: the rest is the vertex side of a million faces, not split further), the upscaler (3.2 to 3.7),

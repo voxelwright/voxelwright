@@ -820,6 +820,8 @@ pub(crate) struct RubbleCol {
 
 /// How big a box round a change is asked what still holds: 16 m across and deep, 22 m tall.
 pub const SETTLE: [usize; 3] = [160, 224, 160];
+/// The biggest box queued support jobs are merged into off a phone: a `SETTLE` box and two metres more each way across.
+pub const SETTLE_MERGED: [usize; 3] = [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32];
 /// The box a charge is asked about in again, in blocks (support.rs `release_far`): 32 m across, 25.6 m tall, whole sectors.
 pub const WIDE: [usize; 3] = [320, 256, 320];
 /// How many times over what has landed is asked again whether it holds, in the support rule's own tests: a heap

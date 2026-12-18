@@ -311,6 +311,52 @@ fn return_waiting_if(
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+    /// How many cells of a job's region `SUPPORT_SCRATCH` keeps (`keep_settle_region`).
+    static REGION_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(SCRATCH_REGION_CAP) };
+}
+
+/// The cells of one `SETTLE` box, the region of a desktop blast's or fire's support job (11,468,800 bytes), and of
+/// the biggest box queued jobs are merged into (`SETTLE_MERGED`, 16,515,072 bytes).
+const SETTLE_CELLS: usize = crate::SETTLE[0] * crate::SETTLE[1] * crate::SETTLE[2];
+const MERGED_CELLS: usize = crate::SETTLE_MERGED[0] * crate::SETTLE_MERGED[1] * crate::SETTLE_MERGED[2];
+
+/// On a desktop, makes a whole `SETTLE` region in `SUPPORT_SCRATCH` now and keeps any region a job makes, up to a
+/// merged box (#1924). A `SETTLE` job's first gather had grown the core's memory by 11,534,336 bytes in the middle of
+/// a fight, and every later one that outgrew `SCRATCH_REGION_CAP` cut it down and made it again. Now no `SETTLE` job
+/// asks the memory to grow for its region, and a merged one at most once. (Making a merged box here would hold
+/// 5 MB more from the start, and take the barrage's desktop peak past its 112 MiB.) Elsewhere the region is kept
+/// only as far as `SCRATCH_REGION_CAP`, as before; a phone keeps none of it (`trim_phone_scratch`).
+pub fn keep_settle_region(desktop: bool) {
+    let cap = if desktop { MERGED_CELLS } else { SCRATCH_REGION_CAP };
+    let was = REGION_CAP.replace(cap);
+    // Only a change of tier touches the scratch: a phone's heap is laid out as before, and a desktop told its budget
+    // again while a job holds the region (the pool's is empty then) does not make a second one.
+    if was == cap || (!desktop && was < cap) {
+        return;
+    }
+    let _ = SUPPORT_SCRATCH.try_with(|cell| {
+        let Ok(mut s) = cell.try_borrow_mut() else { return };
+        if !desktop {
+            if s.region_cells.capacity() > cap {
+                s.region_cells = Vec::new();
+            }
+        } else if s.region_cells.capacity() < SETTLE_CELLS {
+            // Written once, so that the pages are the core's now rather than at the first job's gather.
+            s.region_cells = vec![0; SETTLE_CELLS];
+            s.region_cells.clear();
+        }
+    });
+}
+
+/// The capacity of the region `SUPPORT_SCRATCH` holds now, and where it is (for tests of `keep_settle_region`).
+#[cfg(test)]
+pub(crate) fn pooled_region() -> (usize, usize) {
+    SUPPORT_SCRATCH.with_borrow(|s| (s.region_cells.capacity(), s.region_cells.as_ptr() as usize))
+}
+
+/// How many cells of a job's region `SUPPORT_SCRATCH` keeps.
+fn region_cap() -> usize {
+    REGION_CAP.get()
 }
 
 /// Releases retained `SUPPORT_SCRATCH` heap buffers back to `dlmalloc` on `Tier::Phone` so multi-MB collapse
@@ -662,6 +708,20 @@ mod tests {
             if k != 0 { *m.entry(k).or_insert(0) += 1 }
         }
         m
+    }
+
+    /// A desktop told its budget again while a job holds the kept region does not make a second one (#1924), and
+    /// any other budget lets it go.
+    #[test]
+    fn a_kept_region_is_made_once_and_let_go_off_a_desktop() {
+        keep_settle_region(true);
+        assert!(pooled_region().0 >= SETTLE_CELLS);
+        let held = SUPPORT_SCRATCH.with_borrow_mut(|s| std::mem::take(&mut s.region_cells));
+        keep_settle_region(true);
+        assert_eq!(pooled_region().0, 0, "a second region was made while the first was out");
+        SUPPORT_SCRATCH.with_borrow_mut(|s| s.region_cells = held);
+        keep_settle_region(false);
+        assert!(pooled_region().0 <= SCRATCH_REGION_CAP);
     }
 
     /// A box of the untouched city with its middle on the ground at (x, z).
