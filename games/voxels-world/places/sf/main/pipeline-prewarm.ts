@@ -42,7 +42,7 @@ export function firstDrawWarmups(
   add('storefrontSigns', import('../../../../../engine/page/storefront-signs.ts').then(m => m.prepareStorefrontWarmDraw(device, format)))
   if (hasCompute) {
     if (overlay) add('pagedPredict', import('../../../../../engine/page/paged-predict.ts').then(m => ctx => m.GpuBrickPredictor.warmDraw(ctx, overlay)))
-    if (query.get('avbd') !== '0' && !query.get('off')?.split(',').includes('avbd')) {
+    if (query.get('avbd') !== '0' && typeof device.createComputePipelineAsync === 'function') {
       add('avbdRubble', import('../../../../../engine/page/avbd-rubble.ts').then(m => m.prepareAvbdWarmDraw(device, format)))
     }
     add('dynamicSbv', import('../../../../../engine/page/dynamic-sbv.ts').then(m => m.prepareDynamicSbvWarmDraw(device, format)))

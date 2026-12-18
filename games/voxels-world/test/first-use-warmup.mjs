@@ -598,3 +598,14 @@ test('rocket and storefront first draws use only scratch resources and leave no 
   predictor.destroy()
   assert.equal(effects.pagedPredict({ device }), false, 'a destroyed predictor cannot warm')
 })
+
+test('rubble warmup follows the boot switch, not a query named after the runtime off set', async () => {
+  const { firstDrawWarmups } = await import('../places/sf/main/pipeline-prewarm.ts')
+  for (const [search, enabled] of [['off=avbd', true], ['avbd=0', false]]) {
+    const device = fresh()
+    const { pending, effects } = firstDrawWarmups(device, 'rg11b10ufloat', new URLSearchParams(search), true, undefined, () => undefined)
+    await Promise.all(pending)
+    assert.equal(Boolean(effects.avbdRubble), enabled, search)
+    assert.equal(device.compiled.some(p => p.label === 'avbd-predict'), enabled, search)
+  }
+})
