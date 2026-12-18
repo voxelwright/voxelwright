@@ -973,7 +973,8 @@ function encodeWarmDraw(
     const pass = encoder.beginComputePass({ label: `warm-draw ${label}` })
     pass.setPipeline(pipeline as GPUComputePipeline)
     bind(pass)
-    pass.dispatchWorkgroups(0)
+    // Indirect, from zeros: a literal dispatch of nothing is warned about in the console.
+    pass.dispatchWorkgroupsIndirect(scratch.buffer('indirect', 12, GPUBufferUsage.INDIRECT), 0)
     pass.end()
   } else {
     const { colors, depth, samples, vertexSlots } = target

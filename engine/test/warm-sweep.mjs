@@ -7,6 +7,7 @@
 import { start } from './kit.mjs'
 
 const { url, page: openPage, check, finish } = await start()
+const expect = (what, ok, detail) => check(ok, `${what}: ${detail}`)
 
 try {
   const page = await openPage({ size: [640, 360], dpr: 1 })
@@ -101,7 +102,12 @@ try {
       ['driving-optics', (m) => m.createDrivingOptics(device)],
       ['combat-optics', (m) => m.createCombatOptics(device)],
     ]) {
-      try { await load(name, make); made.push(name) } catch (error) { failed.push(`${name}: ${error.message}`) }
+      try {
+        const pass = await load(name, make)
+        // The optics compile their pipelines after they are returned.
+        await pass?.whenReady?.()
+        made.push(name)
+      } catch (error) { failed.push(`${name}: ${error.message}`) }
     }
 
     registry.markLoaderDismissed(device)
@@ -114,12 +120,12 @@ try {
     }
   })
 
-  check('every tier pass is made', r.failed.length === 0, `${r.made} made; ${r.failed.join(' | ') || 'none failed'}`)
-  check('the sweep sets the made pipelines with no validation error',
+  expect('every tier pass is made', r.failed.length === 0, `${r.made} made; ${r.failed.join(' | ') || 'none failed'}`)
+  expect('the sweep sets the made pipelines with no validation error',
     r.errors.length === 0 && r.uncaptured.length === 0, `${r.drawn.length} of ${r.before} drawn; ${[...r.errors, ...r.uncaptured].join(' | ')}`)
-  check('both synthetic pipelines are drawn', ['sweep-test compute', 'sweep-test render'].every((label) => r.drawn.includes(label)), r.drawn.join(', '))
-  check('what stays undrawn is only the layout-auto ones', r.drawn.length + r.undrawn.length === r.before && r.undrawn.length < 12, `${r.undrawn.length} left: ${r.undrawn.join(', ')}`)
-  check('a warm draw in play is no cold draw', r.cold.length === 0, r.cold.join(', ') || 'none')
+  expect('both synthetic pipelines are drawn', ['sweep-test compute', 'sweep-test render'].every((label) => r.drawn.includes(label)), r.drawn.join(', '))
+  expect('what stays undrawn is only the layout-auto ones', r.drawn.length + r.undrawn.length === r.before && r.undrawn.every((label) => label === '(unlabeled-compute)'), `${r.undrawn.length} left: ${r.undrawn.join(', ')}`)
+  expect('a warm draw in play is no cold draw', r.cold.length === 0, r.cold.join(', ') || 'none')
 } finally {
-  await finish()
+  await finish('warm sweep')
 }
