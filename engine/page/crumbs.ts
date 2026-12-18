@@ -6,6 +6,7 @@
 import { DEPTH, depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import { HERO_SOOT } from './hero-constants.ts'
+import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
 import type { HeroHeat } from './hero-mesh.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -19,6 +20,10 @@ const CARRIED_MOST = 4096
 /** Floats per particle in the unified 64-byte GPU storage buffer. */
 const STRIDE_FLOATS = 16
 const STRIDE_BYTES = STRIDE_FLOATS * 4
+/** Render uniform buffer: `struct U` below, 32 floats. */
+const RENDER_UNIFORM_BYTES = 128
+/** The march's clear-night fill (`march/globals.ts`), for a caller that gives `light` no calibrated colours. */
+const NIGHT_FILL = [0.08, 0.118, 0.21] as const
 /** Compute uniform buffer size in bytes (76 words = 304 bytes). */
 const PARAMS_BYTES = 304
 /** Indirect draw argument struct size in bytes (`[vertexCount, instanceCount, firstVertex, firstInstance]`). */
@@ -333,9 +338,12 @@ ${compactBlock}
 const RENDER_COMMON_WGSL = /* wgsl */ `
 ${PARTICLE_STRUCT_WGSL}
 
-struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32, ndcJitter: vec2f, pad2: vec2f }
+struct U { eye: vec3f, tanHalf: f32, right: vec3f, aspect: f32, up: vec3f, direct: f32, forward: vec3f, pad1: f32, sun: vec3f, day: f32, ndcJitter: vec2f, pad2: vec2f, moon: vec4f, fill: vec4f }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
+${LOCAL_LIGHTS_STRUCT}
+@group(0) @binding(3) var<uniform> localLights: LocalLights;
+${localLightsEval()}
 
 struct Out {
   @builtin(position) pos: vec4f,
@@ -422,7 +430,15 @@ fn evalFs(in: Out) -> vec4f {
     return vec4f(in.colour * in.emissive * 2.4, 1.0);
   }
   let above = 0.5 + 0.5 * in.n.y;
-  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * max(dot(in.n, u.sun), 0.0) * 2.4 * u.day * u.direct + mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above) * mix(0.06, 1.0, u.day));
+  // At night a crumb takes what the world around it takes: the march's night fill and moon, and the street lamps. A
+  // share of the day's sky (6%) left them pitch black against a lamp-lit wall (#1658, owner's reports at 21:30).
+  let lit = max(dot(in.n, u.sun), 0.0);
+  let fill = mix(u.fill.rgb, mix(vec3f(0.1, 0.095, 0.09), vec3f(0.3, 0.38, 0.5), above), u.day);
+  var col = in.colour * (vec3f(1.0, 0.94, 0.84) * lit * 2.4 * u.day * u.direct + u.moon.rgb * lit * (1.0 - u.day) + fill);
+  if (localLights.info.x > 0u) {
+    let rd = in.seen * inverseSqrt(max(dot(in.seen, in.seen), 1e-10));
+    col += evalLocalLights(in.seen + u.eye, in.n, rd, in.colour, 0.85, 0.0, 0.0);
+  }
   if (in.glossy < -0.5) {
     // Warm sunlit chlorophyll translucency on tumbling shed leaves (#1561).
     let rdLen2 = dot(in.seen, in.seen);
@@ -549,8 +565,11 @@ export interface Crumbs {
   /** Records the prepared crumbs, sparks (`drawIndirect`) and carried cubes into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   draw(encoder: GPUCommandEncoder, to: Target, view: View, temporal?: OverlayTemporal): void
-  /** Where the light comes from and how much of the day it is. */
-  light(sun: readonly number[], day: number, direct?: number): void
+  /**
+   * Where the light comes from and how much of the day it is. `sunColour` and `ambient` are the march's
+   * `overlaySun` and `overlayAmbient`, the night's moon and fill; a call without them keeps the last ones.
+   */
+  light(sun: readonly number[], day: number, direct?: number, sunColour?: readonly number[], ambient?: readonly number[]): void
   destroy?(): void
   readonly live: number
   /** True when integration and frustum compaction run in the WebGPU compute pipeline (0 ms main-thread particle stepping). */
@@ -602,7 +621,8 @@ function viewMatrices(view: View, aspect: number, anchor: readonly [number, numb
   invOut[12] = fx + ex * negAOverB; invOut[13] = fy + ey * negAOverB; invOut[14] = fz + ez * negAOverB; invOut[15] = negAOverB
 }
 
-export async function crumbs(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Crumbs> {
+/** `localLights` is the march's lamp buffer (`march.localLights.buffer`); without it no lamp reaches a crumb. */
+export async function crumbs(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean; localLights?: GPUBuffer }): Promise<Crumbs> {
   const usesSubgroups = hasDeviceSubgroups(device)
   const hasCompute = typeof device.createComputePipelineAsync === 'function'
 
@@ -612,6 +632,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
   })
   const indirectRenderBGL = device.createBindGroupLayout({
@@ -620,6 +641,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
       { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
   })
   const computeBGL = device.createBindGroupLayout({
@@ -705,7 +727,10 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
 
   const useGpu = options?.defer ? hasCompute : computePipeline !== null
 
-  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: 96, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const uniforms = device.createBuffer({ label: 'crumbs uniforms', size: RENDER_UNIFORM_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  // No lamps given: a zeroed buffer of the same shape, whose light count is 0.
+  const ownLights = options?.localLights ? null : device.createBuffer({ label: 'crumbs no lamps', size: LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+  const lamps = options?.localLights ?? ownLights!
   const instances = device.createBuffer({
     label: 'crumb instances',
     size: MOST * STRIDE_BYTES,
@@ -743,6 +768,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       { binding: 0, resource: { buffer: uniforms } },
       { binding: 1, resource: { buffer: instances } },
       { binding: 2, resource: { buffer: visibleIndicesBuf } },
+      { binding: 3, resource: { buffer: lamps } },
     ],
   })
   const cpuDirectBind = device.createBindGroup({
@@ -751,6 +777,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
     entries: [
       { binding: 0, resource: { buffer: uniforms } },
       { binding: 1, resource: { buffer: instances } },
+      { binding: 3, resource: { buffer: lamps } },
     ],
   })
   const carriedDirectBind = device.createBindGroup({
@@ -759,6 +786,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
     entries: [
       { binding: 0, resource: { buffer: uniforms } },
       { binding: 1, resource: { buffer: carriedInstances } },
+      { binding: 3, resource: { buffer: lamps } },
     ],
   })
 
@@ -802,7 +830,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
   const paramsRaw = new ArrayBuffer(PARAMS_BYTES)
   const paramsF32 = new Float32Array(paramsRaw)
   const paramsU32 = new Uint32Array(paramsRaw)
-  const renderUniformF32 = new Float32Array(new ArrayBuffer(96))
+  const renderUniformF32 = new Float32Array(new ArrayBuffer(RENDER_UNIFORM_BYTES))
   const floorHeights = new Float32Array(FLOOR_N * FLOOR_N)
   let floorOriginX = Infinity, floorOriginZ = Infinity, defaultFloor = 0
 
@@ -860,6 +888,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
   }
   let next = 0, cpuLive = 0
   let sun: readonly number[] = [0.52, 0.62, 0.59], sunLength = Math.hypot(sun[0], sun[1], sun[2]), day = 1, direct = 1
+  const moon = new Float32Array(3), fill = new Float32Array(NIGHT_FILL)
   let windVelX = 44, windVelZ = 28 // cells/s (default ~5.2 m/s SF bay breeze)
   const carried: Crumbs['carried'] = new Set()
 
@@ -974,7 +1003,13 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
     get capacity() { return MOST },
     get usesSubgroups() { return useGpu && usesSubgroups },
     get indirectBuffer() { return useGpu ? indirectBuf : null },
-    light(from, isDay, isDirect = 1) { sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay; direct = isDirect },
+    light(from, isDay, isDirect = 1, sunColour, ambient) {
+      sun = from; sunLength = Math.hypot(sun[0], sun[1], sun[2]) || 1; day = isDay; direct = isDirect
+      for (let k = 0; k < 3; k++) {
+        if (sunColour) moon[k] = sunColour[k]
+        if (ambient) fill[k] = ambient[k]
+      }
+    },
     get live() {
       if (!useGpu) return cpuLive
       return simTime < maxExpire ? gpuAliveHint : 0
@@ -1364,6 +1399,8 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       renderUniformF32[21] = temporal?.ndcJitter[1] ?? 0
       renderUniformF32[22] = 0
       renderUniformF32[23] = 0
+      renderUniformF32.set(moon, 24)
+      renderUniformF32.set(fill, 28)
       device.queue.writeBuffer(uniforms, 0, renderUniformF32)
       return true
     },
@@ -1403,7 +1440,7 @@ export async function crumbs(device: GPUDevice, format: GPUTextureFormat, option
       pass.end()
     },
     destroy() {
-      for (const b of [uniforms, instances, carriedInstances, visibleIndicesBuf, indirectBuf, indirectResetBuf, computeUniforms, floorBuf]) {
+      for (const b of [ownLights, uniforms, instances, carriedInstances, visibleIndicesBuf, indirectBuf, indirectResetBuf, computeUniforms, floorBuf]) {
         if (b) try { b.destroy() } catch { /* ignore */ }
       }
     },

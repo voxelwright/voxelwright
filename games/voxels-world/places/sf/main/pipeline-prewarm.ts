@@ -8,10 +8,12 @@ import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import {
   enqueueIdlePrewarm,
+  isLoaderDismissed,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   startOverlappedPrewarm,
   tierAllows,
+  warmUndrawnPipelines,
   type HiddenWarmupResult,
   type HiddenWarmupOptions,
   type WarmDraw,
@@ -133,6 +135,8 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         ctrl.folk?.warm?.(),
         ctrl.heroRenderer?.whenWarm?.(),
         ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
+        // Made here rather than by the idle queue after the loader, so their warm draws are in the hidden frames.
+        deps.recover ? Promise.resolve() : makeTierPasses(),
         hasCompute && query.get('debris_gpu') !== '0' && !ctrl.debrisParticles ? ensureDebrisParticles() : Promise.resolve(),
         import('../../../../../engine/page/normal-oct.ts').then((m) => {
           normalOctMod = m
@@ -226,6 +230,13 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
             })
             ctrl.drivingVfx.record(pass, false)
             pass.end()
+            // With the temporal upscaler the plumes also write their reactive mask, a pipeline of their own.
+            const reactive = ctx.encoder.beginRenderPass({
+              label: `warmup-boost-reactive-${ctx.frameIndex}`,
+              colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }, { view: ctx.reactiveView, loadOp: 'load', storeOp: 'store' }],
+            })
+            ctrl.drivingVfx.record(reactive, true)
+            reactive.end()
             return true
           },
           tracers: (ctx) => {
@@ -378,6 +389,72 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
     return hiddenWarmupPromise
   }
 
+  /** The passes a tier adds that only the idle queue or a settings change makes, each behind its own predicate. */
+  const tierPassTasks = (): PrewarmTask[] => {
+      const tasks: PrewarmTask[] = []
+      if (windFieldWanted) {
+        tasks.push({
+          id: 'wind-field',
+          warmPhase: 'idle',
+          minTier: 'med',
+          run: () => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade && (query.get('wind') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureWindField() : undefined),
+        })
+      }
+      if (groundTrailsWanted) {
+        tasks.push({
+          id: 'ground-trails',
+          warmPhase: 'idle',
+          minTier: 'med',
+          run: () => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade && (query.get('trails') === '1' || qualitySpecFor(deps.getActiveTier(), phone).groundTrails !== 'off') ? ensureGroundTrails() : undefined),
+        })
+      }
+      if (brickSurfaceWanted) {
+        tasks.push({
+          id: 'brick-surface',
+          warmPhase: 'idle',
+          minTier: 'med',
+          run: () => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade && (query.get('bricksurf') === '1' || qualitySpecFor(deps.getActiveTier(), phone).brickSurface !== 'off') ? ensureBrickSurface() : undefined),
+        })
+      }
+      if (clothBannersWanted) {
+        tasks.push({
+          id: 'cloth-banners',
+          warmPhase: 'idle',
+          minTier: 'med',
+          run: () => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade && (query.get('banners') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureClothBanners() : undefined),
+        })
+      }
+      if (ambientAirWanted) {
+        tasks.push({
+          id: 'ambient-air',
+          warmPhase: 'idle',
+          minTier: 'med',
+          run: () => (!deps.getActiveFeatures().fastShade && (query.get('ambient_air') === '1' || qualitySpecFor(deps.getActiveTier(), phone).ambientAir) ? (ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()) : undefined),
+        })
+      }
+      return tasks
+  }
+  const makeTierPasses = (): Promise<unknown> => Promise.allSettled(tierPassTasks().map((task) => task.run()))
+
+  let rewarming: Promise<unknown> = Promise.resolve()
+  /**
+   * Settings were applied (#1658): makes the passes it adds now, waits for the march's variants, then sets each
+   * new pipeline once, so driving, crashing or nightfall does not pay its first use. Before the loader goes, the
+   * hidden warmup frames do the same.
+   */
+  const rewarmPasses = (covered?: () => boolean): Promise<unknown> => {
+    if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
+    rewarming = rewarming.then(async () => {
+      if (isStopped()) return
+      await makeTierPasses()
+      await Promise.allSettled(ctrl.pendingOpenings())
+      await march.whenWarm()
+      if (isStopped()) return
+      await warmUndrawnPipelines(device, { isStopped, covered })
+    }).catch((error) => { console.warn('pipeline re-warm after a tier change failed', error) })
+    return rewarming
+  }
+
   const startBootPrewarm = () => {
     // Overlapped t=0 batched `Promise.all` prewarm for active-tier `'first5m'` passes (parallel with chunk/car downloads,
     // never prewarming `'studio'`, `'lazy'`, `'idle'`, or higher-tier shaders, #1610).
@@ -493,46 +570,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       if (!phone) {
         idleTasks.push({ id: 'glow-look', warmPhase: 'idle', minTier: 'med', run: () => blit.warmLook() })
       }
-      if (windFieldWanted) {
-        idleTasks.push({
-          id: 'wind-field',
-          warmPhase: 'idle',
-          minTier: 'med',
-          run: () => (!getPodiumActive() && !ctrl.windField && !deps.getActiveFeatures().fastShade && (query.get('wind') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureWindField() : undefined),
-        })
-      }
-      if (groundTrailsWanted) {
-        idleTasks.push({
-          id: 'ground-trails',
-          warmPhase: 'idle',
-          minTier: 'med',
-          run: () => (!getPodiumActive() && !ctrl.groundTrails && !deps.getActiveFeatures().fastShade && (query.get('trails') === '1' || qualitySpecFor(deps.getActiveTier(), phone).groundTrails !== 'off') ? ensureGroundTrails() : undefined),
-        })
-      }
-      if (brickSurfaceWanted) {
-        idleTasks.push({
-          id: 'brick-surface',
-          warmPhase: 'idle',
-          minTier: 'med',
-          run: () => (!getPodiumActive() && !ctrl.brickSurface && !deps.getActiveFeatures().fastShade && (query.get('bricksurf') === '1' || qualitySpecFor(deps.getActiveTier(), phone).brickSurface !== 'off') ? ensureBrickSurface() : undefined),
-        })
-      }
-      if (clothBannersWanted) {
-        idleTasks.push({
-          id: 'cloth-banners',
-          warmPhase: 'idle',
-          minTier: 'med',
-          run: () => (!getPodiumActive() && !ctrl.clothBanners && !deps.getActiveFeatures().fastShade && (query.get('banners') === '1' || qualitySpecFor(deps.getActiveTier(), phone).windField) ? ensureClothBanners() : undefined),
-        })
-      }
-      if (ambientAirWanted) {
-        idleTasks.push({
-          id: 'ambient-air',
-          warmPhase: 'idle',
-          minTier: 'med',
-          run: () => (!deps.getActiveFeatures().fastShade && (query.get('ambient_air') === '1' || qualitySpecFor(deps.getActiveTier(), phone).ambientAir) ? (ctrl.ambientAir ? ctrl.ambientAir.warm() : ensureAmbientAir()) : undefined),
-        })
-      }
+      idleTasks.push(...tierPassTasks())
       enqueueIdlePrewarm(device, idleTasks, { activeTier: bootTierNow })
     }
   }
@@ -540,6 +578,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
   return {
     bind: (controller: PipelinesController) => { ctrl = controller },
     runHiddenWarmup,
+    rewarmPasses,
     markTier2OverlaysExpected,
     setTier2OverlaysWarm,
     startBootPrewarm,
