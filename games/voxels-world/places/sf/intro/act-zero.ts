@@ -23,9 +23,9 @@ export function downtownRoute(): Route {
   return new Route({ points: [...points.slice(0, 2 * ramp.fork), ...ramp.points], spans: bridge })
 }
 
-// Leave the two right lanes open. The striped planks are real breakable cells.
-export function bridgeBarricade(route: Route, top: (x: number, z: number, layer: number) => number) {
-  const p = route.spot(BARRIER_M * M), ax = p.dx, az = p.dz, fx = -az, fz = ax
+// Leave the two right lanes open (or, for `side` 1, the two left). The striped planks are real breakable cells.
+export function bridgeBarricade(route: Route, top: (x: number, z: number, layer: number) => number, at = BARRIER_M, side: -1 | 1 = -1) {
+  const p = route.spot(at * M), ax = p.dx, az = p.dz, fx = az * side, fz = -ax * side
   const ox = p.x - fx * 31, oz = p.z - fz * 31
   const y = top(Math.round(ox), Math.round(oz), p.layer)
   const board = stampBoxes({ ax, az, fx, fz, ox, oz, blueprint: looseTimber(8.8) }, y)
@@ -45,6 +45,9 @@ export type Scene = 'bridge' | 'boost' | 'hide' | 'garage' | 'done'
 export type Cue = 'opening' | 'call' | 'boost' | 'hide' | 'lost' | 'hot' | 'clear' | 'boxed' | 'wreck'
 export type Failure = 'boxed' | 'wreck'
 export interface Sight { x: number; y: number; z: number; heading: number }
+
+/** Whether a car this far right of the road's middle (cells) meets the planks of a barricade that shuts `side`. */
+export const meetsPlanks = (right: number, side: -1 | 1) => right * side > -23 && right * side < 85
 
 /** A nearby cruiser can see alongside itself. Farther out the target must
  * be ahead and visible through the actual world, including opened gaps. */
@@ -75,6 +78,8 @@ export interface RunFrame {
   nearest: number // metres to the closest cruiser
   speed: number // metres per second
   wreck: boolean
+  /** Held still by a cruiser across the front (pressure.ts): it counts as contained at once. */
+  held?: boolean
 }
 
 export class BayRun {
@@ -88,8 +93,11 @@ export class BayRun {
   private spotted = 0
   private warned = false
   private calledSearch = false
+  /** The press on the car now, for the prompt: what it is and the cruiser's side. */
+  press: { stage: 'tail' | 'flank' | 'squeeze' | 'box'; side: number } = { stage: 'tail', side: 1 }
   private readonly say: (cue: Cue) => void
-  constructor(say: (cue: Cue) => void) { this.say = say }
+  /** `from`: the scene a retry picks up in. Its first line was already heard. */
+  constructor(say: (cue: Cue) => void, from: Scene = 'bridge') { this.say = say; this.scene = from; this.boosted = from === 'hide' }
 
   private enter(scene: Scene, cue: Cue) {
     this.scene = scene
@@ -102,7 +110,7 @@ export class BayRun {
     this.inScene += dt
     this.seen = f.seen
     this.pinned = this.scene !== 'garage' && f.nearest < 12 && f.seen && f.speed < 1.5 ? this.pinned + dt : 0
-    if (f.wreck || this.pinned >= 5) {
+    if (f.wreck || this.pinned >= 5 || (f.held && this.scene !== 'garage')) {
       this.failure = f.wreck ? 'wreck' : 'boxed'
       this.say(this.failure)
       return
