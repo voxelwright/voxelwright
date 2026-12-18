@@ -286,6 +286,18 @@ node engine/heavy.mjs ml --label vw1867-train --vram 4000 -- env HF_HOME=$HF_HOM
 
 `train_here.py` queues one job after another. Each trains for 3.5 minutes (`--minutes`), saves the whole state in `OUT/keep` (weights in full precision, optimizer, schedule, random number states) and gives the card back. Stopping it loses nothing: the same command goes on. A job waits its turn in the machine's queue, so the wall-clock time of a training depends on who else is on the card. `VW_HALF=float16` reads and trains in the precision of a T4; without it the 4090 uses bfloat16.
 
+Checked on December 18, 2026 with round 2's `tune:0` weights and its fold without E01-E03, W06, W08, in float16:
+
+| | Colab (T4 at a third of its clock) | this PC |
+| --- | --- | --- |
+| reading six walls: cells whose kind differs from Colab's answer | | 17 of 56,831 (0.03%); bfloat16 on three of them, 0.15% |
+| shared start, 600 steps | 1138 s | 205 s |
+| the fold, 240 steps | 410 s | 124 s |
+| `mean found` over its 9 real walls, net alone (last and mean weights) | .548, .546 | .549, .561 |
+| panes joined of 295, after `shapes.py` (last and mean weights) | 122, 114 | 129, 138 |
+
+Round 1's two seeds are .023 apart in `mean found` on these walls and 9 to 16 in panes joined. So the repeat is as good, but its mean weights join more panes than that gap (and miss 29 where Colab's missed 33). One fold, one run. The two jobs took 3.7 and 3.6 minutes of the card and waited 14 and 32 minutes for it.
+
 **A wall as whole things** (`learn/things.py`, December 16, 2026). This is the form, what it can hold, what it is taught from, and what a net that places things came to.
 
 *The form.* A wall is a list of things with a layer of cells under them. A thing is one row of whole numbers: what it is (window, door, opening, shutter, awning, grille, sign), its box, the kind and depth of its fill, an arch at its head or foot, a lean or a slant, its rim and where its bars stand in an upper and a lower part, its casing at each side, and the group it is part of. A group draws nothing: a shopfront or an entry is the things in it. A bay is not a thing, since the wall line already turns there (`turn`). Painting goes casings first, then insides, what hides last. A thing covers its place completely, so the layer cannot mend what a thing says wrongly. Cornices, hoods, bands, panels and steps stay in the layer. `paint` makes the sheet's `kind`, `out` and the owner of each cell; `read` goes back. No number in it says what a house is like.

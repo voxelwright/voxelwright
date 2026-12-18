@@ -200,7 +200,11 @@ HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from hug
 - The card is shared: only through `engine/heavy.mjs ml --vram <mb>`, jobs under five minutes. A step that does not touch the card
   (`features --pictures`, scoring) runs with `CUDA_VISIBLE_DEVICES=`.
 - A stopped training goes on from `OUT/keep`: weights whole (the saved `.pt` halve them), AdamW, the schedule, the
-  scaler and both random number states. `test_train_here.py` cuts a small run and compares it with whole ones.
+  scaler and both random number states. `test_train_here.py` cuts a small run and compares it with whole ones: two
+  whole runs already differ (by at most 3.3e-3 in a weight, 8e-7 on average), and a run cut into six pieces differs as
+  much. It ran in bfloat16 with `torch.compile` off.
+- Measured (float16, `tune:0`): 600 steps in 205 s and 240 in 124 s, each with loading and compiling, 9.5 GB of the
+  card. A T4 at a third of its clock took 1138 s and 410 s. Give a training `--vram 10000`, a reading `--vram 4000`.
 
 ## Refresh when
 
