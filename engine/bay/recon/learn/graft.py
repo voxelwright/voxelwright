@@ -114,10 +114,21 @@ def sheet(folder, name):
 
 
 def held(xyz, hold):
-    """`xyz` without the plan columns in `hold`, [(x, z, radius)]: those stay BASE's."""
-    for x, z, radius in hold:
-        xyz = xyz[np.maximum(np.abs(xyz[:, 0] - x), np.abs(xyz[:, 2] - z)) > radius]
+    """`xyz` without what `hold` names: those cells stay BASE's. (x, z, radius) is a whole plan column, (x, y, z, radius)
+    only the rows about one cell, so a loose cell does not bring back the wall over and under it."""
+    for *at, radius in hold:
+        axes = [0, 2] if len(at) == 2 else [0, 1, 2]
+        xyz = xyz[np.abs(xyz[:, axes] - at).max(1) > radius]
     return xyz
+
+
+def rows(report):
+    """{front: [(x, y, z)]} of the cells a diagnosis of pack.mjs calls loose or overloaded."""
+    names = dict(re.findall(r'^(\d+) (.+)\.json$', report, re.M))
+    out = {}
+    for i, *at in re.findall(r'^(?:loose|overload) (\d+) (-?\d+) (-?\d+) (-?\d+)\b', report, re.M):
+        out.setdefault(names[i], []).append(tuple(map(int, at)))
+    return out
 
 
 def merged(before, after, spans):
@@ -165,7 +176,8 @@ def main():
     parser.add_argument('--entrances', type=Path, required=True)
     parser.add_argument('--dist', type=Path, required=True)
     parser.add_argument('--also', action='append', default=[], metavar='ID:A-B', help='columns taken whole, for braces')
-    parser.add_argument('--hold', action='append', default=[], metavar='ID:X:Z:R', help='columns known to be loose')
+    parser.add_argument('--hold', action='append', default=[], metavar='ID:X[:Y]:Z:R',
+                        help='cells to leave as BASE has them: a column, or with Y the rows about one cell')
     args = parser.parse_args()
     if args.out.exists() and not (args.out / 'graft.txt').is_file():
         parser.error('OUT is there and graft.py did not make it')
@@ -181,8 +193,10 @@ def main():
     pack = ['node', recon / 'pack.mjs', args.out / 'solids', args.dist, args.out / 'game']
     hold = {}
     for item in args.hold:
-        name, x, z, radius = item.split(':')
-        hold.setdefault(name, []).append((int(x), int(z), int(radius)))
+        name, *at = item.split(':')
+        if len(at) not in (3, 4):
+            parser.error('--hold takes ID:X:Z:R or ID:X:Y:Z:R')
+        hold.setdefault(name, []).append(tuple(map(int, at)))
     for radius in (0, 3, 8, 14, 22):
         shutil.rmtree(args.out, ignore_errors=True)
         print('cells taken into each front', street(args.base, args.source, args.out, forms, root, also, hold), flush=True)
@@ -201,10 +215,11 @@ def main():
                 shutil.copy(args.out / 'solids' / f'{name}.json', trial)
             said = subprocess.run(['node', recon / 'pack.mjs', trial, args.dist, '-', '--diagnose'], capture_output=True, text=True)
         loose = shop_support.failures(said)
-        # What the solver calls loose stays as it stood, a ring wider at every try.
-        for name, points in loose.items():
-            print('loose, held as BASE has it', name, radius, points, flush=True)
-            hold.setdefault(name, []).extend((x, z, radius) for x, z in points)
+        # What the solver calls loose stays as it stood, those rows only, a ring wider at every try.
+        where = rows(said.stdout)
+        for name in loose:
+            print('loose, held as BASE has it', name, radius, where.get(name), flush=True)
+            hold.setdefault(name, []).extend((x, y, z, radius) for x, y, z in where.get(name, ()))
     else:
         raise ValueError(f'still loose: {loose}')
     subprocess.run([*pack, '--check-skin'], check=True)

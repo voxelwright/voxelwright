@@ -177,6 +177,18 @@ class Graft(unittest.TestCase):
         self.assertFalse(((left[:, 0] == x) & (left[:, 2] == z)).any())
         self.assertTrue(len(left))
 
+    def test_a_loose_cell_holds_its_rows_and_not_its_column(self):
+        at = np.array([[x, y, 7] for x in (10, 11) for y in range(6)])
+        left = graft.held(at, [(10, 2, 7, 0)])                           # one cell: what a paint is kept with
+        self.assertEqual(len(left), len(at) - 1)
+        self.assertFalse(((left[:, 0] == 10) & (left[:, 1] == 2)).any())
+        left = graft.held(at, [(10, 2, 7, 1)])
+        self.assertEqual(sorted(set(left[left[:, 0] == 10, 1].tolist())), [0, 4, 5])
+        self.assertEqual(sorted(set(left[left[:, 0] == 11, 1].tolist())), [0, 4, 5])
+        self.assertEqual(len(graft.held(at, [(10, 7, 0)])), 6)          # a column, asked for by name
+        report = '10000 A01.json\n10001 B02.json\nloose 10001 10 -2 7 ...\noverload 10001 11 3 7 ...\nfine\n'
+        self.assertEqual(graft.rows(report), {'B02': [(10, -2, 7), (11, 3, 7)]})
+
     def test_a_hand_set_leaf_takes_the_paint_the_front_had(self):
         answer = sheet()
         answer['kind'][rows(8, 26), 14:26], answer['out'][rows(8, 26), 14:26] = DOOR, -6

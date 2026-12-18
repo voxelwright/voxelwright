@@ -590,8 +590,10 @@ braces other displays and repaints around them. So the streets compared are not 
 takes the finished cells of the street as it is (BASE) and replaces only each labelled entrance's own, from a rebuild of
 the fronts that have forms (SOURCE: their sheets and solids): in the recess's columns, the rows the sheet changed and
 the walking height in front of the deepest face the sheet shows in that row of the recess. The sheets it writes are
-likewise BASE's outside those columns. A cell whose material stays keeps its paint, and a column the
-structural solver calls loose stays as BASE has it. OUT is therefore not `street.py`'s output: say so wherever it is
+likewise BASE's outside those columns. A cell whose material stays keeps its paint, and the rows about a cell the
+structural solver calls loose stay as BASE has them, not its whole column. `--hold ID:X:Y:Z:R` keeps the cells about
+one place as BASE's by hand (`ID:X:Z:R` a whole column). To hold a whole entrance, leave its form out of FORMS in both
+steps (it stays as BASE has it), or mark it `"open": true` (only its foot changes, as with `--foot-only`). OUT is therefore not `street.py`'s output: say so wherever it is
 shown, and `check_paints.py` does not speak for it. For `check_pack.mjs` use `OUT/asked`: the same solids with no
 run laid over another, as that check asks every run for its own kind.
 
