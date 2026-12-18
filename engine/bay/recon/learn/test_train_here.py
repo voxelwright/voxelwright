@@ -1,5 +1,5 @@
 """train_here.py: jobs follow one another until the run is whole. With torch and a GPU (through the queue:
-`node engine/heavy.mjs ml --vram 4000 -- python test_train_here.py`), also: a run cut into pieces gives the weights of a run in one."""
+`node engine/heavy.mjs ml --vram 8000 -- python test_train_here.py`), also: a run cut into pieces gives the weights of a run in one."""
 import pathlib
 import sys
 import tempfile
@@ -24,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return code
 
     assert train_here.whole(args, 3.5, 'x', call=fake) == 0 and len(ran) == 3
-    assert ran[0][2:7] == ['ml', '--label', 'x', '--vram', '10000'] and ran[0][-4:] == ['--keep', str((out / 'keep').resolve()), '--minutes', '3.5']
+    assert ran[0][2:7] == ['ml', '--label', 'x', '--vram', '12000'] and ran[0][-4:] == ['--keep', str((out / 'keep').resolve()), '--minutes', '3.5']
     ran.clear()
     assert train_here.whole(args, 1, 'x', call=lambda c: fake(c, code=7)) == 7 and len(ran) == 1
     ran.clear()

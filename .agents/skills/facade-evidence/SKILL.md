@@ -194,7 +194,7 @@ HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from hug
 ```
 
 - Python 3.13.18, torch 2.15.0 (PyPI's Linux build, with its CUDA libraries and triton 3.9.0 for `torch.compile`),
-  transformers 5.23.0, driver 620.85.02. Colab's logs do not name its versions, so these are the ones above.
+  transformers 5.23.0, CUDA 13.2 (`2.15.0+cu132`), driver 620.85.02. Colab's logs do not name its versions, so these are the ones above.
 - `facebook/dinov2-with-registers-base` @ `a1d738cc`, Apache-2.0, anonymous download.
 - The 4090 (capability 8.9) computes in bfloat16, a T4 in float16. `VW_HALF=float16` does as the T4 did.
 - The card is shared: only through `engine/heavy.mjs ml --vram <mb>`, jobs under five minutes. A step that does not touch the card
@@ -204,7 +204,9 @@ HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from hug
   whole runs already differ (by at most 3.3e-3 in a weight, 8e-7 on average), and a run cut into six pieces differs as
   much. It ran in bfloat16 with `torch.compile` off.
 - Measured (float16, `tune:0`): 600 steps in 205 s and 240 in 124 s, each with loading and compiling, 9.5 GB of the
-  card. A T4 at a third of its clock took 1138 s and 410 s. Give a training `--vram 10000`, a reading `--vram 4000`.
+  card allocated (not counting what the allocator holds back). A T4 at a third of its clock took 1138 s and 410 s. The
+  queue records no VRAM peak, so what to declare is an estimate with room: a training `--vram 12000`, a reading 6000,
+  `test_train_here.py` 8000 (it allocated 6.8 GB).
 
 ## Refresh when
 

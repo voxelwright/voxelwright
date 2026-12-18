@@ -281,7 +281,7 @@ T=~/.village/engine/bay/recon-1867/venv-torch/bin/python   # from the repository
 L=engine/bay/recon/learn
 CUDA_VISIBLE_DEVICES= $T $L/train.py features STORE --made FOLDER --real FOLDER --pictures     # CPU, once STORE/basis.pt is there
 $T $L/train_here.py STORE OUT tune:0 --always eighth-E09,jones-E01 --steps 600 240 --together ...
-node engine/heavy.mjs ml --label vw1867-train --vram 4000 -- env HF_HOME=$HF_HOME $T $L/train.py read $OUT/tune-0-E01.pt STORE FOLDER ANSWERS.npz
+node engine/heavy.mjs ml --label vw1867-train --vram 6000 -- env HF_HOME=$HF_HOME $T $L/train.py read $OUT/tune-0-E01.pt STORE FOLDER ANSWERS.npz
 ```
 
 `train_here.py` queues one job after another. Each trains for 3.5 minutes (`--minutes`), saves the whole state in `OUT/keep` (weights in full precision, optimizer, schedule, random number states) and gives the card back. Stopping it loses nothing: the same command goes on. A job waits its turn in the machine's queue, so the wall-clock time of a training depends on who else is on the card. `VW_HALF=float16` reads and trains in the precision of a T4; without it the 4090 uses bfloat16.
@@ -296,7 +296,7 @@ Checked on December 18, 2026 with round 2's `tune:0` weights and its fold withou
 | `mean found` over its 9 real walls, net alone (last and mean weights) | .548, .546 | .549, .561 |
 | panes joined of 295, after `shapes.py` (last and mean weights) | 122, 114 | 129, 138 |
 
-Round 1's two seeds are .023 apart in `mean found` on these walls and 9 to 16 in panes joined. So the repeat is as good, but its mean weights join more panes than that gap (and miss 29 where Colab's missed 33). One fold, one run. The two jobs took 3.7 and 3.6 minutes of the card and waited 14 and 32 minutes for it.
+Round 1's two seeds are .023 apart in `mean found` on these walls and 9 to 16 in panes joined. On the nine real walls `mean found` is within that gap; the mean weights join more panes than it (and miss 29 where Colab's missed 33). This is not shown to be the same run: on the ten made-up walls `mean found` of the mean weights is .80 on both, but of the last weights .80 here against .825 on Colab (`net alone`), the shared start's loss differs from the first sixth at the same seed, Colab's library versions are not recorded, and which made-up sheets it trained on is inferred (all 164 of the second generator, less the held seeds). One fold, one run. The two jobs took 3.7 and 3.6 minutes of the card and waited 14 and 32 minutes for it.
 
 **A wall as whole things** (`learn/things.py`, December 16, 2026). This is the form, what it can hold, what it is taught from, and what a net that places things came to.
 
