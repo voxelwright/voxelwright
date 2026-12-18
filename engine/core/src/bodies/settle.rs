@@ -626,7 +626,8 @@ impl Bodies {
 
 impl Bodies {
     /// Counts how many solid cells of `body` overlap solid standing world cells at its current pose.
-    pub(super) fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3]) -> usize {
+    /// A tie keeps the snapped pose, so stop comparing once the original reaches that count.
+    pub(super) fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], limit: usize) -> usize {
         let mut buried = 0usize;
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
@@ -642,6 +643,7 @@ impl Bodies {
                         let (cell, _) = body.cell_at(self.origin.middle([cx, y, z]));
                         if body.solid(cell) && (row.is_some() || self.ground.stops(cx, y, z)) {
                             buried += 1;
+                            if buried == limit { return buried; }
                         }
                     }
                     x = end;
@@ -830,6 +832,8 @@ impl Bodies {
     /// Also what does not sit and could not be made a body (the list was full, or a chunk of under four cells): cells
     /// for `rest` to have laid as rubble. They were dust, and gone (#420's review).
     pub(super) fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stiff: bool, leaning: bool) -> (Option<Vec<Kind>>, Vec<([i32; 3], Kind)>) {
+        #[cfg(test)]
+        let sample = stats::stages::stage("rest: sample and partition");
         if stiff && self.stiff_stays_whole(body, lo, hi, leaning) {
             return (None, Vec::new());
         }
@@ -874,6 +878,10 @@ impl Bodies {
                 }
             }
         }
+        #[cfg(test)]
+        drop(sample);
+        #[cfg(test)]
+        let support = stats::stages::stage("rest: support");
         // Asked again while any more are found to sit, for a chunk can sit on a chunk.
         let mut sits = vec![false; chunks.len()];
         loop {
@@ -907,6 +915,10 @@ impl Bodies {
                 break;
             }
         }
+        #[cfg(test)]
+        drop(support);
+        #[cfg(test)]
+        let _convert = stats::stages::stage("rest: bodies and spill");
         // What does not sit is a body again, where it is, and will not be asked this twice. With the list full it is
         // rubble instead, and so is a chunk too small to be a body: none of it is lost.
         let body_cap = self.body_limit();
@@ -917,7 +929,17 @@ impl Bodies {
             if sits[k] {
                 continue;
             }
-            if cells.len() < 4 || self.list.len() >= body_cap {
+            if self.list.len() >= body_cap {
+                // No slots can open in the remaining loop. Count the overflow once
+                // and keep chunk order for the bottom-first HEAPS slices.
+                let overflow = || chunks[k..].iter().zip(&sits[k..]).filter_map(|(c, &held)| (!held).then_some(c));
+                spill.reserve_exact(overflow().map(Vec::len).sum());
+                for &c in overflow().flatten() {
+                    spill.push((c, kinds[at(c[0], c[1], c[2])]));
+                }
+                break;
+            }
+            if cells.len() < 4 {
                 spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
                 continue;
             }

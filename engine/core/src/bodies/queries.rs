@@ -927,8 +927,19 @@ impl Ground {
     /// Use scalar queries for cold sectors and overlays that can change a bit.
     pub(super) fn stopping_row(&self, x: i32, y: i32, z: i32) -> Option<u64> {
         let key = [x >> 6, y >> 6, z >> 6];
-        let &slot = self.sectors.get(&key)?;
         if !self.predicted.is_empty() || self.confirmed.holds(&key) { return None; }
+        let Some(&slot) = self.sectors.get(&key) else {
+            // Support can keep a whole sector of materials without building
+            // the contact bits. Read that same row directly during a large rest.
+            let stops = |k: Kind| k != 0 && gives_way(material(k)) == 0.0;
+            return Some(match &self.kept.get(&key)?.0 {
+                Kept::Same(k) => if stops(*k) { u64::MAX } else { 0 },
+                Kept::Cells(cells) => {
+                    let at = at(0, (y & 63) as usize, (z & 63) as usize);
+                    cells[at..at + 64].iter().enumerate().fold(0, |bits, (i, &k)| bits | ((stops(k) as u64) << i))
+                }
+            });
+        };
         Some(match &self.slots[slot as usize] {
             Sector::Air => 0,
             Sector::Solid => u64::MAX,

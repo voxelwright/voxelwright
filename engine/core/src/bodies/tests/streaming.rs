@@ -2500,8 +2500,19 @@ fn resting_rows_match_individual_queries_for_air_leaves_and_solid_fuels() {
         kind: [0, kind(WOOD, OWN), kind(LEAVES, OWN), kind(BRICK, OWN), kind(GRASS, OWN)][i as usize % 5],
     }).collect();
     g.push(Edit::Runs(rows), false, None);
-    g.slot([x0 >> 6, y >> 6, Z >> 6]);
+    let key = [x0 >> 6, y >> 6, Z >> 6];
+    g.keep(key);
+    assert!(!g.sectors.contains_key(&key));
+    let uniform = [key[0] + 1, key[1], key[2]];
+    for (k, want) in [(0, 0), (kind(LEAVES, OWN), 0), (kind(WOOD, OWN), u64::MAX)] {
+        g.kept.insert(uniform, (Kept::Same(k), 0));
+        assert_eq!(g.stopping_row(x0 + 64, y, Z), Some(want));
+    }
+    let kept = g.stopping_row(x0, y, Z).expect("a kept row needs no per-cell queries");
+    assert!(!g.sectors.contains_key(&key));
+    g.slot(key);
     let bits = g.stopping_row(x0, y, Z).unwrap();
+    assert_eq!(kept, bits);
     for i in 0..64 {
         assert_eq!(bits >> i & 1 != 0, g.stops(x0 + i, y, Z));
     }

@@ -1356,6 +1356,25 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
     }
 
     #[test]
+    fn sparse_support_job_matches_release_across_a_wide_box() {
+        // The two distant overhangs put mostly empty space between reached cells.
+        let mut r = Region::new([0; 3], [128, 112, 96]);
+        block_of(&mut r, (0, 128), (0, 2), (0, 96), kind(EARTH, OWN));
+        for (x, z) in [(2, 2), (98, 90)] {
+            block_of(&mut r, (x, x + 3), (2, 108), (z, z + 2), kind(GLASS, OWN));
+            block_of(&mut r, (x + 3, x + 28), (4, 108), (z, z + 2), kind(BRICK, OWN));
+        }
+        let mut job = SupportJob::new(clone_region(&r), None);
+        while job.phase != SupportPhase::LoadAccum {
+            assert!(!job.step(256), "expected a multi-slice load pass");
+        }
+        assert!(job.packed_loads());
+        drop(job);
+        let (detached, _) = assert_job_matches_release(&r, None, 1024, "sparse overhangs");
+        assert!(detached > 0);
+    }
+
+    #[test]
     fn support_job_parity_with_release_on_synthetic_buildings() {
         let wall = kind(PLASTER, WHITE);
         let brick = kind(BRICK, OWN);
