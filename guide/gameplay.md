@@ -624,7 +624,7 @@ Quick Race suspends health damage. A hospital or police-station recovery already
 
 ## Act 0 on the Bay Bridge
 
-A new solo game cuts from black to the westbound upper deck at dawn. You have control at 95 mph in a pearl-orange Toro Furia. Two police cars are behind you. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
+A new solo game cuts from black to the westbound upper deck at dawn. The camera starts high behind a pearl-orange Toro Furia doing 95 mph, with the skyline ahead and the title over it, then drops between the two police cars chasing it and settles behind the car. You have the wheel after 4.2 seconds, or as soon as you press anything. A key you were already holding does not count. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
 
 1. Steer around the striped barricade or knock it apart. After about seven seconds a cruiser pulls alongside and leans on you while the other goes by to block the road ahead. Change lanes, brake hard or pull away to shake them off. Two more half-closed stretches follow, open on the left and then on the right.
 2. A slow cruiser drifts toward the Downtown exit as you reach it. Pass it on the right, brake for the bend and follow the ramp to Fremont Street.
@@ -634,6 +634,8 @@ A new solo game cuts from black to the westbound upper deck at dawn. You have co
 5. When Mack calls the all-clear, follow the route to South Van Ness. Turn into **Bay 2** under the partly raised shutter in the same car. Other garages wait until you finish the handoff. Driving inside ends the chase and starts Mack’s scene. The Toro belongs to the buyer.
 
 If you wreck, leave the Toro or get boxed in, you go back to the start of the part you were in, already moving: the bridge, the half-closed stretch, the fork, the ramp, Fremont Street or where you began to hide. Holding one lane and never reacting gets you boxed in. Downtown, crawling does too. **Skip** takes you to free roam. Your saved place and car are protected during the chase. A return visit after completion or Skip goes straight to regular play. **Settings → Saved game → Play the intro** replays the run. Radio and phone lines are captioned. Spoken lines use a local English voice when available and sound is enabled.
+
+Time slows for up to a second at the big moments, such as the first barricade you smash and the all-clear. You keep steering throughout. With reduced motion on, in your system or in the game’s settings, the title still shows but you have the wheel from the start, with no camera move and no slow motion. `games/voxels-world/places/sf/intro/director.ts` owns both, and `games/voxels-world/test/intro-director.mjs` checks its rules without a GPU. Add `?introShot=1.4` to hold the opening shot at that second.
 
 ### Act 1 in Mack’s garage
 

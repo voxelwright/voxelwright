@@ -150,6 +150,7 @@ export interface PlayFeaturesDeps {
   readonly getFov: () => number
   readonly setFov: (v: number) => void
   readonly setShot: (by: { before?(): void; after(dt: number): void } | null) => void
+  readonly getShot: () => { before?(): void; after(dt: number): void } | null
   readonly smoke: Puffs
   readonly debris: Crumbs
   readonly getCombat: () => CombatTools | null
@@ -1029,8 +1030,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const startIntro = async () => {
     await ensurePlayFeatures()
     if (!garagesFeat || !phoneOs) return
-    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }] = await Promise.all([
-      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'),
+    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }, { pageDirector }] = await Promise.all([
+      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'), import('../intro/director-page.ts'),
     ])
     const act = !highwayTest(query)
     if (act) {
@@ -1048,7 +1049,13 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       : undefined
     // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
     if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
+    // The cold open's camera and the slow motion at the big moments (intro/director.ts).
+    const director = act ? pageDirector({
+      pose, car: () => (alive.riding?.alive ? alive.where(alive.riding) : null),
+      fov: () => deps.getFov(), setFov: (v) => { deps.setFov(v) }, shot: () => deps.getShot(), setShot: (by) => { deps.setShot(by) },
+    }, query) : null
     const finish = (scene: string) => {
+      director?.destroy()
       const point = checkpoint(save)
       const releaseDriver = () => {
         deps.remembering.hold('intro', false)
@@ -1096,9 +1103,12 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         mack: mackStory(deps, garagesFeat, phoneOs, reach, installValet, finish),
         hud: openingHud(over, () => controls.device === 'pad' || controls.device === 'touch' ? controls.device : 'keyboard', () => deps.getEars()?.voice ?? null, () => intro?.skip()),
         reveal: () => {
-          if (deps.awaitBootGate) void deps.awaitBootGate().then(() => deps.finishLoading())
-          else deps.finishLoading()
+          const lift = () => { deps.finishLoading(); director?.reveal() }
+          if (deps.awaitBootGate) void deps.awaitBootGate().then(lift)
+          else lift()
         },
+        // While the open runs, the chase's pilot drives; the car is put back as the cover lifts.
+        ...{ holding: () => director?.holding() ?? false, covered: () => director?.covered() ?? false },
         boosted: () => !!alive.telemetry?.boosting,
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
