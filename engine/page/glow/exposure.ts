@@ -205,6 +205,7 @@ export async function createExposureAndBloom(gs: GlowState): Promise<void> {
   gs.autoExposureOn = gs.opts?.autoExposure ?? ADAPT
   gs.resetEyeNext = false
   gs.lastEyeTime = -1
+  gs.lastEyeWall = -1
 
   gs.bloomSpdUbo = gs.device.createBuffer({ label: 'glow-bloom-spd-u', size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
   gs.bloomSpdRaw = new ArrayBuffer(64)

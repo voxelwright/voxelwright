@@ -453,6 +453,25 @@ struct FillU { rgb: vec4f, flags: vec4f }
     }
     const expToolBlit = await readEye()
 
+    // 2E-held. One view, the world held (gameRate 0, its clock stopped) after 1 live frame and after 6: how fast a page
+    // loads must not decide how bright it stays (#1867). Light a little under the daylight lock band, from a dark eye.
+    const heldEye = []
+    for (const live of [1, 6]) {
+      fillHdr(0.018, 0.018, 0.018)
+      blit.resetAutoExposure()
+      stepGlow(0.05, 0, 1)
+      fillHdr(0.096, 0.096, 0.096)
+      for (let i = 0; i < live; i++) stepGlow(0.05, 0, 1)
+      const began = await readEye()
+      for (const until = performance.now() + 3000; performance.now() < until;) {
+        const enc = device.createCommandEncoder()
+        blit(enc, hdrSrc, outView, 0, simTime, [1.25, 0.35], 0, [1, 1, 1], 0, 0, null, null, null, null, 1, 0, 0, 0)
+        device.queue.submit([enc.finish()])
+        await new Promise((r) => setTimeout(r, 50))
+      }
+      heldEye.push({ live, began: began.adaptGain, ...await readEye() })
+    }
+
     // 2F. Bloom SPD 4-mip pyramid parity against exact CPU 2x2 averages of mip 0 + localized radial halo falloff check
     fillHdr(0.30, 0.32, 0.35, false, true)
     stepGlow(0.05, 0, 1)
@@ -886,6 +905,8 @@ fn cs(@builtin(global_invocation_id) gid: vec3u) {
     `histogram glare pull-down clamped >= 0.78 (gain=${e.expGlare.adaptGain.toFixed(3)})`)
   check(Number.isFinite(e.expOutlier.finalExp) && Math.abs(e.expOutlier.adaptGain - 1.0) < 1e-4,
     `histogram NaN/Inf/specular-spike immune (gain=${e.expOutlier.adaptGain.toFixed(5)}, exp=${e.expOutlier.finalExp.toFixed(4)})`)
+  check(e.heldEye.every((h) => Math.abs(h.adaptGain / h.targetGain - 1) < 0.005) && Math.abs(e.heldEye[0].began - e.heldEye[1].began) > 0.05,
+    `eye settles while the world is held, whenever it was held (${e.heldEye.map((h) => `after ${h.live}: ${h.began.toFixed(3)} -> ${h.adaptGain.toFixed(3)}, target ${h.targetGain.toFixed(3)}`).join('; ')})`)
   check(Math.abs(e.expToolBlit.adaptGain - 1.0) < 1e-4 && Math.abs(e.expToolBlit.finalExp - e.expOutlier.finalExp) < 1e-4,
     `histogram tool/screenshot blit (time=0) leaves live eye state undisturbed (gain=${e.expToolBlit.adaptGain.toFixed(5)})`)
 

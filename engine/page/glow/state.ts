@@ -53,6 +53,8 @@ export class GlowState {
   autoExposureOn!: boolean
   resetEyeNext!: boolean
   lastEyeTime!: number
+  /** When the eye last adapted by the wall's clock, seconds: it runs while the world is held. */
+  lastEyeWall!: number
   bloomSpdUbo!: GPUBuffer
   bloomSpdRaw!: ArrayBuffer
   bloomSpdF32!: Float32Array<ArrayBuffer>

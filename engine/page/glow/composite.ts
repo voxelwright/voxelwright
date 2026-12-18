@@ -390,9 +390,15 @@ export function draw(gs: GlowState, encoder: GPUCommandEncoder, from: GlowSource
 
   // ── 64-bin compute HDR log-luminance histogram auto-exposure (#1557) ──
   // Skip when time <= 0 (static tool/screenshot blits) so off-screen captures never disturb live eye adaptation state.
-  if (gs.autoExposureOn && time > 0) {
-    const dt = gs.lastEyeTime < 0 ? 0 : (time > gs.lastEyeTime ? Math.min(time - gs.lastEyeTime, 0.25) : 0)
+  // The eye is the viewer's, not the world's: while the world is held (`gameRate` 0: settings open, time stopped) it goes
+  // on by the wall's clock. It used to stop where the hold caught it, so one view kept a different brightness each load (#1867).
+  const held = gameRate <= 0
+  if (gs.autoExposureOn && (time > 0 || held)) {
+    const wall = performance.now() / 1000
+    const since = held ? (gs.lastEyeWall < 0 ? 0 : wall - gs.lastEyeWall) : (gs.lastEyeTime < 0 ? 0 : time - gs.lastEyeTime)
+    const dt = Math.max(0, Math.min(since, 0.25))
     gs.lastEyeTime = time
+    gs.lastEyeWall = wall
     const dayFactor = Math.max(0, Math.min(1, skyDay))
     // `time` (`rainTime`) already advances at `dt * worldRate`, so do not multiply by `gameRate` twice.
     const alphaDark = dt > 0 ? -Math.expm1(-dt / 1.15) : 0
