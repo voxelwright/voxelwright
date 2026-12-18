@@ -1,0 +1,89 @@
+//! A car left against a building in the Bay (#1924): the cells its points are pressed into are asked again every
+//! substep. An unedited building's column was worked out whole for each of those cells, every time.
+use super::streaming::{BayClearGuard, make_test_bay_pack};
+use super::*;
+
+/// The Bay of `make_test_bay_pack`, with a concrete building over x and z 120..260, 18 m tall, on ground at y 20.
+fn building() -> BayClearGuard {
+    let guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 20, Some(([120, 120, 260, 260], 180)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    assert!(crate::bay::on());
+    guard
+}
+
+#[test]
+fn a_car_held_against_a_building_works_out_its_columns_once() {
+    let _bay = building();
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 64, 320, 2_000);
+    let g = city::ground(80, 180);
+    // Its nose three cells into the wall, held there as a car wedged against it is.
+    let id = living::tests::car(&mut b, [120 - 42 + 3, g + 1, 180]);
+    let seat = {
+        let car = living::tests::the(&b, id);
+        (car.pos, car.rot)
+    };
+    // Something else awake, in the open: more points asked, and none of them of the building.
+    let other = b.spawn(vec![kind(crate::kinds::BRICK, crate::kinds::OWN); 27], [3, 3, 3], [40, g + 120, 160], false);
+    let (mut substeps, mut contacts, mut columns, mut first) = (0, 0, 0, 0);
+    for frame in 0..30 {
+        for (who, at) in [(id, Some(seat)), (other, None)] {
+            let body = b.list.iter_mut().find(|c| c.id == who).expect("still a body");
+            if let Some((pos, rot)) = at {
+                (body.pos, body.rot) = (pos, rot);
+            } else {
+                body.pos[1] = (g + 120) as f32;
+            }
+            (body.vel, body.spin, body.asleep) = ([0.0; 3], [0.0; 3], false);
+        }
+        b.advance(1.0 / 30.0);
+        let told = stats::told();
+        assert_eq!((told.awake, told.sector_builds), (2, 0), "{told:?}");
+        if frame == 0 {
+            first = told.bay_columns;
+            continue;
+        }
+        substeps += told.substeps;
+        contacts += told.contacts;
+        columns += told.bay_columns;
+    }
+    // The car's points in the wall: seven touches a substep, all of them asked of cells of the building.
+    assert!(contacts >= 6 * substeps, "{contacts} touches in {substeps} substeps");
+    // Before, every substep worked out about 1,200 columns again (4,898 an advance of four). Now the first advance
+    // works them out, and what is left is five an advance, asked once of the advance rather than of a substep.
+    assert!(first > 500, "the first advance has the building's columns to work out: {first}");
+    assert!(columns <= 2 * substeps, "{columns} columns worked out over {substeps} substeps after the first advance's {first}");
+}
+
+#[test]
+fn a_kept_cell_is_the_one_worked_out_and_is_renewed_with_the_bay() {
+    let _bay = building();
+    // Cells of the wall and round it at a car's height, and inside the building.
+    let cells: Vec<[i32; 3]> = (110..130).flat_map(|x| (21..30).flat_map(move |y| (175..180).map(move |z| [x, y, z]))).collect();
+    let worked = stats::column_builds();
+    let first: Vec<Kind> = cells.iter().map(|&[x, y, z]| crate::bay::kind_single(x, y, z)).collect();
+    assert!(first.iter().any(|&k| k != 0) && first.contains(&0), "the cells are of the wall and the air beside it");
+    let asked = stats::column_builds().wrapping_sub(worked);
+    assert!(asked > 0);
+    // Asked again: the same answers. A few cells were answered the first time by the column cache, whose place for
+    // their column another has taken since; they are worked out now, and kept. Then no column at all.
+    let again: Vec<Kind> = cells.iter().map(|&[x, y, z]| crate::bay::kind_single(x, y, z)).collect();
+    assert_eq!(again, first);
+    let worked = stats::column_builds();
+    let kept: Vec<Kind> = cells.iter().map(|&[x, y, z]| crate::bay::kind_single(x, y, z)).collect();
+    assert_eq!(kept, first);
+    let solid: Vec<bool> = cells.iter().map(|&[x, y, z]| crate::bay::solid_single(x, y, z)).collect();
+    assert_eq!(solid, first.iter().map(|&k| k != 0).collect::<Vec<_>>());
+    assert_eq!(stats::column_builds(), worked, "kept cells work out no column");
+    // A new generation of the Bay asks again, and answers as before.
+    crate::bay::bump_public_gen();
+    let renewed: Vec<Kind> = cells.iter().map(|&[x, y, z]| crate::bay::kind_single(x, y, z)).collect();
+    assert_eq!(renewed, first);
+    assert!(stats::column_builds().wrapping_sub(worked) >= asked, "a new generation keeps nothing of the last");
+}

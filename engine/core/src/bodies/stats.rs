@@ -74,6 +74,9 @@ pub struct StepStats {
     pub fire_cells: u32,
     pub body_flames: u32,
     pub water_cells: u32,
+    /// Bay columns worked out whole for single cells the column cache could not answer (`bay::column_for_min_y`):
+    /// what a body's points pressed into an unedited building cost, which no other count sees (#1924).
+    pub bay_columns: u32,
 }
 
 thread_local! {
@@ -82,6 +85,17 @@ thread_local! {
     static TALLY: RefCell<StepStats> = RefCell::default();
     static TOLD: RefCell<StepStats> = RefCell::default();
     static BUILDS: Cell<u32> = const { Cell::new(0) };
+    static COLUMNS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Counts a Bay column worked out whole (`bay::column_for_min_y`), for whatever asked.
+pub(crate) fn built_a_column() {
+    COLUMNS.set(COLUMNS.get().wrapping_add(1));
+}
+
+/// Bay columns counted in this instance since it opened, wrapping.
+pub(crate) fn column_builds() -> u32 {
+    COLUMNS.get()
 }
 
 /// Counts in the tally. `count` must not count again from inside itself.

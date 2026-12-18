@@ -11,7 +11,7 @@ export const STEP_STATS_FIELDS = [
   'supportJobs', 'supportLeft', 'supportDone', 'gatherSlices', 'solveSlices', 'coldSectors', 'solveCells',
   'syncReleases', 'syncCells', 'forcedJobs', 'forcedCells', 'farSectors', 'farSolves', 'farGathered', 'farReleases',
   'farCells', 'tallColumns', 'tallSolves', 'fusesFired', 'farLeft', 'rubbleCells', 'rubbleLeft', 'fireCells',
-  'bodyFlames', 'waterCells',
+  'bodyFlames', 'waterCells', 'bayColumns',
 ] as const
 
 export type StepWork = Record<(typeof STEP_STATS_FIELDS)[number], number>
