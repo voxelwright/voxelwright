@@ -629,6 +629,14 @@ fn lands_and_breaks(size: [usize; 3], stuff: u8, speed: f32, how: &str) -> bool 
     (0..10).any(|_| records(&steps(&mut bodies, 1), BROKE).iter().any(|r| r[0] == id))
 }
 
+#[test]
+fn a_body_knocked_apart_in_a_step_is_counted() {
+    assert!(lands_and_breaks([8, 4, 8], BRICK, 160.0, "flat"));
+    let told = super::stats::told();
+    assert_eq!(told.fractures, 1, "{told:?}");
+    assert!(told.born >= 2, "{told:?}");
+}
+
 /// How fast masonry has to come down to break: brick that lands flat at 15 m/s and concrete at 22, on an edge at
 /// 11 and 19, and on a corner at 5 and 7 (before #335: 14 to 16 and 23, 11 to 12 and 16, 5 and 7). The knock a
 /// face took was made its push shared among the touches kept of it, sixteen for any face of a block: brick then

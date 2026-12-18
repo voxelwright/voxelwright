@@ -41,11 +41,11 @@ await check('the street cast fits under the cap, is stable, and the whole fleet 
   assert.equal(streetCast(fleet.slice(0, 3), size, 0).length, 3)
 })
 
-const rig = (variant, demand, fail = new Set(), uploaded = async () => {}) => {
+const rig = (variant, demand, fail = new Set(), uploaded = async () => {}, phoneMin) => {
   const held = new Set(); let most = 0
   const events = []
   const r = createHuskResidency({
-    variant, demand, urls: new Map(fleet.map((id) => [id, [`${id}.bin`]])),
+    variant, demand, phoneMin, urls: new Map(fleet.map((id) => [id, [`${id}.bin`]])),
     host: {
       async loadModel(id) { if (fail.has(id)) throw new Error('404'); held.add(id); most = Math.max(most, held.size); return { id } },
       demoteToLod2(id) { assert.ok(held.delete(id), `${id} was not loaded`); return true },
@@ -55,6 +55,29 @@ const rig = (variant, demand, fail = new Set(), uploaded = async () => {}) => {
   })
   return { r, held, events, most: () => most }
 }
+
+await check('phone min holds the nearest pack against churn and releases excess packs after med', async () => {
+  let min = true, near = 1, summon = false
+  const t = rig('phone', out => {
+    out.set('car_0', NEED_RIDDEN)
+    for (let i = 1; i < 4; i++) out.set('car_' + i, i === near ? 1 : 50)
+    if (summon) out.set('car_3', NEED_SUMMONED)
+  }, undefined, undefined, () => min)
+  await t.r.tick(0)
+  await t.r.tick(10)
+  near = 2
+  for (let ms = 100; ms < 5000; ms += 250) assert.equal(t.r.tick(ms), null)
+  assert.equal(await t.r.tick(5100), 'car_2')
+  summon = true
+  assert.equal(await t.r.tick(5200), 'car_3')
+  min = false
+  await t.r.tick(5300)
+  await t.r.tick(5400)
+  assert.equal(t.held.size, 4)
+  min = true
+  await t.r.tick(5500)
+  assert.deepEqual([...t.held].sort(), ['car_0', 'car_3'])
+})
 
 await check('a drive past twenty models never holds more than the cap', async () => {
   for (const variant of ['desktop', 'phone']) {

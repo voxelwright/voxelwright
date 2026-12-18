@@ -68,6 +68,7 @@ let checks = [
   ['audit-course', 'node', ['test/audit-course.mjs'], false, here, { noCore: true }],
   ['intro-route', 'node', ['../games/voxels-world/test/intro-route.mjs'], false, here],
   ['free-roam', 'node', ['../games/voxels-world/test/free-roam.mjs'], false, here, { noCore: true }],
+  ['fleet-car', 'node', ['../games/voxels-world/test/fleet-car.mjs'], false, here, { noCore: true }],
   ['north-beach', 'node', ['../games/voxels-world/test/north-beach.mjs'], false, here, { noCore: true }],
   ['act-zero', 'node', ['../games/voxels-world/test/act-zero.mjs'], false, here, { noCore: true }],
   ['mack', 'node', ['../games/voxels-world/test/mack.mjs'], false, here, { noCore: true }],
@@ -104,6 +105,14 @@ let checks = [
   ['shop-drive', 'node', ['--test', 'test/shop-drive.test.mjs'], false, here, { noCore: true }],
   ['play-trace', 'node', ['test/play-trace.mjs'], false, here, { noCore: true }],
   ['play-census', 'node', ['test/play-census.mjs'], false, here, { noCore: true }],
+  // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
+  ['blast-mover', 'node', ['test/blast-mover.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
+  ['bay-columns', 'node', ['test/bay-columns.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
+  ['playtest-action-slice-unit', 'node', ['test/playtest-action-slice-unit.mjs'], false, here, { noCore: true }],
+  ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it judges the game as played and needs the built SF release' }],
+  // Gameplay Slice 2 (#1924): a night drive and a walk-in shop, its analyzer on made-up traces and the played session.
+  ['playtest-slice2-unit', 'node', ['test/playtest-slice2-unit.mjs'], false, here, { noCore: true }],
+  ['playtest-slice2', 'node', ['test/playtest-slice2.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it judges the game as played and needs the built SF release' }],
   ['metal-trace', 'node', ['test/metal-trace.mjs', '--self-check'], false, here, { noCore: true }],
   ['hero-heat', 'node', ['test/hero-heat.mjs'], false, here, { noCore: true }],
   ['overlay-pass', 'node', ['../games/voxels-world/test/overlay-pass.mjs'], false, here, { noCore: true }],
@@ -160,6 +169,8 @@ let checks = [
   ['shader-fragment', 'node', ['test/shader-fragment.mjs'], true, here, { noCore: true }],
   ['shader-trials', 'node', ['test/shader-trials.mjs'], true, here, { noCore: true }],
   ['brickmap-bmd2', 'node', ['--test', 'test/brickmap-bmd2.mjs'], false],
+  ['paged-turns', 'node', ['--test', 'test/paged-turns.mjs'], false],
+  ['paged-watchdog', 'node', ['--test', 'test/paged-watchdog.mjs'], false],
   ['brickmap-phase4b', 'node', ['--test', 'test/brickmap-phase4b.mjs'], false],
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
@@ -268,6 +279,9 @@ let checks = [
   ['pwa', 'node', ['test/pwa.mjs'], false],
   ['build-skew', 'node', ['test/build-skew.mjs'], false],
   ['drive-cam', 'node', ['../kits/test/drive-cam.mjs'], false],
+  ['getting-out', 'node', ['../kits/test/getting-out.mjs'], false],
+  ['person-pace', 'node', ['test/person-pace.mjs'], false],
+  ['person-camera', 'node', ['test/person-camera.mjs'], false],
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
@@ -404,6 +418,7 @@ let checks = [
   ['scan-filter', 'node', ['test/scan-filter.mjs'], false],
   ['stuck-clock', 'node', ['test/stuck-clock.mjs'], false],
   ['sleep-watch', 'node', ['test/sleep-watch.mjs'], false],
+  ['step-stats', 'node', ['test/step-stats.mjs'], false],
   ['crash-blackbox', 'node', ['test/crash-blackbox.mjs'], true],
   ['feedback-capture', 'node', ['test/feedback-capture.mjs'], true],
   ['studio', 'node', ['../games/voxels-world/test/studio.mjs'], true],
@@ -415,6 +430,7 @@ let checks = [
   ['phone-budget-node', 'node', ['../kits/test/phone-budget-node.mjs'], false],
   ['phone-keyboard', 'node', ['test/phone-keyboard.mjs'], false],
   ['phone-input-overlay', 'node', ['test/phone-input-overlay.mjs'], false],
+  ['page-zoom', 'node', ['test/page-zoom.mjs'], false],
   ['tiers-streaming', 'node', ['test/tiers-streaming.mjs'], false],
   ['canvas-readback', 'node', ['test/canvas-readback.mjs'], false],
   ['night-racing-shade', 'node', ['test/night-racing-shade.mjs'], true],
@@ -580,6 +596,12 @@ if (has('changed')) {
   const standalone = elsewhere.filter((n) => !/^sf(-|$)/.test(n))
   if (standalone.length) console.log(`--changed: standalone checks outside all.mjs also cover it: ${standalone.map((n) => `node engine/test/${n}.mjs`).join(', ')}`)
   checks = checks.filter((c) => picked.run.includes(c[0]))
+}
+// (A played session: a full or `--changed` run does not take the GPU for it.)
+if (!only) {
+  const held = checks.filter((c) => c[5]?.byName)
+  if (held.length) console.error(`run by name (--only): ${held.map((c) => `${c[0]} (${c[5].byName})`).join('; ')}`)
+  checks = checks.filter((c) => !c[5]?.byName)
 }
 if (has('no-draw')) {
   const excluded = checks.filter((c) => c[3]).map((c) => c[0])

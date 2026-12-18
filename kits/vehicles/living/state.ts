@@ -270,6 +270,8 @@ export interface LivingShared {
   lastWindowAt: number
   hoped: Map<string, (thing: Thing) => void>
   dismountSuppressed: boolean
+  /** What is left of the last drive's speed zoom (degrees), eased out on foot. */
+  fovLeft: number
 
   // Cross-module functions
   syncKeep: () => void

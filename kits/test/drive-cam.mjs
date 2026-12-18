@@ -224,6 +224,519 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
   check(pullDist < 4.5 && !standsShoulder(pose2.x * 10, pose2.y * 10, pose2.z * 10), `inner-shoulder frustum ray clamps immediately on frame 1 (dist=${pullDist.toFixed(2)} m)`)
 }
 
+/**
+ * A drive in a straight line down -z at `fps`, and the furthest the eye went, against the car, from where its last velocity
+ * put it (metres): what a player sees as a jerk. (The car goes `speed` cells a second, backwards under 0, its height `rise(z)`, and stops dead at `end`.)
+ */
+const driveAt = ({ stands, speed, end, fps = 30, seconds = 3, rise = () => 7.5, start = 1000, each = () => {} }) => {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  const cam = createDriveCam({ pose, ground: (x, z) => (rise(z * 10) - 7.5) / 10, stands, lens: () => {} })
+  cam.sync(0, 0, true)
+  const eyes = []
+  let room = 1, z = start, worst = 0, inside = 0
+  for (let i = 0; i < seconds * fps; i++) {
+    const was = z
+    z = speed > 0 ? Math.max(end, z - speed / fps) : Math.min(end, z - speed / fps)
+    const v = (was - z) * fps, y = rise(z)
+    each()
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000, y, z], place: (l) => [1000 + l[0] - 9.5, y + l[1] - 6.5, z + l[2] - 22.5], vel: [0, (y - rise(was)) * fps, -v], fwdSpeed: v, horizSpeed: Math.abs(v), topSpeed: 900 }))
+    eyes.push([pose.x - 100, pose.y - y / 10, pose.z - z / 10])
+    if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+    room = Math.min(room, cam.room ?? 1)
+    const n = eyes.length
+    if (n > fps / 2) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[n - 1][a] - 2 * eyes[n - 2][a] + eyes[n - 3][a])))
+  }
+  return { worst, room, inside, back: Math.hypot(...eyes.at(-1)), least: Math.min(...eyes.slice(fps / 2).map((e) => Math.hypot(...e))) }
+}
+
+// 7b. #1924: driving fast at a house, the eye stays behind the car. The look ahead began inside the house, found its wall
+// on the way back, and called the whole way blocked: the eye fell into the car, 1.94 m in one frame.
+{
+  const house = (x, y, z) => z <= 400
+  for (const fps of [30, 60]) {
+    const open = driveAt({ stands: () => false, speed: 380, end: 425, fps })
+    const at = driveAt({ stands: house, speed: 380, end: 425, fps })
+    check(at.least > open.least - 0.6, `at a house at 137 km/h and ${fps} fps the eye stays behind the car (${at.least.toFixed(2)} m at the nearest; ${open.least.toFixed(2)} m with no house)`)
+    check(at.worst < open.worst + 0.05, `and never jerks for it (${at.worst.toFixed(3)} m a frame at the most; ${open.worst.toFixed(3)} m with no house)`)
+  }
+  // Up a steep street the road itself is ahead of a car that looks level.
+  const hill = (z) => 7.5 + Math.max(0, 900 - z) * 0.25
+  const up = driveAt({ stands: (x, y, z) => y < hill(z) - 7.5, speed: 250, end: -1e9, rise: hill })
+  check(up.room > 0.9, `up a one-in-four street the road ahead does not bring the eye in (room ${up.room.toFixed(2)} at the least)`)
+}
+
+// 7c. #1924: backing up to a wall, the eye comes in for it before it gets there, from rest, with no step.
+{
+  const wall = (x, y, z) => z >= 1200
+  for (const fps of [30, 60]) {
+    const r = driveAt({ stands: wall, speed: -60, end: 1170, fps, seconds: 4 })
+    check(r.room < 0.6 && r.inside === 0, `backed up to a wall at 22 km/h and ${fps} fps the eye comes in (room ${r.room.toFixed(2)}) and is never in it`)
+    check(r.worst < 0.08, `with no jerk (${r.worst.toFixed(3)} m a frame at the most)`)
+  }
+}
+
+// 7c2. #1924: nosing in under an awning, or up against an overhanging wall, the eye stays behind the car. The point over the
+// roof that it looks back from was inside the awning, which left it no way back: it fell 6.8 m into the car in one frame.
+{
+  const awning = (x, y, z) => y >= 17 && z <= 950
+  for (const fps of [30, 60]) {
+    const r = driveAt({ stands: awning, speed: 25, end: 935, fps, seconds: 5 })
+    check(r.least > 5 && r.inside === 0, `nosing 1.5 m under an awning at ${fps} fps the eye stays behind the car (${r.least.toFixed(2)} m at the nearest) and out of it`)
+    check(r.worst < 0.08, `with no jerk (${r.worst.toFixed(3)} m a frame at the most)`)
+    // Deeper in, the car itself goes out of sight under the edge, and the eye has to come in under it: quickly, not in one cut.
+    const deep = driveAt({ stands: awning, speed: 25, end: 900, fps, seconds: 6 })
+    check(deep.inside === 0 && deep.worst < 0.5, `5 m under, the eye comes in below the edge with no step over 0.5 m (${deep.worst.toFixed(3)} m)`)
+  }
+}
+
+// 7c2b. #1924: driving through what the page still says stands (the car broke it, and the page has not heard), the eye stays
+// where it is. With no way back from anywhere on the car it fell 6.9 m into it, and sat there for half a second.
+{
+  for (const fps of [30, 60]) {
+    let frame = 0
+    // (Half a second of it: 4 m of wall round a car at 36 km/h, then gone.)
+    const unheard = (x, y, z) => frame < fps * 1.5 && y < 60 && z >= 820 && z <= 870
+    const r = driveAt({ stands: unheard, speed: 100, end: 700, fps, seconds: 3, each: () => frame++ })
+    const inIt = driveAt({ stands: () => false, speed: 100, end: 700, fps, seconds: 3 })
+    check(r.least > inIt.least - 0.1 && r.worst < 0.08, `through what is broken and not heard of at ${fps} fps the eye stays behind the car (${r.least.toFixed(2)} m at the nearest) with no jerk (${r.worst.toFixed(3)} m)`)
+  }
+}
+
+// ... and when the car comes out of it first, so that it stands between them, the eye comes in over some frames.
+{
+  for (const fps of [30, 60]) {
+    let frame = 0
+    const between = (x, y, z) => frame < fps * 1.5 && y < 60 && z >= 860 && z <= 870
+    const r = driveAt({ stands: between, speed: 100, end: 700, fps, seconds: 3, each: () => frame++ })
+    check(r.worst < 0.5 && r.inside === 0, `out of it, with it still standing between, at ${fps} fps the eye comes in with no step over half a metre (${r.worst.toFixed(3)} m) and is never in it`)
+  }
+}
+
+// ... and one that goes on standing is crossed once, by its own thickness: the eye is drawn on either side of it, never in it.
+for (const fps of [30, 60]) for (const thick of [10, 50]) {
+  const r = driveAt({ stands: (x, y, z) => y < 60 && z >= 870 - thick && z <= 870, speed: 100, end: 700, fps, seconds: 3.5 })
+  check(r.inside === 0 && r.worst < thick / 10 + 0.8, `a wall of ${thick / 10} m that goes on standing between them at ${fps} fps is crossed in one step of ${r.worst.toFixed(2)} m, and the eye is never in it`)
+}
+
+// ... nor is an eye in anything that is still gliding in from where it was handed over, with the car in what it broke.
+for (const fps of [30, 60]) {
+  const { pose, cam } = (() => { const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }; return { pose, cam: createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => solid(x, y, z), lens: () => {} }) } })()
+  const solid = (fx, y, fz) => { const x = Math.floor(fx), z = Math.floor(fz); return (z >= 995 && z <= 996) || (x >= 1003 && x <= 1004 && z >= 1057 && z <= 1059) }
+  cam.sync(0, 0, true)
+  cam.handOver({ x: 101.5, y: 3, z: 106.2, yaw: 0, pitch: -0.1 })
+  let inside = 0
+  for (let i = 0; i < fps; i++) {
+    const z = 995 - 30 * i / fps
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -30], fwdSpeed: 30, horizSpeed: 30 }))
+    if (solid(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+  }
+  check(inside === 0, `the eye gliding in after getting into a car at ${fps} fps is never inside a post on its way (${inside} frames)`)
+}
+
+// 7c2c. #1924: with a wall close behind, a beam that takes the view from over the roof moves the eye down to another, not in a
+// step: what it looks back from dropped 0.6 m in a frame, and the eye with it.
+{
+  for (const fps of [30, 60]) {
+    const { pose, cam } = (() => { const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }; let beam = false
+      const cam = createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => z >= 1028 || (beam && y >= 17 && y <= 23 && z >= 1006 && z <= 1007), lens: () => {} })
+      cam.sync(0, 0, true)
+      return { pose, cam: { frame: (i) => { beam = i >= fps * 2 && i < fps * 3; cam.frame(baseCtx({ dt: 1 / fps })) } } } })()
+    const eyes = []
+    for (let i = 0; i < fps * 4; i++) { cam.frame(i); eyes.push(pose.y) }
+    const high = eyes[fps * 2 - 1], low = eyes[fps * 3 - 1]
+    let worst = 0
+    for (let i = fps; i < eyes.length; i++) worst = Math.max(worst, Math.abs(eyes[i] - 2 * eyes[i - 1] + eyes[i - 2]))
+    check(high - low > 0.2 && worst < 0.1, `a beam over the roof at ${fps} fps brings the eye down ${(high - low).toFixed(2)} m and lets it up again with no jerk (${worst.toFixed(3)} m a frame at the most)`)
+  }
+}
+
+// 7c2d. #1924: getting in hands the eye over to a view behind the car only. To a mounted view it went through the car, and a
+// cinema shot kept the place it was handed for the next look back, which drew the eye 50 m from the car.
+for (const mode of ['cinema', 'hood', 'bumper']) {
+  const { cam, pose } = makeHarness()
+  cam.setMode(mode)
+  cam.sync(0, 0, true)
+  cam.handOver({ x: 101.5, y: 3, z: 106.2, yaw: 0, pitch: -0.1 })
+  let z = 1000, far = 0
+  for (let i = 0; i < 330; i++) {
+    z -= 2
+    cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -120], fwdSpeed: 120, horizSpeed: 120, lookBack: i >= 300 }))
+    if (mode !== 'cinema' || i >= 300) far = Math.max(far, Math.hypot(pose.x - 100, pose.z - z / 10))
+  }
+  check(far < (mode === 'cinema' ? 12 : 3), `handed over in ${mode} view, the eye is never far from its car (${far.toFixed(2)} m at the most)`)
+}
+
+// 7c3. #1924: a drift's end, and falling below the speed that looks into a slide, turn the view smoothly. Each changed how
+// fast the view swings in one frame: 0.3 m of jerk at the eye, as a crash ran out at 7 km/h.
+{
+  const jerkOf = (fps, after) => {
+    const { cam, pose } = makeHarness()
+    const car = { dt: 1 / fps, vel: [26, 0, -30], fwdSpeed: 30, latSpeed: 26, horizSpeed: 40, drifting: true }
+    const eyes = []
+    for (let i = 0; i < fps * 2; i++) {
+      // Turning as it slides, so that the view is still behind its turn when the slide ends.
+      const a = Math.min(i / fps, 1) * 1.4
+      const turning = { front: [Math.sin(a), 0, -Math.cos(a)] }
+      cam.frame(baseCtx({ ...car, ...turning, ...(i >= fps * 0.8 ? after : {}) }))
+      eyes.push([pose.x, pose.y, pose.z])
+    }
+    let worst = 0
+    for (let i = fps >> 1; i < eyes.length; i++) worst = Math.max(worst, Math.hypot(...eyes[i].map((v, k) => v - 2 * eyes[i - 1][k] + eyes[i - 2][k])))
+    return worst
+  }
+  for (const fps of [30, 60]) {
+    const slide = jerkOf(fps, { drifting: false }), slow = jerkOf(fps, { drifting: false, vel: [12, 0, -14], fwdSpeed: 14, latSpeed: 12, horizSpeed: 18 })
+    check(slide < 0.1 && slow < 0.1, `a slide that ends at ${fps} fps turns the view with no jerk (${slide.toFixed(3)} m; ${slow.toFixed(3)} m with the speed gone too)`)
+  }
+}
+
+// 7c3b. #1924: a car that brakes to a stop while it slides. The look into the slide was dropped whole at 7 km/h: 0.17 m at the eye.
+for (const fps of [30, 60]) for (const drifting of [false, true]) {
+  const { cam, pose } = makeHarness()
+  const eyes = []
+  for (let i = 0; i < fps * 2; i++) {
+    const speed = Math.max(0, 120 - 100 * i / fps)
+    cam.frame(baseCtx({ dt: 1 / fps, vel: [speed * Math.SQRT1_2, 0, -speed * Math.SQRT1_2], fwdSpeed: speed * Math.SQRT1_2, latSpeed: speed * Math.SQRT1_2, horizSpeed: speed, drifting }))
+    eyes.push([pose.x, pose.y, pose.z])
+  }
+  let worst = 0
+  for (let i = fps >> 1; i < eyes.length; i++) worst = Math.max(worst, Math.hypot(...eyes[i].map((v, k) => v - 2 * eyes[i - 1][k] + eyes[i - 2][k])))
+  check(worst < 0.06, `braking to a stop in a ${drifting ? 'drift' : 'slide'} at ${fps} fps turns the view back with no jerk (${worst.toFixed(3)} m)`)
+}
+
+// 7c4. #1924: behind a car in a steady turn the view hangs back by the same angle whatever the frames: taken as if the car had
+// turned at each frame's start, it hung back less in a long one, and the eye jerked 0.2 m in the open at every dropped frame.
+{
+  const rate = 135 * Math.PI / 180
+  const hangs = (dts) => {
+    const { cam, pose } = makeHarness()
+    let yaw = 0
+    const by = []
+    for (let i = 0; i < 80; i++) {
+      const dt = dts[i % dts.length]
+      yaw += rate * dt
+      cam.frame(baseCtx({ dt, rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)] }))
+      if (i >= 50) by.push(driveCam.wrap(yaw - pose.yaw))
+    }
+    return by
+  }
+  const uneven = hangs([1 / 30, 1 / 30, 1 / 12, 1 / 30, 1 / 10, 1 / 60]), even = hangs([1 / 60])
+  const off = Math.max(...uneven.map((v) => Math.abs(v - even.at(-1)))) * 6.5
+  const still = makeHarness()
+  still.cam.sync(0, 0, true)
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.25), 0, Math.cos(-0.25)], front: [Math.sin(0.5), 0, -Math.cos(0.5)] }))
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.5), 0, Math.cos(-0.5)], front: [Math.sin(1), 0, -Math.cos(1)] }))
+  const was = still.pose.yaw
+  still.cam.frame(baseCtx({ dt: 0, rot: [0, Math.sin(-0.75), 0, Math.cos(-0.75)], front: [Math.sin(1.5), 0, -Math.cos(1.5)] }))
+  check(Math.abs(still.pose.yaw - was) < 1e-9, `a frame of no time turns the view by nothing (${(still.pose.yaw - was).toFixed(3)} rad)`)
+  check(off < 0.01, `in a turn of 135 degrees a second, frames of 17 to 100 ms leave the eye where even ones do (${off.toFixed(3)} m off at the most)`)
+}
+
+// 7c4b. #1924: at the wheel of a parked car the eye eases out past something low that stands just under its way. Kept off it in
+// whole cells each frame, it hopped 0.1 and 0.2 m to and fro (14 times in a second, on the Ally) while its room grew by a hair.
+for (const fps of [30, 60]) {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  let shut = true
+  const low = (x, y, z) => y <= 19 && z >= 1036 && z <= 1046
+  const stands = (x, y, z) => (shut && z >= 1030) || low(Math.floor(x), Math.floor(y), Math.floor(z))
+  const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < fps * 2; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  shut = false
+  const eyes = []
+  let inside = 0, hops = 0
+  for (let i = 0; i < fps * 3; i++) {
+    // (It settles on its springs against what it stands by, and its contacts come and go.)
+    const stir = 0.02 * Math.sin(i * 2.1)
+    cam.frame(baseCtx({ dt: 1 / fps, at: [1000 + stir, 7.5, 1000 + stir], feet: i % 7 ? 4 : 0, touches: [2, 1, 0][i % 3] }))
+    if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+    eyes.push([pose.x, pose.y, pose.z])
+  }
+  const worst = Math.max(...eyes.slice(2).map((e, i) => Math.hypot(...e.map((v, a) => v - 2 * eyes[i + 1][a] + eyes[i][a]))))
+  for (let i = 1; i < eyes.length; i++) if (eyes[i][2] < eyes[i - 1][2] - 0.03) hops++
+  check(worst < 0.05 && hops === 0 && inside === 0 && cam.room > 0.95, `parked, the eye eases out over a low wall at ${fps} fps with no hop (${worst.toFixed(3)} m a frame at the most, ${hops} back)`)
+}
+
+// And past a post a cell wide that its way back only brushes, at any angle and place: never into it.
+for (const fps of [30, 60]) {
+  let inside = 0, runs = 0
+  for (let n = 0; n < 16 * 26; n++) {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, yaw = 0.15, px = 985 + (n % 16), pz = 1036 + Math.floor(n / 16)
+    let shut = true
+    const stands = (x, y, z) => (shut && z >= 1028) || (Math.floor(x) === px && Math.floor(z) === pz)
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    const ctx = baseCtx({ dt: 1 / fps, at: [1000, 7.5, 1000], rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)] })
+    cam.sync(0, yaw, true)
+    cam.frame(ctx)
+    shut = false
+    for (let i = 0; i < fps * 2; i++) { cam.frame(ctx); if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++ }
+    runs++
+  }
+  check(inside === 0, `easing out past a thin post at ${fps} fps the eye is never in it (${inside} frames in ${runs} drives)`)
+}
+
+// 7c4c. #1924: a hard turn at 44 km/h past the end of a wall. The eye swings behind it, and has a third of a second to come in:
+// it left its place by 0.53 m in one frame of 50 ms, all the push of its spring being there at once. Two walls: one it comes in
+// for in good time, and one whose corner it only grazes at the widest of its swing. (The playtest allows 0.5 m a frame along the way
+// to the car, which is nearly all of this; a quarter of that for a wall seen in good time.)
+for (const [wallX, wallZ, most] of [[1016, 948, 0.12], [1014, 930, 0.4]]) for (const dts of [[1 / 20], [1 / 30], [1 / 20, 1 / 30]]) {
+  const drive = (stands) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = []
+    let x = 1000, z = 1000, yaw = 0, t = 0, room = 1, inside = 0
+    for (let i = 0; t < 2.4; i++) {
+      const dt = dts[i % dts.length], was = [x, z]
+      for (let k = 0; k < 20; k++) { t += dt / 20; yaw -= 2.2 * Math.min(1, Math.max(0, (t - 0.6) / 0.3)) * Math.max(0, Math.min(1, (2 - t) / 0.3)) * dt / 20; x += Math.sin(yaw) * 122 * dt / 20; z -= Math.cos(yaw) * 122 * dt / 20 }
+      cam.frame(baseCtx({ dt, at: [x, 7.5, z], rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: [(x - was[0]) / dt, 0, (z - was[1]) / dt], fwdSpeed: 122, horizSpeed: 122 }))
+      if (stands(pose.x * 10, pose.y * 10, pose.z * 10)) inside++
+      room = Math.min(room, cam.room)
+      eyes.push([pose.x, pose.y, pose.z])
+    }
+    return { eyes, room, inside }
+  }
+  const open = drive(() => false), past = drive((x, y, z) => x >= wallX && z < wallZ)
+  // (Against the same drive in the open: what the wall alone does to the eye.)
+  const by = past.eyes.map((e, i) => e.map((v, a) => v - open.eyes[i][a]))
+  let worst = 0
+  for (let i = 2; i < by.length; i++) { const k = dts[i % dts.length] / dts[(i - 1) % dts.length]; worst = Math.max(worst, Math.hypot(...by[i].map((v, a) => v - by[i - 1][a] - (by[i - 1][a] - by[i - 2][a]) * k))) }
+  const ms = dts.map((v) => Math.round(v * 1000)).join(' and ')
+  check(past.room < 0.95 && past.inside === 0, `a hard turn past ${most < 0.2 ? 'a wall' : 'the corner of a wall'} in frames of ${ms} ms brings the eye in (room ${past.room.toFixed(2)}), never into it (${past.inside})`)
+  check(worst < most, `with no lurch (${worst.toFixed(3)} m a frame at the most)`)
+}
+
+// 7c4d. #1924: something in the way for a tenth of a second brings the eye in no further than it had to. On the slow spring out,
+// the eye kept the speed it came in with: pinned to a wall at 0.6 km/h it went all the way into the car.
+for (const fps of [20, 30, 60]) {
+  const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+  let there = false
+  const cam = createDriveCam({ pose, ground: () => 0, stands: (x, _y, z) => there && x >= 1002.6 && x < 1006 && z > 1026 && z < 1042, lens: () => {} })
+  cam.sync(0, 0, true)
+  for (let i = 0; i < fps; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  there = true
+  for (let i = 0; i < fps / 10; i++) cam.frame(baseCtx({ dt: 1 / fps }))
+  there = false
+  let least = cam.room
+  for (let i = 0; i < fps; i++) { cam.frame(baseCtx({ dt: 1 / fps })); least = Math.min(least, cam.room) }
+  check(least > 0.35, `something in the way for a tenth of a second at ${fps} fps does not take the eye into the car (room ${least.toFixed(2)} at the least)`)
+}
+
+// 7c4e. #1924: the eye leans in as the car brakes, from rest: it had its whole speed at once, 0.14 m off its way in a frame of 83 ms.
+// (The playtest allows an eye 0.08 m.)
+{
+  const { cam, pose } = makeHarness()
+  const eyes = []
+  for (let i = 0; i < 60; i++) {
+    const dt = i % 3 === 2 ? 1 / 12 : 1 / 30
+    cam.frame(baseCtx({ dt, fwdSpeed: 110, horizSpeed: 110, longAcc: i < 41 ? 90 : -140 }))
+    eyes.push([pose.x, pose.y, pose.z, dt])
+  }
+  let worst = 0
+  for (let i = 32; i < eyes.length; i++) { const k = eyes[i][3] / eyes[i - 1][3]; worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((a) => eyes[i][a] - eyes[i - 1][a] - (eyes[i - 1][a] - eyes[i - 2][a]) * k))) }
+  check(worst < 0.08, `the eye leans in as the car brakes with no jerk, through a frame of 83 ms too (${worst.toFixed(3)} m)`)
+}
+
+// 7c4f. #1924: coming out from under a thin awning, the eye never jumps and the awning never cuts into the picture. The height it
+// looks back to the car from was chosen by its upper ray alone: that one went clear over the top, the eye changed over, and its
+// other rays met the awning: 0.83 m in a frame at 34 km/h in the city's own streets, up to 6 m here. And what is one cell
+// thick fell between the places looked at two cells from the eye.
+{
+  /** Drives under an awning from `z0` back by `long`, `y` cells up and `thick`, turning off at `turn` radians a second, down a slope of `down`. */
+  const under = ({ y, thick, z0, long, x0 = 900, speed, down = 0, turn = 0, fps }) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const stands = (fx, fy, fz) => { const x = Math.floor(fx), cy = Math.floor(fy), z = Math.floor(fz); return cy >= y && cy < y + thick && z >= z0 - long && z < z0 && x >= x0 && x < 1100 }
+    const cam = createDriveCam({ pose, ground: () => 0, stands, lens: () => {} })
+    cam.sync(0, 0, true)
+    const eyes = [], dt = 1 / fps
+    let x = 1000, z = 1000, yaw = 0, clipped = 0, worst = 0
+    for (let i = 0; i < 4 * fps; i++) {
+      const was = [x, z]
+      yaw += (i * dt > 0.8 ? turn : 0) * dt; x += Math.sin(yaw) * speed * dt; z -= Math.cos(yaw) * speed * dt
+      const a = -yaw / 2, b = -down / 2
+      cam.frame(baseCtx({ dt, at: [x, 7.5, z], rot: [Math.cos(a) * Math.sin(b), Math.sin(a) * Math.cos(b), -Math.sin(a) * Math.sin(b), Math.cos(a) * Math.cos(b)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: [(x - was[0]) / dt, 0, (z - was[1]) / dt], fwdSpeed: speed, horizSpeed: speed }))
+      // (In it, or with the picture's near edge in it.)
+      if ([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stands(pose.x * 10 + d[0], pose.y * 10 + d[1], pose.z * 10 + d[2]))) clipped++
+      eyes.push([pose.x - x / 10, pose.y, pose.z - z / 10])
+      const n = eyes.length
+      if (n > 15) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((k) => eyes[n - 1][k] - 2 * eyes[n - 2][k] + eyes[n - 3][k])))
+    }
+    return { worst, clipped }
+  }
+  for (const [what, scene] of [
+    ['turning out from under one at 34 km/h, downhill, 30 fps', { y: 21, thick: 1, z0: 940, long: 60, x0: 1000, speed: 95, down: 0.2, turn: -0.5, fps: 30 }],
+    ['turning out from under a narrow one at 34 km/h, downhill, 60 fps', { y: 24, thick: 1, z0: 940, long: 12, x0: 1000, speed: 95, down: 0.2, turn: -0.5, fps: 60 }],
+    ['turning past one over the eye at 34 km/h, 30 fps', { y: 25, thick: 2, z0: 940, long: 12, x0: 1000, speed: 95, turn: -0.5, fps: 30 }],
+    ['straight under one at 22 km/h, 30 fps', { y: 21, thick: 1, z0: 850, long: 60, speed: 60, fps: 30 }],
+  ]) {
+    const r = under(scene)
+    check(r.worst <= 0.08 && r.clipped === 0, `${what}: no jerk (${r.worst.toFixed(3)} m a frame at the most) and ${r.clipped} frames cut into`)
+  }
+  // Every height, depth, slope and speed, at both frame rates. Some hang so low that the eye has to duck: quickly, 0.2 m in a frame at the middle drive's worst, where it was 1.1.
+  let drives = 0, clipped = 0, worst = 0, where = ''
+  for (const y of [21, 22, 23, 24, 25]) for (const thick of [1, 2]) for (const long of [12, 60]) for (const down of [0, 0.1, 0.2]) for (const speed of [60, 95, 140]) for (const [x0, z0, turn] of [[900, 850, 0], [1000, 940, -0.5]]) for (const fps of [30, 60]) {
+    const r = under({ y, thick, z0, long, x0, speed, down, turn, fps })
+    drives++; clipped += r.clipped
+    if (r.worst > worst) { worst = r.worst; where = `${y} cells up, ${thick} thick, ${long} deep, slope ${down}, ${Math.round(speed * 0.36)} km/h, ${fps} fps` }
+  }
+  check(clipped === 0 && worst < 0.7, `${drives} drives under awnings: ${clipped} frames cut into, ${worst.toFixed(2)} m a frame at the most (${where})`)
+}
+
+// 7c4g. #1924: among awnings, walls and posts put anywhere, with the view changed on the way, the eye is never in anything and every
+// frame ends. A review found both by hand: with the eye all but at its full distance one scan of heights went on for ever, and
+// gliding from the bumper to behind the car the picture's near edge went through an awning.
+{
+  const endless = new Error('endless')
+  const drive = ({ boxes, path, fps, frames, views = {}, lookBack = () => false, down = 0, y0 = 7.5 }) => {
+    let asks = 0, clipped = 0, worst = 0
+    const stood = (fx, fy, fz) => { const x = Math.floor(fx), y = Math.floor(fy), z = Math.floor(fz); return boxes.some((b) => x >= b[0] && x < b[3] && y >= b[1] && y < b[4] && z >= b[2] && z < b[5]) }
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, eyes = [], dt = 1 / fps
+    const cam = createDriveCam({ pose, ground: () => 0, stands: (x, y, z) => { if (++asks > 400000) throw endless; return stood(x, y, z) }, lens: () => {} })
+    cam.sync(0, 0, true)
+    for (let i = 0, was = null, changed = -9; i < frames; i++) {
+      if (views[i]) { cam.setMode(views[i]); changed = i }
+      const { x, z, yaw, v } = path(i * dt), a = -yaw / 2, b = -down / 2
+      asks = 0
+      try {
+        cam.frame(baseCtx({ dt, at: [x, y0, z], rot: [Math.cos(a) * Math.sin(b), Math.sin(a) * Math.cos(b), -Math.sin(a) * Math.sin(b), Math.cos(a) * Math.cos(b)], front: [Math.sin(yaw), 0, -Math.cos(yaw)], vel: was ? [(x - was[0]) / dt, 0, (z - was[1]) / dt] : [0, 0, 0], fwdSpeed: v, horizSpeed: v, lookBack: lookBack(i * dt),
+          place: (l) => { const r = l[0] - 9.5, f = 22.5 - l[2]; return [x + Math.cos(yaw) * r + Math.sin(yaw) * f, y0 + l[1] - 6.5, z + Math.sin(yaw) * r - Math.cos(yaw) * f] } }))
+      } catch (e) { if (e !== endless) throw e; return { clipped, worst, ends: false } }
+      was = [x, z]
+      const eye = [pose.x * 10, pose.y * 10, pose.z * 10], n = eyes.push([pose.x - x / 10, pose.y, pose.z - z / 10])
+      if (i > 3 && [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stood(...eye.map((q, k) => q + d[k])))) clipped++
+      if (n > 15 && i - changed > 2) worst = Math.max(worst, Math.hypot(...[0, 1, 2].map((k) => eyes[n - 1][k] - 2 * eyes[n - 2][k] + eyes[n - 3][k])))
+    }
+    return { clipped, worst, ends: true }
+  }
+  const stopped = drive({ boxes: [[0, 0, 1040, 2000, 300, 1100], [0, 197, 960, 2000, 199, 968]], path: (t) => ({ x: 1000, z: Math.max(960, 1000 - 40 * t), yaw: 0, v: t < 1 ? 40 : 0 }), fps: 60, frames: 960, lookBack: (t) => t > 15, y0: 185.5 })
+  check(stopped.ends && stopped.clipped === 0, 'stopped under an awning for 15 seconds and looking back, every frame ends')
+  const glided = drive({ boxes: [[0, 22, 1030, 2000, 23, 1050]], path: () => ({ x: 1000, z: 1000, yaw: 0, v: 0 }), fps: 30, frames: 90, views: { 20: 'bumper', 40: 'close' } })
+  check(glided.ends && glided.clipped === 0, `from the bumper to behind the car under an awning: ${glided.clipped} frames cut into`)
+
+  let seed = 11
+  const next = () => (seed = (seed * 16807) % 2147483647) / 2147483647, of = (a, b) => a + next() * (b - a), whole = (a, b) => Math.floor(of(a, b + 1))
+  const all = []
+  for (let k = 0; k < 800; k++) {
+    const boxes = Array.from({ length: whole(1, 4) }, () => { const x = whole(900, 1060), z = whole(820, 1060), y = whole(19, 30); return next() < 0.5 ? [x, y, z, x + whole(8, 90), y + whole(1, 3), z + whole(6, 60)] : [x, 0, z, x + whole(1, 60), whole(10, 80), z + whole(1, 50)] })
+    const speed = of(0, 160), turn = next() < 0.4 ? 0 : of(-1.3, 1.3), stop = next() < 0.4 ? of(0.5, 2) : 99, way = [[1000, 1000, 0, speed]]
+    for (let i = 0; i < 4.1 * 240; i++) { const [x, z, yaw, v] = way[i], goes = i / 240 > stop ? Math.max(0, v - 90 / 240) : v, to = yaw + (i / 240 > 0.8 && goes > 5 ? turn / 240 : 0); way.push([x + Math.sin(to) * goes / 240, z - Math.cos(to) * goes / 240, to, goes]) }
+    const path = (t) => { const [x, z, yaw, v] = way[Math.round(t * 240)]; return { x, z, yaw, v } }
+    const fps = [20, 30, 60][whole(0, 2)], first = whole(20, 50), views = next() < 0.5 ? { [first]: ['far', 'hood', 'bumper'][whole(0, 2)], [first + whole(8, 40)]: 'close' } : {}, down = next() < 0.5 ? 0 : of(0, 0.2)
+    // (Not one that drives through something: the page still shows what the car has broken, and the eye has its own rule for that.)
+    let through = false
+    for (let t = 0; t < 4 && !through; t += 0.02) { const { x, z, yaw } = path(t); for (let u = -22; u <= 22; u += 4) for (const w of [-9, 0, 9]) { const px = x + Math.sin(yaw) * u + Math.cos(yaw) * w, pz = z - Math.cos(yaw) * u + Math.sin(yaw) * w; if (boxes.some((b) => b[1] <= 17 && px >= b[0] - 1 && px < b[3] + 1 && pz >= b[2] - 1 && pz < b[5] + 1)) through = true } }
+    if (!through) all.push({ ...drive({ boxes, path, fps, frames: fps * 4, views, down }), glides: !!views[first] })
+  }
+  const cut = all.reduce((n, r) => n + r.clipped, 0), jerks = all.filter((r) => !r.glides).map((r) => r.worst).sort((a, b) => a - b), at = (f) => jerks[Math.floor((jerks.length - 1) * f)]
+  check(all.length > 500 && all.every((r) => r.ends) && cut === 0, `${all.length} drives among awnings, walls and posts: every frame ends, ${cut} cut into`)
+  // (A ceiling, not smoothness: that is 0.08. Something thin turned in on fast, across the way to the car, still cuts the eye in by up to a metre.
+  // Before #1924 these were 0.26, 3.3 and 6.5.)
+  check(at(0.9) <= 0.15 && at(0.99) <= 0.5 && at(1) <= 0.8, `and the eye jumps ${at(0.9).toFixed(2)} m in a frame at the most in nine of ten with the view left alone, ${at(0.99).toFixed(2)} in 99 of 100 and ${at(1).toFixed(2)} in any`)
+}
+
+// 7c4h. #1924: a car backs up at 4 km/h over something in its way, with a ledge close over the eye. The ledge takes the view from over
+// the roof, the eye looks back from lower on the car and glides there, and the glide was halved until nothing stood two cells from
+// the eye, and whole again a frame later: 0.3 m down and 0.3 m back. The car's own 30 frames as the playtest recorded them;
+// what stands round it is made up, so that the old camera's eye goes by the recorded heights to 2 cm.
+{
+  // (Cells at 30 a second: x, y less 600, z, the way it faces, hull contacts.)
+  const backing = [
+    [632.31, 36.95, 339.5, 0.8988, 0.4384, 1], [632.25, 36.95, 339.5, 0.8993, 0.4374, 1], [632.16, 36.94, 339.37, 0.8997, 0.4365, 0], [632.03, 36.93, 339.44, 0.9001, 0.4358, 0], [631.94, 36.92, 339.31, 0.9004, 0.4351, 0],
+    [631.78, 36.91, 339.25, 0.9006, 0.4346, 0], [631.53, 36.91, 339.06, 0.9008, 0.4341, 0], [631.41, 36.9, 339.06, 0.901, 0.4338, 0], [631.13, 36.9, 338.88, 0.9011, 0.4335, 0], [630.85, 36.89, 338.75, 0.9012, 0.4333, 0],
+    [630.59, 36.89, 338.62, 0.9013, 0.4332, 0], [630.28, 36.89, 338.5, 0.9013, 0.4332, 0], [629.87, 36.89, 338.25, 0.9013, 0.4332, 0], [629.53, 36.92, 338.19, 0.9013, 0.4332, 0], [629.13, 37, 337.94, 0.9013, 0.4331, 0],
+    [628.75, 37.18, 336.94, 0.9012, 0.4335, 1], [628.32, 37.53, 336.04, 0.9036, 0.4284, 3], [628, 37.9, 336.22, 0.9078, 0.4194, 3], [627.67, 38.42, 336.45, 0.9112, 0.4121, 3], [627.34, 39.08, 336.72, 0.9139, 0.4058, 3],
+    [627.05, 39.71, 336.04, 0.9162, 0.4008, 7], [626.75, 40.48, 336.25, 0.9177, 0.3973, 4], [626.44, 41.25, 336.37, 0.9184, 0.3955, 4], [626.06, 42.07, 336.44, 0.9184, 0.3956, 4], [625.72, 42.93, 336.5, 0.9178, 0.3971, 4],
+    [625.44, 43.62, 336.44, 0.917, 0.3989, 1], [625.13, 44.2, 336.81, 0.915, 0.4036, 1], [624.96, 45.53, 337.19, 0.9129, 0.4082, 3], [624.55, 46.04, 337.1, 0.9106, 0.4134, 2], [624.25, 46.26, 337.01, 0.908, 0.4191, 2],
+  ]
+  const back = (boxes, per) => {
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, dt = 1 / 30 / per, [x0, y0, z0, fx0, fz0] = backing[0]
+    const stands = (fx, fy, fz) => { const x = Math.floor(fx), y = Math.floor(fy), z = Math.floor(fz); return boxes.some((b) => x >= b[0] && x < b[3] && y >= b[1] && y < b[4] && z >= b[2] && z < b[5]) }
+    // (The street falls away ahead by 4.4 degrees, and the view with it.)
+    const cam = createDriveCam({ pose, ground: (x, z) => y0 / 10 + 59.35 - ((x - x0 / 10) * fx0 + (z - z0 / 10) * fz0) * 0.0768, stands, lens: () => {} })
+    cam.sync(Math.atan2(fx0, -fz0), 0, true)
+    const eyes = []
+    let worst = 0, clipped = 0, bob = 0, hop = 0, was = [x0, y0 + 600, z0]
+    for (let i = 1 - per * 30; i <= (backing.length - 1) * per; i++) {
+      const t = Math.max(0, i / per), k = Math.min(backing.length - 2, Math.floor(t)), [x, y, z, fx, fz] = backing[k].map((v, a) => v + (backing[k + 1][a] - v) * (t - k)), touches = backing[k][5]
+      const at = [x, y + 600, z], vel = at.map((v, a) => (v - was[a]) / dt), yaw = Math.atan2(fx, -fz)
+      was = at
+      cam.frame(baseCtx({ dt, at, rot: [0, Math.sin(-yaw / 2), 0, Math.cos(-yaw / 2)], front: [fx, 0, fz], vel, fwdSpeed: vel[0] * fx + vel[2] * fz, horizSpeed: Math.hypot(vel[0], vel[2]), touches, feet: touches > 2 ? 0 : 2, place: () => null }))
+      if ([[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].some((d) => stands(pose.x * 10 + d[0], pose.y * 10 + d[1], pose.z * 10 + d[2]))) clipped++
+      const n = eyes.push([pose.x - x / 10, pose.y - at[1] / 10, pose.z - z / 10])
+      if (i < 2) continue
+      const [p, a, b] = eyes.slice(n - 3)
+      worst = Math.max(worst, Math.hypot(...b.map((v, q) => v - 2 * a[q] + p[q])))
+      hop = Math.max(hop, Math.abs(b[1] - a[1]))
+      // (Down in one frame and up in the next, or the other way round: by the smaller of the two.)
+      if ((a[1] - p[1]) * (b[1] - a[1]) < 0) bob = Math.max(bob, Math.min(Math.abs(a[1] - p[1]), Math.abs(b[1] - a[1])))
+    }
+    return { worst, clipped, bob, hop }
+  }
+  const scenes = [
+    ['a ledge over the eye', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322]]],
+    ['a ledge over the eye and a post close by', [[575, 640, 297, 590, 654, 346], [602, 650, 318, 605, 656, 322], [603, 653, 325, 604, 654, 326]]],
+    // One cell in the glide's way for a frame: past it is 0.07 m, and kept under it the eye dipped 0.04 m and came back.
+    ['a wall and one cell in the way', [[584, 626, 310, 603, 696, 345], [609, 652, 324, 610, 653, 330]]],
+    // In these what stands does cut the glide, and what it takes off stays off: let spring back, the eye jerked 0.19 and 0.13 m.
+    ['a ledge that cuts the glide', [[550, 640, 309, 577, 667, 367], [620, 643, 319, 628, 651, 331], [587, 661, 317, 588, 664, 324]]],
+    ['a lintel that cuts the glide', [[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 657, 331], [602, 665, 312, 612, 674, 316], [597, 657, 318, 601, 660, 319]]],
+  ]
+  for (const [what, boxes] of scenes) for (const per of [1, 2]) {
+    const r = back(boxes, per)
+    // (The playtest allows an eye 0.08 m.)
+    check(r.worst <= 0.08 && r.bob < 0.02 && r.clipped === 0, `backing up with ${what} at ${30 * per} fps: no jerk (${r.worst.toFixed(3)} m a frame at the most), no drop and return (${r.bob.toFixed(3)} m), ${r.clipped} frames cut into`)
+  }
+  // Under a lintel a cell thick the eye stays on its own side of it: the first clear place of its glide was over the top, 0.3 m up in
+  // a frame. (Its height against the car's alone: the same lintel, between it and the car, brings the eye in as well.)
+  for (const per of [1, 2]) {
+    const r = back([[584, 626, 310, 603, 696, 345], [608, 654, 327, 622, 655, 331]], per)
+    check(r.hop < 0.15 && r.bob < 0.02 && r.clipped === 0, `backing up under a thin lintel at ${30 * per} fps the eye does not hop over it (${r.hop.toFixed(3)} m of height a frame at the most, ${r.bob.toFixed(3)} m there and back), ${r.clipped} frames cut into`)
+  }
+}
+
+// 7c5. #1924: a car wedged and sinking as it crushes is not going downhill: the eye comes down with it.
+{
+  for (const fps of [30, 60]) {
+    const { cam, pose } = makeHarness()
+    const off = []
+    let y = 37.5
+    for (let i = 0; i < fps * 2.5; i++) {
+      const sinks = i >= fps && i < fps * 1.5
+      if (sinks) y -= 20 / fps
+      cam.frame(baseCtx({ dt: 1 / fps, at: [1000, y, 1000], place: (l) => [1000 + l[0] - 9.5, y + l[1] - 6.5, 1000 + l[2] - 22.5], vel: [0, sinks ? -20 : 0, sinks ? -14 : 0], fwdSpeed: sinks ? 14 : 0, horizSpeed: sinks ? 14 : 0, feet: 2, touches: 1 }))
+      off.push([pose.x, pose.y - y / 10, pose.z])
+    }
+    let worst = 0
+    for (let i = fps >> 1; i < off.length; i++) worst = Math.max(worst, Math.hypot(...off[i].map((v, k) => v - 2 * off[i - 1][k] + off[i - 2][k])))
+    check(worst < 0.08, `a wedged car that sinks 1 m at ${fps} fps takes the eye down with no jerk (${worst.toFixed(3)} m a frame at the most)`)
+  }
+}
+
+// 7d. #1924: the camera says how far its shake moves the eye and how much room it has; an eye near the car hands over with no cut.
+{
+  const { cam, pose } = makeHarness()
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+  check(cam.shakeM === 0 && cam.room === 1, `at rest in the open: no shake, all the room (${cam.shakeM}, ${cam.room})`)
+  const still = [pose.x, pose.y, pose.z]
+  cam.shake(0.02)
+  let off = 0, told = 0
+  for (let i = 0; i < 12; i++) {
+    cam.frame(baseCtx())
+    const d = Math.hypot(pose.x - still[0], pose.y - still[1], pose.z - still[2])
+    off = Math.max(off, d); told = Math.max(told, cam.shakeM)
+    if (d > cam.shakeM * 1.5 + 1e-3) { off = Infinity }
+  }
+  check(off > 0.005 && told > 0.005 && Number.isFinite(off), `a knock moves the eye, never by more than it says (${off.toFixed(3)} m, told ${told.toFixed(3)} m)`)
+  const from = { x: pose.x + 1.5, y: pose.y + 0.4, z: pose.z - 1, yaw: 0.3, pitch: -0.2 }
+  cam.sync(0, 0, true)
+  cam.handOver(from)
+  cam.frame(baseCtx({ dt: 1 / 30 }))
+  const first = Math.hypot(pose.x - from.x, pose.y - from.y, pose.z - from.z)
+  for (let i = 0; i < 60; i++) cam.frame(baseCtx({ dt: 1 / 30 }))
+  const left = Math.hypot(pose.x - still[0], pose.y - still[1], pose.z - still[2])
+  check(first < 0.7 && left < 0.05, `handed over, the eye leaves from where it was (${first.toFixed(2)} m in the first frame) and ends in its own place (${left.toFixed(2)} m off)`)
+}
+
 // 8. Downhill SF slope (-15 deg): camera lifts along the rear arc and angles down so the road ahead stays visible over the roofline
 {
   const slope = 15 * Math.PI / 180
@@ -408,7 +921,8 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
     const cam = createDriveCam({ pose, ground: () => 0, stands: speed ? stands : () => false })
     cam.sync(0, 0, true)
     let z = z0
-    for (let i = 0; i < 4; i++) {
+    // (Eight frames, as it starts in gently: the car itself is under the deck after 14.)
+    for (let i = 0; i < 8; i++) {
       z -= v / 60
       cam.frame(baseCtx({ at: [1000, 7.5, z], place: (l) => [1000 + l[0] - 9.5, 7.5 + l[1] - 6.5, z + l[2] - 22.5], vel: [0, 0, -v], fwdSpeed: v, horizSpeed: v }))
     }
@@ -437,17 +951,11 @@ const pitchQuat = (pitchRad) => [Math.sin(pitchRad / 2), 0, 0, Math.cos(pitchRad
 
 // 14b. #333: the glide between Hood and Bumper goes round the nose, not through the bonnet, on the shipped car looks.
 {
-  const { readFileSync } = await import('node:fs')
-  const { unrun } = await import('../../engine/page/runs.ts')
   const { sculptCoupe } = await import('../../engine/page/car-sculpt.ts')
   const { FINE_CAR_SPEC } = await import('../../engine/page/living.ts')
   const c = sculptCoupe(FINE_CAR_SPEC)
-  const loadValetFine = (id) => {
-    const m = JSON.parse(readFileSync(new URL(`../../engine/page/valet/${id}.json`, import.meta.url), 'utf8'))
-    const f = m.fine[0]
-    return { cells: unrun(f.runs, f.size[0] * f.size[1] * f.size[2], f.palette), size: f.size }
-  }
-  const looks = { saloon: loadValetFine('saloon'), coupe: { cells: c.cells, size: c.size } }
+  // (The other valet cars are meshes now (#1895), with no fine cells to test the eye against.)
+  const looks = { coupe: { cells: c.cells, size: c.size } }
   for (const [name, f] of Object.entries(looks)) {
     // Its look in body cells (10 to a metre) with its low corner at the origin, front +x; the camera is kept off the ground only.
     const [w, h, d] = f.size, per = w / 44.6 > 3 ? 4 : 1, cells = f.cells

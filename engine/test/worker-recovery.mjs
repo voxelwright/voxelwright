@@ -85,7 +85,7 @@ try {
     const self = fakeSelf()
     const on = await boot('../page/mover.ts', self, tag)
     const answers = () => self.posted.filter((a) => a && !('wasmOnly' in a))
-    return { on, self, calls, answers }
+    return { on, self, core, calls, answers }
   }
 
   // ── 3. Orders with a primary ──
@@ -164,6 +164,33 @@ try {
     let result
     try { result = confirmPatch(core, Uint32Array.of(17), Uint32Array.of(42)) } catch {}
     check(result === 1 && new Uint32Array(buffer, 0x80000000, 2).join() === '17,42', 'confirmPatch accepts high Wasm addresses')
+  }
+
+  // ── 3b. What the motion probe reads of an answer (#1924) ──
+  console.log('3b. mover.ts: an answer says where its time went and which bodies cut through what')
+  {
+    // told.ts's PLOUGH record, five words a cell (the body first), after a record of another kind.
+    const words = [4, 5, 0, 0, 0, 1, 1, 19, 15, 7, 1, 2, 3, 4, 7, 2, 2, 3, 4, 9, 5, 5, 5, 4]
+    const slow = (ms) => { const end = realNow() + ms; while (realNow() < end) {} }
+    let m
+    m = await moverWith('timing', undefined, {
+      bodies_advance: () => { new Uint32Array(m.core.memory.buffer, 64, words.length).set(words); return words.length },
+      world_edit: () => { slow(40); return 0 },
+    })
+    m.on({ data: { tick: 0.016, age: 6 } })
+    await until(() => m.answers().length > 0)
+    const [answer] = m.answers()
+    const { readInto, createToldScratch } = await import('../page/told.ts')
+    const told = readInto(Uint32Array.from(words), createToldScratch())
+    check(told.ploughed.length === 1 && told.ploughed[0].length === 15 && JSON.stringify(answer.ploughed) === '[[7,2],[9,1]]', `cells cut through are counted by body (${JSON.stringify(answer.ploughed)})`)
+    const t = answer.timing
+    check(t?.kind === 'tick' && t.ms >= 0 && t.queueWaitMs >= 0 && t.readyMs >= 0 && t.waitHereMs >= 0 && t.bayJumpCells === undefined && t.supportMs === 0 && !t.silent, `a step says its time (${JSON.stringify(t)})`)
+    m.on({ data: { edit: new Int32Array([1, 0, 0, 0]), after: -1, age: 6 } })
+    m.on({ data: { tick: 0.016, age: 7 } })
+    await until(() => m.answers().some((a) => a.age === 7))
+    const next = m.answers().find((a) => a.age === 7)?.timing
+    check(next?.silent?.kind === 'orders' && next.silent.ms >= 35 && next.queueWaitMs >= 35, `a slow ask that answers nothing is told with the next, which waited behind it (${JSON.stringify(next)})`)
+    check(JSON.stringify(next?.silent?.keys) === '["edit"]' && next.silent.readyMs < 20 && next.silent.waitHereMs < 20 && next.silent.supportMs === 0 && next.silent.bayJumpCells === undefined, 'and says what it asked for, and that it waited for neither the core nor tiles')
   }
 
   // ── 4. A birth that fails ──

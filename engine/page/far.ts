@@ -1217,7 +1217,7 @@ export interface FarDrawTile { key: string; lo: number[]; hi: number[]; anyHeld:
 /** Inner CPU culling reach in cells matching the shader's full `ditherReach` cross-fade band (#1657). */
 export const farCutReach = (rawCutReach: number): number => Math.max(0, rawCutReach - farHandoverHalfBand(rawCutReach))
 
-export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
+export interface FarDrawView { ex: number; ey: number; ez: number; planes: Float64Array; cutReach: number; inv10Focal: number; minFaceMetres?: number; exact: boolean; furthCells: number; changed: ReadonlySet<string>; neonBoxes: Float64Array; neonCount: number; opaqueReach?: number; nowSec?: number; editBoxes?: Float64Array; editCount?: number }
 /** The calls the loop makes on a render pass. */
 export interface FarDrawPass { setVertexBuffer(slot: number, buffer: GPUBuffer): void; setBindGroup(index: number, group: GPUBindGroup, offsets: Uint32Array, start: number, length: number): void; draw(vertices: number, instances: number, firstVertex: number, firstInstance: number): void }
 
@@ -1271,7 +1271,7 @@ export class FarDraws {
   private nCount = new Int32Array(16)
   /** What the list was made from. */
   private made = false
-  private key = new Float64Array(20)
+  private key = new Float64Array(21)
   private keyNeon = new Float64Array(0)
   private keyEdits = new Float64Array(0)
   private bands: (FarDrawHeld | null)[] = []
@@ -1360,6 +1360,8 @@ export class FarDraws {
     this.bandN = bandN
     this.drawn = drawn
     const key = this.key
+    const minFace = v.minFaceMetres ?? 0
+    if (key[20] !== minFace) { same = false; key[20] = minFace }
     if (key[0] !== ex || key[1] !== ey || key[2] !== ez || key[3] !== cutReach || key[4] !== v.inv10Focal || key[5] !== (exact ? 1 : 0) || key[6] !== furthCells || key[19] !== opaqueReach) {
       same = false
       key[0] = ex; key[1] = ey; key[2] = ez; key[3] = cutReach; key[4] = v.inv10Focal; key[5] = exact ? 1 : 0; key[6] = furthCells; key[19] = opaqueReach
@@ -1457,7 +1459,7 @@ export class FarDraws {
         const dy = ey < lo1 ? lo1 - ey : ey > hi1 ? ey - hi1 : 0
         const dz = ez < lo2 ? lo2 - ez : ez > hi2 ? ez - hi2 : 0
         const dMin = Math.hypot(dx, dy, dz)
-        const least = dMin * inv10Focal
+        const least = Math.max(dMin * inv10Focal, v.minFaceMetres ?? 0)
         let k = -1
         if (!f.hero[si]) for (let li = 0; li < L; li++) if (lods[li] <= least) { k = li; break }
         const secNeon = tileNeon && hits(box, o, neonBoxes, neonCount)
@@ -1577,6 +1579,18 @@ export interface Far {
   readonly portalMask: GPUTextureView | null
   /** Starts async background compilation of deferred `fsPortal` pipeline (idempotent). */
   warmSecondary?(): void
+  /** Exercises far-model `-vel` (`fsSeedVel`, `fsOpaqueVel`, `fsBoundaryDepthVel`, `fsVel`, `fsHorizonVel`) and colour pipelines on hidden targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly width: number
+      readonly height: number
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 /** The far model whose listing is at `base`far.json (a folder beside the page) or in the release manifest `base` names, or one that draws nothing. */
@@ -2552,6 +2566,12 @@ export async function far(
     }
     const dv = drawView
     dv.ex = ex; dv.ey = ey; dv.ez = ez; dv.cutReach = cutReach; dv.inv10Focal = self.detail / (10 * focal); dv.exact = exact; dv.furthCells = furthCells; dv.neonCount = neonCount
+    // A 500 m section can contain the eye. Its near corner would opt the entire section into
+    // full detail even though ours() rejects faces closer than 90% of the inner handover.
+    // On Min apply that bound up to the base band's threshold. Keep every landmark, the
+    // landing cut and exact views at their original detail.
+    dv.minFaceMetres = activeMarch.fastShade && !onCut && !exact
+      ? Math.min(bands[0] ?? 0, 0.9 * cutReach * dv.inv10Focal) : 0
     dv.opaqueReach = canOpaque ? reach * 1.15 : Infinity
     dv.nowSec = uBuf[31]
     dv.editCount = edits.length
@@ -2590,6 +2610,82 @@ export async function far(
     }
     out.end()
     stats.faces = draws.faces; stats.sections = draws.sections; stats.tiles = draws.drawn
+  }
+  self.warmDraw = (encoder, ctx) => {
+    const activeMarch = getMarch()
+    const motionBuf = (activeMarch as { shadeExtra?: GPUBuffer }).shadeExtra ?? fallbackMotion
+    const tmpViewBind = device.createBindGroup({
+      layout: viewLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniforms } },
+        { binding: 1, resource: { buffer: activeMarch.globals } },
+        { binding: 2, resource: { buffer: windows } },
+        { binding: 3, resource: ctx.depthView },
+        { binding: 4, resource: activeMarch.screen.view },
+        { binding: 5, resource: { buffer: lockerTable } },
+        { binding: 6, resource: { buffer: motionBuf } },
+        { binding: 7, resource: activeMarch.aerialView },
+        { binding: 8, resource: aerialSampler },
+      ],
+    })
+    const tmpBlockBuf = device.createBuffer({ label: 'warmup-far-block', size: 64, usage: GPUBufferUsage.UNIFORM })
+    const tmpFaceBuf = device.createBuffer({ label: 'warmup-far-face', size: 20, usage: GPUBufferUsage.VERTEX })
+    const tmpOwnDepth = device.createTexture({ label: 'warmup-far-depth', size: [Math.max(1, ctx.width), Math.max(1, ctx.height)], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+    ctx.deferDestroy(tmpBlockBuf)
+    ctx.deferDestroy(tmpFaceBuf)
+    ctx.deferDestroy(tmpOwnDepth)
+    const tmpBlockBind = device.createBindGroup({
+      layout: blockLayout,
+      entries: [{ binding: 0, resource: { buffer: tmpBlockBuf, offset: 0, size: 64 } }],
+    })
+    const tmpOwnDepthView = tmpOwnDepth.createView()
+    const runMode = (
+      label: string,
+      colorAttachments: GPURenderPassColorAttachment[],
+      pSeed: GPURenderPipeline,
+      pOpaque: GPURenderPipeline,
+      pBound: GPURenderPipeline,
+      pPic: GPURenderPipeline,
+      pHorizon: GPURenderPipeline | null,
+    ) => {
+      const pass = encoder.beginRenderPass({
+        label,
+        colorAttachments,
+        depthStencilAttachment: { view: tmpOwnDepthView, depthClearValue: 0, depthLoadOp: 'clear', depthStoreOp: 'store' },
+      })
+      pass.setBindGroup(0, tmpViewBind)
+      pass.setPipeline(pSeed)
+      pass.draw(3)
+      pass.setBindGroup(1, tmpBlockBind, [0])
+      pass.setVertexBuffer(0, tmpFaceBuf)
+      pass.setPipeline(pOpaque)
+      pass.draw(4, 1)
+      pass.setPipeline(pBound)
+      pass.draw(4, 1)
+      pass.setPipeline(pPic)
+      pass.draw(4, 1)
+      if (horizonMesh && pHorizon) {
+        pass.setPipeline(pHorizon)
+        pass.setVertexBuffer(0, horizonMesh.vertex)
+        pass.setIndexBuffer(horizonMesh.index, 'uint16')
+        pass.drawIndexed(3)
+      }
+      pass.end()
+    }
+    runMode(
+      'warmup-far-vel',
+      [
+        { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+        { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+      ],
+      seedVelPipe, pictureOpaqueVel, boundaryDepthVel, pictureVel, horizonVelPipe,
+    )
+    runMode(
+      'warmup-far',
+      [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+      seedPipe, pictureOpaque, boundaryDepth, picture, horizonPipe,
+    )
+    return true
   }
   return self
 }

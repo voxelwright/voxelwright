@@ -4,17 +4,19 @@
 //
 //   node --test games/voxels-world/test/first-use-warmup.mjs
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { firstUseWarmupProviders } from '../places/sf/main/first-use-warmup.ts'
 import { createDynamicSbvRenderer, warmDynamicSbvPipelines } from '../../../engine/page/dynamic-sbv.ts'
 import { createSbvEnsureGate } from '../places/sf/main/sbv-ensure-gate.ts'
-import { warmCharacterPipelines } from '../../../kits/characters/characters.ts'
+import { warmCharacterPipelines, warmDrawCharacterPipelines } from '../../../kits/characters/characters.ts'
 import { warmHizPipelines } from '../../../engine/page/hiz-cull.ts'
+import { createHeroRenderer, warmHeroShadowPipelines } from '../../../engine/page/hero-mesh.ts'
 import { warmAvbdRubblePipelines } from '../../../engine/page/avbd-rubble.ts'
 import { warmCleavePipelines } from '../../../engine/page/cleave.ts'
 import { warmNormalOctPipelines } from '../../../engine/page/normal-oct.ts'
-import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed } from '../../../engine/page/pipeline-registry.ts'
+import { getPipelineRegistrySnapshot, initPipelineRegistry, markLoaderDismissed, runHiddenWarmupFrames } from '../../../engine/page/pipeline-registry.ts'
 import { warmStorefrontSignPipelines } from '../../../engine/page/storefront-signs.ts'
 
 globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
@@ -87,6 +89,7 @@ test('the first-use providers are the same on a phone, each in the first5m phase
     avbdRubble: async (d, f) => { calls.push(['rubble', d, f]) },
     cleave: async (d, f) => { calls.push(['cleave', d, f]) },
     dynamicSbv: async (d, f) => { calls.push(['sbv', d, f]) },
+    heroShadows: async (d) => { calls.push(['heroShadows', d]) },
     characters: async (d, f, skinCache) => { calls.push(['characters', d, f, skinCache]) },
   }
   const providers = firstUseWarmupProviders({ device, format: 'rg11b10ufloat', phone: true, query: new URLSearchParams(), off: new Set(), warmers })
@@ -163,6 +166,119 @@ test('the first destruction compiles nothing: rubble (8) and cleave (2) are made
   await warmCleavePipelines(device, 'rgba16float')
   assert.equal(device.compiled.length, 10)
   assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+})
+
+// ── hero shadows: made behind the loader where the pass is on, and the first car's shadow compiles nothing ────────────
+
+const SHADOW_LABELS = ['hero-shadow-cap', 'hero-shadow-carved', 'hero-shadow-solid']
+
+/** `mockDevice` with what a hero renderer reads, and its synchronous pipeline creation recorded rather than stubbed. */
+function heroDevice() {
+  const device = fresh()
+  Object.assign(device.limits, { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 })
+  device.lost = new Promise(() => {})
+  device.popErrorScope = async () => null
+  const sync = []
+  device.createRenderPipeline = (desc) => { sync.push(desc.label); return { label: desc.label } }
+  return { device, sync }
+}
+
+/** A one-triangle HMS1 mesh with a 128 px atlas, written by hand: `packHeroMesh` needs the built core. */
+function triangleHms() {
+  const atlasAt = 32 + 16 + 3 * 20 + 8
+  const bytes = new Uint8Array(atlasAt + 128 * 128 * 4)
+  const dv = new DataView(bytes.buffer)
+  // 'HMS1', total, vertices, indices, ranges, atlas width and height; then one paint range of three indices.
+  ;[0x31534d48, bytes.length, 3, 3, 1, 128, 128, 0, 0, 3, 0, 0].forEach((v, i) => dv.setUint32(i * 4, v, true))
+  // Half-float positions (0,0,0), (1,0,0), (0,1,0) with w = 1; then the indices 0, 1, 2.
+  ;[[0, 0], [0x3c00, 0], [0, 0x3c00]].forEach(([x, y], i) => [x, y, 0, 0x3c00].forEach((v, k) => dv.setUint16(48 + i * 20 + k * 2, v, true)))
+  ;[0, 1, 2].forEach((v, i) => dv.setUint16(48 + 60 + i * 2, v, true))
+  return bytes
+}
+
+/** One car's skin in a real renderer, and a call that casts its shadow into cascade 0. */
+async function heroCar(device) {
+  const size = [4, 4, 4]
+  const mesh = triangleHms()
+  const payload = () => mesh.slice().buffer
+  const renderer = await createHeroRenderer(device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload() }))
+  const skin = await renderer.loadSkin('car', 1, {
+    descriptor: { version: 1, url: '/car.hms', sha256: createHash('sha256').update(mesh).digest('hex'), byteLength: mesh.byteLength },
+    baseline: { size, kinds: new Uint8Array(64).fill(1) }, charts: [[0, 0, 0, 0, 1, 1]],
+  })
+  const shadows = {
+    uniformBuffer: stub('shadow-uniform'),
+    stats: () => ({ sunDir: [0, 1, 0], snappedOrigins: [[0, 0, 0], [0, 0, 0]], cascadeRadii: [1000, 4000], cascade0Alone: 500 }),
+  }
+  const worldMat = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+  /** Records cascade 0 and returns the pipelines it bound. */
+  const record = () => {
+    const bound = []
+    renderer.recordShadow({ setPipeline: (p) => bound.push(p.label), setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, draw() {}, drawIndexed() {} }, 0)
+    return bound
+  }
+  return { cast: () => renderer.castShadows(shadows, [{ skin, worldMat }]), record, stats: () => renderer.shadowStats() }
+}
+
+const firstUse = (extra) => firstUseWarmupProviders({
+  format: 'rgba16float', phone: false, dynShadows: true, query: new URLSearchParams(), off: new Set(), ...extra,
+})
+
+test('hero shadows: the loader makes all three with no buffer or texture, and the first car\'s shadow compiles nothing', async () => {
+  const { device, sync } = heroDevice()
+  const provider = firstUse({ device }).find((p) => p.id === 'first-use-hero-shadows')
+  assert.ok(provider, 'a med boot warms the hero shadow pipelines')
+  assert.deepEqual(provider.phases, ['first5m'])
+  await provider.warm()
+  assert.deepEqual(device.compiled.map((c) => c.label).sort(), SHADOW_LABELS)
+  assert.deepEqual(device.allocated, { buffers: 0, textures: 0 })
+  assert.equal(phasesOf(device).first5m, 3)
+  markLoaderDismissed(device)
+  await provider.warm()
+  const car = await heroCar(device)
+  assert.equal(car.cast(), true)
+  assert.deepEqual(car.record(), ['hero-shadow-solid'], 'the car is drawn into the shadow map with a warmed pipeline')
+  assert.ok(car.stats().draws > 0)
+  assert.equal(device.compiled.length, 3)
+  assert.deepEqual(sync, [], 'nothing compiled synchronously')
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+})
+
+test('hero shadows: not warmed where the shadow pass is off', () => {
+  const ids = (extra) => firstUse({ device: fresh(), warmers: {}, ...extra }).map((p) => p.id)
+  assert.ok(ids({}).includes('first-use-hero-shadows'))
+  assert.ok(!ids({ phone: true, dynShadows: false }).includes('first-use-hero-shadows'), 'min, and a med phone')
+  assert.ok(!ids({ off: new Set(['dynShadows']) }).includes('first-use-hero-shadows'))
+  const gate = readFileSync(new URL('../places/sf/main/tier2-boot-gate.ts', import.meta.url), 'utf8')
+  assert.match(gate, /firstUseWarmupProviders\(\{[^}]*dynShadows: pipelines\.dynShadowsEnabled/, 'the boot passes the pass\'s own switch')
+})
+
+test('hero shadows: a car drawn while the warmup compiles casts no shadow that frame rather than compile again', async () => {
+  const { device, sync } = heroDevice()
+  const car = await heroCar(device)
+  const release = device.hold()
+  const warming = warmHeroShadowPipelines(device)
+  assert.equal(car.cast(), false)
+  assert.deepEqual(sync, [])
+  release()
+  await warming
+  assert.equal(car.cast(), true)
+  assert.equal(device.compiled.length, 3)
+  assert.deepEqual(sync, [])
+})
+
+test('hero shadows: a failed warmup is forgotten, and a device never warmed still draws them', async () => {
+  const { device, sync } = heroDevice()
+  device.failNext(1, /^hero-shadow-/)
+  await assert.rejects(warmHeroShadowPipelines(device))
+  await warmHeroShadowPipelines(device)
+  assert.equal(device.compiled.length, 6, 'the second warm compiled again')
+
+  const cold = heroDevice()
+  const car = await heroCar(cold.device)
+  assert.equal(car.cast(), true, 'the shadow pass turned on in play')
+  assert.deepEqual(cold.sync.sort(), SHADOW_LABELS)
+  assert.deepEqual(sync, [])
 })
 
 // ── dynamic-sbv: one compile per trace pipeline, and a failed warmup can be tried again ───────────────────────────────
@@ -275,6 +391,93 @@ test('characters: a phone warms lit, velocity and aux pipelines and allocates no
   assert.equal(device.compiled.length, 12)
 })
 
+test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dismiss with zero leaks or post-dismiss cold_draws (#1658, #1924)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const setPipelines = []
+  class MockRenderPassEncoder {
+    setPipeline(p) { setPipelines.push(p) }
+    setBindGroup() {}
+    setVertexBuffer() {}
+    setIndexBuffer() {}
+    draw() {}
+    drawIndexed() {}
+    end() {}
+  }
+  globalThis.GPURenderPassEncoder = MockRenderPassEncoder
+  t.after(() => { globalThis.GPURenderPassEncoder = prevRenderPass })
+
+  const base = mockDevice()
+  let liveWarmupBuffers = 0
+  let liveWarmupTextures = 0
+  const device = new Proxy(Object.assign(base, {
+    createBuffer: (d) => {
+      const w = String(d?.label ?? '').startsWith('warmup-')
+      if (w) liveWarmupBuffers++
+      return {
+        label: d?.label ?? '',
+        size: d?.size ?? 0,
+        getMappedRange: () => new ArrayBuffer(d?.size ?? 0),
+        unmap() {},
+        destroy() { if (w) liveWarmupBuffers-- },
+        mapAsync: async () => {},
+      }
+    },
+    createTexture: (d) => {
+      const w = String(d?.label ?? '').startsWith('warmup-')
+      if (w) liveWarmupTextures++
+      return {
+        label: d?.label ?? '',
+        createView: () => stub('view'),
+        destroy() { if (w) liveWarmupTextures-- },
+      }
+    },
+    createCommandEncoder: () => ({
+      beginRenderPass: () => new MockRenderPassEncoder(),
+      finish: () => ({}),
+    }),
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    queue: {
+      submit() {},
+      writeBuffer() {},
+      onSubmittedWorkDone: async () => {},
+    },
+  }), { get: (target, k) => (k in target ? target[k] : stub(String(k))) })
+
+  initPipelineRegistry(device)
+  await warmCharacterPipelines(device, 'rg11b10ufloat', { skinCache: true })
+  const march = {
+    globals: stub('globals'),
+    sun: { all: stub('sun-all') },
+    localLights: { buffer: stub('localLights') },
+    tubeLights: { buffer: stub('tubeLights') },
+    knobs: { buffer: stub('knobs') },
+    dynShadowSource: () => ({ uniform: stub('dynU'), view: stub('dynV'), sampler: stub('dynS') }),
+  }
+  const res = await runHiddenWarmupFrames(device, {
+    sceneFormat: 'rg11b10ufloat',
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      sceneVel: (ctx) => ctx.frameIndex === 0 ? warmDrawCharacterPipelines(device, ctx.encoder, 'rg11b10ufloat', march, ctx) : true,
+    },
+  })
+  assert.deepEqual(res.coveredEffects, ['sceneVel'])
+  assert.equal(liveWarmupBuffers, 0, 'temporary character warmup buffers destroyed')
+  assert.equal(liveWarmupTextures, 0, 'temporary character warmup textures destroyed')
+  const warmed = new Set(setPipelines.map((p) => p.label))
+  assert.ok(warmed.has('char-vel:rg11b10ufloat:0'), 'char-vel warmed pre-dismiss')
+  assert.ok(warmed.has('char-lit:rg11b10ufloat:0'), 'char-lit warmed pre-dismiss')
+  assert.ok(warmed.has('char-cache:vel:rg11b10ufloat:0'), 'char-cache:vel warmed pre-dismiss')
+  assert.ok(warmed.has('char-cache:lit:rg11b10ufloat:0'), 'char-cache:lit warmed pre-dismiss')
+
+  markLoaderDismissed(device)
+  const postPass = new MockRenderPassEncoder()
+  for (const p of setPipelines.slice()) postPass.setPipeline(p)
+  const snap = getPipelineRegistrySnapshot(device)
+  assert.equal(snap.coldDrawCount, 0, `expected 0 post-dismiss cold_draws, got ${snap.coldDrawLabels.join(', ')}`)
+})
+
 // ── physics-bridge: a build from a device that has been replaced settles into nothing ─────────────────────────────────
 
 test('sbv ensure gate: one build at a time and a pause after a failure', () => {
@@ -302,4 +505,107 @@ test('sbv ensure gate: a rejection from the old device cannot touch the new devi
   const next = gate.begin()
   assert.notEqual(next, null, 'and no retry deadline was set by the old failure')
   gate.settle(next, true)
+})
+
+test('rocket and storefront first draws use only scratch resources and leave no cold variants (#1658, #1924)', async (t) => {
+  const { firstDrawWarmups } = await import('../places/sf/main/pipeline-prewarm.ts')
+  const { GpuBrickPredictor } = await import('../../../engine/page/paged-predict.ts')
+  const { createBillows } = await import('../../../engine/page/billows.ts')
+  const { createCombatTools } = await import('../../../kits/combat/combat-tools.ts')
+  const { withColdDraws } = await import('../../../engine/test/playtest-action-slice-lib.mjs')
+  const draws = []
+  class Pass {
+    setPipeline(pipe) { this.pipe = pipe }
+    setBindGroup() {}
+    setVertexBuffer(_index, buffer) { assert.ok(scratch.has(buffer)) }
+    draw(n) { assert.ok(n >= 3); draws.push(this.pipe) }
+    dispatchWorkgroups(n) { assert.equal(n, 1); draws.push(this.pipe) }
+    end() {}
+  }
+  for (const key of ['GPURenderPassEncoder', 'GPUComputePassEncoder']) {
+    const old = globalThis[key]
+    globalThis[key] = Pass
+    t.after(() => { globalThis[key] = old })
+  }
+  const device = fresh()
+  const sceneFormat = 'rg11b10ufloat'
+  const predictor = new GpuBrickPredictor(device, { async: true })
+  const billows = await createBillows(device, sceneFormat)
+  await predictor.whenWarm()
+  billows.spawnBlast([1, 2, 3], 10)
+  billows.addFlame([4, 5, 6])
+  billows.step(0.1)
+  const stats = billows.stats
+  const { pending, effects } = firstDrawWarmups(device, sceneFormat, new URLSearchParams(), true, predictor.overlayBuf, () => billows)
+  await Promise.all(pending)
+  const scratch = new Set()
+  let drained = false
+  function resource() {
+    const item = {
+      createView: () => stub('view'),
+      destroy() { assert.ok(drained); assert.ok(scratch.delete(item)) },
+    }
+    scratch.add(item)
+    return item
+  }
+  const overrides = {
+    createBuffer: resource, createTexture: resource,
+    createBindGroup({ entries }) {
+      for (const { resource } of entries) {
+        if ('buffer' in resource) assert.ok(scratch.has(resource.buffer), 'never bind a live buffer')
+      }
+      return {}
+    },
+    createCommandEncoder: () => ({ beginRenderPass: () => new Pass(), beginComputePass: () => new Pass(), finish() {} }),
+    pushErrorScope() {}, popErrorScope: async () => null,
+    queue: {
+      writeBuffer(buffer) { assert.ok(scratch.has(buffer), 'never write a live buffer') },
+      submit() {}, async onSubmittedWorkDone() { drained = true },
+    },
+  }
+  const before = Object.fromEntries(Object.keys(overrides).map(key => [key, device[key]]))
+  Object.assign(device, overrides)
+  const res = await runHiddenWarmupFrames(device, { sceneFormat, displayFormat: 'bgra8unorm', effects })
+  Object.assign(device, before)
+  assert.deepEqual(res.errors ?? [], [])
+  assert.equal(res.coveredEffects.length, 7)
+  assert.equal(scratch.size, 0)
+  assert.deepEqual(billows.stats, stats)
+  assert.equal(predictor.ready, true)
+  const expected = [
+    'combat-tools', 'combat-tools-react', 'paged-predict-blast', 'paged-predict-cascade', 'paged-predict-commit',
+    'avbd-predict', 'avbd-bp-clear', 'avbd-bp-insert', 'avbd-neighbors', 'avbd-solve', 'avbd-finalize',
+    'avbd-rubble-draw', 'avbd-rubble-draw-vel', 'billows-solid', 'billows-solid-vel', 'billows-solid-vel-react',
+    'billows-small', 'flame-tongues-solid', 'flame-tongues-solid-vel', 'flame-tongues-solid-vel-react',
+    'dynamic-sbv-cull-pass1', 'dynamic-sbv-cull-pass2', 'dynamic-sbv-bin-tiles',
+    'dynamic-sbv-trace-rg11b10ufloat:0', 'dynamic-sbv-trace-rg11b10ufloat:1',
+    'storefront-signs', 'storefront-signs-vel', 'storefront-signs', 'storefront-signs-vel',
+  ]
+  assert.deepEqual(draws.map(p => p.label).sort(), expected.sort())
+  assert.equal(new Set(draws).size, expected.length, 'lit and unlit signs have distinct pipelines')
+  const coldDrawGaps = expected.map(pipeline => ({ pipeline, t: 101 }))
+  const gate = withColdDraws({ verdict: 'PASS', checks: [] }, { meta: { loaderDismissedAtMs: 100, coldDrawGaps } })
+  assert.deepEqual(gate.checks[0].unexpected, coldDrawGaps, 'no warmed label remains exempt on desktop')
+  markLoaderDismissed(device)
+  const count = device.compiled.length
+  const tools = await createCombatTools(device, sceneFormat)
+  assert.equal(device.compiled.length, count, 'tools opened later reuse the warmed pipelines')
+  const pass = new Pass()
+  for (const pipe of draws) pass.setPipeline(pipe)
+  assert.equal(getPipelineRegistrySnapshot(device).coldDrawCount, 0)
+  tools.destroy()
+  billows.dispose()
+  predictor.destroy()
+  assert.equal(effects.pagedPredict({ device }), false, 'a destroyed predictor cannot warm')
+})
+
+test('rubble warmup follows the boot switch, not a query named after the runtime off set', async () => {
+  const { firstDrawWarmups } = await import('../places/sf/main/pipeline-prewarm.ts')
+  for (const [search, enabled] of [['off=avbd', true], ['avbd=0', false]]) {
+    const device = fresh()
+    const { pending, effects } = firstDrawWarmups(device, 'rg11b10ufloat', new URLSearchParams(search), true, undefined, () => undefined)
+    await Promise.all(pending)
+    assert.equal(Boolean(effects.avbdRubble), enabled, search)
+    assert.equal(device.compiled.some(p => p.label === 'avbd-predict'), enabled, search)
+  }
 })

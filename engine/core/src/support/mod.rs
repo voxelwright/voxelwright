@@ -311,6 +311,52 @@ fn return_waiting_if(
 
 thread_local! {
     static SUPPORT_SCRATCH: std::cell::RefCell<SupportScratch> = std::cell::RefCell::new(SupportScratch::new());
+    /// How many cells of a job's region `SUPPORT_SCRATCH` keeps (`keep_settle_region`).
+    static REGION_CAP: std::cell::Cell<usize> = const { std::cell::Cell::new(SCRATCH_REGION_CAP) };
+}
+
+/// The cells of one `SETTLE` box, the region of a desktop blast's or fire's support job (11,468,800 bytes), and of
+/// the biggest box queued jobs are merged into (`SETTLE_MERGED`, 16,515,072 bytes).
+const SETTLE_CELLS: usize = crate::SETTLE[0] * crate::SETTLE[1] * crate::SETTLE[2];
+const MERGED_CELLS: usize = crate::SETTLE_MERGED[0] * crate::SETTLE_MERGED[1] * crate::SETTLE_MERGED[2];
+
+/// On a desktop, makes a whole `SETTLE` region in `SUPPORT_SCRATCH` now and keeps any region a job makes, up to a
+/// merged box (#1924). A `SETTLE` job's first gather had grown the core's memory by 11,534,336 bytes in the middle of
+/// a fight, and every later one that outgrew `SCRATCH_REGION_CAP` cut it down and made it again. Now no `SETTLE` job
+/// asks the memory to grow for its region, and a merged one at most once. (Making a merged box here would hold
+/// 5 MB more from the start, and take the barrage's desktop peak past its 112 MiB.) Elsewhere the region is kept
+/// only as far as `SCRATCH_REGION_CAP`, as before; a phone keeps none of it (`trim_phone_scratch`).
+pub fn keep_settle_region(desktop: bool) {
+    let cap = if desktop { MERGED_CELLS } else { SCRATCH_REGION_CAP };
+    let was = REGION_CAP.replace(cap);
+    // Only a change of tier touches the scratch: a phone's heap is laid out as before, and a desktop told its budget
+    // again while a job holds the region (the pool's is empty then) does not make a second one.
+    if was == cap || (!desktop && was < cap) {
+        return;
+    }
+    let _ = SUPPORT_SCRATCH.try_with(|cell| {
+        let Ok(mut s) = cell.try_borrow_mut() else { return };
+        if !desktop {
+            if s.region_cells.capacity() > cap {
+                s.region_cells = Vec::new();
+            }
+        } else if s.region_cells.capacity() < SETTLE_CELLS {
+            // Written once, so that the pages are the core's now rather than at the first job's gather.
+            s.region_cells = vec![0; SETTLE_CELLS];
+            s.region_cells.clear();
+        }
+    });
+}
+
+/// The capacity of the region `SUPPORT_SCRATCH` holds now, and where it is (for tests of `keep_settle_region`).
+#[cfg(test)]
+pub(crate) fn pooled_region() -> (usize, usize) {
+    SUPPORT_SCRATCH.with_borrow(|s| (s.region_cells.capacity(), s.region_cells.as_ptr() as usize))
+}
+
+/// How many cells of a job's region `SUPPORT_SCRATCH` keeps.
+fn region_cap() -> usize {
+    REGION_CAP.get()
 }
 
 /// Releases retained `SUPPORT_SCRATCH` heap buffers back to `dlmalloc` on `Tier::Phone` so multi-MB collapse
@@ -524,6 +570,77 @@ pub fn grid_of(runs: &[Run], low: [i32; 3], size: [usize; 3]) -> Vec<Kind> {
 
 /// The outside of a box of cells as faces (see `faces`).
 pub fn faces_of(grid: &[Kind], size: [usize; 3]) -> Vec<u32> {
+    if size[0] <= 64 && size[2] <= 64 && grid.len() >= 512 {
+        return compact_faces(grid, size);
+    }
+    scalar_faces(grid, size)
+}
+
+/// Resting fragments usually fit in a word on both horizontal axes. Cull
+/// hidden faces a row at a time, retaining the scalar encoder's exact order.
+fn compact_faces(grid: &[Kind], [sx, sy, sz]: [usize; 3]) -> Vec<u32> {
+    let mut rows = vec![0u64; sy * sz];
+    let mut columns = vec![0u64; sy * sx];
+    for y in 0..sy {
+        for z in 0..sz {
+            let row = y * sz + z;
+            let mut mask = 0;
+            for x in 0..sx {
+                if grid[row * sx + x] != 0 {
+                    mask |= 1u64 << x;
+                    columns[y * sx + x] |= 1u64 << z;
+                }
+            }
+            rows[row] = mask;
+        }
+    }
+    let mut out = Vec::new();
+    for (axis, side) in [(1, 1), (1, 0), (2, 1), (2, 0), (0, 1), (0, 0)] {
+        let (lines, width, stride) = if axis == 0 { (&columns, sx, sx) } else { (&rows, sz, 1) };
+        for y in 0..sy {
+            for j in 0..width {
+                let i = y * width + j;
+                let (a, limit, offset) = if axis == 1 { (y, sy, width) } else { (j, width, 1) };
+                let adjacent = match side {
+                    1 if a + 1 < limit => lines[i + offset],
+                    0 if a > 0 => lines[i - offset],
+                    _ => 0,
+                };
+                let mut exposed = lines[i] & !adjacent;
+                while exposed != 0 {
+                    let start = exposed.trailing_zeros() as usize;
+                    let (x, z) = if axis == 0 { (j, start) } else { (start, j) };
+                    let base = x + sx * (z + sz * y);
+                    let kind = grid[base];
+                    let mut len = 1;
+                    exposed &= exposed - 1;
+                    while exposed != 0 && exposed.trailing_zeros() as usize == start + len && grid[base + len * stride] == kind {
+                        len += 1;
+                        exposed &= exposed - 1;
+                    }
+                    out.push((x | y << 10 | z << 20) as u32);
+                    out.push(len as u32 | axis << 8 | side << 10 | (kind as u32) << 16);
+                }
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn compact_fragment_faces_match_scalar_order_and_material_runs() {
+    for size in [[1, 10, 64], [64, 3, 64], [31, 16, 23], [64, 15, 1]] {
+        let n = size.iter().product();
+        for pattern in [1, 5, 53] {
+            let grid: Vec<_> = (0..n).map(|i| ((i / pattern + i / 127) % 4) as Kind).collect();
+            assert_eq!(compact_faces(&grid, size), scalar_faces(&grid, size));
+        }
+        let full = vec![1; n];
+        assert_eq!(compact_faces(&full, size), scalar_faces(&full, size));
+    }
+}
+
+fn scalar_faces(grid: &[Kind], size: [usize; 3]) -> Vec<u32> {
     let at = |x: usize, y: usize, z: usize| x + size[0] * (z + size[2] * y);
     let open = |x: i32, y: i32, z: i32| x < 0 || y < 0 || z < 0 || x >= size[0] as i32 || y >= size[1] as i32 || z >= size[2] as i32 || grid[at(x as usize, y as usize, z as usize)] == 0;
     let mut out: Vec<u32> = Vec::new();
@@ -591,6 +708,20 @@ mod tests {
             if k != 0 { *m.entry(k).or_insert(0) += 1 }
         }
         m
+    }
+
+    /// A desktop told its budget again while a job holds the kept region does not make a second one (#1924), and
+    /// any other budget lets it go.
+    #[test]
+    fn a_kept_region_is_made_once_and_let_go_off_a_desktop() {
+        keep_settle_region(true);
+        assert!(pooled_region().0 >= SETTLE_CELLS);
+        let held = SUPPORT_SCRATCH.with_borrow_mut(|s| std::mem::take(&mut s.region_cells));
+        keep_settle_region(true);
+        assert_eq!(pooled_region().0, 0, "a second region was made while the first was out");
+        SUPPORT_SCRATCH.with_borrow_mut(|s| s.region_cells = held);
+        keep_settle_region(false);
+        assert!(pooled_region().0 <= SCRATCH_REGION_CAP);
     }
 
     /// A box of the untouched city with its middle on the ground at (x, z).
@@ -1282,6 +1413,25 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         // Floating islands remain unreached across word boundaries.
         assert!(!grid.is_reached(63, 38, 8) && !grid.is_reached(64, 38, 8));
         assert!(!grid.is_reached(127, 32, 22) && !grid.is_reached(128, 32, 22));
+    }
+
+    #[test]
+    fn sparse_support_job_matches_release_across_a_wide_box() {
+        // The two distant overhangs put mostly empty space between reached cells.
+        let mut r = Region::new([0; 3], [128, 112, 96]);
+        block_of(&mut r, (0, 128), (0, 2), (0, 96), kind(EARTH, OWN));
+        for (x, z) in [(2, 2), (98, 90)] {
+            block_of(&mut r, (x, x + 3), (2, 108), (z, z + 2), kind(GLASS, OWN));
+            block_of(&mut r, (x + 3, x + 28), (4, 108), (z, z + 2), kind(BRICK, OWN));
+        }
+        let mut job = SupportJob::new(clone_region(&r), None);
+        while job.phase != SupportPhase::LoadAccum {
+            assert!(!job.step(256), "expected a multi-slice load pass");
+        }
+        assert!(job.packed_loads());
+        drop(job);
+        let (detached, _) = assert_job_matches_release(&r, None, 1024, "sparse overhangs");
+        assert!(detached > 0);
     }
 
     #[test]

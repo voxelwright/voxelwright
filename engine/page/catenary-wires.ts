@@ -192,6 +192,11 @@ export interface CatenaryWires {
   readonly physicsActive: boolean
   readonly count: number
   stats(): CatenaryWiresStats
+  /** Exercises catenary wire velocity and colour pipelines on hidden warmup targets without mutating spans (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: { readonly colorView: GPUTextureView; readonly velocityView: GPUTextureView; readonly depthView: GPUTextureView },
+  ): boolean
   clear(): void
   destroy(): void
 }
@@ -1528,6 +1533,32 @@ export async function createCatenaryWires(
         physicsEnabled,
         physicsSteps,
       }
+    },
+    warmDraw(encoder, ctx) {
+      const velPass = encoder.beginRenderPass({
+        label: 'warmup-catenary-wires-vel',
+        colorAttachments: [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      velPass.setPipeline(pipelineVel)
+      velPass.setBindGroup(0, wireBindGroup)
+      velPass.setVertexBuffer(0, instanceBuf)
+      velPass.draw(4, 1)
+      velPass.end()
+      const colPass = encoder.beginRenderPass({
+        label: 'warmup-catenary-wires',
+        colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+      })
+      colPass.setPipeline(pipeline)
+      colPass.setBindGroup(0, wireBindGroup)
+      colPass.setVertexBuffer(0, instanceBuf)
+      colPass.draw(4, 1)
+      colPass.end()
+      return true
     },
     clear() {
       spanCount = 0

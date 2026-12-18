@@ -380,6 +380,17 @@ check(compare(start, 'after').same, 'and drawn again once forgotten')
     ex: 0, ey: 50, ez: 0, planes: bandPlanes, inv10Focal: 0.0005,
     exact: false, furthCells: 160_000, changed: new Set(), neonBoxes: new Float64Array(0), neonCount: 0,
   }
+  // The same section straddles the eye and the handover. Only its ordinary
+  // faces take the Min cutoff. Changing preset at rest must rebuild the list.
+  const near = { ...bandSec.s, lo: [0, 0, -50], runs: [{ way: 1, start: 0, count: 42, lods: [3, 8, 25] }] }
+  const tower = { ...near, layer: 'hero', runs: [{ ...near.runs[0], start: 42 }] }
+  const mixed = [{ ...bandTile, lo: near.lo, held: [{ buffer: buffer('mixed'), sections: [{ s: near, slot: 0 }, { s: tower, slot: 1 }] }, null, null] }]
+  const lod = new FarDraws([4, 2, 1], C)
+  const faces = minFaceMetres => {
+    lod.prepare(mixed, { ...baseBandView, cutReach: farCutReach(5000), minFaceMetres })
+    return lod.faces
+  }
+  check(faces(0) === 84 && faces(4) === 45 && faces(0) === 84, 'Min drops fine faces inside the handover without thinning landmarks or reusing the list after a preset switch')
   const cut500 = farCutReach(5000)
   const rec = recorder()
   bandDraws.issue(rec, BIND, STRIDE, [bandTile], { ...baseBandView, cutReach: cut500 })

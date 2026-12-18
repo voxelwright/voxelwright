@@ -28,7 +28,11 @@ permissions:
   contents: read
 
 env:
-  RUST: '1.96'
+  # The compiler and optimiser the frame and step measurements are made with (#1924): the deployed core is the measured
+  # one, and each flight-recorder report names both (meta.coreBuild). Change them together with the development hosts.
+  RUST: '1.100.1'
+  BINARYEN: version_134.a
+  BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
 
 concurrency:
   group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') == 'production' && 'production' || 'dev' }}
@@ -121,7 +125,7 @@ jobs:
             engine/page/core.wasm
             engine/page/core.browser.wasm
             engine/page/brotli.wasm
-          key: core-wasm-v2-${{ runner.os }}-${{ env.RUST }}-${{ hashFiles('engine/core/**') }}
+          key: core-wasm-v3-${{ runner.os }}-rust${{ env.RUST }}-binaryen-${{ env.BINARYEN }}-${{ hashFiles('engine/core/**', 'engine/page/core-meta.ts') }}
       # The data bundle restores under ~/.village/engine; data.mjs verifies its stamp and files, and downloads on any mismatch.
       - name: cache data bundle
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -134,6 +138,16 @@ jobs:
       - name: install rust toolchain
         if: steps.core-wasm.outputs.cache-hit != 'true'
         run: rustup toolchain install "$RUST" --profile minimal -t wasm32-unknown-unknown && rustup default "$RUST"
+      - name: install binaryen (wasm-opt)
+        if: steps.core-wasm.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/binaryen.tar.gz"
+          curl -sSfL --retry 3 -o "$archive" "https://github.com/WebAssembly/binaryen/releases/download/$BINARYEN/binaryen-$BINARYEN-x86_64-linux.tar.gz"
+          echo "$BINARYEN_SHA256  $archive" | sha256sum -c -
+          tar --no-same-owner -xzf "$archive" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-$BINARYEN/bin" >> "$GITHUB_PATH"
 
       # Independent tracks run side by side. Each writes its own log, printed whole after it finishes (grouped), so a
       # failure is not interleaved with the others. Each is waited on by itself, so any failure fails the step.
@@ -142,6 +156,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CORE_HIT: ${{ steps.core-wasm.outputs.cache-hit }}
+          VW_REQUIRE_WASM_OPT: '1'
         run: |
           set -uo pipefail
           logs=$(mktemp -d "$RUNNER_TEMP/tracks.XXXXXX")
@@ -162,6 +177,8 @@ jobs:
       # Only releases/ and bay/ keep their Brotli copies (deploy/assemble.mjs drops the rest), so only those are compressed.
       - run: node sf/build.mjs --br-only releases/,bay/
         working-directory: engine
+        env:
+          VW_REQUIRE_WASM_OPT: '1'
 
       # Assemble target folder(s) before deploying.
       # --carry-from keeps the live build's and earlier builds' /assets/ chunks for a day (carry.mjs, #1732): a page open

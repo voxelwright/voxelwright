@@ -15,27 +15,63 @@ pub(super) const HEAP_CLIMB: i32 = 64;
 /// The furthest a cell of rubble falls to what is under it.
 pub(super) const FALLS: i32 = 3000;
 
+/// One resting slab, in bottom-up order. Keep its fire with it until each
+/// slice lands. Separate pours can have burning cells at identical coordinates.
+pub(super) struct Pour {
+    cells: Vec<([i32; 3], Kind)>,
+    next: usize,
+    fire: Vec<[i32; 3]>,
+    sbv: bool,
+}
+
+impl Pour {
+    /// The cells of it still to be laid.
+    pub(super) fn left(&self) -> usize {
+        self.cells.len() - self.next
+    }
+}
+
+impl Pour {
+    pub(super) fn bytes(&self) -> usize {
+        self.cells.capacity() * size_of::<([i32; 3], Kind)>() + self.fire.capacity() * size_of::<[i32; 3]>()
+    }
+}
+
 impl Bodies {
     /// A body of masonry that has stopped askew cannot lie as cells of the world, which are square to it: cut along
     /// them it was a slab of stairs with holes in it. It is rubble. Each of its cells, the lowest first, comes down
     /// its own column onto what is under it, and where the heap beside it is two cells or more lower, on down that
     /// side: so what lies there is a heap with nothing under it empty and sides no steeper than one in one. Most
     /// of it is the grey of its dust; a bit here and there keeps the colour it had. `stays` is `sitting`'s answer, if asked.
-    pub(super) fn pour(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stays: Option<&[bool]>) {
+    pub(super) fn pour(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stays: Option<&[Kind]>) {
         let (across, deep) = ((hi[0] - lo[0]) as usize, (hi[2] - lo[2]) as usize);
         let mut loose: Vec<([i32; 3], Kind)> = Vec::new();
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    let here = stays.is_none_or(|stays| stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]);
-                    if here && body.solid(cell) {
-                        loose.push(([x, y, z], body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]));
-                    }
+                    let k = if let Some(stays) = stays {
+                        stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]
+                    } else {
+                        let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                        if !body.solid(cell) { continue; }
+                        body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]
+                    };
+                    if k != 0 { loose.push(([x, y, z], k)); }
                 }
             }
         }
-        self.heap(&loose);
+        if !crate::bay::on() || loose.len() <= HEAPS {
+            self.heap(&loose);
+        } else {
+            // The streamed city can drop a whole tower in one call. The
+            // smaller procedural worlds retain immediate placement.
+            self.pours.push_back(Pour {
+                cells: loose,
+                next: 0,
+                fire: std::mem::take(&mut self.fire.laying),
+                sbv: self.capturing_sbv_rubble,
+            });
+        }
     }
 
     /// Lays up to `most` of the cells waiting in `spilt` as rubble, the lowest first: each comes down its own column
@@ -43,10 +79,28 @@ impl Bodies {
     /// millisecond for 1,200, so they are laid `HEAPS` to a 60 Hz slice and not in the call that spilt them. Until
     /// then they are nowhere, for a few calls, and `busy` counts the pending queue as one active job.
     pub(super) fn lay_spilt(&mut self, most: usize) {
-        if most == 0 || (self.spilt.is_empty() && self.spilt_sbv.is_empty()) {
-            return;
-        }
+        if most == 0 { return; }
+        // A slow frame can owe several slices. Never compound the stall by
+        // heaping a whole collapsed slab on the catch-up call.
         let mut rem = most;
+        if let Some(mut pour) = self.pours.pop_front() {
+            rem = rem.min(HEAPS);
+            let end = (pour.next + rem).min(pour.cells.len());
+            let batch = &pour.cells[pour.next..end];
+            // carry_settled_fire keeps only the cells that actually landed
+            // in this batch. Preserve the original sources for later batches.
+            self.fire.laying.clone_from(&pour.fire);
+            let prev = std::mem::replace(&mut self.capturing_sbv_rubble, pour.sbv);
+            self.heap(batch);
+            self.capturing_sbv_rubble = prev;
+            self.fire_laid(None);
+            rem -= batch.len();
+            if end < pour.cells.len() {
+                pour.next = end;
+                self.pours.push_front(pour);
+            }
+        }
+        if rem == 0 { return; }
         if !self.spilt.is_empty() {
             let take = rem.min(self.spilt.len());
             if take < self.spilt.len() {
@@ -83,6 +137,9 @@ impl Bodies {
     /// cars and loose bodies are never encased, and climbs up to `HEAP_CLIMB` cells or searches outward horizontally
     /// when a newer build covers queued cells.
     pub(super) fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("rubble");
+        super::stats::tally(|t| t.rubble_cells = t.rubble_cells.saturating_add(super::stats::count(loose.len())));
         if loose.is_empty() {
             // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).
             self.carry_settled_fire(&[]);
@@ -569,15 +626,27 @@ impl Bodies {
 
 impl Bodies {
     /// Counts how many solid cells of `body` overlap solid standing world cells at its current pose.
-    pub(super) fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3]) -> usize {
+    /// A tie keeps the snapped pose, so stop comparing once the original reaches that count.
+    pub(super) fn buried_cells(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], limit: usize) -> usize {
         let mut buried = 0usize;
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
-                for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    if body.solid(cell) && self.ground.stops(x, y, z) {
-                        buried += 1;
+                let mut x = lo[0];
+                while x < hi[0] {
+                    let end = (x | 63).min(hi[0] - 1) + 1;
+                    let row = self.ground.stopping_row(x, y, z);
+                    let mut bits = row.unwrap_or(u64::MAX) >> (x & 63);
+                    while bits != 0 {
+                        let cx = x + bits.trailing_zeros() as i32;
+                        if cx >= end { break; }
+                        bits &= bits - 1;
+                        let (cell, _) = body.cell_at(self.origin.middle([cx, y, z]));
+                        if body.solid(cell) && (row.is_some() || self.ground.stops(cx, y, z)) {
+                            buried += 1;
+                            if buried == limit { return buried; }
+                        }
                     }
+                    x = end;
                 }
             }
         }
@@ -762,7 +831,9 @@ impl Bodies {
     ///
     /// Also what does not sit and could not be made a body (the list was full, or a chunk of under four cells): cells
     /// for `rest` to have laid as rubble. They were dust, and gone (#420's review).
-    pub(super) fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stiff: bool, leaning: bool) -> (Option<Vec<bool>>, Vec<([i32; 3], Kind)>) {
+    pub(super) fn sitting(&mut self, body: &Body, lo: [i32; 3], hi: [i32; 3], stiff: bool, leaning: bool) -> (Option<Vec<Kind>>, Vec<([i32; 3], Kind)>) {
+        #[cfg(test)]
+        let sample = stats::stages::stage("rest: sample and partition");
         if stiff && self.stiff_stays_whole(body, lo, hi, leaning) {
             return (None, Vec::new());
         }
@@ -773,28 +844,44 @@ impl Bodies {
         let mut kinds = vec![0 as Kind; chunk_of.len()];
         let mut of: Map<[i32; 3], u32> = Map::default();
         let mut chunks: Vec<Vec<[i32; 3]>> = Vec::new();
-        let mut vor = VoronoiGrid::new(CHUNK);
+        // Keep the 27 centres for each horizontal box across adjacent
+        // rows. Otherwise every new row hashes the same neighbourhood again.
+        let first = lo[0].div_euclid(CHUNK);
+        let mut grids: Vec<_> = (first..=(hi[0] - 1).div_euclid(CHUNK)).map(|_| VoronoiGrid::new(CHUNK)).collect();
         for y in lo[1]..hi[1] {
             for z in lo[2]..hi[2] {
+                let mut end = lo[0];
+                let mut id = 0;
+                let mut row = None;
                 for x in lo[0]..hi[0] {
+                    if x == lo[0] || x & 63 == 0 {
+                        row = self.ground.stopping_row(x, y, z);
+                    }
                     let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    if !body.solid(cell) || self.ground.stops(x, y, z) {
+                    if !body.solid(cell) || row.map_or_else(|| self.ground.stops(x, y, z), |bits| bits >> (x & 63) & 1 != 0) {
                         continue;
                     }
                     // The nearest of middles scattered one to a box of CHUNK cells.
                     let c = [x, y, z];
-                    let best = vor.nearest(c);
-                    let next = chunks.len() as u32 + 1;
-                    let id = *of.entry(best).or_insert_with(|| {
-                        chunks.push(Vec::new());
-                        next
-                    });
+                    if x >= end {
+                        let vor = &mut grids[(x.div_euclid(CHUNK) - first) as usize];
+                        let (best, next_x) = vor.run(c, hi[0]);
+                        end = next_x;
+                        id = *of.entry(best).or_insert_with(|| {
+                            chunks.push(Vec::new());
+                            chunks.len() as u32
+                        });
+                    }
                     chunk_of[at(x, y, z)] = id;
                     kinds[at(x, y, z)] = body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
                     chunks[id as usize - 1].push(c);
                 }
             }
         }
+        #[cfg(test)]
+        drop(sample);
+        #[cfg(test)]
+        let support = stats::stages::stage("rest: support");
         // Asked again while any more are found to sit, for a chunk can sit on a chunk.
         let mut sits = vec![false; chunks.len()];
         loop {
@@ -828,6 +915,10 @@ impl Bodies {
                 break;
             }
         }
+        #[cfg(test)]
+        drop(support);
+        #[cfg(test)]
+        let _convert = stats::stages::stage("rest: bodies and spill");
         // What does not sit is a body again, where it is, and will not be asked this twice. With the list full it is
         // rubble instead, and so is a chunk too small to be a body: none of it is lost.
         let body_cap = self.body_limit();
@@ -838,7 +929,17 @@ impl Bodies {
             if sits[k] {
                 continue;
             }
-            if cells.len() < 4 || self.list.len() >= body_cap {
+            if self.list.len() >= body_cap {
+                // No slots can open in the remaining loop. Count the overflow once
+                // and keep chunk order for the bottom-first HEAPS slices.
+                let overflow = || chunks[k..].iter().zip(&sits[k..]).filter_map(|(c, &held)| (!held).then_some(c));
+                spill.reserve_exact(overflow().map(Vec::len).sum());
+                for &c in overflow().flatten() {
+                    spill.push((c, kinds[at(c[0], c[1], c[2])]));
+                }
+                break;
+            }
+            if cells.len() < 4 {
                 spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
                 continue;
             }
@@ -875,6 +976,11 @@ impl Bodies {
                 self.broadphase_stale = true;
             }
         }
-        (Some(chunk_of.iter().map(|&k| k != 0 && sits[k as usize - 1]).collect()), spill)
+        // Keep the already transformed materials, so stamping or pouring
+        // the resting slab does not repeat the inverse rotation for every voxel.
+        for (kind, &k) in kinds.iter_mut().zip(&chunk_of) {
+            if k == 0 || !sits[k as usize - 1] { *kind = 0; }
+        }
+        (Some(kinds), spill)
     }
 }

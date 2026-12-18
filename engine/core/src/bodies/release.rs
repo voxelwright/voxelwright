@@ -7,6 +7,9 @@ enum ReleaseSource {
 
 impl Bodies {
     pub(crate) fn record(&mut self, tag: u32, words: &[u32]) {
+        if tag == BROKE {
+            super::stats::tally(|s| s.fractures = s.fractures.saturating_add(1));
+        }
         self.out.push(tag);
         self.out.push(words.len() as u32);
         self.out.extend_from_slice(words);
@@ -540,6 +543,8 @@ impl Bodies {
     }
 
     pub(super) fn release_box_below_sync_tagged(&mut self, at: [i32; 3], radius: i32, size: [usize; 3], below: i32, max_bodies: usize, crush_tag: u32) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support at once");
         // Phone tier: cap every support-analysis box by volume (<= 80*112*80 = 716_800 cells) so tall, narrow
         // tree boxes keep full height up to 36 m while mover SupportScratch never blows Wasm memory (#255, #930).
         let size = if self.tier == Tier::Phone {
@@ -558,6 +563,8 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
+        super::stats::tally(|t| t.sync_releases += 1);
+        super::stats::tally(|t| t.sync_cells = t.sync_cells.saturating_add(super::stats::count(size[0] * size[1] * size[2])));
         self.wake_in_cells(low, hi, 2);
         #[cfg(test)]
         let t0 = std::time::Instant::now();
@@ -627,8 +634,12 @@ impl Bodies {
         let far_min = self
             .far
             .iter()
-            .filter(|f| f.blocks.is_some() || f.found.is_some())
-            .map(|f| if f.display_only { f.edit_gen } else { f.found.as_ref().map_or(f.edit_gen, |fd| fd.edits_gen_at) })
+            .filter(|f| f.blocks.is_some() || f.found.is_some() || f.solved.is_some())
+            .map(|f| match (&f.solved, &f.found) {
+                (Some(solved), _) => solved.edits_gen_at,
+                (_, Some(found)) if !f.display_only => found.asked_at.min(found.edits_gen_at),
+                _ => f.edit_gen,
+            })
             .min();
         let min_gen = match (support_min, far_min) {
             (Some(a), Some(b)) => a.min(b),
@@ -644,13 +655,14 @@ impl Bodies {
     /// an intact building (#541). Streaming `Far` jobs (`blocks.is_some()`) repair automatically via `recent_mutations`.
     pub(super) fn invalidate_far_found_columns(&mut self, lo: [i32; 2], hi: [i32; 2]) {
         for f in &mut self.far {
-            if f.found.is_some()
+            if (f.found.is_some() || f.solved.is_some())
                 && f.low[0] < hi[0]
                 && f.low[0].saturating_add(WIDE[0] as i32) > lo[0]
                 && f.low[2] < hi[1]
                 && f.low[2].saturating_add(WIDE[2] as i32) > lo[1]
             {
                 f.found = None;
+                f.solved = None;
                 f.blocks = None;
                 f.next_sector = 0;
                 f.repair_sectors.clear();
@@ -671,6 +683,8 @@ impl Bodies {
         finish_column: bool,
         avoid_evict: bool,
     ) -> (bool, bool, usize) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support job: gather");
         let sbox = job.sector_box();
         let mut last_col: Option<(i32, i32, (i32, i32))> = None;
         let mut total_cold = 0usize;
@@ -725,11 +739,79 @@ impl Bodies {
         }
     }
 
+    /// Pieces found loose in the box at `low` when the world stood at `edits_gen_at`, as they are now: what an edit
+    /// emptied since is no longer theirs, and what changed kind is told as it is.
+    pub(super) fn recheck_loose(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, edits_gen_at: u64, low: [i32; 3], size: [usize; 3]) -> (Vec<support::Loose>, Vec<Run>) {
+        if self.ground.edit_gen == edits_gen_at {
+            return (pieces, dust);
+        }
+        let (jlow, jhi) = (low, [0, 1, 2].map(|a| low[a] + size[a] as i32));
+        let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
+        let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
+        if !all_fills {
+            for &(mgen, is_fill, lo, hi) in &self.ground.recent_mutations {
+                if mgen <= edits_gen_at {
+                    continue;
+                }
+                if lo[0] >= jhi[0]
+                    || hi[0] <= jlow[0]
+                    || lo[1] >= jhi[1]
+                    || hi[1] <= jlow[1]
+                    || lo[2] >= jhi[2]
+                    || hi[2] <= jlow[2]
+                {
+                    continue;
+                }
+                if is_fill {
+                    fill_boxes.push((lo, hi));
+                } else {
+                    clear_boxes.push((lo, hi));
+                }
+            }
+        }
+        if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
+            (pieces, dust)
+        } else {
+            // Cells come a row at a time, and a tower is 260,000 of them against every edit since: the edits that
+            // reach a row are found once for the row (#1924).
+            let on_row = |boxes: &[([i32; 3], [i32; 3])], y: i32, z: i32, row: &mut Vec<(i32, i32)>| {
+                row.clear();
+                row.extend(boxes.iter().filter(|(lo, hi)| y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]).map(|(lo, hi)| (lo[0], hi[0])));
+            };
+            let in_any = |row: &[(i32, i32)], x: i32| row.iter().any(|&(x0, x1)| x >= x0 && x < x1);
+            let (mut row, mut row_fills, mut row_clears) = (None, Vec::new(), Vec::new());
+            support::revalidate_loose(pieces, dust, |x, y, z, k| {
+                let key = [x >> 6, y >> 6, z >> 6];
+                if let Some((kept, _)) = self.ground.kept.get(&key) {
+                    return match kept {
+                        Kept::Same(k0) => *k0,
+                        Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
+                    };
+                }
+                if row != Some((y, z)) {
+                    row = Some((y, z));
+                    on_row(&fill_boxes, y, z, &mut row_fills);
+                    on_row(&clear_boxes, y, z, &mut row_clears);
+                }
+                if all_fills || in_any(&row_fills, x) {
+                    return self.ground.kind(x, y, z);
+                }
+                if in_any(&row_clears, x) {
+                    return if self.ground.solid(x, y, z) { k } else { 0 };
+                }
+                k
+            })
+        }
+    }
+
     /// Revalidates a completed [`support::SupportJob`] against live `Ground` mutations (including
     /// middle-inserted `after = Some(k)` edits, `world_regrow`/`forget_columns`, and `forget_all`,
     /// dropping cleared cells while preserving solid cells with their current live kind, #259, #332)
-    /// and hands the pieces to `take()`.
-    pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) {
+    /// and hands the pieces to `take()`. Returns how many cells came loose.
+    pub(super) fn take_finished_support_job(&mut self, job: support::SupportJob) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support job: recheck");
         let display_only = job.display_only;
         let shove = job.shove();
         let max_bodies = job.max_bodies();
@@ -737,79 +819,26 @@ impl Bodies {
         let crush_tag = job.crush_tag();
         let jlow = job.low();
         let jsize = job.size();
-        let jhi = [jlow[0] + jsize[0] as i32, jlow[1] + jsize[1] as i32, jlow[2] + jsize[2] as i32];
         let (pieces, dust) = job.finish_pieces();
         if pieces.is_empty() && dust.is_empty() {
             self.prune_crush_groups();
             self.prune_ground_mutations();
             #[cfg(test)]
             tests::SF_PROF.with(|p| p.borrow_mut().jobs_done += 1);
-            return;
+            return 0;
         }
         #[cfg(test)]
         let t_rev = std::time::Instant::now();
         #[cfg(test)]
         let fills_before_rev = self.ground.fills;
-        let cur_gen = self.ground.edit_gen;
-        let (pieces, dust) = if cur_gen != edits_gen_at {
-            let all_fills = edits_gen_at < self.ground.dropped_mutation_gen;
-            let mut clear_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
-            let mut fill_boxes: Vec<([i32; 3], [i32; 3])> = Vec::new();
-            if !all_fills {
-                for &(mgen, is_fill, lo, hi) in &self.ground.recent_mutations {
-                    if mgen <= edits_gen_at {
-                        continue;
-                    }
-                    if lo[0] >= jhi[0]
-                        || hi[0] <= jlow[0]
-                        || lo[1] >= jhi[1]
-                        || hi[1] <= jlow[1]
-                        || lo[2] >= jhi[2]
-                        || hi[2] <= jlow[2]
-                    {
-                        continue;
-                    }
-                    if is_fill {
-                        fill_boxes.push((lo, hi));
-                    } else {
-                        clear_boxes.push((lo, hi));
-                    }
-                }
-            }
-            if !all_fills && clear_boxes.is_empty() && fill_boxes.is_empty() {
-                (pieces, dust)
-            } else {
-                let in_any = |boxes: &[([i32; 3], [i32; 3])], x: i32, y: i32, z: i32| -> bool {
-                    boxes.iter().any(|&(lo, hi)| {
-                        x >= lo[0] && x < hi[0] && y >= lo[1] && y < hi[1] && z >= lo[2] && z < hi[2]
-                    })
-                };
-                support::revalidate_loose(pieces, dust, |x, y, z, k| {
-                    let key = [x >> 6, y >> 6, z >> 6];
-                    if let Some((kept, _)) = self.ground.kept.get(&key) {
-                        return match kept {
-                            Kept::Same(k0) => *k0,
-                            Kept::Cells(cells) => cells[at_cell((x & 63) as usize, (y & 63) as usize, (z & 63) as usize)],
-                        };
-                    }
-                    if all_fills || in_any(&fill_boxes, x, y, z) {
-                        return self.ground.kind(x, y, z);
-                    }
-                    if in_any(&clear_boxes, x, y, z) {
-                        return if self.ground.solid(x, y, z) { k } else { 0 };
-                    }
-                    k
-                })
-            }
-        } else {
-            (pieces, dust)
-        };
+        let (pieces, dust) = self.recheck_loose(pieces, dust, edits_gen_at, jlow, jsize);
         #[cfg(test)]
         let rev_ms = t_rev.elapsed().as_secs_f64() * 1e3;
         #[cfg(test)]
         let rev_fills = self.ground.fills.saturating_sub(fills_before_rev) as usize;
         #[cfg(test)]
         let t_take = std::time::Instant::now();
+        let let_go = pieces.iter().map(|p| p.cells).sum::<usize>() + dust.iter().map(|r| (r.x1 - r.x0) as usize).sum::<usize>();
         if !pieces.is_empty() || !dust.is_empty() {
             if display_only {
                 self.recover_display_cuts(&pieces, &dust);
@@ -832,6 +861,7 @@ impl Bodies {
                 p.jobs_done += 1;
             });
         }
+        let_go
     }
 
     /// Finishes the front queued `SupportJob` synchronously when `support_jobs` reaches its hard cap so
@@ -844,8 +874,12 @@ impl Bodies {
         let tf = std::time::Instant::now();
         self.refresh_display_gather();
         let mut job = self.support_jobs.remove(0);
+        let [nx, ny, nz] = job.size();
+        super::stats::tally(|t| t.forced_jobs += 1);
+        super::stats::tally(|t| t.forced_cells = t.forced_cells.saturating_add(super::stats::count(nx * ny * nz)));
         while job.needs_gather() {
-            Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
+            let (_, _, cold) = Self::gather_support_job_slice(&mut job, &mut self.ground, usize::MAX, usize::MAX, false, true);
+            super::stats::tally(|t| t.cold_sectors += super::stats::count(cold));
         }
         while !job.step(usize::MAX / 2) {}
         self.take_finished_support_job(job);
@@ -895,9 +929,10 @@ impl Bodies {
         let side = size[0];
         let low = [at[0] - side as i32 / 2, at[1] - below.min(size[1] as i32 / 2), at[2] - side as i32 / 2];
         let hi = [low[0] + size[0] as i32, low[1] + size[1] as i32, low[2] + size[2] as i32];
-        // Small impact boxes (`crush()` `[20,32,20]`, `[28,48,28]`, `[48,96,48]`, `<= 250_000` cells) run
-        // synchronously ONLY when they do not overlap any queued `SupportJob`: purely deterministic geometry
-        // (never gated on LRU `Ground::kept` cache state), and never jumping ahead of a queued blast job (#259).
+        // Small impact boxes (`crush()` `[20,32,20]`, `[28,48,28]`) run synchronously ONLY when they do not overlap any
+        // queued `SupportJob`: purely deterministic geometry (never gated on LRU `Ground::kept` cache state), and never
+        // jumping ahead of a queued blast job (#259). A `[48,96,48]` one reaches a dozen sectors, which were built in
+        // the step that struck (#1924): it waits its turn like a blast's, while the queue has room for a blast besides.
         let vol = size[0].saturating_mul(size[1]).saturating_mul(size[2]);
         let overlaps_queued = self.support_jobs.iter().any(|j| {
             let jl = j.low();
@@ -907,7 +942,8 @@ impl Bodies {
                 && low[1] < jh[1] && jl[1] < hi[1]
                 && low[2] < jh[2] && jl[2] < hi[2]
         });
-        if vol <= 250_000 && !overlaps_queued {
+        let at_once = vol <= AT_ONCE_CELLS || (vol <= CRUSH_CELLS && self.support_jobs.len() + 2 >= self.support_job_limit().min(5));
+        if at_once && !overlaps_queued {
             return self.release_box_below_sync_tagged(at, radius, size, below, max_bodies, crush_tag);
         }
         self.wake_in_cells(low, hi, 2);
@@ -917,7 +953,7 @@ impl Bodies {
         let max_merged = if self.tier == Tier::Phone {
             [64, 96, 64]
         } else {
-            [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32]
+            crate::SETTLE_MERGED
         };
         if self.support_jobs.iter_mut().any(|j| {
             j.try_merge_unstarted(low, size, Some((at, radius)), max_bodies, edits_gen_at, max_merged, crush_tag)
@@ -994,7 +1030,7 @@ impl Bodies {
 
     pub(super) const DISPLAY_SUPPORT: [usize; 3] = [20, 32, 20];
 
-    fn support_job_limit(&self) -> usize {
+    pub(crate) fn support_job_limit(&self) -> usize {
         if self.tier == Tier::Phone { 4 } else { 8 }
     }
 
@@ -1155,6 +1191,8 @@ impl Bodies {
     }
 
     fn take_release(&mut self, pieces: Vec<support::Loose>, dust: Vec<Run>, thrown: Option<([i32; 3], i32)>, max_bodies: usize, source: ReleaseSource) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("bodies from pieces");
         if let Some(p) = pieces.first() {
             self.aim(p.low);
         }

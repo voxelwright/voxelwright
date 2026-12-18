@@ -59,6 +59,10 @@ export type Core = DisplayCore & CoreSubset<
 export interface PlayHooks {
   readonly alive: import('../living.ts').Living
   readonly me: ReturnType<typeof import('../person.ts').person>
+  /** The worker that moves what is loose, for the motion probe's timing (#1924); null in a shared world. */
+  readonly moverWorker?: () => Worker | null
+  /** How many times the world was put back: an answer of another age is not this world's. */
+  readonly moverAge?: () => number
   readonly carEntry?: { readonly active: boolean; frame(dt: number): boolean }
   readonly beforeStunts?: (dt: number, interrupted: boolean) => void
   readonly stuntHud: ReturnType<typeof import('../stunts.ts').stunts>

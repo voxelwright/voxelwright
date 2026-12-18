@@ -14,6 +14,7 @@ import type { Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Answer, Ask, DisplayReceipt } from '../../../../../engine/page/mover.ts'
 import { paceProbe } from '../../../../../engine/page/pace-probe.ts'
+import { AHEAD_K_MOST, AHEAD_MOST, STRUCK_ROAD_LOAD, type Placed, type Told } from '../../../../../engine/page/told.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
 import { sampleStruckKind } from '../../../../../engine/page/avbd-rubble.ts'
 import { SHOP_WINDOWS } from '../../../../../engine/page/storefront-layout.ts'
@@ -53,7 +54,51 @@ export type { FellStats, MoverBridge, MoverBridgeDeps, MoverFailure, MoverProxy 
 export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
+const MAX_TICK_DEBT = 2 * AHEAD_MOST
+/** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
+const SOLVER_STEP = 1 / 120
+/** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
+const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
+
+/** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
+const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
+  if (k <= guarded) return
+  const dot = from[0] * to[0] + from[1] * to[1] + from[2] * to[2] + from[3] * to[3], near = dot < 0 ? -1 : 1
+  const half = Math.acos(Math.min(1, Math.abs(dot)))
+  if (half < 1e-4) return
+  const by = Math.min(k, guarded + TURN_ON / (2 * half)), a = Math.sin((1 + by) * half) / Math.sin(half), b = -near * Math.sin(by * half) / Math.sin(half)
+  for (let i = 0; i < 4; i++) out[i] = to[i] * a + from[i] * b
+}
+
+/** How fast (seconds) a driven car's drawn turn closes on where the latest step says it heads, when the two disagree. */
+const TURN_EASE = 0.12
+/** The part of that (radians, 0.3 degrees) taken up in any one frame, so that small corrections leave no lag. */
+const TURN_STEP = 0.0052
+/** Further apart than this (radians, about 30 degrees) the car was knocked round or set down: drawn there at once. */
+const TURN_FAR = 0.5
+/** A touch that changes how fast the car turns by more than this (radians a second) is a knock, not a rub or a kerb. */
+const KNOCK_SPIN = 3
+
+/** The rate (radians a second, about the world's axes) that turns `from` into `to` in `took` seconds. */
+const spinOf = (from: Placed['rot'], to: Placed['rot'], took: number, out: V3): void => {
+  const [ax, ay, az, aw] = from, [bx, by, bz, bw] = to
+  // `to` times the inverse of `from`, the short way round.
+  const x = bx * aw - bw * ax - by * az + bz * ay, y = by * aw - bw * ay - bz * ax + bx * az, z = bz * aw - bw * az - bx * ay + by * ax
+  const w = bw * aw + bx * ax + by * ay + bz * az, sin = Math.hypot(x, y, z)
+  const per = sin < 1e-9 ? 0 : (2 * Math.atan2(sin, Math.abs(w)) * (w < 0 ? -1 : 1)) / (sin * took)
+  out[0] = x * per; out[1] = y * per; out[2] = z * per
+}
+
+/** Turns `rot` on by `spin` for `dt` seconds, in place. */
+const spinOn = (rot: [number, number, number, number], spin: V3, dt: number): void => {
+  const rate = Math.hypot(spin[0], spin[1], spin[2]), half = (rate * dt) / 2
+  if (Math.abs(half) < 1e-9) return
+  const s = Math.sin(half) / rate, w = Math.cos(half), x = spin[0] * s, y = spin[1] * s, z = spin[2] * s
+  const [bx, by, bz, bw] = rot
+  rot[0] = w * bx + x * bw + y * bz - z * by; rot[1] = w * by - x * bz + y * bw + z * bx
+  rot[2] = w * bz + x * by - y * bx + z * bw; rot[3] = w * bw - x * bx - y * by - z * bz
+}
 
 /**
  * Connects the page to the `mover` physics worker (or shared-world `far` link), owns loose-body
@@ -387,9 +432,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       if (moverWorker) {
         const placement = ask.place ?? ask.pose
-        if (placement) repositioned.add(placement.id)
-        if (ask.place && getAlive().riding?.id === ask.place.id) {
-          const piece = moving.get(ask.place.id)
+        if (placement) {
+          repositioned.add(placement.id)
+          const piece = moving.get(placement.id)
           if (piece) went.delete(piece)
         }
         moverWorker.postMessage({ ...ask, age: moverAge, ...(shopWindows ? { displayThrough: world.editCount } : {}) })
@@ -483,10 +528,43 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // was said to. `?ahead=0`, or `engine.ahead = false`, draws things as they are said: for measuring.
   /** A moving thing's last two places as the mover said them, with double-buffered draw tuples for zero-alloc extrapolation (#330). */
   const went = new WeakMap<Piece, Went>()
-  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickTook = 0, tickWorldDt = 0, stepped = 0
+  // Two scratch pools keep both borrowed samples alive until the next reply.
+  // The whole-step Went history remains available to traffic, rewind and hits.
+  const drawPools = [createToldScratch(), createToldScratch()]
+  const samples = new WeakMap<Went, { from: Placed; to: Placed; step: number }>()
+  let poseHorizon = Infinity
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickPostedAt = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  // Only the rider needs continuity across a late reply. Keep the previous
+  // draw independent of both the pooled solver records and the piece buffers.
+  let drawnRide: Went | undefined
+  /** Whether the car that is driven was knocked in the last step, and which car that was: another just got into has not been heard of. */
+  let rideKnocked = false, knockedOf = 0, speedAfterKnock = 0
+  const lastDraw: V3 = [0, 0, 0]
+  /** How that car was drawn turned, for which step, and how fast its last step turned it (radians a second). */
+  const lastTurn: [number, number, number, number] = [0, 0, 0, 1], spin: V3 = [0, 0, 0]
+  let turnedRide: Went | undefined, turnedStep = 0
+  /** How far (radians, about the world's axes) it is still drawn turned from where its last step says, dying away. */
+  const slip: V3 = [0, 0, 0], past: V3 = [0, 0, 0]
+  /** How far (radians) `rot` is turned past `to` the way the last step turned it. */
+  const pastBy = (to: Placed['rot'], rot: Placed['rot']): number => {
+    spinOf(to, rot, 1, past)
+    return (past[0] * spin[0] + past[1] * spin[1] + past[2] * spin[2]) / Math.hypot(spin[0], spin[1], spin[2])
+  }
   const landing: Piece[] = []
+  /** What the step just heard did to how the driven car turns. */
+  const noteRideTurn = (told: Told): void => {
+    const piece = drivingStep ? moving.get(drivingStep) : undefined, w = piece && went.get(piece), pair = w && samples.get(w)
+    const known = knockedOf === drivingStep, [x, y, z] = spin
+    if (w && pair && pair.step === stepped && w.took > 0) spinOf(pair.from.rot, pair.to.rot, w.took, spin)
+    else spin[0] = spin[1] = spin[2] = 0
+    // (Touching alone says little: a kerb, a rub along a wall or the road under the sills does for seconds at a time.)
+    rideKnocked = told.struck.some((s) => (s.a === drivingStep || s.b === drivingStep) && !(s.flags & STRUCK_ROAD_LOAD)) ||
+      (known && Math.hypot(spin[0] - x, spin[1] - y, spin[2] - z) > KNOCK_SPIN && told.live.some((l) => l.id === drivingStep && l.touches > 0))
+    if (rideKnocked) speedAfterKnock = told.live.find(l => l.id === drivingStep)?.horizontalSpeed ?? 0
+    knockedOf = drivingStep
+  }
   /** What lives and moves (the cars), where the last step left each and where it is drawn. */
   const cars = (): Near[] => {
     const near: Near[] = []
@@ -499,15 +577,125 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   if (FURNITURE_ON) furniture.among(cars)
   /** Draws each thing the last step moved on to the time of this frame. */
   const drawAhead = (now: number): void => {
+    const elapsed = (now - frameAt) / 1000
+    const previous = drawnRide, turned = turnedRide
+    drawnRide = turnedRide = undefined
     frameAt = now
     if (!aheadOn) return
+    const pace = getWorldPace()
+    if (pace <= 0) return
+    // Express both intervals at wall pace in slow motion so the 4 ms guard
+    // still tests the frame gap when the weapon wheel slows the simulation.
+    const rate = Math.min(1, pace)
+    const rider = drivingStep ? moving.get(drivingStep) : undefined
     for (const piece of moving.values()) {
       const w = went.get(piece)
       if (!w || w.step !== stepped || !w.hasFrom) continue
       const nextFlip = !w.flip
       const dp = nextFlip ? w.drawPosA : w.drawPosB
       const dr = nextFlip ? w.drawRotA : w.drawRotB
-      if (!extrapolatePose(w.fromPos, w.fromRot, w.toPos, w.toRot, (now - w.at) / 1000, w.took, dp, dr)) continue
+      const pair = samples.get(w)
+      const sample = pair?.step === stepped ? pair : undefined
+      const from = sample?.from, to = sample?.to
+      // Off the desktop city the horizon is five steps at most (41.7 ms), which an answer two frames apart is older than:
+      // both frames were drawn at it, and the driven car stood for a frame and then turned a whole answer at once
+      // (#1924). While the next step is out it goes on past the horizon, at the pace that step will cover its ask (the
+      // solver takes no more than the horizon of it), and never past where that step's answer would draw it at the same
+      // moment (which is no more than twice its step past the sample). An answer every frame draws as before. Not when it was knocked.
+      const capped = piece === rider && poseHorizon < AHEAD_MOST - 1e-6
+      const next = Math.min(tickWorldDt, poseHorizon)
+      let horizon = poseHorizon
+      const driving = capped && knockedOf === drivingStep && getAlive().riding?.id === drivingStep
+      const pending = driving && !rideKnocked && getTicking() && tickAt > w.at && tickWorldDt > 0
+      const out = pending ? Math.max(0, (now - tickAt) * pace / 1000) : 0
+      if (pending) {
+        horizon += Math.max(0, Math.min(out * next / tickWorldDt, next - Math.max(SOLVER_STEP, poseHorizon - out, poseHorizon - AHEAD_K_MOST * next)))
+      }
+      const extended = horizon > poseHorizon
+      const ahead = Math.min((now - w.at) * pace / 1000, horizon)
+      // A hitch cannot advance the next sample beyond the solver's budget.
+      if (!extrapolatePose(from?.pos ?? w.fromPos, from?.rot ?? w.fromRot, to?.pos ?? w.toPos, to?.rot ?? w.toRot,
+        ahead / rate, w.took / rate, dp, dr)) continue
+      const full = piece === rider && Math.abs(poseHorizon - AHEAD_MOST) < 1e-6
+      // Include the request already in flight and the time the bridge can still deliver.
+      const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
+      const reach = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
+      const settling = driving && !rideKnocked && previous === w
+      if (driving && rideKnocked && from && to) {
+        // A glancing strike may leave the car at road speed. Keep the ordinary prediction,
+        // limited by the speed after impact so the approach to a wall cannot carry it through.
+        const travel = Math.hypot(to.pos[0] - from.pos[0], to.pos[2] - from.pos[2])
+        const scale = travel > 0 ? Math.min(1, speedAfterKnock * w.took / travel) : 0
+        for (let a = 0; a < 3; a++) dp[a] = to.pos[a] + (dp[a] - to.pos[a]) * scale
+      } else if ((full || pending || settling) && from && to) {
+        // A short sample can run out of its two intervals before the next answer (#1924).
+        // The tick can advance by 'next', then draw on by its age, within its own horizon
+        // (which can shrink by one solver step). A strike can also restore the two-sample
+        // guard on the reply, so never borrow more than twice the pending step.
+        const limit = full ? reach : Math.min(AHEAD_MOST * rate,
+          pending ? next + Math.min(out, AHEAD_K_MOST * next, Math.max(0, poseHorizon - SOLVER_STEP)) : poseHorizon)
+        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), limit) / w.took
+        // With no answer the piece still holds the previous draw. It may already have
+        // stopped at twice a short sample. Start there so releasing that cap cannot jump.
+        const last = pending ? piece.pos : lastDraw
+        const dt = elapsed * pace / w.took
+        let error2 = 0
+        for (let a = 0; a < 3; a++) {
+          const travel = to.pos[a] - from.pos[a]
+          dp[a] = to.pos[a] + travel * k
+          lastDraw[a] = last[a] + travel * dt
+          error2 += (dp[a] - lastDraw[a]) ** 2
+        }
+        // Follow the new velocity immediately. Ease small prediction errors
+        // over subsequent draws, never a placement or a hard collision.
+        const ease = (pending || previous === w) && elapsed > 0 && elapsed <= AHEAD_MOST && error2 > 0.25 ** 2 && error2 < 3 ** 2
+        if (ease) {
+          const fraction = 0.25 / Math.sqrt(error2)
+          for (let a = 0; a < 3; a++) dp[a] = lastDraw[a] + (dp[a] - lastDraw[a]) * fraction
+          if (capped) {
+            // Easing must stop at the same reach, even if the worker never replies.
+            const distance = Math.hypot(dp[0] - to.pos[0], dp[1] - to.pos[1], dp[2] - to.pos[2])
+            const most = Math.hypot(to.pos[0] - from.pos[0], to.pos[1] - from.pos[1], to.pos[2] - from.pos[2]) * limit / w.took
+            if (distance > most) for (let a = 0; a < 3; a++) dp[a] = to.pos[a] + (dp[a] - to.pos[a]) * most / distance
+          }
+        }
+        for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
+        if (full || pending || ease) drawnRide = w
+      }
+      // (A capped car is eased only from a frame drawn past its horizon, until what that left has died away.)
+      if ((full || (capped && (extended || turned === w))) && from && to) {
+        // It turns on with it. Held to twice what the step covered, a car in a hard turn lost 3 degrees in a frame of
+        // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all when it was
+        // knocked: what a knock spins stops as suddenly.
+        const free = !rideKnocked && knockedOf === drivingStep
+        const guarded = Math.min(AHEAD_K_MOST, AHEAD_MOST * rate / w.took)
+        if (free && full) turnOn(from.rot, to.rot, Math.min(guarded, Math.max(0, ahead) / w.took), Math.min(Math.max(0, (now - w.at) * pace / 1000), reach) / w.took, dr)
+        // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into: what was
+        // drawn goes on at the new step's rate, and how far that is off dies away. It is never drawn on past the limits
+        // above, as far as they ever reach from this step, nor past where it was drawn if that was further.
+        if (!free || turned !== w || elapsed <= 0 || getAlive().riding?.id !== drivingStep) slip[0] = slip[1] = slip[2] = 0
+        else {
+          const step = Math.hypot(spin[0], spin[1], spin[2]) * w.took
+          // (A capped car is predicted no further than one step past its horizon, within the guard of any other.)
+          const limit = full ? Math.max(guarded * step, Math.min(reach / w.took * step, guarded * step + TURN_ON)) : Math.min(guarded, poseHorizon / w.took + 1) * step
+          const most = step > 1e-6 ? Math.max(pastBy(to.rot, lastTurn), limit) : Infinity
+          if (turnedStep !== stepped) {
+            // (At the pace a capped car's steps cover what is asked of them.)
+            spinOn(lastTurn, spin, elapsed * pace * (capped && tickWorldDt > 0 ? next / tickWorldDt : 1))
+            spinOf(dr, lastTurn, 1, slip)
+          }
+          const off = Math.hypot(slip[0], slip[1], slip[2])
+          const kept = off <= TURN_STEP || off >= TURN_FAR ? 0 : Math.min(Math.exp(-elapsed / TURN_EASE), 1 - TURN_STEP / off)
+          for (let a = 0; a < 3; a++) slip[a] *= kept
+          if (most < Infinity) {
+            const turn = step / w.took, over = pastBy(to.rot, dr) + (slip[0] * spin[0] + slip[1] * spin[1] + slip[2] * spin[2]) / turn - most
+            if (over > 0) for (let a = 0; a < 3; a++) slip[a] -= spin[a] / turn * over
+          }
+          spinOn(dr, slip, 1)
+        }
+        for (let i = 0; i < 4; i++) lastTurn[i] = dr[i]
+        if (full || extended || slip[0] || slip[1] || slip[2]) { turnedRide = w; turnedStep = stepped }
+      }
       w.flip = nextFlip
       piece.pos = dp
       piece.rot = dr
@@ -600,7 +788,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         if (age === moverAge) mover.postMessage({ predictBlast: { intent, at: [cx, cy, cz], radius } })
       }
     }
-    world.edit(edit, { request, cancel, onPredicted, receive(reply) {
+    // A local rocket is cancelled, not landed late, if the world must reopen.
+    world.edit(edit, { request, cancel, onPredicted, fleeting: !!blastAsk, receive(reply) {
       if (reply.refused || getResetInProgress()) { cancel(); return }
       const ackedPredict = predictedIntent
       predictedIntent = 0
@@ -727,6 +916,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const applyBallCarCollisions = createBallCarCollider()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    // (The bridge's own time of the ask: the watchdog's `tickSentAt` starts again on a blast's answer.)
+    const waited = answer.step && tickPostedAt > 0 ? t0 - tickPostedAt : NaN
     let countHeard = false
     try {
       if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
@@ -775,6 +966,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
+      if (speed > 0 || placed !== null) drawnRide = undefined
+      // (Its turn goes on through a road load: `noteRideTurn` says what knocks it.)
+      if (placed !== null) turnedRide = undefined
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
@@ -889,15 +1083,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           if (w && w.step === stepped - 1) writePiecePose(piece, w, w.toPos[0], w.toPos[1], w.toPos[2], w.toRot[0], w.toRot[1], w.toRot[2], w.toRot[3])
         }
       }
-      // Where each thing a step moved was before it and is now, for drawing it on (`drawAhead`). Moved by anything else
-      // (set down, a blast), it has no way it went, and is drawn as said until two steps have moved it again.
+      const stepDt = answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
+      // A blast or placement can flush the entire world at the same sample time.
+      // Preserve both the history and the drawn pose of every unchanged body.
       for (let i = 0; i < told.moves.length; i++) {
         const at = told.moves[i], piece = moving.get(at.id)
         if (!piece) continue
+        if (step && repositioned.has(at.id)) continue
         let w = went.get(piece)
+        if (!step && w && w.step === stepped &&
+            w.toPos[0] === at.pos[0] && w.toPos[1] === at.pos[1] && w.toPos[2] === at.pos[2] &&
+            w.toRot[0] === at.rot[0] && w.toRot[1] === at.rot[1] && w.toRot[2] === at.rot[2] && w.toRot[3] === at.rot[3]) continue
         if (!w) { w = makeWent(at.pos, at.rot); went.set(piece, w) }
         writePiecePose(piece, w, at.pos[0], at.pos[1], at.pos[2], at.rot[0], at.rot[1], at.rot[2], at.rot[3])
         if (!step) {
+          samples.delete(w)
           w.hasFrom = false; w.step = -1
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
@@ -914,17 +1114,32 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           }
           w.toPos[0] = at.pos[0]; w.toPos[1] = at.pos[1]; w.toPos[2] = at.pos[2]
           w.toRot[0] = at.rot[0]; w.toRot[1] = at.rot[1]; w.toRot[2] = at.rot[2]; w.toRot[3] = at.rot[3]
-          w.at = tickAt; w.took = tickTook; w.step = stepped
+          w.at = tickAt; w.took = answer.simDt ?? stepDt; w.step = stepped
+        }
+      }
+      if (step) {
+        poseHorizon = answer.poseHorizon ?? Infinity
+        if (answer.drawMoves) for (const at of readInto(answer.drawMoves, drawPools[stepped & 1]).moves) {
+          if (at.id === me.id) me.drawn(at.pos, answer.simDt ?? stepDt, aheadOn ? poseHorizon : 0)
+          const piece = moving.get(at.id), w = piece && went.get(piece)
+          if (!piece || !w || w.step !== stepped) continue
+          const pair = samples.get(w)
+          if (pair) {
+            pair.from = pair.step === stepped - 1 ? pair.to : at
+            pair.to = at
+            pair.step = stepped
+          } else samples.set(w, { from: at, to: at, step: stepped })
+          writePiecePose(piece, w, ...at.pos, ...at.rot)
         }
       }
       const rider = alive.riding
+      if (step) noteRideTurn(told)
       if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
         const piece = moving.get(rider.id), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {
-          strikePedestrians(piece.born, motion, answer.steppedSeconds ?? tickWorldDt, folkSeen.values(), getKnockByVehicle())
+          strikePedestrians(piece.born, motion, stepDt, folkSeen.values(), getKnockByVehicle())
         }
       }
-      const stepDt = answer.steppedSeconds ?? tickWorldDt
       const streetLife = getStreetLife()
       if (step && streetLife && stepDt > 0) {
         applyBallCarCollisions(moving, went, stepped, stepDt, simClock.nowMs(), alive.things, streetLife, getPoliceFeat(), debris, smoke, far, mover)
@@ -971,15 +1186,21 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           const steps = answer.steps ?? Math.round((answer.steppedSeconds ?? tickWorldDt) * 120)
           fell.steps = steps
           fell.worstSteps = Math.max(fell.worstSteps, steps)
-          paceProbe.noteMoverStep(steps, answer.ms)
+          paceProbe.noteMoverStep(steps, answer.ms, answer.steppedSeconds, answer.simDt)
         }
       }
     } finally {
       const end = performance.now()
       const elapsed = end - t0
-      if (elapsed >= 1) noteBusy('worker', 'mover', t0, end)
+      // The span is this thread reading the answer. The worker's own time goes with it, and is no part of it
+      // (`timing` is stamped as it replies; `ms` before what comes after the step). A shared world has no mover here.
+      if (elapsed >= 1) {
+        if (far) noteBusy('edit', 'shared world answer', t0, end)
+        else noteBusy('worker', 'mover', t0, end, answer.timing?.ms ?? answer.ms, waited)
+      }
       if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
+      if (answer.drawMoves?.buffer) releaseBuffer(answer.drawMoves.buffer)
       if (answer.sbvDescs?.buffer) releaseBuffer(answer.sbvDescs.buffer)
       if (answer.sbvPosF64?.buffer) releaseBuffer(answer.sbvPosF64.buffer)
       if (answer.rubbleStampWords?.buffer) releaseBuffer(answer.rubbleStampWords.buffer)
@@ -994,7 +1215,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
 
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
   const fallOn = (dt: number): void => {
-    owed = Math.min(owed + dt, 0.1)
+    // A blast can occupy the worker across several frames. Carry at most
+    // one extra request, without ever sending more than 100 ms at once.
+    owed = Math.min(owed + dt, MAX_TICK_DEBT)
     if (putting.length && (performance.now() - putSince > 180 || getBodies() === 0)) put()
     // (Time stopped or wound back, the mover is not stepped: where things are is time's, rewind.ts. What the Cleave
     // holds up is moved on by the wall's clock with the step, `hang`.)
@@ -1009,9 +1232,13 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
       repositioned.clear()
-      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt; tickTook = owed; tickWorldDt = owed * getWorldPace()
+      const take = Math.min(owed, 0.1)
+      owed -= take
+      tickPostedAt = performance.now()
+      setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
+      getMe().asked(owed)
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
-      owed = 0; hangOwed = 0
+      hangOwed = 0
     }
     if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {
       const stalled = getTicking() && silent(moverWorker) <= moverPatience

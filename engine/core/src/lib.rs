@@ -226,7 +226,10 @@ pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]
 
 /// As `fill`, of edits picked out by whoever knows which can reach the sector: the order is still theirs.
 pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: impl Iterator<Item = &'a Edit>) {
+    #[cfg(test)]
+    let _stage = crate::bodies::stats::stages::stage("sector builds");
     s.start(sx, sy, sz, lod);
+    bodies::stats::built_a_sector();
     let lumps = scratch::lumps;
     let defer_bay_fine = bay::on() && !podium::on() && s.finer && s.fine_detail && lod <= 1;
     if lod == 0 {
@@ -817,6 +820,8 @@ pub(crate) struct RubbleCol {
 
 /// How big a box round a change is asked what still holds: 16 m across and deep, 22 m tall.
 pub const SETTLE: [usize; 3] = [160, 224, 160];
+/// The biggest box queued support jobs are merged into off a phone: a `SETTLE` box and two metres more each way across.
+pub const SETTLE_MERGED: [usize; 3] = [SETTLE[0] + 32, SETTLE[1], SETTLE[2] + 32];
 /// The box a charge is asked about in again, in blocks (support.rs `release_far`): 32 m across, 25.6 m tall, whole sectors.
 pub const WIDE: [usize; 3] = [320, 256, 320];
 /// How many times over what has landed is asked again whether it holds, in the support rule's own tests: a heap

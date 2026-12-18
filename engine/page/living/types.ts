@@ -567,6 +567,8 @@ export interface Living {
   readonly race: { hold: boolean; boost: boolean | null; keep: boolean }
   /** Live driving telemetry while driving a wheeled vehicle, or null. */
   readonly telemetry: { kmh: number; gear: number; rpm: number; slip: number; drifting: boolean; cam: DriveCamMode; fovAdd: number; boost: number; boosting: boolean; burnout: number; surface: 'paved' | 'wet' | 'offroad' } | null
+  /** The camera of the driven car, or null: how far its shake can have moved the eye (metres), and how much of its way back the eye has (0..1). */
+  readonly driveCam?: { readonly shakeM: number; readonly room: number } | null
   /** Live hero-vehicle chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips while driving (#1567). */
   readonly drivingVisuals?: DrivingVisuals | null
   /** First-person cockpit immersion state (inertia, windshield rain/wipers, night dash glow). */

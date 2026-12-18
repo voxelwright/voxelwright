@@ -17,6 +17,7 @@ import { FREE, OWN, YIELDED } from '../page/keys.ts'
 import {
   SOCIAL_CONE_DEG,
   SOCIAL_KEYS,
+  SOCIAL_LAYOUT_MAX_AGE_MS,
   SOCIAL_RANGE_CELLS,
   createLocalBarks,
   createSocial,
@@ -86,7 +87,13 @@ function createMockDom() {
       for (const fn of this.listeners.get('click') ?? []) fn({ stopPropagation() {} })
     }
     blur() {}
-    getBoundingClientRect() { return { ...this._rect } }
+    contains(other) { for (let e = other; e; e = e.parentElement) if (e === this) return true; return false }
+    // (As a browser says it: the pill's shift is a translate, so its box moves with it.)
+    getBoundingClientRect() {
+      const dx = parseFloat(this.props.get('--soc-dx')) || 0, dy = parseFloat(this.props.get('--soc-dy')) || 0
+      const r = this._rect
+      return { ...r, left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy }
+    }
     query(pred) {
       for (const c of this.children) {
         if (pred(c)) return c
@@ -509,6 +516,167 @@ console.log('2. Auto-hide HUD, offline 0 ms escalation, overhead speech pills & 
 
   social.destroy()
   check(mount.children.length === 0, 'destroy() cleanly unmounts all social overlay elements')
+}
+
+// ── 2b. The page is measured when it moves, not every frame (#1880) ───────────
+console.log('2b. Steady frames read no layout and query nothing; a move shows on the next frame')
+{
+  const { doc, mount } = createMockDom()
+  const reads = { rect: 0, query: 0, zoom: 0 }
+  let records = null, pending = [], sizes = null
+  const onDoc = new Map(), onView = new Map()
+  globalThis.MutationObserver = class { constructor(cb) { records = cb } observe() {} disconnect() {} takeRecords() { return pending.splice(0) } }
+  globalThis.ResizeObserver = class { constructor(cb) { sizes = cb } observe() {} unobserve() {} disconnect() {} }
+  doc.documentElement = doc.body
+  doc.body.matches = () => false
+  doc.addEventListener = (type, f) => onDoc.set(type, f)
+  doc.removeEventListener = (type) => onDoc.delete(type)
+  doc.defaultView = { addEventListener: (type, f) => onView.set(type, f), removeEventListener: (type) => onView.delete(type) }
+  for (const name of ['querySelector', 'querySelectorAll']) {
+    const own = doc[name]
+    doc[name] = (sel) => { reads.query++; return own(sel) }
+  }
+  /** A page piece the stand-in page knows about: it counts its box reads. */
+  const piece = (el) => {
+    const own = el.getBoundingClientRect.bind(el)
+    el.getBoundingClientRect = () => { reads.rect++; return own() }
+    Object.defineProperty(el, 'currentCSSZoom', { get: () => { reads.zoom++; return 1 } })
+    el.matches = () => el.id === 'tools' || el.id === 'ask'
+    el.querySelector = () => el.query((e) => e.id === 'tools' || e.id === 'ask')
+    return el
+  }
+
+  let nowMs = 20_000
+  let off = false
+  let animations = []
+  doc.getAnimations = () => animations
+  const gliding = (target, more = {}) => ({ transitionProperty: 'translate', playState: 'running', effect: { target, getTiming: () => ({ iterations: 1 }) }, ...more })
+  const social = createSocial({
+    disabled: () => off,
+    mount,
+    input: createMockInput(),
+    observer: () => ({ at: [0, 0, 0], forward: [0, 0, -1], yaw: 0 }),
+    candidates: () => [],
+    now: () => nowMs,
+    pollMs: 0,
+  })
+  const promptEl = piece(mount.query((e) => e.className === 'vw-social-prompt'))
+  for (const name of ['vw-city-status', 'vw-social-bark']) piece(mount.query((e) => e.className === name))
+  const dy = () => parseFloat(promptEl.style.getPropertyValue('--soc-dy')) || 0
+  const frames = (n) => { for (let i = 0; i < n; i++) { nowMs += 4; social.observeLocal([{ at: [0, 0, -30], yaw: Math.PI, seed: 4242, name: 'Neighbor' }]); social.frame(nowMs) } }
+  const tell = (record) => pending.push({ addedNodes: [], removedNodes: [], attributeName: null, oldValue: null, ...record })
+
+  frames(3)
+  const settled = { ...reads }
+  frames(100)
+  check(social.promptVisible && JSON.stringify(reads) === JSON.stringify(settled), `100 steady frames inside one refresh, the prompt up, read ${reads.rect - settled.rect} boxes, ${reads.query - settled.query} queries, ${reads.zoom - settled.zoom} zooms`)
+
+  const bar = piece(doc.createElement('div'))
+  bar.id = 'tools'
+  bar._rect = { left: 120, top: 670, right: 1160, bottom: 706, width: 1040, height: 36 }
+  doc.body.append(bar)
+  tell({ type: 'childList', target: doc.body, addedNodes: [Object.assign(bar, { nodeType: 1 })] })
+  frames(1)
+  check(696 + dy() <= 670, `a bar that appears lifts the prompt on the next frame (dy=${dy()}px)`)
+
+  bar._rect = { ...bar._rect, top: 620, bottom: 656 }
+  sizes([])
+  frames(1)
+  check(696 + dy() <= 620, `a bar that resizes is followed on the next frame (dy=${dy()}px)`)
+
+  bar._rect = { ...bar._rect, top: 600, bottom: 636 }
+  onView.get('resize')({})
+  frames(1)
+  check(696 + dy() <= 600, `a window resize measures again (dy=${dy()}px)`)
+
+  bar._rect = { ...bar._rect, top: 580, bottom: 616 }
+  onDoc.get('transitionend')({ type: 'transitionend', target: bar })
+  frames(1)
+  check(696 + dy() <= 580, `a transition that moves a piece measures again (dy=${dy()}px)`)
+
+  bar.remove()
+  tell({ type: 'childList', target: doc.body, removedNodes: [bar] })
+  frames(1)
+  check(dy() === 0, `a bar that leaves lets the prompt back down (dy=${dy()}px)`)
+
+  doc.body.append(bar)
+  tell({ type: 'childList', target: doc.body, addedNodes: [bar] })
+  frames(1)
+  bar._rect = { ...bar._rect, top: 560, bottom: 596 }
+  const before = { ...reads }
+  nowMs += SOCIAL_LAYOUT_MAX_AGE_MS
+  frames(1)
+  check(696 + dy() <= 560, `a move nothing told of is picked up within ${SOCIAL_LAYOUT_MAX_AGE_MS} ms (dy=${dy()}px)`)
+  check(reads.rect > before.rect && reads.query === before.query, `that re-reads boxes and queries nothing (${reads.query - before.query} queries)`)
+
+  doc.body.append(bar)
+  tell({ type: 'childList', target: doc.body, addedNodes: [bar] })
+  frames(1)
+  animations = [gliding(bar)]
+  onDoc.get('transitionrun')({ type: 'transitionrun', target: bar })
+  const followed = [540, 520, 500].every((top) => {
+    bar._rect = { ...bar._rect, top, bottom: top + 36 }
+    frames(1)
+    return 696 + dy() <= top
+  })
+  check(followed, `a piece sliding in a transition is followed frame by frame (dy=${dy()}px)`)
+  animations = []
+  onDoc.get('transitionend')({ type: 'transitionend', target: bar })
+  frames(1)
+  const rested = { ...reads }
+  frames(20)
+  check(JSON.stringify(reads) === JSON.stringify(rested), 'once it ends the frames read nothing again')
+
+  // Already under way when the prompt comes up: no event is left to hear.
+  off = true
+  frames(1)
+  off = false
+  animations = [gliding(bar)]
+  frames(2)
+  const midway = [480, 460].every((top) => {
+    bar._rect = { ...bar._rect, top, bottom: top + 36 }
+    frames(1)
+    return 696 + dy() <= top
+  })
+  check(midway, `a transition already running when the prompt appears is followed (dy=${dy()}px)`)
+  animations = [gliding(bar, { transitionProperty: undefined, effect: { target: bar, getTiming: () => ({ iterations: Infinity }) } })]
+  delete animations[0].transitionProperty
+  frames(2)
+  const pulsing = { ...reads }
+  frames(20)
+  check(JSON.stringify(reads) === JSON.stringify(pulsing), 'an endless animation on a piece does not keep it being read')
+  animations = []
+
+  // A resize and an insertion before the same frame.
+  frames(2)
+  sizes([])
+  const ask = piece(doc.createElement('div'))
+  ask.id = 'ask'
+  ask._rect = { left: 120, top: 420, right: 1160, bottom: 456, width: 1040, height: 36 }
+  doc.body.append(ask)
+  tell({ type: 'childList', target: doc.body, addedNodes: [Object.assign(ask, { nodeType: 1 })] })
+  frames(1)
+  check(696 + dy() <= 420, `a bar that arrives with a resize still to be read is seen (dy=${dy()}px)`)
+
+  // Ten seconds at 60 Hz: the backstop alone reads, at most once a period, and nothing is queried.
+  nowMs += SOCIAL_LAYOUT_MAX_AGE_MS
+  const one = { ...reads }
+  frames(1)
+  const perRead = reads.rect - one.rect
+  const long = { ...reads }
+  for (let i = 0; i < 600; i++) {
+    nowMs += 1000 / 60
+    social.observeLocal([{ at: [0, 0, -30], yaw: Math.PI, seed: 4242, name: 'Neighbor' }])
+    social.frame(nowMs)
+  }
+  const periods = 10_000 / SOCIAL_LAYOUT_MAX_AGE_MS
+  check(reads.query === long.query && reads.rect - long.rect <= periods * perRead && reads.zoom - long.zoom <= periods,
+    `600 frames at 60 Hz query nothing and read boxes at most ${periods} times (${(reads.rect - long.rect) / perRead} times)`)
+
+  social.destroy()
+  check(onDoc.size === 0 && onView.size === 0, 'destroy drops every page listener')
+  delete globalThis.MutationObserver
+  delete globalThis.ResizeObserver
 }
 
 // ── 3. Zero Key-Binding Collisions Against keys.ts ───────────────────────────

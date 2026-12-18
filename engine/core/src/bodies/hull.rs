@@ -778,6 +778,7 @@ impl Bodies {
         };
         let moved_by = scale(by, clear_frac);
         let most = GRADE * far * clear_frac;
+        self.list[at].prev_pose = None;
         self.list[at].pos = add(add(from, moved_by), [0.0, rise.clamp(-most, most), 0.0]);
         moved_by
     }

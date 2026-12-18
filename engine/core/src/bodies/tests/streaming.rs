@@ -1063,6 +1063,9 @@ fn far_streams_blocks_without_pinning_or_exceeding_sector_bits_cap() {
         Ground::downsample_cells_to_blocks4(&full_grass, 0, 0, 0, &mut ref_grass.region, &mut ref_grass.count);
         assert_eq!(grass_blocks.region.cells, ref_grass.region.cells);
         assert_eq!(grass_blocks.count, ref_grass.count);
+        g_grass.kept.insert(k_grass, (Kept::Cells(full_grass.into_boxed_slice()), 2));
+        assert!(g_grass.sample_sector_blocks4(k_grass, 0, 0, 0, true, &mut grass_blocks),
+            "a full cached voxel scan must spend the far work budget");
     }
 
     // 2. Running `Bodies::far()` on Phone tier must never set `pinned_box` or exceed `sector_bits_limit()`.
@@ -1220,14 +1223,14 @@ fn region_sector_city_span_is_lazy_on_warm_kept_and_memoized_per_column() {
     );
 }
 
-struct BayClearGuard;
+pub(super) struct BayClearGuard;
 impl Drop for BayClearGuard {
     fn drop(&mut self) {
         crate::bay::clear();
     }
 }
 
-fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
+pub(super) fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16)>) -> Vec<u8> {
     let span = 640i32;
     let gw = span / gstep + 1;
     let tstep = gstep;
@@ -1261,7 +1264,9 @@ fn make_test_bay_pack(gstep: i32, ground_y: i16, building: Option<([i32; 4], i16
         for w in [0i32, 4, wall, trim, style, ground_y as i32] {
             bytes.extend(w.to_le_bytes());
         }
-        for v in [[x0, z0, 7], [x1, z0, 7], [x1, z1, 7], [x0, z1, 7]] {
+        // Only the final vertex closes the ring (bit 2). Closing every
+        // vertex makes four zero-length sides and no building interior.
+        for v in [[x0, z0, 3], [x1, z0, 3], [x1, z1, 3], [x0, z1, 7]] {
             for c in v {
                 bytes.extend(c.to_le_bytes());
             }
@@ -2305,4 +2310,241 @@ fn bay_no_alloc_queries_across_many_edited_sectors_trigger_zero_fills() {
     assert_eq!(g.fills, 0, "Bay no-alloc queries + acoustics probe must perform 0 full-sector fills");
     assert_eq!(g.kept_cells_count(), 0, "Bay no-alloc queries must not populate 512 KB Ground::kept");
     assert!(g.sectors.is_empty(), "Bay no-alloc queries must not allocate 172 KB Sector::Bits slots");
+}
+
+/// #1924. Four radius-32 rockets at parked cars and the wall behind them.
+/// Count actual 120 Hz steps, not last_dt or busy() (which includes queued jobs).
+#[test]
+fn city_rocket_burst_keeps_time_with_165_awake_bodies() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 80, Some(([100, 300, 540, 510], 310)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 48, 165, 12_000);
+    let targets = [160, 265, 370, 475];
+    for x in targets {
+        living::tests::car(&mut b, [x - 21, 84, 269]);
+    }
+    let (mut peak, mut worst_blast, mut worst_tick) = (0, 0.0f64, 0.0f64);
+    for x in targets {
+        b.out.clear();
+        let start = std::time::Instant::now();
+        b.blast([x, 81, 286], 32, None, true);
+        worst_blast = worst_blast.max(start.elapsed().as_secs_f64());
+        let mut steps = 0;
+        for i in 0..30 {
+            peak = peak.max(b.list.iter().filter(|body| !body.asleep).count());
+            b.out.clear();
+            let start = std::time::Instant::now();
+            b.advance(if i == 4 { 0.1 } else { 1.0 / 30.0 });
+            worst_tick = worst_tick.max(start.elapsed().as_secs_f64());
+            steps += b.steps;
+        }
+        assert!(steps >= 127, "only {steps} of 128 steps at peak {peak}");
+    }
+    eprintln!("peak {peak}, worst blast {:.2} ms, tick {:.2} ms", worst_blast * 1000.0, worst_tick * 1000.0);
+    assert_eq!(peak, 165);
+    if !cfg!(debug_assertions) {
+        assert!(worst_blast.max(worst_tick) < 0.1);
+    }
+}
+
+/// A second after ignition the burnt supports used to trigger a synchronous
+/// 160 × 224 × 160 region gather and solve inside a single mover reply.
+#[test]
+fn burnt_supports_schedule_a_sliced_check() {
+    let mut b = Bodies::new();
+    let y = city::ground(X, Z) + 150;
+    let mut runs = Vec::new();
+    for z in Z..Z + 12 {
+        runs.push(Run { x0: X, x1: X + 12, y, z, kind: kind(crate::kinds::ROOFING, OWN) });
+        runs.push(Run { x0: X, x1: X + 12, y: y + 1, z, kind: kind(BRICK, OWN) });
+        for x in X..X + 12 {
+            b.fire.alight.insert([x, y, z], 11);
+        }
+    }
+    b.ground.push(Edit::Runs(runs), false, None);
+    // A saturated queue must not turn the check back into a synchronous
+    // solve, even if the final flames disappear before a slot opens.
+    for i in 0..b.support_job_limit() {
+        b.enqueue_support_job([X + 500 + 200 * i as i32, y, Z], SETTLE, None);
+    }
+    for _ in 0..11 {
+        b.burn(0.1);
+    }
+    assert_eq!(b.support_jobs[0].low(), [X + 500, y, Z]);
+    assert_eq!(b.support_jobs.len(), b.support_job_limit());
+    b.support_jobs.clear();
+    b.burn(0.1);
+    assert_eq!(b.support_jobs.len(), 1);
+    assert!(b.ground.solid(X, y + 1, Z));
+    for _ in 0..90 {
+        b.advance(1.0 / 30.0);
+        if b.support_jobs.is_empty() {
+            assert!(!b.ground.solid(X, y + 1, Z), "unsupported bricks stayed in the air");
+            return;
+        }
+    }
+    panic!("fire support check never completed");
+}
+
+#[test]
+fn cold_bay_blast_matches_full_sectors_across_seams_and_repairs() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 60, Some(([192, 192, 380, 380], 190)));
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+    let mut cold = Bodies::new();
+    let mut full = Bodies::new();
+    let at = [192, 68, 192];
+    for b in [&mut cold, &mut full] {
+        b.set_budget(Tier::Desktop, 48, 180, 12000);
+    }
+    for x in 2..=3 {
+        for z in 2..=3 {
+            for y in 0..=2 { full.ground.keep([x, y, z]); }
+        }
+    }
+    assert_ne!(full.ground.kind(214, 90, 214), 0, "fixture needs a solid wall");
+    for y in 66..=120 {
+        // Well inside the building, compare the fast wall column with
+        // the independent point query before the wall is damaged.
+        assert_eq!(full.ground.kind(214, y, 214), crate::bay::kind_single(214, y, 214));
+    }
+    cold.blast(at, 32, None, true);
+    full.blast(at, 32, None, true);
+    assert_eq!(cold.out, full.out);
+    assert!(!cold.list.is_empty(), "fixture must throw debris");
+    assert_eq!(cold.fire.alight, full.fire.alight);
+    assert!(cold.ground.kept_cells_count() < full.ground.kept_cells_count());
+    assert!(!cold.support_jobs.is_empty());
+    for x in (144..=240).step_by(3) {
+        for z in (144..=240).step_by(3) {
+            for y in (20..=116).step_by(3) {
+                let want = full.ground.kind(x, y, z);
+                assert_eq!(cold.ground.solid(x, y, z), want != 0, "{x},{y},{z}");
+                assert_eq!(cold.ground.kind(x, y, z), want, "{x},{y},{z}");
+            }
+        }
+    }
+    // A warm gather needs fewer slices. Finish both gathers before the
+    // same simulated instant so released pieces meet the same moving debris.
+    for b in [&mut cold, &mut full] {
+        for job in &mut b.support_jobs {
+            for _ in 0..128 {
+                if !job.needs_gather() { break; }
+                Bodies::gather_support_job_slice(job, &mut b.ground, 1, 24, false, false);
+            }
+            assert!(!job.needs_gather());
+        }
+    }
+    for tick in 0..1800 {
+        if cold.busy() == 0 && full.busy() == 0 { break; }
+        for b in [&mut cold, &mut full] {
+            b.out.clear();
+            b.advance(1.0 / 30.0);
+        }
+        assert!(cold.out == full.out, "different collapse on tick {tick}");
+    }
+    assert_eq!((cold.busy(), full.busy()), (0, 0));
+    for x in (144..=240).step_by(4) {
+        for z in (144..=240).step_by(4) {
+            for y in (20..=116).step_by(4) {
+                assert_eq!(cold.ground.kind(x, y, z), full.ground.kind(x, y, z), "{x},{y},{z}");
+            }
+        }
+    }
+    let repair = Run { x0: 189, x1: 196, y: 68, z: 192, kind: kind(WOOD, OWN) };
+    cold.ground.push(Edit::Runs(vec![repair]), false, None);
+    for x in 189..196 {
+        assert_eq!(cold.ground.kind(x, 68, 192), repair.kind);
+        assert!(cold.ground.fuel(x, 68, 192));
+    }
+    cold.ground.forget_all();
+    assert!(cold.ground.blast_patch.is_none());
+}
+
+#[test]
+fn voronoi_runs_match_cell_choices_including_negative_coordinates() {
+    for apart in [CHUNK, PART] {
+        let mut grid = VoronoiGrid::new(apart);
+        for y in (-48..48).step_by(5) {
+            for z in (-70..70).step_by(7) {
+                let mut x = -149;
+                while x < 150 {
+                    let (key, end) = grid.run([x, y, z], 150);
+                    assert!(end > x && end <= 150);
+                    for i in x..end { assert_eq!(key, grid.nearest([i, y, z])); }
+                    x = end;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn resting_rows_match_individual_queries_for_air_leaves_and_solid_fuels() {
+    let mut g = Ground::new();
+    let y = city::ground(X, Z) + 120;
+    let x0 = X & !63;
+    let rows = (0..64).map(|i| Run {
+        x0: x0 + i, x1: x0 + i + 1, y, z: Z,
+        kind: [0, kind(WOOD, OWN), kind(LEAVES, OWN), kind(BRICK, OWN), kind(GRASS, OWN)][i as usize % 5],
+    }).collect();
+    g.push(Edit::Runs(rows), false, None);
+    let key = [x0 >> 6, y >> 6, Z >> 6];
+    g.keep(key);
+    assert!(!g.sectors.contains_key(&key));
+    let uniform = [key[0] + 1, key[1], key[2]];
+    for (k, want) in [(0, 0), (kind(LEAVES, OWN), 0), (kind(WOOD, OWN), u64::MAX)] {
+        g.kept.insert(uniform, (Kept::Same(k), 0));
+        assert_eq!(g.stopping_row(x0 + 64, y, Z), Some(want));
+    }
+    let kept = g.stopping_row(x0, y, Z).expect("a kept row needs no per-cell queries");
+    assert!(!g.sectors.contains_key(&key));
+    g.slot(key);
+    let bits = g.stopping_row(x0, y, Z).unwrap();
+    assert_eq!(kept, bits);
+    for i in 0..64 {
+        assert_eq!(bits >> i & 1 != 0, g.stops(x0 + i, y, Z));
+    }
+}
+
+#[test]
+fn large_pour_keeps_fire_and_tracked_rubble_with_their_slice() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let mut b = Bodies::new();
+    let y = 120;
+    let lo = [X, y, Z];
+    let hi = [X + 64, y + 1, Z + 33];
+    b.ground.push(Edit::Runs((Z - 4..Z + 37).map(|z| Run {
+        x0: X - 4, x1: X + 68, y: y - 1, z, kind: kind(BRICK, OWN),
+    }).collect()), false, None);
+    let body = Body::new(1, vec![kind(WOOD, OWN); 64 * 33], [64, 1, 33], lo).seat(b.origin);
+    let last = [X + 63, y, Z + 32];
+    b.fire.laying.extend([lo, last]);
+    b.capturing_sbv_rubble = true;
+    b.pour(&body, lo, hi, None);
+    b.capturing_sbv_rubble = false;
+    assert!(b.fire.laying.is_empty());
+    assert!(b.rubble_stamp_pending.is_empty());
+    assert_eq!(b.busy(), 1);
+    b.lay_spilt(HEAPS * 6);
+    assert_eq!(b.fire.settled, [lo]);
+    assert_eq!(b.rubble_stamp_pending.iter().map(|r| r.x1 - r.x0).sum::<i32>(), HEAPS as i32);
+    b.lay_spilt(HEAPS);
+    assert_eq!(b.fire.settled, [lo, last]);
+    assert_eq!(b.rubble_stamp_pending.iter().map(|r| r.x1 - r.x0).sum::<i32>(), 64 * 33);
+    assert!(!b.capturing_sbv_rubble);
+    assert_eq!(b.busy(), 0);
 }

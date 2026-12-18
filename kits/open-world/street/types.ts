@@ -166,6 +166,11 @@ export const DRIVEN = 2600
 export const PARKED = DEVICE === 'phone' ? 2200 : 2800
 export const CURVE = 60
 export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : STREET_MESH_DIST
+/**
+ * Whether a vehicle `d` cells off is near enough to draw (`most`), with a tenth more for one already drawn: one that keeps
+ * pace with the player at the line blinked in and out of a clear view, up to five times a minute (#1924).
+ */
+export const nearEnough = (d: number, most: number, drawn: boolean): boolean => d < (drawn ? most * 1.1 : most)
 export const TRANSIT_DRAWN = DEVICE === 'phone' ? 2000 : 2400
 export const BROADWAY_BORE_WAY = 8921175
 export const TRAFFIC_DRIVEN = DEVICE === 'phone' ? 1450 : DRIVEN
@@ -192,6 +197,8 @@ export const GRID_END = 60
 export const GRID_HALF_L = 26
 export const GRID_HALF_W = 12.5
 export const ASPHALT_TOP = 6
+/** What the core lays a pavement in (`top_at`): concrete in its own grey. A road's concrete and a yard's are other greys, so all of it is asked. */
+export const PAVEMENT_TOP = 1543
 export const RACE_ROAD_REACH = 50
 export const RACE_MARSHAL_REACH = 1500
 export const RACE_WRECK_LINE = 45

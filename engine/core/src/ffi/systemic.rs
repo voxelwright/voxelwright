@@ -11,7 +11,7 @@ use crate::*;
 pub extern "C" fn bodies_carve_sphere(body_id: u32, x: f32, y: f32, z: f32, r: f32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.carve_sphere(body_id, [x, y, z], r);
+        b.counted(|b| b.carve_sphere(body_id, [x, y, z], r));
         b.out.len()
     })
 }
@@ -31,7 +31,7 @@ pub extern "C" fn bodies_carve_capsule(
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.carve_capsule(body_id, [ax, ay, az], [bx, by, bz], r);
+        b.counted(|b| b.carve_capsule(body_id, [ax, ay, az], [bx, by, bz], r));
         b.out.len()
     })
 }
@@ -51,7 +51,7 @@ pub extern "C" fn bodies_carve_plane(
 ) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.carve_plane(body_id, [px, py, pz], [nx, ny, nz], thick);
+        b.counted(|b| b.carve_plane(body_id, [px, py, pz], [nx, ny, nz], thick));
         b.out.len()
     })
 }
@@ -180,7 +180,7 @@ pub extern "C" fn bodies_cleave(
     INSTANCE.with_borrow_mut(|i| {
         let out_len = {
             let b = begin_out(i);
-            b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]);
+            b.counted(|b| b.cleave_wedge([ex, ey, ez], [nx, ny, nz], [e1x, e1y, e1z], [e2x, e2y, e2z], theta, reach, [sx, sy, sz]));
             b.out.len() as i32
         };
         prune_phone_ground_edits(i);
@@ -296,14 +296,14 @@ pub extern "C" fn ballistics_fire(caliber: u32, ox: f32, oy: f32, oz: f32, dx: f
         6 => ballistics::Caliber::Sniper338,
         _ => ballistics::Caliber::Rifle556,
     };
-    INSTANCE.with_borrow_mut(|i| moving(i).ballistics_fire(cal, [ox, oy, oz], [dx, dy, dz]))
+    INSTANCE.with_borrow_mut(|i| moving(i).counted(|b| b.ballistics_fire(cal, [ox, oy, oz], [dx, dy, dz])))
 }
 
 /// Spawns an occluded delayed blast shockwave and directional shrapnel at `(x, y, z)`.
 /// Returns the number of active shockwaves.
 #[unsafe(no_mangle)]
 pub extern "C" fn shockwave_blast(x: f32, y: f32, z: f32, radius: f32, pressure: f32, shrapnel: u32) -> usize {
-    INSTANCE.with_borrow_mut(|i| moving(i).shockwave_blast([x, y, z], radius, pressure, shrapnel))
+    INSTANCE.with_borrow_mut(|i| moving(i).counted(|b| b.shockwave_blast([x, y, z], radius, pressure, shrapnel)))
 }
 
 /// Fires a continuous multi-bounce thermal laser/beam from `(ox, oy, oz)` along `(dx, dy, dz)` with `power` for `dt` s.
@@ -322,7 +322,7 @@ pub extern "C" fn beams_fire(
 ) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.beams_fire([ox, oy, oz], [dx, dy, dz], power, dt)
+        b.counted(|b| b.beams_fire([ox, oy, oz], [dx, dy, dz], power, dt))
     })
 }
 

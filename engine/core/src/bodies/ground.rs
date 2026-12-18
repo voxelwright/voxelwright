@@ -20,6 +20,69 @@ fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx:
     }
 }
 
+/// A short-lived read-through for the rubble and sparks of this one blast.
+/// Only cold sectors without fine edits are clipped. Bit i says that the corresponding
+/// sector of the 3×3×3 neighbourhood was sampled throughout the cached ball.
+pub(super) struct BlastPatch {
+    centre: [i32; 3],
+    radius: i32,
+    valid: u32,
+    cells: Vec<Kind>,
+}
+
+impl BlastPatch {
+    fn bit(&self, key: [i32; 3]) -> u32 {
+        let [x, y, z] = [0, 1, 2].map(|i| key[i] - (self.centre[i] >> 6) + 1);
+        1 << (x + 3 * z + 9 * y)
+    }
+
+    pub(super) fn get(&self, x: i32, y: i32, z: i32) -> Option<Kind> {
+        let [dx, dy, dz] = [x.wrapping_sub(self.centre[0]), y.wrapping_sub(self.centre[1]), z.wrapping_sub(self.centre[2])];
+        let r = self.radius;
+        if dx.unsigned_abs() > r as u32 || dy.unsigned_abs() > r as u32 || dz.unsigned_abs() > r as u32
+            || dx * dx + dy * dy + dz * dz > r * r || self.valid & self.bit([x >> 6, y >> 6, z >> 6]) == 0 {
+            return None;
+        }
+        let n = 2 * r + 1;
+        Some(self.cells[(dx + r + n * (dz + r + n * (dy + r))) as usize])
+    }
+
+    fn apply_rows(&mut self, rows: &[Run]) {
+        let r = i64::from(self.radius);
+        let n = 2 * r + 1;
+        let [cx, cy, cz] = self.centre.map(i64::from);
+        for row in rows {
+            let y = i64::from(row.y) - cy + r;
+            let z = i64::from(row.z) - cz + r;
+            if !(0..n).contains(&y) || !(0..n).contains(&z) { continue; }
+            let x0 = (i64::from(row.x0) - cx + r).max(0);
+            let x1 = (i64::from(row.x1) - cx + r).min(n);
+            if x0 < x1 {
+                let base = n * (z + n * y);
+                self.cells[(base + x0) as usize..(base + x1) as usize].fill(crate::scratch::plain(row.kind));
+            }
+        }
+    }
+
+    fn copy(&mut self, key: [i32; 3], cells: &[Kind]) {
+        let r = self.radius;
+        let n = 2 * r + 1;
+        let [x, y, z] = [0, 1, 2].map(|i| key[i] * 64 - self.centre[i] + r);
+        let x0 = x.max(0);
+        let x1 = (x + 64).min(n);
+        if x0 >= x1 { return; }
+        self.valid |= self.bit(key);
+        let len = (x1 - x0) as usize;
+        for iy in y.max(0)..(y + 64).min(n) {
+            for iz in z.max(0)..(z + 64).min(n) {
+                let from = at_cell((x0 - x) as usize, (iy - y) as usize, (iz - z) as usize);
+                let to = (x0 + n * (iz + n * iy)) as usize;
+                self.cells[to..to + len].copy_from_slice(&cells[from..from + len]);
+            }
+        }
+    }
+}
+
 impl Ground {
     /// Conservative overlay invalidation. A fitted front must yield to the
     /// actual edited cells, even for a hole between its mounting points.
@@ -88,6 +151,7 @@ impl Ground {
 
     pub fn new() -> Self {
         Ground {
+            blast_patch: None,
             confirmed: Default::default(),
             predicted: Default::default(),
             edits: Vec::new(),
@@ -579,7 +643,7 @@ impl Ground {
         let scratch_bytes = self.scratch.cells.capacity() * std::mem::size_of::<Kind>()
             + self.scratch.fine.capacity() * std::mem::size_of::<[Kind; 512]>()
             + self.scratch.fine_of.capacity() * 16;
-        cells_bytes + map_bytes + scratch_bytes
+        cells_bytes + map_bytes + scratch_bytes + self.blast_patch.as_ref().map_or(0, |p| p.cells.capacity() * size_of::<Kind>())
     }
 
     /// Total number of entries in `Ground::kept` (both `Kept::Cells` and `Kept::Same`, #541).
@@ -729,6 +793,7 @@ impl Ground {
         if lo[0] >= hi[0] || lo[1] >= hi[1] || lo[2] >= hi[2] {
             return;
         }
+        self.blast_patch = None;
         self.edit_gen = self.edit_gen.saturating_add(1);
         if self.recent_mutations.len() >= MUTATION_LOG_CAP {
             if let Some((evicted_gen, _, _, _)) = self.recent_mutations.pop_front() {
@@ -1126,6 +1191,12 @@ impl Ground {
             _ => self.forget_kept(b.0, b.1),
         }
         let is_fill = !last || edit_is_fill(&e);
+        // The immediate heap can put rows back before ignition.
+        let patch = self.blast_patch.take().filter(|_| last).and_then(|mut patch| {
+            let (Edit::Rows(rows) | Edit::Runs(rows)) = &e else { return None };
+            patch.apply_rows(rows);
+            Some(patch)
+        });
         self.insert_edit_record(at, e, ours, b);
         // Sectors are made again from this index, without what is confirmed in them. One that refused the edit for
         // what it holds would take it then, so it is not told of it.
@@ -1134,6 +1205,7 @@ impl Ground {
         }
         self.push_latest(b);
         self.record_mutation(is_fill, b);
+        self.blast_patch = patch;
     }
 
     /// Takes back the last edit: the sectors it reached are forgotten again.
@@ -1568,9 +1640,21 @@ impl Ground {
         self.store_with_protect(key, None);
     }
 
+    // A cold blast visits dozens of 64³ sectors. A bitwise reduction lets
+    // Wasm scan several cells at once, without a branch on every cell.
+    pub(super) fn note_charges(&mut self) {
+        if !self.charged {
+            self.charged = charged(self.scratch.cells.iter().fold(0, |bits, k| bits | k));
+        }
+    }
+
     pub(super) fn store_with_protect(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
+        self.note_charges();
+        self.store_scanned(key, protect_box);
+    }
+
+    fn store_scanned(&mut self, key: [i32; 3], protect_box: Option<([i32; 3], [i32; 3])>) {
         let first = self.scratch.cells[0];
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
         let uniform = self.scratch.cells.iter().all(|&k| k == first);
         if !uniform {
             if let Some((Kept::Cells(existing), stamp)) = self.kept.get_mut(&key) {
@@ -1675,7 +1759,7 @@ impl Ground {
             fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
         }
         let first = self.scratch.cells[0];
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        self.note_charges();
         if self.scratch.cells.iter().all(|&c| c == first) {
             self.kept.insert(key, (Kept::Same(first), self.asked));
             if self.kept.len() > self.keep_limit.saturating_mul(8).max(64) {
@@ -1897,6 +1981,7 @@ impl Ground {
         let sz0 = lo[2].div_euclid(s);
         let sz1 = (hi[2] - 1).div_euclid(s);
 
+        let mut patch: Option<BlastPatch> = None;
         let in_protect = |k: [i32; 3]| {
             protect_box.is_some_and(|(plo, phi)| {
                 k[0] >= plo[0] && k[0] <= phi[0] && k[1] >= plo[1] && k[1] <= phi[1] && k[2] >= plo[2] && k[2] <= phi[2]
@@ -2045,7 +2130,22 @@ impl Ground {
 
                     // Otherwise populate `self.scratch.cells` from `kept` or `fill_of`.
                     let was_kept = self.kept.contains_key(&key);
-                    if let Some((kept, st)) = self.kept.get_mut(&key) {
+                    let clipped = !was_kept && skip_glass_only && (6..=32).contains(&radius)
+                        && crate::bay::on() && !crate::podium::on() && !self.sectors.contains_key(&key)
+                        && !self.confirmed.holds(&key) && !self.scratch.fine_detail
+                        && record_at == Some(self.edits.len())
+                        && self.sector_edits.get(&key).is_none_or(|ids| {
+                            ids.iter().all(|&i| !matches!(self.edits[i as usize], Edit::Fine(..)))
+                        });
+                    if clipped {
+                        self.scratch.start(sx, sy, sz, 0);
+                        super::stats::built_a_sector();
+                        crate::bay::make_clipped(&mut self.scratch, Some((at, max_non_glass_r2 as i32)));
+                        if let Some(ids) = self.sector_edits.get(&key) {
+                            for &i in ids { crate::apply_l0(&mut self.scratch, &self.edits[i as usize]); }
+                            self.note_charges();
+                        }
+                    } else if let Some((kept, st)) = self.kept.get_mut(&key) {
                         self.asked += 1;
                         *st = self.asked;
                         self.scratch.start_raw(sx, sy, sz, 0);
@@ -2060,7 +2160,7 @@ impl Ground {
                         } else {
                             fill_of(&mut self.scratch, sx, sy, sz, 0, std::iter::empty());
                         }
-                        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+                        self.note_charges();
                     }
 
                     let mut changed = false;
@@ -2080,7 +2180,16 @@ impl Ground {
                                 continue;
                             }
                             let row = at_cell(0, y, z);
-                            for x in x0..x1 {
+                            let (start, end) = if clipped {
+                                let left = max_non_glass_r2 - dyz2;
+                                if left < 0 { continue; }
+                                let dx = (left as f32).sqrt() as i32;
+                                let mid = at[0] - x_base;
+                                ((mid - dx).max(0) as usize, (mid + dx + 1).clamp(0, s) as usize)
+                            } else {
+                                (x0, x1)
+                            };
+                            for x in start..end {
                                 let kind = self.scratch.cells[row + x];
                                 if kind == 0 {
                                     continue;
@@ -2102,27 +2211,31 @@ impl Ground {
                         }
                     }
 
-                    if record_at.is_some() {
-                        if changed {
-                            // Only store in `kept` if already kept, uniform, or inside the upcoming `release_in` box,
-                            // so outer glass-only sectors never evict hot inner sectors on phone (`keep_limit = 16`).
+                    // Smaller blasts get a brick check immediately after the carve.
+                    // Retain the whole sampled ball there, falling back to a scalar
+                    // query only at the corners of the brick crop. Large charges
+                    // need just the ignition ball. Neither radius exceeds 48.
+                    let patch_radius = if radius <= 24 { (max_non_glass_r2 as f32).sqrt() as i32 } else { radius.saturating_mul(3) / 2 };
+                    if clipped && d2_box <= i64::from(patch_radius).pow(2) {
+                        let r = patch_radius;
+                        patch.get_or_insert_with(|| BlastPatch {
+                            centre: at, radius: r, valid: 0, cells: vec![0; (2 * r + 1).pow(3) as usize],
+                        }).copy(key, &self.scratch.cells);
+                    }
+                    if record_at.is_some() && !clipped {
+                        // Cold cells were scanned for charges before clearing.
+                        // Keep outer glass-only sectors only if uniform, so they
+                        // cannot evict the upcoming support box on a phone.
+                        if !was_kept || changed {
                             let first = self.scratch.cells[0];
-                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
-                            if uniform || was_kept || in_protect(key) {
-                                self.store_with_protect(key, protect_box);
+                            if was_kept || in_protect(key) || self.scratch.cells.iter().all(|&k| k == first) {
+                                self.store_scanned(key, protect_box);
                             }
-                            if self.sectors.contains_key(&key) {
-                                let cells_tmp = std::mem::take(&mut self.scratch.cells);
-                                self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
-                                self.scratch.cells = cells_tmp;
-                            }
-                        } else if !was_kept {
-                            // Cache uniform (zero-cost) or protected release-box sectors so `release_in` gets cache hits.
-                            let first = self.scratch.cells[0];
-                            let uniform = self.scratch.cells.iter().all(|&k| k == first);
-                            if uniform || in_protect(key) {
-                                self.store_with_protect(key, protect_box);
-                            }
+                        }
+                        if changed && self.sectors.contains_key(&key) {
+                            let cells_tmp = std::mem::take(&mut self.scratch.cells);
+                            self.sync_sector_after_clear(key, &cells_tmp, x0, x1, y0, y1, z0, z1);
+                            self.scratch.cells = cells_tmp;
                         }
                     }
                 }
@@ -2133,6 +2246,7 @@ impl Ground {
             self.insert_edit_record(insert_at, edit, false, (lo, hi));
             self.push_latest((lo, hi));
             self.record_mutation(!last, (lo, hi));
+            self.blast_patch = patch;
         }
     }
 

@@ -125,14 +125,14 @@ try {
       CHAR_SHADOW: CHAR_SHADOW_WGSL,
       CHAR_GI_PROBE: CHAR_GI_PROBE_WGSL,
       // The road's marks with stand-ins for the march's uniforms they read (g: the frame, looks: the palette).
-      MARKS: ASPHALT_LOOK_WGSL + 'const SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
+      MARKS: ASPHALT_LOOK_WGSL + 'const FAST_SHADE = false;\nconst SHADE_CUT: u32 = 0u;\nconst ROAD_UNIT = 1.0;\nvar<private> tally: u32 = 0u;\n'
         + 'struct MarkG { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }\n@group(0) @binding(0) var<uniform> g: MarkG;\n'
         + 'struct MarkLooks { palette: array<vec4f, 64> }\n@group(0) @binding(1) var<uniform> looks: MarkLooks;\n' + MARKS,
     }
 
     // A street's own surfacing (#1418), drawn by the real MARKS from real records at San Francisco's coordinates. Each
     // probe is one look at a named point; what it must read is what a driver must get.
-    async function streetReadback(device) {
+    async function streetReadback(device, fast = false) {
       const X = 518000, Z = 664000
       const { ROAD_STENCILS: W, ROAD_IRON: I } = await import('/page/road-markings.ts')
       const style = (kind, payload = 0, ceiling = 0) => (kind | ceiling << 8 | payload << 24) | 0
@@ -225,6 +225,11 @@ try {
       probe('U-turn', x - 1, 0); probe('divider', x + 40, 1); probe('gap at joint', x + 40, 0)
       seg(x, 0, x + 20, 0, style(S.repair, 8))
       probe('renewed', x + 10, 1)
+      // At a grazing angle this pixel reaches a crossing 26 cells away. The
+      // next 3.2 m bin excludes it, but the surrounding coarse square has it.
+      const edge = Math.ceil((X + heap + 2048 + 500) / 256) * 256 + 64 - X
+      seg(edge - 26, -40, edge - 26, 40, S.crossLines)
+      probe('glancing crossing', edge + 0.2, 0, { across: 1.2, tall: 4, run: 160 })
       // Equal rainfall on bare tarmac, a white stop, and the two coatings.
       for (const name of ['red', 'green', 'stop', 'bare', 'boundary', 'inside cycle lane']) {
         const p = [...probes[names.get(name)]]
@@ -238,7 +243,8 @@ try {
       for (let id = 1; id <= 7; id++) for (let j = 0; j < 48; j++) for (let i = 0; i < 48; i++)
         probes.push([i * 0.5 - 11.75, (j + 0.5) / 48, id === W.bicycle ? 18 : id >= W.straight ? 28 : 24, 0, 0, 0, id, 0])
 
-      const code = `const SHADE_CUT: u32 = 0u;
+      const code = `const FAST_SHADE = ${fast};
+        const SHADE_CUT: u32 = 0u;
         const ROAD_UNIT = 1.0;
         var<private> tally: u32;
         struct Frame { fog: vec4f, fogTint: vec4f, sea: f32, pixel: f32 }
@@ -292,7 +298,15 @@ try {
       const bare = read('bare'), must = (ok, what) => { if (!ok) errors.push(what) }
       const isBare = (name) => { const r = read(name); return r.rgb.every((c) => Math.abs(c - 0.13) < 1e-5) && r.lens === 0 && r.beads === 0 }
       must(out.every(Number.isFinite), 'a probe is not a number')
+      must(read('glancing crossing').beads > 0.01, 'wide footprint loses the crossing across a fine bin edge')
       must(isBare('bare') && bare.lift === 1 && bare.gloss === 0, 'unmarked road is changed')
+      if (fast) {
+        must(isBare('repair'), 'Min should skip procedural tar and repair shading')
+        must(read('divider').beads > 0.9 && read('gap at joint').beads === 0, 'Min lost the beaded divider or filled its gap')
+        must(read('stop').lum > 0.5 && isBare('gap') && !isBare('dash again'), 'Min lost a stop bar or crossing')
+        must(read('rail').lum > 0.2 && read('rail').beads === 0, 'Min lost the steel rails')
+        return { errors }
+      }
       for (const name of Object.keys(sites)) {
         must(!isBare(name), `${name} draws nothing`)
         must(isBare(`${name} rails`), `${name} is drawn on concrete (railsOnly)`)
@@ -402,6 +416,7 @@ try {
       // camera, then take away one cell at a rounding boundary where a
       // simple "near grade" test would incorrectly pave the cut.
       const roadModule = device.createShaderModule({ code: VIS_PACK_WGSL + GTAO_WGSL + ASPHALT_LOOK_WGSL + asphaltWetWgsl(true) + `
+        const FAST_SHADE = false;
         const SHADE_CUT = 0u;
         var<private> tally: u32;
         struct Frame { eye: vec3f, sea: f32, fog: vec4f, fogTint: vec4f, pixel: f32 }
@@ -434,12 +449,18 @@ try {
           let normal = vec3f(0.0, 1.0, 0.0);
           let sampleXZ = array<vec2f, 8>(vec2f(32.3, 6.3), vec2f(55.0, 1.0), vec2f(55.0, 7.0), vec2f(71.0, 60.0),
             vec2f(45.0, 9.0), vec2f(45.4, 9.0), vec2f(55.0, -3.0), vec2f(55.0, 0.0))[lane];
-          let finishWalk = sidewalkLook(vec3f(0.18), vec3f(sampleXZ.x, 6.0, sampleXZ.y + 5.0), -normal, 4.0, normal, 1.0);
+          let walkEye = vec3f(sampleXZ.x, 6.0, sampleXZ.y + 5.0);
+          let finishWalk = sidewalkLook(vec3f(0.18), walkEye, -normal, 4.0, normal, 1.0, false);
+          let minWalk = sidewalkLook(vec3f(0.18), walkEye, -normal, 4.0, normal, 1.0, true);
+          result[328u + lane] = vec4f(minWalk.colour, minWalk.face.y);
           result[296u + lane] = vec4f(finishWalk.colour, finishWalk.face.y);
           let depth = select(12.0, 62.0, lane >= 4u);
           let curb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
-            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6));
+            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), false);
           result[320u + lane] = vec4f(curb.colour, curb.face.z);
+          let minCurb = sidewalkLook(vec3f(0.18), vec3f(55.0, 4.0, 1.8), vec3f(0.0, -0.6, 0.8),
+            4.0, vec3f(0.0, 0.0, -1.0), -8.0 * (1.0 + depth) - depth / (64.0 * 0.6), true);
+          result[336u + lane] = vec4f(minCurb.colour, minCurb.face.z);
           result[304u + lane] = vec4f(walk.xy, surfaceNormal(packVis0W(0x0607u, 0u, 3u, true, false, 0u), walk.y).x, 0.0);
           // The film must still be there on a fine cap and across the
           // change of LOD, independent of the grade correction channel.
@@ -517,7 +538,7 @@ try {
       const lines = device.createBuffer({ size: marks.byteLength + walk.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(lines, 0, marks)
       device.queue.writeBuffer(lines, marks.byteLength, walk)
-      const size = 328 * 16
+      const size = 344 * 16
       const output = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
       const copy = device.createBuffer({ size, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST })
       const command = device.createCommandEncoder()
@@ -536,11 +557,15 @@ try {
       const errors = []
       if (!hits.every(Number.isFinite)) errors.push('non-finite road depth, slope or finish sample')
       if (!(hits[4 * 324] < 0.6 * hits[4 * 320] && hits[4 * 320 + 3] < -0.9)) errors.push('curb loses contact shadow or exposes voxel normals')
+      if (!(hits[4 * 340] < 0.6 * hits[4 * 336] && hits[4 * 336 + 3] < -0.9)) errors.push('Min loses curb contact shadow or exposes voxel normals')
       for (let i = 312; i < 320; i++) {
         const [film, diffuse, dry, other] = hits.subarray(4 * i, 4 * i + 4)
         if (!(film > 0.5 && film < 1 && film === hits[4 * 312] && diffuse < 0.6 && dry === 0 && other === 0))
           errors.push('soaked paving loses its film with distance or wets another material')
       }
+      const minWalk = hits.subarray(328 * 4)
+      if (!(minWalk[0] > 0.55 && minWalk[1] > 0.22 && minWalk[2] < 0.06)) errors.push('Min loses the amber landing')
+      if (!(minWalk[4] > minWalk[5] * 4 && minWalk[8] < minWalk[9] * 1.4)) errors.push('Min loses red curb paint or spreads it onto the walking lane')
       const w = hits.subarray(296 * 4)
       if (!(w[0] > 0.55 && w[1] > 0.22 && w[2] < 0.06)) errors.push('missing amber landing')
       if (!(w[4] > w[5] * 4 && w[8] < w[9] * 1.4)) errors.push('curb paint absent or spread onto the walking lane')
@@ -587,6 +612,7 @@ try {
       }
       copy.unmap()
       const street = await streetReadback(device)
+      const minStreet = await streetReadback(device, true)
       const reports = await Promise.race([
         Promise.all(Object.entries(snippets).map(async ([label, code]) => {
           device.pushErrorScope('validation')
@@ -599,7 +625,7 @@ try {
         })),
         device.lost.then(({ reason, message }) => { throw new Error(`WebGPU device lost (${reason}): ${message}`) }),
       ])
-      return [...reports, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }, { label: 'Street coatings, stencils, lane wear, repairs and iron readback', ...street }]
+      return [...reports, { label: 'Min road paint and rails', ...minStreet }, { label: 'Road depth, slope, grain, reflectors and crater readback', errors }, { label: 'Street coatings, stencils, lane wear, repairs and iron readback', ...street }]
     } finally {
       device.destroy()
     }

@@ -13,6 +13,8 @@ impl Bodies {
         rest_budget: &mut usize,
         timer: &mut StepTimer,
     ) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("after solver");
         let origin = self.origin;
         // Drop un-triggered speculative candidates so they never pollute `touched`, `footing`, `holds`,
         // `STRUCK`, `knock`, or `ManifoldCache`; mark pushed speculative impacts as real contact (`apart = 0`).

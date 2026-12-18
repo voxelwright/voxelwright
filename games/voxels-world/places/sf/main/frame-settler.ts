@@ -184,12 +184,18 @@ export async function runFrameBurst(
   }
 }
 
+// Moonlight contributes little direct light. While moving on Min, spend a quarter
+// of the shadow budget on the 40 cm and coarser maps. At rest the fine maps refill.
+export function moonShadowFloor(moving: boolean, fastShade: boolean, day: number, fixed: number | null): number {
+  return moving && fastShade && day < 0.05 && fixed === null ? 2 : 0
+}
+
 export interface GpuQueueFence {
   readonly queue: QueueSample
   readonly inFlight: number
   readonly waitMs: number | null
   readonly sunRoom: SunRoomStats
-  sunMost(budget: number, moving: boolean): number
+  sunMost(budget: number, moving: boolean, fastShade?: boolean, shadowFloor?: number): number
   blocked(): boolean
   resetFence(): void
   noteSubmitted(): void
@@ -207,8 +213,9 @@ export function createGpuQueueFence(
   device: GPUDevice,
   phone: boolean,
 ): GpuQueueFence {
+  // `?gpuCap=2` or `3` caps the frames in flight anywhere, `0` lifts a phone's cap of 2 (3 is for benchmarking).
   const cap = query.get('gpuCap')
-  const maxInFlight = (cap === '2' || (phone && cap !== '0')) ? 2 : 0
+  const maxInFlight = cap === '3' ? 3 : (cap === '2' || (phone && cap !== '0')) ? 2 : 0
   let submitted = 0, completed = 0
   // Bound the history even with the cap off and the device silent. Report the oldest
   // known outstanding submission, never a wait starting at an already retired frame.
@@ -268,14 +275,17 @@ export function createGpuQueueFence(
     moving: false,
     fixed: query.has('suntiles') ? bounded(query.get('suntiles'), 8, 0, 64, true) : null,
   }
-  const sunMost = (budget: number, moving: boolean): number => {
+  const sunMost = (budget: number, moving: boolean, fastShade = false, shadowFloor = 0): number => {
     if (sunRoom.fixed !== null) return sunRoom.fixed
     if (off.has('sun')) return 0
-    if (!moving) { sunRoom.owed = 0; return submitted - completed >= 3 ? Math.min(2, SUN_TILES_A_FRAME) : SUN_TILES_A_FRAME }
+    // After a light change the first few expensive shadow tiles can consume the whole
+    // frame margin on Min, even at rest. Keep filling the same maps across frames.
+    const limit = fastShade ? 1 : SUN_TILES_A_FRAME
+    if (!moving) { sunRoom.owed = 0; return submitted - completed >= 3 ? Math.min(2, limit) : limit }
     if (submitted - completed >= 2) return 0
-    const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1)
+    const share = sunRoom.share = SUN_SHARE * budget * (shedding('sunTilesHalfShare') ? 0.5 : 1) * (shadowFloor ? 0.25 : 1)
     sunRoom.owed = Math.min(sunRoom.owed + share, Math.max(share, sunRoom.tileMs))
-    return Math.min(SUN_TILES_A_FRAME, Math.floor(sunRoom.owed / sunRoom.tileMs))
+    return Math.min(limit, Math.floor(sunRoom.owed / sunRoom.tileMs))
   }
 
   return {

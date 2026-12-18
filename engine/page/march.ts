@@ -13,7 +13,7 @@ import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_R
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
-import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
+import { createFrameBuffers, ensureVisTextures, createAuxCache, destroyAux, auxFor, runoffCommon, createFallbacks, makeBeamBind0, makeVisBind0, makeShadeBind0, panesView, ensureGtaoSize, releaseGtao, invalidateShadeBind3, makeReflWorldBind0, ensureRunoff, releaseScreenTargets } from './march/resources.ts'
 import { LOCAL } from './local.ts'
 import { OWN_PAINTS_ON, PAINT_SIDE, WALL_AT, WALL_WORDS } from './wall-surface.ts'
 import { ROAD_WATER_BYTES, createRoadRunoff } from './road-runoff.ts'
@@ -586,6 +586,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
         const next = Boolean(flags.gtao) && st.hasCompute && !st.behind
         if (next !== st.gtaoWanted) {
           st.gtaoWanted = next
+          if (!next && st.isPhone) releaseGtao(st)
           shadeChanged = true
           if (next && st.secondaryWarmStarted) ensureGtaoSize(st, st.gtaoMax[0], st.gtaoMax[1])
         }
@@ -691,6 +692,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       const next = Boolean(v) && st.hasCompute && !st.behind
       if (next === st.gtaoWanted) return
       st.gtaoWanted = next
+      if (!next && st.isPhone) releaseGtao(st)
       if (next && st.secondaryWarmStarted) ensureGtaoSize(st, st.gtaoMax[0], st.gtaoMax[1])
     },
     get taaMeta() { return st.taaMetaOn },
@@ -1086,7 +1088,7 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
       }
     },
     marks(bytes, onFinish) {
-      const words = marksGrid(bytes, onFinish)
+      const words = marksGrid(bytes, onFinish, !st.isPhone)
       if (!words) return -1
       const count = words.length > 8 ? words[7] : 0
       const previous = st.marksBuffer

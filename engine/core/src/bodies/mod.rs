@@ -31,6 +31,8 @@ pub use living::{
 };
 mod pilot;
 mod sleep;
+pub(crate) mod stats;
+pub use stats::StepStats;
 #[cfg(test)]
 mod contacts;
 #[cfg(test)]
@@ -71,6 +73,12 @@ const QUEUE_TICK: f32 = 1.0 / 60.0;
 const QUEUE_SLICES: u32 = 2;
 /// The most queued time carried from call to call, seconds: past this, what is owed is let go.
 const QUEUE_BACKLOG: f32 = 0.5;
+/// A support box of up to this many cells is judged at once (a car's dent); one of up to `CRUSH_CELLS` (a wall's fall)
+/// only when the queue is nearly full. The difference is the sectors they reach: one to eight, or a dozen.
+const AT_ONCE_CELLS: usize = 40_000;
+const CRUSH_CELLS: usize = 250_000;
+/// A support job that lets this many cells go is the last queued work its call does.
+const HEAVY_RELEASE: usize = 8_000;
 /// How a blow to a rolling vehicle's chassis is judged (`judge`, #704). Its measure is the speed the vehicle closed
 /// on what it met, along that thing's face (cells a second), never more than the speed it lost: a wall grazed at 10
 /// degrees and 60 km/h (167 cells a second) is met at 29, the part of the speed that goes into it, not 167. Each
@@ -262,8 +270,12 @@ impl Origin {
     pub fn words(self, p: V) -> [u32; 3] { self.told(p).map(f32::to_bits) }
     /// Where a body is, as the words hold it: its id, its middle of mass and its turn.
     fn placed(self, b: &Body) -> [u32; 8] {
-        let (p, q) = (self.words(b.pos), b.rot.map(f32::to_bits));
-        [b.id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
+        self.pose_words(b.id, b.pos, b.rot)
+    }
+
+    fn pose_words(self, id: u32, pos: V, rot: Q) -> [u32; 8] {
+        let (p, q) = (self.words(pos), rot.map(f32::to_bits));
+        [id, p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
     }
 }
 
@@ -460,6 +472,7 @@ fn display_glass(kind: Kind) -> bool {
 /// The standing world as a body meets it: solid or not at any cell. Sectors are made when first asked for (the
 /// city's rules, then every edit, as everywhere) and kept as one bit a cell.
 pub struct Ground {
+    blast_patch: Option<ground::BlastPatch>,
     pub(crate) confirmed: crate::paged::Confirmed,
     pub(crate) predicted: crate::paged::PredictedOpenings,
     pub(crate) edits: Vec<Edit>,
@@ -568,6 +581,9 @@ pub struct Body {
     /// Where its middle of mass is, counted from the `Origin` of the `Bodies` it is in, and how it is turned.
     pub pos: V,
     pub rot: Q,
+    /// Start of the last fixed step, in the same Origin. None uses the current
+    /// pose at both ends, including any placement made after construction.
+    prev_pose: Option<(V, Q)>,
     pub vel: V,
     pub spin: V,
     /// Where it meets things: corners of its cells, from its middle of mass.
@@ -636,6 +652,18 @@ pub struct Body {
 }
 
 impl Body {
+    /// Blend in local cells before rounding to world coordinates. Sleepers
+    /// stay at rest while the accumulator cycles for other bodies.
+    fn draw_pose(&self, alpha: f32) -> (V, Q) {
+        match self.prev_pose {
+            Some((p, q)) if !self.asleep => (
+                add(p, scale(sub(self.pos, p), alpha)),
+                sleep::nlerp_short(q, self.rot, alpha),
+            ),
+            _ => (self.pos, self.rot),
+        }
+    }
+
     /// Single eligibility rule for Dynamic SBV accounting, eviction, and descriptor export (#1777).
     #[inline]
     pub(crate) fn is_sbv_tracked(&self) -> bool {
@@ -700,6 +728,7 @@ impl Body {
     /// Single-pass mass, CoM, dominant material, and inertia via the Parallel Axis Theorem.
     pub fn new(id: u32, cells: Vec<Kind>, size: [usize; 3], low: [i32; 3]) -> Body {
         let mut b = Body {
+            prev_pose: None,
             id, size, cells, count: 0, inv_mass: 0.0, com: [0.0; 3], inv_inertia: [[0.0; 3]; 3], pos: [0.0; 3], rot: [0.0, 0.0, 0.0, 1.0],
             vel: [0.0; 3], spin: [0.0; 3], points: Vec::new(), turned: Vec::new(), radius: 0.0, still: 0.0, age: 0.0, apart: 1.0, footing: [0.0; 4], knock: 0.0, broken: 0, wear: 0.0, stuff: 0, lump: false, thrown: false, passing: false, born: low, orig_born: low, orig_size: size, skin_parent: 0, live: None, asleep: false, persist_sleep: false, island_id: 0, bvh_proxy: crate::broadphase::NO_PROXY, touched: 0, hold: sleep::Hold::default(), ballast: None, felled: None, sbv_region_handle: 0, sbv_pool_root: 0, sbv_lod: 0, sbv_dynamic: false, domino_cooldown: 0.0,
         };
@@ -744,7 +773,7 @@ impl Body {
                         let r = [x as f32 + 0.5 - b.com[0], py, pz];
                         let rr = dot(r, r);
                         for a in 0..3 {
-                            for c in 0..3 {
+                            for c in a..3 {
                                 inertia[a][c] += m * (if a == c { rr + 1.0 / 6.0 } else { 0.0 } - r[a] * r[c]);
                             }
                         }
@@ -752,6 +781,10 @@ impl Body {
                 }
             }
         }
+        // The inertia tensor is symmetric. Keep each sum in cell order.
+        inertia[1][0] = inertia[0][1];
+        inertia[2][0] = inertia[0][2];
+        inertia[2][1] = inertia[1][2];
         b.inv_inertia = invert(&inertia);
         b.pos = add([low[0] as f32, low[1] as f32, low[2] as f32], b.com);
         // Where it meets things. Accumulate 8-corner solid counts in one pass over solid cells instead of 8*(sx+1)*(sy+1)*(sz+1) lookups.
@@ -825,6 +858,7 @@ impl Body {
     #[inline]
     /// Puts it where it was born, counted from `origin`.
     pub(crate) fn seat(mut self, origin: Origin) -> Body {
+        self.prev_pose = None;
         self.pos = add(origin.corner(self.born), self.com);
         self
     }
@@ -1700,6 +1734,8 @@ pub struct Bodies {
     pub list: Vec<Body>,
     next: u32,
     pub out: Vec<u32>,
+    /// Render-only MOVES record. Gameplay reads the whole-step poses in out.
+    pub draw_moves: Vec<u32>,
     touches: Vec<Touch>,
     /// The pairs of vehicles that touch this step, each eased apart as one (hull.rs): the two, the way the first is
     /// pushed, and how far they are into each other.
@@ -1713,12 +1749,16 @@ pub struct Bodies {
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
     /// reset to `0.0` when `support_jobs` is empty, #259).
     support_owed: f32,
+    /// How many calls in a row the support jobs waited out for a wide box (#1924): two at most.
+    support_waited: u8,
     /// Wall-clock 60 Hz accumulator for Cleave gather work (`lift_step`, `cleave_box`, #334).
     hang_queue_owed: f32,
     /// Persistent per-queue-tick body rest budget carried across frames so slow-motion high-Hz steps never lose it (#334).
     rest_budget: usize,
     /// Clamped simulation `dt` stepped by the last `advance` call (`0.0` after `flush`), for host clock parity (#334).
     pub last_dt: f32,
+    /// Seconds between the two most recent interpolated rigid-body samples.
+    pub last_pose_dt: f32,
     /// How many steps the last call took, and what was counted in them: for measuring.
     pub steps: u32,
     pub tried: u32,
@@ -1731,6 +1771,7 @@ pub struct Bodies {
     spilt: Vec<([i32; 3], Kind)>,
     /// Delayed spilled cells originating from Dynamic SBV bodies so `lay_spilt` captures them into `rubble_stamp_pending` (#1777).
     spilt_sbv: Vec<([i32; 3], Kind)>,
+    pours: std::collections::VecDeque<Pour>,
     /// Seconds since a landing last broke the world.
     since_crush: f32,
     /// What burns (fire.rs).
@@ -2034,6 +2075,13 @@ struct Far {
     repair_next: usize,
     repair_rounds: u8,
     found: Option<Found>,
+    solved: Option<Solved>,
+    /// How many calls in a row it was held back for a support job letting a building's worth go (#1924).
+    held: u8,
+    /// Decided and let go in the same call: one whose decision went stale before it could let go (#1924).
+    at_once: bool,
+    /// How many times it was asked again at deciding because what stands had changed since (#1924).
+    restarts: u8,
 }
 
 impl Far {
@@ -2052,8 +2100,25 @@ impl Far {
             repair_next: 0,
             repair_rounds: 0,
             found: None,
+            solved: None,
+            held: 0,
+            at_once: false,
+            restarts: 0,
         }
     }
+}
+
+/// What of a wide box comes loose, decided in one call and let go in the next (#1924). Nothing has left the world yet.
+struct Solved {
+    pieces: Vec<support::Loose>,
+    dust: Vec<Run>,
+    /// Where the boxes above it are asked about next.
+    waves: Vec<[i32; 3]>,
+    low: [i32; 3],
+    size: [usize; 3],
+    /// The box round every cell it found loose.
+    reach: ([i32; 3], [i32; 3]),
+    edits_gen_at: u64,
 }
 
 /// What a wide box said is loose: the blocks, which of them, and the cells of the box round them, gathered a few
@@ -2066,6 +2131,8 @@ struct Found {
     next: usize,
     top: i32,
     edits_gen_at: u64,
+    /// When which blocks stand was asked: a fill after it is not in `loose` (#1924).
+    asked_at: u64,
 }
 
 /// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
@@ -2103,15 +2170,18 @@ impl Bodies {
             list: Vec::new(),
             next: 1,
             out: Vec::new(),
+            draw_moves: Vec::new(),
             touches: Vec::new(),
             parted: Vec::new(),
             owed: 0.0,
             ragdoll_owed: 0.0,
             queue_owed: 0.0,
             support_owed: 0.0,
+            support_waited: 0,
             hang_queue_owed: 0.0,
             rest_budget: 0,
             last_dt: 0.0,
+            last_pose_dt: 0.0,
             steps: 0,
             tried: 0,
             paired: 0,
@@ -2119,6 +2189,7 @@ impl Bodies {
             rested: Vec::new(),
             spilt: Vec::new(),
             spilt_sbv: Vec::new(),
+            pours: Default::default(),
             since_crush: 1.0,
             fire: crate::fire::Fire::default(),
             water: crate::water::Water::default(),
@@ -2250,6 +2321,10 @@ impl Bodies {
         let is_phone = tier == Tier::Phone;
         for job in &mut self.support_jobs {
             job.set_phone(is_phone);
+        }
+        if tier != Tier::Desktop {
+            // A desktop's kept region (`bodies_keep_settle_region`) is let go by any other budget.
+            crate::support::keep_settle_region(false);
         }
         if is_phone {
             crate::support::trim_phone_scratch();
@@ -2661,12 +2736,15 @@ impl Bodies {
         self.sbv_descs.clear();
         self.sbv_pos_f64.clear();
         let origin = self.origin;
+        let alpha = (self.owed / STEP).clamp(0.0, 1.0);
         let mut entries: Vec<(crate::sbv::DynamicSbvDesc, [f64; 3])> = Vec::with_capacity(self.active_sbv_count);
         for b in &self.list {
             if !b.is_sbv_tracked() {
                 continue;
             }
-            let world_cells = origin.world(b.pos);
+            // Paged debris uses these descriptors instead of the MOVES mesh.
+            let (pos, rot) = b.draw_pose(alpha);
+            let world_cells = origin.world(pos);
             let scale_m = crate::sbv::L0_VOXEL_SCALE_M * (1u32 << (b.sbv_lod & 0x0f).min(6)) as f32;
             let cell_scale = (1u32 << (b.sbv_lod & 0x0f).min(6)) as f32;
             let mut flags = crate::sbv::SBV_FLAG_ACTIVE | crate::sbv::SBV_FLAG_CAST_SHADOW;
@@ -2680,13 +2758,7 @@ impl Bodies {
             if has_glass {
                 flags |= crate::sbv::SBV_FLAG_TRANSLUCENT;
             }
-            let qn2 = b.rot[0] * b.rot[0] + b.rot[1] * b.rot[1] + b.rot[2] * b.rot[2] + b.rot[3] * b.rot[3];
-            let q = if qn2 > 1e-12 && qn2.is_finite() {
-                let inv = 1.0 / qn2.sqrt();
-                [b.rot[0] * inv, b.rot[1] * inv, b.rot[2] * inv, b.rot[3] * inv]
-            } else {
-                [0.0, 0.0, 0.0, 1.0]
-            };
+            let q = crate::ragdoll::q_norm(rot);
             // Phase 4A's WGSL shaders evaluate `world = pos + rot * (local_origin + v) * scale`.
             // Express `local_origin` as signed COM-relative voxels `[-round(com)]` and fold the
             // sub-voxel remainder `delta = com + local_origin` into `pos` so every voxel aligns to 0.0 mm.
@@ -3044,7 +3116,13 @@ impl Bodies {
                             + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
                             + fd.keys.capacity() * 12
                     });
-                    gathering + found + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
+                    let solved = f.solved.as_ref().map_or(0, |sv| {
+                        sv.pieces.capacity() * std::mem::size_of::<support::Loose>()
+                            + sv.pieces.iter().map(|p| p.runs.capacity() * std::mem::size_of::<Run>()).sum::<usize>()
+                            + sv.dust.capacity() * std::mem::size_of::<Run>()
+                            + sv.waves.capacity() * 12
+                    });
+                    gathering + found + solved + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
                 })
                 .sum::<usize>();
         let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()
@@ -3059,6 +3137,7 @@ impl Bodies {
             + tall_far
             + self.out.capacity() * 4
             + self.touches.capacity() * std::mem::size_of::<Touch>()
+            + self.pours.iter().map(Pour::bytes).sum::<usize>()
             + self.spilt.capacity() * std::mem::size_of::<([i32; 3], Kind)>()
             + self.rested.capacity() * 4
             + self.scars.capacity() * 16
@@ -3232,6 +3311,9 @@ impl Bodies {
         let moved = |p: &mut V| *p = [(p[0] as f64 - dx) as f32, p[1], (p[2] as f64 - dz) as f32];
         for b in &mut self.list {
             moved(&mut b.pos);
+            if let Some((p, _)) = &mut b.prev_pose {
+                moved(p);
+            }
         }
         // And what sleep.rs keeps of where ghosts were (#370): where each last woke anything, and the boxes they left.
         self.each_place_a_ghost_was(moved);
@@ -3465,6 +3547,7 @@ impl Bodies {
             }
             if let Some((safe_pos, safe_rot)) = escape {
                 let b = &mut self.list[idx];
+                b.prev_pose = None;
                 b.pos = safe_pos;
                 b.rot = safe_rot;
                 b.vel = [0.0; 3];
@@ -3508,7 +3591,7 @@ impl Bodies {
         // (A ghost put somewhere else is not counted: asked from outside, what it may have woken is woken first and
         // counted for itself, `busy_now` in sleep.rs.)
         self.list.iter().filter(|b| !b.asleep).count()
-            + usize::from(!self.spilt.is_empty() || !self.spilt_sbv.is_empty() || !self.sbv_pending_rest.is_empty() || self.regions.pending_count() > 0)
+            + usize::from(!self.pours.is_empty() || !self.spilt.is_empty() || !self.spilt_sbv.is_empty() || !self.sbv_pending_rest.is_empty() || self.regions.pending_count() > 0)
             + usize::from(self.has_enabled_sensor())
             + self.fire.dynamic.len()
             + self.beams.warm()

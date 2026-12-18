@@ -2,14 +2,24 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="theme-color" content="#14181f" media="(prefers-color-scheme: dark)">
 <meta name="theme-color" content="#dce4ea" media="(prefers-color-scheme: light)">
 <title>Village engine</title>
 <style>
   html, body { margin: 0; height: 100%; background: #10141a; color: #e8ecf1; font: 13px/1.4 -apple-system, system-ui, sans-serif; overflow: hidden; overscroll-behavior: none; touch-action: none; -webkit-tap-highlight-color: transparent; }
+  /* A finger pans what scrolls and never zooms the page: not by a pinch, not by a double tap (page-zoom.ts does the rest).
+     iOS Safari ignores user-scalable=no, and a scrolling panel does not take the body's touch-action. No specificity, so
+     any rule that sets its own touch-action wins. */
+  :where(body *) { touch-action: pan-x pan-y; }
   canvas, button, #tools, #boom, #ask-row .ask-kbd { user-select: none; -webkit-user-select: none; }
-  #said, #notices p, #card p, input, textarea { user-select: text; -webkit-user-select: text; }
+  #said, #notices p, #card p, input, textarea, [contenteditable]:not([contenteditable="false"]) { user-select: text; -webkit-user-select: text; }
+  /* #1924: on an iPhone, holding a touch key (Boost) selected the speedometer beside it and opened Safari's Copy and Search
+     menu. Nothing on the HUD or the touch keys is text to select. Typing fields (above) and the areas that declare their own
+     `user-select: text` stay selectable. */
+  canvas, #hud, #aim, #over, #where, #realm, #minimap, #hood-toast, #lobby-tag, #recovery-prompt, #recovery-wasted, #explore-hint, #mack, #drive-controls, .vw-enter-key, .vw-enter-hint, [data-panel="drive-hud"] { user-select: none; -webkit-user-select: none; }
+  /* The callout is inherited, so it is off only on readouts and keys: not on #over, which holds chat text a player may copy. */
+  canvas, #aim, #where, #hood-toast, #lobby-tag, #recovery-prompt, #recovery-wasted, #explore-hint, .vw-enter-key, .vw-enter-hint, [data-panel="drive-hud"], [data-panel="living"] { -webkit-touch-callout: none; }
   canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: var(--app-h, 100dvh); display: block; touch-action: none; }
   /* --app-h: an installed iOS app is laid out a status bar short of the screen; pwa.ts measures the screen (fitStandaloneHeight). */
   /* The line that says how the page is doing is the workshop's, not a phone's: on a small screen held in the hand it took the top of the picture (#367). `?status=1` shows it there. */
@@ -222,8 +232,9 @@
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
     html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
     html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 72px); }
-    /* (At the wheel a phone message takes the top band: the notice goes to the bottom edge, between the two thumbs.) */
-    html.driving:has([data-panel="phone-toast"].show) #notices { top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
+    /* (At the wheel a phone message or stunt score takes the top band: the notice goes to the bottom edge, between the two thumbs.
+       !important overrides any inline notices.style.top set by hud.ts before stunts started; :not(.phone-open) leaves the open driving strip its own top.) */
+    html.driving:not(.phone-open):has([data-panel="phone-toast"].show, [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #notices { top: auto !important; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
     html.in-interior #notices,
     html.in-interior.driving #notices,
     html.in-interior:has([data-panel="phone-toast"].show) #notices,
@@ -511,10 +522,6 @@
     /* A long name with a big score takes a second line, never cut off at the panel's ends. */
     [data-panel="stunts"] .st-row { flex-wrap: wrap; row-gap: 3px; }
   }
-  /* On its side the panel stays narrow enough to stand clear of the speed beside it. */
-  @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { max-width: min(210px, calc(100vw - 28px)); }
-  }
   @media (pointer: coarse) and (orientation: portrait) {
     [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
@@ -534,11 +541,18 @@
   }
   /* On its side the top row is the driving rail (Horn to Settings, one row of six, right-aligned, reaching to the middle
      of a 826 px screen), so the score stands under it at the right edge (#1734): a score at the very top met Horn and
-     Radio on every phone from 812 to 932 px wide. With a mission up the rail drops a row, and the score drops with it. */
+     Radio on every phone from 812 to 932 px wide. With a mission up the rail drops a row, and the score drops with it.
+     When the car is damaged Repair sits at that right-edge slot (44 px + 8 px gap), so the score shifts 52 px left
+     beside Repair (#1658 / #1924). */
   @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; padding: 4px 10px 6px; }
+    [data-panel="stunts"] { box-sizing: border-box; top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; min-width: 0; max-width: min(252px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px)); padding: 4px 10px 6px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.06); transform-origin: right center; }
+    [data-panel="stunts"] .st-row { column-gap: 6px; }
+    [data-panel="stunts"] .st-label { font-size: 10.5px; letter-spacing: 0.04em; }
+    [data-panel="stunts"] .st-score { font-size: 17px; }
+    [data-panel="stunts"] .st-mult { min-width: 22px; height: 17px; padding: 0 5px; font-size: 10px; white-space: nowrap; }
     html:has(:is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 118px); }
+    html[data-hud].driving:has([data-panel="living"] [data-act="repair"]:not([hidden])) [data-panel="stunts"] { right: calc(var(--m-right, max(14px, env(safe-area-inset-right, 0px))) + 52px); }
     [data-panel="stunts"] .st-chain { display: none; }
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }

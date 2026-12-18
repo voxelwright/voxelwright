@@ -3,7 +3,7 @@ import { behind } from './behind-loader.ts'
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
 import { projectCell } from '../bay.ts'
-import { ON as BAY_ON, tally, where } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, bootCoreURL, tally, where } from '../../../../../engine/page/bay.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import { ball, type Edit } from '../../../../../engine/page/edits.ts'
 import type { CarPlayFeature } from '../../../../../engine/page/features/carplay.ts'
@@ -12,7 +12,7 @@ import { fineCoreStatus } from '../../../../../engine/page/fine-core.ts'
 import type { First } from '../../../../../engine/page/first.ts'
 import type { Fog } from '../../../../../engine/page/fog.ts'
 import type { GpuPassBreakdown } from '../../../../../engine/page/gpu-frame-cost.ts'
-import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCompile } from '../../../../../engine/page/pipeline-registry.ts'
+import { getLatePipelineCompiles, getPipelineRegistrySnapshot, onLatePipelineCompile, onPipelineFirstUse } from '../../../../../engine/page/pipeline-registry.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { car as carFn, fineCar as fineCarFn, Living, Thing } from '../../../../../engine/page/living.ts'
@@ -169,6 +169,9 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
   let feedback: FeedbackUi | null = null
   let telemetryPromise: Promise<void> | null = null
   let unsubscribeLate: (() => void) | null = null
+  let unsubscribeFirstUse: (() => void) | null = null
+  // `cold_draw` reaches the crash box at once, so a tab that dies at a first use names it (#1658).
+  const emitFirstUse = (pipeline: string) => { telemetry?.event('cold_draw', { pipeline }) }
   const emitLate = (ev: ReturnType<typeof getLatePipelineCompiles>[number]) => {
     telemetry?.event('latePipelineCompile', {
       label: ev.label,
@@ -186,9 +189,11 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
     unsubscribeLate?.()
     for (const prev of getLatePipelineCompiles(dev)) emitLate(prev)
     unsubscribeLate = onLatePipelineCompile(dev, emitLate)
+    unsubscribeFirstUse?.()
+    unsubscribeFirstUse = onPipelineFirstUse(dev, emitFirstUse)
   }
 
-  const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../../../../../engine/page/recorder.ts'), import('../../../../../engine/page/feedback.ts')]).then(([{ createRecorder }, { feedbackUi }]) => {
+  const ensureTelemetry = (): Promise<void> => (telemetryPromise ??= Promise.all([import('../../../../../engine/page/recorder.ts'), import('../../../../../engine/page/feedback.ts'), import('../../../../../engine/page/core-meta.ts')]).then(([{ createRecorder }, { feedbackUi }, { loadCoreBuild }]) => {
     telemetry = createRecorder({
       projectCell,
       build: LOCAL?.commit ? `city-4@${LOCAL.commit}` : 'city-4',
@@ -196,6 +201,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       bay: BAY_ON,
       env: () => report.env,
       release: () => (BAY_ON ? where().then((s) => s.release, () => null) : Promise.resolve(null)),
+      // A shared page compiles the server's pinned build (`?v=`), not the file on disk now.
+      coreBuild: () => loadCoreBuild(bootCoreURL),
       gpuFaults: () => gpu.faults,
       input: controls,
       pose,
@@ -255,7 +262,19 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       governor: () => enginePacing()?.governor ?? null,
       resolution: () => enginePacing()?.graphics?.resolution ?? null,
       gpuPassMs: () => deps.getGpuPassMs?.() ?? null,
-      pipelineRegistry: () => getPipelineRegistrySnapshot(bootDevice),
+      pipelineRegistry: () => {
+        const boot = getPipelineRegistrySnapshot(bootDevice)
+        const cur = activeDevice()
+        if (cur === bootDevice) return boot
+        // Keep loader-dismissal metrics from bootDevice, while combining play compiles from any post-recovery device (#1658/#1924).
+        const live = getPipelineRegistrySnapshot(cur)
+        return {
+          ...boot,
+          playCompilesStarted: boot.playCompilesStarted + live.playCompilesStarted,
+          playCompilesPending: boot.playCompilesPending + live.playCompilesPending,
+          playCompileLabels: [...boot.playCompileLabels, ...live.playCompileLabels].slice(0, 64),
+        }
+      },
       latePipelineCompiles: () => getLatePipelineCompiles(activeDevice()),
       latePipelineCompileCount: () => getPipelineRegistrySnapshot(activeDevice()).latePipelineCompiles,
       pageWasmBytes: () => core.memory.buffer.byteLength,
@@ -264,7 +283,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       tunnelY: (x, z) => core.bay_tunnel_y?.(Math.round(x), Math.round(z)) ?? -1_000_000_000,
       topAt: (x, z) => core.top_at(x, z),
       worldKind: (x, y, z) => core.world_kind(x, y, z),
-      whereLabel: () => document.querySelector('#where > div')?.textContent?.trim() ?? '',
+      whereLabel: () => document.getElementById('where')?.firstElementChild?.textContent?.trim() ?? '',
       diagnostics: () => {
         const m = deps.getMoverState()
         const p = deps.getFrameState()
@@ -289,6 +308,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
           fineCore: fineCoreStatus(),
           spent: Object.fromEntries(Object.entries(spent).map(([k, v]) => [k, Math.round(v * 10) / 10])),
           notes: report.notes.slice(-20),
+          paged: world.pagedHealth() as Record<string, unknown> | null,
         }
       },
       crashState: () => {
@@ -331,6 +351,11 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       feedbackEndpoint: query.get('telemetry') === '0' ? null : (typeof location !== 'undefined' && (location.protocol === 'http:' || location.protocol === 'https:') ? '/api/feedback' : null),
     })
     feedback = feedbackUi({ hud: over, input: controls, recorder: telemetry })
+    // A stalled, reopened or halted paged world names itself in the trace (#1658/#1924).
+    world.onPagedEvent = (e) => {
+      report.notes.push(`${(performance.now() / 1000).toFixed(1)} s: paged ${e.kind}: ${e.reason.slice(0, 160)}`)
+      telemetry?.recordPaged(e)
+    }
     bindLateListener(activeDevice())
     deps.onTelemetryReady?.(telemetry, feedback)
   }).catch((e: unknown) => { telemetryPromise = null; console.warn('telemetry init failed:', e) }))

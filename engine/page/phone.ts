@@ -1245,41 +1245,36 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   const play = (k: DeliverySfx) => playDeliverySfx(opts.sound?.(), k)
 
+  // Each tile's badge, kept from when the grid was made: the clock's tick asks the page nothing (#1880).
+  const badgeEls = new Map<string, HTMLElement>()
+  let mapTile = false
+  const showBadge = (el: HTMLElement, text: string | null) => {
+    if (text !== null && el.textContent !== text) el.textContent = text
+    if (el.hidden !== (text === null)) el.hidden = text === null
+  }
+
   const syncBadges = () => {
     let totalNum = 0
     let anyStr: string | null = null
     for (const [id, app] of apps) {
       const b = badges.has(id) ? badges.get(id)! : (app.badge?.() ?? null)
-      const el = gridEl.querySelector<HTMLElement>(`[data-app-id="${id}"] .ph-app-badge`)
-      if (el) {
-        if (b !== null && b !== 0 && b !== '') {
-          el.textContent = String(b)
-          el.hidden = false
-        } else {
-          el.hidden = true
-        }
-      }
+      const el = badgeEls.get(id)
+      if (el) showBadge(el, b !== null && b !== 0 && b !== '' ? String(b) : null)
       if (typeof b === 'number' && b > 0) totalNum += b
       else if (typeof b === 'string' && b) anyStr = b
     }
-    if (totalNum > 0) {
-      trigBadge.textContent = totalNum > 9 ? '9+' : String(totalNum)
-      trigBadge.hidden = false
-    } else if (anyStr) {
-      trigBadge.textContent = anyStr
-      trigBadge.hidden = false
-    } else {
-      trigBadge.hidden = true
-    }
+    showBadge(trigBadge, totalNum > 0 ? (totalNum > 9 ? '9+' : String(totalNum)) : anyStr)
     trigPanel.classList.toggle('has-unread', !trigBadge.hidden)
   }
 
   const renderHomeGrid = () => {
     gridEl.replaceChildren()
+    badgeEls.clear()
     // The home order is BayOS's (DoorSmash, Valet, Fixer, Radio, Map, Messages); apps it does not name follow by `order`.
     const tiles: { id: string; name: string; iconSvg: string; order: number; activate: () => void }[] =
       [...apps.values()].map((app) => ({ id: app.id, name: app.name, iconSvg: app.iconSvg, order: app.order ?? 10, activate: () => openApp(app.id) }))
     const map = document.getElementById('minimap')
+    mapTile = Boolean(map)
     if (map) tiles.push({ id: 'map', name: 'Map', iconSvg: '', order: 40, activate: () => { closePhone(); map.click() } })
     tiles.sort((a, b) => homeRank(a.id) - homeRank(b.id) || a.order - b.order)
     for (const t of tiles) {
@@ -1289,6 +1284,8 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
       btn.dataset.appId = t.id
       btn.innerHTML = `<span class="ph-app-ic">${BAYOS_GLYPHS[t.id] ?? t.iconSvg}<span class="ph-app-badge" hidden></span></span><span class="ph-app-name"></span>`
       btn.querySelector('.ph-app-name')!.textContent = t.name
+      const badge = btn.querySelector<HTMLElement>('.ph-app-badge')
+      if (badge) badgeEls.set(t.id, badge)
       btn.addEventListener('click', () => {
         play('tap')
         t.activate()
@@ -1309,7 +1306,7 @@ export function createPhone(opts: PhoneOptions): PhoneOS {
 
   /** The minimap may be made after the phone: its tile joins once it is there (never under a focused tile). */
   const syncMapTile = () => {
-    if (gridEl.querySelector('[data-app-id="map"]') || !document.getElementById('minimap')) return
+    if (mapTile || !document.getElementById('minimap')) return
     if (!gridEl.contains(document.activeElement)) renderHomeGrid()
   }
 

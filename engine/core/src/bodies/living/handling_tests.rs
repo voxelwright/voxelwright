@@ -2006,14 +2006,25 @@ mod handling_307_tests {
         }
     }
 
-    /// #307 review finding 3: `Bodies::meetings()` must arm `impact_cool` before `found.truncate(STRUCK_MOST)` so a
-    /// busy step with > `STRUCK_MOST` heavier impacts cannot drop a vehicle's `impact_cool`.
+    /// #307: even if a vehicle's hit is dropped, it must still arm impact_cool.
+    /// #1924: keep the driven car's hit when heavier debris fills the report.
     #[test]
     fn busy_step_sets_impact_cool_beyond_struck_most_cap() {
+        busy_step(false);
+        busy_step(true);
+    }
+
+    fn busy_step(driven: bool) {
         let mut bodies = Bodies::new();
         let low = skidpad(&mut bodies);
         let id = fleet(&mut bodies, "prius", low);
-        run(&mut bodies, 0.8, id, [0.0; 3]);
+        for _ in 0..48 {
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+        }
+        if driven {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        }
         assert_eq!(the(&bodies, id).live.as_ref().unwrap().impact_cool, 0.0);
 
         // Spawn 10 heavy 12x12x12 steel blocks poised 1 cell above the pad (`y = 2400`) so all 10 slam into the
@@ -2039,49 +2050,18 @@ mod handling_307_tests {
             kind(crate::kinds::GLASS, OWN),
         );
 
-        let decode_struck = |out: &[u32]| -> Vec<(u32, u32)> {
-            let mut pairs = Vec::new();
-            let mut i = 0;
-            while i + 1 < out.len() {
-                let tag = out[i];
-                let n = out[i + 1] as usize;
-                if tag == STRUCK && n >= 2 && i + 2 + n <= out.len() {
-                    pairs.push((out[i + 2], out[i + 3]));
-                }
-                i += 2 + n;
-            }
-            pairs
-        };
-
-        let mut hit_with_evicted_struck = false;
-        for step in 0..5 {
+        for _ in 0..5 {
             bodies.out.clear();
             bodies.advance(STEP);
-            let struck_pairs = decode_struck(&bodies.out);
-            let live_cool = the(&bodies, id).live.as_ref().unwrap().impact_cool;
-            let struck_has_car = struck_pairs.iter().any(|&(a, b)| a == id || b == id);
-            eprintln!(
-                "busy step {step}: emitted STRUCK={}, has_car={struck_has_car}, car_cool={live_cool:.3}",
-                struck_pairs.len()
-            );
-            if live_cool > 0.0 {
-                assert_eq!(
-                    struck_pairs.len(),
-                    STRUCK_MOST,
-                    "busy step should saturate STRUCK_MOST={STRUCK_MOST} emitted STRUCK records"
-                );
-                assert!(
-                    !struck_has_car,
-                    "vehicle's lighter hit should be evicted from STRUCK[..STRUCK_MOST] by the 10 heavy steel blocks"
-                );
-                hit_with_evicted_struck = true;
-                break;
+            if the(&bodies, id).live.as_ref().unwrap().impact_cool > 0.0 {
+                let hits = records(&bodies.out, STRUCK);
+                assert_eq!(hits.len(), STRUCK_MOST);
+                assert_eq!(hits.iter().any(|s| s[0] == id || s[1] == id), driven,
+                    "only the driven car should displace a heavier hit");
+                return;
             }
         }
-        assert!(
-            hit_with_evicted_struck,
-            "vehicle must receive impact_cool > 0.0 even when > STRUCK_MOST heavier impacts evict its STRUCK event"
-        );
+        panic!("impact must arm impact_cool even if the hit was evicted");
     }
 
     /// #307 review finding 4: `BallisticEvent::BodyHit` and `BallisticEvent::ShockwaveHit` must arm `impact_cool`

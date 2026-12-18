@@ -283,6 +283,8 @@ interface NormalOctPipelines { readonly oct: GPURenderPipeline; readonly rgb: GP
  */
 const normalOctMemo = new WeakMap<GPUDevice, Promise<NormalOctPipelines>>()
 
+const normalOctResolved = new WeakMap<GPUDevice, NormalOctPipelines>()
+
 function normalOctPipelinesFor(device: GPUDevice): Promise<NormalOctPipelines> {
   let made = normalOctMemo.get(device)
   if (!made) {
@@ -295,7 +297,9 @@ function normalOctPipelinesFor(device: GPUDevice): Promise<NormalOctPipelines> {
         primitive: { topology: 'triangle-list' },
       }, { warmPhase: 'first5m' })
       const [oct, rgb, mip] = await Promise.all([make('fs_oct'), make('fs_rgb'), make('fs_mip')])
-      return { oct, rgb, mip }
+      const pipes = { oct, rgb, mip }
+      normalOctResolved.set(device, pipes)
+      return pipes
     })()
     normalOctMemo.set(device, made)
     // A failed build is forgotten so the next caller can try again.
@@ -308,6 +312,57 @@ function normalOctPipelinesFor(device: GPUDevice): Promise<NormalOctPipelines> {
 /** Compiles the normal map build pipelines behind the loader so the first car's normal map compiles nothing (#1878). */
 export async function warmNormalOctPipelines(device: GPUDevice): Promise<void> {
   await normalOctPipelinesFor(device)
+}
+
+/**
+ * Exercises already-compiled `normal-oct-fs_oct`, `normal-oct-fs_rgb`, and `normal-oct-fs_mip` on a tiny 2x2
+ * temporary target during hidden warmup so Metal finalizes their PSOs before loader dismiss (#1658, #1924).
+ */
+export function warmDrawNormalOctPipelines(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  deferDestroy: (resource: { destroy(): void }) => void,
+): boolean {
+  const p = normalOctResolved.get(device)
+  if (!p) return false
+  const target = device.createTexture({
+    label: 'warmup-normal-oct-dst',
+    size: [2, 2],
+    format: NORMAL_OCT_FORMAT,
+    mipLevelCount: 2,
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
+  })
+  const octSrc = device.createTexture({
+    label: 'warmup-normal-oct-src',
+    size: [2, 2],
+    format: 'rg16uint',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  })
+  const rgbSrc = device.createTexture({
+    label: 'warmup-normal-rgb-src',
+    size: [2, 2],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING,
+  })
+  deferDestroy(target)
+  deferDestroy(octSrc)
+  deferDestroy(rgbSrc)
+  const mip0View = target.createView({ baseMipLevel: 0, mipLevelCount: 1 })
+  const mip1View = target.createView({ baseMipLevel: 1, mipLevelCount: 1 })
+  const drawOne = (label: string, pipe: GPURenderPipeline, binding: number, src: GPUTextureView, dst: GPUTextureView) => {
+    const pass = encoder.beginRenderPass({
+      label,
+      colorAttachments: [{ view: dst, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }],
+    })
+    pass.setPipeline(pipe)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding, resource: src }] }))
+    pass.draw(3)
+    pass.end()
+  }
+  drawOne('warmup-normal-oct-fs_oct', p.oct, 0, octSrc.createView(), mip0View)
+  drawOne('warmup-normal-oct-fs_rgb', p.rgb, 1, rgbSrc.createView(), mip0View)
+  drawOne('warmup-normal-oct-fs_mip', p.mip, 2, mip0View, mip1View)
+  return true
 }
 
 /**

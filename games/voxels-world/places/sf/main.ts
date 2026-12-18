@@ -22,6 +22,7 @@ import type { Person } from '../../../../engine/page/people.ts'
 import { passes as pluginPasses } from '../../../../engine/page/plugins.ts'
 import type { PodiumHost } from '../../../../engine/page/podium.ts'
 import { initPwa } from '../../../../engine/page/pwa.ts'
+import { blockPageZoom } from '../../../../engine/page/page-zoom.ts'
 import { save } from '../../../../engine/page/save.ts'
 import { STYLE_C } from '../../../../engine/page/style.ts'
 import { createAppHsm, setActiveAppHsm } from '../../../../engine/runtime/app-hsm.ts'
@@ -78,6 +79,7 @@ const appHsm = setActiveAppHsm(createAppHsm({ defaultLockTarget: canvas }))
 const simClock = setActiveSimClock(createSimClock({ epochSec: Date.now() / 1000 }))
 // The window's first key listener, ahead of the controls', so the app shell can keep keys from the game (#1367).
 const keys = createKeyGate(window, appHsm)
+blockPageZoom()
 const controls = input(canvas, { phone: TOUCH_ONLY, useButton: document.querySelector('#boom'), hsm: appHsm })
 const over = hud(controls)
 const pwa = initPwa({ notice: (text, ms) => over.notice(text, ms), deferSw: true })

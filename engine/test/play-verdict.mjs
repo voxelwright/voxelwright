@@ -14,7 +14,33 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildPlayGateUrl } from './play-gate.mjs'
+
+/** Why a run's timings say nothing of the game as it is played, whatever they read: null when they do. */
+export function provesNothing({ shots = false, heldOut = [], contended = [], driverMs = 0, driverMostMs = Infinity } = {}) {
+  if (shots) return 'pictures were taken during the run (--shots): reading them back held the page, so the timings prove nothing either way. Run it again without --shots for a verdict.'
+  if (heldOut.length) return `parts of the game were left out (--off ${heldOut.join(',')}): what is smooth without them is not the game. Run it again without --off for a verdict.`
+  if (contended.length) return `other checks drew on this GPU during the run (${contended.join('; ')}): the timings prove nothing either way. Run it again alone.`
+  if (driverMs > driverMostMs) return `the check's own driver held the page's thread for ${driverMs} ms in one tick (over ${driverMostMs} ms): the timings include the check. Fix the driver (scenarios.mjs runHighSpeedDriveBeat).`
+  return null
+}
+
+/** A verdict on a run that proves nothing, for `why`: never ok, and it says so wherever it is printed or kept. */
+export const voided = (verdict, why) => (why ? { ...verdict, ok: false, void: why } : verdict)
+
+/**
+ * Builds the SF launch URL for play-gate. Always sets `intro=0` so chase, standing, and destruction runs
+ * enter gameplay directly rather than hanging in Act 0 intro, unless the caller explicitly sets `intro=` in `query`.
+ * It is here and not in play-gate.mjs so that this file imports nothing of the gate's: the two imported each other, and
+ * the gate's chase waited for itself to load and hung for ever (#1878).
+ */
+export function buildPlayGateUrl(baseUrl, { stand = false, hour = '21.5', query = '' } = {}) {
+  const address = new URL(baseUrl)
+  if (stand) address.searchParams.set('hour', hour)
+  address.searchParams.set('intro', '0')
+  // `--query "fardetail=1.5&farthest=3000"`: the page's own switches, to try one against the same chase.
+  for (const [key, value] of new URLSearchParams(query)) address.searchParams.set(key, value)
+  return address
+}
 
 /**
  * What smooth means, each as a share of the target or in milliseconds a person sees:
@@ -312,7 +338,7 @@ export function judgePlayCompiles(pipelines) {
 
 export function sayVerdict(verdict, label = 'play') {
   const f = verdict.facts
-  const head = `${label}: ${verdict.ok ? 'smooth' : 'NOT SMOOTH'} · median ${f.fpsP50 ?? '-'} fps · slow frames ${f.fpsP95 ?? '-'} fps · ${f.stalls ?? '-'} stalls · worst ${f.worstGapMs ?? '-'} ms · target ${f.targetFps}${f.evenShare !== undefined ? ` · even ${r1(f.evenShare * 100)}%` : ''}${f.gpuMs !== undefined ? ` · gpu ${f.gpuMs} ms` : ''}`
+  const head = `${label}: ${verdict.void ? 'VOID' : verdict.ok ? 'smooth' : 'NOT SMOOTH'} · median ${f.fpsP50 ?? '-'} fps · slow frames ${f.fpsP95 ?? '-'} fps · ${f.stalls ?? '-'} stalls · worst ${f.worstGapMs ?? '-'} ms · target ${f.targetFps}${f.evenShare !== undefined ? ` · even ${r1(f.evenShare * 100)}%` : ''}${f.gpuMs !== undefined ? ` · gpu ${f.gpuMs} ms` : ''}`
   return [head, ...verdict.failures.map((x) => `  FAIL ${x.rule}: ${x.message}`)].join('\n')
 }
 
@@ -368,6 +394,10 @@ if (isMain) {
   check(rules(desktop({ playCompilesStarted: 0, latePipelineCompiles: 1 })) === 'pipeline-compile',
     'a contradictory zero request count cannot hide a late compile')
   check(judgePlay(smooth).ok, 'a smooth minute at 60 fps passes')
+  check(provesNothing() === null && /left out \(--off puffs\)/.test(provesNothing({ heldOut: ['puffs'] }) ?? '') && /pid 7/.test(provesNothing({ contended: ['pid 7'] }) ?? ''), 'a run with parts held out, or another check beside it, is void and not a pass')
+  const unproven = voided(judgePlay(smooth), provesNothing({ heldOut: ['puffs'] }))
+  check(unproven.ok === false && /: VOID /.test(sayVerdict(unproven)) && !/smooth/i.test(sayVerdict(unproven)) && voided(judgePlay(smooth), provesNothing()).ok, 'what is printed and kept of a void run does not call it smooth, however smooth it read')
+  check(/7 ms in one tick/.test(provesNothing({ driverMs: 7, driverMostMs: 6 }) ?? '') && provesNothing({ driverMs: 5, driverMostMs: 6 }) === null, 'nor does a chase whose driver held the page')
   check(judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 30 }).ok, 'a locked 30 that holds passes against its own target')
   check(!judgePlay({ summary: { durationS: 60, frames: 1795, fpsP50: 30, fpsP95: 29, worstGapMs: 52, stalls: 0 }, targetFps: 60 }).ok, 'the same 30 fps fails a session that aimed at 60')
 

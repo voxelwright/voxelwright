@@ -10,7 +10,7 @@ import { standsBy } from "../../../engine/page/eye.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { cockpit } from "../../../engine/page/cockpit.ts"
 import { VehicleDeformation } from "../../../engine/page/crash-field.ts"
-import { createDriveCam, DRIVE_CAM_LABELS, nextDriveCam, type DriveCamMode } from "../drive-cam.ts"
+import { createDriveCam, DRIVE_CAM_LABELS, glidesFrom, nextDriveCam, type DriveCamMode } from "../drive-cam.ts"
 import { driveTouch } from "../../../engine/page/drive-touch.ts"
 import type { Born, Placed, SkinClip, Struck } from "../../../engine/page/told.ts"
 import type { GlassPanes } from "../../../engine/page/skin-clip.ts"
@@ -33,6 +33,8 @@ import { createLivingFlip } from "./flip.ts"
 
 export function living(o: LivingOptions): Living {
   const M = 10
+  /** An eye this near a car (metres) when its driver gets in was already looking at it, and hands over to the drive camera. */
+  const EYE_AT_CAR = 12
   const things: Thing[] = [], waiting: { making: Making; done: (thing: Thing) => void }[] = [], struck: Struck[] = []
   // The eye that rides: how much of the way back it is (0 to 1), and what it is kept out of.
   const stands = standsBy(o.kind, o.clearWay)
@@ -110,7 +112,7 @@ export function living(o: LivingOptions): Living {
     carvedBodies, lampsOf, pendingSelfClips, PENDING_IMPACTS, pendingDents, arrivalsWorn,
     panes, windowsOwed, frameCount: 0, windowBrokeAt: -1, fetched,
     seatEnabled: Boolean(o.seat), inside: false, upright, head, outside: "close",
-    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false,
+    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false, fovLeft: 0,
     syncKeep: () => {}, tellGrip: () => {}, syncGrip: () => {}, confirmEntry: () => {},
     showCamToast: () => {}, resetDriveState: () => {}, isDamaged: () => false,
     syncRepairBtn: () => {}, showButtons: () => {}, enterThing: () => {}, reach: () => {},
@@ -763,6 +765,11 @@ export function living(o: LivingOptions): Living {
   }
   const mount: Living['mount'] = (thing, opts) => {
     const suppress = Boolean(opts?.suppressDismount && !thing)
+    // Where the eye is now: taking the body up (`ridden`) puts it back in that body's head.
+    const eyeWas = { x: o.pose.x, y: o.pose.y, z: o.pose.z, yaw: o.pose.yaw, pitch: o.pose.pitch }
+    // (Only an eye behind the car glides on from there: from the bonnet or the seat, the way to behind the body goes through it.
+    // Asked now: `view` below leaves the seat.)
+    const leftFrom = ls.riding && (ls.riding.controls ?? 'drive') === 'drive' && !glidesFrom(cam.mode) ? undefined : eyeWas
     if (!suppress && ls.riding && ls.riding !== thing) {
       // Set down beside it, a little above the ground.
       tell(ls.riding, 0, 0, 0)
@@ -793,7 +800,11 @@ export function living(o: LivingOptions): Living {
       ls.riding.strobes = false
     }
     ls.saidGo = NaN; ls.saidTurn = NaN; ls.saidRise = NaN; ls.saidBoost = -1
+    const fovWas = was && !ls.riding && ls.telemetryNow ? cam.fovAdd + ls.boostFovPunch : 0
     resetDriveState()
+    // Thrown out of a car at speed, the view comes in from its wide lens over a fifth of a second: at once, it was a cut (#1924).
+    ls.fovLeft = fovWas
+    if (fovWas) o.lens?.(fovWas, 0, 0, 0)
     // The world is told who rides what, and a body on foot is taken up or set down.
     if (was !== ls.riding || (ls.dismountSuppressed && !suppress)) {
       if (was?.ref) o.world?.ride(was.ref, false)
@@ -828,9 +839,9 @@ export function living(o: LivingOptions): Living {
         ls.dismountSuppressed = true
       } else if (ls.dismountSuppressed) {
         ls.dismountSuppressed = false
-        if (!ls.riding) o.ridden?.(false)
+        if (!ls.riding) o.ridden?.(false, leftFrom)
       } else if (!was !== !ls.riding) {
-        o.ridden?.(!!ls.riding)
+        o.ridden?.(!!ls.riding, leftFrom)
       }
     }
     const at = ls.riding && where(ls.riding)
@@ -842,6 +853,12 @@ export function living(o: LivingOptions): Living {
       if (isDrive) cam.sync(ls.facing, 0, true)
       o.pose.yaw = ls.facing
       o.pose.pitch = isDrive ? -0.072 : -0.22
+      // Getting in by the door comes after the frame's own drive camera has run, and the frame is drawn from here: an eye
+      // already at the car stays where it is and glides from there (#1924: one frame was drawn from the old body's head).
+      if (isDrive && !was && Math.hypot(eyeWas.x - at.at[0] / M, eyeWas.y - at.at[1] / M, eyeWas.z - at.at[2] / M) < EYE_AT_CAR) {
+        Object.assign(o.pose, eyeWas)
+        cam.handOver(eyeWas)
+      }
       if (isDrive && was !== ls.riding) {
         const mounted = ls.riding
         const pt = powertrainOf(mounted)
@@ -903,6 +920,7 @@ export function living(o: LivingOptions): Living {
     tune,
     race,
     get telemetry() { return ls.telemetryNow },
+    get driveCam() { return ls.telemetryNow ? cam : null },
     get drivingVisuals() { return ls.drivingVisualsNow },
     get cockpit() { return cabin.state },
     get wheelDrive() { return ls.wheelDriveNow },

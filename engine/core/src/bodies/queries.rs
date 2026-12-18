@@ -143,7 +143,7 @@ impl Ground {
     /// Samples one 64³ sector directly into a `by = 4` `support::Blocks` slice without allocating or pinning
     /// a 172 KB `Sector::Bits` slot (#541). When `overwrite` is true (re-sampling a mutated sector in place),
     /// air/ground branches explicitly clear any stale `cells`/`count` values from the previous sample.
-    /// Returns `true` if a cold `fill_of` ran and `false` on a cache or span hit.
+    /// Returns `true` for a full 64³ scan, including a cached dense sector.
     pub(super) fn sample_sector_blocks4(
         &mut self,
         key: [i32; 3],
@@ -242,6 +242,9 @@ impl Ground {
                 }
                 Kept::Cells(cells) => {
                     Self::downsample_cells_to_blocks4(cells, dst_sx, dst_sy, dst_sz, r, count);
+                    // The blast just populated this cache. Treating it as free
+                    // let one far pass scan dozens of dense sectors in a tick.
+                    return true;
                 }
             }
             return false;
@@ -254,7 +257,7 @@ impl Ground {
             fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
         }
         self.confirmed.project(key, &mut self.scratch.cells);
-        self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+        self.note_charges();
         Self::downsample_cells_to_blocks4(&self.scratch.cells, dst_sx, dst_sy, dst_sz, r, count);
         true
     }
@@ -767,7 +770,7 @@ impl Ground {
                 fill_of(&mut self.scratch, key[0], key[1], key[2], 0, std::iter::empty());
             }
             self.confirmed.project(key, &mut self.scratch.cells);
-            self.charged |= self.scratch.cells.iter().any(|&k| charged(k));
+            self.note_charges();
         }
         // Fast pre-check: cleared skyscraper sectors are 100% air — avoid allocating 172 KB of Bits+Fuel+Coarse just to discard it.
         if !self.scratch.cells.iter().any(|&k| k != 0) {
@@ -887,6 +890,7 @@ impl Ground {
     #[inline]
     pub fn solid_confirmed(&mut self, x: i32, y: i32, z: i32) -> bool {
         if let Some(k) = self.confirmed.get(x, y, z) { return k != 0; }
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k != 0; }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             Some(self.last.1 as usize)
@@ -919,6 +923,34 @@ impl Ground {
         self.solid_confirmed(x, y, z)
     }
 
+    /// A resident 64-cell row, with the same leaf exception as `stops`.
+    /// Use scalar queries for cold sectors and overlays that can change a bit.
+    pub(super) fn stopping_row(&self, x: i32, y: i32, z: i32) -> Option<u64> {
+        let key = [x >> 6, y >> 6, z >> 6];
+        if !self.predicted.is_empty() || self.confirmed.holds(&key) { return None; }
+        let Some(&slot) = self.sectors.get(&key) else {
+            // Support can keep a whole sector of materials without building
+            // the contact bits. Read that same row directly during a large rest.
+            let stops = |k: Kind| k != 0 && gives_way(material(k)) == 0.0;
+            return Some(match &self.kept.get(&key)?.0 {
+                Kept::Same(k) => if stops(*k) { u64::MAX } else { 0 },
+                Kept::Cells(cells) => {
+                    let at = at(0, (y & 63) as usize, (z & 63) as usize);
+                    cells[at..at + 64].iter().enumerate().fold(0, |bits, (i, &k)| bits | ((stops(k) as u64) << i))
+                }
+            });
+        };
+        Some(match &self.slots[slot as usize] {
+            Sector::Air => 0,
+            Sector::Solid => u64::MAX,
+            Sector::Bits(bits, fuel, coarse) => {
+                let i = at(0, (y & 63) as usize, (z & 63) as usize) >> 6;
+                // FUELS[0] is leaves. Other fuels stop a body.
+                bits[i] & (!fuel[i] | coarse.sort[0][i] | coarse.sort[1][i])
+            }
+        })
+    }
+
     /// Whether the cell is there and stops a body that goes into it: solid, and not of a stuff that gives way to it
     /// (kinds.rs `gives_way`: leaves). What a body touches, stands on and is pushed out of; `solid` is what is there.
     /// As quick as `solid`: a leaf is told by the sector's fuel bits, and an unedited Bay column asks the Bay.
@@ -935,6 +967,7 @@ impl Ground {
             return gives_way(material(self.kind_no_alloc(x, y, z)));
         }
         if let Some(k) = self.confirmed.get(x, y, z) { return gives_way(material(k)); }
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return gives_way(material(k)); }
         let key = [x >> 6, y >> 6, z >> 6];
         let slot = if key == self.last.0 {
             self.last.1 as usize
@@ -1096,6 +1129,7 @@ impl Ground {
     /// Whether the cell is there and is of something that burns. As quick as `solid`: a fire asks it of every neighbour.
     #[inline]
     pub fn fuel(&mut self, x: i32, y: i32, z: i32) -> bool {
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return burns(material(k)).0 != 0; }
         let slot = self.slot([x >> 6, y >> 6, z >> 6]);
         match &self.slots[slot] {
             Sector::Bits(_, fuel, _) => {
@@ -1112,6 +1146,7 @@ impl Ground {
     /// one call of the solver took 9 to 15 s.
     #[inline]
     pub fn fuel_stuff(&mut self, x: i32, y: i32, z: i32) -> u8 {
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return if burns(material(k)).0 != 0 { material(k) } else { 0 }; }
         if !self.fuel(x, y, z) {
             return 0;
         }
@@ -1309,6 +1344,7 @@ impl Ground {
     #[inline]
     pub(crate) fn kind_unpredicted_no_alloc(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         if let Some(kept) = self.kept.get_mut(&key) {
             self.asked = self.asked.wrapping_add(1);
@@ -1425,6 +1461,7 @@ impl Ground {
 
     fn kind_unpredicted(&mut self, x: i32, y: i32, z: i32) -> Kind {
         if let Some(k) = self.confirmed.get(x, y, z) { return k; }
+        if let Some(k) = self.blast_patch.as_ref().and_then(|p| p.get(x, y, z)) { return k; }
         let key = [x >> 6, y >> 6, z >> 6];
         let i = at((x & 63) as usize, (y & 63) as usize, (z & 63) as usize);
         if let Some(kept) = self.kept.get_mut(&key) {

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FrameTimeline, worstEditTime, afterEffect, effectsPending, observeEdits, blameWindow, clearBusy, longTaskObserverState, noteBusy, noteWasmGrowth, observeLongTasks } from '../page/stall-blame.ts'
-import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed } from '../page/pipeline-registry.ts'
+import { createRenderPipeline, createRenderPipelineAsync, getPipelineRegistrySnapshot, markLoaderDismissed, onPipelineFirstUse } from '../page/pipeline-registry.ts'
 import { createTimingProbe } from '../page/recorder/timing-probe.ts'
 
 test('the impact budget sums sibling work per frame without double-counting nested spans', () => {
@@ -230,6 +230,31 @@ test('a stall outside a frame retains the worker span and no stale frame cost', 
   assert.equal(detail.laps, undefined)
 })
 
+// #1924: a 167 ms stall was blamed on "worker mover 130 ms", read as the mover worker running that long. It ran 13.7 ms; the
+// 130 ms was the page's own thread taking the answer in, and the step had been out 198 ms.
+test('a stall in the handling of a mover answer says so, with what the worker itself ran', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  noteBusy('worker', 'mover', 540, 670, 13.7, 198)
+  const { p, anomalies } = probe()
+  p.sampleFrame(167, 700, perf, { timeline })
+  const { detail, message } = anomalies[0]
+  assert.equal(detail.culprit, 'main-thread mover answer')
+  assert.deepEqual(detail.culprits[0], { kind: 'worker', name: 'mover', ms: 130, overlapMs: 130, workerMs: 13.7, waitedMs: 198 })
+  assert.match(message, /main-thread mover answer 130 ms, worker ran 13\.7 ms, step out 198 ms\)$/)
+  // An answer that was not a step's has no wait to tell.
+  clearBusy()
+  noteBusy('worker', 'mover', 540, 670, 13.7)
+  p.sampleFrame(167, 700, perf, { timeline })
+  assert.match(anomalies[1].message, /worker ran 13\.7 ms\)$/)
+  assert.equal('waitedMs' in anomalies[1].detail.culprits[0], false)
+  // Nothing is carried over to the span noted in a slot another left its numbers in.
+  clearBusy()
+  for (let i = 0; i < 128; i++) noteBusy('worker', 'mover', 540, 670, 13.7, 198)
+  noteBusy('edit', 'crater', 540, 670)
+  assert.deepEqual(Object.keys(blameWindow(533, 700, 200).find((c) => c.name === 'crater')), ['kind', 'name', 'ms', 'overlapMs'])
+})
+
 test('a tiny frame lap cannot explain a mostly external stall or hide a wasm growth observation', () => {
   clearBusy()
   const timeline = new FrameTimeline()
@@ -282,4 +307,94 @@ test('impact timing covers deferred work, keeping the full duration even after t
     assert.equal(spans[0].name, 'delayed')
     assert.ok(Math.max(...spans.map(s => s.ms)) > 50)
   } finally { stop(); clearBusy() }
+})
+
+// #1658: an iPhone froze 4 s nine seconds into play with no late compile, and only `march-shade` had a first-use
+// report. Metal builds a pipeline's real variant when a pass first sets it, so every pipeline says when that is.
+test('the first pass to set a pipeline in play names it, once, before the pass does', () => {
+  clearBusy()
+  const set = []
+  class Encoder { setPipeline(p) { set.push(p.label) } }
+  const saved = globalThis.GPURenderPassEncoder
+  globalThis.GPURenderPassEncoder = Encoder
+  try {
+    const device = { createRenderPipeline: (d) => ({ label: d.label }) }
+    const make = (label) => createRenderPipeline(device, { label }, { warmPhase: 'boot' })
+    const behindLoader = make('sky'), pieces = make('pieces'), husk = make('husk'), unused = make('rain')
+    const told = []
+    const off = onPipelineFirstUse(device, (label) => told.push([label, set.length]))
+    const pass = new Encoder()
+    pass.setPipeline(behindLoader)
+    markLoaderDismissed(device)
+    pass.setPipeline(behindLoader)
+    pass.setPipeline(pieces)
+    pass.setPipeline(husk)
+    pass.setPipeline(pieces)
+    pass.setPipeline({ label: 'not from the registry' })
+    assert.deepEqual(told, [['pieces', 2], ['husk', 3]])
+    assert.deepEqual(set, ['sky', 'sky', 'pieces', 'husk', 'pieces', 'not from the registry'])
+    const { p, anomalies } = probe()
+    const now = performance.now()
+    p.sampleFrame(4043, now + 4043, perf)
+    assert.deepEqual(anomalies[0].detail.firstUse, ['pieces', 'husk'])
+    p.sampleFrame(300, now + 10_000, perf)
+    assert.equal(anomalies[1].detail.firstUse, undefined, 'an old first use explains no later stall')
+    off()
+    pass.setPipeline(unused)
+    assert.equal(told.length, 2)
+  } finally {
+    globalThis.GPURenderPassEncoder = saved
+  }
+})
+
+// #1658/#1924: crash-frame stalls had `draw: 60 ms` and `overlay: 17 ms` with no breakdown.
+// Emit `draw.*` only when `draw > 10 ms` and `overlay.*` only when `overlay > 5 ms`, without splitting laps or double-counting `rawCpuMs`.
+test('long draw (>10 ms) and overlay (>5 ms) emit sub-laps without splitting laps or double-counting rawCpuMs', () => {
+  clearBusy()
+  const { p, anomalies } = probe()
+  const timeline = new FrameTimeline()
+  const drawParts = new FrameTimeline()
+  const overlayParts = new FrameTimeline()
+  // Heavy frame (a-9 shape: draw 60 ms, overlay 17 ms).
+  timeline.begin(1000)
+  timeline.end('draw', 1060)
+  timeline.end('overlay', 1077)
+  drawParts.begin(1000)
+  drawParts.end('scene', 1012)
+  drawParts.end('overlays', 1054)
+  drawParts.end('spells', 1054.2) // < 0.5 ms: omitted
+  drawParts.end('blit', 1060)
+  overlayParts.begin(1060)
+  overlayParts.end('hud', 1072)
+  overlayParts.end('features', 1077)
+  p.sampleFrame(160, 1100, perf, { timeline, drawParts, overlayParts })
+  const heavy = anomalies[0].detail
+  assert.equal(heavy.longestLap, 'draw')
+  assert.equal(heavy.rawCpuMs, 77)
+  assert.equal(heavy.laps.draw, 60)
+  assert.equal(heavy.laps.overlay, 17)
+  assert.equal(heavy.laps['draw.scene'], 12)
+  assert.equal(heavy.laps['draw.overlays'], 42)
+  assert.equal(heavy.laps['draw.spells'], undefined)
+  assert.equal(heavy.laps['draw.blit'], 5.8)
+  assert.equal(heavy.laps['overlay.hud'], 12)
+  assert.equal(heavy.laps['overlay.features'], 5)
+
+  // Light frame (draw 8 ms <= 10 ms, overlay 4 ms <= 5 ms): no sub-laps emitted even if timelines hold spans.
+  const lightTimeline = new FrameTimeline()
+  const lightDraw = new FrameTimeline()
+  const lightOverlay = new FrameTimeline()
+  lightTimeline.begin(2000)
+  lightTimeline.end('draw', 2008)
+  lightTimeline.end('overlay', 2012)
+  lightDraw.begin(2000)
+  lightDraw.end('overlays', 2008)
+  lightOverlay.begin(2008)
+  lightOverlay.end('hud', 2012)
+  p.sampleFrame(160, 2100, perf, { timeline: lightTimeline, drawParts: lightDraw, overlayParts: lightOverlay })
+  const light = anomalies[1].detail
+  assert.equal(light.laps.draw, 8)
+  assert.equal(light.laps.overlay, 4)
+  assert.equal(light.laps['draw.overlays'], undefined)
+  assert.equal(light.laps['overlay.hud'], undefined)
 })

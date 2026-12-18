@@ -220,6 +220,52 @@
         }
       },
       "config": "createTaa(1920x1080)"
+    },
+    "puffs": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 969,
+          "loops": 0,
+          "cycles": 5690,
+          "spills": 0,
+          "fills": 0,
+          "sends": 14
+        },
+        "16": {
+          "instructions": 973,
+          "loops": 0,
+          "cycles": 7703,
+          "spills": 0,
+          "fills": 0,
+          "sends": 14
+        }
+      },
+      "config": "puffs(rgba16float)"
+    },
+    "puffs-react": {
+      "stage": "fragment",
+      "shaders": 1,
+      "simd": {
+        "8": {
+          "instructions": 995,
+          "loops": 0,
+          "cycles": 6235,
+          "spills": 0,
+          "fills": 0,
+          "sends": 15
+        },
+        "16": {
+          "instructions": 999,
+          "loops": 0,
+          "cycles": 10315,
+          "spills": 0,
+          "fills": 0,
+          "sends": 15
+        }
+      },
+      "config": "puffs(rgba16float)"
     }
   }
 }

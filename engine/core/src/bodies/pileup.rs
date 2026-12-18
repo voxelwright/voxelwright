@@ -142,6 +142,58 @@ fn speed(bodies: &mut Bodies, id: u32, vel: V) {
     (b.vel, b.asleep) = (vel, false);
 }
 
+/// Post Street (#1924). A car already pushing traffic loses speed when the
+/// next car joins the line. The rear pair has no initial closing speed.
+#[test]
+fn a_pileup_reports_the_blow_through_the_car_already_being_pushed() {
+    for (count, approach, lead, heavy) in [
+        (3, 282.0, 115.0, false),
+        (4, 56.6, 0.0, false),
+        (3, 100.0, 0.0, true),
+        (3, 282.0, 282.0, false),
+    ] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let ids: Vec<_> = (0..count).map(|i| suv(&mut bodies, [low[0] + 60 * i, low[1], low[2]])).collect();
+        settle(&mut bodies, &ids);
+        let rear = ids[0];
+        let x = the(&bodies, rear).pos[0];
+        for (i, &id) in ids.iter().enumerate() {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.pos[0] = x + i as f32 * (SIZE[0] as f32 - 0.1);
+            // A light car sandwiched between two much heavier vehicles.
+            if heavy && i != 1 {
+                b.inv_mass *= 0.2;
+                b.inv_inertia = b.inv_inertia.map(|row| scale(row, 0.2));
+            }
+            speed(&mut bodies, id, [if i + 1 == ids.len() { lead } else { approach }, 0.0, 0.0]);
+        }
+        bodies.drive(rear, 1.0, 0.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        let after = the(&bodies, rear).vel[0];
+        let hits = living::tests::records(&bodies.out, STRUCK);
+        if approach == lead {
+            assert!(hits.is_empty(), "travelling together without a blow: {hits:?}");
+            assert!((approach - after).abs() < 1.0);
+            continue;
+        }
+        assert!(after < approach * 0.85, "the pileup must actually slow the rear car");
+        let hit = hits.iter().find(|s| s[0] == rear && s[1] == ids[1] && s[9] & 3 == 3)
+            .unwrap_or_else(|| panic!("missing transmitted blow at {approach} -> {after} cells/s: {hits:?}"));
+        let felt = f32::from_bits(hit[5]);
+        assert!((felt - (approach - after)).abs() < 1.0, "reported {felt} for {approach} -> {after}");
+        for pair in ids[..ids.len() - 1].windows(2) {
+            let hit = hits.iter().find(|s| s[..2] == *pair).expect("a transmitted impact");
+            let largest_loss = pair.iter().map(|&id| (approach - the(&bodies, id).vel[0]).abs()).fold(0.0, f32::max);
+            let felt = f32::from_bits(hit[5]);
+            assert!(felt <= largest_loss + 1.0, "pair {pair:?} reported {felt} for at most {largest_loss}");
+        }
+        assert!(hits.iter().any(|s| s[0] == ids[ids.len() - 2] && s[1] == ids[ids.len() - 1]),
+            "the original collision must also be reported");
+    }
+}
+
 /// A car at 150 km/h into the back of three parked nose to tail 0.8 m apart: the telemetry's fault (two outlines
 /// 0.4 m into each other for 0.2 s, or 0.8 m at all) is never seen, none ends on another, and all four drive away.
 #[test]

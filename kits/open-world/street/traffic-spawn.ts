@@ -15,6 +15,7 @@ import {
 import type { RouterOptions } from '../../../engine/page/junction-graph.ts'
 import {
   ASPHALT_TOP,
+  PAVEMENT_TOP,
   BROADWAY_BORE_WAY,
   CURVE,
   FAST,
@@ -549,6 +550,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (dens <= 0) return 0
     return Math.min(1, (s.mapped ? 0.8 : 0.6) * (hour < 7 || hour > 20 ? 1.15 : 1) * dens)
   }
+  /** Whether a kerb's slot is on the pavement: a car stood in one across a shop's door, and nobody on foot got in past it (#1924). A mapped lot is laid in what it is laid in. */
+  const onPavement = (s: Slot) => !s.mapped && !!tc.o.land.top_at && tc.o.land.top_at(Math.round(s.x), Math.round(s.z)) === PAVEMENT_TOP
   const park = (eye: readonly number[], hour: number) => {
     const cars = carModels()
     if (!cars.length) return
@@ -603,6 +606,11 @@ export function createTrafficSpawn(tc: TrafficShared) {
                 }
               }
               continue
+            }
+            // (A kerb's waits for its ground to be known: from afar a pavement is not told from a road, and a car once seen there would have to go in sight.)
+            if (!s.mapped) {
+              if (!isFine) continue
+              if (onPavement(s)) { tc.gone.add(i); continue }
             }
             if (spawnBudget <= 0) { spawnCapped = true; continue }
             if (chance(s.seed, 3) >= parkedFill(s, hour)) continue

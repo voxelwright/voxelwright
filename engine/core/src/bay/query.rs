@@ -1959,6 +1959,35 @@ fn kind_single_miss(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: us
     }))
 }
 
+/// `kind_single_miss` for a cell out of a tunnel, kept in `cell_cache` for the pack generation (#1924). A building's
+/// column, and the band over a kerb, are never in `solid_cache`: a car held against a wall asked the same cells of
+/// them every substep, and worked out each one's whole column every time (about 1,200 columns a substep).
+fn kind_single_kept(x: i32, y: i32, z: i32, in_tunnel: bool, epoch: u32, idx: usize) -> Kind {
+    let Ok(y16) = i16::try_from(y) else {
+        return kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+    };
+    if in_tunnel {
+        return kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+    }
+    let mut h = x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+    h ^= h >> 15;
+    let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+    let kept = STATE.with(|st| state_with_ref(&st.cell_cache, |cache| {
+        cache[set..set + CELL_WAYS].iter().find(|e| e.epoch == epoch && e.x == x && e.z == z && e.y == y16).map(|e| e.kind)
+    }));
+    if let Some(kind) = kept {
+        return kind;
+    }
+    let kind = kind_single_miss(x, y, z, in_tunnel, epoch, idx);
+    // The newest first: the oldest of the set makes room.
+    STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
+        let ways = &mut cache[set..set + CELL_WAYS];
+        ways.copy_within(0..CELL_WAYS - 1, 1);
+        ways[0] = CellEntry { x, z, epoch, y: y16, kind };
+    }));
+    kind
+}
+
 /// Inner pack-coordinate single-cell kind query (caller has already translated local→pack).
 fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
@@ -1995,7 +2024,7 @@ fn kind_single_pack(x: i32, y: i32, z: i32) -> Kind {
     if matches!(STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))), Some(false)) {
         return 0;
     }
-    kind_single_miss(x, y, z, in_tunnel, epoch, idx)
+    kind_single_kept(x, y, z, in_tunnel, epoch, idx)
 }
 
 /// Fast single-column intermediate barrier classifier for `nav::heightfield::classify_transition`.
@@ -2098,7 +2127,7 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     if let Some(hit) = STATE.with(|st| state_with_ref(&st.packs, |packs| fast_solid_check(packs, x, y, z))) {
         return hit;
     }
-    kind_single_miss(x, y, z, in_tunnel, epoch, idx) != 0
+    kind_single_kept(x, y, z, in_tunnel, epoch, idx) != 0
 }
 
 /// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for
@@ -2268,6 +2297,7 @@ pub(super) fn column<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32) -> Column
 }
 
 pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32, min_y: Option<i32>) -> (Column<'a>, bool) {
+    crate::bodies::stats::built_a_column();
     let (heroes, hero_n) = heroes_at(x, z, size);
     let half = to_middle(size);
     let (bridges, near_motorway) = STATE.with(|st| state_with_ref(&st.bridges, |b| (b.eval_point(x as f32 + half, z as f32 + half, size), b.near_motorway(x, z))));

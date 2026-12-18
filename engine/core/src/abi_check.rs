@@ -19,6 +19,7 @@
 
 use crate::bay::street_faces::StreetFace;
 use crate::bay::upper_rooms::UpperWindowInfo;
+use crate::bodies::StepStats;
 use crate::paged::{Bmd2Header, BrickRecord, Key, Publication, Upload};
 use crate::sbv::DynamicSbvDesc;
 use crate::acoustics::{EarlyTap, PATH_FLOATS, PathSignature, ROOM_FLOATS, RoomSignature};
@@ -328,6 +329,7 @@ pub fn layout_json() -> String {
     layout!(s, Publication, key, root, high, words);
     layout!(s, Upload, dst, src, words);
     layout!(s, DynamicSbvDesc, body_id, region_handle, pool_root, flags_lod, pos_x, pos_y, pos_z, voxel_scale, quat_x, quat_y, quat_z, quat_w, local_origin_x, local_origin_y, local_origin_z, extents_packed);
+    layout!(s, StepStats, substeps, slices, bodies, awake, ragdolls, projectiles, shock_waves, shrapnel, detonations, ballistic_events, born, rested, fractures, contacts, voxel_queries, pair_points, sector_builds, edits, support_jobs, support_left, support_done, gather_slices, solve_slices, cold_sectors, solve_cells, sync_releases, sync_cells, forced_jobs, forced_cells, far_sectors, far_solves, far_gathered, far_releases, far_cells, tall_columns, tall_solves, fuses_fired, far_left, rubble_cells, rubble_left, fire_cells, body_flames, water_cells, bay_columns);
     s.pop(); // the last comma
     s.push_str("},\"streams\":{");
     streams_json(&mut s);

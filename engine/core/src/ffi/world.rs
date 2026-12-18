@@ -818,3 +818,26 @@ thread_local! {
 pub extern "C" fn top_at(x: i32, z: i32) -> u32 {
     city::top(x, z) as u32
 }
+
+/// Bench of the Bay's single-cell answers in the built core (#1924, `test/bay-columns.mjs`): asks `bay::solid_single`
+/// of a square of cells `half` cells round `(x0, z0)` every `step` cells, `y0..y1` every `ystep`, as a body's points
+/// ask them. A new Bay generation first when `fresh` is not 0, so nothing kept answers. Returns the Bay columns worked
+/// out, and in the high 32 bits how many of the cells were solid.
+#[cfg(feature = "test-ffi")]
+#[unsafe(no_mangle)]
+pub extern "C" fn bay_probe_solid(x0: i32, z0: i32, half: i32, step: i32, y0: i32, y1: i32, ystep: i32, fresh: i32) -> u64 {
+    if fresh != 0 {
+        bay::bump_public_gen();
+    }
+    let (step, ystep) = (step.max(1) as usize, ystep.max(1) as usize);
+    let built = crate::bodies::stats::column_builds();
+    let mut solid = 0u32;
+    for x in (x0 - half..x0 + half).step_by(step) {
+        for z in (z0 - half..z0 + half).step_by(step) {
+            for y in (y0..y1).step_by(ystep) {
+                solid += u32::from(bay::solid_single(x, y, z));
+            }
+        }
+    }
+    u64::from(crate::bodies::stats::column_builds().wrapping_sub(built)) | u64::from(solid) << 32
+}

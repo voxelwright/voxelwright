@@ -438,7 +438,8 @@ Decide by how often it happens (from the site-craft rules):
 - **Less transparency & higher contrast:** live surfaces honour `@media (prefers-reduced-transparency: reduce)`
   (solidifying translucent polycarbonate and frosted sheets while keeping hollow thumbstick interiors open)
   and `@media (prefers-contrast: more)`. Text inputs stay at least `16 px` unconditionally so mobile
-  browsers never auto-zoom on focus; pages never disable pinch-zoom (`user-scalable=no`).
+  browsers never auto-zoom on focus. Pages that are read never disable pinch-zoom (`user-scalable=no`);
+  the game's page does (`engine/page/page-zoom.ts`), because a magnified page pushes the HUD off screen.
 - **Less motion** (`prefers-reduced-motion: reduce`): the voxels stay; travel goes. Builds and
   breaks become a 160 ms change of scale in place, the sign does not break (lettering is then
   plain text to every gesture). A press still shows, because that explains a state: the key sits

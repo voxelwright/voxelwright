@@ -511,6 +511,8 @@ pub(crate) fn release_far_waves_with_kind(
     clamped_top: bool,
     mut probe: impl FnMut([i32; 3], bool) -> (bool, Option<Kind>),
 ) -> (Vec<Loose>, Vec<Run>, Vec<[i32; 3]>) {
+    #[cfg(test)]
+    let _stage = crate::bodies::stats::stages::stage("far: solve");
     let r = &blocks.region;
     let by = blocks.by as i32;
     let [nx, ny, nz] = part.size;

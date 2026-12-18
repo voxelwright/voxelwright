@@ -18,6 +18,7 @@ import {
   DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
   enqueueIdlePrewarm,
   FIRST5M_WARMUP_EFFECTS,
+  FIRST_FRAME_EFFECTS,
   formatOverrideMask,
   getLatePipelineCompiles,
   getPipelineRegistrySnapshot,
@@ -25,6 +26,7 @@ import {
   isLoaderDismissed,
   markLoaderDismissed,
   onLatePipelineCompile,
+  onPipelineFirstUse,
   runHiddenWarmupFrames,
   setPipelineRegistryMode,
   setPipelineRegistryTier,
@@ -201,9 +203,11 @@ test('tickIdlePrewarm drains at most 1 idle task per 200 ms only when frameMs < 
   assert.equal(tickIdlePrewarm(dev, { nowMs: 1500, frameMs: 5.0, startDelayMs: 0 }), false)
 })
 
-test('runHiddenWarmupFrames runs 2 frames covering all 5 first5m effects, awaits onSubmittedWorkDone, and cleans up textures', async () => {
+test('runHiddenWarmupFrames runs 2 frames covering all first5m effects, awaits onSubmittedWorkDone, and cleans up textures + deferred resources', async () => {
   const dev = makeMockDevice({ workDoneDelayMs: 5 })
   const seenFrames = new Map()
+  let deferredDestroyed = 0
+  let workDoneBeforeDeferredDestroy = false
   const res = await runHiddenWarmupFrames(dev, {
     sceneFormat: 'rgba16float',
     displayFormat: 'bgra8unorm',
@@ -215,6 +219,14 @@ test('runHiddenWarmupFrames runs 2 frames covering all 5 first5m effects, awaits
           const list = seenFrames.get(name) ?? []
           list.push(ctx.frameIndex)
           seenFrames.set(name, list)
+          if (name === 'puffs' && ctx.frameIndex === 0) {
+            ctx.deferDestroy({
+              destroy() {
+                workDoneBeforeDeferredDestroy = dev.workDoneCalls === 1
+                deferredDestroyed++
+              },
+            })
+          }
         },
       ]),
     ),
@@ -222,17 +234,19 @@ test('runHiddenWarmupFrames runs 2 frames covering all 5 first5m effects, awaits
 
   assert.equal(res.skipped, false)
   assert.equal(res.frames, 2)
-  assert.deepEqual(res.coveredEffects, ['boost', 'tracers', 'explosions', 'glass', 'rain'])
+  assert.deepEqual(res.coveredEffects, [...FIRST5M_WARMUP_EFFECTS])
   for (const eff of FIRST5M_WARMUP_EFFECTS) {
-    assert.deepEqual(seenFrames.get(eff), [0, 1], `${eff} ran on both hidden warmup frames`)
+    assert.deepEqual(seenFrames.get(eff), FIRST_FRAME_EFFECTS.includes(eff) ? [0] : [0, 1], eff)
   }
-  assert.equal(dev.submits, 2, 'submitted 2 hidden command buffers')
+  assert.equal(dev.submits, 2 * (1 + FIRST5M_WARMUP_EFFECTS.length) - FIRST_FRAME_EFFECTS.length, 'no empty second submission for static draws')
   assert.equal(dev.workDoneCalls, 1, 'awaited device.queue.onSubmittedWorkDone()')
-  assert.equal(dev.createdTextures, 4)
-  assert.equal(dev.destroyedTextures, 4, 'all temporary warmup textures destroyed cleanly')
+  assert.equal(dev.createdTextures, 5, 'created color, velocity, reactive, depth, display textures')
+  assert.equal(dev.destroyedTextures, 5, 'all temporary warmup textures destroyed cleanly')
+  assert.equal(deferredDestroyed, 1, 'deferred temporary resource destroyed cleanly')
+  assert.equal(workDoneBeforeDeferredDestroy, true, 'deferred resources are destroyed after onSubmittedWorkDone()')
   const snap = getPipelineRegistrySnapshot(dev)
   assert.equal(snap.warmupFrames, 2)
-  assert.deepEqual(snap.warmupCoveredEffects, ['boost', 'tracers', 'explosions', 'glass', 'rain'])
+  assert.deepEqual(snap.warmupCoveredEffects, [...FIRST5M_WARMUP_EFFECTS])
 })
 
 test('latePipelineCompile emits structured events after loaderDismissed outside studio only', async () => {
@@ -699,4 +713,469 @@ test('march variants ignore completions superseded by replacement, synchronous d
   await Promise.all(pending)
   assert.equal(variants.status('far'), 'cold')
   assert.equal(variants.get('far'), undefined)
+})
+
+function phoneMarch() {
+  return { globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
+}
+
+function phoneDevice(opts) {
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256 }
+  const device = makeMockDevice(opts)
+  Object.assign(device.queue, { writeBuffer() {}, writeTexture() {}, copyExternalImageToTexture() {} })
+  return Object.assign(device, {
+    features: new Set(), limits: { minUniformBufferOffsetAlignment: 256, maxBufferSize: 256 << 20 },
+    createBuffer: () => ({ destroy() {} }), createBindGroup: () => ({}), createSampler: () => ({}),
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}),
+    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
+  })
+}
+
+test('phone Min warms colour without TSR, podium or car shadows and can then switch to TSR', async () => {
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const device = phoneDevice(), format = 'rg11b10ufloat'
+  const march = phoneMarch()
+  const falling = await pieces(device, format, march, { warmVelocity: false, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: false })
+  await cars.warm(format)
+  const labels = () => device.createdPipelines.filter(p => p.kind === 'render').map(p => p.label)
+  assert.equal(labels().filter(l => l.startsWith('pieces ')).length, 4)
+  assert.equal(labels().filter(l => l.startsWith('husk-')).length, 4)
+  assert.ok(!labels().some(l => /_vel|husk-shadow|husk-aux|:1:/.test(l)))
+  const count = labels().length
+  await falling.warm()
+  assert.equal(labels().length, count)
+  for (const pass of [falling, cars]) {
+    assert.equal(pass.ensureVelocity(), false)
+    assert.equal(pass.ensureVelocity(), false)
+  }
+  await new Promise(resolve => setImmediate(resolve))
+  assert.ok(falling.ensureVelocity() && cars.ensureVelocity())
+  assert.equal(labels().filter(l => l.startsWith('pieces ') && l.endsWith('_vel')).length, 4)
+  assert.equal(labels().filter(l => l.startsWith('husk-')).length, 10)
+  assert.ok(!labels().some(l => l.startsWith('husk-shadow')))
+  await Promise.all([falling.warmReflection(), falling.warmReflection()])
+  assert.equal(labels().filter(l => l.startsWith('pieces ')).length, 12)
+  assert.ok(device.createdPipelines.every(p => !p.sync))
+  cars.unload()
+  falling.destroy()
+})
+
+test('phone rewind warmup shares both pipelines with the tool and retries a rejected build', async () => {
+  const { createRewind, warmRewindPipelines } = await import('../page/rewind.ts')
+  let fail = true
+  const device = phoneDevice({ asyncGate() { if (fail) throw new Error('compile rejected') } })
+  const format = 'rg11b10ufloat'
+  await assert.rejects(warmRewindPipelines(device, format), /compile rejected/)
+  fail = false
+  await Promise.all([warmRewindPipelines(device, format), warmRewindPipelines(device, format)])
+  assert.deepEqual(device.createdPipelines.map(p => p.label), ['rewind motes', 'rewind time bubbles'])
+  assert.equal(device.createdTextures, 0)
+  markLoaderDismissed(device)
+  const rewind = await createRewind({ device }, format)
+  assert.equal(device.createdPipelines.length, 2)
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+  rewind.destroy()
+})
+
+test('the Min intro can enter its automatic TSR preview after dismiss without compiling street pipelines', async () => {
+  const { warmStreetVelocity } = await import('../page/perf-mode.ts')
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const device = phoneDevice(), format = 'rg11b10ufloat'
+  const warmVelocity = warmStreetVelocity(true, true, 'off')
+  assert.equal(warmStreetVelocity(true, false, 'off'), false)
+  assert.equal(warmStreetVelocity(true, false, 'tsr'), true)
+  assert.equal(warmStreetVelocity(false, false, 'off'), true)
+  const falling = await pieces(device, format, phoneMarch(), { warmVelocity, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity })
+  await cars.warm(format)
+  markLoaderDismissed(device)
+  assert.equal(falling.ensureVelocity, undefined, 'ordinary boots never hold back scene TSR for pieces')
+  assert.equal(cars.ensureVelocity(), true)
+  falling.add({ faces: new Uint32Array([0, 1]), size: [4, 4, 4], com: [2, 2, 2], low: [0, 0, 0] }, true).pos = [0, 5, -50]
+  const view = { eye: [0, 5, 0], forward: [0, 0, -1], right: [1, 0, 0], up: [0, 1, 0], tanHalf: 0.7 }
+  assert.ok(falling.prepare({ format, size: [826, 378] }, view, [0, 1, 0], false, undefined, undefined, { writeVelocity: true, ndcJitter: [0, 0] }))
+  const draws = []
+  falling.record({ setPipeline(p) { draws.push(p.label) }, setBindGroup() {}, setVertexBuffer() {}, draw() {} })
+  assert.deepEqual(draws, ['pieces fs_vel'])
+  assert.equal(getPipelineRegistrySnapshot(device).latePipelineCompiles, 0)
+  cars.unload()
+  falling.destroy()
+})
+
+test('failed TSR switches keep colour, back off and retry both renderers', async t => {
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  let now = 0, failures = 0
+  t.mock.method(performance, 'now', () => now)
+  const device = phoneDevice({ asyncGate({ label }) {
+    if (now === 0 && (label === 'pieces fs_vel' || label === 'husk-lit-solid:rg11b10ufloat:1:0:0')) {
+      failures++
+      throw new Error('transient failure')
+    }
+  } })
+  const errors = t.mock.method(console, 'error', () => {})
+  const format = 'rg11b10ufloat'
+  const falling = await pieces(device, format, phoneMarch(), { warmVelocity: false, warmReflection: false })
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: false, warmShadows: false, warmVelocity: false })
+  await cars.warm(format)
+  const ready = () => [falling.ensureVelocity(), cars.ensureVelocity()]
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(failures, 2)
+  assert.equal(errors.mock.callCount(), 2)
+  now = 100
+  const before = device.createdPipelines.length
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(device.createdPipelines.length, before)
+  now = 5001
+  assert.deepEqual(ready(), [false, false])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(ready(), [true, true])
+  cars.unload()
+  falling.destroy()
+})
+
+test('hidden warmup hooks exercise gameplay-effect and scene -vel pipelines with zero post-dismiss cold_draws and zero state leaks (#1658, #1924)', async (t) => {
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const prevComputePass = globalThis.GPUComputePassEncoder
+  const prevLocation = globalThis.location
+  const prevOffscreenCanvas = globalThis.OffscreenCanvas
+  const prevPath2D = globalThis.Path2D
+  const setPipelines = []
+  class MockRenderPassEncoder {
+    setPipeline(p) { setPipelines.push(p) }
+    setBindGroup() {}
+    setVertexBuffer() {}
+    setIndexBuffer() {}
+    setViewport() {}
+    setScissorRect() {}
+    draw() {}
+    drawIndexed() {}
+    drawIndirect() {}
+    drawIndexedIndirect() {}
+    end() {}
+  }
+  class MockComputePassEncoder {
+    setPipeline(p) { setPipelines.push(p) }
+    setBindGroup() {}
+    dispatchWorkgroups() {}
+    end() {}
+  }
+  const noopCtx = () => new Proxy({}, {
+    get: (_t, k) => k === 'getImageData' ? (_x, _y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) })
+      : k === 'measureText' ? () => ({ width: 10 })
+        : k === 'createLinearGradient' || k === 'createRadialGradient' ? () => ({ addColorStop() {} })
+          : () => {},
+  })
+  globalThis.GPURenderPassEncoder = MockRenderPassEncoder
+  globalThis.GPUComputePassEncoder = MockComputePassEncoder
+  globalThis.location ??= { href: 'http://127.0.0.1:5740/', search: '' }
+  globalThis.OffscreenCanvas ??= class { constructor(w, h) { this.width = w; this.height = h } getContext() { return noopCtx() } }
+  globalThis.Path2D ??= class {}
+  t.after(() => {
+    globalThis.GPURenderPassEncoder = prevRenderPass
+    globalThis.GPUComputePassEncoder = prevComputePass
+    globalThis.location = prevLocation
+    globalThis.OffscreenCanvas = prevOffscreenCanvas
+    globalThis.Path2D = prevPath2D
+  })
+
+  globalThis.GPUColorWrite ??= { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
+  const { tracks } = await import('../page/tracks.ts')
+  const { puffs } = await import('../page/puffs.ts')
+  const { pieces } = await import('../page/pieces.ts')
+  const { createHuskStreet } = await import('../page/husk-street.ts')
+  const { createGpuParticles } = await import('../page/gpu-particles.ts')
+  const { warmNormalOctPipelines, warmDrawNormalOctPipelines } = await import('../page/normal-oct.ts')
+  const { createCatenaryWires } = await import('../page/catenary-wires.ts')
+  const { wheels } = await import('../page/wheels.ts')
+  const { people } = await import('../page/people.ts')
+  const { createHeroRenderer } = await import('../page/hero-mesh.ts')
+  const { createFurnitureView } = await import('../page/street-furniture-view.ts')
+  const { far } = await import('../page/far.ts')
+
+  const baseDev = phoneDevice()
+  let liveWarmupBuffers = 0
+  let liveWarmupTextures = 0
+  const trackedCreateBuffer = (desc) => {
+    const isWarmup = String(desc?.label ?? '').startsWith('warmup-')
+    if (isWarmup) liveWarmupBuffers++
+    return {
+      label: desc?.label ?? '',
+      size: desc?.size ?? 0,
+      getMappedRange: () => new ArrayBuffer(desc?.size ?? 0),
+      unmap() {},
+      destroy() { if (isWarmup) liveWarmupBuffers-- },
+    }
+  }
+  const trackedCreateTexture = (desc) => {
+    const isWarmup = String(desc?.label ?? '').startsWith('warmup-')
+    if (isWarmup) liveWarmupTextures++
+    return {
+      label: desc?.label ?? '',
+      createView: () => ({ label: `${desc?.label ?? ''}:view` }),
+      destroy() { if (isWarmup) liveWarmupTextures-- },
+    }
+  }
+  const device = Object.assign(baseDev, {
+    lost: new Promise(() => {}),
+    createBuffer: trackedCreateBuffer,
+    createTexture: trackedCreateTexture,
+    createCommandEncoder(desc) {
+      return {
+        label: desc?.label ?? '',
+        beginRenderPass: () => new MockRenderPassEncoder(),
+        beginComputePass: () => new MockComputePassEncoder(),
+        clearBuffer() {},
+        copyBufferToBuffer() {},
+        finish() { return {} },
+      }
+    },
+    async createRenderPipelineAsync(desc) {
+      const p = { label: desc.label ?? '', sync: false, kind: 'render', getBindGroupLayout: () => ({}) }
+      baseDev.createdPipelines.push(p)
+      return p
+    },
+    async createComputePipelineAsync(desc) {
+      const p = { label: desc.label ?? '', sync: false, kind: 'compute', getBindGroupLayout: () => ({}) }
+      baseDev.createdPipelines.push(p)
+      return p
+    },
+  })
+  const format = 'rg11b10ufloat'
+  const march = {
+    ...phoneMarch(),
+    dynShadowSource: () => ({ uniform: {}, view: {}, sampler: {} }),
+    screen: { view: {} },
+    aerialView: {},
+  }
+  const worldRef = { globals: march.globals, sunMap: march.sun.all, localLights: march.localLights.buffer }
+
+  const [roadTracks, smoke, falling, particles, wires, carWheels, folk, hero, furn, farModel] = await Promise.all([
+    tracks(device, format),
+    puffs(device, format, march),
+    pieces(device, format, march, { warmVelocity: true, warmReflection: false }),
+    createGpuParticles(device, { capacity: 128, maxSpawnsPerFrame: 32, shardCapacity: 64, colorFormat: format, reactiveTarget: true }),
+    createCatenaryWires(device, format, { shadowResolution: 64 }),
+    wheels(device, format, march.localLights.buffer, march.tubeLights.buffer, { world: () => ({ globals: march.globals, sunMap: march.sun.all }) }),
+    people(device, format, march),
+    createHeroRenderer(device, async () => new Response(null, { status: 404 }), format, {
+      velocityMode: 'colourVel',
+      aux: false,
+      mirrored: false,
+      detailAtlas: false,
+      damageEager: true,
+      backgroundSecondary: false,
+    }),
+    createFurnitureView(device, format, { revision: 0, clock: 0, things: [], fallen: new Map(), foot: () => [0, 0, 0], turn: () => [0, 0, 0, 1] }, { phone: true }),
+    far(device, format, march, '/mock/far.json', { size: 5000, bands: [2], tiles: { '0_0': [{ path: '0.bin', bytes: 20 }] } }),
+  ])
+  const cars = createHuskStreet(device, ['hoshi_wrt'], { indirect: true, warmShadows: false, warmVelocity: true })
+  await Promise.all([
+    cars.warm(format),
+    hero.whenWarm(),
+    warmNormalOctPipelines(device),
+  ])
+
+  const warmRes = await runHiddenWarmupFrames(device, {
+    sceneFormat: format,
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      tracks: (ctx) => ctx.frameIndex === 0 ? roadTracks.warmDraw(ctx.encoder, ctx) : true,
+      puffs: (ctx) => ctx.frameIndex === 0 ? smoke.warmDraw(ctx.encoder, ctx) : true,
+      pieces: (ctx) => ctx.frameIndex === 0 ? falling.warmDraw(ctx.encoder, ctx) : true,
+      husk: (ctx) => ctx.frameIndex === 0 ? cars.warmDraw(ctx.encoder, ctx, worldRef, format, march.tubeLights.buffer, march.knobs.buffer) : true,
+      debrisShards: (ctx) => ctx.frameIndex === 0 ? particles.shards.warmDraw(ctx.encoder, ctx) : true,
+      gpuParticles: (ctx) => ctx.frameIndex === 0 ? particles.warmDraw(ctx.encoder, ctx) : true,
+      sceneVel: (ctx) => {
+        if (ctx.frameIndex > 0) return true
+        const a = warmDrawNormalOctPipelines(device, ctx.encoder, ctx.deferDestroy)
+        const b = wires.warmDraw(ctx.encoder, ctx)
+        const c = furn.warmDraw(ctx.encoder, ctx, worldRef)
+        const e = carWheels.warmDraw(ctx.encoder, ctx)
+        const f = folk.warmDraw(ctx.encoder, ctx)
+        const g = hero.warmDraw(ctx.encoder, ctx, format)
+        const h = farModel.warmDraw(ctx.encoder, ctx)
+        return a && b && c && e && f && g && h
+      },
+    },
+  })
+
+  assert.deepEqual(warmRes.coveredEffects, ['tracks', 'puffs', 'pieces', 'husk', 'debrisShards', 'gpuParticles', 'sceneVel'])
+  assert.equal(liveWarmupBuffers, 0, 'all temporary warmup buffers destroyed cleanly')
+  assert.equal(liveWarmupTextures, 0, 'all temporary warmup textures destroyed cleanly')
+  assert.equal(roadTracks.count, 0, 'tracks warmup leaves zero persistent skidmarks')
+  assert.equal(smoke.live, 0, 'puffs warmup leaves zero persistent smoke puffs')
+  assert.equal(falling.count, 0, 'pieces warmup leaves zero persistent pieces')
+  assert.equal(particles.active, false, 'gpu-particles warmup leaves system inactive')
+  assert.equal(particles.shards.active, false, 'debris-shards warmup leaves shards inactive')
+  assert.equal(particles.dispatches, 0, 'gpu-particles warmup does not increment live dispatch counter')
+  assert.equal(wires.count, 0, 'catenary-wires warmup leaves zero spans')
+  assert.equal(carWheels.count, 0, 'wheels warmup leaves zero instances')
+
+  const warmedLabels = new Set(setPipelines.map((p) => p.label))
+  const requiredIphonePipelines = [
+    'tracks-skid-vel',
+    'puffs-react',
+    'puffs-shrink',
+    'puffs-half',
+    'puffs-spread-react',
+    'pieces fs_near_vel',
+    'pieces fs_tint_vel',
+    'pieces fs_glint_vel',
+    'pieces-indirect fs_vel',
+    'pieces-indirect fs_near_vel',
+    'pieces-indirect fs_tint_vel',
+    'pieces-indirect fs_glint_vel',
+    'husk-lit:rg11b10ufloat:1:0:0',
+    'husk-glass:rg11b10ufloat:1:0:0',
+    'husk-glass-solid:rg11b10ufloat:1:0:0',
+    'husk-lit-solid:rg11b10ufloat:1:0:1',
+    'husk-glass-solid:rg11b10ufloat:1:0:1',
+    'debris-shards-spawn',
+    'debris-shards-render-reactive',
+    'gpu-particles-render-reactive',
+    'normal-oct-fs_oct',
+    'normal-oct-fs_mip',
+    'catenary-wires-vel',
+    'street-furniture-vel',
+    'wheels-vel',
+    'people shadows-vel',
+    'people signs-vel',
+    'held weapon glb-vel',
+    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false/solid/back',
+    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false/solid/none',
+    'hero-colourVel/rg11b10ufloat/false/false/beauty/true/0/false',
+    'far fsSeedVel',
+    'far fsOpaqueVel',
+  ]
+  for (const label of requiredIphonePipelines) {
+    assert.ok(warmedLabels.has(label), `expected hidden warmup to exercise "${label}"`)
+  }
+
+  // Dismiss loader and verify setting every created required pipeline (from baseDev.createdPipelines,
+  // not just setPipelines) triggers zero post-dismiss cold_draws.
+  markLoaderDismissed(device)
+  const postDismissColdDraws = []
+  const unsub = onPipelineFirstUse(device, (label) => postDismissColdDraws.push(label))
+  const postRenderPass = new MockRenderPassEncoder()
+  const postComputePass = new MockComputePassEncoder()
+  const requiredSet = new Set(requiredIphonePipelines)
+  const createdRequired = baseDev.createdPipelines.filter((p) => requiredSet.has(p.label))
+  assert.ok(createdRequired.length >= requiredIphonePipelines.length, 'every required pipeline must exist in createdPipelines')
+  for (const p of createdRequired) {
+    if (p.kind === 'compute') postComputePass.setPipeline(p)
+    else postRenderPass.setPipeline(p)
+  }
+  assert.deepEqual(postDismissColdDraws, [], 'reusing hidden-warmed pipelines in play must emit 0 cold_draws')
+  assert.equal(getPipelineRegistrySnapshot(device).coldDrawCount, 0)
+
+  // Verify an un-warmed pipeline still triggers cold_draw telemetry after loader dismiss.
+  const coldPipe = await createRenderPipelineAsync(device, { label: 'unwarmed-late-test' }, { warmPhase: 'lazy' })
+  postRenderPass.setPipeline(coldPipe)
+  unsub()
+  assert.deepEqual(postDismissColdDraws, ['unwarmed-late-test'])
+  assert.equal(getPipelineRegistrySnapshot(device).coldDrawCount, 1)
+  assert.deepEqual(getPipelineRegistrySnapshot(device).coldDrawLabels, ['unwarmed-late-test'])
+
+  cars.unload()
+  roadTracks.destroy()
+  smoke.destroy()
+  falling.destroy()
+  particles.destroy()
+  wires.destroy()
+  carWheels.destroy()
+  folk.destroy()
+  hero.destroy()
+  furn.destroy()
+  farModel.destroy()
+})
+
+test('runHiddenWarmupFrames isolates each effect in its own command encoder and validation error scope (#1658)', async () => {
+  let submittedEncoders = []
+  let activeScopeEffect = null
+  const scopeStack = []
+  const device = {
+    createTexture(desc) {
+      return {
+        label: desc?.label ?? '',
+        createView: () => ({}),
+        destroy() {},
+      }
+    },
+    createCommandEncoder(desc) {
+      const label = desc?.label ?? ''
+      let openPass = false
+      return {
+        label,
+        beginRenderPass() {
+          openPass = true
+          return { end() { openPass = false } }
+        },
+        finish() {
+          if (openPass) throw new Error(`encoder "${label}" finished with unclosed render pass`)
+          return { label }
+        },
+      }
+    },
+    pushErrorScope(filter) {
+      scopeStack.push({ filter, error: null })
+    },
+    async popErrorScope() {
+      const top = scopeStack.pop()
+      return top?.error ?? null
+    },
+    queue: {
+      submit(cmds) {
+        for (const c of cmds) submittedEncoders.push(c.label)
+      },
+      onSubmittedWorkDone: async () => {},
+    },
+  }
+  initPipelineRegistry(device)
+
+  const res = await runHiddenWarmupFrames(device, {
+    sceneFormat: 'rg11b10ufloat',
+    displayFormat: 'bgra8unorm',
+    frames: 2,
+    effects: {
+      boost: (ctx) => {
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        return true
+      },
+      tracers: (ctx) => {
+        // Simulate a JS throw mid-render-pass (pass left open): must not poison boost or glass.
+        ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        throw new Error('mid-pass throw')
+      },
+      explosions: (ctx) => {
+        // Simulate a silent WebGPU validation error caught by popErrorScope.
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        activeScopeEffect = scopeStack[scopeStack.length - 1]
+        if (activeScopeEffect) activeScopeEffect.error = { message: 'invalid bind group' }
+        return true
+      },
+      glass: (ctx) => {
+        const p = ctx.encoder.beginRenderPass({ colorAttachments: [] })
+        p.end()
+        return true
+      },
+    },
+  })
+
+  assert.deepEqual(res.coveredEffects, ['boost', 'glass'], 'failing hooks must be excluded while healthy hooks stay covered')
+  assert.ok(Array.isArray(res.errors) && res.errors.length === 4, `expected 4 per-frame failure diagnostics, got ${JSON.stringify(res.errors)}`)
+  assert.ok(res.errors.some((e) => e.includes('tracers@f0: mid-pass throw')))
+  assert.ok(res.errors.some((e) => e.includes('explosions@f0: invalid bind group')))
+  assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-boost'))
+  assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-glass'))
+  assert.ok(!submittedEncoders.includes('warmup-hidden-frame-0-tracers'), 'throwing hook must not submit broken encoder')
 })

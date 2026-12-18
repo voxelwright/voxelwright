@@ -70,6 +70,8 @@ impl Bodies {
 
     /// Lets go of up to `OUT` flung bodies, the outermost first.
     pub(super) fn let_out(&mut self) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("let out");
         for _ in 0..OUT {
             let Some((id, vel, spin, _)) = self.outgoing.pop() else { break };
             if let Some(b) = self.list.iter_mut().find(|b| b.id == id) {
@@ -127,6 +129,7 @@ impl Bodies {
             let u = (h.elapsed / h.snap_dur.max(1e-4)).min(1.0);
             let e = 1.0 - (1.0 - u) * (1.0 - u) * (1.0 - u);
             let b = &mut self.list[i];
+            b.prev_pose = None;
             b.pos = add(h.start_pos, scale(h.lift_vec, e));
             // While a cut is still lifting what it freed, what it lifted already waits for it (a second and a half at most).
             let waits = lifting && h.elapsed < h.snap_dur + h.hang_dur + 1.5;
@@ -155,6 +158,7 @@ impl Bodies {
             let b = &mut self.list[i];
             let to = add(o.from, scale(sub(round, o.from), ease));
             b.vel = scale(sub(to, b.pos), 1.0 / vel_dt);
+            b.prev_pose = None;
             b.pos = to;
             b.spin = o.spin;
             // Orbiting bodies are removed from `Bodies::step()` by `take_held()`, so integrate their orientation here.
@@ -253,6 +257,7 @@ impl Bodies {
             [0.0, 0.0, 0.0, 1.0]
         };
         let b = &mut self.list[i];
+        b.prev_pose = None;
         (b.pos, b.rot, b.vel, b.spin, b.still, b.apart) = (pos, rot, vel, spin, 0.0, 1.0);
         // Its contact points are turned afresh from its turn on the next step; the joints read its inertia from it.
         b.turned.clear();

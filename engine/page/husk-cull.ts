@@ -411,7 +411,7 @@ export function extractHuskFrustumPlanes(out: Float32Array, m: Float32Array): vo
  * Creates the async-compiled GPU compute culler for HSK1 street vehicles.
  * Returns a safe inert culler on Node mock devices that lack compute pipeline methods.
  */
-export function createHuskIndirectCuller(device: GPUDevice): HuskIndirectCuller {
+export function createHuskIndirectCuller(device: GPUDevice, eager = true): HuskIndirectCuller {
   const supportsCompute =
     typeof device.createComputePipelineAsync === 'function' ||
     typeof device.createComputePipeline === 'function'
@@ -604,7 +604,7 @@ export function createHuskIndirectCuller(device: GPUDevice): HuskIndirectCuller 
 
   // Trigger async pipeline compilation immediately so warm-up overlaps model streaming.
   // Attach a no-op rejection handler only to this eager kick; `await culler.warm()` still rejects and `culler.error` records the failure.
-  if (supportsCompute) void warm().catch(() => {})
+  if (eager && supportsCompute) void warm().catch(() => {})
 
   return {
     warm,

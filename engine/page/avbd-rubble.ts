@@ -26,7 +26,7 @@
 import type { Floor, FloorImage } from './paged-effects.ts'
 import { DEPTH, FAR, NEAR, shader, type Target } from '../probe/gpu.ts'
 import { GLOBALS, GLOBALS_BYTES, LIGHT, SUNLIT, type Marcher, type View } from './march.ts'
-import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
+import { warmupBuffer, warmupGroup, warmupPass, warmupTexture, type WarmDraw, createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 
 export const MAX_RUBBLE_BODIES = 4096
 /** Boxes a burst may throw: one slab of the 16. */
@@ -1291,6 +1291,38 @@ function avbdPipelinesFor(device: GPUDevice, format: GPUTextureFormat): Promise<
 /** Compiles the rubble's pipelines and nothing else, so a phone pays for no body, grid or floor memory (#1878). */
 export async function warmAvbdRubblePipelines(device: GPUDevice, format: GPUTextureFormat): Promise<void> {
   await avbdPipelinesFor(device, format)
+}
+
+/** No solver instance or slabs. bodyCount = 0, but broadphaseClear still writes 64 buckets. */
+export async function prepareAvbdWarmDraw(device: GPUDevice, format: GPUTextureFormat): Promise<WarmDraw> {
+  const p = await avbdPipelinesFor(device, format)
+  return ctx => {
+    const storage = (size: number) => ({ buffer: warmupBuffer(ctx, size, GPUBufferUsage.STORAGE) })
+    const zero = { buffer: warmupBuffer(ctx, Math.max(GLOBALS_BYTES, 32 + SLABS * 16), GPUBufferUsage.UNIFORM) }
+    const body = storage(AVBD_BODY_BYTES)
+    const map = warmupTexture(ctx, { size: [1, 1], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView({ dimension: '2d-array' })
+    const compute = ctx.encoder.beginComputePass({ label: 'warmup-avbd' })
+    compute.setBindGroup(0, warmupGroup(ctx, p.compLayout0, zero, body, storage(AVBD_BODY_BYTES),
+      storage(64 * 4), storage(4), storage(4), storage(4), storage(4), storage(4), map))
+    compute.setBindGroup(1, warmupGroup(ctx, p.compLayout1, zero))
+    for (const pipe of [p.predictPipe, p.clearPipe, p.insertPipe, p.neighPipe, p.solvePipe, p.finalizePipe]) {
+      compute.setPipeline(pipe)
+      compute.dispatchWorkgroups(1)
+    }
+    compute.end()
+    const cube = warmupBuffer(ctx, 3 * 24, GPUBufferUsage.VERTEX)
+    const draw = warmupGroup(ctx, p.rendLayout0, zero, body)
+    const sun = warmupGroup(ctx, p.sunLayout, zero, map)
+    for (const pipe of [p.renderPipe, p.renderVelPipe]) {
+      const pass = warmupPass(ctx, pipe, pipe === p.renderPipe ? [ctx.colorView] : [ctx.colorView, ctx.velocityView])
+      pass.setBindGroup(0, draw)
+      pass.setBindGroup(1, sun)
+      pass.setVertexBuffer(0, cube)
+      pass.draw(3)
+      pass.end()
+    }
+  }
 }
 
 async function buildAvbdPipelines(device: GPUDevice, format: GPUTextureFormat): Promise<AvbdPipelines> {

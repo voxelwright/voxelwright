@@ -492,6 +492,19 @@ export interface Pieces {
   /** Releases all GPU buffers, textures, slabs, and piece resources owned by this renderer (#1495). */
   destroy(): void
   warm?(): Promise<void>
+  /** Keep colour rendering until the velocity attachments for a requested TSR switch are ready. */
+  ensureVelocity?(): boolean
+  warmReflection(): Promise<void>
+  /** Exercises compiled solid + glass (`fs_near`, `fs_tint`, `fs_glint`, and `_vel`) pipelines on hidden targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+  ): boolean
 }
 
 /** One local-space light cluster automatically extracted from a Born's LAMP (material 15) faces. */
@@ -623,7 +636,7 @@ export function bentMeshStale(
   return bent.nose !== nose || bent.state !== state || bent.revision !== state?.revision
 }
 
-export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean }): Promise<Pieces> {
+export async function pieces(device: GPUDevice, format: GPUTextureFormat, march: Marcher, options?: { defer?: boolean; warmVelocity?: boolean; warmReflection?: boolean }): Promise<Pieces> {
   const looks = march.looks
   // One layout for the solid faces and the glass, with dynamic uniform offsets so all visible pieces share one
   // uniform buffer and one bind group updated via a single `queue.writeBuffer` per frame.
@@ -725,7 +738,6 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     depthStencil: { format: DEPTH, depthWriteEnabled: !glass || near, depthCompare: glass && !near ? 'greater-equal' : 'greater' },
   })
   let piecesMod: GPUShaderModule | null = null
-  let pipeline: GPURenderPipeline | null = null
   let ghostPipeline: GPURenderPipeline | null = null
   let ghostPipelineVel: GPURenderPipeline | null = null
   let ghostAlphaPipeline: GPURenderPipeline | null = null
@@ -735,56 +747,20 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     if (writeVel) return (ghostPipelineVel ??= createRenderPipeline(device, drawn(piecesMod, 'fs_vel', undefined, false, true, true, format, true), { warmPhase: 'first5m', allowSync: true }))
     return (ghostPipeline ??= createRenderPipeline(device, drawn(piecesMod, 'fs', undefined, false, false, true, format, true), { warmPhase: 'first5m', allowSync: true }))
   }
-  let nearest: GPURenderPipeline | null = null
-  let tint: GPURenderPipeline | null = null
-  let glint: GPURenderPipeline | null = null
-  let pipelineVel: GPURenderPipeline | null = null
-  let nearestVel: GPURenderPipeline | null = null
-  let tintVel: GPURenderPipeline | null = null
-  let glintVel: GPURenderPipeline | null = null
-  let indPipeline: GPURenderPipeline | null = null
-  let indNearest: GPURenderPipeline | null = null
-  let indTint: GPURenderPipeline | null = null
-  let indGlint: GPURenderPipeline | null = null
-  let indPipelineVel: GPURenderPipeline | null = null
-  let indNearestVel: GPURenderPipeline | null = null
-  let indTintVel: GPURenderPipeline | null = null
-  let indGlintVel: GPURenderPipeline | null = null
-  let alphaPipes: readonly GPURenderPipeline[] | undefined
-  let warming: Promise<void> | null = null
-  let indirectWarming: Promise<void> | null = null
-  let indirectFailed = false
-  const warmIndirect = (): Promise<void> => {
-    if (indPipeline && indirectCuller.ready) return Promise.resolve()
-    if (indirectFailed) return Promise.resolve()
-    return (indirectWarming ??= Promise.all([
-      shader(device, 'pieces-indirect', PIECE_INDIRECT_WGSL),
-      indirectCuller.warm(),
-    ]).then(([indMod]) => {
-      const compileInd = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true) =>
-        createRenderPipelineAsync(device, drawnIndirect(indMod, entryPoint, glass, near, writeVel, velWriteMask, format), { warmPhase: 'first5m' })
-      return Promise.all([
-        compileInd('fs'),
-        compileInd('fs_near', undefined, true),
-        compileInd('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }),
-        compileInd('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }),
-        compileInd('fs_vel', undefined, false, true, true),
-        compileInd('fs_near_vel', undefined, true, true, true),
-        compileInd('fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false),
-        compileInd('fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false),
-      ])
-    }).then(
-      ([ip, inr, itn, igl, ipv, inrv, itnv, iglv]) => {
-        indPipeline = ip; indNearest = inr; indTint = itn; indGlint = igl
-        indPipelineVel = ipv; indNearestVel = inrv; indTintVel = itnv; indGlintVel = iglv
-      },
-      (e) => {
-        indirectFailed = true
-        indirectWarming = null
-        console.warn('pieces indirect pipeline failed, keeping direct fallback', e)
-      },
-    ))
-  }
+  // A pass always uses a complete set: opaque, nearest glass depth, tint, glint.
+  type Pipes = readonly GPURenderPipeline[]
+  let destroyed = false
+  let colour: Pipes | undefined, velocity: Pipes | undefined, alphaPipes: Pipes | undefined
+  let indirectColour: Pipes | undefined, indirectVelocity: Pipes | undefined
+  let preparedPipes: Pipes | undefined, preparedIndirect: Pipes | undefined
+  let colourWarm: Promise<void> | undefined, velocityWarm: Promise<void> | undefined, reflectionWarm: Promise<void> | undefined
+  let directModule: Promise<GPUShaderModule> | undefined, indirectModule: Promise<GPUShaderModule> | undefined
+  const specs = [
+    ['fs', undefined, false, true],
+    ['fs_near', undefined, true, true],
+    ['fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false],
+    ['fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false],
+  ] as const
   const inBrowser = typeof requestAnimationFrame === 'function'
   const ua = typeof navigator !== 'undefined' ? (navigator.userAgent ?? '') : ''
   const isWebKitBrowser = inBrowser && /AppleWebKit/i.test(ua) && !/(?:Chrome|Chromium|Edg|OPR|Firefox)\//i.test(ua)
@@ -792,73 +768,70 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     if (!inBrowser) { resolve(); return }
     requestAnimationFrame(() => setTimeout(resolve, 16))
   })
-  const warm = (): Promise<void> => {
-    const directReady = Boolean(pipeline && nearest && tint && glint && pipelineVel && nearestVel && tintVel && glintVel)
-    const skipIndirect = isWebKitBrowser
-    if (directReady && (skipIndirect || (indPipeline && indirectCuller.ready) || indirectFailed)) return Promise.resolve()
-    const directP = directReady ? Promise.resolve() : (warming ??= shader(device, 'pieces', CODE).then(async (mod) => {
-      piecesMod = mod
-      const compile = (entryPoint: string, glass?: GPUBlendComponent, near = false, writeVel = false, velWriteMask = true, targetFormat = format) =>
-        createRenderPipelineAsync(device, drawn(mod, entryPoint, glass, near, writeVel, velWriteMask, targetFormat), { warmPhase: 'first5m' })
-      const specs: readonly [string, GPUBlendComponent | undefined, boolean, boolean, boolean][] = [
-        ['fs', undefined, false, false, true],
-        ['fs_near', undefined, true, false, true],
-        ['fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true],
-        ['fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true],
-        ['fs_vel', undefined, false, true, true],
-        ['fs_near_vel', undefined, true, true, true],
-        ['fs_tint_vel', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, true, false],
-        ['fs_glint_vel', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, true, false],
-      ]
-      let pipes: GPURenderPipeline[]
-      if (isWebKitBrowser) {
-        // Compile sequentially on WebKit so 8+ 120 KB Metal compiles never pile onto the serial WebGPU queue (#1573).
-        pipes = []
-        for (let i = 0; i < specs.length; i++) {
-          const [ep, g, nr, wv, vm] = specs[i]
-          pipes.push(await compile(ep, g, nr, wv, vm))
-          if (i + 1 < specs.length) await yieldPieceCompile()
-        }
-        // Keep the 4 rgba16float reflection/alpha pipelines prewarmed sequentially (1-at-a-time) on WebKit so
-        // drawing into an rgba16float reflection target never triggers 4 synchronous compiles in one frame (#1573).
-        if (format !== 'rgba16float' && !alphaPipes) {
-          void (async () => {
-            try {
-              const ap: GPURenderPipeline[] = []
-              for (let i = 0; i < 4; i++) {
-                await yieldPieceCompile()
-                const [ep, g, nr, wv, vm] = specs[i]
-                ap.push(await compile(ep, g, nr, wv, vm, 'rgba16float'))
-              }
-              if (!alphaPipes) alphaPipes = ap
-            } catch { /* fallback in draw handles unavailable alpha pipes */ }
-          })()
-        }
-      } else {
-        pipes = await Promise.all(specs.map(([ep, g, nr, wv, vm]) => compile(ep, g, nr, wv, vm)))
-        // Pre-warm rgba16float reflection/alpha pipelines off the main frame loop when sceneFormat is rg11b10ufloat.
-        if (format !== 'rgba16float' && !alphaPipes) {
-          void Promise.all([
-            compile('fs', undefined, false, false, true, 'rgba16float'),
-            compile('fs_near', undefined, true, false, true, 'rgba16float'),
-            compile('fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'),
-            compile('fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'),
-          ]).then((ap) => { if (!alphaPipes) alphaPipes = ap }, () => {})
-        }
+  const buildSet = async (indirect: boolean, writeVel: boolean, targetFormat = format): Promise<Pipes> => {
+    const mod = indirect
+      ? await (indirectModule ??= shader(device, 'pieces-indirect', PIECE_INDIRECT_WGSL))
+      : await (directModule ??= shader(device, 'pieces', CODE).catch((err) => { directModule = undefined; throw err }))
+    if (!indirect) piecesMod = mod
+    const describe = indirect ? drawnIndirect : drawn
+    const compile = ([ep, glass, near, mask]: typeof specs[number]) =>
+      createRenderPipelineAsync(device, describe(mod, writeVel ? ep + '_vel' : ep, glass, near, writeVel, mask, targetFormat), { warmPhase: 'first5m' })
+    if (isWebKitBrowser) {
+      const pipes = []
+      for (const spec of specs) {
+        if (pipes.length) await yieldPieceCompile()
+        pipes.push(await compile(spec))
       }
       return pipes
-    }).then(
-      ([p, nr, tn, gl, pv, nrv, tnv, glv]) => {
-        pipeline = p; nearest = nr; tint = tn; glint = gl
-        pipelineVel = pv; nearestVel = nrv; tintVel = tnv; glintVel = glv
-      },
-      (e) => { warming = null; console.error('pieces pipeline failed', e) },
-    ))
-    // On WebKit, skip the duplicate 120 KB `pieces-indirect` shader module during boot (direct fallback stays active).
-    if (skipIndirect) return directP
-    // Warm direct and indirect sets independently so an indirect/compute compile failure never prevents direct pieces from drawing.
-    return Promise.all([directP, warmIndirect()]).then(() => undefined)
+    }
+    return Promise.all(specs.map(compile))
   }
+  // A mode change during boot can ask for a second set before the first
+  // finishes. Keep the same one-at-a-time Metal limit across those requests.
+  let serial: Promise<unknown> = Promise.resolve()
+  const compileSet = (...args: Parameters<typeof buildSet>): Promise<Pipes> => {
+    if (!isWebKitBrowser) return buildSet(...args)
+    const next = serial.then(() => buildSet(...args))
+    serial = next.catch(() => {})
+    return next
+  }
+  let retryReflectionAt = 0
+  const warmReflection = (): Promise<void> => {
+    if (format === 'rgba16float' || alphaPipes || performance.now() < retryReflectionAt) return Promise.resolve()
+    return reflectionWarm ??= compileSet(false, false, 'rgba16float').then((ap) => { alphaPipes = ap }, (e) => {
+      reflectionWarm = undefined
+      retryReflectionAt = performance.now() + 5000
+      console.error('pieces reflection pipeline failed', e)
+    })
+  }
+  const warmMode = (writeVel: boolean): Promise<void> => {
+    const skipIndirect = isWebKitBrowser
+    const directP = compileSet(false, writeVel).then((pipes) => {
+      if (writeVel) velocity = pipes
+      else colour = pipes
+    })
+    if (skipIndirect) return directP
+    const indirectP = Promise.all([compileSet(true, writeVel), indirectCuller.warm()]).then(([pipes]) => {
+      if (writeVel) indirectVelocity = pipes
+      else indirectColour = pipes
+    }, (e) => { console.warn('pieces indirect pipeline failed, keeping direct fallback', e) })
+    return Promise.all([directP, indirectP]).then(() => undefined)
+  }
+  let retryVelocityAt = 0
+  const warmVelocity = () => velocityWarm ??= warmMode(true).catch((e) => {
+    velocityWarm = undefined
+    retryVelocityAt = performance.now() + 5000
+    console.error('pieces velocity pipeline failed, keeping colour', e)
+  })
+  const ensureVelocity = () => {
+    if (velocity) return true
+    if (!velocityWarm && performance.now() >= retryVelocityAt) void warmVelocity()
+    return false
+  }
+  const warm = (): Promise<void> => colourWarm ??= (async () => {
+    await Promise.all([warmMode(false), options?.warmVelocity !== false ? warmVelocity() : undefined])
+    if (options?.warmReflection !== false) void warmReflection()
+  })().catch((e) => { colourWarm = undefined; console.error('pieces pipeline failed', e) })
   if (!options?.defer) await warm()
   let preparedAlpha = false
   let litMain: { panes: GPUTextureView; tubes: GPUBuffer; group: GPUBindGroup } | null = null
@@ -1735,7 +1708,89 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       cancelRefit(piece)
       refitting.push({ piece, from: piece.held, look, buffer: null, at: 0 })
     },
-    warm,
+    warm, warmReflection,
+    ensureVelocity: options?.warmVelocity === false ? ensureVelocity : undefined,
+    warmDraw(encoder, ctx) {
+      if (destroyed || (!velocity && !colour && !indirectVelocity && !indirectColour)) return false
+      const dummyVbo = device.createBuffer({ label: 'warmup-pieces-vbo', size: 24, usage: GPUBufferUsage.VERTEX })
+      const dummyPanes = device.createTexture({ label: 'warmup-pieces-panes', size: [1, 1], format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
+      ctx.deferDestroy(dummyVbo)
+      ctx.deferDestroy(dummyPanes)
+      const sharedBg = device.createBindGroup({
+        layout: shared,
+        entries: [
+          { binding: 0, resource: { buffer: march.globals } },
+          { binding: 1, resource: march.sun.all },
+          { binding: 2, resource: dummyPanes.createView() },
+          { binding: 3, resource: { buffer: march.localLights.buffer } },
+          { binding: 4, resource: { buffer: march.tubeLights.buffer } },
+          { binding: 5, resource: { buffer: march.knobs.buffer } },
+        ],
+      })
+      const runDirectSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
+        const pass = encoder.beginRenderPass({
+          label,
+          colorAttachments,
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        pass.setBindGroup(0, ownBind, [0])
+        pass.setBindGroup(1, sharedBg)
+        pass.setVertexBuffer(0, dummyVbo)
+        for (let i = 0; i < pipes.length; i++) {
+          pass.setPipeline(pipes[i])
+          pass.draw(4, 1)
+        }
+        pass.end()
+      }
+      if (velocity) {
+        runDirectSet('warmup-pieces-vel', velocity, [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ])
+      }
+      if (colour) {
+        runDirectSet('warmup-pieces-col', colour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+      }
+      if (indirectVelocity || indirectColour) {
+        const indBg = device.createBindGroup({
+          label: 'warmup-pieces-indirect-bg',
+          layout: indirectOwn,
+          entries: [
+            { binding: 0, resource: { buffer: indirectCuller.frameBuffer, offset: 0, size: PIECE_FRAME_BYTES } },
+            { binding: 1, resource: { buffer: pieceMaterialsBuf } },
+            { binding: 2, resource: detailView() },
+            { binding: 3, resource: detailSampler },
+            { binding: 4, resource: { buffer: indirectCuller.pieceRecsBuffer } },
+            { binding: 5, resource: { buffer: megaSlab.buffer } },
+            { binding: 6, resource: { buffer: indirectCuller.visibleSolidFacesBuffer } },
+          ],
+        })
+        const runIndirectSet = (label: string, pipes: Pipes, colorAttachments: GPURenderPassColorAttachment[]) => {
+          const pass = encoder.beginRenderPass({
+            label,
+            colorAttachments,
+            depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+          })
+          pass.setBindGroup(0, indBg)
+          pass.setBindGroup(1, sharedBg)
+          for (let i = 0; i < pipes.length; i++) {
+            pass.setPipeline(pipes[i])
+            pass.draw(4, 1)
+          }
+          pass.end()
+        }
+        if (indirectVelocity) {
+          runIndirectSet('warmup-pieces-indirect-vel', indirectVelocity, [
+            { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+            { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+          ])
+        }
+        if (indirectColour) {
+          runIndirectSet('warmup-pieces-indirect-col', indirectColour, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+        }
+      }
+      return true
+    },
     prepare(to, view, sun, mirrors = true, encoder, minYCells, temporal, advanceHistory = true, ring) {
       const t0 = performance.now()
       preparedTubes = ring?.tubeLights ?? march.tubeLights.buffer
@@ -1765,7 +1820,11 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         }
       }
       const n = liveList.length
-      if (!n || !pipeline || !pipelineVel || !piecesMod || !nearest || !tint || !glint || !nearestVel || !tintVel || !glintVel) {
+      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
+      preparedWriteVel = Boolean(temporal?.writeVelocity)
+      preparedPipes = preparedAlpha ? alphaPipes : preparedWriteVel ? velocity : colour
+      preparedIndirect = preparedWriteVel ? indirectVelocity : indirectColour
+      if (!n || !preparedPipes) {
         visibleCount = 0
         preparedGlass = false
         if (visiblePieces.length) { visiblePieces.length = 0; visibleFaces.length = 0; visibleOffsets.length = 0; visibleBinds.length = 0 }
@@ -1774,23 +1833,18 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
         telemetry.indirectCandidates = 0; telemetry.indirectDraws = 0; telemetry.directDraws = 0
         telemetry.hizActive = false; telemetry.megaSlabFaces = megaSlab.used; telemetry.megaSlabCap = megaSlab.cap
         telemetry.lastPrepareMs = performance.now() - t0
-        if (n) void warm()
+        if (n) {
+          if (preparedAlpha) void warmReflection()
+          else if (preparedWriteVel) ensureVelocity()
+          else void warm()
+        }
         return false
       }
-      preparedAlpha = format !== 'rgba16float' && to.format === 'rgba16float'
-      if (preparedAlpha && !alphaPipes) alphaPipes = [
-        createRenderPipeline(device, drawn(piecesMod, 'fs', undefined, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
-        createRenderPipeline(device, drawn(piecesMod, 'fs_near', undefined, true, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
-        createRenderPipeline(device, drawn(piecesMod, 'fs_tint', { srcFactor: 'zero', dstFactor: 'src', operation: 'add' }, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
-        createRenderPipeline(device, drawn(piecesMod, 'fs_glint', { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, false, false, true, 'rgba16float'), { warmPhase: 'first5m', allowSync: true }),
-      ]
       visibleCount = 0
       preparedGlass = false
-      preparedWriteVel = Boolean(temporal?.writeVelocity)
       const useGpuIndirect = Boolean(
         gpuIndirectEnabled && encoder && !preparedAlpha && advanceHistory && !ring?.append
-        && indirectCuller.ready && indPipeline && indPipelineVel && indNearest && indTint && indGlint
-        && indNearestVel && indTintVel && indGlintVel,
+        && indirectCuller.ready && preparedIndirect,
       )
       const jx = temporal?.ndcJitter[0] ?? 0
       const jy = temporal?.ndcJitter[1] ?? 0
@@ -2156,19 +2210,19 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
     get hasGlass() { return preparedGlass },
     record(pass) {
       if ((!visibleCount && !indirectDispatched) || !preparedPanes) return
-      if (!pipeline || !pipelineVel) return
+      if (!preparedPipes) return
       let indDraws = 0
       let dirDraws = 0
       const litBg = litFor(preparedPanes)
       pass.setBindGroup(1, litBg)
-      if (indirectDispatched && indirectSolidFaces > 0 && indirectSolidBg && indPipeline && indPipelineVel) {
-        pass.setPipeline(preparedWriteVel ? indPipelineVel : indPipeline)
+      if (indirectDispatched && indirectSolidFaces > 0 && indirectSolidBg && preparedIndirect) {
+        pass.setPipeline(preparedIndirect[0])
         pass.setBindGroup(0, indirectSolidBg)
         pass.drawIndirect(indirectCuller.solidDrawArgsBuffer, 0)
         indDraws++
       }
       if (visibleCount > 0) {
-        const solidPipe = preparedAlpha && alphaPipes ? alphaPipes[0] : preparedWriteVel ? pipelineVel : pipeline
+        const solidPipe = preparedPipes[0]
         let activePipe: GPURenderPipeline = solidPipe
         pass.setPipeline(activePipe)
         let boundVbo: GPUBuffer | null = null
@@ -2196,25 +2250,20 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       // The glass of those that have any: its nearest pane's depth, what is behind it tinted, then what it adds of
       // itself. With mirrors off it is still seen through (#74): a pale face there was a car's every window opaque
       // from its own seat.
-      if (preparedGlass && nearest && tint && glint && nearestVel && tintVel && glintVel) {
+      if (preparedGlass && preparedPipes) {
         pass.setBindGroup(1, litFor(preparedPanes))
-        if (indirectDispatched && indirectGlassFaces > 0 && indirectGlassBg && indNearest && indTint && indGlint && indNearestVel && indTintVel && indGlintVel) {
-          const indPipes = preparedWriteVel
-            ? (preparedMirrors ? [indNearestVel, indTintVel, indGlintVel] : [indNearestVel, indTintVel])
-            : (preparedMirrors ? [indNearest, indTint, indGlint] : [indNearest, indTint])
+        const end = preparedMirrors ? 4 : 3
+        if (indirectDispatched && indirectGlassFaces > 0 && indirectGlassBg && preparedIndirect) {
           pass.setBindGroup(0, indirectGlassBg)
-          for (let pi = 0; pi < indPipes.length; pi++) {
-            pass.setPipeline(indPipes[pi])
+          for (let pi = 1; pi < end; pi++) {
+            pass.setPipeline(preparedIndirect[pi])
             pass.drawIndirect(indirectCuller.glassDrawArgsBuffer, 0)
             telemetry.indirectDraws++
           }
         }
         if (visibleCount > 0) {
-          const pipes = preparedAlpha && alphaPipes ? alphaPipes.slice(1, preparedMirrors ? 4 : 3) : preparedWriteVel
-            ? (preparedMirrors ? [nearestVel, tintVel, glintVel] : [nearestVel, tintVel])
-            : (preparedMirrors ? [nearest, tint, glint] : [nearest, tint])
-          for (const panes of pipes) {
-            pass.setPipeline(panes)
+          for (let pi = 1; pi < end; pi++) {
+            pass.setPipeline(preparedPipes[pi])
             let boundVbo: GPUBuffer | null = null
             for (let i = 0; i < visibleCount; i++) {
               const faces = visibleFaces[i]
@@ -2474,6 +2523,7 @@ export async function pieces(device: GPUDevice, format: GPUTextureFormat, march:
       }
     },
     destroy() {
+      destroyed = true
       cancelBentJob()
       for (let i = liveList.length - 1; i >= 0; i--) {
         try { liveList[i].destroy() } catch { /* already destroyed */ }

@@ -918,6 +918,8 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       registerRegion, detachRegion, registerBreakaway, checkBrickStructure,
       set: (at: [number, number, number], radius: number, kind: number) => make(ball(at[0], at[1], at[2], radius, kind), at),
       pickTool,
+      /** The tools' names, at the places `pickTool` takes. */
+      getTools: () => tools.map((t) => t.name),
       get tool() { return tools[tool]?.name ?? 'Holstered' },
       ground: (x: number, z: number) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
       pick, debris, smoke,

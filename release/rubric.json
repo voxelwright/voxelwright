@@ -79,6 +79,11 @@
         "engine/page/gpu-frame-cost.ts"
       ],
       "subchecks": [
+        {
+          "id": "perf-gameplay-slices",
+          "text": "1-2 minute gameplay-slice telemetry playtests (node engine/test/playtest-action-slice.mjs, Action Slice 1 first) find no stutter, camera jerk or flicker",
+          "done": false
+        },
         { "id": "perf-play-gate-macbook", "text": "MacBook passes play-gate with zero stutter", "done": false },
         { "id": "perf-play-gate-ally", "text": "ROG Ally / iGPU holds >=30 fps on minimal settings", "done": false },
         { "id": "perf-play-gate-iphone", "text": "iPhone WebKit passes play-gate & memory footprint", "done": false },

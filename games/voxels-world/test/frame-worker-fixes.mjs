@@ -11,8 +11,9 @@ import * as steerMod from '../../../engine/page/steer.ts'
 import { createGovernor } from '../../../engine/page/res-governor.ts'
 import * as editsMod from '../../../engine/page/edits.ts'
 import * as toldMod from '../../../engine/page/told.ts'
+import { createDriveCam } from '../../../kits/vehicles/drive-cam.ts'
 import { living } from '../../../kits/vehicles/living/controller.ts'
-import { car, setFineCarLoader } from '../../../engine/page/living.ts'
+import { car, numbers, setFineCarLoader } from '../../../engine/page/living.ts'
 import { person } from '../../../engine/page/person.ts'
 import { things } from '../../../engine/page/things.ts'
 
@@ -60,6 +61,7 @@ function makeFakeElement(tag = 'div') {
   const classes = new Set()
   return {
     tagName: tag.toUpperCase(),
+    checkVisibility: () => false,
     className: '',
     hidden: false,
     textContent: '',
@@ -91,6 +93,7 @@ function makeFakeDoc() {
     body: makeFakeElement('body'),
     createElement: (tag) => makeFakeElement(tag),
     getElementById: () => null,
+    querySelector: () => null,
     addEventListener() {},
     removeEventListener() {},
     hidden: false,
@@ -262,7 +265,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
       query: location.searchParams, stageWorkbench: false, world: { stats: {}, edit: noop }, off: new Set(), moverBudget: { tier: 0 },
       getInner: () => core, core, boxEdit: boxes, splitWideRemovals, staff: { changed: noop }, farModel: { edited: noop },
       markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, edit: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }),
       shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
       getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
       folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
@@ -278,8 +281,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
   assert.deepEqual(result, { applied: 3, solverQueries: 0, playerQueries: 8 })
 })
 
-await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
-  const result = runFreshWorkerProbe(`
+const ridingBridge = `
     globalThis.location = new URL('http://localhost/')
     const messages = [], shown = [], requests = []
     globalThis.Worker = class { postMessage(m) { messages.push(m) } terminate() {} }
@@ -289,19 +291,639 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     const { rows, fineRows } = await import('./page/edits.ts')
     const noop = () => {}, car = { id: 7 }, piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
     const world = { stats: {}, paged: {}, edit(edit, hooks) { requests.push(hooks) } }
-    let ticking = false, sent = 0
+    let ticking = false, sent = 0, pace = 1, riding = car
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: car, things: [car], heard: noop }),
-      getMe: () => ({ heard: noop, edit: w => shown.push(w[2]) }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding, things: [car], heard: noop }),
+      getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: w => shown.push(w[2]) }),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
-      getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      getWorldPace: () => pace, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
+      onCollision: noop, water: { landings: [] }, getFrameMs: () => 33, getScale: () => 1, post: noop,
       getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
       staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
       createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
     })
+`
+
+await check('#1924: 140 km/h through late frames, blast flush and impact recovery', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let now = 0, x = 500000, last, worst = 0, minRatio = 1, worstLead = 0
+    const gaps = [33.3, 33.4, 33.3, 66.7, 33.3, 83.3, 33.3, 50, 33.3, 33.4]
+    let speed = 140 / 0.36
+    for (let i = 0; i < 40; i++) {
+      const gap = gaps[i % gaps.length], dt = gap / 1000
+      now += gap
+      bridge.drawAhead(now)
+      if (i >= 3 && i !== 18) {
+        const travel = piece.pos[0] - last
+        worst = Math.max(worst, Math.abs(travel - speed * dt) / 10)
+        minRatio = Math.min(minRatio, travel / (speed * dt))
+        worstLead = Math.max(worstLead, Math.abs(piece.pos[0] - (x + speed * dt)) / 10)
+      }
+      last = piece.pos[0]
+      bridge.fallOn(dt)
+      const hit = i === 17
+      if (hit) speed *= 0.8
+      x += speed * dt
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+      const f = new Float32Array(moves.buffer)
+      f[3] = x; f[9] = 1
+      const words = hit ? Uint32Array.of(...moves, 10, 10, car.id, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0) : moves
+      const answer = { age: bridge.moverAge, bodies: 165, ms: 1, burning: 0, flowing: false }
+      bridge.mover.onmessage({data: {...answer, step: true, words: words.slice(), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: dt}})
+      if (i === 4) bridge.mover.onmessage({data: {...answer, released: true, words: moves}})
+    }
+    // A 116.7 ms interval across an outstanding blast leaves 16.7 ms
+    // for the next request. Neither request may exceed the 100 ms guard.
+    ticking = true
+    bridge.fallOn(0.05)
+    ticking = false
+    bridge.fallOn(1 / 15)
+    ticking = false
+    bridge.fallOn(1 / 30)
+    const requestsSent = messages.filter(m => m.tick).slice(-2).map(m => Math.round(m.tick * 1000))
+    console.log(JSON.stringify({worst, minRatio, worstLead, requestsSent}))
+    process.exit(0)
+  `)
+  assert.deepEqual(result.requestsSent, [100, 50])
+  assert.ok(result.worst <= 0.08 && result.minRatio >= 0.98 && result.worstLead <= 0.08, JSON.stringify(result))
+})
+
+await check('#1924: the bridge hands the motion probe what the core advanced, asleep or not', () => {
+  const result = runFreshWorkerProbe(`
+    const { paceProbe } = await import('./page/pace-probe.ts')
+    const heard = []
+    paceProbe.noteMoverStep = (...said) => heard.push(said)
+  ` + ridingBridge + `
+    bridge.fallOn(1 / 30)
+    bridge.mover.onmessage({ data: { age: bridge.moverAge, bodies: 1, ms: 2, burning: 1, flowing: false, step: true, words: new Uint32Array(0), steps: 0, simDt: 0, steppedSeconds: 0.0333 } })
+    console.log(JSON.stringify(heard))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, [[0, 2, 0.0333, 0]])
+})
+
+// The car is told by the solver in a steady turn, and drawn in frames of every length a slow moment gives. Where it heads on screen
+// must go on at one rate: held to twice the last step's turn, a 100 ms frame after one of 33 lost 4.5 degrees and gave them back in the next.
+await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on screen, and a knock is not drawn on', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let now = 0, yaw = 0, rate = 135 * Math.PI / 180, last, rateWas, snap = 0, lead = 0, over = 0, base = 0
+    const gaps = [33.3, 33.3, 100, 33.3, 50, 16.7, 83.3, 33.3, 16.7, 66.7]
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a))
+    const knock = 45
+    for (let i = 0; i < 50; i++) {
+      const gap = gaps[i % gaps.length], dt = gap / 1000
+      now += gap
+      bridge.drawAhead(now)
+      const drawn = heading(piece.rot)
+      if (i >= 4 && i <= knock) {
+        const went = wrap(drawn - last) / dt
+        // Off what one rate would have turned it in this frame, in degrees.
+        if (i > 4) snap = Math.max(snap, Math.abs(went - rateWas) * Math.min(dt, 0.1) * 180 / Math.PI)
+        lead = Math.max(lead, Math.abs(wrap(drawn - (yaw + rate * dt))) * 180 / Math.PI)
+        rateWas = went
+      }
+      // After the knock: drawn no further on than the common guard lets anything go.
+      if (i === knock + 1) over = Math.abs(wrap(drawn - yaw)), base = took * rate
+      last = drawn
+      bridge.fallOn(dt)
+      const hit = i === knock
+      if (hit) rate = 8
+      yaw += rate * dt
+      var took = dt
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      const live = Uint32Array.of(11, 12, car.id, 0, 4, hit ? 2 : 0, 0, 0, 0, 0, 0, 0, 0, 0)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: dt}})
+    }
+    console.log(JSON.stringify({ snap, lead, turns: over / base }))
+    process.exit(0)
+  `)
+  assert.ok(result.snap < 0.3 && result.lead < 0.3, JSON.stringify(result))
+  assert.ok(result.turns <= 2.01, 'a knocked car is drawn past the common guard ' + JSON.stringify(result))
+})
+
+// Two snaps of the heading recorded on an ROG Ally at `med` (30 to 60 fps, 45 ms answers), row by row: when the frame was, its simulated
+// time, the solver's front where an answer had come (with the seconds it stepped and what the car touched), and the front drawn then.
+// What comes before each was not kept: a steady turn at the rate the first drawn front shows.
+const recordedTurn = (lead, rows, struck) => runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), DEG = 180 / Math.PI
+    const frames = ${JSON.stringify([...lead, ...rows])}, from = ${lead.length}, out = [], hit = ${JSON.stringify(struck === undefined ? [] : [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, struck])}
+    for (const [now, dt, front, took, touches, drawn] of frames) {
+      if (front) {
+        const yaw = Math.atan2(front[0], front[1])
+        const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+        f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+        const live = Uint32Array.of(11, 12, car.id, 0, 4, touches, 0, 0, 0, 0, 0, 0, 0, 0)
+        bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...(drawn ? hit : [])), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: took}})
+      }
+      bridge.drawAhead(now)
+      out.push({ now, yaw: heading(piece.rot), was: drawn ? Math.atan2(drawn[0], drawn[1]) : heading(piece.rot) })
+      bridge.fallOn(dt)
+    }
+    // As \`yaw-snap\` (playtest-action-slice-lib.mjs) reads them: off where the last frame's rate put it, in degrees.
+    const worst = (key) => Math.max(...out.slice(from + 2).map((b, i) => {
+      const p = out[from + i], a = out[from + i + 1]
+      return Math.abs(wrap(b[key] - a[key]) - wrap(a[key] - p[key]) / (a.now - p.now) * (b.now - a.now)) * DEG
+    }))
+    const [one, two] = out.slice(from)
+    console.log(JSON.stringify({ drawn: worst('yaw'), recorded: worst('was'), first: Math.abs(wrap(one.yaw - one.was)) * DEG, next: Math.abs(wrap(two.yaw - one.yaw)) * DEG }))
+    process.exit(0)
+  `)
+const front = (deg) => [Math.sin(deg * Math.PI / 180), Math.cos(deg * Math.PI / 180)]
+const frontDeg = (x, z) => Math.atan2(x, z) * 180 / Math.PI
+
+await check('#1924: an Ally car swung back over between two answers is not drawn 4 degrees round in one frame', () => {
+  // The heading turned about inside the step told at 71642.6, which so says that it did not turn at all.
+  const to = frontDeg(0.988, 0.153), rate = (frontDeg(0.980, 0.199) - to) / 0.1167
+  const lead = [...Array.from({ length: 10 }, (_, i) => [71092.6 + i * 50, 0.05, front(to + rate * 0.05 * (i - 9)), 0.05, 0]), [71576, 0.033, null, 0, 0]]
+  const rows = [
+    [71609.3, 0.033, null, 0, 0, [0.980, 0.199]],
+    [71642.6, 0.033, [0.988, 0.153], 0.05, 0, [0.988, 0.154]],
+    [71659.4, 0.017, null, 0, 0, [0.988, 0.154]],
+    [71676.0, 0.017, [0.995, 0.100], 0.1, 0, [0.996, 0.084]],
+    [71709.3, 0.033, null, 0, 0, [0.998, 0.067]],
+    [71742.7, 0.033, [0.997, 0.077], 0.033, 0, [1.000, 0.030]],
+  ]
+  const result = recordedTurn(lead, rows)
+  assert.ok(result.recorded > 7 && result.first < 0.1, 'the recorded rows hold the snap ' + JSON.stringify(result))
+  assert.ok(result.drawn < 2.2, JSON.stringify(result))
+  const loaded = recordedTurn(lead, rows, 32)
+  assert.ok(loaded.drawn < 2.2, 'a road load lets the snap back in ' + JSON.stringify(loaded))
+})
+
+await check('#1924: an Ally car that rubs something for a step is still drawn turning on', () => {
+  const to = frontDeg(0.809, 0.588), rate = (frontDeg(0.821, 0.570) - to) / 0.0333
+  const lead = Array.from({ length: 10 }, (_, i) => [79716.8 + i * 16.67, 0.0167, i ? front(to + rate * 0.0167 * (i - 10)) : null, 0.0167, 1])
+  const rows = [
+    [79900.1, 0.033, [0.809, 0.588], 0.0167, 1, [0.821, 0.570]],
+    [79933.4, 0.033, null, 0, 1, [0.821, 0.570]],
+    [79966.7, 0.033, [0.824, 0.567], 0.033, 0, [0.852, 0.524]],
+    [79983.4, 0.017, [0.861, 0.509], 0.067, 0, [0.868, 0.496]],
+  ]
+  const result = recordedTurn(lead, rows)
+  assert.ok(result.recorded > 3 && result.first < 0.1, 'the recorded rows hold the snap ' + JSON.stringify(result))
+  assert.ok(result.drawn < 1.5 && result.next > 1, JSON.stringify(result))
+  // A road load (32) is no blow. A real one is: where it was drawn is held, for what a blow spins stops as suddenly.
+  assert.ok(recordedTurn(lead, rows, 32).next > 1, 'a road load stops the turn')
+  const blow = recordedTurn(lead, rows, 0)
+  assert.ok(blow.next < 0.1, 'a struck car is drawn on ' + JSON.stringify(blow))
+})
+
+// What is eased is how far off the drawn heading is, and no more: it never carries the car past where the limits stop it, however
+// late the answer, and it ends with the ride.
+await check('#1924: easing a heading keeps its limits through a late answer, in slow motion and after getting out', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]) * 180 / Math.PI, dt = 1 / 60
+    let now = 0, yaw = 0
+    const hear = (rate) => {
+      const took = messages.filter((m) => m.tick).at(-1).tick
+      yaw += rate * took * Math.PI / 180
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: took}})
+    }
+    const draw = (ms) => { bridge.drawAhead(now += ms); bridge.fallOn(ms / 1000); return heading(piece.rot) }
+    // A steady turn, then no answer: how far it is drawn on, and what the frame after a long one gives back.
+    const late = (at) => {
+      pace = at
+      bridge.moving.set(car.id, piece)
+      for (let i = 0; i < 12; i++) { draw(1000 * dt); hear(135) }
+      const said = yaw * 180 / Math.PI, seen = Array.from({ length: 20 }, () => draw(1000 * dt) - said)
+      const held = seen.at(-1), after = draw(101) - said
+      hear(135)
+      return { seen: Math.max(...seen), back: held - after, step: 135 * dt * at }
+    }
+    const wall = late(1), slow = late(0.15)
+    pace = 1
+    for (let i = 0; i < 12; i++) { draw(1000 * dt); hear(135) }
+    draw(1000 * dt)
+    // Out of the car before the answer that says it stopped turning.
+    riding = null
+    hear(0)
+    const out = draw(1000 * dt) - yaw * 180 / Math.PI
+    console.log(JSON.stringify({ wall, slow, out }))
+    process.exit(0)
+  `)
+  // At most `TURN_ON` (0.2 radians) past twice the step; in slow motion, 100 ms of wall time, which is six of these frames.
+  for (const [way, most] of [[result.wall, 2 * result.wall.step + 0.2 * 180 / Math.PI], [result.slow, 6 * result.slow.step]]) {
+    assert.ok(way.seen > 1.9 * way.step && way.seen < most + 0.1, JSON.stringify(result))
+    assert.ok(Math.abs(way.back) < 0.1, 'a long frame gives back what was drawn past the limits ' + JSON.stringify(result))
+  }
+  assert.ok(Math.abs(result.out) < 0.1, 'the car left is eased on ' + JSON.stringify(result))
+})
+
+// The same limits over any run of frames and answers: past what the last step said, by no more than they let it, or than it was drawn already.
+await check('#1924: no order of late answers and long frames draws a heading past its limits', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const DEG = 180 / Math.PI, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), heading = (q) => 2 * Math.atan2(q[1], q[3])
+    bridge.moving.set(car.id, piece)
+    let now = 0, yaw = 0, turned = 0, took = 1, drawn = 0, heard = 0, frames = 0, worst = { over: -Infinity }
+    const hear = (rate, horizon = 0.1) => {
+      took = Math.min(messages.filter((m) => m.tick).at(-1).tick, horizon)
+      turned = rate * took / DEG
+      yaw = wrap(yaw + turned)
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: horizon, simDt: took}})
+      heard++
+    }
+    const draw = (ms, why) => {
+      bridge.drawAhead(now += ms)
+      const way = Math.sign(turned), was = wrap(drawn - yaw) * way, size = Math.abs(turned)
+      drawn = heading(piece.rot)
+      // Twice the step and 0.2 radians; in slow motion, 100 ms of the wall's time.
+      const limit = Math.min(2 * size + 0.2, pace < 1 ? Math.abs(turned / took) * 0.1 * pace : Infinity)
+      const over = (wrap(drawn - yaw) * way - Math.max(was, limit)) * DEG
+      if (heard > 4 && way) { frames++; if (over > worst.over) worst = { over, why, ms, pace } }
+      bridge.fallOn(ms / 1000)
+      messages.splice(0, messages.length - 4)
+    }
+    const told = []
+    // An answer just before a long frame, after eight frames without one.
+    for (const at of [1, 0.15]) for (const rate of [135, 270]) {
+      pace = at
+      for (let i = 0; i < 12; i++) { draw(1000 / 60, 'steady'); hear(rate) }
+      for (let i = 0; i < 8; i++) draw(1000 / 60, 'late')
+      hear(rate)
+      worst = { over: -Infinity }
+      draw(101, 'after ' + rate)
+      told.push(worst.over)
+    }
+    let seed = 1924
+    const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+    let rate = 0
+    worst = { over: -Infinity }
+    for (let i = 0; i < 6000; i++) {
+      if (i % 200 === 0) pace = i % 400 ? 0.15 : 1
+      if (random() < 0.2) rate = (random() - 0.5) * 600
+      if (random() < 0.6) hear(rate)
+      draw([8, 16.7, 33.3, 50, 66.7, 101, 140][Math.floor(random() * 7)], 'random')
+    }
+    // The same over a phone's horizons, where a turn eased into keeps the slow motion guard too.
+    for (let i = 0; i < 6000; i++) {
+      if (i % 200 === 0) pace = i % 400 ? 0.15 : 1
+      if (random() < 0.2) rate = (random() - 0.5) * 600
+      if (random() < 0.6) hear(rate, 5 / 120 - random() / 120)
+      draw([8, 16.7, 33.3, 50, 66.7, 101, 140][Math.floor(random() * 7)], 'capped')
+    }
+    pace = 0.15
+    for (let i = 0; i < 8; i++) { draw(100, 'slow'); hear(144, 0.035) }
+    draw(100, 'slow'); hear(90, 0.035); draw(100, 'slow easing')
+    console.log(JSON.stringify({ told, worst, frames }))
+    process.exit(0)
+  `)
+  assert.ok(result.frames > 8000 && result.worst.over < 0.1, JSON.stringify(result))
+  assert.ok(result.told.every((over) => over < 0.1), JSON.stringify(result))
+})
+
+// A phone's mover holds a car's pose horizon to five steps (41.7 ms) less the step it still owes, and takes no more than that of a
+// tick (the core's `step_budget`). Answers two frames apart are older than the horizon, so both frames were drawn at it: the
+// heading stood for a frame and then went round a whole answer (#1924, `yaw-snap` 6.67 degrees at 2.6 km/h).
+const cappedBridge = ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    const STEP = 1 / 120, DEG = 180 / Math.PI, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), heading = () => 2 * Math.atan2(piece.rot[1], piece.rot[3])
+    let now = 0, yaw = 0, x = 500, owed = 0.004
+    const out = []
+    // What the solver says of the tick in flight. \`turn\`: radians, or per second of what it steps; \`speed\`: cells a second.
+    const hear = ({ turn, spin = 0, speed = 400, hit = false, endSpeed = speed }) => {
+      const tick = messages.filter((m) => m.tick).at(-1).tick, before = owed
+      owed += Math.min(tick, 5 * STEP - owed)
+      owed -= Math.floor(owed / STEP + 1e-6) * STEP
+      const simDt = Math.min(tick, 5 * STEP - before)
+      yaw = wrap(yaw + (turn ?? spin * simDt))
+      x += speed * simDt
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = x; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 64, 0, 0, 0, 0)
+      new Float32Array(live.buffer)[11] = Math.abs(endSpeed)
+      const blow = hit ? [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0] : []
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...blow), drawMoves: moves.slice(), poseHorizon: 5 * STEP - owed, simDt}})
+      return { x, simDt, horizon: 5 * STEP - owed }
+    }
+    const draw = (ms) => { bridge.drawAhead(now += ms); out.push({ now, yaw: heading(), x: piece.pos[0] }); bridge.fallOn(ms / 1000); return out.at(-1) }
+    // As \`yaw-snap\` (playtest-action-slice-lib.mjs) reads them: off where the last frame's rate put it, in degrees.
+    const snapFrom = (from, to = out.length) => Math.max(...out.slice(from, to).map((b, i) => {
+      const p = out[from + i - 2], a = out[from + i - 1]
+      return Math.abs(wrap(b.yaw - a.yaw) - wrap(a.yaw - p.yaw) / (a.now - p.now) * (b.now - a.now)) * DEG
+    }))
+`
+// The recorded turns, the frame an answer comes in half as long as the next.
+const cappedTurn = ({ turns, late = 0, struck = false, pace = 1 }) => runFreshWorkerProbe(cappedBridge + `
+    pace = ${pace}
+    const turns = ${JSON.stringify(turns)}
+    draw(16.7)
+    turns.forEach((turn, i) => {
+      hear({ turn: turn / DEG, speed: 7.2, hit: ${struck} && i === turns.length - 1 })
+      draw(16.7)
+      draw(33.3)
+    })
+    const end = out.length
+    for (let i = 0; i < ${late}; i++) draw(33.3)
+    console.log(JSON.stringify({
+      snap: snapFrom(12, end),
+      steps: out.slice(end - 6, end).map((b, i) => wrap(b.yaw - out[end - 7 + i].yaw) * DEG),
+      past: wrap(out.at(-1).yaw - yaw) * DEG,
+      held: ${late} ? wrap(out.at(-1).yaw - out.at(-2).yaw) * DEG : null,
+    }))
+    process.exit(0)
+  `)
+const RECORDED_TURNS = [-3, -3, -3, -3, -3, -3, -3, -2.92, -3.34, -2.43, -3, -3]
+
+await check('#1924: a phone car turning at 2.6 km/h is drawn turning on between answers that come every other frame', () => {
+  const result = cappedTurn({ turns: RECORDED_TURNS })
+  assert.ok(result.snap < 1, 'the heading stands and jumps ' + JSON.stringify(result))
+  assert.ok(result.steps.every((step) => step < -0.3), 'a frame with no answer draws no turn ' + JSON.stringify(result))
+  // Slow motion: the solver keeps up with what little time there is, the horizon never binds, and it turns as evenly.
+  const slow = cappedTurn({ turns: Array(12).fill(-3), pace: 0.15 })
+  assert.ok(slow.snap < 1, JSON.stringify(slow))
+})
+
+await check('#1924: a capped car is not drawn on past one more step when answers stop, and a knock is not drawn on', () => {
+  const steady = Array(12).fill(-3)
+  const late = cappedTurn({ turns: steady, late: 8 })
+  // The horizon and one more step past what was last said: under two answers' turns, then held.
+  assert.ok(late.past < 0 && late.past > -6.01 && Math.abs(late.held) < 1e-6, JSON.stringify(late))
+  const knocked = cappedTurn({ turns: steady, struck: true })
+  const [last, after] = knocked.steps.slice(-2)
+  assert.ok(Math.abs(after) < 0.01, 'a struck car is drawn on past the horizon ' + JSON.stringify({ last, after, knocked }))
+})
+
+// s1-phone on 602874ead. The probe records the whole-step solver positions, not the interpolated
+// samples. Reconstruct those at Float32 resolution from the recorded draws and the 120 Hz remainder.
+await check('#1924: 85.8 km/h through the missed answer at 62581.6 ms', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    const move = metres => {
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(words.buffer)
+      f[3] = metres * 10; f[9] = 1
+      return words
+    }
+    const reply = (solver, sample, simDt, poseHorizon, steps) => bridge.mover.onmessage({data: {
+      age: bridge.moverAge, bodies: 6, ms: 1, burning: 0, flowing: false, step: true, steps,
+      words: move(solver), drawMoves: move(sample), simDt, poseHorizon,
+    }})
+    const frame = (now, dt) => { bridge.drawAhead(now); bridge.fallOn(dt); return piece.pos[0] / 10 }
+    const short = 1 / 60, horizon = 0.03365
+    frame(62498.2, short)
+    reply(50120.719, 50120.715625, short, horizon, 2)
+    frame(62514.9, short)
+    // One intervening tick went unanswered. The next ask covers 50 ms, of which the solver
+    // advances five whole steps, consuming the remainder owed before the ask.
+    bridge.fallOn(short)
+    reply(50121.116, 50121.1125, short, horizon, 2)
+    const a = frame(62564.9, 2 * short)
+    const b = frame(62581.6, short)
+    reply(50122.113, 50121.9125, horizon, 5 / 120, 5)
+    const c = frame(62598.2, short)
+    console.log(JSON.stringify({ a, b, c, travel: [b - a, c - b], asks: messages.filter(m => m.tick).map(m => m.tick) }))
+    process.exit(0)
+  `)
+  assert.ok(Math.abs(result.asks[2] - 0.05) < 1e-6 && Math.abs(result.a - 50121.906) < 0.001, JSON.stringify(result))
+  const snap = Math.max(...result.travel.map((m, i) => Math.abs(m - [85.8, 86.8][i] / 3.6 * [0.0167, 0.0166][i])))
+  assert.ok(result.travel.every(m => m > 0) && snap < 0.05, JSON.stringify({ ...result, snap }))
+})
+
+await check('#1924: uneven short phone ticks and single missed answers keep moving at road speed', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let seed = 1924, missed = false, misses = 0, worst = 0, min = Infinity
+    const random = () => (seed = (Math.imul(1664525, seed) + 1013904223) >>> 0) / 2 ** 32
+    const speed = 85.8 / 0.36
+    x = 501211
+    draw(12.5)
+    for (let i = 0; i < 2000; i++) {
+      missed = i > 3 && !missed && random() < 0.45
+      if (missed) misses++
+      else hear({ speed })
+      // Even two frames fit in the solver's remaining five-step budget.
+      const gap = [12.5, 13.9, 15, 1000 / 60][Math.floor(random() * 4)]
+      const last = out.at(-1).x, delta = (draw(gap).x - last) / 10
+      if (i < 3) continue
+      min = Math.min(min, delta)
+      worst = Math.max(worst, Math.abs(delta - speed * gap / 10000))
+    }
+    console.log(JSON.stringify({ misses, min, worst }))
+    process.exit(0)
+  `)
+  assert.ok(result.misses > 500 && result.min > 0 && result.worst < 0.05, JSON.stringify(result))
+})
+
+await check('#1924: a 12.5 ms sample already at its limit eases into the next answer', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    const speed = 85.8 / 0.36
+    draw(12.5)
+    for (let i = 0; i < 5; i++) { hear({ speed }); draw(12.5) }
+    hear({ speed })
+    const a = draw(33.8), b = draw(16.7)
+    hear({ speed })
+    const c = draw(16.6)
+    const errors = [b.x - a.x - speed * 0.0167, c.x - b.x - speed * 0.0166]
+    for (let i = 0; i < 12; i++) { hear({ speed }); draw(16.6) }
+    console.log(JSON.stringify({ errors, residual: piece.pos[0] - x - speed * 0.0166 }))
+    process.exit(0)
+  `)
+  assert.ok(result.errors.every(cells => Math.abs(cells) < 0.5) && Math.abs(result.residual) < 0.01, JSON.stringify(result))
+})
+
+await check('#1924: capped position stops at the wall-time guard, on pause and at a strike', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    pace = 0.15
+    draw(16.7)
+    for (let i = 0; i < 5; i++) { hear({}); draw(16.7) }
+    const slow = draw(16.7).x - x
+    const short = draw(80).x - x
+    hear({})
+    draw(40) // Three intervals of this ask would exceed 100 ms.
+    const guard = draw(80).x - x, held = draw(50).x - x
+    hear({})
+    const before = draw(16.7).x
+    pace = 0
+    const paused = draw(50).x - before
+    pace = 1
+    hear({ hit: true, endSpeed: 0 })
+    const hit = draw(16.7).x - x, after = draw(33.3).x - x
+    console.log(JSON.stringify({ slow, short, paused, guard, held, hit, after }))
+    process.exit(0)
+  `)
+  assert.ok(Math.abs(result.slow - 400 * 0.15 * 0.0334) < 0.001 && result.paused === 0, JSON.stringify(result))
+  assert.ok(Math.abs(result.short - 400 * 0.15 * 0.0501) < 0.001, JSON.stringify(result))
+  assert.ok(Math.abs(result.guard - 400 * 0.15 * 0.1) < 0.001 && result.held === result.guard, JSON.stringify(result))
+  assert.ok(Math.max(Math.abs(result.hit), Math.abs(result.after)) < 0.001, JSON.stringify(result))
+})
+
+// A strike need not stop the car. The interpolated sample on a glancing hit can still be
+// behind the last draw. Dropping all the way back to it gave up 40 cm in a single frame.
+await check('#1924: a light strike at road speed keeps the ordinary prediction and drops the extension', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    const speed = 85.8 / 0.36
+    draw(16.7)
+    for (let i = 0; i < 6; i++) { hear({ speed }); draw(16.7); draw(16.7) }
+    const before = out.at(-1).x
+    const sample = hear({ speed, hit: true })
+    const a = draw(16.7).x, b = draw(16.7).x
+    hear({ speed })
+    const c = draw(16.7).x
+    // A short ask can restore the two-sample cap on the very next reply.
+    hear({ speed }); draw(16.7)
+    hear({ speed }); draw(12.5)
+    const late = draw(33.3).x
+    hear({ speed, hit: true })
+    const short = draw(16.7).x - late
+    console.log(JSON.stringify({ travel: [a - before, b - a, c - b], lead: b - sample.x, limit: speed * sample.horizon, short }))
+    process.exit(0)
+  `)
+  assert.ok(result.travel.every(cells => cells > 0 && cells < 8), JSON.stringify(result))
+  assert.ok(result.short > -0.001 && Math.abs(result.lead - result.limit) < 0.001, JSON.stringify(result))
+})
+
+// The next step covers what was asked of it, not what the last one covered: a short frame's ask moves the car little, and what was
+// drawn on by the last step's measure was given back (0.67 m at 40 m/s).
+await check('#1924: a capped car is never drawn backwards, whatever frames its asks cover', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let worst = 0, frames = 0, seed = 1924, waiting = 0
+    const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+    const step = (ms, answer) => {
+      if (answer) hear({ spin: 1 })
+      const was = out.at(-1)?.x, at = draw(ms).x
+      if (frames++ > 3) worst = Math.min(worst, at - was)
+    }
+    step(33.3, false)
+    for (let i = 0; i < 8; i++) step(33.3, true)
+    step(16.7, true); step(33.3, false); step(33.3, false); step(16.7, true)
+    // An ask shorter still (its answer is drawn on by no more than twice what it steps), at every phase of the owed time.
+    for (let short = 12; short <= 20; short += 0.5) for (let lead = 4; lead < 12; lead++) {
+      for (let i = 0; i < lead; i++) step(33.3, true)
+      step(short, true); step(33.3, false); step(33.3, false); step(short, true)
+    }
+    for (let i = 0; i < 4000; i++) {
+      // Frames long enough that a step covering one is as long as the horizon can change by.
+      const answer = random() < 0.55 || waiting > 3
+      waiting = answer ? 0 : waiting + 1
+      step([33.3, 33.4, 50, 66.7, 101][Math.floor(random() * 5)], answer)
+    }
+    console.log(JSON.stringify({ worst, frames }))
+    process.exit(0)
+  `)
+  assert.ok(result.frames > 4000 && result.worst > -0.05, JSON.stringify(result))
+  // With no time owed the horizon is 41.7 ms, past what a 12.5 ms step's answer draws (37.5 ms). Drawing on from there went
+  // 1.7 cells back; the 0.08 left is the horizon's own, with nothing drawn on.
+  const short = runFreshWorkerProbe(cappedBridge + `
+    const step = (ms, answer) => { if (answer) hear({ spin: 1 }); return draw(ms).x }
+    step(33.33, false)
+    for (let i = 0; i < 8; i++) step(33.33, true)
+    step(12.5, true); step(33.33, false)
+    const was = step(33.33, false)
+    console.log(JSON.stringify({ back: step(12.5, true) - was }))
+    process.exit(0)
+  `)
+  assert.ok(short.back > -0.1, JSON.stringify(short))
+})
+
+// With a new answer on every frame nothing stands, and nothing is drawn differently: the car is where the step left it, drawn on by
+// its age up to the horizon, however uneven the frames.
+await check('#1924: a capped car with an answer every frame is drawn as any other, to its horizon', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let worst = 0, worstTurn = 0, age = 0, said
+    const gaps = [33.3, 33.3, 33.3, 50, 16.7, 66.7, 16.7, 33.3, 99, 16.7]
+    draw(33.3)
+    for (let i = 0; i < 80; i++) {
+      said = hear({ spin: 72 / DEG, speed: 7.2 })
+      const gap = gaps[i % gaps.length], at = draw(gap)
+      if (i < 3) continue
+      const lead = Math.min(gap / 1000, said.horizon, 2 * said.simDt)
+      worst = Math.max(worst, Math.abs(at.x - (said.x + 7.2 * lead)))
+      worstTurn = Math.max(worstTurn, Math.abs(wrap(at.yaw - (yaw + 72 / DEG * lead))) * DEG)
+    }
+    console.log(JSON.stringify({ worst, worstTurn }))
+    process.exit(0)
+  `)
+  assert.ok(result.worst < 1e-3 && result.worstTurn < 0.01, JSON.stringify(result))
+})
+
+// The span the recorder blames a stall on carries what the worker ran and how long the step was out, past a blast's answer
+// that restarts the watchdog's clock between them (#1924).
+await check('#1924: a mover answer is noted with the worker\'s own time and how long its step was out', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const { blameWindow } = await import('./page/stall-blame.ts')
+    const wait = (ms) => { const until = performance.now() + ms; while (performance.now() < until); }
+    bridge.fallOn(1 / 60)
+    wait(20)
+    const answer = (more) => bridge.mover.onmessage({ data: { age: bridge.moverAge, ms: 13.7, burning: 0, flowing: false, words: new Uint32Array(0), get bodies() { wait(3); return 1 }, ...more } })
+    bridge.waiting++
+    answer({ released: true })
+    answer({ step: true, simDt: 1 / 60 })
+    console.log(JSON.stringify(blameWindow(0, performance.now(), 8).filter((c) => c.name === 'mover')))
+    process.exit(0)
+  `)
+  const step = result.find((c) => c.waitedMs !== undefined), blast = result.find((c) => c.waitedMs === undefined)
+  assert.ok(step && blast && step.workerMs === 13.7 && blast.workerMs === 13.7, JSON.stringify(result))
+  assert.ok(step.waitedMs >= 23, 'the wait is counted from the ask ' + JSON.stringify(result))
+})
+
+// Another car got into: until a step of its own has been heard, nothing is known of what it touches or how it was turning.
+await check('#1924: a car just got into is drawn no further round than any other until its own step is heard', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const other = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }, heading = (q) => 2 * Math.atan2(q[1], q[3]), dt = 1 / 60, rate = 4
+    bridge.moving.set(car.id, piece)
+    bridge.moving.set(8, other)
+    let now = 0, yaw = 0
+    for (let i = 0; i < 12; i++) {
+      bridge.drawAhead(now += 1000 * dt)
+      bridge.fallOn(dt)
+      yaw += rate * dt
+      const row = (id) => { const w = Uint32Array.of(5, 8, id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(w.buffer); f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2); return w }
+      const moves = Uint32Array.of(...row(7), ...row(8))
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 2, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: dt}})
+    }
+    car.id = 8
+    bridge.drawAhead(now += 1000 * dt)
+    bridge.fallOn(dt)
+    bridge.drawAhead(now += 60)
+    console.log(JSON.stringify({ turns: (heading(other.rot) - yaw) / (rate * dt) }))
+    process.exit(0)
+  `)
+  assert.ok(result.turns > 0.9 && result.turns <= 2.01, JSON.stringify(result))
+})
+
+await check('#1924: a 200 ms worker delay preserves each draw through both catch-up ticks', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    let x = 500000, last, pending = 0, worst = 0
+    const speed = 140 / 0.36, dt = 1 / 30
+    for (let i = 0; i < 20; i++) {
+      if (pending && (i < 5 || i >= 10)) {
+        x += speed * pending
+        const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+        const f = new Float32Array(moves.buffer)
+        f[3] = x; f[9] = 1
+        bridge.mover.onmessage({data: {
+          age: bridge.moverAge, bodies: 165, ms: 1, burning: 0, flowing: false,
+          step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: pending,
+        }})
+        pending = 0
+      }
+      bridge.drawAhead((i + 1) * dt * 1000)
+      if (i >= 4) worst = Math.max(worst, Math.abs(piece.pos[0] - last - speed * dt) / 10)
+      last = piece.pos[0]
+      bridge.fallOn(dt)
+      if (!pending) pending = messages.filter(m => m.tick).at(-1).tick
+    }
+    // A slowed frame still has the 100 ms wall limit (25 ms simulated).
+    pace = 0.25
+    bridge.drawAhead(20 * dt * 1000 + 300)
+    console.log(JSON.stringify({worst, lead: (piece.pos[0] - x) / speed}))
+    process.exit(0)
+  `)
+  assert.ok(result.worst <= 0.08 && result.lead <= 0.026, JSON.stringify(result))
+})
+
+await check('#1764: pending room work leaves drive, tick and drawAhead live and survives mover replacement', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
     const cut = x => rows([x, x + 1, 800, 4, 0], [x, 800, 4, x + 1, 801, 5])
     const place = (x, e = cut(x)) => {
       bridge.waiting++
@@ -318,10 +940,29 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
       const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
       const f = new Float32Array(words.buffer)
       f[3] = 10 + i; f[9] = 1
-      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, bodies: 1, ms: 1 } })
+      const drawMoves = words.slice()
+      new Float32Array(drawMoves.buffer)[3] -= 0.25
+      bridge.mover.onmessage({ data: { words, drawMoves, poseHorizon: 0.01875, age: bridge.moverAge, step: true, simDt: 0.025, steppedSeconds: 0.05, bodies: 1, ms: 1 } })
     }
+    pace = 0.5
     bridge.drawAhead(175)
-    const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length, piece.pos[0],
+    const flush = x => {
+      const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
+      const f = new Float32Array(words.buffer)
+      f[3] = x; f[9] = 1
+      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, bodies: 1, ms: 1 } })
+    }
+    flush(11)
+    const history = [bridge.went.get(piece).toPos[0], bridge.went.get(piece).took, bridge.went.get(piece).hasFrom, piece.pos[0]]
+    bridge.drawAhead(200)
+    history.push(piece.pos[0])
+    pace = 0.15
+    bridge.went.get(piece).took = 0.0025
+    bridge.drawAhead(150 + 1000 / 60)
+    history.push(Math.round(piece.pos[0] * 100))
+    flush(18)
+    history.push(bridge.went.get(piece).hasFrom, piece.pos[0])
+    const before = [messages.some(m => m.drive), messages.filter(m => m.tick).length,
       messages.some(m => m.edit), shown.length, requests[0].request.upper]
     const ack = { rooms: [], far: [], floors: [] }
     requests[0].receive({ ...ack, rooms: [{ edit: cut(1) }] })
@@ -360,11 +1001,12 @@ await check('#1764: pending room work leaves drive, tick and drawAhead live and 
     world.edit = (edit, hooks) => stopped.edit(edit, hooks)
     const prior = [bridge.waiting, messages.length]
     const halted = [await place(7), bridge.waiting - prior[0], messages.length - prior[1]]
-    console.log(JSON.stringify({ before, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered, halted,
+    console.log(JSON.stringify({ before, history, shown: shownSoFar, outcomes: [ok, await refused, await late, await first, await second], outstanding, early, ordered, halted,
       sent: messages.slice(0, start).filter(m => m.edit).map(m => [m.edit[2], !!m.release, m.age === bridge.moverAge]) }))
     process.exit(0)
   `)
-  assert.deepEqual(result.before, [true, 2, 11.5, false, 0, true])
+  assert.deepEqual(result.before, [true, 2, false, 0, true])
+  assert.deepEqual(result.history, [11, 0.025, true, 11.25, 11.5, 1175, false, 18], 'only changed poses lose history on a flush')
   assert.deepEqual(result.shown, [1, 2, 4])
   assert.deepEqual(result.outcomes, [true, false, true, true, true])
   assert.equal(result.early, false)
@@ -414,7 +1056,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     let ticking = false, sent = 0
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world: { stats: {} }, off: new Set(), moverBudget: { tier: 0 },
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop, asked: noop, drawn: noop }),
       onRoadContact: (driver, told, left) => contacts.push([driver.id, told.ploughed[0][1], left]),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
@@ -1163,7 +1805,7 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = (m) => {
       const { id, key } = m.data
-      if (/^(19|20|21|29|30)_/.test(key)) {
+      if (/^(19|20|21|29|30|39|40|41)_/.test(key)) {
         setTimeout(() => port1.postMessage({ id, body: key === '30_30' ? makePack(75000, 75000).buffer : null }), 300)
         return
       }
@@ -1196,13 +1838,24 @@ await check('F4: mover.ts waits for terrain after a jump and before recovery pla
     const release = await stageRecoveryGround({ postMessage: dispatch }, 75000, 75000, 4)
     const landingWait = Date.now() - landingAt
     release?.()
+    // An order behind a jump answers nothing: the next answer says how long it waited, for what and how far the jump went (#1924).
+    const answer = async (age) => { dispatch({ tick: 0, age }); await wait(() => posted.some((m) => m.age === age && m.timing)); return posted.find((m) => m.age === age).timing }
+    dispatch({ bay: [75000, 75000] })
+    await answer(3)
+    dispatch({ bay: [100000, 75000] })
+    dispatch({ drive: { id: 1, go: 1, turn: 0, rise: 0 }, displayThrough: 0, age: 4 })
+    const behind = await answer(4), clear = await answer(5)
     port1.close()
-    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release, stagedLoads }))
+    console.log(JSON.stringify({ waited, landingWait, landingReady: !!release, stagedLoads, behind, clear }))
     process.exit(0)
   `)
   assert.ok(res.waited >= 250, `the ball after forget waited for the jump's tiles (${res.waited} ms of 300)`)
   assert.ok(res.landingReady && res.landingWait >= 250, `recovery waited for its tiles (${res.landingWait} ms of 300)`)
   assert.equal(res.stagedLoads, 1, 'recovery loads candidate terrain without moving the edit-pruning focus')
+  const { silent } = res.behind
+  assert.ok(silent?.kind === 'orders' && silent.waitHereMs >= 250 && silent.ms >= silent.waitHereMs && silent.readyMs < 50 && silent.supportMs === 0, JSON.stringify(res.behind))
+  assert.deepEqual([silent.bayJumpCells, silent.keys], [25000, ['drive']])
+  assert.ok(!res.clear.silent && res.clear.bayJumpCells === undefined && res.clear.waitHereMs < 50, 'a jump over is told no more ' + JSON.stringify(res.clear))
 })
 
 // ── D6: World.resetWatchdog resets in-flight askedAt timestamps on visibility resume ──────────
@@ -1437,6 +2090,118 @@ await check('D13: World.update()/flush() idle desktop scan (9x2048=18432 slots) 
 })
 
 // ── D14: drawAhead clamps k <= 2 and requires took >= 4 ms; rewind records solver poses ───────
+await check('#1924: real mover poses extrapolate without stopped or backward frames', async () => {
+  const w = await loadWorkerModule('../../../engine/page/mover.ts')
+  try {
+    // With no contacts the horizontal velocity stays at 20 m/s. Gravity is vertical.
+    w.dispatch({ ball: { from: [700, 5000, 4060], speed: [200, 0, 0], radius: 2, kind: 12 }, age: 1 })
+    const gaps = [0, 30, 48, 60, 120, 144].flatMap(fps => Array.from({ length: 36 }, (_, i) =>
+      fps ? 1 / fps + (i % 2 ? 0.0007 : -0.0007) : 1 / [25, 45, 31, 39, 28][i % 5]))
+    const ticks = [1.5 / 120, 0.1, ...gaps]
+    for (const tick of ticks) w.dispatch({ tick, age: 1 })
+    assert.ok(await waitFor(() => w.posted.some(m => m.failed) || w.posted.filter(m => m.step).length === ticks.length))
+    assert.equal(w.posted.find(m => m.failed)?.failed, undefined)
+    const replies = w.posted.filter(m => m.step)
+    // Landing and collision speeds still use whole-step MOVES. A zero-step
+    // reply can move the picture without advancing that gameplay stream.
+    const solver = replies.map(m => read(m.words).moves[0])
+    const moves = replies.map(m => read(m.drawMoves).moves[0])
+    const fractional = replies.findIndex((m, i) => i > 0 && m.steps === 0 && m.simDt > 0)
+    assert.ok(fractional > 0)
+    assert.deepEqual(solver[fractional], solver[fractional - 1])
+    assert.ok(moves[fractional].pos[0] > moves[fractional - 1].pos[0])
+    const pos = [], rot = []
+    let last, stopped = 0, worst = 0
+    for (let i = 2; i + 1 < ticks.length; i++) {
+      const from = moves[i - 1], to = moves[i]
+      // Draw this reply one frame later, as drawAhead does on the page.
+      assert.ok(toldMod.extrapolatePose(from.pos, from.rot, to.pos, to.rot, ticks[i + 1], replies[i].simDt, pos, rot))
+      if (last !== undefined) {
+        const ratio = (pos[0] - last) / (200 * ticks[i + 1])
+        if (ratio <= 0) stopped++
+        worst = Math.max(worst, Math.abs(1 - ratio))
+      }
+      last = pos[0]
+    }
+    assert.equal(stopped, 0, 'stopped or backward frames')
+    assert.ok(worst < 0.01, 'largest relative speed error ' + worst)
+    assert.equal(replies[0].steps, 1)
+    assert.ok(Math.abs(replies[1].simDt - 7.5 / 120) < 1e-7, '8-step cap drops the previous half-step')
+    assert.ok(Math.abs(replies[1].steppedSeconds - 0.1) < 1e-7, 'world clock remains separate')
+  } finally {
+    w.restoreFetch()
+  }
+})
+
+await check('#1924: capped car prediction keeps position and yaw moving through uneven phone frames', async () => {
+  const w = await loadWorkerModule('../../../engine/page/mover.ts')
+  try {
+    // No road contact or steering changes. Give the car a sideways slide and
+    // a yaw rate, so a stop or reversal in either axis is a sampling artifact.
+    const pos = [700, 5000, 4060]
+    const { cells, size, low, motor } = car(pos)
+    w.dispatch({ spawn: { cells, size, low, motor: numbers(motor) }, age: 1 })
+    assert.ok(await waitFor(() => w.posted.some(m => m.spawned)))
+    const id = w.posted.find(m => m.spawned).spawned
+    const pose = { id, pos, rot: [0, 0, 0, 1], vel: [200, 0, 50], spin: [0, 2, 0] }
+    const phone = [33, 67, 100, 33, 133, 50, 83, 33, 267, 33, 67, 33]
+    const yaw = q => 2 * Math.atan2(q[1], q[3])
+    const angle = a => Math.atan2(Math.sin(a), Math.cos(a))
+    for (const fps of [15, 20, 30, 48, 60, 120, 144, 0]) {
+      w.posted.length = 0
+      const gaps = Array.from({ length: 36 }, (_, i) =>
+        fps ? 1 / fps : phone[i % phone.length] / 1000)
+      for (const [i, gap] of gaps.entries()) w.dispatch({ tick: Math.min(0.1, gap), pose: i ? undefined : pose, age: 1 })
+      assert.ok(await waitFor(() => w.posted.filter(m => m.step).length === gaps.length))
+      const ticks = w.posted.filter(m => m.step)
+      const raw = ticks.map(m => read(m.words).moves[0])
+      const draw = ticks.map(m => read(m.drawMoves).moves[0])
+      const replay = (moves, mode) => {
+        const p = [], q = []
+        let x, heading, stops = 0, reversals = 0, error = 0
+        for (let i = 2; i + 1 < moves.length; i++) {
+          const a = moves[i - 1], b = moves[i], next = gaps[i + 1]
+          const took = mode === 'old' ? Math.min(0.1, gaps[i]) : ticks[i].simDt
+          const ahead = mode === 'bounded' ? Math.min(next, ticks[i].poseHorizon) : next
+          let turn
+          if (mode === 'midpoint') {
+            p[0] = (a.pos[0] + b.pos[0]) / 2
+            turn = yaw(a.rot) + angle(yaw(b.rot) - yaw(a.rot)) / 2
+          } else {
+            assert.ok(toldMod.extrapolatePose(a.pos, a.rot, b.pos, b.rot, ahead, took, p, q))
+            turn = yaw(q)
+          }
+          if (i > 2) {
+            if (p[0] <= x) stops++
+            if (angle(turn - heading) <= 0) reversals++
+            // Compare with the next actual sample, accounting for angular damping.
+            error = Math.max(error, Math.abs(p[0] - draw[i + 1].pos[0]) / 200,
+              Math.abs(angle(turn - yaw(draw[i + 1].rot))) / 2)
+          }
+          x = p[0]
+          heading = turn
+        }
+        return { stops, reversals, error }
+      }
+      const old = replay(raw, 'old'), unbounded = replay(draw, 'unbounded'), bounded = replay(draw, 'bounded')
+      // A midpoint is safe too, but trails the next sample by one interval
+      // plus half the preceding one (25 ms at 60 Hz, 62.5 ms at the car cap).
+      const midpoint = replay(draw, 'midpoint')
+      assert.equal(midpoint.stops + midpoint.reversals, 0)
+      assert.ok(bounded.error < midpoint.error)
+      if (!fps) console.log('    phone gap replay', { old, unbounded, bounded, midpoint })
+      assert.equal(bounded.stops + bounded.reversals, 0, (fps || 'phone') + ' position/yaw stops')
+      assert.ok(bounded.error < 0.003, (fps || 'phone') + ' prediction error ' + bounded.error)
+      if (!fps) {
+        assert.ok(old.stops && old.reversals, 'phone gaps reproduce the original snaps')
+        assert.ok(unbounded.stops && unbounded.reversals, 'simDt alone overshoots in a hitch')
+      }
+    }
+  } finally {
+    w.restoreFetch()
+  }
+})
+
 await check('D14: extrapolatePose clamps k<=2 & took>=4ms and rewind.record uses solver pose', async () => {
   const outPos = [0, 0, 0], outRot = [0, 0, 0, 1]
   // Sub-4ms step must not extrapolate.
@@ -2092,6 +2857,15 @@ await check('#332: a car the core tells as carved lets its look go for good, eve
     const cut = await made(7), charred = await made(8)
     alive.mount(cut)
     assert.equal(alive.riding, cut, 'someone rides the one to be cut')
+    // #1924: the same motor speed across a late frame and a correction
+    // must not produce a braking pulse, even when the drawn position jumps.
+    alive.heard({ step: true }, told({ live: [{ id: 7, speed: 120, horizontalSpeed: 120, feet: 4, boost: 1, frame: [0, 0, 0, 1] }] }))
+    for (const dx of [0, 8, 0, 16, -2]) {
+      pieces.get(7).pos[0] += dx
+      alive.frame(1 / 15)
+    }
+    assert.ok(Math.abs(alive.telemetry.kmh - 43.2) < 1e-6)
+    assert.equal(alive.wheelDrive.decel, 0)
     // Cut before its look has come: the core tells it as carved; the other is born again, charred, not carved.
     alive.heard({ words: new Uint32Array(0) }, told({ born: [born(7, 640, true), born(8, 900, false)] }))
     assert.ok(alive.carved(cut) && !alive.carved(charred), 'the cut one is carved, the charred one not')
@@ -2431,13 +3205,97 @@ await check('D27: frame_stall detail logs rawCpuMs and top laps (via perf() and 
     assert.equal(stallB.detail.rawCpuMs, 199.4)
     assert.equal(stallB.detail.laps.street, 165.6)
     assert.equal(stallB.detail.laps.update, 12)
+
+    // A long `steer`, `draw`, or `overlay` names its parts (#1658/#1924); a short one does not, and the parts split no lap.
+    const { createDrawParts, createOverlayParts, createSteerParts } = await import('../places/sf/main/frame-loop.ts')
+    const { FrameTimeline } = await import('../../../engine/page/stall-blame.ts')
+    const clock = performance.now
+    try {
+      for (const [room, told] of [[129, true], [4, false]]) {
+        const rec = makeRec(false)
+        const timeline = new FrameTimeline(), parts = createSteerParts()
+        const from = baseNow + 5000 - 225
+        rec.frame(0.016, 16, baseNow + 1000)
+        let at = from
+        performance.now = () => at
+        timeline.begin(from)
+        parts.begin()
+        at = from + 2; parts.end('record')
+        at = from + 2 + room; parts.end('room')
+        at += 3; parts.end('ears')
+        timeline.end('steer', at)
+        parts.keep(from, at - from)
+        performance.now = clock
+        rec.frame(0.1, 225, baseNow + 5000, { rawCpuMs: at - from, laps: {}, timeline, steerParts: parts.timeline })
+        const stall = rec.anomalies.find((a) => a.kind === 'frame_stall')
+        assert.equal(stall.detail.laps.steer, room + 5)
+        assert.equal(stall.detail.laps['steer.room'], told ? room : undefined, `steer ${room + 5} ms`)
+        assert.equal(stall.detail.laps['steer.ears'], told ? 3 : undefined)
+        assert.equal(stall.detail.longestLap, 'steer')
+      }
+
+      for (const [overlaysMs, hudMs, toldDraw, toldOverlay] of [[42, 12, true, true], [4, 2, false, false]]) {
+        const rec = makeRec(false)
+        const timeline = new FrameTimeline(), drawParts = createDrawParts(), overlayParts = createOverlayParts()
+        const from = baseNow + 5000 - 160
+        rec.frame(0.016, 16, baseNow + 1000)
+        let at = from
+        performance.now = () => at
+        timeline.begin(from)
+        drawParts.begin(from)
+        at += 3; drawParts.end('scene')
+        at += overlaysMs; drawParts.end('overlays')
+        const texBegan = at
+        timeline.end('draw', texBegan)
+        // Interleaved present (acquire) + blit + present (submit) + ui + afterSubmit boundaries.
+        at += 15; timeline.end('present', at); drawParts.skip(at)
+        const texEnd = at
+        at += 1; drawParts.end('blit', at); timeline.end('draw', at)
+        const subBegan = at
+        at += 12; timeline.end('present', at)
+        at += 6; timeline.end('ui', at); drawParts.skip(at)
+        const uiEnd = at
+        at += 2; drawParts.end('afterSubmit', at); timeline.end('draw', at)
+        const drawCpuMs = (texBegan - from) + (subBegan - texEnd) + (at - uiEnd)
+        drawParts.keep(from, drawCpuMs)
+        const ovBegan = at
+        overlayParts.begin(ovBegan)
+        at += hudMs; overlayParts.end('hud')
+        at += 2; overlayParts.end('features')
+        timeline.end('overlay', at)
+        overlayParts.keep(ovBegan, at - ovBegan)
+        performance.now = clock
+        rec.frame(0.1, 160, baseNow + 5000, { rawCpuMs: at - from, laps: {}, timeline, drawParts: drawParts.timeline, overlayParts: overlayParts.timeline })
+        const stall = rec.anomalies.find((a) => a.kind === 'frame_stall')
+        assert.equal(stall.detail.laps.draw, overlaysMs + 6)
+        assert.equal(stall.detail.laps.present, 27)
+        assert.equal(stall.detail.laps.ui, 6)
+        assert.equal(stall.detail.laps.overlay, hudMs + 2)
+        assert.equal(stall.detail.laps['draw.overlays'], toldDraw ? overlaysMs : undefined)
+        assert.equal(stall.detail.laps['draw.scene'], toldDraw ? 3 : undefined)
+        assert.equal(stall.detail.laps['draw.blit'], toldDraw ? 1 : undefined)
+        assert.equal(stall.detail.laps['draw.afterSubmit'], toldDraw ? 2 : undefined)
+        const drawSubSum = Object.entries(stall.detail.laps).filter(([k]) => k.startsWith('draw.')).reduce((s, [, v]) => s + v, 0)
+        assert.equal(drawSubSum, toldDraw ? stall.detail.laps.draw : 0, 'draw.* never includes interleaved present/ui time')
+        assert.equal(stall.detail.laps['overlay.hud'], toldOverlay ? hudMs : undefined)
+        assert.equal(stall.detail.laps['overlay.features'], toldOverlay ? 2 : undefined)
+      }
+    } finally { performance.now = clock }
   } finally {
     globalThis.document = prevDoc
     globalThis.window = prevWin
   }
 })
 
-const { createGpuQueueFence } = await import('../places/sf/main/frame-settler.ts')
+const { createGpuQueueFence, moonShadowFloor } = await import('../places/sf/main/frame-settler.ts')
+
+await check('Min moon shadows follow the moving eye on coarser maps and refine at rest (#1880)', () => {
+  assert.equal(moonShadowFloor(true, true, 0, null), 2)
+  assert.equal(moonShadowFloor(false, true, 0, null), 0)
+  assert.equal(moonShadowFloor(true, false, 0, null), 0)
+  assert.equal(moonShadowFloor(true, true, 1, null), 0)
+  assert.equal(moonShadowFloor(true, true, 0, 5), 0)
+})
 
 await check('GPU backpressure counts frame completions, releases a slot immediately and ignores idle intervals (#1878)', async () => {
   const { createFrameTicks } = await import('../places/sf/main/frame-loop.ts')
@@ -2449,6 +3307,14 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
     return job.promise
   } } }
   const make = (phone, search = '') => createGpuQueueFence(new URLSearchParams(search), new Set(), () => false, device, phone)
+  const moon = make(false)
+  assert.equal(moon.sunMost(33, true, true, 2), 0)
+  assert.equal(moon.sunMost(33, true, true, 2), 1)
+  const tiles = make(false)
+  assert.equal(tiles.sunMost(33, false, true), 1)
+  assert.equal(tiles.sunMost(33, true, true), 1)
+  assert.equal(tiles.sunMost(33, false, false), 8)
+  assert.equal(make(false, 'suntiles=5').sunMost(33, false, true), 5)
   const saved = performance.now
   let now = 10
   performance.now = () => now
@@ -2484,6 +3350,35 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
       await Promise.resolve()
       assert.equal(f.queue.gpuIntervalMs, null)
     }
+    // ?gpuCap=3 holds the third frame in flight back, on a phone or a desk, and lets it go as one retires (#1658).
+    for (const phone of [false, true]) {
+      for (const job of jobs.splice(0)) job.resolve()
+      const three = make(phone, 'gpuCap=3')
+      three.noteSubmitted(); three.noteSubmitted()
+      assert.equal(three.blocked(), false, 'two in flight under a cap of three')
+      three.noteSubmitted()
+      assert.equal(three.blocked(), true)
+      jobs.shift().resolve()
+      await Promise.resolve()
+      assert.equal(three.blocked(), false)
+    }
+    // One frame in flight and four seconds of silence (#1658's report: 4,004 ms): the stale fence is dropped, and the
+    // queue's wait and interval start afresh.
+    for (const job of jobs.splice(0)) job.resolve()
+    const silent = make(true)
+    silent.noteSubmitted()
+    now += 4004
+    assert.equal(silent.blocked(), false)
+    assert.equal(silent.inFlight, 0)
+    assert.equal(silent.queue.gpuIntervalMs, null)
+    silent.noteSubmitted()
+    now += 12
+    jobs.pop().resolve()
+    await Promise.resolve()
+    assert.equal(silent.waitMs, 12)
+    for (const job of jobs.splice(0)) job.resolve()
+    await Promise.resolve()
+
     const desktop = make(false)
     for (let i = 0; i < 5; i++) { now += 10; desktop.noteSubmitted() }
     jobs.shift().resolve()
@@ -2546,11 +3441,155 @@ await check('GPU backpressure counts frame completions, releases a slot immediat
   } finally { performance.now = saved }
 })
 
+await check('a refresh the GPU queue refuses takes no pacing slot, and is retried on the next one (#1658)', async () => {
+  const { duePacedRefresh } = await import('../places/sf/main/frame-loop.ts')
+  const perf = await import('../../../engine/page/perf-mode.ts')
+  const saved = performance.now
+  let now = 0
+  performance.now = () => now
+  const V = 1000 / 60
+  /**
+   * The page's own pacer and fence against a serial GPU: a frame takes `gpuMs` after the one before it, and the page
+   * hears of it `lateMs` after that. `retry` false is the loop before the fix, where a refused frame kept its slot.
+   * Returns the gaps between drawn frames after the first second, ms.
+   */
+  const play = async ({ fps, gpuMs, lateMs, retry, cap = '2' }) => {
+    const jobs = []
+    const device = { queue: { onSubmittedWorkDone() {
+      const job = Promise.withResolvers()
+      jobs.push(job)
+      return job.promise
+    } } }
+    const fence = createGpuQueueFence(new URLSearchParams(`gpuCap=${cap}`), new Set(), () => false, device, false)
+    const pacer = perf.createFramePacer(fps, perf.LOCK_ROUNDING.quality)
+    const pacing = { due: (at) => pacer.due(at), retry: () => { if (retry) pacer.reset() } }
+    const gaps = [], step = perf.createFixedStep(60)
+    let gpuFree = 0, drawn = -1, first = -1, steps = 0
+    now = 0
+    for (let refresh = 0; refresh < 600; refresh++) {
+      const at = refresh * V
+      while (jobs.length && jobs[0].hears <= at) {
+        const job = jobs.shift()
+        now = job.hears
+        job.resolve()
+        await Promise.resolve()
+      }
+      now = at
+      const blocked = fence.blocked()
+      if (!duePacedRefresh(pacing, at, blocked) || blocked) continue
+      if (drawn >= 0 && at > 1000) gaps.push(at - drawn)
+      // The fixed sim takes the whole gap since the last drawn frame, however many refreshes were refused.
+      if (drawn >= 0) steps += step.advance(at - drawn).steps
+      else first = at
+      drawn = at
+      fence.noteSubmitted()
+      gpuFree = Math.max(gpuFree, at) + gpuMs
+      jobs.at(-1).hears = gpuFree + lateMs
+    }
+    assert.ok(Math.abs(steps - (drawn - first) * 60 / 1000) <= 1, `sim time kept: ${steps} steps over ${(drawn - first).toFixed(0)} ms`)
+    return gaps
+  }
+  const mean = (a) => a.reduce((n, v) => n + v, 0) / a.length
+  try {
+    // 30 a second, the GPU at 35 ms a frame, the page told 15 ms late.
+    const was = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: false })
+    const fixed = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: true })
+    assert.ok(Math.max(...was) > 4 * V - 0.1, `before: a refused frame cost a whole pacing interval more (${Math.max(...was).toFixed(1)} ms)`)
+    assert.ok(Math.max(...fixed) < 3 * V + 0.1, `after: no gap over three refreshes (${Math.max(...fixed).toFixed(1)} ms)`)
+    assert.ok(mean(fixed) < mean(was), `after: ${mean(fixed).toFixed(1)} ms a frame, before ${mean(was).toFixed(1)}`)
+    // No short catch-up frame: after a late one the next is still a whole interval away.
+    assert.ok(Math.min(...fixed) > 2 * V - 0.1, `no gap under the lock (${Math.min(...fixed).toFixed(1)} ms)`)
+    // 60 a second, the GPU at 15 ms: the cap never refuses, and nothing changes.
+    for (const retry of [false, true]) {
+      const gaps = await play({ fps: 60, gpuMs: 15, lateMs: 15, retry })
+      assert.ok(Math.max(...gaps) < V + 0.1, `60 a second, retry ${retry}: ${Math.max(...gaps).toFixed(1)} ms`)
+    }
+    // A cap of three never refuses the 30 a second case: the GPU's own 35 ms is then the whole gap.
+    const three = await play({ fps: 30, gpuMs: 35, lateMs: 15, retry: true, cap: '3' })
+    assert.ok(mean(three) <= mean(fixed) + 0.1, `cap 3: ${mean(three).toFixed(1)} ms, cap 2: ${mean(fixed).toFixed(1)}`)
+  } finally { performance.now = saved }
+})
+
+await check('a refused frame runs no fixed steps of the frame before it (#1658)', () => {
+  const src = readMain('main/frame-loop.ts')
+  const clear = src.indexOf('if (!draw) f.steps = 0'), tick = src.indexOf('features.tick()')
+  assert.ok(clear > 0 && clear < tick, 'frame-loop.ts clears the fixed steps of an undrawn frame before the features tick')
+})
+
 // ── D28: SF boot.ts enables askOnAnswer on all tiers (#1617) ────────────────────────────────────
 await check('D28: boot.ts enables askOnAnswer on all tiers (including phones)', () => {
   const bootSrc = readMain('main/boot.ts')
   assert.ok(/w\.askOnAnswer\s*=\s*askNowDefault/.test(bootSrc),
     'boot.ts wires w.askOnAnswer from askNowDefault (default true on all tiers)')
+})
+
+// Ally #1924. Drive the actual camera with controlled ray distances and the recorded uneven frame cadence.
+const cameraInput = {
+  at: [1000, 645, 1000], front: [0, 0, -1], rot: [0, 0, 0, 1], size: [20, 16, 46], visualBox: [0, 0, 0, 20, 16, 46],
+  frontAxis: 3, topSpeed: 590, vel: [0, 0, 132], fwdSpeed: -132, latSpeed: 0, horizSpeed: 132,
+  longAcc: 0, steer: 0, drifting: false, feet: 4, turn: [0, 0], lookBack: false, reducedMotion: false,
+}
+
+function driveCamera(stands, facing = 0) {
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+  const pose = {}, cam = createDriveCam({ pose, ground: () => 51, stands })
+  cam.sync(facing, 0, true)
+  let previous, speed
+  return (dt, input = {}) => {
+    cam.frame({ ...cameraInput, dt, ...input })
+    const eye = [pose.x, pose.y, pose.z]
+    const velocity = eye.map((x, k) => (x - (previous?.[k] ?? x)) / dt)
+    const jerk = Math.hypot(...velocity.map((x, k) => (x - (speed?.[k] ?? x)) * dt))
+    previous = eye
+    speed = velocity
+    return { jerk, room: cam.room, y: pose.y }
+  }
+}
+
+await check('74924.2 ms: a passing obstruction cannot carry the arm into the roof at 47.56 km/h', () => {
+  let ahead = 1
+  const frame = driveCamera(Object.assign(() => false, { clearWayFast: (x, y, z) => z > 1001 ? ahead : 1 }))
+  let least = 1
+  for (let i = -10; i < 50; i++) {
+    ahead = i >= 0 && i < 7 ? 0.01 : 1
+    const { room, jerk } = frame(i === 20 ? 1 / 30 : 1 / 60)
+    least = Math.min(least, room)
+    if (i === 20) assert.ok(jerk <= 0.08, String(jerk))
+  }
+  assert.ok(least > 0 && least < 0.5, String(least))
+})
+
+await check('64590.9 ms: a falling eye brakes before the 53.8 m ledge on the two-answer frame', () => {
+  let y = 520.8, low = false
+  const frame = driveCamera(Object.assign((x, h, z) => low && z > 1015 && h >= 535 && h < 537,
+    { clearWayFast: (x, h) => low && h > y + 3 ? 0.01 : 0.49 }))
+  for (let i = -60; i < 15; i++) {
+    const dt = i === 5 ? 1 / 30 : 1 / 60
+    low = i >= 0
+    if (low) y -= 11 * dt
+    const eye = frame(dt, { at: [1000, y, 1000], smoke: 0.52, vel: [0, 0, 140], horizSpeed: 140, fwdSpeed: -140 })
+    if (low) assert.ok(eye.y >= 53.8 && eye.jerk <= 0.08, JSON.stringify({ i, ...eye }))
+    if (i === 14) assert.ok(eye.y < 53.81)
+  }
+})
+
+await check('73707.6 ms: looking into a fast slide eases out through zero forward speed', () => {
+  const frame = driveCamera(() => false, 1.6)
+  // Time, signed motor km/h, unwrapped heading in radians. Lead in at the same turn rate.
+  const rows = [
+    [73557.6, 22.1, 2.959], [73574.2, 19.8, 2.988], [73591, 17.645, 3.017], [73624.2, 15.518, 3.073],
+    [73641, 11.354, 3.100], [73657.6, 9.295, 3.127], [73674.3, 7.181, 3.154], [73707.6, 5.063, 3.209],
+    [73724.3, 0.66, 3.237], [73740.9, -1.627, 3.265], [73757.6, -3.875, 3.293], [73774.3, -5.963, 3.321],
+  ]
+  let last = rows[0][0] - 61 * 1000 / 60
+  for (let i = -60; i < rows.length; i++) {
+    const [now, v, a] = rows[i] ?? [73557.6 + i * 1000 / 60, 22.1 - i * 2.1, 2.959 + i * 0.028]
+    const { jerk } = frame((now - last) / 1000, { front: [Math.sin(a), 0, -Math.cos(a)], vel: [238, 16, 8],
+      fwdSpeed: v / 0.36, horizSpeed: 239, latSpeed: -210, drifting: true, smoke: 1, longAcc: -220 })
+    if (i >= 0) assert.ok(jerk <= 0.08, JSON.stringify({ now, jerk }))
+    last = now
+  }
 })
 
 console.log(`\n${results.filter((r) => r.ok).length}/${results.length} frame-worker-fixes checks passed`)

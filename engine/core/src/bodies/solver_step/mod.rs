@@ -33,27 +33,19 @@ impl StepTimer {
     }
 }
 
+struct StepBudget {
+    steps: u32,
+    world: f32,
+    pose: f32,
+}
+
 impl Bodies {
-    /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
-    pub fn advance(&mut self, dt: f32) {
-        if !dt.is_finite() || dt < 0.0 {
-            self.last_dt = 0.0;
-            return;
-        }
-        if dt == 0.0 {
-            self.flush();
-            return;
-        }
-        // Apply any queued O(1) `RegionHandle` detaches and flush deferred SBV wakes/rests (#1777).
-        self.flush_pending_sbv_work();
-        if self.regions.pending_count() > 0 {
-            let pending = self.regions.drain_pending();
-            for p in pending {
-                if self.detach_region(p.handle, p.vel, p.spin).is_none() && self.regions.can_detach(p.handle) {
-                    self.regions.requeue_pending(p);
-                }
-            }
-            self.flush_pending_sbv_work();
+    fn step_budget(&self) -> StepBudget {
+        // In the streamed city even an ordinary 30 Hz frame needs four steps.
+        // Match the bridge's 100 ms catch-up limit for both the solver and its
+        // draw horizon. Leave the smaller mobile and procedural-world budgets intact.
+        if self.tier == Tier::Desktop && crate::bay::on() {
+            return StepBudget { steps: 12, world: 0.1, pose: 0.1 };
         }
         // Single owner for the simulation step cap (#334): compute one shared clamped `world_dt`
         // and feed it to coupled subsystems (queues, ballistics, fire, water, cooling), while capping rigid-body
@@ -70,10 +62,48 @@ impl Bodies {
             8.0
         };
         let world_cap = if awake_count > MANY { STEP * STEPS } else { 0.1 };
-        let step_cap = STEP * most;
-        let world_dt = dt.min(world_cap);
+        StepBudget { steps: most as u32, world: world_cap, pose: (STEP * most - self.owed).max(0.0) }
+    }
+
+    /// Furthest a single reply can advance from this sample with the current
+    /// awake set. Longer predictions snap back on the next capped frame.
+    pub fn pose_horizon(&self) -> f32 {
+        self.step_budget().pose
+    }
+
+    /// Moves every body on by `dt` seconds, in whole steps; what is left over is owed to the next call.
+    pub fn advance(&mut self, dt: f32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("advance, the rest");
+        stats::begin();
+        if !dt.is_finite() || dt < 0.0 {
+            self.last_dt = 0.0;
+            self.last_pose_dt = 0.0;
+            return;
+        }
+        if dt == 0.0 {
+            self.flush();
+            return;
+        }
+        let (born_from, builds_from, edits_from) = (self.next, (stats::sector_builds(), stats::column_builds()), self.ground.edits.len());
+        // Apply any queued O(1) `RegionHandle` detaches and flush deferred SBV wakes/rests (#1777).
+        self.flush_pending_sbv_work();
+        if self.regions.pending_count() > 0 {
+            let pending = self.regions.drain_pending();
+            for p in pending {
+                if self.detach_region(p.handle, p.vel, p.spin).is_none() && self.regions.can_detach(p.handle) {
+                    self.regions.requeue_pending(p);
+                }
+            }
+            self.flush_pending_sbv_work();
+        }
+        let budget = self.step_budget();
+        let world_dt = dt.min(budget.world);
         self.last_dt = world_dt;
-        self.owed = (self.owed + dt.min(step_cap)).min(step_cap);
+        let prev_owed = self.owed;
+        // The city accepts up to 12 new steps. A fraction already earned
+        // must survive a full 100 ms request without adding a thirteenth.
+        self.owed += dt.min(budget.pose);
         // Queued work runs in 60 Hz slices of simulated time, at most `QUEUE_SLICES` a call so a slow frame never
         // multiplies sector and support cost on a phone; what a call owes beyond that is carried, so 30 frames a second
         // keep pace and a sped-up clock catches up over the next calls.
@@ -90,17 +120,30 @@ impl Bodies {
             self.record_predict_safe_poses();
         }
         if !self.display_locals.is_empty() { self.resume_display_locals(); }
+        stats::tally(|t| t.support_jobs = stats::count(self.support_jobs.len()));
+        for waiting in &mut self.far {
+            waiting.wait -= world_dt;
+        }
+        // One call does one heavy thing (#1924). A wide box all gathered as the call began is decided in it, and one
+        // decided is let go in the next; the support jobs wait each of those calls out, two calls in a row at most,
+        // and then the wide boxes wait a call for them.
+        let far_due = slices > 0 && self.far_is_gathered() && (self.support_jobs.is_empty() || self.support_waited < 2);
+        self.support_waited = if far_due && !self.support_jobs.is_empty() { self.support_waited + 1 } else { 0 };
+        // And a support job that let a building's worth go has the rest of the queued work wait for the next call:
+        // a wide box at most `FAR_HELD` calls in a row (`far_held`).
+        let mut let_go = false;
+        let mut cold_bay_used = 0usize;
         // Time-sliced structural support jobs (#259, #332): gather sectors lazily in column-major order,
         // advance the pruned support solver within a per-slice budget, revalidate against live ground edits,
         // and hand detached pieces to `take()` with the original blast shove and body cap.
         // Slices follow frame world time `dt` via a fractional 60 Hz accumulator (`support_owed`, clamped to
-        // `STEP * FEW_STEPS = 0.1 s` per call and capped at `6` desktop/tablet, `4` phone, `3` Bay) so routine
+        // `0.1 s` per call and capped at `6` desktop/tablet, `4` phone, `3` Bay) so routine
         // 59.9 Hz jitter never doubles per-frame work while 20 Hz / 10 Hz still release within ~0.2 s.
         if self.support_jobs.is_empty() {
             self.support_owed = 0.0;
         } else {
             let bay_on = crate::bay::on();
-            let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 800_000 } else { 550_000 };
+            let support_ops = if self.tier == Tier::Phone { 250_000 } else if bay_on { 320_000 } else { 550_000 };
             let queued_pressure = self.support_jobs.len() >= 2;
             let gather_cold = if bay_on {
                 if queued_pressure { 2 } else { 1 }
@@ -115,7 +158,7 @@ impl Bodies {
             let support_backlog = QUEUE_TICK * (support_cap as f32 + 1.0);
             self.support_owed = (self.support_owed + frame_dt).min(support_backlog);
             let mut support_slices = 0u32;
-            while self.support_owed + 1e-4 >= QUEUE_TICK && support_slices < support_cap {
+            while !far_due && self.support_owed + 1e-4 >= QUEUE_TICK && support_slices < support_cap {
                 self.support_owed = (self.support_owed - QUEUE_TICK).max(0.0);
                 support_slices += 1;
             }
@@ -128,9 +171,8 @@ impl Bodies {
             } else {
                 usize::MAX
             };
-            let mut cold_bay_used = 0usize;
             let mut bay_solve_used = 0usize;
-            for _ in 0..support_slices {
+            for slice in 0..support_slices {
                 if self.support_jobs.is_empty() {
                     break;
                 }
@@ -165,6 +207,8 @@ impl Bodies {
                             p.gather_slices += 1;
                         });
                     }
+                    stats::tally(|t| t.gather_slices += 1);
+                    stats::tally(|t| t.cold_sectors += stats::count(cold_n));
                     if did_cold && bay_on {
                         cold_bay_used += cold_n.max(1);
                         if cold_bay_used >= cold_bay_cap {
@@ -177,7 +221,7 @@ impl Bodies {
                     }
                 }
                 // In Bay mode, never stack solve slices onto a call that already paid for cold `bay::make`
-                // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack 2.4M ops.
+                // builds, and cap pure-solve Bay calls at 2 slices so low-FPS calls never stack more than 640k ops.
                 if bay_on && (cold_bay_used > 0 || bay_solve_used >= 2) {
                     break;
                 }
@@ -186,6 +230,9 @@ impl Bodies {
                 let phase_before = self.support_jobs[0].phase_name();
                 #[cfg(test)]
                 let ts = std::time::Instant::now();
+                let [nx, ny, nz] = self.support_jobs[0].size();
+                stats::tally(|t| t.solve_cells = t.solve_cells.max(stats::count(nx * ny * nz)));
+                stats::tally(|t| t.solve_slices += 1);
                 let done = self.support_jobs[0].step(support_ops);
                 bay_solve_used += 1;
                 #[cfg(test)]
@@ -204,7 +251,13 @@ impl Bodies {
                 }
                 if done {
                     let job = self.support_jobs.remove(0);
-                    self.take_finished_support_job(job);
+                    stats::tally(|t| t.support_done += 1);
+                    if self.take_finished_support_job(job) >= HEAVY_RELEASE {
+                        let_go = true;
+                        // The slices it did not use are still owed.
+                        self.support_owed += (support_slices - 1 - slice) as f32 * QUEUE_TICK;
+                        break;
+                    }
                 }
             }
             if self.support_jobs.is_empty() {
@@ -212,24 +265,31 @@ impl Bodies {
             }
             self.prune_ground_mutations();
         }
-        self.lay_spilt(HEAPS * slices as usize);
+        // Sweeping a new slab costs more than scattered crumbs. Give it a
+        // fixed budget per simulated slice, including on 30 Hz callers.
+        let heap_cells = if self.pours.is_empty() { HEAPS } else { HEAPS / 2 };
+        self.lay_spilt(heap_cells * slices as usize);
         self.recentre();
         // Pin sectors touching or immediately under live bodies before `far()` or `step()` so small phone caps never
         // evict collision sectors mid-use (#255).
         self.ground.pin_body_sectors(&self.list, self.origin);
         // Countdown delay timers by simulated time every call, and pump the queues once a slice (#334).
         // Cleave gathering (`lift_step`/`cleave_box`) lives on the wall clock in `hang_tick(real_dt)`.
-        for waiting in &mut self.far {
-            waiting.wait -= world_dt;
-        }
         for waiting in &mut self.tall_far {
             waiting.wait -= world_dt;
         }
         for fuse in &mut self.fuses {
             fuse.2 -= world_dt;
         }
-        for _ in 0..slices {
-            self.far(if self.list.len() > 100 { 1 } else { 2 });
+        let far_held = let_go && self.far_held();
+        for slice in 0..slices {
+            // A crowded frame already has a full contact pass. Spread the
+            // wider structural checks over replies even during catch-up. So does one whose support jobs built
+            // sectors of the Bay already: a sector is what a slow step is slow at.
+            // A call that decides or lets a box go gathers no next one, so the support jobs wait two calls at most.
+            if !far_held && (slice == 0 || (!far_due && self.list.len() <= 100 && cold_bay_used == 0)) {
+                self.far_slice(if self.list.len() > 100 { 1 } else { 2 }, far_due && slice == 0);
+            }
             // One coarse 64 m skyscraper collapse box (`TallFar`) advances per tick.
             if self.tall_far_step(1) > 0 {
                 // Avoid stacking a world-crush `release_box` onto the same frame a skyscraper collapse wave fires.
@@ -238,6 +298,7 @@ impl Bodies {
             // The first fuse that has run out goes off (at most one per tick).
             if let Some(due) = self.fuses.iter().position(|f| f.2 <= 0.0) {
                 let (at, radius, _) = self.fuses.remove(due);
+                stats::tally(|t| t.fuses_fired += 1);
                 self.went_off(at, radius);
             }
             self.let_out();
@@ -295,7 +356,7 @@ impl Bodies {
         }
         // A ghost put somewhere else wakes what slept on it and what it is now in (sleep.rs, #370).
         self.stir_about_moved();
-        let max_steps = most as u32;
+        let max_steps = budget.steps;
         let mut rest_budget = self.rest_budget;
         let has_cables_or_sensors = !self.joints.cables().is_empty() || self.has_enabled_sensor();
         while self.owed >= STEP && self.steps < max_steps && (has_cables_or_sensors || self.list.iter().any(|b| !b.asleep)) {
@@ -310,6 +371,9 @@ impl Bodies {
         if !has_cables_or_sensors && !self.list.iter().any(|b| !b.asleep) {
             self.owed = 0.0;
         }
+        // Draw poses sample one step behind the solver plus its fractional remainder.
+        // The cap can discard part of the previous remainder. Going idle clears it.
+        self.last_pose_dt = (self.steps as f32 * STEP + (self.owed - prev_owed)).max(0.0);
         let any_held = !held.is_empty();
         self.put_held(held);
         if any_held {
@@ -360,12 +424,53 @@ impl Bodies {
             && self.tall_far.is_empty()
             && self.fuses.is_empty()
             && self.outgoing.is_empty()
+            && self.pours.is_empty()
             && self.spilt.is_empty()
             && self.spilt_sbv.is_empty()
         {
             self.queue_owed = 0.0;
             self.rest_budget = 0;
         }
+        self.tally_step(self.steps, slices, born_from, builds_from, edits_from);
+    }
+
+    /// Counts a call that moves no time on (a blast, a release, a cut, a shot) as `advance` counts its own, and
+    /// publishes what it did in place of the last step's (#1924): a slow answer to one of them says where it went.
+    /// What is counted is the same few numbers `advance` keeps; nothing is timed.
+    /// Its voxel queries and pair points are its own: the last step's are let go (`advance` starts them at 0 too).
+    pub fn counted<R>(&mut self, call: impl FnOnce(&mut Self) -> R) -> R {
+        stats::begin();
+        stats::tally(|t| t.support_jobs = stats::count(self.support_jobs.len()));
+        let (born_from, builds_from, edits_from) = (self.next, (stats::sector_builds(), stats::column_builds()), self.ground.edits.len());
+        (self.tried, self.paired) = (0, 0);
+        let said = call(self);
+        self.tally_step(0, 0, born_from, builds_from, edits_from);
+        said
+    }
+
+    /// Adds to the tally what is read off the world as the call leaves it, and publishes it as `stats`.
+    fn tally_step(&self, substeps: u32, slices: u32, born_from: u32, builds_from: (u32, u32), edits_from: usize) {
+        let mut s = StepStats::default();
+        stats::tally(|t| s = *t);
+        s.substeps = substeps;
+        s.slices = slices;
+        s.bodies = stats::count(self.list.len());
+        s.awake = stats::count(self.list.iter().filter(|b| !b.asleep).count());
+        s.ragdolls = stats::count(self.ragdolls.len());
+        s.born = self.next.wrapping_sub(born_from);
+        s.voxel_queries = self.tried;
+        s.pair_points = self.paired;
+        s.sector_builds = stats::sector_builds().wrapping_sub(builds_from.0);
+        s.bay_columns = stats::column_builds().wrapping_sub(builds_from.1);
+        s.edits = stats::count(self.ground.edits.len().saturating_sub(edits_from));
+        s.support_left = stats::count(self.support_jobs.len());
+        s.far_left = stats::count(self.far.len() + self.tall_far.len());
+        s.rubble_left = stats::count(self.spilt.len() + self.spilt_sbv.len() + self.pours.iter().map(Pour::left).sum::<usize>());
+        s.fire_cells = stats::count(self.fire.burning());
+        s.body_flames = stats::count(self.fire.dynamic_flames.len());
+        s.water_cells = stats::count(self.water.wet());
+        stats::tally(|t| *t = s);
+        stats::publish();
     }
 
 
@@ -375,6 +480,11 @@ impl Bodies {
         // Propagate any external wake (direct `asleep = false`, `kick`, `drive`, `stir`, `shove`) to its entire island.
         self.solver_step = self.solver_step.wrapping_add(1);
         self.propagate_wakes();
+        for b in &mut self.list {
+            if !b.asleep {
+                b.prev_pose = Some((b.pos, b.rot));
+            }
+        }
         self.recent_contacts.retain(|_, ttl| {
             *ttl = ttl.saturating_sub(1);
             *ttl > 0
@@ -389,6 +499,7 @@ impl Bodies {
         let mut sc = std::mem::take(&mut self.step_scratch);
         let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
         self.gather_step_contacts(h, elec_active, &mut sc, &mut joint_bodies, &mut timer);
+        stats::tally(|t| t.contacts = t.contacts.saturating_add(stats::count(self.touches.len())));
         self.solve_step_islands(h, &mut sc, &mut joint_bodies);
         self.finish_step_post_solve(h, elec_active, sc, &mut joint_bodies, rest_budget, &mut timer);
         self.joint_bodies_buf = joint_bodies;
@@ -523,6 +634,9 @@ impl Bodies {
     /// put down square, cell for cell, provided snapping does not push it into solid ground or cost a stiff body its
     /// support; one lying askew is cut along the world's cells, which changes how many it is.
     pub(super) fn rest(&mut self, mut body: Body) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("rest");
+        stats::tally(|t| t.rested += 1);
         let is_sbv = body.is_sbv_tracked();
         // What passes leaves nothing where it stops but a little dust.
         if body.passing {
@@ -533,6 +647,8 @@ impl Bodies {
             self.record(GONE, &words);
             return;
         }
+        #[cfg(test)]
+        let snap = stats::stages::stage("rest: snap");
         let (snap_rot, mut square) = squared(body.rot);
         let big = body.broken == 0 && body.count >= BREAKS;
         let big_stiff = big && !mostly_masonry(&body);
@@ -557,10 +673,10 @@ impl Bodies {
                 let (snap_lo, snap_hi) = body_cell_bounds(self.origin, &body, snap_pos, snap_rot);
                 let (orig_lo, orig_hi) = body_cell_bounds(self.origin, &body, orig_pos, orig_rot);
                 (body.pos, body.rot) = (snap_pos, snap_rot);
-                let snapped_buried = self.buried_cells(&body, snap_lo, snap_hi);
+                let snapped_buried = self.buried_cells(&body, snap_lo, snap_hi, usize::MAX);
                 if snapped_buried > 0 {
                     (body.pos, body.rot) = (orig_pos, orig_rot);
-                    let orig_buried = self.buried_cells(&body, orig_lo, orig_hi);
+                    let orig_buried = self.buried_cells(&body, orig_lo, orig_hi, snapped_buried);
                     if snapped_buried > orig_buried {
                         square = false;
                     } else {
@@ -584,6 +700,8 @@ impl Bodies {
                 (body.pos, body.rot) = (snap_pos, snap_rot);
             }
         }
+        #[cfg(test)]
+        drop(snap);
         // Transfer any dynamic fire on `body` BEFORE `detach_removed_body` clears its fire state.
         self.keep_burning_at_rest(&body);
         self.detach_removed_body(body.id);
@@ -621,12 +739,13 @@ impl Bodies {
             for z in lo[2]..hi[2] {
                 let mut open: Option<Run> = None;
                 for x in lo[0]..hi[0] {
-                    let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
-                    let here = match &stays {
-                        Some(stays) => stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)],
-                        None => true,
+                    let kind = if let Some(stays) = &stays {
+                        stays[(x - lo[0]) as usize + across * ((z - lo[2]) as usize + deep * (y - lo[1]) as usize)]
+                    } else {
+                        let (cell, _) = body.cell_at(self.origin.middle([x, y, z]));
+                        if body.solid(cell) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 }
                     };
-                    let kind = if here && body.solid(cell) && !self.ground.stops(x, y, z) { body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)] } else { 0 };
+                    let kind = if kind != 0 && self.ground.stops(x, y, z) { 0 } else { kind };
                     match &mut open {
                         Some(r) if r.kind == kind && kind != 0 => r.x1 = x + 1,
                         _ => {

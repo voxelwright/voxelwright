@@ -5,7 +5,7 @@
 // `engine/page/*`, `engine/blocks/*`, `engine/shader/*`, `engine/landing/*`, `engine/probe/*`,
 // and Node headless tests all share the same registry cleanly.
 import type { QualityTier } from './perf-mode.ts'
-import { noteBusy } from './stall-blame.ts'
+import { noteBusy, noteFirstUse } from './stall-blame.ts'
 
 export type WarmPhase = 'boot' | 'first5m' | 'idle' | 'lazy' | 'studio'
 
@@ -59,7 +59,25 @@ export interface PrewarmBatchResult {
   readonly ids: readonly string[]
 }
 
-export type HiddenWarmupEffect = 'boost' | 'tracers' | 'explosions' | 'glass' | 'rain'
+// These passes have no frame history. Skip the second encoder, submission and validation round trip.
+export const FIRST_FRAME_EFFECTS = [
+  'combatTools', 'pagedPredict', 'avbdRubble', 'billows', 'flameTongues', 'dynamicSbv', 'storefrontSigns',
+] as const
+
+export type HiddenWarmupEffect =
+  | typeof FIRST_FRAME_EFFECTS[number]
+  | 'boost'
+  | 'tracers'
+  | 'explosions'
+  | 'glass'
+  | 'rain'
+  | 'tracks'
+  | 'puffs'
+  | 'pieces'
+  | 'husk'
+  | 'debrisShards'
+  | 'gpuParticles'
+  | 'sceneVel'
 
 export const FIRST5M_WARMUP_EFFECTS: readonly HiddenWarmupEffect[] = [
   'boost',
@@ -67,7 +85,17 @@ export const FIRST5M_WARMUP_EFFECTS: readonly HiddenWarmupEffect[] = [
   'explosions',
   'glass',
   'rain',
+  'tracks',
+  'puffs',
+  'pieces',
+  'husk',
+  'debrisShards',
+  'gpuParticles',
+  'sceneVel',
+  ...FIRST_FRAME_EFFECTS,
 ]
+
+const firstFrameOnly = new Set<HiddenWarmupEffect>(FIRST_FRAME_EFFECTS)
 
 export interface HiddenWarmupFrameContext {
   readonly frameIndex: 0 | 1
@@ -77,12 +105,46 @@ export interface HiddenWarmupFrameContext {
   readonly colorView: GPUTextureView
   readonly velocityTex: GPUTexture
   readonly velocityView: GPUTextureView
+  readonly reactiveTex: GPUTexture
+  readonly reactiveView: GPUTextureView
   readonly depthTex: GPUTexture
   readonly depthView: GPUTextureView
   readonly displayTex: GPUTexture
   readonly displayView: GPUTextureView
   readonly width: number
   readonly height: number
+  /** Registers a temporary GPU buffer or texture to be destroyed in `finally` after `onSubmittedWorkDone()`. */
+  readonly deferDestroy: (resource: { destroy(): void }) => void
+}
+
+export type WarmDraw = (ctx: HiddenWarmupFrameContext) => boolean | void
+
+/** Register scratch immediately so a later bind or encode failure cannot leak it. WebGPU initializes it to zero. */
+export function warmupBuffer(ctx: HiddenWarmupFrameContext, size: number, usage: GPUBufferUsageFlags): GPUBuffer {
+  const buffer = ctx.device.createBuffer({ label: 'warmup-scratch', size, usage })
+  ctx.deferDestroy(buffer)
+  return buffer
+}
+
+export function warmupTexture(ctx: HiddenWarmupFrameContext, desc: GPUTextureDescriptor): GPUTexture {
+  const texture = ctx.device.createTexture(desc)
+  ctx.deferDestroy(texture)
+  return texture
+}
+
+/** Dense, zero-based bindings, in shader order. */
+export function warmupGroup(ctx: HiddenWarmupFrameContext, layout: GPUBindGroupLayout, ...resources: GPUBindingResource[]) {
+  return ctx.device.createBindGroup({ layout, entries: resources.map((resource, binding) => ({ binding, resource })) })
+}
+
+export function warmupPass(ctx: HiddenWarmupFrameContext, pipeline: GPURenderPipeline, views: GPUTextureView[], depth = true) {
+  const pass = ctx.encoder.beginRenderPass({
+    label: `warmup-${pipeline.label}`,
+    colorAttachments: views.map(view => ({ view, loadOp: 'load', storeOp: 'store' })),
+    depthStencilAttachment: depth ? { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' } : undefined,
+  })
+  pass.setPipeline(pipeline)
+  return pass
 }
 
 export interface HiddenWarmupOptions {
@@ -94,7 +156,7 @@ export interface HiddenWarmupOptions {
   readonly frames?: number
   readonly isStopped?: () => boolean
   /** Optional per-effect warmup hooks invoked inside each hidden frame encoder. Return `false` if no real pass executed. */
-  readonly effects?: Partial<Record<HiddenWarmupEffect, (ctx: HiddenWarmupFrameContext) => boolean | void>>
+  readonly effects?: Partial<Record<HiddenWarmupEffect, WarmDraw>>
 }
 
 export interface HiddenWarmupResult {
@@ -103,6 +165,7 @@ export interface HiddenWarmupResult {
   readonly durationMs: number
   readonly workDoneMs: number
   readonly skipped: boolean
+  readonly errors?: readonly string[]
 }
 
 export interface PipelineRegistrySnapshot {
@@ -135,6 +198,10 @@ export interface PipelineRegistrySnapshot {
   readonly warmupFrames: number
   readonly warmupCoveredEffects: readonly HiddenWarmupEffect[]
   readonly warmupMs: number
+  /** Pipelines first set on a pass encoder after `loaderDismissed` (`cold_draw` count, #1658 / #1924). */
+  readonly coldDrawCount: number
+  /** Labels of pipelines first set after `loaderDismissed` (capped at 128). */
+  readonly coldDrawLabels: readonly string[]
 }
 
 interface IdleQueueEntry {
@@ -169,6 +236,7 @@ interface DeviceRegistryState {
   playPending: number
   playLabels: string[]
   readonly lateListeners: Set<(ev: LatePipelineCompileEvent) => void>
+  readonly firstUseListeners: Set<(label: string) => void>
   idleQueue: IdleQueueEntry[]
   readonly idleEnqueuedIds: Set<string>
   idleInFlight: boolean
@@ -179,6 +247,8 @@ interface DeviceRegistryState {
   warmupFrames: number
   warmupCoveredEffects: HiddenWarmupEffect[]
   warmupMs: number
+  coldDrawCount: number
+  coldDrawLabels: string[]
   asyncCompileLimit: number
   asyncCompileInFlight: number
   heavyCompileInFlight: number
@@ -247,6 +317,7 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       playPending: 0,
       playLabels: [],
       lateListeners: new Set(),
+      firstUseListeners: new Set(),
       idleQueue: [],
       idleEnqueuedIds: new Set(),
       idleInFlight: false,
@@ -257,6 +328,8 @@ function stateFor(device: GPUDevice): DeviceRegistryState {
       warmupFrames: 0,
       warmupCoveredEffects: [],
       warmupMs: 0,
+      coldDrawCount: 0,
+      coldDrawLabels: [],
       asyncCompileLimit: DEFAULT_MAX_CONCURRENT_ASYNC_COMPILES,
       asyncCompileInFlight: 0,
       heavyCompileInFlight: 0,
@@ -429,6 +502,46 @@ export function onLatePipelineCompile(
   return () => { st.lateListeners.delete(listener) }
 }
 
+/** A pipeline made here that no pass has set yet (#1658). */
+const unused = new WeakMap<object, { readonly label: string; readonly st: DeviceRegistryState }>()
+const watched = new WeakSet<object>()
+const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBundleEncoder'] as const
+
+function firstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+  unused.delete(pipeline)
+  if (!st.loaderDismissed) return
+  st.coldDrawCount++
+  if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
+  noteFirstUse(label, perfNow())
+  // Told before the pass sets it: a tab that dies in the build or the submit must already have the name written down.
+  for (const fn of st.firstUseListeners) {
+    try { fn(label) } catch { /* a listener must not break the frame */ }
+  }
+}
+
+/** Has every pass encoder tell when it first sets a pipeline made here: one map lookup a call after that. */
+function watchFirstUse(pipeline: object, label: string, st: DeviceRegistryState): void {
+  unused.set(pipeline, { label, st })
+  for (const name of ENCODERS) {
+    const proto = (globalThis as unknown as Record<string, { prototype?: { setPipeline?: (p: object) => void } } | undefined>)[name]?.prototype
+    const set = proto?.setPipeline
+    if (!proto || !set || watched.has(proto)) continue
+    watched.add(proto)
+    proto.setPipeline = function (this: unknown, p: object) {
+      const u = unused.get(p)
+      if (u !== undefined) firstUse(p, u.label, u.st)
+      set.call(this, p)
+    }
+  }
+}
+
+/** Subscribes to the label of each pipeline a pass sets for the first time after `loaderDismissed`. */
+export function onPipelineFirstUse(device: GPUDevice, listener: (label: string) => void): () => void {
+  const st = stateFor(device)
+  st.firstUseListeners.add(listener)
+  return () => { st.firstUseListeners.delete(listener) }
+}
+
 /** Returns a shallow copy of all recorded `latePipelineCompile` events for `device`. */
 export function getLatePipelineCompiles(device: GPUDevice): readonly LatePipelineCompileEvent[] {
   return stateFor(device).lateCompiles.slice()
@@ -459,6 +572,8 @@ export function getPipelineRegistrySnapshot(device: GPUDevice): PipelineRegistry
     warmupFrames: st.warmupFrames,
     warmupCoveredEffects: st.warmupCoveredEffects.slice(),
     warmupMs: st.warmupMs,
+    coldDrawCount: st.coldDrawCount,
+    coldDrawLabels: st.coldDrawLabels.slice(),
   }
 }
 
@@ -598,6 +713,7 @@ export function createRenderPipelineAsync(
     return device.createRenderPipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'render', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    watchFirstUse(pipeline, label, st)
     return pipeline
   })
 }
@@ -623,6 +739,7 @@ export function createComputePipelineAsync(
     return device.createComputePipelineAsync(descriptor)
   }).then((pipeline) => {
     recordPipelineComplete(st, 'compute', false, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+    watchFirstUse(pipeline, label, st)
     return pipeline
   })
 }
@@ -650,6 +767,7 @@ export function createRenderPipeline(
   let pipeline: GPURenderPipeline
   try { pipeline = device.createRenderPipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'render', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  watchFirstUse(pipeline, label, st)
   return pipeline
 }
 
@@ -672,6 +790,7 @@ export function createComputePipeline(
   let pipeline: GPUComputePipeline
   try { pipeline = device.createComputePipeline(descriptor) } finally { release?.() }
   recordPipelineComplete(st, 'compute', true, label, meta, overrideMask, startedAtMs, initiatedAfterDismiss)
+  watchFirstUse(pipeline, label, st)
   return pipeline
 }
 
@@ -887,6 +1006,12 @@ export async function runHiddenWarmupFrames(
     format: 'rg16float',
     usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
   })
+  const reactiveTex = device.createTexture({
+    label: 'warmup-hidden-reactive',
+    size: [width, height],
+    format: 'r8unorm',
+    usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+  })
   const depthTex = device.createTexture({
     label: 'warmup-hidden-depth',
     size: [width, height],
@@ -901,25 +1026,35 @@ export async function runHiddenWarmupFrames(
   })
 
   const covered = new Set<HiddenWarmupEffect>()
+  const failedEffects = new Set<HiddenWarmupEffect>()
+  const errors: string[] = []
+  const deferredDestroy: { destroy(): void }[] = []
+  const deferDestroy = (resource: { destroy(): void }) => { deferredDestroy.push(resource) }
+  const hasErrorScope =
+    typeof (device as Partial<GPUDevice>).pushErrorScope === 'function'
+    && typeof (device as Partial<GPUDevice>).popErrorScope === 'function'
   let framesRun = 0
   let workDoneMs = 0
 
   try {
     const colorView = colorTex.createView()
     const velocityView = velocityTex.createView()
+    const reactiveView = reactiveTex.createView()
     const depthView = depthTex.createView()
     const displayView = displayTex.createView()
 
     for (let f = 0; f < frameCount; f++) {
       if (opts.isStopped?.()) break
-      const encoder = device.createCommandEncoder({ label: `warmup-hidden-frame-${f}` })
 
-      // Seed the hidden color + depth attachments so every effect pass sees valid initialized targets.
-      const clearPass = encoder.beginRenderPass({
+      // Seed the hidden color + velocity + reactive + depth attachments on its own command buffer so every
+      // effect hook sees valid initialized targets and a failing hook can never invalidate the clear pass.
+      const clearEncoder = device.createCommandEncoder({ label: `warmup-hidden-clear-frame-${f}` })
+      const clearPass = clearEncoder.beginRenderPass({
         label: `warmup-hidden-clear-${f}`,
         colorAttachments: [
           { view: colorView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
           { view: velocityView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
+          { view: reactiveView, loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } },
         ],
         depthStencilAttachment: {
           view: depthView,
@@ -929,36 +1064,59 @@ export async function runHiddenWarmupFrames(
         },
       })
       clearPass.end()
-
-      const ctx: HiddenWarmupFrameContext = {
-        frameIndex: (f === 0 ? 0 : 1) as 0 | 1,
-        device,
-        encoder,
-        colorTex,
-        colorView,
-        velocityTex,
-        velocityView,
-        depthTex,
-        depthView,
-        displayTex,
-        displayView,
-        width,
-        height,
-      }
+      device.queue.submit([clearEncoder.finish()])
 
       for (let i = 0; i < FIRST5M_WARMUP_EFFECTS.length; i++) {
         const effect = FIRST5M_WARMUP_EFFECTS[i]
         const hook = opts.effects?.[effect]
-        if (!hook) continue
+        if (!hook || (f > 0 && firstFrameOnly.has(effect))) continue
+        // Give each effect its own command encoder + validation error scope so a JS throw mid-pass or a
+        // WebGPU validation error in one hook can never silently drop another hook's warmup draws (#1658).
+        if (hasErrorScope) device.pushErrorScope('validation')
+        let ran: boolean | void = false
+        let threw: unknown = null
         try {
-          const ran = hook(ctx)
-          if (ran !== false) covered.add(effect)
+          const encoder = device.createCommandEncoder({ label: `warmup-hidden-frame-${f}-${effect}` })
+          const ctx: HiddenWarmupFrameContext = {
+            frameIndex: (f === 0 ? 0 : 1) as 0 | 1,
+            device,
+            encoder,
+            colorTex,
+            colorView,
+            velocityTex,
+            velocityView,
+            reactiveTex,
+            reactiveView,
+            depthTex,
+            depthView,
+            displayTex,
+            displayView,
+            width,
+            height,
+            deferDestroy,
+          }
+          ran = hook(ctx)
+          device.queue.submit([encoder.finish()])
         } catch (err) {
-          console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, err)
+          threw = err
+        }
+        let gpuErr: GPUError | null = null
+        if (hasErrorScope) {
+          try { gpuErr = await device.popErrorScope() } catch { /* device lost */ }
+        }
+        if (threw !== null || gpuErr !== null) {
+          failedEffects.add(effect)
+          covered.delete(effect)
+          const msg = threw !== null
+            ? (threw instanceof Error ? threw.message : String(threw))
+            : (gpuErr?.message ?? 'WebGPU validation error')
+          errors.push(`${effect}@f${f}: ${msg}`)
+          console.warn(`pipeline-registry hidden warmup effect "${effect}" failed:`, threw ?? msg)
+        } else if (ran !== false && !failedEffects.has(effect)) {
+          covered.add(effect)
         }
       }
 
-      device.queue.submit([encoder.finish()])
       framesRun++
     }
 
@@ -968,8 +1126,12 @@ export async function runHiddenWarmupFrames(
     }
     workDoneMs = round2(Math.max(0, perfNow() - waitStart))
   } finally {
+    for (let i = deferredDestroy.length - 1; i >= 0; i--) {
+      try { deferredDestroy[i].destroy() } catch { /* ignore */ }
+    }
     try { colorTex.destroy() } catch { /* ignore */ }
     try { velocityTex.destroy() } catch { /* ignore */ }
+    try { reactiveTex.destroy() } catch { /* ignore */ }
     try { depthTex.destroy() } catch { /* ignore */ }
     try { displayTex.destroy() } catch { /* ignore */ }
   }
@@ -986,5 +1148,6 @@ export async function runHiddenWarmupFrames(
     durationMs,
     workDoneMs,
     skipped: false,
+    ...(errors.length > 0 ? { errors } : {}),
   }
 }

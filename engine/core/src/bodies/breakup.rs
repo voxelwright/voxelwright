@@ -105,6 +105,8 @@ impl Bodies {
     /// far as each material gives), what was there comes out as lumps, and what that leaves unheld comes loose.
     /// `push` is how hard it struck: its weight times the speed it lost.
     pub(super) fn crush(&mut self, at: [i32; 3], push: f32, fragments: bool) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("crush");
         let radius = (crate::math::fast_cbrt_pos(push / 500.0) as i32).clamp(2, 6);
         let far = radius * 3 + 4;
         self.wake_in_cells(at, at.map(|c| c + 1), far);
@@ -184,6 +186,8 @@ impl Bodies {
     /// of the solver's own, which is how the page hears of it, and comes out as lumps and rubble. Whether it emptied
     /// anything.
     pub(super) fn burst(&mut self, at: [i32; 3], radius: i32, max_lumps: usize) -> bool {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("crush: empty and lumps");
         let mut gone_cells: Vec<[i32; 3]> = Vec::new();
         let mut caught_seeds: Vec<[i32; 3]> = Vec::new();
         let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
@@ -277,6 +281,8 @@ impl Bodies {
     /// A fuse that has run out: the blast goes off. It sets alight what burns, is told (`BURST`) for its fire and
     /// smoke, and what it leaves unheld comes loose as after any charge.
     pub(super) fn went_off(&mut self, at: [i32; 3], radius: i32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("fuse");
         self.record(BURST, &[(at[0] as f32).to_bits(), (at[1] as f32).to_bits(), (at[2] as f32).to_bits(), radius as u32]);
         self.burst(at, radius, usize::MAX);
         self.ignite(at, radius + radius / 2, true);
@@ -329,6 +335,8 @@ impl Bodies {
     /// Rolling vehicles instead stay one intact charred wreck hulk with glass blown out, lamps extinguished, and
     /// 2–4 breakaway panels ejected (#584).
     pub(super) fn shatter(&mut self, whole: Body) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("shatter");
         let from_vehicle = whole.live.as_ref().is_some_and(|l| l.rides());
         if from_vehicle {
             self.shatter_vehicle(whole);
@@ -434,15 +442,25 @@ impl Bodies {
 
     /// Emits current body poses, live states, and ragdoll poses into `self.out`.
     pub(super) fn emit_poses(&mut self) {
-        let mut words: Vec<u32> = Vec::with_capacity(self.list.len() * 8);
+        // Traffic and the host pair MOVES with whole-step LIVE velocities. Keep
+        // that stream authoritative and publish a second sample for drawing.
+        let start = self.out.len();
+        self.out.extend([MOVES, 0]);
+        self.draw_moves.clear();
+        self.draw_moves.extend([MOVES, 0]);
+        let alpha = (self.owed / STEP).clamp(0.0, 1.0);
         for b in &self.list {
             // A ghost is where whoever it stands for is: nobody need be told.
             if b.live.as_ref().is_some_and(|live| live.ghost) {
                 continue;
             }
-            words.extend(self.origin.placed(b));
+            let (pos, rot) = b.draw_pose(alpha);
+            self.out.extend(self.origin.placed(b));
+            self.draw_moves.extend(self.origin.pose_words(b.id, pos, rot));
         }
-        self.record(MOVES, &words);
+        let n = (self.draw_moves.len() - 2) as u32;
+        self.out[start + 1] = n;
+        self.draw_moves[1] = n;
         self.tell_live();
         if !self.ragdolls.is_empty() {
             let alpha = (1.0 + self.ragdoll_owed / crate::ragdoll::RAGDOLL_STEP).clamp(0.0, 1.0);
@@ -897,6 +915,7 @@ impl Bodies {
     /// or pumping any queue (`ignite`, `heal`, and stopped-time `hang_tick` callers use this instead of `advance(0)`).
     pub fn flush(&mut self) {
         self.last_dt = 0.0;
+        self.last_pose_dt = 0.0;
         self.tell_struck();
         if !self.fire.alight.is_empty() || !self.fire.dynamic_flames.is_empty() {
             self.tell_fire();
@@ -922,6 +941,24 @@ pub(super) struct VoronoiGrid {
 impl VoronoiGrid {
     pub(super) fn new(apart: i32) -> Self {
         VoronoiGrid { apart, cached_g: [0; 3], valid: false, centers: [([0; 3], [0; 3]); 27] }
+    }
+
+    /// Limit the run to one grid box so both ends use the same 27 candidates.
+    /// Squared-distance differences are linear in x. If both ends choose
+    /// the same centre, every cell in between does too, including ties.
+    pub(super) fn run(&mut self, [x, y, z]: [i32; 3], end: i32) -> ([i32; 3], i32) {
+        let first = self.nearest([x, y, z]);
+        let mut hi = end.min(x.saturating_add(self.apart - x.rem_euclid(self.apart)));
+        if hi <= x + 1 || self.nearest([hi - 1, y, z]) == first {
+            return (first, hi);
+        }
+        hi -= 1;
+        let mut lo = x;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.nearest([mid, y, z]) == first { lo = mid; } else { hi = mid; }
+        }
+        (first, hi)
     }
 
     #[inline]
@@ -1090,12 +1127,14 @@ pub(super) fn parts(piece: support::Loose) -> Vec<support::Loose> {
     };
     for r in &piece.runs {
         let (mut from, mut of) = (r.x0, vor.nearest([r.x0, r.y, r.z]));
-        for x in r.x0 + 1..r.x1 {
-            let to = vor.nearest([x, r.y, r.z]);
+        let mut x = r.x0;
+        while x < r.x1 {
+            let (to, end) = vor.run([x, r.y, r.z], r.x1);
             if to != of {
                 put(from, x, r, of);
                 (from, of) = (x, to);
             }
+            x = end;
         }
         put(from, r.x1, r, of);
     }

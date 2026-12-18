@@ -316,6 +316,17 @@ export interface HeroRenderer {
   warmMode?(opts: Pick<HeroWarmOptions, 'velocityMode' | 'aux' | 'mirrored' | 'detailAtlas'>): Promise<void>
   /** Resolves once all queued core, secondary, and `warmMode` hero pipelines have finished compiling (#1611). */
   whenWarm?(): Promise<void>
+  /** Exercises already-compiled hero `colourVel` / `colour` beauty pipelines for `format` on hidden warmup targets (#1658, #1924). */
+  warmDraw?(
+    encoder: GPUCommandEncoder,
+    ctx: {
+      readonly colorView: GPUTextureView
+      readonly velocityView: GPUTextureView
+      readonly depthView: GPUTextureView
+      readonly deferDestroy: (resource: { destroy(): void }) => void
+    },
+    format: GPUTextureFormat,
+  ): boolean
   destroy(): void
 }
 
@@ -354,6 +365,116 @@ export const GLASS_BLEND: Readonly<Record<1 | 2, GPUBlendState>> = {
   2: { color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' }, alpha: { srcFactor: 'one', dstFactor: 'one', operation: 'add' } },
 }
 
+// ── Depth-only mesh shadow caster pipelines (#1141) ──────────────────────────────────────────────────────────────────
+// Made once a device and shared by the loader's warmup and every renderer (#1878): a `med` day compiled all three in
+// play, the first time `dynShadows` drew a hero car. The warmup allocates no buffer or texture.
+
+interface HeroShadowSetup {
+  readonly cascadeLayout: GPUBindGroupLayout
+  readonly objLayout: GPUBindGroupLayout
+  readonly solid: GPURenderPipelineDescriptor
+  readonly carved: GPURenderPipelineDescriptor
+  readonly cap: GPURenderPipelineDescriptor
+}
+interface HeroShadowPipelines {
+  readonly cascadeLayout: GPUBindGroupLayout
+  readonly objLayout: GPUBindGroupLayout
+  readonly solidPipe: GPURenderPipeline
+  readonly carvedPipe: GPURenderPipeline
+  readonly capPipe: GPURenderPipeline
+}
+const heroShadowSetups = new WeakMap<GPUDevice, HeroShadowSetup>()
+const heroShadowWarms = new WeakMap<GPUDevice, Promise<void>>()
+const heroShadowMade = new WeakMap<GPUDevice, HeroShadowPipelines>()
+
+function heroShadowSetupFor(device: GPUDevice): HeroShadowSetup {
+  let setup = heroShadowSetups.get(device)
+  if (setup) return setup
+  const cascadeLayout = device.createBindGroupLayout({
+    label: 'hero-shadow-cascade-bgl',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
+    ],
+  })
+  const objLayout = device.createBindGroupLayout({
+    label: 'hero-shadow-obj-bgl',
+    entries: [
+      uniform(0, HERO_SHADOW_BYTES, vStage(), true),
+      tex(1, 'float', '3d', GPUShaderStage.VERTEX),
+      { binding: 2, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
+      tex(3, 'uint', '3d', fStage()),
+    ],
+  })
+  const layout = device.createPipelineLayout({ label: 'hero-shadow-layout', bindGroupLayouts: [cascadeLayout, objLayout] })
+  const module = device.createShaderModule({ label: 'hero-shadow', code: HERO_SHADOW_WGSL })
+  const depthStencil: GPUDepthStencilState = {
+    format: 'depth32float',
+    depthWriteEnabled: true,
+    depthCompare: 'less',
+    depthBias: 1,
+    depthBiasSlopeScale: 1.5,
+  }
+  const meshBuffers: GPUVertexBufferLayout[] = [meshLayout[0]]
+  const primitive: GPUPrimitiveState = { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' }
+  setup = {
+    cascadeLayout,
+    objLayout,
+    solid: {
+      label: 'hero-shadow-solid', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_solid', buffers: meshBuffers },
+    },
+    carved: {
+      label: 'hero-shadow-carved', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_carved', buffers: meshBuffers },
+      fragment: { module, entryPoint: 'fs_shadow_carved', targets: [] },
+    },
+    cap: {
+      label: 'hero-shadow-cap', layout, primitive, depthStencil,
+      vertex: { module, entryPoint: 'vs_shadow_cap', buffers: capLayout },
+    },
+  }
+  heroShadowSetups.set(device, setup)
+  return setup
+}
+
+/** Compiles the three hero shadow pipelines behind the loader. A failure is forgotten, so the next call builds again. */
+export function warmHeroShadowPipelines(device: GPUDevice): Promise<void> {
+  if (heroShadowMade.has(device)) return Promise.resolve()
+  const inFlight = heroShadowWarms.get(device)
+  if (inFlight) return inFlight
+  const { cascadeLayout, objLayout, solid, carved, cap } = heroShadowSetupFor(device)
+  const warming = Promise.all([
+    createRenderPipelineAsync(device, solid, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, carved, { warmPhase: 'first5m' }),
+    createRenderPipelineAsync(device, cap, { warmPhase: 'first5m' }),
+  ]).then(([solidPipe, carvedPipe, capPipe]) => {
+    heroShadowMade.set(device, { cascadeLayout, objLayout, solidPipe, carvedPipe, capPipe })
+  })
+  heroShadowWarms.set(device, warming)
+  void warming.catch(() => { if (heroShadowWarms.get(device) === warming) heroShadowWarms.delete(device) })
+  return warming
+}
+
+/**
+ * The pipelines a shadow draw uses now, or `null` while the warmup is compiling them. A device that was never warmed
+ * (`dynShadows` turned on in play, a tool page) or whose warmup failed compiles them here, synchronously.
+ */
+function heroShadowPipelinesForDraw(device: GPUDevice): HeroShadowPipelines | null {
+  const made = heroShadowMade.get(device)
+  if (made) return made
+  if (heroShadowWarms.has(device)) return null
+  const { cascadeLayout, objLayout, solid, carved, cap } = heroShadowSetupFor(device)
+  const compiled: HeroShadowPipelines = {
+    cascadeLayout,
+    objLayout,
+    solidPipe: createRenderPipeline(device, solid, { warmPhase: 'first5m', allowSync: true }),
+    carvedPipe: createRenderPipeline(device, carved, { warmPhase: 'first5m', allowSync: true }),
+    capPipe: createRenderPipeline(device, cap, { warmPhase: 'first5m', allowSync: true }),
+  }
+  heroShadowMade.set(device, compiled)
+  return compiled
+}
 
 export async function createHeroRenderer(
   device: GPUDevice,
@@ -501,13 +622,8 @@ export async function createHeroRenderer(
   let dead = false
 
   // Lazily created depth-only mesh shadow caster pipelines & buffers (#1141).
-  interface HeroShadowGpu {
-    readonly cascadeLayout: GPUBindGroupLayout
-    readonly objLayout: GPUBindGroupLayout
+  interface HeroShadowGpu extends HeroShadowPipelines {
     readonly selBufs: readonly [GPUBuffer, GPUBuffer]
-    readonly solidPipe: GPURenderPipeline
-    readonly carvedPipe: GPURenderPipeline
-    readonly capPipe: GPURenderPipeline
   }
   interface HeroShadowDraw {
     readonly asset: Asset
@@ -537,61 +653,16 @@ export async function createHeroRenderer(
   let shadowSolidDrawCount = 0
   let shadowCarvedDrawCount = 0
 
-  function ensureShadowGpu(): HeroShadowGpu {
+  /** `null` while the loader's warmup is still compiling: that frame draws no hero shadow rather than compile them twice. */
+  function ensureShadowGpu(): HeroShadowGpu | null {
     if (shadowGpu) return shadowGpu
-    const cascadeLayout = device.createBindGroupLayout({
-      label: 'hero-shadow-cascade-bgl',
-      entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform', minBindingSize: 16 } },
-      ],
-    })
-    const objLayout = device.createBindGroupLayout({
-      label: 'hero-shadow-obj-bgl',
-      entries: [
-        uniform(0, HERO_SHADOW_BYTES, vStage(), true),
-        tex(1, 'float', '3d', GPUShaderStage.VERTEX),
-        { binding: 2, visibility: GPUShaderStage.VERTEX, sampler: { type: 'filtering' } },
-        tex(3, 'uint', '3d', fStage()),
-      ],
-    })
-    const pipeLayout = device.createPipelineLayout({ label: 'hero-shadow-layout', bindGroupLayouts: [cascadeLayout, objLayout] })
-    const shadowMod = device.createShaderModule({ label: 'hero-shadow', code: HERO_SHADOW_WGSL })
-    const depthStencil: GPUDepthStencilState = {
-      format: 'depth32float',
-      depthWriteEnabled: true,
-      depthCompare: 'less',
-      depthBias: 1,
-      depthBiasSlopeScale: 1.5,
-    }
-    const shadowVertexBufs: GPUVertexBufferLayout[] = [meshLayout[0]]
-    const solidPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-solid',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_solid', buffers: shadowVertexBufs },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
-    const carvedPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-carved',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_carved', buffers: shadowVertexBufs },
-      fragment: { module: shadowMod, entryPoint: 'fs_shadow_carved', targets: [] },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
-    const capPipe = createRenderPipeline(device, {
-      label: 'hero-shadow-cap',
-      layout: pipeLayout,
-      vertex: { module: shadowMod, entryPoint: 'vs_shadow_cap', buffers: capLayout },
-      primitive: { topology: 'triangle-list', frontFace: 'ccw', cullMode: 'none' },
-      depthStencil,
-    }, { warmPhase: 'first5m', allowSync: true })
+    const pipelines = heroShadowPipelinesForDraw(device)
+    if (!pipelines) return null
     const selBufs: readonly [GPUBuffer, GPUBuffer] = [
       device.createBuffer({ label: 'hero-shadow-sel-0', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
       device.createBuffer({ label: 'hero-shadow-sel-1', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }),
     ]
-    shadowGpu = { cascadeLayout, objLayout, selBufs, solidPipe, carvedPipe, capPipe }
+    shadowGpu = { ...pipelines, selBufs }
     return shadowGpu
   }
 
@@ -1721,6 +1792,7 @@ export async function createHeroRenderer(
       if (!keep.length) return false
 
       const sg = ensureShadowGpu()
+      if (!sg) return false
       shadowCascadeGroups(sg, shadows)
       for (let c = 0; c < 2; c++) {
         const o = st.snappedOrigins[c]
@@ -1948,6 +2020,100 @@ export async function createHeroRenderer(
     },
     whenWarm() {
       return warmReady.then(() => warmChain)
+    },
+    warmDraw(encoder, ctx, format) {
+      if (dead || pipes.size === 0) return false
+      const velPrefix = `colourVel/${format}/false/false/beauty/`
+      const colPrefix = `colour/${format}/false/false/beauty/`
+      const velPipes: GPURenderPipeline[] = []
+      const colPipes: GPURenderPipeline[] = []
+      for (const [key, p] of pipes) {
+        if (key.includes('/merged')) continue
+        if (key.startsWith(velPrefix)) velPipes.push(p)
+        else if (key.startsWith(colPrefix)) colPipes.push(p)
+      }
+      if (velPipes.length === 0 && colPipes.length === 0) return false
+      const viewBuf = device.createBuffer({ label: 'warmup-hero-view', size: HERO_VIEW_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const tubeBuf = device.createBuffer({ label: 'warmup-hero-tubes', size: TUBE_LIGHTS_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const knobsBuf = device.createBuffer({ label: 'warmup-hero-knobs', size: WORKBENCH_KNOBS_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const instBuf = device.createBuffer({ label: 'warmup-hero-inst', size: HERO_INSTANCE_BYTES, usage: GPUBufferUsage.UNIFORM })
+      const vbo0 = device.createBuffer({ label: 'warmup-hero-v0', size: 3 * VERTEX_BYTES, usage: GPUBufferUsage.VERTEX })
+      const vbo1 = device.createBuffer({ label: 'warmup-hero-v1', size: 16, usage: GPUBufferUsage.VERTEX })
+      const ibo = device.createBuffer({ label: 'warmup-hero-ibo', size: 8, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST })
+      device.queue.writeBuffer(ibo, 0, new Uint16Array([0, 1, 2, 0]))
+      ctx.deferDestroy(viewBuf)
+      ctx.deferDestroy(tubeBuf)
+      ctx.deferDestroy(knobsBuf)
+      ctx.deferDestroy(instBuf)
+      ctx.deferDestroy(vbo0)
+      ctx.deferDestroy(vbo1)
+      ctx.deferDestroy(ibo)
+      const viewBg = device.createBindGroup({
+        label: 'warmup-hero-view-bg',
+        layout: viewLayout,
+        entries: [
+          { binding: 0, resource: { buffer: viewBuf } },
+          { binding: 1, resource: { buffer: tubeBuf } },
+          { binding: 2, resource: { buffer: knobsBuf } },
+          { binding: 3, resource: { buffer: dummyGlobals } },
+          { binding: 4, resource: dummySunView },
+          { binding: 5, resource: { buffer: dummyLights } },
+          { binding: 6, resource: dummySceneView },
+          { binding: 7, resource: sampler },
+          { binding: 8, resource: { buffer: dummySkySh } },
+          { binding: 9, resource: dummyDetailView },
+          { binding: 10, resource: dummyEnvProbeView },
+          { binding: 11, resource: sampler },
+        ],
+      })
+      const assetBg = device.createBindGroup({
+        label: 'warmup-hero-asset-bg',
+        layout: assetLayout,
+        entries: [
+          { binding: 0, resource: dummyDetailView },
+          { binding: 1, resource: sampler },
+          { binding: 3, resource: dummyDetailView },
+        ],
+      })
+      const objBg = device.createBindGroup({
+        label: 'warmup-hero-obj-bg',
+        layout: objectLayout,
+        entries: [
+          { binding: 0, resource: { buffer: instBuf, offset: 0, size: HERO_INSTANCE_BYTES } },
+          { binding: 1, resource: dummyOccView },
+          { binding: 2, resource: dummyHeatView },
+          { binding: 3, resource: dummyCrashView },
+          { binding: 4, resource: crashSampler },
+        ],
+      })
+      const drawBatch = (label: string, batch: readonly GPURenderPipeline[], colorAttachments: GPURenderPassColorAttachment[]) => {
+        const pass = encoder.beginRenderPass({
+          label,
+          colorAttachments,
+          depthStencilAttachment: { view: ctx.depthView, depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        pass.setBindGroup(0, viewBg)
+        pass.setBindGroup(1, assetBg)
+        pass.setBindGroup(2, objBg, [0])
+        pass.setVertexBuffer(0, vbo0)
+        pass.setVertexBuffer(1, vbo1)
+        pass.setIndexBuffer(ibo, 'uint16')
+        for (let i = 0; i < batch.length; i++) {
+          pass.setPipeline(batch[i])
+          pass.drawIndexed(3, 1)
+        }
+        pass.end()
+      }
+      if (velPipes.length > 0) {
+        drawBatch('warmup-hero-vel', velPipes, [
+          { view: ctx.colorView, loadOp: 'load', storeOp: 'store' },
+          { view: ctx.velocityView, loadOp: 'load', storeOp: 'store' },
+        ])
+      }
+      if (colPipes.length > 0) {
+        drawBatch('warmup-hero-col', colPipes, [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }])
+      }
+      return true
     },
     destroy,
   }

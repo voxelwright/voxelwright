@@ -161,7 +161,7 @@ export interface MoverBridgeDeps {
   readonly colours: Float32Array
   readonly stuff: Float32Array
   readonly getAlive: () => Pick<Living, 'things' | 'riding' | 'chunks' | 'heard' | 'where'>
-  readonly getMe: () => Pick<Me, 'edit' | 'heard' | 'id' | 'feet'>
+  readonly getMe: () => Pick<Me, 'edit' | 'heard' | 'id' | 'feet' | 'drawn' | 'asked'>
   readonly getShadow: () => Worker | null
   readonly loseShadow: (w: Worker | null, reason?: string) => void
   readonly getCleave: () => Cleave | null

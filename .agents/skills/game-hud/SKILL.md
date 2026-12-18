@@ -22,7 +22,7 @@ icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly
 **Cross-lane slots (November 26):**
 - **Popups by touch (#1276):** nothing in the middle half across by the middle third down. Upright, `#notices`, the
   stunt panel and the phone toast share a left column from `safe-top + 134px`; on its side, the top band (a notice goes
-  to the bottom edge while a toast is up at the wheel). A new popup takes one of these and joins
+  to the bottom edge while a toast or stunt score is up at the wheel). A new popup takes one of these and joins
   `test/hud-popups.mjs`.
 - **Get in (#1277, `engine/page/hud-enter.ts`, `.act .drive`):** a `56×56` steering-wheel key in a second column left of
   the thumb keys, shown only within 2 m of a vehicle that is looked at. No pill or label floats over a vehicle. At a desk

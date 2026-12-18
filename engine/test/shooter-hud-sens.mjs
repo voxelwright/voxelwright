@@ -484,13 +484,35 @@ try {
       zoomText: document.querySelector('[data-panel="awp-scope"] .scope-zoom').textContent,
       reticle: h.shooterState.reticle,
     }
-    h.setShooter({ ...awpBase, zoomStage: 2, zoomFactor: 4.5, fovDeg: 17.7 })
+    // Replacing a text node here invalidated page-wide :has() rules every frame on foot (#1924).
+    const observer = new MutationObserver(() => {})
+    const panel = document.querySelector('[data-panel="ammo-vitals"]')
+    const pod = document.querySelector('#realm .held .wp-ammo')
+    for (const el of [panel, pod, lens.querySelector('.scope-zoom')]) {
+      observer.observe(el, { subtree: true, childList: true, characterData: true })
+    }
+    for (let i = 0; i < 120; i++) h.setShooter({ ...awpBase, zoomStage: 1, zoomFactor: 2.2, fovDeg: 35.3 })
+    const steadyWrites = observer.takeRecords().length
+    h.setShooter({ ...awpBase, mag: 4, reserve: 29, zoomStage: 2, zoomFactor: 4.5, fovDeg: 17.7 })
+    const counts = () => ['.av-mag', '.av-res', '.wp-mag', '.wp-res'].map(sel => document.querySelector(sel).textContent).join('|')
+    const counted = counts()
+    h.setShooter({ ...awpBase, mag: null, magSize: null, reserve: null, zoomStage: 2, zoomFactor: 4.5 })
+    const unlimited = counts()
+    h.setShooter({ ...awpBase, mag: 4, reserve: null, zoomStage: 2, zoomFactor: 4.5 })
+    const restored = counts()
+    const replacements = observer.takeRecords().filter(r => r.type === 'childList').length
+    observer.disconnect()
+    const badge = panel.querySelector('.av-badge').textContent
     const s2ZoomText = document.querySelector('[data-panel="awp-scope"] .scope-zoom').textContent
     h.setShooter({ ...awpBase, zoomStage: 0, zoomFactor: 1, fovDeg: 70 })
     const s0Scoped = document.documentElement.classList.contains('scoped')
     const s0AimVis = getComputedStyle(document.getElementById('aim')).visibility
-    return { shoulders, s1, s2ZoomText, s0Scoped, s0AimVis }
+    return { shoulders, s1, s2ZoomText, s0Scoped, s0AimVis, steadyWrites, replacements, counted, unlimited, restored, badge }
   })
+  check(scopeChecks.steadyWrites === 0 && scopeChecks.replacements === 0 && scopeChecks.badge === 'S2',
+    `ammo and scope update in place (${scopeChecks.steadyWrites} steady writes, ${scopeChecks.replacements} replacements)`)
+  check(scopeChecks.counted === '4|/ 29|4|/ 29' && scopeChecks.unlimited === '∞||∞|' && scopeChecks.restored === '4||4|/ ∞',
+    `panel and weapon pod keep their reserve formats through an uncounted weapon (${scopeChecks.counted}, ${scopeChecks.unlimited}, ${scopeChecks.restored})`)
   check(
     scopeChecks.shoulders.every(s => s.flyHidden && s.noOverlay && s.cross) &&
       scopeChecks.s1.centered && scopeChecks.s1.softEdge && scopeChecks.s1.scoped &&
@@ -505,6 +527,8 @@ try {
   )
 
   // Verify opt-in hitmarkers: silent when off (default), flashes hit & distinct headshot when enabled
+  // Let the HUD's initial 350 ms click suppression expire after the settings reload.
+  await page.waitForFunction(() => performance.now() > 400)
   const hmOff = await page.evaluate(() => {
     window.__hud.flashHitmarker(true)
     const el = document.querySelector('[data-panel="hitmarker"]')
@@ -940,6 +964,8 @@ try {
   const controls = input(document.getElementById('c'))
   const graphics = { presets: [], features: [], chosen: () => 'high', choose: noop, enabled: () => true, toggle: noop }
   const baseDeps = {
+    compat: { target: globalThis.engine },
+    awaitBootGate: async () => {},
     query: new URLSearchParams(''), canvas: document.getElementById('c'), laid: { w: 1280, h: 720 },
     device: fakeDevice, core: stubProxy(), getInner: () => stubProxy(), world: { stats: { wanted: 0, stale: 0, ready: 1 } },
     march: { day: 1, rain: 0, cloud: 0, fog: 0, front: 0, air: {}, frameInterp: false, setLookTheme: noop, sun: { undrawn: 0, spoiled: 0 } },

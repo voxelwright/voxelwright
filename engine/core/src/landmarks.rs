@@ -1160,12 +1160,18 @@ pub fn load(bytes: &[u8]) -> i32 {
             reg.packs.insert(p.id, p);
         }
     });
+    // What the Bay told of the cells a landmark stands in is told again (`bay::kind_single`'s kept cells, #1924).
+    crate::bay::bump_public_gen();
     n
 }
 
 /// Drops one streamed landmark pack by ID. Returns 1 if removed, 0 if not loaded.
 pub fn drop_pack(id: u32) -> i32 {
-    REGISTRY.with(|r| i32::from(r.borrow_mut().packs.remove(&id).is_some()))
+    let dropped = REGISTRY.with(|r| r.borrow_mut().packs.remove(&id).is_some());
+    if dropped {
+        crate::bay::bump_public_gen();
+    }
+    i32::from(dropped)
 }
 
 /// Clears all loaded landmark packs and face output scratch.

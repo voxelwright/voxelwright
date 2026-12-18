@@ -4,7 +4,7 @@
 // together. Whenever the pass cannot draw (switched off, reduced transparency, a failed pipeline, a lost device) it
 // takes `data-vx-gpu` off every root and the CSS fallback shows, as it does before WebGPU starts.
 
-import { createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter, type HwAdapterStats } from './dom.ts'
+import { FEEDBACK_PANEL_ID, createHwUiAdapter, hwGpuDecision, hwUiSwitch, type HwAdapter, type HwAdapterStats } from './dom.ts'
 
 /**
  * Set on `<html>` while the pass can draw. A page that shrinks the canvas beside a hardware rail (the Car Podium's
@@ -108,13 +108,31 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
   }
   // Raised modals (`#realm-sky`, feedback, radial wheel) render via CSS hardware without creating a second
   // full-screen WebGPU canvas/swapchain (#1613), saving ~30-60 MB of swapchain/backing VRAM on iOS WebKit.
+  // Asked every frame, so nothing here queries the page (#1880): the panels have ids, and the wheels are a live
+  // collection the browser keeps itself.
+  const wheels = canvas.ownerDocument.getElementsByClassName?.('radial') ?? null
+  const pies = new WeakMap<Element, Element>()
+  function openPie() {
+    for (let i = 0; i < (wheels?.length ?? 0); i++) {
+      const wheel = wheels![i]
+      if (!wheel.classList.contains('on')) continue
+      let pie = pies.get(wheel)
+      // (Kept while it is still this wheel's and still ready: a wheel built again is looked at again.)
+      if (!pie || !wheel.contains(pie) || !pie.hasAttribute('data-vx-gpu-ready')) {
+        pie = wheel.querySelector('.pie[data-vx-gpu-ready]') ?? undefined
+        if (pie) pies.set(wheel, pie)
+      }
+      if (pie) return pie
+    }
+    return null
+  }
   function activeModal() {
     const doc = canvas.ownerDocument
-    const report = doc.querySelector?.('[data-panel="feedback"]:not([hidden])')
+    const report = doc.getElementById?.(FEEDBACK_PANEL_ID)
+    if (report && !report.hidden) return report
     const sky = doc.getElementById?.('realm-sky')
-    const settings = !report && sky && !sky.hidden && sky.parentElement?.classList.contains('open') ? sky : null
-    const wheel = !report && !settings ? doc.querySelector?.('.radial.on .pie[data-vx-gpu-ready]') : null
-    return report ?? settings ?? wheel
+    if (sky && !sky.hidden && sky.parentElement?.classList.contains('open')) return sky
+    return openPie()
   }
   const filters: GPUErrorFilter[] = ['validation', 'internal', 'out-of-memory']
   const onResult = (error: GPUError | null) => { if (error) fail(error) }

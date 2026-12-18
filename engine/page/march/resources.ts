@@ -150,6 +150,20 @@ export function rebuildShadeBind1(st: MarchState) {
   st.shadeBind1Refl = st.reflHistView ? [makeShadeBind1With(st, st.reflHistView[0]), makeShadeBind1With(st, st.reflHistView[1])] : null
 }
 
+// The viewport may still fit on a smaller display when dropping a tier.
+// Cancel pending work too, so a late completion cannot put the large pass back.
+export function releaseGtao(st: MarchState) {
+  st.gtaoGen++
+  st.gtaoGrowing = null
+  const old = st.gtaoPass
+  st.gtaoPass = null
+  st.gtaoMax = [0, 0]
+  if (old) {
+    rebuildShadeBind1(st)
+    old.destroy()
+  }
+}
+
 export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
   if (st.marchDestroyed || !st.gtaoWanted || !st.hasCompute || st.behind || st.gtaoGrowing || st.gtaoFailed) return
   if (needW < 16 || needH < 16) return
@@ -825,16 +839,13 @@ export function createFallbacks(st: MarchState, finishWords: number): void {
  */
 export function releaseScreenTargets(st: MarchState): void {
   if (st.marchDestroyed) return
-  st.gtaoGen++
-  st.gtaoGrowing = null
   const safe = (fn: () => void) => { try { fn() } catch { /* already destroyed or device lost */ } }
-  if (st.gtaoPass) { safe(() => st.gtaoPass!.destroy()); st.gtaoPass = null }
-  st.gtaoMax = [0, 0]
   // Reset shade bind-group views to 1x1 fallbacks BEFORE destroying textures and rebuilding shadeBind1,
   // so no bind group can retain a destroyed ReSTIR, half-geom, or transient GI view if those passes skip a frame (#1733).
   st.boundGiView = st.zeroHalfView
   st.boundRestirView = st.zeroHalfArrayView
   st.halfGeomView = null
+  safe(() => releaseGtao(st))
   if (st.restirPackedTex) { safe(() => st.restirPackedTex!.destroy()); st.restirPackedTex = null; st.restirPackedView = null }
   st.restirPackedW = 0; st.restirPackedH = 0
   if (st.vis0CoarseTex) { safe(() => st.vis0CoarseTex!.destroy()); st.vis0CoarseTex = null; st.vis0CoarseView = null }

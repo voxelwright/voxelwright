@@ -271,7 +271,7 @@ export interface FrameLoopController {
   setShellSuspended(on: boolean): void
   saying: string
   podiumPicturePending: 'hero' | 'pieces' | null
-  sunMost(budget: number, moving: boolean): number
+  sunMost(budget: number, moving: boolean, fastShade?: boolean): number
   isMenuPaused(): boolean
   markGiEditPending(): void
   markRoads(tries: number): void

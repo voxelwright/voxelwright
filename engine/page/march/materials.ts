@@ -257,12 +257,18 @@ fn soft(p: vec2f, seed: u32) -> f32 {
   let u = f * f * (3.0 - 2.0 * f);
   return mix(mix(hash3i(vec3i(i0.x, i0.y, 0), seed), hash3i(vec3i(i1.x, i0.y, 0), seed), u.x), mix(hash3i(vec3i(i0.x, i1.y, 0), seed), hash3i(vec3i(i1.x, i1.y, 0), seed), u.x), u.y);
 }
-fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {
+fn paintBase(kind: u32) -> vec3f {
   let stuff = kind & 15u;
   let m = looks.material[stuff];
   let ci = (kind >> 8u) & 255u;
   var base = m.colour;
   if (ci != 0u && !(stuff == 11u && ci >= ${UPPER_WINDOW_CI_MIN}u)) { base = looks.palette[ci].rgb${STYLE_C ? ` * ${styleCWallWgsl('stuff', 'ci')}` : ''}; }
+  return base;
+}
+fn paint(kind: u32, cell: vec3i, n: vec3f, fine: f32, q: vec3f, sharp: f32) -> vec3f {
+  let stuff = kind & 15u;
+  let m = looks.material[stuff];
+  var base = paintBase(kind);
   var own = 0.5;
   if (fine > 0.0) { own = hash3i(cell, 1u); }
   let blot = hash3i(cell >> vec3u(2u), 2u);

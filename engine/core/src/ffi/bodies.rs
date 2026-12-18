@@ -144,7 +144,7 @@ pub extern "C" fn bodies_display_progress(x: i32, y: i32, z: i32, radius: i32, p
 pub extern "C" fn bodies_replay_display_blast(x: i32, y: i32, z: i32, radius: i32, progress: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.resume_display_blast([x, y, z], radius, progress);
+        b.counted(|b| b.resume_display_blast([x, y, z], radius, progress));
         b.out.len()
     })
 }
@@ -235,6 +235,8 @@ pub extern "C" fn world_warm_sector(sx: i32, sy: i32, sz: i32) -> u32 {
 pub extern "C" fn world_forget() {
     INSTANCE.with_borrow_mut(|i| {
         i.bodies = None;
+        // The counts are statics: the next solver must not be told this one's.
+        bodies::stats::begin();
         i.out_pending = false;
         i.last_focus_xz = None;
         i.explicit_focus = false;
@@ -269,7 +271,7 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
         let (out_len, extra, n_edits) = {
             let b = begin_out(i);
             let edits_before = b.ground.edits.len();
-            b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0);
+            b.counted(|b| b.blast([x, y, z], radius, if after < 0 { None } else { Some(after as usize) }, spark != 0));
             let out_len = b.out.len();
             let extra: Vec<_> = b.ground.edits[edits_before..].iter().map(bodies::reach).collect();
             let n_edits = b.ground.edits.len();
@@ -287,6 +289,14 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
         prune_phone_ground_edits(i);
         out_len
     })
+}
+
+/// Keeps (`on` not 0) a whole `SETTLE` region for the support jobs of a desktop's blasts and fires, made now
+/// (support/mod.rs `keep_settle_region`, #1924): told by the mover as its desktop budget is set, so that no fight grows
+/// the core's memory by 11 MB for it. Not told by a core that moves nothing (the page's own); a phone never tells it.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_keep_settle_region(on: u32) {
+    crate::support::keep_settle_region(on != 0);
 }
 
 /// Sets the explicit player/camera focus `(x, z)` in fine cells for phone-tier ground-edit pruning (#541).
@@ -323,6 +333,20 @@ pub extern "C" fn bodies_flush() -> usize {
         b.flush();
         b.out.len()
     })
+}
+
+/// What the last `bodies_advance` did, stage by stage (#1924): the `u32`s of `StepStats`, in its order. Null before
+/// there is a solver.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_step_stats() -> *const u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(std::ptr::null(), |_| bodies::stats::told_ptr()))
+}
+
+/// Sectors the solver's world has built in this instance since it opened, wrapping, kept or not: for whatever asked,
+/// in a step or between them (an edit, a look for what sleeps unsupported).
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_sector_builds() -> u32 {
+    bodies::stats::sector_builds()
 }
 
 #[unsafe(no_mangle)]
@@ -375,6 +399,24 @@ pub extern "C" fn bodies_tried() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bodies_last_dt() -> f32 {
     INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_dt))
+}
+
+/// Simulated seconds between published rigid-body poses, including fractional steps.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_last_pose_dt() -> f32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.last_pose_dt))
+}
+
+/// One render-only MOVES record, including its tag and payload length.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_draw_moves() -> *const u32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().filter(|b| !b.draw_moves.is_empty()).map_or(std::ptr::null(), |b| b.draw_moves.as_ptr()))
+}
+
+/// Maximum simulated advance of the next rigid pose at this load.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_pose_horizon() -> f32 {
+    INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0.0, |b| b.pose_horizon()))
 }
 
 /// Number of rigid-body substeps actually taken by the latest advance.
@@ -878,7 +920,7 @@ pub extern "C" fn bodies_flowing() -> usize {
 pub extern "C" fn bodies_throw(x: f32, y: f32, z: f32, vx: f32, vy: f32, vz: f32, radius: i32, kind: u32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let b = begin_out(i);
-        b.throw_ball([x, y, z], [vx, vy, vz], radius, kind as tree::Kind);
+        b.counted(|b| b.throw_ball([x, y, z], [vx, vy, vz], radius, kind as tree::Kind));
         b.out.len()
     })
 }
@@ -890,7 +932,7 @@ pub extern "C" fn bodies_release(x: i32, y: i32, z: i32, radius: i32) -> usize {
     INSTANCE.with_borrow_mut(|i| {
         let out_len = {
             let b = begin_out(i);
-            b.release([x, y, z], radius);
+            b.counted(|b| b.release([x, y, z], radius));
             b.out.len()
         };
         prune_phone_ground_edits(i);

@@ -25,7 +25,7 @@ import {
   TIER_CODE,
   where,
 } from '../../../../../engine/page/bay.ts'
-import { confirmPatch, pagedBudget } from '../../../../../engine/page/paged-bricks.ts'
+import { confirmPatch, pagedBudget, PHONE_MIN_POOL_MIB } from '../../../../../engine/page/paged-bricks.ts'
 import type { Door } from '../../../../../engine/page/door.ts'
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import { isEnvProbeSize, type EnvProbeSize } from '../../../../../engine/page/env-probe.ts'
@@ -773,7 +773,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   setPipelineRegistryTier(device, bootTier)
   setSunSide(phone ? 512 : bootSpec.sunSide)
   const POOL_MB = globalThis.VW_LANDING ? Math.min(BUDGET.pool, 160) : BUDGET.pool
-  // Flagship phones (>= 4 cores) get 2 lean cook-and-release maker workers (#1613); 2-core devices stay on 1.
+  // Keep two makers on 4+ core phones. One cannot replenish the driving corridor fast enough.
   const phoneWorkers = Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) >= 4 ? 2 : 1)
   const WORKERS = phone ? phoneWorkers : Math.max(2, Math.min(BUDGET.workers, (navigator.hardwareConcurrency || 4) - 2))
 
@@ -859,7 +859,7 @@ export async function bootWorldAndConfig(deps: BootWorldDeps): Promise<BootWorld
   let projection: World | undefined
   const createWorld = (dev: GPUDevice, podiumOverride = podiumActive): World => {
     const requested = bounded(query.get('pool'), POOL_MB, 16, 2048, true)
-    const devPoolMb = pagedBudget(dev.limits, bootTier, phone || bootAuto.memoryTier === 'constrained', query.has('pool') ? requested : undefined)
+    const devPoolMb = pagedBudget(dev.limits, bootTier, phone || bootAuto.memoryTier === 'constrained', query.has('pool') ? requested : phone && bootTier === 'min' ? PHONE_MIN_POOL_MIB : undefined)
     const w = new World(dev, {
       merge,
       surveyedWalls: BAY_ON,

@@ -128,7 +128,7 @@ export function frustumProgressOp(
 
 /** Readiness of all L0/L1/L2 (and optional L3 `< farFrom`) sectors within `radiusCells` of `center`, plus optional corridor (#1611). */
 export function spawnRadiusProgressOp(
-  host: WorldFrustumHost,
+  host: Pick<WorldFrustumHost, 'levels' | 'farFrom'>,
   center: readonly [number, number, number],
   radiusCells: number,
   levels?: readonly Level[],
@@ -249,20 +249,24 @@ export function auditFrustumLatenessOp(
   return newlyLate
 }
 
-/** Lists what to ask for, nearest first within each box, the changed before the new. */
-export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, number]): void {
+/** Returns true if there is more work to plan as the dispatch queue drains. */
+export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, number]): boolean {
   host.plan = false
   host.asks.length = 0
   const now = performance.now()
+  const driving = host.compactL0Enabled && host.streamHint && host.hasFrustum
   for (const level of host.levels) {
     const g = level.grid, o = level.origin, size = WORLD_SIDE << level.index
-    let changed = level.unqueueAll()
+    const changed = level.unqueueAll()
     if (host.frustumOnly && level.index >= host.farFrom) {
       if (changed) level.statsDirty = true
       continue
     }
     const reach = (Math.min(g[0], g[2]) / 2 - 0.5) * size, lead = Math.hypot(host.leadX, host.leadZ), held = lead > reach ? reach / lead : 1
     const lx = eye[0] + host.leadX * held, lz = eye[2] + host.leadZ * held
+    // At street speed fill around the eye. As the lead passes the 100 m
+    // skirt, favour the road ahead up to the full 150 m phone lookahead.
+    const skirtBias = Math.max(0.25, Math.min(1, (lead - 1000) / 500))
     const movingFast = lead > 0
     const hx = movingFast ? host.leadX / lead : 0, hz = movingFast ? host.leadZ / lead : 0
     const [sx0, sx1, sz0, sz1] = host.frustumOnly ? frustumHalfBoxOp(host, level) : [o[0], o[0] + g[0], o[2], o[2] + g[2]]
@@ -297,17 +301,42 @@ export function replanOp(host: WorldFrustumHost, eye: readonly [number, number, 
       const viewBand = !!hint && level.index === 0 && !nearL0Ring && !inCone30 && !corridor && dist <= 280 && host.hasFrustum && inF
       const l0SideFill = !!hint && level.index === 0 && !corridor && !inCone30 && !nearL0Ring && !viewBand
       const interior = !!hint && level.index >= 1 && level.index <= 2 && !skirt
-      const rank = viewBand
-        ? (stale ? -1 : 2.2 + 0.1 * Math.max(0, far))
-        : l0SideFill
-        ? (host.compactL0Enabled ? 5.5 : 4.4) + Math.max(0, far) * 0.15 + (inF ? 0 : 0.6)
-        : columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: host.farFrom, stale, forwardNear200m, nearL0Ring })
+      // On the two phone makers, protect the 20 m audit circle plus 4 m of travel and the
+      // strip it sweeps to the velocity lead (clipped to the L0 box). Use distance from
+      // the eye here: a column at the lead point can otherwise score zero ahead of it.
+      const urgent = driving && level.index === 0 && inF && (dist <= 240 ||
+        (alongMove > 0 && alongMove <= Math.min(lead, reach) && crossMove <= 200))
+      let rank: number
+      if (stale) rank = -1
+      else if (urgent) rank = 0.05 * dist / size
+      // The L1 and L2 skirts share a physical deadline. Ranking in sectors from the
+      // far lead can leave a hole beside the car while a distant L2 column bakes.
+      else if (driving && skirt) rank = 1.8 + (dist - skirtBias * alongMove) / 1400
+      else if (viewBand) rank = 2.2 + 0.1 * far
+      else if (l0SideFill) rank = (host.compactL0Enabled ? 5.5 : 4.4) + far * 0.15 + (inF ? 0 : 0.6)
+      else {
+        rank = columnAskRank({ corridor, skirt, interior, inCone30, far, levelIndex: level.index, inFrustum: inF, inDriveCone, movingFast, farFrom: host.farFrom, stale, forwardNear200m, nearL0Ring })
+        if (driving && level.index === 0) rank += 0.5
+      }
       host.asks.push({ level: level.index, sx, sz, y0, y1, rank })
-      for (let sy = y0; sy <= y1; sy++) if (level.queue(level.slot(sx, sy, sz))) changed = true
     }
     if (changed) level.statsDirty = true
   }
-  host.asks.sort((a, b) => b.rank - a.rank)
+  const asks = host.asks
+  asks.sort((a, b) => b.rank - a.rank)
+  // A phone can post four jobs at once. Keep sixteen batches while moving,
+  // plus any outstanding edits. Leave the rest MISSING so a turn can replace
+  // them without queuing and unqueuing thousands of rear and coarse slots.
+  let drop = driving && (host.leadX || host.leadZ) ? asks.length - 64 : 0
+  while (drop > 0 && asks[drop - 1].rank < 0) drop--
+  if (drop > 0) asks.splice(0, drop)
+  for (const ask of asks) {
+    const level = host.levels[ask.level]
+    for (let sy = ask.y0; sy <= ask.y1; sy++) {
+      if (level.queue(level.slot(ask.sx, sy, ask.sz))) level.statsDirty = true
+    }
+  }
+  return drop > 0
 }
 
 /** How far ahead of the eye (as of the last `update`) box `level` is whole across the road, cells. */
