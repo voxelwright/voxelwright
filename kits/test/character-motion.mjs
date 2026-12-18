@@ -10,6 +10,7 @@
 //   - #1176  running armed up and down a stepped slope: one gait, no jump clip for a frame off the ground, each foot on
 //            the slope (not sunk into it uphill), the chest leaning into the hill within bounds, the rifle in both hands
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { bindJoints, skinOf, skinnedMiddle, kneeBend, rotationDegrees } from './motion/skin.mjs'
 import { CHR_STATIC_FLOATS } from '../../engine/page/character-format.ts'
 import { chooseClipPlanForPerson, createAnimInstance, crowdVariety, fitLeg, stepCharacterAnim, writeCharacterModelMatrix } from '../characters/character-anim.ts'
@@ -1480,10 +1481,16 @@ check(() => {
 
 // #1968: what the wheel offers is what the pack holds.
 check(() => {
-  assert.deepEqual(learnEmotes(donors[0].clips), [{ name: 'wave', label: 'Wave' }, { name: 'hop for joy', label: 'Hop For Joy' }, { name: 'big wave', label: 'Big Wave' }], 'the emotes the shipped donor pack holds')
-  const more = [...donors[0].clips, { name: 'Shrug', duration: 2 }, { name: 'hip_hop Dance', duration: 4 }, { name: 'Walk Backwards', duration: 1 }, { name: '<b>x</b>', duration: 1 }]
-  assert.deepEqual(learnEmotes(more).map((e) => e.label), ['Wave', 'Hop For Joy', 'Big Wave', 'Shrug', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')
-  assert.deepEqual(emotesOf(donors[0].clips).map((e) => e.name), ['wave', 'hop for joy', 'big wave'])
+  // The pack grows by grafts (engine/sf/character-graft.mjs), so nothing here lists its emotes: the wave is first, and every clip
+  // clip-sources.json records as grafted for the wheel is on it under its own name.
+  const held = learnEmotes(donors[0].clips), grafted = JSON.parse(readFileSync(new URL('../../engine/sf/characters/clip-sources.json', import.meta.url), 'utf8')).clips.filter((c) => c.pack === 'style-c.chr')
+  assert.deepEqual(held[0], { name: 'wave', label: 'Wave' }, 'the wave is the first emote of the shipped donor pack')
+  assert.ok(grafted.length >= 2, 'clip-sources.json records the grafted clips')
+  for (const c of grafted) assert.deepEqual(held.filter((e) => e.label === c.clip), [{ name: c.clip.toLowerCase(), label: c.clip }], `the grafted clip "${c.clip}" is on the wheel once`)
+  assert.equal(new Set(held.map((e) => e.name)).size, held.length, 'no emote is on the wheel twice')
+  const more = [...donors[0].clips, { name: 'Shimmy Test', duration: 2 }, { name: 'hip_hop Dance', duration: 4 }, { name: 'Walk Backwards', duration: 1 }, { name: '<b>x</b>', duration: 1 }]
+  assert.deepEqual(learnEmotes(more).map((e) => e.label), [...held.map((e) => e.label), 'Shimmy Test', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')
+  assert.deepEqual(emotesOf(donors[0].clips).map((e) => e.name), held.map((e) => e.name))
   assert.equal(moveOf('constructor'), null)
   ok('#1968 the emotes are the ones the donor pack holds')
 })
