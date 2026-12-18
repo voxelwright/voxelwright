@@ -438,11 +438,11 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
 
   let rewarming: Promise<unknown> = Promise.resolve()
   /**
-   * A tier changed in Settings (#1658): makes the passes it adds now, waits for the march's variants, then sets each
+   * Settings were applied (#1658): makes the passes it adds now, waits for the march's variants, then sets each
    * new pipeline once, so driving, crashing or nightfall does not pay its first use. Before the loader goes, the
    * hidden warmup frames do the same.
    */
-  const rewarmPasses = (): Promise<unknown> => {
+  const rewarmPasses = (covered?: () => boolean): Promise<unknown> => {
     if (stageWorkbench || globalThis.VW_LANDING || query.get('shader_warm') === '0' || !isLoaderDismissed(device)) return rewarming
     rewarming = rewarming.then(async () => {
       if (isStopped()) return
@@ -450,7 +450,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       await Promise.allSettled(ctrl.pendingOpenings())
       await march.whenWarm()
       if (isStopped()) return
-      await warmUndrawnPipelines(device, { isStopped })
+      await warmUndrawnPipelines(device, { isStopped, covered })
     }).catch((error) => { console.warn('pipeline re-warm after a tier change failed', error) })
     return rewarming
   }

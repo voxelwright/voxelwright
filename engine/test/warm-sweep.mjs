@@ -16,6 +16,7 @@ try {
 
   const r = await page.evaluate(async () => {
     const registry = await import('/page/pipeline-registry.ts')
+    const { firstUsesIn } = await import('/page/stall-blame.ts')
     const { openGpu } = await import('/probe/gpu.ts')
     const { device } = await openGpu()
     const uncaptured = []
@@ -40,7 +41,7 @@ try {
       @compute @workgroup_size(1) fn main() {
         a[0] = textureLoad(t, vec2i(0), 0, 0).r; b[0] = u32(u.x); textureStore(out, vec3i(0), u);
       }` })
-    await registry.createComputePipelineAsync(device, {
+    const synthetic = await registry.createComputePipelineAsync(device, {
       label: 'sweep-test compute',
       layout: device.createPipelineLayout({ bindGroupLayouts: [computeLayout] }),
       compute: { module: compute, entryPoint: 'main' },
@@ -119,6 +120,15 @@ try {
     sweeping = false
     const after = registry.getPipelineRegistrySnapshot(device)
 
+    // The first real use of a swept pipeline is named to the stall log, and is no cold draw.
+    const use = device.createCommandEncoder()
+    const used = use.beginComputePass()
+    used.setPipeline(synthetic)
+    used.end()
+    device.queue.submit([use.finish()])
+    const named = firstUsesIn(0, performance.now()).includes('sweep-test compute (warmed)')
+      && !registry.getPipelineRegistrySnapshot(device).coldDrawLabels.includes('sweep-test compute')
+
     // A warm draw that fails (a binding larger than the sweep's scratch, undeclared) leaves the first use still counted.
     const big = device.createShaderModule({ code: `
       @group(0) @binding(0) var<storage, read> a: array<vec4f, 327680>;
@@ -143,7 +153,7 @@ try {
     return {
       made: made.length, failed, before: before.length,
       drawn: swept.drawn, errors: swept.errors, undrawn: after.undrawnLabels, cold: after.coldDrawLabels, uncaptured,
-      frames, failing: failing.errors, stillListed, counted,
+      frames, failing: failing.errors, stillListed, counted, named,
     }
   })
 
@@ -153,6 +163,7 @@ try {
   expect('both synthetic pipelines are drawn', ['sweep-test compute', 'sweep-test render'].every((label) => r.drawn.includes(label)), r.drawn.join(', '))
   expect('what stays undrawn is only the layout-auto ones', r.drawn.length + r.undrawn.length === r.before && r.undrawn.every((label) => label === '(unlabeled-compute)'), `${r.undrawn.length} left: ${r.undrawn.join(', ')}`)
   expect('a warm draw in play is no cold draw', r.cold.length === 0, r.cold.join(', ') || 'none')
+  expect("a swept pipeline's first real use is named to the stall log", r.named, String(r.named))
   expect('frames are drawn during a sweep in play', r.frames >= r.drawn.length / 2, `${r.frames} frames over ${r.drawn.length} warm draws`)
   expect('a failed warm draw is reported, stays listed and counts at its first use',
     r.failing.length === 1 && r.stillListed && r.counted, `${r.failing.length} error(s), listed ${r.stillListed}, counted ${r.counted}`)

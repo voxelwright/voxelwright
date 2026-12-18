@@ -517,18 +517,23 @@ export function onLatePipelineCompile(
 }
 
 /** A pipeline made here that no pass has set yet (#1658). */
-const unused = new WeakMap<object, { readonly id: number; readonly label: string; readonly st: DeviceRegistryState }>()
+const unused = new WeakMap<object, { readonly id: number; readonly label: string; readonly st: DeviceRegistryState; readonly warmed?: boolean }>()
 let lastPipelineId = 0
 const watched = new WeakSet<object>()
 const ENCODERS = ['GPURenderPassEncoder', 'GPUComputePassEncoder', 'GPURenderBundleEncoder'] as const
 
-function firstUse(pipeline: object, id: number, label: string, st: DeviceRegistryState): void {
+function firstUse(pipeline: object, id: number, label: string, st: DeviceRegistryState, warmed = false): void {
   // A warm draw sets it too: it stays tracked until the sweep has seen that draw pass validation.
   if (st.warming) return
   unused.delete(pipeline)
   st.undrawn.delete(id)
   st.warmable.delete(pipeline as GPURenderPipeline)
   if (!st.loaderDismissed) return
+  if (warmed) {
+    // No cold draw, but named in a stall report: whether the warm draw was enough shows there.
+    noteFirstUse(`${label} (warmed)`, perfNow())
+    return
+  }
   st.coldDrawCount++
   if (st.coldDrawLabels.length < MAX_LATE_EVENTS) st.coldDrawLabels.push(label)
   noteFirstUse(label, perfNow())
@@ -560,7 +565,7 @@ function watchFirstUse(
     watched.add(proto)
     proto.setPipeline = function (this: unknown, p: object) {
       const u = unused.get(p)
-      if (u !== undefined) firstUse(p, u.id, u.label, u.st)
+      if (u !== undefined) firstUse(p, u.id, u.label, u.st, u.warmed)
       set.call(this, p)
     }
   }
@@ -1021,6 +1026,8 @@ export interface WarmSweepOptions {
   readonly limit?: number
   /** Starts no warm draw after this long; the rest wait for quiet frames. */
   readonly maxMs?: number
+  /** True while a notice covers the picture: a stall costs nothing then, so they go as fast as behind the loader. */
+  readonly covered?: () => boolean
 }
 
 /** What the hidden frames give the sweep: it took under a second for 70 pipelines on an RTX 4090. */
@@ -1031,8 +1038,8 @@ const WARM_GAP_MS = 32
 
 /**
  * Sets the pipelines of `device` that no pass has set yet, each once. One whose layout is unknown, or whose warm draw
- * fails, stays in `undrawnLabels`. Behind the loader they go eight to a queue drain; in play one at a time, with
- * frames between.
+ * fails, stays in `undrawnLabels`. Behind the loader or a notice they go eight to a queue drain; in play one at a
+ * time, with frames between.
  */
 export async function warmUndrawnPipelines(device: GPUDevice, opts: WarmSweepOptions = {}): Promise<WarmSweepResult> {
   const st = stateFor(device)
@@ -1070,11 +1077,12 @@ export async function warmUndrawnPipelines(device: GPUDevice, opts: WarmSweepOpt
           return
         }
         drawn.push(label)
-        unused.delete(pipeline)
+        // Not if a frame set it while the draw was being validated.
+        if (unused.has(pipeline)) unused.set(pipeline, { id, label, st, warmed: true })
         st.undrawn.delete(id)
       }, () => {}))
       if (i === todo.length - 1) break
-      if (st.loaderDismissed) {
+      if (st.loaderDismissed && !opts.covered?.()) {
         await new Promise<void>((resolve) => setTimeout(resolve, WARM_GAP_MS))
       } else if (++inBatch >= 8) {
         inBatch = 0

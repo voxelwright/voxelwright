@@ -99,10 +99,7 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         p.farModel.releaseScreenTargets()
         p.smoke?.releaseScreenTargets?.()
       },
-      onTierApplied: (applied) => {
-        // After the settings are on the GPU, so the passes they make are there to be warmed (#1658).
-        void applied.then(() => gpuSvc.pipelines?.rewarmPasses())
-      },
+      warmNewPasses: async (covered) => gpuSvc.pipelines?.rewarmPasses(covered),
       onTierChanged: (tier, spec) => {
         mountHwUiIfWanted(ctx)
         gpuSvc.pipelines?.updatePhase6Tier(tier)

@@ -326,7 +326,7 @@ export interface PipelinesController {
   warmActiveShadersBehindLoader(opts?: { readonly maxMs?: number; readonly deferMarkReady?: boolean; readonly includeFirst5m?: boolean }): Promise<void>
   runHiddenWarmup(): Promise<HiddenWarmupResult>
   /** After a tier change: makes that tier's passes and draws every registered one once on hidden targets (#1658). */
-  rewarmPasses(): Promise<unknown>
+  rewarmPasses(covered?: () => boolean): Promise<unknown>
   markTier2OverlaysExpected(): void
   setTier2OverlaysWarm(p: Promise<unknown>): void
   markShadersReady(deferMarkReady?: boolean): void
