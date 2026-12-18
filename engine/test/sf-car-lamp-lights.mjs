@@ -1,12 +1,16 @@
-// The driven car's lamp lights start at its lamps (#1984): in a built San Francisco, at night, a mesh car is summoned,
-// sat in and left standing, and every light its lamps emit is read from the lights module's own record
-// (`march.localLights.vehicleEmitters()`, not from pixels). A head, tail or brake light that starts more than 50 mm
-// from a lamp centre of its class in the car's pack fails, and so does a pack lamp with no light. The expected places
-// come from the pack's raw left and right centres through the matrix that draws the mesh (`huskModelMatrix`), not
-// from the arithmetic lights.ts places beams by. Each model gets a frame from behind, braking, and one from the front.
+// The driven car's lamp lights start at its lamps (#1984): in a built San Francisco, at night, a mesh car is taken
+// both ways a player gets one (summoned, and a parked street car woken on foot and entered), left standing, and every
+// light its lamps emit is read from the lights module's own record (`march.localLights.vehicleEmitters()`, not from
+// pixels). The expected places come from the pack's raw left and right centres through the matrix that draws the mesh
+// (`huskModelMatrix`), not from the arithmetic lights.ts places beams by.
+//   Medium and High: every head, tail and brake light starts within 50 mm of a lamp of its class, and every pack lamp
+//   has one.
+//   Low: one head and one tail light, within 50 mm of the midpoint of the two lamps in height and fore-aft, and on the
+//   car's centreline.
+// Each model gets a frame from behind, braking, and one from the front.
 //
 //   node test/sf-car-lamp-lights.mjs --dist <an sf/build.mjs folder> [--shots DIR] [--models toro_furia_60,hoshi_wrt]
-//                                    [--presets high,min]
+//                                    [--presets high,med,min] [--ways summoned,street]
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { arg, CHROME, here, launchChrome, turn } from './kit.mjs'
@@ -16,11 +20,14 @@ import { plain } from '../player/serve.mjs'
 
 const dist = resolve(here, arg('dist', 'dist-sf')), shots = resolve(arg('shots', join(here, '..', '.check', 'car-lamp-lights')))
 const models = arg('models', 'toro_furia_60,hoshi_wrt').split(',')
-const presets = arg('presets', 'high,min').split(',')
+const presets = arg('presets', 'high,med,min').split(',')
 /** World cells (10 cm): 50 mm. */
 const TOLERANCE = 0.5
 /** Where the car stands: the spot the #1970 play frames were taken at (metres, yaw). */
 const AT = [50050, 67860, 1.73]
+/** Where a parked street car is looked for (metres): Columbus and Broadway, as sf-mesh-cars.mjs does. */
+const PARKED_NEAR = [52262.8, 66424.3]
+const ways = arg('ways', 'summoned,street').split(',')
 mkdirSync(shots, { recursive: true })
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -80,7 +87,9 @@ try {
     const e = globalThis.engine, lights = e.march.localLights
     lights.recordVehicleEmitters = true
     await new Promise((done) => { let n = 3; const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() })
-    const car = e.alive.riding, pose = e.alive.huskCars(car.husk.id, []).find((c) => c.key === car.id)
+    // A summoned car is drawn from the living things, a woken street car from the street's list.
+    const car = e.alive.riding, id = car.husk?.id ?? car.modelId
+    const pose = [...e.alive.huskCars(id, []), ...e.street.huskCars(id, [])].find((c) => c.key === car.id)
     const eye = e.view().eye
     const out = {
       quality: lights.quality, eye: [...eye], emitters: lights.vehicleEmitters(),
@@ -91,11 +100,66 @@ try {
     return out
   })
 
-  for (const model of models) {
-    console.log(`\n${model}`)
-    const car = await seat(model)
-    check(car?.husk && car.url, `summoned as a mesh car with its full pack (${car?.husk ?? 'none'})`)
-    if (!car?.husk || !car.url) continue
+  /**
+   * The player's other way to a car: a parked street car, a mesh model the release draws, is woken by walking up to it
+   * and entered with the vehicle key. The living thing it becomes carries `modelId` and no `husk`.
+   */
+  const takeStreet = async () => {
+    const car = await page.evaluate(async ({ at, models }) => {
+      const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      if (e.alive.riding) { e.alive.mount(null); await sleep(600) }
+      if (e.me.on) e.me.walk(false)
+      Object.assign(e.pose, { x: at[0], z: at[1], y: e.ground(at[0], at[1]) + 30 })
+      const t = performance.now()
+      while (performance.now() - t < 120_000 && !e.street?.ready) await sleep(250)
+      for (let i = 0; i < 60; i++) {
+        const x = at[0] * 10, z = at[1] * 10
+        const near = e.street.snapshot(x, z, 3000).filter((c) => c.kind === 'parked' && !c.living)
+          .sort((a, b) => Number(models.includes(b.modelId)) - Number(models.includes(a.modelId)) || Math.hypot(a.x - x, a.z - z) - Math.hypot(b.x - x, b.z - z))
+        if (near.length) return { id: near[0].id, modelId: near[0].modelId, x: near[0].x, z: near[0].z, heading: near[0].heading }
+        await sleep(1000)
+      }
+      const x = at[0] * 10, z = at[1] * 10
+      return { none: e.street.snapshot(x, z, 3000).length }
+    }, { at: PARKED_NEAR, models })
+    if (!car || car.none) { console.log('  no parked car:', JSON.stringify(car)); return null }
+    for (const side of [1, -1]) {
+      await page.evaluate(async ({ car, side }) => {
+        const e = globalThis.engine, a = car.heading + side * Math.PI / 2
+        const x = (car.x + Math.cos(a) * 24) / 10, z = (car.z + Math.sin(a) * 24) / 10
+        if (e.me.on) e.me.walk(false)
+        Object.assign(e.pose, { x, z, y: e.ground(x, z) + 1.6, yaw: Math.atan2(-Math.cos(a), Math.sin(a)), pitch: -0.23 })
+        e.me.walk(true)
+        await new Promise((r) => setTimeout(r, 2500))
+      }, { car, side })
+      await settle()
+      await page.keyboard.press('KeyF')
+      const took = await page.waitForFunction((id) => globalThis.engine.alive.riding?.modelId === id, car.modelId, { timeout: 20_000 }).then(() => true, () => false)
+      if (took) break
+    }
+    return page.evaluate(async (id) => {
+      const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms)), thing = e.alive.riding
+      if (!thing || thing.modelId !== id) return { model: id, husk: null, url: null }
+      const t = performance.now()
+      while (performance.now() - t < 60_000 && !(e.huskLoad.models[id]?.readyAt && e.huskStreet().models[id]?.url?.endsWith('.bin'))) await sleep(150)
+      await sleep(2500)
+      return { model: id, husk: thing.husk?.id ?? null, url: e.huskStreet().models[id]?.url ?? null }
+    }, car.modelId)
+  }
+
+  const takes = [...(ways.includes('summoned') ? models.map((model) => ({ way: 'summoned', model })) : []), ...(ways.includes('street') ? [{ way: 'street', model: null }] : [])]
+  for (const { way, model: asked } of takes) {
+    console.log(`\n${way}${asked ? ` ${asked}` : ''}`)
+    const car = way === 'summoned' ? await seat(asked) : await takeStreet()
+    const model = `${way}-${asked ?? car?.model ?? 'none'}`
+    if (way === 'summoned') {
+      check(car?.husk && car.url, `summoned as a mesh car with its full pack (${car?.husk ?? 'none'})`)
+      if (!car?.husk || !car.url) continue
+    } else {
+      // Without this the street case could pass on a car that was summoned after all.
+      check(car?.url && car.husk === null, `a parked ${car?.model ?? 'mesh car'} woken and entered, carrying no husk of its own, with its full pack`)
+      if (!car?.url) continue
+    }
     await settle()
     const header = decodeHuskPack(new Uint8Array(readFileSync(join(dist, decodeURIComponent(new URL(car.url, site.url).pathname))))).header
     report[model] = { pack: car.url, lamps: header.lamps, readings: {} }
@@ -139,8 +203,25 @@ try {
         const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
         const mm = (cells) => `${Math.round(cells * 100)} mm`
         check(mine.some((e) => e.role === 'head') && mine.some((e) => e.role === 'tail'), `${what}: head and tail lights emitted (${mine.length})`)
+        // The car's own axes, in world cells from the bottom middle of its box: forward, up, right.
+        const axes = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((v) => {
+          const d = transformPoint(matrix, v).map((c, i) => c - floor[i]), n = Math.hypot(...d)
+          return d.map((c) => c / n)
+        })
+        const local = (p) => axes.map((a) => a.reduce((sum, c, i) => sum + c * (p[i] - floor[i]), 0))
         for (const role of ['head', 'tail']) {
           const emitted = mine.filter((e) => e.role === role), same = lamps.filter((l) => l.role === role)
+          if (got.quality === 'low') {
+            check(emitted.length === 1, `${what}: one ${role} light (${emitted.length})`)
+            const mid = [0, 1, 2].map((i) => same.reduce((sum, l) => sum + local(l.at)[i], 0) / same.length)
+            for (const e of emitted) {
+              const [ahead, up, right] = local(e.at)
+              check(Math.abs(ahead - mid[0]) <= TOLERANCE && Math.abs(up - mid[1]) <= TOLERANCE,
+                `${what}: ${role} light is ${mm(Math.abs(ahead - mid[0]))} fore-aft and ${mm(Math.abs(up - mid[1]))} in height from the lamps' midpoint (limit 50 mm)`)
+              check(Math.abs(right) <= TOLERANCE, `${what}: ${role} light is ${mm(Math.abs(right))} off the centreline (limit 50 mm)`)
+            }
+            continue
+          }
           for (const e of emitted) {
             const near = Math.min(...same.map((l) => gap(e.at, l.at)))
             check(near <= TOLERANCE, `${what}: ${role} light starts ${mm(near)} from its nearest lamp (limit 50 mm)`)
