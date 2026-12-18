@@ -863,9 +863,12 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let attached = false
   let bootRecoveryRan = false
   let releaseSha: string | null = null
-  const releaseReady = Promise.resolve(deps.release()).then((r) => { releaseSha = r }, () => {})
   let coreBuild: CoreBuild | null = null
-  void Promise.resolve(deps.coreBuild?.()).then((c) => { coreBuild = c ?? null }, () => {})
+  // Each asked once. A boot-recovery report waits a short while for both.
+  const releaseReady = Promise.all([
+    Promise.resolve(deps.release()).then((r) => { releaseSha = r }, () => {}),
+    Promise.resolve(deps.coreBuild?.()).then((c) => { coreBuild = c ?? null }, () => {}),
+  ]).then(() => {})
 
   const keyframes: Keyframe[] = []
   const events: TraceEvent[] = []

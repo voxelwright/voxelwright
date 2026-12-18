@@ -3,7 +3,7 @@ import { behind } from './behind-loader.ts'
 import type { Gpu } from '../../../../../engine/probe/gpu.ts'
 import type { Report } from '../../../../../engine/probe/tell.ts'
 import { projectCell } from '../bay.ts'
-import { ON as BAY_ON, tally, where } from '../../../../../engine/page/bay.ts'
+import { ON as BAY_ON, bootCoreURL, tally, where } from '../../../../../engine/page/bay.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import { ball, type Edit } from '../../../../../engine/page/edits.ts'
 import type { CarPlayFeature } from '../../../../../engine/page/features/carplay.ts'
@@ -201,7 +201,8 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       bay: BAY_ON,
       env: () => report.env,
       release: () => (BAY_ON ? where().then((s) => s.release, () => null) : Promise.resolve(null)),
-      coreBuild: () => loadCoreBuild(),
+      // A shared page compiles the server's pinned build (`?v=`), not the file on disk now.
+      coreBuild: () => loadCoreBuild(bootCoreURL),
       gpuFaults: () => gpu.faults,
       input: controls,
       pose,

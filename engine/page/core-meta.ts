@@ -68,6 +68,9 @@ function sections(wasm: Uint8Array): Section[] | null {
   return found
 }
 
+/** A stamp's words go into reports as they are, so they must be short strings. */
+const word = (value: unknown): value is string => typeof value === 'string' && value.length <= 300
+
 /** The stamp in a module's bytes, or null: an unstamped build, or bytes that are not a whole module. */
 export function readStamp(wasm: Uint8Array): CoreStamp | null {
   const text = new TextDecoder()
@@ -76,8 +79,8 @@ export function readStamp(wasm: Uint8Array): CoreStamp | null {
     const cursor = { at: body }, length = leUint(wasm, cursor), data = cursor.at + length
     if (!(data <= end) || text.decode(wasm.subarray(cursor.at, data)) !== CORE_SECTION) continue
     try {
-      const found = JSON.parse(text.decode(wasm.subarray(data, end))) as Partial<CoreStamp>
-      return typeof found?.rustc === 'string' ? { rustc: found.rustc, wasmOpt: found.wasmOpt ?? null, optFlags: found.optFlags ?? null } : null
+      const { rustc, wasmOpt = null, optFlags = null } = (JSON.parse(text.decode(wasm.subarray(data, end))) ?? {}) as Record<string, unknown>
+      return word(rustc) && (wasmOpt === null || word(wasmOpt)) && (optFlags === null || word(optFlags)) ? { rustc, wasmOpt, optFlags } : null
     } catch { return null }
   }
   return null
@@ -110,7 +113,8 @@ export async function coreBuildOf(wasm: Uint8Array<ArrayBuffer>): Promise<CoreBu
   }
 }
 
-/** The core this page's workers load (the same address, so it comes from the HTTP cache), or null when it cannot be had. */
+/** The core at the address this page's workers load it from (so it comes from the HTTP cache), or null when it cannot
+ * be had. A shared page passes the pinned address it compiled. A later dev `recore` is not followed. */
 export async function loadCoreBuild(url: URL | string = new URL('./core.wasm', import.meta.url)): Promise<CoreBuild | null> {
   try {
     const response = await fetch(url)

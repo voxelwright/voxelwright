@@ -1083,6 +1083,7 @@ test('a core with no stamp, or bytes that are no whole module, say nothing they 
   assert.equal(readStamp(new TextEncoder().encode('<!doctype html>')), null)
   const stamped = stampCore(TINY, STAMP)
   for (let n = 0; n < stamped.length; n++) assert.equal(readStamp(stamped.subarray(0, n)), null, `cut to ${n} bytes`)
+  for (const bad of [{ rustc: 7 }, { ...STAMP, wasmOpt: { foo: 12 } }, { ...STAMP, optFlags: 7 }, { ...STAMP, rustc: 'r'.repeat(301) }]) assert.equal(readStamp(stampCore(TINY, bad)), null, JSON.stringify(bad).slice(0, 60))
   const plain = await coreBuildOf(TINY)
   assert.deepEqual([plain.rustc, plain.wasmOpt, plain.optFlags, plain.bytes], [null, null, null, TINY.length])
 })
@@ -1120,6 +1121,28 @@ test('the largest function is measured, so a build can refuse a swollen one (#19
   assert.equal(largestFunction(TINY), 4)
   assert.equal(largestFunction(stampCore(TINY, STAMP)), 4)
   assert.equal(largestFunction(TINY.subarray(0, 20)), 0)
+})
+
+test('a boot-recovery report waits for the core it names (#1924)', async t => {
+  const build = await coreBuildOf(stampCore(TINY, STAMP))
+  const storage = createMemStorage()
+  storage.setItem(CRASH_STORAGE_KEY, JSON.stringify({
+    v: 1, sessionId: 's-dead', release: 'prevsha', startedAt: Date.now() - 8000, at: Date.now() - 2000,
+    uptimeS: 6, seq: 3, clean: false, mode: 'foot', pos: [1, 1, 1], cell: [10, 10, 10], street: 'Hyde St',
+    ui: { settings: false, map: false, feedback: false, top: 'moving' },
+    perf: { frameMs: 16, gpuMs: 4, scale: 1, graphics: 'high' },
+    counts: { bodies: 0, debris: 0, loose: 0, fires: 0, smokeGrids: 0, smokeCells: 0, cars: 0, blasts: 0 },
+    memory: { pageWasm: 1024, moverWasm: 1024, makerWasm: [], totalWasm: 2048 },
+    events: [],
+  }))
+  const posted = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => { posted.push(JSON.parse(init.body)); return new Response('{}') })
+  const env = makeDeps({ storage, endpointBase: '', deferPeriodic: false, coreBuild: () => new Promise((resolve) => setTimeout(() => resolve(build), 60)) })
+  const rec = createRecorder(env.deps)
+  for (let i = 0; i < 100 && !posted.length; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+  rec.dispose()
+  assert.equal(posted[0]?.reason, 'unclean_exit')
+  assert.deepEqual(posted[0].meta.coreBuild, build)
 })
 
 const BUILT = new URL('../page/core.wasm', import.meta.url)

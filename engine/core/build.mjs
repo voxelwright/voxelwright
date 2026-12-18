@@ -75,9 +75,12 @@ const remap = () => {
   return ['--config', `target.wasm32-unknown-unknown.rustflags=${JSON.stringify(flags)}`]
 }
 
+// Settings that make cargo build something else from the same sources: with one set, nothing is kept or reused.
+const overridden = Object.keys(process.env).some((name) => /^(RUSTFLAGS|RUSTC|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_(RUSTFLAGS|RUSTC)|CARGO_PROFILE_\w+|CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS)$/.test(name))
+
 /** The key of what is committed under core/ and the compiler, or null when core/ has changes or git cannot say. */
 const key = () => {
-  if (args.includes('--no-cache')) return null
+  if (args.includes('--no-cache') || overridden) return null
   try {
     if (run('git', ['status', '--porcelain', '--', '.']) !== '') return null
     const tree = run('git', ['rev-parse', 'HEAD:./'])
