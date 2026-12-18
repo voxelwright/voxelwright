@@ -2,7 +2,7 @@
 // Keeps steady-state per-frame sampling allocation-free via pre-allocated Float32Array rings and hoisted stall handler.
 import type { GovernorFacts, RecorderDeps } from '../recorder.ts'
 import { r1, r2, type PushAnomalyFn, type PushEventFn, type RecorderProbe } from './shared.ts'
-import { blameWindow, firstUsesIn, STEER_DETAIL_MS, type FrameSample, type StallCulprit } from '../stall-blame.ts'
+import { blameWindow, culpritName, firstUsesIn, STEER_DETAIL_MS, type FrameSample, type StallCulprit } from '../stall-blame.ts'
 
 /** How far before a stall's gap a first use still counts, ms. */
 const FIRST_USE_LOOKBACK_MS = 1000
@@ -205,12 +205,15 @@ export function createTimingProbe(opts: TimingProbeOptions): TimingProbe {
       if (!frameLeads && lead && culprits.indexOf(lead) >= 4) culprits[3] = lead
       culprits.length = 4
     }
-    const culprit = frameLeads ? `frame ${longestLap}` : lead ? `${lead.kind} ${lead.name}` : 'unknown'
+    const culprit = frameLeads ? `frame ${longestLap}` : lead ? culpritName(lead) : 'unknown'
+    // (A worker's answer: what the worker ran for it and how long the step was out, beside what reading it cost here.)
+    const answer = !frameLeads && lead && 'workerMs' in lead
+      ? `, worker ran ${lead.workerMs} ms${lead.waitedMs === undefined ? '' : `, step out ${Math.round(lead.waitedMs)} ms`}` : ''
     const overlapMs = frameLeads ? longestMs : lead?.overlapMs
     opts.pushAnomaly(
       'frame_stall',
       'medium',
-      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${overlapMs !== undefined ? `${culprit} ${Math.round(overlapMs)} ms` : 'culprit unknown'})`,
+      `Frame stall ${Math.round(stallMs)} ms (gpu ${p.gpuMs.toFixed(1)} ms, bodies ${p.bodies}; ${overlapMs !== undefined ? `${culprit} ${Math.round(overlapMs)} ms${answer}` : 'culprit unknown'})`,
       {
         ...(frameGapMs > stallMs ? { frameGapMs: r1(frameGapMs) } : {}),
         behindLoader: opts.behindLoader?.(endMs - stallMs) ?? false,

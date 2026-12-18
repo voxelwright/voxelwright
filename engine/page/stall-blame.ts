@@ -61,6 +61,9 @@ const kinds = new Uint8Array(RING)
 const starts = new Float64Array(RING)
 const ends = new Float64Array(RING)
 const names: string[] = new Array<string>(RING).fill('')
+// Of a span that handles a worker's answer: what the worker says it ran, and how long the ask was out. NaN elsewhere.
+const workerTimes = new Float64Array(RING)
+const waitTimes = new Float64Array(RING)
 let head = 0
 let count = 0
 
@@ -71,6 +74,16 @@ export interface StallCulprit {
   readonly ms: number
   /** How much of it fell inside the gap, ms. */
   readonly overlapMs: number
+  /** For a `worker` span, which is the page's thread handling an answer: how long the worker itself ran for it, ms. */
+  readonly workerMs?: number
+  /** For the answer to a step: from the step being asked to its answer being read, ms. Far over `workerMs`, it sat unread. */
+  readonly waitedMs?: number
+}
+
+/** What a report calls a culprit. A `worker` span is the page's thread handling a worker's answer, and never the worker
+ *  running (which blocks no frame): one that says what the worker ran is named so, not to be read as the worker's time. */
+export function culpritName(c: { readonly kind: string; readonly name: string; readonly workerMs?: number }): string {
+  return c.kind === 'worker' && c.workerMs !== undefined ? `main-thread ${c.name} answer` : `${c.kind} ${c.name}`
 }
 
 // Optional lossless observer for a measured impact sequence. The ordinary
@@ -115,14 +128,17 @@ export function afterEffect(name: string, ready: Promise<void>, run: () => void)
   }).finally(() => { pendingEffects-- })
 }
 
-/** Notes that `name` of `kind` was busy from `startMs` to `endMs` (`performance.now()` times). */
-export function noteBusy(kind: BusyKind, name: string, startMs: number, endMs: number): void {
+/** Notes that `name` of `kind` was busy from `startMs` to `endMs` (`performance.now()` times). `workerMs` and `waitedMs`
+ *  are `StallCulprit`'s, for a span that handles a worker's answer. */
+export function noteBusy(kind: BusyKind, name: string, startMs: number, endMs: number, workerMs = NaN, waitedMs = NaN): void {
   if (!(endMs >= startMs) || !Number.isFinite(startMs)) return
   if (kind === 'edit') editObserver?.(name, startMs, endMs)
   kinds[head] = KINDS.indexOf(kind)
   starts[head] = startMs
   ends[head] = endMs
   names[head] = name
+  workerTimes[head] = workerMs
+  waitTimes[head] = waitedMs
   head = head + 1 === RING ? 0 : head + 1
   if (count < RING) count++
 }
@@ -154,7 +170,12 @@ export function blameWindow(fromMs: number, toMs: number, max = 4, minMs = 1): S
     }
     const overlap = Math.min(e, toMs) - Math.max(s, fromMs)
     if (overlap < minMs) continue
-    out.push({ kind: KINDS[kinds[i]], name: names[i], ms: Math.round((e - s) * 10) / 10, overlapMs: Math.round(overlap * 10) / 10 })
+    const worker = workerTimes[i], waited = waitTimes[i]
+    out.push({
+      kind: KINDS[kinds[i]], name: names[i], ms: Math.round((e - s) * 10) / 10, overlapMs: Math.round(overlap * 10) / 10,
+      ...(Number.isFinite(worker) ? { workerMs: Math.round(worker * 10) / 10 } : {}),
+      ...(Number.isFinite(waited) ? { waitedMs: Math.round(waited * 10) / 10 } : {}),
+    })
   }
   out.sort((a, b) => b.overlapMs - a.overlapMs)
   if (out.length > max) out.length = max

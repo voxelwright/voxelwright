@@ -571,6 +571,86 @@ await check('#1924: no order of late answers and long frames draws a heading pas
   assert.ok(result.told.every((over) => over < 0.1), JSON.stringify(result))
 })
 
+// A phone's mover holds a car's pose horizon to five steps (41.7 ms) less the step it still owes. Answers two frames apart are older
+// than that, so both frames were drawn at the horizon: the heading stood for a frame and then went round a whole answer (#1924,
+// `yaw-snap` 6.67 degrees at 2.6 km/h). The turns are the recorded ones, the frame an answer comes in half as long as the next.
+const cappedTurn = ({ turns, late = 0, struck = false, pace = 1 }) => runFreshWorkerProbe(ridingBridge + `
+    bridge.moving.set(car.id, piece)
+    pace = ${pace}
+    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), DEG = 180 / Math.PI
+    const turns = ${JSON.stringify(turns)}, out = [], blow = [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0]
+    let now = 0, yaw = 0, x = 500
+    const draw = (ms) => { bridge.drawAhead(now += ms); out.push({ now, yaw: heading(piece.rot) }); bridge.fallOn(ms / 1000) }
+    const hear = (turn, hit) => {
+      yaw += turn / DEG
+      x += 7.2 * 0.04
+      const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
+      f[3] = x; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
+      const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...(hit ? blow : [])), drawMoves: moves.slice(), poseHorizon: 5 / 120 - 0.004, simDt: Math.min(0.04, 0.05 * pace)}})
+    }
+    draw(16.7)
+    turns.forEach((turn, i) => {
+      hear(turn, ${struck} && i === turns.length - 1)
+      draw(16.7)
+      draw(33.3)
+    })
+    const end = out.length
+    for (let i = 0; i < ${late}; i++) draw(33.3)
+    // As \`yaw-snap\` (playtest-action-slice-lib.mjs) reads them: off where the last frame's rate put it, in degrees.
+    const snaps = out.slice(12, end).map((b, i) => {
+      const p = out[i + 10], a = out[i + 11]
+      return Math.abs(wrap(b.yaw - a.yaw) - wrap(a.yaw - p.yaw) / (a.now - p.now) * (b.now - a.now)) * DEG
+    })
+    console.log(JSON.stringify({
+      snap: Math.max(...snaps),
+      steps: out.slice(end - 6, end).map((b, i) => wrap(b.yaw - out[end - 7 + i].yaw) * DEG),
+      past: wrap(out.at(-1).yaw - yaw) * DEG,
+      held: ${late} ? wrap(out.at(-1).yaw - out.at(-2).yaw) * DEG : null,
+    }))
+    process.exit(0)
+  `)
+const RECORDED_TURNS = [-3, -3, -3, -3, -3, -3, -3, -2.92, -3.34, -2.43, -3, -3]
+
+await check('#1924: a phone car turning at 2.6 km/h is drawn turning on between answers that come every other frame', () => {
+  const result = cappedTurn({ turns: RECORDED_TURNS })
+  assert.ok(result.snap < 1, 'the heading stands and jumps ' + JSON.stringify(result))
+  assert.ok(result.steps.every((step) => step < -0.3), 'a frame with no answer draws no turn ' + JSON.stringify(result))
+  // Slow motion: the solver keeps up with what little time there is, and it turns as evenly.
+  const slow = cappedTurn({ turns: RECORDED_TURNS, pace: 0.15 })
+  assert.ok(slow.snap < 1, JSON.stringify(slow))
+})
+
+await check('#1924: a capped car is not drawn on past one more step when answers stop, and a knock is not drawn on', () => {
+  const steady = Array(12).fill(-3)
+  const late = cappedTurn({ turns: steady, late: 8 })
+  // The horizon's 37.7 ms and one more step of 40 ms past what was last said: under two steps, then held.
+  assert.ok(late.past < 0 && late.past > -6.01 && Math.abs(late.held) < 1e-6, JSON.stringify(late))
+  const knocked = cappedTurn({ turns: steady, struck: true })
+  const [last, after] = knocked.steps.slice(-2)
+  assert.ok(Math.abs(after) < 0.01, 'a struck car is drawn on past the horizon ' + JSON.stringify({ last, after, knocked }))
+})
+
+// The span the recorder blames a stall on carries what the worker ran and how long the step was out, past a blast's answer
+// that restarts the watchdog's clock between them (#1924).
+await check('#1924: a mover answer is noted with the worker\'s own time and how long its step was out', () => {
+  const result = runFreshWorkerProbe(ridingBridge + `
+    const { blameWindow } = await import('./page/stall-blame.ts')
+    const wait = (ms) => { const until = performance.now() + ms; while (performance.now() < until); }
+    bridge.fallOn(1 / 60)
+    wait(20)
+    const answer = (more) => bridge.mover.onmessage({ data: { age: bridge.moverAge, ms: 13.7, burning: 0, flowing: false, words: new Uint32Array(0), get bodies() { wait(3); return 1 }, ...more } })
+    bridge.waiting++
+    answer({ released: true })
+    answer({ step: true, simDt: 1 / 60 })
+    console.log(JSON.stringify(blameWindow(0, performance.now(), 8).filter((c) => c.name === 'mover')))
+    process.exit(0)
+  `)
+  const step = result.find((c) => c.waitedMs !== undefined), blast = result.find((c) => c.waitedMs === undefined)
+  assert.ok(step && blast && step.workerMs === 13.7 && blast.workerMs === 13.7, JSON.stringify(result))
+  assert.ok(step.waitedMs >= 23, 'the wait is counted from the ask ' + JSON.stringify(result))
+})
+
 // Another car got into: until a step of its own has been heard, nothing is known of what it touches or how it was turning.
 await check('#1924: a car just got into is drawn no further round than any other until its own step is heard', () => {
   const result = runFreshWorkerProbe(ridingBridge + `

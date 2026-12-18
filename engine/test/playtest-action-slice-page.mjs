@@ -15,6 +15,9 @@ export function inPage(route) {
   // Furthest (cells) a wall is taken from; a car this near where it was is the same car; a charge at a car lands this
   // near it.
   const PICK_FAR = 900, CAR_MOVED = 150, CAR_SPAN = 60
+  // Where (cells along the street from the feet, behind them when negative) a car is set down to aim at, the next when one
+  // gets none. The first is only a cell or two over `ROCKET_MIN` once the car has settled.
+  const SPARE_AT = [160, 200, -200]
   // How far over the feet and behind them the eye looks from on foot (person.ts), and how high up a car's side is.
   const CAR_SIDE = 8
   const e = () => globalThis.engine
@@ -271,13 +274,22 @@ export function inPage(route) {
     }
     const farWalls = () => found.filter((w) => w.far >= CHARGE_MIN && !w.tried)
     await sweep(() => farWalls().length >= 2 && cars.length + found.length >= 4, [[0.12, 32], [0.2, 16], [0.05, 16]])
-    /** A car set down ahead to aim at, where the traffic offers none. */
+    const spot = (along) => (along < 0 ? `${-along} cells behind` : `${along} cells ahead`)
+    let spares = 0
+    /** A car set down along the street to aim at, where the traffic offers none: at the next place not yet tried, or null
+     *  when there is none left. What gave none is noted. */
     const spareCar = async () => {
-      mark('setup', 1500, true)
-      const spare = await setDown(at[0] + ux * 160, at[2] + uz * 160)
-      await sleep(1000)
-      const w = spare && where(spare)
-      return w ? { kind: 'car', thing: spare, at: [w.at[0], w.at[2]], far: Math.hypot(w.at[0] - at[0], w.at[2] - at[2]) } : null
+      while (spares < SPARE_AT.length) {
+        const along = SPARE_AT[spares++], from = feet()
+        mark('setup', 1500, true)
+        const thing = await setDown(from[0] + ux * along, from[2] + uz * along)
+        if (!thing) { slice.notes.push(`no spare car ${spot(along)}: setDown got none summoned`); continue }
+        await sleep(1000)
+        const w = where(thing)
+        if (!w) { slice.notes.push(`no spare car ${spot(along)}: where did not find the one set down`); continue }
+        return { kind: 'car', thing, along, at: [w.at[0], w.at[2]], far: Math.hypot(w.at[0] - from[0], w.at[2] - from[2]) }
+      }
+      return null
     }
     if (!cars.length) {
       const spare = await spareCar()
@@ -323,6 +335,9 @@ export function inPage(route) {
       return { yaw: yawTo(now[0], now[2]), pitch: Math.atan2(rise, far), at: target.at, far }
     }
     const fired = [], tools = [], landed = []
+    // Why the last shot asked for was not fired.
+    let refused = ''
+    const refuse = (why) => { refused = why; return false }
     // Each tool is confirmed by its own record, so one's late blast cannot count for the other: the rocket's blast
     // count, read once none is in the air, and for the Big charge a new strike of its own radius (32).
     const rocket = () => eng.combat?.state().rocket ?? null
@@ -332,26 +347,28 @@ export function inPage(route) {
       const least = tool === 'Rocket' ? ROCKET_MIN : CHARGE_MIN
       if (tool !== holding) await take(tool)
       let way = aimAt(tool, target, least)
-      if (!way) return false
+      const lost = () => refuse(`it was gone, or under ${least} cells off`)
+      if (!way) return lost()
       await aim(way.yaw, way.pitch)
       let hit = await look()
       // (A car has driven on while the view turned: once more after it.)
       if (target.kind === 'car') {
         way = aimAt(tool, target, least)
-        if (!way) return false
+        if (!way) return lost()
         await aim(way.yaw, way.pitch, 250)
         hit = await look()
       }
       // Judged as it is fired: the shot goes off where this look lands. With no feet or no distance there is no saying
       // how far that is, and a charge is not fired on a guess.
-      if (!eng.me.feet) return false
+      if (!eng.me.feet) return refuse('the player had no feet')
       const far = hit ? reach(hit.t) : null
-      if (tool === 'Big charge' && !(far >= CHARGE_MIN)) return false
-      if (far !== null && !(far >= least)) return false
+      const met = () => (far === null ? 'the look met nothing' : `the look met ${Math.round(far)} cells off`)
+      if (tool === 'Big charge' && !(far >= CHARGE_MIN)) return refuse(met())
+      if (far !== null && !(far >= least)) return refuse(met())
       // Aimed at is what the look can have met: a wall's own stuff; for a car, nothing in the way short of it, and for
       // a charge the ground or the car there.
-      if (target.kind === 'wall' && !(hit && walls.has(hit.material))) return false
-      if (target.kind === 'car' && !(far >= way.far - CAR_SPAN && (tool === 'Rocket' || far <= way.far + CAR_SPAN))) return false
+      if (target.kind === 'wall' && !(hit && walls.has(hit.material))) return refuse('the look met no wall')
+      if (target.kind === 'car' && !(far >= way.far - CAR_SPAN && (tool === 'Rocket' || far <= way.far + CAR_SPAN))) return refuse(`${met()}, the car ${Math.round(way.far)}`)
       mark('rocket', 1500)
       const before = tool === 'Rocket' ? rocket()?.blasts ?? null : strikes()
       const stood = feet()
@@ -373,20 +390,24 @@ export function inPage(route) {
       return true
     }
     // (A Rocket whose target has gone takes the next of its kind, then whatever there is, and the street last. A car's
-    // takes every car there is and then one set down ahead before anything else: the slice must aim one at a car.)
+    // takes every car there is and then those set down along the street before anything else: the slice must aim one at a car.)
     for (const first of shots) {
       const next = () => [first, ...nearest.filter((t) => !shots.includes(t)).sort((a, b) => (a.kind !== first.kind) - (b.kind !== first.kind))].filter((t) => !t.tried)
       const oneOf = async (targets) => {
-        for (const target of targets) if (await shoot('Rocket', target)) return true
+        for (const target of targets) {
+          if (await shoot('Rocket', target)) return true
+          if (target.along !== undefined) slice.notes.push(`no Rocket at the spare car ${spot(target.along)}: ${refused}`)
+        }
         return false
       }
       let shot = false
       if (first.kind === 'car') {
         // (Every car, the one the other Rocket was to take included.)
         shot = await oneOf([first, ...nearest.filter((t) => t !== first && t.kind === 'car')].filter((t) => !t.tried))
-        if (!shot && !fired.includes('car')) {
+        while (!shot && !fired.includes('car')) {
           const spare = await spareCar()
-          if (spare) shot = await shoot('Rocket', spare)
+          if (!spare) break
+          shot = await oneOf([spare])
         }
       }
       if (!shot && !(await oneOf(next()))) await shoot('Rocket', street(fired.length))
