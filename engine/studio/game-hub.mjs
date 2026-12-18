@@ -21,6 +21,13 @@ export const DEFAULT_CAPTURES_DIR = join(homedir(), '.village', 'engine', 'studi
 export const DEFAULT_TURN_IDLE_MS = 90_000
 /** Default idle time (ms) before an unused headless session is closed outright (VW_STUDIO_IDLE_MS). */
 export const DEFAULT_SESSION_IDLE_MS = 10 * 60_000
+/** How long a resuming session waits for a GPU turn: less than the MCP proxy waits for its call (mcp.mjs, 11 min). */
+export const DEFAULT_RESUME_WAIT_MS = 9 * 60_000
+/** How long past that the hub gives up itself, so that kit.mjs `turn()` normally speaks first and names the holders. */
+const RESUME_GRACE_MS = 2000
+/** How long an unpaused page has to answer that it is drawing again. */
+const UNPAUSE_DEADLINE_MS = 5000
+const UNCONFIRMED_UNPAUSE = 'could not confirm that the page resumed drawing'
 
 const parseIdleEnv = (raw, fallback) => {
   if (raw === undefined || raw === '') return fallback
@@ -363,6 +370,7 @@ export class GameSessionHub {
   #nextReqId = 1
   #turnIdleMs
   #idleMs
+  #resumeWaitMs
   #idleTimer = null
   #loadRuntime
   #now
@@ -371,8 +379,10 @@ export class GameSessionHub {
    * - `turnIdleMs`: a headless session with no tool call for this long pauses rendering and gives its GPU turn back
    *   (engine/test/kit.mjs), re-acquiring a turn automatically on the next call (`VW_STUDIO_TURN_IDLE_MS`, default
    *   90 s; 0 disables turn-idle release).
-   * - `idleMs`: a headless session nobody has asked anything of for this long is closed outright (`VW_STUDIO_IDLE_MS`,
-   *   default 10 min; 0 disables hard-close). Dead browsers/pages are always reaped immediately.
+   * - `idleMs`: a headless session nobody has asked anything of for this long is closed outright, whatever is still
+   *   running on it (`VW_STUDIO_IDLE_MS`, default 10 min; 0 disables hard-close). Dead browsers/pages are always reaped
+   *   immediately.
+   * - `resumeWaitMs`: how long a paused session's next call waits for a GPU turn before it fails.
    */
   constructor({
     capturesDir = DEFAULT_CAPTURES_DIR,
@@ -381,6 +391,7 @@ export class GameSessionHub {
     secret = null,
     turnIdleMs = parseIdleEnv(process.env.VW_STUDIO_TURN_IDLE_MS, DEFAULT_TURN_IDLE_MS),
     idleMs = parseIdleEnv(process.env.VW_STUDIO_IDLE_MS, DEFAULT_SESSION_IDLE_MS),
+    resumeWaitMs = DEFAULT_RESUME_WAIT_MS,
     loadRuntime = loadHeadlessRuntime,
     now = () => Date.now(),
   } = {}) {
@@ -390,6 +401,7 @@ export class GameSessionHub {
     this.#secret = secret
     this.#turnIdleMs = turnIdleMs
     this.#idleMs = idleMs
+    this.#resumeWaitMs = resumeWaitMs
     this.#loadRuntime = loadRuntime
     this.#now = now
   }
@@ -472,32 +484,45 @@ export class GameSessionHub {
     this.#emit({ type: 'session.idleClosed', sessionId: record.sessionId, idleMs, reason })
   }
 
+  /** Unpauses the page. True only if it answered, in time, that it is drawing again (`engine.resting === false`). */
   async #unpauseHeadlessPage(record) {
     const page = record.headless?.page
-    if (!page || typeof page.evaluate !== 'function') return
-    await page.evaluate(async () => {
-      const e = globalThis.engine
-      if (!e) return
-      if (typeof e.pause === 'function') e.pause(false)
-      else e.resting = false
-      if (typeof requestAnimationFrame !== 'function') return
-      if (typeof e.frames !== 'number') {
-        await new Promise((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r() }) })
-        return
-      }
-      const before = e.frames
-      await new Promise((r) => {
-        let done = false
-        const finish = () => { if (!done) { done = true; clearTimeout(t); r() } }
-        const t = setTimeout(finish, 500)
-        const tick = () => {
-          if (done) return
-          if (e.frames > before) finish()
-          else requestAnimationFrame(tick)
-        }
-        requestAnimationFrame(tick)
-      })
-    })
+    if (!page || typeof page.evaluate !== 'function') return false
+    let timer = null
+    try {
+      const resumed = await Promise.race([
+        page.evaluate(async () => {
+          const e = globalThis.engine
+          if (!e) return false
+          if (typeof e.pause === 'function') e.pause(false)
+          else e.resting = false
+          if (typeof requestAnimationFrame !== 'function') return e.resting === false
+          if (typeof e.frames !== 'number') {
+            await new Promise((r) => { const t = setTimeout(r, 100); requestAnimationFrame(() => { clearTimeout(t); r() }) })
+            return e.resting === false
+          }
+          const before = e.frames
+          await new Promise((r) => {
+            let done = false
+            const finish = () => { if (!done) { done = true; clearTimeout(t); r() } }
+            const t = setTimeout(finish, 500)
+            const tick = () => {
+              if (done) return
+              if (e.frames > before) finish()
+              else requestAnimationFrame(tick)
+            }
+            requestAnimationFrame(tick)
+          })
+          return e.resting === false
+        }),
+        new Promise((resolve) => { timer = setTimeout(() => resolve(false), UNPAUSE_DEADLINE_MS) }),
+      ])
+      return resumed === true
+    } catch {
+      return false
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
   }
 
   /**
@@ -506,7 +531,7 @@ export class GameSessionHub {
    */
   async #pauseHeadlessForIdle(record) {
     const h = record.headless
-    if (!h || h.turnState !== 'active' || record.inFlight > 0 || h.spawning) return
+    if (!h || h.turnState !== 'active' || record.inFlight > 0 || record.recording || h.spawning) return
     h.turnState = 'pausing'
     const p = (async () => {
       const page = h.page
@@ -528,7 +553,14 @@ export class GameSessionHub {
             }
             const done = e.gpu?.device?.queue?.onSubmittedWorkDone?.()
             if (done) {
-              await Promise.race([Promise.resolve(done).catch(() => {}), new Promise((r) => setTimeout(r, 2000))])
+              // The turn goes back only once the submitted work has drained: a failure or a wait too long is no drain.
+              let timer = null
+              const undrained = await Promise.race([
+                Promise.resolve(done).then(() => null, (err) => `submitted GPU work failed to drain: ${err?.message ?? err}`),
+                new Promise((r) => { timer = setTimeout(() => r('submitted GPU work did not drain within 4 s'), 4000) }),
+              ])
+              clearTimeout(timer)
+              if (undrained) return { ok: false, wasPaused, reason: undrained }
             }
             await new Promise((r) => {
               if (typeof requestAnimationFrame !== 'function') { r(); return }
@@ -539,7 +571,7 @@ export class GameSessionHub {
             return { ok: pausedNow, wasPaused, reason: pausedNow ? null : 'engine.resting remained false after pause' }
           }),
           new Promise((resolve) => {
-            timer = setTimeout(() => resolve({ ok: false, reason: 'timed out pausing idle page' }), 5000)
+            timer = setTimeout(() => resolve({ ok: false, reason: 'timed out pausing idle page' }), 8000)
           }),
         ]).finally(() => { if (timer) clearTimeout(timer) })
       } catch (err) {
@@ -552,8 +584,15 @@ export class GameSessionHub {
         return
       }
       if (record.inFlight > 0) {
-        if (!pauseResult.wasPaused) await withTimeout(this.#unpauseHeadlessPage(record), 2000)
-        if (h.turnState === 'pausing') h.turnState = 'active'
+        if (!pauseResult.wasPaused) {
+          const resumed = await this.#unpauseHeadlessPage(record)
+          if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) return
+          if (!resumed) {
+            await this.#closeIdleSession(record, UNCONFIRMED_UNPAUSE, this.#turnIdleMs)
+            return
+          }
+        }
+        h.turnState = 'active'
         return
       }
       const release = h.releaseTurn
@@ -578,13 +617,15 @@ export class GameSessionHub {
     const h = record.headless
     if (!h) return null
     for (;;) {
-      if (h.turnState === 'pausing') {
-        await h.turnTransition
-        continue
-      }
-      if (h.turnState === 'resuming') {
-        const res = await h.turnTransition
-        if (h.turnState === 'active') return res
+      if (h.turnState === 'pausing' || h.turnState === 'resuming') {
+        const transition = h.turnTransition
+        if (!transition) {
+          const reason = `left ${h.turnState} with nothing to finish it`
+          await this.#closeIdleSession(record, reason, this.#turnIdleMs)
+          throw new Error(`Game session "${record.sessionId}" was ${reason}, and is closed. Call game_session_spawn to start a new session.`)
+        }
+        const res = await transition
+        if (h.turnState === 'active') return res ?? null
         continue
       }
       if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record) {
@@ -600,14 +641,20 @@ export class GameSessionHub {
       h.turnState = 'resuming'
       const pausedAt = h.pausedAt ?? this.#now()
       const wasPausedBeforeIdle = Boolean(h.wasPausedBeforeIdle)
+      const abort = new AbortController()
+      h.abortResume = abort
       const p = (async () => {
         const waitStart = this.#now()
+        const gone = () => h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record
         let rawRelease
         try {
-          rawRelease = await h.acquireTurn({ mine: false })
+          rawRelease = await this.#waitForResumeTurn(h, abort)
         } catch (err) {
-          if (h.turnState === 'resuming') h.turnState = 'paused'
-          throw err
+          if (gone()) throw new Error(`Headless game session "${record.sessionId}" closed while waiting for a GPU turn.`)
+          h.turnState = 'paused'
+          throw new Error(`Headless game session "${record.sessionId}" got no GPU turn back, so the command did not run and the session stays paused: ${err instanceof Error ? err.message : err}. Call again later, or game_session_close.`)
+        } finally {
+          h.abortResume = null
         }
         let released = false
         const safeRelease = () => {
@@ -615,20 +662,26 @@ export class GameSessionHub {
           released = true
           rawRelease()
         }
-        if (h.turnState === 'closed' || this.#sessions.get(record.sessionId) !== record || this.#isHeadlessDead(record)) {
+        if (gone()) {
           safeRelease()
           throw new Error(`Headless game session "${record.sessionId}" closed while waiting for a GPU turn.`)
         }
+        // From here closeSession gives the turn back, once the browser is gone: a page that may be drawing keeps it.
         h.releaseTurn = safeRelease
+        if (this.#isHeadlessDead(record)) {
+          await this.closeSession(record.sessionId, { agentId: '*' }).catch(() => {})
+          this.#emit({ type: 'session.deadClosed', sessionId: record.sessionId })
+          throw new Error(`Headless game session "${record.sessionId}" died (browser or page closed) while waiting for a GPU turn. Call game_session_spawn to start a new session.`)
+        }
         const turnWaitMs = Math.max(0, Math.round(this.#now() - waitStart))
         const pausedMs = Math.max(0, Math.round(this.#now() - pausedAt))
-        try {
-          if (!wasPausedBeforeIdle) await this.#unpauseHeadlessPage(record)
-        } catch (err) {
-          h.releaseTurn = null
-          safeRelease()
-          if (h.turnState === 'resuming') h.turnState = 'paused'
-          throw err
+        if (!wasPausedBeforeIdle) {
+          const resumed = await this.#unpauseHeadlessPage(record)
+          if (gone()) throw new Error(`Headless game session "${record.sessionId}" closed while resuming. Call game_session_spawn to start a new session.`)
+          if (!resumed) {
+            await this.#closeIdleSession(record, UNCONFIRMED_UNPAUSE, this.#turnIdleMs)
+            throw new Error(`Game session "${record.sessionId}" was closed: ${UNCONFIRMED_UNPAUSE}. Call game_session_spawn to start a new session.`)
+          }
         }
         h.turnState = 'active'
         h.pausedAt = null
@@ -650,6 +703,29 @@ export class GameSessionHub {
     }
   }
 
+  /**
+   * Waits in line for a turn for at most `resumeWaitMs`, or until `abort` fires (closeSession). kit.mjs `turn()` takes
+   * both and leaves the line itself; the deadline and a late grant's release are kept here too, for an older kit
+   * loaded from the main checkout (loadHeadlessRuntime), which knows neither.
+   */
+  async #waitForResumeTurn(h, abort) {
+    const { signal } = abort
+    let timer = null
+    const stopped = new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      timer = setTimeout(() => abort.abort(new Error(`waited ${fmtDurationMs(this.#resumeWaitMs)} for a GPU turn and gave up`)), this.#resumeWaitMs + RESUME_GRACE_MS)
+    })
+    const grant = (async () => h.acquireTurn({ mine: false, waitMs: this.#resumeWaitMs, signal }))()
+    try {
+      return await Promise.race([grant, stopped])
+    } catch (err) {
+      grant.then((release) => release?.(), () => {})
+      throw err
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
   /** Runs one idle/liveness sweep across headless sessions; returns once any triggered pause/close transitions settle. */
   async checkIdle() {
     const now = this.#now()
@@ -664,12 +740,14 @@ export class GameSessionHub {
         )
         continue
       }
-      if (s.inFlight > 0 || s.headless?.spawning || s.headless?.turnState === 'resuming') continue
+      // The hard close applies whatever is in flight: a call that never returns must not hold a turn for ever.
       if (this.#idleMs > 0 && s.lastUsedAt && now - s.lastUsedAt >= this.#idleMs) {
         s.lastUsedAt = 0
         tasks.push(this.#closeIdleSession(s, `idle for ${fmtDurationMs(this.#idleMs)}`, this.#idleMs))
         continue
       }
+      // Only the pause waits while the session is in use: a call, its launch, its resume or a recording.
+      if (s.inFlight > 0 || s.recording || s.headless?.spawning || s.headless?.turnState === 'resuming') continue
       if (this.#turnIdleMs > 0 && s.headless?.turnState === 'active' && s.lastUsedAt && now - s.lastUsedAt >= this.#turnIdleMs) {
         tasks.push(this.#pauseHeadlessForIdle(s).catch(() => {}))
       }
@@ -965,7 +1043,14 @@ export class GameSessionHub {
             imageMimeType: 'image/png',
           }
         }
-        const result = await this.#sendCommand(record, op, params, timeoutMs)
+        let result
+        try {
+          result = await this.#sendCommand(record, op, params, timeoutMs)
+        } finally {
+          if (op === 'recordStop') record.recording = false
+        }
+        // A page that records must go on drawing until `recordStop`, however long the agent takes to ask.
+        if (op === 'recordStart') record.recording = true
         if (op === 'assert' && !record.diagnostics && result && typeof result === 'object') {
           const unsupported = []
           if (params.noPageErrors) unsupported.push('noPageErrors')
@@ -1402,6 +1487,7 @@ export class GameSessionHub {
       throw new GameControlInterruptedError('Cannot close a headless session owned by another agent.', 'agentMismatch')
     }
     if (record.headless) record.headless.turnState = 'closed'
+    record.headless?.abortResume?.abort(new Error('session closed'))
     this.#sessions.delete(sessionId)
     try {
       await withTimeout(record.control.close(), 2000)

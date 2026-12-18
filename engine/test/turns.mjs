@@ -411,5 +411,26 @@ check(!!lentLost.lostNotified && !!lentLost.childErr && /lease .*?(was lost|expi
   check(idleHandover.resumedPaused === false && idleHandover.sessionResumed?.wasPaused === true && typeof idleHandover.sessionResumed?.turnWaitMs === 'number' && idleHandover.resumedFrames2 > idleHandover.resumedFrames1 && idleHandover.placesAfterResume === 2 && idleHandover.after === 0, `next call re-acquires turn, unpauses page (${idleHandover.resumedFrames1} -> ${idleHandover.resumedFrames2}), and reports sessionResumed`)
 }
 
+// A wait for a turn may be bounded (`waitMs`) or ended (`signal`): it then takes nothing, however soon one comes free
+// (a Studio session resuming, #1867).
+const bounded = run(`const holder = begin(\`await quiet(); console.log('ready'); setInterval(() => {}, 1000)\`)
+await ready(holder)
+let t0 = Date.now(), timedOut = null
+try { await within(turn({ mine: false, waitMs: 700 }), 8000) } catch (e) { timedOut = e.message }
+const tookMs = Date.now() - t0
+const abort = new AbortController()
+let ended = null, endedMs = null
+const waiting = turn({ mine: false, signal: abort.signal }).then(() => { ended = 'took' }, (e) => { ended = e.message; endedMs = Date.now() - t0 })
+await new Promise((r) => setTimeout(r, 700))
+t0 = Date.now(); abort.abort(new Error('closed'))
+await within(waiting, 3000)
+holder.kill(); await exited(holder)
+await new Promise((r) => setTimeout(r, 1200))
+let early = null
+try { await turn({ mine: false, signal: abort.signal }) } catch (e) { early = e.message }
+console.log(JSON.stringify({ holder: holder.pid, timedOut, tookMs, ended, endedMs, early, ours: ours() }))`, { ENGINE_TURN_WAIT: '20' })
+check(!!bounded.timedOut && bounded.timedOut.includes(`pid ${bounded.holder}`) && bounded.tookMs < 4000, `turn({ waitMs }) gives up before ENGINE_TURN_WAIT and names the holders (${bounded.tookMs} ms)`)
+check(bounded.ended === 'closed' && bounded.endedMs < 400 && bounded.early === 'closed' && bounded.ours === 0, `turn({ signal }) ends the wait at once with its reason and takes nothing afterwards (${bounded.ended}, ${bounded.endedMs} ms, ${bounded.ours} held)`)
+
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('turns: ok')

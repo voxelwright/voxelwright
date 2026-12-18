@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { EVERY, OUTSIDE_RUNNERS, covering, pick } from './changed.mjs'
 import * as kit from './kit.mjs'
-import { DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
+import { DEFAULT_RESUME_WAIT_MS, DEFAULT_TURN_IDLE_MS, GameSessionHub } from '../studio/game-hub.mjs'
 import { createMcpHandler } from '../studio/mcp.mjs'
 const { coreRerunPassed, coreTimingFailures, here } = kit
 
@@ -739,95 +739,133 @@ test('a mesh car registry change runs every gate test that reads it (#798 change
   for (const check of ['gates-geometry', 'gates-geometry-2', 'gates-lights']) assert.ok(covering(['engine/sf/gates/tyres.mjs']).names.has(check))
 })
 
-test('GameSessionHub pauses idle headless sessions to release GPU turns and resumes transparently on next MCP call (#1867)', async () => {
-  assert.equal(DEFAULT_TURN_IDLE_MS, 90_000)
+/**
+ * A hub over a mock page, turn and clock. `acquire(n, grant, options)` stands in for the n-th wait for a turn,
+ * `evaluate(kind, run)` for the page's `pause` and `unpause` evaluations, `reply(command)` for the page's answers.
+ */
+const makeMockSessionHarness = ({ pauseable = true, turnDelayMs = 0, initiallyPaused = false, idleMs = 0, resumeWaitMs, acquire, evaluate, reply } = {}) => {
+  let clock = 10_000
+  let turnsHeld = 0
+  let turnsAcquired = 0
+  let turnCalls = 0
+  let browser = null
+  const commands = []
+  const events = []
+  const engine = { resting: initiallyPaused, frames: 100, pause(on) { this.resting = Boolean(on) } }
+  const advanceFrame = () => { if (!engine.resting) engine.frames++ }
+  const hubRef = { current: null }
 
-  const makeMockSessionHarness = ({ pauseable = true, turnDelayMs = 0, initiallyPaused = false } = {}) => {
-    let clock = 10_000
-    let turnsHeld = 0
-    let turnsAcquired = 0
-    const engine = { resting: initiallyPaused, frames: 100, pause(on) { this.resting = Boolean(on) } }
-    const advanceFrame = () => { if (!engine.resting) engine.frames++ }
-    const hubRef = { current: null }
-
-    const loadRuntime = async () => ({
-      CHROME: {},
-      acquireGpuTurn: async () => {
-        if (turnDelayMs > 0) {
-          clock += turnDelayMs
-          await new Promise((r) => setTimeout(r, 15))
-        }
+  const loadRuntime = async () => ({
+    CHROME: {},
+    acquireGpuTurn: async (options) => {
+      const grant = () => {
         turnsHeld++
         turnsAcquired++
         let released = false
         return () => { if (!released) { released = true; turnsHeld-- } }
-      },
-      launchChrome: async () => {
-        const b = new EventEmitter()
-        b.isConnected = () => true
-        b.close = async () => {}
-        b.process = () => ({ kill() {} })
-        b.newContext = async () => ({
-          newPage: async () => {
-            const p = new EventEmitter()
-            p.isClosed = () => false
-            p.evaluate = async (fn) => {
-              if (!pauseable) return { ok: false, reason: 'no engine on page' }
+      }
+      turnCalls++
+      if (acquire) return acquire(turnCalls, grant, options)
+      if (turnDelayMs > 0) {
+        clock += turnDelayMs
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      return grant()
+    },
+    launchChrome: async () => {
+      const b = new EventEmitter()
+      browser = b
+      b.isConnected = () => true
+      b.close = async () => {}
+      b.process = () => ({ kill() {} })
+      b.newContext = async () => ({
+        newPage: async () => {
+          const p = new EventEmitter()
+          p.isClosed = () => false
+          p.evaluate = async (fn) => {
+            if (!pauseable) return { ok: false, reason: 'no engine on page' }
+            const run = async () => {
               globalThis.engine = engine
               try {
-                return typeof fn === 'function' ? await fn() : eval(fn)
+                return typeof fn === 'function' ? await fn() : await eval(fn)
               } finally {
                 delete globalThis.engine
               }
             }
-            p.goto = async (urlStr) => {
-              const sid = new URLSearchParams(new URL(urlStr).hash.slice(1)).get('session')
-              const ws = new EventEmitter()
-              ws.open = true
-              ws.sendJson = (m) => {
-                if (m.type === 'command') {
-                  queueMicrotask(() => {
-                    ws.emit('message', JSON.stringify({
-                      type: 'response',
-                      id: m.id,
-                      ok: true,
-                      result: { paused: engine.resting, frames: engine.frames },
-                    }))
-                  })
-                }
+            const source = String(fn)
+            const kind = source.includes('e.pause(true)') ? 'pause' : source.includes('e.pause(false)') ? 'unpause' : 'other'
+            return evaluate && kind !== 'other' ? evaluate(kind, run) : run()
+          }
+          p.goto = async (urlStr) => {
+            const sid = new URLSearchParams(new URL(urlStr).hash.slice(1)).get('session')
+            const ws = new EventEmitter()
+            ws.open = true
+            ws.sendJson = (m) => {
+              if (m.type === 'command') {
+                commands.push(m.op)
+                queueMicrotask(() => {
+                  ws.emit('message', JSON.stringify({
+                    type: 'response',
+                    id: m.id,
+                    ok: true,
+                    result: { paused: engine.resting, frames: engine.frames },
+                    ...reply?.(m),
+                  }))
+                })
               }
-              ws.close = () => { ws.open = false; ws.emit('close') }
-              hubRef.current.attachSocket(ws, { sessionId: sid, kind: 'headless' })
-              ws.emit('message', JSON.stringify({ type: 'register', sessionId: sid, tools: [] }))
             }
-            return p
-          },
-          newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }),
-        })
-        return b
-      },
-    })
+            ws.close = () => { ws.open = false; ws.emit('close') }
+            hubRef.current.attachSocket(ws, { sessionId: sid, kind: 'headless' })
+            ws.emit('message', JSON.stringify({ type: 'register', sessionId: sid, tools: [] }))
+          }
+          return p
+        },
+        newCDPSession: async () => ({ send: async () => {}, detach: async () => {} }),
+      })
+      return b
+    },
+  })
 
-    const hub = new GameSessionHub({
-      bridgeUrl: 'http://127.0.0.1:1',
-      secret: 'sec',
-      turnIdleMs: 5_000,
-      idleMs: 0,
-      now: () => clock,
-      loadRuntime,
-    })
-    hubRef.current = hub
-    const mcp = createMcpHandler(hub)
-    return {
-      hub,
-      mcp,
-      engine,
-      advanceFrame,
-      getTurnsHeld: () => turnsHeld,
-      getTurnsAcquired: () => turnsAcquired,
-      advanceClock: (ms) => { clock += ms },
-    }
+  const hub = new GameSessionHub({
+    bridgeUrl: 'http://127.0.0.1:1',
+    secret: 'sec',
+    turnIdleMs: 5_000,
+    idleMs,
+    ...(resumeWaitMs !== undefined ? { resumeWaitMs } : {}),
+    now: () => clock,
+    loadRuntime,
+  })
+  hubRef.current = hub
+  hub.onEvent((event) => events.push(event.type))
+  const mcp = createMcpHandler(hub)
+  /** Spawns a session on the mock page and returns its id. */
+  const spawn = async () => (await mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false })).structuredContent.sessionId
+  /** Spawns a session and lets it idle until it has paused and given its turn back. */
+  const spawnPaused = async () => {
+    const sid = await spawn()
+    clock += 6_000
+    await hub.checkIdle()
+    assert.equal(turnsHeld, 0)
+    return sid
   }
+  return {
+    hub,
+    mcp,
+    engine,
+    commands,
+    events,
+    spawn,
+    spawnPaused,
+    getBrowser: () => browser,
+    advanceFrame,
+    getTurnsHeld: () => turnsHeld,
+    getTurnsAcquired: () => turnsAcquired,
+    advanceClock: (ms) => { clock += ms },
+  }
+}
+
+test('GameSessionHub pauses idle headless sessions to release GPU turns and resumes transparently on next MCP call (#1867)', async () => {
+  assert.equal(DEFAULT_TURN_IDLE_MS, 90_000)
 
   // 1. Active session keeps turn; idle session pauses, frees turn, stays paused across game_session_list, and resumes transparently.
   {
@@ -917,6 +955,218 @@ test('GameSessionHub pauses idle headless sessions to release GPU turns and resu
     assert.equal(errRes.isError, true)
     assert.match(errRes.content[0].text, /closed while idle/i)
     assert.match(errRes.content[0].text, /game_session_spawn/)
+    await h.hub.closeAll()
+  }
+})
+
+/** Resolves `promise`, or fails after `ms` rather than hang where the code under test never settles. */
+const soon = async (promise, ms = 8_000) => {
+  let timer = null
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`still pending after ${ms} ms`)), ms) })])
+  } finally { clearTimeout(timer) }
+}
+const gate = () => {
+  let open
+  const closed = new Promise((r) => { open = r })
+  return { closed, open }
+}
+const nextTask = () => new Promise((r) => setTimeout(r, 10))
+
+test('idle turn review 1: a call that never returns, and a resume, are still hard-closed (#1867)', async () => {
+  const h = makeMockSessionHarness({ idleMs: 20_000 })
+  const sid = await h.spawn()
+  void h.mcp.callTool('game_eval', { sessionId: sid, expression: 'new Promise(() => {})' })
+  await nextTask()
+  h.advanceClock(6_000)
+  await h.hub.checkIdle()
+  assert.equal(h.getTurnsHeld(), 1, 'a running call keeps its turn past the 90 s pause')
+  assert.equal(h.engine.resting, false)
+  h.advanceClock(15_000)
+  await h.hub.checkIdle()
+  assert.equal(h.hub.getSession(sid), null)
+  assert.equal(h.getTurnsHeld(), 0)
+  await h.hub.closeAll()
+
+  const r = makeMockSessionHarness({ idleMs: 20_000, acquire: (n, grant) => (n === 1 ? grant() : new Promise(() => {})) })
+  const waiting = await r.spawnPaused()
+  const call = r.mcp.callTool('game_status', { sessionId: waiting })
+  await nextTask()
+  r.advanceClock(21_000)
+  await r.hub.checkIdle()
+  assert.equal(r.hub.getSession(waiting), null)
+  assert.equal((await soon(call)).isError, true)
+  await r.hub.closeAll()
+})
+
+test('idle turn review 2: a GPU drain that fails or never ends closes the session (#1867)', async () => {
+  for (const [drain, reason] of [
+    [() => Promise.reject(new Error('device lost')), /failed to drain: device lost/],
+    [() => new Promise(() => {}), /did not drain within 4 s/],
+  ]) {
+    const h = makeMockSessionHarness()
+    h.engine.gpu = { device: { queue: { onSubmittedWorkDone: drain } } }
+    const sid = await h.spawn()
+    h.advanceClock(6_000)
+    await h.hub.checkIdle()
+    assert.equal(h.hub.getSession(sid), null)
+    assert.equal(h.getTurnsHeld(), 0)
+    assert.match((await h.mcp.callTool('game_status', { sessionId: sid })).content[0].text, reason)
+    await h.hub.closeAll()
+  }
+})
+
+test('idle turn review 3: a recording session is not paused until recordStop returns or throws (#1867)', async () => {
+  for (const stop of [undefined, { ok: false, error: 'no frames' }]) {
+    const h = makeMockSessionHarness({ reply: (m) => (m.op === 'recordStop' ? stop : undefined) })
+    const sid = await h.spawn()
+    await h.mcp.callTool('game_record_start', { sessionId: sid })
+    h.advanceClock(95_000)
+    await h.hub.checkIdle()
+    assert.equal(h.getTurnsHeld(), 1)
+    assert.equal(h.engine.resting, false)
+    const stopped = await h.mcp.callTool('game_record_stop', { sessionId: sid })
+    assert.equal(Boolean(stopped.isError), Boolean(stop))
+    h.advanceClock(6_000)
+    await h.hub.checkIdle()
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
+  const h = makeMockSessionHarness({ idleMs: 20_000 })
+  const sid = await h.spawn()
+  await h.mcp.callTool('game_record_start', { sessionId: sid })
+  h.advanceClock(21_000)
+  await h.hub.checkIdle()
+  assert.equal(h.hub.getSession(sid), null, 'the hard close still applies to a recording')
+  await h.hub.closeAll()
+})
+
+test('idle turn review 4: an unpause that is not confirmed closes the session, its turn kept until then (#1867)', async () => {
+  // (a) A call arrives while the pause runs and the page does not unpause again.
+  {
+    const pausing = gate()
+    const h = makeMockSessionHarness({
+      evaluate: async (kind, run) => {
+        if (kind === 'unpause') return false
+        const res = await run()
+        await pausing.closed
+        return res
+      },
+    })
+    const sid = await h.spawn()
+    h.advanceClock(6_000)
+    const sweep = h.hub.checkIdle()
+    await nextTask()
+    const call = h.mcp.callTool('game_status', { sessionId: sid })
+    pausing.open()
+    await sweep
+    const res = await soon(call)
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /could not confirm that the page resumed/)
+    assert.equal(h.hub.getSession(sid), null)
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
+  // (b) On resume the unpause throws after the page unpaused, or never answers.
+  for (const answer of [() => Promise.reject(new Error('context destroyed')), () => new Promise(() => {})]) {
+    let heldAtClose = null
+    const h = makeMockSessionHarness({ evaluate: async (kind, run) => { const res = await run(); return kind === 'unpause' ? answer() : res } })
+    const sid = await h.spawnPaused()
+    h.getBrowser().close = async () => { heldAtClose = h.getTurnsHeld() }
+    const res = await soon(h.mcp.callTool('game_status', { sessionId: sid }))
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /could not confirm that the page resumed/)
+    assert.equal(h.hub.getSession(sid), null)
+    assert.equal(heldAtClose, 1, 'the page that may be drawing keeps its turn until the browser is gone')
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
+})
+
+test('idle turn review 5: death or close while resuming ends in a closed session (#1867)', async () => {
+  // (a) The browser dies while the session waits for a turn.
+  {
+    let h = null
+    h = makeMockSessionHarness({ acquire: (n, grant) => { if (n > 1) h.getBrowser().isConnected = () => false; return grant() } })
+    const sid = await h.spawnPaused()
+    assert.equal((await h.mcp.callTool('game_status', { sessionId: sid })).isError, true)
+    assert.equal(h.hub.getSession(sid), null)
+    assert.equal(h.getTurnsHeld(), 0)
+    assert.ok(h.events.includes('session.deadClosed'))
+    await h.hub.closeAll()
+  }
+  // (b) The session is closed while the unpause runs.
+  {
+    const unpausing = gate()
+    const h = makeMockSessionHarness({ evaluate: async (kind, run) => { const res = await run(); if (kind === 'unpause') await unpausing.closed; return res } })
+    const sid = await h.spawnPaused()
+    const record = h.hub.getSession(sid)
+    const call = h.mcp.callTool('game_status', { sessionId: sid })
+    await nextTask()
+    await h.mcp.callTool('game_session_close', { sessionId: sid })
+    unpausing.open()
+    assert.equal((await soon(call)).isError, true)
+    assert.equal(record.headless.turnState, 'closed')
+    assert.ok(!h.events.includes('session.turnResumed'))
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
+  // (c) A transition state with nothing to finish it throws instead of looping.
+  for (const state of ['pausing', 'resuming']) {
+    const h = makeMockSessionHarness()
+    const sid = await h.spawn()
+    const record = h.hub.getSession(sid)
+    record.headless.turnState = state
+    let reads = 0
+    // (A loop on a null transition never lets a timer fire: count its reads to end it.)
+    Object.defineProperty(record.headless, 'turnTransition', { get: () => { if (++reads > 1000) throw new Error('looped'); return null }, set: () => {} })
+    const res = await h.mcp.callTool('game_status', { sessionId: sid })
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /nothing to finish it/)
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
+})
+
+test('idle turn review 6: a resume waits a bounded time for a turn, and closing ends the wait (#1867)', async () => {
+  // Stands for a kit that ignores `waitMs` and `signal`: the grant comes when the test says.
+  const lateGrants = []
+  const asked = []
+  const acquire = (n, grant, options) => {
+    if (n === 1) return grant()
+    asked.push(options)
+    return new Promise((r) => { lateGrants.push(() => r(grant())) })
+  }
+  {
+    const h = makeMockSessionHarness({ resumeWaitMs: 100, acquire })
+    const sid = await h.spawnPaused()
+    const res = await soon(h.mcp.callTool('game_status', { sessionId: sid }))
+    assert.equal(res.isError, true)
+    assert.match(res.content[0].text, /did not run and the session stays paused/)
+    assert.equal(asked[0].waitMs, 100)
+    assert.equal(asked[0].signal.aborted, true)
+    assert.equal(h.hub.listSessions()[0].turnPaused, true)
+    lateGrants.shift()()
+    await nextTask()
+    assert.equal(h.getTurnsAcquired(), 2)
+    assert.equal(h.getTurnsHeld(), 0, 'a late grant goes straight back')
+    assert.deepEqual(h.commands, [], 'and the command does not run')
+    await h.hub.closeAll()
+  }
+  {
+    asked.length = 0
+    const h = makeMockSessionHarness({ acquire })
+    const sid = await h.spawnPaused()
+    const call = h.mcp.callTool('game_status', { sessionId: sid })
+    await nextTask()
+    assert.equal(asked[0].waitMs, DEFAULT_RESUME_WAIT_MS)
+    await h.mcp.callTool('game_session_close', { sessionId: sid })
+    const res = await soon(call, 1_000)
+    assert.match(res.content[0].text, /closed while waiting for a GPU turn/)
+    assert.equal(asked[0].signal.aborted, true)
+    lateGrants.shift()()
+    await nextTask()
+    assert.equal(h.getTurnsHeld(), 0)
     await h.hub.closeAll()
   }
 })
