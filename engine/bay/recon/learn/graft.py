@@ -1,0 +1,144 @@
+"""Put rebuilt entrances into a finished street and leave every other cell as it was (#1867).
+
+    graft.py BASE SOURCE OUT --entrances FORMS.json --dist DIST [--also E01:120-126 ...]
+
+BASE: a finished street.py folder. SOURCE: a folder holding, for the fronts with forms, the sheets entrance.py changed and the
+solids built from them. A build from changed sheets also moves things nobody asked it to (linings, braces, paint), so OUT is
+BASE's solids with only the cells of each labelled entrance taken from SOURCE: in the recess's columns, in the rows the
+sheet changed, from just before the wall line to the deepest of the old and new faces. A cell whose material stays is
+BASE's, and so is its paint; a new one takes the tint of the nearest BASE cell of its material. OUT is not street.py's
+output, and check_paints.py does not speak for it. Needs VW_RECON. Nothing here reads a photograph."""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import numpy as np
+from scipy.spatial import cKDTree
+
+import answer_cells as ac
+import build
+import cells
+import entrance
+
+NEAR = .35              # metres before the wall line and behind the deepest face that belong to an entrance
+PAINTED = (9, 10, 11, 12)       # the materials whose tint is a paint: wall, joinery, glass, metalwork
+
+
+def values(solid, xyz):
+    """The kind a solid holds at each position (solid coordinates), 0 for air. Later rows win, as pack.mjs lays them."""
+    low = xyz.min(0)
+    nx, ny, nz = xyz.max(0) - low + 1
+    box = np.zeros((ny, nz, nx), np.uint16)
+    runs = np.asarray(solid['runs'], np.int64).reshape(-1, 5)
+    rows = np.asarray(solid['guessed'], np.int64).reshape(-1, 6)
+    rows = np.concatenate([rows, np.c_[runs[:, :2], runs[:, 2], runs[:, 2] + 1, runs[:, 3:]]]) - np.r_[low[0], low[0], low[1], low[1], low[2], 0]
+    meets = (rows[:, 1] > 0) & (rows[:, 0] < nx) & (rows[:, 3] > 0) & (rows[:, 2] < ny) & (rows[:, 4] >= 0) & (rows[:, 4] < nz)
+    for x0, x1, y0, y1, z, kind in rows[meets].tolist():
+        box[max(y0, 0):y1, z, max(x0, 0):x1] = kind
+    x, y, z = (xyz - low).T
+    return box[y, z, x]
+
+
+def volume(f, base, forms, before, after, also=()):
+    """The positions that are an entrance's to change. `f`: the front's columns, `base`: its foot in the solid's rows,
+    `before` and `after`: the ground sheet without and with the entrances. `also`: spans of columns taken whole."""
+    h = len(before['kind'])
+    changed = (before['kind'] != after['kind']) | (before['out'] != after['out'])
+    col = cells.index(f.along)
+    out = []
+    spans = [(*entrance.cut(*q['outer']), q.get('depth', 0), False) for q in forms] + [(a, b, 1.5, True) for a, b in also]
+    for a, b, depth, whole in spans:
+        a, b = max(a, 0), min(b, changed.shape[1])
+        here = changed[:, a:b]
+        faces = [-int(s['out'][:, a:b][here].min()) for s in (before, after) if here.any()]
+        deep = max([depth, *(v / 10 for v in faces)])
+        for c in range(a, b):
+            rows = np.arange(h) if whole else h - 1 - np.flatnonzero(changed[:, c])          # from the foot
+            columns = f.xz[(col == c) & (f.d <= NEAR) & (f.d >= -deep - NEAR)]
+            if len(rows) and len(columns):
+                at = np.repeat(columns, len(rows), axis=0)
+                out.append(np.c_[at[:, 0], base + np.tile(rows, len(columns)), at[:, 1]])
+    return np.unique(np.concatenate(out), axis=0) if out else np.empty((0, 3), np.int64)
+
+
+def graft(solid, source, xyz):
+    """`solid` with the positions `xyz` as `source` has them, appended to its rows so nothing of its own is rewritten.
+    Returns (the new solid, the positions changed, their kinds)."""
+    if not len(xyz):
+        return solid, xyz, np.empty(0, np.int64)
+    old, new = values(solid, xyz).astype(np.int64), values(source, xyz).astype(np.int64)
+    change = (old != new) & ~((old != 0) & (old & 15 == new & 15))       # the same material keeps the cell and its paint
+    at, kind = xyz[change], new[change]
+    pad = np.array([8, 4, 8])
+    if len(at):
+        low, high = at.min(0) - pad, at.max(0) + pad
+        grid = np.stack(np.meshgrid(*(np.arange(a, b + 1) for a, b in zip(low, high)), indexing='ij'), -1).reshape(-1, 3)
+        near = values(solid, grid).astype(np.int64)
+        for material in PAINTED:
+            mine = (kind != 0) & (kind & 15 == material)
+            there = (near != 0) & (near & 15 == material)
+            if mine.any() and there.any():
+                kind[mine] = near[there][cKDTree(grid[there]).query(at[mine])[1]]
+    added = cells.runs(at.astype(np.int32), kind)
+    count = len(solid['runs']) // 5
+    made = dict(solid, runs=list(solid['runs']) + added.ravel().tolist(),
+                frontGuesses=list(solid.get('frontGuesses', [])) + list(range(count, count + len(added))))
+    return made, at, kind
+
+
+def sheet(folder, name):
+    with np.load(folder / f'{name}-0.npz') as z:
+        return dict(z)
+
+
+def street(base, source, out, forms, root, also):
+    """Write OUT's sheets, solids, tiles and names. Returns {front: cells changed}."""
+    out.mkdir(parents=True)
+    shutil.copytree(base / 'solids', out / 'solids')
+    shutil.copytree(base / 'names', out / 'names')
+    for path in base.glob('*.npz'):
+        shutil.copy(path, out)
+    said = {}
+    sea = int(cells.index(ac.bake.SEA))
+    for name, mine in forms.items():
+        front = json.loads((root / 'fronts' / f'{name}.json').read_text())
+        mass = next(m for m in front['masses'] if not m.get('slab'))
+        f = build.Front(mass['front'], front['origin'], front['along'], 3.5)
+        solid = json.loads((base / 'solids' / f'{name}.json').read_text())
+        other = json.loads((source / 'solids' / f'{name}.json').read_text())
+        xyz = volume(f, int(cells.index(mass['y'][0])) - sea, mine, sheet(base, name), sheet(source, name), also.get(name, ()))
+        made, at, _ = graft(solid, other, xyz)
+        (out / 'solids' / f'{name}.json').write_text(json.dumps(made, separators=(',', ':')))
+        shutil.copy(source / f'{name}-0.npz', out)
+        said[name] = len(at)
+    return said
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('base', type=Path)
+    parser.add_argument('source', type=Path)
+    parser.add_argument('out', type=Path)
+    parser.add_argument('--entrances', type=Path, required=True)
+    parser.add_argument('--dist', type=Path, required=True)
+    parser.add_argument('--also', action='append', default=[], metavar='ID:A-B', help='columns taken whole, for braces')
+    args = parser.parse_args()
+    also = {}
+    for item in args.also:
+        name, span = item.split(':')
+        also.setdefault(name, []).append(tuple(map(int, span.split('-'))))
+    root = Path(os.environ['VW_RECON'])
+    print('cells taken into each front', street(args.base, args.source, args.out, json.loads(args.entrances.read_text()), root, also))
+    import signs
+    recon = Path(__file__).resolve().parents[1]
+    pack = ['node', recon / 'pack.mjs', args.out / 'solids', args.dist, args.out / 'game']
+    subprocess.run(pack, check=True)
+    subprocess.run([*pack, '--check-skin'], check=True)
+    signs.seat(args.out, args.out / 'game', root)
+
+
+if __name__ == '__main__':
+    main()

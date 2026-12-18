@@ -15,7 +15,8 @@ A form, in metres along the strip and metres over its foot, as in labels.py:
                              one for both or {left, right}, null for a wall
     gate                     the fitted grille stays in front, and the leaf behind it is joinery no walk is cut through
     wide                     the pane over the leaf spans the whole recess
-    colour, frame_colour, light_colour   the leaf's, the frame's and the leaf's glass's paint. Everything else keeps the paint measured on this wall
+    colour, frame_colour, light_colour   the label's paints, carried along and not used: paint is held (#1867), so a leaf,
+                             a frame and a pane take what was measured on this front
 
 The foot is not a number: every part runs to the sheet's foot, and the installed pavement covers what is under it.
 
@@ -29,7 +30,6 @@ from scipy.ndimage import label
 
 import answer_cells as ac
 import cells
-import labels
 import leaves
 import pavement
 from sheets import KINDS
@@ -42,7 +42,6 @@ HIGH = 19               # cells over the pavement in which a leaf's foot is look
 RAIL = 3                # cells: the least solid foot under a light, or the pavement would swallow it
 KNEE = 9                # cells over the pavement up to which what stands before a leaf is in the way and not a part of it
 STRAY = 10              # cells beside the recess in which the reader's own door may have run over
-DIM = .38               # OKLab lightness leaves.py gives the darkest leaf; the same here, so both hold one paint
 KEYS = {'id', 'outer', 'leaf', 'open', 'lights', 'head', 'top', 'depth', 'arch', 'panel', 'transom', 'frame', 'cheeks',
         'gate', 'colour', 'frame_colour', 'light_colour', 'wide', 'note'}
 
@@ -60,7 +59,7 @@ def wrong(form):
         return out + ['no outer span']
     if form.get('open'):
         return out
-    for k in ('leaf', 'head', 'top', 'depth', 'colour'):
+    for k in ('leaf', 'head', 'top', 'depth'):
         if k not in form:
             out.append(f'no {k}')
     if out:
@@ -88,17 +87,6 @@ def paint_near(answer, kinds, a, b, rows=slice(-30, None)):
             paints, count = np.unique(colour[y[near], x[near]], axis=0, return_counts=True)
             return paints[count.argmax()]
     return None
-
-
-def leaf_paint(form):
-    return leaves.lit(labels.linear(form['colour']), DIM)
-
-
-def recolour(answer, form):
-    """The leaf the reader drew where the form has one takes the paint the form gives."""
-    a, b = cut(*form['leaf'])
-    region = np.s_[len(answer['kind']) - int(round(form['head'] * 10)):, a:b]
-    answer['colour'][region][answer['kind'][region] == DOOR] = leaf_paint(form)
 
 
 def foot(answer, form, ground):
@@ -202,10 +190,9 @@ def draw(answer, form, ground, highest=0):
         head = max(head, highest + leaves.DOOR)
     tops = round_head(a, b, max(form['top'], head / 10), form.get('arch', 0))
     glass = paint_near(old, (GLASS,), a, b)
-    glass = labels.linear('#3d4a50') if glass is None else glass
-    light = labels.linear(form['light_colour']) if 'light_colour' in form else glass
-    sash = labels.linear(form['frame_colour']) if 'frame_colour' in form else paint_near(old, (FRAME, TRIM, WALL), a, b)
-    leaf, cheeks = leaf_paint(form), form.get('cheeks', {})
+    sash = paint_near(old, (FRAME, TRIM, WALL), a, b)
+    glass = sash if glass is None else glass
+    leaf, cheeks = paint_near(old, (DOOR, FRAME, TRIM, WALL), a, b), form.get('cheeks', {})
 
     def put(c, y0, y1, kind, colour, out):
         y1 = min(y1, tops[c - a])
@@ -252,7 +239,7 @@ def draw(answer, form, ground, highest=0):
             put(c, *cut(*form['transom']), GLASS, glass, -depth)
     for x0, y0, x1, y1 in form.get('lights', []):
         for c in range(*cut(x0, x1)):
-            put(c, max(int(round(y0 * 10)), ground + RAIL), min(int(round(y1 * 10)), head - 1), GLASS, light, -depth)
+            put(c, max(int(round(y0 * 10)), ground + RAIL), min(int(round(y1 * 10)), head - 1), GLASS, glass, -depth)
     if form.get('wide'):            # one pane over the leaf and its sides, in one frame
         for c in range(a, b):
             put(c, head, h, FRAME, sash, -depth)
@@ -289,7 +276,6 @@ def apply(answer, forms, grounds, foot_only):
     behind = answer.get('behind')
     if behind is None or len(behind) != len(ways):
         behind = np.full((len(ways), leaves.ROWS, 2 * leaves.REACH + 6, 3), np.nan, np.float32)
-    paints = np.full((len(ways), 3), np.nan, np.float32)
     drawn = np.zeros(len(ways), bool)              # the approaches whose leaf is set by hand: leaves.close leaves those be
     for form, (ground, highest) in zip(forms, grounds):
         if faults := wrong(form):
@@ -298,9 +284,6 @@ def apply(answer, forms, grounds, foot_only):
         mine = (ways[:, 0] < b) & (ways[:, 1] > a)
         before = {k: answer[k].copy() for k in ('kind', 'out')}
         said = dict(id=form['id'], ground=ground)
-        if not form.get('open'):
-            recolour(answer, form)
-            paints[mine] = leaf_paint(form)
         said['foot'] = foot(answer, form, ground)         # columns, cells over the pavement
         if not foot_only and not form.get('open'):
             said['stray'] = stray(answer, form, [f for f in forms if f is not form], ways[~mine])
@@ -311,13 +294,12 @@ def apply(answer, forms, grounds, foot_only):
             elif way:
                 ways, keep = np.vstack([ways, [way]]).astype(np.int32), np.r_[keep, True]
                 behind = np.concatenate([behind, np.full((1, *behind.shape[1:]), np.nan, np.float32)])
-                paints = np.vstack([paints, leaf_paint(form)]).astype(np.float32)
                 drawn = np.r_[drawn, True]
-            ways, behind, paints, drawn = ways[keep], behind[keep], paints[keep], drawn[keep]
+            ways, behind, drawn = ways[keep], behind[keep], drawn[keep]
         said['cells'] = int(((before['kind'] != answer['kind']) | (before['out'] != answer['out'])).sum())
         report.append(said)
     if len(ways) or 'approaches' in answer:
-        answer.update(approaches=ways.astype(np.int32), behind=behind, leaf_paint=paints, leaf_set=drawn)
+        answer.update(approaches=ways.astype(np.int32), behind=behind, leaf_set=drawn)
     return report
 
 

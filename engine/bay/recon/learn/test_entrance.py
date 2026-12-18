@@ -11,6 +11,7 @@ import answer_cells as ac
 import build
 import cells
 import entrance
+import graft
 import leaves
 from sheets import KINDS
 
@@ -115,6 +116,48 @@ class HandSetLeaf(unittest.TestCase):
         np.testing.assert_array_equal(after[across] >> 8, 5)                    # what bears stays, in the door's paint
         self.assertFalse(np.isin(after[across] & 15, (0, ac.MATERIAL['glass'])).any())
         np.testing.assert_array_equal(after[~np.isin(new[:, 1], (10, 11))], kinds[~np.isin(new[:, 1], (10, 11))])
+
+
+class Graft(unittest.TestCase):
+    """Only an entrance's own cells are taken from a rebuilt front, and paint is held."""
+    DOOR, WALL, GLASS = (ac.MATERIAL[k] for k in ('door', 'wall', 'glass'))
+
+    def test_outside_the_span_nothing_changes_and_a_leaf_keeps_its_paint(self):
+        f = build.Front(HandSetLeaf.FRONT['masses'][0]['front'], [0., 0.], [1., 0.], 2.5)
+        col = cells.index(f.along)
+        wall, leaf, other = self.WALL | 3 << 8, self.DOOR | 5 << 8, self.DOOR | 9 << 8
+        xz = f.xz[(f.d < 0) & (f.d >= -.7)]
+        xyz = np.array([[x, y, z] for x, z in xz.tolist() for y in range(30)], np.int32)
+        where = col_of(f, xyz)
+        door = (where >= 14) & (where < 26) & (xyz[:, 1] >= 8) & (xyz[:, 1] < 26)
+        a = dict(runs=cells.runs(xyz, np.where(door, leaf, wall)).ravel().tolist(), guessed=[], frontGuesses=[0])
+        # The rebuild painted everything another way, braced a column far off, and carried the leaf to the foot.
+        way = (where >= 14) & (where < 26) & (xyz[:, 1] < 26)
+        braced = where >= 35
+        rebuilt = np.where(way, other, np.where(braced, ac.MATERIAL['metalwork'] | 1 << 8, self.WALL | 7 << 8))
+        source = dict(runs=cells.runs(xyz, rebuilt).ravel().tolist(), guessed=[])
+        before, after = sheet(), sheet()
+        before['kind'][rows(8, 26), 14:26] = DOOR
+        after['kind'][rows(0, 26), 14:26] = DOOR
+        after['kind'][rows(0, 26), 35:] = FRAME
+        at = graft.volume(f, 0, [form()], before, after)
+        made, changed, _ = graft.graft(a, source, at)
+        got = graft.values(made, xyz)
+        low = way & (xyz[:, 1] < 8)
+        np.testing.assert_array_equal(got[~low], graft.values(a, xyz)[~low])        # outside it, and the leaf that stood
+        self.assertTrue((got[low] & 15 == self.DOOR).all())
+        self.assertTrue((got[low] >> 8 == 5).all())                                 # carried down in its own paint
+        self.assertEqual(made['frontGuesses'][0], 0)
+        self.assertEqual(made['runs'][:len(a['runs'])], a['runs'])
+
+    def test_a_hand_set_leaf_takes_the_paint_the_front_had(self):
+        answer = sheet()
+        answer['kind'][rows(8, 26), 14:26], answer['out'][rows(8, 26), 14:26] = DOOR, -6
+        answer['colour'][rows(8, 26), 14:26] = .2
+        entrance.apply(answer, [form(colour='#ff0000')], [(GROUND, GROUND)], False)
+        leaf = answer['kind'] == DOOR
+        self.assertTrue(leaf.any())
+        np.testing.assert_allclose(answer['colour'][leaf], .2, atol=1e-3)
 
 
 def col_of(f, xyz):

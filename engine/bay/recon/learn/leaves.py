@@ -430,8 +430,6 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
         y0, top = min(y0, lowest) - 1, base + top
 
         solid, shown, why = sort_of(answer, ground, first, last, depth)
-        if 'leaf_paint' in answer and np.isfinite(answer['leaf_paint'][n]).all():      # set by hand: entrance.py
-            shown = answer['leaf_paint'][n].astype(float)
         frame = lit(frame_paint(answer, (ground, top - base), (a, b), depth), .5)
         leaf = lit(shown if shown is not None else frame * .35, .38)
         if not solid and abs(float(ac.oklab(leaf)[0] - ac.oklab(frame)[0])) < .15:
