@@ -1480,10 +1480,10 @@ check(() => {
 
 // #1968: what the wheel offers is what the pack holds.
 check(() => {
-  assert.deepEqual(learnEmotes(donors[0].clips), [{ name: 'wave', label: 'Wave' }], 'the shipped donor pack has one emote')
+  assert.deepEqual(learnEmotes(donors[0].clips), [{ name: 'wave', label: 'Wave' }, { name: 'hop for joy', label: 'Hop For Joy' }, { name: 'big wave', label: 'Big Wave' }], 'the emotes the shipped donor pack holds')
   const more = [...donors[0].clips, { name: 'Shrug', duration: 2 }, { name: 'hip_hop Dance', duration: 4 }, { name: 'Walk Backwards', duration: 1 }, { name: '<b>x</b>', duration: 1 }]
-  assert.deepEqual(learnEmotes(more).map((e) => e.label), ['Wave', 'Shrug', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')
-  assert.deepEqual(emotesOf(donors[0].clips).map((e) => e.name), ['wave'])
+  assert.deepEqual(learnEmotes(more).map((e) => e.label), ['Wave', 'Hop For Joy', 'Big Wave', 'Shrug', 'Hip hop Dance'], 'a clip packed later is on the wheel; a walk and a name that is no name are not')
+  assert.deepEqual(emotesOf(donors[0].clips).map((e) => e.name), ['wave', 'hop for joy', 'big wave'])
   assert.equal(moveOf('constructor'), null)
   ok('#1968 the emotes are the ones the donor pack holds')
 })
