@@ -4,7 +4,7 @@
 // The last tests hold sf/index.html to the checkout's live page: served verbatim from --dist, every overlay playtest
 // ran that build's old HTML and inline CSS under new modules (#1924).
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -97,6 +97,7 @@ test('sf/index.html is the checkout\'s live page with the build\'s realm, loader
   const root = scratch(t, {
     'dist/sf/index.html': built(template.replace(STUNTS, OLD_STUNTS)),
     'dist/assets/old-0123abcd.js': 'export {}',
+    'dist/assets/old-0123abcd.js.br': 'br',
     'engine/page/index.html': template,
     'engine/page/core.wasm': 'wasm',
     'games/voxels-world/places/sf/client.ts': 'export {}',
@@ -123,11 +124,17 @@ test('sf/index.html is the checkout\'s live page with the build\'s realm, loader
   writeFileSync(join(root, 'engine/page/index.html'), template.replace('<style>', '<style>\n  .edited-after-start {}'))
   assert.ok((await get('sf/index.html')).includes('.edited-after-start {}'), 'an edit shows on the next request')
 
+  // The static server has no type for `.br`: a file it refuses did not come from the build.
+  assert.equal((await fetch(`${site.url}/assets/old-0123abcd.js.br`)).status, 404)
   await get('assets/old-0123abcd.js')
   assert.deepEqual([...site.served.dist], ['assets/old-0123abcd.js'])
   assert.ok(site.served.code.has('sf/index.html'))
   assert.match(site.report(), /template from code/)
   assert.match(site.report(), /assets\/old-0123abcd\.js/)
+
+  // A template gone mid-run is an error, never a quiet return to the build's page.
+  rmSync(join(root, 'engine/page/index.html'))
+  assert.equal((await fetch(`${site.url}/sf/index.html`)).status, 500)
 })
 
 test('a snapshot without page/index.html serves the build\'s page and says so', async (t) => {
@@ -140,6 +147,18 @@ test('a snapshot without page/index.html serves the build\'s page and says so', 
   assert.ok(html.includes('src="../page/main.js"'))
   assert.ok(site.served.dist.has('sf/index.html'))
   assert.match(site.report(), /template from dist/)
+})
+
+test('a frozen snapshot loads the overlay without the page assembly', async (t) => {
+  const root = scratch(t, { 'dist/sf/index.html': built(readFileSync(join(engine, 'page/index.html'), 'utf8')), 'engine/page/main.ts': 'export {}' })
+  for (const file of ['test/sf-overlay.mjs', 'player/serve.mjs', 'build/page-paths.mjs']) {
+    mkdirSync(dirname(join(root, 'engine', file)), { recursive: true })
+    copyFileSync(join(engine, file), join(root, 'engine', file))
+  }
+  const frozen = await import(join(root, 'engine/test/sf-overlay.mjs'))
+  const site = await frozen.overlay(join(root, 'dist'), join(root, 'engine'), { allowMissingWasm: true })
+  t.after(() => site.stop())
+  assert.equal((await fetch(`${site.url}/sf/index.html`)).status, 200)
 })
 
 test('a page whose shape the build no longer knows is refused, not served stale', async (t) => {

@@ -7,7 +7,6 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { extname, join, resolve } from 'node:path'
 import { pageImports } from '../build/page-paths.mjs'
-import { assembleSfPage, placeManifestTag, sfPageParts } from '../sf/page-html.mjs'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
@@ -113,26 +112,31 @@ export async function overlay(dist, code, opts = {}) {
 
   const template = join(codeDir, 'page', 'index.html')
   const sfPlaceFile = join(repo, 'games', 'voxels-world', 'places', 'sf', 'place.json')
-  const checkoutPlace = () => (existsSync(sfPlaceFile) ? placeManifestTag(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))) : '')
+  const checkoutPlace = () => (existsSync(sfPlaceFile) ? JSON.parse(readFileSync(sfPlaceFile, 'utf8')) : null)
+  // Settled once: a template removed during a run is an error, not a return to the build's page. A frozen renderer
+  // snapshot (bay/building_judge.py) copies no .html and not the assembly, so the assembly is loaded only with one.
+  const assembly = existsSync(template) ? await import('../sf/page-html.mjs') : null
   /** Where the last page served got each of its parts. */
   let index = null
   const sfIndex = () => {
     const built = readFileSync(indexHtml, 'utf8')
-    const place = checkoutPlace()
-    if (!existsSync(template)) {
-      index = { template: 'dist', realm: 'dist', loader: 'dist', placeManifest: built.includes('id="place-manifest"') || !place ? 'dist' : 'code' }
+    const manifest = checkoutPlace()
+    if (!assembly) {
+      index = { template: 'dist', realm: 'dist', loader: 'dist', placeManifest: built.includes('id="place-manifest"') || !manifest ? 'dist' : 'code' }
       let html = built.replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/(?:src|places\/sf)\/client)\.js/g, `../${entry}.js`)
       if (index.placeManifest === 'code') {
+        const place = `<script type="application/json" id="place-manifest">${JSON.stringify(manifest).replace(/</g, '\\u003c')}</script>\n`
         const realmTag = '<script type="application/json" id="realm">'
         html = html.includes(realmTag) ? html.replace(realmTag, () => `${place}${realmTag}`) : html.replace('</head>', () => `${place}</head>`)
       }
       return html
     }
-    const parts = sfPageParts(built)
+    const parts = assembly.sfPageParts(built)
+    const place = manifest ? assembly.placeManifestTag(manifest) : ''
     index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
     // The build asks early for its own hashed core; the page served here loads the checkout's.
     if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
-    return assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
+    return assembly.assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
   }
   // Once before serving, so a page that cannot be made stops the run here and not in a browser.
   sfIndex()
@@ -157,7 +161,15 @@ export async function overlay(dist, code, opts = {}) {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
-      if (!live(rel, res)) { fromDist(rel); return false }
+      if (!live(rel, res)) {
+        // Counted when the static server answers with it, not before: it refuses types it does not know.
+        const writeHead = res.writeHead
+        res.writeHead = (status, ...rest) => {
+          if (status < 400) fromDist(rel)
+          return writeHead.call(res, status, ...rest)
+        }
+        return false
+      }
       // (A snapshot's page is the build's, though it is rewritten here.)
       if (rel === 'sf/index.html' && index.template === 'dist') served.dist.add(rel)
       else served.code.add(rel)
