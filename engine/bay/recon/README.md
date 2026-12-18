@@ -575,6 +575,21 @@ with `check_pack.mjs`. That last step needs a GPU:
 `--no-page` leaves it out and says so.
 A failed check exits with an error. Play the resulting `NEW_FOLDER/game/dist`.
 
+**Hand-set entrances: a test, never the pipeline's result** (`learn/entrance.py`, #1867). `--entrances FORMS.json`
+(with `--dist`) redraws, after every paint step, the ground floor entrances of the fronts the file names; other fronts
+are not touched. `--foot-only` only clears what stands before a read leaf and carries it down to the pavement. Without
+it each entrance also takes a form set by hand from its label and photographs (leaf, glass, head, depth, cheeks,
+gate). **That street is a ceiling for a comparison** (how much form alone could give) and is never shipped or called
+a result. The file names real fronts, so it stays private. The pavement is the one the build seats under the fronts.
+The build leaves a hand-set leaf as it is drawn; lining it keeps across the leaf for load takes the door's paint, and
+it may brace displays beside a deep entrance as it does elsewhere. A wall sheet has one depth a cell, so a slanted
+cheek is stairs; a leaf standing open, a soffit, the meeting line of a pair and mesh finer than a cell are not drawn.
+
+```sh
+python learn/street.py CELLS SHEETS NEW_FOLDER --masks CACHE --dist DIST --entrances FORMS.json [--foot-only]
+python learn/test_entrance.py
+```
+
 The survey, sheets and solved cameras use metres above NAVD88. The city subtracts `bake.SEA` (1 m) before
 writing BAY1 heights. Both `block.py` and the standalone `solid.py` apply this translation to the whole folded
 solid once, including its roof, openings and supports. Regenerate old solids. For pictures of a packed street,
