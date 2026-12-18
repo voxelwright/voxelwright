@@ -39,6 +39,26 @@ impl SolidEntry {
     pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, top: 0, g: 0, ground: 0, ceil: 0, air_above: i32::MAX };
 }
 
+/// One cell of a column that `solid_cache` cannot answer (a building's, a tree's, the band over a kerb), as
+/// `kind_single_miss` worked it out for this pack generation (#1924).
+#[derive(Clone, Copy)]
+pub(super) struct CellEntry {
+    pub(super) x: i32,
+    pub(super) z: i32,
+    pub(super) epoch: u32,
+    pub(super) y: i16,
+    pub(super) kind: Kind,
+}
+
+impl CellEntry {
+    pub(super) const EMPTY: Self = Self { x: 0, z: 0, epoch: 0, y: 0, kind: 0 };
+}
+
+/// Cells kept in `cell_cache`, in sets of `CELL_WAYS` (128 kB): several times what a car held against a wall asks of
+/// a substep (about 1,200 cells in `bodies/tests/wedged.rs`).
+pub(super) const CELL_CACHE: usize = 8192;
+pub(super) const CELL_WAYS: usize = 4;
+
 #[derive(Default)]
 pub(super) struct SectorColCache {
     pub(super) low_x: i32,
@@ -76,6 +96,7 @@ pub(super) struct BayState {
     pub(super) sector_cols: RefCell<SectorColCache>,
     pub(super) solid_cache: RefCell<Box<[SolidEntry; 2048]>>,
     pub(super) footing_cache: RefCell<Box<[FootingEntry; 1024]>>,
+    pub(super) cell_cache: RefCell<Box<[CellEntry; CELL_CACHE]>>,
 }
 
 impl BayState {
@@ -103,6 +124,7 @@ impl BayState {
             sector_cols: RefCell::new(SectorColCache::default()),
             solid_cache: RefCell::new(Box::new([SolidEntry::EMPTY; 2048])),
             footing_cache: RefCell::new(Box::new([FootingEntry::EMPTY; 1024])),
+            cell_cache: RefCell::new(Box::new([CellEntry::EMPTY; CELL_CACHE])),
         }
     }
 
@@ -150,6 +172,7 @@ impl BayState {
         self.fit_roofs.set(true);
         self.solid_cache.borrow_mut().fill(SolidEntry::EMPTY);
         self.footing_cache.borrow_mut().fill(FootingEntry::EMPTY);
+        self.cell_cache.borrow_mut().fill(CellEntry::EMPTY);
         self.bump_gen();
     }
 }
@@ -350,7 +373,8 @@ pub fn extra_mem_bytes() -> usize {
                 + sc.bridges.capacity() * std::mem::size_of::<BridgeSegEval>()
                 + sc.piers.capacity() * std::mem::size_of::<BridgePier>()
         };
-        let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>();
+        let caches = 2048 * std::mem::size_of::<SolidEntry>() + 1024 * std::mem::size_of::<FootingEntry>()
+            + CELL_CACHE * std::mem::size_of::<CellEntry>();
         let spare: usize = s.spare_packs.borrow().iter().map(Pack::heap_bytes).sum();
         let tunnels = s.tunnels.borrow().heap_bytes();
         room + cooked + heroes + marks + kerbs + sector_cols + caches + spare + tunnels + landmarks::heap_bytes()

@@ -85,7 +85,7 @@ impl Bodies {
             self.flush();
             return;
         }
-        let (born_from, builds_from, edits_from) = (self.next, stats::sector_builds(), self.ground.edits.len());
+        let (born_from, builds_from, edits_from) = (self.next, (stats::sector_builds(), stats::column_builds()), self.ground.edits.len());
         // Apply any queued O(1) `RegionHandle` detaches and flush deferred SBV wakes/rests (#1777).
         self.flush_pending_sbv_work();
         if self.regions.pending_count() > 0 {
@@ -435,7 +435,7 @@ impl Bodies {
     }
 
     /// Adds to the tally what is read off the world as `advance` leaves it, and publishes it as `stats`.
-    fn tally_step(&self, slices: u32, born_from: u32, builds_from: u32, edits_from: usize) {
+    fn tally_step(&self, slices: u32, born_from: u32, builds_from: (u32, u32), edits_from: usize) {
         let mut s = StepStats::default();
         stats::tally(|t| s = *t);
         s.substeps = self.steps;
@@ -446,7 +446,8 @@ impl Bodies {
         s.born = self.next.wrapping_sub(born_from);
         s.voxel_queries = self.tried;
         s.pair_points = self.paired;
-        s.sector_builds = stats::sector_builds().wrapping_sub(builds_from);
+        s.sector_builds = stats::sector_builds().wrapping_sub(builds_from.0);
+        s.bay_columns = stats::column_builds().wrapping_sub(builds_from.1);
         s.edits = stats::count(self.ground.edits.len().saturating_sub(edits_from));
         s.support_left = stats::count(self.support_jobs.len());
         s.far_left = stats::count(self.far.len() + self.tall_far.len());

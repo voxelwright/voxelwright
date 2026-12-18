@@ -36,9 +36,10 @@ pub fn set_drawn(on: bool) {
 
 /// Enables or disables visual-collision lockstep for street furniture (#1613).
 pub fn set_lockstep(on: bool, tile_size: i32) {
-    let changed = LOCKSTEP.replace(on) != on;
-    if tile_size > 0 {
-        LOCKSTEP_TILE_SIZE.set(tile_size);
+    let mut changed = LOCKSTEP.replace(on) != on;
+    // Another tile size moves which posts stand while lockstep is on: what was asked of them is asked again.
+    if tile_size > 0 && LOCKSTEP_TILE_SIZE.replace(tile_size) != tile_size {
+        changed |= on;
     }
     if !on {
         READY_TILES.with_borrow_mut(|s| s.clear());
