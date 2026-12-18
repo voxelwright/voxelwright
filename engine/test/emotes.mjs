@@ -75,6 +75,16 @@ for (const [what, does] of Object.entries(ends)) await check(`${what} ends it at
   if (who.me.feet) assert.notEqual(who.frame()?.moveName, 'wave')
   assert.equal(who.me.emoting, null)
 })
+await check('the wheel is offered only when the body would do an emote', () => {
+  assert.equal(standing().me.canEmote, true)
+  // (Each of these lasts. Reading the phone on arrival once let the wheel open, take the choice and do nothing.)
+  for (const what of ['taking something up', 'a knockdown', 'the phone', "a rule's move"]) {
+    const who = standing()
+    ends[what](who)
+    assert.equal(who.me.canEmote, false, what)
+    assert.equal(who.me.emote('wave'), false, what)
+  }
+})
 await check('one played through is over, and nobody starts one while walking', async () => {
   const who = standing()
   who.me.emote('shrug')

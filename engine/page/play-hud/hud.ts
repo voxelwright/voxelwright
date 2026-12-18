@@ -1333,8 +1333,8 @@ export function playHud(o: {
     root,
     input: o.input,
     emotes: () => o.emotes?.() ?? [],
-    ready: () => o.engaged() && o.me.on && !o.me.aloft && !o.me.isDown && !o.me.carEntryPose && !o.me.carry && !o.vehicle?.() && !(coarse.matches && root.classList.contains('open')),
-    start(name) { if (current() >= 0) take(-1); o.me.emote(name) },
+    ready: () => o.engaged() && o.me.canEmote && !o.vehicle?.() && !(coarse.matches && root.classList.contains('open')),
+    start(name) { if (o.me.emote(name) && current() >= 0) take(-1) },
     opening() { if (open) choose(false); if (quickOpen) setQuickMenu(false) },
   })
   // (Opened from the keyboard, a click with no pointer, the focus goes to the tool held, so a reader says where it is.)

@@ -164,6 +164,8 @@ export interface Me {
    */
   readonly emoting: { readonly n: number; readonly name: string } | null
   emote(name: string | null): boolean
+  /** Whether `emote` would start one now. The wheel opens by this, so it never offers what the body would refuse. */
+  readonly canEmote: boolean
   /** Whether a canopy is open over it (CANOPY). Set true to open one, as Space does: only in the air, with room under the feet. */
   canopy: boolean
   /** What its right hand carries (#246, held.ts): boxes on the hand, over whatever a rule's look carries. Undefined for an empty hand. */
@@ -630,6 +632,7 @@ export function person(o: {
     get limbs() { return limbs },
     get emoting() { return emoting },
     emote,
+    get canEmote() { return free() },
     set limbs(l) { limbs = l; moved() },
     get figure() { return shown },
     get back() { return backNow },
