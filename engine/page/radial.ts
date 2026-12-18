@@ -272,6 +272,8 @@ ${FINISH_CSS}
 .radial .slot.at { opacity: 1; color: #ffffff; }
 .radial .slot.at .tag { color: color-mix(in srgb, var(--rw-led) 30%, #fff); }
 .radial .slot.empty { opacity: 0.42; cursor: default; }
+/* (Most emote bays are empty at first: their outlined squares would read as boxes to tick, #1968.) */
+.radial.emotes .slot.empty .glyph { visibility: hidden; }
 /* The one in hand: a lit diffuser bar under its name in the groove's colour (never a stray dot beside it, #255). It sits
    in room every label keeps under its words, so the held slot does not jump and the bar never crosses the count (1/2) under it. */
 .radial .slot.mine .label { position: relative; }

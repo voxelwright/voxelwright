@@ -14,6 +14,9 @@
 // Beside a vehicle there is one key more, the steering wheel that gets in (#1277, hud-enter.ts): it is placed with the
 // rest on foot, flying and with a weapon, and a press of it gets in once.
 //
+// The emote key (#1968) ends the top row on foot. It must stay clear of the row's other keys, the minimap and the thumb's
+// keys, be there only while the body would do an emote, and open a wheel from which a tap starts one.
+//
 //   node test/hud-thumb-keys.mjs
 import { chromium } from 'playwright'
 import { auditHudLayout } from '../page/recorder.ts'
@@ -31,6 +34,9 @@ const HARNESS = `<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <style>html, body { margin: 0; height: 100%; overflow: hidden; } canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; }</style></head>
 <body><canvas id="c"></canvas>
+<div id="minimap"></div>
+<div data-panel="phone-trigger"><button type="button" class="vx-button ph-trig"></button></div>
+<div data-panel="radio-trigger"><button type="button" class="vx-button rt-trig"></button></div>
 <script type="module">
   import { input } from '/page/input.ts'
   import { realmControls } from '/page/realm-ui.ts'
@@ -50,8 +56,10 @@ const HARNESS = `<!doctype html>
   // Fly beside Up as the page wires it (entry.ts, explore.ts).
   const up = ui.root.querySelector('.act .up')
   up.before(Object.assign(document.createElement('button'), { className: 'vx-button walks', type: 'button', textContent: 'Fly' }))
-  const me = { get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
-  const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true })
+  window.__emote = { can: false, asked: [] }
+  const me = { get canEmote() { return window.__emote.can }, emote(name) { if (name) window.__emote.asked.push(name); return true }, get on() { return true }, walk() {}, aloft: false, canopy: false, feet: { at: [0, 0, 0], yaw: 0, speed: 0 }, figure: { at: [0, 0, 0], yaw: 0, seed: 1, own: true } }
+  const hud = playHud({ ui, me, input: controls, project: () => null, fine: 1, tools, tool: () => tool, pickTool: (i) => { tool = i }, watch: (fn) => watchers.add(fn), engaged: () => true, emotes: () => [{ name: 'wave', label: 'Wave' }] })
+  window.__tick = () => { for (const fn of watchers) fn(16) }
   window.__hud = hud
   for (const fn of watchers) fn(16)
   window.__ready = true
@@ -159,6 +167,38 @@ try {
         const got = await page.evaluate(() => window.__got)
         check(got === 1, `a tap on it gets in, once (${got})`)
       }
+    }
+    // The emote key, on foot with nothing in hand. (The minimap's own styles are the page's: minimap.css.)
+    await page.addStyleTag({ url: '/page/minimap/minimap.css' })
+    const emoteKey = (can) => page.evaluate(async (can) => {
+      const html = document.documentElement
+      html.classList.remove('flying', 'riding')
+      window.__hud.setShooter(null)
+      document.querySelector('#realm .act .down').hidden = true
+      window.__emote.can = can
+      window.__tick()
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+      return [...document.querySelectorAll('[data-panel="emote-trigger"] button, [data-panel="phone-trigger"] button, [data-panel="radio-trigger"] button, #realm .fold, #realm .act .vx-button, #minimap')]
+        .filter((el) => !el.closest('[hidden]') && el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && el.getBoundingClientRect().width > 1)
+        .map((el) => { const b = el.getBoundingClientRect(); return { name: el.id || el.className.replace(/vx-[a-z-]+ ?/g, '').trim(), left: b.left, top: b.top, right: b.right, bottom: b.bottom, reticle: false, modal: false } })
+    }, can)
+    check(!(await emoteKey(false)).some((k) => k.name === 'em-trig'), 'no emote key while the body would not do one')
+    const row = await emoteKey(true), emote = row.find((k) => k.name === 'em-trig')
+    const at = row.map((k) => `${k.name}[${Math.round(k.left)},${Math.round(k.top)},${Math.round(k.right)},${Math.round(k.bottom)}]`).join(' ')
+    check(!!emote && Math.min(emote.right - emote.left, emote.bottom - emote.top) >= 44, `the emote key is shown, 44 px or more ${at}`)
+    if (emote) {
+      const met = row.filter((k) => k !== emote && k.left < emote.right && emote.left < k.right && k.top < emote.bottom && emote.top < k.bottom)
+      check(met.length === 0, `nothing shares its space (${met.map((k) => k.name).join(', ') || 'clear'})`)
+      check(row.some((k) => k.name === 'minimap'), 'the minimap was there to be met')
+      if (shots) await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-emote-key.png` })
+      await page.touchscreen.tap((emote.left + emote.right) / 2, (emote.top + emote.bottom) / 2)
+      check(await page.evaluate(() => window.__hud.emotesOpen), 'a tap on it opens the emote wheel')
+      if (shots) { await page.waitForTimeout(300); await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-emote-wheel.png` }) }
+      const wave = await page.evaluate(() => { const b = document.querySelector('.radial.emotes .slot[aria-label^="Wave"]')?.getBoundingClientRect(); return b ? [b.left + b.width / 2, b.top + b.height / 2] : null })
+      check(!!wave && wave[0] > 0 && wave[0] < screen.width && wave[1] > 0 && wave[1] < screen.height, `Wave is on the wheel, on the screen (${wave?.map(Math.round)})`)
+      if (wave) await page.touchscreen.tap(wave[0], wave[1])
+      const after = await page.evaluate(() => ({ open: window.__hud.emotesOpen, asked: window.__emote.asked }))
+      check(!after.open && after.asked.join() === 'wave', `a tap on Wave starts it once and puts the wheel away (${JSON.stringify(after)})`)
     }
     await ctx.close()
   }
