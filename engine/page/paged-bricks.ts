@@ -6,6 +6,7 @@ import type { Edit } from './edits.ts'
 import type { QualityTier } from './perf-mode.ts'
 import type { SectorUploadRing } from './sector-upload.ts'
 import type { Reaction, ReactionRequest, SmokeRegion } from './paged-effects.ts'
+import { bulk } from './paged-schedule.ts'
 import type { Command, Result, Seed, Turn } from './paged-runtime.ts'
 import { GpuBrickPredictor, PredictionState, predictScratchWords } from './paged-predict.ts'
 import { GpuCascadeMips, cascadeMipSlotCount, cascadeMipWords } from './paged-cascade-mips.ts'
@@ -134,6 +135,12 @@ export class BrickPages {
   private needsReclaim = false
   private needsAdvance = false
   private nextIntent = 0
+  // Submission IDs route callbacks and predictions. The worker may interleave
+  // the two queues, preserving FIFO within each. Rust numbers actual commits.
+  private readonly edits = new Set<number>()
+  private readonly debris = new Set<number>()
+  road?: Map<number, number>
+  eyeY = 0
   private stagedEdits = 0
   private status = Array<number>(22).fill(0)
   private bytes = 0
@@ -232,9 +239,12 @@ export class BrickPages {
     const isGap = r.stats[4] > expectedRev
     revision = this.status[4]
     for (const { intent: id, patch, damage } of r.reactions) {
-      if (id !== ++intent) return 'fault'
+      const lane = this.debris.has(id) ? this.debris : this.edits
+      if (lane.values().next().value !== id) return 'fault'
+      lane.delete(id)
+      intent++
       if (patch) {
-        if (!damage?.length || patch[3] !== id || patch[2] <= revision || patch[2] > r.stats[4]) return 'fault'
+        if (!damage?.length || patch[3] !== intent || patch[2] <= revision || patch[2] > r.stats[4]) return 'fault'
         revision = patch[2]
       } else revision++
     }
@@ -502,6 +512,8 @@ export class BrickPages {
     this.wake = undefined
     for (const entry of this.receivers.values()) entry.hooks.cancel?.()
     this.receivers.clear()
+    this.edits.clear()
+    this.debris.clear()
     this.samples.length = 0
     this.stagedEdits = 0
     this.commands = []
@@ -519,12 +531,16 @@ export class BrickPages {
     this.queuedBytes = 0
     const transfer: Transferable[] = []
     for (const cmd of commands) {
+      if (cmd.type === 'edit' || cmd.type === 'rubbleStamp') {
+        const lane = bulk(cmd) ? this.debris : this.edits
+        lane.add(cmd.intent)
+      }
       if (cmd.type === 'seed' && cmd.data.length) transfer.push(cmd.data.buffer)
       if (cmd.type === 'edit') transfer.push(cmd.edit.words.buffer)
       if (cmd.type === 'rubbleStamp') transfer.push(cmd.words.buffer)
     }
     try {
-      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening } satisfies Turn, transfer)
+      this.worker.postMessage({ type: 'paged', commands, budget, open: this.opening, road: this.road?.size ? this.road : undefined, eyeY: this.eyeY } satisfies Turn, transfer)
     } catch (err) {
       // Never leave `busy` set on a turn that was never posted (#1658/#1924):
       // the world would wait for a reply that cannot come. Its writes are
@@ -663,7 +679,12 @@ export class BrickPages {
         if (l.holds(s.x, s.y, s.z) && l.awaits(slot, s.ask)) hooks.rejected(l, slot, s)
       }
       if (r.stats[4] > this.prediction.confirmedRev) {
-        const outcome = this.prediction.reconcileDelta(r.stats[4], r.stats[5], {
+        // Retire exactly the predicted blasts that committed. A stamp
+        // still waiting on its survey keeps the contiguous watermark low.
+        const ack = Math.min(this.edits.values().next().value ?? Infinity,
+          this.debris.values().next().value ?? Infinity, r.stats[5] + 1) - 1
+        const outcome = this.prediction.reconcileDelta(r.stats[4], ack, {
+          committed: r.reactions,
           refused: r.reactions.some(rx => rx.refused),
           expectedRev: r.stats[4],
           isResidentL0: this.isResidentL0,

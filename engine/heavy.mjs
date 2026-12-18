@@ -20,16 +20,16 @@
 //   - is one command with its host (this machine today) and the files it reads and writes named in its record
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
-//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
+//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive] [--input <path>]... [--output <path>]... [--] <args...>
 //   node engine/heavy.mjs wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
 //   node engine/heavy.mjs <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.mjs status [--last <n>] [--json]
 //   node engine/heavy.mjs cancel <id>
-//   node engine/heavy.mjs config overlap on|off
+//   node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
 //
 // Kinds: bake (workbench.mjs bake --offline), capture (workbench.mjs run), cut (sf/hero-mask-draft.mjs), fair
-// (sf/source-fair.mjs) take that script's arguments; split, cpu and gpu take a whole command.
-import { spawn } from 'node:child_process'
+// (sf/source-fair.mjs) take that script's arguments; split, cpu, gpu and ml take a whole command.
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
@@ -120,14 +120,22 @@ const requirements = (kind, label, cls) => {
 }
 const node = process.execPath
 const script = (rel) => (args) => [node, join(WORKTREE, rel), ...args]
+/** Default concurrency and VRAM safety settings (tuned for RTX 4090 24 GB / 93 GB RAM host). */
+export const DEFAULT_CONFIG = { overlap: true, gpuSlots: 3, cpuSlots: 2, vramHeadroomMb: 2048 }
+/** Grace window after a GPU job starts during which its declared vramMb is reserved on top of nvidia-smi free VRAM. */
+const VRAM_GRACE_MS = 30_000
+/** Once a VRAM-blocked GPU job waits this long, stop backfilling smaller jobs ahead of it so VRAM drains. */
+const VRAM_STARVE_MS = 120_000
+
 /** What each kind runs (paths in this worktree, so a job runs the submitting checkout's code) and on which class. */
 export const KINDS = {
-  bake: { cls: 'cpu', argv: (args) => [...script('engine/sf/workbench.mjs')(['bake', ...args]), '--offline'] },
-  capture: { cls: 'gpu', argv: (args) => script('engine/sf/workbench.mjs')(['run', ...args]) },
-  fair: { cls: 'cpu', argv: script('engine/sf/source-fair.mjs') },
-  split: { cls: 'cpu', argv: (args) => args },
-  cpu: { cls: 'cpu', argv: (args) => args },
-  gpu: { cls: 'gpu', argv: (args) => args },
+  bake: { cls: 'cpu', vramMb: 0, argv: (args) => [...script('engine/sf/workbench.mjs')(['bake', ...args]), '--offline'] },
+  capture: { cls: 'gpu', vramMb: 1536, argv: (args) => script('engine/sf/workbench.mjs')(['run', ...args]) },
+  fair: { cls: 'cpu', vramMb: 0, argv: script('engine/sf/source-fair.mjs') },
+  split: { cls: 'cpu', vramMb: 0, argv: (args) => args },
+  cpu: { cls: 'cpu', vramMb: 0, argv: (args) => args },
+  gpu: { cls: 'gpu', vramMb: 1536, argv: (args) => args },
+  ml: { cls: 'gpu', vramMb: 6144, argv: (args) => args },
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -160,10 +168,43 @@ const updateTicket = (id, change) => {
   writeJson(ticketFile(id), t)
   return t
 }
-export const readConfig = () => ({ overlap: false, ...(readJson(CONFIG) ?? {}) })
+export const readConfig = () => {
+  const saved = readJson(CONFIG) ?? {}
+  const cfg = { ...DEFAULT_CONFIG, ...saved }
+  if (cfg.overlap === false && saved.gpuSlots === undefined && saved.cpuSlots === undefined) {
+    cfg.gpuSlots = 1
+    cfg.cpuSlots = 1
+  }
+  cfg.gpuSlots = Math.max(1, Number(cfg.gpuSlots) || 1)
+  cfg.cpuSlots = Math.max(1, Number(cfg.cpuSlots) || 1)
+  cfg.vramHeadroomMb = Math.max(0, Number(cfg.vramHeadroomMb) || 0)
+  return cfg
+}
+const normalizeConfig = (cfgOrOverlap) => (typeof cfgOrOverlap === 'boolean'
+  ? { overlap: cfgOrOverlap, gpuSlots: 1, cpuSlots: 1, vramHeadroomMb: DEFAULT_CONFIG.vramHeadroomMb }
+  : { ...DEFAULT_CONFIG, ...cfgOrOverlap })
+const isConcurrent = (cfg) => cfg.overlap || cfg.gpuSlots > 1 || cfg.cpuSlots > 1
 const order = (a, b) => (b.prio - a.prio) || (a.submitted - b.submitted) || (a.id < b.id ? -1 : 1)
 /** Which jobs exclude each other: everything, or (overlap on) only jobs of the same class. */
 const sameLine = (a, b, overlap) => !overlap || a.cls === b.cls
+
+let cachedVram = { at: 0, value: null }
+/** Live GPU VRAM `{ freeMb, totalMb, usedMb }` from nvidia-smi (cached 1.5 s), or null if unavailable. */
+export function probeGpuVram() {
+  if (process.env.VW_HEAVY_VRAM_FREE_MB !== undefined && process.env.VW_HEAVY_VRAM_FREE_MB !== '') {
+    const freeMb = Number(process.env.VW_HEAVY_VRAM_FREE_MB)
+    const totalMb = Number(process.env.VW_HEAVY_VRAM_TOTAL_MB ?? Math.max(24564, freeMb))
+    if (Number.isFinite(freeMb) && Number.isFinite(totalMb)) return { freeMb, totalMb, usedMb: Math.max(0, totalMb - freeMb) }
+  }
+  const now = Date.now()
+  if (now - cachedVram.at < 1500) return cachedVram.value
+  const r = spawnSync('nvidia-smi', ['--query-gpu=memory.free,memory.total,memory.used', '--format=csv,noheader,nounits'], { encoding: 'utf8', timeout: 1500 })
+  if (r.status !== 0 || !r.stdout) { cachedVram = { at: now, value: null }; return null }
+  const first = r.stdout.trim().split('\n')[0]?.split(',').map((s) => Number(s.trim()))
+  const value = first && first.length >= 3 && first.every(Number.isFinite) ? { freeMb: first[0], totalMb: first[1], usedMb: first[2] } : null
+  cachedVram = { at: now, value }
+  return value
+}
 
 /** Appends one finished job to the log, with its times. */
 const logJob = (t, code, how) => {
@@ -207,14 +248,57 @@ export function liveTickets() {
 }
 
 /**
- * Whether ticket `t` may start now: nothing in its line is running and it is first of those waiting that can run. A
- * GPU job is passed over while every GPU turn is held (`gpuFree` false), so a bake or a cut behind it is not held up
- * by turns another lane's daemon keeps idle; it keeps its place for when one comes free.
+ * Whether ticket `t` may start now: respects overlap, per-class slot limits (`gpuSlots`, `cpuSlots`), `--exclusive`,
+ * GPU turn availability (`gpuFree`), and live VRAM headroom (`vram`) with startup reservation grace.
+ * A GPU job is passed over while every GPU turn is held (`gpuFree` false), so CPU jobs behind it are not held up.
+ * The first GPU job when none are running always fits regardless of free VRAM so large models never starve.
  */
-export function mayStart(t, live, overlap, gpuFree = true) {
-  const line = live.filter((o) => sameLine(o, t, overlap))
-  if (line.some((o) => o.id !== t.id && o.state === 'running')) return false
-  return line.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
+export function mayStart(t, live, cfgOrOverlap, gpuFree = true, vram = null, now = Date.now()) {
+  const cfg = normalizeConfig(cfgOrOverlap)
+  if (!cfg.overlap) {
+    if (live.some((o) => o.id !== t.id && o.state === 'running')) return false
+    return live.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
+  }
+  const line = live.filter((o) => o.cls === t.cls)
+  const maxSlots = t.cls === 'gpu' ? cfg.gpuSlots : cfg.cpuSlots
+  const running = line.filter((o) => o.id !== t.id && o.state === 'running')
+  if (running.length >= maxSlots) return false
+  if (t.exclusive && running.length > 0) return false
+  if (running.some((o) => o.exclusive)) return false
+  if (t.cls === 'gpu' && !gpuFree) return false
+
+  let slotsLeft = maxSlots - running.length
+  const reserved = t.cls === 'gpu' && vram
+    ? running.filter((o) => !o.started || now - o.started < VRAM_GRACE_MS).reduce((s, o) => s + (o.vramMb ?? 0), 0)
+    : 0
+  let availVram = t.cls === 'gpu' && vram ? vram.freeMb - reserved : Infinity
+  const waiting = line.filter((o) => o.state !== 'running')
+
+  for (const o of waiting) {
+    if (o.id === t.id) {
+      if (slotsLeft <= 0) return false
+      if (t.cls === 'gpu' && vram && (running.length > 0 || slotsLeft < maxSlots)) {
+        return availVram >= (t.vramMb ?? 0) + cfg.vramHeadroomMb
+      }
+      return true
+    }
+    if (o.exclusive) return false
+    if (t.cls === 'gpu') {
+      const oNeeds = o.vramMb ?? 0
+      const oFits = !vram || (running.length === 0 && slotsLeft === maxSlots) || availVram >= oNeeds + cfg.vramHeadroomMb
+      if (oFits) {
+        slotsLeft--
+        availVram -= oNeeds
+        if (slotsLeft <= 0) return false
+      } else if (now - o.submitted > VRAM_STARVE_MS) {
+        return false
+      }
+    } else {
+      slotsLeft--
+      if (slotsLeft <= 0) return false
+    }
+  }
+  return false
 }
 
 /** Legacy (`flock`) holders and waiters of heavy.lock other than the queue's own, from /proc/locks. */
@@ -233,7 +317,7 @@ export function legacyLock() {
   return { held, waiting }
 }
 
-function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
+function submit(kind, args, { prio = 'normal', label = '', vramMb = null, exclusive = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
   if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
@@ -242,12 +326,15 @@ function submit(kind, args, { prio = 'normal', label = '', cwd = process.cwd(), 
   pruneJobs()
   const submitted = Date.now()
   const id = `${submitted}-${process.pid}-${Math.random().toString(36).slice(2, 6)}`
-  const overlap = readConfig().overlap
+  const cfg = readConfig()
+  if (vramMb !== null && (!Number.isFinite(Number(vramMb)) || Number(vramMb) < 0)) throw new Error(`--vram must be a non-negative number of MB, not "${vramMb}"`)
+  const resolvedVram = vramMb !== null ? Number(vramMb) : (k.vramMb ?? 0)
   const ticket = {
-    id, kind, cls: k.cls, prio: PRIO[prio], label, host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
+    id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, exclusive: !!exclusive,
+    host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
     worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
   }
-  ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, overlap) && order(o, ticket) < 0).length
+  ticket.positionAtSubmit = liveTickets().filter((o) => sameLine(o, ticket, cfg.overlap) && order(o, ticket) < 0).length
   mkdirSync(jobDir(id), { recursive: true })
   writeJson(ticketFile(id), ticket)
   const out = openSync(join(jobDir(id), 'out.log'), 'a')
@@ -314,11 +401,13 @@ async function runner(id) {
   for (;;) {
     const t = readTicket(id)
     if (!t) process.exit(130)
-    const { overlap } = readConfig()
+    const cfg = readConfig()
     const live = liveTickets()
-    // With overlap on, queue jobs share the lock: one that would join them stands aside for a lane still on flock.
-    const legacyWaits = overlap && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue)
-    if (mayStart(t, live, overlap, gpuTurnFree()) && !legacyWaits) {
+    const concurrent = isConcurrent(cfg)
+    const vram = t.cls === 'gpu' ? probeGpuVram() : null
+    // With concurrency on, queue jobs share the lock: one that would join them stands aside for a lane still on flock.
+    const legacyWaits = concurrent && live.some((o) => o.state === 'running') && legacyLock().waiting.some((w) => !w.queue)
+    if (mayStart(t, live, cfg, gpuTurnFree(), vram) && !legacyWaits) {
       updateTicket(id, { state: 'running', attempts: (t.attempts ?? 0) + 1 })
       let lent = null
       if (t.cls === 'gpu') {
@@ -329,7 +418,7 @@ async function runner(id) {
       } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
       const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
       updateTicket(id, { lockAsked: Date.now() })
-      child = spawn('flock', [...wait, overlap ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
+      child = spawn('flock', [...wait, concurrent ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
         cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
       })
       const code = await new Promise((done) => {
@@ -354,10 +443,11 @@ async function runner(id) {
     }
     if (Date.now() - said > 60_000) {
       said = Date.now()
-      const ahead = live.filter((o) => sameLine(o, t, overlap) && o.id !== t.id && (o.state === 'running' || order(o, t) < 0))
+      const ahead = live.filter((o) => sameLine(o, t, cfg.overlap) && o.id !== t.id && (o.state === 'running' || order(o, t) < 0))
       const why = ahead.length ? ahead.map((o) => `${o.kind}${o.label ? ` ${o.label}` : ''} (${o.state})`).join(', ')
         : legacyWaits ? 'a lane on flock'
-          : t.cls === 'gpu' ? `a free GPU turn (held by ${gpuTurns().map((h) => `pid ${h.pid} ${h.what.slice(0, 80)}`).join('; ') || 'nobody'})` : 'nobody'
+          : t.cls === 'gpu' && vram && vram.freeMb < (t.vramMb ?? 0) + cfg.vramHeadroomMb ? `GPU VRAM (${vram.freeMb} MB free, needs ${(t.vramMb ?? 0) + cfg.vramHeadroomMb} MB)`
+            : t.cls === 'gpu' ? `a free GPU turn (held by ${gpuTurns().map((h) => `pid ${h.pid} ${h.what.slice(0, 80)}`).join('; ') || 'nobody'})` : 'nobody'
       console.log(`heavy: ${id} waiting for ${why}`)
     }
     await sleep(500)
@@ -507,7 +597,7 @@ function gpuTurns() {
 
 /** Whether a GPU turn is free, or held by a process gone or no longer renewing its lease (kit.mjs takes those back). */
 export function gpuTurnFree() {
-  const turns = Number(process.env.ENGINE_TURNS ?? 2)
+  const turns = Number(process.env.ENGINE_TURNS ?? 4)
   const held = gpuTurns().filter((h) => {
     if (!pidAlive(h.pid)) return false
     const lease = readJson(join(TURNS_DIR, h.turn, 'lease'))
@@ -517,13 +607,16 @@ export function gpuTurnFree() {
 }
 
 function status({ last = 10, json = false } = {}) {
-  const live = liveTickets(), { overlap } = readConfig()
+  const live = liveTickets(), cfg = readConfig(), vram = probeGpuVram()
   const legacy = legacyLock(), turns = gpuTurns(), done = readLog().slice(-last)
-  if (json) { console.log(JSON.stringify({ overlap, running: live.filter((t) => t.state === 'running'), waiting: live.filter((t) => t.state !== 'running'), legacy, turns, last: done }, null, 2)); return }
+  const maxTurns = Number(process.env.ENGINE_TURNS ?? 4)
+  if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, running: live.filter((t) => t.state === 'running'), waiting: live.filter((t) => t.state !== 'running'), legacy, turns, last: done }, null, 2)); return }
   const now = Date.now()
   const where = (t) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
-  const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}`
-  const out = [`heavy queue: ${overlap ? 'one cpu and one gpu job at a time' : 'one heavy job at a time'}  (log ${LOG})`]
+  const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}${t.exclusive ? ' [exclusive]' : ''}`
+  const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
+  const vramLine = vram ? `  VRAM: ${vram.usedMb}/${vram.totalMb} MB used (${vram.freeMb} MB free)` : ''
+  const out = [`heavy queue: ${mode}${vramLine}  (log ${LOG})`]
   const running = live.filter((t) => t.state === 'running'), waiting = live.filter((t) => t.state !== 'running')
   out.push(`running (${running.length}):`)
   const doing = (t) => (!t.started ? `first in line${t.turnTaken ? `, holding a GPU turn ${secs(now - t.turnTaken)}` : ''}, waiting ${secs(now - t.submitted)} so far for heavy.lock`
@@ -531,11 +624,11 @@ function status({ last = 10, json = false } = {}) {
       : `waited ${secs((t.turnAt ?? t.started) - t.submitted)}, running ${secs(now - (t.turnAt ?? t.started))}`)
   for (const t of running) out.push(`  ${t.id}  ${name(t)}  ${where(t)}  ${doing(t)}`)
   out.push(`waiting (${waiting.length}):`)
-  waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''}`))
+  waiting.forEach((t, i) => out.push(`  ${i + 1}. ${t.id}  ${name(t)}  ${where(t)}  waiting ${secs(now - t.submitted)}${t.vramMb ? ` vram ${t.vramMb} MB` : ''}${t.prio ? ` prio ${t.prio > 0 ? 'high' : 'low'}` : ''}`))
   const others = (list) => list.filter((l) => !l.queue)
   out.push(`lanes still on flock (${LEGACY_LOCK}): ${others(legacy.held).map((l) => `holding pid ${l.pid} ${l.what.slice(0, 100)}`).join('; ') || 'none holding'}; ${others(legacy.waiting).length} waiting`)
   for (const l of others(legacy.waiting)) out.push(`    waiting pid ${l.pid} ${l.what.slice(0, 110)}`)
-  out.push(`GPU turns: ${turns.length ? '' : 'none held'}`)
+  out.push(`GPU turns (${turns.length}/${maxTurns}): ${turns.length ? '' : 'none held'}`)
   for (const h of turns) out.push(`  turn ${h.turn}: pid ${h.pid} since ${h.since ? secs(now - h.since) : '?'} ago: ${h.what.slice(0, 110)}`)
   out.push(`last ${done.length}:`)
   for (const e of done) out.push(`  ${new Date(e.ended).toTimeString().slice(0, 8)}  ${e.how.padEnd(9)} exit ${String(e.code ?? '-').padEnd(3)} wait ${secs(e.waitMs).padEnd(8)} run ${secs(e.runMs).padEnd(8)} ${e.peakRssMb ? `${(e.peakRssMb / 1024).toFixed(1)} GB` : '-'}  ${name(e)}  ${basename(e.worktree ?? '')}`)
@@ -552,7 +645,7 @@ function cancel(id) {
   return 0
 }
 
-/** Parses `[--prio p] [--label l] [--max s] [--last n] [--json] [--] rest`: flags before `--` (or before the first other word for kinds that take a script's own arguments). */
+/** Parses `[--prio p] [--label l] [--vram mb] [--exclusive] [--max s] [--last n] [--json] [--] rest`. */
 export function parseHeavyArgs(argv) {
   const opts = {}, rest = []
   let i = 0
@@ -560,9 +653,10 @@ export function parseHeavyArgs(argv) {
     const a = argv[i]
     if (a === '--') { i++; break }
     const [name, given] = a.split(/=(.*)/s)
-    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last') { opts[name.slice(2)] = given ?? argv[++i]; continue }
+    if (name === '--prio' || name === '--label' || name === '--max' || name === '--last' || name === '--vram') { opts[name.slice(2)] = given ?? argv[++i]; continue }
     if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s`] ??= []).push(given ?? argv[++i]); continue }
     if (a === '--json') { opts.json = true; continue }
+    if (a === '--exclusive') { opts.exclusive = true; continue }
     break
   }
   rest.push(...argv.slice(i))
@@ -570,13 +664,13 @@ export function parseHeavyArgs(argv) {
 }
 
 const USAGE = `usage:
-  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--input <path>]... [--output <path>]... [--] <args...>
+  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive] [--input <path>]... [--output <path>]... [--] <args...>
   node engine/heavy.mjs wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
-  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--] <args...>   (submit and wait)
+  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--vram <mb>] [--exclusive] [--] <args...>   (submit and wait)
   node engine/heavy.mjs status [--last <n>] [--json]
   node engine/heavy.mjs cancel <id>
-  node engine/heavy.mjs config overlap on|off
-kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls})`).join(', ')}`
+  node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
+kinds: ${Object.entries(KINDS).map(([k, v]) => `${k} (${v.cls}${v.vramMb ? `, ${v.vramMb} MB` : ''})`).join(', ')}`
 
 async function main() {
   const [cmd, ...argv] = process.argv.slice(2)
@@ -587,10 +681,22 @@ async function main() {
   if (cmd === 'wait') { const { opts, rest } = parseHeavyArgs(argv.slice(1)); return waitFor(argv[0] ?? rest[0], opts.max ? Number(opts.max) * 1000 : Infinity) }
   if (cmd === 'cancel') return cancel(argv[0])
   if (cmd === 'config') {
-    if (argv[0] !== 'overlap' || !['on', 'off'].includes(argv[1])) { console.log(USAGE); return 2 }
-    writeJson(CONFIG, { ...readConfig(), overlap: argv[1] === 'on' })
-    console.log(`heavy: overlap ${argv[1]}`)
-    return 0
+    if (!argv.length) { console.log(JSON.stringify(readConfig())); return 0 }
+    if (argv[0] === 'overlap' && ['on', 'off'].includes(argv[1])) {
+      const on = argv[1] === 'on'
+      writeJson(CONFIG, on ? { ...readConfig(), overlap: true } : { ...readConfig(), overlap: false, gpuSlots: 1, cpuSlots: 1 })
+      console.log(`heavy: overlap ${argv[1]}`)
+      return 0
+    }
+    const keyMap = { 'gpu-slots': 'gpuSlots', 'cpu-slots': 'cpuSlots', 'vram-headroom': 'vramHeadroomMb' }
+    if (argv[0] in keyMap && /^\d+$/.test(argv[1] ?? '')) {
+      const val = Number(argv[1])
+      if (argv[0] !== 'vram-headroom' && val < 1) { console.log(USAGE); return 2 }
+      writeJson(CONFIG, { ...readConfig(), [keyMap[argv[0]]]: val })
+      console.log(`heavy: ${argv[0]} ${val}`)
+      return 0
+    }
+    console.log(USAGE); return 2
   }
   const submitOnly = cmd === 'submit'
   const kind = submitOnly ? argv[0] : cmd
@@ -604,7 +710,11 @@ async function main() {
       assetId = resolveWorkbenchSuite(rest[0], valueOf(rest, 'shots')).assetId
     } catch { /* a suite it cannot read: the folder alone */ }
   }
-  const job = submit(kind, rest, { prio: opts.prio ?? 'normal', label: opts.label ?? '', inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId })
+  const job = submit(kind, rest, {
+    prio: opts.prio ?? 'normal', label: opts.label ?? '',
+    vramMb: opts.vram !== undefined ? Number(opts.vram) : null, exclusive: !!opts.exclusive,
+    inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId,
+  })
   console.log(JSON.stringify(job))
   if (submitOnly) return 0
   return waitFor(job.id)

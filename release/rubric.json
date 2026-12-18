@@ -130,7 +130,9 @@
         { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
         { "id": "cars-furia-60", "text": "Toro Furia 6.0 (toro_furia_60 fixed-headlight nose) built; pop-up model renamed Toro Furia Classic & held post-launch", "done": false },
         { "id": "cars-starters", "text": "3 starter cars built on unified pipeline with strictly in-game IDs: hoshi_wrt (blue), valor_duelist (yellow w/ black stripes), marconi_3 (red)", "done": false },
-        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk (caliber_hawk) and verify zero real car brand names in repo/metadata", "done": false }
+        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk (caliber_hawk) and verify zero real car brand names in repo/metadata", "done": false },
+        { "id": "cars-local-generation", "text": "The Car Factory makes a car on the workstation's own GPU: no cloud provider is called except, at most, the subscription image model (#1970)", "done": false },
+        { "id": "cars-play-finish", "text": "From the chase camera in play, day and night: emblems where the references show them, clean silhouette and panel edges, paint, trim, glass and metal each with their own finish, every lamp's light on its own lamp, and boost flames at the car's own exhaust outlets (#1970)", "done": false }
       ],
       "signoffs": []
     },

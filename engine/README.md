@@ -122,10 +122,11 @@ npm run typecheck
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
 node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
-# Heavy vehicle jobs, one machine-wide queue (#584): one at a time, each in a fresh process of this worktree
-node heavy.mjs submit capture <capture arguments>  # also cut, fair, split, cpu, gpu
+# Heavy jobs, one machine-wide VRAM-aware queue (#584): up to 3 GPU + 2 CPU jobs by default (RTX 4090), each in a fresh process of this worktree
+node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--vram <mb>, --exclusive)
 node heavy.mjs wait <job id> --max 540          # the job's exit code, or 124 while it is still queued or running
-node heavy.mjs status                           # running, waiting, lanes still on flock, GPU turn holders, last jobs
+node heavy.mjs status                           # running, waiting, live VRAM, lanes still on flock, GPU turn holders (4 turns default), last jobs
+node heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
 node test/core-time.mjs --paged    # release Wasm on a resident SF tile, separating generation, packet encoding and copies
 node test/core-time.mjs --paged --wasm /path/to/previous.wasm  # alternate builds and require identical sector sizes and output bytes
 node test/bench.mjs               # how fast the march is against test/baseline.json

@@ -10,7 +10,7 @@ import { streamAhead, streamMoved, streamOn, streamTake, streamUpdate } from './
 import { createVelocityTracker, lookahead, type LookaheadParams } from './perf-mode.ts'
 import { releaseBuffer } from './wasm.ts'
 import type { SunBoxShift } from './sun.ts'
-import { SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES, SECTOR_UPLOAD_BUDGET_PHONE_BYTES, SectorUploadRing } from './sector-upload.ts'
+import { SECTOR_RING_WORDS_DESKTOP, SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES, SECTOR_UPLOAD_BUDGET_PHONE_BYTES, SectorUploadRing } from './sector-upload.ts'
 import { corridorWeight, type StreamHint } from './road-stream.ts'
 import { BREADCRUMB_TTL_MS, BreadcrumbTrail, ClipmapCenterBias } from './stream-traversal.ts'
 import type { Answer, DrainedPillarEvents, PillarAnswer, PillarAsk, PillarCommand } from './worker.ts'
@@ -257,6 +257,8 @@ export class World {
   /** The lead's seconds and its most, metres: the tier's (bay.ts `lookaheadOf`), as the far model's. */
   leadParams: LookaheadParams = lookaheadOf(DEVICE === 'phone' ? 'phone' : TIER)
   private readonly eyeTracker = createVelocityTracker()
+  private readonly road = new Map<number, number>()
+  private express = false
   /** The lead as of the last update, cells (0, 0: none). */
   private leadX = 0
   private leadZ = 0
@@ -372,7 +374,11 @@ export class World {
       get fadeOffset() { return self.fadeOffset },
       get fade() { return self.fade },
       get topBuffer() { return self.topBuffer },
-      get uploadBudgetBytes() { return self.uploadBudgetBytes },
+      get uploadBudgetBytes() {
+        // Use the full existing 2 MiB staging slice on a desktop drive.
+        return self.road.size && self.uploadBudgetBytes === SECTOR_UPLOAD_BUDGET_DESKTOP_BYTES
+          ? SECTOR_RING_WORDS_DESKTOP * 4 : self.uploadBudgetBytes
+      },
       get flushedLevelsScratch() { return self.flushedLevelsScratch },
       get pageHooks() { return self.pageHooks },
       get jobs() { return self.jobs },
@@ -415,6 +421,8 @@ export class World {
       get fEyeX() { return self.fEyeX }, get fEyeY() { return self.fEyeY }, get fEyeZ() { return self.fEyeZ },
       get fFwdX() { return self.fFwdX }, get fFwdZ() { return self.fFwdZ },
       get fPlanes() { return self.fPlanes },
+      get road() { return self.road },
+      get express() { return self.express },
       get leadX() { return self.leadX }, get leadZ() { return self.leadZ },
       get farFrom() { return self.farFrom },
       get turnBurstActive() { return self.turnBurstActive },
@@ -1151,6 +1159,8 @@ export class World {
     // re-centers to 50/50 under hard braking, low speed, or turn-burst J-turns.
     const bias = this.centerBias.update(v[0], v[1], now, this.centerBiasEnabled, this.turnBurstActive || !!this.streamHint?.braking)
     this.isDrivingFast = bias.speedMps >= 10
+    const express = !this.compactL0Enabled && this.hasFrustum && this.leadAsks && bias.speedMps >= 25
+    if (express !== this.express) { this.express = express; this.plan = true }
     this.recordEyeBreadcrumbs(ex, ez, now)
     for (const level of this.levels) {
       const size = SIDE << level.index, g = level.grid, o = level.origin
@@ -1168,11 +1178,17 @@ export class World {
         oz = Math.round(ez / size) - (g[2] >> 1)
       } else {
         if (this.streamHint && level.index <= 2 && g[0] >= 12 && g[2] >= 12) {
-          // Keep L0 (>= 48 m all sides on 16-wide), L1 (>= 121.6 m on 20-wide) and L2 (>= 140.8 m on 12-wide)
+          // Keep L0 (>= 40 m all sides on 16-wide), L1 (>= 121.6 m on 20-wide) and L2 (>= 140.8 m on 12-wide)
           // centred on the nearest sector boundary so sudden 180-deg J-turns and braking never expose
           // < 40 m L0 reach or < 100 m L1/L2 skirts (#1654).
           ox = Math.round(ex / size) - (g[0] >> 1)
           oz = Math.round(ez / size) - (g[2] >> 1)
+          // One extra L0 column gives a fast drive another 6.4 m to
+          // finish the road while preserving at least 41.6 m behind.
+          if (this.express && !level.index && g[0] >= 16 && g[2] >= 16) {
+            ox += Math.sign(this.biasOffScratch[0])
+            oz += Math.sign(this.biasOffScratch[1])
+          }
         } else {
           ox = Math.floor(ex / size) - (g[0] >> 1) + this.biasOffScratch[0]
           oz = Math.floor(ez / size) - (g[2] >> 1) + this.biasOffScratch[1]
@@ -1235,10 +1251,15 @@ export class World {
       for (let i = this.rehires.length - 1; i >= 0; i--) if (this.rehires[i] <= now) { this.rehires.splice(i, 1); this.workers.push(this.hire()) }
     }
     checkMakerWatchdogOp(this.host, now)
+    if ((this.express || this.road.size) && this.plan) this.replan(eye)
+    if (this.paged) {
+      this.paged.road = this.road
+      this.paged.eyeY = Math.floor(ey / SIDE)
+    }
     const hadPending = this.pendingTakeHead < this.pendingTakes.length
     if (hadPending) this.drainPendingTakes()
     const t1 = timed ? performance.now() : 0
-    if (this.plan || (this.moreAsks && this.asks.length <= 16)) this.replan(eye)
+    if (this.plan || (this.moreAsks && this.asks.length <= (this.road.size ? 48 : 16))) this.replan(eye)
     if (this.asks.length) this.wake()
     const t2 = timed ? performance.now() : 0
     this.send()
@@ -1507,7 +1528,22 @@ export class World {
     let urgentEnd = this.pendingTakeHead
     if (len > this.pendingTakeHead) {
       let write = this.pendingTakeHead
-      for (let i = this.pendingTakeHead; i < len; i++) {
+      if (this.road.size) {
+        for (let i = write; i < len; i++) {
+          const msg = this.pendingTakes[i]
+          const rank = !msg.level ? this.road.get(columnKey(0, msg.sx, msg.sz)) : undefined
+          if (rank === undefined) continue
+          this.pendingTakes[i] = this.pendingTakes[write]
+          let j = write++
+          while (j > this.pendingTakeHead) {
+            const prev = this.pendingTakes[j - 1]
+            if (this.road.get(columnKey(0, prev.sx, prev.sz))! <= rank) break
+            this.pendingTakes[j--] = prev
+          }
+          this.pendingTakes[j] = msg
+        }
+      }
+      for (let i = write; i < len; i++) {
         const msg = this.pendingTakes[i]
         const lvl = this.levels[msg.level]
         const urgentL0 = lvl && (

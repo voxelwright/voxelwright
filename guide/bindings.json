@@ -727,6 +727,7 @@
     "engine/page/dynamic-sbv.ts": "lines:export function createDynamicSbvRenderer|SBV_TILE_STRIDE|setPoolPressure|castSunShadows",
     "engine/page/sun.ts": "lines:spoilDynamic\\(|dynamicTilesFor\\(|recordDynamicShadowTiles\\(",
     "engine/core/src/paged/predict.rs": "lines:PREDICT_RING_CAP|struct PredictedOpenings|fn rollback",
+    "engine/page/paged-schedule.ts": "lines:export function (bulk|footprint|promote|evict|prioritizeRoad)",
     "engine/page/paged-runtime.ts": "lines:paged_(advance|edit|retire|install)|lastDelta = c",
     "engine/core/src/paged/mutation.rs": "lines:fn (mutate|publish|restore|begin)|keys[.]len[(][)] == 256",
     "engine/core/src/paged/retire.rs": "lines:fn retire|struct Saved",
