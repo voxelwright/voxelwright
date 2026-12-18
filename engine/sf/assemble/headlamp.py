@@ -365,18 +365,40 @@ def module(frame, sheet, hit, lens, D):
                 p = np.vstack(rows[k:k + 2]); nn, tri = smooth_normals(p, strip(10, 2, False), np.tile(t, (20, 1))); M.add('blade', 'rim', p, nn, tri)
     return M, report
 
+# Ways of looking in through a cover, in the mirrored body frame (None is square on to it).
+VIEWS = {'ahead': (-1, -0.1, 0), 'square': None, 'side': (-0.3, -0.25, -1), 'above': (-0.7, -0.75, -0.25), 'below': (-0.9, 0.35, -0.3), 'inboard': (-0.95, -0.05, 0.3)}
+
+def sight_lines(frame, sheet, lens):
+    """Points 5 mm apart over the cover, and each view's direction."""
+    g = np.stack(np.meshgrid(np.arange(lens[:, 0].min(), lens[:, 0].max(), 5), np.arange(lens[:, 1].min(), lens[:, 1].max(), 5)), -1).reshape(-1, 2); g = g[-signed(lens, g) > 1]
+    return frame.back(np.c_[g, sheet(g)]), {k: (lambda d: d / np.linalg.norm(d))(np.array(-frame.M[2] if v is None else v, float)) for k, v in VIEWS.items()}
+
+def lamp_tree(mesh):
+    P, T, base = [], [], 0
+    for _, _, p, _, tri in mesh.parts: P.append(p); T.append(tri + base); base += len(p)
+    return BVHTree.FromPolygons(np.vstack(P).tolist(), np.vstack(T).tolist(), all_triangles=True)
+
 def leaks(mesh, frame, sheet, lens):
     """Share of sight lines through the cover that get past the lamp, by view: each one shows the inside of the body. A line that
     skims under the curved cover and comes out of it again is no leak."""
     def past(p, d):
         q = frame.to(p + d * np.arange(2, 500, 2)[:, None]); under = sheet(q[:, :2]) - q[:, 2]; gone = np.flatnonzero((signed(lens, q[:, :2]) > 0) | (under < 0)); return not len(gone) or under[gone[0]] > 2
-    P, T, base = [], [], 0
-    for _, _, p, _, tri in mesh.parts: P.append(p); T.append(tri + base); base += len(p)
-    tree = BVHTree.FromPolygons(np.vstack(P).tolist(), np.vstack(T).tolist(), all_triangles=True); g = np.stack(np.meshgrid(np.arange(lens[:, 0].min(), lens[:, 0].max(), 5), np.arange(lens[:, 1].min(), lens[:, 1].max(), 5)), -1).reshape(-1, 2)
-    g = g[-signed(lens, g) > 1]; start = frame.back(np.c_[g, sheet(g)]).tolist(); out = {}
-    for name, d in {'ahead': (-1, -0.1, 0), 'square': -frame.M[2], 'side': (-0.3, -0.25, -1), 'above': (-0.7, -0.75, -0.25), 'below': (-0.9, 0.35, -0.3), 'inboard': (-0.95, -0.05, 0.3)}.items():
-        d = np.array(d, float) / np.linalg.norm(d); out[name] = round(sum(tree.ray_cast(p, Vector(d), 500.0)[0] is None and past(np.array(p), d) for p in start) / len(start), 4)
-    return out
+    tree = lamp_tree(mesh); start, views = sight_lines(frame, sheet, lens)
+    return {name: round(sum(tree.ray_cast(Vector(p), Vector(d), 500.0)[0] is None and past(p, d) for p in start) / len(start), 4) for name, d in views.items()}
+
+def in_front(points, tris, mesh, frame, sheet, lens):
+    """Which body triangles a sight line meets inside the lens outline before it meets the lamp."""
+    if not len(tris): return np.zeros(0, int)
+    body, lamp = BVHTree.FromPolygons(points.tolist(), tris.tolist(), all_triangles=True), lamp_tree(mesh); start, views = sight_lines(frame, sheet, lens); seen = {}
+    for d in views.values():
+        v = Vector(d)
+        for p in start:
+            at, _, t, far = body.ray_cast(Vector(p - d * 2), v, 500.0)
+            if at is None: continue
+            stop = lamp.ray_cast(Vector(p - d * 2), v, 500.0)[3]
+            if stop is None or far < stop - 0.5: seen.setdefault(t, np.array(at))
+    ids = np.array(list(seen), int)
+    return ids[signed(lens, frame.to(np.array(list(seen.values())))[:, :2]) < -1] if len(ids) else ids
 
 def middle(lens):
     """The outline's mid height along a, as interpolation knots."""
@@ -397,12 +419,19 @@ def triangulate(pts, ring):
 
 def open_shell(body, cuts):
     """Clip the outside along each cut. Returns attributes (kept vertices untouched, then new ones on the cut), triangles and pins."""
-    pos, nrm, uv, idx = body.raw, body.nrm, body.uv, body.idx; n = len(pos); drop = np.zeros(len(idx), bool); extra = []; tris = []; made = {}; removed = []
-    for sign, frame, sheet, edge, reach in cuts:
+    pos, nrm, uv, idx = body.raw, body.nrm, body.uv, body.idx; n = len(pos); drop = np.zeros(len(idx), bool); extra = []; tris = []; made = {}; removed = []; deeper = []
+    for sign, frame, sheet, edge, reach, lens, mesh in cuts:
         q = frame.to(body.pos * [1, 1, sign]); lo, hi = edge.min(0) - 60, edge.max(0) + 60; c = (body.pos[idx] * [1, 1, sign]).mean(1)
-        near = np.flatnonzero((c[:, 2] > 0) & (c[:, 0] > 0) & ((q[idx, 0] > lo[0]) & (q[idx, 0] < hi[0]) & (q[idx, 1] > lo[1]) & (q[idx, 1] < hi[1])).all(1))
+        near = np.flatnonzero((c[:, 2] > 0) & (c[:, 0] > 0) & ((q[idx, 0] > lo[0]) & (q[idx, 0] < hi[0]) & (q[idx, 1] > lo[1]) & (q[idx, 1] < hi[1])).any(1))
         ids = np.unique(idx[near]); d = np.full(n, 1e3); d[ids] = signed(edge, q[ids, :2]); over = np.full(n, -1e3); over[ids] = q[ids, 2] - sheet(q[ids, :2])
-        near = near[(over[idx[near]] > -reach).all(1) & (over[idx[near]] < 25).all(1)]
+        # The skin over the lamp, then whatever else of the body stands in front of it: a second wall reaches deeper than the skin.
+        skin = ((q[idx[near], :2] > lo) & (q[idx[near], :2] < hi)).all((1, 2)) & (over[idx[near]] > -reach).all(1) & (over[idx[near]] < 25).all(1); rest, near = near[~skin], near[skin]; place = body.pos * [1, 1, sign]; behind = 0
+        for _ in range(12):
+            ids = in_front(place, idx[rest], mesh, frame, sheet, lens)
+            if not len(ids): break
+            near = np.r_[near, rest[ids]]; rest = np.delete(rest, ids); behind += len(ids)
+        else: raise SystemExit('headlamp: the body still stands in front of the lamp after 12 rounds of opening it')
+        deeper.append(behind)
         def split(a, b):
             key = (min(a, b), max(a, b));
             if key in made: return made[key]
@@ -423,7 +452,7 @@ def open_shell(body, cuts):
     P = np.vstack([pos, mix(pos.astype(float)).astype(np.float32)]); N = np.vstack([nrm, nn.astype(np.float32)]); U = np.vstack([uv, mix(uv.astype(float)).astype(np.float32)])
     I = np.vstack([idx[~drop], np.array(tris, int)]); used = np.unique(I); to = np.full(len(P), -1); to[used] = np.arange(len(used))
     if not (np.array_equal(P[used].min(0), pos.min(0)) and np.array_equal(P[used].max(0), pos.max(0))): raise SystemExit('headlamp: the cut would change the body box every part is placed by')
-    return P[used], N[used], U[used], to[I], to[np.arange(n, len(P))], {'removed': int(drop.sum()), 'added': len(tris), 'cut_vertices': len(extra)}
+    return P[used], N[used], U[used], to[I], to[np.arange(n, len(P))], {'removed': int(drop.sum()), 'added': len(tris), 'cut_vertices': len(extra), 'walls_behind': deeper}
 
 
 # --- Writing ----------------------------------------------------------------------------------------------------------
@@ -438,7 +467,7 @@ def repaint(body, lens_frames):
     h, w = m.shape[:2]; pick = lambda im: im[((np.arange(h) + 0.5) * im.shape[0] / h).astype(int)][:, ((np.arange(w) + 0.5) * im.shape[1] / w).astype(int)]
     # Texels of surface beside an opening, by their place on the body: rasterise the triangles in reach.
     near = np.zeros((h, w), bool)
-    for sign, frame, sheet, edge, _ in lens_frames:
+    for sign, frame, sheet, edge, *_ in lens_frames:
         q = frame.to(body.pos * [1, 1, sign]); c = q[body.idx].mean(1); t = np.flatnonzero((np.abs(c[:, 2] - sheet(c[:, :2])) < 25) & (signed(edge, c[:, :2]) < 45) & (body.pos[body.idx].mean(1)[:, 2] * sign > 0))
         for uv in body.uv[body.idx[t]] * [w, h]:
             lo, hi = np.floor(uv.min(0)).astype(int) - 1, np.ceil(uv.max(0)).astype(int) + 1; near[max(lo[1], 0):hi[1], max(lo[0], 0):hi[0]] = True
@@ -530,7 +559,7 @@ def main(argv):
     covers, blend = {}, []
     for sign in (-1, 1):
         _, _, tree = sides[sign]; sheet = Cover(flush_sheet(body, tree, frame, lens, D['gap_mm']), lens); rim = resample(line + outward(line) * (D['gap_mm'] + 1), 240); flush = sheet(rim) - cast(tree, frame, rim)[0]; flush = flush[np.isfinite(flush)]
-        hit = lambda ab, tree=tree: cast(tree, frame, ab)[0]; M, where = module(frame, sheet, hit, lens, D); mods[sign] = M; cuts.append((sign, frame, sheet, edge, 45.0))
+        hit = lambda ab, tree=tree: cast(tree, frame, ab)[0]; M, where = module(frame, sheet, hit, lens, D); mods[sign] = M; cuts.append((sign, frame, sheet, edge, 45.0, lens, M))
         g = np.stack(np.meshgrid(np.arange(lens[:, 0].min(), lens[:, 0].max(), 26), np.arange(lens[:, 1].min(), lens[:, 1].max(), 26)), -1).reshape(-1, 2); g = g[-signed(lens, g) > 11]
         ab = np.vstack([lens, g]); tri = triangulate(ab, len(lens)); covers[sign] = (frame.back(np.c_[ab, sheet(ab) - 0.3]), sheet.normal(ab) @ frame.M, tri)
         report['sides']['left' if sign < 0 else 'right'] = {**where, 'sees_past_lamp': leaks(M, frame, sheet, lens), 'cover_calm_off_edge_mm': sheet.off, 'cover_off_body_mm': {'median': round(float(np.median(np.abs(flush))), 2), 'p95': round(float(np.percentile(np.abs(flush), 95)), 2)}}
