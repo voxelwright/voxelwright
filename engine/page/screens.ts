@@ -33,13 +33,11 @@ struct U {
   bend: vec3f, pad: f32,
   ndcJitter: vec2f, feedMode: u32, pad1: f32,
   feedUV: vec2f, sceneSize: vec2f,
-  sun: vec3f, mode: u32,
-  lightParams: vec4f,
 }
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var picture: texture_2d<f32>;
 @group(0) @binding(2) var smooth_: sampler;
-struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) front: f32, @location(2) @interpolate(flat) normal: vec3f }
+struct Out { @builtin(position) pos: vec4f, @location(0) uv: vec2f, @location(1) @interpolate(flat) front: f32 }
 const NEAR = 1.0;
 const FAR = 100000.0;
 @vertex fn vs(@builtin(vertex_index) v: u32) -> Out {
@@ -62,7 +60,6 @@ const FAR = 100000.0;
   out.pos = vec4f(clip.x - u.ndcJitter.x * clip.w, clip.y - u.ndcJitter.y * clip.w, clip.z, clip.w);
   out.uv = vec2f(s, t);
   out.front = select(0.0, 1.0, dot(baseN, u.at) < 0.0);
-  out.normal = baseN;
   return out;
 }
 fn evalFs(in: Out) -> vec4f {
@@ -86,7 +83,35 @@ fn evalFs(in: Out) -> vec4f {
     let c = textureSampleGrad(picture, smooth_, at, dAtX, dAtY);
     if (c.a < 0.5) { discard; }
     let lin = pow(max(c.rgb, vec3f(0.0)), vec3f(2.2));
-    if (u.mode != 0u) {
+    // Linear HDR radiance: cloth matches sunlit walls by day and dims naturally at night; glowing logos/faces lift into bloom.
+    return vec4f(lin * pow(max(u.lit, 0.0), 1.7) * (1.55 + u.glow * 14.0), 1.0);
+  }
+  // LEDs: the one this pixel is on, its colour from its middle, and how far from its middle the pixel is.
+  let grid = at * u.leds;
+  let small = max(length(dAtX * u.leds), length(dAtY * u.leds));
+  let led = pow(max(textureSampleLevel(picture, smooth_, (floor(grid) + 0.5) / u.leds, 0.0).rgb, vec3f(0.0)), vec3f(2.2));
+  let lamp = 1.0 - smoothstep(0.26, 0.47, length(fract(grid) - 0.5));
+  // From far the picture itself, as bright as its lamps and the dark between them come to together.
+  let far = smoothstep(0.22, 0.6, small);
+  let near = led * (0.035 + lamp * 1.9);
+  let avg = pow(max(textureSampleLevel(picture, smooth_, at, 0.0).rgb, vec3f(0.0)), vec3f(2.2));
+  let c = mix(near, avg, far) * u.lit * (1.5 + u.glow * 16.0);
+  return vec4f(c, 1.0);
+}
+struct ScreenVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
+@fragment fn fs(in: Out) -> @location(0) vec4f { return evalFs(in); }
+@fragment fn fs_vel(in: Out) -> ScreenVelOut { return ScreenVelOut(evalFs(in), vec2f(2.0, 2.0)); }
+`
+
+// A face hung on a wall (placements.ts) is lit as the wall is: by the sun on its own side, the sky, and its own lamps.
+// That is a shader of its own with a longer uniform block, built only for who asks, so that a city without placements
+// runs the screens' shader as it is above. Each change is `[after this, add this]`, and `litCode` fails where the text
+// it follows is gone.
+const LIT: readonly (readonly [string, string])[] = [
+  ['  feedUV: vec2f, sceneSize: vec2f,\n', '  sun: vec3f, mode: u32,\n  lightParams: vec4f,\n'],
+  ['@location(1) @interpolate(flat) front: f32', ', @location(2) @interpolate(flat) normal: vec3f'],
+  ['  out.front = select(0.0, 1.0, dot(baseN, u.at) < 0.0);\n', '  out.normal = baseN;\n'],
+  ['    let lin = pow(max(c.rgb, vec3f(0.0)), vec3f(2.2));\n', /* wgsl */ `    if (u.mode != 0u) {
       let n = select(-in.normal, in.normal, in.front > 0.5);
       let day = u.lightParams.x;
       let dull = u.lightParams.y;
@@ -114,25 +139,16 @@ fn evalFs(in: Out) -> vec4f {
       }
       return vec4f(col, 1.0);
     }
-    // Linear HDR radiance: cloth matches sunlit walls by day and dims naturally at night; glowing logos/faces lift into bloom.
-    return vec4f(lin * pow(max(u.lit, 0.0), 1.7) * (1.55 + u.glow * 14.0), 1.0);
-  }
-  // LEDs: the one this pixel is on, its colour from its middle, and how far from its middle the pixel is.
-  let grid = at * u.leds;
-  let small = max(length(dAtX * u.leds), length(dAtY * u.leds));
-  let led = pow(max(textureSampleLevel(picture, smooth_, (floor(grid) + 0.5) / u.leds, 0.0).rgb, vec3f(0.0)), vec3f(2.2));
-  let lamp = 1.0 - smoothstep(0.26, 0.47, length(fract(grid) - 0.5));
-  // From far the picture itself, as bright as its lamps and the dark between them come to together.
-  let far = smoothstep(0.22, 0.6, small);
-  let near = led * (0.035 + lamp * 1.9);
-  let avg = pow(max(textureSampleLevel(picture, smooth_, at, 0.0).rgb, vec3f(0.0)), vec3f(2.2));
-  let c = mix(near, avg, far) * u.lit * (1.5 + u.glow * 16.0);
-  return vec4f(c, 1.0);
+`],
+]
+function litCode(): string {
+  return LIT.reduce((code, [after, add]) => {
+    if (!code.includes(after)) throw new Error(`the screens' shader has no ${after}`)
+    return code.replace(after, () => after + add)
+  }, CODE)
 }
-struct ScreenVelOut { @location(0) colour: vec4f, @location(1) velocity: vec2f }
-@fragment fn fs(in: Out) -> @location(0) vec4f { return evalFs(in); }
-@fragment fn fs_vel(in: Out) -> ScreenVelOut { return ScreenVelOut(evalFs(in), vec2f(2.0, 2.0)); }
-`
+/** Where the sun stands for a lit face when the page does not say. */
+const SUN: readonly [number, number, number] = [0.55, 0.72, 0.42]
 
 export interface Style { /** Its ground and its letters, CSS colours; a second ground makes it a wash from the first, left to right. */ ground: string; ink: string; ground2?: string; /** Lit of itself (a screen), or by the day (cloth). */ glows: boolean; /** Cloth: the least light it has, 0 to 1, as a lamp on it gives by night. */ least?: number; /** Lit of itself: how much of a screen's glow by night it has (1 where not said), how bright it is by night (dim, 1) and by day (day, 1). */ glow?: number; dim?: number; day?: number; /** Physical placement face lighting mode: 'printed' (daylight only), 'front' (daylight + night floodlamps), 'back' (softly backlit shelter/kiosk panel). */ surface?: 'printed' | 'front' | 'back'; /** Number of overhead front-light fixtures across the width (for 'front' surface). */ lamps?: number }
 
@@ -343,8 +359,10 @@ struct U { rect: vec4f, crop: vec4f }
 }
 `
 
-export async function screens(device: GPUDevice, format: GPUTextureFormat, painter: SignPainter = signPainter()): Promise<Screens> {
-  const [module, mipModule, underModule] = await Promise.all([shader(device, 'screens', CODE), shader(device, 'screens-mip', MIP_CODE), shader(device, 'screens-under', UNDER_CODE)])
+/** `lit`: the screens are faces on walls (placements.ts), lit by sun, sky and lamps and cropped to each face's own shape. */
+export async function screens(device: GPUDevice, format: GPUTextureFormat, painter: SignPainter = signPainter(), lit = false): Promise<Screens> {
+  const name = lit ? 'screens-lit' : 'screens'
+  const [module, mipModule, underModule] = await Promise.all([shader(device, name, lit ? litCode() : CODE), shader(device, 'screens-mip', MIP_CODE), shader(device, 'screens-under', UNDER_CODE)])
   const bgl = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
@@ -359,14 +377,14 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   const mipPipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [mipBgl] })
   const [pipeline, pipelineVel, mipPipeline, underPipeline] = await Promise.all([
     createRenderPipelineAsync(device, {
-      label: 'screens', layout: pipelineLayout,
+      label: name, layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs', targets: [{ format }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
       depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater' },
     }, { warmPhase: 'first5m' }),
     createRenderPipelineAsync(device, {
-      label: 'screens-vel', layout: pipelineLayout,
+      label: `${name}-vel`, layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: { module, entryPoint: 'fs_vel', targets: [{ format }, { format: VELOCITY_FORMAT }] },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
@@ -396,7 +414,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
   const live = new Set<Held>()
   let totalTextureBytes = 0
   let lastDrawn = 0
-  const block = new ArrayBuffer(208), f = new Float32Array(block), u = new Uint32Array(block)
+  const block = new ArrayBuffer(lit ? 208 : 176), f = new Float32Array(block), u = new Uint32Array(block)
   const recordInto = (
     pass: GPURenderPassEncoder,
     to: Target,
@@ -407,7 +425,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
     faced: GPUTextureView | null = null,
     writeVel = false,
     temporal?: OverlayTemporal,
-    sun: readonly [number, number, number] = [0.55, 0.72, 0.42],
+    sun?: readonly [number, number, number],
     nightLights?: number,
   ): boolean => {
     lastDrawn = 0
@@ -421,9 +439,6 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
     const ex = view.eye[0], ey = view.eye[1], ez = view.eye[2]
     const tanY = view.tanHalf * 1.05, tanX = tanY * aspect
     const secX = Math.hypot(1, tanX), secY = Math.hypot(1, tanY)
-    const sunLen = Math.hypot(sun[0], sun[1], sun[2]) || 1
-    const sx = sun[0] / sunLen, sy = sun[1] / sunLen, sz = sun[2] / sunLen
-    const nightL = nightLights ?? Math.max(0, Math.min(1, 1 - day))
     let bound = false
     for (const s of live) {
       if (s.hidden || !s.mask) continue
@@ -446,7 +461,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       f[12] = fx; f[13] = fy; f[14] = fz
       f[15] = glows ? 0.94 * (day * (s.style.day ?? 1) + (1 - day) * (s.style.dim ?? 1)) : Math.max(s.unlit ? 0 : s.style.least ?? 0, (0.2 + 0.58 * day) * (1 - 0.3 * dull))
       f[16] = s.hu[0]; f[17] = s.hu[1]; f[18] = s.hu[2]; f[19] = s.wave
-      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : s.push
+      f[20] = s.hv[0]; f[21] = s.hv[1]; f[22] = s.hv[2]; f[23] = s.style.glows ? Math.max(0.6, far * 0.0015, s.push) : lit ? s.push : 0
       u[24] = s.mask >>> 0; u[25] = s.tiles[0]; u[26] = s.tiles[1]; u[27] = s.both ? 1 : 0
       // (By night a tenth of its light is over what a lit wall gives back: the last pass spreads that.)
       f[28] = s.leds[0]; f[29] = s.leds[1]; f[30] = glows ? 0.1 * (s.style.glow ?? 1) * (1 - day) : 0; f[31] = s.twist
@@ -455,10 +470,13 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       const feed = s.feed
       u[38] = feed ? (feed.projection === 'scene' ? 2 : 1) : 0
       if (feed) { f[40] = feed.uvScale[0] * (feed.mirrorX ? -1 : 1); f[41] = feed.uvScale[1]; f[42] = to.size[0]; f[43] = to.size[1] }
-      f[44] = sx; f[45] = sy; f[46] = sz
-      const surf = s.style.surface
-      u[47] = surf === 'printed' ? 1 : surf === 'front' ? 2 : surf === 'back' ? 3 : 0
-      f[48] = day; f[49] = dull; f[50] = s.unlit ? 0 : nightL; f[51] = s.style.lamps ?? 2
+      if (lit) {
+        const [sx, sy, sz] = sun ?? SUN, length = Math.hypot(sx, sy, sz) || 1
+        f[44] = sx / length; f[45] = sy / length; f[46] = sz / length
+        const surf = s.style.surface
+        u[47] = surf === 'printed' ? 1 : surf === 'front' ? 2 : surf === 'back' ? 3 : 0
+        f[48] = day; f[49] = dull; f[50] = s.unlit ? 0 : nightLights ?? Math.max(0, Math.min(1, 1 - day)); f[51] = s.style.lamps ?? 2
+      }
       device.queue.writeBuffer(s.uniforms, 0, block)
       pass.setBindGroup(0, s.bind(s.crisp))
       pass.draw((SEGMENTS + 1) * 2)
@@ -478,7 +496,7 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
       }
       totalTextureBytes += textureBytes
       const texture = device.createTexture({ size: pixels, mipLevelCount: mipCount, format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT })
-      const uniforms = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const uniforms = device.createBuffer({ size: block.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       const pictured = texture.createView()
       const mipSteps: MipStep[] = []
       for (let lvl = 1; lvl < mipCount; lvl++) {
@@ -545,8 +563,13 @@ export async function screens(device: GPUDevice, format: GPUTextureFormat, paint
         pass.end()
         device.queue.submit([enc.finish()])
       }
-      /** A picture laid over the whole of it, cut to fit (cover-cropped to the face's aspect) and not squeezed. */
+      /** A picture laid over the whole of it, cut to fit and not squeezed: a lit face's to its own shape, whatever its picture's. */
       const cover = (source: CanvasImageSource, w: number, h: number) => {
+        if (!lit) {
+          const scale = Math.max(pixels[0] / w, pixels[1] / h)
+          pen.drawImage(source, (pixels[0] - w * scale) / 2, (pixels[1] - h * scale) / 2, w * scale, h * scale)
+          return
+        }
         if (w <= 0 || h <= 0) return
         ground()
         const faceAspect = held.aspect > 0 ? held.aspect : pixels[0] / pixels[1]

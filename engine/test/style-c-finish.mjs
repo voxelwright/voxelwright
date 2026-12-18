@@ -289,6 +289,67 @@ ${BRICK_SURFACE_SHADE_WGSL}
   }
 }
 
+/**
+ * The survey's brick (#1867) is laid as brick is: courses of 7.5 cm with a mortar bed about 1 cm deep at the foot of each,
+ * bricks 22 cm long with a head joint of about 1 cm, and each course moved half a brick from the one under it. In cells:
+ * courses .75, bricks 2.2, joints .1. Mortar is warmer than the brick, so on a white wall it is where red is over blue.
+ */
+async function checkBrick(page) {
+  const points = [] // [u along the wall, y up it, whether mortar is there, what it is]
+  for (const k of [0, 1, 2, 3]) {
+    const foot = 0.75 * k, moved = k % 2 ? 1.1 : 0
+    for (const u of [4.95, 6.05]) points.push([u, foot + 0.05, true, `bed joint, course ${k}`])
+    for (const n of [2, 3]) {
+      const head = 2.2 * n + moved + 0.05
+      points.push([head, foot + 0.4, true, `head joint, course ${k}`], [head + 1.1, foot + 0.4, false, `half a brick on, course ${k}`])
+      points.push([head - 0.3, foot + 0.4, false, `before a head joint, course ${k}`], [head + 0.3, foot + 0.4, false, `past a head joint, course ${k}`])
+      points.push([head + 0.55, foot + 0.2, false, `over a bed joint, course ${k}`], [head + 0.55, foot + 0.7, false, `under the next course, course ${k}`])
+    }
+  }
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read> asked: array<vec2f>;
+@group(0) @binding(2) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${PAINT.split('fn paintBase(')[0]}
+${WALL_FINISH_WGSL}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let at = asked[id.x];
+  // Plaster the survey read as brick (finish 3), and brick itself.
+  let surveyed = wallFinish(9u | (5u << 8u), 3u, vec3f(1), vec3f(at, 10.0), vec3f(0, 0, 1), vec2f(0.002));
+  let own = wallFinish(8u | (5u << 8u), 0u, vec3f(1), vec3f(at, 10.0), vec3f(0, 0, 1), vec2f(0.002));
+  result[id.x] = vec4f(surveyed.r - surveyed.b, own.r - own.b, 0.0, 0.0);
+}`
+  const got = await page.evaluate(async ({ code, asked }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const make = (data) => { const b = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+    const size = asked.length * 8
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    const buffers = [[1, make(new Float32Array(asked))], [2, out]]
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } })) }))
+    pass.dispatchWorkgroups(asked.length / 2); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const got = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return got
+  }, { code, asked: points.flatMap(([u, y]) => [u, y]) })
+  for (const [k, name] of [[0, "the survey's brick"], [1, 'brick']]) {
+    const wrong = points.filter(([, , mortar], i) => (got[i * 4 + k] > 0.02) !== mortar).map(([u, y, , what]) => `${what} at ${u.toFixed(2)}, ${y.toFixed(2)}`)
+    check(!wrong.length, `${name}: 7.5 cm courses of 22 cm bricks in running bond, at ${points.length} points${wrong.length ? `, but not ${wrong.slice(0, 4).join('; ')} (${wrong.length} in all)` : ''}`)
+  }
+}
+
 /** The exact paints of a reconstructed front (#1867): the shipped `ownPaint` over a small field, cell by cell. */
 async function checkPaints(page) {
   const FLOOR = 200, TINT = 28, OTHER = 133, CODE = 700 | 512 << 10 | 341 << 20, NEXT = 1023 | 5 << 20
@@ -364,6 +425,7 @@ try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
   await checkCladding(page)
+  await checkBrick(page)
   await checkPaints(page)
   // One scene a call: all of them at once are more than a message can carry.
   for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays }) => {

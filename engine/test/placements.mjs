@@ -202,6 +202,20 @@ const GONE_ENTRY = {
   state: 'gone',
 }
 
+// Where each face's corners are in the world, metres, bottom left, bottom right, top right, top left: written out from the
+// frame alone (x east, y up, z south; a face looks along its bearing), so that the page's own basis is not what says so.
+const CORNERS = {
+  'ad-wall-17': [[50962.0082, 46.6, 70820.614], [50957.9918, 46.6, 70819.386], [50957.9918, 49.4, 70819.386], [50962.0082, 49.4, 70820.614]],
+  'ad-posts-91': [[50984.9529, 46.6, 70837.6996], [50985.0471, 46.6, 70832.3004], [50985.0471, 49.4, 70832.3004], [50984.9529, 49.4, 70837.6996]],
+  'ad-roof-248': [[50963.9959, 48.7049, 70852.8172], [50965.794, 48.7049, 70857.2677], [50966.0041, 51.2951, 70857.1828], [50964.206, 51.2951, 70852.7323]],
+}
+// The face that hangs turned to 93 degrees, had it been hung at 91 as it was asked.
+const UNTURNED = [[51014.9529, 46.6, 70837.6996], [51015.0471, 46.6, 70832.3004], [51015.0471, 49.4, 70832.3004], [51014.9529, 49.4, 70837.6996]]
+for (const [name, face, want] of [...PLACEMENTS.map((p) => [p.id, p.face, CORNERS[p.id]]), ['ad-turned-93 unturned', { ...TURNED_NEG.face, turn: 91 }, UNTURNED]]) {
+  const off = Math.max(...placementCornersMetres(face).flatMap((c, k) => c.map((v, a) => Math.abs(v - want[k][a]))))
+  check(off < 2e-4, `${name}: the page puts its corners where they are written (${off.toExponential(1)} m off)`)
+}
+
 check(wrongPlacements({ version: 1, placements: PLACEMENTS }).length === 0, 'valid placements file passes wrongPlacements()')
 const badErrs = wrongPlacements({ version: 1, placements: [...PLACEMENTS, BAD_ENTRY] })
 check(
@@ -257,14 +271,14 @@ const nominalShots = []
 for (const p of PLACEMENTS) {
   for (const ang of ANGLES) {
     const shot = cameraLookingAt(p.face, ang.dist, ang.az, ang.el)
-    nominalShots.push({ placement: p, tag: `${p.id}_${ang.tag}`, shot, cornersM: placementCornersMetres(p.face) })
+    nominalShots.push({ placement: p, tag: `${p.id}_${ang.tag}`, shot, cornersM: CORNERS[p.id] })
   }
 }
 const negUnturnedFace = { ...TURNED_NEG.face, turn: 91 }
 const negShot = cameraLookingAt(negUnturnedFace, 10.5, 32, 0)
 verifyProjectionWithWorldPy([
   ...nominalShots.map((s) => ({ ...s.shot, points: s.cornersM })),
-  { ...negShot, points: placementCornersMetres(negUnturnedFace) },
+  { ...negShot, points: UNTURNED },
 ])
 
 // ── 2. Live WebGPU SF realm verification ──
@@ -632,7 +646,7 @@ try {
   }
 
   // Negative control: ad-turned-93 is physically turned +2 deg vs expected 91 deg corners -> MUST FAIL > 1.5 px!
-  const negRes = await measureShot(TURNED_NEG.id, negShot, placementCornersMetres(negUnturnedFace))
+  const negRes = await measureShot(TURNED_NEG.id, negShot, UNTURNED)
   check(
     Number.isFinite(negRes.err) && negRes.err > MAX_CORNER_ERR_PX,
     `negative control (+2 deg turn): fails corner bar as required (${negRes.err.toFixed(2)} px > ${MAX_CORNER_ERR_PX} px)`,
@@ -642,7 +656,7 @@ try {
   console.log('3. Live content swap: picture -> words -> video -> none (fixed camera, zero city rebuild)')
   const swapTarget = PLACEMENTS[0]
   const swapShot = cameraLookingAt(swapTarget.face, 9.0, 12, 0)
-  const swapPredicted = placementCornersMetres(swapTarget.face).map((pt) => projectPoint(swapShot, pt).slice(0, 2))
+  const swapPredicted = CORNERS[swapTarget.id].map((pt) => projectPoint(swapShot, pt).slice(0, 2))
   const swapResult = await page.evaluate(async ({ id, shot, fovDeg, pred }) => {
     const e = globalThis.engine
     const editsBefore = e.world.editCount

@@ -53,11 +53,12 @@ import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../pag
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated, wrongPlacements } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
+import { shippedSignIds } from '../page/placements.ts'
 import { assembleSfPage, placeManifestTag, scriptJson } from './page-html.mjs'
 import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
-import { createFreshSfOutput, newerSource } from './build-output.mjs'
+import { createFreshSfOutput, newerSource, runtimePlacements } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
@@ -125,7 +126,7 @@ realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'u
 const placementsFile = arg('placements', null)
 const placementsRaw = placementsFile ? JSON.parse(readFileSync(resolve(placementsFile), 'utf8')) : null
 if (placementsRaw) {
-  const bad = wrongPlacements(placementsRaw)
+  const bad = wrongPlacements(placementsRaw, shippedSignIds(realm.signs))
   if (bad.length) { console.error(`bad placements file (${placementsFile}):\n${bad.join('\n')}`); process.exit(1) }
   realm.placements = 'placements.json'
 }
@@ -353,7 +354,7 @@ if (esbuild) {
 }
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
-if (placementsRaw) put('sf/placements.json', JSON.stringify(placementsRaw))
+if (placementsRaw) put('sf/placements.json', JSON.stringify(runtimePlacements(placementsRaw)))
 if (!page.includes('src="/games/voxels-world/places/sf/client.ts"')) fail('page/index.html no longer loads /games/voxels-world/places/sf/client.ts: change the build')
 
 copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))

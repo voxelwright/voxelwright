@@ -14,7 +14,9 @@
 // (README "Shop names"), and shares only what measures and draws a face. Its board is cells of the building, so none
 // are laid for it; its picture is fixed, so it is never in `realm.signs` nor in `records`, which are for advertising.
 import { DEVICE } from './bay.ts'
+import type { SignsFile } from './boards.ts'
 import { rows, type Edit } from './edits.ts'
+import { LOCAL } from './local.ts'
 import type { View } from './march.ts'
 import { screens as screensOf, type Screen, type Screens, type Style } from './screens.ts'
 import { signs, type Content, type SignKind } from './signs.ts'
@@ -107,6 +109,20 @@ const HOOD_STEEL = STEEL | (14 << 8)
 const BULB = LAMP | (46 << 8)
 
 const MAX_SECTORS_PER_EDIT = 128
+/** The most one edit of frames spans along an axis, cells: wider than one placement, far inside what a page walks at once. */
+const MAX_EDIT_SPAN = 1024
+/** Runs are batched by patches of ground this wide, cells. */
+const PATCH = 256
+
+// What a list may ask for (metres unless said), so that a bad one is refused before any loop runs.
+/** How far from the world's origin a face may stand, and its least and greatest height. */
+const MAX_REACH = 500_000, MIN_HEIGHT = -500, MAX_HEIGHT = 3000
+const MAX_TURN_DEG = 3600
+const MAX_POSTS = 16
+/** How far a post stands from the face's middle over the ground, and how far above or below it reaches. */
+const MAX_POST_AWAY = 45, MAX_POST_RISE = 100
+/** The cells one placement's frame may look through and may lay, and what a whole list may lay. */
+const MAX_SCAN_CELLS = 64e6, MAX_LAID_CELLS = 3e6, MAX_LIST_CELLS = 24e6
 
 /** Hard cap on simultaneously resident GPU face textures (desktop / phone). */
 export const MAX_RESIDENT_DESKTOP = 32
@@ -124,7 +140,7 @@ const isFiniteNums = (v: unknown, len: number): v is number[] =>
   Array.isArray(v) && v.length === len && v.every((n) => typeof n === 'number' && Number.isFinite(n))
 
 /** Validates one placement entry and returns its error messages (empty if valid). */
-function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'placement' | 'name' = 'placement'): string[] {
+function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'placement' | 'name' = 'placement', reserved: readonly string[] = []): string[] {
   const out: string[] = []
   const rec = p && typeof p === 'object' ? (p as Record<string, unknown>) : null
   const label = `${what} ${index} (${typeof rec?.id === 'string' && rec.id ? rec.id : 'no id'})`
@@ -132,7 +148,7 @@ function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'p
   if (!rec) { say('must be an object'); return out }
   if (typeof rec.id !== 'string' || !/^[a-z0-9][a-z0-9_-]*$/.test(rec.id)) {
     say('id must be lower-case letters, digits, hyphens or underscores')
-  } else if (rec.id === 'banner' || ids.has(rec.id)) {
+  } else if (rec.id === 'banner' || reserved.includes(rec.id) || ids.has(rec.id)) {
     say('id is taken')
   } else {
     ids.add(rec.id)
@@ -171,6 +187,8 @@ function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'p
     }
     if (!Array.isArray(frame.posts)) {
       say('frame.posts must be an array of [x, y0, y1, z] in metres')
+    } else if (frame.posts.length > MAX_POSTS) {
+      say(`frame.posts may hold ${MAX_POSTS} posts`)
     } else {
       for (let k = 0; k < frame.posts.length; k++) {
         if (!isFiniteNums(frame.posts[k], 4)) say(`frame.posts[${k}] must be [x, y0, y1, z] in metres`)
@@ -200,28 +218,69 @@ function checkOnePlacement(p: unknown, index: number, ids: Set<string>, what: 'p
   }
   if (!STATES.includes(rec.state as PlacementState)) say(`state must be one of ${STATES.join(', ')}`)
   if (rec.name !== undefined && (typeof rec.name !== 'string' || !rec.name.trim())) say('name, when present, must be a non-empty string')
+  // Only a record of the right shape can be measured.
+  if (!out.length) {
+    const why = beyondBounds(p as PlacementRecord | NameRecord)
+    if (why) say(why)
+  }
   return out
 }
+
+/** The cabinet of a face in cells: its basis, how thick it is laid and how far its border reaches. */
+function slabOf(p: PlacementRecord | NameRecord) {
+  const basis = placementBasis(p.face)
+  const [nx, ny, nz] = basis.normal
+  // Half-extent of a 1x1x1 cell along the face's normal.
+  const rN = 0.5 * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz))
+  // Front of the backing stays strictly behind the face plane (w <= -rN - 0.05) so no quantized voxel can clip
+  // or occlude the exact face corners from any front-hemisphere camera angle.
+  const wMax = -rN - 0.05
+  // Minimum thickness >= 2*rN + 0.35 guarantees a watertight, gap-free slab at every bearing and tilt.
+  const deepEff = Math.max(p.frame.deep * M, 2 * rN + 0.35)
+  const borderCells = p.frame.border * M
+  const outerW = basis.wide * 0.5 + Math.max(borderCells, borderCells > 0 ? 1.0 : 0.4)
+  const outerH = basis.tall * 0.5 + Math.max(borderCells, borderCells > 0 ? 1.0 : 0.4)
+  return { basis, rN, wMax, wMin: wMax - deepEff, deepEff, outerW, outerH }
+}
+
+/** Why a record of the right shape is refused all the same: where it stands, what holds it, or what its frame would cost. */
+function beyondBounds(p: PlacementRecord | NameRecord): string | null {
+  const [x, y, z] = p.face.centre
+  if (Math.abs(x) > MAX_REACH || Math.abs(z) > MAX_REACH || y < MIN_HEIGHT || y > MAX_HEIGHT) {
+    return `face.centre is outside the world (x and z within ${MAX_REACH} m, y in [${MIN_HEIGHT}, ${MAX_HEIGHT}])`
+  }
+  if (Math.abs(p.face.turn) > MAX_TURN_DEG) return `face.turn must be within ${MAX_TURN_DEG} degrees`
+  for (const [k, [px, y0, y1, pz]] of p.frame.posts.entries()) {
+    if (Math.hypot(px - x, pz - z) > MAX_POST_AWAY) return `frame.posts[${k}] stands more than ${MAX_POST_AWAY} m from the face`
+    if (Math.abs(y0 - y) > MAX_POST_RISE || Math.abs(y1 - y) > MAX_POST_RISE) return `frame.posts[${k}] reaches more than ${MAX_POST_RISE} m from the face`
+  }
+  if (p.kind === 'name') return null // a name lays no cells
+  const s = slabOf(p)
+  const { normal, right, up } = s.basis
+  let scan = 1
+  for (let a = 0; a < 3; a++) scan *= 2 * (Math.abs(right[a]) * s.outerW + Math.abs(up[a]) * s.outerH) + Math.abs(normal[a]) * s.deepEff + 3
+  if (scan > MAX_SCAN_CELLS || cellsOf(s) > MAX_LAID_CELLS) return 'face.size and frame ask for more cells than one placement may have'
+  return null
+}
+
+/** About how many cells a cabinet lays. */
+const cellsOf = (s: ReturnType<typeof slabOf>): number => 4 * s.outerW * s.outerH * s.deepEff
 
 /**
- * Checks a `placements.json` object, returning one plain-English error line per defect (empty if valid).
- * Used both at build/CLI time (`sf/boards.mjs check-placements`, `sf/build.mjs --placements`) and at runtime.
+ * The ids the realm's own signs hold (boards.ts): the banner the plane tows, the other planes' (numbered as boards.ts
+ * numbers them) and the boards. A placement with one of them would take that sign's place in `realm.signs`.
  */
-export function wrongPlacements(raw: unknown): string[] {
-  const file = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
-  if (!file || file.version !== 1 || !Array.isArray(file.placements)) {
-    return ['not a placements file: { "version": 1, "placements": [] }']
-  }
-  const out: string[] = []
-  const ids = new Set<string>()
-  for (let i = 0; i < file.placements.length; i++) {
-    out.push(...checkOnePlacement(file.placements[i], i, ids))
-  }
-  return out
+export function shippedSignIds(file: SignsFile | undefined): string[] {
+  if (!file) return []
+  return [
+    ...(file.banner ? ['banner'] : []),
+    ...(file.banners ?? []).map((b, i) => b.id ?? `banner-${i + 2}`),
+    ...(file.boards ?? []).map((b) => b.id),
+  ]
 }
 
-/** Splits a `placements.json` payload into valid records and refused error lines (named by index & id). */
-export function parsePlacements(raw: unknown): { valid: PlacementRecord[]; refused: string[] } {
+/** Splits a `placements.json` payload into valid records and refused error lines (named by index & id). `reserved` are ids no record may take. */
+export function parsePlacements(raw: unknown, reserved: readonly string[] = []): { valid: PlacementRecord[]; refused: string[] } {
   const file = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null
   if (!file || file.version !== 1 || !Array.isArray(file.placements)) {
     return { valid: [], refused: ['not a placements file: { "version": 1, "placements": [] }'] }
@@ -229,12 +288,25 @@ export function parsePlacements(raw: unknown): { valid: PlacementRecord[]; refus
   const valid: PlacementRecord[] = []
   const refused: string[] = []
   const ids = new Set<string>()
+  let cells = 0
   for (let i = 0; i < file.placements.length; i++) {
-    const errs = checkOnePlacement(file.placements[i], i, ids)
-    if (errs.length) refused.push(...errs)
-    else valid.push(file.placements[i] as PlacementRecord)
+    const errs = checkOnePlacement(file.placements[i], i, ids, 'placement', reserved)
+    if (errs.length) { refused.push(...errs); continue }
+    const record = file.placements[i] as PlacementRecord
+    const total = cells + cellsOf(slabOf(record))
+    if (total > MAX_LIST_CELLS) { refused.push(`placement ${i} (${record.id}): the list already asks for as many cells as one list may`); continue }
+    cells = total
+    valid.push(record)
   }
   return { valid, refused }
+}
+
+/**
+ * Checks a `placements.json` object, returning one plain-English error line per defect (empty if valid).
+ * Used both at build/CLI time (`sf/boards.mjs check-placements`, `sf/build.mjs --placements`) and at runtime.
+ */
+export function wrongPlacements(raw: unknown, reserved: readonly string[] = []): string[] {
+  return parsePlacements(raw, reserved).refused
 }
 
 /** Splits a `names.json` payload into valid shop names and refused error lines. An advertisement in it is refused, as a name in `placements.json` is. */
@@ -323,7 +395,8 @@ export interface PlacementShape {
   lamps: number
 }
 
-function asRowsFlat(
+/** The cells as `(x0, x1, y, z, kind)` runs; where one cell is named twice, the later naming has it. */
+export function asRowsFlat(
   xs: Int32Array,
   ys: Int32Array,
   zs: Int32Array,
@@ -360,17 +433,13 @@ function asRowsFlat(
   }
   const idx = new Uint32Array(count)
   for (let i = 0; i < count; i++) idx[i] = i
-  idx.sort((a, b) => ys[a] - ys[b] || zs[a] - zs[b] || xs[a] - xs[b])
+  idx.sort((a, b) => ys[a] - ys[b] || zs[a] - zs[b] || xs[a] - xs[b] || a - b)
   const out: number[] = []
-  let prevX = NaN, prevY = NaN, prevZ = NaN
   for (let t = 0; t < count; t++) {
     const i = idx[t], x = xs[i], y = ys[i], z = zs[i], k = ks[i]
-    // Last-write-wins for duplicate coordinates.
-    if (x === prevX && y === prevY && z === prevZ) {
-      out[out.length - 1] = k
-      continue
-    }
-    prevX = x; prevY = y; prevZ = z
+    // Only the last naming of a cell goes into a run, so that it never recolours the cells before it.
+    const j = idx[t + 1]
+    if (t + 1 < count && xs[j] === x && ys[j] === y && zs[j] === z) continue
     const n = out.length
     if (n && out[n - 3] === y && out[n - 2] === z && out[n - 1] === k && out[n - 4] === x) out[n - 4] = x + 1
     else out.push(x, x + 1, y, z, k)
@@ -398,7 +467,9 @@ export function shapeName(p: NameRecord): PlacementShape {
  * overhead lamp arms as 10 cm cells at any bearing and tilt without stair-step gaps or face-corner occlusion.
  */
 export function shapePlacement(p: PlacementRecord, feetAt?: (x: number, z: number) => number): PlacementShape {
-  const basis = placementBasis(p.face)
+  const why = beyondBounds(p)
+  if (why) throw new RangeError(`placement ${p.id}: ${why}`)
+  const { basis, rN, wMax, wMin, outerW, outerH } = slabOf(p)
   const [cx, cy, cz] = basis.centre
   const [nx, ny, nz] = basis.normal
   const [rx, ry, rz] = basis.right
@@ -406,22 +477,11 @@ export function shapePlacement(p: PlacementRecord, feetAt?: (x: number, z: numbe
   const hw = basis.wide * 0.5
   const hh = basis.tall * 0.5
 
-  // Half-extents of a 1x1x1 cell projected onto the rotated local axes.
-  const rN = 0.5 * (Math.abs(nx) + Math.abs(ny) + Math.abs(nz))
+  // Half-extents of a 1x1x1 cell projected onto the face's own axes (slabOf has the normal's).
   const rU = 0.5 * (Math.abs(rx) + Math.abs(ry) + Math.abs(rz))
   const rV = 0.5 * (Math.abs(ux) + Math.abs(uy) + Math.abs(uz))
 
-  // Front of the backing stays strictly behind the face plane (w <= -rN - 0.05) so no quantized voxel can clip
-  // or occlude the exact face corners from any front-hemisphere camera angle.
-  const wMax = -rN - 0.05
-  // Minimum thickness >= 2*rN + 0.35 guarantees a watertight, gap-free slab at every bearing and tilt.
-  const deepEff = Math.max(p.frame.deep * M, 2 * rN + 0.35)
-  const wMin = wMax - deepEff
   const wSample = wMax - rN - 0.2
-
-  const borderCells = p.frame.border * M
-  const outerW = hw + Math.max(borderCells, borderCells > 0 ? 1.0 : 0.4)
-  const outerH = hh + Math.max(borderCells, borderCells > 0 ? 1.0 : 0.4)
 
   const backKind = p.kind === 'hoarding' ? HOARDING_BACK : HOUSING
   const borderKind = p.kind === 'hoarding' ? FRAME_WOOD : FRAME_STEEL
@@ -665,54 +725,80 @@ export function shapePlacement(p: PlacementRecord, feetAt?: (x: number, z: numbe
   }
 }
 
+/** Spans `[x0, x1, kind]` of one line of cells, apart and in order. */
+type Line = [number, number, number][]
+
+/** Writes `[x0, x1)` over a line: what was there under it goes. */
+function paintOver(line: Line, x0: number, x1: number, kind: number): void {
+  let i = line.length
+  while (i > 0 && line[i - 1][1] > x0) i--
+  let j = i
+  while (j < line.length && line[j][0] < x1) j++
+  const put: Line = [[x0, x1, kind]]
+  if (j > i && line[i][0] < x0) put.unshift([line[i][0], x0, line[i][2]])
+  if (j > i && line[j - 1][1] > x1) put.push([x1, line[j - 1][1], line[j - 1][2]])
+  line.splice(i, j - i, ...put)
+}
+
 /**
- * Merges and partitions flat cell runs from many placements into sorted `(y, z, x0)` edits touching at most
- * `maxSectors` 64³ sectors per edit (well under the paged world's 256-sector transaction cap).
+ * Merges and partitions flat cell runs from many placements into edits of disjoint rows, each sorted `(y, z, x0)`,
+ * touching at most `maxSectors` 64³ sectors (well under the paged world's 256-sector transaction cap) and spanning at
+ * most `maxSpan` cells along each axis, so that placements far apart never share one. Where runs overlap, the one
+ * given later has the cells.
  */
-export function chunkPlacementRuns(tables: readonly Int32Array[], maxSectors = MAX_SECTORS_PER_EDIT): Edit[] {
-  let totalRuns = 0
-  for (const t of tables) totalRuns += t.length / 5
-  if (!totalRuns) return []
+export function chunkPlacementRuns(tables: readonly Int32Array[], maxSectors = MAX_SECTORS_PER_EDIT, maxSpan = MAX_EDIT_SPAN): Edit[] {
+  const lines = new Map<string, { y: number; z: number; spans: Line }>()
+  for (const t of tables) {
+    for (let i = 0; i < t.length; i += 5) {
+      const y = t[i + 2], z = t[i + 3], key = `${y},${z}`
+      let line = lines.get(key)
+      if (!line) lines.set(key, line = { y, z, spans: [] })
+      paintOver(line.spans, t[i], t[i + 1], t[i + 4])
+    }
+  }
 
-  // Collect all runs with a monotonic order index so overlaps resolve last-write-wins cleanly.
-  const flat = new Int32Array(totalRuns * 5)
-  let off = 0
-  for (const t of tables) { flat.set(t, off); off += t.length }
-
-  const indices = new Uint32Array(totalRuns)
-  for (let i = 0; i < totalRuns; i++) indices[i] = i
-  indices.sort((a, b) => {
-    const oa = a * 5, ob = b * 5
-    return (flat[oa + 2] - flat[ob + 2]) || (flat[oa + 3] - flat[ob + 3]) || (flat[oa] - flat[ob]) || (a - b)
-  })
+  type Run = [number, number, number, number, number]
+  const runs: Run[] = []
+  for (const { y, z, spans } of lines.values()) {
+    let last: Run | null = null
+    for (const [x0, x1, kind] of spans) {
+      if (last && last[1] === x0 && last[4] === kind) last[1] = x1
+      else runs.push(last = [x0, x1, y, z, kind])
+    }
+  }
+  const inRows = (a: Run, b: Run) => a[2] - b[2] || a[3] - b[3] || a[0] - b[0]
+  const patch = (v: number) => Math.floor(v / PATCH)
+  runs.sort((a, b) => patch(a[3]) - patch(b[3]) || patch(a[0]) - patch(b[0]) || inRows(a, b))
 
   const edits: Edit[] = []
-  let cur: number[] = []
+  let cur: Run[] = []
   let sectors = new Set<string>()
   let bx0 = Infinity, by0 = Infinity, bz0 = Infinity
   let bx1 = -Infinity, by1 = -Infinity, bz1 = -Infinity
 
   const flush = () => {
     if (!cur.length) return
-    edits.push(rows(Int32Array.from(cur), [bx0, by0, bz0, bx1, by1, bz1]))
+    edits.push(rows(Int32Array.from(cur.sort(inRows).flat()), [bx0, by0, bz0, bx1, by1, bz1]))
     cur = []
     sectors = new Set()
     bx0 = by0 = bz0 = Infinity
     bx1 = by1 = bz1 = -Infinity
   }
 
-  for (let t = 0; t < totalRuns; t++) {
-    const i = indices[t] * 5
-    const rx0 = flat[i], rx1 = flat[i + 1], ry = flat[i + 2], rz = flat[i + 3], kind = flat[i + 4]
+  for (const run of runs) {
+    const [rx0, rx1, ry, rz] = run
     const sx0 = Math.floor(rx0 / 64), sx1 = Math.floor((rx1 - 1) / 64)
     const sy = Math.floor(ry / 64), sz = Math.floor(rz / 64)
     let added = 0
     for (let sx = sx0; sx <= sx1; sx++) {
       if (!sectors.has(`${sx},${sy},${sz}`)) added++
     }
-    if (cur.length && sectors.size + added > maxSectors) flush()
+    const wide = Math.max(bx1, rx1) - Math.min(bx0, rx0) > maxSpan
+      || Math.max(by1, ry + 1) - Math.min(by0, ry) > maxSpan
+      || Math.max(bz1, rz + 1) - Math.min(bz0, rz) > maxSpan
+    if (cur.length && (wide || sectors.size + added > maxSectors)) flush()
     for (let sx = sx0; sx <= sx1; sx++) sectors.add(`${sx},${sy},${sz}`)
-    cur.push(rx0, rx1, ry, rz, kind)
+    cur.push(run)
     if (rx0 < bx0) bx0 = rx0
     if (rx1 > bx1) bx1 = rx1
     if (ry < by0) by0 = ry
@@ -791,6 +877,8 @@ export interface PlacementNeeds {
   canvas: HTMLCanvasElement
   day(): number
   lights?(): number
+  /** The realm's own signs, whose ids no placement may take: the page's record's where not said. */
+  shipped?: SignsFile
   dull(): number
   sun?(): readonly [number, number, number]
   faced?(): GPUTextureView | null
@@ -865,7 +953,8 @@ export function onCityDatum<P extends PlacementRecord | NameRecord>(p: P): P {
  * `screens.ts` within a bounded resident texture budget.
  */
 export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
-  const { valid, refused } = parsePlacements(o.file)
+  // The realm's own signs may come after these (they load on their own), so their record says which ids are theirs.
+  const { valid, refused } = parsePlacements(o.file, [...shippedSignIds(o.shipped ?? LOCAL?.signs), ...signs.list().map((s) => s.id)])
   for (const err of refused) console.warn(`placements: refused ${err}`)
 
   const standingRecords = valid.filter((p) => p.state === 'standing').map(onCityDatum)
@@ -875,7 +964,7 @@ export async function mountPlacements(o: PlacementNeeds): Promise<Placements> {
   const standingNames = named.valid.filter((p) => p.state === 'standing').map(onCityDatum)
   const cap = Math.max(1, o.cap ?? (DEVICE === 'phone' ? MAX_RESIDENT_PHONE : MAX_RESIDENT_DESKTOP))
   const namesCap = DEVICE === 'phone' ? MAX_NAMES_PHONE : MAX_NAMES_DESKTOP
-  const drawn: Screens = await screensOf(o.device, o.format)
+  const drawn: Screens = await screensOf(o.device, o.format, undefined, true)
 
   interface Entry {
     record: PlacementRecord | NameRecord
