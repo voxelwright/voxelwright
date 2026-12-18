@@ -42,6 +42,8 @@ pub(crate) use sync::is_ground;
 #[cfg(test)]
 pub(crate) use sync::loose_how;
 pub use sync::{adrift, loose, release, topple};
+#[cfg(not(target_arch = "wasm32"))]
+pub use sync::{Bearing, bearings, overloads};
 
 use grid::*;
 #[cfg(test)]
@@ -2257,4 +2259,3 @@ fell.push(format!("at {x} {z}: {unheld} cells of materials {kinds:?} are not hel
         assert!(!steel_hit.should_crush, "ductile steel chunk must resist moderate brick-crushing impact");
     }
 }
-

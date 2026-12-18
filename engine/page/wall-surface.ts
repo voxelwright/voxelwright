@@ -17,6 +17,13 @@ export const WALL_SLOTS = 64
 export const WALL_AT = ROAD_BUFFER_WORDS
 /** `?walls=0` draws the voxel steps, for A/B at one camera. */
 export const WALLS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('walls') !== '0'
+/** `?paints=0` draws reconstructed fronts in the palette's tints, for A/B at one camera. */
+export const OWN_PAINTS_ON = new URLSearchParams(globalThis.location?.search ?? '').get('paints') !== '0'
+/** The paint field (core/src/bay/wall_paints.rs): words before its directory, tiles a side, words a table. */
+export const PAINT_HEAD = 4
+export const PAINT_SIDE = 256
+export const PAINT_TABLE = 256
+export const PAINT_MATERIALS = 1 << 8 | 1 << 9 | 1 << 10 | 1 << 12
 
 type WallCore = Pick<Core, 'memory' | 'bay_road_epoch' | 'bay_wall_field' | 'bay_wall_field_words'>
 
@@ -45,6 +52,9 @@ export function wallFieldUpdater() {
 
 /** Reads the packed plan angle, the trim's contact shade and its sunlight back out of vis1.z. */
 export const WALL_PACK_WGSL = /* wgsl */ `
+// 0 unless the bundle has reconstructed walls; at least 1 where it does, even with no finish on them (the baker's count).
+override WALL_FINISH_WORDS: u32 = 0u;
+override WALL_PAINT_WORDS: u32 = 0u;
 fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
 fn wallNormal(metaValue: f32) -> vec3f {
   let a = f32((u32(metaValue) - 1u) & 4095u) * ${(2 * Math.PI / 4096).toFixed(10)};
@@ -68,9 +78,9 @@ fn wallUnder(gap: f32, reach: f32, n: vec3f) -> vec2f {
   let lit = select(1.0, mix(0.14, 1.0, smoothstep(-0.3, 0.3 + 0.14 * reach, near - drop)), out > 0.02 && g.sun.y > 0.0);
   return vec2f(shade, lit);
 }
-// Returns the corrected distance, and the packed surface or 0 where the cell keeps its own face.
-fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
-  let none = vec2f(t, 0.0);
+// Corrected distance, packed surface (zero for a miss), and placement/finish.
+fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec3f {
+  let none = vec3f(t, 0.0, 0.0);
   let stuff = kind & 15u;
   if ((kind & 80u) != 0u || face == 0u || face == 3u || face == 4u
       || !(stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) { return none; }
@@ -106,7 +116,11 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
     let tie = 0.0003 + 0.004 * abs(n.x);
     if (out <= -1.02 || out > 1.75 || toward < 0.015 || lean < 0.01 || out + lean < select(-tie, tie, n.x < 0.0)) { continue; }
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
-    if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
+    // A reconstruction changes outline at the bay floor. Its planes have
+    // exact [base, top) bounds and no procedural trim (word 7 is zero).
+    if (WALL_FINISH_WORDS != 0u && roadField[k + 7u] == 0.0) {
+      if (f32(cell.y) < roadField[k + 5u] || f32(cell.y) >= roadField[k + 6u]) { continue; }
+    } else if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);
     let slide = (dot(p.xz - vec2f(roadField[k], roadField[k + 1u]), n) - proud) / toward;
     // Inside its own wall a cell may stand proud of the next one round a corner: its own always wins.
@@ -129,14 +143,18 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec2f {
   let trim = u32(roadField[won + 7u]);
   let base = roadField[won + 5u];
   let eave = roadField[won + 6u];
-  let storey = f32(trim & 255u);
+  var storey = f32(trim & 255u);
+  var trimmed = true;
+  if (WALL_FINISH_WORDS != 0u) { storey = max(1.0, storey); trimmed = trim != 0u; }
   let line = max(f32((trim >> 8u) & 255u), ceil((q.y - base + 0.15) / storey));
   let belt = base + line * storey - 0.35;
   var shade = vec2f(1.0);
-  if (belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
+  if (trimmed && belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
-  return vec2f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)));
+  var finish = 0u;
+  if (WALL_FINISH_WORDS != 0u) { finish = u32(roadField[won + 9u]) >> 10u; }
+  return vec3f(t + shift * ROAD_UNIT, f32(1u + turn + (u32(round(shade.x * 31.0)) << 12u) + (u32(round(shade.y * 63.0)) << 17u)), -f32(finish));
 }
 fn wallBits(metaValue: f32) -> u32 {
   // Eighths of a turn, centred so a wall on an axis never straddles two.
@@ -245,7 +263,74 @@ fn wallLine(x: f32, size: f32, w: f32) -> f32 {
   return clamp(sum / wide, 0.0, 1.0);
 }
 fn wallGrain(i: f32, j: f32, seed: u32) -> f32 { return hash3i(vec3i(i32(i), i32(j), 7), seed) - 0.5; }
-fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
+// Read the survey only in deferred shading. A placement box can also
+// contain a neighbour, so require a matching run of baked plaster.
+fn finishWord(i: u32) -> i32 { return i32(bitcast<f32>(marks[i])); }
+fn plasterFinish(hitCell: vec3i, level: u32, kind: u32, surfaceY: f32) -> u32 {
+  if (WALL_FINISH_WORDS == 0u || (kind & 95u) != 9u || level > 1u) { return 0u; }
+  let cell = vec3i(floor(vec3f(hitCell) / ROAD_UNIT));
+  let plane = u32(max(0.0, -1.0 - surfaceY));
+  let base = arrayLength(&marks) - WALL_FINISH_WORDS;
+  let count = u32(finishWord(base));
+  var at = base + 1u;
+  for (var i = 1u; i <= count; i++) {
+    let origin = vec3i(finishWord(at), finishWord(at+1u), finishWord(at+2u));
+    let size = vec3i(finishWord(at+3u), finishWord(at+4u), finishWord(at+5u));
+    let length = u32(finishWord(at+6u));
+    let first = at + 7u;
+    let area = u32(size.x * size.z);
+    let runs = first + area + (area >> 2u);
+    at = runs + length;
+    let p = cell - (origin >> vec3u(level));
+    if (any(p < vec3i(0)) || any(p >= (size >> vec3u(level)))) { continue; }
+    let column = u32(p.x) + u32(p.z) * (u32(size.x) >> level) + level * area;
+    var j = u32(finishWord(first + column));
+    if (j == 0u) { continue; }
+    while (j <= length) {
+      let span = u32(finishWord(runs + j - 1u));
+      if (u32(p.y) < (span & 1023u)) { break; }
+      if (u32(p.y) <= ((span >> 10u) & 1023u)) {
+        return select((span >> 20u) & 3u, plane & 3u, (plane >> 2u) == i);
+      }
+      if ((span & 4194304u) != 0u) { break; }
+      j++;
+    }
+  }
+  return 0u;
+}
+// The exact paint of a cell of a reconstructed front, linear, w 1 (#1867): a palette tint is up to .05 of OKLab off it.
+// One tile, one column, one table: a pixel off those fronts ends at the first read. Glass, rubble and cells outside the
+// building's own heights keep their tint, and so does every other pack (WALL_PAINT_WORDS is 0).
+fn ownPaint(hitCell: vec3i, level: u32, kind: u32) -> vec4f {
+  var out = vec4f(0.0);
+  let tint = (kind >> 8u) & 255u;
+  // Brick, plaster, wood and metal: wall_paints.rs MATERIALS.
+  if (WALL_PAINT_WORDS != 0u && tint != 0u && level <= 4u && (kind & 80u) == 0u && ((${PAINT_MATERIALS}u >> (kind & 15u)) & 1u) != 0u) {
+    let base = arrayLength(&marks) - WALL_PAINT_WORDS;
+    let cell = vec3i(floor(vec3f(hitCell) / ROAD_UNIT));
+    let tile = (cell.xz >> vec2u(4u - level)) - vec2i(i32(marks[base]), i32(marks[base + 1u]));
+    if (marks[base + 2u] == ${PAINT_SIDE}u && all(tile >= vec2i(0)) && all(tile < vec2i(${PAINT_SIDE}))) {
+      let at = marks[base + ${PAINT_HEAD}u + u32(tile.y * ${PAINT_SIDE} + tile.x)];
+      if (at != 0u) {
+        // 16 x 16 columns, then 8 x 8 and on: 0, 256, 320, 336, 340 words in.
+        let side = 16u >> level;
+        let uv = vec2u(cell.xz) & vec2u(side - 1u);
+        let column = marks[base + at + (1024u - 4u * side * side) / 3u + uv.y * side + uv.x];
+        if (column != 0u) {
+          let table = base + ${PAINT_HEAD + PAINT_SIDE * PAINT_SIDE}u + ((column >> 20u) - 1u) * ${PAINT_TABLE}u;
+          let low = (cell.y << level) - i32(marks[table]);
+          let paint = marks[table + tint];
+          if (paint != 0u && low + i32(1u << level) > i32(column & 1023u) && low <= i32((column >> 10u) & 1023u)) {
+            let root = vec3f(f32(paint & 1023u), f32((paint >> 10u) & 1023u), f32((paint >> 20u) & 1023u)) / 1023.0;
+            out = vec4f(root * root, 1.0);
+          }
+        }
+      }
+    }
+  }
+  return out;
+}
+fn wallFinish(kind: u32, finish: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   let stuff = kind & 15u;
   let ci = (kind >> 8u) & 255u;
   let tangent = vec2f(n.z, -n.x);
@@ -256,7 +341,7 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
   // Weather on a scale of metres, the same on every step of the wall.
   let worn = (soft(vec2f(u, y) / 31.0, 3u) - 0.5) * 0.075 + (soft(vec2f(u / 7.0, y / 43.0), 5u) - 0.5) * 0.045;
   var v = 1.0 + worn;
-  if (stuff == 8u) {
+  if (stuff == 8u || (stuff == 9u && finish == 3u)) {
     let row = y / 0.75;
     let across = u / 2.2 + 0.5 * (floor(row) - 2.0 * floor(floor(row) * 0.5));
     let seen = 1.0 - smoothstep(0.35, 1.0, max(px.x / 2.2, px.y / 0.75));
@@ -284,8 +369,8 @@ fn wallFinish(kind: u32, base: vec3f, p: vec3f, n: vec3f, px: vec2f) -> vec3f {
     v += wallGrain(floor(across), floor(row), 9u) * 0.06;
     return base * max(v - max(wallLine(row, 0.03, px.y / 6.0), wallLine(across, 0.016, px.x / 12.0)) * 0.22, 0.2);
   }
-  // Coloured plaster is the town's painted timber: 14 cm lapped boards. The pale tone is stucco.
-  if (ci >= 16u && (ci - 16u) % 10u >= 2u) {
+  // Only legacy plaster takes 14 cm boards from the palette.
+  if (finish == 2u || (finish == 0u && ci >= 16u && (ci - 16u) % 10u >= 2u)) {
     let row = y / 1.4;
     let seen = 1.0 - smoothstep(0.35, 1.0, px.y / 1.4);
     let butt = u / 41.0 + wallGrain(0.0, floor(row), 11u) * 7.0;

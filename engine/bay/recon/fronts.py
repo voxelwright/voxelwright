@@ -17,7 +17,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from scipy.ndimage import maximum_filter1d, median_filter, percentile_filter
+from scipy.ndimage import grey_opening, maximum_filter1d, median_filter, percentile_filter
 from scipy.spatial import cKDTree
 from shapely import affinity
 from shapely.geometry import LineString, Polygon, box
@@ -350,6 +350,11 @@ def roofline(p, line, part, floor, low, step=.25):
     if not ok.any():
         return [[0., round(floor, 2)], [round(float(size[-1]), 2), round(floor, 2)]]
     top = median_filter(np.interp(a, a[ok], top[ok]), 5, mode='nearest')
+    # The neighbour can supply both edge and roof returns in a narrow strip.
+    # Keep narrow peaks alongside a tall wing, but not a spike a storey
+    # above even the highest stretch as wide as the sampled roof strip.
+    supported = grey_opening(top, size=max(1, round((2.5 - .3) / step)), mode='nearest')
+    top = np.where(top > supported.max() + 3.2, supported, top)
     thin = cv2.approxPolyDP(np.c_[a, top].astype(np.float32)[:, None], .1, False)[:, 0]
     thin = [[0., thin[0][1]], *thin[1:-1], [size[-1], thin[-1][1]]]
     return [[round(float(u), 2), round(float(v), 2)] for u, v in thin]
@@ -745,17 +750,23 @@ def block(files, p, name, start, end, out):
                'address': sorted(a for a, xy in doors if f['plan'].buffer(.5).contains(_point(xy, f)))}
         try:
             find = lambda v: fit(v, f['origin'], f['along'], *f['s'], f['d'][0] - 2.2, f['d'][1] + .4, ground, f['open'], f['behind'])
-            trial, m = find(near[learn]), find(near)
+            m = find(near)
         except ValueError as e:
             index.append({**row, 'error': str(e)})
             print(i, 'no front:', e)
             continue
-        a, b = local(near[learn], trial), local(near[~learn], trial)
-        error = heldout(trial, shape(trial, a)[0], b, a)
+        try:
+            trial = find(near[learn])
+        except ValueError as e:
+            # A narrow front may have enough points only in the full survey.
+            error = {'error': str(e)}
+        else:
+            a, b = local(near[learn], trial), local(near[~learn], trial)
+            error = heldout(trial, shape(trial, a)[0], b, a)
+            error['bays_in_trial'] = sum(r['kind'] == 'bay' for r in trial['runs'])
         a = local(near, m)
         masses, parts = shape(m, a)
         whole = solid(m, f, masses, a)
-        error['bays_in_trial'] = sum(r['kind'] == 'bay' for r in trial['runs'])
         bays = [{'s': [round(v, 2) for v in r['s']], 'width': round(r['s'][1] - r['s'][0], 2), 'deep': round(r['level'] - m['main'], 3), 'y': [round(r['low'], 2), None if r['top'] is None else round(r['top'], 2)],
                  'returns': r['returns'], 'source': r['source']} for r in m['runs'] if r['kind'] == 'bay']
         spec = {**row, 'origin': [round(float(v), 4) for v in m['origin']], 'along': [round(float(v), 6) for v in m['along']], 'width': round(m['width'], 2), 'main': round(m['main'], 3),
@@ -764,6 +775,9 @@ def block(files, p, name, start, end, out):
         (out / f'{i}.json').write_text(json.dumps(spec, default=plain))
         picture(out / f'{i}.png', m, masses, a, affinity.affine_transform(f['plan'], _between(f, m)))
         index.append({**row, 'width': spec['width'], 'bays': len(bays), 'arcs': len(m['arcs']), 'heldout': error, 'file': f'{i}.json'})
+        if 'error' in error:
+            print(f"{i} fitted from all returns, no held-out score: {error['error']}", flush=True)
+            continue
         w = error['wall']
         print(f"{i} {row['address'][:1]} {m['width']:5.1f} m  bays {[(float(v['width']), v['deep']) for v in bays]}/{error['bays_in_trial']} arcs {[round(c['radius'], 2) for _, c in m['arcs']]}  "
               f"signed {error['signed']} wall {w.get('median')}/{w.get('p90')} n{w['returns']}  relief {error['relief'].get('median')}/{error['relief'].get('p90')}  all {error['all'].get('median')}/{error['all'].get('p90')}  len seen {error['length_seen']} 4cm {error['length_median_4cm']} 12cm {error['length_p90_12cm']}", flush=True)

@@ -23,7 +23,7 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import type { SharedLent } from '../../../../../engine/page/lent.ts'
 import type { Link } from '../../../../../engine/page/link.ts'
 import type { Living, Making, Thing } from '../../../../../engine/page/living.ts'
-import { LOCAL } from '../../../../../engine/page/local.ts'
+import { LOCAL, PUBLIC_RELEASE } from '../../../../../engine/page/local.ts'
 import { onForecourt } from '../auto-stores.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
@@ -40,6 +40,7 @@ import { hexToPaint } from '../../../../../engine/page/paint.ts'
 import type { RobotaxiModel } from '../../../../../engine/page/robotaxi.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
+import type { Placements } from '../../../../../engine/page/placements.ts'
 import type { Patch } from '../../../../../engine/page/sound/patch.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
@@ -178,6 +179,7 @@ export interface StreetKeptController {
   readonly neighborhood: Neighborhood | null
   readonly neighborhoodReady: Promise<void>
   readonly signboards: Signboards | null
+  readonly placements: Placements | null
   readonly boardsWanted: boolean
   readonly boardsPromise: Promise<Signboards | null>
   readonly carKinds: WeakMap<Thing, CarKind>
@@ -628,9 +630,68 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   const boardsPromise: Promise<Signboards | null> = boardsWanted
     ? (boardsEdit ? loadSignboards() : behind('boards', (arrivalAsked ? afterDissolve : afterNearPaint).then(loadSignboards)))
     : Promise.resolve(null)
+  // Real-world advertising placements (#1867, placements.ts): absent by default so the shipped city is unchanged.
+  let adPlacements: Placements | null = null
+  const placementsQuery = !PUBLIC_RELEASE ? query.get('placements') : null
+  const placementsSpec = placementsQuery === '0' ? null : (placementsQuery || LOCAL?.placements || null)
+  // Shop names (README "Shop names") are part of their buildings: a build that has them shows them, `names=0` aside.
+  const namesQuery = !PUBLIC_RELEASE ? query.get('names') : null
+  const namesSpec = namesQuery === '0' ? null : (namesQuery || LOCAL?.names || null)
+  const placementsWanted = Boolean((placementsSpec || namesSpec) && !far)
+  const listFrom = async (spec: unknown, what: string): Promise<{ file: unknown; at: string } | null> => {
+    if (typeof spec !== 'string') return spec ? { file: spec, at: location.href } : null
+    const url = new URL(spec, location.href)
+    if (url.origin !== location.origin) {
+      console.warn(`${what}: refused cross-origin file ${spec}`)
+      return null
+    }
+    const res = await fetch(url)
+    if (!res.ok) {
+      console.warn(`${what}: failed to fetch ${spec} (HTTP ${res.status})`)
+      return null
+    }
+    return { file: await res.json(), at: url.href }
+  }
+  const loadPlacements = async (): Promise<Placements | null> => {
+    if (!placementsWanted) return null
+    try {
+      const [adverts, names] = await Promise.all([listFrom(placementsSpec, 'placements'), listFrom(namesSpec, 'names')])
+      if (!adverts && !names) return null
+      const { mountPlacements } = await import('../../../../../engine/page/placements.ts')
+      const mounted = await mountPlacements({
+        file: adverts?.file ?? { version: 1, placements: [] },
+        ...(names ? { names } : {}),
+        device,
+        format: gpu.sceneFormat,
+        passes: pluginDraws,
+        lay: (edit) => { deps.getTelemetry()?.noteUnreplayableEdit('lay'); deps.put(); deps.change(edit, false); deps.mover.postMessage({ edit: edit.words, after: deps.getHeard() } satisfies Ask); deps.markGrassNeedsRefresh() },
+        done: () => world.editCount,
+        edits: () => world.done(),
+        editsSince: (from) => world.editsSince(from),
+        kind: (x, y, z) => core.world_kind(x, y, z),
+        feet: (x, z) => core.feet_at(x, z),
+        view,
+        canvas,
+        day: () => march.day,
+        lights: () => march.lights,
+        dull: () => Math.max(march.rain, march.cloud, 0.2 * march.fog),
+        sun: () => march.sun.s,
+        faced: () => farModel.depth,
+        reach: () => farModel.reach * M,
+        cell: (x, y, z) => { const p = eyeFine([x, y, z]); for (const l of world.levels) { const size = SIDE << l.index; if (p.every((v, a) => v >= l.origin[a] * size && v < (l.origin[a] + l.grid[a]) * size)) return (1 << l.index) / FINE } return Infinity },
+      })
+      adPlacements = mounted
+      return mounted
+    } catch (e: unknown) {
+      console.warn(`no placements: ${e instanceof Error ? e.message : String(e)}`)
+      return null
+    }
+  }
+  const placementsPromise: Promise<Placements | null> = placementsWanted ? nearPicture.then(loadPlacements) : Promise.resolve(null)
   if (deps.compat) {
     deps.compat.defineProp('boards', { get: () => signboards, configurable: true, enumerable: true })
-    deps.compat.attach({ first })
+    deps.compat.defineProp('placements', { get: () => adPlacements, configurable: true, enumerable: true })
+    deps.compat.attach({ first, placementsReady: placementsPromise })
   }
   // `loading.done()` already fired immediately on `nearPicture` before Tier 2 loaded; notify an embedding host with
   // the full board/sign manifest once `boardsPromise` settles, and start board planes + kept-car spawn.
@@ -658,7 +719,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     }
     return life.ready
   }
-  if (LOCAL) void Promise.all([nearPicture, boardsPromise]).then(([, b]) => {
+  if (LOCAL) void Promise.all([nearPicture, boardsPromise, placementsPromise]).then(([, b]) => {
     for (const p of b?.planes ?? []) p.begin()
     tell('ready', { boards: b?.listed() ?? [], signs: signs.list().map((s) => ({ id: s.id, kind: s.kind, accepts: s.accepts })) })
     if (LOCAL?.kept?.length && !far && !globalThis.VW_LANDING && !keptBootStarted) {
@@ -691,6 +752,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     get neighborhood() { return neighborhood },
     neighborhoodReady,
     get signboards() { return signboards },
+    get placements() { return adPlacements },
     boardsWanted,
     boardsPromise,
     carKinds,

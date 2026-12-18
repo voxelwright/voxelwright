@@ -84,6 +84,8 @@ pub(super) struct BayState {
     /// The pack `load` last took, until it is asked after (`came`): where its columns start and end, and its `gstep`.
     pub(super) came: Cell<Option<([i32; 2], [i32; 2], i32)>>,
     pub(super) heroes: RefCell<Vec<Hero>>,
+    /// The unturned heroes that bring their own paints (`wall_paints`).
+    pub(super) painted: RefCell<Vec<Hero>>,
     pub(super) landmarks: Cell<bool>,
     pub(super) style_c: Cell<bool>,
     pub(super) fit_roofs: Cell<bool>,
@@ -112,6 +114,7 @@ impl BayState {
             cooked: RefCell::new(Vec::new()),
             came: Cell::new(None),
             heroes: RefCell::new(Vec::new()),
+            painted: RefCell::new(Vec::new()),
             landmarks: Cell::new(true),
             style_c: Cell::new(true),
             fit_roofs: Cell::new(true),
@@ -160,6 +163,7 @@ impl BayState {
     pub(super) fn reset(&self) {
         self.clear();
         self.heroes.borrow_mut().clear();
+        self.painted.borrow_mut().clear();
         *self.rules.borrow_mut() = PlaceRules::default();
         crate::landmarks::clear();
         self.room.borrow_mut().clear();
@@ -353,7 +357,7 @@ pub fn extra_mem_bytes() -> usize {
     STATE.with(|s| {
         let room = s.room.borrow().capacity();
         let cooked = s.cooked.borrow().capacity();
-        let heroes = s.heroes.borrow().capacity() * std::mem::size_of::<Hero>();
+        let heroes = (s.heroes.borrow().capacity() + s.painted.borrow().capacity()) * std::mem::size_of::<Hero>();
         let marks = {
             let m = s.marks.borrow();
             m.covers.capacity() * 16 + m.lines.bytes()

@@ -1,11 +1,14 @@
 """Turns measured fronts into whole buildings, ready for pack.mjs. Nothing about a building is typed in.
 
-    block.py RELEASE_DIST OUT [ID ...]      every front of ROOT/fronts, or the ones named
+    block.py RELEASE_DIST OUT [--bare | --answers FOLDER | --volumes FOLDER] [ID ...]      every front of ROOT/fronts, or the ones named
+
+--bare leaves out everything photographs said. What that scores is the floor: a reader that does no better reads nothing.
 
 For each front: its lot is the building of the pinned release that its outline covers, its roof is what lidar saw just
 behind the street wall, its storeys divide the height between the shopfront and the roof. What was read from photographs comes from
 ROOT/parsed/<id>.json (openings, trim, colours) and ROOT/ground/<id>.json (the ground floor), where they exist for the
 automatic shape. A front with neither still gets its true shape, in plain grey."""
+import argparse
 import json
 import pathlib
 import struct
@@ -14,10 +17,15 @@ import sys
 import numpy as np
 import shapely as sh
 
+import build
+import cells
+import pavement
+from pavement import frame
 import solid
 import world
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import bake  # noqa: E402
 import compact_store  # noqa: E402
 
 TILE = 2500         # cells along a release tile
@@ -42,11 +50,6 @@ def ring(corners):
     """The outer ring: the corners up to the first that closes one."""
     ends = np.flatnonzero(corners[:, 2] & 4)
     return corners[:ends[0] + 1 if len(ends) else len(corners), :2]
-
-
-def frame(front):
-    along = np.array(front['along']) / np.linalg.norm(front['along'])
-    return np.array(front['origin']), along, np.array([-along[1], along[0]])
 
 
 def lot(front, tiles):
@@ -90,48 +93,135 @@ def heights(front):
     return roof, [round(first + k * (roof - first) / n, 2) for k in range(n)]
 
 
-def described(front):
+def described(front, bare=False, roof=None):
     """The front with what photographs said about it, if that was read on this very shape."""
     spec = {k: front[k] for k in ('origin', 'along', 'masses')} | {'colours': dict(PLAIN), 'marks': []}
     path, own = world.ROOT / f"parsed/{front['id']}.json", 'none'
-    if path.exists():
+    if not bare and path.exists():
         read = json.loads(path.read_text())
         if np.allclose(read['origin'], front['origin']) and len(read['masses']) == len(front['masses']):
             spec, own = {**spec, 'masses': read['masses'], 'marks': read['marks'], 'colours': PLAIN | read['colours']}, 'parsed'
             spec['colours']['wall'] = next(read['colours'][k] for k in ('wall1', 'wall0') if k in read['colours'])
     path = world.ROOT / f"ground/{front['id']}.json"
-    if path.exists():
+    if not bare and path.exists():
         read = json.loads(path.read_text())
-        spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0] + read['marks']
+        # A straight wall can run all the way to the roof. The shop reading
+        # supersedes the low windows, even when there is no separate mass upstairs.
+        shop = read['marks']
+        head = max((m['y'][1] for m in shop if m['kind'] != 'paint'), default=-np.inf)
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] != 0
+                         or (m['kind'] == 'window' and m['y'][0] >= head)] + shop
         spec['colours'] |= read.get('colours', {})
         own += '+ground'
     # solid.py closes the undersides itself
     walls = [k for k, m in enumerate(spec['masses']) if not m.get('slab')]
     spec['marks'] = [{**m, 'mass': walls.index(m['mass'])} for m in spec['marks'] if m['mass'] in walls]
     spec['masses'] = [spec['masses'][k] for k in walls]
+    if roof is not None:
+        spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
+        spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
     return spec, own
 
 
+def answered(front, spec, folder, *, bearing=False, walk=None):
+    """Supply the sheet cells and set the plain shell colour on this spec."""
+    from learn import answer_cells
+    answers = {}
+    # Files keep the original mass number, even when a slab comes first.
+    ids = [i for i, m in enumerate(front['masses']) if not m.get('slab') and m in spec['masses']]
+    for j, i in enumerate(ids):
+        path = folder / f"{front['id']}-{i}.npz"
+        if path.exists():
+            with np.load(path) as data:
+                answers[j] = {k: data[k] for k in ('kind', 'out', 'colour', 'guessed', 'bars', 'iron', 'display', 'gates', 'blades', 'foot_rows') if k in data}
+    if walk and 'gates' in answers.get(0, {}):
+        from learn import gates
+        gates.foot(spec, answers[0]['gates'], *walk)
+    own = answer_cells.Own(answers.values())
+    result, report = answer_cells.front(spec, answers, framed=True, bearing=bearing, own=own)
+    # Metalwork can stand clear of the shell. Continue the dominant wall
+    # behind it and around the corner. Never take a tint from the trim.
+    counts = np.zeros(256, np.int64)
+    for sheet in answers.values():
+        mask = sheet['kind'] == answer_cells.K['wall']
+        tints = answer_cells.packed(sheet['kind'][mask], sheet['colour'][mask], own) >> 8
+        counts += np.bincount(tints, minlength=256)
+    if counts.any():
+        spec['colours'] = dict(spec['colours'], wall=[9, int(counts.argmax())])
+    return result, {ids[j]: stats for j, stats in report.items()}, own.table
+
+
+def volume(path):
+    """Sparse world cells, including cuts. Omitted cells retain the survey shell."""
+    with np.load(path) as data:
+        xyz, kinds, sources = (data[k] for k in ('xyz', 'kinds', 'sources'))
+    if (xyz.dtype != np.int32 or kinds.dtype != np.int32 or sources.dtype != np.uint8
+            or xyz.ndim != 2 or xyz.shape != (len(xyz), 3) or kinds.shape != (len(xyz),) or sources.shape != kinds.shape or not len(xyz)):
+        raise ValueError('expected xyz int32[N,3], kinds int32[N], sources uint8[N]')
+    material = kinds & 255
+    valid = (kinds == 0) | ((kinds > 0) & (kinds <= 65535) & (material >= 1) & (material <= 15))
+    if not valid.all() or not np.isin(sources, list(build.SOURCES.values())).all():
+        raise ValueError('invalid packed kind or source')
+    if len(np.unique(xyz, axis=0)) != len(xyz):
+        raise ValueError('duplicate world cell')
+    return xyz, kinds, sources
+
+
 if __name__ == '__main__':
-    dist, out = [pathlib.Path(p).expanduser() for p in sys.argv[1:3]]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('dist', type=pathlib.Path)
+    parser.add_argument('out', type=pathlib.Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--bare', action='store_true')
+    mode.add_argument('--answers', type=pathlib.Path)
+    parser.add_argument('--bearing', action='store_true', help='fit inner returns to the depths of a predicted shop')
+    parser.add_argument('--pavement', action='store_true', help='fit every shop foot and door to the game pavement')
+    mode.add_argument('--volumes', type=pathlib.Path)
+    parser.add_argument('ids', nargs='*')
+    args = parser.parse_intermixed_args()
+    dist, out = args.dist.expanduser(), args.out.expanduser()
+    if args.volumes and not args.volumes.is_dir():
+        parser.error('expected a volumes folder')
+    if args.pavement and not args.answers:
+        parser.error('--pavement needs --answers')
+    if args.bearing and not args.answers:
+        parser.error('--bearing needs --answers')
+    if args.answers and not args.answers.is_dir():
+        parser.error('expected an answers folder')
     pointer = json.loads((dist / 'sf/current.json').read_text())
     tiles = (dist / 'sf' / pointer['manifest']).resolve().parent / 'tiles/0'
     out.mkdir(parents=True)
     index = json.loads((world.ROOT / 'fronts/index.json').read_text())['fronts']
+    fronts = [json.loads((world.ROOT / 'fronts' / row['file']).read_text()) for row in index
+              if not args.ids or row['id'] in args.ids]
+    if args.pavement:
+        pavement.prepare(dist, tiles, out / 'tiles', fronts)
     failed = 0
-    for row in index:
-        if sys.argv[3:] and row['id'] not in sys.argv[3:]:
-            continue
-        front = json.loads((world.ROOT / 'fronts' / row['file']).read_text())
+    for front in fronts:
+        clear = []
         try:
             roof, floors = heights(front)
-            spec, own = described(front)
-            spec['masses'] = [m for k, m in enumerate(spec['masses']) if k == 0 or m['y'][0] < roof - .1]
-            spec['marks'] = [m for m in spec['marks'] if m['mass'] < len(spec['masses'])]
-            made = solid.solid(spec, lot(front, tiles), roof, floors)
-            (out / f"{row['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
-            print(row['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
-        except (ValueError, AssertionError) as e:
+            spec, own = described(front, args.bare or args.answers is not None or args.volumes is not None, roof)
+            supplied = None
+            if args.answers:
+                supplied, own, paints = answered(front, spec, args.answers, bearing=args.bearing,
+                                                 walk=(dist, out / 'tiles') if args.pavement else None)
+                if args.pavement:
+                    first = next(j for j, m in enumerate(front['masses']) if not m.get('slab'))
+                    with np.load(args.answers / f"{front['id']}-{first}.npz") as answer:
+                        supplied, clear = pavement.seat(
+                            spec, supplied, front, answer, dist, out / 'tiles',
+                            int(cells.index(bake.SEA)), (floors or [roof])[0], paints)
+            if args.volumes:
+                supplied, own = volume(args.volumes / f"{front['id']}.npz"), 'volume'
+            made = solid.solid(spec, lot(front, tiles), roof, floors, front=supplied)
+            made['doorways'].extend(clear)
+            solid.in_game(made, bake.SEA)
+            if args.answers:
+                made |= {'answers': own, 'paints': paints}
+            (out / f"{front['id']}.json").write_text(json.dumps(made | {'release': pointer['release']}))
+            print(front['id'], f'roof {roof}, floors {floors}, {len(spec["marks"])} marks ({own})')
+        except (ValueError, AssertionError, KeyError, OSError) as e:
             failed += 1
-            print(row['id'], 'REFUSED:', e)
+            print(front['id'], 'REFUSED:', e)
     sys.exit(bool(failed))

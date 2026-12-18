@@ -503,16 +503,17 @@ impl Pack {
     // a lot or within 1.2 m of a wall on pavement separated from the road
     // by a full raster sample. A surveyed edge beside road still wins.
     #[inline]
-    pub(super) fn accepts_kerb(&self, x: i32, z: i32) -> bool {
+    pub(super) fn accepts_kerb(&self, cx: f32, cz: f32) -> bool {
+        let (x, z) = (cx.floor() as i32, cz.floor() as i32);
         let Some(k) = self.cell(x, z) else { return true };
         let class = self.class[k] & 7;
         class != YARD && !(class == PAVEMENT && !self.road_within(k, 1)
-            && self.outline_idx(x, z, true).is_some_and(|(_, p)| p.inside || p.far < 12.0))
+            && self.outline_idx(x, z, Some([cx, cz])).is_some_and(|(_, p)| p.inside || p.far < 12.0))
     }
 
     #[inline]
     pub(super) fn street_edge(&self, hit: KerbHit) -> Option<f32> {
-        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx.floor() as i32, hit.cz.floor() as i32))
+        (hit.signed >= 0.0 || self.accepts_kerb(hit.cx, hit.cz))
             .then_some(hit.signed)
     }
 
@@ -744,20 +745,23 @@ impl Pack {
     }
 
     pub(super) fn building_idx(&self, x: i32, z: i32) -> Option<(usize, Probe)> {
-        self.outline_idx(x, z, false)
+        self.outline_idx(x, z, None)
     }
 
-    pub(super) fn outline_idx(&self, x: i32, z: i32, include_replaced: bool) -> Option<(usize, Probe)> {
+    // `at` sees lots that no longer stand too, measured from the cell's middle. A lot a reconstruction replaces is
+    // measured from `at` itself: snapped to the middle, its 1.2 m test toggled at every step of a slanted wall.
+    pub(super) fn outline_idx(&self, x: i32, z: i32, at: Option<[f32; 2]>) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
         for &i in self.near.get(patch) {
             let bi = i as usize;
             let b = &self.buildings[bi];
-            if !include_replaced && !b.stands() { continue; }
+            if at.is_none() && !b.stands() { continue; }
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
                 continue;
             }
-            let p = self.probe(b, x, z);
+            let middle = [x as f32 + 0.5, z as f32 + 0.5];
+            let p = self.probe_at(b, at.filter(|_| b.replaced).unwrap_or(middle));
             if p.inside {
                 return Some((bi, p));
             }
@@ -809,7 +813,10 @@ impl Pack {
     /// Where a column is against a building's outline: in it or not (a ring inside a ring is a yard), how far from
     /// its nearest side, how far along that side, how long the side is, what it looks at, and the nearest point of it.
     pub(super) fn probe(&self, b: &Building, x: i32, z: i32) -> Probe {
-        let (px, pz) = (x as f32 + 0.5, z as f32 + 0.5);
+        self.probe_at(b, [x as f32 + 0.5, z as f32 + 0.5])
+    }
+
+    fn probe_at(&self, b: &Building, [px, pz]: [f32; 2]) -> Probe {
         let own = &self.verts[b.first..b.first + b.count];
         let lens = &self.edge_len[b.first..b.first + b.count];
         let mut p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: f32::MAX, along: 0.0, round: 0.0, long: 0.0, looks: 0, side: 0, on: [0.0; 2] };
@@ -917,67 +924,7 @@ impl Pack {
         self.stems.get(patch).iter().map(|&i| self.trunks[i as usize]).min_by_key(far).filter(|t| far(t) <= REACH * REACH).map(|t| ((far(&t) as f32).sqrt(), t))
     }
 
-    /// Median canopy radius (in 10 cm cells) around `(x, z)` along 8 compass rays on the 0.5 m grid.
-    pub(super) fn measured_canopy_radius(&self, x: i32, z: i32) -> i32 {
-        if self.tstep <= 0 || self.tw <= 0 {
-            return 0;
-        }
-        let ci = (x - self.tx0).div_euclid(self.tstep);
-        let cj = (z - self.tz0).div_euclid(self.tstep);
-        if ci < 0 || cj < 0 || ci >= self.tw || cj >= self.tw {
-            return 0;
-        }
-        const DIRS8: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
-        let tw = self.tw as usize;
-        let mut radii = [0i32; 8];
-        for (d, &(dx, dz)) in DIRS8.iter().enumerate() {
-            let mut r = 0;
-            for step in 1..=8 {
-                let ni = ci + dx * step;
-                let nj = cj + dz * step;
-                if ni < 0 || nj < 0 || ni >= self.tw || nj >= self.tw {
-                    break;
-                }
-                let k = nj as usize * tw + ni as usize;
-                if self.class[k] & CANOPY == 0 || self.top[k] == NONE {
-                    break;
-                }
-                r = step;
-            }
-            let dist = if dx != 0 && dz != 0 { (r as f32 * core::f32::consts::SQRT_2 * self.tstep as f32).round() as i32 } else { r * self.tstep };
-            radii[d] = dist;
-        }
-        radii.sort_unstable();
-        (radii[3] + radii[4]) / 2
-    }
 
-    /// True if `(x, z)` has at least 4 `CANOPY` samples in a `(2*rad+1)` square on the top grid.
-    pub(super) fn has_canopy_near(&self, x: i32, z: i32, rad: i32) -> bool {
-        if self.tstep <= 0 || self.tw <= 0 {
-            return false;
-        }
-        let ci = (x - self.tx0).div_euclid(self.tstep);
-        let cj = (z - self.tz0).div_euclid(self.tstep);
-        if ci < 0 || cj < 0 || ci >= self.tw || cj >= self.tw {
-            return false;
-        }
-        let tw = self.tw as usize;
-        let mut cnt = 0;
-        for dj in -rad..=rad {
-            let nj = cj + dj;
-            if nj < 0 || nj >= self.tw { continue; }
-            for di in -rad..=rad {
-                let ni = ci + di;
-                if ni < 0 || ni >= self.tw { continue; }
-                let k = nj as usize * tw + ni as usize;
-                if self.class[k] & CANOPY != 0 && self.top[k] != NONE {
-                    cnt += 1;
-                    if cnt >= 4 { return true; }
-                }
-            }
-        }
-        false
-    }
 
     /// Palms and grounded stems can occupy columns without a canopy return.
     #[inline]
@@ -990,8 +937,10 @@ impl Pack {
             }
             let dx = x - t[0];
             let dz = z - t[1];
+            let far2 = dx * dx + dz * dz;
             let reach = if t[3] & TRUNK_PALM != 0 { REACH } else { (t[3] & 255) + 1 };
-            if dx * dx + dz * dz <= reach * reach {
+            // A recorded crown's reach needs the trunk's ground, so it is asked only past the stem.
+            if far2 <= reach * reach || vegetation::recorded(t[3]) && far2 <= vegetation::reach(t, self.ground(t[0], t[1])).pow(2) {
                 return true;
             }
         }
@@ -1092,13 +1041,24 @@ impl Pack {
         // the stem. Use the same wood profile as a complete survey.
         let survey = (class & CANOPY != 0).then(|| self.top(x, z)).flatten();
         let t = survey.unwrap_or(g);
-        if t < g + 28 && !on_road {
-            if let Some((d2, tr)) = best_broad {
+        if t < g + 28 {
+            // A recorded tree keeps its own crown beyond the canopy raster, which caught only a strip of many
+            // crowns (1.5 m of a 9 m one on Valencia) and drew a slab beside a bare trunk (#1867).
+            if let Some((_, tr)) = best_broad.filter(|&(_, tr)| vegetation::recorded(tr[3])) {
+                let base = self.ground(tr[0], tr[1]);
+                if tr[2] >= base + 28 && !self.in_building(x, z, 0.0) {
+                    if let Some(crown) = vegetation::crown(tr, base, x, z, g, tr[2], on_road, size, tint) {
+                        return Some(crown);
+                    }
+                }
+            }
+            // On the road side of the kerb only a recorded tree's stem stands (`vegetation::crown`).
+            if let Some((d2, tr)) = best_broad.filter(|&(_, tr)| !on_road || vegetation::recorded(tr[3])) {
                 let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
                 if d2 as f32 <= stem_r * stem_r {
                     let base = self.ground(tr[0], tr[1]);
                     if tr[2] >= base + 28 {
-                        return vegetation::crown(tr, base, x, z, g, g, false, size, tint);
+                        return vegetation::crown(tr, base, x, z, g, g, on_road, size, tint);
                     }
                 }
             }
@@ -3123,7 +3083,7 @@ pub fn building_bounds(x: i32, z: i32) -> Option<[i32; 4]> {
     let [x, _, z] = crate::world_source::origin().local_to_pack(x, 0, z);
     STATE.with(|st| state_with_ref(&st.packs, |packs| {
         let p = pick(packs, x, z, 1)?;
-        let (bi, probe) = p.outline_idx(x, z, true)?;
+        let (bi, probe) = p.outline_idx(x, z, Some([x as f32 + 0.5, z as f32 + 0.5]))?;
         if !probe.inside {
             return None;
         }

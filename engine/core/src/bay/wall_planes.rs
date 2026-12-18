@@ -2,7 +2,7 @@
 //! bearing but the grid's is a flight of 10 cm steps. The primary pass still
 //! finds the cell, so holes, openings and collision stay the tree's own, and
 //! then draws an intact outermost cell on the plane it was cut from.
-use super::{STATE, is_style_c, street_faces};
+use super::{STATE, is_style_c, street_faces, wall_paints};
 use std::cell::RefCell;
 
 /// Cells a bin, bins a side, and words a plane. The page's shader shares them
@@ -25,23 +25,91 @@ struct Plane {
     n: [f32; 2],
     base: i32,
     eave: i32,
-    /// Storey height | first floor line that carries a belt << 8 | has a cornice << 16.
+    /// Zero for an exact height interval with its trim in the cells. Otherwise
+    /// storey height | first floor line that carries a belt << 8 | has a cornice << 16.
     trim: i32,
     /// Low 23 bits of building seed for deterministic `(buildingId, floor, bay)` upper-window parallax (#1562).
     seed: u32,
     /// `module (0..255) | (flip_tangent << 8)` so `cs_vis` matches `bay_window_layout` bay indexing exactly (#1562).
+    /// Reconstruction plaster uses bits 10..11 for its face finish and 12+ for the local placement.
     mod_flip: i32,
 }
 
+#[cfg(test)]
 thread_local! {
+    /// How many placements `paints` has looked a pack up for.
+    pub(super) static PAINT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+thread_local! {
+    static FINISHES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FACES: RefCell<Vec<street_faces::StreetFace>> = const { RefCell::new(Vec::new()) };
 }
 
-fn gather(x: i32, z: i32) -> Vec<Plane> {
+/// Reconstructed fronts as far out as the paint field reaches: a street away they still show their walls.
+fn paints(x: i32, z: i32, out: &mut Vec<f32>) {
+    let mut field = wall_paints::Field::new(x, z);
+    STATE.with(|s| if s.landmarks.get() {
+        // Only painted buildings are listed, so a bundle without any costs nothing here.
+        for h in s.painted.borrow().iter() {
+            if !field.reaches(h.low, h.high) { continue; }
+            #[cfg(test)]
+            PAINT_LOOKUPS.set(PAINT_LOOKUPS.get() + 1);
+            crate::landmarks::visit_walls(h.sort, |pack| field.add(h.at, pack));
+        }
+    });
+    field.finish(out);
+}
+
+fn gather(x: i32, z: i32, finishes: &mut Vec<f32>) -> Vec<Plane> {
     let corner = [x - REACH, z - REACH];
     let mut planes = Vec::new();
     STATE.with(|s| {
+        // One copy per placement, even where the lot straddles two tiles.
+        // Keep the subcell offset until after subtracting the field origin.
+        if s.landmarks.get() {
+            for h in s.heroes.borrow().iter() {
+                if h.along != [1., 0.] || h.low[0] > x + REACH || h.high[0] < x - REACH
+                    || h.low[1] > z + REACH || h.high[1] < z - REACH { continue; }
+                crate::landmarks::visit_walls(h.sort, |pack| {
+                    let finish = &pack.finish;
+                    if !finish.tags.is_empty() {
+                        finishes[0] += 1.;
+                        finishes.extend(h.at.map(|i| i as f32));
+                        let [nx, ny, nz] = pack.finish_dimensions();
+                        let columns = pack.finish_field_words() - 7 - finish.runs.len();
+                        finishes.extend([nx as f32, ny as f32, nz as f32, finish.runs.len() as f32]);
+                        let first = finishes.len();
+                        finishes.resize(first + columns, 0.);
+                        // One-based offsets, zero for an empty column. Bit 22
+                        // ends its list, so a hit reads just the local runs.
+                        for (j, &[key, span]) in finish.runs.iter().enumerate() {
+                            if j == 0 || finish.runs[j - 1][0] != key {
+                                let x = key as usize & 1023;
+                                let z = (key >> 10) as usize & 1023;
+                                let column = if key >> 20 == 0 { z * nx + x } else { nx * nz + z * (nx / 2) + x };
+                                finishes[first + column] = (j + 1) as f32;
+                            }
+                            let end = j + 1 == finish.runs.len() || finish.runs[j + 1][0] != key;
+                            finishes.push((span | (end as u32) << 22) as f32);
+                        }
+                    }
+                    for (i, &[a, b, c, d, base, top]) in pack.walls.iter().enumerate() {
+                        let (dx, dz) = (c - a, d - b);
+                        let length = dx.hypot(dz);
+                        planes.push(Plane {
+                            x: (h.at[0] - corner[0]) as f32 + (a + c) * 0.5,
+                            z: (h.at[2] - corner[1]) as f32 + (b + d) * 0.5,
+                            half: length * 0.5, n: [-dz / length, dx / length],
+                            base: h.at[1] + base as i32, eave: h.at[1] + top as i32,
+                            trim: 0, seed: 0,
+                            mod_flip: finish.tags.get(i).map_or(0, |&tag| i32::from(tag) << 10 | (finishes[0] as i32) << 12),
+                        });
+                    }
+                });
+            }
+        }
         let packs = s.packs.borrow();
         FACES.with_borrow_mut(|faces| {
         for p in packs.iter().filter(|p| p.gstep <= 10) {
@@ -158,13 +226,27 @@ fn pack(x: i32, z: i32, planes: &[Plane], out: &mut Vec<f32>) {
     }
 }
 
-/// The walls within 64 m of a column, binned for the primary pass. Borrowed
+/// The walls within 64 m of a column, binned for the primary pass, then the
+/// finishes and paints of reconstructed ones for the shade pass. Borrowed
 /// through the next call.
 #[unsafe(no_mangle)]
 pub extern "C" fn bay_wall_field(x: i32, z: i32) -> *const f32 {
     FIELD.with_borrow_mut(|out| {
-        let planes = if is_style_c() { gather(x, z) } else { Vec::new() };
-        pack(x, z, &planes, out);
+        FINISHES.with_borrow_mut(|finishes| {
+            finishes.clear();
+            finishes.push(0.);
+            let planes = if is_style_c() { gather(x, z, finishes) } else { Vec::new() };
+            pack(x, z, &planes, out);
+            let survey = out.len();
+            // In every style: a tint only names a paint, and near-equal greys have tints far apart.
+            paints(x, z, out);
+            let painted = out.split_off(survey);
+            if finishes.len() > 1 || !painted.is_empty() {
+                out.resize(CAPACITY, 0.);
+                out.extend_from_slice(finishes);
+                out.extend(painted);
+            }
+        });
         out.as_ptr()
     })
 }

@@ -93,6 +93,7 @@ import type { Shock } from '../../../../../engine/page/residents.ts'
 import type { Rewind } from '../../../../../engine/page/rewind.ts'
 import type { ShaderProbeBreakdown } from '../../../../../engine/page/shader-probe.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
+import type { Placements } from '../../../../../engine/page/placements.ts'
 import type { ProviderId, RadioState } from '../../../../../engine/page/sound/radio.ts'
 import type { Sound } from '../../../../../engine/page/sound/sound.ts'
 import type { AudioPrefs, AudioPrefsPatch } from '../../../../../engine/page/sound/audio-prefs.ts'
@@ -241,6 +242,7 @@ export interface LocalRealmUiDeps {
   readonly realm: Realms | null
   readonly signs: Signs
   readonly getSignboards: () => Signboards | null
+  readonly getPlacements?: () => Placements | null
   readonly setPortal: (on: boolean) => void
   readonly getMapSys: () => MapSystem | null
   readonly ensureMapSystem: () => Promise<MapSystem | null>
@@ -426,7 +428,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
     getWay, setWay, getMeant, getAskedAct, setAskedAct,
     watchers, isLost, seen, sunRoom, probePixels, resetTaa,
     getHour, setHour, setSky, ownLight, setMood, realmLook, realm, signs,
-    getSignboards, setPortal, getMapSys, ensureMapSystem, ensureMap,
+    getSignboards, getPlacements, setPortal, getMapSys, ensureMapSystem, ensureMap,
     carplay, ensureCarplay, getPillars, startPillars, makesHere, connecting,
     ensureTelemetry, getTelemetry, getFeedback, released,
     me, alive, stuntHud, staff, falling, smoke, debris, roadTracks, carWheels,
@@ -601,6 +603,7 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         await nextFrame()
         if (resetAgain) return
         getSignboards()?.relay()
+        getPlacements?.()?.relay()
         await nextFrame()
         if (resetAgain) return
         const sdGen = nextSetDownGen()

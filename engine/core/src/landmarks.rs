@@ -411,6 +411,22 @@ impl DeckStrip {
     }
 }
 
+/// Version 1 of the optional wall finish section. Empty on legacy packs.
+/// Tags in edge order: legacy, smooth, lapped boards, brick. Runs cover
+/// plaster in the two detailed volumes, including cells outside the lot.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct WallFinish {
+    pub tags: Vec<u8>,
+    /// Sorted by (level, z, x, low). Two exact f32 integers per interval:
+    /// x | z<<10 | level<<20, low | (top-1)<<10 | tag<<20.
+    pub runs: Vec<[u32; 2]>,
+    /// The building's own paints by tint (1..=255, ascending): tint, then the square roots of its linear red, green and
+    /// blue in ten bits each, red lowest. A section of its own on the wire, absent on packs without measured paint.
+    pub paints: Vec<[u32; 2]>,
+    /// Sorted by (z, x), one per column that holds a painted cell: x | z<<10, lowest | highest<<10.
+    pub columns: Vec<[u32; 2]>,
+}
+
 /// Complete streamed definition of one place-agnostic landmark loaded from an `LND1` pack.
 #[derive(Clone, Debug)]
 pub struct LandmarkPack {
@@ -425,15 +441,33 @@ pub struct LandmarkPack {
     pub tread_grid: Option<Grid2D<i16>>,
     pub mask_grid: Option<Grid2D<u8>>,
     pub decks: Vec<DeckStrip>,
+    /// Clockwise reconstruction edges in local cells `[u0, w0, u1, w1, base, top]`, top exclusive.
+    pub walls: Vec<[f32; 6]>,
+    pub finish: WallFinish,
 }
 
 impl LandmarkPack {
+    /// Near volumes have one offset per (level, x, z) and one word per run.
+    /// Keep the directory out of the wire format and off the other workers.
+    pub fn finish_dimensions(&self) -> [usize; 3] {
+        [3, 4, 5].map(|i| (self.reach[i] * 10.).round() as usize)
+    }
+
+    pub fn finish_field_words(&self) -> usize {
+        if self.finish.tags.is_empty() { return 0; }
+        let [x, _, z] = self.finish_dimensions();
+        7 + x * z + (x / 2) * (z / 2) + self.finish.runs.len()
+    }
+
     pub fn heap_bytes(&self) -> usize {
         self.volumes.iter().map(LandmarkVolume::heap_bytes).sum::<usize>()
             + self.owns_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.surface_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.tread_grid.as_ref().map_or(0, Grid2D::heap_bytes)
             + self.mask_grid.as_ref().map_or(0, Grid2D::heap_bytes)
+            + self.finish.tags.capacity() + self.finish.runs.capacity() * 8
+            + (self.finish.paints.capacity() + self.finish.columns.capacity()) * 8
+            + self.walls.capacity() * std::mem::size_of::<[f32; 6]>()
             + self.decks.iter().map(DeckStrip::heap_bytes).sum::<usize>()
     }
 
@@ -551,7 +585,10 @@ impl LandmarkPack {
         let sections: u32 = u32::from(self.owns_grid.is_some())
             | (u32::from(self.surface_grid.is_some()) << 1)
             | (u32::from(self.tread_grid.is_some()) << 2)
-            | (u32::from(self.mask_grid.is_some()) << 3);
+            | (u32::from(self.mask_grid.is_some()) << 3)
+            | (u32::from(!self.walls.is_empty()) << 4)
+            | (u32::from(!self.finish.tags.is_empty()) << 5)
+            | (u32::from(!self.finish.paints.is_empty()) << 6);
 
         for w in [
             MAGIC_LND1,
@@ -615,6 +652,28 @@ impl LandmarkPack {
                 out.extend_from_slice(&k.half_w.to_le_bytes());
                 out.extend_from_slice(&k.y_m.to_le_bytes());
                 out.extend_from_slice(&k.slope_w.to_le_bytes());
+            }
+        }
+        if !self.walls.is_empty() {
+            out.extend_from_slice(&(self.walls.len() as u32).to_le_bytes());
+            for wall in &self.walls {
+                for v in wall { out.extend_from_slice(&v.to_le_bytes()); }
+            }
+        }
+        if !self.finish.tags.is_empty() {
+            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(&(self.finish.tags.len() as u32).to_le_bytes());
+            out.extend_from_slice(&self.finish.tags);
+            out.extend_from_slice(&(self.finish.runs.len() as u32).to_le_bytes());
+            for run in &self.finish.runs {
+                for v in run { out.extend_from_slice(&v.to_le_bytes()); }
+            }
+        }
+        if !self.finish.paints.is_empty() {
+            out.extend_from_slice(&1u32.to_le_bytes());
+            for rows in [&self.finish.paints, &self.finish.columns] {
+                out.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+                for v in rows.iter().flatten() { out.extend_from_slice(&v.to_le_bytes()); }
             }
         }
         out
@@ -942,7 +1001,74 @@ fn decode_lnd1_at(bytes: &[u8], cursor: &mut usize) -> Option<LandmarkPack> {
         decks.push(DeckStrip { layer, layer0_u_max, u0, du, knots });
     }
 
+    let mut walls = Vec::new();
+    if sections & 16 != 0 {
+        let n = rd_u32(bytes, cursor)? as usize;
+        if flags & FLAG_REPLACES_LOT == 0 || n > 4096 { return None; }
+        for _ in 0..n {
+            let mut wall = [0.; 6];
+            for slot in &mut wall {
+                *slot = rd_f32(bytes, cursor)?;
+                if !slot.is_finite() || slot.abs() > 2048. { return None; }
+            }
+            let [u, w, v, t, base, top] = wall;
+            if base >= top || (u - v).hypot(w - t) < 0.5 { return None; }
+            walls.push(wall);
+        }
+    }
+    let mut finish = WallFinish::default();
+    if sections & 32 != 0 {
+        if walls.is_empty() || rd_u32(bytes, cursor)? != 1 || rd_u32(bytes, cursor)? as usize != walls.len() {
+            return None;
+        }
+        let end = cursor.checked_add(walls.len())?;
+        let tags = bytes.get(*cursor..end)?;
+        if tags.iter().any(|&t| t > 3) { return None; }
+        finish.tags = tags.to_vec();
+        *cursor = end;
+        let n = rd_u32(bytes, cursor)? as usize;
+        if n > MAX_POOL_WORDS || cursor.checked_add(n.checked_mul(8)?)? > bytes.len() { return None; }
+        let [nx, ny, nz] = [3, 4, 5].map(|i| (reach[i] * 10.).round() as u32);
+        if [nx, ny, nz].iter().any(|&v| v == 0 || v > 1024 || v % 2 != 0) { return None; }
+        let mut prev = None;
+        for _ in 0..n {
+            let key = rd_u32(bytes, cursor)?;
+            let span = rd_u32(bytes, cursor)?;
+            let (low, last) = (span & 1023, (span >> 10) & 1023);
+            if key >= 1 << 21 || span >= 1 << 22 || low > last || prev >= Some((key, low)) { return None; }
+            let level = key >> 20;
+            if key & 1023 >= nx >> level || (key >> 10) & 1023 >= nz >> level || last >= ny >> level { return None; }
+            prev = Some((key, last));
+            finish.runs.push([key, span]);
+        }
+    }
+    if sections & 64 != 0 {
+        if flags & FLAG_REPLACES_LOT == 0 || rd_u32(bytes, cursor)? != 1 { return None; }
+        let [nx, ny, nz] = [3, 4, 5].map(|i| (reach[i] * 10.).round() as u32);
+        if [nx, ny, nz].iter().any(|&v| v == 0 || v > 1024) { return None; }
+        let n = rd_u32(bytes, cursor)? as usize;
+        if n == 0 || n > 255 { return None; }
+        let mut prev = 0;
+        for _ in 0..n {
+            let row = [rd_u32(bytes, cursor)?, rd_u32(bytes, cursor)?];
+            if row[0] <= prev || row[0] > 255 || row[1] >= 1 << 30 { return None; }
+            prev = row[0];
+            finish.paints.push(row);
+        }
+        let n = rd_u32(bytes, cursor)? as usize;
+        if n > (nx * nz) as usize || cursor.checked_add(n.checked_mul(8)?)? > bytes.len() { return None; }
+        let mut prev = None;
+        for _ in 0..n {
+            let [key, span] = [rd_u32(bytes, cursor)?, rd_u32(bytes, cursor)?];
+            let (low, high) = (span & 1023, span >> 10);
+            if key >= 1 << 20 || key & 1023 >= nx || key >> 10 >= nz || low > high || high >= ny || prev >= Some(key) { return None; }
+            prev = Some(key);
+            finish.columns.push([key, span]);
+        }
+    }
     Some(LandmarkPack {
+        finish,
+        walls,
         id,
         flags,
         reach,
@@ -1084,6 +1210,14 @@ pub(crate) fn replacement(id: u32, x: i32, z: i32) -> Option<[i32; 4]> {
         let (a, b) = (x.checked_add(g.u0_dm)?, z.checked_add(g.w0_dm)?);
         Some([a, b, a.checked_add(i32::try_from(g.nu).ok()?)?, b.checked_add(i32::try_from(g.nw).ok()?)?])
     })
+}
+
+pub(crate) fn visit_walls(id: u32, visit: impl FnOnce(&LandmarkPack)) {
+    REGISTRY.with_borrow(|r| {
+        if let Some(p) = r.packs.get(&id) {
+            visit(p);
+        }
+    });
 }
 
 pub fn night(id: u32) -> Option<[f32; 12]> {
@@ -1324,6 +1458,8 @@ mod tests {
                 nw: 2,
                 data: vec![MASK_ERASE_TREE_STEM, MASK_DRAPED_ROAD | MASK_ERASE_TREE_RETURN, 0, 0],
             }),
+            walls: vec![],
+            finish: Default::default(),
             decks: vec![
                 DeckStrip {
                     layer: -1,
@@ -1374,9 +1510,9 @@ mod tests {
 
     #[test]
     fn keeps_every_reconstruction_level() {
-        let pack = LandmarkPack {
+        let mut pack = LandmarkPack {
             id: 10000,
-            flags: 0,
+            flags: FLAG_REPLACES_LOT,
             reach: [0., 0., 0., 1.6, 1.6, 1.6],
             night: [0.; 12],
             volumes: [1, 2, 4, 8, 16].map(|step| {
@@ -1385,8 +1521,28 @@ mod tests {
                 LandmarkVolume::from_bricks(step, [([0; 3], cells)])
             }).into(),
             owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+            walls: vec![[1.25, 5., 13., 6., 2., 16.]],
+            finish: Default::default(),
         };
         let decoded = LandmarkPack::decode_lnd1(&pack.encode_lnd1()).unwrap();
+        assert_eq!(decoded.walls, pack.walls);
+        let wire = pack.encode_lnd1();
+        assert!(LandmarkPack::decode_lnd1(&wire[..wire.len() - 1]).is_none());
+        assert!(decoded.finish.tags.is_empty());
+        assert_eq!(decoded.encode_lnd1(), wire);
+        pack.finish = WallFinish { tags: vec![2], runs: vec![[3, 2 | 9 << 10 | 2 << 20]], ..Default::default() };
+        let tagged = pack.encode_lnd1();
+        assert_eq!(LandmarkPack::decode_lnd1(&tagged).unwrap().finish, pack.finish);
+        for i in [wire.len(), wire.len() + 4, wire.len() + 8, wire.len() + 9, tagged.len() - 1] {
+            let mut bad = tagged.clone();
+            bad[i] = 255;
+            assert!(LandmarkPack::decode_lnd1(&bad).is_none());
+        }
+        assert!(LandmarkPack::decode_lnd1(&tagged[..tagged.len()-1]).is_none());
+        for wall in [[0., 0., 0., 0., 0., 5.], [0., 0., 1., 0., 5., 5.], [f32::NAN; 6]] {
+            pack.walls[0] = wall;
+            assert!(LandmarkPack::decode_lnd1(&pack.encode_lnd1()).is_none());
+        }
         for step in [1, 2, 4, 8, REALM_MOST] {
             let s = step as f32 / 10.;
             assert_eq!(decoded.kind_at_world(s/2., s/2., 1., s/2., s), kind(BRICK, step as u8));
@@ -1411,6 +1567,8 @@ mod tests {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            walls: vec![],
+            finish: Default::default(),
             decks: Vec::new(),
         };
         assert!(LandmarkPack::decode_lnd1(&bad.encode_lnd1()).is_none());
@@ -1428,6 +1586,8 @@ mod tests {
             surface_grid: None,
             tread_grid: None,
             mask_grid: None,
+            walls: vec![],
+            finish: Default::default(),
             decks: Vec::new(),
         };
         let dec = LandmarkPack::decode_lnd1(&good.encode_lnd1()).expect("valid pack");

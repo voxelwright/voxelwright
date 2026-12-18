@@ -1,5 +1,8 @@
 import math
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy.ndimage import label
@@ -80,6 +83,25 @@ class Fronts(unittest.TestCase):
     def setUpClass(cls):
         cls.points = street(TREE, POLE, AWNING, shade=True)
         cls.model = fitted(cls.points)
+
+    def test_a_tall_neighbour_does_not_raise_the_roof(self):
+        # A strip of a much higher roof reaches over one end of the low one.
+        x, d = np.meshgrid(np.arange(0, 9, .05), np.arange(-2, .1, .1))
+        y = np.where((x > 7) & (x < 8), 40., 7.)
+        points = np.c_[x.ravel(), d.ravel(), y.ravel()]
+        top = fronts.roofline(points, [[0, 0], [9, 0]], ['wall'], 7., 2.)
+        self.assertEqual(max(y for _, y in top), 7.)
+
+    def test_sparse_half_does_not_discard_a_measured_front(self):
+        f = dict(origin=ORIGIN, along=ALONG, s=[0, 16], d=[0, 1.2], side='E', footprint='one',
+                 open=[True, False], behind=[0, 16], plan=fronts.box(0, -8, 16, 0))
+        centre = np.array([ORIGIN, ORIGIN + 16 * ALONG])
+        with tempfile.TemporaryDirectory() as d, patch.object(fronts, 'street', return_value=centre), \
+                patch.object(fronts, 'frontages', return_value=[f]), \
+                patch.object(fronts, 'fit', side_effect=[self.model, ValueError('too few points')]):
+            row, = fronts.block({'addresses': []}, self.points, 'A', 'B', 'C', Path(d))
+            self.assertTrue((Path(d) / row['file']).is_file())
+            self.assertEqual(row['heldout'], {'error': 'too few points'})
 
     def test_the_bay_has_its_depth_and_width(self):
         bays = [r for r in self.model['runs'] if r['kind'] == 'bay']

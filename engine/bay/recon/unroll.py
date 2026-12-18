@@ -8,9 +8,9 @@ The cameras it is given may still be decimetres off. Views that disagree smear o
 are first found in pairs of views and the cameras moved until their rays meet on the wall (`agree`). That needs no
 marks on the building. With exact cameras it moves nothing.
 
-    unroll.py ID [FRONTAGE.json]     # reads ROOT/cameras.json or ROOT/skyline, writes ROOT/unrolled/ID/"""
+    unroll.py ID [FRONTAGE.json] [--views N] [--across-days]     # reads ROOT/cameras.json or ROOT/skyline, writes ROOT/unrolled/ID/"""
+import argparse
 import json
-import sys
 
 import cv2
 import numpy as np
@@ -91,7 +91,7 @@ def cameras():
             if (world.ROOT / f'orig/{i}.jpg').exists()}
 
 
-def pick(strip, cams):
+def pick(strip, cams, limit=VIEWS, days=None):
     """The views that show each part of the front sharply from the left, squarely and from the right: what hides a wall from one side seldom hides it from the others."""
     gain = {}
     for i, (c, *_) in cams.items():
@@ -101,8 +101,12 @@ def pick(strip, cams):
         sharp = np.where((s >= SLANT) & (d < FAR), s / np.maximum(d, 5), 0)
         gain[i] = np.stack([sharp * (lean < -.4), sharp * (abs(lean) <= .4), sharp * (lean > .4)])
     chosen, best = [], np.zeros((3, strip.w))
-    while gain and len(chosen) < VIEWS:
-        i = max(gain, key=lambda i: (np.maximum(gain[i] - best, 0) + .1 * gain[i]).sum())
+    while gain and len(chosen) < limit:
+        # Reserve a place for another date when several drives covered this wall.
+        choices = gain
+        if days and len(chosen) == 1:
+            choices = [i for i in gain if days[i] != days[chosen[0]] and gain[i].any()] or gain
+        i = max(choices, key=lambda i: (np.maximum(gain[i] - best, 0) + .1 * gain[i]).sum())
         if gain[i].sum() == 0:
             break
         best = np.maximum(best, gain[i])
@@ -216,11 +220,14 @@ def agree(strips, cams, ids, panos, rounds=3):
     return now, report
 
 
-def main(name, path):
+def main(name, path, views=VIEWS, across_days=False):
     spec = json.loads(open(path).read())
     strips = [Strip(spec, k, ABOVE if k == len(spec['masses']) - 1 else 0) for k in range(len(spec['masses']))]
     cams = cameras()
-    ids = pick(strips[-1], cams)
+    days = {i: m['captured_at'] // 86400000 for i, m in world.images().items()} if across_days else None
+    ids = pick(strips[-1], cams, views, days)
+    if not ids:
+        raise ValueError(f'{name}: no camera sees the front')
     panos = [cv2.imread(str(world.ROOT / f'orig/{i}.jpg')) for i in ids]
     now, report = agree(strips, cams, ids, panos)
     out = world.ROOT / 'unrolled' / name
@@ -248,4 +255,10 @@ def main(name, path):
 
 
 if __name__ == '__main__':
-    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else world.ROOT / f'fronts/{sys.argv[1]}.json')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('name')
+    parser.add_argument('path', nargs='?')
+    parser.add_argument('--views', type=int, default=VIEWS)
+    parser.add_argument('--across-days', action='store_true')
+    args = parser.parse_args()
+    main(args.name, args.path or world.ROOT / f'fronts/{args.name}.json', args.views, args.across_days)

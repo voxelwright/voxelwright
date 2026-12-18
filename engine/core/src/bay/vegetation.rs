@@ -1,6 +1,6 @@
 //! SF tree forms. One horizontal sample intersects the limbs and leaf clusters once,
 //! then all vertical cells and physics queries share the same wood and leaf spans.
-use super::{REACH, TreeWhat, cos_sin_turns, hash};
+use super::{REACH, TRUNK_PLANTED, TRUNK_SPECIES_KNOWN, TreeWhat, cos_sin_turns, hash};
 use crate::hash::noise;
 use crate::kinds::colour;
 
@@ -25,6 +25,31 @@ pub(super) fn combine_wood(
     }
 }
 
+/// A tree the city's record names, on a trunk the survey saw (not one `plant` put there).
+pub(super) fn recorded(flags: i32) -> bool {
+    flags & (TRUNK_SPECIES_KNOWN | TRUNK_PLANTED) == TRUNK_SPECIES_KNOWN
+}
+
+/// How far a crown reaches from its trunk, in cells, for a tree `height` cells tall. A recorded tree's measured
+/// radius is read off the same canopy strip that clips it, so it is not taken narrower than its height says.
+pub(super) fn radius(tr: [i32; 4], height: f32) -> f32 {
+    let measured = ((tr[3] >> 8) & 255) as f32;
+    let r = if measured <= 0.0 {
+        (height * 0.40).max(14.0)
+    } else if recorded(tr[3]) {
+        measured.max(height * 0.28)
+    } else {
+        measured
+    };
+    r.min(REACH as f32)
+}
+
+/// How far from its trunk a recorded tree standing on `base` may put a cell in a column. The blocks' height bounds
+/// and the single-cell queries both ask, so neither stops short of the drawn crown.
+pub(super) fn reach(tr: [i32; 4], base: i32) -> i32 {
+    radius(tr, (tr[2] - base).max(28) as f32).ceil() as i32 + 2
+}
+
 pub(super) fn crown(
     tr: [i32; 4],
     base: i32,
@@ -40,13 +65,7 @@ pub(super) fn crown(
     let dz = (z - tr[1]) as f32;
     let far2 = dx * dx + dz * dz;
     let height = (tr[2] - base).max(28) as f32;
-    let measured = (tr[3] >> 8) & 255;
-    let radius = if measured > 0 {
-        measured as f32
-    } else {
-        (height * 0.40).max(14.0)
-    }
-    .min(REACH as f32);
+    let radius = radius(tr, height);
     if far2 > (radius + 2.0).powi(2) {
         return None;
     }
@@ -67,7 +86,9 @@ pub(super) fn crown(
     let clear = ground + if road { 32 } else { 18 };
     let fork = (peak - deep - 0.24 * radius).max((base + 19) as f32);
     let stem_r = ((tr[3] & 255) as f32 + 0.5).max(size as f32 * 0.72);
-    let stem = !road && far2 <= stem_r * stem_r;
+    // A trunk on the carriageway was rejected at load. A recorded tree that stands on the pavement's raster but on
+    // the road side of the surveyed kerb line is still a tree at the kerb (#1867).
+    let stem = (!road || recorded(tr[3])) && far2 <= stem_r * stem_r;
     let mut wood = stem.then_some([ground, (peak - deep * 0.29) as i32]);
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;

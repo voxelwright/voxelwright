@@ -23,6 +23,8 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
+import { wrongPlacements } from '../page/placements.ts'
+export { wrongPlacements } from '../page/placements.ts'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const FILE = join(root, 'sf', 'boards.json')
@@ -133,6 +135,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   if (what === 'check') {
     const said = wrong(JSON.parse(readFileSync(FILE, 'utf8')))
     console.log(said.length ? said.join('\n') : 'sf/boards.json can be laid')
+    process.exit(said.length ? 1 : 0)
+  }
+  if (what === 'check-placements') {
+    const filePath = process.argv[3]
+    if (!filePath) { console.error('node sf/boards.mjs check-placements <placements.json>'); process.exit(1) }
+    const said = wrongPlacements(JSON.parse(readFileSync(filePath, 'utf8')))
+    console.log(said.length ? said.join('\n') : `${filePath} can be laid`)
     process.exit(said.length ? 1 : 0)
   }
   if (what === 'seat') {

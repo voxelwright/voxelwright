@@ -419,7 +419,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
           visZ = up.y;
         } else if ((kind & 80u) == 0u && face != 0u && face != 3u && face != 4u && (stuff == 7u || stuff == 8u || stuff == 9u || stuff == 10u || stuff == 14u)) {
           let wall = wallHit(rd, t, cell, kind, face);
-          if (wall.y > 0.0) { hit = vec3f(wall, 0.0); bits = wallBits(wall.y); }
+          if (wall.y > 0.0) { hit = wall; bits = wallBits(wall.y); }
         }
       }
     }` : ''}
@@ -429,7 +429,7 @@ fn storeOpaque(dest: vec2i, rd: vec3f, cell: vec3i, level: u32, kind: u32, face:
     }
   }
   textureStore(vis0Out, dest, vec4u(bitcast<vec3u>(cell), packVis0W(kind, level, side, true, false, 0u) | bits));
-  // Opaque hits leave pane distance negative, carrying a signed water bias (or packed upper-window parallax frame).
+  // Opaque hits leave pane distance negative, carrying road bias, a wall finish or an upper-window frame.
   textureStore(vis1Out, dest, vec4f(hit.x, visY, visZ, visWVal(hit.x, rd)));
 }
 

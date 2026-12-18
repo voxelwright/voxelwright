@@ -1,5 +1,9 @@
 """A front must become the right building: its own lot, the roof at the street and not the shed behind it."""
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
@@ -14,6 +18,19 @@ def front(roof):
 
 
 class Block(unittest.TestCase):
+    def test_shop_reading_leaves_upstairs_windows_on_the_same_wall(self):
+        wall = dict(origin=[0, 0], along=[1, 0], masses=[{'y': [0, 10], 'front': [[0, 0], [8, 0]]}])
+        shop = dict(kind='window', mass=0, face=0, a=[1, 6], y=[.3, 3.5])
+        upper = dict(shop, a=[1, 2], y=[4, 5.5])
+        parsed = dict(wall, colours={'wall0': [9, 4]}, marks=[dict(shop, y=[1., 3.]), upper])
+        with TemporaryDirectory() as folder, patch.object(block.world, 'ROOT', Path(folder)):
+            for part, data in [('parsed', parsed), ('ground', dict(marks=[shop]))]:
+                directory = Path(folder) / part
+                directory.mkdir()
+                (directory / 'T1.json').write_text(json.dumps(data))
+            built, _ = block.described(dict(wall, id='T1'))
+        self.assertEqual(built['marks'], [upper, shop])
+
     def test_the_roof_is_the_one_behind_the_street_wall(self):
         # rows run along the street and columns into the lot, the far end first
         y = np.full((16, 60), 14.5)

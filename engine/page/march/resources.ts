@@ -735,8 +735,8 @@ export function createFrameBuffers(st: MarchState): void {
   st.lastReflTiles = 0
 }
 
-export function createFallbacks(st: MarchState): void {
-  st.marksBuffer = st.device.createBuffer({ label: 'marks', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+export function createFallbacks(st: MarchState, finishWords: number): void {
+  st.marksBuffer = st.device.createBuffer({ label: 'marks', size: 32 + 4 * finishWords, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC })
   st.localLights = createLocalLights(st.device)
   st.tubeLights = createTubeLights(st.device, st.format)
   st.knobs = createWorkbenchKnobs(st.device)

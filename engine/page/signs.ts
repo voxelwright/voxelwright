@@ -10,9 +10,10 @@
 
 export type Content = { text: string } | { image: string } | { video: HTMLVideoElement }
 export type Accepts = 'text' | 'image' | 'video'
+export type SignKind = 'banner' | 'digital' | 'lettering' | 'neon' | 'billboard' | 'wall' | 'poster' | 'shelter' | 'hoarding' | 'kiosk'
 export interface Sign {
   id: string
-  kind: 'banner' | 'digital' | 'lettering' | 'neon'
+  kind: SignKind
   /** What a person would call it: its accessible name. */
   name: string
   accepts: readonly Accepts[]

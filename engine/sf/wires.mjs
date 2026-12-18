@@ -25,6 +25,18 @@ export const WIRE_KIND_TROLLEY = 0
 export const WIRE_KIND_UTILITY = 1
 export const WIRE_KIND_SPAN = 2
 
+/** Where a BAY1 tile's trunk rows (four words each) begin and end, as the core's `read_bay1` takes them. */
+export function bay1Trunks(view) {
+  const gw = view.getInt32(20, true), tstep = view.getInt32(32, true), tw = tstep > 0 ? view.getInt32(36, true) : 0
+  const nb = view.getInt32(48, true), nv = view.getInt32(52, true), count = view.getInt32(56, true)
+  const flags = view.getInt32(60, true)
+  if (gw <= 1 || gw > 8192 || tw < 0 || tw > 8192 || nb < 0 || nv < 0 || count < 0) return null
+  const samples = tw * tw
+  const topBytes = samples * 2
+  const at = 64 + gw * gw * 2 + topBytes + samples + samples + ((flags & 1) === 1 ? topBytes : 0) + nb * 24 + nv * 12
+  return { at, count, end: at + count * 16 }
+}
+
 /** Extract deduplicated overhead wire spans (collapsing lidar V-midpoint pairs) from one `.bay` tile buffer. */
 export function extractBayTileWires(buf, out) {
   const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf)
@@ -35,16 +47,9 @@ export function extractBayTileWires(buf, out) {
   const gw = view.getInt32(20, true)
   const gx0 = view.getInt32(24, true)
   const gz0 = view.getInt32(28, true)
-  const tstep = view.getInt32(32, true)
-  const tw = tstep > 0 ? view.getInt32(36, true) : 0
-  const nb = view.getInt32(48, true)
-  const nv = view.getInt32(52, true)
-  const nt = view.getInt32(56, true)
-  const flags = view.getInt32(60, true)
-  if (gw <= 1 || gw > 8192 || gstep <= 0 || tw < 0 || tw > 8192 || nb < 0 || nv < 0 || nt < 0) return 0
-  const samples = tw * tw
-  const topBytes = samples * 2
-  const from = 64 + gw * gw * 2 + topBytes + samples + samples + ((flags & 1) === 1 ? topBytes : 0) + nb * 24 + nv * 12 + nt * 16
+  const trunks = bay1Trunks(view)
+  if (!trunks || gstep <= 0) return 0
+  const from = trunks.end
   if (from + 8 > bytes.byteLength) return 0
   if (bytes[from] !== 0x53 || bytes[from + 1] !== 0x46 || bytes[from + 2] !== 0x53 || bytes[from + 3] !== 0x54) return 0
   const n = view.getUint32(from + 4, true)

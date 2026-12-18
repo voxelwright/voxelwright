@@ -13,7 +13,10 @@ import { readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { CHROME, launchChrome } from './kit.mjs'
 import { decodePng } from './sf-towers.mjs'
-import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_WORDS, wallFieldUpdater } from '../page/wall-surface.ts'
+import { WALL_AT, WALL_BIN, WALL_PLANE, WALL_SIDE, WALL_SLOTS, WALL_SURFACE, WALL_FINISH_WGSL, WALL_WORDS, PAINT_HEAD, PAINT_MATERIALS, PAINT_SIDE, PAINT_TABLE, wallFieldUpdater } from '../page/wall-surface.ts'
+import { VIS_PACK_WGSL } from '../page/march-trace/common.ts'
+import { BRICK_SURFACE_SHADE_WGSL, brickSurfaceBindings } from '../page/brick-surface-wgsl.ts'
+import { PAINT } from '../page/march/materials.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const args = process.argv.slice(2)
@@ -77,6 +80,12 @@ const constant = (name) => Number(new RegExp(`const ${name}: \\w+ = (\\d+);`).ex
 for (const [name, ours] of [['BIN', WALL_BIN], ['SIDE', WALL_SIDE], ['PLANE', WALL_PLANE], ['SLOTS', WALL_SLOTS], ['CAPACITY', WALL_WORDS]]) {
   check(constant(name) === ours, `${name} is ${ours} in the page and in Rust`)
 }
+
+const paints = readFileSync(new URL('../core/src/bay/wall_paints.rs', import.meta.url), 'utf8')
+for (const [name, ours] of [['HEAD', PAINT_HEAD], ['SIDE', PAINT_SIDE], ['TABLE', PAINT_TABLE], ['TILE_WORDS', 341]]) {
+  check(Number(new RegExp(`const ${name}: \\w+ = (\\d+);`).exec(paints)?.[1]) === ours, `a front's own paints: ${name} is ${ours} in the page and in Rust`)
+}
+check(/MATERIALS: u32 = ([^;]+);/.exec(paints)?.[1].split('|').reduce((a, t) => a | 1 << Number(t.split('<<')[1]), 0) === PAINT_MATERIALS, "a front's own paints are on the same materials in the page and in Rust")
 
 // --- The shipped function, over small walls of cells. -------------------------------------------------------------
 const N = 96, TALL = 64, DEEP = 3, BASE = 0, EAVE = 60, STOREY = 30
@@ -143,6 +152,15 @@ const HAIR = Math.atan(1 / 200) * 180 / Math.PI
 const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)), scene(HAIR, [48.3, 48.5875]), ...[8, 27, 63].flatMap((d) => [0.05, 0.15, 0.3, 0.45].map((b) => nose(d, b))).filter(Boolean), ...[[0, 45], [17, 45], [90, 45], [122, 45], [0, 90], [0, -45], [33, -45], [200, -45], [9, 4],
   // As they are seen from down the street.
   [0, 45, 70], [17, 45, 70], [90, 45, -70], [0, 90, 35], [0, -45, 35], [33, -45, -35]].map((c) => corner(...c))]
+// A projecting storey must not move cells on either side of its height interval.
+const upper = scene(4.6)
+upper.field.set([12, 42, 0, 0, 0], WALL_AT + upper.field[WALL_AT + 3] + 5)
+// The baker counts at least one survey word for a pack with walls and no finishes; the stock city has none.
+upper.rebuilt = 1
+scenes.push(upper)
+// A stock wall near a reconstructed one is drawn by the same shader, so it must come out as it does alone.
+const beside = { ...scenes[2], rebuilt: 1, beside: 2 }
+scenes.push(beside)
 const RAYS = 160
 const shader = /* wgsl */ `
 const ROAD_UNIT = 1.0;
@@ -158,11 +176,7 @@ fn kindExactAt(c: vec3i, L: u32) -> u32 {
   if (any(c < vec3i(0)) || any(c >= vec3i(${N}, ${TALL}, ${N}))) { return 0u; }
   return cells[u32(c.x + ${N} * (c.z + ${N} * c.y))];
 }
-fn unpackFace(i: u32) -> vec3f {
-  if (i == 1u) { return vec3f(1, 0, 0); } if (i == 2u) { return vec3f(-1, 0, 0); }
-  if (i == 3u) { return vec3f(0, 1, 0); } if (i == 4u) { return vec3f(0, -1, 0); }
-  if (i == 5u) { return vec3f(0, 0, 1); } return vec3f(0, 0, -1);
-}
+${VIS_PACK_WGSL}
 ${WALL_SURFACE}
 @compute @workgroup_size(8, 8) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id.xy >= vec2u(${RAYS}))) { return; }
@@ -186,9 +200,227 @@ ${WALL_SURFACE}
   let k = (id.x + id.y * ${RAYS}u) * 3u;
   let hit = wallHit(rd, t, c, kind, face);
   outs[k] = vec4f(rd, t);
-  outs[k + 1u] = vec4f(hit, f32(kind), f32(face));
+  outs[k + 1u] = vec4f(hit.xy, f32(kind), f32(face));
   outs[k + 2u] = vec4f(vec3f(c), 0.0);
 }`
+
+// One wall, one recess and a view through glass. Compare the actual shading
+// with unit albedo so a change of paint cannot hide a change of relief.
+async function checkCladding(page) {
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct Level { cells: vec3i }
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, level: array<Level, 1>, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> roadField: array<f32>;
+@group(0) @binding(3) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${WALL_SURFACE}
+${PAINT.split('fn paintBase(')[0]}
+${WALL_FINISH_WGSL}
+${brickSurfaceBindings(0, 2)}
+${BRICK_SURFACE_SHADE_WGSL}
+@compute @workgroup_size(32) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let tint = array(5u, 153u, 20u)[id.y % 3u];
+  let kind = 9u | (tint << 8u);
+  let slot = id.y / 3u;
+  let pane = slot == 2u;
+  let level = u32(pane);
+  let x = 2 + 4 * i32(id.z);
+  let cell = vec3i(x, 5, select(4, 9, slot == 0u)) >> vec3u(level);
+  g.eye = vec3f(f32(x) + 0.5, 5.5, 15.0);
+  let wall = wallHit(vec3f(0, 0, -1), 5.0, cell, kind, 5u);
+  let on = wall.y > 0.0;
+  let w = packVis0W(kind, level, 5u, true, pane, select(0u, 1u, pane))
+    | select(0u, wallBits(wall.y), on);
+  let f = plasterFinish(cell, level, kind, select(wall.z - 1.0, 2.0, pane));
+  let n = vec3f(0, 0, 1);
+  let p = vec3f(2.5, 1.4 * (f32(id.x) + 0.5) / 32.0, 10.0);
+  let v = wallFinish(kind, f, vec3f(1), p, n, vec2f(0.02));
+  let detail = archTriplanarDetail(vec3i(0), p, n, 9u, tint, 10.0, on || f != 0u);
+  let valid = on == (slot == 0u) && f == id.z && (w & 65535u) == kind && (!pane || ((w >> 25u) & 15u) == 1u)
+    && plasterFinish(vec3i(x, 15, 9), 0u, kind, wall.z - 1.0) == 0u
+    && plasterFinish(cell, level, kind | 16u, -1.0) == 0u;
+  result[(id.z * 9u + id.y) * 32u + id.x] = vec4f(select(-1.0, v.r, valid), detail.albedoMul.r, detail.normalTilt.xy);
+}`
+  const planes = [], runs = []
+  for (let tag = 0; tag < 4; tag++) {
+    const x = 2 + 4 * tag
+    planes.push(x + 0.5, 10, 1.5, 0, 1, 0, 16, 0, 0, 4096 | tag << 10)
+    // A different fallback on the outer cell ensures the winning plane takes precedence.
+    runs.push([x | 9 << 10, 13 << 10 | (3 - tag) << 20], [x | 4 << 10, 13 << 10 | tag << 20],
+      [x / 2 | 2 << 10 | 1 << 20, 6 << 10 | tag << 20])
+  }
+  const columns = Array(16 * 16 + 8 * 8).fill(0)
+  for (const [i, [key]] of runs.entries()) {
+    const level = key >> 20
+    columns[level * 256 + (key >> 10 & 1023) * (16 >> level) + (key & 1023)] = i + 1
+  }
+  const tail = [1, 0, 0, 0, 16, 16, 16, runs.length, ...columns, ...runs.map(([, span]) => span | 1 << 22)]
+  const data = await page.evaluate(async ({ code, start, end, field, tail }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter(m => m.type === 'error')
+    if (errors.length) throw new Error(errors.map(m => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_FINISH_WORDS: tail.length } } })
+    const size = 4 * 9 * 32 * 16
+    const survey = device.createBuffer({ size: (end + tail.length) * 4, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(survey, start * 4, new Float32Array(field))
+    device.queue.writeBuffer(survey, end * 4, new Float32Array(tail))
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+    const read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0),
+      entries: [survey, out, survey].map((buffer, i) => ({ binding: [0, 1, 3][i], resource: { buffer } })) }))
+    pass.dispatchWorkgroups(1, 9, 4); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const result = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return result
+  }, { code, start: WALL_AT, end: WALL_AT + WALL_WORDS, field: [0, 0, WALL_SIDE, 9, 5 * WALL_SLOTS + 4, 0, 1, 2, 3, ...planes], tail })
+  check(data.every((v, i) => Number.isFinite(v) && (i % 4 || v > 0)), 'planes, returns and panes preserve finish, kind, holes, rubble and pane level')
+  const strip = (f, i) => data.slice((f * 9 + i) * 128, (f * 9 + i + 1) * 128)
+  const same = (a, b) => a.every((v, i) => Math.abs(v - b[i]) < 1e-5)
+  const lap = a => a[16 * 4] - a[1 * 4]
+  check(Math.abs(lap(strip(0, 0))) < 0.08 && lap(strip(0, 1)) > 0.2 && lap(strip(0, 2)) > 0.2, 'legacy 5 smooth, 153 and red 20 lapped')
+  for (const [f, name] of [[1, 'smooth'], [2, 'boards'], [3, 'brick']]) {
+    const ref = strip(f, 0)
+    check(Array.from({ length: 9 }, (_, i) => same(strip(f, i), ref)).every(Boolean), name + ' matches at 5, 153 and red 20 on wall, return and behind glass')
+    check(f === 3 ? !same(ref, strip(1, 0)) && !same(ref, strip(2, 0)) : same(ref, strip(0, f - 1)), name + ' has its own joint pattern')
+  }
+}
+
+/**
+ * The survey's brick (#1867) is laid as brick is: courses of 7.5 cm with a mortar bed about 1 cm deep at the foot of each,
+ * bricks 22 cm long with a head joint of about 1 cm, and each course moved half a brick from the one under it. In cells:
+ * courses .75, bricks 2.2, joints .1. Mortar is warmer than the brick, so on a white wall it is where red is over blue.
+ */
+async function checkBrick(page) {
+  const points = [] // [u along the wall, y up it, whether mortar is there, what it is]
+  for (const k of [0, 1, 2, 3]) {
+    const foot = 0.75 * k, moved = k % 2 ? 1.1 : 0
+    for (const u of [4.95, 6.05]) points.push([u, foot + 0.05, true, `bed joint, course ${k}`])
+    for (const n of [2, 3]) {
+      const head = 2.2 * n + moved + 0.05
+      points.push([head, foot + 0.4, true, `head joint, course ${k}`], [head + 1.1, foot + 0.4, false, `half a brick on, course ${k}`])
+      points.push([head - 0.3, foot + 0.4, false, `before a head joint, course ${k}`], [head + 0.3, foot + 0.4, false, `past a head joint, course ${k}`])
+      points.push([head + 0.55, foot + 0.2, false, `over a bed joint, course ${k}`], [head + 0.55, foot + 0.7, false, `under the next course, course ${k}`])
+    }
+  }
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read> asked: array<vec2f>;
+@group(0) @binding(2) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${PAINT.split('fn paintBase(')[0]}
+${WALL_FINISH_WGSL}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let at = asked[id.x];
+  // Plaster the survey read as brick (finish 3), and brick itself.
+  let surveyed = wallFinish(9u | (5u << 8u), 3u, vec3f(1), vec3f(at, 10.0), vec3f(0, 0, 1), vec2f(0.002));
+  let own = wallFinish(8u | (5u << 8u), 0u, vec3f(1), vec3f(at, 10.0), vec3f(0, 0, 1), vec2f(0.002));
+  result[id.x] = vec4f(surveyed.r - surveyed.b, own.r - own.b, 0.0, 0.0);
+}`
+  const got = await page.evaluate(async ({ code, asked }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const make = (data) => { const b = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+    const size = asked.length * 8
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    const buffers = [[1, make(new Float32Array(asked))], [2, out]]
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map(([binding, buffer]) => ({ binding, resource: { buffer } })) }))
+    pass.dispatchWorkgroups(asked.length / 2); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const got = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return got
+  }, { code, asked: points.flatMap(([u, y]) => [u, y]) })
+  for (const [k, name] of [[0, "the survey's brick"], [1, 'brick']]) {
+    const wrong = points.filter(([, , mortar], i) => (got[i * 4 + k] > 0.02) !== mortar).map(([u, y, , what]) => `${what} at ${u.toFixed(2)}, ${y.toFixed(2)}`)
+    check(!wrong.length, `${name}: 7.5 cm courses of 22 cm bricks in running bond, at ${points.length} points${wrong.length ? `, but not ${wrong.slice(0, 4).join('; ')} (${wrong.length} in all)` : ''}`)
+  }
+}
+
+/** The exact paints of a reconstructed front (#1867): the shipped `ownPaint` over a small field, cell by cell. */
+async function checkPaints(page) {
+  const FLOOR = 200, TINT = 28, OTHER = 133, CODE = 700 | 512 << 10 | 341 << 20, NEXT = 1023 | 5 << 20
+  const g = (x, y, z, level, kind) => [x, y, z, level, kind]
+  const brick = 8 | TINT << 8, paintOf = (c) => [0, 10, 20].map((s) => ((c >> s & 1023) / 1023) ** 2)
+  // A front on cells (3, 2) and (4, 2) of the tile west of the origin, its neighbour on (15, 2).
+  const cases = [
+    ['a cell of the front', g(-13, 210, 18, 0, brick), CODE], ['its lowest cell', g(-13, 205, 18, 0, brick), CODE], ['its highest', g(-13, 220, 18, 0, brick), CODE],
+    ['the cell under it', g(-13, 204, 18, 0, brick), 0], ['the cell over it', g(-13, 221, 18, 0, brick), 0], ['the column beside it', g(-14, 210, 18, 0, brick), 0],
+    ["the neighbour's own table", g(-1, 210, 18, 0, brick), NEXT], ['a tint nobody named', g(-13, 210, 18, 0, 8 | OTHER << 8), 0],
+    ...[9, 10, 12].map((m) => [`material ${m}`, g(-13, 210, 18, 0, m | TINT << 8), CODE]), ...[4, 11].map((m) => [`material ${m}`, g(-13, 210, 18, 0, m | TINT << 8), 0]),
+    ['rubble', g(-13, 210, 18, 0, brick | 16), 0], ['no tint', g(-13, 210, 18, 0, 8), 0], ['a tile with no front', g(40, 210, 18, 0, brick), 0], ['a place outside the field', g(90000, 210, 18, 0, brick), 0],
+    ['20 cm cells', g(-7, 105, 9, 1, brick), CODE], ['40 cm', g(-4, 52, 4, 2, brick), CODE], ['80 cm', g(-2, 26, 2, 3, brick), CODE], ['1.6 m', g(-1, 13, 1, 4, brick), CODE], ['3.2 m', g(-1, 6, 0, 5, brick), 0],
+  ]
+  const tail = [(-PAINT_SIDE / 2) >>> 0, (-PAINT_SIDE / 2) >>> 0, PAINT_SIDE, 0, ...Array(PAINT_SIDE ** 2 + 2 * PAINT_TABLE + 341).fill(0)]
+  const tables = PAINT_HEAD + PAINT_SIDE ** 2, tile = tables + 2 * PAINT_TABLE
+  tail[PAINT_HEAD + (PAINT_SIDE / 2 + 1) * PAINT_SIDE + PAINT_SIDE / 2 - 1] = tile
+  tail[tables] = tail[tables + PAINT_TABLE] = FLOOR
+  tail[tables + TINT] = CODE | 1 << 30; tail[tables + PAINT_TABLE + TINT] = NEXT | 1 << 30
+  for (const [u, v, table] of [[3, 2, 1], [4, 2, 1], [15, 2, 2]]) for (const [level, start] of [0, 256, 320, 336, 340].entries()) {
+    tail[tile + start + (v >> level) * (16 >> level) + (u >> level)] ||= 5 | 20 << 10 | table << 20
+  }
+  const code = /* wgsl */ `
+const ROAD_UNIT = 1.0;
+struct G { eye: vec3f, sea: f32, sun: vec4f, fog: vec4f, fogTint: vec4f, day: f32 }
+var<private> g: G;
+@group(0) @binding(0) var<storage, read> marks: array<u32>;
+@group(0) @binding(1) var<storage, read> asked: array<i32>;
+@group(0) @binding(2) var<storage, read_write> result: array<vec4f>;
+fn kindExactAt(c: vec3i, level: u32) -> u32 { return 9u; }
+${VIS_PACK_WGSL}
+${PAINT.split('fn paintBase(')[0]}
+${WALL_FINISH_WGSL}
+@compute @workgroup_size(1) fn main(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x * 5u;
+  result[id.x] = ownPaint(vec3i(asked[i], asked[i + 1u], asked[i + 2u]), u32(asked[i + 3u]), u32(asked[i + 4u]));
+}`
+  const ask = (words) => page.evaluate(async ({ code, tail, asked, words }) => {
+    const device = await (await navigator.gpu.requestAdapter()).requestDevice()
+    const module = device.createShaderModule({ code })
+    const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
+    if (errors.length) throw new Error(errors.map((m) => m.lineNum + ' ' + m.message).join('\n'))
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_PAINT_WORDS: words } } })
+    const make = (data) => { const b = device.createBuffer({ size: data.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
+    const n = asked.length / 5, size = n * 16
+    const out = device.createBuffer({ size, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC }), read = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+    const enc = device.createCommandEncoder(), pass = enc.beginComputePass()
+    pass.setPipeline(pipeline)
+    // Marks stand before the field, as in the game.
+    const buffers = [make(new Uint32Array([7, 7, 7, 7, ...tail])), make(new Int32Array(asked)), out]
+    pass.setBindGroup(0, device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: buffers.map((buffer, binding) => ({ binding, resource: { buffer } })) }))
+    pass.dispatchWorkgroups(n); pass.end()
+    enc.copyBufferToBuffer(out, 0, read, 0, size); device.queue.submit([enc.finish()])
+    await read.mapAsync(GPUMapMode.READ)
+    const got = Array.from(new Float32Array(read.getMappedRange()))
+    device.destroy()
+    return got
+  }, { code, tail, asked: cases.flatMap(([, a]) => a), words })
+  const got = await ask(tail.length)
+  const wrong = cases.filter(([, , want], i) => {
+    const [r, gr, b, w] = got.slice(i * 4, i * 4 + 4)
+    return want ? w !== 1 || paintOf(want).some((v, k) => Math.abs(v - [r, gr, b][k]) > 1e-5) : w !== 0
+  }).map(([name]) => name)
+  check(!wrong.length, `a front's own paints: ${cases.length} cells take the paint of their front, or keep their tint${wrong.length ? `, but not ${wrong.join(', ')}` : ''}`)
+  check((await ask(0)).every((v) => v === 0), 'a pack without paints of its own draws its tints')
+}
 
 const server = createServer((_, res) => { res.setHeader('content-type', 'text/html'); res.end('<!doctype html><title>walls</title>') })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
@@ -197,13 +429,16 @@ const results = []
 try {
   const page = await browser.newPage()
   await page.goto(`http://127.0.0.1:${server.address().port}/`)
+  await checkCladding(page)
+  await checkBrick(page)
+  await checkPaints(page)
   // One scene a call: all of them at once are more than a message can carry.
-  for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays }) => {
+  for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays, rebuilt }) => {
     const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
     const module = device.createShaderModule({ code: shader })
     const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
     if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
-    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_FINISH_WORDS: rebuilt } } })
     const outs = []
     for (const s of scenes) {
       const make = (data, usage) => { const b = device.createBuffer({ size: Math.max(data.byteLength, 16), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
@@ -224,7 +459,7 @@ try {
     }
     return outs
   }, {
-    shader, size: RAYS * RAYS * 48, rays: RAYS,
+    shader, size: RAYS * RAYS * 48, rays: RAYS, rebuilt: one.rebuilt ?? 0,
     scenes: [one].map((s) => ({
       eye: s.eye, aim: s.aim ?? s.mid, n: s.n, cells: Array.from(s.cells), words: s.field.length,
       // A sun 50 degrees up, over the eye's shoulder.
@@ -238,6 +473,21 @@ try {
 
 for (const [k, s] of scenes.entries()) {
   if (s.nose) continue
+  if (s === beside) {
+    check(results[k].length === results[s.beside].length && results[k].every((v, i) => Object.is(v, results[s.beside][i])), 'a stock wall is the same wall in a bundle with reconstructed ones')
+    continue
+  }
+  if (s === upper) {
+    let wrong = 0, projected = 0
+    for (let i = 0; i < results[k].length; i += 12) {
+      const code = results[k][i + 5], y = results[k][i + 9]
+      if (!code) continue
+      projected++
+      if (y < 12 || y >= 42 || ((code - 1) >> 12) !== 2047) wrong++
+    }
+    check(projected > 1000 && !wrong, `reconstruction: ${projected} rays on its own storey, ${wrong} outside or shaded by generated trim`)
+    continue
+  }
   if (s.bend) {
     let seen = 0, stepped = 0, far = 0
     for (let i = 0; i < RAYS * RAYS; i++) {
@@ -308,8 +558,12 @@ check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5]
   check(seen.join() === '1,0,0,1,0,1,0', `indoors the planes are sent again for a new pack and a new core, and only then (${seen.join()})`)
 }
 // Rules of the pass around the function, read from its text.
+// The stock city must not pay for reconstructed walls: each candidate plane's trim is read behind the override.
+check(WALL_SURFACE.includes('if (WALL_FINISH_WORDS != 0u && roadField[k + 7u] == 0.0)') && WALL_SURFACE.split('roadField[k + 7u]').length === 2, 'only a bundle with reconstructed walls reads the trim of every candidate plane')
 const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
-check(/hit\.y == 0\.0 && \(g\.flags & 16u\) == 0u\) \{\n\s*let wall = wallHit/.test(trace), 'a pick keeps the cell it met, so damage and edits land on it')
+// The pick guard encloses both the window branch and the opaque wall branch.
+const guard = trace.split('if (hit.y == 0.0 && (g.flags & 16u) == 0u) {')[1] ?? ''
+check(/^\s*if \(isSealedUpperWindow\(kind\)\) \{[^{}]*\} else if [^{}]+\{\s*let wall = wallHit/.test(guard), 'a pick keeps the cell it met, so damage and edits land on it')
 check((0x20000607 & 0x210f000f) !== 6 && (0x20000607 & 0x210fff1f) !== 0x0607 && /0x210f000fu\) == 6u \|\| \(packed & 0x210fff1fu\) == 0x0607u/.test(trace), 'a smooth concrete wall is never a road')
 
 const dir = args.includes('--png') ? args[args.indexOf('--png') + 1] : null

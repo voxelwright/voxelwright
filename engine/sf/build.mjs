@@ -51,13 +51,14 @@ import { bundleHorizon, makePack, streamPacks } from './stream-packs.mjs'
 import { streamGroups } from '../page/stream-packs.ts'
 import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../page/sf-resident-roster.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
-import { seated } from './boards.mjs'
+import { seated, wrongPlacements } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
+import { shippedSignIds } from '../page/placements.ts'
 import { assembleSfPage, placeManifestTag, scriptJson } from './page-html.mjs'
 import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
-import { createFreshSfOutput } from './build-output.mjs'
+import { createFreshSfOutput, newerSource, runtimePlacements } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
@@ -122,6 +123,13 @@ const rawCommit = (process.env.GITHUB_SHA || spawnSync('git', ['rev-parse', 'HEA
 if (/^[0-9a-f]{7,40}$/i.test(rawCommit)) realm.commit = rawCommit.slice(0, 12).toLowerCase()
 // Its billboards and banner (sf/boards.json, edited with sf/boards.mjs): in the page's own record, so nothing more is asked for.
 realm.signs = seated(JSON.parse(readFileSync(join(root, 'sf', 'boards.json'), 'utf8')))
+const placementsFile = arg('placements', null)
+const placementsRaw = placementsFile ? JSON.parse(readFileSync(resolve(placementsFile), 'utf8')) : null
+if (placementsRaw) {
+  const bad = wrongPlacements(placementsRaw, shippedSignIds(realm.signs))
+  if (bad.length) { console.error(`bad placements file (${placementsFile}):\n${bad.join('\n')}`); process.exit(1) }
+  realm.placements = 'placements.json'
+}
 
 // A module the page reaches is TypeScript (stripped) or the engine's own JavaScript shared with Node (make/*.mjs: the
 // maker, page/maker.ts): both are written `.js`, which every host sends as a script.
@@ -267,6 +275,12 @@ let bundleCount = 0
 try {
 if (!existsSync(pageCorePath)) fail('page/core.wasm is not built: npm run core')
 if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core')
+// A page with yesterday's engine looks like one whose fix does not work: on December 17, 2026 two did. CI's engine comes
+// from a cache keyed by its source, and a checkout there dates every file today, so the dates are read on a desk alone.
+if (!coreWasmBytes && !process.env.CI) {
+  const newer = newerSource(join(root, 'core'), pageCorePath)
+  if (newer) fail(`page/core.wasm is older than core/${newer}: npm run core`)
+}
 if (!coreWasmBytes) coreWasmBytes = readFileSync(pageCorePath)
 if (esbuild) {
   // Content-hashed immutable bundles under assets/ (#82, sf/bundle.mjs): cuts ~240 module fetches and repeat-visit
@@ -340,6 +354,7 @@ if (esbuild) {
 }
 // The engine's page with the realm's record in it, and its script beside it.
 const page = readFileSync(join(root, 'page/index.html'), 'utf8')
+if (placementsRaw) put('sf/placements.json', JSON.stringify(runtimePlacements(placementsRaw)))
 if (!page.includes('src="/games/voxels-world/places/sf/client.ts"')) fail('page/index.html no longer loads /games/voxels-world/places/sf/client.ts: change the build')
 
 copyGameAudioBank(join(root, 'page/sound/ai'), join(out, 'page/sound/ai'))

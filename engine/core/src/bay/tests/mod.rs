@@ -98,6 +98,7 @@ fn a_landmark_stands_in_one_place_at_every_level() {
     let made = LandmarkPack {
         id: 10001, flags: 0, reach: [0., 0., 0., 4.8, 4.8, 4.8], night: [0.; 12], volumes: [1, 2, 4, 8].map(volume).into(),
         owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        walls: vec![], finish: Default::default(),
     };
     assert_eq!(l::load(&made.encode_lnd1()), 1);
     assert_eq!(hero(10001, AT[0], AT[2], AT[1], 0), 1);
@@ -148,10 +149,13 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
         volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
         owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
         surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![],
+        walls: vec![[100.25, 8., 0.25, 0., 30., 90.]],
+        finish: l::WallFinish { tags: vec![3], runs: vec![[0, 3 << 10 | 3 << 20]], ..Default::default() },
     };
     for bytes in [&raw, &cooked] {
         for offset in [None, Some(1), Some(0)] {
             reset();
+            style(true);
             landmarks(true);
             if let Some(dx) = offset {
                 assert_eq!(l::load(&replacement.encode_lnd1()), 1);
@@ -164,16 +168,121 @@ fn reconstruction_keeps_kerb_outline_but_removes_generated_walls() {
             STATE.with(|st| {
                 let packs = st.packs.borrow();
                 let p = &packs[0];
-                assert!(p.outline_idx(300, 199, true).is_some(), "sidewalk lost its boundary");
+                assert!(p.outline_idx(300, 199, Some([300.5, 199.5])).is_some(), "sidewalk lost its boundary");
                 assert_eq!(p.building_idx(300, 199).is_none(), offset == Some(0));
                 assert_eq!(p.building_inside(300, 300).is_none(), offset == Some(0));
             });
             if offset == Some(0) {
                 street_faces::bay_street_faces_local(300, 160);
                 assert_eq!(street_faces::bay_street_face_count(), 0, "generated facade survived");
+                let ptr = wall_planes::bay_wall_field(300, 160);
+                // SAFETY: the field is borrowed until the next wall query.
+                let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) };
+                let first = field[3] as usize;
+                let wall = &field[first..first + wall_planes::PLANE];
+                assert_eq!(wall[9], (3 << 10 | 1 << 12) as f32);
+                let finish = &field[wall_planes::CAPACITY..];
+                assert_eq!(&finish[..9], &[1., 200., 140., 200., 200., 120., 200., 1., 1.]);
+                assert_eq!(finish.len(), 8 + 200 * 200 + 100 * 100 + 1);
+                assert_eq!(finish[finish.len() - 1], (3 << 10 | 3 << 20 | 1 << 22) as f32);
+                assert_eq!(&wall[..2], &[590.25, 684.]);
+                assert!((wall[3] / wall[4] + 0.08).abs() < 1e-6 && wall[4] < 0.);
+                assert_eq!(&wall[5..8], &[170., 230., 0.]);
             }
         }
     }
+    reset();
+}
+
+/// The neutral look is the one paints are judged in beside a photograph. It had none of them: the gate that keeps the wall
+/// planes to Style C took the paints along, and near-equal greys were drawn in the far-apart tints that only name them.
+#[test]
+fn a_reconstructed_front_keeps_its_own_paints_in_every_style() {
+    use crate::landmarks::{self as l, LandmarkPack, LandmarkVolume};
+    let front = LandmarkPack {
+        id: 10000, flags: l::FLAG_REPLACES_LOT, reach: [0., 0., 0., 20., 12., 20.],
+        night: [0.; 12],
+        volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![],
+        finish: l::WallFinish { paints: vec![[28, 7]], columns: vec![[3 | 2 << 10, 5 | 20 << 10]], ..Default::default() },
+    };
+    for on in [true, false] {
+        reset();
+        style(on);
+        landmarks(true);
+        assert_eq!(l::load(&front.encode_lnd1()), 1);
+        assert_eq!(hero(10000, 192, 192, 140, 0), 1);
+        let ptr = wall_planes::bay_wall_field(300, 160);
+        // SAFETY: the field is borrowed until the next wall query.
+        let field = unsafe { std::slice::from_raw_parts(ptr, wall_planes::bay_wall_field_words()) };
+        let words = field.last().unwrap().to_bits() as usize;
+        assert_eq!(words, wall_paints::room([&front].into_iter()), "Style C {on}: the paints are not in the field");
+        let table = &field[field.len() - 1 - words + wall_paints::HEAD + (wall_paints::SIDE * wall_paints::SIDE) as usize..];
+        assert_eq!(table[28].to_bits(), 7 | 1 << 30);
+    }
+    l::drop_pack(10000);
+    reset();
+}
+
+/// A painted front with columns a full tile wide apart, placed with its corner at `(x, z)`.
+fn painted_front(x: i32, z: i32, paints: Vec<[u32; 2]>) {
+    use crate::landmarks::{self as l, LandmarkPack, LandmarkVolume};
+    reset();
+    landmarks(true);
+    let front = LandmarkPack {
+        id: 10000, flags: l::FLAG_REPLACES_LOT, reach: [0., 0., 0., 3.2, 12., 3.2], night: [0.; 12],
+        volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
+        owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![],
+        finish: l::WallFinish {
+            columns: if paints.is_empty() { vec![] } else { vec![[0, 20 << 10], [1, 20 << 10]] },
+            paints,
+            ..Default::default()
+        },
+    };
+    assert_eq!(l::load(&front.encode_lnd1()), 1);
+    assert_eq!(hero(10000, x, z, 140, 0), 1);
+}
+
+/// The page holds the paint words the bundle was measured for. That measure counts tiles from the placement's own
+/// corner, so a corner off the 16-cell grid would need a tile more than was reserved.
+#[test]
+fn a_front_placed_off_the_tile_grid_never_outgrows_its_reserved_paint_words() {
+    use crate::landmarks::{self as l, LandmarkPack, WallFinish};
+    for x in [192, 207] {
+        painted_front(x, 192, vec![[28, 7]]);
+        wall_planes::bay_wall_field(300, 160);
+        let words = wall_planes::bay_wall_field_words();
+        let reserved = wall_paints::room([&LandmarkPack {
+            id: 1, flags: 0, reach: [0.; 6], night: [0.; 12], volumes: vec![], owns_grid: None, surface_grid: None,
+            tread_grid: None, mask_grid: None, decks: vec![], walls: vec![],
+            finish: WallFinish { paints: vec![[28, 7]], columns: vec![[0, 20 << 10], [1, 20 << 10]], ..Default::default() },
+        }].into_iter());
+        // A field with paints is padded to `CAPACITY`, then holds the finish count, the paints and their length.
+        let used = words.saturating_sub(wall_planes::CAPACITY + 2);
+        assert!(used <= reserved, "corner at {x}: {used} words for {reserved} reserved");
+        assert_eq!(used == reserved, x == 192, "corner at {x}: {used} words");
+        l::drop_pack(10000);
+    }
+    reset();
+}
+
+#[test]
+fn a_painted_front_beyond_the_field_costs_no_words() {
+    painted_front(16 * 4000, 192, vec![[28, 7]]);
+    wall_planes::bay_wall_field(300, 160);
+    assert!(wall_planes::bay_wall_field_words() < wall_planes::CAPACITY);
+    crate::landmarks::drop_pack(10000);
+    reset();
+}
+
+#[test]
+fn a_bundle_without_painted_buildings_is_not_scanned_for_paints() {
+    painted_front(192, 192, vec![]);
+    wall_planes::PAINT_LOOKUPS.set(0);
+    wall_planes::bay_wall_field(300, 160);
+    assert_eq!(wall_planes::PAINT_LOOKUPS.get(), 0);
+    assert!(wall_planes::bay_wall_field_words() < wall_planes::CAPACITY);
+    crate::landmarks::drop_pack(10000);
     reset();
 }
 
@@ -336,6 +445,62 @@ fn a_kerb_inside_a_lot_cannot_cut_the_walk() {
     }
     assert_eq!(material(top(30, 96)), ASPHALT);
     clear();
+}
+
+/// Which kerb projections a row beside an oblique wall keeps, at two gaps round the 1.2 m clearance. With
+/// `reconstructed`, a landmark replaces the lot as the pack loads.
+fn kerbs_beside_an_oblique_wall(reconstructed: bool) -> [String; 2] {
+    use crate::landmarks::{self as l, Grid2D, LandmarkPack, LandmarkVolume};
+    reset();
+    style(true);
+    landmarks(true);
+    let mut bytes = pack();
+    // The second corner, 16 cells further south.
+    let z = bytes.len() - 16 - 3 * 12 + 4;
+    bytes[z..z + 4].copy_from_slice(&216i32.to_le_bytes());
+    if reconstructed {
+        let replacement = LandmarkPack {
+            id: 10000, flags: l::FLAG_REPLACES_LOT, reach: [0., 0., 0., 20., 12., 20.],
+            night: [0.; 12],
+            volumes: vec![LandmarkVolume::from_bricks(1, [([0; 3], [kind(PLASTER, WHITE); 64])])],
+            owns_grid: Some(Grid2D { u0_dm: 0, w0_dm: 0, step_dm: 1, nu: 200, nw: 200, data: vec![1; 40000] }),
+            surface_grid: None, tread_grid: None, mask_grid: None, decks: vec![], walls: vec![], finish: Default::default(),
+        };
+        assert_eq!(l::load(&replacement.encode_lnd1()), 1);
+        assert_eq!(hero(10000, 200, 200, 140, 0), 1);
+    }
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = bytes));
+    assert_eq!(load(), 1);
+    let rows = STATE.with(|st| state_with_mut(&st.packs, |packs| {
+        let p = &mut packs[0];
+        assert_eq!((p.verts[1], p.buildings[0].stands()), ([400, 216, 1], !reconstructed));
+        p.class.fill(PAVEMENT);
+        [11.8, 12.2].map(|gap| (20..180).map(|dx| {
+            let hit = KerbHit {
+                cx: 200. + dx as f32, cz: 200. + dx as f32 * 0.08 - gap,
+                signed: -6., d2: 36., open_end: false,
+            };
+            if p.street_edge(hit).is_some() { '1' } else { '0' }
+        }).collect::<String>())
+    }));
+    l::drop_pack(10000);
+    reset();
+    rows
+}
+
+#[test]
+fn a_reconstructed_lot_keeps_the_same_clearance_along_an_oblique_wall() {
+    assert_eq!(kerbs_beside_an_oblique_wall(true), ["0".repeat(160), "1".repeat(160)]);
+}
+
+const MAIN_NEAR: &str = "1110000000001110000000001111000000000111000000000111100000000011100000000011110000000001110000000001111000000000111000000000111100000000011100000000011110000000";
+const MAIN_FAR: &str = "1111111100001111111100001111111110000111111110000111111111000011111111000011111111100001111111100001111111110000111111110000111111111000011111111000011111111100";
+
+/// A lot no reconstruction replaces measures the clearance from the middle of the projection's cell, as before
+/// reconstructions existed. The rows are what that code answers.
+#[test]
+fn an_ordinary_lot_measures_kerb_clearance_from_the_cell_middle() {
+    assert_eq!(kerbs_beside_an_oblique_wall(false), [MAIN_NEAR, MAIN_FAR]);
 }
 
 #[test]
@@ -708,6 +873,8 @@ fn conservatory_replaces_the_whole_surveyed_crown_of_a_matched_trunk() {
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
+        finish: Default::default(),
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&lnd.encode_lnd1()), 1);
@@ -1129,7 +1296,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, grey(2)), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 180, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, replaced: false, eave_med: 180, low: [0, 0], high: [100, 100],
     };
     let p_pane = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 5.0, round: 23.0, long: 14.0, looks: 3, side: 1, on: [5.0, 0.0] };
     assert_eq!(material(front(&b, &p_pane, 48, 96, 48, 1.5, 1, false)), GLASS);
@@ -1153,7 +1320,7 @@ fn faceted_bays_get_windows_without_double_bays_or_floating_cornices() {
     let sunset = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(6, 7)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 585,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 643, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 643, low: [0, 0], high: [100, 100],
     };
     let p_sun = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 22.0, round: 22.0, long: 48.0, looks: 3, side: 1, on: [22.0, 0.0] };
     let glass_cells = (34..58).filter(|&up| material(front(&sunset, &p_sun, up, 58, up, 1.5, 1, false)) == GLASS).count();
@@ -3457,6 +3624,8 @@ fn hero_bridge_y_matches_golden_gate_deck_and_viaduct_clears_raw_lidar_mass() {
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
+        finish: Default::default(),
         decks: vec![landmarks::DeckStrip {
             layer: 1,
             layer0_u_max: -1290.0,
@@ -3818,7 +3987,7 @@ fn procedural_window_panes_keep_coherent_night_lighting_across_every_cell_of_eac
         ground_floor: 0,
         seed: 210,
         base: 394,
-        has_surveyed_bays: false, guessed_wall: false,
+        has_surveyed_bays: false, guessed_wall: false, replaced: false,
         eave_med: 590,
         low: [0, 0],
         high: [230, 230],
@@ -4728,27 +4897,93 @@ fn narrow_plane_keeps_its_trunk_but_lidar_poles_and_road_roots_do_not() {
 }
 
 #[test]
-fn palm_legacy_fallback_and_broadleaf_preservation() {
+fn only_a_record_makes_a_palm() {
     let g = 100i32;
-    // [0] Legacy tall slender palm (no species bits: tall=140, mr=15 -> 9.3x ratio -> activates palm).
-    let legacy_palm = [120, 160, g + 140, 2 | (15 << 8)];
-    // [1] Confirmed broadleaf (TRUNK_SPECIES_KNOWN without TRUNK_PALM -> stays rounded Crown even if tall/narrow).
+    // Every untagged shape the loader once guessed a palm from: tall and slender, and a 2.5 m median crown.
+    let tall_slender = [120, 160, g + 140, 2 | (15 << 8)];
     let confirmed_broad = [220, 160, g + 140, 2 | (15 << 8) | TRUNK_SPECIES_KNOWN];
-    // [2] Wide untagged broadleaf (tall=120, mr=35 -> stays rounded Crown).
-    let wide_broad = [320, 160, g + 120, 2 | (35 << 8)];
-    // [3] Untagged skinny lidar spire (>23 m tall with mr <= 1.2 m): must NOT turn into a tall rooftop palm.
-    let tall_spire = [120, 280, g + 316, 2 | (10 << 8)];
-    // [4] Embarcadero-scale untagged median palm (tall=134, mr=25 -> 5.36x ratio -> activates palm).
-    let median_palm = [260, 280, g + 134, 2 | (25 << 8)];
-    let bytes = palm_test_pack(&[legacy_palm, confirmed_broad, wide_broad, tall_spire, median_palm], 0);
+    let median_crown = [260, 280, g + 134, 2 | (25 << 8)];
+    let unmeasured = [120, 280, g + 130, 2];
+    let recorded = [320, 160, g + 140, 2 | (18 << 8) | TRUNK_PALM | TRUNK_SPECIES_KNOWN];
+    let bytes = palm_test_pack(&[tall_slender, confirmed_broad, median_crown, unmeasured, recorded], 0);
     let pack = read(&bytes).expect("valid pack");
     let packs = [pack];
+    for (x, z) in [(120, 160), (220, 160), (260, 280), (120, 280)] {
+        assert!(!matches!(column(&packs, x, z, 1).what, What::Palm(_)), "no palm without a record at {x},{z}");
+    }
+    assert!(matches!(column(&packs, 320, 160, 1).what, What::Palm(_)), "a recorded palm stays a palm");
+}
 
-    assert!(matches!(column(&packs, 120, 160, 1).what, What::Palm(_)), "tall slender legacy tree should activate palm");
-    assert!(matches!(column(&packs, 220, 160, 1).what, What::Crown { .. }), "confirmed broadleaf must stay broadleaf Crown");
-    assert!(matches!(column(&packs, 320, 160, 1).what, What::Crown { .. }), "wide untagged tree must stay broadleaf Crown");
-    assert!(!matches!(column(&packs, 120, 280, 1).what, What::Palm(_)), "untagged >23 m skinny lidar spire must stay filtered");
-    assert!(matches!(column(&packs, 260, 280, 1).what, What::Palm(_)), "tall 2.5 m radius untagged palm should activate palm");
+#[test]
+fn a_recorded_tree_keeps_its_crown_where_the_survey_saw_a_strip_of_it() {
+    let g = 100i32;
+    // The test pack marks canopy on 2.5 m square round each trunk; both are 12 m trees.
+    let recorded = [102, 202, g + 120, 2 | TRUNK_SPECIES_KNOWN];
+    let untagged = [302, 202, g + 120, 2];
+    let pack = read(&palm_test_pack(&[recorded, untagged], 0)).expect("valid pack");
+    let packs = [pack];
+    let leaves = |x: i32| {
+        let col = column(&packs, x, 202, 1);
+        (g + 30..=g + 120).any(|y| material(kind_at(&col, x, y, 202, 1)) == LEAVES)
+    };
+    assert!(leaves(102 + 26), "a recorded tree's crown reaches past the canopy samples");
+    assert!(!leaves(302 + 26), "an untagged one stays inside them");
+}
+
+/// A wheel or a shot asks one cell at a time. It must hear of the same crown that is drawn, out to its edge.
+#[test]
+fn every_single_cell_of_a_recorded_crown_is_the_drawn_columns() {
+    let g = 100i32;
+    let tree = [202, 202, g + 120, 2 | TRUNK_SPECIES_KNOWN];
+    let bytes = palm_test_pack(&[tree], 0);
+    clear();
+    STATE.with(|st| state_with_mut(&st.room, |b| *b = bytes));
+    assert_eq!(load(), 1);
+    let reach = 52;
+    let ys = g - 2..g + 132;
+    let mut far_leaves = 0;
+    for z in 202 - reach..=202 + reach {
+        for x in 202 - reach..=202 + reach {
+            let drawn: Vec<Kind> = STATE.with(|st| state_with_ref(&st.packs, |packs| {
+                let col = column(packs, x, z, 1);
+                ys.clone().map(|y| kind_at(&col, x, y, z, 1)).collect()
+            }));
+            if (x - 202).pow(2) + (z - 202).pow(2) > 26 * 26 {
+                far_leaves += drawn.iter().filter(|&&k| material(k) == LEAVES).count();
+            }
+            // Twice: the second pass reads what the first one cached.
+            for _ in 0..2 {
+                for (y, &k) in ys.clone().zip(&drawn) {
+                    assert_eq!(solid_single(x, y, z), k != 0, "solid at ({x}, {y}, {z})");
+                    assert_eq!(kind_single(x, y, z), k, "kind at ({x}, {y}, {z})");
+                }
+            }
+        }
+    }
+    assert!(far_leaves > 100, "the crown reaches past the canopy samples: {far_leaves}");
+}
+
+#[test]
+fn a_recorded_tree_on_the_kerb_line_stands_on_the_pavement() {
+    let g = 100i32;
+    let kind = TRUNK_SPECIES_KNOWN | (20 << 8);
+    let mut bytes = palm_test_pack(&[[102, 162, g + 100, 2 | kind], [302, 302, g + 100, 2 | kind]], 0);
+    // Make road of the samples round both trunks, leaving pavement 1.5 m east of the first and none near the second.
+    let word = |i: usize| i32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap());
+    let (gw, tstep, tw, tx0, tz0) = (word(5) as usize, word(8), word(9), word(10), word(11));
+    let class = 64 + 2 * gw * gw + 2 * (tw * tw) as usize;
+    for j in 0..tw {
+        for i in 0..tw {
+            let (x, z) = (tx0 + i * tstep, tz0 + j * tstep);
+            if (x < 115 && (x - 100).abs() < 80 && (z - 160).abs() < 80) || ((x - 300).abs() < 80 && (z - 300).abs() < 80) {
+                bytes[class + (j * tw + i) as usize] &= !7; // ROAD, keeping the canopy bit
+            }
+        }
+    }
+    let pack = read(&bytes).expect("valid pack");
+    assert_eq!(pack.surface(pack.trunks[0][0], pack.trunks[0][1]).0 & 7, PAVEMENT);
+    assert!(pack.trunks[0][0] >= 115 && pack.trunks[0][0] <= 127, "moved to the nearest pavement: {:?}", pack.trunks[0]);
+    assert_eq!([pack.trunks[1][0], pack.trunks[1][1]], [302, 302], "too far from any pavement to move");
 }
 
 #[test]
@@ -4935,7 +5170,7 @@ fn style_c_bay_has_three_glazed_faces_and_a_continuous_sill() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let at = |u: f32, d: f32, y| {
         let p = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: d, along: 18.0 + u, round: 18.0 + u, long: 108.0, looks: 3 | (1 << 24), side: 1, on: [0.0, 0.0] };
@@ -5356,7 +5591,7 @@ fn style_c_escape_grating_stays_attached_on_diagonal_walls() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -5395,7 +5630,7 @@ fn style_c_cornice_has_a_continuous_cap_and_room_for_the_fire_escape() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(12, 3)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 36, home: true, special: 0, ground_floor: 0, seed: 1, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [108, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [108, 100],
     };
     let probe = |along: f32, far| Probe {
         shop: None, escape_min: 0, house: Default::default(), inside: false, far, along, round: along, long: 108.0,
@@ -5420,7 +5655,7 @@ fn victorian_bay_window_relief_has_corbel_sill_header_mullions_and_dark_backing(
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96; // 3 storeys
     // Center of bay 0 (bay 0 active for even seed 2; bay 1 alternates flat) on a 60-cell (6 m) street front.
@@ -5466,7 +5701,7 @@ fn surveyed_bay_windows_get_3d_hood_sill_pilasters_without_double_bay_box() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(10, 8)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 3, base: 100,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96;
     // 1.6 m surveyed bay facet (`p.long = 16.0`), Floor 1 (`up = 32..64`).
@@ -5562,7 +5797,7 @@ fn recessed_entry_stoop_carves_alcove_and_steps_without_sidewalk_or_road_intrusi
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(11, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 28, home: true, special: 0, ground_floor: 0, seed: 2, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [80, 60], high: [200, 140],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [80, 60], high: [200, 140],
     };
     let p_road = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 1.0, along: 19.2, round: 19.2, long: 80.0, looks: front_looks, side: 0, on: [80.0, 120.8] };
     let c_road = Column {
@@ -5586,7 +5821,7 @@ fn stepped_roofline_cornice_moulding_preserves_pitched_and_stepped_guards() {
     let mut b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 5, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [100, 100],
     };
     let top = 96;
     let looks_flat_cornice = 3 | 128 | ((196 & 0xffff) << 8) | (2 << 24);
@@ -5635,7 +5870,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b26 = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 35, home: true, special: 0, ground_floor: 0, seed: 178, base: 528,
-        has_surveyed_bays: true, guessed_wall: false, eave_med: 684, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: true, guessed_wall: false, replaced: false, eave_med: 684, low: [0, 0], high: [100, 100],
     };
     let p_narrow = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 3.0, along: 13.85, round: 13.85, long: 27.7, looks: 3 | (10 << 24), side: 11, on: [13.85, 0.0] };
     let spec = stoop_spec(&b26, &p_narrow, 156).expect("narrow residential front gets stoop");
@@ -5679,7 +5914,7 @@ fn critic_defect_regressions_dark_stoops_hillside_windows_and_clean_bays() {
     let b_hill = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 2)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 31, module: 33, home: true, special: 0, ground_floor: 0, seed: 213, base: 540,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 665, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 665, low: [0, 0], high: [100, 100],
     };
     let p_hill = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 16.5, round: 16.5, long: 69.9, looks: 3, side: 18, on: [16.5, 0.0] };
     // Floor 1 window spans fy = 8..26; when ground climbed to base + 42, at up = 50 (fy = 19, over_ground = 8),
@@ -5877,7 +6112,7 @@ fn dipping_unsurveyed_roof_does_not_slice_partial_top_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(3, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 32, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 100,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 196, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 196, low: [0, 0], high: [100, 100],
     };
     // Unsurveyed dipping roof (`looks & 128 == 0`) dipping to `top = 82` (only 18 cells into Floor 2 = 64..96 -> max_fy = 14 < foot+8=16):
     // must NOT force-shift the sill down to carve a half-sliced partial window right under the dipping roof.
@@ -6091,7 +6326,7 @@ fn residential_cornices_have_dentils_and_windows_have_3d_interiors() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, colour(14, 1)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 34, module: 32, home: true, special: 0, ground_floor: 0, seed: 42, base: 500,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 600, low: [0, 0], high: [100, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 600, low: [0, 0], high: [100, 100],
     };
     // Corniced street front produces alternating dentil teeth & contrasting frieze accent instead of a flat slab.
     let flat_eave = 128 | ((600i16 as u16 as i32) << 8);
@@ -6184,6 +6419,8 @@ fn broadleaf_trees_stay_grounded_at_l0_and_l1_and_never_float_at_landmark_edges(
         surface_grid: None,
         tread_grid: None,
         mask_grid: None,
+        walls: vec![],
+        finish: Default::default(),
         decks: Vec::new(),
     };
     assert_eq!(landmarks::load(&owned_pack.encode_lnd1()), 1);
@@ -6594,7 +6831,7 @@ fn sloped_street_awnings_align_to_floor_belts_and_clear_windows() {
     let b = Building {
         first: 0, count: 4, wall: kind(PLASTER, grey(12)), trim: kind(PLASTER, WHITE), glass: None,
         storey: 30, module: 30, home: true, special: 0, ground_floor: 0, seed: 7, base: 287,
-        has_surveyed_bays: false, guessed_wall: false, eave_med: 373, low: [0, 0], high: [200, 100],
+        has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 373, low: [0, 0], high: [200, 100],
     };
     let p_by = Probe { shop: None, escape_min: 0, house: Default::default(), inside: false, far: 4.0, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
     let p_in = Probe { shop: None, escape_min: 0, house: Default::default(), inside: true, far: 1.5, along: 25.0, round: 25.0, long: 160.0, looks: 3 | (16 << 24), side: 0, on: [25.0, 100.0] };
@@ -6658,12 +6895,12 @@ fn clean_sidewalks_restores_unkerbed_wide_street_sidewalks_and_keeps_kerbs_and_a
         Building {
             first: 0, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 1, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 40], high: [120, 160],
+            has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 200, low: [40, 40], high: [120, 160],
         },
         Building {
             first: 4, count: 4, wall: kind(PLASTER, WHITE), trim: kind(PLASTER, WHITE), glass: None,
             storey: 30, module: 30, home: false, special: 0, ground_floor: 0, seed: 2, base: 100,
-            has_surveyed_bays: false, guessed_wall: false, eave_med: 200, low: [40, 170], high: [120, 220],
+            has_surveyed_bays: false, guessed_wall: false, replaced: false, eave_med: 200, low: [40, 170], high: [120, 220],
         },
     ];
     let mut p = Pack {

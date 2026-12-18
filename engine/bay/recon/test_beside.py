@@ -22,10 +22,11 @@ def front(rng, size, shift=(0, 0), invert=False):
     return 255 - im if invert else im
 
 
-def written(shift, seed=1, other=None, invert=False):
+def written(shift, seed=1, other=None, invert=False, bare=False):
     out, size, f, far = pathlib.Path(tempfile.mkdtemp()), 900, 600., 10.
     (out / 'game').mkdir()
-    cv2.imwrite(str(out / 'game/a.png'), front(np.random.default_rng(seed), size))
+    game = np.full((size, size, 3), 150, np.uint8) if bare else front(np.random.default_rng(seed), size)
+    cv2.imwrite(str(out / 'game/a.png'), game)
     cv2.imwrite(str(out / 'a.photo.png'), front(np.random.default_rng(other or seed), size, shift, invert))
     np.full((size, size), far * 10, np.uint16).tofile(out / 'game/a.depth')
     np.tile(np.array([5, 5, 5, 8], np.int32), (size, size, 1)).tofile(out / 'game/a.cells.bin')
@@ -47,6 +48,23 @@ class Beside(unittest.TestCase):
         self.assertAlmostEqual(s['shared_up_cm'], -30, delta=3)
         self.assertAlmostEqual(s['shared_across_cm'], 0, delta=3)
         self.assertGreater(s['share'], .6)
+
+    def test_a_bare_wall_finds_nothing(self):
+        self.assertEqual(written((0, 0), bare=True)['found'], 0)
+        self.assertGreater(written((0, 0))['found'], .9)
+
+    def test_paint_counts_and_light_does_not(self):
+        table = np.clip(beside.bake.palette(), 0, 1).astype(np.float32) ** 2.2
+        rng, n = np.random.default_rng(3), 480
+        paint = np.repeat(np.repeat(rng.choice([4, 20, 106, 60], (6, 6)), 80, 0), 80, 1)
+        hit = np.zeros((n, n, 4), np.int32)
+        hit[..., 3] = 9 | paint << 8
+        def photo(index, sun):
+            return np.clip((table[index] * sun) ** (1 / 2.2) * 255, 1, 255).astype(np.uint8)[..., ::-1]
+        mine = np.ones((n, n), bool)
+        self.assertLess(beside.tints(photo(paint, .5), hit, mine, table)[0], 2)
+        self.assertGreater(beside.tints(photo(paint, .5), hit, mine, table)[1], .95)
+        self.assertGreater(beside.tints(photo(np.full_like(paint, 20), .5), hit, mine, table)[0], 10)
 
     def test_a_level_view_of_a_perspective_photograph_puts_points_where_the_lens_did(self):
         R = np.array([[1., 0, 0], [0, -1, 0], [0, 0, -1]]) @ np.eye(3)       # looks north, upright
