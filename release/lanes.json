@@ -18,25 +18,13 @@
       "environmentId": "a97424c3-4c5e-48fd-a956-ffaf8db23265",
       "local": true,
       "slots": {
-        "gpu": 1,
-        "headless": 3
+        "gpu": 3,
+        "headless": 4
       },
-      "strengths": ["desktop-gpu", "blender", "fast-builds", "linux"]
-    },
-    {
-      "id": "steamdeck",
-      "environmentId": "001f13f2-4027-4b7c-8a2a-3a9166d74fc8",
-      "local": false,
-      "slots": {
-        "gpu": 1,
-        "headless": 1
-      },
-      "strengths": ["ryzen-z1-extreme", "igpu-30fps-floor", "handheld-gpu", "linux"]
+      "strengths": ["rtx-4090-24gb", "desktop-gpu", "blender", "fast-builds", "linux"]
     }
   ],
-  "machineAffinity": {
-    "941": "steamdeck"
-  },
+  "machineAffinity": {},
   "modelPools": {
     "preference": "Prefer gemini-4-neon over claude-opus-5-5 for low-level engine work, car work, reflections, and ambiguous tasks.",
     "visualOrAmbiguous": {
