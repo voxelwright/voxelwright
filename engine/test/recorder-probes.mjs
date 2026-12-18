@@ -8,13 +8,17 @@
 //   4. WebGPU deviceLost -> pagehide (stays unclean) -> deviceRecovered -> clean pagehide lifecycle.
 //   5. Diagnostics, summary, and anomaly parity across all extracted probes.
 //   6. Zero steady-state per-frame allocation regression (via young-bytes.mjs with positive control).
+//   7. The core's build stamp (core-meta.ts) and its `meta.coreBuild` in reports (#1924).
 //
 //   node --test engine/test/recorder-probes.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createAppHsm } from '../runtime/app-hsm.ts'
+import { coreBuildOf, largestFunction, loadCoreBuild, readStamp, stampCore } from '../page/core-meta.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 import { createHudProbe } from '../page/recorder/hud-probe.ts'
 import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
@@ -1058,4 +1062,92 @@ test('playCompilesStarted/Pending/Labels and post-cold_draw frame gaps appear in
       { pipeline: 'husk-lit:1:0:0', maxGapMs: 591, frames: 2, behindLoader: false },
     ],
   )
+})
+
+/** A module with one export, `seven`, and no custom section. */
+const TINY = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 127, 3, 2, 1, 0, 7, 9, 1, 5, 115, 101, 118, 101, 110, 0, 0, 10, 6, 1, 4, 0, 65, 7, 11])
+// Long enough that the section's length takes more than one byte.
+const STAMP = { rustc: 'rustc 1.2.3 (abc 2026-01-02)', wasmOpt: 'wasm-opt version 134', optFlags: `-O3 ${'--a-long-flag '.repeat(12).trim()}` }
+
+test('a stamped core still runs, and tells its compiler, optimiser, size and hash (#1924)', async () => {
+  const stamped = stampCore(TINY, STAMP)
+  const { instance } = await WebAssembly.instantiate(stamped)
+  assert.equal(instance.exports.seven(), 7)
+  assert.deepEqual(readStamp(stamped), STAMP)
+  assert.deepEqual(await coreBuildOf(stamped), { ...STAMP, bytes: stamped.length, sha256: createHash('sha256').update(stamped).digest('hex').slice(0, 12) })
+  assert.deepEqual(readStamp(stampCore(TINY, { rustc: 'rustc 1', wasmOpt: null, optFlags: null })), { rustc: 'rustc 1', wasmOpt: null, optFlags: null })
+})
+
+test('a core with no stamp, or bytes that are no whole module, say nothing they do not know (#1924)', async () => {
+  assert.equal(readStamp(TINY), null)
+  assert.equal(readStamp(new TextEncoder().encode('<!doctype html>')), null)
+  const stamped = stampCore(TINY, STAMP)
+  for (let n = 0; n < stamped.length; n++) assert.equal(readStamp(stamped.subarray(0, n)), null, `cut to ${n} bytes`)
+  for (const bad of [{ rustc: 7 }, { ...STAMP, wasmOpt: { foo: 12 } }, { ...STAMP, optFlags: 7 }, { ...STAMP, rustc: 'r'.repeat(301) }]) assert.equal(readStamp(stampCore(TINY, bad)), null, JSON.stringify(bad).slice(0, 60))
+  const plain = await coreBuildOf(TINY)
+  assert.deepEqual([plain.rustc, plain.wasmOpt, plain.optFlags, plain.bytes], [null, null, null, TINY.length])
+})
+
+test('the page reads the core it is served, or null (#1924)', async t => {
+  const stamped = stampCore(TINY, STAMP)
+  const asked = []
+  let answer = () => new Response(stamped)
+  t.mock.method(globalThis, 'fetch', async (url) => { asked.push(String(url)); return answer() })
+  assert.equal((await loadCoreBuild()).rustc, STAMP.rustc)
+  assert.ok(asked[0].endsWith('/page/core.wasm'), asked[0])
+  answer = () => new Response('not here', { status: 404 })
+  assert.equal(await loadCoreBuild(), null)
+  answer = () => { throw new TypeError('offline') }
+  assert.equal(await loadCoreBuild(), null)
+})
+
+test('a report carries meta.coreBuild, null where it cannot be had (#1924)', async () => {
+  const build = await coreBuildOf(stampCore(TINY, STAMP))
+  const reported = async (overrides) => {
+    const env = makeDeps(overrides)
+    const rec = createRecorder(env.deps)
+    await new Promise((resolve) => setImmediate(resolve))
+    const { meta } = rec.snapshotSync()
+    rec.dispose()
+    return meta.coreBuild
+  }
+  assert.deepEqual(await reported({ coreBuild: async () => build }), build)
+  assert.equal(await reported({ coreBuild: async () => null }), null)
+  assert.equal(await reported({ coreBuild: async () => { throw new Error('no core') } }), null)
+  assert.equal(await reported({}), null)
+})
+
+test('the largest function is measured, so a build can refuse a swollen one (#1924)', () => {
+  assert.equal(largestFunction(TINY), 4)
+  assert.equal(largestFunction(stampCore(TINY, STAMP)), 4)
+  assert.equal(largestFunction(TINY.subarray(0, 20)), 0)
+})
+
+test('a boot-recovery report waits for the core it names (#1924)', async t => {
+  const build = await coreBuildOf(stampCore(TINY, STAMP))
+  const storage = createMemStorage()
+  storage.setItem(CRASH_STORAGE_KEY, JSON.stringify({
+    v: 1, sessionId: 's-dead', release: 'prevsha', startedAt: Date.now() - 8000, at: Date.now() - 2000,
+    uptimeS: 6, seq: 3, clean: false, mode: 'foot', pos: [1, 1, 1], cell: [10, 10, 10], street: 'Hyde St',
+    ui: { settings: false, map: false, feedback: false, top: 'moving' },
+    perf: { frameMs: 16, gpuMs: 4, scale: 1, graphics: 'high' },
+    counts: { bodies: 0, debris: 0, loose: 0, fires: 0, smokeGrids: 0, smokeCells: 0, cars: 0, blasts: 0 },
+    memory: { pageWasm: 1024, moverWasm: 1024, makerWasm: [], totalWasm: 2048 },
+    events: [],
+  }))
+  const posted = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => { posted.push(JSON.parse(init.body)); return new Response('{}') })
+  const env = makeDeps({ storage, endpointBase: '', deferPeriodic: false, coreBuild: () => new Promise((resolve) => setTimeout(() => resolve(build), 60)) })
+  const rec = createRecorder(env.deps)
+  for (let i = 0; i < 100 && !posted.length; i++) await new Promise((resolve) => setTimeout(resolve, 10))
+  rec.dispose()
+  assert.equal(posted[0]?.reason, 'unclean_exit')
+  assert.deepEqual(posted[0].meta.coreBuild, build)
+})
+
+const BUILT = new URL('../page/core.wasm', import.meta.url)
+test('the built core names the compiler that made it (#1924)', { skip: !existsSync(BUILT) && 'page/core.wasm is not built' }, () => {
+  const stamp = readStamp(readFileSync(BUILT))
+  assert.match(stamp?.rustc ?? 'no stamp: rebuild with `npm --prefix engine run core`', /^rustc \d+\.\d+/)
+  assert.equal(stamp.wasmOpt === null, stamp.optFlags === null, 'flags are named exactly when the optimiser ran')
 })
