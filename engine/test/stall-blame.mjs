@@ -230,6 +230,31 @@ test('a stall outside a frame retains the worker span and no stale frame cost', 
   assert.equal(detail.laps, undefined)
 })
 
+// #1924: a 167 ms stall was blamed on "worker mover 130 ms", read as the mover worker running that long. It ran 13.7 ms; the
+// 130 ms was the page's own thread taking the answer in, and the step had been out 198 ms.
+test('a stall in the handling of a mover answer says so, with what the worker itself ran', () => {
+  clearBusy()
+  const timeline = new FrameTimeline()
+  noteBusy('worker', 'mover', 540, 670, 13.7, 198)
+  const { p, anomalies } = probe()
+  p.sampleFrame(167, 700, perf, { timeline })
+  const { detail, message } = anomalies[0]
+  assert.equal(detail.culprit, 'main-thread mover answer')
+  assert.deepEqual(detail.culprits[0], { kind: 'worker', name: 'mover', ms: 130, overlapMs: 130, workerMs: 13.7, waitedMs: 198 })
+  assert.match(message, /main-thread mover answer 130 ms, worker ran 13\.7 ms, step out 198 ms\)$/)
+  // An answer that was not a step's has no wait to tell.
+  clearBusy()
+  noteBusy('worker', 'mover', 540, 670, 13.7)
+  p.sampleFrame(167, 700, perf, { timeline })
+  assert.match(anomalies[1].message, /worker ran 13\.7 ms\)$/)
+  assert.equal('waitedMs' in anomalies[1].detail.culprits[0], false)
+  // Nothing is carried over to the span noted in a slot another left its numbers in.
+  clearBusy()
+  for (let i = 0; i < 128; i++) noteBusy('worker', 'mover', 540, 670, 13.7, 198)
+  noteBusy('edit', 'crater', 540, 670)
+  assert.deepEqual(Object.keys(blameWindow(533, 700, 200).find((c) => c.name === 'crater')), ['kind', 'name', 'ms', 'overlapMs'])
+})
+
 test('a tiny frame lap cannot explain a mostly external stall or hide a wasm growth observation', () => {
   clearBusy()
   const timeline = new FrameTimeline()

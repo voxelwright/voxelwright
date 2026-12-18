@@ -55,6 +55,8 @@ export { createPersonShadow } from './person-shadow.ts'
 export type { ArrivalState, PersonShadowDeps, PersonShadowController } from './person-shadow.ts'
 
 const MAX_TICK_DEBT = 2 * AHEAD_MOST
+/** The mover's solver step, seconds (the core's `STEP`): as much as its pose horizon can shrink by from one answer to the next. */
+const SOLVER_STEP = 1 / 120
 /** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
 const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
@@ -531,7 +533,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const drawPools = [createToldScratch(), createToldScratch()]
   const samples = new WeakMap<Went, { from: Placed; to: Placed; step: number }>()
   let poseHorizon = Infinity
-  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickWorldDt = 0, stepped = 0
+  let aheadOn = query.get('ahead') !== '0', frameAt = 0, tickAt = 0, tickPostedAt = 0, tickWorldDt = 0, stepped = 0
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
   // Only the rider needs continuity across a late reply. Keep the previous
@@ -594,18 +596,33 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const pair = samples.get(w)
       const sample = pair?.step === stepped ? pair : undefined
       const from = sample?.from, to = sample?.to
-      const ahead = Math.min((now - w.at) * pace / 1000, poseHorizon)
+      // Off the desktop city the horizon is five steps at most (41.7 ms), which an answer two frames apart is older than:
+      // both frames were drawn at it, and the driven car stood for a frame and then turned a whole answer at once
+      // (#1924). While the next step is out it goes on past the horizon, at the pace that step will cover its ask (the
+      // solver takes no more than the horizon of it), and never past where that step's answer would draw it at the same
+      // moment (which is no more than twice its step past the sample). An answer every frame draws as before. Not when it was knocked.
+      const capped = piece === rider && poseHorizon < AHEAD_MOST - 1e-6
+      const next = Math.min(tickWorldDt, poseHorizon)
+      let horizon = poseHorizon
+      if (capped && getTicking() && tickAt > w.at && tickWorldDt > 0 && !rideKnocked && knockedOf === drivingStep && getAlive().riding?.id === drivingStep) {
+        const out = (now - tickAt) * pace / 1000
+        horizon += Math.max(0, Math.min(out * next / tickWorldDt, next - Math.max(SOLVER_STEP, poseHorizon - out, poseHorizon - AHEAD_K_MOST * next)))
+      }
+      const extended = horizon > poseHorizon
+      const ahead = Math.min((now - w.at) * pace / 1000, horizon)
       // A hitch cannot advance the next sample beyond the solver's budget.
       if (!extrapolatePose(from?.pos ?? w.fromPos, from?.rot ?? w.fromRot, to?.pos ?? w.toPos, to?.rot ?? w.toRot,
         ahead / rate, w.took / rate, dp, dr)) continue
-      if (piece === rider && from && to && Math.abs(poseHorizon - AHEAD_MOST) < 1e-6) {
+      const full = piece === rider && Math.abs(poseHorizon - AHEAD_MOST) < 1e-6
+      // Include the request already in flight and the time the bridge can still deliver.
+      const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
+      const reach = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
+      if (full && from && to) {
         // Include the request already in flight and the time the bridge
         // can still deliver. Otherwise the two catch-up ticks after a blast
         // replay the distance missing from a clamped draw in one frame.
         // Slow motion keeps its usual wall-time guard.
-        const sent = Math.min(AHEAD_MOST, Math.max(0, tickAt - w.at) / 1000)
-        const horizon = pace === 1 ? sent + MAX_TICK_DEBT : AHEAD_MOST * rate
-        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), horizon) / w.took
+        const k = Math.min(Math.max(0, (now - w.at) * pace / 1000), reach) / w.took
         const dt = elapsed * pace / w.took
         let error2 = 0
         for (let a = 0; a < 3; a++) {
@@ -622,21 +639,27 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         }
         for (let a = 0; a < 3; a++) lastDraw[a] = dp[a]
         drawnRide = w
+      }
+      // (A capped car is eased only from a frame drawn past its horizon, until what that left has died away.)
+      if ((full || (capped && (extended || turned === w))) && from && to) {
         // It turns on with it. Held to twice what the step covered, a car in a hard turn lost 3 degrees in a frame of
         // 100 ms and had them back in the next (#1924). No further past that than `TURN_ON`, and not at all when it was
         // knocked: what a knock spins stops as suddenly.
         const free = !rideKnocked && knockedOf === drivingStep
         const guarded = Math.min(AHEAD_K_MOST, AHEAD_MOST * rate / w.took)
-        if (free) turnOn(from.rot, to.rot, Math.min(guarded, Math.max(0, ahead) / w.took), k, dr)
+        if (free && full) turnOn(from.rot, to.rot, Math.min(guarded, Math.max(0, ahead) / w.took), Math.min(Math.max(0, (now - w.at) * pace / 1000), reach) / w.took, dr)
         // A late step that turned it otherwise than was drawn (the wheel swung over meanwhile) is eased into: what was
         // drawn goes on at the new step's rate, and how far that is off dies away. It is never drawn on past the limits
         // above, as far as they ever reach from this step, nor past where it was drawn if that was further.
         if (!free || turned !== w || elapsed <= 0 || getAlive().riding?.id !== drivingStep) slip[0] = slip[1] = slip[2] = 0
         else {
           const step = Math.hypot(spin[0], spin[1], spin[2]) * w.took
-          const most = step > 1e-6 ? Math.max(pastBy(to.rot, lastTurn), Math.max(guarded * step, Math.min(horizon / w.took * step, guarded * step + TURN_ON))) : Infinity
+          // (A capped car is predicted no further than one step past its horizon, within the guard of any other.)
+          const limit = full ? Math.max(guarded * step, Math.min(reach / w.took * step, guarded * step + TURN_ON)) : Math.min(guarded, poseHorizon / w.took + 1) * step
+          const most = step > 1e-6 ? Math.max(pastBy(to.rot, lastTurn), limit) : Infinity
           if (turnedStep !== stepped) {
-            spinOn(lastTurn, spin, elapsed * pace)
+            // (At the pace a capped car's steps cover what is asked of them.)
+            spinOn(lastTurn, spin, elapsed * pace * (capped && tickWorldDt > 0 ? next / tickWorldDt : 1))
             spinOf(dr, lastTurn, 1, slip)
           }
           const off = Math.hypot(slip[0], slip[1], slip[2])
@@ -649,7 +672,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
           spinOn(dr, slip, 1)
         }
         for (let i = 0; i < 4; i++) lastTurn[i] = dr[i]
-        turnedRide = w; turnedStep = stepped
+        if (full || extended || slip[0] || slip[1] || slip[2]) { turnedRide = w; turnedStep = stepped }
       }
       w.flip = nextFlip
       piece.pos = dp
@@ -870,6 +893,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const applyBallCarCollisions = createBallCarCollider()
   mover.onmessage = (e: MessageEvent<Answer>) => {
     const answer = e.data, t0 = performance.now()
+    // (The bridge's own time of the ask: the watchdog's `tickSentAt` starts again on a blast's answer.)
+    const waited = answer.step && tickPostedAt > 0 ? t0 - tickPostedAt : NaN
     let countHeard = false
     try {
       if (typeof answer.wasmBytes === 'number') moverWasmBytes = answer.wasmBytes
@@ -1144,7 +1169,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     } finally {
       const end = performance.now()
       const elapsed = end - t0
-      if (elapsed >= 1) noteBusy('worker', 'mover', t0, end)
+      // The span is this thread reading the answer. The worker's own time goes with it, and is no part of it
+      // (`timing` is stamped as it replies; `ms` before what comes after the step). A shared world has no mover here.
+      if (elapsed >= 1) {
+        if (far) noteBusy('edit', 'shared world answer', t0, end)
+        else noteBusy('worker', 'mover', t0, end, answer.timing?.ms ?? answer.ms, waited)
+      }
       if (countHeard) spent.heard += elapsed
       if (answer.words?.buffer) releaseBuffer(answer.words.buffer)
       if (answer.drawMoves?.buffer) releaseBuffer(answer.drawMoves.buffer)
@@ -1181,7 +1211,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       repositioned.clear()
       const take = Math.min(owed, 0.1)
       owed -= take
-      setTicking(true); setTickSentAt(performance.now()); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
+      tickPostedAt = performance.now()
+      setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       getMe().asked(owed)
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
       hangOwed = 0
