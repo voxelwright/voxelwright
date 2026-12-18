@@ -595,7 +595,7 @@ export async function openPipelines(deps: PipelinesDeps): Promise<PipelinesContr
           createRestirDI(device, restirOptions(halfInitMax, m))
             .catch((e) => { console.warn('restir init failed:', e); return null }))
       : Promise.resolve<RestirDIPass | null>(null),
-    eagerAll ? import('../../../../../engine/page/crumbs.ts').then(({ crumbs }) => crumbs(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Crumbs | null>(null),
+    eagerAll ? Promise.all([marchPromise, import('../../../../../engine/page/crumbs.ts')]).then(([m, { crumbs }]) => crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: m.localLights.buffer })) : Promise.resolve<Crumbs | null>(null),
     eagerAll ? import('../../../../../engine/page/puffs.ts').then(({ puffs }) => puffs(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Puffs | null>(null),
     eagerAll ? import('../../../../../engine/page/water.ts').then(({ flowing }) => flowing(device, gpu.sceneFormat, undefined, deferPass)) : Promise.resolve<Flowing | null>(null),
     eagerAll ? import('../../../../../engine/page/under.ts').then(({ under }) => under(device, gpu.sceneFormat, deferPass)) : Promise.resolve<Under | null>(null),

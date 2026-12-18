@@ -249,7 +249,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const phoneMin = () => phone && graphics.activeTier === 'min'
   const warmVelocity = () => warmStreetVelocity(phoneMin(), introAsked, graphics.upscaleMode)
   const [debris, smoke, water, shade, roadTracks, falling, marine, folk, staff, carWheels] = await Promise.all([
-    pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, deferPass),
+    pipelines.debris ? Promise.resolve(pipelines.debris) : crumbs(device, gpu.sceneFormat, { ...deferPass, localLights: march.localLights.buffer }),
     pipelines.smoke ? Promise.resolve(pipelines.smoke) : puffs(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.water ? Promise.resolve(pipelines.water) : flowing(device, gpu.sceneFormat, undefined, deferPass),
     pipelines.shade ? Promise.resolve(pipelines.shade) : under(device, gpu.sceneFormat, deferPass),
