@@ -35,6 +35,12 @@ struct Plane {
     mod_flip: i32,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many placements `paints` has looked a pack up for.
+    pub(super) static PAINT_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 thread_local! {
     static FINISHES: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     static FIELD: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
@@ -45,7 +51,11 @@ thread_local! {
 fn paints(x: i32, z: i32, out: &mut Vec<f32>) {
     let mut field = wall_paints::Field::new(x, z);
     STATE.with(|s| if s.landmarks.get() {
-        for h in s.heroes.borrow().iter().filter(|h| h.along == [1., 0.]) {
+        // Only painted buildings are listed, so a bundle without any costs nothing here.
+        for h in s.painted.borrow().iter() {
+            if !field.reaches(h.low, h.high) { continue; }
+            #[cfg(test)]
+            PAINT_LOOKUPS.set(PAINT_LOOKUPS.get() + 1);
             crate::landmarks::visit_walls(h.sort, |pack| field.add(h.at, pack));
         }
     });

@@ -210,7 +210,7 @@ mod tests {
             seed: 4242,
             base: 100,
             has_surveyed_bays: false,
-            guessed_wall: false,
+            guessed_wall: false, replaced: false,
             eave_med: 450,
             low: [0, 0],
             high: [200, 200],

@@ -44,6 +44,12 @@ pub(super) fn radius(tr: [i32; 4], height: f32) -> f32 {
     r.min(REACH as f32)
 }
 
+/// How far from its trunk a recorded tree standing on `base` may put a cell in a column. The blocks' height bounds
+/// and the single-cell queries both ask, so neither stops short of the drawn crown.
+pub(super) fn reach(tr: [i32; 4], base: i32) -> i32 {
+    radius(tr, (tr[2] - base).max(28) as f32).ceil() as i32 + 2
+}
+
 pub(super) fn crown(
     tr: [i32; 4],
     base: i32,

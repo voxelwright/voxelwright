@@ -596,7 +596,14 @@ pub fn hero(sort: u32, x: i32, z: i32, foot: i32, turn: i32) -> i32 {
             high[a] = high[a].max(corner[a] + 1);
         }
     }
-    STATE.with(|st| state_with_mut(&st.heroes, |h| h.push(Hero { sort, at: [x, foot, z], along, low, high })));
+    let stood = Hero { sort, at: [x, foot, z], along, low, high };
+    let mut painted = false;
+    landmarks::visit_walls(sort, |p| painted = !p.finish.paints.is_empty());
+    // Paints are filed by column in the world's own axes, which only an unturned placement keeps.
+    if painted && along == [1., 0.] {
+        STATE.with(|st| state_with_mut(&st.painted, |h| h.push(stood)));
+    }
+    STATE.with(|st| state_with_mut(&st.heroes, |h| h.push(stood)));
     bump_gen();
     1
 }
@@ -747,6 +754,8 @@ pub(super) struct Building {
     pub(super) guessed_wall: bool,
     /// Median eave in cells, or NONE when the survey shows a cleared lot.
     pub(super) eave_med: i32,
+    /// A reconstruction stands on this lot. Set as the pack loads, never cooked.
+    pub(super) replaced: bool,
     pub(super) low: [i32; 2],
     pub(super) high: [i32; 2],
 }
@@ -985,6 +994,7 @@ pub fn load() -> i32 {
                         for b in &mut pack.buildings {
                             if lot == [b.low[0], b.low[1], b.high[0], b.high[1]] {
                                 b.eave_med = i32::from(NONE);
+                                b.replaced = true;
                             }
                         }
                     }
@@ -1458,6 +1468,7 @@ pub(super) fn read_bayc(b: &[u8]) -> Option<Pack> {
             home: flags & 1 != 0,
             has_surveyed_bays: flags & 2 != 0,
             guessed_wall: flags & 256 != 0,
+            replaced: false,
             special: (flags >> 2) & 3,
             ground_floor: (flags >> 4) & 7,
             seed: u32_at(c, 28),
@@ -1862,6 +1873,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
             base: r[5],
             has_surveyed_bays,
             guessed_wall: guessed,
+            replaced: false,
             eave_med: r[5] + 2 * ((style & 255).max(20) as i32 * if style >> 19 & 1 == 1 { 3 } else { 1 }),
             low: [own.iter().map(|v| v[0]).min()?, own.iter().map(|v| v[1]).min()?],
             high: [own.iter().map(|v| v[0]).max()?, own.iter().map(|v| v[1]).max()?],
@@ -1958,7 +1970,7 @@ pub(super) fn read_bay1(b: &[u8], strip_wires: bool) -> Option<Pack> {
         let reach = if palm {
             palm_reach(t, p.ground(t[0], t[1])) + 5
         } else if vegetation::recorded(t[3]) {
-            vegetation::radius(t, (t[2] - p.ground(t[0], t[1])).max(28) as f32).ceil() as i32 + 2
+            vegetation::reach(t, p.ground(t[0], t[1]))
         } else {
             (t[3] & 255) + 1
         };

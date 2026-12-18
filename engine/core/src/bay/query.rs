@@ -748,8 +748,8 @@ impl Pack {
         self.outline_idx(x, z, None)
     }
 
-    // `at` sees replaced lots too, measured from that exact point: a kerb's projection
-    // snapped to the cell centre toggled the 1.2 m test at every step of a slanted wall.
+    // `at` sees lots that no longer stand too, measured from the cell's middle. A lot a reconstruction replaces is
+    // measured from `at` itself: snapped to the middle, its 1.2 m test toggled at every step of a slanted wall.
     pub(super) fn outline_idx(&self, x: i32, z: i32, at: Option<[f32; 2]>) -> Option<(usize, Probe)> {
         let patch = (((z - self.gz0) >> PATCH).clamp(0, self.pw - 1) * self.pw + ((x - self.gx0) >> PATCH).clamp(0, self.pw - 1)) as usize;
         let mut best: Option<(usize, Probe)> = None;
@@ -760,7 +760,8 @@ impl Pack {
             if x < b.low[0] - OUT || z < b.low[1] - OUT || x > b.high[0] + OUT || z > b.high[1] + OUT {
                 continue;
             }
-            let p = self.probe_at(b, at.unwrap_or([x as f32 + 0.5, z as f32 + 0.5]));
+            let middle = [x as f32 + 0.5, z as f32 + 0.5];
+            let p = self.probe_at(b, at.filter(|_| b.replaced).unwrap_or(middle));
             if p.inside {
                 return Some((bi, p));
             }
@@ -936,8 +937,10 @@ impl Pack {
             }
             let dx = x - t[0];
             let dz = z - t[1];
+            let far2 = dx * dx + dz * dz;
             let reach = if t[3] & TRUNK_PALM != 0 { REACH } else { (t[3] & 255) + 1 };
-            if dx * dx + dz * dz <= reach * reach {
+            // A recorded crown's reach needs the trunk's ground, so it is asked only past the stem.
+            if far2 <= reach * reach || vegetation::recorded(t[3]) && far2 <= vegetation::reach(t, self.ground(t[0], t[1])).pow(2) {
                 return true;
             }
         }

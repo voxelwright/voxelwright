@@ -45,19 +45,30 @@ impl Field {
         Field { corner, tables: Vec::new(), tiles: Vec::new(), directory: Vec::new() }
     }
 
+    /// Whether a footprint, from `low` to `high` cells, reaches into the field.
+    pub fn reaches(&self, low: [i32; 2], high: [i32; 2]) -> bool {
+        (0..2).all(|a| high[a].div_euclid(TILE) >= self.corner[a] && low[a].div_euclid(TILE) - self.corner[a] < SIDE)
+    }
+
     pub fn add(&mut self, at: [i32; 3], pack: &LandmarkPack) {
         let finish = &pack.finish;
         let table = self.tables.len() / TABLE + 1;
         if finish.paints.is_empty() || table >= 1 << 12 { return; }
-        if self.directory.is_empty() { self.directory.resize((SIDE * SIDE) as usize, 0); }
-        let first = self.tables.len();
-        self.tables.resize(first + TABLE, 0);
-        self.tables[first] = at[1] as u32;
-        for &[tint, paint] in &finish.paints { self.tables[first + tint as usize] = paint | 1 << 30; }
+        // `room` counts tiles from the placement's own corner. Off the tile grid it would take more than the page
+        // reserved, so such a front keeps its tints.
+        if at[0].rem_euclid(TILE) != 0 || at[2].rem_euclid(TILE) != 0 { return; }
+        let first = (table - 1) * TABLE;
         for &[key, span] in &finish.columns {
             let (x, z) = (at[0] + (key & 1023) as i32, at[2] + (key >> 10) as i32);
             let (tx, tz) = (x.div_euclid(TILE) - self.corner[0], z.div_euclid(TILE) - self.corner[1]);
             if !(0..SIDE).contains(&tx) || !(0..SIDE).contains(&tz) { continue; }
+            // The first column inside the field makes the directory and this building's table.
+            if self.tables.len() == first {
+                self.directory.resize((SIDE * SIDE) as usize, 0);
+                self.tables.resize(first + TABLE, 0);
+                self.tables[first] = at[1] as u32;
+                for &[tint, paint] in &finish.paints { self.tables[first + tint as usize] = paint | 1 << 30; }
+            }
             let slot = &mut self.directory[(tz * SIDE + tx) as usize];
             if *slot == 0 {
                 self.tiles.resize(self.tiles.len() + TILE_WORDS, 0);
