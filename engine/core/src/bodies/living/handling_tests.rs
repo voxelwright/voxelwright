@@ -2176,6 +2176,7 @@ mod handling_307_tests {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
+        assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(1680.0), com: None, moments: None }));
         run(&mut bodies, 1.0, id, [0.0; 3]);
 
         // Moderate bump below tough * 0.48 (57.6) leaves panels intact.
@@ -2219,6 +2220,9 @@ mod handling_307_tests {
         let p_body = the(&bodies, panel_body_id);
         assert!(p_body.persist_sleep && !p_body.passing && p_body.live.is_none());
         assert_eq!(p_body.skin_parent, id);
+        // Told with the car (#2017): weighed by its cells this bumper is 1.3 t.
+        let weighs = 1.0 / p_body.inv_mass;
+        assert!((10.0..400.0).contains(&weighs), "a bumper off a 1,680 kg car weighs {weighs:.0} kg");
 
         // Scan `bodies.out` for both SKIN_CLIP (cut_kind = 5) records:
         // 1) child_id = panel_body_id, parent_id = id, p0 = 0.0, p1 = 0.0

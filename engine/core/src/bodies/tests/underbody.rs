@@ -81,6 +81,40 @@ fn a_whole_car_weighs_what_its_maker_told_it_and_its_cells_stay_put() {
     assert!(!bodies.set_mass_spec(id, SPEC));
 }
 
+/// Every car is told its weight as it is spawned (#2017). Nothing that is drawn changes by it, so its faces are not made
+/// and sent to the page a second time.
+#[test]
+fn a_car_told_a_weight_alone_is_not_sent_to_the_page_again() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fast_car(&mut bodies, low, 1);
+    let com = the(&bodies, id).com;
+    bodies.out.clear();
+    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1500.0), com: None, moments: None }));
+    let b = the(&bodies, id);
+    assert!((1.0 / b.inv_mass - 1500.0).abs() < 1.0, "mass {}", 1.0 / b.inv_mass);
+    assert!((0..3).all(|a| (b.com[a] - com[a]).abs() < 1e-3), "its middle stayed: {com:?} to {:?}", b.com);
+    assert!(!living::tests::records(&bodies.out, BORN).iter().any(|w| w[0] == id), "told as born again for its weight alone");
+}
+
+/// What comes off a car told its weight is told it too (#2017): a bumper off a 1.7 t car weighed 4.8 t, and threw the cars
+/// it landed on.
+#[test]
+fn what_a_wreck_leaves_weighs_what_the_car_did() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = living::tests::car(&mut bodies, low);
+    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1680.0), com: None, moments: None }));
+    let at = bodies.list.iter().position(|b| b.id == id).unwrap();
+    let whole = bodies.list.remove(at);
+    bodies.shatter(whole);
+    let parts: Vec<f32> = bodies.list.iter().map(|b| 1.0 / b.inv_mass).collect();
+    assert!(parts.len() >= 3, "a hulk and its panels: {parts:?}");
+    let sum: f32 = parts.iter().sum();
+    // Its glass is gone to dust and a panel's cells are copies of the hulk's, so the sum is near the car's and not it.
+    assert!(sum > 800.0 && sum < 2200.0, "a 1,680 kg car left {sum:.0} kg: {parts:?}");
+}
+
 #[test]
 fn a_cut_takes_the_weight_of_what_it_cut_and_the_middle_moves_with_it() {
     // The nose cut off a car whose weight is low and forward: the car loses more of its mass than of its cells, the

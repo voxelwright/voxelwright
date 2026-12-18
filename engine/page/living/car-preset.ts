@@ -2,6 +2,7 @@
 import { sculptCoupe } from "../car-sculpt.ts"
 import { fitCabin } from "./cabin.ts"
 import { POLISHED } from "../spells.ts"
+import { CURB } from "./motor.ts"
 import type { Bare, Fine, Foot, Making } from "./types.ts"
 
 const kind = (m: number, c = 0) => m + 256 * c
@@ -31,7 +32,7 @@ function carBody(low: [number, number, number]): Making {
   const foot = (x: number, z: number, front: boolean): Foot => ({ at: [x, 3, z], reach: 6, steers: front, drives: !front })
   return {
     name: 'car', cells, size, low, controls: 'drive',
-    motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, feet: [foot(7, 1, false), foot(7, 17, false), foot(35, 1, true), foot(35, 17, true)] },
+    motor: { front: 0, grip: 1.3, power: 60, top: 200, steer: 0.55, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 120, mass: { mass: CURB.coupe.mass }, feet: [foot(7, 1, false), foot(7, 17, false), foot(35, 1, true), foot(35, 17, true)] },
   }
 }
 

@@ -62,7 +62,7 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   angular velocity `omega`, rolling radius, and rotational inertia (`WheelDyn` in `living/vehicle.rs`, with reflected
   drivetrain inertia on driven wheels), coupled semi-implicitly to the chassis (`m_coupled`), driving real slip ratio
   and slip angle into a combined-slip Brush/Pacejka friction envelope (`brush_tyre_envelope`, `PEAK_SLIP_RATIO = 0.10`,
-  `PEAK_SLIP_ANGLE = 0.175 rad`) with concave load-sensitive friction `load_sensitivity(Fz / Fz_nom)`, surface-dependent
+  `PEAK_SLIP_ANGLE = 0.115 rad`) with concave load-sensitive friction `load_sensitivity(Fz / Fz_nom)`, surface-dependent
   post-peak sliding ratios (`surface_slide_ratio`) and extra curb/off-road rolling resistance (`surface_extra_rr`),
   open-vs-LSD split-μ differential torque biasing, closed-loop ABS (holding peak slip while retaining steering
   authority, vs locked-wheel steering loss with ABS off) and closed-loop TC (trimming excess torque on runaway
@@ -80,7 +80,11 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   smoothly in the commanded direction. Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations
   per step). For forward manual steering with TC, the dry bicycle-model angle limits lock at speed and rear slip
   feeds counter-steer through the rack (#1816). Only a handbrake-initiated slide adds the driven rear grip cut
-  in that mode. Test powered turn-in and recovery with `node engine/test/fleet-handling.mjs`. Nitrous boost keeps tyres
+  in that mode. Test powered turn-in and recovery with `node engine/test/fleet-handling.mjs`, and look at a change
+  with the drive lab, `node engine/test/drive-lab.mjs` (#2017): `--table` runs the standing drives (launch, brake,
+  slalom, lane change, slide, catch, wet, crest) on the five launch cars, `--ab <preset.json or core.wasm>` runs each
+  twice from the same state and prints what differs, `--sweep` shows where a longer handbrake changes how a slide ends.
+  A car weighs what its model says (`page/living/motor.ts` `CURB`). Nitrous boost keeps tyres
   strictly within `μ·N` by splitting its +40% thrust into +22% driven-wheel torque plus +18% direct rear arcade
   plasma-jet thrust on the chassis (not limited by tyre grip, scaled by grounded wheel share). Upright two-wheelers
   damp sub-0.06 rad riser-straddling tilt oscillations near rest so they sleep cleanly on stepped hills. Each grounded tyre projects its desired `(want_long, want_lat)` impulses jointly onto its combined-slip friction ellipse `(J_long / long_cap)^2 + (J_lat / lat_cap)^2 <= 1` inside the `GRIPS` Jacobi loop (C0-continuous everywhere; braking weights `(1.5, 1.0)` for Michelin ABS ~83%/55% sharing, drive weights `(1.0, 1.8)` for traction-controlled ~90–96% lateral retention). Launch squat, braking dive, and cornering roll emerge purely from physical suspension load transfer (anti-pitch and roll-center force application heights plus spring-coupled left/right anti-roll bars, zero scripted `b.spin` lean); drift-assist, yaw-settle, and airborne tumble damping are gated on actively driven (`told`) cars outside post-impact cooldown (`b.apart`, `b.touched`, `impact_cool`) and applied via bounded inertia-tensor impulses; and `sport`/`heavy` are explicit `0..1` traits on `Live`/`Motor` (never inferred from `top` or `wheelbase`). Name the rung before judging a line.
