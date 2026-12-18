@@ -410,13 +410,13 @@ def close(front, answer, supplied, clear, f, free, ceiling, paints, taken=(), sl
         if 'leaf_set' in answer and answer['leaf_set'][n]:      # set by hand: entrance.py
             # Its cells stay. What the build keeps across it for load keeps its place and takes the paint of its wood.
             columns = {c: walk(c, depth / 10 - .45) for c in range(a, b)}
-            fix, _ = mend(world, f, d, face, columns, back, depth, free, wooden=True)
-            for key, kind in fix.items():
-                if world.get(key):
-                    edits[key] = world[key] = world[key] & 15 | kind & ~15
+            fix, _ = mend(world, f, d, face, columns, back, depth, free, wooden=True)    # while the lining is still lining
             painted = framing(world, f, d, back, depth, free, paints, sash)
             world.update(painted)
             edits |= painted
+            for key, kind in fix.items():
+                if world.get(key):
+                    edits[key] = world[key] = world[key] & 15 | kind & ~15
             continue
         if all(joined(c) for c in back):     # what stands there fills the way: it keeps its own cells
             edits |= framing(world, f, d, back, depth, free, paints, sash)
