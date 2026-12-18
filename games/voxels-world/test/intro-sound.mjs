@@ -87,13 +87,16 @@ test('every clip in the table is in the pack and under the ceiling as it decodes
 })
 
 test('every clip the score can ask for at any beat exists, and loops are whole bars', () => {
-  const kinds = ['begun', 'smash', 'cutoff', 'downtown', 'boost', 'creak', 'drop', 'through', 'air', 'land', 'print', 'hide', 'lost', 'hot', 'clear', 'delivered', 'boxed', 'wreck', 'failed', 'flank', 'pincer', 'broke']
+  const kinds = ['begun', 'smash', 'cutoff', 'downtown', 'boost', 'creak', 'drop', 'caught', 'through', 'air', 'land', 'print', 'hide', 'lost', 'hot', 'clear', 'delivered', 'boxed', 'wreck', 'failed', 'flank', 'pincer', 'broke']
   for (const kind of kinds) {
     const move = moveFor({ kind })
     assert.ok(move, `nothing happens at ${kind}`)
     if (move.section) assert.equal(INTRO_CLIPS.score[move.section].loop % 2, 0, `${move.section} is not whole bars`)
     if (move.hit) assert.ok(INTRO_CLIPS.score[move.hit])
   }
+  const behind = moveFor({ kind: 'drop', note: 'behind' }).hitLevel
+  assert.ok(behind < moveFor({ kind: 'drop', note: 'ahead' }).hitLevel)
+  assert.ok(behind + moveFor({ kind: 'caught' }).hitLevel <= 1, 'a cruiser caught as the load lands is one full hit, not two')
   assert.equal(moveFor({ kind: 'jump' }), null, 'a car put back on the road is not a car in the air')
 })
 

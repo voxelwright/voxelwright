@@ -41,7 +41,9 @@ export function moveFor({ kind, note }: Pick<Beat, 'kind' | 'note'>): Move | nul
     case 'downtown': return { section: 'downtown', level: 0.75, open: 2600, on: 'beat' }
     case 'boost': return { section: 'downtown', level: 1, open: 20000, on: 'beat' }
     case 'creak': return { drop: { to: 0.15, seconds: 2.5, until: ['drop'] } }
-    case 'drop': return { hit: 'smash', hitLevel: note?.startsWith('behind') && !note.includes('hit') ? 0.75 : 1, drop: { to: 0.04, seconds: 0.8 } }
+    case 'drop': return { hit: 'smash', hitLevel: note === 'behind' ? 0.75 : 1, drop: { to: 0.04, seconds: 0.8 } }
+    // Often in the same tick as the drop, whose hit it adds weight to: not a second full one.
+    case 'caught': return { hit: 'smash', hitLevel: 0.25 }
     case 'through': return { hit: 'smash', hitLevel: 0.75, drop: { to: 0.04, seconds: 0.95 } }
     case 'air': return { drop: { to: 0, seconds: 4, until: ['land'] } }
     case 'land': return { hit: 'smash', hitLevel: 0.6 }
