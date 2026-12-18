@@ -2619,5 +2619,11 @@ fn rubble_waiting_to_be_laid_is_bounded() {
         assert!(left(&b) + cells.len() > most, "{tier:?}: no more is given up than must be");
         assert_eq!(b.pours[0].left(), first, "{tier:?}: the slab begun is finished");
         assert!(b.pours.iter().map(settle::Pour::bytes).sum::<usize>() < most * 17);
+        // Loose cells the same, and it is the highest of them that go.
+        b.spilt = (0..most as i32 * 2).rev().map(|i| ([100 + i % 64, 60 + i / 64, 100], kind(BRICK, OWN))).collect();
+        b.bound_rubble();
+        assert!(b.spilt.len() <= most && b.spilt.len() > most / 2, "{tier:?}: {} loose cells wait", b.spilt.len());
+        assert!(b.spilt.capacity() <= most * 2);
+        assert!(b.spilt.iter().all(|c| ((c.0[1] - 60) * 64) < most as i32), "{tier:?}: the lowest are kept");
     }
 }
