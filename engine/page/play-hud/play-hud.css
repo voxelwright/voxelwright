@@ -284,6 +284,10 @@ html[data-vx-solid="1"] #realm .float .gimbal-ring .gr-bevel { stroke: #c6dae6; 
 html[data-hud] { --wp-right: calc(var(--vx-hud-edge-right, 9px) + 38px); --wp-top: var(--vx-hud-edge-top, 9px); --hud-strip-h: 28px; }
 html:is([data-hud="quiet"], [data-hud="wheel"]).away { --wp-right: var(--vx-hud-edge-right, 9px); }
 html:not(.away):has([data-panel="phone-trigger"].has-unread) { --wp-top: calc(var(--vx-hud-edge-top, 9px) + 44px); }
+/* The pod takes the corner only once the gear has faded out of it (the fade above lasts 0.35s). It moved there at once,
+   over a gear still on screen: "HUD overlap: .fold collides with .sm.held (3031 px²)" at 2565x1343 (test/hud-scale.mjs).
+   Coming back it moves at once, ahead of the gear fading in. */
+html:not(.first)[data-hud="wheel"].away #realm .held { transition: opacity 0.25s ease-out, right 0s linear 0.4s, top 0s linear 0.4s; }
 html:not(.first)[data-hud="wheel"] #realm .held {
   position: absolute;
   top: var(--wp-top);
@@ -298,7 +302,7 @@ html:not(.first)[data-hud="wheel"] #realm .held {
   min-inline-size: 0;
   padding: 0 10px 0 12px;
   border: 0;
-  margin: 0;
+  margin: 0 var(--hud-inset, 0px) 0 0; /* the 16:9 frame brings the pod in with the gear (a plain 0 undid it) */
   cursor: pointer;
   font: 700 9.5px/1.1 var(--hud-font);
   letter-spacing: 0.07em;
