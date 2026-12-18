@@ -71,6 +71,7 @@ const HARNESS = `<!doctype html>
   <div data-panel="summon"><button class="vx-button" type="button">Car</button></div>
   <div data-panel="living"></div>
   <div data-panel="drive-hud"></div>
+  <div data-panel="free-roam" hidden><div class="vx-event-banner"><span class="vx-event-banner-title">COLUMBUS DRIFT</span><span class="vx-event-banner-detail">Hold a 40 m slide</span></div><div class="nb-actions"><button type="button">Skip</button></div></div>
   <div data-panel="stunts" data-state="active" data-slot="event" data-tone="stunt" data-hud-clear><div class="st-row"><span class="st-label">Drift chain</span><span class="st-score">12,450</span><span class="st-mult" data-tier="3">x3</span></div><div class="st-chain">Near miss + Air + Drift</div><div class="st-bar"><i></i></div></div>
 </div>
 <div id="ask"><div id="ask-row"><span class="ask-voxel"></span></div></div>
@@ -138,6 +139,32 @@ const HARNESS = `<!doctype html>
     if (on) living.replaceChildren(util, ...touch.show(true))
     else { touch.show(false); living.replaceChildren() }
   }
+  window.__repair = (on) => {
+    const btn = util.querySelector('[data-act="repair"]')
+    if (btn) btn.hidden = !on
+  }
+  window.__mission = (on) => {
+    const panel = document.querySelector('[data-panel="free-roam"]')
+    if (panel) panel.hidden = !on
+  }
+  window.__stuntPop = (on) => {
+    document.querySelector('[data-panel="stunts"]')?.classList.toggle('pop', on)
+  }
+  window.__stuntText = (label, score, mult) => {
+    const p = document.querySelector('[data-panel="stunts"]')
+    if (!p) return
+    p.querySelector('.st-label').textContent = label
+    p.querySelector('.st-score').textContent = score
+    p.querySelector('.st-mult').textContent = mult
+  }
+  window.__driveTouch = (patch) => {
+    touch.set(patch)
+    const living = document.querySelector('[data-panel="living"]')
+    if (document.documentElement.classList.contains('driving')) living.replaceChildren(util, ...touch.show(true))
+  }
+  window.__hudMode = (mode) => {
+    document.documentElement.dataset.hud = mode
+  }
   window.__tick = async () => {
     for (let i = 0; i < 2; i++) {
       await new Promise((r) => setTimeout(r, 270))
@@ -152,7 +179,8 @@ const HARNESS = `<!doctype html>
 const SCREENS = [
   { name: '390 x 844 upright', width: 390, height: 844, safe: { top: 47, right: 0, bottom: 34, left: 0 }, portrait: true },
   { name: '844 x 390 on its side', width: 844, height: 390, safe: { top: 0, right: 47, bottom: 21, left: 47 }, portrait: false },
-  // The phones the field recorder saw collide (#1734): 826 x 378 is a notched phone on its side, 932 x 430 the largest.
+  // The phones the field recorder saw collide (#1734, #1924): 826 x 378 both with zero insets (physical iPhone trace) and notched, plus 932 x 430.
+  { name: '826 x 378 on its side (zero insets)', width: 826, height: 378, safe: { top: 0, right: 0, bottom: 0, left: 0 }, portrait: false },
   { name: '826 x 378 on its side', width: 826, height: 378, safe: { top: 0, right: 47, bottom: 21, left: 47 }, portrait: false },
   { name: '932 x 430 on its side', width: 932, height: 430, safe: { top: 0, right: 59, bottom: 21, left: 59 }, portrait: false },
 ]
@@ -161,7 +189,7 @@ const ARMED = { weaponName: 'Rifle', active: true, spreadRad: 0.002, moveSpeed: 
 const ARC = '#realm .act :is(.use, .shoot, .reload, .aim, .up, .down, .walks, .toolkey, .drive)'
 const TOP = '#realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig'
 const PODS = '#realm .held, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="ammo-vitals"], #where'
-const DRIVE = '#garage-goal, [data-panel="stunts"], [data-panel="living"] .vx-button, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
+const DRIVE = '#garage-goal, [data-panel="free-roam"] .vx-event-banner, [data-panel="stunts"], [data-panel="living"] .vx-button, [data-panel="living"] .dt-wheel, #realm .fold, [data-panel="phone-trigger"] .ph-trig, [data-panel="radio-trigger"] .rt-trig, #minimap, .police-hud .ph-health, .police-hud .ph-wanted, [data-panel="drive-hud"] :is(.dh-dial, .dh-drift, .dh-cam, .dh-note), #where'
 
 /** What is shown of `selector`: name, box, whether it is a key (a lens is expected) and what its lens looks like. */
 const look = (page, selector) => page.evaluate((selector) => {
@@ -226,7 +254,7 @@ try {
     await page.goto(`${server.url}/__mobile-hud__?kit=plain`)
     await page.waitForFunction(() => window.__ready === true)
     console.log(`\n${screen.name}`)
-    const shot = async (what) => { if (shots) await page.screenshot({ path: `${shots}/${screen.width}x${screen.height}-${what}.png` }) }
+    const shot = async (what) => { if (shots) await page.screenshot({ path: `${shots}/${screen.name.replace(/[^a-z0-9]+/gi, '-')}-${what}.png` }) }
     const layout = (items, what) => {
       const audit = auditHudLayout(items, [screen.width, screen.height], screen.safe)
       check(audit.overlaps.length === 0, `${what}: nothing meets anything (${audit.overlaps.map((o) => `${o.a} x ${o.b} ${o.overlapPx} px²`).join(', ') || 'clear'})`)
@@ -442,6 +470,58 @@ try {
       await page.setViewportSize({ width: screen.width, height: screen.height })
       await page.evaluate(() => window.__tick())
     }
+    // Damaged car (#1658 / #1924): Repair joins under the top-right rail while stunts are active or popping.
+    // On landscape test both no-mission and mission-banner rows across arrows (buttons), wheel, and tilt schemes.
+    await page.evaluate(async () => {
+      window.__goal(null)
+      window.__repair(true)
+      window.__stuntText('CLOSE NEAR MISS!', '112,480', '×3')
+      await window.__tick()
+    })
+    const damagedDrive = await look(page, DRIVE)
+    await shot('driving-damaged-stunt')
+    layout(damagedDrive, 'driving damaged with stunts active')
+    await page.evaluate(async () => { window.__stuntPop(true); await new Promise((r) => setTimeout(r, 80)) })
+    const damagedPop = await look(page, DRIVE)
+    layout(damagedPop, 'driving damaged with stunts .pop')
+    await page.evaluate(() => window.__stuntPop(false))
+    if (!screen.portrait) {
+      await page.evaluate(async () => { window.__mission(true); await window.__tick() })
+      const damagedMission = await look(page, DRIVE)
+      await shot('driving-damaged-mission-stunt')
+      layout(damagedMission, 'driving damaged + mission banner with stunts active')
+      await page.evaluate(async () => { window.__stuntPop(true); await new Promise((r) => setTimeout(r, 80)) })
+      const damagedMissionPop = await look(page, DRIVE)
+      layout(damagedMissionPop, 'driving damaged + mission banner with stunts .pop')
+      await page.evaluate(() => window.__stuntPop(false))
+      for (const [label, hudMode, steer] of [
+        ['hud=wheel + wheel steer', 'wheel', 'wheel'],
+        ['hud=quiet + arrows steer', 'quiet', 'arrows'],
+        ['hud=wheel + tilt steer', 'wheel', 'tilt'],
+      ]) {
+        await page.evaluate(async ({ hudMode, steer }) => {
+          window.__hudMode(hudMode)
+          window.__driveTouch({ steer })
+          window.__stuntPop(true)
+          await window.__tick()
+        }, { hudMode, steer })
+        const schemeItems = await look(page, DRIVE)
+        layout(schemeItems, `driving damaged + mission (${label}, .pop)`)
+      }
+      await page.evaluate(async () => {
+        window.__stuntPop(false)
+        window.__mission(false)
+        window.__hudMode('wheel')
+        window.__driveTouch({ steer: 'arrows' })
+        await window.__tick()
+      })
+    }
+    await page.evaluate(async () => {
+      window.__repair(false)
+      window.__stuntText('Drift chain', '12,450', 'x3')
+      window.__goal({ title: 'Deliver the K3', sub: 'Avenue Body Shop, South Van Ness Avenue' })
+      await window.__tick()
+    })
     const icons = await page.evaluate(() => ({ exit: !!document.querySelector('[data-act="leave"] .ic-exit'), radio: [...document.querySelectorAll('[data-act="radio"] .rt-wave i')].filter((i) => i.checkVisibility()).length, kept: !!document.querySelector('[data-act="radio"] .rt-oct-lbl'), onFootRadio: document.querySelector('[data-panel="radio-trigger"]').checkVisibility() }))
     check(icons.exit && icons.radio === 5 && icons.kept && !icons.onFootRadio, `Exit is the door and arrow, Radio the waveform in its own markup, and the on-foot Radio key steps aside (${JSON.stringify(icons)})`)
     // Driving radio-toast keeps bottom: auto on coarse pointer so it never stretches vertically across the viewport.

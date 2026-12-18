@@ -232,8 +232,8 @@
     #notices { top: max(14px, calc(env(safe-area-inset-top, 0px) + 12px)); max-width: min(330px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 380px)); }
     html.driving #notices { top: calc(env(safe-area-inset-top, 0px) + 74px); }
     html:has([data-panel="phone-toast"].show) #notices { top: calc(env(safe-area-inset-top, 0px) + 72px); }
-    /* (At the wheel a phone message takes the top band: the notice goes to the bottom edge, between the two thumbs.) */
-    html.driving:has([data-panel="phone-toast"].show) #notices { top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
+    /* (At the wheel a phone message or stunt score takes the top band: the notice goes to the bottom edge, between the two thumbs.) */
+    html.driving:has([data-panel="phone-toast"].show, [data-panel="stunts"]:is([data-state="active"], [data-state="banked"], [data-state="busted"])) #notices { top: auto; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px); }
     html.in-interior #notices,
     html.in-interior.driving #notices,
     html.in-interior:has([data-panel="phone-toast"].show) #notices,
@@ -521,10 +521,6 @@
     /* A long name with a big score takes a second line, never cut off at the panel's ends. */
     [data-panel="stunts"] .st-row { flex-wrap: wrap; row-gap: 3px; }
   }
-  /* On its side the panel stays narrow enough to stand clear of the speed beside it. */
-  @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { max-width: min(210px, calc(100vw - 28px)); }
-  }
   @media (pointer: coarse) and (orientation: portrait) {
     [data-panel="stunts"] { left: max(14px, calc(env(safe-area-inset-left, 0px) + 14px)); top: calc(env(safe-area-inset-top, 0px) + 134px); transform: none; align-items: flex-start; min-width: 0; max-width: min(256px, 70vw); padding: 4px 8px 6px; gap: 2px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.04); transform-origin: left center; }
@@ -544,11 +540,18 @@
   }
   /* On its side the top row is the driving rail (Horn to Settings, one row of six, right-aligned, reaching to the middle
      of a 826 px screen), so the score stands under it at the right edge (#1734): a score at the very top met Horn and
-     Radio on every phone from 812 to 932 px wide. With a mission up the rail drops a row, and the score drops with it. */
+     Radio on every phone from 812 to 932 px wide. With a mission up the rail drops a row, and the score drops with it.
+     When the car is damaged Repair sits at that right-edge slot (44 px + 8 px gap), so the score shifts 52 px left
+     beside Repair (#1658 / #1924). */
   @media (pointer: coarse) and (orientation: landscape) {
-    [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; padding: 4px 10px 6px; }
+    [data-panel="stunts"] { box-sizing: border-box; top: calc(env(safe-area-inset-top, 0px) + 66px); left: auto; right: var(--m-right, max(14px, env(safe-area-inset-right, 0px))); transform: none; align-items: flex-end; min-width: 0; max-width: min(252px, calc(100vw - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px) - 340px)); padding: 4px 10px 6px; border-radius: 8px; }
     [data-panel="stunts"].pop { transform: scale(1.06); transform-origin: right center; }
+    [data-panel="stunts"] .st-row { column-gap: 6px; }
+    [data-panel="stunts"] .st-label { font-size: 10.5px; letter-spacing: 0.04em; }
+    [data-panel="stunts"] .st-score { font-size: 17px; }
+    [data-panel="stunts"] .st-mult { min-width: 22px; height: 17px; padding: 0 5px; font-size: 10px; white-space: nowrap; }
     html:has(:is([data-panel="bay-run"],[data-panel="north-beach"],[data-panel="free-roam"]):not([hidden])) [data-panel="stunts"] { top: calc(env(safe-area-inset-top, 0px) + 118px); }
+    html[data-hud].driving:has([data-panel="living"] [data-act="repair"]:not([hidden])) [data-panel="stunts"] { right: calc(var(--m-right, max(14px, env(safe-area-inset-right, 0px))) + 52px); }
     [data-panel="stunts"] .st-chain { display: none; }
     html:has([data-panel="phone-toast"].show) [data-panel="stunts"] { visibility: hidden; }
   }

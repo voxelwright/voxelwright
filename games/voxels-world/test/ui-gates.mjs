@@ -1226,6 +1226,56 @@ check('Car Podium hides every game-HUD key outside #over, and its Radio key has 
   assert.match(PODIUM_STYLE, /\[data-panel="radio-trigger"\]\.podium-radio \.rt-trig:not\(\[data-vx-live\]\)::before\s*\{\s*border:\s*0/)
 })
 
+// Physical iPhone landscape trace (826×378, #1658 / #1924): when the car was damaged, `[data-panel="living"]`
+// Repair (44×44 at right: var(--m-right), top: var(--m-top) + 52px / + 104px with a mission banner) and
+// `[data-panel="stunts"]` occupied the exact same top-right slot (1936 px² and 1393 px² overlap).
+check('landscape phone driving keeps [data-panel="stunts"] clear of [data-panel="living"] Repair and keeps #notices out of the top band (#1658, #1924)', () => {
+  const playHudCss = stripCssComments(read('page/play-hud/play-hud.css'))
+  const idxCss = stripCssComments(/<style>([\s\S]*?)<\/style>/.exec(indexHtml)?.[1] ?? '')
+  // Extract the landscape stunts block in index.html.
+  const stuntBlock = /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)\s*\{([^}]*\[data-panel="stunts"\][\s\S]*?)\n\s*\}/.exec(idxCss)?.[1]
+  assert.ok(stuntBlock, 'expected landscape coarse [data-panel="stunts"] media block in index.html')
+
+  const num = (src, re, what) => {
+    const m = re.exec(src)
+    assert.ok(m, `missing ${what}`)
+    return Number(m[1])
+  }
+
+  // Verify Repair's top-right anchor (44x44) and stunts' shift left of Repair both with and without a mission banner.
+  const repairW = num(playHudCss, /html\[data-hud\]\.driving \[data-panel="living"\] \.drive-util \.vx-button\s*\{[^}]*inline-size:\s*(\d+)px/, 'drive-util button width')
+  const repairNoMissionTop = 14 + num(playHudCss, /html\[data-hud\]\.driving \[data-panel="living"\] \.drive-util \[data-act="repair"\]\s*\{\s*top:\s*calc\(var\(--m-top\)\s*\+\s*(\d+)px\)/, 'landscape repair top')
+  const repairMissionTop = 14 + num(idxCss, /html\[data-hud\]\.driving:has\([^\n]*\[data-panel="free-roam"\][^\n]*\)\s*\[data-panel="living"\] \.drive-util \[data-act="repair"\]\s*\{\s*top:\s*calc\(var\(--m-top\)\s*\+\s*(\d+)px\)/, 'landscape mission repair top')
+
+  const stuntNoMissionTop = num(stuntBlock, /\[data-panel="stunts"\]\s*\{[^}]*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*(\d+)px\)/, 'landscape stunts top')
+  const stuntMissionTop = num(stuntBlock, /html:has\([^\n]*\[data-panel="free-roam"\][^\n]*\)\s*\[data-panel="stunts"\]\s*\{\s*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*(\d+)px\)/, 'landscape mission stunts top')
+  const stuntShiftLeft = num(stuntBlock, /html\[data-hud\]\.driving:has\(\[data-panel="living"\] \[data-act="repair"\]:not\(\[hidden\]\)\)\s*\[data-panel="stunts"\]\s*\{\s*right:\s*calc\(var\(--m-right[^\n]*\)\s*\+\s*(\d+)px\)/, 'landscape stunts shift left of repair')
+  const stuntMaxW = num(stuntBlock, /\[data-panel="stunts"\]\s*\{[^}]*max-width:\s*min\((\d+)px/, 'landscape stunts max-width')
+  const popScale = num(stuntBlock, /\[data-panel="stunts"\]\.pop\s*\{[^}]*transform:\s*scale\(([\d.]+)\);\s*transform-origin:\s*right center/, 'landscape stunts .pop right-anchored scale')
+
+  assert.ok(stuntShiftLeft >= repairW + 6, `stunts shift (${stuntShiftLeft}px) must clear ${repairW}px Repair button with breathing room`)
+
+  // Simulate 826×378 (zero insets and notched 47/21) for both no-mission and mission rows, active and .pop.
+  for (const [label, vw, safeL, safeR] of [['826x378 zero-inset', 826, 0, 0], ['826x378 notched', 826, 47, 47], ['812x375 notched', 812, 47, 47]]) {
+    const driveHudRight = safeL + 14 + 138 + 86
+    const mRight = safeR + 14
+    for (const [rowName, repTop, stTop] of [['no-mission', repairNoMissionTop, stuntNoMissionTop], ['mission', repairMissionTop, stuntMissionTop]]) {
+      for (const scale of [1, popScale]) {
+        const repair = { id: 'repair', left: vw - mRight - repairW, top: repTop, right: vw - mRight, bottom: repTop + repairW }
+        const stW = stuntMaxW * scale
+        const stRight = vw - mRight - stuntShiftLeft
+        const stunts = { id: 'stunts', left: stRight - stW, top: stTop, right: stRight, bottom: stTop + 32 * scale }
+        const driveHud = { id: 'drive-hud', left: safeL + 152, top: 14, right: driveHudRight, bottom: 100 }
+        const overlaps = findOverlaps([repair, stunts, driveHud])
+        assert.deepEqual(overlaps, [], `${label} ${rowName} scale=${scale}: unexpected overlap ${JSON.stringify(overlaps)}`)
+      }
+    }
+  }
+
+  // Landscape driving notices step to the bottom edge while stunts are active/banked/busted so they never collide with stunts or drop into the center sightline.
+  assert.match(idxCss, /@media\s*\(pointer:\s*coarse\)\s*and\s*\(orientation:\s*landscape\)[\s\S]*html\.driving:has\([^\n]*\[data-panel="stunts"\]:is\(\[data-state="active"\],\s*\[data-state="banked"\],\s*\[data-state="busted"\]\)[^\n]*\)\s*#notices\s*\{\s*top:\s*auto;\s*bottom:\s*calc\(env\(safe-area-inset-bottom,\s*0px\)\s*\+\s*12px\)/)
+})
+
 if (failures.length) {
   console.error(`\n${failures.length} ui-gate check(s) failed`)
   process.exit(1)
