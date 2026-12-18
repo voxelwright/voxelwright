@@ -14,6 +14,7 @@ import {
   curveSteer, driftRise, powertrainOf, schemeCodeOf, shouldEmitPatrolFlashers, stepPoliceHornSiren, turned,
   type Living, type Thing,
 } from "../../../engine/page/living/types.ts"
+import { feelTyres } from "../../../engine/page/living/tyres.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
@@ -292,12 +293,16 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.prevFwd = fwdSpeed
         onWheels = ls.riding.state ? ls.riding.state.feet : ls.riding.motor.feet.length
         const grounded = onWheels >= 2
+        // What the tyres do is the core's to say (#2017). Until it has told of this car, and with the tuner's `tyreCues`
+        // at 0, it is guessed from the car's motion and the keys, as it was.
+        if (ls.tyres.heard) feelTyres(ls.tyres, ls.riding.motor.feet, dt)
+        const tyres = ls.tyres.heard && ls.tune.tyreCues > 0 && !ls.awaitingDrivePose ? ls.tyres : null
         boostFuel = ls.riding.state ? ls.riding.state.boost : 1
         boosting = !ls.awaitingDrivePose && (ls.riding.state?.boosting ?? false)
         launching = !ls.awaitingDrivePose && (ls.riding.state?.launching ?? false)
         burnoutCharge = ls.awaitingDrivePose ? 0 : ls.riding.state?.burnout ?? 0
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
-        const fall = landed(ls.air, onWheels, ls.velSm[1])
+        const fall = landed(ls.air, onWheels, tyres ? -tyres.land : ls.velSm[1])
         if (fall < -20) {
           const drop = Math.min(1, (-fall - 18) / 70)
           ls.o.audio?.event('thump', 0.4 + drop * 0.6, pt)
@@ -317,7 +322,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.wasHandbraking = handbraking
         const braking = (axes.go < -0.1 && fwdSpeed > 8) || (axes.go > 0.1 && fwdSpeed < -8)
         const slipAngle = horizSpeed > 18 ? Math.abs(Math.atan2(latSpeed, Math.abs(fwdSpeed) + 8)) : 0
-        drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
+        drifting = grounded && horizSpeed > 26 && (slipAngle > 0.17 || (tyres ? tyres.side > 0.35 : handbraking && Math.abs(axes.turn) > 0.15 && horizSpeed > 28))
         const burnout = grounded && ((handbraking && axes.go > 0.5 && horizSpeed < 38) || burnoutCharge > 0.05) ? Math.min(1, 0.75 + burnoutCharge * 0.25) : 0
         // The core pins the steering wheels only while it is in a burnout itself (living.rs `in_burnout`): slow, throttle
         // and handbrake both past half. The page's `burnout` look lasts longer (charge decay, up to 38 cells/s), so the
@@ -327,13 +332,27 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const lockup = grounded && braking && Math.abs(fwdSpeed) > 35 && Math.abs(axes.go) > 0.6 ? 0.45 : 0
         const slideSlip = (slipAngle - 0.12) * 1.9
         const slipRolling = Math.max(launchSlip, lockup, slideSlip + (handbraking && horizSpeed > 24 ? 0.42 : 0))
-        slipAmt = grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
+        slipAmt = tyres ? tyres.slip : grounded ? Math.max(0, Math.min(1, Math.max(burnout, slipRolling))) : 0
         // The burnout look belongs to the driven rear wheels; front (steering) wheels show only their own slip.
         // The handbrake acts on the rear axle only, so its slip is not the front wheels' either.
         const slipFront = grounded ? Math.max(0, Math.min(1, Math.max(launchSlip, lockup, slideSlip))) : 0
         // 6-speed gearbox + rev limiter for combustion vehicles; smooth single-speed direct-drive curve for EVs & e-scooters.
         const top = Math.max(120, ls.riding.motor.top)
         const RATIOS = ls.GEAR_RATIOS
+        // The engine turns with the driven wheels: it flares as they spin up and falls as they lock. The gears are still
+        // chosen by how fast the car goes, or a spinning wheel would change up.
+        const turning = tyres ? Math.max(0, tyres.spin) : Math.max(0, fwdSpeed)
+        /** What the engine wants to turn at in gear `g`, 0 to 1, with its wheels going round at `speed`. */
+        const revs = (g: number, speed: number): number => {
+          const hi = top * RATIOS[g], lo = g === 1 ? 0 : top * RATIOS[g - 1] * 0.62
+          let want = 0.2 + 0.78 * Math.max(0, Math.min(1.05, (speed - lo) / Math.max(18, hi - lo)))
+          // A hand on the brake has a foot on the clutch.
+          if (tyres && axes.rise > 0.5) want = Math.max(want, 0.22 + Math.max(0, axes.go) * 0.45)
+          if (!tyres && (burnout > 0 || !grounded)) want = Math.max(want, 0.22 + Math.max(0, axes.go) * 0.74)
+          if (boosting) want = Math.max(want, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
+          if (!tyres && drifting && axes.go > 0.2) want = Math.max(want, 0.68 + slipAmt * 0.24)
+          return want
+        }
         ls.shiftCool = Math.max(0, ls.shiftCool - dt)
         ls.shiftCut = Math.max(0, ls.shiftCut - dt)
         ls.popCool = Math.max(0, ls.popCool - dt)
@@ -391,7 +410,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             ls.rpm += (idleTarget - ls.rpm) * Math.min(1, dt * 7)
           } else {
             ls.gear = 1
-            const speedNorm = Math.min(1, Math.abs(fwdSpeed) / Math.max(80, top * 0.92))
+            const speedNorm = Math.min(1, (tyres ? Math.abs(tyres.spin) : Math.abs(fwdSpeed)) / Math.max(80, top * 0.92))
             let want = (pt === 'electric' ? 0.08 : 0.04) + 0.88 * speedNorm + Math.max(0, axes.go) * 0.12
             if (boosting) want = Math.max(want, 0.72 + speedNorm * 0.25)
             ls.rpm += (Math.min(1, want) - ls.rpm) * Math.min(1, dt * 10)
@@ -405,11 +424,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.rpm += (0.15 - ls.rpm) * Math.min(1, dt * 6)
         } else {
           if (ls.gear <= 0 || (burnout > 0 && fwdSpeed < 22)) ls.gear = 1
-          const hi = top * RATIOS[ls.gear], lo = ls.gear === 1 ? 0 : top * RATIOS[ls.gear - 1] * 0.62
-          let want = 0.2 + 0.78 * Math.max(0, Math.min(1.05, (Math.max(0, fwdSpeed) - lo) / Math.max(18, hi - lo)))
-          if (burnout > 0 || !grounded) want = Math.max(want, 0.22 + Math.max(0, axes.go) * 0.74)
-          if (boosting) want = Math.max(want, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
-          if (drifting && axes.go > 0.2) want = Math.max(want, 0.68 + slipAmt * 0.24)
+          const hi = top * RATIOS[ls.gear], want = revs(ls.gear, Math.max(0, fwdSpeed))
           // Up on the throttle near the top of the gear, or past its top whatever the keys say: a car driven by the core
           // (pilot.rs, #712) or rolling downhill gets there with no throttle of the rider's, and held 1 at 150 km/h.
           if (ls.gear < 6 && ls.shiftCool <= 0 && grounded && burnout === 0 && ((want > 0.91 && axes.go > 0.2) || fwdSpeed > hi)) {
@@ -424,7 +439,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
               ls.o.audio?.event('pop', 0.68, pt)
               fireExhaust(true, false)
             }
-          } else if (ls.gear > 1 && want < 0.32 && ls.shiftCool <= 0) {
+          } else if (ls.gear > 1 && want < 0.32 && ls.shiftCool <= 0 && !(tyres && drifting)) { // (Sideways the car goes forward slowly, and a driver keeps the gear.)
             ls.gear--
             ls.shiftCool = 0.24
             // Crisp downshift exhaust backfire pop on high-speed braking / deceleration (#1567).
@@ -435,11 +450,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             }
           }
           // Recompute target RPM for the active gear so shifts ramp smoothly over ~140 ms instead of teleporting in one frame.
-          const curHi = top * RATIOS[ls.gear], curLo = ls.gear === 1 ? 0 : top * RATIOS[ls.gear - 1] * 0.62
-          let curWant = 0.2 + 0.78 * Math.max(0, Math.min(1.05, (Math.max(0, fwdSpeed) - curLo) / Math.max(18, curHi - curLo)))
-          if (burnout > 0 || !grounded) curWant = Math.max(curWant, 0.22 + Math.max(0, axes.go) * 0.74)
-          if (boosting) curWant = Math.max(curWant, 0.78 + Math.min(0.2, fwdSpeed / top * 0.2))
-          if (drifting && axes.go > 0.2) curWant = Math.max(curWant, 0.68 + slipAmt * 0.24)
+          const curWant = revs(ls.gear, turning)
           const rpmRate = ls.shiftCut > 0 ? 15 : (curWant > ls.rpm ? 11 : 7)
           ls.rpm += (Math.min(0.99, curWant) - ls.rpm) * Math.min(1, dt * rpmRate)
           // High-RPM throttle lift-off overrun backfire pop, or aggressive drift entry pop!
@@ -465,7 +476,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const tone = Math.max(0, Math.min(1, (top - 180) / 360))
         const regenLoad = !isCombustion && braking ? 0.42 : 0
         const loadRaw = Math.max(0, Math.min(1, (axes.go > 0.05 ? 0.45 + 0.55 * axes.go : 0.1 + regenLoad) + (drifting || boosting ? 0.25 : 0)))
-        const loadTarget = isCombustion && ls.shiftCut > 0 ? 0.08 : loadRaw
+        // Traction control is heard as the engine held back.
+        const loadTarget = isCombustion && ls.shiftCut > 0 ? 0.08 : loadRaw * (1 - 0.6 * (tyres?.cut ?? 0))
         ls.loadSmooth += (loadTarget - ls.loadSmooth) * Math.min(1, dt * (loadTarget > ls.loadSmooth ? 16 : 12))
         const load = ls.loadSmooth
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
@@ -478,7 +490,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.boostEnergyPunch += (motion * (boosting ? 0.35 : 0) - ls.boostEnergyPunch) * Math.min(1, dt * 5.5)
         ls.updateDriveHud(kmh, ls.gear, ls.rpm, drifting, boostFuel, boosting, burnoutCharge, pt === 'electric')
         ls.telemetryNow = { kmh, gear: ls.gear, rpm: ls.rpm, slip: slipAmt, drifting, cam: ls.cam.mode, fovAdd: ls.cam.fovAdd + ls.boostFovPunch, boost: boostFuel, boosting, burnout: burnoutCharge, surface: offroad ? 'offroad' : wet ? 'wet' : 'paved' }
-        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc) }
+        ls.wheelDriveNow = { id: ls.riding.id, steer: axes.turn, throttle: axes.go, brake: braking ? Math.min(1, Math.abs(axes.go)) : 0, handbrake: handbraking, fwdSpeed, latSpeed, slip: slipAmt, drifting, burnout, pinned, decel: Math.max(0, -longAcc), ...(tyres ? { rims: tyres.now.rim } : {}) }
         // Populate zero-GC hero chassis OBB, wheel spheres, mirror/spoiler aero anchors & exhaust tips (#1567).
         {
           const ey1 = ey0 + ls.riding.size[1]
@@ -533,32 +545,35 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         if (ls.o.fx) {
           const detached = ls.riding.state?.detachedWheels ?? 0
           const rearFeet = ls.riding.motor.feet.filter((f) => f.drives || !f.steers)
-          const wheels = rearFeet.length ? rearFeet : ls.riding.motor.feet
+          // Told of each wheel, the front ones mark and smoke too, when it is they that slide.
+          const wheels = tyres || !rearFeet.length ? ls.riding.motor.feet : rearFeet, firstRear = ls.riding.motor.feet.indexOf(rearFeet[0] ?? ls.riding.motor.feet[0])
           ls.smokeAcc += worldDt * (18 + slipAmt * 38)
           const emitSmoke = worldRate > 0 && ls.smokeAcc >= 1
           if (emitSmoke) ls.smokeAcc -= Math.floor(ls.smokeAcc)
           const smokeCol: readonly [number, number, number] = wet ? [0.76, 0.83, 0.90] : paved ? [0.86, 0.87, 0.90] : [0.64, 0.52, 0.36]
-          const trackCol: readonly [number, number, number] = paved ? (wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035]) : [0.16, 0.11, 0.07]
+          const roadCol: readonly [number, number, number] = wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035], earthCol: readonly [number, number, number] = [0.16, 0.11, 0.07]
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], footIdx = ls.riding.motor.feet.indexOf(f)
             const p = ls.placeOf(ls.riding, [f.at[0], f.at[1] - f.reach * 0.72, f.at[2]])
-            if ((footIdx >= 0 && (detached & (1 << footIdx)) !== 0) || !p || !grounded) { ls.o.fx.lift(i); ls.o.fx.rubberLift?.(i); continue }
+            if ((footIdx >= 0 && (detached & (1 << footIdx)) !== 0) || !p || !(tyres ? tyres.now.down[footIdx] : grounded)) { ls.o.fx.lift(i); ls.o.fx.rubberLift?.(i); continue }
             // While the core holds a burnout it locks the steering (front) wheels and spins only the rear ones (#333);
             // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
-            const wheelSlip = !f.steers ? slipAmt : pinned ? 0 : slipFront
+            const wheelSlip = tyres ? tyres.each[footIdx] ?? 0 : !f.steers ? slipAmt : pinned ? 0 : slipFront
+            const onRoad = tyres ? tyres.now.surface[footIdx] !== 2 : paved
             const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
-            if (markStrength > 0) ls.o.fx.track(i, p, markStrength, trackCol)
+            if (markStrength > 0) ls.o.fx.track(i, p, markStrength, onRoad ? roadCol : earthCol)
             else ls.o.fx.lift(i)
             // Rubber that outlasts the lap: only a sideways slide on a paved road lays it, not a burnout on the spot.
-            const lateral = Math.max(0, Math.min(1, slideSlip))
-            if (paved && lateral >= RUBBER_SLIP && horizSpeed > 20) ls.o.fx.rubber?.(i, p, lateral)
+            const lateral = tyres ? tyres.across[footIdx] ?? 0 : Math.max(0, Math.min(1, slideSlip))
+            if (onRoad && lateral >= RUBBER_SLIP && horizSpeed > 20) ls.o.fx.rubber?.(i, p, lateral)
             else ls.o.fx.rubberLift?.(i)
-            const puffLevel = Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            // Spray and dust come off the rear wheels only, as they did.
+            const puffLevel = tyres && f.steers && !f.drives ? wheelSlip : Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
             // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
             if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
             if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
-            if (emitSmoke && drifting && wheelSlip > 0.22 && i === 0) {
+            if (emitSmoke && drifting && wheelSlip > 0.22 && footIdx === firstRear) {
               ls.o.fx.driftWake?.(p, [-ls.velSm[0] * 0.16, 4.0, -ls.velSm[2] * 0.16], Math.min(1, wheelSlip))
             }
             // Velocity-scaled GPU rain tire rooster-tails behind grounded wheels on wet asphalt (#1567).

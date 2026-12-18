@@ -15,6 +15,7 @@ import type { WheelProfile } from "../../../engine/page/wheel-carve.ts"
 import type { GlassPanes, VehicleFront, WindowZone } from "../../../engine/page/skin-clip.ts"
 import type { LookKit } from "../../../engine/page/look-kit.ts"
 import type { standsBy } from "../../../engine/page/eye.ts"
+import type { Tyres } from "../../../engine/page/living/tyres.ts"
 import type { DriveTune, Fine, FineKept, Living, Making, Motor, Scheme, Thing, createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
 import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
@@ -155,6 +156,8 @@ export interface LivingShared {
   selfSkinClipsScratch: Map<number, SkinClip>
   preTickSkinsScratch: Map<number, { kinds: Uint16Array; surface?: Uint32Array }>
   air: Air
+  /** What the tyres of the ridden car do, as the core tells it (#2017). */
+  tyres: Tyres
   gear: number
   rpm: number
   shiftCool: number

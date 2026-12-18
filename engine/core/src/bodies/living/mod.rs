@@ -20,6 +20,8 @@ pub use flyer::FlyerState;
 pub(in crate::bodies) use surface::ray;
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
+#[cfg(feature = "test-ffi")]
+pub(crate) use vehicle::{WHEELS_WORDS, WheelPeaks};
 pub(crate) use vehicle::{crush_cells, impact_severity};
 pub use walker::{WalkerState, WallClingerState};
 
@@ -1956,10 +1958,18 @@ impl Bodies {
     /// Tells how each awake living thing is doing (`LIVE` stream).
     pub(in crate::bodies) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
+        let mut wheels: Vec<u32> = Vec::new();
         for b in &mut self.list {
             let Some(live) = &mut b.live else { continue };
             if b.asleep {
                 continue;
+            }
+            // Someone's own car tells what its tyres do. Traffic drives itself along a line, and nobody hears its tyres.
+            if live.heard < vehicle::WHEELS_FOR
+                && let Archetype::Vehicle(veh) = &mut live.archetype
+                && veh.pilot.is_none()
+            {
+                wheels.extend(veh.tell_wheels(b.id, &live.feet));
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
             let touches = b.touched;
@@ -2002,6 +2012,9 @@ impl Bodies {
         }
         if !words.is_empty() {
             self.record(LIVE, &words);
+        }
+        if !wheels.is_empty() {
+            self.record(WHEELS, &wheels);
         }
     }
 

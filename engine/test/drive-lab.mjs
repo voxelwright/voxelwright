@@ -14,7 +14,7 @@ import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { airOf, createLab, DRIVES, driveOn, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
+import { airOf, createLab, crest, DRIVES, driveOn, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
@@ -113,6 +113,23 @@ console.log('The measures read what they say:')
     const top = Math.max(...run.rows.map((r) => r.kmh))
     check(run.broken === wrecked && (run.rows.length === 600) === !wrecked && top < 200 && near(run.spec.mass, CURB.saloon.mass, 1e-3), `a saloon that takes ${tough} into a wall at 160 km/h ${wrecked ? `is a wreck, and its trace ends there (${run.rows.length} frames` : `lives, and is read to the end (${run.rows.length} frames`}, at most ${top.toFixed(0)} km/h)`)
   }
+}
+
+console.log('The wheels tell what they do:')
+{
+  const car = loadCar('saloon'), top = (run, of) => Math.max(...run.wheels.map((w) => Math.max(...w[of])))
+  const grips = replay(core, car, { approach: 100, script: [[60, { go: 0.4 }]] }), brakes = replay(core, car, { approach: 100, script: [[60, { go: -1 }]] }), locks = replay(core, car, { approach: 80, script: [[60, { rise: 1 }]] })
+  check(top(grips, 'over') < 0.1 && top(grips, 'slide') < 2, `a car that grips does not slide (${top(grips, 'over').toFixed(2)} of its best slip)`)
+  check(top(brakes, 'over') > 0.6 && top(brakes, 'over') < 1 && brakes.wheels.some((w) => w.abs[0]), `ABS holds the tyres under what they grip best at (${top(brakes, 'over').toFixed(2)})`)
+  check(locks.wheels.slice(10).every((w) => w.over[2] > 2 && w.slide[2] > 80 && w.over[0] < 0.5), 'the handbrake locks the rear wheels and leaves the front ones rolling')
+  // Dropped a metre on the flat it lands at what it falls at. Down a hill the road falls away under it, and it lands softer.
+  const lab = createLab(core, WIDE_PAD), id = lab.spawn(car, [1800, PAD_Y + 13, 4000])
+  let hit = 0, fell = 0
+  for (let i = 0; i < 60 && !hit; i++) { const was = lab.get(id).vel[1]; lab.step(id, 0); hit = Math.max(...lab.get(id).wheels.land); if (!hit) fell = Math.min(fell, was, lab.get(id).vel[1]) }
+  check(Math.abs(hit + fell) < 6, `dropped, it lands at ${hit} where it fell at ${(-fell).toFixed(0)} cells/s`)
+  const over = replay(core, car, { boxes: crest(0.08), at: [2000, PAD_Y + 3, 4040], approach: 120, frames: 200, script: () => ({ go: 0.6 }) })
+  const down = over.rows.findIndex((r, i) => i > 3 && over.rows[i - 1].feet === 0 && r.feet > 0), falls = -(over.rows[down - 1].y - over.rows[down - 2].y) * 60, road = 0.08 * over.rows[down - 1].kmh / 0.36
+  check(down > 0 && Math.abs(Math.max(...over.wheels[down].land) - (falls - road)) < 12, `over a hill it falls at ${falls.toFixed(0)}, the road at ${road.toFixed(0)}, and it lands at ${Math.max(...over.wheels[down].land)}`)
 }
 
 console.log('A replay repeats:')

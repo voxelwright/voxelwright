@@ -23,6 +23,7 @@ import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage
 import { HERO_SHADER } from '../page/hero-mesh.ts'
 import { POSE_PACKED_WORDS, POSE_RECORD_WORDS, POSE_TAG, POSE_WIRE_BYTES, RAGDOLL_MODE } from '../page/ragdoll-bridge.ts'
 import { SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
+import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
 import { fineCoreStatus, useFineCore } from '../page/fine-core.ts'
@@ -189,7 +190,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   }
   const pageLeast = Object.fromEntries([...leastLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
   const pageStride = Object.fromEntries([...strideLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED']) {
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS']) {
     const st = T(name)
     eq(`stream ${name} tag matches page/told.ts`, st.tag, page[name])
     eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])
@@ -285,6 +286,25 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   eq('probe LIVE car flags (boosting/launching/needsRepair/wrecked)', `${liveCar?.boosting}/${liveCar?.launching}/${liveCar?.needsRepair}/${liveCar?.wrecked}`, 'true/true/true/true')
   eq('probe LIVE car boost/burnout/detachedWheels/wear', `${Math.round((liveCar?.boost ?? 0) * 255)}/${Math.round((liveCar?.burnout ?? 0) * 255)}/${liveCar?.detachedWheels}/${Math.round((liveCar?.wear ?? 0) * 15)}`, '153/102/5/9')
   eq('probe LIVE car frame (steer_rad)', JSON.stringify(liveCar?.frame), JSON.stringify([0.375, 0, 0, 1]))
+
+  // WHEELS (the rolling vehicle id=2, its first wheel; the walker tells none), through the page's own reader
+  eq('probe wheels count', decoded.wheels.length, 1)
+  eq('probe WHEELS id', decoded.wheels[0]?.id, 2)
+  eq('WHEELS stride vs WHEELS_WORDS', T('WHEELS').stride, WHEELS_WORDS)
+  const tyres = createWheels()
+  if (decoded.wheels[0]) readWheels(decoded.wheels[0].words, tyres)
+  const near = (name, got, want) => eq(`probe WHEELS ${name}`, Math.abs(got - want) < 0.02, true)
+  eq('probe WHEELS feet/down/abs/surface', `${tyres.feet}/${tyres.down[0]}/${tyres.abs[0]}/${tyres.surface[0]}`, '1/1/1/0')
+  near('slip ratio', tyres.ratio[0], -1)
+  near('slip angle', tyres.angle[0], 0.5)
+  near('slip over the best', tyres.over[0], 4)
+  near('slide', tyres.slide[0], 120)
+  near('rim speed', tyres.rim[0], -100)
+  near('load', tyres.load[0], 2)
+  near('landing', tyres.land[0], 33)
+  near('spring', tyres.press[0], 0.6)
+  near('traction control', tyres.cut[0], 0.6)
+  eq('probe WHEELS of wheels it has not got', `${tyres.down[1]}/${tyres.load[1]}/${tyres.slide[1]}`, '0/0/0')
 
   // 10. POSE (active ragdoll via `pack_pose_words` -> `unpackPoseWords`)
   eq('probe poses count', decoded.poses.length, 1)

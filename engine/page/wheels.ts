@@ -588,6 +588,8 @@ export interface WheelVehicle {
   /** The core is in a burnout itself and pins the steering wheels (living.rs `in_burnout`). */
   pinned?: boolean
   decel?: number
+  /** Each wheel's own rim speed (cells a second) as the core turns it: locked, spinning or in the air. Left out, it is guessed. */
+  rims?: ArrayLike<number>
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
   /** Exploded charred wreck hulk (`cutKind === 4`): squash/deflate tires, slump ride height, splay blown camber, matte soot char (#584). */
@@ -2148,7 +2150,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           // Roll integration: road speed + rear burnout/drift wheelspin + handbrake rear lockup.
           // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
           let omega = fwdSpeed / Math.max(1.5, radius)
-          if (pinned && foot.steers) {
+          if (v.rims && i < v.rims.length) {
+            omega = v.rims[i] / Math.max(1.5, radius)
+          } else if (pinned && foot.steers) {
             // The core holds the steering wheels still whenever it is in a burnout, whatever the burnout look says.
             omega = 0
           } else if (burnout > 0.05) {

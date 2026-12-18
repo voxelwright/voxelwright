@@ -252,7 +252,7 @@ fn living_damage_json(s: &mut String) {
 fn streams_json(s: &mut String) {
     use crate::bodies::{
         BORN, BROKE, BURST, DISPLAY_CUT, DUST, EDIT, EDIT_BOXES, FELLED, FIGURE, FIRE, FLOW, GONE,
-        LIVE, MOVES, POSE, SKIN_CLIP, STRUCK,
+        LIVE, MOVES, POSE, SKIN_CLIP, STRUCK, WHEELS, WHEELS_WORDS,
     };
     use crate::ragdoll::POSE_WIRE_BYTES;
     const POSE_PACKED_WORDS: usize = POSE_WIRE_BYTES.div_ceil(4);
@@ -283,7 +283,8 @@ fn streams_json(s: &mut String) {
             "\"FIGURE\":{{\"tag\":{},\"least\":7,\"stride\":0,\"offsets\":{{\"id\":0,\"size\":1,\"com\":4}}}},",
             "\"POSE\":{{\"tag\":{},\"least\":{},\"stride\":{},\"wire_bytes\":{},\"packed_words\":{},\"offsets\":{{\"ragdoll_id\":0,\"packed\":1}}}},",
             "\"SKIN_CLIP\":{{\"tag\":{},\"least\":17,\"stride\":0,\"offsets\":{{\"child_id\":0,\"parent_id\":1,\"off\":2,\"size\":5,\"cut_kind\":8,\"params\":9,\"mask\":17}}}},",
-            "\"FELLED\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"what\":1,\"at\":2,\"toward\":5,\"how\":7}}}}"
+            "\"FELLED\":{{\"tag\":{},\"least\":8,\"stride\":0,\"offsets\":{{\"id\":0,\"what\":1,\"at\":2,\"toward\":5,\"how\":7}}}},",
+            "\"WHEELS\":{{\"tag\":{},\"least\":0,\"stride\":{},\"offsets\":{{\"id\":0,\"feet\":1,\"wheels\":2}}}}"
         ),
         EDIT,
         EDIT_BOXES,
@@ -306,6 +307,8 @@ fn streams_json(s: &mut String) {
         POSE_PACKED_WORDS,
         SKIN_CLIP,
         FELLED,
+        WHEELS,
+        WHEELS_WORDS,
     );
 }
 
@@ -419,7 +422,7 @@ mod tests {
 
     #[test]
     fn stream_probe_emits_real_records_for_every_core_stream() {
-        use crate::bodies::{BORN, DISPLAY_CUT, EDIT, EDIT_BOXES, FIGURE, FLOW, LIVE, MOVES, POSE, SKIN_CLIP, STRUCK};
+        use crate::bodies::{BORN, DISPLAY_CUT, EDIT, EDIT_BOXES, FIGURE, FLOW, LIVE, MOVES, POSE, SKIN_CLIP, STRUCK, WHEELS};
         let words = crate::bodies::Bodies::abi_stream_probe();
         let mut tags = Vec::new();
         let mut i = 0;
@@ -431,7 +434,7 @@ mod tests {
             i += 2 + n;
         }
         assert_eq!(i, words.len(), "probe stream must consume every word cleanly");
-        for expected in [EDIT, EDIT_BOXES, DISPLAY_CUT, FIGURE, BORN, SKIN_CLIP, STRUCK, MOVES, LIVE, POSE, FLOW] {
+        for expected in [EDIT, EDIT_BOXES, DISPLAY_CUT, FIGURE, BORN, SKIN_CLIP, STRUCK, MOVES, LIVE, WHEELS, POSE, FLOW] {
             assert!(tags.contains(&expected), "stream probe missing record tag {expected}; got {tags:?}");
         }
     }
