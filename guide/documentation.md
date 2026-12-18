@@ -9,11 +9,11 @@ Five checks run in `npm run check -- --ci`:
 
 - **`skills`** checks every skill's YAML frontmatter and its `.claude/skills/` symlink.
 - **`docs`** compares each page with the source it is bound to, and checks every path, link, command and flag it mentions.
-- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates, for the stamps merge driver, and for the dev-blog capture harvest's exclusion and thinning rules.
+- **`docs-mentions`** runs the unit tests for the docs, coverage, mentions and skills gates, for worktree package links, for the stamps merge driver, and for the dev-blog capture harvest's exclusion and thinning rules.
 - **`docs-coverage`** fails a branch that changes a component's source without touching any of that component's pages.
 - **`docs-site`** builds `guide/` with the Mintlify CLI and checks its links.
 
-Run `npm ci --prefix engine --ignore-scripts` once for the repository's TypeScript parser. Then, from the root:
+Run `node scripts/worktree-link.mjs` for the repository’s TypeScript parser. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root. Then, from the root:
 
 ```sh
 node scripts/skills.mjs check       # skill frontmatter and symlinks

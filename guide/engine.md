@@ -132,9 +132,11 @@ An `id` is up to 40 lower-case letters, digits and dashes, and `center` and `rad
 
 ## Check a change
 
+Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+
 ```sh
 cd engine
-npm ci
+npm ci  # unlinked checkout only
 npm run core        # build the core to page/core.wasm
 npm run check                 # cargo test, tsc, then page checks in Chrome
 node test/all.mjs --changed   # only the checks that cover your branch's changes

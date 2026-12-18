@@ -46,4 +46,4 @@ To fetch it from a mirror instead, set `VOXELWRIGHT_DATA_URL`. [The data bundle]
 
 ## In a Dev Container
 
-The repository's Dev Container has Node.js with npm and npx, and Rust with the Wasm target. It forwards port 5760. Run `./world` in its terminal and open the forwarded port at `/sf/index.html`. `npm ci` and each part's `npm test` work there too.
+The repository's Dev Container has Node.js with npm and npx, and Rust with the Wasm target. It forwards port 5760. Run `./world` in its terminal and open the forwarded port at `/sf/index.html`. Each part’s `npm test` works there too. Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
