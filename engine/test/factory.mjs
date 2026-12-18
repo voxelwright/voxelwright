@@ -24,7 +24,7 @@ import { join, posix } from 'node:path'
 import { estimate, listBases, resolveWorkflow, workflowFaults } from '../factory/workflow.mjs'
 import { badgeHashes, createRunner, gateRows } from '../factory/runner.mjs'
 import { generatedPicture } from '../factory/agy.mjs'
-import { checkLiveResourceHeadroom, checkLocalMeshPrereqs, probeLiveResources, runLocalMesh, validateCanonicalGlb } from '../factory/local-mesh.mjs'
+import { checkLiveResourceHeadroom, checkLocalMeshPrereqs, normalizeLocalMeshParams, probeLiveResources, runLocalMesh, validateCanonicalGlb } from '../factory/local-mesh.mjs'
 import { createFactory, createHttp, missingPackages } from '../factory/server.mjs'
 import { callTool, handle } from '../factory/mcp.mjs'
 import { QUEUE } from '../factory/fal.mjs'
@@ -1056,7 +1056,8 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
       readText: (p) => {
         if (p === '/proc/meminfo') return 'MemTotal: 32768000 kB\nMemAvailable: 14336000 kB\nSwapFree: 4096000 kB\n'
         if (p === '/proc/self/cgroup') return '0::/user.slice/app-t3code-agents.slice/agent.scope\n'
-        if (p.endsWith('/memory.current')) return String(6 * 1024 * 1024 * 1024)
+        if (p.endsWith('/memory.current')) return String(14 * 1024 * 1024 * 1024)
+        if (p.endsWith('/memory.stat')) return 'anon 8589934592\ninactive_file 6442450944\n'
         if (p.endsWith('/memory.high')) return String(22 * 1024 * 1024 * 1024)
         if (p.endsWith('/memory.max')) return String(26 * 1024 * 1024 * 1024)
         if (p === '/proc/pressure/memory') return 'some avg10=1.25 avg60=0.50 avg300=0.10 total=42\n'
@@ -1065,10 +1066,30 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
       queryVram: () => ({ freeMiB: 21000, totalMiB: 24564, usedMiB: 3564 }),
     })
     assert.equal(parsed.memAvailableMiB, 14000)
-    assert.equal(parsed.cgroupHeadroomMiB, 16384)
+    assert.equal(parsed.cgroupInactiveFileMiB, 6144)
+    assert.equal(parsed.cgroupHeadroomMiB, 14336, 'cgroup headroom subtracts reclaimable inactive_file cache')
     assert.equal(parsed.psiSomeAvg10, 1.25)
     assert.equal(parsed.vramFreeMiB, 21000)
     assert.equal(checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => parsed }).ok, true)
+
+    // Unsafe 16-19 GiB VRAM window must be refused for a 20,000 MiB job, and minFreeVramMb < vramMb rejected.
+    for (const unsafeVram of [16000, 18500, 19500]) {
+      const check = checkLiveResourceHeadroom({
+        params: localMeshNode.params,
+        probe: () => ({ ...healthyResources(), vramFreeMiB: unsafeVram }),
+      })
+      assert.equal(check.ok, false, `unsafe ${unsafeVram} MiB free VRAM must be refused`)
+      assert.ok(check.problems.some((s) => s.includes(`${unsafeVram} MiB GPU VRAM free`)))
+    }
+    assert.equal(
+      checkLiveResourceHeadroom({ params: localMeshNode.params, probe: () => ({ ...healthyResources(), vramFreeMiB: 20500 }) }).ok,
+      true,
+      '20500 MiB free VRAM meets threshold',
+    )
+    assert.throws(
+      () => normalizeLocalMeshParams({ vramMb: 20000, minFreeVramMb: 16000 }),
+      /minFreeVramMb \(16000\) must be >= vramMb \(20000\)/,
+    )
 
     // Low VRAM blocks submission before heavy.mjs is invoked.
     let calledOnLowVram = 0
@@ -1368,6 +1389,11 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
 
   // Step-key invalidation 1: editing local params (seed 42 -> 43) reruns mesh & updates provenance.
   localFactory.editWorkflow('car-local', { node: 'mesh', change: { params: { seed: 43 } }, note: 'seed 43', by: 'test' })
+  assert.throws(
+    () => localFactory.editWorkflow('car-local', { node: 'mesh', change: { model: 'tripo-h35' }, note: 'accidental paid', by: 'test' }),
+    /would switch a local step to paid provider "fal"/,
+    'model-only edit on car-local must not silently switch local -> fal',
+  )
   localFactory.runner.retry(localJob.id, { latest: true, by: 'test' })
   const seed43 = await untilLocal(localJob.id, 'review')
   assert.equal(localMeshCalls, 2, 'changing local mesh seed invalidates step key and reruns')

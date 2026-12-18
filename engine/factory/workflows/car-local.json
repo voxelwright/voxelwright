@@ -67,8 +67,8 @@
         "blenderClean": true,
         "blenderThreads": 4,
         "vramMb": 20000,
-        "minFreeVramMb": 16000,
-        "minAvailRamMb": 10240
+        "minFreeVramMb": 20500,
+        "minAvailRamMb": 12288
       },
       "views": "{cut.views}", "viewsByContent": true,
       "out": { "glb": "raw.glb" }

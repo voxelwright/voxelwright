@@ -167,7 +167,13 @@ function applyChange(node, change) {
     }
   }
   if (node.kind === 'mesh') {
-    if (change.model && !change.provider && node.provider !== 'import') out.provider = MODELS.mesh[change.model]?.provider ?? 'fal'
+    if (change.model && !change.provider && node.provider !== 'import') {
+      const targetProvider = MODELS.mesh[change.model]?.provider ?? 'fal'
+      if (node.provider === 'local' && targetProvider !== 'local') {
+        throw new Error(`node ${node.id}: changing model to "${change.model}" would switch a local step to paid provider "${targetProvider}"; pass provider explicitly to opt in`)
+      }
+      out.provider = targetProvider
+    }
     if (change.provider && !change.model && change.provider !== node.provider) {
       if (change.provider === 'local') out.model = 'pixal3d-geom'
       if (change.provider === 'fal' && (MODELS.mesh[out.model]?.provider ?? 'fal') !== 'fal') out.model = 'tripo-h35'

@@ -8,6 +8,7 @@ Runs two clean subprocesses sequentially so the OS frees 100% of Pixal3D's ~20 G
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -36,6 +37,65 @@ def query_gpu_free_mib():
         text=True,
     ).splitlines()[0].strip()
     return int(out)
+
+
+def check_live_host_ram(min_avail_ram_mb, max_psi):
+    """Re-verify host MemAvailable, cgroup v2 effective headroom (excluding inactive_file), and PSI right before inference."""
+    problems = []
+    if min_avail_ram_mb > 0:
+        try:
+            meminfo = Path('/proc/meminfo').read_text(encoding='utf-8')
+            m = re.search(r'^MemAvailable:\s+(\d+)\s+kB', meminfo, re.M)
+            if m:
+                avail_mb = int(m.group(1)) // 1024
+                if avail_mb < min_avail_ram_mb:
+                    problems.append(f'only {avail_mb} MiB host RAM available (need >= {min_avail_ram_mb} MiB)')
+        except OSError:
+            pass
+        try:
+            cg_line = Path('/proc/self/cgroup').read_text(encoding='utf-8').splitlines()[0].strip()
+            rel = cg_line.split('::')[-1]
+            if rel:
+                base = (
+                    Path(f"/sys/fs/cgroup{rel.split('/app-t3code-agents.slice')[0]}/app-t3code-agents.slice")
+                    if '/app-t3code-agents.slice' in rel
+                    else Path(f'/sys/fs/cgroup{rel}')
+                )
+                cur_raw = (base / 'memory.current').read_text(encoding='utf-8').strip()
+                if cur_raw.isdigit():
+                    cur = int(cur_raw)
+                    inactive = 0
+                    stat_path = base / 'memory.stat'
+                    if stat_path.exists():
+                        ms = re.search(r'^inactive_file\s+(\d+)', stat_path.read_text(encoding='utf-8'), re.M)
+                        if ms:
+                            inactive = int(ms.group(1))
+                    eff = max(0, cur - inactive)
+                    limits = []
+                    for fname in ('memory.high', 'memory.max'):
+                        lp = base / fname
+                        if lp.exists():
+                            val = lp.read_text(encoding='utf-8').strip()
+                            if val.isdigit():
+                                limits.append(int(val))
+                    if limits:
+                        lim = min(limits)
+                        headroom_mb = max(0, (lim - eff) // (1024 * 1024))
+                        if headroom_mb < min_avail_ram_mb:
+                            problems.append(
+                                f'only {headroom_mb} MiB cgroup memory headroom remaining (need >= {min_avail_ram_mb} MiB)'
+                            )
+        except OSError:
+            pass
+    if max_psi > 0:
+        try:
+            psi_line = Path('/proc/pressure/memory').read_text(encoding='utf-8').splitlines()[0].strip()
+            mp = re.search(r'avg10=([\d.]+)', psi_line)
+            if mp and float(mp.group(1)) > max_psi:
+                problems.append(f'host memory pressure PSI avg10={mp.group(1)}% exceeds {max_psi}%')
+        except OSError:
+            pass
+    return problems
 
 
 def run_measured(cmd, env):
@@ -88,12 +148,23 @@ def main():
     spec = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
     out_dir = Path(spec['out'])
     out_dir.mkdir(parents=True, exist_ok=True)
-    min_free_mb = int(spec.get('min_free_mb', 16000))
+    min_free_mb = int(spec.get('min_free_mb', 20500))
+    min_avail_ram_mb = int(spec.get('min_avail_ram_mb', 12288))
+    max_psi = float(spec.get('max_mem_psi_avg10', 25.0))
 
     free_mb = query_gpu_free_mib()
     if free_mb < min_free_mb:
         print(
-            f'pixal_gpu_job: only {free_mb} MiB of GPU video memory free (need at least {min_free_mb} MiB)',
+            f'pixal_gpu_job: only {free_mb} MiB of GPU video memory free immediately before inference (need at least {min_free_mb} MiB)',
+            file=sys.stderr,
+            flush=True,
+        )
+        sys.exit(3)
+
+    ram_problems = check_live_host_ram(min_avail_ram_mb, max_psi)
+    if ram_problems:
+        print(
+            f"pixal_gpu_job: insufficient host memory immediately before inference: {'; '.join(ram_problems)}",
             file=sys.stderr,
             flush=True,
         )

@@ -7,7 +7,7 @@
 //   - a program is run again (programs are free and write their outputs whole).
 // A step is reused without running when its key (its settings, the programs it runs, and its inputs' keys) matches
 // the one it last finished with, so an edit to one prompt reruns that step and the steps after it, and nothing else.
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -986,13 +986,21 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         } else if (n.kind === 'mesh' && n.provider === 'local') {
           const dir = nodeDir(job, n.id)
           rmSync(join(dir, `${n.out.glb}.part`), { force: true })
-          const heavyNote = st.local?.heavyJobId ? ` (heavy job ${st.local.heavyJobId})` : ''
+          const heavyId = st.local?.heavyJobId
+          if (heavyId) {
+            try {
+              spawnSync(process.execPath, [join(REPO, 'engine/heavy.mjs'), 'cancel', heavyId], {
+                cwd: REPO, stdio: 'ignore', timeout: 5000,
+              })
+            } catch { /* best-effort orphan cancellation */ }
+          }
+          const heavyNote = heavyId ? ` (heavy job ${heavyId})` : ''
           clearMeshMeta(st)
           Object.assign(st, {
             status: 'failed',
             error: `The local mesh run${heavyNote} was interrupted before completing. Retry this step to run again, or drop in a mesh file.`,
           })
-          log(job, `${n.id}: interrupted local mesh run${heavyNote}, not marked done`)
+          log(job, `${n.id}: interrupted local mesh run${heavyNote}, cancelled any live heavy job and marked failed`)
         } else if (!PAID(n) || !st.remote || (!st.remote.requestId && !st.remote.sending)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; running it again`) }
         else if (live(st, st.key)) { st.status = 'pending'; log(job, `${n.id}: the factory restarted; waiting on request ${st.remote.requestId} again`) }
         else if (st.remote.requestId) {

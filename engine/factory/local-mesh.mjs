@@ -28,8 +28,8 @@ export const LOCAL_MESH_DEFAULTS = Object.freeze({
   blenderClean: true,
   blenderThreads: 4,
   vramMb: 20000,
-  minFreeVramMb: 16000,
-  minAvailRamMb: 10240,
+  minFreeVramMb: 20500,
+  minAvailRamMb: 12288,
   maxMemPsiAvg10: 25,
   targetFaces: 1_000_000,
 })
@@ -98,6 +98,9 @@ export function normalizeLocalMeshParams(raw = {}) {
   }
   if (!Number.isInteger(p.minFreeVramMb) || p.minFreeVramMb < 0) {
     throw new Error(`local mesh minFreeVramMb must be a non-negative integer (got ${p.minFreeVramMb})`)
+  }
+  if (p.minFreeVramMb > 0 && p.minFreeVramMb < p.vramMb) {
+    throw new Error(`local mesh minFreeVramMb (${p.minFreeVramMb}) must be >= vramMb (${p.vramMb}) so first-admission heavy.mjs jobs cannot enter under VRAM budget`)
   }
   if (!Number.isInteger(p.minAvailRamMb) || p.minAvailRamMb < 0) {
     throw new Error(`local mesh minAvailRamMb must be a non-negative integer (got ${p.minAvailRamMb})`)
@@ -221,6 +224,7 @@ export function probeLiveResources({
 
   let cgroupHeadroomMiB = null
   let cgroupCurrentMiB = null
+  let cgroupInactiveFileMiB = null
   let cgroupLimitMiB = null
   try {
     const cgLine = readText('/proc/self/cgroup').trim().split('\n')[0] ?? ''
@@ -233,6 +237,16 @@ export function probeLiveResources({
       if (/^\d+$/.test(curRaw)) {
         const cur = Number(curRaw)
         cgroupCurrentMiB = Math.floor(cur / (1024 * 1024))
+        let inactiveFile = 0
+        try {
+          const statText = readText(`${base}/memory.stat`)
+          const m = /^inactive_file\s+(\d+)/m.exec(statText)
+          if (m) {
+            inactiveFile = Number(m[1])
+            cgroupInactiveFileMiB = Math.floor(inactiveFile / (1024 * 1024))
+          }
+        } catch { /* memory.stat optional */ }
+        const effectiveCur = Math.max(0, cur - inactiveFile)
         const limits = []
         for (const f of ['memory.high', 'memory.max']) {
           try {
@@ -243,7 +257,7 @@ export function probeLiveResources({
         if (limits.length) {
           const lim = Math.min(...limits)
           cgroupLimitMiB = Math.floor(lim / (1024 * 1024))
-          cgroupHeadroomMiB = Math.max(0, Math.floor((lim - cur) / (1024 * 1024)))
+          cgroupHeadroomMiB = Math.max(0, Math.floor((lim - effectiveCur) / (1024 * 1024)))
         }
       }
     }
@@ -264,6 +278,7 @@ export function probeLiveResources({
     memAvailableMiB,
     swapFreeMiB,
     cgroupCurrentMiB,
+    cgroupInactiveFileMiB,
     cgroupLimitMiB,
     cgroupHeadroomMiB,
     psiSomeAvg10,
@@ -525,7 +540,8 @@ export async function runLocalMesh({
     ])
     const viewsMeta = readJsonOrThrow(join(pixalViewsDir, 'views-meta.json'), 'views-meta.json')
 
-    // 2. Submit exclusive ML job through engine/heavy.mjs (single-heavy-job serialization on 32 GB RAM)
+    // 2. Submit exclusive GPU ML job through engine/heavy.mjs (excludes competing GPU jobs;
+    //    pixal_gpu_job.py re-checks live VRAM + host RAM/cgroup/PSI immediately before inference after queue wait).
     const specPath = join(gpuDir, 'job-spec.json')
     writeFileSync(specPath, JSON.stringify({
       python: resolved.localMeshPython,
@@ -541,10 +557,15 @@ export async function runLocalMesh({
       low_vram: p.lowVram,
       sparse_projection: p.sparseProjection,
       min_free_mb: p.minFreeVramMb,
+      min_avail_ram_mb: p.minAvailRamMb,
+      max_mem_psi_avg10: p.maxMemPsiAvg10,
       target: p.targetFaces,
     }, null, 2) + '\n')
 
-    const submitRes = await runStage('heavy_submit', process.execPath, [
+    // Submit without forwarding abort signal so we always capture the ticket id and cancel cleanly if aborted mid-submit.
+    if (signal?.aborted) throw new Error('stopped')
+    onProgress({ phase: 'heavy_submit' })
+    const submitRes = await execCmd(process.execPath, [
       resolved.heavyScript, 'submit', 'ml',
       '--vram', String(p.vramMb),
       '--exclusive',
@@ -552,7 +573,11 @@ export async function runLocalMesh({
       '--input', pixalViewsDir,
       '--output', gpuDir,
       '--', resolved.systemPython, '-B', resolved.gpuJobScript, specPath,
-    ], { cwd: repo, timeoutMs: 30_000 })
+    ], { cwd: repo, env, track, logPath, timeoutMs: 30_000 })
+    if (submitRes.code !== 0) {
+      const tail = tailLines(submitRes.stderr || submitRes.stdout)
+      throw new Error(`local mesh stage "heavy_submit" exited ${submitRes.code}${tail ? `\n${tail}` : ''}`)
+    }
 
     let ticket
     try {
@@ -563,6 +588,10 @@ export async function runLocalMesh({
     }
     if (!ticket?.id) throw new Error(`heavy.mjs submit returned no ticket id:\n${tailLines(submitRes.stdout)}`)
     heavyJobId = ticket.id
+    if (signal?.aborted) {
+      await cancelHeavy()
+      throw new Error('stopped')
+    }
     onProgress({ phase: 'gpu_inference', heavyJobId })
 
     // Wait on the heavy.mjs ticket in bounded chunks so cancellation stays responsive.
@@ -578,8 +607,9 @@ export async function runLocalMesh({
       if (waitRes.code === 0) break
       if (waitRes.code === HEAVY_STILL_GOING) {
         if (Date.now() >= deadline) {
+          const timedOutId = heavyJobId
           await cancelHeavy()
-          throw new Error(`local mesh GPU job ${heavyJobId} timed out after ${timeoutMin} min`)
+          throw new Error(`local mesh GPU job ${timedOutId} timed out after ${timeoutMin} min`)
         }
         continue
       }
