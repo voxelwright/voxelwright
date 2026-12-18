@@ -467,6 +467,12 @@ def part_maps(bad):
     paint, _ = PM.paint_distance(D, own, chroma, np.array([0., .4, 1.]), blind)
     if not (paint[0] > 6 and paint[1] <= -11 and abs(paint[2] - 4) < 1e-6 and abs(paint[3] - 4) < 1e-6 and paint[4] < -6):
         bad.append(f'partmaps paint distance: {np.round(paint, 1).tolist()}')
+    # a tail lamp of 40 texels, 3 of them paint-coloured near its outline and 1 deep inside: only the rim ones go to paint; on a car whose
+    # lamp is the paint's colour, none do
+    tail = np.full(40, 12.); tail[:3] = 3.; hue = np.zeros(40); hue[:4] = 1.; chroma = np.full(40, 150.)
+    D = {c: np.full(40, -120.) for c in PM.PARTS}; D['tail'] = tail.copy(); PM.lamp_rims(D, hue, chroma)
+    same = {c: np.full(40, -120.) for c in PM.PARTS}; same['tail'] = tail.copy(); PM.lamp_rims(same, np.ones(40), chroma)
+    if not ((D['tail'][:3] < 0).all() and (D['tail'][3:] == 12).all() and (same['tail'] == tail).all()): bad.append(f"partmaps lamp rim: {D['tail'][:5].tolist()} {same['tail'][:5].tolist()}")
     old = np.array([[0., .63, 0., .12], [1., .35, 0., 1.], [0., .78, .96, 0.]])
     new = PM.remap_material(old, np.array([1., 0., 1.]), np.array([False, True, False]))
     if not (np.allclose(new[0], PM.PAINT) and np.allclose(new[1], PM.LENS) and np.allclose(new[2], [.78, .96, 0.])): bad.append(f'partmaps material remap: {new.round(2).tolist()}')

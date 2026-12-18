@@ -30,6 +30,7 @@ SMOOTH_MM = 3.0             # an outline's own smoothing: a key view's pixel is 
 VIS_MM = 9.0                # a texel is seen when the view's depth there is within this
 UNSEEN = -200.0
 PARTS = ('glass', 'head', 'tail', 'reflector')          # the mask's channels R, G, B, A
+RIM_MM, RIM_SHARE = 8, .25             # how far into a lamp its outline may be wrong, and the paint-hue share over which the lamp is the paint's colour
 S2 = np.sqrt(.5)
 EXTRA = {'top': (np.array([0., 1, 0]), np.array([0., 0, 1]), np.array([1., 0, 0])),           # toward camera, image right, image up
          'front45': (np.array([S2, S2, 0]), np.array([0., 0, -1]), np.array([-S2, S2, 0])),
@@ -227,6 +228,17 @@ def unseen(D, blind, Q, n):
 def encode(d): return .5 + np.clip(d, -REACH_MM, REACH_MM) / (2 * REACH_MM)
 
 
+def lamp_rims(D, own, chroma):
+    """A carried lamp outline is only as good as its view's registration, and the paint it runs onto keeps the source picture's colour,
+    which the game's tint never reaches. So the paint's strong hue ends a lamp within RIM_MM of its outline, on a lamp kind that is mostly
+    another colour (a red lens on a red car is left as the key views drew it)."""
+    hue = own * ramp((chroma - 45) / 30)
+    for c in ('head', 'tail', 'reflector'):
+        inside = D[c] > 0
+        if inside.any() and (hue[inside] > .5).mean() < RIM_SHARE:
+            D[c] = np.where((D[c] < RIM_MM) & (hue > 0), np.minimum(D[c], (.5 - hue) * 2 * REACH_MM), D[c])
+
+
 def paint_distance(D, own, chroma, mode, blind):
     """The paint's signed mm: the source picture's paint colour (a view's outline, or the texel's own colour where no view looks: jambs,
     liners, floor), outside every part. A texel still holding the paint's strong hue is paint wherever it is not a part."""
@@ -278,6 +290,7 @@ def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report):
     D, blind = vote(V, F, Q, n); unseen(D, blind, Q, n); say('texels', len(Q))
     rgb = np.asarray(art.resize((SIZE, SIZE), Image.Resampling.BOX if SIZE < art.width else Image.Resampling.BICUBIC), np.float32)[yy, xx]
     own = painted(rgb, mode)[0]
+    if mode is not None: lamp_rims(D, own, np.ptp(rgb, axis=1))
     paint, parts = paint_distance(D, own, np.ptp(rgb, axis=1), mode, blind)
     old = np.asarray(image(extras['materialTexture']).convert('RGBA').resize((SIZE, SIZE), Image.Resampling.BILINEAR), np.float32)[yy, xx] / 255.0
     gba = remap_material(old, ramp(.5 + paint / texel), parts > 0)
