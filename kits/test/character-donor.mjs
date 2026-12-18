@@ -32,11 +32,12 @@ const EARLIER = [
   ['car_pull', 1.667], ['car_enter', 1.767], ['Standard Walk', 1.167],
 ]
 const ALIASES = {
-  sprint: 6, run: 3, stroll: 31, walk: 2, idle: 1, jump: 0, drive: 5, wave: 4, pistolFire67: 22, pistolFireDeagle: 23,
-  pistolFire1h: 19, pistolAim1h: 18, pistolAim2h: 8, pistolHold2h: 7, pistolLower: 9, awpFire: 25, rifleFire: 24,
-  rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27, pistolSwap: 17, pistolDraw: 13, rifleDraw: 14,
-  pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hit: 12, vaultLow: 20, getUpProne: 21, carOpen: 28, carPull: 29,
-  carEnter: 30, aim: 8,
+  crouchWalk: 38, crouch: 37, sprint: 6, run: 3, stroll: 31, walk: 2, idle: 1, jump: 0, fall: 49, land: 39,
+  cower: 40, startle: 41, drive: 5, film: 42, yell: 43, idleFidget1: 47, idleFidget2: 48, wave: 4, strike: 45, kick: 46,
+  pistolFire67: 22, pistolFireDeagle: 23, pistolFire1h: 19, pistolAim1h: 18, pistolAim2h: 8, pistolHold2h: 7,
+  pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
+  pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
+  hit: 12, vaultLow: 20, getUpProne: 21, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -235,12 +236,167 @@ function standsOnFloor(asset, clip) {
   assert.ok(Math.abs(sole) <= SOLE_LIMIT_CELLS, `${clip.name}: starts with its soles ${(sole * 10).toFixed(1)} cm off the floor, not within ${SOLE_LIMIT_CELLS * 10} cm`)
 }
 
+function kneeDeg(J, side, i) {
+  const thigh = sub(J[`${side}Leg`][i], J[`${side}UpLeg`][i]), shin = sub(J[`${side}Foot`][i], J[`${side}Leg`][i])
+  const cos = thigh.reduce((sum, v, k) => sum + v * shin[k], 0) / (Math.hypot(...thigh) * Math.hypot(...shin))
+  return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
+}
+
+function crouchIdle(asset, clip) {
+  const J = track(asset, clip), standH = asset.bounds.standHipYCells / 10
+  const maxHip = Math.max(...J.Hips.map((p) => p[1]))
+  assert.ok(maxHip <= standH - 0.15, `Crouch Idle: hips stay at ${maxHip.toFixed(2)} m (not crouched below ${(standH - 0.15).toFixed(2)} m)`)
+  const minKnee = Math.min(...J.Hips.map((_, i) => Math.min(kneeDeg(J, 'Left', i), kneeDeg(J, 'Right', i))))
+  assert.ok(minKnee >= 55, `Crouch Idle: knees straighten to ${minKnee.toFixed(0)} deg, not >= 55`)
+  feetStay(J, 'Crouch Idle')
+  return `hips stay under ${(maxHip * 100).toFixed(0)} cm, both knees >= ${minKnee.toFixed(0)} deg`
+}
+
+function crouchWalk(asset, clip) {
+  const J = track(asset, clip), standH = asset.bounds.standHipYCells / 10
+  const maxHip = Math.max(...J.Hips.map((p) => p[1]))
+  assert.ok(maxHip <= standH - 0.1, `Crouch Walk: hips rise to ${maxHip.toFixed(2)} m, not crouched`)
+  const strideSep = Math.max(...J.Hips.map((_, i) => Math.abs(J.LeftFoot[i][2] - J.RightFoot[i][2])))
+  assert.ok(strideSep >= 0.35, `Crouch Walk: front-back foot separation only ${(strideSep * 100).toFixed(0)} cm, not 35 cm`)
+  const drift = flatDistance(J.Hips.at(-1), J.Hips[0])
+  assert.ok(drift <= 0.08, `Crouch Walk: in-place cycle drifts ${(drift * 100).toFixed(1)} cm`)
+  return `hips <= ${(maxHip * 100).toFixed(0)} cm, stride separation ${(strideSep * 100).toFixed(0)} cm, in-place drift ${(drift * 100).toFixed(1)} cm`
+}
+
+function softLanding(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  const minHip = Math.min(...J.Hips.slice(0, Math.round(n * 0.5)).map((p) => p[1]))
+  const endHip = J.Hips[n - 1][1]
+  const peakKnee = Math.max(...J.Hips.slice(0, Math.round(n * 0.5)).map((_, i) => Math.min(kneeDeg(J, 'Left', i), kneeDeg(J, 'Right', i))))
+  assert.ok(peakKnee >= 55, `Soft Landing: knees bend only ${peakKnee.toFixed(0)} deg, not 55`)
+  assert.ok(endHip - minHip >= 0.12, `Soft Landing: rises only ${((endHip - minHip) * 100).toFixed(0)} cm from impact`)
+  assert.ok(Math.abs(endHip - asset.bounds.standHipYCells / 10) < 0.08, `Soft Landing: ends at hip ${endHip.toFixed(2)} m`)
+  return `impact knee bend ${peakKnee.toFixed(0)} deg, recovers ${((endHip - minHip) * 100).toFixed(0)} cm to upright stand`
+}
+
+function cowerClip(asset, clip) {
+  const J = track(asset, clip), standH = asset.bounds.standHipYCells / 10
+  const maxHip = Math.max(...J.Hips.map((p) => p[1]))
+  assert.ok(maxHip <= standH - 0.05, `Cower: hips stay upright at ${maxHip.toFixed(2)} m`)
+  const nearHead = J.Hips.filter((_, i) => Math.hypot(...sub(J.LeftHand[i], J.Head[i])) < 0.42 && Math.hypot(...sub(J.RightHand[i], J.Head[i])) < 0.42).length
+  assert.ok(nearHead / J.Hips.length >= 0.8, `Cower: both hands shield head in only ${nearHead}/${J.Hips.length} frames`)
+  feetStay(J, 'Cower')
+  return `crouched hips <= ${(maxHip * 100).toFixed(0)} cm, both hands shield head in ${nearHead}/${J.Hips.length} frames`
+}
+
+function startleClip(asset, clip) {
+  const J = track(asset, clip)
+  const handsShield = longestRun(J.Hips.map((_, i) => J.LeftHand[i][1] > J.Spine2[i][1] && J.RightHand[i][1] > J.Spine2[i][1]))
+  const dur = (handsShield[1] - handsShield[0]) / FPS
+  assert.ok(dur >= 0.4, `Startle: both hands rise above chest for only ${dur.toFixed(2)} s, not 0.4 s`)
+  feetStay(J, 'Startle')
+  return `defensive arms above chest for ${dur.toFixed(2)} s with planted feet`
+}
+
+function filmPhone(asset, clip) {
+  const J = track(asset, clip)
+  standsAtScale(asset, J, 'Film Phone')
+  const heldUp = J.Hips.filter((_, i) => {
+    const midY = 0.5 * (J.LeftHand[i][1] + J.RightHand[i][1])
+    const midFwd = J.Head[i][2] - 0.5 * (J.LeftHand[i][2] + J.RightHand[i][2])
+    return midY > J.Spine2[i][1] && midFwd > 0.12 && Math.hypot(...sub(J.LeftHand[i], J.RightHand[i])) < 0.35
+  }).length
+  assert.ok(heldUp / J.Hips.length >= 0.85, `Film Phone: hands held together in front of face in only ${heldUp}/${J.Hips.length} frames`)
+  feetStay(J, 'Film Phone')
+  return `hands steady in front of face in ${heldUp}/${J.Hips.length} frames`
+}
+
+function yellConfront(asset, clip) {
+  const J = track(asset, clip)
+  standsAtScale(asset, J, 'Yell Confront')
+  const peakFwd = Math.max(...J.RightHand.map((h, i) => J.Spine2[i][2] - h[2]))
+  const peakUp = Math.max(...J.RightHand.map((h, i) => h[1] - J.Spine2[i][1]))
+  assert.ok(peakFwd >= 0.35, `Yell Confront: right hand reaches only ${(peakFwd * 100).toFixed(0)} cm forward`)
+  assert.ok(peakUp >= 0.05, `Yell Confront: right hand stays below chest`)
+  feetStay(J, 'Yell Confront')
+  return `right hand gestures ${(peakFwd * 100).toFixed(0)} cm forward and ${(peakUp * 100).toFixed(0)} cm above chest`
+}
+
+function unarmedHit(asset, clip) {
+  const J = track(asset, clip)
+  standsAtScale(asset, J, 'Unarmed Hit')
+  // Recoil backward is +Z (character faces -Z).
+  const recoil = Math.max(...J.Hips.map((p) => p[2] - J.Hips[0][2]))
+  assert.ok(recoil >= 0.15, `Unarmed Hit: hips recoil only ${(recoil * 100).toFixed(0)} cm back, not 15 cm`)
+  const minHip = Math.min(...J.Hips.map((p) => p[1]))
+  assert.ok(minHip >= 0.65, `Unarmed Hit: collapses to ${minHip.toFixed(2)} m`)
+  return `recoils ${(recoil * 100).toFixed(0)} cm back and recovers upright (min hip ${(minHip * 100).toFixed(0)} cm)`
+}
+
+function meleePunch(asset, clip) {
+  const J = track(asset, clip)
+  const peakFwd = Math.max(...J.RightHand.map((h, i) => J.Spine2[i][2] - h[2]))
+  assert.ok(peakFwd >= 0.45, `Melee Punch: right hand extends only ${(peakFwd * 100).toFixed(0)} cm forward, not 45 cm`)
+  const endFwd = J.Spine2.at(-1)[2] - J.RightHand.at(-1)[2]
+  assert.ok(peakFwd - endFwd >= 0.25, `Melee Punch: does not retract to guard (retract ${((peakFwd - endFwd) * 100).toFixed(0)} cm)`)
+  return `right hand extends ${(peakFwd * 100).toFixed(0)} cm forward and retracts ${((peakFwd - endFwd) * 100).toFixed(0)} cm to guard`
+}
+
+function frontKick(asset, clip) {
+  const J = track(asset, clip)
+  const peakY = Math.max(...J.RightFoot.map((f) => f[1]))
+  const peakFwd = Math.max(...J.RightFoot.map((f, i) => J.Hips[i][2] - f[2]))
+  assert.ok(peakY >= 0.75, `Front Kick: right foot reaches only ${(peakY * 100).toFixed(0)} cm high, not 75 cm`)
+  assert.ok(peakFwd >= 0.5, `Front Kick: right foot extends only ${(peakFwd * 100).toFixed(0)} cm forward, not 50 cm`)
+  assert.ok(J.RightFoot.at(-1)[1] < 0.2, `Front Kick: right foot does not return to floor (ends ${(J.RightFoot.at(-1)[1] * 100).toFixed(0)} cm up)`)
+  return `right foot kicks ${(peakY * 100).toFixed(0)} cm high and ${(peakFwd * 100).toFixed(0)} cm forward, plants back cleanly`
+}
+
+function idleLookAround(asset, clip) {
+  const J = track(asset, clip)
+  standsAtScale(asset, J, 'Idle Look Around')
+  // Shoulder yaw span (LeftArm - RightArm Z difference) proves clear torso/head turn left & right while feet stay planted.
+  const twist = J.Hips.map((_, i) => J.LeftArm[i][2] - J.RightArm[i][2])
+  const span = Math.max(...twist) - Math.min(...twist)
+  assert.ok(span >= 0.14, `Idle Look Around: upper body turns only ${(span * 100).toFixed(0)} cm across shoulders`)
+  feetStay(J, 'Idle Look Around')
+  return `looks around with ${(span * 100).toFixed(0)} cm shoulder turn span and planted feet`
+}
+
+function idleStretch(asset, clip) {
+  const J = track(asset, clip)
+  standsAtScale(asset, J, 'Idle Stretch')
+  const shSpan = (Math.max(...J.LeftArm.map((p) => p[1])) - Math.min(...J.LeftArm.map((p) => p[1]))) +
+    (Math.max(...J.RightArm.map((p) => p[1])) - Math.min(...J.RightArm.map((p) => p[1])))
+  const headTilt = Math.max(...J.Head.map((p, i) => Math.abs(p[0] - J.Spine2[i][0])))
+  assert.ok(shSpan >= 0.04 || headTilt >= 0.05, `Idle Stretch: too static (shSpan=${(shSpan * 100).toFixed(1)} cm, headTilt=${(headTilt * 100).toFixed(1)} cm)`)
+  feetStay(J, 'Idle Stretch')
+  return `shoulder roll ${(shSpan * 100).toFixed(1)} cm, head stretch ${(headTilt * 100).toFixed(1)} cm, planted feet`
+}
+
+function fallLoop(asset, clip) {
+  const J = track(asset, clip)
+  const handSpan = Math.max(...J.RightHand.map((p) => p[1])) - Math.min(...J.RightHand.map((p) => p[1]))
+  const footLift = Math.max(...J.RightFoot.map((p) => p[1]), ...J.LeftFoot.map((p) => p[1]))
+  assert.ok(handSpan >= 0.25, `Fall Loop: arms barely move (${(handSpan * 100).toFixed(0)} cm)`)
+  assert.ok(footLift >= 0.25, `Fall Loop: feet never lift into midair (${(footLift * 100).toFixed(0)} cm)`)
+  return `freefall flail with ${(handSpan * 100).toFixed(0)} cm arm travel and ${(footLift * 100).toFixed(0)} cm leg lift`
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
   { name: 'Shrug', index: 34, seconds: [2.4, 2.6], does: shrug },
   { name: 'Facepalm', index: 35, seconds: [2.9, 3.1], does: facepalm },
   { name: 'Point And Laugh', index: 36, seconds: [3.25, 3.4], does: pointAndLaugh },
+  { name: 'Crouch Idle', index: 37, seconds: [1.4, 1.6], does: crouchIdle },
+  { name: 'Crouch Walk', index: 38, seconds: [1.35, 1.6], does: crouchWalk },
+  { name: 'Soft Landing', index: 39, seconds: [0.85, 1.1], does: softLanding },
+  { name: 'Cower', index: 40, seconds: [1.4, 1.6], does: cowerClip },
+  { name: 'Startle', index: 41, seconds: [2.05, 2.3], does: startleClip },
+  { name: 'Film Phone', index: 42, seconds: [1.4, 1.6], does: filmPhone },
+  { name: 'Yell Confront', index: 43, seconds: [2.5, 2.75], does: yellConfront },
+  { name: 'Unarmed Hit', index: 44, seconds: [1.85, 2.1], does: unarmedHit },
+  { name: 'Melee Punch', index: 45, seconds: [1.25, 1.5], does: meleePunch },
+  { name: 'Front Kick', index: 46, seconds: [1.3, 1.55], does: frontKick },
+  { name: 'Idle Look Around', index: 47, seconds: [3.35, 3.6], does: idleLookAround },
+  { name: 'Idle Stretch', index: 48, seconds: [3.35, 3.6], does: idleStretch },
+  { name: 'Fall Loop', index: 49, seconds: [1.3, 1.5], does: fallLoop, airborne: true },
 ]
 
 /** What a record must say, by where its motion came from. */
@@ -257,12 +413,12 @@ function checkRecord(record) {
   if (record.kind === 'recorded') for (const field of SOURCE_FIELDS) assert.ok(given(record.source[field]), `${name}: the record's source has no ${field}`)
 }
 const sources = JSON.parse(readFileSync(join(DIR, 'clip-sources.json'), 'utf8')).clips
-for (const { name, index, seconds, does } of GRAFTED) {
+for (const { name, index, seconds, does, airborne } of GRAFTED) {
   const clip = pack.clips[index]
   assert.equal(clip?.name, name, `the pack holds "${name}" as clip ${index}`)
   assert.ok(clip.duration >= seconds[0] && clip.duration <= seconds[1], `${name} lasts ${clip.duration.toFixed(2)} s`)
   const what = does(pack, clip)
-  standsOnFloor(pack, clip)
+  if (!airborne) standsOnFloor(pack, clip)
   const record = sources.find((s) => s.clip === name)
   assert.ok(record, `clip-sources.json records "${name}"`)
   checkRecord(record)

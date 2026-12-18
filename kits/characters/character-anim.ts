@@ -8,6 +8,7 @@ import type { CanonicalClipKey, CharacterAsset, CharacterChannel, CharacterClip 
 import {
   ALOFT_GRACE_SECONDS,
   CLIP_BLEND_SECONDS,
+  LANDING_MIN_ALOFT,
   limitedByGround,
   COMBAT_BLEND_SECONDS,
   RAGDOLL_IN_SECONDS,
@@ -965,10 +966,10 @@ function crowdRate(inst: CharacterAnimInstance, asset: CharacterAsset, clip: num
   return 1
 }
 
-/** A clip someone plays standing about (idle, on the phone, seated): it loops for as long as they stand. */
+/** A clip someone plays standing about (idle, on the phone, seated, crouching, cowering, filming, yelling): it loops with subtle crowd cadence variation. */
 export function isStandingClip(asset: CharacterAsset, clip: number): boolean {
   const a = asset.clipAliases
-  return clip >= 0 && (clip === a.idle || clip === a.phoneRead || clip === a.sit)
+  return clip >= 0 && (clip === a.idle || clip === a.phoneRead || clip === a.sit || clip === a.crouch || clip === a.cower || clip === a.film || clip === a.yell)
 }
 
 /** A walking, running or sprinting cycle, whose feet must stay in step across a change of gait. */
@@ -2022,8 +2023,76 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
-  inst.loco.aloftFor = p.aloft ? inst.loco.aloftFor + dt : 0
+  const wasAloft = inst.loco.aloftFor
+  inst.loco.aloftFor = p.aloft ? wasAloft + dt : 0
+  if (teleported || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.crouching || (p.down ?? 0) > 0.05) {
+    inst.loco.landingRem = 0
+    inst.loco.landingDur = 0
+  } else if (p.aloft) {
+    inst.loco.landingRem = 0
+  } else if (wasAloft >= LANDING_MIN_ALOFT) {
+    const landIdx = inst.asset.clipAliases.land
+    if (landIdx !== undefined) {
+      const clipDur = inst.asset.clips[landIdx].duration
+      const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
+      inst.loco.landingDur = dur
+      inst.loco.landingRem = dur
+    }
+  } else if ((inst.loco.landingRem ?? 0) > 0) {
+    inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
+  }
   return teleported
+}
+
+/** Deterministic, allocation-free idle fidget scheduler: cycles standing characters through real fidget clips after calm pauses. */
+function advanceIdleFidget(
+  inst: CharacterAnimInstance,
+  p: Person,
+  dt: number,
+  teleported: boolean,
+  override?: CharacterClipOverride | null,
+): void {
+  const loco = inst.loco
+  const asset = inst.asset
+  const f1 = asset.clipAliases.idleFidget1
+  const f2 = asset.clipAliases.idleFidget2
+  const calmIdle =
+    (f1 !== undefined || f2 !== undefined) &&
+    !teleported && !override?.clip && !p.aloft && !p.crouching && !p.inCar && !p.carEntry &&
+    !p.ragdollPose?.limbs?.length && !p.vaulting && !p.gettingUp && !p.struck && (p.down ?? 0) <= 0.05 &&
+    !p.move && !p.moveName && !p.weaponAnim?.tool && (p.reading ?? 0) <= 0.05 && (p.filming ?? 0) <= 0.15 &&
+    (p.flinch ?? 0) <= 0.28 && (p.walking ?? 0) <= 0.12 && !(p.footMotion && p.footMotion.measured > 1) &&
+    (loco.landingRem ?? 0) <= 0
+  if (!calmIdle) {
+    loco.idleFor = 0
+    loco.fidgetClip = -1
+    loco.fidgetElapsed = 0
+    return
+  }
+  const active = loco.fidgetClip ?? -1
+  if (active >= 0 && active < asset.clips.length) {
+    const nextElapsed = (loco.fidgetElapsed ?? 0) + dt
+    if (nextElapsed >= asset.clips[active].duration) {
+      loco.fidgetClip = -1
+      loco.fidgetElapsed = 0
+      loco.idleFor = 0
+    } else {
+      loco.fidgetElapsed = nextElapsed
+    }
+    return
+  }
+  const idleFor = (loco.idleFor ?? 0) + dt
+  loco.idleFor = idleFor
+  const seq = loco.fidgetSeq ?? 0
+  const wait = 7.5 + 5.0 * chance(p.seed, 1812 + seq)
+  if (idleFor >= wait) {
+    const pick = f1 !== undefined && f2 !== undefined
+      ? (((Math.abs(p.seed | 0) + seq) & 1) === 0 ? f1 : f2)
+      : (f1 ?? f2 ?? -1)
+    loco.fidgetClip = pick
+    loco.fidgetElapsed = 0
+    loco.fidgetSeq = seq + 1
+  }
 }
 
 /**
@@ -2372,6 +2441,7 @@ export function stepCharacterAnim(
   inst.loco.limitedFor = motion && !teleported && !override?.clip && !inst.loco.pivoting &&
     motion.measured > 1 && motion.measured < motion.requested * 0.8
     ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
+  advanceIdleFidget(inst, p, dt, teleported, override)
   // Pass `inst.loco` even while a clip override is active so knockdown recovery clears stale history cleanly.
   const plan = chooseClipPlanForPerson(asset, p, override, inst.loco)
   inst.activeState = plan.state
@@ -2387,7 +2457,10 @@ export function stepCharacterAnim(
     (!plan.upper || !!plan.upper.lowCarry)
   const freeStep = freeMotion && isGaitClip(asset, want.clip)
   if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
-    const match = freeStep && (pivot || inst.activeClip === asset.clipAliases.idle)
+    const fromStanding = inst.activeClip === asset.clipAliases.idle ||
+      inst.activeClip === asset.clipAliases.idleFidget1 ||
+      inst.activeClip === asset.clipAliases.idleFidget2
+    const match = freeStep && (pivot || fromStanding)
     // Ordinary gait changes keep the feet in step via stride phase.
     const isGaitPair = !match && isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
     const stride = !override?.clip && want.drivenTime === undefined && !tokenChanged && isGaitPair
