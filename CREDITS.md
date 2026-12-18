@@ -163,6 +163,14 @@ The owner reserves rights in his personal posts. Both examples entered this repo
 | ai-sessions-as-blocks | founding.session.json | Four prompts from the site's founding Claude Code session, trimmed and redacted per the post |
 | ai-sessions-as-blocks | decision-sample.session.json | Handwritten synthetic example of a structured decision per the post |
 
+## Recorded motion: CMU Graphics Lab Motion Capture Database
+
+The Point And Laugh emote of the donor character pack (`engine/sf/characters/style-c.chr`) is recorded motion from the [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/): subject 79, trial 70, "laughing", seconds 1.12 to 3.65, in the BVH conversion of the database by B. Hahne (cgspeed.com). The database's terms: "This dataset of motions is free for all uses." and "You may include this data in commercially-sold products, but you may not resell this data directly, even in converted form."
+
+The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217.
+
+Changes: trimmed; resampled to 30 frames a second; turned to face forward; root lowered to the floor; eased from and to the take's own standing frame; the first 9 and last 20 frames played slower; the left upper arm turned 9 degrees outward while that hand rests on the hip; retargeted to the game's rig. The record is in `engine/sf/characters/clip-sources.json`.
+
 <!-- sketchfab-weapons:start -->
 ## 3D weapon models (Sketchfab)
 

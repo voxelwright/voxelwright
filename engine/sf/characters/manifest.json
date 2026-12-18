@@ -626,7 +626,8 @@
         "Hop For Joy",
         "Big Wave",
         "Shrug",
-        "Facepalm"
+        "Facepalm",
+        "Point And Laugh"
       ],
       "clipAliases": {
         "sprint": 6,
@@ -665,9 +666,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 4256876,
+      "bytes": 4311976,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-18T11:45:45.200Z"
+      "updatedAt": "2026-12-18T13:02:34.657Z"
     }
   ]
 }

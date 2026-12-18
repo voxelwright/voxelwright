@@ -4,6 +4,7 @@
     {
       "clip": "Hop For Joy",
       "pack": "style-c.chr",
+      "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
       "prompt": "A person does a standing vertical jump with a big arm swing, reaching both hands overhead at the top, then lands on both feet, bends their knees and stands still.",
@@ -17,6 +18,7 @@
     {
       "clip": "Big Wave",
       "pack": "style-c.chr",
+      "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
       "prompt": "A person standing in place raises their right arm high above their head and waves their open hand widely from side to side several times while looking straight ahead, then lowers the arm to their side.",
@@ -30,6 +32,7 @@
     {
       "clip": "Shrug",
       "pack": "style-c.chr",
+      "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
       "prompt": "A person standing still shrugs their shoulders with both palms turned up and out to the sides, then relaxes their arms.",
@@ -43,6 +46,7 @@
     {
       "clip": "Facepalm",
       "pack": "style-c.chr",
+      "kind": "generated",
       "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
       "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
       "prompt": "A person standing still brings their right palm up to cover their face and shakes their head in disappointment, then lowers the hand.",
@@ -52,6 +56,35 @@
       "date": "2026-12-18",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "063348634e622f804b92632c5b531f3287ef605eead20da6bfbf7e0510a096e9"
+    },
+    {
+      "clip": "Point And Laugh",
+      "pack": "style-c.chr",
+      "kind": "recorded",
+      "source": {
+        "database": "CMU Graphics Lab Motion Capture Database",
+        "url": "http://mocap.cs.cmu.edu/",
+        "subject": 79,
+        "trial": 70,
+        "description": "laughing",
+        "from": 1.12,
+        "to": 3.65
+      },
+      "conversion": "BVH conversion of the database by B. Hahne (cgspeed.com)",
+      "changes": [
+        "trimmed",
+        "resampled to 30 frames a second",
+        "turned to face forward",
+        "root lowered to the floor",
+        "eased from and to the take's own standing frame",
+        "the first 9 and last 20 frames played slower so the arm rises and returns at a person's speed",
+        "the left upper arm turned 9 degrees outward while that hand rests on the hip, because the game's character is wider than the actor",
+        "retargeted to the game's rig"
+      ],
+      "seconds": 3.33,
+      "date": "2026-12-18",
+      "rights": "CMU database terms: \"This dataset of motions is free for all uses.\" \"You may include this data in commercially-sold products, but you may not resell this data directly, even in converted form.\"",
+      "keyframesSha256": "b0c947b4e635a842db7971a26f1b915a916c86f2aa33d46f0160149c7a459369"
     }
   ]
 }

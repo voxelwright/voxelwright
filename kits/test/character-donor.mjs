@@ -1,6 +1,6 @@
 // #1812. Reads the shipped donor pack (engine/sf/characters/style-c.chr) with the engine's own clip sampling:
 //   - the 32 earlier clips keep their names, durations and alias indices
-//   - each generated clip does what it was judged to do, and matches its record in clip-sources.json
+//   - each grafted clip (generated or recorded) does what it was judged to do, and matches its record in clip-sources.json
 //   - the graft step (engine/sf/character-graft.mjs) that adds clips changes nothing already in a pack, and refuses
 //     a source whose skeleton, names or aliases do not fit
 import assert from 'node:assert/strict'
@@ -42,7 +42,7 @@ assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.dura
 assert.deepEqual(pack.clipAliases, ALIASES)
 ok(`the ${EARLIER.length} earlier clips keep their names, durations and ${Object.keys(ALIASES).length} alias indices`)
 
-// ── What each generated clip does, in metres on the 1.76 m character (facing -Z, its right toward +X) ──
+// ── What each grafted clip does, in metres on the 1.76 m character (facing -Z, its right toward +X) ──
 
 const FPS = 30
 const JOINTS = ['Hips', 'Head', 'Spine2', 'LeftArm', 'RightArm', 'RightForeArm', 'LeftHand', 'RightHand', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase']
@@ -80,10 +80,10 @@ function longestRun(mask) {
 }
 
 /** Frame 0 stands on the ground at the rig's own hip height, so a clip in the wrong unit is caught. */
-function standsAtScale(asset, J, name) {
+function standsAtScale(asset, J, name, toeUp = 0.05) {
   const hips = J.Hips[0][1], want = asset.bounds.standHipYCells / 10
   assert.ok(Math.abs(hips - want) < 0.04, `${name}: starts with its hips ${hips.toFixed(2)} m up, the rig stands at ${want.toFixed(2)} m`)
-  for (const toe of ['LeftToeBase', 'RightToeBase']) assert.ok(Math.abs(J[toe][0][1]) < 0.05, `${name}: ${toe} starts ${J[toe][0][1].toFixed(2)} m off the floor`)
+  for (const toe of ['LeftToeBase', 'RightToeBase']) assert.ok(Math.abs(J[toe][0][1]) < toeUp, `${name}: ${toe} starts ${J[toe][0][1].toFixed(2)} m off the floor`)
 }
 
 /** Times a value turns back after travelling at least `least` one way. */
@@ -183,6 +183,41 @@ function facepalm(asset, clip) {
   return `right hand in front of the head for ${((to - from) / FPS).toFixed(1)} s, left hand stays below the chest`
 }
 
+function pointAndLaugh(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  // The recorded take stands about 3 cm higher at the toe joints than the generated clips (soles 2 cm off the floor, inside
+  // the half cell that kits/test/character-motion.mjs holds packs to). It was judged and shipped as it is.
+  standsAtScale(asset, J, 'Point And Laugh', 0.06)
+  // "Forward" is -Z from the upper spine joint (Spine2), the chest.
+  const forward = (hand, i) => J.Spine2[i][2] - J[hand][i][2]
+  const overShoulder = (side, i) => J[`${side}Hand`][i][1] - J[`${side}Arm`][i][1]
+  const besideHips = (i) => ['LeftHand', 'RightHand'].every((hand) => Math.abs(J[hand][i][1] - J.Hips[i][1]) < 0.12 && forward(hand, i) < 0.15)
+  assert.ok(besideHips(0), 'Point And Laugh: the hands do not start beside the hips')
+  // The phases follow one another: each is looked for after the last one ends.
+  let after = 0
+  const phase = (what, seconds, holds) => {
+    const [from, to] = longestRun(J.Hips.map((_, i) => i >= after.from && i < after.to && holds(i)))
+    assert.ok((to - from) / FPS >= seconds, `Point And Laugh: ${what} for ${((to - from) / FPS).toFixed(2)} s, not ${seconds} s`)
+    after = { from: to, to: n }
+    return ((to - from) / FPS).toFixed(1)
+  }
+  const points = (i) => forward('RightHand', i) >= 0.4 && overShoulder('Right', i) > -0.25 && overShoulder('Right', i) < 0.15 && overShoulder('Left', i) < -0.3
+  const head = J.Head[0][1]
+  const thigh = (side, i) => J[`${side}UpLeg`][i].map((v, k) => (v + J[`${side}Leg`][i][k]) / 2)
+  const onThigh = (side, i) => Math.hypot(...sub(J[`${side}Hand`][i], thigh(side, i))) < 0.3
+  after = { from: 0, to: Math.round(n / 3) }
+  const first = phase('the right hand does not point ahead at the start,', 0.3, points)
+  const bent = phase('the body does not fold with the hands on the thighs', 0.3, (i) => head - J.Head[i][1] >= 0.12 && onThigh('Left', i) && onThigh('Right', i))
+  const deepest = Math.max(...J.Head.map((p) => head - p[1]))
+  assert.ok(deepest >= 0.3, `Point And Laugh: the head drops only ${(deepest * 100).toFixed(0)} cm, not 30 cm`)
+  const again = phase('the right hand does not point again', 0.2, points)
+  const back = phase('the head is not tipped back with both hands up by the shoulders', 0.25,
+    (i) => J.Head[i][2] - J.Spine2[i][2] >= 0.02 && overShoulder('Left', i) > -0.15 && overShoulder('Right', i) > -0.15)
+  assert.ok(besideHips(n - 1), 'Point And Laugh: the hands do not end beside the hips')
+  feetStay(J, 'Point And Laugh')
+  return `right hand points for ${first} s, folds ${(deepest * 100).toFixed(0)} cm at the head (${bent} s), points again ${again} s, head back with both hands up ${back} s`
+}
+
 /** A clip's keyframes, whatever order its channels and the rig's nodes are stored in. */
 function keyframesSha256(asset, clip) {
   const hash = createHash('sha256')
@@ -194,24 +229,51 @@ function keyframesSha256(asset, clip) {
   return hash.digest('hex')
 }
 
-const GENERATED = [
+const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
   { name: 'Shrug', index: 34, seconds: [2.4, 2.6], does: shrug },
   { name: 'Facepalm', index: 35, seconds: [2.9, 3.1], does: facepalm },
+  { name: 'Point And Laugh', index: 36, seconds: [3.25, 3.4], does: pointAndLaugh },
 ]
+
+/** What a record must say, by where its motion came from. */
+const FIELDS = {
+  generated: ['generator', 'code', 'prompt', 'seed', 'sample', 'seconds', 'date', 'rights', 'keyframesSha256'],
+  recorded: ['source', 'conversion', 'changes', 'seconds', 'date', 'rights', 'keyframesSha256'],
+}
+const SOURCE_FIELDS = ['database', 'url', 'subject', 'trial', 'description', 'from', 'to']
+const given = (v) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0)
+function checkRecord(record) {
+  const name = record.clip
+  assert.ok(Object.hasOwn(FIELDS, record.kind), `${name}: the record's kind is ${record.kind}, not one of ${Object.keys(FIELDS).join(' or ')}`)
+  for (const field of FIELDS[record.kind]) assert.ok(given(record[field]), `${name}: the record has no ${field}`)
+  if (record.kind === 'recorded') for (const field of SOURCE_FIELDS) assert.ok(given(record.source[field]), `${name}: the record's source has no ${field}`)
+}
 const sources = JSON.parse(readFileSync(join(DIR, 'clip-sources.json'), 'utf8')).clips
-for (const { name, index, seconds, does } of GENERATED) {
+for (const { name, index, seconds, does } of GRAFTED) {
   const clip = pack.clips[index]
   assert.equal(clip?.name, name, `the pack holds "${name}" as clip ${index}`)
   assert.ok(clip.duration >= seconds[0] && clip.duration <= seconds[1], `${name} lasts ${clip.duration.toFixed(2)} s`)
   const what = does(pack, clip)
   const record = sources.find((s) => s.clip === name)
   assert.ok(record, `clip-sources.json records "${name}"`)
-  for (const field of ['generator', 'code', 'prompt', 'seed', 'sample', 'seconds', 'date', 'rights']) assert.ok(record[field] !== undefined, `${name}: the record has ${field}`)
+  checkRecord(record)
   assert.equal(keyframesSha256(pack, clip), record.keyframesSha256, `${name}: the pack's keyframes differ from the ones recorded in clip-sources.json`)
   ok(`${name}: ${what}`)
 }
+
+const [spoken, taken] = ['generated', 'recorded'].map((kind) => sources.find((s) => s.kind === kind))
+for (const [record, message] of [
+  [{ ...spoken, kind: undefined }, /kind is undefined/],
+  [{ ...spoken, kind: 'traced' }, /kind is traced/],
+  [{ ...spoken, prompt: undefined }, /no prompt/],
+  [{ ...taken, kind: 'generated' }, /no generator/],
+  [{ ...taken, source: undefined }, /Point And Laugh: the record has no source/],
+  [{ ...taken, source: { ...taken.source, url: '' } }, /source has no url/],
+  [{ ...taken, rights: undefined }, /Point And Laugh: the record has no rights/],
+]) assert.throws(() => checkRecord(record), message)
+ok('a record with no or an unknown kind, or a recorded one with no source or rights, is refused by name')
 
 // ── The behaviour checks fail on a clip that is wrong ──
 
@@ -240,6 +302,9 @@ const wrong = [
   [facepalm, 35, 'mirrored', mirrored, /right hand/],
   [facepalm, 35, 'at half the unit', halved, /starts with its hips/],
   [facepalm, 35, 'with its pose frozen', noPose, /right hand/],
+  [pointAndLaugh, 36, 'mirrored', mirrored, /right hand/],
+  [pointAndLaugh, 36, 'at half the unit', halved, /starts with its hips/],
+  [pointAndLaugh, 36, 'with its pose frozen', noPose, /right hand/],
 ]
 for (const [does, index, how, change, message] of wrong) assert.throws(() => does(pack, change(pack.clips[index])), message, `${does.name} ${how} passes`)
 // A mirrored hop or shrug passes every measure above (both are near-symmetric); only the recorded keyframe hash tells them apart.
