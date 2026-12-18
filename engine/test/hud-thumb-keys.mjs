@@ -199,6 +199,17 @@ try {
       if (wave) await page.touchscreen.tap(wave[0], wave[1])
       const after = await page.evaluate(() => ({ open: window.__hud.emotesOpen, asked: window.__emote.asked }))
       check(!after.open && after.asked.join() === 'wave', `a tap on Wave starts it once and puts the wheel away (${JSON.stringify(after)})`)
+      // Open again, then the body can no longer do one (knocked down, killed): the wheel goes by itself.
+      await page.touchscreen.tap((emote.left + emote.right) / 2, (emote.top + emote.bottom) / 2)
+      const down = await page.evaluate(async () => {
+        window.__tick()
+        const before = window.__hud.emotesOpen
+        window.__emote.can = false
+        window.__tick()
+        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+        return { before, after: window.__hud.emotesOpen, asked: window.__emote.asked.length }
+      })
+      check(down.before && !down.after && down.asked === 1, `an open wheel goes away when the body would no longer do one (${JSON.stringify(down)})`)
     }
     await ctx.close()
   }

@@ -35,6 +35,8 @@ export interface ArrivalState {
 }
 
 export interface PersonShadowDeps {
+  /** Whether the player has died and is not yet back. */
+  readonly dead: () => boolean
   readonly query: URLSearchParams
   readonly canvas: Pick<HTMLCanvasElement, 'clientWidth' | 'clientHeight'>
   readonly far: Link | null
@@ -236,6 +238,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seed: seedOf(others?.name ?? 'me'),
     name: others?.name,
     onFoot: deps.onFoot,
+    dead: deps.dead,
   })
   // The residents go round this person's own body when it is on its feet, and round everyone else who is here.
   const waysFull: (readonly [number, number, number])[] = []

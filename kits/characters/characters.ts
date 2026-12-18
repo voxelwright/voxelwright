@@ -36,9 +36,10 @@ import type { DynamicShadows } from '../../engine/page/dynamic-shadows.ts'
 import { type VoxelGIPass } from '../../engine/page/gi.ts'
 import { NAMED } from '../../engine/page/moves.ts'
 import { learnEmotes, type Emote } from '../../engine/page/emotes.ts'
+import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
-import { SF_PLAYER_SKIN, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
-import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, forgetAsks, handsInSkin, lendClip, type ClipAsks } from './character-borrow.ts'
+import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
+import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, stepLoans, type ClipAsks } from './character-borrow.ts'
 import { ragdollRigFor } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
@@ -1694,7 +1695,7 @@ export function createCharacterRenderer(
     }
     models.set(id, loaded)
     if (donorSlugs().includes(id)) invalidateBorrowPlans()
-    if (id === SF_PLAYER_SKIN) emotes = learnEmotes(asset.clips)
+    learnDonor(id, asset)
     evictedUntil.delete(id)
     evictIdleModels(id)
     lastError = null
@@ -1790,7 +1791,7 @@ export function createCharacterRenderer(
   function invalidateBorrowPlans(): void {
     // A replacement or a late loan changes the available takes even
     // though the number of loaded donors stays the same.
-    for (const model of models.values()) { model.borrowFor = 0; forgetAsks(model.asks) }
+    donorsChanged(models.values())
   }
 
   async function completeDonor(model: GpuCharacterModel): Promise<void> {
@@ -1879,72 +1880,22 @@ export function createCharacterRenderer(
     return residentRoster[Math.floor(chance(p.seed, 1037) * residentRoster.length)]
   }
 
-  /** Packs that lend clips to the city's people (#1059): the player's (combat, lying, driving), the courier's (phone),
-   * and the first resident's (sitting). */
-  function donorSlugs(): string[] {
-    const out: string[] = [SF_PLAYER_SKIN]
-    if (specialistRoster.has(SF_SPECIALIST_SKINS.courier)) out.push(SF_SPECIALIST_SKINS.courier)
-    if (residentRoster.length) out.push(residentRoster[0])
-    return out
-  }
+  const donorSlugs = (): string[] => sfDonorSkins(residentRoster, specialistRoster)
   const failedDonors = new Set<string>()
   let emotes: readonly Emote[] = []
+  /** A donor's clips are move names (#1968): the player's pack also holds the emotes; the others yield to it. */
+  function learnDonor(id: string, asset: CharacterAsset): void {
+    if (id === SF_PLAYER_SKIN) emotes = learnEmotes(asset.clips)
+    else if (donorSlugs().includes(id)) learnClips(asset.clips, true)
+  }
 
-  /** Bakes at most one lent clip a frame (1 to 3 ms; a whole pack at once is 7 to 17 ms, a visible hitch). */
   function stepBorrow(): void {
     if (!residentRoster.length && !specialistRoster.size && models.size <= 1) {
       // A standalone prop or partial rig cannot play full-body donor clips.
       const bones = playerAvatarId && playerAvatarId !== SF_PLAYER_SKIN && models.get(playerAvatarId)?.asset.bones
       if (!bones || bones.hips < 0 || bones.leftFoot < 0 || bones.rightFoot < 0) return
     }
-    const slugs = donorSlugs()
-    const donors: CharacterAsset[] = []
-    for (const slug of slugs) {
-      const m = models.get(slug)
-      if (m) donors.push(m.asset)
-      else if (!loading.has(slug) && !failedDonors.has(slug)) void load(slug).catch(() => { failedDonors.add(slug) })
-    }
-    if (!donors.length) return
-    // A clip someone is to play now goes before the slots that may be wanted later, the player's first (#1968). The
-    // player's own pack is the first choice for it: while it may still come, another donor's clip is not taken instead.
-    if (models.has(SF_PLAYER_SKIN) || failedDonors.has(SF_PLAYER_SKIN)) {
-      const player = playerAvatarId ? models.get(playerAvatarId) : undefined
-      let asked = player?.asks.wanted.length ? player : undefined
-      if (!asked) for (const m of models.values()) if (m.asks.wanted.length) { asked = m; break }
-      const name = asked?.asks.wanted.shift()
-      if (asked && name !== undefined) {
-        const had = asked.asset
-        try {
-          asked.asset = lendClip(had, donors, name)
-        } catch (e) {
-          lastError = `lending "${name}" to ${asked.id}: ${e instanceof Error ? e.message : String(e)}`
-        }
-        // Found on no donor it costs a look at a few names: the frame's bake is still to be had.
-        if (asked.asset.clips !== had.clips) return
-      }
-    }
-    let next: GpuCharacterModel | undefined
-    for (const m of models.values()) {
-      // As the player the default skin has every clip of its own but `sit`: without it the driver of a kart stood on
-      // the seat (#1861).
-      const onlySit = m.id === SF_PLAYER_SKIN && playerAvatarId === SF_PLAYER_SKIN
-      if (m.borrowFor !== donors.length) {
-        m.borrowFor = donors.length
-        m.borrowKeys = BORROWED_CLIPS.filter((k) => m.asset.clipAliases[k] === undefined && (!onlySit || k === 'sit') &&
-          (m.needsActions || !ACTION_CLIPS.includes(k)))
-      }
-      if (!m.borrowKeys.length) continue
-      // Service the player and active combatants first, still only one bake a frame.
-      if (m.id === playerAvatarId) { next = m; break }
-      if (!next || (m.needsActions && !next.needsActions)) next = m
-    }
-    const key = next?.borrowKeys.shift()
-    if (!next || key === undefined) return
-    try {
-      next.asset = borrowClips(next.asset, donors, [key])
-    } catch (e) {
-      lastError = `lending ${key} to ${next.id}: ${e instanceof Error ? e.message : String(e)}`
-    }
+    lastError = stepLoans({ models, player: playerAvatarId, donorSlugs: donorSlugs(), loading, failed: failedDonors, load }) ?? lastError
   }
 
   /**
@@ -2018,6 +1969,8 @@ export function createCharacterRenderer(
     setResidentRoster(slugs, specialists = []) {
       residentRoster = slugs
       specialistRoster = new Set(specialists)
+      // One that loaded before it was known for a donor.
+      for (const model of models.values()) learnDonor(model.id, model.asset)
       failedResidentLoads.clear()
       evictedUntil.clear()
     },

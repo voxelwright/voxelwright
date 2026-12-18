@@ -215,7 +215,8 @@ export function emoteWheel(o: {
     get open() { return open },
     choose(on) { if (on) show(false); else close() },
     frame(touch) {
-      if (open && !o.input.live('choosing')) close()
+      // (Knocked down, killed, walked off: the body would refuse the choice, so the wheel goes.)
+      if (open && (!o.input.live('choosing') || !o.ready())) close()
       const hide = !touch || !o.emotes().length || (!open && !o.ready())
       if (panel.hidden !== hide) panel.hidden = hide
     },

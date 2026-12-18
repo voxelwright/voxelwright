@@ -363,7 +363,9 @@ function open(of) {
       const q = Array.isArray(b.frame) && b.frame.length === 4 && b.frame.every(Number.isFinite) ? b.frame : null, long = q ? Math.hypot(...q) : 0
       // The emote their figure is doing, if any: which one, and the number it was started under. The world says whether it is one.
       const emote = Number.isSafeInteger(b.emote?.n) && typeof b.emote.name === 'string' ? { n: b.emote.n, name: text(b.emote.name, 40) } : null
-      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(emote ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
+      // The page's number for this telling, so that one overtaken on the way is known for old.
+      const seq = Number.isSafeInteger(b.seq) ? b.seq : undefined
+      thread.postMessage({ here: { by, name: text(b.name, 24) || by, at: b.at, yaw: b.yaw ?? 0, ...(seq === undefined ? {} : { seq }), ...(emote ? { emote } : {}), ...(long > 1e-6 ? { frame: q.map((v) => Number((v / long).toFixed(4))) } : {}) } })
       send(res, 202, '{}', MIME_TYPES['.json'])
     },
     /** Someone does something a rule offers (rules/hands.mjs): the rule hears it, with what the aim met. */

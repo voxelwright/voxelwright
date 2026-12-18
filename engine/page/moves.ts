@@ -90,20 +90,31 @@ export const NAMED: Record<string, Move> = {
  * the few marks clip names carry. Names come from strangers and are told to everyone, so nothing else gets through.
  */
 const CLIP_NAME = /^[a-z0-9][a-z0-9 _()'&.,+-]{0,39}$/
-/** A name as moves are looked up by: clip names are written `Wave`, named moves `wave`. */
-const folded = (name: string) => name.trim().toLowerCase()
+/** The most characters a name may be sent in, padding and all: it is measured before it is read. */
+const NAME_SENT_MOST = 64
+/**
+ * A move's name as it is looked up, kept and told to others, or null if what was sent is none. Clip names are written
+ * `Wave` and named moves `wave`, so it is trimmed and in lower case. Read it here once, where it comes in, and pass on
+ * what this gives: never what was sent.
+ */
+export function moveName(sent: unknown): string | null {
+  if (typeof sent !== 'string' || sent.length > NAME_SENT_MOST) return null
+  const name = sent.trim().toLowerCase()
+  return CLIP_NAME.test(name) ? name : null
+}
 /** The clips that can be asked for by name, as moves that set no joint of the cell figure: a skinned body plays the clip. */
 const CLIPS = new Map<string, Move>()
 
 /**
  * Makes clips moves that can be asked for by name: the donor pack's, told by the page when it loads the pack and by the
  * world's process from the pack's header. A name already in `NAMED` keeps its own move, and the skinned body still
- * plays the clip of that name.
+ * plays the clip of that name. `yields`: these are another donor's, so a name already learnt stays as it was (the
+ * player's pack is the first to lend).
  */
-export function learnClips(clips: readonly { readonly name: string; readonly duration: number; readonly loop?: boolean }[]): void {
+export function learnClips(clips: readonly { readonly name: string; readonly duration: number; readonly loop?: boolean }[], yields = false): void {
   for (const c of clips) {
-    const name = folded(c.name)
-    if (!CLIP_NAME.test(name) || !Number.isFinite(c.duration)) continue
+    const name = moveName(c.name)
+    if (name === null || !Number.isFinite(c.duration) || (yields && CLIPS.has(name))) continue
     CLIPS.set(name, { keys: [{ t: 0 }, { t: Math.max(0.05, Math.min(LONGEST, c.duration)) }], loop: c.loop === true })
   }
 }
@@ -111,18 +122,18 @@ export function learnClips(clips: readonly { readonly name: string; readonly dur
 /** How long a move is: to its last key. */
 export const lengthOf = (move: Move) => Math.max(0.05, move.keys[move.keys.length - 1].t)
 /** How long the clip of this name is (seconds), or undefined where no clip has it. A name in `NAMED` can have a clip too, and the two are seldom as long as each other. */
-export const clipLengthOf = (name: string): number | undefined => { const clip = CLIPS.get(folded(name)); return clip && lengthOf(clip) }
+export const clipLengthOf = (name: string): number | undefined => { const clip = CLIPS.get(moveName(name) ?? ''); return clip && lengthOf(clip) }
 
 /**
- * A move as it may be played, from what someone sent: a name of one that has one (`NAMED`, or a clip of the donor
+ * A move as it may be played, from what someone sent: a name of one that has one (`NAMED`, or a clip of a donor
  * pack), or keys. Null if it is neither. This is the one place that says what is a move's name.
  * Whatever is sent is read as from a stranger: only the joints there are, each within what a joint can do, no more
  * keys than a move may have, in order of time.
  */
 export function moveOf(from: unknown): Move | null {
   if (typeof from === 'string') {
-    const name = folded(from)
-    return Object.hasOwn(NAMED, name) ? NAMED[name] : CLIPS.get(name) ?? null
+    const name = moveName(from)
+    return name === null ? null : Object.hasOwn(NAMED, name) ? NAMED[name] : CLIPS.get(name) ?? null
   }
   if (!from || typeof from !== 'object') return null
   const f = from as { keys?: unknown; loop?: unknown; hold?: unknown }

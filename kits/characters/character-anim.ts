@@ -445,7 +445,7 @@ export function exactClipIndex(asset: CharacterAsset, query: string): number {
   if (!q) return -1
   const exact = asset.clipNameLookup?.get(q)
   if (exact !== undefined) return exact
-  const alias = asset.clipAliases[q as CanonicalClipKey]
+  const alias = Object.hasOwn(asset.clipAliases, q) ? asset.clipAliases[q as CanonicalClipKey] : undefined
   if (alias !== undefined) return alias
   for (const [key, idx] of Object.entries(asset.clipAliases)) {
     if (key.toLowerCase() === q && idx !== undefined) return idx
@@ -504,6 +504,7 @@ function holdSidearm(inst: CharacterAnimInstance, weight: number): void {
 
 const GRAPH_DEPS: AnimGraphDeps = {
   findClipIndex,
+  exactClipIndex,
   gaitRate,
   maxWalkPace,
   timeAtGaitPhase,

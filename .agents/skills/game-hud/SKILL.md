@@ -50,7 +50,7 @@ icon-led thumb controls bottom-right, and suppresses the redundant floating `Fly
   Drift is not lit at rest (#255); held, it shows pressed. `test/mobile-hud-craft.mjs` holds the rows.
 - **The emote wheel (#1968, `engine/page/play-hud/emote-wheel.ts`):** a second wheel on the same hardware (`radial.ts`),
   held on J at a desk. By touch its `44×44` lens ends the top row on foot, left of Radio, and is there only while the
-  body is free to do an emote (rule 8). It and the weapon wheel put each other away. No pad button opens it yet.
+  body is free to do an emote (rule 8): standing, so not while the thumb stick is pushed. An open wheel closes when the body stops being free (walking, a knockdown, death). It and the weapon wheel put each other away. No pad button opens it yet.
 - **Touch lenses (#1333):** every touch key is a clear box the size of its hit area with a `.hud-lens` child painted
   as the octagon (clip-path, backdrop blur, a hairline rim of gradients), never a clip-path on the key, so corners
   still take a thumb. No opacity under 1 on a key or its ancestors (it cuts the backdrop blur off): dim the key's
