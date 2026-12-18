@@ -13,6 +13,7 @@ import type { EngineFrame } from '../../../../../engine/page/feature-registry.ts
 import type { Edit } from '../../../../../engine/page/edits.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { introBeats } from '../intro/beats.ts'
 import { introPlant } from '../intro/plant.ts'
 import { chaseRoadName } from '../intro/road-name.ts'
 import { BLOCK_NEAR_M, BLOCK_STAGE_M, CITY_COP_MS, FOLLOW_M, HANDOVER_M, LOST_S, M, PACK, PACK_TOP, POLICE_LIVERY, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes } from '../intro/chase.ts'
@@ -157,7 +158,11 @@ let heldAt = -Infinity
 let leftFor = 0, backFrom = -1, left = false, lost = 0, wreckAt = -1, wreckNear = false, held = false, starting = false, jumping = 0, lastSpeed = NaN, headway = { s: 0, at: 0 }
 const pose = new Float64Array(5)
 
-const log = (kind: string, note?: string) => { events.push({ t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }) }
+const log = (kind: string, note?: string) => {
+  const event: IntroEvent = { t: +clock.toFixed(2), kind, s: Math.round(fix.s / M), ...(note ? { note } : {}) }
+  events.push(event)
+  introBeats.emit(event)
+}
 
 /** Names the route's road on the location label (on the route, in `pursuit` and `chase`), or lets it go (''). */
 function nameRoad(name: string): void {
@@ -374,7 +379,7 @@ function stepPack(street: IntroStreet): void {
       street.pace(c.id, k3Speed)
       continue
     }
-    // A search continues on the last line the Hawks saw. Never feed them a
+    // A search continues on the last line the police saw. Never feed them a
     // new position through a building or when they have lost the car.
     if (left && run && !run.seen) {
       if (c.aimed !== -1) {
@@ -451,7 +456,7 @@ function escape(street: IntroStreet): void {
   }
 }
 
-// The first straight has to be clear for the driver and the crossing Hawk.
+// The first straight has to be clear for the driver and the crossing cruiser.
 // Hold only the outbound lanes. Side streets and the next blocks stay live.
 const fremont = [
   { x: 53325.9, z: 67467.3 }, { x: 53262.8, z: 67404.5 },
@@ -461,7 +466,7 @@ const straight = fremont.flatMap(p => [p.x * M, p.z * M])
 
 // A third patrol car noses across the bottom of the ramp. Its starting
 // point is on a straight, so both the light bar and the open lane are visible.
-function stageHawk(street: IntroStreet, init: IntroInit) {
+function stageCutoff(street: IntroStreet, init: IntroInit) {
   if (blockCars.length || fix.s < route.length - 37 * M) return
   // Across the first two of five lanes on Fremont toward the Financial District.
   const x = 532622, z = 674132
@@ -513,7 +518,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
           held = street.holdLine([...ahead.line, ...straight], [...ahead.layers, 0, 0, 0, 0]).length > 0
         } else held = street.holdLine(ahead.line, ahead.layers).length > 0
       }
-      stageHawk(street, init)
+      stageCutoff(street, init)
       // The deck curves back over local streets. A projected coordinate
       // alone, especially one on the outbound freeway, is not a city exit.
       missedFor = fix.d > 42 * M ? missedFor + dt : 0
