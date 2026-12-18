@@ -112,11 +112,38 @@ try {
 
     registry.markLoaderDismissed(device)
     const before = registry.getPipelineRegistrySnapshot(device).undrawnLabels
+    let frames = 0, sweeping = true
+    const count = () => { frames++; if (sweeping) requestAnimationFrame(count) }
+    requestAnimationFrame(count)
     const swept = await registry.warmUndrawnPipelines(device)
+    sweeping = false
     const after = registry.getPipelineRegistrySnapshot(device)
+
+    // A warm draw that fails (a binding larger than the sweep's scratch, undeclared) leaves the first use still counted.
+    const big = device.createShaderModule({ code: `
+      @group(0) @binding(0) var<storage, read> a: array<vec4f, 327680>;
+      @group(0) @binding(1) var<storage, read_write> b: array<vec4f>;
+      @compute @workgroup_size(1) fn main() { b[0] = a[0]; }` })
+    const oversized = await registry.createComputePipelineAsync(device, {
+      label: 'sweep-test oversized',
+      layout: device.createPipelineLayout({ bindGroupLayouts: [device.createBindGroupLayout({ entries: [
+        { binding: 0, visibility: C, buffer: { type: 'read-only-storage' } },
+        { binding: 1, visibility: C, buffer: { type: 'storage' } },
+      ] })] }),
+      compute: { module: big, entryPoint: 'main' },
+    }, { warmPhase: 'lazy' })
+    const failing = await registry.warmUndrawnPipelines(device)
+    const stillListed = registry.getPipelineRegistrySnapshot(device).undrawnLabels.includes('sweep-test oversized')
+    const encoder = device.createCommandEncoder()
+    const pass = encoder.beginComputePass()
+    pass.setPipeline(oversized)
+    pass.end()
+    device.queue.submit([encoder.finish()])
+    const counted = registry.getPipelineRegistrySnapshot(device).coldDrawLabels.includes('sweep-test oversized')
     return {
       made: made.length, failed, before: before.length,
       drawn: swept.drawn, errors: swept.errors, undrawn: after.undrawnLabels, cold: after.coldDrawLabels, uncaptured,
+      frames, failing: failing.errors, stillListed, counted,
     }
   })
 
@@ -126,6 +153,9 @@ try {
   expect('both synthetic pipelines are drawn', ['sweep-test compute', 'sweep-test render'].every((label) => r.drawn.includes(label)), r.drawn.join(', '))
   expect('what stays undrawn is only the layout-auto ones', r.drawn.length + r.undrawn.length === r.before && r.undrawn.every((label) => label === '(unlabeled-compute)'), `${r.undrawn.length} left: ${r.undrawn.join(', ')}`)
   expect('a warm draw in play is no cold draw', r.cold.length === 0, r.cold.join(', ') || 'none')
+  expect('frames are drawn during a sweep in play', r.frames >= r.drawn.length / 2, `${r.frames} frames over ${r.drawn.length} warm draws`)
+  expect('a failed warm draw is reported, stays listed and counts at its first use',
+    r.failing.length === 1 && r.stillListed && r.counted, `${r.failing.length} error(s), listed ${r.stillListed}, counted ${r.counted}`)
 } finally {
   await finish('warm sweep')
 }
