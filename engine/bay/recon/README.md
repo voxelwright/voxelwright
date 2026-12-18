@@ -273,6 +273,18 @@ train.py read $OUT/final-base.pt STORE FOLDER ANSWERS.npz                     # 
 
 `train.py` without a command lists them all, and `IDEAS` in it says what each change does. `real.py blank FOLDER` cuts sheets of walls without a label, for `teach`.
 
+**On Colab or on this PC.** The commands are the same. On Colab, torch and transformers are what the machine ships and `train.py` runs straight. On this PC (RTX 4090, shared) they run from `~/.village/engine/bay/recon-1867/venv-torch` (how to make it: the [facade-evidence skill](../../../.agents/skills/facade-evidence/SKILL.md)), every GPU job goes through `engine/heavy.mjs gpu` and stays under five minutes, and a training runs as `train_here.py`, which takes `run`'s arguments:
+
+```sh
+export HF_HOME=~/.cache/vw-1867-staging/trainhere/hf       # DINOv2's weights (Apache-2.0, no account)
+T=~/.village/engine/bay/recon-1867/venv-torch/bin/python
+CUDA_VISIBLE_DEVICES= $T train.py features STORE --made FOLDER --real FOLDER --pictures     # CPU, once STORE/basis.pt is there
+$T train_here.py STORE OUT tune:0 --always eighth-E09,jones-E01 --steps 600 240 --together ...
+node ../../../heavy.mjs gpu --label vw1867-train -- env HF_HOME=$HF_HOME $T train.py read $OUT/tune-0-E01.pt STORE FOLDER ANSWERS.npz
+```
+
+`train_here.py` queues one job after another. Each trains for 3.5 minutes (`--minutes`), saves the whole state in `OUT/keep` (weights in full precision, optimizer, schedule, random number states) and gives the card back. Stopping it loses nothing: the same command goes on. A job waits its turn in the machine's queue, so the wall-clock time of a training depends on who else is on the card. `VW_HALF=float16` reads and trains in the precision of a T4; without it the 4090 uses bfloat16.
+
 **A wall as whole things** (`learn/things.py`, December 16, 2026). This is the form, what it can hold, what it is taught from, and what a net that places things came to.
 
 *The form.* A wall is a list of things with a layer of cells under them. A thing is one row of whole numbers: what it is (window, door, opening, shutter, awning, grille, sign), its box, the kind and depth of its fill, an arch at its head or foot, a lean or a slant, its rim and where its bars stand in an upper and a lower part, its casing at each side, and the group it is part of. A group draws nothing: a shopfront or an entry is the things in it. A bay is not a thing, since the wall line already turns there (`turn`). Painting goes casings first, then insides, what hides last. A thing covers its place completely, so the layer cannot mend what a thing says wrongly. Cornices, hoods, bands, panels and steps stay in the layer. `paint` makes the sheet's `kind`, `out` and the owner of each cell; `read` goes back. No number in it says what a house is like.

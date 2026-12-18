@@ -41,6 +41,8 @@ VIEWS, BATCH, STEPS = 6, 4, 1200
 FAR = 12.                       # cells: depth beyond this counts no more
 GPU = 'cuda'
 HALF = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.get_device_capability()[0] >= 8 else torch.float16      # a T4 only pretends to know the first
+if os.environ.get('VW_HALF'):       # float16 reads and trains on another card as a T4 did
+    HALF = {'float16': torch.float16, 'bfloat16': torch.bfloat16}[os.environ['VW_HALF']]
 HANDS = 2
 FRONTS = 'E01', 'W02', 'W03', 'W08'
 NEIGHBOUR = {'W02': 'W03', 'W03': 'W02'}        # whose own pictures may show the other through its party walls

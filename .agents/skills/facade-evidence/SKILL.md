@@ -1,6 +1,6 @@
 ---
 name: facade-evidence
-description: "How Voxelwright reads Mapillary panoramas as evidence for each San Francisco building's facade parameters (wall colour, material, window share, storefront, awning) with local models (PyTorch, Hugging Face transformers, UperNet ConvNeXt ADE20K, SigLIP), and how those records reach the bake (engine/bay/facade_evidence.py, evidence_tile.py, #450); also the OWLv2 window detector of the street reconstruction (engine/bay/recon/detect.py, #1867). Versions, licences, the venv, measured speeds, what the models can and cannot see, and the trust test. Load before changing the segmentation or classifier, measuring more buildings, or reading the records from a new rule."
+description: "How Voxelwright reads Mapillary panoramas as evidence for each San Francisco building's facade parameters (wall colour, material, window share, storefront, awning) with local models (PyTorch, Hugging Face transformers, UperNet ConvNeXt ADE20K, SigLIP), and how those records reach the bake (engine/bay/facade_evidence.py, evidence_tile.py, #450); also the OWLv2 window detector of the street reconstruction (engine/bay/recon/detect.py, #1867) and the training of its wall reader on the DINOv2 backbone, on Colab or on knz-omarchy (engine/bay/recon/learn, its venv-torch). Versions, licences, the venv, measured speeds, what the models can and cannot see, and the trust test. Load before changing the segmentation or classifier, training or reading with the wall reader, measuring more buildings, or reading the records from a new rule."
 ---
 
 # Facade evidence: models that read the photographs
@@ -177,6 +177,30 @@ Valencia Street, in views unrolled at 2 cm a pixel. Both models are open-vocabul
   sheared, it missed dark foliage.
 - SAM 3 and 3.1 were not tried: the weights need the owner to accept a licence and hold a token.
 - A small model trained on drawn fronts was not tried either. Nothing here says whether it would do better.
+
+## Training the wall reader on knz-omarchy (#1867, December 18, 2026)
+
+`engine/bay/recon/learn/train.py` (`read`, `run`) and `train_here.py`. Until this day every run was on Colab.
+
+A venv of its own beside the reconstruction's `venv`, which stays without torch. To make it from nothing:
+
+```sh
+cd ~/.village/engine/bay/recon-1867
+uv venv venv-torch --python 3.13
+uv pip freeze -p venv/bin/python > /tmp/base.txt      # or: certifi laspy lazrs numpy opencv-python-headless pillow pyproj scipy shapely tifffile
+uv pip install -p venv-torch/bin/python -r /tmp/base.txt torch==2.15.0 transformers==5.23.0
+node ~/voxelwright/engine/heavy.mjs gpu -- $PWD/venv-torch/bin/python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name())"
+HF_HOME=~/.cache/vw-1867-staging/trainhere/hf venv-torch/bin/python -c "from huggingface_hub import snapshot_download as s; s('facebook/dinov2-with-registers-base', revision='a1d738ccfa7ae170945f210395d99dde8adb1805')"
+```
+
+- Python 3.13.18, torch 2.15.0 (PyPI's Linux build, with its CUDA libraries and triton 3.9.0 for `torch.compile`),
+  transformers 5.23.0, driver 620.85.02. Colab's logs do not name its versions, so these are the ones above.
+- `facebook/dinov2-with-registers-base` @ `a1d738cc`, Apache-2.0, anonymous download.
+- The 4090 (capability 8.9) computes in bfloat16, a T4 in float16. `VW_HALF=float16` does as the T4 did.
+- The card is shared: only through `engine/heavy.mjs gpu`, jobs under five minutes. A step that does not touch the card
+  (`features --pictures`, scoring) runs with `CUDA_VISIBLE_DEVICES=`.
+- A stopped training goes on from `OUT/keep`: weights whole (the saved `.pt` halve them), AdamW, the schedule, the
+  scaler and both random number states. `test_train_here.py` cuts a small run and compares it with whole ones.
 
 ## Refresh when
 

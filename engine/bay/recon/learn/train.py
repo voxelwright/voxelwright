@@ -8,6 +8,7 @@ things pasted in front. A small net over them is then trained. Needs a GPU, torc
     train.py run STORE OUT IDEA[+IDEA...][:SEED] ...      # each labelled front read by a net that never saw it; answers, weights, scores
     train.py vote STORE OUT NAME RUN ...                  # runs already in OUT (base-0 base-1 ...) read each wall together, and its mirror image
     train.py final STORE OUT IDEA[:SEED]                  # trained on every labelled front, for walls nobody has read
+    train_here.py STORE OUT IDEA ...                      # `run`, on a shared GPU: queued jobs of a few minutes, one after another
     train.py read WEIGHTS.pt STORE FOLDER OUT.npz         # answers for the sheets in FOLDER
     train.py bars ANSWERS.npz OUT.npz                     # the answers with the window bars the net could not place; no GPU
     train.py table OUT                                    # the scores of every run in OUT, as a table
@@ -549,6 +550,20 @@ if torch:
         return lms ** (1 / 3) @ torch.tensor([[.2104542553, .7936177850, -.0040720468], [1.9779984951, -2.4285922050, .4505937099], [.0259040371, .7827717662, -.8086757660]], device=rgb.device).T
 
     # training ----------------------------------------------------------------------------------------------------------
+    class Pause(Exception):
+        """A training stopped by the clock, its state on disk. The same command goes on with it."""
+
+    class Keep:
+        """Where a run that may be stopped keeps its state, and when it must stop: at a time, or (for the test) after so many
+        steps of one net."""
+
+        def __init__(self, folder, seconds=None, steps=None):
+            self.folder, self.stop, self.steps = pathlib.Path(folder), time.time() + seconds if seconds else math.inf, steps
+            self.folder.mkdir(parents=True, exist_ok=True)
+
+        def due(self, done):
+            return time.time() > self.stop or (self.steps is not None and done >= self.steps)
+
     def tell(b, r):
         """Part of the answer, as the rounds of `answer` would have it: none of it half the time, some of it wrong."""
         kind = b['kind'].long()
@@ -608,9 +623,10 @@ if torch:
             e = e + .2 * (F.cross_entropy(each.float(), true, reduction='none') * k).sum() / k.sum().clamp(min=1)
         return e
 
-    def train(parts, blank, ideas, seed, steps, eye=None, start=None):
+    def train(parts, blank, ideas, seed, steps, eye=None, start=None, keep=None, at=None):
         """`parts` take turns in a batch. Returns the net and the running average of its weights. With `start`, the nets a run
-        before this one ended with, it goes on from there at half the rate; `eye` carries its own blocks on."""
+        before this one ended with, it goes on from there at half the rate; `eye` carries its own blocks on. With `keep`, the
+        whole state goes to its file `at` when the time is up, and a later call with the same arguments goes on from it."""
         torch.manual_seed(seed)
         net = Reader(ideas).to(GPU)
         mean = Reader(ideas).to(GPU).eval().requires_grad_(False)
@@ -643,7 +659,22 @@ if torch:
         scale = torch.amp.GradScaler(GPU, enabled=P.HALF == torch.float16)
         hands, ahead, curve, r = ThreadPoolExecutor(4), [], [], np.random.default_rng(seed)
         up = lambda b: {k: q.to(GPU, non_blocking=True) for k, q in b.items()}
-        for n in range(steps):
+        begin, at = 0, keep and keep.folder / f'{at}.ckpt'
+        if at and at.exists():          # after every net is built: building draws numbers too
+            s = torch.load(at, map_location='cpu', weights_only=False)
+            net.load_state_dict(s['net'])
+            mean.load_state_dict(s['mean'])
+            opt.load_state_dict(s['opt'])
+            plan.load_state_dict(s['plan'])
+            if s['scale']:
+                scale.load_state_dict(s['scale'])
+            if eye:
+                eye.top.load_state_dict(s['top'])
+            torch.set_rng_state(s['torch'])
+            torch.cuda.set_rng_state(s['cuda'])
+            r.bit_generator.state, curve, begin = s['numpy'], s['curve'], s['step']
+            print(f'goes on at step {begin} of {steps}', flush=True)
+        for n in range(begin, steps):
             while len(ahead) < 8 and n + len(ahead) < steps:
                 ahead.append(hands.submit(draw, n + len(ahead)))
             b, free = ahead.pop(0).result()
@@ -682,7 +713,17 @@ if torch:
                 curve.append(float(e.detach()))
             if n % 100 == 99:
                 print(f'step {n + 1} of {steps}', flush=True)
+            if at and n + 1 < steps and keep.due(n + 1 - begin):
+                torch.save({'step': n + 1, 'net': net.state_dict(), 'mean': mean.state_dict(), 'opt': opt.state_dict(), 'plan': plan.state_dict(), 'scale': scale.state_dict(),
+                            'top': eye and eye.top.state_dict(), 'torch': torch.get_rng_state(), 'cuda': torch.cuda.get_rng_state(), 'numpy': r.bit_generator.state,
+                            'curve': curve}, at.with_suffix('.part'))
+                at.with_suffix('.part').replace(at)
+                hands.shutdown(cancel_futures=True)
+                print(f'paused at step {n + 1} of {steps}', flush=True)
+                raise Pause
         hands.shutdown()
+        if at:
+            at.unlink(missing_ok=True)
         return net.eval(), mean, curve
 
     @torch.no_grad()
@@ -764,35 +805,51 @@ if torch:
             sys.exit('align uses the depth that shift finds: ask for shift+align')
         return ideas, int(seed or 0), STEPS * (3 if 'long' in ideas else 1)
 
-    def run(store, out, jobs, together=(), always=(), begun=None, lengths=(STEPS, AFTER)):
+    def run(store, out, jobs, together=(), always=(), begun=None, lengths=(STEPS, AFTER), only=(), keep=None):
         """With `always`, one net first learns from the made-up sheets and the labelled walls of those fronts, which no fold reads,
-        and every fold goes on from it for a few steps more: a third of the time of starting each fold anew."""
+        and every fold goes on from it for a few steps more: a third of the time of starting each fold anew. `only` names the folds
+        to run, each by its first front. With `keep`, what is already in OUT is not made again."""
         real, made, blank = (names(store, q) for q in ('real', 'made', 'blank'))
         out.mkdir(parents=True, exist_ok=True)
         for job in jobs:
             ideas, dice, steps = setting(job)
             steps = steps * lengths[0] // STEPS
             begin = out / f'{begun}-{dice}-start.pt' if begun else None          # every seed from the start of its own seed
+            if keep and not begin and (out / f'{job.replace(":", "-")}-start.pt').exists():
+                begin = out / f'{job.replace(":", "-")}-start.pt'
             held = [n for n in made if seed(n) in HELD and n[0].isdigit()]         # those of the first batch, so rows stay comparable
             walls = {s['name']: s for s in Walls(store, 'real', real, ideas=ideas).s + Walls(store, 'made', held, ideas=ideas).s}
             title, t, scores, found, start, shared = job.replace(':', '-'), time.time(), ({}, {}), ({}, {}), None, None
             fresh = lambda: Eye(torch.load(store / 'basis.pt', map_location=GPU)) if 'tune' in ideas else None
+            if keep:        # folds an earlier job of this run finished
+                for q, end in enumerate(('', '-mean')):
+                    if (out / f'{title}{end}.json').exists():
+                        scores[q].update(json.loads((out / f'{title}{end}.json').read_text()))
+                        with np.load(out / f'{title}{end}.npz') as f:
+                            for key in f.files:
+                                n, k = key.rsplit('/', 1)
+                                found[q].setdefault(n, {})[k] = f[key]
             if begin:
                 before = torch.load(begin, map_location=GPU)
-                start, shared = tuple({k: q.float() if q.is_floating_point() else q for k, q in before[w].items()} for w in ('net', 'mean')), before.get('eye', {}).get('top')
+                start, shared = tuple({k: q.float() if q.is_floating_point() else q for k, q in before[w].items()} for w in ('net', 'mean')), before.get('top', before.get('eye', {}).get('top'))
             elif always:
                 eye = fresh()
                 parts = [Walls(store, 'made', [n for n in made if seed(n) not in HELD], ideas=ideas), Walls(store, 'real', [n for n in real if front(n) in always], ideas=ideas)]
-                net, mean, curve = train(parts, None, ideas, dice, steps, eye)
+                net, mean, curve = train(parts, None, ideas, dice, steps, eye, keep=keep, at=f'{title}-start')
                 start, shared = (net.state_dict(), mean.state_dict()), eye and {k: q.clone() for k, q in eye.top.state_dict().items()}
-                torch.save({'ideas': ideas, 'test': [], 'net': start[0], 'mean': start[1]} | ({'eye': eye.kept()} if eye else {}), out / f'{title}-start.pt')
+                torch.save({'ideas': ideas, 'test': [], 'net': start[0], 'mean': start[1]} | ({'eye': eye.kept()} if eye else {}) | ({'top': shared} if eye and keep else {}), out / f'{title}-start.pt')
+                # `top` whole: `kept` halves it, and a later job must go on from what a run in one piece would
                 print(job, f'start {time.time() - t:.0f} s, loss', [round(float(np.mean(q)), 2) for q in np.array_split(curve, 6)], flush=True)
             for n, (f, test, others, synth) in enumerate([(('all',), real, [], [n for n in made if seed(n) not in HELD])] if 'made' in ideas else folds(real, made, together=together, always=always)):
+                if only and f[0] not in only or keep and all(q in scores[0] for q in test):
+                    continue
+                if keep and time.time() > keep.stop - 60:      # not worth building a net for
+                    raise Pause
                 parts = [Walls(store, 'made', synth, ideas=ideas)] + ([Walls(store, 'real', others, f, ideas=ideas)] if others else [])
                 eye = fresh()
                 if shared:
                     eye.top.load_state_dict(shared)
-                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, dice, lengths[1] if start else steps, eye, start)
+                net, mean, curve = train(parts, Walls(store, 'blank', blank) if 'teach' in ideas else None, ideas, dice, lengths[1] if start else steps, eye, start, keep, f'{title}-{f[0]}')
                 took = time.time() - t
                 todo = test + (held if n == 0 else [])         # one net is enough for the made-up ones
                 if eye:
@@ -852,6 +909,9 @@ def main():
     q.add_argument('--always', default='', help='fronts trained on in every fold and never read, as eighth-E09,jones-E01: all folds then share one start')
     q.add_argument('--steps', type=int, nargs=2, default=[STEPS, AFTER], help='of a net begun anew (or of the shared start), and of a fold that goes on from a start')
     q.add_argument('--begun', help='with --always: go on from the start an earlier run in OUT made, named by its ideas, as tune')
+    q.add_argument('--only', nargs='+', default=[], help='only these folds, each by its first front')
+    q.add_argument('--keep', help='a folder for the state of the run: it can be stopped by --minutes and the same command goes on')
+    q.add_argument('--minutes', type=float, help='with --keep: stop after this long, leaving `paused` in the folder')
     q.add_argument('jobs', nargs='+', help='; '.join(f'{k}: {v}' for k, v in IDEAS.items()))
     q = sub.add_parser('vote')
     q.add_argument('store', type=pathlib.Path)
@@ -888,7 +948,13 @@ def main():
         parts = [(q, getattr(a, q)) for q in ('real', 'made', 'blank') if getattr(a, q)]
         features_fine(a.store, parts) if a.fine else pictures(a.store, parts) if a.pictures else features(a.store, parts, a.occluders, a.copies)
     elif a.what == 'run':
-        run(a.store, a.out, a.jobs, [g.split(',') for g in a.together], [f for f in a.always.split(',') if f], a.begun, a.steps)
+        keep = Keep(a.keep, a.minutes and a.minutes * 60) if a.keep else None
+        if keep:
+            (keep.folder / 'paused').unlink(missing_ok=True)
+        try:
+            run(a.store, a.out, a.jobs, [g.split(',') for g in a.together], [f for f in a.always.split(',') if f], a.begun, a.steps, a.only, keep)
+        except Pause:
+            (keep.folder / 'paused').touch()
     elif a.what == 'vote':
         vote(a.store, a.out, a.title, a.runs)
     elif a.what == 'final':
