@@ -132,7 +132,7 @@ await check("a rule's one-shot played through frees the body, and does not come 
   assert.equal(who.frame().moveName, 'shrug')
   await wait(120)
   who.frame()
-  // Taken away and set again, a rule numbers it from one again (world.mjs `limbs`): it plays.
+  // Taken away and set again, the same number and name: it plays.
   who.me.limbs = {}
   who.frame()
   who.me.limbs = { move: { n: 2, name: 'shrug' } }
