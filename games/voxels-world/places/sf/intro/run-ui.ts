@@ -19,7 +19,7 @@ export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: I
   if (run.scene === 'garage') return ['Mack’s Bay 2', 'Pull into Avenue Body Shop']
   if (!run.seen && (run.lost === 0 || run.lost >= CLEAR_S)) return ['Out of sight', 'Stay low until the sweep passes']
   if (run.lost > 0) return ['Evading', 'Stay hidden  ·  ' + Math.max(1, Math.ceil(CLEAR_S - run.lost)) + ' s']
-  return ['Break line of sight', 'Lose the Hawks in the alleys']
+  return ['Break line of sight', 'Lose the cops in the alleys']
 }
 
 export function openingHud(hud: Hud, device: () => InputDevice, sound: () => Sound | null, skip: () => void) {

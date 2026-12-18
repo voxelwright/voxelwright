@@ -30,7 +30,7 @@ const speech = {
   bridges: "Honestly? Don't sweat it. Nothing's worth seeing past the toll booths anyway—bridge grid's been dead all week.",
   offer: "Here, you'll need this—had a customer for it, but they will not be picking it up. Take your pick.",
   keys: 'Solid choice. Keys are in it, plates are clean—for now.',
-  heat: "One more thing before you hit the street. If the Hawks clock you again, you can come into the shop anytime and I'll help you lose the heat—scrub the transponder, swap the tags. Just make sure you're not followed. I don't need them tearing my bay apart.",
+  heat: "One more thing before you hit the street. If the cops clock you again, you can come into the shop anytime and I'll help you lose the heat—scrub the transponder, swap the tags. Just make sure you're not followed. I don't need them tearing my bay apart.",
 }
 
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))

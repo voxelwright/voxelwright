@@ -17,7 +17,7 @@ export const STARTERS = {
   hoshi_wrt: { name: 'Hoshi WRT', color: 'Blue', colour: '#1851db', spec: 'Rally blue · AWD',
     bark: 'Hoshi WRT. All-wheel grip, eats San Francisco hills for breakfast. Built for tight corners and bad decisions.' },
   valor_duelist: { name: 'Valor Duelist', color: 'Red', colour: '#ffc51b', spec: 'Yellow · V8',
-    bark: "Valor Duelist. Loud, heavy, sideways at thirty. If you want to shove a Hawk through a barrier, that's your hammer." },
+    bark: "Valor Duelist. Loud, heavy, sideways at thirty. If you want to shove a cruiser through a barrier, that's your hammer." },
   saloon: { name: 'Marconi 3', color: 'Red', colour: '#bc1537', spec: 'Crimson · EV',
     bark: 'Marconi 3. Instant torque, whisper quiet. Slip past a patrol car before they even hear you roll.' },
 } as const

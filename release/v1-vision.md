@@ -198,7 +198,7 @@ Serves as both the **vertical-slice hook** (puts the player straight into high-e
 
 Open in motion at dawn, westbound on the Bay Bridge. Give the player the wheel at 95 mph in a pearl-orange Toro Furia 6.0 with two Caliber Hawks behind. Dispatch and Unit 14 reveal the flagged Oakland Core as the player steers past a breakable barricade. Take the downtown exit to Fremont Street. This supersedes the chase down 101 South.
 
-On the streets, a third Hawk cuts in. Mack calls about boost, Unit 22 reacts, and the player can break sight in side streets. After a clean escape, guide the Toro into Mack’s Bay 2. End Act 0 there. Recovery lines accompany a quick retry after a wreck or containment. Returning players go straight to free roam. The garage story, identity and starter selection belong to later acts.
+On the streets, a third cruiser cuts in. Mack calls about boost, Unit 22 reacts, and the player can break sight in side streets. After a clean escape, guide the Toro into Mack’s Bay 2. End Act 0 there. Recovery lines accompany a quick retry after a wreck or containment. Returning players go straight to free roam. The garage story, identity and starter selection belong to later acts.
 
 Use the owner’s concept art for lighting, framing and mood. Frame the orange car between two distinct cruisers against a warm skyline and a cool dawn sky. Carry the contrast through blue-white exhaust downtown, moving light across a quiet side street and the glow beneath Bay 2’s partly raised shutter. Follow the final script for the time, route, vehicles and action when the illustrations differ.
 
@@ -207,13 +207,19 @@ Use the owner’s concept art for lighting, framing and mood. Frame the orange c
 5. **The Blueprint Core.** Crossing the threshold in the delivered Toro brings the heavy shutter down and cuts the street noise. Close in on Mack, a fully animated member of the city cast. He circles the smoking car, whistles and opens the frunk. Under the liner he finds a humming cyan-and-gold module. Nobody seals two bridges over a V12. Mack locks the Core in a metal case. The buyer needs time to work out what it is and how to switch it on. Mack asks the driver’s name.
 6. **A clean pass.** Pan to the workbench terminal. Its fictional San Francisco Citizen ID registry lets the player type a local alias and cycle through the packed Style C faces with a live photo. Print the pass, chime and show “Hash queued — Propagating…”. Mack greets the player by name and explains the bridge checks and the dead grid. This is local game fiction. It needs no personal information, account identity or outside lookup.
 7. **One set of keys.** Show the three choices together and let the player inspect each car in the sunlit bay. The Hoshi WRT is rally blue with all-wheel grip, the Valor Duelist is a yellow muscle coupe, and the Marconi 3 is a crimson electric sedan. Mack describes each. Only a confirmed, ready car earns the gift. Keep the identity, keys and paint together across visits. Replaying must preserve existing cars, rewards, money and free test drives.
-8. **Losing heat.** Seat the player in their choice. The shutter rolls up into cool San Francisco daylight. Mack offers to scrub the transponder and swap tags if the Hawks lose sight first. Make the shop available for normal service again after the car drives out.
+8. **Losing heat.** Seat the player in their choice. The shutter rolls up into cool San Francisco daylight. Mack offers to scrub the transponder and swap tags if the police lose sight first. Make the shop available for normal service again after the car drives out.
 
 ### Final script, Act 2 — Valet and free roam (#1086, December 12)
 
 9. **Company benefits.** After the player drives out and spends about three seconds driving on the street, chime and slide up Mack’s message in BayOS. His gift keeps the player from getting stuck. He warns them to stay off the bridges until he calls. **Install Valet app** must install the working app. Confirm with a chime and “Valet installed — Summon your ride anywhere”, then “Intro complete — Welcome to San Francisco”. Leave the driver in North Beach, free to explore without accepting a job. The buyer and the Core remain a mystery.
 
 An interruption resumes at the last safe step, including an unconfirmed choice or a stowed message. Existing players skip the opening silently. Keep their previous progress and restore the saved face, car and installed Valet. A deliberate replay can try another face and car without awarding another starter. Keep **Skip** and the bridge retries available.
+
+### Intro uplift (owner, December 18, #1972)
+
+- **Plain words for police.** Characters and the HUD say cops, police, units or cruisers. "Hawk" is only the cruiser's model name, the Caliber Hawk, never slang for officers.
+- **Make the chase far more engaging, inside the scripts above:** police that can catch and stop the player, several escalating beats on the bridge instead of one, destruction as the star downtown (a drop on a pursuer, a smash-through shortcut, a hill-crest jump), a retry from the last beat instead of from the bridge, recorded or generated voices and a score that follows the scene instead of the browser's speech, authored camera and slow motion at the big moments, a garage scene the player acts in, and a result card with a reason to run it again.
+- **Two script changes on trial, each behind a switch until the owner has played it:** the Core visibly does something once during the chase (it prints a way through out of cells) while staying a mystery, and Act 0 ends on a run for Mack's closing shutter instead of a wait and an unpursued drive.
 
 ---
 
@@ -302,6 +308,8 @@ Keep these **out** of Milestone `Public Release 1`:
 ---
 
 ## Decision Log
+
+- **2026-12-18 (Owner, #1972):** Police are never called "Hawks" in dialogue or on the HUD (the Caliber Hawk keeps its model name). Approved the intro uplift under Pillar 9, with the Core acting mid-chase and the shutter finale as trials behind switches.
 
 - **2026-12-14 (Owner, #1759) — 2026 WebGPU SOTA Target Engine Architecture (Post-v1 Direction), Scalable `min`–`ultra` Tiers & Native Frontier Expansion Path:**
   - **Target WebGPU architecture ([`guide/engine-architecture.md`](../guide/engine-architecture.md)):** Standardized the post-v1 engine north star (keeping `#1741`'s opt-in trial and v1 cutlines intact) on **one unified `4³` Sparse Brick Volume primitive** (static world cascades + dynamic moving/collapsing volumes sharing a fixed-budget ray-guided paged GPU pool negotiated against WebGPU's `128 MiB` storage-binding baseline) split into **three decoupled planes**: Plane 1 hot 64-bit occupancy + budgeted `BrickMeta` (tight bounds + traversal flags for glass/`FINE`), Plane 2 cold tiered Copy-on-Write `AttrPool` (32-bit `SurfaceAttr` with RGB565, physical material class, target nonlinear `sqrt(roughness)` migration, metallic, HDR emissive, plus a sparse brick-level `SidebandPool` for `CHARGED`/`FINE` indices/window IDs and `UNIFORM` / `PALETTE4` / BC1-style `ENDPOINT` / `PALETTE16` / `DIRECT` blocks), and Plane 3 ephemeral GPU-derived caches.
