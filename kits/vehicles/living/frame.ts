@@ -6,6 +6,7 @@ import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
 import { ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
 import { emitEmergencyFlashers } from "../../../engine/page/traffic-ai.ts"
+import { huskStreet } from "../../../engine/page/husk-car.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
 import { setVehicleSteer } from "../../../engine/page/wheels.ts"
 import {
@@ -61,7 +62,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           up[0], up[1], up[2],
           halfLen, halfWide, car.size[1],
           effHead, brake, rev, 0, boost, isPlayer,
-          mask,
+          mask, car.husk ? huskStreet()?.lampAtFor(car.husk.id) ?? null : null,
         )
       }
       if (ls.riding && ls.riding.alive && (ls.riding.controls ?? 'drive') === 'drive') {

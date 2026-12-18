@@ -14,7 +14,7 @@
 // (p.x / 4 + size.x / 2, p.y / 4, p.z / 4 + size.z / 2), and the body point b is drawn at pos + rot (b - off), as
 // wheels.ts poses the vehicle's own wheels.
 import type { Piece } from './pieces.ts'
-import type { VehicleLampAt } from './lights.ts'
+import type { LampPair, LampPoint, VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { HiZSnapshot } from './hiz-cull.ts'
@@ -240,20 +240,18 @@ export function huskVisibleRanges(
 }
 
 /**
- * The pack's lamp centres (fine cells, left then right) as lights.ts places a car's beams: world cells from the bottom
- * middle of the box, forward (back for the tail), up and out to the side, both sides averaged. The pack's origin is
- * that bottom middle (husk-pack.mjs), so it is a scale. Null where the mask map marks no lamp.
+ * The pack's lamp centres (fine cells, left then right) as lights.ts places a car's lights: world cells from the bottom
+ * middle of the box, forward (back for the tail), up and to the right. The pack's origin is that bottom middle
+ * (husk-pack.mjs), so it is a scale. Null where the mask map marks no lamp.
  */
 export function huskLampAt(lamps: { head: (readonly number[] | null)[] | null; tail: (readonly number[] | null)[] | null } | undefined): VehicleLampAt | null {
-  const mean = (pair: (readonly number[] | null)[] | null, sign: number): [number, number, number] | null => {
-    const sides = (pair ?? []).filter((p): p is readonly number[] => p !== null && p.length === 3 && p.every(Number.isFinite))
-    if (!sides.length) return null
-    let x = 0, y = 0, z = 0
-    for (const p of sides) { x += p[0]; y += p[1]; z += Math.abs(p[2]) }
-    const n = sides.length
-    return [sign * x / n * HUSK_UNIT, y / n * HUSK_UNIT, z / n * HUSK_UNIT]
+  const place = (p: readonly number[] | null | undefined, sign: number): LampPoint | null =>
+    p && p.length === 3 && p.every(Number.isFinite) ? [sign * p[0] * HUSK_UNIT, p[1] * HUSK_UNIT, p[2] * HUSK_UNIT] : null
+  const pair = (sides: (readonly number[] | null)[] | null | undefined, sign: number): LampPair | null => {
+    const left = place(sides?.[0], sign), right = place(sides?.[1], sign)
+    return left || right ? [left, right] : null
   }
-  const head = mean(lamps?.head ?? null, 1), tail = mean(lamps?.tail ?? null, -1)
+  const head = pair(lamps?.head, 1), tail = pair(lamps?.tail, -1)
   return head || tail ? { head, tail } : null
 }
 

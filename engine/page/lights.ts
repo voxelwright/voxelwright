@@ -13,11 +13,13 @@
 // - Zero-GC CPU frame packing using pre-allocated flat typed-array pools (zero per-frame JS object allocations).
 // - Zero daytime GPU cost via WGSL `override NIGHT` + `override LOCAL_OCCLUDE` pipeline specialization in march.ts.
 // - Scales across graphics presets:
-//     low    (0): up to 12 lights (max 5 street, 3 extra), combined front beam, diffuse only.
-//     medium (1): up to 28 lights (max 12 street, 8 extra), combined front beam, diffuse + clearcoat/wet specular.
-//     high   (2): up to 48 lights (max 20 street, 14 extra), twin left+right headlights on nearby cars,
+//     low    (0): up to 12 lights (max 5 street, 3 extra), diffuse only.
+//     medium (1): up to 28 lights (max 12 street, 8 extra), diffuse + clearcoat/wet specular.
+//     high   (2): up to 48 lights (max 20 street, 14 extra), left+right head and tail lights on nearby cars too,
 //                 diffuse + clearcoat specular + wet asphalt streaks + 2-tap level-1 world occlusion in march.ts
 //                 (compiled only on High via LOCAL_OCCLUDE, skipped on mirror/through-pane rays and past 60 m).
+// The player's car (every living vehicle with its lamps on) has a light at each head and tail lamp on every preset
+// (#1984); other cars have one head and one tail light between their lamps, except near ones on High.
 import type { View } from './march.ts'
 import type { FroxelFogPass } from './froxel-fog.ts'
 import { lightBudget, lightImportance, orderByBands } from './light-budget.ts'
@@ -209,13 +211,19 @@ export interface LocalLights extends LocalLightSink {
 
 /** WGSL uniform struct definitions shared by march.ts, pieces.ts, people.ts, and wheels.ts. */
 /**
- * Where a car's lamps are, when its model knows (a mesh car's mask map, #961): world cells from the bottom middle of
- * its box, `head` forward, up and out to either side, `tail` back, up and out. Without it the beams start where the
+ * One lamp's centre, world cells from the bottom middle of its car's box: forward (back, for a tail lamp), up, and to
+ * the car's right (the left side is negative).
+ */
+export type LampPoint = readonly [number, number, number]
+/** A car's left and right lamp of one class; null on a side that has none. */
+export type LampPair = readonly [LampPoint | null, LampPoint | null]
+/**
+ * Where a car's lamps are, when its model knows (a mesh car's mask map, #961). Without it the lights start where the
  * box says (about 0.44 of the height, two cells behind the nose).
  */
 export interface VehicleLampAt {
-  readonly head: readonly [number, number, number] | null
-  readonly tail: readonly [number, number, number] | null
+  readonly head: LampPair | null
+  readonly tail: LampPair | null
 }
 
 /**
@@ -385,6 +393,8 @@ const MAX_CANDIDATES = 512
 const MAX_CLUSTER_CANDIDATES = 2048
 const CAND_STRIDE = 16 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec
 const CLUSTER_CAND_STRIDE = 15 // px,py,pz, dx,dy,dz, cr,cg,cb, range, dHalf, cosOuter, cosInner, focus, shadow
+/** How far behind its lamp a tail light starts (cells: 30 mm), clear of the lens it would light from inside. */
+const TAIL_STAND_OFF = 0.3
 /** World-space reach (cells) for the 512-light 3D frustum-clustered backend (400 m = DEFAULT_CLUSTER_Z_FAR). */
 const CLUSTER_REACH = DEFAULT_CLUSTER_Z_FAR
 
@@ -901,6 +911,10 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const fr = maskAt(1)
       const rl = maskAt(2)
       const rr = maskAt(3)
+      // A light at each lamp for the player's car, and on High for cars near enough to tell them apart; one between
+      // the lamps further off (#1984).
+      const twin = player || (frameQuality === 'high' && dist < frameTier.twinReach)
+      const latOff = Math.max(3.5, halfWide * 0.68)
 
       // 1. Headlights (low beam & high beam).
       // Use shadow = 0.0 on car headlights so low-mounted lamps (~0.75 m) glide smoothly across SF's 10 cm sloped
@@ -918,33 +932,31 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const d0x = fx - ux * pitchDown, d0y = fy - uy * pitchDown, d0z = fz - uz * pitchDown
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
         const dx = d0x * inv0, dy = d0y * inv0, dz = d0z * inv0
-        const headAt = lampAt?.head
-        const fwdOff = headAt ? headAt[0] : Math.max(0, halfLen - 2.0)
-        const useTwin = frameQuality === 'high' && (player || dist < frameTier.twinReach)
-        const power = (low * 6.4 + hi * 4.2) * (useTwin ? 0.76 : 1.0)
+        const heads = lampAt?.head
+        const left = heads?.[0] ?? null, right = heads?.[1] ?? null
+        const boxFwd = Math.max(0, halfLen - 2.0)
+        // A car with one marked lamp keeps a single light's strength in it.
+        const power = (low * 6.4 + hi * 4.2) * (twin && (!heads || (left && right)) ? 0.76 : 1.0)
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
-        const cosOuter = useTwin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
-        const cosInner = useTwin ? 0.96 : hi > 0.2 ? 0.88 : 0.84
+        const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
+        const cosInner = twin ? 0.96 : hi > 0.2 ? 0.88 : 0.84
         const spec = hi > 0.2 ? 1.45 : 1.15
-        const headY = headAt ? headAt[1] : lampY
-        const basePx = bx + fx * fwdOff + ux * headY
-        const basePy = by + fy * fwdOff + uy * headY
-        const basePz = bz + fz * fwdOff + uz * headY
-        const latOff = headAt ? headAt[2] : Math.max(3.5, halfWide * 0.68)
 
-        if (useTwin) {
+        if (twin) {
           const sc = baseScore * (1.35 + hi * 0.35)
           for (let side = -1; side <= 1; side += 2) {
             const corner = side === -1 ? fl : fr
-            if (corner <= 0.02) continue
+            const own = side === -1 ? left : right
+            if (corner <= 0.02 || (heads && !own)) continue
+            const fwdOff = own ? own[0] : boxFwd, up = own ? own[1] : lampY, lat = own ? own[2] : latOff * side
             const toe = side * 0.085
             const sx = dx + rx * toe, sy = dy + ry * toe, sz = dz + rz * toe
             const invS = 1 / (Math.hypot(sx, sy, sz) || 1)
             pushEmit(
               inUniform, inCluster,
-              basePx + rx * (latOff * side), basePy + ry * (latOff * side), basePz + rz * (latOff * side),
+              bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
               cr * corner, cg * corner, cb * corner, range, dHalf, cosOuter, cosInner,
               1.0, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD,
@@ -954,10 +966,15 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const oneEyed = Math.abs(fl - fr) > 0.3
           const beamScale = oneEyed ? 0.55 * Math.max(fl, fr) : 0.5 * (fl + fr)
           if (beamScale > 0.02) {
-            const shift = oneEyed ? (fr > fl ? latOff : -latOff) : 0
+            // Between the lamps, or in the one still working.
+            const a = left ?? right, b = right ?? left
+            const only = oneEyed ? (fr > fl ? right : left) : null
+            const fwdOff = only ? only[0] : a && b ? (a[0] + b[0]) * 0.5 : boxFwd
+            const up = only ? only[1] : a && b ? (a[1] + b[1]) * 0.5 : lampY
+            const lat = only ? only[2] : a && b ? (a[2] + b[2]) * 0.5 : oneEyed ? (fr > fl ? latOff : -latOff) : 0
             pushEmit(
               inUniform, inCluster,
-              basePx + rx * shift, basePy + ry * shift, basePz + rz * shift, dx, dy, dz,
+              bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
               1.0, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
             )
@@ -976,23 +993,49 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const stop = Math.min(brake, 1.35)
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
-        const power = Math.max(tail * 1.15, stop * 2.85 * lampDayScale) * tailMask
-        if (power > 0.12) {
-          const tailAt = lampAt?.tail
-          const backOff = tailAt ? tailAt[0] + 1.2 : halfLen + 1.2
-          const tailUp = tailAt ? tailAt[1] : tailY
+        const full = Math.max(tail * 1.15, stop * 2.85 * lampDayScale)
+        if (full * tailMask > 0.12) {
+          const tails = lampAt?.tail
+          const left = tails?.[0] ?? null, right = tails?.[1] ?? null
           const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
+          const green = braking ? 0.042 : 0.032
           const brakeRange = braking ? Math.round(32 + 24 * nightFade) : 54
           const brakeHalf = braking ? Math.round(8 + 6 * nightFade) : 14
-          pushEmit(
-            tailUniform, tailCluster,
-            bx - fx * backOff + ux * tailUp, by - fy * backOff + uy * tailUp, bz - fz * backOff + uz * tailUp,
-            d0x * inv0, d0y * inv0, d0z * inv0,
-            1.0 * power, (braking ? 0.042 : 0.032) * power, 0.012 * power,
-            brakeRange, brakeHalf, 0.44, 0.82,
-            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR, ROLE_TAIL, true,
-          )
+          const spec = braking ? 1.35 : 1.05, score = baseScore * (braking ? 1.15 : 0.85)
+          if (twin) {
+            // Each lamp takes half, so the pair throws what the one light between them did.
+            const share = !tails || (left && right) ? 0.5 : 1.0
+            for (let side = -1; side <= 1; side += 2) {
+              const corner = side === -1 ? rl : rr
+              const own = side === -1 ? left : right
+              if (corner <= 0.02 || (tails && !own)) continue
+              const back = own ? own[0] + TAIL_STAND_OFF : halfLen + 1.2, up = own ? own[1] : tailY, lat = own ? own[2] : latOff * side
+              const power = full * share * corner
+              pushEmit(
+                tailUniform, tailCluster,
+                bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
+                d0x * inv0, d0y * inv0, d0z * inv0,
+                power, green * power, 0.012 * power,
+                brakeRange, brakeHalf, 0.44, 0.82,
+                0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
+              )
+            }
+          } else {
+            const a = left ?? right, b = right ?? left
+            const back = a && b ? (a[0] + b[0]) * 0.5 + 1.2 : halfLen + 1.2
+            const up = a && b ? (a[1] + b[1]) * 0.5 : tailY
+            const lat = a && b ? (a[2] + b[2]) * 0.5 : 0
+            const power = full * tailMask
+            pushEmit(
+              tailUniform, tailCluster,
+              bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
+              d0x * inv0, d0y * inv0, d0z * inv0,
+              power, green * power, 0.012 * power,
+              brakeRange, brakeHalf, 0.44, 0.82,
+              0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
+            )
+          }
         }
       }
 
