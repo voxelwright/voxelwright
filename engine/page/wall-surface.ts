@@ -52,6 +52,7 @@ export function wallFieldUpdater() {
 
 /** Reads the packed plan angle, the trim's contact shade and its sunlight back out of vis1.z. */
 export const WALL_PACK_WGSL = /* wgsl */ `
+// 0 unless the bundle has reconstructed walls; at least 1 where it does, even with no finish on them (the baker's count).
 override WALL_FINISH_WORDS: u32 = 0u;
 override WALL_PAINT_WORDS: u32 = 0u;
 fn refinedWall(packed: u32, metaValue: f32) -> bool { return metaValue > 0.0 && (packed & 0x20000000u) != 0u; }
@@ -117,7 +118,7 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec3f {
     if (abs(dot(away, vec2f(n.y, -n.x))) > roadField[k + 2u] + 0.75 + max(out, 0.0)) { continue; }
     // A reconstruction changes outline at the bay floor. Its planes have
     // exact [base, top) bounds and no procedural trim (word 7 is zero).
-    if (roadField[k + 7u] == 0.0) {
+    if (WALL_FINISH_WORDS != 0u && roadField[k + 7u] == 0.0) {
       if (f32(cell.y) < roadField[k + 5u] || f32(cell.y) >= roadField[k + 6u]) { continue; }
     } else if (f32(cell.y) > roadField[k + 6u] + 1.0) { continue; }
     let proud = select(0.0, 1.0, out > 0.02);
@@ -142,11 +143,13 @@ fn wallHit(rd: vec3f, t: f32, fineCell: vec3i, kind: u32, face: u32) -> vec3f {
   let trim = u32(roadField[won + 7u]);
   let base = roadField[won + 5u];
   let eave = roadField[won + 6u];
-  let storey = max(1.0, f32(trim & 255u));
+  var storey = f32(trim & 255u);
+  var trimmed = true;
+  if (WALL_FINISH_WORDS != 0u) { storey = max(1.0, storey); trimmed = trim != 0u; }
   let line = max(f32((trim >> 8u) & 255u), ceil((q.y - base + 0.15) / storey));
   let belt = base + line * storey - 0.35;
   var shade = vec2f(1.0);
-  if (trim != 0u && belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
+  if (trimmed && belt < eave - 6.0) { shade = wallUnder(belt - q.y, 3.1, n); }
   if ((trim & 65536u) != 0u) { shade = min(shade, wallUnder(eave - 5.7 - q.y, 6.6, n)); }
   let turn = u32(round(atan2(n.x, n.z) * ${(4096 / (2 * Math.PI)).toFixed(6)} + 4096.0)) & 4095u;
   var finish = 0u;

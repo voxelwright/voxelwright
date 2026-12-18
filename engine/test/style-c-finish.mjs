@@ -155,7 +155,12 @@ const scenes = [...[0, 8, 27, 45, 63, 81, 135, 200].map((d) => scene(d)), scene(
 // A projecting storey must not move cells on either side of its height interval.
 const upper = scene(4.6)
 upper.field.set([12, 42, 0, 0, 0], WALL_AT + upper.field[WALL_AT + 3] + 5)
+// The baker counts at least one survey word for a pack with walls and no finishes; the stock city has none.
+upper.rebuilt = 1
 scenes.push(upper)
+// A stock wall near a reconstructed one is drawn by the same shader, so it must come out as it does alone.
+const beside = { ...scenes[2], rebuilt: 1, beside: 2 }
+scenes.push(beside)
 const RAYS = 160
 const shader = /* wgsl */ `
 const ROAD_UNIT = 1.0;
@@ -428,12 +433,12 @@ try {
   await checkBrick(page)
   await checkPaints(page)
   // One scene a call: all of them at once are more than a message can carry.
-  for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays }) => {
+  for (const one of scenes) results.push(...await page.evaluate(async ({ shader, scenes, size, rays, rebuilt }) => {
     const device = globalThis.device ??= await (await navigator.gpu.requestAdapter()).requestDevice()
     const module = device.createShaderModule({ code: shader })
     const errors = (await module.getCompilationInfo()).messages.filter((m) => m.type === 'error')
     if (errors.length) throw new Error(errors.map((m) => `${m.lineNum}: ${m.message}`).join('\n'))
-    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main' } })
+    const pipeline = await device.createComputePipelineAsync({ layout: 'auto', compute: { module, entryPoint: 'main', constants: { WALL_FINISH_WORDS: rebuilt } } })
     const outs = []
     for (const s of scenes) {
       const make = (data, usage) => { const b = device.createBuffer({ size: Math.max(data.byteLength, 16), usage: usage | GPUBufferUsage.COPY_DST }); device.queue.writeBuffer(b, 0, data); return b }
@@ -454,7 +459,7 @@ try {
     }
     return outs
   }, {
-    shader, size: RAYS * RAYS * 48, rays: RAYS,
+    shader, size: RAYS * RAYS * 48, rays: RAYS, rebuilt: one.rebuilt ?? 0,
     scenes: [one].map((s) => ({
       eye: s.eye, aim: s.aim ?? s.mid, n: s.n, cells: Array.from(s.cells), words: s.field.length,
       // A sun 50 degrees up, over the eye's shoulder.
@@ -468,6 +473,10 @@ try {
 
 for (const [k, s] of scenes.entries()) {
   if (s.nose) continue
+  if (s === beside) {
+    check(results[k].length === results[s.beside].length && results[k].every((v, i) => Object.is(v, results[s.beside][i])), 'a stock wall is the same wall in a bundle with reconstructed ones')
+    continue
+  }
   if (s === upper) {
     let wrong = 0, projected = 0
     for (let i = 0; i < results[k].length; i += 12) {
@@ -549,6 +558,8 @@ check(results.every((r) => { for (let i = 0; i < r.length; i += 12) if (r[i + 5]
   check(seen.join() === '1,0,0,1,0,1,0', `indoors the planes are sent again for a new pack and a new core, and only then (${seen.join()})`)
 }
 // Rules of the pass around the function, read from its text.
+// The stock city must not pay for reconstructed walls: each candidate plane's trim is read behind the override.
+check(WALL_SURFACE.includes('if (WALL_FINISH_WORDS != 0u && roadField[k + 7u] == 0.0)') && WALL_SURFACE.split('roadField[k + 7u]').length === 2, 'only a bundle with reconstructed walls reads the trim of every candidate plane')
 const trace = readSource(new URL('../page/march-trace.ts', import.meta.url), 'utf8')
 // The pick guard encloses both the window branch and the opaque wall branch.
 const guard = trace.split('if (hit.y == 0.0 && (g.flags & 16u) == 0u) {')[1] ?? ''
