@@ -45,7 +45,7 @@ ok(`the ${EARLIER.length} earlier clips keep their names, durations and ${Object
 // ── What each generated clip does, in metres on the 1.76 m character (facing -Z, its right toward +X) ──
 
 const FPS = 30
-const JOINTS = ['Hips', 'Head', 'LeftArm', 'RightArm', 'RightForeArm', 'LeftHand', 'RightHand', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase']
+const JOINTS = ['Hips', 'Head', 'Spine2', 'LeftArm', 'RightArm', 'RightForeArm', 'LeftHand', 'RightHand', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase']
 const sub = (a, b) => a.map((v, i) => v - b[i])
 const flatDistance = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 
@@ -144,6 +144,45 @@ function hopForJoy(asset, clip) {
   return `${landing - takeoff} frames in the air, hips up ${(rise * 100).toFixed(0)} cm, knees ${knees.toFixed(0)} degrees on landing, ends ${(drift * 100).toFixed(1)} cm away`
 }
 
+/** How far a foot strays from where it started, checked for both. */
+function feetStay(J, name) {
+  for (const foot of ['LeftFoot', 'RightFoot']) {
+    const wander = Math.max(...J[foot].map((p) => flatDistance(p, J[foot][0])))
+    assert.ok(wander < 0.08, `${name}: ${foot} wanders ${(wander * 100).toFixed(1)} cm`)
+  }
+}
+
+function shrug(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Shrug')
+  // Chest height is the upper spine joint (Spine2); "out to the sides" is sideways (X) from the hips.
+  const [from, to] = longestRun(J.Hips.map((hip, i) => ['LeftHand', 'RightHand'].every((hand) =>
+    Math.abs(J[hand][i][0] - hip[0]) >= 0.28 && J[hand][i][1] > hip[1] && J[hand][i][1] < J.Spine2[i][1])))
+  assert.ok((to - from) / FPS >= 0.3, `Shrug: both hands are out to the sides between hip and chest height for ${((to - from) / FPS).toFixed(2)} s, not 0.3 s`)
+  const rise = Math.min(...['LeftArm', 'RightArm'].map((arm) => Math.max(...J[arm].map((p) => p[1])) - J[arm][0][1]))
+  assert.ok(rise >= 0.015, `Shrug: a shoulder rises only ${(rise * 100).toFixed(1)} cm, not 1.5 cm`)
+  feetStay(J, 'Shrug')
+  for (const hand of ['LeftHand', 'RightHand']) assert.ok(J[hand][n - 1][1] < J.Hips[n - 1][1] + 0.12, `Shrug: the ${hand} ends more than 12 cm above the hips`)
+  const drift = flatDistance(J.Hips[n - 1], J.Hips[0])
+  assert.ok(drift <= 0.08, `Shrug: the hips end ${(drift * 100).toFixed(1)} cm from where they started`)
+  return `both hands out to the sides for ${((to - from) / FPS).toFixed(1)} s, shoulders up ${(rise * 100).toFixed(1)} cm, ends ${(drift * 100).toFixed(1)} cm away`
+}
+
+function facepalm(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Facepalm')
+  // In front of the head: ahead of the head joint (-Z), within 16 cm to either side, 8 cm below to 22 cm above it.
+  const [from, to] = longestRun(J.RightHand.map((h, i) => {
+    const head = J.Head[i]
+    return h[2] < head[2] && Math.abs(h[0] - head[0]) <= 0.16 && h[1] >= head[1] - 0.08 && h[1] <= head[1] + 0.22
+  }))
+  assert.ok((to - from) / FPS >= 0.4, `Facepalm: the right hand is in front of the head for ${((to - from) / FPS).toFixed(2)} s, not 0.4 s`)
+  assert.ok(J.LeftHand.every((h, i) => h[1] < J.Spine2[i][1]), 'Facepalm: the left hand rises to chest height')
+  feetStay(J, 'Facepalm')
+  assert.ok(J.RightHand[n - 1][1] < J.Hips[n - 1][1] + 0.12, 'Facepalm: the right hand ends more than 12 cm above the hips')
+  return `right hand in front of the head for ${((to - from) / FPS).toFixed(1)} s, left hand stays below the chest`
+}
+
 /** A clip's keyframes, whatever order its channels and the rig's nodes are stored in. */
 function keyframesSha256(asset, clip) {
   const hash = createHash('sha256')
@@ -158,6 +197,8 @@ function keyframesSha256(asset, clip) {
 const GENERATED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
+  { name: 'Shrug', index: 34, seconds: [2.4, 2.6], does: shrug },
+  { name: 'Facepalm', index: 35, seconds: [2.9, 3.1], does: facepalm },
 ]
 const sources = JSON.parse(readFileSync(join(DIR, 'clip-sources.json'), 'utf8')).clips
 for (const { name, index, seconds, does } of GENERATED) {
@@ -194,11 +235,16 @@ const wrong = [
   [bigWave, 33, 'mirrored', mirrored, /right hand/],
   [bigWave, 33, 'at half the unit', halved, /starts with its hips/],
   [bigWave, 33, 'with its pose frozen', noPose, /right hand/],
+  [shrug, 34, 'at half the unit', halved, /starts with its hips/],
+  [shrug, 34, 'with its pose frozen', noPose, /both hands are out/],
+  [facepalm, 35, 'mirrored', mirrored, /right hand/],
+  [facepalm, 35, 'at half the unit', halved, /starts with its hips/],
+  [facepalm, 35, 'with its pose frozen', noPose, /right hand/],
 ]
 for (const [does, index, how, change, message] of wrong) assert.throws(() => does(pack, change(pack.clips[index])), message, `${does.name} ${how} passes`)
-// A mirrored hop is the same hop to every measure above; only the recorded keyframe hash tells the two apart.
-assert.notEqual(keyframesSha256(pack, mirrored(pack.clips[32])), sources.find((s) => s.clip === 'Hop For Joy').keyframesSha256)
-ok(`${wrong.length} broken copies fail by name (half unit, flattened travel, frozen pose, mirrored); a mirrored hop fails its record`)
+// A mirrored hop or shrug passes every measure above (both are near-symmetric); only the recorded keyframe hash tells them apart.
+for (const [index, name] of [[32, 'Hop For Joy'], [34, 'Shrug']]) assert.notEqual(keyframesSha256(pack, mirrored(pack.clips[index])), sources.find((s) => s.clip === name).keyframesSha256)
+ok(`${wrong.length} broken copies fail by name (half unit, flattened travel, frozen pose, mirrored); a mirrored hop or shrug fails its record`)
 
 // ── The graft step ──
 
