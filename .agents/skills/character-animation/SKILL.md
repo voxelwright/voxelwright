@@ -109,6 +109,8 @@ Drive Just Add Z through the `just-add-z` MCP `studio` tool (or local HTTP serve
 A new clip goes into `style-c.chr` by graft (`engine/sf/character-graft.mjs`). It appends the named clips and leaves the mesh, skin, textures, nodes and every earlier clip byte-identical. Packing the whole master again does not.
 
 1. Fit the motion onto the Style C rig as above and pass `motion_check`. The studio names a clip after its file, so name the file as the clip should be called. Check the name against `CLIP_PATTERNS`: it must not take a slot you do not mean it to (`Standing Jump` matches the `idle` and `jump` patterns).
+   - When other agents may be using the shared studio, fit in your own headless Chromium instead. Serve the `js` and `vendor` folders of Just Add Z to a blank page through Playwright's `page.route` (software WebGL, no server, no GPU), then call `new Viewer(el)`, `openFile(rig, { as: 'model' })`, `openFile(bvh, { as: 'animation' })` for each take, `motionCheck(viewer, clips, { pictures: true })` and `exportModel('glb')`. Rename a copy of each take to the clip's name first, keep every clip loaded until the one export, and hand the export (about 200 MB) out as a browser download. Use a copy of the rig and write to a scratch folder.
+   - A `"clean"` verdict can carry "touches into the body" notes. Open the sheet and look at every frame they name: the gesture's own contact (a palm on the face) is expected, and any other flagged frame goes in the report and the PR for the lead to judge.
 2. Export a `.glb` from the studio and graft the clips from it, one `--clip` each:
 
 ```sh
