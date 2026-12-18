@@ -120,7 +120,10 @@ test('every moment slows the world or does not, takes a second or so, leaves the
       if (t > 1.6) p.atRest(kind)
     })
     assert.ok(Math.abs(low - m.rate) < 1e-9, `${kind} slowed to ${low}`)
-    if (m.rate < 1) assert.ok(m.hold + OUT_S <= 1.001, `${kind} lasts ${m.hold + OUT_S} s`)
+    if (m.rate < 1) {
+      assert.ok(m.hold + OUT_S <= 1.001, `${kind} lasts ${m.hold + OUT_S} s`)
+      assert.ok(m.lift >= 0, `${kind} must not dip the eye below the driving camera while steering`)
+    }
   }
 })
 

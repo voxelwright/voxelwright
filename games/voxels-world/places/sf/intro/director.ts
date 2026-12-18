@@ -28,7 +28,7 @@ export const MOMENTS: Readonly<Record<string, Moment>> = {
   // Gentle: the driver has to steer round this one, and needs the time more than the drama.
   cutoff: still(0.7, 0.5, -4),
   through: still(0.35, 0.6, -7),
-  air: still(0.4, 0.65, 8, -0.5),
+  air: still(0.4, 0.65, 8, 0.35),
   drop: still(0.4, 0.65, 6),
   // No slow motion: a kick of the lens for shaking a cruiser off or dropping the load on one (it is behind the
   // player, so there is nothing to watch slowly), and a look over what the Core prints.

@@ -26,7 +26,7 @@ export const LINES: Record<Cue, Line[]> = {
     ['Mack', 'Hit the boost on the straightaway and get off the main grid before the cops pin you in.'],
   ],
   boost: [
-    ['Unit 22', 'Suspect just blew through the Financial District at one-forty!'],
+    ['Unit 22', 'Suspect just blew through the Financial District on full boost!'],
     ['Unit 22', 'Requesting additional units on Russian Hill—it’s flying!'],
   ],
   hide: [

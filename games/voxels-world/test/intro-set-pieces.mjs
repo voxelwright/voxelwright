@@ -238,6 +238,35 @@ await test('drop: a car on the route\'s line passes, and nothing falls', async (
   assert.deepEqual(kinds(p.told), []); assert.equal(w.c.bodies_sbv_sync(), 0)
   assert.ok(w.cars.get(me).s > LOAD.s + 25 && !w.cars.get(me).wrecked)
 })
+await test('drop: faster player and wider pursuit gap still catches the cruiser behind', async () => {
+  const w = await city(), me = w.car(80, 1.95, 32), cop = w.car(53, 1.95, 30, 0, 'patrol')
+  const p = stage(w, setPieces(w.host), me, [cop])
+  w.advance(); p.step(); for (let i = 0; i < 14; i++) await settle()
+  for (let i = 0; i < 420; i++) { w.advance(); p.step() }
+  const k = w.cars.get(me)
+  assert.ok(!k.wrecked && k.s > LOAD.s + 30, 'fast player drives clear')
+  assert.equal(p.told.find((e) => e.kind === 'drop')?.note, 'behind')
+  assert.ok(p.hits.includes(cop) && kinds(p.told).filter((k) => k === 'caught').length === 1, 'cruiser at 27 m / 30 m/s caught under the falling load')
+})
+await test('drop: miss cases — far or off-lane cruiser is not falsely caught', async () => {
+  for (const [label, copS, copT] of [['far back (55 m)', 30, 1.95], ['left lane (t = -2.5)', 63, -2.5]]) {
+    const w = await city(), me = w.car(85, 1.95, 25), cop = w.car(copS, copT, 25, 0, 'patrol')
+    const p = stage(w, setPieces(w.host), me, [cop])
+    w.advance(); p.step(); for (let i = 0; i < 14; i++) await settle()
+    for (let i = 0; i < 420; i++) { w.advance(); p.step() }
+    assert.deepEqual(kinds(p.told), ['creak', 'drop'], `${label}: load drops with no caught event`)
+    assert.deepEqual(p.hits, [], `${label}: cruiser is not hit`)
+    assert.ok(!w.cars.get(me).wrecked && w.cars.get(me).s > LOAD.s + 30)
+  }
+})
+await test('drop: slower inner-edge clip (20 m/s, t 1.65) still shears cleanly without wrecking the player', async () => {
+  const w = await city(), me = w.car(85, 1.65, 20), p = stage(w, setPieces(w.host), me)
+  w.advance(); p.step(); for (let i = 0; i < 14; i++) await settle()
+  for (let i = 0; i < 420; i++) { w.advance(); p.step() }
+  const k = w.cars.get(me)
+  assert.deepEqual(kinds(p.told), ['creak', 'drop'])
+  assert.ok(!k.wrecked && k.s > LOAD.s + 20)
+})
 await test('through: a car smashes the hoarding, is not stopped or wrecked by it, and the way is open after', async () => {
   const w = await city(), me = w.car(167.5, -4, 16, -Math.PI / 2), p = stage(w, setPieces(w.host), me)
   w.advance(); p.step(); for (let i = 0; i < 14; i++) await settle()

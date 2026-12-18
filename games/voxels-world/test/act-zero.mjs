@@ -8,7 +8,7 @@ import { LOOSE } from '../../../engine/page/racing/pursuit-breakers.ts'
 import { M } from '../places/sf/intro/chase.ts'
 import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../../../engine/page/hero-livery.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
-import { createScanner, localSpeech } from '../places/sf/intro/radio.ts'
+import { createScanner, LINES, localSpeech } from '../places/sf/intro/radio.ts'
 
 test('solo start, interrupted game, return, opt-out and explicit replay', () => {
   const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true)
@@ -130,11 +130,13 @@ test('no boost charge cannot strand a driver and a pause cannot advance capture'
 test('stationary capture warns before BOXED IN and low-speed boost does not trigger high-speed callout', () => {
   const { run, cues, step } = play()
   step(1, { downtown: true })
-  // Crawling at 38 mph (~17 m/s) while tapping boost should not trigger Unit 22's "one-forty" line.
+  // Crawling at 38 mph (~17 m/s) while tapping boost should not trigger Unit 22's boost callout,
+  // and the boost callout avoids a hardcoded numeric speed claim.
   step(10, { boosted: true, speed: BOOST_CALL_MS - 5 })
   assert.ok(!cues.includes('boost'))
   step(1, { boosted: true, speed: BOOST_CALL_MS + 2 })
   assert.ok(cues.includes('boost'))
+  for (const [, line] of LINES.boost) assert.doesNotMatch(line, /\b(?:one-forty|140)\b/i)
   // Sitting still near a cruiser surfaces a closing-in warning before BOXED IN triggers.
   step(20, { speed: 0, nearest: 6 })
   assert.ok(run.pinned >= 1.9 && run.pinned < PINNED_S)
