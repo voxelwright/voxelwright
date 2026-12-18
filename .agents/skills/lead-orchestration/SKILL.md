@@ -156,15 +156,18 @@ and when to break them, is in `agentic-development`.
   calling it a regression. Nine checks fail under load. Track this in #465
   rather than retrying forever.
 - Heavy jobs share one queue per machine (`engine/heavy.mjs`, #584): a lane
-  runs `node engine/heavy.mjs submit bake|capture|cut|fair|split ...`, which
-  prints a job id at once, then `node engine/heavy.mjs wait <id> --max 540`
-  (exit 124 means still going: call it again). It runs one heavy job at a time,
-  in line by priority then arrival, each in a fresh process with the
-  submitting worktree's own code; a capture gets a GPU turn before its daemon
-  starts and the daemon is stopped when the capture ends. `node
-  engine/heavy.mjs status` shows what runs, what waits, lanes still on `flock
-  ~/.village/heavy.lock` (the queue holds that lock too, so they still
-  exclude each other) and who holds the GPU turns. Each job's record names
+  runs `node engine/heavy.mjs submit bake|capture|fair|split|cpu|gpu|ml ...`
+  (with optional `--vram <mb>` or `--exclusive`), which prints a job id at once,
+  then `node engine/heavy.mjs wait <id> --max 540` (exit 124 means still going:
+  call it again). By default on `knz-omarchy` (RTX 4090 24 GB) it overlaps up to
+  3 GPU + 2 CPU jobs with live VRAM headroom gating (2048 MB floor, leaving 1 of
+  4 `ENGINE_TURNS` for interactive checks/MCP; `quiet()` still claims all turns
+  exclusively for timing gates), ordered by priority then arrival, each in a
+  fresh process with the submitting worktree's own code; a capture gets a GPU
+  turn before its daemon starts and the daemon is stopped when the capture ends.
+  `node engine/heavy.mjs status` shows what runs, what waits, live VRAM, lanes
+  still on `flock ~/.village/heavy.lock` (the queue holds that lock too, so they
+  still exclude each other) and who holds the GPU turns. Each job's record names
   its host (this machine only, for now), its data root (`VW_DATA_ROOT`, else
   the home folder's `.village`), what it needs (Node 24, WebGPU, the memory
   its kind last took), the files it reads and writes with their sha256 and
