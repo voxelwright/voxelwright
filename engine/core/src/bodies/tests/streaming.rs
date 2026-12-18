@@ -2548,3 +2548,76 @@ fn large_pour_keeps_fire_and_tracked_rubble_with_their_slice() {
     assert!(!b.capturing_sbv_rubble);
     assert_eq!(b.busy(), 0);
 }
+
+/// #1924: with every slot of the cap pinned under loose bodies, what is asked of two sectors by turns makes each of them
+/// once. Each question used to evict the sector the last one made: 189 to 197 made again in one step of a city's fall.
+#[test]
+fn pinned_sectors_leave_room_for_what_is_asked_elsewhere() {
+    let mut b = Bodies::new();
+    b.set_budget(Tier::Desktop, 20, 0, 0);
+    let limit = b.ground.sector_bits_limit();
+    assert_eq!(limit, 128);
+    let s = SIDE as i32;
+    // One brick in each of the cap's number of sectors, well over the city, and in two more.
+    let key = |i: i32| [40 + i % 16, 40, 40 + i / 16];
+    let n = limit as i32 + 2;
+    let rows = (0..n).map(|i| key(i).map(|v| v * s + 8)).map(|c| Run { x0: c[0], x1: c[0] + 4, y: c[1], z: c[2], kind: kind(BRICK, OWN) }).collect();
+    b.ground.push(Edit::Runs(rows), false, None);
+    let ask = |b: &mut Bodies, i: i32| {
+        let c = key(i).map(|v| v * s + 8);
+        assert!(b.ground.solid(c[0], c[1], c[2]), "the brick of sector {i} stands");
+    };
+    for i in 0..limit as i32 {
+        ask(&mut b, i);
+        b.ground.pinned_body_sectors.push(key(i));
+    }
+    b.ground.pinned_body_sectors.sort_unstable();
+    let from = crate::bodies::stats::sector_builds();
+    for _ in 0..20 {
+        ask(&mut b, limit as i32);
+        ask(&mut b, limit as i32 + 1);
+    }
+    let made = crate::bodies::stats::sector_builds().wrapping_sub(from);
+    assert_eq!(made, 2, "two sectors asked by turns are each made once");
+    // And what is pinned does not lift the cap for good: let go, it is back under it.
+    b.ground.pinned_body_sectors.clear();
+    b.ground.evict_sectors(None);
+    assert!(b.ground.mem_stats().1 <= limit);
+    // A phone's cap is its memory, whatever is pinned.
+    b.set_budget(Tier::Phone, 16, 0, 0);
+    assert_eq!(b.ground.sector_bits_room(), b.ground.sector_bits_limit());
+}
+
+/// #1924: slabs that stop faster than rubble is laid do not pile up without end: 5.4 million cells waited, in 119 MB. What
+/// is being laid is finished, and the newest are kept.
+#[test]
+fn rubble_waiting_to_be_laid_is_bounded() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 20, None);
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    for (tier, keeps, most) in [(Tier::Desktop, 64, RUBBLE_WAITS[1]), (Tier::Phone, 16, RUBBLE_WAITS[0])] {
+        let mut b = Bodies::new();
+        b.set_budget(tier, keeps, 0, 0);
+        let body = Body::new(1, vec![kind(BRICK, OWN); 8], [2, 2, 2], [100, 60, 100]).seat(b.origin);
+        let side = 50usize;
+        let cells = vec![kind(BRICK, OWN); side.pow(3)];
+        let slabs = 2 * most / cells.len();
+        for i in 0..slabs as i32 {
+            b.pour(&body, [100, 60 + i, 100], [100 + side as i32, 60 + i + side as i32, 100 + side as i32], Some(&cells));
+        }
+        // The first has been begun.
+        b.lay_spilt(HEAPS);
+        let left = |b: &Bodies| b.pours.iter().map(settle::Pour::left).sum::<usize>();
+        let first = b.pours[0].left();
+        assert!(first < cells.len() && left(&b) > most);
+        b.bound_rubble();
+        assert!(left(&b) <= most, "{tier:?}: {} cells wait, and {most} may", left(&b));
+        assert!(left(&b) + cells.len() > most, "{tier:?}: no more is given up than must be");
+        assert_eq!(b.pours[0].left(), first, "{tier:?}: the slab begun is finished");
+        assert!(b.pours.iter().map(settle::Pour::bytes).sum::<usize>() < most * 17);
+    }
+}

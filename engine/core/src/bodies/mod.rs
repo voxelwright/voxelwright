@@ -1535,6 +1535,9 @@ const LIFT_CELLS: [[usize; 2]; 2] = [[40_000, 60_000], [200_000, 200_000]];
 /// How far apart the middles of the parts a lifted piece comes away in are (cells): wider than a wide box's (`PART`),
 /// since all of them are let go at the same moment, and the solver pays for every one.
 const LIFT_PART: i32 = 64;
+/// The most cells of stopped slabs that wait to be laid as rubble (a phone, then other machines; `Bodies::bound_rubble`):
+/// 16 bytes each, and about 16 s of laying on the larger.
+const RUBBLE_WAITS: [usize; 2] = [1 << 18, 1 << 20];
 /// How many fine boxes (`support::release`) a cut asks at once (a phone, then other machines), and how wide they are
 /// on a phone: the rest wait, one a call of `advance`.
 const CLEAVE_NOW: [usize; 2] = [2, 4];
