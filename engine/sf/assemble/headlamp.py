@@ -307,10 +307,13 @@ def module(frame, sheet, hit, lens, D):
         for ab in fits[np.argsort(np.linalg.norm(fits - best, axis=1), kind='stable')]:
             ab, c = place(ab)
             if np.linalg.norm(c - at(ab[None], 0)[0]) <= D['setback']: return ab, c
-        return place(best)
-    P = D['projector']; pa, c = seat(P, np.ones(len(g), bool), P['bezel']); r, b = P['radius'], P['bezel']
+        return None, None
+    P = D['projector']; pa, c = seat(P, np.ones(len(g), bool), P['bezel']);
+    if pa is None: raise SystemExit(f"headlamp: no place for a projector within {D['setback']:.0f} mm of the cover; give it a smaller bezel or a deeper setback")
+    r, b = P['radius'], P['bezel']
     R = D['reflector']; lateral = (c - at(g, 0))[:, 2]; far = (g[:, 0] < pa[0] - R['apart']) & (lateral > b + R['radius'] + 6); second = far.any() and (R['at'] is not None or room[far].max() > R['radius'] * 0.6); discs = [(c, b)]
-    if second: rr = min(R['radius'], room[far].max() - 10) if R['at'] is None else R['radius']; ab2, c2 = seat(R, far, rr + 2); discs.append((c2, rr + 3))
+    if second: rr = min(R['radius'], room[far].max() - 10) if R['at'] is None else R['radius']; ab2, c2 = seat(R, far, rr + 2); second = ab2 is not None
+    if second: discs.append((c2, rr + 3))
     def floor_at(q):
         """How deep the housing lies: its profile, and never in front of a disc it holds."""
         deep = depth_of(D['housing'], -signed(lens, q))
@@ -358,7 +361,7 @@ def module(frame, sheet, hit, lens, D):
     dome = [(-7 + 13 * np.cos(t), r * np.sin(t) + 0.6) for t in np.radians([90, 66, 44, 26])]
     turned(M, 'projector', 'lens', c, ahead, dome, 28)
     x, e = dome[-1]; turned(M, 'projector', 'pupil', c, ahead, [(x, e), (x + 1.2, e * 0.5), (x + 1.6, 0.01)], 28)
-    report = {'projector_mm': c.round(1).tolist(), 'projector_at': pa.round(1).tolist()}
+    report = {'projector_mm': c.round(1).tolist(), 'projector_at': pa.round(1).tolist(), 'projector_setback_mm': round(float(np.linalg.norm(c - at(pa[None], 0)[0])), 1)}
     if second:
         bowl = [(-(26 * (1 - (k / rr) ** 2)), k) for k in np.linspace(0.01, rr, 5)]
         turned(M, 'reflector', 'bowl', c2, ahead, bowl, 24); turned(M, 'reflector', 'rim', c2, ahead, [(0, rr), (0.5, rr + 2.5), (-30, rr + 2.5)], 24, hard=True)

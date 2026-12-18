@@ -255,9 +255,9 @@ blender -b -t 4 --python-exit-code 1 -P engine/sf/assemble/headlamp.py -- <out>/
 - `DESIGN` is in millimetres and fractions of the outline; `--design <json>` overrides any of it. Nothing in it names a car.
 - The stage fails when more than 0.4% of sight lines through a cover, from six sides, get past the lamp into the body.
 - It also opens any part of the body that stands between a cover and its lamp, such as the inner wall of a double-walled shell, and fails if some is left.
-- An optic sits at most `setback` (90 mm) behind its cover. On a lens that sweeps back hard the projector moves inboard to stay within it.
+- An optic sits at most `setback` (90 mm) behind its cover. On a lens that sweeps back hard the projector moves inboard to stay within it, and the stage fails if there is no such place.
 
-In the pack a `pane_lamp_*` part is glass that belongs to the front lamps: it is no window, has no pane or crack zone, and is dropped from level 2, where panes are opaque. The lamp takes about 5,000 triangles from the phone's shared paint budget, so the rest of the phone body is that much coarser. Pack again afterwards and read `packed-review.mjs`'s `readReview`. Run this after the gates: `lampgate.py`, `lampshape.py`, `maskgate.py` and the badge's lamp height read only `outside`'s mask, where the head lamps no longer are.
+In the pack a `pane_lamp_*` part is glass that belongs to the front lamps: it is no window, has no pane or crack zone, and is dropped from level 2, where panes are opaque. The lamp shares the phone's paint budget and its Intel memory cap, so the rest of the phone body gets coarser: by about 5,500 triangles where there is room, and by a third on a car already at the cap. Pack again afterwards and read `packed-review.mjs`'s `readReview`. Run this after the gates: `lampgate.py`, `lampshape.py`, `maskgate.py` and the badge's lamp height read only `outside`'s mask, where the head lamps no longer are.
 
 ## Not built
 
