@@ -43,7 +43,20 @@ try {
 
   const hold = (key, on) => page.evaluate(([key, on]) => globalThis.engine.input.hold(key, on), [key, on])
   const settle = () => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 30_000 }).catch(() => console.log('  (world not settled)'))
-  const frames = (n) => page.evaluate((n) => new Promise((done) => { const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() }), n)
+  /** The page's own canvas in the frame it was drawn in: a browser screenshot leaves the WebGPU picture blank. */
+  const capture = async (file) => {
+    const png = await page.evaluate(() => new Promise((done) => {
+      const stop = globalThis.engine.watch(() => {
+        stop()
+        requestAnimationFrame(() => document.querySelector('canvas').toBlob((blob) => {
+          const reader = new FileReader()
+          reader.onload = () => done(reader.result.split(',')[1])
+          reader.readAsDataURL(blob)
+        }, 'image/png'))
+      })
+    }))
+    writeFileSync(file, Buffer.from(png, 'base64'))
+  }
 
   /** Summons `model` onto the spot, waits for its full pack and sits in it. */
   const seat = (model) => page.evaluate(async ({ model, at }) => {
@@ -86,6 +99,20 @@ try {
     await settle()
     const header = decodeHuskPack(new Uint8Array(readFileSync(join(dist, decodeURIComponent(new URL(car.url, site.url).pathname))))).header
     report[model] = { pack: car.url, lamps: header.lamps, readings: {} }
+
+    // The frames, at the chase camera of the High preset: from behind with the brake held, then looking back from the front.
+    await page.evaluate(() => { globalThis.engine.graphics.preset = 'high' })
+    await sleep(4000)
+    await settle()
+    await hold('Space', true)
+    await sleep(1500)
+    await capture(join(shots, `${model}-rear-brake.png`))
+    await hold('Space', false)
+    await hold('KeyX', true)
+    await sleep(1500)
+    await capture(join(shots, `${model}-front.png`))
+    await hold('KeyX', false)
+    await sleep(800)
 
     for (const preset of presets) {
       await page.evaluate((preset) => { globalThis.engine.graphics.preset = preset }, preset)
@@ -136,21 +163,6 @@ try {
         console.log(`  lamp lights, driven car: ${driven?.head ?? 0} head + ${driven?.tail ?? 0} tail; other cars: ${others.map((c) => `${c.head}+${c.tail} at ${c.metres} m`).join(', ') || 'none near'}`)
       }
     }
-
-    // The frames, at the chase camera of the High preset: from behind with the brake held, then looking back from the front.
-    await page.evaluate(() => { globalThis.engine.graphics.preset = 'high' })
-    await sleep(3000)
-    await settle()
-    await hold('Space', true)
-    await sleep(900)
-    await frames(2)
-    await page.screenshot({ path: join(shots, `${model}-rear-brake.png`) })
-    await hold('Space', false)
-    await hold('KeyX', true)
-    await sleep(1200)
-    await page.screenshot({ path: join(shots, `${model}-front.png`) })
-    await hold('KeyX', false)
-    await sleep(800)
   }
   check(!errors.length, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
 } finally {
