@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "clips": [
+    {
+      "clip": "Hop For Joy",
+      "pack": "style-c.chr",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person does a standing vertical jump with a big arm swing, reaching both hands overhead at the top, then lands on both feet, bends their knees and stands still.",
+      "seed": 11,
+      "sample": 29,
+      "seconds": 3.0,
+      "date": "2026-12-18",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "42bfa97ef12a93badd641e181f46d046df482b548e7da7bb6ec6998d56ec4d8e"
+    },
+    {
+      "clip": "Big Wave",
+      "pack": "style-c.chr",
+      "generator": "nvidia/Kimodo-SOMA-RP-v1.2@0e3c89024d896064b6851201373f7834784a386b",
+      "code": "nv-tlabs/kimodo@e1c219c99b4b94ba48be1fb6a1cbc64ecee4c954",
+      "prompt": "A person standing in place raises their right arm high above their head and waves their open hand widely from side to side several times while looking straight ahead, then lowers the arm to their side.",
+      "seed": 11,
+      "sample": 12,
+      "seconds": 3.5,
+      "date": "2026-12-18",
+      "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
+      "keyframesSha256": "3a3f91be0b844c2a3a7b61db4d54dd9edecc4f8a2c4b9ffdbbe92a0f3f93acc9"
+    }
+  ]
+}
