@@ -523,13 +523,13 @@ await check('#1924: no order of late answers and long frames draws a heading pas
     const DEG = 180 / Math.PI, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), heading = (q) => 2 * Math.atan2(q[1], q[3])
     bridge.moving.set(car.id, piece)
     let now = 0, yaw = 0, turned = 0, took = 1, drawn = 0, heard = 0, frames = 0, worst = { over: -Infinity }
-    const hear = (rate) => {
-      took = messages.filter((m) => m.tick).at(-1).tick
+    const hear = (rate, horizon = 0.1) => {
+      took = Math.min(messages.filter((m) => m.tick).at(-1).tick, horizon)
       turned = rate * took / DEG
       yaw = wrap(yaw + turned)
       const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
       f[3] = 500; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
-      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: 0.1, simDt: took}})
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: moves.slice(), drawMoves: moves, poseHorizon: horizon, simDt: took}})
       heard++
     }
     const draw = (ms, why) => {
@@ -564,46 +564,67 @@ await check('#1924: no order of late answers and long frames draws a heading pas
       if (random() < 0.6) hear(rate)
       draw([8, 16.7, 33.3, 50, 66.7, 101, 140][Math.floor(random() * 7)], 'random')
     }
+    // The same over a phone's horizons, where a turn eased into keeps the slow motion guard too.
+    for (let i = 0; i < 6000; i++) {
+      if (i % 200 === 0) pace = i % 400 ? 0.15 : 1
+      if (random() < 0.2) rate = (random() - 0.5) * 600
+      if (random() < 0.6) hear(rate, 5 / 120 - random() / 120)
+      draw([8, 16.7, 33.3, 50, 66.7, 101, 140][Math.floor(random() * 7)], 'capped')
+    }
+    pace = 0.15
+    for (let i = 0; i < 8; i++) { draw(100, 'slow'); hear(144, 0.035) }
+    draw(100, 'slow'); hear(90, 0.035); draw(100, 'slow easing')
     console.log(JSON.stringify({ told, worst, frames }))
     process.exit(0)
   `)
-  assert.ok(result.frames > 4000 && result.worst.over < 0.1, JSON.stringify(result))
+  assert.ok(result.frames > 8000 && result.worst.over < 0.1, JSON.stringify(result))
   assert.ok(result.told.every((over) => over < 0.1), JSON.stringify(result))
 })
 
-// A phone's mover holds a car's pose horizon to five steps (41.7 ms) less the step it still owes. Answers two frames apart are older
-// than that, so both frames were drawn at the horizon: the heading stood for a frame and then went round a whole answer (#1924,
-// `yaw-snap` 6.67 degrees at 2.6 km/h). The turns are the recorded ones, the frame an answer comes in half as long as the next.
-const cappedTurn = ({ turns, late = 0, struck = false, pace = 1 }) => runFreshWorkerProbe(ridingBridge + `
+// A phone's mover holds a car's pose horizon to five steps (41.7 ms) less the step it still owes, and takes no more than that of a
+// tick (the core's `step_budget`). Answers two frames apart are older than the horizon, so both frames were drawn at it: the
+// heading stood for a frame and then went round a whole answer (#1924, `yaw-snap` 6.67 degrees at 2.6 km/h).
+const cappedBridge = ridingBridge + `
     bridge.moving.set(car.id, piece)
-    pace = ${pace}
-    const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), DEG = 180 / Math.PI
-    const turns = ${JSON.stringify(turns)}, out = [], blow = [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0]
-    let now = 0, yaw = 0, x = 500
-    const draw = (ms) => { bridge.drawAhead(now += ms); out.push({ now, yaw: heading(piece.rot) }); bridge.fallOn(ms / 1000) }
-    const hear = (turn, hit) => {
-      yaw += turn / DEG
-      x += 7.2 * 0.04
+    const STEP = 1 / 120, DEG = 180 / Math.PI, wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), heading = () => 2 * Math.atan2(piece.rot[1], piece.rot[3])
+    let now = 0, yaw = 0, x = 500, owed = 0.004
+    const out = []
+    // What the solver says of the tick in flight. \`turn\`: radians, or per second of what it steps; \`speed\`: cells a second.
+    const hear = ({ turn, spin = 0, speed = 400, hit = false }) => {
+      const tick = messages.filter((m) => m.tick).at(-1).tick, before = owed
+      owed += Math.min(tick, 5 * STEP - owed)
+      owed -= Math.floor(owed / STEP + 1e-6) * STEP
+      const simDt = Math.min(tick, 5 * STEP - before)
+      yaw = wrap(yaw + (turn ?? spin * simDt))
+      x += speed * simDt
       const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(moves.buffer)
       f[3] = x; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
       const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...(hit ? blow : [])), drawMoves: moves.slice(), poseHorizon: 5 / 120 - 0.004, simDt: Math.min(0.04, 0.05 * pace)}})
+      const blow = hit ? [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0] : []
+      bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...blow), drawMoves: moves.slice(), poseHorizon: 5 * STEP - owed, simDt}})
+      return { x, simDt, horizon: 5 * STEP - owed }
     }
+    const draw = (ms) => { bridge.drawAhead(now += ms); out.push({ now, yaw: heading(), x: piece.pos[0] }); bridge.fallOn(ms / 1000); return out.at(-1) }
+    // As \`yaw-snap\` (playtest-action-slice-lib.mjs) reads them: off where the last frame's rate put it, in degrees.
+    const snapFrom = (from, to = out.length) => Math.max(...out.slice(from, to).map((b, i) => {
+      const p = out[from + i - 2], a = out[from + i - 1]
+      return Math.abs(wrap(b.yaw - a.yaw) - wrap(a.yaw - p.yaw) / (a.now - p.now) * (b.now - a.now)) * DEG
+    }))
+`
+// The recorded turns, the frame an answer comes in half as long as the next.
+const cappedTurn = ({ turns, late = 0, struck = false, pace = 1 }) => runFreshWorkerProbe(cappedBridge + `
+    pace = ${pace}
+    const turns = ${JSON.stringify(turns)}
     draw(16.7)
     turns.forEach((turn, i) => {
-      hear(turn, ${struck} && i === turns.length - 1)
+      hear({ turn: turn / DEG, speed: 7.2, hit: ${struck} && i === turns.length - 1 })
       draw(16.7)
       draw(33.3)
     })
     const end = out.length
     for (let i = 0; i < ${late}; i++) draw(33.3)
-    // As \`yaw-snap\` (playtest-action-slice-lib.mjs) reads them: off where the last frame's rate put it, in degrees.
-    const snaps = out.slice(12, end).map((b, i) => {
-      const p = out[i + 10], a = out[i + 11]
-      return Math.abs(wrap(b.yaw - a.yaw) - wrap(a.yaw - p.yaw) / (a.now - p.now) * (b.now - a.now)) * DEG
-    })
     console.log(JSON.stringify({
-      snap: Math.max(...snaps),
+      snap: snapFrom(12, end),
       steps: out.slice(end - 6, end).map((b, i) => wrap(b.yaw - out[end - 7 + i].yaw) * DEG),
       past: wrap(out.at(-1).yaw - yaw) * DEG,
       held: ${late} ? wrap(out.at(-1).yaw - out.at(-2).yaw) * DEG : null,
@@ -616,19 +637,66 @@ await check('#1924: a phone car turning at 2.6 km/h is drawn turning on between 
   const result = cappedTurn({ turns: RECORDED_TURNS })
   assert.ok(result.snap < 1, 'the heading stands and jumps ' + JSON.stringify(result))
   assert.ok(result.steps.every((step) => step < -0.3), 'a frame with no answer draws no turn ' + JSON.stringify(result))
-  // Slow motion: the solver keeps up with what little time there is, and it turns as evenly.
-  const slow = cappedTurn({ turns: RECORDED_TURNS, pace: 0.15 })
+  // Slow motion: the solver keeps up with what little time there is, the horizon never binds, and it turns as evenly.
+  const slow = cappedTurn({ turns: Array(12).fill(-3), pace: 0.15 })
   assert.ok(slow.snap < 1, JSON.stringify(slow))
 })
 
 await check('#1924: a capped car is not drawn on past one more step when answers stop, and a knock is not drawn on', () => {
   const steady = Array(12).fill(-3)
   const late = cappedTurn({ turns: steady, late: 8 })
-  // The horizon's 37.7 ms and one more step of 40 ms past what was last said: under two steps, then held.
+  // The horizon and one more step past what was last said: under two answers' turns, then held.
   assert.ok(late.past < 0 && late.past > -6.01 && Math.abs(late.held) < 1e-6, JSON.stringify(late))
   const knocked = cappedTurn({ turns: steady, struck: true })
   const [last, after] = knocked.steps.slice(-2)
   assert.ok(Math.abs(after) < 0.01, 'a struck car is drawn on past the horizon ' + JSON.stringify({ last, after, knocked }))
+})
+
+// The next step covers what was asked of it, not what the last one covered: a short frame's ask moves the car little, and what was
+// drawn on by the last step's measure was given back (0.67 m at 40 m/s).
+await check('#1924: a capped car is never drawn backwards, whatever frames its asks cover', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let worst = 0, frames = 0, seed = 1924, waiting = 0
+    const random = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff
+    const step = (ms, answer) => {
+      if (answer) hear({ spin: 1 })
+      const was = out.at(-1)?.x, at = draw(ms).x
+      if (frames++ > 3) worst = Math.min(worst, at - was)
+    }
+    step(33.3, false)
+    for (let i = 0; i < 8; i++) step(33.3, true)
+    step(16.7, true); step(33.3, false); step(33.3, false); step(16.7, true)
+    for (let i = 0; i < 4000; i++) {
+      // Frames long enough that a step covering one is as long as the horizon can change by.
+      const answer = random() < 0.55 || waiting > 3
+      waiting = answer ? 0 : waiting + 1
+      step([33.3, 33.4, 50, 66.7, 101][Math.floor(random() * 5)], answer)
+    }
+    console.log(JSON.stringify({ worst, frames }))
+    process.exit(0)
+  `)
+  assert.ok(result.frames > 4000 && result.worst > -0.05, JSON.stringify(result))
+})
+
+// With a new answer on every frame nothing stands, and nothing is drawn differently: the car is where the step left it, drawn on by
+// its age up to the horizon, however uneven the frames.
+await check('#1924: a capped car with an answer every frame is drawn as any other, to its horizon', () => {
+  const result = runFreshWorkerProbe(cappedBridge + `
+    let worst = 0, worstTurn = 0, age = 0, said
+    const gaps = [33.3, 33.3, 33.3, 50, 16.7, 66.7, 16.7, 33.3, 99, 16.7]
+    draw(33.3)
+    for (let i = 0; i < 80; i++) {
+      said = hear({ spin: 72 / DEG, speed: 7.2 })
+      const gap = gaps[i % gaps.length], at = draw(gap)
+      if (i < 3) continue
+      const lead = Math.min(gap / 1000, said.horizon, 2 * said.simDt)
+      worst = Math.max(worst, Math.abs(at.x - (said.x + 7.2 * lead)))
+      worstTurn = Math.max(worstTurn, Math.abs(wrap(at.yaw - (yaw + 72 / DEG * lead))) * DEG)
+    }
+    console.log(JSON.stringify({ worst, worstTurn }))
+    process.exit(0)
+  `)
+  assert.ok(result.worst < 1e-3 && result.worstTurn < 0.01, JSON.stringify(result))
 })
 
 // The span the recorder blames a stall on carries what the worker ran and how long the step was out, past a blast's answer

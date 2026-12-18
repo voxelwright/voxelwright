@@ -768,9 +768,9 @@ test('a car set down faces along the street, whichever way its motor calls its f
 /** The rockets' phase in a made-up street: the player at the origin, the eye 10 m behind (and higher, looking down, as
  *  the page's camera is), walls `walls[k]` cells from
  *  the feet in the k-th quarter turn and a car `car` cells off. Says what each shot landed on, from the feet. */
-async function shoot({ walls, car = 170, also, rise = 0, set, spares, struck, drift, closes, road = false, feet = true, t }) {
+async function shoot({ walls, car = 170, also, rise = 0, set, spares, ignored, struck, drift, closes, road = false, feet = true, t }) {
   const shots = [], edits = [], places = []
-  let blasts = 0, tool = 0, carFar = car, looked = 0, summoned = 0
+  let blasts = 0, presses = 0, launched = 0, tool = 0, carFar = car, looked = 0, summoned = 0
   const EYE = 18.5, BACK = 100
   const pose = {
     yaw: 0, pitch: 0,
@@ -801,12 +801,14 @@ async function shoot({ walls, car = 170, also, rise = 0, set, spares, struck, dr
       place: (thing, at) => { places.push([Math.round(at[0]), Math.round(at[2])]); Object.assign(thing, { at, placing: places.length }) },
     },
     summonCar: async () => { summoned++; return (spares ? summoned > (spares.failed ?? 0) : set) ? { motor: { front: 0 } } : null },
-    combat: { state: () => ({ rocket: { blasts, inFlight: 0 } }) }, recorder: { edits },
+    // (`ignored`: the presses, by number, that launch nothing.)
+    combat: { state: () => ({ rocket: { blasts, inFlight: 0, ...(ignored ? { fired: launched } : {}) } }) }, recorder: { edits },
   }, (s) => {
     globalThis.engine.input.use = () => {
       // (`height`: how high over the feet the look passes `car` cells off.)
       shots.push({ tool: names[tool], far: wall() ?? null, height: EYE + Math.tan(pose.pitch) * (car || -(set?.[2] ?? 0)) })
-      if (tool === 0) blasts++
+      if (tool === 0 && ignored?.includes(++presses)) { shots.pop(); return }
+      if (tool === 0) { blasts++; launched++ }
       else edits.push({ op: 'strike', radius: 32, at: [0, 0, -(struck ?? wall() + 10)] })
       carFar = drift?.(shots.length, carFar) ?? carFar
     }
@@ -934,6 +936,16 @@ test('with no spare car anywhere, every place is noted', async () => {
   const got = await shoot({ ...open, spares: { failed: Infinity } })
   assert.ok(!got.fired.includes('car'), got.fired.join())
   assert.deepEqual(got.notes.filter((n) => /spare/.test(n)), ['160 cells ahead', '200 cells ahead', '200 cells behind'].map((where) => `no spare car ${where}: setDown got none summoned`))
+})
+
+test('a Rocket that did not launch is not counted as aimed at the car, and is said', async () => {
+  const got = await shoot({ ...open, ignored: [1] })
+  assert.equal(got.fired[0], 'car', got.fired.join())
+  assert.deepEqual(got.fired.length, got.landed.length)
+  assert.deepEqual(got.places, [[128, -96], [160, -120]], 'the next place has a car of its own')
+  assert.ok(got.notes.includes('a Rocket aimed at a car did not launch'), got.notes.join('; '))
+  const none = await shoot({ ...open, ignored: Array.from({ length: 40 }, (_, i) => i + 1) })
+  assert.deepEqual(none.tools.filter((t) => t === 'Rocket'), [], none.fired.join())
 })
 
 test('no Big charge is fired with no distance to go by', async () => {

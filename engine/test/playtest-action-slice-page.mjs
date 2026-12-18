@@ -371,11 +371,17 @@ export function inPage(route) {
       if (target.kind === 'car' && !(far >= way.far - CAR_SPAN && (tool === 'Rocket' || far <= way.far + CAR_SPAN))) return refuse(`${met()}, the car ${Math.round(way.far)}`)
       mark('rocket', 1500)
       const before = tool === 'Rocket' ? rocket()?.blasts ?? null : strikes()
+      const launches = tool === 'Rocket' ? rocket()?.fired : undefined
       const stood = feet()
       eng.input.use()
+      await sleep(1700)
+      // (A press that launched nothing is no shot at anything.)
+      if (launches !== undefined && !(rocket()?.fired > launches)) {
+        slice.notes.push(`a Rocket aimed at a ${target.kind} did not launch`)
+        return refuse('it did not launch')
+      }
       fired.push(target.kind)
       tools.push(tool)
-      await sleep(1700)
       if (tool === 'Rocket') {
         for (let k = 0; k < 40 && rocket()?.inFlight > 0; k++) await sleep(200)
         const now = rocket()

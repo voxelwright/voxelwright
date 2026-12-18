@@ -248,6 +248,11 @@ test('a stall in the handling of a mover answer says so, with what the worker it
   p.sampleFrame(167, 700, perf, { timeline })
   assert.match(anomalies[1].message, /worker ran 13\.7 ms\)$/)
   assert.equal('waitedMs' in anomalies[1].detail.culprits[0], false)
+  // Nothing is carried over to the span noted in a slot another left its numbers in.
+  clearBusy()
+  for (let i = 0; i < 128; i++) noteBusy('worker', 'mover', 540, 670, 13.7, 198)
+  noteBusy('edit', 'crater', 540, 670)
+  assert.deepEqual(Object.keys(blameWindow(533, 700, 200).find((c) => c.name === 'crater')), ['kind', 'name', 'ms', 'overlapMs'])
 })
 
 test('a tiny frame lap cannot explain a mostly external stall or hide a wasm growth observation', () => {
