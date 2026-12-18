@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { createDriveCam } from '../../kits/vehicles/drive-cam.ts'
 import { MOTION_BODY_LOD, MOTION_COLUMNS, MOTION_CUT, MOTION_KEYS, MOTION_SCHEMA, motionBodiesBegin, motionBodiesEnd, motionBody, motionDump, motionFrame, motionReset, motionSample, motionSim, motionStart, motionSubmitted, motionWatchMover, paceProbe } from '../page/pace-probe.ts'
 import { FRONTS } from '../page/living/types.ts'
-import { analyze, exitCodeOf, markdown } from './playtest-action-slice-lib.mjs'
+import { analyze, exitCodeOf, markdown, withColdDraws } from './playtest-action-slice-lib.mjs'
 import { inPage } from './playtest-action-slice-page.mjs'
 import { virtualClock } from './playtest-virtual-clock.mjs'
 
@@ -1064,4 +1065,196 @@ test('the page\'s own recorder writes rows the analyzer reads', async () => {
   sample([[1, 0, 90, 300, 40, 0]])
   sample([], Math.PI / 2)
   assert.deepEqual(gone(motionDump()), [[1, -1]])
+})
+
+test('both slices reject new first draws after dismissal, including variants of known labels', () => {
+  const check = (report) => withColdDraws({ checks: [], verdict: 'PASS' }, report)
+  const boot = { t: 90, pipeline: 'hidden', maxGapMs: 220, behindLoader: true }
+  const known = { t: 101, pipeline: 'street-halo-vel', maxGapMs: 50 }
+  const meta = { loaderDismissedAtMs: 100, coldDrawGaps: [boot, known] }
+  const events = [{ kind: 'cold_draw', t: 90, data: { pipeline: 'hidden' } }, { kind: 'cold_draw', t: 101, data: { pipeline: known.pipeline } }]
+  assert.equal(check({ meta, events }).verdict, 'PASS')
+  assert.equal(check({ meta: { ...meta, env: { ua: 'iPhone' } }, events }).verdict, 'FAIL')
+  assert.equal(check(null).verdict, 'INCOMPLETE')
+  assert.equal(check({ meta, events, summary: { coldDraws: 2 } }).verdict, 'INCOMPLETE')
+  assert.equal(check({ meta: { loaderDismissedAtMs: 100 }, events: [] }).verdict, 'PASS')
+  const newDraw = { t: 110, pipeline: 'street-halo-new', maxGapMs: 16.7 }
+  const more = [...events, { kind: 'cold_draw', t: 105, data: { n: 2 } }, { kind: 'cold_draw', t: 118, data: { pipeline: 'new' } }]
+  const result = check({ meta: { ...meta, coldDrawGaps: [boot, known, newDraw] }, events: more })
+  assert.equal(result.verdict, 'FAIL')
+  assert.deepEqual(of(result, 'cold-draws').unexpected, [newDraw, { t: 118, pipeline: 'new', maxGapMs: null }])
+  assert.equal(check({ meta: { loaderDismissedAtMs: 100 }, events: more }).verdict, 'FAIL')
+})
+
+// Ally #1924. Drive the actual camera with controlled ray distances and the recorded uneven frame cadence.
+const cameraInput = {
+  at: [1000, 645, 1000], front: [0, 0, -1], rot: [0, 0, 0, 1], size: [20, 16, 46], visualBox: [0, 0, 0, 20, 16, 46],
+  frontAxis: 3, topSpeed: 590, vel: [0, 0, 132], fwdSpeed: -132, latSpeed: 0, horizSpeed: 132,
+  longAcc: 0, steer: 0, drifting: false, feet: 4, turn: [0, 0], lookBack: false, reducedMotion: false,
+}
+
+function driveCamera(t, stands, facing = 0) {
+  for (const [key, value] of Object.entries({ innerWidth: 1280, innerHeight: 720 })) {
+    const saved = Object.getOwnPropertyDescriptor(globalThis, key)
+    t.after(() => { if (saved) Object.defineProperty(globalThis, key, saved); else delete globalThis[key] })
+    globalThis[key] = value
+  }
+  const pose = {}, cam = createDriveCam({ pose, ground: () => 51, stands })
+  cam.sync(facing, 0, true)
+  let previous, speed
+  return (dt, input = {}) => {
+    cam.frame({ ...cameraInput, dt, ...input })
+    const eye = [pose.x, pose.y, pose.z]
+    const velocity = eye.map((x, k) => (x - (previous?.[k] ?? x)) / dt)
+    const jerk = Math.hypot(...velocity.map((x, k) => (x - (speed?.[k] ?? x)) * dt))
+    previous = eye
+    speed = velocity
+    return { jerk, room: cam.room, y: pose.y }
+  }
+}
+
+test('74924.2 ms: a passing obstruction cannot carry the arm into the roof at 47.56 km/h', (t) => {
+  let ahead = 1
+  const frame = driveCamera(t, Object.assign(() => false, { clearWayFast: (x, y, z) => z > 1001 ? ahead : 1 }))
+  let least = 1
+  for (let i = -10; i < 50; i++) {
+    ahead = i >= 0 && i < 7 ? 0.01 : 1
+    const { room, jerk } = frame(i === 20 ? 1 / 30 : 1 / 60)
+    least = Math.min(least, room)
+    if (i === 20) assert.ok(jerk <= 0.08, String(jerk))
+  }
+  assert.ok(least > 0 && least < 0.5, String(least))
+})
+
+test('64590.9 ms: a falling eye brakes before the 53.8 m ledge on the two-answer frame', (t) => {
+  let y = 520.8, low = false
+  const frame = driveCamera(t, Object.assign((x, h, z) => low && z > 1015 && h >= 535 && h < 537,
+    { clearWayFast: (x, h) => low && h > y + 3 ? 0.01 : 0.49 }))
+  for (let i = -60; i < 15; i++) {
+    const dt = i === 5 ? 1 / 30 : 1 / 60
+    low = i >= 0
+    if (low) y -= 11 * dt
+    const eye = frame(dt, { at: [1000, y, 1000], smoke: 0.52, vel: [0, 0, 140], horizSpeed: 140, fwdSpeed: -140 })
+    if (low) assert.ok(eye.y >= 53.8 && eye.jerk <= 0.08, JSON.stringify({ i, ...eye }))
+    if (i === 14) assert.ok(eye.y < 53.81)
+  }
+})
+
+test('73707.6 ms: looking into a fast slide eases out through zero forward speed', (t) => {
+  const frame = driveCamera(t, () => false, 1.6)
+  // Time, signed motor km/h, unwrapped heading in radians. Lead in at the same turn rate.
+  const rows = [
+    [73557.6, 22.1, 2.959], [73574.2, 19.8, 2.988], [73591, 17.645, 3.017], [73624.2, 15.518, 3.073],
+    [73641, 11.354, 3.100], [73657.6, 9.295, 3.127], [73674.3, 7.181, 3.154], [73707.6, 5.063, 3.209],
+    [73724.3, 0.66, 3.237], [73740.9, -1.627, 3.265], [73757.6, -3.875, 3.293], [73774.3, -5.963, 3.321],
+  ]
+  let last = rows[0][0] - 61 * 1000 / 60
+  for (let i = -60; i < rows.length; i++) {
+    const [now, v, a] = rows[i] ?? [73557.6 + i * 1000 / 60, 22.1 - i * 2.1, 2.959 + i * 0.028]
+    const { jerk } = frame((now - last) / 1000, { front: [Math.sin(a), 0, -Math.cos(a)], vel: [238, 16, 8],
+      fwdSpeed: v / 0.36, horizSpeed: 239, latSpeed: -210, drifting: true, smoke: 1, longAcc: -220 })
+    if (i >= 0) assert.ok(jerk <= 0.08, JSON.stringify({ now, jerk }))
+    last = now
+  }
+})
+
+// Keep enough ordinary driving before each short extract to judge it. The time gap starts a fresh window.
+function extract(columns, samples, edit = () => {}) {
+  const dump = trace()
+  // Mount early enough for the eye check. The time gap resets the dial window and the new car
+  // keeps the prefix's solver positions out of this car's travel.
+  const names = columns.split(' ')
+  for (const values of samples) {
+    const row = Object.fromEntries(names.map((name, i) => [name, values[i]]))
+    row.carId = 3
+    if (values === samples[0]) {
+      dump.rows.push(MOTION_COLUMNS.map((c, i) => c === 'now' ? row.now - 1000 : row[c] ?? dump.rows.at(-1)[i]))
+      row.steppedS = 0
+    }
+    edit(row)
+    dump.rows.push(MOTION_COLUMNS.map((c, i) => row[c] ?? dump.rows.at(-1)[i]))
+  }
+  return run(dump)
+}
+
+test('70507.9 ms: a car travelling sideways at 11 m/s is judged for pose snap even with the dial near zero', () => {
+  const rows = [
+    [70357.9, 0.0167, 50227.8252, 48.2273, 67849.4114, 50227.8969, 48.2753, 67849.0625, 19.3809, 50229.838, 52.5146, 67856.3765, 0.863],
+    [70374.5, 0.0333, 50227.7783, 48.1902, 67849.5838, 50227.8156, 48.2168, 67849.4188, 15.8701, 50230.1699, 52.3584, 67856.3382, 0.8439],
+    [70391.2, 0.0167, 50227.7435, 48.153, 67849.7698, 50227.7781, 48.1835, 67849.6, 14.0779, 50230.4852, 52.1956, 67856.2782, 0.8232],
+    [70407.9, 0.0167, 50227.7, 48.1144, 67849.9375, 50227.7375, 48.1474, 67849.7813, 12.2691, 50230.7604, 52.0323, 67856.1743, 0.8019],
+    [70424.5, 0.0167, 50227.6659, 48.0733, 67850.1239, 50227.7, 48.1087, 67849.9563, 10.4494, 50231.013, 51.8724, 67856.0735, 0.7809],
+    [70441.2, 0.0167, 50227.6216, 48.0292, 67850.3073, 50227.6594, 48.0672, 67850.1375, 8.6244, 50231.2288, 51.7167, 67855.9569, 0.7604],
+    [70474.5, 0.0167, 50227.5409, 47.9386, 67850.6677, 50227.6188, 48.023, 67850.3188, 6.7993, 50231.5946, 51.432, 67855.7053, 0.7227],
+    [70507.9, 0.0333, 50227.4654, 47.834, 67851.0198, 50227.5406, 47.9264, 67850.675, 3.1684, 50231.8811, 51.1802, 67855.4434, 0.6906],
+    [70524.5, 0.0333, 50227.4268, 47.7698, 67851.2052, 50227.4625, 47.8189, 67851.0375, 0.4063, 50231.9953, 51.0601, 67855.3278, 0.6769],
+  ]
+  const check = (edit) => extract('now steppedS drawnX drawnY drawnZ solverX solverY solverZ kmh eyeX eyeY eyeZ room', rows, edit)
+  assert.equal(of(check(), 'eye-jerk').status, 'pass')
+  assert.equal(of(check(), 'pose-snap').status, 'pass')
+  const snapped = check((r) => { if (r.now >= 70507.9) { r.drawnY += 0.2; r.eyeY += 0.2 } })
+  assert.equal(of(snapped, 'pose-snap').status, 'fail')
+  assert.equal(of(snapped, 'pose-snap').worstNoContact.at, 70507.9)
+})
+
+test('a spinning car crosses zero along its nose, including the seven jumps and both mph reversals', () => {
+  // Wall ms, solver seconds advanced, solver x/z and nose, motor km/h and the number actually shown.
+  const phone = [
+    [62741, 0.0417, 50257.2656, 67812.8063, 0.5444, 0.8389, 71.4278, 44],
+    [62774.3, 0.075, 50259.2938, 67813.2688, 0.4231, 0.9061, 61.9522, 38],
+    [62807.6, 0.025, 50259.9625, 67813.4313, 0.3807, 0.9247, 58.552, 36],
+    [62841, 0.0167, 50260.4031, 67813.5438, 0.3519, 0.936, 56.2437, 35],
+    [62874.3, 0.0333, 50261.2813, 67813.7688, 0.2939, 0.9558, 51.5956, 32],
+    [62907.7, 0.05, 50262.5844, 67814.125, 0.2063, 0.9785, 44.4692, 28],
+    [62941, 0.0333, 50263.4438, 67814.3625, 0.1468, 0.9892, 39.5123, 25],
+    [62974.3, 0.0417, 50264.5063, 67814.675, 0.0708, 0.9975, 33.2393, 21],
+    [62991, 0.0083, 50264.7156, 67814.7375, 0.0555, 0.9985, 31.9991, 20],
+    [63024.3, 0.0167, 50265.1375, 67814.8625, 0.0251, 0.9997, 29.5325, 18],
+    [63041, 0.0167, 50265.5531, 67814.9938, -0.0054, 1, 27.1294, 17],
+    [63074.3, 0.0583, 50266.9938, 67815.4563, -0.1127, 0.9936, 19.1962, 12],
+    [63107.6, 0.025, 50267.6, 67815.6625, -0.1594, 0.9872, 15.7466, 10],
+    [63124.3, 0.0167, 50268.0031, 67815.8063, -0.1907, 0.9817, 13.4517, 8],
+    [63140.9, 0.0167, 50268.4, 67815.95, -0.2217, 0.9751, 11.1665, 7],
+    [63174.3, 0.0333, 50269.1844, 67816.2438, -0.2825, 0.9593, 6.6633, 4],
+    [63191, 0.0167, 50269.5688, 67816.3938, -0.3121, 0.9501, 4.4368, 3],
+    [63207.7, 0.0167, 50269.9531, 67816.5438, -0.3411, 0.94, 2.2756, 1],
+    [63241, 0.0333, 50270.7125, 67816.85, -0.3979, 0.9174, 2.1934, 1],
+    [63274.3, 0.0333, 50271.4594, 67817.1563, -0.4528, 0.8916, 6.6916, 4],
+    [63291, 0.0167, 50271.8281, 67817.3125, -0.4799, 0.8773, 8.7939, 5],
+    [63324.3, 0.0417, 50272.7375, 67817.7063, -0.5473, 0.837, 14.014, 9],
+  ]
+  const night = [
+    [73324.3, 0.0167, 50469.5563, 67778.0813, 0.649, 0.7608, 57.9975, 36],
+    [73341, 0.05, 50470.8688, 67778.0188, 0.5742, 0.8187, 51.5359, 32],
+    [73374.2, 0.0167, 50471.3063, 67778.0063, 0.5472, 0.837, 49.2472, 31],
+    [73390.9, 0.0333, 50472.175, 67777.9812, 0.4915, 0.8709, 44.5792, 28],
+    [73407.5, 0.0167, 50472.6062, 67777.975, 0.4634, 0.8861, 42.2781, 26],
+    [73424.3, 0.0167, 50473.0375, 67777.975, 0.4355, 0.9002, 40.0214, 25],
+    [73440.9, 0.0167, 50473.4656, 67777.975, 0.408, 0.913, 37.807, 23],
+    [73490.9, 0.0167, 50473.8906, 67777.975, 0.3805, 0.9248, 35.6031, 22],
+    [73507.6, 0.05, 50475.1625, 67777.9937, 0.2968, 0.9549, 28.8926, 18],
+    [73540.9, 0.0167, 50475.5844, 67778, 0.2681, 0.9634, 26.627, 17],
+    [73557.6, 0.0333, 50476.4188, 67778.0313, 0.2096, 0.9778, 22.0573, 14],
+    [73574.2, 0.0167, 50476.8313, 67778.05, 0.1804, 0.9836, 19.8261, 12],
+    [73591, 0.0167, 50477.2438, 67778.0688, 0.1516, 0.9885, 17.645, 11],
+    [73624.2, 0.0167, 50477.6531, 67778.0875, 0.1232, 0.9924, 15.5177, 10],
+    [73641, 0.0333, 50478.4625, 67778.1375, 0.0678, 0.9977, 11.3544, 7],
+    [73657.6, 0.0167, 50478.8656, 67778.1625, 0.0406, 0.9992, 9.2946, 6],
+    [73674.3, 0.0167, 50479.2656, 67778.1938, 0.0132, 0.9999, 7.1813, 4],
+    [73707.6, 0.0167, 50479.6625, 67778.225, -0.0142, 0.9999, 5.063, 3],
+    [73724.3, 0.0333, 50480.4563, 67778.2875, -0.0696, 0.9976, 0.6595, 0],
+    [73740.9, 0.0167, 50480.85, 67778.3188, -0.0974, 0.9953, 1.6271, 1],
+    [73757.6, 0.0167, 50481.2469, 67778.35, -0.1252, 0.9921, 3.8747, 2],
+    [73774.3, 0.0167, 50481.6375, 67778.3813, -0.1529, 0.9883, 5.9632, 4],
+  ]
+  const dial = (rows, edit) => of(extract('now steppedS solverX solverZ solverFrontX solverFrontZ kmh shownSpeed', rows, edit), 'speedometer')
+  for (const rows of [phone, night]) {
+    const d = dial(rows)
+    assert.equal(d.status, 'pass', JSON.stringify(d))
+    assert.equal(d.reversals, 1)
+    assert.equal(d.turningJumps, rows === phone ? 5 : 2)
+    assert.equal(dial(rows, (r) => { r.solverFrontX = 1; r.solverFrontZ = 0 }).status, 'fail')
+  }
+  assert.equal(dial(phone, (r) => { if (r.now === 62774.3) r.shownSpeed-- }).jumps, 1)
+  assert.equal(dial(night, (r) => { if (r.now === 73724.3) r.kmh = 4 }).bounces, 1)
 })

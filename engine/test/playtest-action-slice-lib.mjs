@@ -343,11 +343,11 @@ function eyeCheck(rows, marks, contacts) {
   const title = 'No unexplained jerk of the eye'
   const start = rows[0]?.now ?? 0
   const jerks = [], withCar = [], shaken = [], cleared = []
-  let samples = 0, keysAt = -Infinity, rideAt = -Infinity
+  let rideFrom = 0, samples = 0, keysAt = -Infinity, rideAt = -Infinity
   for (let i = 1; i < rows.length; i++) {
     const a = rows[i - 1], b = rows[i]
     if (!b.carId && !a.carId && a.keys !== b.keys) keysAt = b.now
-    if (a.carId !== b.carId) rideAt = b.now
+    if (a.carId !== b.carId) { rideAt = b.now; rideFrom = i }
     if (i < 2 || b.now - start < WARMUP_MS) continue
     const p = rows[i - 2]
     const dt = b.now - a.now, was = a.now - p.now
@@ -362,7 +362,9 @@ function eyeCheck(rows, marks, contacts) {
     if (near(contacts, b.now, 50, EYE_CONTACT_MS) || marked(marks, b.now) || b.now - keysAt <= KEY_MS || b.now - rideAt <= EYE_CONTACT_MS) continue
     if (b.covered || a.covered) continue
     if (off <= BOUNDS.jerkM) {
-      const slow = b.kmh < 3.6 && finite(p.solverX, p.solverY, p.solverZ, a.solverX, a.solverY, a.solverZ, b.solverX, b.solverY, b.solverZ)
+      // Use the same travel speed as pose-snap. A sideways slide reads zero along the nose
+      // while the solver advances metres, often answering one frame late.
+      const slow = (solverSpeed(rows, rideFrom, i) ?? b.kmh / 3.6) < 1 && finite(p.solverX, p.solverY, p.solverZ, a.solverX, a.solverY, a.solverZ, b.solverX, b.solverY, b.solverZ)
       const unasked = slow ? jerkOf(p, a, b, dt, was, (r, k) => r[`drawn${k}`] - r[`solver${k}`]) : 0
       if (unasked <= BOUNDS.jerkM) { withCar.push(inWorld); continue }
       jerks.push({ at: b.now, m: round(inWorld), phase: b.phase, riding: true, indoors: b.indoors === 1, withCar: true })
@@ -576,10 +578,40 @@ function bounceTold(rows, first, i) {
   }
 }
 
+// A car sliding sideways can turn through zero on the dial at full road speed. Project the same
+// solver displacement onto the two solver headings. Only credit a turn if both displayed digits
+// match the motor exactly and both projections agree with it to one display unit (step vs instant).
+function dialTurn(a, b) {
+  if (!(b.steppedS > 0 && a.carId === b.carId) || !finite(a.solverX, a.solverZ, b.solverX, b.solverZ)) return null
+  const x = b.solverX - a.solverX, z = b.solverZ - a.solverZ
+  const along = (r) => {
+    const unit = r.shownMph ? 1.609344 : 1
+    if (!finite(r.solverFrontX, r.solverFrontZ, r.kmh) || r.shownSpeed !== Math.round(r.kmh / unit)) return NaN
+    const speed = (x * r.solverFrontX + z * r.solverFrontZ) * 3.6 / (Math.hypot(r.solverFrontX, r.solverFrontZ) * b.steppedS)
+    return Math.abs(Math.abs(speed) - r.kmh) <= unit ? speed : NaN
+  }
+  const before = along(a), after = along(b)
+  return finite(before, after) ? { before, after } : null
+}
+
+function crossedZero(rows, first, end) {
+  if (first.change >= 0) return false
+  let start, last
+  for (let j = first.i; j <= end; j++) {
+    const turn = dialTurn(rows[j - 1], rows[j])
+    if (!turn) return false
+    start ??= turn.before
+    // Require the nose to keep turning through the travel direction, never to turn back.
+    if ((turn.after - turn.before) * start >= 0) return false
+    last = turn.after
+  }
+  return start * last < 0
+}
+
 function dialCheck(rows, contacts) {
   const title = 'The speedometer reads the speed, without bouncing'
   const jumps = [], bounces = [], wrong = []
-  let samples = 0, from = 0, moved = null
+  let samples = 0, from = 0, moved = null, turningJumps = 0, reversals = 0
   const read = (r) => r.carId > 0 && !r.paused && finite(r.shownSpeed)
   for (let i = 1; i < rows.length; i++) {
     const a = rows[i - 1], b = rows[i]
@@ -589,9 +621,17 @@ function dialCheck(rows, contacts) {
     if (near(contacts, b.now, CONTACT_MS, CONTACT_MS, b.carId)) { from = i; continue }
     samples++
     const change = dialKmh(b) - dialKmh(a)
-    if (Math.abs(change) > Math.max(BOUNDS.dialJumpKmh, BOUNDS.dialRateKmhS * dt)) jumps.push({ at: b.now, from: a.shownSpeed, to: b.shownSpeed, phase: b.phase })
+    const limit = Math.max(BOUNDS.dialJumpKmh, BOUNDS.dialRateKmhS * dt)
+    if (Math.abs(change) > limit) {
+      const turn = dialTurn(a, b)
+      if (turn && Math.abs(change - (Math.abs(turn.after) - Math.abs(turn.before))) <= limit) turningJumps++
+      else jumps.push({ at: b.now, from: a.shownSpeed, to: b.shownSpeed, phase: b.phase })
+    }
     if (Math.abs(change) >= BOUNDS.dialBounceKmh) {
-      if (moved && Math.sign(change) !== Math.sign(moved.change) && b.now - moved.at <= BOUNDS.dialBounceMs) bounces.push(bounceTold(rows, moved, i))
+      if (moved && Math.sign(change) !== Math.sign(moved.change) && b.now - moved.at <= BOUNDS.dialBounceMs) {
+        if (crossedZero(rows, moved, i)) reversals++
+        else bounces.push(bounceTold(rows, moved, i))
+      }
       moved = { at: b.now, change, i }
     }
     // Both sides averaged over the same span, so that speeding up and braking cancel.
@@ -620,7 +660,7 @@ function dialCheck(rows, contacts) {
     const solver = (way / simmed) * 3.6
     if (Math.abs(shown - solver) > Math.max(BOUNDS.dialOffKmh, BOUNDS.dialOffShare * solver)) wrong.push({ at: b.now, shownKmh: round(shown, 1), solverKmh: round(solver, 1), phase: b.phase })
   }
-  const detail = { samples, jumps: jumps.length, bounces: bounces.length, wrongFrames: wrong.length, firstJumps: jumps.slice(0, 10), firstBounces: bounces.slice(0, 10), firstWrong: wrong.slice(0, 5) }
+  const detail = { samples, turningJumps, reversals, jumps: jumps.length, bounces: bounces.length, wrongFrames: wrong.length, firstJumps: jumps.slice(0, 10), firstBounces: bounces.slice(0, 10), firstWrong: wrong.slice(0, 5) }
   if (samples < BOUNDS.driveSamples) return check('speedometer', title, 'not-measured', { why: `${samples} frames with a dial, need ${BOUNDS.driveSamples}`, ...detail })
   return check('speedometer', title, verdictOf(jumps.length > 0 || bounces.length > 0 || wrong.length > 0), detail)
 }
@@ -712,6 +752,46 @@ export function analyze({ dump: recorded, marks = [], phases = [], pageErrors, l
 }
 
 export const exitCodeOf = (verdict) => (verdict === 'PASS' ? 0 : verdict === 'FAIL' ? 1 : 3)
+
+// First draws left on non-iPhone runs of 37571574b (#1658). Delete each exact label as its warmup lands.
+// Never exempt a prefix: a new variant of a known pipeline is a new pipeline.
+const remainingColdDraws = new Set([
+  'hw-ui-bake-opaque-Panel', 'hw-ui-cover-blend', 'hw-ui-occlude', 'hw-ui-down', 'hw-ui-opaque-Panel',
+  'ground-trails-clear-pipe', 'ground-trails-stamp-max', 'ground-trails-decay-purge',
+  'crumbs-compute', 'crumbs-indirect', 'crumbs-indirect-vel',
+  'street-halo', 'street-bolt', 'street-spark', 'street-halo-vel', 'street-bolt-vel', 'street-spark-vel',
+  'avbd-predict', 'avbd-bp-clear', 'avbd-bp-insert', 'avbd-neighbors', 'avbd-solve', 'avbd-finalize',
+  'avbd-rubble-draw', 'avbd-rubble-draw-vel', 'paged-predict-blast', 'paged-predict-cascade', 'paged-predict-commit',
+  'dynamic-sbv-cull-pass1', 'dynamic-sbv-cull-pass2', 'dynamic-sbv-bin-tiles', 'dynamic-sbv-trace-rg11b10ufloat:1',
+  'billows-solid', 'billows-solid-vel-react', 'billows-small', 'husk-cull-pipe', 'husk-finalize-pipe',
+  'march night cluster (rg11b10ufloat)', 'march night gtao cluster split-refl (rg11b10ufloat)', 'march-shade #2',
+  'march-vis far', 'march-refl-trace night', 'march-env-probe', 'march-env-probe night',
+  'hero-shadow-solid', 'hero-shadow-carved', 'env-probe-prefilter', 'combat-tools', 'combat-tools-react',
+  'storefront-signs', 'storefront-signs-vel', 'flame-tongues-solid', 'lights-cluster-bounds', 'lights-cluster-cull',
+  'char-shadow-caster',
+])
+
+/** Both slices take the whole recorder report, including the time from dismissal to the motion probe's reset. */
+export function withColdDraws(result, report) {
+  const meta = report?.meta, gaps = meta?.coldDrawGaps ?? []
+  const draws = gaps.filter((g) => !g.behindLoader)
+  // The two recorder rings age out independently. A gap carries the precise boot flag. Its matching event
+  // uses a second clock read, rounded to ms. An event alone has no measured gap.
+  for (const e of report?.events ?? []) {
+    if (e.kind !== 'cold_draw' || meta?.loaderDismissedAtMs === null || e.t < meta?.loaderDismissedAtMs || e.data?.behindLoader) continue
+    const pipeline = e.data?.pipeline ?? (finite(e.data?.n) ? `march-shade #${e.data.n}` : 'unknown')
+    if (!gaps.some((g) => g.pipeline === pipeline && Math.abs(g.t - e.t) <= 1)) draws.push({ t: e.t, pipeline, maxGapMs: null })
+  }
+  const iphone = /iPhone/i.test(meta?.env?.ua)
+  const unexpected = draws.filter((g) => iphone || !remainingColdDraws.has(g.pipeline))
+  const missing = !meta || meta.loaderDismissedAtMs === null || (!meta.coldDrawGaps && !Array.isArray(report.events)) || report.summary?.coldDraws > draws.length
+  const status = unexpected.length ? 'fail' : missing ? 'not-measured' : 'pass'
+  const cold = check('cold-draws', 'No new pipeline first drawn after the loader closes', status, {
+    count: draws.length, unexpected, ...(missing && { why: 'missing or incomplete first-draw recording' }),
+  })
+  const verdict = status === 'fail' || result.verdict === 'FAIL' ? 'FAIL' : missing ? 'INCOMPLETE' : result.verdict
+  return { ...result, checks: [...result.checks, cold], verdict }
+}
 
 /** The triage summary a person reads first. */
 export function markdown(result, meta = {}) {

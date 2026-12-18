@@ -126,7 +126,7 @@ const SMOKE_IN = 12, SMOKE_IN_CALM = 7, SMOKE_OUT = 3
 const ROOM_IN = 19, ROOM_OUT = 4.2
 /** The same for what will be in its way in `FAR_AHEAD` seconds: it sets off that much sooner, at half the pace. Further ahead
  * it comes in for more that it then never meets: half a second left the fewest jerks over 900 random drives among walls. */
-const ROOM_STOP = 7, ROOM_EARLY = 9.5, FAR_AHEAD = 1.6 * AHEAD
+const ROOM_EARLY = 9.5, FAR_AHEAD = 1.6 * AHEAD
 /** The furthest round (radians) the look ahead takes the eye to swing: past it a turn is seldom held. */
 const SWING_MOST = 0.9
 /** How far (cells) the eye looks back along its way for a place with nothing close beside it, and how fast it goes there (1/s). */
@@ -340,7 +340,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         // Coming in, and what it came in for has gone: it stops first. On the slow way out it went on in with
         // the speed it had, all the way into the car, for something that stood there for a tenth of a second.
         const out = room, outVel = roomVel, outPush = roomPush
-        ease(was, ROOM_STOP)
+        ease(was, ROOM_EARLY)
         if (out >= room) { room = out; roomVel = outVel; roomPush = outPush }
       }
     }
@@ -349,6 +349,14 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const near = room, nearVel = roomVel, nearPush = roomPush
       ease(early, ROOM_EARLY)
       if (near <= room) { room = near; roomVel = nearVel; roomPush = nearPush }
+    }
+    // A passing obstruction can leave the slower outward spring enough inward velocity to run
+    // through zero. Finish the approach exponentially before the roof. Hard obstructions still win below.
+    const nearest = was * Math.exp(-ROOM_IN * dt)
+    if (room < nearest) {
+      room = nearest
+      roomVel = -ROOM_IN * room
+      roomPush = 0
     }
     if (room <= hardFree + 0.02) comingIn = false
     if (comingIn) {
@@ -630,8 +638,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       let wantSlide = 0
       if (fwdSpeed > 10 && mode !== 'hood' && mode !== 'bumper') {
         const velYaw = Math.atan2(vel[0], -vel[2])
-        // Less of it as the car slows, and none at walking pace: dropped whole there, a slide braked to a stop jerked the eye.
-        wantSlide = wrap(velYaw - carYaw) * (0.38 + 0.34 * drift) * smoothstep01(fwdSpeed, 10, 50)
+        // Fade sooner in a fast sideways slide. With only the fixed walking-speed band a spinning car
+        // crossed it in a few answers and the eye whipped round as the nose passed perpendicular.
+        wantSlide = wrap(velYaw - carYaw) * (0.38 + 0.34 * drift) * smoothstep01(fwdSpeed, 10, Math.max(50, horizSpeed * 0.4))
       }
       slideYaw += (wantSlide - slideYaw) * (1 - Math.exp(-dt * 12))
       const targetYaw = wrap(carYaw + slideYaw)
@@ -1146,6 +1155,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
             held = towards(held, want)
             if (Math.abs(held - want) <= GLIDE_HOLD && Math.abs(held - goes) < Math.abs(glide - goes)) glide = held
           }
+        }
+        // When the glide is descending onto a ledge, bleed off its speed in the last two cells.
+        // Otherwise it stops dead against the lip, a visible hitch on a long frame (#1924).
+        if (glide === want && want > 0 && eyeUp !== null && !clear(want - 2)) {
+          const had = eyeUp + at[1] - finalPos[1]
+          const edge = towards(want, want - 2)
+          if (had > want && clear(had)) glide = towards(want, want + (had - want) * (1 - (want - edge) / 2))
         }
         if (glide !== want) {
           headLeft = glide / glides
