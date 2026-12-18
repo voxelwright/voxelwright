@@ -13,7 +13,7 @@ import { closeSync, copyFileSync, cpSync, existsSync, mkdirSync, openSync, readd
 import { dirname, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fetchResult, falKey, over, submit, wait } from './fal.mjs'
-import { generateImage } from './agy.mjs'
+import { generateImage, imageDimensions } from './agy.mjs'
 import { CAR_ID, EXT, newJobId, slug, sniff } from './store.mjs'
 import { BASE_DIR, fill, KINDS, MODELS, REPO, resolveWorkflow, upstreamOf, workflowFaults } from './workflow.mjs'
 import { isValidWheelId } from '../page/wheel-pack.ts'
@@ -343,6 +343,27 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     return result
   }
 
+  const requestedSizeOf = (node) => ({
+    resolution: node.params?.resolution ?? null,
+    aspect_ratio: node.params?.aspect_ratio ?? null,
+  })
+  function applyImageMeta(st, node, bytes, kind, extra = {}) {
+    const actualSize = extra.actualSize?.width && extra.actualSize?.height
+      ? { width: extra.actualSize.width, height: extra.actualSize.height }
+      : imageDimensions(bytes, kind)
+    st.drawCount = Number.isInteger(extra.drawCount) ? extra.drawCount : 1
+    st.sha256 = typeof extra.sha256 === 'string' ? extra.sha256 : createHash('sha256').update(bytes).digest('hex')
+    st.requestedSize = extra.requestedSize ?? requestedSizeOf(node)
+    if (actualSize) st.actualSize = actualSize
+    else delete st.actualSize
+  }
+  function clearImageMeta(st) {
+    delete st.drawCount
+    delete st.sha256
+    delete st.requestedSize
+    delete st.actualSize
+  }
+
   async function runImage(job, node, dir, signal, track) {
     const ctx = ctxOf(job, node)
     const prompt = fill(node.prompt, ctx)
@@ -352,17 +373,20 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (node.provider === 'agy') {
       if (config.offline) throw new Error('The factory is offline. Drop in a file to continue.')
       try {
-        const bytes = await imageProvider({ prompt, params: node.params, images, signal, track, env: cleanEnv(), onSubmit() {
+        const result = await imageProvider({ prompt, params: node.params, images, signal, track, env: cleanEnv(), onSubmit() {
           if (!ownsLock()) throw new Error('Another process owns the factory. No image requested.')
           // This provider has no idempotent fetch. Persist the intent before the process can send.
           st.unsure = true
           save(job)
         } })
         signal.throwIfAborted()
-        if (sniff(bytes) !== 'png') throw new Error('Image tool returned no PNG')
+        const isRaw = Buffer.isBuffer(result) || result instanceof Uint8Array
+        const bytes = isRaw ? result : result?.bytes
+        if (!bytes || sniff(bytes) !== 'png') throw new Error('Image tool returned no PNG')
         const out = join(dir, node.out.image)
         writeFileSync(out + '.part', bytes)
         renameSync(out + '.part', out)
+        applyImageMeta(st, node, bytes, 'png', isRaw ? {} : result)
         st.unsure = null
         return
       } catch (e) {
@@ -370,6 +394,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
         throw e
       }
     }
+    if (node.provider !== 'fal') throw new Error(`image step ${node.id} has provider ${node.provider}, refusing fal request`)
     const body = { ...(node.params ?? {}), prompt, num_images: 1, output_format: 'png' }
     if (images.length) body.image_urls = images.map((p) => { const b = readFileSync(p); return `data:${MIME[sniff(b)] ?? 'image/png'};base64,${b.toString('base64')}` })
     const result = await remote(job, node, st, node.model, body, signal, MODELS.image[node.model]?.cost(node.params))
@@ -377,11 +402,14 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const url = result?.images?.[0]?.url
     if (!url) throw over(`${node.model} returned no image${result?.description ? `: ${String(result.description).slice(0, 200)}` : ''}`)
     const bytes = await fetchResult(url, { fetchImpl, signal })
-    if (!MIME[sniff(bytes)]) throw over(`${node.model} returned a file that is not a picture`)
+    const kind = sniff(bytes)
+    if (!MIME[kind]) throw over(`${node.model} returned a file that is not a picture`)
     writeFileSync(join(dir, node.out.image), bytes)
+    applyImageMeta(st, node, bytes, kind)
   }
 
   async function runMesh(job, node, dir, signal) {
+    if (node.provider !== 'fal') throw new Error(`mesh step ${node.id} has provider ${node.provider}, refusing fal request`)
     meshLib ??= await import(pathToFileURL(join(REPO, 'engine/sf/generate-car-glb.mjs')).href)
     const ctx = ctxOf(job, node)
     const st = job.nodes[node.id]
@@ -401,7 +429,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     const st = job.nodes[node.id]
     const slot = node.slot ?? KINDS[node.kind].slot
     busy[slot]++
-    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null; st.unsure = null }
+    if (!resume) { st.attempt = (st.attempt ?? 0) + 1; st.cost = null; st.remote = null; st.unsure = null; clearImageMeta(st) }
     Object.assign(st, { status: 'running', key, started: resume ? st.started : iso(), ended: null, error: null })
     const dir = resume ? nodeDir(job, node.id) : prepareDir(job, node, st)
     mkdirSync(dir, { recursive: true })
@@ -421,7 +449,7 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
       const missing = Object.values(node.out).filter((p) => !existsSync(join(dir, p)))
       if (missing.length) throw new Error(`finished but did not write ${missing.join(', ')}`)
       Object.assign(st, { status: 'done', lastKey: key, outputHash: outputHash(job, node), ended: iso(), ms: (st.ms && resume ? st.ms : 0) + Date.now() - t0 })
-      log(job, `${node.id}: done in ${Math.round((Date.now() - t0) / 1000)} s${st.cost ? `, $${st.cost.toFixed(2)}` : ''}`)
+      log(job, `${node.id}: done in ${Math.round((Date.now() - t0) / 1000)} s${st.cost ? `, $${st.cost.toFixed(2)}` : ''}${st.actualSize ? `, ${st.actualSize.width}×${st.actualSize.height}` : ''}${st.drawCount > 1 ? ` (${st.drawCount} draws)` : ''}`)
       if (node.saves === 'brandBadge' && job.inputs.brand && !job.inputs.brand.badge) {
         const b = store.addBrand({ name: job.inputs.brand.name, badgeFile: join(dir, node.out.image) })
         log(job, `${node.id}: kept as ${b.name}'s badge`)
@@ -668,7 +696,8 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     if (busyAfter.length) throw Object.assign(new Error(`step ${busyAfter.join(', ')} of job ${id} is running and reads this step; stop the job first`), { status: 409 })
     if (!waitsOn(job, node).every((u) => job.nodes[u].status === 'done')) throw Object.assign(new Error(`step ${nodeId} waits on earlier steps`), { status: 409 })
     const src = store.uploadPath(uploadId)
-    const kind = sniff(readFileSync(src))
+    const srcBytes = readFileSync(src)
+    const kind = sniff(srcBytes)
     if (node.kind === 'image' ? !MIME[kind] : kind !== 'glb') throw Object.assign(new Error(`step ${nodeId} takes ${node.kind === 'image' ? 'a picture' : 'a GLB mesh'}`), { status: 415 })
     st.attempt = (st.attempt ?? 0) + 1
     st.roll = (st.roll ?? 0) + 1
@@ -676,6 +705,12 @@ export function createRunner({ store, config = {}, emit = () => {}, fetchImpl = 
     copyFileSync(src, join(dir, node.kind === 'image' ? node.out.image : node.out.glb))
     writeFileSync(join(dir, 'request.json'), JSON.stringify({ imported: uploadId, by }, null, 1))
     const key = keyOf(job, node)
+    clearImageMeta(st)
+    if (node.kind === 'image') {
+      st.sha256 = createHash('sha256').update(srcBytes).digest('hex')
+      const dims = imageDimensions(srcBytes, kind)
+      if (dims) st.actualSize = dims
+    }
     Object.assign(st, { status: 'done', key, lastKey: key, outputHash: outputHash(job, node), ended: iso(), imported: uploadId, cost: null, error: null, remote: null, unsure: null })
     const inputs = inputsOf(job)
     for (const d of downstreamOf(job, nodeId)) if (d !== nodeId && job.nodes[d].status !== 'skipped') job.nodes[d].status = job.nodes[d].unsure ? 'failed' : whenHolds(nodeOf(job, d), inputs) ? 'pending' : 'skipped'

@@ -265,7 +265,17 @@ function renderStep(j, n) {
     if (n.kind === 'mesh' && n.params) parts.push(`<code>${esc(JSON.stringify(n.params))}</code>`)
     if (st.remote?.requestId) parts.push(`<p class="small">fal request ${esc(st.remote.requestId)} · ${esc(st.remote.status ?? '')}</p>`)
     if (st.error) parts.push(`<pre class="error">${esc(st.error)}</pre>`)
-    if (n.kind === 'image' && st.status === 'done') parts.push(`<button class="out-img" data-img="${fileUrl(j.id, outs[0][1])}"><img src="${fileUrl(j.id, outs[0][1])}" alt="${esc(n.label)}"></button>`)
+    if (n.kind === 'image' && st.status === 'done') {
+      parts.push(`<button class="out-img" data-img="${fileUrl(j.id, outs[0][1])}"><img src="${fileUrl(j.id, outs[0][1])}" alt="${esc(n.label)}"></button>`)
+      const imgMeta = []
+      if (st.actualSize?.width && st.actualSize?.height) imgMeta.push(`${st.actualSize.width}×${st.actualSize.height}`)
+      if (st.requestedSize?.resolution || st.requestedSize?.aspect_ratio) {
+        imgMeta.push(`asked ${[st.requestedSize.resolution, st.requestedSize.aspect_ratio].filter(Boolean).join(' ')}`)
+      }
+      if (st.drawCount != null) imgMeta.push(`${st.drawCount} draw${st.drawCount === 1 ? '' : 's'}`)
+      if (st.sha256) imgMeta.push(`sha256 ${st.sha256.slice(0, 12)}`)
+      if (imgMeta.length) parts.push(`<p class="small">${esc(imgMeta.join(' · '))}</p>`)
+    }
     if (n.id === 'cut' && st.status === 'done') {
       parts.push(`<div class="views">${Object.keys(n.out).filter((k) => k !== 'report').map((k) => ['front', 'left', 'rear', 'right'].map((v) => { const u = fileUrl(j.id, `nodes/${n.id}/${n.out[k]}/${v}.png`); return `<button data-img="${u}" data-cap="${k} ${v}"><img src="${u}" alt="${k} ${v}" loading="lazy"></button>` }).join('')).join('')}</div>`)
     }
@@ -282,7 +292,7 @@ function renderStep(j, n) {
   return `<li class="step ${st.status} ${open ? 'open' : ''}">
     <button class="step-row" data-step="${esc(n.id)}" aria-expanded="${open}">
       ${stepIcon(st.status)}
-      <span class="step-name">${esc(n.label)}${st.reused ? ' <small>reused</small>' : ''}${st.attempt > 1 ? ` <small>take ${st.attempt}</small>` : ''}</span>
+      <span class="step-name">${esc(n.label)}${st.reused ? ' <small>reused</small>' : ''}${st.attempt > 1 ? ` <small>take ${st.attempt}</small>` : ''}${st.actualSize?.width && st.actualSize?.height ? ` <small>${st.actualSize.width}×${st.actualSize.height}</small>` : ''}${st.drawCount > 1 ? ` <small>${st.drawCount} draws</small>` : ''}</span>
       <span class="step-what">${stepWhat(n)}</span>
       <span class="step-time">${st.status === 'running' ? (st.remote?.status ? esc(st.remote.status.toLowerCase().replace('_', ' ')) : 'running') : st.status === 'done' ? secs(st.ms) : STATUS[st.status] ?? st.status}</span>
       <span class="step-cost">${money(st.cost)}</span>
