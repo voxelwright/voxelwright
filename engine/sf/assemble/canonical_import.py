@@ -1,0 +1,1072 @@
+#!/usr/bin/env python3
+"""Canonical-frame local-mesh import adapter for Voxelwright's car pipeline (#1970).
+
+Normalizes any local or external generated car GLB into the engine's canonical source contract:
+  - Single root node, single mesh, single primitive, identity transform (single_local = True)
+  - Canonical right-handed frame: +X forward (nose), +Y up, +Z right (det(R) = +1), bbox-centred
+  - Verified outward triangle winding (via outside-in raycast orientation check)
+  - Finite, outward-oriented, unit-length float32 vertex normals
+  - Valid finite TEXCOORD_0 and embedded image/png base-colour texture (no EXT_texture_webp)
+    - Preserves existing UVs and texture pixels (re-encoding WebP/JPEG to lossless PNG)
+    - Projects canonical 4-view orthographic UVs + PNG atlas when input is bare geometry and --views is given
+    - Falls back to tri-planar UVs + neutral PNG when bare geometry has no --views
+
+Usage:
+  python -I -B engine/sf/assemble/canonical_import.py <in.glb> <out.glb> \
+      [--views <views_dir>] [--nose auto|+x|-x|+z|-z] [--up auto|+y|-y|+z|-z] \
+      [--report <report.json>]
+  python -I -B engine/sf/assemble/canonical_import.py --selftest
+"""
+
+import argparse
+import io
+import json
+import math
+import os
+import struct
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import numpy as np
+import open3d as o3d
+from PIL import Image
+from scipy import ndimage as ndi
+
+Image.MAX_IMAGE_PIXELS = None
+
+CT = {
+    5120: np.int8,
+    5121: np.uint8,
+    5122: np.int16,
+    5123: np.uint16,
+    5125: np.uint32,
+    5126: np.float32,
+}
+NC = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}
+
+AXIS_VECS = {
+    '+x': np.array([1.0, 0.0, 0.0], dtype=np.float64),
+    '-x': np.array([-1.0, 0.0, 0.0], dtype=np.float64),
+    '+y': np.array([0.0, 1.0, 0.0], dtype=np.float64),
+    '-y': np.array([0.0, -1.0, 0.0], dtype=np.float64),
+    '+z': np.array([0.0, 0.0, 1.0], dtype=np.float64),
+    '-z': np.array([0.0, 0.0, -1.0], dtype=np.float64),
+}
+
+
+def parse_glb(path):
+    raw = Path(path).read_bytes()
+    if len(raw) < 20 or raw[:4] != b'glTF':
+        raise ValueError(f'{path}: not a GLB file')
+    ver, total = struct.unpack_from('<II', raw, 4)
+    if ver != 2 or total != len(raw):
+        raise ValueError(f'{path}: unsupported GLB header (version={ver}, length={total} vs {len(raw)})')
+    off = 12
+    J = None
+    B = None
+    while off + 8 <= len(raw):
+        ln, ty = struct.unpack_from('<II', raw, off)
+        if off + 8 + ln > len(raw):
+            raise ValueError(f'{path}: truncated GLB chunk at {off}')
+        if ty == 0x4E4F534A:
+            J = json.loads(raw[off + 8:off + 8 + ln].decode('utf-8'))
+        elif ty == 0x004E4942:
+            B = memoryview(raw)[off + 8:off + 8 + ln]
+        off += 8 + ln
+    if J is None or B is None:
+        raise ValueError(f'{path}: missing JSON or BIN chunk')
+    return J, B
+
+
+def read_accessor(J, B, index):
+    a = J['accessors'][index]
+    if a.get('sparse'):
+        raise ValueError(f'accessor {index}: sparse accessors are not supported')
+    v = J['bufferViews'][a['bufferView']]
+    o = v.get('byteOffset', 0) + a.get('byteOffset', 0)
+    n = NC[a['type']]
+    dt = np.dtype(CT[a['componentType']])
+    stride = v.get('byteStride', 0)
+    if stride and stride != n * dt.itemsize:
+        raw = np.frombuffer(B, np.uint8, count=stride * a['count'], offset=o).reshape(a['count'], stride)
+        arr = np.ascontiguousarray(raw[:, :n * dt.itemsize]).view(dt).reshape(a['count'], n)
+    else:
+        arr = np.frombuffer(B, dt, count=a['count'] * n, offset=o).reshape(a['count'], n).copy()
+    return arr
+
+
+def node_local_matrix(node):
+    if 'matrix' in node:
+        # glTF stores 4x4 matrices in column-major order.
+        return np.array(node['matrix'], dtype=np.float64).reshape(4, 4).T
+    M = np.eye(4, dtype=np.float64)
+    if 'scale' in node:
+        s = node['scale']
+        S = np.diag([float(s[0]), float(s[1]), float(s[2]), 1.0])
+        M = S @ M
+    if 'rotation' in node:
+        x, y, z, w = [float(c) for c in node['rotation']]
+        n = math.sqrt(x * x + y * y + z * z + w * w)
+        if n > 0:
+            x, y, z, w = x / n, y / n, z / n, w / n
+        R = np.array([
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w), 0.0],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w), 0.0],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y), 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ], dtype=np.float64)
+        M = R @ M
+    if 'translation' in node:
+        t = node['translation']
+        T = np.eye(4, dtype=np.float64)
+        T[:3, 3] = [float(t[0]), float(t[1]), float(t[2])]
+        M = T @ M
+    return M
+
+
+def collect_mesh_instances(J):
+    nodes = J.get('nodes') or []
+    scenes = J.get('scenes') or []
+    roots = None
+    if scenes:
+        sc = scenes[J.get('scene', 0)]
+        roots = sc.get('nodes') or []
+    if not roots:
+        children = {c for nd in nodes for c in nd.get('children', [])}
+        roots = [i for i in range(len(nodes)) if i not in children]
+    instances = []
+
+    def walk(ni, parent_M):
+        nd = nodes[ni]
+        M = parent_M @ node_local_matrix(nd)
+        if 'mesh' in nd:
+            instances.append((nd['mesh'], M))
+        for ci in nd.get('children', []):
+            walk(ci, M)
+
+    for r in roots:
+        walk(r, np.eye(4, dtype=np.float64))
+    if not instances and J.get('meshes'):
+        for mi in range(len(J['meshes'])):
+            instances.append((mi, np.eye(4, dtype=np.float64)))
+    return instances
+
+
+def texture_image_index(J, tex_idx):
+    tex = J['textures'][tex_idx]
+    if 'source' in tex:
+        return tex['source']
+    ext = tex.get('extensions') or {}
+    for k in ('EXT_texture_webp', 'KHR_texture_basisu'):
+        if k in ext and 'source' in ext[k]:
+            return ext[k]['source']
+    return None
+
+
+def decode_image_bytes(J, B, img_idx):
+    im = J['images'][img_idx]
+    if 'bufferView' not in im:
+        raise ValueError(f'image {img_idx}: external URI images are not supported')
+    v = J['bufferViews'][im['bufferView']]
+    o = v.get('byteOffset', 0)
+    data = bytes(B[o:o + v['byteLength']])
+    mime = im.get('mimeType', '')
+    return data, mime
+
+
+def ensure_png_bytes(data, mime):
+    if mime == 'image/png' and data[:8] == b'\x89PNG\r\n\x1a\n':
+        return data, False
+    out = io.BytesIO()
+    with Image.open(io.BytesIO(data)) as im:
+        mode = 'RGBA' if ('A' in im.getbands()) else 'RGB'
+        im.convert(mode).save(out, format='PNG')
+    return out.getvalue(), True
+
+
+def extract_primary_geometry(J, B):
+    """Flatten scene node transforms and collect body primitive(s) into one world-space mesh."""
+    instances = collect_mesh_instances(J)
+    if not instances:
+        raise ValueError('GLB contains no meshes')
+
+    raw_prims = []
+    for mi, M in instances:
+        mesh = J['meshes'][mi]
+        L = M[:3, :3]
+        det = float(np.linalg.det(L))
+        if abs(det) < 1e-12:
+            continue
+        inv_T = np.linalg.inv(L).T
+        for pr in mesh.get('primitives', []):
+            if pr.get('mode', 4) != 4 or 'POSITION' not in pr.get('attributes', {}):
+                continue
+            pos_local = read_accessor(J, B, pr['attributes']['POSITION']).astype(np.float64)
+            pos = pos_local @ L.T + M[:3, 3]
+            if 'indices' in pr:
+                idx = read_accessor(J, B, pr['indices']).reshape(-1, 3).astype(np.int64)
+            else:
+                cnt = (len(pos) // 3) * 3
+                idx = np.arange(cnt, dtype=np.int64).reshape(-1, 3)
+            if det < 0:
+                idx = idx[:, [0, 2, 1]]
+            nrm = None
+            if 'NORMAL' in pr['attributes']:
+                n_loc = read_accessor(J, B, pr['attributes']['NORMAL']).astype(np.float64)
+                n_w = n_loc @ inv_T.T
+                ln = np.linalg.norm(n_w, axis=1, keepdims=True)
+                good = np.isfinite(n_w).all(axis=1, keepdims=True) & (ln > 1e-12)
+                nrm = np.where(good, n_w / np.maximum(ln, 1e-12), 0.0)
+            uv = None
+            if 'TEXCOORD_0' in pr['attributes']:
+                uv = read_accessor(J, B, pr['attributes']['TEXCOORD_0']).astype(np.float64)
+            mat_idx = pr.get('material', None)
+            raw_prims.append({
+                'pos': pos, 'idx': idx, 'nrm': nrm, 'uv': uv, 'mat_idx': mat_idx,
+                'had_transform': not np.allclose(M, np.eye(4), atol=1e-6),
+            })
+
+    if not raw_prims:
+        raise ValueError('GLB contains no triangle primitives')
+
+    # Pick largest primitive's material if multiple distinct materials exist; merge primitives sharing it.
+    largest = max(raw_prims, key=lambda p: len(p['idx']))
+    mat_idx = largest['mat_idx']
+    selected = [p for p in raw_prims if p['mat_idx'] == mat_idx]
+    dropped_prims = len(raw_prims) - len(selected)
+
+    if len(selected) == 1:
+        p = selected[0]
+        pos, idx, nrm, uv = p['pos'], p['idx'], p['nrm'], p['uv']
+    else:
+        pos_list, idx_list, nrm_list, uv_list = [], [], [], []
+        all_nrm = all(p['nrm'] is not None for p in selected)
+        all_uv = all(p['uv'] is not None for p in selected)
+        base = 0
+        for p in selected:
+            pos_list.append(p['pos'])
+            idx_list.append(p['idx'] + base)
+            if all_nrm:
+                nrm_list.append(p['nrm'])
+            if all_uv:
+                uv_list.append(p['uv'])
+            base += len(p['pos'])
+        pos = np.concatenate(pos_list, axis=0)
+        idx = np.concatenate(idx_list, axis=0)
+        nrm = np.concatenate(nrm_list, axis=0) if all_nrm else None
+        uv = np.concatenate(uv_list, axis=0) if all_uv else None
+
+    base_png = None
+    mr_png = None
+    tex_reencoded = False
+    mat_factors = {'metallicFactor': 0.0, 'roughnessFactor': 0.5}
+    if mat_idx is not None and J.get('materials') and mat_idx < len(J['materials']):
+        mat = J['materials'][mat_idx]
+        pbr = mat.get('pbrMetallicRoughness') or {}
+        if 'metallicFactor' in pbr:
+            mat_factors['metallicFactor'] = float(pbr['metallicFactor'])
+        if 'roughnessFactor' in pbr:
+            mat_factors['roughnessFactor'] = float(pbr['roughnessFactor'])
+        bct = pbr.get('baseColorTexture')
+        if bct is not None:
+            img_i = texture_image_index(J, bct['index'])
+            if img_i is not None:
+                raw_b, mime = decode_image_bytes(J, B, img_i)
+                base_png, reenc = ensure_png_bytes(raw_b, mime)
+                tex_reencoded = tex_reencoded or reenc
+        mrt = pbr.get('metallicRoughnessTexture')
+        if mrt is not None:
+            img_i = texture_image_index(J, mrt['index'])
+            if img_i is not None:
+                raw_m, mime = decode_image_bytes(J, B, img_i)
+                mr_png, reenc = ensure_png_bytes(raw_m, mime)
+                tex_reencoded = tex_reencoded or reenc
+
+    return {
+        'pos': pos,
+        'idx': idx,
+        'nrm': nrm,
+        'uv': uv,
+        'base_png': base_png,
+        'mr_png': mr_png,
+        'tex_reencoded': tex_reencoded,
+        'mat_factors': mat_factors,
+        'input_primitives': len(raw_prims),
+        'merged_primitives': len(selected),
+        'dropped_primitives': dropped_prims,
+        'had_node_transform': any(p['had_transform'] for p in selected),
+        'input_nodes': len(J.get('nodes') or []),
+    }
+
+
+def load_view_foreground(img_path):
+    """Return (rgb uint8 array, bool foreground mask, bbox (x0, y0, x1, y1)) for alpha or studio-backdrop PNG."""
+    im = Image.open(img_path)
+    arr = np.asarray(im)
+    if arr.ndim == 3 and arr.shape[2] == 4 and int(arr[:, :, 3].min()) < 250:
+        rgb = arr[:, :, :3].copy()
+        fg = arr[:, :, 3] > 127
+    else:
+        rgb = np.asarray(im.convert('RGB'))
+        h, w = rgb.shape[:2]
+        m = max(4, min(20, w // 20, h // 20))
+        border = np.concatenate([
+            rgb[:m, :].reshape(-1, 3),
+            rgb[-m:, :].reshape(-1, 3),
+            rgb[:, :m].reshape(-1, 3),
+            rgb[:, -m:].reshape(-1, 3),
+        ], axis=0)
+        bg = np.median(border, axis=0)
+        fg0 = ndi.binary_fill_holes(
+            ndi.binary_closing(np.abs(rgb.astype(np.float32) - bg).max(axis=-1) > 14.0, iterations=3)
+        )
+        fg1 = ndi.binary_opening(fg0, iterations=2)
+        lab, nlab = ndi.label(fg1)
+        if nlab:
+            fg = lab == (np.argmax(np.bincount(lab.ravel())[1:]) + 1)
+            fg = ndi.binary_fill_holes(ndi.binary_dilation(fg, iterations=2) & fg0)
+        else:
+            fg = fg0
+    rows = np.where(fg.any(axis=1))[0]
+    cols = np.where(fg.any(axis=0))[0]
+    if not len(rows) or not len(cols):
+        raise ValueError(f'{img_path}: empty foreground mask')
+    bbox = (int(cols[0]), int(rows[0]), int(cols[-1]) + 1, int(rows[-1]) + 1)
+    return rgb, fg, bbox
+
+
+def detect_canonical_basis(pos, up_spec='auto', nose_spec='auto', views_dir=None):
+    """Return 3x3 right-handed rotation matrix R (columns=[ex, ey, ez]) mapping source -> (+X nose, +Y up, +Z right)."""
+    lo = pos.min(axis=0)
+    hi = pos.max(axis=0)
+    ext = hi - lo
+    if np.any(ext <= 1e-9):
+        raise ValueError(f'degenerate mesh bounding box: {ext.tolist()}')
+
+    # 1. Determine Up axis (ey)
+    if up_spec != 'auto':
+        ey = AXIS_VECS[up_spec].copy()
+        up_axis = int(np.argmax(np.abs(ey)))
+    else:
+        # Car proportions: height is the smallest dimension. Default to +Y unless Z is clearly the smallest axis.
+        min_ax = int(np.argmin(ext))
+        if min_ax == 2 and ext[2] < ext[1] * 0.85:
+            up_axis = 2
+        else:
+            up_axis = 1
+        # Verify upright (+ vs -): upper 25% of a car (greenhouse/roof) is narrower than lower 50% (body/fenders).
+        u_norm = (pos[:, up_axis] - lo[up_axis]) / ext[up_axis]
+        other = [a for a in (0, 1, 2) if a != up_axis]
+        w_ax = other[int(np.argmin([ext[a] for a in other]))]
+        top_w = float(np.ptp(pos[u_norm > 0.78, w_ax])) if np.any(u_norm > 0.78) else ext[w_ax]
+        bot_w = float(np.ptp(pos[u_norm < 0.22, w_ax])) if np.any(u_norm < 0.22) else ext[w_ax]
+        up_sign = -1.0 if (bot_w < top_w * 0.72) else 1.0
+        ey = np.zeros(3, dtype=np.float64)
+        ey[up_axis] = up_sign
+
+    # 2. Determine Longitudinal axis (longest axis orthogonal to ey)
+    horiz = [a for a in (0, 1, 2) if a != up_axis]
+    long_axis = horiz[0] if ext[horiz[0]] >= ext[horiz[1]] else horiz[1]
+
+    # 3. Determine Nose direction (+long_axis vs -long_axis)
+    nose_method = 'explicit'
+    nose_evidence = {}
+    if nose_spec != 'auto':
+        ex = AXIS_VECS[nose_spec].copy()
+        if abs(float(ex @ ey)) > 0.5:
+            raise ValueError(f'--nose {nose_spec} is parallel to up axis {ey.tolist()}')
+    else:
+        coord_up = pos @ ey
+        up_min, up_max = float(coord_up.min()), float(coord_up.max())
+        up_span = max(up_max - up_min, 1e-9)
+        coord_L = pos[:, long_axis]
+        L_min, L_max = float(coord_L.min()), float(coord_L.max())
+        L_span = max(L_max - L_min, 1e-9)
+
+        # Prefer roof-profile comparison against views/left.png when available.
+        left_path = Path(views_dir) / 'left.png' if views_dir else None
+        if left_path and left_path.is_file():
+            _, fg, (x0, y0, x1, y1) = load_view_foreground(left_path)
+            crop = fg[y0:y1, x0:x1]
+            # In canonical left view, image-left is nose (+X) and image-right is tail (-X).
+            cols = np.linspace(0, crop.shape[1] - 1, 128).astype(int)
+            roof_img = 1.0 - np.argmax(crop[:, cols], axis=0) / max(crop.shape[0], 1)
+            u_L = (coord_L - L_min) / L_span
+            u_Y = (coord_up - up_min) / up_span
+            # If +L is nose, image-left (bin 0) corresponds to u_L = 1 and image-right (bin 127) to u_L = 0.
+            bins_pos = np.zeros(128, dtype=np.float64)
+            np.maximum.at(bins_pos, np.minimum(((1.0 - u_L) * 128).astype(int), 127), u_Y)
+            bins_neg = bins_pos[::-1]
+            err_pos = float(np.mean(np.abs(bins_pos - roof_img)))
+            err_neg = float(np.mean(np.abs(bins_neg - roof_img)))
+            nose_sign = 1.0 if err_pos <= err_neg else -1.0
+            nose_method = 'left_view_roof_profile'
+            nose_evidence = {'err_pos': round(err_pos, 4), 'err_neg': round(err_neg, 4)}
+        else:
+            # Match wells.py:78-80: the bonnet (last 12% of length) stands lower than the rear/hatch.
+            neg_h = float(coord_up[coord_L < L_min + 0.12 * L_span].max() - up_min)
+            pos_h = float(coord_up[coord_L > L_max - 0.12 * L_span].max() - up_min)
+            if abs(neg_h - pos_h) > 0.02 * up_span:
+                nose_sign = 1.0 if pos_h < neg_h else -1.0
+                nose_method = 'end_height_12pct'
+            else:
+                # Fallback for flat/symmetric ends: upper greenhouse centroid sits slightly rearward of midpoint.
+                upper_L = float(np.mean(coord_L[coord_up > up_min + 0.70 * up_span]))
+                mid_L = 0.5 * (L_min + L_max)
+                nose_sign = 1.0 if upper_L < mid_L else -1.0
+                nose_method = 'greenhouse_centroid'
+            nose_evidence = {
+                'neg_end_h_ratio': round(neg_h / up_span, 4),
+                'pos_end_h_ratio': round(pos_h / up_span, 4),
+            }
+        ex = np.zeros(3, dtype=np.float64)
+        ex[long_axis] = nose_sign
+
+    ez = np.cross(ex, ey)
+    ez /= np.linalg.norm(ez)
+    R = np.column_stack([ex, ey, ez])
+    det = float(np.linalg.det(R))
+    if abs(det - 1.0) > 1e-6:
+        raise RuntimeError(f'canonical basis is not right-handed (det={det})')
+
+    def axis_name(vec):
+        i = int(np.argmax(np.abs(vec)))
+        return ('+' if vec[i] > 0 else '-') + 'xyz'[i]
+
+    info = {
+        'source_to_canonical': {
+            'canonical_x_nose_from': axis_name(ex),
+            'canonical_y_up_from': axis_name(ey),
+            'canonical_z_right_from': axis_name(ez),
+        },
+        'rotation_matrix_cols_xyz': np.round(R, 6).tolist(),
+        'det': round(det, 6),
+        'nose_method': nose_method,
+        'nose_evidence': nose_evidence,
+    }
+    return R, info
+
+
+def compute_vertex_normals(pos, idx):
+    v0 = pos[idx[:, 0]]
+    v1 = pos[idx[:, 1]]
+    v2 = pos[idx[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    nrm = np.zeros_like(pos, dtype=np.float64)
+    for k in range(3):
+        nrm[:, k] = np.bincount(idx.ravel(), weights=np.repeat(fn[:, k], 3), minlength=len(pos))
+    ln = np.linalg.norm(nrm, axis=1, keepdims=True)
+    bad = ln[:, 0] < 1e-18
+    nrm[bad] = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+    ln[bad] = 1.0
+    return nrm / ln
+
+
+def probe_outer_surface(pos, idx):
+    """Raycast from outside along +/-X, +/-Y, +/-Z to check outward winding and double-wall thinness."""
+    ext = np.ptp(pos, axis=0)
+    L = float(ext.max())
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(
+        o3d.core.Tensor(pos.astype(np.float32)),
+        o3d.core.Tensor(idx.astype(np.uint32)),
+    )
+    lo, hi = pos.min(axis=0), pos.max(axis=0)
+    margin = 0.5 * L + 1.0
+
+    origins = []
+    dirs = []
+    # Cast from +Z/-Z (sides), +Y/-Y (top/bottom), +X/-X (front/rear)
+    for ax, sign in ((2, 1.0), (2, -1.0), (1, 1.0), (1, -1.0), (0, 1.0), (0, -1.0)):
+        o1, o2 = [a for a in (0, 1, 2) if a != ax]
+        g1 = np.linspace(lo[o1] + 0.08 * ext[o1], hi[o1] - 0.08 * ext[o1], 24)
+        g2 = np.linspace(lo[o2] + 0.08 * ext[o2], hi[o2] - 0.08 * ext[o2], 16)
+        G1, G2 = np.meshgrid(g1, g2)
+        org = np.zeros((G1.size, 3), dtype=np.float32)
+        org[:, o1] = G1.ravel()
+        org[:, o2] = G2.ravel()
+        org[:, ax] = (hi[ax] + margin) if sign > 0 else (lo[ax] - margin)
+        d = np.zeros_like(org)
+        d[:, ax] = -sign
+        origins.append(org)
+        dirs.append(d)
+
+    O = np.concatenate(origins, axis=0)
+    D = np.concatenate(dirs, axis=0)
+    r1 = sc.cast_rays(o3d.core.Tensor(np.concatenate([O, D], axis=1)))
+    t1 = r1['t_hit'].numpy()
+    n1 = r1['primitive_normals'].numpy()
+    ok = np.isfinite(t1)
+    if not np.any(ok):
+        return {'outward_hit_share': 1.0, 'thin_second_hit_share': 0.0, 'hits': 0}
+
+    dots = np.einsum('ij,ij->i', n1[ok], D[ok])
+    outward_share = float(np.mean(dots < 0))
+
+    # Probe immediately behind first hit to detect thin double-walled shells (< 2% of car length).
+    eps = max(1e-4 * L, 1e-6)
+    O2 = O[ok] + D[ok] * (t1[ok, None] + eps)
+    r2 = sc.cast_rays(o3d.core.Tensor(np.concatenate([O2, D[ok]], axis=1)))
+    t2 = r2['t_hit'].numpy()
+    thin_share = float(np.mean(np.isfinite(t2) & (t2 < 0.02 * L)))
+    fin2 = t2[np.isfinite(t2)]
+    med_t2_ratio = float(np.median(fin2) / L) if len(fin2) else None
+    return {
+        'outward_hit_share': round(outward_share, 4),
+        'thin_second_hit_share': round(thin_share, 4),
+        'median_second_hit_len_ratio': round(med_t2_ratio, 5) if med_t2_ratio is not None else None,
+        'hits': int(ok.sum()),
+    }
+
+
+def signed_volume(pos, idx):
+    tri = pos[idx]
+    return float(np.sum(np.einsum('ij,ij->i', tri[:, 0], np.cross(tri[:, 1], tri[:, 2]))) / 6.0)
+
+
+def topology_stats(pos, idx):
+    _, inv = np.unique((pos.astype(np.float32) + np.float32(0.0)).view('V12').ravel(), return_inverse=True)
+    W = inv.reshape(-1)[idx]
+    e = np.concatenate([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]], axis=0)
+    ek = np.sort(e, axis=1)
+    k64 = ek[:, 0].astype(np.int64) * int(W.max() + 1) + ek[:, 1].astype(np.int64)
+    _, counts = np.unique(k64, return_counts=True)
+    return {
+        'boundary_edges': int((counts == 1).sum()),
+        'nonmanifold_edges': int((counts > 2).sum()),
+    }
+
+
+def project_four_views(pos, nrm, idx, views_dir):
+    """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
+    vdir = Path(views_dir)
+    names = ('left', 'right', 'front', 'rear')
+    views = {}
+    for nm in names:
+        p = vdir / f'{nm}.png'
+        if not p.is_file():
+            raise FileNotFoundError(f'missing view {p} for bare-mesh projection')
+        views[nm] = load_view_foreground(p)
+
+    lo = pos.min(axis=0)
+    hi = pos.max(axis=0)
+    ext = np.maximum(hi - lo, 1e-9)
+    q = (pos - lo) / ext - 0.5  # [-0.5, 0.5] in canonical (+X nose, +Y up, +Z right)
+
+    # Prefer side views except near ends; match canonical VIEWS in cutlamps.py:
+    # left:  t=(0,0,-1), r=(-1,0,0) -> normal dot (-Z), pos toward -Z
+    # right: t=(0,0,+1), r=(+1,0,0) -> normal dot (+Z), pos toward +Z
+    # front: t=(+1,0,0), r=(0,0,-1) -> normal dot (+X), pos toward +X
+    # rear:  t=(-1,0,0), r=(0,0,+1) -> normal dot (-X), pos toward -X
+    x, y, z = q[:, 0], q[:, 1], q[:, 2]
+    score = np.stack([-nrm[:, 2], nrm[:, 2], nrm[:, 0], -nrm[:, 0]], axis=1)
+    score += np.stack([-z, z, x, -x], axis=1) * 0.65
+    score[:, 2:] -= (np.abs(x) < 0.34)[:, None] * 2.0
+    face_view = (score[idx[:, 0]] + score[idx[:, 1]] + score[idx[:, 2]]).argmax(axis=1)
+
+    split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
+    src_v = split % len(pos)
+    panel = split // len(pos)
+    qc = q[src_v]
+
+    tile_w, tile_h = 1024, 512
+    atlas = Image.new('RGB', (tile_w * 2, tile_h * 2), (128, 128, 128))
+    uv = np.empty((len(split), 2), dtype=np.float64)
+
+    for i, nm in enumerate(names):
+        rgb, fg, (x0, y0, x1, y1) = views[nm]
+        # Dilate foreground colour into background via EDT so chart gutters never bleed backdrop.
+        iy, ix = ndi.distance_transform_edt(~fg, return_distances=False, return_indices=True)
+        filled = Image.fromarray(rgb[iy, ix, :3])
+        im_w, im_h = filled.size
+        if (im_w, im_h) != (tile_w, tile_h):
+            sx, sy = tile_w / im_w, tile_h / im_h
+            filled = filled.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
+            bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
+        else:
+            bx0, by0, bx1, by1 = float(x0), float(y0), float(x1), float(y1)
+        ox, oy = (i % 2) * tile_w, (i // 2) * tile_h
+        atlas.paste(filled, (ox, oy))
+
+        sel = panel == i
+        if not np.any(sel):
+            continue
+        # Canonical horizontal coord u_norm in [0, 1] left->right in each view:
+        if nm == 'left':
+            u_norm = 0.5 - qc[sel, 0]     # +X nose at image-left, -X tail at image-right
+        elif nm == 'right':
+            u_norm = 0.5 + qc[sel, 0]     # -X tail at image-left, +X nose at image-right
+        elif nm == 'front':
+            u_norm = 0.5 - qc[sel, 2]     # +Z right at image-left, -Z left at image-right
+        else:  # rear
+            u_norm = 0.5 + qc[sel, 2]     # -Z left at image-left, +Z right at image-right
+        v_norm = 0.5 - qc[sel, 1]         # +Y top at image-top (v=0), -Y bottom at image-bottom (v=1)
+
+        bw = max(bx1 - bx0 - 1.0, 1.0)
+        bh = max(by1 - by0 - 1.0, 1.0)
+        uv[sel, 0] = (ox + bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw) / (tile_w * 2)
+        uv[sel, 1] = (oy + by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh) / (tile_h * 2)
+
+    png_buf = io.BytesIO()
+    atlas.save(png_buf, format='PNG')
+    return pos[src_v], nrm[src_v], uv, new_idx.reshape(-1, 3).astype(np.int64), png_buf.getvalue()
+
+
+def fallback_triplanar_uv_and_png(pos, nrm):
+    """Deterministic finite tri-planar UVs + 64x64 neutral grey PNG when bare geometry has no views."""
+    lo = pos.min(axis=0)
+    ext = np.maximum(np.ptp(pos, axis=0), 1e-9)
+    q = (pos - lo) / ext
+    an = np.abs(nrm)
+    dom = np.argmax(an, axis=1)
+    uv = np.empty((len(pos), 2), dtype=np.float64)
+    m0 = dom == 0
+    m1 = dom == 1
+    m2 = dom == 2
+    uv[m0, 0], uv[m0, 1] = q[m0, 2], 1.0 - q[m0, 1]
+    uv[m1, 0], uv[m1, 1] = q[m1, 0], q[m1, 2]
+    uv[m2, 0], uv[m2, 1] = q[m2, 0], 1.0 - q[m2, 1]
+    uv = np.clip(uv, 0.0, 1.0)
+    im = Image.new('RGB', (64, 64), (184, 184, 184))
+    buf = io.BytesIO()
+    im.save(buf, format='PNG')
+    return uv, buf.getvalue()
+
+
+def write_canonical_glb(out_path, pos, nrm, uv, idx, base_png, mr_png=None, mat_factors=None, extras=None):
+    pos_f = np.ascontiguousarray(pos, dtype=np.float32)
+    nrm_f = np.ascontiguousarray(nrm, dtype=np.float32)
+    uv_f = np.ascontiguousarray(uv, dtype=np.float32)
+    idx_u = np.ascontiguousarray(idx.ravel(), dtype=np.uint32)
+
+    buf = bytearray()
+    views = []
+
+    def put(data):
+        while len(buf) % 4:
+            buf.append(0)
+        off = len(buf)
+        buf.extend(data)
+        views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(data)})
+        while len(buf) % 4:
+            buf.append(0)
+        return len(views) - 1
+
+    accessors = []
+
+    def add_acc(arr, kind, comp_type):
+        bv = put(arr.tobytes())
+        a = {
+            'bufferView': bv,
+            'count': int(len(arr)),
+            'componentType': comp_type,
+            'type': kind,
+        }
+        if kind == 'SCALAR':
+            a['min'] = [int(arr.min())]
+            a['max'] = [int(arr.max())]
+        else:
+            a['min'] = [float(x) for x in arr.min(axis=0)]
+            a['max'] = [float(x) for x in arr.max(axis=0)]
+        accessors.append(a)
+        return len(accessors) - 1
+
+    pos_acc = add_acc(pos_f, 'VEC3', 5126)
+    nrm_acc = add_acc(nrm_f, 'VEC3', 5126)
+    uv_acc = add_acc(uv_f, 'VEC2', 5126)
+    idx_acc = add_acc(idx_u, 'SCALAR', 5125)
+
+    images = [{'bufferView': put(base_png), 'mimeType': 'image/png'}]
+    textures = [{'source': 0}]
+    pbr = {
+        'baseColorTexture': {'index': 0},
+        'metallicFactor': float((mat_factors or {}).get('metallicFactor', 0.0)),
+        'roughnessFactor': float((mat_factors or {}).get('roughnessFactor', 0.5)),
+    }
+    if mr_png is not None:
+        images.append({'bufferView': put(mr_png), 'mimeType': 'image/png'})
+        textures.append({'source': 1})
+        pbr['metallicRoughnessTexture'] = {'index': 1}
+
+    asset = {'version': '2.0', 'generator': 'voxelwright canonical_import.py (#1970)'}
+    if extras:
+        asset['extras'] = extras
+
+    gltf = {
+        'asset': asset,
+        'scene': 0,
+        'scenes': [{'nodes': [0]}],
+        'nodes': [{'name': 'body', 'mesh': 0}],
+        'meshes': [{
+            'name': 'body',
+            'primitives': [{
+                'attributes': {
+                    'POSITION': pos_acc,
+                    'NORMAL': nrm_acc,
+                    'TEXCOORD_0': uv_acc,
+                },
+                'indices': idx_acc,
+                'material': 0,
+            }],
+        }],
+        'materials': [{'name': 'body', 'pbrMetallicRoughness': pbr}],
+        'textures': textures,
+        'images': images,
+        'accessors': accessors,
+        'bufferViews': views,
+        'buffers': [{'byteLength': len(buf)}],
+    }
+
+    js = json.dumps(gltf, separators=(',', ':')).encode('utf-8')
+    if len(js) % 4:
+        js += b' ' * (4 - (len(js) % 4))
+    total = 12 + 8 + len(js) + 8 + len(buf)
+    header = struct.pack('<4s3I4s', b'glTF', 2, total, len(js), b'JSON')
+    bin_head = struct.pack('<I4s', len(buf), b'BIN\0')
+    out_p = Path(out_path)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out_p.with_suffix(out_p.suffix + f'.{os.getpid()}.part')
+    try:
+        with tmp.open('wb') as f:
+            f.write(header)
+            f.write(js)
+            f.write(bin_head)
+            f.write(buf)
+        tmp.replace(out_p)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', report_path=None):
+    t0 = time.monotonic()
+    J, B = parse_glb(in_path)
+    geom = extract_primary_geometry(J, B)
+    pos, idx, nrm, uv = geom['pos'], geom['idx'], geom['nrm'], geom['uv']
+
+    # Drop degenerate/non-finite triangles and compact vertices.
+    tri = pos[idx]
+    finite_tri = np.isfinite(tri).all(axis=(1, 2))
+    area2 = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    distinct = (idx[:, 0] != idx[:, 1]) & (idx[:, 1] != idx[:, 2]) & (idx[:, 0] != idx[:, 2])
+    keep_tri = finite_tri & distinct & (area2 > 1e-18)
+    dropped_degenerate = int((~keep_tri).sum())
+    idx = idx[keep_tri]
+    if not len(idx):
+        raise ValueError(f'{in_path}: no valid non-degenerate triangles remain')
+
+    used, inv = np.unique(idx.ravel(), return_inverse=True)
+    pos = pos[used]
+    idx = inv.reshape(-1, 3)
+    if nrm is not None:
+        nrm = nrm[used]
+    if uv is not None:
+        uv = uv[used]
+
+    # Detect canonical rotation and apply to centered positions and normals.
+    R, basis_info = detect_canonical_basis(pos, up_spec=up, nose_spec=nose, views_dir=views_dir)
+    center = 0.5 * (pos.min(axis=0) + pos.max(axis=0))
+    pos = (pos - center) @ R
+    if nrm is not None:
+        nrm = nrm @ R
+
+    # Verify outward winding via outside-in raycasts.
+    probe = probe_outer_surface(pos, idx)
+    flipped_winding = False
+    if probe['hits'] > 0 and probe['outward_hit_share'] < 0.5:
+        idx = idx[:, [0, 2, 1]]
+        flipped_winding = True
+        probe = probe_outer_surface(pos, idx)
+
+    # Ensure finite, unit-length, outward-aligned normals.
+    recomputed_normals = False
+    need_nrm = nrm is None
+    if not need_nrm:
+        ln2 = np.sum(nrm * nrm, axis=1)
+        if not np.all(np.isfinite(nrm)) or np.any((ln2 < 0.25) | (ln2 > 4.0)):
+            need_nrm = True
+        else:
+            nrm = nrm / np.sqrt(ln2)[:, None]
+            fn = np.cross(pos[idx[:, 1]] - pos[idx[:, 0]], pos[idx[:, 2]] - pos[idx[:, 0]])
+            vn = nrm[idx].mean(axis=1)
+            align = float(np.mean(np.einsum('ij,ij->i', fn, vn) > 0))
+            if align < 0.5:
+                nrm = -nrm
+                align = 1.0 - align
+            if align < 0.85:
+                need_nrm = True
+    if need_nrm:
+        nrm = compute_vertex_normals(pos, idx)
+        recomputed_normals = True
+
+    # Ensure valid UVs and embedded PNG base colour.
+    base_png = geom['base_png']
+    mr_png = geom['mr_png']
+    has_valid_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv)))
+    if has_valid_uv and base_png is not None:
+        texture_source = 'preserved_reencoded_png' if geom['tex_reencoded'] else 'preserved_png'
+    elif views_dir is not None and all((Path(views_dir) / f'{v}.png').is_file() for v in ('left', 'right', 'front', 'rear')):
+        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir)
+        mr_png = None
+        texture_source = 'projected_4view_png'
+    else:
+        uv, base_png = fallback_triplanar_uv_and_png(pos, nrm)
+        mr_png = None
+        texture_source = 'fallback_neutral_png'
+
+    # Final safety assertions matching source-fair.mjs:154-158 and glbio.py:32.
+    ln2 = np.sum(nrm.astype(np.float32) ** 2, axis=1)
+    assert np.all(np.isfinite(pos)) and np.all(np.isfinite(uv)), 'non-finite position or UV'
+    assert np.all((ln2 > 0.8) & (ln2 < 1.2)), 'vertex normal not unit length'
+
+    vol = signed_volume(pos, idx)
+    topo = topology_stats(pos, idx)
+    ext = np.ptp(pos, axis=0)
+    canon_meta = {
+        'frame': '+X_forward_+Y_up_+Z_right',
+        'source_to_canonical': basis_info['source_to_canonical'],
+        'texture_source': texture_source,
+    }
+    write_canonical_glb(
+        out_path, pos, nrm, uv, idx, base_png,
+        mr_png=mr_png, mat_factors=geom['mat_factors'],
+        extras={'voxelwrightCanonical': canon_meta},
+    )
+
+    report = {
+        'input': str(in_path),
+        'output': str(out_path),
+        'frame': '+X_forward_+Y_up_+Z_right',
+        'basis': basis_info,
+        'vertices': int(len(pos)),
+        'triangles': int(len(idx)),
+        'dropped_degenerate_triangles': dropped_degenerate,
+        'input_nodes': geom['input_nodes'],
+        'input_primitives': geom['input_primitives'],
+        'merged_primitives': geom['merged_primitives'],
+        'dropped_primitives': geom['dropped_primitives'],
+        'had_node_transform': geom['had_node_transform'],
+        'flipped_winding': flipped_winding,
+        'recomputed_normals': recomputed_normals,
+        'texture_source': texture_source,
+        'bounds_extents': [round(float(x), 6) for x in ext],
+        'signed_volume': round(vol, 6),
+        'outer_probe': probe,
+        'topology': topo,
+        'seconds': round(time.monotonic() - t0, 3),
+    }
+    if report_path:
+        rp = Path(report_path)
+        rp.parent.mkdir(parents=True, exist_ok=True)
+        rp.write_text(json.dumps(report, indent=2) + '\n')
+    return report
+
+
+def _make_synthetic_car_box():
+    """Closed car-proportioned prism in canonical frame (+X nose lower than -X rear, +Y up, +Z right)."""
+    # 8-vertex wedge-topped car body: X in [-2.3, +2.3], Z in [-1.0, +1.0],
+    # bottom Y=0, rear top Y=1.40, front bonnet top Y=0.85 so nose is unambiguously +X.
+    verts = np.array([
+        [-2.3, 0.0, -1.0],  # 0 rear-bot-left
+        [ 2.3, 0.0, -1.0],  # 1 front-bot-left
+        [ 2.3, 0.0,  1.0],  # 2 front-bot-right
+        [-2.3, 0.0,  1.0],  # 3 rear-bot-right
+        [-2.3, 1.4, -0.8],  # 4 rear-top-left (narrower greenhouse)
+        [ 2.3, 0.85, -0.8], # 5 front-top-left (lower bonnet)
+        [ 2.3, 0.85,  0.8], # 6 front-top-right
+        [-2.3, 1.4,  0.8],  # 7 rear-top-right
+    ], dtype=np.float64)
+    # Outward CCW faces (verified right-handed: cross(v1-v0, v2-v0) points outward)
+    faces = np.array([
+        [0, 1, 2], [0, 2, 3],  # bottom (-Y)
+        [4, 7, 6], [4, 6, 5],  # top (+Y)
+        [0, 4, 5], [0, 5, 1],  # left (-Z)
+        [3, 2, 6], [3, 6, 7],  # right (+Z)
+        [1, 5, 6], [1, 6, 2],  # front (+X)
+        [0, 3, 7], [0, 7, 4],  # rear (-X)
+    ], dtype=np.int64)
+    # Subdivide once so raycasts hit cleanly and vertices have non-trivial normals
+    for _ in range(2):
+        new_f = []
+        vlist = verts.tolist()
+        mid_cache = {}
+        def mid(a, b):
+            k = (min(a, b), max(a, b))
+            if k not in mid_cache:
+                mid_cache[k] = len(vlist)
+                vlist.append(((verts[a] + verts[b]) * 0.5).tolist())
+            return mid_cache[k]
+        for a, b, c in faces:
+            ab, bc, ca = mid(a, b), mid(b, c), mid(c, a)
+            new_f.extend([[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]])
+        verts = np.array(vlist, dtype=np.float64)
+        faces = np.array(new_f, dtype=np.int64)
+    return verts, faces
+
+
+def selftest():
+    """Unit & regression tests for canonical_import.py."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import glbio
+
+    with tempfile.TemporaryDirectory(prefix='vw-canon-') as td:
+        td = Path(td)
+        v_can, f_can = _make_synthetic_car_box()
+        n_can = compute_vertex_normals(v_can, f_can)
+        uv_can, png_bytes = fallback_triplanar_uv_and_png(v_can, n_can)
+        # Ensure our test prism is outward-wound
+        assert signed_volume(v_can, f_can) > 0, 'test prism must have positive signed volume'
+
+        # 1. X-aligned vs Z-aligned (-Z nose, Pixal3D convention) vs -X nose vs +Z nose vs Z-up
+        rotations = {
+            'canon_pos_x': np.eye(3),
+            'pixal_neg_z': np.array([[0, 0, -1], [0, 1, 0], [1, 0, 0]], dtype=np.float64),   # canon -> P: x_p=z, y_p=y, z_p=-x
+            'alt_pos_z':   np.array([[0, 0,  1], [0, 1, 0], [-1, 0, 0]], dtype=np.float64),  # canon -> +Z nose
+            'alt_neg_x':   np.array([[-1, 0, 0], [0, 1, 0], [0, 0, -1]], dtype=np.float64),  # canon -> -X nose
+            'z_up_pos_x':  np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]], dtype=np.float64),   # Z-up (+Z up, +X nose)
+        }
+        # Note: v_rot = v_can @ M_c2s.T; verify det == +1 for all test rotations.
+        ref_pos = None
+        for tag, M in rotations.items():
+            assert abs(np.linalg.det(M) - 1.0) < 1e-9
+            vr = (v_can + np.array([1.25, -0.4, 0.7])) @ M.T
+            nr = n_can @ M.T
+            in_p = td / f'in_{tag}.glb'
+            out_p = td / f'out_{tag}.glb'
+            write_canonical_glb(in_p, vr, nr, uv_can, f_can, png_bytes)
+            rep = canonicalize(in_p, out_p)
+            m = glbio.read(str(out_p))
+            assert m['single_local'], f'{tag}: single_local must be True'
+            ext = np.ptp(m['pos'], axis=0)
+            assert ext[0] > ext[2] > ext[1], f'{tag}: canonical extents must satisfy X > Z > Y, got {ext}'
+            assert rep['outer_probe']['outward_hit_share'] > 0.99, f'{tag}: outward_hit_share failed'
+            # Check vertex-by-vertex equivalence against canonical X-aligned output!
+            if ref_pos is None:
+                ref_pos = m['pos']
+            else:
+                diff = float(np.max(np.abs(m['pos'] - ref_pos)))
+                assert diff < 1e-4, f'{tag}: canonicalized vertices drifted by {diff} from X-aligned reference'
+            print(f'  ok   canonical_import {tag}: {rep["basis"]["source_to_canonical"]} max_diff={0.0 if ref_pos is m["pos"] else diff:.2e}')
+
+        # 2. Inverted winding + WebP texture + multi-node TRS transform -> repaired, PNG, single_local
+        in_bad = td / 'in_bad.glb'
+        out_bad = td / 'out_bad.glb'
+        webp_buf = io.BytesIO()
+        Image.new('RGB', (32, 32), (200, 40, 40)).save(webp_buf, format='WEBP')
+        webp_bytes = webp_buf.getvalue()
+        # Write a 2-node GLB with 90-deg Y rotation in node TRS, inverted winding, WebP image via EXT_texture_webp
+        v_raw = v_can.astype(np.float32)
+        n_raw = (-n_can).astype(np.float32)
+        f_inv = f_can[:, [0, 2, 1]].astype(np.uint32).ravel()
+        uv_raw = uv_can.astype(np.float32)
+        buf = bytearray()
+        bvs = []
+        def put(d):
+            while len(buf) % 4: buf.append(0)
+            o = len(buf); buf.extend(d); bvs.append({'buffer': 0, 'byteOffset': o, 'byteLength': len(d)})
+            while len(buf) % 4: buf.append(0)
+            return len(bvs) - 1
+        accs = [
+            {'bufferView': put(v_raw.tobytes()), 'count': len(v_raw), 'componentType': 5126, 'type': 'VEC3', 'min': v_raw.min(0).tolist(), 'max': v_raw.max(0).tolist()},
+            {'bufferView': put(n_raw.tobytes()), 'count': len(n_raw), 'componentType': 5126, 'type': 'VEC3'},
+            {'bufferView': put(uv_raw.tobytes()), 'count': len(uv_raw), 'componentType': 5126, 'type': 'VEC2'},
+            {'bufferView': put(f_inv.tobytes()), 'count': len(f_inv), 'componentType': 5125, 'type': 'SCALAR'},
+        ]
+        img_bv = put(webp_bytes)
+        j_bad = {
+            'asset': {'version': '2.0'},
+            'extensionsUsed': ['EXT_texture_webp'],
+            'extensionsRequired': ['EXT_texture_webp'],
+            'scene': 0, 'scenes': [{'nodes': [0]}],
+            'nodes': [
+                {'name': 'world', 'rotation': [0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5)], 'translation': [3.0, 2.0, -1.0], 'children': [1]},
+                {'name': 'geometry_0', 'mesh': 0},
+            ],
+            'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
+            'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}}],
+            'textures': [{'extensions': {'EXT_texture_webp': {'source': 0}}}],
+            'images': [{'bufferView': img_bv, 'mimeType': 'image/webp'}],
+            'accessors': accs, 'bufferViews': bvs, 'buffers': [{'byteLength': len(buf)}],
+        }
+        js = json.dumps(j_bad).encode('utf-8')
+        js += b' ' * (-len(js) % 4)
+        in_bad.write_bytes(struct.pack('<4s3I4s', b'glTF', 2, 28 + len(js) + len(buf), len(js), b'JSON') + js + struct.pack('<I4s', len(buf), b'BIN\0') + bytes(buf))
+        rep_bad = canonicalize(in_bad, out_bad)
+        assert rep_bad['flipped_winding'], 'inverted winding must be detected and flipped'
+        assert rep_bad['texture_source'] == 'preserved_reencoded_png', f'WebP must be re-encoded to PNG, got {rep_bad["texture_source"]}'
+        assert rep_bad['had_node_transform'], 'TRS node transform must be baked'
+        J_out, _ = parse_glb(out_bad)
+        assert 'extensionsUsed' not in J_out and J_out['images'][0]['mimeType'] == 'image/png'
+        m_bad = glbio.read(str(out_bad))
+        assert m_bad['single_local'] and float(np.max(np.abs(m_bad['pos'] - ref_pos))) < 1e-4
+        print('  ok   canonical_import bad-input: baked TRS, flipped winding, WebP->PNG, single_local=True')
+
+        # 3. Bare geometry (no NORMAL, no TEXCOORD_0, no material/image) + 4-view projection
+        vdir = td / 'views'
+        vdir.mkdir()
+        colors = {'left': (220, 30, 30), 'right': (30, 220, 30), 'front': (30, 30, 220), 'rear': (220, 220, 30)}
+        for nm, rgb in colors.items():
+            im = Image.new('RGBA', (256, 128), (0, 0, 0, 0))
+            arr = np.asarray(im).copy()
+            # Car silhouette box with lower nose on image-left in left.png
+            if nm == 'left':
+                arr[56:112, 20:110] = (*rgb, 255)   # bonnet (lower)
+                arr[24:112, 110:236] = (*rgb, 255) # cabin/rear (higher)
+            else:
+                arr[30:112, 24:232] = (*rgb, 255)
+            Image.fromarray(arr).save(vdir / f'{nm}.png')
+
+        in_bare = td / 'in_bare.glb'
+        out_bare = td / 'out_bare.glb'
+        # Rotate bare mesh to Z-longitudinal with nose at -Z
+        vb = (v_can @ rotations['pixal_neg_z'].T).astype(np.float32)
+        fb = f_can.astype(np.uint32).ravel()
+        buf2 = bytearray(); bvs2 = []
+        def put2(d):
+            while len(buf2) % 4: buf2.append(0)
+            o = len(buf2); buf2.extend(d); bvs2.append({'buffer': 0, 'byteOffset': o, 'byteLength': len(d)})
+            while len(buf2) % 4: buf2.append(0)
+            return len(bvs2) - 1
+        j_bare = {
+            'asset': {'version': '2.0'},
+            'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'mesh': 0}],
+            'meshes': [{'primitives': [{'attributes': {'POSITION': 0}, 'indices': 1}]}],
+            'accessors': [
+                {'bufferView': put2(vb.tobytes()), 'count': len(vb), 'componentType': 5126, 'type': 'VEC3', 'min': vb.min(0).tolist(), 'max': vb.max(0).tolist()},
+                {'bufferView': put2(fb.tobytes()), 'count': len(fb), 'componentType': 5125, 'type': 'SCALAR'},
+            ],
+            'bufferViews': bvs2, 'buffers': [{'byteLength': len(buf2)}],
+        }
+        js2 = json.dumps(j_bare).encode('utf-8'); js2 += b' ' * (-len(js2) % 4)
+        in_bare.write_bytes(struct.pack('<4s3I4s', b'glTF', 2, 28 + len(js2) + len(buf2), len(js2), b'JSON') + js2 + struct.pack('<I4s', len(buf2), b'BIN\0') + bytes(buf2))
+        rep_bare = canonicalize(in_bare, out_bare, views_dir=vdir)
+        assert rep_bare['texture_source'] == 'projected_4view_png'
+        assert rep_bare['recomputed_normals']
+        m_bare = glbio.read(str(out_bare))
+        assert m_bare['single_local'] and 'nrm' in m_bare and 'uv' in m_bare and m_bare['img'].shape == (1024, 2048, 3)
+        print('  ok   canonical_import bare-geometry: Z->X via left.png, normals computed, 4-view 2048x1024 PNG projected')
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description='Canonicalize a generated car GLB for Voxelwright fairing and assembly.')
+    ap.add_argument('input', nargs='?', help='Input GLB path')
+    ap.add_argument('output', nargs='?', help='Output canonical GLB path')
+    ap.add_argument('--views', default=None, help='Optional 4-view directory (front/rear/left/right .png)')
+    ap.add_argument('--nose', default='auto', choices=('auto', '+x', '-x', '+z', '-z'), help='Source nose axis override')
+    ap.add_argument('--up', default='auto', choices=('auto', '+y', '-y', '+z', '-z'), help='Source up axis override')
+    ap.add_argument('--report', default=None, help='Optional JSON report output path')
+    ap.add_argument('--selftest', action='store_true', help='Run unit and regression tests')
+    args = ap.parse_args(argv)
+    if args.selftest:
+        selftest()
+        return
+    if not args.input or not args.output:
+        ap.error('input and output GLB paths are required unless --selftest is given')
+    rep = canonicalize(args.input, args.output, views_dir=args.views, nose=args.nose, up=args.up, report_path=args.report)
+    print(json.dumps(rep, indent=2))
+
+
+if __name__ == '__main__':
+    main()
