@@ -5,7 +5,8 @@ import { introBeats } from './beats.ts'
 import { createDirector, type Director, type DirectorHost } from './director.ts'
 
 // The HUD waits while the take runs, but not Skip and not the radio's captions. The title stands in the open sky on
-// the left, over the skyline and clear of both cruisers (low on the left it lay on one); the bars give the take its own frame and leave with it.
+// the left, over the skyline and clear of both cruisers (low on the left it lay on one); the bars give the take its own frame, leave with it, and
+// stay under the HUD's layer (#over), so they never cover Skip or a caption.
 const style = /* css */ `
 html[data-intro-open] :is(#where,#realm,#aim,#tools,#minimap,#card,#cues,[data-panel]:not([data-panel="bay-run"])),
 html[data-intro-open] [data-panel="bay-run"] .vx-event-banner { opacity:0 !important }
@@ -16,7 +17,7 @@ html[data-intro-open] [data-panel="bay-run"] .vx-event-banner { opacity:0 !impor
 #bay-title:is(.plain,.out)::before { transform:translateY(-100%) } #bay-title:is(.plain,.out)::after { transform:translateY(100%) }
 #bay-title > div { position:absolute; left:max(6vw,env(safe-area-inset-left)); top:max(15vh,calc(env(safe-area-inset-top) + 11vh)); text-shadow:0 2px 18px #0b1420b8,0 1px 2px #0b1420cc; transition:opacity .3s ease-out }
 @media (max-aspect-ratio:1/1) { #bay-title > div { top:26vh } }
-#bay-title span { display:block; font:600 clamp(13px,1.9vh,20px)/1.3 var(--vx-font,system-ui); color:#ffd9a3 }
+#bay-title span { display:block; font:600 clamp(13px,1.9vh,20px)/1.3 var(--vx-font,system-ui) }
 #bay-title strong { display:block; max-width:9em; margin-top:.12em; font-weight:700; font-size:clamp(38px,min(9.5vh,11vw),112px); line-height:.94; letter-spacing:-.035em; text-wrap:balance }
 #bay-title.in > div { animation:bay-title .55s cubic-bezier(.2,.8,.2,1) both }
 #bay-title.out > div { opacity:0 }

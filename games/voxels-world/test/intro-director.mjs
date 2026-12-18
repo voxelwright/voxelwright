@@ -4,6 +4,7 @@
 //   node test/intro-director.mjs
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createDirector, GAP_S, LATEST_S, MOMENTS, OPEN_S, OUT_S, SKIP_S, TITLE_S } from '../places/sf/intro/director.ts'
 import { createSimClock } from '../../../engine/runtime/sim-clock.ts'
 
@@ -195,4 +196,11 @@ test('reduced motion: the title and nothing else', () => {
   p.run(TITLE_S + 0.1)
   assert.equal(p.title, null)
   for (const kind of Object.keys(MOMENTS)) { p.hear(kind, 'ahead'); p.run(0.2); p.atRest(kind); p.run(GAP_S) }
+})
+
+test('the title and its bars stay under the HUD layer, so Skip and the captions are never covered', () => {
+  const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
+  const title = Number(read('../places/sf/intro/director-page.ts').match(/#bay-title \{[^}]*z-index:(\d+)/)?.[1])
+  const hud = Number(read('../../../engine/page/index.html').match(/^ *#over \{[^}]*z-index: (\d+)/m)?.[1])
+  assert.ok(title > 0 && title < hud, `title ${title}, HUD ${hud}`)
 })
