@@ -1,0 +1,162 @@
+// The driven car's lamp lights start at its lamps (#1984): in a built San Francisco, at night, a mesh car is summoned,
+// sat in and left standing, and every light its lamps emit is read from the lights module's own record
+// (`march.localLights.vehicleEmitters()`, not from pixels). A head, tail or brake light that starts more than 50 mm
+// from a lamp centre of its class in the car's pack fails, and so does a pack lamp with no light. The expected places
+// come from the pack's raw left and right centres through the matrix that draws the mesh (`huskModelMatrix`), not
+// from the arithmetic lights.ts places beams by. Each model gets a frame from behind, braking, and one from the front.
+//
+//   node test/sf-car-lamp-lights.mjs --dist <an sf/build.mjs folder> [--shots DIR] [--models toro_furia_60,hoshi_wrt]
+//                                    [--presets high,min]
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { arg, CHROME, here, launchChrome, turn } from './kit.mjs'
+import { huskModelMatrix, transformPoint } from '../page/husk-car.ts'
+import { decodeHuskPack } from '../sf/husk-pack.mjs'
+import { plain } from '../player/serve.mjs'
+
+const dist = resolve(here, arg('dist', 'dist-sf')), shots = resolve(arg('shots', join(here, '..', '.check', 'car-lamp-lights')))
+const models = arg('models', 'toro_furia_60,hoshi_wrt').split(',')
+const presets = arg('presets', 'high,min').split(',')
+/** World cells (10 cm): 50 mm. */
+const TOLERANCE = 0.5
+/** Where the car stands: the spot the #1970 play frames were taken at (metres, yaw). */
+const AT = [50050, 67860, 1.73]
+mkdirSync(shots, { recursive: true })
+const failures = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const site = await plain(dist, '127.0.0.1', 0)
+const back = await turn()
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
+const browser = await launchChrome({ ...CHROME })
+const errors = [], report = {}
+try {
+  const context = await browser.newContext({ viewport: { width: 1920, height: 1080 }, deviceScaleFactor: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(180_000)
+  page.on('pageerror', (e) => errors.push(e.message))
+  page.on('console', (m) => { if (m.type() === 'error' && !/404 \(Not Found\)/.test(m.text())) errors.push(m.text()) })
+  await page.goto(`${site.url}/sf/index.html?hour=21.5&intro=0&sound=0&seat=1&weather=clear`)
+  await page.waitForFunction(() => globalThis.engine?.huskResidency && globalThis.engine?.carSummon && globalThis.engine?.explore?.state === 'in')
+  await page.evaluate(() => { const e = globalThis.engine; e.rests = false; e.scale = 0.85 })
+
+  const hold = (key, on) => page.evaluate(([key, on]) => globalThis.engine.input.hold(key, on), [key, on])
+  const settle = () => page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 }, null, { timeout: 30_000 }).catch(() => console.log('  (world not settled)'))
+  const frames = (n) => page.evaluate((n) => new Promise((done) => { const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() }), n)
+
+  /** Summons `model` onto the spot, waits for its full pack and sits in it. */
+  const seat = (model) => page.evaluate(async ({ model, at }) => {
+    const e = globalThis.engine, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+    if (e.alive.riding) { e.alive.mount(null); await sleep(600) }
+    if (e.me.on) e.me.walk(false)
+    Object.assign(e.pose, { x: at[0], z: at[1], y: e.ground(at[0], at[1]) + 3, yaw: at[2], pitch: -0.1 })
+    await sleep(800)
+    let thing = null
+    for (let i = 0; i < 5 && !thing; i++) { thing = await e.carSummon.summon({ model, color: 'Red' }); if (!thing) await sleep(700) }
+    if (!thing) return null
+    const t = performance.now()
+    while (performance.now() - t < 60_000 && !(e.huskLoad.models[model]?.readyAt && e.huskStreet()?.models[thing.husk?.id]?.url?.endsWith('.bin'))) await sleep(150)
+    e.alive.mount(thing)
+    await sleep(2500)
+    return { husk: thing.husk?.id ?? null, url: e.huskStreet()?.models[thing.husk?.id]?.url ?? null }
+  }, { model, at: AT })
+
+  /** The emitters of one frame, with the driven car's pose as the mesh pass takes it, read in the same task. */
+  const read = () => page.evaluate(async () => {
+    const e = globalThis.engine, lights = e.march.localLights
+    lights.recordVehicleEmitters = true
+    await new Promise((done) => { let n = 3; const step = () => (n-- > 0 ? requestAnimationFrame(step) : done()); step() })
+    const car = e.alive.riding, pose = e.alive.huskCars(car.husk.id, []).find((c) => c.key === car.id)
+    const floor = e.alive.placeOf(car, [car.size[0] / 2, 0, car.size[2] / 2])
+    const eye = e.view().eye
+    const out = {
+      quality: lights.quality, floor: [...floor], eye: [...eye], emitters: lights.vehicleEmitters(),
+      pose: pose && { pos: [...pose.pos], rot: [...pose.rot], off: [...pose.off], size: [...pose.size] },
+      kmh: e.alive.telemetry?.kmh ?? 0,
+    }
+    lights.recordVehicleEmitters = false
+    return out
+  })
+
+  for (const model of models) {
+    console.log(`\n${model}`)
+    const car = await seat(model)
+    check(car?.husk && car.url, `summoned as a mesh car with its full pack (${car?.husk ?? 'none'})`)
+    if (!car?.husk || !car.url) continue
+    await settle()
+    const header = decodeHuskPack(new Uint8Array(readFileSync(join(dist, decodeURIComponent(new URL(car.url, site.url).pathname))))).header
+    report[model] = { pack: car.url, lamps: header.lamps, readings: {} }
+
+    for (const preset of presets) {
+      await page.evaluate((preset) => { globalThis.engine.graphics.preset = preset }, preset)
+      await sleep(3000)
+      await settle()
+      for (const braking of [false, true]) {
+        await hold('Space', braking)
+        await sleep(900)
+        const got = await read()
+        await hold('Space', false)
+        const what = `${preset} (${got.quality}) ${braking ? 'braking' : 'tail'}`
+        check(Math.abs(got.kmh) < 2, `${what}: the car stands (${got.kmh.toFixed(1)} km/h)`)
+        check(!!got.pose, `${what}: the mesh pass draws the driven car`)
+        if (!got.pose) continue
+        const matrix = huskModelMatrix(new Float64Array(16), got.pose)
+        const lamps = []
+        for (const role of ['head', 'tail']) {
+          (header.lamps[role] ?? []).forEach((p, i) => { if (p) lamps.push({ role, side: i === 0 ? 'left' : 'right', at: transformPoint(matrix, p) }) })
+        }
+        const ofCar = (e) => Math.hypot(e.base[0] - got.floor[0], e.base[1] - got.floor[1], e.base[2] - got.floor[2]) < 1
+        const mine = got.emitters.filter((e) => (e.role === 'head' || e.role === 'tail') && ofCar(e))
+        const gap = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])
+        const mm = (cells) => `${Math.round(cells * 100)} mm`
+        check(mine.some((e) => e.role === 'head') && mine.some((e) => e.role === 'tail'), `${what}: head and tail lights emitted (${mine.length})`)
+        for (const role of ['head', 'tail']) {
+          const emitted = mine.filter((e) => e.role === role), same = lamps.filter((l) => l.role === role)
+          for (const e of emitted) {
+            const near = Math.min(...same.map((l) => gap(e.at, l.at)))
+            check(near <= TOLERANCE, `${what}: ${role} light starts ${mm(near)} from its nearest lamp (limit 50 mm)`)
+          }
+          for (const l of same) {
+            const near = Math.min(...emitted.map((e) => gap(e.at, l.at)))
+            check(near <= TOLERANCE, `${what}: ${l.side} ${role} lamp has a light ${mm(near)} from it (limit 50 mm)`)
+          }
+        }
+        // Every car's lamp lights, by car: the driven one first, then the others at their distance from the eye.
+        const cars = new Map()
+        for (const e of got.emitters) {
+          const key = e.base.map((v) => Math.round(v)).join()
+          const c = cars.get(key) ?? { driven: ofCar(e), metres: Math.round(gap(e.base, got.eye) / 10), head: 0, tail: 0, reverse: 0, hazard: 0, boost: 0 }
+          c[e.role]++
+          cars.set(key, c)
+        }
+        report[model].readings[what] = { emitters: mine, cars: [...cars.values()].sort((a, b) => b.driven - a.driven || a.metres - b.metres) }
+        const driven = report[model].readings[what].cars[0], others = report[model].readings[what].cars.filter((c) => !c.driven)
+        console.log(`  lamp lights, driven car: ${driven?.head ?? 0} head + ${driven?.tail ?? 0} tail; other cars: ${others.map((c) => `${c.head}+${c.tail} at ${c.metres} m`).join(', ') || 'none near'}`)
+      }
+    }
+
+    // The frames, at the chase camera of the High preset: from behind with the brake held, then looking back from the front.
+    await page.evaluate(() => { globalThis.engine.graphics.preset = 'high' })
+    await sleep(3000)
+    await settle()
+    await hold('Space', true)
+    await sleep(900)
+    await frames(2)
+    await page.screenshot({ path: join(shots, `${model}-rear-brake.png`) })
+    await hold('Space', false)
+    await hold('KeyX', true)
+    await sleep(1200)
+    await page.screenshot({ path: join(shots, `${model}-front.png`) })
+    await hold('KeyX', false)
+    await sleep(800)
+  }
+  check(!errors.length, `no page errors${errors.length ? `: ${errors.slice(0, 3).join(' | ')}` : ''}`)
+} finally {
+  await browser.close().catch(() => {})
+  back()
+  site.close?.()
+}
+writeFileSync(join(shots, 'result.json'), JSON.stringify({ failures, report }, null, 1))
+console.log(failures.length ? `\n${failures.length} failed (frames and result.json in ${shots})` : `\nall passed (frames and result.json in ${shots})`)
+process.exit(failures.length ? 1 : 0)

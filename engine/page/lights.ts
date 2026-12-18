@@ -92,6 +92,20 @@ export function streetLampTint(nightW: number): readonly [number, number, number
 }
 export type LightKind = typeof LIGHT_CAR | typeof LIGHT_STREET | typeof LIGHT_EXTRA
 
+export type VehicleLampRole = 'head' | 'tail' | 'reverse' | 'hazard' | 'boost'
+const LAMP_ROLES: readonly VehicleLampRole[] = ['head', 'tail', 'reverse', 'hazard', 'boost']
+const ROLE_HEAD = 0, ROLE_TAIL = 1, ROLE_REVERSE = 2, ROLE_HAZARD = 3, ROLE_BOOST = 4
+/** One light a car's `addVehicle` emitted this frame, for checks (#1984). World cells. */
+export interface VehicleEmitter {
+  readonly role: VehicleLampRole
+  /** Where the light starts. */
+  readonly at: readonly [number, number, number]
+  /** The bottom middle of the car's box, as the caller passed it: which car the light is. */
+  readonly base: readonly [number, number, number]
+}
+/** Records kept a frame while `recordVehicleEmitters` is on: role, at, base. */
+const EMITTER_STRIDE = 7, MAX_EMITTERS = 512
+
 export interface LocalLightsStats {
   total: number
   car: number
@@ -150,6 +164,10 @@ export interface LocalLights extends LocalLightSink {
   readonly buffer: GPUBuffer
   readonly count: number
   readonly stats: LocalLightsStats
+  /** Off unless a check turns it on: keep what each car's lamps emit, for `vehicleEmitters()` (#1984). */
+  recordVehicleEmitters: boolean
+  /** This frame's car lamp lights, in the order emitted, before the budget drops any. Empty unless recording. */
+  vehicleEmitters(): VehicleEmitter[]
   /** Active 512-light GPU compute 3D frustum clustering backend, or `null` until `initClustered()` completes. */
   readonly clustered: ClusteredLights | null
   /** Releases GPU buffers and any active clustered-lights backend (#1495). */
@@ -445,6 +463,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
   let extraCandCount = 0
 
   let activeCount = 0
+  const emitted = new Float64Array(MAX_EMITTERS * EMITTER_STRIDE)
+  let emittedCount = 0, carX = 0, carY = 0, carZ = 0
   let frameEyeX = 0, frameEyeY = 0, frameEyeZ = 0
   let frameFwdX = 0, frameFwdY = 0, frameFwdZ = -1
   let frameAncX = 0, frameAncY = 0, frameAncZ = 0
@@ -617,11 +637,17 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     cr: number, cg: number, cb: number,
     range: number, dHalf: number, cosOuter: number, cosInner: number,
     focus: number, shadow: number, spec: number,
-    score: number, kind: LightKind, washed = false,
+    score: number, kind: LightKind, role: number, washed = false,
   ) => {
     if (!washed) othersLit = true
     else if (washedUp === 0) return
     else { cr *= washedUp; cg *= washedUp; cb *= washedUp }
+    if (self.recordVehicleEmitters && emittedCount < MAX_EMITTERS) {
+      const o = emittedCount++ * EMITTER_STRIDE
+      emitted[o] = role
+      emitted[o + 1] = px; emitted[o + 2] = py; emitted[o + 3] = pz
+      emitted[o + 4] = carX; emitted[o + 5] = carY; emitted[o + 6] = carZ
+    }
     if (inUniform) {
       pushUniform(px, py, pz, dx, dy, dz, cr, cg, cb, range, dHalf, cosOuter, cosInner, focus, shadow, spec, score, kind)
     }
@@ -640,6 +666,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
   const clear = () => {
     headCount = 0
+    emittedCount = 0
     clearUniform()
     clCandCount = 0
     if (clustered !== null) {
@@ -653,6 +680,15 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     buffer,
     get count() { return activeCount },
     stats,
+    recordVehicleEmitters: false,
+    vehicleEmitters() {
+      const out: VehicleEmitter[] = []
+      for (let i = 0; i < emittedCount; i++) {
+        const o = i * EMITTER_STRIDE
+        out.push({ role: LAMP_ROLES[emitted[o]], at: [emitted[o + 1], emitted[o + 2], emitted[o + 3]], base: [emitted[o + 4], emitted[o + 5], emitted[o + 6]] })
+      }
+      return out
+    },
     get clustered() { return clustered },
     get clusterCount() { return clusterStagedCount },
     get clusterBindGroupLayout() { return clusterBindGroupLayout },
@@ -743,6 +779,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
     clear,
     beginFrame(view, anchorX, anchorY, anchorZ, quality, dark, wet) {
       candCount = 0
+      emittedCount = 0
       carCandCount = 0
       streetCandCount = 0
       extraCandCount = 0
@@ -851,6 +888,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       // Skip cars far behind the camera unless their forward beam shines into the view.
       if (!player && behind && (dist > 340 || facingView < 0.25)) return
 
+      carX = bx; carY = by; carZ = bz
       const lampY = Math.min(height * 0.44, 8.8)
       const tailY = Math.min(height * 0.50, 10.2)
       const baseScore = (player ? 1000 : 120) / (1 + dist * 0.008) * (behind ? 0.45 : 1.0)
@@ -909,7 +947,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               basePx + rx * (latOff * side), basePy + ry * (latOff * side), basePz + rz * (latOff * side),
               sx * invS, sy * invS, sz * invS,
               cr * corner, cg * corner, cb * corner, range, dHalf, cosOuter, cosInner,
-              1.0, 0.0, spec, sc, LIGHT_CAR,
+              1.0, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD,
             )
           }
         } else {
@@ -921,7 +959,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               basePx + rx * shift, basePy + ry * shift, basePz + rz * shift, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              1.0, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR,
+              1.0, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
             )
           }
         }
@@ -953,7 +991,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
             d0x * inv0, d0y * inv0, d0z * inv0,
             1.0 * power, (braking ? 0.042 : 0.032) * power, 0.012 * power,
             brakeRange, brakeHalf, 0.44, 0.82,
-            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR, true,
+            0.0, 0.0, braking ? 1.35 : 1.05, baseScore * (braking ? 1.15 : 0.85), LIGHT_CAR, ROLE_TAIL, true,
           )
         }
       }
@@ -971,7 +1009,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           bx - fx * backOff + ux * (tailY - 0.8), by - fy * backOff + uy * (tailY - 0.8), bz - fz * backOff + uz * (tailY - 0.8),
           d0x * inv0, d0y * inv0, d0z * inv0,
           0.92 * power, 0.96 * power, 1.0 * power,
-          150, 42, 0.22, 0.80, 0.3, 0.0, 1.1, baseScore * 1.0, LIGHT_CAR, true,
+          150, 42, 0.22, 0.80, 0.3, 0.0, 1.1, baseScore * 1.0, LIGHT_CAR, ROLE_REVERSE, true,
         )
       }
 
@@ -985,7 +1023,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           bx + ux * lampY, by + uy * lampY, bz + uz * lampY,
           0, -1, 0,
           1.0 * power, 0.28 * power, 0.01 * power,
-          105, 34, -2.0, -1.0, 0.0, 0.0, 0.85, baseScore * 0.90, LIGHT_CAR, true,
+          105, 34, -2.0, -1.0, 0.0, 0.0, 0.85, baseScore * 0.90, LIGHT_CAR, ROLE_HAZARD, true,
         )
       }
 
@@ -998,7 +1036,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           bx - fx * backOff + ux * 4.5, by - fy * backOff + uy * 4.5, bz - fz * backOff + uz * 4.5,
           0, -1, 0,
           0.16 * power, 0.74 * power, 1.0 * power,
-          155, 44, -2.0, -1.0, 0.0, 0.0, 1.2, baseScore * 1.4, LIGHT_CAR,
+          155, 44, -2.0, -1.0, 0.0, 0.0, 1.2, baseScore * 1.4, LIGHT_CAR, ROLE_BOOST,
         )
       }
     },
