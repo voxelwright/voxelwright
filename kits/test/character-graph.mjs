@@ -30,6 +30,7 @@ import {
   stepPoseInertializer,
 } from '../characters/character-graph.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
+import { evaluateRollingCarYield } from '../../engine/page/vehicle-pedestrian.ts'
 import { carYieldFlinch } from '../open-world/street/ped-system.ts'
 import {
   CHAR_LOD1_DIST,
@@ -720,32 +721,63 @@ const worldPos = (inst, node) => {
     }
     assert.ok(sawAirborne, 'initial upward jump enters airborne Jump')
     assert.ok(sawFalling, 'prolonged aloft transitions into looping Fall Loop')
-    // Touchdown while holding sprint plays a snappy running-landing impact beat (~0.20 s) then hands over to locomotion without stalling or replaying
-    let runningLandFrames = 0
-    let resumedLocomotion = false
-    for (let f = 0; f < 24; f++) {
+    // Touchdown while holding sprint (45 cells/s) keeps Run on base legs (zero skating) + layers Soft Landing upper brace + pelvis dip,
+    // then finishes cleanly without replaying landing when stopping right after.
+    const rig = limbRigFor(player)
+    const worldPt = (ci, nodeIdx) => {
+      const m = ci.model, w = ci.worldMats, o = nodeIdx * 16
+      const lx = w[o + 12], ly = w[o + 13], lz = w[o + 14]
+      return [
+        m[0] * lx + m[4] * ly + m[8] * lz + m[12],
+        m[1] * lx + m[5] * ly + m[9] * lz + m[13],
+        m[2] * lx + m[6] * ly + m[10] * lz + m[14],
+      ]
+    }
+    let upperBraceFrames = 0
+    let prevAnkleL = null, prevAnkleR = null
+    let slowerAnkleSum = 0, slowerAnkleN = 0
+    for (let f = 0; f < 22; f++) {
       t += DT
-      const res = stepCharacterAnim(inst, { at: [0, 0, -f * 0.8], yaw: 0, seed: 3, walking: 1, running: 1, pace: 48, aloft: false }, [0, 0, 0], t)
-      if (res.activeState === 'landing' && res.activeClipIndex === player.clipAliases.land) runningLandFrames++
-      else if (runningLandFrames > 0 && res.activeState === 'locomotion') { resumedLocomotion = true; break }
+      const res = stepCharacterAnim(inst, { at: [0, 0, -f * 0.75], yaw: 0, seed: 3, walking: 1, running: 1, pace: 45, aloft: false }, [0, 0, 0], t)
+      assert.equal(res.activeState, 'locomotion', 'sprinting landing stays on locomotion legs (no stationary squat skate)')
+      if (res.upperClipName === player.clips[player.clipAliases.land].name) upperBraceFrames++
+      const aL = worldPt(inst, rig.legL[2]), aR = worldPt(inst, rig.legR[2])
+      if (prevAnkleL && prevAnkleR && f >= 1 && f <= 13) {
+        const vL = Math.hypot(aL[0] - prevAnkleL[0], aL[2] - prevAnkleL[2]) / DT
+        const vR = Math.hypot(aR[0] - prevAnkleR[0], aR[2] - prevAnkleR[2]) / DT
+        slowerAnkleSum += Math.min(vL, vR)
+        slowerAnkleN++
+      }
+      prevAnkleL = aL; prevAnkleR = aR
     }
-    assert.ok(runningLandFrames >= 8 && runningLandFrames <= 16, `running landing plays crisp impact beat (got ${runningLandFrames} frames)`)
-    assert.ok(resumedLocomotion, 'running landing hands back to locomotion seamlessly')
+    const meanSlowerAnkleSpeed = slowerAnkleSum / Math.max(1, slowerAnkleN)
+    assert.ok(upperBraceFrames >= 8 && upperBraceFrames <= 16, `sprinting landing layers crisp Soft Landing upper brace (got ${upperBraceFrames} frames)`)
+    assert.ok(meanSlowerAnkleSpeed < 24, `sprinting landing does not skate ankles across the ground (mean slower ankle ${meanSlowerAnkleSpeed.toFixed(1)} cells/s vs 42 cells/s skating)`)
     t += DT
-    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -16], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
-    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after consumed landing does not restart landing')
+    const stopAfterSprint = stepCharacterAnim(inst, { at: [0, 0, -16.5], yaw: 0, seed: 3, walking: 0, pace: 0, aloft: false }, [0, 0, 0], t)
+    assert.equal(stopAfterSprint.activeState, 'locomotion', 'stopping after sprinting landing never replays full-body landing')
 
-    // Normal flat-ground jump (~0.26 s aloft) triggers Soft Landing on touchdown
-    const hopInst = createAnimInstance(player)
-    let ht = 0
-    stepCharacterAnim(hopInst, { at: [0, 0, 0], yaw: 0, seed: 4, aloft: false }, [0, 0, 0], ht)
-    for (let f = 1; f <= 16; f++) {
-      ht += DT
-      stepCharacterAnim(hopInst, { at: [0, Math.sin((f / 16) * Math.PI) * 6, 0], yaw: 0, seed: 4, aloft: true }, [0, 0, 0], ht)
+    // Real parabolic flat-ground jump (vy0 = 38 cells/s, g = 98 cells/s^2, ~0.78 s airtime) plays Jump -> Soft Landing with ZERO Fall Loop flash
+    const flatJumpInst = createAnimInstance(player)
+    let ft = 0, fy = 0, fvy = 38
+    stepCharacterAnim(flatJumpInst, { at: [0, 0, 0], yaw: 0, seed: 4, aloft: false }, [0, 0, 0], ft)
+    let flatSawJump = false, flatSawFall = false
+    for (let f = 1; f <= 52; f++) {
+      ft += DT
+      fy += fvy * DT
+      fvy -= 98 * DT
+      const aloft = fy > 0
+      const res = stepCharacterAnim(flatJumpInst, { at: [0, Math.max(0, fy), 0], yaw: 0, seed: 4, aloft }, [0, 0, 0], ft)
+      if (aloft) {
+        if (res.activeState === 'airborne') flatSawJump = true
+        if (res.activeState === 'falling') flatSawFall = true
+      } else {
+        assert.equal(res.activeState, 'landing', 'real 0.78 s flat-ground jump triggers Soft Landing on touchdown')
+        break
+      }
     }
-    ht += DT
-    const hopLand = stepCharacterAnim(hopInst, { at: [0, 0, 0], yaw: 0, seed: 4, aloft: false }, [0, 0, 0], ht)
-    assert.equal(hopLand.activeState, 'landing', 'normal ~0.26 s flat-ground jump triggers Soft Landing')
+    assert.ok(flatSawJump, 'real flat-ground jump plays Jump')
+    assert.equal(flatSawFall, false, 'real flat-ground jump never flashes Fall Loop right before landing')
 
     // Walking off a ledge (rapid downward drop velY < -18 cells/s) enters Fall Loop directly past grace without 0.67 s of upward Jump
     const dropInst = createAnimInstance(player)
@@ -819,11 +851,47 @@ const worldPos = (inst, node) => {
     for (let f = 1; f <= 12; f++) stepCharacterAnim(glanceInst, { at: [0, 0, 0], yaw: 0, seed: 5, glance: 0.6 }, [0, 0, 0], f * DT)
     assert.ok(glanceInst.glanceYaw > 0.35, `skinned character smoothly applies p.glance head turn (got ${glanceInst.glanceYaw.toFixed(2)} rad)`)
 
-    // Car-yield pre-impact flinch mapping: urgent step evades with Startle, close curb wait flinches mildly, calm pass stays glance-only
-    assert.ok(carYieldFlinch({ action: 'step', urgency: 0.6 }) > 0.6, 'urgent evade step triggers defensive flinch (> 0.35 threshold)')
-    assert.ok(carYieldFlinch({ action: 'wait', urgency: 0.85 }) > 0.35, 'close-shave curb wait triggers standing startle flinch')
-    assert.equal(carYieldFlinch({ action: 'wait', urgency: 0.4 }), 0, 'harmless pass at safe curb distance produces zero flinch')
+    // Car-yield pre-impact flinch mapping using real evaluateRollingCarYield (#1812):
+    // 1. Slow passing car (1.5 m/s = 15 cells/s) at safe side gaps 1.2..2.8 m must NEVER startle calm waiting walkers
+    for (const gapCells of [12, 18, 24, 28]) {
+      const car = { id: 1, cx: 0, cy: 0, cz: 0, mx: 0, mz: 1, travelSign: 1, hl: 22, hw: 9.5, speed: 15 }
+      const pedX = car.hw + 3 + gapCells
+      const cy = evaluateRollingCarYield(pedX, 0, 2, -5, 0, 3, [car])
+      assert.equal(carYieldFlinch(cy), 0, `slow 1.5 m/s car at ${(gapCells / 10).toFixed(1)} m side gap does not startle waiting walker`)
+    }
+    // 2. Brisk car (3.5 m/s = 35 cells/s) directly in pedestrian's path -> step evade with defensive Startle flinch
+    {
+      const car = { id: 2, cx: 0, cy: 0, cz: 0, mx: 0, mz: 1, travelSign: 1, hl: 22, hw: 9.5, speed: 35 }
+      const cy = evaluateRollingCarYield(3, 0, 32, 0, 0, 3, [car])
+      assert.equal(cy?.action, 'step')
+      assert.ok(carYieldFlinch(cy) > 0.5, `brisk oncoming car in path triggers defensive flinch (got ${carYieldFlinch(cy).toFixed(2)})`)
+    }
+    // 3. Fast close-shave wait (< 0.4 m side gap, 3.6 m/s) flinches mildly; null returns 0
+    assert.ok(carYieldFlinch({ action: 'wait', urgency: 0.95, sideGap: 2, speed: 36 }) > 0.25, 'fast close-shave wait triggers mild flinch')
     assert.equal(carYieldFlinch(null), 0, 'no carYield produces zero flinch')
+
+    // Sustained flinch must NEVER freeze standing Startle or shelter/flee runner arms past the clip burst
+    {
+      const stStand = createAnimInstance(resident)
+      let stT = 0, sawStartleStand = false, exitedStartleStand = false
+      for (let f = 0; f < 240; f++) {
+        const res = stepCharacterAnim(stStand, { at: [0, 0, 0], yaw: 0, seed: 5, flinch: 0.7, walking: 0 }, [0, 0, 0], stT)
+        if (res.activeState === 'startle') sawStartleStand = true
+        else if (sawStartleStand && res.activeState === 'locomotion') { exitedStartleStand = true; break }
+        stT += DT
+      }
+      assert.ok(sawStartleStand && exitedStartleStand, 'standing Startle finishes cleanly instead of freezing on its last frame')
+
+      const stRun = createAnimInstance(resident)
+      let rt = 0, sawUpperStartle = false, clearedUpperStartle = false
+      for (let f = 0; f < 160; f++) {
+        const res = stepCharacterAnim(stRun, { at: [0, 0, -f * 0.5], yaw: 0, seed: 5, flinch: 0.7, walking: 1, running: 1, pace: 32 }, [0, 0, 0], rt)
+        if (res.upperClipName === resident.clips[resident.clipAliases.startle].name) sawUpperStartle = true
+        else if (sawUpperStartle && res.upperClipName === null) { clearedUpperStartle = true; break }
+        rt += DT
+      }
+      assert.ok(sawUpperStartle && clearedUpperStartle, 'running Startle upper burst returns cleanly to normal running arms instead of freezing')
+    }
 
     // Impact force differentiation (#1812, #1131):
     // - Light shove (`force < 55` or omitted) keeps locomotion + directional spine reel without flinging hands up.
@@ -854,6 +922,86 @@ const worldPos = (inst, node) => {
     })
     assert.equal(heavyKnockSlide.state, 'struck', 'knockback slide from heavy blow with no movement input stays in full-body struck')
     assert.equal(heavyKnockSlide.base.clip, player.clipAliases.hitUnarmed)
+
+    // Finding 5: crouched and strafing characters have footMotion=undefined; moveInput=false keeps them in full-body struck during knockback slide
+    const crouchedKnock = chooseClipPlanForPerson(player, {
+      at: [0, 0, 0], yaw: 0, seed: 5, own: true, crouching: true, moveInput: false,
+      struck: { t: 0.15, way: [0, 0, 1], force: 70 }, walking: 0.5, pace: 20,
+    })
+    assert.equal(crouchedKnock.state, 'struck', 'crouched knockback slide without moveInput stays in struck instead of Crouch Walk')
+    const strafeKnock = chooseClipPlanForPerson(player, {
+      at: [0, 0, 0], yaw: 0, seed: 5, own: true, moveInput: false,
+      struck: { t: 0.15, way: [0, 0, 1], force: 70 }, walking: 0.5, pace: 20,
+      weaponAnim: { tool: 'ak47', ads: true, fireAge: Infinity },
+    })
+    assert.equal(strafeKnock.state, 'struck', 'strafing knockback slide without moveInput stays in struck instead of running in place')
+
+    // Finding 6: vaulting outranks struck so a heavy shove mid-vault never breaks into a standing stagger
+    const midVaultHit = chooseClipPlanForPerson(player, {
+      at: [0, 0, 0], yaw: 0, seed: 5,
+      vaulting: { t: 0.5, duration: 1.15 },
+      struck: { t: 0.15, way: [0, 0, 1], force: 70 },
+    })
+    assert.equal(midVaultHit.state, 'vault', 'vaulting outranks heavy struck')
+
+    // Findings 1 & 4: exiting heavy struck (at 0.78 s) AND taking a second heavy hit (at 0.50 s) both inertialize cleanly without joint snaps
+    {
+      const pRig = limbRigFor(player)
+      const tracked = [pRig.head, pRig.armL[2], pRig.armR[2], pRig.legL[2], pRig.legR[2]]
+      const maxJointStep = (runFrames) => {
+        const ci = createAnimInstance(player)
+        let prev = null, worst = 0
+        for (const frame of runFrames) {
+          stepCharacterAnim(ci, frame.p, [0, 0, 0], frame.t)
+          const cur = tracked.map((n) => {
+            const w = ci.worldMats, o = n * 16
+            return [w[o + 12], w[o + 13], w[o + 14]]
+          })
+          if (prev && frame.measure) {
+            for (let i = 0; i < cur.length; i++) {
+              const d = Math.hypot(cur[i][0] - prev[i][0], cur[i][1] - prev[i][1], cur[i][2] - prev[i][2])
+              if (d > worst) worst = d
+            }
+          }
+          prev = cur
+        }
+        return worst
+      }
+      // 1a: heavy hit exit at t = 0.78 s (at rest with footMotion=0)
+      const exitFrames = []
+      for (let f = 0; f < 70; f++) {
+        const ft = f * DT
+        exitFrames.push({
+          t: ft,
+          measure: f >= 42 && f <= 58,
+          p: {
+            at: [0, 0, 0], yaw: 0, seed: 5, own: true, moveInput: false,
+            footMotion: { requested: 0, measured: 0 },
+            struck: ft < 0.85 ? { t: ft, way: [0, 0, 1], force: 70, seq: 1 } : undefined,
+          },
+        })
+      }
+      const exitSnap = maxJointStep(exitFrames)
+      assert.ok(exitSnap < 1.3, `heavy struck exit blends smoothly without joint snap (max ${exitSnap.toFixed(2)} cells/frame)`)
+
+      // 4: repeat heavy hit at t = 0.50 s (without explicit seq, testing automatic restart detection + inertialization)
+      const rehitFrames = []
+      for (let f = 0; f < 55; f++) {
+        const ft = f * DT
+        const st = ft < 0.50 ? ft : ft - 0.50
+        rehitFrames.push({
+          t: ft,
+          measure: f >= 28 && f <= 36,
+          p: {
+            at: [0, 0, 0], yaw: 0, seed: 5, own: true, moveInput: false,
+            footMotion: { requested: 0, measured: 0 },
+            struck: { t: st, way: [0, 0, 1], force: 70 },
+          },
+        })
+      }
+      const rehitSnap = maxJointStep(rehitFrames)
+      assert.ok(rehitSnap < 1.3, `repeat heavy hit inertializes smoothly without joint snap (max ${rehitSnap.toFixed(2)} cells/frame)`)
+    }
 
     // Wall-push anti-flicker regression (#1812): sprinting into a wall (`requested=43.2`, `measured` jittering 0.8..1.6)
     // must settle calmly in Idle instead of flickering Idle <-> Run every frame.

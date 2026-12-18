@@ -9,6 +9,8 @@ import {
   ALOFT_GRACE_SECONDS,
   CLIP_BLEND_SECONDS,
   LANDING_MIN_ALOFT,
+  LANDING_RUN_BEAT,
+  RUN_ENTER_PACE,
   limitedByGround,
   COMBAT_BLEND_SECONDS,
   RAGDOLL_IN_SECONDS,
@@ -1318,7 +1320,9 @@ function adjustPose(
   const look = free && Math.abs(inst.lookAhead) > 0.001 ? inst.lookAhead : 0
   const glance = grounded && !isAimingFacing(p) && Math.abs(inst.glanceYaw) > 0.002 ? inst.glanceYaw : 0
   const headYaw = Math.max(-0.9, Math.min(0.9, look + glance))
-  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround) return
+  const runLandRem = grounded && inst.activeState === 'locomotion' ? (inst.loco.runLandingRem ?? 0) : 0
+  const runLandingDip = runLandRem > 0 ? -0.75 * Math.sin(Math.PI * Math.max(0, Math.min(1, 1 - runLandRem / LANDING_RUN_BEAT))) : 0
+  if (!shifting && !headYaw && !warp && !sloped && !reel && !standing && !hasFootSample && !inst.hasFootGround && !runLandingDip) return
 
   const wm = inst.worldMats
   const n = rig.spine.length
@@ -1381,7 +1385,7 @@ function adjustPose(
   // 4. Per-foot grounding & slope IK (#1176, #1078): each foot is placed on its ground (sampled per shoe footprint
   // when available, or the slope plane through the origin), with the hips shifted so neither leg stretches past reach
   // nor clips into a +1-voxel camber/terrace step. Flat terraces yield zero offset.
-  if (rig.legL && rig.legR && (sloped || hasFootSample || inst.hasFootGround)) {
+  if (rig.legL && rig.legR && (sloped || hasFootSample || inst.hasFootGround || runLandingDip !== 0)) {
     const legs = [rig.legL, rig.legR] as const
     const scale = inst.variety.heightScale || 1
     let shiftL = 0, shiftR = 0, hipShift = 0
@@ -1446,6 +1450,8 @@ function adjustPose(
       shiftR += gmx * FOOT_AT[3] + gmz * FOOT_AT[5]
       hipShift = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(hipShift, shiftL, shiftR))
     }
+
+    if (runLandingDip !== 0) hipShift += runLandingDip
 
     const tiltAnkle = sloped && !hasFootSample
     if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
@@ -2032,9 +2038,13 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     inst.velX = inst.trailingX = 0
     inst.velZ = inst.trailingZ = 0
     inst.loco.velY = 0
+    inst.loco.jumpedUp = false
     inst.grade = 0
   } else if (!p.aloft) {
     inst.loco.velY = 0
+    inst.loco.jumpedUp = false
+  } else if ((inst.loco.velY ?? 0) > 12) {
+    inst.loco.jumpedUp = true
   }
   inst.lastAt[0] = feetAt[0]; inst.lastAt[1] = feetAt[1]; inst.lastAt[2] = feetAt[2]
   inst.hasLastAt = true
@@ -2043,18 +2053,47 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
   if (teleported || p.inCar || p.carEntry || p.ragdollPose?.limbs?.length || p.crouching || (p.down ?? 0) > 0.05) {
     inst.loco.landingRem = 0
     inst.loco.landingDur = 0
+    inst.loco.runLandingRem = 0
   } else if (p.aloft) {
     inst.loco.landingRem = 0
+    inst.loco.runLandingRem = 0
   } else if (wasAloft >= LANDING_MIN_ALOFT) {
     const landIdx = inst.asset.clipAliases.land
     if (landIdx !== undefined) {
-      const clipDur = inst.asset.clips[landIdx].duration
-      const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
-      inst.loco.landingDur = dur
-      inst.loco.landingRem = dur
+      const reqPace = p.footMotion ? p.footMotion.requested : (p.pace ?? 0)
+      const sprinting = (p.walking ?? 0) > 0.12 && reqPace >= RUN_ENTER_PACE
+      if (sprinting) {
+        inst.loco.landingRem = 0
+        inst.loco.landingDur = 0
+        inst.loco.runLandingRem = LANDING_RUN_BEAT
+      } else {
+        const clipDur = inst.asset.clips[landIdx].duration
+        const dur = Math.min(clipDur, Math.max(0.38, Math.min(0.85, 0.32 + wasAloft * 0.45)))
+        inst.loco.landingDur = dur
+        inst.loco.landingRem = dur
+        inst.loco.runLandingRem = 0
+      }
     }
-  } else if ((inst.loco.landingRem ?? 0) > 0) {
-    inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
+  } else {
+    if ((inst.loco.landingRem ?? 0) > 0) inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
+    if ((inst.loco.runLandingRem ?? 0) > 0) inst.loco.runLandingRem = Math.max(0, (inst.loco.runLandingRem ?? 0) - dt)
+  }
+  // Track continuous flinch time across LOD tiers so non-looping Startle never freezes on its last frame.
+  if (teleported || (p.flinch ?? 0) <= 0.15) {
+    inst.loco.startleElapsed = 0
+  } else if ((p.flinch ?? 0) > 0.28) {
+    inst.loco.startleElapsed = (inst.loco.startleElapsed ?? 0) + dt
+  }
+  // Detect repeat heavy hits even when callers do not pass `struck.seq`.
+  if (teleported || !p.struck) {
+    inst.loco.prevStruckT = undefined
+  } else {
+    if (p.struck.seq !== undefined) {
+      inst.loco.struckSeq = p.struck.seq
+    } else if (inst.loco.prevStruckT !== undefined && p.struck.t + 0.04 < inst.loco.prevStruckT) {
+      inst.loco.struckSeq = (inst.loco.struckSeq ?? 0) + 1
+    }
+    inst.loco.prevStruckT = p.struck.t
   }
   return teleported
 }

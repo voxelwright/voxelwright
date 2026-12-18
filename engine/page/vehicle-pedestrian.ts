@@ -63,6 +63,10 @@ export interface RollingCarYield {
   readonly towardCar: number
   /** 0..1 proximity urgency (1 at the leading bumper, 0 at the lookahead edge). */
   readonly urgency: number
+  /** Signed lateral clearance beyond `halfW + pedRadius` in world cells (`< 0` means inside the car's swept width). */
+  readonly sideGap: number
+  /** Car speed along its travel axis in world cells/s (10 cells/s = 1 m/s). */
+  readonly speed: number
 }
 
 /** Computes a vehicle's geometric box center and `(hl, hw)` half-extents in world XZ (cells). */
@@ -196,6 +200,7 @@ export function evaluateRollingCarYield(
     const corridorHalfW = c.hw + pedRadius + ROLL_YIELD_RADIUS_PAD
     const stepExitHalfW = corridorHalfW + ROLL_YIELD_STEP_EXIT_PAD
     const absAcross = Math.abs(across)
+    const sideGap = absAcross - (c.hw + pedRadius)
     const towardCar = Math.atan2(c.cx - px, -(c.cz - pz))
     const urgency = Math.max(0, Math.min(1, 1 - Math.max(0, bumperDist) / Math.max(1, baseAhead)))
 
@@ -208,7 +213,7 @@ export function evaluateRollingCarYield(
         const score = 100 + urgency * 50 - absAcross
         if (score > bestScore) {
           bestScore = score
-          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency, sideGap, speed: c.speed }
         }
       }
       continue
@@ -262,7 +267,7 @@ export function evaluateRollingCarYield(
         const score = 100 + urgency * 50 - absAcross
         if (score > bestScore) {
           bestScore = score
-          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency, sideGap, speed: c.speed }
         }
         continue
       }
@@ -285,7 +290,7 @@ export function evaluateRollingCarYield(
       const score = 1000 + urgency * 100 - Math.max(0, bumperDist)
       if (score > bestScore) {
         bestScore = score
-        best = { carId: c.id, action: 'step', side: (sideInTravel * c.travelSign) as 1 | -1, dirX, dirZ, towardCar, urgency }
+        best = { carId: c.id, action: 'step', side: (sideInTravel * c.travelSign) as 1 | -1, dirX, dirZ, towardCar, urgency, sideGap, speed: c.speed }
       }
       continue
     }
@@ -304,7 +309,7 @@ export function evaluateRollingCarYield(
         const score = 100 + urgency * 50 - absAcross
         if (score > bestScore) {
           bestScore = score
-          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency }
+          best = { carId: c.id, action: 'wait', side: (sideInTravel * c.travelSign) as 1 | -1, dirX: 0, dirZ: 0, towardCar, urgency, sideGap, speed: c.speed }
         }
       }
     }
