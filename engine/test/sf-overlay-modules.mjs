@@ -1,11 +1,14 @@
 // The live SF overlay (test/sf-overlay.mjs) serves every module the page asks for. When the walks moved to a module at
 // the engine's root (#1430) it answered 404, street.ts failed to load, and every check through it ran a realm with no
 // street life and a line in the console. Run with node --test engine/test/sf-overlay-modules.mjs.
+// The last tests hold sf/index.html to the checkout's live page: served verbatim from --dist, every overlay playtest
+// ran that build's old HTML and inline CSS under new modules (#1924).
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { loaderPage } from '../sf/loading-page.mjs'
 import { overlay } from './sf-overlay.mjs'
 
 test('every module the page imports is served', async (t) => {
@@ -64,4 +67,97 @@ test('serves static wheels, css, wav, fonts, and AI audio manifest from the loca
     const expected = readFileSync(join(codeDir, rel))
     assert.deepEqual(got, expected, `${rel} body mismatch`)
   }
+})
+
+const engine = new URL('..', import.meta.url).pathname
+const escaped = (value) => JSON.stringify(value).replace(/</g, '\\u003c')
+const scratch = (t, files) => {
+  const root = mkdtempSync(join(tmpdir(), 'overlay-page-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), body)
+  }
+  return root
+}
+const STUNTS = '[data-panel="stunts"] { position: absolute;'
+const OLD_STUNTS = '[data-panel="stunts"] { max-width: 210px; position: absolute;'
+const REALM = escaped({ name: 'San Francisco', release: 'current.json', note: '</script> $& $1' })
+const LOADER = '<!-- The loader (#450): the dist build\'s own. -->\n<div id="vw-loading"></div>\n<script>\nwindow.vwLoader = 1\n</script>\n'
+const PRELOADS = '<link rel="preload" href="../assets/core-0123abcd.wasm" as="fetch" crossorigin fetchpriority="low">'
+/** A page as a build of `template` writes it. */
+const built = (template) => template
+  .replace('<title>Village engine</title>', () => `<title>San Francisco</title><link rel="icon" href="data:,"><link rel="modulepreload" href="../assets/main-0123abcd.js"><!--vw-preloads-->${PRELOADS}<!--/vw-preloads-->`)
+  .replace('<body>\n<canvas></canvas>\n', () => `<body data-egg-media>\n<canvas></canvas>\n${LOADER}\n`)
+  .replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', () => `<script type="application/json" id="place-manifest">{"id":"stale"}</script>\n<script type="application/json" id="realm">${REALM}</script>\n<script type="module" src="../assets/main-0123abcd.js">`)
+
+test('sf/index.html is the checkout\'s live page with the build\'s realm, loader and city scripts', async (t) => {
+  const template = readFileSync(join(engine, 'page/index.html'), 'utf8')
+  assert.ok(template.includes(STUNTS), 'the stunts panel rule moved: pick another inline rule')
+  const root = scratch(t, {
+    'dist/sf/index.html': built(template.replace(STUNTS, OLD_STUNTS)),
+    'dist/assets/old-0123abcd.js': 'export {}',
+    'engine/page/index.html': template,
+    'engine/page/core.wasm': 'wasm',
+    'games/voxels-world/places/sf/client.ts': 'export {}',
+    'games/voxels-world/places/sf/place.json': '{"id":"sf"}',
+  })
+  const site = await overlay(join(root, 'dist'), join(root, 'engine'))
+  t.after(() => site.stop())
+  const get = async (path) => (await fetch(`${site.url}/${path}`)).text()
+
+  const html = await get('sf/index.html')
+  assert.ok(html.includes(STUNTS), 'the checkout\'s inline style is served')
+  assert.ok(!html.includes(OLD_STUNTS), 'the build\'s stale inline style is not')
+  assert.ok(html.includes(`<script type="application/json" id="realm">${REALM}</script>`), 'the realm is the build\'s, byte for byte')
+  assert.ok(html.includes(`<canvas></canvas>\n${LOADER}\n`), 'the loader')
+  assert.ok(html.includes('<body data-egg-media>'))
+  assert.ok(html.includes('<title>San Francisco</title>'))
+  assert.ok(html.includes('<script type="application/json" id="place-manifest">{"id":"sf"}</script>'), 'the checkout\'s place manifest')
+  assert.ok(!html.includes('"stale"'))
+  assert.ok(html.includes('<script type="module" src="../games/voxels-world/places/sf/client.js">'))
+  assert.ok(html.includes('<link rel="modulepreload" href="../games/voxels-world/places/sf/client.js">'))
+  assert.ok(html.includes('href="../page/core.wasm" as="fetch"'), 'the core asked for early is the one the page loads')
+  assert.ok(!html.includes('assets/'), 'nothing in the page points at the build\'s bundles')
+
+  writeFileSync(join(root, 'engine/page/index.html'), template.replace('<style>', '<style>\n  .edited-after-start {}'))
+  assert.ok((await get('sf/index.html')).includes('.edited-after-start {}'), 'an edit shows on the next request')
+
+  await get('assets/old-0123abcd.js')
+  assert.deepEqual([...site.served.dist], ['assets/old-0123abcd.js'])
+  assert.ok(site.served.code.has('sf/index.html'))
+  assert.match(site.report(), /template from code/)
+  assert.match(site.report(), /assets\/old-0123abcd\.js/)
+})
+
+test('a snapshot without page/index.html serves the build\'s page and says so', async (t) => {
+  const template = readFileSync(join(engine, 'page/index.html'), 'utf8')
+  const root = scratch(t, { 'dist/sf/index.html': built(template.replace(STUNTS, OLD_STUNTS)), 'engine/page/main.ts': 'export {}' })
+  const site = await overlay(join(root, 'dist'), join(root, 'engine'), { allowMissingWasm: true })
+  t.after(() => site.stop())
+  const html = await (await fetch(`${site.url}/sf/index.html`)).text()
+  assert.ok(html.includes(OLD_STUNTS))
+  assert.ok(html.includes('src="../page/main.js"'))
+  assert.ok(site.served.dist.has('sf/index.html'))
+  assert.match(site.report(), /template from dist/)
+})
+
+test('a page whose shape the build no longer knows is refused, not served stale', async (t) => {
+  const root = scratch(t, { 'dist/sf/index.html': built(readFileSync(join(engine, 'page/index.html'), 'utf8')), 'engine/page/index.html': '<!doctype html><body></body>' })
+  const started = overlay(join(root, 'dist'), join(root, 'engine'), { allowMissingWasm: true })
+  t.after(() => started.then((site) => site.stop(), () => {}))
+  await assert.rejects(started, /page\/index\.html/)
+})
+
+test('the build and the overlay share one assembly of sf/index.html', async () => {
+  const { assembleSfPage, sfPageParts, scriptJson } = await import('../sf/page-html.mjs')
+  const template = readFileSync(join(engine, 'page/index.html'), 'utf8')
+  const loader = loaderPage({ root: engine, name: 'San Francisco', release: '0'.repeat(64), put: () => {}, say: () => {} })
+  const realm = { name: 'San Francisco', signs: ['<b>'] }, placeManifestTag = '<script type="application/json" id="place-manifest">{"id":"sf"}</script>\n'
+  const mainScriptHref = '../assets/main-0123abcd.js', preloads = PRELOADS
+  // What sf/build.mjs wrote before the assembly had one owner (sf/landing.mjs reads this shape).
+  const before = template.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body data-egg-media>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${escaped(realm)}</script>\n<script type="module" src="${mainScriptHref}">`)
+  const after = assembleSfPage(template, { title: realm.name, mainScriptHref, preloads, eggMedia: true, loader, placeManifest: placeManifestTag, realmJson: scriptJson(realm) })
+  assert.equal(after, before)
+  assert.equal(assembleSfPage(template, { ...sfPageParts(after), mainScriptHref }), after, 'the parts read back make the same page')
 })

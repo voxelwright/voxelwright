@@ -1,11 +1,13 @@
 // Shared live San Francisco overlay server (#935): serves static SF tiles, far model, street life, and
 // assets from a built `--dist` folder (`ENGINE_SF_DIST` or `dist-sf`) while overlaying live TypeScript modules
-// (stripped on the fly with mtime caching) and `page/core.wasm` from a target checkout's `engine/` directory.
+// (stripped on the fly with mtime caching), `page/core.wasm` and the page itself (#1924) from a target checkout's
+// `engine/` directory. What still comes from the build is in the server's `served.dist`, and `report()` says it.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { extname, join, resolve } from 'node:path'
 import { pageImports } from '../build/page-paths.mjs'
+import { assembleSfPage, placeManifestTag, sfPageParts } from '../sf/page-html.mjs'
 import { plain } from '../player/serve.mjs'
 
 const NAMED = /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*|new URL\(\s*)(['"`])(\.{1,2}\/[^'"`?$]+?)\.(ts|mjs)\b/g
@@ -21,6 +23,8 @@ const STATIC_ASSET_TYPES = {
   '.mp3': (rel) => (rel.startsWith('page/sound/ai/') ? 'audio/mpeg' : null),
   '.woff2': (rel) => (rel.startsWith('kit/fonts/') ? 'font/woff2' : null),
 }
+// What a build makes from the checkout's sources: one of these served from `dist` may be older than the checkout.
+const CODE = /\.(m?js|ts|wasm|css|html)$/
 
 function detectCommit(codeDir) {
   try {
@@ -52,8 +56,10 @@ function injectStudioHtml(html, injectStudio) {
 }
 
 /**
- * Serves a built San Francisco folder (`dist`) overlaid with live TypeScript sources and `core.wasm` from
- * `code` (`<checkout>/engine`). Fails fast if `code/page/core.wasm` is absent unless `opts.allowMissingWasm` is true.
+ * Serves a built San Francisco folder (`dist`) overlaid with live TypeScript sources, `core.wasm` and
+ * `page/index.html` from `code` (`<checkout>/engine`). Fails fast if `code/page/core.wasm` is absent unless
+ * `opts.allowMissingWasm` is true, or if the checkout's page no longer takes what the build puts in it.
+ * A snapshot with no `page/index.html` gets the build's page, with a warning.
  */
 export async function overlay(dist, code, opts = {}) {
   const distDir = resolve(dist)
@@ -105,57 +111,105 @@ export async function overlay(dist, code, opts = {}) {
     return null
   }
 
+  const template = join(codeDir, 'page', 'index.html')
+  const sfPlaceFile = join(repo, 'games', 'voxels-world', 'places', 'sf', 'place.json')
+  const checkoutPlace = () => (existsSync(sfPlaceFile) ? placeManifestTag(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))) : '')
+  /** Where the last page served got each of its parts. */
+  let index = null
+  const sfIndex = () => {
+    const built = readFileSync(indexHtml, 'utf8')
+    const place = checkoutPlace()
+    if (!existsSync(template)) {
+      index = { template: 'dist', realm: 'dist', loader: 'dist', placeManifest: built.includes('id="place-manifest"') || !place ? 'dist' : 'code' }
+      let html = built.replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/(?:src|places\/sf)\/client)\.js/g, `../${entry}.js`)
+      if (index.placeManifest === 'code') {
+        const realmTag = '<script type="application/json" id="realm">'
+        html = html.includes(realmTag) ? html.replace(realmTag, () => `${place}${realmTag}`) : html.replace('</head>', () => `${place}</head>`)
+      }
+      return html
+    }
+    const parts = sfPageParts(built)
+    index = { template: 'code', realm: parts.realmJson === null ? 'none' : 'dist', loader: parts.loader ? 'dist' : 'none', placeManifest: place ? 'code' : parts.placeManifest ? 'dist' : 'none' }
+    // The build asks early for its own hashed core; the page served here loads the checkout's.
+    if (existsSync(wasmPath)) parts.preloads = parts.preloads.replace(/\.\.\/assets\/core-[0-9a-f]+\.wasm/, '../page/core.wasm')
+    return assembleSfPage(readFileSync(template, 'utf8'), { ...parts, placeManifest: place || parts.placeManifest, mainScriptHref: `../${entry}.js` })
+  }
+  // Once before serving, so a page that cannot be made stops the run here and not in a browser.
+  sfIndex()
+  if (index.template === 'dist') console.warn(`sf-overlay: no ${template}; sf/index.html is the build's own, with its HTML and inline CSS (${indexHtml})`)
+  else if (index.realm === 'dist' && index.loader === 'none') console.warn(`sf-overlay: no loader found in ${indexHtml}: has the build's page changed shape? (sf/page-html.mjs)`)
+
+  const served = { code: new Set(), dist: new Set() }
+  const fromDist = (rel) => {
+    if (served.dist.has(rel)) return
+    const file = join(distDir, rel)
+    if (rel.includes('..') || !existsSync(file) || !statSync(file).isFile()) return
+    served.dist.add(rel)
+    if (CODE.test(rel)) console.warn(`sf-overlay: ${rel} is served from ${distDir}, not ${codeDir}`)
+  }
+  const report = () => {
+    const stale = [...served.dist].filter((rel) => CODE.test(rel)).sort()
+    const parts = Object.entries(index).map(([part, from]) => `${part} from ${from}`).join(', ')
+    return `sf-overlay: ${served.code.size} paths from ${codeDir}, ${served.dist.size} from ${distDir}; sf/index.html: ${parts}; code from the build: ${stale.join(' ') || 'none'}`
+  }
+
   const site = await plain(distDir, '127.0.0.1', opts?.port ?? 0, {
     extra: (req, res) => {
       if (opts?.extraHandler?.(req, res)) return true
       const rel = decodeURIComponent(new URL(req.url ?? '/', 'http://x').pathname).replace(/^\/+/, '')
-      const placeMatch = /^places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(rel)
-      if (placeMatch) {
-        const placeFile = join(repo, 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')
-        if (!existsSync(placeFile)) return false
-        const body = readFileSync(placeFile)
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
-        res.end(body)
-        return true
-      }
-      if (rel === 'sf/index.html') {
-        let html = readFileSync(indexHtml, 'utf8').replace(/\.\.\/(?:assets\/main-[^"]+|page\/main|games\/voxels-world\/(?:src|places\/sf)\/client)\.js/g, `../${entry}.js`)
-        const sfPlaceFile = join(repo, 'games', 'voxels-world', 'places', 'sf', 'place.json')
-        if (!html.includes('id="place-manifest"') && existsSync(sfPlaceFile)) {
-          const manifestJson = JSON.stringify(JSON.parse(readFileSync(sfPlaceFile, 'utf8'))).replace(/</g, '\\u003c')
-          const tag = `<script type="application/json" id="place-manifest">${manifestJson}</script>\n`
-          html = html.includes('<script type="application/json" id="realm">')
-            ? html.replace('<script type="application/json" id="realm">', `${tag}<script type="application/json" id="realm">`)
-            : html.replace('</head>', `${tag}</head>`)
-        }
-        if (opts?.injectStudio) html = injectStudioHtml(html, opts.injectStudio)
-        const body = Buffer.from(html)
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
-        res.end(body)
-        return true
-      }
-      if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel))) return false
-      const s = source(rel)
-      if (!s) return false
-      if (s.rewrite) {
-        const at = statSync(s.file).mtimeMs
-        let body = made.get(s.file)
-        if (!body || body.at !== at) {
-          const raw = readFileSync(s.file, 'utf8')
-          const bytes = Buffer.from(pageImports(s.strip ? stripTypeScriptTypes(raw) : raw).replace(NAMED, '$1$2$3.js'))
-          body = { at, bytes }
-          made.set(s.file, body)
-        }
-        res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
-        res.end(body.bytes)
-        return true
-      }
-      const bytes = readFileSync(s.file)
-      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
-      res.end(bytes)
+      if (!live(rel, res)) { fromDist(rel); return false }
+      // (A snapshot's page is the build's, though it is rewritten here.)
+      if (rel === 'sf/index.html' && index.template === 'dist') served.dist.add(rel)
+      else served.code.add(rel)
       return true
     },
   })
+  /** Answers `rel` from the checkout; false leaves it to the build's folder. */
+  function live(rel, res) {
+    const placeMatch = /^places\/([a-z0-9][a-z0-9-]{0,63})\/place\.json$/.exec(rel)
+    if (placeMatch) {
+      const placeFile = join(repo, 'games', 'voxels-world', 'places', placeMatch[1], 'place.json')
+      if (!existsSync(placeFile)) return false
+      const body = readFileSync(placeFile)
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': body.length })
+      res.end(body)
+      return true
+    }
+    if (rel === 'sf/index.html') {
+      let status = 200, type = 'text/html; charset=utf-8', html
+      try {
+        html = sfIndex()
+        if (opts?.injectStudio) html = injectStudioHtml(html, opts.injectStudio)
+      } catch (error) {
+        console.error('sf-overlay:', error)
+        status = 500; type = 'text/plain; charset=utf-8'; html = String(error)
+      }
+      const body = Buffer.from(html)
+      res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'Content-Length': body.length })
+      res.end(body)
+      return true
+    }
+    if (rel.includes('..') || (!OVERLAY_ROOT.test(rel) && !GAME_ROOT.test(rel))) return false
+    const s = source(rel)
+    if (!s) return false
+    if (s.rewrite) {
+      const at = statSync(s.file).mtimeMs
+      let body = made.get(s.file)
+      if (!body || body.at !== at) {
+        const raw = readFileSync(s.file, 'utf8')
+        const bytes = Buffer.from(pageImports(s.strip ? stripTypeScriptTypes(raw) : raw).replace(NAMED, '$1$2$3.js'))
+        body = { at, bytes }
+        made.set(s.file, body)
+      }
+      res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': body.bytes.length })
+      res.end(body.bytes)
+      return true
+    }
+    const bytes = readFileSync(s.file)
+    res.writeHead(200, { 'Content-Type': s.type, 'Cache-Control': 'no-store', 'Content-Length': bytes.length })
+    res.end(bytes)
+    return true
+  }
 
   return {
     ...site,
@@ -163,5 +217,7 @@ export async function overlay(dist, code, opts = {}) {
     dist: distDir,
     code: codeDir,
     commit,
+    served,
+    report,
   }
 }

@@ -53,6 +53,7 @@ import { SF_PLAYER_SKIN, sfPackedRoster, sfResidentRosterComplete } from '../pag
 import { wornLooks } from '../page/hero-limits.mjs'
 import { seated } from './boards.mjs'
 import { loaderPage } from './loading-page.mjs'
+import { assembleSfPage, placeManifestTag, scriptJson } from './page-html.mjs'
 import { pageImports } from '../build/page-paths.mjs'
 import { bundlePage } from './bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
@@ -671,17 +672,15 @@ if (wheelPacks.length) {
 }
 // The engine's page with the PlaceManifest (`games/voxels-world/places/sf/place.json`) and realm record inlined, and its script beside it.
 const placeManifestPath = join(dirname(root), 'games', 'voxels-world', 'places', 'sf', 'place.json')
-let placeManifestTag = ''
+let placeManifest = ''
 if (existsSync(placeManifestPath)) {
   const placeManifestRaw = JSON.parse(readFileSync(placeManifestPath, 'utf8'))
   const { parsePlaceManifest } = await import('../runtime/place-manifest.ts')
   const validatedPlace = parsePlaceManifest(placeManifestRaw)
-  const serializedPlace = JSON.stringify(validatedPlace)
   put('sf/place.json', `${JSON.stringify(validatedPlace, null, 2)}\n`)
-  placeManifestTag = `<script type="application/json" id="place-manifest">${serializedPlace.replace(/</g, '\\u003c')}</script>\n`
+  placeManifest = placeManifestTag(validatedPlace)
 }
-if (!page.includes('<body>\n<canvas></canvas>\n')) fail('page/index.html no longer opens its body with its canvas: change where the loader goes')
-put('sf/index.html', page.replace('<title>Village engine</title>', `<title>${realm.name}</title><link rel="icon" href="data:,"><link rel="modulepreload" href="${mainScriptHref}"><!--vw-preloads-->${preloads}<!--/vw-preloads-->`).replace('<body>\n<canvas></canvas>\n', () => `<body${eggOverlay ? ' data-egg-media' : ''}>\n<canvas></canvas>\n${loader}\n`).replace('<script type="module" src="/games/voxels-world/places/sf/client.ts">', `${placeManifestTag}<script type="application/json" id="realm">${JSON.stringify(realm).replace(/</g, '\\u003c')}</script>\n<script type="module" src="${mainScriptHref}">`))
+put('sf/index.html', assembleSfPage(page, { title: realm.name, mainScriptHref, preloads, eggMedia: Boolean(eggOverlay), loader, placeManifest, realmJson: scriptJson(realm) }))
 
 // Only the private build installs media and gives its clips lockers.
 const MEMES = eggOverlay ? memes() : []
