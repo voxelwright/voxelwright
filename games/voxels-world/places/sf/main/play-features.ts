@@ -1083,6 +1083,13 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       }
       history.replaceState(history.state, '', href)
     }
+    if (act) {
+      // The pieces downtown the player can use, and the one on trial (#1972). Here, and not in the chase: the load needs the solver.
+      const [{ introStage }, { setPieces }, { coreTrial }] = await Promise.all([import('../intro/stage.ts'), import('../intro/set-pieces.ts'), import('../intro/trial.ts')])
+      const { registerRegion, registerBreakaway } = deps
+      introStage.add(setPieces(registerRegion && registerBreakaway ? { registerRegion, registerBreakaway } : null))
+      if (coreTrial()) introStage.add((await import('../intro/core-print.ts')).corePrint())
+    }
     intro = features.registerAndStart(introFeature, {
       opening: act ? {
         finish,
