@@ -626,12 +626,14 @@ Quick Race suspends health damage. A hospital or police-station recovery already
 
 A new solo game cuts from black to the westbound upper deck at dawn. You have control at 95 mph in a pearl-orange Toro Furia. Two police cars are behind you. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
 
-1. Steer around the striped barricade or knock it apart. Take the right fork for Downtown and follow the ramp to Fremont Street.
-2. Hold boost on the straight as a third cruiser pulls out. On a keyboard, drive with **W**, steer with **A** and **D**, and boost with **Shift**. On a gamepad, steer with the left stick, accelerate with **RT**, brake with **LT** and boost with **B** or **○**.
-3. Get out of the red cones on the minimap. A corner that puts a building between you and the nearest cruiser works too. When Dispatch loses you, stay out of view for eight seconds. If the cruisers see you again, the radio call cuts off and the countdown starts over.
-4. When Mack calls the all-clear, follow the route to South Van Ness. Turn into **Bay 2** under the partly raised shutter in the same car. Other garages wait until you finish the handoff. Driving inside ends the chase and starts Mack’s scene. The Toro belongs to the buyer.
+1. Steer around the striped barricade or knock it apart. After about seven seconds a cruiser pulls alongside and leans on you while the other goes by to block the road ahead. Change lanes, brake hard or pull away to shake them off. Two more half-closed stretches follow, open on the left and then on the right.
+2. A slow cruiser drifts toward the Downtown exit as you reach it. Pass it on the right, brake for the bend and follow the ramp to Fremont Street.
+3. Hold boost on the straight as a third cruiser pulls out. On a keyboard, drive with **W**, steer with **A** and **D**, and boost with **Shift**. On a gamepad, steer with the left stick, accelerate with **RT**, brake with **LT** and boost with **B** or **○**.
+4. Get out of the red cones on the minimap. A corner that puts a building between you and the nearest cruiser works too. When Dispatch loses you, stay out of view for eight seconds. If the cruisers see you again, the radio call cuts off and the countdown starts over.
+   Fremont Street has three things to use on the way. Clip the striped leg under the builder's scaffold on the right, just past Howard Street, and its load drops behind you onto whoever is following. The striped boards across Natoma Street, the first lane on the left, break when you drive through them, and the buildings there block the cruisers' view. Past Mission Street a ramp stands in the middle of the road, with a lane open on each side. Taking one is up to you, and all three stand again on a retry.
+5. When Mack calls the all-clear, follow the route to South Van Ness. Turn into **Bay 2** under the partly raised shutter in the same car. Other garages wait until you finish the handoff. Driving inside ends the chase and starts Mack’s scene. The Toro belongs to the buyer.
 
-If you wreck, leave the Toro or get boxed in, the chase restarts on the bridge. **Skip** takes you to free roam. Your saved place and car are protected during the chase. A return visit after completion or Skip goes straight to regular play. **Settings → Saved game → Play the intro** replays the run. Radio and phone lines are captioned. Spoken lines use a local English voice when available and sound is enabled.
+If you wreck, leave the Toro or get boxed in, you go back to the start of the part you were in, already moving: the bridge, the half-closed stretch, the fork, the ramp, Fremont Street or where you began to hide. Holding one lane and never reacting gets you boxed in. Downtown, crawling does too. **Skip** takes you to free roam. Your saved place and car are protected during the chase. A return visit after completion or Skip goes straight to regular play. **Settings → Saved game → Play the intro** replays the run. Radio and phone lines are captioned. Spoken lines use a local English voice when available and sound is enabled.
 
 ### Act 1 in Mack’s garage
 
@@ -658,6 +660,14 @@ Use `--replay --starter valor_duelist` to try a different car with a saved Hoshi
 The run uses the game’s default graphics settings unless you select a preset with `--quality min`, `med`, `high` or `ultra`. The Hoshi run measures the hood seams on the corresponding built pack. The desktop run also checks the garage picture and compares successive frames for paint flicker on Ultra. Use `--resume reveal --cold` to hold the Toro’s readiness signal for 35 seconds and check that loading covers the unfinished car. Use `--resume starter --no-space` to simulate full storage at confirmation and restore writes after the handoff. Use `--resume starter --skip-message` to skip with the phone stowed. Add `--no-space` to check that Skip keeps the ID and car for this visit without reloading.
 
 Use `--resume starter --service` to stow Mack’s message, return to the shop and get a teal satin respray before installing Valet. Add `--reload-install` to check that the finish survives an interruption during installation. With `--interrupt`, the check reuses that paint record just before Mack’s message and verifies the repair after losing the car.
+
+### The chase's rules and its checks
+
+`games/voxels-world/places/sf/intro/pressure.ts` holds the beats, the barricades and the press: a cruiser alongside, leaning, then one ahead braking to a stop. `games/voxels-world/places/sf/features/intro.ts` turns its orders into what the core's pilots are told, and reports each step to `introBeats`. A piece of the opening that lives in its own file registers with `introStage.add` (`games/voxels-world/places/sf/intro/stage.ts`) to be stepped with the chase and reset on a retry.
+
+`games/voxels-world/test/intro-sim.mjs` runs the real chase over a stand-in street with no GPU. With it `intro-chase.mjs` checks that a driver who never reacts is boxed in, that one who answers up to 1.5 seconds late escapes, and that a wreck returns to its own beat within three seconds. `intro-pacing.mjs` fails when more than ten seconds pass between the wheel and the escape with nothing to decide. The drive to Mack’s afterward is not judged. `cargo test --lib two_cruisers` has the solver stop a car that holds the gas. None of these shows how the chase looks or feels.
+
+`node games/voxels-world/test/intro-set-pieces.mjs` checks the scaffold, the boards and the ramp without a GPU. It loads the built city's tiles into the core and drives real car bodies at each one. It also covers a script change on trial, `?introTrial=core`, which is off unless you add it to the address.
 
 ### Highway driving check
 
