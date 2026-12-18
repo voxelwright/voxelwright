@@ -77,7 +77,11 @@ assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python
 // #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
 const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
 const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
-assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-badged.glb'), 'uncut: the car is the masked car with its cabin and its badge (#1373)')
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-parts.glb'), 'uncut: the car is the masked car with its cabin, its badge (#1373) and its part maps (#2004)')
+const partsNode = list.nodes.find((n) => n.name === 'partmaps')
+assert.ok(resolveNode(partsNode, uncutVals, { python: 'py', blender: 'bl' }).inputs.includes('/w/car-badged.glb'), 'part maps are written on the badged car')
+assert.equal(resolveNode(partsNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'no key views, no outlines: partmaps is off')
+assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/paintgate.json')), 'the uncut gate reads the paint coverage row (#2004)')
 // #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
 // badge gate expects a badge only when a brand was given. The uncut gate reads its row.
 const badgeNode = list.nodes.find((n) => n.name === 'badge'), badgeGate = list.nodes.find((n) => n.name === 'badgegate')
