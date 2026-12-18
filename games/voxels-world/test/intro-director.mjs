@@ -21,7 +21,7 @@ function page({ reduced = false } = {}) {
     setRate: (v) => clock.setRate('intro', v), reduced: () => p.reduced, title: (s) => { p.title = s; if (s) seen.push(s) },
     press: (fn) => { p.pressed = fn; return () => { p.pressed = null } },
     now: () => p.ms, later: (fn, ms) => { const t = { at: p.ms + ms, fn }; timers.push(t); return () => { timers.splice(timers.indexOf(t) >>> 0, 1) } },
-    emit: (b) => beats.push(b.kind),
+    emit: (b) => beats.push(b.kind), freeze: () => p.frozen ?? null,
   })
   p.wait = (s) => { p.ms += s * 1000; for (const t of timers.filter((t) => t.at <= p.ms)) { const i = timers.indexOf(t); if (i >= 0) { timers.splice(i, 1); t.fn() } } }
   p.step = () => { p.wait(1 / FPS); p.x -= (42.5 / FPS) * clock.rate; live(); p.shot?.after(1 / FPS) }
@@ -203,4 +203,35 @@ test('the title and its bars stay under the HUD layer, so Skip and the captions 
   const title = Number(read('../places/sf/intro/director-page.ts').match(/#bay-title \{[^}]*z-index:(\d+)/)?.[1])
   const hud = Number(read('../../../engine/page/index.html').match(/^ *#over \{[^}]*z-index: (\d+)/m)?.[1])
   assert.ok(title > 0 && title < hud, `title ${title}, HUD ${hud}`)
+})
+
+test('a frozen take keeps its title and its place for as long as a check looks, and plays out when let go', () => {
+  const p = page()
+  p.frozen = 1.6
+  p.start()
+  p.run(20)
+  assert.equal(p.title, 'wide')
+  assert.ok(p.d.holding())
+  p.frozen = null
+  p.run(0.1)
+  assert.equal(p.title, null)
+  p.atRest('let go')
+})
+
+test('the slow motion in the air is over by the landing of a 28 m/s jump (0.7 s of the world\'s time)', () => {
+  const p = page()
+  p.hear('air')
+  let world = 0
+  p.run(2, () => { if (p.clock.rate < 1) world += p.clock.rate / FPS })
+  assert.ok(world > 0.2 && world < 0.7, `${world.toFixed(2)} s of the world`)
+})
+
+test('a load landing on a cruiser behind kicks the lens, and the world keeps its pace', () => {
+  const p = page()
+  p.hear('drop', 'behind')
+  p.hear('caught')
+  assert.equal(p.d.mode, 'beat')
+  p.run(0.2)
+  assert.ok(p.fov > 72, `lens ${p.fov}`)
+  assert.equal(p.clock.rate, 1)
 })

@@ -30,8 +30,10 @@ export const MOMENTS: Readonly<Record<string, Moment>> = {
   through: still(0.35, 0.6, -7),
   air: still(0.4, 0.65, 8, -0.5),
   drop: still(0.4, 0.65, 6),
-  // No slow motion: a kick of the lens for shaking a cruiser off, and a look over what the Core prints.
+  // No slow motion: a kick of the lens for shaking a cruiser off or dropping the load on one (it is behind the
+  // player, so there is nothing to watch slowly), and a look over what the Core prints.
   broke: still(1, 0.3, 7),
+  caught: still(1, 0.3, 7),
   print: still(1, 1.2, 3, 1.6),
   clear: still(0.6, 0.65, 4, 2.4),
 }
@@ -149,7 +151,8 @@ export function createDirector(h: DirectorHost): Director {
       h.title('wide')
       h.emit({ t: 0, kind: 'open', s: 0 })
       undo.push(h.press(() => { if (pressedAt < 0) { pressedAt = h.now(); frozenAt = (pressedAt - startedAt) / 1000; h.title(null) } }))
-      undo.push(h.later(() => h.title(null), TITLE_S * 1000))
+      // A frozen take keeps its title, so that a check can look at it; it goes when the take ends.
+      undo.push(h.later(() => { if ((h.freeze?.() ?? null) === null) h.title(null) }, TITLE_S * 1000))
     }
     let s = open === 'live' ? (now - startedAt) / 1000 : 0
     const kept = h.freeze?.() ?? null
