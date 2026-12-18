@@ -2,6 +2,8 @@ use super::super::*;
 
 impl Bodies {
     pub(in super::super) fn step_dynamic_fire(&mut self, dt: f32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("fire");
         let steam_kind = crate::kinds::kind(WATER, crate::kinds::WHITE) as u32;
         // (Rain and water put out the standing world's fire once a turn of it, in `burn`: asked here, once a call, a
         // fire in the rain went out ten times faster at 120 frames a second than at 30, #334.)

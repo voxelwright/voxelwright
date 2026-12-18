@@ -106,6 +106,8 @@ mod crashes;
 mod resting;
 mod blasts;
 mod counts;
+mod captured;
+mod releases;
 mod cleaving;
 mod burning;
 mod clocks;

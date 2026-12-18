@@ -2027,6 +2027,8 @@ impl Bodies {
     /// Moves the water on by `dt` seconds, and tells the page where it stands twenty times a second while it moves.
     pub(crate) fn flow(&mut self, dt: f32) {
         #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("water");
+        #[cfg(test)]
         let t0 = std::time::Instant::now();
         self.flowed(dt);
         #[cfg(test)]

@@ -226,6 +226,8 @@ pub fn fill(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: &[Edit]
 
 /// As `fill`, of edits picked out by whoever knows which can reach the sector: the order is still theirs.
 pub fn fill_of<'a>(s: &mut Scratch, sx: i32, sy: i32, sz: i32, lod: u32, edits: impl Iterator<Item = &'a Edit>) {
+    #[cfg(test)]
+    let _stage = crate::bodies::stats::stages::stage("sector builds");
     s.start(sx, sy, sz, lod);
     bodies::stats::built_a_sector();
     let lumps = scratch::lumps;

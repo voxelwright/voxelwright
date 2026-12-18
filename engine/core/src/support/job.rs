@@ -832,6 +832,8 @@ impl SupportJob {
 
     /// Advances the job by at most `budget_ops` work units. Returns `true` when finished.
     pub fn step(&mut self, budget_ops: usize) -> bool {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("support job: solve");
         if self.phase == SupportPhase::Done {
             return true;
         }

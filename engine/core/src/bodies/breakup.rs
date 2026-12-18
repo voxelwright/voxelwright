@@ -105,6 +105,8 @@ impl Bodies {
     /// far as each material gives), what was there comes out as lumps, and what that leaves unheld comes loose.
     /// `push` is how hard it struck: its weight times the speed it lost.
     pub(super) fn crush(&mut self, at: [i32; 3], push: f32, fragments: bool) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("crush");
         let radius = (crate::math::fast_cbrt_pos(push / 500.0) as i32).clamp(2, 6);
         let far = radius * 3 + 4;
         self.wake_in_cells(at, at.map(|c| c + 1), far);
@@ -184,6 +186,8 @@ impl Bodies {
     /// of the solver's own, which is how the page hears of it, and comes out as lumps and rubble. Whether it emptied
     /// anything.
     pub(super) fn burst(&mut self, at: [i32; 3], radius: i32, max_lumps: usize) -> bool {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("crush: empty and lumps");
         let mut gone_cells: Vec<[i32; 3]> = Vec::new();
         let mut caught_seeds: Vec<[i32; 3]> = Vec::new();
         let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
@@ -277,6 +281,8 @@ impl Bodies {
     /// A fuse that has run out: the blast goes off. It sets alight what burns, is told (`BURST`) for its fire and
     /// smoke, and what it leaves unheld comes loose as after any charge.
     pub(super) fn went_off(&mut self, at: [i32; 3], radius: i32) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("fuse");
         self.record(BURST, &[(at[0] as f32).to_bits(), (at[1] as f32).to_bits(), (at[2] as f32).to_bits(), radius as u32]);
         self.burst(at, radius, usize::MAX);
         self.ignite(at, radius + radius / 2, true);
@@ -329,6 +335,8 @@ impl Bodies {
     /// Rolling vehicles instead stay one intact charred wreck hulk with glass blown out, lamps extinguished, and
     /// 2–4 breakaway panels ejected (#584).
     pub(super) fn shatter(&mut self, whole: Body) {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("shatter");
         let from_vehicle = whole.live.as_ref().is_some_and(|l| l.rides());
         if from_vehicle {
             self.shatter_vehicle(whole);

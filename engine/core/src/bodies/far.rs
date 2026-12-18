@@ -73,7 +73,7 @@ impl Bodies {
         });
         let mut next = Far::new(low, if wave { 0.22 } else { FAR_AFTER }, display_only);
         if let Some(k) = existing {
-            if wave && self.far[k].impacts.contains(&impact) { return; }
+            if wave && self.far[k].impacts.contains(&impact) && self.far[k].found.is_none() && self.far[k].solved.is_none() { return; }
             next.impacts = std::mem::take(&mut self.far[k].impacts);
         }
         if (!next.impacts.is_empty() || self.ground.overlaps_display(low, WIDE)) && !next.impacts.contains(&impact) {
@@ -84,9 +84,10 @@ impl Bodies {
             }
         }
         if let Some(k) = existing {
-            // An ordinary wave can join a gather until it has decided
-            // which blocks are loose. Leave unrelated tower work alone.
-            if wave && (self.far[k].found.is_none() || next.impacts.is_empty()) {
+            // An ordinary wave can join a box not yet gathered. One that has
+            // found which blocks stand, or decided, starts over: what it found
+            // is from before the wave's floor fell (#1924).
+            if wave && self.far[k].solved.is_none() && self.far[k].found.is_none() {
                 self.far[k].impacts = next.impacts;
                 return;
             }
@@ -151,13 +152,57 @@ impl Bodies {
     /// streaming directly into `support::Blocks` without pinning 100 × 172 KB `Sector::Bits` slots (#541).
     /// Tall undermined skyscrapers collapse progressively in bounded-memory vertical waves rather than hovering or
     /// allocating a 50+ MB `Region` at once. Returns how many bodies were made.
-    pub(super) fn far(&mut self, mut most: usize) -> usize {
-        // On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
-        // dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
-        if self.tier == Tier::Phone && !self.support_jobs.is_empty() {
+    #[cfg(test)]
+    pub(super) fn far(&mut self, most: usize) -> usize {
+        let made = self.far_slice(most, true);
+        if self.far.iter().any(|f| f.solved.is_some()) { made + self.far_slice(most, true) } else { made }
+    }
+
+    /// The box `far_slice` works on next: one already decided, or else the first whose wait is over.
+    fn next_far(&self) -> Option<usize> {
+        self.far.iter().position(|f| f.solved.is_some()).or_else(|| self.far.iter().position(|f| f.wait <= 0.0))
+    }
+
+    /// Whether the box `far_slice` would work on is to wait this call out behind a support job that let a building's
+    /// worth go in it: not more than `FAR_HELD` calls in a row, whatever the blasts.
+    pub(super) fn far_held(&mut self) -> bool {
+        const FAR_HELD: u8 = 2;
+        let Some(k) = self.next_far() else { return false };
+        let f = &mut self.far[k];
+        if f.held >= FAR_HELD { return false; }
+        f.held += 1;
+        true
+    }
+
+    /// Whether that box is to be decided, or let go: either is a call's work.
+    pub(super) fn far_is_gathered(&self) -> bool {
+        self.next_far().map(|k| &self.far[k]).is_some_and(|f| {
+            f.solved.is_some() || (!self.far_waits_for_support() && f.found.as_ref().is_some_and(|f| f.next >= f.keys.len()))
+        })
+    }
+
+    /// On phones, let active narrow SupportJobs finish and release their Region/solver buffers back to
+    /// dlmalloc before starting a wide Far block gather so the two collapse pipelines never overlap (#544).
+    /// A crush's small box is no bigger than one judged at once inside the step, and they come three a second while
+    /// a building falls: waiting for those too, `far` would never run (#1924).
+    pub(super) fn far_waits_for_support(&self) -> bool {
+        self.tier == Tier::Phone && self.support_jobs.iter().any(|j| j.size().iter().product::<usize>() > CRUSH_CELLS)
+    }
+
+    /// `release`: whether a box all gathered may be decided in this slice, or one decided let go.
+    pub(super) fn far_slice(&mut self, mut most: usize, release: bool) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
+        let next = self.next_far();
+        if let Some(k) = next { self.far[k].held = 0; }
+        // One decided has dropped its region already and waits for nothing: it goes on the next call.
+        if let Some(k) = next.filter(|&k| self.far[k].solved.is_some()) {
+            return if release { self.let_go_far(k) } else { 0 };
+        }
+        if self.far_waits_for_support() {
             return 0;
         }
-        let Some(k) = self.far.iter().position(|f| f.wait <= 0.0) else {
+        let Some(k) = next else {
             self.ground.unpin_box();
             return 0;
         };
@@ -341,7 +386,7 @@ impl Bodies {
                 }
             }
             let part = Region::new(lo, [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize]);
-            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen };
+            let mut found = Found { blocks, loose, part, keys: Vec::new(), next: 0, top, edits_gen_at: self.ground.edit_gen, asked_at: self.ground.edit_gen };
             found.start_slab(self.ground.edit_gen);
             #[cfg(test)]
             if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: asked in {:.0} ms ({made} sectors made); loose from {lo:?} to {hi:?} (clamped={}), {} sectors to gather", t0.elapsed().as_secs_f32() * 1e3, hi[1] < top, found.keys.len()) }
@@ -371,6 +416,9 @@ impl Bodies {
                     most -= 1;
                 }
             }
+        }
+        if !release {
+            return 0;
         }
         let display_only = self.far[k].display_only;
         let mut found = self.far[k].found.take().unwrap();
@@ -434,9 +482,6 @@ impl Bodies {
         }
         // `found.part` is now fully reconciled against `self.ground` at the current `edit_gen`, so
         // `release_far_waves_with_kind` needs zero per-cell `ground.solid`/`ground.kind` probes (#544).
-        super::stats::tally(|t| t.far_releases += 1);
-        let [rx, ry, rz] = found.part.size;
-        super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(rx * ry * rz)));
         let (pieces, dust, waves) = support::release_far_waves_with_kind(
             &mut found.part,
             &found.blocks,
@@ -463,17 +508,74 @@ impl Bodies {
             self.prune_ground_mutations();
             return 0;
         }
-        self.finish_far(k);
         // Drop the multi-megabyte `part` and `blocks` before splitting & creating bodies.
+        let (low, size, asked_at) = (found.part.low, found.part.size, found.asked_at);
         drop(found);
         // What stands in one piece across several houses is not one stiff thing.
+        let mut pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
+        // They are held over a call: only what they are.
+        for p in &mut pieces { p.runs.shrink_to_fit(); }
+        pieces.shrink_to_fit();
+        let mut dust = dust;
+        dust.shrink_to_fit();
         #[cfg(test)]
-        let t1 = std::time::Instant::now();
-        let whole = pieces.len();
-        let pieces: Vec<support::Loose> = pieces.into_iter().flat_map(parts).collect();
-        #[cfg(test)]
-        let t2 = std::time::Instant::now();
-        let (n, cells, biggest) = (pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>(), pieces.iter().map(|p| p.cells).max().unwrap_or(0));
+        if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms; {} bodies of {} cells", t0.elapsed().as_secs_f32() * 1e3, pieces.len(), pieces.iter().map(|p| p.cells).sum::<usize>()) }
+        let mut reach = ([i32::MAX; 3], [i32::MIN; 3]);
+        for r in pieces.iter().flat_map(|p| p.runs.iter()).chain(dust.iter()) {
+            reach.0 = [reach.0[0].min(r.x0), reach.0[1].min(r.y), reach.0[2].min(r.z)];
+            reach.1 = [reach.1[0].max(r.x1), reach.1[1].max(r.y + 1), reach.1[2].max(r.z + 1)];
+        }
+        // Which blocks stand was asked when the box was first gathered: a fill next to what it found loose since then
+        // may hold it up, which the fine cells cannot tell. Ask again, twice at most, so it cannot be put off for ever.
+        if !display_only && self.far[k].restarts < 2 && self.refilled_near(asked_at, reach) {
+            self.ask_far_again(k);
+            return 0;
+        }
+        self.far[k].solved = Some(Solved { pieces, dust, waves, low, size, reach, edits_gen_at: self.ground.edit_gen });
+        self.prune_ground_mutations();
+        // Deciding what a tower comes down as and making it come down are each a slow step's work (#1924). Nothing
+        // is pending for a display pass: it makes no bodies. Nor for one decided again after its first went stale.
+        if display_only || self.far[k].at_once { self.let_go_far(k) } else { 0 }
+    }
+
+    /// Whether anything filled in or grew back within a cell of `reach` since `since`, or the edits since are no longer
+    /// all known.
+    fn refilled_near(&self, since: u64, reach: ([i32; 3], [i32; 3])) -> bool {
+        let (lo, hi) = (reach.0.map(|c| c - 1), reach.1.map(|c| c + 1));
+        since < self.ground.dropped_mutation_gen
+            || self.ground.recent_mutations.iter().any(|&(g, fill, a, b)| fill && g > since && (0..3).all(|i| a[i] < hi[i] && b[i] > lo[i]))
+    }
+
+    /// Asks the box at `k` again from the start, keeping its impacts. That time it decides and lets go in one call.
+    fn ask_far_again(&mut self, k: usize) {
+        let f = &mut self.far[k];
+        let mut again = Far::new(f.low, 0.0, f.display_only);
+        again.impacts = std::mem::take(&mut f.impacts);
+        again.inherited = std::mem::take(&mut f.inherited);
+        again.from_y = f.from_y;
+        again.at_once = true;
+        again.restarts = f.restarts.saturating_add(1);
+        *f = again;
+        let low = self.far[k].low;
+        self.ground.unpin_box_if(low, WIDE);
+        self.prune_ground_mutations();
+    }
+
+    /// What a wide box was found to let go leaves the world and is bodies, all in this call, as the world now stands.
+    fn let_go_far(&mut self, k: usize) -> usize {
+        let display_only = self.far[k].display_only;
+        let solved = self.far[k].solved.take().unwrap();
+        // Something filled or grew back next to what it found loose since, or the edits since are no longer all
+        // known: what stands may have changed, which no recheck of the loose cells can tell. Ask the box again, and
+        // that time decide and let go in one call, so it cannot be put off for ever.
+        if self.refilled_near(solved.edits_gen_at, solved.reach) {
+            self.ask_far_again(k);
+            return 0;
+        }
+        super::stats::tally(|t| t.far_releases += 1);
+        super::stats::tally(|t| t.far_cells = t.far_cells.max(super::stats::count(solved.size.iter().product())));
+        self.finish_far(k);
+        let (pieces, dust) = self.recheck_loose(solved.pieces, solved.dust, solved.edits_gen_at, solved.low, solved.size);
         let made = if display_only {
             self.recover_display_cuts(&pieces, &dust);
             0
@@ -482,14 +584,11 @@ impl Bodies {
         };
         // Progressive tall-tower collapse: schedule follow-up wide boxes at each sheared upper plane so a
         // 260 m skyscraper (Transamerica Pyramid) pancakes smoothly wave-by-wave to the ground.
-        for w in waves {
+        for w in solved.waves {
             let next_low = Self::far_low(w);
             if display_only && !self.ground.overlaps_display(next_low, WIDE) { continue; }
             self.schedule_far(next_low, w, 32, display_only, true);
         }
-        #[cfg(test)]
-        if std::env::var("TIMES").is_ok() { eprintln!("    far at {low:?}: last gather and pieces {:.0} ms, parts {:.0} ms, bodies {:.0} ms; {whole} pieces as {n} bodies of {cells} cells, the biggest {biggest}", (t1 - t0).as_secs_f32() * 1e3, (t2 - t1).as_secs_f32() * 1e3, t2.elapsed().as_secs_f32() * 1e3) }
-        let _ = (whole, n, cells, biggest);
         made
     }
 
@@ -757,6 +856,8 @@ impl Bodies {
     /// in bounded vertical waves, spawns tumbling facade chunks + billowing dust, and schedules the next upward
     /// wave until the whole tower reaches the ground.
     pub(super) fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
+        #[cfg(test)]
+        let _stage = crate::bodies::stats::stages::stage("tall far");
         if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
             return 0;
         }

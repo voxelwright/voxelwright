@@ -73,6 +73,12 @@ const QUEUE_TICK: f32 = 1.0 / 60.0;
 const QUEUE_SLICES: u32 = 2;
 /// The most queued time carried from call to call, seconds: past this, what is owed is let go.
 const QUEUE_BACKLOG: f32 = 0.5;
+/// A support box of up to this many cells is judged at once (a car's dent); one of up to `CRUSH_CELLS` (a wall's fall)
+/// only when the queue is nearly full. The difference is the sectors they reach: one to eight, or a dozen.
+const AT_ONCE_CELLS: usize = 40_000;
+const CRUSH_CELLS: usize = 250_000;
+/// A support job that lets this many cells go is the last queued work its call does.
+const HEAVY_RELEASE: usize = 8_000;
 /// How a blow to a rolling vehicle's chassis is judged (`judge`, #704). Its measure is the speed the vehicle closed
 /// on what it met, along that thing's face (cells a second), never more than the speed it lost: a wall grazed at 10
 /// degrees and 60 km/h (167 cells a second) is met at 29, the part of the speed that goes into it, not 167. Each
@@ -1743,6 +1749,8 @@ pub struct Bodies {
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
     /// reset to `0.0` when `support_jobs` is empty, #259).
     support_owed: f32,
+    /// How many calls in a row the support jobs waited out for a wide box (#1924): two at most.
+    support_waited: u8,
     /// Wall-clock 60 Hz accumulator for Cleave gather work (`lift_step`, `cleave_box`, #334).
     hang_queue_owed: f32,
     /// Persistent per-queue-tick body rest budget carried across frames so slow-motion high-Hz steps never lose it (#334).
@@ -2067,6 +2075,13 @@ struct Far {
     repair_next: usize,
     repair_rounds: u8,
     found: Option<Found>,
+    solved: Option<Solved>,
+    /// How many calls in a row it was held back for a support job letting a building's worth go (#1924).
+    held: u8,
+    /// Decided and let go in the same call: one whose decision went stale before it could let go (#1924).
+    at_once: bool,
+    /// How many times it was asked again at deciding because what stands had changed since (#1924).
+    restarts: u8,
 }
 
 impl Far {
@@ -2085,8 +2100,25 @@ impl Far {
             repair_next: 0,
             repair_rounds: 0,
             found: None,
+            solved: None,
+            held: 0,
+            at_once: false,
+            restarts: 0,
         }
     }
+}
+
+/// What of a wide box comes loose, decided in one call and let go in the next (#1924). Nothing has left the world yet.
+struct Solved {
+    pieces: Vec<support::Loose>,
+    dust: Vec<Run>,
+    /// Where the boxes above it are asked about next.
+    waves: Vec<[i32; 3]>,
+    low: [i32; 3],
+    size: [usize; 3],
+    /// The box round every cell it found loose.
+    reach: ([i32; 3], [i32; 3]),
+    edits_gen_at: u64,
 }
 
 /// What a wide box said is loose: the blocks, which of them, and the cells of the box round them, gathered a few
@@ -2099,6 +2131,8 @@ struct Found {
     next: usize,
     top: i32,
     edits_gen_at: u64,
+    /// When which blocks stand was asked: a fill after it is not in `loose` (#1924).
+    asked_at: u64,
 }
 
 /// A 76.8 m x 25.6 m x 76.8 m coarse skyscraper collapse job (`by = 8` blocks, `96x32x96`).
@@ -2143,6 +2177,7 @@ impl Bodies {
             ragdoll_owed: 0.0,
             queue_owed: 0.0,
             support_owed: 0.0,
+            support_waited: 0,
             hang_queue_owed: 0.0,
             rest_budget: 0,
             last_dt: 0.0,
@@ -3077,7 +3112,13 @@ impl Bodies {
                             + fd.part.cells.capacity() * std::mem::size_of::<Kind>()
                             + fd.keys.capacity() * 12
                     });
-                    gathering + found + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
+                    let solved = f.solved.as_ref().map_or(0, |sv| {
+                        sv.pieces.capacity() * std::mem::size_of::<support::Loose>()
+                            + sv.pieces.iter().map(|p| p.runs.capacity() * std::mem::size_of::<Run>()).sum::<usize>()
+                            + sv.dust.capacity() * std::mem::size_of::<Run>()
+                            + sv.waves.capacity() * 12
+                    });
+                    gathering + found + solved + (f.impacts.capacity() + f.inherited.capacity()) * std::mem::size_of::<([i32; 3], i32)>()
                 })
                 .sum::<usize>();
         let tall_far: usize = self.tall_far.capacity() * std::mem::size_of::<TallFar>()
