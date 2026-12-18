@@ -866,10 +866,16 @@ let worldClockMs = 0
 function simNow() {
   return worldClockMs
 }
-/** A character pack's clips (names and lengths), read from its header alone; none where it cannot be read. */
+// The donor packs (sfDonorSkins), each named in full: the server's packaging (scripts/packages.mjs) ships what it can read here.
+const DONOR_PACKS = {
+  'style-c': new URL('./sf/characters/style-c.chr', import.meta.url),
+  'npc-s03-doorsmash-rider': new URL('./sf/characters/npc-s03-doorsmash-rider.chr', import.meta.url),
+  'resident-01-tech-founder': new URL('./sf/characters/resident-01-tech-founder.chr', import.meta.url),
+}
+/** A donor pack's clips (names and lengths), read from its header alone; none where it cannot be read. */
 function packClips(slug) {
   try {
-    const file = openSync(fileURLToPath(new URL(`./sf/characters/${slug}.chr`, import.meta.url)), 'r')
+    const file = openSync(fileURLToPath(DONOR_PACKS[slug]), 'r')
     try {
       const head = Buffer.alloc(8)
       readSync(file, head, 0, 8, 0)

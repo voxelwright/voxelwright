@@ -4,7 +4,7 @@
 //
 //   node engine/test/emotes.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 const stub = () => ({ firstChild: { data: '' }, hidden: false, textContent: '', dataset: {}, className: '', style: { setProperty() {}, removeProperty() {} }, classList: { add() {}, remove() {}, toggle() {} }, append() {}, prepend() {}, remove() {}, setAttribute() {}, removeAttribute() {}, addEventListener() {}, querySelector: () => null, querySelectorAll: () => [] })
@@ -22,7 +22,7 @@ const { serve } = await import('./kit.mjs')
 
 const failures = []
 const check = async (what, fn) => { try { await fn(); console.log(`  ok   ${what}`) } catch (e) { failures.push(what); console.log(`  FAIL ${what}: ${e.message}`) } }
-learnEmotes([{ name: 'Wave', duration: 0.53 }, { name: 'Shrug', duration: 0.1 }])
+learnEmotes([{ name: 'Wave', duration: 0.53 }, { name: 'Shrug', duration: 0.1 }, { name: 'Hit Reaction Armed', duration: 0.9 }])
 
 /** Someone standing still on the ground, their keys in `held`. */
 const standing = (opts = {}) => {
@@ -138,6 +138,18 @@ await check("a rule's one-shot played through frees the body, and does not come 
   assert.equal(who.me.canEmote, false, 'set again after null')
   assert.equal(who.frame().moveName, 'shrug')
 })
+// `hit` is a move of the cell figure (0.6 s) and a canonical key of a longer clip, which is what is drawn.
+await check("a rule's one-shot lasts as long as the clip its name plays, by canonical key too", async () => {
+  const who = standing()
+  who.me.limbs = { move: { n: 1, name: 'hit' } }
+  who.frame()
+  await wait(700)
+  assert.equal(who.frame().moveName, 'hit', 'still playing')
+  assert.equal(who.me.canEmote, false)
+  await wait(300)
+  who.frame()
+  assert.equal(who.me.canEmote, true)
+})
 await check('death ends it at once and none starts until the player is back', () => {
   let dead = false
   const who = standing({ dead: () => dead })
@@ -158,6 +170,13 @@ await check('a name is read once: trimmed, lower case, and refused when long', (
   assert.equal(moveName(7), null)
   assert.equal(moveOf(' '.repeat(2048) + 'wave'), null)
   assert.equal(moveOf('  WaVe '), NAMED.wave)
+})
+// scripts/packages.mjs ships a file the server opens only where its whole name is written out.
+await check('the world names every donor pack in full', async () => {
+  const { sfDonorSkins, sfPackedRoster } = await import('../page/sf-resident-roster.ts')
+  const engine = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+  const packed = sfPackedRoster(JSON.parse(engine('sf/characters/manifest.json'))), source = engine('world.mjs')
+  for (const slug of sfDonorSkins(packed.residents, new Set(packed.specialists))) assert.ok(source.includes(`new URL('./sf/characters/${slug}.chr', import.meta.url)`), slug)
 })
 await check('the first eight have a bay each, the rest share', () => {
   const named = (n) => Array.from({ length: n }, (_, i) => ({ name: `e${i}`, label: `E${i}` }))

@@ -7,6 +7,7 @@
 // with names below are no more than keys written down.
 //
 // This file is read by the page and by the world's process alike (which checks what a rule sends).
+import { resolveClipAliases } from './character-format.ts'
 
 /**
  * The joints. Angles are radians.
@@ -104,6 +105,9 @@ export function moveName(sent: unknown): string | null {
 }
 /** The clips that can be asked for by name, as moves that set no joint of the cell figure: a skinned body plays the clip. */
 const CLIPS = new Map<string, Move>()
+/** How long the clip a canonical key stands for runs (`hit` is "Hit Reaction Armed"): a length, not a name of its own. */
+const KEYS = new Map<string, number>()
+const seconds = (duration: number) => Math.max(0.05, Math.min(LONGEST, duration))
 
 /**
  * Makes clips moves that can be asked for by name: the donor pack's, told by the page when it loads the pack and by the
@@ -115,14 +119,21 @@ export function learnClips(clips: readonly { readonly name: string; readonly dur
   for (const c of clips) {
     const name = moveName(c.name)
     if (name === null || !Number.isFinite(c.duration) || (yields && CLIPS.has(name))) continue
-    CLIPS.set(name, { keys: [{ t: 0 }, { t: Math.max(0.05, Math.min(LONGEST, c.duration)) }], loop: c.loop === true })
+    CLIPS.set(name, { keys: [{ t: 0 }, { t: seconds(c.duration) }], loop: c.loop === true })
+  }
+  for (const [key, i] of Object.entries(resolveClipAliases(clips))) {
+    const name = key.toLowerCase(), { duration } = clips[i]
+    if (Number.isFinite(duration) && !(yields && KEYS.has(name))) KEYS.set(name, seconds(duration))
   }
 }
 
 /** How long a move is: to its last key. */
 export const lengthOf = (move: Move) => Math.max(0.05, move.keys[move.keys.length - 1].t)
-/** How long the clip of this name is (seconds), or undefined where no clip has it. A name in `NAMED` can have a clip too, and the two are seldom as long as each other. */
-export const clipLengthOf = (name: string): number | undefined => { const clip = CLIPS.get(moveName(name) ?? ''); return clip && lengthOf(clip) }
+/** How long the clip a name plays is (seconds), by its exact name or canonical key, or undefined where none does. A name in `NAMED` can have a clip too, and the two are seldom as long as each other. */
+export function clipLengthOf(sent: string): number | undefined {
+  const name = moveName(sent) ?? '', clip = CLIPS.get(name)
+  return clip ? lengthOf(clip) : KEYS.get(name)
+}
 
 /**
  * A move as it may be played, from what someone sent: a name of one that has one (`NAMED`, or a clip of a donor
