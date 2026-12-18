@@ -346,13 +346,43 @@ impl Bodies {
             self.shatter_vehicle(whole);
             return;
         }
-        let solid: Vec<[usize; 3]> = (0..whole.cells.len()).filter(|&i| whole.cells[i] != 0).map(|i| [i % whole.size[0], i / (whole.size[0] * whole.size[2]), i / whole.size[0] % whole.size[2]]).collect();
+        // Each solid cell by its place in the whole's grid, and the share it goes to: five bytes a cell, each list made
+        // once at its size. As `[x, y, z]`s grown by doubling, then copied into shares, a big piece had asked for 20 MB
+        // at once, and the core's memory grew by it in the middle of a fight (#1924).
+        let (sx, sz) = (whole.size[0], whole.size[2]);
+        let xyz = |i: u32| {
+            let i = i as usize;
+            [i % sx, i / (sx * sz), i / sx % sz]
+        };
+        let mut solid: Vec<u32> = Vec::with_capacity(whole.cells.iter().filter(|&&k| k != 0).count());
+        solid.extend((0..whole.cells.len()).filter(|&i| whole.cells[i] != 0).map(|i| i as u32));
         let parts = (whole.count / 40).clamp(2, 5);
-        let seeds: Vec<[usize; 3]> = (0..parts).map(|k| solid[hash3(whole.born[0], whole.born[1] + k as i32, whole.born[2], whole.id) as usize % solid.len()]).collect();
-        let mut shares: Vec<Vec<[usize; 3]>> = vec![Vec::new(); parts];
-        for c in &solid {
+        let seeds: Vec<[usize; 3]> = (0..parts).map(|k| xyz(solid[hash3(whole.born[0], whole.born[1] + k as i32, whole.born[2], whole.id) as usize % solid.len()])).collect();
+        // What each share comes to, summed in the order of the whole's grid as its cells are dealt out, so that only the
+        // shares that become bodies go through the cells again.
+        struct Share {
+            count: usize,
+            first: usize,
+            lo: [usize; 3],
+            hi: [usize; 3],
+            middle: [f32; 3],
+        }
+        let mut shares: Vec<Share> = (0..parts).map(|_| Share { count: 0, first: 0, lo: [usize::MAX; 3], hi: [0; 3], middle: [0.0; 3] }).collect();
+        let mut near_of: Vec<u8> = Vec::with_capacity(solid.len());
+        for &i in &solid {
+            let c = xyz(i);
             let near = (0..parts).min_by_key(|&k| (0..3).map(|a| (c[a] as i32 - seeds[k][a] as i32).pow(2)).sum::<i32>()).unwrap();
-            shares[near].push(*c);
+            near_of.push(near as u8);
+            let share = &mut shares[near];
+            if share.count == 0 {
+                share.first = i as usize;
+            }
+            share.count += 1;
+            for a in 0..3 {
+                share.lo[a] = share.lo[a].min(c[a]);
+                share.hi[a] = share.hi[a].max(c[a] + 1);
+            }
+            share.middle = add(share.middle, [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]);
         }
         self.detach_removed_body(whole.id);
         self.record(BROKE, &[whole.id]);
@@ -362,21 +392,13 @@ impl Bodies {
         let retire_on_cap = self.tier == Tier::Phone;
         let focus = Some(self.origin.cell(whole.pos));
         let mut made_here: Vec<u32> = Vec::new();
-        for share in shares {
-            let (mut lo, mut hi) = ([usize::MAX; 3], [0usize; 3]);
-            for c in &share {
-                for a in 0..3 {
-                    lo[a] = lo[a].min(c[a]);
-                    hi[a] = hi[a].max(c[a] + 1);
-                }
-            }
+        for (k, Share { count, first, lo, hi, middle }) in shares.into_iter().enumerate() {
             // Where the share's middle is in the whole, and so in the world.
-            let middle = share.iter().fold([0.0f32; 3], |m, c| add(m, [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]));
-            let r = turn(whole.rot, sub(scale(middle, 1.0 / share.len().max(1) as f32), whole.com));
-            if share.len() < 4 || (share.len() < SMALL && debris >= small_cap) {
-                if let Some(c) = share.first() {
+            let r = turn(whole.rot, sub(scale(middle, 1.0 / count.max(1) as f32), whole.com));
+            if count < 4 || (count < SMALL && debris >= small_cap) {
+                if count > 0 {
                     let p = self.origin.words(add(whole.pos, r));
-                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
+                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[first] as u32, count as u32]);
                 }
                 continue;
             }
@@ -390,9 +412,9 @@ impl Bodies {
                     sleep::RetireOutcome::Awake => debris = debris.saturating_sub(1),
                     sleep::RetireOutcome::Asleep => {}
                     sleep::RetireOutcome::None => {
-                        if let Some(c) = share.first() {
+                        if count > 0 {
                             let p = self.origin.words(add(whole.pos, r));
-                            self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
+                            self.record(DUST, &[p[0], p[1], p[2], whole.cells[first] as u32, count as u32]);
                         }
                         continue;
                     }
@@ -402,17 +424,17 @@ impl Bodies {
             if frag_is_sbv && self.active_sbv_count() >= self.active_sbv_limit
                 && !self.evict_one_sbv_fast(false, &made_here)
             {
-                if let Some(c) = share.first() {
+                if count > 0 {
                     let p = self.origin.words(add(whole.pos, r));
-                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[whole.at(c[0], c[1], c[2])] as u32, share.len() as u32]);
+                    self.record(DUST, &[p[0], p[1], p[2], whole.cells[first] as u32, count as u32]);
                 }
                 continue;
             }
             let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]];
             let mut grid = vec![0 as Kind; size[0] * size[1] * size[2]];
-            for c in &share {
-                let cell_kind = whole.cells[whole.at(c[0], c[1], c[2])];
-                grid[c[0] - lo[0] + size[0] * (c[2] - lo[2] + size[2] * (c[1] - lo[1]))] = cell_kind;
+            for (&i, _) in solid.iter().zip(&near_of).filter(|&(_, &near)| near as usize == k) {
+                let c = xyz(i);
+                grid[c[0] - lo[0] + size[0] * (c[2] - lo[2] + size[2] * (c[1] - lo[1]))] = whole.cells[i as usize];
             }
             let born = [whole.born[0] + lo[0] as i32, whole.born[1] + lo[1] as i32, whole.born[2] + lo[2] as i32];
             let mut body = Body::new(self.next, grid, size, born).seat(self.origin);

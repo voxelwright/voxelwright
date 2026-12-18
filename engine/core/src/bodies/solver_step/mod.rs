@@ -714,10 +714,12 @@ impl Bodies {
         let stays = if big && !stiff_whole {
             let (stays, spill) = self.sitting(&body, lo, hi, big_stiff, !square);
             // What of it does not sit and could not be a body again is rubble, laid over the next calls (`lay_spilt`).
-            if is_sbv {
-                self.spilt_sbv.extend(spill);
+            // Into an empty queue it goes as it is, not copied into a second list of its size (#1924).
+            let queue = if is_sbv { &mut self.spilt_sbv } else { &mut self.spilt };
+            if queue.is_empty() && queue.capacity() < spill.len() {
+                *queue = spill;
             } else {
-                self.spilt.extend(spill);
+                queue.extend(spill);
             }
             stays
         } else {

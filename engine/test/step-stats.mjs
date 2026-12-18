@@ -218,9 +218,10 @@ if (process.argv.includes('--barrage')) {
       if (name !== 'phone') desktop.push(result)
     }
   }
-  // Leave one 16 MiB growth allowance inside a 128 MiB mover envelope.
+  // A 128 MiB mover envelope. The solver kept whole for a desktop and the cells `shatter` and `sitting` hold in four
+  // bytes leave 8.75 MiB as the worst tick (a tower coming loose as bodies). Before them it was 15.1 MiB (#1924).
   const mib = 1024 * 1024
   const peak = Math.max(...desktop.map(r => r.peak))
   const growth = Math.max(...desktop.map(r => r.growth))
-  assert.ok(peak <= 112 * mib && growth <= 16 * mib, JSON.stringify({ release, peak, growth }))
+  assert.ok(peak <= 112 * mib && growth <= 10 * mib, JSON.stringify({ release, peak, growth }))
 }

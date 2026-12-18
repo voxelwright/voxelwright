@@ -840,11 +840,17 @@ impl Bodies {
         }
         let size = [(hi[0] - lo[0]) as usize, (hi[1] - lo[1]) as usize, (hi[2] - lo[2]) as usize];
         let at = |x: i32, y: i32, z: i32| (x - lo[0]) as usize + size[0] * ((z - lo[2]) as usize + size[2] * (y - lo[1]) as usize);
+        // A cell of a chunk is its place in the box (`at`), four bytes rather than twelve: a stopped tower's chunks had
+        // held 6 MB of `[x, y, z]`s grown by doubling beside the box's own maps (#1924).
+        let place = |i: u32| {
+            let i = i as usize;
+            [lo[0] + (i % size[0]) as i32, lo[1] + (i / (size[0] * size[2])) as i32, lo[2] + (i / size[0] % size[2]) as i32]
+        };
         // Which chunk each cell is of (one more than its place in `chunks`), and what it is made of.
         let mut chunk_of = vec![0u32; size[0] * size[1] * size[2]];
         let mut kinds = vec![0 as Kind; chunk_of.len()];
         let mut of: Map<[i32; 3], u32> = Map::default();
-        let mut chunks: Vec<Vec<[i32; 3]>> = Vec::new();
+        let mut chunks: Vec<Vec<u32>> = Vec::new();
         // Keep the 27 centres for each horizontal box across adjacent
         // rows. Otherwise every new row hashes the same neighbourhood again.
         let first = lo[0].div_euclid(CHUNK);
@@ -873,9 +879,10 @@ impl Bodies {
                             chunks.len() as u32
                         });
                     }
-                    chunk_of[at(x, y, z)] = id;
-                    kinds[at(x, y, z)] = body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
-                    chunks[id as usize - 1].push(c);
+                    let i = at(x, y, z);
+                    chunk_of[i] = id;
+                    kinds[i] = body.cells[body.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)];
+                    chunks[id as usize - 1].push(i as u32);
                 }
             }
         }
@@ -892,7 +899,8 @@ impl Bodies {
                     continue;
                 }
                 let (mut under, mut on, mut low, mut high, mut mid) = (0usize, 0usize, [i32::MAX; 2], [i32::MIN; 2], [0i64; 2]);
-                for &[x, y, z] in &chunks[k] {
+                for &i in &chunks[k] {
+                    let [x, y, z] = place(i);
                     mid = [mid[0] + x as i64, mid[1] + z as i64];
                     let below = if y > lo[1] { chunk_of[at(x, y - 1, z)] } else { 0 };
                     if below == k as u32 + 1 {
@@ -935,23 +943,23 @@ impl Bodies {
                 // and keep chunk order for the bottom-first HEAPS slices.
                 let overflow = || chunks[k..].iter().zip(&sits[k..]).filter_map(|(c, &held)| (!held).then_some(c));
                 spill.reserve_exact(overflow().map(Vec::len).sum());
-                for &c in overflow().flatten() {
-                    spill.push((c, kinds[at(c[0], c[1], c[2])]));
+                for &i in overflow().flatten() {
+                    spill.push((place(i), kinds[i as usize]));
                 }
                 break;
             }
             if cells.len() < 4 {
-                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
+                spill.extend(cells.iter().map(|&i| (place(i), kinds[i as usize])));
                 continue;
             }
             if parent_is_sbv && self.active_sbv_count() >= self.active_sbv_limit
                 && !self.evict_one_sbv_fast(false, &[])
             {
-                spill.extend(cells.iter().map(|&c| (c, kinds[at(c[0], c[1], c[2])])));
+                spill.extend(cells.iter().map(|&i| (place(i), kinds[i as usize])));
                 continue;
             }
             let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
-            for c in cells {
+            for c in cells.iter().map(|&i| place(i)) {
                 for a in 0..3 {
                     low[a] = low[a].min(c[a]);
                     high[a] = high[a].max(c[a] + 1);
@@ -959,8 +967,9 @@ impl Bodies {
             }
             let part = [(high[0] - low[0]) as usize, (high[1] - low[1]) as usize, (high[2] - low[2]) as usize];
             let mut grid = vec![0 as Kind; part[0] * part[1] * part[2]];
-            for c in cells {
-                grid[(c[0] - low[0]) as usize + part[0] * ((c[2] - low[2]) as usize + part[2] * (c[1] - low[1]) as usize)] = kinds[at(c[0], c[1], c[2])];
+            for &i in cells {
+                let c = place(i);
+                grid[(c[0] - low[0]) as usize + part[0] * ((c[2] - low[2]) as usize + part[2] * (c[1] - low[1]) as usize)] = kinds[i as usize];
             }
             let mut chunk = Body::new(self.next, grid, part, low).seat(self.origin);
             self.next += 1;
