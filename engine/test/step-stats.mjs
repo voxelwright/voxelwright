@@ -29,9 +29,13 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
     assert.equal(now.substeps, core.bodies_last_steps())
     assert.ok(now.awake <= now.bodies)
     assert.equal(now.sectorBuilds, core.bodies_sector_builds() - builds)
+    // What asked for the builds (#1924): never more than were built.
+    const asked = now.contactBuilds + now.supportBuilds + now.farBuilds + now.tallBuilds + now.breakBuilds + now.restBuilds
+    assert.ok(asked <= now.sectorBuilds, JSON.stringify(now))
+    assert.equal(now.tallCells > 0, now.tallSolves > 0, JSON.stringify(now))
     for (const name of STEP_STATS_FIELDS) total[name] = Math.max(total[name], now[name])
   }
-  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'edits', 'rested'])
+  for (const name of ['bodies', 'awake', 'contacts', 'voxelQueries', 'supportJobs', 'supportDone', 'solveSlices', 'gatherSlices', 'coldSectors', 'sectorBuilds', 'solveCells', 'tallColumns', 'tallSolves', 'tallCells', 'supportBuilds', 'edits', 'rested'])
     assert.ok(total[name] > 0, `${name} was counted over the collapse`)
   // Counts are of one call alone: an ask that moves no time on leaves none behind it.
   core.bodies_advance(0)

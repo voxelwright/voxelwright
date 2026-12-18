@@ -139,6 +139,7 @@ impl Bodies {
     pub(super) fn heap(&mut self, loose: &[([i32; 3], Kind)]) {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("rubble");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Rest);
         super::stats::tally(|t| t.rubble_cells = t.rubble_cells.saturating_add(super::stats::count(loose.len())));
         if loose.is_empty() {
             // Nothing laid: none of the fire waiting to be laid with it is lit (#332; `rest` lays what is left of it).

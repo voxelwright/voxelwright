@@ -14,6 +14,7 @@ impl Bodies {
     ) {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("contacts");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Contacts);
         let water_active = self.sea_level.is_some() || self.water.wet() > 0 || self.water.flowing();
         let thermal_plumes = if self.fire.burning() > 0 {
             self.fire.thermal_plumes()

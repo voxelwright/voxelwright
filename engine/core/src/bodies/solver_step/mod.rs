@@ -636,6 +636,7 @@ impl Bodies {
     pub(super) fn rest(&mut self, mut body: Body) {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("rest");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Rest);
         stats::tally(|t| t.rested += 1);
         let is_sbv = body.is_sbv_tracked();
         // What passes leaves nothing where it stops but a little dust.

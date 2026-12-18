@@ -193,6 +193,7 @@ impl Bodies {
     pub(super) fn far_slice(&mut self, mut most: usize, release: bool) -> usize {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("far: gather and ask");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Far);
         let next = self.next_far();
         if let Some(k) = next { self.far[k].held = 0; }
         // One decided has dropped its region already and waits for nothing: it goes on the next call.
@@ -858,6 +859,7 @@ impl Bodies {
     pub(super) fn tall_far_step(&mut self, mut budget_fills: usize) -> usize {
         #[cfg(test)]
         let _stage = crate::bodies::stats::stages::stage("tall far");
+        let _asking = crate::bodies::stats::asking(crate::bodies::stats::Asker::Tall);
         if self.tier == Tier::Phone && (!self.support_jobs.is_empty() || !self.far.is_empty()) {
             return 0;
         }
@@ -926,6 +928,7 @@ impl Bodies {
         let TallFar { low, blocks: Some(mut blocks), recheck, recheck_low, cascade, cleave, .. } = self.tall_far.remove(k) else { unreachable!() };
         super::stats::tally(|t| t.tall_solves += 1);
         let [bnx, bny, bnz] = blocks.region.size;
+        super::stats::tally(|t| t.tall_cells = t.tall_cells.saturating_add(super::stats::count(bnx * bny * bnz)));
         let blayer = bnx * bnz;
         let top_y = low[1] + TALL_WIDE[1] as i32;
         let mut overburden = vec![0u32; blayer];
