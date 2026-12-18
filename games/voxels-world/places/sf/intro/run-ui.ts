@@ -2,18 +2,27 @@ import { actions, type InputDevice } from '../../../../../engine/page/actions.ts
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { EVENT_BANNER_SLOT, eventBannerView, renderEventBanner } from '../../../../../engine/page/hud-shell.ts'
 import type { Sound } from '../../../../../engine/page/sound/sound.ts'
-import { BARRIER_M, CLEAR_S, FORK_M, type BayRun } from './act-zero.ts'
+import { CLEAR_S, FORK_M, type BayRun } from './act-zero.ts'
+import { GATES, PINCER_M } from './pressure.ts'
 import { createScanner } from './radio.ts'
 
+const steerGlyphs = (device: InputDevice) => device === 'pad' ? 'LS  ·  RT / LT' : device === 'touch' ? 'Steer  ·  Gas' : actions.glyph('moveLeft', device) + ' ' + actions.glyph('moveRight', device) + '  ·  ' + actions.glyph('moveForward', device)
+
 export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: InputDevice) {
-  if (run.failure) return [run.failure === 'wreck' ? 'Car wrecked' : 'Boxed in', 'Back to the bridge']
+  if (run.failure) return [run.failure === 'wreck' ? 'Car wrecked' : 'Boxed in', 'Back behind the wheel']
+  const { stage, side } = run.press, from = side < 0 ? 'left' : 'right'
+  if (stage === 'flank') return ['Cruiser on your ' + from, 'Change lanes, brake or pull away']
+  if (stage === 'squeeze') return ['Shake them off', 'Brake hard or shove ' + from]
+  if (stage === 'box') return ['Boxing you in', 'Brake hard and go around']
   if (run.scene === 'bridge') {
     if (fromEnd < 120) return ['Keep left', 'Fremont St  ·  ' + Math.max(10, Math.ceil(fromEnd / 10) * 10) + ' m']
     if (m >= FORK_M && fromEnd > 300) return ['Ease off', 'Follow the bend downtown']
     if (m >= FORK_M) return ['Downtown', 'Follow the ramp to Fremont St']
+    const gate = GATES.find((g) => m > g.at - 115 && m < g.at - 4)
+    if (gate) return [steerGlyphs(device), gate.side < 0 ? 'Gap on the right' : 'Gap on the left']
+    if (m > PINCER_M) return ['Exit right', 'Beat the cruiser to the ramp  ·  ' + Math.ceil((FORK_M - m) / 10) * 10 + ' m']
     if (m > FORK_M - 525) return ['Exit right', 'Downtown  ·  ' + Math.ceil((FORK_M - m) / 10) * 10 + ' m']
-    const steer = device === 'pad' ? 'LS  ·  RT / LT' : device === 'touch' ? 'Steer  ·  Gas' : actions.glyph('moveLeft', device) + ' ' + actions.glyph('moveRight', device) + '  ·  ' + actions.glyph('moveForward', device)
-    return [steer, m > BARRIER_M - 115 && m < BARRIER_M - 4 ? 'Gap on the right' : 'Get off the bridge']
+    return [steerGlyphs(device), 'Get off the bridge']
   }
   if (run.scene === 'boost') return run.boosted ? ['Boost', 'Get off the main grid'] : ['Hold ' + (device === 'pad' ? 'B / ○' : actions.glyph('sprint', device)), 'Burn past the roadblock']
   if (run.scene === 'garage') return ['Mack’s Bay 2', 'Pull into Avenue Body Shop']

@@ -3,6 +3,10 @@
 //
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
+import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
+import { BayRun } from '../places/sf/intro/act-zero.ts'
+import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
+import { attentive, passive, playIntro } from './intro-sim.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../places/sf/intro/chase.ts'
 
@@ -82,6 +86,66 @@ for (const lanes of [3, 4, 5]) {
   check(on.result().judged > 0 && on.result().off.length === 0, `a police car on the ramp's deck is judged and passes (${on.result().judged} judged, at most ${on.result().worst} cells off)`)
   check(under.result().off.length > 0 && under.result().off[0].deck - under.result().off[0].y > DECK_SLACK, `one that drops to the street beneath is off the deck (${under.result().off.length} of ${under.result().judged})`)
   check(none.result().judged === 0, 'a car before the ramp is not judged (the drive check fails when none is)')
+}
+
+// ── The opening's press and its way back (#1972), over the real features/intro.ts in test/intro-sim.mjs ──
+{
+  const has = (r, kind) => r.events.find((e) => e.kind === kind), end = (...kinds) => (s) => s.events.some((e) => kinds.includes(e.kind))
+  // The bound: one who never reacts is stopped on the bridge, before its first bend could do it for the police.
+  const still = await playIntro({ driver: passive, until: end('retry'), most: 60 })
+  const boxed = has(still, 'boxed')
+  check(boxed && boxed.t < 30 && boxed.s < 3100, `a driver who holds the lane and never reacts is boxed in (${boxed ? `${boxed.t} s, ${boxed.s} m` : 'never'})`)
+  const first = has(still, 'flank')
+  check(first && boxed && boxed.t - first.t > 8, `it comes with ${(boxed?.t - first?.t).toFixed(1)} s from the first cruiser alongside to the end of the run, in order: ${still.events.filter((e) => ['flank', 'squeeze', 'box', 'boxed'].includes(e.kind)).map((e) => e.kind).join(', ')}`)
+  // One who answers the prompts a first-timer's second late is not, nor one a second and a half late or a little slower.
+  for (const [late, cruise] of [[0.6, 42.5], [1, 42.5], [1.5, 42.5], [1, 34]]) {
+    const r = await playIntro({ driver: attentive({ late, cruise }), hidden: (c) => c.s > 46_500, until: end('clear', 'boxed', 'wreck'), most: 160 })
+    check(!!has(r, 'clear') && !has(r, 'boxed'), `a player ${late} s late at ${cruise} m/s gets to a clean escape (${r.events.at(-1).kind} at ${r.t.toFixed(0)} s, ${r.events.filter((e) => e.kind === 'broke').length} presses shaken off)`)
+  }
+  // In town one who crawls is caught too.
+  const slow = attentive()
+  const crawl = await playIntro({ driver: (p) => p.town ? { speed: 7, right: 0 } : slow(p), until: end('retry'), most: 160 })
+  check(has(crawl, 'boxed')?.t > has(crawl, 'downtown')?.t, `one who crawls downtown is boxed in there (${has(crawl, 'boxed') ? `${(has(crawl, 'boxed').t - has(crawl, 'downtown').t).toFixed(1)} s after the ramp` : 'never'})`)
+
+  // A failure goes back to the beat it happened in: rolling, in the same car, with two cruisers behind, inside 3 s.
+  const wreckAt = async (name, when, want, hidden) => {
+    let gone = false
+    const play = attentive(), r = await playIntro({ driver: (p) => { const wreck = !gone && when(p); gone ||= wreck; return { ...play(p), wreck } }, hidden, until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + 1 }, most: 160 })
+    const w = has(r, 'wreck'), k = has(r, 'retry'), at = r.samples.filter((p) => p.t > (k?.t ?? 0) + 0.1)[0]
+    const cops = at?.cops
+    check(w && k && k.t - w.t <= 3 && k.note === want && at.v > 8 && r.made === 1 && r.feature && cops >= 2, `a wreck ${name} is back at '${k?.note}' in ${(k?.t - w?.t).toFixed(1)} s at ${at?.v.toFixed(0)} m/s with ${cops} cruisers (${w?.s} m to ${at?.m.toFixed(0)} m)`)
+    return { w, k, at }
+  }
+  await wreckAt('at the first barricade', (p) => p.m > 2125, 'bridge')
+  await wreckAt('at the fork', (p) => p.m > 3100, 'fork')
+  const foot = await wreckAt("at the ramp's bottom", (p) => p.m > 3990, 'ramp')
+  check(foot.at.m > 3800, `and not from the bridge (${foot.at.m.toFixed(0)} m)`)
+  await wreckAt('downtown', (p) => p.m > 4090, 'downtown')
+  const hid = await wreckAt('while hiding', (p) => p.sim.feature.scene === 'hide' && p.m > 4700, 'hide', (c) => c.s > 46_500)
+  check(hid.at.m > 4300 && hid.at.m < 4700, `hiding starts again where it began (${hid.at.m.toFixed(0)} m)`)
+  // Every beat a run can go back to is clear of what stands there.
+  check(BEATS.every((b) => GATES.every((g) => g.at < b.at || g.at - b.at > 120)), 'no beat starts within three seconds of a barricade')
+
+  // What the player is told names the side the cruiser is on, and a failure no longer sends everyone to the bridge.
+  const told = new BayRun(() => {})
+  told.press = { stage: 'flank', side: -1 }
+  const flank = drivingPrompt(told, 2300, 1700, 'touch')
+  told.failure = 'boxed'
+  check(/left/.test(flank[0]) && !/bridge/i.test(drivingPrompt(told, 4100, 0, 'touch').join(' ')), `the prompt names the side ("${flank.join(' · ')}") and the failure not the bridge`)
+  // The camera's take: the core drives, nothing counts, and the wheel comes where it always did.
+  let hold = true
+  const take = await playIntro({ driver: passive, opening: { holding: () => hold }, until: (s) => { hold = s.t < 4.2; return s.t > 4.6 } })
+  const given = has(take, 'handover')
+  check(given && Math.abs(given.t - 4.2) < 0.2 && Math.abs(given.s - 1980) < 25 && !take.events.some((e) => e.t < given.t && ['flank', 'smash'].includes(e.kind)), `the opening's take hands over at ${given?.t} s, ${given?.s} m`)
+  // The solver runs behind the loader: the car is at the start, at speed, when the picture comes.
+  let up = true
+  const lifted = await playIntro({ driver: passive, opening: { holding: () => hold, covered: () => up }, until: (s) => { up = s.t < 9; hold = s.t < 13.2; return s.t > 14 } })
+  const seen = lifted.samples.find((p) => p.t > 9.1), late = has(lifted, 'handover')
+  check(seen.m < 1815 && seen.v > 38 && Math.abs(late.s - 1980) < 25 && !lifted.events.some((e) => e.kind === 'barricade' && e.t < 9), `nine seconds of loader cost the player none of the road (${seen.m.toFixed(0)} m as it lifts, the wheel at ${late?.s} m)`)
+  // A fallen load's cruiser is gone for good downtown.
+  let cut = null
+  const drop = attentive(), lostOne = await playIntro({ driver: drop, until: (s) => { const left = s.events.some((e) => e.kind === 'left the route'); if (left && !cut && s.car.s > 40_900) { const c = [...s.things.values()].find((v) => v.pilot?.follow); if (c) { cut = { id: c.id, t: s.t }; c.state.wrecked = true } } return cut && s.t > cut.t + 12 }, most: 120 })
+  check(cut && lostOne.events.some((e) => e.kind === 'police wrecked') && !lostOne.feature.police.length, 'a cruiser wrecked downtown is not made again')
 }
 
 console.log(failures.length ? `intro-chase: ${failures.length} failed, ${passed} passed` : `intro-chase: ${passed} passed`)

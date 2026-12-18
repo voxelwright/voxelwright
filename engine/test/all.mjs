@@ -75,6 +75,7 @@ let checks = [
   ['bay-bridge-intro-stalls', 'node', ['../games/voxels-world/test/bay-bridge-intro-stalls.mjs'], false, here],
   ['cpu-steer-budget', 'node', ['../games/voxels-world/test/cpu-steer-budget.mjs'], false, here],
   ['intro-chase', 'node', ['../games/voxels-world/test/intro-chase.mjs'], false, here, { noCore: true }],
+  ['intro-pacing', 'node', ['../games/voxels-world/test/intro-pacing.mjs'], false, here, { noCore: true }],
   ['intro-hud-rules', 'node', ['../games/voxels-world/test/intro-hud-rules.mjs'], false, here, { noCore: true }],
   ['feature-registry', 'node', ['test/feature-registry.mjs'], false, here, { noCore: true }],
   ['res-governor', 'node', ['../games/voxels-world/test/res-governor.mjs'], false, here, { noCore: true }],
