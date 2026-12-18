@@ -66,7 +66,7 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
     clock += slow
     return n
   }
-  const core = { ...real, bodies_advance: held(real.bodies_advance), bodies_flush: held(real.bodies_flush) }
+  const core = { ...real, bodies_advance: held(real.bodies_advance), bodies_flush: held(real.bodies_flush), bodies_blast: held(real.bodies_blast), bodies_carve_sphere: held(real.bodies_carve_sphere) }
   globalThis.fetch = () => Promise.resolve(new Response(new Uint8Array(0)))
   WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
   const posted = []
@@ -99,6 +99,15 @@ const work = (core) => readStepWork(core.memory, core.bodies_step_stats())
   assert.ok(stages.work.bodies > 0 && stages.work.substeps > 0, JSON.stringify(stages.work))
   assert.ok(stages.sectorBuilds >= stages.work.sectorBuilds)
   assert.ok(stages.grownBytes >= 0 && stages.spinMs > 0 && stages.spinBestMs > 0 && stages.spinBestMs <= stages.spinMs)
+
+  // A slow blast tells what it did, not the step before it (#1924): its own counts, with no substeps.
+  const blasted = await ask({ blast: [0, 60, 0], radius: 16 })
+  assert.ok(blasted.timing.stages?.work, 'a slow blast carries its counts')
+  assert.equal(blasted.timing.stages.work.substeps, 0, 'a blast moves no time on')
+  assert.ok(blasted.timing.stages.work.edits > 0, JSON.stringify(blasted.timing.stages.work))
+  // So does a slow shot or cut, whatever it did (here nothing: no such body).
+  const cut = await ask({ combat: { op: 'carveSphere', body: 999_999, at: [0, 0, 0], radius: 1 } })
+  assert.deepEqual([cut.timing.stages?.work?.substeps, cut.timing.stages?.work?.edits], [0, 0])
 
   // An ask that only flushes has laps but no counts of its own: the last step's are not told again.
   const flushed = await ask({ tick: 0, repair: 4_000_000 })

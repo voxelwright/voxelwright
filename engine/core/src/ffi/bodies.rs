@@ -23,8 +23,6 @@ pub extern "C" fn world_budget(tier: u32, keeps: usize, max_bodies: usize, max_f
     INSTANCE.with_borrow_mut(|i| {
         let tier = bodies::Tier::from_u32(tier);
         bay::reuse_packs(tier == bodies::Tier::Phone);
-        // Before any solver: the region a desktop's support jobs gather into is made as the budget is set (#1924).
-        crate::support::keep_settle_region(tier == bodies::Tier::Desktop);
         i.fine_buf.phone = tier == bodies::Tier::Phone;
         let clamped = keeps.clamp(4, 256);
         i.keep_limit = Some(clamped);
@@ -291,6 +289,14 @@ pub extern "C" fn bodies_blast(x: i32, y: i32, z: i32, radius: i32, after: i32, 
         prune_phone_ground_edits(i);
         out_len
     })
+}
+
+/// Keeps (`on` not 0) a whole `SETTLE` region for the support jobs of a desktop's blasts and fires, made now
+/// (support/mod.rs `keep_settle_region`, #1924): told by the mover as its desktop budget is set, so that no fight grows
+/// the core's memory by 11 MB for it. Not told by a core that moves nothing (the page's own); a phone never tells it.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_keep_settle_region(on: u32) {
+    crate::support::keep_settle_region(on != 0);
 }
 
 /// Sets the explicit player/camera focus `(x, z)` in fine cells for phone-tier ground-edit pruning (#541).

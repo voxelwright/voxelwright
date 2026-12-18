@@ -57,6 +57,7 @@ export interface CoreBrowserExports {
   world_regrow(x0: number, z0: number, x1: number, z1: number): void
   world_forget(): void
   bodies_blast(x: number, y: number, z: number, radius: number, after: number, spark: number): number
+  bodies_keep_settle_region(on: number): void
   world_set_focus(x: number, z: number): void
   bodies_advance(dt: number): number
   bodies_flush(): number
@@ -513,6 +514,8 @@ export interface CoreTestExports {
   ragdoll_hand_tip(id: number, hand_bone: number): number
   // ffi/systemic.rs
   joints_count(): number
+  // ffi/world.rs
+  bay_probe_solid(x0: number, z0: number, half: number, step: number, y0: number, y1: number, ystep: number, fresh: number): bigint
   // paged/ffi.rs
   paged_maker_scratch_words(): number
   paged_blast_brick_mask(bx: number, by: number, bz: number, cx: number, cy: number, cz: number, radius: number, occ_lo: number, occ_hi: number): number

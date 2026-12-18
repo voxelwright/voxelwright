@@ -43,3 +43,8 @@ for (const [label, half, step, ystep] of [['street 12 m, every 3rd', 60, 3, 2], 
   }
 }
 console.table(rows)
+// A car's points pressed into a building ask about 1,300 to 1,900 columns at once (#1924): at 2 µs each that is under
+// 4 ms, an eighth of a 30 Hz step. Measured 0.4 to 0.9 µs here on a desktop (release core, wasm-opt 134).
+const worst = Math.max(...rows.map((r) => r.usPerColumn))
+assert.ok(worst <= 2, `a Bay column took ${worst} µs in the built core`)
+console.log(`bay-columns: a Bay column takes at most ${worst} µs in the built core`)

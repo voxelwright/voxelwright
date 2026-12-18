@@ -120,7 +120,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_step_stats' | 'bodies_sector_builds'
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
-  | 'world_budget' | 'living_traits' | 'living_mass' | 'living_drive_aux'
+  | 'world_budget' | 'bodies_keep_settle_region' | 'living_traits' | 'living_mass' | 'living_drive_aux'
   | 'living_keep' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
@@ -271,6 +271,8 @@ const applyBudget = (p: Promise<Core>): Promise<Core> => p.then((core) => {
     if (coreBudget.pageRetiresEdits) core.world_page_retires_edits?.()
     if (core.world_budget) core.world_budget(coreBudget.tier, coreBudget.keeps, coreBudget.maxBodies, coreBudget.maxFires)
     else core.world_memory_budget?.(coreBudget.keeps)
+    // A desktop's blasts and fires gather into one region the size of a `SETTLE` box: made now, not mid-fight (#1924).
+    core.bodies_keep_settle_region?.(coreBudget.tier === 0 ? 1 : 0)
     applyPagedConfig(core)
   }
   applyFurnitureLockstep(core)
