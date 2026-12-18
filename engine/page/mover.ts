@@ -4,6 +4,7 @@
 // words (told.ts reads them). Everything is done in the order asked.
 import { dropped, ground, holds, levels, owning, near, need, open, setBudgetTier, setTaken, unpin } from './bay.ts'
 import { SLEEPERS_A_LOOK, sleepWatch } from './sleep-watch.ts'
+import { stepBudget } from './step-budget.ts'
 import { readStepWork, spin, type StepLaps, type StepStages } from './step-stats.ts'
 import type { DisplayOutcome } from './edits.ts'
 import { DISPLAY_CUT, type DisplayCore, installMarks, retireCoreEdits, supportsDisplayCuts, wasmView, writeCoreEdits } from './wasm.ts'
@@ -427,6 +428,7 @@ const collectPagedSbv = (core: Core): Pick<Answer, 'sbvDescs' | 'sbvPosF64' | 'r
 
 /** Serializes worker message handling in strict FIFO order so `{ forget: true }` never reorders behind later `{ bay }`/`{ spawn }` asks (#330). */
 let queue: Promise<void> = Promise.resolve()
+const pace = stepBudget()
 /**
  * Set once an ask has failed (#398): a trap leaves the core's `RefCell` borrowed, so every later call would trap too.
  * The worker says so once, then closes; the asks already queued behind the failure are let go unread, and the page
@@ -747,7 +749,14 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
         break
       }
       case 'blast': n = core.bodies_blast(...action.value, ask.radius ?? 0, ask.after ?? -1, ask.spark ? 1 : 0); break
-      case 'tick': n = advanceOrFlush(action.value); break
+      case 'tick': {
+        // Only a desktop's core takes a tenth of a second whatever it costs: the others' caps are their own (`step_budget`).
+        const bounded = coreBudget?.tier === 0 && action.value !== undefined && action.value > 0
+        const from = performance.now()
+        n = advanceOrFlush(bounded ? Math.min(action.value, pace.most()) : action.value)
+        if (bounded) pace.took(core.bodies_last_steps?.() ?? 0, performance.now() - from)
+        break
+      }
       case 'repair':
       case 'orders': n = advanceOrFlush(undefined); break
       default: action satisfies never; throw new Error('Unknown mover command')
@@ -789,7 +798,9 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const steppedSeconds = isStep ? core.bodies_last_dt?.() : undefined
     const drawAt = isStep && core.bodies_draw_moves?.()
     const drawMoves = drawAt ? wasmView(Uint32Array, core.memory, drawAt, 2 + wasmView(Uint32Array, core.memory, drawAt, 2)[1]).slice() : undefined
-    const poseHorizon = isStep ? core.bodies_pose_horizon?.() : undefined
+    // (The next step goes on no further than it may: drawn past there, what moves would come back.)
+    const horizon = isStep ? core.bodies_pose_horizon?.() : undefined
+    const poseHorizon = horizon !== undefined && coreBudget?.tier === 0 ? Math.min(horizon, pace.most()) : horizon
     const simDt = isStep ? core.bodies_last_pose_dt?.() : undefined
     const steps = isStep ? core.bodies_last_steps?.() : undefined
     const ploughed = ploughedBy(words)

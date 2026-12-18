@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { CHECKS, ENGINE_PROFILES, engineCheckNames, failureExcerpt, PROFILES, profileProblems } from './checks.mjs'
 import { installMergeDriver } from './json-merge.mjs'
+import { linkNodeModules } from './worktree-link.mjs'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const { values, positionals } = parseArgs({
@@ -74,6 +75,13 @@ if (values.list) {
   const w = Math.max(...CHECKS.map((c) => c.name.length))
   for (const c of CHECKS.filter((c) => !profile || c.profiles?.includes(profile))) console.log(`${c.name.padEnd(w)}  ${c.cwd.padEnd(4)}  ${c.profiles ? `[${c.profiles.join(',')}]`.padEnd(10) : ''.padEnd(10)}${c.skip ? 'skip: ' + c.skip : c.local ? 'local-only: ' + c.local : 'ci'}${c.serial ? '  (alone)' : ''}${c.needs ? '  (dev server)' : ''}`)
   process.exit(0)
+}
+
+// Fail before launching checks that depend on the engine packages. SF is optional.
+const packageProblems = linkNodeModules({ dir: root, check: true }).filter(result => !result.ok)
+if (packageProblems.length) {
+  for (const problem of packageProblems) console.error('FAIL  ' + problem.message)
+  process.exit(1)
 }
 
 // .gitattributes names the stamps merge driver; git ignores it until the shared config defines it (scripts/json-merge.mjs).

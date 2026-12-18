@@ -622,7 +622,11 @@
         "car_open",
         "car_pull",
         "car_enter",
-        "Standard Walk"
+        "Standard Walk",
+        "Hop For Joy",
+        "Big Wave",
+        "Shrug",
+        "Facepalm"
       ],
       "clipAliases": {
         "sprint": 6,
@@ -661,9 +665,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 3978380,
+      "bytes": 4256876,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-15T17:33:26.018Z"
+      "updatedAt": "2026-12-18T11:45:45.200Z"
     }
   ]
 }

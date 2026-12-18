@@ -1206,6 +1206,114 @@ try {
     check(closedPhone.data.closed === true && !bridge.hub.listSessions().some((x) => x.sessionId === phoneId), 'phone session closes cleanly')
   }
 
+  // Real WebGPU Chrome idle turn release (#1867): after VW_STUDIO_TURN_IDLE_MS with no tool call, the session pauses
+  // rendering (frame counter stops advancing) and gives its GPU turn back; the next call waits in line for a turn,
+  // resumes a live page (frame counter advances again), and reports the pause and wait in sessionResumed.
+  {
+    const idleHome = join(workDir, 'idle-turn-home')
+    mkdirSync(idleHome, { recursive: true })
+    const bridgeModUrl = new URL('../../../engine/studio/bridge.mjs', import.meta.url).href
+    const kitModUrl = new URL('../../../engine/test/kit.mjs', import.meta.url).href
+    const script = `
+      import { readdirSync } from 'node:fs'
+      import { join } from 'node:path'
+      import { createStudioBridge } from ${JSON.stringify(bridgeModUrl)}
+      import { turn } from ${JSON.stringify(kitModUrl)}
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+      const turnsDir = join(process.env.HOME, '.village', 'engine', 'turns')
+      const countTurns = () => { try { return readdirSync(turnsDir).length } catch { return 0 } }
+      const b = await createStudioBridge({
+        port: 0,
+        gameUrl: ${JSON.stringify(gameServer.url)},
+        studioDir: join(process.env.HOME, 'studio'),
+        capturesDir: join(process.env.HOME, 'captures'),
+        writeRuntimeState: false,
+        autoConnectT3: false,
+      })
+      try {
+        const sp = await b.mcp.callTool('game_session_spawn', { url: ${JSON.stringify(`${gameServer.url}/city?fly=0`)}, waitSettled: true })
+        const sid = sp.structuredContent.sessionId
+        const page = b.hub.getSession(sid).headless.page
+        const activeTurns = countTurns()
+        const activeF1 = await page.evaluate(() => globalThis.engine.frames)
+        await sleep(300)
+        const activeF2 = await page.evaluate(() => globalThis.engine.frames)
+        // Wait for VW_STUDIO_TURN_IDLE_MS (2500 ms) + sweep interval to pause and release the turn.
+        const deadline = Date.now() + 10_000
+        while (countTurns() > 0 && Date.now() < deadline) await sleep(150)
+        const pausedTurns = countTurns()
+        const listed = await b.mcp.callTool('game_session_list', {})
+        const turnsAfterList = countTurns()
+        const restingWhilePaused = await page.evaluate(() => Boolean(globalThis.engine.resting))
+        const pausedF1 = await page.evaluate(() => globalThis.engine.frames)
+        await sleep(500)
+        const pausedF2 = await page.evaluate(() => globalThis.engine.frames)
+        // Occupy the single GPU turn briefly so the next MCP call must wait in line before resuming.
+        const releaseOther = await turn({ mine: false })
+        setTimeout(() => releaseOther(), 700)
+        const statusRes = await b.mcp.callTool('game_status', { sessionId: sid })
+        const resumedTurns = countTurns()
+        const resumedF1 = await page.evaluate(() => globalThis.engine.frames)
+        await sleep(400)
+        const resumedF2 = await page.evaluate(() => globalThis.engine.frames)
+        await b.mcp.callTool('game_session_close', { sessionId: sid })
+        const closedTurns = countTurns()
+        console.log(JSON.stringify({
+          activeTurns,
+          activeAdvanced: activeF2 > activeF1,
+          pausedTurns,
+          listedPaused: listed.structuredContent?.sessions?.find((s) => s.sessionId === sid)?.turnPaused === true,
+          turnsAfterList,
+          restingWhilePaused,
+          pausedF1,
+          pausedF2,
+          statusPaused: statusRes.structuredContent?.paused,
+          sessionResumed: statusRes.structuredContent?.sessionResumed ?? null,
+          resumedTurns,
+          resumedF1,
+          resumedF2,
+          closedTurns,
+        }))
+      } finally {
+        await b.close()
+      }
+    `
+    const idleRun = await new Promise((done) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        env: {
+          ...process.env,
+          HOME: idleHome,
+          ENGINE_TURN: '',
+          ENGINE_TURN_LEASE_REF: '',
+          ENGINE_QUIET: '',
+          ENGINE_QUIET_REF: '',
+          ENGINE_TURNS: '1',
+          VW_STUDIO_TURN_IDLE_MS: '2500',
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      })
+      let out = '', err = ''
+      child.stdout.on('data', (d) => { out += d })
+      child.stderr.on('data', (d) => { err += d })
+      const timer = setTimeout(() => child.kill('SIGTERM'), 120_000)
+      child.on('exit', (code) => { clearTimeout(timer); done({ code, out, err }) })
+    })
+    let r = null
+    try { r = JSON.parse(idleRun.out.trim().split('\n').at(-1)) } catch { r = null }
+    check(
+      idleRun.code === 0 && r?.activeTurns === 1 && r?.activeAdvanced === true,
+      `real Chrome session holds 1 turn and advances frames while active (${idleRun.code === 0 ? JSON.stringify({ activeTurns: r?.activeTurns, activeAdvanced: r?.activeAdvanced }) : idleRun.err.slice(-300)})`,
+    )
+    check(
+      r?.pausedTurns === 0 && r?.listedPaused === true && r?.turnsAfterList === 0 && r?.restingWhilePaused === true && r?.pausedF1 === r?.pausedF2,
+      `idle real Chrome session frees its GPU turn and stops drawing (turns=${r?.pausedTurns}, frames=${r?.pausedF1}->${r?.pausedF2}, listedPaused=${r?.listedPaused})`,
+    )
+    check(
+      r?.statusPaused === false && r?.resumedTurns === 1 && r?.resumedF2 > r?.resumedF1 && r?.sessionResumed?.wasPaused === true && r?.sessionResumed?.turnWaitMs >= 400 && r?.closedTurns === 0,
+      `next MCP call waits for a turn, resumes live drawing (${r?.resumedF1}->${r?.resumedF2}), and reports sessionResumed (${JSON.stringify(r?.sessionResumed)})`,
+    )
+  }
+
   await liveCtx.close()
 } finally {
   await bridge.close()

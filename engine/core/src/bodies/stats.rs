@@ -77,6 +77,43 @@ pub struct StepStats {
     /// Bay columns worked out whole in the call (`bay::column_for_min_y`, for whatever asked): mostly single cells
     /// that neither column cache could answer, as a body's points pressed into an unedited building ask (#1924).
     pub bay_columns: u32,
+    /// `sector_builds` by what asked for them (`Asker`), the innermost asking: the step itself (motors, contacts, solver), the support
+    /// jobs and boxes judged at once, the wide boxes, the tall towers, breaking things up and making bodies of the
+    /// pieces, and putting bodies to rest and laying rubble. What is left of `sector_builds` was asked by none of them
+    /// (an edit, or what `advance` does outside its steps). The core has no clock: these say which stage a slow step's builds were for.
+    pub contact_builds: u32,
+    pub support_builds: u32,
+    pub far_builds: u32,
+    pub tall_builds: u32,
+    pub break_builds: u32,
+    pub rest_builds: u32,
+    /// The coarse cells of the tall towers' solves, summed (`tall_solves` counts them).
+    pub tall_cells: u32,
+}
+
+/// Who a sector is being built for (`StepStats::contact_builds` and the rest), set round the stages that build them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Asker {
+    None,
+    Contacts,
+    Support,
+    Far,
+    Tall,
+    Break,
+    Rest,
+}
+
+/// The stage asking until it is dropped, then the one before it again: a stage inside another asks for itself.
+pub(crate) struct Asking(Asker);
+
+pub(crate) fn asking(asker: Asker) -> Asking {
+    Asking(ASKER.replace(asker))
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        ASKER.set(self.0);
+    }
 }
 
 thread_local! {
@@ -86,6 +123,7 @@ thread_local! {
     static TOLD: RefCell<StepStats> = RefCell::default();
     static BUILDS: Cell<u32> = const { Cell::new(0) };
     static COLUMNS: Cell<u32> = const { Cell::new(0) };
+    static ASKER: Cell<Asker> = const { Cell::new(Asker::None) };
 }
 
 /// Counts a Bay column worked out whole (`bay::column_for_min_y`), for whatever asked.
@@ -129,6 +167,24 @@ pub(crate) fn told_ptr() -> *const u32 {
 /// sectors, filled straight from encoded edits, are not counted.
 pub(crate) fn built_a_sector() {
     BUILDS.set(BUILDS.get().wrapping_add(1));
+    let asker = ASKER.get();
+    if asker == Asker::None {
+        return;
+    }
+    // A build never happens inside a count, but if one did it is not counted rather than a panic.
+    TALLY.with(|t| {
+        let Ok(mut t) = t.try_borrow_mut() else { return };
+        let n = match asker {
+            Asker::Contacts => &mut t.contact_builds,
+            Asker::Support => &mut t.support_builds,
+            Asker::Far => &mut t.far_builds,
+            Asker::Tall => &mut t.tall_builds,
+            Asker::Break => &mut t.break_builds,
+            Asker::Rest => &mut t.rest_builds,
+            Asker::None => return,
+        };
+        *n = n.saturating_add(1);
+    });
 }
 
 /// Sectors counted in this instance since it opened, wrapping.

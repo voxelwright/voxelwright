@@ -777,7 +777,7 @@ impl Ground {
             return Sector::Air;
         }
         if self.bits_pool.is_empty() {
-            let limit = self.sector_bits_limit();
+            let limit = self.sector_bits_room();
             let bits_live = self.slots.iter().filter(|s| matches!(s, Sector::Bits(_, _, _))).count();
             if bits_live >= limit {
                 self.evict_sectors_to(limit.saturating_sub(1), Some(key));

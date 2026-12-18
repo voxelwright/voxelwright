@@ -1506,6 +1506,8 @@ impl Bodies {
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
         live.impact_cool = 0.0;
+        // (A jump asked before it was put here was asked of where it stood then.)
+        live.hop = false;
         if let Some(veh) = live.vehicle_mut() {
             veh.reset_on_place();
         }

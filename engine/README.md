@@ -4,10 +4,12 @@ Voxelwright's own engine: a world of 10 cm cells, drawn in the browser with raw 
 
 ## Run it
 
+Never run `npm ci` in a linked worktree. To change a package, update the manifest and lockfile, then rerun `node scripts/worktree-link.mjs` from the repository root.
+
 ```sh
 rustup target add wasm32-unknown-unknown   # once
 cd engine
-npm ci
+npm ci  # unlinked checkout only
 npx playwright install chromium   # once on Linux, for page checks
 npm run core     # build core/ to page/core.wasm, fast profile (about 5 s a rebuild); a clean, committed core/ is copied from a cache instead
 npm run core -- --release   # the production build: full LTO, one codegen unit (about 35 s); CI and every deploy use it
@@ -120,7 +122,7 @@ npm run lobby                     # every check of playing in someone else's ser
 npm run typecheck
 # A worktree's shortcuts (the root's scripts):
 npm --prefix .. run check -- --profile=car    # a named slice of these checks (car, render, ai, audio; --profile=fast is the root's static checks); none runs city, blast or falls
-node ../scripts/worktree-link.mjs    # link the main checkout's built engine/dist-sf, engine/node_modules and home/node_modules into this worktree (a real folder is never replaced): network-opt, the SF checks, tsc and --profile=fast then run with no build or npm ci
+node ../scripts/worktree-link.mjs    # share the main SF build and link read-only packages by lockfile hash
 node ../scripts/check-remote.mjs --host=<gpu box>   # sync this worktree to a desktop GPU box over ssh, run city, blast and falls there, stream the result (--dry-run prints the plan)
 # Heavy jobs, one machine-wide VRAM-aware queue (#584): up to 3 GPU + 2 CPU jobs by default (RTX 4090), each in a fresh process of this worktree
 node heavy.mjs submit capture <capture arguments>  # also bake, fair, split, cpu, gpu, ml (--vram <mb>, --exclusive)

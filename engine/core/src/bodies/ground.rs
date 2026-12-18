@@ -2,6 +2,9 @@ use super::*;
 
 const PAGE_GROUP_BIT: usize = 1 << (usize::BITS - 1);
 
+/// How many `Sector::Bits` (172 KB each) are kept for what is asked away from every body (`sector_bits_room`).
+const SECTOR_HEADROOM: usize = 96;
+
 /// Takes edit `idx` out of one key's list, and the key out with its last.
 fn remove_idx<K: Eq + std::hash::Hash>(map: &mut Map<K, Vec<u32>>, key: &K, idx: u32) {
     let empty = if let Some(list) = map.get_mut(key) {
@@ -575,6 +578,23 @@ impl Ground {
         }
     }
 
+    /// How many `Sector::Bits` may be held now. A pinned sector (`pin_body_sectors`, `pinned_box`) is never evicted, so
+    /// once the pinned ones filled the cap every other question evicted the sector the last one made: a cut or a step
+    /// asking back and forth over two sectors made both again each time (#1924). Off a phone there is always room for
+    /// `SECTOR_HEADROOM` more than are pinned, up to twice the cap.
+    pub(crate) fn sector_bits_room(&self) -> usize {
+        let limit = self.sector_bits_limit();
+        if self.keep_limit <= 16 {
+            return limit;
+        }
+        let pinned = self
+            .sectors
+            .iter()
+            .filter(|(k, slot)| matches!(self.slots[**slot as usize], Sector::Bits(_, _, _)) && self.is_sector_pinned(k))
+            .count();
+        limit.max((pinned + SECTOR_HEADROOM).min(limit * 2))
+    }
+
     /// Diagnostic breakdown of `Ground` memory usage (#255): `(edits_bytes, bits_sectors, kept_cells, total_sectors)`.
     pub fn mem_stats(&self) -> (usize, usize, usize, usize) {
         let mut edits_bytes = self.edits.capacity() * std::mem::size_of::<Edit>()
@@ -762,7 +782,7 @@ impl Ground {
         // Keep enough `Sector::Bits` slots for local physics (`16` on phone main keep<=8, `32` on phone mover
         // keep<=16, `128..320` on tablet/desktop), recycling evicted 172 KB triples into `bits_pool` (#255, #544).
         let sector_limit = self.sector_bits_limit();
-        self.evict_sectors_to(sector_limit, protect);
+        self.evict_sectors_to(self.sector_bits_room(), protect);
         let total_limit = sector_limit.saturating_mul(8);
         while self.sectors.len() > total_limit {
             let Some((&oldest_key, &oldest_slot)) = self

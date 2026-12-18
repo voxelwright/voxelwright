@@ -1,0 +1,297 @@
+// #1812. Reads the shipped donor pack (engine/sf/characters/style-c.chr) with the engine's own clip sampling:
+//   - the 32 earlier clips keep their names, durations and alias indices
+//   - each generated clip does what it was judged to do, and matches its record in clip-sources.json
+//   - the graft step (engine/sf/character-graft.mjs) that adds clips changes nothing already in a pack, and refuses
+//     a source whose skeleton, names or aliases do not fit
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { parseCharacterPack, resolveClipAliases, writeCharacterPack } from '../../engine/page/character-format.ts'
+import { assertOnlyAppended, graftCharacterClips, graftClips } from '../../engine/sf/character-graft.mjs'
+import { sampleClipPose } from '../characters/character-anim.ts'
+import { forwardKinematics } from '../characters/character-ik.ts'
+
+const DIR = new URL('../../engine/sf/characters/', import.meta.url).pathname
+let passed = 0
+const ok = (msg) => { passed++; console.log(`  ok  ${msg}`) }
+const bytes = (path) => new Uint8Array(readFileSync(path))
+const shipped = bytes(join(DIR, 'style-c.chr'))
+const pack = parseCharacterPack(shipped.slice().buffer)
+
+// ── The clips that were there before ──
+
+const EARLIER = [
+  ['Jump', 0.933], ['Idle', 8.333], ['Walk', 1.033], ['Run', 0.7], ['Wave', 0.533], ['Driving', 5], ['Sprint', 0.5],
+  ['Pistol Hold Two Hand', 8.3], ['Pistol Aim Two Hand', 1.333], ['Pistol Lower and Stow', 7.1], ['Rifle Hold', 10.633],
+  ['Rifle Aim', 3.1], ['Hit Reaction Armed', 2.733], ['Pistol Draw', 2], ['Rifle Draw', 2.033], ['Pistol Holster', 2],
+  ['Rifle Holster', 2.033], ['Pistol Swap', 2], ['Pistol Aim Right Hand', 0.033], ['Pistol Fire Right Hand', 1.167],
+  ['Vault Low Cover', 3.533], ['Get Up Prone', 2.333], ['6-7 Fire Two Hand', 0.3], ['Deagle Fire Two Hand', 0.367],
+  ['Rifle Fire', 0.3], ['AWP Fire', 0.6], ['Rifle To Pistol', 2.233], ['Pistol To Rifle', 2.233], ['car_open', 1.367],
+  ['car_pull', 1.667], ['car_enter', 1.767], ['Standard Walk', 1.167],
+]
+const ALIASES = {
+  sprint: 6, run: 3, stroll: 31, walk: 2, idle: 1, jump: 0, drive: 5, wave: 4, pistolFire67: 22, pistolFireDeagle: 23,
+  pistolFire1h: 19, pistolAim1h: 18, pistolAim2h: 8, pistolHold2h: 7, pistolLower: 9, awpFire: 25, rifleFire: 24,
+  rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27, pistolSwap: 17, pistolDraw: 13, rifleDraw: 14,
+  pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hit: 12, vaultLow: 20, getUpProne: 21, carOpen: 28, carPull: 29,
+  carEnter: 30, aim: 8,
+}
+assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
+assert.deepEqual(pack.clipAliases, ALIASES)
+ok(`the ${EARLIER.length} earlier clips keep their names, durations and ${Object.keys(ALIASES).length} alias indices`)
+
+// ── What each generated clip does, in metres on the 1.76 m character (facing -Z, its right toward +X) ──
+
+const FPS = 30
+const JOINTS = ['Hips', 'Head', 'Spine2', 'LeftArm', 'RightArm', 'RightForeArm', 'LeftHand', 'RightHand', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase']
+const sub = (a, b) => a.map((v, i) => v - b[i])
+const flatDistance = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
+
+/** Every joint's position at 30 fps, from the clip alone: no gait, blending or foot corrections over it. */
+function track(asset, clip) {
+  const n = asset.nodes.length
+  const t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), wm = new Float32Array(n * 16)
+  const at = Object.fromEntries(JOINTS.map((j) => {
+    const node = asset.nodes.findIndex((d) => d.name === `mixamorig${j}`)
+    assert.ok(node >= 0, `the rig has ${j}`)
+    return [j, node]
+  }))
+  const J = Object.fromEntries(JOINTS.map((j) => [j, []]))
+  const frames = Math.round(clip.duration * FPS) + 1
+  for (let f = 0; f < frames; f++) {
+    sampleClipPose(asset, clip, Math.min(f / FPS, clip.duration), t, r, s)
+    forwardKinematics(asset, t, r, s, wm)
+    for (const j of JOINTS) J[j].push([0, 1, 2].map((k) => wm[at[j] * 16 + 12 + k] / 10))
+  }
+  return J
+}
+
+/** The longest run of true values as [start, end). */
+function longestRun(mask) {
+  let best = [0, 0], from = 0
+  for (let i = 0; i <= mask.length; i++) {
+    if (mask[i]) continue
+    if (i - from > best[1] - best[0]) best = [from, i]
+    from = i + 1
+  }
+  return best
+}
+
+/** Frame 0 stands on the ground at the rig's own hip height, so a clip in the wrong unit is caught. */
+function standsAtScale(asset, J, name) {
+  const hips = J.Hips[0][1], want = asset.bounds.standHipYCells / 10
+  assert.ok(Math.abs(hips - want) < 0.04, `${name}: starts with its hips ${hips.toFixed(2)} m up, the rig stands at ${want.toFixed(2)} m`)
+  for (const toe of ['LeftToeBase', 'RightToeBase']) assert.ok(Math.abs(J[toe][0][1]) < 0.05, `${name}: ${toe} starts ${J[toe][0][1].toFixed(2)} m off the floor`)
+}
+
+/** Times a value turns back after travelling at least `least` one way. */
+function reversals(values, least) {
+  let turns = 0, way = 0, extreme = values[0]
+  for (const v of values.slice(1)) {
+    if (way === 0) { if (Math.abs(v - extreme) >= least) { way = Math.sign(v - extreme); extreme = v } }
+    else if ((v - extreme) * way > 0) extreme = v
+    else if ((extreme - v) * way >= least) { turns++; way = -way; extreme = v }
+  }
+  return turns
+}
+
+function bigWave(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Big Wave')
+  // Up means above the head joint (the base of the skull); the wave's swing dips it under the 25 cm peak at each end.
+  const [from, to] = longestRun(J.RightHand.map((h, i) => h[1] > J.Head[i][1]))
+  assert.ok((to - from) / FPS >= 1, `Big Wave: the right hand is up above the head joint for ${((to - from) / FPS).toFixed(2)} s, not 1 s`)
+  const over = Math.max(...J.RightHand.slice(from, to).map((h, i) => h[1] - J.Head[from + i][1]))
+  assert.ok(over >= 0.25, `Big Wave: the right hand reaches ${(over * 100).toFixed(0)} cm over the head joint, not 25 cm`)
+  const side = J.RightHand.slice(from, to).map((h, i) => h[0] - J.RightForeArm[from + i][0])
+  const smooth = side.slice(1, -1).map((v, i) => (side[i] + v + side[i + 2]) / 3)
+  const turns = reversals(smooth, 0.12)
+  assert.ok(turns >= 4, `Big Wave: the hand turns back ${turns} times by 12 cm or more while up, not 4`)
+  for (const foot of ['LeftFoot', 'RightFoot']) {
+    const wander = Math.max(...J[foot].map((p) => flatDistance(p, J[foot][0])))
+    assert.ok(wander < 0.08, `Big Wave: ${foot} wanders ${(wander * 100).toFixed(1)} cm`)
+  }
+  assert.ok(J.RightHand[n - 1][1] < J.Hips[n - 1][1], 'Big Wave: the right hand ends below the hips')
+  return `right hand over the head joint for ${((to - from) / FPS).toFixed(1)} s, up to ${(over * 100).toFixed(0)} cm over it, ${turns} reversals`
+}
+
+function hopForJoy(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Hop For Joy')
+  const standing = (joint) => J[joint].slice(0, 5).map((p) => p[1]).sort((a, b) => a - b)[2]
+  const floor = Object.fromEntries(['LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase'].map((j) => [j, standing(j)]))
+  const [takeoff, landing] = longestRun(J.Hips.map((_, i) => Object.entries(floor).every(([j, y]) => J[j][i][1] > y + 0.04)))
+  assert.ok(landing - takeoff >= 5, `Hop For Joy: both feet are off the floor for ${landing - takeoff} frames, not 5`)
+  const rise = Math.max(...J.Hips.map((p) => p[1])) - J.Hips[0][1]
+  assert.ok(rise >= 0.2, `Hop For Joy: the hips rise ${(rise * 100).toFixed(0)} cm, not 20 cm`)
+  for (const side of ['Left', 'Right']) {
+    const up = J[`${side}Hand`].slice(takeoff, landing).some((h, i) => h[1] > J[`${side}Arm`][takeoff + i][1])
+    assert.ok(up, `Hop For Joy: the ${side.toLowerCase()} hand stays below the shoulder in the air`)
+  }
+  const bend = (side, i) => {
+    const thigh = sub(J[`${side}Leg`][i], J[`${side}UpLeg`][i]), shin = sub(J[`${side}Foot`][i], J[`${side}Leg`][i])
+    const cos = thigh.reduce((sum, v, k) => sum + v * shin[k], 0) / (Math.hypot(...thigh) * Math.hypot(...shin))
+    return Math.acos(Math.max(-1, Math.min(1, cos))) * 180 / Math.PI
+  }
+  const knees = Math.max(...J.Hips.slice(landing).map((_, i) => Math.min(bend('Left', landing + i), bend('Right', landing + i))))
+  assert.ok(knees >= 60, `Hop For Joy: the knees bend ${knees.toFixed(0)} degrees after landing, not 60`)
+  const drift = flatDistance(J.Hips[n - 1], J.Hips[0])
+  assert.ok(drift <= 0.06, `Hop For Joy: the hips end ${(drift * 100).toFixed(1)} cm from where they started`)
+  const speed = Math.max(...J.Hips.slice(n - 5).flatMap((p, i) => sub(p, J.Hips[n - 6 + i]).map((d) => Math.abs(d) * FPS)))
+  assert.ok(speed < 0.06, `Hop For Joy: the hips still move at ${speed.toFixed(2)} m/s at the end`)
+  return `${landing - takeoff} frames in the air, hips up ${(rise * 100).toFixed(0)} cm, knees ${knees.toFixed(0)} degrees on landing, ends ${(drift * 100).toFixed(1)} cm away`
+}
+
+/** How far a foot strays from where it started, checked for both. */
+function feetStay(J, name) {
+  for (const foot of ['LeftFoot', 'RightFoot']) {
+    const wander = Math.max(...J[foot].map((p) => flatDistance(p, J[foot][0])))
+    assert.ok(wander < 0.08, `${name}: ${foot} wanders ${(wander * 100).toFixed(1)} cm`)
+  }
+}
+
+function shrug(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Shrug')
+  // Chest height is the upper spine joint (Spine2); "out to the sides" is sideways (X) from the hips.
+  const [from, to] = longestRun(J.Hips.map((hip, i) => ['LeftHand', 'RightHand'].every((hand) =>
+    Math.abs(J[hand][i][0] - hip[0]) >= 0.28 && J[hand][i][1] > hip[1] && J[hand][i][1] < J.Spine2[i][1])))
+  assert.ok((to - from) / FPS >= 0.3, `Shrug: both hands are out to the sides between hip and chest height for ${((to - from) / FPS).toFixed(2)} s, not 0.3 s`)
+  const rise = Math.min(...['LeftArm', 'RightArm'].map((arm) => Math.max(...J[arm].map((p) => p[1])) - J[arm][0][1]))
+  assert.ok(rise >= 0.015, `Shrug: a shoulder rises only ${(rise * 100).toFixed(1)} cm, not 1.5 cm`)
+  feetStay(J, 'Shrug')
+  for (const hand of ['LeftHand', 'RightHand']) assert.ok(J[hand][n - 1][1] < J.Hips[n - 1][1] + 0.12, `Shrug: the ${hand} ends more than 12 cm above the hips`)
+  const drift = flatDistance(J.Hips[n - 1], J.Hips[0])
+  assert.ok(drift <= 0.08, `Shrug: the hips end ${(drift * 100).toFixed(1)} cm from where they started`)
+  return `both hands out to the sides for ${((to - from) / FPS).toFixed(1)} s, shoulders up ${(rise * 100).toFixed(1)} cm, ends ${(drift * 100).toFixed(1)} cm away`
+}
+
+function facepalm(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length
+  standsAtScale(asset, J, 'Facepalm')
+  // In front of the head: ahead of the head joint (-Z), within 16 cm to either side, 8 cm below to 22 cm above it.
+  const [from, to] = longestRun(J.RightHand.map((h, i) => {
+    const head = J.Head[i]
+    return h[2] < head[2] && Math.abs(h[0] - head[0]) <= 0.16 && h[1] >= head[1] - 0.08 && h[1] <= head[1] + 0.22
+  }))
+  assert.ok((to - from) / FPS >= 0.4, `Facepalm: the right hand is in front of the head for ${((to - from) / FPS).toFixed(2)} s, not 0.4 s`)
+  assert.ok(J.LeftHand.every((h, i) => h[1] < J.Spine2[i][1]), 'Facepalm: the left hand rises to chest height')
+  feetStay(J, 'Facepalm')
+  assert.ok(J.RightHand[n - 1][1] < J.Hips[n - 1][1] + 0.12, 'Facepalm: the right hand ends more than 12 cm above the hips')
+  return `right hand in front of the head for ${((to - from) / FPS).toFixed(1)} s, left hand stays below the chest`
+}
+
+/** A clip's keyframes, whatever order its channels and the rig's nodes are stored in. */
+function keyframesSha256(asset, clip) {
+  const hash = createHash('sha256')
+  const channels = clip.channels.map((ch) => ({ id: `${asset.nodes[ch.node].name} ${ch.path} ${ch.interpolation}`, ch }))
+  for (const { id, ch } of channels.sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    hash.update(id).update(new Uint8Array(ch.times.buffer, ch.times.byteOffset, ch.times.byteLength))
+    hash.update(new Uint8Array(ch.values.buffer, ch.values.byteOffset, ch.values.byteLength))
+  }
+  return hash.digest('hex')
+}
+
+const GENERATED = [
+  { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
+  { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
+  { name: 'Shrug', index: 34, seconds: [2.4, 2.6], does: shrug },
+  { name: 'Facepalm', index: 35, seconds: [2.9, 3.1], does: facepalm },
+]
+const sources = JSON.parse(readFileSync(join(DIR, 'clip-sources.json'), 'utf8')).clips
+for (const { name, index, seconds, does } of GENERATED) {
+  const clip = pack.clips[index]
+  assert.equal(clip?.name, name, `the pack holds "${name}" as clip ${index}`)
+  assert.ok(clip.duration >= seconds[0] && clip.duration <= seconds[1], `${name} lasts ${clip.duration.toFixed(2)} s`)
+  const what = does(pack, clip)
+  const record = sources.find((s) => s.clip === name)
+  assert.ok(record, `clip-sources.json records "${name}"`)
+  for (const field of ['generator', 'code', 'prompt', 'seed', 'sample', 'seconds', 'date', 'rights']) assert.ok(record[field] !== undefined, `${name}: the record has ${field}`)
+  assert.equal(keyframesSha256(pack, clip), record.keyframesSha256, `${name}: the pack's keyframes differ from the ones recorded in clip-sources.json`)
+  ok(`${name}: ${what}`)
+}
+
+// ── The behaviour checks fail on a clip that is wrong ──
+
+const map = (clip, change) => ({ ...clip, channels: clip.channels.map(change) })
+const held = (ch) => ({ ...ch, values: ch.values.map((_, i) => ch.values[i % (ch.path === 'rotation' ? 4 : 3)]) })
+const nodeNamed = (name) => pack.nodes.findIndex((d) => d.name === name)
+/** Left and right swapped and reflected, as a mirrored take would arrive. */
+const mirrored = (clip) => map(clip, (ch) => {
+  const name = pack.nodes[ch.node].name
+  const node = nodeNamed(name.replace(/Left|Right/, (side) => (side === 'Left' ? 'Right' : 'Left')))
+  if (ch.path !== 'rotation') return ch
+  return { ...ch, node, values: ch.values.map((v, i) => (i % 4 === 1 || i % 4 === 2 ? -v : v)) }
+})
+const halved = (clip) => map(clip, (ch) => (ch.path === 'translation' ? { ...ch, values: ch.values.map((v) => v / 2) } : ch))
+const noTravel = (clip) => map(clip, (ch) => (ch.path === 'translation' ? held(ch) : ch))
+const noPose = (clip) => map(clip, (ch) => (ch.path === 'rotation' ? held(ch) : ch))
+const wrong = [
+  [hopForJoy, 32, 'at half the unit', halved, /starts with its hips/],
+  [hopForJoy, 32, 'with its root travel flattened', noTravel, /hips rise|off the floor/],
+  [hopForJoy, 32, 'with its pose frozen', noPose, /off the floor|hand stays below/],
+  [bigWave, 33, 'mirrored', mirrored, /right hand/],
+  [bigWave, 33, 'at half the unit', halved, /starts with its hips/],
+  [bigWave, 33, 'with its pose frozen', noPose, /right hand/],
+  [shrug, 34, 'at half the unit', halved, /starts with its hips/],
+  [shrug, 34, 'with its pose frozen', noPose, /both hands are out/],
+  [facepalm, 35, 'mirrored', mirrored, /right hand/],
+  [facepalm, 35, 'at half the unit', halved, /starts with its hips/],
+  [facepalm, 35, 'with its pose frozen', noPose, /right hand/],
+]
+for (const [does, index, how, change, message] of wrong) assert.throws(() => does(pack, change(pack.clips[index])), message, `${does.name} ${how} passes`)
+// A mirrored hop or shrug passes every measure above (both are near-symmetric); only the recorded keyframe hash tells them apart.
+for (const [index, name] of [[32, 'Hop For Joy'], [34, 'Shrug']]) assert.notEqual(keyframesSha256(pack, mirrored(pack.clips[index])), sources.find((s) => s.clip === name).keyframesSha256)
+ok(`${wrong.length} broken copies fail by name (half unit, flattened travel, frozen pose, mirrored); a mirrored hop or shrug fails its record`)
+
+// ── The graft step ──
+
+const probe = (name) => ({ ...pack.clips[33], name })
+const withClips = (...more) => ({ ...pack, clips: [...pack.clips, ...more] })
+const grafted = graftClips(pack, withClips(probe('Probe')), ['Probe'])
+const written = writeCharacterPack(grafted.asset)
+assertOnlyAppended(shipped, written, 1)
+assert.deepEqual(resolveClipAliases(parseCharacterPack(written.slice().buffer).clips), pack.clipAliases)
+assert.deepEqual(grafted.newSlots, [])
+const touched = { ...grafted.asset, clips: grafted.asset.clips.map((c, i) => (i === 28 ? noPose(c) : c)) }
+assert.throws(() => assertOnlyAppended(shipped, writeCharacterPack(touched), 1), /changed section/)
+ok('a graft appends the clip and leaves every earlier header field and section byte-identical; a changed one is caught')
+
+const nudge = (change) => {
+  const source = { ...withClips(probe('Probe')), nodes: pack.nodes.map((n) => ({ ...n })), jointNodes: pack.jointNodes.slice(), inverseBindMatrices: pack.inverseBindMatrices.slice(), rootNorm: pack.rootNorm.slice() }
+  change(source)
+  return source
+}
+const hand = nodeNamed('mixamorigRightHand')
+for (const [source, names, message] of [
+  [withClips(probe('big wave')), ['big wave'], /already in the pack/],
+  [withClips(probe('Hit')), ['Hit'], /aliases would move: hit from "Hit Reaction Armed" to "Hit"/],
+  [withClips(probe('Probe')), ['Absent'], /holds 0 clips called "Absent"/],
+  [nudge((s) => { s.nodes[hand].name = 'mixamorigRightPaw' }), ['Probe'], /joint \d+: pack "mixamorigRightHand"/],
+  [nudge((s) => { s.nodes[hand].translation = s.nodes[hand].translation.map((v) => v + 0.001) }), ['Probe'], /RightHand" rest translation differs/],
+  [nudge((s) => { s.nodes[hand].parent = nodeNamed('mixamorigRightArm') }), ['Probe'], /RightHand" parent/],
+  [nudge((s) => { s.jointNodes.reverse() }), ['Probe'], /joint 0: pack/],
+  [nudge((s) => { s.inverseBindMatrices[12] += 0.001 }), ['Probe'], /bind matrix differs/],
+  [nudge((s) => { s.rootNorm[13] += 0.1 }), ['Probe'], /normalised 0\.100 cells away/],
+]) assert.throws(() => graftClips(pack, source, names), message)
+ok('a graft refuses a taken name, a moved alias, a missing clip and a source rig that differs')
+
+const scratch = mkdtempSync(join(tmpdir(), 'vw-graft-'))
+try {
+  const packPath = join(scratch, 'style-c.chr'), sourcePath = join(scratch, 'source.chr')
+  copyFileSync(join(DIR, 'style-c.chr'), packPath)
+  copyFileSync(join(DIR, 'manifest.json'), join(scratch, 'manifest.json'))
+  writeFileSync(sourcePath, writeCharacterPack(withClips(probe('Probe'))))
+  await assert.rejects(graftCharacterClips({ packPath, sourcePath, names: ['Big Wave'] }), /already in the pack/)
+  assert.deepEqual(bytes(packPath), shipped, 'a refused graft leaves the pack alone')
+  await graftCharacterClips({ packPath, sourcePath, names: ['Probe'] })
+  const entry = JSON.parse(readFileSync(join(scratch, 'manifest.json'), 'utf8')).characters.find((c) => c.name === 'style-c')
+  assert.equal(entry.clips.at(-1), 'Probe')
+  assert.equal(entry.bytes, bytes(packPath).byteLength)
+  ok('grafting a file updates its manifest entry, and a refusal writes nothing')
+} finally {
+  rmSync(scratch, { recursive: true, force: true })
+}
+console.log(`character-donor: ${passed} checks passed`)

@@ -524,10 +524,12 @@ pub(super) fn loose_bits_pruned(r: &Region, s: &mut SupportScratch, #[cfg(not(ta
     }
 
     // Trim oversized scratch allocations so peak WASM memory drops back down after huge blasts
-    // while avoiding per-blast reallocation churn on normal building blasts.
+    // while avoiding per-blast reallocation churn on normal building blasts. A desktop keeps cost and join, which its
+    // queued jobs solve in too (`keep_settle_region`, #1924).
     const SCRATCH_TRIM: usize = 2_500_000;
-    if s.cost_enc.len() > SCRATCH_TRIM { s.cost_enc = Vec::new(); }
-    if s.join.len() > SCRATCH_TRIM { s.join = Vec::new(); }
+    let kept = if KEEP_SOLVER.get() { MERGED_CELLS } else { SCRATCH_TRIM };
+    if s.cost_enc.len() > kept { s.cost_enc = Vec::new(); }
+    if s.join.len() > kept { s.join = Vec::new(); }
     if s.load.len() > SCRATCH_TRIM { s.load = Vec::new(); }
     if s.sub_out.len() > SCRATCH_TRIM { s.sub_out = Vec::new(); }
     if s.order.capacity() > SCRATCH_TRIM { s.order = Vec::new(); }

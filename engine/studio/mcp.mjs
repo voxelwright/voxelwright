@@ -64,7 +64,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_session_spawn',
-    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather.',
+    description: 'Launch an isolated headless WebGPU Chrome session of Voxelwright (arbitrated via engine/test/kit.mjs GPU turns) owned exclusively by this agent. An idle session pauses rendering and releases its GPU turn after 90 s (VW_STUDIO_TURN_IDLE_MS), resuming automatically on the next tool call and reporting the pause/wait in sessionResumed. realm "city" (default) opens the page server\'s /city; realm "sf" serves an assembled SF release build (distDir, else engine/dist-sf, else the main checkout\'s) at /sf/index.html and boots Studio into it (SF opens in its first view: call game_act action "explore" to enter). device sizes the page as a desktop or an iPhone with its safe area. Optionally point at a git worktree, camera pose, time, and weather.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -256,7 +256,7 @@ export const CORE_GAME_TOOLS = [
   },
   {
     name: 'game_flight_recorder',
-    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 27 passive anomaly detectors, and session summary.',
+    description: 'Read the built-in black-box flight recorder (engine.recorder): last 30s of 5 Hz keyframes (default maxKeyframes=150), discrete events, replay edits, all 28 passive anomaly detectors, and session summary.',
     inputSchema: {
       type: 'object',
       properties: {

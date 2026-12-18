@@ -91,9 +91,10 @@ fn captured_blasts_say_which_stage_is_slow() {
     let tiles = std::path::PathBuf::from(std::env::var_os("SF_TILES").expect("SF_TILES: a release's tiles/0"));
     let told = |t: &Tick| {
         let s = t.told;
-        format!("bodies {} contacts {} pairs {} builds {} | at once {} ({}) jobs done {} solves {} | far gathered {} released {} ({}) | rubble {}",
-            s.bodies, s.contacts, s.pair_points, s.sector_builds, s.sync_releases, s.sync_cells, s.support_done, s.solve_slices,
-            s.far_gathered, s.far_releases, s.far_cells, s.rubble_cells)
+        format!("bodies {} contacts {} pairs {} builds {} (contacts {} support {} far {} tall {} breaks {} rest {}) | at once {} ({}) jobs done {} solves {} | far gathered {} released {} ({}) | tall {} ({}) | rubble {}",
+            s.bodies, s.contacts, s.pair_points, s.sector_builds, s.contact_builds, s.support_builds, s.far_builds, s.tall_builds,
+            s.break_builds, s.rest_builds, s.sync_releases, s.sync_cells, s.support_done, s.solve_slices,
+            s.far_gathered, s.far_releases, s.far_cells, s.tall_solves, s.tall_cells, s.rubble_cells)
     };
     let sum = |ticks: &[&Tick]| {
         let mut all: Vec<stages::Spent> = Vec::new();

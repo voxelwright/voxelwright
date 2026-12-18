@@ -1091,6 +1091,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       if (debris && (seenFirst > 0 || eagerAll) && !indoors && !off.has('crumbs')) {
         // (crumbs and sparks bounce off what the picture shows, #166)
         debris.setDepthSource(off.has('crumbdepth') ? null : to.depth)
+        debris.light(march.sun.s, march.day, shownDirect, march.overlaySun, march.overlayAmbient)
         debris.defer(overlayTemporal)
         debris.draw(encoder, to, v, overlayTemporal)
         drawCrumbs = debris.ready
