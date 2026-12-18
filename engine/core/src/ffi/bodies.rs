@@ -317,6 +317,7 @@ pub extern "C" fn bodies_advance(dt: f32) -> usize {
         let out_len = {
             let b = begin_out(i);
             b.advance(dt);
+            b.bound_rubble();
             b.out.len()
         };
         prune_phone_ground_edits(i);

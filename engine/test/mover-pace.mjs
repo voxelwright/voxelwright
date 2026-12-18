@@ -1,0 +1,56 @@
+// The mover never takes longer over a step than the page can wait for (#1924, report bf7a12a3): in the streamed city a
+// desktop's step took the most there was, a tenth of a second, whatever it cost, and 640 awake bodies made that 177 ms. The
+// real mover.ts under a fake `self`, with a clock held by the test: each solver step takes just what it is said to.
+//   node engine/test/mover-pace.mjs      (after npm run core)
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const engine = new URL('..', import.meta.url).pathname
+const { exports: real } = await WebAssembly.instantiate(await WebAssembly.compile(readFileSync(join(engine, 'page/core.wasm'))), {})
+let clock = 0, each = 0, once = 0, steps = 0
+performance.now = () => (clock += 0.001)
+const core = {
+  ...real,
+  // The streamed city's step (`step_budget`): all it is asked for, up to 12 solver steps.
+  bodies_advance: (dt) => { steps = Math.min(12, Math.round(dt * 120)); clock += once + steps * each; return real.bodies_flush() },
+  bodies_last_steps: () => steps,
+  bodies_pose_horizon: () => 0.1,
+}
+globalThis.fetch = () => Promise.resolve(new Response(new Uint8Array(0)))
+WebAssembly.instantiateStreaming = async () => ({ instance: { exports: core } })
+const posted = []
+globalThis.self = { onmessage: null, addEventListener() {}, postMessage: (m) => posted.push(m), close() {} }
+await import('../page/mover.ts')
+const tick = async () => {
+  const before = posted.length
+  self.onmessage({ data: { tick: 0.1 } })
+  for (let i = 0; i < 400; i++) {
+    const answer = posted.slice(before).find((m) => m.words && m.timing)
+    if (answer) { assert.equal(answer.failed, undefined); return { ms: answer.timing.ms, steps: answer.steps, horizon: answer.poseHorizon } }
+    await new Promise((r) => setTimeout(r, 5))
+  }
+  assert.fail('no answer to a tick')
+}
+/** Ten steps at `ms` a solver step and `fixed` more a call; the last of them. */
+const settled = async (ms, fixed = 0) => { each = ms; once = fixed; let last; for (let i = 0; i < 10; i++) last = await tick(); return last }
+const AIM = 1000 / 30
+
+self.onmessage({ data: { budget: { tier: 0, keeps: 64, maxBodies: 240, maxFires: 1000 } } })
+// A quiet city: all the time asked for is moved on.
+const quick = await settled(1)
+assert.equal(quick.steps, 12, 'a step that is cheap moves on all that is asked of it')
+assert.equal(quick.horizon, 0.1)
+// The report's load: told at least 30 times a second, by fewer solver steps, and drawn on no further than the next may go.
+for (const [ms, fixed] of [[5, 0], [8, 0], [14.8, 0], [4, 12]]) {
+  const busy = await settled(ms, fixed)
+  assert.ok(busy.ms <= AIM * 1.05 + 1, `${ms} ms a solver step and ${fixed} a call: a step took ${busy.ms.toFixed(0)} ms`)
+  assert.ok(busy.steps >= 2 && busy.horizon <= (busy.steps + 1) / 120 + 1e-9, `${JSON.stringify(busy)}`)
+}
+// One far over the aim still moves on, and gets its time back when the load is gone.
+assert.equal((await settled(40)).steps, 2)
+assert.equal((await settled(1)).steps, 12)
+// A phone's caps are its own.
+self.onmessage({ data: { budget: { tier: 2, keeps: 8, maxBodies: 48, maxFires: 100 } } })
+assert.equal((await settled(40)).steps, 12)
+console.log('mover-pace: ok')

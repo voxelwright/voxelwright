@@ -348,8 +348,9 @@ console.log('\n2. B4 & N5: Vehicle cap counts and retires only ambient traffic (
   check(ambientCount <= BUDGET.maxLiving && !traffic[0].alive && traffic[0].retired === true,
     `B4 past ambient cap: oldest distant ambient car retired cleanly (ambientCount=${ambientCount}/${BUDGET.maxLiving}, traffic0.alive=${traffic[0].alive}, retired=${traffic[0].retired})`)
   check(BUDGETS.desktop.maxLiving === Infinity, `N5: desktop maxLiving is unchanged (Infinity, got ${BUDGETS.desktop.maxLiving})`)
-  check(BUDGETS.desktop.maxBodies === 320 && BUDGETS.tablet.maxBodies === 240 && BUDGETS.phone.maxBodies === 48,
-    `N2: BUDGETS owns per-tier maxBodies (phone=${BUDGETS.phone.maxBodies}, tablet=${BUDGETS.tablet.maxBodies}, desktop=${BUDGETS.desktop.maxBodies})`)
+  // (Desktop and ultra are what one thread of the mover steps in real time, #1924: no graphics card raises it.)
+  check(BUDGETS.ultra.maxBodies === 240 && BUDGETS.desktop.maxBodies === 240 && BUDGETS.tablet.maxBodies === 240 && BUDGETS.phone.maxBodies === 48,
+    `N2: BUDGETS owns per-tier maxBodies (phone=${BUDGETS.phone.maxBodies}, tablet=${BUDGETS.tablet.maxBodies}, desktop=${BUDGETS.desktop.maxBodies}, ultra=${BUDGETS.ultra.maxBodies})`)
   check(BUDGETS.phone.streetRadius === 4_500 && BUDGETS.phone.maxStreetSquares === 6,
     `N1: phone street radius (450 m = 4500 cells) matches 6-square cap`)
 

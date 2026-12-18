@@ -673,7 +673,9 @@ export const BUDGETS = {
     mainKeeps: 32,
     moverKeeps: 64,
     maxLiving: Infinity,
-    maxBodies: 320,
+    // (One thread moves them all, whatever the graphics card: past 240 awake a solver step costs more than the 8.3 ms it
+    // moves on, and the world falls behind. Measured by test/city-demolition.mjs on the RTX 4090's host, #1924.)
+    maxBodies: 240,
     maxFires: 60_000,
     maxFineKept: 8,
     maxStreetFaces: 192,
@@ -729,7 +731,8 @@ export const BUDGETS = {
     mainKeeps: 64,
     moverKeeps: 128,
     maxLiving: Infinity,
-    maxBodies: 640,
+    // (The desktop's: its one thread is no faster for the graphics card. 640 took 200 ms a step, #1924.)
+    maxBodies: 240,
     maxFires: 120_000,
     maxFineKept: 16,
     maxStreetFaces: 384,

@@ -40,17 +40,23 @@ for (const tier of TIERS) {
     assert.ok(b.lookaheadMaxM * 10 <= b.streetRadius / 3, `${tier}: ${b.lookaheadMaxM} m vs ${b.streetRadius / 10} m`)
   })
 }
-check('phone <= tablet < desktop < ultra on memory, pools, shadows, froxels, bodies and the street', () => {
-  for (const k of ['bytes', 'packBytes', 'audioCacheBytes', 'pool', 'workers', 'faces', 'maxBodies', 'streetRadius', 'sunSide', 'dynShadowSize']) {
+check('phone <= tablet < desktop < ultra on memory, pools, shadows, froxels and the street', () => {
+  for (const k of ['bytes', 'packBytes', 'audioCacheBytes', 'pool', 'workers', 'faces', 'streetRadius', 'sunSide', 'dynShadowSize']) {
     assert.ok(BUDGETS.phone[k] <= BUDGETS.tablet[k] && BUDGETS.tablet[k] <= BUDGETS.desktop[k] && BUDGETS.desktop[k] < BUDGETS.ultra[k], k)
   }
   const cells = (t) => BUDGETS[t].froxelDims.reduce((a, b) => a * b, 1)
   assert.ok(cells('tablet') < cells('desktop') && cells('desktop') < cells('ultra'))
 })
-check('ultra (RTX 4090): 2048 sun and dynamic shadows, 24M faces, 512 MiB pool, 640 bodies, 240x135x96 froxels, 2.4 km street', () => {
+check('loose bodies are what one thread of the mover steps in real time: no tier buys more with its graphics card (#1924)', () => {
+  // A solver step moves 8.3 ms on. With 240 awake one costs 7 to 10 ms on the 4090's host, with 320 12 to 13, with 640 17 and more.
+  for (const tier of ['tablet', 'igpu', 'desktop', 'ultra', 'xr']) assert.ok(BUDGETS[tier].maxBodies <= 240, `${tier}: ${BUDGETS[tier].maxBodies}`)
+  assert.ok(BUDGETS.phone.maxBodies < BUDGETS.tablet.maxBodies)
+  assert.equal(BUDGETS.ultra.maxBodies, BUDGETS.desktop.maxBodies)
+})
+check('ultra (RTX 4090): 2048 sun and dynamic shadows, 24M faces, 512 MiB pool, 240x135x96 froxels, 2.4 km street', () => {
   const u = BUDGETS.ultra
   assert.equal(u.sunSide, 2048); assert.equal(u.dynShadowSize, 2048)
-  assert.ok(u.pool > BUDGETS.desktop.pool && u.faces > BUDGETS.desktop.faces && u.maxBodies > BUDGETS.desktop.maxBodies)
+  assert.ok(u.pool > BUDGETS.desktop.pool && u.faces > BUDGETS.desktop.faces)
   assert.ok(u.froxelDims[0] > BUDGETS.desktop.froxelDims[0] && u.streetRadius > BUDGETS.desktop.streetRadius)
   assert.ok(u.gi && u.restir && u.splitRefl)
   assert.equal(u.maxRenderScale, 1.0, 'supersampling is opt-in: a 4K display must not draw 5K')
