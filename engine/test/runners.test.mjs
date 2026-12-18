@@ -743,7 +743,7 @@ test('a mesh car registry change runs every gate test that reads it (#798 change
  * A hub over a mock page, turn and clock. `acquire(n, grant, options)` stands in for the n-th wait for a turn,
  * `evaluate(kind, run)` for the page's `pause` and `unpause` evaluations, `reply(command)` for the page's answers.
  */
-const makeMockSessionHarness = ({ pauseable = true, turnDelayMs = 0, initiallyPaused = false, idleMs = 0, resumeWaitMs, acquire, evaluate, reply } = {}) => {
+const makeMockSessionHarness = ({ pauseable = true, turnDelayMs = 0, initiallyPaused = false, idleMs = 0, resumeWaitMs, acquire, evaluate, reply, launching } = {}) => {
   let clock = 10_000
   let turnsHeld = 0
   let turnsAcquired = 0
@@ -773,10 +773,11 @@ const makeMockSessionHarness = ({ pauseable = true, turnDelayMs = 0, initiallyPa
       return grant()
     },
     launchChrome: async () => {
+      await launching
       const b = new EventEmitter()
       browser = b
       b.isConnected = () => true
-      b.close = async () => {}
+      b.close = async () => { b.closed = true }
       b.process = () => ({ kill() {} })
       b.newContext = async () => ({
         newPage: async () => {
@@ -1039,6 +1040,40 @@ test('idle turn review 3: a recording session is not paused until recordStop ret
   await h.hub.checkIdle()
   assert.equal(h.hub.getSession(sid), null, 'the hard close still applies to a recording')
   await h.hub.closeAll()
+})
+
+test('idle turn re-check: a stop that never reached the page leaves the recording exempt, and a session closed while Chrome starts opens no page (#1867)', async () => {
+  {
+    const h = makeMockSessionHarness()
+    const sid = await h.spawn()
+    await h.mcp.callTool('game_record_start', { sessionId: sid })
+    const ws = h.hub.getSession(sid).ws
+    ws.open = false
+    assert.equal((await h.mcp.callTool('game_record_stop', { sessionId: sid })).isError, true)
+    ws.open = true
+    h.advanceClock(95_000)
+    await h.hub.checkIdle()
+    assert.equal(h.getTurnsHeld(), 1, 'the page still records, so it keeps its turn')
+    assert.equal(h.engine.resting, false)
+    await h.hub.closeAll()
+  }
+  {
+    const launching = gate()
+    const h = makeMockSessionHarness({ idleMs: 20_000, launching: launching.closed })
+    const spawning = h.mcp.callTool('game_session_spawn', { url: 'http://127.0.0.1:1/city', waitSettled: false }).then((r) => JSON.stringify(r), (e) => e.message)
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(h.getTurnsHeld(), 1)
+    h.advanceClock(21_000)
+    await h.hub.checkIdle()
+    assert.equal(h.getTurnsHeld(), 0, 'the hard close gave the turn back')
+    launching.open()
+    assert.match(await spawning, /closed while Chrome was starting/)
+    assert.equal(h.getBrowser().closed, true, 'the late browser is closed')
+    assert.equal(h.commands.length, 0)
+    assert.equal(h.hub.listSessions().length, 0, 'no page registered a session without a turn')
+    assert.equal(h.getTurnsHeld(), 0)
+    await h.hub.closeAll()
+  }
 })
 
 test('idle turn review 4: an unpause that is not confirmed closes the session, its turn kept until then (#1867)', async () => {

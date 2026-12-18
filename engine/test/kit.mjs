@@ -690,8 +690,10 @@ export async function turn({ mine = true, maxMs, leaseMs, onLost, waitMs, signal
   assertTurn()
   if (process.env.ENGINE_TURN || hasEveryTurn()) return () => {}
   const wait = waiter('a turn', Math.min(WAIT, waitMs ?? WAIT), false)
-  for (;;) {
+  for (let asked = false; ; asked = true) {
     signal?.throwIfAborted()
+    // A caller with its own limit takes nothing after it, not even a turn that came free since the last look.
+    if (asked && waitMs !== undefined) wait()
     assertTurn()
     const back = wishes().some(([since]) => Date.now() - since < YIELD) ? null : take({ mine, maxMs, leaseMs, onLost })
     if (back) {

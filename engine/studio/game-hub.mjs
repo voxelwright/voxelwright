@@ -1044,10 +1044,12 @@ export class GameSessionHub {
           }
         }
         let result
+        // A stop that never left for the page (no socket) stopped nothing: the page still records.
+        const sent = Boolean(record.ws?.open)
         try {
           result = await this.#sendCommand(record, op, params, timeoutMs)
         } finally {
-          if (op === 'recordStop') record.recording = false
+          if (op === 'recordStop' && sent) record.recording = false
         }
         // A page that records must go on drawing until `recordStop`, however long the agent takes to ask.
         if (op === 'recordStart') record.recording = true
@@ -1362,6 +1364,10 @@ export class GameSessionHub {
       }
 
       browser = launchChrome ? await launchChrome(CHROME) : await chromium.launch(CHROME)
+      // Closed while Chrome was starting (a hard close, a caller's close): its turn is already given back, so no page opens.
+      if (this.#sessions.get(sessionId) !== record) {
+        throw new Error(`Headless game session "${sessionId}" was closed while Chrome was starting. Call game_session_spawn to start a new session.`)
+      }
       record.headless.browser = browser
       browser.once?.('disconnected', () => onHeadlessDead('browser disconnected'))
       const context = await browser.newContext({

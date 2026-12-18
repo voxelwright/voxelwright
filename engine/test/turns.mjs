@@ -429,6 +429,14 @@ await new Promise((r) => setTimeout(r, 1200))
 let early = null
 try { await turn({ mine: false, signal: abort.signal }) } catch (e) { early = e.message }
 console.log(JSON.stringify({ holder: holder.pid, timedOut, tookMs, ended, endedMs, early, ours: ours() }))`, { ENGINE_TURN_WAIT: '20' })
+// A turn that comes free after `waitMs` is over, but before the next look, is not taken.
+const late = run(`const holder = begin(\`const back = await quiet(); console.log('ready'); setTimeout(back, 150); setInterval(() => {}, 1000)\`)
+await ready(holder)
+let out = 'took'
+try { const back = await within(turn({ mine: false, waitMs: 10 }), 8000); back() } catch (e) { out = e.message }
+holder.kill(); await exited(holder)
+console.log(JSON.stringify({ out, ours: ours() }))`, { ENGINE_TURN_WAIT: '20' })
+check(late.out.includes('gave up') && late.ours === 0, `turn({ waitMs }) takes nothing once its limit is over, though a turn came free before its next look (${late.out.slice(0, 40)})`)
 check(!!bounded.timedOut && bounded.timedOut.includes(`pid ${bounded.holder}`) && bounded.tookMs < 4000, `turn({ waitMs }) gives up before ENGINE_TURN_WAIT and names the holders (${bounded.tookMs} ms)`)
 check(bounded.ended === 'closed' && bounded.endedMs < 400 && bounded.early === 'closed' && bounded.ours === 0, `turn({ signal }) ends the wait at once with its reason and takes nothing afterwards (${bounded.ended}, ${bounded.endedMs} ms, ${bounded.ours} held)`)
 
