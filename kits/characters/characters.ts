@@ -2074,6 +2074,7 @@ export function createCharacterRenderer(
         inst.lastFullSeconds = -1
         inst.snapElapsed = inst.snapDuration
         inst.modelBlendElapsed = inst.modelBlendDuration
+        inst.letDown.since = Infinity
       }
       const jCount = Math.max(1, model.asset.jointNodes.length)
       if (jointCursor + jCount > MAX_CHAR_INSTANCES * MAX_SKIN_JOINTS) return decline('joints')

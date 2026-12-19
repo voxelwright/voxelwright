@@ -757,6 +757,7 @@ impl Ragdoll {
         // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
         let self_collide = self.mode == RagdollMode::FullRagdoll;
         for iter in 0..3 {
+            self.hold_legs();
             if iter % 2 == 0 {
                 for j in &self.joints {
                     if self.is_missing(j.parent) || self.is_missing(j.child) {
@@ -797,6 +798,7 @@ impl Ragdoll {
         }
 
         // Final polish pass on joint limits & ball-sockets so anatomical bounds are strictly respected.
+        self.hold_legs();
         for j in &self.joints {
             if self.is_missing(j.parent) || self.is_missing(j.child) {
                 continue;

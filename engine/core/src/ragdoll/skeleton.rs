@@ -168,6 +168,9 @@ pub enum JointLimit {
         twist_axis_child: Vec3,
         /// Maximum half-angle from `cone_axis_parent` in radians.
         max_swing: f32,
+        /// How far it may go to the parent's right, least and most (radians, negative to the left): within the cone a thigh
+        /// would go out straight sideways (#1405).
+        aside: Option<[f32; 2]>,
         min_twist: f32,
         max_twist: f32,
     },

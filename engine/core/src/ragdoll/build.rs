@@ -6,7 +6,19 @@ use super::skeleton::*;
 use super::reflex::{ReflexConfig, ReflexState};
 use super::sim::Ragdoll;
 use super::sever::SELF_COLLIDE_PAIRS;
-use super::solver::{solve_ball_socket, solve_capsule_pair_pos, solve_joint_limit};
+use super::solver::{solve_ball_socket, solve_capsule_pair_pos, solve_joint_limit, solve_knee_gives, solve_legs_open};
+
+/// How far a hip lets the thigh go (#1405; radians): between 27 degrees behind the body and 117 ahead of it, 43 out to the
+/// side and 26 across the other leg, and the two thighs no more than 100 apart.
+const HIP_AHEAD: Vec3 = [0.0, -std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2];
+const HIP_SWING: f32 = 1.256;
+const HIP_OUT: f32 = 0.75;
+const HIP_IN: f32 = 0.45;
+const LEGS_OPEN: f32 = 1.745;
+/// With a straight knee the muscles behind the thigh let it come this far ahead of the body (radians), and each radian more
+/// bends the knee by so much. Without it they kicked a straight leg up beside their own head.
+const STRAIGHT_LEG: f32 = 1.4;
+const KNEE_GIVES: f32 = 1.3;
 
 /// How far into the dive someone bailing out is pitched as they leave (radians), and how fast they go on over (radians a second).
 const BAIL_LEAN: f32 = 1.0;
@@ -120,6 +132,7 @@ impl Ragdoll {
                     cone_axis_parent: [0.0, 1.0, 0.0],
                     twist_axis_child: [0.0, 1.0, 0.0],
                     max_swing: 0.75,
+                    aside: None,
                     min_twist: -0.75,
                     max_twist: 0.75,
                 },
@@ -138,6 +151,7 @@ impl Ragdoll {
                     cone_axis_parent: [0.0, 1.0, 0.0],
                     twist_axis_child: [0.0, 1.0, 0.0],
                     max_swing: 0.80,
+                    aside: None,
                     min_twist: -1.05,
                     max_twist: 1.05,
                 },
@@ -156,6 +170,7 @@ impl Ragdoll {
                     cone_axis_parent: v_unit_or([-0.45, -0.25, -0.55], [0.0, -1.0, 0.0]),
                     twist_axis_child: [0.0, -1.0, 0.0],
                     max_swing: 1.95,
+                    aside: None,
                     min_twist: -1.1,
                     max_twist: 1.1,
                 },
@@ -191,6 +206,7 @@ impl Ragdoll {
                     cone_axis_parent: v_unit_or([0.45, -0.25, -0.55], [0.0, -1.0, 0.0]),
                     twist_axis_child: [0.0, -1.0, 0.0],
                     max_swing: 1.95,
+                    aside: None,
                     min_twist: -1.1,
                     max_twist: 1.1,
                 },
@@ -223,9 +239,10 @@ impl Ragdoll {
                 parent_anchor: v_sub(hip_l_piv, pelvis_com),
                 child_anchor: v_sub(hip_l_piv, thigh_l_com),
                 limit: JointLimit::SwingTwist {
-                    cone_axis_parent: v_unit_or([-0.15, -0.82, -0.55], [0.0, -1.0, 0.0]),
+                    cone_axis_parent: HIP_AHEAD,
                     twist_axis_child: [0.0, -1.0, 0.0],
-                    max_swing: 1.35,
+                    max_swing: HIP_SWING,
+                    aside: Some([-HIP_OUT, HIP_IN]),
                     min_twist: -0.65,
                     max_twist: 0.65,
                 },
@@ -275,9 +292,10 @@ impl Ragdoll {
                 parent_anchor: v_sub(hip_r_piv, pelvis_com),
                 child_anchor: v_sub(hip_r_piv, thigh_r_com),
                 limit: JointLimit::SwingTwist {
-                    cone_axis_parent: v_unit_or([0.15, -0.82, -0.55], [0.0, -1.0, 0.0]),
+                    cone_axis_parent: HIP_AHEAD,
                     twist_axis_child: [0.0, -1.0, 0.0],
-                    max_swing: 1.35,
+                    max_swing: HIP_SWING,
+                    aside: Some([-HIP_IN, HIP_OUT]),
                     min_twist: -0.65,
                     max_twist: 0.65,
                 },
@@ -458,6 +476,26 @@ impl Ragdoll {
         }
     }
 
+    /// Keeps the two legs from opening further than they can, and a leg that comes far up from staying straight.
+    pub(super) fn hold_legs(&mut self) {
+        if !self.is_missing(BoneId::ThighL) && !self.is_missing(BoneId::ThighR) {
+            let (l, r) = split_two_mut(&mut self.bones, BoneId::ThighL.index(), BoneId::ThighR.index());
+            solve_legs_open(l, r, LEGS_OPEN);
+        }
+        let hips = q_conj(self.bones[BoneId::Pelvis.index()].rot);
+        for (thigh, shin) in [(BoneId::ThighL, BoneId::ShinL), (BoneId::ThighR, BoneId::ShinR)] {
+            if self.is_missing(thigh) || self.is_missing(shin) {
+                continue;
+            }
+            let way = q_rotate(hips, q_rotate(self.bones[thigh.index()].rot, [0.0, -1.0, 0.0]));
+            let bend = (crate::math::fast_atan2(-way[2], -way[1]) - STRAIGHT_LEG) * KNEE_GIVES;
+            if bend > 0.0 {
+                let (t, s) = split_two_mut(&mut self.bones, thigh.index(), shin.index());
+                solve_knee_gives(t, s, bend);
+            }
+        }
+    }
+
     /// Moves the bones until every joint is within what it allows and no limb is inside another (a phone held to the chest
     /// has the forearms in it: these limbs are thicker than the drawn ones). Left to the solver, both were put right in
     /// the first step, and there the change of place became speed: it threw an arm about at 33 cells a second.
@@ -468,6 +506,7 @@ impl Ragdoll {
                 let (a, b) = split_two_mut(&mut self.bones, a, b);
                 solve_capsule_pair_pos(a, b);
             }
+            self.hold_legs();
             for j in &self.joints {
                 let (a, b) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
                 solve_joint_limit(a, b, &j.limit);

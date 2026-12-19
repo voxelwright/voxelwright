@@ -116,6 +116,8 @@ const WALK_TURN = 8
 const SETS_OFF_TURN = 2.6, SETS_OFF_IN = 0.5, SETS_OFF_LEAST = 0.45
 /** This near the way they go (radians) they are on it, or after this long (seconds) whatever is in the way. */
 const SET_OFF = 0.12, SETS_OFF_MOST = 3
+/** How fast the height somebody near is told at may change where they stand (cells a second), and by half their own pace more. */
+const STEPS_UP = 4
 /** They are back with their route this near its pace (cells a second) and its place (cells). Until then their steps are timed
  * to how fast they go. */
 const OFF_PACE = 2, BACK_WITHIN = 4
@@ -2078,12 +2080,23 @@ export function createPedSystem(
         if (s >= 0) pedTable.deleteBySeed(seed)
         continue
       }
-      const y = graph.clampPedY(pr.y, x, z, 10)
+      let y = graph.clampPedY(pr.y, x, z, 10)
       if (y <= -25) {
         if (s >= 0) pedTable.deleteBySeed(seed)
         continue
       }
       if (s >= 0 && y !== pr.y) pedTable.y[s] = y
+      if (s >= 0 && lod === 1) {
+        // The ground is evened out along the way they go. Somebody who comes round at a crawl by a kerb has that way swing from
+        // one frame to the next, and both their shoes went up and down with it by 6 cm at a time.
+        const stood = pedTable.cold[s].stood ??= { y, at: -1 }, past = seconds - stood.at
+        if (!pr.lies && past >= 0 && past < 0.25 && Math.abs(y - stood.y) < 3) {
+          const most = (STEPS_UP + Math.hypot(pedTable.vx[s], pedTable.vz[s]) / 2) * past
+          // (Never under ground that has just come up, as a tile does when it loads.)
+          y = graph.clampPedY(stood.y + Math.max(-most, Math.min(most, y - stood.y)), x, z, 10)
+        }
+        stood.y = y; stood.at = seconds
+      }
       let yaw = pr.yaw
       let glance = 0
 

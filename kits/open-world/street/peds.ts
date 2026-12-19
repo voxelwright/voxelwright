@@ -62,6 +62,8 @@ export interface PedColdState {
   behind?: boolean
   /** How fast they went over the ground in the last frame that took any time (cells a second). */
   went?: number
+  /** The height they were last told at, and when (seconds): it moves on from there without a jump. */
+  stood?: { y: number; at: number }
 }
 
 export interface PedSpawnInit {
@@ -235,6 +237,7 @@ export class PedTable {
     c.setsOff = undefined
     c.behind = undefined
     c.went = undefined
+    c.stood = undefined
 
     return { handle: makePedHandle(slot, this.generation[slot]), slot }
   }
