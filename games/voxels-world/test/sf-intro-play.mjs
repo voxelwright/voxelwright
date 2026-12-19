@@ -10,7 +10,9 @@
 //                 asks that the driver gets out of it with the run as it was
 //     --pileup    a focused repro, not a way through: from the ramp, struck cars shut the one lane off it in front of the
 //                 car and behind. One try stands there, one swaps gas and reverse, and the third drives as it can. Each is
-//                 caught with a warning or gets out, no retry finds a struck car on the road, and the run goes on past Fremont
+//                 caught with a warning or gets out, no retry finds a struck car on the road, and the run goes on past Fremont.
+//                 A try that got out, or that nothing blocked, has shown no retry: it fails as unexercised, and --tries rock
+//                 runs that one by itself (of still,rock,drive)
 //     --chase     stops at the clean escape        --query 'a=1&b=2'  more of the page's own options
 //     --shots     a still at each stage      --film  the whole run as a film, <out>/film.mp4 (for a viewer; costs frames)
 //
@@ -240,7 +242,10 @@ try {
     await page.evaluate((m) => engine.intro.jump(m, 'chase'), PILE.from)
     await wait(() => engine.intro.events.some((e) => e.kind === 'jump'), 60_000)
     record.pileup = { laid }
-    for (const act of ['still', 'rock', null]) {
+    const tries = arg('tries', 'still,rock,drive').split(',')
+    assert.ok(tries.every((t) => ['still', 'rock', 'drive'].includes(t)), '--tries: still, rock or drive')
+    const shown = new Set()
+    for (const act of tries.map((t) => (t === 'drive' ? null : t))) {
       await wait((m) => engine.intro.state === 'chase' && engine.intro.metres > m, 30_000, PILE.lay)
       const t = { act, ahead: await shut(PILE.at) }
       laid.push(t)
@@ -261,6 +266,7 @@ try {
       check(fell && !!last, `${who} is not left there (${last ? `${last.kind} after ${((last.wall - t.stood.t) / 1000).toFixed(1)} s` : 'nothing in 60 s'}, struck cars at ${t.struck} m)`)
       if (!last) throw new Error(`${who}: nothing in 60 s`)
       t.end = last
+      check(t.ahead.length === 3 && t.behind.length >= 2, `it was shut in: ${t.ahead.length} struck cars across the ramp ahead, ${t.behind.length} behind`)
       if (last.kind === 'downtown') break
       const warned = (await wheel.prompts()).findLast((p) => p.t < last.wall && /Cops closing in|Cruiser on your|Shake them off|Boxing you in/.test(p.text.join(' ')))
       check(!!warned && last.wall - warned.t >= WARN_S * 1000 && warned.t > t.stood.t - 10_000, `warned ${warned ? ((last.wall - warned.t) / 1000).toFixed(1) : 'never'} s before ("${warned?.text.join(' · ')}")`)
@@ -268,8 +274,13 @@ try {
       await wait((wall) => globalThis.__seen.some((e) => e.kind === 'retry' && e.wall > wall), 20_000, last.wall)
       await recovered(['boxed', 'wreck'])
       t.after = await struck()
+      if (t.ahead.length && t.behind.length) shown.add(act)
       check(t.after.length === 0, `no struck car is left on the ramp after the retry (${t.after.length ? t.after + ' m' : 'it was ' + t.struck.length})`)
     }
+    // (The one who drives as they can may get out: that is a good end. The other two are here for their retries.)
+    const missed = tries.filter((act) => act !== 'drive' && !shown.has(act))
+    record.pileup.unexercised = missed
+    check(!missed.length, missed.length ? `unexercised, no retry from the pile-up: ${missed.join(', ')} (run --tries ${missed.join(',')})` : `a retry out of the pile-up was played for each of: ${[...shown].map((act) => act ?? 'drive').join(', ')}`)
     const by = await page.evaluate(() => performance.now())
     await road((s) => ['hide', 'garage'].includes(s.scene) || s.state === 'escaped', 90, 'off the ramp and through Fremont')
     check(true, `off the ramp, the boost on Fremont and hiding ${((await page.evaluate(() => performance.now()) - by) / 1000).toFixed(0)} s after the last of them, with normal traffic`)
