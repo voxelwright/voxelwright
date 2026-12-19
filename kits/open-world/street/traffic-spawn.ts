@@ -460,12 +460,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return null
   }
 
-  const pose = (c: Car, keepGridClean = false) => {
+  /** The lane a car gets onto `to` in from `lane` of the road before: its own, as far as there is one, and a bus the one at the kerb. */
+  const laneInto = (c: Car, to: Road, lane: number) => (c.route ? to.lanes - 1 : Math.min(lane, to.lanes - 1))
+
+  /** Where a car is drawn for the road, lane and place it is at. Only its position and heading: `pose` also settles it on the ground. */
+  const place = (c: Car) => {
     const r = c.road!, s = c.s!, lane = c.lane!
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
     const bend = (from: Road, to: Road, u: number) => {
-      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
+      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = to === r ? lane : laneInto(c, to, lane), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
       lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
       lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
       lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
@@ -499,6 +503,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
       c.z = tc.P.z + tc.P.tx * totalShift
       c.heading = Math.atan2(tc.P.tz, tc.P.tx) + steerYaw
     }
+  }
+  const pose = (c: Car, keepGridClean = false) => {
+    place(c)
     settle(c)
     if (keepGridClean) tc.indexVehicleImmediate(c)
     else tc.syncVehicle(c)
@@ -772,12 +779,15 @@ export function createTrafficSpawn(tc: TrafficShared) {
     }
   }
 
+  /** A car that backs up to end a standoff, or stands aside after it: nobody gives way to it. */
+  const standsAside = (c: Car) => (c.backing ?? 0) > 0 || (c.givesWay ?? 0) > tc.simTimeNow()
+
   // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
     const checkCandidate = (oCar: Car | null | undefined): boolean => {
       if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
       // It stands there because of `c`: giving way to it would hold them both.
-      if (oCar.v < 2 && oCar.waitsOn === c) return false
+      if ((oCar.v < 2 && oCar.waitsOn === c) || standsAside(oCar)) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, tc.Q)
@@ -861,8 +871,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
-    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, pose,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, place, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
-    spawn, oncoming, busSpawn,
+    spawn, laneInto, standsAside, oncoming, busSpawn,
   }
 }

@@ -219,7 +219,7 @@ export interface TrafficShared {
   pedPtPool: [number, number][]
   nearMissPedsScratch: [number, number][]
   stalledPerRoad: Map<string, number>
-  prevRouteScratch: { piece: BusPiece; i: number; served: number; dwell: number | undefined }
+  prevRouteScratch: NonNullable<Car['route']>
   prevPoseScratch: {
     x: number; z: number; y: number; heading: number; pitch: number; roll: number | undefined
     s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined; fromLane: number | undefined
@@ -277,6 +277,7 @@ export interface TrafficShared {
   alongLine: (r: Road, line: ArrayLike<number>) => Road | null
   exitOf: (c: Car, r: Road) => Road | null
   nextOf: (c: Car, r: Road) => Road | null
+  place: (c: Car) => void
   pose: (c: Car, keepGridClean?: boolean) => void
   limit: (r: Road) => number
   unseen: (x: number, z: number, view: View) => boolean
@@ -295,6 +296,8 @@ export interface TrafficShared {
   passKind: (car: Car, kmh: number) => "car" | "truck" | "tram" | "train"
   passBy: (car: Car, eye: readonly number[], listen: boolean) => void
   spawn: (view: View, any: boolean) => void
+  standsAside: (c: Car) => boolean
+  laneInto: (c: Car, to: Road, lane: number) => number
   oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => boolean
   busSpawn: (view: View, any: boolean, t: number) => void
 
@@ -441,7 +444,7 @@ export function createTrafficShared(
   const pedPtPool: [number, number][] = []
   const nearMissPedsScratch: [number, number][] = []
   const stalledPerRoad = new Map<string, number>()
-  const prevRouteScratch = { piece: null as unknown as BusPiece, i: 0, served: 0, dwell: undefined as number | undefined }
+  const prevRouteScratch: NonNullable<Car['route']> = { piece: null as unknown as BusPiece, i: 0, served: 0, dwell: undefined, past: undefined }
   const prevPoseScratch = {
     x: 0, z: 0, y: 0, heading: 0, pitch: 0, roll: 0 as number | undefined,
     s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined, fromLane: undefined as number | undefined,
@@ -522,12 +525,12 @@ export function createTrafficShared(
     loadJunctions: async () => "off", raceWay: () => 0, raceNode: () => false,
     marshalled: () => false, turning: () => 0, raceMarshal: () => "",
     roadHeld: () => false, civilHeld: () => false, asphaltAt: () => true,
-    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, pose: () => {},
+    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, place: () => {}, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
-    passBy: () => {}, spawn: () => {}, oncoming: () => false, busSpawn: () => {},
+    passBy: () => {}, spawn: () => {}, standsAside: () => false, laneInto: (_c, _to, lane) => lane, oncoming: () => false, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),
     exitPathFor: () => ({ pts: [], cum: [] }), enterPathFor: () => ({ pts: [], cum: [] }), attachToCityRoad: () => false,
     spawnDepotRobotaxi: () => { throw new Error('uninitialized') }, hideDepot: () => {}, hideStations: () => {},
