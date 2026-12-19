@@ -246,6 +246,21 @@ for (const fps of [30, 60]) {
     for (let i = 0; i < 60; i++) sys.frame(1 / 60)
     check(forced === 0 && sys.riding === thing && is.ridden.at(-2)[1] === false, 'set down by the game while braking, the wish to get out ends there and the keys are let go of')
   }
+  // A retry or a recovery puts the car somewhere else with its driver in it: the wish was for where it was.
+  {
+    const { is, sys, thing, go } = await wheel()
+    go(60)
+    is.key('KeyF')
+    for (let i = 0; i < 10; i++) sys.frame(1 / 60)
+    const braking = is.drives.at(-1)?.rise === 1 || is.drives.at(-1)?.go < 0
+    sys.place(thing, [400, 0, 400], [0, 0, 0, 1])
+    go(0)
+    for (let i = 0; i < 60; i++) sys.frame(1 / 60)
+    check(braking && is.outs === 0 && sys.riding === thing, 'put elsewhere by the game while braking, the driver stays at the wheel')
+    is.key('KeyF')
+    for (let i = 0; i < 10; i++) sys.frame(1 / 60)
+    check(is.outs === 1 && sys.riding === null, 'and gets out there when asked again')
+  }
 }
 
 // 5. The eye goes on from where the getting out leaves it. It kept the place it had at the wheel two seconds before, and
