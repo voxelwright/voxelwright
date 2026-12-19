@@ -1964,6 +1964,10 @@ impl Bodies {
         for b in &mut self.list {
             let Some(live) = &mut b.live else { continue };
             if b.asleep {
+                // What its wheels did before it slept is no news once it wakes.
+                if let Archetype::Vehicle(veh) = &mut live.archetype {
+                    veh.untold = false;
+                }
                 continue;
             }
             // Not between steps: an answer that moved nothing would say that a wheel which slides does not.

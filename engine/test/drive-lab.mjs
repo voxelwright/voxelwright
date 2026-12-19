@@ -137,7 +137,7 @@ console.log('The wheels tell what they do:')
   const car = loadCar('saloon'), lab = createLab(core, WIDE_PAD), id = lab.spawn(car, [1800, PAD_Y + 3, 4000])
   const quiet = Array.from({ length: 30 }, () => lab.advance().wheels.length)
   lab.pilot(id, [[1000, 4000], [8000, 4000]], 280)
-  for (let i = 0; i < 300; i++) quiet.push(lab.advance().wheels.length)
+  for (let i = 0; i < 300; i++) { if (i === 150) lab.drive(id, 1); quiet.push(lab.advance().wheels.length) } // (An order while the pilot steers takes nothing.)
   const fast = lab.get(id).speed
   lab.pilot(id, [])
   lab.core.living_place(id, 1800, PAD_Y + 20, 4000, 0, 0, 0, 1)
@@ -145,6 +145,12 @@ console.log('The wheels tell what they do:')
   check(quiet.every((n) => n === 0) && fast > 200, `nobody at the wheel, or a pilot (${(fast * KMH).toFixed(0)} km/h): not a word`)
   const s = lab.step(id, 0.2)
   check(s.wheels && Math.max(...s.wheels.slide) < 20 && Math.max(...s.wheels.land) === 0, `taken over standing, its first word is of now (slide ${s.wheels && Math.max(...s.wheels.slide)}, landing ${s.wheels && Math.max(...s.wheels.land)})`)
+  // Asleep it says nothing, and woken it has nothing to say until a step has run.
+  let still = 0
+  for (let i = 0; i < 1200 && still < 5; i++) still = lab.advance().live.length ? 0 : still + 1
+  lab.core.living_kick(id, 20, 0, 0)
+  const woken = lab.advance(0).wheels.length, moved = lab.advance().wheels.length
+  check(still === 5 && woken === 0 && moved === 1, `pushed awake, it speaks once it has moved and not before (${woken}, then ${moved})`)
 }
 {
   // Slow motion: most answers move nothing, and those must not say that a spinning wheel grips.

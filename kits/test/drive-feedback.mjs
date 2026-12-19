@@ -4,7 +4,7 @@
 //
 //   node ../kits/test/drive-feedback.mjs
 import { crest, createLab, FLAT_STRIP, LAUNCH, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../engine/test/lib/drive-lab.mjs'
-import { createTyres, feelTyres, hearTyres, WHEELS_WORDS } from '../../engine/page/living/tyres.ts'
+import { createTyres, feelTyres, hearTyres, restTyres, WHEELS_WORDS } from '../../engine/page/living/tyres.ts'
 import { createToldScratch } from '../../engine/page/told.ts'
 
 const failures = []
@@ -60,6 +60,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   alive.mount(thing)
   const rows = []
   const frame = (answers = 1) => {
+    const wheels = s.wheels && structuredClone(s.wheels) // what the page has heard, and goes by in this frame
     row = { sound: null, rumble: null, events: [], pulses: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
@@ -70,7 +71,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       piece.pos = s.pos; piece.rot = s.rot
       alive.heard(said({ step: 1 }), told)
     }
-    return { ...row, kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels: s.wheels && structuredClone(s.wheels), ...out }
+    return { ...row, kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels, ...out }
   }
   keys = ['KeyW']
   for (let i = 0; i < 1500 && s.speed * KMH < approach; i++) frame()
@@ -111,8 +112,8 @@ check(most(now('cruise'), slip) < 0.008 && most(now('cruise'), (r) => Math.max(.
   check(Math.min(...moving.map(slip)) > 0.03 && most(moving, slip) < 0.2, `hard braking with ABS scrubs, no more (slip ${most(moving, slip).toFixed(2)}, the guess was ${most(was('brakes'), slip).toFixed(2)})`)
   check(most(r, (f) => Math.max(...f.marks)) === 0 && most(was('brakes'), (f) => Math.max(...f.marks)) > 0, 'and lays no rubber, where the guess laid two lines')
   for (const id of LAUNCH) {
-    const { rows } = await play(loadCar(id), { approach: 165, script: [[60, ['KeyS']]] }), held = rows.filter((f) => f.wheels.abs[0])
-    check(held.length > 30 && most(held, (f) => Math.max(...f.marks)) === 0, `${id} braking from 165 km/h lays none either (${held.length} frames of ABS)`)
+    const { rows } = await play(loadCar(id), { boxes: FLAT_STRIP, at: [200, PAD_Y + 3, 4040], approach: 165, script: [[270, ['KeyS']]] }), stop = rows.findIndex((f) => f.kmh < 1), held = rows.slice(0, stop)
+    check(held.filter((f) => f.wheels.abs[0]).length > 30 && most(held, (f) => Math.max(...f.marks)) === 0, `${id} braking from 165 km/h to a stop lays none either (${held.length} frames, ${held.filter((f) => f.wheels.abs[0]).length} with ABS)`)
   }
 }
 
@@ -182,11 +183,14 @@ console.log('Nothing of before is heard after:')
 {
   const run = await play(saloon, { ...DRIVES.lock, script: [[40, ['Space']]] })
   check(slip(run.rows.at(-1)) > 0.6, '(it is sliding)')
-  run.alive.place?.(run.thing, [1800, PAD_Y + 10, 4000], [0, 0, 0, 1])
   run.alive.mount(null)
   run.alive.mount(run.thing)
   const first = run.frame(0)
   check(slip(first) === 0 && Math.max(...first.marks) === 0, 'got out of and into again, a car starts silent')
+  const set = await play(saloon, { ...DRIVES.lock, script: [[40, ['Space']]] })
+  set.alive.place(set.thing, [1800, PAD_Y + 10, 4000], [0, 0, 0, 1])
+  const put = set.frame(0)
+  check(slip(set.rows.at(-1)) > 0.6 && slip(put) === 0 && Math.max(...put.marks) === 0, 'put down elsewhere, it is silent too')
 }
 {
   // The wheels' words, by hand: one wheel, then the next answer before any frame, then frames with no answer.
@@ -200,6 +204,10 @@ console.log('Nothing of before is heard after:')
   hearTyres(t, words(0, 0, 0))
   for (let i = 0; i < 30; i++) feelTyres(t, feet, 1 / 60)
   check(t.slip < 0.01, 'once the tyre grips it dies away')
+  // It comes to rest on its roof, and is put right later: the fall it never landed from is over.
+  hearTyres(t, words(0, 0, 0, 0)); hearTyres(t, words(0, 0, 50, 1)); restTyres(t); hearTyres(t, words(0, 0, 0))
+  feelTyres(t, feet, 1 / 60)
+  check(t.land === 0, 'asleep before it landed, it does not land when it wakes')
 }
 
 {

@@ -115,9 +115,10 @@ export function resetTyres(t: Tyres): void {
   t.slip = t.side = t.spin = t.land = t.fall = t.landed = t.cut = 0
 }
 
-/** The core moved the world and said nothing of the car: it sleeps, and its wheels stand. */
+/** The core moved the world and said nothing of the car: it sleeps, and its wheels stand. No fall is still to end. */
 export function restTyres(t: Tyres): void {
   const w = t.now
+  t.aloft = false; t.fall = 0
   w.slide.fill(0); w.over.fill(0); w.rim.fill(0); w.ratio.fill(0); w.angle.fill(0); w.cut.fill(0)
 }
 
@@ -154,6 +155,8 @@ export function hearTyres(t: Tyres, words: ArrayLike<number>): void {
 const QUIET = 0.5, FULL = 0.7
 /** It starts to leave rubber at this much of its best slip, and leaves all it can `SMEAR` further. */
 const LETS_GO = 0.9, SMEAR = 0.3
+/** Rubber smears hot: none comes off a tyre that rubs slower than this (cells a second), all of it at twice that. So the last metre of a stop, where ABS lets the wheels lock, leaves no line. */
+const SCORCH = 35
 /** Rubbing slower than this (cells a second) is a tyre rolling. At `HOWL` more it is as loud as it gets. */
 const RUB = 4, HOWL = 110
 
@@ -167,7 +170,7 @@ export function feelTyres(t: Tyres, feet: ArrayLike<{ steers?: boolean; drives?:
     const carries = w.down[i] ? Math.sqrt(Math.min(1.6, w.load[i])) : 0
     const want = unit(carries * unit((w.over[i] - QUIET) / FULL) * Math.min(1, (Math.max(0, w.slide[i] - RUB) / HOWL) ** 0.7))
     t.each[i] += (want - t.each[i]) * (1 - Math.exp(-dt * (want > t.each[i] ? 40 : 14)))
-    t.marks[i] = t.each[i] * unit((w.over[i] - LETS_GO) / SMEAR)
+    t.marks[i] = t.each[i] * unit((w.over[i] - LETS_GO) / SMEAR) * unit(w.slide[i] / SCORCH - 1)
     const aside = Math.abs(Math.tan(Math.min(1.5, Math.abs(w.angle[i])))), along = Math.abs(w.ratio[i])
     t.across[i] = aside > 0 ? t.each[i] * (aside / Math.hypot(aside, along)) : 0
     slip = Math.max(slip, t.each[i])

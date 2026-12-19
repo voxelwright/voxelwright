@@ -398,9 +398,10 @@ impl VehicleState {
         self.road_cross = 0.0;
     }
 
-    /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before.
+    /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before. An order to a
+    /// car that its pilot still steers takes nothing.
     pub(super) fn taken(&mut self) {
-        if !self.driven {
+        if !self.driven && self.pilot.is_none() {
             self.driven = true;
             self.untold = false;
             self.wheels.iter_mut().for_each(|w| w.peak = WheelPeaks::default());
