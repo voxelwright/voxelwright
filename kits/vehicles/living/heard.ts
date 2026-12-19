@@ -678,8 +678,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       }
       if (blow && ls.riding) {
         const rot = told.moves.find((m) => m.id === ls.riding!.id)?.rot ?? ls.where(ls.riding)?.rot
-        const f = rot && turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0])
-        answerCrash(blow, blowForce(took), f && pushOn(blow, ls.riding.id, [f[0], f[2]]))
+        answerCrash(blow, blowForce(took), rot && pushOn(blow, ls.riding.id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])))
       }
       if (hardest) for (const [thing, s] of hardest) {
         const cracked = Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0]))

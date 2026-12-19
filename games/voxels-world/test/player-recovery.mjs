@@ -502,7 +502,7 @@ test('car-ride collisions are buffered and capped so normal crashes never instan
 test('every collision producer says whether the player was seated, and tier2 passes it on (#1280)', () => {
   const source = (file) => readFileSync(new URL(`../../../engine/page/${file}`, import.meta.url), 'utf8')
   const calls = [...source('../../kits/open-world/street/traffic-reactive.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
-  deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'false'])
+  deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'true', 'false'])
   const wired = [...source('../../games/voxels-world/places/sf/main/tier2.ts').matchAll(/on(?:Player)?Collision: (\(speed, at, inVehicle\) => (?:\{\s+if \()?playerHealth\.damage\(.*)$/gm)].map((m) => m[1])
   equal(wired.length, 2)
   for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)

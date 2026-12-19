@@ -2757,34 +2757,65 @@ fn a_meeting_tells_what_it_took_of_each_side_and_which_way() {
             assert!(*took >= 0.0 && *took <= changed.max(0.0) + 2.0, "step {i}: told {took:.1}, and its speed changed by {changed:.1} along {way:?}");
             assert!(if other { (took - theirs).abs() < 0.15 * took.max(20.0) } else { *theirs == 0.0 }, "step {i}: {took:.1} and {theirs:.1}");
         }
-        // Little more than what is left of the last, it is the same crash.
-        let mut felt = (0.0f32, 0);
-        for (i, took, _, _, again, _) in &told {
-            let left = felt.0 * (1.0 - (i - felt.1) as f32 / 60.0).max(0.0);
-            assert_eq!(*again, *took <= left * NEW_BLOW, "step {i}: {took:.1} against {left:.1} still felt");
-            if *took > left { felt = (*took, *i); }
-        }
+        // What comes of it after is the same crash.
+        assert!(told[1..].iter().all(|t| t.4 || t.0 > first.0 + 60), "one blow: {told:.1?}");
     }
 }
 
-/// A blow is felt for half a second, less and less, and one much harder than what is left is new. Put down elsewhere, a car feels none.
+/// A blow is felt for half a second, less and less. From the same thing the same way only a much harder one is new, and
+/// from something else or another way half of it is enough (#2017). A car put back, put elsewhere or repaired feels none.
 #[test]
-fn a_blow_fades_and_a_harder_one_is_new() {
+fn a_blow_fades_and_one_from_something_else_is_new() {
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);
     let id = fleet(&mut bodies, "prius", low);
     run(&mut bodies, 0.5, id, [0.0; 3]);
     let i = bodies.list.iter().position(|b| b.id == id).unwrap();
-    assert!(!bodies.feels(i, 80.0), "the first is new");
-    assert!(bodies.feels(i, 80.0) && bodies.feels(i, 90.0), "about as hard again is the same crash");
-    assert!(!bodies.feels(i, 140.0), "much harder is not");
+    const CAR: u32 = 77;
+    let (back, on) = ([-1.0, 0.0, 0.0], [100.0, 0.0, 0.0]);
+    let afresh = |bodies: &mut Bodies| bodies.list[i].live.as_mut().unwrap().forget_blows();
+
+    // One thing, one way.
+    assert!(!bodies.feels(i, 55.0, CAR, back, on), "the first is new");
+    bodies.solver_step += 2;
+    assert!(bodies.feels(i, 90.0, CAR, back, on), "the next steps of it are the same crash, harder or not");
     bodies.solver_step += 30;
-    assert!(bodies.feels(i, 60.0) && !bodies.feels(i, 110.0), "half of it is left after a quarter of a second");
+    assert!(bodies.feels(i, 60.0, CAR, back, on) && !bodies.feels(i, 200.0, CAR, back, on), "half of it is left after a quarter of a second");
     bodies.solver_step += 60;
-    assert!(!bodies.feels(i, 1.0), "after half a second nothing is");
-    bodies.feels(i, 90.0);
-    bodies.place(id, [low[0] as f32, low[1] as f32 + 5.0, low[2] as f32], [0.0, 0.0, 0.0, 1.0]);
-    assert!(!bodies.feels(i, 5.0), "put down elsewhere, it starts afresh");
+    assert!(!bodies.feels(i, 1.0, CAR, back, on), "after half a second nothing is");
+
+    // A car clipped, and the wall behind it; then the car again, and the wall.
+    afresh(&mut bodies);
+    assert!(!bodies.feels(i, 143.0, CAR, back, on));
+    bodies.solver_step += 1;
+    assert!(bodies.feels(i, 100.0, 0, back, on), "two things at one time are one crash");
+    afresh(&mut bodies);
+    assert!(!bodies.feels(i, 143.0, CAR, back, on));
+    bodies.solver_step += 20;
+    assert!(!bodies.feels(i, 139.0, 0, back, on), "the wall behind it is another");
+    bodies.solver_step += 8;
+    assert!(bodies.feels(i, 60.0, CAR, back, on) && bodies.feels(i, 60.0, 0, back, on), "held between the two it feels both");
+
+    // The standing world is one thing, but two walls are not, and nor are the two sides of an alley.
+    for (way, at, new) in [(back, [101.0, 0.0, 9.0], false), (back, [125.0, 0.0, 0.0], true), ([1.0, 0.0, 0.0], on, true), ([0.0, 0.0, 1.0], on, true)] {
+        afresh(&mut bodies);
+        assert!(!bodies.feels(i, 100.0, 0, back, on));
+        bodies.solver_step += 20;
+        assert_eq!(bodies.feels(i, 70.0, 0, way, at), !new, "pushed {way:?} at {at:?}");
+    }
+
+    let (pos, rot) = (bodies.list[i].pos, bodies.list[i].rot);
+    let afresh: [(&str, fn(&mut Bodies, u32, V, Q)); 3] = [
+        ("put down elsewhere", |b, id, p, r| assert!(b.place(id, add(p, [0.0, 5.0, 0.0]), r))),
+        ("put back where it was", |b, id, p, r| assert!(b.set_pose(id, p, r, [0.0; 3], [0.0; 3]))),
+        ("repaired", |b, id, _, _| assert!(b.repair(id))),
+    ];
+    for (how, put) in afresh {
+        bodies.feels(i, 90.0, 0, back, on);
+        assert!(bodies.feels(i, 5.0, 0, back, on));
+        put(&mut bodies, id, pos, rot);
+        assert!(!bodies.feels(i, 5.0, 0, back, on), "{how}, it starts afresh");
+    }
 }
 
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from

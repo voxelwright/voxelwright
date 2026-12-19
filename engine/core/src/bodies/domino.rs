@@ -399,7 +399,7 @@ impl Bodies {
                     // Record a tactile strike at `dv` (not full speed) so audio/sparks fire without wrecking.
                     let car_id = b.id;
                     let impact_at = sup_mid_local;
-                    let again = if self.feels(vi, dv) { living::STRUCK_AGAIN[0] } else { 0 };
+                    let again = if self.feels(vi, dv, 0, scale(dir, -1.0), impact_at) { living::STRUCK_AGAIN[0] } else { 0 };
                     self.struck.push(living::Struck {
                         a: car_id,
                         b: 0,

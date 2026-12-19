@@ -248,7 +248,7 @@ impl Bodies {
                 // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
                 let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
                 let took = push * self.list[k.car].inv_mass;
-                let again = if self.feels(k.car, took) { living::STRUCK_AGAIN[0] } else { 0 };
+                let again = if self.feels(k.car, took, id, scale(k.out, -1.0), k.on) { living::STRUCK_AGAIN[0] } else { 0 };
                 self.struck.push(living::Struck {
                     a,
                     b: 0,

@@ -70,7 +70,7 @@ const ok = (cond, msg) => {
 const upright = [0, 0, 0, 1]
 const rolled = [1, 0, 0, 0] // 180 deg roll -> up = -1
 
-const makeDeliveryHarness = ({ places = null, riding = null, struck = [], northBeach } = {}) => {
+const makeDeliveryHarness = ({ places = null, riding = null, struck = [], northBeach, crashFeel = 1 } = {}) => {
   const notices = []
   let ridingRef = riding
   let pos = [500, 10, 500]
@@ -78,6 +78,7 @@ const makeDeliveryHarness = ({ places = null, riding = null, struck = [], northB
     get riding() { return ridingRef },
     set riding(v) { ridingRef = v },
     struck,
+    tune: { crashFeel },
     telemetry: { kmh: 25, slip: 0, drifting: false },
     where(t) {
       if (!t) return null
@@ -180,7 +181,7 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
   } })
   setPos(at)
   const run = ctrl.northBeach
-  const hit = () => ({ a: car.id, b: 0, speed: 90, at, flags: 1 })
+  const hit = () => ({ a: car.id, b: 0, speed: 90, at, flags: 1, took: [90, 0], way: [-1, 0, 0] })
   assert.ok(await run.start())
   for (let i = 0; i < 6; i++) {
     car.state = { feet: 4, horizontalSpeed: 0 }
@@ -197,6 +198,33 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
   ctrl.frame(0.1, 0.6)
   ok(ctrl.cargo.items.some(i => i.integrity < 100), 'the first real courier impact still damages cargo')
   ctrl.destroy()
+}
+
+console.log('1b. A crash shakes the food by what it took of the car, once (#2017)')
+{
+  // Each record is [frame, closing speed, what the car lost, more flags]. How hard each blow that reached the food was.
+  const reached = (records, crashFeel = 1) => {
+    const struck = [], { ctrl } = makeDeliveryHarness({ riding: makeScooter(7), struck, crashFeel }), blows = []
+    ctrl.startShift()
+    const ord = ctrl.generateOffer({ pizza: true })
+    assert.ok(ctrl.acceptOffer(ord.id))
+    ord.delayRemaining = 0
+    assert.ok(ctrl.collectOrder(ord.id))
+    const apply = ctrl.cargo.applyImpact.bind(ctrl.cargo)
+    ctrl.cargo.applyImpact = (blow) => { blows.push(blow.localUp === -1 ? `road ${blow.speedCells}` : blow.speedCells); return apply(blow) }
+    for (let i = 0; i < 40; i++) {
+      for (const [at, speed, took, more = 0] of records) if (at === i - 5) struck.push({ a: 7, b: 0, speed, at: [510, 10, 500], flags: 1 | more, took: [took, 0], way: [-1, 0, 0] })
+      ctrl.frame(1 / 60, i / 60)
+    }
+    ctrl.destroy()
+    return blows.join()
+  }
+  const AGAIN = 128, ROAD = 32
+  ok(reached([[0, 250, 240]]) === '240' && reached([[0, 250, 12]]) === '', 'a wall shakes it, a fender brushed as fast does not')
+  ok(reached([[0, 250, 12]], 0) === '250', 'where the old answers took that for a wall')
+  ok(reached([[0, 250, 240], [1, 120, 90, AGAIN], [12, 80, 60, AGAIN]]) === '240', 'what comes of the same crash after does not shake it again')
+  ok(reached([[0, 250, 100], [10, 180, 139]]) === '100,139', 'the wall behind the car it clipped does')
+  ok([0, 1].every((felt) => reached([[0, 90, 0, ROAD], [5, 80, 0, ROAD]], felt) === 'road 90'), 'a hard landing reaches it from below, once, as before')
 }
 
 console.log('2. Delivery alive.struck ring buffer past 64 entries (#411 item 2)')
@@ -222,7 +250,7 @@ console.log('2. Delivery alive.struck ring buffer past 64 entries (#411 item 2)'
 
   // Ring rolls over: drop oldest, push a new hard hit on the ridden vehicle while keeping length === 64!
   struck.shift()
-  struck.push({ a: 7, b: 0, speed: 65, at: [510, 10, 500], flags: 1 })
+  struck.push({ a: 7, b: 0, speed: 65, at: [510, 10, 500], flags: 1, took: [65, 0], way: [-1, 0, 0] })
   assert.equal(struck.length, 64)
   ctrl.frame(1 / 60, 0.5)
   const lost = Math.max(...ctrl.cargo.items.map((it, idx) => before[idx] - it.integrity))
@@ -665,6 +693,8 @@ console.log('11. street.ts onCrash emits exact ridden & thingId fields (#411 ite
       shocks, bodies: () => [], feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
       alive: {
+        // The old answers, told as the street foresees them. The new ones wait for the solver (traffic-impact.mjs, #2017).
+        tune: { crashFeel: 0 }, struck: [],
         things, riding: playerCar,
         where: (th) => poses.get(th) ?? null,
         spawn: async (m) => {

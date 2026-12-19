@@ -269,6 +269,13 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   eq('probe STRUCK at', JSON.stringify(decoded.struck[0]?.at), JSON.stringify([40.5, 50.25, -60.75]))
   eq('probe STRUCK speed/push', `${decoded.struck[0]?.speed}/${decoded.struck[0]?.push}`, '42.5/123.25')
   eq('probe STRUCK kinds/flags', `${decoded.struck[0]?.kindA}/${decoded.struck[0]?.kindB}/${decoded.struck[0]?.flags}`, `${0x11}/${0x22}/13`)
+  {
+    // Someone else's server may still send the ten words of before (#2017): what follows them in the answer is read too.
+    const f = new Float32Array([40.5, 50.25, -60.75, 42.5, 123.25]), old = new Uint32Array([10, 10, 2, 1, ...new Uint32Array(f.buffer), 0x11, 0x22, 13, 6, 1, 77])
+    const { struck, broke } = readTold(old)
+    eq('a ten-word STRUCK', JSON.stringify([struck.length, struck[0]?.flags, struck[0]?.took, struck[0]?.way, broke]), JSON.stringify([1, 13, [42.5, 42.5], [0, 0, 0], [77]]))
+    eq('an eleven-word STRUCK', readTold(new Uint32Array([10, 11, ...new Uint32Array(11)])).struck.length, 0)
+  }
   eq('probe STRUCK took/way', JSON.stringify([decoded.struck[0]?.took, decoded.struck[0]?.way]), JSON.stringify([[31.5, 7.25], [-0.5, 0.25, 0.75]]))
 
   // 8. MOVES (both figure id=1 and car id=2)

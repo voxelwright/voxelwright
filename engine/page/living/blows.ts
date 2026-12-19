@@ -3,6 +3,8 @@
 // crash is one answer, as strong as what the car really took.
 import { STRUCK_AGAIN, STRUCK_FIGURE_MASK, STRUCK_ROAD_LOAD, type Struck } from '../told.ts'
 
+type V3 = readonly [number, number, number]
+
 /** The least a blow takes of a car's speed to be answered (cells a second): less is a rub. */
 export const BLOW_FROM = 8
 /** The loudest a thing too light to slow a car is heard against it (cells a second): a sign knocks, it does not crash. */
@@ -21,10 +23,12 @@ export const blowForce = (took: number): number => Math.min(1, (took / 240) ** 0
 /** How hard a meeting was on vehicle `id`, for what it costs its driver: what it took, or with the tuner's `crashFeel` at 0 how fast the two closed. */
 export const crashOn = (s: Struck, id: number, tune: { readonly crashFeel: number }): number => (tune.crashFeel >= 0.5 ? blowTo(s, id) : s.speed)
 
-/** The way vehicle `id` was pushed in a meeting, as told in its own frame: ahead and to its right, of a push one long. `front` is the way its nose points, level. */
-export function pushOn(s: Struck, id: number, front: readonly [number, number]): [number, number] {
-  const sign = s.b === id ? -1 : 1, long = Math.hypot(front[0], front[1]) || 1
-  return [sign * (s.way[0] * front[0] + s.way[2] * front[1]) / long, sign * (s.way[2] * front[0] - s.way[0] * front[1]) / long]
+/** The way vehicle `id` was pushed in a meeting, in its own frame: ahead and to its right, of a push one long. `front` and `up` are the ways its nose and its roof point, so on its roof its right is still its driver's. Nothing where the way was not told. */
+export function pushOn(s: Struck, id: number, front: V3, up: V3): [number, number] | undefined {
+  const [x, y, z] = s.way, sign = s.b === id ? -1 : 1
+  if (x === 0 && y === 0 && z === 0) return undefined
+  const right = [front[1] * up[2] - front[2] * up[1], front[2] * up[0] - front[0] * up[2], front[0] * up[1] - front[1] * up[0]]
+  return [sign * (x * front[0] + y * front[1] + z * front[2]), sign * (x * right[0] + y * right[1] + z * right[2])]
 }
 
 /** How hard a meeting with a vehicle in it is heard (cells a second), or 0 where it is no sound of its own. */

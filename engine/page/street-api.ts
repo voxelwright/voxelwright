@@ -277,6 +277,8 @@ export interface StreetCrash {
   woke: boolean
   ridden: boolean
   thingId?: number
+  /** The solver told of it, and the car itself has answered: it was seen, heard, felt and paid for. What is left is what others make of it (#2017). */
+  answered?: boolean
 }
 
 export interface TrafficHorn {

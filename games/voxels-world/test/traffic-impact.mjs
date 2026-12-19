@@ -37,7 +37,8 @@ const crossings = {
   broadside: { heading: Math.PI / 2, velocity: [0, 0, 200], bus: [-30, 70, 0, busSpeed] },
 }
 
-async function replay(hz, scene, scrape, fifo = false) {
+// `felt` is the Race Tuner's `crashFeel`: 0 tells a crash ahead, by how fast the two close.
+async function replay(hz, scene, scrape, fifo = false, felt = 1) {
   const pendingKicks = []
   const crossing = crossings[scene]
   const flushKicks = () => {
@@ -46,8 +47,8 @@ async function replay(hz, scene, scrape, fifo = false) {
   }
 
   const { exports: core } = await WebAssembly.instantiate(wasm)
-  const things = new Map(), kicks = [], crashes = [], impacts = [], hits = []
-  let tick = 0, finish, closing
+  const things = new Map(), kicks = [], crashes = [], impacts = [], hits = [], costs = [], struck = []
+  let tick = 0, finish, closing, asked
   const write = (values, Type = Int32Array) => {
     const ptr = core.edits_room(values.length)
     new Type(core.memory.buffer, ptr, values.length).set(values)
@@ -66,7 +67,9 @@ async function replay(hz, scene, scrape, fifo = false) {
       t.front = [f[0] / flat, 0, f[2] / flat]
     }
     for (const state of told.live) things.get(state.id).state = state
-    for (const hit of told.struck) if ((hit.flags & 3) === 3) impacts.push([tick, hit.a, hit.b, hit.speed])
+    for (const hit of told.struck) if ((hit.flags & 3) === 3) impacts.push([tick, hit.a, hit.b, hit.speed, hit.took])
+    struck.push(...told.struck)
+    while (struck.length > 64) struck.shift()
     assert.equal(told.broke.includes(1), false, 'rider survived')
   }
   const spawn = ({ low, size, cells, motor }) => {
@@ -85,7 +88,8 @@ async function replay(hz, scene, scrape, fifo = false) {
   // Restart at 533.187 s for the chain. Once the bus scrape is fixed, the
   // original approach misses the taxi, so it cannot exercise that handoff.
   const chain = scene === 'chain'
-  const delay = scene === 'stall' ? 24 : scene === 'late' ? 8 : 0
+  // (Late, but there before the two overlap: the rebuilt taxi is bigger, and at eight ticks they already do.)
+  const delay = scene === 'stall' ? 24 : scene === 'late' ? 5 : 0
   const heading = crossing?.heading ?? scrape?.heading ?? (chain ? 0.225 : 0.229)
   const start = [x, rider.at[1] + (chain ? 1.5 : 0), z]
   const approach = crossing?.velocity ?? (scrape ? [scrape.vx, 0, scrape.vz] : null)
@@ -93,7 +97,7 @@ async function replay(hz, scene, scrape, fifo = false) {
   assert.ok(core.bodies_set_pose(rider.id, ...start, ...turnOf(sport, heading, 0), ...motion))
   ingest(core.bodies_flush())
   const alive = {
-    riding: rider,
+    riding: rider, struck, tune: { crashFeel: felt },
     where(t, source) {
       // A presentation pose can run ahead of the latest worker report. One
       // extra 5-cell advance between frames mimics the recorded speed outlier.
@@ -102,6 +106,7 @@ async function replay(hz, scene, scrape, fifo = false) {
       return t
     },
     async spawn(making) {
+      asked ??= tick
       if (delay) await new Promise(resolve => { finish = resolve })
       return spawn(making)
     },
@@ -116,8 +121,8 @@ async function replay(hz, scene, scrape, fifo = false) {
   const vehicles = new VehicleTable()
   const tc = createTrafficShared({
     alive, input: { held: () => false }, shocks: [], clock: () => tick * h,
-    onPlayerCollision: speed => { closing ??= speed },
-    onCrash: e => crashes.push([tick, e.thingId, e.carId, e.speed, e.woke]),
+    onPlayerCollision: speed => { closing ??= speed; costs.push([tick, speed]) },
+    onCrash: e => crashes.push([tick, e.thingId, e.carId, e.speed, e.woke, e.answered === true]),
   }, DEFAULT_STREET_PLACE_CONFIG, vehicles, { markSlotTaken() {} }, {
     wakesCoarseHero: () => true, isHuskModel: () => false, wakeParts: () => [],
     ownWheelsOf: () => undefined, hide() {}, show() {},
@@ -167,7 +172,7 @@ async function replay(hz, scene, scrape, fifo = false) {
     minZ = Math.min(minZ, rider.at[2] - z)
     if (tick === (chain ? 27 : 52)) dz = rider.at[2] - z
     if (tick % (120 / hz) === 0) {
-      if (finish && tick >= crashes[0][0] + delay) {
+      if (finish && tick >= asked + delay) {
         finish()
         finish = undefined
         await new Promise(setImmediate)
@@ -204,8 +209,12 @@ async function replay(hz, scene, scrape, fifo = false) {
     }
     priorVz = stepZ / h
   }
-  return { overlap, dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, speed: rider.state.horizontalSpeed }
+  return { overlap, dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, asked, costs, speed: rider.state.horizontalSpeed }
 }
+
+// One blow throws the car back. What comes after only holds the two apart: no faster than they close, and one cell of
+// clearance over two 30 Hz frames. (The rebuilt sport car is 27 cells wide, not 24, and needs some of it.)
+const thrownOnce = run => run.hits.length <= 1 && run.kicks.slice(1).every(([, id, vx, vy, vz]) => id === 1 && vy === 0 && Math.hypot(vx, vz) < 15)
 
 const results = []
 for (const hz of [30, 60, 120]) {
@@ -228,7 +237,8 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
       'only the closing component rebounds with the established 25% restitution')
     assert.ok(Math.abs(vx * nz - vz * nx) < 1e-6 && vy === 0, 'no tangential or vertical launch')
     assert.ok(run.minZ > -sport.wide / 2 && run.dz < free.dz, 'scrape deflects the car without throwing it clear of its own width')
-    assert.equal(run.kicks.length, 1)
+    assert.ok(thrownOnce(run) && run.hits.length === 1, 'thrown back once')
+    assert.ok(Math.abs(run.crashes[0][3] - 1.25 * run.closing) < 1e-6, 'a bus brushed at speed is as hard as it threw the car back, not as fast as they went (#2017)')
     assert.equal(run.crashes.length, 1, 'the bus cannot fling the rider into oncoming traffic')
     assert.ok(run.maxExtra < 0.001, 'all travel accounted for by the reported speed')
   }
@@ -236,6 +246,7 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
   for (const run of [chain, wake, late]) {
     assert.ok(run.kicks.every(k => k[1] !== 1), 'no street kick to the rider before or during a wake')
     assert.equal(run.hits.length, 0, 'damage belongs to the solver contact')
+    assert.ok(run.crashes.length > 0 && run.crashes.every(([, by, , , , answered]) => by === 1 && answered), 'of the cars that wake, only what the rider met is told, once it is met')
     assert.ok(run.impacts.some(([, a, b]) => a === 1 && b === 2), 'real rider/taxi impact')
     assert.ok(run.maxExtra < 2, 'no jump beyond the hull separation budget')
   }
@@ -247,19 +258,36 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
       'traffic joins the solver with its own incoming velocity')
     assert.ok(run.speed < free.speed, 'head-on collision slows the rider')
   }
-  assert.ok(late.kicks[0][0] - late.crashes[0][0] >= 8, 'delayed wake held over multiple presentation frames')
+  assert.ok(late.kicks[0][0] - late.asked >= 5, 'delayed wake held over multiple presentation frames')
+  // The crash is the solver's to tell (#2017): when the two touch, as hard as it was, and its cost goes by the same word.
+  for (const run of [wake, late]) {
+    const met = run.impacts.filter(([, a, b]) => (a === 1 && b === 2) || (a === 2 && b === 1)), worst = Math.max(...met.map(([, a, , , took]) => took[a === 1 ? 0 : 1]))
+    assert.equal(run.costs.length, 0, 'the street charges nothing for a car that the solver holds')
+    assert.equal(run.crashes.length, worst > 20 ? 1 : 0, `told once, if it was one (${worst})`)
+    for (const [tick, by, , speed, , answered] of run.crashes) {
+      assert.ok(by === 1 && answered && tick >= met[0][0] && speed <= worst, 'not before they touch, and no harder than it was')
+    }
+  }
   // At 200 ms even the coarse spawn is stalled. Only fresh travel into the
   // frozen face can be stopped, without building up a rebound from the depth.
   const brakes = stall.kicks.filter(k => k[1] === 1)
   const landed = stall.kicks.find(k => k[1] === 2)
   assert.ok(landed && brakes.length > 0 && brakes.every(([tick, , vx, vy, vz, speed]) =>
     tick < landed[0] && Math.hypot(vx, vz) <= speed + 1e-6 && vy === 0 && vx < 0 && Math.abs(vx * Math.sin(3.123) - vz * Math.cos(3.123)) < 1e-6))
+  assert.ok(stall.crashes.length === 1 && stall.costs.length === 1 && stall.crashes[0][0] === brakes[0][0] && !stall.crashes[0][5], 'stopped by a car that has not woken, the crash is told then')
+  assert.ok(Math.abs(stall.costs[0][1] - Math.hypot(brakes[0][2], brakes[0][4])) < 1e-6, 'and costs what it took')
   assert.ok(stall.minZ >= 0 && stall.maxExtra < 2, 'stalled wake cannot push the rider sideways or teleport it')
   assert.ok(chain.impacts.some(([, a, b]) => a === 2 && b === 3), 'taxi strikes the next car')
   assert.ok(chain.impacts.some(([, a, b]) => a === 1 && b === 4), 'rider reaches the next oncoming car')
 }
+{
+  // The tuner's old way, to compare: told and charged before the two have touched.
+  const run = await replay(60, 'wake', undefined, false, 0)
+  assert.ok(run.crashes[0][0] < run.impacts[0][0] && run.costs.length === 1, 'the old answers come ahead of the crash')
+}
 const offsets = results.map(({ street }) => street.dz)
-assert.ok(Math.max(...offsets) - Math.min(...offsets) < 1, 'scrape ends within one cell across frame rates')
+// (A slower page finds the bus up to one of its frames later.)
+assert.ok(Math.max(...offsets) - Math.min(...offsets) < results[0].street.closing / 30, 'scrape ends within what one 30 Hz frame closes, at every frame rate')
 
 // Maintain throttle or steer into the bus beyond the initial impact.
 const scrapes = [
@@ -286,7 +314,7 @@ for (const hz of [30, 60, 120]) {
 for (const hz of [30, 60, 120]) {
   for (const scene of ['bus', 'head-on', 'broadside']) {
     const run = await replay(hz, scene, undefined, true)
-    assert.equal(run.kicks.length, 1, `${hz} Hz ${scene}: no second kick from a pre-impact solver answer`)
+    assert.ok(thrownOnce(run), `${hz} Hz ${scene}: no second blow from a pre-impact solver answer`)
     const impulse = Math.hypot(...run.kicks[0].slice(2, 5))
     assert.ok(Math.abs(impulse - 1.25 * run.closing) < 1e-6, 'queued contact has 25% restitution')
   }

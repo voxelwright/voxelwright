@@ -60,6 +60,7 @@ import type { PhoneNotification, PhoneOS } from '../../../../engine/page/phone.t
 import type { Piece, Pieces } from '../../../../engine/page/pieces.ts'
 import type { Sound } from '../../../../engine/page/sound/sound.ts'
 import type { Street } from '../../../../engine/page/street-api.ts'
+import { crashOn } from '../../../../engine/page/living/blows.ts'
 import { STRUCK_ROAD_LOAD, type Born, type Struck } from '../../../../engine/page/told.ts'
 import { save } from '../../../../engine/page/save.ts'
 import { hasStoreInterior, rawShopToMeta, storefrontId } from '../../../../engine/page/storefront-layout.ts'
@@ -2466,8 +2467,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
         const w = opts.alive.where(rThing)
         for (let i = idx + 1; i < struck.length; i++) {
           const s = struck[i]
-          if ((s.a !== rThing.id && s.b !== rThing.id) || s.speed < 18) continue
-          if (playMs - lastImpactAt < 350) continue
+          if (s.a !== rThing.id && s.b !== rThing.id) continue
+          // Normal suspension travel reaches the box from below, even
+          // when it was the front corner that touched down first.
+          const road = !!(s.flags & STRUCK_ROAD_LOAD), tune = opts.alive.tune
+          // A crash shakes the food by what it took of the car (#2017). The core says which are more of the same one; by
+          // how fast two close nobody does, so there, and on the road, what comes soon after is let go.
+          const told = !road && tune.crashFeel >= 0.5, speedCells = road ? s.speed : crashOn(s, rThing.id, tune)
+          if (speedCells < 18 || (!told && playMs - lastImpactAt < 350)) continue
           lastImpactAt = playMs
           let localFwd = 0.6, localRight = 0, localUp = 0
           if (w) {
@@ -2478,12 +2485,9 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
             localRight = (dx * rx + dz * rz) / Math.max(4, rThing.size[2] * 0.5)
             localUp = dy / Math.max(4, rThing.size[1] * 0.5)
           }
-          // Normal suspension travel reaches the box from below, even
-          // when it was the front corner that touched down first.
-          const road = !!(s.flags & STRUCK_ROAD_LOAD)
           handleImpactReport(cargo.applyImpact(road
-            ? { localFwd: 0, localRight: 0, localUp: -1, speedCells: s.speed }
-            : { localFwd, localRight, localUp, speedCells: s.speed }))
+            ? { localFwd: 0, localRight: 0, localUp: -1, speedCells }
+            : { localFwd, localRight, localUp, speedCells }))
           changed = true
         }
       }

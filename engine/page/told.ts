@@ -82,6 +82,7 @@ export const SKIN_CLIP_TAG = 16
  * 128 vehicle `a` still feels a harder blow than this one, 256 the same for `b`. Things resting on each other are not told.
  * `took` is what the meeting did to the speed of each (cells a second, #2017): two things may close fast and touch by a
  * corner, and `speed` is then no measure of the blow. `way` is the way `a` was pushed, one long, and `b` the other way.
+ * Someone else's server from before these two sends ten words: there `took` is how fast they closed, and `way` nothing.
  */
 export const STRUCK_FIGURE_MASK = 24
 export const STRUCK_ROAD_LOAD = 32
@@ -92,6 +93,8 @@ export const STRUCK_AGAIN: readonly [number, number] = [128, 256]
 export interface Struck { a: number; b: number; at: [number, number, number]; speed: number; push: number; kindA: number; kindB: number; flags: number; took: [number, number]; way: [number, number, number] }
 
 const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20, WHEELS = 21
+/** What `STRUCK` was before `took` and `way` (#2017). */
+const STRUCK_SHORT = 10
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
@@ -101,7 +104,7 @@ const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CU
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
   const least = LEAST[tag] ?? 0
-  if (n < least) return false
+  if (n < least) return tag === STRUCK && n === STRUCK_SHORT
   if ((tag === EDIT || tag === EDIT_BOXES || tag === DISPLAY_CUT) && n === least) return false
   if (tag === SKIN_CLIP) {
     if (n > SKIN_CLIP_MAX_WORDS) return false
@@ -152,7 +155,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
     else if (tag === FIRE) told.fire = f.slice(at + 1, at + n)
     else if (tag === FLOW) told.water = words.slice(at, at + n)
     else if (tag === BURST) told.bursts.push({ at: [f[at], f[at + 1], f[at + 2]], radius: words[at + 3] })
-    else if (tag === STRUCK) told.struck.push({ a: words[at], b: words[at + 1], at: [f[at + 2], f[at + 3], f[at + 4]], speed: f[at + 5], push: f[at + 6], kindA: words[at + 7], kindB: words[at + 8], flags: words[at + 9], took: [f[at + 10], f[at + 11]], way: [f[at + 12], f[at + 13], f[at + 14]] })
+    else if (tag === STRUCK) told.struck.push({ a: words[at], b: words[at + 1], at: [f[at + 2], f[at + 3], f[at + 4]], speed: f[at + 5], push: f[at + 6], kindA: words[at + 7], kindB: words[at + 8], flags: words[at + 9], took: n === STRUCK_SHORT ? [f[at + 5], f[at + 5]] : [f[at + 10], f[at + 11]], way: n === STRUCK_SHORT ? [0, 0, 0] : [f[at + 12], f[at + 13], f[at + 14]] })
     else if (tag === LIVE) for (let k = at; k < at + n; k += 12) {
       // Flag 64 reuses vehicle frame words for speed and the road pulse. Keep the steering tuple
       // and the full quaternion of walkers and older senders intact.

@@ -152,7 +152,7 @@ pub struct Live {
     pub jolt: f32,
     pub(in crate::bodies) impact_cool: f32,
     /// The hardest blow lately, as what it took of the speed (cells a second), and the solver's step it came in.
-    blow: (f32, u64),
+    blows: [Blow; 4],
     pub brush: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
@@ -163,6 +163,11 @@ pub struct Live {
 }
 
 impl Live {
+    /// It feels no blow of before: it was put somewhere, put back, or repaired.
+    pub(super) fn forget_blows(&mut self) {
+        self.blows = Default::default();
+    }
+
     pub fn new() -> Live {
         Live {
             front: 0,
@@ -192,7 +197,7 @@ impl Live {
             was: [0.0; 3],
             jolt: 0.0,
             impact_cool: 0.0,
-            blow: (0.0, 0),
+            blows: [Blow::default(); 4],
             brush: 0.0,
             hull: None,
             given: [0.0; 3],
@@ -608,8 +613,32 @@ pub(super) const STRUCK_POST: u32 = 64;
 pub const STRUCK_AGAIN: [u32; 2] = [128, 256];
 /// How long a vehicle feels a blow, in steps (half a second), which fades evenly over it.
 const FELT_STEPS: f32 = 60.0;
-/// A blow this many times what a vehicle still feels of the last one is new. One crash often takes two or three steps.
+/// A blow is new at this many times what a vehicle still feels of the last one, from the same thing and the same way.
 const NEW_BLOW: f32 = 1.5;
+/// One crash often takes two or three steps, the second harder than the first: so soon after (in steps), it takes twice as
+/// much again to be new.
+const SPLIT_STEPS: u64 = 6;
+/// Another thing, or a push another way, is new from this share of what is still felt: the wall behind the car it clipped.
+const OTHER_BLOW: f32 = 0.5;
+/// Two faces of the standing world this far apart along the push (cells) are two things.
+const OTHER_FACE: f32 = 10.0;
+
+/// A blow a vehicle still feels: what it took (cells a second), at which step, from what (a body's id, 0 for the standing
+/// world), which way it was pushed, and where.
+#[derive(Clone, Copy, Default)]
+struct Blow {
+    hard: f32,
+    at: u64,
+    from: u32,
+    way: V,
+    on: V,
+}
+impl Blow {
+    /// What is left of it at step `now`.
+    fn left(&self, now: u64) -> f32 {
+        self.hard * (1.0 - now.saturating_sub(self.at) as f32 / FELT_STEPS).max(0.0)
+    }
+}
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -942,6 +971,7 @@ impl Bodies {
                 let live = b.live.as_mut().unwrap();
                 live.hurt = false;
                 live.wrecked = false;
+                live.forget_blows();
                 if let Some(hull) = &mut live.hull {
                     hull.clear_crush();
                 }
@@ -1583,7 +1613,7 @@ impl Bodies {
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
         live.impact_cool = 0.0;
-        live.blow = (0.0, 0);
+        live.forget_blows();
         // (A jump asked before it was put here was asked of where it stood then.)
         live.hop = false;
         if let Some(veh) = live.vehicle_mut() {
@@ -1774,17 +1804,32 @@ impl Bodies {
         true
     }
 
-    /// Whether a vehicle that loses `took` in a meeting still feels the last blow, so that this is more of the same crash:
-    /// a bounce, a rub, or a blow that took two steps. It is a new one at `NEW_BLOW` times what is left of the last.
-    pub(super) fn feels(&mut self, i: usize, took: f32) -> bool {
+    /// Whether a vehicle that loses `took` to `from` (a body's id, 0 for the standing world), pushed `way` at `on`, still
+    /// feels a blow that this is more of: a bounce, a rub, one that took two steps. From the same thing the same way it has
+    /// to be harder than what is left to be new. From something else, or another way, half as hard will do.
+    pub(super) fn feels(&mut self, i: usize, took: f32, from: u32, way: V, on: V) -> bool {
         let now = self.solver_step;
         let Some(live) = self.list[i].live.as_mut().filter(|l| l.rides()) else { return false };
-        let (hard, at) = live.blow;
-        let left = hard * (1.0 - now.saturating_sub(at) as f32 / FELT_STEPS).max(0.0);
-        if took > left {
-            live.blow = (took, now);
+        let same = |b: &Blow| {
+            b.from == from && dot(b.way, way) > 0.5 && (from != 0 || dot(sub(on, b.on), way).abs() < OTHER_FACE)
+        };
+        let again = live.blows.iter().any(|b| {
+            let soon = now.saturating_sub(b.at) < SPLIT_STEPS;
+            let new = match (same(b), soon) {
+                (true, true) => 2.0 * NEW_BLOW,
+                (true, false) | (false, true) => NEW_BLOW,
+                (false, false) => OTHER_BLOW,
+            };
+            took <= b.left(now) * new
+        });
+        // It takes the place of the last from there, or of the one least felt.
+        let slot = live.blows.iter().position(same).unwrap_or_else(|| {
+            (0..live.blows.len()).min_by(|&a, &b| live.blows[a].left(now).total_cmp(&live.blows[b].left(now))).unwrap()
+        });
+        if took > live.blows[slot].left(now) {
+            live.blows[slot] = Blow { hard: took, at: now, from, way, on };
         }
-        took <= left * NEW_BLOW
+        again
     }
 
     /// Of this step's touches, the hardest meetings are kept to be told (`STRUCK`) and vehicle crashes applied.
@@ -1862,8 +1907,10 @@ impl Bodies {
             });
             let mut flags = flags;
             if flags & 24 == 0 && !road {
-                for (side, i) in [a, b].into_iter().enumerate() {
-                    if i != NONE && self.feels(i, took[side]) {
+                let on = add(self.list[a].pos, self.touches[hardest].ra);
+                for (side, (i, other)) in [(a, b), (b, a)].into_iter().enumerate() {
+                    let from = if other == NONE { 0 } else { self.list[other].id };
+                    if i != NONE && self.feels(i, took[side], from, scale(way, [1.0, -1.0][side]), on) {
                         flags |= STRUCK_AGAIN[side];
                     }
                 }

@@ -135,6 +135,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const seen = new Map<number, { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; quiet: number }>()
   /** Until when a body struck stays quiet, and how hard it was struck: a blow harder than that is not lost in it. */
   const struckQuiet = new Map<number, { until: number; hard: number }>()
+  /** The same for two that met, whichever of them the core names first: a third that one of them meets next is heard. */
+  const pairQuiet = new Map<number, { until: number; hard: number }>()
   /** Living things (driven cars, people) by when the solver last told of them as alive: their meetings are heard from
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
@@ -645,11 +647,15 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         const isPerson = (s.flags & 24) !== 0 || !!(scene.person?.(s.a) || (s.b !== 0 && scene.person?.(s.b)))
         const felt = !isPerson && scene.crashFelt?.() !== false, hard = felt ? heardOf(s) : s.speed
         if (hard < (isPerson ? 22 : 16)) continue
-        const last = struckQuiet.get(s.a)
+        const pair = Math.min(s.a, s.b) * 0x4000000 + Math.max(s.a, s.b)
+        const last = felt ? pairQuiet.get(pair) : struckQuiet.get(s.a)
         if (last && now < last.until && (!felt || hard < 1.5 * last.hard)) continue
         const quiet = { until: now + (isPerson ? 0.22 : 0.14), hard }
-        struckQuiet.set(s.a, quiet)
-        if (s.b !== 0) struckQuiet.set(s.b, quiet)
+        if (felt) pairQuiet.set(pair, quiet)
+        else {
+          struckQuiet.set(s.a, quiet)
+          if (s.b !== 0) struckQuiet.set(s.b, quiet)
+        }
         if (isPerson) {
           // A person bumping into a car or wall gets a soft, muted body thud — never a ringing steel bell.
           const pf = Math.min(0.65, ((s.speed - 18) / 70) ** 0.85) * (0.9 + 0.2 * Math.random())
@@ -676,6 +682,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         count.blows++
       }
       if (struckQuiet.size > 256) struckQuiet.clear()
+      if (pairQuiet.size > 256) pairQuiet.clear()
       const blows: { at: [number, number, number]; hard: number; cells: number; kind: number }[] = []
       for (const m of told.moves) {
         if (now - (living.get(m.id) ?? -Infinity) < 2) { seen.delete(m.id); continue }

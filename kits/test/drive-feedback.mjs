@@ -28,6 +28,9 @@ globalThis.matchMedia = () => ({ matches: false, addEventListener() {}, removeEv
 globalThis.addEventListener = () => {}
 globalThis.innerWidth = 1280
 globalThis.innerHeight = 720
+// One clock for the world and for what listens to it, so that what is heard does not hang on how fast this runs.
+let clock = 0
+Object.defineProperty(globalThis, 'performance', { value: { now: () => clock * 1000 }, configurable: true })
 const { living } = await import('../vehicles/living/controller.ts')
 
 const core = openCore(), KMH = 0.36
@@ -38,9 +41,12 @@ const said = (more) => ({ age: 0, words: new Int32Array(0), bodies: 1, burning: 
  * Drives `car` from a standing start to `approach` km/h, then plays `script` ([frames, keys held] rows) through the page:
  * its keys in, its `drive` asks to the core, the core's answer back to it. A row for each frame.
  */
-const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], powertrain = 'combustion', script, during }) => {
-  const lab = createLab(core, boxes, { rain }), id = lab.spawn(car, at)
-  for (const low of cars) lab.spawn(car, low)
+const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], carsFirst = false, powertrain = 'combustion', script, during }) => {
+  clock += 60
+  const lab = createLab(core, boxes, { rain }), early = carsFirst ? cars : []
+  for (const low of early) lab.spawn(car, low)
+  const id = lab.spawn(car, at)
+  if (!carsFirst) for (const low of cars) lab.spawn(car, low)
   let s = lab.settle(id)
   let keys = [], row = null
   const asks = []
@@ -81,7 +87,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       s = lab.get(id)
       piece.pos = s.pos; piece.rot = s.rot
       row.struck.push(...structuredClone(told.struck))
-      context.currentTime += 1 / 60
+      context.currentTime += 1 / 60; clock += 1 / 60
       world.told(told, new Map())
       alive.heard(said({ step: 1 }), told)
     }
@@ -112,6 +118,9 @@ const CRASHES = {
   'into three parked cars': { cars: [parked(X), parked(X + 60), parked(X + 120)] },
   'rubbing along a wall': { boxes: [...WIDE_PAD, [1800, 8000, PAD_Y, PAD_Y + 30, Z + wide + 6, Z + wide + 16, 2]], script: [[8, ['KeyW', 'KeyD']], [150, ['KeyW']]] },
 }
+// Two things met one after the other, each a crash of its own, and one met in two steps of the solver, which is one.
+const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 8)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 6, 2]] } }
+Object.assign(CRASHES, CLIPPED)
 const crash = (name, felt, car = loadCar('saloon')) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt })
 /** The crashes a driver was told of: rumble, sparks and bangs, each [frame, how hard]. */
 const answers = (rows) => ({
@@ -266,11 +275,22 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   check(row.now.pulses.length >= 1 && row.now.pulses.length <= 3 && row.now.pulses.length < row.was.pulses.length, `a row of three cars is at most one jolt each (${row.now.pulses.length}, before ${row.was.pulses.length})`)
   check(hardest(rub.now.pulses) < 0.3, `rubbing along a wall is no crash (${hardest(rub.now.pulses).toFixed(2)} at most)`)
   for (const [name, { now: a }] of Object.entries(told)) {
+    if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
     const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))
     check(soonAfter.length === 0, `${name}: no second jolt within a quarter second, unless it is harder`)
   }
   const hill = [await play(saloon, { ...DRIVES.hill, felt: 0 }), await play(saloon, DRIVES.hill)].map((r) => answers(r.rows).pulses)
   check(hill[1].length <= 1 && hill[0].length > hill[1].length, `a landing is not a string of crashes (${hill[1].length}, before ${hill[0].length})`)
+
+  const twice = told['a car met in two steps'], both = told['a car clipped, then the wall behind it']
+  check(twice.now.pulses.length === 1 && twice.now.bangs.length === 1, `a car met in two steps of the solver is one jolt and one bang (${twice.now.pulses.length} and ${twice.now.bangs.length})`)
+  const hard2 = both.now.pulses.filter(([, hard]) => hard > 0.5)
+  check(hard2.length === 2 && hard2[1][0] - hard2[0][0] < 15 && hard2.every(([i]) => both.now.bangs.some(([j]) => j === i)), `a car clipped and the wall behind it are two (${both.now.pulses.map(([i, hard]) => `${hard.toFixed(2)} in frame ${i}`).join(', ')})`)
+  {
+    // A row of cars sounds the same whichever of them came into the world first.
+    const other = answers((await play(saloon, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES['into three parked cars'], carsFirst: true })).rows).bangs.map(([i]) => i), one = row.now.bangs.map(([i]) => i)
+    check(one.length > 1 && one.join() === other.join(), `a row of cars is heard car by car, in whatever order they were made (frames ${one}, ${other})`)
+  }
 
   // What it costs: the driver is hurt by what the car lost.
   const id = (r) => r.run.id, cost = (r, felt) => Math.max(...r.run.rows.map((f) => playerImpactSpeed(f.struck, id(r), 0, felt)))
@@ -278,7 +298,10 @@ console.log('A crash is answered once, as hard as what it took of the car:')
 
   // Which way: the ridden car is thrown back, the parked one ahead.
   const first = (r, who) => r.run.rows.flatMap((f) => f.struck).find((s) => blowTo(s, who) > 8), other = row.run.rows.flatMap((f) => f.struck).find((s) => s.a && s.b)
-  const back = pushOn(first(wall, id(wall)), id(wall), [1, 0]), ahead = pushOn(other, other.a === id(row) ? other.b : other.a, [1, 0])
+  const back = pushOn(first(wall, id(wall)), id(wall), [1, 0, 0], [0, 1, 0]), ahead = pushOn(other, other.a === id(row) ? other.b : other.a, [1, 0, 0], [0, 1, 0])
+  const roof = pushOn({ a: 1, b: 0, way: [0, 0, 1] }, 1, [1, 0, 0], [0, -1, 0]), wheels = pushOn({ a: 1, b: 0, way: [0, 0, 1] }, 1, [1, 0, 0], [0, 1, 0])
+  check(wheels[1] === 1 && roof[1] === -1, 'on its roof, a push to the right is a push to the left of who sits in it')
+  check(pushOn({ a: 1, b: 0, way: [0, 0, 0] }, 1, [1, 0, 0], [0, 1, 0]) === undefined, 'told by an old server without a way, it has none')
   check(back[0] < -0.8 && ahead[0] > 0.8, `the one that drove into it is pushed back (${back[0].toFixed(2)}), the one it hit ahead (${ahead[0].toFixed(2)})`)
 }
 {
