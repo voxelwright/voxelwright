@@ -71,7 +71,7 @@ export interface LivingOptions {
   rate?: () => number
   /** Driving visual FX: tire smoke, exhaust pops, persistent skidmarks, sparks, and weather/surface reads. */
   fx?: {
-    smoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
+    smoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number] | readonly [number, number, number, number]): void
     exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
     /** Velocity-scaled rain tire rooster-tail spray off a grounded tire on wet asphalt (#1567). */
     roosterTail?(at: readonly [number, number, number], carVel: readonly [number, number, number], rightAxis: readonly [number, number, number], speedKmh: number, rainWet: number): void

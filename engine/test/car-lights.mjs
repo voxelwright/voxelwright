@@ -102,14 +102,14 @@ function runCpuChecks() {
   const dayBrake = emitOnce({ dark: 0.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
   check(dayBrake.length === 2 && dayBrake[0].cr < 1.0, `daytime brake stays restrained (cr=${dayBrake[0]?.cr.toFixed(2)} < 1.0)`)
 
-  // Low-beam near-bumper scatter pool & restored forward diffuse power (cr >= 5.5), with moderated wet spec (<= 0.75) (#2096).
+  // Low-beam near-bumper scatter pool & restored forward diffuse power (cr >= 5.5), keeping dry spec=1.15 (wet sheen bounded by shared wetLightSpecScale) (#2096).
   const lowHeads = wetBrake.filter((l) => l.dx > 0)
   check(
-    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.93 && lowHeads[0].focus >= 0.95 && lowHeads[0].cr >= 5.5 && lowHeads[0].spec <= 0.75,
-    `low-beam diffuse power preserved with bounded wet spec (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)}, cr=${lowHeads[0]?.cr.toFixed(2)}, spec=${lowHeads[0]?.spec.toFixed(2)} <= 0.75)`,
+    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.93 && lowHeads[0].focus >= 0.95 && lowHeads[0].cr >= 5.5 && Math.abs(lowHeads[0].spec - 1.15) < 1e-4,
+    `low-beam diffuse & dry GGX spec preserved (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)}, cr=${lowHeads[0]?.cr.toFixed(2)}, spec=${lowHeads[0]?.spec.toFixed(2)})`,
   )
 
-  // (a2) WGSL wetLightSheen + localLightSpecBoost + compressLocalLightHdr soft-shoulder & twin-streak separation (#2096).
+  // (a2) WGSL wetLightSheen + localLightSpecBoost (dry) + wetLightSpecScale (wet parity) + compressLocalLightHdr (#2096).
   const pbrWgsl = localPbrGgxWgsl('')
   const extractBody = (src, fnName) => {
     const idx = src.indexOf(`fn ${fnName}(`)
@@ -124,9 +124,10 @@ function runCpuChecks() {
   }
   const sheenBody = extractBody(NIGHT_SURFACE_WGSL, 'wetLightSheen')
   const boostBody = extractBody(pbrWgsl, 'localLightSpecBoost')
+  const wetScaleBody = extractBody(pbrWgsl, 'wetLightSpecScale')
   const compBody = extractBody(pbrWgsl, 'compressLocalLightHdr')
-  check(Boolean(sheenBody && boostBody && compBody), 'extracted wetLightSheen, localLightSpecBoost & compressLocalLightHdr WGSL bodies')
-  if (sheenBody && boostBody && compBody) {
+  check(Boolean(sheenBody && boostBody && wetScaleBody && compBody), 'extracted wetLightSheen, localLightSpecBoost, wetLightSpecScale & compressLocalLightHdr WGSL bodies')
+  if (sheenBody && boostBody && wetScaleBody && compBody) {
     const wgslToJs = (body) => body
       .replace(/\/\/[^\n]*/g, '')
       .replace(/\blet\s+/g, 'const ')
@@ -147,11 +148,28 @@ function runCpuChecks() {
     const jsSheen = wgslToJs(sheenBody).replace(/back\s*-\s*L/g, 'sub3(back, L)')
     const evalSheen = new Function('back', 'side', 'L', 'ndh', 'wet', `${helpers}\n${jsSheen}`)
     const evalBoost = new Function('focus', `${helpers}\n${wgslToJs(boostBody)}`)
+    const evalWetScale = new Function('focus', `${helpers}\n${wgslToJs(wetScaleBody)}`)
     const jsComp = wgslToJs(compBody)
       .replace(/d\s*\/\s*\(([^;]+)\)/g, 'v3(d.r/($1), d.g/($1), d.b/($1))')
       .replace(/s\s*\/\s*\(([^;]+)\)/g, 'v3(s.r/($1), s.g/($1), s.b/($1))')
       .replace(/return\s+dOut\s*\+\s*sOut;/g, 'return v3(dOut.r+sOut.r, dOut.g+sOut.g, dOut.b+sOut.b);')
     const evalComp = new Function('diffRgb', 'specRgb', `${helpers}\n${jsComp}`)
+
+    // Dry GGX preservation & uniform/clustered/ReSTIR wet parity (#2096 review).
+    check(
+      Math.abs(evalBoost(0.0) - 1.0) < 1e-4 && Math.abs(evalBoost(1.0) - 1.25) < 1e-4,
+      `dry localLightSpecBoost preserved (focus=0 -> ${evalBoost(0.0).toFixed(2)}, focus=1 -> ${evalBoost(1.0).toFixed(2)})`,
+    )
+    const clusterLightsSrc = readFileSync(fileURLToPath(new URL('../page/march-shade/lights.ts', import.meta.url)), 'utf8')
+    const restirSrc = readFileSync(fileURLToPath(new URL('../page/restir-wgsl.ts', import.meta.url)), 'utf8')
+    check(
+      /ll_wetLightSpecScale\(l\.shape\.y\)/.test(evalWgsl) && /wetLightSpecScale\(l\.extra\.w\)/.test(clusterLightsSrc) && /wetLightSpecScale\(light\.extra\.w\)/.test(restirSrc) && evalWetScale(0.0) >= 1.40 && evalWetScale(1.0) <= 0.50,
+      `wetLightSpecScale shared across uniform/clustered/ReSTIR (tail=${evalWetScale(0.0).toFixed(2)} >= 1.40, head=${evalWetScale(1.0).toFixed(2)} <= 0.50)`,
+    )
+    check(
+      /\/\s*max\(sPeak,\s*1e-4\)/.test(compBody) && Number.isFinite(evalComp({ r: 0, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }).r),
+      'compressLocalLightHdr guards sPeak divisor with max(sPeak, 1e-4) (no WGSL select 0/0 NaN)',
+    )
 
     const norm3 = (v) => { const l = Math.hypot(v.x, v.y, v.z); return { x: v.x / l, y: v.y / l, z: v.z / l } }
     const reflectUp = (rd) => ({ x: rd.x, y: -rd.y, z: rd.z })
@@ -170,7 +188,7 @@ function runCpuChecks() {
       `wetLightSheen dry=0, soaked>2x damp & soft-shouldered peak (dry=${sDry}, damp=${sDamp.toFixed(4)}, soak=${sSoak.toFixed(4)}, peak=${sExactPeak.toFixed(3)} <= 0.78)`,
     )
 
-    // 16 m soaked asphalt twin headlights profile: bounded peak + clear dark valley between left & right streaks.
+    // 16 m soaked asphalt twin headlights profile (identical across uniform/clustered/ReSTIR): bounded peak + clear dark valley.
     const cam16 = { x: 0, y: 14, z: 160 }
     const heads16 = [{ x: -6.5, y: 7.5, z: 0 }, { x: 6.5, y: 7.5, z: 0 }]
     const sample16 = (x) => {
@@ -178,14 +196,14 @@ function runCpuChecks() {
       const rd = norm3({ x: p.x - cam16.x, y: p.y - cam16.y, z: p.z - cam16.z })
       const bk = reflectUp(rd), sd = sideOf(rd)
       let sr = 0, sg = 0, sb = 0
-      const boost = evalBoost(1.0)
+      const wScale = evalWetScale(1.0)
       for (const h of heads16) {
         const toL = { x: h.x - p.x, y: h.y - p.y, z: h.z - p.z }
         const d2 = toL.x * toL.x + toL.y * toL.y + toL.z * toL.z
         const att = (1 - (d2 / 1e6) ** 2) ** 2 / (1 + d2 / (82 * 82))
         const L = norm3(toL)
         const H = norm3({ x: L.x - rd.x, y: L.y - rd.y, z: L.z - rd.z })
-        const w = evalSheen(bk, sd, L, Math.max(H.y, 0), 0.9) * boost * att
+        const w = evalSheen(bk, sd, L, Math.max(H.y, 0), 0.9) * wScale * att
         sr += 5.78 * w; sg += 5.37 * w; sb += 4.74 * w
       }
       return evalComp({ r: 0, g: 0, b: 0 }, { r: sr, g: sg, b: sb })
@@ -194,8 +212,8 @@ function runCpuChecks() {
     const midValley = sample16(0.0)
     const valleyRatio = midValley.r / Math.max(peakL.r, 1e-6)
     check(
-      peakL.r > 0.65 && peakL.r <= 1.65 && valleyRatio <= 0.22,
-      `16m soaked twin headlights stay separated & unclipped (peakR=${peakL.r.toFixed(2)} in (0.65, 1.65], midR=${midValley.r.toFixed(2)}, valley/peak=${valleyRatio.toFixed(2)} <= 0.22)`,
+      peakL.r > 0.45 && peakL.r <= 1.35 && valleyRatio <= 0.22,
+      `16m soaked twin headlights stay separated & unclipped (peakR=${peakL.r.toFixed(2)} in (0.45, 1.35], midR=${midValley.r.toFixed(2)}, valley/peak=${valleyRatio.toFixed(2)} <= 0.22)`,
     )
 
     // Chromaticity-preserving specular compression: crimson keeps R > 2.5 & exact R/G=20 while white specular caps cleanly.
@@ -216,7 +234,7 @@ function runCpuChecks() {
   check(Boolean(helperBlock), 'living/frame.ts defines wetTireSmokeColor & wetTireSmokeLevel helpers')
   if (helperBlock) {
     const jsHelpers = helperBlock
-      .replace(/:\s*readonly\s*\[number,\s*number,\s*number\]/g, '')
+      .replace(/:\s*readonly\s*\[[^\]]+\](?:\s*\|\s*readonly\s*\[[^\]]+\])*/g, '')
       .replace(/:\s*(?:boolean|number)\b/g, '')
       .replace(/\bexport\s+/g, '')
     const { wetTireSmokeColor, wetTireSmokeLevel } = new Function(`${jsHelpers}\nreturn { wetTireSmokeColor, wetTireSmokeLevel };`)()
@@ -226,17 +244,21 @@ function runCpuChecks() {
     const wetBrakeCol = wetTireSmokeColor(true, false, true)
     const wetDriftCol = wetTireSmokeColor(true, true, true)
     check(
-      wetBrakeLvl <= 0.25 && wetCruiseLvl <= 0.13 && wetDriftLvl >= 0.75 && wetBrakeCol[0] <= 0.55 && wetDriftCol[0] >= 0.72,
-      `wet non-drift spray moderated (brake=${wetBrakeLvl.toFixed(2)} <= 0.25, cruise=${wetCruiseLvl.toFixed(2)} <= 0.13, col=[${wetBrakeCol.join(',')}]) while drift smoke stays strong (${wetDriftLvl.toFixed(2)} >= 0.75)`,
+      wetBrakeLvl <= 0.25 && wetCruiseLvl <= 0.13 && wetDriftLvl >= 0.75 && wetBrakeCol[0] <= 0.55 && wetBrakeCol[3] <= 0.50 && wetDriftCol[0] >= 0.72 && wetDriftCol.length === 3,
+      `wet non-drift spray moderated (brake=${wetBrakeLvl.toFixed(2)} <= 0.25, cruise=${wetCruiseLvl.toFixed(2)} <= 0.13, col=[${wetBrakeCol.join(',')}]) while drift smoke stays full 3-channel (${wetDriftLvl.toFixed(2)} >= 0.75)`,
     )
   }
-  const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
-  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\],\s*i\s*\*\s*4\)/)
-  const lowCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22 : 1
-  const driftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.85 : 0
   check(
-    Boolean(coverMatch) && lowCover <= 0.24 && driftCover >= 0.54,
-    `puffs.ts tireSmoke keeps low-intensity wet spray translucent (cover@0.22=${lowCover.toFixed(3)} <= 0.24) while preserving drift smoke (cover@0.85=${driftCover.toFixed(3)} >= 0.54)`,
+    /const effectiveSlip = wet && !drifting \? wheelSlip \* 0\.28 : wheelSlip/.test(frameSrc) && /if \(!f\.steers && effectiveSlip > 0\.13/.test(frameSrc),
+    'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (no lift on suppressed wet spray)',
+  )
+  const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
+  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
+  const dryDriftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.40 : 0
+  const wetSprayCover = coverMatch ? (Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22) * 0.42 : 1
+  check(
+    Boolean(coverMatch) && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
+    `puffs.ts tireSmoke keeps dry/drift cover intact (k=0.40 -> ${dryDriftCover.toFixed(3)}) while 4th-channel wet spray stays translucent (${wetSprayCover.toFixed(3)} <= 0.18)`,
   )
 
   // (b) Boost point light splits outboard left/right exhaustTips into twin side reflections, shifts center tips 1.5 cells aft, suppresses EV ([]), and keeps legacy fallback (null).

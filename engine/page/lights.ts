@@ -356,8 +356,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
           let specBoost = ll_localLightSpecBoost(l.shape.y) * specMul;
           specSum += rad * (brdf.specFactor * specBoost);
           ${opts.withWet ? `if (wet > 0.02) {
-            // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
-            specSum += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+            // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps (#2096: shared wet scale across uniform, clustered & ReSTIR).
+            specSum += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * ll_wetLightSpecScale(l.shape.y));
           }` : ''}
         }
       } else {
@@ -959,7 +959,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
         const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.92) : hi > 0.2 ? 0.88 : 0.78
         const focus = 1.0
-        const spec = hi > 0.2 ? 1.05 : 0.68
+        const spec = hi > 0.2 ? 1.45 : 1.15
 
         if (twin) {
           const sc = baseScore * (1.35 + hi * 0.35)

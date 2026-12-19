@@ -888,10 +888,16 @@ fn ${p}ggxMultiScatterComp(NdotV: f32, roughness: f32, f0: vec3f) -> vec3f {
   return vec3f(1.0) + f0 * kms;
 }
 
-// Unified wet-asphalt / focused-beam specular balance shared across uniform, clustered, and ReSTIR paths (#1492, #2096).
-// Keeps focused twin headlights (focus = 1) from clipping into a white bar on soaked asphalt while preserving rich crimson/lamp sheen (focus = 0).
+// Unified dry GGX specular balance shared across uniform, clustered, and ReSTIR paths (#1492).
 fn ${p}localLightSpecBoost(focus: f32) -> f32 {
-  return mix(1.05, 0.72, clamp(focus, 0.0, 1.0));
+  return mix(1.0, 1.25, clamp(focus, 0.0, 1.0));
+}
+
+// Unified wet-asphalt sheen scale shared across uniform, clustered, and ReSTIR paths (#2096).
+// Keeps focused twin headlights (focus = 1) from clipping into a white bar on soaked asphalt while boosting
+// saturated crimson taillights/brakes & streetlamps (focus = 0) consistently across all three lighting paths.
+fn ${p}wetLightSpecScale(focus: f32) -> f32 {
+  return mix(1.45, 0.46, clamp(focus, 0.0, 1.0));
 }
 
 // Unified smooth windowed inverse-square attenuation matching lights.ts dHalf^2 radiance calibration:
@@ -1006,7 +1012,7 @@ fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let dPeak = max(d.r, max(d.g, d.b));
   let sPeak = max(s.r, max(s.g, s.b));
   let sMin = min(s.r, min(s.g, s.b));
-  let sSat = select(0.0, (sPeak - sMin) / sPeak, sPeak > 1e-4);
+  let sSat = select(0.0, (sPeak - sMin) / max(sPeak, 1e-4), sPeak > 1e-4);
   let sKnee = mix(1.05, 1.80, sSat);
   let sSlope = mix(0.48, 0.14, sSat);
   let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);

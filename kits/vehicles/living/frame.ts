@@ -48,13 +48,13 @@ const EXIT_GIVE_UP_SECONDS = EXIT_BRAKE_SECONDS + 2
 /** Slower than this (cells a second) the handbrake finishes the stop. */
 const EXIT_HANDBRAKE_SPEED = 10
 
-const WET_SPRAY_COL: readonly [number, number, number] = [0.46, 0.52, 0.58]
+const WET_SPRAY_COL: readonly [number, number, number, number] = [0.46, 0.52, 0.58, 0.42]
 const WET_DRIFT_COL: readonly [number, number, number] = [0.76, 0.83, 0.90]
 const DRY_PAVED_COL: readonly [number, number, number] = [0.86, 0.87, 0.90]
 const DIRT_DUST_COL: readonly [number, number, number] = [0.64, 0.52, 0.36]
 
-/** Zero-GC tire smoke/spray colour: darker translucent mist for wet non-drift braking so rear road crimson reflections stay clear (#2096). */
-export function wetTireSmokeColor(wet: boolean, drifting: boolean, paved: boolean): readonly [number, number, number] {
+/** Zero-GC tire smoke/spray colour: darker translucent mist (4th component alphaScale=0.42) for wet non-drift braking so rear road crimson reflections stay clear (#2096). */
+export function wetTireSmokeColor(wet: boolean, drifting: boolean, paved: boolean): readonly [number, number, number] | readonly [number, number, number, number] {
   return wet ? (drifting ? WET_DRIFT_COL : WET_SPRAY_COL) : paved ? DRY_PAVED_COL : DIRT_DUST_COL
 }
 
@@ -652,8 +652,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             else ls.o.fx.rubberLift?.(i)
             // Spray and dust come off the rear wheels only, as they did; wet non-drift spray stays subtle so crimson brake reflections remain clear (#2096).
             const puffLevel = wetTireSmokeLevel(wet, drifting, paved, wheelSlip, horizSpeed, Boolean(tyres && f.steers && !f.drives))
-            // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
-            if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
+            // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet brake spray does not lift the camera (#2096).
+            const effectiveSlip = wet && !drifting ? wheelSlip * 0.28 : wheelSlip
+            if (!f.steers && effectiveSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, effectiveSlip)
             if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).
             if (emitSmoke && drifting && wheelSlip > 0.22 && footIdx === firstRear) {
