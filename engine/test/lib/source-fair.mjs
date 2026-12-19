@@ -115,6 +115,35 @@ try {
   const uTamperIter = structuredClone(uGlb.json)
   uTamperIter.asset.extras.voxelwrightFair.fair.graph.iterations++
   assert.throws(() => verifiedFair(uTamperIter, uGlb.bin, 4595), /damaged/)
+  // Contradictory unified marks (even with freshly recomputed digests) must be rejected.
+  for (const patch of [{ continuous: true }, { darkVertices: 4 }]) {
+    const badMark = { ...uMark, ...patch }
+    delete badMark.digest
+    const resig = parseGlb(writeGlb(uGlb.json, uGlb.bin, new Map(), badMark))
+    assert.throws(() => verifiedFair(resig.json, resig.bin, 4595), /damaged/)
+  }
+  // Rotated-pose fixture (car length along Z instead of X so wasmBakePose rotates 90° around Y):
+  // verify unified fairing converts formerly dark vertices back to GLB-local normal coordinates.
+  {
+    const rot = parseGlb(raw)
+    const rPos = bodyData(rot.json, rot.bin).local
+    const rNrm = bodyData(rot.json, rot.bin).normalsLocal
+    // Swap X and Z (90° rotation about Y: x' = -z, z' = x) on both positions and normals.
+    const posRot = new Float32Array(rPos.length), nrmRot = new Float32Array(rNrm.length)
+    for (let i = 0; i < rPos.length; i += 3) {
+      posRot[i] = -rPos[i + 2]; posRot[i + 1] = rPos[i + 1]; posRot[i + 2] = rPos[i]
+      // Set explicit local +Z normal on every vertex (including the 4 dark vertices) so posed normal points along ±X.
+      nrmRot[i] = 0; nrmRot[i + 1] = 0; nrmRot[i + 2] = 1
+    }
+    const rotBytes = writeGlb(rot.json, rot.bin, new Map([[0, posRot], [1, nrmRot]]))
+    const { bytes: uRotBytes } = await fairSourceGlb({ glbBytes: rotBytes, lengthMm: 4595, pose: sourcePose({ long: 184 }), unified: true })
+    const outRotNrm = bodyData(parseGlb(uRotBytes).json, parseGlb(uRotBytes).bin).normalsLocal
+    // Every vertex (including formerly dark vertices 0..3) must remain aligned with local +Z, not stuck in posed ±X.
+    for (let i = 0; i < outRotNrm.length; i += 3) {
+      assert.ok(outRotNrm[i + 2] > 0.99 && Math.abs(outRotNrm[i]) < 0.05,
+        `vertex ${i / 3} normal failed GLB-local round-trip: [${outRotNrm.subarray(i, i + 3)}]`)
+    }
+  }
   assert.throws(() => cli('factory/programs/fair.mjs', input, unified, '4595', '--unified', '--continuous'))
   console.log('ok  combined, unified and standalone CLI, metadata, unchanged positions, malformed meshes')
 } finally { rmSync(dir, { recursive: true, force: true }) }

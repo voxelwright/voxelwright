@@ -137,6 +137,8 @@ export function verifiedFair(json, bin, lengthMm) {
   const expectedFair = mark.unified === true ? SOURCE_FAIR_UNIFIED : SOURCE_FAIR_DEFAULTS
   if (expected !== digest || mark.version !== FAIR_VERSION || mark.lengthMm !== lengthMm ||
       (mark.unified !== undefined && mark.unified !== true) ||
+      (mark.continuous !== undefined && mark.continuous !== true) ||
+      (mark.unified === true && (mark.continuous === true || mark.darkVertices !== 0)) ||
       JSON.stringify(mark.fair) !== JSON.stringify(expectedFair)) throw new Error('stale or damaged combined fairing, rerun fair from the raw mesh')
   return mark
 }
