@@ -229,6 +229,10 @@ impl Body {
     pub(crate) fn rouse(&mut self) {
         if self.asleep {
             self.prev_pose = None;
+            // What a car was told before it slept is over, however long that was: no step counted it.
+            if let Some(live) = self.live.as_mut().filter(|l| l.vehicle().is_some()) {
+                live.heard = super::living::HOLD;
+            }
         }
         self.asleep = false;
         self.still = 0.0;

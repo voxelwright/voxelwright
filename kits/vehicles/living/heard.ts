@@ -16,6 +16,7 @@ import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONTS, cachedOutsideAir, controlsOf, kindsOf, turned, type Fine, type Living, type Thing } from "../../../engine/page/living/types.ts"
 import { BLOW_FROM, blowForce, blowTo, pushOn } from "../../../engine/page/living/blows.ts"
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
+import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
@@ -628,7 +629,11 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const id = ls.riding.id
         let spoke = false
         for (const w of told.wheels ?? []) if (w.id === id) { hearTyres(ls.tyres, w.words); spoke = true }
-        if (!spoke && answer.step && !told.live.some((l) => l.id === id)) restTyres(ls.tyres)
+        const asleep = !spoke && answer.step && !told.live.some((l) => l.id === id)
+        if (asleep) restTyres(ls.tyres)
+        // The tyres are told with every answer that moved it, here or in a shared world. One that moved nothing (slow motion) says nothing of a scrape either.
+        // Once it says nothing for long (a pilot has the wheel, a shared world has gone quiet), what it said last is over (frame.ts).
+        if (spoke || asleep) { hearScrape(ls.scrape, told.scrapes, id); ls.unheard = asleep ? -Infinity : 0 }
       }
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)

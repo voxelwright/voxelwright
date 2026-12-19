@@ -2762,6 +2762,329 @@ fn a_meeting_tells_what_it_took_of_each_side_and_which_way() {
     }
 }
 
+/// A car someone drives tells of its body rubbing along a wall in every answer while it does, and of nothing on the open
+/// road. One that nobody drives tells nothing, and one put down elsewhere has nothing left to tell (#2017).
+#[test]
+fn a_body_that_rubs_along_a_wall_is_told_while_it_does() {
+    let drive_by = |wall: bool, driven: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        if !driven {
+            bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().driven = false;
+        }
+        if wall {
+            let side = low[2] + 18 + 2;
+            let cells: Vec<Run> = (2400..2425).flat_map(|y| (side..side + 5).map(move |z| Run {
+                x0: low[0] - 60, x1: low[0] + 900, y, z, kind: kind(STEEL, OWN),
+            })).collect();
+            bodies.ground.push(Edit::Runs(cells), false, None);
+        }
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.vel = [150.0, 0.0, 25.0];
+        let mut told = Vec::new();
+        for i in 0..60 {
+            if driven { bodies.drive(id, 0.6, 0.25, 0.0, false, false); }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let found = records(&bodies.out, SCRAPE);
+            assert!(found.len() <= 1 && found.iter().all(|r| r.len() == SCRAPE_WORDS && r[0] == id));
+            told.extend(found.iter().map(|r| (i, f32::from_bits(r[4]), f32::from_bits(r[5]), material(r[6] as Kind))));
+        }
+        (bodies, id, low, told)
+    };
+    let (mut bodies, id, low, told) = drive_by(true, true);
+    eprintln!("rubbing along steel: {} answers of 60, {:.0?}", told.len(), &told[..told.len().min(6)]);
+    assert!(told.len() >= 20, "told while it rubs: {} answers", told.len());
+    assert!(told.iter().all(|&(_, slid, drag, on)| (RUBS_FROM..200.0).contains(&slid) && drag > 0.0 && on == STEEL), "{told:.0?}");
+    bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().rub = Rub { at: [0.0; 3], slid: 90.0, drag: 9.0, kind: 1 };
+    bodies.place(id, [low[0] as f32 + 2000.0, 2404.0, low[2] as f32], [0.0, 0.0, 0.0, 1.0]);
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    assert!(records(&bodies.out, SCRAPE).is_empty(), "put down elsewhere, it has nothing left to tell");
+    assert!(drive_by(false, true).3.is_empty(), "nothing on the open road");
+    assert!(drive_by(true, false).3.is_empty(), "nothing of a car that nobody drives");
+}
+
+/// The cars that `out` tells a scrape of, each with its own seven words.
+fn scrapes(out: &[u32]) -> Vec<Vec<u32>> {
+    records(out, SCRAPE).iter().flat_map(|r| r.chunks(SCRAPE_WORDS).map(<[u32]>::to_vec).collect::<Vec<_>>()).collect()
+}
+
+/// What a car tells of its body rubbing while it goes `for_` frames on from where it is, as someone drives it or not:
+/// how fast it slid, the drag and the kind, for each answer that tells one.
+fn rubbed(bodies: &mut Bodies, id: u32, for_: usize, orders: Option<[f32; 3]>) -> Vec<(usize, f32, f32, Kind)> {
+    let mut told = Vec::new();
+    for i in 0..for_ {
+        if let Some([go, turn, rise]) = orders { bodies.drive(id, go, turn, rise, false, false); }
+        bodies.out.clear();
+        bodies.advance(1.0 / 60.0);
+        told.extend(scrapes(&bodies.out).iter().filter(|r| r[0] == id).map(|r| (i, f32::from_bits(r[4]), f32::from_bits(r[5]), r[6] as Kind)));
+    }
+    told
+}
+
+/// What a car stands on, drives over or knocks aside is no scrape: a landing that takes its belly to the road, a kerb
+/// crossed or run along, something loose. On its roof, its side or its nose it does scrape along the road (#2017).
+#[test]
+fn a_landing_a_kerb_and_a_loose_thing_are_no_scrape() {
+    let going = |fall: f32, vel: V, boxes: &[([i32; 2], [i32; 2], [i32; 2])], rot: Q, up: f32| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let cells: Vec<Run> = boxes.iter().flat_map(|&(x, y, z)| (y[0]..y[1]).flat_map(move |y| (z[0]..z[1]).map(move |z| Run {
+            x0: low[0] + x[0], x1: low[0] + x[1], y: 2400 + y, z: low[2] + z, kind: kind(STEEL, OWN),
+        }))).collect();
+        if !cells.is_empty() { bodies.ground.push(Edit::Runs(cells), false, None); }
+        bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.pos[1] += up;
+        (b.vel, b.rot) = ([vel[0], vel[1] - fall, vel[2]], rot);
+        let told = rubbed(&mut bodies, id, 60, Some([0.3, 0.0, 0.0]));
+        (told, bodies.list.iter().find(|b| b.id == id).unwrap().live.as_ref().unwrap().wrecked)
+    };
+    const UP: Q = [0.0, 0.0, 0.0, 1.0];
+    let (flat, _) = going(110.0, [150.0, 0.0, 0.0], &[], UP, 8.0);
+    assert!(flat.is_empty(), "a hard flat landing: {flat:.0?}");
+    for speed in [40.0, 80.0, 150.0] {
+        let (over, _) = going(0.0, [speed, 0.0, 0.0], &[([60, 300], [0, 2], [-200, 200])], UP, 0.0);
+        assert!(over.is_empty(), "over a kerb at {speed}: {over:.0?}");
+        let (along, _) = going(0.0, [speed, 0.0, 12.0], &[([-60, 900], [0, 2], [20, 60])], UP, 0.0);
+        assert!(along.is_empty(), "along a kerb at {speed}: {along:.0?}");
+    }
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    let (roof, _) = going(0.0, [150.0, 0.0, 0.0], &[], [1.0, 0.0, 0.0, 0.0], 3.0);
+    let (side, _) = going(0.0, [150.0, 0.0, 0.0], &[], [half, 0.0, 0.0, half], 6.0);
+    let dive = 1.2f32;
+    let (nose, _) = going(0.0, [60.0, 0.0, 0.0], &[], [0.0, 0.0, -(dive * 0.5).sin(), (dive * 0.5).cos()], 20.0);
+    assert!(roof.len() > 10 && side.len() > 10, "on its roof {} answers, on its side {}", roof.len(), side.len());
+    assert!(!nose.is_empty(), "on its nose");
+
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let ball = bodies.next;
+    bodies.next += 1;
+    bodies.list.push(Body::new(ball, vec![kind(STEEL, OWN); 512], [8, 8, 8], [low[0] + 40, 2400, low[2] + 17]).seat(bodies.origin));
+    bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [150.0, 0.0, 0.0];
+    let was = spot(&bodies, ball);
+    let loose = rubbed(&mut bodies, id, 60, Some([0.3, 0.0, 0.0]));
+    let moved = sub(spot(&bodies, ball), was);
+    assert!(dot(moved, moved) > 25.0, "it met the block");
+    assert!(loose.is_empty(), "past a loose block: {loose:.0?}");
+}
+
+/// A wreck tells no scrape, nor does a car that nobody has steered for a second. What it rubs on is the stuff at the
+/// touch, told without making any of the world. Between two cars it tells of both (#2017).
+#[test]
+fn a_scrape_is_the_drivers_and_is_told_whole() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let side = low[2] + 18 + 2;
+    let wall: Vec<Run> = (2400..2425).flat_map(|y| (side..side + 5).map(move |z| Run {
+        x0: low[0] - 60, x1: low[0] + 3000, y, z, kind: kind(BRICK, OWN),
+    })).collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+    let push = |bodies: &mut Bodies| {
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.vel = [150.0, 0.0, 25.0];
+    };
+    // Eased on to it, with no blow (a blow does make the sector that it asks about, and so does a car that goes fast
+    // enough to plough). Told or not, the same of the world is made.
+    let ease = |bodies: &mut Bodies, driven: bool| {
+        let (mut told, mut blows) = (Vec::new(), 0);
+        push(bodies);
+        bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [30.0, 0.0, 6.0];
+        for _ in 0..60 {
+            bodies.drive(id, 0.1, 0.1, 0.0, false, false);
+            bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().driven = driven;
+            told.extend(rubbed(bodies, id, 1, None));
+            blows += records(&bodies.out, STRUCK).len();
+        }
+        (told, blows, bodies.ground.kept.len())
+    };
+    let (untold, blows, made) = ease(&mut bodies, false);
+    assert_eq!((untold.len(), blows), (0, 0));
+    let (told, blows, now) = ease(&mut bodies, true);
+    assert!(told.len() > 10 && told.iter().all(|t| material(t.3) == BRICK), "{told:.0?}");
+    assert_eq!((blows, now), (0, made), "asking what the wall is made of makes no sector of it");
+    let quiet = {
+        for _ in 0..6 { push(&mut bodies); rubbed(&mut bodies, id, 12, None); }
+        push(&mut bodies);
+        rubbed(&mut bodies, id, 20, None)
+    };
+    assert!(quiet.is_empty(), "nobody has steered it for a second: {quiet:.0?}");
+    push(&mut bodies);
+    assert!(!rubbed(&mut bodies, id, 20, Some([0.6, 0.25, 0.0])).is_empty(), "steered again, it tells again");
+    bodies.living(id).unwrap().live.as_mut().unwrap().wrecked = true;
+    push(&mut bodies);
+    let wreck = rubbed(&mut bodies, id, 20, Some([0.6, 0.25, 0.0]));
+    assert!(wreck.is_empty(), "a wreck: {wreck:.0?}");
+
+    // Three cars abreast, held together, the middle one faster: it rubs on both, and tells what both take of it.
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let ids = [0, 1, 2].map(|i| fleet(&mut bodies, "prius", [low[0], low[1], low[2] + i * 19]));
+    run(&mut bodies, 1.0, ids[1], [0.0; 3]);
+    let mut most = [0.0f32; 3];
+    for _ in 0..40 {
+        for (id, (go, in_)) in ids.into_iter().zip([(100.0, 12.0), (200.0, 0.0), (100.0, -12.0)]) {
+            bodies.drive(id, 0.3, 0.0, 0.0, false, false);
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [go, b.vel[1], in_];
+        }
+        bodies.out.clear();
+        bodies.advance(STEP);
+        let told = scrapes(&bodies.out);
+        let of = ids.map(|id| told.iter().find(|r| r[0] == id).map_or(0.0, |r| f32::from_bits(r[5])));
+        if of[0] > 5.0 && of[2] > 5.0 { most = of; break; }
+    }
+    assert!(most[0] > 5.0, "they rub on each other");
+    assert!((most[1] - most[0] - most[2]).abs() < 0.02 * most[1], "the middle one tells of both: {most:.1?}");
+}
+
+/// A kart is so low that a wall touches it no higher than a kerb touches others. Along the wall it scrapes, and along the
+/// kerb it does not (#2017).
+#[test]
+fn a_low_car_scrapes_along_a_wall_and_not_along_a_kerb() {
+    let beside = |high: i32| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        // A floor pan one cell high as wide as its wheels, and a narrow seat on it no higher than that again.
+        let size = [20, 2, 14];
+        let mut cells = vec![0; size[0] * size[1] * size[2]];
+        for y in 0..size[1] {
+            for z in if y < 1 { 0..size[2] } else { 5..9 } {
+                for x in if y < 1 { 0..size[0] } else { 6..14 } {
+                    cells[x + size[0] * (z + size[2] * y)] = kind(STEEL, OWN);
+                }
+            }
+        }
+        let id = bodies.spawn(cells, size, [low[0], 2401, low[2]], false);
+        let mut numbers = vec![0.0, 1.2, 80.0, 400.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0];
+        for (x, z, front) in [(3.0, 1.0, 0.0), (3.0, 13.0, 0.0), (17.0, 1.0, 1.0), (17.0, 13.0, 1.0)] {
+            numbers.extend([x, 1.5, z, 3.0, front, 1.0 - front]);
+        }
+        assert!(bodies.motor(id, &numbers));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let side = low[2] + size[2] as i32 + 1;
+        let runs = (2400..2400 + high).flat_map(|y| (side..side + 20).map(move |z| Run { x0: 0, x1: 3000, y, z, kind: kind(STEEL, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let mut told = 0;
+        for _ in 0..60 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [50.0, b.vel[1], 14.0];
+            told += rubbed(&mut bodies, id, 1, Some([0.0; 3])).len();
+        }
+        told
+    };
+    let (wall, kerb) = (beside(30), beside(2));
+    eprintln!("told in {wall} of 60 frames along a wall, {kerb} along a kerb");
+    assert!(wall > 40 && kerb == 0, "told in {wall} of 60 frames along a wall, and in {kerb} along a kerb");
+}
+
+/// Left and asleep, a car is nobody's, however long ago that was: no step counts it while all the world sleeps (#2017).
+#[test]
+fn a_car_left_to_sleep_tells_no_scrape_when_it_is_knocked() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    let runs = (2400..2430).flat_map(|y| (low[2] + 22..low[2] + 30).map(move |z| Run { x0: 0, x1: 3000, y, z, kind: kind(STEEL, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    run(&mut bodies, 4.0, id, [0.0; 3]);
+    let b = the(&bodies, id);
+    assert!(b.asleep, "it sleeps: {:?} {:?} quiet {} at {:?}", b.vel, b.spin, b.live.as_ref().unwrap().quiet, spot(&bodies, id));
+    bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+    assert!(the(&bodies, id).asleep, "and the last word of who drove it does not wake it");
+    let knock = |bodies: &mut Bodies| assert!(bodies.kick(id, [140.0, 0.0, 30.0]));
+    knock(&mut bodies);
+    let left = rubbed(&mut bodies, id, 40, None);
+    assert!(left.is_empty(), "knocked along a wall with nobody in it: {left:.0?}");
+    knock(&mut bodies);
+    assert!(!rubbed(&mut bodies, id, 40, Some([0.0; 3])).is_empty(), "(with someone in it, it scrapes)");
+    // Whoever gets in and goes is heard from the first step.
+    run(&mut bodies, 12.0, id, [0.0; 3]);
+    assert!(the(&bodies, id).asleep);
+    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+    assert!(!the(&bodies, id).asleep && the(&bodies, id).live.as_ref().unwrap().heard == 0.0, "told to go, it wakes and goes");
+}
+
+/// The stuff of a house's wall that nobody has edited: the town's houses are known by the sector (#2017).
+#[test]
+fn a_wall_is_of_the_stuff_it_is_of() {
+    let mut whole = Bodies::new();
+    let mut panes = 0;
+    for (x, y, z) in (160..224).step_by(2).flat_map(|x| (90..104).step_by(2).flat_map(move |y| (4930..4975).map(move |z| (x, y, z)))) {
+        let k = whole.ground.kind(x, y, z);
+        if k != 0 && y > city::ground(x, z) {
+            panes += usize::from(material(k) == crate::kinds::GLASS);
+            assert_eq!(super::surface::wall_kind_at(&mut whole.ground, [x, y, z]), k, "at {x} {y} {z}");
+            if panes % 50 == 1 {
+                // (Asked cold, with nothing made before.)
+                assert_eq!(super::surface::wall_kind_at(&mut Bodies::new().ground, [x, y, z]), k, "at {x} {y} {z}, cold");
+            }
+        }
+    }
+    assert!(panes > 50, "there is glass there: {panes} cells");
+}
+
+/// A car told what it rubs on is told the stuff of the place, not what most of the other is made of (#2017). `in_` is how
+/// many cells its side lies in from its hull.
+#[test]
+fn a_scrape_names_the_stuff_it_meets() {
+    for in_ in [0, 2] {
+        names_the_stuff(in_);
+    }
+}
+
+fn names_the_stuff(in_: usize) {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let ids = [0, 1].map(|i| fleet(&mut bodies, "prius", [low[0], low[1], low[2] + i * 19]));
+    run(&mut bodies, 1.0, ids[1], [0.0; 3]);
+    // The side that each shows the other is of wood, and the rest of it what it was.
+    for (id, face) in ids.into_iter().zip([usize::MAX, 0]) {
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        for y in 0..b.size[1] {
+            for x in 0..b.size[0] {
+                let row: Vec<usize> = (0..b.size[2]).map(|z| b.at(x, y, z)).filter(|&i| b.cells[i] != 0).collect();
+                if row.len() <= in_ { continue }
+                for d in 0..=in_ {
+                    let i = if face == 0 { row[d] } else { row[row.len() - 1 - d] };
+                    b.cells[i] = if d < in_ { 0 } else { kind(WOOD, OWN) };
+                }
+            }
+        }
+        assert_ne!(material(b.stuff as Kind), WOOD, "most of it is something else");
+    }
+    let mut kinds = [None; 2];
+    for _ in 0..40 {
+        for (id, (go, in_)) in ids.into_iter().zip([(100.0, 12.0), (200.0, -12.0)]) {
+            bodies.drive(id, 0.3, 0.0, 0.0, false, false);
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [go, b.vel[1], in_];
+        }
+        bodies.out.clear();
+        bodies.advance(STEP);
+        for r in scrapes(&bodies.out) {
+            kinds[usize::from(r[0] != ids[0])] = Some(material(r[6] as Kind));
+        }
+    }
+    assert_eq!(kinds, [Some(WOOD); 2], "each tells what is at the touch, {in_} cells in");
+}
+
 /// A blow is felt for half a second, less and less. From the same thing the same way only a much harder one is new, and
 /// from something else or another way half of it is enough (#2017). A car put back, put elsewhere or repaired feels none.
 #[test]
