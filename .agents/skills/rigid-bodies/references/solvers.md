@@ -114,6 +114,8 @@ its contacts carry its surface's velocity (`WorldContact::put_out`), and the way
 a bone's velocity from how far it was put, so a deep contact resolved in one substep is a launch. The velocity pass
 therefore takes back what the correction alone gave (`WorldContact::left`), and a bone squeezed between a car and the
 world gives way into the car (`settle_contacts`): pressed into the road, it was kicked up as it came out from under.
+A car's step may leave its nose in a wall. A cell that is both is the world's, and the car's side of a wall counts as a
+way out of it, or somebody held there comes out on the wall's far side.
 Judge a change over a spread of cars, places and grades with
 `cargo test run_down_by_the_fleet -- --ignored --nocapture` (1,080 starts): one case tells nothing, the outcome turns on
 a tenth of a cell.

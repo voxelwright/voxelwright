@@ -629,7 +629,7 @@ impl Ragdoll {
     }
 
     /// The same where some of what is solid moves: `going` says how fast the surface of a solid voxel goes, `None` for
-    /// the world itself.
+    /// the world itself, and for a voxel the world and something moving are both in.
     pub fn step_substep_among<F, G>(&mut self, h: f32, mut solid: F, mut going: G)
     where
         F: FnMut([i32; 3]) -> bool,
