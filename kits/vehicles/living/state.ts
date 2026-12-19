@@ -132,7 +132,7 @@ export interface LivingShared {
   waiting: { making: Making; done: (thing: Thing) => void }[]
   struck: Struck[]
   riding: Thing | null
-  /** The car the player got out of as it went, and how long it has stood still since (seconds). */
+  /** The car the player got out of as it went, and how long it has stood still since (the solver's seconds). */
   left: Thing | null
   leftStill: number
   near: Thing | null

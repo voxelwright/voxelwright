@@ -814,7 +814,7 @@ export function living(o: LivingOptions): Living {
     view(false, undefined, true)
     ls.riding = thing?.alive ? thing : null
     if (was !== ls.riding) {
-      ls.left = !ls.riding && was && (was.controls ?? 'drive') === 'drive' ? was : null
+      ls.left = !ls.riding && !o.world && was && (was.controls ?? 'drive') === 'drive' ? was : null
       ls.leftStill = 0
       ls.roadPulse = 0
       o.input.rumble?.(null)
@@ -1107,7 +1107,7 @@ export function living(o: LivingOptions): Living {
     place: placeThing,
     ...heardApi,
     ...frameApi,
-    forget() { flip.reset(); ls.left = null; heardApi.forget() },
+    forget() { flip.reset(); heardApi.forget() },
     frame(dt) { flip.frame(dt); return frameApi.frame(dt) },
   }
 }

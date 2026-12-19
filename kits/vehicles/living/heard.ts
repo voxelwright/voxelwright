@@ -20,6 +20,9 @@ import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
+/** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
+const LEFT_STILL = 3
+
 export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> {
   const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
@@ -108,6 +111,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       ls.lampClock = 0
       ls.rimSparkAcc = 0
       if (ls.riding) ls.mount(null)
+      ls.left = null
       ls.dismountSuppressed = false
       for (const thing of ls.things) { thing.alive = false; ls.unwear(thing) }
       ls.things.length = 0; ls.struck.length = 0; ls.near = null; ls.reach(null)
@@ -651,6 +655,14 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
             setVehicleSteer(state.id, f[0])
           }
         }
+      }
+      // The car its driver left rolling: at rest, or asleep (not told of at all), whatever moves it next is not the player's
+      // doing. By the solver's own time, since it can be a second behind the picture.
+      const { left } = ls, moved = !answer.step ? 0 : answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+      if (left && moved > 0) {
+        const at = told.live.find((l) => l.id === left.id)
+        ls.leftStill = at && Math.max(Math.abs(at.speed), at.horizontalSpeed ?? 0) >= LEFT_STILL ? 0 : ls.leftStill + moved
+        if (!at || !left.alive || ls.leftStill > 1) ls.left = null
       }
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.

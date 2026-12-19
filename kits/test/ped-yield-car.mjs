@@ -179,6 +179,11 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
 
   const behindWall = lives((t) => [coming(1, 1.4 - t)], { sight: () => false })
   check(behindWall.stages.join() === '', `a car behind a wall is none of their business (${behindWall.stages})`)
+  // Seen, and gone behind something before they act on it: they go on looking, and run only if it comes out again.
+  const behind = (from, to) => (c) => { const left = (-21 - c.cx) / 200; return left > 1.4 - from || left < 1.4 - to }
+  const gone = lives((t) => [coming(1, 1.4 - t)], { sight: behind(0.1, 9) }), again = lives((t) => [coming(1, 1.4 - t)], { sight: behind(0.1, 0.5) })
+  check(gone.seen[0].stage === 'look' && gone.stages.every((s) => s === 'look'), `nobody runs from a car that went behind a wall while they took it in (${gone.stages})`)
+  check(escapes(again) && escapes(again).t >= 0.5 && escapes(again).t < 0.55, `they do as it comes out (off at ${escapes(again)?.t.toFixed(2)} s)`)
   const below = lives((t) => [coming(1, 1.4 - t, 0, 200, -45)])
   check(below.stages.join() === '', `nor is one on the deck below (${below.stages})`)
   const uphill = lives((t) => [coming(1, 1.4 - t, 0, 200, 0, -0.2)])
@@ -210,6 +215,9 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
   check(on.at[2] < -20, `clear of it but in the road, they go on to its edge (z=${on.at[2].toFixed(1)})`)
   const across = lives((t) => [coming(1, 1.4 - t, 4)], { room, road: (_x, z) => z < -19, until: 3 })
   check(across.at[2] > -19 && no.at[2] < -19, `nobody runs out of one car's way into the road (z=${across.at[2].toFixed(1)})`)
+  // The far pavement is off the road, but a wall three cells in leaves nobody room to get clear of the car there.
+  const narrow = lives((t) => [coming(1, 1.4 - t)], { z: 12, until: 2, road: (_x, z) => z > -5, room: (_x, _y, z, _rx, rz, sign) => rz * sign < 0 ? Math.max(0, Math.min(24, z + 8)) : 24 })
+  check(escapes(narrow) && narrow.at[2] > 18, `nobody crosses in front of it to a pavement with no room on it (z=${narrow.at[2].toFixed(1)})`)
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
