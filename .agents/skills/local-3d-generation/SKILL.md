@@ -72,9 +72,9 @@ That removes one restriction. It is **not** clearance to ship:
    `cumesh.remeshing.remesh_narrow_band_dc` at the run's actual resolution, and simplify to 1M triangles.
 4. **Repair.** Split the edges that still have three or more faces and drop pieces no outside ray reaches.
    Without this the fairing step rejects the mesh.
-5. **Into the assembler.** `canonical_import.py --nose=-z --strip-inner-shell auto`, `blender_clean.py --symmetrize`,
-   `repair_geom.py` (heals centreline seam edges back to 0/0 manifold), `canonical_import.py --nose=+x --strip-inner-shell off --views <views>` (halo-stripped EDT + roof paint-band inset so real left/right markings and gloss roof paint are preserved),
-   `fair.mjs --continuous`, then the uncut route with `--reduce fast` (default `panels`; if an unsymmetrized seed ever exceeds the 4 mm panel pitch cap, `--reduce xatlas` remains available).
+5. **Into the assembler.** Prepare views at near-orthographic `fovDeg: 2` (`d = 31.5095`) so the pinhole projection matches the orthographic studio sheets without pinching body width or breaking rear wings; run `canonical_import.py --nose=-z --strip-inner-shell auto`, `blender_clean.py --symmetrize`,
+   `repair_geom.py` (heals centreline seam edges back to 0/0 manifold), `canonical_import.py --nose=+x --strip-inner-shell off --views <views>` (registered silhouettes + ray-cast occlusion rejection + halo-stripped EDT),
+   `fair.mjs --unified` (single-class `SOURCE_FAIR_UNIFIED`: graph 10 iters / 10° sigma + 2-pass ball filter, avoiding curved-panel Otsu/shock-filter terracing while preserving real creases), then the uncut route with `--reduce fast` (default `panels`; if an unsymmetrized seed ever exceeds the 4 mm panel pitch cap, `--reduce xatlas` remains available).
 
 Run the GPU steps through `node engine/heavy.mjs submit ml --vram 20000 --exclusive`, with at least 16 GB of
 video memory free for sedan-sized shapes. Taller 1536 shapes with higher sparse token counts (e.g. `paymo`
