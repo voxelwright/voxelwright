@@ -13,7 +13,7 @@ const check = async (what, fn) => {
   try { await fn(); console.log(`  ok   ${what}`) } catch (err) { console.log(`  FAIL ${what}: ${err instanceof Error ? err.message : String(err)}`); failures.push(what) }
 }
 
-await check('Buy and Test Drive stay whole inside the card, whatever they say, on a desk and on a phone', async () => {
+await check('Buy and Test Drive fit and the Buy note clears finishes and messages on desktop and phone', async () => {
   // Real layout in headless Chrome (no GPU, no world): the real card over the kit's real stylesheet and key font.
   // At 1280×720 the two keys were 360 px side by side in a 308 px card, and "Test Drive" ran off the screen.
   const harness = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/kit/voxelmorphism.css"></head><body><script type="module">'
@@ -85,6 +85,35 @@ await check('Buy and Test Drive stay whole inside the card, whatever they say, o
           return bad
         })
         for (const f of found) wrong.push(`${size}, ${what}: ${f}`)
+        const buy = page.locator('#auto-store .buy')
+        for (const interaction of ['hover', 'focus']) {
+          await page.mouse.move(0, 0)
+          await buy.blur()
+          await page.locator('#auto-store .card').evaluate((card) => { card.scrollTop = 0 })
+          if (interaction === 'hover') await buy.hover()
+          else {
+            await page.keyboard.press('Tab')
+            await buy.focus()
+          }
+          const problems = await page.evaluate((state) => {
+            const card = document.querySelector('#auto-store .card'), bad = []
+            if (!card.querySelector(`.buy:${state}`)) bad.push('Buy lost the interaction')
+            const note = card.querySelector('.buy-note'), n = note.getBoundingClientRect()
+            if (!note.checkVisibility({ visibilityProperty: true, opacityProperty: true }) || !n.width || !n.height) bad.push('note is hidden')
+            const c = card.getBoundingClientRect(), left = c.left + card.clientLeft, top = c.top + card.clientTop
+            if (n.left < Math.max(0, left) - 0.5 || n.right > Math.min(innerWidth, left + card.clientWidth) + 0.5 ||
+                n.top < Math.max(0, top) - 0.5 || n.bottom > Math.min(innerHeight, top + card.clientHeight) + 0.5) bad.push('note is clipped by the card or viewport')
+            const labels = card.querySelectorAll('.finishes > label')
+            if (labels.length !== 6) bad.push(`expected six finishes, found ${labels.length}`)
+            for (const el of card.querySelectorAll('.finishes > label, .said:not(:empty)')) {
+              const r = el.getBoundingClientRect()
+              if (n.left < r.right && n.right > r.left && n.top < r.bottom && n.bottom > r.top) bad.push(`note covers ${el.textContent.trim()}`)
+            }
+            if (n.top < card.querySelector('.keys').getBoundingClientRect().bottom) bad.push('note is above the end of the action keys')
+            return bad
+          }, interaction)
+          for (const f of problems) wrong.push(`${size}, ${what}, ${interaction}: ${f}`)
+        }
       }
       await context.close()
     }
