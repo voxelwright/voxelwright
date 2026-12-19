@@ -88,7 +88,7 @@
           "done": false
         },
         { "id": "perf-play-gate-macbook", "text": "[owner-device] MacBook passes play-gate with zero stutter (knz-omarchy desktop profile verified by agents)", "ownerOnly": true, "done": false },
-        { "id": "perf-play-gate-ally", "text": "[owner-device] ROG Ally / iGPU holds >=30 fps on minimal settings (Intel UHD 770 iGPU floor verified by agents on knz-omarchy)", "ownerOnly": true, "done": false },
+        { "id": "perf-play-gate-ally", "text": "[owner-device] ROG Ally / iGPU holds >=30 fps on minimal settings (Intel UHD 770 iGPU floor verified by agents on knz-omarchy)", "ownerOnly": true, "done": true },
         { "id": "perf-play-gate-iphone", "text": "[owner-device] iPhone WebKit passes play-gate & memory footprint (phone browser profile verified by agents on knz-omarchy)", "ownerOnly": true, "done": false },
         { "id": "perf-stream-r3", "text": "150 mph SF hairpin, unannounced shortcut and 180° J-turn meet frame, forward detail, surrounding coverage and collision targets on desktop and phone", "done": false },
         { "id": "perf-loader-feedback", "text": "Slow launches show measured progress, a first-load range, an ETA checked against actual stage times, current work and an elapsed clock that ticks through main-thread stalls. Long waits keep the reaction test playable. Reload appears only on failure. The optional reaction test opens in under 50 ms without delaying startup.", "done": false },
