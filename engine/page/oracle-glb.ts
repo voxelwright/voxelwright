@@ -176,6 +176,10 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
   return LitEnvResult(amb, hemiRefl, hemiRefl, 1.0, 1.0);
 }
 fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec3f { return vec3f(0.0); }
+fn litNightWeight() -> f32 {
+  let sunLum = dot(u.sunColour.rgb * u.sun.w, vec3f(0.2126, 0.7152, 0.0722));
+  return 1.0 - smoothstep(0.05, 0.35, sunLum);
+}
 fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 { return 1u; }
 fn litOccRimDist(restPos: vec3f, n: vec3f, inst: u32, status: u32) -> vec4f { return vec4f(0.0, 1.0, 0.0, 1.0); }
 `
@@ -191,6 +195,8 @@ fn resolveGlassTint(i: u32, fallback: vec4f) -> vec4f { return fallback; }
 fn carWorld(i: u32) -> mat4x4f { return u.world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
 fn carLamps(i: u32) -> vec4f { return vec4f(u.material.zw, 0.0, 0.0); }
+fn carReverse(i: u32) -> f32 { return 0.0; }
+fn carLedPhase(i: u32) -> f32 { return 0.0; }
 fn carRefLum(i: u32) -> f32 { return 0.0; }
 fn carHasOcc(i: u32) -> f32 { return 0.0; }
 fn carPaint(i: u32) -> vec4f { return vec4f(0.0); }
@@ -209,7 +215,7 @@ export const CAR_REC_STRUCT_WGSL = /* wgsl */ `
 struct CarRec {
   world: mat4x4f,
   prevWorld: mat4x4f,
-  lamps: vec4f,
+  lamps: vec4f, // head (0..2), brake (0..1.5), reverse (0..1), hasOcc
   paint: vec4f,
   finish: vec4f,
   damage: vec4f,
@@ -218,7 +224,7 @@ struct CarRec {
   occOrigin: vec4f,
   crashInfo: vec4f, // texel, enabled, detail, upholstery index
   surface: vec4f, // exhaust heat, speed / 120 km/h, grime, rain
-  strobe: vec4f, // red and blue warning lamps (0..1; -1 fitted but dark; 0 none fitted), then two spare
+  strobe: vec4f, // red and blue warning lamps (0..1; -1 fitted but dark; 0 none fitted), packed brake-ramp/LED phase, paint refLum
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
@@ -248,7 +254,9 @@ fn carLamps(i: u32) -> vec4f {
   let c = resolveCarIdx(i);
   return vec4f(cars[c].lamps.xy, cars[c].strobe.xy);
 }
-fn carRefLum(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.z; }
+fn carReverse(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.z; }
+fn carLedPhase(i: u32) -> f32 { return cars[resolveCarIdx(i)].strobe.z; }
+fn carRefLum(i: u32) -> f32 { return cars[resolveCarIdx(i)].strobe.w; }
 fn carHasOcc(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.w; }
 fn carPaint(i: u32) -> vec4f { return cars[resolveCarIdx(i)].paint; }
 fn carFinish(i: u32) -> vec4f { return cars[resolveCarIdx(i)].finish; }
@@ -457,8 +465,10 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 // The glass, lamp lenses and reflectors the car's mask map marks (#961, a hook: R glass, G head lamp, B tail lamp, A
 // reflector; zero where there is no map): smooth and clear-coated, glass dark as the panes' tint.
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
-// A mesh tail lamp's share of the voxel rule's red, as pieces.ts scales a pictured lamp's (#262): lit, not blown out.
-const MASK_TAIL_GAIN = 0.6;
+// Dual-layer ruby-bezel + incandescent LED filament palette (#2096): calibrated to AgX/GT7 so brake = 1.5 stays deep saturated ruby (no pink-white washout).
+const TAIL_RUBY_BEZEL_COL = vec3f(1.0, 0.002, 0.0005);
+const TAIL_FILAMENT_CORE_COL = vec3f(1.0, 0.052, 0.0005);
+const REVERSE_LAMP_COL = vec3f(0.96, 0.98, 1.04);
 // A police car's warning lamps (#1972): the mask map marks them as head lamp and tail lamp at once. Only a car that has
 // them (a strobe level other than 0) reads the mark so, and every other car keeps its lamps as they were.
 const MASK_STROBE_GAIN = 9.0;
@@ -468,22 +478,141 @@ fn litStrobeGlow(lens: vec3f, levels: vec2f) -> vec3f {
   let pigment = lens / max(max(lens.r, max(lens.g, lens.b)), .02);
   return pigment * pigment * (level * MASK_STROBE_GAIN);
 }
+// Headlamps and police strobes; animated dual-layer ruby LED taillights and reverse lamps run in litTailOptics (#2096).
 fn litLampGlow(mask: vec4f, lamps: vec4f, lens: vec3f) -> vec3f {
-  if (max(mask.g, mask.b) < .01) { return vec3f(0); }
+  if (max(mask.g, mask.b) < .01) { return vec3f(0.0); }
   if (any(lamps.zw != vec2f(0.0)) && min(mask.g, mask.b) > .22) {
     return litStrobeGlow(lens, lamps.zw) * smoothstep(.22, .85, min(mask.g, mask.b));
   }
-  if (max(lamps.x, lamps.y) <= .01) { return vec3f(0); }
+  if (lamps.x <= .01) { return vec3f(0.0); }
   let head = max(lamps.x, 0.0);
-  let brake = max(lamps.y, 0.0);
-  // The key covers a housing, including the dark projector and the
-  // clear reversing strip. Use the photographed lens for transmission.
+  // The key covers a housing, including the dark projector. Use the photographed lens for transmission.
   // A bilinear sample spilling onto the body cannot light the bumper.
   let clear = min(lens.r, min(lens.g, lens.b));
-  let red = max(lens.r - max(lens.g, lens.b), 0.0);
   let beam = smoothstep(.22, .85, mask.g) * (.035 + .965 * smoothstep(.06, .72, clear));
-  let stop = smoothstep(.22, .85, mask.b) * (.005 + .995 * smoothstep(.013, .32, red));
-  return headLampGlow(head) * beam + tailLampGlow(head, brake) * (stop * MASK_TAIL_GAIN);
+  return headLampGlow(head) * beam;
+}
+
+// Dual-layer ruby-bezel + incandescent filament LED taillights, smooth brake-flash ramp, idle blade sheen, and pure-white reverse glow (#2096).
+fn litTailOptics(in: LitV, mask: vec4f, lamps: vec4f, lens: vec3f, nv: f32) -> vec3f {
+  if (mask.b < .01) { return vec3f(0.0); }
+  if (any(lamps.zw != vec2f(0.0)) && min(mask.g, mask.b) > .22) { return vec3f(0.0); }
+  let head = max(lamps.x, 0.0);
+  let rawBrake = max(lamps.y, 0.0);
+  let revAmt = clamp(carReverse(in.instIdx), 0.0, 1.5);
+  let packedLamp = carLedPhase(in.instIdx);
+  let hasAnim = packedLamp > 0.0;
+  let brakeRamp = select(rawBrake, floor(packedLamp) * 0.001, hasAnim);
+  let ledPhase = select(0.0, fract(packedLamp), hasAnim);
+  if (max(head, max(rawBrake, max(brakeRamp, revAmt))) <= 0.01) { return vec3f(0.0); }
+
+  let tailHousing = smoothstep(.22, .85, mask.b);
+  let clear = min(lens.r, min(lens.g, lens.b));
+  let red = max(lens.r - max(lens.g, lens.b), 0.0);
+  let boxOff = carBoxOffset(in.instIdx);
+  let halfW = select(36.0, boxOff.z, boxOff.z > 4.0);
+  let latFrac = clamp(abs(in.localPos.z) / max(halfW, 1.0), 0.0, 1.0);
+
+  var revMask = 0.0;
+  var revGlow = vec3f(0.0);
+  if (revAmt > 0.05) {
+    let revClear = smoothstep(0.05, 0.28, clear) * (1.0 - smoothstep(0.04, 0.20, red));
+    let innerStrip = smoothstep(0.76, 0.40, latFrac) * (1.0 - smoothstep(0.06, 0.24, clear));
+    revMask = tailHousing * clamp(max(revClear, innerStrip * 0.72), 0.0, 1.0);
+    let revCore = 0.72 + 0.28 * pow(clamp(nv, 0.0, 1.0), 1.2);
+    revGlow = REVERSE_LAMP_COL * (revAmt * 5.2 * revCore * revMask);
+  }
+
+  let tailTrans = tailHousing * (.005 + .995 * smoothstep(.013, .32, red)) * (1.0 - revMask * 0.85);
+  var tailCol = vec3f(0.0);
+  if (tailTrans > 0.001 && max(head, max(rawBrake, brakeRamp)) > 0.01) {
+    let effBrake = clamp(brakeRamp, 0.0, 1.5);
+    let brakeEdge = clamp((rawBrake - brakeRamp) * 1.4, 0.0, 0.35);
+    let brakeNorm = clamp(effBrake / 1.5, 0.0, 1.0);
+    let bladeWave = 0.5 + 0.5 * cos(in.localPos.y * 1.45);
+    let microTick = 0.86 + 0.14 * cos(in.localPos.z * 2.1);
+    let bladeRib = smoothstep(0.32, 0.86, bladeWave) * microTick;
+    let axial = pow(clamp(nv, 0.0, 1.0), 1.35);
+    let lensHot = smoothstep(0.08, 0.42, red);
+    let filamentCore = clamp(bladeRib * (0.45 + 0.55 * axial) * (0.55 + 0.45 * lensHot), 0.0, 1.0);
+    let idleSheen = 1.0 + (0.065 * sin(ledPhase * 6.2831853 + in.localPos.z * 0.24) * min(head, 1.0) * (1.0 - brakeNorm));
+    let bezelPower = max(min(head, 1.0) * 0.55 * idleSheen, effBrake * 1.15 + brakeEdge * 0.32);
+    let corePower = max(min(head, 1.0) * 1.15 * idleSheen, effBrake * 1.95 + brakeEdge * 0.68);
+    let bezelCol = TAIL_RUBY_BEZEL_COL * bezelPower;
+    let coreCol = TAIL_FILAMENT_CORE_COL * corePower;
+    tailCol = mix(bezelCol, coreCol, filamentCore * (0.42 + 0.40 * brakeNorm)) * tailTrans;
+  }
+  return tailCol + revGlow;
+}
+
+// Analytic near-field crimson own-body wrap bounce illuminating rear bumper valance, diffuser fins, plate recess and chrome exhaust bezels at night (#2096).
+fn litTailOwnBounce(
+  in: LitV,
+  mask: vec4f,
+  baseCol: vec3f,
+  n: vec3f,
+  v: vec3f,
+  panelN: vec3f,
+  model: mat4x4f,
+  metal: f32,
+  rough: f32,
+  coat: f32,
+  studio: f32,
+  nightW: f32,
+) -> vec3f {
+  let gate = nightW * smoothstep(0.11, 0.45, studio);
+  if (gate <= 0.01) { return vec3f(0.0); }
+  let wheel = in.wheelScuff.x;
+  if (wheel > 0.5 || mask.r > 0.45 || mask.b > 0.65) { return vec3f(0.0); }
+
+  let head = max(in.lamps.x, 0.0);
+  let rawBrake = max(in.lamps.y, 0.0);
+  let revAmt = clamp(carReverse(in.instIdx), 0.0, 1.5);
+  let packedLamp = carLedPhase(in.instIdx);
+  let effBrake = select(rawBrake, floor(packedLamp) * 0.001, packedLamp > 0.0);
+  let tailDrive = clamp(min(head, 1.0) * 0.36 + effBrake * 0.78, 0.0, 1.5);
+  if (max(tailDrive, revAmt) <= 0.02) { return vec3f(0.0); }
+
+  let boxOff = carBoxOffset(in.instIdx);
+  let halfL = select(84.0, boxOff.x, boxOff.x > 10.0);
+  let halfW = select(36.0, boxOff.z, boxOff.z > 4.0);
+  let distFromRear = max(in.localPos.x + halfL, 0.0);
+  let rearProx = 1.0 - smoothstep(4.0, 26.0, distFromRear);
+  if (rearProx <= 0.001) { return vec3f(0.0); }
+
+  let heightEnv = smoothstep(2.0, 9.0, in.localPos.y) * (1.0 - smoothstep(34.0, 48.0, in.localPos.y));
+  let rearOnly = smoothstep(0.25, -0.12, panelN.x);
+  let wrapFace = clamp(max(-panelN.x, 0.0) * 0.85 + max(panelN.y, 0.0) * 0.62 + abs(panelN.z) * 0.28, 0.0, 1.0);
+  let bodyMask = (1.0 - smoothstep(0.20, 0.65, mask.b)) * (1.0 - mask.r);
+  let latFrac = clamp(abs(in.localPos.z) / max(halfW, 1.0), 0.0, 1.0);
+  let latProfile = 0.58 + 0.42 * smoothstep(0.18, 0.85, latFrac);
+  let weight = gate * rearProx * heightEnv * rearOnly * wrapFace * bodyMask * latProfile;
+  if (weight <= 0.001) { return vec3f(0.0); }
+
+  let localBounceL = normalize(vec3f(-0.32, 0.86, select(-0.26, 0.26, in.localPos.z < 0.0)));
+  let worldBounceRaw = (model * vec4f(localBounceL, 0.0)).xyz;
+  let worldBounceL = worldBounceRaw * inverseSqrt(max(dot(worldBounceRaw, worldBounceRaw), 1e-8));
+  let hBounceRaw = v + worldBounceL;
+  let hBounce = hBounceRaw * inverseSqrt(max(dot(hBounceRaw, hBounceRaw), 1e-8));
+  let nhB = clamp(dot(n, hBounce), 0.0, 1.0);
+  let nvB = clamp(dot(n, v), 0.001, 1.0);
+  let nlB = clamp(dot(n, worldBounceL) * 0.5 + 0.5, 0.0, 1.0);
+  let specR = clamp(mix(rough, 0.24, max(coat, metal)), 0.16, 0.72);
+  let specPow = exp2(mix(6.0, 2.2, specR));
+  let specLobe = pow(nhB, specPow) * (0.25 + 0.75 * nlB);
+  let chromeRim = metal * (1.0 - smoothstep(22.0, 32.0, in.localPos.y)) * 0.65;
+  let coatRim = coat * (0.12 + 0.48 * pow(1.0 - nvB, 2.0));
+  let crimsonCol = vec3f(1.0, 0.025, 0.008);
+  let diffTerm = baseCol * (1.0 - metal) * (0.34 * tailDrive);
+  let specTerm = mix(vec3f(1.0), baseCol, metal) * (specLobe * (coatRim + chromeRim) * 0.45 * tailDrive);
+  var bounce = crimsonCol * (diffTerm + specTerm) * weight;
+
+  if (revAmt > 0.05) {
+    let centerWrap = 1.0 - smoothstep(0.35, 0.85, latFrac);
+    let revWeight = weight * centerWrap * revAmt * 0.18;
+    bounce += REVERSE_LAMP_COL * (baseCol * (1.0 - metal) * 0.55 + vec3f(specLobe * (coatRim + chromeRim) * 0.4)) * revWeight;
+  }
+  return bounce;
 }
 
 // Shared base albedo resolution for both litShade and fs_aux so TAA demodulation matches lit shading on
@@ -711,6 +840,11 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
     skyCoat = envHit.skyCoat * envHit.coatAO * environmentGain * studio;
   }
 
+  let nightW = litNightWeight();
+  if (studio > 0.11 && nightW > 0.001) {
+    // Deepen painted dark-core lacquer at night while keeping clearcoat reflections crisp and daytime unchanged (#2096).
+    fill *= mix(1.0, 1.0 - 0.18 * paintMask * coat, nightW);
+  }
   let exposure = u.ambient.w * knobs.lighting0.x;
   let diffuse = (directDiff + baseCol * (1.0 - metal) * fill * rimAo * (1.0 - baseF) * coatTransDiff) * exposure;
   var env = (directBaseSpec + sky * rimAo * baseF * coatTransSpec) * reflectGain * exposure;
@@ -724,9 +858,13 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   }
   // Retro-reflection on mask.a reflectors under nearby headlights / view-aligned lights.
   let retroLit = litRetro(anchorP, n, -v, baseCol0, mask.a) * exposure;
+  // Analytic near-field crimson own-body wrap bounce from active tail/brake/reverse lamps onto rear valance, diffuser, plate recess & chrome bezels (#2096).
+  env += litTailOwnBounce(in, mask, baseCol, n, v, panelN, model, metal, rough, coat, studio, nightW) * exposure;
+  // Dual-layer animated ruby LED taillights & pure-white reverse lamp glow (#2096).
+  let tailOptics = litTailOptics(in, mask, in.lamps, baseCol0, nv) * exposure;
   // The world's local lights (street lamps, shop fronts, other cars' lamps): scale diffuse albedo by (1 - metal)
   // so metallic paint and bare chrome do not receive bogus Lambertian diffuse while keeping clearcoat/specular glints.
-  let localLit = litLocal(anchorP, n, -v, baseCol * (1.0 - metal), rough, coat) * exposure;
+  let localLit = litLocal(anchorP, n, -v, baseCol * (1.0 - metal), rough, coat) * exposure + tailOptics;
   return diffuse + coatTerm + env + localLit + retroLit + litLampGlow(mask, in.lamps, baseCol0) * exposure;
 }
 

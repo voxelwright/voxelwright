@@ -418,7 +418,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       deps.compat.attach({
         oracle: ensureOracle,
         // The mesh car's lamp state (dev: a check or a person sets it); nothing is made until a pack is shown.
-        huskLamps: async (head: number, brake: number) => { if (husk) (await husk).setLamps(head, brake) },
+        huskLamps: async (head: number, brake: number, reverse = 0) => { if (husk) (await husk).setLamps(head, brake, reverse) },
         husk: async () => husk ? { ...(await husk).stats(), on: huskOn, name: huskName, load: huskLoad && { bytes: huskLoad.bytes, parts: huskLoad.parts, triangles: huskLoad.triangles, uploadMs: huskLoad.uploadMs } } : null,
       })
       Object.assign(workbench, {
@@ -447,9 +447,9 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
           return true
         },
         setHuskDoors: (left: number, right: number) => huskView?.setDoors(left, right) ?? false,
-        setHuskLamps: (head: number, brake: number) => {
+        setHuskLamps: (head: number, brake: number, reverse = 0) => {
           if (!huskView) return false
-          huskView.setLamps(head, brake)
+          huskView.setLamps(head, brake, reverse)
           return true
         },
         getSourceDisplay: () => sourceDisplayOn,

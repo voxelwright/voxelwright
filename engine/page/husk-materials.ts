@@ -44,8 +44,8 @@ export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
 /** Float32 words in `HuskEnv` uniform (`probe: vec4f`, `sky: vec4f`). */
 export const HUSK_ENV_WORDS = 8
 
-/** Float32 offset of reference paint luminance (`lamps.z`) inside `CarRec`. */
-export const CAR_REC_REF_LUM_OFFSET = 34
+/** Float32 offset of reference paint luminance (`strobe.w`) inside `CarRec` (frees `lamps.z` at 34 for reverse lamps, #2096). */
+export const CAR_REC_REF_LUM_OFFSET = 83
 
 /** Float32 offset of `paint: vec4f` inside `CarRec` (after `world`, `prevWorld`, `lamps`). */
 export const CAR_REC_PAINT_OFFSET = 36
@@ -108,7 +108,7 @@ export interface HuskSkySh {
 }
 
 /**
- * Per-instance paint tint & optional finish override written into `CarRec` (`lamps.z`, `paint`, and `finish`).
+ * Per-instance paint tint & optional finish override written into `CarRec` (`strobe.w`, `paint`, and `finish`).
  * Applied only where `paintMask > 0.5` so trim, chrome, glass, lamps, reflectors, and decals stay untouched.
  * When omitted or `weight === 0`, the override is a strict no-op (preserving baked liveries such as Patrol).
  */
@@ -186,7 +186,7 @@ export function estimateBitmapRefLuminance(bitmap: ImageBitmap): number {
   return count > 0 ? Math.max(0.015, Math.min(1.0, sum / count)) : HUSK_DEFAULT_REF_LUM
 }
 
-/** Writes per-instance `refLum` (`lamps.z`), `paint` (+36..+39), and `finish` (+40..+43) into a `CarRec` Float32Array. */
+/** Writes per-instance `refLum` (`strobe.w`), `paint` (+36..+39), and `finish` (+40..+43) into a `CarRec` Float32Array. */
 export function writeCarPaintRec(
   out: Float32Array,
   offset: number,
