@@ -295,7 +295,7 @@
       "outputs": ["{out}/car.json"]
     },
     {
-      "name": "taillamp", "routes": ["uncut"], "tool": "blender", "program": "taillamp.py", "budgetS": 25,
+      "name": "taillamp", "routes": ["uncut"], "tool": "blender", "program": "taillamp.py", "budgetS": 90,
       "uses": ["glbw.py"],
       "when": "recessedOptics",
       "args": ["{out}/car.glb", "{out}/car.json", "{work}/car-taillamp.glb", "--report", "{work}/taillamp.json"],
@@ -303,7 +303,7 @@
       "outputs": ["{work}/car-taillamp.glb", "{work}/taillamp.json"]
     },
     {
-      "name": "headlamp", "routes": ["uncut"], "tool": "blender", "program": "headlamp.py", "budgetS": 25,
+      "name": "headlamp", "routes": ["uncut"], "tool": "blender", "program": "headlamp.py", "budgetS": 90,
       "uses": ["glbw.py"],
       "when": "recessedOptics",
       "args": ["{work}/car-taillamp.glb", "{out}/car.json", "{work}/car-optics.glb", "--report", "{work}/headlamp.json"],

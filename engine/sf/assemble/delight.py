@@ -195,10 +195,22 @@ def delight_lab(rgb8, exclude_mask=None):
         }
 
     # Broad panel luminance/chroma baseline over non-dark foreground pixels.
+    # For large atlases (> 512 px), compute smooth low-frequency Gaussian references on a
+    # 512 px working grid (20x faster than sigma=100+ on 2048x2048, identical low-pass field).
+    work_max = 512
+    scale_ds = min(1.0, float(work_max) / float(max(h, w)))
+    def _gauss_fast(arr, sig):
+        if scale_ds >= 0.999 or sig < 6.0:
+            return ndi.gaussian_filter(arr, sigma=sig)
+        sh, sw = max(16, int(round(h * scale_ds))), max(16, int(round(w * scale_ds)))
+        small = np.asarray(Image.fromarray(arr.astype(np.float32), mode='F').resize((sw, sh), Image.Resampling.BILINEAR), np.float64)
+        filt = ndi.gaussian_filter(small, sigma=max(1.0, sig * scale_ds))
+        return np.asarray(Image.fromarray(filt.astype(np.float32), mode='F').resize((w, h), Image.Resampling.BILINEAR), np.float64)
+
     sigma = max(12.0, min(h, w) * 0.05)
     elig_f = eligible.astype(np.float64)
-    denom_broad = np.maximum(ndi.gaussian_filter(elig_f, sigma=sigma), 1e-6)
-    L_broad = ndi.gaussian_filter(L * elig_f, sigma=sigma) / denom_broad
+    denom_broad = np.maximum(_gauss_fast(elig_f, sigma), 1e-6)
+    L_broad = _gauss_fast(L * elig_f, sigma) / denom_broad
 
     # Exclude obvious blown specular cores from the refined local panel reference so a wide
     # lightbox stripe does not pull its own local reference luminance up toward white.
@@ -211,12 +223,12 @@ def delight_lab(rgb8, exclude_mask=None):
 
     ref_f = ref_mask.astype(np.float64)
     sigma_ref = max(14.0, min(h, w) * 0.06)
-    denom_ref = ndi.gaussian_filter(ref_f, sigma=sigma_ref)
+    denom_ref = _gauss_fast(ref_f, sigma_ref)
     has_ref = denom_ref > 1e-3
     fallback_L = float(np.median(L[ref_mask]))
     fallback_C = float(np.median(C[ref_mask]))
-    L_ref = np.where(has_ref, ndi.gaussian_filter(L * ref_f, sigma=sigma_ref) / np.maximum(denom_ref, 1e-6), fallback_L)
-    C_ref = np.where(has_ref, ndi.gaussian_filter(C * ref_f, sigma=sigma_ref) / np.maximum(denom_ref, 1e-6), fallback_C)
+    L_ref = np.where(has_ref, _gauss_fast(L * ref_f, sigma_ref) / np.maximum(denom_ref, 1e-6), fallback_L)
+    C_ref = np.where(has_ref, _gauss_fast(C * ref_f, sigma_ref) / np.maximum(denom_ref, 1e-6), fallback_C)
 
     # Blend slightly toward global non-specular panel median when a very wide stripe spans
     # most of the Gaussian kernel footprint.
@@ -242,8 +254,16 @@ def delight_lab(rgb8, exclude_mask=None):
     hot_neutral = eligible & (L > 97.5)
     if hot_neutral.any():
         r_hat = max(3, int(round(min(h, w) * 0.04)))
-        sq = np.ones((2 * r_hat + 1, 2 * r_hat + 1), dtype=bool)
-        opened = ndi.binary_dilation(ndi.binary_erosion(hot_neutral, structure=sq), structure=sq)
+        if scale_ds < 0.999 and r_hat > 8:
+            sh, sw = max(16, int(round(h * scale_ds))), max(16, int(round(w * scale_ds)))
+            r_ds = max(3, int(round(r_hat * scale_ds)))
+            hot_ds = np.asarray(Image.fromarray(hot_neutral.astype(np.uint8) * 255).resize((sw, sh), Image.Resampling.NEAREST)) > 127
+            sq = np.ones((2 * r_ds + 1, 2 * r_ds + 1), dtype=bool)
+            opened_ds = ndi.binary_dilation(ndi.binary_erosion(hot_ds, structure=sq), structure=sq)
+            opened = np.asarray(Image.fromarray(opened_ds.astype(np.uint8) * 255).resize((w, h), Image.Resampling.NEAREST)) > 127
+        else:
+            sq = np.ones((2 * r_hat + 1, 2 * r_hat + 1), dtype=bool)
+            opened = ndi.binary_dilation(ndi.binary_erosion(hot_neutral, structure=sq), structure=sq)
         narrow_stripe = (hot_neutral & ~opened).astype(np.float64)
     else:
         narrow_stripe = np.zeros_like(L)

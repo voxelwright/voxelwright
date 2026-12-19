@@ -35,8 +35,8 @@ S2 = np.sqrt(.5)
 EXTRA = {'top': (np.array([0., 1, 0]), np.array([0., 0, 1]), np.array([1., 0, 0])),           # toward camera, image right, image up
          'front45': (np.array([S2, S2, 0]), np.array([0., 0, -1]), np.array([-S2, S2, 0])),
          'rear45': (np.array([-S2, S2, 0]), np.array([0., 0, 1]), np.array([S2, S2, 0]))}
-# (roughness, metal, coat) a texel moves toward where the paint coverage differs from skin.py's: skin.material's own paint and trim.
-PAINT, TRIM, LENS = (.35, 0., 1.), (.63, 0., .12), (.08, 0., 1.)
+# (roughness, metal, coat) a texel moves toward where the paint coverage differs from skin.py's: skin.material's own paint and satin trim.
+PAINT, TRIM, LENS = (.28, 0., 1.), (.72, 0., .06), (.08, 0., 1.)
 
 
 def ramp(x): return np.clip(x, 0, 1)
