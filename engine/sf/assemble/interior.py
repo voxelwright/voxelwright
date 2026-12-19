@@ -459,7 +459,7 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=
         if seams:
             import doorline
             from interiorgate import glass_panes
-            rows, seen = doorline.read(scene, P, tri, uv, colour, glass_panes(P, tri, glass), m, *seams, max(floor + 25, m['belt_y'] - 680))
+            rows, seen = doorline.read(scene, P, tri, uv, colour, glass_panes(P, tri, glass), m, *seams, max(floor + 25, m['belt_y'] - 680), body_floor=floor)
             door = seen, rows
     parts, lay = layout(m, floor, roof_at, paint, kind, second, lining, door[1] if door else None,
                         pillar_lining(scene, glass, m, lining) if lining else None)

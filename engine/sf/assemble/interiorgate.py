@@ -261,6 +261,45 @@ def entry_fault(J, C, CT, uv=None):
 
 
 OPEN_DEG = (12, 24, 36, 48, 62)      # the game opens a front door to 62 degrees (page/car-entry.ts DOOR_OPEN_MAX_RAD)
+DOOR_UNDERBODY_MAX_CM2 = 25.0
+
+
+def door_underbody_cm2(P, tri, entry):
+    """Area (cm²) of inboard downward-facing underbody triangles captured inside each front door's cut aperture.
+
+    Matches the packer's `doorPlanes` aperture (engine/sf/husk-bindings.mjs): `side * z >= 0.60 * halfWidth` and the
+    interpolated `[rear(y), front(y)]` outline rows (or plain rectangle). A door cut that reaches below the physical
+    underbody pan slices flat floor triangles (`ny < -0.6`, inboard of `0.90 * halfWidth`) and swings them out beneath
+    the open door into empty space."""
+    if not entry:
+        return {'left': 0.0, 'right': 0.0}
+    v = P[tri]
+    mid = v.mean(1)
+    fn = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    area_cm2 = np.linalg.norm(fn, axis=1) * 0.5 / 100.0
+    ny = fn[:, 1] / np.maximum(np.linalg.norm(fn, axis=1), 1e-9)
+    hw = float(entry['halfWidth'])
+    prof = entry.get('profile')
+    lo_y = float(prof[0][0]) if prof else float(entry['bottom'])
+    hi_y = float(entry['bottom']) + 40.0
+    cand = (ny < -0.6) & (mid[:, 1] >= lo_y) & (mid[:, 1] <= hi_y) & (np.abs(mid[:, 2]) >= 0.60 * hw) & (np.abs(mid[:, 2]) < 0.90 * hw)
+    if not cand.any():
+        return {'left': 0.0, 'right': 0.0}
+    if prof:
+        rows = np.asarray(prof, dtype=np.float64)
+        ys = mid[cand, 1]
+        rear_at = np.interp(ys, rows[:, 0], rows[:, 1])
+        front_at = np.interp(ys, rows[:, 0], rows[:, 2])
+    else:
+        rear_at = float(entry['rear'])
+        front_at = float(entry['front'])
+    in_x = (mid[cand, 0] >= rear_at) & (mid[cand, 0] <= front_at)
+    idx = np.flatnonzero(cand)[in_x]
+    out = {}
+    for name, side in (('left', -1), ('right', 1)):
+        s = idx[mid[idx, 2] * side > 0]
+        out[name] = round(float(area_cm2[s].sum()), 1) if len(s) else 0.0
+    return out
 
 
 def door_hinge(P, tri, entry, side):
@@ -317,6 +356,12 @@ def main():
         attrs = J['meshes'][cabin['mesh']]['primitives'][0]['attributes']
         trim_uv = I.accessor(J, B, attrs['TEXCOORD_0'])
     fault = entry_fault(J, CP, CT, trim_uv)
+    entry_meta = cabin['extras'].get('entry') if cabin else None
+    door_underbody = door_underbody_cm2(P, tri, entry_meta) if entry_meta else None
+    if fault is None and door_underbody:
+        bad_sides = [f'{side} ({a:.1f} cm²)' for side, a in door_underbody.items() if a > DOOR_UNDERBODY_MAX_CM2]
+        if bad_sides:
+            fault = f'opened door captures underbody floor (over {DOOR_UNDERBODY_MAX_CM2:.0f} cm²): ' + ', '.join(bad_sides)
     swing = measure_swing(P, tri, CP, CT, cabin['extras']['entry']) if fault is None else None
     stuck = [] if swing is None else [f'{side} at {deg} degrees ({n} triangles)' for side, row in swing.items() for deg, n in row.items() if n]
     if stuck: fault = 'door trim passes through a fixed part as it opens: ' + ', '.join(stuck)
@@ -328,7 +373,7 @@ def main():
            f'{share:.0%} of visible pane glass area shows cabin (floor {FLOOR:.0%}), worst view {worst:.0%} (floor {WORST:.0%}), upper {upper_share:.0%}')
     res = {'PASS': ok, 'entry': fault is None, 'why': why, 'share': round(share, 3), 'worst_view': round(worst, 3), 'upper_share': round(upper_share, 3),
            'floor': FLOOR, 'worst_floor': WORST, 'upper_floor': UPPER_FLOOR,
-           'swing': swing, 'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
+           'swing': swing, 'door_underbody_cm2': door_underbody, 'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
            'belt_y_mm': round(belt, 1), 'cabin_triangles': 0 if CT is None else int(len(CT)), 'glass_triangles': int(panes.sum()), 'views': views}
     json.dump(res, open(outp, 'w'), indent=1)
     print('interiorgate', 'PASS' if ok else 'FAIL', why)

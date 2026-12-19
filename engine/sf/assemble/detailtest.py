@@ -25,7 +25,7 @@ def top_at(x, kind):
     return np.interp(x, *zip(*pts))
 
 
-def car(kind, path, one_sided=False, seams=True):
+def car(kind, path, one_sided=False, seams=True, sill_line=True, floor_y=0.0):
     """A closed body with glass, painted shut lines and a mask map, as the mask stage leaves it. Writes `path`."""
     xs = np.arange(-2250, 2251, 30.0); ys = np.linspace(0, 1, 34); rows = len(ys)
     h = top_at(xs, kind)
@@ -42,7 +42,7 @@ def car(kind, path, one_sided=False, seams=True):
     across = np.linspace(-1, 1, 13); z = width(h)[:, None] * across[None]; X = np.repeat(xs[:, None], 13, 1)
     over = np.stack([(X + 2250) / PX / MAPW, 2 / 3 + (across[None] + 1) / 2 / 3 * np.ones_like(X)], -1)
     sheet(np.stack([X, np.repeat(h[:, None], 13, 1), z], -1), over, False)
-    sheet(np.stack([X, X * 0, HALF * across[None] * np.ones_like(X)], -1), over * 0 + [.001, .999], True)
+    sheet(np.stack([X, X * 0 + floor_y, HALF * across[None] * np.ones_like(X)], -1), over * 0 + [.001, .999], floor_y == 0.0)
     for i, flip in ((0, False), (-1, True)):
         yy = (h[i] * ys)[:, None] * np.ones(13); zz = width(yy) * across[None]
         sheet(np.stack([yy * 0 + xs[i], yy, zz], -1), np.zeros(yy.shape + (2,)) + [.001, .999], flip)
@@ -59,8 +59,11 @@ def car(kind, path, one_sided=False, seams=True):
         if seams and not (one_sided and k):
             line = [to(SEAM(v), v, k) for v in range(int(SILL), 890, 10)]
             d.line(line, fill=(12, 12, 14), width=3); d.line([to(HINGE, v, k) for v in (SILL, 890)], fill=(12, 12, 14), width=3)
-            d.line([to(-190, SILL, k), to(HINGE, SILL, k)], fill=(12, 12, 14), width=3)
+            if sill_line:
+                d.line([to(-190, SILL, k), to(HINGE, SILL, k)], fill=(12, 12, 14), width=3)
         d.line([to(-150, 100, k), to(1000, 100, k)], fill=(12, 12, 14), width=3)   # the sill's own lower edge
+        if floor_y > 0:
+            d.line([to(-150, 32, k), to(1000, 32, k)], fill=(12, 12, 14), width=3)  # a dark skirt lip below the floor pan
         d.rectangle([*to(-110, 800, k), *to(90, 760, k)], fill=(20, 20, 24))      # a handle beside the latch line
     for a, b in ((290, 960), dict(sedan=(-1730, -1190), hatch=(-2120, -1730), coupe=(-1680, -940))[kind]):
         g.rectangle([(a + 2250) / PX, 2 * MAPH + 60, (b + 2250) / PX, 3 * MAPH - 60], fill=(255, 0, 0, 255))
@@ -132,6 +135,25 @@ def cabins(tmp, bad):
         car('sedan', f'{tmp}/{name}.glb', **flags); rep, gate = fit(name, '--archetype', 'auto', '--door-outline')
         if rep and ('profile' in rep['entry'] or not rep['door_outline'].get('why') or not gate['PASS']): bad.append(f"{name} shut lines gave {rep['door_outline']}")
     print('  ok   shut lines on one side only, or none, give no outline and say why')
+
+    # A recessed underbody floor pan (y=80 mm) with a dark skirt lip below it (y=32 mm) and no painted sill line:
+    # the outline must stay above the physical floor pan, and the gate must fail an outline that cuts down into the floor.
+    car('sedan', f'{tmp}/recessed-floor.glb', sill_line=False, floor_y=80.0)
+    rep, gate = fit('recessed-floor', '--archetype', 'auto', '--door-outline')
+    if not rep: return
+    rows = rep['entry'].get('profile')
+    if not rows: bad.append(f"recessed-floor gave no outline: {rep['door_outline']}")
+    elif rows[0][0] < 100.0: bad.append(f"recessed-floor door foot dropped below floor pan to {rows[0][0]:.1f} mm")
+    if not gate['PASS'] or any(a > G.DOOR_UNDERBODY_MAX_CM2 for a in (gate.get('door_underbody_cm2') or {}).values()):
+        bad.append(f"recessed-floor gate failed: {gate['why']} underbody={gate.get('door_underbody_cm2')}")
+    J, B = glbw.load(f'{tmp}/out.glb')
+    pos, tri, _, _ = I.outside_of(J, B); F = I.Frame(pos, LENGTH, 1.0); P = F.to(pos)
+    bad_entry = dict(next(n for n in J['nodes'] if n.get('name') == 'cabin')['extras']['entry'])
+    bad_entry['profile'] = [[32.0, -200.0, 900.0]] + [r for r in bad_entry['profile'] if r[0] > 32.0]
+    ub = G.door_underbody_cm2(P, tri, bad_entry)
+    if ub['left'] <= G.DOOR_UNDERBODY_MAX_CM2 or ub['right'] <= G.DOOR_UNDERBODY_MAX_CM2:
+        bad.append(f'door_underbody_cm2 missed an outline reaching below the floor pan: {ub}')
+    print(f"  ok   door sill stays above recessed floor pan (foot {rows[0][0]:.0f} mm) and gate catches floor slab ({ub['left']:.0f} cm²)")
 
     # The gate has to see a part the door cannot get past: a post of the kind the old dashboard end was.
     fit('sedan', '--archetype', 'auto'); J, B = glbw.load(f'{tmp}/out.glb'); C, CT = G.cabin_of(J, B)
