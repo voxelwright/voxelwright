@@ -246,6 +246,9 @@ pub struct VehicleState {
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
+    /// The share of its weight its front axle was told to carry (`Bodies::set_mass_spec`, #2017): its springs are made
+    /// for that. `None`: every wheel's is made for the same weight.
+    pub(super) front_share: Option<f32>,
     /// Derived wheelbase along chassis forward axis (cells).
     pub wheelbase: f32,
     /// Drivetrain layout (FWD / RWD / AWD) derived from driving feet.
@@ -315,6 +318,39 @@ pub struct VehicleState {
     pub flight: Option<FlyerState>,
 }
 
+/// Where a vehicle's two axles are along the way it drives (its grid's cells), and how many wheels each has (#2017).
+pub(super) struct Axles {
+    /// The middle of all its wheels: one ahead of it is of the front axle.
+    mid: f32,
+    ahead: (f32, f32),
+    behind: (f32, f32),
+}
+
+impl Axles {
+    /// `None` where no wheel stands ahead of another.
+    pub(super) fn of(feet: &[super::Foot], front: u8) -> Option<Self> {
+        let along = |f: &super::Foot| dot(f.at, FRONTS[front as usize]);
+        let mid = feet.iter().map(along).sum::<f32>() / feet.len().max(1) as f32;
+        let mean = |ahead: bool| {
+            let (sum, n) = feet.iter().map(along).filter(|&a| (a > mid) == ahead).fold((0.0, 0.0), |(s, n), a| (s + a, n + 1.0));
+            (sum / f32::max(n, 1.0), n)
+        };
+        let (ahead, behind) = (mean(true), mean(false));
+        (ahead.1 > 0.0 && behind.1 > 0.0 && ahead.0 - behind.0 > 1.0).then_some(Self { mid, ahead, behind })
+    }
+
+    /// Where its weight must be along the way it drives for the front axle to carry `share` of it.
+    pub(super) fn middle(&self, share: f32) -> f32 {
+        self.behind.0 + share * (self.ahead.0 - self.behind.0)
+    }
+
+    /// What a wheel at `along` carries standing still, against an even part each, with `share` on the front axle.
+    fn carries(&self, along: f32, share: f32) -> f32 {
+        let (part, n) = if along > self.mid { (share, self.ahead.1) } else { (1.0 - share, self.behind.1) };
+        part * (self.ahead.1 + self.behind.1) / n
+    }
+}
+
 impl VehicleState {
     pub fn from_motor(
         feet: &[super::Foot],
@@ -357,6 +393,7 @@ impl VehicleState {
             breaks: true,
             sport,
             heavy,
+            front_share: None,
             wheelbase,
             drivetrain,
             wheels,
@@ -1406,6 +1443,8 @@ pub(super) fn step_vehicle(
     let weight = mass * G * live.fall.max(0.05);
     let fz_nom = (weight / n).max(1.0);
     let share = mass / n;
+    // A car told where its weight is has springs made for what each axle carries, and stands level on them.
+    let sprung = veh.front_share.and_then(|s| Some((s, Axles::of(&live.feet, live.front)?)));
 
     // 1. Suspension ray casts, road-profile tracking, surface & wetness sampling.
     for (idx, foot) in live.feet.iter_mut().enumerate() {
@@ -1555,8 +1594,9 @@ pub(super) fn step_vehicle(
         foot.relief = relief;
         foot.pressed = (foot.reach - (start[1] - foot.road - relief) / -down[1].min(-0.2)).clamp(0.0, foot.reach);
 
-        let spring = weight / (n * SAG * foot.reach);
-        let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
+        let made_for = sprung.as_ref().map_or(1.0, |(s, axles)| axles.carries(dot(foot.at, local_fwd), *s));
+        let spring = weight * made_for / (n * SAG * foot.reach);
+        let damp = 2.0 * DAMP * (spring * mass * made_for / n).sqrt();
         let rising = foot.rise + relief_speed;
         let v_up = dot(b.speed_at(r), [0.0, 1.0, 0.0]) - rising;
         if tells && !wd.was_grounded {

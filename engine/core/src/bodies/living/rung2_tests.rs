@@ -1,7 +1,7 @@
 //! Deterministic Rung-2 wheel-spin vehicle dynamics & typed `Live` archetype regression tests (#1497).
 use super::surface::{SurfaceClass, material_base_grip, surface_extra_rr, surface_slide_ratio};
 use super::tests::{car, fast_car, level, person, run, shell, skidpad, spot, the};
-use super::vehicle::{DrivetrainKind, PEAK_SLIP_ANGLE, PEAK_SLIP_RATIO, brush_tyre_envelope, load_sensitivity};
+use super::vehicle::{Axles, DrivetrainKind, PEAK_SLIP_ANGLE, PEAK_SLIP_RATIO, brush_tyre_envelope, load_sensitivity};
 use super::*;
 use crate::bodies::ballast::MassSpec;
 use crate::kinds::{ASPHALT, CONCRETE, EARTH, GRASS, OWN, STEEL, kind};
@@ -410,7 +410,7 @@ fn rung2_ballast_mass_spec_shifts_weight_distribution_and_load_sensitivity() {
             MassSpec {
                 mass: Some(target_mass_kg),
                 com: Some([com_x, base_com[1], base_com[2]]),
-                moments: None,
+                ..Default::default()
             }
         ));
         run(&mut bodies, 1.5, id, [0.0; 3]);
@@ -438,6 +438,56 @@ fn rung2_ballast_mass_spec_shifts_weight_distribution_and_load_sensitivity() {
     assert!(f_mu_f < f_mu_r, "heavier front corner load must exhibit lower load-sensitive mu(Fz): {f_mu_f:.3} vs {f_mu_r:.3}");
     // Verify PEAK_SLIP_RATIO constant stays in real road tyre window (0.08..0.14).
     assert!((0.08..=0.14).contains(&PEAK_SLIP_RATIO));
+}
+
+#[test]
+fn a_car_told_what_its_front_axle_carries_stands_level_on_springs_made_for_it() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    let own = the(&bodies, id).com;
+    let nose = |bodies: &Bodies| turn(the(bodies, id).rot, [1.0, 0.0, 0.0])[1];
+    for share in [0.40, 0.46, 0.60] {
+        assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1600.0), front: Some(share), ..Default::default() }));
+        run(&mut bodies, 2.0, id, [0.0; 3]);
+        let b = the(&bodies, id);
+        // Its wheels are at x = 7 and x = 35. Its height and its side stay where its cells have them.
+        assert!((b.com[0] - (7.0 + share * 28.0)).abs() < 0.05, "{share}: its middle is at {}", b.com[0]);
+        assert!((b.com[1] - own[1]).abs() < 0.05 && (b.com[2] - own[2]).abs() < 0.05, "{share}: {:?} against {own:?}", b.com);
+        assert!(nose(&bodies).abs() < 0.004, "{share}: it stands with its nose up {}", nose(&bodies));
+    }
+    // A new grip tells its whole motor again, with new feet. It is the same car on the same springs.
+    let mut numbers = vec![0.0, 0.9, 90.0, 400.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 120.0];
+    for f in &the(&bodies, id).live.as_ref().unwrap().feet {
+        numbers.extend([f.at[0], f.at[1], f.at[2], f.reach, f.steers as u8 as f32, f.drives as u8 as f32]);
+    }
+    assert!(bodies.motor(id, &numbers));
+    run(&mut bodies, 2.0, id, [0.0; 3]);
+    assert!(nose(&bodies).abs() < 0.004 && (the(&bodies, id).com[0] - 23.8).abs() < 0.05, "told its motor again: {}", nose(&bodies));
+    // Told its mass and no share, it is as its cells give it again. So it is told a share that is no number.
+    for front in [None, Some(f32::NAN)] {
+        assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1600.0), front: Some(0.4), ..Default::default() }));
+        assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1600.0), front, ..Default::default() }));
+        assert!((the(&bodies, id).com[0] - own[0]).abs() < 1e-3 && the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().front_share.is_none());
+    }
+    // A place wins over a share, and its springs are then as they always were.
+    assert!(bodies.set_mass_spec(id, MassSpec { com: Some([20.0, own[1], own[2]]), front: Some(0.7), ..Default::default() }));
+    assert!((the(&bodies, id).com[0] - 20.0).abs() < 0.05 && the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().front_share.is_none());
+}
+
+#[test]
+fn axles_are_read_the_way_a_car_faces() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    let feet = &the(&bodies, id).live.as_ref().unwrap().feet;
+    // Facing +x its front axle is at 35, facing -x at 7: 0.4 of the weight on it is 0.4 of the way there from the other.
+    for (front, at) in [(0u8, 18.2f32), (1, 23.8)] {
+        let place = Axles::of(feet, front).unwrap().middle(0.4) * FRONTS[front as usize][0];
+        assert!((place - at).abs() < 1e-3, "facing {front}: {place}");
+    }
+    // Wheels side by side, one wheel, and none: no axle is ahead of another.
+    assert!(Axles::of(&feet[..2], 0).is_none() && Axles::of(&feet[..1], 0).is_none() && Axles::of(&[], 0).is_none());
 }
 
 #[test]

@@ -73,6 +73,12 @@ for (const id of LAUNCH) {
   // The tuner tells the whole motor again for a new grip: what it weighs and its traits must outlive that.
   tellMotor(lab.core, thing, numbers({ ...m, grip: m.grip * 0.8 }))
   const tuned = lab.spec(thing)
+  if (m.mass.front !== undefined) {
+    const xs = m.feet.map((f) => f.at[0]), [rear, ahead] = [Math.min(...xs), Math.max(...xs)], on = (q) => (q.comX - rear) / (ahead - rear)
+    check(near(on(spec), m.mass.front, 2e-3) && near(on(tuned), m.mass.front, 2e-3), `${id} carries ${(on(spec) * 100).toFixed(1)} in 100 of its weight on its front axle, also under a tuned grip`)
+    const nose = Math.asin(rotate(lab.settle(thing, 2).rot, [1, 0, 0])[1]) * 180 / Math.PI
+    check(Math.abs(nose) < 0.3, `${id} stands level on it (nose up ${nose.toFixed(2)}°)`)
+  }
   check(near(tuned.grip, m.grip * 0.8) && tuned.mass === spec.mass && tuned.sport === spec.sport && tuned.heavy === spec.heavy, `${id} keeps its mass and traits under a tuned grip`)
   if (table) check(table.mass === CURB[id].mass && table.sport === CURB[id].sport && table.heavy === CURB[id].heavy, `${id} agrees with the handling table`)
 }
@@ -83,6 +89,12 @@ for (const [id, curb] of Object.entries(CURB)) {
 {
   const motor = loadCar('saloon', { curb: false }).motor, told = { ...motor, sport: 0.1, heavy: 0.2, mass: { mass: 900 } }
   check(withCurb(told, 'saloon') === told, 'what a record says is kept over the table')
+  const toro = loadCar('toro_furia_60', { curb: false }).motor, { mass, front } = CURB.toro_furia_60, filled = (m) => withCurb({ ...toro, mass: m }, 'toro_furia_60').mass
+  check(filled({ mass })?.front === front && filled({ mass: 900 }).mass === 900, 'a car saved with its weight and not where that is, is told where')
+  check([{ mass, front: 0.6 }, { mass, com: [20, 5, 11] }].every((m) => filled(m) === m), 'one that says where keeps that')
+  const back = controlsOf(JSON.parse(JSON.stringify({ scheme: 'drive', motor: withCurb(toro, 'toro_furia_60') })))
+  check(back?.motor.mass?.front === front && back.motor.mass.com === undefined, 'where its weight is comes through a shared world')
+  check([0, 1, -0.2, 'x', null].every((bad) => controlsOf({ scheme: 'drive', motor: { ...toro, mass: { mass, front: bad } } })?.motor.mass.front === undefined), 'a share that is none is not taken')
   check(withCurb(motor, 'no-such-car') === motor && withCurb(motor, undefined) === motor && withCurb(motor, 'constructor') === motor, 'a car no table names is left as it is')
 }
 
@@ -217,6 +229,20 @@ for (const id of LAUNCH) {
     check(slid[0] !== slid[1], `${id}: and a slide is not`)
     check(plain.length === 8 && other.length === 0, `${id}: ${plain.length} drives without a slide are the same with slide control off${other.length ? ` (not ${other})` : ''}`)
   }
+}
+
+console.log('A car with its engine behind its driver carries its weight there:')
+for (const id of ['toro_furia_60', 'furia']) {
+  const car = loadCar(id), { front: _, ...mass } = car.motor.mass, plain = { ...car, motor: { ...car.motor, mass } }, even = { tune: { weightBalance: 0 } }
+  const apart = Object.keys(DRIVES).filter((name) => hashOf(driveOn(core, car, name, even).run) !== hashOf(driveOn(core, plain, name).run))
+  check(apart.length === 0, `${id}: with the tuner's switch off it drives as if it were never told${apart.length ? ` (not ${apart})` : ''}`)
+  // What is on the rear wheels is what they can push with. (How it does beside another car is not for a check to say.)
+  for (const rain of [0, 1]) {
+    const [now, then] = [{}, even].map((o) => driveOn(core, car, 'launch', { ...o, rain }).read['s to 100'])
+    check(now < then - 0.05, `${id}: it gets away better for it${rain ? ' in rain' : ''} (${now.toFixed(2)} s to 100 km/h against ${then.toFixed(2)})`)
+  }
+  const [now, then] = [{}, even].map((o) => driveOn(core, car, 'brake', o).read['m to stop'])
+  check(now < then + 0.3, `${id}: and stops as short (${now.toFixed(1)} m against ${then.toFixed(1)})`)
 }
 
 console.log('Over a hill of 18 in 100 it comes down on its wheels, and straight, wherever on a tread it lands:')

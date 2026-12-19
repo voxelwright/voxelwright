@@ -2398,7 +2398,7 @@ mod tests {
             id
         });
         let _ = bodies_advance(1.0 / 60.0);
-        assert_eq!(living_mass(id, 900.0, 11.0, 3.0, 5.0, 0.0, 0.0, 0.0), 1);
+        assert_eq!(living_mass(id, 900.0, 11.0, 3.0, 5.0, 0.0, 0.0, 0.0, f32::NAN), 1);
         let _ = bodies_advance(1.0 / 60.0);
         INSTANCE.with_borrow(|i| {
             let out = &i.bodies.as_ref().unwrap().out;

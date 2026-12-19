@@ -31,7 +31,7 @@ fn top_at(bodies: &mut Bodies, x: i32, z: i32) -> i32 {
 
 #[test]
 fn a_car_meets_the_world_alike_with_both_its_sides() {
-    let mass = super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None };
+    let mass = super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() };
     for name in ["car", "prius", "turbo", "k3", "patrol"] {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
@@ -217,7 +217,7 @@ fn thrown(name: &str, grade: f32, kmh: f32, into: f32) -> f32 {
     let mut bodies = Bodies::new();
     hill(&mut bodies, grade, 0);
     let id = fleet(&mut bodies, name, [1440, MIDDLE + 25, 4490]);
-    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None }));
+    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() }));
     let n = unit([grade, 1.0, 0.0]);
     let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
     b.live.as_mut().unwrap().vehicle_mut().unwrap().detached_wheels = 0b1111;

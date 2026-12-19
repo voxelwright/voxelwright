@@ -911,8 +911,10 @@ impl Bodies {
         true
     }
 
-    /// Tells a whole living vehicle its mass, middle of mass and moments (ballast.rs, #1149).
-    pub fn set_mass_spec(&mut self, id: u32, spec: super::ballast::MassSpec) -> bool {
+    /// Tells a whole living vehicle its mass, middle of mass and moments (ballast.rs, #1149), or in place of its middle
+    /// the share of its weight its front axle carries (#2017). What it is not told is as its cells give it, also where an
+    /// earlier telling said otherwise.
+    pub fn set_mass_spec(&mut self, id: u32, mut spec: super::ballast::MassSpec) -> bool {
         let finite = spec.mass.is_none_or(f32::is_finite) && spec.com.is_none_or(|c| c.iter().all(|v| v.is_finite()));
         let Some(idx) = self
             .list
@@ -925,9 +927,20 @@ impl Bodies {
             return false;
         }
         let b = &mut self.list[idx];
+        let live = b.live.as_ref().unwrap();
+        // Past this an axle would carry next to nothing: no car, and one that stands on two wheels.
+        let share = spec.front.filter(|s| spec.com.is_none() && s.is_finite()).map(|s| s.clamp(0.25, 0.75));
+        let balance = share.and_then(|s| Some((s, vehicle::Axles::of(&live.feet, live.front)?.middle(s))));
+        if let Some((_, at)) = balance {
+            let (own, fwd) = (super::ballast::weigh(&b.cells, b.size, b.born, None).com, FRONTS[live.front as usize]);
+            spec.com = Some(add(own, scale(fwd, at - dot(own, fwd))));
+        }
         let Some(ballast) = super::ballast::fit(&b.cells, b.size, b.born, spec) else { return false };
         let (old_born, old_com) = (b.born, b.com);
         b.ballast = Some(Box::new(ballast));
+        if let Some(veh) = b.live.as_mut().and_then(|l| l.vehicle_mut()) {
+            veh.front_share = balance.map(|(s, _)| s);
+        }
         super::carve::reweigh(b);
         self.keep_joints_on(idx, old_born, old_com);
         self.broadphase_stale = true;

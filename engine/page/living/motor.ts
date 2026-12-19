@@ -7,7 +7,7 @@ export interface MotorCore {
   readonly memory: { readonly buffer: ArrayBufferLike }
   edits_room(count: number): number
   living_motor(id: number, count: number): number
-  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number): number
+  living_mass?(id: number, mass: number, cx: number, cy: number, cz: number, ix: number, iy: number, iz: number, front: number): number
 }
 
 /** Tells a living thing its motor (`numbers`). False where the core will not take it. */
@@ -23,11 +23,15 @@ export function tellMass(core: MotorCore, id: number, mass: MassSpec | undefined
   if (!mass || !core.living_mass) return false
   const [cx, cy, cz] = mass.com ?? [NaN, NaN, NaN]
   const [ix, iy, iz] = mass.moments ?? [0, 0, 0]
-  return core.living_mass(id, mass.mass ?? 0, cx, cy, cz, ix, iy, iz) === 1
+  return core.living_mass(id, mass.mass ?? 0, cx, cy, cz, ix, iy, iz, mass.front ?? NaN) === 1
 }
 
-/** What a car model weighs at the kerb (kg), and the traits its record may have been packed without. */
-export interface Curb { mass: number; sport?: number; heavy?: number }
+/**
+ * What a car model weighs at the kerb (kg), and the traits its record may have been packed without. `front` is the share
+ * of its weight its front axle carries. Left out, its weight is where its cells are, near half and half on every car:
+ * right for one with its engine ahead of its driver, wrong for one with it behind.
+ */
+export interface Curb { mass: number; sport?: number; heavy?: number; front?: number }
 
 /**
  * The cars by model id. A car is drawn as a shell of 10 cm cells and, told no mass, weighs what those cells would: 40 to
@@ -45,8 +49,9 @@ export const CURB: Readonly<Record<string, Curb>> = {
   pious: { mass: 1420, sport: 0.1, heavy: 0 },
   rove: { mass: 1730, sport: 0.05, heavy: 0.2 },
   polygon: { mass: 3050, sport: 0.3, heavy: 0.7 },
-  furia: { mass: 1590, sport: 1, heavy: 0.05 },
-  toro_furia_60: { mass: 1590, sport: 1, heavy: 0.05 },
+  /** Both carry their engine between the driver and the rear axle (#2017). */
+  furia: { mass: 1590, sport: 1, heavy: 0.05, front: 0.46 },
+  toro_furia_60: { mass: 1590, sport: 1, heavy: 0.05, front: 0.46 },
   adler: { mass: 1630, sport: 0.8, heavy: 0.15 },
   hoshi_wrt: { mass: 1490, sport: 0.7, heavy: 0.16 },
   valor_duelist: { mass: 1780, sport: 0.58, heavy: 0.76 },
@@ -60,7 +65,10 @@ export const CURB: Readonly<Record<string, Curb>> = {
 export function withCurb(motor: Motor, modelId: string | undefined): Motor {
   const curb = modelId !== undefined && Object.hasOwn(CURB, modelId) ? CURB[modelId] : undefined
   if (!curb) return motor
-  const sport = motor.sport ?? curb.sport, heavy = motor.heavy ?? curb.heavy, mass = motor.mass ?? { mass: curb.mass }
+  const sport = motor.sport ?? curb.sport, heavy = motor.heavy ?? curb.heavy, told = motor.mass
+  // A record may say what it weighs and not where (a car a world saved before there was a share to say).
+  const placed = curb.front === undefined || told?.front !== undefined || told?.com !== undefined
+  const mass = told && placed ? told : { ...(told ?? { mass: curb.mass }), ...(placed ? {} : { front: curb.front }) }
   if (sport === motor.sport && heavy === motor.heavy && mass === motor.mass) return motor
   return { ...motor, ...(sport !== undefined ? { sport } : {}), ...(heavy !== undefined ? { heavy } : {}), mass }
 }

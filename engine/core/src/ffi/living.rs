@@ -58,14 +58,17 @@ pub extern "C" fn living_traits(id: u32, sport: f32, heavy: f32) -> u32 {
 /// Tells a whole living vehicle its intact mass (kg), middle of mass (in its grid's cells, as its feet are) and the
 /// moment about each of its own axes through that middle (kg·m²), #1149. A mass or moment of 0 or less, or a middle
 /// with any coordinate not finite, is left as its cells give it. They are fitted as a weight over its cells
-/// (`bodies::ballast`), so a cut still shifts its middle by what it took. Returns 1 if it took them.
+/// (`bodies::ballast`), so a cut still shifts its middle by what it took. `front` (0 to 1, #2017) tells in place of the
+/// middle what share of its weight its front axle carries, and its springs are made for that; not finite, it is as its
+/// cells give it. Returns 1 if it took them.
 #[unsafe(no_mangle)]
-pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix: f32, iy: f32, iz: f32) -> u32 {
+pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix: f32, iy: f32, iz: f32, front: f32) -> u32 {
     let given = |v: f32| (v.is_finite() && v > 0.0).then_some(v);
     let spec = bodies::ballast::MassSpec {
         mass: given(mass),
         com: [cx, cy, cz].iter().all(|v| v.is_finite()).then_some([cx, cy, cz]),
         moments: [ix, iy, iz].iter().any(|&v| given(v).is_some()).then(|| [ix, iy, iz].map(|v| given(v).unwrap_or(f32::NAN))),
+        front: given(front),
     };
     // The `BORN` it tells is kept for the next delivery, as `bodies_hang_tick`'s records are.
     INSTANCE.with_borrow_mut(|i| {

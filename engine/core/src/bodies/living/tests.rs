@@ -106,7 +106,7 @@ fn a_streetcar_stands_drives_and_turns() {
         numbers.extend([x, 3.3, z, 5.5, front as u32 as f32, !front as u32 as f32]);
     }
     assert!(bodies.motor(id, &numbers));
-    assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(15000.0), com: Some([71.5, 6.0, 15.5]), moments: None }));
+    assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(15000.0), com: Some([71.5, 6.0, 15.5]), ..Default::default() }));
     let d = flat_out(&mut bodies, id, 8.0, false);
     assert!(d.rest > 0.5 && d.lowest > 0.2, "stands clear of the road: {} at rest, {} at the lowest", d.rest, d.lowest);
     assert!(d.fastest > 100.0 && d.fastest < 300.0, "{} cells/s", d.fastest);

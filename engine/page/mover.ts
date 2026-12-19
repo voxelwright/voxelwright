@@ -598,6 +598,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.keep) core.living_keep?.(ask.keep.id, ask.keep.on ? 1 : 0)
     if (ask.slides) core.living_slides?.(ask.slides.id, ask.slides.on ? 1 : 0)
     if (ask.breaks) core.living_breaks?.(ask.breaks.id, ask.breaks.on ? 1 : 0)
+    if (ask.weigh) tellMass(core, ask.weigh.id, ask.weigh.mass)
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)
     if (ask.vanish !== undefined) core.living_vanish(ask.vanish)
