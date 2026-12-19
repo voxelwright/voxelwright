@@ -1,8 +1,10 @@
-// Two #414 effects, checked in Node against the page's own modules on a stand-in GPU device (no drawing):
+// Two #414 effects and the #2095 boost flame, checked in Node against the page's own modules on a stand-in GPU device (no drawing):
 //   1. Steam from quenched fire is told by the core as dust of kind WATER (bodies.rs `step_dynamic_fire`). It must
 //      go to a rising steam puff, not fall as white cubes from the debris.
 //   2. A skid mark up a road that climbs in one-cell steps lies on each tread, split where the riser is, so that seen
 //      low it neither floats a cell over the lower tread nor dips under the higher one.
+//   3. A boosting car's flame, seen down the pipe, is a round disc and not two foreshortened fins (daggers), and the
+//      smoke's own jet is left out while the Mach-diamond pass draws the plume (#2095).
 //
 //   node test/effects-steam-skid.mjs
 import { readFileSync } from 'node:fs'
@@ -19,7 +21,7 @@ const stub = (name = 'gpu') => new Proxy(function () {}, {
     if (k === 'messages') return []
     if (k === 'has') return () => false
     if (k === Symbol.toPrimitive) return () => 1 << 20
-    if (k === 'writeBuffer') return (buf, off, data, dOff = 0, size) => writes.push({ buf, data: Float32Array.from(data.subarray(dOff, size === undefined ? undefined : dOff + size)) })
+    if (k === 'writeBuffer') return (buf, off, data, dOff = 0, size) => data.subarray && writes.push({ buf, data: Float32Array.from(data.subarray(dOff, size === undefined ? undefined : dOff + size)) })
     if (k === 'createBuffer') return (d) => { const b = stub('buffer'); b.size = d.size; return b }
     return stub(`${name}.${String(k)}`)
   },
@@ -103,6 +105,54 @@ for (const slope of [-0.2, 0.2]) {
 // A quadratic crest through 21, 24.5, 25 at 0, 10 and 20 cells.
 const crest = await skid(20 / 0.94, x => x < 5 ? 21 + 0.4 * x : 25 - 0.02 * Math.max(0, 15 - x) ** 2)
 check(crest.samples > 0 && crest.gaps === 0 && crest.worst < 0.15, 'tire rubber follows the crest within 15 mm')
+
+// ── 3. Boost flame (#2095) ──
+const vfxMod = await import(`${here}page/driving-vfx.ts`)
+const vfx = await vfxMod.createDrivingVfx(device, 'rgba16float')
+const chase = { eye: [0, 0, 0], right: [1, 0, 0], up: [0, 1, 0], forward: [0, 0, 1], tanHalf: 0.7 }
+const target = { size: [1280, 720], depth: stub('depth') }
+/** The plume's quads (13 floats a vertex, six vertices) for one boost pipe at `pos` blowing along `dir`. */
+const plume = (pos, dir) => {
+  writes.length = 0
+  vfx.prepare({ view: chase, target, dt: 0.016, worldRate: 1, time: 1, day: 0, rain: 0, fog: 0, speedKmh: 100,
+    exhausts: [{ pos, dir, boost: true, strength: 1 }] })
+  const data = writes.map((w) => w.data).find((d) => d.length > 0 && d.length % 78 === 0) ?? new Float32Array(0)
+  return Array.from({ length: data.length / 78 }, (_, q) => {
+    const at = (i) => Array.from(data.subarray(q * 78 + i * 13, q * 78 + i * 13 + 3))
+    const sub = (a, b) => a.map((c, i) => c - b[i])
+    const e = sub(at(1), at(0)), f = sub(at(5), at(0))
+    const area = Math.hypot(e[1] * f[2] - e[2] * f[1], e[2] * f[0] - e[0] * f[2], e[0] * f[1] - e[1] * f[0])
+    return { kind: data[q * 78 + 9], strength: data[q * 78 + 10], area, width: Math.hypot(...e), height: Math.hypot(...f) }
+  })
+}
+const share = (quads, core) => quads.filter((q) => (q.kind >= 3) === core).reduce((sum, q) => sum + q.strength, 0)
+const endOn = plume([0, -1, 30], [0, 0, -1]) // the chase camera, straight behind the pipe
+const disc = endOn.find((q) => q.kind === 3)
+check(!!disc && Math.abs(disc.width - disc.height) < 1e-3 && disc.area > 4, `down the pipe the plume is a square-cut muzzle disc facing the eye (${disc ? disc.width.toFixed(2) + ' x ' + disc.height.toFixed(2) : 'none'})`)
+check(share(endOn, false) < 0.01 && share(endOn, true) > 0.95, `and its fins are gone (fins ${share(endOn, false).toFixed(2)}, disc ${share(endOn, true).toFixed(2)})`)
+const side = plume([0, -1, 30], [1, 0, 0])
+check(side.length > 0 && share(side, true) === 0 && Math.abs(share(side, false) - 1) < 0.01, `from the side it is fins only, at full strength (fins ${share(side, false).toFixed(2)}, disc ${share(side, true).toFixed(2)})`)
+check(side.every((q) => q.area > 1), 'and no fin is edge-on to the eye')
+const q = vfxMod.computePlumeEndOnBlend
+check(q?.(0.72) === 0 && q?.(0.92) === 1 && q?.(-1) === 1 && q?.(0.82) > 0.4 && q?.(0.82) < 0.6, 'the disc fades in from |dot(view, exhaust)| 0.72 to 0.92')
+check(vfxMod.PLUME_HDR_PEAK <= 8, `the plume's HDR ceiling is at most 8 (${vfxMod.PLUME_HDR_PEAK})`)
+
+const jets = await puffs(device, 'rgba16float')
+/** How many puffs (12 floats each) one frame packs with these nozzles covered, a boost jet fed at each of `pipes`. */
+const packed = (pipes, covered) => {
+  jets.clear()
+  for (const at of pipes) jets.exhaust(at, [0, 0, -1], false, true)
+  jets.coverBoostJets?.(covered)
+  writes.length = 0
+  jets.prepare(stub('encoder'), { size: [1280, 720], depth: stub('depth') }, chase)
+  return (writes.find((w) => w.data.length > 0 && w.data.length % 96 === 0)?.data.length ?? 0) / 12 // the instance buffer: the only typed write
+}
+const tip = [0, -1, 30], elsewhere = [300, 20, 30]
+check(packed([tip], null) === 8, `with no plume pass the smoke draws the jet (${packed([tip], null)} puffs)`)
+check(packed([tip], [tip]) === 0, `with the plume pass drawing that nozzle the jet is not drawn twice (${packed([tip], [tip])} puffs)`)
+check(packed([tip], [[0, -1, 70]]) === 0, 'nor is last step\'s jet, left 40 cells behind a fast car')
+check(packed([tip, elsewhere], [tip]) === 8, `a jet at another nozzle is still drawn (${packed([tip, elsewhere], [tip])} puffs)`)
+check(/coverBoostJets\(drivingVfx && drivingVfxShown && dv\?\.boosting \? dv\.exhaustTips : null\)/.test(readFileSync(`${here}../games/voxels-world/places/sf/main/frame-post-fx.ts`, 'utf8')), 'main/frame-post-fx.ts covers the jets exactly when the plume pass draws')
 
 if (failures.length) { console.log(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('effects-steam-skid: ok')
