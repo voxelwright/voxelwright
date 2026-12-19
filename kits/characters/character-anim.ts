@@ -2585,10 +2585,13 @@ function advanceRootMotion(inst: CharacterAnimInstance, p: Person, dt: number): 
     if ((inst.loco.landingRem ?? 0) > 0) inst.loco.landingRem = Math.max(0, (inst.loco.landingRem ?? 0) - dt)
     if ((inst.loco.runLandingRem ?? 0) > 0) inst.loco.runLandingRem = Math.max(0, (inst.loco.runLandingRem ?? 0) - dt)
   }
-  // Track continuous flinch time across LOD tiers so non-looping Startle never freezes on its last frame.
-  if (teleported || (p.flinch ?? 0) <= 0.15) {
+  // Track flinch time across LOD tiers so non-looping Startle never freezes on its last frame, and plays its recovery out
+  // after the fright: whoever stands there until it ends, unless they are hit or walk on.
+  const startle = inst.asset.clipAliases.startle, recovers = inst.loco.state === 'startle' && startle !== undefined &&
+    (p.walking ?? 0) <= 0.12 && (inst.loco.startleElapsed ?? 0) < inst.asset.clips[startle].duration
+  if (teleported || (p.flinch ?? 0) <= 0.15 && !recovers) {
     inst.loco.startleElapsed = 0
-  } else if ((p.flinch ?? 0) > 0.28) {
+  } else if ((p.flinch ?? 0) > 0.28 || recovers) {
     inst.loco.startleElapsed = (inst.loco.startleElapsed ?? 0) + dt
   }
   // Detect repeat heavy hits even when callers do not pass `struck.seq`.

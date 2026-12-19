@@ -367,7 +367,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (!marshalled(tc.RS.x, tc.RS.z)) return ''
     const way = raceWay(r)
     if (way === 1) return 'go'
-    if (way === -1) return c.next && turning(r, c.next) === tc.sideSign ? 'hold' : 'go'
+    if (way === -1) return r === c.road && c.next && turning(r, c.next) === tc.sideSign ? 'hold' : 'go'
     return 'hold'
   }
   const roadHeld = (key: string) => tc.heldRoads.has(key) || (tc.racing !== null && tc.racing.held.has(key))
@@ -376,13 +376,19 @@ export function createTrafficSpawn(tc: TrafficShared) {
 
   const choose = (r: Road, kind = 'car'): Road | null => {
     let anyBlocked = false
+    // Congestion passes: a car whose only way on is congested queues for it. Told there is none, it would stand at a road's end for good.
+    let congested: Road | null = null
     let total = 0
     const all: [Road, number, number][] = []
     const tunnelOnly: [Road, number, number][] = []
     for (const k of r.next) {
       const n = roads.get(k)
       if (!n) continue
-      if (n.blocked || tc.activeCongested.has(n.key)) { anyBlocked = true; continue }
+      if (n.blocked || tc.activeCongested.has(n.key)) {
+        anyBlocked = true
+        if (!n.blocked && !roadHeld(n.key) && open(n)) congested ??= n
+        continue
+      }
       if (roadHeld(n.key) || !open(n)) continue
       along(r.p, r.cum, r.len, tc.P); along(n.p, n.cum, 0, tc.Q)
       const straight = tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz
@@ -397,12 +403,13 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (anyBlocked) {
       const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
       if (detour) {
+        // A detour knows nothing of the roads a race holds.
         const picked = roads.get(detour.nextKey)
-        if (picked) { tc.aiStats.detours++; return picked }
+        if (picked && !roadHeld(picked.key)) { tc.aiStats.detours++; return picked }
       }
     }
     const pool = all.length ? all : tunnelOnly
-    if (!pool.length) return null
+    if (!pool.length) return congested
     const gentle = pool.filter(([, , straight]) => straight >= -0.42)
     const options = gentle.length ? gentle : pool
     for (const [, like] of options) total += like
@@ -424,6 +431,12 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return best
   }
 
+  /** The way out of the crossing at the end of `r` that the car has settled on, while it may still be taken. */
+  const exitOf = (c: Car, r: Road): Road | null => {
+    const n = c.exit?.from === r.key ? roads.get(c.exit.to) : undefined
+    return n && !n.blocked && !civilHeld(c, n) && open(n) ? n : null
+  }
+
   const nextOf = (c: Car, r: Road): Road | null => {
     if (c.macro && tc.streetMacro) {
       tc.probes = Math.max(tc.probes, 2)
@@ -431,15 +444,18 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (n) return n as Road
     }
     if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
-    if (!c.route) return choose(r, c.model.kind)
+    if (!c.route) return exitOf(c, r) ?? choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
+    // A race or a chase holds the road its line runs on: it drives another way and is no longer on the line.
+    if (civilHeld(c, n)) { c.route = undefined; return exitOf(c, r) ?? choose(r, c.model.kind) }
     if (n && n.a === r.b && !n.blocked && !tc.activeCongested.has(n.key) && open(n)) return n
     if (n && (n.blocked || tc.activeCongested.has(n.key))) {
       const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
       if (detour) {
         const alt = roads.get(detour.nextKey)
-        if (alt) { c.route = undefined; tc.aiStats.detours++; return alt }
+        if (alt && !civilHeld(c, alt)) { c.route = undefined; tc.aiStats.detours++; return alt }
       }
+      if (n.a === r.b && !n.blocked && open(n)) return n
     }
     return null
   }
@@ -449,7 +465,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
     const bend = (from: Road, to: Road, u: number) => {
-      const lf = Math.min(lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
+      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
       lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
       lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
       lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
@@ -760,6 +776,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
     const checkCandidate = (oCar: Car | null | undefined): boolean => {
       if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
+      // It stands there because of `c`: giving way to it would hold them both.
+      if (oCar.v < 2 && oCar.waitsOn === c) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, tc.Q)
@@ -843,7 +861,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
-    roadHeld, civilHeld, asphaltAt, choose, alongLine, nextOf, pose,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
     spawn, oncoming, busSpawn,
   }

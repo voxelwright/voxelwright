@@ -152,14 +152,14 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
     return rollingCarOf(id, [x, y + climb * x + 8, aside], [1, climb, 0], size, v, 1, com, 0)
   }
   /** Somebody at (0, 0, z) who walks at (vx, vz), facing the cars; every frame `cars(t)` from 0 to `until`. The stages seen. */
-  const lives = (cars, { z = 0, vx = 0, vz = 0, until = 1.2, sight, room } = {}) => {
+  const lives = (cars, { z = 0, vx = 0, vz = 0, until = 1.2, sight, room, road } = {}) => {
     const seen = []
     let state, at = [0, 0, z], t = 0
     for (; t < until; t += dt) {
-      const r = evaluateCarThreat(...at, vx, vz, -Math.PI / 2, 3.05, 0.5, cars(t), t, dt, state, room, sight)
+      const r = evaluateCarThreat(...at, vx, vz, -Math.PI / 2, 3.05, 0.5, cars(t), t, dt, state, room, sight, road)
       state = r?.state
       const s = r?.threat
-      seen.push(s ? { ...s, t } : { stage: null, t })
+      seen.push(s ? { ...s, t, z: at[2] } : { stage: null, t, z: at[2] })
       // They do as it says: walk on, stop, or run.
       const v = !s || s.stage === 'look' ? [vx, vz] : [s.dirX * s.pace, s.dirZ * s.pace]
       at = [at[0] + v[0] * dt, 0, at[2] + v[1] * dt]
@@ -193,7 +193,23 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
   // Whoever stopped for it or ran stays as they are until it is by, and looks after it.
   const pass = lives((t) => [coming(1, 1.2 - t, 22)], { until: 2.6 }), by = pass.seen.filter((s) => s.t > 1.25 && s.t < 1.8)
   check(by.every((s) => s.stage === 'flinch' || s.stage === 'watch'), `after a close pass they watch it go before they walk on (${[...new Set(by.map((s) => s.stage))]})`)
-  check(carThreatFlinch(escapes(one)) > 0.8 && one.seen.filter((s) => s.stage === 'watch' && s.seconds >= 0).every((s) => carThreatFlinch(s) > 0.28), 'out of its way they stay braced until it is by')
+  check(pass.seen.filter((s) => s.stage && s.stage !== 'look' && s.seconds >= 0 && s.seconds < 0.7).every((s) => carThreatFlinch(s) > 0.28), 'whoever stood for it stays braced until it is by')
+  check(carThreatFlinch(escapes(one)) > 0.8 && one.seen.filter((s) => s.stage === 'watch').every((s) => carThreatFlinch(s) === 0), 'whoever ran does not brace again once they are clear')
+
+  // The road's edge is at z = 6, and the car is to the south of them: the near way out is further into the road.
+  const room = () => 24, road = (_x, z) => z < 6
+  const kerb = lives((t) => [coming(1, 1.4 - t, 4)], { room, road, until: 3 }), no = lives((t) => [coming(1, 1.4 - t, 4)], { room, until: 3 })
+  check(no.at[2] < -8 && kerb.at[2] > 15, `with time for it they get off the road, not further into it (z=${kerb.at[2].toFixed(1)}, and ${no.at[2].toFixed(1)} where it is all the same)`)
+  const late = lives((t) => [coming(1, 0.75 - t, 4)], { room, road })
+  check(late.at[2] < -8, `with no time to get across they take the near side (z=${late.at[2].toFixed(1)})`)
+  // Clear of it, they do not stop dead, nor stand in the road with its edge two steps away.
+  const halts = (r) => { const w = r.seen.filter((s) => s.stage === 'watch' && s.pace > 0); return w.length / 60 }
+  const walled = lives((t) => [coming(1, 1.4 - t, 4)], { room: (_x, _y, z) => Math.max(0, z + 21), until: 3 })
+  check(halts(no) > 0.25 && halts(walled) < 0.6 * halts(no), `they run it out where there is room (${halts(no).toFixed(2)} s), and pull up short at a wall (${halts(walled).toFixed(2)} s)`)
+  const on = lives((t) => [coming(1, 1.4 - t, 16)], { room, road: (_x, z) => z > -20, until: 3 })
+  check(on.at[2] < -20, `clear of it but in the road, they go on to its edge (z=${on.at[2].toFixed(1)})`)
+  const across = lives((t) => [coming(1, 1.4 - t, 4)], { room, road: (_x, z) => z < -19, until: 3 })
+  check(across.at[2] > -19 && no.at[2] < -19, `nobody runs out of one car's way into the road (z=${across.at[2].toFixed(1)})`)
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
