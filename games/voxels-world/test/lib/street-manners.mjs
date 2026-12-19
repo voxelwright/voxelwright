@@ -42,9 +42,10 @@ export function crossing({ cars, at, hx, hz, v, ahead = 2 }) {
     if (Math.abs(c.v) < 12 || cx * hx + cz * hz > 0.8) continue
     for (let t = 0.2; t <= ahead; t += 0.2) {
       const d = Math.max(v, 40) * t, p = at(d), dx = p.x - c.x - cx * c.v * t, dz = p.z - c.z - cz * c.v * t
-      // From the middle of our car to the nearest of its length: half its width, our half length, and daylight.
-      const along = Math.max(-c.long / 2, Math.min(c.long / 2, dx * cx + dz * cz))
-      if (Math.hypot(dx - cx * along, dz - cz * along) < c.wide / 2 + 26) { road = Math.min(road, d); break }
+      // From the middle of our car to the nearest of its length: half its width, what we are across its way, and daylight.
+      // (One that comes the other way has our half width to clear and not our half length: run 26 stood still for every bus in the other lane.)
+      const along = Math.max(-c.long / 2, Math.min(c.long / 2, dx * cx + dz * cz)), ours = 24 * Math.abs(cx * hz - cz * hx) + 11 * Math.abs(cx * hx + cz * hz)
+      if (Math.hypot(dx - cx * along, dz - cz * along) < c.wide / 2 + ours + 2) { road = Math.min(road, d); break }
     }
   }
   return road
@@ -56,6 +57,15 @@ export function crossing({ cars, at, hx, hz, v, ahead = 2 }) {
  */
 export function standingTransit(c) {
   return !c.wall && !c.parked && Math.abs(c.v) < 15 && /^(bus|trolley)/.test(c.model ?? '')
+}
+
+/**
+ * How long (s) whoever holds us up (`by`, if anyone) is waited for in the streets before going round. A bus at its stop, for as
+ * long as it stays; one that itself waits for a car left in its way may be waiting for us.
+ */
+export function patience(by, standingTransit) {
+  if (by && (by.wait === 'struck' || by.parked)) return 1.4
+  return by && standingTransit(by) && by.wait !== 'vehicle' ? Infinity : 15
 }
 
 /** Which way to hold the wheel backing up (-1 left, 1 right, 0 straight), for the nose to come round to `side` (cells right of it) at `ahead`. */
@@ -80,4 +90,32 @@ export function pedal({ v, want, rollsBack }) {
   // Coasting down to a speed is for the open road: for a stop it carried the car over the line.
   if (v > want + (want > 120 ? 45 : 12)) return 's'
   return v < want ? 'w' : undefined
+}
+
+/**
+ * The road (cells) the line `o` leaves us among `cars`, and the car it ends at: { free, by }, or `reach` with nobody. Each car has
+ * `s` (its middle from ours along the road), `right`, `long` and `wide` (half of each as it stands to the road) and `v`. `keeps` is
+ * whether the car close ahead is kept behind. `rules` are the ones it asks, as their source goes to the page one by one.
+ */
+export function roadOn(o, { cars, right, v, reach, keeps, rules: { roadTo, staysBehind, standingTransit } }) {
+  const HALF = 24, WIDE = 11
+  let free = reach, by = null
+  for (const c of cars) {
+    const off = Math.abs(c.right - right), gap = c.s - c.long - HALF
+    if (c.s + c.long < -HALF) continue
+    if (gap < 0) {
+      // Beside us, or against us. One beside has only to clear, whatever it is, and shuts the way to what lies beyond it and not
+      // our own line: run 26 stood for a minute next to a bus in the other lane, with the street empty ahead. One against our nose
+      // shuts every line, and one against our tail none.
+      const beside = off >= c.wide + WIDE - 4, shut = beside ? Math.sign(c.right - right) === Math.sign(o - right) && Math.abs(o - right) > Math.max(4, off - c.wide - WIDE) : c.s > 0
+      if (shut && free > 0) { free = 0; by = c }
+      continue
+    }
+    // Daylight is for the ones ahead.
+    const room = c.wide + WIDE + (standingTransit(c) ? 10 : 5)
+    // Nobody swerves round the car in front as it pulls away.
+    const left = keeps && staysBehind(c, { gap, right, room }) ? gap : roadTo(c, { gap, v, right, o, room })
+    if (left < free) { free = left; by = c }
+  }
+  return { free, by }
 }

@@ -14,7 +14,7 @@ import { downtime } from './lib/downtime.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, followsAt, pedal, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -96,6 +96,29 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(looks({}) > 30 && looks({}) < 90, `a car that crosses ahead is seen in time to stop for it (${looks({}).toFixed(0)} cells of road)`)
   check(looks({ z: 60 }) === Infinity && looks({ v: 0 }) === Infinity && looks({ heading: 0, z: 0 }) === Infinity && looks({ z: -400 }) === Infinity, 'one that has gone by, stands, goes our way or is far off is not waited for')
   check(looks({}, 0) < 90, 'and standing at the mouth of the alley it still waits for it')
+  // Mission, two ways (run 26): it stood still for a bus in the other lane as if that crossed, and then beside it for a minute,
+  // because it wanted more room next to the bus than there was. Tried in streets full of cars drawn at random, not in that one.
+  const oncoming = [8, 12, 20, 33].flatMap((clear) => [30, 60, 120, 200].flatMap((x) => [26, 57, 122].map((long) => crossing({ cars: [{ x, z: -(13 + 11 + clear), heading: Math.PI, v: 60, long, wide: 26 }], at: (d) => ({ x: d, z: 0 }), hx: 1, hz: 0, v: 170 }))))
+  check(oncoming.every((d) => d === Infinity) && crossing({ cars: [{ x: 120, z: -6, heading: Math.PI, v: 60, long: 57, wide: 26 }], at: (d) => ({ x: d, z: 0 }), hx: 1, hz: 0, v: 170 }) < 120, 'one that comes the other way in its own lane is not waited for, and one that comes at us is')
+  {
+    let seed = 7, open = 0, shut = 0
+    const rnd = (a, b) => a + (b - a) * ((seed = (seed * 48271) % 2147483647) / 2147483647), bad = []
+    for (let n = 0; n < 20_000; n++) {
+      const right = rnd(8, 26), v = [0, 60, 170][n % 3], cars = []
+      for (let i = rnd(1, 6) | 0; i > 0; i--) {
+        const bus = rnd(0, 1) < 0.3, c = { s: rnd(-150, 300), right: rnd(-70, 70), long: bus ? 61 : 24, wide: bus ? 13 : 12, v: [0, 0, 60, -60][rnd(0, 4) | 0], wait: ['', 'queue', 'lights', 'vehicle'][rnd(0, 4) | 0], model: bus ? 'bus' : 'saloon', parked: false }
+        // Nothing stands inside us.
+        if (Math.abs(c.s) < c.long + 24 && Math.abs(c.right - right) < c.wide + 11) continue
+        cars.push(c)
+      }
+      const { free } = roadOn(right, { cars, right, v, reach: 374, keeps: true, rules: { roadTo, staysBehind, standingTransit } }), off = (c) => Math.abs(c.right - right) - c.wide - 11, ahead = (c) => c.s - c.long - 24
+      // Nobody ahead within a metre of our own line: it is driven. Somebody who stands in it: never past them.
+      if (cars.every((c) => ahead(c) < 0 || off(c) > 10)) { open++; if (free !== 374) bad.push({ right, v, cars, free }) }
+      const wall = Math.min(...cars.filter((c) => c.v === 0 && ahead(c) >= 0 && off(c) < 0).map(ahead))
+      if (v === 170 && wall < 374) { shut++; if (free > wall + 1e-9) bad.push({ right, v, cars, free, wall }) }
+    }
+    check(!bad.length && open > 3000 && shut > 1000, `in 20,000 streets drawn at random it drives where its lane is clear (${open}) and never through a car that stands in it (${shut})${bad.length ? `: ${bad.length} wrong, as ${JSON.stringify(bad[0])}` : ''}`)
+  }
   check(backingTurn(110, 0) === -1 && backingTurn(-110, 10) === 1 && backingTurn(5, 110) === 0, 'backing out of a turn too wide, the nose comes round to the road and not away from it')
 }
 
@@ -110,6 +133,14 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const ahead = { right: 17, v: 20, wait: '', model: 'pious' }, close = { gap: 12, right: 26, room: 27 }
   check(staysBehind(ahead, close) && staysBehind({ ...ahead, v: 0, wait: 'lights' }, close) && !staysBehind({ ...ahead, wait: 'struck' }, close) && !staysBehind({ ...ahead, parked: true }, close) && !staysBehind(ahead, { ...close, gap: 90 }) && !staysBehind({ ...ahead, right: -20 }, close), 'it stays behind the car that pulls away before it, and not behind one that is left there')
   check(pedal({ v: 45, want: 0, rollsBack: true }) === 'w' && pedal({ v: 45, want: 0, rollsBack: false }) === 's' && pedal({ v: 5, want: 0, rollsBack: true }) === undefined && pedal({ v: 100, want: 170 }) === 'w' && pedal({ v: 190, want: 170 }) === undefined, 'a car that still rolls back is stopped with the gas, not with the reverse')
+  // The two stops the runs recorded. Run 25: on the bumper of a car that drives at 5.8 m/s, and then at the nose of a bus that
+  // waits for us. Run 26: a bus has come by in the other lane and stands in its queue beside us.
+  const rules = { roadTo, staysBehind, standingTransit }, pushed = { s: 43, right: 17, v: 57.7, long: 24, wide: 11, wait: '', model: 'pious' }
+  const behind = roadOn(26, { cars: [pushed], right: 26, v: 55, reach: 220, keeps: true, rules })
+  check(behind.by === pushed && followsAt(behind.free, pushed.v) < 20, `run 25: against the car ahead it lets go of the gas (${followsAt(behind.free, pushed.v).toFixed(0)} cells a second behind ${pushed.v})`)
+  check(patience({ s: 64, right: -16, v: 0, long: 61, wide: 13.1, wait: 'vehicle', waitReason: 'obstruction-no-bypass', parked: false, model: 'bus' }, standingTransit) === 15 && patience(bus, standingTransit) === Infinity && patience({ ...car, wait: 'struck' }, standingTransit) < 2 && patience(null, standingTransit) === 15, 'run 25: a bus that waits for us is backed away from, one at its stop is not')
+  const stood = { s: -35, right: -16, v: 0, long: 61.05, wide: 13.23, wait: 'queue', parked: false, model: 'bus' }
+  check(roadOn(16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 220 && roadOn(-16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 0, 'run 26: past the bus beside us the street is open, and its own lane is not')
   let t = 0
   const looks = [], add = (seconds, o) => { for (let i = 0; i < seconds * 10; i++) looks.push({ t: (t += 100), v: 0, free: 900, at: [0, 0], ...o }) }
   add(10, { v: 17 }); add(20, { light: 12 }); add(5, { light: 60, by: car, free: 10 }); add(8, { by: bus, free: 1, light: 300 }); add(5, { v: 4 })
