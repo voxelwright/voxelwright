@@ -39,11 +39,26 @@ const FIELD_EVERY = 4
 // What a frame may ask a hero's coverer: 25,000 cells, about half a millisecond on an M1 Pro and 1.2 on the Ally.
 const COVERED_A_FRAME = 25_000
 const FACE_BYTES_A_FRAME = 192 * 1024
+const FACE_STRIDE_BYTES = 24
+const FACE_BUFFER_LABELS = new Set(['piece faces', 'piece mega face slab', 'torn body mesh'])
 const copyFaceBytes = (buffer, offset, data, from = 0, words = data.length - from) => {
   const bytes = new Uint8Array(data.buffer, data.byteOffset + from * 4, words * 4)
   buffer.bytes.set(bytes, offset)
+  buffer.written.fill(1, offset, offset + bytes.length)
   buffer.uploaded = (buffer.uploaded ?? 0) + bytes.length
   return bytes.length
+}
+const assertDrawnFaceRangeComplete = (buf, first, count, label = 'drawn face slice') => {
+  assert.ok(buf && count > 0, `${label}: non-empty face buffer bound`)
+  const start = first * FACE_STRIDE_BYTES
+  const end = (first + count) * FACE_STRIDE_BYTES
+  assert.ok(start >= 0 && end <= buf.size, `${label}: drawn span [${start}, ${end}) within buffer size ${buf.size}`)
+  for (let b = start; b < end; b++) {
+    if (buf.written[b] !== 1) {
+      assert.fail(`${label}: unwritten byte at offset ${b} inside drawn span [${start}, ${end}) of ${buf.label}`)
+    }
+  }
+  return new Uint32Array(buf.bytes.buffer, buf.bytes.byteOffset + start, count * (FACE_STRIDE_BYTES / 4))
 }
 const at = (x, y, z) => (y * D + z) * W + x
 
@@ -299,32 +314,65 @@ test('a voxel car rebuilds in slices and draws a complete mesh through repeated 
       createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
       createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), written: new Uint8Array(desc.size), destroy() {} }),
+      createCommandEncoder: () => ({
+        copyBufferToBuffer(src, srcOff, dst, dstOff, size) {
+          dst.bytes.set(src.bytes.subarray(srcOff, srcOff + size), dstOff)
+          dst.written.set(src.written.subarray(srcOff, srcOff + size), dstOff)
+        },
+        finish() { return {} },
+      }),
       createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
       queue: {
         writeBuffer(buf, offset, data, from, words) {
-          if (buf.label === 'piece faces') writes.push(copyFaceBytes(buf, offset, data, from, words))
+          if (FACE_BUFFER_LABELS.has(buf.label)) writes.push(copyFaceBytes(buf, offset, data, from, words))
         },
-        writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
+        writeTexture() {}, submit() {}, onSubmittedWorkDone: () => Promise.resolve(),
       },
     }
+    // Detector self-check: a half-written range inside a shared mega slab must be rejected.
+    const halfSlab = device.createBuffer({ label: 'piece mega face slab', size: 256 * FACE_STRIDE_BYTES })
+    copyFaceBytes(halfSlab, 10 * FACE_STRIDE_BYTES, new Uint32Array(6 * 4))
+    assert.throws(() => assertDrawnFaceRangeComplete(halfSlab, 10, 5, 'half-written slab'), /unwritten byte/, 'half-written shared slab slice is caught')
     const march = { looks: {}, globals: {}, sun: { all: {} }, localLights: { buffer: {} }, tubeLights: { buffer: {} }, knobs: { buffer: {} }, panes: () => ({}) }
     const ps = await createPieces(device, 'rgba16float', march)
     // A car's side: rows eight cells long along x, solid paint.
     const rows = 4000, faces = new Uint32Array(rows * 2)
     for (let i = 0; i < rows; i++) { faces[i * 2] = ((i % 20) * 8) | ((i / 20 | 0) % 40 << 10) | ((i / 800 | 0) << 20); faces[i * 2 + 1] = 8 | (12 << 16) }
     const born = { faces, low: [0, 0, 0], size: [160, 40, 5], com: [0, 0, 0] }
+    const origWant = sortFaces(born, undefined, [])
+    // Distinct neighbor car sharing the same #1552 mega face slab so repeated blows on `car` prove zero cross-slice corruption.
+    const neighborFaces = faces.slice(0, 64 * 2)
+    neighborFaces[1] = 8 | (10 << 16)
+    const neighborBorn = { faces: neighborFaces, low: [0, 0, 0], size: [160, 40, 5], com: [0, 0, 0] }
+    const neighborWant = sortFaces(neighborBorn, undefined, [])
+    const neighborHash = createHash('sha256').update(neighborWant.sorted).digest('hex')
     const car = ps.add(born, true)
+    const neighbor = ps.add(neighborBorn, true)
+    neighbor.pos = [0, 0, 30]
     const to = { size: [640, 360], format: 'rgba16float' }, cam = { eye: [0, 5, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
     const frame = (main = true) => {
       const before = writes.length
       ps.prepare(to, cam, [0, 1, 0], true, undefined, undefined, undefined, main)
-      let drawn
-      ps.record({ setPipeline() {}, setBindGroup() {}, setVertexBuffer(_slot, b) { drawn = b }, draw() {} })
-      assert.ok(drawn.uploaded >= drawn.size, 'only a whole buffer is drawn')
+      let boundBuf = null
+      const draws = []
+      ps.record({
+        setPipeline() {}, setBindGroup() {},
+        setVertexBuffer(_slot, b) { boundBuf = b },
+        draw(_verts, count, _firstVert, first = 0) {
+          const words = assertDrawnFaceRangeComplete(boundBuf, first, count, 'car draw')
+          draws.push({ buf: boundBuf, first, count, words: words.slice() })
+        },
+      })
+      assert.equal(draws.length, 2, 'both the struck car and its shared-slab neighbor draw cleanly')
+      const [drawn, neighborDraw] = draws
+      assert.equal(neighborDraw.buf.label, 'piece mega face slab', 'neighbor stays inside shared mega face slab')
+      assert.equal(createHash('sha256').update(neighborDraw.words).digest('hex'), neighborHash, 'neighbor slice in shared slab stays byte-identical through repeated blows')
       return { bytes: writes.slice(before).reduce((total, n) => total + n, 0), drawn }
     }
     const original = frame().drawn
+    assert.equal(original.buf.label, 'piece mega face slab', 'intact car starts inside #1552 shared mega face slab')
+    assert.deepEqual(original.words, origWant.sorted, 'intact shared-slab draw matches whole sort word for word')
     const other = ps.add({ ...born, faces: faces.slice(0, 16) })
     other.cell = 0
     // Keep a long refit in flight while the car's crash mesh also needs the queue.
@@ -332,6 +380,7 @@ test('a voxel car rebuilds in slices and draws a complete mesh through repeated 
     ps.refit(other, refitFaces, undefined, sortFaces({ faces: refitFaces }, undefined, []))
     const tracker = new VehicleDeformation(), body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: [160, 40, 40] }, front: 0 }
     const blow = (i) => tracker.recordImpact(1, body, [60 + i * 2, 20, 0], [0, 0, 1], 60, 2000)
+    const validSorts = new Set([createHash('sha256').update(origWant.sorted).digest('hex')])
     const totals = []
     const publications = []
     let last = original
@@ -339,10 +388,15 @@ test('a voxel car rebuilds in slices and draws a complete mesh through repeated 
     for (let i = 0; i < 28; i++) {
       if (i < 12) car.deform = blow(i)
       const { bytes, drawn } = frame()
+      // Snapshot the exact complete sort for the crash grid active on this frame (pieceCrashFor updates every FIELD_EVERY frames).
+      if (car.deform) validSorts.add(createHash('sha256').update(sortFaces(born, car.deform, []).sorted).digest('hex'))
+      const drawnHash = createHash('sha256').update(drawn.words).digest('hex')
+      assert.ok(validSorts.has(drawnHash), `frame ${i}: drawn mesh is an exact complete sort (never half-written or shape-corrupted)`)
       totals.push(bytes)
-      if (drawn !== last) publications.push(i)
-      if (visiblyDented) assert.notEqual(drawn, original, 'keep drawing the last bent mesh through another blow')
-      visiblyDented ||= drawn !== original
+      const switched = drawn.buf !== last.buf || drawn.first !== last.first || drawn.count !== last.count
+      if (switched) publications.push(i)
+      if (visiblyDented) assert.ok(drawn.buf !== original.buf || drawn.first !== original.first, 'keep drawing the last bent mesh through another blow')
+      visiblyDented ||= switched
       assert.equal(frame(false).bytes, 0, 'secondary views never pump buffered uploads')
       last = drawn
     }
@@ -352,8 +406,8 @@ test('a voxel car rebuilds in slices and draws a complete mesh through repeated 
     assert.ok(publications.length > 1, 'a second mesh is published as the remaining blows are processed')
     assert.ok(publications.slice(1).every((f, i) => f - publications[i] >= FIELD_EVERY), 'successive rebuilds are spaced out')
     const want = sortFaces(born, car.deform, [])
-    assert.equal(ps.faces - other.count, want.count, 'the final mesh reflects every blow')
-    assert.deepEqual(new Uint32Array(last.bytes.buffer), want.sorted, 'the staged mesh matches a whole sort word for word')
+    assert.equal(ps.faces - other.count - neighborWant.count, want.count, 'the final mesh reflects every blow')
+    assert.deepEqual(last.words, want.sorted, 'the staged mesh matches a whole sort word for word')
   } finally {
     Object.assign(globalThis, prev)
   }
@@ -371,11 +425,11 @@ test('a hero piece\'s voxel faces are sorted a slice a frame, the same words in 
       createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
       createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
       createTexture: () => ({ createView: () => ({}), destroy() {} }),
-      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), destroy() {} }),
+      createBuffer: (desc) => ({ label: desc.label, size: desc.size, bytes: new Uint8Array(desc.size), written: new Uint8Array(desc.size), destroy() {} }),
       createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
       queue: {
         writeBuffer(buf, offset, data, from, words) {
-          if (buf.label === 'piece faces') written.push({ buf, bytes: copyFaceBytes(buf, offset, data, from, words) })
+          if (FACE_BUFFER_LABELS.has(buf.label)) written.push({ buf, bytes: copyFaceBytes(buf, offset, data, from, words) })
         },
         writeTexture() {}, onSubmittedWorkDone: () => Promise.resolve(),
       },
