@@ -97,11 +97,13 @@ function judge(what, turns, straight) {
   assert.ok(behind < straight.behind, `${what}: both feet were left ${behind.toFixed(1)} cm behind the hips`)
   assert.ok(fast < SNAP, `${what}: a foot went at ${fast.toFixed(1)} m/s`)
 }
-/** The gait by itself, three strides in, on the level and up and down the same road. */
+/** The gait by itself, three strides in, on the level and up and down the same road. Only a run leaves the road: a walk
+ * always has a shoe on it, whatever the recording does. */
 function steady(rig, strength, slope = 0) {
-  const runs = [...new Set([0, slope, -slope])].map((s) => turn({ rig, slope: s, segments: [[0.5, 0], [2.4, strength]] }, 0, 1.5, 1.2))
-  const worst = (key, pick) => pick(...runs.map((r) => r[key]))
-  return { off: worst('off', Math.max), air: worst('high', Math.max), fast: worst('fast', Math.max), hips: worst('hips', Math.min), knee: worst('knee', Math.min), behind: strength > 0.5 ? BEHIND.run : BEHIND.walk }
+  const straight = [...new Set([0, slope, -slope])].map((s) => turn({ rig, slope: s, segments: [[0.5, 0], [2.4, strength]] }, 0, 1.5, 1.2))
+  const worst = (key, pick) => pick(...straight.map((r) => r[key]))
+  const runs = strength > 0.5
+  return { off: runs ? worst('off', Math.max) : 0, air: runs ? worst('high', Math.max) : 0, fast: worst('fast', Math.max), hips: worst('hips', Math.min), knee: worst('knee', Math.min), behind: runs ? BEHIND.run : BEHIND.walk }
 }
 const about = (rig, strength, road, points = 6) => [1, -1].flatMap((way) => Array.from({ length: points }, (_, k) => {
   const after = 1.2 + k * 0.65 / points, yaw = way * (Math.PI - 0.05)
@@ -110,7 +112,7 @@ const about = (rig, strength, road, points = 6) => [1, -1].flatMap((way) => Arra
 
 for (const rig of RIGS) for (const [gait, strength] of [['walking', 0.32], ['running', 1]]) {
   const straight = steady(rig, strength)
-  console.log(`  (${rig}, ${gait} straight on: both soles off the road for ${straight.off.toFixed(2)} s, up to ${straight.air.toFixed(1)} cm, a foot at ${straight.fast.toFixed(1)} m/s)`)
+  console.log(`  (${rig}, ${gait} straight on: both soles may be off the road for ${straight.off.toFixed(2)} s, up to ${straight.air.toFixed(1)} cm, a foot at ${straight.fast.toFixed(1)} m/s)`)
   for (const [where, slope] of [['level', 0], ['uphill', 0.12], ['downhill', -0.12]]) judge(`${rig}, about-face ${gait} ${where}`, about(rig, strength, { slope }), steady(rig, strength, slope))
 }
 
