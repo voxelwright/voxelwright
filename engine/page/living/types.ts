@@ -434,6 +434,8 @@ export interface DriveTune {
   chaseHeight: number
   /** Degrees added to the chase eye's base pitch. */
   chasePitch: number
+  /** Multiplies how far a crash or a landing throws the eye outside the car, the way its own weight would take it. 0: it only shakes, as it did before, kept to compare with (#2017). */
+  chaseJolt: number
   /** 1: tyre sound, smoke, marks, rumble, revs and the drawn wheels go by what each wheel does (tyres.ts). 0: by the old guess from the car's motion and the keys, kept to compare with (#2017). */
   tyreCues: number
   /** 1: a crash is answered once, by what it took of the car. 0: by how fast the two were closing, for every meeting told, kept to compare with (#2017). */
@@ -449,6 +451,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   chaseDistance: 1,
   chaseHeight: 0,
   chasePitch: 0,
+  chaseJolt: 1,
   tyreCues: 1,
   crashFeel: 1,
 }
@@ -586,8 +589,8 @@ export interface Living {
   readonly cockpit: CockpitState
   /** How a vehicle's look is dented (#37, #1147, crash-field.ts): the damage state of its first part, or null if never struck hard. */
   damage(thing: Thing): DeformState | null
-  /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. */
-  hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number): void
+  /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. `by`: what it did to the vehicle's speed (world axes, cells a second), where the caller did that and no contact of the core's will tell of it. Its driver feels that (#2017). */
+  hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number, by?: readonly [number, number, number]): void
   /** Restores the look and, on this page's solver, repairs its hull and wheels lost in crashes. */
   repair(thing: Thing): void
   /** A repair that leaves `wear` (0..1) of the chassis' crumple reserve spent (#704: a racer's car put back on the

@@ -115,6 +115,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         chaseDistance: (v) => { alive.tune.chaseDistance = v },
         chaseHeight: (v) => { alive.tune.chaseHeight = v },
         chasePitch: (v) => { alive.tune.chasePitch = v },
+        chaseJolt: (v) => { alive.tune.chaseJolt = v },
         tyreCues: (v) => { alive.tune.tyreCues = v },
         crashFeel: (v) => { alive.tune.crashFeel = v },
         // (The player's Motion blur strength at 0, off, wins over the knob.)
