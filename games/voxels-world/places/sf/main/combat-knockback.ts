@@ -84,7 +84,7 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
     }
     limp.set(seed, entry)
     const failed = () => { if (limp.get(seed)?.token === token && !getRagdolls().poseFor(seed)) limp.delete(seed) }
-    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, opts).then((done) => {
+    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
       if (!done) { failed(); return }
       const cur = limp.get(seed)
       if (cur && getRagdolls().isKnockedOut(seed)) cur.ko = true

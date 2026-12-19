@@ -271,8 +271,8 @@ pub extern "C" fn joints_count() -> usize {
 
 /// Spawns a standing 13-bone active ragdoll with feet at `(x, y, z)`. Returns its non-zero ID.
 #[unsafe(no_mangle)]
-pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_spawn([x, y, z], 0.0))
+pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32, yaw: f32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_spawn([x, y, z], if yaw.is_finite() { yaw } else { 0.0 }))
 }
 
 /// Someone throws themselves out of vehicle `car` (#1405): feet `(ox, oy, oz)` from its middle of mass, turned to `yaw`,

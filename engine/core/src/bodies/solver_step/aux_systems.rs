@@ -146,13 +146,17 @@ impl Bodies {
                 }
                 active.snapshot_prev();
                 near_cars(list, active, near);
+                let car_at = |c: [i32; 3]| {
+                    let p = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    near.iter().map(|&i| &list[i]).find(|b| b.holds_place(p)).map(|b| add(b.vel, cross(b.spin, sub(p, b.pos))))
+                };
                 let mut solid = |c: [i32; 3]| {
                     let [x, y, z] = o.out(c);
-                    ground.stops(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
+                    ground.stops(x, y, z) || car_at(c).is_some()
                 };
-                active.ragdoll.step_substep(H, &mut solid);
+                active.ragdoll.step_substep_among(H, &mut solid, car_at);
                 for limb in &mut active.detached {
-                    limb.step_substep(H, &mut solid);
+                    limb.step_substep_among(H, &mut solid, car_at);
                 }
                 active.watch(H);
             }

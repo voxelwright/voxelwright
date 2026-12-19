@@ -871,6 +871,72 @@ fn a_ragdoll_on_a_car_that_goes_wakes() {
     }
 }
 
+/// How the middle of somebody's mass goes once a car has run them down, struck as the page strikes them (55 kg at the
+/// car's speed, 6 m/s at most, a little up), with its driver's foot still down or nobody in it: the highest it gets
+/// over where they stood, the quickest it goes (cells, cells a second), and the longest three or more of their bones are
+/// in the car (seconds) once it has had 0.7 s to put them out.
+fn run_down(speed: f32, ahead: f32, aside: f32, driven: bool) -> (f32, f32, f32) {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..30 { bodies.advance(1.0 / 60.0); }
+    bodies.kick(car, [speed, 0.0, 0.0]);
+    bodies.advance(1.0 / 60.0);
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([ahead, 0.0, aside], b.com)))) };
+    let id = bodies.ragdoll_spawn([at[0], 2400.0, at[2]], std::f32::consts::PI * 0.5);
+    let push = 55.0 * speed.min(60.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Pelvis.index() as u32, [push, push * 0.15, 0.0], 0.0));
+    let middle = |bodies: &Bodies| {
+        let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+        let m: f32 = r.bones.iter().map(|b| b.mass).sum();
+        let mean = |of: fn(&crate::ragdoll::BoneState) -> V| r.bones.iter().fold([0.0f32; 3], |s, b| add(s, scale(of(b), b.mass / m)));
+        (bodies.origin.told(mean(|b| b.pos))[1], { let v = mean(|b| b.vel); dot(v, v).sqrt() })
+    };
+    let (stood, _) = middle(&bodies);
+    let (mut high, mut fastest, mut through, mut longest) = (0.0f32, 0.0f32, 0, 0);
+    for frame in 0..4 * 60 {
+        if driven { bodies.drive(car, 1.0, 0.0, 0.0, false, false); }
+        bodies.advance(1.0 / 60.0);
+        let (y, v) = middle(&bodies);
+        high = high.max(y - stood);
+        fastest = fastest.max(v);
+        let b = living::tests::the(&bodies, car);
+        let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+        let inside = r.bones.iter().filter(|bone| b.holds_place(bone.pos)).count();
+        through = if frame >= 42 && inside > 2 { through + 1 } else { 0 };
+        longest = longest.max(through);
+    }
+    (high, fastest, longest as f32 / 60.0)
+}
+
+/// Somebody run down goes onto the bonnet or is thrown on ahead at about the car's speed, and not over the roofs
+/// (#1405: at 50 km/h one went up 21.6 m at twice the car's speed, as being put out of the hull was taken for speed).
+/// Their middle may go as high as it would lie on the car's roof and half a metre over that. Nor does it drive through
+/// them: a limb caught under the bumper as it pushes them along is as much of them as stays in it.
+#[test]
+fn somebody_run_down_is_not_thrown_over_the_roofs() {
+    let mut worst = (0.0f32, 0.0f32);
+    for driven in [false, true] {
+        for kmh in [20.0f32, 35.0, 50.0, 80.0] {
+            let speed = kmh / 0.36;
+            // As the page finds them: touching the bumper, or up to a frame's travel inside it, in the middle or at a corner.
+            for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
+                for aside in [9.0f32, 4.0, 15.0] {
+                    let (high, fastest, through) = run_down(speed, ahead, aside, driven);
+                    let what = format!("{kmh} km/h at {ahead}, {aside}{}", if driven { ", driven" } else { "" });
+                    assert!(high < 13.0, "{what}: their middle went up {high:.1} cells");
+                    assert!(driven || fastest < speed * 1.3, "{what}: they left at {fastest:.0} cells/s, {:.2} of the car's", fastest / speed);
+                    assert!(fastest > speed * 0.5, "{what}: they were struck, {fastest:.0} cells/s");
+                    assert!(through < 0.25, "{what}: driven through for {through:.2} s");
+                    worst = (worst.0.max(high), worst.1.max(if driven { 0.0 } else { fastest / speed }));
+                }
+            }
+        }
+    }
+    println!("run down at 20 to 80 km/h: up {:.1} cells at most, {:.2} of the car's speed", worst.0, worst.1);
+}
+
 /// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a
 /// speed no blow gave (#704): the person is made inside the hull of a car at 200 cells a second (72 km/h).
 #[test]

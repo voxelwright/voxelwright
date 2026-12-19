@@ -152,7 +152,7 @@ export interface PillarsLoopDeps {
   readonly water: Flowing
   readonly ragdolls: RagdollLiveController
   readonly limbs: RagdollMoverCallbacks
-  readonly folkSeen: ReadonlyMap<number, { readonly seed: number; readonly at: readonly [number, number, number]; readonly inCar?: boolean }>
+  readonly folkSeen: ReadonlyMap<number, { readonly seed: number; readonly at: readonly [number, number, number]; readonly yaw?: number; readonly inCar?: boolean }>
   readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   readonly tempo: { rate: number }
   readonly query: URLSearchParams
@@ -1637,7 +1637,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
       if (dist <= innerR || dist > outerR) continue
       const intensity = Math.max(0.2, Math.min(1, 1 - (dist - innerR) / Math.max(1, outerR - innerR)))
       braced++
-      void ragdolls.onNearbyBlast(p.seed, p.at, at, intensity, limbs).catch(() => {})
+      void ragdolls.onNearbyBlast(p.seed, p.at, at, intensity, limbs, p.yaw).catch(() => {})
     }
   }
 

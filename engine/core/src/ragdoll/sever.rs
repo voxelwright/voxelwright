@@ -83,7 +83,16 @@ impl DetachedLimb {
     }
 
     /// Runs one fixed XPBD substep of size `h` seconds on this detached limb chain.
-    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
+    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, solid: F) {
+        self.step_substep_among(h, solid, |_| None);
+    }
+
+    /// The same where some of what is solid moves (`Ragdoll::step_substep_among`).
+    pub fn step_substep_among<F, G>(&mut self, h: f32, mut solid: F, mut going: G)
+    where
+        F: FnMut([i32; 3]) -> bool,
+        G: FnMut([i32; 3]) -> Option<Vec3>,
+    {
         if self.bones.is_empty() || !h.is_finite() || h <= 0.0 {
             return;
         }
@@ -112,7 +121,12 @@ impl DetachedLimb {
         // 3. Collect voxel contacts once per substep.
         contacts.clear();
         for (idx, b) in self.bones.iter().enumerate() {
-            collect_bone_voxel_contacts(idx, b, &mut solid, &mut contacts);
+            collect_bone_voxel_contacts(idx, b, &mut solid, &mut going, &mut contacts);
+        }
+        for c in &mut contacts {
+            if let Some(vel) = going(c.cell) {
+                c.carried_by(vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h);
+            }
         }
 
         // 4. XPBD constraint projection.

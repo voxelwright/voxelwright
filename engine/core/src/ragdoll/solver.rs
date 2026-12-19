@@ -137,18 +137,79 @@ pub(super) struct WorldContact {
     pub(super) depth: f32,
     /// Accumulated XPBD normal impulse (position units) for Coulomb friction.
     pub(super) lambda_n: f32,
+    /// The voxel it is with.
+    pub(super) cell: [i32; 3],
+    /// How fast that surface goes: zero for the world, which stands.
+    surface_vel: Vec3,
+}
+
+/// How much faster than a car's own surface somebody is put out of its way (cells a second).
+const OUT_OF_CAR: f32 = 30.0;
+
+impl WorldContact {
+    /// The contact is with a car whose surface goes at `vel` there. It takes the bone along, and puts it out no faster
+    /// than it goes itself and `OUT_OF_CAR` more: a car is moved by whole steps, so its cells land up to a cell deep in
+    /// whoever it runs down, and put out of that in one substep they left at twice its speed (#1405). `pos` and `rot`
+    /// are the bone's as the substep began, `h` its length.
+    pub(super) fn carried_by(&mut self, vel: Vec3, pos: Vec3, rot: Quat, h: f32) {
+        let was = v_dot(v_add(pos, q_rotate(rot, self.local_r)), self.normal);
+        let over = v_dot(self.world_surface, self.normal) - was - (v_dot(vel, self.normal).max(0.0) + OUT_OF_CAR) * h;
+        if over > 0.0 {
+            self.world_surface = v_sub(self.world_surface, v_scale(self.normal, over));
+        }
+        self.surface_vel = vel;
+    }
+}
+
+/// How far into a car its step may have carried whoever it ran into, and how far a limb left deeper than that is
+/// looked out for (cells).
+const RUN_INTO_CELLS: i32 = 3;
+const BURIED_CELLS: i32 = 8;
+
+/// The way out of a car for a place `p` in its voxel `cell`, where its surface goes `rel` faster than the bone does,
+/// and how far that is. What it has just run into goes on ahead of it, through the face it came by: the nearest one
+/// is as often the top or the underside, and a car went on through whoever was put out there. Else by the nearest,
+/// but underneath, where the road is, only if there is no other.
+fn out_of_car<F: FnMut([i32; 3]) -> bool>(cell: [i32; 3], p: Vec3, rel: Vec3, solid: &mut F) -> Option<(Vec3, f32)> {
+    let mut by = |k: usize, way: i32, most: i32| {
+        let mut next = cell;
+        (0..most).find_map(|_| {
+            let face = next[k] as f32 + if way > 0 { 1.0 } else { 0.0 };
+            next[k] += way;
+            let mut n = [0.0f32; 3];
+            n[k] = way as f32;
+            (!solid(next)).then(|| (n, (face - p[k]) * way as f32))
+        })
+    };
+    let k = (0..3).fold(0, |k, n| if rel[n].abs() > rel[k].abs() { n } else { k });
+    if rel[k].abs() >= OUT_OF_CAR {
+        if let Some(ahead) = by(k, if rel[k] > 0.0 { 1 } else { -1 }, RUN_INTO_CELLS) {
+            return Some(ahead);
+        }
+    }
+    let nearest = [(1, 1), (0, 1), (0, -1), (2, 1), (2, -1)]
+        .into_iter()
+        .filter_map(|(k, way)| by(k, way, BURIED_CELLS))
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    nearest.or_else(|| by(1, -1, BURIED_CELLS))
 }
 
 /// Detects up to 3 well-spread contacts between a bone capsule and the voxel world.
 ///
 /// Filters interior shared faces between adjacent solid voxels so capsules glide
 /// smoothly over tiled floors and stairs without snagging on cell seams.
-pub(super) fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
+///
+/// `going` says how fast the surface of a solid voxel goes, `None` for the world itself.
+pub(super) fn collect_bone_voxel_contacts<F, G>(
     bone_idx: usize,
     bone: &BoneState,
     solid: &mut F,
+    going: &mut G,
     out: &mut Vec<WorldContact>,
-) {
+) where
+    F: FnMut([i32; 3]) -> bool,
+    G: FnMut([i32; 3]) -> Option<Vec3>,
+{
     let (a, b) = bone.capsule_endpoints();
     let r = bone.radius;
     let ab = v_sub(b, a);
@@ -234,8 +295,12 @@ pub(super) fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                     let surf = v_sub(p, d);
                     (n, r - dist, surf)
                 } else {
-                    // Segment point is strictly inside the solid voxel: push out along
-                    // the shallowest open face (falling back to shallowest face overall).
+                    // Segment point is strictly inside the solid voxel: out of a car by its own rule, or push
+                    // out along the shallowest open face (falling back to shallowest face overall).
+                    let from_car = going([ix, iy, iz]).and_then(|vel| {
+                        let at = v_add(bone.vel, v_cross(bone.ang_vel, v_sub(p, bone.pos)));
+                        out_of_car([ix, iy, iz], p, v_sub(vel, at), solid)
+                    });
                     let faces: [(Vec3, f32, [i32; 3]); 6] = [
                         ([0.0, 1.0, 0.0], hi[1] - p[1], [ix, iy + 1, iz]),
                         ([0.0, -1.0, 0.0], p[1] - lo[1], [ix, iy - 1, iz]),
@@ -256,7 +321,7 @@ pub(super) fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                             }
                         }
                     }
-                    let (n, dist_face) = best_open.unwrap_or(best_any);
+                    let (n, dist_face) = from_car.or(best_open).unwrap_or(best_any);
                     let surf = v_add(p, v_scale(n, dist_face));
                     (n, r + dist_face, surf)
                 };
@@ -270,6 +335,8 @@ pub(super) fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                     world_surface: surface,
                     depth,
                     lambda_n: 0.0,
+                    cell: [ix, iy, iz],
+                    surface_vel: [0.0; 3],
                 };
 
                 let bucket = if t < 0.3333 {
@@ -478,7 +545,7 @@ pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldConta
         return;
     }
     let r_w = q_rotate(bone.rot, contact.local_r);
-    let vc = v_add(bone.vel, v_cross(bone.ang_vel, r_w));
+    let vc = v_sub(v_add(bone.vel, v_cross(bone.ang_vel, r_w)), contact.surface_vel);
     let vn = v_dot(vc, contact.normal);
     let mut j_n_extra = 0.0f32;
     if vn < 0.0 {
@@ -495,7 +562,7 @@ pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldConta
     }
 
     // Re-evaluate tangential slip after normal impulse.
-    let vc = v_add(bone.vel, v_cross(bone.ang_vel, r_w));
+    let vc = v_sub(v_add(bone.vel, v_cross(bone.ang_vel, r_w)), contact.surface_vel);
     let vn = v_dot(vc, contact.normal);
     let vt = v_sub(vc, v_scale(contact.normal, vn));
     let st = v_len(vt);
