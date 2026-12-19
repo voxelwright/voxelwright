@@ -137,6 +137,28 @@ pub(super) struct WorldContact {
     pub(super) depth: f32,
     /// Accumulated XPBD normal impulse (position units) for Coulomb friction.
     pub(super) lambda_n: f32,
+    /// The voxel it is with.
+    pub(super) cell: [i32; 3],
+    /// How fast that surface goes: zero for the world, which stands.
+    surface_vel: Vec3,
+}
+
+/// How much faster than a car's own surface somebody is put out of its way (cells a second).
+const OUT_OF_CAR: f32 = 30.0;
+
+impl WorldContact {
+    /// The contact is with a car whose surface goes at `vel` there. It takes the bone along, and puts it out no faster
+    /// than it goes itself and `OUT_OF_CAR` more: a car is moved by whole steps, so its cells land up to a cell deep in
+    /// whoever it runs down, and put out of that in one substep they left at twice its speed (#1405). `pos` and `rot`
+    /// are the bone's as the substep began, `h` its length.
+    pub(super) fn carried_by(&mut self, vel: Vec3, pos: Vec3, rot: Quat, h: f32) {
+        let was = v_dot(v_add(pos, q_rotate(rot, self.local_r)), self.normal);
+        let over = v_dot(self.world_surface, self.normal) - was - (v_dot(vel, self.normal).max(0.0) + OUT_OF_CAR) * h;
+        if over > 0.0 {
+            self.world_surface = v_sub(self.world_surface, v_scale(self.normal, over));
+        }
+        self.surface_vel = vel;
+    }
 }
 
 /// Detects up to 3 well-spread contacts between a bone capsule and the voxel world.
@@ -270,6 +292,8 @@ pub(super) fn collect_bone_voxel_contacts<F: FnMut([i32; 3]) -> bool>(
                     world_surface: surface,
                     depth,
                     lambda_n: 0.0,
+                    cell: [ix, iy, iz],
+                    surface_vel: [0.0; 3],
                 };
 
                 let bucket = if t < 0.3333 {
@@ -478,7 +502,7 @@ pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldConta
         return;
     }
     let r_w = q_rotate(bone.rot, contact.local_r);
-    let vc = v_add(bone.vel, v_cross(bone.ang_vel, r_w));
+    let vc = v_sub(v_add(bone.vel, v_cross(bone.ang_vel, r_w)), contact.surface_vel);
     let vn = v_dot(vc, contact.normal);
     let mut j_n_extra = 0.0f32;
     if vn < 0.0 {
@@ -495,7 +519,7 @@ pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldConta
     }
 
     // Re-evaluate tangential slip after normal impulse.
-    let vc = v_add(bone.vel, v_cross(bone.ang_vel, r_w));
+    let vc = v_sub(v_add(bone.vel, v_cross(bone.ang_vel, r_w)), contact.surface_vel);
     let vn = v_dot(vc, contact.normal);
     let vt = v_sub(vc, v_scale(contact.normal, vn));
     let st = v_len(vt);

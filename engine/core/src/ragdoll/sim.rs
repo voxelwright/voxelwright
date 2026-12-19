@@ -624,20 +624,34 @@ impl Ragdoll {
 
     /// Runs one fixed XPBD + implicit PD substep of size `h` seconds against a voxel world predicate: in two halves for
     /// a body going or whipping round very fast, whose joints a whole one pulled two cells apart where it hit something.
-    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
+    pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, solid: F) {
+        self.step_substep_among(h, solid, |_| None);
+    }
+
+    /// The same where some of what is solid moves: `going` says how fast the surface of a solid voxel goes, `None` for
+    /// the world itself.
+    pub fn step_substep_among<F, G>(&mut self, h: f32, mut solid: F, mut going: G)
+    where
+        F: FnMut([i32; 3]) -> bool,
+        G: FnMut([i32; 3]) -> Option<Vec3>,
+    {
         if !h.is_finite() || h <= 0.0 {
             return;
         }
         let quick = |b: &BoneState| v_len(b.vel) > HALVED_FROM || (self.thrown && v_len(b.ang_vel) > HALVED_FROM_SPIN);
         if BoneId::ALL.iter().any(|&b| !self.is_missing(b) && quick(&self.bones[b.index()])) {
-            self.substep(h * 0.5, &mut solid);
-            self.substep(h * 0.5, &mut solid);
+            self.substep(h * 0.5, &mut solid, &mut going);
+            self.substep(h * 0.5, &mut solid, &mut going);
         } else {
-            self.substep(h, &mut solid);
+            self.substep(h, &mut solid, &mut going);
         }
     }
 
-    fn substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
+    fn substep<F, G>(&mut self, h: f32, mut solid: F, going: &mut G)
+    where
+        F: FnMut([i32; 3]) -> bool,
+        G: FnMut([i32; 3]) -> Option<Vec3>,
+    {
         self.update_mode_blending(h, &mut solid);
         let (eff_target, eff_pelvis_pos, eff_pelvis_gain, eff_bone_gain) =
             self.evaluate_survival_reflexes(h, &mut solid);
@@ -736,6 +750,11 @@ impl Ragdoll {
         for b in BoneId::ALL {
             if !self.is_missing(b) {
                 collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, &mut contacts);
+            }
+        }
+        for c in &mut contacts {
+            if let Some(vel) = going(c.cell) {
+                c.carried_by(vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h);
             }
         }
 
