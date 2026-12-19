@@ -135,7 +135,8 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
           data: {
             id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
             sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
-            ms: 1, refused: 0, wasmBytes: 35 * MB,
+            // Over by more than 15% but under 35%: above that it is an emergency, which no count holds back.
+            ms: 1, refused: 0, wasmBytes: 30 * MB,
           },
         })
       }
