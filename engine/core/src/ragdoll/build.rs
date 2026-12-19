@@ -332,6 +332,7 @@ impl Ragdoll {
             getup_target_y: feet_pos[1] + hip_y + 0.45,
             getup_yaw: yaw,
             getup_ground_probed: false,
+            thrown: false,
             owed: 0.0,
         }
     }
@@ -372,6 +373,7 @@ impl Ragdoll {
             b.pos[1] -= low;
         }
         r.target_pose = tuck(1.0);
+        r.thrown = true;
         r.ragdoll_tone_gain = BAIL_TONE;
         r.reflexes.auto_stand_up = true;
         r.reflexes.stand_up_delay = BAIL_STAND_UP_DELAY;

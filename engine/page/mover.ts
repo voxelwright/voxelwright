@@ -127,7 +127,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail'
+  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove'
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
@@ -634,6 +634,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       core.ragdoll_release_grab?.(ask.ragdollStandUp, 4)
       core.ragdoll_stand_up?.(ask.ragdollStandUp)
     }
+    if (ask.ragdollRemove !== undefined) core.ragdoll_remove?.(ask.ragdollRemove)
     if (ask.ignite) core.bodies_ignite(ask.ignite[0], ask.ignite[1], ask.ignite[2], ask.radius ?? 3)
     if (ask.predictBlast) core.paged_predict_blast?.(ask.predictBlast.intent, ask.predictBlast.at[0], ask.predictBlast.at[1], ask.predictBlast.at[2], ask.predictBlast.radius)
     if (ask.rollbackPredict !== undefined) core.paged_predict_rollback?.(ask.rollbackPredict)

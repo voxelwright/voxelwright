@@ -268,6 +268,31 @@
       "date": "2026-12-18",
       "rights": "NVIDIA Open Model License: the model is commercially usable and NVIDIA claims no ownership of outputs.",
       "keyframesSha256": "04234a387dd30a2a3cc29f9462ccee79ec2a0a14a76bbaedcc6803e1ef14d4fc"
+    },
+    {
+      "clip": "Get Up Supine",
+      "pack": "style-c.chr",
+      "kind": "recorded",
+      "source": {
+        "database": "Mixamo (Adobe)",
+        "url": "https://www.mixamo.com/",
+        "subject": "not stated by the source",
+        "trial": "Get Up A",
+        "description": "getting up off the back by one hand and both feet",
+        "from": 2.5,
+        "to": 5.6
+      },
+      "conversion": "Mixamo's own FBX download",
+      "changes": [
+        "trimmed",
+        "played faster in three parts (seconds 2.5 to 3.6 in 0.6 s, to 4.5 in 0.25 s, to 5.6 in 0.85 s), joined without a jump in speed",
+        "resampled to 30 frames a second",
+        "retargeted to the game's rig"
+      ],
+      "seconds": 1.7,
+      "date": "2026-12-18",
+      "rights": "Mixamo, under Adobe's terms. Adobe's own FAQ (helpx.adobe.com/creative-cloud/faq/mixamo-faq.html) could not be opened when this was added. A post in Adobe's community forum of 29 September 2022 says of the animations: \"they are available for free, with no licensing or royalty fees, for unlimited commercial or non commercial use\" and \"really the only thing you can't do is distribute the raw character and animation files\".",
+      "keyframesSha256": "25dfc973d673c82c4f337136b6b9ad74ba6a7c6c48853ffdfd76b42ea669acfd"
     }
   ]
 }

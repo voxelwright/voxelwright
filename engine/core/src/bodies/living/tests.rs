@@ -3364,3 +3364,33 @@ fn nobody_jumps_out_into_a_wall_or_a_car_or_out_of_nothing() {
     bodies.ground.push(Edit::Runs(runs), false, None);
     assert_eq!(bodies.ragdoll_bail(id, off, 1.2, [0.0; 3]), 0, "a wall stands there");
 }
+
+/// A fence between the car and where they would be is in the way too, wherever in the gap it runs (#1405).
+#[test]
+fn nobody_jumps_out_through_a_thin_wall() {
+    for gap in 1..=6 {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let off = beside(&bodies, id, 5.0);
+        let flank = the(&bodies, id).aabb().max[2];
+        let z = bodies.origin.told([0.0, 0.0, flank])[2].ceil() as i32 + gap - 1;
+        assert_ne!(bodies.ragdoll_bail(id, off, 1.2, [0.0, 14.0, 28.0]), 0, "with nothing there they go");
+        bodies.ragdolls.clear();
+        let runs: Vec<Run> = (2400..2430).map(|y| Run { x0: low[0] - 20, x1: low[0] + 80, y, z, kind: kind(BRICK, OWN) }).collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        assert_eq!(bodies.ragdoll_bail(id, off, 1.2, [0.0, 14.0, 28.0]), 0, "jumped through a wall {gap} from the car");
+    }
+}
+
+/// Someone the page has no more use for is gone, with what was cut off them; nobody else is.
+#[test]
+fn a_ragdoll_can_be_taken_out_of_the_world() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies).map(|v| v as f32);
+    let (one, two) = (bodies.ragdoll_spawn(low, 0.0), bodies.ragdoll_spawn([low[0] + 30.0, low[1], low[2]], 0.0));
+    assert!(bodies.ragdoll_remove(one));
+    assert!(!bodies.ragdoll_remove(one), "and only once");
+    assert_eq!(bodies.ragdolls.iter().map(|r| r.id).collect::<Vec<_>>(), [two]);
+}

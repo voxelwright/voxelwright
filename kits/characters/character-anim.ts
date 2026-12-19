@@ -38,9 +38,10 @@ import {
   type PoseInertializer,
   type TransitionMode,
 } from './character-graph.ts'
-import { applyRagdollPose, blendSimilarity, ragdollRigFor } from './character-ragdoll.ts'
+import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor } from './character-ragdoll.ts'
+import { RISES, type RiseTake } from './character-rise.ts'
 import {
-  forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
+  forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
   translateNodeModel, wrapAngle,
 } from './character-ik.ts'
 import { NAMED } from '../../engine/page/moves.ts'
@@ -717,6 +718,48 @@ function applyHipsYawOffset(outR: Float32Array, hipsNode: number, yawRad: number
   const h4 = hipsNode * 4
   const half = yawRad * 0.5
   mulQuat(0, Math.sin(half), 0, Math.cos(half), outR[h4], outR[h4 + 1], outR[h4 + 2], outR[h4 + 3], outR, h4)
+}
+
+/** One turn and shift of the hips' own local placement, the same at every instant of a take. */
+interface Rest { readonly q: Float64Array; readonly t: Float64Array }
+const rests = new WeakMap<CharacterClip, Rest>()
+
+/** Where a take ends against idle, on the ground: its feet stand where idle's do and its hips face as they face
+ * (`ClipChoice.restsAtEnd`). By the feet, for they are down and the hips may still be coming up over them. */
+function restOf(asset: CharacterAsset, clip: CharacterClip, end: number): Rest {
+  const kept = rests.get(clip)
+  if (kept) return kept
+  const { hips, spine } = asset.bones, rig = limbRigFor(asset), idle = asset.clips[asset.clipAliases.idle ?? -1]
+  const none: Rest = { q: new Float64Array([0, 0, 0, 1]), t: new Float64Array(3) }
+  if (hips < 0 || spine < 0 || !rig.legL || !rig.legR || !idle) return none
+  const n = asset.nodes.length, t = new Float32Array(n * 3), r = new Float32Array(n * 4), s = new Float32Array(n * 3), w = new Float32Array(n * 16)
+  const stands = (c: CharacterClip, time: number): [number, number, number] => {
+    evalClipTrs(asset, c, time, t, r, s)
+    forwardKinematics(asset, t, r, s, w)
+    const a = rig.legL![0] * 16 + 12, b = rig.legR![0] * 16 + 12, l = rig.legL![2] * 16 + 12, q = rig.legR![2] * 16 + 12
+    return [(w[l] + w[q]) / 2, (w[l + 2] + w[q + 2]) / 2, Math.atan2(w[b + 2] - w[a + 2], w[b] - w[a])]
+  }
+  const to = stands(idle, 0), from = stands(clip, end), turn = to[2] - from[2], c = Math.cos(turn), k = Math.sin(turn)
+  const shift = [to[0] - (c * from[0] - k * from[1]), 0, to[1] - (k * from[0] + c * from[1])]
+  // The same motion told in the frame the hips hang in: what is above them does not move.
+  const above = asset.nodes[hips].parent, pq = new Float64Array(4), o = new Float64Array(3), v = new Float64Array(3)
+  const m = above >= 0 ? w.slice(above * 16, above * 16 + 16) : asset.rootNorm
+  const scale = decomposeSimilarity(m, 0, pq, 0), back = [-pq[0], -pq[1], -pq[2], pq[3]]
+  const q = new Float64Array([0, Math.sin(-turn / 2), 0, Math.cos(turn / 2)])
+  qmul(q, 0, pq, 0, q, 0)
+  qmul(back, 0, q, 0, q, 0)
+  o[0] = c * m[12] - k * m[14] + shift[0] - m[12]; o[1] = 0; o[2] = k * m[12] + c * m[14] + shift[2] - m[14]
+  qrot(back, 0, o[0] / scale, o[1] / scale, o[2] / scale, v)
+  const rest = { q, t: v }
+  rests.set(clip, rest)
+  return rest
+}
+
+function restAtEnd(asset: CharacterAsset, clip: CharacterClip, end: number, t: Float32Array, r: Float32Array): void {
+  const { q, t: by } = restOf(asset, clip, end), h = asset.bones.hips, v = new Float64Array(3)
+  qrot(q, 0, t[h * 3], t[h * 3 + 1], t[h * 3 + 2], v)
+  for (let k = 0; k < 3; k++) t[h * 3 + k] = v[k] + by[k]
+  qmul(q, 0, r, h * 4, r, h * 4)
 }
 
 // The street cast's shared Idle take pulls both clavicles down and forward
@@ -1724,7 +1767,8 @@ function writeJointPalette(inst: CharacterAnimInstance): void {
 // Lowest skinned points on the body, two hands and two shoes. This is
 // the same small set of extremal vertices even after CPU mesh disposal.
 const low = new Float64Array(5)
-function sampleSkinFloor(inst: CharacterAnimInstance, feetOnly: boolean): void {
+/** `gx`, `gz`: how the floor climbs along the model's own x and z, where it is not the model's own level. */
+function sampleSkinFloor(inst: CharacterAnimInstance, feetOnly: boolean, gx = 0, gz = 0): void {
   const { asset, currJoints: m } = inst
   const samples = cacheSupportSkin(asset)
   writeJointPalette(inst)
@@ -1733,25 +1777,86 @@ function sampleSkinFloor(inst: CharacterAnimInstance, feetOnly: boolean): void {
     const part = samples[i]
     if (feetOnly && part < 3) break
     const fixed = samples[i+4] < 0
-    let h = fixed ? samples[i+2] : 0
+    let h = fixed ? samples[i+2] - gx*samples[i+1] - gz*samples[i+3] : 0
     if (!fixed) for (let k = i+4; k < i+12; k += 2) {
       const j = samples[k]
       h += samples[k+1] * (m[j+1]*samples[i+1] + m[j+5]*samples[i+2] + m[j+9]*samples[i+3] + m[j+13])
+      if (gx || gz) h -= samples[k+1] * (
+        gx * (m[j]*samples[i+1] + m[j+4]*samples[i+2] + m[j+8]*samples[i+3] + m[j+12]) +
+        gz * (m[j+2]*samples[i+1] + m[j+6]*samples[i+2] + m[j+10]*samples[i+3] + m[j+14]))
     }
     if (h < low[part]) low[part] = h
   }
 }
 
-/** Phase is a normalized fraction of the recorded prone take. Heights are in model cells. */
-function groundLanding(inst: CharacterAnimInstance, phase: number): void {
+/** Where the knees of someone lying are kept over the floor (model cells). */
+const KNEE_OFF_FLOOR = 0.8
+
+/** How the ground somebody gets up off climbs along their own x and z: they lie along it and stand up out of it. */
+const climbs = new Float64Array(2)
+function climbOf(inst: CharacterAnimInstance, lie: readonly [number, number, number, number] | undefined): void {
+  climbs.fill(0)
+  if (!lie) return
+  const [x, y, z, w] = lie, m = inst.model
+  const nx = 2 * (x * y - w * z), ny = 1 - 2 * (x * x + z * z), nz = 2 * (y * z + w * x)
+  const up = nx * m[4] + ny * m[5] + nz * m[6]
+  climbs[0] = -(nx * m[0] + ny * m[1] + nz * m[2]) / up
+  climbs[1] = -(nx * m[8] + ny * m[9] + nz * m[10]) / up
+}
+
+/** The feet on the ground as it climbs under them: each is set as far over it as the take has it over the level and turned
+ * with it, the hips lowered to the lower of the two. */
+function feetOnClimb(inst: CharacterAnimInstance): void {
+  const { asset, worldMats: w, localT, localR, localS } = inst, rig = limbRigFor(asset), [gx, gz] = climbs
+  if (!rig.legL || !rig.legR || Math.abs(gx) + Math.abs(gz) < 1e-4) return
+  const at = [rig.legL, rig.legR].map((leg) => {
+    const c = leg[2] * 16
+    return [w[c + 12], w[c + 13] + gx * w[c + 12] + gz * w[c + 14], w[c + 14], gx * w[c + 12] + gz * w[c + 14]]
+  })
+  translateNodeModel(asset, w, localT, rig.hips, 0, Math.min(0, at[0][3], at[1][3]), 0)
+  forwardKinematics(asset, localT, localR, localS, w)
+  for (const [k, leg] of [rig.legL, rig.legR].entries()) {
+    const a = leg[0] * 16, b = leg[1] * 16
+    solveTwoBone(asset, w, localR, leg, at[k][0], at[k][1], at[k][2], w[b + 12] - w[a + 12], w[b + 13] - w[a + 13], w[b + 14] - w[a + 14], 1)
+  }
+  forwardKinematics(asset, localT, localR, localS, w)
+  const steep = Math.hypot(gx, gz)
+  for (const leg of [rig.legL, rig.legR]) rotateNodeModelAxis(asset, w, localR, leg[2], -gz / steep, 0, gx / steep, Math.atan(steep))
+  forwardKinematics(asset, localT, localR, localS, w)
+}
+
+/** Legs on their way out of a ragdoll's lie go over the ground: turned the short way, they swung up to half a metre under it. */
+function legsOverFloor(inst: CharacterAnimInstance, weight: number): void {
+  const { asset, worldMats: w, localT, localR, localS } = inst, rig = limbRigFor(asset)
+  if (!rig.legL || !rig.legR || weight <= 0) return
+  sampleSkinFloor(inst, false)
+  for (let k = 0; k < 2; k++) {
+    const leg = k === 0 ? rig.legL : rig.legR, a = leg[0] * 16, b = leg[1] * 16, c = leg[2] * 16
+    const up = Math.max(0, 0.04 - low[3 + k]), knee = Math.max(0, KNEE_OFF_FLOOR - w[b + 13])
+    if (up + knee < 1e-3) continue
+    solveTwoBone(asset, w, localR, leg, w[c + 12], w[c + 13] + up, w[c + 14],
+      w[b + 12] - w[a + 12], w[b + 13] - w[a + 13] + 2 * (up + knee), w[b + 14] - w[a + 14], weight)
+  }
+  forwardKinematics(asset, localT, localR, localS, w)
+}
+
+/** Phase is a normalized fraction of the recorded take. Heights are in model cells. `since`: the seconds since a ragdoll
+ * let go of the body, whose hands are then brought to the floor, not put there. `lie`: how the ground lies, where not level. */
+function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTake = RISES.prone, since = Infinity, lie?: readonly [number, number, number, number]): void {
   const { asset, worldMats: w, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
   if (rig.hips < 0 || !rig.armL || !rig.armR) return
-  sampleSkinFloor(inst, false)
+  climbOf(inst, lie)
+  feetOnClimb(inst)
+  legsOverFloor(inst, 1 - smoothstep01((since - RAGDOLL_OUT_SECONDS) / 0.15))
+  const brought = smoothstep01(since / RAGDOLL_OUT_SECONDS), [gx, gz] = climbs
+  sampleSkinFloor(inst, false, gx, gz)
   low[0] = Math.min(low[0], low[3], low[4])
   if (!Number.isFinite(low[0])) return
-  const settle = 1 - smoothstep01((phase - 0.43) / 0.14)
-  const dy = Math.max(-1.4, Math.min(1, 0.04 - low[0])) * settle
+  const settle = 1 - smoothstep01((phase - take.lifts) / 0.14)
+  // (A pack on the back holds whoever lies on it 30 cm up. The ragdoll let it into the road: out of it by degrees.)
+  const most = since < Infinity ? 1 + 3 * brought : 1
+  const dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle
   translateNodeModel(asset, w, localT, rig.hips, 0, dy, 0)
   // The hands take the weight first and lift last. Solve against the
   // previous shoulder positions before moving the whole hierarchy.
@@ -1759,7 +1864,8 @@ function groundLanding(inst: CharacterAnimInstance, phase: number): void {
     if (!Number.isFinite(low[side])) continue
     const arm = side === 1 ? rig.armL : rig.armR
     const a = arm[0]*16, b = arm[1]*16, h = arm[2]*16
-    const weight = low[side] + dy < 0 ? settle : 1 - smoothstep01((phase - 0.30) / 0.14)
+    const held = brought * (1 - smoothstep01((phase - take.handsLift) / 0.14))
+    const weight = low[side] + dy < 0 ? Math.max(settle, gx || gz ? brought : 0) : held
     // With a short upper arm a wrist directly under the shoulder can be
     // closer than the elbow can fold. Spread the palm along the pavement.
     const y = w[h+13] + 0.04 - low[side] - dy
@@ -2617,6 +2723,7 @@ export function stepCharacterAnim(
     const activeYawOff = override?.clip ? 0 : clipAimYawCorrection(asset, inst.activeClip, inst.aimYawCache)
     evalClipTrs(asset, activeClipObj, inst.activeTime, inst.localT, inst.localR, inst.localS, inst.activePinHipsXZ, activeYawOff)
     if (lodTier === 0) fitFreeArms(asset, inst.activeClip, inst.localR)
+    if (want.restsAtEnd && !override?.clip) restAtEnd(asset, activeClipObj, inst.activeMaxTime, inst.localT, inst.localR)
     if (!override?.clip && inst.activeClip === asset.clipAliases.carEnter && p.carEntry) {
       settleIntoSeat(inst, inst.activeTime, inst.localT, inst.localR, inst.localS)
     }
@@ -2903,6 +3010,7 @@ export function stepCharacterAnim(
     }
     const phase = p.struck?.pronePhase
     if (phase !== undefined && phase < 0.57 && inst.activeClip === asset.clipAliases.getUpProne) groundLanding(inst, phase)
+    if (p.gettingUp?.on && want.restsAtEnd) groundLanding(inst, inst.activeTime / asset.clips[inst.activeClip].duration, RISES[p.gettingUp.on], p.gettingUp.t, p.gettingUp.lie)
     const grip = p.carEntry?.grip
     if (grip) {
       const { at, weight } = grip, m = inst.model

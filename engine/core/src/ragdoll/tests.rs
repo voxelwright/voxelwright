@@ -253,7 +253,7 @@ use super::*;
         for a in 0..12 {
             for b in 0..16 {
                 for push in [0.0f32, 28.0] {
-                    let mut r = Ragdoll::bailing([0.0, 3.0, 0.0], b as f32 * 0.2, [(30.0 + a as f32 * 10.0) / 0.36, 10.0 + (b % 3) as f32 * 2.0, push]);
+                    let mut r = Ragdoll::bailing([0.0, 3.0, 0.0], b as f32 * 0.2, [(30.0 + a as f32 * 17.0) / 0.36, 10.0 + (b % 3) as f32 * 2.0, push]);
                     let mut t = 0.0f32;
                     while t < 12.0 && r.mode != RagdollMode::Locomotion {
                         r.step(1.0 / 120.0, &flat_floor);
@@ -271,11 +271,20 @@ use super::*;
 
     #[test]
     fn a_bail_out_is_stopped_by_a_wall() {
-        for thick in [1, 2] {
-            let (_, _, low, far) = bail([278.0, 10.0, 0.0], FRAC_PI_2, 4.0, |c| c[1] < 0 || (c[0] >= 40 && c[0] < 40 + thick));
-            println!("bail into a wall {thick} thick at 40: furthest {far:.1}, lowest {low:.2}");
-            assert!(far < 40.0 && low > 0.0, "went through a wall {thick} thick: {far:.1}");
+        for (speed, thick) in [(278.0, 1), (278.0, 2), (600.0, 1), (600.0, 2)] {
+            let (_, _, low, far) = bail([speed, 10.0, 0.0], FRAC_PI_2, 4.0, |c| c[1] < 0 || (c[0] >= 40 && c[0] < 40 + thick));
+            println!("bail at {speed} into a wall {thick} thick at 40: furthest {far:.1}, lowest {low:.2}");
+            assert!(far < 40.0 && low > 0.0, "went through a wall {thick} thick at {speed}: {far:.1}");
         }
+    }
+
+    /// The fastest car on the street goes 590 cells/s (212 km/h): whoever leaves it goes as fast.
+    #[test]
+    fn a_bail_out_keeps_the_fastest_cars_speed() {
+        let r = Ragdoll::bailing([0.0, 3.0, 0.0], FRAC_PI_2, [590.0, 14.0, 28.0]);
+        let all: f32 = r.bones.iter().map(|b| b.mass).sum();
+        let goes = r.bones.iter().map(|b| b.vel[0] * b.mass / all).sum::<f32>();
+        assert!((goes - 590.0).abs() < 1.0, "left at {goes:.0} cells/s");
     }
 
     #[test]

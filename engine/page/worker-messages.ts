@@ -75,6 +75,7 @@ interface Orders {
   /** Latches a live ragdoll's forearm hand onto a world anchor (#601, #859). Alone, it gets no answer. */ ragdollGrab?: { id: number; hand: number; anchorPos: Vec }
   /** Releases a latched forearm grab anchor on a live ragdoll (#601, #859). Alone, it gets no answer. */ ragdollReleaseGrab?: { id: number; hand: number }
   /** Initiates dynamic prone/supine `GetUp` recovery on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollStandUp?: number
+  /** Takes a ragdoll out of the world (#1405). Alone, it gets no answer. */ ragdollRemove?: number
 }
 
 export interface Bail { car: number; off: Vec; yaw: number; push: Vec }

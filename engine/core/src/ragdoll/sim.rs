@@ -51,6 +51,8 @@ pub struct Ragdoll {
     pub(super) getup_target_y: f32,
     pub(super) getup_yaw: f32,
     pub(super) getup_ground_probed: bool,
+    /// Whether they threw themselves out of something (`bailing`): whoever looks on looks closely.
+    pub(super) thrown: bool,
     pub(super) owed: f32,
 }
 
@@ -620,11 +622,22 @@ impl Ragdoll {
         }
     }
 
-    /// Runs one fixed XPBD + implicit PD substep of size `h` seconds against a voxel world predicate.
+    /// Runs one fixed XPBD + implicit PD substep of size `h` seconds against a voxel world predicate: in two halves for
+    /// a body going or whipping round very fast, whose joints a whole one pulled two cells apart where it hit something.
     pub fn step_substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
         if !h.is_finite() || h <= 0.0 {
             return;
         }
+        let quick = |b: &BoneState| v_len(b.vel) > HALVED_FROM || (self.thrown && v_len(b.ang_vel) > HALVED_FROM_SPIN);
+        if BoneId::ALL.iter().any(|&b| !self.is_missing(b) && quick(&self.bones[b.index()])) {
+            self.substep(h * 0.5, &mut solid);
+            self.substep(h * 0.5, &mut solid);
+        } else {
+            self.substep(h, &mut solid);
+        }
+    }
+
+    fn substep<F: FnMut([i32; 3]) -> bool>(&mut self, h: f32, mut solid: F) {
         self.update_mode_blending(h, &mut solid);
         let (eff_target, eff_pelvis_pos, eff_pelvis_gain, eff_bone_gain) =
             self.evaluate_survival_reflexes(h, &mut solid);

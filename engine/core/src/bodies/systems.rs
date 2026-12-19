@@ -1,5 +1,8 @@
 use super::*;
 
+/// How far back towards the car the way someone jumps is looked along (cells): past the widest gap to its flank.
+const BAIL_PATH: f32 = 12.0;
+
 impl Bodies {
     /// Configures environment sea level (`None` disables global sea plane) and rain intensity (`0..=1`).
     pub fn set_env(&mut self, sea_level: Option<f32>, rain_intensity: f32) {
@@ -559,10 +562,40 @@ impl Bodies {
                 }
             }
         }
+        // Nor may anything stand between them and the car: a fence or a thin wall the points above pass either side of
+        // was jumped through. From the middle of the trunk and the head, each side of them, back to the car's own body.
+        let away = (push[0] * push[0] + push[2] * push[2]).sqrt();
+        if away > 1e-3 {
+            let (ox, oz) = (push[0] / away, push[2] / away);
+            for bone in [crate::ragdoll::BoneId::Pelvis, crate::ragdoll::BoneId::Chest, crate::ragdoll::BoneId::Head] {
+                let b = &ragdoll.bones[bone.index()];
+                for wide in [-b.radius, 0.0, b.radius] {
+                    let mut back = -b.radius;
+                    while back < BAIL_PATH {
+                        let at = [b.pos[0] - ox * back - oz * wide, b.pos[1], b.pos[2] - oz * back + ox * wide];
+                        if self.list.iter().any(|b| b.id == car && b.holds_place(at)) {
+                            break;
+                        }
+                        let [x, y, z] = self.origin.out(at.map(|v| v.floor() as i32));
+                        if self.ground.stops(x, y, z) {
+                            return 0;
+                        }
+                        back += 0.5;
+                    }
+                }
+            }
+        }
         let id = self.next_ragdoll;
         self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
         self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
         id
+    }
+
+    /// Takes ragdoll `id` out of the world, and whatever was cut off it. Returns whether there was one.
+    pub fn ragdoll_remove(&mut self, id: u32) -> bool {
+        let had = self.ragdolls.len();
+        self.ragdolls.retain(|r| r.id != id);
+        self.ragdolls.len() < had
     }
 
     /// Applies an impact impulse (`kg * cells/s`) and optional `cut_energy` (`> 0` enables Tier-A severing)

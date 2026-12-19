@@ -336,8 +336,8 @@ export interface Person {
   weaponAnim?: PersonWeaponAnim
   /** Active low-cover vault animation progress (`person.ts` `vault()`). */
   vaulting?: { readonly t: number; readonly duration: number }
-  /** Active prone get-up recovery progress after a knockdown (`person.ts`). */
-  gettingUp?: { readonly t: number; readonly duration: number }
+  /** Getting up off the ground (`person.ts`). `on`: how they lay; then the take ends standing where the body is (`character-rise.ts`). */
+  gettingUp?: { readonly t: number; readonly duration: number; readonly on?: 'prone' | 'supine'; readonly lie?: readonly [number, number, number, number] }
   /** Active physical car-entry clip playback (`car-entry.ts`, #1279). */
   carEntry?: PersonCarEntryAnim
   /** Optional ground elevation sampler `(x, z, refY) -> feetY` (world cells) for per-foot grounding (#1078). */

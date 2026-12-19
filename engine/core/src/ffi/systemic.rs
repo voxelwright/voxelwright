@@ -282,6 +282,13 @@ pub extern "C" fn ragdoll_bail(car: u32, ox: f32, oy: f32, oz: f32, yaw: f32, px
     INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_bail(car, [ox, oy, oz], yaw, [px, py, pz]))
 }
 
+/// Takes ragdoll `id` out of the world (#1405): a jump the game ended, or someone the page stands up itself. Returns 1
+/// if there was one.
+#[unsafe(no_mangle)]
+pub extern "C" fn ragdoll_remove(id: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| i.bodies.as_mut().is_some_and(|b| b.ragdoll_remove(id)) as u32)
+}
+
 /// Applies an impact impulse `(ix, iy, iz)` (`kg * cells/s`) and optional `cut_energy` (`> 0` enables Tier-A severing)
 /// to bone index `bone` (`0..13`) of ragdoll `id`. Returns 1 if applied.
 #[unsafe(no_mangle)]

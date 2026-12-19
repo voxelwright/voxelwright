@@ -424,6 +424,8 @@ export interface RagdollMoverCallbacks {
   ragdollReleaseGrab?(id: number, hand: GrabHandBone): Reply<boolean>
   /** Optional Wave 2 hook initiating dynamic prone/supine `GetUp` transition (#601). */
   ragdollStandUp?(id: number): Reply<boolean>
+  /** Takes a ragdoll out of the world: whoever it was is drawn another way from here (#1405). */
+  ragdollRemove?(id: number): void
   /** Optional Wave 2 hook reading live `SurvivalReflex` state directly from `core.wasm` (#601). */
   ragdollActiveReflex?(id: number): Reply<RagdollReflexKind>
   /** Notified whenever an actor's active survival reflex state changes (#601). */

@@ -614,6 +614,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       wakeBodies()
       return true
     },
+    ragdollRemove: (id) => {
+      if (far || isResetInProgress()) return
+      mover.postMessage({ ragdollRemove: id } satisfies Ask)
+      wakeBodies()
+    },
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: {
       bluntHit: (o) => getEars()?.combat.bluntHit(o) ?? false,

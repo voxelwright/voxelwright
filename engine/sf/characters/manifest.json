@@ -640,7 +640,8 @@
         "Front Kick",
         "Idle Look Around",
         "Idle Stretch",
-        "Fall Loop"
+        "Fall Loop",
+        "Get Up Supine"
       ],
       "clipAliases": {
         "crouchWalk": 38,
@@ -685,6 +686,7 @@
         "hitUnarmed": 44,
         "hit": 12,
         "vaultLow": 20,
+        "getUpSupine": 50,
         "getUpProne": 21,
         "carOpen": 28,
         "carPull": 29,
@@ -692,9 +694,9 @@
         "aim": 8
       },
       "heightM": 1.76,
-      "bytes": 4930008,
+      "bytes": 4973152,
       "sourceBytes": 208556584,
-      "updatedAt": "2026-12-18T22:24:27.977Z"
+      "updatedAt": "2026-12-19T02:59:24.268Z"
     }
   ]
 }

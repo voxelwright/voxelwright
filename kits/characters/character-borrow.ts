@@ -30,7 +30,7 @@ export const ACTION_CLIPS: readonly CanonicalClipKey[] = [
 
 /** The clip slots a street character may borrow, in the order they are looked for among the donors. */
 export const BORROWED_CLIPS: readonly CanonicalClipKey[] = [
-  'getUpProne', 'hitArmed', 'hitUnarmed', 'hit', 'drive', 'sit', 'phoneRead', 'film', 'yell',
+  'getUpProne', 'getUpSupine', 'hitArmed', 'hitUnarmed', 'hit', 'drive', 'sit', 'phoneRead', 'film', 'yell',
   'crouch', 'crouchWalk', 'cower', 'startle', 'fall', 'land', 'idleFidget1', 'idleFidget2',
   'carOpen', 'carPull', 'carEnter', 'jump', 'walk', 'run', 'sprint',
   'briskWalk', 'stroll', ...ACTION_CLIPS,

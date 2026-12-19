@@ -128,6 +128,10 @@ const REST: Move = { keys: [{ t: 0 }], hold: true }
 /** How high the eyes are over the feet, what share of a run a walk or crouch is, and crouch eye drop (cells). */
 const EYES = 16.5, WALK = 0.32, CROUCH = 0.30, CROUCH_DROP = 5.2
 
+/** Somebody getting up off the ground where the ragdoll left them (cells, seconds): `frame` is the lie of the ground. */
+export interface GetsUp { readonly at: readonly [number, number, number]; readonly yaw: number; readonly frame: readonly [number, number, number, number]; readonly lie?: readonly [number, number, number, number]; readonly t: number; readonly duration: number; readonly on: 'prone' | 'supine' }
+export type Tumble = (RagdollRenderPose & { readonly frame?: readonly [number, number, number, number] }) | GetsUp
+
 export interface Me {
   /** Whether the person is on their feet (and not flying as an eye). */
   readonly on: boolean
@@ -197,8 +201,9 @@ export interface Me {
   readonly isDown: boolean
   /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
   carEntryPose: CarEntryPose | null
-  /** The ragdoll that has the body (a jump out of a moving car), or null. Drawn as it lies; the body on foot waits under it. */
-  tumble: RagdollRenderPose | null
+  /** What has the body after a jump out of a moving car, or null: the ragdoll as it lies, then their getting up. The body on
+   * foot waits under it, and falls and lands for nobody. */
+  tumble: Tumble | null
   /** Puts the body on its feet at a place (cells) while something else draws it, so that it is there when that lets go. */
   standAt(feet: readonly [number, number, number]): void
   /** Turns the way the keys ask for (a unit direction on the ground) round something in front, such as an open car door. */
@@ -331,7 +336,7 @@ export function person(o: {
   let limbs: Limbs = {}, doing: Under | null = null, before: Under | null = null, carry: Extra[] | undefined, phoneReading = false
   let weapon: Me['weapon'] = null, visible = false
   let carEntryPose: CarEntryPose | null = null
-  let tumble: RagdollRenderPose | null = null
+  let tumble: Tumble | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   let emoting: { readonly n: number; readonly name: string; readonly ends: number } | null = null
   // The rule's move as this page first heard it: which, and when it began (#1968).
@@ -381,11 +386,12 @@ export function person(o: {
     shown.ragdollPose = undefined
     if (on && tumble) {
       visible = true
+      const lies = 'limbs' in tumble ? tumble : undefined, gets = 'on' in tumble ? tumble : undefined
       Object.assign(shown, {
-        at: tumble.feetPos, yaw: tumble.yaw, ragdollPose: tumble, frame: undefined, canopy: 0, stride, walking: 0, running: 0, pace: 0,
+        at: lies?.feetPos ?? gets!.at, yaw: tumble.yaw, ragdollPose: lies, frame: tumble.frame, canopy: 0, stride, walking: 0, running: 0, pace: 0,
         footMotion: undefined, down: 0, struck: undefined, reading: 0, time: seconds, look: dressed(), move: undefined, was: undefined,
         aloft: false, crouching: false, moveName: undefined, weaponAnim: undefined, weaponMesh: undefined, vaulting: undefined,
-        gettingUp: undefined, carEntry: undefined, inCar: false, sheltered: shelteredAt(tumble.pelvisPos),
+        gettingUp: gets, carEntry: undefined, inCar: false, sheltered: shelteredAt(lies?.pelvisPos ?? gets!.at),
       })
       return [shown]
     }
@@ -762,7 +768,7 @@ export function person(o: {
       if (id) o.send({ vanish: id })
       // Up from where the body stood, the eye where the head was.
       if (at) { o.pose.x = at[0] / M; o.pose.z = at[2] / M; o.pose.y = (at[1] - com[1] - LEG + EYES) / M }
-      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
+      id = 0; at = null; drew = null; carried = null; put = null; stepOut = false; flung = null; sent = unsaid(); inStep = unsaid(); shownFeet = null; asked = false; askedAt = 0; askRetries = 0; waiting = false; owed = 0; sentHeading = null; scoped = false; aloft = false; off = false; canopy = false; visible = false; carEntryPose = null; tumble = null; crouching = false; crouchBlend = 0; moveSpeed = 0; hasPrevFoot = false; estFootVx = 0; estFootVz = 0; wasDown = false; gettingUpAt = -1; vaultAt = -1; struckAt = -1; struckForce = 0; struckSeq = 0; hasMoveInput = false; frame = [0, 0, 0, 1]; tilt = [0, 0, 0, 1]; o.pose.tilt = undefined
       return
     }
     // The body is made where the eye is, the eye in its head: from the air it falls to whatever is under it.
@@ -955,6 +961,7 @@ export function person(o: {
         if (canopy && !l.aloft && (aloft || (l.feet > 0 && playClock.now() - opened > 300))) canopy = false
         aloft = l.aloft; off = l.feet === 0
         // The suspension ray can regain contact before the body settles. Keep light jumps audible.
+        if (tumble) fallSpeed = airSeconds = 0
         if (feetKnown && wasOff && !off && can.fly === 0 && fallSpeed >= 12 && airSeconds >= 0.12 && o.onFoot) {
           const landing = feet()
           if (landing) o.onFoot({ kind: 'land', at: landing.at, speed: fallSpeed })

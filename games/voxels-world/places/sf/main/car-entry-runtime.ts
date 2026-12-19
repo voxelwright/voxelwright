@@ -14,10 +14,10 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import { powertrainOf, type Living, type Thing } from '../../../../../engine/page/living.ts'
 import { behindAt, type Me } from '../../../../../engine/page/person.ts'
 import { wrap } from '../../../../../engine/page/eye.ts'
-import { RAGDOLL_MODE } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { RISE_WALKS } from '../../../../../kits/characters/character-rise.ts'
 import { createCarBailout, type CarBailoutDeps } from './car-bailout.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
@@ -53,12 +53,14 @@ export interface CarEntryRuntimeDeps {
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly onDoorOpenSound?: (powertrain?: string) => void
   /** What a jump out of a moving car needs; without it nobody jumps. */
-  readonly bailout?: CarBailoutDeps
+  readonly bailout?: Omit<CarBailoutDeps, 'ground' | 'clear'>
 }
 
 export interface CarEntryRuntime {
   readonly controller: CarEntryController
   readonly active: boolean
+  /** Whether the core has thrown the player out of the car and they are not getting up yet (`car-bailout.ts`). */
+  readonly thrown: boolean
   startForLiving(thing: Thing): boolean
   exitLiving(thing: Thing): boolean
   /** What a driver who asked to get out does first (`LivingOptions.exitWaits`). */
@@ -76,7 +78,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const stands = standsBy(kind, clearWayFast)
   const ctrl = createCarEntryController({ solidAt: stands })
 
-  const bail = deps.bailout ? createCarBailout(deps.bailout) : null
+  /** Room for someone's legs and chest at a place to stand. */
+  const clear = ([x, y, z]: readonly [number, number, number]): boolean => [4, 9, 14].every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
+  const bail = deps.bailout ? createCarBailout({ ...deps.bailout, ground: groundUnder, clear }) : null
+  /** Where the tumbling body was seen last (cells). */
+  let fallenAt: readonly number[] = [0, 0, 0]
   /** They asked for this jump in a hurry: the key twice, or the car off the ground. */
   let jumpsNow = false
 
@@ -247,7 +253,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   /** The body is out on the road already (`exitWaits`): the player lets go of the car and goes with it. */
   const jumpOut = (thing: Thing): boolean => {
     const at = bail?.leaving(thing) && bail.step() === 'go' ? bail.pose(false) : null
-    if (!bail || !at) { bail?.stop(); return false }
+    if (!bail || !at || !('limbs' in at)) { bail?.stop(); return false }
     const eye = drawnEye(), yaw = pose.yaw
     pose.x = at.pelvisPos[0] / M
     pose.y = (groundUnder(at.pelvisPos[0], at.pelvisPos[1] + 4, at.pelvisPos[2]) + EYES_CELLS) / M
@@ -261,29 +267,40 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     return true
   }
 
-  /** The player tumbling after a jump: true while the ragdoll has them. */
+  /** Ends a jump wherever it has got to: true if the player was out of the car. */
+  const endJump = (): boolean => {
+    const out = Boolean(bail?.tumbling)
+    bail?.stop()
+    if (out) { getMe().tumble = null; releaseMode() }
+    return out
+  }
+
+  /** The player tumbling after a jump and getting up: true until they can walk. */
   const tumbleFrame = (dt: number): boolean => {
     bail?.frame(dt)
     if (!bail?.tumbling) return false
     const me = getMe()
+    // (Stood up somewhere else by the game, they are not fetched back.)
+    if (!me.on || !me.tumble) { endJump(); return false }
     const wants = actions.held(input, 'moveForward') || actions.held(input, 'moveBack') || actions.held(input, 'moveLeft')
       || actions.held(input, 'moveRight') || actions.held(input, 'jump') || Math.hypot(input.stick[0], input.stick[1]) > 0.25
-    const at = me.on ? bail.pose(wants) : null
-    if (at) {
-      me.tumble = at
-      const [x, y, z] = at.pelvisPos
-      me.standAt([x, Math.max(groundUnder(x, y + 4, z), at.mode === RAGDOLL_MODE.GetUp ? -Infinity : y - 12), z])
-      tumbleCamera(at.pelvisPos, dt)
+    const at = bail.pose(wants)
+    if (!at) { endJump(); return false }
+    me.tumble = at
+    if ('on' in at) {
+      me.standAt(at.at)
+      tumbleCamera(fallenAt, dt, at.t / (at.duration * RISE_WALKS))
       return true
     }
-    me.tumble = null
-    bail.stop()
-    releaseMode()
-    return false
+    const [x, y, z] = fallenAt = at.pelvisPos
+    me.standAt([x, Math.max(groundUnder(x, y + 4, z), y - 12), z])
+    tumbleCamera(fallenAt, dt, 0)
+    return true
   }
 
-  /** Behind the body at the height it lies, coming in from the car's own view. */
-  const tumbleCamera = (at: readonly number[], dt: number): void => {
+  /** Behind the body at the height it lies, coming in from the car's own view. `up`: how far they have got up (0 to 1), and
+   * the view with them to where it is on foot. */
+  const tumbleCamera = (at: readonly number[], dt: number, up: number): void => {
     const [rightTurn, upTurn] = input.turn()
     pose.yaw += rightTurn
     pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + upTurn))
@@ -295,7 +312,20 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const cp = Math.cos(pose.pitch), back = ENTRY_CAM_BACK
     const focus = [camFocusX, camFocusY, camFocusZ]
     const offset = [-Math.sin(pose.yaw) * cp * back, 4 - Math.sin(pose.pitch) * back, Math.cos(pose.yaw) * cp * back]
+    towardsWalking(focus, offset, at, up)
     placeEye(focus, offset, dt)
+  }
+
+  /** Takes a view over to the one the player has on foot as `u` goes from 0 to 1. */
+  const towardsWalking = (focus: number[], offset: number[], at: readonly number[], u: number): void => {
+    const me = getMe(), feet = me.feet?.at ?? at
+    const head = [feet[0], feet[1] + EYES_CELLS, feet[2]]
+    const eye = me.view === 'head' ? head : behindAt(feet, pose.yaw, pose.pitch, me.standOff)
+    const x = Math.max(0, Math.min(1, u)), weight = x * x * (3 - 2 * x)
+    for (let i = 0; i < 3; i++) {
+      focus[i] += (head[i] - focus[i]) * weight
+      offset[i] += (eye[i] - head[i] - offset[i]) * weight
+    }
   }
 
   const exitLiving = (thing: Thing): boolean => {
@@ -447,16 +477,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const focus = [camFocusX, camFocusY, camFocusZ]
     if (ctrl.phase === 'close') {
       // Finish the camera move before the earliest point the player can walk.
-      const me = getMe()
-      const feet = me.feet?.at ?? p.at
-      const head = [feet[0], feet[1] + EYES_CELLS, feet[2]]
-      const eye = me.view === 'head' ? head : behindAt(feet, pose.yaw, pose.pitch, me.standOff)
-      const u = Math.min(1, ctrl.phaseTime / (ctrl.phaseDuration * 0.6))
-      const weight = u * u * (3 - 2 * u)
-      for (let i = 0; i < 3; i++) {
-        focus[i] += (head[i] - focus[i]) * weight
-        offset[i] += (eye[i] - head[i] - offset[i]) * weight
-      }
+      towardsWalking(focus, offset, p.at, ctrl.phaseTime / (ctrl.phaseDuration * 0.6))
     }
     placeEye(focus, offset, dt)
   }
@@ -518,7 +539,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   }
 
   const cancel = (reason: CarEntryAbortReason = 'cancel'): boolean => {
-    if (!ctrl.active) return false
+    const jumped = endJump()
+    if (!ctrl.active) return jumped
     const leaving = ctrl.walkerAt !== null
     const ok = ctrl.cancel(reason)
     releaseMode()
@@ -527,8 +549,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   }
 
   const reset = (): void => {
-    bail?.stop()
-    getMe().tumble = null
+    endJump()
     ctrl.reset()
     releaseMode()
     getMe().carEntryPose = null
@@ -537,6 +558,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   return {
     controller: ctrl,
     get active() { return ctrl.active || Boolean(bail?.tumbling) },
+    get thrown() { return Boolean(bail?.gone) },
     startForLiving,
     exitLiving,
     exitWaits,
