@@ -474,10 +474,46 @@ def open_shell(body, cuts):
     P = np.vstack([pos, mix(pos.astype(float)).astype(np.float32)]); N = np.vstack([nrm, nn.astype(np.float32)]); U = np.vstack([uv, mix(uv.astype(float)).astype(np.float32)])
     I = np.vstack([idx[~drop], np.array(tris, int)]); used = np.unique(I); to = np.full(len(P), -1); to[used] = np.arange(len(used))
     if not (np.array_equal(P[used].min(0), pos.min(0)) and np.array_equal(P[used].max(0), pos.max(0))): raise SystemExit('headlamp: the cut would change the body box every part is placed by')
-    return P[used], N[used], U[used], to[I], to[np.arange(n, len(P))], {'removed': int(drop.sum()), 'added': len(tris), 'cut_vertices': len(extra), 'walls_behind': deeper}
+    old_pins = body.node.get('extras', {}).get('nearPins') or []
+    kept_pins = [int(to[i]) for i in old_pins if 0 <= int(i) < n and to[int(i)] >= 0]
+    new_pins = sorted(set(kept_pins) | set(to[np.arange(n, len(P))].tolist()))
+    return P[used], N[used], U[used], to[I], np.array(new_pins, dtype=int), {'removed': int(drop.sum()), 'added': len(tris), 'cut_vertices': len(extra), 'walls_behind': deeper}
 
 
 # --- Writing ----------------------------------------------------------------------------------------------------------
+
+def _dist_to_false(mask, max_r=8):
+    """Vectorised Euclidean distance in texels from True pixels to nearest False pixel, capped at max_r (pure NumPy)."""
+    d = np.where(mask, float(max_r), 0.0).astype(np.float32)
+    for _ in range(max_r):
+        p = np.pad(d, 1, mode='edge')
+        orth = np.minimum(np.minimum(p[:-2, 1:-1], p[2:, 1:-1]), np.minimum(p[1:-1, :-2], p[1:-1, 2:])) + 1.0
+        diag = np.minimum(np.minimum(p[:-2, :-2], p[:-2, 2:]), np.minimum(p[2:, :-2], p[2:, 2:])) + 1.4142135
+        d = np.minimum(d, np.minimum(orth, diag))
+    return d
+
+
+def repaint_distance_field(m, paint, fix):
+    """Update a #2007 signed-distance material map strictly inside `fix` without altering any texel outside `fix`."""
+    if not fix.any(): return m
+    out = m.copy()
+    paint_region = (m[..., 0] > 127) | fix
+    signed_px = _dist_to_false(paint_region, 8) - 0.5
+    encoded_d = np.clip(np.round((0.5 + signed_px / 8.0) * 255.0), 0, 255).astype(np.uint8)
+    out[fix, 0] = np.maximum(out[fix, 0], encoded_d[fix])
+    med = np.median(m[paint], 0).astype(np.uint8)
+    out[fix, 1:] = med[1:]
+    return out
+
+
+def has_front_recessed_nodes(nodes):
+    """True only when front recessed headlamp nodes are already present; rear `lamp_tail` / `pane_lamp_tail_*` may coexist."""
+    for node in nodes:
+        name = str(node.get('name', ''))
+        if name in ('lamp_head', 'lamp_head_lod', 'pane_lamp_left', 'pane_lamp_right') or name.startswith('pane_lamp_head_'):
+            return True
+    return False
+
 
 def repaint(body, lens_frames):
     """The outside's own maps after the cut: no head lamp is left in the mask, and where it had spilled onto the body beside the
@@ -497,15 +533,11 @@ def repaint(body, lens_frames):
     if ref is None: return out, 0
     unit = lambda x: x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1); like = (unit(c) @ unit(ref) > 0.965) & (c.max(-1) > 0.35 * ref.max())
     if body.distance_edges:
-        # Preserve #2007 distance-field smoothness: only lift paint distance smoothly where the removed head lamp depressed it.
+        # Preserve #2007 signed distance semantics: recompute signed distance strictly inside `fix` so unrelated dark trim/glass is untouched.
         other_parts = np.maximum.reduce([pick(mask)[..., 0], pick(mask)[..., 2], pick(mask)[..., 3]])
         fix = near & like & (m[..., 0] < 240) & (other_parts < 64)
         if not fix.any(): return out, 0
-        lift = blur(fix.astype(np.float32), 2.5)
-        m[..., 0] = np.maximum(m[..., 0], np.clip(np.round(lift * 255.0), 0, 255).astype(np.uint8))
-        med = np.median(m[paint], 0).astype(np.float32)
-        strong = lift > 0.5
-        m[strong, 1:] = np.clip(np.round(m[strong, 1:] * (1.0 - lift[strong, None]) + med[1:] * lift[strong, None]), 0, 255).astype(np.uint8)
+        m = repaint_distance_field(m, paint, fix)
         out[v] = encode(m); return out, int(fix.sum())
     fix = near & like & ~paint; m[fix] = np.median(m[paint], 0); out[v] = encode(m); return out, int(fix.sum())
 
@@ -568,7 +600,7 @@ def main(argv):
     wheels = manifest['wheels']['wheels']
     if wheels['front_right']['arch_centre_mm'][0] < wheels['rear_right']['arch_centre_mm'][0]: raise SystemExit('headlamp: the car faces -x; assemble it facing +x')
     if body.mask is None or src.mask is None: raise SystemExit('headlamp: no mask map to read the head lamps from')
-    if any(str(n.get('name', '')).startswith(('lamp_head', 'pane_lamp_')) for n in body.J['nodes']): raise SystemExit('headlamp: this car already has recessed head lamps')
+    if has_front_recessed_nodes(body.J['nodes']): raise SystemExit('headlamp: this car already has recessed head lamps')
     if np.abs(body.raw.min(0) - src.raw.min(0)).max() * body.mm > 4 or np.abs(body.raw.max(0) - src.raw.max(0)).max() * body.mm > 4: raise SystemExit('headlamp: --mask-from is not this body in this box')
     # One frame for both sides, from the marked lens.
     out, where = np.zeros(3), []

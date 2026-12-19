@@ -9,6 +9,7 @@
 //                               (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench)
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1142,11 +1143,41 @@ const faceSet = (index) => {
     assert.ok(lp && lp.triangles > 0 && emissiveShare(lp) === 1, `phone L${L.level} uses flush lens-wide emissive proxy`)
     assert.equal(L.parts.some((p) => lampCover(p.name)), false, `phone L${L.level} drops clear cover at L2+`)
   }
-  // Blocker 1 automatic cover fallback: even without an explicit lamp_head_lod node, pane_lamp_* synthesizes an emissive L1+ proxy.
+  // Blocker 1 automatic cover fallback: even without an explicit lamp_head_lod node, pane_lamp_* synthesizes an emissive L1+ proxy
+  // whose UV sits at the INTERIOR centroid of the brightest swatch (never on a border texel that bleeds dark neighbors at mip 2).
   const autoDesk = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, lampHead, coverL, coverR])), manifest))
   const autoL1 = autoDesk.levels[1].parts.find((p) => p.name === 'lamp_head')
   assert.ok(autoL1 && emissiveShare(autoL1) === 1, 'automatic cover fallback maps L1 proxy onto the brightest emissive swatch')
   assert.equal(autoDesk.levels[1].parts.some((p) => lampCover(p.name)), false, 'automatic cover fallback drops pane_lamp_* at L1')
+  const autoU = autoL1.vertex[6], autoV = autoL1.vertex[7]
+  assert.ok(Math.abs(autoU - 0.75) < 0.08 && Math.abs(autoV - 0.5) < 0.08, `automatic cover fallback picks interior centroid UV (${autoU.toFixed(3)},${autoV.toFixed(3)}) away from dark swatch border`)
+
+  // Blocker 2 hard cap regression (#2012 review): pinned dense lamp_head must NEVER silently exceed 800 phone / 1,800 desktop tris.
+  const densePinnedLamp = grid('lamp_head', 34, 34, (u, v) => [2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(16, 16, (u) => u < 0.5 ? [20, 20, 24, 255] : [255, 250, 240, 255]),
+    maskPng: patternPng(16, 16, (u) => [0, u < 0.5 ? 0 : 255, 0, 0]),
+    materialPng: patternPng(16, 16, () => [0, 40, 20, 200]),
+    extras: { nearPins: Array.from({ length: 850 }, (_, i) => i) },
+  })
+  assert.throws(
+    () => packHusk(readGlbParts(glb([...nodes, densePinnedLamp, lampHeadLod, coverL, coverR])), manifest, { variant: 'phone' }),
+    /hard triangle cap|exceeds its triangle budget/,
+    'pinned lamp_head that cannot meet hard 800-tri phone cap fails explicitly rather than exceeding cap',
+  )
+
+  // Combined front + rear recessed optics (#2012 + #2108): ruby rear swatch atlas auto-fallback picks interior of ruby swatch & binds LAMPS_REAR.
+  const lampTail = grid('lamp_tail', 16, 16, (u, v) => [-2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(32, 32, (u, v) => (u >= 0.5 && u <= 0.875 && v >= 0.25 && v <= 0.75) ? [245, 16, 12, 255] : [18, 18, 22, 255]),
+    maskPng: patternPng(32, 32, (u, v) => [0, 0, (u >= 0.5 && u <= 0.875 && v >= 0.25 && v <= 0.75) ? 255 : 0, 0]),
+    materialPng: patternPng(32, 32, () => [0, 40, 20, 200]),
+  })
+  const tailCoverL = { ...grid('pane_lamp_tail_left', 4, 4, (u, v) => [-2.28, 0.55 + 0.20 * v, -0.75 + 0.45 * u]), blend: true }
+  const tailCoverR = { ...grid('pane_lamp_tail_right', 4, 4, (u, v) => [-2.28, 0.55 + 0.20 * v, 0.30 + 0.45 * u]), blend: true }
+  const dualPack = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, lampHead, lampHeadLod, coverL, coverR, lampTail, tailCoverL, tailCoverR])), manifest))
+  const tailL1 = dualPack.levels[1].parts.find((p) => p.name === 'lamp_tail')
+  assert.ok(tailL1 && tailL1.triangles > 0, 'combined front+rear pack builds lamp_tail L1 proxy from pane_lamp_tail_*')
+  assert.ok(Math.abs(tailL1.vertex[6] - 0.6875) < 0.06 && Math.abs(tailL1.vertex[7] - 0.5) < 0.06, `lamp_tail proxy UV (${tailL1.vertex[6].toFixed(3)},${tailL1.vertex[7].toFixed(3)}) lands at ruby swatch interior`)
+  assert.equal(dualPack.levels[1].parts.some((p) => lampCover(p.name)), false, 'combined front+rear pack drops both front and rear covers at L1')
 
   // Blocker 3: husk-read.mjs round-trips cleanly alongside #2007 distance maps (`edges: 'distance'`) and #2049 `exhaustTips`.
   const syn = syntheticCar()
@@ -1180,6 +1211,33 @@ const faceSet = (index) => {
   assert.match(headlampSrc, /'pad_mm':\s*2\.0\b/, 'headlamp.py aligns its 2 mm lens border pad with #2007 distance maps')
   assert.match(headlampSrc, /'proxy':\s*\(/, 'headlamp.py defines the flush LOD1+ emissive proxy swatch')
   assert.match(headlampSrc, /'lodFallbackFor':\s*'lamp_head'/, 'headlamp.py emits the lamp_head_lod fallback node')
+  // Behavioral Python check on headlamp.py repaint_distance_field + rear-lamp coexistence (#2012 review).
+  const pyBin = [process.env.VW_ASSEMBLE_PYTHON, join(process.env.HOME || '', '.village/engine/assemble/venv/bin/python'), 'python3'].find((p) => p && (p === 'python3' || existsSync(p)))
+  if (pyBin) {
+    const pyCheck = spawnSync(pyBin, ['-c', `
+import sys, types, numpy as np
+sys.modules['bpy'] = types.ModuleType('bpy')
+mu = types.ModuleType('mathutils'); mu.Vector = object
+mub = types.ModuleType('mathutils.bvhtree'); mub.BVHTree = object
+mug = types.ModuleType('mathutils.geometry'); mug.delaunay_2d_cdt = object
+sys.modules.update({'mathutils': mu, 'mathutils.bvhtree': mub, 'mathutils.geometry': mug})
+sys.path.insert(0, ${JSON.stringify(join(here, 'sf/assemble'))})
+import headlamp as H
+m = np.zeros((16, 16, 4), np.uint8)
+m[:, :8, 0] = 255; m[:, :8, 1:] = [90, 0, 255]
+m[:, 8:10, 0] = 40; m[:, 8:10, 1:] = [20, 0, 255]
+m[:, 10:, 0] = 0; m[:, 10:, 1:] = [160, 0, 30]
+paint = m[..., 0] > 200
+fix = np.zeros((16, 16), bool); fix[:, 8:10] = True
+out = H.repaint_distance_field(m, paint, fix)
+assert (out[:, 10:, 0] == 0).all(), f'unrelated dark texel modified: {out[0, 10:, 0]}'
+assert (out[:, 8:10, 0] > 128).all(), f'2-texel paint spill under-restored: {out[0, 8:10, 0]}'
+assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'lamp_tail'}, {'name': 'pane_lamp_tail_left'}, {'name': 'pane_lamp_tail_right'}]) is False
+assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'pane_lamp_left'}]) is True
+print('headlamp_behavioral_ok')
+`], { encoding: 'utf8' })
+    assert.equal(pyCheck.status, 0, `headlamp.py behavioral check failed: ${pyCheck.stderr || pyCheck.stdout}`)
+  }
   ok(`recessed headlamps (#2096): phone outside ${phoneOutside.triangles} tris (>= 40k), lamp_head ${deskLamp0.triangles}/${phoneLamp1.triangles} tris (<= 1800/800), LOD1+ emissive proxy & #2007/#2049 round-trip`)
 }
 

@@ -169,10 +169,17 @@ function simplifyPart(part, target, near, trim = false, strictCap = false) {
     }
     if (ids.length / 3 > budget * (strictCap ? 1.0 : 1.15)) [ids] = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, budget * 3, 1.0)
     if (strictCap && ids.length / 3 > budget) {
-      for (const scale of [0.85, 0.7, 0.5]) {
+      for (const scale of [0.85, 0.7, 0.5, 0.35]) {
         const next = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, Math.max(8, Math.floor(budget * scale)) * 3, 1.0)[0]
         if (next.length > 0 && next.length < ids.length) ids = next
         if (ids.length / 3 <= budget) break
+      }
+      if (ids.length / 3 > budget && !pins?.length) {
+        const unlocked = Simplifier.simplifySloppy(index.slice(), pos, 3, null, budget * 3, 1.0)[0]
+        if (unlocked.length > 0 && unlocked.length <= budget * 3) ids = unlocked
+      }
+      if (ids.length / 3 > budget) {
+        throw new Error(`${part.name}: hard triangle cap ${budget} exceeded (stalled at ${ids.length / 3})`)
       }
     }
     return ids
@@ -202,7 +209,7 @@ function simplifyPart(part, target, near, trim = false, strictCap = false) {
     const place = (i) => `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`, gone = pins.filter((i) => to[i] < 0)
     const kept = gone.length ? new Set(Array.from(new Set(idx), place)) : null
     if (gone.some((i) => !kept.has(place(i)))) throw new Error(`${part.name}: reduction discarded pinned points`)
-    if (idx.length / 3 > target * BUDGET_SLACK) throw new Error(`${part.name}: pinned mesh exceeds its triangle budget`)
+    if (idx.length / 3 > target * (strictCap ? 1.0 : BUDGET_SLACK)) throw new Error(`${part.name}: pinned mesh exceeds its triangle budget (${idx.length / 3} > ${target})`)
   }
   const vertex = new Float32Array(used * F), frame = part.frame ? new Float32Array(used * 9) : null
   for (let i = 0; i < n; i++) {
@@ -216,12 +223,13 @@ function simplifyPart(part, target, near, trim = false, strictCap = false) {
 
 const isRearLamp = (name) => /(?:^|_)tail(?:_|$)|(?:^|_)rear(?:_|$)/.test(name)
 
-/** Best emissive UV on a lamp's colour + mask maps to synthesize a flush LOD1+ proxy from `pane_lamp_*` covers (#2096). */
+/** Interior centroid UV of the brightest emissive swatch so linear/mip-2 filtering never bleeds neighboring dark swatches (#2096). */
 function pickEmissiveUv(maskImg, colImg, rear) {
   const ch = rear ? 2 : 1
   const mw = maskImg.width, mh = maskImg.height, md = maskImg.data
   const cw = colImg.width, chh = colImg.height, cd = colImg.data
-  let bestScore = -1, bestU = 0.5, bestV = 0.5
+  const scores = new Float32Array(mw * mh)
+  let bestScore = -1
   for (let y = 0; y < mh; y++) {
     for (let x = 0; x < mw; x++) {
       const m = md[(y * mw + x) * 4 + ch]
@@ -232,10 +240,32 @@ function pickEmissiveUv(maskImg, colImg, rear) {
       const r = cd[co] / 255, g = cd[co + 1] / 255, b = cd[co + 2] / 255
       const lum = rear ? Math.max(0, r - Math.max(g, b)) : Math.min(r, g, b)
       const score = (m / 255) * (0.05 + lum)
-      if (score > bestScore) { bestScore = score; bestU = u; bestV = v }
+      scores[y * mw + x] = score
+      if (score > bestScore) bestScore = score
     }
   }
-  return bestScore > 0 ? [bestU, bestV] : null
+  if (bestScore <= 0) return null
+  const cut = bestScore * 0.96
+  let sx = 0, sy = 0, count = 0
+  for (let y = 0; y < mh; y++) {
+    for (let x = 0; x < mw; x++) {
+      if (scores[y * mw + x] >= cut) { sx += x + 0.5; sy += y + 0.5; count++ }
+    }
+  }
+  if (count === 0) return null
+  const meanX = sx / count, meanY = sy / count
+  const mx = Math.min(mw - 1, Math.floor(meanX)), my = Math.min(mh - 1, Math.floor(meanY))
+  if (scores[my * mw + mx] >= cut) return [meanX / mw, meanY / mh]
+  // Non-convex bright set: choose the qualifying pixel closest to the centroid.
+  let bestD2 = Infinity, bestU = 0.5, bestV = 0.5
+  for (let y = 0; y < mh; y++) {
+    for (let x = 0; x < mw; x++) {
+      if (scores[y * mw + x] < cut) continue
+      const dx = (x + 0.5) - meanX, dy = (y + 0.5) - meanY, d2 = dx * dx + dy * dy
+      if (d2 < bestD2) { bestD2 = d2; bestU = (x + 0.5) / mw; bestV = (y + 0.5) / mh }
+    }
+  }
+  return [bestU, bestV]
 }
 
 /**
