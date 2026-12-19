@@ -1,7 +1,7 @@
 {
   "id": "car-local-replay",
   "name": "Car from saved files (offline replay)",
-  "about": "Offline replay car pipeline (#1970): imports pre-generated sheets and a local 3D mesh with zero paid fal calls and zero GPU inference, then runs view cutting, fairing, the car assembler (#1001, uncut route with xatlas reduce), and HSK1 game pack review (#961).",
+  "about": "Offline replay car pipeline (#1970): imports pre-generated sheets and a local 3D mesh with zero paid fal calls and zero GPU inference, then runs view cutting, fairing, the car assembler (#1001, uncut route with fast reduce), and HSK1 game pack review (#961).",
   "inputs": {
     "photos": { "type": "images", "label": "Photos", "min": 1, "max": 8, "about": "photos of the car from any angles; two three-quarter views are enough" },
     "name": { "type": "text", "label": "Name", "optional": true, "about": "what the car is called in the game" },

@@ -110,6 +110,7 @@ assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.resol
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.fovDeg = 0 }).some((f) => f.includes('fovDeg')))
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.stripInnerShell = 'bogus' }).some((f) => f.includes('stripInnerShell')))
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.blenderClean = false; w.nodes.find((n) => n.id === 'mesh').params.symmetrize = true }).some((f) => f.includes('symmetrize')))
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.minOuterFaces = -1 }).some((f) => f.includes('minOuterFaces')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'pixal3d-geom' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one, bad local params and mismatched provider/models each fault')
 
@@ -1208,10 +1209,12 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
         const hasViews = args.includes('--views')
         if (hasViews && expectSym) {
           assert.ok(args.includes('--nose=+x') && args.includes('--up=+y'), 'post-symmetrize 4-view projection must lock +x nose and +y up')
+          assert.ok(args.includes('--min-faces') && args[args.indexOf('--min-faces') + 1] === '600000', 'post-symmetrize projection must pass --min-faces 600000')
           writeFileSync(outGlb, scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
           writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 1.4 }))
         } else if (hasViews) {
           assert.ok(args.includes('--nose=-z'), 'non-symmetrized canonical pass must convert -z nose with views')
+          assert.ok(args.includes('--min-faces') && args[args.indexOf('--min-faces') + 1] === '600000', 'non-symmetrized projection must pass --min-faces 600000')
           writeFileSync(outGlb, validGlb)
           writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 2.5 }))
         } else {
@@ -1264,6 +1267,8 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
   assert.equal(goodLocal.res.provenance.timings.shellS, 5.2)
   assert.equal(goodLocal.res.provenance.timings.blenderCleanS, 6.4)
   assert.equal(goodLocal.res.provenance.symmetrize, true)
+  assert.equal(goodLocal.res.provenance.minOuterFaces, 600000)
+  assert.equal(goodLocal.res.provenance.keyViewsDeglared, false)
   assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('repair_geom.py'))).length, 2, 'symmetrize path runs repair_geom before canonical_import and again after blender --symmetrize')
   assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('canonical_import.py'))).length, 2, 'symmetrize path runs canonical_import for frame+strip and again for 4-view projection')
   assert.equal(goodLocal.res.provenance.topology.textureSource, 'projected_4view_png')

@@ -1,7 +1,7 @@
 {
   "id": "car-local",
   "name": "Car from photos (local Pixal3D mesh)",
-  "about": "Hands-off local-only car pipeline (#1970): subscription reference sheets, view cutting, local zero-nvdiffrast Pixal3D 3D mesh generation via heavy.mjs + canonical_import/blender_clean adapter (zero paid fal calls or fallback), fairing, the car assembler (#1001, uncut route with xatlas reduce), and the HSK1 pack the game draws (#961).",
+  "about": "Hands-off local-only car pipeline (#1970): subscription reference sheets, view cutting, local zero-nvdiffrast Pixal3D 3D mesh generation via heavy.mjs + canonical_import/blender_clean adapter (zero paid fal calls or fallback), fairing, the car assembler (#1001, uncut route with fast reduce), and the HSK1 pack the game draws (#961).",
   "inputs": {
     "photos": { "type": "images", "label": "Photos", "min": 1, "max": 8, "about": "photos of the car from any angles; two three-quarter views are enough" },
     "name": { "type": "text", "label": "Name", "optional": true, "about": "what the car is called in the game" },

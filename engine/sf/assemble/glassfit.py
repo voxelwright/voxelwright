@@ -14,14 +14,23 @@ DIRECTIONS = unit(np.array([[.6, .8, 0], [-.6, .8, 0], [0, .3, -1], [0, .3, 1], 
 MIN_SUPPORT = 500
 
 
-def pane(points, normals, mm):
+def pane(points, normals, mm, direction=None):
     """Return indices, smooth normals and their affine field, or None for an unreliable fit."""
     if len(points) < MIN_SUPPORT or not np.isfinite(points).all() or not np.isfinite(normals).all():
         return None
     origin = np.median(points, axis=0)
     q = points.astype(np.float64) - origin
-    _, extent, axes = np.linalg.svd(q[::16], full_matrices=False)
-    if extent[1] * mm < 20 * np.sqrt(len(q[::16])) or extent[2] >= .4 * extent[1]:
+    # A small fraction of stray glass-masked pixels on the opposite mirror or a spoiler
+    # end-plate can sit >500 mm off the window plane and inflate the L2 SVD thickness ratio.
+    # Trim gross out-of-plane outliers along the group direction before computing the plane.
+    q_svd = q[::16]
+    if direction is not None and len(q_svd) >= 32:
+        proj_mm = np.abs(q_svd @ np.asarray(direction, dtype=np.float64)) * mm
+        in_plane = proj_mm < 250.0
+        if int(in_plane.sum()) * 2 >= len(q_svd):
+            q_svd = q_svd[in_plane]
+    _, extent, axes = np.linalg.svd(q_svd, full_matrices=False)
+    if extent[1] * mm < 20 * np.sqrt(len(q_svd)) or extent[2] >= .4 * extent[1]:
         return None
     if axes[-1] @ normals.mean(0) < 0:
         axes[-1] *= -1
@@ -89,7 +98,7 @@ def fit(mesh, glass, tex, length_mm, surfaces):
     updated = 0
     for i in range(len(DIRECTIONS)):
         group = np.flatnonzero((label == i) & (facing[:, i] > .72))
-        target = pane(P[group], high[group], mm)
+        target = pane(P[group], high[group], mm, direction=DIRECTIONS[i])
         if target is None:
             continue
         indices, smooth, field = target

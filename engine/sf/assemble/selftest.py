@@ -969,6 +969,41 @@ def badge_stage(bad):
         else: os.environ['CAR_MM'] = old
 
 
+def glassfit_outlier_trim(bad):
+    """Regression (#1970): ~1% stray glass-masked pixels on an opposite-side mirror (>500 mm off plane)
+    inflated the L2 SVD thickness ratio in glassfit.pane() and caused valid flat side windows to be rejected."""
+    import glassfit
+    mm = 4600.0
+    # 2000 points on a gently curved left side window facing [0, 0.3, -1] (normalised)
+    d = glassfit.DIRECTIONS[2]
+    rng = np.random.default_rng(7)
+    u = rng.uniform(-0.12, 0.12, 2000)
+    v = rng.uniform(-0.04, 0.04, 2000)
+    # Build orthonormal frame with d as plane normal
+    t1 = np.array([1.0, 0.0, 0.0])
+    t2 = np.cross(d, t1); t2 /= np.linalg.norm(t2)
+    pts_win = np.outer(u, t1) + np.outer(v, t2) + np.outer(0.02 * (u * u + v * v), d)
+    nrm_win = np.tile(d, (len(pts_win), 1)).astype(np.float32)
+    # Add 20 stray pixels (1%) ~1100 mm off-plane (e.g. opposite mirror inner face)
+    off = np.outer(rng.uniform(-0.02, 0.02, 20), t1) + np.outer(rng.uniform(-0.02, 0.02, 20), t2) + np.outer(np.full(20, -1100.0 / mm), d)
+    pts = np.vstack([pts_win, off]).astype(np.float32)
+    nrms = np.vstack([nrm_win, np.tile(d, (20, 1)).astype(np.float32)])
+    # Without direction-based outlier trimming, the L2 SVD rejects the valid pane
+    old_res = glassfit.pane(pts, nrms, mm, direction=None)
+    new_res = glassfit.pane(pts, nrms, mm, direction=d)
+    if old_res is not None:
+        bad.append('glassfit outlier regression: test fixture did not reproduce pre-fix L2 SVD rejection')
+    elif new_res is None or len(new_res[0]) < 1900:
+        bad.append(f'glassfit outlier regression: valid side window still rejected with direction trimming ({None if new_res is None else len(new_res[0])})')
+    else:
+        # A genuine 3D scattered cloud must still be rejected
+        cube = rng.uniform(-0.15, 0.15, (2000, 3)).astype(np.float32)
+        if glassfit.pane(cube, nrm_win, mm, direction=d) is not None:
+            bad.append('glassfit outlier regression: 3D cube cloud was falsely accepted as a pane')
+        else:
+            print(f'  ok   glassfit outlier trim: 1% off-plane outliers fail untrimmed SVD, pass trimmed ({len(new_res[0])}/{len(pts)} pts), 3D cloud rejected')
+
+
 def canonical_import_adapter(bad):
     """Canonical-frame local-mesh import adapter (#1970): X/Z/Z-up rotation equivalence, TRS baking,
     winding repair, WebP->PNG re-encode, bare-geometry 4-view projection, and double-wall stripping."""
@@ -1013,6 +1048,7 @@ def main():
     zebra_grazing_flip(bad)
     uncut_cabin(bad)
     badge_stage(bad)
+    glassfit_outlier_trim(bad)
     canonical_import_adapter(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
