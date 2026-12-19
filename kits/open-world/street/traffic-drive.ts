@@ -185,8 +185,8 @@ export function createTrafficDrive(tc: TrafficShared) {
   const actsFor = (c: Car): Car | undefined => {
     let first: Car | undefined = c.racer === undefined ? c : undefined
     for (let o = c.waitsOn, k = 0; o && k < 64; o = o.waitsOn, k++) {
-      // Who stands aside already has to be given the time for it.
-      if (o.v >= 2 || isEvicted(o.lifecycle) || tc.standsAside(o)) return undefined
+      // Who stands aside already has to be given the time for it, and who has left the street is in nobody's way there.
+      if (o.v >= 2 || !o.road || isEvicted(o.lifecycle) || tc.standsAside(o)) return undefined
       if (o === c) return first
       if (o.racer === undefined && (!first || o.id < first.id)) first = o
     }
@@ -197,7 +197,7 @@ export function createTrafficDrive(tc: TrafficShared) {
     return false
   }
   /** Whether two cars may close up on each other, as far as their bodies clear. Not while one of them still backs up. */
-  const partingFrom = (a: Car, b: Car, now: number) => !a.backing && !b.backing
+  const partingFrom = (a: Car, b: Car, now: number) => !!a.road && !!b.road && !a.backing && !b.backing
     && ((a.parting?.car === b && a.parting.until > now) || (b.parting?.car === a && b.parting.until > now))
   /** The road that runs straight into the start of `r`. */
   const cameFrom = (r: Road): Road | undefined => {
@@ -223,8 +223,12 @@ export function createTrafficDrive(tc: TrafficShared) {
    * where the car would come back to another lane than the one it is in: it would jump sideways.
    */
   const stepBack = (c: Car, by: number): boolean => {
+    const r = c.road!
+    // A car that was put on this road did not come round the bend at its start. It may go back round it from before the bend
+    // begins; from within, it would jump onto the curve.
+    if (!c.prev && c.s! >= Math.min(CURVE, r.len / 2)) c.prev = backOnto(c, r) ?? null
     if (c.s! - by >= 0) { c.s! -= by; return true }
-    const r = c.road!, from = backOnto(c, r)
+    const from = c.prev && backOnto(c, r)
     if (!from) return false
     const lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1)
     if (tc.laneInto(c, r, lane) !== c.lane) return false
@@ -975,7 +979,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       // Returning city robotaxi turns into its charging station
-      const homeDepot = isRT && !rtStuck && c.model.serviceId ? tc.depotByService.get(c.model.serviceId) : undefined
+      const homeDepot = isRT && !rtStuck && !backs && c.model.serviceId ? tc.depotByService.get(c.model.serviceId) : undefined
       if (homeDepot?.shown && Math.hypot(c.x - homeDepot.service.station.inRoad[0], c.z - homeDepot.service.station.inRoad[1]) < 95 && !tc.depotCars.some((dc) => { const d = vehicleDepotOf(dc.lifecycle); return d?.serviceId === homeDepot.service.id && d.phase === 'entering' })) {
         const sid = homeDepot.service.id, st = homeDepot.service.station
         const usedBays = new Set(tc.depotCars.filter((dc) => vehicleDepotOf(dc.lifecycle)?.serviceId === sid).map((dc) => vehicleDepotOf(dc.lifecycle)!.bay))
@@ -984,6 +988,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           const p = tc.enterPathFor(st, freeBay.id, c.x, c.z)
           tc.vehicles.transition(c, { kind: 'depot', depot: { serviceId: sid, phase: 'entering', bay: freeBay.id, until: nowDrive + 20, pts: p.pts, cum: p.cum, s: 0 } })
           c.road = undefined; c.prev = null; c.next = null; c.v = Math.min(c.v, 28)
+          c.waitsOn = undefined; c.parting = undefined; c.givesWay = 0
           tc.letGo(c)
           tc.traffic.splice(i, 1)
           tc.depotCars.push(c)
