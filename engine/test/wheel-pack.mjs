@@ -8,7 +8,8 @@
 //
 // Run with: node --test engine/test/wheel-pack.mjs
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { here } from './kit.mjs'
@@ -34,7 +35,8 @@ const {
 } = await import('../page/wheel-pack.ts')
 const { buildWheelMeshIndexed, wheels } = await import('../page/wheels.ts')
 const { huskWheelVehicle } = await import('../page/husk-view.ts')
-const { inspectWheelPackFile } = await import('../sf/wheel-pack.mjs')
+const { assemblerPython, inspectWheelPackFile, packWheelFromCrop } = await import('../sf/wheel-pack.mjs')
+const { writePng } = await import('../sf/detail.mjs')
 const { HERO_VEHICLES } = await import('../sf/hero-vehicles.mjs')
 
 const EXPECTED_SHIPPED = [
@@ -180,6 +182,41 @@ test('every shipped wheel pack in engine/page/wheels/*.bin passes full geometry,
       assert.ok(Math.abs(actual - target) <= 0.03, `valet ${valetFile} (${wid}) rimShare ${actual} diverges from car spec ${target.toFixed(3)}`)
     }
   }
+})
+
+/** A five-spoke wheel drawn square on a light backdrop, its tyre `d` px across. */
+function drawnWheel(size, d) {
+  const data = new Uint8Array(size * size * 4)
+  const c = (size - 1) / 2
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const r = Math.hypot(x - c, y - c) / (d / 2)
+      const spoke = Math.cos(5 * Math.atan2(y - c, x - c)) > 0.6
+      const v = r > 1 ? 225 : r > 0.74 ? 28 : r > 0.68 ? 205 : r < 0.2 || spoke ? 190 : 45
+      data.set([v, v, v, 255], (y * size + x) * 4)
+    }
+  }
+  return writePng(size, size, data)
+}
+
+test('a standalone single-view wheel crop of 175 px or more packs into WHL1 (#2097)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vw-crop-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const at = (name, size, d) => {
+    const p = join(dir, name)
+    writeFileSync(p, drawnWheel(size, d))
+    return p
+  }
+  assert.throws(() => packWheelFromCrop(at('small.png', 160, 140), { id: 'crop_wheel' }), /at least 175 px/)
+  if (!existsSync(assemblerPython())) return t.skip(`no assembler Python at ${assemblerPython()} (engine/sf/assemble/README.md)`)
+  const { bytes, audit, meta } = packWheelFromCrop(at('wheel.png', 240, 204), { id: 'crop_wheel' })
+  const info = inspectWheelPackFile('crop_wheel.bin', bytes)
+  assert.equal(info.audit.lods.length, 3)
+  for (const lod of audit.lods) assert.equal(lod.degenerate + lod.inward, 0, `L${lod.lod} mesh is clean`)
+  assert.equal(meta.ok, true)
+  assert.ok(Math.abs(meta.rim_share - 0.72) < 0.06, `the rim share ${meta.rim_share} is read off the whole tyre (drawn about 0.72)`)
+  // A big canvas round a small tyre passes the size gate and is refused on the tyre itself.
+  assert.throws(() => packWheelFromCrop(at('far.png', 240, 120), { id: 'crop_wheel' }), /under 175 px/)
 })
 
 test('only an explicit local candidate can replace a preloaded starter wheel', () => {

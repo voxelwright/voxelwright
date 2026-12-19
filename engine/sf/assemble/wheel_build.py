@@ -73,6 +73,8 @@ CLEARCOAT_ALLOY = 7
 # Caliper angular span matching `engine/page/wheels.ts` (`CALIPER_A_RAD`, `CALIPER_B_RAD`).
 CALIPER_A_RAD = 2.34
 CALIPER_B_RAD = 3.16
+# The smallest tyre, in pixels across, that a standalone single-view crop may be built from (#2097).
+CROP_MIN_DIAMETER_PX = 175
 # A caliper runs about 3 mm off the spokes and the barrel on a tight production wheel.
 MIN_CALIPER_GAP_MM = 3.0
 
@@ -248,6 +250,23 @@ def detect_wheel_circles(img_rgb: np.ndarray) -> list[dict]:
             "side": side_idx,
         })
     return wheels
+
+
+def crop_wheel_circle(img_rgb: np.ndarray) -> dict:
+    """The one wheel of a standalone crop: centre and radius off the tyre's silhouette against the backdrop around it."""
+    lbl, n = ndimage.label(ndimage.binary_fill_holes(~backdrop_mask(img_rgb)))
+    if not n:
+        raise RuntimeError("wheel crop has no silhouette against its backdrop")
+    wheel = lbl == 1 + int(np.argmax(np.bincount(lbl.ravel())[1:]))
+    ys, xs = np.where(wheel)
+    w, h = int(xs.max() - xs.min()) + 1, int(ys.max() - ys.min()) + 1
+    d = 0.5 * (w + h)
+    if d < CROP_MIN_DIAMETER_PX:
+        raise RuntimeError(f"wheel crop's tyre is {d:.0f} px across, under {CROP_MIN_DIAMETER_PX} px")
+    fill = float(wheel.sum()) / (math.pi * d * d / 4.0)
+    if max(w, h) > 1.1 * min(w, h) or not 0.88 <= fill <= 1.08:
+        raise RuntimeError(f"wheel crop is not one round wheel clear of its edges ({w}x{h} px, {fill:.2f} of its circle)")
+    return {"cx": 0.5 * float(xs.min() + xs.max()), "cy": 0.5 * float(ys.min() + ys.max()), "r": 0.5 * d, "score": 1.0, "side": 0}
 
 
 def sample_polar(img_rgb: np.ndarray, cx: float, cy: float, r_tyre: float, nr: int = 128, na: int = 360) -> np.ndarray:
@@ -1223,6 +1242,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
     rubber = (shade, shade*1.025, shade*1.08)
     rubber_tread = tuple(v*.77 for v in rubber)
     barrel_dark = (0.012, 0.013, 0.015)
+    arch_charcoal = (0.014, 0.015, 0.017)
     # The disc sits in the shade of the arch and spokes.
     rotor_col = (0.068, 0.071, 0.075)
     rotor_hat_col = (0.047, 0.05, 0.055)
@@ -1312,6 +1332,9 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
 
     # 3. Ventilated Brake Rotor + Raised Hub Hat + Sculpted 3D Brake Caliper.
     z_rotor = half_w * (-0.08 if is_polished_lip else 0.06)
+    # Matte charcoal arch backing just behind the caliper, wall to wall (#2097): a car's painted inner faces that reach into
+    # the wheel stay behind it. It turns with the wheel so `wheel_clearance` does not read it as part of the still caliper.
+    mb.add_disc(0.0, r_lip_in * 0.995, z_rotor - 0.12, 1.0, segs, arch_charcoal, spins=1.0, met=0.0, rgh=0.92, kind=PLAIN)
     r_rotor_out = r_lip_in * 0.88
     if analysis.get("rotor"):
         # The disc as the photograph's windows show it (wheel_trace.rotor_edge).
@@ -1648,14 +1671,16 @@ def build_wheel_from_refs(
     preview_out: Path | None = None,
     wheels: dict | None = None,
     face: str = "auto",
+    crop_image: Path | None = None,
 ) -> dict:
     assert_valid_wheel_id(wheel_id)
-    view_paths = _pick_side_views(ref_views, ref_image)
+    view_paths = [crop_image] if crop_image is not None else _pick_side_views(ref_views, ref_image)
 
     picks = []
     for vp in view_paths:
         img = np.asarray(Image.open(vp).convert("RGB"))
-        picks += [{**w_cand, "img": img, "path": vp} for w_cand in detect_wheel_circles(img)]
+        found = [crop_wheel_circle(img)] if crop_image is not None else detect_wheel_circles(img)
+        picks += [{**w_cand, "img": img, "path": vp} for w_cand in found]
     if not picks:
         raise RuntimeError("no wheel detected in reference side views")
     picks.sort(key=lambda p: -p["score"])
@@ -1734,6 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--meta", required=True, type=Path, help="Output JSON metadata path")
     ap.add_argument("--ref-views", type=Path, default=None, help="Directory with left.png / right.png")
     ap.add_argument("--ref-image", type=Path, default=None, help="Single reference side-view image")
+    ap.add_argument("--crop", type=Path, default=None, help="Standalone single-view wheel crop on a plain backdrop, tyre >= 175 px across")
     ap.add_argument("--length-mm", type=float, default=None, help="Optional vehicle length in mm")
     ap.add_argument("--spokes", type=int, default=None, help="Optional spoke count override")
     ap.add_argument("--rim-share", type=float, default=None, help="Optional rim-to-tyre radius ratio override")
@@ -1759,6 +1785,7 @@ def main(argv: list[str] | None = None) -> int:
             preview_out=args.preview_out,
             wheels=json.loads(args.wheels.read_text()) if args.wheels else None,
             face=args.face,
+            crop_image=args.crop,
         )
         print(
             f"wheelpack {meta['id']}: N={meta['spoke_count']} topo={meta['topology']} style={meta['style']} "
