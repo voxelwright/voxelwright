@@ -169,6 +169,7 @@ export const OUTSIDE_RUNNERS = {
   'playtest-slice2-lib.mjs': { kind: 'helper', reason: 'the Gameplay Slice 2 telemetry analyzer (#1924), imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
   'playtest-slice2-page.mjs': { kind: 'helper', reason: 'what the Gameplay Slice 2 runner (#1924) does in the page, imported by playtest-slice2.mjs and playtest-slice2-unit.mjs' },
     'shader-isa-lib.mjs': { kind: 'helper', reason: 'Mesa shader-statistics parser and gate imported by shader-isa.mjs and shader-isa-parse.mjs (#1880)' },
+  'driveway.mjs': { kind: 'helper', reason: 'a headless stretch of street with a real core and one car, imported by ped-yield-car.mjs and folk-rise.mjs (#1405)' },
   'bay-pack.mjs': { kind: 'helper', reason: 'the made-up Bay pack imported by mover-memory-soak.mjs and city-demolition.mjs' },
   'kit.mjs': { kind: 'helper', reason: 'shared server, browser, GPU turn lease, and CLI helper' },
   'webkit-response.mjs': { kind: 'helper', reason: "WebKit's buffer-keeping Response for Node checks, imported by network-opt.mjs and phone-streaming-lifecycle.mjs" },
