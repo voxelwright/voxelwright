@@ -166,6 +166,16 @@ for (const v of [30, 60, 140]) {
   ok(`at ${(v * 0.36).toFixed(0)} km/h: up at ${up.t.toFixed(1)} s, the car ${far(up.car, up.rise).toFixed(0)} cells off`)
 }
 
+for (const v of [60, 140]) {
+  // Turned round sooner, and on its way back already when they would have got up. At speed it was no car to them, and they stood up into it.
+  const r = await struck({ drives: (t) => t < 1 ? V : -v, seconds: 14 }), back = r.told.find((s) => s.t > 1 && s.car[0] < r.at('down').at[0] - 40)
+  const again = r.told.filter((s, i) => s.state === 'down' && r.told[i - 1]?.state === 'up')
+  assert.equal(again.length, 0, `${v} cells/s: they got up into it (at ${again[0]?.t.toFixed(2)} s)`)
+  assert.ok(r.at('up').t > back.t - 0.5, `${v} cells/s: up at ${r.at('up').t.toFixed(1)} s, the car by at ${back.t.toFixed(1)}`)
+  flows(r, `${v} cells/s, on its way back`)
+  ok(`on its way back at ${(v * 0.36).toFixed(0)} km/h: up at ${r.at('up').t.toFixed(1)} s, once it is by`)
+}
+
 console.log('4. Struck again while getting up')
 {
   const r = await struck({ again: 0, seconds: 12 }), up = r.first('up'), down = r.first('down', up), twice = r.first('up', down), walks = r.first('walks', twice)

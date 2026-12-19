@@ -1825,13 +1825,28 @@ const LEVEL_GROUND = 0.01
 /** How soon a shoe that was held through a turn is back where the recording has it, once the toe lifts (seconds, to a third). */
 const LETS_GO = 0.05
 
-/** A shoe no longer held goes back to its stride by degrees: the toe lifts within a frame or two, up to 15 cm from there. */
+/** How much of the way from the hip to (x, z) an ankle can go at its recorded height, with a little bend kept in the knee.
+ * A full 3D reach clamp would lift the sole on the outside of a bend. */
+function reachOf(wm: CharacterAnimInstance['worldMats'], leg: readonly number[], x: number, z: number): number {
+  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12, f = leg[2] * 16 + 12
+  const upper = Math.hypot(wm[h]-wm[k], wm[h+1]-wm[k+1], wm[h+2]-wm[k+2])
+  const lower = Math.hypot(wm[k]-wm[f], wm[k+1]-wm[f+1], wm[k+2]-wm[f+2])
+  const ax = wm[f]-wm[h], az = wm[f+2]-wm[h+2], height = wm[f+1]-wm[h+1]
+  const slack = Math.max(0, (upper + lower)**2 - height*height - ax*ax - az*az)
+  return Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, x*x + z*z)))
+}
+
+/** A shoe no longer held goes back to its stride by degrees: the toe lifts within a frame or two, up to 15 cm from there.
+ * Before it is 9 cm up it swings as it was recorded. */
 function letGo(inst: CharacterAnimInstance, dt: number): void {
-  const rig = limbRigFor(inst.asset), leg = inst.heldToe === rig.toeL ? rig.legL : rig.legR, left = Math.exp(-dt / LETS_GO)
-  inst.heldX *= left; inst.heldZ *= left
-  if (!leg || Math.hypot(inst.heldX, inst.heldZ) < 0.02) { inst.heldToe = -1; return }
-  const f = leg[2] * 16 + 12, wm = inst.worldMats
-  fitLeg(inst, leg, wm[f] + inst.heldX, wm[f+1], wm[f+2] + inst.heldZ, 1)
+  const rig = limbRigFor(inst.asset), isLeft = inst.heldToe === rig.toeL, leg = isLeft ? rig.legL : rig.legR
+  const kept = Math.exp(-dt / LETS_GO), wm = inst.worldMats
+  inst.heldX *= kept; inst.heldZ *= kept
+  const f = leg ? leg[2] * 16 + 12 : 0, low = leg ? 1 - smoothstep01((wm[f+1] - (isLeft ? rig.ankleLY : rig.ankleRY)) / 0.9) : 0
+  if (!leg || Math.hypot(inst.heldX, inst.heldZ) * low < 0.02) { inst.heldToe = -1; return }
+  const h = leg[0] * 16 + 12, toX = wm[f] - wm[h] + inst.heldX * low, toZ = wm[f+2] - wm[h+2] + inst.heldZ * low
+  const reach = reachOf(wm, leg, toX, toZ)
+  fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1], wm[h+2] + toZ * reach, 1)
   forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
@@ -1879,22 +1894,19 @@ function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   const dx = inst.turnX - x, dz = inst.turnZ - z
   const inv = 1 / (m[0] * m[0] + m[2] * m[2])
   const weight = p.footMotion ? contact : contact * smoothstep01(Math.abs(inst.lookAhead) / 0.09)
-  // Cap horizontal travel at 15 cm. Project onto the reachable disk at
-  // the recorded ankle height, keeping a little bend in the loaded knee.
-  // A full 3D reach clamp here would lift the sole on the outside of a bend.
-  const h = leg[0] * 16 + 12, k = leg[1] * 16 + 12
-  const upper = Math.hypot(wm[h]-wm[k], wm[h+1]-wm[k+1], wm[h+2]-wm[k+2])
-  const lower = Math.hypot(wm[k]-wm[f], wm[k+1]-wm[f+1], wm[k+2]-wm[f+2])
-  const ax = wm[f]-wm[h], az = wm[f+2]-wm[h+2], height = wm[f+1]-wm[h+1]
-  const slack = Math.max(0, (upper + lower)**2 - height*height - ax*ax - az*az)
+  // Cap horizontal travel at 15 cm, and at what the leg reaches.
+  const h = leg[0] * 16 + 12, ax = wm[f]-wm[h], az = wm[f+2]-wm[h+2]
   const gain = Math.min(1, 1.5 / Math.max(1e-5, Math.sqrt((dx*dx + dz*dz)*inv)))
   const targetX = ax + (m[0]*dx + m[2]*dz)*inv*gain
   const targetZ = az + (m[8]*dx + m[10]*dz)*inv*gain
-  const reach = Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, targetX*targetX + targetZ*targetZ)))
+  const reach = reachOf(wm, leg, targetX, targetZ)
   let shiftX = (targetX*reach - ax) * weight, shiftZ = (targetZ*reach - az) * weight
   if (!p.footMotion) {
-    const left = inst.heldToe === toe ? Math.exp(-dt / LETS_GO) : 0
-    if (Math.hypot(shiftX, shiftZ) < Math.hypot(inst.heldX, inst.heldZ) * left) { shiftX = inst.heldX * left; shiftZ = inst.heldZ * left }
+    const kept = inst.heldToe === toe ? Math.exp(-dt / LETS_GO) : 0
+    if (Math.hypot(shiftX, shiftZ) < Math.hypot(inst.heldX, inst.heldZ) * kept) {
+      const still = reachOf(wm, leg, ax + inst.heldX * kept, az + inst.heldZ * kept)
+      shiftX = (ax + inst.heldX * kept) * still - ax; shiftZ = (az + inst.heldZ * kept) * still - az
+    }
     inst.heldToe = toe; inst.heldX = shiftX; inst.heldZ = shiftZ
   }
   // A turn can sweep the sole sideways onto a curb missed by the unmodified step.
