@@ -924,7 +924,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     if (wreckAt < 0) {
       wreckAt = clock
       open.cancelDelivery()
-      clearPack(street)
+      // The cruisers stay until `again` takes them: whoever is boxed in looks at them while the card says so.
       clearBlock(street)
       introStage.reset()
       wayBack(init, m)

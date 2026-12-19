@@ -95,6 +95,8 @@ for (const lanes of [3, 4, 5]) {
   const still = await playIntro({ driver: passive, until: end('retry'), most: 60 })
   const boxed = has(still, 'boxed')
   check(boxed && boxed.t < 30 && boxed.s < 3100, `a driver who holds the lane and never reacts is boxed in (${boxed ? `${boxed.t} s, ${boxed.s} m` : 'never'})`)
+  const there = still.samples.filter((p) => p.t >= boxed?.t - 0.2 && p.t < has(still, 'retry')?.t - 0.05).map((p) => p.cops)
+  check(there.length > 10 && there.every((n) => n === there[0] && n > 0), `the cruisers that box it in stay in view until the retry (${Math.min(...there)} to ${Math.max(...there)} of them)`)
   const first = has(still, 'flank')
   check(first && boxed && boxed.t - first.t > 8, `it comes with ${(boxed?.t - first?.t).toFixed(1)} s from the first cruiser alongside to the end of the run, in order: ${still.events.filter((e) => ['flank', 'squeeze', 'box', 'boxed'].includes(e.kind)).map((e) => e.kind).join(', ')}`)
   // One who answers the prompts a first-timer's second late is not, nor one a second and a half late or a little slower.
