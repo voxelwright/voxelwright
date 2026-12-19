@@ -287,11 +287,12 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     check(sparks.length > 10 && sparks.at(-1) <= to + 1, `and sparks all along (${sparks.length})`)
     const before = (await crash('rubbing along a wall', 0)).rows
     check(before.every((f) => !(f.rumble?.scrape) && !f.played.some(([p]) => p === WORLD.carScrape)), 'the old answers have none of it')
-    const clipsOf = (rs) => rs.flatMap((f) => f.played.filter(([p]) => p === WORLD.carScrape).map(([, hard]) => hard)), slow = Math.max(0, ...clipsOf(wall.run.rows)), fast = Math.max(...clipsOf(rows))
+    const clipsOf = (rs) => rs.flatMap((f) => f.played.filter(([p]) => p === WORLD.carScrape).map(([, hard]) => hard)), fast = Math.max(...clipsOf(rows))
     check(now('cruise').every((f) => !f.rumble?.scrape && !f.scrapes.length) && clipsOf(now('cruise')).length === 0, 'the open road does not scrape')
-    check(slow > 0 && slow < 0.4 * fast, `thrown up on its nose by the wall, it scrapes softly along the road (${slow.toFixed(2)}, at speed ${fast.toFixed(2)})`)
     const along = (more) => play(loadCar('saloon'), { at: [1800, PAD_Y + 3, Z], approach: 80, ...CRASHES['rubbing along a wall'], ...more })
     const buzzes = (rs) => rs.filter((f) => (f.rumble?.scrape ?? 0) > 0.1).length, flown = (rs) => rs.reduce((n, f) => n + f.sparks.length, 0)
+    const slow = Math.max(0, ...clipsOf((await along({ approach: 20, script: [[8, ['KeyW', 'KeyD']], [60, []]] })).rows))
+    check(slow > 0.1 && slow < 0.6 * fast, `at 20 km/h it scrapes softly (${slow.toFixed(2)}, at 85 km/h ${fast.toFixed(2)})`)
     const theirs = (await along({ shared: true })).rows
     check(buzzes(theirs) > 45 && flown(theirs) > 10, `in a shared world it buzzes and sparks too (${buzzes(theirs)} frames, ${flown(theirs)} sparks)`)
     // At a quarter of the speed most answers move nothing. The same rub lasts four times as long.
