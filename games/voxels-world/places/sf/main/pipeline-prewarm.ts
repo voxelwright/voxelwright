@@ -5,6 +5,7 @@ import { furnitureView } from '../../../../../engine/page/street-furniture.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { postFx } from '../../../../../engine/page/glow.ts'
 import { MIRRORS, SHADOWS } from '../../../../../engine/page/march.ts'
+import { shouldWarmAtmosphereOptics } from '../../../../../engine/page/atmosphere-optics.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import {
   enqueueIdlePrewarm,
@@ -110,12 +111,22 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       // Wait for overlapped t=0 first-5m pipeline compilations, bounded as a whole so a slow or failing optional pass never stalls loader dismissal (#1610).
       const activeTier = deps.getActiveTier()
       const activeFeats = deps.getActiveFeatures()
+      const activeSpec = deps.getActiveSpec()
       const wantOptics = hasCompute && !activeFeats.fastShade && tierAllows(activeTier, 'med')
+      const wantAtmosphereOptics = shouldWarmAtmosphereOptics({
+        hasCompute,
+        phone,
+        tier: activeTier,
+        fastShade: activeFeats.fastShade,
+        podiumActive: getPodiumActive(),
+        gpuFluids: activeSpec.gpuFluids,
+        query,
+      })
       const wantGiProbe = Boolean(
         hasCompute &&
         giParam !== '0' &&
         query.get('charGi') !== '0' &&
-        (ctrl.giOverride ?? deps.getActiveSpec().gi) &&
+        (ctrl.giOverride ?? activeSpec.gi) &&
         typeof device.createComputePipelineAsync === 'function',
       )
       const waitTier2Overlays = tier2OverlaysWarmPromise
@@ -132,7 +143,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         deps.world.paged?.whenWarm?.(),
         overlappedPrewarmPromise ?? Promise.resolve(),
         waitTier2Overlays,
-        blit.warmFirst5m?.({ optics: wantOptics, scope: true }),
+        blit.warmFirst5m?.({ optics: wantOptics, atmosphereOptics: wantAtmosphereOptics, scope: true }),
         blit.warmFx(),
         ctrl.smoke?.warm?.(),
         ctrl.debris?.warm?.(),
@@ -471,6 +482,7 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
     if (!stageWorkbench && !globalThis.VW_LANDING && query.get('shader_warm') !== '0') {
       const bootTierNow = deps.getActiveTier()
       const bootFeatsNow = deps.getActiveFeatures()
+      const bootSpecNow = deps.getActiveSpec()
       const initUpscaleNow = deps.getUpscaleMode?.() ?? ctrl.upscaleMode
       // Schedule lightweight boot/first5m passes BEFORE `march-secondary` so clustered lights, furniture,
       // paged compute pipelines, sky-lut, and TAA complete immediately in the open compile slot instead of
@@ -493,7 +505,19 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
           warmPhase: 'first5m',
           minTier: 'min',
           run: () => Promise.all([
-            blit.warmFirst5m?.({ optics: hasCompute && !bootFeatsNow.fastShade && tierAllows(bootTierNow, 'med'), scope: true }),
+            blit.warmFirst5m?.({
+              optics: hasCompute && !bootFeatsNow.fastShade && tierAllows(bootTierNow, 'med'),
+              atmosphereOptics: shouldWarmAtmosphereOptics({
+                hasCompute,
+                phone,
+                tier: bootTierNow,
+                fastShade: bootFeatsNow.fastShade,
+                podiumActive: getPodiumActive(),
+                gpuFluids: bootSpecNow.gpuFluids,
+                query,
+              }),
+              scope: true,
+            }),
             blit.warmFx(),
           ]),
         },

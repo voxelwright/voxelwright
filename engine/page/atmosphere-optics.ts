@@ -9,6 +9,8 @@
 //     depth-validating the displaced sample so foreground cars/pedestrians never bleed.
 import { NEAR } from '../probe/gpu.ts'
 import type { GlowSource } from './glow.ts'
+import { isReducedMotion } from './hud-shell.ts'
+import type { QualityProfile, QualityTier } from './perf-mode.ts'
 import { createRenderGraph, type RenderGraph } from './render-graph.ts'
 import { createComputePipelineAsync } from './pipeline-registry.ts'
 import { fittedAllocationSize } from './target-fit.ts'
@@ -46,6 +48,9 @@ export interface AtmosphereOpticsStats {
 }
 
 export interface AtmosphereOpticsPass {
+  readonly ready: boolean
+  warm(): Promise<void>
+  whenReady(): Promise<void>
   apply(encoder: GPUCommandEncoder, src: GlowSource, input: AtmosphereOpticsInput | null): GlowSource
   stats(): AtmosphereOpticsStats
   /** Destroys screen-sized optics output and transient pool targets immediately (#1733). */
@@ -58,6 +63,25 @@ export function isAtmosphereOpticsActive(input: AtmosphereOpticsInput | null | u
   if (!Number.isFinite(input.heatMirage) || input.heatMirage <= 0.005) return false
   if (input.eyeAboveGroundCells > 140) return false
   return true
+}
+
+/** Matches `frame-optics.ts` heat-mirage gating so only sessions that can run mirage prewarm it before handoff. */
+export function shouldWarmAtmosphereOptics(opts: {
+  readonly hasCompute: boolean
+  readonly phone: boolean
+  readonly tier: QualityTier
+  readonly fastShade: boolean
+  readonly podiumActive: boolean
+  readonly gpuFluids: QualityProfile['gpuFluids']
+  readonly query: Pick<URLSearchParams, 'get'>
+  readonly reducedMotion?: boolean
+  readonly off?: { has(name: string): boolean } | null
+}): boolean {
+  const mirage = opts.query.get('mirage')
+  if (mirage === '0' || mirage === 'off' || opts.off?.has('mirage')) return false
+  if (!opts.hasCompute || opts.phone || opts.tier === 'min' || opts.fastShade || opts.podiumActive) return false
+  if (opts.reducedMotion ?? isReducedMotion()) return false
+  return opts.gpuFluids === 'full' || mirage === '1'
 }
 
 const HEAT_MIRAGE_WGSL = /* wgsl */ `
@@ -197,19 +221,31 @@ export function createAtmosphereOptics(device: GPUDevice): AtmosphereOpticsPass 
       { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: 'write-only', format: 'rgba16float' } },
     ],
   })
+  const pipeLayout = device.createPipelineLayout({ label: 'atmosphere-heat-mirage-pl', bindGroupLayouts: [bgl] })
   let pipe: GPUComputePipeline | null = null
-  let pipeWarming = false
+  let pipePromise: Promise<void> | null = null
+  const startPipe = (prewarm: boolean): Promise<void> => {
+    if (destroyed || pipe) return Promise.resolve()
+    if (!pipePromise) {
+      pipePromise = createComputePipelineAsync(device, {
+        label: 'atmosphere-heat-mirage',
+        layout: pipeLayout,
+        compute: { module: mod, entryPoint: 'cs_heat_mirage' },
+      }, { warmPhase: prewarm ? 'first5m' : 'idle', minTier: 'med' }).then(
+        (p) => {
+          if (!destroyed) pipe = p
+        },
+        (err: unknown) => {
+          pipePromise = null
+          console.warn('atmosphere-optics async pipeline compile failed:', err)
+        },
+      )
+    }
+    return pipePromise
+  }
   const ensurePipe = () => {
     if (pipe) return pipe
-    if (!pipeWarming) {
-      pipeWarming = true
-      createComputePipelineAsync(device, {
-          label: 'atmosphere-heat-mirage',
-          layout: device.createPipelineLayout({ bindGroupLayouts: [bgl] }),
-          compute: { module: mod, entryPoint: 'cs_heat_mirage' },
-        }, { warmPhase: 'idle', minTier: 'med' })
-        .then((p) => { pipe = p }, () => { pipeWarming = false })
-    }
+    void startPipe(false)
     return null
   }
 
@@ -282,6 +318,9 @@ export function createAtmosphereOptics(device: GPUDevice): AtmosphereOpticsPass 
   }
 
   return {
+    get ready() { return pipe !== null && !destroyed },
+    warm() { return startPipe(true) },
+    whenReady() { return startPipe(true) },
     apply(encoder, src, input) {
       if (destroyed || !isAtmosphereOpticsActive(input)) {
         lastActive = false

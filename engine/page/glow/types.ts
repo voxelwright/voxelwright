@@ -174,9 +174,15 @@ export type GlowDraw = (
   atmosphereOptics?: AtmosphereOpticsInput | null,
 ) => void
 
+export interface WarmFirst5mOptions {
+  readonly optics?: boolean
+  readonly scope?: boolean
+  readonly atmosphereOptics?: boolean
+}
+
 /** The last pass, plus async pre-warm hooks for first-5m variants (`warmFirst5m`), spells (`warmFx`) and stylised looks/motion-blur/DoF (`warmLook`). */
 export type GlowPass = GlowDraw & {
-  warmFirst5m?(opts?: { readonly optics?: boolean; readonly scope?: boolean }): Promise<void>
+  warmFirst5m?(opts?: WarmFirst5mOptions): Promise<void>
   warmFx(): Promise<boolean>
   warmLook(): Promise<boolean>
   setExposureScale(scale: number): void

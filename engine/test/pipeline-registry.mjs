@@ -9,10 +9,18 @@
 //      for every non-'studio' pipeline while excluding 'studio'.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { warmSecondarySteps } from '../page/march/lifecycle.ts'
-import { PipelineVariants } from '../page/march/variants.ts'
-import { transientNightWarmup, shadeVariant, shadeKeyOf, requireShade } from '../page/march/pipelines.ts'
-import {
+
+// Install a minimal GPUDevice prototype before importing pipeline-registry.ts so rememberLayouts()
+// records explicit bindGroupLayouts/pipelineLayouts for warmUndrawnPipelines() in Node tests.
+globalThis.GPUDevice ??= class GPUDevice {
+  createBindGroupLayout(desc) { return { label: desc?.label ?? '', entries: desc?.entries ?? [] } }
+  createPipelineLayout(desc) { return { label: desc?.label ?? '', bindGroupLayouts: desc?.bindGroupLayouts ?? [] } }
+}
+
+const { warmSecondarySteps } = await import('../page/march/lifecycle.ts')
+const { PipelineVariants } = await import('../page/march/variants.ts')
+const { transientNightWarmup, shadeVariant, shadeKeyOf, requireShade } = await import('../page/march/pipelines.ts')
+const {
   createComputePipeline,
   createComputePipelineAsync,
   createRenderPipeline,
@@ -35,7 +43,7 @@ import {
   startOverlappedPrewarm,
   tickIdlePrewarm,
   tierAllows,
-} from '../page/pipeline-registry.ts'
+} = await import('../page/pipeline-registry.ts')
 
 globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
 
@@ -1240,5 +1248,220 @@ test('night fallback warmup respects disabled features and tier changes (#2017)'
     const unwanted = st.device.createdPipelines.filter(p =>
       p.label.includes('night occ gtao cluster') && p.label.includes('split-refl') && !p.label.includes('restir'))
     assert.deepEqual(unwanted, [], JSON.stringify(change))
+  }
+})
+
+function makeAtmosphereRecordingDevice(t) {
+  const prevShaderStage = globalThis.GPUShaderStage
+  const prevBufferUsage = globalThis.GPUBufferUsage
+  const prevRenderPass = globalThis.GPURenderPassEncoder
+  const prevComputePass = globalThis.GPUComputePassEncoder
+
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+
+  const dispatches = []
+  class RecordingRenderPassEncoder {
+    constructor(label) { this.label = label }
+    setPipeline() {}
+    setBindGroup() {}
+    setVertexBuffer() {}
+    draw() {}
+    drawIndirect() {}
+    end() {}
+  }
+  class RecordingComputePassEncoder {
+    constructor(label) { this.label = label; this.pipeline = null }
+    setPipeline(p) { this.pipeline = p }
+    setBindGroup() {}
+    dispatchWorkgroups(x, y, z) {
+      dispatches.push({ passLabel: this.label, pipelineLabel: this.pipeline?.label ?? '', indirect: false, workgroups: [x, y, z] })
+    }
+    dispatchWorkgroupsIndirect() {
+      dispatches.push({ passLabel: this.label, pipelineLabel: this.pipeline?.label ?? '', indirect: true })
+    }
+    end() {}
+  }
+  globalThis.GPURenderPassEncoder = RecordingRenderPassEncoder
+  globalThis.GPUComputePassEncoder = RecordingComputePassEncoder
+  t.after(() => {
+    globalThis.GPUShaderStage = prevShaderStage
+    globalThis.GPUBufferUsage = prevBufferUsage
+    globalThis.GPURenderPassEncoder = prevRenderPass
+    globalThis.GPUComputePassEncoder = prevComputePass
+  })
+
+  const createdPipelines = []
+  const errorScopes = []
+  class RecordingDevice extends globalThis.GPUDevice {
+    constructor() {
+      super()
+      this.createdPipelines = createdPipelines
+      this.dispatches = dispatches
+      this.queue = {
+        writeBuffer() {},
+        writeTexture() {},
+        submit() {},
+        async onSubmittedWorkDone() {},
+      }
+    }
+    createShaderModule(desc) { return { label: desc?.label ?? '', getCompilationInfo: async () => ({ messages: [] }) } }
+    createSampler(desc) { return { label: desc?.label ?? '' } }
+    createBuffer(desc) { return { label: desc?.label ?? '', size: desc?.size ?? 0, destroy() {} } }
+    createTexture(desc) {
+      return {
+        label: desc?.label ?? '',
+        createView: () => ({ label: `${desc?.label ?? ''}:view` }),
+        destroy() {},
+      }
+    }
+    createBindGroup(desc) { return { label: desc?.label ?? '', layout: desc?.layout } }
+    createCommandEncoder(desc) {
+      return {
+        label: desc?.label ?? '',
+        beginRenderPass(pdesc) { return new RecordingRenderPassEncoder(pdesc?.label ?? '') },
+        beginComputePass(pdesc) { return new RecordingComputePassEncoder(pdesc?.label ?? '') },
+        finish() { return { label: desc?.label ?? '' } },
+      }
+    }
+    pushErrorScope() { errorScopes.push(null) }
+    async popErrorScope() { return errorScopes.pop() ?? null }
+    async createComputePipelineAsync(desc) {
+      const p = { label: desc.label ?? '', sync: false, kind: 'compute', getBindGroupLayout: () => ({}) }
+      createdPipelines.push(p)
+      return p
+    }
+    async createRenderPipelineAsync(desc) {
+      const p = { label: desc.label ?? '', sync: false, kind: 'render', getBindGroupLayout: () => ({}) }
+      createdPipelines.push(p)
+      return p
+    }
+  }
+  return new RecordingDevice()
+}
+
+test('atmosphere-heat-mirage prewarms and warm-dispatches before handoff on enabled sessions and stays 0-work when disabled (#2017)', async (t) => {
+  const { warmFirst5m } = await import('../page/glow/composite.ts')
+  const { shouldWarmAtmosphereOptics } = await import('../page/atmosphere-optics.ts')
+  const { QUALITY_SPECS } = await import('../page/perf-mode.ts')
+
+  // Predicate checks matching frame-optics.ts
+  assert.equal(shouldWarmAtmosphereOptics({
+    hasCompute: true, phone: false, tier: 'ultra', fastShade: false, podiumActive: false,
+    gpuFluids: QUALITY_SPECS.ultra.gpuFluids, query: new URLSearchParams(), reducedMotion: false,
+  }), true, 'ultra desktop enables heat-mirage prewarm')
+  for (const tier of ['min', 'med', 'high']) {
+    assert.equal(shouldWarmAtmosphereOptics({
+      hasCompute: true, phone: false, tier, fastShade: false, podiumActive: false,
+      gpuFluids: QUALITY_SPECS[tier].gpuFluids, query: new URLSearchParams(), reducedMotion: false,
+    }), false, `${tier} without ?mirage=1 must do zero heat-mirage prewarm`)
+  }
+  assert.equal(shouldWarmAtmosphereOptics({
+    hasCompute: true, phone: false, tier: 'med', fastShade: false, podiumActive: false,
+    gpuFluids: QUALITY_SPECS.med.gpuFluids, query: new URLSearchParams('mirage=1'), reducedMotion: false,
+  }), true, 'med with ?mirage=1 enables heat-mirage prewarm')
+  for (const [label, q, extra] of [
+    ['mirage=0', 'mirage=0', {}],
+    ['mirage=off', 'mirage=off', {}],
+    ['off.has(mirage)', '', { off: new Set(['mirage']) }],
+    ['phone', 'mirage=1', { phone: true }],
+    ['min+mirage=1', 'mirage=1', { tier: 'min', gpuFluids: 'off' }],
+    ['reducedMotion', '', { reducedMotion: true }],
+    ['podiumActive', '', { podiumActive: true }],
+    ['fastShade', '', { fastShade: true }],
+  ]) {
+    assert.equal(shouldWarmAtmosphereOptics({
+      hasCompute: true, phone: false, tier: 'ultra', fastShade: false, podiumActive: false,
+      gpuFluids: QUALITY_SPECS.ultra.gpuFluids, query: new URLSearchParams(q), reducedMotion: false, ...extra,
+    }), false, `disabled condition "${label}" must skip heat-mirage prewarm`)
+  }
+
+  // Enabled session: warmFirst5m + runHiddenWarmupFrames compiles and warm-dispatches once before markLoaderDismissed.
+  {
+    const device = makeAtmosphereRecordingDevice(t)
+    initPipelineRegistry(device, { activeTier: 'ultra', mode: 'play' })
+    const gs = {
+      device,
+      gpu: { format: 'bgra8unorm' },
+      glowMod: {},
+      basePipeLayout: {},
+      lastPipes: Array(8).fill({}),
+      lastMaking: Array(8).fill(false),
+      destroyed: false,
+      atmosphereOpticsPass: null,
+    }
+    await warmFirst5m(gs, { optics: false, atmosphereOptics: true, scope: false })
+    assert.ok(gs.atmosphereOpticsPass, 'enabled session instantiates atmosphereOpticsPass')
+    assert.equal(gs.atmosphereOpticsPass.ready, true, 'warmFirst5m awaits heat-mirage pipeline readiness')
+    assert.deepEqual(device.createdPipelines.map((p) => p.label), ['atmosphere-heat-mirage'])
+
+    const warmupRes = await runHiddenWarmupFrames(device, {
+      sceneFormat: 'rgba16float',
+      displayFormat: 'bgra8unorm',
+      frames: 2,
+    })
+    assert.equal(warmupRes.errors, undefined, `unexpected hidden warmup errors: ${JSON.stringify(warmupRes.errors)}`)
+    const preHandoffDispatches = device.dispatches.filter((d) => d.pipelineLabel === 'atmosphere-heat-mirage')
+    assert.equal(preHandoffDispatches.length, 1, 'atmosphere-heat-mirage is warm-dispatched once before handoff')
+    assert.equal(preHandoffDispatches[0].indirect, true)
+    assert.ok(!getPipelineRegistrySnapshot(device).undrawnLabels.includes('atmosphere-heat-mirage'))
+
+    markLoaderDismissed(device)
+    const srcTex = device.createTexture({ label: 'scene-color' })
+    const depthTex = device.createTexture({ label: 'scene-depth' })
+    const src = {
+      texture: srcTex,
+      color: srcTex.createView(),
+      size: [64, 64],
+      allocSize: [64, 64],
+      bloomSize: [64, 64],
+      bloomAllocSize: [64, 64],
+    }
+    const playEncoder = device.createCommandEncoder({ label: 'play-frame' })
+    const out = gs.atmosphereOpticsPass.apply(playEncoder, src, {
+      heatMirage: 0.55,
+      time: 1.5,
+      depthView: depthTex.createView(),
+      depthSize: [64, 64],
+      forward: [0, 0, -1],
+      right: [1, 0, 0],
+      up: [0, 1, 0],
+      tanHalf: 0.7,
+      eyeAboveGroundCells: 18,
+    })
+    assert.notEqual(out, src, 'first active apply() in play runs heat mirage immediately')
+    assert.equal(gs.atmosphereOpticsPass.stats().dispatches, 1)
+    assert.equal(device.createdPipelines.length, 1, 'first play apply() compiles 0 additional pipelines')
+    const snap = getPipelineRegistrySnapshot(device)
+    assert.equal(snap.latePipelineCompiles, 0, '0 late compiles on first active apply()')
+    assert.equal(snap.playCompilesStarted, 0, '0 play compiles started on first active apply()')
+    assert.equal(snap.coldDrawCount, 0, '0 cold draws on first active apply()')
+    gs.atmosphereOpticsPass.destroy()
+  }
+
+  // Disabled session: 0 compiles and 0 dispatches.
+  {
+    const device = makeAtmosphereRecordingDevice(t)
+    initPipelineRegistry(device, { activeTier: 'med', mode: 'play' })
+    const gs = {
+      device,
+      gpu: { format: 'bgra8unorm' },
+      glowMod: {},
+      basePipeLayout: {},
+      lastPipes: Array(8).fill({}),
+      lastMaking: Array(8).fill(false),
+      destroyed: false,
+      atmosphereOpticsPass: null,
+    }
+    await warmFirst5m(gs, { optics: false, atmosphereOptics: false, scope: false })
+    await runHiddenWarmupFrames(device, {
+      sceneFormat: 'rgba16float',
+      displayFormat: 'bgra8unorm',
+      frames: 2,
+    })
+    markLoaderDismissed(device)
+    assert.equal(gs.atmosphereOpticsPass, null)
+    assert.equal(device.createdPipelines.length, 0, 'disabled session compiles 0 pipelines')
+    assert.equal(device.dispatches.length, 0, 'disabled session records 0 dispatches')
   }
 })
