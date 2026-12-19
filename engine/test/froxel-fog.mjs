@@ -358,6 +358,69 @@ try {
     const sunMapShadowRatio = Math.max(sunMapLeftLum, sunMapRightLum) / Math.max(Math.min(sunMapLeftLum, sunMapRightLum), 1e-6)
     sunMapTex.destroy()
 
+    // Test 3d (#2095): Crimson taillight/brake glow inside kind==3 drift-smoke wakes & rain curtains + twin headlight boost in rain.
+    const evalNightLocal = async (localLights, opts = {}) => {
+      const enc = device.createCommandEncoder()
+      fog.update(enc, {
+        view: viewLights,
+        aspect,
+        baseDensity: opts.baseDensity ?? 0.002,
+        heightDensity: 0,
+        noiseAmount: 0,
+        sunColor: [0, 0, 0],
+        ambientSky: [0, 0, 0],
+        ambientGround: [0, 0, 0],
+        rainCurtains: opts.rainCurtains ?? 0,
+        nightUrbanDome: 0,
+        neonBleedGain: 0.95,
+        localLights,
+        temporalJitter: false,
+        reset: true,
+      })
+      device.queue.submit([enc.finish()])
+      const v = await readVolume(fog.integratedTexture)
+      return { px: at(v.data, W >> 1, H >> 1, D - 1), nonFinite: v.nonFinite }
+    }
+    const brakeLight = [{
+      kind: 'spot',
+      position: [0, 25, 110],
+      direction: [0, 0, -1],
+      color: [2.85, 0.12, 0.034],
+      range: 56,
+      halfDist: 14,
+      cosOuter: 0.44,
+      cosInner: 0.82,
+      anisotropy: 0.56,
+      volumetricScale: 0.72,
+    }]
+    fog.clearWakes()
+    const dryBrake = await evalNightLocal(brakeLight, { baseDensity: 0.002, rainCurtains: 0 })
+    fog.pushDriftSmokeWake([0, 25, 92], [1, 0, 0], 24, 0.9, 2.0)
+    const smokeBrake = await evalNightLocal(brakeLight, { baseDensity: 0.002, rainCurtains: 0 })
+    fog.clearWakes()
+    const rainBrake = await evalNightLocal(brakeLight, { baseDensity: 0.002, rainCurtains: 0.9 })
+    const playerHeadLight = [{
+      kind: 'spot',
+      position: [0, 25, 15],
+      direction: [0, 0, 1],
+      color: [6.4, 5.95, 5.25],
+      range: 1000,
+      halfDist: 82,
+      cosOuter: 0.77,
+      cosInner: 0.96,
+      anisotropy: 0.72,
+      volumetricScale: 1.45,
+    }]
+    const dryHead = await evalNightLocal(playerHeadLight, { baseDensity: 0.004, rainCurtains: 0 })
+    const rainHead = await evalNightLocal(playerHeadLight, { baseDensity: 0.004, rainCurtains: 0.9 })
+    const smokeBrakeNonFinite = dryBrake.nonFinite + smokeBrake.nonFinite + rainBrake.nonFinite + dryHead.nonFinite + rainHead.nonFinite
+    const smokeBrakeBoost = smokeBrake.px[0] / Math.max(dryBrake.px[0], 1e-6)
+    const rainBrakeBoost = rainBrake.px[0] / Math.max(dryBrake.px[0], 1e-6)
+    const rainHeadBoost = lum(rainHead.px) / Math.max(lum(dryHead.px), 1e-6)
+    const smokeCrimsonRg = smokeBrake.px[0] / Math.max(smokeBrake.px[1], 1e-6)
+    const smokeCrimsonRb = smokeBrake.px[0] / Math.max(smokeBrake.px[2], 1e-6)
+    const rainCrimsonRg = rainBrake.px[0] / Math.max(rainBrake.px[1], 1e-6)
+
     // ── Test 4: Temporal convergence, camera motion & instant reset ────────────
     const samplePatch = (data) => {
       const vals = []
@@ -591,6 +654,14 @@ try {
         sunMapLeftLum,
         sunMapRightLum,
         sunMapShadowRatio,
+        smokeBrakeNonFinite,
+        smokeBrakeR: smokeBrake.px[0],
+        smokeBrakeBoost,
+        smokeCrimsonRg,
+        smokeCrimsonRb,
+        rainBrakeBoost,
+        rainCrimsonRg,
+        rainHeadBoost,
       },
       test4: {
         temporalNonFinite,
@@ -641,6 +712,10 @@ try {
     `Test 3 HG forward-scattering peak: forward=${result.test3.forwardPeakLum.toFixed(4)} vs back=${result.test3.backScatterLum.toFixed(4)} (${result.test3.forwardScatterRatio.toFixed(1)}x)`)
   check(result.test3.sunMapNonFinite === 0 && result.test3.sunMapShadowRatio > 4.0,
     `Test 3c toroidal SunMaps volumetric shafts at SF coords: lit=${Math.max(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} vs shaded=${Math.min(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} (${result.test3.sunMapShadowRatio.toFixed(1)}x)`)
+  check(result.test3.smokeBrakeNonFinite === 0 && result.test3.smokeBrakeR > 0.08 && result.test3.smokeBrakeBoost > 3.0 && result.test3.smokeCrimsonRg > 8.0 && result.test3.smokeCrimsonRb > 12.0,
+    `Test 3d crimson brake glow in kind==3 drift smoke: R=${result.test3.smokeBrakeR.toFixed(3)} (${result.test3.smokeBrakeBoost.toFixed(1)}x vs dry), R/G=${result.test3.smokeCrimsonRg.toFixed(1)}x, R/B=${result.test3.smokeCrimsonRb.toFixed(1)}x`)
+  check(result.test3.rainBrakeBoost > 2.0 && result.test3.rainCrimsonRg > 8.0 && result.test3.rainHeadBoost > 2.0,
+    `Test 3d rain-curtain lamp scatter boost: brake=${result.test3.rainBrakeBoost.toFixed(1)}x (R/G=${result.test3.rainCrimsonRg.toFixed(1)}x), headlight=${result.test3.rainHeadBoost.toFixed(1)}x`)
 
   // Test 4: Temporal convergence, camera motion & reset
   check(result.test4.temporalNonFinite === 0 && result.test4.motionNonFinite === 0 && result.test4.resetNonFinite === 0,

@@ -1,7 +1,8 @@
 // Split reflections: classify, trace and denoise compute passes and the env probe (#1603: split from march-trace.ts).
 import type { World } from '../world.ts'
 import { fineCellWgsl, treeCommonWgsl, VIS_PACK_WGSL, VIS_SURF_TAG_WGSL } from './common.ts'
-import { LOCAL_LIGHTS_STRUCT } from '../lights.ts'
+import { LOCAL_LIGHTS_STRUCT, localLightsEval } from '../lights.ts'
+import { NEON_LIGHT } from '../march/materials.ts'
 import { WET_LAMP_WGSL } from '../lamp-reflections.ts'
 import { SKY_LUT_WGSL, skyLutBindings, STYLE_C_WATER_NORMAL_WGSL, wgslF32, STYLE_C_WATER_REFL } from '../march-shade-wgsl.ts'
 import { ASPHALT_WET_WGSL } from '../asphalt-look.ts'
@@ -116,6 +117,7 @@ struct EnvProbeParams {
 ${LOCAL_LIGHTS_STRUCT}
 @group(1) @binding(16) var<uniform> localLights: LocalLights;
 ${WET_LAMP_WGSL}
+${localLightsEval({ withOcclusion: false, withWet: false })}
 
 ${SKY_LUT_WGSL}
 ${skyLutBindings(2, 0)}
@@ -136,6 +138,7 @@ ${deps.GLASS}
 ${deps.AIR}
 ${deps.LIGHT}
 ${deps.LANDMARK_LIGHT}
+${NEON_LIGHT}
 ${deps.sunlitText(!!world.options.fineSun)}
 
 fn reflHash3i(c: vec3i, seed: u32) -> f32 {
@@ -601,18 +604,43 @@ fn reflLitHit(ro: vec3f, rd: vec3f, hit: Hit, shadows: u32) -> vec3f {
   ` : ''}var col = shadePbr(albedo, n, rd, g.sun, direct, 1.0, surfRough, select(m.glow, 0.0, isSign), surfMet);${STYLE_C ? ' nightGlowW = vec2f(0.0);' : ''}
   if (NIGHT && g.weather.z > 0.0) {
     let dark = g.weather.z;
-    if (isSign) { col += max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0)) * 3.2 * dark; }
-    if (stuff == 15u && !isSign) { col += vec3f(1.0, 0.85, 0.60) * 10.5 * dark; }
+    // Distance-capped near-field proximity (0 beyond 320 cells = 32 m) for night HDR reflection headroom & local spill (#2095).
+    let nearField = select(0.0, 1.0 - smoothstep(140.0, 320.0, hit.t), hit.t < 320.0);
+    // Lift night neon signs & streetlamp HDR headroom so car clearcoat reflections via envProbeTex retain crisp ribbons after mip prefiltering.
+    if (isSign) {
+      let satSign = max(albedo + (albedo - vec3f(dot(albedo, vec3f(0.333)))) * 5.0, vec3f(0.0));
+      col += satSign * (4.8 + 2.8 * nearField) * dark;
+    }
+    if (stuff == 15u && !isSign) { col += vec3f(1.0, 0.85, 0.60) * (14.5 + 7.5 * nearField) * dark; }
     let fine = hit.cell * i32(1u << hit.level);
     let blk = reflInBlock(fine);
     let lot = (blk.x >= 140.0 && blk.y >= 140.0) || ${world.options.surveyedWalls ? 'true' : 'false'};
     if (windowGlass(hit.kind) && lot) {
       let wg = reflWindowGlow(ci, fine);
       let paneMod = reflNightPanePattern(p, n, fine, hit.t, ci);
-      col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod;
+      col += wg.tint * wg.power * dark * PANE_LIGHT * paneMod * (1.0 + 0.40 * nearField);
     }
     let own = landmarkLight(p, max(hit.t, 1.0) * g.pixel * 0.1);
     col += (own + landmarkLamp(p)) * clamp(dark * 3.0, 0.0, 1.0);
+    // Distance-capped (< 32 m) near-field night neon blade wash + wet-street streetlamp spill using Globals-bound data
+    // (localLights @group(1) @binding(16) is intentionally omitted from envProbeLayout1; cs_refl_trace adds evalLocalLights separately).
+    if (hit.t < 320.0) {
+      col += neonLight(p, n, rd, albedo, surfRough) * (dark * nearField * 1.45);
+      let isStreet = n.y > 0.65 && (stuff == 6u || stuff == 7u || stuff == 14u);
+      if (isStreet) {
+        let wetAmt = clamp(g.weather.y, 0.0, 1.0);
+        // Exact power-of-2 world wrap matching reflSoft's 2048-cell lattice (12.8 m & 6.4 m scales, zero anchor-hop seams).
+        let streetP = vec2f(fine.xz & vec2i(262143)) * 0.0078125;
+        let fineP = vec2f(fine.xz & vec2i(131071)) * 0.015625;
+        let poolNoise = reflSoft(streetP, 41u);
+        let lampPool = smoothstep(0.32, 0.82, poolNoise);
+        let streetSpill = vec3f(1.0, 0.72, 0.36) * (0.28 + 0.85 * lampPool) * (0.32 + 0.95 * wetAmt);
+        // Wet night streets catch subtle urban neon / taillight specular glint reflected into car lower flanks via envProbeTex.
+        let urbanMix = smoothstep(0.35, 0.75, reflSoft(fineP + vec2f(7.3, 4.1), 53u));
+        let wetSpecGlint = mix(vec3f(0.20, 0.58, 0.95), vec3f(0.95, 0.12, 0.18), urbanMix) * (wetAmt * smoothstep(0.55, 0.90, poolNoise) * 0.55);
+        col += (albedo * streetSpill + wetSpecGlint) * (dark * nearField);
+      }
+    }
   }
   return col;
 }
@@ -840,7 +868,20 @@ fn cs_refl_trace(@builtin(global_invocation_id) gid: vec3u) {
   var outReflT = 60000.0;
   if (hitR.t >= 0.0) {
     outReflT = min(hitR.t, 59000.0);
-    let reflCol = air(reflLitHit(startR, safe, hitR, rp.state.z * 2u), safe, hitR.t);
+    var hitCol = reflLitHit(startR, safe, hitR, rp.state.z * 2u);
+    // Distance-capped (< 32 m) dynamic local-light spill in split reflections (localLights is bound in reflTraceLayout1, #2095).
+    if (NIGHT && g.weather.z > 0.0 && hitR.t < 320.0) {
+      let spillFade = 1.0 - smoothstep(200.0, 320.0, hitR.t);
+      let hStuff = hitR.kind & 15u;
+      let hCi = (hitR.kind >> 8u) & 255u;
+      let hMat = looks.material[hStuff];
+      var hAlb = hMat.colour;
+      if (hCi != 0u && !(hStuff == 11u && hCi >= ${UPPER_WINDOW_CI_MIN}u)) { hAlb = looks.palette[hCi].rgb${STYLE_C ? ` * ${styleCWallWgsl('hStuff', 'hCi')}` : ''}; }
+      let hN = select(-safe, hitR.n, dot(hitR.n, hitR.n) >= 0.5);
+      let hRough = select(hMat.rough, min(hMat.rough, 0.22), (hitR.kind & 128u) != 0u);
+      hitCol += evalLocalLights(startR + safe * hitR.t, hN, safe, hAlb, hRough, 0.0, 0.0) * (g.weather.z * spillFade);
+    }
+    let reflCol = air(hitCol, safe, hitR.t);
     if (isWater) {
       let distEnd = select(5600.0, ${wgslF32(STYLE_C_WATER_REFL.distEnd)}, styleWater);
       let hitEnd = select(7200.0, ${wgslF32(STYLE_C_WATER_REFL.hitEnd)}, styleWater);
@@ -1041,7 +1082,7 @@ fn cs_env_probe(@builtin(global_invocation_id) gid: vec3u) {
       seen = mix(seen, fogCol, horizFog);
     }
   }
-  textureStore(envProbeOut, vec2i(gid.xy), i32(face), vec4f(min(max(seen, vec3f(0.0)), vec3f(24.0)), 1.0));
+  textureStore(envProbeOut, vec2i(gid.xy), i32(face), vec4f(min(max(seen, vec3f(0.0)), vec3f(48.0)), 1.0));
 }
 `
 }
