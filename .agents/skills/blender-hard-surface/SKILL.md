@@ -68,17 +68,24 @@ baffles blocking `reduce_panels.mjs` and `interior.py`), `canonical_import.py --
 strips the hidden inner shell in ~2.6–2.9 s via Open3D outward-hemisphere raycasts, leaving open
 boundary loops where the inner wall detached.
 
-To seal those loops with **0 boundary edges and 0 non-manifold edges**:
+To seal those loops with **0 boundary edges, 0 new non-manifold edges, and minimal cap area**:
 1. Chain boundary edges (`len(e.link_faces) == 1`) into individual oriented closed half-edge loops,
    walking each edge in the **opposite** direction of its single incident face's loop (`v_next -> v_cur`).
    Handle figure-8 pinch vertices by splitting off closed sub-cycles cleanly.
 2. For 3-edge loops, create one direct triangle `(v0, v1, v2)` only if `bm.faces.get((v0, v1, v2)) is None`.
-3. For loops of 4+ edges, create a fresh centroid vertex `v_cen` and fan-cap `(v_from, v_to, v_cen)`
-   around the loop. Every spoke connects an existing vertex to the new `v_cen`, so it **never** creates
-   a chord colliding with an existing mesh edge (0 non-manifold edges by construction) and **automatically**
-   inherits consistent outward winding from the incident face.
-4. Transfer UVs to new cap faces via `bmesh.ops.face_attribute_fill(bm, faces=new_faces, use_normals=False, use_data=True)`
-   plus a per-vertex original-UV fallback (see trap #4 below).
+3. **Pass 1 (isolated per-loop beauty triangulation):** For loops of 4+ edges, copy *only that single loop*
+   into a scratch `bmesh.new()` and call `bmesh.ops.triangle_fill(tmp, use_beauty=True, use_dissolve=False, edges=tedges)`.
+   Orient the resulting triangles by topological edge-BFS from the directed boundary half-edges
+   (greedily dropping any triangle that would create a reversed boundary edge, duplicate directed edge,
+   or >2 faces on an interior edge). Before inserting into `bm`, conformally split any interior chord
+   whose endpoints already share an edge in `bm` at its midpoint vertex (guaranteeing 0 new non-manifold
+   edges while keeping non-convex/ribbon loops at true minimal area — e.g. `toro_furia_60` cap area drops
+   from `+5.82 m²` to `+1.70 m²`, unblocking `reduce_panels.mjs --reduce fast`).
+4. **Pass 2 (centroid fan fallback):** Only for any tiny unclosed remainders left by Pass 1, create a
+   fresh centroid vertex `v_cen` and fan-cap `(v_from, v_to, v_cen)` around the loop (0 non-manifold
+   edges by construction, consistent outward winding).
+5. Transfer UVs to new cap faces via `bmesh.ops.face_attribute_fill(bm, faces=new_faces, use_normals=False, use_data=True)`
+   plus a per-vertex original-UV fallback (interpolated onto midpoint vertices as well; see trap #4 below).
 
 ### 4. Lossless PNG glTF 2.0 export (`export_image_format='AUTO'`)
 Before exporting:

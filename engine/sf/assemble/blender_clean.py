@@ -163,18 +163,214 @@ def _extract_boundary_loops(bm):
     return loops
 
 
+def _orient_tris_bfs_greedy(tri_list, bdir):
+    """Orient triangles by topological edge BFS from boundary half-edges in `bdir`,
+    greedily dropping any triangle that would create a reversed boundary edge, a duplicate
+    directed half-edge, or >2 faces on an interior edge.
+    """
+    e2t = collections.defaultdict(list)
+    for ti, (a, b, c) in enumerate(tri_list):
+        for u, v in ((a, b), (b, c), (c, a)):
+            e2t[(u, v) if u < v else (v, u)].append(ti)
+
+    oriented = [None] * len(tri_list)
+    q = collections.deque()
+    for ti, (a, b, c) in enumerate(tri_list):
+        for u, v in ((a, b), (b, c), (c, a)):
+            if (u, v) in bdir:
+                oriented[ti] = (a, b, c)
+                q.append(ti)
+                break
+            if (v, u) in bdir:
+                oriented[ti] = (a, c, b)
+                q.append(ti)
+                break
+
+    while q:
+        ti = q.popleft()
+        a, b, c = oriented[ti]
+        for u, v in ((a, b), (b, c), (c, a)):
+            ek = (u, v) if u < v else (v, u)
+            for nj in e2t[ek]:
+                if oriented[nj] is not None:
+                    continue
+                na, nb, nc = tri_list[nj]
+                edges_n = ((na, nb), (nb, nc), (nc, na))
+                oriented[nj] = (na, nb, nc) if (v, u) in edges_n else (na, nc, nb)
+                q.append(nj)
+
+    dir_e = set()
+    undir_cnt = collections.Counter()
+    seen_tris = set()
+    kept = []
+    for t in oriented:
+        if t is None:
+            continue
+        a, b, c = t
+        tri_key = tuple(sorted((a, b, c)))
+        if tri_key in seen_tris:
+            continue
+        es = ((a, b), (b, c), (c, a))
+        if any((v, u) in bdir for u, v in es):
+            continue
+        if any(e in dir_e for e in es):
+            continue
+        uks = [(u, v) if u < v else (v, u) for u, v in es]
+        if any(undir_cnt[uk] >= 2 for uk in uks):
+            continue
+        seen_tris.add(tri_key)
+        for e, uk in zip(es, uks):
+            dir_e.add(e)
+            undir_cnt[uk] += 1
+        kept.append(t)
+    return kept
+
+
+def _triangulate_loop_isolated(bm, chain, orig_uv_by_vert, uv_layer):
+    """Triangulate one single boundary loop in an isolated scratch bmesh with conformal
+    midpoint splitting of any interior chord that already exists in `bm`.
+
+    Avoids both global `triangle_fill` cross-space webs and the huge overlapping area bloat
+    of centroid fan-capping on non-convex serpentine loops, while guaranteeing 0 new
+    non-manifold edges.
+    """
+    verts = [vf for vf, _, _ in chain]
+    n = len(chain)
+    tmp = bmesh.new()
+    try:
+        tverts = [tmp.verts.new(v.co) for v in verts]
+        tedges = []
+        for i in range(n):
+            try:
+                tedges.append(tmp.edges.new((tverts[i], tverts[(i + 1) % n])))
+            except ValueError:
+                return []
+        res = bmesh.ops.triangle_fill(tmp, use_beauty=True, use_dissolve=False, edges=tedges)
+        t_faces = [g for g in res.get('geom', []) if isinstance(g, bmesh.types.BMFace)]
+        if not t_faces:
+            return []
+        idx_map = {tv: i for i, tv in enumerate(tverts)}
+        bdir = {(i, (i + 1) % n) for i in range(n)}
+        raw_tris = [tuple(idx_map[v] for v in tf.verts) for tf in t_faces if len(tf.verts) == 3]
+        tri_list = _orient_tris_bfs_greedy(raw_tris, bdir)
+        if not tri_list:
+            return []
+
+        # Conformal midpoint split of any interior chord already present in bm (0 new non-manifold edges).
+        # Offset each midpoint slightly along its local cap normal so two opposing loops sharing the
+        # same colliding chord never weld into an opposite-winding duplicate pair in downstream repair.
+        pts = [v.co.copy() for v in verts]
+        mid_parents = []
+        mid_normals = {}
+        colliding = {}
+        for a, b, c in tri_list:
+            fn = (pts[b] - pts[a]).cross(pts[c] - pts[a])
+            fl = fn.length
+            fnu = (fn / fl) if fl > 1e-12 else Vector((0.0, 0.0, 0.0))
+            for u, w in ((a, b), (b, c), (c, a)):
+                if (u, w) in bdir or (w, u) in bdir:
+                    continue
+                ek = (u, w) if u < w else (w, u)
+                if ek not in colliding and bm.edges.get((verts[u], verts[w])) is not None:
+                    colliding[ek] = len(pts)
+                    pts.append(0.5 * (pts[u] + pts[w]))
+                    mid_parents.append((u, w))
+                    mid_normals[ek] = fnu.copy()
+                elif ek in mid_normals:
+                    mid_normals[ek] += fnu
+        for ek, mid_i in colliding.items():
+            mn = mid_normals.get(ek)
+            if mn is not None and mn.length > 1e-12:
+                pts[mid_i] += mn.normalized() * 5e-5
+        if colliding:
+            split_tris = []
+            for a, b, c in tri_list:
+                mab = colliding.get((a, b) if a < b else (b, a))
+                mbc = colliding.get((b, c) if b < c else (c, b))
+                mca = colliding.get((c, a) if c < a else (a, c))
+                cnt = (mab is not None) + (mbc is not None) + (mca is not None)
+                if cnt == 0:
+                    split_tris.append((a, b, c))
+                elif cnt == 3:
+                    split_tris.extend([(a, mab, mca), (mab, b, mbc), (mca, mbc, c), (mab, mbc, mca)])
+                elif cnt == 1:
+                    if mab is not None:
+                        split_tris.extend([(a, mab, c), (mab, b, c)])
+                    elif mbc is not None:
+                        split_tris.extend([(b, mbc, a), (mbc, c, a)])
+                    else:
+                        split_tris.extend([(c, mca, b), (mca, a, b)])
+                else:
+                    if mbc is None:
+                        v0, v1, v2, m01, m20 = a, b, c, mab, mca
+                    elif mca is None:
+                        v0, v1, v2, m01, m20 = b, c, a, mbc, mab
+                    else:
+                        v0, v1, v2, m01, m20 = c, a, b, mca, mbc
+                    split_tris.extend([(v0, m01, m20), (m01, v1, v2), (m01, v2, m20)])
+            tri_list = split_tris
+
+        bm_v = list(verts)
+        for p, (u, w) in zip(pts[n:], mid_parents):
+            vn = bm.verts.new(p)
+            if uv_layer is not None and verts[u] in orig_uv_by_vert and verts[w] in orig_uv_by_vert:
+                orig_uv_by_vert[vn] = 0.5 * (orig_uv_by_vert[verts[u]] + orig_uv_by_vert[verts[w]])
+            bm_v.append(vn)
+        return [(bm_v[a], bm_v[b], bm_v[c]) for a, b, c in tri_list]
+    finally:
+        tmp.free()
+
+
 def _cap_boundary_loops_manifold(bm, orig_uv_by_vert):
     """Close every simple boundary loop with guaranteed manifold topology and consistent winding.
 
-    Small loops (<= 24 edges) use `bmesh.ops.holes_fill` on that single loop alone; larger or
-    non-planar loops are fan-capped to the loop centroid with opposite half-edge orientation.
-    Never calls global `triangle_fill`, avoiding cross-space webs and non-manifold edges.
+    Pass 1 runs isolated per-loop beauty `triangle_fill` in a scratch bmesh with topological
+    BFS winding orientation and conformal midpoint splitting of any colliding chords, keeping
+    non-convex/ribbon loops at minimal area without cross-space webs or new non-manifold edges.
+    Pass 2 closes any remaining small unclosed sub-loops via a guaranteed-manifold centroid fan.
     """
     uv_layer = bm.loops.layers.uv.active
     small_filled = 0
     fan_filled = 0
     new_faces = []
 
+    # Pass 1: isolated per-loop beauty triangulation (minimal area on non-convex/ribbon loops).
+    for _pass in range(2):
+        loops = _extract_boundary_loops(bm)
+        if not loops:
+            break
+        progress = 0
+        for chain in loops:
+            loop_edges = [e for _, _, e in chain if e.is_valid and len(e.link_faces) == 1]
+            if len(loop_edges) != len(chain):
+                continue
+            if len(chain) == 3:
+                v0, v1, v2 = chain[0][0], chain[1][0], chain[2][0]
+                if len({v0, v1, v2}) == 3 and bm.faces.get((v0, v1, v2)) is None:
+                    try:
+                        f = bm.faces.new((v0, v1, v2))
+                        f.material_index = 0
+                        small_filled += 1
+                        new_faces.append(f)
+                        progress += 1
+                        continue
+                    except ValueError:
+                        pass
+            tris = _triangulate_loop_isolated(bm, chain, orig_uv_by_vert, uv_layer)
+            for v0, v1, v2 in tris:
+                if len({v0, v1, v2}) == 3 and bm.faces.get((v0, v1, v2)) is None:
+                    try:
+                        f = bm.faces.new((v0, v1, v2))
+                        f.material_index = 0
+                        small_filled += 1
+                        new_faces.append(f)
+                        progress += 1
+                    except ValueError:
+                        pass
+        if progress == 0:
+            break
+
+    # Pass 2: guaranteed-manifold centroid fan fallback ONLY for any tiny unclosed remainders.
     for _pass in range(3):
         loops = _extract_boundary_loops(bm)
         if not loops:
@@ -196,11 +392,8 @@ def _cap_boundary_loops_manifold(bm, orig_uv_by_vert):
                         continue
                     except ValueError:
                         pass
-            # Guaranteed-manifold centroid fan cap: every spoke connects to a fresh vertex v_cen,
-            # so it never creates a chord colliding with an existing mesh edge (0 non-manifold edges).
             verts = [vf for vf, _, _ in chain]
             cen = sum((v.co for v in verts), Vector((0.0, 0.0, 0.0))) / len(verts)
-            # Nudge centroid slightly inward if it sits exactly on a loop vertex.
             if any((v.co - cen).length < 1e-6 for v in verts):
                 cen += Vector((0.0, 0.0, 1e-5))
             v_cen = bm.verts.new(cen)
@@ -282,6 +475,9 @@ def _symmetrize_bmesh(bm, keep_side='right', weld_dist=1e-5):
         v.co.y = -v.co.y
     bmesh.ops.reverse_faces(bm, faces=dup_faces)
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=max(weld_dist, 1e-4))
+    ngons = [f for f in bm.faces if len(f.verts) > 3]
+    if ngons:
+        bmesh.ops.triangulate(bm, faces=ngons, quad_method='BEAUTY', ngon_method='BEAUTY')
 
 
 def clean_glb(
@@ -531,6 +727,67 @@ def selftest():
             f'  ok   blender_clean --symmetrize selftest: '
             f'boundary={rep_sym["after"]["boundary_edges"]}, nonmanifold={rep_sym["after"]["nonmanifold_edges"]}, '
             f'Y=[{min(ys):.3f}, {max(ys):.3f}] in {rep_sym["seconds"]}s'
+        )
+
+        # Non-convex C-shaped ribbon hole regression test (#1970): a centroid fan bloats a thin
+        # C-shaped channel cap by >2.5x via overlapping spokes outside the ribbon, crashing
+        # reduce_panels.mjs texel-pitch packing; isolated per-loop triangle_fill must seal it at
+        # the true opening area with 0 boundary edges and 0 non-manifold edges.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        mesh_c = bpy.data.meshes.new('c_ribbon')
+        obj_c = bpy.data.objects.new('c_ribbon', mesh_c)
+        bpy.context.collection.objects.link(obj_c)
+        bm_c = bmesh.new()
+        # 5x5 grid on z=0 with a C-shaped cutout of 9 interior cells removed, extruded to a closed slab
+        # minus the top C-shaped ribbon so the open boundary loop is strictly non-convex.
+        g = 6
+        grid_v = [[bm_c.verts.new((ix * 0.2, iy * 0.2, 0.0)) for iy in range(g)] for ix in range(g)]
+        # Cut a C-shaped ribbon of 9 cells (true cutout area = 9 * 0.04 = 0.36):
+        # left arm (ix=1, iy=1..3), top bar (ix=1..4, iy=3), bottom bar (ix=1..4, iy=1),
+        # leaving a solid peninsula at (ix=2..4, iy=2) surrounded on 3 sides by the open ribbon!
+        cutout = {(1, 1), (1, 2), (1, 3), (2, 1), (3, 1), (4, 1), (2, 3), (3, 3), (4, 3)}
+        # Build top face grid minus cutout, plus bottom slab closing all outer borders so ONLY the C-cutout is open.
+        bot_v = [[bm_c.verts.new((ix * 0.2, iy * 0.2, -0.2)) for iy in range(g)] for ix in range(g)]
+        for ix in range(g - 1):
+            for iy in range(g - 1):
+                if (ix, iy) not in cutout:
+                    bm_c.faces.new((grid_v[ix][iy], grid_v[ix + 1][iy], grid_v[ix + 1][iy + 1], grid_v[ix][iy + 1]))
+                bm_c.faces.new((bot_v[ix][iy], bot_v[ix][iy + 1], bot_v[ix + 1][iy + 1], bot_v[ix + 1][iy]))
+        # Stitch outer perimeter walls
+        for ix in range(g - 1):
+            bm_c.faces.new((bot_v[ix][0], bot_v[ix + 1][0], grid_v[ix + 1][0], grid_v[ix][0]))
+            bm_c.faces.new((bot_v[ix + 1][g - 1], bot_v[ix][g - 1], grid_v[ix][g - 1], grid_v[ix + 1][g - 1]))
+        for iy in range(g - 1):
+            bm_c.faces.new((bot_v[0][iy + 1], bot_v[0][iy], grid_v[0][iy], grid_v[0][iy + 1]))
+            bm_c.faces.new((bot_v[g - 1][iy], bot_v[g - 1][iy + 1], grid_v[g - 1][iy + 1], grid_v[g - 1][iy]))
+        bmesh.ops.triangulate(bm_c, faces=bm_c.faces)
+        area_before_c = sum(f.calc_area() for f in bm_c.faces)
+        bm_c.to_mesh(mesh_c)
+        bm_c.free()
+        in_c = td / 'c_ribbon.glb'
+        out_c = td / 'c_ribbon_sealed.glb'
+        bpy.ops.export_scene.gltf(filepath=str(in_c), export_format='GLB', export_yup=True, export_materials='NONE')
+
+        rep_c = clean_glb(in_c, out_c, fill_holes=True, symmetrize=False, weighted_normals=False)
+        assert rep_c['after']['boundary_edges'] == 0, f'expected closed C-ribbon: {rep_c["after"]}'
+        assert rep_c['after']['nonmanifold_edges'] == 0, f'expected manifold C-ribbon: {rep_c["after"]}'
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=str(out_c))
+        c_obj = [o for o in bpy.context.scene.objects if o.type == 'MESH'][0]
+        bm_check = bmesh.new()
+        bm_check.from_mesh(c_obj.data)
+        area_after_c = sum(f.calc_area() for f in bm_check.faces)
+        bm_check.free()
+        added_c = area_after_c - area_before_c
+        expected_c = len(cutout) * 0.04  # 0.36 exact planar cutout area
+        assert abs(added_c - expected_c) < 0.02, (
+            f'non-convex C-ribbon cap bloated area: added={added_c:.4f} vs expected={expected_c:.4f} '
+            f'(centroid fan adds ~0.64)'
+        )
+        print(
+            f'  ok   blender_clean non-convex C-ribbon selftest: '
+            f'added_area={added_c:.4f} (expected {expected_c:.4f}), '
+            f'boundary=0, nonmanifold=0 in {rep_c["seconds"]}s'
         )
 
 
