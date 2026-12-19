@@ -10,13 +10,14 @@
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy, isTraffic } from './lib/cars-by.mjs'
-import { downtime, waitsFor } from './lib/downtime.mjs'
+import { downtime, waitsFor, whoseFault } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
 import { homeAgain } from './lib/home-again.mjs'
 import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
+import { driveOnPaper, drawnStreet, stoodFar } from './lib/paper-street.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, queueEnd, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -216,6 +217,31 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(late.wait > 19 && late.m === 2872, `twenty seconds over a bridge not made yet are seen (${late.wait.toFixed(1)} s, up to ${late.m} m)`)
   check(whole.wait === 0, 'and a road that is there is not one of them')
   check(longestUnmade(bridge([0, 0, 0, 64, 538, 9520, 112], 5)).wait === 0, 'nor a car that stands while the street round it is made')
+}
+
+// Run 41: the driver itself, with its looks and its keys, on a street on paper. It pulled out past the last car of a queue on Mission, found no
+// place to come back in beside the bus before that, and stood in the oncoming lane until it was nose to nose with those who came.
+{
+  const kerbs = [61, -86].flatMap((z, k) => Array.from({ length: 12 }, (_, i) => ({ id: 2000 + 100 * k + i, kind: 'parked', x: i * 66 - 100, z, long: 47, wide: 22 })))
+  const tail = { id: 819, x: 71, z: 17, long: 49, wide: 20, model: 'patrol', wait: 'queue' }, bus = { id: 741, x: 183, z: 17, long: 122, wide: 26, model: 'bus', wait: 'queue' }, taxi = { id: 900, x: 309, z: 17, long: 48, wide: 23, model: 'paymo', wait: 'its turn' }
+  const told = ({ trace }) => { const far = stoodFar(trace), end = trace.at(-1); return { far: far.s, through: end.x >= 3000, hit: [...new Set(trace.map((l) => l.hit).filter(Boolean))], t: end.t } }
+  const queue = told(await driveOnPaper({ cars: () => [tail, bus, taxi, ...kerbs], lights: (t) => [{ x: 840, line: 0, shown: t < 18 || (t > 44 && t < 78) ? 'red' : 'green' }] }))
+  check(queue.through && queue.far < 5 && !queue.hit.length, `run 41: past a queue that has stood for longer than a red lasts it goes in one go, and is never left standing in the oncoming lane (${queue.far.toFixed(1)} s there)`)
+  const stream = (t) => Array.from({ length: 14 }, (_, i) => ({ id: 500 + i, x: -900 + ((i * 480 + 60 * t) % 6720), z: 17, v: 60 }))
+  const facing = told(await driveOnPaper({ at: { x: 0, z: -20 }, cars: (t) => [{ id: 1048, x: 55, z: -17, heading: Math.PI, wait: 'vehicle' }, { id: 1071, x: 120, z: -17, heading: Math.PI, wait: 'queue' }, ...stream(t), ...kerbs] }))
+  check(facing.through && facing.far < 8, `run 41: and nose to nose there, with its own lane going by, it backs off and gets in again (${facing.far.toFixed(1)} s)`)
+  const at = (c) => ({ ...c, s: c.x, right: c.z, long: c.long / 2, wide: c.wide / 2, v: 0 }), three = [tail, bus, taxi].map(at)
+  check(queueEnd(three[0], { cars: three, view: 700, line: 816 })?.id === 900 && queueEnd(three[0], { cars: three, view: 700, line: 380 }) === null && queueEnd(three[0], { cars: three, view: 220, line: Infinity }) === null, 'a queue is gone round to its end, and not if that is at a red line or out of sight')
+  // Streets drawn at random: the driver before this stood there for ten seconds or more in 34 of 200, for up to 137 s, and hit somebody hard 154 times.
+  let stood = 0, lost = 0, hard = 0
+  for (let n = 1; n <= 60; n++) {
+    const street = drawnStreet(n * 7919), { trace } = await driveOnPaper(street)
+    stood += stoodFar(trace).s > 10; lost += trace.at(-1).x < street.to
+    for (let i = 1; i < trace.length; i++) hard += !!trace[i].hit && !trace[i - 1].hit && Math.abs(trace[i - 1].v) > 30
+  }
+  check(lost === 0 && stood <= 6 && hard <= 20, `in 60 streets drawn at random it gets through all (${lost} not), seldom stands in the oncoming lane (${stood}) and seldom hits anybody hard (${hard})`)
+  const far = { t: 0, v: 0, far: true, free: 0, light: 672, by: { ...bus, s: 43, v: 0 } }
+  check(waitsFor(far) === 'own' && waitsFor({ ...far, far: undefined }) === 'red' && /DRIVER/.test(whoseFault(far)) && !/DRIVER/.test(whoseFault({ ...far, far: undefined })), 'run 41: what it stands for there is its own doing, and a run that ends there says so')
 }
 
 // The reload after the intro: run 40 gave up at 150 s with the cover up and could not say what it was waiting for (#1972).

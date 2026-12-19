@@ -40,7 +40,7 @@ import { beatFor } from '../places/sf/intro/pressure.ts'
 import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { downtime, waitsFor } from './lib/downtime.mjs'
+import { downtime, waitsFor, whoseFault } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
 import { longestWaitOfTries } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
@@ -182,7 +182,7 @@ try {
         // No point in driving on once it is plain the run is lost: the same beat five times, or a minute in one place.
         if (list.filter((k) => k === 'retry').length > 5) throw new Error(`${what}: more than 5 retries`)
         const how = box.look(Date.now(), l?.at, !!l?.at && waitsFor(l) === 'red')
-        if (how === 'stuck') throw new Error(`${what}: a minute within 30 m of ${box.spot} (${togo(l)})`)
+        if (how === 'stuck') throw new Error(`${what}: a minute within 30 m of ${box.spot} (${togo(l)}; ${whoseFault(l)})`)
         if (how === 'over') throw new Error(`${what}: not in ${box.late ? most + past : most} s (${togo(l)})`)
         if (how === 'late') check(false, `PACING MISS, ${what}: not in ${most} s (${togo(l)}). It goes on for ${past} s at most, to see what comes after`)
         await page.waitForTimeout(250)

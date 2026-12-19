@@ -5,9 +5,14 @@ import { standingTransit } from './street-manners.mjs'
 /** Slower than this (m/s) is standing, and slower than `SLOW` is not getting on with it. */
 const STANDS = 1.5, SLOW = 8
 
+/** Whose doing it is that the car at look `l` gets no further: its driver's, if it stands in the oncoming lane, and else nobody's that this can say. */
+export const whoseFault = (l) => (l?.far ? 'the DRIVER of this check stands in the oncoming lane, which says nothing of the street' : 'in its own lane: look at what holds the street')
+
 /** What the car stands for at one look, as `downtime` names it, or '' if it moves. */
 export function waitsFor(l) {
   if (l.v >= STANDS) return ''
+  // In the lane of those who come the other way, whoever it stands by: it drove there. Run 41 was two minutes there, told as red lights and traffic.
+  if (l.far && l.by) return 'own'
   const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
   const red = l.light !== undefined && (!c || !c.wait || c.wait === 'lights' || c.wait === 'queue')
   return l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : red ? 'red' : c ? 'traffic' : 'own'

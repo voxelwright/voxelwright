@@ -86,6 +86,8 @@ export function standingTransit(c) {
  */
 export function patience(by, standingTransit, stood = 0) {
   if (by && (by.wait === 'struck' || by.parked || stood > 45)) return 1.4
+  // One that itself waits its turn, going our way, is the tail of a queue. Run 41 went round one after 15 s of green.
+  if (by?.along > 0.5 && /^(queue|lights|car|its turn)$/.test(by.wait)) return Infinity
   return by && standingTransit(by) && by.wait !== 'vehicle' && !(by.along < 0) ? Infinity : 15
 }
 
@@ -96,6 +98,23 @@ export function patience(by, standingTransit, stood = 0) {
  */
 export function leansOn(by, patient) {
   return patient < 2 || !!by?.wall
+}
+
+/**
+ * Whom we have to go round to get past `c`, which stands ahead in our lane: the last car of the queue it stands in, if beyond that one there is a
+ * place to come back into, no further than we see (`view` cells on) and short of a line to stop at (`line`). Null if there is none: then it is
+ * waited for. Run 41 went round the last car of a queue of three, could not get back in beside the bus before it, and stood in the oncoming
+ * lane until that had filled up too. `cars` as in `roadOn`.
+ */
+export function queueEnd(c, { cars, view, line }) {
+  // Our own length, and the road to change lanes in.
+  const SLOT = 110
+  let last = c
+  for (const k of cars.filter((k) => k.s > c.s && Math.abs(k.v) < 15 && Math.abs(k.right - c.right) < k.wide + c.wide).sort((a, b) => a.s - b.s)) {
+    if (k.s - k.long - last.s - last.long >= SLOT) break
+    last = k
+  }
+  return last.s + last.long + SLOT <= Math.min(view, line) ? last : null
 }
 
 /** Whether the car `id` that we go round is still ahead or beside us, among `cars` (each { id, s, long }). Once it is not, we go back to our own side. */
