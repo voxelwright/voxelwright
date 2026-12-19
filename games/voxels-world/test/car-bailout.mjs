@@ -386,7 +386,7 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
     const me = { on: true, feet: { at: [100, 33, 200] }, isDown: false, tumble: null, carEntryPose: null, view: 'behind', standOff: 30, stood: [], standAt(at) { me.stood.push([...at]); me.feet = { at: [...at] } }, walk() {} }
     const modes = { on: 0 }
     const input = { held: () => false, stick: [0, 0], turn: () => [0, 0], push: () => { modes.on++; return () => { modes.on-- } }, onPointerEscape: () => () => {} }
-    const dolls = { adopt: (who, id) => is.adopted.push([who, id]), forget: () => { is.forgot++; is.pose = null }, poseFor: () => is.pose }
+    const dolls = { adopt: (who, id) => is.adopted.push([who, id]), expect: () => {}, forget: () => { is.forgot++; is.pose = null }, poseFor: () => is.pose }
     const runtime = createCarEntryRuntime({
       getMe: () => me, getAlive: () => alive, getStreetLife: () => null, input, pose: { x: 10, y: 5, z: 20, yaw: Math.PI / 2, pitch: 0 }, playerHealth: { health: 100 },
       kind: (_x, y) => (y < 33 ? 1 : 0), groundUnder: () => 33,
