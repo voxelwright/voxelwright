@@ -97,11 +97,51 @@ function runCpuChecks() {
     const coreRatio = coreNight[0] / Math.max(coreNight[1] + coreNight[2], 1e-4)
     check(ratioNight >= 3.2 && ratioDay >= 2.3,
       `ruby bezel preserves deep saturated ruby under AgX at brake=1.5 (night R/(G+B)=${ratioNight.toFixed(2)}, day=${ratioDay.toFixed(2)})`)
-    check(coreNight[0] >= 0.88 && coreRatio >= 1.95 && coreNight[1] > coreNight[2] * 1.3,
+    check(coreNight[0] >= 0.88 && coreRatio >= 1.70 && coreNight[1] > coreNight[2] * 1.5,
       `filament core stays hot warm ruby-orange without pink-white washout (rgb=${coreNight.map((v) => v.toFixed(2)).join(',')}, R/(G+B)=${coreRatio.toFixed(2)})`)
+    // Default GT7 tone curve regression check (#2106 review): filament core must separate visibly in warm orange-red from deep ruby bezel.
+    const gt7Tone = (rgb) => {
+      const clamp01 = (x) => Math.max(0, Math.min(1, x))
+      const rootLms = ([r, g, b]) => [
+        Math.cbrt(Math.max(0.41222147 * r + 0.53633254 * g + 0.05144599 * b, 0)),
+        Math.cbrt(Math.max(0.21190350 * r + 0.68069955 * g + 0.10739696 * b, 0)),
+        Math.cbrt(Math.max(0.08830246 * r + 0.28171884 * g + 0.62997870 * b, 0)),
+      ]
+      const x = rgb.map((v) => Math.max(v, 0))
+      const mid = 0.538, linearEnd = 0.444, k = (1 - linearEnd) / (1 - 0.25)
+      const skew = x.map((v) => {
+        if (v >= linearEnd) return linearEnd + k * (1 - Math.exp((linearEnd - v) / k))
+        const t = clamp01(v / mid), ss = t * t * (3 - 2 * t)
+        return mid * Math.pow(v / mid, 1.28) * (1 - ss) + v * ss
+      })
+      const src = rootLms(x), sk = rootLms(skew)
+      const L = 0.21045426 * src[0] + 0.79361779 * src[1] - 0.00407205 * src[2]
+      const mappedL = 0.21045426 * sk[0] + 0.79361779 * sk[1] - 0.00407205 * sk[2]
+      const ft = clamp01((L - 0.98) / (1.16 - 0.98)), fs = ft * ft * (3 - 2 * ft)
+      const roots = src.map((s) => mappedL + (s - L) * (1 - fs))
+      const r3 = roots.map((v) => v * v * v)
+      const scaled = [
+        4.07674166 * r3[0] - 3.30771159 * r3[1] + 0.23096993 * r3[2],
+        -1.268438 * r3[0] + 2.6097574 * r3[1] - 0.34131940 * r3[2],
+        0.00419609 * r3[0] - 0.70341861 * r3[1] + 1.69906252 * r3[2],
+      ]
+      return skew.map((sv, idx) => {
+        const y = clamp01(sv * 0.4 + scaled[idx] * 0.6)
+        return y > 0.0031308 ? 1.055 * Math.pow(y, 1 / 2.4) - 0.055 : 12.92 * y
+      })
+    }
+    const gt7Bezel = gt7Tone(bezelCol.map((c) => c * (brakeMax * Number(bezelGainM[1]) * 0.65)))
+    const gt7Core = gt7Tone(coreCol.map((c) => c * (brakeMax * Number(coreGainM[1]) * 0.65)))
+    const gt7CoreRatio = gt7Core[0] / Math.max(gt7Core[1] + gt7Core[2], 1e-4)
+    check(gt7Bezel[0] > 0.85 && gt7Bezel[1] < 0.08 && gt7Core[1] - gt7Bezel[1] >= 0.14 && gt7CoreRatio >= 1.9,
+      `default GT7 curve separates hot filament core from ruby bezel (bezel=${gt7Bezel.map((v) => v.toFixed(2)).join(',')}, core=${gt7Core.map((v) => v.toFixed(2)).join(',')}, core R/(G+B)=${gt7CoreRatio.toFixed(2)})`)
     const revChroma = Math.min(...revCol) / Math.max(...revCol)
     check(revChroma > 0.90, `reverse lamp colour is crisp neutral white (min/max=${revChroma.toFixed(3)})`)
   }
+  check(/let nv = clamp\(dot\(n, v\), 0\.001, 1\.0\);/.test(HUSK_WORLD_WGSL),
+    'husk-view.ts clamps dot(n, v) to [0.001, 1.0] before pow(1.0 - nv, ...)')
+  check(/let nvB = clamp\(dot\(n, v\), 0\.001, 1\.0\);/.test(LIT_INSTANCED_SHADER_WGSL),
+    'oracle-glb.ts clamps dot(n, v) to [0.001, 1.0] before pow(1.0 - nvB, ...)')
   check(/fn carReverse\(i: u32\) -> f32 \{ return cars\[resolveCarIdx\(i\)\]\.lamps\.z; \}/.test(LIT_INSTANCED_SHADER_WGSL),
     'oracle-glb.ts reads CarRec.lamps.z via carReverse()')
   check(/fn carLedPhase\(i: u32\) -> f32 \{ return cars\[resolveCarIdx\(i\)\]\.strobe\.z; \}/.test(LIT_INSTANCED_SHADER_WGSL),

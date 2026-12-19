@@ -340,7 +340,7 @@ export interface AssetWorkbench {
   materialRevision?(): string | null
   setHuskPaint?(paint: HuskPaintOverride | null): boolean
   setHuskDoors?(left: number, right: number): boolean
-  setHuskLamps?(head: number, brake: number): boolean
+  setHuskLamps?(head: number, brake: number, reverse?: number): boolean
 }
 
 /** Decodes base64 unsigned-LEB128 RLE palette runs into a dense typed array. */
@@ -1845,10 +1845,10 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           return { ok, left, right, husk: true }
         }
         if (name === 'setLamps') {
-          const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0)
-          const ok = workbench.setHuskLamps?.(head, brake) ?? false
+          const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0), reverse = Number(params.reverse ?? 0)
+          const ok = workbench.setHuskLamps?.(head, brake, reverse) ?? false
           await nextFrames(2)
-          return { ok, head, brake, husk: true }
+          return { ok, head, brake, reverse, husk: true }
         }
       }
       if (!active) throw new Error('no asset loaded in workbench')

@@ -467,7 +467,7 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
 // Dual-layer ruby-bezel + incandescent LED filament palette (#2096): calibrated to AgX/GT7 so brake = 1.5 stays deep saturated ruby (no pink-white washout).
 const TAIL_RUBY_BEZEL_COL = vec3f(1.0, 0.002, 0.0005);
-const TAIL_FILAMENT_CORE_COL = vec3f(1.0, 0.022, 0.0005);
+const TAIL_FILAMENT_CORE_COL = vec3f(1.0, 0.052, 0.0005);
 const REVERSE_LAMP_COL = vec3f(0.96, 0.98, 1.04);
 // A police car's warning lamps (#1972): the mask map marks them as head lamp and tail lamp at once. Only a car that has
 // them (a strobe level other than 0) reads the mark so, and every other car keeps its lamps as they were.
@@ -537,7 +537,7 @@ fn litTailOptics(in: LitV, mask: vec4f, lamps: vec4f, lens: vec3f, nv: f32) -> v
     let filamentCore = clamp(bladeRib * (0.45 + 0.55 * axial) * (0.55 + 0.45 * lensHot), 0.0, 1.0);
     let idleSheen = 1.0 + (0.065 * sin(ledPhase * 6.2831853 + in.localPos.z * 0.24) * min(head, 1.0) * (1.0 - brakeNorm));
     let bezelPower = max(min(head, 1.0) * 0.55 * idleSheen, effBrake * 1.15 + brakeEdge * 0.32);
-    let corePower = max(min(head, 1.0) * 1.15 * idleSheen, effBrake * 2.05 + brakeEdge * 0.72);
+    let corePower = max(min(head, 1.0) * 1.15 * idleSheen, effBrake * 1.95 + brakeEdge * 0.68);
     let bezelCol = TAIL_RUBY_BEZEL_COL * bezelPower;
     let coreCol = TAIL_FILAMENT_CORE_COL * corePower;
     tailCol = mix(bezelCol, coreCol, filamentCore * (0.42 + 0.40 * brakeNorm)) * tailTrans;
@@ -595,7 +595,7 @@ fn litTailOwnBounce(
   let hBounceRaw = v + worldBounceL;
   let hBounce = hBounceRaw * inverseSqrt(max(dot(hBounceRaw, hBounceRaw), 1e-8));
   let nhB = clamp(dot(n, hBounce), 0.0, 1.0);
-  let nvB = max(dot(n, v), 0.001);
+  let nvB = clamp(dot(n, v), 0.001, 1.0);
   let nlB = clamp(dot(n, worldBounceL) * 0.5 + 0.5, 0.0, 1.0);
   let specR = clamp(mix(rough, 0.24, max(coat, metal)), 0.16, 0.72);
   let specPow = exp2(mix(6.0, 2.2, specR));

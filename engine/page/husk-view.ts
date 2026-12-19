@@ -148,7 +148,7 @@ fn litNightWeight() -> f32 {
   return t * t;
 }
 fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, rough: f32, coatR: f32, localY: f32) -> LitEnvResult {
-  let nv = max(dot(n, v), 0.001);
+  let nv = clamp(dot(n, v), 0.001, 1.0);
   let nightW = litNightWeight();
   let graz = pow(1.0 - nv, 2.4);
   let hasProbe = huskEnv.probe.x > 0.01;
@@ -1825,8 +1825,6 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words[88] = 1; words[89] = 1
     device.queue.writeBuffer(slot.uniform, 0, words)
     rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake; rec[34] = lampReverse; rec[35] = 0
-    rec[CAR_REC_BOX_OFFSET] = (loaded.header.lengthMm / 100) * 2
-    rec[CAR_REC_BOX_OFFSET + 2] = 36
     writeCarPaintRec(rec, 0, paintOverride, loaded.paintRefLum)
     const doors = doorMasks[si] = movingHuskDoors(loaded, loaded.levels[0].level, pose)
     if (doors) writeHuskDoors(rec, 0, doors, loaded.header.doors!, pose,
