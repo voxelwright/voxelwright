@@ -1,6 +1,8 @@
 // Instant street-level sports car summon (G key on foot): finds the nearest clear street asphalt spot
 // within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
 // sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
+import { huskStreet } from './husk-car.ts'
+import { expectModel } from './husk-residency.ts'
 import { actions } from './actions.ts'
 import { fleetModels } from './valet-models.ts'
 import type { Starter } from './driver.ts'
@@ -487,9 +489,34 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
       const request = generation
       busy = true
       lastAt = now
+      const model = choice?.model ?? defaultCar.model
+      let release: (() => void) | undefined
       try {
+        // Start residency alongside the driving core, before the car exists in the world.
+        if (huskStreet()?.knowsModel?.(model) !== false) release = expectModel(model)
         const data = await (choice ? dataOf({ model: choice.model, color: choice.color, rims: choice.rims,
           ...(choice.respray ? { respray: coatOf(choice.respray) } : {}) }) : loadCar())
+        if (request !== generation || opts.alive.riding) return null
+        if (data.husk) {
+          const id = data.husk.id
+          if (id !== model) {
+            release?.()
+            release = huskStreet()?.knowsModel?.(id) !== false ? expectModel(id) : undefined
+          }
+          const until = performance.now() + 15_000
+          // Leave upload pacing to the renderer. A fleet slot alone cannot draw this car.
+          while (true) {
+            const pass = huskStreet()
+            if (!pass) break
+            if (pass.packError?.(id) || pass.knowsModel?.(id) === false || performance.now() >= until) {
+              opts.hud.notice('Could not prepare your car. Please try again.', 3200)
+              return null
+            }
+            if (pass.hasFullPackReady?.(id, true)) break
+            await new Promise<void>(resolve => setTimeout(resolve, 16))
+            if (request !== generation || opts.alive.riding) return null
+          }
+        }
         const o = opts.origin()
         const spot = await findStreetSpot(o.x, o.z, data.size)
         if (request !== generation || opts.alive.riding) return null
@@ -516,6 +543,7 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         }
         return thing
       } finally {
+        release?.()
         busy = false
       }
     },

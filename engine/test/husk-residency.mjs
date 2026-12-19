@@ -2,6 +2,9 @@
 // and the controller over a fake street pass. The fault it guards: every shipped pack loaded at boot and none was ever
 // dropped, so a fleet of twenty wanted 1.2 GB on a desktop and 442 MB on a phone.
 import assert from 'node:assert/strict'
+import { mock } from 'node:test'
+import { huskStreet, setHuskStreet } from '../page/husk-car.ts'
+import { createCarSummon } from '../page/summon.ts'
 import { HUSK_VERTEX_STRIDE, HUSK_INDEX_STRIDE, createHuskMegaSlabs, firstGap } from '../page/husk-cull.ts'
 import {
   CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
@@ -12,6 +15,111 @@ let count = 0
 const check = async (name, run) => { await run(); count++; console.log(`ok ${name}`) }
 const wants = (o) => new Map(Object.entries(o))
 const fleet = Array.from({ length: 20 }, (_, i) => `car_${i}`)
+// Exercise the actual Valet path. Advance the upload clock without a browser or wall-clock sleeps.
+async function coldSummon(run) {
+  const id = 'toro_furia_60'
+  const state = { ready: false, failed: false, deliveries: 0, notices: [], pinnedAtLoad: false, polls: 0 }
+  const previous = huskStreet()
+  let now = 0
+  mock.timers.enable({ apis: ['setTimeout'] })
+  mock.method(performance, 'now', () => now)
+  setHuskStreet({
+    knowsModel: model => model === id,
+    packError: () => state.failed ? 'upload failed' : null,
+    hasFullPackReady(model, allLevels) {
+      assert.equal(allLevels, true)
+      assert.equal(model, id)
+      state.polls++
+      return state.ready
+    },
+  })
+  const tick = async (ms = 16) => {
+    now += ms
+    mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  try {
+    const valet = createCarSummon({
+      land: { top_at: () => 6, ground_at: () => 0, feet_at: () => 0, world_kind: () => 0 },
+      origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
+      hud: { notice(message) { state.notices.push(message) } },
+      alive: {
+        things: [], where: () => null, place() {},
+        spawn(data) { state.deliveries++; return { ...data, alive: true } },
+      },
+      async loadFleetCar(model) {
+        state.pinnedAtLoad = isModelExpected(model)
+        return { husk: { id }, size: [1, 1, 1], cells: [1], motor: { front: 0, feet: [] } }
+      },
+    })
+    const result = valet.summon({ model: id, color: 'Red' })
+    await tick(0)
+    assert.equal(state.deliveries, 0, 'a cold car must not spawn as a stand-in')
+    assert.ok(state.pinnedAtLoad && isModelExpected(id))
+    assert.ok(state.polls > 0)
+    await run({ state, valet, tick, result })
+    assert.equal(isModelExpected(id), false, 'release the preload on every exit')
+  } finally {
+    setHuskStreet(previous)
+    mock.restoreAll()
+    mock.timers.reset()
+  }
+}
+
+await check('Valet delivers once after 31 cold ticks', () => coldSummon(async ({ state, tick, result, valet }) => {
+  for (let i = 0; i < 31; i++) {
+    await tick()
+    assert.equal(state.deliveries, 0)
+  }
+  state.ready = true
+  await tick()
+  assert.equal(await result, valet.car)
+  assert.equal(state.deliveries, 1)
+}))
+
+await check('clearing Valet cancels even on the tick the upload finishes', () => coldSummon(async ({ state, tick, result, valet }) => {
+  valet.clear()
+  state.ready = true
+  await tick()
+  assert.equal(await result, null)
+  assert.equal(state.deliveries, 0)
+  assert.deepEqual(state.notices, [])
+}))
+
+for (const failure of ['upload error', 'timeout']) {
+  await check(`Valet reports ${failure} without spawning a stand-in`, () => coldSummon(async ({ state, tick, result }) => {
+    state.failed = failure === 'upload error'
+    await tick(state.failed ? 16 : 15_000)
+    assert.equal(await result, null)
+    assert.equal(state.deliveries, 0)
+    assert.equal(state.notices.length, 1)
+  }))
+}
+
+await check('Valet delivers without spinning when husk street pass is absent (?off=husk)', async () => {
+  const previous = huskStreet()
+  let deliveries = 0
+  setHuskStreet(null)
+  try {
+    const valet = createCarSummon({
+      land: { top_at: () => 6, ground_at: () => 0, feet_at: () => 0, world_kind: () => 0 },
+      origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
+      hud: { notice(msg) { assert.ok(!msg.includes('Could not prepare'), `unexpected failure notice: ${msg}`) } },
+      alive: {
+        things: [], where: () => null, place() {},
+        spawn(data) { deliveries++; return { ...data, alive: true } },
+      },
+      async loadFleetCar() {
+        return { husk: { id: 'toro_furia_60' }, size: [1, 1, 1], cells: [1], motor: { front: 0, feet: [] } }
+      },
+    })
+    const car = await valet.summon({ model: 'toro_furia_60', color: 'Red' })
+    assert.ok(car && deliveries === 1)
+    assert.equal(isModelExpected('toro_furia_60'), false)
+  } finally {
+    setHuskStreet(previous)
+  }
+})
 
 await check('the nearest missing model loads first, and nothing is dropped below the cap', () => {
   assert.deepEqual(planHuskResidency(wants({ a: 50, b: 10, c: 90 }), ['c'], 3), { load: 'b', evict: [] })
