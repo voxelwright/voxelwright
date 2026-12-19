@@ -24,6 +24,11 @@ export const PINNED_M = 22
  * stands or shuffles to and fro. Without it one that rocked at 2 m/s beside a cruiser was neither caught nor away.
  */
 export const CORNERED_M = 25, CORNERED_S = 12
+/**
+ * And this long in one place before there is anywhere to hide, wherever the cruisers are: what the car struck can keep them
+ * off it, and it stood there neither caught nor away. Longer than it takes to back out and go round.
+ */
+export const STALLED_S = 15
 /** Minimum car speed (m/s, ~50 mph) before Unit 22 calls the player out as flying at 140. */
 export const BOOST_CALL_MS = 22
 export const TORO = { model: 'toro_furia_60', respray: { colour: '#ff670b', finish: 1 } } as const
@@ -142,6 +147,7 @@ export class BayRun {
   private _pinned = 0
   private spot: readonly [number, number] | null = null
   private cornered = 0
+  private stalled = 0
   private inScene = 0
   private sinceBoost = 0
   private spotted = 0
@@ -174,9 +180,12 @@ export class BayRun {
     if (f.at) this.toBay = Math.hypot(f.at[0] - BAY[0], f.at[1] - BAY[1])
     this.unseen = f.seen ? 0 : this.unseen + dt
     const onIt = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen
-    if (f.at && (!this.spot || Math.hypot(f.at[0] - this.spot[0], f.at[1] - this.spot[1]) > CORNERED_M)) { this.spot = [f.at[0], f.at[1]]; this.cornered = 0 }
-    if (f.at) this.cornered = onIt ? this.cornered + dt : Math.max(0, this.cornered - dt)
-    this._pinned = onIt && (f.speed < 1.5 || this.cornered >= CORNERED_S) ? this._pinned + dt : 0
+    if (f.at && (!this.spot || Math.hypot(f.at[0] - this.spot[0], f.at[1] - this.spot[1]) > CORNERED_M)) { this.spot = [f.at[0], f.at[1]]; this.cornered = this.stalled = 0 }
+    if (f.at) {
+      this.cornered = onIt ? this.cornered + dt : Math.max(0, this.cornered - dt)
+      this.stalled = this.scene === 'bridge' || this.scene === 'boost' ? this.stalled + dt : 0
+    }
+    this._pinned = onIt && (f.speed < 1.5 || this.cornered >= CORNERED_S) || this.stalled >= STALLED_S ? this._pinned + dt : 0
     if (f.wreck || this._pinned >= PINNED_S || (f.held && this.scene !== 'garage')) {
       this.failure = f.wreck ? 'wreck' : 'boxed'
       this.say(this.failure)

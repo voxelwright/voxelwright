@@ -493,7 +493,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
       things: [],
       struck: [],
       riding: null,
-      where: (t) => (t.alive ? { at: [x0 + 5000, bodyY, z0 + 3800], rot: [0, 0, 0, 1], vel: [0, 0, 0] } : null),
+      where: (t) => (t.alive ? { at: [x0 + 5000, bodyY, z0 + 3800], front: [1, 0, 0], rot: [0, 0, 0, 1], vel: [0, 0, 0] } : null),
       spawn: (...args) => spawnHandler(...args),
       place() {},
       kick() {},
@@ -597,7 +597,40 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
       check(resolved !== 'timeout' && resolved?.id === 903, 'hit() during landing still settles body promise when body lands')
     }
 
-    // 5e. Large camera teleport while drive(id) awaits Living.spawn() settles promise with null and vanishes late body
+    // 5e. restage(): what a failed attempt at a mission's beat struck, and the cars queued behind it, are gone from the next (#1972).
+    // `remove` does not know a struck car, and `holdLine` leaves a car in sight, so five retries ran into the same wrecks.
+    {
+      const drivenBy = async (id, x) => {
+        spawnHandler = async () => ({ id, alive: true })
+        bodyY = 42 + 400
+        const made = st.spawnDriven({ model: 'racer', at: [x, 42, z0 + 3800], heading: 0, speed: 60 })
+        await new Promise((r) => setTimeout(r, 5))
+        bodyY = 42; clockS += 0.05
+        st.frame(0.05, view)
+        return { id: made.id, thing: await made.body }
+      }
+      const wreck = await drivenBy(911, x0 + 5100), ridden = await drivenBy(912, x0 + 5200), cruiser = await drivenBy(913, x0 + 5300)
+      st.release(wreck.id); st.release(ridden.id)
+      check(st.remove(wreck.id) === false && wreck.thing.alive, 'a struck car is out of the reach of remove(id)')
+      for (let f = 0; f < 60; f++) { clockS += 0.05; st.frame(0.05, view) }
+      const civil = () => st.snapshot(eye[0], eye[2], 6000).filter((c) => c.kind === 'traffic' && !c.racer && !c.emergency)
+      const before = civil(), road = before.find((c) => Math.cos(c.heading) > 0.9 && c.x > eye[0] && c.x < eye[0] + 3000)?.road, on = before.filter((c) => c.road === road), z = on[0]?.z
+      check(on.length > 0 && before.length > on.length, `cars in sight on the line, and others off it (${on.length} of ${before.length})`)
+      const line = [x0 + 2000, z, x0 + 9000, z], layers = [0, 0]
+      st.holdLine(line, layers)
+      check(civil().some((c) => on.some((k) => k.id === c.id)), 'holding the line leaves the ones in sight where they are')
+      st.holdLine(null)
+      aliveStub.riding = ridden.thing
+      const gone = st.restage(line, layers), after = civil()
+      check(!wreck.thing.alive && vanished.includes(911), 'the beat begun again has no struck car in it')
+      check(ridden.thing.alive && cruiser.thing.alive, 'the car the player is in and one the mission drives stay')
+      check(after.every((c) => c.road !== road) && before.some((c) => Math.abs(c.z - z) > 300 && after.some((k) => k.id === c.id)), `the line is clear and the other streets keep their traffic (${gone} gone, ${after.length} left)`)
+      aliveStub.riding = null
+      check(st.restage(null) >= 1 && !ridden.thing.alive && civil().length === after.length, 'without a line only struck cars go')
+      st.remove(cruiser.id)
+    }
+
+    // 5f. Large camera teleport while drive(id) awaits Living.spawn() settles promise with null and vanishes late body
     const racer2 = st.spawnRacer({ model: 'racer', at: [x0 + 5000, z0 + 3200], heading: 0, speed: 120 })
     check(racer2 !== null, 'second spawnRacer succeeds on synthetic road')
     if (racer2) {

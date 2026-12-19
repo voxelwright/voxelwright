@@ -362,6 +362,7 @@ export function street(o: StreetOptions): Street {
     racerGrid: trafficSys.racerGrid,
     holdGrid: trafficSys.holdGrid,
     holdLine: trafficSys.holdLine,
+    restage: trafficSys.restage,
     raceTraffic: trafficSys.raceTraffic,
     hasModel: (id) => models.ready.has(id),
     pace: trafficSys.pace,

@@ -14,7 +14,8 @@ export function roadTo(c, { gap, v, right, o, room }) {
 }
 
 /**
- * Steps `me` ({ slow, waited, backTill, backs, backAt }) and says how long to reverse from now (ms), or 0. `v` and `want` are
+ * Steps `me` ({ slow, waited, backTill, backs, backAt }) and says how long to reverse from now (ms), or 0, or -1 when it would
+ * but has no room to: hemmed in, all that is left is to lean on what is in front. `v` and `want` are
  * the car's speed and the one it is after (cells a second), `patience` how long it waits for what it keeps behind (s;
  * Infinity when it stands on purpose), `behind` the clear road behind it (cells).
  */
@@ -24,8 +25,7 @@ export function backsOff(me, { t, dt, v, want, patience, behind, x, z }) {
   if (want < 20) { me.slow = 0; me.waited += dt } else me.slow += dt
   if (me.slow <= 1.4 && me.waited <= patience) return 0
   me.slow = me.waited = 0
-  // Nowhere to back into.
-  if (behind < 12) return 0
+  if (behind < 12) return -1
   // Still in the same place: further back each time, as far as there is road for.
   me.backs = me.backAt && Math.hypot(x - me.backAt[0], z - me.backAt[1]) < 120 ? me.backs + 1 : 0
   me.backAt = [x, z]

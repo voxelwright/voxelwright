@@ -4,7 +4,7 @@
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
 import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
-import { BayRun } from '../places/sf/intro/act-zero.ts'
+import { BayRun, PINNED_S, STALLED_S } from '../places/sf/intro/act-zero.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { attentive, passive, playIntro } from './intro-sim.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
@@ -146,6 +146,31 @@ for (const lanes of [3, 4, 5]) {
     })
     const k = has(r, 'retry'), at = r.samples.find((p) => p.t > (k?.t ?? 0) + 0.1)
     check(k?.note === beat && at?.cops >= 2, `wrecked hiding ${creep ? 'at' : 'just past'} the ramp's foot: back to ${k?.note} with ${at?.cops} cruisers`)
+  }
+  // Played in the city, the ramp's one exit lane kept the cars struck on it through every retry, each try ran into more of
+  // them, and in the last the car stood between two for a minute: the wrecks held the cruisers off it, so it was neither
+  // caught nor away. Here three tries in a row end in such a pile, for one who stands in it and one who backs to and fro.
+  for (const [name, stuck] of [['stands', () => 0], ['backs to and fro', (t) => Math.floor(t / 1.5) % 2 ? -6 : 6]]) {
+    const tries = [], left = [], drive = attentive()
+    let n = 0, at = null
+    const r = await playIntro({
+      driver: (p) => {
+        const again = p.sim.events.filter((e) => e.kind === 'retry').length
+        if (again > n) { n = again; at = null; left.push(p.sim.wrecks.length) }
+        if (n < 3 && !at && p.m > 3950) {
+          at = { t: p.t }; tries.push(at)
+          for (const right of [-20, 0, 20]) { p.sim.wreck(p.m + 16, right); p.sim.wreck(p.m - 12, right); p.sim.wreck(p.m - 40, right) }
+        }
+        return at ? { speed: stuck(p.t), right: p.right } : drive(p)
+      },
+      hidden: (c) => c.s > 46_500, until: end('clear'), most: 260,
+    })
+    const fell = r.events.filter((e) => e.kind === 'boxed'), back = r.events.filter((e) => e.kind === 'retry')
+    const waits = tries.map((v, i) => (fell[i]?.t ?? Infinity) - v.t), warned = fell.map((e, i) => e.t - (r.prompts.find((p) => p.t < e.t && p.t > tries[i]?.t && /Cops closing in/.test(p.says[0]))?.t ?? e.t))
+    check(tries.length === 3 && waits.every((s) => s <= STALLED_S + PINNED_S + 2), `one who ${name} in a pile on the ramp, the cruisers held off by it, is caught each time (${waits.map((s) => s.toFixed(0)).join(', ')} s after it shut)`)
+    check(warned.length === 3 && warned.every((s) => s >= 3), `with "Cops closing in" on screen first (${warned.map((s) => s.toFixed(1)).join(', ')} s before)`)
+    check(back.length === 3 && back.every((k, i) => k.note === 'ramp' && k.t - fell[i].t <= 3) && left.every((k) => k === 0), `and each retry is at the ramp within 3 s, with nothing of the last try on the road (${left.join(', ')} wrecks)`)
+    check(!!has(r, 'clear') && r.events.filter((e) => e.kind === 'downtown').length === 1, `the fourth goes by and on to a clean escape (${r.events.at(-1).kind} at ${r.samples.at(-1).m.toFixed(0)} m)`)
   }
   // Every beat a run can go back to is clear of what stands there.
   check(BEATS.every((b) => GATES.every((g) => g.at < b.at || g.at - b.at > 120)), 'no beat starts within three seconds of a barricade')

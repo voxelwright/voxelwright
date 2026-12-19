@@ -3,7 +3,7 @@ import { buildingQuery } from '../../../engine/test/style-c-anchors.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { startOpening, afterOpening } from '../places/sf/intro/opening.ts'
-import { BARRIER_M, BOOST_CALL_MS, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, PINNED_S, TORO, bridgeBarricade, downtownRoute, exitMarker, seesCar } from '../places/sf/intro/act-zero.ts'
+import { BARRIER_M, BOOST_CALL_MS, BayRun, CLEAR_S, FORK_M, OPENING_M, OPENING_SPEED, PINNED_S, STALLED_S, TORO, bridgeBarricade, downtownRoute, exitMarker, seesCar } from '../places/sf/intro/act-zero.ts'
 import { LOOSE } from '../../../engine/page/racing/pursuit-breakers.ts'
 import { M } from '../places/sf/intro/chase.ts'
 import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIFT } from '../../../engine/page/hero-livery.ts'
@@ -82,8 +82,8 @@ test('sight respects the car heading, range, other decks and walls that open', (
 })
 
 const frame = { onAir: false, downtown: false, seen: true, nearest: 28, speed: 24, boosted: false, wreck: false }
-function play() {
-  const cues = [], run = new BayRun(kind => cues.push(kind))
+function play(from) {
+  const cues = [], run = new BayRun(kind => cues.push(kind), from)
   const step = (frames, patch = {}) => { for (let i = 0; i < frames; i++) run.tick(0.1, { ...frame, ...patch }) }
   return { run, cues, step }
 }
@@ -226,13 +226,27 @@ test('a car kept to one spot by the police is caught even while it shuffles, and
   const stuck = play(), warned = shuffle(stuck.run, stuck.step, 60)
   assert.equal(stuck.run.failure, 'boxed')
   assert.ok(warned !== null && warned >= 8, `warned at ${warned} s: time to get out first`)
-  // Getting away from the spot answers it, and so does a spot no cruiser is near or can see.
+  // Getting away from the spot answers it.
   const away = play()
   shuffle(away.run, away.step, 14)
   assert.ok(away.run.pinned > 0 && away.run.failure === null)
   away.step(1, { speed: 12, nearest: 7, seen: true, at: [5040, 6000] })
   assert.equal(away.run.pinned, 0)
-  for (const frame of [{ nearest: 60 }, { seen: false }]) { const free = play(); shuffle(free.run, free.step, 60, frame); assert.notEqual(free.run.failure, 'boxed') }
+  // With the cruisers held off or their view blocked it takes longer, and while there is nowhere to hide it still ends: in
+  // the city a car stood between two wrecks on the ramp for a minute, with nothing said and no way on.
+  for (const frame of [{ nearest: 60 }, { nearest: Infinity, seen: false }]) {
+    const kept = play(), told = shuffle(kept.run, kept.step, 60, frame)
+    assert.equal(kept.run.failure, 'boxed')
+    assert.ok(told >= STALLED_S && told <= STALLED_S + 1.2, `warned at ${told} s: long enough to back out and go round`)
+    const out = play()
+    shuffle(out.run, out.step, STALLED_S + PINNED_S - 1, frame)
+    out.step(1, { speed: 8, at: [5040, 6000], ...frame })
+    assert.ok(out.run.failure === null && out.run.pinned === 0, 'driving off in that time answers it')
+    // Once hiding is the way out, a spot no cruiser is near or can see is where to be.
+    const hiding = play('hide')
+    shuffle(hiding.run, hiding.step, 60, frame)
+    assert.equal(hiding.run.failure, null)
+  }
   // A slow but steady drive is no shuffle.
   const slow = play()
   for (let i = 0; i < 600; i++) slow.step(1, { speed: 4, nearest: 7, seen: true, at: [5000 + i * 0.4, 6000] })

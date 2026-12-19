@@ -8,6 +8,9 @@
 //                 starter, cars and money must survive)
 //     --jam       a diagnosis, not a way through: puts the car where it lodged at the alley's corner as hiding begins, and
 //                 asks that the driver gets out of it with the run as it was
+//     --pileup    a focused repro, not a way through: from the ramp, struck cars shut the one lane off it in front of the
+//                 car and behind. One try stands there, one swaps gas and reverse, and the third drives as it can. Each is
+//                 caught with a warning or gets out, no retry finds a struck car on the road, and the run goes on past Fremont
 //     --chase     stops at the clean escape        --query 'a=1&b=2'  more of the page's own options
 //     --shots     a still at each stage      --film  the whole run as a film, <out>/film.mp4 (for a viewer; costs frames)
 //
@@ -41,6 +44,8 @@ const UNMADE_S = 1
 const BEAT_M = 15, HIDE_M = 45
 /** The least time between the first warning on screen and the police stopping the car (seconds). */
 const WARN_S = 2
+/** The pile-up: where the run is put (the ramp's beat), where the car is when the lane is shut, and where that is (metres). */
+const PILE = { from: 3850, lay: 3905, at: 4000 }
 /** The alley's corner, where a Toro lodged in the solver's bench (cells, and the way it faced). */
 const JAM = { x: 529283, z: 673571, facing: -165 * Math.PI / 180 }
 /** The streets the driver picks after the ramp (metres): Fremont, left on Mission, Ecker's alley, Stevenson, out on Second. */
@@ -74,7 +79,7 @@ const failures = [], passed = []
 const check = (ok, what) => { (ok ? passed : failures).push(what); console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`) }
 
 let wheel = null
-const record = { mode: ['mess', 'bail', 'replay', 'jam'].filter(has).join('+') || 'first', quality: arg('quality', ''), hits: [], unstuck: [] }
+const record = { mode: ['mess', 'bail', 'replay', 'jam', 'pileup'].filter(has).join('+') || 'first', quality: arg('quality', ''), hits: [], unstuck: [] }
 const save = async () => {
   // (The reload in North Beach starts a new page with none: what was read before it stands.)
   const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
@@ -216,6 +221,57 @@ try {
     record.bail = { left, tumbled: tumble.length && (tumble.at(-1).t - tumble[0].t) / 1000, after, frames: frames.filter((_, i) => i % 6 === 0) }
     check(!wrong.length, wrong.join('; ') || `for 3 s after the retry the driver is at the wheel of a new car (${left.id}, then ${after.car}) with nothing of the tumble left, and the view is at most ${after.away.toFixed(1)} m from it in ${after.frames} frames`)
   }
+  if (has('pileup')) {
+    const laid = [], on = { s: 0, right: 0, d: 0, i: 1 }
+    /** The struck cars on the ramp and its foot, whoever struck them: metres along the route. */
+    const struck = async () => (await page.evaluate(() => engine.alive.things.filter((o) => { const c = o.alive && o !== engine.alive.riding && engine.street.carOfThing(o.id); return c && !c.emergency }).map((o) => engine.alive.where(o)?.at).filter(Boolean)))
+      .map(([x, y, z]) => { route.project(x, z, route.nearest(x, z), on); return { m: on.s / 10, d: on.d } }).filter((c) => c.d < 60 && c.m > PILE.from - 60).map((c) => Math.round(c.m))
+    /** A row of struck cars across the ramp at `m` metres: true once they stand there. */
+    const shut = (m) => {
+      const p = route.spot(m * 10), at = [-21, 1, 23].map((off) => [p.x - p.dz * off, p.z + p.dx * off])
+      return page.evaluate(async ({ at, heading, layer }) => {
+        const e = engine, model = ['hoshi_wrt', 'coupe', 'suv'].find((id) => e.street.hasModel(id)), from = e.alive.where(e.alive.riding).at[1]
+        const made = at.map(([x, z]) => { let y = Math.round(from) + 25; while (y > from - 80 && !(e.kind(Math.round(x), y - 1, Math.round(z)) & 15)) y--; return e.street.spawnDriven({ at: [x, y, z], heading, model, speed: 0 }) })
+        const things = await Promise.all(made.map((c) => c?.body ?? null))
+        made.forEach((c, i) => { if (things[i]) e.street.release(c.id) })
+        return things.filter(Boolean).map((t) => t.id)
+      }, { at, heading: Math.atan2(p.dz, p.dx), layer: p.layer })
+    }
+    await page.evaluate((m) => engine.intro.jump(m, 'chase'), PILE.from)
+    await wait(() => engine.intro.events.some((e) => e.kind === 'jump'), 60_000)
+    record.pileup = { laid }
+    for (const act of ['still', 'rock', null]) {
+      await wait((m) => engine.intro.state === 'chase' && engine.intro.metres > m, 30_000, PILE.lay)
+      const t = { act, ahead: await shut(PILE.at) }
+      laid.push(t)
+      if (act) await wheel.act('still')
+      await wait(() => engine.alive.telemetry.kmh < 8, 20_000)
+      t.stood = await page.evaluate(() => ({ t: performance.now(), m: engine.intro.metres, retries: engine.intro.events.filter((e) => e.kind === 'retry').length }))
+      // Behind it too, past whatever police car is there already.
+      const clear = await page.evaluate(() => { const at = engine.alive.where(engine.alive.riding).at; return engine.alive.things.filter((o) => o.alive && o !== engine.alive.riding).map((o) => engine.alive.where(o)?.at).filter(Boolean).map((p) => Math.hypot(p[0] - at[0], p[2] - at[2])) })
+      let back = 7.5
+      while (back < 30 && clear.some((d) => Math.abs(d / 10 - back) < 5)) back += 1
+      t.behind = await shut(t.stood.m - back)
+      t.struck = await struck()
+      if (act) await wheel.act(act)
+      const fell = await wait((was) => engine.intro.state === 'chase' && engine.intro.metres > 0 && (globalThis.__seen.some((e) => e.kind === 'downtown') || globalThis.__seen.some((e) => ['boxed', 'wreck'].includes(e.kind) && e.wall > was)), 60_000, t.stood.t).then(() => true, () => false)
+      const last = await page.evaluate((was) => globalThis.__seen.find((e) => ['boxed', 'wreck', 'downtown'].includes(e.kind) && e.wall > was), t.stood.t)
+      await wheel.act(null)
+      const who = act === 'still' ? 'one who stands in the pile-up' : act ? 'one who swaps gas and reverse in it' : 'one who drives as they can'
+      check(fell && !!last, `${who} is not left there (${last ? `${last.kind} after ${((last.wall - t.stood.t) / 1000).toFixed(1)} s` : 'nothing in 60 s'}, struck cars at ${t.struck} m)`)
+      if (!last) throw new Error(`${who}: nothing in 60 s`)
+      t.end = last
+      if (last.kind === 'downtown') break
+      const warned = (await wheel.prompts()).findLast((p) => p.t < last.wall && /Cops closing in|Cruiser on your|Shake them off|Boxing you in/.test(p.text.join(' ')))
+      check(!!warned && last.wall - warned.t >= WARN_S * 1000 && warned.t > t.stood.t - 10_000, `warned ${warned ? ((last.wall - warned.t) / 1000).toFixed(1) : 'never'} s before ("${warned?.text.join(' · ')}")`)
+      await recovered(['boxed', 'wreck'])
+      t.after = await struck()
+      check(t.after.length === 0, `no struck car is left on the ramp after the retry (${t.after.length ? t.after + ' m' : 'it was ' + t.struck.length})`)
+    }
+    const by = await page.evaluate(() => performance.now())
+    await road((s) => ['hide', 'garage'].includes(s.scene) || s.state === 'escaped', 90, 'off the ramp and through Fremont')
+    check(true, `off the ramp, the boost on Fremont and hiding ${((await page.evaluate(() => performance.now()) - by) / 1000).toFixed(0)} s after the last of them, with normal traffic`)
+  }
   if (has('jam')) {
     await road((s, k) => k.includes('hide'), 300, 'hiding')
     const before = await page.evaluate((jam) => {
@@ -235,11 +291,11 @@ try {
   await shot('escape')
   const seen = await page.evaluate(() => globalThis.__seen), list = seen.map((e) => e.kind)
   const retries = list.filter((k) => k === 'retry').length
-  check(retries <= (has('mess') || has('bail') ? 3 : 2), `${retries} retries on the way to the escape`)
+  check(retries <= (has('pileup') ? 4 : has('mess') || has('bail') ? 3 : 2), `${retries} retries on the way to the escape`)
   // (Who answers nothing is never told of the boost: the chase goes on without it.)
-  for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
+  if (!has('pileup')) for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
   const gates = new Set(seen.filter((e) => e.kind === 'gate').map((e) => e.note))
-  check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
+  if (!has('pileup')) check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
   const from = list.lastIndexOf('retry') + 1, shoved = wheel.log.filter((l) => l.touch).map((l) => [l.t / 1000, l.t / 1000])
   // After a retry, from the moment the car was the player's again.
   const played = from ? [{ ...seen[from - 1], kind: 'handover' }, ...seen.slice(from)] : seen

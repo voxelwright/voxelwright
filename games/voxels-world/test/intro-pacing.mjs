@@ -55,7 +55,8 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
     const me = { slow: 0, waited: 0, backTill: 0, backs: 0, backAt: null }, backs = []
     for (let t = 0; t < seconds * 1000; t += 20) {
       const ms = backsOff(me, { t: 60_000 + t, dt: 0.02, v: 0, want: 170, patience: 15, behind: 250, x: 0, z: 0, ...o })
-      if (ms) { me.backTill = 60_000 + t + ms; backs.push({ t: t / 1000, ms }) }
+      if (ms > 0) me.backTill = 60_000 + t + ms
+      if (ms) backs.push({ t: t / 1000, ms })
     }
     return backs
   }
@@ -64,7 +65,7 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(stand({ want: 0, patience: 1.4 }, 3).length === 1, 'with the police behind it does not wait')
   const held = stand({}, 12)
   check(held[0]?.t < 1.6 && held[1].ms > held[0].ms, 'on the gas and held it backs off at once, further the second time')
-  check(!stand({ behind: 5 }, 12).length, 'it does not back into the car behind')
+  check(stand({ behind: 5 }, 12).every((b) => b.ms === -1) && stand({ behind: 5, want: 0, patience: 1.4 }, 3).length > 0 && !stand({ behind: 5, want: 0 }, 14).length, 'it does not back into the car behind: hemmed in it leans on the one ahead, and in a queue it waits')
   check(stand({ behind: 20 }, 3)[0].ms < 800, 'and goes no further back than there is road')
   const road = (c, o = {}) => roadTo({ right: 0, v: 0, ...c }, { gap: 15, v: 0, right: 0, o: 0, room: 26, ...o })
   check(road({}) === 15 && road({}, { o: 40 }) === 15, 'a car standing close ahead is in the way, on every line')

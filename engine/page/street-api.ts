@@ -717,6 +717,11 @@ export interface Street {
   racerGrid(at: readonly [number, number], heading: number, n: number): { slots: GridSlot[]; against: boolean } | null
   holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
   holdLine(line: ArrayLike<number> | null, layers?: ArrayLike<number>): readonly string[]
+  /**
+   * The street as it was, for a mission's beat that starts again: every struck car goes (never the one being driven), and
+   * with a line so does the traffic standing on its roads. In sight or not, so only at a cut. Returns how many went.
+   */
+  restage(line: ArrayLike<number> | null, layers?: ArrayLike<number>): number
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
   pace(carId: number, cellsPerSecond: number | null): boolean
   setSiren(carId: number, active: boolean): boolean

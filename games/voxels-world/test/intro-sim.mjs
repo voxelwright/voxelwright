@@ -30,9 +30,10 @@ const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673
  * what a player can see: the prompt, the car's own place and speed, and the cruisers. `hidden(car)` is when the town's
  * walls are between the car and the police. Ends at `until(sim)` or after `most` seconds. `refuse(sim)` is when the street
  * has no room for another police car, and `mend` how many seconds the solver takes to tell the page a car is whole again.
+ * `sim.wreck(m, right)` leaves a struck car on the route: it stands there, for the player and the police, until the street is restaged.
  */
 export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, mend = 0, most = 150, opening = {}, seconds = DT } = {}) {
-  const route = downtownRoute(), things = new Map(), removed = []
+  const route = downtownRoute(), things = new Map(), removed = [], wrecks = []
   const way = new Route({ points: [...route.line, ...TOWN.slice(1).flat()], spans: [0, 5, 2] })
   let ids = 1, t = 0, prompt = ['', ''], boost = false
   const prompts = [], lines = []
@@ -44,6 +45,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
     spawnDriven: (o) => { if (refuse(sim)) return null; const c = thing(o.at[0], o.at[2], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, body: Promise.resolve(c) } },
     drive: async (id) => things.get(id) ?? null,
     release: () => true, pace: () => true, holdGrid: () => [], holdLine: () => ['deck'], hitCar: () => true,
+    restage: () => wrecks.splice(0).length,
     remove: (id) => { removed.push(id); const c = things.get(id); if (c) c.alive = false; return things.delete(id) },
     where: (id, out) => { const c = things.get(id); if (!c) return false; out[0] = c.x; out[1] = 600; out[2] = c.z; out[3] = c.heading; out[4] = c.v; return true },
   }
@@ -77,7 +79,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
   }
   introFeature.init(init)
   const samples = []
-  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, samples, get made() { return made }, finish() { delivered = true } }
+  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, samples, get made() { return made }, finish() { delivered = true }, wrecks, wreck(m, right) { const q = way.spot(m * 10); wrecks.push({ ...thing(q.x - q.dz * right, q.z + q.dx * right, Math.atan2(q.dz, q.dx), 0), s: m * 10, right }) } }
   const out = { s: 0, right: 0, d: 0, i: 1 }
   const spotOn = (p, x, z) => { p.way.project(x, z, p.near || p.way.nearest(x, z), out); p.near = out.i; return { s: out.s, right: out.right } }
   while (t < most && !until(sim)) {
@@ -92,7 +94,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       const v = told.speed * 10, side = 35 * seconds
       car.v += Math.max(-BRAKE * seconds, Math.min((boost ? 130 : 70) * seconds, v - car.v))
       // Steering needs speed: a car standing still does not move across the road.
-      const shift = Math.min(side, car.v * seconds * 0.3)
+      const shift = Math.min(side, Math.abs(car.v) * seconds * 0.3)
       car.right += Math.max(-shift, Math.min(shift, (told.right ?? car.right) - car.right))
       car.s += car.v * seconds
       for (const c of things.values()) {
@@ -102,6 +104,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
         let want = p.speed
         if (p.follow) { const k = { near: 0, way: p.way }, lead = spotOn(k, car.x, car.z), e = lead.s - p.follow.gap - (on.s + 15); want = Math.max(0, Math.min(p.speed, p.follow.lead.v + Math.max(-200, Math.min(250, 1.2 * e)))) }
         if (on.s > p.way.length - 10) want = 0
+        if (wrecks.some((k) => k.s > on.s && k.s - on.s < LONG + 40 && Math.abs(k.right - on.right) < WIDE)) want = c.v = 0
         c.v += Math.max(-BRAKE * seconds, Math.min(PULL * seconds, want - c.v))
         const r = on.right + Math.max(-SHIFT * seconds, Math.min(SHIFT * seconds, p.offset - on.right)), q = p.way.spot(on.s + c.v * seconds, p.near)
         c.x = q.x - q.dz * r; c.z = q.z + q.dx * r; c.heading = Math.atan2(q.dz, q.dx); c.state.speed = c.v
@@ -109,10 +112,12 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       const pose = () => { const q = way.spot(car.s); car.x = q.x - q.dz * car.right; car.z = q.z + q.dx * car.right; car.heading = Math.atan2(q.dz, q.dx) }
       pose()
       // Cars are solid: one ahead holds the car to its own speed, one beside pushes it across and is pushed.
-      for (const c of things.values()) {
+      for (const c of [...things.values(), ...wrecks]) {
         const dx = c.x - car.x, dz = c.z - car.z, h = car.heading, ahead = dx * Math.cos(h) + dz * Math.sin(h), aside = -dx * Math.sin(h) + dz * Math.cos(h)
         if (Math.abs(ahead) >= LONG || Math.abs(aside) >= WIDE) continue
         if (ahead > 24 && Math.abs(aside) < WIDE - 4) { car.v = Math.min(car.v, c.v); car.s -= LONG - ahead }
+        // A struck car gives way to nobody: backed into, or brushed, it stays where it is.
+        else if (wrecks.includes(c)) { if (ahead < -24 && Math.abs(aside) < WIDE - 4) { car.v = Math.max(car.v, 0); car.s += LONG + ahead } else car.right -= (Math.sign(aside) || 1) * (WIDE - Math.abs(aside)) }
         else if (Math.abs(ahead) <= 30) { const o = (WIDE - Math.abs(aside)) / 2, k = Math.sign(aside) || 1; car.right -= k * o; c.x += -Math.sin(h) * k * o; c.z += Math.cos(h) * k * o }
       }
       if (car.s < route.length) car.right = Math.max(10 - half, Math.min(half - 10, car.right))

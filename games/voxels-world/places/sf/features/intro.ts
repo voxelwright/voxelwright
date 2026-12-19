@@ -20,7 +20,7 @@ import { introPlant } from '../intro/plant.ts'
 import { chaseRoadName } from '../intro/road-name.ts'
 import { BLOCK_NEAR_M, BLOCK_STAGE_M, CITY_COP_MS, FOLLOW_M, HANDOVER_M, LOST_S, M, PACK, PACK_TOP, POLICE_LIVERY, LANE, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes } from '../intro/chase.ts'
 
-export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar'>
+export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'restage' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar'>
 
 export interface IntroInit {
   opening?: {
@@ -371,6 +371,10 @@ function again(init: IntroInit, street: IntroStreet | null): void {
   mendedAt = clock
   init.alive.race.keep = true
   clearPack(street)
+  // What the last try struck, and the queue behind it, would stand across the one lane off the ramp in every try after.
+  const ahead = to.s >= 0 ? route.stretch(to.s - 110 * M, route.length) : null
+  const gone = street?.restage(ahead && [...ahead.line, ...straight], ahead ? [...ahead.layers, 0, 0, 0, 0] : undefined)
+  if (gone) log('cleared', `${gone}`)
   if (to.s >= 0) {
     fix.i = route.nearest(to.x, to.z)
     putK3(to.s, to.speed)

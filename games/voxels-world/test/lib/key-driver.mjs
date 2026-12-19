@@ -43,7 +43,7 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
   const rampEnd = chase.at[spans.at(-3) ?? 0]
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
-    slow: 0, waited: 0, backTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
+    slow: 0, waited: 0, backTill: 0, pushTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, act: null, prompts: [], stillMost: 0, stillFrom: 0,
     offered: 0, roundTill: 0, round: 0, unstuck: [], reversed: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
@@ -98,6 +98,8 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
     if (!w || !run || !['chase', 'escaped'].includes(run.state)) return { keys: [], idle: run?.state ?? 'none', text, t }
     const [x, y, z] = w.at, fx = w.front[0], fz = w.front[2], fl = Math.hypot(fx, fz) || 1, hx = fx / fl, hz = fz / fl
     const v = (e.alive.telemetry?.kmh ?? 0) / 3.6 * 10, scene = run.scene
+    // Someone who has given up, or who does one thing over and over, whatever is round them.
+    if (me.act) return { t: Math.round(t), keys: me.act === 'still' ? (v > 12 ? ['s'] : []) : Math.floor(t / 1500) % 2 ? ['s'] : ['w'], act: me.act, scene, state: run.state, text, m: Math.round(run.metres), at: [Math.round(x), Math.round(z)], v: Math.round(v) / 10 }
     // The streets: the player's own choice in the chase, the GPS line to Mack's after it.
     const r = scene === 'garage' ? e.map?.route : null
     if (r?.routed && me.gps !== r.points) {
@@ -173,7 +175,8 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
         // The car as it will be when we get there, at the speed each has now.
         const gap = c.s - c.long - HALF
         if (c.s + c.long < -HALF) continue
-        const room = c.wide + WIDE + 5
+        // (One beside us has only to clear: daylight is for the ones ahead.)
+        const room = c.wide + WIDE + (gap < 0 ? 0 : 5)
         // One alongside now is a wall to whatever lies beyond it.
         if (Math.abs(c.s) < c.long + HALF && Math.sign(c.right - on.right) === Math.sign(o - on.right) && Math.abs(o - on.right) > Math.max(0, Math.abs(c.right - on.right) - room)) { free = 0; by = c; continue }
         const left = roadTo(c, { gap, v, right: on.right, o, room })
@@ -221,7 +224,10 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
     if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
     if (!me.passive && !(said.hide && scene === 'hide')) {
       const back = backsOff(me, { t, dt, v, want, patience: scene === 'garage' && best.by?.wait !== 'struck' ? 15 : 1.4, behind: v > 15 ? 0 : clearBehind(), x, z })
-      if (back) {
+      // Between two wrecks with no room behind, a person leans on the gas: the one ahead gives, or the game offers Unstuck.
+      // (Not a driver in a queue: that one is waited for.)
+      if (back < 0 && (scene !== 'garage' || best.by?.wall || best.by?.wait === 'struck')) me.pushTill = t + 4000
+      if (back > 0) {
         // Round what is in the way, if there is a way: the line to take is picked before backing, so that the nose comes out pointing at it.
         const c = best.by && !best.by.wall ? best.by : null, all = []
         for (let o = -Math.floor(out / 8) * 8; o <= out; o += 8) all.push(o)
@@ -233,14 +239,14 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
         me.reversed.push({ t: Math.round(t), ms: Math.round(back), want: Math.round(want), round, by: best.by && { wall: best.by.wall, v: best.by.v, wait: best.by.wait, s: Math.round(best.by.s) } })
       }
     }
-    const backing = t < me.backTill
+    const backing = t < me.backTill, pushing = !backing && t < me.pushTill
     if (me.stillFrom && t - me.stillFrom > 8000 && me.jammed !== me.stillFrom) { me.jammed = me.stillFrom; me.jams.push({ scene, state: run.state, ...jam(e, car, w, t) }) }
 
     // The game's own way out of a jam, taken as a player would: read it for a second, then press the key it names.
     const offer = document.querySelector('#recovery-prompt'), offering = offer && !offer.hidden && /^Stuck\? Press/.test(offer.textContent.trim())
     if (!offering) me.offered = 0; else me.offered ||= t
     if (!me.passive && me.offered && t - me.offered > 1000) {
-      me.offered = 0
+      me.offered = me.pushTill = 0
       me.unstuck.push({ t: Math.round(t), at: [Math.round(x), Math.round(z)], scene, state: run.state })
       return { t: Math.round(t), keys: ['Backslash'], scene, state: run.state, text, m: Math.round(run.metres), at: [Math.round(x), Math.round(z)], v: Math.round(v) / 10, unstuck: true }
     }
@@ -259,13 +265,14 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
     const keys = []
     if (turn > 0) keys.push('d'); else if (turn < 0) keys.push('a')
     if (backing) keys.push('s')
+    else if (pushing && v < 60) keys.push('w')
     // Coasting down to a speed is for the open road: for a stop it carried the car over the line.
     else if (v > want + (want > 120 ? 45 : 12)) keys.push('s')
     else if (v < want) keys.push('w')
     if (said.boost && !backing) keys.push('Shift')
     return {
       t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
-      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, pushing, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
     }
   }
   globalThis.__player = { me, decide }
@@ -310,6 +317,8 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
     jams: () => page.evaluate(() => globalThis.__player.me.jams),
     /** From now on it holds the gas and its lane and answers nothing (or answers again). */
     ignore: (yes) => page.evaluate((yes) => { globalThis.__player.me.passive = yes }, yes),
+    /** From now on it only stands ('still') or swaps the gas and reverse ('rock'); null: it drives again. */
+    act: (kind) => page.evaluate((kind) => { globalThis.__player.me.act = kind }, kind),
     async letGo() {
       on = false
       await driving
