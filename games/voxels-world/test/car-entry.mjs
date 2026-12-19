@@ -1927,6 +1927,16 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
   const [px, , pz] = sample.placeLocal(anc.doorStandLocal)
   const post = createCarEntryController({ solidAt: (x, y, z) => Math.hypot(x - px, z - pz) < 1.5 })
   assert.deepEqual([0, 14].map(ahead => post.exitRolls(rolling, () => 40, ahead)), [false, true])
+  // Down a 20% hill the stopping place is lower by the hill, not a drop. (The same post beside the door now.)
+  for (const pitch of [-Math.atan(0.2), Math.atan(0.2)]) {
+    const hill = makeMockTarget({ speed: 80, pitch }), at = hill.sample()
+    const [sx, sy, sz] = at.placeLocal(anc.doorStandLocal), nose = rotateQuat(at.rot, anc.frontLocal), flat = Math.hypot(nose[0], nose[2])
+    const ground = (x, z) => sy + ((x - sx) * nose[0] + (z - sz) * nose[2]) / flat * (nose[1] / flat)
+    const beside = createCarEntryController({ solidAt: (x, y, z) => Math.hypot(x - sx, z - sz) < 1.5 })
+    assert.ok(Math.abs(nose[1] / flat) > 0.19, 'the hill is a hill')
+    assert.deepEqual([0, 25.6].map(ahead => beside.exitRolls(hill, ground, ahead)), [false, true], `on a ${pitch < 0 ? 'down' : 'up'}hill`)
+    assert.equal(beside.exitRolls(hill, (x, z) => ground(x, z) - (Math.hypot(x - sx, z - sz) > 15 ? 12 : 0), 25.6), false, 'a drop there is still a drop')
+  }
   ok('#1405 a car to be stopped first is told from one with nowhere to get out, now or where it will stand')
 }
 {

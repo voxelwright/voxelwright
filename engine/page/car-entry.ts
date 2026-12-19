@@ -700,7 +700,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     const up = rotateQuat(pose.rot, [0, 1, 0])
     // Standing outside the driver's left door (-r), facing INTO the vehicle (+r):
     const doorFaceYaw = Math.atan2(rx, -rz)
-    return { fx, fz, rx, rz, upY: up[1], doorFaceYaw }
+    return { fx, fz, rx, rz, upY: up[1], rise: fwd3[1] / fwdLen, doorFaceYaw }
   }
 
   const setSafeExterior = (x: number, y: number, z: number): void => {
@@ -852,10 +852,10 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return Math.abs(y - point[1]) <= EXIT_MAX_HEIGHT_CHANGE_CELLS ? y : NaN
   }
 
-  /** Where the driver's feet land, `ahead` cells further along the car's nose, or null: the whole landing and the path from the sill must be clear. */
+  /** Where the driver's feet land, `ahead` cells further along the car's nose and the grade it is on, or null: the whole landing and the path from the sill must be clear. */
   const landing = (anc: CarEntryAnchors, sample: CarEntryTargetPose, groundAt: NonNullable<CarEntryStepInput['groundAt']>, ahead = 0): Point | null => {
     const basis = worldBasis(sample, anc)
-    const there = (local: readonly [number, number, number]): Point => { const p = sample.placeLocal(local); return [p[0] + basis.fx * ahead, p[1], p[2] + basis.fz * ahead] }
+    const there = (local: readonly [number, number, number]): Point => { const p = sample.placeLocal(local); return [p[0] + basis.fx * ahead, p[1] + basis.rise * ahead, p[2] + basis.fz * ahead] }
     const stand = there(anc.doorStandLocal), sill = there(anc.thresholdLocal)
     const [x, , z] = stand, y = exitHeight(groundAt, stand)
     if (!Number.isFinite(y) || !Number.isFinite(exitHeight(groundAt, sill))) return null

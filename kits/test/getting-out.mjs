@@ -160,7 +160,7 @@ for (const fps of [30, 60]) {
     const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
     const sys = living({
       body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
-      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name !== 'mounted') return () => {}; is.key = layer.key; return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
+      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name === 'beside') is.beside = layer.key; if (layer.name !== 'mounted') return () => {}; is.key = layer.key; return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
       send: (ask) => {
         if (ask.drive) is.drives.push(ask.drive)
         if (!ask.spawn) return
@@ -220,6 +220,15 @@ for (const fps of [30, 60]) {
   // (A key held down comes again and again by itself: that is one wish, not a second.)
   const leant = await out('F held down is asked once: the car is still stopped for it', { refuses: true }, (is) => is.key('KeyF', { repeat: true }), 250)
   check(leant.frames > 200, 'and its repeats never throw the driver out of the rolling car')
+  {
+    const { is, sys, thing } = await wheel()
+    is.key('KeyF')
+    for (let i = 0; i < 10; i++) sys.frame(1 / 60)
+    const afoot = sys.riding === null, took = is.beside?.('KeyF', { repeat: true })
+    check(afoot && took === true && sys.riding === null, 'nor do they put the driver back in, beside the car with F still down')
+    is.beside?.('KeyF', {})
+    check(sys.riding === thing, 'the next press does')
+  }
   const crest = await out('over a crest while braking, the driver is let go of in the air', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = n < 12 ? 4 : 0 }, 30)
   check(crest.frames > 12, 'but not before it')
   const kerb = await out('a hop off a kerb is no flight', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = n > 10 && n < 16 ? 0 : 4 }, 250)

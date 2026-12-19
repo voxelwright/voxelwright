@@ -397,7 +397,7 @@ export function living(o: LivingOptions): Living {
     mount(thing, { byPlayer: true })
   }
   const reach = (thing: Thing | null) => {
-    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding) return false; enterThing(ls.near); return true } })
+    if (thing && !ls.beside) ls.beside = o.input.push({ name: 'beside', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code) || !ls.near || ls.riding) return false; if (!e?.repeat) enterThing(ls.near); return true } })
     else if (!thing && ls.beside) { ls.beside(); ls.beside = null }
     if (thing === ls.reached) return
     ls.reached = thing

@@ -507,7 +507,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
     tc.cue = car
     offerEnter('take', { verb: source === 'parked' ? 'drive' : 'take', name: carName(car.model, car.paint), enter: takeIt })
-    tc.beside = tc.o.input.push({ name: 'take', keepHeld: true, key: (code) => { if (!actions.matches('vehicle', code)) return false; takeIt(); return true } })
+    tc.beside = tc.o.input.push({ name: 'take', keepHeld: true, key: (code, e) => { if (!actions.matches('vehicle', code)) return false; if (!e?.repeat) takeIt(); return true } })
   }
 
   // ── Reactive driving: crash waking, horn reactions & near-miss detection ──
