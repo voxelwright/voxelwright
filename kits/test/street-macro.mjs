@@ -250,6 +250,28 @@ console.log('3. City routes followed on the pilot roads')
   }
   check(trials >= 25 && arrived + frontier === trials && arrived >= trials * 0.6, `routed cars reach their goal junction on streamed roads (${arrived}/${trials}; ${frontier} left the pilot's roads)`)
 
+  // The street asks for the road after a junction as a car crosses into it, and may then refuse that step: the body in the way
+  // is still there. Taken back, the plan is what it was, also where the question made it plan anew.
+  let asked = 0, same = 0
+  for (let k = 0; k < 400 && asked < 40; k++) {
+    const a = coreEdges[Math.floor(rnd() * coreEdges.length)], b = coreEdges[Math.floor(rnd() * coreEdges.length)]
+    let road = roads.get(router.entryKey(a))
+    router.pointAt(b, 0.9)
+    const car = macro.plan(undefined, k, road, router.nearX, router.nearZ, 'commuter', 0)
+    if (!car || car.rival.length < 4) continue
+    while (road && router.junctionOf(road.b) < 0) road = macro.next(car, road, 5000, 'car', '')
+    if (!road) continue
+    asked++
+    if (asked % 2) macro.detoured(car)
+    const state = () => JSON.stringify([car.arrived, { ...car.rival, route: [...car.rival.route] }])
+    const before = state()
+    macro.keep(car)
+    const first = macro.next(car, road, 9000, 'car', '')?.key, moved = state() !== before
+    macro.undo(car)
+    if (moved && state() === before && macro.next(car, road, 9000, 'car', '')?.key === first) same++
+  }
+  check(asked >= 25 && same === asked, `a step the street refuses is taken back: the plan is as it was and gives the same road again (${same}/${asked})`)
+
   // An escape: the route's next road is not in the arriving road's own list (here: dropped from it).
   let escaped = 0, closedFallback = 0, blockedDetour = 0, tried = 0
   for (const r of roads.values()) {

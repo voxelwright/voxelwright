@@ -222,10 +222,10 @@ export interface TrafficShared {
   prevRouteScratch: { piece: BusPiece; i: number; served: number; dwell: number | undefined }
   prevPoseScratch: {
     x: number; z: number; y: number; heading: number; pitch: number; roll: number | undefined
-    s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined
+    s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined; fromLane: number | undefined
     laneShift: number; overtakeShift: number; sirenYieldShift: number
     laneShiftVel: number; overtakeShiftVel: number; sirenYieldVel: number; steerYaw: number
-    route: Car["route"] | undefined
+    route: Car["route"] | undefined; overtake: Car["overtake"]
   }
   aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[]
   liveEntries: { x: number; y: number; z: number; heading: number; hx: number; hz: number; halfL: number; halfW: number; v: number; car?: Car }[]
@@ -275,6 +275,7 @@ export interface TrafficShared {
   asphaltAt: (x: number, z: number) => boolean
   choose: (r: Road, kind?: string) => Road | null
   alongLine: (r: Road, line: ArrayLike<number>) => Road | null
+  exitOf: (c: Car, r: Road) => Road | null
   nextOf: (c: Car, r: Road) => Road | null
   pose: (c: Car, keepGridClean?: boolean) => void
   limit: (r: Road) => number
@@ -443,10 +444,10 @@ export function createTrafficShared(
   const prevRouteScratch = { piece: null as unknown as BusPiece, i: 0, served: 0, dwell: undefined as number | undefined }
   const prevPoseScratch = {
     x: 0, z: 0, y: 0, heading: 0, pitch: 0, roll: 0 as number | undefined,
-    s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined,
+    s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined, fromLane: undefined as number | undefined,
     laneShift: 0, overtakeShift: 0, sirenYieldShift: 0,
     laneShiftVel: 0, overtakeShiftVel: 0, sirenYieldVel: 0, steerYaw: 0,
-    route: undefined as Car["route"] | undefined,
+    route: undefined as Car["route"] | undefined, overtake: undefined as Car["overtake"],
   }
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
   const liveEntries: { x: number; y: number; z: number; heading: number; hx: number; hz: number; halfL: number; halfW: number; v: number; car?: Car }[] = []
@@ -521,7 +522,7 @@ export function createTrafficShared(
     loadJunctions: async () => "off", raceWay: () => 0, raceNode: () => false,
     marshalled: () => false, turning: () => 0, raceMarshal: () => "",
     roadHeld: () => false, civilHeld: () => false, asphaltAt: () => true,
-    choose: () => null, alongLine: () => null, nextOf: () => null, pose: () => {},
+    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,

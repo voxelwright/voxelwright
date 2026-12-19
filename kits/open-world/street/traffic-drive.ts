@@ -20,6 +20,8 @@ import {
   RACE_MARSHAL_WAIT_S,
   TRAFFIC_RETIRE,
   type Car,
+  type Junction,
+  type Road,
   type TrafficObstacle,
 } from './types.ts'
 import {
@@ -44,9 +46,21 @@ import {
   boxGap,
   offLine,
   stepDeepensOverlap,
+  sweptPathNear,
   trafficObstacleGap,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
+
+/** Cells ahead that a car looks for the next crossing, over as many pieces of road as that takes. */
+const APPROACH = 400
+/** Cells between a stopped car's nose and the lanes that cross in front of it, on top of the gap it leaves by itself. */
+const LINE_CLEAR = 4
+/** A vehicle this long does not enter a crossing it cannot leave. Cars do: held back, they starve the short blocks behind them. */
+const LONG_VEHICLE = 80
+/** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
+const STOOD_S = 75
+/** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
+const STANDOFF_S = 4
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -68,6 +82,8 @@ export function createTrafficDrive(tc: TrafficShared) {
     roadsNearPoint,
     junctionOf,
     busyJunction,
+    mouthOf,
+    runInto,
     laneOff,
     lanePoint,
     inLane,
@@ -108,6 +124,136 @@ export function createTrafficDrive(tc: TrafficShared) {
     hide,
     carLampState,
   } = tc.models
+  /** Whether a long vehicle fits on `exit` clear of the crossing, behind what stands or crawls in its lane there. */
+  const roomBeyond = (c: Car, approach: Road, exit: Road, j: Junction): boolean => {
+    const lane = Math.min(c.lane!, exit.lanes - 1), clear = mouthOf(exit, lane, true)
+    const on = exit.len < 200 && exit.next.length === 1 ? roads.get(exit.next[0]) : undefined
+    let tail = Infinity, coming = 0
+    const n = tc.trafficGrid.queryRadius(j.x, j.z, 420, tc.trIdxScratch)
+    for (let k = 0; k < n; k++) {
+      const o = tc.vehicles.records[tc.trIdxScratch[k]]
+      if (!o || o === c || o.kind !== 'traffic' || isEvicted(o.lifecycle) || !o.road || Math.min(o.lane!, exit.lanes - 1) !== lane) continue
+      const at = o.road === exit ? o.s! : on && o.road === on ? exit.len + o.s! : -1
+      if (at >= 0) { if (o.v <= 12) tail = Math.min(tail, at - o.model.long / 2) }
+      else if (o.next === exit && o.road.b === approach.b && o.road.len - o.s! < mouthOf(o.road, o.lane!) + o.model.long / 2) coming += o.model.long + 12
+    }
+    // A wreck or a car that someone left there stops the bus as well as traffic does.
+    along(exit.p, exit.cum, 0, tc.Q)
+    const tx = tc.Q.tx, tz = tc.Q.tz, off = laneOff(exit, lane)
+    for (const b of tc.aliveBoxes) {
+      const dx = b.x - tc.Q.x, dz = b.z - tc.Q.z, at = dx * tx + dz * tz
+      if (at <= 0 || at >= 420 || Math.abs(dz * tx - dx * tz - off) >= 20) continue
+      const deck = bridgeSurfaceAt(exit, b.x, b.z)
+      if (Math.abs(b.y - (deck > -1_000_000 ? deck : feetAt(b.x, b.z))) <= 25) tail = Math.min(tail, at - b.halfL)
+    }
+    return tail - coming > clear + c.model.long + 10
+  }
+
+  /** The road after `r` where no other street joins: the one that does not turn back. */
+  const onward = (r: Road): Road | undefined => {
+    for (const k of r.next) { const n = roads.get(k); if (n && n.b !== r.a) return n }
+    return undefined
+  }
+  /**
+   * Whether a long vehicle would have to stop in the crossing at the end of `last`, `hops` roads on from its own. Where its
+   * line ends there, or a race holds the way its line takes, it settles on a way out that has room (`c.exit`) and keeps to it.
+   */
+  const boxedIn = (c: Car, last: Road, hops: number, j: Junction): boolean => {
+    const R = c.route, known = hops === 0 ? c.next : R ? roads.get(R.piece.keys[R.i + hops + 1] ?? '') : undefined
+    if (known && !tc.civilHeld(c, known)) return !roomBeyond(c, last, known, j)
+    if (hops === 0) return false
+    const way = tc.exitOf(c, last) ?? tc.choose(last, c.model.kind)
+    if (!way) return false
+    c.exit = { from: last.key, to: way.key }
+    if (roomBeyond(c, last, way, j)) return false
+    for (const k of last.next) {
+      const n = roads.get(k)
+      if (!n || n === way || n.b === last.a || n.blocked || tc.civilHeld(c, n) || tc.activeCongested.has(k) || !tc.open(n) || !roomBeyond(c, last, n, j)) continue
+      c.exit.to = k
+      return false
+    }
+    return true
+  }
+
+  // ── Standoffs: cars that each wait for the next, in a circle. Nothing outside it will ever free them. ──
+  /** The car that is to act for the circle `c` waits in, or undefined when what it waits for can move by itself. */
+  const actsFor = (c: Car): Car | undefined => {
+    let first: Car | undefined = c.racer === undefined ? c : undefined
+    for (let o = c.waitsOn, k = 0; o && k < 64; o = o.waitsOn, k++) {
+      if (o === c) return first
+      if (o.v >= 2 || isEvicted(o.lifecycle)) return undefined
+      if (o.racer === undefined && (!first || o.id < first.id)) first = o
+    }
+    return undefined
+  }
+  const racerWaits = (c: Car): boolean => {
+    for (let o = c.waitsOn, k = 0; o && o !== c && k < 64; o = o.waitsOn, k++) if (o.racer !== undefined) return true
+    return false
+  }
+  const partingFrom = (a: Car, b: Car, now: number) =>
+    (a.parting?.car === b && a.parting.until > now) || (b.parting?.car === a && b.parting.until > now)
+  /** The road that runs straight into the start of `r`. */
+  const cameFrom = (r: Road): Road | undefined => {
+    along(r.p, r.cum, 0, tc.Q)
+    const tx = tc.Q.tx, tz = tc.Q.tz
+    let best: Road | undefined, most = 0.8
+    for (const n of roadsTo.get(r.a) ?? []) {
+      if (!n.next.includes(r.key)) continue
+      along(n.p, n.cum, n.len, tc.Q)
+      const dot = tc.Q.tx * tx + tc.Q.tz * tz
+      if (dot > most) { most = dot; best = n }
+    }
+    return best
+  }
+  /** The road a car may back onto from the start of its own. A bus keeps to its line, and a car with a plan to the road it is on. */
+  const backOnto = (c: Car, r: Road, i = c.route?.i): Road | undefined => {
+    if (c.macro) return undefined
+    if (c.route) return i! > 0 ? roads.get(c.route.piece.keys[i! - 1]) : undefined
+    return (r === c.road ? c.prev : undefined) ?? cameFrom(r)
+  }
+  /** Cells behind a car that are clear of people on foot and holes. */
+  const footRoom = (c: Car, hx: number, hz: number): number => {
+    let room = 90
+    const n = tc.obstacleGrid.queryRadius(c.x, c.z, c.model.long / 2 + 100, tc.obIdxScratch)
+    for (let k = 0; k < n; k++) {
+      const ob = tc.obstacles[tc.obIdxScratch[k]]
+      if ((!ob.isPedestrian && !ob.isCrater) || (ob.y !== undefined && Math.abs(ob.y - c.y) > 25)) continue
+      const dx = ob.x - c.x, dz = ob.z - c.z, back = -(dx * hx + dz * hz) + ob.long
+      if (back > 0 && Math.abs(dz * hx - dx * hz) < c.model.wide / 2 + ob.wide + 6) room = Math.min(room, Math.max(0, back - 2 * ob.long - c.model.long / 2))
+    }
+    return room
+  }
+  /** Clear road behind a car. */
+  const roomBehind = (c: Car): number => {
+    const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+    let room = c.s!
+    for (let i = c.route?.i, r = backOnto(c, c.road!, i); r && room < 90; r = backOnto(c, r, i)) { room += r.len; if (i !== undefined) i-- }
+    room = Math.min(room, footRoom(c, hx, hz))
+    const n = tc.liveVehicleGrid.queryRadius(c.x, c.z, 260, tc.lvIdxScratch)
+    for (let k = 0; k < n; k++) {
+      const le = tc.liveEntries[tc.lvIdxScratch[k]]
+      if (le.car === c || Math.abs(le.y - c.y) > 25) continue
+      const near = sweptPathNear(c.x, c.z, -hx, -hz, c.model.wide / 2 + 2, { x: le.x, z: le.z, hx: le.hx, hz: le.hz, long: le.halfL, wide: le.halfW })
+      if (near > 0) room = Math.min(room, near - c.model.long / 2)
+    }
+    return room
+  }
+  /**
+   * First the two may close up on each other, for where their bodies still clear; when that has not done it, whoever in the
+   * circle has the most road behind backs up and gives way. No car ever passes through another.
+   */
+  const endStandoff = (c: Car, now: number) => {
+    if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + STANDOFF_S }; return }
+    let most: Car | undefined, room = 14
+    for (let o: Car | undefined = c, k = 0; o && k < 16; k++) {
+      const behind = o.racer === undefined ? roomBehind(o) : 0
+      if (behind > room) { room = behind; most = o }
+      o = o.waitsOn
+      if (o === c) break
+    }
+    if (most) most.backing = Math.min(70, room - 6)
+  }
+
   const drive = (dt: number, view: View, t: number) => {
     if (dt <= 0) return
     const simTime = tc.simTimeNow()
@@ -315,7 +461,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       const obCount = tc.obstacleGrid.queryRadius(c.x, c.z, 450, tc.obIdxScratch)
       for (let oi = 0; oi < obCount; oi++) {
         const ob = tc.obstacles[tc.obIdxScratch[oi]]
-        if (ob.car === c) continue
+        if (ob.car === c || (ob.car && partingFrom(c, ob.car, simTime))) continue
         if (Math.abs(ob.x - c.x) > 450 || Math.abs(ob.z - c.z) > 450) continue
         let g = trafficObstacleGap(tc.meCarScratch, ob)
         if (g === Infinity) continue
@@ -389,28 +535,47 @@ export function createTrafficDrive(tc: TrafficShared) {
       let leftTurnCheck: { ax: number; az: number; jx: number; jz: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
 
-      let marshal = left < 150 && tc.racing?.line && !isEmergencyActive && busyJunction(r.b) ? tc.raceMarshal(c, r) : ''
+      // Most signals stand at the end of a piece of road shorter than its own crossing is wide: the stop line is then on a
+      // piece before it. It lies clear of the lanes that cross, so a car at it is in nobody's way.
+      let last = r, toNode = left, hops = 0
+      for (let n = c.next ?? undefined; n && toNode < APPROACH && !busyJunction(last.b); n = onward(n)) { last = n; toNode += n.len; hops++ }
+      if (hops && (last.ctl < 2 || !busyJunction(last.b))) { last = r; toNode = left; hops = 0 }
+      const across = !hops && left < APPROACH && !!c.next && tc.turning(r, c.next) === tc.sideSign
+      const stopAt = last.ctl >= 2 && toNode < APPROACH ? Math.max(35, Math.min(mouthOf(last, c.lane!) + c.model.long / 2 + LINE_CLEAR, runInto(last) - c.model.long / 2)) : 35
+      const turnAt = Math.max(35, c.model.long / 2 + 12)
+      let marshal = toNode < 115 + stopAt && tc.racing?.line && !isEmergencyActive && busyJunction(last.b) ? tc.raceMarshal(c, last) : ''
       if (marshal === 'hold' && (c.held ?? 0) > RACE_MARSHAL_WAIT_S) marshal = ''
-      if (marshal === 'hold' && left > 25) line(30, 'marshal')
-      if (left < 150 && busyJunction(r.b) && !marshal) {
-        const j = junctionOf(r.b)
-        along(r.p, r.cum, r.len, tc.P)
+      if (marshal === 'hold') {
+        const at = last.ctl >= 2 ? stopAt : 30
+        if (toNode > at - 5) line(at - (toNode - left), 'marshal')
+        else if (across && left > 25) line(30, 'marshal')
+      }
+      if (toNode < 115 + stopAt && busyJunction(last.b) && !marshal) {
+        const j = junctionOf(last.b)
+        along(last.p, last.cum, last.len, tc.P)
         const ax = tc.P.tx, az = tc.P.tz
-        if (r.ctl >= 2) {
+        if (last.ctl >= 2) {
           const light = lightFor(j, ax, az, t)
           const effBrakeStop = (BRAKE / rf.brakeMult) * 0.8
           if (isEmergencyActive) {
-            if (light === 'red' && left < 95 && left > 12) emergencyCaution = true
-          } else if (light === 'red' || (light === 'amber' && left - 35 > (c.v * c.v) / (2 * effBrakeStop))) {
-            line(35, 'lights')
-          } else if ((light === 'green' || light === 'amber') && tc.yieldLeft && left > 29.5 && c.next && tc.turning(r, c.next) === tc.sideSign && (c.held ?? 0) < 90 && tc.oncoming(c, r, ax, az, j.x, j.z)) {
-            line(35, 'oncoming')
+            if (light === 'red' && toNode < 95 && toNode > 12) emergencyCaution = true
+          } else {
+            // Past its line a car is in the crossing, and clears it whatever the light turns to.
+            const inside = toNode < stopAt - 1
+            if (!inside && (light === 'red' || (light === 'amber' && toNode - stopAt > (c.v * c.v) / (2 * effBrakeStop)))) {
+              line(stopAt - (toNode - left), 'lights')
+            } else if (across && tc.yieldLeft && left > turnAt - 5.5 && (c.held ?? 0) < 90 && tc.oncoming(c, r, ax, az, j.x, j.z)) {
+              line(turnAt, 'oncoming')
+            } else if (!inside && c.model.long > LONG_VEHICLE && toNode < stopAt + 70) {
+              if (boxedIn(c, last, hops, j)) line(stopAt - (toNode - left), 'no room')
+            }
           }
-          if (!isEmergencyActive && light !== 'red' && left >= 30 && c.next && tc.turning(r, c.next) === tc.sideSign) {
+          if (!isEmergencyActive && light !== 'red' && left >= turnAt - 5 && across) {
             leftTurnCheck = { ax, az, jx: j.x, jz: j.z }
           }
         } else {
-          if (r.ctl === 1 && c.stopped !== r.b) {
+          const inside = left < 29
+          if (r.ctl === 1 && c.stopped !== r.b && !inside) {
             if (isEmergencyActive) {
               if (left < 60 && left > 10) emergencyCaution = true
               c.stopped = r.b
@@ -445,7 +610,7 @@ export function createTrafficDrive(tc: TrafficShared) {
                   }
                 }
               }
-              if ((clear && !yielding) || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
+              if ((clear && !yielding) || inside || (c.held ?? 0) > 25) { h.set(c, { ax, az, straight }); c.holdStall = 0 }
               else line(30, 'its turn')
             }
           }
@@ -479,7 +644,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           }
         }
       }
-      if (tc.civilHeld(c, c.next)) c.next = tc.choose(r, c.model.kind)
+      if (tc.civilHeld(c, c.next)) { c.route = undefined; c.next = tc.choose(r, c.model.kind) }
       if (!c.next && left < 220) {
         if (c.route && c.route.i + 1 >= c.route.piece.keys.length) c.route = undefined
         c.next = tc.nextOf(c, r)
@@ -546,7 +711,7 @@ export function createTrafficDrive(tc: TrafficShared) {
               why = 'robotaxi-stuck'
             }
           }
-        } else if (!tc.racing && dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !tc.stuckRobotaxis.some((o2) => o2 !== c && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
+        } else if (!tc.racing && c.v > 2 && !c.overtake && !c.overtakeShift && dEye < 1300 && nowDrive > (c.rtCool ?? 0) && rtStuckCount < 2 && !tc.stuckRobotaxis.some((o2) => o2 !== c && Math.hypot(o2.x - c.x, o2.z - c.z) < 450)) {
           if (left > 14 && left < 78 && busyJunction(r.b) && c.rtNode !== r.b) {
             c.rtNode = r.b
             const nNear = tc.trafficGrid.queryRadius(c.x, c.z, 185, tc.trIdxScratch)
@@ -595,6 +760,8 @@ export function createTrafficDrive(tc: TrafficShared) {
       )
       const minGap = why === 'end' || why === 'stop sign'
         ? Math.min(profile.followGapCells, 16)
+        // A stop is served from 15 cells off, and a bus keeps 30 from whatever it waits for: it would stand there for good.
+        : why === 'bus stop' ? 8
         : pullingOut
           ? Math.min(profile.followGapCells * rf.gapMult, 5.0)
           : profile.followGapCells * rf.gapMult
@@ -607,13 +774,13 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
       if (nudged && !rtStuck && why !== 'lights' && gap > 8 && c.v < 18) c.v = Math.min(gap * 1.4, c.v + GATHER * 1.6 * dt)
       if (gap < 5) c.v = Math.min(c.v, Math.max(0, gap) * 2)
-      if (why === 'oncoming' && left >= 30 && left - c.v * dt < 30) {
-        c.v = Math.min(c.v, Math.max(0, (left - 30.2) / Math.max(dt, 1e-3)))
+      if (why === 'oncoming' && left >= turnAt - 5 && left - c.v * dt < turnAt - 5) {
+        c.v = Math.min(c.v, Math.max(0, (left - turnAt + 4.8) / Math.max(dt, 1e-3)))
       }
       const prevPose = tc.prevPoseScratch
       prevPose.x = c.x; prevPose.z = c.z; prevPose.y = c.y
       prevPose.heading = c.heading; prevPose.pitch = c.pitch; prevPose.roll = c.roll
-      prevPose.s = c.s!; prevPose.road = c.road; prevPose.prev = c.prev; prevPose.next = c.next; prevPose.lane = c.lane
+      prevPose.s = c.s!; prevPose.road = c.road; prevPose.prev = c.prev; prevPose.next = c.next; prevPose.lane = c.lane; prevPose.fromLane = c.fromLane
       prevPose.laneShift = c.laneShift ?? 0; prevPose.overtakeShift = c.overtakeShift ?? 0; prevPose.sirenYieldShift = c.sirenYieldShift ?? 0
       prevPose.laneShiftVel = c.laneShiftVel ?? 0; prevPose.overtakeShiftVel = c.overtakeShiftVel ?? 0; prevPose.sirenYieldVel = c.sirenYieldVel ?? 0; prevPose.steerYaw = c.steerYaw ?? 0
       if (c.route) {
@@ -623,8 +790,29 @@ export function createTrafficDrive(tc: TrafficShared) {
       } else {
         prevPose.route = undefined
       }
+      prevPose.overtake = c.overtake
+      let planned = false
+      const backs = (c.backing ?? 0) > 0, givesWay = !backs && (c.givesWay ?? 0) > simTime
+      if (backs) {
+        // Whoever steps behind it ends it there.
+        const ds = Math.min(c.backing!, 14 * dt, Math.max(0, footRoom(c, hx, hz) - 8))
+        c.v = 0; c.s! -= ds; c.backing! = ds ? c.backing! - ds : 0
+        if (c.s! < 0) {
+          const from = backOnto(c, r)
+          if (from) {
+            // The stops on the road behind are served already.
+            if (c.route) { c.route.i--; c.route.served = from.len; c.route.dwell = undefined }
+            // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
+            c.prev = backOnto(c, from) ?? null
+            c.next = r; c.road = from
+            c.lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1); c.fromLane = undefined
+            c.s! += from.len
+          } else { c.s = 0; c.backing = 0 }
+        }
+        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = simTime + 4 }
+      } else if (givesWay) c.v = 0
       c.s! += c.v * dt
-      if (leftTurnCheck && r.len - c.s! < 30) {
+      if (leftTurnCheck && r.len - c.s! < turnAt - 5) {
         tc.leftTurns++
         if (tc.oncoming(c, r, leftTurnCheck.ax, leftTurnCheck.az, leftTurnCheck.jx, leftTurnCheck.jz)) tc.leftConflicts++
       }
@@ -648,7 +836,8 @@ export function createTrafficDrive(tc: TrafficShared) {
 
       const prevStuck = c.stuck ?? 0
       const leadYielding = !!(leadCar && (isQueued(leadCar.lifecycle) || vehicleRtStuckOf(leadCar.lifecycle) || leadCar.wait === 'person' || leadCar.wait === 'blast'))
-      const queued = held || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
+      c.waitsOn = why === 'car' ? leadCar : why ? undefined : c.sweptCar
+      const queued = held || backs || givesWay || why === 'bus stop' || why === 'lights' || why === 'stop sign' || why === 'oncoming' || why === 'its turn' || (why === 'car' && leadYielding)
       tc.setDrivingFlags(c, c.v < 2 && queued)
       c.held = held && c.v < 2 ? (c.held ?? 0) + dt : 0
       const movingLat = Math.abs(c.laneShiftVel ?? 0) > 1.0 || Math.abs(c.overtakeShiftVel ?? 0) > 1.0
@@ -735,6 +924,10 @@ export function createTrafficDrive(tc: TrafficShared) {
       const inEndTurn = !!(c.next && left < Math.min(CURVE, r.len / 2) && tc.turning(r, c.next) !== 0)
       const nearControlledStop = busyJunction(r.b) && left < 40
       const onStraightSegment = !inStartTurn && !inEndTurn && !nearControlledStop
+      // In the bend between two roads a car is drawn between its lane on each, so it can change lanes there only where both have one.
+      const bendFrom = c.prev && c.s! < Math.min(CURVE, r.len / 2) ? c.prev : undefined
+      const bendTo = c.next && left < Math.min(CURVE, r.len / 2) ? c.next : undefined
+      const fromLane = c.fromLane ?? c.lane!
       let triedBypass = false
       let shifted = false
       if (!rtStuck && !syYielding && onStraightSegment && Math.abs(c.laneShift ?? 0) < 2 && !c.overtake && (c.blockedAheadTime ?? 0) >= reactDelay && simTime >= (c.laneChangeCoolAt ?? 0)) {
@@ -744,13 +937,14 @@ export function createTrafficDrive(tc: TrafficShared) {
           for (const delta of [-1, 1]) {
             const alt = c.lane! + delta
             if (alt < 0 || alt >= r.lanes) continue
+            if ((bendFrom && (fromLane + delta < 0 || Math.max(fromLane, fromLane + delta) >= bendFrom.lanes)) || (bendTo && Math.max(c.lane!, alt) >= bendTo.lanes)) continue
             const deltaOff = laneOff(r, alt) - laneOff(r, c.lane!)
             if (isLaneClear({
               id: c.id, x: c.x, y: c.y, z: c.z, hx, hz,
               halfL: c.model.long / 2, halfW: c.model.wide / 2, v: c.v,
               lateralShift: deltaOff, margin: 4.5,
             }, localObs)) {
-              c.lane = alt
+              c.lane = alt; c.fromLane = fromLane + delta
               c.laneShift = (c.laneShift ?? 0) - deltaOff
               c.blockedAheadTime = 0
               c.stuck = 0
@@ -990,33 +1184,38 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (!c.next) break
         const prevLen = c.road!.len
         c.s! -= prevLen
+        c.fromLane = c.lane
         c.prev = c.road!; c.road = c.next; c.lane = Math.min(c.lane!, c.road.lanes - 1)
         if (c.overtake && c.overtake.roadKey !== c.road.key) {
           along(c.prev.p, c.prev.cum, c.prev.len, tc.P)
           along(c.road.p, c.road.cum, 0, tc.Q)
           if (tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz > 0.85) {
-            c.overtake.clearS -= prevLen
-            c.overtake.roadKey = c.road.key
+            c.overtake = { ...c.overtake, clearS: c.overtake.clearS - prevLen, roadKey: c.road.key }
           } else {
             c.overtake = undefined
           }
         }
         if (c.route) { c.route.i++; c.route.served = -Infinity; c.route.dwell = undefined; c.lane = c.road.lanes - 1 }
+        if (c.macro && !planned) { planned = true; tc.streetMacro?.keep(c.macro) }
         c.next = tc.nextOf(c, c.road)
       }
       if (c.prev && c.s! > 80) { const h = tc.holds.get(c.prev.b); if (h?.delete(c) && !h.size) tc.holds.delete(c.prev.b) }
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
-      const deadCar = why === 'car' ? leadCar : c.sweptCar
-      const mutualDeadlock = c.stuck! > 9.5 && !!deadCar && deadCar.v < 2 && !isQueued(deadCar.lifecycle) && !vehicleRtStuckOf(deadCar.lifecycle) && (deadCar.stuck ?? 0) > 8 && c.racer === undefined && (deadCar.racer !== undefined || c.id > deadCar.id)
+      c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
+      c.standoff = c.v < 2 && actsFor(c) === c ? (c.standoff ?? 0) + dt : 0
+      const standoff = c.standoff > STANDOFF_S
+      if ((c.stood > STOOD_S && c.racer === undefined && !c.macro && tc.unseen(c.x, c.z, view)) || (standoff && (tc.unseen(c.x, c.z, view) || racerWaits(c)))) {
+        tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
+      }
+      if (standoff) { c.standoff = 0; endStandoff(c, simTime) }
       const vehicleStall = !rtStuck && why === 'vehicle' && c.stuck! > (c.waitReason === 'obstruction-no-bypass' ? 42 : 11.5)
       if (d > TRAFFIC_RETIRE || (!c.next && c.s! >= c.road!.len - 12 && tc.unseen(c.x, c.z, view)) || (c.stuck! > 10 && tc.unseen(c.x, c.z, view))) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
       }
-      if (mutualDeadlock && deadCar!.racer !== undefined) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
       if (tc.racing?.line && c.racer === undefined && !c.macro && (c.gridS ?? 0) > RACE_GRIDLOCK_S && tc.marshalled(c.x, c.z)) {
         tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue
       }
-      if (mutualDeadlock || vehicleStall) { tc.retireOrRemove(c, i, view, d); continue }
+      if (vehicleStall) { tc.retireOrRemove(c, i, view, d); continue }
       if (c.stuck! > 6) tc.letGo(c)
 
       const movedPose = c.s !== prevPose.s || c.road !== prevPose.road || c.lane !== prevPose.lane
@@ -1027,7 +1226,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (movedPose) tc.pose(c)
 
       // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid)
-      if (movedPose && (c.v > 0.1 || Math.abs(c.latVel ?? 0) > 0.1)) {
+      if (movedPose) {
         const pBox = { x: prevPose.x, z: prevPose.z, heading: prevPose.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
         const findSweptBlocker = () => {
           const nBox = { x: c.x, z: c.z, heading: c.heading, halfL: c.model.long / 2, halfW: c.model.wide / 2 }
@@ -1067,18 +1266,21 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (swept) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
           c.heading = prevPose.heading; c.pitch = prevPose.pitch; c.roll = prevPose.roll
-          c.s = prevPose.s; c.road = prevPose.road; c.prev = prevPose.prev; c.next = prevPose.next; c.lane = prevPose.lane
+          c.s = prevPose.s; c.road = prevPose.road; c.prev = prevPose.prev; c.next = prevPose.next; c.lane = prevPose.lane; c.fromLane = prevPose.fromLane
           c.laneShift = prevPose.laneShift; c.overtakeShift = prevPose.overtakeShift; c.sirenYieldShift = prevPose.sirenYieldShift
           c.laneShiftVel = 0; c.overtakeShiftVel = 0; c.sirenYieldVel = 0; c.steerYaw = prevPose.steerYaw; c.latVel = 0
           if (prevPose.route) {
             if (!c.route) c.route = { ...prevPose.route }
             else Object.assign(c.route, prevPose.route)
           }
+          c.overtake = prevPose.overtake
+          if (planned && c.macro) tc.streetMacro?.undo(c.macro)
           const sweptQueued = !!(swept.car && (isQueued(swept.car.lifecycle) || vehicleRtStuckOf(swept.car.lifecycle) || swept.car.wait === 'person' || swept.car.wait === 'blast'))
           c.v = 0
           tc.setDrivingFlags(c, sweptQueued)
           c.wait = sweptQueued ? 'queue' : swept.wait
           c.sweptCar = swept.car
+          c.waitsOn = swept.car
           if (swept.car?.waitReason === 'obstruction-no-bypass') c.waitReason = 'obstruction-no-bypass'
           c.stuck = sweptQueued || rtStuck ? 0 : prevStuck + dt
           tc.syncVehicle(c)
@@ -1096,7 +1298,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (c.v < 6) {
         const cfx = Math.cos(c.heading), cfz = Math.sin(c.heading)
         const hl = c.model.long / 2, hw = c.model.wide / 2
-        let overlapping = false
+        let overlapping = false, over: Car | undefined
         const nLv = tc.liveVehicleGrid.queryRadius(c.x, c.z, 190, tc.lvIdxScratch)
         for (let j = 0; j < nLv && !overlapping; j++) {
           const le = tc.liveEntries[tc.lvIdxScratch[j]]
@@ -1108,6 +1310,7 @@ export function createTrafficDrive(tc: TrafficShared) {
             if (Math.abs(oCar.x - c.x) > 180 || Math.abs(oCar.z - c.z) > 180) continue
             if (boxGap(c.x, c.z, cfx, cfz, hl, hw, oCar.x, oCar.z, Math.cos(oCar.heading), Math.sin(oCar.heading), oCar.model.long / 2, oCar.model.wide / 2) < -2) {
               overlapping = true
+              if (oCar.kind === 'traffic') over = oCar
             }
           } else {
             if (Math.abs(le.x - c.x) > 180 || Math.abs(le.z - c.z) > 180 || Math.abs(le.y - c.y) > 25) continue
@@ -1120,6 +1323,8 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.overlapTime = (c.overlapTime ?? 0) + dt
           if (c.overlapTime >= 0.28) {
             if (d > TRAFFIC_RETIRE || tc.unseen(c.x, c.z, view)) { tc.letGo(c); tc.traffic.splice(i, 1); tc.freeVehicle(c); continue }
+            // Two of the street's own cars may come apart, and the guard above lets neither go deeper.
+            if (over) { c.parting = { car: over, until: simTime + 12 }; c.overlapTime = 0; continue }
             if (c.s! > 2) { c.s = Math.max(0, c.s! - Math.min(18 * dt, 3)); tc.pose(c) }
             tc.retireOrRemove(c, i, view, d)
             continue
