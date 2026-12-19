@@ -1142,6 +1142,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (!thing.alive) return null
           carKinds.set(thing, { from: 'street', model, paint: -1, name: fleetModels[model], respray })
           alive.mount(thing)
+          // Nobody has walked yet, so nobody would be there to get out: F left the view hanging over the road.
+          deps.exitOnFoot()
           return thing
         }
         // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
@@ -1150,6 +1152,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         if (!thing) return null
         carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
         alive.mount(thing)
+        deps.exitOnFoot()
         return thing
       },
       alive: {

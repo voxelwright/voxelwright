@@ -1,6 +1,6 @@
 // When the played check's driver (test/lib/key-driver.mjs) gives up going forward and backs off. One standing behind a
 // queue waits for it; one on the gas who gets nowhere is against something. Checked without a page in intro-pacing.mjs.
-// Both are self-contained: the city's driver sends their source to the page.
+// All are self-contained: the city's driver sends their source to the page.
 
 /**
  * How much road a car ahead leaves one taking the line `o` (cells right of the route's), or Infinity if it is past it by
@@ -30,4 +30,13 @@ export function backsOff(me, { t, dt, v, want, patience, behind, x, z }) {
   me.backs = me.backAt && Math.hypot(x - me.backAt[0], z - me.backAt[1]) < 120 ? me.backs + 1 : 0
   me.backAt = [x, z]
   return Math.min(1300 + 900 * Math.min(4, me.backs), 300 + behind / 45 * 1000)
+}
+
+/**
+ * The line to take round a car that will not move (cells right of the route's), or null if there is none: the nearest of
+ * `lines` to `right`, where we are, that has `room` beside `c`, no other of `cars` in it, and is `open(o)` (no wall) past it.
+ */
+export function wayRound(c, { cars, lines, right, room, open }) {
+  const free = lines.filter((o) => Math.abs(o - c.right) >= c.wide + room && cars.every((k) => k === c || Math.abs(o - k.right) >= k.wide + room || k.s + k.long < -40 || k.s - k.long > c.s + c.long + 60))
+  return free.sort((a, b) => Math.abs(a - right) - Math.abs(b - right)).find(open) ?? null
 }

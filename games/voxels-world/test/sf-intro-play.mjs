@@ -161,10 +161,10 @@ try {
   }
 
   /** The run's last failure: when it came, where it put the car back, and when the car answered the player's keys again. */
-  const recovered = async (failures) => {
+  const recovered = async (failures, logged) => {
     // Rolling is not driving: the car is put back with its speed. The pedals or the wheel have to move with the keys.
     await page.waitForFunction(() => { const w = engine.alive.wheelDrive; return engine.intro.state === 'chase' && engine.alive.riding && w && (w.throttle > 0.2 || w.brake > 0.2 || Math.abs(w.steer) > 0.2) }, null, { timeout: 10_000 })
-    const answers = await page.evaluate(() => performance.now()), seen = await page.evaluate(() => globalThis.__seen)
+    const answers = await logged?.() ?? await page.evaluate(() => performance.now()), seen = await page.evaluate(() => globalThis.__seen)
     const retry = seen.findLastIndex((e) => e.kind === 'retry'), down = seen.slice(0, retry).findLastIndex((e) => failures.includes(e.kind))
     if (down < 0) throw new Error(`no ${failures} before the retry: ${seen.map((e) => e.kind)}`)
     const fell = seen[down], back = seen[retry], took = (answers - fell.wall) / 1000, beat = beatFor(fell.scene, fell.s, downtownRoute().length / 10)
@@ -191,7 +191,8 @@ try {
       // Every frame from the key on: whether they are in a car, whether they are tumbling, and where the view is.
       const log = globalThis.__out = [], tick = () => {
         const e = globalThis.engine, car = e.alive.riding, at = car && e.alive.where(car)?.at
-        log.push({ t: performance.now(), car: car?.id, tumbling: Boolean(e.me.tumble), on: e.me.on, away: at && Math.hypot(e.pose.x - at[0] / 10, e.pose.y - at[1] / 10, e.pose.z - at[2] / 10) })
+        const w = e.alive.wheelDrive, answers = e.intro.state === 'chase' && Boolean(car && w && (w.throttle > 0.2 || w.brake > 0.2 || Math.abs(w.steer) > 0.2))
+        log.push({ t: performance.now(), answers, car: car?.id, tumbling: Boolean(e.me.tumble), on: e.me.on, away: at && Math.hypot(e.pose.x - at[0] / 10, e.pose.y - at[1] / 10, e.pose.z - at[2] / 10) })
         if (globalThis.__out) requestAnimationFrame(tick)
       }
       tick()
@@ -204,7 +205,8 @@ try {
     // A retry of this failure: one from earlier in the run does not count.
     const again = (wall) => globalThis.__seen.some((e) => e.kind === 'retry' && e.wall > wall)
     await wait(again, 20_000, left.wall)
-    const { down, back } = await recovered(['wreck'])
+    // (From the frames: this check was itself busy waiting for the tumble and taking its still.)
+    const { down, back } = await recovered(['wreck'], () => page.evaluate((wall) => { const retry = globalThis.__seen.findLast((e) => e.kind === 'retry').wall; return globalThis.__out.find((f) => f.t > Math.max(wall, retry) && f.answers)?.t }, left.wall))
     check(down.wall > left.wall && back.wall > down.wall, 'the wreck and the retry are the ones F brought about')
     // The still waits for the window to end: taking one holds the page up.
     await wait((until) => performance.now() > until, 10_000, back.wall + 3200)

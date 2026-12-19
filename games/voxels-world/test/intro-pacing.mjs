@@ -8,7 +8,7 @@
 // longer than 10 s and is not judged: its answer, the run for the closing shutter, is a trial behind a switch.
 // What it cannot say: whether a decision is a good one, or is seen in time in the picture.
 import { attentive, playIntro } from './intro-sim.mjs'
-import { backsOff, roadTo } from './lib/backs-off.mjs'
+import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy } from './lib/cars-by.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
@@ -71,6 +71,11 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(road({}, { gap: 35, o: 40 }) === Infinity, 'a car length back there is a way round it')
   check(road({}, { gap: 300, v: 170, o: 40 }) === Infinity && road({}, { gap: 300, v: 170 }) === 300, 'at speed it is passed by changing lane')
   check(road({ v: 170 }, { gap: 60, v: 170 }) === Infinity, 'one ahead at the same speed is not in the way')
+  // The alley off Stevenson: a car struck and left in the middle of it, the buildings 48 cells either side.
+  const left = { s: 54, long: 23, right: -1, wide: 11 }, lines = Array.from({ length: 17 }, (_, i) => i * 8 - 64)
+  const past = (o = {}) => wayRound(left, { cars: [left], lines, right: 14, room: 16, open: (l) => Math.abs(l) < 40, ...o })
+  check(past() === 32 && past({ right: -9 }) === -32, 'a car left in the road is gone round on the nearer side')
+  check(past({ cars: [left, { s: 60, long: 23, right: 34, wide: 11 }] }) === -32 && past({ open: () => false }) === null, 'not through another car, nor a wall')
   // Ours, one driven past, one struck and left, and one of the crates a crash throws about.
   const own = { id: 1, alive: true, size: [46, 12, 23], at: [0, 10, 0] }, driven = { id: 2, alive: true, size: [46, 14, 23], at: [90, 10, 0] }, struck = { id: 3, alive: true, size: [46, 14, 23], at: [30, 10, 0] }, crate = { id: 4, alive: true, size: [12, 12, 12], at: [20, 10, 0] }
   const street = { carOfThing: (id) => ({ 1: { id: 11 }, 2: { id: 12 }, 3: { id: 13 } })[id] ?? null, snapshot: () => [{ id: 11, modelId: 'toro_furia_60', x: 0, z: 0 }, { id: 12, modelId: 'toro_furia_60', x: 90, z: 0 }] }
