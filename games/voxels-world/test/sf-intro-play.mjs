@@ -3,6 +3,7 @@
 //
 //   node games/voxels-world/test/sf-intro-play.mjs --dist <built SF> --out <dir> [--quality min|high|ultra]
 //     --mess      ignores the prompts until the police stop the car, then plays on from the retry
+//     --bail      presses F at the wheel in the chase: the car is made again at the beat with the driver in it
 //     --replay    as a player who has finished it before (their driver, cars and money must survive)
 //     --chase     stops at the clean escape
 //     --film      records the page to <out>/*.webm (for a viewer; costs frames)
@@ -124,29 +125,43 @@ try {
     throw new Error(`${what}: not in ${most} s`)
   }
 
-  if (has('mess')) {
-    await road((s, k) => k.includes('retry'), 150, 'the police stop a driver who answers nothing')
-    const t = Date.now()
-    await wheel.ignore(false)
-    const seen = await page.evaluate(() => globalThis.__seen)
-    const retry = seen.findIndex((e) => e.kind === 'retry'), down = seen.slice(0, retry).findLastIndex((e) => ['boxed', 'wreck', 'wrecked'].includes(e.kind))
-    const warned = seen.slice(0, down).filter((e) => ['flank', 'squeeze', 'box', 'barricade', 'gate'].includes(e.kind))
-    // The wheel answers when the car moves under the player's keys again.
-    await page.waitForFunction(() => engine.intro.state === 'chase' && engine.alive.telemetry?.kmh > 20, null, { timeout: 10_000 })
-    const answers = await page.evaluate(() => performance.now())
-    record.mess = { failed: seen[down], retry: seen[retry], warned, control: answers, lag: Date.now() - t }
-    const took = (answers - seen[down].wall) / 1000, first = warned.length ? (seen[down].wall - warned[0].wall) / 1000 : 0
-    check(down >= 0 && warned.length >= 2, `the police warned before they stopped the car (${warned.map((e) => e.kind).join(', ')}; first ${first.toFixed(1)} s before)`)
+  /** The run's last failure: when it came, what warned of it, and when the car moved under the player's keys again. */
+  const recovered = async (failures) => {
+    await page.waitForFunction(() => engine.intro.state === 'chase' && engine.alive.riding && engine.alive.telemetry?.kmh > 20, null, { timeout: 10_000 })
+    const answers = await page.evaluate(() => performance.now()), seen = await page.evaluate(() => globalThis.__seen)
+    const retry = seen.findLastIndex((e) => e.kind === 'retry'), down = seen.slice(0, retry).findLastIndex((e) => failures.includes(e.kind))
+    if (down < 0) throw new Error(`no ${failures} before the retry: ${seen.map((e) => e.kind)}`)
+    const warned = seen.slice(0, down).filter((e) => ['flank', 'squeeze', 'box', 'barricade', 'gate'].includes(e.kind)), took = (answers - seen[down].wall) / 1000
+    record.mess = { failed: seen[down], retry: seen[retry], warned, control: answers }
     check(took <= RETRY_S, `${took.toFixed(1)} s from ${seen[down].kind} to driving again (at most ${RETRY_S} s)`)
     check(Math.abs(seen[retry].s - seen[down].s) < 600, `the retry is at the beat that failed (${seen[down].kind} at ${Math.round(seen[down].s)} m, back at ${Math.round(seen[retry].s)} m, "${seen[retry].note}")`)
+    return { warned, down: seen[down] }
+  }
+  if (has('mess')) {
+    await road((s, k) => k.includes('retry'), 150, 'the police stop a driver who answers nothing')
+    await wheel.ignore(false)
+    const { warned, down } = await recovered(['boxed', 'wreck'])
+    check(warned.length >= 2, `the police warned before they stopped the car (${warned.map((e) => e.kind).join(', ')}; first ${((down.wall - (warned[0]?.wall ?? down.wall)) / 1000).toFixed(1)} s before)`)
     await shot('retry')
+  }
+  if (has('bail')) {
+    // F at the wheel in the chase: the driver is out, the car is made again at the beat, and they stay in it.
+    await road((s, k) => k.includes('flank'), 90, 'a cruiser alongside')
+    await page.keyboard.press('f')
+    await road((s, k) => k.includes('retry'), 20, 'the retry after the driver got out')
+    await recovered(['wreck'])
+    const car = await page.evaluate(() => engine.alive.riding?.id)
+    await shot('bail')
+    await page.waitForTimeout(3000)
+    check(car && car === await page.evaluate(() => engine.alive.riding?.id), 'the driver stays at the wheel after the retry')
   }
   await road((s) => s.state === 'escaped', 420, 'a clean escape')
   await shot('escape')
   const seen = await page.evaluate(() => globalThis.__seen), list = seen.map((e) => e.kind)
   const retries = list.filter((k) => k === 'retry').length
-  check(retries <= (has('mess') ? 3 : 2), `${retries} retries on the way to the escape`)
-  for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', 'boost', 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
+  check(retries <= (has('mess') || has('bail') ? 3 : 2), `${retries} retries on the way to the escape`)
+  // (Who answers nothing is never told of the boost: the chase goes on without it.)
+  for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
   const from = list.lastIndexOf('retry') + 1, shoved = wheel.log.filter((l) => l.touch).map((l) => [l.t / 1000, l.t / 1000])
   const waited = longestWait(seen.map((e) => ({ ...e, t: e.wall / 1000 })), shoved)
   record.wait = waited
