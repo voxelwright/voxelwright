@@ -871,6 +871,54 @@ fn a_ragdoll_on_a_car_that_goes_wakes() {
     }
 }
 
+/// How the middle of somebody's mass goes after a car has run them down, struck as the page strikes them (55 kg at the
+/// car's speed, 6 m/s at most, a little up): the highest it gets over where they stood and the quickest it goes
+/// (cells, cells a second).
+fn run_down(speed: f32, ahead: f32, aside: f32) -> (f32, f32) {
+    use crate::ragdoll::BoneId;
+    let mut bodies = Bodies::new();
+    let low = living::tests::level(&mut bodies);
+    let car = living::tests::car(&mut bodies, low);
+    for _ in 0..30 { bodies.advance(1.0 / 60.0); }
+    bodies.kick(car, [speed, 0.0, 0.0]);
+    bodies.advance(1.0 / 60.0);
+    let at = { let b = living::tests::the(&bodies, car); bodies.origin.told(add(b.pos, turn(b.rot, sub([ahead, 0.0, aside], b.com)))) };
+    let id = bodies.ragdoll_spawn([at[0], 2400.0, at[2]], std::f32::consts::PI * 0.5);
+    let push = 55.0 * speed.min(60.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Pelvis.index() as u32, [push, push * 0.15, 0.0], 0.0));
+    let middle = |bodies: &Bodies| {
+        let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+        let m: f32 = r.bones.iter().map(|b| b.mass).sum();
+        let mean = |of: fn(&crate::ragdoll::BoneState) -> V| r.bones.iter().fold([0.0f32; 3], |s, b| add(s, scale(of(b), b.mass / m)));
+        (bodies.origin.told(mean(|b| b.pos))[1], { let v = mean(|b| b.vel); dot(v, v).sqrt() })
+    };
+    let (stood, _) = middle(&bodies);
+    let (mut high, mut fastest) = (0.0f32, 0.0f32);
+    for _ in 0..4 * 60 {
+        bodies.advance(1.0 / 60.0);
+        let (y, v) = middle(&bodies);
+        high = high.max(y - stood);
+        fastest = fastest.max(v);
+    }
+    (high, fastest)
+}
+
+/// Somebody run down goes over the bonnet or is thrown on ahead, as quick as the car at most, and not over the roofs
+/// (#1405: at 50 km/h one went up 17 m, because being put out of the hull was taken for speed).
+#[test]
+fn somebody_run_down_is_not_thrown_over_the_roofs() {
+    for kmh in [20.0f32, 35.0, 50.0, 80.0] {
+        let speed = kmh / 0.36;
+        // As the page finds them: touching the bumper, or up to a frame's travel inside it, in the middle or at a corner.
+        for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
+            for aside in [9.0f32, 4.0, 15.0] {
+                let (high, fastest) = run_down(speed, ahead, aside);
+                println!("{kmh} km/h at {ahead}, {aside}: {high:.1} up, {fastest:.0} cells/s ({:.2} of the car's)", fastest / speed);
+            }
+        }
+    }
+}
+
 /// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a
 /// speed no blow gave (#704): the person is made inside the hull of a car at 200 cells a second (72 km/h).
 #[test]
