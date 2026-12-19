@@ -1176,7 +1176,7 @@ export function createPedSystem(
           const walk = Math.min(1, Math.max(16, ev.speed * 1.35) / Math.max(1e-6, Math.hypot(wantVx, wantVz)))
           const known = fastCars || cold.threat ? evaluateCarThreat(
             sx, sy, sz, wantVx * walk, wantVz * walk, pedTable.yaw[slot], PED_RVO_RADIUS, chance(seed, 631), rollingCars,
-            seconds, dt, cold.threat, probeYieldClearance, (c) => seesCar(sx, sy, sz, c),
+            seconds, dt, cold.threat, probeYieldClearance, (c) => seesCar(sx, sy, sz, c), (x, z) => graph.inLane(x, z, 0),
           ) : null
           cold.threat = known?.state
           threat = known?.threat ?? null

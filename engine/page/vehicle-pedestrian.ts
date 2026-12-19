@@ -332,8 +332,13 @@ export const THREAT_LOOK = 25, THREAT_FLINCH = 12, THREAT_IN_PATH = 5
 export const THREAT_WATCH_S = 0.9
 /** How fast somebody gets out of the way: at first, at most (cells/s), and how quickly it builds up (cells/s²). */
 export const ESCAPE_FROM = 14, ESCAPE_MOST = 42, ESCAPE_PUSH = 110
-/** How quickly they pull up once they are clear (cells/s²). */
-export const ESCAPE_STOP = 170
+/** How quickly they pull up once they are clear (cells/s²): with room to run it out, and at a wall or the edge of the road. */
+export const ESCAPE_EASE = 60, ESCAPE_STOP = 170
+/** Clear of it but still in the road, with its edge in reach, they go on to it this fast (cells/s). */
+export const ESCAPE_ON = 20
+
+/** How much room (cells) there has to be ahead for them to go on to the edge of the road. */
+const ESCAPE_EDGE = 12
 
 /** What one walker knows of the cars coming at speed, kept from frame to frame. */
 export interface CarThreatState {
@@ -360,6 +365,8 @@ export interface CarThreat {
   /** `look`: the head turns and they walk on. `flinch`: it passes close, and they stop short of it. `escape`: they are in
    * its path and get out. `watch`: they are clear of it, or it has gone by. */
   readonly stage: 'look' | 'flinch' | 'escape' | 'watch'
+  /** They ran for it. */
+  readonly ran: boolean
   /** Which way out, in world XZ, and how fast (cells/s). */
   readonly dirX: number
   readonly dirZ: number
@@ -380,7 +387,8 @@ const comingTo = (c: RollingCar, px: number, pz: number): { seconds: number; ahe
 
 /** What a walker does about a car that comes faster than they would politely let by (`evaluateRollingCarYield`): from when
  * it would be level with them and how far from its side their own walk has them by then. `nerve` (0..1) is how quick this
- * person is, `sight` whether nothing solid stands between them and a car they have not noticed yet.
+ * person is, `sight` whether nothing solid stands between them and a car they have not noticed yet, `road` whether cars
+ * drive at a place: they would rather get off it than further into it.
  * Nobody is kept safe by it: whoever has too little time or room is still in the way, and is hit. */
 export function evaluateCarThreat(
   px: number, py: number, pz: number,
@@ -394,7 +402,18 @@ export function evaluateCarThreat(
   state: CarThreatState | undefined,
   probeClearance?: (px: number, py: number, pz: number, rx: number, rz: number, sign: 1 | -1) => number,
   sight?: (car: RollingCar) => boolean,
+  road?: (x: number, z: number) => boolean,
 ): { threat: CarThreat; state: CarThreatState } | null {
+  /** How fast somebody who is clear of it goes on: the run is run out over the room there is, and never into the road. */
+  const onwards = (s: CarThreatState): number => {
+    const { dirX, dirZ, pace } = s
+    if (!(pace > 0)) return 0
+    const room = probeClearance ? probeClearance(px, py, pz, dirX, dirZ, 1) : 0, here = road?.(px, pz) ?? false
+    if (here && room >= ESCAPE_EDGE && !road!(px + dirX * room, pz + dirZ * room)) return Math.max(ESCAPE_ON, pace - ESCAPE_EASE * dt)
+    const clear = !here && !road?.(px + dirX * 15, pz + dirZ * 15)
+    const stop = clear ? Math.max(ESCAPE_EASE, Math.min(ESCAPE_STOP, pace * pace / (2 * Math.max(0.1, room - radius)))) : ESCAPE_STOP
+    return Math.max(0, pace - stop * dt)
+  }
   const known = (state?.known ?? []).filter((k) => now - k.last <= THREAT_WATCH_S)
   const reacts = THREAT_REACT_S[1] + (THREAT_REACT_S[0] - THREAT_REACT_S[1]) * nerve
   let car: RollingCar | null = null, worst = -1, soonest = Infinity, across = 0, gap = 0, along = 0
@@ -434,43 +453,47 @@ export function evaluateCarThreat(
     if (!state?.minded || now - state.last > THREAT_WATCH_S) return null
     const gone = cars.find((c) => c.id === state.carId)
     if (!gone) return null
-    const towardCar = Math.atan2(gone.cx - px, -(gone.cz - pz)), slows = { ...state, known, pace: Math.max(0, state.pace - ESCAPE_STOP * dt) }
-    return { state: slows, threat: { carId: gone.id, stage: 'watch', dirX: slows.dirX, dirZ: slows.dirZ, pace: slows.pace, towardCar, seconds: state.last - now, gap: Infinity, speed: gone.speed } }
+    const towardCar = Math.atan2(gone.cx - px, -(gone.cz - pz)), slows = { ...state, known, pace: onwards(state) }
+    return { state: slows, threat: { carId: gone.id, stage: 'watch', ran: !Number.isNaN(state.away), dirX: slows.dirX, dirZ: slows.dirZ, pace: slows.pace, towardCar, seconds: state.last - now, gap: Infinity, speed: gone.speed } }
   }
   const { id } = car
   // From one car to the next they go on as fast as they were going.
   const next: CarThreatState = state?.carId === id ? { ...state, known, last: now }
     : { carId: id, last: now, away: NaN, from: 0, side: across < 0 ? -1 : 1, minded: false, dirX: state?.dirX ?? 0, dirZ: state?.dirZ ?? 0, pace: state?.pace ?? 0, known }
   const rx = -car.mz, rz = car.mx, towardCar = Math.atan2(car.cx - px, -(car.cz - pz))
-  const base = { carId: id, towardCar, seconds: soonest, gap, speed: car.speed }
   const away = !Number.isNaN(next.away)
+  const base = { carId: id, towardCar, seconds: soonest, gap, speed: car.speed, ran: away }
   if (!worst) {
-    next.pace = 0
-    return { state: next, threat: { ...base, dirX: 0, dirZ: 0, pace: 0, stage: next.minded ? 'watch' : 'look' } }
+    next.pace = next.minded ? onwards(next) : 0
+    return { state: next, threat: { ...base, dirX: next.dirX, dirZ: next.dirZ, pace: next.pace, stage: next.minded ? 'watch' : 'look' } }
   }
   next.minded = true
   // Clear of it by a step more than it took to set off, they pull up and look.
   if (gap >= THREAT_IN_PATH + (away ? 3 : 0)) {
-    next.pace = Math.max(0, next.pace - ESCAPE_STOP * dt)
+    next.pace = onwards(next)
     return { state: next, threat: { ...base, dirX: next.dirX, dirZ: next.dirZ, pace: next.pace, stage: away ? 'watch' : 'flinch' } }
   }
   if (!away) {
     next.away = now
     next.from = Math.max(ESCAPE_FROM, next.pace)
     const need = car.hw + radius + THREAT_IN_PATH
+    const far = (sign: 1 | -1): number => need - across * sign
     /** Whether there is room to get clear on that side: no wall, and not into the way of another car. */
     const open = (sign: 1 | -1): boolean => {
-      const far = need - across * sign, x = px + rx * sign * far, z = pz + rz * sign * far
-      if (probeClearance && probeClearance(px, py, pz, rx, rz, sign) < Math.min(far, 18)) return false
+      const on = far(sign), x = px + rx * sign * on, z = pz + rz * sign * on
+      if (probeClearance && probeClearance(px, py, pz, rx, rz, sign) < Math.min(on, 18)) return false
       return !cars.some((c) => {
         if (c === car || c.speed <= ROLL_YIELD_MAX_SPEED || Math.abs(py - c.cy) > 28) return false
         const to = comingTo(c, x, z)
         return to.ahead > -2 * c.hl && to.seconds < THREAT_SEEN_S && Math.abs(to.side) < c.hw + radius + THREAT_IN_PATH
       })
     }
-    // The near side, or the one they are walking to already, unless only the other one is open.
-    const near: 1 | -1 = across + 0.3 * (vx * rx + vz * rz) < 0 ? -1 : 1, far: 1 | -1 = near < 0 ? 1 : -1
-    next.side = !open(near) && open(far) ? far : near
+    /** Whether that side ends off the road, and they are there before it comes. */
+    const safe = (sign: 1 | -1): boolean => !road!(px + rx * sign * far(sign), pz + rz * sign * far(sign)) && far(sign) < ESCAPE_MOST * (soonest - 0.3)
+    // The near side, or the one they are walking to already, unless only the other one is open, or the near one is more
+    // road and the other is not.
+    const near: 1 | -1 = across + 0.3 * (vx * rx + vz * rz) < 0 ? -1 : 1, other: 1 | -1 = near < 0 ? 1 : -1
+    next.side = open(other) && (!open(near) || road !== undefined && !safe(near) && safe(other)) ? other : near
   }
   // Beside it already, the only way is out from its side.
   const side = along < 0 ? (across < 0 ? -1 : 1) : next.side
@@ -487,8 +510,8 @@ export function evaluateCarThreat(
 export function carThreatFlinch(threat: CarThreat | null): number {
   if (!threat || threat.stage === 'look') return 0
   if (threat.stage === 'escape') return 0.85
-  // Out of its way they stay braced until it is by, and let go over a third of a second.
-  if (threat.stage === 'watch') return threat.seconds < 0 ? 0.45 * Math.max(0, 1 + threat.seconds / 0.35) : 0.45
+  // Whoever ran is done with it. Whoever stood stays braced until it is by, and lets go over a third of a second.
+  if (threat.stage === 'watch') return threat.ran ? 0 : threat.seconds < 0 ? 0.45 * Math.max(0, 1 + threat.seconds / 0.35) : 0.45
   // A close pass: the nearer and the sooner, the harder.
   return threat.seconds < 0.7 ? 0.3 + 0.32 * Math.max(0, Math.min(1, 1 - (threat.gap - THREAT_IN_PATH) / (THREAT_FLINCH - THREAT_IN_PATH))) : 0
 }

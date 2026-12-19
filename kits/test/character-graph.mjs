@@ -882,6 +882,21 @@ const worldPos = (inst, node) => {
       }
       assert.ok(sawStartleStand && exitedStartleStand, 'standing Startle finishes cleanly instead of freezing on its last frame')
 
+      // The fright is over halfway through the clip: its own recovery plays on, once, and walking on cuts it short softly.
+      const dur = resident.clips[resident.clipAliases.startle].duration
+      for (const walksOn of [false, true]) {
+        const inst = createAnimInstance(resident)
+        let out = NaN, again = 0
+        for (let f = 0; f < 240; f++) {
+          const t = f * DT, p = { at: [0, 0, 0], yaw: 0, seed: 5, flinch: t < 0.9 ? 0.5 : 0, walking: walksOn && t > 1.2 ? 1 : 0, pace: 14 }
+          const state = stepCharacterAnim(inst, p, [0, 0, 0], t).activeState
+          if (Number.isNaN(out) && t > 0.5 && state !== 'startle') { out = t; if (walksOn) assert.ok(inst.inertializer.duration >= 0.35, `walking on out of a brace blends over ${inst.inertializer.duration} s`) }
+          else if (!Number.isNaN(out) && state === 'startle') again++
+        }
+        assert.ok(walksOn ? Math.abs(out - 1.2) < 0.1 : Math.abs(out - dur) < 0.1, `the brace ends at ${out.toFixed(2)} s of ${dur.toFixed(2)}${walksOn ? ', walking on at 1.2' : ''}`)
+        assert.equal(again, 0, 'and does not start again')
+      }
+
       const stRun = createAnimInstance(resident)
       let rt = 0, sawUpperStartle = false, clearedUpperStartle = false
       for (let f = 0; f < 160; f++) {
