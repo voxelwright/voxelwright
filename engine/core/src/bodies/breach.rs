@@ -7,24 +7,37 @@
 //! concrete, steel or stone, nothing is changed and it is the crash it always was.
 use super::*;
 
-/// What it takes to break a cell of this stuff out of a thin wall (joules), or None for what no car goes through. A
-/// panel of boards as wide as a car gives at about 15 km/h, half a brick's wall at 40 and a whole one's at 55.
-fn resists(material: u8) -> Option<f32> {
-    match material {
-        GLASS => Some(10.0),
-        WOOD => Some(60.0),
-        crate::kinds::PLASTER => Some(120.0),
-        BRICK => Some(350.0),
-        _ => None,
-    }
+/// How a thin thing of some stuff gives way to a car.
+struct Thin {
+    /// What it takes to break one cell out of it (joules).
+    takes: f32,
+    /// The share of a whole cell's weight that is there: a cell is 10 cm thick, and a board or a pane is not.
+    weighs: f32,
+    /// The most cells of it, one behind the other, that are thin.
+    deep: u32,
+}
+
+/// None is for what no car goes through. A panel of boards as wide as a car gives at about 15 km/h and a garden wall
+/// half a brick thick at 40. A wall of whole bricks holds, and the car is what breaks.
+fn thin(material: u8) -> Option<Thin> {
+    let (takes, weighs, deep) = match material {
+        GLASS => (10.0, 0.1, 3),
+        WOOD => (60.0, 0.3, 3),
+        crate::kinds::PLASTER => (120.0, 0.3, 2),
+        BRICK => (350.0, 1.0, 1),
+        _ => return None,
+    };
+    Some(Thin { takes, weighs, deep })
 }
 
 /// One joule in the solver's units (kg·cell²/s², a cell 0.1 m).
 const JOULE: f32 = 100.0;
 /// The slowest a car breaks anything (cells a second: 7 km/h).
 const SLOWEST: f32 = 20.0;
-/// The most cells of it in a car's way, one behind the other, for a thing to be thin.
-const THIN: u32 = 3;
+/// A fence's foot under the car's floor is no more than this from front to back (cells), or it is a kerb or a floor.
+const FOOT: u32 = 3;
+/// How far over the car's roof is cleared (cells): it rises and dips on its springs while it goes through.
+const HEADROOM: i32 = 2;
 /// How much open room there has to be behind it (cells).
 const ROOM: f32 = 8.0;
 /// How far ahead of the car's nose is emptied (cells), and in steps of its travel: a fence met at a slant is not asked of
@@ -35,6 +48,11 @@ const STEPS_AHEAD: f32 = 6.0;
 const TRUNK: i32 = 20;
 /// How far under the car's floor a fence's foot is cleared, so that no stub is left as a kerb (cells).
 const UNDER: i32 = 5;
+/// How fast its pieces go up, and aside at the car's edges (cells a second), so that they do not ride on the bumper
+/// into what comes next.
+const UP: f32 = 45.0;
+const ASIDE: f32 = 40.0;
+const HALF_CAR: f32 = 9.0;
 
 /// What is in a car's way and can be broken.
 struct Breach {
@@ -123,7 +141,7 @@ impl Bodies {
 
     /// What stands in this car's way round the cell it met, if all of it is thin and of what breaks.
     fn breach(&mut self, car: usize, at: [i32; 3], fast: f32, h: f32) -> Option<Breach> {
-        resists(material(self.ground.kind(at[0], at[1], at[2])))?;
+        thin(material(self.ground.kind(at[0], at[1], at[2])))?;
         let b = &self.list[car];
         let (lo, hi) = b.live.as_ref()?.hull.as_deref()?.bounds();
         let (dir, pos) = ([b.vel[0] / fast, 0.0, b.vel[2] / fast], self.origin.told(b.pos));
@@ -149,7 +167,7 @@ impl Bodies {
             (low.floor() as i32, top.ceil() as i32)
         };
         let ((a0, a1), (u0, u1)) = (span(0), span(1));
-        let (floor, roof) = (high[0].floor() as i32, high[1].ceil() as i32);
+        let (floor, roof) = (high[0].floor() as i32, high[1].ceil() as i32 + HEADROOM);
         let back = if dir[a] > 0.0 { -1 } else { 1 };
         let mut found = Breach { cells: Vec::new(), at, energy: 0.0, weight: 0.0, middle: [0.0; 3] };
         for across in u0..u1 {
@@ -165,7 +183,8 @@ impl Bodies {
                     let c = cell(along);
                     let r = [c[0] as f32 + 0.5 - pos[0], 0.0, c[2] as f32 + 0.5 - pos[2]];
                     let (f, s) = (dot(r, dir), dot(r, side));
-                    if !(0.0..sees).contains(&f) || s < wide[0] - 0.5 || s > wide[1] + 0.5 || !self.ground.stops(c[0], y, c[2]) {
+                    // (All along the car too: its roof may meet what its nose went under.)
+                    if !(-nose..sees).contains(&f) || s < wide[0] - 0.5 || s > wide[1] + 0.5 || !self.ground.stops(c[0], y, c[2]) {
                         continue;
                     }
                     let kind = self.ground.kind(c[0], y, c[2]);
@@ -174,16 +193,16 @@ impl Bodies {
                         continue;
                     }
                     deep += 1;
-                    let takes = resists(material(kind));
+                    let gives = thin(material(kind));
                     if y < floor {
                         // Its foot, under the car: gone with it, but for what the road or a floor is.
                         let before = cell(along + back * 3);
-                        if takes.is_some() && f < empties && !self.ground.stops(before[0], y, before[2]) {
+                        if gives.is_some() && f < empties && !self.ground.stops(before[0], y, before[2]) {
                             found.cells.push((c, kind));
                         }
                         continue;
                     }
-                    if deep > THIN || takes.is_none() || charged(kind) {
+                    if gives.is_none_or(|g| deep > g.deep) || charged(kind) {
                         return None;
                     }
                     if y == roof - 1 && material(kind) == WOOD && (1..=TRUNK).all(|up| material(self.ground.kind(c[0], y + up, c[2])) == WOOD) {
@@ -194,7 +213,7 @@ impl Bodies {
                     }
                 }
                 // A foot that is thick is a floor or a kerb.
-                if y < floor && deep > THIN {
+                if y < floor && deep > FOOT {
                     found.cells.truncate(from);
                 }
             }
@@ -204,8 +223,9 @@ impl Bodies {
         }
         let mut middle = [0.0f32; 3];
         for &(c, kind) in &found.cells {
-            found.energy += resists(material(kind)).unwrap_or(0.0) * JOULE;
-            found.weight += crate::kinds::weighs(material(kind));
+            let Some(gives) = thin(material(kind)) else { continue };
+            found.energy += gives.takes * JOULE;
+            found.weight += gives.weighs * crate::kinds::weighs(material(kind));
             middle = add(middle, [(c[0] - at[0]) as f32, (c[1] - at[1]) as f32, (c[2] - at[2]) as f32]);
         }
         found.middle = add(add(self.origin.corner(at), [0.5; 3]), scale(middle, 1.0 / found.cells.len() as f32));
@@ -213,7 +233,8 @@ impl Bodies {
         (!self.by_a_thing(at, found.energy)).then_some(found)
     }
 
-    /// Empties it. A few pieces fly on the way the car goes, the rest is dust, and what it leaves unheld comes loose.
+    /// Empties it. A few pieces fly up and aside on the way the car goes, the rest is dust, and what it leaves unheld
+    /// comes loose.
     fn open(&mut self, gap: &Breach, vel: V) {
         let mut runs: Vec<Run> = gap.cells.iter().map(|&(c, _)| Run { x0: c[0], x1: c[0] + 1, y: c[1], z: c[2], kind: 0 }).collect();
         runs.sort_unstable_by_key(|r| (r.y, r.z, r.x0));
@@ -224,10 +245,13 @@ impl Bodies {
         for &(c, kind) in gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS) {
             lumps.entry([c[0].div_euclid(7), c[1].div_euclid(6), c[2].div_euclid(7)]).or_default().push((c, kind));
         }
-        let before = self.next;
+        let (before, speed) = (self.next, dot(vel, vel).sqrt().max(1.0));
         self.lumps_from_map(lumps, Vec::new(), gap.at, 4, CRASH_LUMPS);
         for b in self.list.iter_mut().filter(|b| b.id >= before) {
-            b.vel = add(scale(b.vel, 0.3), vel);
+            let off = sub(b.pos, gap.middle);
+            let across = (off[0] * vel[2] - off[2] * vel[0]) / speed;
+            let aside = scale([vel[2], 0.0, -vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
+            b.vel = add(add(scale(b.vel, 0.3), vel), add(aside, [0.0, UP, 0.0]));
         }
         let left = CRASH_LUMPS.saturating_sub((self.next - before) as usize);
         self.release_box_below_tagged(gap.at, 4, [28, 48, 28], 24, left, 0);
