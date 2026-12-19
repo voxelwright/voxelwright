@@ -549,7 +549,23 @@ export function transientNightWarmup(st: MarchState, cluster: boolean, occ: bool
 
 export function warmVariant(st: MarchState, s: ShadeVariant) {
   if (st.marchDestroyed || (s.night && !s.isUnder && !s.readback && transientNightWarmup(st, s.useCluster, s.occ, s.useRestir))) return
+  queueShade(st, s)
+}
+
+function queueShade(st: MarchState, s: ShadeVariant) {
   st.shadePipelines.warm(shadeKeyOf(s), 'march-shade', () => shadingAs(st, st.shadeModNow, s))
+}
+
+// High-quality local lights still occlude when ReSTIR has no active clusters.
+// GI dispatch is independent, so both draws are required even on a ReSTIR boot
+// (#2017). Bypass the speculative filter only for these loader requests.
+export function warmNightClusterFallback(st: MarchState, useGi: boolean) {
+  if (st.marchDestroyed || st.under || st.podiumBoot || st.fastShadeOn || !st.giOn
+      || !defaultSplitRefl(st, st.warmMirrors) || !preferClusteredLights(st)) return
+  queueShade(st, shadeVariant(st, {
+    mirrors: true, night: true, occ: true, useCluster: true, useSplitRefl: true,
+    useGtao: defaultUseGtao(st), useGi,
+  }))
 }
 
 export function warmShade(st: MarchState, r: ShadeRequest) {

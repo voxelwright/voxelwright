@@ -2,7 +2,7 @@
 import type { MarchState } from './state.ts'
 import { SUN_COMPUTE_ON, BEAM_ON } from './config.ts'
 import { lightsNow } from './globals.ts'
-import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
+import { buildModules, defaultSplitRefl, shading, makeBeamPipeline, makeVisPodiumPipeline, makeVisPipeline, makeReflClassifyPipeline, makeReflTracePipeline, makeReflDenoisePipeline, makeEnvProbePipeline, visKeyOf, warmSparseVis, installShadePair, warmActiveShadeVariants, warmNightClusterFallback, ensureBeam, ensureHalfGbuf, ensureVoxelizer, ensureReflPipelines, ensureReflNightPipelines, warmVis, envProbeOpts, adoptPendingEnvProbe, warmShade, preferClusteredLights, expectLocalOcc } from './pipelines.ts'
 import { sunning, makeSunUpdater, makeSunBind0 } from './sun-tiles.ts'
 import { makeBeamBind0, makeVisBind0, makeShadeBind0, makeReflWorldBind0, ensureRunoff, ensureGtaoSize, makeReflSkyBind2, invalidateVisBind0, invalidateShadeBind3, rebuildShadeBind1 } from './resources.ts'
 import { type EnvProbeSize, isEnvProbeSize, createEnvProbe, ENV_PROBE_LIFT_CELLS } from '../env-probe.ts'
@@ -136,6 +136,12 @@ function secondary(st: MarchState, paced: boolean) {
       schedule(() => st.giOn && !st.fastShadeOn, () => warmActiveShadeVariants(st, 'lighting'))
       schedule(() => true, () => warmActiveShadeVariants(st, 'alternate'))
     } else warmActiveShadeVariants(st)
+    // Keep the two heavy compiles in separate paced steps. The variant cache
+    // reuses any that the active lighting path already requested.
+    for (const useGi of [false, true]) {
+      schedule(() => needsSplit() && st.giOn && !st.fastShadeOn && preferClusteredLights(st),
+        () => warmNightClusterFallback(st, useGi))
+    }
   }
   return steps
 }

@@ -9,7 +9,9 @@
 //      for every non-'studio' pipeline while excluding 'studio'.
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { transientNightWarmup } from '../page/march/pipelines.ts'
+import { warmSecondarySteps } from '../page/march/lifecycle.ts'
+import { PipelineVariants } from '../page/march/variants.ts'
+import { transientNightWarmup, shadeVariant, shadeKeyOf, requireShade } from '../page/march/pipelines.ts'
 import {
   createComputePipeline,
   createComputePipelineAsync,
@@ -1178,4 +1180,65 @@ test('runHiddenWarmupFrames isolates each effect in its own command encoder and 
   assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-boost'))
   assert.ok(submittedEncoders.includes('warmup-hidden-frame-0-glass'))
   assert.ok(!submittedEncoders.includes('warmup-hidden-frame-0-tracers'), 'throwing hook must not submit broken encoder')
+})
+
+function nightShadeSession(overrides = {}) {
+  const device = makeMockDevice()
+  initPipelineRegistry(device, { activeTier: 'high', mode: 'play' })
+  const shadePipelines = new PipelineVariants()
+  const st = {
+    device, shadePipelines, format: 'rg11b10ufloat', world: { options: {} },
+    day: 1, rain: 0, fog: 0, cloud: 0, screen: { up: 0 }, farMap: [0, 0, 0, 0],
+    deferNonCritical: true, hasCompute: true, mirrorsEnabled: true, bootMirrorsOnly: true,
+    get warmMirrors() { return this.mirrorsEnabled && this.secondaryWarmStarted && !this.deferMirrors },
+    giOn: true, splitReflOn: true, gtaoWanted: true, clusterExpected: true, restirExpected: true,
+    localLights: { count: 0, stats: { quality: 'high' } },
+    // Other secondary passes are ready. Only shade creation reaches the fake device.
+    beamPipeline: {}, halfGbufPipeline: {}, voxelizer: {}, gtaoPass: {}, gtaoMax: [64, 64],
+    reflClassifyPipe: {}, reflDenoisePipe: {}, reflTraceDayPipe: {}, reflTraceNightPipe: {},
+    envProbe: {}, envProbeDayPipe: {}, envProbeNightPipe: {},
+    self: { whenWarm: () => Promise.all(shadePipelines.pending()) },
+    ...overrides,
+  }
+  return st
+}
+
+test('paced loader covers both occluded night cluster keys when ReSTIR skips a frame (#2017)', async () => {
+  for (const day of [1, 0]) {
+    const st = nightShadeSession({ day })
+    for (const step of warmSecondarySteps(st)) await step()
+    const compiled = st.device.createdPipelines
+    const handoff = compiled.length
+    markLoaderDismissed(st.device)
+    st.localLights.count = 1
+    const keys = []
+    for (const useGi of [true, false]) {
+      const request = shadeVariant(st, {
+        mirrors: true, night: true, occ: true, useCluster: true, useGtao: true,
+        useSplitRefl: true, useRestir: false, useGi,
+      })
+      keys.push(shadeKeyOf(request))
+      requireShade(st, request)
+    }
+    assert.deepEqual(compiled.slice(handoff), [], 'first night draw and GI toggle must hit the cache')
+    assert.equal(new Set(keys).size, 2)
+    for (const key of keys) {
+      const pipeline = st.shadePipelines.get(key).pipeline
+      assert.equal(pipeline.sync, false)
+      assert.ok(compiled.slice(0, handoff).includes(pipeline))
+    }
+  }
+})
+
+test('night fallback warmup respects disabled features and tier changes (#2017)', async () => {
+  for (const change of [{ giOn: false }, { fastShadeOn: true }, { splitReflOn: false },
+    { mirrorsEnabled: false }, { clusterExpected: false }]) {
+    const st = nightShadeSession()
+    const steps = warmSecondarySteps(st)
+    Object.assign(st, change)
+    for (const step of steps) await step()
+    const unwanted = st.device.createdPipelines.filter(p =>
+      p.label.includes('night occ gtao cluster') && p.label.includes('split-refl') && !p.label.includes('restir'))
+    assert.deepEqual(unwanted, [], JSON.stringify(change))
+  }
 })
