@@ -10,6 +10,7 @@
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo } from './lib/backs-off.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
+import { longestUnmade } from './lib/road-ahead.mjs'
 
 const MOST_S = 10
 
@@ -57,6 +58,15 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(road({}, { gap: 35, o: 40 }) === Infinity, 'a car length back there is a way round it')
   check(road({}, { gap: 300, v: 170, o: 40 }) === Infinity && road({}, { gap: 300, v: 170 }) === 300, 'at speed it is passed by changing lane')
   check(road({ v: 170 }, { gap: 60, v: 170 }) === Infinity, 'one ahead at the same speed is not in the way')
+}
+
+// The road ahead on the Bay Bridge, as two films of it recorded: how far it was made in cells of 0.1 to 1.6 m (#1972).
+{
+  const bridge = (stream, v = 40) => Array.from({ length: 100 }, (_, i) => ({ t: 47_000 + i * 200, m: 2080 + i * 8, v, stream }))
+  const late = longestUnmade(bridge([0, 0, 0, 64, 538, 9520, 112])), whole = longestUnmade(bridge([62, 112, 122, 422, 819, 3616, 72]))
+  check(late.wait > 19 && late.m === 2872, `twenty seconds over a bridge not made yet are seen (${late.wait.toFixed(1)} s, up to ${late.m} m)`)
+  check(whole.wait === 0, 'and a road that is there is not one of them')
+  check(longestUnmade(bridge([0, 0, 0, 64, 538, 9520, 112], 5)).wait === 0, 'nor a car that stands while the street round it is made')
 }
 
 console.log(failures.length ? `intro-pacing: ${failures.length} failed, ${passed} passed` : `intro-pacing: ${passed} passed`)

@@ -112,6 +112,7 @@ let checks = [
   // Action Slice 1 (#1924): the telemetry analyzer on made-up traces, and the played session it judges.
   ['blast-mover', 'node', ['test/blast-mover.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
   ['bay-columns', 'node', ['test/bay-columns.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
+  ['bridge-road', 'node', ['../games/voxels-world/test/bridge-road.mjs'], false, here, { noCore: true, ciSkip: 'requires a local SF release and quiet desktop', byName: 'requires release Wasm and local SF tiles' }],
   ['playtest-action-slice-unit', 'node', ['test/playtest-action-slice-unit.mjs'], false, here, { noCore: true }],
   ['playtest-action-slice', 'node', ['test/playtest-action-slice.mjs'], true, here, { noCore: true, ciSkip: 'requires the built SF release and WebGPU', byName: 'it judges the game as played and needs the built SF release' }],
   // Gameplay Slice 2 (#1924): a night drive and a walk-in shop, its analyzer on made-up traces and the played session.

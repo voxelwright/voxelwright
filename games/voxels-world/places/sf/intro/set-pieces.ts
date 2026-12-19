@@ -91,8 +91,9 @@ export function loadStamp(top: (x: number, z: number) => number): LoadStamp {
 
 // ── The hoarding ──
 
-/** Across the mouth of Natoma Street, from wall to wall: how far in from Fremont, and how tall (cells): over a car. */
-export const HOARDING = { s0: 161.6, s1: 173.4, t: -16, tall: 28 } as const
+/** Across the mouth of Natoma Street, from wall to wall: how far in from Fremont, and how tall (cells): over a car. A
+ *  street pole stands 16 m in: boards round it took it down with them, and what was left shut the lane to the next car. */
+export const HOARDING = { s0: 161.6, s1: 173.4, t: -14.5, tall: 28 } as const
 const red = kindOf(WOOD, hue(0, 4)) | LOOSE, white = kindOf(WOOD, grey(1)) | LOOSE, ply = kindOf(WOOD, hue(3, 6)) | LOOSE, stud = kindOf(WOOD, hue(2, 8)) | LOOSE
 
 export function hoardingData(top: (x: number, z: number) => number, solid: World['solid'] = () => false): number[] {
@@ -185,26 +186,33 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
       put(y, road + CLEAR + (under ? 0 : DEPTH + 4), 0)
     })))
   }
-  // The road's own height under that stretch, read before anything is laid on it. On the pavement a column in which the
-  // city has something (a lamp, a tree over it) is not in it, and is never swept.
+  // The road's own height under that stretch, read before anything is laid on it. A column in which the city has something
+  // (a lamp, a tree, a signal's arm over the road) is not in it, and is never swept.
   const top0 = new Map<string, number>()
-  const survey = () => {
-    if (top0.size) return
+  let surveyed = false
+  /** A metre of street at a time, with the page's other work between: in one go it held the frame for 0.17 s, mid-chase. */
+  const survey = async () => {
+    if (surveyed) return
     const road = top(...placeOf(LOAD.s, LOAD.leg).map(Math.round) as [number, number]), high = road + CLEAR + DEPTH + 4
-    turned(LOAD.s - 12, LOAD.s + 22, -6, PAVEMENT, (s, t, x, z) => {
-      const y = top(x, z)
-      if (t > KERB_POST - 0.5) {
-        if (s < LOAD.s - 2 || s > LOAD.s + 13 || y > road + 8) return
-        for (let up = y + 4; up < high; up += 6) if (world!.solid(x, up, z)) return
-      }
-      top0.set(`${x},${z}`, y)
-    })
+    for (let s0 = LOAD.s - 12; s0 < LOAD.s + 22; s0++) {
+      turned(s0, s0 + 1, -6, PAVEMENT, (s, t, x, z) => {
+        const y = top(x, z)
+        if (t > KERB_POST - 0.5 && (s < LOAD.s - 2 || s > LOAD.s + 13 || y > road + 8)) return
+        // An arm is two cells thick.
+        for (let up = y + 1; up < high; up += 2) if (world!.solid(x, up, z)) return
+        top0.set(`${x},${z}`, y)
+      })
+      await new Promise((next) => setTimeout(next, 0))
+      if (over) return
+    }
+    surveyed = true
   }
 
   async function arm() {
     if (!host || !world) return
     load = 'arming'
-    survey()
+    await survey()
+    if (over) return
     if (littered) { sweep(); littered = false; late = true }
     const made = loadStamp(top), at = world
     // Every body and leg is known to the solver before a cell is laid, so a refusal never leaves a post that will not break.

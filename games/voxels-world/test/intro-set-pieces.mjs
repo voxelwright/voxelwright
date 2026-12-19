@@ -5,6 +5,7 @@
 // hold their speed with nobody steering.
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { AX, AZ, alongOf, editOf, placeOf, rightOf } from '../places/sf/intro/fremont.ts'
 import { CLEAR, HOARDING, LOAD, RAMP, flight, hoardingData, loadStamp, rampData, rampRise, setPieces } from '../places/sf/intro/set-pieces.ts'
@@ -17,9 +18,11 @@ import { loadCar, SPEC } from '../../../engine/test/lib/drive-lab.mjs'
 import { createToldScratch, readInto } from '../../../engine/page/told.ts'
 
 const engine = new URL('../../../engine/', import.meta.url).pathname
-const root = join(process.env.ENGINE_SF_DIST ?? join(engine, 'dist-sf'), 'sf')
-assert.ok(existsSync(join(root, 'current.json')), `the city's tiles are needed at ${root} (node scripts/worktree-link.mjs, or ENGINE_SF_DIST)`)
-const { release } = JSON.parse(readFileSync(join(root, 'current.json'), 'utf8'))
+// The city as it is served, by the release the repository pins: on an older one every piece passed, with the street's newer
+// poles in none of them (#1972).
+const { release } = JSON.parse(readFileSync(join(engine, 'sf/pilot/current.json'), 'utf8'))
+const tiles = [join(homedir(), '.village/engine/bay/450-city-paint'), process.env.ENGINE_SF_DIST ?? join(engine, 'dist-sf')].map((at) => join(at, 'sf/releases', release, 'tiles/0')).find((at) => existsSync(at))
+assert.ok(tiles, `the pinned release's tiles are needed (${release}): staged, or in an SF build named by ENGINE_SF_DIST`)
 const wasm = await WebAssembly.compile(readFileSync(join(engine, 'page/core.wasm')))
 const H = 1 / 120
 let passed = 0
@@ -52,7 +55,7 @@ async function city() {
       const key = `${tx}_${tz}`
       if (held.has(key)) continue
       held.add(key)
-      const tile = readFileSync(join(root, 'releases', release, 'tiles/0', `${key}.bay`)), ptr = c.bay_room(tile.length)
+      const tile = readFileSync(join(tiles, `${key}.bay`)), ptr = c.bay_room(tile.length)
       new Uint8Array(c.memory.buffer, ptr, tile.length).set(tile)
       assert.ok(c.bay_load() > 0, key)
     }
@@ -129,7 +132,8 @@ function stage(w, piece, id, police = [], clock = 0) {
 }
 const trace = (k, i) => { if (process.env.TRACE && i % 12 === 0) console.log(`       s ${k.s.toFixed(1)} t ${k.t.toFixed(1)} y ${k.y.toFixed(1)} up ${k.up?.toFixed(2)} nose ${k.nose?.toFixed(2)} feet ${k.feet} ${(k.speed / 10).toFixed(1)} m/s`) }
 const kinds = (told) => told.map((e) => e.kind)
-const settle = () => new Promise((go) => setTimeout(go, 0))
+/** A few turns of the page's own: the street under the load is read a metre a turn. */
+const settle = async () => { for (let i = 0; i < 6; i++) await new Promise((go) => setTimeout(go, 0)) }
 
 const base = await city()
 await test('the fixture cars carry real curb masses (1590 kg toro_furia_60, 1780 kg patrol) through living_mass', () => {

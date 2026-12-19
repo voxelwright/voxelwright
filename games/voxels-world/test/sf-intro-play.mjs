@@ -30,9 +30,12 @@ import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
+import { longestUnmade } from './lib/road-ahead.mjs'
 
 /** Most wall-clock seconds from the moment the run fails to the wheel answering again, and with nothing to decide. */
 const RETRY_S = 3, WAIT_S = 10
+/** Most seconds at speed with the road a second ahead not made. */
+const UNMADE_S = 1
 /** How far from its beat a retry may start (metres); hiding starts again once there is this much way behind it for the cruisers. */
 const BEAT_M = 15, HIDE_M = 45
 /** The least time between the first warning on screen and the police stopping the car (seconds). */
@@ -239,6 +242,8 @@ try {
   wheel = null
   record.looks = drove.log.filter((l) => !l.hit); record.presses = drove.presses
   check(drove.presses > 50, `driven with the keys (${drove.presses} presses)`)
+  const unmade = longestUnmade(record.looks)
+  check(unmade.wait <= UNMADE_S, `the road a second ahead was there at speed (${unmade.wait.toFixed(1)} s at most without it${unmade.m ? `, up to ${Math.round(unmade.m)} m` : ''})`)
   console.log('Frames while driving', JSON.stringify(record.drive.frames), 'blows', record.hits.length)
   if (!has('chase')) {
     await wait(() => engine.intro.scene === 'reveal', 15_000)
