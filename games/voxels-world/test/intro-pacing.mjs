@@ -171,6 +171,8 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const behind = roadOn(26, { cars: [pushed], right: 26, v: 55, reach: 220, keeps: true, rules })
   check(behind.by === pushed && followsAt(behind.free, pushed.v) < 20, `run 25: against the car ahead it lets go of the gas (${followsAt(behind.free, pushed.v).toFixed(0)} cells a second behind ${pushed.v})`)
   check(patience({ s: 64, right: -16, v: 0, long: 61, wide: 13.1, wait: 'vehicle', waitReason: 'obstruction-no-bypass', parked: false, model: 'bus' }, standingTransit) === 15 && patience(bus, standingTransit) === Infinity && patience({ ...car, wait: 'struck' }, standingTransit) < 2 && patience(null, standingTransit) === 15, 'run 25: a bus that waits for us is backed away from, one at its stop is not')
+  const wedged = { ...bus, wait: 'car' }, queued = { ...car, wait: 'queue' }
+  check([wedged, queued].every((by) => patience(by, standingTransit, 40) >= 15 && patience(by, standingTransit, 46) < 2) && patience(null, standingTransit, 46) === 15, 'run 34: a bus wedged beside a car, a light ahead, is given up on once nothing has moved for longer than a red lasts, and not before')
   const stood = { s: -35, right: -16, v: 0, long: 61.05, wide: 13.23, wait: 'queue', parked: false, model: 'bus' }
   check(roadOn(16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 220 && roadOn(-16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 0, 'run 26: past the bus beside us the street is open, and its own lane is not')
   let t = 0

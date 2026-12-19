@@ -63,10 +63,12 @@ export function standingTransit(c) {
 
 /**
  * How long (s) whoever holds us up (`by`, if anyone) is waited for in the streets before going round. A bus at its stop, for as
- * long as it stays; one that itself waits for a car left in its way may be waiting for us.
+ * long as it stays; one that itself waits for a car left in its way may be waiting for us. `stood` is how long we have not
+ * moved (s): a red lasts 34 s and a bus stays 22 at its stop, so after 45 whoever is ahead is stuck and not in a queue.
+ * (Run 34 stood behind a bus wedged beside a car until the minute was up, a light ahead of them.)
  */
-export function patience(by, standingTransit) {
-  if (by && (by.wait === 'struck' || by.parked)) return 1.4
+export function patience(by, standingTransit, stood = 0) {
+  if (by && (by.wait === 'struck' || by.parked || stood > 45)) return 1.4
   return by && standingTransit(by) && by.wait !== 'vehicle' ? Infinity : 15
 }
 

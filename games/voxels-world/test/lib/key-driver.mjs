@@ -210,11 +210,13 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     if (scene === 'garage' && cars.some((c) => standingTransit(c) && c.s + c.long > -HALF && c.s - c.long < 150 && Math.abs(c.right - me.offset) < 70)) want = Math.min(want, 90)
     // The police do not stop for a light, and nor does anyone they are after.
     const standing = best.by && (best.by.wall || best.by.v < 15) ? best.free : Infinity, light = scene === 'garage' && path !== chase ? lightAhead(e, path, on.s, x, z, v, standing) : Infinity
+    const calm = scene === 'garage' ? patience(best.by, standingTransit, me.stillFrom ? (t - me.stillFrom) / 1000 : 0) : 1.4
     if (light < Infinity) {
       want = Math.min(want, Math.sqrt(2 * 60 * Math.max(0, light - 5)))
       // Standing at one, or in the queue for it, is not waiting for the car ahead to move. A junction that stays full is,
-      // and so is a car at the kerb with nobody in it, and one that itself waits for a car left in its way: that may be ours.
-      if (!best.by?.parked && best.by?.wait !== 'struck' && best.by?.wait !== 'vehicle' && lightAhead(e, path, on.s, x, z, v, Infinity) < Infinity) me.waited = 0
+      // and so is a car at the kerb with nobody in it, one that has not moved for longer than a red lasts, and one that itself
+      // waits for a car left in its way: that may be ours.
+      if (calm > 1.4 && best.by?.wait !== 'vehicle' && lightAhead(e, path, on.s, x, z, v, Infinity) < Infinity) me.waited = 0
     }
 
     // Out of an alley or a side street, the cars that cross are looked for: waited for at first, then only the near ones.
@@ -224,7 +226,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     // ── Stuck: back off and try the other side, as anyone would; a queue is waited for, though not with the police behind ──
     if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
     if (!me.passive && !(said.hide && scene === 'hide')) {
-      const back = backsOff(me, { t, dt, v, want, patience: scene === 'garage' ? patience(best.by, standingTransit) : 1.4, behind: v > 15 ? 0 : clearBehind(), x, z })
+      const back = backsOff(me, { t, dt, v, want, patience: calm, behind: v > 15 ? 0 : clearBehind(), x, z })
       // Between two wrecks with no room behind, a person leans on the gas: the one ahead gives, or the game offers Unstuck.
       // (Not a driver in a queue: that one is waited for.)
       if (back < 0 && (scene !== 'garage' || best.by?.wall || best.by?.wait === 'struck')) me.pushTill = t + 4000
