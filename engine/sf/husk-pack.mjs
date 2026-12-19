@@ -9,7 +9,9 @@
 // origin at the middle of the `outside` node's box, on the lowest default tyre bottom (the manifest's y 0 is the body's
 // lowest vertex, the tyres hang below it). Node names decide the part: `outside` (paint, colour + normal map, clear
 // coat), `cabin` (its own colour, no coat), `pane_*` (glass), `lamp_*` (a lamp cut out as its own part, drawn as paint
-// is). The vertex's ninth float is the part kind.
+// is, with its own capped triangle pool and optional `lamp_*_lod` flush emissive proxy from LOD1+), `pane_lamp_*` (the
+// clear cover over a lamp cut into the body, dropped when opaque or when its LOD emissive proxy takes over). The
+// vertex's ninth float is the part kind.
 //
 // Mask map (#961): an RGBA8 PNG on the colour texture's UVs, R glass, G head lamp, B tail lamp, A reflector, named by
 // the part's material as `extras.maskTexture` (a glTF texture info) or as an image called `<node>_mask`. The pack keeps
@@ -55,34 +57,36 @@ import { PACK_VERTEX_FLOATS, vertexTangentFrames, wheelArchFit, writeContainer }
 import { HUSK_PHONE_MAX_BYTES } from '../page/husk-car.ts'
 import { encodeNormalOctSection, mipChainBytes, NORMAL_OCT_BITS, NORMAL_OCT_ENCODING, quantiseNormals } from '../page/normal-oct.ts'
 import { bindLevelPart, bindParts } from './husk-bindings.mjs'
-import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
+import { decodeHuskPack, HUSK_MAGIC, HUSK_RELEASE_MAX_FILE_BYTES, huskFrame, huskGpuBytes, huskWheels, isLampPart, lampCover, lampLodTarget, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts } from './husk-read.mjs'
 import { windowFields } from './husk-windows.mjs'
 import { assertValidWheelId } from '../page/wheel-pack.ts'
 
-export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
+export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, isLampPart, lampCover, lampLodTarget, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
+/** Per-lamp triangle cap for dedicated `lamp_*` parts (#2096): kept in its own pool so lamps never steal triangles from `outside`. */
+export const HUSK_LAMP_MAX_TRIS = Object.freeze({ desktop: 1800, phone: 800 })
 /**
  * Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). `near` replaces
  * budgets of the variant's first level. On a desktop L1 is a car down the street; on a phone it is the one in the garage (#1818).
- * `trim` is the part of `body` the lamps and brightwork get there: they lie a millimetre over the shell, which shows through
- * wherever they sag. It also turns on `trimGuard`.
+ * `trim` is the part of `body` legacy split trim gets there; dedicated `lamp_*` modules use their own capped `lamp` pool (#2096).
  */
 export const HUSK_VARIANTS = Object.freeze({
   desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
-  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 42000, trim: 11000, cabin: 4000, badge: 4000 }) }),
+  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 42000, trim: 11000, lamp: HUSK_LAMP_MAX_TRIS.phone, cabin: 4000, badge: 4000 }) }),
 })
 await Simplifier.ready
 /**
- * The budgets (triangles) of each level: `body` is shared by the paint parts (outside and lamps), `cabin` by the cabin, `badge` by
- * the brand's emblem (#1373: its own budget, so a badge never makes the body simplify again; gone from level 2, a few pixels there),
- * `pane` is one pane's, `glass` all panes' together. 0 drops the kind. Screen height thresholds are the street's
- * (page/husk-street.ts). A part already under its budget (or within 5 %) is kept as it is.
+ * The budgets (triangles) of each level: `body` is shared by `outside` and legacy trim, `lamp` is each dedicated `lamp_*`
+ * module's own hard cap (#2096, never taken out of `body`), `cabin` by the cabin, `badge` by the brand's emblem (#1373: its own
+ * budget, so a badge never makes the body simplify again; gone from level 2, a few pixels there), `pane` is one pane's,
+ * `glass` all panes' together. 0 drops the kind. Screen height thresholds are the street's (page/husk-street.ts). A part
+ * already under its budget (or within 5 %, except hard-capped lamps) is kept as it is.
  */
 export const HUSK_LEVELS = Object.freeze([
-  Object.freeze({ level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }),
-  Object.freeze({ level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000, badge: 2000 }),
-  Object.freeze({ level: 2, body: 4000, cabin: 0, pane: 40, glass: 400, badge: 0 }),
-  Object.freeze({ level: 3, body: 1200, cabin: 0, pane: 12, glass: 120, badge: 0 }),
-  Object.freeze({ level: 4, body: 300, cabin: 0, pane: 0, glass: 0, badge: 0 }),
+  Object.freeze({ level: 0, body: 60000, lamp: HUSK_LAMP_MAX_TRIS.desktop, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }),
+  Object.freeze({ level: 1, body: 15000, lamp: HUSK_LAMP_MAX_TRIS.phone, cabin: 2000, pane: 200, glass: 2000, badge: 2000 }),
+  Object.freeze({ level: 2, body: 4000, lamp: 400, cabin: 0, pane: 40, glass: 400, badge: 0 }),
+  Object.freeze({ level: 3, body: 1200, lamp: 200, cabin: 0, pane: 12, glass: 120, badge: 0 }),
+  Object.freeze({ level: 4, body: 300, lamp: 100, cabin: 0, pane: 0, glass: 0, badge: 0 }),
 ])
 export const BUDGET_SLACK = 1.05
 
@@ -126,9 +130,9 @@ function trimGuard({ vertex, index, texels: { width, height, data } }, target) {
 }
 
 /** One part's vertices and indices cut down to `target` triangles (simplify, then sloppy where that stalls), vertices compacted. */
-function simplifyPart(part, target, near, trim = false) {
+function simplifyPart(part, target, near, trim = false, strictCap = false) {
   const tris = part.index.length / 3
-  if (tris <= Math.max(target, 1) * BUDGET_SLACK) return part
+  if (tris <= Math.max(target, 1) * (strictCap ? 1 : BUDGET_SLACK)) return part
   const n = part.vertex.length / F
   const guard = trim && part.texels ? trimGuard(part, target) : null
   // Normals, UVs, then colour. The shell shows in its reflections and needs its normals kept; trim has to hold its place and its
@@ -159,11 +163,18 @@ function simplifyPart(part, target, near, trim = false) {
     if (index.length <= budget * 3) return index
     const cut = (flags) => Simplifier.simplifyWithAttributes(index.slice(), pos, 3, attr, stride, weights, lock, budget * 3, 1.0, flags)[0]
     let ids = cut(guard ? [] : ['Permissive'])
-    if (guard && ids.length / 3 > budget * 1.15) {
-      console.warn(`${part.name}: ${budget} triangles cannot hold its charts apart (stalled at ${ids.length / 3}); paint may bleed across seams`)
+    if (guard && ids.length / 3 > budget * (strictCap ? 1.0 : 1.15)) {
+      if (!strictCap) console.warn(`${part.name}: ${budget} triangles cannot hold its charts apart (stalled at ${ids.length / 3}); paint may bleed across seams`)
       ids = cut(['Permissive'])
     }
-    if (ids.length / 3 > budget * 1.15) [ids] = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, budget * 3, 1.0)
+    if (ids.length / 3 > budget * (strictCap ? 1.0 : 1.15)) [ids] = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, budget * 3, 1.0)
+    if (strictCap && ids.length / 3 > budget) {
+      for (const scale of [0.85, 0.7, 0.5]) {
+        const next = Simplifier.simplifySloppy(index.slice(), pos, 3, lock, Math.max(8, Math.floor(budget * scale)) * 3, 1.0)[0]
+        if (next.length > 0 && next.length < ids.length) ids = next
+        if (ids.length / 3 <= budget) break
+      }
+    }
     return ids
   }
   let idx, cabinAnim
@@ -187,7 +198,10 @@ function simplifyPart(part, target, near, trim = false) {
   let used = 0
   for (let i = 0; i < idx.length; i++) if (to[idx[i]] < 0) to[idx[i]] = used++
   if (pins?.length) {
-    if (pins.some(i => to[i] < 0)) throw new Error(`${part.name}: reduction discarded pinned vertices`)
+    // A point on a UV seam is several vertices. A copy in a scrap of a chart may go as long as another still holds the point.
+    const place = (i) => `${pos[i * 3]},${pos[i * 3 + 1]},${pos[i * 3 + 2]}`, gone = pins.filter((i) => to[i] < 0)
+    const kept = gone.length ? new Set(Array.from(new Set(idx), place)) : null
+    if (gone.some((i) => !kept.has(place(i)))) throw new Error(`${part.name}: reduction discarded pinned points`)
     if (idx.length / 3 > target * BUDGET_SLACK) throw new Error(`${part.name}: pinned mesh exceeds its triangle budget`)
   }
   const vertex = new Float32Array(used * F), frame = part.frame ? new Float32Array(used * 9) : null
@@ -200,26 +214,67 @@ function simplifyPart(part, target, near, trim = false) {
   return { ...part, vertex, index: idx.map((v) => to[v]), frame, cabinAnim, nearPins: part.nearPins?.map((i) => to[i]).filter((i) => i >= 0) }
 }
 
+const isRearLamp = (name) => /(?:^|_)tail(?:_|$)|(?:^|_)rear(?:_|$)/.test(name)
+
+/** Best emissive UV on a lamp's colour + mask maps to synthesize a flush LOD1+ proxy from `pane_lamp_*` covers (#2096). */
+function pickEmissiveUv(maskImg, colImg, rear) {
+  const ch = rear ? 2 : 1
+  const mw = maskImg.width, mh = maskImg.height, md = maskImg.data
+  const cw = colImg.width, chh = colImg.height, cd = colImg.data
+  let bestScore = -1, bestU = 0.5, bestV = 0.5
+  for (let y = 0; y < mh; y++) {
+    for (let x = 0; x < mw; x++) {
+      const m = md[(y * mw + x) * 4 + ch]
+      if (m <= 127) continue
+      const u = (x + 0.5) / mw, v = (y + 0.5) / mh
+      const cx = Math.min(cw - 1, Math.floor(u * cw)), cy = Math.min(chh - 1, Math.floor(v * chh))
+      const co = (cy * cw + cx) * 4
+      const r = cd[co] / 255, g = cd[co + 1] / 255, b = cd[co + 2] / 255
+      const lum = rear ? Math.max(0, r - Math.max(g, b)) : Math.min(r, g, b)
+      const score = (m / 255) * (0.05 + lum)
+      if (score > bestScore) { bestScore = score; bestU = u; bestV = v }
+    }
+  }
+  return bestScore > 0 ? [bestU, bestV] : null
+}
+
 /**
  * The car at each of HUSK_LEVELS from its level-0 parts `{ name, kind, vertex, index, frame }` (vertices as the pack holds
- * them). Works by kind only: paint parts share `body`, the cabin has `cabin`, panes (if any) each take
+ * them). `outside` and legacy trim share `body`; each dedicated `lamp_*` module takes its own capped `lamp` budget (#2096)
+ * and swaps to its flush emissive `lodProxy` from `lodProxyFrom` onward; the cabin has `cabin`, panes (if any) each take
  * min(`pane`, `glass` / panes). Level 2 and below drop the tangent frames; a kind with budget 0 is dropped.
  */
-export function buildLevels(parts, levels = HUSK_LEVELS) {
+export function buildLevels(parts, levels = HUSK_LEVELS, { lodProxyFrom = 1 } = {}) {
   return levels.map((b) => {
     const out = []
     const share = (group, budget) => {
       const total = group.reduce((a, p) => a + p.index.length / 3, 0)
       for (const p of group) out.push(simplifyPart(p, Math.max(8, Math.round(budget * (p.index.length / 3) / total)), b.level <= 1, b.trim > 0))
     }
-    const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin'), glass = parts.filter((p) => p.kind === 'glass')
-    const trim = b.trim ? paint.filter((p) => p.name !== 'outside') : []
+    const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin')
+    const hasLampPool = typeof b.lamp === 'number'
+    const lamps = hasLampPool ? paint.filter((p) => isLampPart(p.name)) : []
+    const bodyPaint = hasLampPool ? paint.filter((p) => !isLampPart(p.name)) : paint
+    const trim = b.trim ? bodyPaint.filter((p) => p.name !== 'outside') : []
     if (trim.length) {
       // What little trim leaves over goes back to the shell.
       const budget = Math.min(b.trim, trim.reduce((sum, p) => sum + p.index.length / 3, 0))
-      share(paint.filter((p) => !trim.includes(p)), b.body - budget)
+      share(bodyPaint.filter((p) => !trim.includes(p)), b.body - budget)
       share(trim, budget)
-    } else if (paint.length && b.body > 0) share(paint, b.body)
+    } else if (bodyPaint.length && b.body > 0) share(bodyPaint, b.body)
+    const proxied = { front: false, rear: false }
+    if (lamps.length && b.lamp > 0) {
+      for (const p of lamps) {
+        const useProxy = Boolean(p.lodProxy && b.level >= Math.max(p.lodProxyMinLevel ?? 1, lodProxyFrom))
+        if (useProxy) proxied[isRearLamp(p.name) ? 'rear' : 'front'] = true
+        const src = useProxy ? { ...p, vertex: p.lodProxy.vertex, index: p.lodProxy.index, frame: null, nearPins: undefined } : p
+        out.push(simplifyPart(src, b.lamp, b.level <= 1, b.trim > 0 && !useProxy, true))
+      }
+    }
+    // Coarse levels draw panes as opaque dark parts, which would black out the lamp under a clear cover;
+    // levels using a flush emissive lamp proxy also drop the matching clear cover to prevent z-fighting and dimming.
+    const dropCover = (name) => lampCover(name) && (b.level >= 2 || proxied[isRearLamp(name) ? 'rear' : 'front'])
+    const glass = parts.filter((p) => p.kind === 'glass' && !dropCover(p.name))
     if (cabin.length && b.cabin > 0) share(cabin, b.cabin)
     const badge = parts.filter((p) => p.kind === 'badge')
     if (badge.length && b.badge > 0) share(badge, b.badge)
@@ -361,30 +416,41 @@ function packVariant(parts, manifest, options, shared) {
   if (!spec) throw new Error(`unknown husk variant "${variant}" (expected desktop or phone)`)
   const capTex = maxTextureSize ?? spec.maxTextureSize
   const levelSpecs = HUSK_LEVELS.filter((b) => b.level >= spec.topLevel).map((b) => b.level === spec.topLevel ? { ...b, ...Object.fromEntries(Object.entries(spec.near ?? {}).map(([k, v]) => [k, Math.max(b[k] ?? 0, Math.round(v * nearScale))])) } : b)
-  const outside = parts.find((p) => p.name === 'outside')
+  const renderParts = [], lodProxies = []
+  for (const p of parts) {
+    const target = lampLodTarget(p.name, p.extras)
+    if (target) lodProxies.push({ part: p, target })
+    else renderParts.push(p)
+  }
+  const outside = renderParts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
   const frame = shared.frame ??= huskFrame(outside, manifest)
+  const toVertex = (p, kind) => {
+    const n = p.positions.length / 3, vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
+    for (let i = 0; i < n; i++) {
+      const P = frame.point(p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2])
+      const nx = p.normals[i * 3] * frame.sx, ny = p.normals[i * 3 + 1], nz = p.normals[i * 3 + 2] * frame.sx
+      const nl = Math.hypot(nx, ny, nz) || 1
+      vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
+    }
+    return vertex
+  }
   const sections = {}, metas = [], base = shared.base ?? []
   const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
-  for (const p of parts) {
+  const hadBase = Boolean(shared.base)
+  for (const p of renderParts) {
     const kind = partKind(p.name)
     if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, hardware_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
     const n = p.positions.length / 3
-    if (!shared.base) {
+    if (!hadBase) {
       const upholstery = kind === 'cabin' ? p.extras?.upholstery : null
       const wheelBadgeFaces = kind === 'cabin' ? p.extras?.wheelBadgeFaces ?? 0 : 0
       if (!Number.isInteger(wheelBadgeFaces) || wheelBadgeFaces < 0) throw new Error('Invalid steering badge face count')
       const nearPins = p.extras?.nearPins
       if (nearPins !== undefined && (!Array.isArray(nearPins) || nearPins.length > n ||
         nearPins.some(i => !Number.isInteger(i) || i < 0 || i >= n))) throw new Error(`${p.name}: invalid nearPins`)
-      const vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
-      for (let i = 0; i < n; i++) {
-        const P = frame.point(p.positions[i * 3], p.positions[i * 3 + 1], p.positions[i * 3 + 2])
-        const nx = p.normals[i * 3] * frame.sx, ny = p.normals[i * 3 + 1], nz = p.normals[i * 3 + 2] * frame.sx
-        const nl = Math.hypot(nx, ny, nz) || 1
-        vertex.set([P[0], P[1], P[2], nx / nl, ny / nl, nz / nl, p.uvs ? p.uvs[i * 2] : 0, p.uvs ? p.uvs[i * 2 + 1] : 0, PART_KINDS[kind]], i * PACK_VERTEX_FLOATS)
-      }
+      const vertex = toVertex(p, kind)
       // Only tagged swatches are repaintable. Old cabins and arbitrary atlas UVs
       // keep their original material. The three tags cover pads, bolsters and inserts.
       if (upholstery != null) {
@@ -448,29 +514,70 @@ function packVariant(parts, manifest, options, shared) {
     }
     metas.push(meta)
   }
+  if (!hadBase) {
+    // Attach explicit flush emissive LOD1+ proxy meshes (`lamp_*_lod`) onto their parent `lamp_*` part (#2096).
+    for (const { part: lp, target } of lodProxies) {
+      const host = base.find((q) => q.name === target)
+      if (!host) throw new Error(`${lp.name}: LOD fallback target "${target}" is missing from the GLB`)
+      if (!lp.uvs) throw new Error(`${lp.name}: LOD fallback needs UVs`)
+      host.lodProxy = { vertex: toVertex(lp, 'paint'), index: lp.indices }
+      host.lodProxyMinLevel = Number.isInteger(lp.extras?.minLevel) ? lp.extras.minLevel : 1
+    }
+    // Synthesize a flush lens-wide emissive proxy from matching `pane_lamp_*` covers when a recessed lamp has no explicit `*_lod`.
+    for (const host of base) {
+      if (!isLampPart(host.name) || host.lodProxy) continue
+      const src = renderParts.find((q) => q.name === host.name)
+      if (!src?.maskPng || !src?.basePng) continue
+      const rear = isRearLamp(host.name)
+      const covers = base.filter((q) => lampCover(q.name) && isRearLamp(q.name) === rear)
+      if (!covers.length) continue
+      const uv = pickEmissiveUv(decode(src.maskPng), decode(src.basePng), rear)
+      if (!uv) continue
+      const totalV = covers.reduce((s, c) => s + c.vertex.length / F, 0)
+      const totalI = covers.reduce((s, c) => s + c.index.length, 0)
+      const vertex = new Float32Array(totalV * F), index = new Uint32Array(totalI)
+      let vOff = 0, iOff = 0
+      for (const c of covers) {
+        const vn = c.vertex.length / F
+        for (let i = 0; i < vn; i++) {
+          const s = i * F, d = (vOff + i) * F
+          vertex.set(c.vertex.subarray(s, s + 6), d)
+          vertex[d + 6] = uv[0]; vertex[d + 7] = uv[1]; vertex[d + 8] = PART_KINDS.paint
+        }
+        for (let i = 0; i < c.index.length; i++) index[iOff + i] = c.index[i] + vOff
+        vOff += vn; iOff += c.index.length
+      }
+      host.lodProxy = { vertex, index }
+      host.lodProxyMinLevel = 1
+    }
+  }
+  const lodProxyFrom = spec.near ? 2 : 1
+  for (let i = 0; i < base.length; i++) {
+    if (base[i].lodProxy) metas[i].lodProxyFrom = Math.max(base[i].lodProxyMinLevel ?? 1, lodProxyFrom)
+  }
   // Panel and pane bindings (#1150, sf/husk-bindings.mjs): labelled on the unsimplified parts, each level's index
   // buffer reordered into contiguous (part, pane) ranges. When the cabin node carries `extras.entry` (#1409), near and shadow levels
   // also order independent front-door `animRanges` inside each (part, pane) bucket and emit `header.doors`.
-  const cabinPart = parts.find((p) => p.name === 'cabin')
+  const cabinPart = renderParts.find((p) => p.name === 'cabin')
   shared.base = base
-  const { labels, bindings, doors } = shared.bound ??= bindParts(base, new Map(parts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
+  const { labels, bindings, doors } = shared.bound ??= bindParts(base, new Map(renderParts.filter((p) => p.maskPng && p.uvs).map((p) => [p.name, p.maskPng])), {
     windowFields: outside.extras?.glassSurfaces ? windowFields(outside.extras.glassSurfaces, frame) : null,
     lengthMm: frame.lengthMm, bodySize, entry: cabinPart?.extras?.entry ?? null, groundMm: frame.groundMm,
   })
   for (const p of base) if (p.kind === 'cabin') p.cabinAnim = labels.get(p.name).anim
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
-  // A phone's lamps and trim are cut from the desktop's full level: straight from the Hoshi's GLB, 3.7 % of them showed the wrong
-  // colour from outside, against 2.9 % in two steps. `settleTrim` then takes it under 2 %.
-  const legacyTrim = spec.near && base.some((p) => p.kind === 'paint' && p.name !== 'outside')
-  const full = legacyTrim ? new Map((shared.level0 ??= buildLevels(base, HUSK_LEVELS.slice(0, 1))[0].parts)
+  // A phone's legacy lamps and trim are cut from the desktop's full level: straight from the Hoshi's GLB, 3.7 % of them showed the wrong
+  // colour from outside, against 2.9 % in two steps. `settleTrim` then takes it under 2 %. Dedicated `lamp_*` modules use their own pool.
+  const legacyTrim = spec.near && base.some((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name))
+  const full = legacyTrim ? new Map((shared.level0 ??= buildLevels(base, HUSK_LEVELS.slice(0, 1), { lodProxyFrom: 1 })[0].parts)
     .map((p) => [p.name, { ...p, texels: base.find(q => q.name === p.name).texels }])) : null
-  const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' ? full.get(p.name) : p) : base
+  const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name) ? full.get(p.name) : p) : base
   // L2 and below have identical budgets and bindings. A legacy trim stack
   // derives its phone paint from L0, so its input geometry is different.
   const coarse = shared.coarse ??= new Map()
   const built = levelSpecs.map(b => {
-    if (full || b.level < 2) return buildLevels(from, [b])[0]
-    if (!coarse.has(b)) coarse.set(b, buildLevels(from, [b])[0])
+    if (full || b.level < 2) return buildLevels(from, [b], { lodProxyFrom })[0]
+    if (!coarse.has(b)) coarse.set(b, buildLevels(from, [b], { lodProxyFrom })[0])
     return coarse.get(b)
   })
   if (built[0].level === 0) shared.level0 = built[0].parts.slice()
@@ -486,9 +593,9 @@ function packVariant(parts, manifest, options, shared) {
   if (doors) built.forEach((L, li) => {
     if (L.level > 1) return
     // Both door cuts add faces after reduction. Charge the measured cost
-    // to the shell alone, keeping the separate optics at their full share.
+    // to the shell alone, keeping separate trim and dedicated lamps at their full share.
     const at = L.parts.findIndex((p) => p.name === 'outside')
-    const other = L.parts.reduce((sum, q, i) => sum + (q.kind === 'paint' && i !== at ? q.index.length / 3 : 0), 0)
+    const other = L.parts.reduce((sum, q, i) => sum + (q.kind === 'paint' && i !== at && !isLampPart(q.name) ? q.index.length / 3 : 0), 0)
     const budget = levelSpecs[li].body, limit = Math.floor(budget * BUDGET_SLACK) - other
     for (let retry = 0; ; retry++) {
       const triangles = bind(L.parts[at], L.level).index.length / 3
@@ -499,8 +606,8 @@ function packVariant(parts, manifest, options, shared) {
     }
   })
   if (full) {
-    // After the shell is final, since the trim is put in order over it.
-    const paint = (list) => list.filter((p) => p.kind === 'paint'), settled = settleTrim(paint([...full.values()]), paint(built[0].parts))
+    // After the shell is final, since legacy trim is put in order over it (recessed `lamp_*` modules sit inside their openings).
+    const paint = (list) => list.filter((p) => p.kind === 'paint' && !isLampPart(p.name)), settled = settleTrim(paint([...full.values()]), paint(built[0].parts))
     built[0].parts = built[0].parts.map((p) => settled.find((q) => q.name === p.name) ?? p)
   }
   const levels = built.map((L) => ({
@@ -544,7 +651,7 @@ function packVariant(parts, manifest, options, shared) {
     if (!m.normal) continue
     const top = `${m.name}.L${levels[0].level}`
     const near = { vertex: sections[`${top}.vertex`], index: sections[`${top}.index`], frame: sections[`${top}.frame`] }
-    const nm = packNormals(carryNormals(base.find((p) => p.name === m.name), near, normalMap(parts.find((p) => p.name === m.name).normalPng)), capTex)
+    const nm = packNormals(carryNormals(base.find((p) => p.name === m.name), near, normalMap(renderParts.find((p) => p.name === m.name).normalPng)), capTex)
     sections[m.normal] = nm.bytes
     m.normalMap = nm.meta
   }

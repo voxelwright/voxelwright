@@ -59,10 +59,11 @@ async function save(buffer, url) {
 }
 
 export async function render({ upload, wheel, size, poses, tiers }) {
+  // A browser with a warm profile can arrive before its GPU process is ready, so retry for up to 2 s.
   let adapter = null
-  for (let i = 0; i < 10 && !adapter; i++) {
+  for (let i = 0; i < 20 && !adapter; i++) {
     adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null)
-    if (!adapter && i + 1 < 10) await new Promise(r => setTimeout(r, 100))
+    if (!adapter && i + 1 < 20) await new Promise(r => setTimeout(r, 100))
   }
   if (!adapter) throw new Error('No WebGPU adapter for car review')
   const device = await adapter.requestDevice()

@@ -13,6 +13,16 @@ export const MM_PER_FINE = 25
 export const PART_KINDS = Object.freeze({ paint: 0, badge: 0, cabin: 2, glass: 3 })
 /** A node's part kind by its name: `outside`, `lamp_*` and `hardware*` paint, `badge` (and `badge_*`, the brand's emblem, #1373) badge, `cabin`, `pane_*` glass. */
 export const partKind = (name) => name === 'outside' || /^lamp_[a-z0-9_]+$/.test(name) || /^hardware(_[a-z0-9_]+)?$/.test(name) ? 'paint' : /^badge(_[a-z0-9_]+)?$/.test(name) ? 'badge' : name === 'cabin' ? 'cabin' : /^pane_[a-z0-9_]+$/.test(name) ? 'glass' : null
+/** A clear cover over a lamp cut into the body (#1970): drawn as glass, but no window, so it has no pane or zone and never cracks with one. */
+export const lampCover = (name) => /^pane_lamp_[a-z0-9_]+$/.test(name)
+/** A dedicated lamp module (`lamp_head`, `lamp_tail`, `lamp_fog`, `lamp_bar`, `lamp_projector`, etc.) with its own capped triangle pool separate from `outside` (#1970, #2096). Excludes legacy split-trim nodes `lamp_finish` and `lamp_optics` (#1818). */
+export const isLampPart = (name) => /^lamp_(?!finish$|optics$)[a-z0-9_]+$/.test(name)
+/** Target `lamp_*` part name for a flush lens-wide emissive LOD fallback node (`lamp_*_lod` or `extras.lodFallbackFor`, #2096), or null. */
+export const lampLodTarget = (name, extras = null) => {
+  if (typeof extras?.lodFallbackFor === 'string' && isLampPart(extras.lodFallbackFor)) return extras.lodFallbackFor
+  const m = /^(lamp_[a-z0-9_]+)_lod$/.exec(name)
+  return m && isLampPart(m[1]) ? m[1] : null
+}
 
 /** Every node of a GLB with one primitive each: name, positions, normals, UVs (or null), u32 indices and its material. */
 export function readGlbParts(glbBytes) {
