@@ -13,7 +13,7 @@ import { carsBy, isTraffic } from './lib/cars-by.mjs'
 import { downtime, waitsFor, whoseFault } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
 import { homeAgain } from './lib/home-again.mjs'
-import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
+import { askedFor, longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { driveOnPaper, drawnStreet, stoodFar } from './lib/paper-street.mjs'
 import { into, wayOut } from './lib/way-out.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
@@ -57,6 +57,14 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const hiding = (to, lost) => tries([[0, 'handover'], [2, 'boxed'], [134.4, 'retry', to], [140.6, 'turn'], [lost, 'lost'], [lost + 5, 'clear']])
   check(hiding('hide', 151).wait < 5 && hiding('downtown', 151).wait > MOST_S && hiding('hide', 160).wait > MOST_S, `a retry that starts the hiding again counts as the first did, one further back does not, and ${(160 - 146.4).toFixed(0)} s after that choice is still a wait (${say(hiding('hide', 160))})`)
   check(tries([[0, 'handover'], [4, 'boost'], [94, 'wreck'], [95.5, 'retry'], [99, 'clear']], Array.from({ length: 30 }, (_, i) => [i * 3, i * 3])).wait <= 7, 'a car shoved about all that time was not idle')
+  // Run 43 was caught while it hid, and that hiding was counted as no time at all. It is the player's to choose in, for as long as any other.
+  const caught = (boxed) => tries([[0, 'handover'], [3, 'hide'], [boxed, 'boxed'], [boxed + 1.5, 'retry'], [boxed + 5, 'clear']])
+  check(caught(20).wait === 5 && caught(40).wait === 25, `a hiding that ends in a capture counts for its first 12 s, and the rest of it is a wait (${say(caught(40))})`)
+  // And a press the police gave up, which no event ends: it was on the screen for seven seconds. An order on the screen is nobody's wait, a place to go is.
+  const look = (t, title) => ({ t: t * 1000, text: [title, ''] }), shown = askedFor([look(184.9, 'Cops closing in'), look(185.6, 'Cruiser on your right'), look(191.8, 'Cruiser on your right'), { t: 191_900, keys: [] }, look(191.9, 'Break line of sight'), look(195, 'Break line of sight')])
+  check(shown.length === 1 && shown[0][0] === 184.9 && shown[0][1] === 191.8, `what the screen asks about a cruiser is a thing to decide while it stands there (${JSON.stringify(shown)})`)
+  const given = [[0, 'handover'], [1, 'hide'], [13, 'turn'], [184.9 - 170, 'flank'], [195.1 - 170, 'lost'], [200 - 170, 'clear']]
+  check(tries(given).wait > MOST_S && tries(given, shown.map(([a, b]) => [a - 170, b - 170])).wait < 5, 'so a press that was given up is no empty stretch, and without it on the screen it is one')
 }
 
 // What the played bail-out check makes of the frames after its retry. It once took no frames at all for a good view.

@@ -9,7 +9,7 @@ const OPENS = {
   // The set pieces' own (intro/set-pieces.ts), when they are in the run.
   drop: [], through: [], jump: [], print: [],
   // No line to follow from here: which street, and where to stop, is the player's to pick until the police lose the car.
-  hide: ['lost', 'clear'],
+  hide: ['lost', 'clear', 'wreck', 'boxed'],
   // Out of sight: whether to stay put is decided until the sweep ends or a cruiser sees the car.
   lost: ['clear', 'flank'],
 }
@@ -20,6 +20,20 @@ const DECIDE_S = 12
 
 /** What ends a try that failed: the hold on the picture after it is the game's, not a wait in the chase. */
 const FAILED = ['wreck', 'boxed']
+
+/**
+ * When the screen asked the player to answer a cruiser, out of `looks` (each { t in ms, text: [title, detail] }): spans [from, to] in seconds. A press
+ * that the police give up says nothing in the events, so run 39 and run 43 were told seven seconds of "Cruiser on your right" as nothing to decide.
+ */
+export function askedFor(looks) {
+  const out = []
+  let on = null
+  for (const l of looks) {
+    const asks = /^(Cruiser on your|Shake them off|Boxing you in|Cops closing in)/.test(l.text?.[0] ?? '')
+    if (asks && on) on[1] = l.t / 1000; else if (asks) out.push(on = [l.t / 1000, l.t / 1000]); else if (l.text) on = null
+  }
+  return out
+}
 
 /**
  * The longest such stretch of a run with retries in it: each try by itself, from the wheel (or the retry that gave it

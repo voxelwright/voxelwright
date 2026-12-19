@@ -42,7 +42,7 @@ import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
 import { downtime, waitsFor, whoseFault } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
-import { longestWaitOfTries } from './lib/longest-wait.mjs'
+import { askedFor, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 
@@ -345,7 +345,7 @@ try {
     const gates = new Set(seen.filter((e) => e.kind === 'gate').map((e) => e.note))
     if (whole) check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
     const shoved = wheel.log.filter((l) => l.touch).map((l) => [l.t / 1000, l.t / 1000])
-    const waited = longestWaitOfTries(seen.map((e) => ({ ...e, t: e.wall / 1000 })), shoved)
+    const waited = longestWaitOfTries(seen.map((e) => ({ ...e, t: e.wall / 1000 })), [...shoved, ...askedFor(wheel.log)])
     record.wait = waited
     if (!has('drive')) check(waited.wait <= WAIT_S, `${waited.wait.toFixed(1)} s at most with nothing to decide${retries ? ', in any try' : ''}`)
     const town = wheel.log.filter((l) => l.near !== undefined && ['boost', 'hide'].includes(l.scene)), share = town.filter((l) => l.near > 0).length / Math.max(1, town.length)
