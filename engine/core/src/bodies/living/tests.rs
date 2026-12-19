@@ -1352,10 +1352,11 @@ fn nitrous_boost_increases_acceleration_and_top_speed_safely() {
 #[test]
 fn surface_grip_modulates_drift_angles_and_archetypes_differ() {
     // Measure peak drift slip angle under dry (1.0), wet rain (0.78), and off-road (0.64) grip.
-    let drift_on = |wetness: f32, grip_override: f32| {
+    let drift_on = |slides: bool, wetness: f32, grip_override: f32| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
+        assert!(bodies.slides(id, slides));
         run(&mut bodies, 1.5, id, [0.0; 3]);
         run(&mut bodies, 2.2, id, [1.0, 0.0, 0.0]);
         bodies.drive_aux(id, 0.0, wetness, grip_override);
@@ -1377,13 +1378,17 @@ fn surface_grip_modulates_drift_angles_and_archetypes_differ() {
         }
         (max_slip.to_degrees(), max_tip)
     };
-    let (dry_slip, dry_tip) = drift_on(0.0, 0.0);
-    let (wet_slip, wet_tip) = drift_on(1.0, 0.0);
-    let (off_slip, off_tip) = drift_on(0.0, 0.64);
-    eprintln!("surface drift slip deg: dry {dry_slip:.1} (tip {dry_tip:.1}), wet {wet_slip:.1} (tip {wet_tip:.1}), off-road {off_slip:.1} (tip {off_tip:.1})");
-    assert!(wet_slip > dry_slip + 2.0, "wet rain produces wider drift angle than dry asphalt: {wet_slip:.1} vs {dry_slip:.1}");
-    assert!(off_slip > wet_slip + 2.0, "off-road grip produces wider drift angle than wet rain: {off_slip:.1} vs {wet_slip:.1}");
-    assert!(dry_tip < 18.0 && wet_tip < 18.0 && off_tip < 18.0, "all surface drifts stay upright");
+    for slides in [false, true] {
+        let (dry_slip, dry_tip) = drift_on(slides, 0.0, 0.0);
+        let (wet_slip, wet_tip) = drift_on(slides, 1.0, 0.0);
+        let (off_slip, off_tip) = drift_on(slides, 0.0, 0.64);
+        eprintln!("surface drift slip deg, slides {slides}: dry {dry_slip:.1} (tip {dry_tip:.1}), wet {wet_slip:.1} (tip {wet_tip:.1}), off-road {off_slip:.1} (tip {off_tip:.1})");
+        assert!(wet_slip > dry_slip + 2.0, "wet rain produces wider drift angle than dry asphalt: {wet_slip:.1} vs {dry_slip:.1}");
+        // A slide that is held (#2017) is caught on anything slick at about the same angle, and never goes round.
+        let wide = if slides { off_slip > dry_slip + 2.0 && off_slip.max(wet_slip) < 50.0 } else { off_slip > wet_slip + 2.0 };
+        assert!(wide, "off-road grip produces wider drift angle: {off_slip:.1} vs {wet_slip:.1} wet, {dry_slip:.1} dry");
+        assert!(dry_tip < 18.0 && wet_tip < 18.0 && off_tip < 18.0, "all surface drifts stay upright");
+    }
 
     // Verify fast `city::top` auto-detection returns 1.0 on street asphalt and 0.64 on off-road grass/earth/sand.
     let mut bodies = Bodies::new();
@@ -2596,7 +2601,7 @@ fn boost_delivers_arcade_jet_thrust_without_inflating_tyre_grip() {
 /// wheels (into the slide), and the handbrake fades it out. Without the assist `steer_rad` stays 0.
 #[test]
 fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
-    let steer_in_slide = |handbrake: Option<f32>, impact_cool: f32| {
+    let slide = |slides: bool, aside: f32, handbrake: Option<f32>, impact_cool: f32| {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = fleet(&mut bodies, "prius", low);
@@ -2607,9 +2612,10 @@ fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
             let live = b.live.as_mut().unwrap();
             live.impact_cool = impact_cool;
             live.heard = HOLD;
-            b.vel = [120.0, 0.0, 40.0];
+            b.vel = [120.0, 0.0, aside];
             b.spin = [0.0, 0.0, 0.0];
         }
+        assert!(bodies.slides(id, slides));
         if let Some(hb) = handbrake {
             bodies.drive(id, 0.0, 0.0, hb, false, false);
         }
@@ -2617,15 +2623,47 @@ fn counter_steer_fires_when_the_rear_slides_and_fades_with_the_handbrake() {
         bodies.advance(1.0 / 120.0);
         the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().steer_rad
     };
-    let free = steer_in_slide(Some(0.0), 0.0);
-    let held = steer_in_slide(Some(1.0), 0.0);
-    let struck = steer_in_slide(Some(0.0), 0.35);
-    let expired = steer_in_slide(None, 0.0);
-    assert!(expired.abs() < 1e-5, "counter-steer must stop when drive input expires: {expired:.3} rad");
-    assert!(struck.abs() < 1e-5, "counter-steer must leave collision rebound alone: {struck:.3} rad");
-    eprintln!("counter-steer in a slide: {free:.3} rad, with the handbrake {held:.3} rad");
-    assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
-    assert!(held.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {held:.3} against {free:.3} rad");
+    for slides in [false, true] {
+        let free = slide(slides, 40.0, Some(0.0), 0.0);
+        let struck = slide(slides, 40.0, Some(0.0), 0.35);
+        let expired = slide(slides, 40.0, None, 0.0);
+        assert!(expired.abs() < 1e-5, "counter-steer must stop when drive input expires: {expired:.3} rad");
+        assert!(struck.abs() < 1e-5, "counter-steer must leave collision rebound alone: {struck:.3} rad");
+        assert!(free.abs() > 0.03, "the rear sliding at speed must bring counter-steer: {free:.3} rad");
+        // 9 degrees aside the handbrake may have its slide. 18 degrees with the wheel centred is past what a held slide
+        // allows (#2017), so there the front wheels catch it, handbrake or not.
+        let (near, held) = (slide(slides, 19.0, Some(1.0), 0.0), slide(slides, 40.0, Some(1.0), 0.0));
+        eprintln!("counter-steer, slides {slides}: {free:.3} rad, with the handbrake {near:.3} rad near, {held:.3} rad wide");
+        assert!(near.abs() < free.abs() * 0.2, "the handbrake fades counter-steer: {near:.3} against {free:.3} rad");
+        assert!(if slides { held.abs() > 0.03 } else { held.abs() < free.abs() * 0.2 }, "past what it allows, only a held slide is caught: {held:.3} rad");
+    }
+}
+
+/// A held slide (#2017) goes on while the driver steers into it on the throttle. A blow ends it: what the crash does to
+/// the car is the crash's, and no rear grip is taken for a slide meanwhile.
+#[test]
+fn a_blow_ends_a_held_slide() {
+    let drift_after = |impact_cool: f32| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [200.0, 0.0, -60.0];
+            let live = b.live.as_mut().unwrap();
+            live.impact_cool = impact_cool;
+            live.vehicle_mut().unwrap().drift = 1.0;
+        }
+        bodies.drive(id, 1.0, 1.0, 0.0, false, false);
+        bodies.out.clear();
+        bodies.advance(1.0 / 120.0);
+        the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().drift
+    };
+    let (kept, struck) = (drift_after(0.0), drift_after(0.35));
+    assert!(kept > 0.9, "steered into and on the throttle, the slide goes on: {kept:.2}");
+    assert!(struck == 0.0, "a blow ends it: {struck:.2}");
 }
 
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
