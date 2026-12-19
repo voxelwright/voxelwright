@@ -972,6 +972,7 @@
     "kits/characters/character-anim.ts": "file",
     "kits/test/character-graph.mjs": "file",
     "kits/test/character-street.mjs": "file",
+    "kits/test/character-turns.mjs": "file",
     "kits/test/motion/street.mjs": "file",
     "kits/test/motion/doctor.mjs": "file",
     "engine/page/foot-ground.ts": "file",
