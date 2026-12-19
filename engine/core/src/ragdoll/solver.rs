@@ -141,19 +141,25 @@ pub(super) struct WorldContact {
     pub(super) cell: [i32; 3],
     /// How fast that surface goes: zero for the world, which stands.
     surface_vel: Vec3,
+    /// How fast the bone was leaving that surface there before the contact was solved (cells a second): it came, below 0.
+    left: f32,
 }
 
-/// How much faster than a car's own surface somebody is put out of its way (cells a second).
-const OUT_OF_CAR: f32 = 30.0;
+/// How much faster than its own surface somebody is put out of a car, or of the ground (cells a second).
+const PUT_OUT: f32 = 30.0;
 
 impl WorldContact {
-    /// The contact is with a car whose surface goes at `vel` there. It takes the bone along, and puts it out no faster
-    /// than it goes itself and `OUT_OF_CAR` more: a car is moved by whole steps, so its cells land up to a cell deep in
-    /// whoever it runs down, and put out of that in one substep they left at twice its speed (#1405). `pos` and `rot`
-    /// are the bone's as the substep began, `h` its length.
-    pub(super) fn carried_by(&mut self, vel: Vec3, pos: Vec3, rot: Quat, h: f32) {
-        let was = v_dot(v_add(pos, q_rotate(rot, self.local_r)), self.normal);
-        let over = v_dot(self.world_surface, self.normal) - was - (v_dot(vel, self.normal).max(0.0) + OUT_OF_CAR) * h;
+    /// The contact is with a surface that goes at `vel` there: a car's, or the world's, which stands. It takes the bone
+    /// along, and puts it out no faster than it goes itself and `PUT_OUT` more. A car is moved by whole steps, so its
+    /// cells land up to a cell deep in whoever it runs down, and it presses whoever it runs over as deep into the road.
+    /// Put out of that in one substep, they left at twice its speed (#1405). A bone that was outside as the substep began
+    /// is stopped at the surface, however fast it came. `pos` and `rot` are the bone's then, `h` the substep's length,
+    /// and `bone` where it would be at its end.
+    pub(super) fn put_out(&mut self, bone: &BoneState, vel: Vec3, pos: Vec3, rot: Quat, h: f32) {
+        let place = |pos: Vec3, rot: Quat| v_dot(v_add(pos, q_rotate(rot, self.local_r)), self.normal);
+        let was = place(pos, rot);
+        self.left = (place(bone.pos, bone.rot) - was) / h - v_dot(vel, self.normal);
+        let over = v_dot(self.world_surface, self.normal) - was - (v_dot(vel, self.normal).max(0.0) + PUT_OUT) * h;
         if over > 0.0 {
             self.world_surface = v_sub(self.world_surface, v_scale(self.normal, over));
         }
@@ -182,7 +188,7 @@ fn out_of_car<F: FnMut([i32; 3]) -> bool>(cell: [i32; 3], p: Vec3, rel: Vec3, so
         })
     };
     let k = (0..3).fold(0, |k, n| if rel[n].abs() > rel[k].abs() { n } else { k });
-    if rel[k].abs() >= OUT_OF_CAR {
+    if rel[k].abs() >= PUT_OUT {
         if let Some(ahead) = by(k, if rel[k] > 0.0 { 1 } else { -1 }, RUN_INTO_CELLS) {
             return Some(ahead);
         }
@@ -337,6 +343,7 @@ pub(super) fn collect_bone_voxel_contacts<F, G>(
                     lambda_n: 0.0,
                     cell: [ix, iy, iz],
                     surface_vel: [0.0; 3],
+                    left: 0.0,
                 };
 
                 let bucket = if t < 0.3333 {
@@ -538,7 +545,8 @@ pub(super) fn solve_world_contact_pos(bone: &mut BoneState, contact: &mut WorldC
     bone.rot = q_integrate(bone.rot, dq, 1.0);
 }
 
-/// Applies Coulomb sliding friction & normal restitution at a resolved world contact.
+/// Applies Coulomb sliding friction & normal restitution at a resolved world contact. Being put out of an overlap gives
+/// no speed: a bone leaves as fast as it was leaving already, or bounces.
 #[inline]
 pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldContact, h: f32, mu: f32) {
     if contact.lambda_n <= 0.0 {
@@ -548,12 +556,13 @@ pub(super) fn solve_world_contact_vel(bone: &mut BoneState, contact: &WorldConta
     let vc = v_sub(v_add(bone.vel, v_cross(bone.ang_vel, r_w)), contact.surface_vel);
     let vn = v_dot(vc, contact.normal);
     let mut j_n_extra = 0.0f32;
-    if vn < 0.0 {
+    let bounce = |came: f32| if came > 22.0 { 0.12 * came } else { 0.0 };
+    let leaves = if contact.left < 0.0 { bounce(-contact.left) } else { contact.left };
+    if vn < 0.0 || vn > leaves {
         let rxn = v_cross(r_w, contact.normal);
         let wn = bone.inv_mass + inv_inertia_scalar(bone.rot, bone.inv_local_inertia_diag, rxn);
         if wn > 1e-12 {
-            let restitution = if -vn > 22.0 { 0.12 } else { 0.0 };
-            j_n_extra = -(1.0 + restitution) * vn / wn;
+            j_n_extra = if vn < 0.0 { (bounce(-vn) - vn) / wn } else { ((leaves - vn) / wn).max(-contact.lambda_n / h.max(1e-6)) };
             let imp_n = v_scale(contact.normal, j_n_extra);
             bone.vel = v_add(bone.vel, v_scale(imp_n, bone.inv_mass));
             let dw = inv_inertia_mul(bone.rot, bone.inv_local_inertia_diag, v_cross(r_w, imp_n));

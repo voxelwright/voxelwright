@@ -871,20 +871,49 @@ fn a_ragdoll_on_a_car_that_goes_wakes() {
     }
 }
 
+/// What became of somebody a car ran down, read at the middle of their mass.
+struct RunDown {
+    /// The highest it got over the road under it, above what it stood at (cells).
+    high: f32,
+    /// The quickest it went (cells a second).
+    fastest: f32,
+    /// The longest three or more bones were in the car once it had had 0.7 s to put them out (seconds).
+    through: f32,
+    /// The most the hips' upward speed grew in a thirtieth of a second once the blow was over (cells a second), and when.
+    kicked: f32,
+    when: f32,
+}
+
 /// How the middle of somebody's mass goes once a car has run them down, struck as the page strikes them (55 kg at the
 /// car's speed, 6 m/s at most, a little up), with its driver's foot still down or nobody in it, on a road that climbs by
-/// `grade`: the highest it gets over the road under it, above what it stood at, the quickest it goes (cells, cells a
-/// second), and the longest three or more of their bones are in the car (seconds) once it has had 0.7 s to put them out.
-fn run_down(speed: f32, ahead: f32, aside: f32, driven: bool, grade: f32) -> (f32, f32, f32) {
+/// `grade`.
+fn run_down(speed: f32, ahead: f32, aside: f32, driven: bool, grade: f32) -> RunDown {
+    run_down_by("car", speed, ahead, aside, driven, grade, 0)
+}
+
+/// The same with one of the fleet's cars, between kerbs `kerb` cells high a little wider than it.
+fn run_down_by(name: &str, speed: f32, ahead: f32, aside: f32, driven: bool, grade: f32, kerb: i32) -> RunDown {
     use crate::ragdoll::BoneId;
     let mut bodies = Bodies::new();
+    let make = |bodies: &mut Bodies, low: [i32; 3]| if name == "car" { living::tests::car(bodies, low) } else { living::tests::fleet(bodies, name, low) };
     let car = if grade == 0.0 {
         let low = living::tests::level(&mut bodies);
-        living::tests::car(&mut bodies, low)
+        make(&mut bodies, low)
     } else {
         landings::hill(&mut bodies, -grade, 0);
+        if kerb > 0 {
+            let mut runs = Vec::new();
+            for x in 1060..1900 {
+                let top = landings::top_at(&mut bodies, x, 4500) + 1;
+                for y in top..top + kerb {
+                    for z in (4460..4486).chain(4513..4540) { runs.push(Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) }); }
+                }
+            }
+            runs.sort_by_key(|r: &Run| (r.y, r.z, r.x0));
+            bodies.ground.push(Edit::Runs(runs), false, None);
+        }
         let top = landings::top_at(&mut bodies, 1110, 4500);
-        let car = living::tests::car(&mut bodies, [1090, top + 6, 4490]);
+        let car = make(&mut bodies, [1090, top + 6, 4490]);
         bodies.list.iter_mut().find(|b| b.id == car).unwrap().rot = living::surface::about(2, grade.atan());
         car
     };
@@ -902,49 +931,61 @@ fn run_down(speed: f32, ahead: f32, aside: f32, driven: bool, grade: f32) -> (f3
         let m: f32 = r.bones.iter().map(|b| b.mass).sum();
         let mean = |of: fn(&crate::ragdoll::BoneState) -> V| r.bones.iter().fold([0.0f32; 3], |s, b| add(s, scale(of(b), b.mass / m)));
         let (at, v) = (bodies.origin.told(mean(|b| b.pos)), mean(|b| b.vel));
-        (at[1] - landings::top_at(bodies, at[0].floor() as i32, at[2].floor() as i32) as f32, dot(v, v).sqrt())
+        (at[1] - landings::top_at(bodies, at[0].floor() as i32, at[2].floor() as i32) as f32, v)
     };
     let (stood, _) = middle(&mut bodies);
-    let (mut high, mut fastest, mut through, mut longest) = (0.0f32, 0.0f32, 0, 0);
+    let mut was = [0.0f32; 2];
+    let mut told = RunDown { high: 0.0, fastest: 0.0, through: 0.0, kicked: 0.0, when: 0.0 };
+    let mut through = 0;
     for frame in 0..4 * 60 {
         if driven { bodies.drive(car, 1.0, 0.0, 0.0, false, false); }
         bodies.advance(1.0 / 60.0);
         let (y, v) = middle(&mut bodies);
-        high = high.max(y - stood);
-        fastest = fastest.max(v);
+        told.high = told.high.max(y - stood);
+        told.fastest = told.fastest.max(dot(v, v).sqrt());
+        let hips = bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.bones[BoneId::Pelvis.index()].vel[1];
+        // (From falling to lying still is no kick.)
+        if frame >= 18 && hips - was[0].max(0.0) > told.kicked {
+            (told.kicked, told.when) = (hips - was[0].max(0.0), frame as f32 / 60.0);
+        }
+        was = [was[1], hips];
         let b = living::tests::the(&bodies, car);
         let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
         let inside = r.bones.iter().filter(|bone| b.holds_place(bone.pos)).count();
         through = if frame >= 42 && inside > 2 { through + 1 } else { 0 };
-        longest = longest.max(through);
+        told.through = told.through.max(through as f32 / 60.0);
     }
-    (high, fastest, longest as f32 / 60.0)
+    told
 }
 
-/// Every start of `somebody_run_down_is_not_thrown_over_the_roofs` on roads that climb, told one by one: what a change to
-/// the contacts does to all of them. `cargo test run_down_on_hills -- --ignored --nocapture`.
+/// Somebody run down at 50 km/h from 45 places by each car of the fleet, on the level and up hills, with its driver's
+/// foot down and with nobody in it: how high they go, and how hard they are kicked up as they come out from under it.
+/// What a change to the contacts does to all of them. `cargo test run_down_by_the_fleet -- --ignored --nocapture`.
 #[test]
 #[ignore]
-fn run_down_on_hills() {
-    let told = |grade: f32, driven: bool| {
+fn run_down_by_the_fleet() {
+    let told = |name: &str, grade: f32, driven: bool| {
         let mut all = Vec::new();
-        for kmh in [20.0f32, 35.0, 50.0, 80.0] {
-            for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
-                for aside in [2.0f32, 4.0, 6.0, 9.0, 12.0, 15.0, 17.0] {
-                    let (high, fastest, through) = run_down(kmh / 0.36, ahead, aside, driven, grade);
-                    all.push((high, fastest / (kmh / 0.36), through, format!("{kmh} km/h at {ahead}, {aside}")));
-                }
+        for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
+            for aside in [3.0f32, 5.0, 6.0, 7.0, 9.0, 11.0, 12.0, 13.0, 15.0] {
+                all.push((run_down_by(name, 50.0 / 0.36, ahead, aside, driven, grade, 0), format!("at {ahead}, {aside}")));
             }
         }
-        let mean = all.iter().map(|a| a.0).sum::<f32>() / all.len() as f32;
-        all.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let (over, through) = (all.iter().filter(|a| a.0 > 13.0).count(), all.iter().fold(0.0f32, |m, a| m.max(a.2)));
-        let mut out = format!("grade {grade}{}: up {:.1} at most, {mean:.1} on average, over 13 in {over}, through for {through:.2} s\n", if driven { ", driven" } else { "" }, all[0].0);
-        for a in &all[..3] { out += &format!("    up {:.1}, {:.2} of the car's speed, through {:.2} s: {}\n", a.0, a.1, a.2, a.3); }
+        let over = |of: fn(&RunDown) -> f32, most: f32| all.iter().filter(|(a, _)| of(a) > most).count();
+        let mean = |of: fn(&RunDown) -> f32| all.iter().map(|(a, _)| of(a)).sum::<f32>() / all.len() as f32;
+        let mut out = format!("{name}, grade {grade}{}: up {:.1} on average, over 13 in {}, over 25 in {}; kicked {:.0} on average, over 60 in {}, over 100 in {}; in it over 0.5 s in {}\n",
+            if driven { ", driven" } else { "" }, mean(|a| a.high), over(|a| a.high, 13.0), over(|a| a.high, 25.0), mean(|a| a.kicked), over(|a| a.kicked, 60.0), over(|a| a.kicked, 100.0), over(|a| a.through, 0.5));
+        for by in [|a: &RunDown| a.high, |a: &RunDown| a.kicked] {
+            let (a, what) = all.iter().max_by(|a, b| by(&a.0).total_cmp(&by(&b.0))).unwrap();
+            out += &format!("    up {:.1}, {:.0} cells/s at most, through {:.2} s, kicked {:.0} at {:.2} s: {what}\n", a.high, a.fastest, a.through, a.kicked, a.when);
+        }
         out
     };
     std::thread::scope(|on| {
-        let runs: Vec<_> = [0.0f32, 0.1, 0.2].iter().flat_map(|&grade| [false, true].map(|driven| on.spawn(move || told(grade, driven)))).collect();
+        let told = &told;
+        let runs: Vec<_> = ["car", "prius", "k3", "patrol"].into_iter().map(|name| on.spawn(move || {
+            [0.0f32, 0.13, 0.2].into_iter().flat_map(|grade| [true, false].map(|driven| told(name, grade, driven))).collect::<String>()
+        })).collect();
         for run in runs { print!("{}", run.join().unwrap()); }
     });
 }
@@ -962,7 +1003,7 @@ fn somebody_run_down_is_not_thrown_over_the_roofs() {
             // As the page finds them: touching the bumper, or up to a frame's travel inside it, in the middle or at a corner.
             for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
                 for aside in [9.0f32, 4.0, 15.0] {
-                    let (high, fastest, through) = run_down(speed, ahead, aside, driven, 0.0);
+                    let RunDown { high, fastest, through, .. } = run_down(speed, ahead, aside, driven, 0.0);
                     let what = format!("{kmh} km/h at {ahead}, {aside}{}", if driven { ", driven" } else { "" });
                     assert!(high < 13.0, "{what}: their middle went up {high:.1} cells");
                     assert!(driven || fastest < speed * 1.3, "{what}: they left at {fastest:.0} cells/s, {:.2} of the car's", fastest / speed);
@@ -974,6 +1015,31 @@ fn somebody_run_down_is_not_thrown_over_the_roofs() {
         }
     }
     println!("run down at 20 to 80 km/h: up {:.1} cells at most, {:.2} of the car's speed", worst.0, worst.1);
+}
+
+/// The same with the fleet's own cars, up a hill: their slanted glass throws somebody further up than the plain car's
+/// does, and coming out from under one they are pressed into the road (#1405: one was kicked up at 164 cells/s there).
+/// Off glass at 45 degrees a car at 50 km/h gives half its speed upwards, which is worth 25 cells: a few may tumble
+/// higher, but being put out of the car or the road gives them no speed.
+#[test]
+fn nobody_is_kicked_up_by_the_fleet_on_a_hill() {
+    let speed = 50.0 / 0.36;
+    let all: Vec<_> = std::thread::scope(|on| {
+        let runs = ["prius", "k3", "patrol"].map(|name| on.spawn(move || {
+            [44.0f32, 42.0, 40.0, 37.0, 34.0].into_iter().flat_map(|ahead| [6.0f32, 7.0, 9.0, 12.0].map(|aside| {
+                (format!("{name} at {ahead}, {aside}"), run_down_by(name, speed, ahead, aside, true, 0.2, 0))
+            })).collect::<Vec<_>>()
+        }));
+        runs.into_iter().flat_map(|run| run.join().unwrap()).collect()
+    });
+    let high: Vec<_> = all.iter().filter(|(_, r)| r.high > 25.0).collect();
+    println!("{} run down on a hill: {} over 25 cells up, kicked {:.0} cells/s at most", all.len(), high.len(), all.iter().fold(0.0f32, |m, (_, r)| m.max(r.kicked)));
+    for (what, r) in &all {
+        assert!(r.kicked < 100.0, "{what}: kicked up at {:.0} cells/s after {:.2} s", r.kicked, r.when);
+        assert!(r.high < 45.0, "{what}: their middle went up {:.1} cells", r.high);
+        assert!(r.through < 0.5, "{what}: driven through for {:.2} s", r.through);
+    }
+    assert!(high.len() * 6 <= all.len(), "{} of {} went over 25 cells up: {:?}", high.len(), all.len(), high.iter().map(|(what, r)| format!("{what}: {:.0}", r.high)).collect::<Vec<_>>());
 }
 
 /// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a
