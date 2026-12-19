@@ -774,9 +774,19 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
         t_hit = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig, dirs], axis=1)))['t_hit'].numpy()
         vis[cand, vi] = ~np.isfinite(t_hit)
 
-    # Prefer side views on near-horizontal hood tops (fn.y > 0.55, dots_front < 0.30) so open front intakes
-    # cannot bleed dark recess pixels across the top of a hood scoop.
+    # Cast upward sky ray for upward-facing exterior faces so flat horizontal panels (hood, scoop top,
+    # roof, trunk deck, wing top) that are severely foreshortened in 0°-elevation studio views can use a
+    # clean shoulder-propagated top-down tile (panel 5) instead of grazing ceiling glare or intake bleed.
+    up_cand = np.flatnonzero(fn[:, 1] > 0.50)
+    sky_open_all = np.zeros(n_faces, dtype=bool)
+    if len(up_cand):
+        orig_up = (fc[up_cand] + eps_n * fn[up_cand] + eps_v * np.array([0.0, 1.0, 0.0])).astype(np.float32)
+        dirs_up = np.broadcast_to(np.array([0.0, 1.0, 0.0], dtype=np.float32), orig_up.shape).copy()
+        t_up_all = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig_up, dirs_up], axis=1)))['t_hit'].numpy()
+        sky_open_all[up_cand] = ~np.isfinite(t_up_all)
+
     vis_score = np.where(vis, dots, -10.0)
+    max_vis_dot = np.where(vis, dots, -1.0).max(axis=1)
     flat_hood_top = (fn[:, 1] > 0.55) & (fc_q[:, 0] > 0.08) & (dots[:, 2] < 0.30)
     vis_score[:, 2] -= np.where(flat_hood_top, 0.40, 0.0)
 
@@ -821,29 +831,11 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
             end_choice = np.where(fn[r_idx, 0] >= 0, 2, 3)
             face_view[r_idx] = np.where(end_dom & ~flat_hood_top[r_idx], end_choice, side_choice)
 
-    if report_out is not None:
-        report_out['view_reg_mm'] = reg_mm_map
-        report_out['view_faces'] = {nm: int((face_view == i).sum()) for i, nm in enumerate(names)}
-        report_out['occluded_dark_faces'] = int((face_view == 4).sum())
-
-    split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
-    src_v = split % len(pos)
-    panel = split // len(pos)
-    qc = q[src_v]
-    P_mm_s = P_mm[src_v]
-    nc = nrm[src_v]
-
-    # Power-of-two 2048x1024 atlas: four 1024x504 view tiles plus a 16 px solid dark charcoal strip
-    # at y=1008..1024 for genuinely occluded interior/wheel-well/underbody faces.
-    tile_w, tile_h = 1024, 504
-    atlas = Image.new('RGB', (2048, 1024), (28, 30, 34))
-    uv = np.empty((len(split), 2), dtype=np.float64)
-
-    for i, nm in enumerate(names):
+    # Precompute halo-stripped EDT fills and silhouette top rows for all 4 views before building panel 5.
+    filled_views = {}
+    top_rows_orig = {}
+    for nm in names:
         rgb, fg, (x0, y0, x1, y1) = views[nm]
-        # Strip the anti-aliased studio-backdrop fringe ONLY in the narrow silhouette rim
-        # (2..4 px inside fg) so deep interior mid-grey/silver paint on a #808080 backdrop
-        # is never overwritten.
         inner = ndi.binary_erosion(fg, iterations=4)
         eroded2 = ndi.binary_erosion(fg, iterations=2)
         h_img, w_img = rgb.shape[:2]
@@ -868,9 +860,137 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
         if not fg_core.any():
             fg_core = fg
         iy, ix = ndi.distance_transform_edt(~fg_core, return_distances=False, return_indices=True)
+        filled_views[nm] = rgb[iy, ix, :3]
         has_fg = fg.any(axis=0)
-        top_row = np.where(has_fg, np.argmax(fg, axis=0), y0).astype(np.float64)
-        filled = Image.fromarray(rgb[iy, ix, :3])
+        top_rows_orig[nm] = np.where(has_fg, np.argmax(fg, axis=0), y0).astype(np.float64)
+
+    # Build panel 5 (panel 5 = lower horizontal decks: hood, scoop top, trunk, wing; panel 6 = upper
+    # cabin roof) using height-separated shoulder-propagated top-down tiles so grazing flat upward
+    # exterior surfaces avoid ceiling glare and intake bleed without overwriting raked cabin glass
+    # (windshield / rear window, which are well-conditioned in front/rear views) or cross-bleeding
+    # two-tone roofs onto lower fenders.
+    cabin_slope = (fc_q[:, 1] > 0.12) & (
+        (vis[:, 2] & (dots[:, 2] >= 0.25)) | (vis[:, 3] & (dots[:, 3] >= 0.22))
+    )
+    flat_top = sky_open_all & (fn[:, 1] > 0.70) & (max_vis_dot < 0.62) & ~cabin_slope
+    side_dot = np.maximum(np.where(vis[:, 0], dots[:, 0], -1.0), np.where(vis[:, 1], dots[:, 1], -1.0))
+    outer_fender = (
+        (side_dot >= 0.65)
+        & (fn[:, 1] >= -0.05) & (fn[:, 1] <= 0.35)
+        & (np.abs(fc_q[:, 2]) > 0.36)
+        & (fc_q[:, 1] > -0.16) & (fc_q[:, 1] < 0.02)
+        & (fc_q[:, 0] >= -0.20) & (fc_q[:, 0] <= 0.12)
+    )
+    roof_rail = (
+        (side_dot >= 0.40)
+        & (fn[:, 1] >= -0.05) & (fn[:, 1] <= 0.65)
+        & (fc_q[:, 1] > 0.34)
+        & (np.abs(fc_q[:, 2]) > 0.18)
+        & (fc_q[:, 0] > -0.32) & (fc_q[:, 0] < 0.22)
+    )
+
+    def _build_top_layer(seed_mask, *, clamp_band=False):
+        sd_idx = np.flatnonzero(seed_mask)
+        if len(sd_idx) < 8:
+            return None
+        fc_mm = (P_mm[idx[:, 0]] + P_mm[idx[:, 1]] + P_mm[idx[:, 2]]) / 3.0
+        sd_view = np.where(
+            np.where(vis[sd_idx, 0], dots[sd_idx, 0], -1.0) >= np.where(vis[sd_idx, 1], dots[sd_idx, 1], -1.0),
+            0, 1,
+        )
+        sd_rgb = np.zeros((len(sd_idx), 3), dtype=np.float32)
+        for vi, nm in ((0, 'left'), (1, 'right')):
+            m_s = sd_view == vi
+            if not m_s.any():
+                continue
+            fi = sd_idx[m_s]
+            im_s = filled_views[nm]
+            im_h, im_w = im_s.shape[:2]
+            _, _, (bx0, by0, bx1, by1) = views[nm]
+            bh = max(by1 - by0, 1.0)
+            cam = cams[nm]
+            if cam is not None:
+                u_o, v_o = cam.proj(fc_mm[fi])
+            else:
+                u_n = 0.5 - fc_q[fi, 0] if nm == 'left' else 0.5 + fc_q[fi, 0]
+                v_n = 0.5 - fc_q[fi, 1]
+                u_o = bx0 + 0.5 + np.clip(u_n, 0.0, 1.0) * max(bx1 - bx0 - 1.0, 1.0)
+                v_o = by0 + 0.5 + np.clip(v_n, 0.0, 1.0) * max(by1 - by0 - 1.0, 1.0)
+            ux = np.clip(np.round(u_o).astype(int), 0, im_w - 1)
+            if clamp_band:
+                # Stay below the 2-4 px studio ceiling glint and above side-window weatherstrip/glass.
+                inset_lo = max(3.5, 0.025 * bh)
+                inset_hi = max(8.0, 0.048 * bh)
+                v_safe = np.clip(v_o, top_rows_orig[nm][ux] + inset_lo, top_rows_orig[nm][ux] + inset_hi)
+            else:
+                v_safe = np.maximum(v_o, top_rows_orig[nm][ux] + 3.0)
+            vy = np.clip(np.round(v_safe).astype(int), 0, im_h - 1)
+            sd_rgb[m_s] = im_s[vy, ux]
+        tw, th = 192, 112
+        gx = np.clip(((fc_q[sd_idx, 0] + 0.5) * (tw - 1)).astype(int), 0, tw - 1)
+        gz = np.clip(((fc_q[sd_idx, 2] + 0.5) * (th - 1)).astype(int), 0, th - 1)
+        cell_id = gz * tw + gx
+        top_y = np.full(th * tw, -10.0, dtype=np.float64)
+        np.maximum.at(top_y, cell_id, fc_q[sd_idx, 1])
+        near_top = fc_q[sd_idx, 1] >= (top_y[cell_id] - 0.06)
+        top_rgb = np.zeros((th * tw, 3), dtype=np.float32)
+        top_cnt = np.zeros(th * tw, dtype=np.int32)
+        for ch in range(3):
+            np.add.at(top_rgb[:, ch], cell_id[near_top], sd_rgb[near_top, ch])
+        np.add.at(top_cnt, cell_id[near_top], 1)
+        valid = top_cnt > 0
+        if not valid.any():
+            return None
+        top_grid = np.zeros((th, tw, 3), dtype=np.float32)
+        top_grid.reshape(-1, 3)[valid] = top_rgb[valid] / top_cnt[valid, None]
+        valid2d = valid.reshape(th, tw)
+        tiy, tix = ndi.distance_transform_edt(~valid2d, return_distances=False, return_indices=True)
+        filled_top = top_grid[tiy, tix].copy()
+        for _ in range(35):
+            sm = np.stack([ndi.uniform_filter(filled_top[..., ch], size=5) for ch in range(3)], axis=-1)
+            filled_top[~valid2d] = sm[~valid2d]
+        filled_top = np.stack([ndi.gaussian_filter(filled_top[..., ch], sigma=3.0) for ch in range(3)], axis=-1)
+        return Image.fromarray(np.clip(filled_top, 0, 255).astype(np.uint8)).resize((1024, 112), Image.Resampling.LANCZOS)
+
+    top_lower_im = None
+    top_upper_im = None
+    if flat_top.any():
+        top_lower_im = _build_top_layer(outer_fender, clamp_band=False)
+        top_upper_im = _build_top_layer(roof_rail, clamp_band=True)
+        upper_roof_zone = (fc_q[:, 1] > 0.30) & (fc_q[:, 0] > -0.32) & (fc_q[:, 0] < 0.22)
+        if top_lower_im is not None:
+            face_view[flat_top] = 5
+            if top_upper_im is not None:
+                face_view[flat_top & upper_roof_zone] = 6
+        elif top_upper_im is not None:
+            face_view[flat_top & upper_roof_zone] = 6
+
+    if report_out is not None:
+        report_out['view_reg_mm'] = reg_mm_map
+        report_out['view_faces'] = {nm: int((face_view == i).sum()) for i, nm in enumerate(names)}
+        report_out['occluded_dark_faces'] = int((face_view == 4).sum())
+        report_out['top_propagated_faces'] = int(((face_view == 5) | (face_view == 6)).sum())
+        report_out['top_lower_faces'] = int((face_view == 5).sum())
+        report_out['top_roof_faces'] = int((face_view == 6).sum())
+
+    split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
+    src_v = split % len(pos)
+    panel = split // len(pos)
+    qc = q[src_v]
+    P_mm_s = P_mm[src_v]
+    nc = nrm[src_v]
+
+    # Power-of-two 2048x1024 atlas: four 1024x448 view tiles (y=0..896), a 2048x112 shoulder-propagated
+    # top-down tile (y=896..1008) for grazing flat upward paint, and a 16 px dark charcoal strip
+    # (y=1008..1024) for genuinely occluded interior/wheel-well/underbody faces.
+    tile_w, tile_h = 1024, 448
+    atlas = Image.new('RGB', (2048, 1024), (28, 30, 34))
+    uv = np.empty((len(split), 2), dtype=np.float64)
+
+    for i, nm in enumerate(names):
+        _, _, (x0, y0, x1, y1) = views[nm]
+        filled = Image.fromarray(filled_views[nm])
+        top_row = top_rows_orig[nm]
         im_w, im_h = filled.size
         sx, sy = tile_w / im_w, tile_h / im_h
         if (im_w, im_h) != (tile_w, tile_h):
@@ -902,19 +1022,37 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
             u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
             v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
 
-        # Upward-facing roof/top surfaces on side views sit at a grazing silhouette edge
-        # where the topmost 1–3 px are studio ceiling glint or backdrop anti-aliasing.
+        # Upward-facing roof/fender crest surfaces on side views sit at a grazing silhouette edge
+        # where the topmost 2–5 px are studio ceiling glint or backdrop anti-aliasing.
         if nm in ('left', 'right'):
-            grazing_up = nc[sel, 1] > 0.65
+            grazing_up = nc[sel, 1] > 0.55
             if np.any(grazing_up):
                 col_orig = np.clip(np.round(u_px[grazing_up] / sx).astype(int), 0, im_w - 1)
                 bh = max(by1 - by0 - 1.0, 1.0)
-                inset_px = max(4.0, 0.018 * bh)
+                inset_px = max(5.0, 0.028 * bh)
                 min_v_px = top_row[col_orig] * sy + inset_px
                 v_px[grazing_up] = np.maximum(v_px[grazing_up], min_v_px)
 
         uv[sel, 0] = (ox + np.clip(u_px, 0.5, tile_w - 0.5)) / 2048.0
         uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / 1024.0
+
+    if top_lower_im is not None:
+        atlas.paste(top_lower_im, (0, 896))
+        top_sel = panel == 5
+        if np.any(top_sel):
+            u_top = 1.5 + np.clip(qc[top_sel, 0] + 0.5, 0.0, 1.0) * (1024.0 - 3.0)
+            v_top = 896.0 + 1.5 + np.clip(qc[top_sel, 2] + 0.5, 0.0, 1.0) * (112.0 - 3.0)
+            uv[top_sel, 0] = u_top / 2048.0
+            uv[top_sel, 1] = v_top / 1024.0
+
+    if top_upper_im is not None:
+        atlas.paste(top_upper_im, (1024, 896))
+        roof_sel = panel == 6
+        if np.any(roof_sel):
+            u_top = 1024.0 + 1.5 + np.clip(qc[roof_sel, 0] + 0.5, 0.0, 1.0) * (1024.0 - 3.0)
+            v_top = 896.0 + 1.5 + np.clip(qc[roof_sel, 2] + 0.5, 0.0, 1.0) * (112.0 - 3.0)
+            uv[roof_sel, 0] = u_top / 2048.0
+            uv[roof_sel, 1] = v_top / 1024.0
 
     occ = panel == 4
     if np.any(occ):
@@ -1581,6 +1719,96 @@ def selftest():
             f'crevice threshold must keep 4-face island at max=4 and strip at max=3: hi={st_hi}, lo={st_lo}'
         )
         print(f'  ok   canonical_import crevice-threshold: max=4 kept {int(keep_hi.sum())}/{len(f_p_arr)}, max=3 kept {int(keep_lo.sum())}/{len(f_p_arr)}')
+
+        # 11. Grazing hood/roof top-tile projection + two-tone roof + raked windshield preservation:
+        #     Build a closed sedan profile (flat hood y=0.85, 29°-raked windshield from x=1.05..0.15
+        #     with fn.y=0.87 > 0.72 & fn.x=0.48 < 0.55, flat roof y=1.35, and flat rear deck y=0.90).
+        #     Verify: (a) flat hood stays vibrant blue from beltline fenders (not front.png dark grey),
+        #     (b) flat roof stays dark from two-tone black roof rails (not blended with blue doors),
+        #     (c) raked windshield keeps front.png dark glass (not overwritten by panel 5 blue).
+        vdir_top = td / 'views_top'
+        vdir_top.mkdir()
+        for nm in ('left', 'right'):
+            im_t = np.full((256, 512, 3), 128, dtype=np.uint8)
+            im_t[60:200, 60:452] = (40, 95, 195)    # vibrant blue body fenders
+            im_t[60:86, 170:340] = (22, 24, 28)     # black two-tone roof rails (top ~18% over cabin)
+            im_t[60:64, 60:452] = (180, 180, 182)   # studio top glare fringe
+            Image.fromarray(im_t).save(vdir_top / f'{nm}.png')
+        for nm in ('front', 'rear'):
+            im_e = np.full((256, 512, 3), 128, dtype=np.uint8)
+            im_e[60:200, 120:392] = (40, 95, 195)
+            if nm == 'front':
+                # Dark grey windshield + black scoop mouth on upper/mid front view
+                im_e[60:140, 120:392] = (55, 62, 65)
+            Image.fromarray(im_e).save(vdir_top / f'{nm}.png')
+        # Closed extruded sedan profile in X-Y with symmetric Z half-widths (tapered greenhouse).
+        # Profile stations from rear to front: (x, y_top, z_half_top)
+        stations = [
+            (-2.2, 0.90, 0.86),  # 0 rear trunk corner
+            (-1.4, 0.92, 0.86),  # 1 trunk/rear-glass base
+            (-0.9, 1.35, 0.68),  # 2 roof rear
+            ( 0.15, 1.35, 0.68), # 3 roof front
+            ( 1.05, 0.85, 0.86), # 4 windshield base / cowl (slope ~29 deg: fn.y=0.87, fn.x=0.48)
+            ( 2.2, 0.78, 0.86),  # 5 front hood nose
+        ]
+        sv, sf = [], []
+        # Bottom ring (6 left, 6 right) at y=0, z=±0.95; mid-belt ring at y=0.72, z=±0.95; top ring from stations.
+        for sx, sy, sz in stations:
+            sv.append([sx, 0.0, -0.95])
+            sv.append([sx, 0.0,  0.95])
+            sv.append([sx, min(0.72, sy - 0.05), -0.95])
+            sv.append([sx, min(0.72, sy - 0.05),  0.95])
+            sv.append([sx, sy, -sz])
+            sv.append([sx, sy,  sz])
+        def _q(a, b, c, d):
+            sf.extend([[a, b, c], [a, c, d]])
+        for k in range(len(stations) - 1):
+            o0, o1 = k * 6, (k + 1) * 6
+            _q(o0 + 0, o1 + 0, o1 + 1, o0 + 1)  # bottom (-Y)
+            _q(o0 + 0, o0 + 2, o1 + 2, o1 + 0)  # lower left (-Z)
+            _q(o0 + 2, o0 + 4, o1 + 4, o1 + 2)  # upper left (-Z)
+            _q(o0 + 1, o1 + 1, o1 + 3, o0 + 3)  # lower right (+Z)
+            _q(o0 + 3, o1 + 3, o1 + 5, o0 + 5)  # upper right (+Z)
+            _q(o0 + 4, o0 + 5, o1 + 5, o1 + 4)  # top (+Y)
+        # Rear cap (-X) at station 0
+        _q(0, 1, 3, 2)
+        _q(2, 3, 5, 4)
+        # Front cap (+X) at last station
+        e = (len(stations) - 1) * 6
+        _q(e + 0, e + 2, e + 3, e + 1)
+        _q(e + 2, e + 4, e + 5, e + 3)
+        v_top, f_top = subdivide_midpoint(*subdivide_midpoint(np.array(sv, dtype=np.float64), np.array(sf, dtype=np.int64)))
+        n_top = compute_vertex_normals(v_top, f_top)
+        top_rep = {}
+        p_t, n_t, uv_t, idx_t, png_t = project_four_views(v_top, n_top, f_top, vdir_top, report_out=top_rep)
+        img_t = np.asarray(Image.open(io.BytesIO(png_t)).convert('RGB'))
+        assert top_rep['top_lower_faces'] >= 32 and top_rep['top_roof_faces'] >= 16, f'expected flat_top faces on panel 5/6, got {top_rep}'
+        lo_t, hi_t = p_t.min(axis=0), p_t.max(axis=0)
+        qt = (p_t - lo_t) / np.maximum(hi_t - lo_t, 1e-6) - 0.5
+        # Flat bonnet top (x > 0.28, y upward): must project vibrant blue from beltline fenders, NOT grey from front.png!
+        hood_v = (qt[:, 0] > 0.28) & (qt[:, 0] < 0.46) & (n_t[:, 1] > 0.85)
+        assert hood_v.any()
+        hx = np.clip((uv_t[hood_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
+        hy = np.clip((uv_t[hood_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
+        hood_rgb = np.median(img_t[hy, hx], axis=0)
+        assert float(hood_rgb[2] - hood_rgb[0]) > 60.0, f'hood bled front-view grey instead of blue: {hood_rgb.tolist()}'
+        # Flat roof top over black roof rails (-0.18 < x < 0.02, y > 0.40): must stay dark (two-tone preserved)!
+        roof_v = (qt[:, 0] > -0.18) & (qt[:, 0] < 0.02) & (qt[:, 1] > 0.40) & (n_t[:, 1] > 0.85)
+        assert roof_v.any()
+        rx = np.clip((uv_t[roof_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
+        ry = np.clip((uv_t[roof_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
+        roof_rgb = np.median(img_t[ry, rx], axis=0)
+        assert float(roof_rgb.max()) < 90.0, f'two-tone black roof lost dark rail colour: {roof_rgb.tolist()}'
+        # Shallowly raked windshield (x in [0.06, 0.22], y > 0.16, fn.x >= 0.35, fn.y > 0.72): must keep front.png dark glass!
+        ws_v = (qt[:, 0] > 0.06) & (qt[:, 0] < 0.22) & (qt[:, 1] > 0.16) & (qt[:, 1] < 0.45) & (n_t[:, 0] >= 0.35) & (n_t[:, 1] > 0.72)
+        assert ws_v.any(), 'sedan fixture must contain shallowly raked windshield vertices'
+        wx = np.clip((uv_t[ws_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
+        wy = np.clip((uv_t[ws_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
+        ws_rgb = np.median(img_t[wy, wx], axis=0)
+        assert float(ws_rgb[2] - ws_rgb[0]) < 30.0 and float(ws_rgb.max()) < 100.0, (
+            f'raked windshield was overwritten by body paint instead of front glass: {ws_rgb.tolist()}'
+        )
+        print(f'  ok   canonical_import top-tile: hood RGB {hood_rgb.astype(int).tolist()} (blue), two-tone roof RGB {roof_rgb.astype(int).tolist()} (dark), windshield RGB {ws_rgb.astype(int).tolist()} (glass), top_faces={top_rep["top_propagated_faces"]}')
 
 
 def main(argv=None):

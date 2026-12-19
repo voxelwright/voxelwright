@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
+import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, weldUvSplits, writeGlb } from '../../sf/source-fair.mjs'
 import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
 import { filterSource } from '../../sf/fair-native.mjs'
 import { writePng } from '../../sf/detail.mjs'
@@ -264,4 +264,62 @@ console.log('ok  deterministic workers, local symmetry, creases, class boundarie
   assert.ok(uniM.maxSmoothStep < 7.5, `expected smooth arc steps < 7.5°, got ${uniM.maxSmoothStep.toFixed(2)}°`)
   assert.ok(uniM.creaseKeep > 0.85, `expected unified fairing to retain >85% of 35° crease, got ${(uniM.creaseKeep * 100).toFixed(1)}%`)
   console.log(`ok  unified fairing removes curved-panel terracing (cliffs ${defM.createdCliffs} -> ${uniM.createdCliffs}, maxStep ${defM.maxSmoothStep.toFixed(1)}° -> ${uniM.maxSmoothStep.toFixed(1)}°, crease ${(uniM.creaseKeep * 100).toFixed(0)}%)`)
+}
+
+// Pure UV-seam splits on a smooth curved panel must weld across graph diffusion so unified fairing
+// does not tear a normal cliff along multi-view UV seams, while intentional hard-edge splits stay
+// separate and -0.0/+0.0 coordinates still weld (#1970).
+{
+  const nx = 16, ny = 8
+  const splitX = 8
+  // Duplicate column splitX across a pure UV seam (left half x in 0..8, right half x in 8..15).
+  const posArr = [], nrmArr = [], idxArr = []
+  const leftGrid = [], rightGrid = []
+  const addVert = (x, y, negZero = false) => {
+    const ang = (x - splitX) * (5.5 * Math.PI / 180)
+    const id = posArr.length / 3
+    posArr.push(negZero && x === splitX ? -0.0 : 12.0 * Math.sin(ang), y * 0.4, 12.0 * Math.cos(ang))
+    nrmArr.push(Math.sin(ang), 0, Math.cos(ang))
+    return id
+  }
+  for (let y = 0; y < ny; y++) {
+    const lrow = [], rrow = []
+    for (let x = 0; x <= splitX; x++) lrow.push(addVert(x, y, false))
+    for (let x = splitX; x < nx; x++) rrow.push(addVert(x, y, true))
+    leftGrid.push(lrow); rightGrid.push(rrow)
+  }
+  for (let y = 1; y < ny; y++) {
+    for (let x = 1; x <= splitX; x++) {
+      idxArr.push(leftGrid[y - 1][x - 1], leftGrid[y - 1][x], leftGrid[y][x], leftGrid[y - 1][x - 1], leftGrid[y][x], leftGrid[y][x - 1])
+    }
+    for (let x = 1; x < nx - splitX; x++) {
+      idxArr.push(rightGrid[y - 1][x - 1], rightGrid[y - 1][x], rightGrid[y][x], rightGrid[y - 1][x - 1], rightGrid[y][x], rightGrid[y][x - 1])
+    }
+  }
+  // Also append one intentional hard-edge pair at identical position with 60°-apart starting normals.
+  const hardA = posArr.length / 3
+  posArr.push(20, 0, 0); nrmArr.push(0, 0, 1)
+  const hardB = posArr.length / 3
+  posArr.push(20, 0, 0); nrmArr.push(Math.sin(Math.PI / 3), 0, Math.cos(Math.PI / 3))
+  const pF32 = Float32Array.from(posArr), nF32 = Float32Array.from(nrmArr), idxU32 = Uint32Array.from(idxArr)
+  const cls = new Uint8Array(pF32.length / 3).fill(1)
+  const rawSplitRes = await filterSource({ positions: pF32, normals: nF32, indices: idxU32, classes: cls, fair: SOURCE_FAIR_UNIFIED, workers: 1 })
+  const weld = weldUvSplits(pF32, nF32, idxU32)
+  assert.equal(weld.welded, true)
+  assert.equal(weld.remap[leftGrid[4][splitX]], weld.remap[rightGrid[4][0]], 'pure UV split (even with -0.0) must weld')
+  assert.notEqual(weld.remap[hardA], weld.remap[hardB], 'intentional 60° hard-edge split must stay separate')
+  const m = weld.uniq.length
+  const wPos = new Float32Array(m * 3), wNrm = new Float32Array(m * 3)
+  for (let u = 0; u < m; u++) {
+    const i = weld.uniq[u] * 3
+    wPos[u * 3] = pF32[i]; wPos[u * 3 + 1] = pF32[i + 1]; wPos[u * 3 + 2] = pF32[i + 2]
+    wNrm[u * 3] = nF32[i]; wNrm[u * 3 + 1] = nF32[i + 1]; wNrm[u * 3 + 2] = nF32[i + 2]
+  }
+  const wRes = await filterSource({ positions: wPos, normals: wNrm, indices: weld.indices, classes: new Uint8Array(m).fill(1), fair: SOURCE_FAIR_UNIFIED, workers: 1 })
+  const degPair = (arr, a, b) => Math.acos(Math.max(-1, Math.min(1, arr[a * 3] * arr[b * 3] + arr[a * 3 + 1] * arr[b * 3 + 1] + arr[a * 3 + 2] * arr[b * 3 + 2]))) * 180 / Math.PI
+  const rawSeamJump = degPair(rawSplitRes.normals, leftGrid[4][splitX], rightGrid[4][0])
+  const weldedSeamJump = degPair(wRes.normals, weld.remap[leftGrid[4][splitX]], weld.remap[rightGrid[4][0]])
+  assert.ok(rawSeamJump > 3.0, `expected unwelded UV seam to tear a >3° normal cliff, got ${rawSeamJump.toFixed(2)}°`)
+  assert.ok(weldedSeamJump < 0.01, `expected welded UV seam to have 0° normal jump, got ${weldedSeamJump.toFixed(4)}°`)
+  console.log(`ok  unified UV-seam welding removes seam cliff (${rawSeamJump.toFixed(1)}° -> ${weldedSeamJump.toFixed(4)}°, hard edge kept separate)`)
 }
