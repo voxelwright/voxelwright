@@ -165,7 +165,7 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastW
  * holds, whether its pilot is on the route's line (else a line into the city), its route fix and progress, whether
  * it follows the K3 into the city and when it was last aimed.
  */
-interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; told?: { role: string; off: number; speed: number } }
+interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; told?: { role: string; off: number; speed: number; gap: number } }
 let pack: Cop[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
@@ -546,12 +546,16 @@ function hunt(street: IntroStreet, init: IntroInit, c: Cop, w: { at: readonly nu
   const off = left ? order.aside : order.role === 'tail' && !order.aside ? laneOffset(packLane(at.lanes, c.lane), at.lanes) : beside
   c.offset = off
   const speed = order.role === 'front' ? Math.min(top, order.speed * M) : top, was = c.told
+  // In town, close the tail gap down to bumper-to-bumper arrest distance when the player slows or stops,
+  // instead of politely parking 22 m behind a stationary car.
+  const townGapM = Math.min(TOWN_GAPS_M[nth], Math.max(6 + nth * 6, (k3Speed / M) * (1.4 + nth * 0.5)))
+  const gap = order.role === 'beside' ? 0 : (left ? townGapM : c.gap) * M - AXLE
   // Told again only when it changes by what a driver could see: each telling makes the core look for the car anew.
-  if (!line && was && was.role === order.role && Math.abs(was.off - off) < 2 && Math.abs(was.speed - speed) < 4) return
-  c.told = { role: order.role, off, speed }
+  if (!line && was && was.role === order.role && Math.abs(was.off - off) < 2 && Math.abs(was.speed - speed) < 4 && Math.abs(was.gap - gap) < 15) return
+  c.told = { role: order.role, off, speed, gap }
   if (order.role === 'front') init.alive.pilot(c.thing, line, off, speed, null)
-  else if (!line && was?.role === order.role) init.alive.pilot(c.thing, null, off, speed)
-  else init.alive.pilot(c.thing, line, off, speed, { lead: k3, gap: order.role === 'beside' ? 0 : (left ? TOWN_GAPS_M[nth] : c.gap) * M - AXLE })
+  else if (!line && was?.role === order.role && Math.abs(was.gap - gap) < 15) init.alive.pilot(c.thing, null, off, speed)
+  else init.alive.pilot(c.thing, line, off, speed, { lead: k3, gap })
 }
 
 /** Reads where the cruisers are from the car, steps the press and tells each cruiser its part in it. */

@@ -102,10 +102,14 @@ for (const lanes of [3, 4, 5]) {
     const r = await playIntro({ driver: attentive({ late, cruise }), hidden: (c) => c.s > 46_500, until: end('clear', 'boxed', 'wreck'), most: 160 })
     check(!!has(r, 'clear') && !has(r, 'boxed'), `a player ${late} s late at ${cruise} m/s gets to a clean escape (${r.events.at(-1).kind} at ${r.t.toFixed(0)} s, ${r.events.filter((e) => e.kind === 'broke').length} presses shaken off)`)
   }
-  // In town one who crawls is caught too.
+  // In town one who crawls is caught too, and one who stops dead is closed in on instead of held at 22 m forever.
   const slow = attentive()
   const crawl = await playIntro({ driver: (p) => p.town ? { speed: 7, right: 0 } : slow(p), until: end('retry'), most: 160 })
   check(has(crawl, 'boxed')?.t > has(crawl, 'downtown')?.t, `one who crawls downtown is boxed in there (${has(crawl, 'boxed') ? `${(has(crawl, 'boxed').t - has(crawl, 'downtown').t).toFixed(1)} s after the ramp` : 'never'})`)
+  const stop = attentive()
+  const stopped = await playIntro({ driver: (p) => p.town ? { speed: 0, right: 0 } : stop(p), until: end('retry'), most: 160 })
+  const stopBox = has(stopped, 'boxed'), stopTown = has(stopped, 'downtown')
+  check(stopBox && stopTown && stopBox.t - stopTown.t < 15, `one who stops dead downtown is closed in on and boxed (${stopBox && stopTown ? `${(stopBox.t - stopTown.t).toFixed(1)} s after the ramp` : 'never'})`)
 
   // A failure goes back to the beat it happened in: rolling, in the same car, with two cruisers behind, inside 3 s.
   const wreckAt = async (name, when, want, hidden) => {

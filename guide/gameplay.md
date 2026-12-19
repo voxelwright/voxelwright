@@ -624,7 +624,7 @@ Quick Race suspends health damage. A hospital or police-station recovery already
 
 ## Act 0 on the Bay Bridge
 
-A new solo game cuts from black to the westbound upper deck at dawn. The camera starts high behind a pearl-orange Toro Furia doing 95 mph, with the skyline ahead and the title over it, then drops between the two police cars chasing it and settles behind the car. You have the wheel after 4.2 seconds, or as soon as you press anything. A key you were already holding does not count. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
+A new solo game cuts from black to the westbound upper deck at dawn. The camera starts high behind a pearl-orange Toro Furia 6.0 doing 95 mph, with the skyline ahead and the title over it, then drops between the two police cars chasing it and settles behind the car. You have the wheel after 4.2 seconds, or as soon as you press anything. A key you were already holding does not count. Use the prompts for your input device. The two cruisers cast red and blue light across the deck. Boost sends blue-white flames out of the tailpipes.
 
 1. Steer around the striped barricade or knock it apart. After about seven seconds a cruiser pulls alongside and leans on you while the other goes by to block the road ahead. Change lanes, brake hard or pull away to shake them off. Two more half-closed stretches follow, open on the left and then on the right.
 2. Striped orange-and-white exit chevrons along the right edge guide you toward the Downtown fork, where a slow cruiser drifts across. Pass it on the right, brake for the bend and follow the ramp to Fremont Street.

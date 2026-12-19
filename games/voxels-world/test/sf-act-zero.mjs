@@ -170,7 +170,9 @@ async function begin() {
         else if (leg === 1 && m >= 2380) { leg = 2; e.alive.pilot(car, pts, -44, 320) }
         else if (leg === 2 && m >= 2655) { leg = 3; e.alive.pilot(car, pts, 0, 300) }
         else if (leg === 3 && m >= 2705) { leg = 4; e.alive.pilot(car, pts, 44, 300) }
-        else if (leg === 4 && m >= 2930) { leg = 5; e.alive.pilot(car, pts, 28, 250); return }
+        else if (leg === 4 && m >= 2930) { leg = 5; e.alive.pilot(car, pts, 32, 260) }
+        else if (leg === 5 && m >= 3115) { leg = 6; e.alive.pilot(car, pts, 8, 250) }
+        else if (leg === 6 && m >= 3210) { leg = 7; e.alive.pilot(car, pts, 20, 210); return }
         requestAnimationFrame(weave)
       }
       requestAnimationFrame(weave)
@@ -266,7 +268,7 @@ async function begin() {
     await steer(0, 165)
     await page.evaluate(({ line }) => {
       const e = globalThis.engine, car = e.alive.riding, pts = Float32Array.from(line)
-      let rampShifted = false, burn = false, cleared = false, slowed = false
+      let rampShifted = false, burn = false, cleared = false, cornered = false, slowed = false
       const advance = () => {
         if (!e.intro || e.alive.riding !== car) return
         const x = e.alive.rider.at[0]
@@ -285,10 +287,14 @@ async function begin() {
           cleared = true
         }
         if (x < 512900 || e.alive.rider.at[2] > 692000) return
-        // Keep pace until tucked off Mission St behind the Ecker Alley corner, then lay low out of sight.
-        if (cleared && !slowed && x < 529500) {
+        // Brake cleanly into the 90-degree Ecker Alley turn, then lay low once tucked behind the corner.
+        if (cleared && !cornered && x < 530120) {
+          cornered = true
+          e.alive.pilot(car, pts, 0, 95)
+        }
+        if (cornered && !slowed && x < 529550) {
           slowed = true
-          e.alive.pilot(car, pts, 0, 65)
+          e.alive.pilot(car, pts, 0, 55)
         }
         if (slowed && x < 528200) {
           e.alive.pilot(car, pts, 0, 165)
@@ -363,10 +369,10 @@ async function begin() {
         if (still > 6 || frame > 310) throw new Error('Stopped short of Bay 2 at ' + x + ', ' + z)
         last = point.at
       }
-      await page.evaluate(() => engine.alive.unpilot(engine.alive.riding))
+      await page.evaluate(() => { engine.alive.unpilot(engine.alive.riding); engine.street.raceTraffic(null) })
       entry = [[51278,69761],[51279.5,69768],[51282,69772],[51288.5,69774.5],[51294,69774.7],[51299,69774.4]]
     } else {
-      await page.evaluate(() => engine.alive.unpilot(engine.alive.riding))
+      await page.evaluate(() => { engine.alive.unpilot(engine.alive.riding); engine.street.raceTraffic(null) })
       assert.ok(await page.evaluate(() => engine.intro.approachBay()))
       await wait(() => engine.alive.rider.at[2] > 698500 && (engine.alive.telemetry?.kmh ?? 200) < 2)
     }

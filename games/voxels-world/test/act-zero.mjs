@@ -32,7 +32,7 @@ test('the westbound lane leads to Fremont Street without reaching the freeway in
   assert.equal(Math.round(OPENING_SPEED / M / 0.44704), 95)
   const react = (BARRIER_M - OPENING_M) * M / OPENING_SPEED
   assert.ok(react >= 3 && react < 4, 'visible barricade with room to choose a lane')
-  assert.equal(TORO.model, 'furia')
+  assert.equal(TORO.model, 'toro_furia_60')
   assert.equal(TORO.respray.finish, 1)
   assert.ok(route.length / M - FORK_M > 714 && route.length / M - FORK_M < 740)
   assert.deepEqual([route.x.at(-1), route.z.at(-1)], [533259, 674673])

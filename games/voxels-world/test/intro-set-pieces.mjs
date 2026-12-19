@@ -12,7 +12,8 @@ import { BATCHES, BRIDGE, LINE, OVER, bridgeRows, feetOf, corePrint } from '../p
 import { coreTrial } from '../places/sf/intro/trial.ts'
 import { downtownRoute } from '../places/sf/intro/act-zero.ts'
 import { numbers as motorNumbers } from '../../../engine/page/living.ts'
-import { unrun } from '../../../engine/page/runs.ts'
+import { tellMass, tellMotor } from '../../../engine/page/living/motor.ts'
+import { loadCar, SPEC } from '../../../engine/test/lib/drive-lab.mjs'
 import { createToldScratch, readInto } from '../../../engine/page/told.ts'
 
 const engine = new URL('../../../engine/', import.meta.url).pathname
@@ -31,12 +32,12 @@ const test = async (what, fn) => {
 
 /** How far a body's own up is up (1 is level), and how far its nose is above its tail. */
 const up = ([x, , z]) => 1 - 2 * (x * x + z * z), nose = ([x, y, z, w]) => 2 * (x * y + w * z)
-/** A car of the game's own, as the valet makes it: its body's cells and its motor. */
+/** A car of the game's own, as the valet and mover make it (with curb mass): its body's cells and its motor. */
 const models = new Map()
 function model(name) {
   if (!models.has(name)) {
-    const rec = JSON.parse(readFileSync(join(engine, `page/valet/${name}.json`), 'utf8')), [w, h, d] = rec.size
-    models.set(name, { size: rec.size, body: Int32Array.from(unrun(rec.body.runs, w * h * d, rec.body.palette)), motor: motorNumbers(rec.motor) })
+    const car = loadCar(name)
+    models.set(name, { size: car.size, body: car.cells, motor: car.motor, packed: motorNumbers(car.motor) })
   }
   return models.get(name)
 }
@@ -69,21 +70,27 @@ async function city() {
   const top = (x, z) => world.roadTop(Math.round(x), Math.round(z), 0)
   const scratch = createToldScratch(), cars = new Map()
   /** A car on the street at (s, t) heading `turn` radians right of the street's way, at `speed` m/s. */
-  const car = (s, t, speed, turn = 0, of = 'furia') => {
-    const [x, z] = placeOf(s, t), y = top(x, z), { size, body, motor } = model(of)
+  const car = (s, t, speed, turn = 0, of = 'toro_furia_60') => {
+    const [x, z] = placeOf(s, t), y = top(x, z), { size, body, motor, packed } = model(of)
     words(body)
     c.living_spawn(...size, Math.round(x - size[0] / 2), y + 3, Math.round(z - size[2] / 2), 0)
     const id = c.living_last()
     assert.ok(id > 0)
-    const ptr = c.edits_room(motor.length)
-    new Float32Array(c.memory.buffer, ptr, motor.length).set(motor)
-    assert.equal(c.living_motor(id, motor.length), 1)
+    assert.equal(tellMotor(c, id, packed), true, `living_motor failed for ${of}`)
+    assert.ok(motor.mass?.mass, `missing curb mass for ${of}`)
+    assert.equal(tellMass(c, id, motor.mass), true, `living_mass failed for ${of}`)
     c.living_keep(id, 1)
     const heading = Math.atan2(AZ, AX) + turn
     c.living_place(id, x, y + 9, z, 0, Math.sin(-heading / 2), 0, Math.cos(heading / 2))
     c.living_kick(id, Math.cos(heading) * speed * 10, 0, Math.sin(heading) * speed * 10)
     cars.set(id, { s, t, y, speed: speed * 10, hold: speed * 10, feet: 4, wrecked: false, wear: 0, turn: heading })
     return id
+  }
+  const spec = (id) => {
+    const count = c.living_spec_get(id)
+    assert.equal(count, SPEC.length)
+    const floats = new Float32Array(c.memory.buffer, c.living_spec_ptr(), count)
+    return Object.fromEntries(SPEC.map((name, i) => [name, floats[i]]))
   }
   // Each car's driver holds the speed it came with, hands off the wheel.
   const advance = () => {
@@ -96,7 +103,7 @@ async function city() {
     async registerRegion({ cells, size, low }) { words(cells); return c.bodies_region_register(0, ...low, ...size, 0) },
     async registerBreakaway({ lo, hi, shearDip, triggerRegion }) { return c.bodies_breakaway_register(...lo, ...hi, shearDip, triggerRegion) },
   }
-  return { c, world, top, car, cars, advance, host }
+  return { c, world, top, car, cars, advance, host, spec }
 }
 
 /** Steps a piece as features/intro.ts does, for the car `id`, with the other cars as its police. */
@@ -125,6 +132,12 @@ const kinds = (told) => told.map((e) => e.kind)
 const settle = () => new Promise((go) => setTimeout(go, 0))
 
 const base = await city()
+await test('the fixture cars carry real curb masses (1590 kg toro_furia_60, 1780 kg patrol) through living_mass', () => {
+  const furia = base.car(0, 0, 0, 0, 'toro_furia_60')
+  const patrol = base.car(-15, 0, 0, 0, 'patrol')
+  assert.equal(Math.round(base.spec(furia).mass), 1590)
+  assert.equal(Math.round(base.spec(patrol).mass), 1780)
+})
 await test('the frame is the route\'s: the ramp\'s end is s 0, and the street runs on from it', () => {
   const route = downtownRoute()
   assert.ok(Math.abs(alongOf(route.x.at(-1), route.z.at(-1))) < 0.01 && Math.abs(rightOf(route.x.at(-1), route.z.at(-1))) < 0.01)

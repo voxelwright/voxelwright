@@ -15,7 +15,7 @@ export const PINNED_S = 5
 export const PINNED_M = 22
 /** Minimum car speed (m/s, ~50 mph) before Unit 22 calls the player out as flying at 140. */
 export const BOOST_CALL_MS = 22
-export const TORO = { model: 'furia', respray: { colour: '#ff670b', finish: 1 } } as const
+export const TORO = { model: 'toro_furia_60', respray: { colour: '#ff670b', finish: 1 } } as const
 
 /** Share the surveyed upper deck with the highway checks. At Rincon the
  * pilots and navigation both turn onto the actual two-lane downtown ramp. */
