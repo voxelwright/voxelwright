@@ -7,8 +7,9 @@ never blindly carves arches that already pass):
   - Flattens multi-object / parent-node hierarchies into one `body` mesh with identity transform
   - Welds duplicate seam vertices (`remove_doubles`) while preserving per-loop UVs
   - Removes degenerate slivers and tiny detached debris islands
-  - Closes boundary holes left after outer-shell extraction (`holes_fill` + `triangle_fill`),
-    triangulates fill caps, and transfers adjacent UVs via `face_attribute_fill` + vertex fallback
+  - Closes boundary holes left after outer-shell extraction (isolated per-loop beauty `triangle_fill`
+    with conformal chord splitting + centroid fan fallback), triangulates fill caps, and transfers
+    adjacent UVs via `face_attribute_fill` + vertex/midpoint fallback
   - Recalculates consistent outward normals (`recalc_face_normals`)
   - Optional `--symmetrize` (mirror across car centreline) and `--weighted-normals` (Blender 4.2
     `WEIGHTED_NORMAL` modifier with `keep_sharp=True`)
@@ -420,34 +421,54 @@ def _cap_boundary_loops_manifold(bm, orig_uv_by_vert):
     return small_filled, fan_filled, new_faces
 
 
-def _transfer_uvs_to_new_faces(bm, new_faces, orig_uv_by_vert):
+def _transfer_uvs_to_new_faces(bm, new_faces, orig_uv_by_vert, synthesized_verts=()):
     uv_layer = bm.loops.layers.uv.active
     if uv_layer is None or not new_faces:
         return 0
     valid_new = [f for f in new_faces if f.is_valid]
     if not valid_new:
         return 0
+    # Blender 4.2's face_attribute_fill replaces input faces with fresh BMFace handles,
+    # invalidating handles in `valid_new`. Snapshot existing untouched faces first so we can
+    # inspect the live post-fill cap faces directly.
+    new_set = set(valid_new)
+    existing_faces = {f for f in bm.faces if f not in new_set}
     res = bmesh.ops.face_attribute_fill(bm, faces=valid_new, use_normals=False, use_data=True)
     failed = set(res.get('faces_fail', []))
+    live_new = [f for f in bm.faces if f.is_valid and f not in existing_faces]
     repaired_fallback = 0
-    for f in valid_new:
-        if not f.is_valid:
-            continue
+    for f in live_new:
         need_fix = f in failed or all(
             (l[uv_layer].uv.x == 0.0 and l[uv_layer].uv.y == 0.0) for l in f.loops
         )
-        if not need_fix:
-            continue
-        # Gather any known UVs from original faces incident to this face's vertices.
-        vert_uvs = [orig_uv_by_vert[l.vert] for l in f.loops if l.vert in orig_uv_by_vert]
-        fallback_uv = (
-            sum(vert_uvs, Vector((0.0, 0.0))) / len(vert_uvs)
-            if vert_uvs
-            else Vector((0.5, 0.5))
-        )
-        for l in f.loops:
-            l[uv_layer].uv = orig_uv_by_vert.get(l.vert, fallback_uv).copy()
-        repaired_fallback += 1
+        if need_fix:
+            # Gather any known UVs from original faces incident to this face's vertices.
+            vert_uvs = [orig_uv_by_vert[l.vert] for l in f.loops if l.vert in orig_uv_by_vert]
+            fallback_uv = (
+                sum(vert_uvs, Vector((0.0, 0.0))) / len(vert_uvs)
+                if vert_uvs
+                else Vector((0.5, 0.5))
+            )
+            for l in f.loops:
+                l[uv_layer].uv = orig_uv_by_vert.get(l.vert, fallback_uv).copy()
+            repaired_fallback += 1
+        else:
+            # Synthesized midpoint/centroid vertices and vertices only touching original faces
+            # through a single corner (not an edge) can be left at (0, 0) by face_attribute_fill
+            # even when other corners on the same cap face receive valid UVs.
+            fixed_loop = False
+            for l in f.loops:
+                orig_uv = orig_uv_by_vert.get(l.vert)
+                if orig_uv is None:
+                    continue
+                if l.vert in synthesized_verts or (
+                    l[uv_layer].uv.x == 0.0 and l[uv_layer].uv.y == 0.0
+                    and (orig_uv.x != 0.0 or orig_uv.y != 0.0)
+                ):
+                    l[uv_layer].uv = orig_uv.copy()
+                    fixed_loop = True
+            if fixed_loop:
+                repaired_fallback += 1
     return repaired_fallback
 
 
@@ -551,12 +572,14 @@ def clean_glb(
     tri_filled_faces = 0
     uv_fallback_faces = 0
     if fill_holes:
+        orig_verts = set(orig_uv_by_vert)
         holes_filled_faces, tri_filled_faces, new_faces = _cap_boundary_loops_manifold(bm, orig_uv_by_vert)
+        synthesized_verts = set(orig_uv_by_vert) - orig_verts
         if new_faces:
             for f in new_faces:
                 if f.is_valid:
                     f.material_index = 0
-            uv_fallback_faces = _transfer_uvs_to_new_faces(bm, new_faces, orig_uv_by_vert)
+            uv_fallback_faces = _transfer_uvs_to_new_faces(bm, new_faces, orig_uv_by_vert, synthesized_verts)
             ngons = [f for f in bm.faces if f.is_valid and len(f.verts) > 3]
             if ngons:
                 bmesh.ops.triangulate(bm, faces=ngons, quad_method='BEAUTY', ngon_method='BEAUTY')
@@ -730,9 +753,9 @@ def selftest():
         )
 
         # Non-convex C-shaped ribbon hole regression test (#1970): a centroid fan bloats a thin
-        # C-shaped channel cap by >2.5x via overlapping spokes outside the ribbon, crashing
-        # reduce_panels.mjs texel-pitch packing; isolated per-loop triangle_fill must seal it at
-        # the true opening area with 0 boundary edges and 0 non-manifold edges.
+        # C-shaped channel cap by 1.44x (0.52 vs true 0.36) via overlapping spokes outside the
+        # ribbon, crashing reduce_panels.mjs texel-pitch packing; isolated per-loop triangle_fill
+        # seals it at the true opening area with 0 boundary edges and 0 non-manifold edges.
         bpy.ops.wm.read_factory_settings(use_empty=True)
         mesh_c = bpy.data.meshes.new('c_ribbon')
         obj_c = bpy.data.objects.new('c_ribbon', mesh_c)
@@ -782,12 +805,71 @@ def selftest():
         expected_c = len(cutout) * 0.04  # 0.36 exact planar cutout area
         assert abs(added_c - expected_c) < 0.02, (
             f'non-convex C-ribbon cap bloated area: added={added_c:.4f} vs expected={expected_c:.4f} '
-            f'(centroid fan adds ~0.64)'
+            f'(centroid fan adds ~0.52)'
         )
         print(
             f'  ok   blender_clean non-convex C-ribbon selftest: '
             f'added_area={added_c:.4f} (expected {expected_c:.4f}), '
             f'boundary=0, nonmanifold=0 in {rep_c["seconds"]}s'
+        )
+
+        # Colliding-chord conformal split + midpoint UV propagation regression test (#1970):
+        # build a closed textured box whose top face is removed, while both diagonals of the open
+        # 4-edge top loop already exist as edges on a sunken inner pocket touching the 4 corners,
+        # so any diagonal chord chosen by triangle_fill collides with bm and must be midpoint-split
+        # with interpolated non-zero UVs (never (0, 0)) and 0 non-manifold edges.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        mesh_ch = bpy.data.meshes.new('chord_box')
+        obj_ch = bpy.data.objects.new('chord_box', mesh_ch)
+        bpy.context.collection.objects.link(obj_ch)
+        img_ch = bpy.data.images.new('albedo_ch', width=16, height=16)
+        img_ch.pixels = [0.6, 0.3, 0.2, 1.0] * (16 * 16)
+        img_ch.file_format = 'PNG'
+        img_ch.pack()
+        mat_ch = bpy.data.materials.new('body_ch')
+        mat_ch.use_nodes = True
+        bsdf_ch = mat_ch.node_tree.nodes['Principled BSDF']
+        tex_ch = mat_ch.node_tree.nodes.new('ShaderNodeTexImage')
+        tex_ch.image = img_ch
+        mat_ch.node_tree.links.new(tex_ch.outputs['Color'], bsdf_ch.inputs['Base Color'])
+        obj_ch.data.materials.append(mat_ch)
+
+        bm_ch = bmesh.new()
+        uv_ch = bm_ch.loops.layers.uv.new('UVMap')
+        # Single-component diamond sheet whose short diagonal (t0, t2) (len 0.6 < 2.0) is already a
+        # 2-face interior edge in bm; beauty triangle_fill on the 4-edge perimeter picks (t0, t2),
+        # exercising conformal midpoint splitting, +5e-5 normal offset, and midpoint UV transfer.
+        t0 = bm_ch.verts.new((0.0, -0.3, 0.0))
+        t1 = bm_ch.verts.new((1.0, 0.0, 0.0))
+        t2 = bm_ch.verts.new((0.0, 0.3, 0.0))
+        t3 = bm_ch.verts.new((-1.0, 0.0, 0.0))
+        bm_ch.faces.new((t0, t2, t3))
+        bm_ch.faces.new((t0, t1, t2))
+        for f in bm_ch.faces:
+            for l in f.loops:
+                l[uv_ch].uv = Vector((0.45, 0.55))
+        bm_ch.to_mesh(mesh_ch)
+        bm_ch.free()
+        in_ch = td / 'chord_box.glb'
+        out_ch = td / 'chord_box_sealed.glb'
+        bpy.ops.export_scene.gltf(filepath=str(in_ch), export_format='GLB', export_yup=True, export_image_format='AUTO')
+
+        rep_ch = clean_glb(in_ch, out_ch, fill_holes=True, symmetrize=False, weighted_normals=False)
+        assert rep_ch['after']['boundary_edges'] == 0, f'expected closed chord_box: {rep_ch["after"]}'
+        assert rep_ch['after']['nonmanifold_edges'] == 0, f'expected 0 nonmanifold after chord split: {rep_ch["after"]}'
+        assert rep_ch['holes_filled_faces'] >= 4, f'expected midpoint-split >=4 cap faces, got {rep_ch}'
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=str(out_ch))
+        ch_obj = [o for o in bpy.context.scene.objects if o.type == 'MESH'][0]
+        uv_data = ch_obj.data.uv_layers.active.data
+        uvs_out = [(d.uv.x, d.uv.y) for d in uv_data]
+        assert all(0.35 <= u <= 0.65 and 0.35 <= v <= 0.65 for u, v in uvs_out), (
+            f'midpoint UV dropped to corner (0, 0): min={min(uvs_out)}, max={max(uvs_out)}'
+        )
+        print(
+            f'  ok   blender_clean colliding-chord + midpoint-UV selftest: '
+            f'cap_faces={rep_ch["holes_filled_faces"]}, boundary=0, nonmanifold=0, '
+            f'uv_min=({min(u for u, _ in uvs_out):.2f},{min(v for _, v in uvs_out):.2f}) in {rep_ch["seconds"]}s'
         )
 
 

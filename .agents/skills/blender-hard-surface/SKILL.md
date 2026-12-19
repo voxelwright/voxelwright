@@ -68,7 +68,7 @@ baffles blocking `reduce_panels.mjs` and `interior.py`), `canonical_import.py --
 strips the hidden inner shell in ~2.6–2.9 s via Open3D outward-hemisphere raycasts, leaving open
 boundary loops where the inner wall detached.
 
-To seal those loops with **0 boundary edges, 0 new non-manifold edges, and minimal cap area**:
+To seal those loops with **0 boundary edges, 0 new non-manifold edges, and low cap area**:
 1. Chain boundary edges (`len(e.link_faces) == 1`) into individual oriented closed half-edge loops,
    walking each edge in the **opposite** direction of its single incident face's loop (`v_next -> v_cur`).
    Handle figure-8 pinch vertices by splitting off closed sub-cycles cleanly.
@@ -76,16 +76,17 @@ To seal those loops with **0 boundary edges, 0 new non-manifold edges, and minim
 3. **Pass 1 (isolated per-loop beauty triangulation):** For loops of 4+ edges, copy *only that single loop*
    into a scratch `bmesh.new()` and call `bmesh.ops.triangle_fill(tmp, use_beauty=True, use_dissolve=False, edges=tedges)`.
    Orient the resulting triangles by topological edge-BFS from the directed boundary half-edges
-   (greedily dropping any triangle that would create a reversed boundary edge, duplicate directed edge,
+   (greedily dropping any triangle that would create a reversed boundary edge, duplicate face/directed edge,
    or >2 faces on an interior edge). Before inserting into `bm`, conformally split any interior chord
-   whose endpoints already share an edge in `bm` at its midpoint vertex (guaranteeing 0 new non-manifold
-   edges while keeping non-convex/ribbon loops at true minimal area — e.g. `toro_furia_60` cap area drops
-   from `+5.82 m²` to `+1.70 m²`, unblocking `reduce_panels.mjs --reduce fast`).
-4. **Pass 2 (centroid fan fallback):** Only for any tiny unclosed remainders left by Pass 1, create a
+   whose endpoints already share an edge in `bm` at its midpoint vertex (keeping non-convex/ribbon loops
+   near their true opening area without creating new non-manifold edges — e.g. `toro_furia_60` cap area
+   drops from `+5.82 m²` to `+1.70 m²`, unblocking `reduce_panels.mjs --reduce fast`).
+4. **Pass 2 (centroid fan fallback):** Only for any unclosed remainders left by Pass 1, create a
    fresh centroid vertex `v_cen` and fan-cap `(v_from, v_to, v_cen)` around the loop (0 non-manifold
    edges by construction, consistent outward winding).
 5. Transfer UVs to new cap faces via `bmesh.ops.face_attribute_fill(bm, faces=new_faces, use_normals=False, use_data=True)`
-   plus a per-vertex original-UV fallback (interpolated onto midpoint vertices as well; see trap #4 below).
+   plus a per-vertex fallback that also unconditionally writes interpolated UVs onto every synthesized
+   midpoint/centroid vertex loop (since synthesized vertices touch no original face; see trap #4 below).
 
 ### 4. Lossless PNG glTF 2.0 export (`export_image_format='AUTO'`)
 Before exporting:
@@ -130,10 +131,11 @@ bpy.ops.export_scene.gltf(
    edge, creating **49 non-manifold edges** (`fair-topology.mjs` still rejected it). Switching loops
    of 4+ edges to the per-loop centroid fan-cap dropped `nonmanifold_edges` from `49` to **`0`**
    and `boundary_edges` to **`0`**.
-4. **`bmesh.ops.face_attribute_fill` can invalidate faces in its input list.**
-   Iterating `f.loops` on `new_faces` without re-checking `if not f.is_valid: continue` raised
-   `ReferenceError: BMesh data of type BMFace has been removed` during `--selftest`. Always guard
-   every `BMFace` access with `f.is_valid` after any `bmesh.ops.*` call.
+4. **`bmesh.ops.face_attribute_fill` replaces faces in its input list, invalidating old `BMFace` handles.**
+   Iterating `new_faces` after `face_attribute_fill` either raises `ReferenceError` or silently skips
+   every replaced face when guarded by `f.is_valid`, leaving synthesized midpoint/centroid vertices at
+   UV `(0, 0)`. Snapshot `existing_faces = set(bm.faces) - set(valid_new)` before the call and inspect
+   `live_new = [f for f in bm.faces if f.is_valid and f not in existing_faces]` afterward.
 5. **Never call `bmesh.ops.recalc_face_normals` on a mesh with open boundaries or non-manifold edges.**
    On the earlier non-manifold `P` trial, global `recalc_face_normals` flipped ~15% of exterior
    faces inside-out (`outward_hit_share` dropped `0.985 → 0.843`, `signed_volume` `0.058 → 0.039`).
