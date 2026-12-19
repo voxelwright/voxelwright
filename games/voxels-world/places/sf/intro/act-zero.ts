@@ -9,6 +9,8 @@ export const FORK_M = CHASE_ROUTE.marks.anchorage
 // Three and a half seconds to choose a lane before the first hit at 95 mph.
 export const BARRIER_M = OPENING_M + 150
 export const CLEAR_S = 8
+/** Seconds from the boost to the objective to hide, whoever is still talking. */
+export const HIDE_BY_S = 7
 /** Mack's door (metres: garage-sites.ts `avenue-body-shop`), and how near it the prompt turns from the way there to the door. */
 export const BAY = [51292.9, 69774.2] as const, BAY_NEAR_M = 120
 /** Unseen for this long (seconds), the car counts as hidden and the prompt says to stay put. */
@@ -141,6 +143,7 @@ export class BayRun {
   private spot: readonly [number, number] | null = null
   private cornered = 0
   private inScene = 0
+  private sinceBoost = 0
   private spotted = 0
   /** Seconds since a cruiser last saw the car. */
   unseen = 0
@@ -186,10 +189,12 @@ export class BayRun {
     }
     if (this.scene === 'boost') {
       if (f.boosted && f.speed >= BOOST_CALL_MS && !this.boosted) { this.boosted = true; this.say('boost'); return }
+      if (this.boosted) this.sinceBoost += dt
       // An empty bottle or a different turn must never lock a player in the tutorial.
-      // Finish the exchange about boost before telling the driver to hide.
+      // Finish the exchange about boost before telling the driver to hide, but not past HIDE_BY_S: the exchange lasts
+      // 12 s, and until the objective changes there is only a straight street to hold the wheel down.
       // The caption clock runs even on devices with no speech support.
-      if (!f.onAir && this.inScene >= 4 && (this.boosted || !f.seen || f.nearest > 55 || this.inScene >= 16)) this.enter('hide', 'hide')
+      if ((!f.onAir || this.sinceBoost >= HIDE_BY_S) && this.inScene >= 4 && (this.boosted || !f.seen || f.nearest > 55 || this.inScene >= 16)) this.enter('hide', 'hide')
       return
     }
     this.spotted = f.seen ? this.spotted + dt : 0

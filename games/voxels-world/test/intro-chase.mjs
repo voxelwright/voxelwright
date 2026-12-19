@@ -118,15 +118,16 @@ for (const lanes of [3, 4, 5]) {
     const w = has(r, 'wreck'), k = has(r, 'retry'), at = r.samples.filter((p) => p.t > (k?.t ?? 0) + 0.1)[0]
     const cops = at?.cops
     check(w && k && k.t - w.t <= 3 && k.note === want && at.v > 8 && r.made === 1 && r.feature && cops >= 2, `a wreck ${name} is back at '${k?.note}' in ${(k?.t - w?.t).toFixed(1)} s at ${at?.v.toFixed(0)} m/s with ${cops} cruisers (${w?.s} m to ${at?.m.toFixed(0)} m)`)
-    return { w, k, at }
+    return { r, w, k, at }
   }
   await wreckAt('at the first barricade', (p) => p.m > 2125, 'bridge')
   await wreckAt('at the fork', (p) => p.m > 3100, 'fork')
   const foot = await wreckAt("at the ramp's bottom", (p) => p.m > 3990, 'ramp')
   check(foot.at.m > 3800, `and not from the bridge (${foot.at.m.toFixed(0)} m)`)
   await wreckAt('downtown', (p) => p.m > 4090, 'downtown')
-  const hid = await wreckAt('while hiding', (p) => p.sim.feature.scene === 'hide' && p.m > 4700, 'hide', (c) => c.s > 46_500)
-  check(hid.at.m > 4300 && hid.at.m < 4700, `hiding starts again where it began (${hid.at.m.toFixed(0)} m)`)
+  const hid = await wreckAt('while hiding', (p) => p.sim.feature.scene === 'hide' && p.m > 4600, 'hide', (c) => c.s > 46_500)
+  const hidFrom = hid.r.samples.find((p) => p.t >= has(hid.r, 'hide')?.t)?.m
+  check(Math.abs(hid.at.m - hidFrom) < 15 && hid.w && hid.at.m < 4550, `hiding starts again where it began (${hidFrom?.toFixed(0)} m, back at ${hid.at.m.toFixed(0)} m)`)
   // Hiding that began at the ramp's very foot has no way behind it for the cruisers: `downtown` then. With a little more
   // it starts where it is. Two cruisers are behind the car either way.
   for (const [creep, beat] of [[true, 'downtown'], [false, 'hide']]) {
@@ -177,7 +178,7 @@ for (const lanes of [3, 4, 5]) {
   check(slowMend.events.filter((e) => e.kind === 'retry').length === 1, `one wreck is one retry when the repair comes late (${slowMend.events.filter((e) => ['wreck', 'retry'].includes(e.kind)).map((e) => `${e.kind} ${e.t.toFixed(2)}`).join(', ')})`)
 
   // The street may have no room for the cruisers as the player is put back. They are owed: nobody gets away from no police.
-  for (const [from, name, where] of [[4700, 'hiding', (p) => p.sim.feature.scene === 'hide'], [4090, 'downtown', () => true]]) {
+  for (const [from, name, where] of [[4500, 'hiding', (p) => p.sim.feature.scene === 'hide'], [4090, 'downtown', () => true]]) {
     let crash = false, backAt = Infinity
     const drive = attentive(), short = await playIntro({
       driver: (p) => { const wreck = !crash && p.m > from && where(p); crash ||= wreck; return { ...drive(p), wreck } },

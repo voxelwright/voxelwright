@@ -237,7 +237,8 @@ export function createScanner(sound: () => Sound | null, caption: (who: string, 
     },
     get onAir() { return showing || queue.length > 0 },
     cue(cue: Cue) {
-      if (cue !== 'boost' && cue !== 'lost') clear()
+      // Mack lets Unit 22 finish about the boost before he says where to hide.
+      if (cue !== 'boost' && cue !== 'lost' && !(cue === 'hide' && active === 'boost')) clear()
       active = cue
       if (cue === 'opening') wait = WITHOUT_OPEN
       queue.push(...LINES[cue])

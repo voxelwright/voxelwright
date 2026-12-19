@@ -264,15 +264,19 @@ test('fast driver hears each instruction with its objective, even with sound off
   const heard = []
   const radio = createScanner(() => null, (name, text) => { if (text) heard.push([run.scene, name + ' ' + text]) })
   const run = new BayRun(radio.cue)
-  let hidden = 0
+  let hidden = 0, toHide = 0
   for (let tick = 0; tick < 650; tick++) {
+    if (run.boosted && run.scene === 'boost') toHide += 0.1
     run.tick(0.1, { ...frame, downtown: true, boosted: tick === 1, seen: false, onAir: radio.onAir })
     radio.frame(0.1)
     if (run.scene === 'hide') hidden++
   }
   const spoken = scene => heard.filter(([when]) => scene === when).map(([, line]) => line).join(' ')
-  assert.match(spoken('boost'), /Mack Hey.*Hit the boost.*Unit 22.*Russian Hill/)
-  assert.match(spoken('hide'), /^Mack Alright.*Duck into an alley.*Dispatch Visual lost.*outbound lanes/)
+  assert.match(spoken('boost'), /Mack Hey.*Hit the boost/)
+  assert.match(spoken('hide'), /Mack Alright.*Duck into an alley.*Dispatch Visual lost.*outbound lanes/)
+  // Nobody is cut off, and the objective does not wait for them: in play it once came 12.3 s after the boost, on a straight street.
+  assert.match(heard.map(([, line]) => line).join(' '), /Unit 22 Suspect.*Unit 22 Requesting.*Russian Hill.*Mack Alright/)
+  assert.ok(toHide <= 8, `the objective to hide came ${toHide.toFixed(1)} s after the boost`)
   assert.match(spoken('garage'), /^Mack Clean.*Bay 2/)
   assert.ok(hidden >= CLEAR_S * 10 && run.scene === 'garage' && !radio.onAir)
   assert.equal(heard.filter(([, line]) => line.includes('Hit the boost')).length, 1)

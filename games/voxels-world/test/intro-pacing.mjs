@@ -12,7 +12,8 @@ import { backsOff, roadTo } from './lib/backs-off.mjs'
 import { carsBy } from './lib/cars-by.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
-import { stopsAtLight } from './lib/stops-at-light.mjs'
+import { seatedAfter } from './lib/seated-after.mjs'
+import { runsBothWays, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -35,6 +36,16 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const w = longestWait(run.events), bridge = run.events.filter((e) => ['barricade', 'gate', 'flank', 'pincer'].includes(e.kind) && e.s < 3292)
   check(run.events.some((e) => e.kind === 'clear') && w.wait <= MOST_S, `${name} never waits over ${MOST_S} s (${say(w)})`)
   check(new Set(bridge.map((e) => e.kind)).size >= 3, `${name} meets at least three kinds of thing on the bridge (${bridge.map((e) => `${e.kind} ${e.t.toFixed(0)} s`).join(', ')})`)
+}
+
+// What the played bail-out check makes of the frames after its retry. It once took no frames at all for a good view.
+{
+  const run = (f = () => ({}), n = 190) => Array.from({ length: n }, (_, i) => ({ t: 1000 + i * 16.7, car: 8, tumbling: false, on: false, away: 6, ...f(i) }))
+  const judge = (frames) => seatedAfter(frames, { from: 1000, left: 7 }).wrong
+  check(!judge(run()).length && !judge(run((i) => (i < 20 ? { away: 60 } : {}))).length, 'a driver seated in a new car with the view on it is well')
+  check(judge([]).length && judge(run(undefined, 20)).length && judge(run(undefined, 100)).length, 'no frames, a few, or a window cut short are not')
+  check(judge(run(() => ({ car: 7 }))).length && judge(run((i) => (i === 90 ? { tumbling: true } : {}))).length && judge(run((i) => (i > 150 ? { on: true } : {}))).length, 'nor the old car, a tumble left over, or being on foot')
+  check(judge(run((i) => (i > 100 ? { away: undefined } : {}))).length && judge(run((i) => (i === 120 ? { away: 40 } : {}))).length, 'nor a view that is nowhere, or far from the car')
 }
 
 // The played check's own driver (test/lib/key-driver.mjs): it waits in a queue and backs out of what it is against. In a
@@ -69,6 +80,10 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(light('red', 300) === 300 && light('red', 100) === 100 && light('red', -5, 0) === 0, 'a red light is stopped for at its line')
   check(light('green', 100) === Infinity && light('red', -40, 60) === Infinity, 'a green one is not, nor one whose line is behind')
   check(light('amber', 300) === 300 && light('amber', 100) === Infinity, 'an amber is, with the road to stop in')
+  const full = (standing) => stopsAtLight({ shown: 'green', left: 40, v: 100, standing })
+  check(full(120) === 40 && full(30) === Infinity && full(200) === Infinity, 'nor is a junction driven into that has no room left beyond it')
+  const two = { flags: 0, line: [0, 0, 500, 0] }, one = { flags: 1, line: [0, 0, 500, 0] }, across = { flags: 1, line: [100, -200, 100, 200] }
+  check(runsBothWays([across, two], 100, 10, 1, 0) && !runsBothWays([{ ...across, flags: 0 }, one], 100, 10, 1, 0) && !runsBothWays([], 0, 0, 1, 0), 'a two-way street is known by its own road, not by the one that crosses it')
 }
 
 // The road ahead on the Bay Bridge, as two films of it recorded: how far it was made in cells of 0.1 to 1.6 m (#1972).

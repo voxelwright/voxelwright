@@ -28,6 +28,7 @@ import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
 import { beatFor } from '../places/sf/intro/pressure.ts'
 import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
+import { seatedAfter } from './lib/seated-after.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
@@ -66,7 +67,7 @@ page.on('console', (m) => { if (m.type() === 'error' && /frame error|device lost
 // A page whose process is gone (the machine out of memory) answers nothing, and everything waiting on it waits for good.
 page.on('crash', () => { errors.push('the page crashed'); console.error('Error: the page crashed'); writeFileSync(join(out, 'play.json'), JSON.stringify({ ...record, failed: 'the page crashed' })); back(); setTimeout(() => process.exit(1), 500) })
 page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
-const wait = (check, timeout = 120_000) => page.waitForFunction(check, null, { timeout })
+const wait = (check, timeout = 120_000, arg = null) => page.waitForFunction(check, arg, { timeout })
 const shot = async (name) => { if (has('shots')) await realmShot(page, join(out, name + '.png')) }
 const replay = has('replay') ? { name: 'Sol Ray', avatar: FACES[3], starter: 'hoshi_wrt' } : null
 const failures = [], passed = []
@@ -186,17 +187,32 @@ try {
   if (has('bail')) {
     // F at the wheel in the chase: the driver is out, the car is made again at the beat, and they stay in it.
     await road((s, k) => k.includes('flank'), 90, 'a cruiser alongside')
-    const left = await page.evaluate(() => engine.alive.riding?.id)
+    const left = await page.evaluate(() => {
+      // Every frame from the key on: whether they are in a car, whether they are tumbling, and where the view is.
+      const log = globalThis.__out = [], tick = () => {
+        const e = globalThis.engine, car = e.alive.riding, at = car && e.alive.where(car)?.at
+        log.push({ t: performance.now(), car: car?.id, tumbling: Boolean(e.me.tumble), on: e.me.on, away: at && Math.hypot(e.pose.x - at[0] / 10, e.pose.y - at[1] / 10, e.pose.z - at[2] / 10) })
+        if (globalThis.__out) requestAnimationFrame(tick)
+      }
+      tick()
+      return { id: engine.alive.riding?.id, v: engine.alive.riding?.state?.speed / 10, wall: performance.now() }
+    })
     await page.keyboard.press('f')
-    const out = await wait(() => !engine.alive.riding, 6000).then(() => true, () => false)
-    check(out, 'F gets the driver out of the moving car')
-    await road((s, k) => k.includes('retry'), 20, 'the retry after the driver got out')
-    await recovered(['wreck'])
-    const car = await page.evaluate(() => engine.alive.riding?.id)
-    check(car && car !== left, `the car was made again (${left}, then ${car})`)
+    const out = await wait(() => !engine.alive.riding && engine.me.tumble, 6000).then(() => true, () => false)
+    check(out, `F throws the driver out of the car at ${left.v.toFixed(0)} m/s, and they tumble`)
+    if (out) await shot('tumble')
+    // A retry of this failure: one from earlier in the run does not count.
+    const again = (wall) => globalThis.__seen.some((e) => e.kind === 'retry' && e.wall > wall)
+    await wait(again, 20_000, left.wall)
+    const { down, back } = await recovered(['wreck'])
+    check(down.wall > left.wall && back.wall > down.wall, 'the wreck and the retry are the ones F brought about')
+    // The still waits for the window to end: taking one holds the page up.
+    await wait((until) => performance.now() > until, 10_000, back.wall + 3200)
     await shot('bail')
-    await page.waitForTimeout(3000)
-    check(car && car === await page.evaluate(() => engine.alive.riding?.id), 'the driver stays at the wheel after the retry')
+    const frames = await page.evaluate(() => { const log = globalThis.__out; globalThis.__out = null; return log }), tumble = frames.filter((f) => f.tumbling)
+    const { wrong, ...after } = seatedAfter(frames, { from: back.wall, left: left.id })
+    record.bail = { left, tumbled: tumble.length && (tumble.at(-1).t - tumble[0].t) / 1000, after, frames: frames.filter((_, i) => i % 6 === 0) }
+    check(!wrong.length, wrong.join('; ') || `for 3 s after the retry the driver is at the wheel of a new car (${left.id}, then ${after.car}) with nothing of the tumble left, and the view is at most ${after.away.toFixed(1)} m from it in ${after.frames} frames`)
   }
   if (has('jam')) {
     await road((s, k) => k.includes('hide'), 300, 'hiding')
