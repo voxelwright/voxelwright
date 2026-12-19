@@ -113,7 +113,22 @@ export function measure(frame, map, hue, counted = null) {
   return out
 }
 
-export const faultsOf = (got) => Object.entries(got).filter(([name, v]) => v > (name === 'rear pane' ? PANE_SHARE : LAMP_PX))
+export function expectedRegionsOf(frameName = '') {
+  if (frameName.startsWith('day-front')) return ['head left', 'head right']
+  if (frameName.startsWith('day-chase') || frameName.startsWith('night-brake')) return ['tail left', 'tail right', 'rear pane']
+  return []
+}
+
+export function faultsOf(got, frameName = '') {
+  const faults = Object.entries(got).filter(([name, v]) => v > (name === 'rear pane' ? PANE_SHARE : LAMP_PX))
+  const required = expectedRegionsOf(frameName)
+  if (required.length) {
+    for (const k of required) if (!(k in got)) faults.push([k, 'missing'])
+  } else if (Object.keys(got).length === 0) {
+    faults.push(['regions', 'missing'])
+  }
+  return faults
+}
 
 async function shoot({ dist, out, car, packs }) {
   const site = await plain(dist, '127.0.0.1', 0), back = await turn(), log = {}
@@ -177,7 +192,7 @@ if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
   const regions = regionsOf(readFileSync(args.regions)), hue = args.hue.split(',').map(Number), frames = JSON.parse(readFileSync(join(out, 'frames.json'))), report = {}
   for (const [name, meta] of Object.entries(frames)) {
     assert.equal(meta.scale, 1, `${name}: drawn at render scale ${meta.scale}, two frames are only comparable at 1`)
-    const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got)
+    const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got, name)
     // Where it read: lamps green, the rear pane yellow, each counted pixel cyan. A number is only as good as this picture.
     for (let i = 0; i < map.length; i++) if (map[i]) frame.data.set(map[i] === 5 ? [255, 255, 0] : [0, 255, 0], i * 4)
     for (const i of counted) frame.data.set([0, 255, 255], i * 4)

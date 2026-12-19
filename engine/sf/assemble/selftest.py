@@ -476,6 +476,11 @@ def part_maps(bad):
     old = np.array([[0., .63, 0., .12], [1., .35, 0., 1.], [0., .78, .96, 0.]])
     new = PM.remap_material(old, np.array([1., 0., 1.]), np.array([False, True, False]))
     if not (np.allclose(new[0], PM.PAINT) and np.allclose(new[1], PM.LENS) and np.allclose(new[2], [.78, .96, 0.])): bad.append(f'partmaps material remap: {new.round(2).tolist()}')
+    # Regression (#2007 review): resizing an RGBA material map with clearcoat=0 (e.g. grille [0, 198, 245, 0]) must NOT premultiply RGB by alpha.
+    from PIL import Image
+    grille_img = Image.fromarray(np.tile(np.array([0, 198, 245, 0], np.uint8), (4, 4, 1)), 'RGBA')
+    resized = PM.resize_rgba(grille_img, 8)
+    if not np.allclose(resized[0, 0], [0, 198, 245, 0]): bad.append(f'partmaps resize_rgba premultiplied alpha=0 grille: {resized[0, 0].tolist()}')
     try: paintgate.selftest()
     except AssertionError as e: bad.append(f'paintgate: {e}')
     else: print('  ok   part maps store distances, paint ends at each part and covers the source colour outside them; the paint gate fails 300 cm2 left unmarked')

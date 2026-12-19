@@ -306,6 +306,14 @@ await (await import('./lib/packed-review.mjs')).checkPackedReview()
     const faultNames = faultsOf(got).map(([n]) => n)
     assert.ok(faultNames.includes('head left') && faultNames.includes('rear pane'), `expected both lamp and pane faults, got ${JSON.stringify(got)}`)
   }
+  // 4. Empty or missing expected regions must fail rather than silently passing (#2007 review).
+  {
+    assert.ok(faultsOf({}).length > 0, 'empty region measurements must fault')
+    const missingChase = faultsOf({ 'tail left': 0 }, 'day-chase-after').map(([n]) => n)
+    assert.ok(missingChase.includes('tail right') && missingChase.includes('rear pane'), `day-chase must require tail right + rear pane, got ${JSON.stringify(missingChase)}`)
+    const missingFront = faultsOf({ 'head left': 0 }, 'day-front-after').map(([n]) => n)
+    assert.ok(missingFront.includes('head right'), `day-front must require head right, got ${JSON.stringify(missingFront)}`)
+  }
   console.log('  ok   playedges rejects dark shadows and pale sky reflections while catching lamp and glass source-paint bleed (#2004)')
 }
 

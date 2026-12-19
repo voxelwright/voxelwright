@@ -75,8 +75,13 @@ def main(car, out):
         # a triangle's area shared among the texels that fell to it
         texels = np.bincount(tri, minlength=len(idx))
         area = (np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2 / 100.0 / np.maximum(texels, flat * .5).clip(1))[tri]
-        at = lambda im, mode: np.asarray(im.convert(mode).resize((size, size), Image.Resampling.BOX), np.float64)[yy, xx]
-        res = judge(at(art, 'RGB'), at(mask, 'RGBA')[:, :3].max(1) / 255, at(material, 'RGBA')[:, 0] / 255, exposed(P, N, idx, Q, n), area)
+        def at(im, mode):
+            conv = im.convert(mode)
+            if conv.size == (size, size): arr = np.asarray(conv, np.float64)
+            elif mode == 'RGBA': arr = np.stack([np.asarray(ch.resize((size, size), Image.Resampling.BOX), np.float64) for ch in conv.split()], axis=-1)
+            else: arr = np.asarray(conv.resize((size, size), Image.Resampling.BOX), np.float64)
+            return arr[yy, xx]
+        res = judge(at(art, 'RGB'), at(mask, 'RGBA').max(1) / 255, at(material, 'RGBA')[:, 0] / 255, exposed(P, N, idx, Q, n), area)
     json.dump(res, open(out, 'w'), indent=1); print(json.dumps(res))
 
 

@@ -257,6 +257,13 @@ def remap_material(old, cover_new, in_part):
     return out
 
 
+def resize_rgba(im, size):
+    """Resize 4-channel data textures independently per channel so Pillow never premultiplies RGB by alpha (clearcoat=0 is not transparent)."""
+    rgba = im.convert('RGBA')
+    if rgba.size == (size, size): return np.asarray(rgba, np.float32)
+    return np.stack([np.asarray(ch.resize((size, size), Image.Resampling.BILINEAR), np.float32) for ch in rgba.split()], axis=-1)
+
+
 def png(a):
     buf = io.BytesIO(); Image.fromarray(a, 'RGBA').save(buf, 'PNG'); return buf.getvalue()
 
@@ -292,7 +299,7 @@ def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report):
     own = painted(rgb, mode)[0]
     if mode is not None: lamp_rims(D, own, np.ptp(rgb, axis=1))
     paint, parts = paint_distance(D, own, np.ptp(rgb, axis=1), mode, blind)
-    old = np.asarray(image(extras['materialTexture']).convert('RGBA').resize((SIZE, SIZE), Image.Resampling.BILINEAR), np.float32)[yy, xx] / 255.0
+    old = resize_rgba(image(extras['materialTexture']), SIZE)[yy, xx] / 255.0
     gba = remap_material(old, ramp(.5 + paint / texel), parts > 0)
     fill = ndi.distance_transform_edt(ids == 0, return_distances=False, return_indices=True)     # a gutter reads its own chart's edge
 
