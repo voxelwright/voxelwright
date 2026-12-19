@@ -89,7 +89,9 @@ To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of 
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add hoshi_wrt --pin
 ```
 
-The marked patrol car is the Caliber Hawk repainted, with a light bar added (#1972). `node engine/sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car caliber_hawk` writes it from the civilian car's source, and `husk-pack.mjs` packs it as any car. It ships as `caliber_hawk_patrol` with `patrol` as its one variant, which keeps it out of traffic and Valet. `node kits/test/patrol-car.mjs` checks the paint and the bar without the private source.
+The marked patrol car is the Caliber Hawk repainted, with a light bar added (#1972). `node engine/sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car caliber_hawk` writes it from the civilian car's source, and `husk-pack.mjs` packs it as any car. With `--record <the civilian car's record> --record-out <file> --name <title>` it writes the patrol car's record too: the body is built again from the marked file, so the light bar has cells and a damaged car keeps it. It ships as `caliber_hawk_patrol` with `patrol` as its one variant, which keeps it out of traffic and Valet. `node kits/test/patrol-car.mjs` checks the paint and the bar without the private source.
+
+`--add` refuses a car with no weight (neither its record nor `CURB` in `engine/page/living/motor.ts` names one: it would weigh its solid cells, some fifty tonnes), and one whose head or tail lamps' centres are not in the outer half of its length, where its beams would start on the roof.
 
 The car record pins desktop, phone and optional wheel packs by content hash. Valet portraits load the release wheel from that record alongside the desktop body. The build lists them in the realm and keeps the large streams out of the car index download.
 

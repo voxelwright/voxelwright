@@ -617,7 +617,8 @@ export function packMask({ width, height, data }) {
   return new Uint8Array(Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]))
 }
 
-/** Adds each triangle whose middle the mask calls head lamp (G) or tail lamp (B) to its side's sum, by its area. */
+/** Adds each triangle whose middle the mask calls head lamp (G) or tail lamp (B) to its side's sum, by its area. One that is
+ * both is a warning lamp (a patrol car's light bar) and shines where it is, not where the car's lamps do. */
 function lampSamples({ width, height, data }, vertex, indices, sums) {
   const F = PACK_VERTEX_FLOATS
   for (let t = 0; t < indices.length; t += 3) {
@@ -627,16 +628,13 @@ function lampSamples({ width, height, data }, vertex, indices, sums) {
     const py = Math.min(height - 1, Math.max(0, Math.floor((v - Math.floor(v)) * height)))
     const i = (py * width + px) * 4
     const head = data[i + 1] > 127, tail = data[i + 2] > 127
-    if (!head && !tail) continue
+    if (head === tail) continue
     const e1 = [vertex[b] - vertex[a], vertex[b + 1] - vertex[a + 1], vertex[b + 2] - vertex[a + 2]]
     const e2 = [vertex[c] - vertex[a], vertex[c + 1] - vertex[a + 1], vertex[c + 2] - vertex[a + 2]]
     const area = 0.5 * Math.hypot(e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0])
     const mid = [(vertex[a] + vertex[b] + vertex[c]) / 3, (vertex[a + 1] + vertex[b + 1] + vertex[c + 1]) / 3, (vertex[a + 2] + vertex[b + 2] + vertex[c + 2]) / 3]
-    for (const [on, sum] of [[head, sums.head], [tail, sums.tail]]) {
-      if (!on) continue
-      const s = sum[mid[2] < 0 ? 0 : 1]
-      s[0] += mid[0] * area; s[1] += mid[1] * area; s[2] += mid[2] * area; s[3] += area
-    }
+    const s = (head ? sums.head : sums.tail)[mid[2] < 0 ? 0 : 1]
+    s[0] += mid[0] * area; s[1] += mid[1] * area; s[2] += mid[2] * area; s[3] += area
   }
 }
 

@@ -12,6 +12,7 @@
 import { readdirSync, readFileSync } from 'node:fs'
 import { createWalkGraph, lightFor, phaseOf, phaseTiming } from '../../../engine/sf-walks.mjs'
 import {
+  MARKED_PATROL,
   SIREN_RANGE,
   createDetourCache,
   crosswalkYieldBuffer,
@@ -24,6 +25,7 @@ import {
   rainDrivingFactors,
 } from '../../../engine/page/traffic-ai.ts'
 import { boxGap, pickCivilianPaint, street, trafficObstacleGap } from '../../../kits/open-world/street/index.ts'
+import { setHuskStreet } from '../../../engine/page/husk-car.ts'
 import { PAVEMENT_TOP } from '../../../kits/open-world/street/types.ts'
 
 const failures = []
@@ -1591,6 +1593,62 @@ console.log('12. Zero-overlap putOnRoad, hidden police spawns, wake repulsion & 
       )
     })
   }
+}
+
+// ── 13. The marked police car's lenses and the light it throws ────────────────
+console.log('13. The marked car flashes its lenses and throws its light together, whoever has it')
+{
+  const marked = { ...createMockCarModel(MARKED_PATROL, 'car', 49, 21, 16), variants: [{ name: 'patrol', body: [0, 12], looks: [[0, 12]] }] }
+  const born = { low: [0, 0, 0], com: [0, 0, 0], size: [49, 16, 21], faces: new Uint32Array(0), cells: 0 }
+  const body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born, lamps: [0, 0, 0, 0], destroy() {} }
+  const things = [], alive = {
+    things, riding: null, kick() {}, vanish() {}, hit() {}, mount() {}, pilot: () => true, unpilot() {}, place(th, at) { th.at = [...at] },
+    where: (th) => ({ at: th.at, front: [1, 0, 0], rot: [0, 0, 0, 1] }),
+    pieces: () => ({ body, worn: [] }),
+    spawn: async (m) => { const th = { id: 500 + things.length, alive: true, strobes: m.strobes, parked: m.parked, size: m.size, low: [0, 0, 0], motor: m.motor, controls: 'drive', state: { speed: 0, feet: 4 }, at: [...m.low] }; things.push(th); return th },
+  }
+  setHuskStreet({ names: [MARKED_PATROL], fleetLod2Ready: true, hasFullPackReady: () => true, lampAtFor: () => null })
+  await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2 }), extraCars: { [MARKED_PATROL]: marked }, alive, eye: [-100, 60, 16.5] }, async ({ st, step }) => {
+    const made = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 60, siren: true })
+    st.pace(made.id, 0)
+    check(st.policeModel() === MARKED_PATROL && !!made, 'the street sends the marked car')
+    const sink = { quality: 'high', dark: 0, eyeX: 650, eyeY: 80, eyeZ: 250, fwdX: 1, fwdY: 0, fwdZ: 0, addSpot() {}, addVehicle() {}, addStreetLamps() {}, addPoint(_x, _y, _z, r, _g, b) { this.lit[r > b ? 0 : 1]++ }, lit: [0, 0] }
+    /** Over two seconds: the frames its lenses were bright in, and those where its light said otherwise. Each colour throws two lights. */
+    const watch = () => {
+      let bright = 0, off = 0, twice = 0
+      for (let i = 0; i < 40; i++) {
+        step(0.05)
+        sink.lit = [0, 0]
+        st.lights(sink)
+        const seen = st.huskCars(MARKED_PATROL, [])
+        if (seen.length !== 1 || !seen[0].strobe) return { bright: -1, off: -1, twice: -1 }
+        seen[0].strobe.forEach((level, k) => { const on = level > 0.15; if (on) bright++; if (on !== sink.lit[k] > 0) off++; if (sink.lit[k] > 2) twice++ })
+      }
+      return { bright, off, twice }
+    }
+    const says = (w) => `${w.bright} bright, ${w.off} apart, ${w.twice} doubled`
+    const flashing = (name) => { const w = watch(); check(w.bright > 20 && w.off === 0 && w.twice === 0, `${name}: its lenses and its light flash together (${says(w)})`) }
+    const dark = (name) => { const w = watch(); check(w.bright === 0 && w.off === 0, `${name}: both are dark (${says(w)})`) }
+    flashing('on the street with its siren on')
+    st.setSiren(made.id, false)
+    dark('on the street with its siren off')
+    st.setSiren(made.id, true)
+    let thing = null
+    void st.drive(made.id).then((t) => { thing = t })
+    for (let i = 0; i < 20 && !thing; i++) { step(0.05); await new Promise((r) => setTimeout(r, 0)) }
+    check(!!thing?.alive && thing.strobes === true, 'it is given a body with its lamps still on')
+    flashing('driven by the police as a body')
+    thing.strobes = false
+    dark('its body told to switch them off, its siren not')
+    st.release(made.id)
+    dark('let go in a crash')
+    // The player gets in and holds the horn.
+    alive.riding = thing; thing.strobes = true
+    flashing('in the player\'s hands')
+    thing.strobes = false
+    dark('in the player\'s hands with the siren off')
+  })
+  setHuskStreet(null)
 }
 
 if (failures.length) {

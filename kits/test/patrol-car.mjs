@@ -6,7 +6,10 @@
 //   3. The light bar faces outward all round, stands on the roof, and has its red lamps on the driver's side.
 //   4. Its lenses, and nothing else on it, are marked as warning lamps the way the car's shader reads them.
 //   5. The civilian car's file and shape are left as they were.
-//   6. Only the police drive it: traffic, kerbs and the Valet leave a car out whose one look is its police livery.
+//   6. Only the police drive it: traffic, kerbs and the Valet leave it out.
+//   7. It weighs what the civilian car does, and one nobody has weighed is not shipped.
+//   8. Its body has cells where the bar is, so a damaged car keeps it.
+//   9. Summoned, its lenses and its light flash together (off the street: games/voxels-world/test/traffic-ai.mjs).
 //
 //   node ../kits/test/patrol-car.mjs
 import assert from 'node:assert/strict'
@@ -15,6 +18,10 @@ import { readPng, writePng } from '../../engine/sf/detail.mjs'
 import { readGlbParts } from '../../engine/sf/husk-read.mjs'
 import { onlyPolice, pickCivilianPaint } from '../open-world/street/geometry.ts'
 import { MARKED_PATROL } from '../../engine/page/traffic-ai.ts'
+import { checkLamps, checkWeight } from '../../engine/sf/factory-car.mjs'
+import { withCurb } from '../../engine/page/living/motor.ts'
+import { createLivingFrame } from '../vehicles/living/frame.ts'
+import { createLivingHeard } from '../vehicles/living/heard.ts'
 import { PATROL_CARS, lightBar, paintPatrol, patrolGlb } from '../../engine/sf/patrol-livery.mjs'
 
 const ok = (what) => console.log(`  ok   ${what}`)
@@ -92,7 +99,8 @@ const bar = lightBar(car.bar)
     volume += (a[0] * face[0] + a[1] * face[1] + a[2] * face[2]) / 6
   }
   const ys = bar.positions.filter((_, i) => i % 3 === 1), zs = bar.positions.filter((_, i) => i % 3 === 2)
-  assert.ok(volume > 0 && Math.min(...ys) < car.bar.y && Math.max(...ys) > car.bar.y + 60 && Math.max(...zs) === -Math.min(...zs), 'a closed bar across the roof, its feet let into it')
+  for (const side of [-1, 1]) assert.ok(Math.min(...ys.filter((_, i) => side * zs[i] > 0)) < car.bar.y, 'a foot let into the roof on each side')
+  assert.ok(volume > 0 && Math.max(...ys) > car.bar.y + 60 && Math.max(...zs) === -Math.min(...zs), 'a closed bar across the roof')
   ok(`the light bar faces outward all round (${bar.indices.length / 3} triangles) and stands on the roof`)
 
   // The shader: a texel is a warning lamp where head and tail lamp are both above .22, and follows the blue pulse where its lens is more blue than red.
@@ -104,8 +112,9 @@ const bar = lightBar(car.bar)
     if (lit) count[b > r ? 'blue' : 'red'][(i % bar.width) * 2 < bar.width ? 0 : 1]++
   }
   // The picture runs along z, from the car's left to its right.
-  const left = bar.positions[2] < 0 && bar.uvs[0] === 0
-  assert.ok(left && count.blue[0] === 0 && count.red[0] > 1000 && count.blue[1] > 1000, 'red on the driver\'s side, blue on the other')
+  const edge = Math.max(...zs), housing = (v) => v * bar.height < 8 || v * bar.height > bar.height - 8
+  for (let i = 0; i < zs.length; i++) assert.ok(housing(bar.uvs[2 * i + 1]) || Math.abs(bar.uvs[2 * i] - (zs[i] / edge + 1) / 2) < 1e-6, `point ${i} shows the lens that lies there`)
+  assert.ok(count.blue[0] === 0 && count.red[0] > 1000 && count.blue[1] > 1000, 'red on the driver\'s side, blue on the other')
   ok('its lenses, and nothing else, are warning lamps: red on the driver\'s side, blue on the other')
 }
 {
@@ -125,15 +134,52 @@ const bar = lightBar(car.bar)
   assert.deepEqual(made.map((p) => p.name), ['outside', 'lamp_bar'])
   for (const k of ['positions', 'normals', 'uvs', 'indices']) assert.deepEqual(Array.from(made[0][k]), Array.from(was[0][k]), `the car's ${k} are as they were`)
   assert.ok(Buffer.from(made[0].maskPng).equals(Buffer.from(was[0].maskPng)) && !Buffer.from(made[0].basePng).equals(Buffer.from(was[0].basePng)) && made[1].maskPng && made[1].materialPng, 'its mask is as it was, its colour is new, and the bar has pictures of its own')
+  const lit = (png) => { const { data } = readPng(png); let n = 0; for (let i = 0; i < data.length; i += 4) if (Math.min(data[i + 1], data[i + 2]) > 56) n++; return n }
+  assert.equal(lit(made[1].maskPng), bar.mask.reduce((n, _, i) => n + (i % 4 === 1 && Math.min(bar.mask[i], bar.mask[i + 1]) > 56 ? 1 : 0), 0), 'the file marks the lenses as warning lamps')
   assert.throws(() => patrolGlb(glb, { car_length_mm: 4600 }, 'rove'), /no patrol paint/, 'a car without an entry is refused')
   ok('the civilian car\'s file and shape are as they were; the patrol car has the bar as one more part')
 }
 {
   const of = (id, ...names) => ({ id, variants: names.map((name) => ({ name })) }), marked = of(MARKED_PATROL, 'patrol'), sedan = of('patrol', 'patrol', 'black', 'blue')
-  assert.ok(onlyPolice(marked) && !onlyPolice(sedan) && !onlyPolice(of('caliber_hawk', 'black')) && !onlyPolice(of('rove')), 'the marked car is the police\'s alone, and the cars people drive are not')
+  assert.ok(onlyPolice(marked) && onlyPolice(of(MARKED_PATROL, 'patrol', 'black')) && onlyPolice({ id: MARKED_PATROL }) && !onlyPolice(sedan) && !onlyPolice(of('caliber_hawk', 'black')) && !onlyPolice(of('rove')), 'the marked car is the police\'s alone, and the cars people drive are not')
   assert.notEqual(sedan.variants[pickCivilianPaint(sedan, () => 0, () => 0)].name, 'patrol', 'the older police model is still parked in plain paint')
   // Each list that hands out cars asks that one rule.
   for (const [file, call] of [['kits/open-world/street/traffic-spawn.ts', '!onlyPolice(m)'], ['kits/open-world/street/models-render.ts', '!onlyPolice(m)'], ['engine/sf/valet-fleet.mjs', 'onlyPolice({ ...rec, id })']]) assert.ok(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8').includes(call), `${file} leaves the marked car out`)
   ok('only the police drive it: traffic, its cast and the Valet leave it out')
+}
+{
+  const motor = { front: 0, feet: [] }
+  assert.ok(withCurb(motor, MARKED_PATROL).mass?.mass > 1000)
+  assert.deepEqual(withCurb(motor, MARKED_PATROL), withCurb(motor, 'caliber_hawk'), 'its weight and traits are the civilian car\'s')
+  checkWeight(MARKED_PATROL, motor)
+  checkWeight('bus', { ...motor, mass: { mass: 12500 } })
+  assert.throws(() => checkWeight('a_new_car', motor), /a_new_car has no weight.*CURB/)
+  // The centres of the first patrol pack, whose bar was counted with the head and tail lamps, beside the civilian car's.
+  const lamps = (head, tail) => ({ lamps: { head: [[head, 30, -26], [head, 30, 26]], tail: [[tail, 35, -23], [tail, 35, 23]] } })
+  checkLamps(lamps(81.6, -88.1), 49)
+  checkLamps({ lamps: { head: null, tail: null } }, 49)
+  for (const [head, tail] of [[5.3, -88.1], [81.6, -39.1]]) assert.throws(() => checkLamps(lamps(head, tail), 49), /lamps' centre is/)
+  ok('it weighs what the civilian car does; a car with no weight, or with its beams starting on the roof, is not shipped')
+}
+{
+  // A summoned car is drawn and lit by the player's own cars (kits/vehicles/living), each by its own clock.
+  const body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], born: { low: [0, 0, 0], com: [0, 0, 0] }, lamps: [0, 0, 0, 0] }
+  const thing = { id: 21, alive: true, strobes: true, size: [49, 16, 21], low: [0, 0, 0], motor: { front: 0 }, husk: { id: MARKED_PATROL } }
+  const ls = { things: [thing], riding: thing, looks: new Map(), dents: new Map(), lampClock: 0, lampState: [0, 0, 0], dentId: (t) => t.id, isCarved: () => false, o: { piece: () => body }, where: () => ({ at: [0, 8, 0], rot: [0, 0, 0, 1] }), computeLampMask: () => 0 }
+  const frame = createLivingFrame(ls), heard = createLivingHeard(ls)
+  const lit = () => { const n = [0, 0]; frame.lights({ addVehicle() {}, addPoint: (_x, _y, _z, r, _g, b) => { n[r > b ? 0 : 1]++ } }); return n }
+  let bright = 0
+  for (let i = 0; i < 60; i++) {
+    ls.lampClock = i / 30
+    const seen = heard.huskCars(MARKED_PATROL, []), light = lit()
+    assert.equal(seen.length, 1)
+    seen[0].strobe.forEach((level, k) => { bright += level > 0.15; assert.equal(light[k] > 0, level > 0.15, `at ${ls.lampClock.toFixed(2)} s the ${k ? 'blue' : 'red'} lens and light agree`) })
+  }
+  thing.strobes = false
+  assert.ok(bright > 30 && lit().every((n) => n === 0) && heard.huskCars(MARKED_PATROL, [])[0].strobe.every((v) => v === 0), 'and both are dark with the siren off')
+  // One taken off the street is the street's to light: lit here too, it would be lit twice.
+  Object.assign(thing, { strobes: true, husk: undefined, modelId: MARKED_PATROL })
+  assert.ok(lit().every((n) => n === 0), 'a car off the street is not lit here as well')
+  ok('summoned, its lenses and the light it throws flash together')
 }
 console.log('ok')

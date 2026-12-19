@@ -101,7 +101,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
         // Only an active patrol car (wearing its patrol livery, driven by the player) emits roof/body strobes here;
         // civilian Caliber Interceptors and parked patrol cars stay dark, and AI emergency vehicles emit in street.ts.
-        if (shouldEmitPatrolFlashers(car === ls.riding, car.alive, p?.hero?.liveryOn || marked(car), car.strobes)) {
+        // A marked car off the street is lit by the street, with its lenses. One that was summoned is drawn and lit here.
+        if (shouldEmitPatrolFlashers(car === ls.riding, car.alive, p?.hero?.liveryOn || car.husk?.id === MARKED_PATROL, car.strobes)) {
           const at = ls.where(car)
           if (at) {
             const fwd = turned(at.rot, FRONTS[car.motor.front])

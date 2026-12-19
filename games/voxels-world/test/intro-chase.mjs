@@ -6,6 +6,9 @@ import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
 import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
 import { BayRun, PINNED_S, STALLED_S } from '../places/sf/intro/act-zero.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
+import { waitForModel } from '../places/sf/intro/opening.ts'
+import { setHuskStreet } from '../../../engine/page/husk-car.ts'
+import { expectedNeeds } from '../../../engine/page/husk-residency.ts'
 import { attentive, passive, playIntro } from './intro-sim.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
@@ -195,6 +198,28 @@ for (const lanes of [3, 4, 5]) {
   const maxDrift = Math.max(...lifted.samples.filter((p) => p.t < 60).map((p) => p.m - 1800))
   const seen = lifted.samples.find((p) => p.t > 60.1), late = has(lifted, 'handover')
   check(maxDrift < 20 && seen.m < 1815 && seen.v > 38 && Math.abs(late.s - 1980) < 25 && !lifted.events.some((e) => e.kind === 'barricade' && e.t < 60), `sixty seconds of loader cost the player none of the road (max drift ${maxDrift.toFixed(1)} m, ${seen.m.toFixed(0)} m as it lifts, the wheel at ${late?.s} m)`)
+  // Nothing stands in for the marked car: the run starts once its mesh is on the GPU, keeps it there, and lets it go at the escape.
+  {
+    const asked = () => { const out = new Map(); expectedNeeds(out); return [...out.keys()].join() }
+    let mesh = false, waited = ''
+    const held = []
+    globalThis.requestAnimationFrame ??= (f) => setImmediate(f)
+    setHuskStreet({ knowsModel: () => true, hasFullPackReady: () => mesh, packError: () => (mesh ? null : '404') })
+    const play = attentive(), turn = () => new Promise((go) => setImmediate(go))
+    const r = await playIntro({ driver: play, hidden: (c) => c.s > 46_500, most: 160, until: (s) => { if (s.t < 2) { waited ||= s.things.size ? 'a cruiser' : s.feature.state !== 'waiting' ? s.feature.state : ''; if (s.t > 0) held.push(asked()) } else mesh = true; if (s.feature.state === 'chase') held.push(asked()); return s.events.some((e) => e.kind === 'escaped') }, tick: turn })
+    const after = asked()
+    setHuskStreet(null)
+    check(!waited && r.events.some((e) => e.kind === 'begun' && e.t >= 2) && held.length > 100 && held.every((id) => id === 'the police car') && after === '', `the chase waits for the police car's own mesh and keeps it to the escape (${waited || 'nothing'} before it, then '${after}')`)
+    const dark = r.events.some((e) => e.kind === 'escaped') ? r.sirens : []
+    check(dark.length >= 2 && dark.every(([, on]) => !on), `the escape switches off the sirens of the cruisers it leaves (${dark.length})`)
+    const late = { knowsModel: () => true, hasFullPackReady: () => false }
+    setHuskStreet(late)
+    const given = await waitForModel('x', () => true, performance.now() + 20)
+    setHuskStreet({ ...late, knowsModel: () => false })
+    const other = await waitForModel('x', () => true, performance.now() + 20)
+    setHuskStreet(null)
+    check(!given && other && await waitForModel('x', () => true), 'a mesh that never comes is told of, and a page or a car without meshes has none to wait for')
+  }
   // A fallen load's cruiser is gone for good downtown.
   let cut = null
   const drop = attentive(), lostOne = await playIntro({ driver: drop, until: (s) => { const left = s.events.some((e) => e.kind === 'left the route'); if (left && !cut && s.car.s > 40_900) { const c = [...s.things.values()].find((v) => v.pilot?.follow); if (c) { cut = { id: c.id, t: s.t, had: [...s.feature.police] }; c.state.wrecked = true } } return cut && s.t > cut.t + 12 }, most: 120 })

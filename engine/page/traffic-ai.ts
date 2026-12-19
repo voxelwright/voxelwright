@@ -898,10 +898,10 @@ export const MARKED_PATROL = 'caliber_hawk_patrol'
 export const policeLiveryName = (m: { id: string; heroLivery?: { variant?: string } }): string | null =>
   m.heroLivery?.variant ?? (m.id === 'patrol' || m.id === MARKED_PATROL ? 'patrol' : null)
 
-/** A model that only the police drive: its livery is its one look. Traffic, kerbs and the Valet leave it out. */
+/** A model that only the police drive: the marked car, and any whose livery is its one look. Traffic, kerbs and the Valet leave it out. */
 export const onlyPolice = (m: { id: string; variants?: readonly { name: string }[]; heroLivery?: { variant?: string } }): boolean => {
   const livery = policeLiveryName(m)
-  return livery !== null && !m.variants?.some((v) => v.name !== livery)
+  return m.id === MARKED_PATROL || livery !== null && !m.variants?.some((v) => v.name !== livery)
 }
 
 /**

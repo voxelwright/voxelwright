@@ -31,10 +31,11 @@ const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673
  * walls are between the car and the police. Ends at `until(sim)` or after `most` seconds. `refuse(sim)` is when the street
  * has no room for another police car, and `mend` how many seconds the solver takes to tell the page a car is whole again.
  * `drag(cruiser, sim)` is the most a police car can go just now (cells a second), as when a bend holds it up.
+ * `tick` is awaited after every tick, for what the page does between its frames.
  * `sim.wreck(m, right)` leaves a struck car on the route: it stands there, for the player and the police, until the street is restaged.
  */
-export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, drag = () => Infinity, mend = 0, most = 150, opening = {}, seconds = DT } = {}) {
-  const route = downtownRoute(), things = new Map(), removed = [], wrecks = []
+export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, drag = () => Infinity, mend = 0, most = 150, opening = {}, seconds = DT, tick } = {}) {
+  const route = downtownRoute(), things = new Map(), removed = [], sirens = [], wrecks = []
   const way = new Route({ points: [...route.line, ...TOWN.slice(1).flat()], spans: [0, 5, 2] })
   let ids = 1, t = 0, prompt = ['', ''], boost = false
   const prompts = [], lines = []
@@ -50,6 +51,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
     drive: async (id) => things.get(id) ?? null,
     release: () => true, pace: () => true, holdGrid: () => [], holdLine: () => ['deck'], hitCar: () => true,
     restage: () => wrecks.splice(0).length,
+    setSiren: (id, on) => { sirens.push([id, on]); return true },
     remove: (id) => { removed.push(id); const c = things.get(id); if (c) c.alive = false; return things.delete(id) },
     where: (id, out) => { const c = things.get(id); if (!c) return false; out[0] = c.x; out[1] = 600; out[2] = c.z; out[3] = c.heading; out[4] = c.v; return true },
   }
@@ -83,7 +85,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
   }
   introFeature.init(init)
   const samples = []
-  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, samples, get made() { return made }, finish() { delivered = true }, wrecks, wreck(m, right) { const q = way.spot(m * 10); wrecks.push({ ...thing(q.x - q.dz * right, q.z + q.dx * right, Math.atan2(q.dz, q.dx), 0), s: m * 10, right }) } }
+  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, sirens, samples, get made() { return made }, finish() { delivered = true }, wrecks, wreck(m, right) { const q = way.spot(m * 10); wrecks.push({ ...thing(q.x - q.dz * right, q.z + q.dx * right, Math.atan2(q.dz, q.dx), 0), s: m * 10, right }) } }
   const out = { s: 0, right: 0, d: 0, i: 1 }
   const spotOn = (p, x, z) => { p.way.project(x, z, p.near || p.way.nearest(x, z), out); p.near = out.i; return { s: out.s, right: out.right } }
   while (t < most && !until(sim)) {
@@ -132,6 +134,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
     introFeature.onTick(seconds, { worldRate: 1 })
     samples.push({ t, m: car.s / 10, right: car.right, v: car.v / 10, scene: introFeature.scene, state: introFeature.state, cops: introFeature.police.length })
     await 0; await 0; await 0; await 0
+    await tick?.()
   }
   const events = introFeature.events.map((e) => ({ ...e })), police = introFeature.police
   // Where each of its police stands as it ends: the teardown takes them off.

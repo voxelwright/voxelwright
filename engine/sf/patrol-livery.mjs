@@ -11,7 +11,7 @@
 //
 // Millimetres from the middle of the car's box: x to the front, y up, z to the car's right.
 //
-//   node sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car caliber_hawk
+//   node sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car caliber_hawk [--record <garage record> --record-out <file> --name <title>]
 //   node sf/patrol-livery.mjs --decal <out.png>      the door's lettering and star, drawn with rsvg-convert
 
 import { execFileSync } from 'node:child_process'
@@ -240,6 +240,19 @@ export function patrolGlb(glb, manifest, name) {
   return { glb: Buffer.concat([head, text, mid, ...chunks]), painted, barTriangles: bar.indices.length / 3 }
 }
 
+/**
+ * The patrol car's record from the civilian car's. Its body is built again from the marked file, so that the light bar has
+ * cells of its own: a damaged car is drawn only where its cells are. Black under the mesh, and one look, so there is no
+ * civilian paint to pick. Everything else (wheels, seats, motor) is the civilian car's.
+ */
+export async function patrolRecord({ glb, manifest, civilian, name }) {
+  const { buildCoarseCoreRecordFromAssembled } = await import('./coarse-core.mjs')
+  const { record } = buildCoarseCoreRecordFromAssembled({ glbBytes: glb, manifest, name, colours: ['black'] })
+  if (record.size.join() !== civilian.size.join()) throw new Error(`the light bar does not fit the body: ${record.size} cells, and ${civilian.size} without it`)
+  const black = record.variants[0].body
+  return { ...civilian, name, body: { ...record.body, palette: black }, variants: [{ name: 'patrol', body: black, looks: [] }] }
+}
+
 /** The door's lettering on its arch and the star under it. The star's shield is the bay's own: a bridge tower over water. */
 export function doorDecalSvg() {
   const [w, h] = DECAL_MM, gold = '#b98a2b', dark = '#2c2410', blue = '#16336f', cx = w / 2
@@ -269,10 +282,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const decal = flag('--decal')
   if (decal) writeFileSync(decal, execFileSync('rsvg-convert', ['--format', 'png'], { input: doorDecalSvg() }))
   else {
-    const name = flag('--car'), [glb, manifest, out] = args
-    if (!name || !out) { console.error('usage: node sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car <id>, or --decal <out.png>'); process.exit(2) }
+    const name = flag('--car'), record = flag('--record'), recordOut = flag('--record-out'), title = flag('--name'), [glb, manifest, out] = args
+    if (!name || !out || !record !== !recordOut || (record && !title)) { console.error('usage: node sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car <id> [--record <file> --record-out <file> --name <title>], or --decal <out.png>'); process.exit(2) }
     const made = patrolGlb(readFileSync(glb), JSON.parse(readFileSync(manifest, 'utf8')), name)
     writeFileSync(out, made.glb)
     console.log(`${out}: ${made.glb.length} bytes; texels black ${made.painted.black}, white ${made.painted.white}, lettering ${made.painted.letters}, kept ${made.painted.kept}; bar of ${made.barTriangles} triangles`)
+    if (record) writeFileSync(recordOut, JSON.stringify(await patrolRecord({ glb: made.glb, manifest: JSON.parse(readFileSync(manifest, 'utf8')), civilian: JSON.parse(readFileSync(record, 'utf8')), name: title })))
   }
 }

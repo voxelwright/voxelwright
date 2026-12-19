@@ -1,6 +1,6 @@
 // The opening owns the start only for a new solo game or an explicit replay.
 // A visit from an older build without an intro record is a returning player too.
-import type { HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
+import { huskStreet, type HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { replayIntro } from '../../../../../engine/page/remember.ts'
 import type { IntroRecord, Save } from '../../../../../engine/page/save.ts'
@@ -32,6 +32,19 @@ export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus' | 'piec
  * the plain body it collides with. */
 export const modelSettled = (street: Pick<HuskStreetPass, 'hasFullPackReady' | 'packError'> | null, id: string) =>
   !street || Boolean(street.packError?.(id)) || Boolean(street.hasFullPackReady?.(id, true))
+
+/** Waits until a model's cars are drawn as themselves. False when its mesh has not come in time. A mesh that failed is asked
+ * for again meanwhile and is no reason to go on: this is for a car that must not be a stand-in, such as the police's. Where
+ * the page draws no mesh cars there is nothing to wait for. */
+export async function waitForModel(id: string, live: () => boolean, until = performance.now() + OPENING_WAIT_S * 1000): Promise<boolean> {
+  while (live()) {
+    const pass = huskStreet()
+    if (!pass?.knowsModel?.(id) || pass.hasFullPackReady?.(id, true)) return true
+    if (performance.now() >= until) return false
+    await new Promise(requestAnimationFrame)
+  }
+  return false
+}
 
 export function startOpening(query: URLSearchParams, saved: IntroRecord | null | undefined, returning: boolean, publicGame: boolean): boolean {
   if (query.get('delivery') === '1' || query.has('shared') || query.has('realm') || query.has('join') || query.has('lobbies') || query.has('scenario')) return false

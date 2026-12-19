@@ -7,7 +7,8 @@ import { BayRun, FORK_M, OPENING_SPEED, bridgeBarricade, downtownRoute, exitMark
 import { GATES, HIDE_GAPS_M, HIDE_MS, HELD_S, PINCER_AHEAD_M, PINCER_M, PINCER_MS, PRESS_FROM_M, PRESS_M, Pressure, SHAKEN_MS, TOWN_GAPS_M, beatFor, roomBeside, type BeatId, type Near, type PressFrame } from '../intro/pressure.ts'
 import { introStage, type StageFrame } from '../intro/stage.ts'
 import type { MackStory } from '../intro/mack.ts'
-import { OPENING_WAIT_S } from '../intro/opening.ts'
+import { OPENING_WAIT_S, waitForModel } from '../intro/opening.ts'
+import { expectModel } from '../../../../../engine/page/husk-residency.ts'
 import type { OpeningHud } from '../intro/run-ui.ts'
 import { drawRaceMapLayer, type RaceMapCop, type RaceMapContext, type RaceMapTransform, type RaceMapState } from '../../../../../engine/page/racing/race-minimap.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
@@ -20,7 +21,7 @@ import { introPlant } from '../intro/plant.ts'
 import { chaseRoadName } from '../intro/road-name.ts'
 import { BLOCK_NEAR_M, BLOCK_STAGE_M, CITY_COP_MS, FOLLOW_M, HANDOVER_M, LOST_S, M, PACK, PACK_TOP, POLICE_LIVERY, LANE, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes } from '../intro/chase.ts'
 
-export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'restage' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar' | 'policeModel'>
+export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'restage' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar' | 'policeModel' | 'setSiren'>
 
 export interface IntroInit {
   opening?: {
@@ -206,6 +207,7 @@ let trail: Crumb[] = []
 let driven: Crumb[] = []
 /** Where the car waits (cells along the route) while the loader is still up, -1 once it has lifted. */
 let covered = -1
+let expected: { model: string; release: (() => void) | null } = { model: '', release: null }
 let corner = NaN, detour = -1, mendedAt = -Infinity, owedAt = -Infinity
 /** Repaired for a retry, and not yet told of as whole: a wreck it is still said to be is the one already paid for. */
 let mending = false
@@ -233,6 +235,7 @@ function nameRoad(name: string): void {
 
 function fail(why: string): void {
   nameRoad('')
+  expectPolice('')
   state = 'failed'
   o?.opening?.hud.unavailable()
   o?.opening?.reveal()
@@ -248,6 +251,13 @@ function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 
 /** The model of every police car the mission puts on the street: the one a test asked for, else the street's own. */
 function policeCar(street: IntroStreet): string { return o!.police ?? street.policeModel() }
+
+/** Keeps the police car's mesh on the GPU from the wait for the first cruiser to the escape, so a retry finds it there too. */
+function expectPolice(model: string): void {
+  if (model === expected.model) return
+  expected.release?.()
+  expected = { model, release: model ? expectModel(model) : null }
+}
 
 /** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
 function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
@@ -318,6 +328,11 @@ async function begin(): Promise<void> {
   if (o !== init || state !== 'waiting') return
   if (!car) { fail('the car could not be made'); return }
   k3 = car
+  // Asked after the player's car, whose own wait ends with the mesh pass running. Nothing but the marked car may stand in for the police.
+  const police = expected.model
+  const shown = await waitForModel(police, () => o === init && state === 'waiting')
+  if (o !== init || state !== 'waiting') return
+  if (!shown) { fail(`the police car (${police}) was not drawn`); return }
   init.alive.race.keep = true
   if (init.opening && back) {
     again(init, init.street())
@@ -737,6 +752,7 @@ function stepLeaving(street: IntroStreet, init: IntroInit, w: { at: readonly num
 function escape(street: IntroStreet): void {
   if (!o) return
   state = 'escaped'
+  expectPolice('')
   log('escaped')
   nameRoad('')
   if (held) { street.holdGrid(null); held = false }
@@ -745,7 +761,8 @@ function escape(street: IntroStreet): void {
   // wrecks do (put away out of reach), driven on along its line meanwhile.
   for (const c of pack) {
     if (o.opening && c.id >= 0) {
-      if (c.thing?.alive) { o.alive.pilot(c.thing, null, c.offset, 0, null); c.thing.strobes = false }
+      if (c.thing?.alive) { o.alive.pilot(c.thing, null, c.offset, 0, null) }
+      street.setSiren(c.id, false)
       leaving.push(c.id); c.id = -1; c.thing = null
       continue
     }
@@ -1090,6 +1107,7 @@ export const introFeature: IntroFeature = {
       street?.warmAt(p.x, p.z)
       if (starting) return
       const police = street ? policeCar(street) : ''
+      expectPolice(police)
       if (street?.hasModel(police) && (recovering || init.ready(p.x, p.z))) { starting = true; void street.macro.load(); void begin().catch((e) => fail(String(e))); return }
       if (since > OPENING_WAIT_S) fail(street ? `the police car (${police}) did not load` : 'no street life here')
       return
@@ -1229,6 +1247,7 @@ export const introFeature: IntroFeature = {
     if (o) o.alive.race.keep = false
     o?.opening?.hud.destroy()
     o?.opening?.mack.destroy()
+    expectPolice('')
     run = null; dots.length = 0; radar.route = []
     o = null; k3 = null; state = 'off'; held = false
   },

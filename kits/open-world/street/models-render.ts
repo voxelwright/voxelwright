@@ -1216,9 +1216,14 @@ export function createModelsRender(
     return paint ? { paint } : {}
   }
 
-  /** The light bar of a marked car: its lamps flash with the light they throw, and are dark while the siren is off. */
-  const strobeOf = (c: Car, on: boolean): { strobe?: readonly [number, number] } =>
-    c.model.id === MARKED_PATROL ? { strobe: on ? emergencyPulse('police', hooks.getSimTime(), c.seed) : [0, 0] } : {}
+  /** Whether a car's warning lamps are on: its body says once it has one (a driver, a crash and an escape switch them), and its siren before that. */
+  const strobesOn = (c: Car): boolean => {
+    const t = vehicleThingOf(c.lifecycle)
+    return t?.alive ? !!t.strobes : !!c.emergency && vehicles.hasFlag(c, VF_SIREN_ACTIVE)
+  }
+  /** The light bar of a marked car. The street throws its light too (`lights`), by the same word, clock and seed, whoever drives. */
+  const strobeOf = (c: Car): { strobe?: readonly [number, number] } =>
+    c.model.id === MARKED_PATROL ? { strobe: strobesOn(c) ? emergencyPulse('police', hooks.getSimTime(), c.seed) : [0, 0] } : {}
 
   const huskCars = (id: string, out: HuskCarPose[]): HuskCarPose[] => {
     out.length = 0
@@ -1249,7 +1254,7 @@ export function createModelsRender(
       out.push({
         key: t.id, cabinSeed: c.seed, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         ...coatOf(c),
-        ...strobeOf(c, !!t.strobes),
+        ...strobeOf(c),
         off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         ...(partMask !== undefined ? { partMask } : {}),
         ...(shatteredGlass ? { shatteredGlass } : {}),
@@ -1268,7 +1273,7 @@ export function createModelsRender(
         key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
         off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
         ...coatOf(c),
-        ...strobeOf(c, vehicles.hasFlag(c, VF_SIREN_ACTIVE)),
+        ...strobeOf(c),
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
         ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
       })
@@ -1335,6 +1340,7 @@ export function createModelsRender(
     get library() { return library },
     patrolCar,
     policeModel,
+    strobesOn,
     serviceById,
     robotaxiModels,
     serviceOf,

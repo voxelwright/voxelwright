@@ -7,6 +7,7 @@ import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { clearRoad } from './coarse-core.mjs'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
+import { withCurb } from '../page/living/motor.ts'
 import { isValidWheelId } from '../page/wheel-pack.ts'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -32,6 +33,18 @@ export function checkEntry(header) {
   }
 }
 
+/** A car's beams start at these centres, so they lie in the half of each end that is nearer the bumper. `long` is the body's length in 10 cm cells. */
+export function checkLamps(header, long) {
+  for (const [name, end] of [['head', 1], ['tail', -1]]) for (const at of header.lamps?.[name] ?? []) {
+    if (at && end * at[0] < long) throw new Error(`The ${name} lamps' centre is ${(end * at[0] / 40).toFixed(2)} m from the middle of a car ${long / 10} m long. Check the mask map and pack the car again.`)
+  }
+}
+
+/** A car that nobody has weighed weighs its solid cells, some fifty tonnes, and throws everything it touches. */
+export function checkWeight(id, motor) {
+  if (!(withCurb(motor, id).mass?.mass > 0)) throw new Error(`${id} has no weight: add its kerb weight to CURB in engine/page/living/motor.ts`)
+}
+
 export function addFactoryCar(lib, garage, id) {
   if (!/^[a-z0-9_-]{1,64}$/.test(id)) throw new Error('Invalid Factory car id')
   const dir = join(garage, id)
@@ -40,6 +53,7 @@ export function addFactoryCar(lib, garage, id) {
   if (meta.id !== id || record.coreFrom !== 'mesh' || !record.body?.runs || !record.motor || !record.eye || !record.seats?.length) {
     throw new Error(`${id} needs its own reviewed Factory core`)
   }
+  checkWeight(id, record.motor)
   const wheel = record.motor.wheels?.wheelId
   const assets = new Map()
   function keep(bytes) {
@@ -53,6 +67,7 @@ export function addFactoryCar(lib, garage, id) {
     const { header, variant } = inspectHuskPackFile(name, bytes, { release: true })
     if (header.variant !== variant || header.wheelId !== wheel) throw new Error(`Mismatched Factory pack ${name}`)
     if (DOORED.has(record.kind)) checkEntry(header)
+    checkLamps(header, record.size[0])
     return keep(bytes)
   }
   // A core built before this rule still has cells on the road.

@@ -305,6 +305,16 @@ function syntheticCar() {
   assert.equal(pack.header.exhaustTips, undefined, 'legacy manifest omits header.exhaustTips')
   ok('hardware_rear packs as paint with materialTexture and header.exhaustTips (combustion, EV empty, legacy omitted)')
 
+  // A patrol car's light bar is marked as head and tail lamp at once. Its beams still start at the car's own lamps (#1972).
+  const plate = (name, x, y, rgba) => ({ name, positions: Float32Array.from([x, y, -0.6, x, y, 0.6, x, y + 0.1, 0.6, x, y + 0.1, -0.6, x, y, -0.6, x, y + 0.1, -0.6]), normals: Float32Array.from(Array.from({ length: 18 }, (_, i) => (i % 3 === 0 ? 1 : 0))),
+    indices: Uint32Array.from([0, 4, 5, 1, 2, 3]), uvs: new Float32Array(12).fill(0.5), basePng: png(2, 2, [200, 200, 200, 255]), maskPng: png(2, 2, rgba) })
+  const ends = [plate('lamp_head', 2.3, 0.6, [0, 255, 0, 0]), plate('lamp_tail', -2.3, 0.7, [0, 0, 255, 0])]
+  const own = decodeHuskPack(packHusk([...read, ...ends], manifest)).header.lamps
+  const barred = decodeHuskPack(packHusk([...read, ...ends, plate('lamp_bar', 0, 1.05, [0, 255, 255, 0])], manifest)).header.lamps
+  assert.ok(own.head.some((c) => c?.[0] > 80) && own.tail.some((c) => c?.[0] < -80), JSON.stringify(own))
+  assert.deepEqual(barred, own, 'a light bar does not move the head and tail lamps')
+  ok('a light bar on the roof leaves the head and tail lamps\' centres where they are')
+
   // A car whose manifest has its front at -x is turned to face +x: the wheels and the body turn together.
   const turned = structuredClone(manifest)
   for (const w of Object.values(turned.wheels.wheels)) w.arch_centre_mm[0] = -w.arch_centre_mm[0]
@@ -1321,7 +1331,7 @@ const faceSet = (index) => {
     writeFileSync(join(dir, 'car-meta.json'), JSON.stringify({ id: 'tourer', title: 'Tourer' }))
     const cells = 46 * 14 * 18, foot = { at: [9, 3.3, 2], reach: 5.5 }
     const tourer = { coreFrom: 'mesh', kind: 'car', size: [46, 14, 18], body: { ...encodeCoarseRuns(new Uint16Array(cells).fill(652)), roles: [] },
-      variants: [], motor: { front: 0, feet: [foot] }, eye: [20, 10, 5], seats: [[20, 5, 5]] }
+      variants: [], motor: { front: 0, feet: [foot], mass: { mass: 1500 } }, eye: [20, 10, 5], seats: [[20, 5, 5]] }
     writeFileSync(join(dir, 'tourer.json'), JSON.stringify(tourer))
     writeFileSync(join(dir, 'tourer.bin'), packBytes)
     assert.throws(() => addFactoryCar(lib, scratch, 'tourer'), /tourer.phone.bin/)
