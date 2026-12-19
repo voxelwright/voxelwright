@@ -723,14 +723,14 @@ export function createPedSystem(
       if (!w) continue
       const spd = th.state?.speed ?? 0
       // At speed, sideways too, the player's car and the one they jumped out of knock people down instead of pushing them along.
-      const knocks = o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive'
+      const drives = (th.controls ?? 'drive') === 'drive', knocks = o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && drives
       const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
       if (!box) continue
       const sz = w.size ?? th.size
-      let goes = knocks ? carGoes.get(th) : undefined
+      let goes = drives ? carGoes.get(th) : undefined
       if (goes) followed(goes, box.cx, box.cz, dt, th.state?.horizontalSpeed)
-      else if (knocks) carGoes.set(th, goes = { x: box.cx, z: box.cz, vx: box.fx * spd, vz: box.fz * spd, dt: 0 })
-      if (goes && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) pedCarsFast.push({ cx: box.cx, cy: box.cy, cz: box.cz, fx: box.fx, fz: box.fz, hl: box.hl, hw: box.hw, tall: sz[1], vx: goes.vx, vz: goes.vz })
+      else if (drives) carGoes.set(th, goes = { x: box.cx, z: box.cz, vx: box.fx * spd, vz: box.fz * spd, dt: 0 })
+      if (knocks && goes && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) pedCarsFast.push({ cx: box.cx, cy: box.cy, cz: box.cz, fx: box.fx, fz: box.fz, hl: box.hl, hw: box.hw, tall: sz[1], vx: goes.vx, vz: goes.vz })
       else pushPedCarBox(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, sz[1], box.fx * spd, box.fz * spd)
     }
     for (let ci = 0; ci < traffic.length; ci++) pushPedCar(traffic[ci])
@@ -829,10 +829,11 @@ export function createPedSystem(
       const th = o.alive.things[ti]
       if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
       const w = o.alive.where(th)
-      // A fast one is seen coming by everybody in the second ring, from wherever it is.
-      const fast = Math.abs(th.state?.speed ?? 0) > ROLL_YIELD_MAX_SPEED
+      // A fast one is seen coming by everybody in the second ring, from wherever it is. (Put somewhere else it is not fast:
+      // the speed it tells says that, and how it has moved only which way.)
+      const fast = Math.max(Math.abs(th.state?.speed ?? 0), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED
       if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > (fast ? RING2_RADIUS + 470 : 470)) continue
-      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
+      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front, fast ? carGoes.get(th) : undefined)
       if (rc) rollingCars.push(rc)
     }
     const fastCars = rollingCars.some((c) => c.speed > ROLL_YIELD_MAX_SPEED)

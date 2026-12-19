@@ -38,7 +38,7 @@ export interface RollingCar {
   readonly cx: number
   readonly cy: number
   readonly cz: number
-  /** Unit horizontal travel direction (`+front` forward, `-front` reversing). */
+  /** Unit horizontal travel direction: `+front` forward, `-front` reversing, and the way it really goes for a fast car. */
   readonly mx: number
   readonly mz: number
   /** How much it rises over each cell it travels (its own pitch): where it is by the time it is somewhere else. */
@@ -116,7 +116,9 @@ export function vehicleBoxCenter(
 
 /** Builds a `RollingCar` record if a driven vehicle is moving (or actively starting to roll under throttle).
  * Faster speeds are retained so `evaluateRollingCarYield` can hold an already-yielding walker at the edge
- * until an accelerating car finishes passing, while ignoring fresh cars above `ROLL_YIELD_MAX_SPEED`. */
+ * until an accelerating car finishes passing, while ignoring fresh cars above `ROLL_YIELD_MAX_SPEED`.
+ * `goes` is how it really moves over the ground (cells/s). A fast one in a slide does not go where its nose points, and it
+ * is as wide as it lies across its way (#1405). */
 export function rollingCarOf(
   id: number,
   at: readonly [number, number, number],
@@ -126,8 +128,23 @@ export function rollingCarOf(
   go = 0,
   com?: readonly [number, number, number],
   frontAxis?: number,
+  goes?: { readonly vx: number; readonly vz: number },
 ): RollingCar | null {
   if (!Number.isFinite(speed)) return null
+  const over = goes ? Math.hypot(goes.vx, goes.vz) : 0
+  if (goes && over > ROLL_YIELD_MAX_SPEED && Number.isFinite(over)) {
+    const box = vehicleBoxCenter(at, front, size, com, frontAxis)
+    if (!box) return null
+    const mx = goes.vx / over, mz = goes.vz / over, along = mx * box.fx + mz * box.fz, across = Math.abs(mx * box.fz - mz * box.fx)
+    return {
+      id, cx: box.cx, cy: box.cy, cz: box.cz, mx, mz,
+      climb: front[1] / Math.hypot(front[0], front[2]) * along,
+      travelSign: along >= 0 ? 1 : -1,
+      hl: box.hl * Math.abs(along) + box.hw * across,
+      hw: box.hl * across + box.hw * Math.abs(along),
+      speed: over,
+    }
+  }
   const absSpd = Math.abs(speed)
   let travelSign: 1 | -1 = 1
   let effSpeed = absSpd

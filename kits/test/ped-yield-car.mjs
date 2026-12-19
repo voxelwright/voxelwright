@@ -202,6 +202,15 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
   // The far pavement is off the road, but a wall three cells in leaves nobody room to get clear of the car there.
   const narrow = lives((t) => [coming(1, 1.4 - t)], { z: 12, until: 2, road: (_x, z) => z > -5, room: (_x, _y, z, _rx, rz, sign) => rz * sign < 0 ? Math.max(0, Math.min(24, z + 8)) : 24 })
   check(escapes(narrow) && narrow.at[2] > 18, `nobody crosses in front of it to a pavement with no room on it (z=${narrow.at[2].toFixed(1)})`)
+
+  // In a slide it does not go where its nose points: across its way it has next to no speed along the nose, and is twice as wide.
+  const sliding = (id, seconds, aside = 0, v = 200) => rollingCarOf(id, [-10 - v * seconds, 8, aside], [0, 0, -1], size, 0, 1, com, 0, { vx: v, vz: 0 })
+  const slid = lives((t) => [sliding(1, 1.4 - t)].filter(Boolean), { until: 3 })
+  check(Math.abs(escapes(slid)?.t - escapes(one).t) < 0.02 && Math.abs(slid.at[2]) > 21 + 3, `one that slides at them sideways is got out of the way of as soon, and as far as it is long (off at ${escapes(slid)?.t.toFixed(2)} s, z=${slid.at[2].toFixed(1)})`)
+  const wide = lives((t) => [sliding(1, 1.4 - t, 22)].filter(Boolean)), slim = lives((t) => [coming(1, 1.4 - t, 22)])
+  check(escapes(wide) && !escapes(slim), 'lying across its way it hits somebody it would have passed nose first')
+  const past = lives((t) => [rollingCarOf(1, [-90, 8, 100 - 200 * t], [1, 0, 0], size, 0, 1, com, 0, { vx: 0, vz: -200 })].filter(Boolean))
+  check(past.stages.every((s) => s === null), `one that points at them and slides by is nothing to run from (${past.stages})`)
 }
 
 // ── 2. Slow driveway entry across a busy SF pavement into a garage doorway ──
@@ -413,14 +422,14 @@ console.log('4. Car accelerating from rest past 52 cells/s: walker who stepped c
 console.log('5. A car at speed: people look, get out of its way if they can, and are hit if they cannot')
 /** One car driven past one walker, told from when it would be level with them: `notice` seconds before that it appears,
  * `aside` cells to one side of where they will be. What they show and when, and whether the car hits them. `stood`: the
- * player has jumped out of it and is that many cells up the road. */
-async function drivenPast(kmh, aside, notice = 2.2, stood = 0) {
-  const cx = 700, cz = 4070, v = kmh / 0.36, dt = 1 / 60, rot = yawQuat(1, 0)
+ * player has jumped out of it and is that many cells up the road. `slides`: it comes broadside, its nose across its way. */
+async function drivenPast(kmh, aside, notice = 2.2, stood = 0, slides = false) {
+  const cx = 700, cz = 4070, v = kmh / 0.36, dt = 1 / 60, front = slides ? [0, 0, -1] : [1, 0, 0], rot = yawQuat(front[0], front[2]), half = slides ? 10 : 21
   const walks = [-6, -4, -2, 0, 2, 4, 6].map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 240, cx + k, cz + 240])
   const body = { size: [42, 16, 20], com: [21, 8, 10] }, told = { look: NaN, flinch: NaN, moves: NaN, hit: false, down: false, turns: 0, stops: 0, pushed: 0, walksOn: false }
   await runDrivewaySim({
     cx, cz, walks,
-    makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: body.size, motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx - 460, fy + 8, cz], front: [1, 0, 0], com: body.com } }),
+    makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: body.size, motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx - 460, fy + 8, cz], front, com: body.com } }),
   }, async ({ car, fy, step, view, alive }) => {
     if (stood) { alive.riding = null; alive.left = car }
     let list = []
@@ -432,9 +441,10 @@ async function drivenPast(kmh, aside, notice = 2.2, stood = 0) {
     const seed = who.seed, pace = who.pace, meet = [who.at[0] + Math.sin(who.yaw) * pace * notice, who.at[2] - Math.cos(who.yaw) * pace * notice]
     let last = who
     for (let f = 0; f < (notice + 3) / dt; f++) {
-      const t = f * dt - notice, from = [meet[0] - 21 + v * t, fy + 8, meet[1] + aside], to = [from[0] + v * dt, from[1], from[2]]
+      const t = f * dt - notice, from = [meet[0] - half + v * t, fy + 8, meet[1] + aside], to = [from[0] + v * dt, from[1], from[2]]
       car._where.at = to
-      car.state.speed = v
+      car.state.speed = slides ? 0 : v
+      car.state.horizontalSpeed = v
       // Seen from where the player's camera is: behind the car.
       view.eye = stood ? [meet[0] + stood, to[1] + 18, cz] : [to[0] - 75, to[1] + 18, to[2]]
       if (!told.hit) strikePedestrians(body, { fromPos: from, toPos: to, fromRot: rot, toRot: rot }, dt, list, (p) => { if (p.seed === seed) told.hit = true })
@@ -467,6 +477,12 @@ for (const kmh of [27, 40, 60, 100]) {
   check(!close.hit && close.flinch < 0 && Number.isNaN(close.moves), `${kmh} km/h, past within a metre: flinches at ${close.flinch.toFixed(2)} s, not hit`)
   const safe = await drivenPast(kmh, 36)
   check(!safe.hit && safe.look < 0 && Number.isNaN(safe.flinch) && Number.isNaN(safe.moves) && safe.walksOn, `${kmh} km/h, past over two metres off: looks at ${safe.look.toFixed(2)} s and walks on`)
+}
+for (const kmh of [40, 60]) {
+  const slid = await drivenPast(kmh, 0, 2.2, 0, true)
+  check(!slid.hit && slid.look < -1 && slid.moves < -0.6, `${kmh} km/h, sliding sideways: looks at ${slid.look.toFixed(2)} s, runs at ${slid.moves.toFixed(2)}, not hit`)
+  const late = await drivenPast(kmh, 0, 0.35, 0, true)
+  check(late.hit, `${kmh} km/h, sliding and there a third of a second before: hit`)
 }
 // Jumped out of, a car rolls on without the player. People 70 m off are still drawn.
 const empty = await drivenPast(60, 0, 2.2, 700)
