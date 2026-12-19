@@ -494,6 +494,37 @@ export function inpaintFaces(tex, uvs, indices, faces, ring) {
   return written
 }
 
+/**
+ * Weld pure UV-seam vertex splits (identical float32 position and quantized starting normal)
+ * so graph diffusion cannot split smooth curved panels into normal cliffs along UV seams,
+ * while keeping intentional hard edges (coincident positions with distinct starting normals)
+ * separate. Normalizes -0.0 to +0.0 so signed-zero coordinates still weld.
+ */
+export function weldUvSplits(local, normalsLocal, indices) {
+  const n = local.length / 3
+  const pBits = new Uint32Array(local.buffer, local.byteOffset, n * 3)
+  const normBit = (b) => (b === 0x80000000 ? 0 : b)
+  const map = new Map()
+  const remap = new Uint32Array(n)
+  const uniq = []
+  for (let i = 0; i < n; i++) {
+    const j = i * 3
+    const k = `${normBit(pBits[j])},${normBit(pBits[j + 1])},${normBit(pBits[j + 2])}|${Math.round(normalsLocal[j] * 1000) || 0},${Math.round(normalsLocal[j + 1] * 1000) || 0},${Math.round(normalsLocal[j + 2] * 1000) || 0}`
+    let u = map.get(k)
+    if (u === undefined) {
+      u = uniq.length
+      map.set(k, u)
+      uniq.push(i)
+    }
+    remap[i] = u
+  }
+  const m = uniq.length
+  if (m === n) return { welded: false, uniq, remap, indices }
+  const wIdx = new Uint32Array(indices.length)
+  for (let k = 0; k < indices.length; k++) wIdx[k] = remap[indices[k]]
+  return { welded: true, uniq, remap, indices: wIdx }
+}
+
 /** The posed frame a generated car with no registry entry is faired in (the CLI's defaults; the Car Factory's fair step, #1028). */
 export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront = false, symmetrize = true, bilateralIters = 5 }) =>
   ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
@@ -633,7 +664,33 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
         }
       }
     }
-    const result = await filterSource({ positions: posed, normals, indices, classes, fair: fairSpec, midZ: shape ? baked.size[2] / 2 : 0 })
+    let result
+    if (unified) {
+      const weld = weldUvSplits(local, normalsLocal, indices)
+      if (weld.welded) {
+        const m = weld.uniq.length
+        const wPos = new Float32Array(m * 3), wNrm = new Float32Array(m * 3)
+        for (let u = 0; u < m; u++) {
+          const i = weld.uniq[u] * 3
+          wPos[u * 3] = posed[i]; wPos[u * 3 + 1] = posed[i + 1]; wPos[u * 3 + 2] = posed[i + 2]
+          wNrm[u * 3] = normals[i]; wNrm[u * 3 + 1] = normals[i + 1]; wNrm[u * 3 + 2] = normals[i + 2]
+        }
+        const wCls = new Uint8Array(m).fill(1)
+        const wRes = await filterSource({ positions: wPos, normals: wNrm, indices: weld.indices, classes: wCls, fair: fairSpec, midZ: shape ? baked.size[2] / 2 : 0 })
+        const outN = new Float32Array(n * 3)
+        const outP = wRes.positions ? new Float32Array(n * 3) : null
+        for (let i = 0; i < n; i++) {
+          const u = weld.remap[i] * 3, j = i * 3
+          outN[j] = wRes.normals[u]; outN[j + 1] = wRes.normals[u + 1]; outN[j + 2] = wRes.normals[u + 2]
+          if (outP) { outP[j] = wRes.positions[u]; outP[j + 1] = wRes.positions[u + 1]; outP[j + 2] = wRes.positions[u + 2] }
+        }
+        result = { normals: outN, positions: outP, log: `${wRes.log} (welded ${n - m} UV splits)` }
+      } else {
+        result = await filterSource({ positions: posed, normals, indices, classes, fair: fairSpec, midZ: shape ? baked.size[2] / 2 : 0 })
+      }
+    } else {
+      result = await filterSource({ positions: posed, normals, indices, classes, fair: fairSpec, midZ: shape ? baked.size[2] / 2 : 0 })
+    }
     log(result.log)
     faired = result.normals
     if (shape) {
