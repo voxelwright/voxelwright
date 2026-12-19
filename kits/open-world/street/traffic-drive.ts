@@ -67,7 +67,7 @@ const BACK_SPEED = 14, BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
 /** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, and the seconds ahead it judges who gets there first. */
-const MERGE_LOOK = 220, MERGE_AHEAD_S = 1
+const MERGE_LOOK = 300, MERGE_AHEAD_S = 1
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -321,18 +321,31 @@ export function createTrafficDrive(tc: TrafficShared) {
       return 0
     })
   }
-  const near: Car[] = [], MERGE: { room: number; lead: number; by: Car | undefined } = { room: Infinity, lead: 0, by: undefined }
+  const near: Car[] = [], MERGE: { room: number; lead: number; by: Car | undefined; lane: number } = { room: Infinity, lead: 0, by: undefined, lane: 0 }
+  /** The road (cells) that the street's hardest brake takes to stop from `v`. */
+  const stopsIn = (v: number) => (v * v) / (6 * BRAKE)
+  /** The road (cells) `o` has to the end of `from`, over the short pieces before it, and in `MERGE.lane` its lane there. Infinity if it does not go on to `to`. */
+  const roadToEnd = (o: Car, from: Road, to: Road): number => {
+    let r = o.road!, next = o.next ?? undefined, lane = o.lane!, d = r.len - o.s!
+    for (; r !== from; d += r.len) {
+      if (!next || d > MERGE_LOOK) return Infinity
+      lane = tc.laneInto(o, next, lane); r = next; next = onward(r)
+    }
+    MERGE.lane = lane
+    return next === to ? d : Infinity
+  }
   /**
    * The road (cells) to `c` before it has to stand for a long vehicle that runs into the same lane, or for anybody if it is one
    * itself; how fast and who is in `MERGE`. A bus that comes into line swings its tail out, so side by side the guard between
-   * bodies stops both for good. Who gets to where the lanes meet first goes first, and the other stays clear of the turn and
-   * the tail until there is room behind. Between two cars this did harm: the place lies past the stop line, and who waits
+   * bodies stops both for good. One of them goes first, and the other stays clear of the turn and the tail until there is room
+   * behind. They settle it once, when they first see each other, and keep to it (`Car.after`): judged anew at every step, it
+   * turned round halfway through a bend. Between two cars this did harm: the place lies past the stop line, and who waits
    * there stands in the way of the street that crosses. It asks for no harder stop than the street's hardest.
    */
   const mergeAhead = (c: Car, left: number, now: number): number => {
     MERGE.room = Infinity
     if (!c.next || left >= MERGE_LOOK || tc.isOffLane(c)) return Infinity
-    const long = c.model.long > LONG_VEHICLE, count = tc.trafficGrid.queryRadius(c.x, c.z, 320, tc.trIdxScratch)
+    const long = c.model.long > LONG_VEHICLE, count = tc.trafficGrid.queryRadius(c.x, c.z, MERGE_LOOK + 100, tc.trIdxScratch)
     near.length = 0
     for (let k = 0; k < count; k++) {
       const o = tc.vehicles.records[tc.trIdxScratch[k]]
@@ -345,18 +358,23 @@ export function createTrafficDrive(tc: TrafficShared) {
       const into = tc.laneInto(c, to, lane), turns = -Math.min(CURVE, from.len / 2), mine = c.model.long / 2 - end
       for (const o of near) {
         // Both noses in cells past the end of `from`, and how far each may come while the other turns.
-        const half = o.model.long / 2, meets = o.model.long > LONG_VEHICLE ? turns - half : turns, theirs = long ? turns - c.model.long / 2 : turns
+        const half = o.model.long / 2, meets = o.model.long > LONG_VEHICLE ? turns - half : turns
         let nose = half + o.s!
         if (o.road !== to || o.lane !== into) {
-          const on = o.road === from && o.next === to, before = !on && o.next === from, l = before ? tc.laneInto(o, from, o.lane!) : o.lane!
-          if (!(on || before) || l === lane || tc.laneInto(o, to, l) !== into) continue
-          nose -= o.road!.len + (before ? from.len : 0)
-          const inIt = nose > theirs, amIn = mine > meets
-          if (!inIt && (amIn || o.v < 2)) continue // Standing further back, it is at a stop or in a queue.
-          const ahead = inIt ? (amIn ? nose - mine : 1) : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
-          if (ahead < 0 || (ahead === 0 && o.id > c.id)) continue
+          nose = half - roadToEnd(o, from, to)
+          if (nose === -Infinity || MERGE.lane === lane || tc.laneInto(o, to, MERGE.lane) !== into) continue
+          const theirs = long ? turns - c.model.long / 2 : turns
+          if (nose < theirs && o.v < 2) continue // It stands further back, at a stop or in a queue.
+          if (o.after?.car === c && o.after.until > now) continue
+          if (c.after?.car !== o || c.after.until <= now) {
+            // Whoever can no longer stop before its place goes first, else whoever is judged to be there first.
+            const itGoes = nose + stopsIn(o.v) > theirs, iGo = mine + stopsIn(c.v) > meets
+            const ahead = itGoes !== iGo ? (itGoes ? 1 : -1) : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
+            if (ahead < 0 || (ahead === 0 && o.id > c.id)) continue
+          }
+          c.after = { car: o, until: now + 1 }
         }
-        const behind = nose - o.model.long - mine, room = Math.max(behind, meets - mine, (c.v * c.v) / (6 * BRAKE) + c.v / 2)
+        const behind = nose - o.model.long - mine, room = Math.max(behind, meets - mine, stopsIn(c.v) + c.v / 2)
         if (room < MERGE.room) { MERGE.room = room; MERGE.lead = behind > meets - mine ? o.v : 0; MERGE.by = o }
       }
       lane = into
