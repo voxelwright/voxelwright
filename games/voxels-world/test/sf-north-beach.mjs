@@ -1,9 +1,10 @@
 // The real phone, city, car, solver, delivery and save. No synthetic scores
 // or order events. Only this check supplies steering.
 import { strict as assert } from 'node:assert'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
+import { arg, has, here, IGPU, launchChrome, shotBuffer, turn } from '../../../engine/test/kit.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { plain } from '../../../engine/player/serve.mjs'
 import { START, FINISH, acrossSquare } from '../places/sf/north-beach-course.ts'
 
@@ -15,10 +16,15 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { back(); p
 const site = await plain(dist, '127.0.0.1', 0)
 const browser = await launchChrome()
 const page = await browser.newPage({ viewport: has('phone') ? { width: 390, height: 844 } : { width: 1280, height: 720 }, hasTouch: has('phone') })
+if (has('shots') && !IGPU) await mirrorPage(page.context())
 const errors = []
 page.on('pageerror', e => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 page.on('console', m => { if (!m.text().startsWith("Failed to load resource") && /pick(up|ing)|failed|error|Trial/i.test(m.text())) console.log('browser', m.text().slice(0, 150)) })
-const shot = async name => { if (has('shots')) await page.screenshot({ path: join(out, name + '.png') }) }
+const shot = async name => {
+  if (!has('shots')) return
+  const png = await shotBuffer(page, { requireCanvas: name !== 'failed' })
+  writeFileSync(join(out, name + '.png'), png)
+}
 const read = () => page.evaluate(() => {
   const e = globalThis.engine, d = e?.delivery, n = d?.northBeach, car = e?.alive?.riding
   return { at: car && e.alive.where(car)?.at.map(v => +(v/10).toFixed(1)), speed: Math.round(e?.alive?.telemetry?.kmh ?? 0),
@@ -281,7 +287,7 @@ try {
     const actual = await page.evaluate(() => {
       const e = globalThis.engine
       e.phone.closePhone()
-      const car = e.alive.things.find(t => t.alive && t.name === 'Toro Furia')
+      const car = e.alive.things.find(t => t.alive && t.modelId === 'furia')
       if (!car) return null
       e.alive.mount(car)
       return car.motor.wheels?.rim
@@ -291,8 +297,16 @@ try {
     const prize = await page.evaluate(() => engine.save.get('car').car)
     if (streets) {
       assert.deepEqual(prize.respray, { colour: '#29c6af', finish: 1 })
-      await wait(() => engine.alive.heroStatus(engine.alive.riding).status === 'ready', 12_000)
-      assert.equal(await page.evaluate(() => engine.alive.pieces(engine.alive.riding).worn[0]?.hero?.paintMaterialId), 1)
+      await wait(() => {
+        const car = engine.alive.riding
+        return Boolean(car?.husk) || engine.alive.heroStatus(car).status === 'ready'
+      }, 12_000)
+      const pearl = await page.evaluate(() => {
+        const car = engine.alive.riding
+        if (car?.husk) return car.husk.paint?.finish?.pearl === true && Array.isArray(car.husk.paint?.color)
+        return engine.alive.pieces(car).worn[0]?.hero?.paintMaterialId === 1
+      })
+      assert.equal(pearl, true, 'Sea Glass pearl finish is applied to the summoned vehicle')
     } else assert.equal(prize.rims, 'bronze')
     await page.waitForTimeout(1200)
     await shot('prize')

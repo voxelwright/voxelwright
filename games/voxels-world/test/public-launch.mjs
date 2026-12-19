@@ -218,8 +218,18 @@ test('failed loader cancels the scheduled film and ignores late boot stages', ()
     addEventListener() {}, removeEventListener() {}, querySelectorAll: () => [],
     insertBefore: () => reel, querySelector: () => el,
   }
-  const film = { addEventListener() {}, setAttribute() {}, pause() {}, play() {} }
-  const document = { ...el, documentElement: { ...el, hasAttribute: () => false, getAttribute: () => null }, getElementById: () => el, createElement: () => film }
+  const removed = []
+  let film
+  const document = {
+    ...el,
+    documentElement: { ...el, hasAttribute: () => false, getAttribute: () => null },
+    getElementById: () => el,
+    createElement: (tag) => {
+      const node = { tag, addEventListener() {}, setAttribute() {}, pause() {}, play() {}, remove() { removed.push(tag) } }
+      if (tag === 'video') film = node
+      return node
+    },
+  }
   const ctx = {
     document, navigator: {}, location: { search: '' }, performance, URLSearchParams,
     innerWidth: 1200, innerHeight: 630, matchMedia: () => ({ matches: false }),
@@ -235,7 +245,8 @@ test('failed loader cancels the scheduled film and ignores late boot stages', ()
   ctx.villageLoading.step('gpu')
   ctx.villageLoading.progress(1)
   ctx.villageLoading.done()
-  assert.equal(film.src, undefined)
+  assert.equal(film?.src, undefined)
+  assert.equal(removed.includes('span'), true)
   assert.equal(attrs.get('aria-valuetext'), 'Could not open')
 })
 
