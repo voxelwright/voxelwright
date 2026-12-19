@@ -23,8 +23,8 @@ import type { LivingShared } from "./state.ts"
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
 
-export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> {
-  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> = {
+export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> {
+  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
       for (const t of ls.things) {
         if (!t.alive || t.husk?.id !== id) continue
@@ -118,6 +118,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       ls.things.length = 0; ls.struck.length = 0; ls.near = null; ls.reach(null)
       for (const w of ls.waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
+    asleep: (thing) => thing.toldAt !== undefined && ls.advanced > thing.toldAt,
     heard(answer, told) {
       const placing = ls.awaitingDrivePose
       const brokeSet = ls.brokeSetScratch

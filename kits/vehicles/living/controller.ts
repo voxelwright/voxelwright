@@ -439,7 +439,6 @@ export function living(o: LivingOptions): Living {
     const f = turned(rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
     return { at: motion?.toPos ?? piece.pos, rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
   }
-  const asleep: Living['asleep'] = (thing) => thing.toldAt !== undefined && ls.advanced > thing.toldAt
   /** Zero-GC quaternion vector rotation into `out`. */
   const rotVecQuat = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): void => {
     const tx = 2 * (q[1] * vz - q[2] * vy)
@@ -949,7 +948,7 @@ export function living(o: LivingOptions): Living {
   Object.assign(ls, heardApi, frameApi)
 
   return {
-    things, struck, where, asleep, placeLocal: placeOf, mount, view, setSeat,
+    things, struck, where, placeLocal: placeOf, mount, view, setSeat,
     get seatEnabled() { return ls.seatEnabled },
     carved: ls.isCarved,
     corners: (thing) => {

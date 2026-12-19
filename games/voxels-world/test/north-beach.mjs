@@ -3,6 +3,8 @@ import { test } from 'node:test'
 import { pickupCompletion } from '../places/sf/main/play-features.ts'
 import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../places/sf/north-beach.ts'
+import { createLab, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../../engine/test/lib/drive-lab.mjs'
+import { createLivingHeard } from '../../../kits/vehicles/living/heard.ts'
 import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
 import { runTime } from '../places/sf/north-beach-ui.ts'
 import { openSave, SAVE_KEY, save } from '../../../engine/page/save.ts'
@@ -408,6 +410,11 @@ test('the optimistic render position cannot count as a settled pickup', () => {
   assert.equal(settled({ feet: 4 }, at), true)
 })
 
+/** What the page's ear keeps beside the cars, with nothing in it but one. */
+const hearing = (thing) => new Proxy({ things: [thing], riding: null, left: null, advanced: 0, struck: [], tune: { crashFeel: 1, chaseJolt: 1 }, o: { input: {} } }, {
+  get: (ls, key) => (key in ls ? ls[key] : (ls[key] = new Map())),
+})
+
 // The Hoshi as measured: awake and told of for 1.3 s after it is put down, then asleep. The page looks once a drawn frame.
 function drop(ms, { feet = 4, awake = 1300, stops = Infinity, pose = () => [30, 24, 70] } = {}) {
   const old = { feet: 4 }, settled = pickupSettled(old, 30, 16, 70)
@@ -425,6 +432,31 @@ test('a car that falls asleep before a slow page has seen five reports has lande
   assert.ok(drop(17) < 200, 'a fast page waits for no sleep')
   assert.equal(drop(300, { feet: 0 }), Infinity, 'asleep with no wheel down is not landed')
   assert.equal(drop(300, { awake: 0 }), Infinity, 'nor is one never told of since it was put there')
+})
+
+test('the real Hoshi, dropped in the real solver, has landed for a page that draws slowly', () => {
+  // The core's own answers, through the page's own ear (kits/vehicles/living/heard.ts), to the rule.
+  const lab = createLab(openCore(), WIDE_PAD), id = lab.spawn(loadCar('hoshi_wrt'), [1000, PAD_Y + 3, 4040]), at = [3000, PAD_Y, 4050]
+  lab.settle(id, 2)
+  const thing = { id, alive: true, motor: { feet: [], steer: 0, upright: 0 } }
+  const ear = createLivingHeard(hearing(thing)), answer = { step: true, steps: 2 }
+  const look = (ms, stops = Infinity) => {
+    thing.toldAt = undefined // as `Living.place` does
+    lab.core.living_place(id, at[0], at[1] + 8, at[2], 0, 0, 0, 1)
+    const settled = pickupSettled(thing.state, ...at)
+    for (let i = 1, next = ms; i <= 600; i++) {
+      const t = i * 1000 / 60
+      if (t <= stops) ear.heard(answer, lab.advance())
+      if (t < next) continue
+      next += ms
+      if (settled(thing.state, lab.get(id).pos, ear.asleep(thing))) return t
+    }
+    return Infinity
+  }
+  for (const ms of [17, 250, 300, 400, 600]) { const t = look(ms); assert.ok(t < 3000, `a frame every ${ms} ms: ${t} ms`) }
+  assert.equal(ear.asleep(thing), true, 'it sleeps where it was put')
+  assert.equal(look(300, 1000), Infinity, 'the solver stopped a second in: no landing')
+  assert.equal(ear.asleep(thing), false, 'and that is not called sleep')
 })
 
 test('a solver that stops is not a car that sleeps', () => {

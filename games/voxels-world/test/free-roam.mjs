@@ -378,6 +378,20 @@ test('a late post strike gives no boost while settling or after cancelling the p
   assert.equal(h.state.awards.length, 1, 'a new hit still counts')
 })
 
+test('a car that has gone to sleep on the line is ready, one whose solver has stopped is not', async () => {
+  for (const asleep of [true, false]) {
+    const h = rig(plaza)
+    h.through(2, 32)
+    await h.roam.retry()
+    h.drive(34)
+    h.drive(0) // on its way when the car was put there
+    h.drive(0) // the one report in place that a slow page saw
+    h.state.asleep = asleep
+    for (let i = 0; i < 5; i++) h.roam.frame(0.1, false)
+    assert.equal(h.roam.current.phase, asleep ? 'ready' : 'settling')
+  }
+})
+
 test('an invitation can expire, an explicit line-up can wait for the driver', async () => {
   for (const linedUp of [true, false]) {
     const h = rig(pier)

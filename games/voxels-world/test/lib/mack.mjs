@@ -8,7 +8,7 @@ import { drive as byAxes } from '../../../../engine/test/lib/drive.mjs'
 export const REPLAY_PURCHASE = { model: 'saloon', bought: 567, respray: { colour: '#cd8502', finish: 2 } }
 
 /** Drive all the way out and click the real install, then ask the app for another physical car. */
-export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace, drive = byAxes }) {
+export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace, slowLanding = 0, drive = byAxes }) {
   const hit = async (locator, timeout = 9000) => {
     const el = typeof locator === 'string' ? page.locator(locator) : locator
     if (phone) await el.tap({ timeout })
@@ -291,12 +291,14 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     await wait(() => engine.phone.activeAppId === 'messages' && engine.phone.open)
   }
   assert.equal(await page.locator('.mack-chat article').count(), 1, 'one message on reopening or resuming')
-  // What the landing waits on, behind the cover: the frames drawn, and the car's reports they saw.
-  await page.evaluate(() => {
+  // What the landing waits on, behind the cover: the frames drawn, and the car's reports they saw. `slowLanding` holds every
+  // one of those frames to at least that many ms, as a machine busy with the city's tiles does.
+  await page.evaluate((slow) => {
     const log = globalThis.__landing = { frames: 0, longest: 0, reports: 0, wheeled: 0, lastReport: 0, solverWentOn: 0, over: null }
     const others = new Map()
     let was = engine.alive.riding?.state, at = engine.alive.where(engine.alive.riding)?.at, t = performance.now(), from = 0
     const tick = () => {
+      while (from && !log.over && performance.now() - t < slow);
       const now = performance.now(), car = engine.alive.riding, here = car && engine.alive.where(car)?.at
       // (The cut is the jump across town: counted from there on, until the mission is over or has given up.)
       if (!from && here && at && Math.hypot(here[0] - at[0], here[2] - at[2]) > 5000) from = now
@@ -314,7 +316,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
       if (!log.over) requestAnimationFrame(tick)
     }
     tick()
-  })
+  }, slowLanding)
   await hit('.mack-chat button')
   if (replay && !reloadInstall) {
     // Open the app as soon as the install chimes. BayOS keeps this first mount across the cut.
