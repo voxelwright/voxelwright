@@ -229,7 +229,7 @@ export const HUSK_LOAD_OVER_MS = 8
  *   `sliced` at most one slow (>= 2 ms) husk upload call (`writeBuffer`, `writeTexture`, `copyExternalImageToTexture`)
  *            lands in any single frame (sliced upload executes <= 1 slice per frame across all models).
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, decodes = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], preChaseAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, decodes = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
   const dmg = num(damaged) ?? num(load?.damaged) ?? 0
@@ -249,6 +249,19 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], calls = [], load = null, 
     return { ok: false, failures, facts }
   }
   facts.loadMs = r1(t1 - t0)
+  // Only overlapping pre-chase gaps belong here. Boot and profiler setup
+  // must never inflate the comparison p95. Keep the frame ends in order for
+  // upload bucketing, without modifying the chase arrays used by judgePlay.
+  const earlyGaps = [], earlyAt = []
+  for (let i = 1; i < preChaseAt.length; i++) {
+    const start = preChaseAt[i - 1], end = preChaseAt[i]
+    if (end > start && end > t0 && start < t1) {
+      earlyGaps.push(end - start)
+      earlyAt.push(end)
+    }
+  }
+  gaps = earlyGaps.concat(gaps)
+  gapAt = earlyAt.concat(gapAt)
   const inside = [], outside = []
   for (let i = 0; i < gaps.length; i++) {
     // A frame spans [gapAt[i] - gaps[i], gapAt[i]]: include any frame that overlaps [t0, t1), so a stalled frame
@@ -496,6 +509,17 @@ if (isMain) {
   {
     const frames = (n, ms) => Array.from({ length: n }, () => ms)
     const at = (gs, from) => { let t = from; return gs.map((g) => (t += g)) }
+    // The street pack can finish before the chase starts (#2017). Only the chase
+    // supplies the comparison frames, even if boot itself had long gaps.
+    const chase = { gaps: frames(120, 16), gapAt: at(frames(120, 16), 2000),
+      load: { startedAt: 1000, readyAt: 1040 }, cars: 13, drawn: 13 }
+    const preChaseAt = [100, 500, 992, 1008, 1024, 1040, 1056]
+    const early = judgeHuskLoad({ ...chase, preChaseAt })
+    check(early.ok && early.facts.loadFrames === 3 && early.facts.p95Ms === 16, 'smooth pre-chase mesh frames count against chase pacing')
+    const stalled = judgeHuskLoad({ ...chase, preChaseAt: [992, 1008, 1056],
+      calls: [{ call: 'queue.writeBuffer', ms: 24, at: 1036, on: 'husk-vertex' }] })
+    check(rules(stalled) === 'load,thread' && stalled.facts.loadWorstMs === 48, 'a pre-chase upload holding a frame past ready fails both rules')
+    check(rules(judgeHuskLoad(chase)) === 'evidence', 'chase frames alone cannot prove an earlier mesh load')
     const run = (mid, o = {}) => { const gaps = [...frames(200, 16.7), ...mid, ...frames(200, 16.7)]; const gapAt = at(gaps, 0); return judgeHuskLoad({ gaps, gapAt, load: { startedAt: gapAt[199], readyAt: gapAt[199 + mid.length] }, cars: 60, drawn: 60, ...o }) }
     check(run(frames(30, 17.5)).ok, 'a sliced load whose frames stay near the run\'s own passes')
     check(run([...frames(10, 16.7), 41, ...frames(19, 16.7)]).failures.map((x) => x.rule).join() === 'load', 'a load that holds one frame for 41 ms fails `load`')
