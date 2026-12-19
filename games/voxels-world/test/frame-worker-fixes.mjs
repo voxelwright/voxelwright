@@ -2078,7 +2078,7 @@ await check('D11: mover.ts catch replies ragdoll: 0 on failure and main.ts mover
   })
   try {
     w.posted.length = 0
-    w.dispatch({ ragdoll: [700, 155, 4060], age: 1 })
+    w.dispatch({ ragdoll: [700, 155, 4060, 0], age: 1 })
     assert.ok(await waitFor(() => w.posted.some((m) => m.failed)), 'ragdoll catch posted failed reply')
     const ans = w.posted.find((m) => m.failed)
     assert.equal(ans.ragdoll, 0, `failed ragdoll ask must echo ragdoll: 0 (got ${ans.ragdoll})`)

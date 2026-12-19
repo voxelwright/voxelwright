@@ -246,8 +246,11 @@ impl Bodies {
     }
 
     /// Puts a body where it was (a rewind, resumed): its place, turn, speed and spin, awake. A hold on it is let go.
-    /// Returns false if there is no such body.
+    /// Returns false if there is no such body, or if that is no place or speed for one.
     pub fn set_pose(&mut self, id: u32, pos: V, rot: Q, vel: V, spin: V) -> bool {
+        if !pos.iter().chain(&vel).chain(&spin).all(|v| v.is_finite()) {
+            return false;
+        }
         let pos = self.origin.heard(pos);
         let Some(i) = self.list.iter().position(|b| b.id == id) else { return false };
         let l = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();

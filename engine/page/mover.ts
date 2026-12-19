@@ -700,7 +700,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (action.kind === 'ragdoll' || action.kind === 'bail') {
       const b = action.kind === 'bail' ? action.value : null
       const ragdoll = b ? core.ragdoll_bail?.(b.car, ...b.off, b.yaw, ...b.push) ?? 0
-        : action.kind === 'ragdoll' ? core.ragdoll_spawn(action.value[0], action.value[1], action.value[2]) : 0
+        : action.kind === 'ragdoll' ? core.ragdoll_spawn(...action.value) : 0
       reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll })
       return
     }
