@@ -264,6 +264,8 @@ try {
       if (last.kind === 'downtown') break
       const warned = (await wheel.prompts()).findLast((p) => p.t < last.wall && /Cops closing in|Cruiser on your|Shake them off|Boxing you in/.test(p.text.join(' ')))
       check(!!warned && last.wall - warned.t >= WARN_S * 1000 && warned.t > t.stood.t - 10_000, `warned ${warned ? ((last.wall - warned.t) / 1000).toFixed(1) : 'never'} s before ("${warned?.text.join(' · ')}")`)
+      // (The car still answers for a moment while the failure is on screen: the retry first.)
+      await wait((wall) => globalThis.__seen.some((e) => e.kind === 'retry' && e.wall > wall), 20_000, last.wall)
       await recovered(['boxed', 'wreck'])
       t.after = await struck()
       check(t.after.length === 0, `no struck car is left on the ramp after the retry (${t.after.length ? t.after + ' m' : 'it was ' + t.struck.length})`)
