@@ -405,6 +405,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
 {
   const { createHuskStreet } = await import('../page/husk-street.ts')
   const { packHusk } = huskPack
+  const { readContainer, writeContainer } = await import('../sf/oracle-diff.mjs')
   const { deflateSync, crc32 } = await import('node:zlib')
   const makePng = (w, h, rgba) => {
     const chunk = (type, data) => {
@@ -453,7 +454,14 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   globalThis.GPUTextureUsage = { TEXTURE_BINDING: 1, COPY_DST: 2, RENDER_ATTACHMENT: 4 }
   globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2 }
   globalThis.createImageBitmap = async (_src, opts) => ({ width: opts?.resizeWidth ?? 16, height: opts?.resizeHeight ?? 16, close() {} })
-  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack], ['/p3.phone.bin', maskedPhonePack]])
+  const l4Raw = readContainer(smallPhonePack, huskPack.HUSK_MAGIC)
+  const { sections: _l4Meta, ...l4Head } = l4Raw.header
+  const l4OnlyPack = writeContainer(
+    huskPack.HUSK_MAGIC,
+    { ...l4Head, levels: l4Head.levels.filter((l) => l.level === 4) },
+    Object.fromEntries(Object.keys(_l4Meta).map((k) => [k, l4Raw.section(k)])),
+  )
+  const packs = new Map([['/big.bin', bigPack], ['/p1.phone.bin', smallPhonePack], ['/p2.phone.bin', glassPhonePack], ['/p3.phone.bin', maskedPhonePack], ['/l4-only.bin', l4OnlyPack]])
   globalThis.fetch = async (url) => {
     const b = packs.get(String(url))
     return b ? { ok: true, status: 200, arrayBuffer: async () => b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) } : { ok: false, status: 404 }
@@ -867,6 +875,68 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     ok('parked car at 4.2 m: fleet to HSK1 LOD1 on phone and back')
     hs3.unload()
     ok('replacing a husk model mid-upload rejects prior whenModelReady with AbortError instead of stranding it')
+
+    // 6. #1924 P9b: fleet:* -> full pack handoff waits for L3+ so street cars never flicker 3 -> 4 -> 3 on L4-only upload.
+    const d4 = makeFakeDevice()
+    const hs4 = createHuskStreet(d4, ['rove'], { variant: 'phone' })
+    hs4.preloadFleetLod2(['suv'])
+    await hs4.loadModel('rove', '/p1.phone.bin')
+    const handoffInput = {
+      ...input,
+      tubeLights: d4.createBuffer({ label: 'tubes', size: 64 }),
+      knobs: d4.createBuffer({ label: 'knobs', size: 64 }),
+      world: { globals: d4.createBuffer({ label: 'g', size: 64 }), sunMap: {}, localLights: d4.createBuffer({ label: 'll', size: 64 }) },
+    }
+    const midStreetCar = { ...carList.rove[0], key: -10, pos: [1000, 2, 0], hide: [] } // ~100 m -> ~34 px -> planned L3
+    const nearStreetCar = { ...carList.rove[0], key: -11, pos: [120, 2, 0], hide: [] } // 12 m -> ~283 px -> planned L1
+    const drawnLevelOf = (car) => {
+      const slot = hs4.hasFullPackReady('rove') ? 'rove' : huskCar.fleetLod2SlotName('suv')
+      hs4.collectAll(id => id === slot ? [car] : [], cam, 1280, 720)
+      assert.equal(hs4.stats().drawn, 1)
+      return hs4.stats().byLevel.findIndex(n => n === 1)
+    }
+    const midHistory = []
+    const nearHistory = []
+    let sawL4Only = false
+    let sawL3Ready = false
+    for (let f = 0; f < 160; f++) {
+      const ready = hs4.stats().models.rove.levelsReady
+      const full = hs4.hasFullPackReady('rove', false)
+      if (ready[4] && !ready[3]) {
+        sawL4Only = true
+        assert.equal(full, false, 'hasFullPackReady(model, false) stays false while only L4 is uploaded')
+      }
+      if (ready[3] && !ready[1]) {
+        sawL3Ready = true
+        assert.equal(full, true, 'hasFullPackReady(model, false) flips true as soon as L3 finishes uploading')
+        assert.equal(hs4.hasFullPackReady('rove', true), false, 'allLevels still waits for finer levels')
+      }
+      midHistory.push(drawnLevelOf(midStreetCar))
+      nearHistory.push(drawnLevelOf(nearStreetCar))
+      if (hs4.stats().uploadQueueBytes === 0) break
+      hs4.prepare(handoffInput)
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    assert.ok(sawL4Only, 'sliced upload exercised the L4-only intermediate state')
+    assert.ok(sawL3Ready, 'sliced upload exercised the L3-ready intermediate state')
+    assert.equal(midHistory[0], 3, 'mid-distance street car starts at L3 on preloaded fleet:*')
+    assert.equal(midHistory[midHistory.length - 1], 3, 'mid-distance street car finishes at L3 on full pack')
+    assert.ok(!midHistory.includes(4), `mid-distance street car never dips to L4 during fleet:* -> full handoff (history: ${midHistory.join('->')})`)
+    assert.ok(!nearHistory.includes(4), `nearby street car never dips to L4 during fleet:* -> full handoff (history: ${nearHistory.join('->')})`)
+    hs4.unload()
+
+    // Synthetic pack with only L4 still reports ready once L4 uploads (never hangs).
+    const d5 = makeFakeDevice()
+    const hs5 = createHuskStreet(d5, ['rove'], { variant: 'phone' })
+    await hs5.loadModel('rove', '/l4-only.bin')
+    assert.equal(hs5.hasFullPackReady('rove', false), false, 'L4-only synthetic pack starts unready before upload')
+    for (let f = 0; f < 60 && !hs5.hasFullPackReady('rove', false); f++) {
+      hs5.tickUploads(1)
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    assert.equal(hs5.hasFullPackReady('rove', false), true, 'L4-only synthetic pack falls back cleanly once L4 uploads')
+    hs5.unload()
+    ok('fleet:* -> full pack handoff waits for L3+ (zero 3 -> 4 -> 3 flicker) with safe L4-only synthetic fallback (#1924)')
   } finally {
     Object.assign(globalThis, prevGlobals)
   }
