@@ -2325,7 +2325,6 @@ impl Bodies {
             // canonical strength order.
             let now = self.solver_step;
             let mut felt = vec![false; meets.len()];
-            let mut chain_used = vec![0u64; meets.len()];
             let base_chain: Vec<u64> = meets
                 .iter()
                 .map(|m| {
@@ -2335,36 +2334,44 @@ impl Bodies {
                     self.list[m.other].live.as_ref().map_or(0, |l| l.chain_excluding(m.self_id))
                 })
                 .collect();
-            for _ in 0..meets.len().clamp(1, 16) {
-                let mut changed = false;
-                for (k, m) in meets.iter().enumerate() {
-                    let mut other_chain = base_chain[k];
-                    if m.from_vehicle {
-                        for (j, peer) in meets.iter().enumerate() {
-                            if felt[j]
-                                && peer.self_id == m.from
-                                && peer.from_vehicle
-                                && peer.from != m.self_id
-                                && peer.took >= CHAIN_MIN
-                            {
-                                other_chain = other_chain.max(now);
-                                break;
-                            }
+            let same_step_chain = |k: usize, felt: &[bool]| -> u64 {
+                let m = &meets[k];
+                let mut other_chain = base_chain[k];
+                if m.from_vehicle {
+                    for (j, peer) in meets.iter().enumerate() {
+                        if felt[j]
+                            && peer.self_id == m.from
+                            && peer.from_vehicle
+                            && peer.from != m.self_id
+                            && peer.took >= CHAIN_MIN
+                        {
+                            other_chain = other_chain.max(now);
+                            break;
                         }
                     }
-                    chain_used[k] = other_chain;
-                    if !felt[k] {
-                        let live = self.list[m.body].live.as_ref().expect("rides meet has live");
-                        if !Self::blow_again(live, now, m.took, m.from, m.from_vehicle, other_chain, m.way, m.on) {
-                            felt[k] = true;
-                            changed = true;
-                        }
+                }
+                other_chain
+            };
+            // Monotone fixed point on `{false, true}^N`: each pass flips at least one entry or exits, so it always
+            // converges in at most `meets.len()` passes to the unique order-independent least fixed point.
+            for _ in 0..meets.len().max(1) {
+                let mut changed = false;
+                for (k, m) in meets.iter().enumerate() {
+                    if felt[k] {
+                        continue;
+                    }
+                    let other_chain = same_step_chain(k, &felt);
+                    let live = self.list[m.body].live.as_ref().expect("rides meet has live");
+                    if !Self::blow_again(live, now, m.took, m.from, m.from_vehicle, other_chain, m.way, m.on) {
+                        felt[k] = true;
+                        changed = true;
                     }
                 }
                 if !changed {
                     break;
                 }
             }
+            let chain_used: Vec<u64> = (0..meets.len()).map(|k| same_step_chain(k, &felt)).collect();
             for (k, m) in meets.iter().enumerate() {
                 if !felt[k] {
                     if let Some(fi) = m.found {
