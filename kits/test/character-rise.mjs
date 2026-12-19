@@ -151,7 +151,7 @@ if (process.argv.includes('--trace')) {
 const show = (r) => `${r.name.padEnd(22)} ${r.on.padEnd(6)} floats ${r.float.toFixed(2)}  sinks ${r.sunk.toFixed(2)}  hips ${r.hips.toFixed(0)}/s  head ${r.head.toFixed(0)}/s  hands ${r.hand.toFixed(0)}/s  letting go: hips ${r.lastHips.toFixed(2)} feet ${r.lastFeet.toFixed(2)} head up ${r.up.toFixed(0)}/s  pop ${r.pop.toFixed(2)}  turns ${r.turn.toFixed(1)}/s  legs ${r.legs.toFixed(2)}`
 /** What nobody should see (cells, 10 cm): the whole body off the ground or a limb in it, a part that jumps, a slide or a spin as the rise lets go, or
  * somebody who springs out of a crouch faster than legs put them there (2 m/s). */
-const MOST = { float: 0.5, sunk: 0.5, hips: 60, head: 75, hand: 150, lastHips: 2, lastFeet: 1.5, up: 20, pop: 0.5, turn: 7.1, legs: 0.3 }
+const MOST = { float: 0.5, sunk: 0.5, hips: 60, head: 75, hand: 150, lastHips: 2, lastFeet: 1.5, up: 20, pop: 0.4, turn: 7.1, legs: 0.3 }
 const holds = (rows, what) => {
   for (const [k, most] of Object.entries(MOST)) {
     const worst = rows.reduce((a, b) => (b[k] > a[k] ? b : a))

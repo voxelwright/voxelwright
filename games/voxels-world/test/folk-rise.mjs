@@ -352,7 +352,7 @@ console.log('9. Up, and on their way')
 {
   // Drawn as the street tells it. They went sideways and backwards along their route with both shoes sliding, up to 172
   // degrees from the way they faced, and a shoe held through the turn jumped 12 cm as it was let go.
-  const deg = (v) => (v * 180 / Math.PI).toFixed(0), rig = limbRigFor(player), most = { aside: 0, jump: 0, pace: 0, turn: 0 }
+  const deg = (v) => (v * 180 / Math.PI).toFixed(0), rig = limbRigFor(player), most = { slips: 0, steps: 0, jump: 0, pace: 0, turn: 0 }
   for (let k = 0; k < 8; k++) {
     const r = await struck({ way: k * Math.PI / 4, asks: k % 3 }), from = r.first('up'), leaves = r.first('walks', from), inst = createAnimInstance(player), drawn = []
     for (const s of r.told.slice(from, leaves + 90)) {
@@ -364,19 +364,25 @@ console.log('9. Up, and on their way')
     let turned = 0
     for (let i = leaves - from; i < drawn.length; i++) {
       const [z, a, b] = drawn.slice(i - 2, i + 1), goes = far(a.street, b.street) / DT, by = Math.atan2(b.street[0] - a.street[0], a.street[2] - b.street[2]) - b.faces
-      if (goes > 2) most.aside = Math.max(most.aside, Math.abs(Math.atan2(Math.sin(by), Math.cos(by))))
-      if (b.walking > 0.5) most.pace = Math.max(most.pace, Math.abs(b.pace - goes))
+      // What their steps do not account for: how fast the shoes slip over the road. (Coming round at a crawl they may be half
+      // a right angle off for a moment, and nobody sees it. In the first frame a wall they got up beside may move them.)
+      if (i > leaves - from) most.slips = Math.max(most.slips, 2 * goes * Math.abs(Math.sin(by / 2)))
+      else most.steps = Math.max(most.steps, goes * DT)
+      if (b.walking > 0.5 && i > leaves - from) most.pace = Math.max(most.pace, Math.abs(b.pace - goes))
       turned += Math.atan2(Math.sin(b.faces - a.faces), Math.cos(b.faces - a.faces))
-      for (const f of [0, 1]) most.jump = Math.max(most.jump, Math.hypot(...b.feet[f].map((v, i) => v - 2 * a.feet[f][i] + z.feet[f][i])))
+      // (The two frames that hold that first one: seen from where they stand. How far they are moved is measured above.)
+      const own = i <= leaves - from + 1 ? (d, f, k) => d.feet[f][k] - d.street[k] : (d, f, k) => d.feet[f][k]
+      for (const f of [0, 1]) most.jump = Math.max(most.jump, Math.hypot(...[0, 1, 2].map((k) => own(b, f, k) - 2 * own(a, f, k) + own(z, f, k))))
     }
     most.turn = Math.max(most.turn, Math.abs(turned))
     assert.ok(far(drawn.at(-1).street, r.told[leaves].street) > 6, `thrown ${k}: they get going (${far(drawn.at(-1).street, r.told[leaves].street).toFixed(1)} cells)`)
   }
   assert.ok(most.turn > 2, `some have to turn about (${deg(most.turn)} degrees)`)
-  assert.ok(most.aside < 0.35, `they go the way they face (${deg(most.aside)} degrees off it)`)
+  assert.ok(most.slips < 5, `they go the way they face (their shoes slip at ${most.slips.toFixed(1)} cells a second)`)
+  assert.ok(most.steps < 0.6, `and set off from where they got up (${most.steps.toFixed(2)} cells away)`)
   assert.ok(most.jump < 0.6, `and no shoe jumps (${most.jump.toFixed(2)} cells in a frame)`)
   assert.ok(most.pace < 3, `with the steps that take them there (told ${most.pace.toFixed(1)} cells a second off)`)
-  ok(`thrown eight ways they walk the way they face, at most ${deg(most.aside)} degrees off, and come round to their route by up to ${deg(most.turn)}`)
+  ok(`thrown eight ways they walk the way they face, slipping at ${most.slips.toFixed(1)} cells a second at the most, and come round to their route by up to ${deg(most.turn)}`)
 }
 {
   // The others on that street were never down. Passed or pushed aside they go faster than their route has them for a

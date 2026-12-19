@@ -333,6 +333,8 @@ export interface CharacterAnimInstance {
   basePlanRate: number
   /** Whether the actor was seated in a car on the previous frame (forces full LOD eval on seat entry/exit). */
   wasInCar: boolean
+  /** Getting up after a fall: how far the body was last moved onto what carries it, and when (seconds into the rise). */
+  letDown: { since: number; dy: number }
   /** Whether the last full frame used the relaxed sidearm-carry hand frame (reused on root-only updates). */
   lastSidearmCarry: boolean
   /** Last sampled per-foot ground deltas and fitted target ankle heights (model cells) for LOD & post-inertialization floor checks. */
@@ -486,6 +488,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     lodTier: 0,
     basePlanRate: 1,
     wasInCar: false,
+    letDown: { since: Infinity, dy: 0 },
     lastSidearmCarry: false,
     lastFootSampleL: 0,
     lastFootSampleR: 0,
@@ -2229,6 +2232,9 @@ function sampleSkinFloor(inst: CharacterAnimInstance, feetOnly: boolean, gx = 0,
 /** Where the knees of someone lying are kept over the floor (model cells). */
 const KNEE_OFF_FLOOR = 0.8
 
+/** How fast somebody getting up is let down onto what carries them next (model cells a second). */
+const LET_DOWN = 14
+
 /** How the ground somebody gets up off climbs along their own x and z: they lie along it and stand up out of it. */
 const climbs = new Float64Array(2)
 function climbOf(inst: CharacterAnimInstance, lie: readonly [number, number, number, number] | undefined): void {
@@ -2294,7 +2300,14 @@ function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTak
   if (!Number.isFinite(low[0])) return
   const settle = 1 - smoothstep01((phase - take.lifts) / 0.14)
   const most = since < Infinity ? 1 + 3 * brought : 1
-  const dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle * out
+  let dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle * out
+  // A leg that is still on its way up through the road holds the body until it is out, and then nothing does: let down at
+  // once, the hips fell 9 cm in two frames.
+  if (since < Infinity) {
+    const was = inst.letDown, past = since - was.since
+    if (past > 0 && past < 0.1) dy = Math.max(dy, was.dy - LET_DOWN * past)
+    was.since = since; was.dy = dy
+  }
   translateNodeModel(asset, w, localT, rig.hips, 0, dy, 0)
   // The hands take the weight first and lift last. Solve against the
   // previous shoulder positions before moving the whole hierarchy.

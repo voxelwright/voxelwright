@@ -205,7 +205,16 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   )
 
   // Follow-up shot 2 hits the already-fallen ragdoll, pushes it along +X, and escalates to KO.
-  const xBeforeFollowUp = lyingPose.pelvisPos[0]
+  // (Once it lies still: a body that still rolls over its own hip goes as far by itself as the shot pushes it.)
+  let xBeforeFollowUp = lyingPose.pelvisPos[0], still = 0
+  for (let i = 0; i < 120 && still < 12; i++) {
+    simMs += 1000 / 60
+    ctrl.ingestPoses(advanceAndReadPoses(core, 1 / 60))
+    const x = ctrl.poseFor(npcDown).pelvisPos[0]
+    still = Math.abs(x - xBeforeFollowUp) < 0.005 ? still + 1 : 0
+    xBeforeFollowUp = x
+  }
+  check(still >= 12, 'the body comes to rest before the second shot')
   const chest2 = resolveShotImpact(downedHit.bone, [1, 0, 0], 'rifle', {
     caliber: 1,
     alreadyDowned: true,
