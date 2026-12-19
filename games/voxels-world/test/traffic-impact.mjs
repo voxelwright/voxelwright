@@ -38,7 +38,8 @@ const crossings = {
 }
 
 // `felt` is the Race Tuner's `crashFeel`: 0 tells a crash ahead, by how fast the two close.
-async function replay(hz, scene, scrape, fifo = false, felt = 1) {
+// `during` may step in before each tick.
+async function replay(hz, scene, scrape, fifo = false, felt = 1, during) {
   const pendingKicks = []
   const crossing = crossings[scene]
   const flushKicks = () => {
@@ -153,6 +154,7 @@ async function replay(hz, scene, scrape, fifo = false, felt = 1) {
   let overlap = 0, heldPose = false
   let dz = 0, minZ = 0, maxExtra = 0, priorVz = motion[2]
   for (tick = 1; tick <= (scrape ? 240 : chain ? 78 : 104); tick++) {
+    during?.({ tick, asked, core, alive, rider, tc, spawn, vehicles, impacts })
     const last = rider.at
     // The recorded approach releases steering by 533.187 s. Sustained scrapes hold the input.
     core.living_drive(rider.id, scrape?.throttle ?? 1, scrape?.turn ?? (!chain && !crossing && tick <= 24 ? -1 : 0), 0, 0, 0)
@@ -209,7 +211,7 @@ async function replay(hz, scene, scrape, fifo = false, felt = 1) {
     }
     priorVz = stepZ / h
   }
-  return { overlap, dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, asked, costs, speed: rider.state.horizontalSpeed }
+  return { overlap, dz, minZ, maxExtra, kicks, hits, crashes, impacts, closing, asked, costs, shocks: tc.crashShocks.length, counted: tc.crashCountStat, speed: rider.state.horizontalSpeed }
 }
 
 // One blow throws the car back. What comes after only holds the two apart: no faster than they close, and one cell of
@@ -284,6 +286,33 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
   // The tuner's old way, to compare: told and charged before the two have touched.
   const run = await replay(60, 'wake', undefined, false, 0)
   assert.ok(run.crashes[0][0] < run.impacts[0][0] && run.costs.length === 1, 'the old answers come ahead of the crash')
+}
+{
+  // It turns away once the taxi has been asked to wake: they never meet, and nobody is told of a crash or runs from one.
+  const away = ({ tick, asked, core, rider }) => { if (tick === asked + 1) core.living_kick(rider.id, -600, 0, 120) }
+  const run = await replay(60, 'wake', undefined, false, 1, away)
+  assert.ok(run.impacts.length + run.crashes.length + run.costs.length + run.shocks + run.counted === 0, `a crash that did not happen (${[run.impacts.length, run.crashes.length, run.costs.length, run.shocks, run.counted]})`)
+  // The driver gets out just before they touch: a crash, and people run, but it is nobody's.
+  for (const leaves of [12, 13]) {
+    const out = await replay(60, 'wake', undefined, false, 1, ({ tick, alive }) => { if (tick === leaves) alive.riding = null })
+    assert.ok(out.impacts[0]?.[0] === 13 && out.crashes.length === 0 && out.shocks === 1, `a car with nobody in it commits no crime (${[out.impacts.length, out.crashes.length, out.shocks]}, left in ${leaves}, met in ${out.impacts[0]?.[0] ?? '-'})`)
+  }
+  // Another car, thrown, runs into the taxi from behind before it has woken, a little before the rider or a little after, and
+  // is the one that woke it or not. The rider pays for their own crash, once, when it is their turn.
+  for (const [far, first] of [[130, 'the other'], [190, 'the rider']]) {
+    const third = ({ tick, core, tc, spawn, vehicles }) => {
+      if (tick !== 1) return
+      const c = vehicles.alloc({ id: 90, model: parked, x: x + far, y: road, z, heading: Math.PI, v: 0, paint: -1, kind: 'parked', lifecycle: { kind: 'driving', queued: false, blockedByObstruction: false } })
+      const thing = spawn({ ...parked, low: [x + far - parked.long / 2, road + 2, z - parked.wide / 2], cells: unrun(parked.body.runs, parked.size.reduce((a, b) => a * b), parked.body.palette) })
+      c.lifecycle = { kind: 'thrown', thing, crashedAt: 0 }
+      tc.living.add(c)
+      core.living_kick(thing.id, -300, 0, 0)
+    }
+    const run = await replay(60, 'stall', undefined, false, 1, third), stops = (mine) => run.kicks.filter(([, id]) => (id === 1) === mine).map(([tick]) => tick)
+    const rider = stops(true)[0], other = stops(false)[0], seen = JSON.stringify({ rider, other, costs: run.costs, crashes: run.crashes, shocks: run.shocks, asked: run.asked })
+    assert.ok(rider && other && (other < rider) === (first === 'the other'), `${first} is stopped by it first: ${seen}`)
+    assert.ok(run.costs.length === 1 && run.costs[0][0] === rider && run.crashes.length === 1 && run.crashes[0][0] === rider && run.crashes[0][1] === 1, `the rider is charged once, when it is their turn: ${seen}`)
+  }
 }
 const offsets = results.map(({ street }) => street.dz)
 // (A slower page finds the bus up to one of its frames later.)

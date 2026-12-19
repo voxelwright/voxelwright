@@ -971,6 +971,8 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
   }
   let shiftStartedPlayMs = 0
   let lastImpactAt = -1000
+  /** The last crash that came as an event, of which the solver knows nothing: when, and how hard. */
+  let lastEvent = { at: -1000, speed: 0 }
   let nearbyStore: StorePlaceMeta | null = null
   const HANGOUT_COOLDOWN_MS = 60_000
   const hangoutPaidThisShift = new Set<string>()
@@ -2122,6 +2124,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
     if (speedCells < 14) return
     if (playMs - lastImpactAt < 350) return
     lastImpactAt = playMs
+    lastEvent = { at: playMs, speed: speedCells }
     const report = cargo.applyImpact({ localFwd: 0.9, localRight: (rand() - 0.5) * 0.6, localUp: 0, speedCells })
     handleImpactReport(report)
   }
@@ -2471,10 +2474,12 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
           // Normal suspension travel reaches the box from below, even
           // when it was the front corner that touched down first.
           const road = !!(s.flags & STRUCK_ROAD_LOAD), tune = opts.alive.tune
-          // A crash shakes the food by what it took of the car (#2017). The core says which are more of the same one; by
-          // how fast two close nobody does, so there, and on the road, what comes soon after is let go.
-          const told = !road && tune.crashFeel >= 0.5, speedCells = road ? s.speed : crashOn(s, rThing.id, tune)
+          // A crash shakes the food by what it took of the car (#2017). The core says which are more of the same one. By how
+          // fast two close nobody does, nor does an old server (it tells no `way`), so there, and on the road, what comes
+          // soon after is let go. So is what the solver makes of a car that the street already stopped this one with.
+          const told = !road && tune.crashFeel >= 0.5 && s.way.some((v) => v !== 0), speedCells = road ? s.speed : crashOn(s, rThing.id, tune)
           if (speedCells < 18 || (!told && playMs - lastImpactAt < 350)) continue
+          if (playMs - lastEvent.at < 350 && speedCells <= lastEvent.speed) continue
           lastImpactAt = playMs
           let localFwd = 0.6, localRight = 0, localUp = 0
           if (w) {
@@ -2946,6 +2951,7 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
       hangoutPaidThisShift.clear()
       hangoutCooldownUntil.clear()
       lastImpactAt = -1000
+      lastEvent = { at: -1000, speed: 0 }
       lastStruck = opts.alive.struck[opts.alive.struck.length - 1] ?? null
       syncGpsFromStops()
       opts.phone.dismissNotification?.()

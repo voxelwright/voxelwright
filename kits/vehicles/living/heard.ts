@@ -653,11 +653,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       // fast the two were closing, for every meeting told, as before.
       const felt = ls.tune.crashFeel >= 0.5
       let blow: Struck | null = null, took = BLOW_FROM
-      const answerCrash = (s: Struck, hit: number, push?: readonly [number, number]) => {
+      // (`all` is how hard the whole of it was: a pulse takes the place of the one before, where shakes and sparks add up.)
+      const answerCrash = (s: Struck, hit: number, push?: readonly [number, number], all = hit) => {
         ls.cam.shake(hit * 0.032)
         if (ls.inside) ls.cabin.jolt('hit', hit, push)
         ls.o.fx?.sparks(s.at, hit)
-        ls.o.input.pulse?.('crash', hit)
+        ls.o.input.pulse?.('crash', all)
       }
       for (const s of told.struck) {
         ls.struck.push(s)
@@ -678,7 +679,14 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       }
       if (blow && ls.riding) {
         const rot = told.moves.find((m) => m.id === ls.riding!.id)?.rot ?? ls.where(ls.riding)?.rot
-        answerCrash(blow, blowForce(took), rot && pushOn(blow, ls.riding.id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])))
+        // A crash may load up over some steps, a bumper first and then the car behind it. Within five frames of the first
+        // of it a harder one raises the answer to what it should be, and is no second one.
+        const id = ls.riding.id, other = blow.a === id ? blow.b : blow.a, hit = blowForce(took), last = ls.crashed
+        const before = last && last.id === id && last.other === other && ls.frameCount - last.frame <= 5 ? last.hit : 0
+        if (hit > before) {
+          answerCrash(blow, hit - before, rot && pushOn(blow, id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])), hit)
+          ls.crashed = { id, other, frame: before ? last!.frame : ls.frameCount, hit }
+        }
       }
       if (hardest) for (const [thing, s] of hardest) {
         const cracked = Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0]))

@@ -203,6 +203,7 @@ console.log('1. Delivery onCrashEvent: ridden filter and cells/s scale (#411 ite
 console.log('1b. A crash shakes the food by what it took of the car, once (#2017)')
 {
   // Each record is [frame, closing speed, what the car lost, more flags]. How hard each blow that reached the food was.
+  // (More flags `'old'`: told by a server from before, with no way. `'event'`: not by the solver, but by the street that stopped it.)
   const reached = (records, crashFeel = 1) => {
     const struck = [], { ctrl } = makeDeliveryHarness({ riding: makeScooter(7), struck, crashFeel }), blows = []
     ctrl.startShift()
@@ -213,7 +214,10 @@ console.log('1b. A crash shakes the food by what it took of the car, once (#2017
     const apply = ctrl.cargo.applyImpact.bind(ctrl.cargo)
     ctrl.cargo.applyImpact = (blow) => { blows.push(blow.localUp === -1 ? `road ${blow.speedCells}` : blow.speedCells); return apply(blow) }
     for (let i = 0; i < 40; i++) {
-      for (const [at, speed, took, more = 0] of records) if (at === i - 5) struck.push({ a: 7, b: 0, speed, at: [510, 10, 500], flags: 1 | more, took: [took, 0], way: [-1, 0, 0] })
+      for (const [at, speed, took, more = 0] of records) if (at === i - 5) {
+        if (more === 'event') window.dispatchEvent(new CustomEvent('voxelwright:crash', { detail: { speed, ridden: true, thingId: 7 } }))
+        else struck.push({ a: 7, b: 0, speed, at: [510, 10, 500], flags: 1 | (more === 'old' ? 0 : more), took: [more === 'old' ? speed : took, 0], way: more === 'old' ? [0, 0, 0] : [-1, 0, 0] })
+      }
       ctrl.frame(1 / 60, i / 60)
     }
     ctrl.destroy()
@@ -224,6 +228,8 @@ console.log('1b. A crash shakes the food by what it took of the car, once (#2017
   ok(reached([[0, 250, 12]], 0) === '250', 'where the old answers took that for a wall')
   ok(reached([[0, 250, 240], [1, 120, 90, AGAIN], [12, 80, 60, AGAIN]]) === '240', 'what comes of the same crash after does not shake it again')
   ok(reached([[0, 250, 100], [10, 180, 139]]) === '100,139', 'the wall behind the car it clipped does')
+  ok(reached([[0, 90, 0, 'old'], [1, 60, 0, 'old']]) === '90', 'an old server marks no repeats, so what comes soon after is let go, as before')
+  ok(reached([[0, 262, 0, 'event'], [6, 60, 48]]) === '262' && reached([[0, 60, 0, 'event'], [6, 250, 200]]) === '60,200', 'a car the street stopped it with is not charged again by the solver, and a harder wall after is')
   ok([0, 1].every((felt) => reached([[0, 90, 0, ROAD], [5, 80, 0, ROAD]], felt) === 'road 90'), 'a hard landing reaches it from below, once, as before')
 }
 

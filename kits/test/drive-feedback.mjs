@@ -119,7 +119,7 @@ const CRASHES = {
   'rubbing along a wall': { boxes: [...WIDE_PAD, [1800, 8000, PAD_Y, PAD_Y + 30, Z + wide + 6, Z + wide + 16, 2]], script: [[8, ['KeyW', 'KeyD']], [150, ['KeyW']]] },
 }
 // Two things met one after the other, each a crash of its own, and one met in two steps of the solver, which is one.
-const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 8)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 6, 2]] } }
+const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car met softly, then hard': { cars: [parked(X + 44)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 8)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 6, 2]] } }
 Object.assign(CRASHES, CLIPPED)
 const crash = (name, felt, car = loadCar('saloon')) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt })
 /** The crashes a driver was told of: rumble, sparks and bangs, each [frame, how hard]. */
@@ -282,6 +282,13 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   const hill = [await play(saloon, { ...DRIVES.hill, felt: 0 }), await play(saloon, DRIVES.hill)].map((r) => answers(r.rows).pulses)
   check(hill[1].length <= 1 && hill[0].length > hill[1].length, `a landing is not a string of crashes (${hill[1].length}, before ${hill[0].length})`)
 
+  {
+    // It loads up over two frames. The second raises the answer to the whole of it: the shake and the sparks add up to one crash.
+    const run = told['a car met softly, then hard'].now, first = run.pulses[0][0], soon = (list) => list.filter(([i]) => i <= first + 5)
+    const pulses = soon(run.pulses), sparks = soon(run.sparks), bangs = soon(run.bangs), all = hardest(pulses), sum = sparks.reduce((n, [, hard]) => n + hard, 0)
+    check(pulses.length === 2 && pulses[1][0] - pulses[0][0] <= 2 && pulses[0][1] < 0.5 * all && all > 0.5 && Math.abs(sum - all) < 1e-6, `a crash that loads up over two frames is raised to the whole of it, and no second one (${pulses.map(([i, hard]) => `${hard.toFixed(2)} in frame ${i}`).join(', ')}, sparks and shake ${sum.toFixed(2)} in all)`)
+    check(bangs.length === 2 && bangs[1][0] - bangs[0][0] <= 2 && bangs[0][1] < 0.6 * bangs[1][1], 'and its two bangs, a frame apart, are one to the ear')
+  }
   const twice = told['a car met in two steps'], both = told['a car clipped, then the wall behind it']
   check(twice.now.pulses.length === 1 && twice.now.bangs.length === 1, `a car met in two steps of the solver is one jolt and one bang (${twice.now.pulses.length} and ${twice.now.bangs.length})`)
   const hard2 = both.now.pulses.filter(([, hard]) => hard > 0.5)
