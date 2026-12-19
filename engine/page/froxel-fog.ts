@@ -168,7 +168,7 @@ struct InjectUniforms {
   oroTerrain: vec4f,
   // 27: xyz=coastalAdvectOrigin ((eye - coastalWind * time) * ridgeScale, f64), w=windShear
   oroAdvect: vec4f,
-  // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), zw=pad
+  // 28: x=wake history alpha (dt-normalized), y=bankBreakup (0..1, Style C broken fog banks), z=ambientNearDist (cells; 0=use nearDist), w=pad
   timing: vec4f,
   // 29: x=rainCurtainStrength (0..1), y=nightUrbanDome (0..1, 0 in daylight), z=neonBleedGain (0..2), w=coastalDriftAmp (0..1) (#1568)
   coastalAtmo: vec4f,
@@ -397,6 +397,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   var wakeRimBoost = 0.0;
   var wakeScatterBoost = 0.0;
   var driftSmokeSigmaT = 0.0;
+  var driftSmokeMask = 0.0;
   var wispWarp = vec3f(0.0);
   let wakeCount = min(wakes.info.x, ${MAX_FROXEL_WAKES}u);
   for (var wi = 0u; wi < wakeCount; wi++) {
@@ -418,9 +419,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     }
     let coreMask = 1.0 - smoothstep(0.12, 0.92, uNorm);
     if (w.extra.x >= 2.5) {
-      // Kind 3 ('smoke'): additive volumetric drift-smoke plume lit from inside by nearby taillights & streetlamps (#1567).
+      // Kind 3 ('smoke'): additive volumetric drift-smoke plume lit from inside by nearby taillights & streetlamps (#1567, #2095).
       let billow = 0.62 + 0.38 * sin(w.params.z + along * 0.14 + radLen * 0.22);
-      driftSmokeSigmaT += coreMask * clamp(w.params.x, 0.0, 1.0) * 0.032 * billow * wt;
+      let smokeW = coreMask * clamp(w.params.x, 0.0, 1.0) * billow * wt;
+      driftSmokeSigmaT += smokeW * 0.036;
+      driftSmokeMask = min(1.0, driftSmokeMask + smokeW * 1.45);
       wakeScatterBoost += coreMask * w.extra.y * wt;
       wakeRimBoost += coreMask * 0.25 * wt;
     } else {
@@ -523,13 +526,23 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   if (sigmaT > 0.0) {
     sigmaT = sigmaT * wakeCarve + (hDens + u.depthBase.w) * wakeRimBoost * 0.45;
   }
+  let ambNear = u.timing.z;
+  if (ambNear > nearDist + 1.0 && sigmaT > 0.0) {
+    // Keep foreground hero vehicle razor-crisp in atmospheric fog while allowing near-field
+    // drift-smoke & night-rain scattering inside the chase-camera range (#2095).
+    let nearRainMist = clamp(u.coastalAtmo.x, 0.0, 1.0) * clamp(max(u.coastalAtmo.z, u.coastalAtmo.y), 0.0, 1.0);
+    let ambFade = smoothstep(ambNear - 20.0, ambNear + 25.0, dSample);
+    sigmaT *= max(ambFade, nearRainMist * 0.22);
+  }
   sigmaT = sigmaT * max(u.fwdScale.w, 0.0) + driftSmokeSigmaT + rainCurtainSigma;
 
   // 2. In-scattering from directional sun/moon, ambient sky/city glow, and local volumetric lights.
   var inScatter = vec3f(0.0);
   if (sigmaT > 1e-6) {
     let albedo = u.albedoNoise.xyz;
-    var lightAccum = vec3f(0.0);
+    var envLightAccum = vec3f(0.0);
+    var localLightAccum = vec3f(0.0);
+    var crimsonLightAccum = vec3f(0.0);
 
     // Directional sun/moon with Henyey-Greenstein phase and optional shadow/visibility map.
     let sunBaseVis = u.sunColVis.w;
@@ -590,12 +603,12 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
       let cosSun = dot(rd, u.sunDirG.xyz);
       let sunPhase = dualPhase(cosSun, u.sunDirG.w);
-      lightAccum += u.sunColVis.xyz * (sunVis * sunPhase);
+      envLightAccum += u.sunColVis.xyz * (sunVis * sunPhase);
     }
 
     // Ambient sky overhead + warm city/ground under-glow + night urban light-pollution dome (#1568).
     let amb = mix(u.ambGroundBias.xyz, u.ambSkyMode.xyz, clamp(crestFactor, 0.0, 1.0));
-    lightAccum += amb * INV_4PI;
+    envLightAccum += amb * INV_4PI;
     if (u.coastalAtmo.y > 0.001) {
       let elev = clamp(rd.y, -0.05, 1.0);
       let horizonBand = exp(-max(elev, 0.0) * 5.2) * smoothstep(-0.08, 0.06, elev);
@@ -603,11 +616,16 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       let warmDome = vec3f(0.36, 0.21, 0.11);
       let civicCyan = vec3f(0.09, 0.17, 0.26);
       let domeRgb = mix(warmDome, civicCyan, smoothstep(0.06, 0.34, elev));
-      lightAccum += domeRgb * (u.coastalAtmo.y * horizonBand * distWeight * 0.52);
+      envLightAccum += domeRgb * (u.coastalAtmo.y * horizonBand * distWeight * 0.52);
     }
 
     // Local point & spot lights (car headlights, SF street lamps, neon signs, taillights, fires).
     let neonGain = u.coastalAtmo.z;
+    let nightVolWeight = clamp(max(neonGain, u.coastalAtmo.y), 0.0, 1.5);
+    let rainStr = clamp(u.coastalAtmo.x, 0.0, 1.0);
+    let rainCurtainHit = clamp(rainCurtainSigma * 260.0, 0.0, 1.0);
+    // Rain-mist & rain-curtain scattering factor (zero when rainCurtains == 0 so daytime/clear fog is unchanged, #2095).
+    let rainMist = max(rainCurtainHit, rainStr * (0.45 + 0.55 * (1.0 - smoothstep(180.0, 900.0, dSample))));
     let lightCount = min(lights.info.x, ${MAX_FROXEL_LIGHTS}u);
     for (var i = 0u; i < lightCount; i++) {
       let l = lights.items[i];
@@ -632,19 +650,61 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         }
       }
 
-      // Coloured neon & taillight fog bleed (#1568): saturated red/cyan/amber lights gain a velvety chromatic halo.
+      // Coloured neon, crimson taillight/brake & crisp twin headlight volumetric scattering (#1568, #2095).
       let cMax = max(l.colSpot.r, max(l.colSpot.g, l.colSpot.b));
       let cMin = min(l.colSpot.r, min(l.colSpot.g, l.colSpot.b));
       let sat = select(0.0, (cMax - cMin) / cMax, cMax > 1e-4);
+      let gbMax = max(l.colSpot.g, l.colSpot.b);
+      let isCrimson = smoothstep(0.55, 0.88, sat) * smoothstep(2.6, 5.0, l.colSpot.r / max(gbMax, 1e-4));
+      let isHeadlight = select(0.0, 1.0, l.dirCone.w > 0.25 && l.params.y >= 0.62) * (1.0 - smoothstep(0.30, 0.55, sat));
       let bleedBoost = 1.0 + sat * sat * neonGain * (0.45 + 0.55 * (1.0 - rNorm));
 
       // Incoming photon direction is lightToFroxel; scattered direction to eye is -rd.
       let cosLight = dot(lightToFroxel, -rd);
-      let lPhase = dualPhase(cosLight, l.params.y);
-      lightAccum += l.colSpot.xyz * (falloff * cone * lPhase * l.params.z * bleedBoost);
+      var lPhase = dualPhase(cosLight, l.params.y);
+      if (driftSmokeMask > 0.001) {
+        // Multiple-scattering isotropic fill inside dense kind==3 tire smoke so plumes glow from within at any view angle.
+        lPhase = mix(lPhase, max(lPhase, 0.32), driftSmokeMask * 0.85);
+      }
+      if (isHeadlight > 0.01 && rainMist > 0.001) {
+        // Falling raindrops backscatter player-forward twin headlight cones so beams cut crisply through rain curtains.
+        lPhase += isHeadlight * rainMist * (0.045 + 0.075 * nightVolWeight);
+      }
+
+      // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095).
+      // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
+      let nightScale = clamp(nightVolWeight, 0.0, 1.0);
+      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (4.5 + 7.5 * nightVolWeight) + rainMist * (1.80 + 3.20 * nightVolWeight));
+      let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.50 + 0.90 * nightVolWeight));
+      let mediumBoost = 1.0 + crimsonMedium + headMedium;
+
+      var emitCol = l.colSpot.xyz;
+      if (isCrimson > 0.01 && nightScale > 0.001 && (driftSmokeMask > 0.001 || rainMist > 0.001)) {
+        // Preserve deep saturated crimson chromaticity inside night smoke/rain (suppress G/B lift so tonemapping never washes to pink/white).
+        let chromaLock = isCrimson * nightScale * clamp(max(driftSmokeMask, rainMist * 0.75), 0.0, 1.0);
+        emitCol = vec3f(emitCol.r, emitCol.g * mix(1.0, 0.35, chromaLock), emitCol.b * mix(1.0, 0.25, chromaLock));
+      }
+
+      let lightContrib = emitCol * (falloff * cone * lPhase * l.params.z * bleedBoost * mediumBoost);
+      if (isCrimson > 0.01) {
+        crimsonLightAccum += lightContrib;
+      } else {
+        localLightAccum += lightContrib;
+      }
     }
 
-    inScatter = albedo * lightAccum * sigmaT * (1.0 + wakeScatterBoost * 0.65);
+    // Inside kind==3 drift smoke, keep ambient sky scatter modest so tire smoke absorbs crimson brake glow without turning milky/pink.
+    let envWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.20, driftSmokeMask > 0.001);
+    let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
+    let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
+    let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
+    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 1.6 -> ceiling ~4.2 m^-1) keeps intense braking ruby-crimson.
+    let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
+    var crScale = 1.0;
+    if (crPeak > 1.6) {
+      crScale = (1.6 + 2.6 * (1.0 - exp(-(crPeak - 1.6) * 0.45))) / crPeak;
+    }
+    inScatter = albedo * (envLightAccum * envWakeBoost + localLightAccum * localWakeBoost) * sigmaT + rawCrimsonScatter * crScale;
   }
 
   var result = vec4f(inScatter, sigmaT);
@@ -664,7 +724,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         let prevVal = textureSampleLevel(prevScatter, linearSamp, vec3f(prevUv, prevW), 0.0);
         // Clamp to non-negative finite values before EMA blending; respond faster inside dynamic wake tunnels.
         let safePrev = max(prevVal, vec4f(0.0));
-        let wakeAlphaBoost = select(0.0, u.timing.x, wakeCarve < 0.96 || wakeRimBoost > 0.04);
+        let wakeAlphaBoost = select(0.0, u.timing.x, wakeCarve < 0.96 || wakeRimBoost > 0.04 || driftSmokeMask > 0.02);
         let effAlpha = clamp(max(u.temporal.x, wakeAlphaBoost), 0.01, 1.0);
         result = mix(safePrev, result, effAlpha);
       }
@@ -1026,6 +1086,8 @@ export interface FroxelFogUpdateParams {
   aspect: number
   time?: number
   nearDist?: number
+  /** Distance (cells) where ambient base/height fog fades in (`0` = start at `nearDist`); lets near-field drift smoke sit inside the volume while keeping the hero car haze-free (#2095). */
+  ambientNearDist?: number
   maxDist?: number
   /** Uniform ambient haze extinction in m^-1 (default `0.0004`). */
   baseDensity?: number
@@ -2179,7 +2241,8 @@ export async function createFroxelFog(
       injectF32[110] = (ez - cWind[2] * time) * ridgeScale
       injectF32[111] = windShear
       const bankBreakup = Math.max(0, Math.min(1, params.bankBreakup ?? 0))
-      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = 0; injectF32[115] = 0
+      const ambientNearDist = Math.max(0, params.ambientNearDist ?? 0)
+      injectF32[112] = dtBlendAlpha(WAKE_ALPHA_60HZ, dt); injectF32[113] = bankBreakup; injectF32[114] = ambientNearDist; injectF32[115] = 0
       // Coastal atmosphere polish (#1568): rain curtains, night urban dome, neon/taillight fog bleed, coastal drift, cloud shadows.
       injectF32[116] = Math.max(0, Math.min(1, params.rainCurtains ?? 0))
       injectF32[117] = Math.max(0, Math.min(1, params.nightUrbanDome ?? 0))

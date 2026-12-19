@@ -13,6 +13,7 @@ interface MutableFroxelUpdateParams {
   aspect: number
   time: number
   nearDist: number
+  ambientNearDist: number
   maxDist: number
   baseDensity: number
   heightDensity: number
@@ -83,7 +84,8 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
     view: null as unknown as View,
     aspect: 1,
     time: 0,
-    nearDist: 110,
+    nearDist: 24,
+    ambientNearDist: 110,
     maxDist: 6000,
     baseDensity: 0,
     heightDensity: 0,
@@ -153,9 +155,11 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         const fogLowDay = fogBankDayAmount(skyC, fogLvl, fogDayBlend)
         const baseDens = fogLvl * (0.00095 + 0.00145 * fogLvl) * (1 - 0.9 * fogLow - 0.1 * fogLowDay) + march.rain * 0.00075 + cloudMist * 0.00025 + clearGolden * 0.000032
         const heightDens = fogLvl * (0.0049 + 0.0048 * fogLvl) + march.rain * 0.0014 + cloudMist * 0.00045 + clearGolden * 0.00014
-        // Push fog onset past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze) so the
-        // hero vehicle stays razor-crisp while mid-ground SF city blocks dissolve smoothly into atmospheric depth.
-        const nearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
+        // Keep ambient atmospheric fog past the immediate foreground (13 m in dense coastal fog, 19 m in light mist, 16 m in golden haze)
+        // via `ambientNearDist`, while starting the froxel volume at 24 cells (2.4 m) so chase-cam drift smoke (4-6 m behind rear bumper)
+        // and night rain mist sit inside the volume (#2095).
+        const ambientNearDist = fogLvl > 0.45 ? Math.round(190 - 65 * Math.min(1, (fogLvl - 0.45) / 0.45)) : (fogLvl > 0.05 ? 190 : (clearGolden > 0.04 ? 160 : 110))
+        const nearDist = 24
         const wNoise = fogLvl > 0.05 ? 0.65 : (march.rain > 0.05 ? 0.52 : (weatherBlend > 0.05 ? 0.32 : 0.12))
         const sunVis = Math.max(0, (1.0 - fogLvl * 0.85) * (1.0 - march.rain * 0.55) * (1.0 - march.cloud * 0.35))
         const sunAniso = (0.65 - 0.12 * clearGolden) * (1.0 - fogLvl) + 0.25 * fogLvl
@@ -207,6 +211,7 @@ export function createFroxelFogStage(deps: OverlayRendererDeps) {
         if (fogRefresh) {
           froxelUpdateParamsScratch.view = v; froxelUpdateParamsScratch.aspect = aspect
           froxelUpdateParamsScratch.time = seconds; froxelUpdateParamsScratch.nearDist = nearDist
+          froxelUpdateParamsScratch.ambientNearDist = ambientNearDist
           // Style C (#1160): a daytime/dawn low bank reaches out past the usual 600 m (`fogBankReach`) and breaks into banks (`fogBankBreakup`), leaving night fog (#1117) untouched.
           froxelUpdateParamsScratch.maxDist = skyC.fogBankReach > 600 ? 6000 + (skyC.fogBankReach * 10 - 6000) * fogLowDay : 6000
           froxelUpdateParamsScratch.bankBreakup = skyC.fogBankBreakup * fogLowDay
