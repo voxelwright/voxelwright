@@ -80,7 +80,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
   let crash: (() => void) | null = null
   /** The car whose doors these are, how far the left and the right one stand open, and when the one they leave by began to. */
-  let door: Thing | null = null, shutting = false, opened = 0, wide = 0
+  let door: Thing | null = null, opening = false, shutting = false, opened = 0, wide = 0
   const doors = { [-1]: 0, [1]: 0 }
   const trail: { t: number; at: Vec }[] = []
   let hardest = 0, lastBlow = 0
@@ -95,7 +95,13 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   }
   /** Swings a door to, `by` further; whether it is shut. */
   const pull = (on: 1 | -1, by: number) => { swing(on, Math.max(0, doors[on] - by)); return doors[on] === 0 }
-  const slam = () => { swing(-1, 0); swing(1, 0); door = null; shutting = false }
+  const slam = () => { swing(-1, 0); swing(1, 0); door = null; opening = shutting = false }
+  /** Swings the one they leave by on towards wide open; whether it is. */
+  const push = () => {
+    const u = Math.min(1, (now() - opened) / DOOR_SECONDS)
+    swing(side, Math.max(doors[side], wide * u))
+    return u === 1
+  }
   const shut = () => { shutting = door !== null }
 
   /** Where they leave by, on `side`, from the car's middle of mass, and how they push off: the world's axes. */
@@ -205,14 +211,14 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       const t = now() - began, dt = now() - stepped
       stepped = now()
       if (refused) { pull(-1, dt * DOOR_PULLED); pull(1, dt * DOOR_PULLED); return 'no' }
-      const open = now() - opened
-      swing(side, Math.max(doors[side], wide * Math.min(1, open / DOOR_SECONDS)))
+      push()
       if (side > 0) pull(-1, dt * DOOR_PULLED)
-      if (!asked && open >= GO_AT) ask()
+      if (!asked && now() - opened >= GO_AT) ask()
       if (refused || t > ANSWER_SECONDS) { refuse(); return 'no' }
       return id && deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ? 'go' : 'wait'
     },
-    out() { out = true; left = now(); shut() },
+    // (The core may answer before the door is wide open: it goes on opening behind them, and is shut only then.)
+    out() { out = true; left = now(); opening = true; shut() },
     get tumbling() { return out },
     pose(wantsUp) {
       const t = now()
@@ -242,6 +248,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     },
     frame(dt) {
       if (!shutting || !door) return
+      if (opening) { opening = !push(); pull(side < 0 ? 1 : -1, dt * DOOR_SHUTS); return }
       const left = pull(-1, dt * DOOR_SHUTS), right = pull(1, dt * DOOR_SHUTS)
       if (left && right) { door = null; shutting = false }
     },

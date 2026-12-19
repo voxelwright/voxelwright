@@ -3415,7 +3415,9 @@ export function stepCharacterAnim(
   // Placement, then the ragdoll (which is relative to it), then the quintic inertializer over both (#1497).
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
   if (rag && rig) applyRagdollPose(asset, rig, rag, inst.model, anchor, inst.localT, inst.localR, inst.localS)
-  if (snapImmediate) {
+  // Set down somewhere else (the hospital, Unstuck), nothing is left to blend from: out of a car's seat they came
+  // gliding from where it stands.
+  if (snapImmediate || teleported && !ragOn && !p.inCar && !p.frame) {
     resetPoseInertializer(inst.inertializer)
     inst.snapElapsed = inst.snapDuration
     inst.modelBlendElapsed = inst.modelBlendDuration
