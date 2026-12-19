@@ -23,8 +23,8 @@ import type { LivingShared } from "./state.ts"
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
 
-export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> {
-  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "damage" | "hit" | "repair" | "refit"> = {
+export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> {
+  const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
       for (const t of ls.things) {
         if (!t.alive || t.husk?.id !== id) continue
@@ -54,6 +54,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           hide,
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.partMask !== undefined ? { partMask: t.partMask } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
@@ -117,6 +118,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       ls.things.length = 0; ls.struck.length = 0; ls.near = null; ls.reach(null)
       for (const w of ls.waiting.splice(0)) w.done({ ...w.making, id: 0, alive: false })
     },
+    asleep: (thing) => thing.toldAt !== undefined && ls.advanced > thing.toldAt,
     heard(answer, told) {
       const placing = ls.awaitingDrivePose
       const brokeSet = ls.brokeSetScratch
@@ -640,9 +642,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         // Once it says nothing for long (a pilot has the wheel, a shared world has gone quiet), what it said last is over (frame.ts).
         if (spoke || asleep) { hearScrape(ls.scrape, told.scrapes, id); ls.unheard = asleep ? -Infinity : 0 }
       }
+      const moved = !answer.step ? 0 : answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+      if (moved > 0) ls.advanced++
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)
         if (thing) {
+          thing.toldAt = ls.advanced
           const repairChanged = thing.state?.needsRepair !== state.needsRepair
           thing.state = state
           if (thing === ls.riding && answer.step) ls.awaitingDrivePose = false
@@ -658,7 +663,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       }
       // The car its driver left rolling: at rest, or asleep (not told of at all), whatever moves it next is not the player's
       // doing. By the solver's own time, since it can be a second behind the picture.
-      const { left } = ls, moved = !answer.step ? 0 : answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+      const { left } = ls
       if (left && moved > 0) {
         const at = told.live.find((l) => l.id === left.id)
         ls.leftStill = at && Math.max(Math.abs(at.speed), at.horizontalSpeed ?? 0) >= LEFT_STILL ? 0 : ls.leftStill + moved

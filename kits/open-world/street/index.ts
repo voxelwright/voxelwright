@@ -4,8 +4,9 @@
 // `PlaceManifest` / `StreetPlaceConfig`.
 import { cycleAt, lightFor, phaseOf } from '../../../engine/sf-walks.mjs'
 import { ROBOTAXI_SERVICES } from '../../../engine/page/robotaxi.ts'
-import { resolveStreetPlaceConfig, type Street, type StreetOptions } from './types.ts'
+import { LINE_CLEAR, resolveStreetPlaceConfig, type Street, type StreetOptions } from './types.ts'
 import { VehicleTable, vehicleRtStuckOf } from './vehicles.ts'
+import { along } from './geometry.ts'
 import { createWorldGraph } from './world-graph.ts'
 import { createModelsRender, rotate, turnOf } from './models-render.ts'
 import { createPedSystem, type PedSystem } from './ped-system.ts'
@@ -336,6 +337,19 @@ export function street(o: StreetOptions): Street {
     get robotaxis() { return trafficSys.getRobotaxis() },
     inTrack: (x, z, half = 10) => world.inTrack(x, z, half),
     roads: (x, z, r, probeBudget = Infinity) => world.queryRoads(x, z, r, probeBudget),
+    signalsShown(x, z, r) {
+      const out: ReturnType<Street['signalsShown']> = [], end = { x: 0, z: 0, tx: 0, tz: 0 }
+      for (const h of world.headsShown) {
+        const road = world.roads.get(h.key)
+        if (!road) continue
+        along(road.p, road.cum, road.len, end)
+        if (Math.hypot(end.x - x, end.z - z) >= r) continue
+        // As a car of the street's own length stops (traffic-drive.ts), measured to its nose.
+        const mouth = Math.max(...Array.from({ length: road.lanes }, (_, lane) => world.mouthOf(road, lane)))
+        out.push({ x: end.x, z: end.z, dx: end.tx, dz: end.tz, shown: h.shown, line: Math.max(11, Math.min(mouth + LINE_CLEAR, world.runInto(road) - 48)) })
+      }
+      return out
+    },
     get roadAsk() { return world.roadAsk },
     carOf: trafficSys.carOf,
     cars: trafficSys.cars,
@@ -352,6 +366,7 @@ export function street(o: StreetOptions): Street {
     racerGrid: trafficSys.racerGrid,
     holdGrid: trafficSys.holdGrid,
     holdLine: trafficSys.holdLine,
+    restage: trafficSys.restage,
     raceTraffic: trafficSys.raceTraffic,
     hasModel: (id) => models.ready.has(id),
     pace: trafficSys.pace,

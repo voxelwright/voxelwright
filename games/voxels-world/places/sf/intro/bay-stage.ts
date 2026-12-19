@@ -15,7 +15,7 @@ const HUM: Patch = { how: 'rubbed', hard: 0.14, rough: 0.09, modes: [[1, 1], [1.
 export const MACK = 1086001
 const PHOTO = 1086100
 export const MACK_SKIN = SF_SPECIALIST_SKINS.clerk
-export type Shot = 'shutter' | 'arrival' | 'core' | 'case' | 'name' | 'id' | 'hash' | 'bridges' | 'offer' | 'cars' | 'keys' | 'heat' | 'open'
+export type Shot = 'shutter' | 'arrival' | 'core' | 'case' | 'name' | 'id' | 'hash' | 'offer' | 'cars' | 'keys' | 'heat' | 'open'
 
 const ease = (n: number) => n <= 0 ? 0 : n >= 1 ? 1 : n * n * (3 - 2 * n)
 const lerp = (a: number, b: number, u: number) => a + u * (b - a)
@@ -173,7 +173,7 @@ export function bayStage(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null, ui: 
     } else if (shot === 'name') {
       from = point(-10, 17, 50); to = point(-25.5, 14.4, 56)
       degrees = tall ? 80 : 50
-    } else if (shot === 'case' || shot === 'hash' || shot === 'bridges') {
+    } else if (shot === 'case' || shot === 'hash') {
       from = point(-22, 18, 50); to = point(-11, 13, 68)
     } else if (shot === 'id') {
       const stature = photo ? crowdVariety(photo.seed, photo.avatar!).heightScale * 17.6 : 18

@@ -38,7 +38,7 @@ export interface GaragesInit {
   retained(index: number): boolean
   /** The car the player drives, where a car is (cells) and how fast the driven car goes (metres a second). */
   riding(): Thing | null
-  where(car: Thing): { at: readonly number[]; front: readonly number[] } | null
+  where(car: Thing, source?: 'solver'): { at: readonly number[]; front: readonly number[] } | null
   speed(): number
   /** Holds the driven car still. */
   hold(on: boolean): void
@@ -426,7 +426,7 @@ export const garagesFeature: GaragesFeature = {
     })
     work = service<Thing>({
       riding: () => o.riding(),
-      where: (car) => { const w = o.where(car); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },
+      where: (car, source) => { const w = o.where(car, source); return w ? { at: w.at, front: w.front, speed: car === o.riding() ? o.speed() : 0 } : null },
       bays: () => bays,
       deliveryCar: () => delivery === 'going' ? toro : null,
       received() {

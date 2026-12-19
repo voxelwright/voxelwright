@@ -29,6 +29,9 @@ export const DRIFT = 'Union St'
 export const JUMP_POINT = acrossSquare(RAMP + RUN)
 export const EXIT = { x: 51844, z: 66085 }
 export const NICO = acrossSquare(21, -6.4)
+/** What Nico calls out to a player `metres` away. From farther off his words are wider than the street looks, and the houses cut them off. */
+export const nicoSays = (metres: number, jumped: boolean): string | undefined =>
+  metres > 45 ? undefined : jumped ? 'Show me that jump again!' : 'Straight through the stripes!'
 export const PALMS = acrossSquare(145, 2.3)
 export const GATE = acrossSquare(170, 4.5)
 
