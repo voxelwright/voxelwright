@@ -422,6 +422,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         heard = waiting = owed = hangOwed = moverHanging = 0
         repositioned.clear()
         stepRide = null
+        drivingStep = leftStep = 0
         for (const done of ragdollMade.splice(0)) done(0)
         for (const done of cleftWaiters.splice(0)) done()
         for (const done of regionMade.splice(0)) done(0)
@@ -538,6 +539,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const steppedFor = (answer: Pick<Answer, 'steps' | 'steppedSeconds'>) => answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  /** The car this step may knock people down with if nobody is in it when the answer comes: the one they were driving, or
+   * the one they left rolling (`alive.left`). */
+  let leftStep = 0
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
@@ -1140,8 +1144,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       const rider = alive.riding
       if (step) noteRideTurn(told)
-      if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
-        const piece = moving.get(rider.id), motion = piece && went.get(piece)
+      const striker = (rider ? rider.id === drivingStep : alive.left?.id === leftStep) ? rider ? drivingStep : leftStep : 0
+      if (step && striker && folkSeen.size && getLocalRagdolls()) {
+        const piece = moving.get(striker), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {
           strikePedestrians(piece.born, motion, stepDt, folkSeen.values(), getKnockByVehicle())
         }
@@ -1237,6 +1242,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const rider = getAlive().riding
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
+      const left = getAlive().left
+      leftStep = rider ? drivingStep : left && !repositioned.has(left.id) ? left.id : 0
       repositioned.clear()
       const take = Math.min(owed, 0.1)
       owed -= take

@@ -171,6 +171,8 @@ export interface Ground {
   bay_tunnel_y?(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
+  /** 1 where nothing solid stands between two points (glass, leaves and water are seen through). */
+  world_los?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
   top_at?(x: number, z: number): number
   memory?: WebAssembly.Memory
   nav_bake_area?(fx: number, fz: number, radius_tiles: number, max_tiles: number): number

@@ -562,6 +562,9 @@ export interface Living {
   unpilot(thing: Thing): void
   readonly things: Thing[]
   readonly riding: Thing | null
+  /** The car they got out of last while nobody has moved it since: until it has come to rest it goes on as they left it,
+   * and knocks down whoever it meets (#1405). */
+  readonly left: Thing | null
   /** The thing near enough to get on. */
   readonly near: Thing | null
   /** The last impacts told, newest last (at most 64). */
