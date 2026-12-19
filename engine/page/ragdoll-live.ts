@@ -412,15 +412,13 @@ export interface RagdollReflexState {
   coverFrom: Vec3 | null
   grabLeft: Vec3 | null
   grabRight: Vec3 | null
-  settledSinceMs: number | null
-  standUpRequested: boolean
 }
 
 export interface RagdollMoverCallbacks {
   /** Standing where they stood, facing as they faced (`yaw`, as `Person.yaw`). */
   ragdollSpawn(feet: Vec3, yaw: number): Reply<number>
   ragdollHit(id: number, bone: BoneId, impulse: Vec3, cutEnergy: number): Reply<boolean>
-  /** Optional Wave 2 hook enabling autonomous PD survival reflexes in `ragdoll.rs` (#601). */
+  /** Optional Wave 2 hook enabling stumbling, blast cover and grabbing in `ragdoll.rs` (#601). */
   ragdollEnableReflexes?(id: number): Reply<boolean>
   /** Optional Wave 2 hook triggering a PD blast-cover crouch & head-shield pose (#601). */
   ragdollBlastCover?(id: number, blastPos: Vec3, intensity: number): Reply<boolean>
@@ -444,8 +442,6 @@ export interface RagdollMoverCallbacks {
 export interface RagdollLiveOptions {
   /** Enable autonomous survival reflexes upon ragdoll spawn when callback is wired (default `true`). */
   enableSurvivalReflexes?: boolean
-  /** When set (`> 0`), requests `ragdollStandUp` once an intact `FullRagdoll` stays calm for this long (ms). */
-  autoStandUpDelayMs?: number
   /** Clock provider for deterministic testing (default `() => performance.now()`). */
   nowMs?: () => number
 }
@@ -459,7 +455,6 @@ interface Actor {
   pendingHits: number
   pose?: RagdollRenderPose
   lastLyingPose?: RagdollRenderPose
-  lastPelvis?: Vec3
   reflex: RagdollReflexState
   damage: number
   hits: number
@@ -477,8 +472,6 @@ function emptyReflexState(): RagdollReflexState {
     coverFrom: null,
     grabLeft: null,
     grabRight: null,
-    settledSinceMs: null,
-    standUpRequested: false,
   }
 }
 
@@ -486,12 +479,10 @@ export class RagdollLiveController {
   private byNpc = new Map<number, Actor>()
   private byRagdoll = new Map<number, Actor>()
   private readonly enableSurvivalReflexes: boolean
-  private readonly autoStandUpDelayMs: number
   private readonly nowMs: () => number
 
   constructor(options: RagdollLiveOptions = {}) {
     this.enableSurvivalReflexes = options.enableSurvivalReflexes ?? true
-    this.autoStandUpDelayMs = options.autoStandUpDelayMs ?? 0
     this.nowMs = options.nowMs ?? (() => performance.now())
   }
 
@@ -582,7 +573,6 @@ export class RagdollLiveController {
       npcId, ragdollId, spawn: Promise.resolve(ragdollId), mover, pendingHits: 0, reflex: emptyReflexState(),
       damage: 0, hits: 0, ko: false, lastVocalAtMs: -Infinity, state: 'downed', detached: new Map(),
     }
-    actor.reflex.standUpRequested = true
     this.byNpc.set(npcId, actor)
     this.byRagdoll.set(ragdollId, actor)
   }
@@ -628,8 +618,6 @@ export class RagdollLiveController {
     } else if (actor.state === 'active') {
       actor.state = 'staggered'
     }
-    actor.reflex.settledSinceMs = null
-    actor.reflex.standUpRequested = false
     const audio = mover.combatAudio
     if ('radius' in target) audio?.shockwaveBoom({ at, radius: target.radius })
     else if (cut > 0) audio?.bladeStab({ at, material: 'flesh' })
@@ -682,7 +670,6 @@ export class RagdollLiveController {
     }
     if (hand === BONE.ForearmL) actor.reflex.grabLeft = pos
     else actor.reflex.grabRight = pos
-    actor.reflex.settledSinceMs = null
     this.setActiveReflex(actor, RAGDOLL_REFLEX.GrabCling)
     return true
   }
@@ -706,7 +693,6 @@ export class RagdollLiveController {
   async requestStandUp(npcId: number): Promise<boolean> {
     const actor = this.byNpc.get(npcId)
     if (!actor || !actor.ragdollId || actor.ko) return false
-    actor.reflex.standUpRequested = true
     this.setActiveReflex(actor, RAGDOLL_REFLEX.StandingUp)
     if (actor.mover.ragdollStandUp) {
       const ok = await actor.mover.ragdollStandUp(actor.ragdollId)
@@ -753,16 +739,9 @@ export class RagdollLiveController {
         } else {
           actor.pose = pose
         }
-        actor.lastPelvis = [record.pelvisPos[0], record.pelvisPos[1], record.pelvisPos[2]]
         this.setActiveReflex(actor, RAGDOLL_REFLEX.None)
         continue
       }
-      const prev = actor.lastPelvis
-      const pel = record.pelvisPos
-      const moved = prev
-        ? Math.hypot(pel[0] - prev[0], pel[1] - prev[1], pel[2] - prev[2])
-        : Number.POSITIVE_INFINITY
-      actor.lastPelvis = [pel[0], pel[1], pel[2]]
 
       if (record.mode === RAGDOLL_MODE.FullRagdoll) {
         actor.lastLyingPose = pose
@@ -772,7 +751,6 @@ export class RagdollLiveController {
       }
 
       if (record.mode === RAGDOLL_MODE.GetUp) {
-        actor.reflex.settledSinceMs = null
         this.setActiveReflex(actor, RAGDOLL_REFLEX.StandingUp)
       } else if (actor.reflex.grabLeft || actor.reflex.grabRight) {
         this.setActiveReflex(actor, RAGDOLL_REFLEX.GrabCling)
@@ -782,25 +760,6 @@ export class RagdollLiveController {
         if (actor.reflex.active === RAGDOLL_REFLEX.BlastCover) {
           actor.reflex.coverFrom = null
           this.setActiveReflex(actor, RAGDOLL_REFLEX.None)
-        }
-        if (
-          this.autoStandUpDelayMs > 0
-          && record.mode === RAGDOLL_MODE.FullRagdoll
-          && !record.missingLimbs
-          && !actor.reflex.standUpRequested
-          && actor.mover.ragdollStandUp
-        ) {
-          if (moved < 0.15) {
-            if (actor.reflex.settledSinceMs === null) {
-              actor.reflex.settledSinceMs = now
-            } else if (now - actor.reflex.settledSinceMs >= this.autoStandUpDelayMs) {
-              actor.reflex.standUpRequested = true
-              this.setActiveReflex(actor, RAGDOLL_REFLEX.StandingUp)
-              void Promise.resolve(actor.mover.ragdollStandUp(record.id))
-            }
-          } else {
-            actor.reflex.settledSinceMs = null
-          }
         }
       }
       actor.pose = pose
@@ -824,6 +783,20 @@ export class RagdollLiveController {
     if (!actor) return
     this.byNpc.delete(npcId)
     for (const [id, a] of this.byRagdoll) if (a === actor) this.byRagdoll.delete(id)
+  }
+
+  /** Takes someone's ragdoll out of the world and forgets it: they are drawn another way from here (#1405). Only
+   * forgotten, it lay there unseen for half a minute, for a car to hit. */
+  release(npcId: number): void {
+    const actor = this.byNpc.get(npcId)
+    this.forget(npcId)
+    if (actor?.ragdollId) actor.mover.ragdollRemove?.(actor.ragdollId)
+  }
+
+  /** Pushes someone who lies there, by the hips (kg cells a second). It hurts nobody. */
+  nudge(npcId: number, push: Readonly<Vec3>): void {
+    const actor = this.byNpc.get(npcId)
+    if (actor?.ragdollId) void actor.mover.ragdollHit(actor.ragdollId, BONE.Pelvis, [...push], 0)
   }
 
   /** Forget mappings and pending spawns when the mover forgets the world. */

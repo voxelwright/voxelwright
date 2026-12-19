@@ -112,6 +112,8 @@ const YIELD_TURN = 5, ESCAPE_TURN = 12
 const WALK_TURN = 8
 /** How far round the head goes to watch a car without the body (radians). */
 const NECK = 1.1
+/** How far round somebody down in the road others walk (cells). */
+const LIES_RADIUS = 6
 const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
 const DRIVE_MOVE = { move: NAMED_MOVES.drive, t: 10 } as const
 
@@ -163,11 +165,20 @@ interface PedPrep {
   glance: number
   rvoSlot: number
   movedSpeed: number
+  /** Down in the road, or getting up off it. */
+  lies: boolean
 }
 
-/** Advances or pauses a stuck-vehicle watcher's route clock without rewinding accumulated recovery progress on shock. */
+/** How much faster than others someone goes along their route until they are where they would have been: after watching
+ * a stuck car, and after they were knocked down. */
+const WATCHED_CATCH_UP = 1.7, LAY_CATCH_UP = 1.2
+
+/** Whose route waits, and since when on it: for a stuck car they watch, or (`car` null) while they are down in the road. */
+interface RouteHold { car: number | null; when: number; seen: number; left?: number; gather?: { path: [number, number][]; dist: number } }
+
+/** Advances or pauses a held route's clock without rewinding accumulated recovery progress on shock. */
 export function advanceWatchTime(
-  watch: { car: number; when: number; left?: number; seen: number },
+  watch: RouteHold,
   t: number,
   baseTime: number,
   seconds: number,
@@ -175,9 +186,10 @@ export function advanceWatchTime(
   stillStuck: boolean,
 ): { rt: number; deleteWatch: boolean } {
   if (t < watch.when) return { rt: baseTime, deleteWatch: true }
+  const pace = watch.car === null ? LAY_CATCH_UP : WATCHED_CATCH_UP
   const currentRt = watch.left === undefined
     ? watch.when
-    : Math.min(baseTime, watch.when + (t - watch.left) * 1.7)
+    : Math.min(baseTime, watch.when + (t - watch.left) * pace)
   if (startled) {
     // Preserve any accumulated recovery progress before pausing again on shock/flinch.
     watch.when = Math.min(baseTime, currentRt)
@@ -186,7 +198,7 @@ export function advanceWatchTime(
     return { rt: watch.when, deleteWatch: false }
   }
   if (!stillStuck) watch.left ??= t
-  const rt = watch.left === undefined ? watch.when : Math.min(baseTime, watch.when + (t - watch.left) * 1.7)
+  const rt = watch.left === undefined ? watch.when : Math.min(baseTime, watch.when + (t - watch.left) * pace)
   if (watch.left !== undefined && rt >= t) return { rt, deleteWatch: true }
   watch.seen = seconds
   return { rt, deleteWatch: false }
@@ -212,7 +224,7 @@ export function createPedSystem(
   const pedCarBoxes: PedCarBox[] = []
   const shown: Person[] = []
   const held = new Map<number, { x: number; z: number; at: number }>()
-  const watching = new Map<number, { car: number; when: number; seen: number; left?: number; gather?: { path: [number, number][]; dist: number } }>()
+  const watching = new Map<number, RouteHold>()
   const awningCache = new Map<number, { x: number; z: number; y: number } | null>()
   const propPush: [number, number, number] = [0, 0, 0]
   const crossing: [number, number, number][] = []
@@ -437,6 +449,18 @@ export function createPedSystem(
       if (p > maxP) maxP = p
     }
     return maxP
+  }
+
+  const carAt = (x: number, y: number, z: number, radius: number, seconds = 0): boolean => {
+    for (const b of pedCarBoxes) {
+      // (As if the place came to the car: it goes as it went, a car's length at a time.)
+      const far = Math.hypot(b.vx, b.vz) * seconds, steps = Math.ceil(far / (b.hl * 2 || 1))
+      for (let k = 0; k <= steps; k++) {
+        const s = steps ? (seconds * k) / steps : 0
+        if (pedCarBoxPen(b, x - b.vx * s, y, z - b.vz * s, radius) > 0) return true
+      }
+    }
+    return false
   }
 
   const pedVoxelBlocked = (px: number, fy: number, pz: number, pad = 1.4): boolean => {
@@ -734,7 +758,7 @@ export function createPedSystem(
           baseTime,
           seconds,
           Boolean(st.down || st.flinch || st.turned || st.frozen),
-          Boolean(stuckIds && stuckIds.has(watch.car)),
+          watch.car === null ? Boolean(o.lying?.(seed)) : Boolean(stuckIds && stuckIds.has(watch.car)),
         )
         if (res.deleteWatch) watching.delete(seed)
         return res.rt
@@ -807,6 +831,23 @@ export function createPedSystem(
       if (!Number.isFinite(y) || y <= -25 || !Number.isFinite(gNom) || gNom <= -25) continue
       y = graph.clampPedY(y, x, z, 10)
       const hx = ev.hx, hz = ev.hz
+      const lies = lod <= 2 ? o.lying?.(seed) ?? null : null
+      if (lies) {
+        // Down in the road, or getting up off it: there they are, whatever goes on about them, and their route waits.
+        const hold = watching.get(seed)
+        if (!hold || hold.car !== null || hold.left !== undefined) watching.set(seed, { car: null, when: ev.routeTime, seen: seconds })
+        held.delete(seed)
+        const [lx, , lz] = lies.at, was = pedTable.slotOfSeed(seed)
+        const ly = graph.clampPedY(Math.max(graph.groundAt(lx, lz) + 1, Math.min(lies.at[1], graph.feetAt(lx, lz))), lx, lz, 10)
+        const facing = lies.yaw ?? (was >= 0 ? pedTable.yaw[was] : yaw)
+        const slot = pedTable.upsert({ seed, x: lx, y: ly, z: lz, vx: 0, vz: 0, seen: seconds, clock: t, r2Pass: folkPass, mode: 'walk', yaw: facing, netSpeed: 0, prefVx: 0, prefVz: 0 }).slot
+        preps.push({
+          ev, slot, x: lx, y: ly, z: lz, yaw: facing, nomX: x, nomZ: z, prefVx: 0, prefVz: 0, maxSpeed: 0, flags: CROWD_FLAG_STATIC,
+          mode: 'walk', panicRole: null, panicThreat: null, panicEnv: 0, crouched: false, rainSheltered: false, carYield: null, threat: null,
+          hornFlinch: 0, hornTurn: 0, hornToward: 0, hornGlance: 0, rtReact: null, shockDown: 0, glance: 0, rvoSlot: -1, movedSpeed: 0, lies: true,
+        })
+        continue
+      }
       let hornFlinch = 0, hornTurn = 0, hornToward = 0, hornGlance = 0
       let rtReact: { car: Car; env: number; toward: number; dist: number } | null = null
       let hdx = 0, hdz = 0, rtdx = 0, rtdz = 0
@@ -1595,13 +1636,13 @@ export function createPedSystem(
         preps.push({
           ev, slot, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
           mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered, carYield, threat,
-          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed, lies: false,
         })
       } else {
         preps.push({
           ev, slot: -1, x, y, z, yaw, nomX, nomZ, prefVx, prefVz, maxSpeed, flags,
           mode, panicRole, panicThreat, panicEnv, crouched, rainSheltered, carYield: null, threat: null,
-          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed: ev.speed,
+          hornFlinch, hornTurn, hornToward, hornGlance, rtReact, shockDown, glance: 0, rvoSlot, movedSpeed: ev.speed, lies: false,
         })
       }
     }
@@ -1683,6 +1724,21 @@ export function createPedSystem(
         soa[CROWD_PREF_VX * cap + totalSlots] = 0
         soa[CROWD_PREF_VZ * cap + totalSlots] = 0
         soa[CROWD_RADIUS * cap + totalSlots] = PED_RVO_RADIUS
+        soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
+        soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
+        totalSlots++
+      }
+      for (let pi = 0; pi < preps.length && totalSlots < cap; pi++) {
+        const pr = preps[pi]
+        if (!pr.lies) continue
+        soa[CROWD_POS_X * cap + totalSlots] = pr.x - ox
+        soa[CROWD_POS_Z * cap + totalSlots] = pr.z - oz
+        soa[CROWD_POS_Y * cap + totalSlots] = pr.y
+        soa[CROWD_VEL_X * cap + totalSlots] = 0
+        soa[CROWD_VEL_Z * cap + totalSlots] = 0
+        soa[CROWD_PREF_VX * cap + totalSlots] = 0
+        soa[CROWD_PREF_VZ * cap + totalSlots] = 0
+        soa[CROWD_RADIUS * cap + totalSlots] = LIES_RADIUS
         soa[CROWD_MAX_SPEED * cap + totalSlots] = 0
         soa[CROWD_FLAGS * cap + totalSlots] = CROWD_FLAG_STATIC
         totalSlots++
@@ -2152,7 +2208,7 @@ export function createPedSystem(
       q.lod = lod; q.archetype = ev.archetype; q.activity = activityVal; q.phase = ev.phase
       q.panicRole = panicRole ?? undefined
       q.sheltered = pr.rainSheltered || undefined
-      const divergedOffRoute = !!(panicRole || (s >= 0 && Math.hypot(x - ev.x, z - ev.z) > 6))
+      const divergedOffRoute = !!(pr.lies || panicRole || (s >= 0 && Math.hypot(x - ev.x, z - ev.z) > 6))
       if (ev.crossing || ev.kind === 1 || (divergedOffRoute && graph.inLane(x, z, 3))) crossing.push([x, at[1], z])
       else if (lod === 1 && !p.down) nearPeds.push([x, z])
       n++
@@ -2326,6 +2382,7 @@ export function createPedSystem(
     crossing,
     nearPeds,
     driverCabinOf,
+    carAt,
     folk,
     reset,
     onSquareEvicted,

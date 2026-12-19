@@ -43,6 +43,11 @@ export interface RisePlace {
   readonly frame: readonly [number, number, number, number]
 }
 
+/** Room in the world for someone's legs and chest at a place to stand, or (`lying`) only to crawl through. */
+export function roomToStand(kind: (x: number, y: number, z: number) => number, [x, y, z]: Vec, lying = false): boolean {
+  return (lying ? [2] : [4, 9, 14]).every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
+}
+
 /** Where the body stands for the rise that begins from this pose. `clear`: whether someone has room to stand there, or (`lying`) to crawl. */
 export function placeRise(
   pose: Pick<RagdollRenderPose, 'pelvisPos' | 'yaw' | 'limbs'>,

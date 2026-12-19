@@ -13,6 +13,7 @@ import { M } from '../../../../../engine/page/main/types.ts'
 import type { RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
 import type { CombatSpellsDeps, LimpEntry } from './combat-spells.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import type { FolkRise } from './folk-rise.ts'
 
 /** The most people down at once. */
 export const LIMP_MOST = 12
@@ -24,6 +25,8 @@ export interface FolkKnockbackContext {
   readonly deps: CombatSpellsDeps
   /** Who is limp now, by seed: the controller's, which also ages and draws them. */
   readonly limp: Map<number, LimpEntry>
+  /** Whoever of them is getting up again, and can be struck again (folk-rise.ts). */
+  readonly folkRise: Pick<FolkRise, 'rises' | 'stop'>
   /** The ragdoll controller as it is now (a lost device brings a new one). */
   readonly ragdolls: () => CombatSpellsDeps['ragdolls']
   /** How a struck body asks the mover for its ragdoll. */
@@ -32,7 +35,7 @@ export interface FolkKnockbackContext {
   readonly emitGunshotShock: (at: readonly number[], radius: number) => void
 }
 
-export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, markShot, emitGunshotShock }: FolkKnockbackContext) {
+export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdolls, limbs, markShot, emitGunshotShock }: FolkKnockbackContext) {
   const {
     far,
     query,
@@ -71,6 +74,7 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
 
   const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
     const seed = p.seed, token = ++limpToken
+    folkRise.stop(seed)
     const existing = limp.get(seed)
     const poseNow = getRagdolls().poseFor(seed)
     // If a KO'd ragdoll sat unhit past `bodies/mod.rs::RAGDOLL_RETIRE` (30 s), drop its stale id so a follow-up shot respawns where it lies.
@@ -92,7 +96,7 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
   }
 
   const knockByVehicle = (p: Person, impulse: V3) => {
-    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
+    if ((!limp.has(p.seed) || folkRise.rises(p.seed)) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
       knockPerson(p, impulse, BONE.Pelvis)
       const policeFeat = getPoliceFeat()
       if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, 90, true)

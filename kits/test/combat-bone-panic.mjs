@@ -144,7 +144,7 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   }
 
   // 2a. Limb shot enters HitReaction (stays upright) and recovers cleanly to Locomotion.
-  const ctrlStagger = new RagdollLiveController({ enableSurvivalReflexes: false, autoStandUpDelayMs: 3000, nowMs: () => simMs })
+  const ctrlStagger = new RagdollLiveController({ enableSurvivalReflexes: false, nowMs: () => simMs })
   const npcLimb = 201
   const limbImpact = resolveShotImpact(BONE.ForearmR, [1, 0, 0], 'rifle', { caliber: 1 })
   await ctrlStagger.onHitOrBlast(npcLimb, [bx, gy, bz], limbImpact.impulse, limbImpact.bone, callbacks, {
@@ -174,7 +174,7 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   // 2b. Center-mass knockdown + follow-up shot hitting actual fallen bone capsules and pushing the lying body.
   core.world_forget()
   const npcDown = 202
-  const ctrl = new RagdollLiveController({ enableSurvivalReflexes: false, autoStandUpDelayMs: 3000, nowMs: () => simMs })
+  const ctrl = new RagdollLiveController({ enableSurvivalReflexes: false, nowMs: () => simMs })
   const chest1 = resolveShotImpact(BONE.Chest, [1, 0, 0], 'rifle', { caliber: 1 })
   await ctrl.onHitOrBlast(npcDown, [bx, gy, bz], chest1.impulse, chest1.bone, callbacks, {
     damage: chest1.damage,
@@ -258,25 +258,6 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
     standRefused === false && standUpCalls.length === koStandCallsBefore && ctrl.poseFor(npcDown)?.mode === RAGDOLL_MODE.FullRagdoll,
     'KO ragdoll refuses stand-up and keeps FullRagdoll lying pose instead of popping back to walking',
   )
-
-  // Non-KO downed actor triggers autoStandUp after autoStandUpDelayMs when settled.
-  const ctrlRecover = new RagdollLiveController({ enableSurvivalReflexes: false, autoStandUpDelayMs: 500, nowMs: () => simMs })
-  const npcRecover = 203
-  let autoStandCalled = false
-  const recMover = {
-    ragdollSpawn: () => 77,
-    ragdollHit: () => true,
-    ragdollStandUp: () => { autoStandCalled = true; return true },
-  }
-  await ctrlRecover.onHitOrBlast(npcRecover, [0, 0, 0], [500, 0, 0], BONE.Chest, recMover, { damage: 0.6, ko: false, enableReflexes: false })
-  const rowStill = packPoseWords({ id: 77, bones: synthBones, pelvisPos: [0, 1.5, 0], missingLimbs: 0, mode: RAGDOLL_MODE.FullRagdoll })
-  const poseStill = read(Uint32Array.of(POSE_TAG, rowStill.length, ...rowStill)).poses
-  ctrlRecover.ingestPoses(poseStill)
-  simMs += 100
-  ctrlRecover.ingestPoses(poseStill)
-  simMs += 600
-  ctrlRecover.ingestPoses(poseStill)
-  check(autoStandCalled === true, 'non-KO downed ragdoll triggers ragdollStandUp after autoStandUpDelayMs once settled')
 }
 
 // ── 3. Real `mover.ts` worker ragdoll reflex routing against real `core.wasm` ──

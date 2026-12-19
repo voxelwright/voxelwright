@@ -71,7 +71,7 @@ interface Orders {
   /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }
   /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number
   /** A blow on a ragdoll's bone: its push (kg cells a second) and how much it cuts (0 none). Alone, it gets no answer. */ ragdollHit?: { id: number; bone: number; impulse: Vec; cut: number }
-  /** Enables autonomous PD survival reflexes on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollEnableReflexes?: number
+  /** Enables stumbling, blast cover and grabbing on a live ragdoll owned by this mover (#601, #859); getting up is asked for (`ragdollStandUp`). Alone, it gets no answer. */ ragdollEnableReflexes?: number
   /** Triggers a PD blast-cover survival pose on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollBlastCover?: { id: number; blastPos: Vec; intensity: number }
   /** Latches a live ragdoll's forearm hand onto a world anchor (#601, #859). Alone, it gets no answer. */ ragdollGrab?: { id: number; hand: number; anchorPos: Vec }
   /** Releases a latched forearm grab anchor on a live ragdoll (#601, #859). Alone, it gets no answer. */ ragdollReleaseGrab?: { id: number; hand: number }

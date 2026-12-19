@@ -86,6 +86,8 @@ import type { weaponPose as weaponPoseType } from '../../../../../engine/page/we
 import type { World } from '../../../../../engine/page/world.ts'
 import type { Core, Went } from '../../../../../engine/page/main/types.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import { createFolkRise, type FolkRise } from './folk-rise.ts'
+import { roomToStand } from '../../../../../kits/characters/character-rise.ts'
 export type { V3 }
 
 declare global { var VW_LANDING: boolean | undefined }
@@ -261,6 +263,8 @@ export interface CombatSpellsDeps {
 
 export interface CombatSpellsController {
   readonly limp: Map<number, LimpEntry>
+  /** Whoever of them is getting up again (folk-rise.ts). */
+  readonly folkRise: FolkRise
   readonly ragdollMade: ((id: number) => void)[]
   readonly cleftWaiters: (() => void)[]
   readonly localRagdolls: boolean
@@ -675,8 +679,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   }
 
   // People struck by a shot, a blast or a car go limp and take their damage (combat-knockback.ts).
+  const folkRise = createFolkRise({
+    limp, ragdolls: () => ragdolls, now: () => simClock.nowMs() / 1000, ground: groundUnder,
+    clear: (at, lying) => roomToStand((x, y, z) => core.world_kind(x, y, z), at, lying),
+    carAt: (x, y, z, radius, seconds) => getStreetLife()?.carAt(x, y, z, radius, seconds) ?? false,
+  })
   const { localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk } = createFolkKnockback({
-    deps, limp, ragdolls: () => ragdolls, limbs, markShot, emitGunshotShock,
+    deps, limp, folkRise, ragdolls: () => ragdolls, limbs, markShot, emitGunshotShock,
   })
 
   /** A cannon's shot: a steel ball 80 cm across, sent the way the eye looks at 42 m a second. What it strikes breaks. */
@@ -1391,6 +1400,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     syncPaceChannels()
     if (lastBlast) { lastBlast.t += dt; if (lastBlast.t > 0.7) lastBlast = null }
     if (limp.size) {
+      folkRise.step()
       const simStep = dt * simClock.unpausedRate
       const eye = view().eye
       for (const [seed, entry] of limp) {
@@ -1398,7 +1408,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         if (ragdolls.isKnockedOut(seed)) entry.ko = true
         const poseNow = ragdolls.poseFor(seed)
         if (poseNow) { entry.at[0] = poseNow.pelvisPos[0]; entry.at[1] = poseNow.pelvisPos[1]; entry.at[2] = poseNow.pelvisPos[2] }
-        if (entry.age <= LIMP_LONGEST) continue
+        if (entry.age <= LIMP_LONGEST || folkRise.rises(seed)) continue
         if (entry.ko && Math.hypot(entry.at[0] - eye[0], entry.at[2] - eye[2]) <= KO_RETIRE_DIST) continue
         limp.delete(seed)
         ragdolls.forget(seed)
@@ -1497,6 +1507,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   return {
     limp,
+    folkRise,
     ragdollMade,
     cleftWaiters,
     localRagdolls,

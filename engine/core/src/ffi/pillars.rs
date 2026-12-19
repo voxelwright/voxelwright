@@ -1117,7 +1117,7 @@ pub extern "C" fn sensor_readings_stride() -> usize {
 
 // ── Lane 4A: Ragdoll PD survival reflex triggers ──
 
-/// Enables all four autonomous PD survival reflexes on ragdoll `id`. Returns `1` if found.
+/// Enables stumbling, blast cover and grabbing on ragdoll `id`; getting up is asked for (`ragdoll_stand_up`). Returns `1` if found.
 #[unsafe(no_mangle)]
 pub extern "C" fn ragdoll_enable_reflexes(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_enable_reflexes(id) as u32)

@@ -487,7 +487,7 @@ impl Bodies {
         crate::fire::Fire::updraft_at(&plumes, world_pos)
     }
 
-    /// Enables all four autonomous PD survival reflexes on ragdoll `id` (#601).
+    /// Enables stumbling, blast cover and grabbing on ragdoll `id` (#601); getting up is asked for.
     pub fn ragdoll_enable_reflexes(&mut self, id: u32) -> bool {
         let Some(active) = self.ragdolls.iter_mut().find(|r| r.id == id) else { return false };
         active.ragdoll.enable_survival_reflexes();

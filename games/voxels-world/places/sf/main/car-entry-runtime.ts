@@ -17,7 +17,7 @@ import { wrap } from '../../../../../engine/page/eye.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
-import { RISE_WALKS } from '../../../../../kits/characters/character-rise.ts'
+import { RISE_WALKS, roomToStand } from '../../../../../kits/characters/character-rise.ts'
 import { createCarBailout, type CarBailoutDeps } from './car-bailout.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
@@ -78,8 +78,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const stands = standsBy(kind, clearWayFast)
   const ctrl = createCarEntryController({ solidAt: stands })
 
-  /** Room for someone's legs and chest at a place to stand, or only to crawl through. */
-  const clear = ([x, y, z]: readonly [number, number, number], lying = false): boolean => (lying ? [2] : [4, 9, 14]).every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
+  const clear = (at: readonly [number, number, number], lying = false): boolean => roomToStand(kind, at, lying)
   const bail = deps.bailout ? createCarBailout({ ...deps.bailout, ground: groundUnder, clear }) : null
   /** Where the tumbling body was seen last (cells). */
   let fallenAt: readonly number[] = [0, 0, 0]

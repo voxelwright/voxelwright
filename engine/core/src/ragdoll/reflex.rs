@@ -116,9 +116,13 @@ impl Ragdoll {
         r
     }
 
-    /// Enables all four autonomous PD survival reflexes on this ragdoll (#601).
+    /// Enables stumbling, covering from a blast and grabbing on this ragdoll (#601). Getting up is asked for
+    /// (`begin_get_up`): it has no hand or foot to push with, and the page has the recorded motion for it (#1405).
     pub fn enable_survival_reflexes(&mut self) {
-        self.reflexes = ReflexConfig::survival();
+        self.reflexes = ReflexConfig {
+            auto_stand_up: false,
+            ..ReflexConfig::survival()
+        };
     }
 
     /// Currently active survival reflex (#601).
