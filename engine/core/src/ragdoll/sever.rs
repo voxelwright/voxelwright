@@ -124,9 +124,8 @@ impl DetachedLimb {
             collect_bone_voxel_contacts(idx, b, &mut solid, &mut going, &mut contacts);
         }
         for c in &mut contacts {
-            if let Some(vel) = going(c.cell) {
-                c.carried_by(vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h);
-            }
+            let vel = going(c.cell).unwrap_or([0.0; 3]);
+            c.put_out(&self.bones[c.bone_idx], vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h);
         }
 
         // 4. XPBD constraint projection.
