@@ -1111,7 +1111,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
   assert.equal(result.hasFrom, false, 'no motion from the previous street to the new start')
 })
 
-await check('#1405: a car its driver jumped out of knocks people down until it has rolled to a stop', () => {
+await check('#1405: a car its driver jumped out of knocks people down, and nothing else that moves later does', () => {
   const struck = runFreshWorkerProbe(`
     globalThis.location = new URL('http://localhost/')
     globalThis.Worker = class { postMessage() {} terminate() {} }
@@ -1120,40 +1120,49 @@ await check('#1405: a car its driver jumped out of knocks people down until it h
     const { createToldScratch, readInto } = await import('./page/told.ts')
     const { strikePedestrians } = await import('./page/vehicle-pedestrian.ts')
     const noop = () => {}, car = { id: 7 }, hits = new Set()
-    const alive = { riding: car, things: [car], tune: { crashFeel: 1 }, heard: noop }
+    const alive = { riding: car, left: null, things: [car], tune: { crashFeel: 1 }, heard: noop }
     let ticking = false, sent = 0
     const bridge = await createMoverBridge({
-      query: location.searchParams, stageWorkbench: false, world: { stats: {} }, off: new Set(), moverBudget: { tier: 0 },
+      query: location.searchParams, stageWorkbench: false, world: { stats: {}, editCount: 0 }, off: new Set(), moverBudget: { tier: 0 },
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => alive, getMe: () => ({ heard: noop, asked: noop, drawn: noop }),
       onRoadContact: noop, shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
-      getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
+      getTickSentAt: () => sent, setTickSentAt: t => { sent = t }, clearDynamicSbvState: noop,
       getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
       getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [],
-      folkSeen: new Map([40, 100, 160].map((x, i) => [i + 1, { seed: i + 1, at: [x, 0, 0] }])),
+      folkSeen: new Map([40, 100, 160, 220, 280, 340].map((x, i) => [i + 1, { seed: i + 1, at: [x, 0, 0] }])),
       getLocalRagdolls: () => true, strikePedestrians, getKnockByVehicle: () => (p) => hits.add(p.seed),
       createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
     })
-    bridge.moving.set(car.id, { pos: [0, 0, 0], rot: [0, 0, 0, 1], born: { com: [10, 5, 10], size: [20, 10, 20] } })
+    const body = () => bridge.moving.set(car.id, { pos: [x, 0, 0], rot: [0, 0, 0, 1], born: { com: [10, 5, 10], size: [20, 10, 20] } })
     let x = 0
-    const roll = (to, by) => { while (x < to) {
-      bridge.fallOn(0.05)
-      x += by
+    const asks = () => bridge.fallOn(0.05), told = (age = bridge.moverAge) => {
       const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0), f = new Float32Array(words.buffer)
       f[3] = x; f[9] = 1
-      bridge.mover.onmessage({ data: { words, age: bridge.moverAge, step: true, bodies: 1, ms: 1 } })
-    } }
-    const after = []
-    roll(60, 5); after.push([...hits])
-    alive.riding = null
-    roll(120, 5); after.push([...hits])
-    roll(121, 0.1)
-    // Whoever moves it from here on is not the player.
-    roll(200, 5); after.push([...hits])
+      bridge.mover.onmessage({ data: { words, age, step: true, bodies: 1, ms: 1 } })
+    }
+    const roll = (to) => { while (x < to) { asks(); x += 5; told() } }
+    const after = [], say = () => after.push([...hits].join())
+    body(); roll(60); say()
+    // The driver is out between the ask and its answer, and the car is still theirs.
+    asks(); alive.riding = null; alive.left = car; x += 5; told()
+    roll(120); say()
+    // Placed by the game, the step that had it going to the old place strikes nobody on the way to the new one.
+    bridge.mover.postMessage({ place: { id: car.id, at: [180, 0, 0], rot: [0, 0, 0, 1] } })
+    asks(); x = 180; told(); say()
+    // At rest, taken by a pilot or gone, it is nobody's (Living.left): whoever moves it from here on is not the player.
+    alive.left = null
+    roll(240); say()
+    // After a reset the next body to be made is number 7 again.
+    alive.left = car; asks()
+    const age = bridge.moverAge
+    bridge.mover.postMessage({ forget: true })
+    alive.left = null
+    body(); x += 5; told(age); roll(300); say()
     console.log(JSON.stringify(after))
     process.exit(0)
   `)
-  assert.deepEqual(struck, [[1], [1, 2], [1, 2]])
+  assert.deepEqual(struck, ['1', '1,2', '1,2', '1,2', '1,2'])
 })
 
 await check('#1443: a Workbench stage clear retires pending hits and late replies during rehire', () => {

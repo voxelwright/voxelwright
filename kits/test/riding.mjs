@@ -102,6 +102,48 @@ for (const id of ['scooter', 'car']) {
   else check(!car && kept === had, `the ${id} keeps all ${had} cells of its look (drawn: ${kept}) and gets no car wheels (${car})`)
 }
 
+// 1b. The car somebody got out of as it went is theirs until it has come to rest, and nobody's once something else moves it (#1405).
+console.log('1b. a car left rolling')
+{
+  const at = [x0 + 20, road * M + 6, z0 + 9]
+  const drive = async () => {
+    const h = harness(), car = await h.spawn(makeAwdCar(low()), [21, 8, 9], at)
+    /** Rolls at `speed` for `seconds`, as the solver tells it. */
+    const rolls = (speed, seconds) => {
+      for (let t = 0; t < seconds; t += 1 / 20) {
+        h.alive.heard({ ...said([]), spawned: undefined }, { ...told, live: [{ id: car.id, speed, horizontalSpeed: Math.abs(speed), feet: 4, touches: 0, go: 0, turn: 0, rise: 0, aloft: false, boosting: false, launching: false, needsRepair: false, wrecked: false, boost: 1, burnout: 0, detachedWheels: 0, wear: 0, frame: [0, 0, 0, 1] }] })
+        h.alive.frame(1 / 20)
+      }
+    }
+    h.alive.mount(car)
+    check(h.alive.left === null, 'nobody has left it while it is driven')
+    rolls(200, 0.2)
+    h.alive.mount(null)
+    check(h.alive.left === car, 'got out of, it is the car they left')
+    return { ...h, car, rolls }
+  }
+  const a = await drive()
+  a.rolls(150, 0.5); a.rolls(0.5, 0.6)
+  check(a.alive.left === a.car, 'slowed for a moment with nobody about, it is still theirs')
+  a.rolls(60, 0.5); a.rolls(-40, 1.5)
+  check(a.alive.left === a.car, 'and rolling on downhill, or backwards')
+  a.rolls(0, 1.5)
+  check(a.alive.left === null, 'stood still for a second, it is not')
+  a.rolls(90, 0.5)
+  check(a.alive.left === null, 'whatever moves it after that')
+  for (const [what, does] of [
+    ['placed by the game', (h) => h.alive.place(h.car, at, [0, 0, 0, 1])],
+    ['taken by a pilot', (h) => h.alive.pilot(h.car, null, 0, 90)],
+    ['gone', (h) => h.alive.vanish(h.car)],
+    ['in a world that was reset', (h) => h.alive.forget()],
+    ['left for another', async (h) => h.alive.mount(await h.spawn(makeAwdCar(low()), [21, 8, 9], at))],
+  ]) {
+    const h = await drive()
+    await does(h)
+    check(h.alive.left === null, `${what}, it is nobody's`)
+  }
+}
+
 // 2. More than 64 wheels: the ridden car and the nearest get theirs, each car all four or none.
 console.log('2. the 64-wheel budget goes to the ridden car first, then the nearest')
 {

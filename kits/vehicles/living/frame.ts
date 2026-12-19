@@ -21,6 +21,8 @@ import type { LivingShared } from "./state.ts"
 
 /** The core tells of the driven car in every step it takes. After this long without a word (the world's seconds) what it said last is over. */
 const UNHEARD = 0.3
+/** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
+const LEFT_STILL = 3
 /** The share of a fall that the eye outside is thrown down by as the wheels come down: the springs take the rest of it slowly. */
 const LANDS = 0.5
 
@@ -123,6 +125,11 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       const worldRate = Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 0
       const worldDt = dt * worldRate
       ls.lampClock += worldDt
+      // Rolled to a stop, whatever moves it next is not the player's doing.
+      if (ls.left) {
+        ls.leftStill = Math.max(Math.abs(ls.left.state?.speed ?? 0), ls.left.state?.horizontalSpeed ?? 0) < LEFT_STILL ? ls.leftStill + worldDt : 0
+        if (!ls.left.alive || ls.leftStill > 1) ls.left = null
+      }
       // Sync per-corner lamp masks (knockout + damaged electrical flicker) on vehicles wearing looks and legacy carved hulls.
       for (const [thing, worn] of ls.looks) {
         const deform = ls.dents.get(ls.dentId(thing, 0))

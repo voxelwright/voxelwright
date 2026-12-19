@@ -21,6 +21,8 @@ import { readFile } from 'node:fs/promises'
 import { street } from '../open-world/street/index.ts'
 import { detectPedestrianGlitches } from '../../engine/page/recorder.ts'
 import {
+  carThreatFlinch,
+  evaluateCarThreat,
   evaluateRollingCarYield,
   ROLL_YIELD_MAX_SPEED,
   rollingCarOf,
@@ -130,10 +132,68 @@ console.log('1. vehicle-pedestrian.ts rolling-car yield geometry, wall probe, re
   check(sFwd?.action === 'step' && sFwd.dirZ > 0.8 && sRev?.action === 'step' && sRev.dirZ > 0.8,
     `reversing mid-yield keeps escaping +Z away from hull (fwd dirZ=${sFwd?.dirZ?.toFixed(2)}, rev dirZ=${sRev?.dirZ?.toFixed(2)})`)
 
+  // 1k'. A walker in the corridor further ahead than the car reaches stops until it is time to step aside, as before #1405.
+  const inReach = evaluateRollingCarYield(68, 0, 16, 0, -12, 3.05, [rolling])
+  check(inReach?.action === 'wait', `a walker heading into the corridor ahead of a slow car waits (action=${inReach?.action})`)
+
   // 1l. Walker alongside the hull with a wall blocking further outward movement waits instead of crossing through the car.
   const sideWall = evaluateRollingCarYield(0, 0, 18, 0, -12, 3.05, [fwdMid], undefined, undefined, undefined, (_px, _py, _pz, _rx, _rz, sign) => (sign === 1 ? 0 : 24))
   check(sideWall?.action === 'wait',
     `walker alongside hull with outward wall waits instead of routing through the car (action=${sideWall?.action}, dirZ=${sideWall?.dirZ})`)
+}
+
+// ── 1b. What people make of cars at speed, one rule at a time (#1405) ────────
+console.log('1b. Cars at speed: which car counts, and when their own walk has them clear')
+{
+  const size = [42, 16, 20], com = [21, 8, 10], dt = 1 / 60
+  /** A car that is level with (0, 0) after `seconds`, going east at `v`, `aside` cells to the south; `y` is its underside. */
+  const coming = (id, seconds, aside = 0, v = 200, y = 0, climb = 0) => {
+    const x = -21 - v * seconds
+    return rollingCarOf(id, [x, y + climb * x + 8, aside], [1, climb, 0], size, v, 1, com, 0)
+  }
+  /** Somebody at (0, 0, z) who walks at (vx, vz), facing the cars; every frame `cars(t)` from 0 to `until`. The stages seen. */
+  const lives = (cars, { z = 0, vx = 0, vz = 0, until = 1.2, sight, room } = {}) => {
+    const seen = []
+    let state, at = [0, 0, z], t = 0
+    for (; t < until; t += dt) {
+      const r = evaluateCarThreat(...at, vx, vz, -Math.PI / 2, 3.05, 0.5, cars(t), t, dt, state, room, sight)
+      state = r?.state
+      const s = r?.threat
+      seen.push(s ? { ...s, t } : { stage: null, t })
+      // They do as it says: walk on, stop, or run.
+      const v = !s || s.stage === 'look' ? [vx, vz] : [s.dirX * s.pace, s.dirZ * s.pace]
+      at = [at[0] + v[0] * dt, 0, at[2] + v[1] * dt]
+    }
+    return { seen, at, stages: [...new Set(seen.map((s) => s.stage))] }
+  }
+  const escapes = (r) => r.seen.find((s) => s.stage === 'escape')
+
+  // A car that goes by harmlessly is nearer than the one behind it that will hit them.
+  const two = lives((t) => [coming(1, 0.5 - t, 32), coming(2, 1.4 - t)].filter(Boolean))
+  check(escapes(two)?.carId === 2 && escapes(two).t < 0.5, `a harmless car does not hide the one that would hit them (off at ${escapes(two)?.t.toFixed(2)} s)`)
+  const one = lives((t) => [coming(2, 1.4 - t)])
+  check(Math.abs(escapes(two)?.t - escapes(one)?.t) < 0.02, 'nor does it cost them a second reaction time')
+  // Two abreast: out of the way of one is not into the way of the other.
+  const abreast = lives((t) => [coming(1, 1.4 - t, -4), coming(2, 1.4 - t, 22)])
+  check(abreast.at[2] < 0, `between two cars abreast they go the side that is clear (z=${abreast.at[2].toFixed(1)})`)
+
+  const behindWall = lives((t) => [coming(1, 1.4 - t)], { sight: () => false })
+  check(behindWall.stages.join() === '', `a car behind a wall is none of their business (${behindWall.stages})`)
+  const below = lives((t) => [coming(1, 1.4 - t, 0, 200, -45)])
+  check(below.stages.join() === '', `nor is one on the deck below (${below.stages})`)
+  const uphill = lives((t) => [coming(1, 1.4 - t, 0, 200, 0, -0.2)])
+  check(escapes(uphill) && escapes(uphill).t < 0.5, `one coming down a 20% hill is, from as far off as on the level (off at ${escapes(uphill)?.t.toFixed(2)} s)`)
+
+  // In its way now and walking out of it, with more than a second to go: nothing to stop or run for.
+  const leaving = lives((t) => [coming(1, 1.45 - t, 0, 150)], { z: -9, vz: -15, until: 1.8 })
+  check(leaving.stages.every((s) => s === 'look' || s === null), `somebody walking clear in good time walks on (${leaving.stages})`)
+  // Heading into its way from beside it: they stop short, and never run across.
+  const into = lives((t) => [coming(1, 1.4 - t, 0, 150)], { z: -26, vz: 13, until: 1.8 })
+  check(into.stages.includes('flinch') && !escapes(into) && into.at[2] < -18, `somebody walking into its way stops short of it (${into.stages}, z=${into.at[2].toFixed(1)})`)
+  // Whoever stopped for it or ran stays as they are until it is by, and looks after it.
+  const pass = lives((t) => [coming(1, 1.2 - t, 22)], { until: 2.6 }), by = pass.seen.filter((s) => s.t > 1.25 && s.t < 1.8)
+  check(by.every((s) => s.stage === 'flinch' || s.stage === 'watch'), `after a close pass they watch it go before they walk on (${[...new Set(by.map((s) => s.stage))]})`)
+  check(carThreatFlinch(escapes(one)) > 0.8 && one.seen.filter((s) => s.stage === 'watch' && s.seconds >= 0).every((s) => carThreatFlinch(s) > 0.28), 'out of its way they stay braced until it is by')
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
@@ -205,7 +265,7 @@ async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = [], makeC
       clockSec += dt
       return st.folk(view, simSec)
     }
-    await fn({ core, car, fy, step, view, getSimSec: () => simSec })
+    await fn({ core, car, fy, step, view, alive: noopAlive, getSimSec: () => simSec })
   } finally {
     globalThis.fetch = origFetch
     globalThis.Worker = origWorker
@@ -429,19 +489,22 @@ console.log('4. Car accelerating from rest past 52 cells/s: walker who stepped c
 console.log('5. A car at speed: people look, get out of its way if they can, and are hit if they cannot')
 /** One car driven past one walker, told from when it would be level with them: `notice` seconds before that it appears,
  * `aside` cells to one side of where they will be. What they show and when, and whether the car hits them. `stood`: the
- * player is that many cells up the road, out of the car, and not behind it. */
+ * player has jumped out of it and is that many cells up the road. */
 async function drivenPast(kmh, aside, notice = 2.2, stood = 0) {
   const cx = 700, cz = 4070, v = kmh / 0.36, dt = 1 / 60, rot = yawQuat(1, 0)
   const walks = [-6, -4, -2, 0, 2, 4, 6].map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 240, cx + k, cz + 240])
-  const body = { size: [42, 16, 20], com: [21, 8, 10] }, told = { look: NaN, flinch: NaN, moves: NaN, hit: false, down: false, turns: 0, stops: 0, walksOn: false }
+  const body = { size: [42, 16, 20], com: [21, 8, 10] }, told = { look: NaN, flinch: NaN, moves: NaN, hit: false, down: false, turns: 0, stops: 0, pushed: 0, walksOn: false }
   await runDrivewaySim({
     cx, cz, walks,
     makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: body.size, motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx - 460, fy + 8, cz], front: [1, 0, 0], com: body.com } }),
-  }, async ({ car, fy, step, view }) => {
+  }, async ({ car, fy, step, view, alive }) => {
+    if (stood) { alive.riding = null; alive.left = car }
     let list = []
     for (let f = 0; f < 60; f++) list = step(dt)
-    const who = list.find((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && Math.abs(p.at[2] - cz) < 120)
-    assert.ok(who, 'somebody walks there')
+    const found = list.find((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && Math.abs(p.at[2] - cz) < 120)
+    assert.ok(found, 'somebody walks there')
+    // (The street fills the same records again for the next frame.)
+    const who = { ...found, at: [...found.at] }
     const seed = who.seed, pace = who.pace, meet = [who.at[0] + Math.sin(who.yaw) * pace * notice, who.at[2] - Math.cos(who.yaw) * pace * notice]
     let last = who
     for (let f = 0; f < (notice + 3) / dt; f++) {
@@ -458,6 +521,7 @@ async function drivenPast(kmh, aside, notice = 2.2, stood = 0) {
       turn -= Math.round(turn / (2 * Math.PI)) * 2 * Math.PI
       const speed = Math.hypot(p.at[0] - last.at[0], p.at[2] - last.at[2]) / dt, aside0 = Math.abs(p.at[2] - last.at[2]) / dt
       told.turns = Math.max(told.turns, Math.abs(turn) / dt)
+      told.pushed = Math.max(told.pushed, speed)
       if (f && Math.abs(speed - (last.speed ?? speed)) > told.stops) told.stops = Math.abs(speed - (last.speed ?? speed))
       if (Math.abs(p.glance ?? 0) > 0.3 && Number.isNaN(told.look)) told.look = t
       if ((p.flinch ?? 0) > 0.28 && Number.isNaN(told.flinch)) told.flinch = t
@@ -476,13 +540,18 @@ for (const kmh of [27, 40, 60, 100]) {
   const late = await drivenPast(kmh, 0, 0.35)
   check(late.hit && late.look < 0, `${kmh} km/h, there a third of a second before: looks at ${late.look.toFixed(2)} s and is hit`)
   const close = await drivenPast(kmh, 22)
-  check(!close.hit && (close.flinch < 0 || close.moves < 0), `${kmh} km/h, past within a metre: flinches at ${close.flinch.toFixed(2)} s, not hit`)
+  check(!close.hit && close.flinch < 0 && Number.isNaN(close.moves), `${kmh} km/h, past within a metre: flinches at ${close.flinch.toFixed(2)} s, not hit`)
   const safe = await drivenPast(kmh, 36)
   check(!safe.hit && safe.look < 0 && Number.isNaN(safe.flinch) && Number.isNaN(safe.moves) && safe.walksOn, `${kmh} km/h, past over two metres off: looks at ${safe.look.toFixed(2)} s and walks on`)
 }
 // Jumped out of, a car rolls on without the player. People 70 m off are still drawn.
 const empty = await drivenPast(60, 0, 2.2, 700)
 check(!empty.hit && empty.look < -1 && empty.moves < -0.6, `60 km/h, its driver 70 m away: looks at ${empty.look.toFixed(2)} s, runs at ${empty.moves.toFixed(2)}, not hit`)
+check(empty.turns < 12.5 && empty.walksOn, `they turn at ${empty.turns.toFixed(1)} rad/s at most, back to their way too`)
+for (const stood of [0, 120]) {
+  const late = await drivenPast(60, 0, 0.35, stood)
+  check(late.hit && late.pushed < 30, `60 km/h and too late, ${stood ? 'nobody in it' : 'driven'}: it hits them, and does not push them along first (${late.pushed.toFixed(0)} cells/s)`)
+}
 
 if (failures.length) {
   console.error(`\nped-yield-car: ${failures.length} FAILED:\n  ${failures.join('\n  ')}`)

@@ -108,6 +108,8 @@ const YIELD_PROBE_DISTS = [6, 12, 18, 24] as const
 const YIELD_ROUTE_PULL_PER_S = 3.2
 /** How fast somebody turns to a car, and to get out of its way (radians a second). */
 const YIELD_TURN = 5, ESCAPE_TURN = 12
+/** How fast somebody walking comes round to the way they go (radians a second). */
+const WALK_TURN = 8
 /** How far round the head goes to watch a car without the body (radians). */
 const NECK = 1.1
 const NOBODY_SETTLED: readonly { readonly at: readonly [number, number, number] }[] = []
@@ -287,6 +289,17 @@ export function createPedSystem(
       clear = d
     }
     return clear
+  }
+
+  /** Whether they can see a car from where they stand: one of its front corners, past walls, decks and the brow of a hill. */
+  const seesCar = (x: number, y: number, z: number, c: RollingCar): boolean => {
+    const { world_los } = o.land
+    if (!world_los) return true
+    for (const side of [-0.8, 0.8]) {
+      const cx = c.cx + c.mx * c.hl - c.mz * c.hw * side, cz = c.cz + c.mz * c.hl + c.mx * c.hw * side
+      if (world_los(x, y + 15, z, cx, c.cy + (c.climb ?? 0) * c.hl + 9, cz)) return true
+    }
+    return false
   }
 
   const findAwningNear = (bx: number, by: number, bz: number): { x: number; z: number; y: number } | null => {
@@ -667,7 +680,8 @@ export function createPedSystem(
       const w = o.alive.where(th)
       if (!w) continue
       const spd = th.state?.speed ?? 0
-      if (o.vehicleRagdolls && th === o.alive.riding && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) > ROLL_YIELD_MAX_SPEED) continue
+      // At speed the player's car, and the one they jumped out of, knock people down instead of pushing them along.
+      if (o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) > ROLL_YIELD_MAX_SPEED) continue
       const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
       if (!box) continue
       const sz = w.size ?? th.size
@@ -1153,15 +1167,17 @@ export function createPedSystem(
 
         const prevYieldAction = cold.yieldAction
         // A fast car is a threat from further off than the first ring goes: the player's own camera is behind it.
-        if (!panicRole && effDown <= 0.3 && (lod === 1 || lod === 2 && fastCars) && rollingCars.length > 0) {
+        if (!panicRole && effDown <= 0.3 && (lod === 1 || lod === 2 && (fastCars || cold.threat)) && rollingCars.length > 0) {
           const nomRouteVx = !ev.frozen && ev.walking > 0.05 ? hx * ev.speed : 0
           const nomRouteVz = !ev.frozen && ev.walking > 0.05 ? hz * ev.speed : 0
           const wantVx = nomRouteVx + (nomX - sx) * YIELD_ROUTE_PULL_PER_S
           const wantVz = nomRouteVz + (nomZ - sz) * YIELD_ROUTE_PULL_PER_S
-          const known = evaluateCarThreat(
-            sx, sy, sz, wantVx, wantVz, pedTable.yaw[slot], PED_RVO_RADIUS, chance(seed, 631), rollingCars,
-            seconds, dt, cold.threat, probeYieldClearance,
-          )
+          // No faster than they walk: the pull back to their route from a step aside is not where they will be.
+          const walk = Math.min(1, Math.max(16, ev.speed * 1.35) / Math.max(1e-6, Math.hypot(wantVx, wantVz)))
+          const known = fastCars || cold.threat ? evaluateCarThreat(
+            sx, sy, sz, wantVx * walk, wantVz * walk, pedTable.yaw[slot], PED_RVO_RADIUS, chance(seed, 631), rollingCars,
+            seconds, dt, cold.threat, probeYieldClearance, (c) => seesCar(sx, sy, sz, c),
+          ) : null
           cold.threat = known?.state
           threat = known?.threat ?? null
           const acts = threat !== null && threat.stage !== 'look'
@@ -1188,7 +1204,7 @@ export function createPedSystem(
             pedTable.flags[slot] &= ~PF_HAS_YIELD_UNTIL
             flags = CROWD_FLAG_IGNORE_WORLD
             if (carYield.action === 'step') {
-              maxSpeed = Math.max(13, ev.speed * 1.2, Math.min(Math.max(24, ev.speed * 1.8), carYield.pace ?? 0))
+              maxSpeed = Math.max(24, ev.speed * 1.8)
               prefVx = carYield.dirX * maxSpeed
               prefVz = carYield.dirZ * maxSpeed
             } else {
@@ -1999,7 +2015,7 @@ export function createPedSystem(
           const curYaw = pedTable.yaw[s]
           let dyaw = targetYaw - curYaw
           dyaw -= Math.round(dyaw / (Math.PI * 2)) * Math.PI * 2
-          const maxTurn = (vSpd > 2.5 ? 8.0 : 4.0) * Math.max(dt, 1 / 60)
+          const maxTurn = (vSpd > 2.5 ? WALK_TURN : 4.0) * Math.max(dt, 1 / 60)
           pedTable.yaw[s] = curYaw + Math.max(-maxTurn, Math.min(maxTurn, dyaw))
           yaw = pedTable.yaw[s]
         } else if (!turned) {
@@ -2022,6 +2038,11 @@ export function createPedSystem(
             glance = Math.max(-1, Math.min(1, to)) * hornGlance
           }
         }
+      } else if (s >= 0 && pr.mode === 'walk') {
+        // Further off they face along their route, and come round to it from wherever a car had them looking.
+        let by = yaw - pedTable.yaw[s]; by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
+        const most = WALK_TURN * Math.max(dt, 1 / 60)
+        yaw = pedTable.yaw[s] += Math.max(-most, Math.min(most, by))
       }
       // A car coming fast is worth a look before anything else is.
       if (pr.threat?.stage === 'look') {

@@ -83,7 +83,7 @@ export function living(o: LivingOptions): Living {
 
   const ls: LivingShared = {
     o, M, things, waiting, struck,
-    riding: null, near: null, room: 1, was: null, stands, reducedMotion,
+    riding: null, left: null, leftStill: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null,
     cam: undefined as unknown as LivingShared["cam"],
@@ -227,6 +227,7 @@ export function living(o: LivingOptions): Living {
   const placeThing: Living['place'] = (thing, at, rot) => {
     if (o.world) return
     if (thing === ls.riding) resetDriveMotion(true)
+    if (thing === ls.left) ls.left = null
     const piece = o.piece(thing.id)
     if (piece) {
       piece.pos = [at[0], at[1], at[2]]
@@ -813,6 +814,8 @@ export function living(o: LivingOptions): Living {
     view(false, undefined, true)
     ls.riding = thing?.alive ? thing : null
     if (was !== ls.riding) {
+      ls.left = !ls.riding && was && (was.controls ?? 'drive') === 'drive' ? was : null
+      ls.leftStill = 0
       ls.roadPulse = 0
       o.input.rumble?.(null)
       ls.clearEntryNotice?.(); ls.clearEntryNotice = undefined
@@ -947,6 +950,7 @@ export function living(o: LivingOptions): Living {
       return all
     },
     get riding() { return ls.riding },
+    get left() { return ls.left },
     get inside() { return ls.inside && !!ls.riding },
     tune,
     race,
@@ -1062,6 +1066,7 @@ export function living(o: LivingOptions): Living {
     kick(thing, speed) { if (o.world) return; o.send({ kick: { id: thing.id, speed: [speed[0], speed[1], speed[2]] } }); o.wake() },
     pilot(thing, line, offset, speed, follow) {
       if (o.world || !thing.alive) return false
+      if (thing === ls.left) ls.left = null
       o.send({ pilot: { id: thing.id, ...(line ? { line } : {}), offset, speed: Math.max(0, speed), ...(follow !== undefined ? { follow: follow ? { lead: follow.lead.id, gap: follow.gap } : null } : {}) } })
       o.wake()
       return true
@@ -1086,6 +1091,7 @@ export function living(o: LivingOptions): Living {
     vanish(thing, opts) {
       if (o.world || !things.includes(thing)) return
       if (ls.riding === thing) mount(null, opts)
+      if (ls.left === thing) ls.left = null
       o.send({ vanish: thing.id })
       thing.alive = false
       things.splice(things.indexOf(thing), 1)
@@ -1101,7 +1107,7 @@ export function living(o: LivingOptions): Living {
     place: placeThing,
     ...heardApi,
     ...frameApi,
-    forget() { flip.reset(); heardApi.forget() },
+    forget() { flip.reset(); ls.left = null; heardApi.forget() },
     frame(dt) { flip.frame(dt); return frameApi.frame(dt) },
   }
 }
