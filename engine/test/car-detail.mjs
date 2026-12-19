@@ -19,6 +19,9 @@
 //   - a cell of trim that the picture has as paint is paint, and the car stays the same either side;
 //   - the shelf's cars: their cabins stay shut with the skin hollowed and the fins cut, and the library carries the atlas.
 //
+//   - and, where the assembler's Python is (#2096): orthographic views of a sloped, curved tail carry a lamp painted on
+//     them to the atlas within 2 mm (a pinhole view of the same car does not), and the mask's contour snap runs without a GPU.
+//
 //   node test/car-detail.mjs
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -263,6 +266,38 @@ console.log('the shelf\'s cars')
       }
       const plain = JSON.parse(readFileSync(join(dir, 'coupe.json'), 'utf8'))
       check(!plain.detail, 'and a car with no sheet has none')
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  }
+}
+
+// ── The car assembler's orthographic views and contour snap (#2096), where its Python is ──
+console.log('orthographic views and contour snap (assembler Python, no GPU)')
+{
+  const python = process.env.VW_ASSEMBLE_PYTHON || join(homedir(), '.village', 'engine', 'assemble', 'venv', 'bin', 'python')
+  if (!existsSync(python)) console.log(`  (not run: no assembler Python at ${python})`)
+  else {
+    const dir = mkdtempSync(join(tmpdir(), 'car-ortho-'))
+    // No GPU here: CUDA is hidden and the segmentation venv points nowhere, so SAM cannot be started.
+    const env = { ...process.env, CAR_MM: '4600', CUDA_VISIBLE_DEVICES: '', VW_SEG_VENV: join(dir, 'no-venv') }
+    const run = (program, ...args) => {
+      const r = spawnSync(python, ['-I', '-B', join(here, 'sf', 'assemble', program), ...args], { env, encoding: 'utf8', maxBuffer: 1 << 26 })
+      if (r.status !== 0) throw new Error(`${program} ${args.join(' ')} exited ${r.status}:\n${r.stderr.slice(-4000)}`)
+      return JSON.parse(r.stdout.trim().split('\n').at(-1))
+    }
+    try {
+      const v = run('render_views.py', '--selftest', dir)
+      check(v.views.join() === 'front,left,rear,right' && v.projection_reused, `four views and their cameras are written (${v.mm_per_px} mm a pixel), and the gates can reuse the fit`)
+      check(v.ortho_mm !== null && v.ortho_mm <= 2, `a tail lamp painted on the orthographic rear lands within 2 mm in height (${v.ortho_mm} mm)`)
+      check(v.drift_mm !== null && v.drift_mm <= 2, `and does when the painted picture comes back a few pixels off (${v.drift_mm} mm)`)
+      check(v.perspective_mm === null || v.perspective_mm > 5, `the control, a pinhole view of the same car fitted the old way, misses (${v.perspective_mm} mm)`)
+      check(v.snap_mode === 'cpu-edge' && v.snap_mm !== null && v.snap_mm <= 3, `--sam-snap with --cpu-fallback keeps the lamp there (${v.snap_mm} mm, ${v.snap_mode})`)
+      check(v.stale_refused, 'views changed after their record was written are refused')
+      for (const args of [['--cpu-fallback'], []]) {
+        const s = run('sam_snap.py', '--selftest', ...args), how = args.length ? 'asked for' : 'no venv'
+        check(s.mode === 'cpu-edge' && !!s.reason, `contour snap (${how}) says it ran on the CPU: ${s.reason}`)
+        check(s.shapes && s.outside_band === 0 && s.thin_kept && s.empty_kept && s.flat_unchanged, `it keeps shapes, moves nothing outside its band, and leaves thin, empty and edgeless masks alone`)
+        check(s.after.grown > s.before.grown + 0.1 && s.after.shrunk > s.before.shrunk + 0.1 && s.after.shifted > 0.98, `and brings wrong edges toward the picture's (overlap ${Object.keys(s.after).map((k) => `${k} ${s.before[k]} -> ${s.after[k]}`).join(', ')})`)
+      }
     } finally { rmSync(dir, { recursive: true, force: true }) }
   }
 }
