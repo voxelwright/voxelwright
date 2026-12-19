@@ -403,8 +403,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (anyBlocked) {
       const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
       if (detour) {
+        // A detour knows nothing of the roads a race holds.
         const picked = roads.get(detour.nextKey)
-        if (picked) { tc.aiStats.detours++; return picked }
+        if (picked && !roadHeld(picked.key)) { tc.aiStats.detours++; return picked }
       }
     }
     const pool = all.length ? all : tunnelOnly
@@ -430,6 +431,12 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return best
   }
 
+  /** The way out of the crossing at the end of `r` that the car has settled on, while it may still be taken. */
+  const exitOf = (c: Car, r: Road): Road | null => {
+    const n = c.exit?.from === r.key ? roads.get(c.exit.to) : undefined
+    return n && !n.blocked && !civilHeld(c, n) && open(n) ? n : null
+  }
+
   const nextOf = (c: Car, r: Road): Road | null => {
     if (c.macro && tc.streetMacro) {
       tc.probes = Math.max(tc.probes, 2)
@@ -437,16 +444,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (n) return n as Road
     }
     if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
-    if (!c.route) return choose(r, c.model.kind)
+    if (!c.route) return exitOf(c, r) ?? choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
     // A race or a chase holds the road its line runs on: it drives another way and is no longer on the line.
-    if (civilHeld(c, n)) { c.route = undefined; return choose(r, c.model.kind) }
+    if (civilHeld(c, n)) { c.route = undefined; return exitOf(c, r) ?? choose(r, c.model.kind) }
     if (n && n.a === r.b && !n.blocked && !tc.activeCongested.has(n.key) && open(n)) return n
     if (n && (n.blocked || tc.activeCongested.has(n.key))) {
       const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
       if (detour) {
         const alt = roads.get(detour.nextKey)
-        if (alt) { c.route = undefined; tc.aiStats.detours++; return alt }
+        if (alt && !civilHeld(c, alt)) { c.route = undefined; tc.aiStats.detours++; return alt }
       }
       if (n.a === r.b && !n.blocked && open(n)) return n
     }
@@ -854,7 +861,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
-    roadHeld, civilHeld, asphaltAt, choose, alongLine, nextOf, pose,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
     spawn, oncoming, busSpawn,
   }
