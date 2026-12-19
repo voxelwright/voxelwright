@@ -958,7 +958,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const cb = (0.82 + 0.14 * hi) * power
         const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
         const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.89) : hi > 0.2 ? 0.88 : 0.78
-        const focus = hi > 0.2 ? 1.0 : 0.68
+        const focus = 1.0
         const spec = hi > 0.2 ? 1.45 : 1.15
 
         if (twin) {

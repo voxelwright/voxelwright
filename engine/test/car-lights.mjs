@@ -85,11 +85,11 @@ function runCpuChecks() {
   const dayBrake = emitOnce({ dark: 0.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
   check(dayBrake.length === 2 && dayBrake[0].cr < 1.0, `daytime brake stays restrained (cr=${dayBrake[0]?.cr.toFixed(2)} < 1.0)`)
 
-  // Low-beam near-bumper scatter pool widened (keeps cosOuter=0.77 for skin-clip compatibility while widening cosInner/focus).
+  // Low-beam near-bumper scatter pool widened (keeps cosOuter=0.77 and focus=1.0 for forward road luminance while widening cosInner).
   const lowHeads = wetBrake.filter((l) => l.dx > 0)
   check(
-    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.91 && lowHeads[0].focus < 0.85,
-    `low-beam near-bumper scatter widened (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)})`,
+    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.91 && lowHeads[0].focus >= 0.95,
+    `low-beam near-bumper scatter widened while preserving forward focus (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)})`,
   )
 
   // (b) Boost point light tracks transformed exhaustTips centroid; exhaustTips: [] suppresses boost light; null/undefined preserves legacy fallback.

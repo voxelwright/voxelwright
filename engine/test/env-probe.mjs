@@ -227,7 +227,7 @@ test('froxel-fog cs_inject boosts crimson taillight/brake & twin headlight scatt
   assert.match(csInjectFn, /let\s+nightScale\s*=\s*clamp\(\s*nightVolWeight/, 'gates crimson/headlight medium boost by nightScale')
   assert.match(csInjectFn, /crimsonMedium\s*=\s*isCrimson\s*\*\s*nightScale/, 'daylight (nightScale=0) adds zero crimson amplification')
   assert.match(csInjectFn, /chromaLock\s*=\s*isCrimson\s*\*\s*nightScale/, 'daylight (nightScale=0) applies zero crimson chroma suppression')
-  assert.match(csInjectFn, /if\s*\(\s*crPeak\s*>\s*1\.6\s*\)\s*\{[\s\S]*?\/\s*crPeak/, 'guards crPeak division behind if (crPeak > 1.6) rather than eager select')
+  assert.match(csInjectFn, /if\s*\(\s*crPeak\s*>\s*0\.45\s*\)\s*\{[\s\S]*?\/\s*crPeak/, 'guards crPeak division behind if (crPeak > 0.45) with anti-fireball soft-shoulder ceiling')
   assert.doesNotMatch(csInjectFn, /select\([^;]*\/\s*crPeak/, 'must not divide by crPeak inside eager select()')
   assert.match(csInjectFn, /crimsonLightAccum/, 'separates crimson taillight accumulation for chromaticity-preserving soft-shoulder')
   assert.match(csInjectFn, /rawCrimsonScatter\s*\*\s*crScale/, 'soft-shoulders crimson peak uniformly across RGB to avoid white/pink washout')

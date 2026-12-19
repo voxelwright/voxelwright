@@ -732,11 +732,11 @@ try {
     `Test 3 HG forward-scattering peak: forward=${result.test3.forwardPeakLum.toFixed(4)} vs back=${result.test3.backScatterLum.toFixed(4)} (${result.test3.forwardScatterRatio.toFixed(1)}x)`)
   check(result.test3.sunMapNonFinite === 0 && result.test3.sunMapShadowRatio > 4.0,
     `Test 3c toroidal SunMaps volumetric shafts at SF coords: lit=${Math.max(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} vs shaded=${Math.min(result.test3.sunMapLeftLum, result.test3.sunMapRightLum).toFixed(4)} (${result.test3.sunMapShadowRatio.toFixed(1)}x)`)
-  check(result.test3.smokeBrakeNonFinite === 0 && result.test3.smokeBrakeR > 0.08 && result.test3.smokeBrakeBoost > 3.0 && result.test3.smokeCrimsonRg > 8.0 && result.test3.smokeCrimsonRb > 12.0,
-    `Test 3d crimson brake glow in kind==3 drift smoke: R=${result.test3.smokeBrakeR.toFixed(3)} (${result.test3.smokeBrakeBoost.toFixed(1)}x vs dry), R/G=${result.test3.smokeCrimsonRg.toFixed(1)}x, R/B=${result.test3.smokeCrimsonRb.toFixed(1)}x`)
-  check(result.test3.rainBrakeBoost > 2.0 && result.test3.rainCrimsonRg > 8.0 && result.test3.rainHeadBoost > 2.0,
+  check(result.test3.smokeBrakeNonFinite === 0 && result.test3.smokeBrakeR > 0.08 && result.test3.smokeBrakeR < 2.2 && result.test3.smokeBrakeBoost > 2.5 && result.test3.smokeCrimsonRg > 8.0 && result.test3.smokeCrimsonRb > 12.0,
+    `Test 3d crimson brake glow in kind==3 drift smoke (bounded anti-fireball): R=${result.test3.smokeBrakeR.toFixed(3)} (${result.test3.smokeBrakeBoost.toFixed(1)}x vs dry), R/G=${result.test3.smokeCrimsonRg.toFixed(1)}x, R/B=${result.test3.smokeCrimsonRb.toFixed(1)}x`)
+  check(result.test3.rainBrakeBoost > 1.8 && result.test3.rainCrimsonRg > 8.0 && result.test3.rainHeadBoost > 2.0,
     `Test 3d rain-curtain lamp scatter boost: brake=${result.test3.rainBrakeBoost.toFixed(1)}x (R/G=${result.test3.rainCrimsonRg.toFixed(1)}x), headlight=${result.test3.rainHeadBoost.toFixed(1)}x`)
-  check(result.test3.chaseSmokeNightR > 0.08 && result.test3.chaseSmokeNightOverDay > 3.0 && result.test3.dayRainBrakeRatio < 1.35,
+  check(result.test3.chaseSmokeNightR > 0.08 && result.test3.chaseSmokeNightR < 2.2 && result.test3.chaseSmokeNightOverDay > 2.0 && result.test3.dayRainBrakeRatio < 1.35,
     `Test 3d SF chase-cam near-field smoke & daylight gate: chaseNightR=${result.test3.chaseSmokeNightR.toFixed(3)} (${result.test3.chaseSmokeNightOverDay.toFixed(1)}x vs day), dayRainRatio=${result.test3.dayRainBrakeRatio.toFixed(2)}x`)
 
   // Test 4: Temporal convergence, camera motion & reset
