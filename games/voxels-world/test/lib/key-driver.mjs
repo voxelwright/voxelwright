@@ -7,12 +7,13 @@
 //
 // What it cannot say: whether the chase is fun, or whether a person sees a thing in time in the picture. It looks every
 // frame it can and reacts to a prompt after `late` seconds; it does not get tired, and it is not surprised.
+import { backsOff, roadTo } from './backs-off.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, way, spans, late, cruise }) {
+function install({ reads, backs, road, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11
-  const answer = new Function(`return (${reads})`)()
+  const [answer, backsOff, roadTo] = [reads, backs, road].map((f) => new Function(`return (${f})`)())
   const makePath = (pts) => {
     const at = [0]
     for (let i = 2; i < pts.length; i += 2) at.push(at.at(-1) + Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]))
@@ -40,8 +41,8 @@ function install({ reads, way, spans, late, cruise }) {
   const rampEnd = chase.at[spans.at(-3) ?? 0]
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
-    slow: 0, backTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
-    offered: 0, unstuck: [], jams: [], jammed: 0,
+    slow: 0, waited: 0, backTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
+    offered: 0, unstuck: [], reversed: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
   requestAnimationFrame(beat)
@@ -73,6 +74,9 @@ function install({ reads, way, spans, late, cruise }) {
     const things = e.alive.things.filter((o) => o.alive && o !== car).map((o) => ({ id: o.id, name: o.name, size: o.size, at: e.alive.where(o)?.at.map(Math.round) })).filter((o) => o.at && Math.hypot(o.at[0] - x, o.at[2] - z) < 80)
     return { t: Math.round(t), at: w.at, rot: w.rot, feet: car.state?.feet, touches: car.state?.touches, wrecked: car.state?.wrecked, things, map }
   }
+
+  /** The world being made ahead: metres whole across the road in the five finest boxes, then the sectors wanted and on their way. */
+  const streamed = (e, hx, hz) => e.world ? [...[0, 1, 2, 3, 4].map((l) => Math.round(e.world.wholeAhead(l, hx, hz) / 10)), e.world.stats.wanted, e.world.stats.flying] : undefined
 
   const decide = () => {
     const e = globalThis.engine, t = performance.now(), dt = Math.min(0.25, (t - (me.last || t)) / 1000)
@@ -136,6 +140,16 @@ function install({ reads, way, spans, late, cruise }) {
       const filled = (up) => { const k = e.kind(px, g + up, pz) & 15; return k !== 0 && k !== 5 }
       return filled(7) && filled(9)
     }
+    // The road behind, straight back: to a car, or in the streets a wall.
+    const clearBehind = () => {
+      let room = 250
+      for (const c of e.street.snapshot(x, z, 320, 'extent')) {
+        const dx = c.x - x, dz = c.z - z, a = -(dx * hx + dz * hz), along = Math.abs(Math.cos(c.heading) * hx + Math.sin(c.heading) * hz), side = Math.sqrt(Math.max(0, 1 - along * along))
+        if (a > 12 && Math.abs(c.y - y) < 45 && Math.abs(dx * hz - dz * hx) < WIDE + (c.wide * along + c.long * side) / 2) room = Math.min(room, a - HALF - (c.long * along + c.wide * side) / 2)
+      }
+      for (let d = 0; d < room; d += 6) if ([-8, 0, 8].some((o) => wall(x - hx * (HALF + 4 + d) - hz * o, z - hz * (HALF + 4 + d) + hx * o))) room = d
+      return Math.max(0, room)
+    }
     const out = town ? half - WIDE : edge
     let best = null
     const options = []
@@ -145,12 +159,11 @@ function install({ reads, way, spans, late, cruise }) {
         // The car as it will be when we get there, at the speed each has now.
         const gap = c.s - c.long - HALF
         if (c.s + c.long < -HALF) continue
-        const closing = v - c.v, when = closing > 5 ? Math.max(0, gap) / closing : 99
-        const shifted = on.right + Math.sign(o - on.right) * Math.min(Math.abs(o - on.right), 45 * when)
         const room = c.wide + WIDE + 5
         // One alongside now is a wall to whatever lies beyond it.
         if (Math.abs(c.s) < c.long + HALF && Math.sign(c.right - on.right) === Math.sign(o - on.right) && Math.abs(o - on.right) > Math.max(0, Math.abs(c.right - on.right) - room)) { free = 0; by = c; continue }
-        if (when < 6 && Math.abs(shifted - c.right) < room && Math.max(0, gap) < free) { free = Math.max(0, gap); by = c }
+        const left = roadTo(c, { gap, v, right: on.right, o, room })
+        if (left < free) { free = left; by = c }
       }
       for (let d = 30; d < Math.min(free, 420); d += 18) {
         const q = path.spot(on.s + d), k = Math.min(1, d / Math.max(60, v * 0.9)), at = on.right + (o - on.right) * k
@@ -183,13 +196,11 @@ function install({ reads, way, spans, late, cruise }) {
     }
     if (t < me.brakeTill) want = Math.min(want, 200)
 
-    // ── Stuck: back off and try the other side, as anyone would ──
-    if (v > 15) { me.slow = 0; me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else { me.slow += dt; me.stillFrom ||= t }
-    if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) {
-      // Still in the same place: further back each time, and out to the other side.
-      me.backs = me.backAt && Math.hypot(x - me.backAt[0], z - me.backAt[1]) < 120 ? me.backs + 1 : 0
-      me.backAt = [x, z]
-      me.backTill = t + 1300 + 900 * Math.min(4, me.backs); me.slow = 0; me.backTurn = (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
+    // ── Stuck: back off and try the other side, as anyone would; a queue is waited for, though not with the police behind ──
+    if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
+    if (!me.passive && !(said.hide && scene === 'hide')) {
+      const back = backsOff(me, { t, dt, v, want, patience: scene === 'garage' ? 15 : 1.4, behind: v > 15 ? 0 : clearBehind(), x, z })
+      if (back) { me.backTill = t + back; me.backTurn = (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1); me.reversed.push({ t: Math.round(t), ms: Math.round(back), want: Math.round(want), by: best.by && { wall: best.by.wall, v: best.by.v, wait: best.by.wait, s: Math.round(best.by.s) } }) }
     }
     const backing = t < me.backTill
     if (me.stillFrom && t - me.stillFrom > 8000 && me.jammed !== me.stillFrom) { me.jammed = me.stillFrom; me.jams.push({ scene, state: run.state, ...jam(e, car, w, t) }) }
@@ -222,7 +233,7 @@ function install({ reads, way, spans, late, cruise }) {
     if (said.boost && !backing) keys.push('Shift')
     return {
       t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
-      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.filter((c) => !c.police).length, touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
     }
   }
   globalThis.__player = { me, decide }
@@ -233,7 +244,7 @@ function install({ reads, way, spans, late, cruise }) {
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

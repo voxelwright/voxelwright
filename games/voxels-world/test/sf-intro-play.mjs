@@ -8,7 +8,7 @@
 //                 starter, cars and money must survive)
 //     --jam       a diagnosis, not a way through: puts the car where it lodged at the alley's corner as hiding begins, and
 //                 asks that the driver gets out of it with the run as it was
-//     --chase     stops at the clean escape
+//     --chase     stops at the clean escape        --query 'a=1&b=2'  more of the page's own options
 //     --shots     a still at each stage      --film  the whole run as a film, <out>/film.mp4 (for a viewer; costs frames)
 //
 // sf-act-zero.mjs is the scripted check: the engine's line-follower steers, the boost is forced and the car is put down
@@ -60,6 +60,8 @@ const page = await context.newPage()
 const film = has('film') ? await filmPage(context, page, join(out, 'film.mp4'), viewport) : null
 const errors = []
 page.on('console', (m) => { if (m.type() === 'error' && /frame error|device lost|unhandled|validation error/i.test(m.text())) { errors.push(m.text().slice(0, 240)); console.error(errors.at(-1)) } })
+// A page whose process is gone (the machine out of memory) answers nothing, and everything waiting on it waits for good.
+page.on('crash', () => { errors.push('the page crashed'); console.error('Error: the page crashed'); writeFileSync(join(out, 'play.json'), JSON.stringify({ ...record, failed: 'the page crashed' })); back(); setTimeout(() => process.exit(1), 500) })
 page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const wait = (check, timeout = 120_000) => page.waitForFunction(check, null, { timeout })
 const shot = async (name) => { if (has('shots')) await realmShot(page, join(out, name + '.png')) }
@@ -87,6 +89,8 @@ try {
     })
   }
   const url = new URL(`/sf/index.html?${replay ? '' : 'newGame=1&'}sound=0&weather=clear`, site.url)
+  // Anything else the page can be asked for: --query 'stream=1&introTrial=core'.
+  for (const [k, v] of new URLSearchParams(arg('query', ''))) url.searchParams.set(k, v)
   if (has('scale')) url.searchParams.set('scale', arg('scale', ''))
   if (has('quality')) { const q = parseQualityTier(arg('quality', '')); assert.ok(q, 'choose a supported graphics quality'); url.searchParams.set('quality', q) }
   await page.goto(url.href)

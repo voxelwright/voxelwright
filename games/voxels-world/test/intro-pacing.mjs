@@ -8,6 +8,7 @@
 // longer than 10 s and is not judged: its answer, the run for the closing shutter, is a trial behind a switch.
 // What it cannot say: whether a decision is a good one, or is seen in time in the picture.
 import { attentive, playIntro } from './intro-sim.mjs'
+import { backsOff, roadTo } from './lib/backs-off.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 
 const MOST_S = 10
@@ -31,6 +32,31 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const w = longestWait(run.events), bridge = run.events.filter((e) => ['barricade', 'gate', 'flank', 'pincer'].includes(e.kind) && e.s < 3292)
   check(run.events.some((e) => e.kind === 'clear') && w.wait <= MOST_S, `${name} never waits over ${MOST_S} s (${say(w)})`)
   check(new Set(bridge.map((e) => e.kind)).size >= 3, `${name} meets at least three kinds of thing on the bridge (${bridge.map((e) => `${e.kind} ${e.t.toFixed(0)} s`).join(', ')})`)
+}
+
+// The played check's own driver (test/lib/key-driver.mjs): it waits in a queue and backs out of what it is against. In a
+// played run it reversed twelve times in a minute in front of a red light, once because it was queueing as it should.
+{
+  const stand = (o, seconds) => {
+    const me = { slow: 0, waited: 0, backTill: 0, backs: 0, backAt: null }, backs = []
+    for (let t = 0; t < seconds * 1000; t += 20) {
+      const ms = backsOff(me, { t: 60_000 + t, dt: 0.02, v: 0, want: 170, patience: 15, behind: 250, x: 0, z: 0, ...o })
+      if (ms) { me.backTill = 60_000 + t + ms; backs.push({ t: t / 1000, ms }) }
+    }
+    return backs
+  }
+  check(!stand({ want: 0 }, 14).length, 'behind a stopped queue the driver waits')
+  check(stand({ want: 0 }, 20).length === 1, 'a queue that never moves is backed out of after 15 s')
+  check(stand({ want: 0, patience: 1.4 }, 3).length === 1, 'with the police behind it does not wait')
+  const held = stand({}, 12)
+  check(held[0]?.t < 1.6 && held[1].ms > held[0].ms, 'on the gas and held it backs off at once, further the second time')
+  check(!stand({ behind: 5 }, 12).length, 'it does not back into the car behind')
+  check(stand({ behind: 20 }, 3)[0].ms < 800, 'and goes no further back than there is road')
+  const road = (c, o = {}) => roadTo({ right: 0, v: 0, ...c }, { gap: 15, v: 0, right: 0, o: 0, room: 26, ...o })
+  check(road({}) === 15 && road({}, { o: 40 }) === 15, 'a car standing close ahead is in the way, on every line')
+  check(road({}, { gap: 35, o: 40 }) === Infinity, 'a car length back there is a way round it')
+  check(road({}, { gap: 300, v: 170, o: 40 }) === Infinity && road({}, { gap: 300, v: 170 }) === 300, 'at speed it is passed by changing lane')
+  check(road({ v: 170 }, { gap: 60, v: 170 }) === Infinity, 'one ahead at the same speed is not in the way')
 }
 
 console.log(failures.length ? `intro-pacing: ${failures.length} failed, ${passed} passed` : `intro-pacing: ${passed} passed`)

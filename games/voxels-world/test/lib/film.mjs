@@ -5,11 +5,12 @@ import { spawn } from 'node:child_process'
 
 /**
  * `stop()` resolves with the film's path, or rejects with what went wrong: a run without its film must say so. The browser
- * sends its next picture only once ffmpeg has taken the last, so a slow encoder costs pictures, never memory.
+ * sends its next picture only once ffmpeg has taken the last, so a slow encoder costs pictures, never memory. The film can be
+ * watched while it is being made, and what there is of it survives a crash.
  */
 export async function filmPage(context, page, path, { width, height, fps = 30 }) {
   const ff = spawn('ffmpeg', ['-v', 'error', '-y', '-use_wallclock_as_timestamps', '1', '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0',
-    '-vf', `fps=${fps}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', path], { stdio: ['pipe', 'inherit', 'inherit'] })
+    '-vf', `fps=${fps}`, '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p', '-g', String(2 * fps), '-movflags', '+frag_keyframe+empty_moov', path], { stdio: ['pipe', 'inherit', 'inherit'] })
   const done = new Promise((go, fail) => { ff.on('error', fail); ff.on('close', (code) => code ? fail(new Error(`ffmpeg ended ${code}`)) : go(path)) })
   done.catch(() => {}) // (stop() hands it on)
   ff.stdin.on('error', () => {})
