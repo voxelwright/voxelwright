@@ -483,7 +483,45 @@ def part_maps(bad):
     if not np.allclose(resized[0, 0], [0, 198, 245, 0]): bad.append(f'partmaps resize_rgba premultiplied alpha=0 grille: {resized[0, 0].tolist()}')
     try: paintgate.selftest()
     except AssertionError as e: bad.append(f'paintgate: {e}')
-    else: print('  ok   part maps store distances, paint ends at each part and covers the source colour outside them; the paint gate fails 300 cm2 left unmarked')
+    # #2097: shadowed-paint rescue (chroma=32 matching mode -> paint > 0; neutral dark trim chroma=8 -> <= -REACH_MM)
+    D_sh = {c: np.full(2, -120.) for c in PM.PARTS}; D_sh['paint'] = np.array([-16., -16.])
+    p_sh, _ = PM.paint_distance(D_sh, np.array([1.0, 0.0]), np.array([32.0, 8.0]), np.array([0., .4, 1.]), np.zeros(2, bool))
+    if not (p_sh[0] > 0 and p_sh[1] <= -PM.REACH_MM):
+        bad.append(f'partmaps shadowed paint rescue: got {np.round(p_sh, 2).tolist()}, want [>0, <=-{PM.REACH_MM}]')
+    # #2097: clean_glass_distance drops UV specks + holes and smooths 1-px stairsteps while keeping glass & paint exclusive
+    import maskgate as MG
+    from scipy import ndimage as ndi
+    S_pm = 256; gy, gx = np.mgrid[:S_pm, :S_pm]
+    chart_a = (gx >= 16) & (gx < 180) & (gy >= 16) & (gy < 240)
+    chart_b = (gx >= 182) & (gx < 240) & (gy >= 16) & (gy < 240)
+    ids_pm = np.where(chart_a, 1, np.where(chart_b, 2, 0))
+    cy, cx = np.nonzero(ids_pm); rng_pm = np.random.default_rng(11)
+    edge_px = (cx - 105) * 0.6 + (cy - 128) * 0.8
+    raw_grid = np.full((S_pm, S_pm), -16.0, np.float32)
+    raw_grid[cy, cx] = np.where(ids_pm[cy, cx] == 1, (edge_px + rng_pm.normal(0, 1.6, len(cy))) * 7.0, -16.0)
+    raw_grid[140:145, 130:135] = -12.0                                  # enclosed hole inside glass
+    for sx, sy in ((30, 40), (48, 55), (62, 42), (35, 90), (50, 110), (42, 135), (56, 150), (34, 175)):
+        raw_grid[sy:sy + 3, sx:sx + 3] = 12.0                           # detached specks on paint side
+    raw_d = raw_grid[cy, cx].copy()
+    fill_pm = ndi.distance_transform_edt(ids_pm == 0, return_distances=False, return_indices=True)
+    def pack_u8(d_vec):
+        a = np.zeros((S_pm, S_pm), np.float32); a[cy, cx] = PM.encode(d_vec)
+        return (np.clip(a[fill_pm[0], fill_pm[1]], 0, 1) * 255 + .5).astype(np.uint8)
+    q_raw = MG.judge_edge_quality(MG.glass_edge_quality(pack_u8(raw_d), ids_pm > 0))
+    if q_raw['PASS'] or q_raw['jaggy_ratio'] <= 0.18 or q_raw['specks'] == 0:
+        bad.append(f'partmaps clean_glass_distance: raw ragged SDF did not fail maskgate: {q_raw}')
+    clean_d = PM.clean_glass_distance(raw_d, ids_pm, cy, cx, 7.0)
+    q_clean = MG.judge_edge_quality(MG.glass_edge_quality(pack_u8(clean_d), ids_pm > 0))
+    if not q_clean['PASS'] or q_clean['jaggy_ratio'] > 0.16 or q_clean['specks'] != 0 or q_clean['holes_px'] != 0:
+        bad.append(f'partmaps clean_glass_distance failed: {q_clean}')
+    if (clean_d[ids_pm[cy, cx] == 2] > 0).any():
+        bad.append('partmaps clean_glass_distance leaked glass onto neighboring paint chart')
+    D_ex = {c: np.full(len(cy), -120.) for c in PM.PARTS}; D_ex['glass'] = clean_d; D_ex['paint'] = np.full(len(cy), 16.0)
+    p_ex, _ = PM.paint_distance(D_ex, np.ones(len(cy)), np.full(len(cy), 120.0), np.array([0., .4, 1.]), np.zeros(len(cy), bool))
+    if np.any((clean_d > 0) & (p_ex > 0)):
+        bad.append('partmaps clean_glass_distance broke glass/paint mutual exclusivity')
+    if not bad:
+        print(f'  ok   part maps store distances, paint ends at each part and rescues shadowed paint (chroma=32), clean_glass_distance cleans jaggy {q_raw["jaggy_ratio"]}->{q_clean["jaggy_ratio"]} and specks {q_raw["specks"]}->{q_clean["specks"]}; paintgate ok')
 
 def glass_edge_check(bad):
     # #961: (1) a ragged binary glass mask (sawtooth seam, detached specks on a painted chart, interior hole, unbled UV
