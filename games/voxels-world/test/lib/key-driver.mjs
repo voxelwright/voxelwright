@@ -41,6 +41,7 @@ function install({ reads, way, spans, late, cruise }) {
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
     slow: 0, backTill: 0, backTurn: 0, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
+    offered: 0, unstuck: [],
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
   requestAnimationFrame(beat)
@@ -170,6 +171,15 @@ function install({ reads, way, spans, late, cruise }) {
     if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) { me.backTill = t + 1300; me.slow = 0; me.backTurn = best.o >= on.right ? -1 : 1 }
     const backing = t < me.backTill
 
+    // The game's own way out of a jam, taken as a player would: read it for a second, then press the key it names.
+    const offer = document.querySelector('#recovery-prompt'), offering = offer && !offer.hidden && /^Stuck\? Press/.test(offer.textContent.trim())
+    if (!offering) me.offered = 0; else me.offered ||= t
+    if (!me.passive && me.offered && t - me.offered > 1000) {
+      me.offered = 0
+      me.unstuck.push({ t: Math.round(t), at: [Math.round(x), Math.round(z)], scene, state: run.state })
+      return { t: Math.round(t), keys: ['Backslash'], scene, state: run.state, text, m: Math.round(run.metres), at: [Math.round(x), Math.round(z)], v: Math.round(v) / 10, unstuck: true }
+    }
+
     // ── Steering: aim at a point ahead on the wanted line; a key is down for as much of the time as the bend asks ──
     const look = Math.max(75, Math.min(260, v * 0.55 + 35)), q = path.spot(on.s + look)
     const tx = q.x - q.dz * me.offset - x, tz = q.z + q.dx * me.offset - z, dist = Math.hypot(tx, tz) || 1
@@ -232,7 +242,7 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
     async letGo() {
       on = false
       await driving
-      return page.evaluate(() => { const { prompts, stillMost, frames } = globalThis.__player.me; const gaps = frames.slice(1).map((t, i) => t - frames[i]).sort((a, b) => a - b); return { prompts, stillMost: Math.round(stillMost), frames: { n: gaps.length, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], worst: gaps.at(-1) } } })
+      return page.evaluate(() => { const { prompts, stillMost, frames, unstuck } = globalThis.__player.me; const gaps = frames.slice(1).map((t, i) => t - frames[i]).sort((a, b) => a - b); return { prompts, unstuck, stillMost: Math.round(stillMost), frames: { n: gaps.length, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], worst: gaps.at(-1) } } })
     },
     /** Rejects if the driving loop did. */
     driving,
