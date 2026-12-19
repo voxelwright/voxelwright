@@ -1,5 +1,6 @@
 //! Capsule collision primitives, XPBD constraints, and implicit PD muscle motors.
 
+use std::f32::consts::FRAC_PI_2;
 use super::math::*;
 use super::skeleton::*;
 
@@ -484,6 +485,16 @@ pub(super) fn compute_hinge_angle(qa: Quat, qb: Quat, axis_local: Vec3, perp_loc
     crate::math::fast_atan2(sin_a, cos_a)
 }
 
+/// Holds two thighs no further open than `most` (radians): past it the muscles down the back of one leg and the front of the
+/// other are at their length, whichever way they open (#1405).
+pub(super) fn solve_legs_open(left: &mut BoneState, right: &mut BoneState, most: f32) {
+    let (l, r) = (q_rotate(left.rot, [0.0, -1.0, 0.0]), q_rotate(right.rot, [0.0, -1.0, 0.0]));
+    let open = crate::math::fast_acos(v_dot(l, r).clamp(-1.0, 1.0));
+    if open > most {
+        solve_angular_correction(left, right, v_scale(v_unit_or(v_cross(r, l), v_perp(l)), open - most));
+    }
+}
+
 /// Enforces either a 1-DOF hinge limit or a 3-DOF swing-cone + twist limit.
 pub(super) fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &JointLimit) {
     match *limit {
@@ -517,6 +528,7 @@ pub(super) fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &Jo
             cone_axis_parent,
             twist_axis_child,
             max_swing,
+            aside,
             min_twist,
             max_twist,
         } => {
@@ -536,7 +548,18 @@ pub(super) fn solve_joint_limit(a: &mut BoneState, b: &mut BoneState, limit: &Jo
                 solve_angular_correction(a, b, v_scale(swing_axis, excess));
             }
 
-            // 2. Axial twist limit via swing-twist decomposition of q_rel = conj(q_a) * q_b.
+            // 2. How far it goes to either side of the parent.
+            if let Some([least, most]) = aside {
+                let d_c = q_rotate(b.rot, twist_axis_child);
+                let right = q_rotate(a.rot, [1.0, 0.0, 0.0]);
+                let off = FRAC_PI_2 - crate::math::fast_acos(v_dot(d_c, right).clamp(-1.0, 1.0));
+                let past = off.clamp(least, most) - off;
+                if past.abs() > 1e-5 {
+                    solve_angular_correction(a, b, v_scale(v_unit_or(v_cross(d_c, right), v_perp(right)), past));
+                }
+            }
+
+            // 3. Axial twist limit via swing-twist decomposition of q_rel = conj(q_a) * q_b.
             let mut q_rel = q_mul(q_conj(a.rot), b.rot);
             if q_rel[3] < 0.0 {
                 q_rel = [-q_rel[0], -q_rel[1], -q_rel[2], -q_rel[3]];
