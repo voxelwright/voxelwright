@@ -127,7 +127,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove'
+  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove' | 'bodies_drawn_cars'
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
@@ -623,6 +623,11 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.fling) core.bodies_capture_fling(ask.fling.dir[0], ask.fling.dir[1], ask.fling.dir[2], ask.fling.speed)
     // The world loose bodies meet, joints and blows on ragdolls (#166): answered by the next step too.
     if (ask.env) core.bodies_set_env(ask.env.sea === null ? 0 : 1, ask.env.sea ?? 0, ask.env.rain)
+    if (ask.cars) {
+      const words = ask.cars
+      if (words.length) wasmView(Float32Array, core.memory, core.edits_room(words.length), words.length).set(words)
+      core.bodies_drawn_cars?.(words.length)
+    }
     if (ask.joint) { const id = join(core, ask.joint); if (id) joints.set(ask.joint.handle, id) }
     if (ask.winch) { const id = joints.get(ask.winch.handle); if (id) core.joints_set_winch(id, ask.winch.speed) }
     if (ask.removeJoint !== undefined) { const id = joints.get(ask.removeJoint); if (id !== undefined) { joints.delete(ask.removeJoint); core.joints_remove?.(id) } }

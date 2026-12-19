@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { HUSK_VERTEX_STRIDE, HUSK_INDEX_STRIDE, createHuskMegaSlabs, firstGap } from '../page/husk-cull.ts'
 import {
   CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
-  createHuskResidency, expectedNeeds, expectModel, planHuskResidency, streetCast,
+  createHuskResidency, expectedNeeds, expectModel, isModelExpected, onExpectModel, planHuskResidency, streetCast,
 } from '../page/husk-residency.ts'
 
 let count = 0
@@ -191,6 +191,39 @@ await check('the next pack waits until the last one is on the GPU, uploaded or f
   void t.r.tick(4)
   await settle()
   assert.deepEqual(t.events, ['car_0', 'car_1', '!car_1', 'car_2'])
+})
+
+await check('expectModel wakes listeners immediately and clears on release (#1645)', () => {
+  let wakes = 0
+  const unsub = onExpectModel(() => { wakes++ })
+  const drop = expectModel('hoshi_wrt')
+  assert.equal(wakes, 1)
+  assert.equal(isModelExpected('hoshi_wrt'), true)
+  const out = new Map()
+  expectedNeeds(out)
+  assert.equal(out.get('hoshi_wrt'), NEED_SUMMONED)
+  drop()
+  assert.equal(isModelExpected('hoshi_wrt'), false)
+  unsub()
+})
+
+await check('nearby parked living cars (dist*0.05 >= 0) never block a ridden car or exceed phoneMin cap (#1645)', async () => {
+  let min = false, riding = null
+  const t = rig('phone', (out) => {
+    out.set('car_0', 0)     // parked living car at dist=0 (0 * 0.05)
+    out.set('car_1', 5)     // parked living car at dist=100 (100 * 0.05)
+    out.set('car_2', 10)    // parked living car at dist=200 (200 * 0.05)
+    if (riding) out.set(riding, NEED_RIDDEN)
+  }, undefined, undefined, () => min)
+  await t.r.tick(0); await t.r.tick(1); await t.r.tick(2)
+  assert.equal(t.held.size, 3)
+  min = true
+  await t.r.tick(3)
+  assert.equal(t.held.size, 2, 'phoneMin downshift sheds parked cars down to cap=2')
+  riding = 'car_2'
+  assert.equal(await t.r.tick(4), 'car_2', 'ridden third car evicts a parked car immediately under phoneMin')
+  assert.equal(t.held.size, 2)
+  assert.ok(t.held.has('car_2'))
 })
 
 console.log(`${count} husk residency checks passed`)

@@ -75,6 +75,7 @@ impl Bodies {
     pub(in super::super) fn step_ragdolls(&mut self, dt: f32) {
         if self.ragdolls.is_empty() {
             self.ragdoll_owed = 0.0;
+            self.drawn.clear();
             return;
         }
         if !dt.is_finite() || dt <= 0.0 {
@@ -85,7 +86,8 @@ impl Bodies {
         let step_dt = dt.min(STEP * FEW_STEPS);
         // Vehicles are solid to a ragdoll's bones (#704): someone a car strikes is thrown off it or lies on it, never
         // across its boot inside it. Each ragdoll reads only the cars near its box, as they stand after this step's
-        // bodies moved, and one lying on a car that moves off wakes, as it would if the ground under it went.
+        // bodies moved, and one lying on a car that moves off wakes, as it would if the ground under it went. The
+        // street's own cars, which the page moves, are as solid (drawn.rs, #1405).
         let mut sc = std::mem::take(&mut self.step_scratch);
         sc.ragdoll_cars.clear();
         sc.ragdoll_cars.extend((0..self.list.len()).filter(|&i| {
@@ -101,14 +103,32 @@ impl Bodies {
                 if (0..3).all(|k| a.min[k] <= hi[k] + RAGDOLL_CAR_REACH && a.max[k] >= lo[k] - RAGDOLL_CAR_REACH) { out.push(i) }
             }
         };
-        let near = &mut sc.ragdoll_near;
-        near.clear();
-        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            near_cars(&self.list, r, near);
+        self.drawn.step(step_dt, self.origin);
+        self.drawn.alone(|same| cars.iter().any(|&i| same(&self.list[i])), &mut sc.ragdoll_drawn);
+        let drawn_cars = &sc.ragdoll_drawn;
+        let near_drawn = |drawn: &drawn::DrawnCars, r: &ActiveRagdoll, out: &mut Vec<usize>| {
+            out.clear();
+            let (lo, hi) = r.bounds();
+            out.extend(drawn_cars.iter().copied().filter(|&k| drawn.car(k).near(lo, hi, RAGDOLL_CAR_REACH)));
+        };
+        // The cars near one at rest, and where each is from its pelvis (`ActiveRagdoll::under`). Drawn cars have no number
+        // in here and are told in any order: each is known by where it is.
+        let beside = |list: &[Body], drawn: &drawn::DrawnCars, r: &ActiveRagdoll, near: &mut Vec<usize>, passing: &mut Vec<usize>| -> Vec<(u32, V)> {
+            near_cars(list, r, near);
+            near_drawn(drawn, r, passing);
             let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
-            let now: Vec<(u32, V)> = near.iter().map(|&i| (self.list[i].id, sub(self.list[i].pos, pelvis))).collect();
-            let moving = near.iter().any(|&i| { let b = &self.list[i]; dot(b.vel, b.vel) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS || dot(b.spin, b.spin) > 0.0025 });
-            let changed = r.under.as_ref().is_some_and(|was| was.len() != now.len() || was.iter().zip(&now).any(|(a, b)| a.0 != b.0 || dot(sub(a.1, b.1), sub(a.1, b.1)) > 0.25));
+            near.iter().map(|&i| (list[i].id, sub(list[i].pos, pelvis)))
+                .chain(passing.iter().map(|&k| (u32::MAX, sub(drawn.car(k).here, pelvis)))).collect()
+        };
+        let near = &mut sc.ragdoll_near;
+        let passing = &mut sc.ragdoll_near_drawn;
+        for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
+            let now = beside(&self.list, &self.drawn, r, near, passing);
+            let fast = |v: V| dot(v, v) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS;
+            let moving = near.iter().any(|&i| { let b = &self.list[i]; fast(b.vel) || dot(b.spin, b.spin) > 0.0025 })
+                || passing.iter().any(|&k| fast(self.drawn.car(k).vel));
+            let same = |a: &(u32, V), b: &(u32, V)| a.0 == b.0 && dot(sub(a.1, b.1), sub(a.1, b.1)) <= 0.25;
+            let changed = r.under.as_ref().is_some_and(|was| was.len() != now.len() || was.iter().any(|a| !now.iter().any(|b| same(a, b))));
             if moving || changed { r.stir() } else if r.under.is_none() { r.under = Some(now) }
         }
         // When every ragdoll is asleep, clear any leftover substep debt (no stale debt carried into a later strike)
@@ -135,7 +155,7 @@ impl Bodies {
         while self.ragdoll_owed > 1e-6 && substeps < MAX_SUBSTEPS {
             self.ragdoll_owed -= H;
             substeps += 1;
-            let (ragdolls, ground, o, list) = (&mut self.ragdolls, std::cell::RefCell::new(&mut self.ground), self.origin, &self.list);
+            let (ragdolls, ground, o, list, drawn) = (&mut self.ragdolls, std::cell::RefCell::new(&mut self.ground), self.origin, &self.list, &self.drawn);
             let world = |c: [i32; 3]| { let [x, y, z] = o.out(c); ground.borrow_mut().stops(x, y, z) };
             for active in ragdolls.iter_mut() {
                 active.quiet += H;
@@ -147,9 +167,11 @@ impl Bodies {
                 }
                 active.snapshot_prev();
                 near_cars(list, active, near);
+                near_drawn(drawn, active, passing);
                 let car_at = |c: [i32; 3]| {
                     let p = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
                     near.iter().map(|&i| &list[i]).find(|b| b.holds_place(p)).map(|b| add(b.vel, cross(b.spin, sub(p, b.pos))))
+                        .or_else(|| passing.iter().find(|&&k| drawn.holds(k, p)).map(|&k| drawn.car(k).vel))
                 };
                 let solid = |c: [i32; 3]| world(c) || car_at(c).is_some();
                 // A car's step may have carried it into a wall: what is both is the world's, which does not give.
@@ -195,6 +217,8 @@ impl Bodies {
             for (i, r) in self.ragdolls.iter_mut().enumerate() {
                 if !sc.ragdoll_unready[sc.ragdoll_tops[i]] && !r.asleep {
                     r.asleep = true;
+                    // Noted now and not in the next step: a car gone by then would never be missed.
+                    r.under = Some(beside(&self.list, &self.drawn, r, near, passing));
                     for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
                         (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
                     }

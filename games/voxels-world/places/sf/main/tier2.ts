@@ -45,7 +45,7 @@ import { createTelemetrySystem } from './telemetry.ts'
 import { warmStreetVelocity } from '../../../../../engine/page/perf-mode.ts'
 import { gettingUp } from './folk-rise.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
-import { bootTier2HuskStreet } from './tier2-husk-residency.ts'
+import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
@@ -317,6 +317,33 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     huskModels.unshift({ id: candidate.id, pack: candidate.name, enabled: true })
   }
   const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
+  let arrivalGoalCells: readonly [number, number, number] | null = null
+  if (honestBoot && arrivalAsked) {
+    // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual
+    // landing neighborhood (e.g. North Beach) from t=0 instead of Ina Coolbrith Park (#1611, #1645).
+    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
+    arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
+    if (!camera.ahead) camera.ahead = arrivalGoalCells
+  }
+  const getPriorityHuskModels = (): readonly string[] => {
+    const covered = isHuskBootCovered()
+    const hasLiveHusk = Boolean(livingWiring?.alive.things.some((t) => t.alive && t.husk))
+    if (!covered && hasLiveHusk) return []
+    const out: string[] = []
+    if (introAsked) {
+      out.push(query.get('route') === '101' ? 'suv' : 'toro_furia_60')
+      const introRec = save.get('intro')
+      if (introRec?.state === 'unseen' && introRec.bay && 'driver' in introRec.bay && introRec.bay.driver?.starter) {
+        out.push(introRec.bay.driver.starter)
+      }
+    } else if (covered || !hasLiveHusk) {
+      const savedCar = save.get('car')
+      if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
+        out.push(savedCar.car.model)
+      }
+    }
+    return out
+  }
   compat.attach({
     fleetLod2Ready,
     fleetLod2Info,
@@ -333,7 +360,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,
-      getEye: () => camera.view().eye,
+      getEye: () => camera.ahead ?? camera.view().eye,
+      getPriorityModels: getPriorityHuskModels,
+      isCovered: isHuskBootCovered,
       collectDemand(eye, out) {
         streetKept?.streetLife?.huskNeeds(eye, out)
         livingWiring?.alive.huskNeeds(eye, out)
@@ -405,6 +434,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getRubble: () => combatSpells?.rubble ?? null, getPillars: () => combatSpells?.pillars ?? null,
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
+    getThrown: () => ragdolls.middles(),
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
     getTelemetry: () => worldUi.telemetry, blasted: (at, radius, color, prepared) => combatSpells?.blasted(at, radius, color, prepared),
     isShielded: () => Boolean(worldUi.eggs?.shielded?.()),
@@ -887,14 +917,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
   let bootGate: BootGateController | null = null
   let bootGateDone: Promise<unknown> = Promise.resolve()
-  let arrivalGoalCells: readonly [number, number, number] | null = null
-  if (honestBoot && arrivalAsked) {
-    // Prime the arrival landing destination immediately so Stage 1 warms the actual landing neighborhood (e.g. North Beach)
-    // from t=0 instead of Ina Coolbrith Park (#1611).
-    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
-    arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
-    if (!camera.ahead) camera.ahead = arrivalGoalCells
-  }
   // A cancelled arrival or a map fallback may request dismissal before the gate resolves.
   // Starting background warmup then would interrupt the required shader batch.
   let handoffRequested = false

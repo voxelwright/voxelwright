@@ -70,6 +70,7 @@ interface Orders {
   /** Loose bodies within `radius` cells of `center` taken hold of, `max` of them at most, to be carried round it. Alone, it gets no answer. */ orbit?: { center: Vec; radius: number; max: number }
   /** What is held is thrown: which way, and how fast (cells a second). Alone, it gets no answer. */ fling?: { dir: Vec; speed: number }
   /** The sea (its top, cells, or null for none) and the rain (0 to 1) that loose bodies meet (#166). Alone, it gets no answer. */ env?: { sea: number | null; rain: number }
+  /** The cars the page draws near a ragdoll, where they are now (core bodies/drawn.rs, #1405): all of them, in place of those told before, with the `tick` they are solid in. Alone, it gets no answer. */ cars?: Float32Array
   /** A joint between two bodies (0: the world), known from here on by the page's own `handle` (so that a winch needs no answer). Alone, it gets no answer. */ joint?: Joint
   /** A rope's winch (by the page's handle): cells a second, in if positive. Alone, it gets no answer. */ winch?: { handle: number; speed: number }
   /** A joint let go (by the page's handle, #412): a grapple's oldest rope evicted, or its cables cleared. Alone, it gets no answer. */ removeJoint?: number

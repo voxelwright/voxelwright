@@ -169,9 +169,11 @@ export interface MoverBridgeDeps {
   readonly getRubble: () => Pick<AvbdRubble, 'refresh' | 'floors' | 'applyFloor'> | null
   readonly getPillars: () => Pick<PillarsLoop, 'onBlast'> | null
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
-  readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar'> | null
+  readonly getStreetLife: () => Pick<Street, 'raycast' | 'hitCar' | 'drawnCars'> | null
   readonly getPoliceFeat: () => Pick<PoliceFeature, 'onVehicleHit'> | null
   readonly getLocalRagdolls: () => boolean
+  /** Where those are who lie or are thrown about as ragdolls (cells). */
+  readonly getThrown: () => readonly (readonly number[])[]
   readonly getKnockByVehicle: () => (p: Person, impulse: V3) => void
   readonly getTelemetry: () => Pick<Recorder, 'edit' | 'recordInvisibleHit'> | null
   readonly blasted: (at: readonly [number, number, number], radius: number, color?: readonly [number, number, number], prepared?: PreparedImpact) => void

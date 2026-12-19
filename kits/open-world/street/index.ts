@@ -425,6 +425,7 @@ export function street(o: StreetOptions): Street {
     carOfThing: trafficSys.carOfThing,
     entryTargetForThing: trafficSys.entryTargetForThing,
     raycast: trafficSys.raycast,
+    drawnCars: trafficSys.drawnCars,
     hitCar: trafficSys.hitCar,
   }
 

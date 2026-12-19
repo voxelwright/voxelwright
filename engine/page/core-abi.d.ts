@@ -254,6 +254,7 @@ export interface CoreBrowserExports {
   bodies_carve_capsule(body_id: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, r: number): number
   bodies_carve_plane(body_id: number, px: number, py: number, pz: number, nx: number, ny: number, nz: number, thick: number): number
   bodies_set_env(sea_on: number, sea_y: number, rain: number): void
+  bodies_drawn_cars(count: number): number
   joints_add_hinge(a: number, b: number, px: number, py: number, pz: number, ax: number, ay: number, az: number, wx: number, wy: number, wz: number): number
   joints_add_rope(a: number, b: number, ax: number, ay: number, az: number, bx: number, by: number, bz: number, max_len: number, break_force: number): number
   joints_set_winch(joint_id: number, speed: number): number

@@ -1,4 +1,5 @@
 import { fleetCarLoader } from './fleet-car.ts'
+import { waitForHuskModelReady } from './tier2-husk-residency.ts'
 // World reset & mover-loss recovery (`reset`, `askReset`, `moverLost`), local realm UI/HUD/entry/eggs
 // (`if (LOCAL)`), `globalThis.engine` gameplay/world properties, `carSummon` / `summonCarNow`,
 // saved-place memory & `arriveHome`, and mobile summon / radio triggers extracted from `engine/page/main.ts`
@@ -1417,6 +1418,8 @@ export function createLocalRealmUi(deps: LocalRealmUiDeps): LocalRealmUiControll
         const ask = remadeOf(kind, kind.respray ?? null)
         if (!ask) return null
         const thing = await carSummon.restore(ask, by, left)
+        if (thing?.husk) await waitForHuskModelReady(thing.husk.id)
+        if (thing && !thing.alive) return null
         if (thing) carKinds.set(thing, kind)
         if (thing && 'color' in ask) Object.assign(garageChoice, { model: ask.model, color: ask.color, rims: ask.rims, respray: kind.respray })
         return thing
