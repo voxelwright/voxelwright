@@ -40,7 +40,7 @@ import { learnClips } from '../../engine/page/moves.ts'
 import { chance } from '../../engine/page/residents.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, SF_SPECIALIST_SKINS, type SfSpecialistSkin } from '../../engine/page/sf-resident-roster.ts'
 import { ACTION_CLIPS, askClip, BORROWED_CLIPS, borrowClips, canBorrow, clipAsks, donorsChanged, handsInSkin, stepLoans, type ClipAsks } from './character-borrow.ts'
-import { ragdollRigFor } from './character-ragdoll.ts'
+import { ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
 import { DEVICE } from '../../engine/page/bay.ts'
 import { eyeCentres, skinLut } from '../../engine/page/character-lighting.ts'
 import { mulMat4Into } from './character-ik.ts'
@@ -2139,6 +2139,12 @@ export function createCharacterRenderer(
         lastPlayerTime = pose.activeTime
       }
       return 'skinned'
+    },
+    drawnBody(seed) {
+      const inst = animInstances.get(seed)
+      if (!inst?.hasOut || inst.seenFrame < frameNo - 1) return null
+      const rig = ragdollRigFor(inst.asset)
+      return rig && segmentsOf(inst.asset, rig, inst.worldMats, inst.outModel, inst.outAnchor)
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false

@@ -287,6 +287,89 @@ use super::*;
         assert!((goes - 590.0).abs() < 1.0, "left at {goes:.0} cells/s");
     }
 
+    /// World turns of a pose told in channels, with both forearms rolled `off` round their upper arms, as recorded ones are.
+    fn drawn(yaw: f32, off: f32, ch: &PoseChannels) -> Drawn {
+        let local = pose_from_channels(yaw, ch);
+        let mut turns = [QUAT_IDENTITY; BONE_COUNT];
+        turns[0] = local[0];
+        for j in &Ragdoll::standing([0.0; 3], yaw).joints {
+            let (p, c) = (j.parent.index(), j.child.index());
+            let rolled = if matches!(j.child, BoneId::ForearmL | BoneId::ForearmR) { q_from_axis_angle([0.0, 1.0, 0.0], off) } else { QUAT_IDENTITY };
+            turns[c] = q_norm(q_mul(turns[p], q_mul(rolled, local[c])));
+        }
+        Drawn { hips: [0.0, 9.0, 0.0], vel: [0.0; 3], turns }
+    }
+
+    /// A stride, the arms bent as they swing.
+    const STRIDE: PoseChannels = PoseChannels {
+        lean: 0.15, twist: 0.1, tilt: 0.0, nod: 0.1, turn: 0.0, lift_l: 0.5, out_l: 0.1, bend_l: 1.1, lift_r: -0.4, out_r: 0.1, bend_r: 0.9,
+        swing_l: -0.35, knee_l: 0.7, ankle_l: 0.1, swing_r: 0.45, knee_r: 0.15, ankle_r: 0.0, crouch: 0.0, sit: 0.0,
+    };
+
+    /// The most any limb of `r` points away from how it was drawn (radians).
+    fn off_pose(r: &Ragdoll, d: &Drawn) -> f32 {
+        r.bones.iter().zip(d.turns).map(|(b, q)| v_dot(q_rotate(b.rot, b.axis), q_rotate(q, b.axis)).clamp(-1.0, 1.0).acos()).fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn whoever_is_struck_falls_from_the_pose_they_were_drawn_in() {
+        for off in [0.0, 0.4, -0.4, 0.85, -0.85] {
+            for yaw in [0.0, 2.1] {
+                let d = drawn(yaw, off, &STRIDE);
+                let r = Ragdoll::as_drawn([0.0, 0.0, 0.0], yaw, &d);
+                let (apart, drift) = (off_pose(&r, &d), r.max_joint_drift());
+                println!("forearms rolled {off}: limbs point at most {:.1} degrees off, joints {drift:.3} cells apart", apart.to_degrees());
+                assert!(apart < 0.12, "limbs {apart:.2} rad off how they were drawn, forearms rolled {off}");
+                assert!(drift < 0.01, "in one piece: {drift:.3}");
+                assert!(r.aabb().0[1] > 0.0, "out of the ground");
+            }
+        }
+    }
+
+    /// Put right by the solver, joints bent past what they allow threw the body about in its first step.
+    #[test]
+    fn a_drawn_pose_starts_without_a_kick() {
+        let seated = PoseChannels { swing_l: 1.6, swing_r: 1.6, knee_l: 1.5, knee_r: 1.5, lift_l: 1.2, lift_r: 1.2, ..Default::default() };
+        for (what, ch) in [("a stride", STRIDE), ("seated", seated)] {
+            for off in [0.0, 0.85] {
+                let mut d = drawn(0.4, off, &ch);
+                d.hips[1] = 40.0;
+                let mut r = Ragdoll::as_drawn([0.0, 30.0, 0.0], 0.4, &d);
+                r.set_mode(RagdollMode::FullRagdoll);
+                r.step(RAGDOLL_STEP, &|_| false);
+                // (Falling for that long and no more.)
+                let fell = [0.0, -G.abs() * RAGDOLL_STEP, 0.0];
+                let most = r.bones.iter().map(|b| v_len(v_sub(b.vel, fell))).fold(0.0, f32::max);
+                let spin = r.bones.iter().map(|b| v_len(b.ang_vel)).fold(0.0, f32::max);
+                println!("{what}, forearms rolled {off}: {most:.2} cells/s and {spin:.2} rad/s after a step");
+                assert!(most < 3.0 && spin < 3.0, "{what}, forearms rolled {off}: kicked to {most:.1} cells/s, {spin:.1} rad/s");
+            }
+        }
+    }
+
+    #[test]
+    fn two_struck_alike_in_different_strides_do_not_fall_alike() {
+        let mirrored = PoseChannels {
+            lift_l: STRIDE.lift_r, bend_l: STRIDE.bend_r, lift_r: STRIDE.lift_l, bend_r: STRIDE.bend_l,
+            swing_l: STRIDE.swing_r, knee_l: STRIDE.knee_r, swing_r: STRIDE.swing_l, knee_r: STRIDE.knee_l, twist: -STRIDE.twist, ..STRIDE
+        };
+        let fall = |ch: &PoseChannels| {
+            let mut r = Ragdoll::as_drawn([0.0, 0.0, 0.0], 0.0, &drawn(0.0, 0.0, ch));
+            r.apply_hit(BoneId::Pelvis, r.bones[0].pos, [5200.0, 1400.0, 0.0], 0.0, false);
+            let mut ways = Vec::new();
+            for i in 0..180 {
+                r.step(1.0 / 120.0, &flat_floor);
+                assert!(r.is_finite() && r.max_joint_drift() < 1.0);
+                if i % 30 == 29 { ways.push(r.bones[BoneId::Chest.index()].rot) }
+            }
+            ways
+        };
+        let (a, b) = (fall(&STRIDE), fall(&mirrored));
+        let apart: Vec<f32> = a.iter().zip(&b).map(|(a, b)| q_angle_between(*a, *b).to_degrees()).collect();
+        println!("chests apart every quarter second: {apart:.0?} degrees");
+        assert!(apart.iter().fold(0.0f32, |m, v| m.max(*v)) > 30.0, "they fall as one: {apart:?}");
+    }
+
     #[test]
     fn physical_get_up_from_prone_and_supine() {
         let dt = 1.0 / 120.0;

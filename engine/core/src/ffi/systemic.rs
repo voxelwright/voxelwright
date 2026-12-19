@@ -288,6 +288,32 @@ pub extern "C" fn ragdoll_spawn(x: f32, y: f32, z: f32, yaw: f32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).ragdoll_spawn([x, y, z], if yaw.is_finite() { yaw } else { 0.0 }))
 }
 
+/// The words `ragdoll_spawn_drawn` is told: the hips' joint, how they go, then each bone's turn.
+const DRAWN_WORDS: usize = 6 + 4 * crate::ragdoll::BONE_COUNT;
+
+/// As `ragdoll_spawn`, falling from the pose they were last drawn in (#1405): `count` f32 words in the edits room. They
+/// are `x, y, z` of the joint of the hips, `x, y, z` cells a second, then `x, y, z, w` of each bone in `BoneId` order.
+/// Words that are no pose make somebody standing. Returns their non-zero ID either way.
+#[unsafe(no_mangle)]
+pub extern "C" fn ragdoll_spawn_drawn(x: f32, y: f32, z: f32, yaw: f32, count: usize) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let mut words = [0.0f32; DRAWN_WORDS];
+        let told = count == DRAWN_WORDS && i.edits.len() >= count;
+        for (w, &e) in words.iter_mut().zip(i.edits.iter().take(count)) {
+            *w = f32::from_bits(e as u32);
+        }
+        reclaim_edits_scratch(&mut i.edits);
+        let (feet, yaw) = ([x, y, z], if yaw.is_finite() { yaw } else { 0.0 });
+        let turns: [crate::ragdoll::Quat; crate::ragdoll::BONE_COUNT] = std::array::from_fn(|b| std::array::from_fn(|k| words[6 + b * 4 + k]));
+        let whole = words.iter().all(|w| w.is_finite()) && turns.iter().all(|q| (q.iter().map(|v| v * v).sum::<f32>() - 1.0).abs() < 0.01);
+        if !told || !whole {
+            return moving(i).ragdoll_spawn(feet, yaw);
+        }
+        let drawn = crate::ragdoll::Drawn { hips: [words[0], words[1], words[2]], vel: [words[3], words[4], words[5]], turns };
+        moving(i).ragdoll_spawn_drawn(feet, yaw, drawn)
+    })
+}
+
 /// Someone throws themselves out of vehicle `car` (#1405): feet `(ox, oy, oz)` from its middle of mass, turned to `yaw`,
 /// at that place's own velocity plus `(px, py, pz)` cells/s. Returns their non-zero ID, or 0 where there is no room.
 #[unsafe(no_mangle)]

@@ -57,7 +57,7 @@ import type { PillarsLoop } from '../../../../../engine/page/pillars-loop.ts'
 import type { PlayHud } from '../../../../../engine/page/play-hud.ts'
 import { wheelTimeScale } from '../../../../../engine/page/radial.ts'
 import type { Puffs } from '../../../../../engine/page/puffs.ts'
-import type { BONE as BONE_VAL, RAGDOLL_MODE as RAGDOLL_MODE_VAL } from '../../../../../engine/page/ragdoll-bridge.ts'
+import type { BONE as BONE_VAL, DrawnBody, RAGDOLL_MODE as RAGDOLL_MODE_VAL } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type {
   BoneRayHit,
   RagdollLiveController,
@@ -259,6 +259,8 @@ export interface CombatSpellsDeps {
   readonly getMoverHanging?: () => number
   readonly setMoverHanging?: (v: number) => void
   readonly hasSkinnedPlayer?: () => boolean
+  /** How somebody was last drawn (`CharacterRenderer.drawnBody`): what they fall from. */
+  readonly drawnBody?: (seed: number) => DrawnBody | null
 }
 
 export interface CombatSpellsController {
@@ -577,9 +579,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** What a person is told when they go limp (ragdoll-live.ts): made, struck, and reflex-driven on the mover worker (#166, #859). */
   const limbs: RagdollMoverCallbacks = {
-    ragdollSpawn: (feet, yaw) => far || isResetInProgress() ? 0 : new Promise<number>((done) => {
+    ragdollSpawn: (feet, yaw, drawn) => far || isResetInProgress() ? 0 : new Promise<number>((done) => {
       ragdollMade.push(done)
-      mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2], yaw] } satisfies Ask)
+      mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2], yaw, drawn] } satisfies Ask)
       wakeBodies()
     }),
     ragdollHit: (id, bone, impulse, cut) => {

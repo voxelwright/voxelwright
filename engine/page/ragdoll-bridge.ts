@@ -635,6 +635,21 @@ function frameFromNormal(normal: Vec3, pos: Vec3): Float64Array {
   return makeFrame(right, up, back, pos)
 }
 
+/** A body as it was last drawn, told as the ragdoll's segments would lie in it: what a fall starts from (#1405). */
+export interface DrawnBody {
+  /** Where the joint of the hips is (world cells). */
+  readonly hips: Vec3
+  /** World turn of each of the 13 segments (`x, y, z, w` each, by `BONE`). */
+  readonly turns: Float32Array<ArrayBuffer>
+}
+
+/** A drawn body going at `vel` (cells/s), as the core's `ragdoll_spawn_drawn` reads it. */
+export function drawnWords({ hips, turns }: DrawnBody, vel: Readonly<Vec3>): Float32Array<ArrayBuffer> {
+  const words = new Float32Array(6 + BONE_COUNT * 4)
+  words.set(hips, 0); words.set(vel, 3); words.set(turns, 6)
+  return words
+}
+
 /**
  * Converts a decoded 13-bone `RagdollPoseRecord` (with world or parent-relative local quaternions)
  * into renderable `people.ts`-compatible limb transforms, segment visibility flags, and world-space

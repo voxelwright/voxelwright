@@ -127,7 +127,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove' | 'bodies_drawn_cars'
+  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail' | 'ragdoll_remove' | 'bodies_drawn_cars' | 'ragdoll_spawn_drawn'
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
@@ -570,6 +570,14 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     const action = actionOf(ask)
     kind = action.kind
     const core = await ready
+    /** Somebody goes limp: in the pose they were last drawn in, or standing. Their id. */
+    const fallen = ([x, y, z, yaw, drawn]: Extract<typeof action, { kind: 'ragdoll' }>['value']) => {
+      if (!drawn || !core.ragdoll_spawn_drawn) return core.ragdoll_spawn(x, y, z, yaw)
+      // The room first, then the memory: making room may grow it.
+      const room = core.edits_room(drawn.length)
+      wasmView(Float32Array, core.memory, room, drawn.length).set(drawn)
+      return core.ragdoll_spawn_drawn(x, y, z, yaw, drawn.length)
+    }
     // Forgetting waits for the tiles of a jump too (#330): what is asked after it, a reset's cars, stands on them.
     // Do not wipe `pendingBay` here: Bay terrain packs are stateless geographic data, not world edits (#544).
     const waitFrom = performance.now()
@@ -706,7 +714,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (action.kind === 'ragdoll' || action.kind === 'bail') {
       const b = action.kind === 'bail' ? action.value : null
       const ragdoll = b ? core.ragdoll_bail?.(b.car, ...b.off, b.yaw, ...b.push) ?? 0
-        : action.kind === 'ragdoll' ? core.ragdoll_spawn(...action.value) : 0
+        : action.kind === 'ragdoll' ? fallen(action.value) : 0
       reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll })
       return
     }

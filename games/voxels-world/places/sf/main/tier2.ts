@@ -683,6 +683,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getHangOwed: () => moverBridge.hangOwed, setHangOwed: (v) => { moverBridge.hangOwed = v },
     getMoverHanging: () => moverBridge.moverHanging, setMoverHanging: (v) => { moverBridge.moverHanging = v },
     hasSkinnedPlayer: () => Boolean(folk.characters?.stats().playerAvatar),
+    drawnBody: (seed) => folk.characters?.drawnBody(seed) ?? null,
   })
   const bindCombatServices = (active: boolean) => {
     Object.defineProperties(worldUi, {
