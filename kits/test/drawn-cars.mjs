@@ -58,6 +58,11 @@ for (const m of fleet) {
   }
   for (let y = 0; y < sy; y++) if (rows[y * 4 + 1] > rows[y * 4]) assert.ok(touched.subarray(y * 4, y * 4 + 4).every(Boolean), `${m.id}: the outline stands off its cells at ${y}`)
 }
+// (The solver tells the same car from another by its size: drawn.rs `DRAWN_LIKE`.)
+for (const m of fleet) {
+  const rows = outlineOf(m), filled = Array.from({ length: m.size[1] }, (_, y) => rows.subarray(y * 4, y * 4 + 4)).filter((r) => r[1] > r[0])
+  for (const [k, size] of [[0, m.size[0]], [2, m.size[2]]]) assert.ok(size - (Math.max(...filled.map((r) => r[k + 1])) - Math.min(...filled.map((r) => r[k]))) <= 3, `${m.id}: its cells end near the edge of its grid`)
+}
 ok(`${fleet.length} cars, a bus and a tram among them: the told outline touches the drawn cells and leaves none out`)
 
 // ── 2. It stands where the car is drawn, and goes the way it drives ──
@@ -71,10 +76,17 @@ for (const heading of [0, 1.1, Math.PI / 2, -2.4]) for (const pitch of [0, 0.15,
   }
 }
 {
-  const rot = turnOf(sport, 0.4, 0.1, 0.2), [told] = cars(street([driving(sport, 500, 400, { rot })])([[500, 2405, 400]]))
-  assert.ok(rot.every((v, k) => Math.abs(v - told.rot[k]) < 1e-6), 'one that was pushed askew is told as it is drawn')
+  const rot = turnOf(sport, 0.4, 0.1, 0.2), one = (more) => cars(street([driving(sport, 500, 400, more)])([[500, 2405, 400]]))[0]
+  const is = (told) => rot.every((v, k) => Math.abs(v - told.rot[k]) < 1e-6)
+  assert.ok(is(one({ heading: 0.4, pitch: 0.1, roll: 0.2 })), 'one that was pushed askew is told as it is drawn')
+  // `rot` is of the last time it was drawn. Round a corner behind the camera it was told as it had stood before it.
+  assert.ok(is(one({ heading: 0.4, pitch: 0.1, roll: 0.2, rot: turnOf(sport, -1.2, 0, 0) })), 'one that turned out of sight is told as it stands now')
+  const back = one({ heading: 0.4, backing: 30 })
+  assert.ok(Math.abs(back.vel[0] + 14 * Math.cos(0.4)) < 1e-4 && Math.abs(back.vel[2] + 14 * Math.sin(0.4)) < 1e-4, `backing up it goes backwards (${back.vel})`)
+  const about = one({ lifecycle: { kind: 'uturn', uturn: { fromX: 480, fromZ: 390, fromHeading: 0, toX: 498, toZ: 426, toHeading: Math.PI, t: 0.9, dur: 1.8 } } })
+  assert.ok(Math.abs(about.vel[0] - 15) < 1e-4 && Math.abs(about.vel[2] - 30) < 1e-4, `turning about it goes across the road (${about.vel})`)
 }
-ok('on the flat, uphill, downhill and askew they are told where they are drawn, going the way they drive')
+ok('on the flat, uphill, downhill, askew, unseen, backing up and turning about they are told where they are, going as they go')
 
 // ── 3. Which are told ──
 {
@@ -94,7 +106,7 @@ ok('those driving and parked near whoever was thrown are told, the nearest 32 at
 
 // ── 4. The real core stops somebody with one ──
 const wasm = await WebAssembly.compile(page('core.wasm'))
-async function thrownAt(model, tells) {
+async function thrownAt(model, tells, off = 20) {
   const { exports: core } = await WebAssembly.instantiate(wasm)
   // The room is asked for first: the core's memory may grow for it, and the buffer taken before it is gone.
   const write = (values, Type) => { const at = core.edits_room(values.length); new Type(core.memory.buffer, at, values.length).set(values) }
@@ -104,10 +116,11 @@ async function thrownAt(model, tells) {
   const advance = () => { const n = core.bodies_advance(1 / 60); live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), n)).poses, 1 / 60) }
   // Broadside on, two metres from its side.
   const car = driving(model, 500, 400, { heading: Math.PI / 2 }), tell = street([car]), side = 500 - model.wide / 2
-  assert.ok(await live.onHitOrBlast(1, [side - 20, 2400, 400], [9000, 900, 0], BONE.Pelvis, callbacks, { yaw: 0 }) !== false)
-  let deepest = -Infinity, told = 0, fastest = 0, last
+  assert.ok(await live.onHitOrBlast(1, [side - off, 2400, 400], [9000, 900, 0], BONE.Pelvis, callbacks, { yaw: 0 }) !== false)
+  let deepest = -Infinity, told = 0, fastest = 0, last, first = null
   for (let f = 0; f < 120; f++) {
     const near = live.middles()
+    first ??= near.length
     if (tells && near.length) {
       const words = tell(near)
       write(words, Float32Array)
@@ -120,12 +133,13 @@ async function thrownAt(model, tells) {
     last = [...at]
     if (at[1] < 2400 + model.size[1] - 5) deepest = Math.max(deepest, at[0] - side)
   }
-  return { deepest, told, fastest }
+  return { deepest, told, fastest, first }
 }
 {
   const through = await thrownAt(sport, false), stopped = await thrownAt(sport, true)
   assert.ok(through.deepest > sport.wide, `untold, they go through it (${through.deepest.toFixed(1)} cells past its near side)`)
   assert.equal(stopped.told, 1)
+  assert.equal(stopped.first, 1, 'and told of before their first step, when nothing has been heard of them yet')
   assert.ok(stopped.deepest < 4, `told of, it stops them: ${stopped.deepest.toFixed(1)} cells into its side`)
   assert.ok(stopped.fastest < through.fastest * 1.2, `and throws nobody on: ${stopped.fastest.toFixed(0)} cells/s, ${through.fastest.toFixed(0)} without it`)
   ok(`thrown at a parked car's side they end ${stopped.deepest.toFixed(1)} cells into it, where they went ${through.deepest.toFixed(1)} past it`)

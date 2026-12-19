@@ -22,7 +22,7 @@ const flush = () => new Promise((r) => setTimeout(r, 0))
 
 /** A car at `speed` cells/s along +x, and a core that answers with `answers` in turn (ids, 0 for no room). */
 const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, carAt = undefined } = {}) => {
-  const is = { asks: [], adopted: [], forgot: 0, removed: [], hurt: [], pose: null, at: [100, 48, 200] }
+  const is = { asks: [], adopted: [], forgot: 0, removed: [], hurt: [], pose: null, at: [100, 48, 200], expected: [] }
   const thing = { id: 40, doorFL: 0, doorFR: 0 }
   const size = [46, 15, 20]
   const target = {
@@ -32,6 +32,7 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
   }
   const dolls = {
     adopt: (who, id) => { is.adopted.push([who, id]) },
+    expect: (at) => { is.expected.push(at) },
     forget: () => { is.forgot++; is.pose = null },
     poseFor: () => is.pose,
   }
@@ -160,6 +161,44 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
     assert.ok(last && !carAt(...last, 3.9), `nose ${nose} cells past them, ${back ? 'on their back' : 'face down'}: they stand clear of it (${last})`)
   }
   ok('a car that has stopped over them is crawled out from under, and they stand beside it')
+}
+{
+  // Cars on every side of them, as far as they can crawl: they got up in the one over them. One that drives off lets them go.
+  const lay = [100, 34, 200], down = async (carAt, ms) => {
+    const j = jumper([7], { carAt })
+    j.bail.start(j.thing, j.target); await j.ready(); j.bail.pose(false); j.bail.out()
+    for (let i = 0; i < 60; i++) { tick(); j.lie([...lay], { back: true }); j.bail.pose(false) }
+    for (let i = 0; i < 60 * 40; i++) { tick(); const at = j.bail.pose(true); if (at && 'on' in at) return { after: i / 60, at }; ms?.(i / 60) }
+    return null
+  }
+  // (But for the strip beside the door that they come out by.)
+  const everywhere = (z) => Math.abs(Math.abs(z - 200) - 15) > 0.1
+  let gone = false
+  const boxed = await down((_x, _y, z) => !gone && everywhere(z), (s) => { gone = s > 3 })
+  assert.ok(boxed.after > 3 && boxed.after < 3.2, `they stay down while there is nowhere to stand, and get up as there is (${boxed.after.toFixed(2)} s)`)
+  const broken = await down((_x, _y, z) => everywhere(z))
+  assert.ok(broken && broken.after < 13, 'nor do they lie there for ever')
+  // Its nose comes over them 1.4 s from now, and off their back they can walk after 1.6 s.
+  let off = 1.4 * 150
+  const came = []
+  await down((x, _y, z, r, s) => { const nose = 100 - 20 - off + 150 * s, tail = 100 - 66 - off; return x > tail - r && x < nose + r && Math.abs(z - 200) < 60 }, () => { off -= 150 / 60; came.push(off) })
+  assert.ok(came.length > 60, `a car that will be there before they can walk off is let by first (${came.length} frames)`)
+  ok('with a car wherever they could stand they stay down until there is room')
+}
+{
+  // A street car against the driver's door, which the core knows nothing of: they were thrown out into it.
+  const beside = jumper([7], { carAt: (_x, _y, z, r) => z - r < 190 })
+  beside.bail.start(beside.thing, beside.target)
+  assert.equal((await beside.ready()).said, 'go')
+  assert.equal(beside.is.asks.length, 1, 'the core is not asked about the door that is blocked')
+  assert.ok(beside.is.asks[0].push[2] > 0, 'they go by the other one')
+  const out = [0, 1, 2].map((k) => beside.is.asks[0].off[k] + beside.is.at[k])
+  assert.deepEqual(beside.is.expected.at(-1), out, 'and the street is told where, for their first step')
+  const both = jumper([7], { carAt: (_x, _y, z) => Math.abs(z - 200) > 13 })
+  both.bail.start(both.thing, both.target)
+  assert.equal((await both.ready()).said, 'no')
+  assert.deepEqual([both.is.asks.length, both.is.expected.at(-1)], [0, null], 'cars against both: nobody goes')
+  ok('a street car against the door sends them out by the other')
 }
 {
   // The ragdoll's last pose is told once more from where the rise stands, so nothing but its frame of reference changes.
@@ -300,7 +339,7 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
   const { createCarBailout: make } = await import('../places/sf/main/car-bailout.ts')
   const removed = [], adopted = []
   const bail = make({
-    ragdolls: () => ({ adopt: (...a) => adopted.push(a), forget() {}, poseFor: () => null }), limbs: () => ({ ragdollRemove: (id) => removed.push(id) }), middleOf: () => j.is.at, ground: () => 33,
+    ragdolls: () => ({ adopt: (...a) => adopted.push(a), expect() {}, forget() {}, poseFor: () => null }), limbs: () => ({ ragdollRemove: (id) => removed.push(id) }), middleOf: () => j.is.at, ground: () => 33,
     throwOut: () => new Promise((r) => { answer = r }), hurt() {},
   })
   bail.start(j.thing, j.target)

@@ -71,8 +71,9 @@ pub extern "C" fn bodies_drawn_cars(count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let words: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
         reclaim_edits_scratch(&mut i.edits);
-        if words.len() != count { return 0 }
-        moving(i).set_drawn_cars(&words).unwrap_or(0) as u32
+        // (Fewer words than were promised are no cars either, and leave none of those told before.)
+        let told = if words.len() == count { moving(i).set_drawn_cars(&words) } else { moving(i).set_drawn_cars(&[]) };
+        told.unwrap_or(0) as u32
     })
 }
 

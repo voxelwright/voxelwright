@@ -60,6 +60,8 @@ const SOLVER_STEP = 1 / 120
 /** How far (radians) a driven car is drawn turned past what every other body is (`extrapolatePose`), about: 150 degrees a second for 75 ms. */
 const TURN_ON = 0.2
 const EMPTY_FLAMES = new Float32Array(0)
+const NO_WORDS = new Float32Array(0)
+const sameWords = (a: Float32Array, b: Float32Array): boolean => a.length === b.length && a.every((v, k) => v === b[k])
 
 /** Writes the turn from `from` to `to`, gone on past `to` by `k` times as much, with the way past the common guard held to `TURN_ON`. */
 const turnOn = (from: Placed['rot'], to: Placed['rot'], guarded: number, k: number, out: [number, number, number, number]): void => {
@@ -1225,6 +1227,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   // own process moves them, and this page says only what a rider asks.
   const streaks = shots(smoke, debris)
 
+  /** The street's cars as the solver was last told of them, and which solver that was. */
+  let carsTold: { readonly age: number; readonly words: Float32Array } = { age: 0, words: NO_WORDS }
+
   /** Moves what is loose on by `dt` seconds: the worker is asked once a frame, and not again until it has answered. */
   const fallOn = (dt: number): void => {
     // A blast can occupy the worker across several frames. Carry at most
@@ -1239,7 +1244,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     // The sea and the rain that loose bodies meet (#166, `bodies_set_env`): told again when the rain changes, or the mover is new.
     const env = `${moverAge}:${Math.round(march.rain * 20)}`
     if (env !== envTold) { envTold = env; const msg = { env: { sea: 0, rain: Math.round(march.rain * 20) / 20 } } satisfies Ask; if (!far) mover.postMessage(msg); shadow?.postMessage(msg) }
-    if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0) && !getTicking()) {
+    // Where the street's cars are round whoever was thrown. (With nobody thrown the solver forgets them by itself.)
+    const thrown = far || !timeRuns || getTicking() ? [] : getThrown()
+    const cars = thrown.length ? getStreetLife()?.drawnCars(thrown) : undefined
+    // Somebody asleep on one of them is no body on the move. Without a step for it they hung in the air as it drove off.
+    const carsMoved = cars !== undefined && !(carsTold.age === moverAge && sameWords(cars, carsTold.words))
+    if (!far && timeRuns && (getBodies() > 0 || burning > 0 || running || hangOwed > 0 || carsMoved) && !getTicking()) {
       const rider = getAlive().riding
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
@@ -1251,8 +1261,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       tickPostedAt = performance.now()
       setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       getMe().asked(owed)
-      // (With nobody thrown the solver forgets the street's cars by itself.)
-      const thrown = getThrown(), cars = thrown.length ? getStreetLife()?.drawnCars(thrown) : undefined
+      carsTold = { age: moverAge, words: cars ?? NO_WORDS }
       mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
       hangOwed = 0
     }

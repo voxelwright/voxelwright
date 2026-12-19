@@ -63,7 +63,8 @@ const STANDOFF_S = 4
 /** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
 const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
 /** Cells a second that a car backs up, and the room it leaves behind it to another body, and to a person or a hole. */
-const BACK_SPEED = 14, BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
+export const BACK_SPEED = 14
+const BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
 

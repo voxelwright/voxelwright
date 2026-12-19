@@ -18,6 +18,9 @@ const DRAWN_ROWS_MOST: usize = 96;
 /// How long what was told is gone by when nothing more is (seconds of the solver's own time): several frames of a slow
 /// page. A car is moved on at its speed until then, and after it nobody is stopped by a car that may be elsewhere.
 const DRAWN_KEPT: f32 = 0.25;
+/// How far the size told of a drawn car may be from that of the same car in the solver (cells a side): an outline ends at
+/// its outermost cells, and the solver counts the empty ones round them too.
+const DRAWN_LIKE: f32 = 3.0;
 
 pub(super) struct DrawnCar {
     /// Where its middle stands on the road: in the world's cells, as it was told, and counted from the origin for the
@@ -27,6 +30,8 @@ pub(super) struct DrawnCar {
     rot: Q,
     pub(super) vel: V,
     rows: std::ops::Range<usize>,
+    /// How long, high and wide it is, along its own axes.
+    size: V,
     /// The box round it, along the world's axes, from its middle.
     mid: V,
     half: V,
@@ -118,6 +123,7 @@ impl DrawnCars {
                 rot,
                 vel: [head[7], head[8], head[9]],
                 rows: first..self.rows.len(),
+                size: [hi[0] - lo[0], rows.len() as f32 / DRAWN_ROW as f32, hi[2] - lo[2]],
                 mid: turn(rot, mid),
                 half: [0, 1, 2].map(|k| axes.iter().map(|a| a[k].abs()).sum()),
             });
@@ -142,10 +148,13 @@ impl DrawnCars {
     }
 
     /// Those that are not in here already: a car comes to life (traffic-wake.ts) where it was drawn, and for a step or
-    /// two the page may still tell of the drawn one. Both at once would strike twice, so the simulated one is it.
-    pub(super) fn alone(&self, simulated: impl Fn(&dyn Fn(V) -> bool) -> bool, out: &mut Vec<usize>) {
+    /// two the page may still tell of the drawn one. Both at once would strike twice, so the simulated one is it. Any
+    /// other car whose middle is in a drawn one, run deep into the end of a bus, takes nothing away from it.
+    pub(super) fn alone(&self, simulated: impl Fn(&dyn Fn(&Body) -> bool) -> bool, out: &mut Vec<usize>) {
         out.clear();
-        out.extend((0..self.cars.len()).filter(|&k| !simulated(&|middle| self.holds(k, middle))));
+        out.extend((0..self.cars.len()).filter(|&k| {
+            !simulated(&|b| (0..3).all(|i| (b.orig_size[i] as f32 - self.cars[k].size[i]).abs() <= DRAWN_LIKE) && self.holds(k, b.pos))
+        }));
     }
 
     /// Whether a place, counted from the origin, is in it: at its own height, within the rectangle of that height.

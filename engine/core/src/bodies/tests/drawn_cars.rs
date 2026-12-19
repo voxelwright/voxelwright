@@ -217,6 +217,28 @@ fn nobody_flies_through_the_next_car_along() {
     }
 }
 
+/// A car in the solver that has run deep into the end of a drawn bus is not that bus: whoever lies on its other end still
+/// lies there. Any car with its middle inside had taken the whole bus for itself.
+#[test]
+fn another_car_run_into_a_bus_leaves_the_bus_there() {
+    let mut bodies = Bodies::new();
+    living::tests::level(&mut bodies);
+    let mut bus = Drawn::new([2000.0, ROAD, 4075.0], 0.0, 0.0);
+    for row in bus.rows.iter_mut().filter(|r| r[1] > r[0]) { (row[0], row[1]) = (-60.0, 60.0) }
+    let other = living::tests::car(&mut bodies, [100, 2403, 4055]);
+    let b = living::tests::the(&bodies, other);
+    let off = sub(b.com, [b.size[0] as f32 / 2.0, 0.0, b.size[2] as f32 / 2.0]);
+    assert!(bodies.place(other, add([2045.0, ROAD, 4075.0], off), bus.rot));
+    let id = bodies.ragdoll_spawn([1955.0, ROAD + 10.5, 4075.0], 0.0);
+    assert!(bodies.ragdoll_hit(id, BoneId::Chest.index() as u32, [0.0, -3000.0, 0.0], 0.0));
+    for _ in 0..120 {
+        assert_eq!(bodies.set_drawn_cars(&bus.words()), Some(1));
+        bodies.advance(DT);
+    }
+    let up = bones(&bodies, id)[BoneId::Pelvis.index()].0[1] - ROAD;
+    assert!(up > 5.0, "they lie on the bus, hips {up:.1} up");
+}
+
 /// One at rest on a drawn car's roof comes down when it drives off, and when the page tells of it no more.
 #[test]
 fn whoever_lies_on_a_drawn_car_wakes_as_it_goes() {

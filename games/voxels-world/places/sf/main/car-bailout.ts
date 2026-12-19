@@ -10,7 +10,7 @@ import type { Tumble } from '../../../../../engine/page/person.ts'
 import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { placeRise, riseAt, riseFrame, riseSeconds, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, riseSeconds, RISES, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 import { ROOM } from './folk-rise.ts'
 
 type Vec = [number, number, number]
@@ -39,11 +39,15 @@ const BLOW_SECONDS = 0.1
 const UP_SPEED = 18, LIES_LOW = 6
 /** The longest anyone is left to tumble (seconds), whatever became of the ragdoll: one that lost a limb, or that the core let go, never says it is done. */
 const TUMBLE_MOST = 8
-/** How far ahead a car that rolls is looked at for a place to get up in (seconds): about as long as getting up takes. */
-const LOOKS_AHEAD = 1.2
+/** How far ahead a car that rolls is looked at for a place to get up in (seconds): until they can walk off from there. */
+const LOOKS_AHEAD = Math.max(RISES.prone.seconds, RISES.supine.seconds) * RISE_WALKS
+/** The longest they lie (seconds) because there is a car wherever they could stand: one may have broken down there. */
+const WAITS_MOST = 12
+/** A street car this near to where they would come out of the door (cells) stands against it. */
+const AGAINST_DOOR = 1.5
 
 export interface CarBailoutDeps {
-  readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'forget' | 'poseFor'> | null
+  readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'expect' | 'forget' | 'poseFor'> | null
   /** Asks the core to throw the player out: their ragdoll's id, or 0 where there is no room. Null where nobody can be (a shared world). */
   readonly throwOut: ((bail: Bail) => Promise<number>) | null
   readonly limbs: () => RagdollMoverCallbacks | null
@@ -145,14 +149,18 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     const bail = launch()
     asked = true
     if (!bail || !deps.throwOut) { refused = true; return }
-    const mine = run
-    void deps.throwOut(bail).then((got) => {
+    const mine = run, com = deps.middleOf(thing!)!, at: Vec = [com[0] + bail.off[0], com[1] + bail.off[1], com[2] + bail.off[2]]
+    // (The core knows what stands against the door of the world and of the cars it steps. Of the street's others it is
+    // only told, and for somebody it has already made.)
+    const against = deps.carAt?.(at[0], at[1], at[2], AGAINST_DOOR, 0)
+    if (!against) deps.ragdolls()?.expect(at)
+    void (against ? Promise.resolve(0) : deps.throwOut(bail)).then((got) => {
       const limbs = deps.limbs(), dolls = deps.ragdolls()
       // (Too late, the driver has begun to brake instead.)
       if (mine !== run || !thing || refused) { if (got) limbs?.ragdollRemove?.(got); return }
       const hit = crash
       crash = null
-      if (!got) hit?.()
+      if (!got) { hit?.(); dolls?.expect(null) }
       if (got && limbs && dolls) {
         id = got
         dolls.adopt(PLAYER_RAGDOLL, got, { ...limbs, onSettled: undefined })
@@ -164,7 +172,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   }
 
   /** They stay in the seat, and what it was hit by meanwhile was theirs. */
-  const refuse = () => { refused = true; const hit = crash; crash = null; hit?.() }
+  const refuse = () => { refused = true; deps.ragdolls()?.expect(null); const hit = crash; crash = null; hit?.() }
 
   /** The ragdoll is done with. Left in the world it lay there unseen for half a minute, for a car to hit. */
   const letGo = () => {
@@ -176,6 +184,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
 
   const stop = () => {
     run++
+    if (asked && !out) deps.ragdolls()?.expect(null)
     letGo()
     // (Still in the seat, nothing runs the door after this.)
     if (out) shut()
@@ -250,8 +259,11 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       }
       if (!last) return null
       if (lies && !(wantsUp && slow && t - left > 0.5) && t - left <= TUMBLE_MOST) return last
+      const place = placeRise(last, deps.ground, clear)
+      // There is a car wherever they could stand, or one will be there before they can walk off: they stay down and look again.
+      if (t - left <= WAITS_MOST && deps.carAt?.(place.at[0], place.at[1], place.at[2], ROOM, riseSeconds(place) * RISE_WALKS)) return last
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      rise = placeRise(last, deps.ground, clear); rose = t; stands = false
+      rise = place; rose = t; stands = false
       letGo()
       return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },

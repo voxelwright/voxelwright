@@ -267,7 +267,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
       markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
       getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [], tune: { crashFeel: 1 } }), getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }),
       shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
-      getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
+      getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getThrown: () => [],
       folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
     })
     const box = [0, 800, 0, 2, 802, 2], cut = [0, 2, 800, 802, 0, 2, 0]
@@ -301,11 +301,37 @@ const ridingBridge = `
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
       getWorldPace: () => pace, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
       onCollision: noop, water: { landings: [] }, getFrameMs: () => 33, getScale: () => 1, post: noop,
-      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getThrown: () => [], getFlames: () => [], folkSeen: new Map(),
       staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
       createToldScratch, readInto, extrapolatePose, spent: { heard: 0 }, report: { notes: [] },
     })
 `
+
+await check('#1405: somebody asleep on a street car hears that it drives off', () => {
+  // Nothing is on the move in the solver: it was asked for no step, and they hung in the air where the car had been.
+  const result = runFreshWorkerProbe(ridingBridge
+    .replace('getBodies: () => 1', 'getBodies: () => 0')
+    .replace('getStreetLife: noop, getThrown: () => []', 'getStreetLife: () => ({ drawnCars: () => words.slice() }), getThrown: () => lying')
+    .replace('let ticking = false', 'let words = Float32Array.of(1, 2, 3), lying = [], ticking = false') + `
+    const ticks = []
+    const frames = (n, each) => {
+      const from = messages.length
+      for (let i = 0; i < n; i++) { each?.(i); bridge.fallOn(1 / 60); if (ticking) { ticking = false; bridge.mover.onmessage({ data: { age: bridge.moverAge, bodies: 0, ms: 1, burning: 0, flowing: false, step: true, words: new Uint32Array(0), simDt: 1 / 60 } }) } }
+      ticks.push(messages.slice(from).filter((m) => m.tick !== undefined).map((m) => m.cars ? [...m.cars] : null))
+    }
+    riding = null
+    frames(5)
+    lying = [[0, 0, 0]]
+    frames(5)
+    frames(3, (i) => { words = Float32Array.of(1 + i, 2, 3) })
+    frames(5)
+    words = new Float32Array(0); frames(5)
+    lying = []; words = Float32Array.of(9, 9, 9); frames(5)
+    console.log(JSON.stringify(ticks))
+    process.exit(0)
+  `)
+  assert.deepEqual(result, [[], [[1, 2, 3]], [[2, 2, 3], [3, 2, 3]], [], [[]], []], 'a step for every change of the cars round them, and none while nothing moves')
+})
 
 await check('#1924: 140 km/h through late frames, blast flush and impact recovery', () => {
   const result = runFreshWorkerProbe(ridingBridge + `
@@ -1063,7 +1089,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t },
       getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
-      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getThrown: () => [], getFlames: () => [], folkSeen: new Map(),
       createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
     })
     const piece = { pos: [10, 0, 0], rot: [0, 0, 0, 1] }
@@ -1129,7 +1155,7 @@ await check('#1405: a car its driver jumped out of knocks people down, and nothi
       getTicking: () => ticking, setTicking: t => { ticking = t },
       getTickSentAt: () => sent, setTickSentAt: t => { sent = t }, clearDynamicSbvState: noop,
       getWorldPace: () => 1, march: { rain: 0 }, getRewind: noop, getShadow: noop, getEars: noop,
-      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [],
+      getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getThrown: () => [], getFlames: () => [],
       folkSeen: new Map([40, 100, 160, 220, 280, 340].map((x, i) => [i + 1, { seed: i + 1, at: [x, 0, 0] }])),
       getLocalRagdolls: () => true, strikePedestrians, getKnockByVehicle: () => (p) => hits.add(p.seed),
       createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },

@@ -104,7 +104,7 @@ impl Bodies {
             }
         };
         self.drawn.step(step_dt, self.origin);
-        self.drawn.alone(|holds| cars.iter().any(|&i| holds(self.list[i].pos)), &mut sc.ragdoll_drawn);
+        self.drawn.alone(|same| cars.iter().any(|&i| same(&self.list[i])), &mut sc.ragdoll_drawn);
         let drawn_cars = &sc.ragdoll_drawn;
         let near_drawn = |drawn: &drawn::DrawnCars, r: &ActiveRagdoll, out: &mut Vec<usize>| {
             out.clear();

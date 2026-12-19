@@ -5,8 +5,9 @@
 import type { Car, Model, Street } from '../../../engine/page/street-api.ts'
 import { unrun } from '../../../engine/page/runs.ts'
 import { turnOf } from './models-render.ts'
+import { BACK_SPEED } from './traffic-drive.ts'
 import type { TrafficShared } from './traffic-state.ts'
-import { isEvicted, vehicleThingOf } from './vehicles.ts'
+import { isEvicted, vehicleThingOf, vehicleUTurnOf } from './vehicles.ts'
 
 /** How far from somebody's middle a car's side may be for them to meet before the next few steps are told of (cells): both
  * together at 150 km/h for a tenth of a second, and their own length. */
@@ -36,6 +37,17 @@ export function outlineOf(m: Model): Float32Array {
   return rows
 }
 
+/** How a car goes (cells a second). Backing up and turning about its place is moved with no speed told in `v`. */
+function goes(c: Car): [number, number, number] {
+  const about = vehicleUTurnOf(c.lifecycle)
+  if (about) {
+    const f = Math.min(1, about.t / about.dur), pace = 6 * f * (1 - f) / about.dur
+    return [(about.toX - about.fromX) * pace, 0, (about.toZ - about.fromZ) * pace]
+  }
+  const v = (c.backing ?? 0) > 0 ? -BACK_SPEED : c.v, flat = Math.cos(c.pitch) * v
+  return [Math.cos(c.heading) * flat, Math.sin(c.pitch) * v, Math.sin(c.heading) * flat]
+}
+
 /** `Street.drawnCars`: the drawn cars near any of these places, in the words of drawn.rs (`DRAWN_HEAD`). */
 export function createDrawnCars(tc: TrafficShared): Street['drawnCars'] {
   return (near) => {
@@ -57,8 +69,9 @@ export function createDrawnCars(tc: TrafficShared): Street['drawnCars'] {
     const out = new Float32Array(cars.reduce((n, c) => n + 11 + outlineOf(c.model).length, 0))
     let at = 0
     for (const c of cars) {
-      const rows = outlineOf(c.model), up = Math.sin(c.pitch), flat = Math.cos(c.pitch) * c.v
-      out.set([c.x, c.y, c.z, ...c.rot ?? turnOf(c.model, c.heading, c.pitch, c.roll ?? 0), Math.cos(c.heading) * flat, up * c.v, Math.sin(c.heading) * flat, rows.length / 4], at)
+      const rows = outlineOf(c.model)
+      // (Its turn is worked out and not read from `rot`: that is as old as the last time it was seen.)
+      out.set([c.x, c.y, c.z, ...turnOf(c.model, c.heading, c.pitch, c.roll ?? 0), ...goes(c), rows.length / 4], at)
       out.set(rows, at + 11)
       at += 11 + rows.length
     }
