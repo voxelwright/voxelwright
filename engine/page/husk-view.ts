@@ -756,6 +756,9 @@ export interface HuskSlices {
 export const HUSK_UPLOAD_CHUNK = 1 << 20
 /** Texels of a texture one frame copies (4 MB): a 2K mip goes in four bands. */
 export const HUSK_COPY_PIXELS = 1 << 20
+// A 4 MiB synchronous normalOct write held the page for up to 24 ms (#2017).
+// Keep rg16uint staging to 1 MiB, sharing the compressed upload band limit.
+const HUSK_STAGING_PIXELS = Math.min(HUSK_COPY_PIXELS, 262_144)
 
 interface TexJob {
   label: string; bytes: Uint8Array; fmt: GPUTextureFormat; w: number; h: number; mips: number; tex: GPUTexture
@@ -1044,8 +1047,9 @@ export function createHuskGpu(device: GPUDevice) {
     const nu = job.normal?.upload
     if (nu) {
       let more: boolean
-      try { more = nu.step(HUSK_COPY_PIXELS) } catch (e) { job.error = e instanceof Error ? e.message : String(e); nu.cancel(); return }
-      job.left = Math.max(0, job.left - Math.min(HUSK_COPY_PIXELS, job.w * job.h) * 4)
+      const maxPx = job.normal?.source.kind === 'oct' ? HUSK_STAGING_PIXELS : HUSK_COPY_PIXELS
+      try { more = nu.step(maxPx) } catch (e) { job.error = e instanceof Error ? e.message : String(e); nu.cancel(); return }
+      job.left = Math.max(0, job.left - Math.min(Math.floor(maxPx / job.w) * job.w, job.w * job.h) * 4)
       // The chain is built in the step that takes the last rows: it goes on whole, like a colour map's mip 0.
       if (!more) { show(job.tex.createView()); job.low = job.full = true; job.state = 'done'; job.left = 0 }
       return
@@ -1056,7 +1060,7 @@ export function createHuskGpu(device: GPUDevice) {
     const mipH = Math.max(1, (spec ? spec.height : job.h) >> m.level)
     const y = m.y ?? 0
     // Cap compressed staging bands to <= 262K texels (~1 MiB) and align rows to blockH (#1613).
-    const maxPx = spec?.compressed ? Math.min(HUSK_COPY_PIXELS, 262_144) : HUSK_COPY_PIXELS
+    const maxPx = spec?.compressed ? HUSK_STAGING_PIXELS : HUSK_COPY_PIXELS
     const rawRows = Math.max(1, Math.floor(maxPx / mipW))
     const stepRows = spec?.compressed
       ? Math.max(spec.blockH, Math.floor(rawRows / spec.blockH) * spec.blockH)

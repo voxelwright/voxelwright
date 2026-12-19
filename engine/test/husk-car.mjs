@@ -5,6 +5,8 @@
 //   node test/husk-car.mjs   a synthetic manifest always; the real pair too when VW_HUSK_RECORD (a record from
 //                            sf/bake-mesh.mjs --wheels) and VW_HUSK_PACK (its HSK1 pack from the same manifest) are set
 
+import { runInNewContext } from 'node:vm'
+import { judgeHuskLoad } from './play-verdict.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -26,6 +28,44 @@ const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
 /** Body cells (10 cm): a centimetre off is the most a wheel may sit from its arch. */
 const TOLERANCE = 0.1
+
+// Run the gate's actual page probe with a synthetic refresh clock and queue.
+{
+  const gate = readFileSync(new URL('./play-gate.mjs', import.meta.url), 'utf8')
+  const probe = gate.split('await context.addInitScript((LAPS) => {')[1].split('}, LAPS)')[0]
+  let tick, now = 0, done = false
+  class GPUQueue { writeTexture() { now += 3 } }
+  const load = { startedAt: 100, readyAt: null }
+  const engine = { frames: 0, huskLoad: load }
+  const context = {
+    GPUQueue, engine, performance: { now: () => now },
+    document: { getElementById: id => id === 'loading' ? { classList: { contains: c => done && c === 'done' } } : null },
+    requestAnimationFrame: fn => { tick = fn },
+  }
+  runInNewContext(`((LAPS) => {${probe}})([])`, context)
+  const frame = at => { engine.frames++; engine.frameAt = now = at; tick(at) }
+  const write = () => new GPUQueue().writeTexture({ texture: { label: 'husk-normal-oct-staging' } })
+  frame(100)
+  write(); write()
+  frame(350)
+  done = true
+  frame(600)
+  write()
+  frame(616)
+  const g = context.__play
+  const verdict = () => judgeHuskLoad({
+    gaps: Array(120).fill(16), gapAt: Array.from({ length: 120 }, (_, i) => 1000 + 16 * i),
+    preChaseAt: Array.from(g.preChaseAt), calls: g.preChaseCalls,
+    load: { ...load, readyAt: now }, cars: 1, drawn: 1,
+  })
+  assert.deepEqual(Array.from(g.preChaseAt), [600, 616])
+  assert.equal(g.preChaseCalls.length, 1)
+  assert.ok(verdict().ok, 'covered bursts and 250 ms loader gaps are invisible')
+  write(); write()
+  frame(716)
+  assert.deepEqual(verdict().failures.map(f => f.rule), ['load', 'sliced'])
+  ok('only visible pre-chase frames and uploads reach the husk verdict')
+}
 
 const qMul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
 const qAxis = (axis, deg) => { const h = (deg * Math.PI) / 360, s = Math.sin(h); return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(h)] }
@@ -441,7 +481,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
         writeTexture: (dst, data, layout, size) => {
           // A normal map's band of rows into its staging texture is an upload like a colour map's copy.
           if (/-oct-staging$/.test(dst.texture.label)) uploadCallsThisFrame++
-          texWrites.push({ label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength), layout, size })
+          texWrites.push({ origin: dst.origin, label: dst.texture.label, texSize: dst.texture.size, bytes: new Uint8Array(data.buffer, data.byteOffset, data.byteLength), layout, size })
         },
         submit: () => {},
         copyExternalImageToTexture: () => { uploadCallsThisFrame++ },
@@ -454,6 +494,28 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     return device
   }
   try {
+    // Use the real pack decoder and band writer against a CPU queue.
+    const desktop = makeFakeDevice()
+    const large = createHuskStreet(desktop, ['rove'], { variant: 'desktop' })
+    await large.loadModel('rove', '/big.bin')
+    desktop.resetFrameUploads()
+    for (let f = 0; f < 120 && !large.hasFullPackReady('rove', true); f++) {
+      large.tickUploads(1)
+      assert.ok(desktop.resetFrameUploads() <= 1, 'visible arrival drains one slice per frame')
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    assert.ok(large.hasFullPackReady('rove', true))
+    const bands = desktop.texWrites.filter(w => /-oct-staging$/.test(w.label))
+    assert.ok(bands.length > 0, 'desktop pack must exercise normalOct staging')
+    let rows = 0
+    for (const { size: [width, height], origin } of bands) {
+      assert.ok(width * height <= 262_144, `normalOct write of ${width * height} texels exceeds 1 MiB`)
+      assert.equal(origin[1], rows)
+      rows += height
+    }
+    assert.equal(rows, bands[0].texSize[1], 'staging covers the full normal map without gaps')
+    large.unload()
+
     const dev = makeFakeDevice()
     const hs = createHuskStreet(dev, ['rove', 'patrol'], { variant: 'phone' })
     // 1. Over-budget desktop pack is rejected on phone and its GPU resources are immediately destroyed.
@@ -888,8 +950,13 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   const playFeatSrc = read('../games/voxels-world/places/sf/main/play-features.ts')
   const localUiSrc = read('../games/voxels-world/places/sf/main/local-ui.ts')
+  const residency = read('../games/voxels-world/places/sf/main/tier2-husk-residency.ts')
+  assert.match(residency, /if \(opaqueLoaderUp\(\)\) hs\.tickUploads\?\.\(16\)/, 'the starter waiter must not add a second upload pump during arrival')
+  const loader = residency.split('function opaqueLoaderUp()')[1].split('\n}')[0]
+  assert.doesNotMatch(loader, /arriving/, 'the visible dive cannot authorize a burst')
+  assert.match(loader, /!el\.classList\.contains\('done'\) && !el\.classList\.contains\('failed'\)/)
   assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(16\)/, 'frame-loop drains HSK1 uploads behind the loading cover (#1645)')
-  assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(8\)/, 'frame-loop drains HSK1 uploads during overhead arrival map dive (#1645)')
+  assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(1\)/, 'frame-loop drains HSK1 uploads during overhead arrival map dive (#1645)')
   assert.match(boot, /getEye:\s*\(\)\s*=>\s*camera\.ahead \?\? camera\.view\(\)\.eye/, 'tier2 aims HSK1 residency demand at camera.ahead during arrival and releases cleanly to camera.view().eye after landing (#1645)')
   assert.match(playFeatSrc, /if \(thing\.hero \|\| thing\.husk\) await waitForOpeningCar\(alive, thing\)/, 'opening car spawn waits for HSK1 Factory pack readiness before drive handoff (#1645)')
   assert.match(localUiSrc, /if \(thing\?\.husk\) await waitForHuskModelReady\(thing\.husk\.id\)/, 'arrival car restore waits for player HSK1 pack readiness behind cover (#1645)')

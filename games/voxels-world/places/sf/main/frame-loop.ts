@@ -1058,8 +1058,8 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
       } else if (!podiumActive && !off.has('husk')) {
-        // Drain HSK1 packs during the overhead arrival map dive so close-range cars are full meshes before landing (#1645).
-        huskStreet()?.tickUploads?.(8)
+        // The arrival dive skips prepare() but is visible. Keep its one-slice budget (#2017).
+        huskStreet()?.tickUploads?.(1)
       }
 
       // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
