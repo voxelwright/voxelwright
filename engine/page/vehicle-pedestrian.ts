@@ -390,7 +390,7 @@ const comingTo = (c: RollingCar, px: number, pz: number): { seconds: number; ahe
 
 /** What a walker does about a car that comes faster than they would politely let by (`evaluateRollingCarYield`): from when
  * it would be level with them and how far from its side their own walk has them by then. `nerve` (0..1) is how quick this
- * person is, `sight` whether nothing solid stands between them and a car they have not noticed yet, `road` whether cars
+ * person is, `sight` whether nothing solid stands between them and a car they have not acted on yet, `road` whether cars
  * drive at a place: they would rather get off it than further into it.
  * Nobody is kept safe by it: whoever has too little time or room is still in the way, and is hit. */
 export function evaluateCarThreat(
