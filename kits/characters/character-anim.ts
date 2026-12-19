@@ -3040,7 +3040,11 @@ export function stepCharacterAnim(
   const freeStep = freeMotion && isGaitClip(asset, want.clip)
   inst.pivotAge = freeStep ? inst.pivotAge + dt * (motion.timeScale ?? 1) : Infinity
   if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
-    const fromStanding = inst.activeClip === asset.clipAliases.idle ||
+    // Leaving the car sequence on foot must keep the last drawn grip, plants, and seat fit.
+    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (inst.activeClip === asset.clipAliases.carEnter
+      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carPull)
+    // (Out of a car they stand beside it on both feet, facing it: off into a run from there is stepped round as well.)
+    const fromStanding = leftCarMotion || inst.activeClip === asset.clipAliases.idle ||
       inst.activeClip === asset.clipAliases.idleFidget1 ||
       inst.activeClip === asset.clipAliases.idleFidget2
     const match = freeStep && (pivot || fromStanding)
@@ -3048,9 +3052,6 @@ export function stepCharacterAnim(
     const isGaitPair = !match && isGaitClip(asset, inst.activeClip) && isGaitClip(asset, want.clip)
     const stride = !override?.clip && want.drivenTime === undefined && !tokenChanged && isGaitPair
       ? gaitPhase(asset, inst.activeClip, inst.activeTime) : -1
-    // Leaving the car sequence on foot must keep the last drawn grip, plants, and seat fit.
-    const leftCarMotion = !override?.clip && !p.inCar && !p.carEntry && (inst.activeClip === asset.clipAliases.carEnter
-      || inst.activeClip === asset.clipAliases.carOpen || inst.activeClip === asset.clipAliases.carPull)
     const midBlend = (inst.prevClip >= 0 && inst.blendElapsed < inst.blendDuration) || inst.inertializer.active || inst.inertializer.pending
     const decision = resolveTransitionDecision({
       snapImmediate,

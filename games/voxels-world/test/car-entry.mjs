@@ -1866,6 +1866,7 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
 // Somebody who wants to run runs as soon as they have both feet on the street. They used to stand through the whole
 // closing of the door, 2.3 s after the key, and the door must neither shut through them nor be run through.
 {
+  const SKATES = 1.5
   const asset = loadPack('style-c.chr')
   for (const when of ['held at the wheel', 'pressed at the door']) for (const way of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
     const car = makeMockTarget({ heading: 0.76 }), anc = computeCarEntryAnchors(car.spec), sample = car.sample()
@@ -1892,13 +1893,17 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
     if (when === 'held at the wheel') [at[0], , at[2]] = sample.placeLocal(anc.thresholdLocal)
     const swung = (d) => { const c = Math.cos(car.state.doorAngle), n = Math.sin(car.state.doorAngle), h = anc.door.hinge, F = anc.frontLocal, R = anc.rightLocal
       return sample.placeLocal([h[0] - d * (F[0] * c + R[0] * n), h[1], h[2] - d * (F[2] * c + R[2] * n)]) }
-    let near = Infinity, speed = 0, shut = null, jump = 0
+    let near = Infinity, speed = 0, shut = null, jump = 0, skates = 0, toes = null
     const was = before.map((v, i) => v.map((x, k) => x - earlier[i][k]))
     for (let i = 0; i < 120; i++) {
       const dir = ctrl.wayRound(at, [Math.cos(ahead), Math.sin(ahead)])
       speed = Math.min(45, speed + 250 / 60)
       at[0] += dir[0] * speed / 60; at[2] += dir[1] * speed / 60
-      a.pose({ at: [...at], yaw: Math.atan2(dir[1], dir[0]) + Math.PI / 2, seed: 1, walking: 1, running: 1, pace: speed }, time + i / 60)
+      a.pose({ at: [...at], yaw: Math.atan2(dir[1], dir[0]) + Math.PI / 2, seed: 1, walking: 1, running: 1, pace: speed, footMotion: { requested: 45, measured: speed } }, time + i / 60)
+      // As the body turns from the car one shoe stands: how far the one that moves least goes, over the turn.
+      const now = [a.rig.toeL, a.rig.toeR].map((n) => a.world(n))
+      if (toes && i < 14) skates += Math.min(...now.map((v, k) => Math.hypot(v[0] - toes[k][0], v[2] - toes[k][2])))
+      toes = now
       if (!i) jump = Math.max(...joints.map((n, k) => distance(a.world(n), before[k].map((v, x) => v + was[k][x]))))
       ctrl.step({ dt: 1 / 60, walkerAt: at })
       if (car.state.doorAngle > 0.02) for (let d = 0; d <= anc.door.length; d += 0.5) { const p = swung(d); near = Math.min(near, Math.hypot(p[0] - at[0], p[2] - at[2])) }
@@ -1907,6 +1912,8 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
     if (when === 'held at the wheel') {
       assert.ok(near > 2.8, `running ${Math.round(way * 180 / Math.PI)} degrees off the nose passes ${(near * 10).toFixed(0)} cm from the open door`)
       assert.ok(jump < 1.2, `the first running frame moves a joint ${(jump * 10).toFixed(1)} cm`)
+      console.log(`    ${Math.round(way * 180 / Math.PI)} degrees off the nose: both shoes slide ${(skates * 10).toFixed(1)} cm together as they turn from the car`)
+      assert.ok(skates < SKATES, `off ${Math.round(way * 180 / Math.PI)} degrees from the nose both shoes slide ${(skates * 10).toFixed(1)} cm under them`)
     }
     assert.ok(shut !== null && shut < 1.6, `the door was left open (${car.state.doorAngle})`)
     if (way === 0 && when === 'held at the wheel') ok(`#1405 a held run starts ${time.toFixed(2)} s after the key with both feet down, round the open door by ${(near * 10).toFixed(0)} cm, first frame ${(jump * 10).toFixed(1)} cm, door shut ${shut.toFixed(2)} s later`)
