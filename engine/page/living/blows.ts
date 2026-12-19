@@ -41,6 +41,24 @@ export function changeOf(s: Struck, id: number, took: number): [number, number, 
   return s.way.some((v) => v !== 0) ? [s.way[0] * by, s.way[1] * by, s.way[2] * by] : undefined
 }
 
+/** A crash loads up over so many frames at the most: a harder blow in them from the same thing is more of it. */
+export const ONE_BLOW = 5
+
+/** A blow the ridden vehicle was answered for: which way it changed its speed (one long), by what, where, how hard, and in which frame it began. */
+export interface Answered { readonly id: number; readonly other: number; readonly way: V3; readonly at: V3; readonly frame: number; hit: number; took: number }
+
+/** Two faces of the standing world that push the same way are one no further apart than this (cells), as in the core (`OTHER_FACE`). */
+const OTHER_FACE = 10
+
+/** Whether a blow to `id` from `other` is more of one it was answered for, and not another: from the same thing, the same way and off the same face, as the core tells them apart (living/mod.rs `feels`). */
+export function moreOf(was: Answered, id: number, other: number, way: V3, at: V3): boolean {
+  if (was.id !== id || was.other !== other) return false
+  const told = (v: V3) => v[0] !== 0 || v[1] !== 0 || v[2] !== 0
+  if (!told(way) || !told(was.way)) return true
+  if (way[0] * was.way[0] + way[1] * was.way[1] + way[2] * was.way[2] <= 0.5) return false
+  return other !== 0 || Math.abs((at[0] - was.at[0]) * way[0] + (at[1] - was.at[1]) * way[1] + (at[2] - was.at[2]) * way[2]) < OTHER_FACE
+}
+
 /** How hard a meeting with a vehicle in it is heard (cells a second), or 0 where it is no sound of its own. */
 export function heardOf(s: Struck): number {
   if (s.flags & STRUCK_ROAD_LOAD) return 0

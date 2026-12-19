@@ -339,7 +339,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.o.audio?.event('thump', 0.4 + drop * 0.6, pt)
           ls.o.input.pulse?.('land', 0.4 + drop * 0.6)
           ls.cam.shake(0.01 + drop * 0.024)
-          ls.cam.jolt([0, -fall * LANDS, 0])
+          ls.cam.jolt([0, ls.raised(-fall * LANDS), 0])
           if (ls.inside) ls.cabin.jolt('land', 0.35 + drop * 0.65)
           if (drop > 0.5 && !ls.reducedMotion.matches) {
             ls.o.fx?.sparks([at.at[0], at.at[1] - ls.riding.size[1] * 0.45, at.at[2]], 0.35 + drop * 0.55)
@@ -674,7 +674,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       if (at && isDrive) {
         ls.facing = Math.atan2(at.front[0], -at.front[2])
         ls.cam.frame({
-          dt, at: at.at, rot: at.rot, front: at.front,
+          dt, worldDt, at: at.at, rot: at.rot, front: at.front,
           size: ls.riding.size, visualBox: visualBoxOf(ls.riding),
           frontAxis: ls.riding.motor.front, topSpeed: Math.max(120, ls.riding.motor.top),
           place: (local) => ls.placeOf(ls.riding!, local),
