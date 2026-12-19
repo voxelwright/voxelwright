@@ -10,7 +10,7 @@
 // glass's pane ranges draw in that glass pass too (`huskMaskGlassSplit`); without a cabin they stay opaque mask glass. The
 // engine's own stock wheels stand at the manifest's centres, from a second `wheels()` instance stepped with one parked
 // vehicle. The car stands at the staged asset's middle, facing the staged car's front, on the podium floor.
-import { CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitSampling, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
+import { CAR_REC_BOX_OFFSET, CAR_REC_STRUCT_WGSL, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_WORDS, readContainer, writeLitSampling, writeLitViewProj, type SourceDisplayInput, type SourceDisplayPass } from './oracle-glb.ts'
 import { CRASH_SHADING_WGSL } from './crash-field.ts'
 import { createHuskMaterialDefaults, HUSK_DEFAULT_REF_LUM, HUSK_ENV_STRUCT_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START, writeCarPaintRec, type HuskEnvProbe, type HuskPaintOverride, type HuskSkySh } from './husk-materials.ts'
 import { GLOBALS, LIGHT, SUNLIT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
@@ -142,8 +142,15 @@ fn litMaterial(uv: vec2f) -> vec4f {
 fn litPaintMask(paint: f32, parts: f32) -> f32 { return select(paint * (1.0 - parts), min(paint, 1.0 - parts), partEdges.x > 0.5); }
 fn litPaintCoverage(paintMask: f32) -> f32 { return select(smoothstep(0.5, 0.65, paintMask), paintMask, partEdges.x > 0.5); }
 // Street environment probe + L2 sky SH + chassis/specular AO (mirrors hero-mesh.ts:2934-2990).
+// At night (g.day < 0.35), tighten diffuse ambient wash and keep low-mip Fresnel clearcoat sharp for dark-core lacquer drama (#2096).
+fn litNightWeight() -> f32 {
+  let t = clamp(1.0 - g.day / 0.35, 0.0, 1.0);
+  return t * t;
+}
 fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, rough: f32, coatR: f32, localY: f32) -> LitEnvResult {
   let nv = max(dot(n, v), 0.001);
+  let nightW = litNightWeight();
+  let graz = pow(1.0 - nv, 2.4);
   let hasProbe = huskEnv.probe.x > 0.01;
   let skyBlend = clamp(huskEnv.sky.y, 0.0, 1.0);
   let skyExposure = huskEnv.sky.x * 0.45;
@@ -179,7 +186,7 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
     let maxMip = huskEnv.probe.y;
     let probeExpo = huskEnv.probe.z;
     let baseMip = clamp(rough * maxMip, 0.0, maxMip);
-    let coatMip = clamp(coatR * maxMip, 0.0, maxMip);
+    let coatMip = clamp(coatR * maxMip * mix(1.0, 0.55, nightW), 0.0, maxMip);
     let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, r, baseMip).rgb * probeExpo;
     let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, r, coatMip).rgb * probeExpo;
     let probeDiff = textureSampleLevel(envProbeTex, envProbeSampler, n, maxMip).rgb * probeExpo;
@@ -187,8 +194,13 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
     reflectedCoat = mix(reflectedCoat, probeCoat, probeWeight);
     fill = mix(fill, probeDiff * 0.65 + fill * 0.35, probeWeight * 0.45);
   }
-  fill *= mix(0.72, 1.0, chassisVisibility);
-  return LitEnvResult(fill, reflectedSky, reflectedCoat, specAO, coatAO);
+  let nightFillScale = mix(1.0, 0.54 + 0.14 * max(n.y, 0.0), nightW);
+  let nightCoatBoost = mix(1.0, 1.40 + 0.55 * graz, nightW);
+  fill *= mix(0.72, 1.0, chassisVisibility) * nightFillScale;
+  reflectedSky *= mix(1.0, 1.12 + 0.22 * graz, nightW);
+  reflectedCoat *= nightCoatBoost;
+  let coatAOOut = mix(coatAO, max(coatAO, 0.82), nightW * 0.55);
+  return LitEnvResult(fill, reflectedSky, reflectedCoat, specAO, coatAOOut);
 }
 // Retro-reflection on mask.a reflectors under nearby headlights / view-aligned lights (shared retroReturn).
 fn litRetro(p: vec3f, n: vec3f, rd: vec3f, baseCol: vec3f, reflMask: f32) -> vec3f {
@@ -728,8 +740,8 @@ export interface HuskView extends SourceDisplayPass {
   readonly appliedMaterial: PreviewEdit | undefined
   load(url: string, current?: () => boolean): Promise<{ bytes: number; parts: number; triangles: number; uploadMs: number; header: HuskHeader }>
   setDisplay(on: boolean): void
-  /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5. Both 0 (the default) leaves the lamps dark. */
-  setLamps(head: number, brake: number): void
+  /** The car's lamp state, as a street car's piece says it (pieces.ts `lamps`): head lamps 0..2, brake 0..1.5, optional reverse 0..1. */
+  setLamps(head: number, brake: number, reverse?: number): void
   setDoors(left: number, right: number): boolean
   /** Optional per-instance paint tint and finish override (`null` restores baked livery). */
   setPaint(paint: HuskPaintOverride | null): void
@@ -1723,7 +1735,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
   let wheelsPending: Promise<Wheels> | null = null
   let wheelsReady = false, wheelsDrawn = false
   let lastStep = 0
-  let lampHead = 0, lampBrake = 0
+  let lampHead = 0, lampBrake = 0, lampReverse = 0
   let paintOverride: HuskPaintOverride | null = null
   let anchor: readonly [number, number] | null = null
   // The podium has one body and at most two moving panels.
@@ -1812,7 +1824,9 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
     words[84] = input.clipBelowY; words[85] = 0.35; words[86] = 1.0; words[87] = 0.04
     words[88] = 1; words[89] = 1
     device.queue.writeBuffer(slot.uniform, 0, words)
-    rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake; rec[34] = 0; rec[35] = 0
+    rec.set(model, 0); rec.set(model, 16); rec[32] = lampHead; rec[33] = lampBrake; rec[34] = lampReverse; rec[35] = 0
+    rec[CAR_REC_BOX_OFFSET] = (loaded.header.lengthMm / 100) * 2
+    rec[CAR_REC_BOX_OFFSET + 2] = 36
     writeCarPaintRec(rec, 0, paintOverride, loaded.paintRefLum)
     const doors = doorMasks[si] = movingHuskDoors(loaded, loaded.levels[0].level, pose)
     if (doors) writeHuskDoors(rec, 0, doors, loaded.header.doors!, pose,
@@ -1906,7 +1920,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
       Object.assign(pose, requested)
       return true
     },
-    setLamps(head: number, brake: number) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake) },
+    setLamps(head: number, brake: number, reverse = 0) { lampHead = Math.max(0, head); lampBrake = Math.max(0, brake); lampReverse = Math.max(0, reverse) },
     setPaint(paint: HuskPaintOverride | null) { paintOverride = paint },
     setAnchor(xz) { anchor = xz },
     stats() {

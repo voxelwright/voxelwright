@@ -107,7 +107,56 @@ export interface HuskStreet extends HuskStreetPass {
   unload(): void
 }
 
-interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; doorFL: number; doorFR: number; seen: number }
+interface Last { pos: [number, number, number]; rot: [number, number, number, number]; off: [number, number, number]; size: V3; doorFL: number; doorFR: number; seen: number; brakeRamp: number }
+
+/** Advances a car's smooth LED brake-ramp envelope (crisp ~38 ms turn-on, smooth ~115 ms trailing release). */
+export function stepCarBrakeRamp(prev: number, targetBrake: number, dtSec = 1 / 60): number {
+  const target = Number.isFinite(targetBrake) ? Math.max(0, Math.min(1.5, targetBrake)) : 0
+  const cur = Number.isFinite(prev) ? Math.max(0, Math.min(1.5, prev)) : 0
+  const dt = Number.isFinite(dtSec) ? Math.max(1 / 240, Math.min(0.1, dtSec)) : 1 / 60
+  const tau = target >= cur ? 0.038 : 0.115
+  const alpha = 1 - Math.exp(-dt / tau)
+  const next = cur + (target - cur) * alpha
+  return Math.abs(next - target) < 0.002 ? target : next
+}
+
+/**
+ * Encodes smooth brake-ramp (`0..1.5` at 0.001 resolution) and subtle idle LED blade sheen phase (`0.001..0.999`)
+ * into one float (`CarRec.strobe.z`, `o + CAR_REC_STROBE_OFFSET + 2`), keeping `0` as the static/unset sentinel.
+ */
+export function packCarLedPhase(brakeRamp: number, phase01: number): number {
+  const rampSteps = Math.round(Math.max(0, Math.min(1.5, Number.isFinite(brakeRamp) ? brakeRamp : 0)) * 1000)
+  const wrapped = Number.isFinite(phase01) ? ((phase01 % 1) + 1) % 1 : 0
+  return rampSteps + 0.001 + wrapped * 0.998
+}
+
+/**
+ * Packs per-car lamp channels into `CarRec` with zero struct/ABI growth (#2096):
+ * - `lamps.x` (`o + 32`): head lamp (`car.lamps[2]`, 0..2)
+ * - `lamps.y` (`o + 33`): brake lamp (`car.lamps[0]`, 0..1.5)
+ * - `lamps.z` (`o + 34`): reverse lamp (`car.lamps[1]`, 0..1)
+ * - `lamps.w` (`o + 35`): carved occupancy flag
+ * - `strobe.x/y` (`o + 80..81`): red/blue warning strobes
+ * - `strobe.z` (`o + 82`): packed smooth brake-ramp + LED blade sheen phase
+ * (`strobe.w` at `o + 83` is `CAR_REC_REF_LUM_OFFSET`, written by `writeCarPaintRec`.)
+ */
+export function packCarLampChannels(
+  recs: Float32Array,
+  o: number,
+  lamps: readonly [number, number, number, number] | undefined,
+  strobe: readonly [number, number] | undefined,
+  hasOcc: boolean,
+  brakeRamp: number,
+  ledPhase: number,
+): void {
+  recs[o + 32] = lamps ? Math.max(0, lamps[2]) : 0
+  recs[o + 33] = lamps ? Math.max(0, lamps[0]) : 0
+  recs[o + 34] = lamps ? Math.max(0, Math.min(1.5, lamps[1])) : 0
+  recs[o + 35] = hasOcc ? 1 : 0
+  recs[o + CAR_REC_STROBE_OFFSET] = strobe ? strobe[0] || -1 : 0
+  recs[o + CAR_REC_STROBE_OFFSET + 1] = strobe ? strobe[1] || -1 : 0
+  recs[o + CAR_REC_STROBE_OFFSET + 2] = packCarLedPhase(brakeRamp, ledPhase)
+}
 
 interface SpecialDraw {
   readonly level: number
@@ -292,6 +341,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const rangeScratch: { firstIndex: number; indexCount: number }[] = []
   let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
   let frameNo = 0
+  let lastLampMs = 0
+  let lampClockSec = 0
   let occEpoch = 0
   let velocity = false, auxFrames = 0
   let drawsNow = 0, solidDrawsNow = 0, carvedDrawsNow = 0, trianglesNow = 0, queueBytes = 0
@@ -1096,6 +1147,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     stepUploads()
     if (!totalVisible) return false
     frameNo++
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : frameNo * (1000 / 60)
+    const frameDtSec = lastLampMs > 0 ? Math.max(1 / 240, Math.min(0.1, (nowMs - lastLampMs) / 1000)) : 1 / 60
+    lastLampMs = nowMs
+    lampClockSec += frameDtSec
     const v = input.view
     // The march's anchor (march.ts): the world hooks (husk-view.ts) read `in.world` as the sun maps and lights do, from it.
     origin[0] = Math.floor(v.eye[0] / 64) * 64; origin[1] = Math.floor(v.eye[1] / 64) * 64; origin[2] = Math.floor(v.eye[2] / 64) * 64
@@ -1196,23 +1251,24 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const o = slotIdx * CAR_REC_WORDS
         huskModelMatrix(world, car, origin)
         const curDoorFL = car.doorFL ?? 0, curDoorFR = car.doorFR ?? 0
+        const targetBrake = car.lamps ? Math.max(0, Math.min(1.5, car.lamps[0])) : 0
         // Last frame's pose, absolute, rebased on this frame's origin; a car first seen (or after a cut) has no motion.
         const was = m.last.get(car.key)
         const hasPrev = Boolean(was && usePrev && was.seen === frameNo - 1)
         const prevDoorFL = hasPrev ? was!.doorFL : curDoorFL, prevDoorFR = hasPrev ? was!.doorFR : curDoorFR
+        const brakeRamp = was && was.seen === frameNo - 1 ? stepCarBrakeRamp(was.brakeRamp, targetBrake, frameDtSec) : targetBrake
+        const ledPhase = (lampClockSec * 0.35 + (((car.key * 0.1618034) % 1) + 1) % 1) % 1
         if (hasPrev) huskModelMatrix(prevWorld, was!, origin)
         else prevWorld.set(world)
         if (was) {
           was.pos[0] = car.pos[0]; was.pos[1] = car.pos[1]; was.pos[2] = car.pos[2]
           was.rot[0] = car.rot[0]; was.rot[1] = car.rot[1]; was.rot[2] = car.rot[2]; was.rot[3] = car.rot[3]
-          was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.doorFL = curDoorFL; was.doorFR = curDoorFR; was.seen = frameNo
-        } else m.last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, doorFL: curDoorFL, doorFR: curDoorFR, seen: frameNo })
+          was.off[0] = car.off[0]; was.off[1] = car.off[1]; was.off[2] = car.off[2]; was.size = car.size; was.doorFL = curDoorFL; was.doorFR = curDoorFR; was.seen = frameNo; was.brakeRamp = brakeRamp
+        } else m.last.set(car.key, { pos: [...car.pos], rot: [...car.rot], off: [...car.off], size: car.size, doorFL: curDoorFL, doorFR: curDoorFR, seen: frameNo, brakeRamp })
         const recs = m.recs, loaded = m.loaded!
         recs.set(world, o); recs.set(prevWorld, o + 16)
-        // Its lamps as the street drives its voxel look's (#961): the mask map's head lamps and tail lamps glow with them.
-        recs[o + 32] = car.lamps ? Math.max(0, car.lamps[2]) : 0
-        recs[o + 33] = car.lamps ? Math.max(0, car.lamps[0]) : 0
-        recs[o + 34] = 0; recs[o + 35] = hasOcc ? 1 : 0
+        // Its lamps as the street drives its voxel look's (#961, #2096): head, brake, reverse, strobes, and smooth LED phase.
+        packCarLampChannels(recs, o, car.lamps, car.strobe, hasOcc, brakeRamp, ledPhase)
         writeCarPaintRec(recs, o, paintOverrides.get(car.key) ?? car.paint ?? null, loaded.paintRefLum)
         // Extract unified damage state (crash field, scuff, glass cracks, charring, planes, coarse occupancy origin) (#1141, #1147).
         let deform: DeformState | undefined
@@ -1232,9 +1288,6 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const planeStart = planes ? planes.length - planeCount : 0
         const wheelId = car.key < 0 ? STREET_WHEEL_ID - 1 - car.key : car.key
         writeVehicleSurface(recs, o + CAR_REC_SURFACE_OFFSET, input.wheels?.get(wheelId)?.surface, input.rain)
-        recs[o + CAR_REC_STROBE_OFFSET] = car.strobe ? car.strobe[0] || -1 : 0
-        recs[o + CAR_REC_STROBE_OFFSET + 1] = car.strobe ? car.strobe[1] || -1 : 0
-        recs[o + CAR_REC_STROBE_OFFSET + 2] = 0; recs[o + CAR_REC_STROBE_OFFSET + 3] = 0
         recs[o + CAR_REC_DAMAGE_OFFSET] = surfaceUnit(charred)
         recs[o + CAR_REC_DAMAGE_OFFSET + 1] = surfaceUnit(scuff)
         recs[o + CAR_REC_DAMAGE_OFFSET + 2] = surfaceUnit(glassCrack)

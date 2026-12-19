@@ -4,20 +4,175 @@
 //   - its tail-lamp pixels are lit by the tail lamps, and brighter again when it brakes.
 // No real car asset. Before the mask map (main) the lamps never lit: the first assertion fails there.
 //
-//   node test/husk-lamps.mjs   (needs a GPU turn; about 20 s)
+//   node test/husk-lamps.mjs         (CPU assertions + GPU frame check; needs a GPU turn, ~20 s)
+//   node test/husk-lamps.mjs --cpu   (pure CPU assertions only: CarRec packing, ruby AgX chromaticity, reverse, bounce, night clearcoat, WGSL hygiene)
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import { readPng } from '../sf/detail.mjs'
 import { packHusk } from '../sf/husk-pack.mjs'
+import {
+  CAR_REC_STROBE_OFFSET, CAR_REC_WORDS, LIT_INSTANCED_SHADER_WGSL, LIT_NO_WORLD_WGSL, LIT_WGSL,
+} from '../page/oracle-glb.ts'
+import { CAR_REC_REF_LUM_OFFSET, writeCarPaintRec } from '../page/husk-materials.ts'
+import { packCarLampChannels, packCarLedPhase, stepCarBrakeRamp } from '../page/husk-street.ts'
+import { GLASS_WGSL, HUSK_WORLD_WGSL } from '../page/husk-view.ts'
 import { chrome, here, turn } from './kit.mjs'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+// ── CPU assertions (#2096): CarRec reverse/LED packing, ruby AgX chromaticity, reverse & own-body bounce, night clearcoat, WGSL hygiene ──
+function runCpuChecks() {
+  // (a) Zero CarRec struct/ABI growth + reverse (lamps.z) & brake/LED phase (strobe.z) + refLum (strobe.w) non-interference.
+  check(CAR_REC_WORDS === 84 && CAR_REC_STROBE_OFFSET === 80, `CarRec stride unchanged (${CAR_REC_WORDS} floats, strobe at ${CAR_REC_STROBE_OFFSET})`)
+  check(CAR_REC_REF_LUM_OFFSET === 83, `CAR_REC_REF_LUM_OFFSET moved to strobe.w (${CAR_REC_REF_LUM_OFFSET}) so lamps.z (34) stays free for reverse`)
+
+  const recs = new Float32Array(CAR_REC_WORDS * 2)
+  const o = CAR_REC_WORDS
+  const ramp1 = stepCarBrakeRamp(0, 1.5, 1 / 60)
+  const ramp2 = stepCarBrakeRamp(ramp1, 1.5, 1 / 60)
+  const decay1 = stepCarBrakeRamp(1.5, 0, 1 / 60)
+  check(ramp1 > 0.45 && ramp2 > ramp1 && ramp2 <= 1.5, `brake-ramp snaps up crisply (${ramp1.toFixed(3)} -> ${ramp2.toFixed(3)})`)
+  check(decay1 < 1.5 && decay1 > 1.0 && (1.5 - decay1) < ramp1, `brake-ramp releases smoothly slower than attack (decay=${decay1.toFixed(3)})`)
+
+  packCarLampChannels(recs, o, [1.5, 0.85, 1.0, 1], [0.75, 0], true, ramp1, 0.42)
+  writeCarPaintRec(recs, o, { color: [0.8, 0.1, 0.1], weight: 1.0, refLuminance: 0.42 }, 0.35)
+  check(Math.abs(recs[o + 32] - 1.0) < 1e-6 && Math.abs(recs[o + 33] - 1.5) < 1e-6, 'CarRec.lamps.xy packs head (car.lamps[2]) and brake (car.lamps[0])')
+  check(Math.abs(recs[o + 34] - 0.85) < 1e-6, `CarRec.lamps.z packs reverse (car.lamps[1]=0.85) and survives writeCarPaintRec (got ${recs[o + 34]})`)
+  check(recs[o + 35] === 1, 'CarRec.lamps.w preserves hasOcc flag')
+  const packedZ = recs[o + CAR_REC_STROBE_OFFSET + 2]
+  const decodedRamp = Math.floor(packedZ) * 0.001
+  const decodedPhase = (packedZ - Math.floor(packedZ) - 0.001) / 0.998
+  check(Math.abs(decodedRamp - ramp1) <= 0.0015 && Math.abs(decodedPhase - 0.42) < 1e-3,
+    `CarRec.strobe.z packs brake-ramp (${decodedRamp.toFixed(3)}) and LED phase (${decodedPhase.toFixed(3)})`)
+  check(Math.abs(recs[o + CAR_REC_REF_LUM_OFFSET] - 0.42) < 1e-6, `CarRec.strobe.w preserves paint refLuminance (${recs[o + CAR_REC_REF_LUM_OFFSET]})`)
+  check(packCarLedPhase(0, 0) > 0, 'packCarLedPhase stays strictly > 0 so 0 remains the static/unset sentinel')
+
+  const streetSrc = readFileSync(join(here, 'page/husk-street.ts'), 'utf8')
+  check(/packCarLampChannels\(recs, o, car\.lamps, car\.strobe, hasOcc, brakeRamp, ledPhase\)/.test(streetSrc),
+    'husk-street.ts packs car.lamps[1] reverse and brake/LED phase via packCarLampChannels')
+
+  // (b) Saturated ruby chromaticity at brake = 1.5 under AgX (no pink-white washout), reverse white glow, and rear own-body crimson bounce.
+  const agxTone = ([r, g, b]) => {
+    const ir = 0.842479062253094 * r + 0.0784335999999992 * g + 0.0792237451477643 * b
+    const ig = 0.0423282422610123 * r + 0.878468636469772 * g + 0.0791661274605434 * b
+    const ib = 0.0423756549057051 * r + 0.0784336 * g + 0.879142973793104 * b
+    const curve = (v) => {
+      const ev = Math.max(-12.47393, Math.min(4.026069, Math.log2(Math.max(v, 1e-10))))
+      const x = (ev - (-12.47393)) / (4.026069 - (-12.47393))
+      const x2 = x * x, x4 = x2 * x2
+      const poly = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+      return Math.max(poly * 1.015, 0) ** 1.56
+    }
+    const cr = curve(ir), cg = curve(ig), cb = curve(ib)
+    const clamp01 = (x) => Math.max(0, Math.min(1, x))
+    return [
+      clamp01(1.19687900512017 * cr - 0.0980208811401368 * cg - 0.0990297440797205 * cb),
+      clamp01(-0.0528968517574562 * cr + 1.15190312990417 * cg - 0.0989611768448433 * cb),
+      clamp01(-0.0529716355144438 * cr - 0.0980434501171241 * cg + 1.15107367264116 * cb),
+    ]
+  }
+  const vec3Match = (src, name) => {
+    const m = new RegExp(`const ${name} = vec3f\\(([-0-9.]+),\\s*([-0-9.]+),\\s*([-0-9.]+)\\)`).exec(src)
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+  }
+  const bezelCol = vec3Match(LIT_INSTANCED_SHADER_WGSL, 'TAIL_RUBY_BEZEL_COL')
+  const coreCol = vec3Match(LIT_INSTANCED_SHADER_WGSL, 'TAIL_FILAMENT_CORE_COL')
+  const revCol = vec3Match(LIT_INSTANCED_SHADER_WGSL, 'REVERSE_LAMP_COL')
+  const bezelGainM = /let bezelPower = max\([^\n]+effBrake \* ([0-9.]+)/.exec(LIT_INSTANCED_SHADER_WGSL)
+  const coreGainM = /let corePower = max\([^\n]+effBrake \* ([0-9.]+)/.exec(LIT_INSTANCED_SHADER_WGSL)
+  check(Boolean(bezelCol && coreCol && revCol && bezelGainM && coreGainM), 'oracle-glb.ts defines dual-layer ruby bezel, filament core, and reverse lamp palette')
+  if (bezelCol && coreCol && revCol && bezelGainM && coreGainM) {
+    const brakeMax = 1.5
+    const bezelNight = agxTone(bezelCol.map((c) => c * (brakeMax * Number(bezelGainM[1]) * 0.65)))
+    const bezelDay = agxTone(bezelCol.map((c) => c * (brakeMax * Number(bezelGainM[1]) * 1.08)))
+    const coreNight = agxTone(coreCol.map((c) => c * (brakeMax * Number(coreGainM[1]) * 0.65)))
+    const ratioNight = bezelNight[0] / Math.max(bezelNight[1] + bezelNight[2], 1e-4)
+    const ratioDay = bezelDay[0] / Math.max(bezelDay[1] + bezelDay[2], 1e-4)
+    const coreRatio = coreNight[0] / Math.max(coreNight[1] + coreNight[2], 1e-4)
+    check(ratioNight >= 3.2 && ratioDay >= 2.3,
+      `ruby bezel preserves deep saturated ruby under AgX at brake=1.5 (night R/(G+B)=${ratioNight.toFixed(2)}, day=${ratioDay.toFixed(2)})`)
+    check(coreNight[0] >= 0.88 && coreRatio >= 1.95 && coreNight[1] > coreNight[2] * 1.3,
+      `filament core stays hot warm ruby-orange without pink-white washout (rgb=${coreNight.map((v) => v.toFixed(2)).join(',')}, R/(G+B)=${coreRatio.toFixed(2)})`)
+    const revChroma = Math.min(...revCol) / Math.max(...revCol)
+    check(revChroma > 0.90, `reverse lamp colour is crisp neutral white (min/max=${revChroma.toFixed(3)})`)
+  }
+  check(/fn carReverse\(i: u32\) -> f32 \{ return cars\[resolveCarIdx\(i\)\]\.lamps\.z; \}/.test(LIT_INSTANCED_SHADER_WGSL),
+    'oracle-glb.ts reads CarRec.lamps.z via carReverse()')
+  check(/fn carLedPhase\(i: u32\) -> f32 \{ return cars\[resolveCarIdx\(i\)\]\.strobe\.z; \}/.test(LIT_INSTANCED_SHADER_WGSL),
+    'oracle-glb.ts reads CarRec.strobe.z via carLedPhase()')
+  check(/fn carRefLum\(i: u32\) -> f32 \{ return cars\[resolveCarIdx\(i\)\]\.strobe\.w; \}/.test(LIT_INSTANCED_SHADER_WGSL),
+    'oracle-glb.ts reads CarRec.strobe.w via carRefLum()')
+  check(/if \(revAmt > 0\.05\)[\s\S]*revClear[\s\S]*innerStrip[\s\S]*REVERSE_LAMP_COL/.test(LIT_INSTANCED_SHADER_WGSL),
+    'litTailOptics handles reverse white glow (> 0.05) with photographed clear-lens + inner-strip fallback')
+  check(/fn litTailOwnBounce\([\s\S]*nightW[\s\S]*distFromRear[\s\S]*rearProx[\s\S]*heightEnv[\s\S]*rearOnly[\s\S]*chromeRim[\s\S]*coatRim/.test(LIT_INSTANCED_SHADER_WGSL),
+    'litTailOwnBounce computes night-gated rear bumper/diffuser/plate/chrome crimson own-body bounce')
+  check(/env \+= litTailOwnBounce\(/.test(LIT_INSTANCED_SHADER_WGSL) && /let tailOptics = litTailOptics\(/.test(LIT_INSTANCED_SHADER_WGSL),
+    'litShade wires both litTailOwnBounce and litTailOptics')
+
+  // (c) husk-view.ts tightens night diffuse ambient while preserving & boosting crisp low-mip Fresnel clearcoat (daytime unchanged).
+  check(/fn litNightWeight\(\) -> f32 \{\s*let t = clamp\(1\.0 - g\.day \/ 0\.35, 0\.0, 1\.0\);\s*return t \* t;\s*\}/.test(HUSK_WORLD_WGSL),
+    'husk-view.ts defines daytime-safe quadratic litNightWeight() (0 for g.day >= 0.35)')
+  const mipM = /let coatMip = clamp\(coatR \* maxMip \* mix\(1\.0, ([0-9.]+), nightW\)/.exec(HUSK_WORLD_WGSL)
+  const fillM = /let nightFillScale = mix\(1\.0, ([0-9.]+) \+ ([0-9.]+) \* max\(n\.y, 0\.0\), nightW\)/.exec(HUSK_WORLD_WGSL)
+  const coatM = /let nightCoatBoost = mix\(1\.0, ([0-9.]+) \+ ([0-9.]+) \* graz, nightW\)/.exec(HUSK_WORLD_WGSL)
+  check(Boolean(mipM && fillM && coatM), 'litEnv parameterizes night coatMip tightening, nightFillScale, and Fresnel nightCoatBoost')
+  if (mipM && fillM && coatM) {
+    const mipNight = Number(mipM[1])
+    const flankFillNight = Number(fillM[1])
+    const topFillNight = Number(fillM[1]) + Number(fillM[2])
+    const coatHeadOn = Number(coatM[1])
+    const coatGrazing = Number(coatM[1]) + Number(coatM[2])
+    check(mipNight > 0.3 && mipNight < 0.75, `litEnv tightens night clearcoat mip (${mipNight}x) for sharp streetlamp/neon streaks`)
+    check(flankFillNight < 0.65 && topFillNight < 0.80 && flankFillNight < topFillNight,
+      `litEnv tightens night diffuse wash (flank=${flankFillNight.toFixed(2)}x, roof=${topFillNight.toFixed(2)}x, day=1.00x)`)
+    check(coatHeadOn >= 1.25 && coatGrazing >= 1.75,
+      `litEnv boosts crisp night Fresnel clearcoat (head-on=${coatHeadOn.toFixed(2)}x, grazing=${coatGrazing.toFixed(2)}x, day=1.00x)`)
+  }
+
+  // (d) WGSL brace balance, zero backticks, zero reserved identifier traps, inter-stage varying budget <= 15.
+  const reserved = new Set(['patch', 'half', 'far', 'filter', 'sample', 'cast', 'pass', 'from', 'self', 'super', 'using', 'where', 'yield', 'macro', 'final', 'try', 'typeof', 'virtual', 'null', 'mod'])
+  const shaders = [
+    ['LIT_WGSL + LIT_NO_WORLD_WGSL', `${LIT_WGSL}\n${LIT_NO_WORLD_WGSL}`],
+    ['LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL', `${LIT_INSTANCED_SHADER_WGSL}\n${HUSK_WORLD_WGSL}\n${GLASS_WGSL}`],
+  ]
+  for (const [label, code] of shaders) {
+    const stripped = code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '')
+    let braces = 0, parens = 0, brackets = 0, minDepth = 0
+    for (let i = 0; i < stripped.length; i++) {
+      const ch = stripped[i]
+      if (ch === '{') braces++; else if (ch === '}') braces--
+      else if (ch === '(') parens++; else if (ch === ')') parens--
+      else if (ch === '[') brackets++; else if (ch === ']') brackets--
+      minDepth = Math.min(minDepth, braces, parens, brackets)
+    }
+    check(braces === 0 && parens === 0 && brackets === 0 && minDepth === 0,
+      `WGSL balanced delimiters in ${label} ({}:${braces}, ():${parens}, []:${brackets})`)
+    check(!stripped.includes('`'), `no stray backticks in WGSL code of ${label}`)
+    const badDecls = []
+    for (const m of stripped.matchAll(/\b(?:let|var|fn|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g)) {
+      if (reserved.has(m[1])) badDecls.push(m[1])
+    }
+    check(badDecls.length === 0, `zero WGSL reserved identifier declarations in ${label}${badDecls.length ? ` (found: ${badDecls.join(', ')})` : ''}`)
+    const multiLet = /\blet\s+[A-Za-z_][A-Za-z0-9_]*\s*=[^;\n]+,\s*[A-Za-z_][A-Za-z0-9_]*\s*=/.test(stripped)
+    check(!multiLet, `zero multi-declaration let statements in ${label}`)
+  }
+  const litVMatch = /struct LitV \{([\s\S]*?)\}/.exec(LIT_INSTANCED_SHADER_WGSL)
+  const locNums = litVMatch ? [...litVMatch[1].matchAll(/@location\((\d+)\)/g)].map((m) => Number(m[1])) : []
+  check(locNums.length > 0 && Math.max(...locNums) <= 14, `LitV inter-stage locations stay <= 14 (max=${locNums.length ? Math.max(...locNums) : -1})`)
+}
+
+runCpuChecks()
+if (process.argv.includes('--cpu')) {
+  if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
+  console.log('husk-lamps --cpu: ok')
+  process.exit(0)
+}
 
 // ── A synthetic car: a box, the front a head lamp and the back a tail lamp in the mask map ──
 const crcTable = new Int32Array(256).map((_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c })
