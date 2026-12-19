@@ -56,7 +56,7 @@ import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { SocialCandidate, SocialController } from '../../../../../engine/page/social.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
-import type { CarChoice, CarSummon, Remade } from '../../../../../engine/page/summon.ts'
+import { carColors, type CarChoice, type CarSummon, type Remade } from '../../../../../engine/page/summon.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { fleetModels } from '../../../../../engine/page/valet-models.ts'
 import type { WalkInManager, WalkInPlacement } from '../../../../../engine/page/walkin-interiors.ts'
@@ -687,7 +687,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
     if (garagesFeatMod && garagesMod && !far && garagesOpen.length) {
       const previewOrig = new WeakMap<object, { tint: readonly [number, number, number, number] | undefined; paintMaterialId: number | undefined }>()
-      const previewHuskOrig = new WeakMap<Thing, { paint: HuskPaintOverride | null | undefined; hadRespray: boolean }>()
+      const previewHuskOrig = new WeakMap<Thing, { paint: HuskPaintOverride | null | undefined; hadRespray: boolean; baseCoat: number | undefined }>()
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
         input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
@@ -715,10 +715,15 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (t.husk) {
             if (!previewHuskOrig.has(t)) {
               const k = carKindOf(t)
-              previewHuskOrig.set(t, { paint: t.husk.paint, hadRespray: k.from !== 'other' && !!k.respray })
+              const baseCoat = k.from === 'street'
+                ? k.coat
+                : k.from === 'summon' && Object.hasOwn(carColors, k.color)
+                  ? (12 | (carColors[k.color as keyof typeof carColors] << 8))
+                  : undefined
+              previewHuskOrig.set(t, { paint: t.husk.paint, hadRespray: k.from !== 'other' && !!k.respray, baseCoat })
             }
             const orig = previewHuskOrig.get(t)!
-            t.husk = { ...t.husk, paint: garagesMod.previewHuskPaint(orig.paint, t.husk.id, paint, orig.hadRespray) }
+            t.husk = { ...t.husk, paint: garagesMod.previewHuskPaint(orig.paint, t.husk.id, paint, orig.hadRespray, orig.baseCoat) }
           }
           const hero = alive.pieces(t).worn[0]?.hero as { tint?: readonly [number, number, number, number]; paintMaterialId?: number } | undefined
           if (!hero) return

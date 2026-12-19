@@ -26,7 +26,10 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .where { font: 600 11px/1.2 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.09em; text-transform: uppercase; color: var(--vx-hw-ink-dim, rgb(214 224 234 / 0.78)); }
 #auto-store .balance { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 #auto-store .balance b { font-variant-numeric: tabular-nums; color: var(--vx-hw-ink, #f4f7fa); }
-#auto-store .cars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: 0 1 auto; max-block-size: min(210px, 30dvh); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 2px; }
+#auto-store .cars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: none; }
+@media (min-width: 641px) and (min-height: 680px) {
+  #auto-store .cars { max-block-size: min(210px, 30dvh); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 4px; scrollbar-width: thin; }
+}
 #auto-store .cars label { position: relative; display: grid; gap: 1px; align-content: center; min-block-size: 44px; box-sizing: border-box; padding: 5px 8px; border-radius: 4px; cursor: pointer;
   background: var(--vx-hw-well, #0e1116); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(255 255 255 / 0.14)) inset; }
 #auto-store .cars input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
@@ -39,9 +42,9 @@ export const AUTO_STORE_STYLE = /* css */ `
 ${paintPickerCss('#auto-store')}
 #auto-store .finishes > label { min-block-size: 36px; }
 #auto-store .said:empty { display: none; }
-#auto-store .said { font-weight: 600; color: var(--vx-hw-accent-ink, #ff6a2e); }
+#auto-store .said { font-weight: 600; color: var(--vx-hw-accent-ink, #ff6a2e); padding-block-end: 4px; }
 /* Side by side where both legends fit whole; where they do not (a narrow screen, a wider legend), one under the other. */
-#auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
+#auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin-block: 6px 4px; }
 #auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; padding-inline: 8px; }
 #auto-store .keys .vx-button { font-weight: 700; }
 #auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--_on); opacity: 0.9; }
@@ -51,9 +54,8 @@ ${paintPickerCss('#auto-store')}
 #auto-store .buy-note { position: absolute; inset-inline-start: 0; inset-block-end: calc(100% + 8px); inline-size: 250px; box-sizing: border-box; padding: 8px 10px; border-radius: 5px; z-index: 1;
   background: #0b1014; color: #eef4f7; border: 1px solid rgb(255 255 255 / 0.24); font-size: 12px; opacity: 0; visibility: hidden; pointer-events: none; }
 #auto-store .buy-wrap:is(:hover, :focus-within) .buy-note { opacity: 1; visibility: visible; }
-#auto-store .foot { display: flex; gap: 8px; }
+#auto-store .foot { display: flex; gap: 8px; margin-block-start: 6px; }
 #auto-store .foot button { min-block-size: 40px; justify-content: center; }
-#auto-store .foot :is(.turn-left, .turn-right) { font-family: system-ui, sans-serif; font-size: 18px; }
 #auto-store .foot .leave { flex: 1; }
 /* (No hover on a touch screen: the note is said under the keys instead.) */
 @media (hover: none) {
@@ -63,7 +65,7 @@ ${paintPickerCss('#auto-store')}
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
   #auto-store { inset: auto max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px)); margin: auto auto 0; inline-size: auto; max-inline-size: none; max-block-size: 58dvh; }
   #auto-store .card { max-block-size: 58dvh; }
-  #auto-store .cars { grid-template-columns: repeat(3, minmax(0, 1fr)); max-block-size: 132px; }
+  #auto-store .cars { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 html.auto-store-open :is(#cues, #aim, #ask, #tools, #boom, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="free-roam"], [data-panel="north-beach"], [data-panel="police"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"], [data-panel="summon"], [data-panel="wand-take"], [data-panel="wand"], [data-panel="awp-scope"], [data-panel="hitmarker"]) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 `
@@ -92,8 +94,8 @@ export function autoStoreHtml(): string {
       <span class="drive-wrap"><button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button></span>
     </div>
     <div class="foot">
-      <button class="vx-button turn-left" type="button" aria-label="Turn the view left"><span class="vx-label">⟲</span></button>
-      <button class="vx-button turn-right" type="button" aria-label="Turn the view right"><span class="vx-label">⟳</span></button>
+      <button class="vx-button turn-left" type="button" aria-label="Turn the view left"><span class="vx-label">‹</span></button>
+      <button class="vx-button turn-right" type="button" aria-label="Turn the view right"><span class="vx-label">›</span></button>
       <button class="vx-button leave" type="button"><span class="vx-label">Leave</span></button>
     </div>
   </div>`
@@ -188,6 +190,7 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
       money.textContent = dollars(v.balance)
       failed = v.failed
       for (const m of models) m.checked = m.value === v.model
+      const checked = models.find((m) => m.checked)
       picker.set(v.paint)
       const buyChanged = setButtonLabel(buy, v.owned ? 'Owned' : `Buy · ${dollars(v.price)}`)
       buy.setAttribute('aria-disabled', String(v.owned || v.balance < v.price))
@@ -200,11 +203,12 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
         getActiveAppHsm().releasePointerLock('auto-store')
         if (!dialog.open) dialog.showModal()
         adoptDialog()
-        models.find((m) => m.checked)?.focus()
+        checked?.focus()
       } else if (kit && dialog.open) {
         if (buyChanged) kit.refresh?.(buy)
         if (driveChanged) kit.refresh?.(drive)
       }
+      checked?.parentElement?.scrollIntoView?.({ block: 'nearest' })
     },
     destroy() {
       expected = false

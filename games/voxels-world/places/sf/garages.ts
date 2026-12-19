@@ -10,7 +10,7 @@
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from '../../../../engine/page/walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interiors.ts'
-import { FACTORY_BASE_PAINT } from '../../../../engine/page/fleet-lod2.ts'
+import { FACTORY_BASE_PAINT, carPaintOverrideFor } from '../../../../engine/page/fleet-lod2.ts'
 import { huskFinishById, type HuskPaintOverride } from '../../../../engine/page/husk-materials.ts'
 import { hexToPaint, type Respray } from '../../../../engine/page/paint.ts'
 import type { Patch } from '../../../../engine/page/sound/patch.ts'
@@ -516,26 +516,34 @@ export function outOf(bay: Bay, at: readonly number[]): boolean {
 
 /**
  * Live HSK1 paint override shown on a car in a garage bay before Spray commits it (#2061).
- * Mirrors `decodeKept` (street-kept.ts): custom colours tint directly, finish-only keeps the car's
- * factory or street-variant colour so the shader applies the finish, and Stock (`null`) clears an
- * earlier respray back to stock while rolling back an unresprayed car to its original paint.
+ * Mirrors `remadeOf` + `decodeKept` (local-ui.ts, street-kept.ts): custom colours tint directly,
+ * finish-only and Stock (`null`) preserve a coated street car's `coat` or a Valet car's chosen
+ * colour (`baseCoat`) so live preview matches what Spray commits, and unresprayed factory cars
+ * fall back to their factory colour or stock baked paint.
  */
 export function previewHuskPaint(
   orig: HuskPaintOverride | null | undefined,
   modelId: string | undefined,
   paint: Respray | null,
   hadRespray = false,
+  baseCoat?: number,
 ): HuskPaintOverride | null | undefined {
+  const coatedColor = baseCoat !== undefined
+    ? carPaintOverrideFor({ body: { palette: [baseCoat], roles: ['paint'] } }, -1)?.color
+    : undefined
+  const ref = orig?.refLuminance !== undefined ? { refLuminance: orig.refLuminance } : {}
   if (!paint || (!paint.colour && paint.finish === null)) {
+    if (coatedColor) return { ...ref, color: coatedColor }
     return hadRespray ? undefined : orig
   }
   const finish = huskFinishById(paint.finish) ?? undefined
-  const baseColor = !hadRespray && orig?.color
-    ? orig.color
-    : (modelId ? FACTORY_BASE_PAINT[modelId.toLowerCase().trim()] : undefined) ?? ([0.80, 0.81, 0.82] as const)
+  const baseColor = coatedColor
+    ?? (!hadRespray && orig?.color
+      ? orig.color
+      : (modelId ? FACTORY_BASE_PAINT[modelId.toLowerCase().trim()] : undefined) ?? ([0.80, 0.81, 0.82] as const))
   const color = paint.colour ? hexToPaint(paint.colour) : baseColor
   return {
-    ...(orig?.refLuminance !== undefined ? { refLuminance: orig.refLuminance } : {}),
+    ...ref,
     color,
     ...(finish ? { finish } : {}),
   }

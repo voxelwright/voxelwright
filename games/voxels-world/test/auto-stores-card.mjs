@@ -22,13 +22,15 @@ await check('Buy and Test Drive stay whole inside the card, whatever they say, o
   const dearest = STORE_CARS.reduce((a, b) => (b.price > a.price ? b : a))
   const says = [
     ['Buy and Test Drive', { model: 'saloon', price: 1200 }],
-    ['the dearest car, still coming out', { model: dearest.model, price: dearest.price, loading: true }],
+    ['the dearest car, still coming out', { model: dearest.model, price: dearest.price, loading: true, said: 'You need $14,925 more to buy the Toro Furia 6.0.' }],
     ['owned, and no car', { model: 'saloon', price: 1200, owned: true, failed: true }],
   ]
   const sizes = [
     ['1280×720', { viewport: { width: 1280, height: 720 } }],
+    ['1366×600', { viewport: { width: 1366, height: 600 } }],
     ['660×720', { viewport: { width: 660, height: 720 } }],
     ['390×844 touch', { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }],
+    ['844×390 touch', { viewport: { width: 844, height: 390 }, hasTouch: true, isMobile: true }],
     ['320×640 touch', { viewport: { width: 320, height: 640 }, hasTouch: true, isMobile: true }],
   ]
   const server = await serve()
@@ -59,6 +61,22 @@ await check('Buy and Test Drive stay whole inside the card, whatever they say, o
           if (card.scrollWidth > card.clientWidth && !['hidden', 'clip'].includes(getComputedStyle(card).overflowX)) bad.push(`the card scrolls sideways (${card.scrollWidth} in ${card.clientWidth})`)
           const keys = card.querySelector('.keys').getBoundingClientRect()
           if (!within(keys, left, right)) bad.push(`.keys ends at ${keys.right.toFixed(0)}, the card at ${right.toFixed(0)}`)
+          const cars = card.querySelector('.cars'), carsRect = cars.getBoundingClientRect()
+          if (carsRect.height < 88) bad.push(`.cars collapsed to ${carsRect.height.toFixed(0)} px tall (must show at least two rows)`)
+          const picked = cars.querySelector('label:has(input:checked)')
+          if (picked) {
+            const pr = picked.getBoundingClientRect()
+            if (pr.height < 40) bad.push(`selected car row is only ${pr.height.toFixed(0)} px tall`)
+            if (getComputedStyle(cars).overflowY === 'auto' && (pr.top < carsRect.top - 1 || pr.bottom > carsRect.bottom + 1)) {
+              bad.push(`selected car (${pr.top.toFixed(0)}..${pr.bottom.toFixed(0)}) is clipped by .cars (${carsRect.top.toFixed(0)}..${carsRect.bottom.toFixed(0)})`)
+            }
+          }
+          const saidEl = card.querySelector('.said'), foot = card.querySelector('.foot').getBoundingClientRect()
+          if (saidEl && saidEl.textContent) {
+            const sr = saidEl.getBoundingClientRect()
+            if (keys.top < sr.bottom + 12) bad.push(`.keys (${keys.top.toFixed(0)}) sits too close to .said (${sr.bottom.toFixed(0)}) for 3D voxel button extrusion`)
+          }
+          if (foot.top < keys.bottom + 12) bad.push(`.foot (${foot.top.toFixed(0)}) sits too close to .keys (${keys.bottom.toFixed(0)}) for 3D voxel button extrusion`)
           for (const button of card.querySelectorAll('.keys button')) {
             const b = button.getBoundingClientRect(), label = button.querySelector('.vx-label'), l = label.getBoundingClientRect(), said = label.textContent
             if (!within(b, left, right)) bad.push(`"${said}" key spans ${b.left.toFixed(0)}..${b.right.toFixed(0)}, the card ${left.toFixed(0)}..${right.toFixed(0)}`)

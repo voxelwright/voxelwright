@@ -228,7 +228,6 @@ export function wireTier2Recovery(deps: {
       onPlayerDeath: () => getPlayFeat()?.police?.onPlayerDeath(),
       onFacilityRecovered: () => playerHealth.restore(),
       onRelocate() {
-        getPlayFeat()?.autoStores?.reset()
         jumped()
         pipelines.resetTaa()
         world.noteTeleport()

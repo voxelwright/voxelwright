@@ -368,7 +368,7 @@ Roll in slowly (under about 10 km/h) until the whole car is through the door. Th
    - **On an upright phone** the screen is split in half: a framed window on the bay on top, which you drag to turn the camera round the car, and the paint deck below, with no key legends and nothing to scroll.
    - **Its look** is the hardware build chosen for this site (the seven [hardware kit](/kit) builds, Obsidian & Walnut unless you picked another): case, keycaps and light colour. The three translucent builds frost the bay behind them.
 
-3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it. While the bay holds your car you are sheltered indoors from police pursuit, and finishing a respray clears your wanted heat.
+3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it. While the bay holds your car you are sheltered indoors from police pursuit, and driving out after garage service clears your wanted heat.
 
 A car drawn in cells takes the palette colour nearest the one you picked and Satin, Matte and Brushed do not shine. The respray is saved with the car (`respray` in the `car` record), so the car made again on your next visit wears it.
 
