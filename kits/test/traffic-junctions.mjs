@@ -5,17 +5,24 @@
 //   1. A car that waits for the light stands clear of every lane that crosses in front of it.
 //   2. A car already in the crossing leaves it, whatever the light turns to, and gives way to oncoming cars when it turns across.
 //   3. A bus does not enter a crossing that it cannot leave, and it serves its stops and drives on.
-//   4. Cars that block each other in view get apart by themselves, and no body goes through another.
+//   4. Cars that block each other in view get apart by themselves, also in the middle of the crossing, and no body goes
+//      through another.
 //   5. A car that has stood longer than a light cycle where nobody looks goes back to the street's pool.
 //   6. Nobody drives through a red light, also where crosswalks cut the street before it into pieces shorter than the crossing.
 //   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road. Where it may
 //      choose, it settles on one way out that has room, and never on a road that a race holds.
-//   8. Who backs up to end a standoff stops for a person behind it, and a bus that backed onto the road before still knows its stops.
+//   8. Who backs up to end a standoff gets clear of the way the other will take, with the cars close behind it, and nobody
+//      gives way to it while it stands aside: the two pass and drive on. It stops for a person or a parked car behind it, also
+//      round a bend, backs up no further than 70 cells at once, and leaves it to another where one that is to be taken away
+//      stands behind it. A bus that backed onto the road before keeps to its lane and serves no stop twice. Nobody jumps
+//      sideways onto a bend it never came round, and a driverless car that its station takes in is out of the standoff.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
 //
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
 import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
+import { ROBOTAXI_SERVICES, buildRobotaxiModel } from '../../engine/page/robotaxi.ts'
+import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
 
 const failures = []
@@ -73,7 +80,7 @@ const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49
 
 const BUS = { roads: BUS_ROADS, stops: BUS_STOPS }
 
-async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], late = null, cuts = [], wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
+async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], models = MODELS, robotaxis, late = null, cuts = [], park = [], ground = () => 40, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -82,10 +89,10 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   const files = {
     'life/index.json': { life: { '552.7_4181.5': { path: 'sq.json' } }, transit: { path: 'transit.json' } },
-    'life/sq.json': { walk: [], roads, park: [], rail: [], heads: [], roadTags: {} },
+    'life/sq.json': { walk: [], roads, park, rail: [], heads: [], roadTags: {} },
     'life/transit.json': { routes: trams.map((line) => ({ kind: 'tram', lines: [line] })), buses: bus ? [{ ref: '14', kind: 'bus', operator: 'city', hours: [0, 24], pieces: [bus] }] : [] },
-    'cars/index.json': { cars: Object.keys(MODELS).map((id) => ({ id, kind: MODELS[id].kind })) },
-    ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [`cars/${id}.json`, m])),
+    'cars/index.json': { cars: Object.keys(models).map((id) => ({ id, kind: models[id].kind })) },
+    ...Object.fromEntries(Object.entries(models).map(([id, m]) => [`cars/${id}.json`, m])),
   }
   globalThis.fetch = async (url) => {
     const name = Object.keys(files).find((f) => String(url).endsWith(f))
@@ -96,8 +103,8 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
   const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
     const st = street({
-      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
-      land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
+      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'), robotaxis,
+      land: { ground_at: ground, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
       hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts, bodies: () => bodies, feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
       alive: { things, riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
@@ -191,6 +198,28 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
     check(deep.size === 0, `${say} no body goes into another (${[...deep].map(([k, g]) => `${k} by ${-g} cells`).join(', ') || 'none'})`)
   })
 }
+
+console.log('1b. A knot in the crossing comes undone')
+// Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
+// backs up got clear of the other's way.
+await corner(33, async ({ step, cars }) => {
+  const still = new Map(), was = new Map(), back = new Map(), came = new Set()
+  let longest = 0, touch = Infinity
+  for (let tick = 0; tick < 7200; tick++) {
+    step()
+    const near = cars().filter((c) => apart(c) < 330)
+    for (const c of near) {
+      const p = was.get(c.id), moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+      was.set(c.id, c); came.add(c.id)
+      if (moved < 0 && moved > -5) back.set(c.id, (back.get(c.id) ?? 0) - moved)
+      still.set(c.id, c.v < 1 ? (still.get(c.id) ?? 0) + 0.05 : 0); longest = Math.max(longest, still.get(c.id))
+    }
+    for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) touch = Math.min(touch, gapOf(near[a], near[b]))
+  }
+  const backed = [...back.values()].filter((d) => d > 10).length
+  check(backed > 0 && came.size > 30, `it does form: ${backed} of ${came.size} cars have to back up`)
+  check(longest < 120 && touch > -3, `nobody stands there for two minutes (longest ${longest.toFixed(0)} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
+})
 
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
 const wrecks = (up = 0) => {
@@ -333,58 +362,305 @@ console.log('7. Backing up')
   const lane = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...at(from), ...at(to)]
   const roads = [lane(A, B, -1500, 0, [MARKET, C]), lane(B, C, 0, 900, []), lane(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
   const along = (c) => (c.x - CX) * ux + (c.z - CZ) * uz, wall = (x, z) => Math.abs((z - CZ) * ux - (x - CX) * uz) > 16
-  const meet = async (bodies, act) => {
-    let back = 0, near = Infinity
+  const meet = async (bodies, act, behind = 0) => {
+    let back = 0, near = Infinity, touch = Infinity, left = 0
+    const first = []
     await corner(1, async ({ st, step, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const one = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, A, B), lane: 0, s: 1350, siren: false })
       const two = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 700, siren: false })
-      const was = new Map(), ran = new Map()
+      // Those who queue behind each of the two.
+      for (let k = 1; k <= behind; k++) for (const [road, s] of [[key(MARKET, A, B), 1350], [key(MARKET, C, B), 700]]) st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s: s - 70 * k, siren: false })
+      const was = new Map(), ran = new Map(), stood = new Map()
       for (let t = 0; t < 40; t += 0.1) {
         step(); step()
-        for (const c of cars()) {
-          if (c.id !== one?.id && c.id !== two?.id) continue
+        const all = cars()
+        left = all.length
+        for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) touch = Math.min(touch, gapOf(all[i], all[k]))
+        for (const c of all) {
           const before = was.get(c.id) ?? c, hx = Math.cos(c.heading), hz = Math.sin(c.heading), moved = (c.x - before.x) * hx + (c.z - before.z) * hz
           was.set(c.id, c)
-          ran.set(c.id, moved < 0 && moved > -5 ? (ran.get(c.id) ?? 0) - moved : moved > 0 ? 0 : ran.get(c.id) ?? 0)
+          // One move back ends where the car drives on, or has stood for three seconds.
+          stood.set(c.id, moved ? 0 : (stood.get(c.id) ?? 0) + 0.1)
+          ran.set(c.id, moved < 0 && moved > -5 ? (ran.get(c.id) ?? 0) - moved : moved > 0 || stood.get(c.id) > 3 ? 0 : ran.get(c.id) ?? 0)
           back = Math.max(back, ran.get(c.id))
+          if (ran.get(c.id) > 10 && !first.some((f) => f.id === c.id)) first.push({ id: c.id, way: Math.sign(hx * ux + hz * uz) })
+          if (c.id !== one?.id && c.id !== two?.id) continue
           act?.(c, Math.sign(hx * ux + hz * uz), ran.get(c.id))
           for (const [x, , z] of bodies) near = Math.min(near, boxGap(c.x, c.z, Math.cos(c.heading), Math.sin(c.heading), c.long / 2, c.wide / 2, x, z, 1, 0, 3, 3))
         }
       }
     }, { roads, bus: null, bodies, wall, eye: [CX + 300, 90, CZ - 300] })
-    return { back, near }
+    return { back, near, touch, left, file: first.length >= 3 && first.slice(0, 3).every((f) => f.way === first[0].way) }
   }
   const free = await meet([])
-  check(free.back > 20, `two cars nose to nose: one backs up (${free.back.toFixed(0)} cells)`)
+  check(free.back > 20 && free.back < 71, `two cars nose to nose: one backs up, and not further than 70 cells at once (${free.back.toFixed(0)})`)
+  const files = await meet([], undefined, 2)
+  check(files.left === 6 && files.file && files.back > 10 && files.back < 71 && files.touch > -2, `with two more cars close behind each, one whole file backs up (${files.file ? 'all three of it' : 'not all of it'}, ${files.back.toFixed(0)} cells at once at the most, never nearer than ${files.touch.toFixed(1)})`)
   const bodies = []
   const stepped = await meet(bodies, (c, dir, back) => { if (back > 5 && !bodies.length) bodies.push([c.x - ux * dir * (c.long / 2 + 25), 41, c.z - uz * dir * (c.long / 2 + 25)]) })
   check(bodies.length === 1 && stepped.near > 2, `and stops for a person who steps behind it (${stepped.near.toFixed(1)} cells between them)`)
 
+  // At the mouth of the alley one of the two turns off: they can pass, once the other has backed clear of that turn. Two cars
+  // stand close behind it, so it has to take them along; a few cells back would only bring them nose to nose again.
+  {
+    const D = 4, side = (s) => [CX - uz * s, CZ + ux * s]
+    const mouth = [lane(A, B, -1500, 0, [MARKET, D]), [MARKET, B, D, 1, 49, [], 0, ...at(0), ...side(900)], lane(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
+    const walls = (x, z) => wall(x, z) && !((x - CX) * -uz + (z - CZ) * ux > 0 && Math.abs(along({ x, z })) < 40)
+    let turned = 0, through = 0, touch = Infinity, met = 0, time = 0
+    const back = new Map()
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const put = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const turns = put(key(MARKET, A, B), 1400), file = [760, 690, 620].map((s) => put(key(MARKET, C, B), s)), was = new Map()
+      for (let t = 0; t < 60; t += 0.1) {
+        step(); step()
+        const all = cars(), by = (id) => all.find((c) => c.id === id)
+        for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) touch = Math.min(touch, gapOf(all[i], all[k]))
+        for (const id of file) {
+          const c = by(id), p = was.get(id); if (!c) continue
+          const moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+          if (moved < 0 && moved > -5) back.set(id, (back.get(id) ?? 0) - moved)
+          was.set(id, c)
+        }
+        const lead = by(file[0]), other = by(turns)
+        if (other && lead && other.v < 1 && lead.v < 1 && gapOf(other, lead) < 12) met += 0.1
+        if (!turned && other?.road === key(MARKET, B, D) && other.s > 60) turned = t
+        if (!through && file.every((id) => by(id)?.road === key(MARKET, B, A) && by(id).s > 60)) through = t
+        time = t
+        if (turned && through) break
+      }
+    }, { roads: mouth, bus: null, wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    const went = [...back.values()]
+    check(met > 1 && turned > 0 && through > 0 && touch > -2, `where one turns off they meet, pass and drive on (nose to nose for ${met.toFixed(0)} s; turned off after ${turned ? turned.toFixed(0) : 'never'}, the others through after ${through ? through.toFixed(0) : 'never'} of ${time.toFixed(0)} s; never nearer than ${touch.toFixed(1)})`)
+    check(went.length === 3 && Math.min(...went) > 20, `and those close behind make the room (back by ${went.map((d) => d.toFixed(0)).join(', ') || 'nothing'} cells)`)
+  }
+
+  // The car that could end it by backing up is the one in the mouth of the other's turn. The way on is cut into short pieces
+  // there, as crosswalks cut it: who looks only as far as the end of the first takes the other for out of the way at once.
+  {
+    const D = 4, S = 5, side = (s) => [CX - uz * s, CZ + ux * s]
+    const cut = [lane(A, B, -1500, 0, [MARKET, S]), lane(B, S, 0, 20, [MARKET, C]), lane(S, C, 20, 900, []), lane(C, B, 900, 0, [MARKET, D]), [MARKET, B, D, 1, 49, [], 0, ...at(0), ...side(900)]]
+    const walls = (x, z) => wall(x, z) && !((x - CX) * -uz + (z - CZ) * ux > 0 && Math.abs(along({ x, z })) < 40)
+    const back = new Map()
+    let turned = 0, through = 0, touch = Infinity
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const put = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const turns = put(key(MARKET, C, B), 835), blocks = put(key(MARKET, A, B), 1485), was = new Map()
+      for (let t = 0; t < 40 && !(turned && through); t += 0.1) {
+        step(); step()
+        const all = cars(), one = all.find((c) => c.id === turns), two = all.find((c) => c.id === blocks)
+        if (one && two) touch = Math.min(touch, gapOf(one, two))
+        for (const c of all) {
+          const p = was.get(c.id), moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+          was.set(c.id, c)
+          if (moved < 0 && moved > -5) back.set(c.id, (back.get(c.id) ?? 0) - moved)
+        }
+        if (!turned && one?.road === key(MARKET, B, D) && one.s > 60) turned = t
+        if (!through && two?.road === key(MARKET, S, C) && two.s > 60) through = t
+      }
+      back.set('turns', back.get(turns) ?? 0); back.set('blocks', back.get(blocks) ?? 0)
+    }, { roads: cut, bus: null, wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    check(back.get('blocks') > 10 && back.get('turns') < 5 && turned > 0 && through > 0 && touch > -2, `the one that stands in the other's turn backs up, not the other (${back.get('blocks').toFixed(0)} and ${back.get('turns').toFixed(0)} cells; off after ${turned ? turned.toFixed(0) : 'never'} s, on after ${through ? through.toFixed(0) : 'never'})`)
+  }
+
+  // Just past a bend in the alley a car meets another that has a wreck behind it, so it has to back up round the bend. A person
+  // or a parked car has come to stand there meanwhile. Neither is in line behind it.
+  const bend = async ({ person = null, parked = null } = {}) => {
+    const side = (s) => [CX - uz * s, CZ + ux * s], turn = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...side(from), ...side(to)]
+    const roads = [lane(A, B, -1500, 0, [MARKET, C]), turn(B, C, 0, 900, []), turn(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
+    const spot = (o) => at(o[0]).map((v, i) => v + side(o[1])[i] - [CX, CZ][i]), things = [], bodies = []
+    // Walls along both legs; the corner itself is open on the inside, where a car may be parked.
+    const walls = (x, z) => { const a = along({ x, z }), b = (x - CX) * -uz + (z - CZ) * ux; return !(Math.abs(b) <= 16 && a < 16) && !(Math.abs(a) <= 16 && b > -16) && !(a < 0 && a > -60 && b > 0 && b < 40) }
+    let back = 0, near = Infinity, there = false
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const one = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, A, B), lane: 0, s: 1250, siren: false })
+      let was = null, two = null
+      for (let t = 0; t < 40; t += 0.05) {
+        step()
+        const c = cars().find((o) => o.id === one?.id), o = cars().find((c) => c.id === two?.id)
+        if (!c) continue
+        if (!two && c.road === key(MARKET, B, C) && c.s > 5) two = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 805, siren: false })
+        if (o && !things.length && c.v === 0 && o.v === 0) {
+          const [x, z] = side((o.x - CX) * -uz + (o.z - CZ) * ux + 49)
+          things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [-uz, 0, ux] } })
+          if (person) bodies.push([spot(person)[0], 41, spot(person)[1]])
+          there = true
+        }
+        const moved = was ? (c.x - was.x) * Math.cos(c.heading) + (c.z - was.z) * Math.sin(c.heading) : 0
+        was = c
+        if (moved < 0 && moved > -5) back -= moved
+        for (const [x, , z] of bodies) near = Math.min(near, boxGap(c.x, c.z, Math.cos(c.heading), Math.sin(c.heading), c.long / 2, c.wide / 2, x, z, 1, 0, 3, 3))
+        for (const p of st.snapshot(CX, CZ, 400)) if (p.kind === 'parked') near = Math.min(near, gapOf(c, p))
+      }
+      // The place to park is there only once the car has come by.
+    }, { roads, bus: null, things, bodies, ground: (x, z) => (parked && !there && Math.hypot(x - spot(parked)[0], z - spot(parked)[1]) < 3 ? -99 : 40), park: parked ? [...spot(parked).map(Math.round), Math.round(Math.atan2(uz, ux) * 100), 1] : [], wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    return { back, near }
+  }
+  const round = await bend(), foot = await bend({ person: [-45, 0] }), kerb = await bend({ parked: [-49, 27] })
+  check(round.back > 45, `a car backs up round the bend it came by (${round.back.toFixed(0)} cells)`)
+  check(foot.back > 5 && foot.near > 2 && foot.near < 20, `and stops for a person who stands behind the bend (after ${foot.back.toFixed(0)} cells, ${foot.near.toFixed(1)} between them)`)
+  check(kerb.back < round.back - 5 && kerb.near > 0 && kerb.near < 20, `and does not back into a car parked in the corner (${kerb.back.toFixed(0)} cells, ${kerb.near.toFixed(1)} between them)`)
+
+  // Behind one of the two stands a car that gave up on a wreck and waits to be taken away: it will not move again.
+  {
+    const things = [], back = new Map()
+    let stays = 0
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const put = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const block = (s) => { const [x, z] = at(s); things.length = 0; things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } }) }, ride = (s) => { for (let t = 0; t < s; t += 0.05) step() }
+      block(-150)
+      const gone = put(key(MARKET, A, B), 1260)
+      ride(60)
+      things.length = 0
+      ride(2)
+      // The two that meet, with the first as close before it as cars queue: another wreck holds it there until the second comes.
+      const still = cars().find((c) => c.id === gone), first = along(still) + 62
+      block(first + 62)
+      const one = put(key(MARKET, A, B), 1500 + first)
+      ride(1)
+      things.length = 0
+      const two = put(key(MARKET, B, A), -(first + 47 + 40)), was = new Map()
+      for (let t = 0; t < 30; t += 0.05) {
+        step()
+        for (const c of cars()) {
+          const p = was.get(c.id), moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+          was.set(c.id, c)
+          if (moved < 0 && moved > -5) back.set(c.id, (back.get(c.id) ?? 0) - moved)
+        }
+      }
+      const after = cars().find((c) => c.id === gone)
+      stays = after ? Math.hypot(after.x - still.x, after.z - still.z) : NaN
+      back.set('one', one === undefined ? NaN : back.get(one) ?? 0); back.set('two', two === undefined ? NaN : back.get(two) ?? 0)
+    }, { roads, bus: null, things, wall, eye: [CX + 300, 90, CZ - 300] })
+    check(stays < 1 && back.get('two') > 40 && back.get('one') < 5, `with a car behind it that is to be taken away (it moved ${stays.toFixed(0)}), the other one backs up (${back.get('two').toFixed(0)} cells, and it ${back.get('one').toFixed(0)})`)
+  }
+
   // The bus meets a car that cannot back up, just past the start of the road that its stop is on.
-  let crossed = 0, stops = 0, was = 0, end = false
-  const things = []
+  const busBacks = async (stops) => {
+    let crossed = 0, served = 0, was = 0, end = false
+    const things = []
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      let car = null, on = ''
+      for (let t = 0; t < 140; t += 0.1) {
+        step(); step()
+        const bus = cars().find((c) => c.long > 100)
+        if (!bus) continue
+        if (!car && along(bus) > -180) car = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 600, siren: false })
+        const met = car && cars().find((c) => c.id === car.id)
+        if (met && met.v === 0 && bus.v === 0 && !things.length && !crossed) {
+          const [x, z] = at(along(met) + 24.5 + 23.5 + 2)
+          things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } })
+        }
+        if (on === key(MARKET, B, C) && bus.road === key(MARKET, A, B)) crossed++
+        on = bus.road
+        if (crossed && car && car.id >= 0 && bus.wait !== 'car') { st.remove(car.id); things.length = 0; car = { id: -1 }; was = st.audit(1).buses.stops }
+        if (crossed && bus.wait === 'end' && along(bus) < 800) end = true
+      }
+      served = st.audit(1).buses.stops - was
+    }, { roads, bus: { roads: [key(MARKET, A, B), key(MARKET, B, C)], stops }, things, wall, from: 1185, eye: [CX + 300, 90, CZ - 300] })
+    return { crossed, served, end }
+  }
+  const bus = await busBacks([[0, 700], [1, 500]])
+  check(bus.crossed > 0 && bus.served > 0 && !bus.end, `a bus that backed onto the road before goes on to its next stop (${bus.crossed ? 'it did back over' : 'it never did'}; ${bus.served} stops after)`)
+  const again = await busBacks([[0, 700], [1, 40], [1, 500]])
+  check(again.crossed > 0 && again.served === 1, `and does not serve the one it had just left again (${again.crossed ? 'it did back over' : 'it never did'}; ${again.served} stops after)`)
+
+  // A bus drives in the lane at the kerb: onto four lanes it comes out of a street of one in the first, and has to get across
+  // on its way round, forward as well as back.
+  let sideways = 0, wide = false
   await corner(1, async ({ st, step, cars }) => {
     st.raceTraffic({ density: 0, line: null })
-    let car = null, on = ''
-    for (let t = 0; t < 140; t += 0.1) {
-      step(); step()
+    let last = null
+    for (let t = 0; t < 70; t += 0.05) {
+      step()
       const bus = cars().find((c) => c.long > 100)
       if (!bus) continue
-      if (!car && along(bus) > -180) car = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 600, siren: false })
-      const met = car && cars().find((c) => c.id === car.id)
-      if (met && met.v === 0 && bus.v === 0 && !things.length && !crossed) {
-        const [x, z] = at(along(met) + 24.5 + 23.5 + 2)
-        things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } })
-      }
-      if (on === key(MARKET, B, C) && bus.road === key(MARKET, A, B)) crossed++
-      on = bus.road
-      if (crossed && car && car.id >= 0 && bus.wait !== 'car') { st.remove(car.id); things.length = 0; car = { id: -1 }; was = st.audit(1).buses.stops }
-      if (crossed && bus.wait === 'end' && along(bus) < 800) end = true
+      if (last) sideways = Math.max(sideways, Math.abs((bus.z - last.z) * Math.cos(bus.heading) - (bus.x - last.x) * Math.sin(bus.heading)))
+      wide ||= bus.road === key(MARKET, B, C) && bus.lane === 3
+      last = bus
     }
-    stops = st.audit(1).buses.stops
-  }, { roads, bus: { roads: [key(MARKET, A, B), key(MARKET, B, C)], stops: [[0, 700], [1, 500]] }, things, wall, from: 1185, eye: [CX + 300, 90, CZ - 300] })
-  check(crossed > 0 && stops > was && !end, `a bus that backed onto the road before goes on to its next stop (${crossed ? 'it did back over' : 'it never did'}; ${stops - was} stops after)`)
+  }, { roads: [roads[0], [MARKET, B, C, 4, 49, [], 0, ...at(0), ...at(900)]], bus: { roads: [key(MARKET, A, B), key(MARKET, B, C)], stops: [[0, 700]] }, from: 1185, eye: [CX + 300, 90, CZ - 300] })
+  check(wide && sideways < 6, `from one lane to the fourth of four it does not jump sideways (${wide ? '' : 'it never got there; '}${sideways.toFixed(1)} cells at once at the most)`)
+
+  // A car that was put on the road just past a bend never came round it. It stands in its lane there, not on the curve.
+  const put = async (s) => {
+    const [vx, vz] = [Math.cos(Math.PI * 5 / 12), Math.sin(Math.PI * 5 / 12)], leg = (d) => [CX + vx * d, CZ + vz * d], things = []
+    const turn = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...leg(from), ...leg(to)]
+    const walls = (x, z) => { const b = (z - CZ) * vx - (x - CX) * vz; return wall(x, z) && Math.abs(b) > 16 }
+    const block = (d) => { const [x, z] = leg(d); things.length = 0; things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [vx, 0, vz] } }) }
+    let jump = 0, back = 0, over = false
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const send = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const one = send(key(MARKET, B, C), s)
+      block(s + 62)
+      for (let t = 0; t < 3; t += 0.05) step()
+      things.length = 0
+      const two = send(key(MARKET, C, B), 900 - s - 115)
+      let last = null
+      for (let t = 0; t < 40; t += 0.05) {
+        step()
+        const c = cars().find((o) => o.id === one), o = cars().find((o) => o.id === two)
+        if (!c || !o) continue
+        // Nobody but the first can back up.
+        if (!things.length && o.v === 0 && c.v === 0) block((o.x - CX) * vx + (o.z - CZ) * vz + 49)
+        if (last) {
+          const dx = c.x - last.x, dz = c.z - last.z, moved = dx * Math.cos(c.heading) + dz * Math.sin(c.heading)
+          if (moved < 0 && moved > -5) back -= moved
+          jump = Math.max(jump, Math.hypot(dx, dz))
+        }
+        over ||= c.road === key(MARKET, A, B)
+        last = c
+      }
+    }, { roads: [lane(A, B, -1500, 0, [MARKET, C]), turn(B, C, 0, 900, []), turn(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])], bus: null, things, wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    return { jump, back, over }
+  }
+  const near = await put(10), far = await put(70)
+  check(near.jump < 5 && !near.over, `a car put on the road just past a bend does not jump onto the curve to back up (${near.jump.toFixed(1)} cells at once at the most, back by ${near.back.toFixed(0)})`)
+  check(far.jump < 5 && far.over && far.back > 45, `and one put there before the bend begins backs up round it (${far.jump.toFixed(1)} cells at once at the most, back by ${far.back.toFixed(0)})`)
+
+  // Two driverless cars meet before the way into their charging station, which takes one in as soon as it is free: also one
+  // that waits for the other, or that backs up for it.
+  const service = ROBOTAXI_SERVICES[0], station = service.station
+  const robotaxis = Promise.resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)), things = []
+  let entered = 0, reversing = 0
+  const broke = []
+  service.station = buildStationGeometry({ ...station, ux, uz, wx: -uz, wz: ux, cx: CX + ux * 50 - uz * 295, cz: CZ + uz * 50 + ux * 295 })
+  // The moment the station is free again against the moment one of the two is told to back up, a frame at a time; and while the
+  // one that came last backs up, since the other has a wreck behind it.
+  const runs = [...Array.from({ length: 13 }, (_, i) => [2.2 + i * 0.05, false]), ...Array.from({ length: 9 }, (_, i) => [i * 0.3, true])]
+  for (const [from, wreck] of runs) {
+    things.length = 0
+    try {
+      await corner(1, async ({ st, step, cars }) => {
+        st.raceTraffic({ density: 0, line: null })
+        const ids = [], was = new Map(), back = new Map()
+        for (let t = 0; t < 22; t += 0.05) {
+          step()
+          if (!ids.length && t >= from) for (const [road, at] of [[key(MARKET, A, B), 1420], [key(MARKET, C, B), 820]]) ids.push(st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s: at, siren: false })?.id)
+          const [one, two] = ids.map((id) => cars().find((c) => c.id === id))
+          if (wreck && !things.length && one?.v === 0 && two?.v === 0) {
+            const [x, z] = at(along(one) - 50)
+            things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } })
+          }
+          for (const c of cars()) {
+            if (!ids.includes(c.id)) continue
+            const p = was.get(c.id)
+            if (p?.road && !c.road) { entered++; if (back.get(c.id)) reversing++ }
+            const moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+            back.set(c.id, moved < -0.1 && moved > -5); was.set(c.id, c)
+          }
+        }
+      }, { models: { bus: MODELS.bus }, robotaxis, roads, bus: null, things, wall, eye: [CX + 300, 90, CZ - 300] })
+    } catch (e) { broke.push(e) }
+  }
+  service.station = station
+  check(entered > 5 && !reversing && !broke.length, `a driverless car that its station takes in is out of the standoff, and does not go in backwards (${entered} went in, ${reversing} of them backing up; ${broke.length ? `${broke.length} runs broke: ${broke[0]}` : 'no run broke'})`)
 }
 
 console.log('8. A race, and the tram lines')
