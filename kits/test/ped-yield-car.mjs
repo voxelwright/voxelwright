@@ -23,6 +23,7 @@ import {
   carThreatFlinch,
   evaluateCarThreat,
   evaluateRollingCarYield,
+  goesItsOwnWay,
   ROLL_YIELD_MAX_SPEED,
   rollingCarOf,
   strikePedestrians,
@@ -219,9 +220,18 @@ console.log('1b. Cars at speed: which car counts, and when their own walk has th
     const ways = [-0.02, 0.02].map((a) => evaluateRollingCarYield(0, 0, 5, 0, 0, 3.05, [turned(a, v)], 1, 1, 'step', () => 24)?.dirZ)
     check(ways[0] > 0.9 && ways[1] > 0.9, `at ${v} cells/s its nose turns past square to its way, and they go on to the same side (${ways.map((d) => d?.toFixed(2))})`)
   }
+  // Judged by its way until it goes straight again or all but stands; a slow car never begins to be.
+  const own = (was, v, a) => goesItsOwnWay(was, v, { vx: v, vz: 0 }, [Math.sin(a), 0, -Math.cos(a)])
+  check(own(false, 43, 0) && own(true, 41, 0) && own(true, 20, 0) && own(true, 38, 1.04) && own(true, 38, 1.06), 'a slide goes on below 15 km/h, however the nose turns')
+  check(!own(false, 41, 0) && !own(true, 41, Math.PI / 2 - 0.1) && !own(true, 41, -Math.PI / 2) && !own(true, 10, 0), 'it is over when the car goes straight again, forward or back, or stands; a slow car does not begin one')
+  const wide30 = [1.04, 1.06].map((a) => turned(a, 38)), [w0, w1] = wide30.map((c) => c.hw)
+  check(Math.abs(w0 - w1) < 0.5 && wide30.every((c) => c.mx === 1), `its way and width do not jump as the nose swings through 30 degrees (${w0.toFixed(1)}, ${w1.toFixed(1)})`)
+  // On a hill the corner behind is as high as the road is there.
+  const climbs = rollingCarOf(1, [0, 8, 0], [1, 0.25, 0.6], size, 100, 1, com, 0, { vx: 100, vz: 0 }), heights = climbs.seen.map((s) => s[1])
+  check(heights[0] === heights[1] && heights[0] > 10 && heights[2] < 8, `on a hill each place they look for is on the car (${heights.map((h) => h.toFixed(1))} over its middle's 9)`)
   // What they look for is the car itself, not a corner of the room it takes up along its way.
   for (const a of [0, 0.3, Math.PI / 4, 1.2, 2.5]) {
-    const c = turned(a, 200), out = (c.seen ?? [[NaN, NaN]]).map(([x, z]) => { const dx = x - c.cx, dz = z - c.cz; return Math.max(Math.abs(dx * Math.sin(a) - dz * Math.cos(a)) - 21, Math.abs(dx * Math.cos(a) + dz * Math.sin(a)) - 10) })
+    const c = turned(a, 200), out = (c.seen ?? [[NaN, NaN, NaN]]).map(([x, , z]) => { const dx = x - c.cx, dz = z - c.cz; return Math.max(Math.abs(dx * Math.sin(a) - dz * Math.cos(a)) - 21, Math.abs(dx * Math.cos(a) + dz * Math.sin(a)) - 10) })
     check(out.length >= 3 && out.every((d) => d < 0), `turned ${(a * 57.3).toFixed(0)} degrees, the places they look for are on it (${out.map((d) => d.toFixed(1))})`)
   }
 }

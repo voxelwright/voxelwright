@@ -21,8 +21,12 @@ export const ROLL_YIELD_MAX_SPEED = 42
 export const ROLL_YIELD_RELEASE_SPEED = 52
 /** Lateral clearance pad beyond `halfW + pedRadius` (cells) defining the rolling car's swept corridor. */
 export const ROLL_YIELD_RADIUS_PAD = 6.5
-/** The share of its way that goes sideways from which a car is in a slide, and not in a tight bend (the sine of 30 degrees). */
-const SLIDES = 0.5
+/** The share of its way that goes sideways (a sine) from which which side of it is which says nothing about its way, and the
+ * one below which a slide is over. */
+const SLIDES = 0.5, SLIDE_OVER = 0.17
+/** As slow as this (cells/s) a slide is over too: it has 20 cm to go. Where a car is comes in steps of up to 6 cm across the
+ * city, and from one frame to the next that says little of which way a slower one goes. */
+const SLIDE_STANDS = 15
 /** Additional hysteresis width (cells) a stepping walker clears before switching from step-aside to wait. */
 export const ROLL_YIELD_STEP_EXIT_PAD = 4.0
 /** Sidewalk wait band (cells) outside the swept corridor where walkers heading toward the corridor pause. */
@@ -54,8 +58,8 @@ export interface RollingCar {
   readonly speed: number
   /** It goes sideways: which side of it is which says nothing about its way. */
   readonly slides?: boolean
-  /** Places on the car to look for it by (world XZ), when it does not lie along its way. */
-  readonly seen?: readonly (readonly [number, number])[]
+  /** Places on the car to look for it by, when it does not lie along its way: 90 cm over its underside there. */
+  readonly seen?: readonly Vec3[]
 }
 
 /** One walker's reaction to a nearby slow-rolling car: step clear of its corridor or wait at the edge. */
@@ -120,11 +124,20 @@ export function vehicleBoxCenter(
   }
 }
 
+/** Whether a car is judged by the way it goes and not by where its nose points: any fast one is, and one that slides as it
+ * slows down still is (`was`), or somebody who runs from it would turn back into its way. It is over when the car goes the
+ * way it points again, or all but stands. */
+export function goesItsOwnWay(was: boolean, speed: number, goes: { readonly vx: number; readonly vz: number }, front: readonly [number, number, number]): boolean {
+  if (speed > ROLL_YIELD_MAX_SPEED) return true
+  const all = Math.hypot(goes.vx, goes.vz) * Math.hypot(front[0], front[2])
+  return was && speed > SLIDE_STANDS && all > 0 && Math.abs(goes.vx * front[2] - goes.vz * front[0]) > SLIDE_OVER * all
+}
+
 /** Builds a `RollingCar` record if a driven vehicle is moving (or actively starting to roll under throttle).
  * Faster speeds are retained so `evaluateRollingCarYield` can hold an already-yielding walker at the edge
  * until an accelerating car finishes passing, while ignoring fresh cars above `ROLL_YIELD_MAX_SPEED`.
- * `goes` is how it really moves over the ground (cells/s). One in a slide does not go where its nose points, and it is as
- * wide as it lies across its way (#1405), until it stands: somebody who runs from it would turn back as it slows down. */
+ * `goes` is how it really moves over the ground (cells/s), of one that is to be judged by that (`goesItsOwnWay`): in a slide
+ * it does not go where its nose points, and it is as wide as it lies across its way (#1405). */
 export function rollingCarOf(
   id: number,
   at: readonly [number, number, number],
@@ -142,20 +155,20 @@ export function rollingCarOf(
   const over = goes ? Math.hypot(goes.vx, goes.vz) : 0
   if (goes && over >= ROLL_YIELD_MIN_SPEED && Number.isFinite(over)) {
     const mx = goes.vx / over, mz = goes.vz / over, along = mx * box.fx + mz * box.fz, aside = mz * box.fx - mx * box.fz, across = Math.abs(aside)
-    if (over > ROLL_YIELD_MAX_SPEED || across > SLIDES) {
-      // Its corners, a fifth of the way in: the one that leads and the two beside it.
-      const lead = along >= 0 ? 1 : -1, right = aside >= 0 ? 1 : -1
-      const corner = (l: number, r: number): readonly [number, number] => [box.cx + 0.8 * (box.fx * box.hl * l - box.fz * box.hw * r), box.cz + 0.8 * (box.fz * box.hl * l + box.fx * box.hw * r)]
-      return {
-        id, cx: box.cx, cy: box.cy, cz: box.cz, mx, mz,
-        climb: front[1] / Math.hypot(front[0], front[2]) * along,
-        travelSign: lead,
-        hl: box.hl * Math.abs(along) + box.hw * across,
-        hw: box.hl * across + box.hw * Math.abs(along),
-        speed: over,
-        slides: across > SLIDES,
-        seen: [corner(lead, right), corner(lead, -right), corner(-lead, right)],
-      }
+    const lead = along >= 0 ? 1 : -1, right = aside >= 0 ? 1 : -1, rises = front[1] / Math.hypot(front[0], front[2])
+    // Its corners, a fifth of the way in: the one that leads and the two beside it.
+    const corner = (l: number, r: number): Vec3 => [
+      box.cx + 0.8 * (box.fx * box.hl * l - box.fz * box.hw * r), box.cy + 0.8 * rises * box.hl * l + 9, box.cz + 0.8 * (box.fz * box.hl * l + box.fx * box.hw * r),
+    ]
+    return {
+      id, cx: box.cx, cy: box.cy, cz: box.cz, mx, mz,
+      climb: rises * along,
+      travelSign: lead,
+      hl: box.hl * Math.abs(along) + box.hw * across,
+      hw: box.hl * across + box.hw * Math.abs(along),
+      speed: over,
+      slides: across > SLIDES,
+      seen: [corner(lead, right), corner(lead, -right), corner(-lead, right)],
     }
   }
   const absSpd = Math.abs(speed)
