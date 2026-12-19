@@ -139,6 +139,20 @@ for (const rig of RIGS) for (const [gait, strength] of [['walking', 0.32], ['run
   }
 }
 
+// How soon after a turn the last shoe is let go again, and how long one takes that may go the longer way round (seconds).
+const LET_GO = 0.8, LONG_WAY = 0.28
+for (const rig of RIGS) for (const [gait, strength] of [['walking', 0.32], ['running', 1]]) for (const deg of [110, 135, 161]) {
+  const turns = [1, -1].flatMap((way) => Array.from({ length: 6 }, (_, k) => {
+    const after = 1.2 + k * 0.65 / 6, yaw = way * deg * Math.PI / 180
+    return turn({ rig, segments: [[0.5, 0], [after, strength], [0.6, strength, yaw]] }, yaw, 0.5 + after, 0.3)
+  }))
+  const least = Math.min(...turns.map((t) => t.apart)), mid = median(turns.map((t) => t.stray)), round = Math.max(...turns.map((t) => t.round)), fast = Math.max(...turns.map((t) => t.fast))
+  const what = `${rig}, ${gait}, ${deg} degrees round`
+  console.log(`  ${what}: ankles ${least.toFixed(1)} cm apart or more, a shoe strays ${mid.toFixed(1)} cm, round by ${round.toFixed(2)} s, a foot at ${fast.toFixed(1)} m/s`)
+  assert.ok(least > 0, `${what}: the legs crossed by ${(-least).toFixed(1)} cm`)
+  assert.ok(mid < SHOE * 0.55 && fast < SNAP && round < (deg > 160 ? LONG_WAY : 0.25), `${what}: a shoe strays ${mid.toFixed(1)} cm, a foot goes at ${fast.toFixed(1)} m/s, round in ${round.toFixed(2)} s`)
+}
+
 for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 1]]) {
   const turns = [0, 0.12].flatMap((slope) => [45, 90, 135, 177].flatMap((deg) => [1, -1].map((way) => {
     const yaw = way * deg * Math.PI / 180
@@ -159,6 +173,22 @@ for (const deg of [30, 45]) {
   assert.deepEqual(over, Array(3).fill(deg > 35), `setting off ${deg} degrees round is stepped round at 30, 60 and 120 Hz: ${over}`)
 }
 console.log('  setting off 45 degrees round is stepped at 30, 60 and 120 Hz, 30 degrees does not')
+// At 30 Hz the body is already going by the first frame, and at 120 Hz a shoe that jumps has half the time.
+for (const rig of RIGS) for (const fps of [30, 120]) {
+  const starts = [0, 0.12].flatMap((slope) => [45, 90, 135, 177].flatMap((deg) => [1, -1].map((way) => {
+    const yaw = way * deg * Math.PI / 180
+    return turn({ rig, fps, slope, segments: [[0.5, 0], [0.6, 1, yaw]] }, yaw, 0.5, 0.35)
+  })))
+  const faces = [0.32, 1].flatMap((strength) => [1, -1].flatMap((way) => Array.from({ length: 6 }, (_, k) => {
+    const yaw = way * (Math.PI - 0.05)
+    return turn({ rig, fps, segments: [[0.5, 0], [1.2 + k * 0.1, strength], [0.6, strength, yaw]] }, yaw, 1.7 + k * 0.1, 0.3)
+  })))
+  const parted = Math.min(...starts.map((t) => t.parted)), behind = Math.max(...starts.map((t) => t.behind))
+  const fast = Math.max(...faces.map((t) => t.fast)), apart = Math.min(...faces.map((t) => t.apart))
+  console.log(`  ${rig} at ${fps} Hz: off into a run the legs are ${parted.toFixed(1)} cm apart, both at most ${behind.toFixed(1)} behind; an about-face takes a foot to ${fast.toFixed(1)} m/s, ankles ${apart.toFixed(1)} cm apart`)
+  assert.ok(parted > PARTED && behind < BEHIND.run, `${rig} at ${fps} Hz, off into a run: the legs ${parted.toFixed(1)} cm apart, both ${behind.toFixed(1)} cm behind`)
+  assert.ok(fast < SNAP && apart > 0, `${rig} at ${fps} Hz, an about-face: a foot at ${fast.toFixed(1)} m/s, ankles ${apart.toFixed(1)} cm apart`)
+}
 
 judge('a painted, rutted hill', about('style-c', 1, { slope: 0.08, relief: 0.06 }, 4), steady('style-c', 1, 0.08))
 for (const [what, road] of [['uphill', { slope: 0.12 }], ['downhill, riding over the road', { slope: -0.12, skip: 0.5 }], ['on a rutted road', { slope: 0.05, relief: 0.06 }], ['on a steep and badly rutted one', { slope: 0.12, relief: 0.12 }]]) {
@@ -183,6 +213,19 @@ for (const [what, yaws, least] of [['beside', [Math.PI - 0.05], 48], ['over', [2
   assert.ok(turns > least && deep < SINK, `${what} a kerb the shoe of ${turns} turns went ${deep.toFixed(1)} cm into the ground`)
 }
 
+{
+  // With a shoe at the kerb that has no room to turn there, the turn still ends.
+  let all = 0
+  const held = []
+  for (const rig of RIGS) for (const fps of [30, 60]) for (let kerb = 692; kerb <= 708; kerb += 1) for (const deg of [90, 135, 177]) for (const way of [1, -1]) for (const strength of [0.32, 1]) {
+    const { trace } = replay({ rig, scenario: 'reverse', fps, kerb, segments: [[0.5, 0], [1.2, strength, way * deg * Math.PI / 180]] })
+    all++
+    if (trace.frames.some((f) => f.pivot && f.time > 0.5 + LET_GO)) held.push(`${rig} at ${fps} Hz, ${way * deg} degrees, kerb ${kerb}, ${strength}`)
+  }
+  assert.deepEqual(held.slice(0, 3), [], `${held.length} of ${all} starts beside a kerb never let go of a shoe`)
+  console.log(`  ${all} starts beside a kerb are over within ${LET_GO} s`)
+}
+
 for (const fps of [30, 60, 120]) assert.deepEqual(diagnose(replay({ scenario: 'reverse', fps }).trace).findings, [], `Motion Lab's about-face at ${fps} Hz`)
 console.log('  Motion Lab finds nothing in its about-face at 30, 60 and 120 Hz')
 
@@ -198,6 +241,43 @@ console.log('  Motion Lab finds nothing in its about-face at 30, 60 and 120 Hz')
   }
   assert.ok(moved < 0.1, `a turn drawn twice at one moment moves a joint ${moved.toFixed(1)} cm`)
   console.log('  48 turns, each frame drawn twice at one moment, are the same pictures')
+}
+
+{
+  // A moment drawn twice is also the same from there on: the pose keeps the speed it had.
+  const joints = (again) => {
+    const all = []
+    replay({ scenario: 'reverse', fps: 60, slope: 0.12, segments: [[0.5, 0], [0.5, 0.32, Math.PI / 2]] }, { draw({ inst, p, origin, t }) {
+      if (again && Math.abs(t - 0.5) < 0.004) stepCharacterAnim(inst, p, origin, t)
+      all.push(inst.currJoints.slice())
+    } })
+    return all
+  }
+  const once = joints(false), twice = joints(true)
+  const moved = Math.max(...once.map((a, k) => { let most = 0; for (let i = 12; i < a.length; i += 16) most = Math.max(most, 10 * Math.hypot(a[i] - twice[k][i], a[i+1] - twice[k][i+1], a[i+2] - twice[k][i+2])); return most }))
+  assert.ok(moved < 0.1, `one frame drawn twice moves a joint ${moved.toFixed(1)} cm later on`)
+
+  // An about-face broken off by a car leaves nothing of itself behind, and nobody whose shoes are not fitted goes the longer way.
+  let last
+  const facing = () => last.inst.facing
+  const until = (after) => replay({ scenario: 'reverse', fps: 60, segments: [[0.5, 0], [1.2, 1], [after, 1, -3.09]] }, { draw(state) { last = { ...state } } })
+  until(0.034)
+  const on = (p, t) => { last.t += t; stepCharacterAnim(last.inst, { ...last.p, ...p }, last.origin, last.t) }
+  for (let k = 0; k < 60; k++) on({ inCar: true, footMotion: undefined, yaw: 0 }, 1 / 60)
+  assert.ok(Math.abs(facing()) < 1e-6, 'sat in the car they face its way')
+  on({ inCar: undefined, yaw: 3.0 }, 1 / 60)
+  const way = last.inst.pivotWay
+  for (const yaw of [3.0, -3.0]) {
+    until(0)
+    last.inst.facing = 0
+    last.inst.pivotWay = 0
+    on({ footMotion: undefined, yaw, walking: 1, pace: 30 }, 1 / 60)
+    assert.ok(facing() * yaw > 0, `without a motor, turning to ${yaw} goes round by ${facing().toFixed(2)}`)
+  }
+  last.inst.pivotWay = -1
+  on({ inCar: true }, 1 / 60)
+  assert.equal(last.inst.pivotWay, 0, 'a car ends the turn')
+  console.log(`  a frame drawn twice changes no later one; a turn broken off by a car is over (then ${way}), and somebody without a motor turns the shorter way`)
 }
 
 const skates = turn({ segments: [[0.5, 0], [1.2, 1], [0.6, 1, 3]] }, 3, 1.7, 0.3, { draw({ inst, t }) {

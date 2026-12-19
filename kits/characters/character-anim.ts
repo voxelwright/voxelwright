@@ -277,6 +277,8 @@ export interface CharacterAnimInstance {
    * way round an about-face goes (1 clockwise from above, -1 the other way, 0 the shorter), and the left and right shoe. */
   pivotAge: number
   pivotDrop: number
+  /** How long the last step of the turn was (seconds). */
+  pivotStep: number
   pivotWay: number
   turnShoes: [TurnShoe, TurnShoe]
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
@@ -438,6 +440,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     turnZ: 0,
     pivotAge: Infinity,
     pivotDrop: 0,
+    pivotStep: 0,
     pivotWay: 0,
     turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
     setOff: NaN,
@@ -1268,8 +1271,9 @@ function roomToTurn(inst: CharacterAnimInstance, p: Person, y: number, x: number
   return true
 }
 
-/** Setting off from a standstill, and into a run (world cells a second, measured and asked for). */
-const PIVOT_RESTS = 4, PIVOT_RUNS = 30
+/** Setting off from a standstill, and into a run (world cells a second, measured and asked for): the body has some 5 by the
+ * first frame at 30 a second, and a walk has 14. */
+const PIVOT_RESTS = 8, PIVOT_RUNS = 30
 
 /** How far round the body can turn over a shoe, `way` about (1 clockwise from above), before that leg crosses the other
  * (radians). `x` and `z` are where the shoe stands under the body, `own` is 1 for the right shoe and -1 for the left. */
@@ -1326,7 +1330,8 @@ function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: nu
   }
   if (sprints) {
     inst.pivotAge = dt
-    inst.turnShoes[1 - side].leaving = 1e-6
+    // One with no room to stand there is in the air already.
+    if (!Number.isNaN(inst.turnShoes[1 - side].x)) inst.turnShoes[1 - side].leaving = 1e-6
     // The start of any other run, if that pushes off the same shoe: its other leg is already on the way out.
     const start = matchStep(inst, p, clip), same = inst.turnToe === (side ? rig.toeR : rig.toeL)
     inst.turnToe = -1
@@ -1885,8 +1890,11 @@ const PIVOT_SECONDS = 0.45, PIVOT_LIFT = 0.7
 const PIVOT_LEAVE = 0.07, PIVOT_LEAVE_MOST = 0.2, PIVOT_STEPS = 75
 /** The most the hips sink to reach a standing shoe, and how fast (model cells, and those a second). */
 const PIVOT_DROP = 0.3, PIVOT_SINK = 20
-/** The least a standing shoe keeps to its own side of the hips (model cells), and how far ahead that is looked (seconds). */
-const PIVOT_SIDE = 0.45, PIVOT_LEAD = 0.04
+/** The least a shoe keeps to its own side of the hips, how far round the other ankle one that steps goes (model cells), and
+ * how far ahead the first is looked (seconds). */
+const PIVOT_SIDE = 0.45, PIVOT_ROUND = 0.7, PIVOT_LEAD = 0.04
+/** The fastest a shoe skids to its own side (model cells a second). */
+const PIVOT_SKIDS = 100
 /** How near the road the recorded shoe comes down on it, and how far over it that shoe has left (model cells). */
 const PIVOT_LANDS = 0.35, PIVOT_FLIES = 0.6
 /** How far out of the leg's reach a run leaves the shoe that it pushes off (model cells). */
@@ -1904,6 +1912,7 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
   const { asset, model: m, worldMats: wm, turnShoes } = inst
   const rig = limbRigFor(asset)
   if (!rig.legL || !rig.legR) return
+  if (dt > 0) inst.pivotStep = dt
   roadUnder(inst, p)
   const inv = 1 / (m[0] * m[0] + m[2] * m[2]), over = inst.pivotAge > PIVOT_SECONDS
   const left = leftToTurn(inst, p.yaw), most = MAX_FREE_TURN * PIVOT_LEAD, next = Math.max(-most, Math.min(most, left))
@@ -1975,7 +1984,7 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
     if (!l.stands) continue
     const { shoe, t, f } = l, stays = shoe.leaving <= 0
     if (stays && l.own * l.x < PIVOT_SIDE) {
-      const by = l.own * PIVOT_SIDE - l.x
+      const most = PIVOT_SKIDS * inst.pivotStep, by = Math.max(-most, Math.min(most, l.own * PIVOT_SIDE - l.x))
       l.x += by
       shoe.skidX += m[0] * by
       shoe.skidZ += m[2] * by
@@ -1983,15 +1992,23 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
     const weight = 1 - smoothstep01(shoe.leaving)
     // Up on the ball: flat, the heel would sweep a circle round it.
     const ax = wm[f] - wm[t], ay = wm[f+1] - wm[t+1], az = wm[f+2] - wm[t+2], flat = Math.max(1e-5, Math.hypot(ax, az))
-    const rest = Math.atan2(l.own < 0 ? rig.ankleLY - rig.toeLY : rig.ankleRY - rig.toeRY, flat)
+    const high = l.own < 0 ? rig.ankleLY - rig.toeLY : rig.ankleRY - rig.toeRY, rest = Math.atan2(high, flat)
     const up = rest + PIVOT_HEEL * Math.min(1, Math.abs(left) / 0.5) - Math.atan2(ay - road[1] * ax - road[2] * az, flat)
     l.heel = Math.max(0, up) * weight * smoothstep01(inst.pivotAge / PIVOT_TIPS)
     l.axisX = -az / flat
     l.axisZ = ax / flat
     const ch = Math.cos(l.heel), sh = Math.sin(l.heel), back = (flat * ch - ay * sh) / flat - 1
     l.dx = (l.x - wm[t]) * weight + ax * back
+    // In the air it goes round the leg that stands, unless the recording has it nearer.
+    if (!stays) {
+      const by = legs[l.own < 0 ? 1 : 0], stood = by.own * Math.max(PIVOT_SIDE, by.own * by.x) + by.ankle[0] - wm[by.t]
+      const ankle = by.stands ? Math.min(l.own * wm[f], l.own * stood + PIVOT_ROUND) : -Infinity
+      l.dx += l.own * Math.max(0, Math.min(PIVOT_SIDE, l.own * wm[t]) - l.own * (wm[t] + l.dx), ankle - l.own * (wm[f] + l.dx))
+    }
     l.dz = (l.z - wm[t+2]) * weight + az * back
-    l.dy = ay * ch + flat * sh - ay + l.rise * weight +
+    // One that came down on its heel stands on that: the toes follow as it tips.
+    const stood = Math.max(0, high + road[1] * ax + road[2] * az - ay * ch - flat * sh)
+    l.dy = ay * ch + flat * sh - ay + (l.rise + stood) * weight +
       PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving) * (1 - smoothstep01(l.lift * (1 - weight) / PIVOT_LIFT))
     // The hips come up as the weight comes off a leaving shoe, not at once.
     want = Math.max(want, weight * Math.min(PIVOT_DROP, l.sink(l.dx, l.dy, l.dz)))
@@ -2441,11 +2458,13 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
+    inst.pivotWay = 0
     return
   }
   const free = !armed(p) || followsTravel(p)
   const shorter = wrapAngle(target - inst.facing)
-  if (!free || Math.abs(shorter) <= ABOUT) inst.pivotWay = 0
+  // Only a body whose shoes are fitted to the road steps round: anybody else turns the shorter way.
+  if (!free || !p.footMotion || Math.abs(shorter) <= ABOUT) inst.pivotWay = 0
   else if (!inst.pivotWay) inst.pivotWay = wayRound(inst, p, Math.sign(shorter))
   const error = leftToTurn(inst, target)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
@@ -3436,7 +3455,7 @@ export function stepCharacterAnim(
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
-  } else {
+  } else if (!inst.hasOut || snapImmediate || teleported) {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds
