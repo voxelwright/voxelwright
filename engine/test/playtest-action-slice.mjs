@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, turn, turnPeers } from './kit.mjs'
 import { bootFailure } from './play-census.mjs'
 import { PROFILES } from './play-gate.mjs'
 import { buildPlayGateUrl } from './play-verdict.mjs'
@@ -49,7 +49,7 @@ async function serveSite() {
 const site = await serveSite()
 const giveBack = await turn()
 const giveQuiet = await quiet({ within: Number(arg('wait', '600')) * 1000 })
-const peers = () => holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${h.what})`)
+const peers = () => turnPeers().map((h) => `pid ${h.pid} (${h.what})`)
 const peersSeen = new Set(peers())
 let code = 3, browser
 try {

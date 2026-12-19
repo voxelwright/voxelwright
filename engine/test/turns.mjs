@@ -19,7 +19,7 @@ const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); 
 const run = (body, env = {}) => {
   const home = mkdtempSync(join(tmpdir(), 'engine-turns-'))
   try {
-    const head = `import { assertTurn, turn, quiet, holders } from ${JSON.stringify(kit)}
+    const head = `import { assertTurn, turn, quiet, holders, turnPeers } from ${JSON.stringify(kit)}
 import { readdirSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r(null), ms))])
@@ -36,6 +36,34 @@ const exited = (child) => (child.exitCode !== null || child.signalCode !== null 
     const lines = r.stdout.trim().split('\n')
     return Object.assign(JSON.parse(lines.at(-1)), { _log: lines.slice(0, -1).join('\n') })
   } finally { rmSync(home, { recursive: true, force: true }) }
+}
+
+// heavy.mjs holds one slot for the child. The child's quiet() takes the rest.
+// Change only the inherited reference so the live parent and its heartbeat stay untouched.
+const loan = run(`const back = await turn({ mine: false })
+const child = begin(\`
+  const release = await quiet({ within: 2000 })
+  const ref = JSON.parse(process.env.ENGINE_TURN_LEASE_REF)
+  const sample = (patch) => {
+    process.env.ENGINE_TURN_LEASE_REF = JSON.stringify({ ...ref, ...patch })
+    return turnPeers().map((h) => h.pid)
+  }
+  const valid = sample({})
+  const token = sample({ token: 'replaced' })
+  const pid = sample({ pid: process.pid })
+  const slot = sample({ n: 1 - ref.n })
+  process.env.ENGINE_TURN_LEASE_REF = JSON.stringify(ref)
+  console.log(JSON.stringify({ quiet: !!release, valid, token, pid, slot }))
+  release?.()
+\`, back.env)
+let out = ''
+child.stdout.on('data', (d) => { out += d })
+await exited(child)
+back()
+console.log(JSON.stringify({ lender: process.pid, ...last(out) }))`)
+check(loan.quiet && loan.valid.length === 0, 'a quiet child sees no peers with its verified lender')
+for (const field of ['token', 'pid', 'slot']) {
+  check(loan[field]?.length === 1 && loan[field][0] === loan.lender, `a mismatched ${field} leaves the holder visible as a peer`)
 }
 
 // A check that holds a turn and asks for the GPU alone twice (test/sf.mjs does, once per timing): it once waited out
