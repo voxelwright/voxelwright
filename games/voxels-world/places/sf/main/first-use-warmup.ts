@@ -13,7 +13,7 @@ export interface FirstUseWarmers {
   avbdRubble(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   cleave(device: GPUDevice, format: GPUTextureFormat): Promise<void>
   dynamicSbv(device: GPUDevice, format: GPUTextureFormat): Promise<void>
-  characters(device: GPUDevice, format: GPUTextureFormat, skinCache: boolean): Promise<void>
+  characters(device: GPUDevice, format: GPUTextureFormat, skinCache: boolean, giProbe?: boolean): Promise<void>
 }
 
 export const lazyFirstUseWarmers: FirstUseWarmers = {
@@ -23,7 +23,7 @@ export const lazyFirstUseWarmers: FirstUseWarmers = {
   avbdRubble: (device, format) => import('../../../../../engine/page/avbd-rubble.ts').then((m) => m.warmAvbdRubblePipelines(device, format)),
   cleave: (device, format) => import('../../../../../engine/page/cleave.ts').then((m) => m.warmCleavePipelines(device, format)),
   dynamicSbv: (device, format) => import('../../../../../engine/page/dynamic-sbv.ts').then((m) => m.warmDynamicSbvPipelines(device, format)),
-  characters: (device, format, skinCache) => import('../../../../../kits/characters/characters.ts').then((m) => m.warmCharacterPipelines(device, format, { skinCache })),
+  characters: (device, format, skinCache, giProbe) => import('../../../../../kits/characters/characters.ts').then((m) => m.warmCharacterPipelines(device, format, { skinCache, giProbe })),
 }
 
 export interface FirstUseWarmupDeps {
@@ -36,6 +36,8 @@ export interface FirstUseWarmupDeps {
   readonly phone: boolean
   /** The dynamic shadow pass is on for this boot (`pipelines.dynShadowsEnabled`): off at `min` and on a `med` phone. */
   readonly dynShadows: boolean
+  /** Whether voxel GI is active for this boot (compute-capable session with GI enabled, #2017). */
+  readonly gi?: boolean
   readonly warmers?: FirstUseWarmers
 }
 
@@ -47,11 +49,19 @@ export interface FirstUseWarmupDeps {
 export function firstUseWarmupProviders(deps: FirstUseWarmupDeps): ShaderWarmupProvider[] {
   const { device, format, query, off } = deps
   const warmers = deps.warmers ?? lazyFirstUseWarmers
+  const giProbe = Boolean(
+    deps.gi &&
+    !off.has('gi') &&
+    query.get('gi') !== '0' &&
+    query.get('charGi') !== '0' &&
+    typeof device.createComputePipelineAsync === 'function',
+  )
   const providers: ShaderWarmupProvider[] = [
     { id: 'first-use-storefront-signs', phases: ['first5m'], warm: () => warmers.storefrontSigns(device, format) },
     { id: 'first-use-normal-oct', phases: ['first5m'], warm: () => warmers.normalOct(device) },
-    // People: the lit, velocity and aux pipelines (`char-lit`, `char-vel`, ...). The skinning-cache variants only exist with `?charCompute=1` off a phone.
-    { id: 'first-use-characters', phases: ['first5m'], warm: () => warmers.characters(device, format, !deps.phone && query.get('charCompute') === '1') },
+    // People: the lit, velocity and aux pipelines (`char-lit`, `char-vel`, ...), plus `char-gi-probe` when GI is on (#2017).
+    // The skinning-cache variants only exist with `?charCompute=1` off a phone.
+    { id: 'first-use-characters', phases: ['first5m'], warm: () => warmers.characters(device, format, !deps.phone && query.get('charCompute') === '1', giProbe) },
     // The rigid bodies a blast frees: cull, bin, sun, trace and Hi-Z pipelines (`dynamic-sbv.ts`), without the renderer's buffers.
     { id: 'first-use-dynamic-sbv', phases: ['first5m'], warm: () => warmers.dynamicSbv(device, format) },
   ]

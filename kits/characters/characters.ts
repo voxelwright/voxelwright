@@ -681,12 +681,82 @@ function charPipelineDescriptor(
 }
 
 /**
+ * Compiles the character GI ambient-probe compute pipeline (`char-gi-probe`) and its bind-group layouts once per
+ * device (#2017). Warmed behind the loader for GI-capable sessions and reused by `recordGiProbe` so the first visible
+ * character triggers zero late compiles.
+ */
+interface CharGiProbeBase {
+  readonly bgl0: GPUBindGroupLayout
+  readonly bgl1: GPUBindGroupLayout
+  readonly pipeline: GPUComputePipeline
+}
+
+const charGiProbeMemo = new WeakMap<GPUDevice, Promise<CharGiProbeBase>>()
+const charGiProbeResolved = new WeakMap<GPUDevice, CharGiProbeBase>()
+
+function charGiProbeFor(device: GPUDevice): Promise<CharGiProbeBase> {
+  let made = charGiProbeMemo.get(device)
+  if (!made) {
+    const building = buildCharGiProbeBase(device).then((base) => {
+      charGiProbeResolved.set(device, base)
+      return base
+    })
+    made = building
+    charGiProbeMemo.set(device, building)
+    // A failed build is forgotten so the next caller can try again.
+    building.catch(() => { if (charGiProbeMemo.get(device) === building) charGiProbeMemo.delete(device) })
+  }
+  return made
+}
+
+async function buildCharGiProbeBase(device: GPUDevice): Promise<CharGiProbeBase> {
+  const bgl0 = device.createBindGroupLayout({
+    label: 'char-gi-probe-bgl0',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+    ],
+  })
+  const bgl1 = device.createBindGroupLayout({
+    label: 'char-gi-probe-bgl1',
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
+      { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+      { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+    ],
+  })
+  const module = await shader(device, 'character-gi-probe', CHAR_GI_PROBE_WGSL)
+  const pipeline = await createComputePipelineAsync(device, {
+    label: 'char-gi-probe',
+    layout: device.createPipelineLayout({ label: 'char-gi-probe-layout', bindGroupLayouts: [bgl0, bgl1] }),
+    compute: { module, entryPoint: 'cs_probe' },
+  }, { warmPhase: 'first5m' })
+  return { bgl0, bgl1, pipeline }
+}
+
+/**
+ * Prewarms the `char-gi-probe` compute pipeline once per device with zero buffer or texture allocations (#2017).
+ * Call only for GI-capable sessions; GI-disabled sessions do zero compile work.
+ */
+export async function warmCharacterGiProbe(device: GPUDevice): Promise<void> {
+  await charGiProbeFor(device)
+}
+
+/**
  * Compiles the character draw pipelines (lit, velocity and normal-aux, single and double sided) for a scene format and
  * nothing else: no instance, joint or probe buffers and no textures, so a phone holds the pipeline objects alone (#1878).
  * Without it each first showed up in play as a `char-lit` or `char-vel` late compile. `skinCache` also warms the variants
- * drawn once the compute skinning cache is on (desktop with compute); a phone never uses them.
+ * drawn once the compute skinning cache is on (desktop with compute); a phone never uses them. `giProbe` also warms
+ * `char-gi-probe` for GI-capable sessions so the first visible character triggers zero late compiles (#2017).
  */
-export async function warmCharacterPipelines(device: GPUDevice, format: GPUTextureFormat, opts: { readonly skinCache: boolean }): Promise<void> {
+export async function warmCharacterPipelines(
+  device: GPUDevice,
+  format: GPUTextureFormat,
+  opts: { readonly skinCache: boolean; readonly giProbe?: boolean },
+): Promise<void> {
   const base = await charBaseFor(device)
   const made = charPipelinesFor(device)
   const jobs: Promise<void>[] = []
@@ -699,6 +769,9 @@ export async function warmCharacterPipelines(device: GPUDevice, format: GPUTextu
           .then((pipe) => { if (!made.has(key)) made.set(key, pipe) }))
       }
     }
+  }
+  if (opts.giProbe && CHAR_GI_DEFAULT && typeof device.createComputePipelineAsync === 'function') {
+    jobs.push(warmCharacterGiProbe(device))
   }
   await Promise.all(jobs)
 }
@@ -1248,45 +1321,27 @@ export function createCharacterRenderer(
     return p
   }
 
-  /** Builds the GI probe compute pass once; on failure GI ambient stays off and the error is kept in `lastError`. */
+  function attachGiProbe(g: CharGpuState, base: CharGiProbeBase): void {
+    if (giProbe || gpu !== g) return
+    const uniform = device.createBuffer({ label: 'char-gi-probe-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    const group0 = device.createBindGroup({
+      label: 'char-gi-probe-bg0',
+      layout: base.bgl0,
+      entries: [
+        { binding: 0, resource: { buffer: uniform } },
+        { binding: 1, resource: { buffer: g.instanceBuf } },
+        { binding: 2, resource: { buffer: g.giProbeBuf } },
+      ],
+    })
+    giProbe = { pipeline: base.pipeline, uniform, group0, bgl1: base.bgl1 }
+  }
+
+  /** Builds or attaches the GI probe compute pass once; on failure GI ambient stays off and the error is kept in `lastError`. */
   async function buildGiProbe(g: CharGpuState): Promise<void> {
     giProbeBuilding = true
     try {
-      const bgl0 = device.createBindGroupLayout({
-        label: 'char-gi-probe-bgl0',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-        ],
-      })
-      const bgl1 = device.createBindGroupLayout({
-        label: 'char-gi-probe-bgl1',
-        entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float', viewDimension: '3d' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-        ],
-      })
-      const module = await shader(device, 'character-gi-probe', CHAR_GI_PROBE_WGSL)
-      const pipeline = await createComputePipelineAsync(device, {
-        label: 'char-gi-probe',
-        layout: device.createPipelineLayout({ label: 'char-gi-probe-layout', bindGroupLayouts: [bgl0, bgl1] }),
-        compute: { module, entryPoint: 'cs_probe' },
-      }, { warmPhase: 'first5m' })
-      const uniform = device.createBuffer({ label: 'char-gi-probe-u', size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
-      const group0 = device.createBindGroup({
-        label: 'char-gi-probe-bg0',
-        layout: bgl0,
-        entries: [
-          { binding: 0, resource: { buffer: uniform } },
-          { binding: 1, resource: { buffer: g.instanceBuf } },
-          { binding: 2, resource: { buffer: g.giProbeBuf } },
-        ],
-      })
-      giProbe = { pipeline, uniform, group0, bgl1 }
+      const base = await charGiProbeFor(device)
+      attachGiProbe(g, base)
     } catch (err) {
       lastError = `GI probe: ${err instanceof Error ? err.message : String(err)}`
     }
@@ -2384,7 +2439,19 @@ export function createCharacterRenderer(
       if (skinPipeline && queued.length >= 32 && !march.fastShade) recordSkinning(encoder, g, skinPipeline)
       let live = false
       if (gi && giProbesOn) {
-        if (!giProbe && !giProbeBuilding) void buildGiProbe(g)
+        if (!giProbe) {
+          const ready = charGiProbeResolved.get(device)
+          if (ready) {
+            try {
+              attachGiProbe(g, ready)
+            } catch (err) {
+              giProbeBuilding = true
+              lastError = `GI probe: ${err instanceof Error ? err.message : String(err)}`
+            }
+          } else if (!giProbeBuilding) {
+            void buildGiProbe(g)
+          }
+        }
         if (giProbe) {
           const views = gi.cascadeViews
           if (giCascadeGroups?.pass !== gi) giCascadeGroups = { pass: gi, byViews: new Map() }
@@ -2481,6 +2548,7 @@ export function createCharacterRenderer(
         giProbe.uniform.destroy()
         giProbe = null
       }
+      giProbeBuilding = false
       cache?.buffer.destroy()
       cache = undefined
       skinPipeline = undefined

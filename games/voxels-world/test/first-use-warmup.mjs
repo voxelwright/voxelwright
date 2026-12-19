@@ -391,6 +391,33 @@ test('characters: a phone warms lit, velocity and aux pipelines and allocates no
   assert.equal(device.compiled.length, 12)
 })
 
+test('characters: first-use boot wiring warms char-gi-probe only for GI-capable sessions (#2017)', async () => {
+  const devOn = fresh()
+  const provOn = firstUse({ device: devOn, gi: true }).find((p) => p.id === 'first-use-characters')
+  assert.ok(provOn)
+  await provOn.warm()
+  assert.equal(devOn.compiled.filter((c) => c.kind === 'compute' && c.label === 'char-gi-probe').length, 1)
+  assert.deepEqual(devOn.allocated, { buffers: 0, textures: 0 })
+
+  for (const [label, extra] of [
+    ['gi: false', { gi: false }],
+    ['gi omitted', {}],
+    ['off has gi', { gi: true, off: new Set(['gi']) }],
+    ['?gi=0', { gi: true, query: new URLSearchParams('gi=0') }],
+    ['?charGi=0', { gi: true, query: new URLSearchParams('charGi=0') }],
+  ]) {
+    const dev = fresh()
+    const prov = firstUse({ device: dev, ...extra }).find((p) => p.id === 'first-use-characters')
+    await prov.warm()
+    assert.equal(dev.compiled.filter((c) => c.kind === 'compute').length, 0, `${label}: zero compute compiles`)
+  }
+
+  const gateSrc = readFileSync(new URL('../places/sf/main/tier2-boot-gate.ts', import.meta.url), 'utf8')
+  assert.match(gateSrc, /firstUseWarmupProviders\(\{[^}]*\bgi:/, 'tier2-boot-gate passes GI switch')
+  const prewarmSrc = readFileSync(new URL('../places/sf/main/pipeline-prewarm.ts', import.meta.url), 'utf8')
+  assert.match(prewarmSrc, /warmCharacterPipelines\([\s\S]*?giProbe:/, 'pipeline-prewarm passes giProbe switch')
+})
+
 test('characters: warmDrawCharacterPipelines exercises char-vel/char-lit pre-dismiss with zero leaks or post-dismiss cold_draws (#1658, #1924)', async (t) => {
   const prevRenderPass = globalThis.GPURenderPassEncoder
   const setPipelines = []
