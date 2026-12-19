@@ -647,6 +647,43 @@ def strip_inner_shell(pos, idx, *, max_crevice_island=80):
     return final_mask, stats
 
 
+def subdivide_midpoint(pos, idx):
+    """Exact 1->4 midpoint triangle subdivision on welded vertices.
+
+    Preserves surface geometry, outward winding, bilateral symmetry, and 0/0 manifold topology
+    while halving edge length so bilateral normal fairing has dense vertices on coarse shells.
+    """
+    _, inv = np.unique((pos.astype(np.float32) + np.float32(0.0)).view('V12').ravel(), return_inverse=True)
+    W = inv.reshape(-1)[idx]
+    nv_w = int(W.max()) + 1
+    # Canonical welded positions (one per unique welded vertex)
+    w_pos = np.empty((nv_w, 3), dtype=np.float64)
+    w_pos[inv.reshape(-1)] = pos
+
+    e01 = np.sort(W[:, [0, 1]], axis=1)
+    e12 = np.sort(W[:, [1, 2]], axis=1)
+    e20 = np.sort(W[:, [2, 0]], axis=1)
+    all_e = np.concatenate([e01, e12, e20], axis=0)
+    keys = all_e[:, 0].astype(np.int64) * nv_w + all_e[:, 1].astype(np.int64)
+    uniq_k, first_idx, edge_inv = np.unique(keys, return_index=True, return_inverse=True)
+    ue = all_e[first_idx]
+    mids = 0.5 * (w_pos[ue[:, 0]] + w_pos[ue[:, 1]])
+    new_pos = np.concatenate([w_pos, mids], axis=0)
+
+    nf = len(W)
+    m01 = nv_w + edge_inv[:nf]
+    m12 = nv_w + edge_inv[nf:2 * nf]
+    m20 = nv_w + edge_inv[2 * nf:]
+    a, b, c = W[:, 0], W[:, 1], W[:, 2]
+    new_idx = np.concatenate([
+        np.stack([a, m01, m20], axis=1),
+        np.stack([m01, b, m12], axis=1),
+        np.stack([m20, m12, c], axis=1),
+        np.stack([m01, m12, m20], axis=1),
+    ], axis=0).astype(np.int64)
+    return new_pos, new_idx
+
+
 def project_four_views(pos, nrm, idx, views_dir):
     """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
     vdir = Path(views_dir)
@@ -895,7 +932,7 @@ def write_canonical_glb(out_path, pos, nrm, uv, idx, base_png, mr_png=None, mat_
         raise
 
 
-def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', strip_inner='off', report_path=None):
+def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', strip_inner='off', min_faces=0, report_path=None):
     t0 = time.monotonic()
     J, B = parse_glb(in_path)
     geom = extract_primary_geometry(J, B)
@@ -950,6 +987,23 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
             uv = uv[used2]
         probe = probe_outer_surface(pos, idx)
 
+    # Optionally refine coarse bare/projected local outer shells via exact midpoint subdivision so
+    # downstream bilateral normal fairing has dense vertices along curved panels without moving geometry.
+    # Never drop UVs on an input whose own texture is being preserved.
+    base_png = geom['base_png']
+    mr_png = geom['mr_png']
+    preserving_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv))) and base_png is not None
+    subdiv_stats = None
+    if min_faces > 0 and len(idx) < min_faces and not preserving_uv:
+        faces_before = int(len(idx))
+        passes = 0
+        while len(idx) < min_faces and passes < 2:
+            pos, idx = subdivide_midpoint(pos, idx)
+            passes += 1
+        nrm = None
+        uv = None
+        subdiv_stats = {'passes': passes, 'faces_before': faces_before, 'faces_after': int(len(idx))}
+
     # Ensure finite, unit-length, outward-aligned normals.
     recomputed_normals = False
     need_nrm = nrm is None
@@ -972,8 +1026,6 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         recomputed_normals = True
 
     # Ensure valid UVs and embedded PNG base colour.
-    base_png = geom['base_png']
-    mr_png = geom['mr_png']
     has_valid_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv)))
     if has_valid_uv and base_png is not None:
         texture_source = 'preserved_reencoded_png' if geom['tex_reencoded'] else 'preserved_png'
@@ -1020,6 +1072,7 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         'had_node_transform': geom['had_node_transform'],
         'flipped_winding': flipped_winding,
         'inner_shell_stripped': inner_strip_stats,
+        'subdivided': subdiv_stats,
         'recomputed_normals': recomputed_normals,
         'texture_source': texture_source,
         'bounds_extents': [round(float(x), 6) for x in ext],
@@ -1282,6 +1335,21 @@ def selftest():
         assert float(med_grey[0]) > 110.0, f'interior grey paint was overwritten by halo stripping: median RGB {med_grey.tolist()}'
         print(f'  ok   canonical_import grey-car: interior grey body median RGB {med_grey.astype(int).tolist()} preserved')
 
+        # 7. Midpoint subdivision via --min-faces preserves 0/0 manifold topology, bounds, volume, and symmetry,
+        #    and skips textured inputs without --views so existing UVs/textures are never dropped.
+        out_sub = td / 'out_sub.glb'
+        rep_sub = canonicalize(in_bare, out_sub, views_dir=vdir_halo, nose='-z', min_faces=len(f_can) * 3)
+        assert rep_sub['subdivided'] is not None and rep_sub['subdivided']['passes'] == 1
+        assert rep_sub['triangles'] == len(f_can) * 4, f'expected 4x faces, got {rep_sub["triangles"]}'
+        assert rep_sub['topology'] == {'boundary_edges': 0, 'nonmanifold_edges': 0}, f'subdiv broke topology: {rep_sub["topology"]}'
+        assert abs(rep_sub['signed_volume'] - signed_volume(v_can, f_can)) < 1e-4
+        out_sub_tex = td / 'out_sub_tex.glb'
+        rep_sub_tex = canonicalize(td / 'in_canon_pos_x.glb', out_sub_tex, min_faces=len(f_can) * 3)
+        assert rep_sub_tex['subdivided'] is None and rep_sub_tex['texture_source'] == 'preserved_png', (
+            f'textured input without --views must not drop UVs: {rep_sub_tex}'
+        )
+        print(f'  ok   canonical_import subdivide-midpoint: {len(f_can)} -> {rep_sub["triangles"]} tris, topology 0/0 & textured-input guard preserved')
+
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description='Canonicalize a generated car GLB for Voxelwright fairing and assembly.')
@@ -1292,6 +1360,8 @@ def main(argv=None):
     ap.add_argument('--up', default='auto', choices=('auto', '+y', '-y', '+z', '-z'), help='Source up axis override')
     ap.add_argument('--strip-inner-shell', default='off', choices=('off', 'auto', 'force'),
                     help='Strip double-walled inner shell & internal cabin baffles (auto triggers at >35%% thin double-wall)')
+    ap.add_argument('--min-faces', type=int, default=0,
+                    help='Minimum outer-shell triangle count; applies up to 2 exact midpoint subdivision passes when below')
     ap.add_argument('--report', default=None, help='Optional JSON report output path')
     ap.add_argument('--selftest', action='store_true', help='Run unit and regression tests')
     args = ap.parse_args(argv)
@@ -1303,7 +1373,7 @@ def main(argv=None):
     rep = canonicalize(
         args.input, args.output,
         views_dir=args.views, nose=args.nose, up=args.up,
-        strip_inner=args.strip_inner_shell, report_path=args.report,
+        strip_inner=args.strip_inner_shell, min_faces=args.min_faces, report_path=args.report,
     )
     print(json.dumps(rep, indent=2))
 

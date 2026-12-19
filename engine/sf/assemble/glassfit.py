@@ -14,14 +14,25 @@ DIRECTIONS = unit(np.array([[.6, .8, 0], [-.6, .8, 0], [0, .3, -1], [0, .3, 1], 
 MIN_SUPPORT = 500
 
 
-def pane(points, normals, mm):
+def pane(points, normals, mm, direction=None):
     """Return indices, smooth normals and their affine field, or None for an unreliable fit."""
     if len(points) < MIN_SUPPORT or not np.isfinite(points).all() or not np.isfinite(normals).all():
         return None
     origin = np.median(points, axis=0)
     q = points.astype(np.float64) - origin
-    _, extent, axes = np.linalg.svd(q[::16], full_matrices=False)
-    if extent[1] * mm < 20 * np.sqrt(len(q[::16])) or extent[2] >= .4 * extent[1]:
+    # A small fraction of stray glass-masked pixels on the opposite mirror or a spoiler
+    # end-plate can sit >500 mm off the window plane and inflate the L2 SVD thickness ratio.
+    # Trim gross out-of-plane outliers along the group direction before computing the plane.
+    q_svd = q[::16]
+    in_plane_all = None
+    if direction is not None and len(q_svd) >= 32:
+        dir_vec = np.asarray(direction, dtype=np.float64)
+        proj_all = np.abs(q @ dir_vec) * mm < 250.0
+        if int(proj_all.sum()) * 2 >= len(q):
+            in_plane_all = proj_all
+            q_svd = q[in_plane_all][::16]
+    _, extent, axes = np.linalg.svd(q_svd, full_matrices=False)
+    if extent[1] * mm < 20 * np.sqrt(len(q_svd)) or extent[2] >= .4 * extent[1]:
         return None
     if axes[-1] @ normals.mean(0) < 0:
         axes[-1] *= -1
@@ -29,7 +40,8 @@ def pane(points, normals, mm):
     A = np.column_stack([x*x, y*y, x*y, x, y, np.ones(len(x))])
     # Exclude misregistered borders and dividers. Use fixed samples, so a rebuild
     # of an unchanged mesh has the same fit regardless of the worker count.
-    sample = use = np.arange(0, len(q), 8)
+    base_idx = np.flatnonzero(in_plane_all) if in_plane_all is not None else np.arange(len(q))
+    sample = use = base_idx[::8]
     for _ in range(4):
         co, _, rank, _ = np.linalg.lstsq(A[use], z[use], rcond=None)
         if rank < 6:
@@ -89,7 +101,7 @@ def fit(mesh, glass, tex, length_mm, surfaces):
     updated = 0
     for i in range(len(DIRECTIONS)):
         group = np.flatnonzero((label == i) & (facing[:, i] > .72))
-        target = pane(P[group], high[group], mm)
+        target = pane(P[group], high[group], mm, direction=DIRECTIONS[i])
         if target is None:
             continue
         indices, smooth, field = target
