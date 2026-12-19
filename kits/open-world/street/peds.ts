@@ -58,6 +58,8 @@ export interface PedColdState {
   detourSign?: number
   /** Up off the road, and not yet on their way: how they face, and since when they walk (seconds). */
   setsOff?: { yaw: number; since: number }
+  /** They lay in the road, and have not caught up with their route yet. */
+  behind?: boolean
 }
 
 export interface PedSpawnInit {
@@ -229,6 +231,7 @@ export class PedTable {
     c.avoidSign = undefined
     c.detourSign = undefined
     c.setsOff = undefined
+    c.behind = undefined
 
     return { handle: makePedHandle(slot, this.generation[slot]), slot }
   }

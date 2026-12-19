@@ -1836,17 +1836,23 @@ function reachOf(wm: CharacterAnimInstance['worldMats'], leg: readonly number[],
   return Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, x*x + z*z)))
 }
 
+/** Whether a shoe moved over by so much (model cells) stands on other ground than the body, a kerb. */
+const offLevel = (inst: CharacterAnimInstance, p: Person, ankle: number, toe: number, shiftX: number, shiftZ: number): boolean =>
+  !!p.footGround && Math.abs(sampleFootGround(inst.worldMats, ankle, toe, p.at[0], p.at[1], p.at[2],
+    Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ)) >= LEVEL_GROUND
+
 /** A shoe no longer held goes back to its stride by degrees: the toe lifts within a frame or two, up to 15 cm from there.
  * Before it is 9 cm up it swings as it was recorded. */
-function letGo(inst: CharacterAnimInstance, dt: number): void {
+function letGo(inst: CharacterAnimInstance, p: Person, dt: number): void {
   const rig = limbRigFor(inst.asset), isLeft = inst.heldToe === rig.toeL, leg = isLeft ? rig.legL : rig.legR
   const kept = Math.exp(-dt / LETS_GO), wm = inst.worldMats
   inst.heldX *= kept; inst.heldZ *= kept
   const f = leg ? leg[2] * 16 + 12 : 0, low = leg ? 1 - smoothstep01((wm[f+1] - (isLeft ? rig.ankleLY : rig.ankleRY)) / 0.9) : 0
   if (!leg || Math.hypot(inst.heldX, inst.heldZ) * low < 0.02) { inst.heldToe = -1; return }
   const h = leg[0] * 16 + 12, toX = wm[f] - wm[h] + inst.heldX * low, toZ = wm[f+2] - wm[h+2] + inst.heldZ * low
-  const reach = reachOf(wm, leg, toX, toZ)
-  fitLeg(inst, leg, wm[h] + toX * reach, wm[f+1], wm[h+2] + toZ * reach, 1)
+  const reach = reachOf(wm, leg, toX, toZ), x = wm[h] + toX * reach, z = wm[h+2] + toZ * reach
+  if (offLevel(inst, p, leg[2], inst.heldToe, x - wm[f], z - wm[f+2])) { inst.heldToe = -1; return }
+  fitLeg(inst, leg, x, wm[f+1], z, 1)
   forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
@@ -1907,14 +1913,13 @@ function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       const still = reachOf(wm, leg, ax + inst.heldX * kept, az + inst.heldZ * kept)
       shiftX = (ax + inst.heldX * kept) * still - ax; shiftZ = (az + inst.heldZ * kept) * still - az
     }
-    inst.heldToe = toe; inst.heldX = shiftX; inst.heldZ = shiftZ
   }
   // A turn can sweep the sole sideways onto a curb missed by the unmodified step.
-  if (p.footGround && Math.abs(sampleFootGround(wm, leg[2], toe, p.at[0], p.at[1], p.at[2],
-      Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ)) >= LEVEL_GROUND) {
+  if (offLevel(inst, p, leg[2], toe, shiftX, shiftZ)) {
     inst.turnToe = -1
     return
   }
+  if (!p.footMotion) { inst.heldToe = toe; inst.heldX = shiftX; inst.heldZ = shiftZ }
   fitLeg(inst, leg, wm[f] + shiftX, wm[f+1], wm[f+2] + shiftZ, 1)
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
 }
@@ -3464,7 +3469,7 @@ export function stepCharacterAnim(
     inst.pivotDrop = 0
   }
   if (inst.heldToe >= 0 && inst.turnToe !== inst.heldToe) {
-    if (!p.footMotion && !snapImmediate && !teleported && lodTier === 0 && inst.activeState === 'locomotion') letGo(inst, dt)
+    if (!p.footMotion && !snapImmediate && !teleported && lodTier === 0 && inst.activeState === 'locomotion') letGo(inst, p, dt)
     else inst.heldToe = -1
   }
   if (!override?.clip && !ragOn) {

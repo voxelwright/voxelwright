@@ -32,11 +32,17 @@ async function left({ car = null, boxes = flat, at: [along, across] = [0, 0], up
   assert.ok(feet[1] - up > PAD_Y - 90, 'there is a road under them')
   void live.onHitOrBlast(7, feet, blow, BONE.Chest, callbacks, { yaw })
   await Promise.resolve(); await Promise.resolve()
-  let met = !car
+  let rests = 0, met = !car
   for (; time < 100 + most && !rise.rises(7); time += DT) {
+    const [ox, oy, oz] = was?.pelvisPos ?? feet
     live.ingestPoses(lab.advance().poses, DT)
     was = live.poseFor(7) ?? was
-    met ||= was && was.pelvisPos[1] - ground(was.pelvisPos[0], 0, was.pelvisPos[2]) > 7 && time > 101
+    if (car && was) {
+      // At rest on it, and not on their way over it: hardly moving for a quarter of a second, over the road and within its sides.
+      const [hx, hy, hz] = was.pelvisPos, still = Math.hypot(hx - ox, hy - oy, hz - oz) / DT < 6
+      rests = still && carAt(hx, hy, hz, 0) && hy - ground(hx, 0, hz) > 7 ? rests + DT : 0
+      met ||= rests > 0.25
+    }
     rise.step()
     await Promise.resolve()
   }

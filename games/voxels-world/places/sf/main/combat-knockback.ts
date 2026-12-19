@@ -10,7 +10,7 @@ import type {
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
-import type { RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
+import { RAGDOLL_KNOCKDOWN_IMPULSE, type RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
 import type { CombatSpellsDeps, LimpEntry } from './combat-spells.ts'
 import { unitV, type V3 } from './combat-vec.ts'
 import type { FolkRise } from './folk-rise.ts'
@@ -73,22 +73,26 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
   }
 
   const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
-    const seed = p.seed, token = ++limpToken
-    folkRise.stop(seed)
-    const existing = limp.get(seed)
-    const poseNow = getRagdolls().poseFor(seed)
+    const seed = p.seed, existing = limp.get(seed), poseNow = getRagdolls().poseFor(seed)
+    const out = existing?.ko || getRagdolls().isKnockedOut(seed)
     // If a KO'd ragdoll sat unhit past `bodies/mod.rs::RAGDOLL_RETIRE` (30 s), drop its stale id so a follow-up shot respawns where it lies.
-    if (existing && existing.age >= 29) getRagdolls().forget(seed)
+    if (existing && existing.age >= 29) {
+      // A new one is made on its feet. One too weak to fell it would leave them standing.
+      if (out && poseNow && Math.hypot(...impulse) < RAGDOLL_KNOCKDOWN_IMPULSE) return
+      getRagdolls().forget(seed)
+    }
+    const token = ++limpToken
+    folkRise.stop(seed)
     const spawnAt: V3 = poseNow ? [poseNow.feetPos[0], poseNow.feetPos[1], poseNow.feetPos[2]] : [p.at[0], p.at[1], p.at[2]]
     const entry: LimpEntry = {
       age: 0,
-      ko: Boolean(opts?.ko || existing?.ko || getRagdolls().isKnockedOut(seed)),
+      ko: Boolean(opts?.ko || out),
       token,
       at: poseNow ? [poseNow.pelvisPos[0], poseNow.pelvisPos[1], poseNow.pelvisPos[2]] : [p.at[0], p.at[1] + 9, p.at[2]],
     }
     limp.set(seed, entry)
     const failed = () => { if (limp.get(seed)?.token === token && !getRagdolls().poseFor(seed)) limp.delete(seed) }
-    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
+    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, ...out && { ko: true, vocal: false }, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
       if (!done) { failed(); return }
       const cur = limp.get(seed)
       if (cur && getRagdolls().isKnockedOut(seed)) cur.ko = true

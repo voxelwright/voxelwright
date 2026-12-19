@@ -153,6 +153,7 @@ export interface PillarsLoopDeps {
   readonly water: Flowing
   readonly ragdolls: RagdollLiveController
   readonly limbs: RagdollMoverCallbacks
+  readonly limp: { has(seed: number): boolean }
   readonly folkSeen: ReadonlyMap<number, { readonly seed: number; readonly at: readonly [number, number, number]; readonly yaw?: number; readonly inCar?: boolean; readonly gettingUp?: unknown; readonly ragdollPose?: unknown }>
   readonly pose: { x: number; y: number; z: number; yaw: number; pitch: number }
   readonly tempo: { rate: number }
@@ -374,7 +375,7 @@ function skylinePlacementFromView(view: View): SkylineScreenPlacement {
 export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
   const {
     gpu, world, march, core, hud, staff, alive, moving, smoke, debris, water,
-    ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn, far,
+    ragdolls, limbs, limp, folkSeen, pose, tempo, query, phone, bayOn, far,
   } = deps
   const { device } = gpu
 
@@ -1632,7 +1633,7 @@ export function createPillarsLoop(deps: PillarsLoopDeps): PillarsLoop {
     const outerR = radius * 7 + 80
     let braced = 0
     for (const p of folkSeen.values()) {
-      if (!canBrace(p, ragdolls)) continue
+      if (!canBrace(p, ragdolls, limp)) continue
       if (braced >= 6) break
       const dist = Math.hypot(p.at[0] - at[0], p.at[1] + 9 - at[1], p.at[2] - at[2])
       if (dist <= innerR || dist > outerR) continue

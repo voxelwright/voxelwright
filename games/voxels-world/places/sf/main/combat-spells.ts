@@ -643,7 +643,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   const startPillars = () => (pillarsPromise ??= import('../../../../../engine/page/pillars-loop.ts').then(({ createPillarsLoop }) => {
     pillars = createPillarsLoop({
       gpu, world, march, core: core as never, hud: over, staff, alive, moving, smoke, debris, water,
-      ragdolls, limbs, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
+      ragdolls, limbs, limp, folkSeen, pose, tempo, query, phone, bayOn: BAY_ON, far, view,
       canvasSize: () => [canvas.width, canvas.height],
       getEars,
       getCarPlay,

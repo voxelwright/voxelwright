@@ -18,8 +18,8 @@ export function applyRuns(core, runs) {
 }
 
 // ── Shared Headless `street.ts` + Real `core.wasm` Driveway Harness ─────────
-/** `more`: further options of the street's own, given the core and the ground. */
-export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = [], makeCar, more }, fn) {
+/** `more`: further options of the street's own, given the core and the ground. `crowd`: false for a core that does not move crowds. */
+export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = [], makeCar, more, crowd = true }, fn) {
   const core = await freshCore()
   const fy = core.feet_at(cx, cz)
   if (wallRuns.length) {
@@ -64,7 +64,7 @@ export async function runDrivewaySim({ cx = 700, cz = 4070, walks, wallRuns = []
     const st = street({
       life: new URL('http://local/life/'),
       cars: new URL('http://local/cars/'),
-      land: core,
+      land: crowd ? core : { ...core, crowd_step: undefined },
       hour: () => 13,
       rain: () => 0,
       clock: () => clockSec,

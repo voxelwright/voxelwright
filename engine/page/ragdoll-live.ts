@@ -476,10 +476,11 @@ function emptyReflexState(): RagdollReflexState {
   }
 }
 
-/** Whether somebody braces against a blast that misses them. Not whoever is getting up, from the frame their ragdoll is
- * taken out of the world (they are still drawn as it lay): another would be made for them, and lie there once they stood. */
-export const canBrace = (p: Pick<Person, 'seed'> & { readonly [K in 'inCar' | 'gettingUp' | 'ragdollPose']?: unknown }, ragdolls: Pick<RagdollLiveController, 'poseFor'>): boolean =>
-  !p.inCar && !p.gettingUp && (!p.ragdollPose || Boolean(ragdolls.poseFor(p.seed)))
+/** Whether somebody braces against a blast that misses them. Not whoever is getting up, from the moment their ragdoll is
+ * taken out of the world: another would be made for them, and lie there once they stood. `limp` knows them before they are
+ * drawn so, as a blast may come between two pictures. */
+export const canBrace = (p: Pick<Person, 'seed'> & { readonly [K in 'inCar' | 'gettingUp' | 'ragdollPose']?: unknown }, ragdolls: Pick<RagdollLiveController, 'poseFor'>, limp: { has(seed: number): boolean }): boolean =>
+  !p.inCar && !p.gettingUp && (Boolean(ragdolls.poseFor(p.seed)) || !p.ragdollPose && !limp.has(p.seed))
 
 export class RagdollLiveController {
   private byNpc = new Map<number, Actor>()
@@ -796,7 +797,10 @@ export class RagdollLiveController {
   release(npcId: number): void {
     const actor = this.byNpc.get(npcId)
     this.forget(npcId)
-    if (actor?.ragdollId) actor.mover.ragdollRemove?.(actor.ragdollId)
+    if (!actor) return
+    if (actor.ragdollId) actor.mover.ragdollRemove?.(actor.ragdollId)
+    // Still being made, it goes as soon as it is there: nobody would know of it.
+    else void actor.spawn.then((id) => { if (id) actor.mover.ragdollRemove?.(id) }, () => {})
   }
 
   /** Pushes someone who lies there, by the hips (kg cells a second). It hurts nobody. */
