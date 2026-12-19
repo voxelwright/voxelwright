@@ -13,6 +13,7 @@ import { AUTO_STORE_STYLE, autoStoreHtml, autoStoreUi } from '../places/sf/auto-
 import { autoStoresFeature, rigYaw } from '../places/sf/features/auto-stores.ts'
 import { GARAGES, isMechanic } from '../places/sf/garages.ts'
 import { headingOf } from '../../../engine/page/homecoming.ts'
+import { isModelExpected } from '../../../engine/page/husk-residency.ts'
 import { createAtmosphere } from '../../../engine/page/main/atmosphere.ts'
 import { STARTING_MONEY, createWallet } from '../../../engine/page/money.ts'
 import { openSave } from '../../../engine/page/save.ts'
@@ -353,7 +354,9 @@ await check('showroom CSS hides world HUD overlays (#cues, #aim, #ask) and gives
   assert.match(body, /visibility:\s*hidden\s*!important/)
   assert.match(body, /pointer-events:\s*none\s*!important/)
   assert.match(AUTO_STORE_STYLE, /#auto-store\s+\.keys\s+\.vx-button\[aria-disabled="true"\]\s*\{[^}]*--_on:\s*var\(--vx-ink/)
+  assert.doesNotMatch(AUTO_STORE_STYLE, /#auto-store\s+\.keys\s+\.vx-button\[aria-disabled="true"\]\s*\{[^}]*color:\s*var\(--vx-hw-ink-dim/, 'disabled steel voxel button must keep dark ink, not pale hardware ink (#2061)')
   assert.doesNotMatch(AUTO_STORE_STYLE, /#auto-store\s+\[aria-disabled="true"\]\s*\{\s*opacity:\s*0\.6/)
+  assert.doesNotMatch(autoStoreHtml(), /class="[^"]*\bvx-hw-key\b[^"]*\bvx-button\b|class="[^"]*\bvx-button\b[^"]*\bvx-hw-key\b/, 'never stack dark-key .vx-hw-key onto cream .vx-button (renders white text on ivory keycap, #2061)')
 })
 await check('showroom UI toggles auto-store-open cleanly and preserves .vx-canvas inside Buy and Test Drive on label updates', () => {
   const makeEl = (tag) => {
@@ -545,9 +548,11 @@ await check('in the world: the keys and the car are held while the store is open
     await settle()
     assert.equal(autoStoresFeature.open, true)
     assert.equal(lit, true)
+    assert.equal(isModelExpected('saloon'), true, 'showroom model must wake HSK1 residency for LOD0 inspection (#2061)')
     for (let i = 0; i < 20; i++) shot.after(0.1)
     assert.notDeepEqual(eye.at, [1, 2, 3])
     card.testDrive()
+    assert.equal(isModelExpected('saloon'), false, 'closing the showroom releases the HSK1 residency hold (#2061)')
     assert.deepEqual(log, ['keys taken', 'held', 'keys back', 'let go', 'driving street saloon', 'adopted'])
     assert.deepEqual([autoStoresFeature.open, lit, shot, fov, eye.at], [false, false, null, 70, [1, 2, 3]])
     assert.equal(autoStoresFeature.markers().length, AUTO_STORES.length)

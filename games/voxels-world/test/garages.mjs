@@ -6,8 +6,10 @@
 //
 //   node test/garages.mjs
 import { FINISHES, SWATCHES, coatOf, colourHex, hexToHsl, hexToPaint, hslToHex, isRespray, nearestColour, normalizeHex, paintName, paintPicker, paintPickerHtml } from '../../../engine/page/paint.ts'
+import { carPaintOverrideFor } from '../../../engine/page/fleet-lod2.ts'
+import { carColors } from '../../../engine/page/summon.ts'
 import { parseSave } from '../../../engine/page/save.ts'
-import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, service, standing, toRoom, toWorld, wayIn } from '../places/sf/garages.ts'
+import { BAY_LEAST, GARAGES, DELIVERY_GARAGE, REPAIR_S, SPRAY_S, ARRIVE_S, WAY_OUT, bayEdit, bayEye, beforeDoor, fitBay, garageSites, inBay, isMechanic, mechanicAt, openGarages, outOf, previewHuskPaint, service, standing, toRoom, toWorld, wayIn } from '../places/sf/garages.ts'
 
 const failures = []
 const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
@@ -394,12 +396,55 @@ if (bay) {
     w.spray(); w.finish(); w.pick({ colour: '#000000', finish: null })
     check(w.phase === 'leaving' && w.picked === null, 'nothing on the card works once it is over')
   }
+  {
+    // Recovery or teleport moving the car clear of the bay (even sideways, vertically, or behind the rear wall) stops service cleanly (#2061).
+    for (const [label, offset] of [['behind the back wall', [0, 0, 500]], ['sideways clear of the shop', [400, 0, 0]], ['above the roof', [0, 500, 0]], ['out the front door', [-300, 0, 0]]]) {
+      const p = page(), w = service(p.n)
+      p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+      await run(w, ARRIVE_S + REPAIR_S + 0.3)
+      check(w.phase === 'paint' && p.held, `in paint before relocation (${label})`)
+      p.car.at = [s.x + offset[0], bay.fit.floorYCells + 6 + offset[1], s.z + offset[2]]
+      await run(w, 0.05)
+      check(w.phase === 'leaving' && !p.held, `relocating the car ${label} stops bay service and releases hold (phase=${w.phase}, held=${p.held})`)
+      await run(w, 0.05)
+      check(w.phase === 'idle', `and returns the garage to idle once clear of the room (${label}, phase=${w.phase})`)
+    }
+  }
 }
 
 {
   // The "parked nearby" notice names a resprayed car by the colour it wears (#752: a Teal coupe was called red).
   const named = SWATCHES.every(([name, c]) => paintName({ colour: colourHex(c), finish: 1 }) === name)
   check(named && paintName(null) === null && paintName({ colour: '', finish: null }) === null, 'a respray is named by its swatch (Teal, Signal red, …); none, or the factory colour, by none')
+}
+{
+  // Live HSK1 garage preview updates t.husk.paint for custom colour, finish-only, stock reset, and unsprayed rollback (#2061).
+  const teal = previewHuskPaint(undefined, 'suv', { colour: '#1f7f7a', finish: 1 })
+  const [tr, tg, tb] = hexToPaint('#1f7f7a')
+  check(!!teal && near(teal.color[0], tr) && near(teal.color[1], tg) && near(teal.color[2], tb) && teal.finish?.pearl === true, 'HSK1 custom colour + pearl finish live-previews on a factory car')
+  const finishOnly = previewHuskPaint(undefined, 'suv', { colour: '', finish: 2 })
+  check(!!finishOnly && finishOnly.color[0] > 0.25 && finishOnly.color[0] < 0.4 && finishOnly.finish?.roughness === 0.48, 'HSK1 finish-only preview preserves the model factory colour so satin/matte shows live')
+  check(previewHuskPaint(undefined, 'suv', null) === undefined, 'rolling back an unresprayed factory car restores stock undefined paint')
+  const variant = { color: [0.12, 0.24, 0.65], refLuminance: 0.22 }
+  const varFinish = previewHuskPaint(variant, 'saloon', { colour: '', finish: 10 }, false)
+  check(!!varFinish && varFinish.color === variant.color && varFinish.refLuminance === 0.22 && varFinish.finish?.roughness === 0.82, 'HSK1 finish-only preview preserves a street paint variant colour and refLuminance')
+  check(previewHuskPaint(variant, 'saloon', null, false) === variant, 'rolling back an unresprayed street variant restores its variant paint')
+  check(previewHuskPaint(teal, 'suv', null, true) === undefined, 'picking Stock on an already-resprayed car clears back to factory paint live')
+  const rolledBack = previewHuskPaint(teal, 'suv', { colour: '#1f7f7a', finish: 1 }, true)
+  check(!!rolledBack && near(rolledBack.color[0], tr) && rolledBack.finish?.pearl === true, 'driving out without spraying restores the prior committed respray coat')
+  // Coated street cars (like the intro black K3) and Valet-coloured summons must match the colour Spray commits for Stock and finish-only (#2061).
+  const blackCoat = 12 | (1 << 8)
+  const expectedBlack = carPaintOverrideFor({ body: { palette: [blackCoat], roles: ['paint'] } }, -1).color
+  const coatedStock = previewHuskPaint(teal, 'suv', null, true, blackCoat)
+  check(!!coatedStock && near(coatedStock.color[0], expectedBlack[0]) && near(coatedStock.color[1], expectedBlack[1]) && near(coatedStock.color[2], expectedBlack[2]) && !coatedStock.finish, 'picking Stock on a resprayed coated car previews its street coat colour, not silver factory')
+  const coatedSatin = previewHuskPaint(teal, 'suv', { colour: '', finish: 2 }, true, blackCoat)
+  check(!!coatedSatin && near(coatedSatin.color[0], expectedBlack[0]) && coatedSatin.finish?.roughness === 0.48, 'finish-only preview on a resprayed coated car keeps its street coat colour')
+  const greenCoat = 12 | (carColors.Green << 8)
+  const expectedGreen = carPaintOverrideFor({ body: { palette: [greenCoat], roles: ['paint'] } }, -1).color
+  const valetStock = previewHuskPaint(teal, 'coupe', null, true, greenCoat)
+  check(!!valetStock && near(valetStock.color[0], expectedGreen[0]) && near(valetStock.color[1], expectedGreen[1]) && near(valetStock.color[2], expectedGreen[2]), 'picking Stock on a resprayed green Valet coupe previews green, not factory red')
+  const valetSatin = previewHuskPaint(teal, 'coupe', { colour: '', finish: 2 }, true, greenCoat)
+  check(!!valetSatin && near(valetSatin.color[1], expectedGreen[1]) && valetSatin.finish?.roughness === 0.48, 'finish-only preview on a resprayed green Valet coupe keeps green')
 }
 {
   // The mechanic is hidden for now (owner, 2026-12-05): the garage works with no one in the bay.

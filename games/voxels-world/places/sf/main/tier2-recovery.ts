@@ -206,8 +206,12 @@ export function wireTier2Recovery(deps: {
         !mapNav.visiting && !getPlayFeat()?.interiors?.active,
       racing: racingNow,
       localRecovery: !far,
-      promptAllowed: () => !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
-        !localUi.playedHud?.choosing && !localUi.playedHud?.quickMenuOpen && !getPlayFeat()?.phone?.open,
+      promptAllowed: () => {
+        const gPhase = getPlayFeat()?.garages?.phase ?? 'idle'
+        return !frameLoop.isMenuPaused() && !mapNav.mapSys?.open && !over.line.open &&
+          !localUi.playedHud?.choosing && !localUi.playedHud?.quickMenuOpen && !getPlayFeat()?.phone?.open &&
+          !getPlayFeat()?.autoStores?.open && (gPhase === 'idle' || gPhase === 'leaving')
+      },
       outcomePending: policeOutcome,
       occupied(x, y, z, radius, ignore) {
         for (const thing of alive.things) {

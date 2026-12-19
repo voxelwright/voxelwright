@@ -67,7 +67,7 @@ const harness = ({ road = 15.6, walls = () => false, world = null, body = () => 
     piece: (id) => pieces.get(id),
     reported: piece => reports.get(piece),
     look: (kinds, size) => { looks.push(kinds); return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { id: 0, cells: 1, low: [0, 0, 0], size: [...size], com: [0, 0, 0], faces: new Uint32Array(0) }, destroy() {} } },
-    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: (mode) => { modes.push(mode); return () => {} }, live: () => true, top: 'moving', locked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
+    input: { held: () => false, turn: () => [0, 0], stick: [0, 0], push: (mode) => { modes.push(mode); return () => {} }, live: () => true, top: 'moving', locked: false, movementBlocked: false, always() {}, use() {}, hold() {}, thumb: null, stickSide: 'left' },
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice(text) { notices.push(text) } },
     pose,
     ground: () => road,
@@ -85,7 +85,7 @@ const harness = ({ road = 15.6, walls = () => false, world = null, body = () => 
     await new Promise((r) => setTimeout(r, 20))
     return thing
   }
-  return { alive, pieces, reports, looks, notices, pose, spawn, sent, modes }
+  return { alive, pieces, reports, looks, notices, pose, spawn, sent, modes, input: opts.input }
 }
 
 const road = 15.6, x0 = 760, z0 = 4074, low = (y = road * M) => [x0, y, z0]
@@ -619,6 +619,21 @@ console.log('13. a vehicle is in reach by its body, not its middle of mass')
   h.pose.yaw = alongX ? -Math.PI / 2 : 0
   h.alive.frame(1 / 60)
   check(h.alive.near === thing, `18 cells from its far end it can be got into (near: ${h.alive.near ? 'yes' : 'no'})`)
+}
+
+// 14. A car held by a garage bay or Auto Store keeps its handbrake clamped even while player movement is blocked (#2061).
+console.log('14. race.hold keeps the handbrake on while movementBlocked is active')
+{
+  const h = harness()
+  const making = makeAwdCar(low())
+  const thing = await h.spawn(making, making.size.map((v) => v / 2), [x0 + 10, road * M + 6, z0 + 5])
+  h.alive.mount(thing)
+  h.alive.race.hold = true
+  h.input.movementBlocked = true
+  h.sent.length = 0
+  h.alive.frame(1 / 60)
+  const drive = h.sent.findLast((ask) => ask.drive)?.drive
+  check(drive?.go === 0 && drive?.turn === 0 && drive?.rise === 1, `held + movementBlocked sends handbrake rise=1 with zero gas/steer (got ${JSON.stringify(drive)})`)
 }
 
 if (failures.length) {

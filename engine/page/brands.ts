@@ -20,7 +20,7 @@ const brands = new Map<string, CarBrand>(BRAND_IDS.map((id) => [id, {
 
 const fleetAliases: ReadonlyMap<string, BrandId> = new Map([
   ['saloon', 'marconi'], ['polygon', 'marconi'], ['suv', 'richter'], ['patrol', 'caliber'],
-  ['pious', 'kensho'], ['furia', 'toro'], ['paymo', 'jager'],
+  ['pious', 'kensho'], ['rove', 'kensho'], ['furia', 'toro'], ['paymo', 'jager'],
 ])
 
 /** Maps fleet, Valet and vehicle library ids to their shipped emblems. */

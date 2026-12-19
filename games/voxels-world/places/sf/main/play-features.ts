@@ -27,6 +27,7 @@ import type { FreeRoam } from '../free-roam.ts'
 import type { beforeDoor } from '../garages.ts'
 import type { Hands } from '../../../../../engine/page/hands.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
+import type { HuskPaintOverride } from '../../../../../engine/page/husk-materials.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { InteriorSystem } from '../../../../../engine/page/interiors.ts'
 import type { IntroFeature } from '../features/intro.ts'
@@ -55,7 +56,7 @@ import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { SocialCandidate, SocialController } from '../../../../../engine/page/social.ts'
 import type { hearing as rawHearingFn } from '../../../../../engine/page/sound/world.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
-import type { CarChoice, CarSummon, Remade } from '../../../../../engine/page/summon.ts'
+import { carColors, type CarChoice, type CarSummon, type Remade } from '../../../../../engine/page/summon.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 import { fleetModels } from '../../../../../engine/page/valet-models.ts'
 import type { WalkInManager, WalkInPlacement } from '../../../../../engine/page/walkin-interiors.ts'
@@ -388,6 +389,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       engaged: () => first?.engaged ?? true,
       driving: () => Boolean(alive.riding && (alive.riding.controls ?? 'drive') === 'drive'),
       blocked: () => Boolean(document.documentElement.classList.contains('mack-scene') ||
+        storesFeat?.open || (garagesFeat && garagesFeat.phase !== 'idle' && garagesFeat.phase !== 'leaving') ||
         (intro?.scene && garagesFeat && garagesFeat.phase !== 'idle') || deps.getMapSys()?.open ||
         deps.getPlayedHud()?.choosing || deps.getPlayedHud()?.quickMenuOpen || over.line.open || document.documentElement.classList.contains('drawer')),
       sound: () => deps.getEars()?.voice ?? null,
@@ -683,8 +685,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
     }
     phoneOs.registerApp(del.phoneApp())
     if (!stageWorkbench && query.get('people') !== '0') folk.from.push(observeNpcFolk(deliveryCtrl.folk))
-    if (garagesFeatMod && !far && garagesOpen.length) {
+    if (garagesFeatMod && garagesMod && !far && garagesOpen.length) {
       const previewOrig = new WeakMap<object, { tint: readonly [number, number, number, number] | undefined; paintMaterialId: number | undefined }>()
+      const previewHuskOrig = new WeakMap<Thing, { paint: HuskPaintOverride | null | undefined; hadRespray: boolean; baseCoat: number | undefined }>()
       const g = features.registerAndStart(garagesFeatMod.garagesFeature, {
         input: controls,
         land: { ground_at: core.ground_at, top_at: core.top_at, world_kind: core.world_kind, feet_at: BAY_ON ? core.feet_at : undefined },
@@ -709,6 +712,19 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         },
         paint: (t) => { const k = carKindOf(t); return k.from === 'other' ? null : k.respray ?? null },
         preview: (t, paint) => {
+          if (t.husk) {
+            if (!previewHuskOrig.has(t)) {
+              const k = carKindOf(t)
+              const baseCoat = k.from === 'street'
+                ? k.coat
+                : k.from === 'summon' && Object.hasOwn(carColors, k.color)
+                  ? (12 | (carColors[k.color as keyof typeof carColors] << 8))
+                  : undefined
+              previewHuskOrig.set(t, { paint: t.husk.paint, hadRespray: k.from !== 'other' && !!k.respray, baseCoat })
+            }
+            const orig = previewHuskOrig.get(t)!
+            t.husk = { ...t.husk, paint: garagesMod.previewHuskPaint(orig.paint, t.husk.id, paint, orig.hadRespray, orig.baseCoat) }
+          }
           const hero = alive.pieces(t).worn[0]?.hero as { tint?: readonly [number, number, number, number]; paintMaterialId?: number } | undefined
           if (!hero) return
           if (!previewOrig.has(hero)) previewOrig.set(hero, { tint: hero.tint, paintMaterialId: hero.paintMaterialId })
@@ -769,8 +785,9 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (policeFeat && policeFeat.stars > 0) return 'The Auto Store won’t open its doors with the police after you.'
           if (racing && racing.state !== 'idle') return 'The Auto Store opens after the race.'
           if (inIntro()) return 'Finish the garage delivery first.'
+          if (deliveryCtrl.northBeach?.active) return 'Finish the pizza delivery first.'
           if (garagesFeat && garagesFeat.phase !== 'idle') return 'The Auto Store opens once the garage is done.'
-          if (interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
+          if (phoneOs?.open || walkInSys?.inside || interiorSys?.active || deps.getPodiumActive() || deps.recoveryBusy() || deps.getResetInProgress()) return 'The Auto Store is closed for a moment.'
           return null
         },
         riding: () => alive.riding,
@@ -834,7 +851,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
                 speed: ((alive.telemetry?.kmh ?? 0) / 3.6) * M,
                 driving: true,
                 vehicleKey: `${r.id}:${paintTag}`,
-                indoors: false,
+                // Keep officers from shooting or busting a player held still inside a garage bay mid-respray (#2061).
+                indoors: Boolean(garagesFeat && garagesFeat.phase !== 'idle' && garagesFeat.phase !== 'leaving'),
               }
             }
           }

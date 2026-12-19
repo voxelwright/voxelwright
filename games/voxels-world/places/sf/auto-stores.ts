@@ -48,12 +48,17 @@ export const STORE_CARS = [
   { model: 'kart', name: 'Racing kart', price: 600 },
   { model: 'pious', name: fleetModels.pious, price: 900 },
   { model: 'saloon', name: fleetModels.saloon, price: 1200 },
+  { model: 'rove', name: fleetModels.rove, price: 1600 },
   { model: 'coupe', name: 'Sports coupe', price: 1800 },
   { model: 'polygon', name: fleetModels.polygon, price: 2200 },
   { model: 'suv', name: fleetModels.suv, price: 2600 },
+  { model: 'caliber_hawk', name: fleetModels.caliber_hawk, price: 3200 },
+  { model: 'hoshi_wrt', name: fleetModels.hoshi_wrt, price: 4800 },
+  { model: 'valor_duelist', name: fleetModels.valor_duelist, price: 5600 },
   { model: 'adler', name: fleetModels.adler, price: 6500 },
   { model: 'steiner', name: fleetModels.steiner, price: 8000 },
   { model: 'furia', name: fleetModels.furia, price: 12000 },
+  { model: 'toro_furia_60', name: fleetModels.toro_furia_60, price: 15000 },
 ] as const
 export type StoreModel = (typeof STORE_CARS)[number]['model']
 export const storeCar = (model: string) => STORE_CARS.find((c) => c.model === model) ?? null

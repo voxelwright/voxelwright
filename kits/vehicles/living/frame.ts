@@ -243,12 +243,12 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         axes.turn = Math.max(-1, Math.min(1, axes.turn + stick[0]))
         axes.rise = Math.max(-1, Math.min(1, axes.rise + ls.held.rise))
       }
+      if (blocked) axes.go = axes.turn = axes.rise = 0
       if (isDrive) {
         axes.turn = curveSteer(axes.turn, ls.tune.steerCurve)
         axes.rise = driftRise(axes.rise, axes.turn, axes.go, ls.telemetryNow?.kmh ?? 0, ls.tune.driftBias)
         if (ls.race.hold) { axes.go = 0; axes.rise = 1 }
       }
-      if (blocked) axes.go = axes.turn = axes.rise = 0
       const asked = blocked ? undefined : ls.once
       ls.once = undefined
       if (asked === 'leave' || ls.leaving !== null) {
