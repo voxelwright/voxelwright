@@ -787,8 +787,6 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
 
     vis_score = np.where(vis, dots, -10.0)
     max_vis_dot = np.where(vis, dots, -1.0).max(axis=1)
-    flat_hood_top = (fn[:, 1] > 0.55) & (fc_q[:, 0] > 0.08) & (dots[:, 2] < 0.30)
-    vis_score[:, 2] -= np.where(flat_hood_top, 0.40, 0.0)
 
     any_vis = vis.any(axis=1)
     face_view = np.full(n_faces, 4, dtype=np.int64)
@@ -829,7 +827,7 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
             side_choice = np.where(fc_q[r_idx, 2] <= 0, 0, 1)
             end_dom = np.abs(fn[r_idx, 0]) > np.maximum(np.abs(fn[r_idx, 2]), 0.45)
             end_choice = np.where(fn[r_idx, 0] >= 0, 2, 3)
-            face_view[r_idx] = np.where(end_dom & ~flat_hood_top[r_idx], end_choice, side_choice)
+            face_view[r_idx] = np.where(end_dom, end_choice, side_choice)
 
     # Precompute halo-stripped EDT fills and silhouette top rows for all 4 views before building panel 5.
     filled_views = {}
@@ -869,10 +867,46 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
     # exterior surfaces avoid ceiling glare and intake bleed without overwriting raked cabin glass
     # (windshield / rear window, which are well-conditioned in front/rear views) or cross-bleeding
     # two-tone roofs onto lower fenders.
-    cabin_slope = (fc_q[:, 1] > 0.12) & (
-        (vis[:, 2] & (dots[:, 2] >= 0.25)) | (vis[:, 3] & (dots[:, 3] >= 0.22))
-    )
-    flat_top = sky_open_all & (fn[:, 1] > 0.70) & (max_vis_dot < 0.62) & ~cabin_slope
+    # Protect raked front windshields (including low-cowl / tall-roof-pod cars where the base sits
+    # around y_q=0.08) and shallow fastback rear windows inside the cabin greenhouse from top-tile
+    # overwrite so cabin glass stays on well-conditioned front/rear views.
+    front_glass_zone = (fc_q[:, 1] > 0.06) & (fc_q[:, 0] < 0.24) & vis[:, 2] & (dots[:, 2] >= 0.20)
+    rear_glass_zone = (fc_q[:, 1] > 0.08) & (fc_q[:, 0] > -0.36) & (fc_q[:, 0] < 0.0) & vis[:, 3] & (dots[:, 3] >= 0.16)
+    cabin_slope = front_glass_zone | rear_glass_zone
+    # Keep lower bumper/grille/headlamp/diffuser horizontal shelves (y_q <= -0.01) on their facing
+    # end views so panel 5 body paint never bleeds into headlamp lenses or lower grille bezels.
+    top_deck_elig = sky_open_all & (fc_q[:, 1] > -0.01) & ~cabin_slope
+    flat_top = top_deck_elig & (fn[:, 1] > 0.70) & (max_vis_dot < 0.62)
+    # Close isolated upward-crest glare islands (where raw mesh noise dips fn.y slightly below 0.70
+    # inside a surrounding panel-5 hood/fender deck) by majority-filling edge-adjacent faces that
+    # remain sky-open upward surfaces above the lower-trim floor.
+    if flat_top.any():
+        grow_elig = top_deck_elig & (fn[:, 1] > 0.52)
+        e01 = np.sort(idx[:, [0, 1]], axis=1)
+        e12 = np.sort(idx[:, [1, 2]], axis=1)
+        e20 = np.sort(idx[:, [2, 0]], axis=1)
+        all_e = np.vstack([e01, e12, e20])
+        f_of_e = np.tile(np.arange(n_faces, dtype=np.int64), 3)
+        ek = all_e[:, 0].astype(np.int64) * len(pos) + all_e[:, 1].astype(np.int64)
+        ord_e = np.argsort(ek)
+        ek_s, fe_s = ek[ord_e], f_of_e[ord_e]
+        same = ek_s[1:] == ek_s[:-1]
+        # Skip non-manifold triples if any by keeping pure pairs (same & not adjacent same)
+        pair_m = same.copy()
+        if len(pair_m) > 1:
+            dup3 = same[:-1] & same[1:]
+            pair_m[:-1][dup3] = False
+            pair_m[1:][dup3] = False
+        fa = fe_s[:-1][pair_m]
+        fb = fe_s[1:][pair_m]
+        for _ in range(6):
+            cnt = np.zeros(n_faces, dtype=np.int8)
+            np.add.at(cnt, fa, flat_top[fb].astype(np.int8))
+            np.add.at(cnt, fb, flat_top[fa].astype(np.int8))
+            add = (~flat_top) & grow_elig & (cnt >= 2)
+            if not add.any():
+                break
+            flat_top[add] = True
     side_dot = np.maximum(np.where(vis[:, 0], dots[:, 0], -1.0), np.where(vis[:, 1], dots[:, 1], -1.0))
     outer_fender = (
         (side_dot >= 0.65)
@@ -959,10 +993,8 @@ def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
         top_upper_im = _build_top_layer(roof_rail, clamp_band=True)
         upper_roof_zone = (fc_q[:, 1] > 0.30) & (fc_q[:, 0] > -0.32) & (fc_q[:, 0] < 0.22)
         if top_lower_im is not None:
-            face_view[flat_top] = 5
-            if top_upper_im is not None:
-                face_view[flat_top & upper_roof_zone] = 6
-        elif top_upper_im is not None:
+            face_view[flat_top & ~upper_roof_zone] = 5
+        if top_upper_im is not None:
             face_view[flat_top & upper_roof_zone] = 6
 
     if report_out is not None:
@@ -1720,12 +1752,12 @@ def selftest():
         )
         print(f'  ok   canonical_import crevice-threshold: max=4 kept {int(keep_hi.sum())}/{len(f_p_arr)}, max=3 kept {int(keep_lo.sum())}/{len(f_p_arr)}')
 
-        # 11. Grazing hood/roof top-tile projection + two-tone roof + raked windshield preservation:
-        #     Build a closed sedan profile (flat hood y=0.85, 29°-raked windshield from x=1.05..0.15
-        #     with fn.y=0.87 > 0.72 & fn.x=0.48 < 0.55, flat roof y=1.35, and flat rear deck y=0.90).
-        #     Verify: (a) flat hood stays vibrant blue from beltline fenders (not front.png dark grey),
-        #     (b) flat roof stays dark from two-tone black roof rails (not blended with blue doors),
-        #     (c) raked windshield keeps front.png dark glass (not overwritten by panel 5 blue).
+        # 11. Grazing hood/roof top-tile projection + two-tone roof + low-cowl windshield + shallow fastback
+        #     preservation + narrow-roof fallback:
+        #     Build a closed sedan/fastback profile (flat hood y=0.76, low-cowl windshield starting at y_q=0.075
+        #     with fn.y=0.87 > 0.70 & fn.x=0.48 < 0.62, flat roof y=1.35, and shallow ~11° fastback rear glass
+        #     with fn.x=-0.19). Verify exact panel UV membership + colors for every surface, plus verify that a
+        #     narrow roof with <8 roof_rail seeds keeps its original side projection instead of receiving panel 5.
         vdir_top = td / 'views_top'
         vdir_top.mkdir()
         for nm in ('left', 'right'):
@@ -1737,47 +1769,48 @@ def selftest():
         for nm in ('front', 'rear'):
             im_e = np.full((256, 512, 3), 128, dtype=np.uint8)
             im_e[60:200, 120:392] = (40, 95, 195)
+            # Distinct dark glass colors on front (green-tinted) and rear (purple-tinted) so assertions
+            # prove front/rear panel membership rather than accepting dark roof/charcoal fallback.
             if nm == 'front':
-                # Dark grey windshield + black scoop mouth on upper/mid front view
-                im_e[60:140, 120:392] = (55, 62, 65)
+                im_e[60:155, 120:392] = (52, 74, 62)
+            else:
+                im_e[60:140, 120:392] = (72, 54, 78)
             Image.fromarray(im_e).save(vdir_top / f'{nm}.png')
-        # Closed extruded sedan profile in X-Y with symmetric Z half-widths (tapered greenhouse).
-        # Profile stations from rear to front: (x, y_top, z_half_top)
+        def _build_profile_mesh(stations):
+            sv, sf = [], []
+            for sx, sy, sz in stations:
+                sv.append([sx, 0.0, -0.95])
+                sv.append([sx, 0.0,  0.95])
+                sv.append([sx, min(0.72, sy - 0.05), -0.95])
+                sv.append([sx, min(0.72, sy - 0.05),  0.95])
+                sv.append([sx, sy, -sz])
+                sv.append([sx, sy,  sz])
+            def _q(a, b, c, d):
+                sf.extend([[a, b, c], [a, c, d]])
+            for k in range(len(stations) - 1):
+                o0, o1 = k * 6, (k + 1) * 6
+                _q(o0 + 0, o1 + 0, o1 + 1, o0 + 1)  # bottom (-Y)
+                _q(o0 + 0, o0 + 2, o1 + 2, o1 + 0)  # lower left (-Z)
+                _q(o0 + 2, o0 + 4, o1 + 4, o1 + 2)  # upper left (-Z)
+                _q(o0 + 1, o1 + 1, o1 + 3, o0 + 3)  # lower right (+Z)
+                _q(o0 + 3, o1 + 3, o1 + 5, o0 + 5)  # upper right (+Z)
+                _q(o0 + 4, o0 + 5, o1 + 5, o1 + 4)  # top (+Y)
+            _q(0, 1, 3, 2)
+            _q(2, 3, 5, 4)
+            e = (len(stations) - 1) * 6
+            _q(e + 0, e + 2, e + 3, e + 1)
+            _q(e + 2, e + 4, e + 5, e + 3)
+            return subdivide_midpoint(*subdivide_midpoint(np.array(sv, dtype=np.float64), np.array(sf, dtype=np.int64)))
+
         stations = [
             (-2.2, 0.90, 0.86),  # 0 rear trunk corner
-            (-1.4, 0.92, 0.86),  # 1 trunk/rear-glass base
-            (-0.9, 1.35, 0.68),  # 2 roof rear
+            (-1.5, 1.15, 0.82),  # 1 shallow fastback base (slope ~11 deg from -0.5.. -1.5: fn.x~-0.19, fn.y~0.98)
+            (-0.5, 1.35, 0.68),  # 2 roof rear
             ( 0.15, 1.35, 0.68), # 3 roof front
-            ( 1.05, 0.85, 0.86), # 4 windshield base / cowl (slope ~29 deg: fn.y=0.87, fn.x=0.48)
-            ( 2.2, 0.78, 0.86),  # 5 front hood nose
+            ( 1.05, 0.76, 0.86), # 4 low-cowl windshield base (y_q=0.063 -> mid-lower glass around y_q=0.08..0.11)
+            ( 2.2, 0.72, 0.86),  # 5 front hood nose
         ]
-        sv, sf = [], []
-        # Bottom ring (6 left, 6 right) at y=0, z=±0.95; mid-belt ring at y=0.72, z=±0.95; top ring from stations.
-        for sx, sy, sz in stations:
-            sv.append([sx, 0.0, -0.95])
-            sv.append([sx, 0.0,  0.95])
-            sv.append([sx, min(0.72, sy - 0.05), -0.95])
-            sv.append([sx, min(0.72, sy - 0.05),  0.95])
-            sv.append([sx, sy, -sz])
-            sv.append([sx, sy,  sz])
-        def _q(a, b, c, d):
-            sf.extend([[a, b, c], [a, c, d]])
-        for k in range(len(stations) - 1):
-            o0, o1 = k * 6, (k + 1) * 6
-            _q(o0 + 0, o1 + 0, o1 + 1, o0 + 1)  # bottom (-Y)
-            _q(o0 + 0, o0 + 2, o1 + 2, o1 + 0)  # lower left (-Z)
-            _q(o0 + 2, o0 + 4, o1 + 4, o1 + 2)  # upper left (-Z)
-            _q(o0 + 1, o1 + 1, o1 + 3, o0 + 3)  # lower right (+Z)
-            _q(o0 + 3, o1 + 3, o1 + 5, o0 + 5)  # upper right (+Z)
-            _q(o0 + 4, o0 + 5, o1 + 5, o1 + 4)  # top (+Y)
-        # Rear cap (-X) at station 0
-        _q(0, 1, 3, 2)
-        _q(2, 3, 5, 4)
-        # Front cap (+X) at last station
-        e = (len(stations) - 1) * 6
-        _q(e + 0, e + 2, e + 3, e + 1)
-        _q(e + 2, e + 4, e + 5, e + 3)
-        v_top, f_top = subdivide_midpoint(*subdivide_midpoint(np.array(sv, dtype=np.float64), np.array(sf, dtype=np.int64)))
+        v_top, f_top = _build_profile_mesh(stations)
         n_top = compute_vertex_normals(v_top, f_top)
         top_rep = {}
         p_t, n_t, uv_t, idx_t, png_t = project_four_views(v_top, n_top, f_top, vdir_top, report_out=top_rep)
@@ -1785,30 +1818,76 @@ def selftest():
         assert top_rep['top_lower_faces'] >= 32 and top_rep['top_roof_faces'] >= 16, f'expected flat_top faces on panel 5/6, got {top_rep}'
         lo_t, hi_t = p_t.min(axis=0), p_t.max(axis=0)
         qt = (p_t - lo_t) / np.maximum(hi_t - lo_t, 1e-6) - 0.5
-        # Flat bonnet top (x > 0.28, y upward): must project vibrant blue from beltline fenders, NOT grey from front.png!
+        # (a) Flat bonnet top: must land on panel 5 (u < 0.5, v in [896/1024, 1008/1024)) and stay vibrant blue.
         hood_v = (qt[:, 0] > 0.28) & (qt[:, 0] < 0.46) & (n_t[:, 1] > 0.85)
         assert hood_v.any()
+        assert float(((uv_t[hood_v, 0] < 0.5) & (uv_t[hood_v, 1] >= 896.0 / 1024.0) & (uv_t[hood_v, 1] < 1008.0 / 1024.0)).mean()) > 0.9
         hx = np.clip((uv_t[hood_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
         hy = np.clip((uv_t[hood_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
         hood_rgb = np.median(img_t[hy, hx], axis=0)
         assert float(hood_rgb[2] - hood_rgb[0]) > 60.0, f'hood bled front-view grey instead of blue: {hood_rgb.tolist()}'
-        # Flat roof top over black roof rails (-0.18 < x < 0.02, y > 0.40): must stay dark (two-tone preserved)!
-        roof_v = (qt[:, 0] > -0.18) & (qt[:, 0] < 0.02) & (qt[:, 1] > 0.40) & (n_t[:, 1] > 0.85)
+        # (b) Flat roof top over black roof rails: must land on panel 6 (u >= 0.5, v in [896/1024, 1008/1024)) and stay dark.
+        roof_v = (qt[:, 0] > -0.09) & (qt[:, 0] < 0.01) & (np.abs(qt[:, 2]) < 0.30) & (qt[:, 1] > 0.45) & (n_t[:, 1] > 0.90)
         assert roof_v.any()
+        assert float(((uv_t[roof_v, 0] >= 0.5) & (uv_t[roof_v, 1] >= 896.0 / 1024.0) & (uv_t[roof_v, 1] < 1008.0 / 1024.0)).mean()) > 0.9
         rx = np.clip((uv_t[roof_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
         ry = np.clip((uv_t[roof_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
         roof_rgb = np.median(img_t[ry, rx], axis=0)
         assert float(roof_rgb.max()) < 90.0, f'two-tone black roof lost dark rail colour: {roof_rgb.tolist()}'
-        # Shallowly raked windshield (x in [0.06, 0.22], y > 0.16, fn.x >= 0.35, fn.y > 0.72): must keep front.png dark glass!
-        ws_v = (qt[:, 0] > 0.06) & (qt[:, 0] < 0.22) & (qt[:, 1] > 0.16) & (qt[:, 1] < 0.45) & (n_t[:, 0] >= 0.35) & (n_t[:, 1] > 0.72)
-        assert ws_v.any(), 'sedan fixture must contain shallowly raked windshield vertices'
+        # (c) Low-cowl windshield (including y_q in [0.08, 0.14]): must stay on front panel (u < 0.5, v in [448/1024, 896/1024)).
+        ws_v = (qt[:, 0] > 0.06) & (qt[:, 0] < 0.22) & (np.abs(qt[:, 2]) < 0.30) & (qt[:, 1] > 0.07) & (qt[:, 1] < 0.45) & (n_t[:, 0] >= 0.35) & (n_t[:, 1] > 0.70)
+        assert ws_v.any(), 'fixture must contain low-cowl raked windshield vertices'
+        assert float(((uv_t[ws_v, 0] < 0.5) & (uv_t[ws_v, 1] >= 448.0 / 1024.0) & (uv_t[ws_v, 1] < 896.0 / 1024.0)).mean()) > 0.95, (
+            'low-cowl windshield must stay mapped to the front view panel'
+        )
         wx = np.clip((uv_t[ws_v, 0] * img_t.shape[1]).astype(int), 0, img_t.shape[1] - 1)
         wy = np.clip((uv_t[ws_v, 1] * img_t.shape[0]).astype(int), 0, img_t.shape[0] - 1)
         ws_rgb = np.median(img_t[wy, wx], axis=0)
-        assert float(ws_rgb[2] - ws_rgb[0]) < 30.0 and float(ws_rgb.max()) < 100.0, (
-            f'raked windshield was overwritten by body paint instead of front glass: {ws_rgb.tolist()}'
+        assert float(ws_rgb[1]) > float(ws_rgb[0]) + 10.0, f'windshield did not sample front glass tile: {ws_rgb.tolist()}'
+        # (d) Shallow fastback rear glass (fn.x ~ -0.19): must stay on rear panel (u >= 0.5, v in [448/1024, 896/1024)).
+        fb_v = (qt[:, 0] > -0.32) & (qt[:, 0] < -0.14) & (np.abs(qt[:, 2]) < 0.30) & (qt[:, 1] > 0.30) & (n_t[:, 0] <= -0.16) & (n_t[:, 1] > 0.70)
+        assert fb_v.any(), 'fixture must contain shallow fastback rear glass vertices'
+        assert float(((uv_t[fb_v, 0] >= 0.5) & (uv_t[fb_v, 1] >= 448.0 / 1024.0) & (uv_t[fb_v, 1] < 896.0 / 1024.0)).mean()) > 0.95, (
+            'shallow fastback rear glass must stay mapped to the rear view panel'
         )
-        print(f'  ok   canonical_import top-tile: hood RGB {hood_rgb.astype(int).tolist()} (blue), two-tone roof RGB {roof_rgb.astype(int).tolist()} (dark), windshield RGB {ws_rgb.astype(int).tolist()} (glass), top_faces={top_rep["top_propagated_faces"]}')
+        # (e) Lower front bumper/headlamp/grille horizontal shelf (y_q < -0.08, sky-open upward): must NOT receive
+        #     panel 5 body paint (prevents blue bleed into headlamp lenses and lower grille bezels).
+        shelf_v = list(v_top)
+        shelf_f = list(f_top)
+        sb = len(shelf_v)
+        # Upward-facing horizontal shelf protruding slightly ahead of front bumper at y=0.45 (y_q=-0.17)
+        shelf_v.extend([
+            [2.21, 0.45, -0.4], [2.32, 0.45, -0.4], [2.32, 0.45, 0.4], [2.21, 0.45, 0.4],
+            [2.21, 0.40, -0.4], [2.32, 0.40, -0.4], [2.32, 0.40, 0.4], [2.21, 0.40, 0.4],
+        ])
+        shelf_f.extend([
+            [sb+0, sb+2, sb+1], [sb+0, sb+3, sb+2],  # +Y top shelf
+            [sb+1, sb+2, sb+6], [sb+1, sb+6, sb+5],  # +X front lip
+        ])
+        v_sh, f_sh = np.array(shelf_v, dtype=np.float64), np.array(shelf_f, dtype=np.int64)
+        p_sh, n_sh, uv_sh, _, _ = project_four_views(v_sh, compute_vertex_normals(v_sh, f_sh), f_sh, vdir_top)
+        sh_top = (p_sh[:, 0] > 2.22) & (p_sh[:, 1] > 0.43) & (n_sh[:, 1] > 0.70)
+        assert sh_top.any()
+        assert float((uv_sh[sh_top, 1] < 896.0 / 1024.0).mean()) == 1.0, (
+            'lower front horizontal shelf (headlamp/grille height) must never map to panel 5 body paint'
+        )
+        # (f) Narrow roof with <8 roof_rail seeds (|z| <= 0.16): panel 6 unavailable -> roof must NOT receive panel 5 blue paint.
+        narrow_stations = [
+            (-2.2, 0.90, 0.86), (-1.4, 0.92, 0.86), (-0.8, 1.35, 0.25),
+            ( 0.15, 1.35, 0.25), ( 1.05, 0.85, 0.86), ( 2.2, 0.78, 0.86),
+        ]
+        v_nr, f_nr = _build_profile_mesh(narrow_stations)
+        nr_rep = {}
+        p_nr, n_nr, uv_nr, _, png_nr = project_four_views(v_nr, compute_vertex_normals(v_nr, f_nr), f_nr, vdir_top, report_out=nr_rep)
+        assert nr_rep['top_roof_faces'] == 0, f'narrow roof should have no panel-6 roof seeds, got {nr_rep}'
+        lo_nr, hi_nr = p_nr.min(axis=0), p_nr.max(axis=0)
+        qnr = (p_nr - lo_nr) / np.maximum(hi_nr - lo_nr, 1e-6) - 0.5
+        nr_roof = (qnr[:, 0] > -0.14) & (qnr[:, 0] < 0.02) & (qnr[:, 1] > 0.40) & (n_nr[:, 1] > 0.85)
+        assert nr_roof.any()
+        assert float((uv_nr[nr_roof, 1] < 896.0 / 1024.0).mean()) > 0.95, (
+            'when panel 6 is unavailable, narrow roof must keep original projection instead of panel 5 body paint'
+        )
+        print(f'  ok   canonical_import top-tile: hood RGB {hood_rgb.astype(int).tolist()} (panel5), roof RGB {roof_rgb.astype(int).tolist()} (panel6), low-cowl ws & fastback glass kept on front/rear, narrow-roof fallback preserved')
 
 
 def main(argv=None):
