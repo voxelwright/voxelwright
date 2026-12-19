@@ -71,6 +71,12 @@ export interface HuskStreet extends HuskStreetPass {
   readonly fleetLod2Bytes: number
   /** True when `name` has a full HSK1 `.bin` pack on the GPU. Pass `allLevels` for a close-up preview. */
   hasFullPackReady(name: string, allLevels?: boolean): boolean
+  /** True when `name` is a configured HSK1 model slot in this session (never fleet fallback slots, #1645). */
+  knowsModel(name: string): boolean
+  /** Sets priority model ids (player/opening/summoned cars) whose upload slices finish ahead of ambient traffic (#1645). */
+  setPriorityModels(names: readonly string[]): void
+  /** Drains up to `maxSteps` upload slices while covered or in overhead map view (live `prepare()` stays <= 1 slice/frame, #1645). */
+  tickUploads(maxSteps?: number): boolean
   /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */
   demoteToLod2(name: string): boolean
   /** Resolves once every level of every loaded model is on the GPU. */
@@ -294,6 +300,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   let shadowCascadeGroupsNow: readonly [GPUBindGroup, GPUBindGroup] | null = null
   const shadowAnchor: [number, number, number] = [0, 0, 0]
   let uploadCursor = 0
+  const priorityModels = new Set<string>()
+  const tickSkipScratch = new Set<string>()
+  const tickStallScratch = new Map<string, number>()
   let unloaded = false
   // Direct instancing reads each pack in place. The indirect path copies the
   // same vertices, frames and indices into a second set of grow-only buffers.
@@ -893,24 +902,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
   }
 
-  /** Advances strictly at most ONE model's upload slice per frame (coarsest unready level first, round-robin; zero allocations). */
-  function stepUploads() {
-    let stepped = false
-    // Prioritise coarsest unready levels across all models so every model switches to a mesh within a few frames.
-    // Always break after stepping one model so multi-model loads never execute >1 GPU upload slice in a single frame.
-    for (let targetLevel = HUSK_LEVEL_COUNT - 1; targetLevel >= 0 && !stepped; targetLevel--) {
-      for (let i = 0; i < models.length; i++) {
-        const idx = (uploadCursor + i) % models.length
-        const m = models[idx]
-        if (!m.slice || !m.loaded) continue
-        if (!hasLevelNo(m.loaded.levels, targetLevel) || m.slice.ready(targetLevel) || m.slice.failed()) continue
-        m.slice.step()
-        uploadCursor = (idx + 1) % models.length
-        stepped = true
-        break
-      }
-    }
-    // Refresh queue byte counts for all models (cheap arithmetic).
+  function refreshQueueBytes() {
     let totalQueue = 0
     for (let i = 0; i < models.length; i++) {
       const m = models[i]
@@ -918,6 +910,85 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       totalQueue += m.queueBytes
     }
     queueBytes = totalQueue
+  }
+
+  /** Steps strictly at most ONE model's upload slice (priority models first, then coarsest unready level round-robin). */
+  function stepOneUpload(skip?: ReadonlySet<string>): ModelSlot | null {
+    let stepped = false
+    let steppedModel: ModelSlot | null = null
+    // Finish priority models (player's car, opening/summoned car) across all levels ahead of ambient traffic (#1645).
+    if (priorityModels.size > 0) {
+      for (let targetLevel = HUSK_LEVEL_COUNT - 1; targetLevel >= 0 && !stepped; targetLevel--) {
+        for (let i = 0; i < models.length; i++) {
+          const m = models[i]
+          if (!priorityModels.has(m.name) || skip?.has(m.name) || !m.slice || !m.loaded) continue
+          if (!hasLevelNo(m.loaded.levels, targetLevel) || m.slice.ready(targetLevel) || m.slice.failed()) continue
+          steppedModel = m
+          m.slice.step()
+          stepped = true
+          break
+        }
+      }
+    }
+    // Prioritise coarsest unready levels across all models so every model switches to a mesh within a few frames.
+    // Always break after stepping one model so multi-model loads never execute >1 GPU upload slice in a single frame.
+    for (let targetLevel = HUSK_LEVEL_COUNT - 1; targetLevel >= 0 && !stepped; targetLevel--) {
+      for (let i = 0; i < models.length; i++) {
+        const idx = (uploadCursor + i) % models.length
+        const m = models[idx]
+        if (skip?.has(m.name) || !m.slice || !m.loaded) continue
+        if (!hasLevelNo(m.loaded.levels, targetLevel) || m.slice.ready(targetLevel) || m.slice.failed()) continue
+        steppedModel = m
+        m.slice.step()
+        uploadCursor = (idx + 1) % models.length
+        stepped = true
+        break
+      }
+    }
+    refreshQueueBytes()
+    return steppedModel
+  }
+
+  /** Advances strictly at most ONE model's upload slice per frame (coarsest unready level first, round-robin; zero allocations). */
+  function stepUploads() {
+    stepOneUpload()
+  }
+
+  /** Drains up to `maxSteps` upload slices while covered or in overhead map view (skipping models awaiting async decode, #1645). */
+  function tickUploads(maxSteps = 8): boolean {
+    if (unloaded || maxSteps <= 0) return false
+    tickSkipScratch.clear()
+    tickStallScratch.clear()
+    let any = false
+    for (let s = 0; s < maxSteps; s++) {
+      const prevQueue = queueBytes
+      const m = stepOneUpload(tickSkipScratch)
+      if (!m) break
+      any = true
+      if (queueBytes < prevQueue) {
+        tickStallScratch.set(m.name, 0)
+      } else {
+        // Allow up to 2 unchanged steps per model per tick so up to 2 concurrent texture decodes can start before yielding.
+        const stalls = (tickStallScratch.get(m.name) ?? 0) + 1
+        tickStallScratch.set(m.name, stalls)
+        if (stalls >= 2) tickSkipScratch.add(m.name)
+      }
+    }
+    tickSkipScratch.clear()
+    tickStallScratch.clear()
+    return any
+  }
+
+  function setPriorityModels(names: readonly string[]) {
+    priorityModels.clear()
+    for (let i = 0; i < names.length; i++) {
+      const n = names[i]
+      if (n && !isFleetLod2SlotName(n)) priorityModels.add(n)
+    }
+  }
+
+  function knowsModel(modelName: string): boolean {
+    return !isFleetLod2SlotName(modelName) && byName.has(modelName)
   }
 
   function sweepExpiredOcc() {
@@ -1740,6 +1811,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (isFleetLod2SlotName(modelName)) return false
     const slot = byName.get(modelName)
     if (!slot || !slot.loaded) return false
+    // Preserve any real upload failure before `gpu.destroy` cancels the slice so `packError()` never loses it (#1645).
+    const uploadErr = slot.slice?.failed() ?? null
+    if (uploadErr && !slot.loadError) slot.loadError = uploadErr
     gpu.destroy(slot.loaded)
     megaOpaqueGroups.clear()
     megaSlabs.releaseModel(modelName)
@@ -1855,6 +1929,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     get fleetLod2Bytes() { return fleetLod2InfoNow?.gpuBytes ?? 0 },
     preloadFleetLod2,
     hasFullPackReady,
+    knowsModel,
+    setPriorityModels,
+    tickUploads,
     packError(name) {
       const slot = byName.get(name)
       return slot?.loadError ?? slot?.slice?.failed() ?? null

@@ -91,9 +91,40 @@ export function archetypeForModel(id: string, kind?: string): FleetArchetypeId {
 
 const worldPalette = palette()
 
+/** Dielectric clearcoat finish matching the baked `outside.material` texels of shipped HSK1 packs (`rough=0.35, metal=0, coat=0.99`, #1645). */
+const FACTORY_CLEARCOAT: NonNullable<HuskPaintOverride['finish']> = Object.freeze({
+  roughness: 0.35,
+  metallic: 0.0,
+  clearcoat: 0.99,
+  flake: 0.0,
+})
+
+/**
+ * Mean linear baked body-paint RGB for each shipped HSK1 factory car (measured over `paintMask >= 0.63` texels).
+ * Factory car JSONs share a placeholder coarse palette (`2444`), so `paint < 0` on the fallback fleet uses the
+ * real baked factory colour & clearcoat instead of snapping from dark metallic grey at the full-pack handoff (#1645).
+ */
+export const FACTORY_BASE_PAINT: Readonly<Record<string, readonly [number, number, number]>> = Object.freeze({
+  saloon: [0.354, 0.048, 0.058],
+  paymo: [0.428, 0.452, 0.467],
+  suv: [0.319, 0.335, 0.344],
+  steiner: [0.408, 0.411, 0.426],
+  pious: [0.286, 0.294, 0.303],
+  rove: [0.276, 0.278, 0.280],
+  polygon: [0.335, 0.333, 0.335],
+  furia: [0.329, 0.336, 0.351],
+  adler: [0.406, 0.415, 0.432],
+  hoshi_wrt: [0.108, 0.185, 0.401],
+  caliber_hawk: [0.299, 0.308, 0.328],
+  coupe: [0.391, 0.120, 0.119],
+  toro_furia_60: [0.606, 0.182, 0.050],
+  valor_duelist: [0.715, 0.397, 0.057],
+})
+
 /**
  * Extracts a linear RGB `HuskPaintOverride` for a street car from its model record + paint variant index.
- * Falls back cleanly to a neutral automotive finish when a model has no tagged paint role.
+ * Uses measured factory linear RGB + dielectric clearcoat when no variant is active (`paint < 0`), matching the
+ * detailed HSK1 pack across the LOD handoff (#1645).
  */
 export function carPaintOverrideFor(
   model: {
@@ -104,9 +135,13 @@ export function carPaintOverrideFor(
   },
   paint: number,
 ): HuskPaintOverride | null {
+  const variant = paint >= 0 && model.variants && paint < model.variants.length ? model.variants[paint] : null
+  if (!variant && model.id) {
+    const factoryRgb = FACTORY_BASE_PAINT[model.id.toLowerCase().trim()]
+    if (factoryRgb) return { color: factoryRgb, weight: 1, finish: FACTORY_CLEARCOAT }
+  }
   const body = model.body
   if (!body) return null
-  const variant = paint >= 0 && model.variants && paint < model.variants.length ? model.variants[paint] : null
   const pal = variant?.body ?? body.palette
   const roles = body.roles
   let kind = 0
@@ -194,7 +229,7 @@ function createSharedAtlasData(): { w: number; h: number; colour: Uint8Array<Arr
     fillAtlasTile(mask, w, h, tx, ty, m[0], m[1], m[2], m[3])
     fillAtlasTile(material, w, h, tx, ty, mat[0], mat[1], mat[2], mat[3])
   }
-  tile(0, 0, [200, 200, 200], [0, 0, 0, 255], [255, 56, 48, 255]) // body paint (recoloured per instance)
+  tile(0, 0, [200, 200, 200], [0, 0, 0, 255], [255, 89, 0, 255]) // body paint (recoloured per instance; matches HUSK_MATERIAL_FALLBACK_RGBA)
   tile(1, 0, [14, 17, 22], [255, 0, 0, 255], [0, 14, 0, 255]) // tinted automotive glass
   tile(2, 0, [32, 34, 38], [0, 0, 0, 255], [0, 210, 18, 0]) // matte trim / grille / bumpers
   tile(3, 0, [215, 220, 228], [0, 0, 0, 255], [0, 46, 235, 180]) // chrome
