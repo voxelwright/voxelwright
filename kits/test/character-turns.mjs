@@ -5,9 +5,10 @@
 //      soon as it was.
 //   2. The same from a standstill, from an eighth of a turn to a half, and the same turns go over a shoe at any frame rate.
 //   3. Streets as they are: a surface with paint and ruts on it, a body that rides over the road as it runs downhill, and a
-//      kerb, where a shoe turns only if it has room to.
-//   4. Motion Lab's own reading of the turn, at three frame rates, and a pose drawn twice at one moment.
-//   5. The measure itself: shoes made to skate, along the road or a centimetre over it, are caught, and so is a body held up.
+//      kerb, where a shoe turns only if it has room to, and stays on its own ground as the body steps up.
+//   4. Motion Lab's own reading of the turn, at three frame rates, and every frame of a turn drawn twice at one moment.
+//   5. The measure itself: shoes made to skate, along the road or a centimetre over it, are caught, and so is a body held
+//      up, or lifted for three frames of a turn.
 import assert from 'node:assert/strict'
 import { stepCharacterAnim } from '../characters/character-anim.ts'
 import { diagnose } from './motion/doctor.mjs'
@@ -69,7 +70,8 @@ for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 
   })))
   const straight = turn({ rig, segments: [[0.5, 0], [0.6, strength]] }, 0, 0.5, 0.35)
   console.log(`  (straight ahead: one shoe down for ${straight.carried.toFixed(2)} s, the lower sole up to ${straight.air.toFixed(1)} cm)`)
-  judge(`${rig}, off into a ${gait} from a standstill`, turns, SHOE / 2, straight)
+  // Somebody walking always has a shoe on the road.
+  judge(`${rig}, off into a ${gait} from a standstill`, turns, SHOE / 2, gait === 'run' ? straight : undefined)
 }
 
 for (const deg of [30, 45]) {
@@ -88,32 +90,35 @@ for (const [what, road] of [['uphill', { slope: 0.12 }], ['downhill, riding over
   assert.ok(gap < SINK, `at rest ${what}: a shoe hangs ${gap.toFixed(1)} cm over the road`)
 }
 
-{
-  let turns = 0, deep = 0
-  for (const rig of RIGS) for (const strength of [0.32, 1]) for (let kerb = 696; kerb <= 704; kerb++) for (const way of [1, -1]) {
-    const { trace } = replay({ rig, scenario: 'reverse', fps: 60, kerb, segments: [[0.5, 0], [88 / 60, strength], [0.5, strength, way * (Math.PI - 0.05)]] })
+for (const [what, yaws, least] of [['beside', [Math.PI - 0.05], 48], ['over', [2.8, 2.2], 100]]) {
+  let turns = 0, all = 0, deep = 0
+  for (const rig of RIGS) for (const strength of [0.32, 1]) for (let kerb = 696; kerb <= 704; kerb++) for (const yaw of yaws.flatMap((a) => [a, -a])) {
+    const { trace } = replay({ rig, scenario: 'reverse', fps: 60, kerb, segments: [[0.5, 0], [88 / 60, strength], [0.5, strength, yaw]] })
     const over = trace.frames.filter((f) => f.held >= 0)
+    all++
     turns += over.length > 0
     deep = Math.max(deep, ...over.map((f) => -f.shoes[f.held].heightCm))
   }
-  console.log(`  beside a kerb: ${turns} of 72 turns go over a shoe, which is at most ${deep.toFixed(1)} cm in the ground`)
-  assert.ok(turns > 48 && deep < SINK, `beside a kerb the shoe of ${turns} turns went ${deep.toFixed(1)} cm into the ground`)
+  console.log(`  ${what} a kerb: ${turns} of ${all} turns go over a shoe, which is at most ${deep.toFixed(1)} cm in the ground`)
+  assert.ok(turns > least && deep < SINK, `${what} a kerb the shoe of ${turns} turns went ${deep.toFixed(1)} cm into the ground`)
 }
 
 for (const fps of [30, 60, 120]) assert.deepEqual(diagnose(replay({ scenario: 'reverse', fps }).trace).findings, [], `Motion Lab's about-face at ${fps} Hz`)
 console.log('  Motion Lab finds nothing in its about-face at 30, 60 and 120 Hz')
 
-for (const fps of [30, 60]) {
+{
   let moved = 0
-  replay({ scenario: 'reverse', fps, segments: [[0.5, 0], [1.2, 0.32], [0.4, 0.32, 3]] }, { draw({ inst, p, origin, t }) {
-    if (t < 1.65) return
+  const twice = { draw({ inst, p, origin, t }) {
     const was = inst.currJoints.slice()
     stepCharacterAnim(inst, p, origin, t)
     for (let i = 12; i < was.length; i += 16) moved = Math.max(moved, 10 * Math.hypot(was[i] - inst.currJoints[i], was[i+1] - inst.currJoints[i+1], was[i+2] - inst.currJoints[i+2]))
-  } })
-  assert.ok(moved < 0.1, `a turn drawn twice at one moment moves a joint ${moved.toFixed(1)} cm at ${fps} Hz`)
+  } }
+  for (const rig of RIGS) for (const fps of [30, 60]) for (const slope of [0, -0.12]) for (const strength of [0.32, 1]) for (const after of [40, 44, 51]) {
+    replay({ rig, scenario: 'reverse', fps, slope, segments: [[0.5, 0], [after / 30, strength], [0.5, strength, 0.05 - Math.PI]] }, twice)
+  }
+  assert.ok(moved < 0.1, `a turn drawn twice at one moment moves a joint ${moved.toFixed(1)} cm`)
+  console.log('  48 turns, each frame drawn twice at one moment, are the same pictures')
 }
-console.log('  a turn drawn twice at one moment is the same picture')
 
 const skates = turn({ segments: [[0.5, 0], [1.2, 1], [0.6, 1, 3]] }, 3, 1.7, 0.3, { draw({ inst, t }) {
   if (t >= 1.7) for (let i = 12; i < inst.currJoints.length; i += 16) inst.currJoints[i] += (t - 1.7) * 30
@@ -129,4 +134,10 @@ const lifted = (up, aside) => turn({ segments: [[0.5, 0], [1.2, 0.32], [0.6, 0.3
 const hovers = lifted(0.1, 28), floats = lifted(0.4, 0)
 assert.ok(hovers.stray > SHOE, `a body made to skate a centimetre up strays only ${hovers.stray.toFixed(1)} cm`)
 assert.ok(floats.air > SINK && floats.carried < CARRIES, 'a body held up off the road passes for one that stands')
+// Three frames of a walk off the road, with a shoe down for long enough after them.
+const hops = turn({ segments: [[0.5, 0], [0.6, 0.32, 177 * Math.PI / 180]] }, 177 * Math.PI / 180, 0.5, 0.35, { draw({ inst, t }) {
+  const frame = Math.round(t * 60)
+  if (frame >= 34 && frame <= 36) for (let i = 13; i < inst.currJoints.length; i += 16) inst.currJoints[i] += 0.3
+} })
+assert.throws(() => judge('(lifted for three frames)', [hops], SHOE / 2), /both soles were/, 'a walk lifted off the road for three frames passes')
 console.log('character-turns: ok')

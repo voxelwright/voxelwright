@@ -274,11 +274,14 @@ export interface CharacterAnimInstance {
   turnX: number
   turnZ: number
   /** Seconds since a reversal began, while its step still shows (`pivotStep`), since it began to let go of the shoe, how
-   * far the hips have sunk into it, and where the recording last had that shoe, front to back. */
+   * far the hips have sunk into it, where the recording last had that shoe, front to back, and how far the last frame
+   * skidded it along the road (world cells): the next one stands it there. */
   pivotAge: number
   pivotLet: number
   pivotDrop: number
   pivotZ: number
+  skidX: number
+  skidZ: number
   /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
   setOff: number
   /** Rise over run of the ground under the feet along the way they go, eased (+ uphill). */
@@ -440,6 +443,8 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     pivotLet: 0,
     pivotDrop: 0,
     pivotZ: 0,
+    skidX: 0,
+    skidZ: 0,
     setOff: NaN,
     grade: 0,
     tiltX: 0,
@@ -1327,6 +1332,7 @@ function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: nu
   inst.pivotAge = dt
   inst.pivotLet = 0
   inst.pivotZ = -Infinity
+  inst.skidX = inst.skidZ = 0
   inst.turnX = x0
   inst.turnZ = z0
   return frame * duration / count
@@ -1862,7 +1868,8 @@ const PIVOT_DROP = 1.3, PIVOT_SINK = 20, PIVOT_LEAD = 0.05
 /** How far the heel comes up for the shoe to turn on its ball, and how much further as the body leaves it (radians). */
 const PIVOT_HEEL = 0.4, PIVOT_TOES = 0.6
 /** A reversal goes over one shoe: it stays on its spot, turning on the ball of the foot, until the body has left it
- * behind. The hips sink as far as that leg needs, and the other shoe is picked up and carried round. */
+ * behind. The hips sink as far as that leg needs, and the other shoe is picked up and carried round. A moment drawn twice
+ * (`dt` 0) is one picture: what a frame finds out about the shoe counts from the next. */
 function pivotStep(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number): void {
   const { asset, model: m, worldMats: wm } = inst
   const rig = limbRigFor(asset)
@@ -1872,6 +1879,11 @@ function pivotStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   const inv = 1 / (m[0] * m[0] + m[2] * m[2])
   let contact = 0, sx = 0, sy = 0, sz = 0, want = 0, heel = 0, lx = 1, lz = 0, long = 0, behind = false
   const ankles = legs.map((leg) => [wm[leg[2]*16+12], wm[leg[2]*16+13], wm[leg[2]*16+14]])
+  if (dt > 0) {
+    inst.turnX += inst.skidX
+    inst.turnZ += inst.skidZ
+    inst.skidX = inst.skidZ = 0
+  }
   if (inst.turnToe >= 0) {
     const t = inst.turnToe * 16 + 12, height = wm[t+1] - (left ? rig.toeLY : rig.toeRY)
     if (Number.isNaN(inst.turnX)) {
@@ -1918,7 +1930,7 @@ function pivotStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
       const goneX = (m[0]*inst.velX + m[2]*inst.velZ) * inv * PIVOT_LEAD, goneZ = (m[8]*inst.velX + m[10]*inst.velZ) * inv * PIVOT_LEAD
       want = Math.max(0, Math.min(PIVOT_DROP, Math.max(sink(0, 0), sink(goneX, goneZ))))
       // The body on its way off has done with a shoe that the lowest hips do not reach.
-      if (behind && sink(0, 0) > PIVOT_DROP) inst.pivotLet = Math.max(inst.pivotLet, dt)
+      if (behind && sink(0, 0) > PIVOT_DROP) inst.pivotLet = Math.max(inst.pivotLet, 1e-6)
     }
     if (contact <= 0 && (!Number.isNaN(x) || inst.pivotLet > 0)) {
       inst.turnToe = -1
@@ -1938,8 +1950,8 @@ function pivotStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
     if (span > most && inst.pivotLet <= 0) {
       const skidX = dx * (most / span - 1), skidZ = dz * (most / span - 1)
       sx += skidX; sz += skidZ
-      inst.turnX += (m[0]*skidX + m[8]*skidZ) * contact
-      inst.turnZ += (m[2]*skidX + m[10]*skidZ) * contact
+      inst.skidX = m[0]*skidX + m[8]*skidZ
+      inst.skidZ = m[2]*skidX + m[10]*skidZ
     }
   }
   let swing = 0
@@ -2710,9 +2722,11 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
         d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (g - py) / scale))
       }
     }
-    // Where the ground at this foot is the road the body stands on, and no kerb or step beside it.
+    // Where the ground at this foot is the road the body stands on, and no kerb or step beside it. A shoe the body turns
+    // over has room round it, and stays on its own ground as the body steps up or down from there.
     const climb = road[1] * wm[ankle * 16 + 12] + road[2] * wm[ankle * 16 + 14]
-    const level = walks && (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF
+    const turnedOver = inst.pivotAge < Infinity && inst.turnToe === (k === 0 ? rig.toeL : rig.toeR) && !Number.isNaN(inst.turnX)
+    const level = walks && (turnedOver || (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF)
     if (!level && (!inst.inertializer.active || !(d > 0.08))) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
     const targetAnkleY = k === 0 ? inst.targetFootAnkleL : inst.targetFootAnkleR
