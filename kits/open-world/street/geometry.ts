@@ -204,7 +204,8 @@ export function stepDeepensOverlap(
     prev.x, prev.z, Math.cos(prev.heading), Math.sin(prev.heading), prev.halfL, prev.halfW,
     other.x, other.z, Math.cos(other.heading), Math.sin(other.heading), other.halfL, other.halfW,
   )
-  return gapNext < gapPrev - 0.05
+  // The least step in counts: an allowance a frame lets a car that starts and is stopped, frame after frame, creep through.
+  return gapNext < gapPrev - 1e-4
 }
 
 /**
@@ -843,6 +844,8 @@ export class StreetMacro {
   private currentCount = 0
   private previousCount = 0
   private nextCongestionAt = -Infinity
+  private readonly keptRoute = new Int32Array(1024)
+  private kept: { rest: Omit<MacroCar['rival'], 'route'>; arrived: boolean } | null = null
   private readonly addCongested = (key: string): void => {
     const e = this.edgeOf(key)
     if (e < 0) return
@@ -914,6 +917,20 @@ export class StreetMacro {
     this.stats.handoffs++
     if (road.next.indexOf(n.key) < 0) this.stats.escapes++
     return n
+  }
+
+  /** `next` moves a car along its plan, or plans anew. A step that the street refuses has to take that back too. */
+  keep(car: MacroCar): void {
+    const { route, ...rest } = car.rival
+    this.keptRoute.set(route.length > this.keptRoute.length ? route.subarray(0, this.keptRoute.length) : route)
+    this.kept = { rest, arrived: car.arrived }
+  }
+  undo(car: MacroCar): void {
+    if (!this.kept) return
+    Object.assign(car.rival, this.kept.rest)
+    car.rival.route.set(this.keptRoute.subarray(0, car.rival.route.length))
+    car.arrived = this.kept.arrived
+    this.kept = null
   }
 
   detoured(car: MacroCar): void {

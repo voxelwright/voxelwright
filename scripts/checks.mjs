@@ -59,7 +59,7 @@ export const ENGINE_PROFILES = {
   },
   ai: {
     about: 'residents, traffic and crowds, minds and their wiring: no GPU',
-    checks: ['ai-statetree', 'eqs-perception', 'living-city-hybrid', 'nav-rvo', 'sf-residents', 'social-ui', 'witness-dispatch', 'world-living-city', 'traffic-ai', 'traffic-dead-end', 'crowd-wiring', 'ped-stuck-sunk', 'able'],
+    checks: ['ai-statetree', 'eqs-perception', 'living-city-hybrid', 'nav-rvo', 'sf-residents', 'social-ui', 'witness-dispatch', 'world-living-city', 'traffic-ai', 'traffic-dead-end', 'traffic-junctions', 'crowd-wiring', 'ped-stuck-sunk', 'able'],
     seconds: 40,
   },
   audio: {

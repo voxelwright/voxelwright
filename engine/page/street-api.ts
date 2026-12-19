@@ -511,6 +511,21 @@ export interface Car {
   holdStall?: number
   gridS?: number
   overlapTime?: number
+  /** The lane it came onto this road from: a narrower road renumbers it, and the bend is still drawn from the old one. */
+  fromLane?: number
+  /** The street's own car it is held up by, if any: these links are how a circle of waiting cars is found. */
+  waitsOn?: Car
+  /** Seconds it has stood, for whatever reason. */
+  stood?: number
+  /** Seconds it has been the first of a circle of cars that each wait for the next. */
+  standoff?: number
+  /** A car it may come close to, until this time, so that the two can get apart. Never a way through its body. */
+  parting?: { car: Car; until: number }
+  /** The way out of the next crossing that a long vehicle waits for room on, and then takes: from the last road before it. */
+  exit?: { from: string; to: string }
+  /** Cells left to back up, and until when it then gives way. */
+  backing?: number
+  givesWay?: number
   stopped?: number
   held?: number
   slot?: number
