@@ -6,6 +6,7 @@ import {
   type RagdollPoseRecord, type RagdollRenderPose, type Vec3,
 } from './ragdoll-bridge.ts'
 import type { CombatSound } from './sound/combat.ts'
+import type { Person } from './people.ts'
 
 /** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
 export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
@@ -474,6 +475,11 @@ function emptyReflexState(): RagdollReflexState {
     grabRight: null,
   }
 }
+
+/** Whether somebody braces against a blast that misses them. Not whoever is getting up, from the frame their ragdoll is
+ * taken out of the world (they are still drawn as it lay): another would be made for them, and lie there once they stood. */
+export const canBrace = (p: Pick<Person, 'seed'> & { readonly [K in 'inCar' | 'gettingUp' | 'ragdollPose']?: unknown }, ragdolls: Pick<RagdollLiveController, 'poseFor'>): boolean =>
+  !p.inCar && !p.gettingUp && (!p.ragdollPose || Boolean(ragdolls.poseFor(p.seed)))
 
 export class RagdollLiveController {
   private byNpc = new Map<number, Actor>()

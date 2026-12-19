@@ -74,7 +74,7 @@ export interface CarBailout {
 export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   let thing: Thing | null = null, target: CarEntryTarget | null = null
   let began = 0, stepped = 0, side: 1 | -1 = -1, asked = false, refused = false, id = 0, out = false, left = 0, run = 0
-  let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0
+  let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0, stands = false
   /** Slow and on the ground when they were last told of: at rest the core says no more about them. */
   let slow = false
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
@@ -217,9 +217,11 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     pose(wantsUp) {
       const t = now()
       if (rise) {
-        const seconds = riseSeconds(rise), u = (t - rose) / seconds
-        if (u >= (wantsUp ? RISE_WALKS : 1)) return null
-        return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: t - rose, duration: seconds }
+        // (Where they end is told before they are let go, or they would walk off from a frame short of it.)
+        if (stands) return null
+        const seconds = riseSeconds(rise), up = wantsUp ? RISE_WALKS : 1, u = Math.min(up, (t - rose) / seconds)
+        stands = u >= up
+        return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: Math.min(t - rose, seconds), duration: seconds }
       }
       const pose = deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ?? null
       // (From the seat this is asked once, to know where the body is: their time out there has not begun.)
@@ -234,7 +236,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (!last) return null
       if (lies && !(wantsUp && slow && t - left > 0.5) && t - left <= TUMBLE_MOST) return last
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      rise = placeRise(last, deps.ground, deps.clear); rose = t
+      rise = placeRise(last, deps.ground, deps.clear); rose = t; stands = false
       letGo()
       return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },

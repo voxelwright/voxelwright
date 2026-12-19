@@ -110,6 +110,13 @@ const YIELD_ROUTE_PULL_PER_S = 3.2
 const YIELD_TURN = 5, ESCAPE_TURN = 12
 /** How fast somebody walking comes round to the way they go (radians a second). */
 const WALK_TURN = 8
+/** Up off the road they walk the way they face and come round to their route as they go: how fast they turn (radians a
+ * second), how long until they are at their pace (seconds), and the least of it they keep while they turn about. */
+const SETS_OFF_TURN = 2.6, SETS_OFF_IN = 0.5, SETS_OFF_LEAST = 0.45
+/** This near the way they go (radians) they are on it, or after this long (seconds) whatever is in the way. */
+const SET_OFF = 0.12, SETS_OFF_MOST = 3
+/** This much faster or slower than their route has them (cells a second), their steps are timed to how fast they go. */
+const OFF_PACE = 2
 /** How far round the head goes to watch a car without the body (radians). */
 const NECK = 1.1
 /** How far round somebody down in the road others walk (cells). */
@@ -186,6 +193,8 @@ export function advanceWatchTime(
   stillStuck: boolean,
 ): { rt: number; deleteWatch: boolean } {
   if (t < watch.when) return { rt: baseTime, deleteWatch: true }
+  // Time wound back to before they went on again: they wait there still.
+  if (watch.left !== undefined && t < watch.left) watch.left = undefined
   const pace = watch.car === null ? LAY_CATCH_UP : WATCHED_CATCH_UP
   const currentRt = watch.left === undefined
     ? watch.when
@@ -222,6 +231,8 @@ export function createPedSystem(
   const depenCarQueryScratch: number[] = []
 
   const pedCarBoxes: PedCarBox[] = []
+  /** Cars that knock people down at the speed they go, so that nobody steps out of their way as out of a standing car's. */
+  const pedCarsFast: PedCarBox[] = []
   const shown: Person[] = []
   const held = new Map<number, { x: number; z: number; at: number }>()
   const watching = new Map<number, RouteHold>()
@@ -451,8 +462,10 @@ export function createPedSystem(
     return maxP
   }
 
-  const carAt = (x: number, y: number, z: number, radius: number, seconds = 0): boolean => {
-    for (const b of pedCarBoxes) {
+  const carAt = (x: number, y: number, z: number, radius: number, seconds = 0): boolean =>
+    carIn(pedCarBoxes, x, y, z, radius, seconds) || carIn(pedCarsFast, x, y, z, radius, seconds)
+  const carIn = (cars: readonly PedCarBox[], x: number, y: number, z: number, radius: number, seconds: number): boolean => {
+    for (const b of cars) {
       // (As if the place came to the car: it goes as it went, a car's length at a time.)
       const far = Math.hypot(b.vx, b.vz) * seconds, steps = Math.ceil(far / (b.hl * 2 || 1))
       for (let k = 0; k <= steps; k++) {
@@ -684,7 +697,7 @@ export function createPedSystem(
     }
 
     // Build spatially-indexed nearby vehicle OBBs once per folk() frame (O(1) per-ped lookup via `pedCarGrid`).
-    pedCarBoxes.length = 0
+    pedCarBoxes.length = pedCarsFast.length = 0
     pedCarGrid.clear()
     const pushPedCarBox = (cx: number, cy: number, cz: number, fx: number, fz: number, hl: number, hw: number, tall: number, vx: number, vz: number) => {
       if (Math.hypot(cx - eye[0], cz - eye[2]) > 460) return
@@ -705,11 +718,12 @@ export function createPedSystem(
       if (!w) continue
       const spd = th.state?.speed ?? 0
       // At speed, sideways too, the player's car and the one they jumped out of knock people down instead of pushing them along.
-      if (o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive' && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) continue
+      const fast = o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive' && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED
       const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
       if (!box) continue
       const sz = w.size ?? th.size
-      pushPedCarBox(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, sz[1], box.fx * spd, box.fz * spd)
+      if (fast) pedCarsFast.push({ cx: box.cx, cy: box.cy, cz: box.cz, fx: box.fx, fz: box.fz, hl: box.hl, hw: box.hw, tall: sz[1], vx: box.fx * spd, vz: box.fz * spd })
+      else pushPedCarBox(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, sz[1], box.fx * spd, box.fz * spd)
     }
     for (let ci = 0; ci < traffic.length; ci++) pushPedCar(traffic[ci])
     for (let ci = 0; ci < depotCars.length; ci++) pushPedCar(depotCars[ci])
@@ -841,6 +855,7 @@ export function createPedSystem(
         const ly = graph.clampPedY(Math.max(graph.groundAt(lx, lz) + 1, Math.min(lies.at[1], graph.feetAt(lx, lz))), lx, lz, 10)
         const facing = lies.yaw ?? (was >= 0 ? pedTable.yaw[was] : yaw)
         const slot = pedTable.upsert({ seed, x: lx, y: ly, z: lz, vx: 0, vz: 0, seen: seconds, clock: t, r2Pass: folkPass, mode: 'walk', yaw: facing, netSpeed: 0, prefVx: 0, prefVz: 0 }).slot
+        pedTable.cold[slot].setsOff = { yaw: facing, since: seconds }
         preps.push({
           ev, slot, x: lx, y: ly, z: lz, yaw: facing, nomX: x, nomZ: z, prefVx: 0, prefVz: 0, maxSpeed: 0, flags: CROWD_FLAG_STATIC,
           mode: 'walk', panicRole: null, panicThreat: null, panicEnv: 0, crouched: false, rainSheltered: false, carYield: null, threat: null,
@@ -1493,6 +1508,25 @@ export function createPedSystem(
           }
         }
 
+        const off = cold.setsOff
+        if (off && (mode !== 'walk' || (flags & CROWD_FLAG_STATIC) !== 0 || seconds < off.since || seconds - off.since > SETS_OFF_MOST)) cold.setsOff = undefined
+        else if (off && dt > 1e-4) {
+          // Going the way they face: their route at once, at a walk, had both shoes slide along under them.
+          const pace = Math.min(maxSpeed, Math.hypot(prefVx, prefVz))
+          if (pace <= 2) cold.setsOff = undefined
+          else {
+            // (On their way from the first frame, as after any other halt: they stood there until then.)
+            if (seconds - off.since < SETS_OFF_IN) pedTable.netSpeed[slot] = Math.max(pedTable.netSpeed[slot], pace)
+            let by = Math.atan2(prefVx, -prefVz) - off.yaw
+            by -= Math.round(by / (Math.PI * 2)) * Math.PI * 2
+            const most = SETS_OFF_TURN * dt
+            off.yaw += Math.max(-most, Math.min(most, by))
+            const goes = pace * Math.min(1, (seconds - off.since) / SETS_OFF_IN) * Math.max(SETS_OFF_LEAST, Math.cos(by))
+            prefVx = Math.sin(off.yaw) * goes; prefVz = -Math.cos(off.yaw) * goes
+            if (Math.abs(by) < SET_OFF && seconds - off.since > SETS_OFF_IN) cold.setsOff = undefined
+          }
+        }
+
         if (mode === 'walk' && dt > 1e-4 && (flags & CROWD_FLAG_STATIC) === 0) {
           const pMag = Math.hypot(prefVx, prefVz)
           const cPrefVx = pMag > maxSpeed && pMag > 1e-4 ? (prefVx * maxSpeed) / pMag : prefVx
@@ -2064,6 +2098,8 @@ export function createPedSystem(
         glance = Math.max(-1, Math.min(1, to)) * (steps ? 0.55 + 0.45 * urgency : 1)
       } else if (pr.mode === 'rain' && s >= 0 && Math.hypot(pedTable.vx[s], pedTable.vz[s]) > 1.5) {
         yaw = Math.atan2(pedTable.vx[s], -pedTable.vz[s])
+      } else if (s >= 0 && pr.mode === 'walk' && pedTable.cold[s].setsOff && Math.hypot(pr.prefVx, pr.prefVz) > 0.01) {
+        yaw = pedTable.yaw[s] = pedTable.cold[s].setsOff!.yaw
       } else if (lod === 1 || rtReact) {
         if (!turned && !rtReact && !hornTurn && s >= 0 && pr.mode === 'walk') {
           const vSpd = Math.hypot(pedTable.vx[s], pedTable.vz[s])
@@ -2151,6 +2187,8 @@ export function createPedSystem(
         if (stalled) walkingVal = 0
       }
       p.walking = walkingVal
+      // Setting off, or catching up with their route, they take the steps that take them there, and not their route's own.
+      if (s >= 0 && pr.mode === 'walk' && !panicRole && walkingVal > 0 && (pedTable.cold[s].setsOff || Math.abs(actualSpeed - ev.speed) > OFF_PACE)) paceVal = actualSpeed
       p.pace = paceVal
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
       p.reading = lod <= 2 && !rtReact && !panicRole && pr.mode !== 'yield' && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
@@ -2361,7 +2399,7 @@ export function createPedSystem(
     lastSeconds = 0; lastFolkClock = 0; hasFolkStep = false
     lastCrowdShout = -99; crowdShoutsStat = 0; rtFilmersStat = 0; rtYellersStat = 0
     watching.clear(); pedTable.clear(); awningCache.clear(); held.clear()
-    pedCarBoxes.length = 0; pedCarGrid.clear(); pedGrid.clear()
+    pedCarBoxes.length = pedCarsFast.length = 0; pedCarGrid.clear(); pedGrid.clear()
     lastFlowSig = ''; lastFlowRefresh = -99; flowSpansActive = 0
     lastAwningShockLen = o.shocks.filter((s) => s.kind !== 'gunshot').length
     crowdStats.rvoAgents = 0; crowdStats.rvoStepMs = 0; crowdStats.flowActive = false

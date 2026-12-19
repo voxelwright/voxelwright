@@ -13,11 +13,13 @@ type Vec = readonly [number, number, number]
 
 /** How long someone lies still before they get up (seconds): no two who were struck together rise as one. */
 const LIES_LEAST = 0.9, LIES_MORE = 1.2
-/** Their hips moved this far (cells) in less than this long (seconds) have not lain still. A limp body may creep down a
- * hill for ten seconds, slower than that. */
+/** Their hips moved this far (cells) from where they were so long ago (seconds) have not lain still. A limp body may creep
+ * down a hill for ten seconds, slower than that. */
 const STIRS = 1, STIRS_IN = 0.2
 /** With the hips, the chest and the head this near the ground they lie on it (cells), and not on a car. */
 const LIES_LOW = 6
+/** With their hips higher than this over the ground they fall, or hang from an edge by their hands (cells), and wait for neither. */
+const HANGS = 14
 /** The room someone needs among cars to stand up (cells), and how far ahead a car that rolls is looked at (seconds). */
 const ROOM = 4, LOOKS_AHEAD = 2
 /** With nowhere clear of cars to stand, they get up where they are after this long (seconds). */
@@ -32,7 +34,7 @@ const ROLLS_MOST = 5
 const CRAWLS_MOST = 7
 
 export interface FolkRiseDeps {
-  /** Who is limp, by seed: from being struck until they are on their feet again. */
+  /** Who is limp, by seed: from being struck until they are on their feet again. Whoever is `ko` stays down. */
   readonly limp: Map<number, LimpEntry>
   readonly ragdolls: () => Pick<RagdollLiveController, 'poseFor' | 'isKnockedOut' | 'release' | 'nudge'>
   /** The world's own seconds: slowed or held, they get up with it. */
@@ -76,24 +78,25 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
   const step = () => {
     const t = deps.now(), dolls = deps.ragdolls()
     for (const seed of down.keys()) if (!deps.limp.has(seed)) down.delete(seed)
-    for (const seed of deps.limp.keys()) {
+    for (const [seed, { ko }] of deps.limp) {
       const d = down.get(seed)
       if (d?.rise) {
         if (t - d.rose >= riseSeconds(d.rise) || t < d.rose) { down.delete(seed); deps.limp.delete(seed) }
         continue
       }
       const pose = dolls.poseFor(seed)
-      if (!pose || pose.mode !== RAGDOLL_MODE.FullRagdoll || pose.missingLimbs || dolls.isKnockedOut(seed)) { down.delete(seed); continue }
+      if (!pose || pose.mode !== RAGDOLL_MODE.FullRagdoll || pose.missingLimbs || ko || dolls.isKnockedOut(seed)) { down.delete(seed); continue }
       const [x, y, z] = pose.pelvisPos
       // (At rest the core says no more about them: the pose is then the same one.)
       const moved = d ? Math.hypot(x - d.at[0], y - d.at[1], z - d.at[2]) > STIRS : true
-      if (!d || t < d.since || moved && t - d.seen < STIRS_IN) {
+      if (!d || t < d.since || moved) {
         down.set(seed, { at: [x, y, z], seen: t, since: t, rolls: d?.rolls ?? 0, rise: null, rose: 0, last: pose })
         continue
       }
-      if (moved) { d.at = [x, y, z]; d.seen = t }
+      // (Where they were is never longer ago than this: a car that shoves them after a second of rest has moved them.)
+      if (t - d.seen >= STIRS_IN) { d.at = [x, y, z]; d.seen = t }
       d.last = pose
-      const still = t - d.since
+      const still = t - d.since, high = y - deps.ground(x, y + 4, z)
       // On a car that has stopped, or against it: off it the short way. Getting up from there, they came up through its bonnet.
       if (d.rolls < ROLLS_MOST && [pose.pelvisPos, pose.limbs[BONE.Chest]?.com, pose.limbs[BONE.Head]?.com].some((at) => {
         const g = at ? deps.ground(at[0], at[1] + 4, at[2]) : 0
@@ -101,6 +104,14 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
       })) {
         if (still < LIES_ON_CAR) continue
         roll(seed, d, offCar(x, deps.ground(x, y + 4, z), z, d.rolls))
+        continue
+      }
+      // (On a car's roof they lie higher than that, so only now.)
+      if (high > HANGS) { d.since = t; continue }
+      // Over a fence, or on somebody: off that any way.
+      if (high > LIES_LOW && d.rolls < ROLLS_MOST) {
+        const way = 2 * Math.PI * chance(seed + d.rolls)
+        if (still >= LIES_ON_CAR) roll(seed, d, [Math.cos(way), Math.sin(way)])
         continue
       }
       if (still < LIES_LEAST + LIES_MORE * chance(seed)) continue
@@ -119,8 +130,10 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
 
   const roll = (seed: number, d: Down, [dx, dz]: readonly [number, number]) => {
     deps.ragdolls().nudge(seed, [dx * ROLLS_OFF, ROLLS_OFF * ROLLS_UP, dz * ROLLS_OFF])
-    d.rolls++; d.since = deps.now();
+    d.rolls++; d.since = deps.now()
   }
+  /** Their rise. (Nobody is limp any more once the world was reset or its worker lost, and then nobody gets up either.) */
+  const riseOf = (seed: number) => deps.limp.has(seed) ? down.get(seed)?.rise ?? null : null
   /** The shortest way off a car from here, or with a try behind them one of the next shortest. */
   const offCar = (x: number, y: number, z: number, tries: number): readonly [number, number] => {
     const ways = Array.from({ length: 16 }, (_, k) => {
@@ -137,7 +150,7 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     step,
     drawn(seed) {
       const d = down.get(seed)
-      if (!d?.rise) return null
+      if (!d?.rise || !riseOf(seed)) return null
       const t = deps.now() - d.rose, seconds = riseSeconds(d.rise)
       // The ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
       if (t <= 0) return { ...d.last, feetPos: [...d.rise.from], yaw: d.rise.yaw, frame: d.rise.frame }
@@ -146,12 +159,12 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     lying(seed) {
       const entry = deps.limp.get(seed)
       if (!entry) return null
-      const rise = down.get(seed)?.rise
+      const rise = riseOf(seed)
       if (rise) return rise
       const pose = deps.ragdolls().poseFor(seed)
       return pose ? { at: pose.pelvisPos, yaw: pose.yaw } : { at: entry.at }
     },
-    rises: (seed) => Boolean(down.get(seed)?.rise),
+    rises: (seed) => Boolean(riseOf(seed)),
     stop: (seed) => { down.delete(seed) },
   }
 }

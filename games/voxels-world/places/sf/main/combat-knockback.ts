@@ -68,7 +68,7 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     }
     if (evictSeed === null) return false
     limp.delete(evictSeed)
-    getRagdolls().forget(evictSeed)
+    getRagdolls().release(evictSeed)
     return true
   }
 
@@ -95,19 +95,25 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     }, failed)
   }
 
+  /** The police hear that one of theirs was struck, now limp. An officer who is down for good does not get up again. */
+  const strikeOfficer = (seed: number, damage: number, fatal: boolean) => {
+    const policeFeat = getPoliceFeat()
+    policeFeat?.onOfficerHit(seed, damage, fatal)
+    const entry = limp.get(seed)
+    if (entry && policeFeat?.officerDown(seed)) entry.ko = true
+  }
+
   const knockByVehicle = (p: Person, impulse: V3) => {
     if ((!limp.has(p.seed) || folkRise.rises(p.seed)) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
       knockPerson(p, impulse, BONE.Pelvis)
-      const policeFeat = getPoliceFeat()
-      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, 90, true)
-      else policeFeat?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
+      if (isPoliceSeed(p.seed)) strikeOfficer(p.seed, 90, true)
+      else getPoliceFeat()?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
     }
   }
 
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cutEnergy = 0) => {
     if (!localRagdolls || blockIfShielded()) return
-    const policeFeat = getPoliceFeat()
     for (const p of folkSeen.values()) {
       if (p.inCar) continue
       const poseNow = getRagdolls().poseFor(p.seed)
@@ -119,7 +125,7 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
       if (!ensureLimpSlot(p.seed)) return
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
       knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cutEnergy > 0 ? { bone: BONE.Chest, cutEnergy } : { radius: radius / M })
-      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, cutEnergy > 0 ? 120 : Math.round(power * 2), cutEnergy > 0 || power >= 35)
+      if (isPoliceSeed(p.seed)) strikeOfficer(p.seed, cutEnergy > 0 ? 120 : Math.round(power * 2), cutEnergy > 0 || power >= 35)
     }
   }
 
@@ -147,11 +153,10 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
       const gy = groundUnder(gx, hit.pos[1] + 6, gz)
       gt.stampCombatStain([gx, gy, gz], impact.fatal || impact.cutEnergy > 0 ? 4.8 : 3.2, impact.fatal ? 0.95 : 0.78)
     }
-    const policeFeat = getPoliceFeat()
     if (isPoliceSeed(hit.person.seed)) {
-      policeFeat?.onOfficerHit(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
+      strikeOfficer(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
     } else {
-      policeFeat?.reportCrime('assault_civilian', hit.pos)
+      getPoliceFeat()?.reportCrime('assault_civilian', hit.pos)
     }
     markShot(weapon, hit.bone === BONE.Head)
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)

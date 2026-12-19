@@ -1411,7 +1411,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         if (entry.age <= LIMP_LONGEST || folkRise.rises(seed)) continue
         if (entry.ko && Math.hypot(entry.at[0] - eye[0], entry.at[2] - eye[2]) <= KO_RETIRE_DIST) continue
         limp.delete(seed)
-        ragdolls.forget(seed)
+        ragdolls.release(seed)
       }
     }
   }

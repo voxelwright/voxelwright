@@ -586,6 +586,14 @@ console.log('5. street.ts & sf-walks.mjs never teleport diverged pedestrians on 
         !duringShock.deleteWatch,
       `shock interrupting watcher recovery does not rewind route time (before=${beforeShock.rt.toFixed(2)}, shock=${duringShock.rt.toFixed(2)}, resumed=${resumed.rt.toFixed(2)}, recovered=${recovered.rt.toFixed(2)})`,
     )
+    // Somebody knocked down at 100 who went on at 105, and time wound back to 101: they lie there again.
+    const lay = { car: null, when: 100, left: 105, seen: 5 }
+    const back = advanceWatchTime(lay, 101, 101, 1, false, true), again = advanceWatchTime(lay, 103, 103, 3, false, true)
+    const on = advanceWatchTime(lay, 104, 104, 4, false, false), later = advanceWatchTime(lay, 106, 106, 6, false, false)
+    check(
+      back.rt === 100 && again.rt === 100 && on.rt === 100 && Math.abs(later.rt - 102.4) < 1e-6,
+      `time wound back to while they lay holds their route where it was (${[back, again, on, later].map((r) => r.rt.toFixed(1))})`,
+    )
   }
 }
 

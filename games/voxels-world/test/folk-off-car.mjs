@@ -44,6 +44,29 @@ async function left({ car = null, boxes = flat, at: [along, across] = [0, 0], up
   return { met, t: time - 100, up: rise.rises(7), pushes, on: bones.filter(([x, y, z]) => y - ground(x, y, z) > 6 && carAt(x, y, z, 3)).length, at: rise.lying(7)?.at, middle, bones: bones.map(([x, y, z]) => [x - middle[0], y - ground(x, 0, z), z - middle[2]].map((v) => +v.toFixed(1))), grade: (ground(middle[0] - 60, 0, middle[2]) - ground(middle[0] + 60, 0, middle[2])) / 120 }
 }
 
+/** Somebody who fell past a roof's edge and holds on to it by their hands, `most` seconds of it: whether they hung there, and
+ * how high over the road they ever were as they began to get up. */
+async function hung(k) {
+  const boxes = [...flat, [X - 60, X, PAD_Y, PAD_Y + 60, Z - 60, Z + 60, ASPHALT]], { core, advance } = createLab(module, boxes)
+  const ground = (x, y, z) => { let h = Math.floor(y); while (h > PAD_Y - 90 && core.world_kind(Math.floor(x), h, Math.floor(z)) === 0) h--; return h + 1 }
+  const live = new RagdollLiveController(), limp = new Map([[7, { age: 0, ko: false, token: 1, at: [0, 0, 0] }]]), dir = Math.PI * k / 8
+  const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (n) => core.ragdoll_remove(n) }
+  let time = 100, high = 0, held = 0
+  const rise = createFolkRise({ limp, ragdolls: () => live, now: () => time, ground, clear: () => true, carAt: () => false })
+  void live.onHitOrBlast(7, [X + 1 + (k % 4) * 0.5, PAD_Y + 62, Z], [Math.cos(dir) * 460, 0, Math.sin(dir) * 460], BONE.Pelvis, callbacks, { yaw: dir })
+  await Promise.resolve(); await Promise.resolve()
+  for (; time < 112; time += DT) {
+    live.ingestPoses(advance().poses, DT)
+    const pose = live.poseFor(7), over = pose ? pose.pelvisPos[1] - ground(pose.pelvisPos[0], pose.pelvisPos[1] + 4, pose.pelvisPos[2]) : 0
+    rise.step()
+    if (rise.rises(7)) return { held, over: high, up: time - 100 }
+    if (over > 25) held += DT
+    high = over
+    await Promise.resolve()
+  }
+  return { held, over: 0, up: null }
+}
+
 const rows = []
 for (const name of ['toro_furia_60', 'hoshi_wrt', 'caliber_hawk']) {
   const car = loadCar(name), [long, tall, wide] = car.size
@@ -59,7 +82,15 @@ if (process.argv.includes('--rows')) for (const r of [...rows, ...hills]) consol
 const worst = (list) => list.reduce((a, b) => (b.t > a.t ? b : a)), mid = (list) => list.map((r) => r.t).sort((a, b) => a - b)[list.length >> 1]
 console.log(`on a car: up after ${mid(rows).toFixed(1)} s, at most ${worst(rows).t.toFixed(1)} (${worst(rows).what}), ${rows.filter((r) => r.on).length} of ${rows.length} with a part of them over it, pushes ${Math.max(...rows.map((r) => r.pushes.length))}`)
 console.log(`on a hill: up after ${mid(hills).toFixed(1)} s, at most ${worst(hills).t.toFixed(1)} (${worst(hills).what})`)
+const lay = ['toro_furia_60', 'hoshi_wrt', 'caliber_hawk'].map((name) => rows.filter((r) => r.what.startsWith(name) && r.met).length)
+assert.ok(lay.every((n) => n >= 6), `on each car some came to rest before they got off it (${lay} of 24)`)
 assert.ok(rows.every((r) => r.up && r.t < 7 && r.pushes.length < 3), 'everybody is off the car and getting up within seven seconds, after a push or two')
 assert.ok(rows.every((r) => !r.on), 'and nobody gets up with their hips, chest or head over it')
 assert.ok(hills.every((r) => r.up && r.t < 4), 'nobody is kept down by a hill')
+const roofs = []
+for (let k = 0; k < 16; k++) roofs.push(await hung(k))
+if (process.argv.includes('--rows')) for (const r of roofs) console.log('roof', r.held.toFixed(1), 's up there, gets up', r.up?.toFixed(1), 'at', r.over.toFixed(1))
+assert.ok(roofs.filter((r) => r.held > 1.5).length >= 3, `some hang from the roof's edge (${roofs.map((r) => r.held.toFixed(1))} s)`)
+assert.ok(roofs.every((r) => r.over < 6), `and nobody gets up on the road from there (${roofs.map((r) => r.over.toFixed(0))} cells up)`)
+console.log(`from a roof's edge: ${roofs.filter((r) => r.held > 1.5).length} of ${roofs.length} hang there, and all get up from the ground`)
 console.log('folk-off-car: ok')

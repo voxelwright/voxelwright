@@ -273,6 +273,10 @@ export interface CharacterAnimInstance {
   turnToe: number
   turnX: number
   turnZ: number
+  /** Which toe was last held through a turn, and how far that moved its shoe (model cells). */
+  heldToe: number
+  heldX: number
+  heldZ: number
   /** Seconds since a sharp turn began, while its steps still show (`turnStep`), how far the hips have sunk into it, which
    * way round an about-face goes (1 clockwise from above, -1 the other way, 0 the shorter), and the left and right shoe. */
   pivotAge: number
@@ -438,6 +442,9 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
+    heldToe: -1,
+    heldX: 0,
+    heldZ: 0,
     pivotAge: Infinity,
     pivotDrop: 0,
     pivotStep: 0,
@@ -1815,10 +1822,23 @@ function fitFootContact(
 // millimetre above the road. Preserve a 2 mm change of support.
 const LEVEL_GROUND = 0.01
 
+/** How soon a shoe that was held through a turn is back where the recording has it, once the toe lifts (seconds, to a third). */
+const LETS_GO = 0.05
+
+/** A shoe no longer held goes back to its stride by degrees: the toe lifts within a frame or two, up to 15 cm from there. */
+function letGo(inst: CharacterAnimInstance, dt: number): void {
+  const rig = limbRigFor(inst.asset), leg = inst.heldToe === rig.toeL ? rig.legL : rig.legR, left = Math.exp(-dt / LETS_GO)
+  inst.heldX *= left; inst.heldZ *= left
+  if (!leg || Math.hypot(inst.heldX, inst.heldZ) < 0.02) { inst.heldToe = -1; return }
+  const f = leg[2] * 16 + 12, wm = inst.worldMats
+  fitLeg(inst, leg, wm[f] + inst.heldX, wm[f+1], wm[f+2] + inst.heldZ, 1)
+  forwardKinematics(inst.asset, inst.localT, inst.localR, inst.localS, wm)
+}
+
 /** During a bend the outside foot covers more ground than the inside one.
  * Hold the loaded toe in world space, then roll off it as the heel rises.
  * Let the terrain solver own every step with a change of support height. */
-function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], stopping: boolean): void {
+function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], stopping: boolean, dt: number): void {
   const { asset, model: m, worldMats: wm } = inst
   // Each half-cycle starts at the corresponding foot’s forward reach.
   // On a matched push-off, keep the toe loaded a little past the
@@ -1871,7 +1891,12 @@ function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   const targetX = ax + (m[0]*dx + m[2]*dz)*inv*gain
   const targetZ = az + (m[8]*dx + m[10]*dz)*inv*gain
   const reach = Math.min(1, Math.sqrt((ax*ax + az*az + 0.8*slack) / Math.max(1e-6, targetX*targetX + targetZ*targetZ)))
-  const shiftX = (targetX*reach - ax) * weight, shiftZ = (targetZ*reach - az) * weight
+  let shiftX = (targetX*reach - ax) * weight, shiftZ = (targetZ*reach - az) * weight
+  if (!p.footMotion) {
+    const left = inst.heldToe === toe ? Math.exp(-dt / LETS_GO) : 0
+    if (Math.hypot(shiftX, shiftZ) < Math.hypot(inst.heldX, inst.heldZ) * left) { shiftX = inst.heldX * left; shiftZ = inst.heldZ * left }
+    inst.heldToe = toe; inst.heldX = shiftX; inst.heldZ = shiftZ
+  }
   // A turn can sweep the sole sideways onto a curb missed by the unmodified step.
   if (p.footGround && Math.abs(sampleFootGround(wm, leg[2], toe, p.at[0], p.at[1], p.at[2],
       Math.cos(inst.facing), Math.sin(inst.facing), inst.variety.heightScale, p.footGround, shiftX, shiftZ)) >= LEVEL_GROUND) {
@@ -3420,11 +3445,15 @@ export function stepCharacterAnim(
       !p.crouching && !p.aloft && !p.frame && !p.struck && (!plan.upper || freeCarry && !p.weaponAnim?.transition) &&
       level) {
     inst.pivotDrop = 0
-    plantStep(inst, p, anchor, stopping)
+    plantStep(inst, p, anchor, stopping, dt)
   } else {
     inst.turnToe = -1
     inst.pivotAge = Infinity
     inst.pivotDrop = 0
+  }
+  if (inst.heldToe >= 0 && inst.turnToe !== inst.heldToe) {
+    if (!p.footMotion && !snapImmediate && !teleported && lodTier === 0 && inst.activeState === 'locomotion') letGo(inst, dt)
+    else inst.heldToe = -1
   }
   if (!override?.clip && !ragOn) {
     if ((inst.inertializer.active || freeStep) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {

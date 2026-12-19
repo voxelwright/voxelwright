@@ -601,15 +601,20 @@ use super::*;
         assert_eq!(before, after, "detached limb moved on non-finite/negative dt");
     }
 
-    /// Somebody with their reflexes on thrown `dir` at `speed` from `feet`, for three seconds: how many steps they held on to
-    /// something, and how high their hips are in the end.
+    /// Somebody with their reflexes on thrown `dir` at `speed` from `feet`, for three seconds: the most steps on end they held
+    /// on to something, and how high their hips are in the end.
     fn held_on(feet: Vec3, dir: f32, speed: f32, solid: impl Fn([i32; 3]) -> bool, going: impl Fn([i32; 3]) -> Option<Vec3>) -> (usize, f32) {
         let mut thrown = Ragdoll::standing_with_reflexes(feet, dir);
         thrown.set_mode(RagdollMode::FullRagdoll);
         for b in &mut thrown.bones {
             b.vel = [dir.cos() * speed, 30.0, dir.sin() * speed];
         }
-        let held = (0..720).filter(|_| { thrown.step_substep_among(1.0 / 240.0, &solid, &going); thrown.is_grabbing() }).count();
+        let (mut held, mut now) = (0, 0);
+        for _ in 0..720 {
+            thrown.step_substep_among(1.0 / 240.0, &solid, &going);
+            now = if thrown.is_grabbing() { now + 1 } else { 0 };
+            held = held.max(now);
+        }
         (held, thrown.bones[BoneId::Pelvis.index()].pos[1])
     }
 
@@ -636,6 +641,18 @@ use super::*;
             // go of that: on the old rule they held on to it for over a second.
             let (hangs, most) = if (2..=5).contains(&k) { (true, usize::MAX) } else { (false, 12) };
             assert!((high > 40.0) == hangs && (held > 240) == hangs && held <= most, "{k} of 8: held on for {held} steps, with their hips {high:.0} cells up in the end");
+        }
+    }
+
+    /// The same edge over the same drop, once a roof's and once a car's that stands at the edge of a quay: the drop would let
+    /// them hold on to either, so it is being a car's that does not.
+    #[test]
+    fn nobody_holds_on_to_a_car_over_a_drop() {
+        let edge = |c: [i32; 3]| c[1] < 0 || c[0] < 0 && c[1] < 60;
+        for k in 2..=5 {
+            let thrown = |going: &dyn Fn([i32; 3]) -> Option<Vec3>| held_on([1.0 + k as f32 * 0.5, 62.0, 0.0], std::f32::consts::PI * k as f32 / 4.0, 4.0, edge, going).0;
+            assert!(thrown(&|_| None) > 240, "{k}: a roof's edge is held on to");
+            assert_eq!(thrown(&|c| (edge(c) && c[1] >= 45).then_some([0.0; 3])), 0, "{k}: a car's is not");
         }
     }
 
