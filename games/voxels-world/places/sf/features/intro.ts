@@ -831,6 +831,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     story.scene = 'done'
     log('delivered')
     init.alive.race.keep = false
+    introStage.end()
     open.hud.destroy()
     run = null
     open.mack.begin(k3)
@@ -1158,7 +1159,7 @@ export const introFeature: IntroFeature = {
     if (held) street?.holdGrid(null)
     clearPack(street)
     clearBlock(street)
-    introStage.reset()
+    introStage.end()
     if (k3 && o) o.alive.unpilot(k3)
     if (o) o.alive.race.keep = false
     o?.opening?.hud.destroy()

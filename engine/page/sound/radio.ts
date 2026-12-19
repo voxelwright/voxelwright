@@ -1363,7 +1363,7 @@ export function createRadio(
     // Smooth radio ducking on horn & loud impacts — applied identically to procedural FM and external streaming!
     if (impactHold > 0) impactHold = Math.max(0, impactHold - dt)
     else if (impactDuck > 0) impactDuck = Math.max(0, impactDuck - dt * 1.45)
-    sceneMusic.picked = sceneMusic.scored && active && !cameBack
+    sceneMusic.picked = sceneMusic.scored && active && !cameBack && !pendingAutoStart
     const targetGain = !active ? 1 : sceneMusic.scored && cameBack ? 0
       : Math.max(0.32, 1 - Math.max(hornHeld ? 0.6 : 0, sceneMusic.talking ? 0.6 : 0, impactDuck))
     if (active && activeProvider !== 'fm' && Math.abs((voice.mixer?.gain[TIER.radio] ?? 1) - tierSent) > 0.01) applyVolumeNow()

@@ -119,6 +119,8 @@ export function createDirector(h: DirectorHost): Director {
   const front = [0, 0, 0]
   let aimed = false
   const undo: (() => void)[] = []
+  let titled = false
+  const title = (show: 'wide' | 'plain' | null) => { titled = show !== null; h.title(show) }
 
   const shot: Shot = { after(dt) { if (mode === 'open') openFrame(dt); else if (mode === 'beat') beatFrame(dt) } }
 
@@ -133,7 +135,8 @@ export function createDirector(h: DirectorHost): Director {
   /** Back to the player's own camera and clock, now. Safe at any time, and more than once. */
   function finish(): void {
     for (const fn of undo.splice(0)) fn()
-    if (open !== 'none') { if (open !== 'done') h.title(null); open = 'done' }
+    if (titled) title(null)
+    if (open !== 'none') open = 'done'
     if (mode === 'idle') return
     mode = 'idle'
     moment = null
@@ -148,11 +151,11 @@ export function createDirector(h: DirectorHost): Director {
     if (open === 'lifting' && ++frames >= COVER_FRAMES) {
       open = 'live'
       startedAt = now
-      h.title('wide')
+      title('wide')
       h.emit({ t: 0, kind: 'open', s: 0 })
-      undo.push(h.press(() => { if (pressedAt < 0) { pressedAt = h.now(); frozenAt = (pressedAt - startedAt) / 1000; h.title(null) } }))
+      undo.push(h.press(() => { if (pressedAt < 0) { pressedAt = h.now(); frozenAt = (pressedAt - startedAt) / 1000; title(null) } }))
       // A frozen take keeps its title, so that a check can look at it; it goes when the take ends.
-      undo.push(h.later(() => { if ((h.freeze?.() ?? null) === null) h.title(null) }, TITLE_S * 1000))
+      undo.push(h.later(() => { if ((h.freeze?.() ?? null) === null) title(null) }, TITLE_S * 1000))
     }
     let s = open === 'live' ? (now - startedAt) / 1000 : 0
     const kept = h.freeze?.() ?? null
@@ -215,9 +218,9 @@ export function createDirector(h: DirectorHost): Director {
       }
       // Reduced motion: the title over the player's own view, and the wheel at once.
       open = 'done'
-      h.title('plain')
+      title('plain')
       h.emit({ t: 0, kind: 'open', s: 0 })
-      undo.push(h.later(() => h.title(null), TITLE_S * 1000))
+      undo.push(h.later(() => title(null), TITLE_S * 1000))
     },
     hear(beat) {
       if (ENDS.has(beat.kind)) { finish(); return }
@@ -244,6 +247,6 @@ export function createDirector(h: DirectorHost): Director {
       // Were the frames to stop, or another camera to take the shot, the world would stay slow.
       undo.push(h.later(finish, (m.hold + OUT_S) * 1000 + 500))
     },
-    destroy() { finish(); h.title(null); open = 'done' },
+    destroy() { finish(); title(null); open = 'done' },
   }
 }

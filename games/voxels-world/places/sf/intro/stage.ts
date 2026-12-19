@@ -21,8 +21,10 @@ export interface StageFrame {
 
 export interface StagePiece {
   step(frame: StageFrame): void
-  /** The player is put back to a beat, or the opening ended: take away what was put in the world. */
+  /** The player is put back to a beat: take away what would be in the way, or would not be there on a first try. */
   reset(): void
+  /** The opening is over (after a `reset`): the street is as it was before it, and no more steps come. */
+  clear?(): void
   /** True while this piece blocks the ramp's bottom itself, so the chase sends no cruiser across it. */
   ownsCutoff?(): boolean
 }
@@ -37,5 +39,7 @@ export const introStage = {
   add(piece: StagePiece): () => void { pieces.add(piece); return () => { pieces.delete(piece) } },
   step(frame: StageFrame): void { each('step', (p) => p.step(frame)) },
   reset(): void { each('reset', (p) => p.reset()) },
+  /** The run was delivered, skipped or given up. The pieces are let go of: a new opening adds its own. */
+  end(): void { each('reset', (p) => p.reset()); each('clear', (p) => p.clear?.()); pieces.clear() },
   ownsCutoff(): boolean { let own = false; each('cutoff', (p) => { own ||= !!p.ownsCutoff?.() }); return own },
 }

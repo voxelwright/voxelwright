@@ -15,6 +15,8 @@ const OPENS = {
 }
 /** An obstacle is laid up to 325 m off. It is a thing to decide only from where its prompt shows, this long before. */
 const SEEN_S = 4
+/** Nothing is being decided for longer than this without something new: driving about with the police behind is a wait. */
+const DECIDE_S = 12
 
 /**
  * The longest stretch with nothing to decide, from the wheel to the escape (or the run's end): seconds, and where.
@@ -28,9 +30,9 @@ export function longestWait(events, busy = []) {
     const by = OPENS[e.kind]
     if (!by || e.t < from || e.t > to) continue
     const j = events.findIndex((x, k) => k > i && !settled.has(k) && by.includes(x.kind) && (!['barricade', 'gate'].includes(e.kind) || !x.note || x.note === e.kind))
-    const end = j < 0 ? e.t : events[j].t
-    if (j >= 0 && ['barricade', 'gate'].includes(e.kind)) settled.add(j)
-    open.push([['barricade', 'gate'].includes(e.kind) ? Math.max(e.t, end - SEEN_S) : e.t, end])
+    const end = j < 0 ? e.t : events[j].t, gate = ['barricade', 'gate'].includes(e.kind)
+    if (j >= 0 && gate) settled.add(j)
+    open.push(gate ? [Math.max(e.t, end - SEEN_S), end] : [e.t, Math.min(end, e.t + DECIDE_S)])
   }
   open.push([to, to])
   open.sort((a, b) => a[0] - b[0])

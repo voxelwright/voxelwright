@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import test from 'node:test'
+import { createRadio } from '../../../engine/page/sound/radio.ts'
 import { sceneMusic } from '../../../engine/page/sound/scene-music.ts'
 import { PEAK_DB, introLines, measure } from '../sound/intro-audio.mjs'
 import { INTRO_CAST, MACK_LINES } from '../sound/intro-catalog.mjs'
@@ -12,7 +13,7 @@ import { STARTERS } from '../../../engine/page/driver.ts'
 import { introBeats } from '../places/sf/intro/beats.ts'
 import { INTRO_CLIPS } from '../places/sf/intro/clips.ts'
 import { LINES, clipFor, createScanner, lineId, localSpeech, spoken } from '../places/sf/intro/radio.ts'
-import { moveFor } from '../places/sf/intro/score.ts'
+import { createScore, moveFor } from '../places/sf/intro/score.ts'
 
 const pack = new URL('../../../engine/page/sound/ai/', import.meta.url)
 const turn = () => new Promise((r) => setTimeout(r, 0))
@@ -220,6 +221,49 @@ test('the score is where the chase is, one section at a time, and lets go of the
     beat('begun'); await run(0.5)
     assert.equal(p.started.length, after, 'an ended score does not start again')
   } finally { p.done() }
+})
+
+test('the Core trial has its first cue in hand before the Core prints, and nobody else fetches it', async () => {
+  const had = globalThis.location
+  try {
+    for (const [search, wanted] of [['?introTrial=core', true], ['', false]]) {
+      globalThis.location = { search }
+      const p = page()
+      try {
+        const score = createScore(() => p.sound)
+        introBeats.emit({ t: 0, kind: 'begun', s: 0 }); await turn(); await turn()
+        assert.equal(p.asked.includes(INTRO_CLIPS.score.print.file), wanted, `asked for with "${search}"`)
+        if (wanted) { introBeats.emit({ t: 1, kind: 'print', s: 0 }); assert.ok(p.live().includes('print'), 'its first print is heard') }
+        score.end()
+      } finally { p.done() }
+    }
+  } finally { if (had === undefined) delete globalThis.location; else globalThis.location = had }
+})
+
+test('a station left on last visit waits for the score to end; one the player tunes in meanwhile wins', () => {
+  const kept = new Map(), storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => { kept.set(k, v) }, removeItem: (k) => { kept.delete(k) } }
+  const voice = { running: true, context: { currentTime: 0 }, play: () => true, set() {}, hush() {}, flush() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 0 }) }
+  const frames = (radio) => { for (let i = 0; i < 20; i++) radio.frame([0, 0, 0], 0, 0.03, 0) }
+  const was = { ...sceneMusic }
+  Object.assign(sceneMusic, { scored: false, picked: false, talking: false })
+  try {
+    const before = createRadio(voice, { storage })
+    before.setDriving(true); before.tune('baydrive'); frames(before); before.dispose()
+    // The page loads again for the replay, and the score is there first.
+    sceneMusic.scored = true
+    const radio = createRadio(voice, { storage })
+    radio.setDriving(true); frames(radio)
+    assert.equal(sceneMusic.picked, false, 'a station that has not come back yet was not picked: the score plays')
+    radio.tune('fillmore'); frames(radio)
+    assert.equal(sceneMusic.picked, true, 'tuned by the player')
+    radio.dispose()
+    sceneMusic.picked = false
+    const late = createRadio(voice, { storage })
+    late.setDriving(true); frames(late)
+    sceneMusic.scored = false; frames(late)
+    assert.ok(late.state.playing, 'it comes back once the score is over')
+    late.dispose()
+  } finally { Object.assign(sceneMusic, was) }
 })
 
 test('the first line waits for the picture, and a retry downtown does not speak of the bridge', () => {

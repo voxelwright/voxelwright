@@ -201,6 +201,18 @@ test('reduced motion: the title and nothing else', () => {
   for (const kind of Object.keys(MOMENTS)) { p.hear(kind, 'ahead'); p.run(0.2); p.atRest(kind); p.run(GAP_S) }
 })
 
+test('whatever ends the title early takes it off the screen, with motion reduced too', () => {
+  for (const reduced of [false, true]) for (const kind of ['wreck', 'boxed', 'retry']) {
+    const p = page({ reduced })
+    p.start()
+    p.run(0.5)
+    assert.ok(p.title, 'it is up')
+    p.hear(kind)
+    p.run(TITLE_S + 1)
+    assert.equal(p.title, null, `${kind}, reduced ${reduced}`)
+  }
+})
+
 test('the title and its bars stay under the HUD layer, so Skip and the captions are never covered', () => {
   const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8')
   const title = Number(read('../places/sf/intro/director-page.ts').match(/#bay-title \{[^}]*z-index:(\d+)/)?.[1])

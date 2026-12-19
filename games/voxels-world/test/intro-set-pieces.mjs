@@ -351,5 +351,51 @@ await test('retry: what fell is swept up and hung again, and it falls a second t
   assert.deepEqual(kinds(q.told).slice(0, 2), ['creak', 'drop'])
   assert.ok(!w.cars.get(again).wrecked && w.cars.get(again).s > LOAD.s + 25)
 })
+await test('retry: wrecked a second after the load came down and back at speed, it hangs again in time, over a clean road', async () => {
+  const w = await city(), piece = setPieces(w.host), me = w.car(85, 1.95, 30), p = stage(w, piece, me)
+  w.advance(); p.step(); for (let i = 0; i < 14; i++) await settle()
+  for (let i = 0; i < 240 && !p.told.some((e) => e.kind === 'creak'); i++) { w.advance(); p.step() }
+  const cut = p.clock
+  for (let i = 0; i < 120; i++) { w.advance(); p.step() }
+  piece.reset()
+  for (let i = 0; i < 180; i++) w.advance()
+  const back = w.car(-40, -2.6, 22), b = stage(w, piece, back, [], cut + 2.5)
+  let stood = NaN, seen = NaN, hung = false
+  for (let i = 0; i < 120 * 12 && w.cars.get(back).s < LOAD.s + 30 || i < 2; i++) {
+    w.advance(); b.step()
+    if (i % 20 === 0) for (let n = 0; n < 3; n++) await settle()
+    if (!hung && piece.state.load === 'stands') { hung = true; stood = b.clock - cut; seen = LOAD.s - w.cars.get(back).s }
+  }
+  const k = w.cars.get(back)
+  console.log(`       hung again ${stood.toFixed(1)} s after it fell, ${seen.toFixed(0)} m ahead of the car; the car passes at s ${k.s.toFixed(0)}, ${(k.speed / 10).toFixed(0)} m/s, wear ${k.wear}`)
+  assert.ok(hung && seen > 50, 'it is there before the car is')
+  assert.ok(!k.wrecked && k.s > LOAD.s + 25 && k.speed > 180, 'nothing lies in the way of a car on the open side')
+  const left = []
+  for (let i = 0; i < 480; i++) { w.advance(); b.step() }
+  for (let s = LOAD.s - 10; s < LOAD.s + 20; s += 0.3) for (let t = -5.5; t < 1; t += 0.3) { const [x, z] = placeOf(s, t).map(Math.round), g = base.top(x, z); if (w.world.solid(x, g + 3, z)) left.push([s.toFixed(0), t.toFixed(1)]) }
+  assert.equal(left.length, 0, `litter at ${left.slice(0, 5).join(' ')}`)
+})
+for (const fell of [false, true]) await test(`end: the street is as it was before the opening, ${fell ? 'the load down' : 'nothing touched'}`, async () => {
+  // (Above the road: what fell dents it, and a dent is the city's to keep.)
+  const PAVED = 9.9, w = await city(), piece = setPieces(w.host), sum = () => {
+    const out = []
+    for (const [s0, s1, t0, t1] of [[LOAD.s - 14, LOAD.s + 24, -7, PAVED], [HOARDING.s0 - 1, HOARDING.s1 + 1, HOARDING.t - 2, HOARDING.t + 2], [RAMP.s - 2, RAMP.lip + 2, -5, 5]]) {
+      for (let s = s0; s < s1; s += 0.25) for (let t = t0; t < t1; t += 0.25) { const [x, z] = placeOf(s, t).map(Math.round), g = base.top(x, z); for (let y = g; y < g + 70; y += 2) if (w.world.solid(x, y, z) !== base.world.solid(x, y, z)) out.push(`${s.toFixed(0)},${t.toFixed(0)},${y - g}`) }
+    }
+    return out
+  }
+  const me = w.car(85, fell ? 1.95 : -2.6, 25), p = stage(w, piece, me)
+  for (let i = 0; i < 120 * 11; i++) { w.advance(); p.step(); if (i % 60 === 0) for (let n = 0; n < 6; n++) await settle() }
+  assert.deepEqual([piece.state.ramp, piece.state.load], ['stands', fell ? 'spent' : 'stands'])
+  assert.ok(sum().length > 500, 'the pieces are there')
+  piece.reset(); piece.clear()
+  const left = sum()
+  assert.equal(left.length, 0, `${left.length} cells differ: ${left.slice(0, 6).join(' ')}`)
+  // Its leg is still the solver's: a car through the place where it stood must not bring a load down out of the air.
+  const bodies = w.c.bodies_count(), through = w.car(95, 1.95, 25)
+  for (let i = 0; i < 240; i++) { w.advance(); p.step() }
+  assert.ok(w.c.bodies_count() <= bodies + 1 && w.cars.get(through).speed > 230, 'a car drives through as on any street')
+  assert.equal(sum().length, 0, 'and nothing is laid again')
+})
 console.log(`\nintro-set-pieces: ${passed} ok${failures.length ? `, ${failures.length} failed` : ''}`)
 process.exit(failures.length ? 1 : 0)

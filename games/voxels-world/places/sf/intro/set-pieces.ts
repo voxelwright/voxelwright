@@ -28,8 +28,14 @@ export const LOAD = { s: 112, bay: 2.2, bays: 4, t0: 1.2, t1: 7.4, leg: 1.95 } a
 export const CLEAR = 48, DEPTH = 16, LEG = 4
 const KERB_POST = 6.9
 const FELL_S = 0.72, DOWN_S = 1.3
-/** Until what fell has come to rest as cells, which can be swept up (the solver's last body did at 7 s). */
-const RESTS_S = 8
+/**
+ * What fell is swept up and the load hung again this long after its leg was cut (seconds): most of it has come to rest
+ * as cells by then, and a run put back at once is still up the ramp. The last pieces rest later (4 to 9 s, by the speed
+ * the leg was cut at), so the road under it is swept once more, unless the car is nearer than SWEEP_M by then.
+ */
+const RESTS_S = 5, LATE_S = 10, SWEEP_M = 20
+/** It comes down against its kerb posts and over them: the pavement is swept to here, metres right. */
+const PAVEMENT = 10
 const steel = kindOf(STEEL, grey(8)), rail = kindOf(STEEL, grey(4)), plank = kindOf(WOOD, hue(3, 7)), dark = kindOf(WOOD, hue(2, 8))
 const yellow = kindOf(WOOD, hue(4, 4)), black = kindOf(WOOD, grey(13)), crate = kindOf(WOOD, hue(4, 7)), pallet = kindOf(BRICK, hue(0, 7))
 
@@ -50,12 +56,13 @@ export function loadKind(a: number, b: number, y: number): number {
 
 export interface Bay { cells: Int32Array; size: [number, number, number]; low: [number, number, number] }
 export interface Leg { lo: [number, number, number]; hi: [number, number, number] }
-export interface LoadStamp { road: number; bays: Bay[]; legs: Leg[]; data: number[] }
+/** `posts` stand at the kerb and do not break. `data` has all of it but their feet, which go a cell into the pavement and stay. */
+export interface LoadStamp { road: number; bays: Bay[]; legs: Leg[]; posts: Leg[]; data: number[]; feet: number[] }
 
 export function loadStamp(top: (x: number, z: number) => number): LoadStamp {
   const { s: s0, bay, bays, t0, t1, leg } = LOAD
   const [lx, lz] = placeOf(s0 + 0.6, leg).map((v) => Math.round(v) - LEG / 2)
-  const road = top(lx, lz), under = road + CLEAR, data: number[] = [], made: Bay[] = [], legs: LoadStamp['legs'] = []
+  const road = top(lx, lz), under = road + CLEAR, data: number[] = [], feet: number[] = [], made: Bay[] = [], legs: Leg[] = [], posts: Leg[] = []
   for (let i = 0; i < bays; i++) {
     const a0 = s0 + i * bay
     const part = turned(a0, a0 + bay, t0, t1, (s, t, _x, _z, put) => {
@@ -74,9 +81,12 @@ export function loadStamp(top: (x: number, z: number) => number): LoadStamp {
     for (let y = road; y < under; y += 4) data.push(x, x + 2, y, Math.min(under, y + 4), z, z + 2, (y - road) / 4 % 2 ? black : yellow)
     // The kerb's own posts are not breakaway: they stand, and the load tips off them toward the road.
     const [px, pz] = placeOf(a0 + bay / 2, KERB_POST).map(Math.round)
-    data.push(px - 1, px + 2, top(px, pz) - 1, under, pz - 1, pz + 2, steel)
+    const foot = top(px, pz)
+    posts.push({ lo: [px - 1, foot, pz - 1], hi: [px + 2, under, pz + 2] })
+    data.push(px - 1, px + 2, foot, under, pz - 1, pz + 2, steel)
+    feet.push(px - 1, px + 2, foot - 1, foot, pz - 1, pz + 2, steel)
   }
-  return { road, bays: made, legs, data }
+  return { road, bays: made, legs, posts, data, feet }
 }
 
 // ── The hoarding ──
@@ -154,8 +164,8 @@ type State = 'none' | 'arming' | 'stands' | 'falling' | 'spent'
 
 export function setPieces(host: PieceHost | null): StagePiece & { readonly state: { load: State; hoarding: State; ramp: State } } {
   let world: World | null = null, ramp: State = 'none', hoarding: State = 'none', load: State = 'none'
-  let boards: number[] = [], stamp: LoadStamp | null = null
-  let cutAt = 0, dropped = false, flying = false, littered = false, warned = false
+  let boards: number[] = [], slope: number[] = [], stamp: LoadStamp | null = null
+  let cutAt = 0, clock = 0, dropped = false, flying = false, littered = false, late = false, warned = false, over = false
   /** Bays the solver still holds: a body and its part of the leg told once, until that part is cut. */
   const told = new Set<number>()
   /** The hoarding's panels the solver holds. */
@@ -164,24 +174,38 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
   const top = (x: number, z: number) => world!.roadTop(x, z, 0)
   const near = (s: number, at: number, t = 0) => { const [x, z] = placeOf(at, t); return Math.abs(s - at) < NEAR_M && world!.ready(x, z) }
 
-  // What fell lies where the next try drives: the air over that stretch is put back before the load stands again.
-  const sweep = () => {
+  // What fell lies where the next try drives: the air over that stretch is put back before the load stands again, and
+  // once more `under` it when the last of it has come to rest.
+  const sweep = (under = false) => {
     if (!stamp || !world) return
-    const { road } = stamp
-    world.lay(editOf(turned(LOAD.s - 12, LOAD.s + 22, -6, KERB_POST, (_s, _t, x, z, put) => { const y = top0.get(`${x},${z}`) ?? road + 3; put(y, road + CLEAR + DEPTH + 4, 0) })))
+    const { road } = stamp, stands = under ? [...stamp.legs, ...stamp.posts] : []
+    world.lay(editOf(turned(LOAD.s - 12, LOAD.s + 22, -6, PAVEMENT, (_s, _t, x, z, put) => {
+      const y = top0.get(`${x},${z}`)
+      if (y === undefined || stands.some(({ lo, hi }) => x >= lo[0] && x < hi[0] && z >= lo[2] && z < hi[2])) return
+      put(y, road + CLEAR + (under ? 0 : DEPTH + 4), 0)
+    })))
   }
-  // The road's own height under that stretch, read before anything is laid on it.
+  // The road's own height under that stretch, read before anything is laid on it. On the pavement a column in which the
+  // city has something (a lamp, a tree over it) is not in it, and is never swept.
   const top0 = new Map<string, number>()
   const survey = () => {
     if (top0.size) return
-    turned(LOAD.s - 12, LOAD.s + 22, -6, KERB_POST, (_s, _t, x, z) => { top0.set(`${x},${z}`, top(x, z)) })
+    const road = top(...placeOf(LOAD.s, LOAD.leg).map(Math.round) as [number, number]), high = road + CLEAR + DEPTH + 4
+    turned(LOAD.s - 12, LOAD.s + 22, -6, PAVEMENT, (s, t, x, z) => {
+      const y = top(x, z)
+      if (t > KERB_POST - 0.5) {
+        if (s < LOAD.s - 2 || s > LOAD.s + 13 || y > road + 8) return
+        for (let up = y + 4; up < high; up += 6) if (world!.solid(x, up, z)) return
+      }
+      top0.set(`${x},${z}`, y)
+    })
   }
 
   async function arm() {
     if (!host || !world) return
     load = 'arming'
     survey()
-    if (littered) { sweep(); littered = false }
+    if (littered) { sweep(); littered = false; late = true }
     const made = loadStamp(top), at = world
     // Every body and leg is known to the solver before a cell is laid, so a refusal never leaves a post that will not break.
     for (let i = 0; i < made.bays.length; i++) {
@@ -192,7 +216,8 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
       if (!leg) throw new Error('the solver refused the load')
       told.add(i)
     }
-    if (!at.lay(editOf(made.data))) throw new Error('the load was not laid')
+    if (over) return
+    if (!at.lay(editOf([...made.data, ...made.feet]))) throw new Error('the load was not laid')
     stamp = made
     load = 'stands'
   }
@@ -205,11 +230,14 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
   return {
     get state() { return { load, hoarding, ramp } },
     step(f) {
+      if (over) return
       world = f.world
+      clock = f.clock
       const { at, front, speed, feet } = f.car, s = alongOf(at[0], at[2]), t = rightOf(at[0], at[2])
       if (s < -NEAR_M || s > 600 || Math.abs(t) > NEAR_M) return
       if (ramp === 'none' && near(s, RAMP.lip)) {
-        if (f.world.lay(editOf(rampData(top)))) ramp = 'stands'
+        slope = rampData(top)
+        if (f.world.lay(editOf(slope))) ramp = 'stands'
       }
       if (hoarding === 'none' && near(s, 167.5, HOARDING.t)) {
         boards = hoardingData(top, f.world.solid)
@@ -226,6 +254,10 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
       }
       if (load === 'none' && near(s, LOAD.s) && s < LOAD.s - 25 && (!littered || Math.abs(f.clock - cutAt) > RESTS_S)) {
         void arm().catch((e) => { load = 'spent'; if (!warned) { warned = true; console.warn('intro: no load over Fremont Street', e) } })
+      }
+      if (load === 'stands' && late && clock - cutAt > LATE_S) {
+        late = false
+        if (Math.abs(s - LOAD.s) > SWEEP_M) sweep(true)
       }
       if (load === 'stands' && stamp) {
         const up = standing()
@@ -276,6 +308,21 @@ export function setPieces(host: PieceHost | null): StagePiece & { readonly state
       }
       hoarding = 'none'; boards = []
       flying = false; dropped = false; struck.clear()
+    },
+    // The solver still holds the legs and panels nobody broke. One with no cells left breaks for nobody.
+    clear() {
+      over = true
+      if (!world) return
+      if (slope.length) world.lay(editOf(slope, 0))
+      ramp = 'none'; slope = []
+      if (!stamp) return
+      world.lay(editOf(stamp.data, 0))
+      if (littered || late) {
+        sweep()
+        const rest = LATE_S - (clock - cutAt)
+        if (rest > 0) setTimeout(() => sweep(), rest * 1000)
+      }
+      load = 'spent'
     },
   }
 }

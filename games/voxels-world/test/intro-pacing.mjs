@@ -23,6 +23,9 @@ const say = (w) => `${w.wait.toFixed(1)} s with nothing to decide, ${w.from.toFi
 
 const before = longestWait(BEFORE)
 check(before.wait > MOST_S, `the chase before the beats fails (${say(before)})`)
+// A minute of streets with the police on the car and nothing new is not a minute of deciding.
+const wander = longestWait([[0, 'handover'], [4, 'hide'], [64, 'lost'], [72, 'clear']].map(([t, kind]) => ({ t, kind })))
+check(wander.wait > MOST_S, `a minute of hiding in which nothing happens is a wait (${say(wander)})`)
 for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late: 0.6 }], ['a careful one, at 76 mph', { cruise: 34 }]]) {
   const run = await playIntro({ driver: attentive(opts), hidden: (c) => c.s > 46_500, until: (s) => s.events.some((e) => e.kind === 'clear' || e.kind === 'retry'), most: 160 })
   const w = longestWait(run.events), bridge = run.events.filter((e) => ['barricade', 'gate', 'flank', 'pincer'].includes(e.kind) && e.s < 3292)

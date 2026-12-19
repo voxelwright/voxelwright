@@ -5,6 +5,7 @@ import type { Sound } from '../../../../../engine/page/sound/sound.ts'
 import { introBeats, type Beat } from './beats.ts'
 import { clipBus, type ClipBus } from './clip-bus.ts'
 import { INTRO_CLIPS } from './clips.ts'
+import { coreTrial } from './trial.ts'
 
 const BEAT = 0.5, BAR = 2 // seconds, at 120
 type Section = 'bridge' | 'downtown' | 'hide' | 'clear'
@@ -90,6 +91,7 @@ export function createScore(sound: () => Sound | null) {
     ride.connect(talk)
     talk.connect(bus.input)
     for (const id of ['bridge', 'smash', 'downtown', 'hide'] as const) bus.fetch(clip(id))
+    if (coreTrial()) bus.fetch(clip('print'))
     return true
   }
 
