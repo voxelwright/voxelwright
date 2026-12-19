@@ -1728,6 +1728,59 @@ def delight_stage(bad):
     print(f'  ok   delight: stripe L* {peak_before:.1f} -> {peak_after:.1f} (hue delta {hue_shift:.3f} sRGB <= 3, trim/backdrop/mask glass untouched, fallback + wrapper + GLB verified)')
 
 
+def pitched_badge_plinth_rim(bad):
+    # Regression (#2097): on a pitched badge with a deep mounting plinth (18-25 mm, e.g. curved grille/tailgate),
+    # badgeview.frontal() previously included perpendicular plinth hits in its unweighted SVD plane fit,
+    # skewing the camera normal by 1.5-6 deg and exposing wall/plinth hits in plane_picture(), breaking rim().
+    import badge as BD, badgeview as BV
+    here = os.path.dirname(os.path.abspath(__file__))
+    jager_rear = os.path.normpath(os.path.join(here, '..', '..', 'page', 'brands', 'jager-rear.webp'))
+    mat = np.zeros((4, 4, 4), np.uint8); mat[..., 1] = 64; mat[..., 2] = 255; mat[..., 3] = 255
+    for label, arg, size_mm, pitch_deg, depth_mm in (
+        ('hoshi (-15 deg, 25 mm plinth)', 'hoshi', 129.2, -15.0, 25.0),
+        ('jager-rear (-15 deg, 25 mm plinth)', jager_rear, 195.0, -15.0, 25.0),
+    ):
+        al, _, _ = BD.load_icon(BD.resolve_badge(arg))
+        M = BD.build(al, size_mm)
+        t = np.radians(pitch_deg); n = np.array([np.cos(t), np.sin(t), 0.0]); r, u = BD.site_axes(n); c = np.array([2200.0, 500.0, 0.0])
+        P, tri, z, nrm, outline = M['P'], M['tri'], M['z'], M['nrm'], M['outline']
+        V = c + P[:, :1] * r + P[:, 1:2] * u + z[:, None] * n
+        N = nrm[:, :1] * r + nrm[:, 1:2] * u + nrm[:, 2:3] * n
+        ids = np.unique(outline.ravel()); at = np.full(len(P), -1); at[ids] = np.arange(len(ids)); o = at[outline]
+        Pa, Pb = P[ids, 0], P[ids, 1]; wn = -M['I'].grad(Pa, Pb)[:, :1] * r - M['I'].grad(Pa, Pb)[:, 1:2] * u
+        top = c + Pa[:, None] * r + Pb[:, None] * u + z[ids, None] * n
+        bot = c + Pa[:, None] * r + Pb[:, None] * u - depth_mm * n
+        k = len(ids); V2 = np.vstack([V, top, bot]); N2 = np.vstack([N, wn, wn])
+        T, Bo = len(V), len(V) + k; i, j = o[:, 0], o[:, 1]
+        F2 = np.r_[tri, np.c_[T + i, Bo + i, Bo + j], np.c_[T + i, Bo + j, T + j]]
+        S = BV.Scene([dict(name='badge', pos=V2, mm=V2, nrm=N2, uv=np.full((len(V2), 2), 0.5), idx=F2, material=mat, mask=None, nmap=None, frames=None)])
+        # Failing-before proof: raw unweighted SVD over all hits (including deep plinth) tilts normal > 1.5 deg
+        # and unfiltered plane_picture (which includes plinth/wall hits) fails rim().
+        zs = np.arange(-400.0, 400.0, 1.0) + 0.5; ys = np.arange(0, 1400.0, 1.0) + 0.5; Z, Y = np.meshgrid(zs, ys[::-1])
+        O = np.c_[np.full(Z.size, 2800.0), Y.ravel(), Z.ravel()]; D = np.tile([-1.0, 0.0, 0.0], (Z.size, 1))
+        _, _, pt_raw, b_raw, _, _ = S.cast(O, D, normals=False)
+        q_raw = pt_raw[b_raw]; c_raw = q_raw.mean(0); _, _, vt_raw = np.linalg.svd(q_raw - c_raw, full_matrices=False)
+        n_raw = vt_raw[2] * np.sign(vt_raw[2][0] or 1.0)
+        raw_ang = float(np.degrees(np.arccos(np.clip(n_raw @ n, -1, 1))))
+        r_r, u_r = BD.site_axes(n_raw); g_r = np.arange(-0.75 * size_mm, 0.75 * size_mm, BV.RIM_PX) + BV.RIM_PX / 2
+        Ar, Br = np.meshgrid(g_r, g_r[::-1])
+        Op_r = c_raw + n_raw * 200.0 + Ar.ravel()[:, None] * r_r + Br.ravel()[:, None] * u_r
+        _, _, _, br_p, _, snr_p = S.cast(Op_r, np.tile(-n_raw, (Ar.size, 1)))
+        raw_rr = BV.rim(dict(a=g_r, badge=br_p.reshape(Ar.shape), sn=snr_p.reshape(Ar.shape + (3,)), r=r_r, u=u_r, n=n_raw, px=BV.RIM_PX), al)
+        if raw_ang <= 1.5 or raw_rr['pass_']:
+            bad.append(f'pitched badge {label}: raw plinth-skewed SVD did not reproduce failure (ang={raw_ang:.2f}, pass={raw_rr["pass_"]})')
+            return
+        # Passing-after check: fixed frontal() + plane_picture() recover face normal within 0.2 deg and pass rim().
+        fr, _ = BV.frontal(S, 1.0, 4400.0, 1400.0)
+        fix_ang = float(np.degrees(np.arccos(np.clip(fr['normal'] @ n, -1, 1))))
+        span = max(fr['width_mm'], fr['height_mm'])
+        fix_rr = BV.rim(BV.plane_picture(S, fr['centre_mm'], fr['normal'], 1.5 * span), al)
+        if fix_ang > 0.2 or not fix_rr['pass_']:
+            bad.append(f'pitched badge {label}: fixed badgeview failed (ang={fix_ang:.3f} deg, run={fix_rr["longest_bad_run_mm"]} mm, why={fix_rr["why"]})')
+            return
+    print('  ok   badgeview: pitched badges with 25 mm mounting plinths keep face normal within 0.2 deg and pass rim() (plinth-skewed SVD fails)')
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -1762,6 +1815,7 @@ def main():
     zebra_grazing_flip(bad)
     uncut_cabin(bad)
     badge_stage(bad)
+    pitched_badge_plinth_rim(bad)
     glassfit_outlier_trim(bad)
     glassfit_pitched_windshield(bad)
     tapered_door_card(bad)

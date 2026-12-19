@@ -70,8 +70,8 @@ const localAsmArgs = carLocal.nodes.find((n) => n.id === 'assemble').args
 assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'fast', 'car-local assemble uses --reduce fast')
 assert.ok(localAsmArgs.includes('--rear-hardware'), 'car-local assemble passes --rear-hardware by default (#2095)')
 assert.ok(localAsmArgs.includes('--recessed-optics'), 'car-local assemble passes --recessed-optics by default (#2097)')
-assert.ok(localAsmArgs.includes('--sam-snap'), 'car-local assemble passes --sam-snap by default (#2097)')
-assert.ok(localAsmArgs.includes('--delight'), 'car-local assemble passes --delight by default (#2097)')
+assert.ok(!localAsmArgs.includes('--sam-snap'), 'car-local assemble keeps --sam-snap opt-in/off by default (#2097)')
+assert.ok(!localAsmArgs.includes('--delight'), 'car-local assemble keeps --delight opt-in/off by default (#2097)')
 const hostedAsmArgs = car.nodes.find((n) => n.id === 'assemble').args
 assert.ok(!hostedAsmArgs.includes('--rear-hardware') && !hostedAsmArgs.includes('--recessed-optics') && !hostedAsmArgs.includes('--delight') && !hostedAsmArgs.includes('--sam-snap'), 'hosted car assemble keeps local SOTA flags opt-in/off')
 assert.ok(carLocal.nodes.find((n) => n.id === 'fair').args.includes('--unified'), 'car-local fair uses --unified')

@@ -93,7 +93,7 @@ def frontal(S, end, L, H, pitch=1.0, half=400.0):
     """The head-on picture of one end: the badge blob's box, facing and the plane its hits lie in."""
     zs = np.arange(-half, half, pitch) + pitch / 2; ys = np.arange(0, H, pitch) + pitch / 2; Z, Y = np.meshgrid(zs, ys[::-1])
     O = np.c_[np.full(Z.size, end * (L / 2 + 600.0)), Y.ravel(), Z.ravel()]; D = np.tile([-end, 0.0, 0.0], (Z.size, 1))
-    hit, part, pt, badge, mat, sn = S.cast(O, D, normals=False)
+    hit, part, pt, badge, mat, sn = S.cast(O, D, normals=True)
     img = badge.reshape(Z.shape)
     if not img.any(): return None, img
     # With a dedicated emblem, paint_parts excludes every other material.
@@ -112,7 +112,18 @@ def frontal(S, end, L, H, pitch=1.0, half=400.0):
         if abs(zc) > 80: continue
         if best is None or a > best[0]: best = (a, k)
     if best is None: return None, img
-    s = (lab == best[1]); q = pt[s.ravel()]; c = q.mean(0); _, _, vt = np.linalg.svd(q - c, full_matrices=False); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    s = (lab == best[1]); sr = s.ravel(); q_all = pt[sr]; n_all = sn[sr]
+    c0 = q_all.mean(0); _, _, vt = np.linalg.svd(q_all - c0, full_matrices=False); nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    # On a pitched badge, head-on rays hit the deep mounting plinth and side wall (sn perp to face);
+    # excluding perpendicular side hits (and preferring the flat face interior) keeps least-squares SVD
+    # aligned with the badge's actual face plane rather than tilting toward the plinth.
+    for thresh in (0.35, 0.35, 0.95):
+        face = np.abs(n_all @ nrm) > thresh
+        if face.sum() < 16: continue
+        q_f = q_all[face]; cf = q_f.mean(0); _, _, vt = np.linalg.svd(q_f - cf, full_matrices=False)
+        nrm = vt[2] * np.sign(vt[2][0] * end or 1.0)
+    face = np.abs(n_all @ nrm) > 0.35
+    c = q_all[face].mean(0) if face.sum() >= 16 else c0
     rows, cols = np.nonzero(s)
     return dict(area_mm2=float(best[0]), width_mm=float((cols.max() - cols.min() + 1) * pitch), height_mm=float((rows.max() - rows.min() + 1) * pitch),
                 centre_mm=c, normal=nrm, facing_deg=float(np.degrees(np.arccos(np.clip(nrm[0] * end, -1, 1))))), img
@@ -124,7 +135,9 @@ def plane_picture(S, c, n, span, px=RIM_PX):
     r, u = BD.site_axes(n); g = np.arange(-span / 2, span / 2, px) + px / 2; A, Bb = np.meshgrid(g, g[::-1])
     O = c + n * 200.0 + A.ravel()[:, None] * r + Bb.ravel()[:, None] * u; D = np.tile(-n, (A.size, 1))
     hit, part, pt, badge, mat, sn = S.cast(O, D)
-    return dict(a=g, badge=badge.reshape(A.shape), sn=sn.reshape(A.shape + (3,)), r=r, u=u, n=n, px=px)
+    # Exclude perpendicular chrome-wall / mounting-plinth side hits (|sn . n| <= 0.2) from the face outline mask.
+    face_badge = badge & (np.abs(sn @ n) > 0.2)
+    return dict(a=g, badge=face_badge.reshape(A.shape), sn=sn.reshape(A.shape + (3,)), r=r, u=u, n=n, px=px)
 
 
 def rim(pic, alpha):

@@ -297,6 +297,48 @@ def _check_5class_pbr_materials():
     remapped_chrome = PM.remap_material(chrome_old, np.array([1.0]), np.array([False]))
     assert np.allclose(remapped_chrome[0], PM.PAINT, atol=1e-6), f'chrome was falsely treated as grille aperture: {remapped_chrome[0]}'
 
+    # 4) Regression (#2097): 2048x2048->448x448 and 2048x2048->1024x1024 paint + dark-trim/intake
+    #    edges (e.g. narrow grille/slat boundaries) must NOT bleed clearcoat or drop roughness onto
+    #    adjacent dark trim/intake texels, including after partmaps.py's 1024x1024 remap_material.
+    H2 = 2048
+    hi_col = np.full((H2, H2, 3), [35, 95, 210], np.uint8)
+    # Alternating 16px-wide matte-black intake slats and satin-trim strips beside bright blue paint
+    for x0 in range(0, H2, 32):
+        hi_col[0:1024, x0:x0 + 18] = [16, 18, 20]      # matte black intake beside blue paint
+        hi_col[1024:H2, x0:x0 + 18] = [56, 58, 62]     # satin dark trim beside blue paint
+    # Failing-before proof: legacy BOX-before-classify at 448 upsampled through partmaps.remap_material
+    # leaves clearcoat bleed (> 0.15) on dark trim/intake texels.
+    legacy_rgb = np.asarray(Image.fromarray(hi_col).resize((448, 448), Image.Resampling.BOX), np.float32)
+    l_lo, l_hi = legacy_rgb.min(2), legacy_rgb.max(2); l_ch = l_hi - l_lo
+    l_hue = (legacy_rgb - l_lo[..., None]) / np.maximum(l_ch[..., None], 1.0)
+    l_p = np.clip((l_ch - 10.0) / 22.0, 0, 1) * np.clip((0.38 - np.abs(l_hue - mode).max(2)) / 0.19, 0, 1)
+    l_rem = 1.0 - l_p
+    l_in = l_rem * np.clip((44.0 - l_hi) / 12.0, 0, 1) * np.clip((20.0 - l_ch) / 8.0, 0, 1)
+    l_sa = np.clip(l_rem - l_in, 0, 1)
+    l_mat448 = np.clip(np.stack([
+        l_p, 0.28 * l_p + 0.72 * l_sa + 0.68 * l_in, np.zeros_like(l_p), 1.0 * l_p + 0.06 * l_sa
+    ], -1) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+    l_old1024 = PM.resize_rgba(Image.fromarray(l_mat448, 'RGBA'), 1024).reshape(-1, 4) / 255.0
+    hi_1024 = np.asarray(Image.fromarray(hi_col).resize((1024, 1024), Image.Resampling.BOX), np.float64)
+    cover_true = (hi_1024.reshape(-1, 3)[:, 2] > 120.0).astype(np.float64)
+    l_gba = PM.remap_material(l_old1024, cover_true, np.zeros(len(cover_true), bool))
+    l_rep = judge_pbr_classes(hi_1024.reshape(-1, 3), np.zeros((len(cover_true), 4)), np.column_stack([cover_true, l_gba]))
+    assert not l_rep['PASS'], f'legacy 448 BOX resize should reproduce clearcoat bleed failure: {l_rep}'
+
+    # Passing-after check: both explicit 448 and default 1024 skin.material() stay clean on edges
+    for sz_opt in (448, None):
+        fixed_mat = skin.material(hi_col, mode, size=sz_opt)
+        fm = fixed_mat.astype(np.float64) / 255.0
+        rgb_at = np.asarray(Image.fromarray(hi_col).resize((fixed_mat.shape[1], fixed_mat.shape[0]), Image.Resampling.BOX), np.float64)
+        rep_dir = judge_pbr_classes(rgb_at.reshape(-1, 3), np.zeros((fm.shape[0] * fm.shape[1], 4)), fm.reshape(-1, 4))
+        assert rep_dir['PASS'], f'skin.material(size={sz_opt}) failed direct 2048 edge check: {rep_dir}'
+        if sz_opt is None:
+            assert fixed_mat.shape[:2] == (1024, 1024), f'expected 1024x1024 for 2048 input, got {fixed_mat.shape}'
+            old_1024 = PM.resize_rgba(Image.fromarray(fixed_mat, 'RGBA'), 1024).reshape(-1, 4) / 255.0
+            gba = PM.remap_material(old_1024, cover_true, np.zeros(len(cover_true), bool))
+            rep_pm = judge_pbr_classes(hi_1024.reshape(-1, 3), np.zeros((len(cover_true), 4)), np.column_stack([cover_true, gba]))
+            assert rep_pm['PASS'], f'skin.material->partmaps failed 2048 edge check: {rep_pm}'
+
 
 def selftest():
     """A blue car of 1 cm2 texels: paint, a tail lamp and black trim. Unmarked blue beside the lamp fails; marked, or under the bound, passes."""
