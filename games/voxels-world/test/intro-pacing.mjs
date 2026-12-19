@@ -9,8 +9,10 @@
 // What it cannot say: whether a decision is a good one, or is seen in time in the picture.
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo } from './lib/backs-off.mjs'
+import { carsBy } from './lib/cars-by.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
+import { stopsAtLight } from './lib/stops-at-light.mjs'
 
 const MOST_S = 10
 
@@ -58,6 +60,15 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(road({}, { gap: 35, o: 40 }) === Infinity, 'a car length back there is a way round it')
   check(road({}, { gap: 300, v: 170, o: 40 }) === Infinity && road({}, { gap: 300, v: 170 }) === 300, 'at speed it is passed by changing lane')
   check(road({ v: 170 }, { gap: 60, v: 170 }) === Infinity, 'one ahead at the same speed is not in the way')
+  // Ours, one driven past, one struck and left, and one of the crates a crash throws about.
+  const own = { id: 1, alive: true, size: [46, 12, 23], at: [0, 10, 0] }, driven = { id: 2, alive: true, size: [46, 14, 23], at: [90, 10, 0] }, struck = { id: 3, alive: true, size: [46, 14, 23], at: [30, 10, 0] }, crate = { id: 4, alive: true, size: [12, 12, 12], at: [20, 10, 0] }
+  const street = { carOfThing: (id) => ({ 1: { id: 11 }, 2: { id: 12 }, 3: { id: 13 } })[id] ?? null, snapshot: () => [{ id: 11, modelId: 'toro_furia_60', x: 0, z: 0 }, { id: 12, modelId: 'toro_furia_60', x: 90, z: 0 }] }
+  const seen = carsBy({ street, alive: { things: [own, driven, struck, crate], where: (o) => ({ at: o.at, front: [1, 0, 0] }) } }, own, 0, 0, 300)
+  check(seen.map((c) => c.id).join() === '12,13' && seen[1].x === 30 && seen[1].long === 46, 'it sees the car it struck and one of its own model, and not itself')
+  const light = (shown, left, v = 170) => stopsAtLight({ shown, left, v })
+  check(light('red', 300) === 300 && light('red', 100) === 100 && light('red', -5, 0) === 0, 'a red light is stopped for at its line')
+  check(light('green', 100) === Infinity && light('red', -40, 60) === Infinity, 'a green one is not, nor one whose line is behind')
+  check(light('amber', 300) === 300 && light('amber', 100) === Infinity, 'an amber is, with the road to stop in')
 }
 
 // The road ahead on the Bay Bridge, as two films of it recorded: how far it was made in cells of 0.1 to 1.6 m (#1972).
