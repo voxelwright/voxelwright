@@ -102,7 +102,7 @@ export const meetsPlanks = (right: number, side: -1 | 1) => right * side > -23 &
  * be ahead and visible through the actual world, including opened gaps. */
 export function seesCar(
   c: Sight,
-  at: readonly number[],
+  at: ArrayLike<number>,
   solid: (x: number, y: number, z: number) => boolean,
   los?: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => boolean,
 ): boolean {
