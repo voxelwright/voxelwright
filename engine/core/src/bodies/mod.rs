@@ -43,6 +43,7 @@ mod contacts;
 mod pileup;
 #[cfg(test)]
 mod sleeping;
+mod breach;
 mod breakup;
 mod cleave;
 mod domino;
@@ -1083,6 +1084,8 @@ struct Touch {
     /// The way `a` is pushed.
     n: V,
     depth: f32,
+    /// For one of the world's cells that `a` has not come to yet and will in this step: from `a`'s middle to the cell's.
+    ahead: Option<V>,
     pushed: f32,
     rubbed: [f32; 2],
     /// How fast the two were closing along `n` before anything was pushed (under zero when they close).
@@ -1127,7 +1130,11 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
     if found.is_empty() {
         return;
     }
-    let mut push = |f: &(V, V, V, f32)| out.push(Touch { a, b, ra: f.0, rb: f.1, n: f.2, depth: f.3, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+    // (The world has no arm of its own: for it the second place is that of the cell a fast body is about to meet.)
+    let mut push = |f: &(V, V, V, f32)| {
+        let (rb, ahead) = if b == NONE { ([0.0; 3], (f.1 != [0.0; 3]).then_some(f.1)) } else { (f.1, None) };
+        out.push(Touch { a, b, ra: f.0, rb, n: f.2, depth: f.3, ahead, pushed: 0.0, rubbed: [0.0; 2], closing: 0.0 });
+    };
     if found.len() <= KEPT {
         found.iter().for_each(&mut push);
         found.clear();

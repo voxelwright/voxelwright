@@ -276,7 +276,7 @@ impl Bodies {
                         let v_pt = add(v_pred, cross(spin_cur, r));
                         let disp = scale(v_pt, h);
                         if dot(disp, disp) >= 1.05 * 1.05 {
-                            if let Some((n, sep, _toi)) = sweep_world_point(
+                            if let Some((n, sep, cell)) = sweep_world_point(
                                 p,
                                 cell,
                                 disp,
@@ -288,7 +288,7 @@ impl Bodies {
                                 &mut self.ground,
                             ) {
                                 let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
-                                found.push((r_use, [0.0; 3], n, -sep));
+                                found.push((r_use, sub(cell, pos), n, -sep));
                             }
                         }
                     }
@@ -319,7 +319,7 @@ impl Bodies {
                         let v_pt = add(v_pred, cross(spin_cur, r));
                         let disp = scale(v_pt, h);
                         if dot(disp, disp) >= 1.05 * 1.05 {
-                            if let Some((n, sep, _toi)) = sweep_world_point(
+                            if let Some((n, sep, cell)) = sweep_world_point(
                                 p,
                                 cell,
                                 disp,
@@ -331,7 +331,7 @@ impl Bodies {
                                 &mut self.ground,
                             ) {
                                 let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
-                                found.push((r_use, [0.0; 3], n, -sep));
+                                found.push((r_use, sub(cell, pos), n, -sep));
                             }
                         }
                     }
@@ -346,7 +346,7 @@ impl Bodies {
                         let v_pt = add(v_pred, cross(spin_cur, r));
                         let disp = scale(v_pt, h);
                         if dot(disp, disp) >= 1.05 * 1.05 {
-                            if let Some((n, sep, _toi)) = sweep_world_point(
+                            if let Some((n, sep, cell)) = sweep_world_point(
                                 p,
                                 cell,
                                 disp,
@@ -358,7 +358,7 @@ impl Bodies {
                                 &mut self.ground,
                             ) {
                                 let r_use = if felled_upright { self.list[i].on_its_line(r) } else { r };
-                                found.push((r_use, [0.0; 3], n, -sep));
+                                found.push((r_use, sub(cell, pos), n, -sep));
                             }
                         }
                     }
@@ -458,7 +458,7 @@ impl Bodies {
                             let v_pt = add(v_pred, cross(spin_cur, r));
                             let disp = scale(v_pt, h);
                             if dot(disp, disp) >= 1.05 * 1.05 {
-                                if let Some((n, sep, _toi)) = sweep_world_point(
+                                if let Some((n, sep, cell)) = sweep_world_point(
                                     p,
                                     cell,
                                     disp,
@@ -469,7 +469,7 @@ impl Bodies {
                                     origin,
                                     &mut self.ground,
                                 ) {
-                                    found.push((r, [0.0; 3], n, -sep));
+                                    found.push((r, sub(cell, pos), n, -sep));
                                 }
                             }
                         }

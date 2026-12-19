@@ -113,6 +113,7 @@ mod burning;
 mod clocks;
 mod streaming;
 mod grazes;
+mod fences;
 mod underbody;
 mod foliage;
 mod phase4b;

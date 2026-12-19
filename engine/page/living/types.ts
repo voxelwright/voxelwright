@@ -422,6 +422,8 @@ export interface DriveTune {
   driftBias: number
   /** 1: the driver holds, steers and catches a slide. 0: it slides as it did before, kept to compare with (#2017). */
   slideHold: number
+  /** 1: a car with the speed for it goes through a fence, a pane or a thin wall. 0: it stops there as it did before, kept to compare with (#2017). */
+  breakThrough: number
   /** Exponent on the steering input's size. */
   steerCurve: number
   /** Multiplies how fast the chase eye follows the car's heading. */
@@ -445,6 +447,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   tireGrip: 1,
   driftBias: 0,
   slideHold: 1,
+  breakThrough: 1,
   steerCurve: 1,
   chaseSpring: 1,
   chaseFov: 0,

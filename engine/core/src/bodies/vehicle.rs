@@ -235,10 +235,11 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
 /// Sweeps a body collision point `p` (in `Origin`-relative cells, starting inside open `start_cell`)
 /// along predicted substep displacement `disp` using 3D Amanatides-Woo DDA (#1496).
 ///
-/// Returns `Some((normal, sep, toi))` for the first stopping solid cell crossed in `t in (0, 1]`,
+/// Returns `Some((normal, sep, middle))` for the first stopping solid cell crossed in `t in (0, 1]`,
 /// where `normal` is the outward face normal (smooth `wall_face` for angled walls hit by vehicles),
-/// `sep >= 0.0` is the perpendicular distance from `p` to the struck face plane, and `toi` is the
-/// fractional time of impact in `(0.0, 1.0]`. Leaves (`gives_way`) and ploughable rubble are skipped.
+/// `sep >= 0.0` is the perpendicular distance from `p` to the struck face plane, and `middle` is the
+/// middle of the struck cell: `sep` along `normal` does not lead there when `p` goes past at a slant.
+/// Leaves (`gives_way`) and ploughable rubble are skipped.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sweep_world_point(
     p: V,
@@ -250,7 +251,7 @@ pub(super) fn sweep_world_point(
     ploughs_rubble: bool,
     origin: Origin,
     ground: &mut Ground,
-) -> Option<(V, f32, f32)> {
+) -> Option<(V, f32, V)> {
     let end_p = add(p, disp);
     let end_cell = [
         end_p[0].floor() as i32,
@@ -339,6 +340,7 @@ pub(super) fn sweep_world_point(
         if rides && a == 1 && disp[1] > -1.5 {
             return None;
         }
+        let middle = cell.map(|c| c as f32 + 0.5);
         let mut n = [0.0f32; 3];
         n[a] = -(step[a] as f32);
         let mut sep = if step[a] > 0 {
@@ -355,7 +357,7 @@ pub(super) fn sweep_world_point(
                 if closing_s <= 1e-4 {
                     return None;
                 }
-                return Some((sn, (t_hit.max(0.0) * closing_s).max(0.0), t_hit.clamp(0.0, 1.0)));
+                return Some((sn, (t_hit.max(0.0) * closing_s).max(0.0), middle));
             }
         }
         // Smooth angled walls (e.g. tunnel walkways / kerbs drawn off-grid) for rolling vehicles (#704, #1496):
@@ -381,7 +383,7 @@ pub(super) fn sweep_world_point(
                 }
             }
         }
-        return Some((n, sep, t_hit.clamp(0.0, 1.0)));
+        return Some((n, sep, middle));
     }
     None
 }
