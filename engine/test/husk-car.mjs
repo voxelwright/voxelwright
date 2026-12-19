@@ -67,39 +67,6 @@ const TOLERANCE = 0.1
   ok('only visible pre-chase frames and uploads reach the husk verdict')
 }
 
-// The starter waiter runs alongside the frame loop. It may prioritize the
-// arriving car, but a second pump would break the visible one-slice budget.
-{
-  const { waitForHuskModelReady, isHuskBootCovered } = await import('../../games/voxels-world/places/sf/main/tier2-husk-residency.ts')
-  const batches = []
-  let done = false, ready = false
-  const previous = huskCar.huskStreet()
-  const doc = globalThis.document
-  try {
-    globalThis.document = {
-      getElementById: id => id === 'loading' ? { classList: { contains: c => done && c === 'done' } } : null,
-      documentElement: { classList: { contains: c => c === 'arriving' } },
-    }
-    huskCar.setHuskStreet({
-      hasFullPackReady: () => ready,
-      setPriorityModels: () => { ready = true },
-      tickUploads: steps => batches.push(steps),
-    })
-    assert.ok(await waitForHuskModelReady('rove'))
-    assert.deepEqual(batches, [16])
-    done = true
-    ready = false
-    assert.ok(isHuskBootCovered(), 'arrival retains starter priority')
-    assert.ok(await waitForHuskModelReady('rove'))
-    assert.deepEqual(batches, [16], 'waiter leaves visible uploads to the frame loop')
-  } finally {
-    huskCar.setHuskStreet(previous)
-    if (doc === undefined) delete globalThis.document
-    else globalThis.document = doc
-  }
-  ok('starter waiter bursts only behind the opaque cover')
-}
-
 const qMul = (a, b) => [a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1], a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0], a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3], a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
 const qAxis = (axis, deg) => { const h = (deg * Math.PI) / 360, s = Math.sin(h); return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(h)] }
 const rotate = (q, v) => {
@@ -983,6 +950,11 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
   const playFeatSrc = read('../games/voxels-world/places/sf/main/play-features.ts')
   const localUiSrc = read('../games/voxels-world/places/sf/main/local-ui.ts')
+  const residency = read('../games/voxels-world/places/sf/main/tier2-husk-residency.ts')
+  assert.match(residency, /if \(opaqueLoaderUp\(\)\) hs\.tickUploads\?\.\(16\)/, 'the starter waiter must not add a second upload pump during arrival')
+  const loader = residency.split('function opaqueLoaderUp()')[1].split('\n}')[0]
+  assert.doesNotMatch(loader, /arriving/, 'the visible dive cannot authorize a burst')
+  assert.match(loader, /!el\.classList\.contains\('done'\) && !el\.classList\.contains\('failed'\)/)
   assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(16\)/, 'frame-loop drains HSK1 uploads behind the loading cover (#1645)')
   assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(1\)/, 'frame-loop drains HSK1 uploads during overhead arrival map dive (#1645)')
   assert.match(boot, /getEye:\s*\(\)\s*=>\s*camera\.ahead \?\? camera\.view\(\)\.eye/, 'tier2 aims HSK1 residency demand at camera.ahead during arrival and releases cleanly to camera.view().eye after landing (#1645)')
