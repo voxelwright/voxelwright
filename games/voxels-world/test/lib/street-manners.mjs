@@ -117,9 +117,12 @@ export function queueEnd(c, { cars, view, line }) {
   return last.s + last.long + SLOT <= Math.min(view, line) ? last : null
 }
 
-/** Whether the car `id` that we go round is still ahead or beside us, among `cars` (each { id, s, long }). Once it is not, we go back to our own side. */
+/**
+ * Whether the car `id` that we go round is still ahead, beside or close behind us, among `cars` (each { id, s, long, v }). Once it is not, we go back to our
+ * own side. One that drives needs more than its front at our tail: on drawn streets the driver cut in there on one that had begun to move.
+ */
 export function stillRound(id, cars) {
-  return cars.some((c) => c.id === id && c.s + c.long > -24)
+  return cars.some((c) => c.id === id && c.s + c.long > (c.v > 15 ? -64 : -24))
 }
 
 /** Which way to hold the wheel backing up (-1 left, 1 right, 0 straight), for the nose to come round to `side` (cells right of it) at `ahead`. */

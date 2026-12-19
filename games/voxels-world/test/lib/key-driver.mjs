@@ -10,12 +10,13 @@
 import { backsOff, roadTo, wayRound } from './backs-off.mjs'
 import { carsBy as carsRound, isTraffic as isTrafficCar } from './cars-by.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
+import { alongWay, into as intoCar, wayOut } from './way-out.mjs'
 import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, queueEnd, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './street-manners.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, tail, traffic, way, spans, late, cruise }) {
+function install({ reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, tail, traffic, out: outOf, along: onWay, hit, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11
-  const [answer, backsOff, roadTo, wayRound, stopsAtLight, ourSide, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, stillRound, pedal, roadOn, patience, leansOn, queueEnd, isTraffic] = [reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, tail, traffic].map((f) => new Function(`return (${f})`)())
+  const [answer, backsOff, roadTo, wayRound, stopsAtLight, ourSide, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, stillRound, pedal, roadOn, patience, leansOn, queueEnd, isTraffic, wayOut, alongWay, into] = [reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, tail, traffic, outOf, onWay, hit].map((f) => new Function(`return (${f})`)())
   const rules = { roadTo, staysBehind, standingTransit }
   const makePath = (pts) => {
     const at = [0]
@@ -45,7 +46,7 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
     slow: 0, waited: 0, backTill: 0, pushTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, act: null, yielded: 0, prompts: [], stillMost: 0, stillFrom: 0,
-    offered: 0, from: null, rollsBack: false, roundTill: 0, round: 0, roundOf: null, unstuck: [], reversed: [], jams: [], jammed: 0,
+    offered: 0, from: null, rollsBack: false, roundTill: 0, round: 0, roundOf: null, unstuck: [], reversed: [], jams: [], jammed: 0, plan: null, plans: [], noPlanTill: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
   requestAnimationFrame(beat)
@@ -172,6 +173,11 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
       return Math.max(0, room)
     }
     const out = town ? half - WIDE : edge
+    // What stands in our own lane to Mack's, and the road it takes to be past it and in again. Another line is for getting past it: run 43 went over
+    // for nine cells more, into the pocket between a taxi and a parked car, and struck the taxi.
+    const VIEW = 700, far700 = scene === 'garage' ? onRoute(carsBy(e, car, x, z, VIEW + 60), VIEW) : null
+    const seenOn = (o) => roadOn(o, { cars: far700, right: on.right, v: Math.max(v, 60), reach: VIEW, keeps: false, rules })
+    const stands = far700 && t > me.roundTill ? seenOn(me.wish).by : null, past = stands && Math.abs(stands.v) < 15 ? stands.s + stands.long + 110 : 0
     let best = null
     const options = [], lines = []
     // The other side of the street is only for going round what does not move.
@@ -186,7 +192,7 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
         if (wall(q.x - q.dz * at, q.z + q.dx * at) || wall(q.x - q.dz * (at - 9), q.z + q.dx * (at - 9)) || wall(q.x - q.dz * (at + 9), q.z + q.dx * (at + 9))) { if (d < free) { free = d; by = { wall: true, s: d } } break }
       }
       // Out there it drives on beside a queue rather than stop, and comes in at the first place there is.
-      const cost = (1 - free / reachS) * 260 + Math.abs(o - me.wish) * 0.9 + Math.abs(o - me.offset) * 0.5 + (t > me.roundTill && o < ours.left ? 200 : 0)
+      const cost = (1 - free / reachS) * 260 + Math.abs(o - me.wish) * 0.9 + Math.abs(o - me.offset) * 0.5 + (t > me.roundTill && o < ours.left ? 200 : 0) + (past && Math.abs(o - me.wish) > 14 && seenOn(o).free < past ? 300 : 0)
       options.push({ o, free, by, cost })
       if (!best || cost < best.cost) best = { o, free, by, cost }
     }
@@ -230,6 +236,42 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
     const meets = scene === 'garage' && path !== chase ? crossing({ cars: about.filter((c) => Math.abs(c.y - y) < 45), at: (d) => { const q = path.spot(on.s + d); return { x: q.x - q.dz * me.offset, z: q.z + q.dx * me.offset } }, hx, hz, v, ahead: me.yielded > 8 ? 0.8 : 2 }) : Infinity
     if (meets < Infinity) { want = Math.min(want, Math.sqrt(2 * 60 * Math.max(0, meets - 50))); me.yielded += v < 15 ? dt : 0; me.waited = 0 } else if (v > 60) me.yielded = 0
 
+    // ── A way out of a tight place, once it has one: that and nothing else until it is through ──
+    const yaw = Math.atan2(hz, hx), boxes = () => carsBy(e, car, x, z, 460).filter((c) => Math.abs(c.y - y) < 45).map((c) => {
+      // One that drives has the road it covers in the next second and a half too.
+      const run = Math.abs(c.v) < 12 ? 0 : c.v * 1.5, cx = Math.cos(c.heading), cz = Math.sin(c.heading)
+      return { id: c.id, x: c.x + (cx * run) / 2, z: c.z + (cz * run) / 2, yaw: c.heading, long: (c.long + Math.abs(run)) / 2, wide: c.wide / 2 }
+    })
+    const plan = (by, not) => {
+      const to = Math.min(on.s + Math.min(VIEW, light, Math.max(140, by && !by.wall ? by.s + by.long + 70 : 0)), path.length - 5), end = path.spot(to), side = ourSide(e.street.roads(end.x, end.z, 120, 200), end.x, end.z, end.dx, end.dz)
+      if (to < on.s + 50) return null
+      const place = (px, pz) => path.project(px, pz, on.s - 150, to + 150), began = performance.now()
+      const way = wayOut({
+        x, z, yaw, boxes: boxes(), wall, into, not,
+        there: (px, pz, a) => { const p = place(px, pz), q = path.spot(p.s); return p.s >= to && Math.abs(p.right - side.wish) < 14 && Math.cos(a) * q.dx + Math.sin(a) * q.dz > 0.92 },
+        left: (px, pz) => { const p = place(px, pz); return Math.max(0, to - p.s) + 0.6 * Math.abs(p.right - side.wish) },
+        dear: (px, pz) => { const p = place(px, pz); return Math.abs(p.right) > 90 ? 3 : p.right < ours.left - 8 ? 1.6 : 1 },
+      })
+      me.plans.push({ t: Math.round(t), to: Math.round(to - on.s), poses: way?.length ?? 0, turns: way ? way.filter((p, i) => i && p.gear !== way[i - 1].gear).length : 0, ms: Math.round(performance.now() - began), at: [Math.round(x), Math.round(z)] })
+      return way
+    }
+    if (me.plan && scene === 'garage') {
+      const now = boxes(), was = me.plan.at, pose = { x, z, yaw, v: me.rollsBack ? -v : v }, against = now.map((b) => into({ ...pose, long: HALF + 1, wide: WIDE + 1 }, b))
+      const step = alongWay(me.plan.way, me.plan.at, pose, (p) => !now.some((b, i) => into({ ...p, long: HALF + 1, wide: WIDE + 1 }, b) > against[i] + 2))
+      me.plan.at = step.at
+      if (step.at !== was) me.plan.moved = t
+      if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
+      // Somebody drove into it, or it does not go: look again, and after five times leave it to the rules.
+      if (!step.done && t - me.plan.moved > 2500) {
+        const not = step.held || me.plan.at > 1 ? [] : [...me.plan.not, { gear: me.plan.way[0].gear, bend: me.plan.way[0].bend }], again = me.plan.tries < 5 ? plan(me.plan.by && cars.find((c) => c.id === me.plan.by.id), not) : null
+        if (again) me.plan = { ...me.plan, way: again, at: 0, moved: t, tries: me.plan.tries + 1, not }; else { me.plan = null; me.noPlanTill = t + 6000 }
+      } else if (step.done || t - me.plan.since > 45_000) { me.plan = null; me.slow = me.waited = 0; me.offset = me.wish }
+      if (me.plan) return {
+        t: Math.round(t), keys: step.keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: 4.5, at: [Math.round(x), Math.round(z)],
+        free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, way: `${me.plan.at}/${me.plan.way.length}`, backing: me.plan.way[me.plan.at].gear < 0, far: far || undefined, near: cars.filter(isTraffic).length, left: Math.round((path.length - on.s) / 10),
+      }
+    } else me.plan = null
+
     // ── Stuck: back off and try the other side, as anyone would; a queue is waited for, though not with the police behind ──
     if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
     if (!me.passive && !(said.hide && scene === 'hide')) {
@@ -248,20 +290,23 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
         const round = wayRound(queue, { cars: others, lines: all, right: on.right, room: WIDE + 5, open: open(to + 60) })
         return round === null ? null : { round, last }
       }
-      const queued = scene === 'garage' && c && !far && c.along > 0.5 && !c.parked && c.wait !== 'struck', due = queued && behind >= 12 && me.waited + dt > calm, past = due ? pastQueue() : undefined
-      const back = backsOff(me, { t, dt, v, want, patience: past === null ? Infinity : calm, behind, x, z })
+      const queued = scene === 'garage' && c && !far && c.along > 0.5 && !c.parked && c.wait !== 'struck', due = queued && behind >= 12 && me.waited + dt > calm, beyond = due ? pastQueue() : undefined
+      const back = backsOff(me, { t, dt, v, want, patience: beyond === null ? Infinity : calm, behind, x, z })
       // Between two wrecks with no room behind, a person leans on the gas: the one ahead gives, or the game offers Unstuck.
       // (Not a driver in a queue: that one is waited for.)
       if (back < 0 && leansOn(best.by, scene === 'garage' ? calm : 0)) me.pushTill = t + 4000
-      if (back > 0) {
-        const round = past ? past.round : c && wayRound(c, { cars, lines: all, right: on.right, room: WIDE + 5, open: open(c.s + c.long + 60) }), last = past ? past.last : c
+      // To Mack's it looks for the whole way out first, there and back as often as it takes, and drives that. The rules below are for when there is none.
+      const found = back && !beyond && scene === 'garage' && path !== chase && t > me.noPlanTill ? plan(best.by) : null
+      if (found) { me.plan = { way: found, at: 0, since: t, moved: t, tries: 0, by: best.by, not: [] }; me.pushTill = 0; me.roundTill = 0; me.roundOf = null }
+      else if (back > 0) {
+        const round = beyond ? beyond.round : c && wayRound(c, { cars, lines: all, right: on.right, room: WIDE + 5, open: open(c.s + c.long + 60) }), last = beyond ? beyond.last : c
         me.round = round ?? (scene === 'garage' ? ours.wish : me.wish)
-        me.backTill = t + back; me.roundTill = t + back + 10_000 + (past ? (last.s + last.long) / 60 * 1000 : 0); me.roundOf = round === null ? null : last.id
+        me.backTill = t + back; me.roundTill = t + back + 10_000 + (beyond ? (last.s + last.long) / 60 * 1000 : 0); me.roundOf = round === null ? null : last.id
         // Out of a queue, and in the other lane, it backs straight: with the wheel turned its tail goes into the cars at the kerb.
         // With nothing in the way on our line it is the turn that was too wide: back with the nose coming round to the road.
         const g = path.spot(on.s + 110), gx = g.x - g.dz * me.wish - x, gz = g.z + g.dx * me.wish - z, bend = backingTurn(-gx * hz + gz * hx, gx * hx + gz * hz)
-        me.backTurn = past || far ? 0 : round !== null ? (Math.abs(round - on.right) < 8 ? 0 : round > on.right ? -1 : 1) : bend || (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
-        me.reversed.push({ t: Math.round(t), ms: Math.round(back), want: Math.round(want), round, past: past?.last.id, by: best.by && { wall: best.by.wall, v: best.by.v, wait: best.by.wait, s: Math.round(best.by.s) } })
+        me.backTurn = beyond || far ? 0 : round !== null ? (Math.abs(round - on.right) < 8 ? 0 : round > on.right ? -1 : 1) : bend || (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
+        me.reversed.push({ t: Math.round(t), ms: Math.round(back), want: Math.round(want), round, past: beyond?.last.id, by: best.by && { wall: best.by.wall, v: best.by.v, wait: best.by.wait, s: Math.round(best.by.s) } })
       }
     }
     const backing = t < me.backTill, pushing = !backing && t < me.pushTill
@@ -307,7 +352,7 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), side: ourSide.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), still: stillRound.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), lean: leansOn.toString(), tail: queueEnd.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), side: ourSide.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), still: stillRound.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), lean: leansOn.toString(), tail: queueEnd.toString(), traffic: isTrafficCar.toString(), out: wayOut.toString(), along: alongWay.toString(), hit: intoCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

@@ -15,6 +15,7 @@ import { timeBox } from './lib/time-box.mjs'
 import { homeAgain } from './lib/home-again.mjs'
 import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { driveOnPaper, drawnStreet, stoodFar } from './lib/paper-street.mjs'
+import { into, wayOut } from './lib/way-out.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
 import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, queueEnd, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
@@ -189,6 +190,7 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   // It went round the car it had struck at 26,022 on its route, and held that line to the light at 26,071.
   const went = (s) => stillRound(2159, [{ id: 2159, s: 26_022 - s, long: 24 }, { id: 2325, s: 60, long: 28 }])
   check(went(25_972) && went(26_030) && !went(26_071) && !stillRound(2159, []), 'run 38: past the car it goes round, it is on its way back to its own side')
+  check(stillRound(7, [{ id: 7, s: -60, long: 24, v: 60 }]) && !stillRound(7, [{ id: 7, s: -60, long: 24, v: 0 }]), 'and one that has set off again is let fall back further before it cuts in')
   check(patience({ ...bus, wait: 'queue', along: -0.63 }, standingTransit) === 15 && patience({ ...bus, wait: 'queue', along: 0.98 }, standingTransit) === Infinity, 'run 38: nor is one that faces us, across the crossing, at a stop to wait behind')
   const wedged = { ...bus, wait: 'car' }, queued = { ...car, wait: 'queue' }
   check([wedged, queued].every((by) => patience(by, standingTransit, 40) >= 15 && patience(by, standingTransit, 46) < 2) && patience(null, standingTransit, 46) === 15, 'run 34: a bus wedged beside a car, a light ahead, is given up on once nothing has moved for longer than a red lasts, and not before')
@@ -232,16 +234,48 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(facing.through && facing.far < 8, `run 41: and nose to nose there, with its own lane going by, it backs off and gets in again (${facing.far.toFixed(1)} s)`)
   const at = (c) => ({ ...c, s: c.x, right: c.z, long: c.long / 2, wide: c.wide / 2, v: 0 }), three = [tail, bus, taxi].map(at)
   check(queueEnd(three[0], { cars: three, view: 700, line: 816 })?.id === 900 && queueEnd(three[0], { cars: three, view: 700, line: 380 }) === null && queueEnd(three[0], { cars: three, view: 220, line: Infinity }) === null, 'a queue is gone round to its end, and not if that is at a red line or out of sight')
-  // Streets drawn at random: the driver before this stood there for ten seconds or more in 34 of 200, for up to 137 s, and hit somebody hard 154 times.
+  // Streets drawn at random, where whoever it strikes stays there for good. That it gets through is what a played run needs of it. The other two bounds
+  // are only what it did when this was written, with room over it: they tell a driver that got worse, and not one that is good enough.
   let stood = 0, lost = 0, hard = 0
   for (let n = 1; n <= 60; n++) {
     const street = drawnStreet(n * 7919), { trace } = await driveOnPaper(street)
     stood += stoodFar(trace).s > 10; lost += trace.at(-1).x < street.to
-    for (let i = 1; i < trace.length; i++) hard += !!trace[i].hit && !trace[i - 1].hit && Math.abs(trace[i - 1].v) > 30
+    hard += trace.filter((l) => l.blow > 30).length
   }
   check(lost === 0 && stood <= 6 && hard <= 20, `in 60 streets drawn at random it gets through all (${lost} not), seldom stands in the oncoming lane (${stood}) and seldom hits anybody hard (${hard})`)
   const far = { t: 0, v: 0, far: true, free: 0, light: 672, by: { ...bus, s: 43, v: 0 } }
   check(waitsFor(far) === 'own' && waitsFor({ ...far, far: undefined }) === 'red' && /DRIVER/.test(whoseFault(far)) && !/DRIVER/.test(whoseFault({ ...far, far: undefined })), 'run 41: what it stands for there is its own doing, and a run that ends there says so')
+}
+
+// Run 43: out of an alley to the right, where a robotaxi stood just past the corner and drove off as the driver came. It went for the pocket between
+// that and a parked car, struck it, and shuffled for a minute between it and a second one it had struck. The taxi stands at several places here and sets
+// off at several times, with and without another wreck across from it. The driver before this never got through 9 of 84 such corners.
+{
+  const kerbs = [61, -86].flatMap((z, k) => Array.from({ length: 24 }, (_, i) => ({ id: 2000 + 100 * k + i, kind: 'parked', x: 120 + i * 66, z, long: 47, wide: 22 })))
+  let corners = 0, most = 0
+  const shut = []
+  for (const from of [50, 90, 180]) for (const off of [0, 6, 12]) for (const wreck of [false, true]) {
+    let x = from, v = 0, was = 0
+    const cars = (t, me) => {
+      const ahead = me.x - x, room = ahead > 0 && Math.abs(me.z - 17) < 24 ? ahead - 66 : Infinity
+      if (!me.struck.has(1041) && t > was) { v = t < off ? 0 : Math.min(100, Math.sqrt(Math.max(0, 100 * room)), v + 25 * (t - was)); x += v * (t - was) }
+      was = t
+      return [{ id: 1041, x, z: 17, v, wide: 23, model: 'paymo', wait: t < off ? 'robotaxi-stuck' : '' }, ...(wreck ? [{ id: 1291, x: from + 60, z: -22, heading: 2.9, wait: 'struck' }] : []), ...kerbs]
+    }
+    const { trace } = await driveOnPaper({ alley: 800, at: { x: 16, z: 620, yaw: -Math.PI / 2, v: 110 }, cars, seconds: 90, to: 1500 }), end = trace.at(-1)
+    corners++; most = Math.max(most, end.t)
+    if (end.x < 1500) shut.push(`${from}/${off}${wreck ? '/wreck' : ''}`)
+  }
+  check(!shut.length, `run 43: round the corner into a standing taxi, it finds its way on at all ${corners} (the slowest in ${most.toFixed(0)} s; not at ${shut.join(' ') || 'none'})`)
+
+  // The way out itself: nose against a wreck square across the lane, a wall behind. Out by going back and forth, and never into anything.
+  const boxes = [{ x: 40, z: 0, yaw: Math.PI / 2, long: 24, wide: 11 }], wall = (x) => x < -60, there = (x, z, yaw) => x > 140 && Math.abs(z) < 12 && Math.cos(yaw) > 0.92, left = (x) => Math.max(0, 140 - x)
+  const way = wayOut({ x: 4, z: 0, yaw: 0, boxes, wall, there, left, into }), body = (p) => ({ ...p, long: 24, wide: 11 })
+  check(way && way.some((p) => p.gear < 0) && way.every((p) => into(body(p), boxes[0]) <= into(body(way[0]), boxes[0]) && !wall(p.x - 24 * Math.cos(p.yaw))), `a way out is found by backing up first, clear of what stands there (${way?.length} poses)`)
+  check(wayOut({ x: 4, z: 0, yaw: 0, boxes, wall: (x, z) => Math.abs(z) > 20 || x < -60, there, left, into }) === null, 'and where there is none it says so')
+  const first = wayOut({ x: 4, z: 0, yaw: 0, boxes, wall, there, left, into, not: [{ gear: way[0].gear, bend: way[0].bend }] })
+  check(first && (first[0].gear !== way[0].gear || first[0].bend !== way[0].bend), 'a first move that did not go is not tried again')
+  check(waitsFor({ v: 0, way: '1/9', free: 0, light: 600, by: { id: 1, v: 0, wait: 'lights' } }) === 'own', 'the time it takes is the driver\'s own, and no red light')
 }
 
 // The reload after the intro: run 40 gave up at 150 s with the cover up and could not say what it was waiting for (#1972).

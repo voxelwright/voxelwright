@@ -11,6 +11,8 @@ export const whoseFault = (l) => (l?.far ? 'the DRIVER of this check stands in t
 /** What the car stands for at one look, as `downtime` names it, or '' if it moves. */
 export function waitsFor(l) {
   if (l.v >= STANDS) return ''
+  // Getting itself out of a tight place, whatever is round it.
+  if (l.way) return 'own'
   // In the lane of those who come the other way, whoever it stands by: it drove there. Run 41 was two minutes there, told as red lights and traffic.
   if (l.far && l.by) return 'own'
   const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
