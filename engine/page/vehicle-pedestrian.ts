@@ -21,6 +21,8 @@ export const ROLL_YIELD_MAX_SPEED = 42
 export const ROLL_YIELD_RELEASE_SPEED = 52
 /** Lateral clearance pad beyond `halfW + pedRadius` (cells) defining the rolling car's swept corridor. */
 export const ROLL_YIELD_RADIUS_PAD = 6.5
+/** The share of its way that goes sideways from which a car is in a slide, and not in a tight bend (the sine of 30 degrees). */
+const SLIDES = 0.5
 /** Additional hysteresis width (cells) a stepping walker clears before switching from step-aside to wait. */
 export const ROLL_YIELD_STEP_EXIT_PAD = 4.0
 /** Sidewalk wait band (cells) outside the swept corridor where walkers heading toward the corridor pause. */
@@ -38,7 +40,7 @@ export interface RollingCar {
   readonly cx: number
   readonly cy: number
   readonly cz: number
-  /** Unit horizontal travel direction: `+front` forward, `-front` reversing, and the way it really goes for a fast car. */
+  /** Unit horizontal travel direction: `+front` forward, `-front` reversing, and the way it really goes for a fast or a sliding car. */
   readonly mx: number
   readonly mz: number
   /** How much it rises over each cell it travels (its own pitch): where it is by the time it is somewhere else. */
@@ -50,6 +52,10 @@ export interface RollingCar {
   readonly hw: number
   /** Non-negative rolling speed along `(mx, mz)` in cells/s. */
   readonly speed: number
+  /** It goes sideways: which side of it is which says nothing about its way. */
+  readonly slides?: boolean
+  /** Places on the car to look for it by (world XZ), when it does not lie along its way. */
+  readonly seen?: readonly (readonly [number, number])[]
 }
 
 /** One walker's reaction to a nearby slow-rolling car: step clear of its corridor or wait at the edge. */
@@ -117,8 +123,8 @@ export function vehicleBoxCenter(
 /** Builds a `RollingCar` record if a driven vehicle is moving (or actively starting to roll under throttle).
  * Faster speeds are retained so `evaluateRollingCarYield` can hold an already-yielding walker at the edge
  * until an accelerating car finishes passing, while ignoring fresh cars above `ROLL_YIELD_MAX_SPEED`.
- * `goes` is how it really moves over the ground (cells/s). A fast one in a slide does not go where its nose points, and it
- * is as wide as it lies across its way (#1405). */
+ * `goes` is how it really moves over the ground (cells/s). One in a slide does not go where its nose points, and it is as
+ * wide as it lies across its way (#1405), until it stands: somebody who runs from it would turn back as it slows down. */
 export function rollingCarOf(
   id: number,
   at: readonly [number, number, number],
@@ -131,18 +137,25 @@ export function rollingCarOf(
   goes?: { readonly vx: number; readonly vz: number },
 ): RollingCar | null {
   if (!Number.isFinite(speed)) return null
+  const box = vehicleBoxCenter(at, front, size, com, frontAxis)
+  if (!box) return null
   const over = goes ? Math.hypot(goes.vx, goes.vz) : 0
-  if (goes && over > ROLL_YIELD_MAX_SPEED && Number.isFinite(over)) {
-    const box = vehicleBoxCenter(at, front, size, com, frontAxis)
-    if (!box) return null
-    const mx = goes.vx / over, mz = goes.vz / over, along = mx * box.fx + mz * box.fz, across = Math.abs(mx * box.fz - mz * box.fx)
-    return {
-      id, cx: box.cx, cy: box.cy, cz: box.cz, mx, mz,
-      climb: front[1] / Math.hypot(front[0], front[2]) * along,
-      travelSign: along >= 0 ? 1 : -1,
-      hl: box.hl * Math.abs(along) + box.hw * across,
-      hw: box.hl * across + box.hw * Math.abs(along),
-      speed: over,
+  if (goes && over >= ROLL_YIELD_MIN_SPEED && Number.isFinite(over)) {
+    const mx = goes.vx / over, mz = goes.vz / over, along = mx * box.fx + mz * box.fz, aside = mz * box.fx - mx * box.fz, across = Math.abs(aside)
+    if (over > ROLL_YIELD_MAX_SPEED || across > SLIDES) {
+      // Its corners, a fifth of the way in: the one that leads and the two beside it.
+      const lead = along >= 0 ? 1 : -1, right = aside >= 0 ? 1 : -1
+      const corner = (l: number, r: number): readonly [number, number] => [box.cx + 0.8 * (box.fx * box.hl * l - box.fz * box.hw * r), box.cz + 0.8 * (box.fz * box.hl * l + box.fx * box.hw * r)]
+      return {
+        id, cx: box.cx, cy: box.cy, cz: box.cz, mx, mz,
+        climb: front[1] / Math.hypot(front[0], front[2]) * along,
+        travelSign: lead,
+        hl: box.hl * Math.abs(along) + box.hw * across,
+        hw: box.hl * across + box.hw * Math.abs(along),
+        speed: over,
+        slides: across > SLIDES,
+        seen: [corner(lead, right), corner(lead, -right), corner(-lead, right)],
+      }
     }
   }
   const absSpd = Math.abs(speed)
@@ -156,8 +169,6 @@ export function rollingCarOf(
   } else {
     return null
   }
-  const box = vehicleBoxCenter(at, front, size, com, frontAxis)
-  if (!box) return null
   return {
     id,
     cx: box.cx,
@@ -253,9 +264,10 @@ export function evaluateRollingCarYield(
       const reqMinus = Math.min(needMinus, 18)
 
       // Map stored vehicle-fixed `prevSide` into the current travel frame (`±rx, ±rz`) so shifting
-      // between forward and reverse keeps the walker stepping away on the same world-space side.
+      // between forward and reverse keeps the walker stepping away on the same world-space side. (Not in a slide: its nose
+      // turns past square to its way, and the side they are on already is the one to go on to.)
       const prevTravelSide: 1 | -1 | undefined =
-        sameCar && (prevSide === 1 || prevSide === -1) ? ((prevSide * c.travelSign) as 1 | -1) : undefined
+        sameCar && !c.slides && (prevSide === 1 || prevSide === -1) ? ((prevSide * c.travelSign) as 1 | -1) : undefined
       // Only consider switching to the opposite side when ahead of the leading bumper; alongside the
       // hull (`bumperDist < 0`), crossing to the other side would route directly through the car.
       const alongsideHull = bumperDist < 0

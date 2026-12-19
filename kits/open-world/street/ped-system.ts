@@ -319,12 +319,12 @@ export function createPedSystem(
     return clear
   }
 
-  /** Whether they can see a car from where they stand: one of its front corners, past walls, decks and the brow of a hill. */
+  /** Whether they can see a car from where they stand: one of its corners, past walls, decks and the brow of a hill. */
   const seesCar = (x: number, y: number, z: number, c: RollingCar): boolean => {
     const { world_los } = o.land
     if (!world_los) return true
-    for (const side of [-0.8, 0.8]) {
-      const cx = c.cx + c.mx * c.hl - c.mz * c.hw * side, cz = c.cz + c.mz * c.hl + c.mx * c.hw * side
+    const front = (side: number): readonly [number, number] => [c.cx + c.mx * c.hl - c.mz * c.hw * side, c.cz + c.mz * c.hl + c.mx * c.hw * side]
+    for (const [cx, cz] of c.seen ?? [front(-0.8), front(0.8)]) {
       if (world_los(x, y + 15, z, cx, c.cy + (c.climb ?? 0) * c.hl + 9, cz)) return true
     }
     return false
@@ -829,11 +829,12 @@ export function createPedSystem(
       const th = o.alive.things[ti]
       if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
       const w = o.alive.where(th)
-      // A fast one is seen coming by everybody in the second ring, from wherever it is. (Put somewhere else it is not fast:
-      // the speed it tells says that, and how it has moved only which way.)
+      // A fast one is seen coming by everybody in the second ring, from wherever it is.
       const fast = Math.max(Math.abs(th.state?.speed ?? 0), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED
       if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > (fast ? RING2_RADIUS + 470 : 470)) continue
-      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front, fast ? carGoes.get(th) : undefined)
+      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front,
+        // (Only with the speed it tells: one that has been put somewhere else has not gone there.)
+        th.state?.horizontalSpeed === undefined ? undefined : carGoes.get(th))
       if (rc) rollingCars.push(rc)
     }
     const fastCars = rollingCars.some((c) => c.speed > ROLL_YIELD_MAX_SPEED)
