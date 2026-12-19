@@ -218,6 +218,7 @@ fn evalFs(in: Out) -> vec4f {
   var coat = 0.0;
   var coatR = 0.085;
   var rotorGlow = 1.0;
+  var rubberSheen = 0.0;
   let isRubberKind = kind == ${TREAD}u || kind == ${SIDEWALL}u || kind == ${PLAIN_RUBBER}u;
   if (kind == ${TREAD}u && in.finish.y > 1.5) {
     // A slick's crown: matte-satin rubber, slightly smoother where scrubbed.
@@ -270,6 +271,14 @@ fn evalFs(in: Out) -> vec4f {
     albedo *= 1.0 + 0.72 * raised;
     // Slight satin-rubber contrast on raised shoulder mouldings while staying strictly matte-satin (rough 0.76..0.88).
     rough = mix(rough, 0.76, raised * 0.35);
+    // Concentric mould grain, and a satin shoulder against the matte tread (#2097). An unlettered tyre has its along offset by 2.
+    let wallT = t - select(0.0, 2.0, t > 1.5);
+    let shoulder = smoothstep(0.78, 1.0, wallT);
+    let grain = sin(r * 310.0) * sin(r * 97.0 + 1.7) * (1.0 - smoothstep(0.004, 0.012, px));
+    rough = clamp(rough + grain * 0.045 - shoulder * 0.08, 0.72, 0.94);
+    rubberSheen = 0.35 + 0.45 * shoulder;
+  } else if (kind == ${PLAIN_RUBBER}u) {
+    rubberSheen = 0.25;
   } else if (kind == ${MACHINED}u) {
     // Diamond-cut machined alloy: crisp radial lathe sheen under factory automotive clearcoat.
     let k = hash2(vec2f(floor(r * 420.0), 3.0));
@@ -485,7 +494,10 @@ fn evalFs(in: Out) -> vec4f {
   // A rough tyre loses much of the lobe to masking. Fresnel alone
   // would give its sidewall the full reflection of a polished wheel.
   let reflected = giSpecEnvBrdf(f0, rough, nv) * select(1.0, 0.28, charred);
-  let iblBaseSpec = coatTransSpec * reflected * envBase;
+  // Vulcanized rubber lifts a little at grazing angles, most at the shoulder. A charred tyre does not.
+  let graze = 1.0 - nv;
+  let sheen = 1.0 + select(rubberSheen, 0.0, charred) * graze * graze * graze * graze;
+  let iblBaseSpec = coatTransSpec * reflected * envBase * sheen;
   let iblCoatSpec = coatV * envCoat;
   var col = (directDiff + directBaseSpec + directCoat + iblDiff + iblBaseSpec + iblCoatSpec) * exposure;
 

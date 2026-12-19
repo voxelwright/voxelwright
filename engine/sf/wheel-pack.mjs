@@ -3,15 +3,20 @@
 // Builds validated 3-LOD indexed `WHL1` wheel packs from:
 //   - Any 3D rim/wheel GLB (`packWheelFromGlb`), normalized to unit wheel coordinates and simplified via meshoptimizer
 //     into 3 LODs (L0 full detail, L1 mid <30% tris, L2 far <=120 tris) with outward CCW winding (`cullMode: 'back'`).
+//   - A standalone single-view wheel crop PNG (`packWheelFromCrop`, tyre >= 175 px across, #2097), built by the
+//     assembler's `wheel_build.py --crop` in its Python venv. Wheels off 2x2 studio sheets still go through `--ref-views`.
 //   - Validates `<id>.bin` wheel packs (`inspectWheelPackFile`) for `sf/build.mjs`, Car Factory, and CI gates,
 //     enforcing strictly in-game wheel IDs (zero real-world brand names).
 //
 // Usage:
 //   node engine/sf/wheel-pack.mjs inspect <wheel.bin>
+//   node engine/sf/wheel-pack.mjs --crop <wheel.png> <out.bin> --id <wheel_id>
 //   node engine/sf/wheel-pack.mjs from-glb <rim.glb> <out.bin> --id <wheel_id> [--rim-share 0.68] [--tread rib|block|slick]
 
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   assertValidWheelId, decodeWheelPack, encodeWheelPack, isValidWheelId,
@@ -175,6 +180,37 @@ export function packWheelFromGlb(glbPath, {
   return { bytes, audit, rimStats: bakedRim.stats }
 }
 
+/** The smallest side of a standalone wheel crop, matching `wheel_build.py`'s `CROP_MIN_DIAMETER_PX`. */
+export const WHEEL_CROP_MIN_PX = 175
+
+/** The assembler's Python, found as `assemble/run.mjs` finds it. */
+export function assemblerPython() {
+  return process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
+}
+
+/** Packs a standalone single-view wheel crop PNG into a `WHL1` wheel pack. */
+export function packWheelFromCrop(cropPath, { id, python = assemblerPython() } = {}) {
+  assertValidWheelId(id)
+  const png = readFileSync(cropPath)
+  if (png.length < 24 || png.readUInt32BE(0) !== 0x89504e47) throw new Error(`${cropPath} is not a PNG`)
+  const width = png.readUInt32BE(16), height = png.readUInt32BE(20)
+  if (Math.min(width, height) < WHEEL_CROP_MIN_PX || Math.max(width, height) > 1.15 * Math.min(width, height)) {
+    throw new Error(`${cropPath} is ${width}x${height}: a wheel crop is square and at least ${WHEEL_CROP_MIN_PX} px`)
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'vw-wheel-crop-'))
+  try {
+    const builder = fileURLToPath(new URL('./assemble/wheel_build.py', import.meta.url))
+    const out = join(dir, 'wheel.bin'), meta = join(dir, 'wheel.json')
+    const run = spawnSync(python, ['-I', '-B', builder, '--id', id, '--out', out, '--meta', meta, '--crop', cropPath], { encoding: 'utf8' })
+    if (run.error) throw new Error(`wheel ${id}: cannot run ${python}: ${run.error.message}`)
+    if (run.status !== 0) throw new Error(`wheel ${id}: ${run.stderr.trim().split('\n').at(-1)}`)
+    const bytes = readFileSync(out)
+    return { bytes, audit: auditWheelPack(decodeWheelPack(bytes)), meta: JSON.parse(readFileSync(meta, 'utf8')) }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
 export function writeWheelPackAtomic(outPath, bytes) {
   mkdirSync(dirname(outPath), { recursive: true })
   const tmp = `${outPath}.${process.pid}.part`
@@ -187,6 +223,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   if (cmd === 'inspect' && rest[0]) {
     const info = inspectWheelPackFile(basename(rest[0]), readFileSync(rest[0]))
     console.log(JSON.stringify(info, null, 2))
+  } else if (cmd === '--crop' && rest[0] && rest[1]) {
+    const i = rest.indexOf('--id')
+    const id = i >= 0 ? rest[i + 1] : basename(rest[1], '.bin')
+    const res = packWheelFromCrop(rest[0], { id })
+    writeWheelPackAtomic(rest[1], res.bytes)
+    console.log(`wheel ${id}: ${res.bytes.byteLength} B  L0=${res.audit.lods[0].triangles}t L1=${res.audit.lods[1].triangles}t L2=${res.audit.lods[2].triangles}t`)
   } else if (cmd === 'from-glb' && rest[0] && rest[1]) {
     const glbPath = rest[0], outPath = rest[1]
     const flag = (k, def) => { const i = rest.indexOf(`--${k}`); return i >= 0 ? rest[i + 1] : def }
@@ -197,7 +239,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     writeWheelPackAtomic(outPath, res.bytes)
     console.log(`wheel ${id}: ${res.bytes.byteLength} B  L0=${res.audit.lods[0].triangles}t L1=${res.audit.lods[1].triangles}t L2=${res.audit.lods[2].triangles}t`)
   } else {
-    console.error('Usage:\n  node engine/sf/wheel-pack.mjs inspect <wheel.bin>\n  node engine/sf/wheel-pack.mjs from-glb <rim.glb> <out.bin> --id <wheel_id> [--rim-share 0.68]')
+    console.error('Usage:\n  node engine/sf/wheel-pack.mjs inspect <wheel.bin>\n  node engine/sf/wheel-pack.mjs --crop <wheel.png> <out.bin> --id <wheel_id>\n  node engine/sf/wheel-pack.mjs from-glb <rim.glb> <out.bin> --id <wheel_id> [--rim-share 0.68]')
     process.exit(2)
   }
 }

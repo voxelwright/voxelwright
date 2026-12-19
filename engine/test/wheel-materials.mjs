@@ -8,14 +8,113 @@
 //   5. All 8 shipped bespoke WHL1 wheel packs load via WheelLibrary, render with `cullMode: 'back'` on left & right sides,
 //      zero WebGPU validation errors, zero NaNs, and non-trivial visual contrast.
 //
-// Run with: node engine/test/wheel-materials.mjs [--save-dir <out-dir>]
-import { mkdirSync, writeFileSync } from 'node:fs'
+// A CPU half runs first (#2097): the matte arch backing `wheel_build.py` puts behind the spokes, and the tyre's shader
+// terms read off the WGSL `wheels()` compiles. `--cpu` stops there, on a host with no GPU.
+//
+// Run with: node engine/test/wheel-materials.mjs [--save-dir <out-dir>] [--cpu]
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { start } from './kit.mjs'
 import { writePng } from '../sf/detail.mjs'
+import { assemblerPython } from '../sf/wheel-pack.mjs'
 
 const saveIdx = process.argv.indexOf('--save-dir')
 const saveDir = saveIdx > 0 ? process.argv[saveIdx + 1] : null
+
+await cpuTyreShader()
+cpuArchBacking()
+if (process.argv.includes('--cpu')) {
+  console.log('wheel-materials: CPU half passed, GPU half not run (--cpu)')
+  process.exit(0)
+}
+
+/** The WGSL `wheels()` hands the device: the tyre's roughness and sheen terms, balanced braces, no reserved names. */
+async function cpuTyreShader() {
+  globalThis.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} })
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { VERTEX: 0x20, INDEX: 0x10, COPY_DST: 0x08, UNIFORM: 0x40 }
+  globalThis.GPUTextureUsage ??= { TEXTURE_BINDING: 0x04 }
+  const { wheels } = await import('../page/wheels.ts')
+  const code = []
+  const device = {
+    createShaderModule: (d) => { code.push(d.code); return { getCompilationInfo: async () => ({ messages: [] }) } },
+    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createBindGroup: () => ({}),
+    createTexture: () => ({ createView: () => ({}) }), createSampler: () => ({}),
+    createBuffer: (d) => ({ size: d.size }), createRenderPipeline: () => ({}), createRenderPipelineAsync: async () => ({}),
+    queue: { writeBuffer() {} },
+  }
+  await wheels(device, 'bgra8unorm', device.createBuffer({ size: 64 }))
+  const wgsl = code.find((c) => c.includes('fn evalFs'))
+  assert.ok(wgsl, 'wheels() compiles a module with evalFs')
+  const bare = wgsl.replace(/\/\/.*$/gm, '')
+  for (const [a, b] of [['{', '}'], ['(', ')'], ['[', ']']]) {
+    assert.equal(bare.split(a).length, bare.split(b).length, `balanced ${a}${b}`)
+  }
+  const reserved = new Set(('active asm async attribute await become cast catch class co_await co_return co_yield coherent column_major common compile ' +
+    'concept consteval constexpr crate debugger decltype delete demote do enum explicit export extends extern external fallthrough filter final ' +
+    'finally friend from fxgroup get goto groupshared highp impl implements import inline instanceof interface layout lowp macro match mediump meta ' +
+    'mod module move mut mutable namespace new nil noexcept noinline nointerpolation noperspective null nullptr of operator package packoffset ' +
+    'partition pass patch pixelfragment precise precision premerge priv protected pub public readonly ref regardless register reinterpret_cast ' +
+    'require resource restrict self set shared sizeof smooth snorm static static_assert static_cast std subroutine super target template this ' +
+    'thread_local throw trait try type typedef typeid typename typeof union unless unorm unsafe unsized use using varying virtual volatile wgsl ' +
+    'where with writeonly yield').split(' '))
+  const named = [...bare.matchAll(/\b(?:let|var(?:<[^>]*>)?|const|fn)\s+([A-Za-z_]\w*)/g)].map((m) => m[1])
+  assert.deepEqual(named.filter((n) => reserved.has(n)), [], 'no reserved word names a declaration')
+  const fs = bare.slice(bare.indexOf('fn evalFs'), bare.indexOf('struct WheelVelOut'))
+  assert.match(fs, /let grain = sin\(r \* [\d.]+\)[^;]*smoothstep\([^;]*px\)\)/, 'concentric sidewall grain, faded with pixel size')
+  assert.match(fs, /let shoulder = smoothstep\(/, 'a shoulder band on the sidewall')
+  assert.match(fs, /rough = clamp\(rough \+ grain \* [\d.]+ - shoulder \* [\d.]+, 0\.72, 0\.94\)/, 'roughness stays in the matte band')
+  assert.match(fs, /let sheen = 1\.0 \+ select\(rubberSheen, 0\.0, charred\) \* graze/, 'grazing sheen, none on a charred tyre')
+  assert.match(fs, /let iblBaseSpec = [^;]*\* sheen;/, 'the sheen scales the specular term')
+  console.log('  ok   tyre shader: matte-band grain, shoulder contrast and grazing sheen in clean WGSL')
+}
+
+/** Off the built mesh: a closed matte charcoal disc behind the caliper, in front of the dust shield, clear of the gate. */
+function cpuArchBacking() {
+  const python = assemblerPython()
+  if (!existsSync(python)) {
+    console.log(`  skip arch backing: no assembler Python at ${python} (engine/sf/assemble/README.md)`)
+    return
+  }
+  const script = `
+import sys, numpy as np
+sys.path.insert(0, sys.argv[1])
+import wheel_build as W
+c = 300
+Y, X = np.mgrid[0:600, 0:600]
+r = np.hypot(X - c, Y - c) / 260
+lum = np.where(r > .74, .1, np.where((r < .2) | (np.cos(5 * np.arctan2(Y - c, X - c)) > .6), .7, .18))
+img = (lum[..., None].repeat(3, 2) * 255).astype(np.uint8)
+an = W.analyze_wheel_reference(W.sample_polar(img, c, c, 260), spoke_override=5, rim_share_override=.74)
+fit = {'wheels': {'front_left': {'default': {'radius_mm': 330, 'width_mm': 245}}}}
+for level in (0, 1):
+    lod = W.build_wheel_lod(an, level)
+    v = lod['vertices'].reshape(-1, W.VERT_FLOATS)
+    tri = lod['indices'].reshape(-1, 3).astype(int)
+    matte = (v[:, 5] > .999) & (v[:, 11] == 0) & (v[:, 12] >= .85) & (v[:, 6:9].max(1) <= .06) & (np.round(v[:, 13]) == W.PLAIN)
+    disc = matte[tri].all(1)
+    assert disc.any(), f'L{level}: no matte charcoal backing'
+    d = v[np.unique(tri[disc])]
+    z = float(d[0, 2])
+    rad = np.hypot(d[:, 0], d[:, 1])
+    p = v[tri[disc]][:, :, :2]
+    a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
+    area = float(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2)
+    assert np.ptp(d[:, 2]) == 0 and rad.min() == 0 and rad.max() >= an['rim_share'] * .875, f'L{level}: the backing is not closed to the barrel'
+    assert area >= .97 * np.pi * rad.max() ** 2, f'L{level}: the backing has a hole'
+    rotor = v[np.round(v[:, 13]) == W.ROTOR]
+    assert -.37 < z < float(rotor[:, 2].min()) - .10, f'L{level}: the backing at {z} is not between dust shield and caliper'
+    assert W.audit_lods([W.build_wheel_lod(an, k) for k in (0, 1, 2)])['ok']
+    clear = W.wheel_clearance(lod, fit)
+    assert clear['ok'], f'L{level}: {clear}'
+`
+  const run = spawnSync(python, ['-I', '-B', '-c', script, fileURLToPath(new URL('../sf/assemble', import.meta.url))], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr || String(run.error))
+  console.log('  ok   wheel_build: closed matte charcoal backing behind the spokes, mesh and caliper gates pass')
+}
 
 const { url, page: open, check, finish } = await start()
 
