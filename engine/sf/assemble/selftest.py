@@ -240,6 +240,21 @@ def squared_flare(bad):
     A = np.stack([xs, ys, np.ones_like(xs)], 1); fx = np.linalg.lstsq(A, xs ** 2 + ys ** 2, rcond=None)[0][0] / 2   # wells.py's circle fit, centre x
     if xs.min() < -1790 or abs(fx - cx_true) > 15: bad.append(f'wells.arch_run: run {xs.min():.0f}..{xs.max():.0f}, fit centre {fx:.0f} (true {cx_true}): took the valance corner')
     else: print(f'  ok   wells.arch_run keeps the hump {xs.min():.0f}..{xs.max():.0f} mm (fit centre {fx:.0f}, true {cx_true:.0f}) and drops the valance corner')
+    # Flat lower front-bumper shelf sitting > sill + 40 mm ahead of a circular front arch (#1970):
+    # without trimming the flat horizontal shelf below mid-arch height, arch_run walked onto the bumper overhang
+    # and pulled the front circle fit from R ~370 mm to R > 450 mm.
+    xf = np.arange(600.0, 2150.0, 2.0); sill_f = 10.0; cx_f = 1310.0; cy_f = 140.0; R_f = 370.0
+    dx_f = np.abs(xf - cx_f)
+    circ = np.where(dx_f < R_f, cy_f + np.sqrt(np.maximum(R_f ** 2 - dx_f ** 2, 0.0)), sill_f)
+    yb_f = np.where(xf > cx_f + R_f - 5.0, 88.0, circ)
+    yb_f[xf > 1900.0] = 210.0
+    run_f = WL.arch_run(yb_f, sill_f); xsf, ysf = xf[run_f], yb_f[run_f]
+    Af = np.stack([xsf, ysf, np.ones_like(xsf)], 1); cf = np.linalg.lstsq(Af, xsf ** 2 + ysf ** 2, rcond=None)[0]
+    fxf, fyf = cf[0] / 2, cf[1] / 2; Rf = float(np.sqrt(cf[2] + fxf ** 2 + fyf ** 2))
+    if xsf.max() > 1750 or abs(Rf - R_f) > 25 or abs(fxf - cx_f) > 15:
+        bad.append(f'wells.arch_run flat bumper shelf: run {xsf.min():.0f}..{xsf.max():.0f}, fit cx={fxf:.0f} R={Rf:.0f} (true {cx_f:.0f}, {R_f:.0f})')
+    else:
+        print(f'  ok   wells.arch_run drops a flat front bumper shelf ({xsf.min():.0f}..{xsf.max():.0f} mm, fit cx={fxf:.0f} R={Rf:.0f})')
     d = tempfile.mkdtemp(prefix='vw-flare-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
     arch = {'front': (1422.9, 206.3, 417.3, 600.0), 'rear': (-1353.2, 179.4, 427.9, 586.0)}; wl = {'front_is': 'x>0', 'wheels': {}}
     for end, (cx, cy, R, e) in arch.items():
