@@ -356,6 +356,12 @@ async function main() {
     const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], gapAt: [], slowCalls: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
     G.preChaseAt = []
     G.preChaseCalls = []
+    // The opaque loader draws at 4 Hz and drains packs in bursts. The arrival
+    // dive is visible from the start of the fade, even while #loading exists.
+    const coverUp = () => {
+      const el = document.getElementById('loading')
+      return el && !el.classList.contains('done') && !el.classList.contains('failed')
+    }
     // The browser's own calls that can hold the page's thread (an upload that reads back from the GPU, a pipeline
     // compiled where it is made, a layout forced), each timed where it is called: how often, how long in all, and the
     // longest one. It needs no profiler, so it says the same of a deployed, bundled page and of a phone's. Two clock
@@ -372,7 +378,7 @@ async function main() {
           const playing = G.on
           if (!playing) {
             const load = globalThis.engine?.huskLoad
-            if (G.openedAt || load?.startedAt == null || load.readyAt != null) return made.apply(this, arguments)
+            if (G.openedAt || load?.startedAt == null || load.readyAt != null || coverUp()) return made.apply(this, arguments)
           }
           const slow = playing ? G.slowCalls : G.preChaseCalls
           const t = performance.now()
@@ -440,7 +446,7 @@ async function main() {
       }
       // Keep actual draws through the first draw in the chase, closing
       // any load gap across the boundary. Never count loader-only refreshes.
-      if (frames > 0 && e.frameAt > 0 && (!G.openedAt || last < G.openedAt)) G.preChaseAt.push(now)
+      if (frames > 0 && e.frameAt > 0 && (!G.openedAt || last < G.openedAt) && !coverUp()) G.preChaseAt.push(now)
       if (G.on && e && G.n < CAP) {
         // (The laps read at a frame's start are those of the frame before it.)
         const laps = e.laps ?? {}, at = G.n * LAPS.length

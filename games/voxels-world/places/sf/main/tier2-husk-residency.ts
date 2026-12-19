@@ -49,12 +49,16 @@ export function pokeHuskResidency(): void {
   for (const fn of [...residencyWakers]) fn()
 }
 
-/** True while the opaque loading cover or overhead arrival transition hides live street rendering (#1645). */
-export function isHuskBootCovered(): boolean {
+/** Only the opaque loader permits upload bursts. The dive itself is visible. */
+function opaqueLoaderUp(): boolean {
   if (typeof document === 'undefined') return false
   const el = document.getElementById('loading')
-  if (el && !el.classList.contains('done') && !el.classList.contains('failed')) return true
-  return document.documentElement.classList.contains('arriving')
+  return !!el && !el.classList.contains('done') && !el.classList.contains('failed')
+}
+
+/** Keep residency demand and starter priority warm through the entire dive (#1645). */
+export function isHuskBootCovered(): boolean {
+  return opaqueLoaderUp() || (typeof document !== 'undefined' && document.documentElement.classList.contains('arriving'))
 }
 
 /**
@@ -73,7 +77,7 @@ export async function waitForHuskModelReady(id: string, timeoutMs = 15_000): Pro
       if (hs.knowsModel && !hs.knowsModel(id)) return false
       if (hs.hasFullPackReady?.(id, true)) return true
       hs.setPriorityModels?.([id])
-      if (isHuskBootCovered()) hs.tickUploads?.(16)
+      if (opaqueLoaderUp()) hs.tickUploads?.(16)
       pokeHuskResidency()
     }
     await nextFrame()
