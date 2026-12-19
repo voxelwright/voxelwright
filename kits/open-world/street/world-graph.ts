@@ -121,6 +121,7 @@ export interface StreetWorldGraph {
   busyJunction(node: number): boolean
   /** How far from a junction's centre the lanes that cross there reach along this lane of `r`: at its far end, or its near end with `out`. */
   mouthOf(r: Road, lane: number, out?: boolean): number
+  runInto(r: Road): number
   railShiftOf(r: Road): number
   laneOff(r: Road, lane: number): number
   lanePoint(r: Road, lane: number, s: number, into: { x: number; z: number; tx: number; tz: number }): void
@@ -318,6 +319,24 @@ export function createWorldGraph(
     }
     return mouth
   }
+
+  // A crosswalk's node cuts a street into pieces, so the run up to a crossing is often two or three roads, not one.
+  const runs = new Map<Road, number>()
+  /** Cells of road from the crossing before to the one at the end of `r`; Infinity where nothing near leads in. */
+  const runInto = (r: Road): number => {
+    const known = runs.get(r)
+    if (known !== undefined) return known
+    let run = r.len, at: Road | undefined = r
+    while (at && run < 400 && !busyJunction(at.a)) {
+      const before: Road = at
+      at = (roadsTo.get(before.a) ?? []).find((q) => q.a !== before.b)
+      run += at ? at.len : Infinity
+    }
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) runs.set(r, run)
+    return run
+  }
+  /** What is worked out from the roads and the lanes on them goes stale with either. */
+  const forgetCrossings = () => { junctions.clear(); mouths.clear(); runs.clear() }
 
   const railShiftOf = (r: Road): number => {
     if (r.railShift !== undefined) return r.railShift
@@ -529,8 +548,7 @@ export function createWorldGraph(
         }
       }
       if (!routed) joinRails()
-      junctions.clear()
-      mouths.clear()
+      forgetCrossings()
       hooks.onGraphChanged()
       if (name) { squares.set(name, 'held'); squareRecords.set(name, rec) }
       return true
@@ -647,8 +665,7 @@ export function createWorldGraph(
         heads[idx] = null
         freeHeads.push(idx)
       }
-      junctions.clear()
-      mouths.clear()
+      forgetCrossings()
       hooks.onEvictSquare(name, rec, bounds)
       for (const idx of rec.slotIdxs) slots.delete(idx)
     }
@@ -720,6 +737,7 @@ export function createWorldGraph(
           busPieces.push({ keys: p.roads, stops: p.stops, seed, apart: (/muni/i.test(b.operator) ? 8 : 20) * 60 * 70, kind: b.kind === 'trolleybus' ? 'trolley' : 'bus', hours: b.hours, ref: b.ref })
         }
         for (const r of roads.values()) r.railShift = undefined
+        forgetCrossings()
         rebuildTrackGrid()
         hooks.onGraphChanged()
         routed = true
@@ -1040,6 +1058,7 @@ export function createWorldGraph(
     junctionOf,
     busyJunction,
     mouthOf,
+    runInto,
     railShiftOf,
     laneOff,
     lanePoint,

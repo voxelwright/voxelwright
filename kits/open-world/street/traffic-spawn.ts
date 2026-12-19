@@ -367,7 +367,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (!marshalled(tc.RS.x, tc.RS.z)) return ''
     const way = raceWay(r)
     if (way === 1) return 'go'
-    if (way === -1) return c.next && turning(r, c.next) === tc.sideSign ? 'hold' : 'go'
+    if (way === -1) return r === c.road && c.next && turning(r, c.next) === tc.sideSign ? 'hold' : 'go'
     return 'hold'
   }
   const roadHeld = (key: string) => tc.heldRoads.has(key) || (tc.racing !== null && tc.racing.held.has(key))
@@ -439,6 +439,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
     if (!c.route) return choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
+    // A race or a chase holds the road its line runs on: it drives another way and is no longer on the line.
+    if (civilHeld(c, n)) { c.route = undefined; return choose(r, c.model.kind) }
     if (n && n.a === r.b && !n.blocked && !tc.activeCongested.has(n.key) && open(n)) return n
     if (n && (n.blocked || tc.activeCongested.has(n.key))) {
       const detour = planLocalDetour(tc.detourGraph, r, tc.activeCongested, { kind: c.model.kind, cache: tc.detourCache, blockedSignature: tc.activeBlockedSig })
