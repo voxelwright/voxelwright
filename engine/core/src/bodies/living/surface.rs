@@ -71,6 +71,16 @@ pub(crate) fn surface_kind_at(ground: &mut Ground, cell: [i32; 3]) -> Kind {
     ground.live_kind_no_alloc(cell[0], cell[1], cell[2])
 }
 
+/// The same of a cell of a wall. The town's houses are known only sector by sector, and `live_kind_no_alloc` takes
+/// what of them nobody has edited for concrete, so there the sector is made, once, as a blow makes it.
+pub(crate) fn wall_kind_at(ground: &mut Ground, cell: [i32; 3]) -> Kind {
+    let [x, y, z] = cell;
+    if !crate::bay::on() && !ground.box_hits_col(x, z, y, y) && y > crate::city::ground(x, z) {
+        return ground.kind(x, y, z);
+    }
+    surface_kind_at(ground, cell)
+}
+
 pub(crate) fn road_contact(
     ground: &mut Ground,
     cell: [i32; 3],

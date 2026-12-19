@@ -589,6 +589,7 @@ export type ToldStreamTag =
   | 19 // PLOUGH
   | 20 // EDIT_SKIP
   | 21 // WHEELS
+  | 22 // SCRAPE
 
 export interface ToldStreamLayout {
   readonly tag: ToldStreamTag

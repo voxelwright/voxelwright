@@ -1048,9 +1048,10 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     globalThis.engine = {}
     const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
     const { createToldScratch, readInto } = await import('./page/told.ts')
-    const noop = () => {}, car = { id: 7 }, contacts = [], live = [], impactPoses = []
+    const noop = () => {}, car = { id: 7 }, contacts = [], live = [], felt = [], impactPoses = []
     const alive = { riding: car, things: [car], tune: { crashFeel: 1 }, heard(_, told) {
       live.push(told.live.map(s => s.id))
+      felt.push([told.wheels.map(s => s.id), told.scrapes.map(s => s.id)])
       impactPoses.push(told.moves.find(m => m.id === car.id)?.pos[0])
     } }
     let ticking = false, sent = 0
@@ -1069,6 +1070,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     bridge.moving.set(car.id, piece)
     const reply = (x, cut = false) => {
       const words = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0, 11, 12, car.id, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        21, 28, 8, ...Array(13).fill(0), car.id, ...Array(13).fill(0), 22, 14, car.id, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0, 0,
         ...(cut ? [19, 5, car.id, x, 12, -18, 625] : []))
       const f = new Float32Array(words.buffer)
       f[3] = x; f[9] = 1
@@ -1087,12 +1089,23 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     const afterOldReply = piece.pos[0]
     bridge.fallOn(0.05)
     reply(101)
-    console.log(JSON.stringify({ contacts, live, impactPoses, afterOldReply, fresh: piece.pos[0], hasFrom: bridge.went.get(piece).hasFrom }))
+    const hasFrom = bridge.went.get(piece).hasFrom
+    // Nobody drives as the step begins. Then someone gets in and is put elsewhere before its answer.
+    alive.riding = null
+    bridge.fallOn(0.05)
+    alive.riding = car
+    bridge.mover.postMessage({ place: { id: car.id, at: piece.pos, rot: piece.rot } })
+    reply(40)
+    const gotIn = [live.at(-1), felt.at(-1)]
+    console.log(JSON.stringify({ contacts, live, felt, impactPoses, afterOldReply, fresh: piece.pos[0], hasFrom, gotIn }))
     process.exit(0)
   `)
   assert.deepEqual(result.contacts, [[7, 20, true], [7, 30, true]], 'dismount and placement each keep cuts without awarding old hits')
-  assert.deepEqual(result.live, [[7], [7], [], [7]])
-  assert.deepEqual(result.impactPoses, [20, 25, 30, 101], 'damage sees the pose at impact before drawing discards it')
+  assert.deepEqual(result.live, [[7], [7], [], [7], []])
+  assert.deepEqual(result.gotIn, [[], [[8], [8]]], 'nor what a car did before it was placed, to whoever got in before the answer')
+  const both = [[8, 7], [7, 8]]
+  assert.deepEqual(result.felt, [both, both, [[8], [8]], both, [[8], [8]]], 'nor are its tyres or its scrape of before the placement told after it')
+  assert.deepEqual(result.impactPoses, [20, 25, 30, 101, 40], 'damage sees the pose at impact before drawing discards it')
   assert.equal(result.afterOldReply, 100)
   assert.equal(result.fresh, 101)
   assert.equal(result.hasFrom, false, 'no motion from the previous street to the new start')

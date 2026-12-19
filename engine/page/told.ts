@@ -46,6 +46,8 @@ export interface Told {
   live: { id: number; speed: number; /** Ground speed in cells/s for rolling vehicles, including sideways motion. */ horizontalSpeed?: number; roadPulse?: number; feet: number; touches: number; go: number; turn: number; rise: number; aloft: boolean; boosting: boolean; launching: boolean; needsRepair: boolean; /** A kept vehicle (#704, a racer's car) that took a blow that would have broken it: whole, waiting to be put back. */ wrecked: boolean; boost: number; burnout: number; detachedWheels: number; /** How much of a rolling vehicle's crumple reserve is spent, 0 to 1 in fifteenths (#704): at 1 the next substantial blow breaks it. */ wear: number; /** For a walker, the turn from its own upright to the world's (x, y, z, w): no turn unless its down is not the world's. For a rolling vehicle it is not a turn: `frame[0]` is the front wheels' steering angle in radians (#333) and the rest is `[0, 0, 1]`. */ frame: [number, number, number, number] }[]
   /** What the tyres of each car someone drives did since the last answer (`WHEELS`, #2017). Borrowed words, one car each: `readWheels` (living/tyres.ts) reads them. */
   wheels: { id: number; words: Uint32Array<ArrayBuffer> }[]
+  /** What the body of each car someone drives rubs along (`SCRAPE`, #2017): where, how fast it slides there (cells/s), how much speed that takes (cells/s²), and the kind it rubs on. Told for as long as it goes on. */
+  scrapes: { id: number; at: [number, number, number]; slid: number; drag: number; kind: number }[]
   /** Active ragdoll 13-bone poses (`POSE = 14`, #166): `ragdollId: u32` followed by 17 `u32` words holding the 67-byte smallest-three packed pose from `ragdoll.rs`. */
   poses: RagdollPoseRecord[]
   /** Additive fine-skin clip / breakaway panel / wreck hulk records (`SKIN_CLIP = 16`, #584). */
@@ -92,14 +94,14 @@ export const STRUCK_POST = 64
 export const STRUCK_AGAIN: readonly [number, number] = [128, 256]
 export interface Struck { a: number; b: number; at: [number, number, number]; speed: number; push: number; kindA: number; kindB: number; flags: number; took: [number, number]; way: [number, number, number] }
 
-const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20, WHEELS = 21
 /** What `STRUCK` was before `took` and `way` (#2017). */
 const STRUCK_SHORT = 10
+const EDIT = 1, BORN = 2, GONE = 3, DUST = 4, MOVES = 5, BROKE = 6, FIRE = 7, FLOW = 8, BURST = 9, STRUCK = 10, LIVE = 11, FIGURE = 12, POSE = POSE_TAG, EDIT_BOXES = 15, SKIN_CLIP = SKIN_CLIP_TAG, FELLED = 18, PLOUGH = 19, EDIT_SKIP = 20, WHEELS = 21, SCRAPE = 22
 const SKIN_CLIP_HEADER = 17, SKIN_CLIP_MAX_DIM = 256, SKIN_CLIP_MAX_WORDS = SKIN_CLIP_HEADER + Math.ceil((SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM * SKIN_CLIP_MAX_DIM) / 32)
 
 /** The fewest words a record of each kind holds, and for kinds with repeated trailing items, each item's word stride. */
-const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 15, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5, [EDIT_SKIP]: 0, [WHEELS]: 0 }
-const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS, [PLOUGH]: 5, [WHEELS]: 14 }
+const LEAST: Record<number, number> = { [EDIT]: 6, [EDIT_BOXES]: 6, [DISPLAY_CUT]: 6, [BORN]: 11, [GONE]: 8, [DUST]: 5, [BROKE]: 1, [FIRE]: 1, [FLOW]: 0, [BURST]: 4, [STRUCK]: 15, [LIVE]: 0, [FIGURE]: 7, [MOVES]: 0, [POSE]: POSE_RECORD_WORDS, [SKIN_CLIP]: SKIN_CLIP_HEADER, [FELLED]: 8, [PLOUGH]: 5, [EDIT_SKIP]: 0, [WHEELS]: 0, [SCRAPE]: 0 }
+const STRIDE: Record<number, number> = { [EDIT]: 5, [EDIT_BOXES]: 7, [DISPLAY_CUT]: 7, [BORN]: 2, [FIRE]: 3, [LIVE]: 12, [MOVES]: 8, [POSE]: POSE_RECORD_WORDS, [PLOUGH]: 5, [WHEELS]: 14, [SCRAPE]: 7 }
 /** Whether a record of `n` words at `at` lies inside the words and is the shape its kind says. Unknown kinds only need to fit. */
 export function fits(tag: number, n: number, at: number, length: number, words?: Uint32Array): boolean {
   if (!Number.isInteger(n) || at > length || n > length - at) return false
@@ -119,6 +121,12 @@ export function fits(tag: number, n: number, at: number, length: number, words?:
   return !stride || (n - least) % stride === 0
 }
 
+/**
+ * The records that say how things are now. A shared world's server sends them on and never logs them (world.mjs): whoever joins
+ * later is told how things are then. What is logged is kept for good, and is told again to each who joins.
+ */
+export const PASSING: ReadonlySet<number> = new Set([MOVES, FIRE, FLOW, STRUCK, LIVE, WHEELS, SCRAPE])
+
 /** Reusable scratch holder for `readInto`, keeping per-frame `moves` decoding allocation-free (#330). */
 export interface ToldScratch {
   told: Told
@@ -127,7 +135,7 @@ export interface ToldScratch {
 
 export function createToldScratch(): ToldScratch {
   return {
-    told: { edits: [], serialSkips: 0, born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], ploughed: [], live: [], figures: [], wheels: [], poses: [], skinClips: [], felled: [] },
+    told: { edits: [], serialSkips: 0, born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], ploughed: [], live: [], figures: [], wheels: [], scrapes: [], poses: [], skinClips: [], felled: [] },
     movePool: [],
   }
 }
@@ -137,7 +145,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
   const told = scratch.told, movePool = scratch.movePool
   told.edits.length = 0; told.serialSkips = 0; told.born.length = 0; told.gone.length = 0; told.dust.length = 0; told.broke.length = 0
   told.fire = null; told.moves.length = 0; told.water = null; told.bursts.length = 0; told.struck.length = 0; told.ploughed.length = 0
-  told.live.length = 0; told.figures.length = 0; told.wheels.length = 0; told.poses.length = 0; told.skinClips.length = 0; told.felled.length = 0
+  told.live.length = 0; told.figures.length = 0; told.wheels.length = 0; told.scrapes.length = 0; told.poses.length = 0; told.skinClips.length = 0; told.felled.length = 0
   let moveCount = 0, pendingSerialSkips = 0
   const placed = (at: number): Placed => ({ id: words[at], pos: [f[at + 1], f[at + 2], f[at + 3]], rot: [f[at + 4], f[at + 5], f[at + 6], f[at + 7]] })
   for (let i = 0; i + 2 <= words.length;) {
@@ -170,6 +178,7 @@ export function readInto(words: Uint32Array<ArrayBuffer>, scratch: ToldScratch):
       })
     }
     else if (tag === WHEELS) for (let k = at; k < at + n; k += 14) told.wheels.push({ id: words[k], words: words.subarray(k, k + 14) })
+    else if (tag === SCRAPE) for (let k = at; k < at + n; k += 7) told.scrapes.push({ id: words[k], at: [f[k + 1], f[k + 2], f[k + 3]], slid: f[k + 4], drag: f[k + 5], kind: words[k + 6] })
     else if (tag === PLOUGH) told.ploughed.push(i32.subarray(at, at + n))
     else if (tag === FELLED) told.felled.push({ id: words[at], what: words[at + 1], at: [i32[at + 2], i32[at + 3], i32[at + 4]], toward: [f[at + 5], f[at + 6]], how: words[at + 7] })
     else if (tag === FIGURE) told.figures.push({ id: words[at], size: [words[at + 1], words[at + 2], words[at + 3]], com: [f[at + 4], f[at + 5], f[at + 6]] })

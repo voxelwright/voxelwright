@@ -963,22 +963,25 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // A place command queued after this tick has already moved the car
       // locally. Keep real cuts and strikes, but discard the obsolete LIVE.
       // The next tick follows place on the worker's FIFO channel.
-      const placed = driver && repositioned.has(driver.id) ? driver.id : null
-      if (placed !== null) {
-        for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
-        for (let i = told.wheels.length - 1; i >= 0; i--) if (told.wheels[i].id === placed) told.wheels.splice(i, 1)
+      // (Whoever drives by now may have got in after it, and it is they who would hear it.)
+      const placed = [driver, rideBefore].filter((car) => car && repositioned.has(car.id)).map((car) => car!.id)
+      if (placed.length) {
+        const drop = (of: { id: number }[]) => { for (let i = of.length - 1; i >= 0; i--) if (placed.includes(of[i].id)) of.splice(i, 1) }
+        drop(told.live)
+        drop(told.wheels)
+        drop(told.scrapes)
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id, alive.tune.crashFeel >= 0.5) : 0
-      if (speed > 0 || placed !== null) drawnRide = undefined
+      if (speed > 0 || placed.length) drawnRide = undefined
       // (Its turn goes on through a road load: `noteRideTurn` says what knocks it.)
-      if (placed !== null) turnedRide = undefined
+      if (placed.length) turnedRide = undefined
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
       // Body damage needs the pose at impact. Drawing and motion history
       // must never put the car back at that old position.
-      if (placed !== null) {
-        for (let i = told.moves.length - 1; i >= 0; i--) if (told.moves[i].id === placed) told.moves.splice(i, 1)
+      if (placed.length) {
+        for (let i = told.moves.length - 1; i >= 0; i--) if (placed.includes(told.moves[i].id)) told.moves.splice(i, 1)
       }
       if (lapLiving) streamHeld(HELD['mover living'], performance.now() - lapLiving)
       // What goes fast is seen in flight (shots.ts), once this page is up to date with its world.
@@ -1020,7 +1023,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if (!far && driver && (told.ploughed.length || told.struck.length || told.broke.includes(driver.id))) {
         // A cut stays open, but a strike from before a placement cannot
         // refill the repositioned car, even if the driver cancelled already.
-        deps.onRoadContact(driver, told, driver !== rideBefore || placed !== null)
+        deps.onRoadContact(driver, told, driver !== rideBefore || placed.length > 0)
       }
       if (shopWindows) pendingDisplayHits.accept(answer)
       if (lapEdits) streamHeld(HELD['mover edits'], performance.now() - lapEdits)

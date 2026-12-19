@@ -41,7 +41,7 @@ const said = (more) => ({ age: 0, words: new Int32Array(0), bodies: 1, burning: 
  * Drives `car` from a standing start to `approach` km/h, then plays `script` ([frames, keys held] rows) through the page:
  * its keys in, its `drive` asks to the core, the core's answer back to it. A row for each frame.
  */
-const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], carsFirst = false, powertrain = 'combustion', script, during }) => {
+const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], carsFirst = false, powertrain = 'combustion', shared = false, rate = 1, script, during }) => {
   clock += 60
   const lab = createLab(core, boxes, { rain }), early = carsFirst ? cars : []
   for (const low of early) lab.spawn(car, low)
@@ -58,7 +58,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       rumble: (v) => { if (row) row.rumble = v }, pulse: (kind, strength) => row?.pulses.push([kind, strength]),
     },
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
-    pose: { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }, ground: () => PAD_Y / 10,
+    pose: { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }, ground: () => PAD_Y / 10, rate: () => rate,
     audio: { drive: (v) => { if (row) row.sound = v }, event: (kind, force) => row?.events.push([kind, force]), horn() {} },
     fx: {
       day: () => 1, rain: () => rain, surface: () => 6, sparks: (_at, strength) => row?.sparks.push(strength), exhaust() {}, engine() {}, crash() {}, lift() {},
@@ -78,25 +78,27 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   const rows = []
   const frame = (answers = 1) => {
     const wheels = s.wheels && structuredClone(s.wheels) // what the page has heard, and goes by in this frame
-    row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
+    row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], scrapes: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
     for (const ask of asks.splice(0)) if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
     for (let k = 0; k < answers; k++) {
-      const told = lab.advance()
+      const told = lab.advance(rate / 60), steps = lab.core.bodies_last_steps()
       s = lab.get(id)
       piece.pos = s.pos; piece.rot = s.rot
       row.struck.push(...structuredClone(told.struck))
+      row.scrapes.push(...structuredClone(told.scrapes))
       context.currentTime += 1 / 60; clock += 1 / 60
       world.told(told, new Map())
-      alive.heard(said({ step: 1 }), told)
+      // (Someone else's server says what its world did, and not that it took a step: link.ts.)
+      alive.heard(said(shared ? {} : { step: true, steps }), told)
     }
     return { ...row, kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels, ...out }
   }
   keys = ['KeyW']
   for (let i = 0; i < 1500 && s.speed * KMH < approach; i++) frame()
   let i = 0
-  for (const [n, held] of script) for (let k = 0; k < n; k++, i++) { keys = held; during?.({ alive, thing, lab, id, i }); rows.push(frame()) }
+  for (const [n, held] of script) for (let k = 0; k < n; k++, i++) { keys = held; during?.({ alive, thing, lab, id, i, pace: (r) => { rate = r } }); rows.push(frame()) }
   return { rows, alive, thing, lab, id, frame }
 }
 const most = (rows, of) => Math.max(...rows.map(of)), slip = (r) => r.sound?.slip ?? 0
@@ -121,7 +123,7 @@ const CRASHES = {
 // Two things met one after the other, each a crash of its own, and one met in two steps of the solver, which is one.
 const CLIPPED = { 'a car met in two steps': { cars: [parked(X + 37)] }, 'a car met softly, then hard': { cars: [parked(X + 44)] }, 'a car clipped, then the wall behind it': { cars: [parked(X, Z + 8)], boxes: [...WIDE_PAD, [X + 19, X + 49, PAD_Y, PAD_Y + 40, 3700, Z + 6, 2]] } }
 Object.assign(CRASHES, CLIPPED)
-const crash = (name, felt, car = loadCar('saloon')) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt })
+const crash = (name, felt, car = loadCar('saloon'), more = {}) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt, ...more })
 /** The crashes a driver was told of: rumble, sparks and bangs, each [frame, how hard]. */
 const answers = (rows) => ({
   pulses: rows.flatMap((r, i) => r.pulses.filter(([kind]) => kind === 'crash').map(([, hard]) => [i, hard])),
@@ -274,6 +276,56 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   check(clip.now.pulses.length >= 1 && clip.now.pulses.length <= 2 && hardest(clip.now.pulses) < 0.75 * hardest(wall.now.pulses), `clipping a parked car is softer than a wall (${hardest(clip.now.pulses).toFixed(2)}, before ${hardest(clip.was.pulses).toFixed(2)})`)
   check(row.now.pulses.length >= 1 && row.now.pulses.length <= 3 && row.now.pulses.length < row.was.pulses.length, `a row of three cars is at most one jolt each (${row.now.pulses.length}, before ${row.was.pulses.length})`)
   check(hardest(rub.now.pulses) < 0.3, `rubbing along a wall is no crash (${hardest(rub.now.pulses).toFixed(2)} at most)`)
+  {
+    // It goes on for as long as the core says that the body rubs: one stretch, with a start and an end.
+    const rows = rub.run.rows, on = rows.map((f, i) => [i, f.scrapes.length]).filter(([, n]) => n).map(([i]) => i), from = on[0], to = on.at(-1)
+    const felt = rows.map((f) => f.rumble?.scrape ?? 0), clips = rows.flatMap((f, i) => f.played.filter(([p]) => p === WORLD.carScrape).map(() => i)), sparks = rows.flatMap((f, i) => f.sparks.map(() => i))
+    const gap = (at) => Math.max(...at.slice(1).map((i, k) => i - at[k]))
+    check(to - from > 45 && on.length > 0.8 * (to - from), `a rub goes on: told for ${on.length} of ${to - from + 1} frames`)
+    check(Math.min(...felt.slice(from + 4, to)) > 0.1 && Math.max(...felt.slice(0, from + 1)) === 0 && Math.max(0, ...felt.slice(to + 20)) === 0, `the pad buzzes with it from start to end and not after (${Math.min(...felt.slice(from + 4, to)).toFixed(2)} to ${Math.max(...felt).toFixed(2)})`)
+    check(clips.length > 2 && gap(clips) <= 24 && clips[0] - from <= 1 && clips.at(-1) <= to + 1, `it is heard as one sound: ${clips.length} stretches of the clip, ${gap(clips)} frames apart at most`)
+    check(sparks.length > 10 && sparks.at(-1) <= to + 1, `and sparks all along (${sparks.length})`)
+    const before = (await crash('rubbing along a wall', 0)).rows
+    check(before.every((f) => !(f.rumble?.scrape) && !f.played.some(([p]) => p === WORLD.carScrape)), 'the old answers have none of it')
+    const clipsOf = (rs) => rs.flatMap((f) => f.played.filter(([p]) => p === WORLD.carScrape).map(([, hard]) => hard)), fast = Math.max(...clipsOf(rows))
+    check(now('cruise').every((f) => !f.rumble?.scrape && !f.scrapes.length) && clipsOf(now('cruise')).length === 0, 'the open road does not scrape')
+    const along = (more) => play(loadCar('saloon'), { at: [1800, PAD_Y + 3, Z], approach: 80, ...CRASHES['rubbing along a wall'], ...more })
+    const buzzes = (rs) => rs.filter((f) => (f.rumble?.scrape ?? 0) > 0.1).length, flown = (rs) => rs.reduce((n, f) => n + f.sparks.length, 0)
+    const slow = Math.max(0, ...clipsOf((await along({ approach: 20, script: [[8, ['KeyW', 'KeyD']], [60, []]] })).rows))
+    check(slow > 0.1 && slow < 0.6 * fast, `at 20 km/h it scrapes softly (${slow.toFixed(2)}, at 85 km/h ${fast.toFixed(2)})`)
+    const theirs = (await along({ shared: true })).rows
+    check(buzzes(theirs) > 45 && flown(theirs) > 10, `in a shared world it buzzes and sparks too (${buzzes(theirs)} frames, ${flown(theirs)} sparks)`)
+    // At a quarter of the speed most answers move nothing. The same rub lasts four times as long.
+    let drop = 0
+    const slowly = (await along({ during: ({ i, pace }) => pace(i < 8 ? 1 : 0.25), script: [[8, ['KeyW', 'KeyD']], [400, ['KeyW']]] })).rows, told4 = slowly.map((f, i) => [i, f.scrapes.length]).filter(([, n]) => n).map(([i]) => i)
+    for (const f of slowly.slice(told4[0] + 12, told4.at(-1))) if (!((f.rumble?.scrape ?? 0) > 0.1)) drop++
+    check(told4.length > 45 && drop === 0 && flown(slowly) > 10, `in slow motion it goes on between steps too (${drop} of ${told4.at(-1) - told4[0] - 12} frames without it, ${flown(slowly)} sparks)`)
+    // What the core said last is over once it says no more: the world goes quiet, or a pilot has the wheel. Time that stands still ends nothing.
+    const rubbing = (more) => along({ script: [[8, ['KeyW', 'KeyD']], [60, ['KeyW']]], ...more }), scrape = (f) => f.rumble?.scrape ?? 0
+    for (const shared of [false, true]) {
+      const lost = await rubbing({ shared }), had = scrape(lost.rows.at(-1)), after = Array.from({ length: 60 }, () => lost.frame(0))
+      check(had > 0.1 && scrape(after[8]) > 0.1 && after.slice(36).every((f) => scrape(f) < 0.03 && !f.sparks.length && slip(f) < 0.03), `with no answer ${shared ? 'of a shared world ' : ''}for half a second, neither scrape nor tyres go on (${scrape(after.at(-1)).toFixed(2)}, was ${had.toFixed(2)})`)
+    }
+    const flown_ = await rubbing(), line = new Float32Array([1000, 4000, 9000, 4000]), core = flown_.lab.core, room = core.edits_room(line.length)
+    new Float32Array(core.memory.buffer, room, line.length).set(line)
+    core.living_pilot(flown_.id, line.length, 0, 200)
+    const piloted = Array.from({ length: 60 }, () => flown_.frame())
+    check(scrape(flown_.rows.at(-1)) > 0.1 && piloted.slice(36).every((f) => scrape(f) < 0.03 && !f.sparks.length), `nor once a pilot has the wheel (${scrape(piloted.at(-1)).toFixed(2)})`)
+    let pace
+    const still = await rubbing({ during: (d) => { pace = d.pace } })
+    pace(0)
+    for (let i = 0; i < 60; i++) still.frame()
+    pace(1)
+    check(scrape(still.frame()) > 0.1, 'and paused in the middle of one for a second, it goes on after')
+    const off = await crash('rubbing along a wall', 1, undefined, { script: [[8, ['KeyW', 'KeyD']], [60, ['KeyW']]] }), was = off.rows.at(-1).rumble?.scrape ?? 0
+    off.alive.tune.crashFeel = 0
+    const next = off.frame(0)
+    check(was > 0.1 && next.rumble?.scrape === 0 && !next.sparks.length, 'switched off in the middle of one, it stops at once')
+    const left = await crash('rubbing along a wall', 1)
+    left.alive.mount(null); left.alive.mount(left.thing)
+    const first = left.frame(0)
+    check(!first.rumble?.scrape && !first.sparks.length, 'got out of and into again, it starts without')
+  }
   for (const [name, { now: a }] of Object.entries(told)) {
     if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
     const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))

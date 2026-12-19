@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
 import { about } from '../about.mjs'
+import { PASSING } from '../page/told.ts'
 import { blows } from '../rules/blows.mjs'
 import { hands } from '../rules/hands.mjs'
 import { things as livingThings } from '../rules/things.mjs'
@@ -436,6 +437,9 @@ on('tick', (world, e) => {
   const said4 = []
   const heres4 = []
   const echoes4 = []
+  /** How many records of each kind (bodies/mod.rs) the world logged, and how many it only sent on. */
+  const logged4 = new Map(), passed4 = new Map()
+  const count4 = (words, into) => { for (let i = 0; i + 2 <= (words?.length ?? 0); i += 2 + words[i + 1]) into.set(words[i], (into.get(words[i]) ?? 0) + 1) }
   let latestKept = null
   let nextId4 = 1
   let readyResolve4
@@ -446,6 +450,7 @@ on('tick', (world, e) => {
     if (m.said?.text) said4.push(m.said.text)
     if (m.here) heres4.push(m.here)
     if (m.echo) echoes4.push(m.echo)
+    if (m.counts) { count4(m.log, logged4); count4(m.state, passed4) }
     if (m.kept) latestKept = JSON.parse(m.kept)
   })
   const ask4 = (msg) => new Promise((resolve) => { const id = nextId4++; pending4.set(id, resolve); w4.postMessage({ ...msg, id }) })
@@ -607,6 +612,8 @@ on('tick', (world, e) => {
       Number.isFinite(tunedSpeed) && Math.abs(tunedSpeed) < 5 && tunedTop === 0 && tunedPower === 0,
       `live world.mjs rise() preserves top:0/power:0 tuning after core swap (${tunedLine})`,
     )
+    const kept = [...logged4.keys()].filter((tag) => PASSING.has(tag))
+    check((passed4.get(21) ?? 0) > 10 && kept.length === 0, `a driven kart's tyres are sent on and never logged (${passed4.get(21) ?? 0} sent, ${kept.map((t) => `${logged4.get(t)} of kind ${t}`).join(', ') || 'none'} logged)`)
   } finally {
     await w4.terminate()
   }
