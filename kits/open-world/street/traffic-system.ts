@@ -50,6 +50,7 @@ import {
 import {
   VF_SIREN_ACTIVE,
   isDriven,
+  isThrown,
   isEntryHeld,
   isEvicted,
   isLanding,
@@ -411,6 +412,24 @@ export function createTrafficSystem(
 
   // ── Public Street methods backed by TrafficSystem ──
 
+  /** Adds to `into` the roads a line runs along, the way it goes and on its deck where `layers` says. */
+  const roadsAlong = (line: ArrayLike<number>, layers: ArrayLike<number> | undefined, into: Set<string>): Set<string> => {
+    for (let i = 2; i + 1 < line.length; i += 2) {
+      const x0 = line[i - 2], z0 = line[i - 1], len = Math.hypot(line[i] - x0, line[i + 1] - z0) || 1, dx = (line[i] - x0) / len, dz = (line[i + 1] - z0) / len
+      const layer = layers ? layers[i / 2 - 1] : undefined
+      for (let t = 0; t < len; t += 100) {
+        const x = x0 + dx * t, z = z0 + dz * t
+        for (const r of roadsNearPoint(x, z, 200)) {
+          if (layer !== undefined && r.layer !== layer) continue
+          const at = onLine(r, x, z)
+          if (at.d > r.lanes * LANE_CELLS * 0.5 + 40 || at.tx * dx + at.tz * dz < 0.7) continue
+          into.add(r.key)
+        }
+      }
+    }
+    return into
+  }
+
   return {
     parked,
     living,
@@ -568,19 +587,7 @@ export function createTrafficSystem(
     holdLine(line: ArrayLike<number> | null, layers?: ArrayLike<number>): readonly string[] {
       heldRoads.clear()
       if (!line || line.length < 4) return []
-      for (let i = 2; i + 1 < line.length; i += 2) {
-        const x0 = line[i - 2], z0 = line[i - 1], len = Math.hypot(line[i] - x0, line[i + 1] - z0) || 1, dx = (line[i] - x0) / len, dz = (line[i + 1] - z0) / len
-        const layer = layers ? layers[i / 2 - 1] : undefined
-        for (let t = 0; t < len; t += 100) {
-          const x = x0 + dx * t, z = z0 + dz * t
-          for (const r of roadsNearPoint(x, z, 200)) {
-            if (layer !== undefined && r.layer !== layer) continue
-            const at = onLine(r, x, z)
-            if (at.d > r.lanes * LANE_CELLS * 0.5 + 40 || at.tx * dx + at.tz * dz < 0.7) continue
-            heldRoads.add(r.key)
-          }
-        }
-      }
+      roadsAlong(line, layers, heldRoads)
       for (let i = traffic.length - 1; i >= 0; i--) {
         const c = traffic[i]
         if (c.racer !== undefined || !c.road || !heldRoads.has(c.road.key)) continue
@@ -588,6 +595,30 @@ export function createTrafficSystem(
         letGo(c); traffic.splice(i, 1); freeVehicle(c)
       }
       return [...heldRoads]
+    },
+    restage(line: ArrayLike<number> | null, layers?: ArrayLike<number>): number {
+      let gone = 0
+      for (const c of [...living]) {
+        const thing = vehicleThingOf(c.lifecycle)
+        if (!thing || !isThrown(c.lifecycle) || o.alive.riding === thing) continue
+        tc.sleep(c)
+        gone++
+      }
+      // Struck a moment ago, its body still being made: freed now, `wake` puts the body away when it comes.
+      for (const [c, how] of [...pending]) {
+        if (!how.push || how.toDrive || vehicleToDriveOf(c.lifecycle) || isEntryHeld(c.lifecycle)) continue
+        freeVehicle(c)
+        gone++
+      }
+      if (!line || line.length < 4) return gone
+      const along = roadsAlong(line, layers, new Set<string>())
+      for (let i = traffic.length - 1; i >= 0; i--) {
+        const c = traffic[i]
+        if (c.racer !== undefined || c.emergency || !c.road || !along.has(c.road.key)) continue
+        letGo(c); traffic.splice(i, 1); freeVehicle(c)
+        gone++
+      }
+      return gone
     },
     raceTraffic(race: Parameters<Street['raceTraffic']>[0]): readonly string[] {
       if (!race) { tc.racing = null; return [] }

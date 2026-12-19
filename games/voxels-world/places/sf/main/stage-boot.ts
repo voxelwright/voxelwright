@@ -88,6 +88,7 @@ export interface StudioBootDeps {
   readonly setFov: (fov: number) => void
   readonly getBodies: () => number
   readonly setBodies: (bodies: number) => void
+  readonly wake: () => void
   readonly getBurning: () => number
   readonly setBurning: (burning: number) => void
   readonly getLying: () => readonly { piece: Piece; shown: number }[]
@@ -262,7 +263,7 @@ export function bootWorkbenchAndStudio(deps: StudioBootDeps): void {
       alive,
       previewPaint: !!podiumHost,
       send: (ask) => { if (!far) mover.postMessage(ask) },
-      wake: () => { deps.setBodies(Math.max(deps.getBodies(), 1)) },
+      wake: deps.wake,
     }))
     deps.compat.attach({ workbench })
 

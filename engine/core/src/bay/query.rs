@@ -2483,40 +2483,29 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
 
 /// The kind of the cell whose low corner is at height `y` in a column (cells of `size`: `y` is a multiple of it).
 pub(super) fn kind_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
+    tunnel_at(c, x, y, z, size).unwrap_or_else(|| kind_outside_tunnels(c, x, y, z, size))
+}
+
+/// What a tunnel makes of that cell, if it has a say.
+pub(super) fn tunnel_at(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Option<Kind> {
     // A coarse cell is what its middle is.
-    let mid = y + size / 2;
     let gf = c.road_top4.map(|t4| (t4 - c.kerb * 4) as f32 * 0.25 - 1.0).unwrap_or(c.g as f32);
-    if let Some(tunnel) = STATE.with(|st| st.tunnels.borrow().kind_at(x, mid, z, size, Some(gf))) {
-        return tunnel;
-    }
-    kind_outside_tunnels(c, x, y, z, size)
+    STATE.with(|st| st.tunnels.borrow().kind_at(x, y + size / 2, z, size, Some(gf)))
 }
 
 /// The sector maker can exclude tunnels for its entire horizontal extent.
 pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
-    let mid = y + size / 2;
-    let s_m = size as f32 * 0.1;
-    if mid <= c.g {
-        if mid >= c.g - 3 * size.max(2) {
-            for slot in 0..c.hero_n as usize {
-                if let Some((h, u, w)) = c.heroes[slot] {
-                    if let Some(surf) = landmarks::surface_at_world(h.sort, u, w, (c.g - h.at[1]) as f32 * 0.1) {
-                        return surf;
-                    }
-                }
-            }
-            return c.ground;
-        }
-        return kind(EARTH, OWN);
+    if let Some(ground) = ground_kind(c, y, size) {
+        return ground;
     }
     // Streamed landmarks (`LND1`): check all overlapping packs; what a pack says wins, and where a pack owns its
     // place, its air clears underlying lidar clutter.
-    let over_g = (y - c.g) as f32 * 0.1 + size as f32 * 0.05;
+    let (_, over_g) = hero_heights(c, 0, y, size);
     let mut owned_air = false;
     for slot in 0..c.hero_n as usize {
         if let Some((h, u, w)) = c.heroes[slot] {
-            let up = (y - h.at[1]) as f32 * 0.1 + size as f32 * 0.05;
-            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, s_m);
+            let (up, _) = hero_heights(c, h.at[1], y, size);
+            let made = landmarks::kind_at_world(h.sort, u, up, over_g, w, size as f32 * 0.1);
             if made != 0 {
                 return made;
             }
@@ -2525,9 +2514,53 @@ pub(super) fn kind_outside_tunnels(c: &Column, x: i32, y: i32, z: i32, size: i32
             }
         }
     }
-    if owned_air {
-        return 0;
+    if owned_air { 0 } else { kind_past_heroes(c, x, y, z, size) }
+}
+
+/// A cell's middle over a landmark's foot and over the ground, metres.
+#[inline]
+fn hero_heights(c: &Column, foot: i32, y: i32, size: i32) -> (f32, f32) {
+    ((y - foot) as f32 * 0.1 + size as f32 * 0.05, (y - c.g) as f32 * 0.1 + size as f32 * 0.05)
+}
+
+/// What the landmarks over a column make of its cells `cells` of a sector, `low_y` its floor: each cell's kind, and a bit
+/// for each whose air is a landmark's own. The same as `kind_outside_tunnels` asks cell by cell. `layers` is the
+/// sector's, one for each landmark it was given (`Hero::sort`).
+pub(super) fn heroes_column(c: &Column, low_y: i32, k: i32, cells: std::ops::Range<usize>, layers: &mut Vec<(u32, [landmarks::Layers; 2])>, made: &mut [Kind; 64]) -> u64 {
+    let size = 1 << k;
+    let mut owned = 0;
+    for (h, u, w) in c.heroes[..c.hero_n as usize].iter().flatten() {
+        let at = layers.iter().position(|l| l.0 == h.sort).unwrap_or_else(|| {
+            layers.push((h.sort, Default::default()));
+            layers.len() - 1
+        });
+        owned |= landmarks::column_at_world(h.sort, &mut layers[at].1, (*u, *w), size as f32 * 0.1, |i| hero_heights(c, h.at[1], low_y + ((i as i32) << k), size), cells.clone(), made);
     }
+    owned
+}
+
+/// The ground's own cell, or None above it.
+pub(super) fn ground_kind(c: &Column, y: i32, size: i32) -> Option<Kind> {
+    let mid = y + size / 2;
+    if mid > c.g {
+        return None;
+    }
+    if mid < c.g - 3 * size.max(2) {
+        return Some(kind(EARTH, OWN));
+    }
+    for slot in 0..c.hero_n as usize {
+        if let Some((h, u, w)) = c.heroes[slot] {
+            if let Some(surf) = landmarks::surface_at_world(h.sort, u, w, (c.g - h.at[1]) as f32 * 0.1) {
+                return Some(surf);
+            }
+        }
+    }
+    Some(c.ground)
+}
+
+/// What stands over the ground where no landmark does.
+pub(super) fn kind_past_heroes(c: &Column, x: i32, y: i32, z: i32, size: i32) -> Kind {
+    let mid = y + size / 2;
     // Surveyed elevated highway bridges, viaducts, overpass ramps, and concrete piers (#228).
     if !c.bridges.is_empty() {
         let br = bridges::kind_at(&c.bridges, c.g, mid, size);

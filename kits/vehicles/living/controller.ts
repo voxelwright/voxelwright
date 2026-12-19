@@ -39,6 +39,8 @@ export function living(o: LivingOptions): Living {
   const M = 10
   /** An eye this near a car (metres) when its driver gets in was already looking at it, and hands over to the drive camera. */
   const EYE_AT_CAR = 12
+  /** Cells a car is put down from where it was beyond which nobody sees it go: 10 m. (The flip and a nudge out of a wall are nearer.) */
+  const PUT_FAR = 100
   const things: Thing[] = [], waiting: { making: Making; done: (thing: Thing) => void }[] = [], struck: Struck[] = []
   // The eye that rides: how much of the way back it is (0 to 1), and what it is kept out of.
   const stands = standsBy(o.kind, o.clearWay)
@@ -83,7 +85,7 @@ export function living(o: LivingOptions): Living {
 
   const ls: LivingShared = {
     o, M, things, waiting, struck,
-    riding: null, left: null, leftStill: 0, near: null, room: 1, was: null, stands, reducedMotion,
+    riding: null, left: null, leftStill: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null, balanceOld: null,
     cam: undefined as unknown as LivingShared["cam"],
@@ -234,11 +236,19 @@ export function living(o: LivingOptions): Living {
     if (o.world) return
     if (thing === ls.riding) resetDriveMotion(true)
     if (thing === ls.left) ls.left = null
-    const piece = o.piece(thing.id)
+    const piece = o.piece(thing.id), far = !!piece && Math.hypot(piece.pos[0] - at[0], piece.pos[2] - at[2]) > PUT_FAR
     if (piece) {
       piece.pos = [at[0], at[1], at[2]]
       piece.rot = [rot[0], rot[1], rot[2], rot[3]]
     }
+    // Put down far off, the car is cut to, and so is the view behind it. Left to swing round from the way it looked before,
+    // the eye showed the side of the car for most of a second, at speed, after a retry that faced another way (#1972).
+    if (far && thing === ls.riding && (thing.controls ?? 'drive') === 'drive') {
+      const front = where(thing)!.front
+      ls.facing = Math.atan2(front[0], -front[2])
+      cam.sync(ls.facing, 0, true)
+    }
+    thing.toldAt = undefined // It is awake from here on: what was last told is of the old place.
     o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
     o.wake()
   }

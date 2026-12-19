@@ -103,25 +103,30 @@ export function bayProps(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null) {
   }), 0.43, point(-28, 14.8, 56))
   const keyboard = add(shape([7, 2, 21], (x, y, z) => !y ? iron : z % 2 && x % 2 ? z < 3 ? gold : steel(5) : rubber), 0.4, point(-24, 11.7, 56))
 
-  // The real hood is its own tagged mesh. Fork just its skin and rotate about the Furia's
-  // cowl (the rest grid in sf/cars/furia-cuts.mjs). No break, damage or fleet mutation.
+  // The real hood is its own tagged mesh part (`HERO_PART_ID.HOOD`). On legacy HMS1 hero meshes
+  // fork the skin and rotate about the cowl; on HSK1 meshes clear the hood bit on `toro.partMask`
+  // so `husk-street.ts` hides the hood range cleanly while exposing the frunk tray.
   const panel = toro ? d.alive.pieces(toro).worn.find(p => p.hero) : null
-  const hero = panel?.hero, original = hero?.partMask
+  const hero = panel?.hero, original = hero?.partMask, originalThingMask = toro?.partMask
   const renderer = d.getHeroRenderer(), mask = 1 << HERO_PART_ID.HOOD
   let hood: Piece | undefined
   function frunk(angle: number) {
-    if (!panel || !hero || !renderer || !toro || !angle) return
-    if (!hood) {
-      const skin = renderer.forkSkin(hero.skin, 'bay-lid-' + toro.id, hero.skin.generation + 1)
-      hood = add({ ...panel.born, com: [145.25, 25, 48] }, panel.cell, panel.pos)
-      hood.hero = { skin, original: hero.original, front: hero.front, planes: [], partMask: mask, ejected: true,
-        tint: hero.tint, paintMaterialId: hero.paintMaterialId }
-      hero.partMask = ((original ?? HERO_ALL_PARTS) & ~mask) >>> 0
-    }
-    const diff = hood.born.com.map((a, i) => (a - panel.born.com[i]) * panel.cell) as Vec3
-    const hinge = quatRotate(panel.rot, diff)
-    hood.pos = panel.pos.map((n, i) => n + hinge[i]) as Vec3
-    hood.rot = quatMul(panel.rot, [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)])
+    if (!toro || !angle) return
+    if (panel && hero && renderer) {
+      if (!hood) {
+        const skin = renderer.forkSkin(hero.skin, 'bay-lid-' + toro.id, hero.skin.generation + 1)
+        hood = add({ ...panel.born, com: [145.25, 25, 48] }, panel.cell, panel.pos)
+        hood.hero = { skin, original: hero.original, front: hero.front, planes: [], partMask: mask, ejected: true,
+          tint: hero.tint, paintMaterialId: hero.paintMaterialId }
+        hero.partMask = ((original ?? HERO_ALL_PARTS) & ~mask) >>> 0
+      }
+      const diff = hood.born.com.map((a, i) => (a - panel.born.com[i]) * panel.cell) as Vec3
+      const hinge = quatRotate(panel.rot, diff)
+      hood.pos = panel.pos.map((n, i) => n + hinge[i]) as Vec3
+      hood.rot = quatMul(panel.rot, [0, 0, Math.sin(angle / 2), Math.cos(angle / 2)])
+    } else if (toro.husk) {
+      toro.partMask = ((originalThingMask ?? HERO_ALL_PARTS) & ~mask) >>> 0
+    } else return
     tray.pos = point(0, 5.6, 58.5)
     tray.cell = 0.43
   }
@@ -139,6 +144,7 @@ export function bayProps(d: PlayFeaturesDeps, bay: Bay, toro: Thing | null) {
     },
     destroy() {
       if (hero) hero.partMask = original
+      if (toro?.husk) toro.partMask = originalThingMask
       for (const p of props) p.destroy()
     },
   }

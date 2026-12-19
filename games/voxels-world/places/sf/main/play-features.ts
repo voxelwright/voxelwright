@@ -150,6 +150,7 @@ export interface PlayFeaturesDeps {
   readonly getFov: () => number
   readonly setFov: (v: number) => void
   readonly setShot: (by: { before?(): void; after(dt: number): void } | null) => void
+  readonly getShot: () => { before?(): void; after(dt: number): void } | null
   readonly smoke: Puffs
   readonly debris: Crumbs
   readonly getCombat: () => CombatTools | null
@@ -554,7 +555,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
               await new Promise(requestAnimationFrame)
               if (!valid()) return null
               const landing = alive.where(staged, 'solver')
-              if (!landing || !settled(staged.state, landing.at)) continue
+              if (!landing || !settled(staged.state, landing.at, alive.asleep(staged))) continue
               if (!driving) {
                 carKinds.set(staged, { from: 'summon', model, color, respray, rims })
                 me.walk(false)
@@ -694,7 +695,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         lay: layCells,
         retained: laidStill,
         riding: () => intro?.state === 'chase' ? null : alive.riding,
-        where: (t) => (t.alive ? alive.where(t) : null),
+        where: (t, source) => (t.alive ? alive.where(t, source) : null),
         speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
         repair: (t) => alive.repair(t),
@@ -953,12 +954,17 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         onPoliceImpact: (carId, at, kind) => {
           policeFeat?.onPursuitBreakerImpact(carId, at, kind)
         },
-        onRubbleRoadblock: (at, radiusCells) => {
+        onRubbleRoadblock: (at, radiusCells, trapId) => {
           if (policeFeat) {
-            policeFeat.onRubbleRoadblock(at[0], at[1], at[2], radiusCells)
+            policeFeat.onRubbleRoadblock(at[0], at[1], at[2], radiusCells, trapId)
           } else {
             deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
           }
+        },
+        onRoadblockLifted: (at, radiusCells, trapId) => {
+          policeFeat?.liftRoadblock(trapId)
+          // The street looks at the road there again, and finds it open.
+          deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
         },
         onTrapTriggered: (placement, at) => {
           debris.burst(at, 22, 36, [0.72, 0.42, 0.16], 1.2, 3.0, 0.45, 'splinter')
@@ -1029,8 +1035,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const startIntro = async () => {
     await ensurePlayFeatures()
     if (!garagesFeat || !phoneOs) return
-    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }] = await Promise.all([
-      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'),
+    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }, { pageDirector }] = await Promise.all([
+      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'), import('../intro/director-page.ts'),
     ])
     const act = !highwayTest(query)
     if (act) {
@@ -1048,7 +1054,13 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       : undefined
     // (The drive check's plant of the old phone layout: the minimap at its desk size over the speed.)
     if (introPlant('hud')) document.documentElement.style.setProperty('--mm-w', '244px')
+    // The cold open's camera and the slow motion at the big moments (intro/director.ts).
+    const director = act ? pageDirector({
+      pose, car: () => (alive.riding?.alive ? alive.where(alive.riding) : null),
+      fov: () => deps.getFov(), setFov: (v) => { deps.setFov(v) }, shot: () => deps.getShot(), setShot: (by) => { deps.setShot(by) },
+    }, query) : null
     const finish = (scene: string) => {
+      director?.destroy()
       const point = checkpoint(save)
       const releaseDriver = () => {
         deps.remembering.hold('intro', false)
@@ -1083,15 +1095,25 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       }
       history.replaceState(history.state, '', href)
     }
+    if (act) {
+      // The pieces downtown the player can use, and the one on trial (#1972). Here, and not in the chase: the load needs the solver.
+      const [{ introStage }, { setPieces }, { coreTrial }] = await Promise.all([import('../intro/stage.ts'), import('../intro/set-pieces.ts'), import('../intro/trial.ts')])
+      const { registerRegion, registerBreakaway } = deps
+      introStage.add(setPieces(registerRegion && registerBreakaway ? { registerRegion, registerBreakaway } : null))
+      if (coreTrial()) introStage.add((await import('../intro/core-print.ts')).corePrint())
+    }
     intro = features.registerAndStart(introFeature, {
       opening: act ? {
         finish,
         mack: mackStory(deps, garagesFeat, phoneOs, reach, installValet, finish),
         hud: openingHud(over, () => controls.device === 'pad' || controls.device === 'touch' ? controls.device : 'keyboard', () => deps.getEars()?.voice ?? null, () => intro?.skip()),
         reveal: () => {
-          if (deps.awaitBootGate) void deps.awaitBootGate().then(() => deps.finishLoading())
-          else deps.finishLoading()
+          const lift = () => { deps.finishLoading(); director?.reveal() }
+          if (deps.awaitBootGate) void deps.awaitBootGate().then(lift)
+          else lift()
         },
+        // While the open runs, the chase's pilot drives; the car is put back as the cover lifts.
+        ...{ holding: () => director?.holding() ?? false, covered: () => director?.covered() ?? false },
         boosted: () => !!alive.telemetry?.boosting,
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
@@ -1125,6 +1147,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           if (!thing.alive) return null
           carKinds.set(thing, { from: 'street', model, paint: -1, name: fleetModels[model], respray })
           alive.mount(thing)
+          // Nobody has walked yet, so nobody would be there to get out: F left the view hanging over the road.
+          deps.exitOnFoot()
           return thing
         }
         // Black: the darkest grey on its paint (decodeKept takes the colour from the coat's high byte).
@@ -1133,6 +1157,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         if (!thing) return null
         carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
         alive.mount(thing)
+        deps.exitOnFoot()
         return thing
       },
       alive: {

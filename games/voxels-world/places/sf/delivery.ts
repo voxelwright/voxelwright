@@ -10,7 +10,7 @@
 // - Hangout spots with clusters of NPC delivery guys & parked scooters
 // - Integrated with core fleet: free Valet Delivery Scooter + delivery-specific upgrades for any vehicle + unified save.ts money
 import { FARE, createNorthBeach, type NorthBeach, type NorthBeachWorld } from './north-beach.ts'
-import { FINISH, NICO } from './north-beach-course.ts'
+import { FINISH, NICO, nicoSays } from './north-beach-course.ts'
 import { CargoBay, type CargoImpactReport, type CargoItem, type FoodItemKind } from '../../../../engine/page/delivery-cargo.ts'
 import { actions } from '../../../../engine/page/actions.ts'
 import { offerInteraction } from '../../../../engine/page/hud-enter.ts'
@@ -2770,13 +2770,14 @@ export function createDeliveryEngine(opts: DeliveryEngineOptions): DeliveryContr
 
     // Nico waits on the pavement by the breakable line. June stays at
     // the curb for the handoff instead of disappearing at the stop.
-    if (northBeach?.bySquare && Math.hypot(NICO.x - eyeXM, NICO.z - eyeZM) < 90) {
+    const toNico = Math.hypot(NICO.x - eyeXM, NICO.z - eyeZM)
+    if (northBeach?.bySquare && toNico < 90) {
       const { x, z } = NICO
       folkBuf.push({
         at: [x * M, opts.land.feet_at(Math.round(x * M), Math.round(z * M)), z * M],
         yaw: Math.atan2(eyeXM - x, z - eyeZM), seed: 14551, time: seconds,
         sfSpecialist: SF_SPECIALIST_SKINS.courier, name: 'Nico',
-        says: northBeach.history.jump ? 'Show me that jump again!' : 'Straight through the stripes!',
+        says: nicoSays(toNico, !!northBeach.history.jump),
         move: { move: NAMED.wave, t: seconds * 0.72 }, moveName: 'wave',
       })
     }

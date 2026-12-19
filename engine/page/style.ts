@@ -148,19 +148,19 @@ export const STYLE_C_SKY_CONTROLS: SkyControls = Object.freeze({
   foliageClean: 1,
 })
 
-// On the westbound span the rising sun is behind the driver. Keep the
-// golden light on the towers and the pearlescent paint, with a much
-// darker western sky and a cool fill in the shadows.
+// On the westbound span the rising sun is behind the driver. Keep golden light
+// on the towers and pearlescent paint against a cool dawn-blue western sky with
+// a warm rose-amber horizon band (balanced Rayleigh R/G so the horizon never shifts green).
 export const BAY_DAWN_SKY: SkyControls = Object.freeze({
   ...STYLE_C_SKY_CONTROLS,
-  visibleSkyGain: 0.17,
-  reflectedSkyGain: 0.46,
-  skyShGain: 1.18,
-  aerialGain: 0.48,
-  horizonWhiten: 0.04,
-  dawnHorizonWhiten: 0.06,
-  goldenHorizonWarm: 0.25,
-  rayleighScale: Object.freeze([0.03, 0.28, 1.55] as const),
+  visibleSkyGain: 0.48,
+  reflectedSkyGain: 0.62,
+  skyShGain: 1.05,
+  aerialGain: 0.55,
+  horizonWhiten: 0.22,
+  dawnHorizonWhiten: 0.25,
+  goldenHorizonWarm: 0.65,
+  rayleighScale: Object.freeze([0.75, 0.85, 1.15] as const),
 })
 
 /** Default sky controls for a visual style: `'c'` takes the Style C day sky, 'default' the previous sky. */
