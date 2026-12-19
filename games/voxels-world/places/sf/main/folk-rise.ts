@@ -6,23 +6,26 @@ import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-l
 import type { Person } from '../../../../../engine/page/people.ts'
 import type { Tumble } from '../../../../../engine/page/person.ts'
 import { BONE, RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
-import { placeRise, riseAt, riseFrame, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, riseSeconds, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 import type { LimpEntry } from './combat-spells.ts'
 
 type Vec = readonly [number, number, number]
 
 /** How long someone lies still before they get up (seconds): no two who were struck together rise as one. */
 const LIES_LEAST = 0.9, LIES_MORE = 1.2
-/** Their hips moved this far have not lain still (cells). */
-const STIRS = 1
+/** Their hips moved this far (cells) in less than this long (seconds) have not lain still. A limp body may creep down a
+ * hill for ten seconds, slower than that. */
+const STIRS = 1, STIRS_IN = 0.2
 /** With the hips, the chest and the head this near the ground they lie on it (cells), and not on a car. */
 const LIES_LOW = 6
 /** The room someone needs among cars to stand up (cells), and how far ahead a car that rolls is looked at (seconds). */
 const ROOM = 4, LOOKS_AHEAD = 2
 /** With nowhere clear of cars to stand, they get up where they are after this long (seconds). */
 const WAITS_MOST = 12
-/** How hard someone left lying on a car rolls off it (kg cells a second), and how long they lie there first (seconds). */
-const ROLLS_OFF = 2600, LIES_ON_CAR = 0.8
+/** How hard someone left lying on a car rolls off it (kg cells a second), and up with it (of that), and how long they lie there first (seconds). */
+const ROLLS_OFF = 2600, ROLLS_UP = 0.25, LIES_ON_CAR = 0.8
+/** This near a car with their hips, chest or head off the ground they lean on it (cells). */
+const LEANS = 3
 /** Whoever only leans on it, or cannot get clear of it, gets up where they are after so many tries. */
 const ROLLS_MOST = 5
 /** Further than this (cells, about from their hips to their feet) they do not crawl as they get up. They roll there first. */
@@ -53,7 +56,7 @@ export interface FolkRise {
   stop(seed: number): void
 }
 
-interface Down { at: Vec; since: number; rolls: number; rise: RisePlace | null; rose: number; last: RagdollRenderPose }
+interface Down { at: Vec; seen: number; since: number; rolls: number; rise: RisePlace | null; rose: number; last: RagdollRenderPose }
 
 /** Somebody of the street, or anyone else's, as they are drawn while they get up. */
 export function gettingUp(p: Person, tumble: Tumble): Person {
@@ -76,30 +79,28 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     for (const seed of deps.limp.keys()) {
       const d = down.get(seed)
       if (d?.rise) {
-        if (t - d.rose >= RISES[d.rise.on].seconds || t < d.rose) { down.delete(seed); deps.limp.delete(seed) }
+        if (t - d.rose >= riseSeconds(d.rise) || t < d.rose) { down.delete(seed); deps.limp.delete(seed) }
         continue
       }
       const pose = dolls.poseFor(seed)
       if (!pose || pose.mode !== RAGDOLL_MODE.FullRagdoll || pose.missingLimbs || dolls.isKnockedOut(seed)) { down.delete(seed); continue }
       const [x, y, z] = pose.pelvisPos
       // (At rest the core says no more about them: the pose is then the same one.)
-      if (!d || t < d.since || Math.hypot(x - d.at[0], y - d.at[1], z - d.at[2]) > STIRS) {
-        down.set(seed, { at: [x, y, z], since: t, rolls: d?.rolls ?? 0, rise: null, rose: 0, last: pose })
+      const moved = d ? Math.hypot(x - d.at[0], y - d.at[1], z - d.at[2]) > STIRS : true
+      if (!d || t < d.since || moved && t - d.seen < STIRS_IN) {
+        down.set(seed, { at: [x, y, z], seen: t, since: t, rolls: d?.rolls ?? 0, rise: null, rose: 0, last: pose })
         continue
       }
+      if (moved) { d.at = [x, y, z]; d.seen = t }
       d.last = pose
       const still = t - d.since
-      const onCar = (at?: Vec): Vec | null => {
+      // On a car that has stopped, or against it: off it the short way. Getting up from there, they came up through its bonnet.
+      if (d.rolls < ROLLS_MOST && [pose.pelvisPos, pose.limbs[BONE.Chest]?.com, pose.limbs[BONE.Head]?.com].some((at) => {
         const g = at ? deps.ground(at[0], at[1] + 4, at[2]) : 0
-        return at && at[1] - g > LIES_LOW && deps.carAt(at[0], g, at[2], 1, 0) ? [at[0], g, at[2]] : null
-      }
-      // On a car that has stopped, or with the chest or the head on it: off it to the side, the one they are nearer to if
-      // the first will not do. Getting up from there, they came up through its bonnet.
-      const hips = onCar(pose.pelvisPos), on = hips ?? (d.rolls < ROLLS_MOST ? onCar(pose.limbs[BONE.Chest]?.com) ?? onCar(pose.limbs[BONE.Head]?.com) : null)
-      if (on) {
+        return at && at[1] - g > LIES_LOW && deps.carAt(at[0], g, at[2], LEANS, 0)
+      })) {
         if (still < LIES_ON_CAR) continue
-        dolls.nudge(seed, offCar(on[0], on[1], on[2], ROLLS_OFF, d.rolls++))
-        d.since = t
+        roll(seed, d, offCar(x, deps.ground(x, y + 4, z), z, d.rolls))
         continue
       }
       if (still < LIES_LEAST + LIES_MORE * chance(seed)) continue
@@ -108,8 +109,7 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
       if (!clear(place.at) && still < WAITS_MOST) continue
       const dx = place.at[0] - place.from[0], dz = place.at[2] - place.from[2], off = Math.hypot(dx, dz)
       if (off > CRAWLS_MOST && d.rolls < ROLLS_MOST) {
-        dolls.nudge(seed, [dx / off * ROLLS_OFF, ROLLS_OFF * 0.25, dz / off * ROLLS_OFF])
-        d.rolls++; d.since = t
+        roll(seed, d, [dx / off, dz / off])
         continue
       }
       d.rise = place; d.rose = t
@@ -117,15 +117,20 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     }
   }
 
-  /** A push towards the nearest way off a car, tried about the compass from there. */
-  const offCar = (x: number, y: number, z: number, push: number, tries: number): [number, number, number] => {
-    for (let far = 4; far <= 40; far += 4) {
-      for (let k = 0; k < 16; k++) {
-        const a = ((k + tries * 5) % 16) * Math.PI / 8, dx = Math.cos(a), dz = Math.sin(a)
-        if (!deps.carAt(x + dx * far, y, z + dz * far, 1, 0)) return [dx * push, push * 0.25, dz * push]
-      }
-    }
-    return [push, push * 0.25, 0]
+  const roll = (seed: number, d: Down, [dx, dz]: readonly [number, number]) => {
+    deps.ragdolls().nudge(seed, [dx * ROLLS_OFF, ROLLS_OFF * ROLLS_UP, dz * ROLLS_OFF])
+    d.rolls++; d.since = deps.now();
+  }
+  /** The shortest way off a car from here, or with a try behind them one of the next shortest. */
+  const offCar = (x: number, y: number, z: number, tries: number): readonly [number, number] => {
+    const ways = Array.from({ length: 16 }, (_, k) => {
+      const dx = Math.cos(k * Math.PI / 8), dz = Math.sin(k * Math.PI / 8)
+      let far = 1
+      while (far < 40 && deps.carAt(x + dx * far, y, z + dz * far, LEANS, 0)) far += 1
+      return { far, dx, dz }
+    }).sort((a, b) => a.far - b.far)
+    const { dx, dz } = ways[tries * 3 % ways.length]
+    return [dx, dz]
   }
 
   return {
@@ -133,7 +138,7 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
     drawn(seed) {
       const d = down.get(seed)
       if (!d?.rise) return null
-      const t = deps.now() - d.rose, { seconds } = RISES[d.rise.on]
+      const t = deps.now() - d.rose, seconds = riseSeconds(d.rise)
       // The ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
       if (t <= 0) return { ...d.last, feetPos: [...d.rise.from], yaw: d.rise.yaw, frame: d.rise.frame }
       return { on: d.rise.on, at: riseAt(d.rise, t / seconds), yaw: d.rise.yaw, frame: riseFrame(d.rise.frame, t / seconds), lie: d.rise.frame, t, duration: seconds }

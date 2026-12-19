@@ -654,7 +654,7 @@ impl Ragdoll {
     {
         self.update_mode_blending(h, &mut solid);
         let (eff_target, eff_pelvis_pos, eff_pelvis_gain, eff_bone_gain) =
-            self.evaluate_survival_reflexes(h, &mut solid);
+            self.evaluate_survival_reflexes(h, &mut solid, going);
 
         let active_mass: f32 = BoneId::ALL
             .iter()

@@ -10,7 +10,7 @@ import type { Tumble } from '../../../../../engine/page/person.ts'
 import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, riseSeconds, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 
 type Vec = [number, number, number]
 
@@ -217,7 +217,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     pose(wantsUp) {
       const t = now()
       if (rise) {
-        const { seconds } = RISES[rise.on], u = (t - rose) / seconds
+        const seconds = riseSeconds(rise), u = (t - rose) / seconds
         if (u >= (wantsUp ? RISE_WALKS : 1)) return null
         return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: t - rose, duration: seconds }
       }

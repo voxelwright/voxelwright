@@ -31,6 +31,8 @@ export const RISES: Readonly<Record<LyingOn, RiseTake>> = {
 export const RISE_WALKS = 0.94
 /** How far off someone with no room to stand up where they lie looks for it (cells). */
 const CRAWLS = [8, 14, 20, 28]
+/** The fastest they go as they do (cells a second): an easy walk. */
+const CRAWL_SPEED = 12
 /** The steepest ground a body is laid along (radians). */
 const LIE_MOST = 0.45
 
@@ -94,6 +96,10 @@ export function riseAt({ from, at }: RisePlace, u: number): [number, number, num
   const x = Math.max(0, Math.min(1, u / RISE_WALKS)), k = x * x * (3 - 2 * x)
   return [from[0] + (at[0] - from[0]) * k, from[1] + (at[1] - from[1]) * k, from[2] + (at[2] - from[2]) * k]
 }
+
+/** How long the rise takes: longer if they have far to crawl, so that they never go faster than someone can (seconds). */
+export const riseSeconds = ({ on, from, at }: RisePlace): number =>
+  Math.max(RISES[on].seconds, (1.5 * Math.hypot(at[0] - from[0], at[2] - from[2])) / (CRAWL_SPEED * RISE_WALKS))
 
 /** The lie of the ground, stood up out of as the feet come under the body. */
 export function riseFrame(lie: RisePlace['frame'], u: number): [number, number, number, number] {
