@@ -1300,7 +1300,7 @@ mod tests {
         assert_eq!(active_joints(), 1, "world_edit removing anchor cell must snap hinge");
 
         // 4. Ragdoll spawn, hit, count, and POSE record emitted by `bodies_advance`.
-        let rid = ragdoll_spawn(720.0, y0 as f32, 4070.0);
+        let rid = ragdoll_spawn(720.0, y0 as f32, 4070.0, 0.0);
         assert_ne!(rid, 0);
         assert_eq!(INSTANCE.with_borrow(|i| i.bodies.as_ref().map_or(0, |b| b.ragdolls.len())), 1);
         assert_eq!(ragdoll_hit(rid, ragdoll::BoneId::Chest as u32, 120.0, 0.0, 0.0, 0.0), 1);
@@ -2456,7 +2456,7 @@ mod tests {
 
         // Happy-path ragdoll survival reflex triggers.
         let gy = ground_at(60, 1820) as f32 + 1.0;
-        let rid = ragdoll_spawn(60.0, gy, 1820.0);
+        let rid = ragdoll_spawn(60.0, gy, 1820.0, 0.0);
         assert!(rid > 0);
         assert_eq!(ragdoll_enable_reflexes(rid), 1);
         assert_eq!(ragdoll_blast_cover(rid, 80.0, gy + 5.0, 1820.0, 0.9), 1);

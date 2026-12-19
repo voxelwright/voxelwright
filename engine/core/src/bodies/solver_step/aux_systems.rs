@@ -135,7 +135,8 @@ impl Bodies {
         while self.ragdoll_owed > 1e-6 && substeps < MAX_SUBSTEPS {
             self.ragdoll_owed -= H;
             substeps += 1;
-            let (ragdolls, ground, o, list) = (&mut self.ragdolls, &mut self.ground, self.origin, &self.list);
+            let (ragdolls, ground, o, list) = (&mut self.ragdolls, std::cell::RefCell::new(&mut self.ground), self.origin, &self.list);
+            let world = |c: [i32; 3]| { let [x, y, z] = o.out(c); ground.borrow_mut().stops(x, y, z) };
             for active in ragdolls.iter_mut() {
                 active.quiet += H;
                 active.since_struck += H;
@@ -146,13 +147,16 @@ impl Bodies {
                 }
                 active.snapshot_prev();
                 near_cars(list, active, near);
-                let mut solid = |c: [i32; 3]| {
-                    let [x, y, z] = o.out(c);
-                    ground.stops(x, y, z) || near.iter().any(|&i| list[i].holds_place([c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5]))
+                let car_at = |c: [i32; 3]| {
+                    let p = [c[0] as f32 + 0.5, c[1] as f32 + 0.5, c[2] as f32 + 0.5];
+                    near.iter().map(|&i| &list[i]).find(|b| b.holds_place(p)).map(|b| add(b.vel, cross(b.spin, sub(p, b.pos))))
                 };
-                active.ragdoll.step_substep(H, &mut solid);
+                let solid = |c: [i32; 3]| world(c) || car_at(c).is_some();
+                // A car's step may have carried it into a wall: what is both is the world's, which does not give.
+                let going = |c: [i32; 3]| car_at(c).filter(|_| !world(c));
+                active.ragdoll.step_substep_among(H, solid, going);
                 for limb in &mut active.detached {
-                    limb.step_substep(H, &mut solid);
+                    limb.step_substep_among(H, solid, going);
                 }
                 active.watch(H);
             }

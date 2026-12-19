@@ -69,6 +69,8 @@ export interface HitOptions {
   enableReflexes?: boolean
   /** Skip generic `bluntHit` when ballistic impact audio already sounded at the hit point (#861). */
   suppressBlunt?: boolean
+  /** The way they face as they are struck (`Person.yaw`): their ragdoll begins so. */
+  yaw?: number
   /** Trigger NPC hit/pain vocal reaction (default `true`, cooldown-throttled per NPC, #861). */
   vocal?: boolean
 }
@@ -415,7 +417,8 @@ export interface RagdollReflexState {
 }
 
 export interface RagdollMoverCallbacks {
-  ragdollSpawn(feet: Vec3): Reply<number>
+  /** Standing where they stood, facing as they faced (`yaw`, as `Person.yaw`). */
+  ragdollSpawn(feet: Vec3, yaw: number): Reply<number>
   ragdollHit(id: number, bone: BoneId, impulse: Vec3, cutEnergy: number): Reply<boolean>
   /** Optional Wave 2 hook enabling autonomous PD survival reflexes in `ragdoll.rs` (#601). */
   ragdollEnableReflexes?(id: number): Reply<boolean>
@@ -529,6 +532,7 @@ export class RagdollLiveController {
     npcPos: Readonly<Vec3>,
     mover: RagdollMoverCallbacks,
     enableReflexes = this.enableSurvivalReflexes,
+    yaw = 0,
   ): Promise<{ actor: Actor; id: number } | null> {
     const at: Vec3 = [npcPos[0], npcPos[1], npcPos[2]]
     let actor = this.byNpc.get(npcId)
@@ -537,7 +541,7 @@ export class RagdollLiveController {
       actor = {
         npcId,
         ragdollId: 0,
-        spawn: Promise.resolve(mover.ragdollSpawn(at)),
+        spawn: Promise.resolve(mover.ragdollSpawn(at, yaw)),
         mover,
         pendingHits: 0,
         reflex: emptyReflexState(),
@@ -600,7 +604,7 @@ export class RagdollLiveController {
   ): Promise<boolean> {
     const at: Vec3 = [...npcPos], push: Vec3 = [...impulse]
     const wantReflexes = (opts?.enableReflexes ?? this.enableSurvivalReflexes) && !opts?.ko
-    const resolved = await this.ensureActor(npcId, at, mover, wantReflexes)
+    const resolved = await this.ensureActor(npcId, at, mover, wantReflexes, opts?.yaw)
     if (!resolved) return false
     const { actor, id } = resolved
     const target = typeof boneOrRadius === 'number' ? { bone: boneOrRadius } : boneOrRadius
@@ -648,10 +652,11 @@ export class RagdollLiveController {
     blastPos: Readonly<Vec3>,
     intensity: number,
     mover: RagdollMoverCallbacks,
+    yaw?: number,
   ): Promise<boolean> {
     if (!Number.isFinite(intensity) || intensity <= 0) return false
     const clamped = Math.min(1, Math.max(0.15, intensity))
-    const resolved = await this.ensureActor(npcId, npcPos, mover)
+    const resolved = await this.ensureActor(npcId, npcPos, mover, undefined, yaw)
     if (!resolved) return false
     const { actor, id } = resolved
     const from: Vec3 = [blastPos[0], blastPos[1], blastPos[2]]
@@ -856,7 +861,7 @@ export function createWasmRagdollCallbacks(
 ): RagdollMoverCallbacks {
   return {
     ...opts,
-    ragdollSpawn: (feet) => core.ragdoll_spawn(feet[0], feet[1], feet[2]),
+    ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(feet[0], feet[1], feet[2], yaw),
     ragdollHit: (id, bone, impulse, cutEnergy) => core.ragdoll_hit(id, bone, impulse[0], impulse[1], impulse[2], cutEnergy) !== 0,
     ragdollEnableReflexes: (id) => (core.ragdoll_enable_reflexes ? core.ragdoll_enable_reflexes(id) !== 0 : false),
     ragdollBlastCover: (id, blastPos, intensity) =>
