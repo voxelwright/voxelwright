@@ -14,6 +14,7 @@ import {
   BROADWAY_BORE_WAY,
   CABLE_TRACK_HALF,
   CYCLE,
+  LANE_CELLS,
   GRID,
   TRAM_TRACK_HALF,
   cellKeyOf,
@@ -118,6 +119,8 @@ export interface StreetWorldGraph {
   askLife(): void
   junctionOf(node: number): Junction
   busyJunction(node: number): boolean
+  /** How far from a junction's centre the lanes that cross there reach along this lane of `r`: at its far end, or its near end with `out`. */
+  mouthOf(r: Road, lane: number, out?: boolean): number
   railShiftOf(r: Road): number
   laneOff(r: Road, lane: number): number
   lanePoint(r: Road, lane: number, s: number, into: { x: number; z: number; tx: number; tz: number }): void
@@ -288,6 +291,33 @@ export function createWorldGraph(
     return j
   }
   const busyJunction = (node: number) => junctionOf(node).size >= 3
+
+  const CAR_HALF = 10
+  // A four-lane street reaches three times as far up the streets it crosses as an alley does, and where they cross at a slant
+  // it reaches further up one lane than up the next. By lane, [far end, near end]; undefined is not asked yet.
+  const mouths = new Map<Road, (number | undefined)[]>()
+  const mouthOf = (r: Road, lane: number, out = false): number => {
+    const at = Math.max(0, Math.min(lane, r.lanes - 1)), slot = at * 2 + (out ? 1 : 0), kept = mouths.get(r)
+    const known = kept?.[slot]
+    if (known !== undefined) return known
+    const node = out ? r.a : r.b, off = laneOff(r, at)
+    along(r.p, r.cum, out ? 0 : r.len, P)
+    const tx = P.tx, tz = P.tz, dx = out ? tx : -tx, dz = out ? tz : -tz
+    let mouth = 0
+    const cross = (q: Road, s: number) => {
+      along(q.p, q.cum, s, P)
+      const across = dz * P.tx - dx * P.tz, slant = tx * P.tx + tz * P.tz
+      if (q === r || Math.abs(across) < 0.6) return
+      for (let l = 0; l < q.lanes; l++) mouth = Math.max(mouth, (laneOff(q, l) - off * slant) / across + (LANE_CELLS / 2 + CAR_HALF * Math.abs(slant)) / Math.abs(across))
+    }
+    for (const q of roadsTo.get(node) ?? []) cross(q, q.len)
+    for (const q of roadsFrom.get(node) ?? []) cross(q, 0)
+    if (squares.size && [...squares.values()].every((v) => v !== 'asked')) {
+      if (kept) kept[slot] = mouth
+      else { const all: (number | undefined)[] = []; all[slot] = mouth; mouths.set(r, all) }
+    }
+    return mouth
+  }
 
   const railShiftOf = (r: Road): number => {
     if (r.railShift !== undefined) return r.railShift
@@ -500,6 +530,7 @@ export function createWorldGraph(
       }
       if (!routed) joinRails()
       junctions.clear()
+      mouths.clear()
       hooks.onGraphChanged()
       if (name) { squares.set(name, 'held'); squareRecords.set(name, rec) }
       return true
@@ -617,6 +648,7 @@ export function createWorldGraph(
         freeHeads.push(idx)
       }
       junctions.clear()
+      mouths.clear()
       hooks.onEvictSquare(name, rec, bounds)
       for (const idx of rec.slotIdxs) slots.delete(idx)
     }
@@ -1007,6 +1039,7 @@ export function createWorldGraph(
     askLife,
     junctionOf,
     busyJunction,
+    mouthOf,
     railShiftOf,
     laneOff,
     lanePoint,

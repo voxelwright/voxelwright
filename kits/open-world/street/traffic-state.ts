@@ -222,7 +222,7 @@ export interface TrafficShared {
   prevRouteScratch: { piece: BusPiece; i: number; served: number; dwell: number | undefined }
   prevPoseScratch: {
     x: number; z: number; y: number; heading: number; pitch: number; roll: number | undefined
-    s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined
+    s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined; fromLane: number | undefined
     laneShift: number; overtakeShift: number; sirenYieldShift: number
     laneShiftVel: number; overtakeShiftVel: number; sirenYieldVel: number; steerYaw: number
     route: Car["route"] | undefined
@@ -443,7 +443,7 @@ export function createTrafficShared(
   const prevRouteScratch = { piece: null as unknown as BusPiece, i: 0, served: 0, dwell: undefined as number | undefined }
   const prevPoseScratch = {
     x: 0, z: 0, y: 0, heading: 0, pitch: 0, roll: 0 as number | undefined,
-    s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined,
+    s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined, fromLane: undefined as number | undefined,
     laneShift: 0, overtakeShift: 0, sirenYieldShift: 0,
     laneShiftVel: 0, overtakeShiftVel: 0, sirenYieldVel: 0, steerYaw: 0,
     route: undefined as Car["route"] | undefined,

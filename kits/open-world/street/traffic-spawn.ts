@@ -376,13 +376,19 @@ export function createTrafficSpawn(tc: TrafficShared) {
 
   const choose = (r: Road, kind = 'car'): Road | null => {
     let anyBlocked = false
+    // Congestion passes: a car whose only way on is congested queues for it. Told there is none, it would stand at a road's end for good.
+    let congested: Road | null = null
     let total = 0
     const all: [Road, number, number][] = []
     const tunnelOnly: [Road, number, number][] = []
     for (const k of r.next) {
       const n = roads.get(k)
       if (!n) continue
-      if (n.blocked || tc.activeCongested.has(n.key)) { anyBlocked = true; continue }
+      if (n.blocked || tc.activeCongested.has(n.key)) {
+        anyBlocked = true
+        if (!n.blocked && !roadHeld(n.key) && open(n)) congested ??= n
+        continue
+      }
       if (roadHeld(n.key) || !open(n)) continue
       along(r.p, r.cum, r.len, tc.P); along(n.p, n.cum, 0, tc.Q)
       const straight = tc.P.tx * tc.Q.tx + tc.P.tz * tc.Q.tz
@@ -402,7 +408,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       }
     }
     const pool = all.length ? all : tunnelOnly
-    if (!pool.length) return null
+    if (!pool.length) return congested
     const gentle = pool.filter(([, , straight]) => straight >= -0.42)
     const options = gentle.length ? gentle : pool
     for (const [, like] of options) total += like
@@ -440,6 +446,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
         const alt = roads.get(detour.nextKey)
         if (alt) { c.route = undefined; tc.aiStats.detours++; return alt }
       }
+      if (n.a === r.b && !n.blocked && open(n)) return n
     }
     return null
   }
@@ -449,7 +456,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
     const bend = (from: Road, to: Road, u: number) => {
-      const lf = Math.min(lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
+      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
       lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
       lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
       lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
@@ -760,6 +767,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
     const checkCandidate = (oCar: Car | null | undefined): boolean => {
       if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
+      // It stands there because of `c`: giving way to it would hold them both.
+      if (oCar.v < 2 && oCar.waitsOn === c) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, tc.Q)
