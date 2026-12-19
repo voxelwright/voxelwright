@@ -409,7 +409,7 @@ export function person(o: {
       return [shown]
     }
     // In the head nobody sees their own figure; scoped ADS hides it too (#1270). The figure itself stands by its own up.
-    if (!on || !at || view === 'head' || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
+    if (!on || !at || (view === 'head' && !intoHead) || scoped || tilted() || backNow < NEAR) { visible = false; return [] }
     visible = true
     const now = playClock.now() / 1000, d = turned(frame, [0, -(com[1] + LEG), 0])
     // In the air its limbs are the air's: hung from a canopy, or out to a fall of more than a jump's.
@@ -714,6 +714,8 @@ export function person(o: {
   // How far the eye still is from its own place behind the body, coming in from the car (cells); `comingFrom` until the first frame.
   const cameBy: [number, number, number] = [0, 0, 0]
   let comingFrom: readonly [number, number, number] | null = null
+  // Out of a car and off at once in the first person, the eye is still behind the body: it comes into the head the same way.
+  let intoHead = false
   /** Brings the placed eye in from where the car's was, in a third of a second and never through a wall: the step was 3.4 m, and 5.4 m at speed (#1924). */
   const comeIn = (head: readonly number[], dt: number) => {
     const eye = [o.pose.x * M, o.pose.y * M, o.pose.z * M]
@@ -841,8 +843,8 @@ export function person(o: {
     set carEntryPose(p) {
       // The eye was the sequence's while it ran: the glide from the car's own view is long over, and this one starts where
       // the sequence leaves it. (Kept for after, the old one threw the eye 4 m back to the driving view in one frame.)
-      if (p) { comingFrom = null; cameBy.fill(0) }
-      else if (on && carEntryPose) comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]
+      if (p) { comingFrom = null; cameBy.fill(0); intoHead = false }
+      else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head' }
       carEntryPose = p
       if (p) emote(null)
       // Leaving the Seat camera resets the view to the car's forward
@@ -948,7 +950,7 @@ export function person(o: {
     },
     frame(dt) {
       if (!on) return false
-      if (view === 'head' || scoped || tilted()) { comingFrom = null; cameBy.fill(0) }
+      if ((view === 'head' && !intoHead) || scoped || tilted()) { comingFrom = null; cameBy.fill(0); intoHead = false }
       // The head turns as it always did.
       const [right, up] = o.input.turn()
       o.pose.yaw += right
@@ -1000,11 +1002,13 @@ export function person(o: {
       if (id) {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
         const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
-        if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
+        // Round a door left open behind them, whichever way they face.
+        const ways: [number, number] = [Math.cos(looks + Math.atan2(side, go)), Math.sin(looks + Math.atan2(side, go))]
+        const way = wayRound && at && long > 0.01 ? wayRound(at, ways) : ways, goes = Math.atan2(way[1], way[0])
+        if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; if (way !== ways) { go = long * Math.cos(goes - looks); side = long * Math.sin(goes - looks) } ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
         else {
           if (long > 0.01) {
-            heading = looks + Math.atan2(side, go)
-            if (wayRound && at) { const way = wayRound(at, [Math.cos(heading), Math.sin(heading)]); heading = Math.atan2(way[1], way[0]) }
+            heading = way === ways ? looks + Math.atan2(side, go) : goes
           }
           ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
       }
@@ -1150,7 +1154,8 @@ export function person(o: {
         o.pose.x = (head[0] + eyeOffset[0] * room) / M
         o.pose.y = (head[1] + eyeOffset[1] * room) / M
         o.pose.z = (head[2] + eyeOffset[2] * room) / M
-        if (!inHead) comeIn(head, dt)
+        if (!inHead || intoHead) comeIn(head, dt)
+        if (!comingFrom && !cameBy[0] && !cameBy[1] && !cameBy[2]) intoHead = false
       } else if (view === 'behind' && !scoped) {
         // The mover takes a frame or three to make the body, and another to say where it is. The eye waits behind where it
         // will stand: from its head, every car got out of and every respawn flashed a picture from inside the body (#1924).

@@ -354,6 +354,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     }
     return {
       id: `street:${car.id}`,
+      get owner() { return vehicleThingOf(car.lifecycle) ?? car },
       spec: {
         size: m.size,
         front,

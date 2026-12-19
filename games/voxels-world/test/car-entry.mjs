@@ -1915,10 +1915,36 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
 }
 {
   const rolling = makeMockTarget({ speed: 24 }), still = makeMockTarget(), over = makeMockTarget({ speed: 24, roll: 2 })
-  const ctrl = createCarEntryController({ solidAt: () => true })
-  assert.deepEqual([rolling, still, over].map(t => ctrl.exitRolls(t)), [true, false, false])
-  assert.deepEqual([rolling, still, over].map(t => ctrl.startExit(t, () => 40)), [false, false, false])
-  ok('#1405 a car to be stopped first is told from one that stands against a wall or lies over')
+  const ctrl = createCarEntryController()
+  assert.deepEqual([rolling, still, over].map(t => ctrl.exitRolls(t, () => 40)), [true, false, false])
+  assert.deepEqual([rolling, over].map(t => ctrl.startExit(t, () => 40)), [false, false])
+  // Along a wall there is nowhere to get out when it has stopped either: the pedal is not taken for that.
+  const walled = createCarEntryController({ solidAt: () => true })
+  assert.deepEqual([rolling, still, over].map(t => walled.exitRolls(t, () => 40, 3)), [false, false, false])
+  assert.equal(ctrl.exitRolls(rolling, () => NaN, 3), false, 'nor beside a drop')
+  // A post beside the door now, and clear road where it will stand, is no reason not to stop.
+  const anc = computeCarEntryAnchors(rolling.spec), sample = rolling.sample()
+  const [px, , pz] = sample.placeLocal(anc.doorStandLocal)
+  const post = createCarEntryController({ solidAt: (x, y, z) => Math.hypot(x - px, z - pz) < 1.5 })
+  assert.deepEqual([0, 14].map(ahead => post.exitRolls(rolling, () => 40, ahead)), [false, true])
+  ok('#1405 a car to be stopped first is told from one with nowhere to get out, now or where it will stand')
+}
+{
+  // One car is asked for as the thing that was driven, and then as the one parked in the street.
+  const car = makeMockTarget(), owner = {}
+  const driven = { ...car, id: 'living:9', owner }, parked = { ...car, id: 'street:4', owner }
+  const ctrl = createCarEntryController()
+  assert.ok(ctrl.startExit(driven, () => 40))
+  for (let i = 0; i < 200 && ctrl.active; i++) ctrl.step({ dt: 1 / 60, groundAt: () => 40, moveMagnitude: 1 })
+  const left = [...car.sample().placeLocal(computeCarEntryAnchors(car.spec).doorStandLocal)]
+  ctrl.step({ dt: 1 / 60, walkerAt: left })
+  const open = car.state.doorAngle
+  assert.ok(open > 0.5, `the door is open behind them (${open})`)
+  assert.ok(ctrl.start(parked, left, 0))
+  let least = Infinity
+  for (let i = 0; i < 20; i++) { ctrl.step({ dt: 1 / 60, groundAt: () => 40, walkerAt: left }); least = Math.min(least, car.state.doorAngle) }
+  assert.ok(least > open - 0.05, `back in at once, the open door went to ${least.toFixed(2)} of ${open.toFixed(2)} rad`)
+  ok('#1405 back in by the door still open, it is taken from where it stands')
 }
 {
   for (const [opts, ground, wall] of [[{ speed: 8 }, 40], [{ roll: 2 }, 40], [{}, 30], [{}, NaN], [{}, 40, true]]) {

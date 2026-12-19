@@ -217,6 +217,13 @@ for (const fps of [30, 60]) {
   const stuck = await out('a car that will not stop lets go in the end', { refuses: true }, undefined, 250)
   check(stuck.frames > 200, 'and not before it has had its chance')
   await out('off the road there is nothing to brake on', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = 0 })
+  // (A key held down comes again and again by itself: that is one wish, not a second.)
+  const leant = await out('F held down is asked once: the car is still stopped for it', { refuses: true }, (is) => is.key('KeyF', { repeat: true }), 250)
+  check(leant.frames > 200, 'and its repeats never throw the driver out of the rolling car')
+  const crest = await out('over a crest while braking, the driver is let go of in the air', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = n < 12 ? 4 : 0 }, 30)
+  check(crest.frames > 12, 'but not before it')
+  const kerb = await out('a hop off a kerb is no flight', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = n > 10 && n < 16 ? 0 : 4 }, 250)
+  check(kerb.frames > 200, 'and the car is stopped as it was')
   {
     const { is, sys, thing, go } = await wheel()
     go(60)
@@ -246,6 +253,39 @@ for (const fps of [30, 60]) {
   for (let i = 0; i < 90; i++) { me.frame(1 / 60); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now }
   const gone = steps.reduce((a, b) => a + b)
   check(gone > 1 && Math.max(...steps) < gone * 0.25, `out of the car the eye glides ${gone.toFixed(1)} m to its place, ${Math.max(...steps).toFixed(2)} m a frame at the most`)
+}
+
+// 6. Off at once with the run held, in the first person too: round the open door, and the eye comes into the head from
+// behind the body. It ran through the door, and the eye jumped 3.2 m in one frame.
+for (const view of ['behind', 'head']) for (const fps of [30, 60]) {
+  const COM = [2, 8, 1], at = [1000, 211.1, 1000], asks = []
+  const pose = { x: 100, y: 22, z: 100, yaw: Math.PI / 2, pitch: -0.1 }
+  const me = person({ send: (a) => asks.push(a), wake() {}, own: false, kind: () => 0, input: { ...input, held: (k) => k === 'KeyW' || k === 'ShiftLeft' }, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+  me.view = view
+  me.walk(true)
+  const made = createToldScratch().told
+  made.figures.push({ id: 7, com: COM })
+  me.heard({ figure: 7, bodies: 1 }, made)
+  const { told } = createToldScratch()
+  told.moves.push({ id: 7, pos: at, rot: [0, 0, 0, 1] })
+  told.live.push({ id: 7, speed: 0, feet: 1, touches: 0, go: 0, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+  me.heard({ step: true, steps: 1, simDt: 1 / 60, poseHorizon: 0.1, bodies: 1 }, told)
+  me.frame(1 / fps)
+  const aside = [0.28, -0.96]
+  me.wayRound = () => aside
+  me.carEntryPose = { at: [1000, 200, 1000], yaw: 0, walking: 0, running: 0, pace: 0, stride: 0, enclosed: true, seatBlend: 0 }
+  Object.assign(pose, { x: 97.2, y: 22.6, z: 101.4 })
+  let eye = [pose.x, pose.y, pose.z]
+  me.carEntryPose = null
+  asks.length = 0
+  const steps = []
+  let seen = 0
+  for (let i = 0; i < fps; i++) { me.frame(1 / fps); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now; if (me.back > 0) seen++ }
+  const walk = asks.find((a) => a.walk)?.walk, face = walk?.heading ?? 0
+  const goes = walk && [Math.cos(face) * walk.go - Math.sin(face) * walk.side, Math.sin(face) * walk.go + Math.cos(face) * walk.side]
+  check(goes && Math.hypot(goes[0] - aside[0], goes[1] - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
+  check(Math.max(...steps) < 3.2 * 0.35, `${view}, ${fps} fps: the eye comes in by ${Math.max(...steps).toFixed(2)} m a frame at the most`)
+  if (view === 'head') check(seen > 0 && me.back === 0 && steps.at(-1) < 1e-6, `${view}, ${fps} fps: and it ends in the head`)
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

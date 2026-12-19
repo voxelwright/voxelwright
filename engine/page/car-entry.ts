@@ -175,6 +175,8 @@ export interface CarEntryTargetPose {
 
 export interface CarEntryTarget {
   readonly id: string | number
+  /** The vehicle itself, where it can be reached under more than one `id` (driven, and parked in the street): its door is one door. */
+  readonly owner?: object
   readonly spec: CarEntryVehicleSpec
   readonly powertrain?: string
   /** Samples live vehicle state; returns `null` if vanished/destroyed. */
@@ -504,6 +506,8 @@ export function planApproachWaypoint(
   return toWorld(endSign * clearAlong, passLat, false)
 }
 
+const sameCar = (a: CarEntryTarget, b: CarEntryTarget): boolean => a.id === b.id || (a.owner !== undefined && a.owner === b.owner)
+
 interface ClosingDoor {
   target: CarEntryTarget
   angle: number
@@ -558,8 +562,11 @@ export interface CarEntryController {
   readonly anchors: CarEntryAnchors | null
   start(target: CarEntryTarget, startFeet: readonly [number, number, number], startYaw: number): boolean
   startExit(target: CarEntryTarget, groundAt: NonNullable<CarEntryStepInput['groundAt']>): boolean
-  /** Whether the driver could step out of this car but for its speed, which `startExit` refuses like any other bar. */
-  exitRolls(target: CarEntryTarget): boolean
+  /**
+   * Whether the driver could step out of this car but for its speed, which `startExit` refuses like any other bar: it
+   * is upright, and there is room to land where it is or `ahead` cells along its nose, where it will have stopped.
+   */
+  exitRolls(target: CarEntryTarget, groundAt: NonNullable<CarEntryStepInput['groundAt']>, ahead?: number): boolean
   /** Where the body on foot belongs while the player gets out (cells): under the animated one, so either can take over. */
   readonly walkerAt: readonly [number, number, number] | null
   /** Turns a way on foot round a door the player left open (`wayRoundDoor`). */
@@ -645,7 +652,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return
     }
     // By vehicle id: a retry gets a new target wrapper for the same car.
-    const existing = closingDoors.find((c) => c.target.id === t.id)
+    const existing = closingDoors.find((c) => sameCar(c.target, t))
     const { frontLocal, rightLocal, door } = anc ?? computeCarEntryAnchors(t.spec)
     const next = { target: t, angle, frontLocal, rightLocal, waits: waits ? door : undefined }
     if (existing) Object.assign(existing, next)
@@ -804,7 +811,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     if (dist <= DOOR_APPROACH_ARRIVE_CELLS && !wayClear(startFeet, doorWorld[0], doorWorld[2])) return false
 
     // Remove target from any lingering closingDoors entry if re-entering the same car.
-    const ci = closingDoors.findIndex((c) => c.target.id === nextTarget.id)
+    const ci = closingDoors.findIndex((c) => sameCar(c.target, nextTarget))
     if (ci >= 0) {
       doorAngle = closingDoors[ci].angle
       closingDoors.splice(ci, 1)
@@ -845,11 +852,31 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     return Math.abs(y - point[1]) <= EXIT_MAX_HEIGHT_CHANGE_CELLS ? y : NaN
   }
 
-  const exitRolls: CarEntryController['exitRolls'] = (next) => {
+  /** Where the driver's feet land, `ahead` cells further along the car's nose, or null: the whole landing and the path from the sill must be clear. */
+  const landing = (anc: CarEntryAnchors, sample: CarEntryTargetPose, groundAt: NonNullable<CarEntryStepInput['groundAt']>, ahead = 0): Point | null => {
+    const basis = worldBasis(sample, anc)
+    const there = (local: readonly [number, number, number]): Point => { const p = sample.placeLocal(local); return [p[0] + basis.fx * ahead, p[1], p[2] + basis.fz * ahead] }
+    const stand = there(anc.doorStandLocal), sill = there(anc.thresholdLocal)
+    const [x, , z] = stand, y = exitHeight(groundAt, stand)
+    if (!Number.isFinite(y) || !Number.isFinite(exitHeight(groundAt, sill))) return null
+    if (solidAt) {
+      const span = (sill[0] - x) * basis.fx + (sill[2] - z) * basis.fz
+      for (let across = -2; across <= anc.doorStandoff; across += 0.5) {
+        for (let along = Math.min(0, span) - 2; along <= Math.max(0, span) + 2; along++) {
+          const px = x + basis.rx * across + basis.fx * along
+          const pz = z + basis.rz * across + basis.fz * along
+          for (let h = 2; h <= 17; h++) if (solidAt(px, y + h, pz)) return null
+        }
+      }
+    }
+    return [x, y, z]
+  }
+
+  const exitRolls: CarEntryController['exitRolls'] = (next, groundAt, ahead = 0) => {
     if (phase !== 'idle') return false
     const anc = computeCarEntryAnchors(next.spec), sample = next.sample()
-    return anc.hasDoor && !!sample?.alive && sample.speed > EXIT_MAX_SPEED_CELLS_PER_S
-      && worldBasis(sample, anc).upY >= CAR_ENTRY_MAX_TILT_COS
+    if (!anc.hasDoor || !sample?.alive || sample.speed <= EXIT_MAX_SPEED_CELLS_PER_S || worldBasis(sample, anc).upY < CAR_ENTRY_MAX_TILT_COS) return false
+    return landing(anc, sample, groundAt) !== null || (ahead !== 0 && landing(anc, sample, groundAt, ahead) !== null)
   }
 
   const wayRound: CarEntryController['wayRound'] = (at, dir) => {
@@ -869,27 +896,12 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     if (!anc.hasDoor || !sample?.alive || sample.speed > EXIT_MAX_SPEED_CELLS_PER_S) return false
     const basis = worldBasis(sample, anc)
     if (basis.upY < CAR_ENTRY_MAX_TILT_COS) return false
-    const stand = sample.placeLocal(anc.doorStandLocal)
-    const [x, , z] = stand
-    const y = exitHeight(groundAt, stand)
-    if (!Number.isFinite(y)) return false
-    // Check the whole landing and the path from the sill. A blocked side keeps
-    // the normal dismount's search for a clear alternative.
-    const sill = sample.placeLocal(anc.thresholdLocal)
-    if (!Number.isFinite(exitHeight(groundAt, sill))) return false
-    if (solidAt) {
-      const span = (sill[0] - x) * basis.fx + (sill[2] - z) * basis.fz
-      for (let across = -2; across <= anc.doorStandoff; across += 0.5) {
-        for (let along = Math.min(0, span) - 2; along <= Math.max(0, span) + 2; along++) {
-          const px = x + basis.rx * across + basis.fx * along
-          const pz = z + basis.rz * across + basis.fz * along
-          for (let h = 2; h <= 17; h++) if (solidAt(px, y + h, pz)) return false
-        }
-      }
-    }
-    const closing = closingDoors.findIndex(c => c.target.id === next.id)
+    // A blocked side keeps the normal dismount's search for a clear alternative.
+    const land = landing(anc, sample, groundAt)
+    if (!land) return false
+    const closing = closingDoors.findIndex(c => sameCar(c.target, next))
     if (closing >= 0) closingDoors.splice(closing, 1)
-    setSafeExterior(x, y, z)
+    setSafeExterior(land[0], land[1], land[2])
     target = next
     anchors = anc
     lastAbortReason = null

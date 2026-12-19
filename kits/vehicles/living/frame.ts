@@ -32,6 +32,8 @@ const visualBoxOf = (thing: Thing): [number, number, number, number, number, num
 
 /** The longest a driver who asked to get out goes on braking before they are set down as they are (seconds). */
 const EXIT_BRAKE_SECONDS = 4
+/** Longer than this with no wheel on the ground (seconds) is a flight, not a kerb: there is nothing to brake on. */
+const EXIT_AIR_SECONDS = 0.15
 /** Slower than this (cells a second) the handbrake finishes the stop. */
 const EXIT_HANDBRAKE_SPEED = 10
 
@@ -240,7 +242,9 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       if (asked === 'leave' || ls.leaving !== null) {
         // Nobody steps out of a rolling car: the driver stops it first. Asked again, or not stopping, they are out at once.
         const again = asked === 'leave' && ls.leaving !== null
-        const flies = ls.leaving === null && ls.riding.state?.feet === 0
+        const air = ls.riding.state?.feet === 0
+        ls.leavingAir = air && ls.leaving !== null ? ls.leavingAir + dt : 0
+        const flies = air && (ls.leaving === null || ls.leavingAir > EXIT_AIR_SECONDS)
         if (!isDrive || again || flies || (ls.leaving ?? 0) > EXIT_BRAKE_SECONDS || !ls.o.exitWaits?.(ls.riding)) {
           ls.leaving = null
           if (!isDrive || !ls.o.onExit?.(ls.riding)) ls.mount(null)

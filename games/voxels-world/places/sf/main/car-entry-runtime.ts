@@ -33,6 +33,8 @@ export const ENTRY_CAM_PITCH = -0.105
 
 /** The fastest a car rolls (cells a second, about 30 km/h) and is still stopped for its driver to step out. */
 export const EXIT_STOP_SPEED = 85
+/** How hard the brake stops it (cells a second, each second; 58 cells a second are gone in 0.45 s), to know where it will stand. */
+const EXIT_BRAKING = 125
 
 /** How fast the eye comes in from the view before the sequence (a second): most of the way within a third of one. */
 const EYE_COMES_IN = 7
@@ -138,6 +140,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const pt = powertrainOf(thing)
     return {
       id: `living:${thing.id}`,
+      owner: thing,
       spec: {
         size: thing.size,
         front: thing.motor.front,
@@ -217,7 +220,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const exitWaits = (thing: Thing): boolean => {
     if (getAlive().riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
     const target = wrapLivingThing(thing), speed = target.sample()?.speed ?? Infinity
-    return speed <= EXIT_STOP_SPEED && ctrl.exitRolls(target)
+    const along = thing.state?.speed ?? 0
+    return speed <= EXIT_STOP_SPEED && ctrl.exitRolls(target, groundAt, along * Math.abs(along) / (2 * EXIT_BRAKING))
   }
 
   const exitLiving = (thing: Thing): boolean => {

@@ -913,7 +913,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
   let weaponPoseFn: typeof weaponPoseType | null = null
   let weaponMeshes: typeof WeaponMeshes | null = null
   const weaponAnimTracker = createWeaponAnimTracker()
-  const drawViewWeapon = () => me.on && me.view === 'head' && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
+  const drawViewWeapon = () => me.on && me.view === 'head' && !(me.back > 0) && !me.scoped && !alive.riding && !off.has('people') && !off.has('combat')
 
   /** Keeps the third-person character's carried weapon model, upper-body aim/swing/recoil pose, and skinned weapon transitions in sync with `combat`. */
   const syncWeapon = (dt: number, v: View, rate: number) => {
