@@ -436,6 +436,8 @@ export interface DriveTune {
   chasePitch: number
   /** 1: tyre sound, smoke, marks, rumble, revs and the drawn wheels go by what each wheel does (tyres.ts). 0: by the old guess from the car's motion and the keys, kept to compare with (#2017). */
   tyreCues: number
+  /** 1: a crash is answered once, by what it took of the car. 0: by how fast the two were closing, for every meeting told, kept to compare with (#2017). */
+  crashFeel: number
 }
 export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   tireGrip: 1,
@@ -448,6 +450,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   chaseHeight: 0,
   chasePitch: 0,
   tyreCues: 1,
+  crashFeel: 1,
 }
 
 /** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */
@@ -501,7 +504,7 @@ export interface Living {
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
   /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Keys held at the wheel stay held on foot. */ keepHeld?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */

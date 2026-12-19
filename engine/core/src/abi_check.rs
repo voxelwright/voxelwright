@@ -278,7 +278,7 @@ fn streams_json(s: &mut String) {
             "\"FIRE\":{{\"tag\":{},\"least\":1,\"stride\":3,\"offsets\":{{\"count\":0,\"points\":1}}}},",
             "\"FLOW\":{{\"tag\":{},\"least\":0,\"stride\":0,\"header\":9,\"offsets\":{{\"low\":0,\"col\":2,\"n\":3,\"base\":4,\"box\":5,\"cells\":9}}}},",
             "\"BURST\":{{\"tag\":{},\"least\":4,\"stride\":0,\"offsets\":{{\"at\":0,\"radius\":3}}}},",
-            "\"STRUCK\":{{\"tag\":{},\"least\":10,\"stride\":0,\"offsets\":{{\"a\":0,\"b\":1,\"at\":2,\"speed\":5,\"push\":6,\"kind_a\":7,\"kind_b\":8,\"flags\":9}}}},",
+            "\"STRUCK\":{{\"tag\":{},\"least\":15,\"stride\":0,\"offsets\":{{\"a\":0,\"b\":1,\"at\":2,\"speed\":5,\"push\":6,\"kind_a\":7,\"kind_b\":8,\"flags\":9,\"took\":10,\"way\":12}}}},",
             "\"LIVE\":{{\"tag\":{},\"least\":0,\"stride\":12,\"offsets\":{{\"id\":0,\"speed\":1,\"feet\":2,\"touches\":3,\"go\":4,\"turn\":5,\"rise\":6,\"flags\":7,\"frame\":8}}}},",
             "\"FIGURE\":{{\"tag\":{},\"least\":7,\"stride\":0,\"offsets\":{{\"id\":0,\"size\":1,\"com\":4}}}},",
             "\"POSE\":{{\"tag\":{},\"least\":{},\"stride\":{},\"wire_bytes\":{},\"packed_words\":{},\"offsets\":{{\"ragdoll_id\":0,\"packed\":1}}}},",

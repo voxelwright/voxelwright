@@ -170,7 +170,8 @@ console.log('4. Real street() parked & traffic car OBB raycast and wake/jolt hoo
     heads: [],
   }
   const cars = {
-    saloon: makeModel('saloon', 'car', 44, 18, 15, true),
+    // (A kept car needs a detailed exterior to be in the spawn pool, #1679.)
+    saloon: { ...makeModel('saloon', 'car', 44, 18, 15, true), husk: { desktop: 'saloon.bin' } },
     bus: makeModel('bus', 'bus', 90, 24, 28, false),
   }
   globalThis.Worker = class {

@@ -247,7 +247,19 @@ impl Bodies {
                 let (a, kind) = (car.id, f.rods[0][7] as Kind);
                 // Told as the wall that would have cost it as much: a sign at 50 km/h is a tap, and not a crash at 50.
                 let felt = (k.closing * k.closing - after * after).max(0.0).sqrt();
-                self.struck.push(living::Struck { a, b: 0, at: k.on, speed: felt, push, kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind], flags: 1 | 4 | living::STRUCK_POST });
+                let took = push * self.list[k.car].inv_mass;
+                let again = if self.feels(k.car, took, id, scale(k.out, -1.0), k.on) { living::STRUCK_AGAIN[0] } else { 0 };
+                self.struck.push(living::Struck {
+                    a,
+                    b: 0,
+                    at: k.on,
+                    speed: felt,
+                    push,
+                    kinds: [crate::kinds::kind(crate::kinds::STEEL, crate::kinds::OWN), kind],
+                    flags: 1 | 4 | living::STRUCK_POST | again,
+                    took: [took, 0.0],
+                    way: scale(k.out, -1.0),
+                });
             }
         }
     }

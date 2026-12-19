@@ -111,7 +111,7 @@ export interface CockpitState {
 
 export interface Cockpit {
   frame(input: CockpitInput): CockpitPose
-  jolt(kind: 'land' | 'hit' | 'shift', strength: number): void
+  jolt(kind: 'land' | 'hit' | 'shift', strength: number, push?: readonly [number, number]): void
   reset(): void
   readonly state: CockpitState
 }
@@ -623,7 +623,7 @@ export function cockpit(hud: Hud): Cockpit {
   }
 
   return {
-    jolt(kind, strength) {
+    jolt(kind, strength, push) {
       if (!active) return
       const s = clamp(strength, 0, 1.5)
       if (kind === 'land') {
@@ -631,9 +631,13 @@ export function cockpit(hud: Hud): Cockpit {
         sPitch.v -= s * 0.40
         sFwd.v += s * 1.3
       } else if (kind === 'hit') {
-        sFwd.v += s * 6.2
-        sPitch.v -= s * 0.52
-        sRoll.v += (rand() < 0.5 ? -1 : 1) * s * 0.44
+        // The car is pushed and the head stays behind: forward into a wall, back when hit from behind, over to the side it
+        // was hit on. Nobody said which way: as into a wall, with a roll to either side.
+        const [ahead, right] = push ?? [-1, 0]
+        sFwd.v -= ahead * s * 6.2
+        sLat.v -= right * s * 6.2
+        sPitch.v += ahead * s * 0.52
+        sRoll.v -= (push ? right : rand() < 0.5 ? 1 : -1) * s * 0.44
         sUp.v -= s * 2.4
       } else if (kind === 'shift') {
         sFwd.v += s * 1.85

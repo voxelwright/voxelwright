@@ -160,6 +160,8 @@ export interface LivingShared {
   air: Air
   /** What the tyres of the ridden car do, as the core tells it (#2017). */
   tyres: Tyres
+  /** The last crash answered: of which car, with what, in which frame and how hard (#2017). */
+  crashed: { id: number; other: number; frame: number; hit: number } | null
   gear: number
   rpm: number
   shiftCool: number
@@ -214,6 +216,12 @@ export interface LivingShared {
   since: number
   facing: number
   once: "roll" | "jump" | "leave" | undefined
+  /** How long the driver has been stopping the car to get out of it (seconds), or null. */
+  leaving: number | null
+  /** How long of that every wheel has been off the ground, without a break (seconds). */
+  leavingAir: number
+  /** The seat's keys go to the body on foot as they are held. */
+  keepHeld: boolean
   reached: Thing | null
   leave: (() => void) | null
   outline: Footprint

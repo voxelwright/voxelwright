@@ -14,6 +14,7 @@ import { filterCarvedSurface } from "../../../engine/page/wheel-carve.ts"
 import { CUT_CAPSULE, CUT_NONE, CUT_PLANE, CUT_SPHERE, clipFineSkin, keepExteriorPanelShell, panelCoarseBox, stripAllGlass, stripPanelsFromSkin } from "../../../engine/page/skin-clip.ts"
 import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONTS, cachedOutsideAir, controlsOf, kindsOf, turned, type Fine, type Living, type Thing } from "../../../engine/page/living/types.ts"
+import { BLOW_FROM, blowForce, blowTo, pushOn } from "../../../engine/page/living/blows.ts"
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
@@ -649,17 +650,25 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       // The hardest blow each vehicle wearing a look took in this answer (#37): the core tells a pair's meeting each
       // step, and one crash is several of them.
       let hardest: Map<Thing, Struck> | null = null
+      // What the ridden one took (#2017): its hardest blow of this answer, and one answer to it. `crashFeel` at 0 goes by how
+      // fast the two were closing, for every meeting told, as before.
+      const felt = ls.tune.crashFeel >= 0.5
+      let blow: Struck | null = null, took = BLOW_FROM
+      // (`all` is how hard the whole of it was: a pulse takes the place of the one before, where shakes and sparks add up.)
+      const answerCrash = (s: Struck, hit: number, push?: readonly [number, number], all = hit) => {
+        ls.cam.shake(hit * 0.032)
+        if (ls.inside) ls.cabin.jolt('hit', hit, push)
+        ls.o.fx?.sparks(s.at, hit)
+        ls.o.input.pulse?.('crash', all)
+      }
       for (const s of told.struck) {
         ls.struck.push(s)
         if (ls.struck.length > 64) ls.struck.shift()
         // A person on foot (local figure or remote multiplayer ghost) bumping into a car must never dent bodywork or throw metallic sparks/crash debris.
         const involvesPerson = (s.flags & 24) !== 0 || !!ls.o.person?.(s.a) || (s.b !== 0 && !!ls.o.person?.(s.b))
-        if (ls.riding && (s.a === ls.riding.id || s.b === ls.riding.id) && (s.flags & 3) !== 0 && s.speed > 18 && !involvesPerson) {
-          const hit = Math.min(1, s.speed / 120)
-          ls.cam.shake(hit * 0.032)
-          if (ls.inside) ls.cabin.jolt('hit', hit)
-          ls.o.fx?.sparks(s.at, hit)
-          ls.o.input.pulse?.('crash', hit)
+        if (ls.riding && (s.a === ls.riding.id || s.b === ls.riding.id) && (s.flags & 3) !== 0 && !involvesPerson) {
+          if (!felt) { if (s.speed > 18) answerCrash(s, Math.min(1, s.speed / 120)) }
+          else if (blowTo(s, ls.riding.id) > took) { blow = s; took = blowTo(s, ls.riding.id) }
         }
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
@@ -669,11 +678,23 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           if ((hardest.get(thing)?.speed ?? 0) < s.speed) hardest.set(thing, s)
         }
       }
+      if (blow && ls.riding) {
+        const rot = told.moves.find((m) => m.id === ls.riding!.id)?.rot ?? ls.where(ls.riding)?.rot
+        // A crash may load up over some steps, a bumper first and then the car behind it. Within five frames of the first
+        // of it a harder one raises the answer to what it should be, and is no second one.
+        const id = ls.riding.id, other = blow.a === id ? blow.b : blow.a, hit = blowForce(took), last = ls.crashed
+        const before = last && last.id === id && last.other === other && ls.frameCount - last.frame <= 5 ? last.hit : 0
+        if (hit > before) {
+          answerCrash(blow, hit - before, rot && pushOn(blow, id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])), hit)
+          ls.crashed = { id, other, frame: before ? last!.frame : ls.frameCount, hit }
+        }
+      }
       if (hardest) for (const [thing, s] of hardest) {
         const cracked = Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0]))
         ls.dent(thing, s, told.moves.find((m) => m.id === thing.id))
-        if (s.speed >= CRASH_FROM && !ls.reducedMotion.matches) {
-          const hit = Math.min(1, s.speed / 120)
+        const hard = felt ? blowTo(s, thing.id) : s.speed
+        if (hard >= CRASH_FROM && !ls.reducedMotion.matches) {
+          const hit = felt ? blowForce(hard) : Math.min(1, hard / 120)
           // The ridden one already threw its sparks above.
           if (thing !== ls.riding) ls.o.fx?.sparks(s.at, hit)
           ls.o.fx?.crash?.(s.at, hit, s.a === thing.id ? s.kindA : s.kindB, Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0])) > cracked + 0.05, ls.panelHeatAt(thing, s.at))

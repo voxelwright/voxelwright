@@ -262,6 +262,10 @@ impl Bodies {
         (b.pos, b.rot, b.vel, b.spin, b.still, b.apart) = (pos, rot, vel, spin, 0.0, 1.0);
         // Its contact points are turned afresh from its turn on the next step; the joints read its inertia from it.
         b.turned.clear();
+        // What it felt since is undone with the rest.
+        if let Some(live) = &mut b.live {
+            live.forget_blows();
+        }
         self.hangs.retain(|h| h.0 != id);
         self.orbits.retain(|o| o.0 != id);
         self.outgoing.retain(|o| o.0 != id);
