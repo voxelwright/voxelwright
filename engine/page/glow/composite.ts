@@ -4,7 +4,7 @@ import { createRenderPipelineAsync } from '../pipeline-registry.ts'
 import { shader } from '../../probe/gpu.ts'
 import { PORTAL_CODE, GT7, TONEMAP_ACES } from './tonemap.ts'
 import { DAY_EXPOSURE, NIGHT_EXPOSURE, EXPOSURE_OFFSET } from './exposure.ts'
-import type { GlowSource, PortalMask, FxPass } from './types.ts'
+import type { GlowSource, PortalMask, FxPass, WarmFirst5mOptions } from './types.ts'
 import { type PostFx, warmFx, fxLive, fxNeedsFullPass, writeFx, fxPipeFor, fxOverlayPipeFor } from './lens-fx.ts'
 import { type GlowLookInput, isMotionBlurActive, isDofActive, isLookCompositeActive, MOTION_TILE_K, packMotionUniforms, packLookUniforms } from '../looks.ts'
 import { type CombatOpticsInput, isCombatOpticsActive, createCombatOptics } from '../combat-optics.ts'
@@ -714,7 +714,7 @@ export function destroy(gs: GlowState) {
   }
 }
 
-export async function warmFirst5m(gs: GlowState, opts?: { readonly optics?: boolean; readonly scope?: boolean }): Promise<void> {
+export async function warmFirst5m(gs: GlowState, opts?: WarmFirst5mOptions): Promise<void> {
   if (gs.destroyed) return
   const masks = opts?.scope ? [2, 3, 4, 5, 6, 7] : [2, 3]
   const pending: Promise<unknown>[] = masks
@@ -735,6 +735,10 @@ export async function warmFirst5m(gs: GlowState, opts?: { readonly optics?: bool
     gs.drivingOpticsPass ??= createDrivingOptics(gs.device)
     gs.combatOpticsPass ??= createCombatOptics(gs.device)
     pending.push(gs.drivingOpticsPass.whenReady(), gs.combatOpticsPass.whenReady())
+  }
+  if (opts?.atmosphereOptics && typeof gs.device.createComputePipelineAsync === 'function') {
+    gs.atmosphereOpticsPass ??= createAtmosphereOptics(gs.device)
+    pending.push(gs.atmosphereOpticsPass.warm())
   }
   await Promise.all(pending)
 }

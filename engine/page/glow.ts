@@ -10,7 +10,7 @@ import type { CombatOpticsInput } from './combat-optics.ts'
 import type { DrivingOpticsInput } from './driving-optics.ts'
 import type { AtmosphereOpticsInput } from './atmosphere-optics.ts'
 import { type Gpu, withShader, DEPTH } from '../probe/gpu.ts'
-import type { GlowPass, GlowSource, PortalMask } from './glow/types.ts'
+import type { GlowPass, GlowSource, PortalMask, WarmFirst5mOptions } from './glow/types.ts'
 import { GlowState } from './glow/state.ts'
 import { codeOf } from './glow/tonemap.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
@@ -125,7 +125,7 @@ export async function glow(gpu: Gpu, opts?: { readonly autoExposure?: boolean })
 
 
   return Object.assign(((encoder: GPUCommandEncoder, from: GlowSource, to: GPUTextureView, rain?: number, time?: number, grade?: readonly [number, number], night?: number, tint?: readonly [number, number, number], drive?: number, drift?: number, fx?: PostFx | null, depth?: GPUTextureView | null, portal?: PortalMask | null, look?: GlowLookInput | null, skyDay?: number, gameRate?: number, lowSun?: number, rcas?: number, scope?: readonly [number, number] | "warm", combatOptics?: CombatOpticsInput | null, shelteredSize?: readonly [number, number], drivingOptics?: DrivingOpticsInput | null, atmosphereOptics?: AtmosphereOpticsInput | null) => draw(gs, encoder, from, to, rain, time, grade, night, tint, drive, drift, fx, depth, portal, look, skyDay, gameRate, lowSun, rcas, scope, combatOptics, shelteredSize, drivingOptics, atmosphereOptics)), {
-    warmFirst5m: ((opts?: { readonly optics?: boolean; readonly scope?: boolean }) => warmFirst5m(gs, opts)),
+    warmFirst5m: ((opts?: WarmFirst5mOptions) => warmFirst5m(gs, opts)),
     warmFx: (() => warmFx(gs)),
     warmLook: (() => warmLook(gs)),
     setExposureScale: ((scale: number) => setExposureScale(gs, scale)),
