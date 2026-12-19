@@ -10,10 +10,11 @@
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy } from './lib/cars-by.mjs'
+import { downtime } from './lib/downtime.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, runsBothWays, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, runsBothWays, standingTransit, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -96,6 +97,19 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(looks({ z: 60 }) === Infinity && looks({ v: 0 }) === Infinity && looks({ heading: 0, z: 0 }) === Infinity && looks({ z: -400 }) === Infinity, 'one that has gone by, stands, goes our way or is far off is not waited for')
   check(looks({}, 0) < 90, 'and standing at the mouth of the alley it still waits for it')
   check(backingTurn(110, 0) === -1 && backingTurn(-110, 10) === 1 && backingTurn(5, 110) === 0, 'backing out of a turn too wide, the nose comes round to the road and not away from it')
+}
+
+// What the drive to Mack's made the car wait for, apart from what the driver chose (#1972): run 23 stood for 135 s of 423.
+{
+  const bus = { model: 'trolley', v: 0, wait: 'bus stop', s: 86 }, car = { model: 'paymo', v: 0, wait: 'queue', s: 60 }
+  check(standingTransit(bus) && !standingTransit(car) && !standingTransit({ ...bus, v: 60 }) && !standingTransit({ wall: true, s: 30 }), 'a trolley at its stop is known from a car in a queue and a trolley on its way')
+  let t = 0
+  const looks = [], add = (seconds, o) => { for (let i = 0; i < seconds * 10; i++) looks.push({ t: (t += 100), v: 0, free: 900, at: [0, 0], ...o }) }
+  add(10, { v: 17 }); add(20, { light: 12 }); add(5, { light: 60, by: car, free: 10 }); add(8, { by: bus, free: 1, light: 300 }); add(5, { v: 4 })
+  add(6, { by: car, free: 10 }); add(3, { by: car, free: 10, backing: true }); add(2, { by: { wall: true, s: 20, v: 0 }, free: 10 }); add(4, { meets: 40 }); add(1, { v: 17 })
+  const d = downtime(looks), near = (a, b) => Math.abs(a - b) < 0.3
+  check(near(d.red, 25) && near(d.transit, 8) && near(d.traffic, 6) && near(d.own, 9) && near(d.slow, 5) && near(d.total, 64), `lights, stops, traffic and the driver's own waits are told apart (${JSON.stringify(d)})`)
+  check(near(d.longest.s, 33) && d.longest.why === 'red', `and the longest single stop is named (${d.longest.s.toFixed(0)} s, ${d.longest.why})`)
 }
 
 // The road ahead on the Bay Bridge, as two films of it recorded: how far it was made in cells of 0.1 to 1.6 m (#1972).

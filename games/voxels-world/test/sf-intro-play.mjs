@@ -36,6 +36,7 @@ import { beatFor } from '../places/sf/intro/pressure.ts'
 import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
+import { downtime } from './lib/downtime.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
@@ -91,6 +92,8 @@ const save = async () => {
   const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
   if (now.length) record.events = now
   if (wheel) { record.looks = wheel.log.filter((l) => !l.hit); record.presses = wheel.presses; record.jams = await wheel.jams().catch(() => []) }
+  const d = record.downtime = downtime((record.looks ?? []).filter((l) => l.scene === 'garage' && l.at)), s = (n) => `${n.toFixed(0)} s`
+  if (d.total) console.log(`The drive to Mack's: ${s(d.total)}, standing ${s(d.red)} at red lights it obeyed, ${s(d.transit)} behind a bus at its stop, ${s(d.traffic)} in traffic and ${s(d.own)} by its own choice; ${s(d.slow)} under 8 m/s; longest stop ${s(d.longest.s)} (${d.longest.why}) at ${d.longest.at}`)
   writeFileSync(join(out, 'play.json'), JSON.stringify(record))
 }
 

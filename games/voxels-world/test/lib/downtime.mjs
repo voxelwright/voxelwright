@@ -1,0 +1,30 @@
+// Where the time goes on the drive to Mack's: what the street made the car wait for, apart from what the driver chose.
+// Reads the looks that test/lib/key-driver.mjs records. Checked without a page in intro-pacing.mjs.
+import { standingTransit } from './street-manners.mjs'
+
+/** Slower than this (m/s) is standing, and slower than `SLOW` is not getting on with it. */
+const STANDS = 1.5, SLOW = 8
+
+/**
+ * Seconds of `looks` (each { t in ms, v in m/s, light, by, free, backing }) by what the car waited for:
+ * `red` at a light, or in the queue for one (a player may drive through it; this driver never does); `transit` behind a bus
+ * at its stop; `traffic` behind any other car that stands; `own` everything the driver chose itself. `slow` is the time
+ * on the move below 8 m/s, and `longest` the longest single stop, with where and why.
+ */
+export function downtime(looks) {
+  const out = { total: 0, red: 0, transit: 0, traffic: 0, own: 0, slow: 0, longest: { s: 0, why: '', at: null } }
+  let stop = null
+  const ends = () => { if (stop && stop.s > out.longest.s) { const { by, ...rest } = stop; out.longest = { ...rest, why: Object.entries(by).sort((a, b) => b[1] - a[1])[0][0] } } stop = null }
+  for (let i = 1; i < looks.length; i++) {
+    const l = looks[i - 1], s = Math.min(1, (looks[i].t - l.t) / 1000)
+    out.total += s
+    if (l.v >= STANDS) { if (l.v < SLOW) out.slow += s; ends(); continue }
+    const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
+    const why = l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : l.light !== undefined ? 'red' : c ? 'traffic' : 'own'
+    out[why] += s
+    stop ??= { s: 0, at: l.at, by: {} }
+    stop.s += s; stop.by[why] = (stop.by[why] ?? 0) + s
+  }
+  ends()
+  return out
+}

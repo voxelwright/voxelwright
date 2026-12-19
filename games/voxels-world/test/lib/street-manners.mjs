@@ -50,6 +50,14 @@ export function crossing({ cars, at, hx, hz, v, ahead = 2 }) {
   return road
 }
 
+/**
+ * A bus or a trolley that stands in the road. It is passed in a lane of our own side or not at all, slowly and with a metre
+ * between: people step out round it. It is never backed away from, however long it stays.
+ */
+export function standingTransit(c) {
+  return !c.wall && !c.parked && Math.abs(c.v) < 15 && /^(bus|trolley)/.test(c.model ?? '')
+}
+
 /** Which way to hold the wheel backing up (-1 left, 1 right, 0 straight), for the nose to come round to `side` (cells right of it) at `ahead`. */
 export function backingTurn(side, ahead) {
   const off = Math.atan2(side, ahead)

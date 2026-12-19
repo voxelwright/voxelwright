@@ -740,6 +740,32 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   police.reset()
   assert.equal(liveCraters.size, 0)
 
+  // A deck that comes to rest on a cruiser never goes to sleep and never turns into rubble: the road is blocked all the same.
+  ctrl.reset()
+  ctrl.step(0.05, trap.atM[0], trap.atM[1])
+  await new Promise((r) => setTimeout(r, 0))
+  const h4 = ctrl.snapshot().traps[0].regionHandle, under = cruisers.get(501)
+  const deckAt = (y, seconds) => {
+    for (let t = 0; t < seconds; t += 0.05) {
+      ctrl.step(0.05, trap.atM[0], trap.atM[1])
+      ctrl.observeSbvs([{ bodyId: 80, regionHandle: h4, posCells: [tx, y, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] }])
+    }
+  }
+  deckAt(140, 3)
+  assert.equal(liveCraters.size, 0, 'a deck that still hangs four metres up leaves the road open')
+  deckAt(112, 0.7)
+  assert.equal(ctrl.snapshot().falling, 1, 'a deck that just came down may still move')
+  deckAt(112, 0.6)
+  assert.equal(ctrl.snapshot().falling, 0, 'a deck that lies still on a car has stopped falling')
+  assert.equal(liveCraters.size, 1, 'a deck that lies still on a car is a roadblock')
+  assert.equal(cruisers.get(501), under, 'the car under it stays where it is')
+  deckAt(112, 2)
+  ctrl.observeSbvs([])
+  ctrl.onRubbleSettled([tx - 22, 100, tz - 12, tx + 22, 110, tz + 12])
+  assert.equal(liveCraters.size, 1, 'and it stays one roadblock when it turns into rubble after all')
+  police.reset()
+  assert.equal(liveCraters.size, 0)
+
   // 4B (Finding 9): Unbiased real `StreetMacro` + `JunctionRouter` rerouting on SF pilot graph!
   const graphs = join(ROOT, 'engine/sf/pilot-graph')
   const exporter = join(ROOT, 'engine/bay/junction_graph.py')

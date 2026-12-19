@@ -904,6 +904,9 @@ export interface ActiveTrapRecord {
   fallLocalOrigin: [number, number, number]
   /** Exact last observed local brick-grid extents `[ex, ey, ez]`. */
   fallExtents: [number, number, number]
+  /** Where the deck was, and when (`simTime`), since it last moved: position, then quaternion. */
+  readonly restPose: [number, number, number, number, number, number, number]
+  restSince: number
   /** Highest impact tier already applied to each cruiser during this fall (`deflected` may upgrade to `crushed`). */
   readonly struckCruisers: Map<number, 'deflected' | 'crushed'>
 }
@@ -1009,6 +1012,9 @@ export const TRAP_ARM_RADIUS_M = 220
 /** Maximum seconds a paged trap waits for `BMD2` rubble confirmation after SBV sleep before closing out without a roadblock. */
 export const TRAP_SETTLING_TIMEOUT_S = 4.0
 
+/** A fallen deck that has not moved for this long blocks the road, whatever it lies on. On a car's roof its body never goes to sleep. */
+export const TRAP_REST_S = 1.0
+
 /**
  * Coordinates streaming/arming of authored SF pursuit breakers, observing Phase 4 Dynamic SBV
  * detachment and fall trajectories, delivering physical crush/deflection to pursuing cruisers,
@@ -1046,6 +1052,8 @@ export class PursuitBreakerController {
       fallQuat: [0, 0, 0, 1],
       fallLocalOrigin: [0, 0, 0],
       fallExtents: [0, 0, 0],
+      restPose: [0, 0, 0, 0, 0, 0, 1],
+      restSince: -1,
       struckCruisers: new Map<number, 'deflected' | 'crushed'>(),
     }))
   }
@@ -1138,6 +1146,7 @@ export class PursuitBreakerController {
         trap.fallBox,
       )
       this.checkCruiserImpacts(trap)
+      this.settleAtRest(trap)
     }
 
     // In paged mode, SBV disappearance means the body went to sleep and emitted a rubble batch;
@@ -1217,6 +1226,7 @@ export class PursuitBreakerController {
         t.fallBox,
       )
       this.checkCruiserImpacts(t)
+      this.settleAtRest(t)
     }
     for (let i = 0; i < goneIds.length; i++) {
       const trap = this.byBody.get(goneIds[i])
@@ -1398,6 +1408,7 @@ export class PursuitBreakerController {
     t.detachedBodyId = bodyId
     t.triggeredAt = this.simTime
     t.settlingSince = -1
+    t.restSince = -1
     t.struckCruisers.clear()
     this.byBody.set(bodyId, t)
     this.world.onTrapTriggered?.(t.placement, posCells)
@@ -1495,6 +1506,20 @@ export class PursuitBreakerController {
       this.world.impactVehicle?.(c.id, hitAt, pushDir, directHit)
       this.world.onPoliceImpact?.(c.id, hitAt, directHit ? 'crushed' : 'deflected')
     }
+  }
+
+  /** A deck that lies still low over the road is a roadblock already, though its body is still awake. The car under it stays there. */
+  private settleAtRest(t: ActiveTrapRecord): void {
+    const [x, y, z] = t.fallPos, [qx, qy, qz, qw] = t.fallQuat, r = t.restPose
+    const turned = Math.abs(qx * r[3] + qy * r[4] + qz * r[5] + qw * r[6]) < 0.9999
+    if (t.restSince < 0 || turned || Math.hypot(x - r[0], y - r[1], z - r[2]) > 1) {
+      r[0] = x; r[1] = y; r[2] = z; r[3] = qx; r[4] = qy; r[5] = qz; r[6] = qw
+      t.restSince = this.simTime
+      return
+    }
+    // Twice a car's height: it may lie on a van. Higher up it still hangs, and the road under it is open.
+    const low = t.fallBox[1] <= (t.stamp?.groundY ?? 0) + CRUISER_ROOF_CELLS * 2
+    if (low && this.simTime - t.restSince >= TRAP_REST_S) this.markTrapSettled(t)
   }
 
   private markTrapSettled(
