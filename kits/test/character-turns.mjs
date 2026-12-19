@@ -30,16 +30,21 @@ const SQUAT = 5, MARCH = 7, SNAP = 18
 // How far both ankles may be left behind the hips on the way out (cm). A steady run has 14, and one that looked to a blind
 // judge like a fall had 36. A walk goes over its shoe slowly: at 28 the same judge still took it over the build before.
 const BEHIND = { walk: 30, run: 20 }
+// A run from rest pushes off the shoe behind while the other goes out ahead: this long after the key, the ankles are this
+// far apart on the way out (seconds, cm). Pushing off the wrong one, the legs pass each other and are some 5 cm apart.
+const PUSHED = 0.133, PARTED = 20
 const angle = (a) => Math.abs(Math.atan2(Math.sin(a), Math.cos(a)))
 const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1]
 
 /** The legs of one drawn frame, in cm: how far apart the ankles are across the hips (less than nothing: crossed), how high
  * the hips are, how far the higher knee is under them, where each toe is in the world, and how far the body has left the
- * foot in front behind it on the way to `yaw`. */
+ * foot in front behind it on the way to `yaw`, and how far apart the ankles are along that way. */
 function legs({ inst, origin }, yaw) {
   const rig = limbRigFor(inst.asset), w = inst.worldMats, m = inst.model, at = (b) => [w[b*16+12], w[b*16+13], w[b*16+14]]
   const [hipL, kneeL, ankleL] = rig.legL.map(at), [hipR, kneeR, ankleR] = rig.legR.map(at), ax = hipL[0] - hipR[0], az = hipL[2] - hipR[2]
+  const along = ([x, , z]) => 10 * ((m[0]*x + m[8]*z) * Math.sin(yaw) - (m[2]*x + m[10]*z) * Math.cos(yaw))
   return {
+    parted: Math.abs(along(ankleL) - along(ankleR)),
     apart: 10 * ((ankleL[0] - ankleR[0]) * ax + (ankleL[2] - ankleR[2]) * az) / Math.hypot(ax, az),
     behind: Math.min(...[ankleL, ankleR].map((ankle) => {
       const dx = ankle[0] - (hipL[0] + hipR[0]) / 2, dz = ankle[2] - (hipL[2] + hipR[2]) / 2
@@ -57,7 +62,7 @@ function turn(options, yaw, at, span, hooks) {
   const poses = []
   const { trace } = replay({ scenario: 'reverse', fps: 60, ...options }, { ...hooks, draw(state) { hooks?.draw?.(state); poses.push(legs(state, yaw)) } })
   const strays = new Map(), before = new Map(), step = 1 / trace.fps
-  const out = { stray: 0, sink: 0, round: Infinity, air: 0, high: 0, off: 0, apart: Infinity, hips: Infinity, knee: Infinity, fast: 0, behind: -Infinity }
+  const out = { stray: 0, sink: 0, round: Infinity, air: 0, high: 0, off: 0, apart: Infinity, hips: Infinity, knee: Infinity, fast: 0, behind: -Infinity, parted: Infinity }
   let off = 0
   trace.frames.forEach((f, i) => {
     if (f.time < at - 0.02) f.shoes.forEach((shoe, k) => before.set(k + '/' + shoe.landed, shoe.strayCm ?? 0))
@@ -73,6 +78,7 @@ function turn(options, yaw, at, span, hooks) {
     out.high = Math.max(out.high, lower)
     if (f.time > at + LANDED && f.time < at + 0.23) out.air = Math.max(out.air, lower)
     out.behind = Math.max(out.behind, pose.behind)
+    if (Math.abs(f.time - at - PUSHED) < step / 2) out.parted = pose.parted
     for (const key of ['apart', 'hips', 'knee']) out[key] = Math.min(out[key], pose[key])
     if (out.round === Infinity && angle(yaw - f.facing) < 0.35) out.round = f.time - at
   })
@@ -122,6 +128,11 @@ for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 
     return turn({ rig, slope, segments: [[0.5, 0], [0.6, strength, yaw]] }, yaw, 0.5, 0.35)
   })))
   const straight = steady(rig, strength, 0.12)
+  if (gait === 'run') {
+    const parted = Math.min(...turns.map((t) => t.parted))
+    console.log(`    the legs ${parted.toFixed(1)} cm apart or more as they push off`)
+    assert.ok(parted > PARTED, `${rig}, off into a run from a standstill: the legs were only ${parted.toFixed(1)} cm apart as they pushed off`)
+  }
   // The first flight of a run is a push-off, which a run at speed says nothing about.
   judge(`${rig}, off into a ${gait} from a standstill`, turns, gait === 'run' ? { ...straight, off: Math.max(straight.off, FLIGHT - FRAME) } : straight)
 }

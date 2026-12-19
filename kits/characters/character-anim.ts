@@ -1284,7 +1284,8 @@ const turnShoe = (x: number, z: number): TurnShoe => ({ x, z, leaving: 0, skidX:
 /** A sharp turn: the shoe that stays in reach while the body brakes, turns and leaves takes the weight, and the stride
  * starts at the frame that has that shoe in its place once the turn is done. Going slowly that is the shoe behind, which
  * the body is about to pass over; at a run, the one in front, which it stops over and pushes off. Setting off into a run,
- * it is the one that carries furthest round, and the other is swung through at once: held too, both would be left behind. */
+ * it is the one that carries furthest round, or of two that both do the one behind, and the other goes out ahead at once:
+ * held too, both would be left behind. */
 function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: number): number {
   const { asset, worldMats: wm } = inst
   const rig = limbRigFor(asset)
@@ -1315,13 +1316,21 @@ function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: nu
     if (lift < PIVOT_STANDS || wm[t+2] < 0 && heels[k] < PIVOT_STRIKES) inst.turnShoes[k] = turnShoe(...spot(t))
     const stretch = Math.hypot(wm[t] + s * over * size, wm[t+2] - c * over * size)
     const short = sprints ? Math.max(0, Math.abs(left) - carriesRound(wm[t], wm[t+2] + over * size, k ? 1 : -1, Math.sign(left))) : 0
-    const cost = 3 * short + 3 * Math.max(0, lift - 0.4) + (stretch > PIVOT_REACH ? 20 : 0) - 0.5 * (s * wm[t] - c * wm[t+2])
+    const cost = 3 * short + 3 * Math.max(0, lift - 0.4) + (stretch > PIVOT_REACH ? 20 : 0) + (sprints ? 0.5 : -0.5) * (s * wm[t] - c * wm[t+2])
     if (cost < least) { least = cost; side = k }
   }
   // With a kerb at both shoes neither can turn where it stands: step off as from any other start.
   if (side < 0) {
     inst.pivotAge = Infinity
     return matchStep(inst, p, clip)
+  }
+  if (sprints) {
+    inst.pivotAge = dt
+    inst.turnShoes[1 - side].leaving = 1e-6
+    // The start of any other run, if that pushes off the same shoe: its other leg is already on the way out.
+    const start = matchStep(inst, p, clip), same = inst.turnToe === (side ? rig.toeR : rig.toeL)
+    inst.turnToe = -1
+    if (same) return start
   }
   const t = (side ? rig.toeR : rig.toeL) * 16 + 12, floor = side ? rig.toeRY : rig.toeLY
   const net = (gone - over) * size, count = GAIT_SAMPLES, duration = asset.clips[clip].duration
@@ -1344,7 +1353,6 @@ function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: nu
     if (cost < best) { best = cost; frame = k }
   }
   inst.pivotAge = dt
-  if (sprints) inst.turnShoes[1 - side].leaving = 1e-6
   return frame * duration / count
 }
 
@@ -1869,7 +1877,8 @@ function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
 }
 
-/** The longest a turn holds shoes to the road (seconds), and how high one is picked up from it (model cells). */
+/** The longest a turn holds shoes to the road (seconds), and how high one is picked up from it, less as the
+ * recording itself takes it over the road (model cells). */
 const PIVOT_SECONDS = 0.45, PIVOT_LIFT = 0.7
 /** The least and the most seconds a shoe takes to step round, and how fast it goes to where the recording has it, in
  * between (model cells a second). */
@@ -1946,7 +1955,7 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
     const beyond = stands ? Math.max(0, sink(x - wm[t], rise, z - wm[t+2]) - PIVOT_DROP) : 0
     const unfit = stands ? Math.max(0, PIVOT_SIDE - own * (c * x + s * z)) + beyond : 0
     const done = stands && (over || round && (swings && inst.pivotAge > 0.12 || z > 0 && lift > PIVOT_FLIES))
-    return { shoe, leg, toe, own, t, h, f, ankle, x, z, rise, long, sink, stands, beyond, unfit, done, dx: 0, dy: 0, dz: 0, heel: 0, axisX: 1, axisZ: 0 }
+    return { shoe, leg, toe, own, t, h, f, ankle, x, z, lift, rise, long, sink, stands, beyond, unfit, done, dx: 0, dy: 0, dz: 0, heel: 0, axisX: 1, axisZ: 0 }
   })
   // One that has done its part still waits for the other to come down from its own step round, or nearly down if it skids.
   legs.forEach(({ shoe, done, unfit }, k) => {
@@ -1981,7 +1990,8 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
     const ch = Math.cos(l.heel), sh = Math.sin(l.heel), back = (flat * ch - ay * sh) / flat - 1
     l.dx = (l.x - wm[t]) * weight + ax * back
     l.dz = (l.z - wm[t+2]) * weight + az * back
-    l.dy = ay * ch + flat * sh - ay + l.rise * weight + PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving)
+    l.dy = ay * ch + flat * sh - ay + l.rise * weight +
+      PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving) * (1 - smoothstep01(l.lift * (1 - weight) / PIVOT_LIFT))
     // The hips come up as the weight comes off a leaving shoe, not at once.
     want = Math.max(want, weight * Math.min(PIVOT_DROP, l.sink(l.dx, l.dy, l.dz)))
   }
