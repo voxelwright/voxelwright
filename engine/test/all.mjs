@@ -329,6 +329,7 @@ let checks = [
   ['motion-lab', 'node', ['../kits/test/motion-lab.mjs'], false],
   ['character-graph', 'node', ['../kits/test/character-graph.mjs'], false, here, { noCore: true }],
   ['character-rise', 'node', ['../kits/test/character-rise.mjs'], false],
+  ['character-fall', 'node', ['../kits/test/character-fall.mjs'], false],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],

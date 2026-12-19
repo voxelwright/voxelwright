@@ -9,6 +9,7 @@ import type {
   ShotWeapon,
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import { drawnWords } from '../../../../../engine/page/ragdoll-bridge.ts'
 
 import { RAGDOLL_KNOCKDOWN_IMPULSE, type RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
 import type { CombatSpellsDeps, LimpEntry } from './combat-spells.ts'
@@ -48,6 +49,7 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     groundUnder,
     raycastFolkBones,
     resolveShotImpact,
+    drawnBody,
     BONE,
     RAGDOLL_MODE,
   } = deps
@@ -91,8 +93,10 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
       at: poseNow ? [poseNow.pelvisPos[0], poseNow.pelvisPos[1], poseNow.pelvisPos[2]] : [p.at[0], p.at[1] + 9, p.at[2]],
     }
     limp.set(seed, entry)
+    // The pose they fall from: the one they were last drawn in, going as they went.
+    const body = drawnBody?.(seed), drawn = body ? drawnWords(body, spawnAt) : undefined
     const failed = () => { if (limp.get(seed)?.token === token && !getRagdolls().poseFor(seed)) limp.delete(seed) }
-    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, ...out && { ko: true, vocal: false }, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
+    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, ...out && { ko: true, vocal: false }, yaw: poseNow?.yaw ?? p.yaw, drawn }).then((done) => {
       if (!done) { failed(); return }
       const cur = limp.get(seed)
       if (cur && getRagdolls().isKnockedOut(seed)) cur.ko = true

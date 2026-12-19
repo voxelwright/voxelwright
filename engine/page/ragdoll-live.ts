@@ -72,6 +72,8 @@ export interface HitOptions {
   suppressBlunt?: boolean
   /** The way they face as they are struck (`Person.yaw`): their ragdoll begins so. */
   yaw?: number
+  /** Their body as it was last drawn (`drawnWords`): their ragdoll begins in that pose, and standing to attention without it. */
+  drawn?: Float32Array
   /** Trigger NPC hit/pain vocal reaction (default `true`, cooldown-throttled per NPC, #861). */
   vocal?: boolean
 }
@@ -416,8 +418,8 @@ export interface RagdollReflexState {
 }
 
 export interface RagdollMoverCallbacks {
-  /** Standing where they stood, facing as they faced (`yaw`, as `Person.yaw`). */
-  ragdollSpawn(feet: Vec3, yaw: number): Reply<number>
+  /** Where they stood, facing as they faced (`yaw`, as `Person.yaw`): in the pose they were last drawn in (`drawn`, `drawnWords`), or standing. */
+  ragdollSpawn(feet: Vec3, yaw: number, drawn?: Float32Array): Reply<number>
   ragdollHit(id: number, bone: BoneId, impulse: Vec3, cutEnergy: number): Reply<boolean>
   /** Optional Wave 2 hook enabling stumbling, blast cover and grabbing in `ragdoll.rs` (#601). */
   ragdollEnableReflexes?(id: number): Reply<boolean>
@@ -549,6 +551,7 @@ export class RagdollLiveController {
     mover: RagdollMoverCallbacks,
     enableReflexes = this.enableSurvivalReflexes,
     yaw = 0,
+    drawn?: Float32Array,
   ): Promise<{ actor: Actor; id: number } | null> {
     const at: Vec3 = [npcPos[0], npcPos[1], npcPos[2]]
     let actor = this.byNpc.get(npcId)
@@ -558,7 +561,7 @@ export class RagdollLiveController {
         npcId,
         from: at,
         ragdollId: 0,
-        spawn: Promise.resolve(mover.ragdollSpawn(at, yaw)),
+        spawn: Promise.resolve(mover.ragdollSpawn(at, yaw, drawn)),
         mover,
         pendingHits: 0,
         reflex: emptyReflexState(),
@@ -622,7 +625,7 @@ export class RagdollLiveController {
   ): Promise<boolean> {
     const at: Vec3 = [...npcPos], push: Vec3 = [...impulse]
     const wantReflexes = (opts?.enableReflexes ?? this.enableSurvivalReflexes) && !opts?.ko
-    const resolved = await this.ensureActor(npcId, at, mover, wantReflexes, opts?.yaw)
+    const resolved = await this.ensureActor(npcId, at, mover, wantReflexes, opts?.yaw, opts?.drawn)
     if (!resolved) return false
     const { actor, id } = resolved
     const target = typeof boneOrRadius === 'number' ? { bone: boneOrRadius } : boneOrRadius

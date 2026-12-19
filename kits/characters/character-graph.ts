@@ -17,6 +17,8 @@ export const CLIP_BLEND_SECONDS = 0.16
 export const COMBAT_BLEND_SECONDS = 0.08
 /** Blend (seconds) from the animated pose into the ragdoll's when a person is hit (#1059). */
 export const RAGDOLL_IN_SECONDS = 0.1
+/** The same out of a car's seat, a metre and a half from where the ragdoll starts beside the door: they are seen to go out by it (#1405). */
+export const JUMP_OUT_SECONDS = 0.2
 /** Blend (seconds) from the ragdoll's last pose back into animation once the ragdoll lets go (#1059). */
 export const RAGDOLL_OUT_SECONDS = 0.35
 /** Seconds off the ground before the jump clip takes the body: running down a stepped slope leaves the feet for a frame or two. */

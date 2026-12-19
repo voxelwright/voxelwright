@@ -23,6 +23,7 @@ import {
   cacheSupportSkin,
   createAnimInstance,
   crowdVariety,
+  drawnBodyOf,
   hasGroundChangedForLod,
   hasPendingTeleport,
   stepCharacterAnim,
@@ -2139,6 +2140,10 @@ export function createCharacterRenderer(
         lastPlayerTime = pose.activeTime
       }
       return 'skinned'
+    },
+    drawnBody(seed) {
+      const inst = animInstances.get(seed)
+      return inst && inst.seenFrame >= frameNo - 1 ? drawnBodyOf(inst) : null
     },
     prepare(to, view, temporal) {
       if (!gpu || queued.length === 0) return false

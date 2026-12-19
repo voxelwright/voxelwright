@@ -528,10 +528,22 @@ impl Bodies {
 
     /// Spawns an upright standing 13-bone active ragdoll at `feet_pos` facing `yaw`. Returns its non-zero ID.
     pub fn ragdoll_spawn(&mut self, feet_pos: [f32; 3], yaw: f32) -> u32 {
-        let id = self.next_ragdoll;
-        self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
         self.aim(feet_pos.map(|v| v.floor() as i32));
         let ragdoll = crate::ragdoll::Ragdoll::standing(self.origin.heard(feet_pos), yaw);
+        self.take_in(ragdoll)
+    }
+
+    /// As `ragdoll_spawn`, from the pose they were last drawn in (#1405).
+    pub fn ragdoll_spawn_drawn(&mut self, feet_pos: [f32; 3], yaw: f32, drawn: crate::ragdoll::Drawn) -> u32 {
+        self.aim(feet_pos.map(|v| v.floor() as i32));
+        let drawn = crate::ragdoll::Drawn { hips: self.origin.heard(drawn.hips), ..drawn };
+        let ragdoll = crate::ragdoll::Ragdoll::as_drawn(self.origin.heard(feet_pos), yaw, &drawn);
+        self.take_in(ragdoll)
+    }
+
+    fn take_in(&mut self, ragdoll: crate::ragdoll::Ragdoll) -> u32 {
+        let id = self.next_ragdoll;
+        self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
         self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
         id
     }
@@ -590,10 +602,7 @@ impl Bodies {
                 }
             }
         }
-        let id = self.next_ragdoll;
-        self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
-        self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
-        id
+        self.take_in(ragdoll)
     }
 
     /// Takes ragdoll `id` out of the world, and whatever was cut off it. Returns whether there was one. What lay on it or

@@ -5,6 +5,8 @@ use super::math::*;
 use super::skeleton::*;
 use super::reflex::{ReflexConfig, ReflexState};
 use super::sim::Ragdoll;
+use super::sever::SELF_COLLIDE_PAIRS;
+use super::solver::{solve_ball_socket, solve_capsule_pair_pos, solve_joint_limit};
 
 /// How far into the dive someone bailing out is pitched as they leave (radians), and how fast they go on over (radians a second).
 const BAIL_LEAN: f32 = 1.0;
@@ -15,6 +17,23 @@ const BAIL_TUCKED: f32 = 0.6;
 const BAIL_TONE: f32 = 0.22;
 /// How long they lie still before they get up (seconds): they meant to do this.
 const BAIL_STAND_UP_DELAY: f32 = 0.15;
+/// A limb bent less than about this (the sine of it) is as good as straight: which way it bends says little of how it is rolled.
+const STRAIGHT: f32 = 0.1;
+/// How often a drawn pose is gone over, at most, before it is taken as one this body can hold, and how little a bone then
+/// still turns in a pass (radians).
+const FIT_PASSES: usize = 96;
+const FIT_SETTLED: f32 = 4e-4;
+
+/// Someone as they were last drawn (#1405): what a fall begins from.
+#[derive(Clone, Copy, Debug)]
+pub struct Drawn {
+    /// Where the joint of their hips was (cells).
+    pub hips: Vec3,
+    /// How they went (cells a second).
+    pub vel: Vec3,
+    /// How each bone was turned in the world.
+    pub turns: [Quat; BONE_COUNT],
+}
 
 impl Ragdoll {
     /// with nominal `people.ts` proportions (`tall = 1.0, broad = 1.0`, standing height ~18.1 cells).
@@ -355,11 +374,10 @@ impl Ragdoll {
         pelvis.rot = q_norm(q_mul(dive, leaving[BoneId::Pelvis.index()]));
         // (A joint's child comes after its parent.)
         for j in &r.joints {
-            let (parent, child) = (r.bones[j.parent.index()], j.child.index());
-            let b = &mut r.bones[child];
-            b.rot = q_norm(q_mul(parent.rot, leaving[child]));
-            b.pos = v_sub(parent.world_point(j.parent_anchor), q_rotate(b.rot, j.child_anchor));
+            let (parent, child) = (r.bones[j.parent.index()].rot, j.child.index());
+            r.bones[child].rot = q_norm(q_mul(parent, leaving[child]));
         }
+        r.join_up();
         let all = r.active_mass();
         let middle = r.bones.iter().fold([0.0; 3], |m, b| v_add(m, v_scale(b.pos, b.mass / all)));
         let over = v_scale(across, -BAIL_SPIN);
@@ -379,6 +397,86 @@ impl Ragdoll {
         r.reflexes.stand_up_delay = BAIL_STAND_UP_DELAY;
         r.set_mode(RagdollMode::FullRagdoll);
         r
+    }
+
+    /// Someone struck while they were drawn as `drawn` (#1405), standing on `feet_pos` and facing `yaw`: in that pose, as
+    /// near as these joints can hold it, and going as they went. It is also the pose they try to keep, all but limp, so
+    /// no two who are knocked down fall or lie alike. `standing` had everyone fall from attention.
+    pub fn as_drawn(feet_pos: Vec3, yaw: f32, drawn: &Drawn) -> Self {
+        let mut r = Self::standing(feet_pos, yaw);
+        for (b, turn) in r.bones.iter_mut().zip(drawn.turns) {
+            b.rot = q_norm(turn);
+        }
+        r.roll_limbs();
+        r.join_up();
+        r.hold_pose();
+        // (The joint of the hips is 0.45 cells under the middle of the pelvis: `hip_y` in `standing_scaled`.)
+        let pelvis = &mut r.bones[BoneId::Pelvis.index()];
+        pelvis.pos = v_add(drawn.hips, q_rotate(pelvis.rot, [0.0, 0.45, 0.0]));
+        r.join_up();
+        // These limbs are not quite as long as the drawn ones. Whatever is in the ground by that comes up out of it.
+        let sunk = (feet_pos[1] + 0.05 - r.aabb().0[1]).max(0.0);
+        let vel = v_clamp_len(drawn.vel, MAX_LIN_VEL);
+        for b in &mut r.bones {
+            b.pos[1] += sunk;
+            b.vel = vel;
+        }
+        r.set_target_world_pose(&r.bones.map(|b| b.rot));
+        r.pelvis_anchor_pos = r.bones[BoneId::Pelvis.index()].pos;
+        r
+    }
+
+    /// Puts each bone where the one before it has it, from the pelvis outward. (A joint's child comes after its parent.)
+    fn join_up(&mut self) {
+        for j in &self.joints {
+            let at = self.bones[j.parent.index()].world_point(j.parent_anchor);
+            let b = &mut self.bones[j.child.index()];
+            b.pos = v_sub(at, q_rotate(b.rot, j.child_anchor));
+        }
+    }
+
+    /// Rolls each upper limb about its length until its hinge lies across the bend that was drawn, so that both its halves
+    /// go on pointing as they did. A recorded elbow folds up to 48 degrees off the one axis it has here.
+    fn roll_limbs(&mut self) {
+        for j in self.joints {
+            let JointLimit::Hinge { axis, perp, min_angle, max_angle } = j.limit else { continue };
+            let (p, c) = (j.parent.index(), j.child.index());
+            // (An ankle's own forward is square to the shin: there is no roll of the shin to find it by.)
+            if v_dot(perp, self.bones[p].axis).abs() < 0.9 {
+                continue;
+            }
+            let (upper, lower) = (q_rotate(self.bones[p].rot, perp), q_rotate(self.bones[c].rot, perp));
+            let across = q_rotate(self.bones[p].rot, axis);
+            let bend = v_cross(upper, lower);
+            let bend = v_add(bend, v_scale(across, STRAIGHT - v_dot(bend, across).min(0.0)));
+            let hinge = v_unit_or(bend, across);
+            let roll = crate::math::fast_atan2(v_dot(v_cross(across, hinge), upper), v_dot(across, hinge));
+            let rot = q_norm(q_mul(q_from_axis_angle(upper, roll), self.bones[p].rot));
+            let angle = crate::math::fast_atan2(v_dot(v_cross(upper, lower), hinge), v_dot(upper, lower)).clamp(min_angle, max_angle);
+            self.bones[p].rot = rot;
+            self.bones[c].rot = q_norm(q_mul(q_from_axis_angle(hinge, angle), rot));
+        }
+    }
+
+    /// Moves the bones until every joint is within what it allows and no limb is inside another (a phone held to the chest
+    /// has the forearms in it: these limbs are thicker than the drawn ones). Left to the solver, both were put right in
+    /// the first step, and there the change of place became speed: it threw an arm about at 33 cells a second.
+    fn hold_pose(&mut self) {
+        for _ in 0..FIT_PASSES {
+            let was = self.bones.each_ref().map(|b| b.rot);
+            for &(a, b) in &SELF_COLLIDE_PAIRS {
+                let (a, b) = split_two_mut(&mut self.bones, a, b);
+                solve_capsule_pair_pos(a, b);
+            }
+            for j in &self.joints {
+                let (a, b) = split_two_mut(&mut self.bones, j.parent.index(), j.child.index());
+                solve_joint_limit(a, b, &j.limit);
+                solve_ball_socket(a, b, j.parent_anchor, j.child_anchor);
+            }
+            if self.bones.iter().zip(was).all(|(b, q)| q_angle_between(b.rot, q) < FIT_SETTLED) {
+                break;
+            }
+        }
     }
 
     /// Standing pelvis COM height above feet for this ragdoll's `tall` scale.

@@ -10,7 +10,7 @@
 //
 // Pure TypeScript with no GPU imports, so `engine/test/character-skin.mjs` runs it in Node on every shipped pack.
 import type { CharacterAsset } from '../../engine/page/character-format.ts'
-import { BONE, type RagdollRenderPose } from '../../engine/page/ragdoll-bridge.ts'
+import { BONE, BONE_COUNT, type DrawnBody, type RagdollRenderPose } from '../../engine/page/ragdoll-bridge.ts'
 
 /** A rig's driven bones, in the character's evaluation order (parents before children). */
 export interface RagdollRig {
@@ -347,6 +347,42 @@ export function applyRagdollPose(
     qmul(pq, po, localR, i * 4, worldQ, i * 4)
     qnorm(worldQ, i * 4)
     worldS[i] = ps * localS[i * 3]
+  }
+}
+
+const OFF_Q = new Float64Array(4)
+
+/**
+ * The other way round from `applyRagdollPose`: how the ragdoll's segments lie in the skeleton drawn by `world` (each
+ * node's column-major matrix in model space, `rootNorm` included) and placed by `model` at `anchor`.
+ */
+export function segmentsOf(
+  asset: CharacterAsset,
+  rig: RagdollRig,
+  world: ArrayLike<number>,
+  model: ArrayLike<number>,
+  anchor: readonly [number, number, number],
+): Omit<DrawnBody, 'goes'> {
+  const turns = new Float32Array(BONE_COUNT * 4)
+  decomposeSimilarity(model, 0, MODEL_Q, 0)
+  for (let e = 0; e < rig.node.length; e++) {
+    // (The spine's lower bones and the neck lie between two segments. Each segment has one bone of its own.)
+    if (rig.segB[e] >= 0) continue
+    decomposeSimilarity(world, rig.node[e] * 16, SEG_Q, 0)
+    OFF_Q[0] = -rig.offset[e * 4]; OFF_Q[1] = -rig.offset[e * 4 + 1]; OFF_Q[2] = -rig.offset[e * 4 + 2]; OFF_Q[3] = rig.offset[e * 4 + 3]
+    qmul(MODEL_Q, 0, SEG_Q, 0, TARGET_Q, 0)
+    qmul(TARGET_Q, 0, OFF_Q, 0, turns, rig.segA[e] * 4)
+    qnorm(turns, rig.segA[e] * 4)
+  }
+  const h = rig.hips * 16 + 12, x = world[h], y = world[h + 1], z = world[h + 2], m = model
+  return {
+    hips: [
+      anchor[0] + m[12] + m[0] * x + m[4] * y + m[8] * z,
+      anchor[1] + m[13] + m[1] * x + m[5] * y + m[9] * z,
+      anchor[2] + m[14] + m[2] * x + m[6] * y + m[10] * z,
+    ],
+    stood: [anchor[0] + m[12], anchor[1] + m[13], anchor[2] + m[14]],
+    turns,
   }
 }
 

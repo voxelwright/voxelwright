@@ -35,7 +35,8 @@ const out = outIdx !== -1 ? resolve(process.cwd(), args[outIdx + 1]) : join(engi
 const featureTag = browser ? 'browser' : 'full'
 const cargoFeatureArgs = browser ? ['--no-default-features'] : []
 const targetDir = browser ? join(core, 'target', 'browser') : join(core, 'target')
-const cargoTargetDirArgs = browser ? ['--target-dir', targetDir] : []
+// Named every time: with CARGO_TARGET_DIR set, cargo built somewhere else and the old core from here was copied as the new one.
+const cargoTargetDirArgs = ['--target-dir', targetDir]
 const built = join(targetDir, 'wasm32-unknown-unknown', profile, 'village_core.wasm')
 const cache = join(homedir(), '.village', 'engine', 'core-cache')
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: core, encoding: 'utf8' }).trim()
@@ -137,7 +138,7 @@ if (kept && existsSync(kept)) {
     place(keptBrotli, wasm)
     console.log(`core: kept brotli build ${k.slice(0, 12)}`)
   } else {
-    execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', ...remap()], { cwd: crate, stdio: 'inherit' })
+    execFileSync('cargo', ['build', '--release', '--locked', '--target', 'wasm32-unknown-unknown', '--target-dir', join(crate, 'target'), ...remap()], { cwd: crate, stdio: 'inherit' })
     const source = join(crate, 'target', 'wasm32-unknown-unknown', 'release', 'village_brotli.wasm')
     place(source, wasm)
     if (keptBrotli) { mkdirSync(cache, { recursive: true }); place(source, keptBrotli) }

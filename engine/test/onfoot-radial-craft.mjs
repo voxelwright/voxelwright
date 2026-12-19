@@ -295,6 +295,7 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   assert.ok(hide, 'a hide rule')
   for (const c of ['.first', '.map-open', '.scoped', '.in-interior']) assert.ok(hide[1].includes(c), c)
   assert.ok(hide[2].includes('.time-stop-pill'))
+  assert.ok(hide[2].includes('[data-panel="free-roam"]:not([hidden])'), 'steps aside for free-roam dare banner (#1479)')
   assert.match(mapSrc, /const toastText = toast\.appendChild\(document\.createTextNode\(''\)\)/, 'written into a kept text node (#974)')
   assert.match(mapSrc, /seen === hoodSeen && seen !== toastHood/, 'a new neighbourhood counts once two looks agree')
   // (Its expiry is its own timer: the header's update stops while the map is docked in the car's screen or hidden, and a
