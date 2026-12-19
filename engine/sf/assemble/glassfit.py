@@ -97,17 +97,25 @@ def fit(mesh, glass, tex, length_mm, surfaces):
     M = tex[y, x].astype(np.float32) / 32767.5 - 1
     high = unit(M[:, :1]*T + M[:, 1:2]*B + M[:, 2:]*N)
     facing = N @ DIRECTIONS.T
-    # Forward-pitched windshields (nx > 0.18) whose upper rim curves toward the roof still
-    # belong to the front windshield pane (direction 0), not the flat sunroof bucket
-    # (direction 4, [0, 1, 0]). Splitting one curved windshield across two quadratic fits
-    # leaves a sharp reflection step across the glass, while flat sunroofs (|nx| <= 0.18)
-    # and rearward-sloping panoramic roofs (nx < 0) stay in bucket 4.
-    facing[(N[:, 0] > 0.18) & (facing[:, 0] > .72), 4] = -1.0
-    label = facing.argmax(1)
+    raw_label = facing.argmax(1)
+    # On +x-nose cars, forward-pitched windshields (nx > 0.18) whose upper rim curves toward the
+    # roof can cross the 18.4 deg bisector into the flat sunroof bucket (direction 4, [0, 1, 0]),
+    # leaving a sharp reflection step across the windshield. Try merging those forward-pitched
+    # texels into direction 0, and fall back to raw_label if the merged group fails pane() (for
+    # example when a separate forward-pitched domed roof sits behind the header).
+    merged_facing = facing.copy()
+    merged_facing[(N[:, 0] > 0.18) & (facing[:, 0] > .72), 4] = -1.0
+    label = merged_facing.argmax(1)
+    cached_front = None
+    if (label != raw_label).any():
+        merged_front = np.flatnonzero((label == 0) & (facing[:, 0] > .72))
+        cached_front = pane(P[merged_front], high[merged_front], mm, direction=DIRECTIONS[0])
+        if cached_front is None:
+            label = raw_label
     updated = 0
     for i in range(len(DIRECTIONS)):
         group = np.flatnonzero((label == i) & (facing[:, i] > .72))
-        target = pane(P[group], high[group], mm, direction=DIRECTIONS[i])
+        target = cached_front if (i == 0 and cached_front is not None) else pane(P[group], high[group], mm, direction=DIRECTIONS[i])
         if target is None:
             continue
         indices, smooth, field = target

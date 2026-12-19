@@ -1006,90 +1006,95 @@ def glassfit_outlier_trim(bad):
 
 def glassfit_pitched_windshield(bad):
     """Regression (#1970): the flat sunroof bucket ([0, 1, 0]) must not steal the upper rim of
-    a forward-pitched windshield (nx > 0.18), while flat/rearward panoramic roofs stay in bucket 4."""
+    a forward-pitched windshield (nx > 0.18), while flat/rearward panoramic roofs stay in bucket 4
+    and a separate forward-pitched domed roof behind a header falls back cleanly without killing
+    the windshield fit."""
     import glassfit
-    # Build two separate glass quads in UV space:
-    # Left half (u in 0.05..0.45): curved forward-pitched windshield whose slope curves from nx=0.52
-    # at the bottom to nx=0.22 at the top (crossing the 18.4 deg bisector nx=0.316 with [0,1,0]).
-    # Right half (u in 0.55..0.95): gently rearward-sloping panoramic roof (nx=-0.21, ny=0.978).
     nx_grid, ny_grid = 20, 20
-    pos_list, nrm_list, uv_list, idx_list = [], [], [], []
 
-    def add_patch(u0, u1, v0, v1, fn):
-        base = len(pos_list)
-        for j in range(ny_grid + 1):
-            tv = j / ny_grid
-            for i in range(nx_grid + 1):
-                tu = i / nx_grid
-                p, n = fn(tu, tv)
-                n = n / np.linalg.norm(n)
-                pos_list.append(p)
-                nrm_list.append(n)
-                uv_list.append((u0 + tu * (u1 - u0), v0 + tv * (v1 - v0)))
-        for j in range(ny_grid):
-            for i in range(nx_grid):
-                k = base + j * (nx_grid + 1) + i
-                idx_list.extend([[k, k + 1, k + nx_grid + 2], [k, k + nx_grid + 2, k + nx_grid + 1]])
+    def run_case(ws_fn, roof_fn):
+        pos_list, nrm_list, uv_list, idx_list = [], [], [], []
+        def add_patch(u0, u1, v0, v1, fn):
+            base = len(pos_list)
+            for j in range(ny_grid + 1):
+                tv = j / ny_grid
+                for i in range(nx_grid + 1):
+                    tu = i / nx_grid
+                    p, n = fn(tu, tv)
+                    n = n / np.linalg.norm(n)
+                    pos_list.append(p); nrm_list.append(n)
+                    uv_list.append((u0 + tu * (u1 - u0), v0 + tv * (v1 - v0)))
+            for j in range(ny_grid):
+                for i in range(nx_grid):
+                    k = base + j * (nx_grid + 1) + i
+                    idx_list.extend([[k, k + 1, k + nx_grid + 2], [k, k + nx_grid + 2, k + nx_grid + 1]])
+        add_patch(0.05, 0.45, 0.10, 0.90, ws_fn)
+        add_patch(0.55, 0.95, 0.10, 0.90, roof_fn)
+        # Anchor triangles spanning x in [-2.3, 2.3] so ptp(pos[:, 0]) == 4.6 m
+        for xa, uu in ((-2.3, 0.005), (2.3, 0.995)):
+            b = len(pos_list)
+            pos_list.extend([[xa, 0.0, 0.0], [xa, 0.01, 0.0], [xa, 0.0, 0.01]])
+            nrm_list.extend([[0.0, 1.0, 0.0]] * 3)
+            uv_list.extend([(uu, 0.005), (uu, 0.008), (uu + 0.002, 0.005)])
+            idx_list.append([b, b + 1, b + 2])
+        mesh = dict(
+            pos=np.asarray(pos_list, np.float32), nrm=np.asarray(nrm_list, np.float32),
+            uv=np.asarray(uv_list, np.float32), idx=np.asarray(idx_list, np.int32),
+        )
+        W = 128
+        glass = np.zeros((W, W), np.uint8)
+        glass[int(0.12 * W):int(0.88 * W), int(0.07 * W):int(0.43 * W)] = 255
+        glass[int(0.12 * W):int(0.88 * W), int(0.57 * W):int(0.93 * W)] = 255
+        tex = np.zeros((W, W, 3), np.uint16)
+        tex[..., 0] = 32768; tex[..., 1] = 32768; tex[..., 2] = 65535
+        surfaces = []
+        updated = glassfit.fit(mesh, glass, tex, 4600.0, surfaces)
+        return surfaces, updated
 
-    # Curved windshield: shallow parabolic arch in (x, y) over z in [-0.55, 0.55], length ~1.0 m -> mm=4600/4.6
-    # Wait: glassfit computes mm = length_mm / ptp(pos[:, 0]), so add 2 invisible body corner verts spanning x in [-2.3, 2.3].
-    def ws_fn(tu, tv):
-        z = (tu - 0.5) * 1.1
-        # x goes from 1.2 (foot, tv=0) to 0.4 (top, tv=1); slope dy/dx = 0.55 at foot, 0.22 at top
-        s = tv  # 0 at foot, 1 at top
-        x = 1.2 - 0.8 * s
-        # y(s) such that dy/ds = 0.8 * (0.55 - 0.33 * s) => normal ~ (dy/ds, 0.8, 0) => nx ~ 0.56..0.22
-        y = 0.72 + 0.8 * (0.55 * s - 0.165 * s * s)
-        dy_ds = 0.8 * (0.55 - 0.33 * s)
-        return np.array([x, y, z], dtype=np.float32), np.array([dy_ds, 0.8, 0.0], dtype=np.float32)
+    # Case 1: curved forward-pitched windshield (nx ~0.48 at foot to ~0.22 at top, crossing the
+    # 18.4 deg bisector nx=0.316) + rearward-sloping panoramic roof (nx=-0.21).
+    def ws_curved(tu, tv):
+        z = (tu - 0.5) * 1.1; x = 1.2 - 0.8 * tv
+        y = 0.72 + 0.8 * (0.55 * tv - 0.165 * tv * tv)
+        dy_ds = 0.8 * (0.55 - 0.33 * tv)
+        return np.array([x, y, z], np.float32), np.array([dy_ds, 0.8, 0.0], np.float32)
 
-    def roof_fn(tu, tv):
-        z = (tu - 0.5) * 0.9
-        x = 0.1 - 0.8 * tv  # behind windshield
-        y = 1.18 - 0.215 * (0.1 - x)  # rearward slope nx=-0.21, ny=0.978
-        return np.array([x, y, z], dtype=np.float32), np.array([-0.21, 0.978, 0.0], dtype=np.float32)
+    def roof_rearward(tu, tv):
+        z = (tu - 0.5) * 0.9; x = 0.1 - 0.8 * tv
+        y = 1.18 - 0.215 * (0.1 - x)
+        return np.array([x, y, z], np.float32), np.array([-0.21, 0.978, 0.0], np.float32)
 
-    add_patch(0.05, 0.45, 0.10, 0.90, ws_fn)
-    add_patch(0.55, 0.95, 0.10, 0.90, roof_fn)
-    # Add two tiny non-glass anchor triangles at x=-2.3 and x=2.3 so ptp(pos[:, 0]) == 4.6 m
-    for xa, uu in ((-2.3, 0.005), (2.3, 0.995)):
-        b = len(pos_list)
-        pos_list.extend([[xa, 0.0, 0.0], [xa, 0.01, 0.0], [xa, 0.0, 0.01]])
-        nrm_list.extend([[0.0, 1.0, 0.0]] * 3)
-        uv_list.extend([(uu, 0.005), (uu, 0.008), (uu + 0.002, 0.005)])
-        idx_list.append([b, b + 1, b + 2])
+    surfs1, upd1 = run_case(ws_curved, roof_rearward)
+    roof1 = [s for s in surfs1 if abs(s['direction'][0]) < 0.1 and s['direction'][1] > 0.95]
+    front1 = [s for s in surfs1 if s['direction'][0] > 0.4 and s['direction'][1] > 0.6]
+    if not front1 or not roof1:
+        bad.append(f'glassfit pitched windshield: expected front and roof surfaces, got {len(surfs1)}')
+        return
+    if roof1[0]['origin'][0] > 0.0 or front1[0]['origin'][0] > 0.90:
+        bad.append(f'glassfit pitched windshield: windshield split (front_x={front1[0]["origin"][0]:.3f}, roof_x={roof1[0]["origin"][0]:.3f})')
+        return
 
-    mesh = dict(
-        pos=np.asarray(pos_list, np.float32),
-        nrm=np.asarray(nrm_list, np.float32),
-        uv=np.asarray(uv_list, np.float32),
-        idx=np.asarray(idx_list, np.int32),
-    )
-    W = 128
-    glass = np.zeros((W, W), np.uint8)
-    glass[int(0.12 * W):int(0.88 * W), int(0.07 * W):int(0.43 * W)] = 255
-    glass[int(0.12 * W):int(0.88 * W), int(0.57 * W):int(0.93 * W)] = 255
-    # Start with flat tangent-space normal map (0.5, 0.5, 1.0)
-    tex = np.zeros((W, W, 3), np.uint16)
-    tex[..., 0] = 32768; tex[..., 1] = 32768; tex[..., 2] = 65535
-    surfaces = []
-    updated = glassfit.fit(mesh, glass, tex, 4600.0, surfaces)
-    dirs = [np.asarray(s['direction']) for s in surfaces]
-    has_front = any(d[0] > 0.4 and d[1] > 0.6 for d in dirs)
-    has_roof = any(abs(d[0]) < 0.1 and d[1] > 0.95 for d in dirs)
-    # Check that upper windshield texels (tv=0.75..0.90, nx=0.22..0.30) were NOT stolen by the roof fit:
-    # If bucket 4 stole the upper windshield, its surface origin_x would be pulled toward +0.5 or two fits
-    # would fight across the windshield. With the fix, roof surface origin_x stays over the roof (< 0.0).
-    roof_surfs = [s for s in surfaces if abs(s['direction'][0]) < 0.1 and s['direction'][1] > 0.95]
-    front_surfs = [s for s in surfaces if s['direction'][0] > 0.4 and s['direction'][1] > 0.6]
-    if not has_front or not has_roof:
-        bad.append(f'glassfit pitched windshield: expected both front and roof surfaces, got {len(surfaces)} (front={has_front}, roof={has_roof})')
-    elif roof_surfs[0]['origin'][0] > 0.0:
-        bad.append(f'glassfit pitched windshield: roof bucket [0,1,0] stole upper windshield (roof origin_x={roof_surfs[0]["origin"][0]:.3f})')
-    elif front_surfs[0]['origin'][0] > 0.90:
-        bad.append(f'glassfit pitched windshield: front windshield fit lost its upper rim (front origin_x={front_surfs[0]["origin"][0]:.3f})')
+    # Case 2: separate windshield + separate forward-pitched domed roof behind a header (front edge
+    # slope nx=0.25..0.32). Merging them fails pane(), so fallback must preserve BOTH surfaces.
+    def ws_steep(tu, tv):
+        z = (tu - 0.5) * 1.1; x = 1.2 - 0.6 * tv
+        y = 0.72 + 0.6 * 0.75 * tv
+        return np.array([x, y, z], np.float32), np.array([0.6, 0.8, 0.0], np.float32)
+
+    def roof_domed_fwd(tu, tv):
+        z = (tu - 0.5) * 0.9; x = 0.15 - 0.9 * tv  # behind a 0.45 m header
+        # Gently domed roof whose front edge pitches forward at nx ~0.28 and rear slopes back at nx ~-0.12
+        slope = 0.28 - 0.40 * tv
+        y = 1.28 + 0.9 * (0.28 * tv - 0.20 * tv * tv)
+        return np.array([x, y, z], np.float32), np.array([slope, 1.0, 0.0], np.float32)
+
+    surfs2, upd2 = run_case(ws_steep, roof_domed_fwd)
+    roof2 = [s for s in surfs2 if abs(s['direction'][0]) < 0.1 and s['direction'][1] > 0.95]
+    front2 = [s for s in surfs2 if s['direction'][0] > 0.4 and s['direction'][1] > 0.6]
+    if not front2 or not roof2 or upd2 < 7000:
+        bad.append(f'glassfit domed roof fallback: expected both windshield and domed roof preserved, got front={bool(front2)} roof={bool(roof2)} upd={upd2}')
     else:
-        print(f'  ok   glassfit pitched windshield: curved windshield (nx 0.56..0.22) united in dir 0 (x={front_surfs[0]["origin"][0]:.2f}), rearward roof kept in dir 4 (x={roof_surfs[0]["origin"][0]:.2f}), {updated} texels')
+        print(f'  ok   glassfit pitched windshield: curved ws (nx 0.48..0.22) united in dir 0 (x={front1[0]["origin"][0]:.2f}), rearward roof in dir 4 (x={roof1[0]["origin"][0]:.2f}); separate forward-domed roof falls back cleanly ({upd2} texels)')
 
 
 def tapered_door_card(bad):
