@@ -20,7 +20,7 @@ const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 /** A car at `speed` cells/s along +x, and a core that answers with `answers` in turn (ids, 0 for no room). */
-const jumper = (answers, { speed = 278 } = {}) => {
+const jumper = (answers, { speed = 278, ground = () => 33 } = {}) => {
   const is = { asks: [], adopted: [], forgot: 0, removed: [], hurt: [], pose: null, at: [100, 48, 200] }
   const thing = { id: 40, doorFL: 0, doorFR: 0 }
   const size = [46, 15, 20]
@@ -35,7 +35,7 @@ const jumper = (answers, { speed = 278 } = {}) => {
     poseFor: () => is.pose,
   }
   const bail = createCarBailout({
-    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground: () => 33,
+    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground,
     throwOut: async (b) => { is.asks.push(b); return answers.shift() ?? 0 },
     hurt: (hit) => is.hurt.push(hit),
   })
@@ -127,16 +127,39 @@ const jumper = (answers, { speed = 278 } = {}) => {
   ok('face down or on their back they get up from where they lie, and can walk within two seconds')
 }
 {
-  const { is, thing, target, bail, ready } = jumper([0, 7])
+  const { is, thing, target, bail, lie } = jumper([0, 7])
   bail.start(thing, target)
-  assert.equal((await ready()).said, 'go')
-  assert.ok(is.asks[0].push[2] * is.asks[1].push[2] < 0 && Math.abs(thing.doorFR) > 0.5 && thing.doorFL === 0, 'something against the driver’s door: the other one')
+  let was = [0, 0], most = 0, said = 'wait'
+  for (let frames = 0; said === 'wait' && frames < 120; frames++) {
+    tick(); said = bail.step(); await flush()
+    if (is.adopted.length && !is.pose) lie([...is.at])
+    const now = [thing.doorFL, thing.doorFR]
+    most = Math.max(most, ...now.map((v, k) => Math.abs(v - was[k]))); was = now
+  }
+  assert.equal(said, 'go')
+  assert.ok(is.asks[0].push[2] * is.asks[1].push[2] < 0 && Math.abs(thing.doorFR) > 0.5 && thing.doorFL < 0.5, 'something against the driver’s door: the other one')
+  assert.ok(most < 0.25, `the one swings to as the other opens, and neither from one frame to the next (${most.toFixed(2)} rad)`)
+  bail.out()
+  for (let i = 0; i < 90; i++) { tick(); bail.frame(1 / 60) }
+  assert.deepEqual([thing.doorFL, thing.doorFR], [0, 0], 'and both are shut behind them')
   const none = jumper([0, 0])
   none.bail.start(none.thing, none.target)
   assert.equal((await none.ready()).said, 'no')
   for (let i = 0; i < 60; i++) { tick(); assert.equal(none.bail.step(), 'no') }
   assert.deepEqual([none.thing.doorFL, none.thing.doorFR, none.is.adopted.length], [0, 0, 0], 'no room on either side: nobody goes, and the door is pulled to')
   ok('a blocked door sends them out by the other, and two keep them in')
+}
+{
+  // Ground that rises on the driver's side, by a kerb's height and by half a metre, and a wall there.
+  const feet = async (rises) => {
+    const j = jumper([7], { ground: (_x, _y, z) => z < 195 ? 40.5 + rises : 33 })
+    j.bail.start(j.thing, j.target); await j.ready()
+    return j.is.asks[0].off[1] + j.is.at[1]
+  }
+  const level = await feet(-7.5), kerb = await feet(2), bank = await feet(5), wall = await feet(20)
+  assert.ok(kerb > 42.5 && kerb < 43.5 && bank > 45.5 && bank < 46.5, `they leave from on top of it (${level}, ${kerb}, ${bank})`)
+  assert.equal(wall, level, 'and not from the top of a wall')
+  ok('on a hill across the road they leave by the driver’s door too')
 }
 {
   // The game puts the car elsewhere, or takes them out, while the core still has the question.

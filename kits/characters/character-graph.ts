@@ -33,6 +33,8 @@ export const LANDING_RUN_BEAT = 0.22
 export const HEAVY_STRUCK_FORCE = 55
 /** Blend duration (seconds) when recovering out of a mid-clip heavy hit stagger back into idle/locomotion. */
 const STRUCK_EXIT_BLEND = 0.28
+/** Blend (seconds) out of a brace that is cut short by walking on. */
+const STARTLE_EXIT_BLEND = 0.35
 /** Blend (seconds) out of a rise off the ground, let go with the knees still bent: any shorter and a runner springs upright. */
 const RISE_EXIT_BLEND = 0.35
 
@@ -148,7 +150,7 @@ export interface LocoState {
   landingDur?: number
   /** Remaining seconds of sprinting touchdown upper-body brace + pelvis compression (keeps running legs unskated). */
   runLandingRem?: number
-  /** Continuous time (seconds) spent with `p.flinch > 0.28`, preventing one-shot `Startle` from freezing on its final frame. */
+  /** Seconds since the flinch began, to the end of the one-shot `Startle`: its recovery plays on after the fright is over. */
   startleElapsed?: number
   /** Monotonic sequence counter for repeat heavy hits when callers do not supply `struck.seq`. */
   struckSeq?: number
@@ -506,7 +508,7 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
   // Only apply the short stop blend when already in locomotion; exiting a mid-clip heavy stagger uses a fuller recovery glide.
-  const recovery = loco?.state === 'struck' ? STRUCK_EXIT_BLEND : loco?.state === 'getUp' ? RISE_EXIT_BLEND : 0
+  const recovery = loco?.state === 'struck' ? STRUCK_EXIT_BLEND : loco?.state === 'getUp' ? RISE_EXIT_BLEND : loco?.state === 'startle' ? STARTLE_EXIT_BLEND : 0
   const stop = motion && !isMoving && loco?.state === 'locomotion'
   const blend = recovery || (stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS)
   if (action) {
@@ -1015,7 +1017,9 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     blendDuration: COMBAT_BLEND_SECONDS,
     transitionMode: 'inertialize',
     evaluate: ({ asset, person, loco }) => {
-      if (!((person.flinch ?? 0) > 0.28) || person.crouching || person.weaponAnim?.tool || (person.walking ?? 0) > 0.12) return null
+      // Once they are in it the recording is played out: it lowers the arms and stands up by itself.
+      if (!((person.flinch ?? 0) > 0.28 || loco?.state === 'startle' && (loco.startleElapsed ?? 0) > 0)) return null
+      if (person.crouching || person.weaponAnim?.tool || (person.walking ?? 0) > 0.12) return null
       const c = asset.clipAliases.startle
       if (c === undefined) return null
       if ((loco?.startleElapsed ?? 0) >= asset.clips[c].duration) return null
