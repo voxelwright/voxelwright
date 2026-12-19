@@ -320,10 +320,10 @@ def surfaces(bad):
     warm_yel = np.tile(np.array([220.0, 200.0, 110.0], np.float32), (20, 1))
     sep_clr = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (40, 1))
     mixed = np.vstack([red_px, warm_rev, warm_yel, sep_clr])
-    # Housing 1 at z=-600 (mixed red + warm reverse + warm yellow); Housing 2 at z=+600 (disconnected all-clear).
+    # Housing 1 at z=-600 (mixed red + warm reverse + warm yellow); Housing 2 only 35 mm away at z=-565 (disconnected all-clear).
     xyz_h = np.vstack([
         np.tile(np.array([-2100.0, 700.0, -600.0], np.float64), (120, 1)),
-        np.tile(np.array([-2100.0, 700.0,  600.0], np.float64), (40, 1)),
+        np.tile(np.array([-2100.0, 700.0, -565.0], np.float64), (40, 1)),
     ])
     is_tail = np.ones(len(mixed), bool)
     glass = np.ones(len(mixed), np.float32)

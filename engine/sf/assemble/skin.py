@@ -180,17 +180,18 @@ def neutralize_reverse_lens(rgb, is_tail, glass, xyz=None):
     eligible = np.zeros(len(rgb), bool)
     tail_idx = np.flatnonzero(is_tail)
     if xyz is not None and len(tail_idx):
-        # Cluster tail texels into disconnected physical housings via 50 mm 3D voxel occupancy.
+        # Cluster tail texels into disconnected physical housings via 15 mm 6-connected 3D voxels
+        # so nearby separate housings (e.g. a red lamp 30 mm from a clear reverse housing) stay isolated.
         pts = xyz[tail_idx]
-        vox = np.floor(pts / 50.0).astype(np.int64)
+        vox = np.floor(pts / 15.0).astype(np.int64)
         uniq, inv = np.unique(vox, axis=0, return_inverse=True)
         lo = uniq.min(axis=0)
         rel = uniq - lo
         dims = rel.max(axis=0) + 1
-        if int(dims[0] * dims[1] * dims[2]) <= 500_000:
+        if int(dims[0] * dims[1] * dims[2]) <= 2_000_000:
             grid = np.zeros(tuple(int(d) for d in dims), bool)
             grid[rel[:, 0], rel[:, 1], rel[:, 2]] = True
-            lab3d, n_h = ndimage.label(grid, structure=np.ones((3, 3, 3), int))
+            lab3d, n_h = ndimage.label(grid, structure=ndimage.generate_binary_structure(3, 1))
             h_id = lab3d[rel[inv, 0], rel[inv, 1], rel[inv, 2]]
         else:
             h_id = np.where(pts[:, 2] < 0, 1, 2)
