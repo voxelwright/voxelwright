@@ -4,7 +4,7 @@
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { CHROME, chrome, chromeLaunchEnv, loadPlaywright, turn } from '../../test/kit.mjs'
+import { CHROME, chrome, chromeLaunchEnv, loadPlaywright, turn, warmAdapter } from '../../test/kit.mjs'
 
 export async function reviewBrowser({ cold = false, width = 1600, height = 900 } = {}) {
   const give = await turn()
@@ -34,6 +34,7 @@ export async function reviewBrowser({ cold = false, width = 1600, height = 900 }
           args: [...CHROME.args.filter(a => a !== '--disable-gpu-shader-disk-cache'), '--disk-cache-size=268435456'],
         })
         await context.clearCookies()
+        await warmAdapter(context)
       } catch (e) {
         if (context || !/ProcessSingleton|SingletonLock|profile appears to be in use/i.test(e.message)) throw e
       }

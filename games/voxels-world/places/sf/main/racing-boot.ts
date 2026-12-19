@@ -108,6 +108,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
       apply: {
         tireGrip: (v) => { alive.tune.tireGrip = v },
         driftBias: (v) => { alive.tune.driftBias = v },
+        slideHold: (v) => { alive.tune.slideHold = v },
         steerCurve: (v) => { alive.tune.steerCurve = v },
         chaseSpring: (v) => { alive.tune.chaseSpring = v },
         chaseFov: (v) => { alive.tune.chaseFov = v },

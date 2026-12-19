@@ -501,6 +501,38 @@ def selftest():
             f'filled={rep["holes_filled_faces"]}+{rep["tri_filled_faces"]} faces in {rep["seconds"]}s'
         )
 
+        # Symmetrize path: break Y-symmetry on one side (+Y), bisect/mirror across Y=0,
+        # and verify watertight, manifold, symmetric output.
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=str(out_glb))
+        sym_obj = [o for o in bpy.context.scene.objects if o.type == 'MESH'][0]
+        bm_asym = bmesh.new()
+        bm_asym.from_mesh(sym_obj.data)
+        for v in bm_asym.verts:
+            if v.co.y > 0.1:
+                v.co.y += 0.45
+        bm_asym.to_mesh(sym_obj.data)
+        bm_asym.free()
+        in_asym = td / 'asym_box.glb'
+        bpy.ops.export_scene.gltf(filepath=str(in_asym), export_format='GLB', export_yup=True, export_image_format='AUTO')
+
+        out_sym = td / 'sym_box.glb'
+        rep_sym = clean_glb(in_asym, out_sym, fill_holes=True, symmetrize=True, weighted_normals=False)
+        assert rep_sym['symmetrize'] is True
+        assert rep_sym['after']['boundary_edges'] == 0, f'expected watertight symmetrized mesh: {rep_sym["after"]}'
+        assert rep_sym['after']['nonmanifold_edges'] == 0, f'expected manifold symmetrized mesh: {rep_sym["after"]}'
+        assert out_sym.is_file() and out_sym.stat().st_size > 1000
+        bpy.ops.wm.read_factory_settings(use_empty=True)
+        bpy.ops.import_scene.gltf(filepath=str(out_sym))
+        s_obj = [o for o in bpy.context.scene.objects if o.type == 'MESH'][0]
+        ys = [v.co.y for v in s_obj.data.vertices]
+        assert abs(max(ys) + min(ys)) < 1e-4, f'expected symmetric Y bounds after --symmetrize, got [{min(ys)}, {max(ys)}]'
+        print(
+            f'  ok   blender_clean --symmetrize selftest: '
+            f'boundary={rep_sym["after"]["boundary_edges"]}, nonmanifold={rep_sym["after"]["nonmanifold_edges"]}, '
+            f'Y=[{min(ys):.3f}, {max(ys):.3f}] in {rep_sym["seconds"]}s'
+        )
+
 
 def main():
     args = _parse_args(sys.argv)

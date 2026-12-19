@@ -19,6 +19,7 @@ import { airOf, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
 const core = openCore(), cars = arg('car')?.split(',') ?? LAUNCH
+const full = { go: 1, turn: 1 }
 const show = (v) => (Number.isNaN(v) ? 'never' : v.toFixed(2))
 
 if (has('table') || has('ab')) {
@@ -161,6 +162,61 @@ console.log('The wheels tell what they do:')
   let answers = 0
   for (let i = 0; i < 120; i++) { lab.drive(id, 1, 0, 1); answers++; const told = lab.advance(DT * 0.15); if (told.wheels.length) slides.push(lab.get(id).wheels.slide[2]) }
   check(slides.length > 10 && slides.length < answers && Math.min(...slides) > 60, `a burnout at 0.15 of the speed: ${slides.length} of ${answers} answers tell, the rear slide never under ${Math.min(...slides)}`)
+}
+
+console.log('A slide is the driver\'s to hold, steer and catch:')
+for (const id of LAUNCH) {
+  const car = loadCar(id), holds = [6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36, 39, 42, 45]
+  // Throttle held, full steering 45 frames with the handbrake for the first so many, then the wheel let go or put over.
+  const at1s = (kmh, after, device) => holds.map((held) => { const s = slideOf(replay(core, car, { approach: kmh, device, script: holdScript(held, { after, tail: 75 }) }), 45); return Number.isNaN(s.at1s) ? 180 : s.at1s })
+  const jump = (v) => Math.max(...v.slice(1).map((x, i) => Math.abs(x - v[i])))
+  const off = Object.fromEntries([50, 80, 120].map((kmh) => [kmh, at1s(kmh, 0)])), over = Object.fromEntries([80, 120].map((kmh) => [kmh, at1s(kmh, -1)]))
+  const jumps = [...Object.values(off), at1s(80, 0, 'pad'), at1s(80, 0, 'touch')].map(jump)
+  check(Math.max(...jumps) < 15, `${id}: 50 ms more of handbrake never decides it, on keys, stick or glass (${Math.max(...jumps).toFixed(0)}° at most)`)
+  const worse = Math.max(...[80, 120].flatMap((kmh) => over[kmh].map((x, i) => x - Math.max(off[kmh][i], 10))))
+  check(worse < 5, `${id}: opposite lock never ends worse than letting go (${Math.max(0, worse).toFixed(0)}° worse at most)`)
+  // Steering and throttle held on after the hand comes off: the slide stays, at an angle, for as long as they are.
+  const held = (pull, kmh, turn = 1, rain = 0) => {
+    const run = replay(core, car, { approach: kmh, rain, script: [[pull, { ...full, rise: 1 }], [220, { go: 1, turn }]] }), end = run.rows.slice(-80).map((r) => Math.abs(r.slip))
+    return { mean: end.reduce((a, b) => a + b, 0) / end.length, span: Math.max(...end) - Math.min(...end), most: Math.max(...run.rows.map((r) => Math.abs(r.slip))) }
+  }
+  const kept = [60, 80, 100].flatMap((kmh) => [15, 24, 36].map((pull) => held(pull, kmh)))
+  check(kept.every((k) => k.mean > 12 && k.mean < 45 && k.span < 15 && k.most < 75), `${id}: steering and throttle hold it, after a short pull or a long one, from 60 to 100 km/h (${Math.min(...kept.map((k) => k.mean)).toFixed(0)} to ${Math.max(...kept.map((k) => k.mean)).toFixed(0)}°)`)
+  const far = [held(24, 80, 1, 0.5), held(24, 80, 1, 1), held(24, 150)]
+  check(far.every((k) => k.mean > 12 && k.mean < 45 && k.most < 75), `${id}: in rain, in a downpour and from 150 km/h too (${far.map((k) => k.mean.toFixed(0)).join(', ')}°)`)
+  const half = held(24, 80, 0.5), whole = held(24, 80)
+  check(whole.mean > half.mean + 3, `${id}: half the steering, less of a slide (${half.mean.toFixed(0)}° against ${whole.mean.toFixed(0)}°)`)
+  // A pull of a second, at any speed and throttle: the car comes round no further than side on, and is caught. The wheels
+  // never jump to do it, nor when a pull of two seconds does take the car round.
+  const most = (rows) => Math.max(...rows.map((r) => Math.abs(r.slip))), rack = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.abs(r.steer - rows[i].steer)))
+  const pulled = (frames) => [60, 110, 160].flatMap((kmh) => [0, 0.5, 1].map((go) => replay(core, car, { approach: kmh, script: [[frames, { go, turn: 1, rise: 1 }], [150, full]] }).rows))
+  const [second, two] = [pulled(60), pulled(120)]
+  check(second.every((r) => most(r) < 85 && most(r.slice(-40)) < 45), `${id}: a pull of a second from 60 to 160 km/h is caught short of side on, whatever the throttle (${Math.max(...second.map(most)).toFixed(0)}° at most)`)
+  check([...second, ...two].every((r) => rack(r) < 7), `${id}: its wheels turn at the pace they can, also as it goes round (${Math.max(...[...second, ...two].map(rack)).toFixed(1)}° in a frame at most)`)
+  // Steered through the middle in the pull, what was held one way is not handed to the other.
+  const [centred, crossed] = [0, -0.001].map((turn) => most(replay(core, car, { approach: 80, script: [[22, { ...full, rise: 1 }], [1, { go: 1, rise: 1 }], [1, { go: 1, turn, rise: 1 }], [220, { go: 1, turn: -1 }]] }).rows.slice(-40)))
+  check(Math.abs(centred - crossed) < 3, `${id}: a hair of steering the other way in the pull decides nothing (${centred.toFixed(1)}° without, ${crossed.toFixed(1)}° with)`)
+  // Without the handbrake there is no new slide: not in the next bend, nor by lifting off in this one.
+  const bend = (before) => most(replay(core, car, { approach: 80, script: [...before, [60, { go: 1 }], [200, { go: 1, turn: -1 }]] }).rows.slice(-160))
+  const [next, fresh] = [bend([[24, { ...full, rise: 1 }], [60, full]]), bend([])]
+  check(next < fresh + 4, `${id}: straightened for a second, the next bend is a bend (${next.toFixed(1)}° against ${fresh.toFixed(1)}° fresh)`)
+  const eased = Math.abs(replay(core, car, { approach: 80, script: [[24, { ...full, rise: 1 }], [60, full], [75, { turn: 1 }]] }).rows.at(-1).slip)
+  check(eased < 12, `${id}: lifted off with the wheel still turned, it comes in (${eased.toFixed(1)}° after 1.25 s)`)
+  const [none, hair] = [0, 0.001].map((go) => replay(core, car, { approach: 80, script: [[24, { go, turn: 1, rise: 1 }], [220, full]] }).rows.slice(-40).reduce((n, r) => n + Math.abs(r.slip) / 40, 0))
+  check(Math.abs(none - hair) < 3, `${id}: a hair of throttle in the pull decides nothing (${none.toFixed(1)}° without, ${hair.toFixed(1)}° with)`)
+  const lift = replay(core, car, { approach: 80, script: [[24, { ...full, rise: 1 }], [60, full], [75, {}]] })
+  check(Math.abs(lift.rows.at(-1).slip) < 4 && Math.abs(lift.rows.at(-1).yaw) < 8, `${id}: let go of everything and it straightens (${Math.abs(lift.rows.at(-1).slip).toFixed(1)}° after 1.25 s)`)
+}
+
+{
+  // Only a slide and the handbrake are driven differently: the rest is the same to the bit with the Race Tuner's `slideHold` on and off.
+  const plain = Object.keys(DRIVES).filter((name) => !['tap', 'slide', 'catch'].includes(name))
+  for (const id of LAUNCH) {
+    const car = loadCar(id), other = plain.filter((name) => hashOf(driveOn(core, car, name).run) !== hashOf(driveOn(core, car, name, { tune: { slideHold: 0 } }).run))
+    const slid = [{}, { tune: { slideHold: 0 } }].map((options) => hashOf(driveOn(core, car, 'slide', options).run))
+    check(slid[0] !== slid[1], `${id}: and a slide is not`)
+    check(plain.length === 8 && other.length === 0, `${id}: ${plain.length} drives without a slide are the same with slide control off${other.length ? ` (not ${other})` : ''}`)
+  }
 }
 
 console.log('A replay repeats:')

@@ -123,7 +123,7 @@ type Core = DisplayCore & CoreSubset<
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'bodies_keep_settle_region' | 'living_traits' | 'living_mass' | 'living_drive_aux'
-  | 'living_keep' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
+  | 'living_keep' | 'living_slides' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
@@ -596,6 +596,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     }
     if (ask.refill) core.living_refill?.(ask.refill.id, ask.refill.share)
     if (ask.keep) core.living_keep?.(ask.keep.id, ask.keep.on ? 1 : 0)
+    if (ask.slides) core.living_slides?.(ask.slides.id, ask.slides.on ? 1 : 0)
     if (ask.end !== undefined) core.living_end(ask.end)
     if (ask.walk) core.living_walk(ask.walk.id, ask.walk.heading, ask.walk.go, ask.walk.side, ask.walk.rise, ask.walk.jump ? 1 : 0)
     if (ask.vanish !== undefined) core.living_vanish(ask.vanish)

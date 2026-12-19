@@ -80,7 +80,17 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   smoothly in the commanded direction. Wheel scratch buffers live on the stack (`MAX_FEET = 16`, zero heap allocations
   per step). For forward manual steering with TC, the dry bicycle-model angle limits lock at speed and rear slip
   feeds counter-steer through the rack (#1816). Only a handbrake-initiated slide adds the driven rear grip cut
-  in that mode. Test powered turn-in and recovery with `node engine/test/fleet-handling.mjs`, and look at a change
+  in that mode. Such a slide is the driver's (#2017, `VehicleState::slides`): `drift` begins with the handbrake and lives
+  while they steer the same way on the throttle (`drift_way`). It fades in a third of a second once they straighten, lift
+  or steer against it, and at once on a blow. Steered the other way under the handbrake it fades first, and then that side
+  begins from nothing. The rear angle it may reach grows with the steering (`SLIDE_LEAST` to
+  `SLIDE_MOST`, wider for `heavy`), and past that the front wheels catch it, under the handbrake too. The catch acts on any
+  slide past 9 degrees of rear slip, also one that rain began. It steers for the car's whole speed and not for what is
+  along its nose, which is next to nothing when the car is side on. A pull of a second is caught at 60 to 160 km/h and any
+  throttle; one of a second and a half is not always. The handbrake pushes no yaw. The one thing that acts on
+  yaw is the damping a centred wheel always had, and opposite lock now gets it while the car still turns into the slide.
+  Without the handbrake, nothing under 9 degrees changes, and the drive lab holds that to the bit. Test powered turn-in and
+  recovery with `node engine/test/fleet-handling.mjs`, and look at a change
   with the drive lab, `node engine/test/drive-lab.mjs` (#2017): `--table` runs the standing drives (launch, brake,
   slalom, lane change, slide, catch, wet, crest) on the five launch cars, `--ab <preset.json or core.wasm>` runs each
   twice from the same state and prints what differs, `--sweep` shows where a longer handbrake changes how a slide ends.
