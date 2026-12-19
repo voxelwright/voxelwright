@@ -126,10 +126,11 @@ const step = (id, dt = DT) => {
   for (const asset of packs) for (const what of ['filming with a phone', 'on a phone as they walk', 'running']) {
     const d = drawnAs(asset, DOING[what], 71), id = spawn(d)
     for (const way of [1, -1]) core.ragdoll_hit(id, BONE.Pelvis, 4000 * way, 0, 0, 0)
-    let was = step(id, 1 / 240)
-    assert.equal(was.mode, 2, 'they are limp')
-    for (let i = 0; i < 4; i++) {
+    // (Asked to step no time at all, the core tells of them as they begin.)
+    let was = step(id, 0)
+    for (let i = 0; i < 5; i++) {
       const now = step(id, 1 / 240)
+      assert.equal(now.mode, 2, 'they are limp')
       for (let b = 0; b < 13; b++) {
         const spin = between(quatRotate(was.bones[b], along(b)), quatRotate(now.bones[b], along(b))) * 240 - (DOING[what].pace ?? 0) / 4
         if (b !== BONE.FootL && b !== BONE.FootR && spin > worst) { worst = spin; whose = `${asset.name}, ${what}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` }
@@ -154,6 +155,7 @@ const step = (id, dt = DT) => {
   // Put down somewhere else: the body that was drawn is not there, and the way there was no speed of theirs.
   const there = drawnAs(packs[0], DOING.walking, 60)
   assert.equal(drawnWords(there.body, [X + 100, FLOOR, Z]), undefined, 'a body drawn 10 m away is nobody’s here')
+  assert.equal(drawnWords(there.body, [X - 10, FLOOR, Z]), undefined, 'nor is one drawn a metre away')
   assert.ok(drawnWords(there.body, [X + 3, FLOOR, Z]), 'one that was drawn a step ago is')
   const { inst, t } = there, pose = { ...step(spawn(there)) }, at = [X + 100, FLOOR, Z], anchor = [X - 8, FLOOR, Z - 8]
   const how = { seed: 11, own: false, walking: 0, running: 0, stride: 0, down: 0, yaw: 0.7, at }

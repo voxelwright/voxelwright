@@ -639,19 +639,23 @@ function frameFromNormal(normal: Vec3, pos: Vec3): Float64Array {
 export interface DrawnBody {
   /** Where the joint of the hips is (world cells). */
   readonly hips: Vec3
+  /** Where they were put to be drawn: their feet, or their ragdoll's. */
+  readonly stood: Vec3
   /** World turn of each of the 13 segments (`x, y, z, w` each, by `BONE`). */
   readonly turns: Float32Array<ArrayBuffer>
   /** The way they were really going, whichever way they faced (cells a second). */
   readonly goes: Vec3
 }
 
-/** The furthest somebody's hips are from over their feet, crouched, at a run or lying (cells). */
-const HIPS_FROM_FEET = 12
+/** How far somebody may be from where they were drawn (cells): a little, and as far as they go in a slow frame (seconds).
+ * Up and down, as far as a driver is let down into the seat. */
+const MOVED = 2, MOVED_SECONDS = 0.1, MOVED_UP = 5
 
 /** A drawn body as the core's `ragdoll_spawn_drawn` reads it. None if it was drawn somewhere else than where they stand
  * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. */
-export function drawnWords({ hips, turns, goes }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
-  if (!(Math.hypot(hips[0] - feet[0], hips[2] - feet[2]) <= HIPS_FROM_FEET && Math.abs(hips[1] - feet[1]) <= HIPS_FROM_FEET)) return undefined
+export function drawnWords({ hips, stood, turns, goes }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
+  const moved = Math.hypot(feet[0] - stood[0], feet[2] - stood[2])
+  if (!(moved <= MOVED + MOVED_SECONDS * Math.hypot(goes[0], goes[2]) && Math.abs(feet[1] - stood[1]) <= MOVED_UP)) return undefined
   const words = new Float32Array(6 + BONE_COUNT * 4)
   words.set(hips, 0); words.set(goes, 3); words.set(turns, 6)
   return words

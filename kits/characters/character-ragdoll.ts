@@ -381,6 +381,7 @@ export function segmentsOf(
       anchor[1] + m[13] + m[1] * x + m[5] * y + m[9] * z,
       anchor[2] + m[14] + m[2] * x + m[6] * y + m[10] * z,
     ],
+    stood: [anchor[0] + m[12], anchor[1] + m[13], anchor[2] + m[14]],
     turns,
   }
 }
