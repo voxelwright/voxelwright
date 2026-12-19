@@ -1,10 +1,16 @@
 // What a driver hears, feels and sees of the tyres (#2017): the real core drives a launch car, the page's own living()
 // rides it, and every sound, rumble, mark, puff and thump it asks for is written down. Nothing is drawn or played.
-// `--both` prints each drive beside the old guess (the Race Tuner's `tyreCues` at 0).
+// Crashes too: one answer to each, as hard as what it took of the car.
+// `--both` prints each drive beside the old guess (the Race Tuner's `tyreCues` at 0) and each crash beside the old answers (`crashFeel` at 0).
 //
 //   node ../kits/test/drive-feedback.mjs
 import { crest, createLab, FLAT_STRIP, LAUNCH, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../engine/test/lib/drive-lab.mjs'
 import { createTyres, feelTyres, hearTyres, restTyres, WHEELS_WORDS } from '../../engine/page/living/tyres.ts'
+import { blowTo, pushOn } from '../../engine/page/living/blows.ts'
+import { cockpit } from '../../engine/page/cockpit.ts'
+import { playerImpactSpeed } from '../../engine/page/damage-events.ts'
+import { WORLD } from '../../engine/page/sound/kinds.ts'
+import { hearing } from '../../engine/page/sound/world.ts'
 import { createToldScratch } from '../../engine/page/told.ts'
 
 const failures = []
@@ -32,8 +38,9 @@ const said = (more) => ({ age: 0, words: new Int32Array(0), bodies: 1, burning: 
  * Drives `car` from a standing start to `approach` km/h, then plays `script` ([frames, keys held] rows) through the page:
  * its keys in, its `drive` asks to the core, the core's answer back to it. A row for each frame.
  */
-const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, powertrain = 'combustion', script, during }) => {
+const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], powertrain = 'combustion', script, during }) => {
   const lab = createLab(core, boxes, { rain }), id = lab.spawn(car, at)
+  for (const low of cars) lab.spawn(car, low)
   let s = lab.settle(id)
   let keys = [], row = null
   const asks = []
@@ -48,12 +55,16 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
     pose: { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }, ground: () => PAD_Y / 10,
     audio: { drive: (v) => { if (row) row.sound = v }, event: (kind, force) => row?.events.push([kind, force]), horn() {} },
     fx: {
-      day: () => 1, rain: () => rain, surface: () => 6, sparks() {}, exhaust() {}, engine() {}, crash() {}, lift() {},
+      day: () => 1, rain: () => rain, surface: () => 6, sparks: (_at, strength) => row?.sparks.push(strength), exhaust() {}, engine() {}, crash() {}, lift() {},
       track: (i, _p, strength) => { if (row) row.marks[i] = strength }, smoke: (p, _v, strength) => row?.smoke.push([p, strength]),
       rubber: (i) => { if (row) row.rubber[i] = 1 }, rubberLift() {},
     },
   })
   alive.tune.tyreCues = cues
+  alive.tune.crashFeel = felt
+  const context = { currentTime: 0 }
+  const voice = { context, play(p, how) { row?.played.push([p, how.force]); return true }, set() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 2 }), listen() {}, flush() {}, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {}, running: true, told: null, spent: 0, out: null }
+  const world = hearing(voice, { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, crashFelt: () => alive.tune.crashFeel >= 0.5 }, { music: false })
   const coming = alive.spawn({ name: car.name, cells: car.cells, size: car.size, low: at, motor: car.motor, controls: 'drive', powertrain })
   alive.heard(said({ spawned: id }), none())
   const thing = await coming
@@ -61,7 +72,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   const rows = []
   const frame = (answers = 1) => {
     const wheels = s.wheels && structuredClone(s.wheels) // what the page has heard, and goes by in this frame
-    row = { sound: null, rumble: null, events: [], pulses: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
+    row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
     for (const ask of asks.splice(0)) if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
@@ -69,6 +80,9 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       const told = lab.advance()
       s = lab.get(id)
       piece.pos = s.pos; piece.rot = s.rot
+      row.struck.push(...structuredClone(told.struck))
+      context.currentTime += 1 / 60
+      world.told(told, new Map())
       alive.heard(said({ step: 1 }), told)
     }
     return { ...row, kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels, ...out }
@@ -90,7 +104,27 @@ const DRIVES = {
   slide: { approach: 80, script: [[36, ['KeyW', 'KeyD', 'Space']], [60, ['KeyW', 'KeyD']]] },
   hill: { boxes: crest(0.18), at: [2000, PAD_Y + 3, 4040], approach: 90, script: [[330, ['KeyW']]] },
 }
+// Crashes. The car is doing about 85 km/h when it gets there.
+const Z = 4000, X = 2400, wide = loadCar('saloon').size[2], WALL = [X, X + 30, PAD_Y, PAD_Y + 40, 3700, 4300, 2], parked = (x, z = Z) => [x, PAD_Y + 3, z]
+const CRASHES = {
+  'head on into a wall': { boxes: [...WIDE_PAD, WALL] },
+  'clipping a parked car': { cars: [parked(X, Z + wide - 3)] },
+  'into three parked cars': { cars: [parked(X), parked(X + 60), parked(X + 120)] },
+  'rubbing along a wall': { boxes: [...WIDE_PAD, [1800, 8000, PAD_Y, PAD_Y + 30, Z + wide + 6, Z + wide + 16, 2]], script: [[8, ['KeyW', 'KeyD']], [150, ['KeyW']]] },
+}
+const crash = (name, felt, car = loadCar('saloon')) => play(car, { at: [1800, PAD_Y + 3, Z], approach: 80, script: [[150, ['KeyW']]], ...CRASHES[name], felt })
+/** The crashes a driver was told of: rumble, sparks and bangs, each [frame, how hard]. */
+const answers = (rows) => ({
+  pulses: rows.flatMap((r, i) => r.pulses.filter(([kind]) => kind === 'crash').map(([, hard]) => [i, hard])),
+  sparks: rows.flatMap((r, i) => r.sparks.map((hard) => [i, hard])),
+  bangs: rows.flatMap((r, i) => r.played.filter(([p]) => p === WORLD.carBump).map(([, hard]) => [i, hard])),
+})
 if (process.argv.includes('--both')) {
+  const list = (a) => a.map(([i, hard]) => `${(i / 60).toFixed(2)}s ${hard.toFixed(2)}`).join(', ') || 'none'
+  for (const name of [...Object.keys(CRASHES), 'over the hill']) for (const felt of [0, 1]) {
+    const a = answers((name in CRASHES ? await crash(name, felt) : await play(loadCar('saloon'), { ...DRIVES.hill, felt })).rows)
+    console.log(`${name}, ${felt ? 'now   ' : 'before'}  rumble ${list(a.pulses)}\n    bangs ${list(a.bangs)}`)
+  }
   // (The guess only ever marks under the rear pair, and numbers them first.)
   for (const [name, options] of Object.entries(DRIVES)) for (const cues of [0, 1]) {
     const { rows } = await play(loadCar('saloon'), { ...options, cues }), at = (of) => Array.from({ length: 10 }, (_, k) => of(rows[Math.floor((k + 0.5) * rows.length / 10)]).toFixed(2)).join(' ')
@@ -218,6 +252,44 @@ console.log('Nothing of before is heard after:')
   hearTyres(t, words)
   feelTyres(t, Array.from({ length: 6 }, (_, i) => ({ steers: i < 2, drives: i > 3 })), 1 / 60)
   check(!t.geared && t.land === 0, 'six wheels: with no driven one told, the engine is left to the road speed, and a kerb is no landing')
+}
+
+console.log('A crash is answered once, as hard as what it took of the car:')
+{
+  const hardest = (list) => Math.max(0, ...list.map(([, hard]) => hard))
+  const told = {}
+  for (const name of Object.keys(CRASHES)) { const run = await crash(name, 1); told[name] = { run, now: answers(run.rows), was: answers((await crash(name, 0)).rows) } }
+  const wall = told['head on into a wall'], clip = told['clipping a parked car'], row = told['into three parked cars'], rub = told['rubbing along a wall']
+  check(wall.now.pulses.length === 1 && wall.now.bangs.length === 1 && hardest(wall.now.pulses) === 1, `a wall is one jolt and one bang (${wall.now.pulses.length} and ${wall.now.bangs.length}, before ${wall.was.pulses.length} and ${wall.was.bangs.length})`)
+  check(wall.now.pulses[0]?.[0] === wall.now.bangs[0]?.[0] && wall.now.sparks[0]?.[0] === wall.now.pulses[0]?.[0], 'felt, seen and heard in the same frame')
+  check(clip.now.pulses.length >= 1 && clip.now.pulses.length <= 2 && hardest(clip.now.pulses) < 0.75 * hardest(wall.now.pulses), `clipping a parked car is softer than a wall (${hardest(clip.now.pulses).toFixed(2)}, before ${hardest(clip.was.pulses).toFixed(2)})`)
+  check(row.now.pulses.length >= 1 && row.now.pulses.length <= 3 && row.now.pulses.length < row.was.pulses.length, `a row of three cars is at most one jolt each (${row.now.pulses.length}, before ${row.was.pulses.length})`)
+  check(hardest(rub.now.pulses) < 0.3, `rubbing along a wall is no crash (${hardest(rub.now.pulses).toFixed(2)} at most)`)
+  for (const [name, { now: a }] of Object.entries(told)) {
+    const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))
+    check(soonAfter.length === 0, `${name}: no second jolt within a quarter second, unless it is harder`)
+  }
+  const hill = [await play(saloon, { ...DRIVES.hill, felt: 0 }), await play(saloon, DRIVES.hill)].map((r) => answers(r.rows).pulses)
+  check(hill[1].length <= 1 && hill[0].length > hill[1].length, `a landing is not a string of crashes (${hill[1].length}, before ${hill[0].length})`)
+
+  // What it costs: the driver is hurt by what the car lost.
+  const id = (r) => r.run.id, cost = (r, felt) => Math.max(...r.run.rows.map((f) => playerImpactSpeed(f.struck, id(r), 0, felt)))
+  check(cost(clip, true) < 0.6 * cost(clip, false) && cost(wall, true) > 0.85 * cost(wall, false), `clipping a car hurts less than the wall, which hurts as before (${cost(clip, true).toFixed(0)} and ${cost(wall, true).toFixed(0)}, before ${cost(clip, false).toFixed(0)} and ${cost(wall, false).toFixed(0)} cells a second)`)
+
+  // Which way: the ridden car is thrown back, the parked one ahead.
+  const first = (r, who) => r.run.rows.flatMap((f) => f.struck).find((s) => blowTo(s, who) > 8), other = row.run.rows.flatMap((f) => f.struck).find((s) => s.a && s.b)
+  const back = pushOn(first(wall, id(wall)), id(wall), [1, 0]), ahead = pushOn(other, other.a === id(row) ? other.b : other.a, [1, 0])
+  check(back[0] < -0.8 && ahead[0] > 0.8, `the one that drove into it is pushed back (${back[0].toFixed(2)}), the one it hit ahead (${ahead[0].toFixed(2)})`)
+}
+{
+  // The head goes the other way from the push: into the windscreen, into the seat, or over to the door.
+  const still = { active: true, dt: 1 / 60, longAcc: 0, latSpeed: 0, fwdSpeed: 0, vertVel: 0, steer: 0, rough: 0, rain: 0, day: 1, rpm: 0, drifting: false, reducedMotion: false, isDrive: true, topSpeed: 500 }
+  const thrown = (push, more = {}) => { const c = cockpit({ panel: element }); c.frame(still); c.jolt('hit', 1, push); let pose; for (let i = 0; i < 7; i++) pose = { ...c.frame({ ...still, ...more }) }; return pose }
+  const wall = thrown([-1, 0]), behind = thrown([1, 0]), left = thrown([0, 1]), right = thrown([0, -1])
+  check(wall.fwd > 0.1 && behind.fwd < -0.1 && Math.abs(wall.lat) < 0.01, `into a wall the head goes forward (${wall.fwd.toFixed(2)}), hit from behind back (${behind.fwd.toFixed(2)})`)
+  check(left.lat < -0.1 && left.roll < 0 && right.lat > 0.1 && right.roll > 0, `hit on the left side it goes left (${left.lat.toFixed(2)}), on the right, right (${right.lat.toFixed(2)})`)
+  const calm = thrown([0, 1], { reducedMotion: true })
+  check(Object.values(calm).every((v) => v === 0), 'and with reduced motion it stays still')
 }
 
 console.log(failures.length ? `drive-feedback: ${failures.length} FAILED` : 'drive-feedback: ok')

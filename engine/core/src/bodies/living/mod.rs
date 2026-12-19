@@ -151,6 +151,8 @@ pub struct Live {
     pub(in crate::bodies) was: V,
     pub jolt: f32,
     pub(in crate::bodies) impact_cool: f32,
+    /// The hardest blow lately, as what it took of the speed (cells a second), and the solver's step it came in.
+    blow: (f32, u64),
     pub brush: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
@@ -190,6 +192,7 @@ impl Live {
             was: [0.0; 3],
             jolt: 0.0,
             impact_cool: 0.0,
+            blow: (0.0, 0),
             brush: 0.0,
             hull: None,
             given: [0.0; 3],
@@ -585,6 +588,11 @@ pub struct Struck {
     pub push: f32,
     pub kinds: [Kind; 2],
     pub flags: u32,
+    /// What the meeting did to each of the two: the speed it took or gave (cells a second, #2017). Two things may close
+    /// fast and touch by a corner, and `speed` is then no measure of the blow.
+    pub took: [f32; 2],
+    /// The way `a` was pushed, one long. `b` was pushed the other way.
+    pub way: V,
 }
 /// The slowest two things may meet and be told of (cells a second), and how many meetings a call tells of.
 pub const STRUCK_FROM: f32 = 8.0;
@@ -595,6 +603,13 @@ const BELLY_CRUSH_FROM: f32 = 120.0;
 const STRUCK_ROAD_LOAD: u32 = 32;
 /// First blow taking down street furniture, never a bounce off the falling post.
 pub(super) const STRUCK_POST: u32 = 64;
+/// What `a` took here is no more than it still feels of a harder blow (`Live::feels`), and the same for `b`: the rebound,
+/// the car behind settling against it, the second corner. Marked and told, for damage and the score count every one.
+pub const STRUCK_AGAIN: [u32; 2] = [128, 256];
+/// How long a vehicle feels a blow, in steps (half a second), which fades evenly over it.
+const FELT_STEPS: f32 = 60.0;
+/// A blow this many times what a vehicle still feels of the last one is new. One crash often takes two or three steps.
+const NEW_BLOW: f32 = 1.5;
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -1568,6 +1583,7 @@ impl Bodies {
         let live = b.live.as_mut().unwrap();
         live.heading = front[2].atan2(front[0]);
         live.impact_cool = 0.0;
+        live.blow = (0.0, 0);
         // (A jump asked before it was put here was asked of where it stood then.)
         live.hop = false;
         if let Some(veh) = live.vehicle_mut() {
@@ -1758,6 +1774,19 @@ impl Bodies {
         true
     }
 
+    /// Whether a vehicle that loses `took` in a meeting still feels the last blow, so that this is more of the same crash:
+    /// a bounce, a rub, or a blow that took two steps. It is a new one at `NEW_BLOW` times what is left of the last.
+    pub(super) fn feels(&mut self, i: usize, took: f32) -> bool {
+        let now = self.solver_step;
+        let Some(live) = self.list[i].live.as_mut().filter(|l| l.rides()) else { return false };
+        let (hard, at) = live.blow;
+        let left = hard * (1.0 - now.saturating_sub(at) as f32 / FELT_STEPS).max(0.0);
+        if took > left {
+            live.blow = (took, now);
+        }
+        took <= left * NEW_BLOW
+    }
+
     /// Of this step's touches, the hardest meetings are kept to be told (`STRUCK`) and vehicle crashes applied.
     pub(in crate::bodies) fn meetings(&mut self) -> usize {
         let from = self.struck.len();
@@ -1818,6 +1847,29 @@ impl Bodies {
                 | if b != NONE && self.list[b].live.is_some() { 2 } else { 0 }
                 | if fig_a { 8 } else { 0 }
                 | if fig_b { 16 } else { 0 };
+            // What each side took: all that was pushed between the two, and no more of it than its speed changed by along
+            // that way. A car in the middle of a row passes most of a push on.
+            let sum = self.touches[start..end].iter().fold([0.0f32; 3], |s, t| add(s, scale(t.n, t.pushed)));
+            let all = dot(sum, sum).sqrt();
+            let way = if all > 0.0 { scale(sum, 1.0 / all) } else { self.touches[hardest].n };
+            let took = [(a, 1.0), (b, -1.0)].map(|(i, sign)| {
+                if i == NONE {
+                    return 0.0;
+                }
+                let body = &self.list[i];
+                let given = all * body.inv_mass;
+                body.live.as_ref().map_or(given, |l| given.min((sign * dot(sub(body.vel, l.was), way)).max(0.0)))
+            });
+            let mut flags = flags;
+            if flags & 24 == 0 && !road {
+                for (side, i) in [a, b].into_iter().enumerate() {
+                    if i != NONE && self.feels(i, took[side]) {
+                        flags |= STRUCK_AGAIN[side];
+                    }
+                }
+            }
+            let body = &self.list[a];
+            let touch = &self.touches[hardest];
             let told = if b != NONE
                 && flags & 24 == 0
                 && (body.felled.is_some() && flags & 2 != 0 || self.list[b].felled.is_some() && flags & 1 != 0)
@@ -1837,6 +1889,8 @@ impl Bodies {
                         push,
                         kinds: [0, 0],
                         flags,
+                        took,
+                        way,
                     },
                     hardest,
                 ));
@@ -2083,6 +2137,11 @@ impl Bodies {
                     s.kinds[0] as u32,
                     s.kinds[1] as u32,
                     s.flags,
+                    s.took[0].to_bits(),
+                    s.took[1].to_bits(),
+                    s.way[0].to_bits(),
+                    s.way[1].to_bits(),
+                    s.way[2].to_bits(),
                 ],
             );
         }

@@ -1180,7 +1180,7 @@ console.log('\n8. End-to-end living.ts coarseHero repeated intersecting cuts + d
   // Dent the car via `alive.struck` BEFORE cutting and snapshot the dent values (never compare live object to itself).
   const bodyBefore = moving.get(carThing.id)
   const hitWorld = [bodyBefore.pos[0] + 15, bodyBefore.pos[1], bodyBefore.pos[2] + 5]
-  alive.heard({}, { born: [], gone: [], broke: [], moves: [], dust: [], live: [], figures: [], poses: [], skinClips: [], struck: [{ a: carThing.id, b: 0, at: hitWorld, speed: 120, push: 11000, kindA: MAT_STEEL, kindB: 1, flags: 0 }] })
+  alive.heard({}, { born: [], gone: [], broke: [], moves: [], dust: [], live: [], figures: [], poses: [], skinClips: [], struck: [{ a: carThing.id, b: 0, at: hitWorld, speed: 120, push: 11000, kindA: MAT_STEEL, kindB: 1, flags: 0, took: [120, 0], way: [-1, 0, 0] }] })
   alive.frame(1 / 60)
   const preDent = alive.damage(carThing)
   assert.ok(preDent && preDent.impactCount >= 1, 'living.ts coarseHero recorded pre-cut crash-field impact')

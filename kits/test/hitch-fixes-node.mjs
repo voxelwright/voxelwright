@@ -285,7 +285,7 @@ await withDomShims(async () => {
     {
       ...emptyTold,
       moves: [{ id: 7, pos: [121, 15, 109], rot: [0, 0, 0, 1] }],
-      struck: [{ a: 7, b: 0, at: [142, 15, 109], speed: 95, push: 8000, kindA: 12, kindB: 8, flags: 1 }],
+      struck: [{ a: 7, b: 0, at: [142, 15, 109], speed: 95, push: 8000, kindA: 12, kindB: 8, flags: 1, took: [95, 0], way: [-1, 0, 0] }],
     },
   )
   resolveFine(sculpted)

@@ -269,6 +269,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   eq('probe STRUCK at', JSON.stringify(decoded.struck[0]?.at), JSON.stringify([40.5, 50.25, -60.75]))
   eq('probe STRUCK speed/push', `${decoded.struck[0]?.speed}/${decoded.struck[0]?.push}`, '42.5/123.25')
   eq('probe STRUCK kinds/flags', `${decoded.struck[0]?.kindA}/${decoded.struck[0]?.kindB}/${decoded.struck[0]?.flags}`, `${0x11}/${0x22}/13`)
+  eq('probe STRUCK took/way', JSON.stringify([decoded.struck[0]?.took, decoded.struck[0]?.way]), JSON.stringify([[31.5, 7.25], [-0.5, 0.25, 0.75]]))
 
   // 8. MOVES (both figure id=1 and car id=2)
   eq('probe moves count', decoded.moves.length, 2)

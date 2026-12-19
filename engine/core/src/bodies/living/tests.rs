@@ -2712,6 +2712,81 @@ fn a_slide_into_a_wall_is_over_until_the_handbrake_begins_another() {
     assert!(bodies.slides(id, false) && drift(&bodies) == 0.0, "switched over, the old slide's hold is gone");
 }
 
+/// What a meeting took of each side, which way it was pushed, and whether it was a blow of its own (#2017): a car into a
+/// wall loses what it is told it lost and the bounce after it is marked, and of two cars alike each takes the same.
+#[test]
+fn a_meeting_tells_what_it_took_of_each_side_and_which_way() {
+    let drive_into = |other: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        let parked = other.then(|| fleet(&mut bodies, "prius", [low[0] + 90, low[1], low[2]]));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        if !other {
+            let wall_x = low[0] + 90;
+            let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 80..low[2] + 100).map(move |z| Run {
+                x0: wall_x, x1: wall_x + 5, y, z, kind: kind(STEEL, OWN),
+            })).collect();
+            bodies.ground.push(Edit::Runs(wall), false, None);
+        }
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.vel = [140.0, 0.0, 0.0];
+        let mut told = Vec::new();
+        for i in 0..120 {
+            let before = the(&bodies, id).vel;
+            bodies.out.clear();
+            bodies.advance(STEP);
+            let after = the(&bodies, id).vel;
+            for s in records(&bodies.out, STRUCK).iter().filter(|s| (s[0] == id || s[1] == id) && s[9] & STRUCK_ROAD_LOAD == 0) {
+                let side = usize::from(s[0] != id);
+                let sign = if side == 0 { 1.0 } else { -1.0 };
+                let way = scale([s[12], s[13], s[14]].map(f32::from_bits), sign);
+                told.push((i, f32::from_bits(s[10 + side]), f32::from_bits(s[11 - side]), way, s[9] & STRUCK_AGAIN[side] != 0, dot(sub(after, before), way)));
+            }
+        }
+        (told, parked.is_some())
+    };
+    for other in [false, true] {
+        let (told, _) = drive_into(other);
+        let first = told.first().expect("it met something");
+        eprintln!("{}: {told:.1?}", if other { "a car alike" } else { "a wall" });
+        assert!(first.3[0] < -0.95 && (dot(first.3, first.3) - 1.0).abs() < 1e-3, "pushed straight back: {:?}", first.3);
+        assert!(!first.4, "the first is a blow of its own");
+        for (i, took, theirs, way, _, changed) in &told {
+            assert!(*took >= 0.0 && *took <= changed.max(0.0) + 2.0, "step {i}: told {took:.1}, and its speed changed by {changed:.1} along {way:?}");
+            assert!(if other { (took - theirs).abs() < 0.15 * took.max(20.0) } else { *theirs == 0.0 }, "step {i}: {took:.1} and {theirs:.1}");
+        }
+        // Little more than what is left of the last, it is the same crash.
+        let mut felt = (0.0f32, 0);
+        for (i, took, _, _, again, _) in &told {
+            let left = felt.0 * (1.0 - (i - felt.1) as f32 / 60.0).max(0.0);
+            assert_eq!(*again, *took <= left * NEW_BLOW, "step {i}: {took:.1} against {left:.1} still felt");
+            if *took > left { felt = (*took, *i); }
+        }
+    }
+}
+
+/// A blow is felt for half a second, less and less, and one much harder than what is left is new. Put down elsewhere, a car feels none.
+#[test]
+fn a_blow_fades_and_a_harder_one_is_new() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    run(&mut bodies, 0.5, id, [0.0; 3]);
+    let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+    assert!(!bodies.feels(i, 80.0), "the first is new");
+    assert!(bodies.feels(i, 80.0) && bodies.feels(i, 90.0), "about as hard again is the same crash");
+    assert!(!bodies.feels(i, 140.0), "much harder is not");
+    bodies.solver_step += 30;
+    assert!(bodies.feels(i, 60.0) && !bodies.feels(i, 110.0), "half of it is left after a quarter of a second");
+    bodies.solver_step += 60;
+    assert!(!bodies.feels(i, 1.0), "after half a second nothing is");
+    bodies.feels(i, 90.0);
+    bodies.place(id, [low[0] as f32, low[1] as f32 + 5.0, low[2] as f32], [0.0, 0.0, 0.0, 1.0]);
+    assert!(!bodies.feels(i, 5.0), "put down elsewhere, it starts afresh");
+}
+
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
 /// the side it lies on even when steering into that side.
 #[test]

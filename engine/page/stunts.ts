@@ -5,6 +5,7 @@
 import type { Hud } from './hud.ts'
 import type { Living } from './living.ts'
 import { STRUCK_POST, STRUCK_ROAD_LOAD, type Struck } from './told.ts'
+import { crashOn } from './living/blows.ts'
 import { BUS, type Sound } from './sound/sound.ts'
 import type { Patch } from './sound/patch.ts'
 import { tagCue } from './sound/ai.ts'
@@ -987,7 +988,7 @@ export function stunts(o: {
     for (let i = idx + 1; i < list.length; i++) {
       const s = list[i]
       if ((s.a === ridingId || s.b === ridingId) && (s.flags & 3) !== 0 && !(s.flags & STRUCK_ROAD_LOAD)
-        && !(core.spotter && s.flags & STRUCK_POST)) impactsBuf.push(s.speed)
+        && !(core.spotter && s.flags & STRUCK_POST)) impactsBuf.push(crashOn(s, ridingId, o.alive.tune))
     }
     lastStruck = list[list.length - 1]
     return impactsBuf

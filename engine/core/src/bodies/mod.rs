@@ -1270,7 +1270,7 @@ pub const MOVES: u32 = 5; // for each body: id, place (3 floats), turn (4 floats
 pub const FIRE: u32 = 7; // how many cells are alight, then where some of them are (3 floats each)
 pub const BROKE: u32 = 6; // id: the body is no more, and the pieces it broke into have been born
 pub const FLOW: u32 = 8; // water that flows, as heights over a window of columns (water.rs `tell`)
-pub const STRUCK: u32 = 10; // what struck what (living.rs `Struck`): a, b or 0 for the world, where (3 floats), closing speed, push, a's kind, b's kind, flags
+pub const STRUCK: u32 = 10; // what struck what (living.rs `Struck`): a, b or 0 for the world, where (3 floats), closing speed, push, a's kind, b's kind, flags, what each took of its speed, the way a was pushed (3 floats)
 pub const LIVE: u32 = 11; // for each living thing awake: id, speed along its front (float), feet on the ground, how many touches it had in the last step, what it is told (go, turn, rise as floats), flags (1 aloft, 2 boosting, 4 launching, 64 rolling with steering, horizontal speed and road pulse in frame words 0 to 2, bits 8..15 boost fuel 0..255, bits 16..23 burnout charge 0..255), and its frame (4 floats: the turn from its own upright to the world's, when its down is not the world's)
 pub const FIGURE: u32 = 12; // someone's body is born (living.rs `figure`): id, size (3), middle of mass (3 floats). It is in MOVES as every body is, and is drawn by whoever draws people
 pub const TOOK: u32 = 13; // a ghost was struck (living.rs `ghost`): id, the speed the blow would have given it (3 floats, cells a second)
@@ -3732,6 +3732,8 @@ impl Bodies {
             push: 123.25,
             kinds: [0x11, 0x22],
             flags: 13,
+            took: [31.5, 7.25],
+            way: [-0.5, 0.25, 0.75],
         });
 
         // 7. POSE (flushed via real `emit_poses` -> `pack_pose_words`)

@@ -265,7 +265,7 @@ await check('#1762: only a player cut probes for rooms, even without phone edit 
       query: location.searchParams, stageWorkbench: false, world: { stats: {}, edit: noop }, off: new Set(), moverBudget: { tier: 0 },
       getInner: () => core, core, boxEdit: boxes, splitWideRemovals, staff: { changed: noop }, farModel: { edited: noop },
       markGiEditPending: noop, trackLampEdit: noop, spoiled: [], getFlames: () => [],
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [] }), getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ heard: noop, things: [], tune: { crashFeel: 1 } }), getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }),
       shots: () => ({ heard: noop }), getBodies: () => 0, setBodies: noop, getTicking: noop,
       getRewind: noop, getShadow: noop, getEars: noop, getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop,
       folkSeen: new Map(), createToldScratch, readInto, spent: { heard: 0 }, report: { notes: [] },
@@ -294,7 +294,7 @@ const ridingBridge = `
     let ticking = false, sent = 0, pace = 1, riding = car
     const bridge = await createMoverBridge({
       query: location.searchParams, stageWorkbench: false, world, off: new Set(), moverBudget: { tier: 2 },
-      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding, things: [car], heard: noop }),
+      getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding, things: [car], tune: { crashFeel: 1 }, heard: noop }),
       getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: w => shown.push(w[2]) }),
       shots: () => ({ heard: noop }), getBodies: () => 1, setBodies: noop, onRoadContact: noop,
       getTicking: () => ticking, setTicking: t => { ticking = t },
@@ -331,7 +331,7 @@ await check('#1924: 140 km/h through late frames, blast flush and impact recover
       const moves = Uint32Array.of(5, 8, car.id, 0, 0, 0, 0, 0, 0, 0)
       const f = new Float32Array(moves.buffer)
       f[3] = x; f[9] = 1
-      const words = hit ? Uint32Array.of(...moves, 10, 10, car.id, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0) : moves
+      const words = hit ? Uint32Array.of(...moves, 10, 15, car.id, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0, 0x42a00000, 0, 0xbf800000, 0, 0) : moves
       const answer = { age: bridge.moverAge, bodies: 165, ms: 1, burning: 0, flowing: false }
       bridge.mover.onmessage({data: {...answer, step: true, words: words.slice(), drawMoves: moves.slice(), poseHorizon: 0.1, simDt: dt}})
       if (i === 4) bridge.mover.onmessage({data: {...answer, released: true, words: moves}})
@@ -413,7 +413,7 @@ await check('#1924: a hard turn through 50 to 100 ms frames turns evenly on scre
 const recordedTurn = (lead, rows, struck) => runFreshWorkerProbe(ridingBridge + `
     bridge.moving.set(car.id, piece)
     const heading = (q) => 2 * Math.atan2(q[1], q[3]), wrap = (a) => Math.atan2(Math.sin(a), Math.cos(a)), DEG = 180 / Math.PI
-    const frames = ${JSON.stringify([...lead, ...rows])}, from = ${lead.length}, out = [], hit = ${JSON.stringify(struck === undefined ? [] : [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, struck])}
+    const frames = ${JSON.stringify([...lead, ...rows])}, from = ${lead.length}, out = [], hit = ${JSON.stringify(struck === undefined ? [] : [10, 15, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, struck, 0x42a00000, 0, 0xbf800000, 0, 0])}
     for (const [now, dt, front, took, touches, drawn] of frames) {
       if (front) {
         const yaw = Math.atan2(front[0], front[1])
@@ -602,7 +602,7 @@ const cappedBridge = ridingBridge + `
       f[3] = x; f[7] = Math.sin(yaw / 2); f[9] = Math.cos(yaw / 2)
       const live = Uint32Array.of(11, 12, car.id, 0, 4, 0, 0, 0, 0, 64, 0, 0, 0, 0)
       new Float32Array(live.buffer)[11] = Math.abs(endSpeed)
-      const blow = hit ? [10, 10, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0] : []
+      const blow = hit ? [10, 15, 7, 0, 0, 0, 0, 0x42a00000, 1, 0, 0, 0, 0x42a00000, 0, 0xbf800000, 0, 0] : []
       bridge.mover.onmessage({data: {age: bridge.moverAge, bodies: 1, ms: 1, burning: 0, flowing: false, step: true, words: Uint32Array.of(...moves, ...live, ...blow), drawMoves: moves.slice(), poseHorizon: 5 * STEP - owed, simDt}})
       return { x, simDt, horizon: 5 * STEP - owed }
     }
@@ -1049,7 +1049,7 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     const { createMoverBridge } = await import('../games/voxels-world/places/sf/main/physics-bridge.ts')
     const { createToldScratch, readInto } = await import('./page/told.ts')
     const noop = () => {}, car = { id: 7 }, contacts = [], live = [], impactPoses = []
-    const alive = { riding: car, things: [car], heard(_, told) {
+    const alive = { riding: car, things: [car], tune: { crashFeel: 1 }, heard(_, told) {
       live.push(told.live.map(s => s.id))
       impactPoses.push(told.moves.find(m => m.id === car.id)?.pos[0])
     } }

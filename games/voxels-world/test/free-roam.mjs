@@ -31,7 +31,7 @@ function rig(spot, prefs = memory()) {
     return [p.x * 10, y, p.z * 10]
   }
   let pos = at(0)
-  const alive = { riding: car, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }) }
+  const alive = { riding: car, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }), tune: { crashFeel: 1 } }
   const roam = freeRoam({
     land, alive, stunts, ready: () => state.ready, lay: e => state.edits.push(e), retained: n => !!state.edits[n - 1],
     available: (broken = false) => (alive.riding || broken) && state.allowed, wanted: () => state.wanted,
@@ -190,7 +190,7 @@ test('a hard crash before the trap invalidates even a run with no combo, only bi
     const h = rig(ocean)
     h.through(2, 76)
     if (cause === 'traffic') h.stunts.spotter.crash(speed)
-    else h.contact([{ a: h.car.id, b: 0, speed, flags: 1 }])
+    else h.contact([{ a: h.car.id, b: 0, speed, flags: 1, took: [speed, 0] }])
     h.through(78, 180)
     assert.equal(h.roam.current.message, 'Wipeout')
     assert.ok(!h.book.get(ocean).best)
@@ -366,7 +366,7 @@ test('an ignored or backwards approach cannot start a clock, leaving the block m
 
 test('a late post strike gives no boost while settling or after cancelling the placement', async () => {
   const h = rig(plaza)
-  const strike = { a: h.car.id, b: 0, flags: STRUCK_POST, speed: 130 }
+  const strike = { a: h.car.id, b: 0, flags: STRUCK_POST, speed: 130, took: [4, 0] }
   await h.roam.retry()
   h.drive(0)
   assert.equal(h.roam.current.phase, 'settling')
@@ -699,8 +699,8 @@ test('breakaway roadside props only return on a later lap and post bounces do no
   const h = rig(pier), plank = saw(h, 'barrier')
   h.contact([], [plank])
   h.through(2, 20)
-  h.contact([{ a: 29, b: 0, flags: STRUCK_POST | 5, speed: 55 }])
-  h.contact([{ a: 29, b: 0, flags: 5, speed: 11 }])
+  h.contact([{ a: 29, b: 0, flags: STRUCK_POST | 5, speed: 55, took: [2, 0] }])
+  h.contact([{ a: 29, b: 0, flags: 5, speed: 11, took: [11, 0] }])
   assert.deepEqual(h.state.awards.map(r => r[1]), [0.12, 0.15])
   for (let i = 0; i < 620; i++) h.drive(20)
   const edits = h.state.edits.length
@@ -725,7 +725,7 @@ test('a real flight cues the closest free pedestrian and local FM, never a remot
   assert.deepEqual(people.map(p => p.says), ['Did you see that landing?', undefined, 'Busy', undefined, undefined])
   assert.equal(h.state.calls.length, 1)
   assert.equal(h.state.calls[0][1], plaza.name)
-  const wreck = [{ a: 12, b: 29, speed: 150, flags: 3 }]
+  const wreck = [{ a: 12, b: 29, speed: 150, flags: 3, took: [60, 110] }]
   h.contact(wreck)
   assert.equal(h.state.calls.length, 1)
   observer.says = undefined

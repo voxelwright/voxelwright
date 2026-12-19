@@ -349,8 +349,8 @@ for (const hit of [
   { kind: 'fall', speed: 230 },
   { kind: 'explosion', radius: 16, distance: 9 },
   { kind: 'collision', speed: playerImpactSpeed([
-    { a: 7, b: 0, flags: 1, speed: 45 }, { a: 7, b: 3, flags: 3, speed: 280 },
-    { a: 2, b: 9, flags: 3, speed: 470 },
+    { a: 7, b: 0, flags: 1, speed: 45, took: [45, 0] }, { a: 7, b: 3, flags: 3, speed: 280, took: [280, 280] },
+    { a: 2, b: 9, flags: 3, speed: 470, took: [470, 470] },
   ], 7, 0) },
   { kind: 'weapon', speed: 430 },
   { kind: 'hazard', speed: 330 },

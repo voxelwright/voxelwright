@@ -11,6 +11,7 @@ import { BREAK, HIT, MATERIALS, WORLD } from './kinds.ts'
 import { LIKES } from './likes.ts'
 import { toned, patch as readPatch, type Patch } from './patch.ts'
 import type { Told } from '../told.ts'
+import { heardOf } from '../living/blows.ts'
 import { conductor } from './music/conductor.ts'
 import { MODES, MOODS, PACE, moodKey, resolve } from './music/compose.ts'
 import { played } from './things.ts'
@@ -65,6 +66,8 @@ export interface Scene {
   cabinSeal?(): number
   /** Whether a solver body id belongs to a person on foot (so bumps sound like a soft body thud, not a car crash). */
   person?(id: number): boolean
+  /** Whether a crash is heard by what it took of the cars in it, once (#2017, the Race Tuner's `crashFeel`; left out: it is). False: by how fast they closed, for each meeting told. */
+  crashFelt?(): boolean
   /** Live driven car pose, speed (km/h), and nearby vehicles for car radio and Doppler pass-by whooshes. */
   driving?(): { at: readonly [number, number, number]; yaw: number; kmh: number; nearby?: readonly (readonly [number, number, number])[]; carId?: number; ambient?: boolean } | null
   /** The made things, the layer over the picture and the keys, once the page has them: for things that sound and are played. */
@@ -130,7 +133,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   /** Made things that sound and are played: there once the page's own parts are (asked each frame until they are). */
   let things: ReturnType<typeof played> | null = null
   const seen = new Map<number, { x: number; y: number; z: number; vx: number; vy: number; vz: number; t: number; quiet: number }>()
-  const struckQuiet = new Map<number, number>()
+  /** Until when a body struck stays quiet, and how hard it was struck: a blow harder than that is not lost in it. */
+  const struckQuiet = new Map<number, { until: number; hard: number }>()
   /** Living things (driven cars, people) by when the solver last told of them as alive: their meetings are heard from
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
@@ -639,12 +643,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       for (const s of told.struck) {
         if ((s.flags & 3) === 0) continue
         const isPerson = (s.flags & 24) !== 0 || !!(scene.person?.(s.a) || (s.b !== 0 && scene.person?.(s.b)))
-        const minSpeed = isPerson ? 22 : 16
-        if (s.speed < minSpeed) continue
-        const lastAt = struckQuiet.get(s.a) ?? 0
-        if (now < lastAt) continue
-        struckQuiet.set(s.a, now + (isPerson ? 0.22 : 0.14))
-        if (s.b !== 0) struckQuiet.set(s.b, now + (isPerson ? 0.22 : 0.14))
+        const felt = !isPerson && scene.crashFelt?.() !== false, hard = felt ? heardOf(s) : s.speed
+        if (hard < (isPerson ? 22 : 16)) continue
+        const last = struckQuiet.get(s.a)
+        if (last && now < last.until && (!felt || hard < 1.5 * last.hard)) continue
+        const quiet = { until: now + (isPerson ? 0.22 : 0.14), hard }
+        struckQuiet.set(s.a, quiet)
+        if (s.b !== 0) struckQuiet.set(s.b, quiet)
         if (isPerson) {
           // A person bumping into a car or wall gets a soft, muted body thud — never a ringing steel bell.
           const pf = Math.min(0.65, ((s.speed - 18) / 70) ** 0.85) * (0.9 + 0.2 * Math.random())
@@ -653,11 +658,12 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
           count.blows++
           continue
         }
-        const f = Math.min(1, ((s.speed - 10) / 110) ** 0.85) * (0.9 + 0.2 * Math.random())
+        // (What a car loses goes on to 270 cells a second and more, where the speed two closed at was all one from 120.)
+        const f = Math.min(1, felt ? ((hard - 10) / 230) ** 0.6 : ((hard - 10) / 110) ** 0.85) * (0.9 + 0.2 * Math.random())
         const mat = stuff(s.kindB)
         // Damped chassis/bumper thud + sheet-metal crunch at speed; never ring HIT.steel/BREAK.steel like a church bell.
         voice.play(WORLD.carBump, { at: s.at, force: Math.min(1, f * 0.95), size: 0.95 + 0.35 * f, reach: 16, travels: false })
-        if (s.speed >= 36) voice.play(WORLD.carCrunch, { at: s.at, force: Math.min(1, ((s.speed - 28) / 85) ** 0.9), size: 0.9 + 0.3 * f, reach: 18, travels: false })
+        if (hard >= 36) voice.play(WORLD.carCrunch, { at: s.at, force: Math.min(1, felt ? ((hard - 28) / 200) ** 0.7 : ((hard - 28) / 85) ** 0.9), size: 0.9 + 0.3 * f, reach: 18, travels: false })
         if (mat !== 'steel' && mat !== 'glass' && mat !== 'lamp') {
           voice.play(HIT[mat] ?? HIT.concrete, { at: s.at, force: f * 0.6, size: 1.0 + 0.3 * f, reach: 14, travels: false })
         }
@@ -665,8 +671,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
           const broken = mat === 'steel' ? WORLD.carCrunch : (BREAK[mat] ?? BREAK.brick)
           voice.play(broken, { at: s.at, force: Math.min(1, f * 0.9), size: 1.25, reach: 18, travels: false })
         }
-        if (s.speed > 60) voice.play(BREAK.glass, { at: s.at, force: Math.min(0.8, (s.speed - 55) / 90), size: 0.9, reach: 14, travels: false })
-        if (s.speed > 32) radio.duck(f, 0.28)
+        if (hard > 60) voice.play(BREAK.glass, { at: s.at, force: Math.min(0.8, (hard - 55) / (felt ? 180 : 90)), size: 0.9, reach: 14, travels: false })
+        if (hard > 32) radio.duck(f, 0.28)
         count.blows++
       }
       if (struckQuiet.size > 256) struckQuiet.clear()
