@@ -23,7 +23,8 @@
 # Geometry, in the badge's plane (a right, b up as a viewer facing the end sees it, mm; the icon square SIZE mm on a side): the icon's
 # alpha edge (signed distance from its 0.5 level, upsampled 4x) gives rings of points at d = 0, BEVEL/2 and BEVEL inside the edge and a
 # sparse fill further in; their Delaunay triangles inside the edge are the face. Its height is WALL + ROUND sin(pi/2 d/BEVEL): the edge
-# rolls over like a pressed badge, so highlights run round it, and the face's normals are that surface's own (no normal map). The outline
+# rolls over like a pressed badge, so highlights run round it. The face's normals (no normal map) lean as that roll slopes, turned with
+# the outline blurred by TIP_BLUR_MM, so a sharp point rolls down toward its tip and not across it. The outline
 # drops as a chrome wall to the badge's back, then as a dark plinth to RAY_PAST behind the body under each outline point.
 #
 # Maps (ATLAS px; the icon in the top-left ICON_PX square, a chrome patch and a plinth patch in the bottom row):
@@ -51,6 +52,7 @@ KEY_SPREAD, KEY_TOL = 0.12, 0.06   # a backdrop's border may vary by 0.12 (sRGB,
 ATLAS, ICON_PX = 256, 224
 CHROME_PATCH, PLINTH_PATCH = (4, 232, 24, 252), (232, 232, 252, 252)   # x0, y0, x1, y1 px
 WALL_MM, ROUND_MM, BEVEL_MM = 1.2, 1.4, 2.2
+TIP_BLUR_MM = 1.0   # the face's normals turn with the outline blurred this far (Icon.turn)
 EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
@@ -207,7 +209,8 @@ def ramp(d):
 
 
 class Icon:
-    """The icon's signed distance (mm, inside positive) and its unit gradient at badge size `size`, on badge-plane points (a, b)."""
+    """The icon's signed distance (mm, inside positive), its unit gradient and the way the face's normals turn, at badge size `size`,
+    on badge-plane points (a, b)."""
     def __init__(self, alpha, size, up=4):
         a = ndi.zoom(alpha, up, order=1); inside = a > 0.5; self.N = a.shape[0]; self.size = size; self.px = size / self.N
         d = np.where(inside, ndi.distance_transform_edt(inside) - 0.5, -(ndi.distance_transform_edt(~inside) - 0.5))
@@ -218,10 +221,21 @@ class Icon:
         ridge = self.d - ndi.gaussian_filter(self.d, 1.25 / self.px)
         self.d += np.clip((ridge - 0.1) * 1.6, 0, 1) * 0.62
         gy, gx = np.gradient(self.d, self.px); self.ga, self.gb = gx, -gy
+        # At an acute point the two sides are closer than their rolls are wide,
+        # so the nearest-edge gradient flips across the middle and one side's rim
+        # reads the other side's lean. The blurred outline averages both there,
+        # turning the face down toward the point; on a straight edge it is the
+        # same direction as the gradient above.
+        hy, hx = np.gradient(ndi.gaussian_filter((self.d > 0).astype(np.float64), TIP_BLUR_MM / self.px)); self.ta, self.tb = hx, -hy
     def xy(self, a, b): return (a / self.size + 0.5) * self.N, (0.5 - b / self.size) * self.N
     def sdf(self, a, b): x, y = self.xy(a, b); return bilinear(self.d, x, y)
-    def grad(self, a, b):
-        x, y = self.xy(a, b); g = np.c_[bilinear(self.ga, x, y), bilinear(self.gb, x, y)]
+    def grad(self, a, b): return self._unit(self.ga, self.gb, a, b)
+    def turn(self, a, b):
+        """Inward unit direction for the face's normals; the walls stand square on the outline (grad)."""
+        t = self._unit(self.ta, self.tb, a, b)
+        return np.where(np.any(t != 0, axis=1)[:, None], t, self.grad(a, b))
+    def _unit(self, fa, fb, a, b):
+        x, y = self.xy(a, b); g = np.c_[bilinear(fa, x, y), bilinear(fb, x, y)]
         return g / np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
 
 
@@ -259,7 +273,7 @@ def build(alpha, size):
     e1, e2 = P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]]; cw = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) < 0
     tri[cw] = tri[cw][:, [0, 2, 1]]
     d = np.maximum(I.sdf(P[:, 0], P[:, 1]), 0.0); d[:edge_n] = 0.0
-    z, dz = ramp(d); gr = I.grad(P[:, 0], P[:, 1])
+    z, dz = ramp(d); gr = I.turn(P[:, 0], P[:, 1])
     nrm = unit(np.c_[-dz[:, None] * gr, np.ones(len(P))])
     E = np.r_[tri[:, [0, 1]], tri[:, [1, 2]], tri[:, [2, 0]]]
     key = np.minimum(E[:, 0], E[:, 1]) * len(P) + np.maximum(E[:, 0], E[:, 1]); u, cnt = np.unique(key, return_counts=True)
