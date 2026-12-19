@@ -114,7 +114,7 @@ export function living(o: LivingOptions): Living {
     carvedBodies, lampsOf, pendingSelfClips, PENDING_IMPACTS, pendingDents, arrivalsWorn,
     panes, windowsOwed, frameCount: 0, windowBrokeAt: -1, fetched,
     seatEnabled: Boolean(o.seat), inside: false, upright, head, outside: "close",
-    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false, fovLeft: 0,
+    refreshCard: null, lastWindowAt: 0, hoped, dismountSuppressed: false, fovLeft: 0, leaving: null, keepHeld: false,
     syncKeep: () => {}, tellGrip: () => {}, syncGrip: () => {}, confirmEntry: () => {},
     showCamToast: () => {}, resetDriveState: () => {}, isDamaged: () => false,
     syncRepairBtn: () => {}, showButtons: () => {}, enterThing: () => {}, reach: () => {},
@@ -249,6 +249,7 @@ export function living(o: LivingOptions): Living {
     ls.wheelDriveNow = null
   }
   const resetDriveState = () => {
+    ls.leaving = null
     cam.reset()
     ls.boostFovPunch = 0; ls.boostEnergyPunch = 0
     clearTimeout(ls.camToastTimer)
@@ -834,7 +835,9 @@ export function living(o: LivingOptions): Living {
       } else if (ls.riding && opts?.byPlayer) confirmEntry(ls.riding, was !== ls.riding)
       // Off: the seat's keys go first, and then the person is on their feet again (#367).
       if (!ls.riding) {
+        ls.keepHeld = opts?.keepHeld ?? false
         ls.leave?.(); ls.leave = null
+        ls.keepHeld = false
         if (!suppress && was && (was.controls ?? 'drive') === 'drive') {
           const pt = powertrainOf(was)
           o.audio?.radio?.('exit')
@@ -848,9 +851,9 @@ export function living(o: LivingOptions): Living {
         ls.dismountSuppressed = true
       } else if (ls.dismountSuppressed) {
         ls.dismountSuppressed = false
-        if (!ls.riding) o.ridden?.(false, leftFrom)
+        if (!ls.riding) o.ridden?.(false, leftFrom, opts?.keepHeld)
       } else if (!was !== !ls.riding) {
-        o.ridden?.(!!ls.riding, leftFrom)
+        o.ridden?.(!!ls.riding, leftFrom, opts?.keepHeld)
       }
     }
     const at = ls.riding && where(ls.riding)
@@ -888,7 +891,7 @@ export function living(o: LivingOptions): Living {
     // Riding is a mode of its own: the keys and the look are the thing's, and the keys that are pressed once are taken here.
     ls.leave?.()
     reach(null)
-    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
+    ls.leave = scheme ? o.input.push({ name: 'mounted', solid: true, get keepHeld() { return ls.keepHeld }, key: (code, e) => { if (actions.matches('cameraView', code)) { if (!offered()) return true; view(!ls.inside); if (isDrive) { showCamToast(); ls.refreshCard?.() } return true } if (isDrive && actions.matches('cameraDrive', code)) { nextView(); return true } if (isDrive && actions.matches('headlights', code)) { if (!e?.repeat) cycleLights(); return true } if (isDrive && (actions.matches('radio', code) || actions.matches('radioNextTrack', code) || actions.matches('radioPrevTrack', code))) { if (o.audio?.radioKey?.(code, e)) return true; if (!e?.repeat) { if (actions.matches('radio', code)) o.audio?.radio?.('open'); else if (actions.matches('radioNextTrack', code)) o.audio?.radio?.('next'); else o.audio?.radio?.('prev') } return true } if (isDrive && flip.offered && actions.matches('vehicle', code)) return true; if (isDrive && actions.matches('vehicleAction', code)) { if (!e?.repeat) ls.repairByHand(); return true } if (isDrive && (actions.matches('lookBack', code) || actions.matches('horn', code))) return true; const line = scheme.lines.find((l) => l.once && (l.once === 'leave' ? actions.matches('vehicle', code) : l.once === 'roll' ? actions.matches('radio', code) : l.once === 'jump' ? actions.matches('jump', code) : schemeCodeOf(l.keys[0]) === code)); if (line) ls.once = line.once; return !!line } }) : null
     ls.once = undefined
     showButtons(scheme || null)
   }

@@ -501,7 +501,7 @@ export interface Living {
   frame(dt: number): boolean
   /** Gets on a thing, or off (null). */
   /** `byPlayer`: the player asked for this (F, Triangle or the wheel), so a seat they get is a first entry (#1277). */
-  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean }): void
+  mount(thing: Thing | null, opts?: { suppressDismount?: boolean; keepEyePosition?: boolean; byPlayer?: boolean; /** Keys held at the wheel stay held on foot. */ keepHeld?: boolean }): void
   /** Whether the eye of whoever rides from this page is in the seat (V): their own figure is then not drawn. */
   readonly inside: boolean
   /** Whether the behind-the-wheel driver's seat camera is enabled (`?seat=1` or Experimental Settings toggle). */

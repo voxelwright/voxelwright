@@ -134,7 +134,7 @@ export interface Me {
   readonly id: number
   /** Gets down onto the feet where the eye is, or back up to fly. */
   /** `from`: the eye that was drawn last (metres), out of a car. Within 8 m it glides in from there; with none it is cut to. */
-  walk(on: boolean, streamingGround?: boolean, from?: { readonly x: number; readonly y: number; readonly z: number }): void
+  walk(on: boolean, streamingGround?: boolean, from?: { readonly x: number; readonly y: number; readonly z: number }, /** The keys held now go on being held: someone running as they get out of a car. */ keepHeld?: boolean): void
   /** Where the eye rides: behind the body, or in its head. */
   view: 'behind' | 'head'
   /** Temporary first-person camera/mesh hide lock while ADS/scoped (#1270). */
@@ -196,6 +196,10 @@ export interface Me {
   readonly isDown: boolean
   /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
   carEntryPose: CarEntryPose | null
+  /** Puts the body on its feet at a place (cells) while something else draws it, so that it is there when that lets go. */
+  standAt(feet: readonly [number, number, number]): void
+  /** Turns the way the keys ask for (a unit direction on the ground) round something in front, such as an open car door. */
+  wayRound: ((at: readonly number[], dir: readonly [number, number]) => readonly [number, number]) | null
   /** Vaults forward over low waist-high cover (automatically triggered by Space near low cover when `hasVaultAnim` is true, or callable directly). Returns true if started. */
   vault(): boolean
   /** True when the equipped skinned character has a `vaultLow` clip; gates automatic Space-to-vault so voxel figures keep their normal jump. */
@@ -306,6 +310,7 @@ export function person(o: {
   let waiting = false, owed = 0, since = 0, awake = true, leave: (() => void) | null = null
   let spawnRetryMs = 2500
   let footPushOut: Me['footPushOut'] = null
+  let wayRound: Me['wayRound'] = null
   const footPushScratch: [number, number, number] = [0, 0, 0]
   let lastFootPushKickAt = 0, hasPrevFoot = false, prevFootX = 0, prevFootZ = 0, estFootVx = 0, estFootVz = 0
   // Nobody's own name is written over their own back: it stood in the middle of the picture the whole time (#367). Others see it over them (presence.ts).
@@ -726,7 +731,7 @@ export function person(o: {
     o.pose.x = (eye[0] + cameBy[0]) / M; o.pose.y = (eye[1] + cameBy[1]) / M; o.pose.z = (eye[2] + cameBy[2]) / M
     backNow = long * free
   }
-  const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }) => {
+  const walk = (to: boolean, streamingGround = false, from?: { readonly x: number; readonly y: number; readonly z: number }, keepHeld = false) => {
     if (to === on) return
     emote(null)
     on = to
@@ -761,6 +766,7 @@ export function person(o: {
     // (In the air Space opens a canopy, where there is room for one.)
     leave = o.input.push({
       name: 'afoot',
+      keepHeld,
       key: (code) => {
         if (actions.matches('jump', code)) { if (!open()) { if (!canVaultLowCover() || !doVault()) jump = true } return true }
         if (actions.matches('cameraView', code)) { view = view === 'behind' ? 'head' : 'behind'; return true }
@@ -833,12 +839,26 @@ export function person(o: {
     get isDown() { return on && (playClock.now() < downUntil || lying > 0.35) },
     get carEntryPose() { return carEntryPose },
     set carEntryPose(p) {
+      // The eye was the sequence's while it ran: the glide from the car's own view is long over, and this one starts where
+      // the sequence leaves it. (Kept for after, the old one threw the eye 4 m back to the driving view in one frame.)
+      if (p) { comingFrom = null; cameBy.fill(0) }
+      else if (on && carEntryPose) comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]
       carEntryPose = p
       if (p) emote(null)
       // Leaving the Seat camera resets the view to the car's forward
       // direction. Carry the visible exterior heading into the walker.
       if (on && p && !p.frame) heading = p.yaw - Math.PI / 2
     },
+    standAt(feet) {
+      if (!id || !at) return
+      const to: [number, number, number] = [feet[0], feet[1] + com[1] + LEG, feet[2]]
+      // (Its own legs hold it a little off the road: only a step away is worth putting it right.)
+      if (Math.hypot(to[0] - at[0], to[2] - at[2]) < 0.3 && Math.abs(to[1] - at[1]) < 1.5) return
+      o.send({ place: { id, at: to, rot: [0, -Math.sin(heading / 2), 0, Math.cos(heading / 2)] } })
+      o.wake()
+    },
+    get wayRound() { return wayRound },
+    set wayRound(fn) { wayRound = fn },
     vault: doVault,
     get hasVaultAnim() { return hasVaultAnim },
     set hasVaultAnim(v) { hasVaultAnim = Boolean(v) },
@@ -981,7 +1001,12 @@ export function person(o: {
         // One who flies rises with Space and sinks with C; a canopy only sinks (the air takes what is told to rise: a touch up as it opens).
         const rise = canopy ? (aloft ? -1 : 0.05) : can.fly > 0 ? (actions.held(o.input, 'jump') ? 1 : 0) - (actions.held(o.input, 'crouch') ? 1 : 0) : 0
         if (view === 'head' || scoped || tilted() || (weapon?.strafe && !phoneReading)) { heading = looks; ask = { id, heading, go: Math.max(-1, Math.min(1, go)), side: Math.max(-1, Math.min(1, side)), rise, jump } }
-        else { if (long > 0.01) heading = looks + Math.atan2(side, go); ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
+        else {
+          if (long > 0.01) {
+            heading = looks + Math.atan2(side, go)
+            if (wayRound && at) { const way = wayRound(at, [Math.cos(heading), Math.sin(heading)]); heading = Math.atan2(way[1], way[0]) }
+          }
+          ask = { id, heading, go: Math.min(1, long), side: 0, rise, jump } }
       }
       let pushedOut = false
       const curFeet = at ? feet() : null

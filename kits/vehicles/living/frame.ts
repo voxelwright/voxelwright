@@ -30,6 +30,11 @@ const visualBoxOf = (thing: Thing): [number, number, number, number, number, num
   return box
 }
 
+/** The longest a driver who asked to get out goes on braking before they are set down as they are (seconds). */
+const EXIT_BRAKE_SECONDS = 4
+/** Slower than this (cells a second) the handbrake finishes the stop. */
+const EXIT_HANDBRAKE_SPEED = 10
+
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
@@ -232,11 +237,23 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       if (blocked) axes.go = axes.turn = axes.rise = 0
       const asked = blocked ? undefined : ls.once
       ls.once = undefined
-      if (asked === 'leave') {
-        if (!isDrive || !ls.o.onExit?.(ls.riding)) ls.mount(null)
-        return false
+      if (asked === 'leave' || ls.leaving !== null) {
+        // Nobody steps out of a rolling car: the driver stops it first. Asked again, or not stopping, they are out at once.
+        const again = asked === 'leave' && ls.leaving !== null
+        const flies = ls.leaving === null && ls.riding.state?.feet === 0
+        if (!isDrive || again || flies || (ls.leaving ?? 0) > EXIT_BRAKE_SECONDS || !ls.o.exitWaits?.(ls.riding)) {
+          ls.leaving = null
+          if (!isDrive || !ls.o.onExit?.(ls.riding)) ls.mount(null)
+          return false
+        }
+        ls.leaving = (ls.leaving ?? 0) + dt
+        // The pedal is theirs no more, the wheel still is. The brake is let go of before it is reverse, and the handbrake holds.
+        const along = ls.riding.state?.speed ?? 0
+        axes.go = Math.abs(along) > EXIT_HANDBRAKE_SPEED ? -Math.sign(along) : 0
+        axes.rise = axes.go ? 0 : 1
       }
-      const boostAsk = isDrive && !blocked && !ls.race.hold && (ls.race.boost ?? (actions.held(ls.o.input, 'sprint') || ls.o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
+      const once = asked === 'leave' ? undefined : asked
+      const boostAsk = isDrive && !blocked && ls.leaving === null && !ls.race.hold && (ls.race.boost ?? (actions.held(ls.o.input, 'sprint') || ls.o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))
       const rainWet = isDrive && ls.o.fx ? Math.max(0, Math.min(1, ls.o.fx.rain())) : 0
       // Said when it changes, and again four times a second: what a thing is told holds for a second only.
       // Rain wetness is owned by the core's `bodies_set_env` (`rain_intensity`) for every vehicle (#307), so
@@ -246,8 +263,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       const qRise = Math.round(axes.rise * 1000)
       const qBoost = boostAsk ? 1 : 0
       ls.since += dt
-      if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || asked || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
-        ls.tell(ls.riding, axes.go, axes.turn, axes.rise, asked, isDrive ? boostAsk : undefined)
+      if (qGo !== ls.saidGo || qTurn !== ls.saidTurn || qRise !== ls.saidRise || qBoost !== ls.saidBoost || once || (ls.since > 0.25 && (axes.go !== 0 || axes.turn !== 0 || axes.rise !== 0 || boostAsk))) {
+        ls.tell(ls.riding, axes.go, axes.turn, axes.rise, once, isDrive ? boostAsk : undefined)
         ls.saidGo = qGo; ls.saidTurn = qTurn; ls.saidRise = qRise; ls.saidBoost = qBoost
         ls.since = 0
       }

@@ -151,6 +151,103 @@ for (const fps of [30, 60]) {
   check(Math.hypot(...far.eyes[1].map((v, a) => v - own[a])) < 1e-6, 'from 30 m off it is a cut, not a flight')
 }
 
+// 4. F in a rolling car stops it and then steps out (#1405). It used to set the driver on their feet beside it in one
+// frame. Shift and W are the boost and the pedal at the wheel and a sprint on foot: held right through, they do neither
+// to the car.
+{
+  const wheel = async (hooks = {}) => {
+    const is = { body: null, key: () => {}, mode: null, drives: [], outs: 0, ridden: [], held: new Set() }
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }
+    const sys = living({
+      body: () => null, person: () => false, kind: () => 0, wake() {}, hud,
+      input: { ...input, held: (code) => is.held.has(code), push: (layer) => { if (layer.name !== 'mounted') return () => {}; is.key = layer.key; return () => { is.keptHeld = Boolean(layer.keepHeld) } } },
+      send: (ask) => {
+        if (ask.drive) is.drives.push(ask.drive)
+        if (!ask.spawn) return
+        const { size, low } = ask.spawn, com = size.map((v) => v / 2)
+        is.body = { pos: low.map((v, i) => v + com[i]), rot: [0, 0, 0, 1], cell: 1, destroy() {}, born: { low: [...low], com, size, faces: new Uint32Array(0) } }
+        const { told } = createToldScratch()
+        told.born.push({ id: 40, cells: 100, low, size, com, faces: new Uint32Array(0) })
+        queueMicrotask(() => sys.heard({ spawned: 40 }, told))
+      },
+      piece: (id) => (id === 40 ? is.body : undefined),
+      look: (kinds, size) => ({ born: { low: [0, 0, 0], com: [0, 0, 0], size, faces: new Uint32Array(0) }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} }),
+      ridden: (on, eye, keepHeld) => is.ridden.push([on, Boolean(keepHeld)]),
+      exitWaits: (thing) => hooks.waits?.(thing) ?? thing.state.horizontalSpeed > 3,
+      onExit: () => { is.outs++; if (hooks.refuses) return false; sys.mount(null, { keepHeld: true }); return true },
+      ground: () => 0, made: () => [], pose, seat: true,
+    })
+    const thing = await sys.spawn(car([0, 0, 0]))
+    sys.mount(thing)
+    thing.state = { id: 40, speed: 0, horizontalSpeed: 0, feet: 4, touches: 0, frame: [0, 0, 1], roadPulse: 0 }
+    return { is, sys, thing, go: (speed, sideways = 0) => { thing.state.speed = speed; thing.state.horizontalSpeed = Math.hypot(speed, sideways) } }
+  }
+  for (const [name, speed, sideways] of [['rolling forward', 60, 0], ['rolling back', -40, 0], ['sliding sideways', 0, 24]]) {
+    const { is, sys, thing, go } = await wheel()
+    is.held.add('KeyW').add('ShiftLeft')
+    go(speed, sideways)
+    for (let i = 0; i < 20; i++) sys.frame(1 / 60)
+    is.drives.length = 0
+    is.key('KeyF')
+    let seconds = 0, early = false
+    for (let v = speed, s = sideways; sys.riding && seconds < 5; seconds += 1 / 60) {
+      sys.frame(1 / 60)
+      if (!sys.riding) { early = Math.hypot(v, s) > 3; break }
+      v -= Math.sign(v) * Math.min(Math.abs(v), 80 / 60); s -= Math.min(s, 40 / 60)
+      go(v, s)
+    }
+    const { drives } = is, last = drives.at(-2) ?? {}
+    check(!early && is.outs === 1 && sys.riding === null, `${name}, F stops the car before anyone gets out (${seconds.toFixed(2)} s)`)
+    check(drives.length > 0 && drives.every((d) => !d.boost && d.go * Math.sign(speed) <= 0 && !(d.go && !speed)), `${name}, the held pedal and boost do nothing to it (${drives.length} asks)`)
+    check(last.go === 0 && last.rise === 1, `${name}, the handbrake ends the stop, never reverse`)
+    check(is.keptHeld === true && JSON.stringify(is.ridden.at(-1)) === '[false,true]', `${name}, the keys held at the wheel go to the body on foot`)
+    check(thing.alive, `${name}, the car is left whole`)
+  }
+  const out = async (what, hooks, ready, ends = 2) => {
+    const { is, sys, thing, go } = await wheel(hooks)
+    go(60)
+    is.key('KeyF')
+    let frames = 0
+    for (; sys.riding && frames < 400; frames++) { ready?.(is, frames, sys, thing); sys.frame(1 / 60) }
+    check(frames < ends && sys.riding === null, `${what}, after ${frames} frames`)
+    return { is, sys, thing, frames }
+  }
+  await out('a blocked landing is no slow roll: the ordinary way out, at once', { waits: () => false, refuses: true })
+  await out('asked twice, the driver is out at once', { refuses: true }, (is, n) => { if (n === 5) is.key('KeyF') }, 8)
+  const stuck = await out('a car that will not stop lets go in the end', { refuses: true }, undefined, 250)
+  check(stuck.frames > 200, 'and not before it has had its chance')
+  await out('off the road there is nothing to brake on', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = 0 })
+  {
+    const { is, sys, thing, go } = await wheel()
+    go(60)
+    is.key('KeyF')
+    for (let i = 0; i < 10; i++) sys.frame(1 / 60)
+    const { told } = createToldScratch()
+    sys.mount(null)
+    sys.heard({}, told)
+    const forced = is.outs
+    sys.mount(thing)
+    for (let i = 0; i < 60; i++) sys.frame(1 / 60)
+    check(forced === 0 && sys.riding === thing && is.ridden.at(-2)[1] === false, 'set down by the game while braking, the wish to get out ends there and the keys are let go of')
+  }
+}
+
+// 5. The eye goes on from where the getting out leaves it. It kept the place it had at the wheel two seconds before, and
+// was thrown 4 m back there in one frame when the player had their feet again (#1405).
+{
+  const pose = { x: 100, y: 20, z: 100, yaw: 0.4, pitch: -0.1 }
+  const me = person({ send() {}, wake() {}, own: false, kind: () => 0, input, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+  me.walk(true, false, { x: 96, y: 20.5, z: 101.6 })
+  const at = [1000, 183.5, 1000], step = () => ({ at, yaw: 0, walking: 0, running: 0, pace: 0, stride: 0, enclosed: true, seatBlend: 0 })
+  let eye = null
+  for (let i = 0; i < 130; i++) { me.carEntryPose = step(); Object.assign(pose, { x: 95.4, y: 21, z: 103.2 }); eye = [pose.x, pose.y, pose.z] }
+  me.carEntryPose = null
+  const steps = []
+  for (let i = 0; i < 90; i++) { me.frame(1 / 60); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now }
+  const gone = steps.reduce((a, b) => a + b)
+  check(gone > 1 && Math.max(...steps) < gone * 0.25, `out of the car the eye glides ${gone.toFixed(1)} m to its place, ${Math.max(...steps).toFixed(2)} m a frame at the most`)
+}
+
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('getting-out: ok')
 process.exit(0)

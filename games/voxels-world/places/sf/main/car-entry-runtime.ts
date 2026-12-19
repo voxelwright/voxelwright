@@ -31,6 +31,12 @@ export const ENTRY_CAM_ASIDE = 5.0
 /** Gentle downward framing pitch matching `drive-cam.ts` `close` mode (radians; ~-6 deg). */
 export const ENTRY_CAM_PITCH = -0.105
 
+/** The fastest a car rolls (cells a second, about 30 km/h) and is still stopped for its driver to step out. */
+export const EXIT_STOP_SPEED = 85
+
+/** How fast the eye comes in from the view before the sequence (a second): most of the way within a third of one. */
+const EYE_COMES_IN = 7
+
 export interface CarEntryRuntimeDeps {
   readonly getMe: () => Me
   readonly getAlive: () => Living
@@ -49,6 +55,8 @@ export interface CarEntryRuntime {
   readonly active: boolean
   startForLiving(thing: Thing): boolean
   exitLiving(thing: Thing): boolean
+  /** Whether a driver who asked to get out should stop first: the car rolls, slowly enough to be stopped for it. */
+  exitWaits(thing: Thing): boolean
   startForStreet(target: CarEntryTarget): boolean
   frame(dt: number): boolean
   cancel(reason?: CarEntryAbortReason): boolean
@@ -73,6 +81,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   let userPitched = false
   let userOrbited = false
   let chaseBlend = 0
+  // The eye drawn last before the sequence (cells), and how far the sequence's own eye still is from it. Cut instead,
+  // the view jumped up to a metre as a driver began to get out.
+  let eyeBefore: readonly [number, number, number] | null = null
+  const eyeBy: [number, number, number] = [0, 0, 0]
 
   const releaseMode = (): void => {
     modeLeave?.()
@@ -83,8 +95,12 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     freshMovePress = false
   }
 
-  const attachMode = (): void => {
+  const drawnEye = (): [number, number, number] => [pose.x * M, pose.y * M, pose.z * M]
+
+  /** `from`: the eye to come in from. With none it is cut to, as out of the player's own head, which would come out through the body. */
+  const attachMode = (from: readonly [number, number, number] | null): void => {
     releaseMode()
+    eyeBefore = from
     camRoom = 1
     hasCamFocus = false
     userPitched = false
@@ -181,7 +197,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     if (!me.on || !me.feet) return false
     const ready = canStart()
     if (ready && ctrl.start(target, ready.feet.at, ready.feet.yaw)) {
-      attachMode()
+      attachMode(ready.me.view === 'head' ? null : drawnEye())
       ready.me.carEntryPose = ctrl.pose
     }
     return true
@@ -198,29 +214,39 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   const groundAt = (x: number, z: number, refY: number): number => groundUnder(x, refY + 10, z)
 
+  const exitWaits = (thing: Thing): boolean => {
+    if (getAlive().riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
+    const target = wrapLivingThing(thing), speed = target.sample()?.speed ?? Infinity
+    return speed <= EXIT_STOP_SPEED && ctrl.exitRolls(target)
+  }
+
   const exitLiving = (thing: Thing): boolean => {
     const alive = getAlive()
     if (alive.riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
     if (!ctrl.startExit(wrapLivingThing(thing), groundAt)) return false
     // Release control through the usual ride path. Spawn the on-foot body once,
-    // at the checked landing. The sequence draws and turns the body
+    // at the checked sill. The sequence draws and turns the body
     // until its feet catch up, so no second driver is visible inside the car.
-    const outside = ctrl.safeExteriorAt!
+    const outside = ctrl.walkerAt!
+    const eye = drawnEye()
     const cameraYaw = pose.yaw
     pose.x = outside[0] / M
     pose.y = (outside[1] + EYES_CELLS) / M
     pose.z = outside[2] / M
     pose.tilt = undefined
-    alive.mount(null, { keepEyePosition: true })
+    alive.mount(null, { keepEyePosition: true, keepHeld: true })
     pose.yaw = cameraYaw
-    attachMode()
-    getMe().carEntryPose = ctrl.pose
+    attachMode(eye)
+    const me = getMe()
+    me.wayRound = ctrl.wayRound
+    me.carEntryPose = ctrl.pose
     return true
   }
 
-  const restoreOnFoot = (me: Me): void => {
+  const restoreOnFoot = (me: Me, leaving: boolean): void => {
     me.carEntryPose = null
-    if (!me.on || playerHealth.health <= 0) return
+    // (Getting out, the body is under the animated one already.)
+    if (leaving || !me.on || playerHealth.health <= 0) return
     const safe = ctrl.safeExteriorAt
     const cur = me.feet
     if (safe && (!cur || Math.hypot(safe[0] - cur.at[0], safe[2] - cur.at[2]) > 2.0)) {
@@ -338,6 +364,13 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         offset[i] += (eye[i] - head[i] - offset[i]) * weight
       }
     }
+    if (eyeBefore) {
+      for (let i = 0; i < 3; i++) eyeBy[i] = eyeBefore[i] - focus[i] - offset[i]
+      eyeBefore = null
+      if (Math.hypot(...eyeBy) > 80) eyeBy.fill(0)
+    }
+    const left = Math.exp(-EYE_COMES_IN * dt)
+    for (let i = 0; i < 3; i++) offset[i] += eyeBy[i] *= left
     camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
     pose.x = (focus[0] + offset[0] * camRoom) / M
     pose.y = (focus[1] + offset[1] * camRoom) / M
@@ -357,6 +390,9 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     const go = (actions.held(input, 'moveForward') ? 1 : 0) - (actions.held(input, 'moveBack') ? 1 : 0)
     const side = (actions.held(input, 'moveRight') ? 1 : 0) - (actions.held(input, 'moveLeft') ? 1 : 0)
     const moveMagnitude = Math.min(1, Math.hypot(go - input.stick[1], side + input.stick[0]))
+    const leaving = ctrl.walkerAt !== null
+    // Somebody already on their way keeps the view they steer by.
+    if (leaving && moveMagnitude > 0.25) userOrbited = true
     const activePowertrain = ctrl.target?.powertrain
     // The touch Jump button only holds the key (`Input.hold`), so the mode's key handler never hears it.
     const jump = actions.held(input, 'jump')
@@ -370,6 +406,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
       moveMagnitude,
       freshMovePress,
       groundAt,
+      walkerAt: me.on ? me.feet?.at : null,
     })
     cancelPressed = false
     freshMovePress = false
@@ -378,6 +415,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
     if (res.active && ctrl.pose) {
       me.carEntryPose = ctrl.pose
+      if (ctrl.walkerAt) me.standAt(ctrl.walkerAt)
       updateCamera(dt)
       return true
     }
@@ -386,18 +424,20 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
       releaseMode()
       if (res.completed) {
         me.carEntryPose = null
-        return true
+        // On foot the body takes this very frame: held back one, a runner stood still for it.
+        return !leaving
       }
-      restoreOnFoot(me)
+      restoreOnFoot(me, leaving)
     }
     return false
   }
 
   const cancel = (reason: CarEntryAbortReason = 'cancel'): boolean => {
     if (!ctrl.active) return false
+    const leaving = ctrl.walkerAt !== null
     const ok = ctrl.cancel(reason)
     releaseMode()
-    restoreOnFoot(getMe())
+    restoreOnFoot(getMe(), leaving)
     return ok
   }
 
@@ -412,6 +452,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
     get active() { return ctrl.active },
     startForLiving,
     exitLiving,
+    exitWaits,
     startForStreet,
     frame,
     cancel,
