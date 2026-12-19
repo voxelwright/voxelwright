@@ -14,7 +14,7 @@ import { downtime } from './lib/downtime.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, runsBothWays, standingTransit, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, followsAt, pedal, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -103,6 +103,13 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
 {
   const bus = { model: 'trolley', v: 0, wait: 'bus stop', s: 86 }, car = { model: 'paymo', v: 0, wait: 'queue', s: 60 }
   check(standingTransit(bus) && !standingTransit(car) && !standingTransit({ ...bus, v: 60 }) && !standingTransit({ wall: true, s: 30 }), 'a trolley at its stop is known from a car in a queue and a trolley on its way')
+  // Fifth and Mission: it pushed the car before it across the junction bumper to bumper, backed off, braked while it still
+  // rolled back, which is the reverse, and stood across the road before a bus that waited for it.
+  const queue = (gap, v, lead, s) => { for (let t = 0; t < s; t += 0.05) { const want = followsAt(gap, lead); v = Math.max(0, v + (want > v ? 3 : -6)); gap += (lead - v) * 0.05 } return gap }
+  check(queue(2, 50, 50, 4) > 15 && queue(13, 0, 30, 6) > 15 && followsAt(0, 50) === 0 && followsAt(145, 0) === 120, `too close behind a car it lets the road between them open again (${queue(2, 50, 50, 4).toFixed(0)} cells after 4 s)`)
+  const ahead = { right: 17, v: 20, wait: '', model: 'pious' }, close = { gap: 12, right: 26, room: 27 }
+  check(staysBehind(ahead, close) && staysBehind({ ...ahead, v: 0, wait: 'lights' }, close) && !staysBehind({ ...ahead, wait: 'struck' }, close) && !staysBehind({ ...ahead, parked: true }, close) && !staysBehind(ahead, { ...close, gap: 90 }) && !staysBehind({ ...ahead, right: -20 }, close), 'it stays behind the car that pulls away before it, and not behind one that is left there')
+  check(pedal({ v: 45, want: 0, rollsBack: true }) === 'w' && pedal({ v: 45, want: 0, rollsBack: false }) === 's' && pedal({ v: 5, want: 0, rollsBack: true }) === undefined && pedal({ v: 100, want: 170 }) === 'w' && pedal({ v: 190, want: 170 }) === undefined, 'a car that still rolls back is stopped with the gas, not with the reverse')
   let t = 0
   const looks = [], add = (seconds, o) => { for (let i = 0; i < seconds * 10; i++) looks.push({ t: (t += 100), v: 0, free: 900, at: [0, 0], ...o }) }
   add(10, { v: 17 }); add(20, { light: 12 }); add(5, { light: 60, by: car, free: 10 }); add(8, { by: bus, free: 1, light: 300 }); add(5, { v: 4 })

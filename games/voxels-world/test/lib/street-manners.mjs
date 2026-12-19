@@ -63,3 +63,21 @@ export function backingTurn(side, ahead) {
   const off = Math.atan2(side, ahead)
   return Math.abs(off) < 0.15 ? 0 : off > 0 ? -1 : 1
 }
+
+/** The speed to follow at (cells a second) with `free` cells to a car that drives at `lead`. Closer than 25 it is let go until there is road between again. */
+export function followsAt(free, lead) {
+  return free < 25 ? lead * Math.max(0, free) / 25 : lead + Math.sqrt(2 * 60 * (free - 25))
+}
+
+/** Whether a car close ahead of us in our lane is one to stay behind: it drives, or waits its turn. One that is left there is not. `gap` is bumper to bumper, `room` the width the two need. */
+export function staysBehind(c, { gap, right, room }) {
+  return gap >= 0 && gap < 40 && Math.abs(c.right - right) < room && !c.parked && c.wait !== 'struck' && c.wait !== 'vehicle' && !/^(bus|trolley)/.test(c.model ?? '')
+}
+
+/** The pedal for the speed `want` at `v`, or undefined to coast. The brake is also the reverse: a car that still rolls back is stopped with the gas. */
+export function pedal({ v, want, rollsBack }) {
+  if (rollsBack && v > 8) return 'w'
+  // Coasting down to a speed is for the open road: for a stop it carried the car over the line.
+  if (v > want + (want > 120 ? 45 : 12)) return 's'
+  return v < want ? 'w' : undefined
+}
