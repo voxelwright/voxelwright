@@ -106,7 +106,7 @@ ok('those driving and parked near whoever was thrown are told, the nearest 32 at
 
 // ── 4. The real core stops somebody with one ──
 const wasm = await WebAssembly.compile(page('core.wasm'))
-async function thrownAt(model, tells, off = 20) {
+async function road() {
   const { exports: core } = await WebAssembly.instantiate(wasm)
   // The room is asked for first: the core's memory may grow for it, and the buffer taken before it is gone.
   const write = (values, Type) => { const at = core.edits_room(values.length); new Type(core.memory.buffer, at, values.length).set(values) }
@@ -114,6 +114,10 @@ async function thrownAt(model, tells, off = 20) {
   core.world_edit(-1)
   const live = new RagdollLiveController(), callbacks = createWasmRagdollCallbacks(core)
   const advance = () => { const n = core.bodies_advance(1 / 60); live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), n)).poses, 1 / 60) }
+  return { core, write, live, callbacks, advance }
+}
+async function thrownAt(model, tells, off = 20) {
+  const { core, write, live, callbacks, advance } = await road()
   // Broadside on, two metres from its side.
   const car = driving(model, 500, 400, { heading: Math.PI / 2 }), tell = street([car]), side = 500 - model.wide / 2
   assert.ok(await live.onHitOrBlast(1, [side - off, 2400, 400], [9000, 900, 0], BONE.Pelvis, callbacks, { yaw: 0 }) !== false)
@@ -143,5 +147,15 @@ async function thrownAt(model, tells, off = 20) {
   assert.ok(stopped.deepest < 4, `told of, it stops them: ${stopped.deepest.toFixed(1)} cells into its side`)
   assert.ok(stopped.fastest < through.fastest * 1.2, `and throws nobody on: ${stopped.fastest.toFixed(0)} cells/s, ${through.fastest.toFixed(0)} without it`)
   ok(`thrown at a parked car's side they end ${stopped.deepest.toFixed(1)} cells into it, where they went ${through.deepest.toFixed(1)} past it`)
+}
+{
+  // Whoever was knocked out is drawn on where they lie for as long as the player is near. The core has let go of them by
+  // then, and every car that drove past had it take a step, for ever.
+  const { live, callbacks, advance } = await road(), there = []
+  assert.ok(await live.onHitOrBlast(1, [480, 2400, 400], [9000, 900, 0], BONE.Pelvis, callbacks, { yaw: 0 }) !== false)
+  for (let f = 0; f < 60 * 32; f++) { there.push(live.middles().length); advance() }
+  assert.ok(there.slice(0, 60 * 29).every((n) => n === 1), 'they count for as long as the core has them')
+  assert.ok(live.poseFor(1) && live.middles().length === 0, 'and no longer, though they are still drawn')
+  ok(`the street's cars are not told for a body that the core has let go of (after ${(there.indexOf(0) / 60).toFixed(0)} s)`)
 }
 console.log(`drawn-cars: ${checks} ok`)

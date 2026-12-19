@@ -457,6 +457,8 @@ interface Actor {
   pose?: RagdollRenderPose
   /** Where they were made, for as long as nothing has been told of them (`middles`). */
   from?: Readonly<Vec3>
+  /** Which of the core's answers last told of them (`answers`). */
+  toldIn?: number
   lastLyingPose?: RagdollRenderPose
   reflex: RagdollReflexState
   damage: number
@@ -502,9 +504,11 @@ export class RagdollLiveController {
   }
 
   /** Where the middle of each body in the world is, as it was last told. One that is only being made is where it begins:
-   * what is round it has to be there in its first step (drawn-cars.ts). */
+   * what is round it has to be there in its first step (drawn-cars.ts). The core lets go of a body half a minute after it
+   * was struck, and whoever was knocked out is drawn on where they lay: they are not in the world any more. */
   middles(): Readonly<Vec3>[] {
-    const at = [...this.byNpc.values()].flatMap((a) => a.pose ? [a.pose.pelvisPos] : a.from ? [a.from] : [])
+    const at = [...this.byNpc.values()].filter((a) => a.toldIn === undefined || a.toldIn === this.answers)
+      .flatMap((a) => a.pose ? [a.pose.pelvisPos] : a.from ? [a.from] : [])
     return this.leaving ? [...at, this.leaving] : at
   }
 
@@ -727,14 +731,18 @@ export class RagdollLiveController {
 
   /** The seconds the core has stepped, as its answers told them. */
   private stepped = 0
+  /** How many answers told of the ragdolls. Each tells of every one that the core has. */
+  private answers = 0
 
   /** `seconds`: how far the core went on in the answer that brought these. */
   ingestPoses(poses: readonly RagdollPoseRecord[], seconds = 0): void {
     const now = this.nowMs()
     this.stepped += Math.min(seconds, RAGDOLL_MOST_SECONDS)
+    this.answers++
     for (const record of poses) {
       const actor = this.byRagdoll.get(record.id)
       if (!actor) continue
+      actor.toldIn = this.answers
       // The upright spawn can precede the hit. A recovered intact non-KO person can resume their route.
       if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && !actor.ko && (!actor.pose || actor.pendingHits)) continue
       const pose = poseToLimbTransforms(record)
