@@ -40,7 +40,7 @@ function install({ reads, way, spans, late, cruise }) {
   const rampEnd = chase.at[spans.at(-3) ?? 0]
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
-    slow: 0, backTill: 0, backTurn: 0, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
+    slow: 0, backTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
     offered: 0, unstuck: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
@@ -97,8 +97,8 @@ function install({ reads, way, spans, late, cruise }) {
     // As wide as the road stays over the next seconds: the deck loses two lanes at the fork.
     let half = 75
     if (!town) for (let d = 0, l = 9; d <= Math.max(150, v * 2.2); d += 50) { l = Math.min(l, lanesAt(Math.min(on.s + d, rampEnd - 1))); half = (l * LANE) / 2 }
-    // Nobody drives with the mirror on the parapet: a metre and a half of it is left.
-    const edge = half - WIDE - (town ? 0 : 14)
+    // Nobody drives with the mirror on the parapet: a metre and a half of it is left, or a lane's own half metre on two lanes.
+    const edge = half - WIDE - (town ? 0 : half > LANE ? 14 : 5)
 
     // ── What the prompt asks ──
     const said = me.passive ? {} : me.said
@@ -185,7 +185,12 @@ function install({ reads, way, spans, late, cruise }) {
 
     // ── Stuck: back off and try the other side, as anyone would ──
     if (v > 15) { me.slow = 0; me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else { me.slow += dt; me.stillFrom ||= t }
-    if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) { me.backTill = t + 1300; me.slow = 0; me.backTurn = best.o >= on.right ? -1 : 1 }
+    if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) {
+      // Still in the same place: further back each time, and out to the other side.
+      me.backs = me.backAt && Math.hypot(x - me.backAt[0], z - me.backAt[1]) < 120 ? me.backs + 1 : 0
+      me.backAt = [x, z]
+      me.backTill = t + 1300 + 900 * Math.min(4, me.backs); me.slow = 0; me.backTurn = (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
+    }
     const backing = t < me.backTill
     if (me.stillFrom && t - me.stillFrom > 8000 && me.jammed !== me.stillFrom) { me.jammed = me.stillFrom; me.jams.push({ scene, state: run.state, ...jam(e, car, w, t) }) }
 

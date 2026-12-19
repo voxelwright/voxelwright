@@ -776,8 +776,11 @@ function stepGates(init: IntroInit, m: number): void {
   prevS = fix.s
 }
 
+/** The way by a slow cruiser on the ramp is called from this far behind it, and it is passed with this much road between the two middles (metres). */
+const SLOW_SEEN_M = 60, PASSED_M = 6
+
 /** A slow cruiser ahead that drifts right from the far lanes and takes the exit: past it before the ramp, or behind it all the way down. */
-function stepPincer(street: IntroStreet, init: IntroInit, m: number): void {
+function stepPincer(street: IntroStreet, init: IntroInit, story: BayRun, m: number): void {
   if (!pincer && m > PINCER_M && m < FORK_M - 120 && !passed.has('pincer')) {
     const s = Math.min(m + PINCER_AHEAD_M, FORK_M - 40) * M, p = route.spot(s), off = -2 * LANE, x = p.x - p.dz * off, z = p.z + p.dx * off
     if (!init.ready(x, z)) return
@@ -794,12 +797,20 @@ function stepPincer(street: IntroStreet, init: IntroInit, m: number): void {
       if (thing) init.alive.pilot(thing, route.line, off, PINCER_MS * M)
     })
   }
+  story.slowAhead = false
   if (!pincer || !street.where(pincer.id, pose)) return
   route.project(pose[0], pose[2], route.nearest(pose[0], pose[2]), spare)
   // Its light bar is seen before it moves: then it comes across.
   if (pincer.thing?.alive && !pincer.moves && clock - pincer.at > 1.5) { pincer.moves = true; init.alive.pilot(pincer.thing, null, 0, PINCER_MS * M) }
   // On the ramp it keeps left, so the way by is the right lane. Well behind, it is done with.
   if (pincer.thing?.alive && !pincer.ramp && spare.s > (FORK_M - 15) * M) { pincer.ramp = true; init.alive.pilot(pincer.thing, null, -LANE / 2, PINCER_MS * M) }
+  // Nothing says so but this: without it the way down is a crawl behind its bumper.
+  const ahead = (spare.s - fix.s) / M
+  if (pincer.ramp && pincer.thing?.alive) {
+    story.slowAhead = ahead > 0 && ahead < SLOW_SEEN_M
+    if (story.slowAhead && once('slow ahead')) log('slow')
+    if (ahead < -PASSED_M && passed.has('slow ahead') && once('went by')) log('passed')
+  }
   if (fix.s - spare.s > 70 * M) { const id = pincer.id; street.remove(id); blockCars = blockCars.filter((v) => v !== id); pincer = null }
 }
 const spare = { s: 0, right: 0, d: 0, i: 1 }
@@ -842,7 +853,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
   if (!story.failure && state === 'chase' && at) {
     if (story.scene === 'bridge') {
       stepGates(init, m)
-      stepPincer(street, init, m)
+      stepPincer(street, init, story, m)
       if (m > FORK_M && once('ramp')) log('ramp')
       // 21 degrees every 30 m from 3,700 m: too much for the speed the ramp is entered at.
       if (m > 3450 && m < 3560 && once('bend 1')) log('bend')

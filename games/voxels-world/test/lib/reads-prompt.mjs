@@ -8,7 +8,7 @@
  */
 export function readsPrompt(head, detail) {
   const says = `${head} ${detail}`
-  if (/Gap on the right|right lane/i.test(says)) return { lane: 'right' }
+  if (/(Gap|Pass) on the right|right lane/i.test(says)) return { lane: 'right' }
   if (/Gap on the left/i.test(says)) return { lane: 'left' }
   if (/Cruiser on your/i.test(head)) return { from: /left/i.test(head) ? 'left' : 'right' }
   if (/Shake them off|Boxing/i.test(head)) return { brake: true }

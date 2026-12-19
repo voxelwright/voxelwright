@@ -152,6 +152,8 @@ export class BayRun {
   get pinned(): number { return this._pinned }
   /** The press on the car now, for the prompt: what it is and the cruiser's side. */
   press: { stage: 'tail' | 'flank' | 'squeeze' | 'box'; side: number } = { stage: 'tail', side: 1 }
+  /** A slow cruiser is close ahead in the ramp's left lane: the right one is the way by. */
+  slowAhead = false
   private readonly say: (cue: Cue) => void
   /** `from`: the scene a retry picks up in. Its first line was already heard. */
   constructor(say: (cue: Cue) => void, from: Scene = 'bridge') { this.say = say; this.scene = from; this.boosted = from === 'hide' }

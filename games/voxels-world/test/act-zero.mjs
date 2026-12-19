@@ -149,6 +149,17 @@ test('a cruiser alongside does not take the boost off the screen where it is tau
   assert.equal(drivingPrompt(run, 0, 0, 'keyboard')[0], 'Cruiser on your right')
 })
 
+test('a slow cruiser on the ramp is called, with the side to pass it on', () => {
+  const { run } = play()
+  const down = () => drivingPrompt(run, 3500, 500, 'keyboard').join(' ')
+  assert.match(down(), /Follow the bend/)
+  run.slowAhead = true
+  assert.match(down(), /cruiser ahead Pass on the right/)
+  // One alongside comes first.
+  run.press = { stage: 'flank', side: -1 }
+  assert.match(down(), /Cruiser on your left/)
+})
+
 test('mounted pad prompts use the throttle trigger and face button for boost', () => {
   const { run, step } = play()
   assert.match(drivingPrompt(run, OPENING_M, 800, 'pad')[0], /RT/)

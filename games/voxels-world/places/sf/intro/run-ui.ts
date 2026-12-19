@@ -19,6 +19,7 @@ export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: I
   if (stage === 'flank') return ['Cruiser on your ' + from, 'Change lanes, brake or pull away']
   if (stage === 'squeeze') return ['Shake them off', 'Brake hard or shove ' + from]
   if (run.scene === 'bridge') {
+    if (run.slowAhead) return ['Slow cruiser ahead', 'Pass on the right']
     if (fromEnd < 120) return ['Keep left', 'Fremont St  ·  ' + Math.max(10, Math.ceil(fromEnd / 10) * 10) + ' m']
     if (m >= FORK_M && fromEnd > 300) return ['Ease off', 'Follow the bend downtown']
     if (m >= FORK_M) return ['Downtown', 'Follow the ramp to Fremont St']

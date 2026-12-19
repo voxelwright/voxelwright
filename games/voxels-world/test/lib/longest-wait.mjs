@@ -5,7 +5,7 @@
 const OPENS = {
   barricade: ['smash', 'threaded'], gate: ['smash', 'threaded'],
   flank: ['squeeze', 'broke', 'boxed'], squeeze: ['box', 'broke', 'boxed'], box: ['broke', 'boxed'],
-  pincer: ['ramp'], ramp: [], bend: [], cutoff: ['downtown'], downtown: ['boost'], boost: [], turn: [],
+  pincer: ['ramp'], ramp: [], slow: ['passed'], bend: [], cutoff: ['downtown'], downtown: ['boost'], boost: [], turn: [],
   // The set pieces' own (intro/set-pieces.ts), when they are in the run.
   drop: [], through: [], jump: [], print: [],
   // No line to follow from here: which street, and where to stop, is the player's to pick until the police lose the car.

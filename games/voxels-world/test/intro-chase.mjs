@@ -203,5 +203,12 @@ for (const lanes of [3, 4, 5]) {
   }
 }
 
+// Beaten to the exit by the slow cruiser, a driver used to be left behind its bumper all the way down, with nothing said.
+{
+  const r = await playIntro({ driver: attentive({ cruise: 34 }), until: (s) => s.events.some((e) => ['downtown', 'retry'].includes(e.kind)), most: 90 })
+  const slow = r.events.find((e) => e.kind === 'slow'), by = r.events.find((e) => e.kind === 'passed'), said = r.prompts.find((p) => /Pass on the right/.test(p.says[1]))
+  check(slow && said && by && by.t - slow.t < 10, `the slow cruiser on the ramp is called and passed (${slow ? `called at ${slow.s.toFixed(0)} m` : 'not called'}, ${by ? `passed ${(by.t - slow.t).toFixed(1)} s later` : 'never passed'})`)
+}
+
 console.log(failures.length ? `intro-chase: ${failures.length} failed, ${passed} passed` : `intro-chase: ${passed} passed`)
 process.exit(failures.length ? 1 : 0)
