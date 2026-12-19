@@ -1,7 +1,7 @@
 // Small, controlled frame differences exercise the same readers used at
 // publication. A green row from a builder cannot stand in for these pixels.
 import assert from 'node:assert/strict'
-import { compare, inspectFrames, pictures } from '../../sf/packed-review.mjs'
+import { compare, inspectFrames, judgeTailClearInsert, pictures } from '../../sf/packed-review.mjs'
 import { cutWindows, setWindowNormals, windowFields } from '../../sf/husk-windows.mjs'
 import { HERO_PART_ID } from '../../page/hero-limits.mjs'
 import { collectFrames } from '../../sf/assemble/game.mjs'
@@ -46,7 +46,39 @@ export async function checkPackedReview() {
   assert.match(lostDetail.phone_actions.why, /spills/)
   assert.equal(lostDetail.phone_actions.measures.brakes.largest, 180)
   assert.throws(() => rows({ 'desktop-front.png': { width: 640, height: 360 } }), /16:9/)
-  console.log('  ok   packed frames catch a stuck door, a single lamp, flicker, holes in either tier and missing highlights')
+  // Clear reverse insert brake-spill check: fails when a red+clear housing lights up its neutral reverse insert,
+  // passes when the clear insert stays unlit, and never penalizes an all-clear housing with no red brake area.
+  {
+    const cls = new Uint8Array(width * height)
+    const offImg = frame(still, []), onBad = frame(still, []), onGood = frame(still, [])
+    // Left lamp: red region x 260..300 y 300..330 (1200 px), clear insert x 306..326 y 300..320 (400 px, >2 px from red)
+    for (let y = 300; y < 330; y++) for (let x = 260; x < 300; x++) {
+      const p = y * width + x; cls[p] = 1
+      offImg.data.set([150, 40, 40, 255], p * 4)
+      onBad.data.set([255, 60, 60, 255], p * 4)
+      onGood.data.set([255, 60, 60, 255], p * 4)
+    }
+    for (let y = 300; y < 320; y++) for (let x = 306; x < 326; x++) {
+      const p = y * width + x; cls[p] = 2
+      offImg.data.set([155, 155, 155, 255], p * 4)
+      onBad.data.set([250, 120, 120, 255], p * 4) // clear insert lit up (+95 R)
+      onGood.data.set([165, 158, 158, 255], p * 4) // clear insert stays unlit (+10 R)
+    }
+    const failRes = judgeTailClearInsert(cls, width, height, offImg, onBad)
+    assert.equal(failRes.spill, true)
+    assert.equal(failRes.sides[0].spill, true)
+    assert.ok(failRes.sides[0].clearGainMed > 55 && failRes.sides[0].clearLitShare > 0.45)
+    const passRes = judgeTailClearInsert(cls, width, height, offImg, onGood)
+    assert.equal(passRes.spill, false)
+    assert.equal(passRes.sides[0].spill, false)
+    // All-clear housing (zero red brake pixels): lighting up clear pixels must NOT trigger a blanket penalty.
+    const allClearCls = new Uint8Array(width * height)
+    for (let y = 300; y < 320; y++) for (let x = 306; x < 326; x++) allClearCls[y * width + x] = 2
+    const clearOnlyRes = judgeTailClearInsert(allClearCls, width, height, offImg, onBad)
+    assert.equal(clearOnlyRes.spill, false)
+    assert.equal(clearOnlyRes.sides[0].redPx, 0)
+  }
+  console.log('  ok   packed frames catch a stuck door, a single lamp, flicker, holes in either tier, reverse-insert brake spill and missing highlights')
 
   // Two triangles share a diagonal. Cutting a window across both must create
   // one crossing there, preserve area/winding and keep every piece on its door.

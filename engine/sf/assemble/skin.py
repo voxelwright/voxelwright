@@ -161,6 +161,35 @@ def deglare_tail_lens(rgb, is_tail, glass):
     return out
 
 
+def neutralize_reverse_lens(rgb, is_tail, glass):
+    """Neutralize warm pink/red cast on a clear reverse insert inside a red-and-clear tail lamp.
+
+    Runs strictly inside the registered tail-lamp mask (`is_tail`) and only when the housing
+    contains a substantial red brake region (>= 20% of tail texels) alongside a bright neutral
+    insert (`min(G, B) > 85`, `R - max(G, B) < 35`), so all-clear housings and red lenses stay
+    untouched while preventing warm white cast from crossing the shader's linear-red brake floor.
+    """
+    if not np.any(is_tail):
+        return rgb
+    r, g, b = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+    mx_gb = np.maximum(g, b)
+    mn_gb = np.minimum(g, b)
+    chroma = r - mx_gb
+    red_zone = is_tail & (r > 70.0) & (chroma > 35.0)
+    if int(red_zone.sum()) < 0.20 * int(is_tail.sum()):
+        return rgb
+    w = (is_tail.astype(np.float32) * glass
+         * ramp((35.0 - chroma) / 15.0)
+         * ramp((mn_gb - 85.0) / 25.0)
+         * ramp((25.0 - (mx_gb - r)) / 10.0)
+         * (chroma > 0.0).astype(np.float32))
+    if not np.any(w > 0.0):
+        return rgb
+    out = rgb.copy()
+    out[:, 0] = r - chroma * w
+    return out
+
+
 def png(array):
     buf = io.BytesIO()
     Image.fromarray(array).save(buf, 'PNG', compress_level=2)
@@ -220,6 +249,7 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     q = rgb[optic]
     is_tail = mask[my[optic], mx[optic], 2] > 127
     q = deglare_tail_lens(q, is_tail, glass)
+    q = neutralize_reverse_lens(q, is_tail, glass)
     # Restore the dark projector and bright lens while preserving hue.
     q += glass[:, None] * .68 * (q-132)
     rgb[optic] = q

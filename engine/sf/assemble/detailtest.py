@@ -312,7 +312,24 @@ def surfaces(bad):
     mat = skin.material(view.astype(np.uint8), np.array([0., 62/137, 1.]))
     if mat[300, 200, 0] != 0 or mat[40, 40, 0] != 255:
         bad.append('repainting affects the grille or misses the blue body')
-    print('  ok   the projected intake keeps both diagonals and exempts dark trim from repaint')
+    # Clear reverse insert neutralization inside a red+clear tail housing: strips warm pink cast on the
+    # bright neutral reverse insert while preserving saturated red brake pixels and leaving all-clear housings alone.
+    red_px = np.tile(np.array([175.0, 48.0, 50.0], np.float32), (80, 1))
+    warm_rev = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (20, 1))
+    mixed = np.vstack([red_px, warm_rev])
+    is_tail = np.ones(len(mixed), bool)
+    glass = np.ones(len(mixed), np.float32)
+    out_m = skin.neutralize_reverse_lens(mixed, is_tail, glass)
+    if not np.allclose(out_m[:80], red_px, atol=0.5):
+        bad.append(f'neutralize_reverse_lens altered red brake lens: {out_m[0]}')
+    if float(out_m[80, 0] - max(out_m[80, 1], out_m[80, 2])) > 2.0:
+        bad.append(f'neutralize_reverse_lens left warm red cast on reverse insert: {out_m[80]}')
+    # All-clear housing (no red pixels): must stay untouched.
+    clear_only = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (100, 1))
+    out_c = skin.neutralize_reverse_lens(clear_only, np.ones(100, bool), np.ones(100, np.float32))
+    if not np.array_equal(out_c, clear_only):
+        bad.append('neutralize_reverse_lens altered an all-clear housing')
+    print('  ok   the projected intake keeps both diagonals, exempts dark trim, and neutralizes clear reverse inserts inside red+clear housings only')
 
 
 def main():
