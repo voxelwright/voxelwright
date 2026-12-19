@@ -8,6 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { mayStart } from '../heavy.mjs'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.mjs')
@@ -313,6 +314,16 @@ try {
     const s = spans(file)
     check(s.solo.start >= s.before.end, '--exclusive GPU job waited for running GPU job to drain')
     check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
+  }
+
+  // ── A timed job and one before it in line that has not begun: the one before goes first, or both would start at once ──
+  {
+    const job = (id, cls, state, more) => ({ id, cls, state, submitted: 0, ...more }), cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2 }
+    const line = [job('a', 'cpu', 'waiting'), job('timed', 'gpu', 'waiting', { alone: true, exclusive: true }), job('b', 'cpu', 'waiting')]
+    const may = (gpuFree = true, live = line) => live.filter((t) => mayStart(t, live, cfg, gpuFree)).map((t) => t.id).join()
+    check(may() === 'a', `first the job before it alone (${may()})`)
+    check(may(true, line.slice(1)) === 'timed', 'then the timed job alone')
+    check(may(false, line.slice(1)) === 'b', 'and while no GPU turn is to be had, it holds no CPU job back')
   }
 
   // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──

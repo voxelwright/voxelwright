@@ -252,7 +252,8 @@ export function liveTickets() {
 
 /**
  * Whether ticket `t` may start now: respects overlap, per-class slot limits (`gpuSlots`, `cpuSlots`), `--exclusive`
- * (no other job of its class), `--alone` (no other job at all; `live` is in the order of the line), GPU turn availability (`gpuFree`), and live VRAM headroom (`vram`) with startup reservation grace.
+ * (no other job of its class), `--alone` (no other job at all; `live` is in the order of the line), GPU turn
+ * availability (`gpuFree`), and live VRAM headroom (`vram`) with startup reservation grace.
  * A GPU job is passed over while every GPU turn is held (`gpuFree` false), so CPU jobs behind it are not held up.
  * The first GPU job when none are running always fits regardless of free VRAM so large models never starve.
  */
@@ -262,9 +263,10 @@ export function mayStart(t, live, cfgOrOverlap, gpuFree = true, vram = null, now
     if (live.some((o) => o.id !== t.id && o.state === 'running')) return false
     return live.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
   }
-  const others = live.filter((o) => o.id !== t.id), ahead = live.slice(0, Math.max(0, live.findIndex((o) => o.id === t.id)))
-  if (others.some((o) => o.state === 'running' && (t.alone || o.alone))) return false
-  if (ahead.some((o) => o.alone && o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))) return false
+  if (live.some((o) => o.id !== t.id && o.state === 'running' && (t.alone || o.alone))) return false
+  // Those before it in line start before it, unless they wait for a GPU turn: then they hold nobody up.
+  const ahead = live.slice(0, Math.max(0, live.findIndex((o) => o.id === t.id)))
+  if (ahead.some((o) => (t.alone || o.alone) && o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))) return false
   const line = live.filter((o) => o.cls === t.cls)
   const maxSlots = t.cls === 'gpu' ? cfg.gpuSlots : cfg.cpuSlots
   const running = line.filter((o) => o.id !== t.id && o.state === 'running')
