@@ -28,7 +28,8 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .balance b { font-variant-numeric: tabular-nums; color: var(--vx-hw-ink, #f4f7fa); }
 #auto-store .cars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: none; }
 @media (min-width: 641px) and (min-height: 680px) {
-  #auto-store .cars { max-block-size: min(210px, 30dvh); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 4px; scrollbar-width: thin; }
+  #auto-store .card { gap: 7px; }
+  #auto-store .cars { flex-shrink: 1; min-block-size: 94px; max-block-size: min(210px, 30dvh); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 4px; scrollbar-width: thin; }
 }
 #auto-store .cars label { position: relative; display: grid; gap: 1px; align-content: center; min-block-size: 44px; box-sizing: border-box; padding: 5px 8px; border-radius: 4px; cursor: pointer;
   background: var(--vx-hw-well, #0e1116); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(255 255 255 / 0.14)) inset; }
@@ -44,23 +45,23 @@ ${paintPickerCss('#auto-store')}
 #auto-store .said:empty { display: none; }
 #auto-store .said { font-weight: 600; color: var(--vx-hw-accent-ink, #ff6a2e); padding-block-end: 4px; }
 /* Side by side where both legends fit whole; where they do not (a narrow screen, a wider legend), one under the other. */
-#auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin-block: 6px 4px; }
+#auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; margin-block: 8px 6px; }
 #auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; padding-inline: 8px; }
 #auto-store .keys .vx-button { font-weight: 700; }
 #auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--_on); opacity: 0.9; }
 #auto-store .keys .vx-button[aria-disabled="true"] .vx-label { opacity: 0.9; }
-#auto-store .buy-wrap { position: relative; display: flex; flex: 1 1 auto; }
-#auto-store .drive-wrap { display: flex; flex: 1 1 auto; }
-#auto-store .buy-note { position: absolute; inset-inline-start: 0; inset-block-end: calc(100% + 8px); inline-size: 250px; box-sizing: border-box; padding: 8px 10px; border-radius: 5px; z-index: 1;
-  background: #0b1014; color: #eef4f7; border: 1px solid rgb(255 255 255 / 0.24); font-size: 12px; opacity: 0; visibility: hidden; pointer-events: none; }
-#auto-store .buy-wrap:is(:hover, :focus-within) .buy-note { opacity: 1; visibility: visible; }
-#auto-store .foot { display: flex; gap: 8px; margin-block-start: 6px; }
+#auto-store .buy-wrap, #auto-store .drive-wrap { display: flex; flex: 1 1 auto; }
+/* Reserve the description even when hidden so pointing at Buy never moves the keys. */
+#auto-store .buy-note { padding: 8px 10px; border-radius: 5px; visibility: hidden;
+  background: #0b1014; color: #eef4f7; border: 1px solid rgb(255 255 255 / 0.24); font-size: 12px; }
+#auto-store .keys:has(.buy:is(:hover, :focus)) + .buy-note { visibility: visible; }
+#auto-store .foot { display: flex; gap: 8px; margin-block-start: 8px; }
 #auto-store .foot button { min-block-size: 40px; justify-content: center; }
 #auto-store .foot .leave { flex: 1; }
 /* (No hover on a touch screen: the note is said under the keys instead.) */
 @media (hover: none) {
-  #auto-store .buy-wrap { flex-direction: column; flex-basis: 100%; gap: 6px; }
-  #auto-store .buy-note { position: static; inline-size: auto; opacity: 1; visibility: visible; }
+  #auto-store .buy-wrap { flex-basis: 100%; }
+  #auto-store .buy-note { visibility: visible; }
 }
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
   #auto-store { inset: auto max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px)); margin: auto auto 0; inline-size: auto; max-inline-size: none; max-block-size: 58dvh; }
@@ -90,9 +91,10 @@ export function autoStoreHtml(): string {
     <div class="paint-box">${paintPickerHtml({ name: 'auto-store', swatches: true })}</div>
     <p class="said" role="status"></p>
     <div class="keys">
-      <span class="buy-wrap"><button class="vx-button buy" type="button" aria-describedby="auto-store-note"><span class="vx-label">Buy</span></button><span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span></span>
+      <span class="buy-wrap"><button class="vx-button buy" type="button" aria-describedby="auto-store-note"><span class="vx-label">Buy</span></button></span>
       <span class="drive-wrap"><button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button></span>
     </div>
+    <span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span>
     <div class="foot">
       <button class="vx-button turn-left" type="button" aria-label="Turn the view left"><span class="vx-label">‹</span></button>
       <button class="vx-button turn-right" type="button" aria-label="Turn the view right"><span class="vx-label">›</span></button>
@@ -145,6 +147,10 @@ export function autoStoreUi(n: AutoStoreUiNeeds, doc: Document = document): Auto
   for (const m of models) {
     m.onchange = () => { if (m.checked) n.pick(m.value) }
     m.onclick = () => { if (failed && m.checked) n.pick(m.value) }
+  }
+  // Keyboard navigation may reveal only the button at the bottom of a scrolling card.
+  buy.onfocus = () => {
+    if (buy.matches(':focus-visible')) $<HTMLElement>('.buy-note').scrollIntoView({ block: 'nearest' })
   }
   buy.onclick = () => n.buy()
   drive.onclick = () => n.testDrive()
