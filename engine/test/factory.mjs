@@ -69,11 +69,16 @@ assert.ok(carLocal.nodes.every((n) => n.provider !== 'fal'), 'car-local has zero
 const localAsmArgs = carLocal.nodes.find((n) => n.id === 'assemble').args
 assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'fast', 'car-local assemble uses --reduce fast')
 assert.ok(localAsmArgs.includes('--rear-hardware'), 'car-local assemble passes --rear-hardware by default (#2095)')
-assert.ok(!car.nodes.find((n) => n.id === 'assemble').args.includes('--rear-hardware'), 'hosted car assemble keeps --rear-hardware off')
+assert.ok(localAsmArgs.includes('--recessed-optics'), 'car-local assemble passes --recessed-optics by default (#2097)')
+assert.ok(localAsmArgs.includes('--sam-snap'), 'car-local assemble passes --sam-snap by default (#2097)')
+assert.ok(localAsmArgs.includes('--delight'), 'car-local assemble passes --delight by default (#2097)')
+const hostedAsmArgs = car.nodes.find((n) => n.id === 'assemble').args
+assert.ok(!hostedAsmArgs.includes('--rear-hardware') && !hostedAsmArgs.includes('--recessed-optics') && !hostedAsmArgs.includes('--delight') && !hostedAsmArgs.includes('--sam-snap'), 'hosted car assemble keeps local SOTA flags opt-in/off')
 assert.ok(carLocal.nodes.find((n) => n.id === 'fair').args.includes('--unified'), 'car-local fair uses --unified')
 assert.ok(car.nodes.find((n) => n.id === 'fair').args.includes('--continuous'), 'hosted car fair keeps --continuous')
 const carLocalReplay = resolveWorkflow('car-local-replay', undefined, () => null)
-assert.ok(!carLocalReplay.nodes.find((n) => n.id === 'assemble').args.includes('--rear-hardware'), 'car-local-replay assemble keeps --rear-hardware opt-in/default-off (#1970)')
+const replayAsmArgs = carLocalReplay.nodes.find((n) => n.id === 'assemble').args
+assert.ok(!replayAsmArgs.includes('--rear-hardware') && !replayAsmArgs.includes('--recessed-optics') && !replayAsmArgs.includes('--delight') && !replayAsmArgs.includes('--sam-snap'), 'car-local-replay assemble keeps local SOTA flags opt-in/default-off (#1970)')
 assert.ok(carLocalReplay.nodes.find((n) => n.id === 'fair').args.includes('--unified'), 'car-local-replay fair uses --unified')
 assert.equal(estimate(carLocalReplay).total, 0, 'car-local-replay has zero fal cost')
 assert.equal(estimate(carLocalReplay).paid, 0)
@@ -215,6 +220,32 @@ for name, start in (('bus', 220), ('overlap', 160)):
   rmSync(scratch, { recursive: true, force: true })
   ok('the cutter separates long transit profiles and refuses overlapping views')
   ok('the cutter cuts a clean 2x2 sheet and refuses one whose ground shadow joins the wheels')
+  // Thin factory wrapper for 4-view de-lighting (#2097)
+  const dScratch = mkdtempSync(join(tmpdir(), 'vw-factory-delight-'))
+  const dIn = join(dScratch, 'in'), dOut = join(dScratch, 'out'), dPass = join(dScratch, 'pass')
+  mkdirSync(dIn, { recursive: true })
+  const mkViews = `
+import sys, numpy as np
+from PIL import Image
+im = np.full((128, 192, 3), 128, np.uint8)
+im[24:104, 24:168] = (200, 28, 32)
+im[56:64, 40:152] = (248, 240, 240)
+for v in ('front', 'left', 'rear', 'right'):
+    Image.fromarray(im, 'RGB').save(sys.argv[1] + '/' + v + '.png')
+`
+  const mk = spawnSync(python, ['-I', '-c', mkViews, dIn], { encoding: 'utf8' })
+  assert.equal(mk.status, 0, mk.stderr)
+  const dlRun = spawnSync(python, ['-I', '-B', join(here, '../factory/programs/delight_views.py'), dIn, dOut, join(dScratch, 'delight.json'), '--mode', 'lab'], { encoding: 'utf8' })
+  assert.equal(dlRun.status, 0, dlRun.stderr)
+  const dlRep = JSON.parse(readFileSync(join(dScratch, 'delight.json'), 'utf8'))
+  assert.equal(dlRep.mode, 'lab')
+  assert.ok(dlRep.pixels_delit > 0 && dlRep.mean_hue_delta_srgb <= 3.0)
+  const dlNo = spawnSync(python, ['-I', '-B', join(here, '../factory/programs/delight_views.py'), dIn, dPass, join(dScratch, 'pass.json'), '--no-delight'], { encoding: 'utf8' })
+  assert.equal(dlNo.status, 0, dlNo.stderr)
+  assert.equal(JSON.parse(readFileSync(join(dScratch, 'pass.json'), 'utf8')).mode, 'passthrough')
+  assert.ok(readFileSync(join(dIn, 'front.png')).equals(readFileSync(join(dPass, 'front.png'))))
+  rmSync(dScratch, { recursive: true, force: true })
+  ok('delight_views.py de-lights 4 views in lab mode with <= 3 sRGB hue shift and passes through under --no-delight')
 } else console.log(`  skip the sheet cutter: no assembler Python at ${python} (set VW_ASSEMBLE_PYTHON)`)
 
 // ---- a factory on a scratch data folder, fal mocked ----

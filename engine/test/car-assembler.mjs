@@ -72,6 +72,8 @@ console.log('  ok   a missing program, an input read too early, an output writte
 const lampNode = list.nodes.find((n) => n.name === 'lampmask'), paintNode = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('twomesh'))
 const lampVals = { work: '/w', out: '/o', body: '/b', keyViews: '/k', keyMeshViews: '/m', route: 'twomesh' }
 assert.equal(resolveNode(lampNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'lampmask is off without --key-views')
+assert.ok(!resolveNode(lampNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('--sam-snap'), 'lampmask keeps --sam-snap off by default')
+assert.ok(resolveNode(lampNode, { ...lampVals, samSnap: true }, { python: 'py', blender: 'bl' }).cmd.includes('--sam-snap'), 'lampmask passes --sam-snap when enabled (#2097)')
 assert.ok(resolveNode(paintNode, lampVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'with key views the car is the masked one')
 assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-masked.glb'), 'without key views the car is the baked one')
 // #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
@@ -110,6 +112,25 @@ assert.ok(taillampResolved, 'taillamp resolves when --recessed-optics is set')
 assert.equal(taillampResolved.cmd[0], 'bl', 'taillamp runs in headless Blender')
 assert.ok(taillampResolved.cmd.some((a) => a.endsWith('taillamp.py')) && taillampResolved.cmd.includes('/o/car.glb') && taillampResolved.cmd.includes('/o/car.json') && taillampResolved.cmd.includes('/w/car-taillamp.glb'), 'taillamp invokes taillamp.py with car.glb, car.json, and car-taillamp.glb')
 assert.equal(resolveNode(taillampNode, { ...uncutVals, route: 'twomesh', recessedOptics: true }, { python: 'py', blender: 'bl' }), null, 'taillamp is uncut only')
+const headlampNode = list.nodes.find((n) => n.name === 'headlamp')
+assert.ok(headlampNode, 'nodes.json defines the headlamp node alongside taillamp (#2097)')
+assert.equal(headlampNode.when, 'recessedOptics', 'headlamp node is gated behind recessedOptics (--recessed-optics)')
+assert.equal(resolveNode(headlampNode, uncutVals, { python: 'py', blender: 'bl' }), null, 'headlamp is off by default without --recessed-optics')
+const headlampResolved = resolveNode(headlampNode, { ...uncutVals, recessedOptics: true }, { python: 'py', blender: 'bl' })
+assert.ok(headlampResolved && headlampResolved.cmd[0] === 'bl', 'headlamp resolves in headless Blender when --recessed-optics is set')
+assert.ok(headlampResolved.cmd.some((a) => a.endsWith('headlamp.py')) && headlampResolved.cmd.includes('/w/car-taillamp.glb') && headlampResolved.cmd.includes('/o/car.json') && headlampResolved.cmd.includes('/w/car-optics.glb'), 'headlamp chains cleanly after taillamp.py to preserve rear optics coexistence')
+assert.equal(resolveNode(headlampNode, { ...uncutVals, route: 'twomesh', recessedOptics: true }, { python: 'py', blender: 'bl' }), null, 'headlamp is uncut only')
+const delightNode = list.nodes.find((n) => n.name === 'delight')
+assert.ok(delightNode, 'nodes.json defines the pre-skin delight node (#2097)')
+assert.ok(resolveNode(delightNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('--opt-in') && !resolveNode(delightNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'delight node passes through by default without --delight')
+assert.ok(resolveNode(delightNode, { ...uncutVals, delight: true }, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'delight node enables pre-skin de-lighting when --delight is set')
+assert.ok(resolveNode(interiorNode, uncutVals, { python: 'py', blender: 'bl' }).inputs.includes('/w/car-delit.glb'), 'interior/skin.py reads the post-delight car GLB')
+assert.equal(resolveNode(delightNode, { ...uncutVals, route: 'twomesh' }, { python: 'py', blender: 'bl' }), null, 'delight node is uncut only')
+{
+  const listRun = spawnSync(process.execPath, [new URL('../sf/assemble/run.mjs', import.meta.url).pathname, '--list', '--recessed-optics', '--delight', '--sam-snap'], { encoding: 'utf8' })
+  assert.equal(listRun.status, 0, `run.mjs must accept --recessed-optics, --delight, and --sam-snap: ${listRun.stderr}`)
+  assert.ok(listRun.stdout.includes('delight') && listRun.stdout.includes('taillamp') && listRun.stdout.includes('headlamp'), 'run.mjs --list reports delight, taillamp, and headlamp')
+}
 assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/paintgate.json')), 'the uncut gate reads the paint coverage row (#2004)')
 // #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
 // badge gate expects a badge only when a brand was given. The uncut gate reads its row.

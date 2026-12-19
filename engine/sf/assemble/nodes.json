@@ -24,7 +24,9 @@
     "rearBadge": "uncut: a distinct tailgate emblem when the make has one",
     "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search",
     "rearHardware": "uncut (opt-in, default-off): run the headless Blender view-driven rear hardware stage (layout-driven chrome exhaust tips + exact flame anchors, curved matte diffuser valance/fins when detected; EV strict no-op)",
-    "recessedOptics": "uncut (opt-in, default-off): run the headless Blender recessed 3D taillight optics stage (`taillamp.py`)"
+    "recessedOptics": "uncut (opt-in, default-off): run the headless Blender recessed 3D taillight (`taillamp.py`) and headlamp (`headlamp.py`) optics stages",
+    "delight": "uncut (opt-in, default-off): remove baked studio lightbox specular stripes on painted panels before skin.py via StableDelight (when cached on CUDA) or CIELAB luminance suppression (`delight.py`)",
+    "samSnap": "opt-in (default-off): snap coarse lamp and glass mask edges in lampmask.py onto mesh view edges (SAM 3.1 when cached on CUDA, else CPU gradient watershed via `sam_snap.py`)"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -135,13 +137,14 @@
       "outputs": ["{work}/car-normal.glb", "{work}/car-normal.json"]
     },
     {
-      "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py", "projection.py", "optics.py"],
+      "name": "lampmask", "tool": "python", "program": "lampmask.py", "uses": ["cutlamps.py", "glbw.py", "lampgate.py", "projection.py", "optics.py", "sam_snap.py"],
       "when": "keyViews",
       "args": ["{body}", "{work}/car-packed.glb", "{keyViews}", "{keyMeshViews}", "{work}/projection.npz", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png", "--project", "{route}"],
       "inputs": ["{body}", "{work}/car-packed.glb",
         "{keyViews}/front.png", "{keyViews}/rear.png", "{keyViews}/left.png", "{keyViews}/right.png",
         "{keyMeshViews}/front.png", "{keyMeshViews}/rear.png", "{keyMeshViews}/left.png", "{keyMeshViews}/right.png"],
-      "outputs": ["{work}/projection.npz", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"]
+      "outputs": ["{work}/projection.npz", "{work}/lampmask.png", "{work}/lampmask.json", "{work}/lampmask-debug.png"],
+      "optional": [{ "when": "samSnap", "args": ["--sam-snap"] }]
     },
     {
       "name": "maskapply", "routes": ["twomesh"], "tool": "python", "program": "attach_mask.py", "uses": ["glbw.py"],
@@ -158,10 +161,18 @@
       "outputs": ["{work}/car-masked.glb"]
     },
     {
+      "name": "delight", "routes": ["uncut"], "tool": "python", "program": "delight.py", "uses": ["glbw.py"], "budgetS": 25,
+      "when": "keyViews",
+      "args": ["{work}/car-masked.glb", "{work}/car-delit.glb", "--report", "{work}/delight.json", "--opt-in"],
+      "inputs": ["{work}/car-masked.glb"],
+      "outputs": ["{work}/car-delit.glb", "{work}/delight.json"],
+      "optional": [{ "when": "delight", "args": ["--enable"] }]
+    },
+    {
       "name": "interior", "routes": ["uncut"], "tool": "python", "program": "interior.py", "uses": ["glbw.py", "badge.py", "furnish.mjs", "../interior-kit.mjs", "archetype.py", "doorline.py", "interiorgate.py", "skin.py", "grille.py", "optics.py", "cutlamps.py"],
       "when": "keyViews",
-      "args": ["{work}/car-masked.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json", "--archetype", "auto", "--door-outline", "--surfaces", "{work}/projection.npz", "--front", "{keyMeshViews}/front.png"],
-      "inputs": ["{work}/car-masked.glb", "{work}/wheels.json", "{work}/projection.npz", "{keyMeshViews}/front.png"],
+      "args": ["{work}/car-delit.glb", "{work}/wheels.json", "{lengthMm}", "{work}/car-cabin.glb", "{work}/interior.json", "--archetype", "auto", "--door-outline", "--surfaces", "{work}/projection.npz", "--front", "{keyMeshViews}/front.png"],
+      "inputs": ["{work}/car-delit.glb", "{work}/wheels.json", "{work}/projection.npz", "{keyMeshViews}/front.png"],
       "outputs": ["{work}/car-cabin.glb", "{work}/interior.json"],
       "optional": [{ "when": "badge", "args": ["--badge", "{badge}"], "inputs": ["{badge}"] }]
     },
@@ -289,6 +300,14 @@
       "args": ["{out}/car.glb", "{out}/car.json", "{work}/car-taillamp.glb", "--report", "{work}/taillamp.json"],
       "inputs": ["{out}/car.glb", "{out}/car.json"],
       "outputs": ["{work}/car-taillamp.glb", "{work}/taillamp.json"]
+    },
+    {
+      "name": "headlamp", "routes": ["uncut"], "tool": "blender", "program": "headlamp.py", "budgetS": 25,
+      "uses": ["glbw.py"],
+      "when": "recessedOptics",
+      "args": ["{work}/car-taillamp.glb", "{out}/car.json", "{work}/car-optics.glb", "--report", "{work}/headlamp.json"],
+      "inputs": ["{work}/car-taillamp.glb", "{out}/car.json"],
+      "outputs": ["{work}/car-optics.glb", "{work}/headlamp.json"]
     },
     {
       "name": "core", "tool": "node", "program": "core.mjs",

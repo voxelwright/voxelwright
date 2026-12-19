@@ -219,6 +219,9 @@ const OPTIONS = {
   badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
   'badge-place': { type: 'string', description: 'optional, uncut: a JSON file of badge placement overrides ({front|rear: {y_mm, z_mm, size_mm} or false})' },
   'rear-hardware': { type: 'boolean', description: 'optional, uncut: run the headless Blender view-driven rear hardware stage (exhaust tips + flame anchors, matte diffuser valance/fins, detached rear wing)' },
+  'recessed-optics': { type: 'boolean', description: 'optional, uncut: run the headless Blender recessed 3D taillight (taillamp.py) and headlamp (headlamp.py) optics stages' },
+  delight: { type: 'boolean', description: 'optional, uncut: remove baked studio lightbox specular stripes on painted panels before skin.py (StableDelight on CUDA when cached, else CIELAB luminance suppression)' },
+  'sam-snap': { type: 'boolean', description: 'optional: snap coarse lamp and glass mask edges in lampmask.py onto mesh view edges (SAM 3.1 when cached on CUDA, else CPU gradient watershed)' },
   'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'fast (default), xatlas (uncut) or blender (twomesh)' },
   from: { type: 'string', description: 'start at this node' },
@@ -385,6 +388,17 @@ async function main() {
   if (o['rear-hardware']) {
     if (route !== 'uncut') throw new Error('--rear-hardware is for the uncut route')
     vals.rearHardware = true
+  }
+  if (o['recessed-optics']) {
+    if (route !== 'uncut') throw new Error('--recessed-optics is for the uncut route')
+    vals.recessedOptics = true
+  }
+  if (o.delight) {
+    if (route !== 'uncut') throw new Error('--delight is for the uncut route')
+    vals.delight = true
+  }
+  if (o['sam-snap']) {
+    vals.samSnap = true
   }
   const tools = {
     python: o.python ?? process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python'),
