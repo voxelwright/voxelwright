@@ -166,6 +166,10 @@ pub struct Live {
     pub(in crate::bodies) impact_cool: f32,
     /// The hardest blow lately, as what it took of the speed (cells a second), and the solver's step it came in.
     blows: [Blow; 4],
+    /// Most recent solver step where this vehicle took a fresh car-to-car blow, and from which body id (#2017).
+    /// Lets a following car slamming back into a car just checked by a third vehicle feel the chain impact.
+    chain_at: u64,
+    chain_from: u32,
     pub brush: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
@@ -181,6 +185,8 @@ impl Live {
     /// It feels no blow of before and rubs on nothing: it was put somewhere, put back, or repaired.
     pub(super) fn forget_blows(&mut self) {
         self.blows = Default::default();
+        self.chain_at = 0;
+        self.chain_from = 0;
         if let Some(veh) = self.vehicle_mut() {
             veh.rub = Rub::default();
         }
@@ -216,6 +222,8 @@ impl Live {
             jolt: 0.0,
             impact_cool: 0.0,
             blows: [Blow::default(); 4],
+            chain_at: 0,
+            chain_from: 0,
             brush: 0.0,
             hull: None,
             given: [0.0; 3],
@@ -649,6 +657,10 @@ const NEW_BLOW: f32 = 1.5;
 const SPLIT_STEPS: u64 = 6;
 /// Another thing, or a push another way, is new from this share of what is still felt: the wall behind the car it clipped.
 const OTHER_BLOW: f32 = 0.5;
+/// A distinct dynamic vehicle (or a vehicle checked by a third vehicle in a parked-row chain) is felt from this share of
+/// what is still felt, once past `SPLIT_STEPS` and above `CHAIN_MIN` cells/s (~5.4 km/h) so light settling taps stay quiet (#2017).
+const CHAIN_BLOW: f32 = 0.18;
+const CHAIN_MIN: f32 = 15.0;
 /// Two faces of the standing world this far apart along the push (cells) are two things.
 const OTHER_FACE: f32 = 10.0;
 
@@ -1919,15 +1931,33 @@ impl Bodies {
 
     /// Whether a vehicle that loses `took` to `from` (a body's id, 0 for the standing world), pushed `way` at `on`, still
     /// feels a blow that this is more of: a bounce, a rub, one that took two steps. From the same thing the same way it has
-    /// to be harder than what is left to be new. From something else, or another way, half as hard will do.
+    /// to be harder than what is left to be new. From something else, or another way, half as hard will do; from another
+    /// dynamic vehicle (or one just checked by a third vehicle in a chain), `CHAIN_BLOW` suffices once past `SPLIT_STEPS`.
     pub(super) fn feels(&mut self, i: usize, took: f32, from: u32, way: V, on: V) -> bool {
         let now = self.solver_step;
+        let self_id = self.list[i].id;
+        let other_chain = if from != 0 {
+            self.list
+                .iter()
+                .find(|b| b.id == from)
+                .and_then(|b| b.live.as_ref())
+                .filter(|l| l.chain_from != 0 && l.chain_from != self_id)
+                .map_or(0, |l| l.chain_at)
+        } else {
+            0
+        };
         let Some(live) = self.list[i].live.as_mut().filter(|l| l.rides()) else { return false };
         let same = |b: &Blow| {
             b.from == from && dot(b.way, way) > 0.5 && (from != 0 || dot(sub(on, b.on), way).abs() < OTHER_FACE)
         };
         let again = live.blows.iter().any(|b| {
             let soon = now.saturating_sub(b.at) < SPLIT_STEPS;
+            let chained = from != 0
+                && b.from != 0
+                && (b.from != from || (other_chain > b.at && other_chain <= now));
+            if chained && !soon && took >= CHAIN_MIN {
+                return took <= b.left(now) * CHAIN_BLOW;
+            }
             let new = match (same(b), soon) {
                 (true, true) => 2.0 * NEW_BLOW,
                 (true, false) | (false, true) => NEW_BLOW,
@@ -1939,8 +1969,13 @@ impl Bodies {
         let slot = live.blows.iter().position(same).unwrap_or_else(|| {
             (0..live.blows.len()).min_by(|&a, &b| live.blows[a].left(now).total_cmp(&live.blows[b].left(now))).unwrap()
         });
-        if took > live.blows[slot].left(now) {
+        let chain_refresh = !again && from != 0 && other_chain > live.blows[slot].at && other_chain <= now;
+        if took > live.blows[slot].left(now) || chain_refresh {
             live.blows[slot] = Blow { hard: took, at: now, from, way, on };
+        }
+        if !again && from != 0 && took >= CHAIN_MIN {
+            live.chain_at = now;
+            live.chain_from = from;
         }
         again
     }

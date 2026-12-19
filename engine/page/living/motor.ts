@@ -44,8 +44,8 @@ export const CURB: Readonly<Record<string, Curb>> = {
   coupe: { mass: 1450, sport: 0.9, heavy: 0 },
   suv: { mass: 2250, sport: 0.15, heavy: 0.25 },
   patrol: { mass: 1780, sport: 0.85, heavy: 0.1 },
-  caliber_hawk: { mass: 1780, sport: 0.85, heavy: 0.1 },
-  caliber_hawk_patrol: { mass: 1780, sport: 0.85, heavy: 0.1 },
+  caliber_hawk: { mass: 1780, sport: 0.75, heavy: 0.12 },
+  caliber_hawk_patrol: { mass: 1780, sport: 0.75, heavy: 0.12 },
   steiner: { mass: 1540, sport: 0.95, heavy: 0 },
   pious: { mass: 1420, sport: 0.1, heavy: 0 },
   rove: { mass: 1730, sport: 0.05, heavy: 0.2 },
@@ -62,14 +62,54 @@ export const CURB: Readonly<Record<string, Curb>> = {
   scooter: { mass: 190, sport: 0, heavy: 0 },
 }
 
+/**
+ * Launch-car handling updates (#2017) applied when loading an older pinned SF release record that still carries its
+ * pre-tuning baseline numbers, so Bay Bridge, traffic, Valet and the drive lab all drive the same car without breaking
+ * custom or Race Tuner motors.
+ */
+interface PinnedMotorUpgrade {
+  readonly was: { readonly power: number; readonly top: number; readonly grip: number; readonly steer: number; readonly sport?: number; readonly heavy?: number }
+  readonly now: { readonly power: number; readonly top: number; readonly grip: number; readonly steer: number; readonly sport?: number; readonly heavy?: number }
+}
+const HAWK_UPGRADE: PinnedMotorUpgrade = {
+  was: { power: 150, top: 600, grip: 1.3, steer: 0.58, sport: 0.85, heavy: 0.1 },
+  now: { power: 164, top: 605, grip: 1.44, steer: 0.60, sport: 0.75, heavy: 0.12 },
+}
+const PINNED_MOTOR_UPGRADES: Readonly<Record<string, PinnedMotorUpgrade>> = {
+  toro_furia_60: {
+    was: { power: 165, top: 625, grip: 1.45, steer: 0.56, sport: 1, heavy: 0.05 },
+    now: { power: 190, top: 625, grip: 1.66, steer: 0.56, sport: 1, heavy: 0.05 },
+  },
+  caliber_hawk: HAWK_UPGRADE,
+  caliber_hawk_patrol: HAWK_UPGRADE,
+}
+
+function upgradePinnedMotor(motor: Motor, modelId: string): Motor {
+  const up = Object.hasOwn(PINNED_MOTOR_UPGRADES, modelId) ? PINNED_MOTOR_UPGRADES[modelId] : undefined
+  if (!up) return motor
+  const w = up.was
+  if (
+    motor.power === w.power
+    && motor.top === w.top
+    && motor.grip === w.grip
+    && motor.steer === w.steer
+    && (motor.sport === undefined || motor.sport === w.sport)
+    && (motor.heavy === undefined || motor.heavy === w.heavy)
+  ) {
+    return { ...motor, ...up.now }
+  }
+  return motor
+}
+
 /** A motor with what its record left out filled in from its model (`CURB`). The motor itself where there is nothing to add. */
 export function withCurb(motor: Motor, modelId: string | undefined): Motor {
   const curb = modelId !== undefined && Object.hasOwn(CURB, modelId) ? CURB[modelId] : undefined
   if (!curb) return motor
-  const sport = motor.sport ?? curb.sport, heavy = motor.heavy ?? curb.heavy, told = motor.mass
+  const base = upgradePinnedMotor(motor, modelId!)
+  const sport = base.sport ?? curb.sport, heavy = base.heavy ?? curb.heavy, told = base.mass
   // A record may say what it weighs and not where (a car a world saved before there was a share to say), or the other way round.
   const placed = curb.front === undefined || told?.front !== undefined || told?.com !== undefined
   const mass = told?.mass !== undefined && placed ? told : { ...told, mass: told?.mass ?? curb.mass, ...(placed ? {} : { front: curb.front }) }
-  if (sport === motor.sport && heavy === motor.heavy && mass === motor.mass) return motor
-  return { ...motor, ...(sport !== undefined ? { sport } : {}), ...(heavy !== undefined ? { heavy } : {}), mass }
+  if (base === motor && sport === motor.sport && heavy === motor.heavy && mass === motor.mass) return motor
+  return { ...base, ...(sport !== undefined ? { sport } : {}), ...(heavy !== undefined ? { heavy } : {}), mass }
 }

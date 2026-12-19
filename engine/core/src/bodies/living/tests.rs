@@ -3130,17 +3130,47 @@ fn a_blow_fades_and_one_from_something_else_is_new() {
     }
 
     let (pos, rot) = (bodies.list[i].pos, bodies.list[i].rot);
-    let afresh: [(&str, fn(&mut Bodies, u32, V, Q)); 3] = [
+    let resets: [(&str, fn(&mut Bodies, u32, V, Q)); 3] = [
         ("put down elsewhere", |b, id, p, r| assert!(b.place(id, add(p, [0.0, 5.0, 0.0]), r))),
         ("put back where it was", |b, id, p, r| assert!(b.set_pose(id, p, r, [0.0; 3], [0.0; 3]))),
         ("repaired", |b, id, _, _| assert!(b.repair(id))),
     ];
-    for (how, put) in afresh {
+    for (how, put) in resets {
         bodies.feels(i, 90.0, 0, back, on);
         assert!(bodies.feels(i, 5.0, 0, back, on));
         put(&mut bodies, id, pos, rot);
         assert!(!bodies.feels(i, 5.0, 0, back, on), "{how}, it starts afresh");
     }
+
+    // Direct row of distinct parked cars: second and third are felt past SPLIT_STEPS when above CHAIN_MIN,
+    // while light taps stay suppressed.
+    afresh(&mut bodies);
+    const CAR2: u32 = CAR + 1;
+    const CAR3: u32 = CAR + 2;
+    assert!(!bodies.feels(i, 145.0, CAR, back, on), "first parked car is felt");
+    bodies.solver_step += 20;
+    assert!(bodies.feels(i, 10.0, CAR2, back, on), "light tap below CHAIN_MIN stays quiet");
+    assert!(!bodies.feels(i, 38.0, CAR2, back, on), "second parked car in a row is felt");
+    bodies.solver_step += 16;
+    assert!(!bodies.feels(i, 25.0, CAR3, back, on), "third parked car in a row is felt");
+
+    // Nose-to-tail parked-row chain: player hits car A, car A hits car B, player slams back into checked car A.
+    let car_a = car(&mut bodies, [low[0] + 70, low[1], low[2]]);
+    let car_b = car(&mut bodies, [low[0] + 130, low[1], low[2]]);
+    let ia = bodies.list.iter().position(|b| b.id == car_a).unwrap();
+    let ib = bodies.list.iter().position(|b| b.id == car_b).unwrap();
+    afresh(&mut bodies);
+    bodies.list[ia].live.as_mut().unwrap().forget_blows();
+    bodies.list[ib].live.as_mut().unwrap().forget_blows();
+    assert!(!bodies.feels(i, 145.0, car_a, back, on), "player hits car A");
+    assert!(!bodies.feels(ia, 145.0, id, [1.0, 0.0, 0.0], on), "car A feels player");
+    bodies.solver_step += 10;
+    assert!(!bodies.feels(ia, 65.0, car_b, back, on), "car A hits car B");
+    assert!(!bodies.feels(ib, 65.0, car_a, [1.0, 0.0, 0.0], on), "car B feels car A");
+    bodies.solver_step += 10;
+    assert!(!bodies.feels(i, 38.0, car_a, back, on), "player feels chain slam back into checked car A");
+    bodies.solver_step += 4;
+    assert!(bodies.feels(i, 25.0, car_a, back, on), "immediate follow-up settle against car A stays suppressed");
 }
 
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
