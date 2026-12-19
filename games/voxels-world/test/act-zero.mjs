@@ -10,6 +10,7 @@ import { packLivery, LIVERY_BLANK_PLATES, LIVERY_BARE_MOUNTS, LIVERY_GRILLE_SHIF
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { createScanner, LINES, localSpeech } from '../places/sf/intro/radio.ts'
 import { BAY_DAWN_SKY } from '../../../engine/page/style.ts'
+import { GARAGE_SITES } from '../places/sf/garage-sites.ts'
 
 test('solo start, interrupted game, return, opt-out and explicit replay', () => {
   const open = (q, saved, seen = false) => startOpening(new URLSearchParams(q), saved, seen, true)
@@ -120,6 +121,17 @@ test('a moment out of sight in the open street does not tell the driver to stay 
   assert.deepEqual([...new Set(says)], ['Break line of sight'])
   step(30, { seen: false, onAir: true })
   assert.equal(drivingPrompt(run, 0, 0, 'keyboard')[0], 'Out of sight')
+})
+
+test('on the way to Mack the prompt names the street, and the door only near it', () => {
+  const { run, step } = play(), site = GARAGE_SITES.find(g => g.id === 'avenue-body-shop')
+  step(1, { downtown: true })
+  step(50, { boosted: true })
+  step(CLEAR_S * 10 + 5, { seen: false })
+  assert.equal(run.scene, 'garage')
+  const says = (dx) => { step(1, { seen: false, nearest: Infinity, at: [site.x + dx, site.z] }); return drivingPrompt(run, 0, 0, 'keyboard')[1] }
+  assert.match(says(1900), /Follow the map to South Van Ness/)
+  assert.match(says(-60), /Pull into Avenue Body Shop/)
 })
 
 test('mounted pad prompts use the throttle trigger and face button for boost', () => {

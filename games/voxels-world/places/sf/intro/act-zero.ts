@@ -9,6 +9,8 @@ export const FORK_M = CHASE_ROUTE.marks.anchorage
 // Three and a half seconds to choose a lane before the first hit at 95 mph.
 export const BARRIER_M = OPENING_M + 150
 export const CLEAR_S = 8
+/** Mack's door (metres: garage-sites.ts `avenue-body-shop`), and how near it the prompt turns from the way there to the door. */
+export const BAY = [51292.9, 69774.2] as const, BAY_NEAR_M = 120
 /** Unseen for this long (seconds), the car counts as hidden and the prompt says to stay put. */
 export const HIDDEN_S = 2
 /** Seconds stationary beside a cruiser before containment triggers (`BOXED IN`). */
@@ -142,6 +144,8 @@ export class BayRun {
   private spotted = 0
   /** Seconds since a cruiser last saw the car. */
   unseen = 0
+  /** Metres to Mack's door. */
+  toBay = Infinity
   private warned = false
   private calledSearch = false
   /** Seconds contained by a cruiser within PINNED_M (0..PINNED_S), so the HUD warns before BOXED IN. */
@@ -162,6 +166,7 @@ export class BayRun {
     if (this.scene === 'done' || this.failure || dt <= 0) return
     this.inScene += dt
     this.seen = f.seen
+    if (f.at) this.toBay = Math.hypot(f.at[0] - BAY[0], f.at[1] - BAY[1])
     this.unseen = f.seen ? 0 : this.unseen + dt
     const onIt = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen
     if (f.at && (!this.spot || Math.hypot(f.at[0] - this.spot[0], f.at[1] - this.spot[1]) > CORNERED_M)) { this.spot = [f.at[0], f.at[1]]; this.cornered = 0 }

@@ -238,3 +238,39 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
     driving,
   }
 }
+
+/** `drive` of engine/test/lib/drive.mjs with the keys: along `route` (metres) at a crawl, out of a bay or into one, until `until` says so. */
+export async function driveByKeys(page, route, until, ms = 45_000) {
+  await page.evaluate(({ route, until }) => {
+    const stop = new Function('e', `return (${until})(e)`)
+    let i = 0, owed = 0
+    const began = performance.now()
+    globalThis.__crawl = () => {
+      const e = globalThis.engine, w = e.alive.riding && e.alive.where(e.alive.riding)
+      if (!w || stop(e)) return { done: true, at: w ? w.at.map((v) => v / 10) : null, ms: performance.now() - began, reached: i }
+      const x = w.at[0] / 10, z = w.at[2] / 10
+      while (i < route.length - 1 && Math.hypot(route[i][0] - x, route[i][1] - z) < 3) i++
+      let d = Math.atan2(route[i][0] - x, -(route[i][1] - z)) - Math.atan2(w.front[0], -w.front[2])
+      while (d > Math.PI) d -= 2 * Math.PI
+      while (d < -Math.PI) d += 2 * Math.PI
+      const kmh = e.alive.telemetry?.kmh ?? 0, want = i >= route.length - 2 ? 7 : i >= 3 ? 10 : 22, keys = []
+      // A key is full lock: it is tapped for the share of the time a half-turned wheel would take.
+      owed += Math.max(-1, Math.min(1, d * 2.2))
+      if (owed > 0.5) { keys.push('d'); owed -= 1 } else if (owed < -0.5) { keys.push('a'); owed += 1 }
+      if (kmh < want) keys.push('w'); else if (kmh > want + 3) keys.push('s')
+      return { keys }
+    }
+  }, { route, until: until.toString() })
+  const down = new Set(), end = Date.now() + ms
+  const press = async (want) => {
+    for (const k of [...down]) if (!want.includes(k)) { down.delete(k); await page.keyboard.up(k) }
+    for (const k of want) if (!down.has(k)) { down.add(k); await page.keyboard.down(k) }
+  }
+  try {
+    for (;;) {
+      const now = await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(globalThis.__crawl()))))
+      if (now.done || Date.now() > end) return now
+      await press(now.keys)
+    }
+  } finally { await press([]) }
+}

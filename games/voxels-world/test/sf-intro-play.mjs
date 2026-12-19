@@ -20,7 +20,7 @@ import { FACES } from '../../../engine/page/driver.ts'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
-import { takeTheWheel } from './lib/key-driver.mjs'
+import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 
@@ -55,7 +55,9 @@ const check = (ok, what) => { (ok ? passed : failures).push(what); console.log(`
 let wheel = null
 const record = { mode: has('mess') ? 'mess' : replay ? 'replay' : 'first', quality: arg('quality', ''), hits: [] }
 const save = async () => {
-  record.events = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
+  // (The reload in North Beach starts a new page with none: what was read before it stands.)
+  const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
+  if (now.length) record.events = now
   if (wheel) { record.looks = wheel.log.filter((l) => !l.hit); record.presses = wheel.presses }
   writeFileSync(join(out, 'play.json'), JSON.stringify(record))
 }
@@ -154,6 +156,7 @@ try {
     const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's")
     check(there.stars === 0, 'no second pursuit on the way')
   }
+  record.events = await page.evaluate(() => globalThis.__seen)
   record.drive = await wheel.letGo()
   const drove = wheel
   wheel = null
@@ -162,7 +165,7 @@ try {
   console.log('Frames while driving', JSON.stringify(record.drive.frames), 'blows', record.hits.length)
   if (!has('chase')) {
     await wait(() => engine.intro.scene === 'reveal', 15_000)
-    await finishIntro(page, { wait, shot, model: 'hoshi_wrt', phone: false, interrupt: false, start: 'reveal', replay })
+    await finishIntro(page, { wait, shot, model: 'hoshi_wrt', phone: false, interrupt: false, start: 'reveal', replay, drive: driveByKeys })
     check(true, "Mack's, the starter, Valet, North Beach, reload and summon")
   }
   check(errors.length === 0, `no page errors (${errors.length})`)

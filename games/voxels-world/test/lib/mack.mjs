@@ -3,12 +3,12 @@ import { FACES, STARTERS } from '../../../../engine/page/driver.ts'
 import { OPENING_WAIT_S } from '../../places/sf/intro/opening.ts'
 import { powertrainOf } from '../../../../engine/page/living.ts'
 import { FREE_ROAM } from '../../places/sf/north-beach-course.ts'
-import { drive } from '../../../../engine/test/lib/drive.mjs'
+import { drive as byAxes } from '../../../../engine/test/lib/drive.mjs'
 
 export const REPLAY_PURCHASE = { model: 'saloon', bought: 567, respray: { colour: '#cd8502', finish: 2 } }
 
 /** Drive all the way out and click the real install, then ask the app for another physical car. */
-export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace }) {
+export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace, drive = byAxes }) {
   const hit = async locator => {
     const el = typeof locator === 'string' ? page.locator(locator) : locator
     if (phone) await el.tap({ timeout: 9000 })
