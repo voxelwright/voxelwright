@@ -9,7 +9,13 @@ pub const G: f32 = 98.0;
 pub const RAGDOLL_STEP: f32 = 1.0 / 240.0;
 
 /// Maximum per-bone linear velocity (cells/s) and angular velocity (rad/s).
-pub(super) const MAX_LIN_VEL: f32 = 400.0;
+/// (Faster than any car goes, 252 km/h: someone who jumps out of one keeps its speed, #1405. A 240 Hz step of it is 2.9
+/// cells, less than a trunk is thick.)
+pub(super) const MAX_LIN_VEL: f32 = 700.0;
+/// Over this (cells/s) a step is taken in two halves, and for someone thrown also with a limb whipping round faster
+/// than that (rad/s).
+pub(super) const HALVED_FROM: f32 = 400.0;
+pub(super) const HALVED_FROM_SPIN: f32 = 30.0;
 pub(super) const MAX_ANG_VEL: f32 = 40.0;
 
 /// Number of bones in the standard humanoid skeleton.

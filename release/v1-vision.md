@@ -140,6 +140,7 @@ Reference: **Style C Art Bible** (`voxelwright-style-c-artbook`, Hyper-Color 90s
 - **Life on the street (#1405).** Let feet anticipate curbs and stairs, hands find nearby surfaces and landings reflect speed and height. Give people recognizable gaits, attention and posture, including catching their breath after a run. When people meet, let them make room for each other. A collision can lead to a balancing step, a stumble or a fall and a recovery that fits where they landed.
 - **Real skeletal clips only (hard rule, 2026-12-10):** Never hand-code full-body procedural poses or quaternion animations in TypeScript (`character-anim.ts` procedural layering is strictly limited to micro-adjustments on top of real clips: slope pitch, aim/head look-at, idle timing/phase stagger, slight recoil). Source clips via Mixamo optical mocap (Tier 1, using autonomous browser/desktop only on non-MacBook machines) or Tencent HY-Motion 1.0 on Colab GPU (Tier 2), validate with Just Add Z `motion_check`, and pack once into the `style-c.chr` donor rig so `character-borrow.ts` retargets them across the entire cast.
   - **Vehicle contact fitting (#1405).** The take supplies the reach, step, fall and recovery. After blending, correct only the distance to a moving grip or support and release the correction with the contact. Preserve the captured swing and knee bend. If the take lacks the action or needs stretched limbs to reach, change the take.
+  - **Getting out of a moving car (owner, December 18, 2026, #1405).** "Let's make high speed bailouts fun and physically convincing too." Slowly, the driver stops the car and steps out, and a held sprint carries straight on. At speed, the same key is a deliberate jump: a readable push away from the door, the car's own speed and direction including a sideways slide, a convincing first impact, a tumble or slide over the real ground, and a quick return to control. The empty car drives on under its own physics. The camera follows without a cut. Use the existing impact, injury and recovery systems. The jump alone never kills, and nobody lies helpless for long.
 
 ---
 
@@ -321,6 +322,7 @@ Keep these **out** of Milestone `Public Release 1`:
 
 ## Decision Log
 
+- **2026-12-18 (Owner, #1405)** asked for high-speed bailouts that are fun and physically convincing, as part of getting out of cars in Pillar 4.
 - **2026-12-18 (Owner, #1972):** Police are never called "Hawks" in dialogue or on the HUD (the Caliber Hawk keeps its model name). Approved the intro uplift under Pillar 9, with the Core acting mid-chase and the shutter finale as trials behind switches.
 
 - **2026-12-14 (Owner, #1759) — 2026 WebGPU SOTA Target Engine Architecture (Post-v1 Direction), Scalable `min`–`ultra` Tiers & Native Frontier Expansion Path:**

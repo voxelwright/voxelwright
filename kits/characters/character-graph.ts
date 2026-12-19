@@ -8,6 +8,7 @@
 // blends, and inertializes real recorded clips without synthesizing full-body procedural poses.
 import type { CanonicalClipKey, CharacterAsset } from '../../engine/page/character-format.ts'
 import { NAMED } from '../../engine/page/moves.ts'
+import { RISES } from './character-rise.ts'
 import { isPistolAnimTool, weaponAnimFamilyOf, type Person, type PersonWeaponAnim, type WeaponTransitionKind } from '../../engine/page/people.ts'
 
 /** Cross-fade / inertialization duration (seconds) between locomotion and stance clips. */
@@ -32,6 +33,8 @@ export const LANDING_RUN_BEAT = 0.22
 export const HEAVY_STRUCK_FORCE = 55
 /** Blend duration (seconds) when recovering out of a mid-clip heavy hit stagger back into idle/locomotion. */
 const STRUCK_EXIT_BLEND = 0.28
+/** Blend (seconds) out of a rise off the ground, let go with the knees still bent: any shorter and a runner springs upright. */
+const RISE_EXIT_BLEND = 0.35
 
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
@@ -71,6 +74,8 @@ export interface ClipChoice {
   readonly maxTime?: number
   /** Pin hips horizontal XZ translation to frame 0 so physics capsule owns horizontal movement (e.g. Vault). */
   readonly pinHipsXZ?: boolean
+  /** The whole take turned and moved so that it ends (at `maxTime`) where idle stands: one that travels hands over in place. */
+  readonly restsAtEnd?: boolean
   /** Incrementing token (e.g. `fireSeq` or transition start) forcing an immediate restart when the same clip re-fires. */
   readonly restartToken?: number
   /** Optional explicit normalized/elapsed time (seconds) to scrub to (e.g. tied to transition `t` or `fireAge`). */
@@ -501,15 +506,15 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
   // Only apply the short stop blend when already in locomotion; exiting a mid-clip heavy stagger uses a fuller recovery glide.
-  const leavingStruck = loco?.state === 'struck'
+  const recovery = loco?.state === 'struck' ? STRUCK_EXIT_BLEND : loco?.state === 'getUp' ? RISE_EXIT_BLEND : 0
   const stop = motion && !isMoving && loco?.state === 'locomotion'
-  const blend = leavingStruck ? STRUCK_EXIT_BLEND : stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS
+  const blend = recovery || (stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS)
   if (action) {
     if (!isMoving && !p.crouching) {
       const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : blend
       return { state: 'locomotion', base: action, upper: p.weaponAnim ? action : null, blendDuration, transitionMode: 'inertialize' }
     }
-    return { state: 'locomotion', base, upper: action, blendDuration: leavingStruck ? STRUCK_EXIT_BLEND : CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
+    return { state: 'locomotion', base, upper: action, blendDuration: recovery || CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
   }
   return { state: 'locomotion', base, upper: null, blendDuration: blend, transitionMode: 'inertialize' }
 }
@@ -688,6 +693,17 @@ export const ANIM_GRAPH_NODES: readonly AnimGraphNodeSpec[] = [
     evaluate: ({ asset, person }) => {
       const g = person.gettingUp
       if (!g || g.t >= g.duration) return null
+      const take = g.on ? RISES[g.on] : null, own = take ? asset.clipAliases[take.clip] : undefined
+      if (take && own !== undefined) {
+        const u = Math.max(0, Math.min(1, g.t / Math.max(0.05, g.duration)))
+        return {
+          state: 'getUp',
+          base: { clip: own, loop: false, rate: 1, maxTime: take.to, drivenTime: take.from + u * (take.to - take.from), restsAtEnd: true },
+          upper: null,
+          blendDuration: RAGDOLL_OUT_SECONDS,
+          transitionMode: 'inertialize',
+        }
+      }
       const c = pickClipAlias(asset, 'getUpProne', 'idle')
       if (c < 0) return null
       const rawDur = asset.clips[c].duration

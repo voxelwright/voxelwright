@@ -171,6 +171,10 @@ The data used in this project was obtained from mocap.cs.cmu.edu. The database w
 
 Changes: trimmed; resampled to 30 frames a second; turned to face forward; root lowered to the floor; eased from and to the take's own standing frame; the first 9 and last 20 frames played slower; the left upper arm turned 9 degrees outward while that hand rests on the hip; retargeted to the game's rig; moved 1.9 cm down so the soles meet the floor. The record is in `engine/sf/characters/clip-sources.json`.
 
+## Recorded motion: Mixamo
+
+The Get Up Supine clip of the donor character pack (`engine/sf/characters/style-c.chr`) is recorded motion from [Mixamo](https://www.mixamo.com/) (Adobe): "Get Up A", seconds 2.5 to 5.6. Changes: trimmed; played faster in three parts; resampled to 30 frames a second; retargeted to the game's rig. The record, with what was read of the terms, is in `engine/sf/characters/clip-sources.json`.
+
 <!-- sketchfab-weapons:start -->
 ## 3D weapon models (Sketchfab)
 

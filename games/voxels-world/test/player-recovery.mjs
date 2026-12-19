@@ -503,7 +503,9 @@ test('every collision producer says whether the player was seated, and tier2 pas
   const source = (file) => readFileSync(new URL(`../../../engine/page/${file}`, import.meta.url), 'utf8')
   const calls = [...source('../../kits/open-world/street/traffic-reactive.ts').matchAll(/o\.onPlayerCollision\?\.\((.*)\)$/gm)].map((m) => m[1])
   deepEqual(calls.map((args) => args.split(', ').at(-1)), ['true', 'true', 'true', 'false'])
-  const wired = [...source('../../games/voxels-world/places/sf/main/tier2.ts').matchAll(/on(?:Player)?Collision: (\(speed, at, inVehicle\) => (?:\{\s+if \()?playerHealth\.damage\(.*)$/gm)].map((m) => m[1])
+  // Each handler's own blow: the first `playerHealth.damage` after its name, in whatever it is wrapped.
+  const wired = source('../../games/voxels-world/places/sf/main/tier2.ts').split(/on(?:Player)?Collision: \(speed, at, inVehicle\) =>/).slice(1)
+    .map((body) => body.match(/playerHealth\.damage\(.*/)?.[0] ?? 'no blow')
   equal(wired.length, 2)
   for (const line of wired) ok(line.includes("{ kind: 'collision', speed, inVehicle }"), line)
 })

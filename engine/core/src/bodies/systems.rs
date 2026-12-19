@@ -1,5 +1,10 @@
 use super::*;
 
+/// How far back towards the car the way someone jumps is looked along (cells): past the widest gap to its flank.
+const BAIL_PATH: f32 = 12.0;
+/// What they clear on the way out (cells): a kerb, not a rail.
+const BAIL_STEPS_OVER: f32 = 2.2;
+
 impl Bodies {
     /// Configures environment sea level (`None` disables global sea plane) and rain intensity (`0..=1`).
     pub fn set_env(&mut self, sea_level: Option<f32>, rain_intensity: f32) {
@@ -529,6 +534,75 @@ impl Bodies {
         let ragdoll = crate::ragdoll::Ragdoll::standing(self.origin.heard(feet_pos), yaw);
         self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
         id
+    }
+
+    /// Someone throws themselves out of vehicle `car` (#1405): their feet `off` from its middle of mass, turned to `yaw`,
+    /// going as that place on it goes now and `push` besides (cells/s). Read here and not by the page, which draws the
+    /// car up to a metre behind where it is. Returns their non-zero ID, or 0 where there is no such car or no room:
+    /// a wall, a post or another vehicle stands where they would be.
+    pub fn ragdoll_bail(&mut self, car: u32, off: [f32; 3], yaw: f32, push: [f32; 3]) -> u32 {
+        if !off.iter().chain(&push).chain(&[yaw]).all(|v| v.is_finite()) {
+            return 0;
+        }
+        let Some(b) = self.list.iter().find(|b| b.id == car && b.live.is_some()) else { return 0 };
+        let vel = add(add(b.vel, cross(b.spin, off)), push);
+        let feet = self.origin.told(add(b.pos, off));
+        self.aim(feet.map(|v| v.floor() as i32));
+        let ragdoll = crate::ragdoll::Ragdoll::bailing(self.origin.heard(feet), yaw, vel);
+        let (lo, hi) = ragdoll.aabb();
+        let cars: Vec<usize> = (0..self.list.len()).filter(|&i| {
+            let (b, a) = (&self.list[i], self.list[i].aabb());
+            b.count > 0 && b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) && (0..3).all(|k| a.min[k] <= hi[k] && a.max[k] >= lo[k])
+        }).collect();
+        for bone in &ragdoll.bones {
+            let (a, c) = bone.capsule_endpoints();
+            for at in [a, bone.pos, c] {
+                let cell = at.map(|v| v.floor() as i32);
+                let [x, y, z] = self.origin.out(cell);
+                if self.ground.stops(x, y, z) || cars.iter().any(|&i| self.list[i].holds_place(at)) {
+                    return 0;
+                }
+            }
+        }
+        // Nor may anything stand between them and the car: a fence or a thin wall the points above pass either side of
+        // was jumped through. At every height they take up, from knee high (a kerb is stepped over) to the crown, and across
+        // their width, back to the car's own body.
+        let away = (push[0] * push[0] + push[2] * push[2]).sqrt();
+        if away > 1e-3 {
+            let (ox, oz) = (push[0] / away, push[2] / away);
+            let b = &ragdoll.bones[crate::ragdoll::BoneId::Chest.index()];
+            let tall = ((hi[1] - lo[1] - BAIL_STEPS_OVER) / 0.9).ceil().max(0.0) as i32;
+            for up in 0..=tall {
+                let y = (lo[1] + BAIL_STEPS_OVER + up as f32 * 0.9).min(hi[1] - 0.1);
+                for wide in [-b.radius, 0.0, b.radius] {
+                    let mut back = -b.radius;
+                    while back < BAIL_PATH {
+                        let at = [b.pos[0] - ox * back - oz * wide, y, b.pos[2] - oz * back + ox * wide];
+                        if self.list.iter().any(|b| b.id == car && b.holds_place(at)) {
+                            break;
+                        }
+                        let [x, y, z] = self.origin.out(at.map(|v| v.floor() as i32));
+                        if self.ground.stops(x, y, z) {
+                            return 0;
+                        }
+                        back += 0.5;
+                    }
+                }
+            }
+        }
+        let id = self.next_ragdoll;
+        self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
+        self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
+        id
+    }
+
+    /// Takes ragdoll `id` out of the world, and whatever was cut off it. Returns whether there was one. What lay on it or
+    /// against it wakes, as when one is retired (`step_ragdolls`).
+    pub fn ragdoll_remove(&mut self, id: u32) -> bool {
+        let Some(at) = self.ragdolls.iter().position(|r| r.id == id) else { return false };
+        let (lo, hi) = self.ragdolls.remove(at).bounds();
+        self.wake_in_aabb(sub(lo, [1.0; 3]), add(hi, [1.0; 3]));
+        true
     }
 
     /// Applies an impact impulse (`kg * cells/s`) and optional `cut_energy` (`> 0` enables Tier-A severing)

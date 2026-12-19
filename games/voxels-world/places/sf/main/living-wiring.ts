@@ -119,7 +119,8 @@ export interface LivingWiringDeps {
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   readonly onEnterThing?: (thing: Thing) => boolean
   readonly onExitThing?: (thing: Thing) => boolean
-  readonly exitWaits?: (thing: Thing) => boolean
+  readonly exitWaits?: (thing: Thing, now: boolean) => 'brake' | 'coast' | false
+  readonly exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   readonly suppressEnter?: () => boolean
   /** Live intro state reader used to silence stunt popups during the opening chase. */
@@ -230,7 +231,8 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
     onExit: (thing) => walkAfterRide && Boolean(deps.onExitThing?.(thing)),
-    exitWaits: (thing) => walkAfterRide && Boolean(deps.exitWaits?.(thing)),
+    exitWaits: (thing, now) => walkAfterRide && (deps.exitWaits?.(thing, now) ?? false),
+    exitDropped: () => deps.exitDropped?.(),
     suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
     clearWay: (hx, hy, hz, ox, oy, oz) => {

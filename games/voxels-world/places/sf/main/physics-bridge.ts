@@ -1060,7 +1060,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // it freed, though a wide building or a tower comes loose over later answers.
       const cleave = getCleave()
       if (answer.cleft) { if (cleave) cleave.stats.much = Math.min(1, Math.max(answer.cleftCells ?? 0, told.born.reduce((n, b) => n + b.cells, 0)) / 20000); for (const done of cleftWaiters.splice(0)) done() }
-      if (told.poses.length) ragdolls.ingestPoses(told.poses)
+      if (told.poses.length || answer.steppedSeconds) ragdolls?.ingestPoses(told.poses, answer.steppedSeconds ?? 0)
       for (const l of told.live) if (l.detachedWheels) wheelsOff.set(l.id, l.detachedWheels); else wheelsOff.delete(l.id)
       if (!far || far.live) getEars()?.told(told, moving)
       for (const id of told.broke) { const p = moving.get(id); if (p) dropMovingPiece(p); moving.delete(id); furniture.gone(id) }

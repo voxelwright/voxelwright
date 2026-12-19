@@ -1,5 +1,5 @@
 use super::*;
-    use std::f32::consts::{FRAC_1_SQRT_2, PI};
+    use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, PI};
     use std::time::Instant;
 
     /// Flat solid floor at `y < 0` (top surface at `y = 0.0`).
@@ -193,6 +193,98 @@ use super::*;
             end_speed < 12.0,
             "ragdoll should settle naturally at bottom of stairs, end_speed={end_speed:.2}"
         );
+    }
+
+    /// Runs a bail-out until they are on their feet: (seconds until up, cells travelled, lowest pelvis, furthest x).
+    fn bail(vel: Vec3, yaw: f32, most: f32, solid: impl Fn([i32; 3]) -> bool) -> (Option<f32>, f32, f32, f32) {
+        let mut r = Ragdoll::bailing([0.0, 3.0, 0.0], yaw, vel);
+        let (mut t, mut low, mut far) = (0.0, f32::INFINITY, f32::NEG_INFINITY);
+        while t < most {
+            r.step(1.0 / 120.0, &solid);
+            t += 1.0 / 120.0;
+            assert!(r.is_finite(), "a bail-out at {vel:?} came apart after {t:.2} s");
+            assert!(r.max_joint_drift() < 1.0, "joints hold at {vel:?}: {:.2} cells after {t:.2} s", r.max_joint_drift());
+            let p = r.bones[BoneId::Pelvis.index()].pos;
+            (low, far) = (low.min(p[1]), far.max(p[0]));
+            if r.mode == RagdollMode::Locomotion {
+                return (Some(t), (p[0] * p[0] + p[2] * p[2]).sqrt(), low, far);
+            }
+        }
+        let p = r.bones[BoneId::Pelvis.index()].pos;
+        (None, (p[0] * p[0] + p[2] * p[2]).sqrt(), low, far)
+    }
+
+    #[test]
+    fn a_bail_out_keeps_the_cars_speed_tumbles_and_gets_up() {
+        // It starts at the speed it was given, whole.
+        let v = [250.0, 12.0, 60.0];
+        let r = Ragdoll::bailing([0.0, 3.0, 0.0], 0.0, v);
+        let p = v_scale(r.linear_momentum(), 1.0 / r.active_mass());
+        assert!(v_len(v_sub(p, v)) < 0.01, "left at {p:?}, not {v:?}");
+        assert!(r.max_joint_drift() < 0.01, "and whole: {:.3} cells", r.max_joint_drift());
+        // They leave the car diving, not standing up beside it: lower than they stand, and head first by the time they land.
+        let up = |r: &Ragdoll| q_rotate(r.bones[BoneId::Chest.index()].rot, [0.0, 1.0, 0.0])[1];
+        let (lo, hi) = r.aabb();
+        assert!(hi[1] - lo[1] < 15.0 && up(&r) < 0.5, "leaves {:.1} cells tall, chest up {:.2}", hi[1] - lo[1], up(&r));
+        let mut diving = Ragdoll::bailing([0.0, 3.0, 0.0], FRAC_PI_2, [278.0, 14.0, 0.0]);
+        for _ in 0..24 { diving.step(1.0 / 120.0, &flat_floor) }
+        assert!(up(&diving) < 0.0, "0.2 s later their chest still points up by {:.2}", up(&diving));
+        let mut before = 0.0;
+        // 30, 60, 100 and 140 km/h, facing along the way they go, then across it (a car sliding sideways).
+        for kmh in [30.0f32, 60.0, 100.0, 140.0] {
+            for yaw in [FRAC_PI_2, 0.0] {
+                let (up, gone, low, _) = bail([kmh / 0.36, 10.0, 0.0], yaw, 12.0, flat_floor);
+                println!("bail {kmh} km/h yaw {yaw:.2}: up after {up:?} s, {:.1} m, lowest pelvis {low:.2}", gone / 10.0);
+                assert!(low > 0.0, "through the road at {kmh} km/h: {low:.2}");
+                let up = up.expect("gets up by themselves");
+                assert!(up < 6.0, "helpless for {up:.1} s at {kmh} km/h");
+                if yaw == 0.0 {
+                    assert!(gone > before, "faster goes further: {gone:.0} after {before:.0}");
+                    before = gone;
+                }
+            }
+        }
+    }
+
+    /// Every way out at every speed: whole all the way down, and nobody left lying.
+    #[test]
+    fn no_bail_out_pulls_anyone_apart() {
+        let (mut worst, mut longest) = (0.0f32, 0.0f32);
+        for a in 0..12 {
+            for b in 0..16 {
+                for push in [0.0f32, 28.0] {
+                    let mut r = Ragdoll::bailing([0.0, 3.0, 0.0], b as f32 * 0.2, [(30.0 + a as f32 * 17.0) / 0.36, 10.0 + (b % 3) as f32 * 2.0, push]);
+                    let mut t = 0.0f32;
+                    while t < 12.0 && r.mode != RagdollMode::Locomotion {
+                        r.step(1.0 / 120.0, &flat_floor);
+                        t += 1.0 / 120.0;
+                        worst = worst.max(r.max_joint_drift());
+                    }
+                    longest = longest.max(t);
+                }
+            }
+        }
+        println!("bail sweep: joints apart by {worst:.2} cells at the worst, up after {longest:.2} s at the latest");
+        assert!(worst < 1.0, "a joint came {worst:.2} cells apart");
+        assert!(longest < 6.0, "helpless for {longest:.1} s");
+    }
+
+    #[test]
+    fn a_bail_out_is_stopped_by_a_wall() {
+        for (speed, thick) in [(278.0, 1), (278.0, 2), (600.0, 1), (600.0, 2)] {
+            let (_, _, low, far) = bail([speed, 10.0, 0.0], FRAC_PI_2, 4.0, |c| c[1] < 0 || (c[0] >= 40 && c[0] < 40 + thick));
+            println!("bail at {speed} into a wall {thick} thick at 40: furthest {far:.1}, lowest {low:.2}");
+            assert!(far < 40.0 && low > 0.0, "went through a wall {thick} thick at {speed}: {far:.1}");
+        }
+    }
+
+    /// The fastest car on the street goes 590 cells/s (212 km/h): whoever leaves it goes as fast.
+    #[test]
+    fn a_bail_out_keeps_the_fastest_cars_speed() {
+        let r = Ragdoll::bailing([0.0, 3.0, 0.0], FRAC_PI_2, [590.0, 14.0, 28.0]);
+        let all: f32 = r.bones.iter().map(|b| b.mass).sum();
+        let goes = r.bones.iter().map(|b| b.vel[0] * b.mass / all).sum::<f32>();
+        assert!((goes - 590.0).abs() < 1.0, "left at {goes:.0} cells/s");
     }
 
     #[test]
