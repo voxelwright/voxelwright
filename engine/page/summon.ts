@@ -499,15 +499,20 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
         if (request !== generation || opts.alive.riding) return null
         if (data.husk) {
           const id = data.husk.id
+          if (id !== model) {
+            release?.()
+            release = huskStreet()?.knowsModel?.(id) !== false ? expectModel(id) : undefined
+          }
           const until = performance.now() + 15_000
           // Leave upload pacing to the renderer. A fleet slot alone cannot draw this car.
           while (true) {
             const pass = huskStreet()
-            if (pass?.packError?.(id) || pass?.knowsModel?.(id) === false || performance.now() >= until) {
+            if (!pass) break
+            if (pass.packError?.(id) || pass.knowsModel?.(id) === false || performance.now() >= until) {
               opts.hud.notice('Could not prepare your car. Please try again.', 3200)
               return null
             }
-            if (pass?.hasFullPackReady?.(id, true)) break
+            if (pass.hasFullPackReady?.(id, true)) break
             await new Promise<void>(resolve => setTimeout(resolve, 16))
             if (request !== generation || opts.alive.riding) return null
           }

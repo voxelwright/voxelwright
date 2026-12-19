@@ -96,6 +96,31 @@ for (const failure of ['upload error', 'timeout']) {
   }))
 }
 
+await check('Valet delivers without spinning when husk street pass is absent (?off=husk)', async () => {
+  const previous = huskStreet()
+  let deliveries = 0
+  setHuskStreet(null)
+  try {
+    const valet = createCarSummon({
+      land: { top_at: () => 6, ground_at: () => 0, feet_at: () => 0, world_kind: () => 0 },
+      origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
+      hud: { notice(msg) { assert.ok(!msg.includes('Could not prepare'), `unexpected failure notice: ${msg}`) } },
+      alive: {
+        things: [], where: () => null, place() {},
+        spawn(data) { deliveries++; return { ...data, alive: true } },
+      },
+      async loadFleetCar() {
+        return { husk: { id: 'toro_furia_60' }, size: [1, 1, 1], cells: [1], motor: { front: 0, feet: [] } }
+      },
+    })
+    const car = await valet.summon({ model: 'toro_furia_60', color: 'Red' })
+    assert.ok(car && deliveries === 1)
+    assert.equal(isModelExpected('toro_furia_60'), false)
+  } finally {
+    setHuskStreet(previous)
+  }
+})
+
 await check('the nearest missing model loads first, and nothing is dropped below the cap', () => {
   assert.deepEqual(planHuskResidency(wants({ a: 50, b: 10, c: 90 }), ['c'], 3), { load: 'b', evict: [] })
   assert.deepEqual(planHuskResidency(wants({ a: 50 }), ['a'], 3), { load: null, evict: [] })
