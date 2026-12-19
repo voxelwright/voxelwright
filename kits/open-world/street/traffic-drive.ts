@@ -795,7 +795,9 @@ export function createTrafficDrive(tc: TrafficShared) {
           if (from) {
             // The stops on the road behind are served already.
             if (c.route) { c.route.i--; c.route.served = from.len; c.route.dwell = undefined }
-            c.next = r; c.road = from; c.prev = backOnto(c, from) ?? null
+            // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
+            c.prev = backOnto(c, from) ?? null
+            c.next = r; c.road = from
             c.lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1); c.fromLane = undefined
             c.s! += from.len
           } else { c.s = 0; c.backing = 0 }
