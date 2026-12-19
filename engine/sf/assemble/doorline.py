@@ -172,10 +172,12 @@ def read(scene, P, tri, uv, colour, panes, m, rear, front, floor, body_floor=Non
     rep['sill_floor_mm'] = round(min_sill, 1)
     foot, share = sill(light[:, low < floor + 110], low[low < floor + 110], x, rear, front, min_y=min_sill); rep['sill_seen'] = round(share, 2)
     rows = [[float(v), float(a), float(b)] for v, a, b in zip(h, *ends)]
-    bottom = foot if foot is not None else floor + 73
-    if foot is not None:
+    bottom = foot if foot is not None else max(floor + 73, min_sill)
+    if bottom < h[0]:
         a, b = np.polyfit(h[:30], ends[0][:30], 1), np.polyfit(h[:30], ends[1][:30], 1)
         rows.insert(0, [bottom, float(np.polyval(a, bottom)), float(np.polyval(b, bottom))])
+    elif bottom > h[0]:
+        rows = [[bottom, float(np.interp(bottom, h, ends[0])), float(np.interp(bottom, h, ends[1]))]] + [r for r in rows if r[0] > bottom + 1e-6]
     rows = [r for r in rows if r[0] >= bottom]
     # Over the belt: the frame round the front window. Where the next window is known the line runs up mid pillar.
     # The windscreen shows past the pillar from the side, so only glass that faces across the car counts.

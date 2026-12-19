@@ -136,8 +136,8 @@ def cabins(tmp, bad):
         if rep and ('profile' in rep['entry'] or not rep['door_outline'].get('why') or not gate['PASS']): bad.append(f"{name} shut lines gave {rep['door_outline']}")
     print('  ok   shut lines on one side only, or none, give no outline and say why')
 
-    # A recessed underbody floor pan (y=80 mm) with a dark skirt lip below it (y=32 mm) and no painted sill line:
-    # the outline must stay above the physical floor pan, and the gate must fail an outline that cuts down into the floor.
+    # 1. Recessed underbody floor pan (y=80 mm) with dark skirt lip below (y=32 mm) and no painted sill line:
+    #    outline stays above floor pan, and serialized interiorgate.py fails an outline reaching below the floor pan.
     car('sedan', f'{tmp}/recessed-floor.glb', sill_line=False, floor_y=80.0)
     rep, gate = fit('recessed-floor', '--archetype', 'auto', '--door-outline')
     if not rep: return
@@ -147,13 +147,50 @@ def cabins(tmp, bad):
     if not gate['PASS'] or any(a > G.DOOR_UNDERBODY_MAX_CM2 for a in (gate.get('door_underbody_cm2') or {}).values()):
         bad.append(f"recessed-floor gate failed: {gate['why']} underbody={gate.get('door_underbody_cm2')}")
     J, B = glbw.load(f'{tmp}/out.glb')
-    pos, tri, _, _ = I.outside_of(J, B); F = I.Frame(pos, LENGTH, 1.0); P = F.to(pos)
-    bad_entry = dict(next(n for n in J['nodes'] if n.get('name') == 'cabin')['extras']['entry'])
-    bad_entry['profile'] = [[32.0, -200.0, 900.0]] + [r for r in bad_entry['profile'] if r[0] > 32.0]
-    ub = G.door_underbody_cm2(P, tri, bad_entry)
-    if ub['left'] <= G.DOOR_UNDERBODY_MAX_CM2 or ub['right'] <= G.DOOR_UNDERBODY_MAX_CM2:
-        bad.append(f'door_underbody_cm2 missed an outline reaching below the floor pan: {ub}')
-    print(f"  ok   door sill stays above recessed floor pan (foot {rows[0][0]:.0f} mm) and gate catches floor slab ({ub['left']:.0f} cm²)")
+    cab = next(n for n in J['nodes'] if n.get('name') == 'cabin')
+    cab['extras']['entry']['profile'] = [[32.0, -200.0, 900.0]] + [r for r in cab['extras']['entry']['profile'] if r[0] > 32.0]
+    glbw.save(f'{tmp}/bad-door.glb', J, B, {})
+    bg = subprocess.run([sys.executable, '-I', '-B', f'{HERE}/interiorgate.py', f'{tmp}/bad-door.glb', f'{tmp}/wheels.json', str(LENGTH), f'{tmp}/bad-gate.json'], capture_output=True, text=True)
+    bad_gate = json.load(open(f'{tmp}/bad-gate.json')) if bg.returncode == 0 else None
+    if not bad_gate or bad_gate['PASS'] or bad_gate['entry'] or (bad_gate.get('door_underbody_cm2') or {}).get('left', 0) <= G.DOOR_UNDERBODY_MAX_CM2:
+        bad.append(f'serialized interiorgate missed bad door outline capturing floor pan: {bad_gate}')
+
+    # 2. Exact polygon clipping: a large straddling downward triangle whose centroid sits inboard of 0.60 * halfWidth
+    #    (z_mid=533 < 540 mm) still contributes ~338 cm² clipped inside [540, 810] mm and must be caught.
+    straddle_P = np.array([[0.0, 100.0, 400.0], [0.0, 100.0, 800.0], [400.0, 100.0, 400.0]], dtype=np.float64)
+    straddle_tri = np.array([[0, 2, 1]], dtype=np.int64)
+    straddle_entry = {'rear': -200.0, 'front': 900.0, 'bottom': 180.0, 'belt': 860.0, 'halfWidth': 900.0, 'profile': [[50.0, -200.0, 900.0], [860.0, -200.0, 900.0]]}
+    sub = G.door_underbody_cm2(straddle_P, straddle_tri, straddle_entry)
+    if not (300.0 < sub['right'] < 380.0) or sub['left'] != 0.0:
+        bad.append(f'straddling floor triangle clip wrong: expected ~338 cm² on right, got {sub}')
+
+    # 3. Isolate doorline.underbody_ceiling (raised outboard pan above low center floor) and doorline.skirt_ceiling (stepped rocker shelf).
+    import doorline as DL
+    pan_P = np.array([[0.0, 260.0, 580.0], [0.0, 260.0, 780.0], [600.0, 260.0, 580.0], [600.0, 260.0, 780.0]], dtype=np.float64)
+    pan_tri = np.array([[0, 2, 1], [2, 3, 1]], dtype=np.int64)
+    uc = DL.underbody_ceiling(pan_P, pan_tri, -200.0, 900.0, 900.0, 860.0)
+    if not (265.0 <= uc <= 275.0):
+        bad.append(f'underbody_ceiling missed raised outboard pan at y=260 mm: got {uc}')
+    # Stepped rocker skirt: outer skirt at z=935 mm for y=0..64 mm stepping inward across an upward shelf to z=900 mm at y=88..160 mm.
+    xs = np.linspace(-200.0, 900.0, 20)
+    prof_yz = [(0.0, 935.0), (64.0, 935.0), (88.0, 900.0), (160.0, 900.0)]
+    sv, sf = [], []
+    for side in (-1.0, 1.0):
+        base = len(sv)
+        for x in xs:
+            for y, z in prof_yz:
+                sv.append([x, y, side * z])
+        m_r = len(prof_yz)
+        for i in range(len(xs) - 1):
+            for j in range(m_r - 1):
+                a = base + i * m_r + j
+                q = [[a, a + m_r, a + 1], [a + 1, a + m_r, a + m_r + 1]]
+                sf.extend([t[::-1] for t in q] if side < 0 else q)
+    sp = np.asarray(sv, dtype=np.float64); st = np.asarray(sf, dtype=np.int64)
+    sc_val = DL.skirt_ceiling(I.body_scene(sp, st), sp, st, -200.0, 900.0, 25.0)
+    if not (60.0 <= sc_val <= 90.0):
+        bad.append(f'skirt_ceiling missed stepped rocker shelf at y=64..88 mm: got {sc_val}')
+    print(f"  ok   door sill guards (floor {rows[0][0]:.0f} mm, raised pan {uc:.0f} mm, skirt shelf {sc_val:.0f} mm) and clipped gate catches straddling/serialized slabs ({sub['right']:.0f}/{bad_gate['door_underbody_cm2']['left']:.0f} cm²)")
 
     # The gate has to see a part the door cannot get past: a post of the kind the old dashboard end was.
     fit('sedan', '--archetype', 'auto'); J, B = glbw.load(f'{tmp}/out.glb'); C, CT = G.cabin_of(J, B)
