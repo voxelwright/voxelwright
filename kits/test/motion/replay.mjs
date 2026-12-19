@@ -10,8 +10,8 @@ import { interruptions, street } from './street.mjs'
 
 export const hash = data => createHash('sha256').update(data instanceof ArrayBuffer ? new Uint8Array(data) : data).digest('hex')
 export const scenarios = ['stride', 'stroll', 'reverse', 'wall', 'late', 'fuzz']
-/** The shoe a turn goes over (0 left, 1 right), -1 while neither stands or it is being let go. */
-const held = (inst) => inst.turnToe < 0 || !Number.isFinite(inst.pivotAge) || Number.isNaN(inst.turnX) || inst.pivotLet > 0 ? -1 : +(inst.turnToe !== limbRigFor(inst.asset).toeL)
+/** Which shoes a sharp turn stands on (0 left, 1 right), without one that is being picked up. */
+const held = (inst) => [0, 1].filter((k) => Number.isFinite(inst.pivotAge) && !Number.isNaN(inst.turnShoes[k].x) && inst.turnShoes[k].leaving <= 0)
 /** A point of the tread this near the road is on it (cells). */
 const TOUCHES = 0.15
 const gaits = ['idle', 'stroll', 'briskWalk', 'walk', 'run', 'sprint']

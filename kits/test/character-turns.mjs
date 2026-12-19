@@ -1,58 +1,107 @@
-// Turning on foot (#1405): a sharp turn goes over one shoe. The player's own controller, motor and graph run in an
-// empty street, and the drawn tread is followed from where it lands for as long as it touches the road.
+/** The longest push-off from rest (seconds): a body in the air that long rises 5 cm, about what a running stride takes it. */
+const FLIGHT = 0.2
+// Turning on foot (#1405): a sharp turn is stepped round, from shoe to shoe. The player's own controller, motor and graph
+// run in an empty street, the drawn tread is followed from where it lands for as long as it touches the road, and the pose
+// is read beside it: a shoe that never slides is no good if the legs cross or the body squats to hold it there.
 //   1. An about-face at points all through the stride, walking and running, both ways round, level, uphill and downhill:
-//      one shoe carries the body through it and stays where it stands, none goes under the road, and the body is round as
-//      soon as it was.
-//   2. The same from a standstill, from an eighth of a turn to a half, and the same turns go over a shoe at any frame rate.
+//      each shoe stays where it stands, none goes under the road, the body is not left in the air for longer than its
+//      own gait leaves it, the legs keep their own sides, hips and knees stay near the gait's own heights, no foot snaps
+//      across, and the body is round as soon as it was.
+//   2. The same from a standstill, from an eighth of a turn to a half, and the same turns step round at any frame rate.
 //   3. Streets as they are: a surface with paint and ruts on it, a body that rides over the road as it runs downhill, and a
 //      kerb, where a shoe turns only if it has room to, and stays on its own ground as the body steps up.
 //   4. Motion Lab's own reading of the turn, at three frame rates, and every frame of a turn drawn twice at one moment.
-//   5. The measure itself: shoes made to skate, along the road or a centimetre over it, are caught, and so is a body held
-//      up, or lifted for three frames of a turn.
+//   5. The measure itself: shoes made to skate, along the road or a centimetre over it, are caught, and so are a body held
+//      up, or lifted for three frames of a turn, legs that cross and a body that squats.
 import assert from 'node:assert/strict'
 import { stepCharacterAnim } from '../characters/character-anim.ts'
+import { limbRigFor } from '../characters/character-ik.ts'
 import { diagnose } from './motion/doctor.mjs'
 import { replay } from './motion/replay.mjs'
 
 const RIGS = ['style-c', 'resident-09-bike-messenger']
 // A shoe is some 29 cm long. One that slides its own length reads as skating. The doctor calls 1.5 cm of sole a sink.
 const SHOE = 29, SINK = 1.5
-// A run may be off the ground as the key is pressed. From `LANDED` seconds on one shoe has to be down, and carry for `CARRIES`.
-const LANDED = 0.06, CARRIES = 0.2, FRAME = 1.01 / 60
+// A run may be off the ground as the key is pressed, and a stride later it is again. `LANDED` seconds on, a turn is under way.
+const LANDED = 0.06, FRAME = 1.01 / 60
+// How much lower the hips may go than the gait takes them, and how much higher a knee may come (cm), and the fastest a
+// foot is carried through the world (m/s): pushing off into a run takes it to 16.
+const SQUAT = 5, MARCH = 7, SNAP = 18
+// How far both ankles may be left behind the hips on the way out (cm). A steady run has 14, and one that looked to a blind
+// judge like a fall had 36. A walk goes over its shoe slowly: at 28 the same judge still took it over the build before.
+const BEHIND = { walk: 30, run: 20 }
 const angle = (a) => Math.abs(Math.atan2(Math.sin(a), Math.cos(a)))
 const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1]
 
-/** From `at` on, for `span` seconds: the furthest a tread strays in one contact, the deepest sole, when it is round, the
- * longest one shoe stays down, and how high the lower one gets while the body turns. */
-function turn(options, yaw, at, span, hooks) {
-  const { trace } = replay({ scenario: 'reverse', fps: 60, ...options }, hooks), strays = new Map()
-  let sink = 0, round = Infinity, carried = 0, air = 0
-  const down = [0, 0], was = [-1, -1], step = 1 / trace.fps
-  for (const f of trace.frames) {
-    if (f.time < at - 0.02 || f.time >= at + span) continue
-    f.shoes.forEach((shoe, k) => {
-      sink = Math.max(sink, -shoe.heightCm)
-      if (shoe.strayCm !== null) strays.set(k + '/' + shoe.landed, shoe.strayCm)
-      down[k] = shoe.strayCm === null ? 0 : shoe.landed === was[k] ? down[k] + step : step
-      was[k] = shoe.landed
-      carried = Math.max(carried, down[k])
-    })
-    if (f.time > at + LANDED && f.time < at + 0.23) air = Math.max(air, Math.min(...f.shoes.map((shoe) => shoe.heightCm)))
-    if (round === Infinity && angle(yaw - f.facing) < 0.35) round = f.time - at
+/** The legs of one drawn frame, in cm: how far apart the ankles are across the hips (less than nothing: crossed), how high
+ * the hips are, how far the higher knee is under them, where each toe is in the world, and how far the body has left the
+ * foot in front behind it on the way to `yaw`. */
+function legs({ inst, origin }, yaw) {
+  const rig = limbRigFor(inst.asset), w = inst.worldMats, m = inst.model, at = (b) => [w[b*16+12], w[b*16+13], w[b*16+14]]
+  const [hipL, kneeL, ankleL] = rig.legL.map(at), [hipR, kneeR, ankleR] = rig.legR.map(at), ax = hipL[0] - hipR[0], az = hipL[2] - hipR[2]
+  return {
+    apart: 10 * ((ankleL[0] - ankleR[0]) * ax + (ankleL[2] - ankleR[2]) * az) / Math.hypot(ax, az),
+    behind: Math.min(...[ankleL, ankleR].map((ankle) => {
+      const dx = ankle[0] - (hipL[0] + hipR[0]) / 2, dz = ankle[2] - (hipL[2] + hipR[2]) / 2
+      return -10 * ((m[0]*dx + m[8]*dz) * Math.sin(yaw) - (m[2]*dx + m[10]*dz) * Math.cos(yaw))
+    })),
+    hips: 5 * (hipL[1] + hipR[1]), knee: 10 * Math.min(hipL[1] - kneeL[1], hipR[1] - kneeR[1]),
+    toes: [rig.toeL, rig.toeR].map(at).map(([x, y, z]) => [0, 1, 2].map((k) => m[k]*x + m[4+k]*y + m[8+k]*z + m[12+k] + origin[k])),
   }
-  return { stray: Math.max(0, ...strays.values()), sink, round, carried, air }
 }
-/** `straight`: the same start without a turn, for a run, which leaves the ground soon after its first push. */
-function judge(what, turns, most, straight = { carried: CARRIES, air: 0 }) {
+
+/** From `at` on, for `span` seconds: the furthest a tread strays in one contact, past what it had when the key was
+ * pressed, the deepest sole, when it is round, how
+ * high the lower sole gets while the body turns and the longest that both are off the road, and the pose's own limits. */
+function turn(options, yaw, at, span, hooks) {
+  const poses = []
+  const { trace } = replay({ scenario: 'reverse', fps: 60, ...options }, { ...hooks, draw(state) { hooks?.draw?.(state); poses.push(legs(state, yaw)) } })
+  const strays = new Map(), before = new Map(), step = 1 / trace.fps
+  const out = { stray: 0, sink: 0, round: Infinity, air: 0, high: 0, off: 0, apart: Infinity, hips: Infinity, knee: Infinity, fast: 0, behind: -Infinity }
+  let off = 0
+  trace.frames.forEach((f, i) => {
+    if (f.time < at - 0.02) f.shoes.forEach((shoe, k) => before.set(k + '/' + shoe.landed, shoe.strayCm ?? 0))
+    if (f.time < at - 0.02 || f.time >= at + span) return
+    const lower = Math.min(...f.shoes.map((shoe) => shoe.heightCm)), pose = poses[i]
+    f.shoes.forEach((shoe, k) => {
+      out.sink = Math.max(out.sink, -shoe.heightCm)
+      if (shoe.strayCm !== null) strays.set(k + '/' + shoe.landed, shoe.strayCm - (before.get(k + '/' + shoe.landed) ?? 0))
+      out.fast = Math.max(out.fast, Math.hypot(...pose.toes[k].map((v, j) => v - poses[i - 1].toes[k][j])) / step / 10)
+    })
+    off = lower > SINK ? off + step : 0
+    out.off = Math.max(out.off, off)
+    out.high = Math.max(out.high, lower)
+    if (f.time > at + LANDED && f.time < at + 0.23) out.air = Math.max(out.air, lower)
+    out.behind = Math.max(out.behind, pose.behind)
+    for (const key of ['apart', 'hips', 'knee']) out[key] = Math.min(out[key], pose[key])
+    if (out.round === Infinity && angle(yaw - f.facing) < 0.35) out.round = f.time - at
+  })
+  return { ...out, stray: Math.max(0, ...strays.values()) }
+}
+/** `straight`: the same gait without a turn. */
+function judge(what, turns, straight) {
   const stray = turns.map((t) => t.stray), far = Math.max(...stray), mid = median(stray)
-  const sink = Math.max(...turns.map((t) => t.sink)), round = Math.max(...turns.map((t) => t.round))
-  const carried = Math.min(...turns.map((t) => t.carried)), air = Math.max(...turns.map((t) => t.air))
-  console.log(`  ${what}: ${turns.length} turns, a shoe strays ${mid.toFixed(1)} cm, at most ${far.toFixed(1)}, sole under the road ${sink.toFixed(1)}, round by ${round.toFixed(2)} s, one shoe down for ${carried.toFixed(2)} s, the lower sole up to ${air.toFixed(1)} over it`)
-  assert.ok(mid < most / 2 && far < most, `${what}: a shoe slid ${far.toFixed(1)} cm under a turning body (${mid.toFixed(1)} in the middle)`)
+  const worst = (key, pick = Math.max) => pick(...turns.map((t) => t[key]))
+  const sink = worst('sink'), round = worst('round'), air = worst('air'), off = worst('off'), fast = worst('fast'), behind = worst('behind'), apart = worst('apart', Math.min)
+  const squat = straight.hips - worst('hips', Math.min), march = straight.knee - worst('knee', Math.min)
+  console.log(`  ${what}: ${turns.length} turns, a shoe strays ${mid.toFixed(1)} cm, at most ${far.toFixed(1)}, sole under the road ${sink.toFixed(1)}, off it for ${off.toFixed(2)} s, up to ${air.toFixed(1)}`)
+  console.log(`    ankles ${apart.toFixed(1)} cm apart or more, hips ${squat.toFixed(1)} under the gait's lowest, a knee ${march.toFixed(1)} over its highest, both feet up to ${behind.toFixed(1)} behind them, a foot at ${fast.toFixed(1)} m/s, round by ${round.toFixed(2)} s`)
+  assert.ok(mid < SHOE / 2 && far < SHOE, `${what}: a shoe slid ${far.toFixed(1)} cm under a turning body (${mid.toFixed(1)} in the middle)`)
   assert.ok(sink < SINK, `${what}: a sole went ${sink.toFixed(1)} cm under the road`)
   assert.ok(round < 0.25, `${what}: the turn took ${round.toFixed(2)} s`)
-  assert.ok(carried >= Math.min(CARRIES, straight.carried) - FRAME, `${what}: no shoe carried the body for more than ${carried.toFixed(2)} s`)
+  assert.ok(off < straight.off + FRAME, `${what}: both shoes were off the road for ${off.toFixed(2)} s`)
   assert.ok(air < straight.air + SINK, `${what}: both soles were ${air.toFixed(1)} cm over the road in the turn`)
+  assert.ok(apart > 0, `${what}: the legs crossed by ${(-apart).toFixed(1)} cm`)
+  assert.ok(squat < SQUAT, `${what}: the hips went ${squat.toFixed(1)} cm lower than the gait takes them`)
+  assert.ok(march < MARCH, `${what}: a knee came ${march.toFixed(1)} cm higher than the gait takes it`)
+  assert.ok(behind < straight.behind, `${what}: both feet were left ${behind.toFixed(1)} cm behind the hips`)
+  assert.ok(fast < SNAP, `${what}: a foot went at ${fast.toFixed(1)} m/s`)
+}
+/** The gait by itself, three strides in, on the level and up and down the same road. */
+function steady(rig, strength, slope = 0) {
+  const runs = [...new Set([0, slope, -slope])].map((s) => turn({ rig, slope: s, segments: [[0.5, 0], [2.4, strength]] }, 0, 1.5, 1.2))
+  const worst = (key, pick) => pick(...runs.map((r) => r[key]))
+  return { off: worst('off', Math.max), air: worst('high', Math.max), fast: worst('fast', Math.max), hips: worst('hips', Math.min), knee: worst('knee', Math.min), behind: strength > 0.5 ? BEHIND.run : BEHIND.walk }
 }
 const about = (rig, strength, road, points = 6) => [1, -1].flatMap((way) => Array.from({ length: points }, (_, k) => {
   const after = 1.2 + k * 0.65 / points, yaw = way * (Math.PI - 0.05)
@@ -60,7 +109,9 @@ const about = (rig, strength, road, points = 6) => [1, -1].flatMap((way) => Arra
 }))
 
 for (const rig of RIGS) for (const [gait, strength] of [['walking', 0.32], ['running', 1]]) {
-  for (const [where, slope] of [['level', 0], ['uphill', 0.12], ['downhill', -0.12]]) judge(`${rig}, about-face ${gait} ${where}`, about(rig, strength, { slope }), SHOE)
+  const straight = steady(rig, strength)
+  console.log(`  (${rig}, ${gait} straight on: both soles off the road for ${straight.off.toFixed(2)} s, up to ${straight.air.toFixed(1)} cm, a foot at ${straight.fast.toFixed(1)} m/s)`)
+  for (const [where, slope] of [['level', 0], ['uphill', 0.12], ['downhill', -0.12]]) judge(`${rig}, about-face ${gait} ${where}`, about(rig, strength, { slope }), steady(rig, strength, slope))
 }
 
 for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 1]]) {
@@ -68,19 +119,18 @@ for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 
     const yaw = way * deg * Math.PI / 180
     return turn({ rig, slope, segments: [[0.5, 0], [0.6, strength, yaw]] }, yaw, 0.5, 0.35)
   })))
-  const straight = turn({ rig, segments: [[0.5, 0], [0.6, strength]] }, 0, 0.5, 0.35)
-  console.log(`  (straight ahead: one shoe down for ${straight.carried.toFixed(2)} s, the lower sole up to ${straight.air.toFixed(1)} cm)`)
-  // Somebody walking always has a shoe on the road.
-  judge(`${rig}, off into a ${gait} from a standstill`, turns, SHOE / 2, gait === 'run' ? straight : undefined)
+  const straight = steady(rig, strength, 0.12)
+  // The first flight of a run is a push-off, which a run at speed says nothing about.
+  judge(`${rig}, off into a ${gait} from a standstill`, turns, gait === 'run' ? { ...straight, off: Math.max(straight.off, FLIGHT - FRAME) } : straight)
 }
 
 for (const deg of [30, 45]) {
   const over = [30, 60, 120].map((fps) => replay({ scenario: 'reverse', fps, segments: [[0.5, 0], [0.4, 1, deg * Math.PI / 180]] }).trace.frames.some((f) => f.pivot))
-  assert.deepEqual(over, Array(3).fill(deg > 35), `setting off ${deg} degrees round goes over a shoe at 30, 60 and 120 Hz: ${over}`)
+  assert.deepEqual(over, Array(3).fill(deg > 35), `setting off ${deg} degrees round is stepped round at 30, 60 and 120 Hz: ${over}`)
 }
-console.log('  setting off 45 degrees round goes over one shoe at 30, 60 and 120 Hz, 30 degrees does not')
+console.log('  setting off 45 degrees round is stepped at 30, 60 and 120 Hz, 30 degrees does not')
 
-judge('a painted, rutted hill', about('style-c', 1, { slope: 0.08, relief: 0.06 }, 4), SHOE)
+judge('a painted, rutted hill', about('style-c', 1, { slope: 0.08, relief: 0.06 }, 4), steady('style-c', 1, 0.08))
 for (const [what, road] of [['uphill', { slope: 0.12 }], ['downhill, riding over the road', { slope: -0.12, skip: 0.5 }], ['on a rutted road', { slope: 0.05, relief: 0.06 }], ['on a steep and badly rutted one', { slope: 0.12, relief: 0.12 }]]) {
   const { trace } = replay({ scenario: 'reverse', fps: 60, ...road, segments: [[0.5, 0], [1.6, 1], [0.8, 0]] })
   const strides = trace.frames.filter((f) => f.time > 0.3), sink = Math.max(...strides.flatMap((f) => f.shoes.map((s) => -s.heightCm)))
@@ -94,12 +144,12 @@ for (const [what, yaws, least] of [['beside', [Math.PI - 0.05], 48], ['over', [2
   let turns = 0, all = 0, deep = 0
   for (const rig of RIGS) for (const strength of [0.32, 1]) for (let kerb = 696; kerb <= 704; kerb++) for (const yaw of yaws.flatMap((a) => [a, -a])) {
     const { trace } = replay({ rig, scenario: 'reverse', fps: 60, kerb, segments: [[0.5, 0], [88 / 60, strength], [0.5, strength, yaw]] })
-    const over = trace.frames.filter((f) => f.held >= 0)
+    const stands = trace.frames.flatMap((f) => f.held.map((k) => -f.shoes[k].heightCm))
     all++
-    turns += over.length > 0
-    deep = Math.max(deep, ...over.map((f) => -f.shoes[f.held].heightCm))
+    turns += stands.length > 0
+    deep = Math.max(deep, ...stands)
   }
-  console.log(`  ${what} a kerb: ${turns} of ${all} turns go over a shoe, which is at most ${deep.toFixed(1)} cm in the ground`)
+  console.log(`  ${what} a kerb: ${turns} of ${all} turns stand on a shoe, which is at most ${deep.toFixed(1)} cm in the ground`)
   assert.ok(turns > least && deep < SINK, `${what} a kerb the shoe of ${turns} turns went ${deep.toFixed(1)} cm into the ground`)
 }
 
@@ -133,11 +183,18 @@ const lifted = (up, aside) => turn({ segments: [[0.5, 0], [1.2, 0.32], [0.6, 0.3
 } })
 const hovers = lifted(0.1, 28), floats = lifted(0.4, 0)
 assert.ok(hovers.stray > SHOE, `a body made to skate a centimetre up strays only ${hovers.stray.toFixed(1)} cm`)
-assert.ok(floats.air > SINK && floats.carried < CARRIES, 'a body held up off the road passes for one that stands')
-// Three frames of a walk off the road, with a shoe down for long enough after them.
+assert.ok(floats.air > SINK && floats.off > 0.2, 'a body held up off the road passes for one that stands')
+// Three frames of a walk off the road.
 const hops = turn({ segments: [[0.5, 0], [0.6, 0.32, 177 * Math.PI / 180]] }, 177 * Math.PI / 180, 0.5, 0.35, { draw({ inst, t }) {
   const frame = Math.round(t * 60)
   if (frame >= 34 && frame <= 36) for (let i = 13; i < inst.currJoints.length; i += 16) inst.currJoints[i] += 0.3
 } })
-assert.throws(() => judge('(lifted for three frames)', [hops], SHOE / 2), /both soles were/, 'a walk lifted off the road for three frames passes')
+const walks = steady('style-c', 0.32)
+assert.throws(() => judge('(lifted for three frames)', [hops], walks), /both (shoes|soles) were/, 'a walk lifted off the road for three frames passes')
+// One ankle carried across the other, and hips let down by ten centimetres, with every shoe where it was.
+const posed = (change) => turn({ segments: [[0.5, 0], [1.2, 0.32], [0.6, 0.32, 3]] }, 3, 1.7, 0.3, { draw({ inst, t }) {
+  if (t >= 1.75 && t < 1.8) change(limbRigFor(inst.asset), inst.worldMats)
+} })
+assert.throws(() => judge('(legs crossed)', [posed((rig, w) => { w[rig.legR[2] * 16 + 12] -= 5 })], walks), /legs crossed/, 'crossed legs pass')
+assert.throws(() => judge('(squatting)', [posed((rig, w) => { w[rig.legL[0] * 16 + 13] -= 1; w[rig.legR[0] * 16 + 13] -= 1 })], walks), /hips went/, 'a squat passes')
 console.log('character-turns: ok')
