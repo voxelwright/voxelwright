@@ -30,14 +30,16 @@ export interface PlayerHealth {
 }
 
 /** A solver answer may describe one crash through several contacts. Feet hitting the ground
- * are handled separately by the landing event, which knows the pre-impact descent speed. */
-export function playerImpactSpeed(contacts: readonly Struck[], riderId: number, personId: number): number {
+ * are handled separately by the landing event, which knows the pre-impact descent speed. In a car it is what the car lost,
+ * not how fast the two closed (#2017): clipping a parked car is no head-on. `felt` false: how fast they closed, as before. */
+export function playerImpactSpeed(contacts: readonly Struck[], riderId: number, personId: number, felt = true): number {
   let speed = 0
   if (!riderId && !personId) return speed
   for (const hit of contacts) {
     const riderHit = riderId !== 0 && (hit.a === riderId || hit.b === riderId) && !(hit.flags & STRUCK_FIGURE_MASK)
     const personHit = !riderId && personId !== 0 && hit.a !== 0 && hit.b !== 0 && (hit.a === personId || hit.b === personId)
-    if (riderHit || personHit) speed = Math.max(speed, hit.speed)
+    if (riderHit) speed = Math.max(speed, felt ? Math.min(hit.speed, hit.took[hit.a === riderId ? 0 : 1]) : hit.speed)
+    else if (personHit) speed = Math.max(speed, hit.speed)
   }
   return speed
 }

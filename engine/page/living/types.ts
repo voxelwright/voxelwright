@@ -436,6 +436,8 @@ export interface DriveTune {
   chasePitch: number
   /** 1: tyre sound, smoke, marks, rumble, revs and the drawn wheels go by what each wheel does (tyres.ts). 0: by the old guess from the car's motion and the keys, kept to compare with (#2017). */
   tyreCues: number
+  /** 1: a crash is answered once, by what it took of the car. 0: by how fast the two were closing, for every meeting told, kept to compare with (#2017). */
+  crashFeel: number
 }
 export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   tireGrip: 1,
@@ -448,6 +450,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   chaseHeight: 0,
   chasePitch: 0,
   tyreCues: 1,
+  crashFeel: 1,
 }
 
 /** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */

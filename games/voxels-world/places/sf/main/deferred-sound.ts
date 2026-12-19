@@ -147,6 +147,7 @@ export function createDeferredSound({ deps, march, atmosphereExt, afterLoaderGon
           inside: () => !!deps.getPlayHooks()?.alive.inside,
           cabinSeal,
           person: (id) => id !== 0 && id === deps.getPlayHooks()?.me.id,
+          crashFelt: () => (deps.getPlayHooks()?.alive.tune.crashFeel ?? 1) >= 0.5,
           driving: () => {
             const aliveNow = deps.getPlayHooks()?.alive
             const r = aliveNow?.riding

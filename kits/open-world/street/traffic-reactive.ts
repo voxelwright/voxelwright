@@ -6,9 +6,11 @@ import type { CarEntryTarget, CarEntryTargetPose, DriverPull } from '../../../en
 import { DRIVER_RECOVERY_SECONDS, DRIVER_RISE_SECONDS, DRIVER_STUMBLE_SECONDS, driverSlide, stumbleDistance } from '../../../engine/page/car-entry.ts'
 import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
+import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
 import { chance } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
+import type { Struck } from '../../../engine/page/told.ts'
 import {
   CRASH_SCAN,
   GRID,
@@ -47,6 +49,9 @@ import { pedCarBoxPen } from './ped-system.ts'
 import { type Mover, type TrafficShared } from './traffic-state.ts'
 
 // One cell either side of contact, allowing for the rounded street boxes.
+/** Less than this of the ridden car's speed (cells a second) is a touch, and the crash may still come. */
+const MET_FROM = 20
+
 const CONTACT_BAND = 1
 
 export function createTrafficReactive(tc: TrafficShared) {
@@ -570,6 +575,8 @@ export function createTrafficReactive(tc: TrafficShared) {
       if (tc.obbOverlap(m.x + vx * t, m.z + vz * t, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW) <= CONTACT_BAND) { tc.TOUCH.touches = true; tc.TOUCH.nx = tc.OBB.nx; tc.TOUCH.nz = tc.OBB.nz; return }
     }
   }
+  /** Where the two are seen to meet. */
+  const between = (m: Mover, c: Car): [number, number, number] => [(m.x + c.x) * 0.5, Math.max(m.y + m.thing.size[1] * 0.5, c.y + c.model.size[1] * 0.4), (m.z + c.z) * 0.5]
   const shove = (m: Mover, x: number, y: number, z: number) => {
     tc.o.alive.kick(m.thing, [x, y, z])
     m.vx += x; m.vz += z
@@ -577,9 +584,40 @@ export function createTrafficReactive(tc: TrafficShared) {
     if (g) { g.vx = m.vx; g.vz = m.vz }
   }
 
+  // The ridden car is about to meet one that wakes for it. How hard, and whether at all, the solver says when they touch
+  // (#2017), and until then nothing is heard or paid. With the tuner's `crashFeel` at 0 it is all told ahead, by how fast they close.
+  const felt = () => (tc.o.alive.tune?.crashFeel ?? 1) >= 0.5
+  const awaited: { car: Car; by: number; ridden: boolean; since: number; met: boolean }[] = []
+  /** Two cars met: who is near takes fright, and traffic round it holds back. */
+  const frighten = (at: [number, number, number], radius: number, now: number) => {
+    tc.crashCountStat++
+    tc.crashShocks.push({ at, radius, t: tc.o.clock() })
+    if (tc.crashShocks.length > 16) tc.crashShocks.shift()
+    for (const tCar of tc.traffic) if (Math.hypot(tCar.x - at[0], tCar.z - at[2]) < 260) tCar.shaken = now - 2.5
+  }
+  let heardTo: Struck | undefined
+  const tellMet = (now: number) => {
+    const list = tc.o.alive.struck ?? [], from = heardTo ? list.lastIndexOf(heardTo) + 1 : 0
+    heardTo = list[list.length - 1]
+    for (let k = awaited.length - 1; k >= 0; k--) {
+      const { car: c, by, ridden, since, met } = awaited[k]
+      const id = vehicleThingOf(c.lifecycle)?.id
+      let hit: Struck | undefined, took = MET_FROM
+      for (let i = from; !met && i < list.length; i++) {
+        const s = list[i], lost = s.a === by && s.b === id ? s.took[0] : s.b === by && s.a === id ? s.took[1] : 0
+        if (lost > took) { hit = s; took = lost }
+      }
+      if (hit) frighten([...hit.at], 14 + blowForce(took) * 24, now)
+      // (With nobody in it any more, it is not the player's crash.)
+      if (hit && ridden && tc.o.alive.riding?.id === by) tc.o.onCrash?.({ at: [...hit.at], speed: took, force: blowForce(took), car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: true, thingId: by, answered: true })
+      if (hit || Math.abs(now - since) > 3 || isEvicted(c.lifecycle)) awaited.splice(k, 1)
+    }
+  }
+
   const reactiveDrive = (dt: number, solverPending = false) => {
     if (dt <= 0) return
     const now = tc.simTimeNow()
+    tellMet(now)
     for (let i = tc.hornQueue.length - 1; i >= 0; i--) {
       if (now < tc.hornQueue[i].when) continue
       const h = tc.hornQueue.splice(i, 1)[0]
@@ -699,6 +737,18 @@ export function createTrafficReactive(tc: TrafficShared) {
           const { nx, nz } = tc.OBB
           const into = m.vx * nx + m.vz * nz
           if (into > 0) shove(m, -nx * into, 0, -nz * into)
+          // It stopped this one, and the solver knows nothing of that: this is the crash, once for each that runs into it.
+          const known = awaited.find((a) => a.car === c && a.by === m.thing.id)
+          if (into > MET_FROM && felt() && !known?.met) {
+            if (known) known.met = true
+            else awaited.push({ car: c, by: m.thing.id, ridden: m.ridden, since: now, met: true })
+            const at = between(m, c)
+            frighten([...at], 14 + blowForce(into) * 24, now)
+            if (!m.ridden) return
+            tc.o.alive.hit(m.thing, at, [nx, 0, nz], into, into * 120)
+            tc.o.onCrash?.({ at, speed: into, force: blowForce(into), car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: true, thingId: m.thing.id })
+            tc.o.onPlayerCollision?.(into, [m.x, m.y, m.z], true)
+          }
         }
         return
       }
@@ -729,8 +779,7 @@ export function createTrafficReactive(tc: TrafficShared) {
         return
       }
       if (closing <= 0) return
-      const top = m.y + m.thing.size[1] * 0.5
-      const hitAt: [number, number, number] = [(m.x + c.x) * 0.5, Math.max(top, c.y + c.model.size[1] * 0.4), (m.z + c.z) * 0.5]
+      const hitAt = between(m, c)
       const force = Math.min(1, Math.max(0.18, relSpeed / 150))
       // A slowly rolling wreck only needs to wake its neighbour at contact.
       if (c.model.motor && !m.ridden && closing < ROLLS && gap > CONTACT_BAND) return
@@ -747,10 +796,12 @@ export function createTrafficReactive(tc: TrafficShared) {
         const how: Waking = { inside: false, push: [cvx, 0, cvz], asked: performance.now() / 1000, crashedAt: now }
         tc.pending.set(c, how)
         void tc.wake(c, how)
-        tc.crashCountStat++
-        tc.crashShocks.push({ at: hitAt, radius: 14 + force * 24, t: tc.o.clock() })
-        if (tc.crashShocks.length > 16) tc.crashShocks.shift()
-        for (const tCar of tc.traffic) if (Math.hypot(tCar.x - hitAt[0], tCar.z - hitAt[2]) < 260) tCar.shaken = now - 2.5
+        if (felt()) {
+          for (let k = awaited.length - 1; k >= 0; k--) if (awaited[k].car === c) awaited.splice(k, 1)
+          awaited.push({ car: c, by: m.thing.id, ridden: m.ridden, since: now, met: false })
+          return
+        }
+        frighten(hitAt, 14 + force * 24, now)
         if (m.ridden || closing > 30) tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: m.ridden, thingId: m.thing.id })
         if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
       } else {
@@ -764,7 +815,8 @@ export function createTrafficReactive(tc: TrafficShared) {
           tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], closing, closing * 120)
           tc.crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: tc.o.clock() })
           if (tc.crashShocks.length > 16) tc.crashShocks.shift()
-          tc.o.onCrash?.({ at: hitAt, speed: relSpeed, force, car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing.id })
+          // (A bus brushed at speed is no crash at that speed: it is as hard as what the car was thrown back by.)
+          tc.o.onCrash?.({ at: hitAt, ...(felt() ? { speed: bounce, force: blowForce(bounce) } : { speed: relSpeed, force }), car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: false, ridden: m.ridden, thingId: m.thing.id })
           if (m.ridden) tc.o.onPlayerCollision?.(closing, [m.x, m.y, m.z], true)
         }
       }

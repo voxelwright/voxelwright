@@ -160,6 +160,8 @@ export interface LivingShared {
   air: Air
   /** What the tyres of the ridden car do, as the core tells it (#2017). */
   tyres: Tyres
+  /** The last crash answered: of which car, with what, in which frame and how hard (#2017). */
+  crashed: { id: number; other: number; frame: number; hit: number } | null
   gear: number
   rpm: number
   shiftCool: number

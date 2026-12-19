@@ -4,6 +4,7 @@ import type { Thing, Living } from '../../../../engine/page/living.ts'
 import type { Person } from '../../../../engine/page/people.ts'
 import { BUST_IMPACT_SPEED, type StuntEngine, type StuntSpotter } from '../../../../engine/page/stunts.ts'
 import { STRUCK_FIGURE_MASK, STRUCK_POST, STRUCK_ROAD_LOAD, type Told } from '../../../../engine/page/told.ts'
+import { crashOn } from '../../../../engine/page/living/blows.ts'
 import { along, BOARD_WIDTH, pickupSettled, type StreetSite } from './street-course.ts'
 import { discontinuousDrive, streetTrace, type Ghost, type StreetRecords } from '../../../../engine/page/street-records.ts'
 import { ATTEMPT_LIMIT, spotRecords } from './free-roam-records.ts'
@@ -22,7 +23,7 @@ export interface Dare {
 }
 
 export interface StreetWorld extends StreetSite {
-  alive: Pick<Living, 'riding' | 'where'>
+  alive: Pick<Living, 'riding' | 'where' | 'tune'>
   stunts: StuntEngine
   available(ejected?: boolean): boolean
   wanted(): boolean
@@ -192,7 +193,7 @@ export function freeRoam(world: StreetWorld, hud: RoamHud, book = spotRecords())
     for (const hit of told.struck) {
       if (hit.a !== car.id && hit.b !== car.id || hit.flags & (STRUCK_ROAD_LOAD | STRUCK_FIGURE_MASK)) continue
       if (hit.flags & STRUCK_POST) reward('Post smash', 140, 0.15)
-      else if (hit.speed > impact) impact = hit.speed
+      else impact = Math.max(impact, crashOn(hit, car.id, alive.tune))
     }
     if (broke || car.state?.wrecked) crash(true)
     else if (impact > BUST_IMPACT_SPEED) crash(impact >= 100)

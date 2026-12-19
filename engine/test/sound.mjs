@@ -115,19 +115,19 @@ console.log('Vehicle and body bumps do not ring like a bell')
   const h = hearing(fakeVoice, fakeScene, { music: false })
   const empty = { edits: [], born: [], gone: [], dust: [], moves: [], broke: [], bursts: [], fire: [], flow: [], live: [], figures: [], struck: [] }
   // Player walking gently into a steel car (1.5 m/s): silent.
-  h.told({ ...empty, struck: [{ a: 10, b: 20, at: [0, 0, 0], speed: 15, push: 50, kindA: 10, kindB: 12, flags: 3 }] }, new Map())
+  h.told({ ...empty, struck: [{ a: 10, b: 20, at: [0, 0, 0], speed: 15, push: 50, kindA: 10, kindB: 12, flags: 3, took: [0, 0], way: [-1, 0, 0] }] }, new Map())
   check(played.length === 0, `a person brushing a car at walking speed makes no impact sound (${played.length} played)`)
   // Player running into a steel car (3.5 m/s): only soft bodyBump, never HIT.steel.
   played.length = 0
-  h.told({ ...empty, struck: [{ a: 10, b: 20, at: [0, 0, 0], speed: 35, push: 200, kindA: 10, kindB: 12, flags: 3 }] }, new Map())
+  h.told({ ...empty, struck: [{ a: 10, b: 20, at: [0, 0, 0], speed: 35, push: 200, kindA: 10, kindB: 12, flags: 3, took: [0, 0], way: [-1, 0, 0] }] }, new Map())
   check(played.length === 1 && played[0].p === WORLD.bodyBump && !played.some((x) => x.p === HIT.steel), 'a person running into a steel car plays a soft muted bodyBump, never ringing HIT.steel')
   // Low-speed car-to-car bump (2.5 m/s): damped carBump, never HIT.steel.
   played.length = 0
-  h.told({ ...empty, struck: [{ a: 30, b: 40, at: [0, 0, 0], speed: 25, push: 600, kindA: 12, kindB: 12, flags: 3 }] }, new Map())
+  h.told({ ...empty, struck: [{ a: 30, b: 40, at: [0, 0, 0], speed: 25, push: 600, kindA: 12, kindB: 12, flags: 3, took: [25, 25], way: [-1, 0, 0] }] }, new Map())
   check(played.some((x) => x.p === WORLD.carBump) && !played.some((x) => x.p === HIT.steel || x.p === BREAK.steel), 'a low-speed car bump plays damped carBump, never ringing HIT.steel')
   // High-speed car-to-car crash (8.0 m/s): carBump + carCrunch + glass shatter, never HIT.steel or BREAK.steel.
   played.length = 0
-  h.told({ ...empty, struck: [{ a: 50, b: 60, at: [0, 0, 0], speed: 80, push: 5000, kindA: 12, kindB: 12, flags: 7 }] }, new Map())
+  h.told({ ...empty, struck: [{ a: 50, b: 60, at: [0, 0, 0], speed: 80, push: 5000, kindA: 12, kindB: 12, flags: 7, took: [80, 80], way: [-1, 0, 0] }] }, new Map())
   check(played.some((x) => x.p === WORLD.carBump) && played.some((x) => x.p === WORLD.carCrunch) && played.some((x) => x.p === BREAK.glass) && !played.some((x) => x.p === HIT.steel || x.p === BREAK.steel), 'a high-speed car crash layers carBump, carCrunch and glass shatter without ringing steel')
 }
 
