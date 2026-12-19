@@ -605,8 +605,8 @@ fn a_pier_is_not_broken_by_what_another_took() {
             for _ in 0..60 {
                 bodies.out.clear();
                 bodies.advance(STEP);
-                let at = the(&bodies, id).pos[2] - LINE as f32;
-                let on = |side: f32| bodies.touches.iter().filter(|t| bodies.list.get(t.a).is_some_and(|b| b.id == id) && t.b == NONE && t.n[0] < -0.8 && (t.ra[2] + at) * side > 0.0).map(|t| t.pushed).sum::<f32>();
+                // (It stands straight, with its middle between them.)
+                let on = |side: f32| bodies.touches.iter().filter(|t| bodies.list.get(t.a).is_some_and(|b| b.id == id) && t.b == NONE && t.n[0] < -0.8 && t.ra[2] * side > 0.0).map(|t| t.pushed).sum::<f32>();
                 let (a, b) = (on(1.0), on(-1.0));
                 (all, one) = (all.max(a + b), one.max(a.max(b)));
             }
