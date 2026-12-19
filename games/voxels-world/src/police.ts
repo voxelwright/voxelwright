@@ -582,6 +582,10 @@ export class PoliceSystem {
     return true
   }
 
+  officerDown(seed: number): boolean {
+    return this.officers.some((o) => o.seed === seed && o.state === 'down')
+  }
+
   /** Way to clear #2: Respraying a car at any SF Garage wipes wanted level immediately (Pay'n'Spray). */
   onGarageRespray(): boolean {
     if (this.stars <= 0 && this.phase === 'clear') return false
