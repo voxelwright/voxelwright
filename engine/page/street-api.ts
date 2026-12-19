@@ -519,6 +519,8 @@ export interface Car {
   standoff?: number
   /** A car it may come close to, until this time, so that the two can get apart. Never a way through its body. */
   parting?: { car: Car; until: number }
+  /** The way out of the next crossing that a long vehicle waits for room on, and then takes: from the last road before it. */
+  exit?: { from: string; to: string }
   /** Cells left to back up, and until when it then gives way. */
   backing?: number
   givesWay?: number

@@ -8,7 +8,8 @@
 //   4. Cars that block each other in view get apart by themselves, and no body goes through another.
 //   5. A car that has stood longer than a light cycle where nobody looks goes back to the street's pool.
 //   6. Nobody drives through a red light, also where crosswalks cut the street before it into pieces shorter than the crossing.
-//   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road.
+//   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road. Where it may
+//      choose, it settles on one way out that has room, and never on a road that a race holds.
 //   8. Who backs up to end a standoff stops for a person behind it, and a bus that backed onto the road before still knows its stops.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
 //
@@ -72,7 +73,7 @@ const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49
 
 const BUS = { roads: BUS_ROADS, stops: BUS_STOPS }
 
-async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], late = null, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
+async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], late = null, cuts = [], wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -97,7 +98,7 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     const st = street({
       life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
       land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
-      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], bodies: () => bodies, feet: () => null,
+      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts, bodies: () => bodies, feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
       alive: { things, riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
@@ -144,7 +145,7 @@ const redWatch = () => {
         const isRed = lightFor(SIGNAL, hx, hz, t) === 'red'
         if (d >= 110) red.set(c.id, isRed)
         else if (!isRed) red.set(c.id, false)
-        if (c.wait === 'lights' && isRed) stopped.add(c.id)
+        if (c.wait === 'lights' && isRed && c.v < 0.5) stopped.add(c.id)
         if (d < 50 && red.get(c.id)) ran.add(c.id)
       }
     },
@@ -245,20 +246,22 @@ console.log('4. The guard between two bodies')
 }
 
 /** The bus of the 1194 s timetable on its way: what it waited for, and how many stops it served. */
-const busRide = async (seconds, options, act) => {
+const busRide = async (seconds, { raced = false, seed = 1, ...options }, act) => {
   const waits = new Set(), on = new Set()
-  let stops = 0, red = null
-  await corner(1, async ({ st, step, cars, now }) => {
+  let stops = 0, red = null, boxed = 0, worst = 0
+  await corner(seed, async ({ st, step, cars, now }) => {
+    // No other traffic: what the bus waits for is then what the case sets up.
+    if (raced) st.raceTraffic({ density: 0, line: null })
     act?.(st)
     red = redWatch()
     for (let t = 0; t < seconds; t += 0.25) {
       for (let k = 0; k < 5; k++) step()
       red.look(cars(), now())
-      for (const c of cars()) if (c.long > 100) { waits.add(c.wait); on.add(c.road) }
+      for (const c of cars()) if (c.long > 100) { waits.add(c.wait); on.add(c.road); worst = Math.max(worst, boxed = c.v < 1 && inCrossing(c) ? boxed + 0.25 : 0) }
     }
     stops = st.audit(1).buses.stops
   }, { from: 1185, ...options })
-  return { waits, on, stops, red }
+  return { waits, on, stops, red, worst }
 }
 const key = (...k) => k.join('/')
 
@@ -294,6 +297,33 @@ console.log('6. The way the bus will take')
   check(!under.waits.has('no room') && under.stops >= 2, `nor one that goes straight on for a wreck on a deck ten metres over it (${under.stops} stops)`)
   const held = await busRide(150, {}, (st) => st.holdGrid({ slots: [{ road: key(MAIN, J, SE), s: 10 }], ahead: 0, against: false }))
   check(held.on.has(key(MARKET, NW, J)) && ![...held.on].some((k) => k.startsWith(`${MAIN}/`)) && !held.waits.has('end') && held.on.size > 3, `where a race holds its road it drives another way (${[...held.on].map((k) => k.split('/').slice(1).join('-')).join(', ')})`)
+}
+
+console.log('6b. A bus that may choose its way')
+{
+  // The last piece before the light is shorter than the stop line is far: the way out is picked from the piece before it.
+  const near = ROADS.map((r) => r[2] === NW && r[0] === MARKET ? [...r.slice(0, 9), CX - 40, CZ - 40] : r[1] === NW ? [...r.slice(0, 7), CX - 40, CZ - 40, CX, CZ] : r)
+  const out = (ride) => [...ride.on].filter((k) => +k.split('/')[1] === J), say = (ride) => out(ride).map((k) => k.split('/')[2]).join(', ') || 'none'
+  const ended = { roads: BUS_ROADS.slice(0, 3), stops: [[0, 700]] }
+  for (const seed of [1, 2, 3, 4]) {
+    const ride = await busRide(170, { roads: near, bus: ended, things: wrecks(), raced: true, seed })
+    check(ride.worst < 2 && out(ride).length === 1, `seed ${seed}: at the end of its line it takes a way that has room (${say(ride)}) and never stands in the crossing (${ride.worst} s)`)
+  }
+  // Its turn is held by a race and has a wreck on it: the way straight on is free.
+  const turns = { roads: [...BUS_ROADS.slice(0, 3), key(EAST, J, NE), key(EAST, NE, 6587947115)], stops: [[0, 700]] }
+  const [tx, tz] = [Math.SQRT1_2, -Math.SQRT1_2], off = laneOffset(1, 42, 0, 0, 'right')
+  const wreck = { size: [47, 15, 19], state: { speed: 0 }, where: { at: [CX + 120 * tx - tz * off, 48, CZ + 120 * tz + tx * off], front: [tx, 0, tz] } }
+  const hold = (road) => (st) => st.holdGrid({ slots: [{ road, s: 10 }], ahead: 0, against: false })
+  const past = await busRide(170, { roads: near, bus: turns, things: [wreck], raced: true }, hold(turns.roads[3]))
+  check(out(past).length === 1 && out(past)[0] !== turns.roads[3] && past.worst < 2, `a wreck on a road that a race holds does not keep it from another way (${say(past)})`)
+  // Every way out but the held one is broken up: there is no detour through a race.
+  const spots = [[EAST, J, NE, 1, 42], [WEST, J, SW, 2, 40]].map(([way, a, b, lanes, flags]) => {
+    const [x0, z0, x1, z1] = ROADS.find((r) => r[0] === way && r[1] === a && r[2] === b).slice(7), len = Math.hypot(x1 - x0, z1 - z0), ux = (x1 - x0) / len, uz = (z1 - z0) / len, o = laneOffset(lanes, flags, 0, 0, 'right')
+    return [x0 + ux * 64 - uz * o, z0 + uz * 64 + ux * o]
+  })
+  const wall = (x, z) => spots.some(([X, Z]) => Math.hypot(x - X, z - Z) < 7), cuts = []
+  const broken = await busRide(150, { wall, cuts, raced: true }, (st) => { hold(BUS_ROADS[3])(st); for (const [x, z] of spots) cuts.push({ at: [x, 41, z], radius: 10 }) })
+  check(!out(broken).length && broken.on.has(BUS_ROADS[2]), `with every other way broken up it waits, and does not drive into the race (${say(broken)})`)
 }
 
 console.log('7. Backing up')

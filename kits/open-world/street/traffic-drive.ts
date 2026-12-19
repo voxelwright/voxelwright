@@ -154,18 +154,25 @@ export function createTrafficDrive(tc: TrafficShared) {
     for (const k of r.next) { const n = roads.get(k); if (n && n.b !== r.a) return n }
     return undefined
   }
-  /** Whether a long vehicle would have to stop in the crossing at the end of `last`, `hops` roads on from its own: no way it may take has room. */
+  /**
+   * Whether a long vehicle would have to stop in the crossing at the end of `last`, `hops` roads on from its own. Where its
+   * line ends there, or a race holds the way its line takes, it settles on a way out that has room (`c.exit`) and keeps to it.
+   */
   const boxedIn = (c: Car, last: Road, hops: number, j: Junction): boolean => {
     const R = c.route, known = hops === 0 ? c.next : R ? roads.get(R.piece.keys[R.i + hops + 1] ?? '') : undefined
-    if (known) return !roomBeyond(c, last, known, j)
-    let any = false
-    if (hops > 0) for (const k of last.next) {
+    if (known && !tc.civilHeld(c, known)) return !roomBeyond(c, last, known, j)
+    if (hops === 0) return false
+    const way = tc.exitOf(c, last) ?? tc.choose(last, c.model.kind)
+    if (!way) return false
+    c.exit = { from: last.key, to: way.key }
+    if (roomBeyond(c, last, way, j)) return false
+    for (const k of last.next) {
       const n = roads.get(k)
-      if (!n || n.b === last.a || n.blocked || !tc.open(n)) continue
-      any = true
-      if (roomBeyond(c, last, n, j)) return false
+      if (!n || n === way || n.b === last.a || n.blocked || tc.civilHeld(c, n) || tc.activeCongested.has(k) || !tc.open(n) || !roomBeyond(c, last, n, j)) continue
+      c.exit.to = k
+      return false
     }
-    return any
+    return true
   }
 
   // ── Standoffs: cars that each wait for the next, in a circle. Nothing outside it will ever free them. ──

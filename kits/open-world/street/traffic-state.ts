@@ -275,6 +275,7 @@ export interface TrafficShared {
   asphaltAt: (x: number, z: number) => boolean
   choose: (r: Road, kind?: string) => Road | null
   alongLine: (r: Road, line: ArrayLike<number>) => Road | null
+  exitOf: (c: Car, r: Road) => Road | null
   nextOf: (c: Car, r: Road) => Road | null
   pose: (c: Car, keepGridClean?: boolean) => void
   limit: (r: Road) => number
@@ -521,7 +522,7 @@ export function createTrafficShared(
     loadJunctions: async () => "off", raceWay: () => 0, raceNode: () => false,
     marshalled: () => false, turning: () => 0, raceMarshal: () => "",
     roadHeld: () => false, civilHeld: () => false, asphaltAt: () => true,
-    choose: () => null, alongLine: () => null, nextOf: () => null, pose: () => {},
+    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
