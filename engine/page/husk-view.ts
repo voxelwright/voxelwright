@@ -66,7 +66,7 @@ export interface HuskDoorMeta { hinge: readonly [number, number, number]; apertu
 export interface HuskDoorsMeta { fl?: HuskDoorMeta; fr?: HuskDoorMeta }
 /** One level of the pack (sf/husk-pack.mjs `HUSK_LEVELS`): its parts' counts; sections `<part>.L<n>.*` (level 0: `<part>.*`). A version 1 pack has none. */
 export interface HuskLevelMeta { level: number; triangles: number; parts: { name: string; kind: PartMeta['kind']; vertexCount: number; indexCount: number; triangles: number; frame: boolean; ranges?: readonly [number, number, number, number][]; animRanges?: readonly [number, number, number, number, number][] }[] }
-export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta; doors?: HuskDoorsMeta }
+export interface HuskHeader { parts: PartMeta[]; wheels: WheelMeta[]; lengthMm: number; wheelId?: string | null; lamps?: HuskLamps; exhaustTips?: readonly (readonly [number, number, number])[]; levels?: HuskLevelMeta[]; bindings?: HuskBindingsMeta; doors?: HuskDoorsMeta }
 /** From this level the cabin is gone, the flat normal map is bound and panes draw as opaque dark parts. */
 export const HUSK_FLAT_FROM = 2
 

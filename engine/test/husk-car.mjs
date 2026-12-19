@@ -999,6 +999,39 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   ok('both front doors swing independently with their previous poses, shattered glass and detached panels, closed batching unaffected')
 }
 
+// ── Exact exhaust flame anchors from HSK1 header (#1970) ──
+{
+  const { huskExhaustTips } = huskCar
+  assert.equal(huskExhaustTips(undefined), null, 'legacy pack without exhaustTips returns null so caller keeps heuristic')
+  assert.deepEqual(huskExhaustTips([]), [], 'EV pack with empty exhaustTips returns [] to suppress flames')
+  const scaled = huskExhaustTips([[-88, 12, -24], [-88, 12, 24], [Number.NaN, 12, 0], [1, 2]])
+  assert.deepEqual(
+    scaled,
+    [[-22, 3, -6], [-22, 3, 6]],
+    'valid fine-cell exhaust anchors scale by HUSK_UNIT and malformed/non-finite entries are filtered out',
+  )
+  // Numerical parity: body placement `[size[0]/2 + fwd, up, size[2]/2 + right]` matches `huskModelMatrix` across all poses.
+  const tipSize = [47, 18, 24]
+  const rawPackTips = [[-88, 12, -24], [-88, 12, 24]]
+  for (const [, rot] of POSES) {
+    for (const off of [[tipSize[0] / 2, 0, tipSize[2] / 2], [tipSize[0] / 2 - 0.7, 5.3, tipSize[2] / 2 + 0.2]]) {
+      const pose = { pos: [1234.5, 42.25, -678.75], rot, off, size: tipSize }
+      const m = huskModelMatrix(new Float64Array(16), pose, [0, 0, 0])
+      for (let i = 0; i < rawPackTips.length; i++) {
+        const meshPt = transformPoint(m, rawPackTips[i])
+        const [fwd, up, right] = scaled[i]
+        const framePt = recordHub(pose, [tipSize[0] * 0.5 + fwd, up, tipSize[2] * 0.5 + right])
+        assert.ok(Math.hypot(meshPt[0] - framePt[0], meshPt[1] - framePt[1], meshPt[2] - framePt[2]) < 1e-9, 'exhaust anchor matches huskModelMatrix world point')
+      }
+    }
+  }
+  const read = (p) => readSource(join(here, p), 'utf8')
+  assert.match(read('page/husk-street.ts'), /exhaustTipsFor:\s*\(modelName\)/, 'husk-street exposes exhaustTipsFor')
+  assert.match(read('../kits/vehicles/living/frame.ts'), /huskStreet\(\)\?\.exhaustTipsFor\?\.\(meshId\)/, 'living frame reads exact pack exhaust anchors')
+  assert.match(read('../kits/vehicles/living/frame.ts'), /ls\.placeOf\(ls\.riding, \[bx \+ fwd, up, bz \+ right\]\)/, 'living frame places exhaust anchors in canonical huskModelMatrix frame')
+  ok('huskExhaustTips: legacy null fallback, EV empty [], HUSK_UNIT scaling, huskModelMatrix pose parity, finite filtering, and street/living wiring verified')
+}
+
 // Optional full-size workbench sequence, in capture order. Keep the camera and strip lights fixed.
 const frames = process.argv.indexOf('--paint-frames')
 if (frames !== -1) {

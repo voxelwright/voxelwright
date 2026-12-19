@@ -368,7 +368,7 @@ function packVariant(parts, manifest, options, shared) {
   const lampSums = { head: [[0, 0, 0, 0], [0, 0, 0, 0]], tail: [[0, 0, 0, 0], [0, 0, 0, 0]] }
   for (const p of parts) {
     const kind = partKind(p.name)
-    if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, badge, cabin or pane_*`)
+    if (!kind) throw new Error(`node "${p.name}" is not outside, lamp_*, hardware_*, badge, cabin or pane_*`)
     if (kind !== 'glass' && (!p.uvs || !p.basePng)) throw new Error(`${p.name} needs UVs and a PNG base colour`)
     const n = p.positions.length / 3
     if (!shared.base) {
@@ -540,13 +540,24 @@ function packVariant(parts, manifest, options, shared) {
     m.normalMap = nm.meta
   }
   const hasAnyAnimRanges = levels.some((L) => L.parts.some((p) => p.animRanges && p.animRanges.length > 0))
+  const exhaustTips = Array.isArray(manifest?.exhaust_tips)
+    ? manifest.exhaust_tips
+        .filter((t) => Array.isArray(t?.centre_mm) && t.centre_mm.length === 3 && t.centre_mm.every(Number.isFinite))
+        .map((t) => [
+          Number(((t.centre_mm[0] * frame.sx) / MM_PER_FINE).toFixed(3)),
+          Number(((t.centre_mm[1] - frame.groundMm) / MM_PER_FINE).toFixed(3)),
+          Number(((t.centre_mm[2] * frame.sx) / MM_PER_FINE).toFixed(3)),
+        ])
+    : null
   const header = {
     version: 3, variant, maxTextureSize: capTex || null, source,
     frame: 'fine cells (2.5 cm); x forward, y up, z right; origin: outside box middle on the lowest tyre bottom',
     lengthMm: frame.lengthMm, mmPerUnit: frame.mmPerUnit, groundMm: frame.groundMm, turned: frame.sx < 0,
     parts: metas, wheels: huskWheels(manifest, frame),
     ...(resolvedWheelId ? { wheelId: resolvedWheelId } : {}),
-    lamps: lampCentres(lampSums), levels, bindings,
+    lamps: lampCentres(lampSums),
+    ...(exhaustTips !== null ? { exhaustTips } : {}),
+    levels, bindings,
     ...(doors && hasAnyAnimRanges ? { doors } : {}),
   }
   // Factory pairs go to the static asset store. Fit just the exterior normal map
