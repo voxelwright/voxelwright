@@ -134,7 +134,8 @@ export const glyph = (g: Glyphs, device: Device) => (device === 'pad' ? g.pad : 
 
 export interface Mode {
   readonly name: string
-  /** A proximity prompt only adds an action. Entering or leaving its range keeps current keys down. */
+  /** Whether the keys held now go on being held as it comes and goes. Unless told, they do but for a solid mode: a prompt
+   * only adds an action, and whoever ran past a door had let go of every key as it came up (#1405). */
   readonly keepHeld?: boolean
   /** Stops what is under it: keys and clicks go no further down, and the modes below are not live. */
   readonly solid?: boolean
@@ -471,7 +472,7 @@ export function input(
   let movementLocks = 0
   let stickSide: 'left' | 'right' | null = 'left'
   const resetForMode = (mode: Mode) => {
-    if (!mode.keepHeld) down.clear()
+    if (!(mode.keepHeld ?? !mode.solid)) down.clear()
     right = 0; up = 0
   }
   const top = () => stack[stack.length - 1]

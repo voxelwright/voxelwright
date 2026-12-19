@@ -1072,12 +1072,9 @@ check('the header calls a turn under 500 ft while driving, else the street in ge
   assert.deepEqual(gpsHeaderView({ street: '', hood: null, driving: false, turn: null, unit: 'mph' }), { kind: 'none' })
 })
 
-// A Tab tap holsters through pickTool(-1), which pops `fighting`: a mode without keepHeld lets go of W mid-walk (#1330).
-check('drawing and holstering a weapon keeps W held', () => {
-  // The mode is a local of tools-api, so its flag is read from the source and given to a real input().
-  const fighting = /const fighting: Mode = \{([\s\S]*?)\n {2}\}/.exec(read('../games/voxels-world/places/sf/main/tools-api.ts'))?.[1]
-  assert.ok(fighting, 'the fighting mode is in tools-api.ts')
-  const keepHeld = /^ {4}keepHeld: true,/m.test(fighting)
+// A Tab tap holsters through pickTool(-1), which pops `fighting`, and a door or a hangout offers its key as it comes near:
+// a mode that let go of W stopped whoever walked or ran (#1330, #1405).
+check('a weapon drawn or put away, and a prompt that comes and goes, keep W held', () => {
   const globals = {
     addEventListener: () => {},
     document: { documentElement: { dataset: {} }, addEventListener: () => {}, hidden: false },
@@ -1088,11 +1085,19 @@ check('drawing and holstering a weapon keeps W held', () => {
   try {
     for (const [k, value] of Object.entries(globals)) Object.defineProperty(globalThis, k, { value, configurable: true })
     const controls = input({ addEventListener: () => {} }, { storage: null })
-    controls.hold('KeyW', true)
-    const holster = controls.push({ name: 'fighting', keepHeld })
-    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is drawn')
-    holster()
-    assert.ok(controls.held('KeyW'), 'W is let go as the weapon is put away')
+    for (const [mode, keeps] of [
+      [{ name: 'fighting' }, true], [{ name: 'door', key: () => false }, true], [{ name: 'car-entry', keepHeld: true }, true],
+      [{ name: 'menu', solid: true }, false], [{ name: 'afoot', keepHeld: false }, false], [{ name: 'mounted', solid: true, keepHeld: true }, true],
+    ]) {
+      const says = JSON.stringify(mode)
+      controls.hold('KeyW', true)
+      const leave = controls.push(mode)
+      assert.equal(controls.held('KeyW'), keeps, `W as ${says} comes`)
+      controls.hold('KeyW', true)
+      leave()
+      assert.equal(controls.held('KeyW'), keeps, `W as ${says} goes`)
+      controls.hold('KeyW', false)
+    }
   } finally {
     for (const [k, d] of saved) { if (d) Object.defineProperty(globalThis, k, d); else delete globalThis[k] }
   }
