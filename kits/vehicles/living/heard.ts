@@ -43,9 +43,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         if (!body) continue
         // The coarse collision body stays visible until the mesh pass takes
         // over. Hide it with its detail pieces, as for a car woken in traffic.
-        const hide = ls.looks.get(t)?.map((w) => w.piece) ?? []
+        const looks = ls.looks.get(t)
+        const w0 = looks?.[0]
+        const hide = looks?.map((w) => w.piece) ?? []
         if (!hide.includes(body)) hide.push(body)
         const b = body.born
+        const partMask = t.partMask !== undefined ? t.partMask : w0?.heroPartMask
         out.push({
           key: t.id,
           pos: body.pos,
@@ -54,7 +57,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           hide,
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
-          ...(t.partMask !== undefined ? { partMask: t.partMask } : {}),
+          ...(partMask !== undefined ? { partMask } : {}),
+          ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
@@ -66,7 +70,9 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       for (const t of ls.things) {
         if (!t.alive || !t.husk) continue
         const at = ls.o.piece(t.id)?.pos
-        const d = t === ls.riding ? NEED_RIDDEN : at ? Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) : NEED_SUMMONED
+        const dist = at ? Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) : Infinity
+        // Keep the player's ridden or nearby summoned/restored car ahead of ambient street cars without pinning far cars (#1645).
+        const d = t === ls.riding ? NEED_RIDDEN : (!at || dist <= 500) ? NEED_SUMMONED : dist
         if (d < (out.get(t.husk.id) ?? Infinity)) out.set(t.husk.id, d)
       }
     },

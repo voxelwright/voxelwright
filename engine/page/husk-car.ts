@@ -525,6 +525,12 @@ export interface HuskStreetPass {
   readonly fleetLod2Bytes?: number
   /** True when `name` has a full HSK1 `.bin` pack on the GPU. The starter picker waits for all its levels, including the close-up. */
   hasFullPackReady?(name: string, allLevels?: boolean): boolean
+  /** True when `name` is a configured HSK1 model slot in this session (never fleet fallback slots, #1645). */
+  knowsModel?(name: string): boolean
+  /** Sets priority model ids (player/opening/summoned cars) whose upload slices finish ahead of ambient traffic (#1645). */
+  setPriorityModels?(names: readonly string[]): void
+  /** Drains up to `maxSteps` upload slices while covered or in overhead map view (live `prepare()` stays <= 1 slice/frame, #1645). */
+  tickUploads?(maxSteps?: number): boolean
   /** Terminal load or upload failure for this model, cleared by a new request. */
   packError?(name: string): string | null
   /** Demotes a full HSK1 `.bin` model back to the preloaded LOD2/LOD3 polygon fleet under memory pressure (never voxels, #1612). */

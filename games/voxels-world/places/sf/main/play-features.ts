@@ -1141,9 +1141,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
           const { model, respray } = TORO
           const thing = await carSummon.remake({ model, respray: coatOf(respray), bareMounts: true }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
           if (!thing) return null
-          // Show the finished car in the very first moving frame. A missing
-          // mesh still has the usual voxel fallback.
-          if (thing.hero) await waitForOpeningCar(alive, thing)
+          // Show the finished car in the very first moving frame (both HMS1 hero and HSK1 Factory packs, #1645).
+          if (thing.hero || thing.husk) await waitForOpeningCar(alive, thing)
           if (!thing.alive) return null
           carKinds.set(thing, { from: 'street', model, paint: -1, name: fleetModels[model], respray })
           alive.mount(thing)
@@ -1155,6 +1154,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         const coat = 15 << 8
         const thing = await carSummon.remake({ model: 'suv', coat }, { x: gx, y: at.y, z: gz, yaw: at.yaw })
         if (!thing) return null
+        if (thing.hero || thing.husk) await waitForOpeningCar(alive, thing)
+        if (!thing.alive) return null
         carKinds.set(thing, { from: 'street', model: 'suv', paint: -1, name: fleetModels.suv, coat })
         alive.mount(thing)
         deps.exitOnFoot()

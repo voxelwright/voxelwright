@@ -1178,7 +1178,16 @@ export function createModelsRender(
       const kind = library.find((c) => c.id === id)?.kind
       // No fleet shape stands for these two.
       if (kind === 'kart' || kind === 'scooter') continue
-      o.alive.huskCars(id, bucketFor(archetypeForModel(id, kind)))
+      const bucket = bucketFor(archetypeForModel(id, kind))
+      const start = bucket.length
+      o.alive.huskCars(id, bucket)
+      const fullModel = ready.get(id)
+      const fallbackPaint = fullModel ? paintOverrideOf(fullModel, -1) : carPaintOverrideFor({ id, kind }, -1)
+      if (fallbackPaint) {
+        for (let i = start; i < bucket.length; i++) {
+          if (bucket[i].paint == null) bucket[i] = { ...bucket[i], paint: fallbackPaint }
+        }
+      }
     }
     for (const c of drawn) {
       const thing = vehicleThingOf(c.lifecycle)

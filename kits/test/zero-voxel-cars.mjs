@@ -14,6 +14,7 @@ import {
   archetypeForModel,
   buildFleetArchetypeGeometry,
   carPaintOverrideFor,
+  FACTORY_BASE_PAINT,
   FLEET_ARCHETYPES,
   FLEET_LOD2_MAX_BYTES,
   FLEET_UV,
@@ -213,6 +214,21 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     variants: [{ name: 'red', body: [0, (20 << 8) | 12] }],
   }, 0)
   assert.ok(paintOverride && paintOverride.weight === 1 && paintOverride.color.every((c) => Number.isFinite(c) && c > 0), 'carPaintOverrideFor extracts valid linear RGB paint override')
+  // #1645: Factory paint (paint = -1) on shipped HSK1 models matches the baked linear RGB and dielectric clearcoat
+  // rather than the placeholder 2444 dark grey + metallicFlake finish that visibly shifted at LOD handoff.
+  for (const id of ['polygon', 'suv', 'hoshi_wrt', 'toro_furia_60', 'saloon', 'valor_duelist']) {
+    const factory = carPaintOverrideFor({
+      id,
+      kind: 'car',
+      body: { palette: [0, 2444, 1804, 271, 3339], roles: ['', 'paint', 'trim', 'lamp', 'glass'] },
+    }, -1)
+    assert.deepEqual(factory?.color, FACTORY_BASE_PAINT[id], `${id} factory paint matches baked HSK1 RGB (not dummy 2444)`)
+    assert.equal(factory?.finish?.metallic, 0, `${id} factory fallback uses dielectric clearcoat matching HSK1 material map`)
+    assert.equal(factory?.finish?.flake, 0, `${id} factory fallback omits metallic flake flop`)
+    assert.equal(factory?.finish?.roughness, 0.35, `${id} factory fallback matches baked 0.35 roughness`)
+    const noBody = carPaintOverrideFor({ id, kind: 'car' }, -1)
+    assert.deepEqual(noBody?.color, FACTORY_BASE_PAINT[id], `${id} factory paint works without voxel body (summoned car fallback)`)
+  }
   ok(`fleet LOD2/LOD3 geometry & budget verified: ${FLEET_ARCHETYPES.length} archetypes, ${totalTris} total tris, ${(totalGpuBytes / (1024 * 1024)).toFixed(2)} MB GPU (cap ${(FLEET_LOD2_MAX_BYTES / (1024 * 1024)).toFixed(2)} MB)`)
 }
 

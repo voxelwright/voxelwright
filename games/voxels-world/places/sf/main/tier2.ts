@@ -317,6 +317,39 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     huskModels.unshift({ id: candidate.id, pack: candidate.name, enabled: true })
   }
   const honestBoot = Boolean(LOCAL && !globalThis.VW_LANDING && !stageWorkbench && !getPodiumActive())
+  let arrivalGoalCells: readonly [number, number, number] | null = null
+  if (honestBoot && arrivalAsked) {
+    // Prime the arrival landing destination immediately so Stage 1 and HSK1 residency warm the actual
+    // landing neighborhood (e.g. North Beach) from t=0 instead of Ina Coolbrith Park (#1611, #1645).
+    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
+    arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
+    if (!camera.ahead) camera.ahead = arrivalGoalCells
+  }
+  const isHuskBootCovered = () => {
+    if (typeof document === 'undefined') return false
+    const el = document.getElementById('loading')
+    if (el && !el.classList.contains('done') && !el.classList.contains('failed')) return true
+    return document.documentElement.classList.contains('arriving')
+  }
+  const getPriorityHuskModels = (): readonly string[] => {
+    const covered = isHuskBootCovered()
+    const hasLiveHusk = Boolean(livingWiring?.alive.things.some((t) => t.alive && t.husk))
+    if (!covered && hasLiveHusk) return []
+    const out: string[] = []
+    if (introAsked) {
+      out.push(query.get('route') === '101' ? 'suv' : 'toro_furia_60')
+      const introRec = save.get('intro')
+      if (introRec?.state === 'unseen' && introRec.bay && 'driver' in introRec.bay && introRec.bay.driver?.starter) {
+        out.push(introRec.bay.driver.starter)
+      }
+    } else if (covered || !hasLiveHusk) {
+      const savedCar = save.get('car')
+      if (savedCar && savedCar.realm === (LOCAL?.id ?? null) && savedCar.car.from !== 'other') {
+        out.push(savedCar.car.model)
+      }
+    }
+    return out
+  }
   compat.attach({
     fleetLod2Ready,
     fleetLod2Info,
@@ -333,7 +366,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,
-      getEye: () => camera.view().eye,
+      getEye: () => camera.ahead ?? arrivalGoalCells ?? camera.view().eye,
+      getPriorityModels: getPriorityHuskModels,
+      isCovered: isHuskBootCovered,
       collectDemand(eye, out) {
         streetKept?.streetLife?.huskNeeds(eye, out)
         livingWiring?.alive.huskNeeds(eye, out)
@@ -887,14 +922,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // 12. Local UI, realm reset, PlayHud, Settings panel, car summon, homecoming & mobile triggers.
   let bootGate: BootGateController | null = null
   let bootGateDone: Promise<unknown> = Promise.resolve()
-  let arrivalGoalCells: readonly [number, number, number] | null = null
-  if (honestBoot && arrivalAsked) {
-    // Prime the arrival landing destination immediately so Stage 1 warms the actual landing neighborhood (e.g. North Beach)
-    // from t=0 instead of Ina Coolbrith Park (#1611).
-    const g0 = homecomingGoal(save.get('place'), save.get('car'), LOCAL?.id ?? null)
-    arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
-    if (!camera.ahead) camera.ahead = arrivalGoalCells
-  }
   // A cancelled arrival or a map fallback may request dismissal before the gate resolves.
   // Starting background warmup then would interrupt the required shader batch.
   let handoffRequested = false

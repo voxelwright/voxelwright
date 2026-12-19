@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { HUSK_VERTEX_STRIDE, HUSK_INDEX_STRIDE, createHuskMegaSlabs, firstGap } from '../page/husk-cull.ts'
 import {
   CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
-  createHuskResidency, expectedNeeds, expectModel, planHuskResidency, streetCast,
+  createHuskResidency, expectedNeeds, expectModel, isModelExpected, onExpectModel, planHuskResidency, streetCast,
 } from '../page/husk-residency.ts'
 
 let count = 0
@@ -191,6 +191,20 @@ await check('the next pack waits until the last one is on the GPU, uploaded or f
   void t.r.tick(4)
   await settle()
   assert.deepEqual(t.events, ['car_0', 'car_1', '!car_1', 'car_2'])
+})
+
+await check('expectModel wakes listeners immediately and clears on release (#1645)', () => {
+  let wakes = 0
+  const unsub = onExpectModel(() => { wakes++ })
+  const drop = expectModel('hoshi_wrt')
+  assert.equal(wakes, 1)
+  assert.equal(isModelExpected('hoshi_wrt'), true)
+  const out = new Map()
+  expectedNeeds(out)
+  assert.equal(out.get('hoshi_wrt'), NEED_SUMMONED)
+  drop()
+  assert.equal(isModelExpected('hoshi_wrt'), false)
+  unsub()
 })
 
 console.log(`${count} husk residency checks passed`)

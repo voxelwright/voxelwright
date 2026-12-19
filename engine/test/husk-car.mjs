@@ -496,6 +496,56 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.ok(hasDistantOnly && hs.hasFullPackReady('rove', true), 'the phone preview waits for L1 but does not require desktop L0')
     assert.deepEqual(hs.stats().levelsReady, [false, true, true, true, true], 'phone levelsReady has L0 false and L1..L4 true')
 
+    // 2b. #1645: knowsModel, priority upload ordering, and covered multi-slice tickUploads draining.
+    const devPrio = makeFakeDevice()
+    const hsPrio = createHuskStreet(devPrio, ['rove', 'patrol'], { variant: 'phone' })
+    assert.equal(hsPrio.knowsModel('rove'), true, 'knowsModel recognises configured HSK1 slots')
+    assert.equal(hsPrio.knowsModel('patrol'), true)
+    assert.equal(hsPrio.knowsModel('not_shipped'), false, 'knowsModel rejects unconfigured models so ?huskCars=0 never hangs')
+    assert.equal(hsPrio.knowsModel('fleet:saloon'), false, 'knowsModel excludes preloaded fleet fallback slots')
+    await hsPrio.loadModel('rove', '/p1.phone.bin')
+    await hsPrio.loadModel('patrol', '/p2.phone.bin')
+    hsPrio.setPriorityModels(['patrol'])
+    devPrio.resetFrameUploads()
+    let patrolReadyAt = -1
+    let roveReadyAt = -1
+    let prioMaxPerFrame = 0
+    const prioInput = {
+      ...input,
+      tubeLights: devPrio.createBuffer({ label: 'tubes', size: 64 }),
+      knobs: devPrio.createBuffer({ label: 'knobs', size: 64 }),
+      world: { globals: devPrio.createBuffer({ label: 'g', size: 64 }), sunMap: {}, localLights: devPrio.createBuffer({ label: 'll', size: 64 }) },
+    }
+    for (let f = 0; f < 160; f++) {
+      hsPrio.prepare(prioInput)
+      prioMaxPerFrame = Math.max(prioMaxPerFrame, devPrio.resetFrameUploads())
+      await new Promise((r) => setTimeout(r, 0))
+      if (patrolReadyAt < 0 && hsPrio.hasFullPackReady('patrol', true)) patrolReadyAt = f
+      if (roveReadyAt < 0 && hsPrio.hasFullPackReady('rove', true)) roveReadyAt = f
+      if (hsPrio.stats().uploadQueueBytes === 0) break
+    }
+    assert.ok(prioMaxPerFrame <= 1, `priority prepare() still runs <= 1 upload call per frame (saw ${prioMaxPerFrame})`)
+    assert.ok(patrolReadyAt >= 0 && roveReadyAt >= 0 && patrolReadyAt < roveReadyAt, `priority model patrol finished all levels (${patrolReadyAt}) before rove (${roveReadyAt})`)
+    hsPrio.unload()
+
+    // Covered tickUploads(16) drains a pack in a handful of ticks instead of stalling at 1 slice/frame.
+    const devCov = makeFakeDevice()
+    const hsCov = createHuskStreet(devCov, ['rove'], { variant: 'phone' })
+    await hsCov.loadModel('rove', '/p1.phone.bin')
+    devCov.resetFrameUploads()
+    let covTicks = 0
+    let covMaxBatch = 0
+    while (covTicks < 40 && !hsCov.hasFullPackReady('rove', true)) {
+      hsCov.tickUploads(16)
+      covMaxBatch = Math.max(covMaxBatch, devCov.resetFrameUploads())
+      covTicks++
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    assert.equal(hsCov.hasFullPackReady('rove', true), true, 'tickUploads(16) drains pack to full readiness behind cover')
+    assert.ok(covMaxBatch > 1, `tickUploads(16) uploads multiple slices per covered tick (saw max ${covMaxBatch})`)
+    assert.ok(covTicks < 12, `tickUploads(16) completes phone pack in < 12 covered ticks (took ${covTicks})`)
+    hsCov.unload()
+
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
     // routes crumpled/detached cars to Early-Z solid pipelines (binding a crash_field.rs 3D texture, #1147),
     // and routes cleaved/carved cars to the carved pipeline (#1141).
@@ -823,7 +873,14 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   assert.match(overlays, /const drawHuskAux = Boolean\(runOverlayAux && drawHusk && husk\)[\s\S]*if \(drawHuskAux && husk\) \{/)
   assert.match(pass, /function prepare\(input: HuskStreetInput\): boolean \{\n\s+active = null\n[\s\S]*?stepUploads\(\)\n\s+if \(!totalVisible\) return false/, 'prepare draws nothing without a visible car')
   assert.match(pass, /record\(pass\) \{\n\s+if \(!active\) return/, 'record draws nothing without a prepared frame')
-  ok('multi-model switches, phone variant selection, and off-by-default lazy wiring verified')
+  const playFeatSrc = read('../games/voxels-world/places/sf/main/play-features.ts')
+  const localUiSrc = read('../games/voxels-world/places/sf/main/local-ui.ts')
+  assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(16\)/, 'frame-loop drains HSK1 uploads behind the loading cover (#1645)')
+  assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(8\)/, 'frame-loop drains HSK1 uploads during overhead arrival map dive (#1645)')
+  assert.match(boot, /getEye:\s*\(\)\s*=>\s*camera\.ahead \?\? arrivalGoalCells \?\? camera\.view\(\)\.eye/, 'tier2 aims HSK1 residency demand at the landing/spawn eye before landing (#1645)')
+  assert.match(playFeatSrc, /if \(thing\.hero \|\| thing\.husk\) await waitForOpeningCar\(alive, thing\)/, 'opening car spawn waits for HSK1 Factory pack readiness before drive handoff (#1645)')
+  assert.match(localUiSrc, /if \(thing\?\.husk\) await waitForHuskModelReady\(thing\.husk\.id\)/, 'arrival car restore waits for player HSK1 pack readiness behind cover (#1645)')
+  ok('multi-model switches, phone variant selection, off-by-default lazy wiring, and #1645 close-range preload wiring verified')
 }
 
 // ── Unbounded upload budget (`Infinity`, used by workbench `load()`) must not mask to 0 (`Infinity & ~3 === 0`) ──

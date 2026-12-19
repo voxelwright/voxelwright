@@ -1099,6 +1099,7 @@ export function living(o: LivingOptions): Living {
       if (thing.husk && thing.coarseMesh && !thing.hero) {
         const hs = huskStreet(), error = hs?.packError?.(thing.husk.id)
         if (error) return { status: 'failed', error }
+        if (hs && hs.knowsModel && !hs.knowsModel(thing.husk.id)) return { status: 'failed', error: 'pack not configured' }
         return { status: hs?.hasFullPackReady?.(thing.husk.id, true) ? 'ready' : 'loading' }
       }
       return heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' }
