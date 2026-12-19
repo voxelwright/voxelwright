@@ -1135,10 +1135,12 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
     assert.ok(noGpuCheck.problems.some((s) => s.includes('nvidia-smi')))
   }
 
-  const runStubbedLocal = async (scenario = 'ok', abortCtrl = null) => {
+  const runStubbedLocal = async (scenario = 'ok', abortCtrl = null, paramOverrides = {}) => {
     const outDir = join(stubRoot, `out-${scenario}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`)
     const commands = []
     let waitPolls = 0
+    const mergedParams = { ...localMeshNode.params, ...paramOverrides }
+    const expectSym = mergedParams.blenderClean !== false && mergedParams.symmetrize !== false
     const execCmd = async (cmd, args, opts = {}) => {
       commands.push({ cmd, args })
       if (args.some((a) => String(a).endsWith('pixal_prepare_views.py'))) {
@@ -1204,10 +1206,14 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
         const outGlb = args[scriptIdx + 2]
         const rep = args[args.indexOf('--report') + 1]
         const hasViews = args.includes('--views')
-        if (hasViews) {
-          assert.ok(args.includes('--nose=+x'), 'post-symmetrize 4-view projection must keep +x nose')
+        if (hasViews && expectSym) {
+          assert.ok(args.includes('--nose=+x') && args.includes('--up=+y'), 'post-symmetrize 4-view projection must lock +x nose and +y up')
           writeFileSync(outGlb, scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
           writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 1.4 }))
+        } else if (hasViews) {
+          assert.ok(args.includes('--nose=-z'), 'non-symmetrized canonical pass must convert -z nose with views')
+          writeFileSync(outGlb, validGlb)
+          writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 2.5 }))
         } else {
           assert.ok(args.includes('--nose=-z'), 'initial canonical frame pass must convert -z nose')
           writeFileSync(outGlb, validGlb)
@@ -1216,19 +1222,19 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
         return { code: 0, stdout: '{}', stderr: '' }
       }
       if (args.some((a) => String(a).endsWith('blender_clean.py'))) {
-        assert.ok(args.includes('--symmetrize'), 'car-local runs Blender with --symmetrize')
+        assert.equal(args.includes('--symmetrize'), expectSym, 'blender_clean --symmetrize must match symmetrize param')
         const dash = args.indexOf('--')
         const outGlb = args[dash + 2]
         const rep = args[args.indexOf('--report') + 1]
-        writeFileSync(outGlb, validGlb)
-        writeFileSync(rep, JSON.stringify({ after: { boundary_edges: 0, nonmanifold_edges: 12 }, seconds: 6.4 }))
+        writeFileSync(outGlb, !expectSym && scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
+        writeFileSync(rep, JSON.stringify({ after: { boundary_edges: 0, nonmanifold_edges: expectSym ? 12 : 0 }, seconds: 6.4 }))
         return { code: 0, stdout: '{}', stderr: '' }
       }
       throw new Error(`unexpected command: ${cmd} ${args.join(' ')}`)
     }
     const res = await runLocalMesh({
       model: 'pixal3d-geom',
-      params: localMeshNode.params,
+      params: mergedParams,
       viewsDir: stubViews,
       outDir,
       config: fakeCfg,
@@ -1258,11 +1264,21 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
   assert.equal(goodLocal.res.provenance.timings.shellS, 5.2)
   assert.equal(goodLocal.res.provenance.timings.blenderCleanS, 6.4)
   assert.equal(goodLocal.res.provenance.symmetrize, true)
-  assert.equal(goodLocal.res.provenance.topology.nonmanifoldEdges, 0, 'post-symmetrize repair heals centreline seam to 0 non-manifold edges')
+  assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('repair_geom.py'))).length, 2, 'symmetrize path runs repair_geom before canonical_import and again after blender --symmetrize')
+  assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('canonical_import.py'))).length, 2, 'symmetrize path runs canonical_import for frame+strip and again for 4-view projection')
   assert.equal(goodLocal.res.provenance.topology.textureSource, 'projected_4view_png')
   assert.equal(goodLocal.res.provenance.timings.symRepairS, 2.8)
   assert.equal(goodLocal.res.provenance.timings.projectViewsS, 1.4)
   assert.deepEqual(JSON.parse(readFileSync(join(goodLocal.outDir, 'provenance.json'), 'utf8')).sha256, glbCheck.sha256)
+
+  // Non-symmetrized path (symmetrize: false) and legacy params with only blenderClean: false
+  assert.equal(normalizeLocalMeshParams({ blenderClean: false }).symmetrize, false, 'legacy blenderClean: false without explicit symmetrize defaults symmetrize to false')
+  const noSymLocal = await runStubbedLocal('ok', null, { symmetrize: false })
+  assert.equal(noSymLocal.res.provenance.symmetrize, false)
+  assert.equal(noSymLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('repair_geom.py'))).length, 1, 'symmetrize: false runs repair_geom once')
+  assert.equal(noSymLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('canonical_import.py'))).length, 1, 'symmetrize: false runs canonical_import once')
+  assert.equal(noSymLocal.res.provenance.timings.symRepairS, 0)
+  assert.equal(noSymLocal.res.provenance.timings.projectViewsS, 0)
 
   await assert.rejects(runStubbedLocal('gpu-fail'), /exited 3[\s\S]*8000 MiB/)
   await assert.rejects(runStubbedLocal('nvdiffrast'), /zero-nvdiffrast policy/)

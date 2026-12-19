@@ -689,6 +689,11 @@ def project_four_views(pos, nrm, idx, views_dir):
 
     for i, nm in enumerate(names):
         rgb, fg, (x0, y0, x1, y1) = views[nm]
+        # Strip the anti-aliased studio-backdrop fringe ONLY in the narrow silhouette rim
+        # (2..4 px inside fg) so deep interior mid-grey/silver paint on a #808080 backdrop
+        # is never overwritten.
+        inner = ndi.binary_erosion(fg, iterations=4)
+        eroded2 = ndi.binary_erosion(fg, iterations=2)
         h_img, w_img = rgb.shape[:2]
         m_px = max(4, min(20, w_img // 20, h_img // 20))
         border = np.concatenate([
@@ -698,9 +703,15 @@ def project_four_views(pos, nrm, idx, views_dir):
             rgb[:, -m_px:].reshape(-1, 3),
         ], axis=0)
         bg = np.median(border, axis=0)
-        # Strip the 2-px anti-aliased studio-backdrop fringe before EDT dilation so
-        # chart gutters and grazing silhouette samples never bleed neutral studio grey.
-        fg_core = ndi.binary_erosion(fg, iterations=2) & (np.abs(rgb.astype(np.float32) - bg).max(axis=-1) > 22.0)
+        # Check whether the original file had meaningful alpha; if so, erosion alone is exact.
+        with Image.open(vdir / f'{nm}.png') as raw_im:
+            raw_arr = np.asarray(raw_im)
+            has_alpha = raw_arr.ndim == 3 and raw_arr.shape[2] == 4 and int(raw_arr[:, :, 3].min()) < 250
+        if has_alpha:
+            fg_core = eroded2
+        else:
+            rim = eroded2 & ~inner
+            fg_core = inner | (rim & (np.abs(rgb.astype(np.float32) - bg).max(axis=-1) > 22.0))
         if not fg_core.any():
             fg_core = ndi.binary_erosion(fg, iterations=1)
         if not fg_core.any():
@@ -1247,6 +1258,29 @@ def selftest():
         med_roof = np.median(img_h[py_h, px_h], axis=0)
         assert float(med_roof[2] - med_roof[0]) > 60.0, f'roof bled grey silhouette halo: median RGB {med_roof.tolist()}'
         print(f'  ok   canonical_import roof-halo: top roof median RGB {med_roof.astype(int).tolist()} (blue preserved, grey fringe stripped)')
+
+        # 6. Mid-grey / gunmetal car on #808080 backdrop (with alpha or dark trim) must keep its interior grey paint
+        #    intact rather than having the silhouette-rim halo filter overwrite interior body pixels.
+        vdir_grey = td / 'views_grey'
+        vdir_grey.mkdir()
+        for nm in ('left', 'right', 'front', 'rear'):
+            im_g = np.full((256, 512, 3), 128, dtype=np.uint8)
+            im_g[60:200, 60:452] = (132, 132, 134)   # mid-grey metallic paint (within 22 of bg 128)
+            im_g[60:64, 60:452] = (20, 20, 20)       # dark body trim border so fg mask detects silhouette
+            im_g[196:200, 60:452] = (20, 20, 20)
+            im_g[60:200, 60:64] = (20, 20, 20)
+            im_g[60:200, 448:452] = (20, 20, 20)
+            im_g[80:115, 160:350] = (30, 35, 40)     # dark side window
+            Image.fromarray(im_g).save(vdir_grey / f'{nm}.png')
+        out_grey = td / 'out_grey.glb'
+        canonicalize(in_bare, out_grey, views_dir=vdir_grey, nose='-z')
+        m_grey = glbio.read(str(out_grey))
+        img_g = m_grey['img']
+        # Left tile is [0:512, 0:1024]; lower body band around y=300..360, x=250..750 must remain mid-grey (~132), not window dark (30).
+        body_patch = img_g[300:360, 250:750]
+        med_grey = np.median(body_patch.reshape(-1, 3), axis=0)
+        assert float(med_grey[0]) > 110.0, f'interior grey paint was overwritten by halo stripping: median RGB {med_grey.tolist()}'
+        print(f'  ok   canonical_import grey-car: interior grey body median RGB {med_grey.astype(int).tolist()} preserved')
 
 
 def main(argv=None):

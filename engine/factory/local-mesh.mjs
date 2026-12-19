@@ -67,6 +67,9 @@ export function normalizeLocalMeshParams(raw = {}) {
     throw new Error('local mesh params must be a JSON object')
   }
   const p = { ...LOCAL_MESH_DEFAULTS, ...(raw ?? {}) }
+  if (raw?.blenderClean === false && raw?.symmetrize === undefined) {
+    p.symmetrize = false
+  }
   if (!Number.isInteger(p.resolution) || p.resolution < 512 || p.resolution > 2048 || p.resolution % 128 !== 0) {
     throw new Error(`local mesh resolution must be a multiple of 128 between 512 and 2048 (got ${p.resolution})`)
   }
@@ -703,6 +706,7 @@ export async function runLocalMesh({
         symRepairedGlb, partPath,
         '--views', viewsDir,
         '--nose=+x',
+        '--up=+y',
         '--strip-inner-shell', 'off',
         '--report', projectReportPath,
       ])
