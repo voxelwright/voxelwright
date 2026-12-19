@@ -34,6 +34,8 @@ const visualBoxOf = (thing: Thing): [number, number, number, number, number, num
 const EXIT_BRAKE_SECONDS = 4
 /** Longer than this with no wheel on the ground (seconds) is a flight, not a kerb: there is nothing to brake on. */
 const EXIT_AIR_SECONDS = 0.15
+/** However it goes, they are out of the seat by then (seconds). */
+const EXIT_GIVE_UP_SECONDS = EXIT_BRAKE_SECONDS + 2
 /** Slower than this (cells a second) the handbrake finishes the stop. */
 const EXIT_HANDBRAKE_SPEED = 10
 
@@ -240,12 +242,12 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       const asked = blocked ? undefined : ls.once
       ls.once = undefined
       if (asked === 'leave' || ls.leaving !== null) {
-        // Nobody steps out of a rolling car: the driver stops it first. Asked again, or not stopping, they are out at once.
-        const again = asked === 'leave' && ls.leaving !== null
+        // Nobody steps out of a rolling car: the driver stops it first, or jumps. Asked again, off the ground or not stopping, they go at once.
         const air = ls.riding.state?.feet === 0
         ls.leavingAir = air && ls.leaving !== null ? ls.leavingAir + dt : 0
-        const flies = air && (ls.leaving === null || ls.leavingAir > EXIT_AIR_SECONDS)
-        if (!isDrive || again || flies || (ls.leaving ?? 0) > EXIT_BRAKE_SECONDS || !ls.o.exitWaits?.(ls.riding)) {
+        const hurry = (asked === 'leave' && ls.leaving !== null) || (air && (ls.leaving === null || ls.leavingAir > EXIT_AIR_SECONDS)) || (ls.leaving ?? 0) > EXIT_BRAKE_SECONDS
+        const first = isDrive && (ls.leaving ?? 0) <= EXIT_GIVE_UP_SECONDS && ls.o.exitWaits?.(ls.riding, hurry)
+        if (!first) {
           ls.leaving = null
           if (!isDrive || !ls.o.onExit?.(ls.riding)) ls.mount(null)
           return false
@@ -253,8 +255,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         ls.leaving = (ls.leaving ?? 0) + dt
         // The pedal is theirs no more, the wheel still is. The brake is let go of before it is reverse, and the handbrake holds.
         const along = ls.riding.state?.speed ?? 0
-        axes.go = Math.abs(along) > EXIT_HANDBRAKE_SPEED ? -Math.sign(along) : 0
-        axes.rise = axes.go ? 0 : 1
+        axes.go = first === 'brake' && Math.abs(along) > EXIT_HANDBRAKE_SPEED ? -Math.sign(along) : 0
+        axes.rise = first === 'brake' && !axes.go ? 1 : 0
       }
       const once = asked === 'leave' ? undefined : asked
       const boostAsk = isDrive && !blocked && ls.leaving === null && !ls.race.hold && (ls.race.boost ?? (actions.held(ls.o.input, 'sprint') || ls.o.input.held('ShiftRight') || !!t?.boost || (gp?.boost ?? 0) > 0.5))

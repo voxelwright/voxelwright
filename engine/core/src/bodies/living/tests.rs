@@ -3290,3 +3290,77 @@ fn person_embedded_in_solid_plaster_escapes_cleanly() {
         "Case 5: placed figure must escape locally near x=1510, not teleport 40 m back to old_x={old_x:.1} (got {p5:?})"
     );
 }
+
+/// Where someone thrown out of `car` goes: their feet beside its right flank, level with its wheels' foot.
+fn beside(bodies: &Bodies, car: u32, gap: f32) -> [f32; 3] {
+    let b = the(bodies, car);
+    let (lo, hi) = (b.aabb().min, b.aabb().max);
+    [0.0, lo[1] - b.pos[1] + 0.5, (hi[2] - lo[2]) / 2.0 + gap]
+}
+
+fn limp(bodies: &Bodies, id: u32) -> &crate::ragdoll::Ragdoll {
+    &bodies.ragdolls.iter().find(|r| r.id == id).expect("they are a ragdoll").ragdoll
+}
+
+/// The speed of someone's whole body, by the weight of its bones.
+fn goes(r: &crate::ragdoll::Ragdoll) -> [f32; 3] {
+    let all: f32 = r.bones.iter().map(|b| 1.0 / b.inv_mass).sum();
+    r.bones.iter().fold([0.0; 3], |v, b| add(v, scale(b.vel, 1.0 / b.inv_mass / all)))
+}
+
+#[test]
+fn whoever_jumps_out_of_a_car_leaves_with_its_own_motion() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    run(&mut bodies, 3.0, id, [1.0, 0.0, 0.0]);
+    // Straight, sliding sideways, and turning on the spot as it goes: what that place on the car does, they do.
+    for (slide, spin) in [(0.0f32, 0.0f32), (90.0, 0.0), (-60.0, 2.0)] {
+        let i = bodies.list.iter().position(|b| b.id == id).unwrap();
+        bodies.list[i].vel[2] = slide;
+        bodies.list[i].spin[1] = spin;
+        let off = beside(&bodies, id, 5.0);
+        let (vel, turned) = (the(&bodies, id).vel, the(&bodies, id).spin);
+        assert!(vel[0] > 80.0, "the car is going: {vel:?}");
+        let out = bodies.ragdoll_bail(id, off, 1.2, [0.0, 14.0, 28.0]);
+        assert_ne!(out, 0, "there is room beside it (slide {slide}, spin {spin})");
+        let want = add(add(vel, cross(turned, off)), [0.0, 14.0, 28.0]);
+        let got = goes(limp(&bodies, out));
+        assert!((0..3).all(|k| (got[k] - want[k]).abs() < 0.5), "slide {slide}, spin {spin}: {got:?} for {want:?}");
+        assert_eq!(the(&bodies, id).vel, vel, "and the car goes on as it was");
+        bodies.ragdolls.retain(|r| r.id != out);
+    }
+}
+
+#[test]
+fn nobody_jumps_out_into_a_wall_or_a_car_or_out_of_nothing() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let off = beside(&bodies, id, 5.0);
+    let there = bodies.ragdoll_bail(id, off, 1.2, [0.0; 3]);
+    assert_ne!(there, 0, "the road beside it is clear");
+    bodies.ragdolls.retain(|r| r.id != there);
+    assert_eq!(bodies.ragdoll_bail(id + 900, off, 1.2, [0.0; 3]), 0, "no such car");
+    assert_eq!(bodies.ragdoll_bail(id, [f32::NAN, 0.0, 0.0], 1.2, [0.0; 3]), 0, "no such place");
+    assert_eq!(bodies.ragdoll_bail(id, [0.0, off[1], 0.0], 1.2, [0.0; 3]), 0, "and not inside the car itself");
+    // Another car alongside, its near flank where they would be.
+    let near = the(&bodies, id).aabb().max[2];
+    let side = bodies.origin.told([0.0, 0.0, near + 2.0])[2] as i32;
+    let other = car(&mut bodies, [low[0], low[1], side]);
+    run(&mut bodies, 0.5, other, [0.0; 3]);
+    assert_eq!(bodies.ragdoll_bail(id, off, 1.2, [0.0; 3]), 0, "a car stands there");
+    assert_ne!(bodies.ragdoll_bail(id, [off[0], off[1], -off[2]], 1.2, [0.0; 3]), 0, "the other side is still clear");
+    // And a wall along that other side.
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = car(&mut bodies, low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let off = beside(&bodies, id, 5.0);
+    let z = bodies.origin.told(add(the(&bodies, id).pos, off))[2] as i32;
+    let runs: Vec<Run> = (2400..2430).map(|y| Run { x0: low[0] - 20, x1: low[0] + 80, y, z, kind: kind(BRICK, OWN) }).collect();
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    assert_eq!(bodies.ragdoll_bail(id, off, 1.2, [0.0; 3]), 0, "a wall stands there");
+}

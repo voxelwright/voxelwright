@@ -214,6 +214,7 @@
         "node kits/test/character-motion.mjs",
         "node kits/test/character-street.mjs",
         "node games/voxels-world/test/car-entry.mjs",
+        "node games/voxels-world/test/car-bailout.mjs",
         "node kits/test/car-collision-entry.mjs"
       ],
       "watchedPaths": [
@@ -227,6 +228,7 @@
         "kits/characters/character-ik.ts",
         "engine/page/car-entry.ts",
         "games/voxels-world/places/sf/main/car-entry-runtime.ts",
+        "games/voxels-world/places/sf/main/car-bailout.ts",
         "games/voxels-world/places/sf/main/tier2.ts",
         "games/voxels-world/places/sf/main/living-wiring.ts",
         "engine/page/living.ts",

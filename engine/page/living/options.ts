@@ -38,8 +38,13 @@ export interface LivingOptions {
   onEnter?: (thing: Thing) => boolean
   /** A voluntary exit only. Wrecks and scripted dismounts must still release immediately. */
   onExit?: (thing: Thing) => boolean
-  /** Whether the driver who asked to get out has to stop the car first: it rolls, and there is nothing else against it. */
-  exitWaits?: (thing: Thing) => boolean
+  /**
+   * What the driver who asked to get out does in the seat first: brakes to a stop, or lets the car run while they make
+   * ready to jump. False: nothing, they go now. `now` is asked in a hurry (the key again, or the wheels off the ground).
+   */
+  exitWaits?: (thing: Thing, now: boolean) => 'brake' | 'coast' | false
+  /** The wish to get out ended before they did: the game put the car elsewhere, or took them out of it. */
+  exitDropped?: () => void
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   suppressEnter?: () => boolean
   /** What a cell of the world is made of (0: nothing), as this page has it: for keeping the eye that rides out of what stands. */

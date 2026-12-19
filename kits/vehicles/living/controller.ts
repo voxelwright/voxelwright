@@ -242,7 +242,7 @@ export function living(o: LivingOptions): Living {
   // A placement stops the car. Old velocity in the new heading would
   // register a phantom drift and could spill a fresh order.
   const resetDriveMotion = (placing = false) => {
-    ls.leaving = null
+    if (ls.leaving !== null) { ls.leaving = null; o.exitDropped?.() }
     ls.awaitingDrivePose = placing
     ls.prevAt = null; ls.velSm = [0, 0, 0]; ls.prevFwd = 0; air.up = false; air.fall = 0
     resetTyres(ls.tyres)

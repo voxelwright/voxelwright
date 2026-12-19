@@ -14,9 +14,11 @@ import type { Input } from '../../../../../engine/page/input.ts'
 import { powertrainOf, type Living, type Thing } from '../../../../../engine/page/living.ts'
 import { behindAt, type Me } from '../../../../../engine/page/person.ts'
 import { wrap } from '../../../../../engine/page/eye.ts'
+import { RAGDOLL_MODE } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { PlayerHealth } from '../../../../../engine/page/damage-events.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Street } from '../../../../../engine/page/street-api.ts'
+import { createCarBailout, type CarBailoutDeps } from './car-bailout.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
 const EYES_CELLS = 16.5
@@ -31,7 +33,7 @@ export const ENTRY_CAM_ASIDE = 5.0
 /** Gentle downward framing pitch matching `drive-cam.ts` `close` mode (radians; ~-6 deg). */
 export const ENTRY_CAM_PITCH = -0.105
 
-/** The fastest a car rolls (cells a second, about 30 km/h) and is still stopped for its driver to step out. */
+/** The fastest a car rolls (cells a second, about 30 km/h) and is still stopped for its driver to step out. Faster, they jump. */
 export const EXIT_STOP_SPEED = 85
 /** How hard the brake stops it (cells a second, each second; 58 cells a second are gone in 0.45 s), to know where it will stand. */
 const EXIT_BRAKING = 125
@@ -50,6 +52,8 @@ export interface CarEntryRuntimeDeps {
   readonly clearWay?: (hx: number, hy: number, hz: number, ox: number, oy: number, oz: number) => number
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly onDoorOpenSound?: (powertrain?: string) => void
+  /** What a jump out of a moving car needs; without it nobody jumps. */
+  readonly bailout?: CarBailoutDeps
 }
 
 export interface CarEntryRuntime {
@@ -57,8 +61,10 @@ export interface CarEntryRuntime {
   readonly active: boolean
   startForLiving(thing: Thing): boolean
   exitLiving(thing: Thing): boolean
-  /** Whether a driver who asked to get out should stop first: the car rolls, slowly enough to be stopped for it. */
-  exitWaits(thing: Thing): boolean
+  /** What a driver who asked to get out does first (`LivingOptions.exitWaits`). */
+  exitWaits(thing: Thing, now: boolean): 'brake' | 'coast' | false
+  /** The game took that wish away (`LivingOptions.exitDropped`). */
+  exitDropped(): void
   startForStreet(target: CarEntryTarget): boolean
   frame(dt: number): boolean
   cancel(reason?: CarEntryAbortReason): boolean
@@ -69,6 +75,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const { getMe, getAlive, getStreetLife, input, pose, playerHealth, kind, clearWay: clearWayFast, groundUnder, onDoorOpenSound } = deps
   const stands = standsBy(kind, clearWayFast)
   const ctrl = createCarEntryController({ solidAt: stands })
+
+  const bail = deps.bailout ? createCarBailout(deps.bailout) : null
+  /** They asked for this jump in a hurry: the key twice, or the car off the ground. */
+  let jumpsNow = false
 
   let modeLeave: (() => void) | null = null
   let cancelPressed = false
@@ -217,16 +227,81 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   const groundAt = (x: number, z: number, refY: number): number => groundUnder(x, refY + 10, z)
 
-  const exitWaits = (thing: Thing): boolean => {
-    if (getAlive().riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
+  const exitWaits = (thing: Thing, now: boolean): 'brake' | 'coast' | false => {
+    if (getAlive().riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) { bail?.stop(); return false }
     const target = wrapLivingThing(thing), speed = target.sample()?.speed ?? Infinity
+    if (bail && !bail.leaving(thing) && (now || speed > EXIT_STOP_SPEED) && bail.start(thing, target)) { jumpsNow = false; onDoorOpenSound?.(target.powertrain) }
+    if (bail?.leaving(thing)) {
+      jumpsNow ||= now
+      const at = bail.step()
+      if (at !== 'no') return at === 'wait' ? 'coast' : false
+      // Nowhere to land on either side. One who will not wait is set down the ordinary way, and the rest stop the car first.
+      if (jumpsNow) { bail.stop(); return false }
+      if (speed > EXIT_STOP_SPEED) return 'brake'
+      bail.stop()
+    }
     const along = thing.state?.speed ?? 0
-    return speed <= EXIT_STOP_SPEED && ctrl.exitRolls(target, groundAt, along * Math.abs(along) / (2 * EXIT_BRAKING))
+    return !now && speed <= EXIT_STOP_SPEED && ctrl.exitRolls(target, groundAt, along * Math.abs(along) / (2 * EXIT_BRAKING)) ? 'brake' : false
+  }
+
+  /** The body is out on the road already (`exitWaits`): the player lets go of the car and goes with it. */
+  const jumpOut = (thing: Thing): boolean => {
+    const at = bail?.leaving(thing) && bail.step() === 'go' ? bail.pose(false) : null
+    if (!bail || !at) { bail?.stop(); return false }
+    const eye = drawnEye(), yaw = pose.yaw
+    pose.x = at.pelvisPos[0] / M
+    pose.y = (groundUnder(at.pelvisPos[0], at.pelvisPos[1] + 4, at.pelvisPos[2]) + EYES_CELLS) / M
+    pose.z = at.pelvisPos[2] / M
+    pose.tilt = undefined
+    getAlive().mount(null, { keepEyePosition: true, keepHeld: true })
+    pose.yaw = yaw
+    bail.out()
+    attachMode(eye)
+    getMe().tumble = at
+    return true
+  }
+
+  /** The player tumbling after a jump: true while the ragdoll has them. */
+  const tumbleFrame = (dt: number): boolean => {
+    bail?.frame(dt)
+    if (!bail?.tumbling) return false
+    const me = getMe()
+    const wants = actions.held(input, 'moveForward') || actions.held(input, 'moveBack') || actions.held(input, 'moveLeft')
+      || actions.held(input, 'moveRight') || actions.held(input, 'jump') || Math.hypot(input.stick[0], input.stick[1]) > 0.25
+    const at = me.on ? bail.pose(wants) : null
+    if (at) {
+      me.tumble = at
+      const [x, y, z] = at.pelvisPos
+      me.standAt([x, Math.max(groundUnder(x, y + 4, z), at.mode === RAGDOLL_MODE.GetUp ? -Infinity : y - 12), z])
+      tumbleCamera(at.pelvisPos, dt)
+      return true
+    }
+    me.tumble = null
+    bail.stop()
+    releaseMode()
+    return false
+  }
+
+  /** Behind the body at the height it lies, coming in from the car's own view. */
+  const tumbleCamera = (at: readonly number[], dt: number): void => {
+    const [rightTurn, upTurn] = input.turn()
+    pose.yaw += rightTurn
+    pose.pitch = Math.max(-1.05, Math.min(0.65, pose.pitch + upTurn))
+    pose.tilt = undefined
+    // Sideways and along it keeps up with them; up and down it is eased, so that a roll does not shake the view.
+    camFocusX = at[0]; camFocusZ = at[2]
+    camFocusY = hasCamFocus ? camFocusY + (at[1] + 8 - camFocusY) * (1 - Math.exp(-dt * 8)) : at[1] + 8
+    hasCamFocus = true
+    const cp = Math.cos(pose.pitch), back = ENTRY_CAM_BACK
+    const focus = [camFocusX, camFocusY, camFocusZ]
+    const offset = [-Math.sin(pose.yaw) * cp * back, 4 - Math.sin(pose.pitch) * back, Math.cos(pose.yaw) * cp * back]
+    placeEye(focus, offset, dt)
   }
 
   const exitLiving = (thing: Thing): boolean => {
     const alive = getAlive()
     if (alive.riding !== thing || !thing.cabin?.enclosed || playerHealth.health <= 0) return false
+    if (bail?.leaving(thing)) return jumpOut(thing)
     if (!ctrl.startExit(wrapLivingThing(thing), groundAt)) return false
     // Release control through the usual ride path. Spawn the on-foot body once,
     // at the checked sill. The sequence draws and turns the body
@@ -262,6 +337,21 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
       pose.tilt = undefined
       me.walk(true)
     }
+  }
+
+  /** Puts the eye at `offset` from `focus`, come in from the view before and never through a wall. */
+  const placeEye = (focus: readonly number[], offset: number[], dt: number): void => {
+    if (eyeBefore) {
+      for (let i = 0; i < 3; i++) eyeBy[i] = eyeBefore[i] - focus[i] - offset[i]
+      eyeBefore = null
+      if (Math.hypot(...eyeBy) > 80) eyeBy.fill(0)
+    }
+    const left = Math.exp(-EYE_COMES_IN * dt)
+    for (let i = 0; i < 3; i++) offset[i] += eyeBy[i] *= left
+    camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
+    pose.x = (focus[0] + offset[0] * camRoom) / M
+    pose.y = (focus[1] + offset[1] * camRoom) / M
+    pose.z = (focus[2] + offset[2] * camRoom) / M
   }
 
   const updateCamera = (dt: number): void => {
@@ -368,20 +458,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
         offset[i] += (eye[i] - head[i] - offset[i]) * weight
       }
     }
-    if (eyeBefore) {
-      for (let i = 0; i < 3; i++) eyeBy[i] = eyeBefore[i] - focus[i] - offset[i]
-      eyeBefore = null
-      if (Math.hypot(...eyeBy) > 80) eyeBy.fill(0)
-    }
-    const left = Math.exp(-EYE_COMES_IN * dt)
-    for (let i = 0; i < 3; i++) offset[i] += eyeBy[i] *= left
-    camRoom = roomAfter(camRoom, clearWay(stands, focus, offset), 1, dt)
-    pose.x = (focus[0] + offset[0] * camRoom) / M
-    pose.y = (focus[1] + offset[1] * camRoom) / M
-    pose.z = (focus[2] + offset[2] * camRoom) / M
+    placeEye(focus, offset, dt)
   }
 
   const frame = (dt: number): boolean => {
+    if (tumbleFrame(dt)) return true
     const wasActive = ctrl.active
     const me = getMe()
     if (wasActive && !me.on) {
@@ -446,6 +527,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   }
 
   const reset = (): void => {
+    bail?.stop()
+    getMe().tumble = null
     ctrl.reset()
     releaseMode()
     getMe().carEntryPose = null
@@ -453,10 +536,11 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
 
   return {
     controller: ctrl,
-    get active() { return ctrl.active },
+    get active() { return ctrl.active || Boolean(bail?.tumbling) },
     startForLiving,
     exitLiving,
     exitWaits,
+    exitDropped: () => { if (!bail?.tumbling) bail?.stop() },
     startForStreet,
     frame,
     cancel,

@@ -6,6 +6,16 @@ use super::skeleton::*;
 use super::reflex::{ReflexConfig, ReflexState};
 use super::sim::Ragdoll;
 
+/// How far into the dive someone bailing out is pitched as they leave (radians), and how fast they go on over (radians a second).
+const BAIL_LEAN: f32 = 1.0;
+const BAIL_SPIN: f32 = 2.0;
+/// How much of the tuck they leave the seat in: they were sitting in it.
+const BAIL_TUCKED: f32 = 0.6;
+/// The share of their strength they hold the tuck with. (A body knocked out has 0.05.)
+const BAIL_TONE: f32 = 0.22;
+/// How long they lie still before they get up (seconds): they meant to do this.
+const BAIL_STAND_UP_DELAY: f32 = 0.15;
+
 impl Ragdoll {
     /// with nominal `people.ts` proportions (`tall = 1.0, broad = 1.0`, standing height ~18.1 cells).
     pub fn standing(feet_pos: Vec3, yaw: f32) -> Self {
@@ -324,6 +334,49 @@ impl Ragdoll {
             getup_ground_probed: false,
             owed: 0.0,
         }
+    }
+
+    /// Someone who has thrown themselves out of something moving (#1405): over `feet_pos`, turned to `yaw` and pitched
+    /// into the dive about the hips, going at `vel` as a whole and over forwards. They are limp to the world but hold a
+    /// tuck, arms over the head, and get up by themselves soon after they stop.
+    pub fn bailing(feet_pos: Vec3, yaw: f32, vel: Vec3) -> Self {
+        let mut r = Self::standing(feet_pos, yaw);
+        let vel = v_clamp_len(vel, MAX_LIN_VEL);
+        let across = q_rotate(q_from_axis_angle([0.0, 1.0, 0.0], -yaw), [1.0, 0.0, 0.0]);
+        let dive = q_from_axis_angle(across, -BAIL_LEAN);
+        let tuck = |k: f32| pose_from_channels(yaw, &PoseChannels {
+            lean: 0.6 * k, nod: 0.5 * k, crouch: 0.75 * k,
+            lift_l: 1.5 * k, bend_l: 1.9 * k, lift_r: 1.5 * k, bend_r: 1.9 * k,
+            ..Default::default()
+        });
+        let leaving = tuck(BAIL_TUCKED);
+        let pelvis = &mut r.bones[BoneId::Pelvis.index()];
+        pelvis.rot = q_norm(q_mul(dive, leaving[BoneId::Pelvis.index()]));
+        // (A joint's child comes after its parent.)
+        for j in &r.joints {
+            let (parent, child) = (r.bones[j.parent.index()], j.child.index());
+            let b = &mut r.bones[child];
+            b.rot = q_norm(q_mul(parent.rot, leaving[child]));
+            b.pos = v_sub(parent.world_point(j.parent_anchor), q_rotate(b.rot, j.child_anchor));
+        }
+        let all = r.active_mass();
+        let middle = r.bones.iter().fold([0.0; 3], |m, b| v_add(m, v_scale(b.pos, b.mass / all)));
+        let over = v_scale(across, -BAIL_SPIN);
+        for b in &mut r.bones {
+            b.ang_vel = over;
+            b.vel = v_add(vel, v_cross(over, v_sub(b.pos, middle)));
+        }
+        // Tucked, their lowest point is where the soles stood.
+        let low = r.aabb().0[1] - (feet_pos[1] + 0.05);
+        for b in &mut r.bones {
+            b.pos[1] -= low;
+        }
+        r.target_pose = tuck(1.0);
+        r.ragdoll_tone_gain = BAIL_TONE;
+        r.reflexes.auto_stand_up = true;
+        r.reflexes.stand_up_delay = BAIL_STAND_UP_DELAY;
+        r.set_mode(RagdollMode::FullRagdoll);
+        r
     }
 
     /// Standing pelvis COM height above feet for this ragdoll's `tall` scale.

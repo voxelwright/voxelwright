@@ -566,6 +566,18 @@ export class RagdollLiveController {
     return { actor, id }
   }
 
+  /** Takes on someone the core threw out of a vehicle (#1405): `ragdollId` is theirs, and they get up by themselves. */
+  adopt(npcId: number, ragdollId: number, mover: RagdollMoverCallbacks): void {
+    this.forget(npcId)
+    const actor: Actor = {
+      npcId, ragdollId, spawn: Promise.resolve(ragdollId), mover, pendingHits: 0, reflex: emptyReflexState(),
+      damage: 0, hits: 0, ko: false, lastVocalAtMs: -Infinity, state: 'downed', detached: new Map(),
+    }
+    actor.reflex.standUpRequested = true
+    this.byNpc.set(npcId, actor)
+    this.byRagdoll.set(ragdollId, actor)
+  }
+
   private setActiveReflex(actor: Actor, next: RagdollReflexKind): void {
     if (actor.reflex.active === next) return
     actor.reflex.active = next

@@ -415,6 +415,9 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       }
     },
     onCollision: (speed, at, inVehicle) => {
+      // Thrown out of a car, what hits them is felt by the ragdoll (car-bailout.ts), not by the body waiting under it: told
+      // twice, the empty car's crash beside them was a second injury and a second jolt.
+      if (!inVehicle && personShadow.me.tumble) return
       if (playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] })) {
         combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.65)
       }
@@ -490,7 +493,8 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
-    exitWaits: (t) => carEntry?.exitWaits(t) ?? false,
+    exitWaits: (t, now) => carEntry?.exitWaits(t, now) ?? false,
+    exitDropped: () => carEntry?.exitDropped(),
     suppressEnter: () => Boolean(carEntry?.active),
   })
   const { alive, stuntHud, shades, wheelVehicles, groundUnder, loose } = livingWiring
@@ -542,6 +546,13 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onDoorOpenSound: (pt) => {
       const p = pt === 'electric' || pt === 'scooter' ? pt : 'combustion'
       pipelines.ears?.carEvent('door', 0.55, p)
+    },
+    bailout: {
+      ragdolls: () => pipelines.ragdolls,
+      throwOut: far ? null : (bail) => combatSpells?.throwOut(bail) ?? Promise.resolve(0),
+      limbs: () => combatSpells?.limbs ?? null,
+      middleOf: (thing) => alive.where(thing)?.at ?? null,
+      hurt: (hit, at) => { if (playerHealth.damage(hit, at)) combatSpells?.onPlayerDamage(at, 0.65) },
     },
   })
 

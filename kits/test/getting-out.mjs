@@ -173,7 +173,8 @@ for (const fps of [30, 60]) {
       piece: (id) => (id === 40 ? is.body : undefined),
       look: (kinds, size) => ({ born: { low: [0, 0, 0], com: [0, 0, 0], size, faces: new Uint32Array(0) }, pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} }),
       ridden: (on, eye, keepHeld) => is.ridden.push([on, Boolean(keepHeld)]),
-      exitWaits: (thing) => hooks.waits?.(thing) ?? thing.state.horizontalSpeed > 3,
+      exitWaits: (thing, now) => hooks.waits ? hooks.waits(thing, now) : !now && thing.state.horizontalSpeed > 3 && 'brake',
+      exitDropped: () => { is.dropped = (is.dropped ?? 0) + 1 },
       onExit: () => { is.outs++; if (hooks.refuses) return false; sys.mount(null, { keepHeld: true }); return true },
       ground: () => 0, made: () => [], pose, seat: true,
     })
@@ -233,6 +234,20 @@ for (const fps of [30, 60]) {
   check(crest.frames > 12, 'but not before it')
   const kerb = await out('a hop off a kerb is no flight', { refuses: true }, (is, n, sys, thing) => { thing.state.feet = n > 10 && n < 16 ? 0 : 4 }, 250)
   check(kerb.frames > 200, 'and the car is stopped as it was')
+  // Too fast to stop for it, they make ready to jump: the car runs on by itself, with their feet off everything.
+  {
+    const { is, sys, thing, go } = await wheel({ waits: (_thing, now) => (is.asks.push(now), is.asks.length < 9 && 'coast') })
+    is.asks = []
+    is.held.add('KeyW').add('ShiftLeft')
+    go(280)
+    for (let i = 0; i < 20; i++) sys.frame(1 / 60)
+    is.drives.length = 0
+    is.key('KeyF')
+    for (let i = 0; i < 30 && sys.riding; i++) { if (i === 4) is.key('KeyF'); sys.frame(1 / 60) }
+    check(sys.riding === null && is.outs === 1 && is.asks.length === 9, `at speed they leave when they are ready (${is.asks.length} frames)`)
+    check(is.drives.length > 0 && is.drives.every((d) => !d.boost && d.go === 0 && d.rise === 0), `and until then the held pedal, boost and brakes do nothing (${is.drives.length} asks)`)
+    check(JSON.stringify(is.asks) === JSON.stringify([0, 0, 0, 0, 1, 0, 0, 0, 0].map(Boolean)), 'a second F says they will not wait')
+  }
   {
     const { is, sys, thing, go } = await wheel()
     go(60)
@@ -256,10 +271,10 @@ for (const fps of [30, 60]) {
     sys.place(thing, [400, 0, 400], [0, 0, 0, 1])
     go(0)
     for (let i = 0; i < 60; i++) sys.frame(1 / 60)
-    check(braking && is.outs === 0 && sys.riding === thing, 'put elsewhere by the game while braking, the driver stays at the wheel')
+    check(braking && is.outs === 0 && sys.riding === thing && is.dropped === 1, 'put elsewhere by the game while braking, the driver stays at the wheel, and whoever makes them ready is told')
     is.key('KeyF')
     for (let i = 0; i < 10; i++) sys.frame(1 / 60)
-    check(is.outs === 1 && sys.riding === null, 'and gets out there when asked again')
+    check(is.outs === 1 && sys.riding === null && is.dropped === 1, 'and gets out there when asked again')
   }
 }
 
@@ -310,6 +325,35 @@ for (const view of ['behind', 'head']) for (const fps of [30, 60]) {
   check(goes && Math.hypot(goes[0] - aside[0], goes[1] - aside[1]) < 0.01, `${view}, ${fps} fps: the run goes round the open door (${goes?.map((v) => v.toFixed(2))})`)
   check(Math.max(...steps) < 3.2 * 0.35, `${view}, ${fps} fps: the eye comes in by ${Math.max(...steps).toFixed(2)} m a frame at the most`)
   if (view === 'head') check(seen > 0 && me.back === 0 && steps.at(-1) < 1e-6, `${view}, ${fps} fps: and it ends in the head`)
+}
+
+// 7. Up again after a tumble down or up a hill (#1405), the eye goes on from where it was. Its eased height was the one from
+// before the jump: 2 m up the street it began under the road, and was pushed into the head.
+for (const climb of [-25, 25]) for (const fps of [30, 60]) {
+  const COM = [2, 8, 1], pose = { x: 100, y: 22, z: 100, yaw: Math.PI / 2, pitch: -0.1 }
+  let road = 200
+  const me = person({ send() {}, wake() {}, own: false, kind: (x, y) => (y < road ? 1 : 0), input, hud, pose, folk: { from: [], draw() {}, drop() {} }, seed: 1 })
+  me.walk(true)
+  const made = createToldScratch().told
+  made.figures.push({ id: 7, com: COM })
+  me.heard({ figure: 7, bodies: 1 }, made)
+  const stand = (x, y) => {
+    const { told } = createToldScratch()
+    told.moves.push({ id: 7, pos: [x, y + 11.1, 1000], rot: [0, 0, 0, 1] })
+    told.live.push({ id: 7, speed: 0, feet: 1, touches: 0, go: 0, turn: 0, rise: 0, aloft: false, frame: [0, 0, 0, 1] })
+    me.heard({ step: true, steps: 1, simDt: 1 / 60, poseHorizon: 0.1, bodies: 1 }, told)
+  }
+  stand(1000, 200)
+  for (let i = 0; i < fps; i++) me.frame(1 / fps)
+  me.tumble = { id: 1, mode: 3, pelvisPos: [1300, 207 + climb, 1000], feetPos: [1300, 200 + climb, 1000], yaw: 0, limbs: [] }
+  road = 200 + climb
+  stand(1300, road)
+  Object.assign(pose, { x: 125, y: (road + 22) / 10, z: 100 })
+  let eye = [pose.x, pose.y, pose.z]
+  me.tumble = null
+  const steps = []
+  for (let i = 0; i < fps; i++) { me.frame(1 / fps); const now = [pose.x, pose.y, pose.z]; steps.push(Math.hypot(...now.map((v, a) => v - eye[a]))); eye = now }
+  check(Math.max(...steps) < 0.6, `${climb > 0 ? 'up' : 'down'} a hill, ${fps} fps: the eye moves ${Math.max(...steps).toFixed(2)} m a frame at the most`)
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }

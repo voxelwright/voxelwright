@@ -127,7 +127,7 @@ type Core = DisplayCore & CoreSubset<
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
-  | 'ragdoll_release_grab' | 'ragdoll_stand_up'
+  | 'ragdoll_release_grab' | 'ragdoll_stand_up' | 'ragdoll_bail'
   | 'bay_furniture' | 'bay_furniture_told'
   | 'bay_furniture_lockstep' | 'bay_furniture_tile_ready'
   | 'paged_predict_blast' | 'paged_predict_ack' | 'paged_predict_rollback'
@@ -695,8 +695,10 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
       }
       return
     }
-    if (action.kind === 'ragdoll') {
-      const ragdoll = core.ragdoll_spawn(action.value[0], action.value[1], action.value[2])
+    if (action.kind === 'ragdoll' || action.kind === 'bail') {
+      const b = action.kind === 'bail' ? action.value : null
+      const ragdoll = b ? core.ragdoll_bail?.(b.car, ...b.off, b.yaw, ...b.push) ?? 0
+        : action.kind === 'ragdoll' ? core.ragdoll_spawn(action.value[0], action.value[1], action.value[2]) : 0
       reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: core.bodies_count(), tried: 0, released: false, burning: core.bodies_burning(), flowing: core.bodies_flowing() !== 0, wasmBytes: core.memory.buffer.byteLength, ragdoll })
       return
     }
@@ -823,7 +825,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     // A birth that failed says 0 (#398): the page's waiters for it (living.ts, person.ts, ragdolls) are answered in
     // order, and the next birth's id does not go to the wrong one.
     dead = true
-    reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) })
+    reply({ words: new Uint32Array(0), ms: performance.now() - t0, bodies: 0, tried: 0, released, ...(isStep ? { step: true as const } : {}), ...(ask.ragdoll || ask.bail ? { ragdoll: 0 } : {}), ...(ask.spawn ? { spawned: 0 } : {}), ...(ask.figure ? { figure: 0 } : {}), ...(ask.regionRegister ? { regionHandle: 0 } : {}), ...(ask.breakawayRegister ? { breakawayId: 0 } : {}), burning: 0, flowing: false, failed: String(failed), ...(stack ? { stack } : {}) })
     // After the answer, never before it: a closed worker posts nothing more, and answers no ping (bay.ts `share`).
     self.close?.()
   }

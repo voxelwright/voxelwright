@@ -531,6 +531,40 @@ impl Bodies {
         id
     }
 
+    /// Someone throws themselves out of vehicle `car` (#1405): their feet `off` from its middle of mass, turned to `yaw`,
+    /// going as that place on it goes now and `push` besides (cells/s). Read here and not by the page, which draws the
+    /// car up to a metre behind where it is. Returns their non-zero ID, or 0 where there is no such car or no room:
+    /// a wall, a post or another vehicle stands where they would be.
+    pub fn ragdoll_bail(&mut self, car: u32, off: [f32; 3], yaw: f32, push: [f32; 3]) -> u32 {
+        if !off.iter().chain(&push).chain(&[yaw]).all(|v| v.is_finite()) {
+            return 0;
+        }
+        let Some(b) = self.list.iter().find(|b| b.id == car && b.live.is_some()) else { return 0 };
+        let vel = add(add(b.vel, cross(b.spin, off)), push);
+        let feet = self.origin.told(add(b.pos, off));
+        self.aim(feet.map(|v| v.floor() as i32));
+        let ragdoll = crate::ragdoll::Ragdoll::bailing(self.origin.heard(feet), yaw, vel);
+        let (lo, hi) = ragdoll.aabb();
+        let cars: Vec<usize> = (0..self.list.len()).filter(|&i| {
+            let (b, a) = (&self.list[i], self.list[i].aabb());
+            b.count > 0 && b.live.as_ref().is_some_and(|l| l.rides() && !l.ghost) && (0..3).all(|k| a.min[k] <= hi[k] && a.max[k] >= lo[k])
+        }).collect();
+        for bone in &ragdoll.bones {
+            let (a, c) = bone.capsule_endpoints();
+            for at in [a, bone.pos, c] {
+                let cell = at.map(|v| v.floor() as i32);
+                let [x, y, z] = self.origin.out(cell);
+                if self.ground.stops(x, y, z) || cars.iter().any(|&i| self.list[i].holds_place(at)) {
+                    return 0;
+                }
+            }
+        }
+        let id = self.next_ragdoll;
+        self.next_ragdoll = self.next_ragdoll.wrapping_add(1).max(1);
+        self.ragdolls.push(ActiveRagdoll::new(id, ragdoll));
+        id
+    }
+
     /// Applies an impact impulse (`kg * cells/s`) and optional `cut_energy` (`> 0` enables Tier-A severing)
     /// to bone index `bone` of ragdoll `id`. Returns `true` if the hit was applied.
     pub fn ragdoll_hit(&mut self, id: u32, bone: u32, impulse: [f32; 3], cut_energy: f32) -> bool {

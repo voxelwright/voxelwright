@@ -23,6 +23,7 @@ import { playClock } from './play-clock.ts'
 import type { Answer, Ask } from './mover.ts'
 import { runningAt, strideAt, type Doing, type People, type Person, type PersonWeaponAnim } from './people.ts'
 import type { CarEntryPose } from './car-entry.ts'
+import type { RagdollRenderPose } from './ragdoll-bridge.ts'
 import { clipLengthOf, lengthOf, moveOf, type Move } from './moves.ts'
 import type { Limbs } from './link.ts'
 import { AHEAD_MOST, createToldScratch, readInto, type Told } from './told.ts'
@@ -196,6 +197,8 @@ export interface Me {
   readonly isDown: boolean
   /** Active physical car-entry visual pose override (`car-entry.ts`, #1279). Null when walking normally. */
   carEntryPose: CarEntryPose | null
+  /** The ragdoll that has the body (a jump out of a moving car), or null. Drawn as it lies; the body on foot waits under it. */
+  tumble: RagdollRenderPose | null
   /** Puts the body on its feet at a place (cells) while something else draws it, so that it is there when that lets go. */
   standAt(feet: readonly [number, number, number]): void
   /** Turns the way the keys ask for (a unit direction on the ground) round something in front, such as an open car door. */
@@ -328,6 +331,7 @@ export function person(o: {
   let limbs: Limbs = {}, doing: Under | null = null, before: Under | null = null, carry: Extra[] | undefined, phoneReading = false
   let weapon: Me['weapon'] = null, visible = false
   let carEntryPose: CarEntryPose | null = null
+  let tumble: RagdollRenderPose | null = null
   let weaponWas: Doing | undefined, weaponPutAwayAt = -1
   let emoting: { readonly n: number; readonly name: string; readonly ends: number } | null = null
   // The rule's move as this page first heard it: which, and when it began (#1968).
@@ -374,6 +378,17 @@ export function person(o: {
     moved()
     // Read while hidden too: a knockdown has to end first-person ADS, which is what hid it.
     shown.down = lying
+    shown.ragdollPose = undefined
+    if (on && tumble) {
+      visible = true
+      Object.assign(shown, {
+        at: tumble.feetPos, yaw: tumble.yaw, ragdollPose: tumble, frame: undefined, canopy: 0, stride, walking: 0, running: 0, pace: 0,
+        footMotion: undefined, down: 0, struck: undefined, reading: 0, time: seconds, look: dressed(), move: undefined, was: undefined,
+        aloft: false, crouching: false, moveName: undefined, weaponAnim: undefined, weaponMesh: undefined, vaulting: undefined,
+        gettingUp: undefined, carEntry: undefined, inCar: false, sheltered: shelteredAt(tumble.pelvisPos),
+      })
+      return [shown]
+    }
     if (on && carEntryPose) {
       visible = true
       Object.assign(shown, {
@@ -838,13 +853,19 @@ export function person(o: {
         downUntil = 0
       }
     },
-    get isDown() { return on && (playClock.now() < downUntil || lying > 0.35) },
+    get isDown() { return on && (tumble !== null || playClock.now() < downUntil || lying > 0.35) },
+    get tumble() { return tumble },
+    set tumble(p) {
+      if (p) { if (!tumble) emote(null); comingFrom = null; cameBy.fill(0); intoHead = false }
+      else if (on && tumble) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; heading = tumble.yaw - Math.PI / 2; eyeY = NaN }
+      tumble = p
+    },
     get carEntryPose() { return carEntryPose },
     set carEntryPose(p) {
       // The eye was the sequence's while it ran: the glide from the car's own view is long over, and this one starts where
       // the sequence leaves it. (Kept for after, the old one threw the eye 4 m back to the driving view in one frame.)
       if (p) { comingFrom = null; cameBy.fill(0); intoHead = false }
-      else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head' }
+      else if (on && carEntryPose) { comingFrom = [o.pose.x * M, o.pose.y * M, o.pose.z * M]; intoHead = view === 'head'; eyeY = NaN }
       carEntryPose = p
       if (p) emote(null)
       // Leaving the Seat camera resets the view to the car's forward
@@ -1130,6 +1151,8 @@ export function person(o: {
         // The eye: in the head, or behind and above it. Level, its height is eased so that a kerb is not a jolt.
         const eyesNow = EYES - CROUCH_DROP * crouchBlend
         const want = f.at[1] + eyesNow
+        // (Not known, it is the height now: something else has had the body, perhaps some way down the hill.)
+        if (Number.isNaN(eyeY)) eyeY = want
         eyeY += (want - eyeY) * (Math.abs(want - eyeY) > 30 || !level ? 1 : 1 - Math.exp(-dt * 14))
         const head = level ? [f.at[0], eyeY, f.at[2]] : [f.at[0] + up[0] * eyesNow, f.at[1] + up[1] * eyesNow, f.at[2] + up[2] * eyesNow]
         // Behind: back from the head, over it, and a little to the right, so that what is aimed at is not behind one's own head.
