@@ -134,6 +134,20 @@ test('on the way to Mack the prompt names the street, and the door only near it'
   assert.match(says(-60), /Pull into Avenue Body Shop/)
 })
 
+test('the quiet drive to Mack is cut once the car is a few blocks clear', () => {
+  const cleared = (patch) => { const p = play(); p.step(1, { downtown: true }); p.step(50, { boosted: true }); p.step(CLEAR_S * 10 + 5, { seen: false, ...patch }); assert.equal(p.run.scene, 'garage'); return p }
+  const far = [52900, 67374], calm = { seen: false, nearest: Infinity }
+  const go = cleared({ at: far })
+  go.step(60, { ...calm, at: [far[0] - 200, far[1]] }); assert.equal(go.run.cut, false, 'not yet a few blocks away')
+  go.step(1, { ...calm, onAir: true, at: [far[0] - 260, far[1]] }); assert.equal(go.run.cut, false, 'not over the all-clear')
+  go.step(1, { ...calm, at: [far[0] - 260, far[1]] }); assert.equal(go.run.cut, true)
+  const stuck = cleared({ at: far })
+  stuck.step(390, { ...calm, at: far }); assert.equal(stuck.run.cut, false)
+  stuck.step(15, { ...calm, at: far }); assert.equal(stuck.run.cut, true, 'a locked street does not hold it')
+  const near = cleared({ at: [51292, 69600] })
+  near.step(600, { ...calm, at: [51292, 69600] }); assert.equal(near.run.cut, false, 'already at the bay')
+})
+
 test('a cruiser alongside does not take the boost off the screen where it is taught', () => {
   const { run, step } = play()
   step(1, { downtown: true })

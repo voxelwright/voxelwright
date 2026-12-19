@@ -34,7 +34,7 @@ const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673
  * `tick` is awaited after every tick, for what the page does between its frames.
  * `sim.wreck(m, right)` leaves a struck car on the route: it stands there, for the player and the police, until the street is restaged.
  */
-export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, drag = () => Infinity, mend = 0, most = 150, opening = {}, seconds = DT, tick } = {}) {
+export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, drag = () => Infinity, mend = 0, most = 150, opening = {}, reach = async () => {}, seconds = DT, tick } = {}) {
   const route = downtownRoute(), things = new Map(), removed = [], sirens = [], wrecks = []
   const way = new Route({ points: [...route.line, ...TOWN.slice(1).flat()], spans: [0, 5, 2] })
   let ids = 1, t = 0, prompt = ['', ''], boost = false
@@ -61,6 +61,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
     frame(dt, run, m, fromEnd) { radio.frame(dt, run.seen); const p = drivingPrompt(run, m, fromEnd, 'keyboard'); if (p[0] !== prompt[0]) prompts.push({ t, says: p }); prompt = p },
   }
   let made = 0, delivered = false
+  const sent = []
   const put = (x, z, heading) => { const out = { s: 0, right: 0, d: 0, i: 1 }; way.project(x, z, way.nearest(x, z), out); Object.assign(car, { s: out.s, right: out.right, heading }) }
   const init = {
     opening: {
@@ -68,7 +69,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       delivered: () => delivered, cancelDelivery() {}, finish() {}, ...opening,
     },
     from: OPENING_M, handover: OPENING_M, street: () => street, ready: () => true, roadTop: () => 600, solid: () => false,
-    los: () => !hidden(car), reach: async () => {}, lay: () => 1, deliver() {}, road() {}, notice() {},
+    los: () => !hidden(car), reach, lay: () => 1, deliver() {}, road() {}, notice() {},
     makeK3: async (at) => { made++; car.alive = true; car.state.wrecked = false; put(at.x, at.z, 0); return car },
     alive: {
       pilot(c, line, offset, speed, follow) {
@@ -78,14 +79,14 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       },
       unpilot(c) { c.pilot = null },
       where: (c) => c.alive ? { at: [c.x, 600, c.z], front: [Math.cos(c.heading), 0, Math.sin(c.heading)] } : null,
-      place(c, at, heading) { c.x = at[0]; c.z = at[2]; c.heading = heading; if (c === car) put(at[0], at[2], heading) },
+      place(c, at, heading) { if (c === car) sent.push({ t, x: at[0] / 10, z: at[2] / 10 }); c.x = at[0]; c.z = at[2]; c.heading = heading; if (c === car) put(at[0], at[2], heading) },
       kick(c, v) { c.v = Math.hypot(v[0], v[2]); c.state.speed = c.v },
       refit(c) { if (mend && c.state.wrecked) c.mendsAt = t + mend; else c.state.wrecked = false }, race: { keep: false },
     },
   }
   introFeature.init(init)
   const samples = []
-  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, sirens, samples, get made() { return made }, finish() { delivered = true }, wrecks, wreck(m, right) { const q = way.spot(m * 10); wrecks.push({ ...thing(q.x - q.dz * right, q.z + q.dx * right, Math.atan2(q.dz, q.dx), 0), s: m * 10, right }) } }
+  const sim = { get t() { return t }, car, things, feature: introFeature, events: introFeature.events, prompts, lines, removed, sirens, samples, sent, get made() { return made }, finish() { delivered = true }, wrecks, wreck(m, right) { const q = way.spot(m * 10); wrecks.push({ ...thing(q.x - q.dz * right, q.z + q.dx * right, Math.atan2(q.dz, q.dx), 0), s: m * 10, right }) } }
   const out = { s: 0, right: 0, d: 0, i: 1 }
   const spotOn = (p, x, z) => { p.way.project(x, z, p.near || p.way.nearest(x, z), out); p.near = out.i; return { s: out.s, right: out.right } }
   while (t < most && !until(sim)) {

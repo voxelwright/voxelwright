@@ -13,6 +13,11 @@ export const CLEAR_S = 8
 export const HIDE_BY_S = 7
 /** Mack's door (metres: garage-sites.ts `avenue-body-shop`), and how near it the prompt turns from the way there to the door. */
 export const BAY = [51292.9, 69774.2] as const, BAY_NEAR_M = 120
+/**
+ * The quiet drive is cut short (#2063): once the car is this far (metres) from where the police gave up, or after this long
+ * (seconds) wherever it is, so a locked street cannot hold it. Not before the all-clear has been heard, nor this near the bay.
+ */
+export const CUT_AFTER_M = 250, CUT_LATEST_S = 40, CUT_LEAST_S = 4, CUT_FAR_M = 600
 /** Unseen for this long (seconds), the car counts as hidden and the prompt says to stay put. */
 export const HIDDEN_S = 2
 /** Seconds stationary beside a cruiser before containment triggers (`BOXED IN`). */
@@ -158,6 +163,9 @@ export class BayRun {
   unseen = 0
   /** Metres to Mack's door. */
   toBay = Infinity
+  /** The rest of the way to Mack's is to be cut. A retry is a new run and decides again. */
+  cut = false
+  private clearAt: readonly [number, number] | null = null
   private warned = false
   private calledSearch = false
   /** Seconds contained by a cruiser within PINNED_M (0..PINNED_S), so the HUD warns before BOXED IN. */
@@ -195,7 +203,13 @@ export class BayRun {
       this.say(this.failure)
       return
     }
-    if (this.scene === 'garage') return
+    if (this.scene === 'garage') {
+      if (!f.at) return
+      this.clearAt ??= [f.at[0], f.at[1]]
+      const gone = Math.hypot(f.at[0] - this.clearAt[0], f.at[1] - this.clearAt[1])
+      this.cut ||= !f.onAir && this.inScene >= CUT_LEAST_S && this.toBay > CUT_FAR_M && (gone >= CUT_AFTER_M || this.inScene >= CUT_LATEST_S)
+      return
+    }
     if (this.scene === 'bridge') {
       if (f.downtown) this.enter('boost', 'call')
       return

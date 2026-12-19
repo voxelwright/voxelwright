@@ -32,6 +32,8 @@ export interface IntroInit {
     inCar(car: Thing): boolean
     delivered(): boolean
     cancelDelivery(): void
+    /** Covers the picture and holds the controls (resolves once it is dark), or gives both back. */
+    cover?(on: boolean): Promise<void>
     /** While true on a first run the core drives the Toro (the camera's opening take); the wheel is the player's on the first false. */
     holding?(): boolean
     /** True while the loader still hides the picture (the solver already runs): the car waits at the start until it lifts. */
@@ -94,7 +96,7 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
   /** Puts the K3 and the pack at `metres` along the route, driven for the player (`pursuit`) or by them (`chase`). */
   jump(metres: number, mode: 'pursuit' | 'chase'): void
   /** Driving check at the last intersection. Never grants escape or delivery. */
-  approachBay(): Promise<boolean>
+  approachBay(live?: () => boolean): Promise<boolean>
 }
 
 /** How long a wreck holds before the K3 is put back (seconds). */
@@ -161,6 +163,10 @@ const SIGHT_GRACE_S = 0.6
 const OWED_S = 15
 /** Hiding starts again with the cruisers on the way the car came: it needs this much of it (metres), and they stand this far apart at least. */
 const HIDE_ROOM_M = 32, APART_M = 12
+/** The car rolls up South Van Ness at this (m/s) as the cut to the bay lifts. */
+const BAY_ROLL_MS = 8
+/** The black of that cut lasts no longer than this (real milliseconds): a street that has not come by then is driven to. */
+const CUT_WAIT_MS = 10_000
 
 let route = new Route()
 let run: BayRun | null = null
@@ -168,6 +174,8 @@ let nextSight = 0, nearest = Infinity, lastSeenAt = -Infinity, recovering = fals
 const dots: RaceMapCop[] = []
 const radar: RaceMapState = { route: [], loop: false, checkpoints: [], next: 0, rivals: [], cops: dots, markers: [], time: 0 }
 let o: IntroInit | null = null
+/** The run whose drive has been cut: once each, whether or not the street there came in. */
+let cutFor: BayRun | null = null
 let state: IntroState = 'off'
 let k3: Thing | null = null
 let since = 0, clock = 0
@@ -907,6 +915,20 @@ function stepTrail(w: { at: readonly number[]; front: readonly number[] }, seen:
   if (seen || !trail.length) dropCrumb(trail, w.at[0], w.at[2])
 }
 
+/** Cuts from a few blocks after the escape to the last block before Mack's. If the world there does not come, the drive goes on. */
+async function cutToBay(init: IntroInit, story: BayRun): Promise<void> {
+  try {
+    await init.opening?.cover?.(true)
+    const until = performance.now() + CUT_WAIT_MS, live = () => run === story && performance.now() < until
+    const there = await Promise.race([introFeature.approachBay(live), new Promise<boolean>((done) => setTimeout(() => done(false), CUT_WAIT_MS))])
+    if (there && k3) { init.alive.kick(k3, [0, 0, -BAY_ROLL_MS * M]); log('cut') }
+  } catch (e) {
+    console.warn('the cut to the bay failed:', e)
+  } finally {
+    void init.opening?.cover?.(false)
+  }
+}
+
 const stage: StageFrame = { dt: 0, clock: 0, scene: 'bridge', world: null as never, street: null as never, car: { at: [0, 0, 0], front: [1, 0, 0], speed: 0, feet: 0 }, police: [], emit: (kind, note) => { if (kind === 'through') { trail = []; driven = []; detour = clock + DETOUR_S } log(kind, note) }, adopt: (id) => { if (!blockCars.includes(id)) blockCars.push(id) } }
 
 function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, street: IntroStreet, story: BayRun,
@@ -1027,6 +1049,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
   }
   if (story.scene === 'garage') {
     if (state !== 'escaped') escape(street)
+    else if (story.cut && cutFor !== story) { cutFor = story; void cutToBay(init, story) }
     else if (where && leaving.length && clock >= nextSight) { nextSight = clock + 0.1; stepLeaving(street, init, where) }
     return
   }
@@ -1075,13 +1098,13 @@ export const introFeature: IntroFeature = {
   get events() { return events },
   get police() { return [...pack.map((c) => c.id).filter((id) => id >= 0), ...blockCars] },
   get lost() { return lost },
-  async approachBay() {
+  async approachBay(live = () => true) {
     const init = o, car = k3
     if (!init || !car || state !== 'escaped' || run?.scene !== 'garage') return false
     const { DELIVERY_START } = await import('../garages.ts')
     const x = DELIVERY_START.x * M, z = DELIVERY_START.z * M
     await init.reach(x, z)
-    if (o !== init || k3 !== car || run?.scene !== 'garage' || !init.opening?.inCar(car)) return false
+    if (!live() || o !== init || k3 !== car || run?.scene !== 'garage' || run.failure || !init.opening?.inCar(car)) return false
     init.alive.place(car, [x, init.roadTop(x, z, 0) + 8, z], DELIVERY_START.yaw - Math.PI / 2)
     return true
   },
@@ -1255,7 +1278,7 @@ export const introFeature: IntroFeature = {
     o?.opening?.hud.destroy()
     o?.opening?.mack.destroy()
     expectPolice('')
-    run = null; dots.length = 0; radar.route = []
+    run = null; cutFor = null; dots.length = 0; radar.route = []
     o = null; k3 = null; state = 'off'; held = false
   },
 }
