@@ -586,3 +586,37 @@ fn two_posts_are_not_one_wall() {
         assert!(meets([of(-9..-5), of(5..9)].concat(), left, at(9.0, -6.0), deep), "{x}: two places on one post");
     }
 }
+
+/// Two piers struck at once by a car so light that neither takes enough to break stay whole. The same two with wall between
+/// them are one thing, take both blows and break.
+#[test]
+fn a_pier_is_not_broken_by_what_another_took() {
+    for speed in [38.0f32, 40.0, 42.0] {
+        let [apart, joined] = [false, true].map(|between| {
+            let walls = if between { slab(FACE..FACE + 4, 0..12, LINE - 9..LINE + 9, BRICK) } else { [slab(FACE..FACE + 4, 0..12, LINE - 9..LINE - 5, BRICK), slab(FACE..FACE + 4, 0..12, LINE + 5..LINE + 9, BRICK)].concat() };
+            let mut bodies = Bodies::new();
+            let (id, _) = stand(&mut bodies, "patrol", true);
+            assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(LIGHT), com: None, moments: None }));
+            bodies.ground.push(Edit::Runs(walls.clone()), false, None);
+            let high = spot(&bodies, id)[1];
+            let nose = { let b = the(&bodies, id); b.aabb().max[0] - b.pos[0] };
+            assert!(bodies.set_pose(id, [FACE as f32 - 0.2 - nose, high, LINE as f32], [0.0, 0.0, 0.0, 1.0], [speed, 0.0, 0.0], [0.0; 3]));
+            let (mut all, mut one) = (0.0f32, 0.0f32);
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                let at = the(&bodies, id).pos[2] - LINE as f32;
+                let on = |side: f32| bodies.touches.iter().filter(|t| bodies.list.get(t.a).is_some_and(|b| b.id == id) && t.b == NONE && t.n[0] < -0.8 && (t.ra[2] + at) * side > 0.0).map(|t| t.pushed).sum::<f32>();
+                let (a, b) = (on(1.0), on(-1.0));
+                (all, one) = (all.max(a + b), one.max(a.max(b)));
+            }
+            (gone(&mut bodies, &walls), all, one)
+        });
+        eprintln!("at {speed}: piers {apart:?}, a wall {joined:?} (cells gone, the most pushed in a step, and on one side)");
+        assert!(apart.2 < HARD && apart.1 > HARD, "at {speed}: neither pier takes enough by itself and both do, {apart:?}");
+        assert_eq!(apart.0, 0, "at {speed}: a pier broke by what the other took, {apart:?}");
+        assert!(joined.0 > 0, "at {speed}: one wall takes it all, {joined:?}");
+    }
+}
+/// What such a car weighs (kg).
+const LIGHT: f32 = 280.0;
