@@ -21,7 +21,8 @@ const LIES_LOW = 6
 /** With their hips higher than this over the ground they fall, or hang from an edge by their hands (cells), and wait for neither. */
 const HANGS = 14
 /** The room someone needs among cars to stand up (cells), and how far ahead a car that rolls is looked at (seconds). */
-const ROOM = 4, LOOKS_AHEAD = 2
+export const ROOM = 4
+const LOOKS_AHEAD = 2
 /** With nowhere clear of cars to stand, they get up where they are after this long (seconds). */
 const WAITS_MOST = 12
 /** How hard someone left lying on a car rolls off it (kg cells a second), and up with it (of that), and how long they lie there first (seconds). */

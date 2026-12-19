@@ -53,7 +53,7 @@ export interface CarEntryRuntimeDeps {
   readonly groundUnder: (x: number, y: number, z: number) => number
   readonly onDoorOpenSound?: (powertrain?: string) => void
   /** What a jump out of a moving car needs; without it nobody jumps. */
-  readonly bailout?: Omit<CarBailoutDeps, 'ground' | 'clear'>
+  readonly bailout?: Omit<CarBailoutDeps, 'ground' | 'clear' | 'carAt'>
 }
 
 export interface CarEntryRuntime {
@@ -79,7 +79,10 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const ctrl = createCarEntryController({ solidAt: stands })
 
   const clear = (at: readonly [number, number, number], lying = false): boolean => roomToStand(kind, at, lying)
-  const bail = deps.bailout ? createCarBailout({ ...deps.bailout, ground: groundUnder, clear }) : null
+  const bail = deps.bailout ? createCarBailout({
+    ...deps.bailout, ground: groundUnder, clear,
+    carAt: (x, y, z, radius, seconds) => getStreetLife()?.carAt(x, y, z, radius, seconds) ?? false,
+  }) : null
   /** Where the tumbling body was seen last (cells). */
   let fallenAt: readonly number[] = [0, 0, 0]
   /** They asked for this jump in a hurry: the key twice, or the car off the ground. */

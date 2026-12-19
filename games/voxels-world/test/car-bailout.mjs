@@ -21,7 +21,7 @@ const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 /** A car at `speed` cells/s along +x, and a core that answers with `answers` in turn (ids, 0 for no room). */
-const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined } = {}) => {
+const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, carAt = undefined } = {}) => {
   const is = { asks: [], adopted: [], forgot: 0, removed: [], hurt: [], pose: null, at: [100, 48, 200] }
   const thing = { id: 40, doorFL: 0, doorFR: 0 }
   const size = [46, 15, 20]
@@ -36,7 +36,7 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined } =
     poseFor: () => is.pose,
   }
   const bail = createCarBailout({
-    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground, ...(clear ? { clear } : {}),
+    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground, ...(clear ? { clear } : {}), ...(carAt ? { carAt } : {}),
     throwOut: async (b) => { is.asks.push(b); return answers.shift() ?? 0 },
     hurt: (hit) => is.hurt.push(hit),
   })
@@ -146,6 +146,20 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined } =
     assert.ok(Math.hypot(last[0] - want.at[0], last[2] - want.at[2]) < 1e-6 && !near(last), `and are let go where there is room (${Math.hypot(last[0] - want.at[0], last[2] - want.at[2]).toFixed(2)} cells from it)`)
   }
   ok('with no room where they lie they crawl out, and stand in the place that was looked at')
+}
+{
+  // A street car that stopped over them, 46 by 20 cells, its nose past where they lie. They got up through its bonnet and
+  // stood in it, and with W held could not walk off.
+  for (const [back, nose] of [[false, 4], [true, 4], [false, 12], [true, 12], [false, -2], [true, -2]]) {
+    const lay = [100, 34, 200], carAt = (x, _y, z, r) => Math.abs(x - (100 + nose - 23)) < 23 + r && Math.abs(z - 200) < 10 + r
+    const j = jumper([7], { carAt })
+    j.bail.start(j.thing, j.target); await j.ready(); j.bail.pose(false); j.bail.out()
+    for (let i = 0; i < 60; i++) { tick(); j.lie([...lay], { back }); if ('on' in j.bail.pose(false)) break }
+    let last = null
+    for (let i = 0; i < 60 * 12; i++) { tick(); const at = j.bail.pose(true); if (!at) break; if ('on' in at) last = at.at }
+    assert.ok(last && !carAt(...last, 3.9), `nose ${nose} cells past them, ${back ? 'on their back' : 'face down'}: they stand clear of it (${last})`)
+  }
+  ok('a car that has stopped over them is crawled out from under, and they stand beside it')
 }
 {
   // The ragdoll's last pose is told once more from where the rise stands, so nothing but its frame of reference changes.

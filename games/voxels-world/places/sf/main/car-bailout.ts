@@ -11,6 +11,7 @@ import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
 import { placeRise, riseAt, riseFrame, riseSeconds, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { ROOM } from './folk-rise.ts'
 
 type Vec = [number, number, number]
 
@@ -38,6 +39,8 @@ const BLOW_SECONDS = 0.1
 const UP_SPEED = 18, LIES_LOW = 6
 /** The longest anyone is left to tumble (seconds), whatever became of the ragdoll: one that lost a limb, or that the core let go, never says it is done. */
 const TUMBLE_MOST = 8
+/** How far ahead a car that rolls is looked at for a place to get up in (seconds): about as long as getting up takes. */
+const LOOKS_AHEAD = 1.2
 
 export interface CarBailoutDeps {
   readonly ragdolls: () => Pick<RagdollLiveController, 'adopt' | 'forget' | 'poseFor'> | null
@@ -48,7 +51,9 @@ export interface CarBailoutDeps {
   readonly middleOf: (thing: Thing) => readonly number[] | null
   /** The top of what is under a place, and whether someone has room to stand there (cells). */
   readonly ground: (x: number, y: number, z: number) => number
-  readonly clear?: (at: readonly [number, number, number]) => boolean
+  readonly clear?: (at: readonly [number, number, number], lying?: boolean) => boolean
+  /** Whether a car stands there or will have rolled there within so many seconds (`Street.carAt`). */
+  readonly carAt?: (x: number, y: number, z: number, radius: number, seconds: number) => boolean
   readonly hurt: (hit: PlayerDamage, at: { x: number; z: number }) => void
 }
 
@@ -103,6 +108,10 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     return u === 1
   }
   const shut = () => { shutting = door !== null }
+
+  /** Room to stand, in the world and among the street's cars. One that had stopped over them had them get up through its bonnet. */
+  const clear = (at: Vec, lying = false) =>
+    (deps.clear?.(at, lying) ?? true) && (lying || !deps.carAt?.(at[0], at[1], at[2], ROOM, LOOKS_AHEAD))
 
   /** Where they leave by, on `side`, from the car's middle of mass, and how they push off: the world's axes. */
   const launch = (): Bail | null => {
@@ -242,7 +251,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (!last) return null
       if (lies && !(wantsUp && slow && t - left > 0.5) && t - left <= TUMBLE_MOST) return last
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      rise = placeRise(last, deps.ground, deps.clear); rose = t; stands = false
+      rise = placeRise(last, deps.ground, clear); rose = t; stands = false
       letGo()
       return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },
