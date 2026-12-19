@@ -12,6 +12,7 @@ const tick = (s = 1 / 60) => { clock.step(s) }
 const seconds = () => clock.nowMs() / 1000
 const { createCarBailout, PLAYER_RAGDOLL, BAIL_LEAST_SPEED } = await import('../places/sf/main/car-bailout.ts')
 const { createCarEntryRuntime } = await import('../places/sf/main/car-entry-runtime.ts')
+const { computeCarEntryAnchors, doorOpenRad } = await import('../../../engine/page/car-entry.ts')
 const { PlayerHealth } = await import('../../../kits/combat/player-health.ts')
 const { RAGDOLL_MODE, poseToLimbTransforms } = await import('../../../engine/page/ragdoll-bridge.ts')
 const { placeRise, RISES, RISE_WALKS } = await import('../../../kits/characters/character-rise.ts')
@@ -60,6 +61,28 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined } =
   assert.ok(Math.abs(push[0]) < 1e-9 && push[1] > 0, 'the push is sideways and up: the car’s own speed is added in the core, not here')
   assert.ok(Math.abs(thing.doorFL) > 0.5 && !thing.doorFR, 'by the driver’s door, which is open')
   ok(`out by the driver's door ${(frames / 60).toFixed(2)} s after the key`)
+}
+{
+  // The core may answer before the door is wide open. It was shut from there: seen open 51 to 66 degrees, by the frame rate.
+  const peaks = []
+  for (const fps of [20, 60, 120]) for (const answers of [[7], [0, 7]]) {
+    const { is, thing, target, bail, lie } = jumper(answers), by = answers.length > 1 ? 'doorFR' : 'doorFL'
+    bail.start(thing, target)
+    let most = 0, was = 0, said = 'wait', jump = 0, frames = 0
+    for (; frames < 3 * fps; frames++) {
+      tick(1 / fps)
+      if (said === 'wait') { said = bail.step(); await flush(); if (is.adopted.length && !is.pose) lie([...is.at]); if (said === 'go') bail.out() }
+      bail.frame(1 / fps)
+      const now = Math.abs(thing[by])
+      most = Math.max(most, now); jump = Math.max(jump, Math.abs(now - was) * fps); was = now
+    }
+    assert.equal(said, 'go')
+    assert.ok(Math.abs(most - doorOpenRad(computeCarEntryAnchors(target.spec).door)) < 1e-6, `${fps} fps: wide open, not ${most.toFixed(3)} rad`)
+    assert.deepEqual([thing.doorFL, thing.doorFR], [0, 0], `${fps} fps: shut behind them`)
+    assert.ok(jump < 12, `${fps} fps: it swings, ${jump.toFixed(1)} rad/s at most`)
+    peaks.push(most)
+  }
+  ok(`their door swings wide open, ${(peaks[0] * 180 / Math.PI).toFixed(0)} degrees, before the wind shuts it: at 20, 60 and 120 fps, by either door`)
 }
 {
   // The runtime reads the body once from the seat, then they go. That one look began their time out there at zero: it was

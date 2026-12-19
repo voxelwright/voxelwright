@@ -944,7 +944,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     firstPersonWeapon = null
     const act = combat?.action(dt * rate) ?? null
     const f = me.feet
-    if (!f || !me.on || !!f.frame || !!alive.riding || !weaponPoseFn) {
+    // Getting in or out, the hands are the door's, and tumbling or getting up they hold nothing. Run unseen, the draw was
+    // over when the body stood clear, and the gun was in the hand from one frame to the next (#1405).
+    if (!f || !me.on || !!f.frame || !!alive.riding || !!me.carEntryPose || !!me.tumble || !weaponPoseFn) {
       weaponEquipTool = null
       weaponHeldFor = 0
       weaponAnimTracker.reset()
