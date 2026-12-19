@@ -326,13 +326,15 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
     const pageWasm = cs?.pageWasm ?? 0
     const moverWasm = cs?.moverWasm ?? 0
     const makerWasm = cs?.makerWasm ? cs.makerWasm.slice(0, 16) : []
-    let totalWasm = pageWasm + moverWasm
+    const pagedWasm = cs?.pagedWasm ?? 0
+    let totalWasm = pageWasm + moverWasm + pagedWasm
     for (let i = 0; i < makerWasm.length; i++) totalWasm += makerWasm[i]
     const g = cs?.gpu
     const memory: CrashMemory = {
       pageWasm,
       moverWasm,
       makerWasm,
+      ...(pagedWasm > 0 ? { pagedWasm } : {}),
       totalWasm,
       ...(mem ? { jsHeap: { used: mem.usedJSHeapSize, total: mem.totalJSHeapSize, limit: mem.jsHeapSizeLimit } } : {}),
       ...(g ? { gpu: { bufBytes: g.bufferBytes, texBytes: g.textureBytes, totalBytes: g.totalBytes, bufs: g.buffers, texs: g.textures, peakBytes: g.peakBytes } } : {}),
@@ -601,7 +603,7 @@ export function createRecoveryProbe(opts: RecoveryProbeOptions): RecoveryProbe {
       if (!crashStorage || !deps.crashState || pageClosed || pageHidden) return
       lastMemoryWatchMs = now
       const cs = deps.crashState()
-      let bytes = cs.pageWasm + cs.moverWasm + (cs.gpu?.totalBytes ?? 0)
+      let bytes = cs.pageWasm + cs.moverWasm + (cs.pagedWasm ?? 0) + (cs.gpu?.totalBytes ?? 0)
       for (let i = 0; i < cs.makerWasm.length; i++) bytes += cs.makerWasm[i]
       if (bytes - crumbMemoryBytes >= CRASH_MEMORY_JUMP_BYTES) {
         lastHeartbeatMs = now

@@ -257,6 +257,7 @@ export class MarchState {
   halfGbufBind1!: GPUBindGroup | null
   shadeBind1!: GPUBindGroup | null
   shadeBind1Refl!: [GPUBindGroup, GPUBindGroup] | null
+  boundGtaoView!: GPUTextureView
   boundGiView!: GPUTextureView
   boundRestirView!: GPUTextureView
   reflParamsRaw!: ArrayBuffer

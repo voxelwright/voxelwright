@@ -19,6 +19,8 @@ export interface HwUiMount {
   /** Draws the hardware over `target` from `scene`; does nothing (and restores the CSS) when it cannot. */
   submit(scene: HwSceneSource, target: GPUTextureView, targetSize: readonly [number, number], exposure: number): void
   deactivate(): void
+  /** Releases screen-sized GPU surfaces while keeping compiled pipelines alive (#2114). */
+  releaseScreenTargets?(): void
   stats(): HwUiStats & { reason: string; adapter: HwAdapterStats }
   destroy(): void
 }
@@ -104,6 +106,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     failed = true
     reason = 'failed'
     deactivate()
+    try { renderer.releaseScreenTargets() } catch { /* device already lost or closing */ }
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
   // Raised modals (`#realm-sky`, feedback, radial wheel) render via CSS hardware without creating a second
@@ -181,6 +184,9 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
         // Pop synchronously, before any other subsystem can record on this device.
         while (scopes-- > 0) void device.popErrorScope().then(onResult, fail)
       }
+    },
+    releaseScreenTargets() {
+      if (!lost) renderer.releaseScreenTargets()
     },
     stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats() }),
     destroy() {

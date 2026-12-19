@@ -300,7 +300,7 @@ ok('address overrides (?quality=, ?mode=, ?fps=max) and engineer rate (--bench) 
 })
 
 const stepsOf = (mask) => QUALITY_STEPS.filter((_, i) => mask & (1 << i))
-const leanSteps = ['sunTilesHalfShare', 'lightsBudget', 'rcasOff', 'coarseDetail']
+const leanSteps = ['sunTilesHalfShare', 'lightsBudget', 'gtaoOff', 'rcasOff', 'coarseDetail']
 ok('one profile drives pass settings and the exact shed mask for all tiers and custom overrides', () => {
   for (const tier of ['min', 'med', 'high', 'ultra']) for (const phone of [false, true]) {
     const p = qualityProfileFor(tier, undefined, { phone })
@@ -945,14 +945,14 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
           const e = sample()
           if (ctrl.scale < 1) assert.deepEqual(e.steps, leanSteps, config.budgetTier + ' shed every active step before lowering scale')
         }
-        assert.deepEqual(seen, [0, 1, 2, 3, 4])
+        assert.deepEqual(seen, [0, 1, 2, 3, 4, 5])
         assert.equal(ctrl.taaSharpness, 0)
         assert.equal(march.detail, 2.25)
         assert.ok(ctrl.graphics.upscaler.get().sharpness > 0, 'shedding preserves the saved preference')
         for (let i = 0; i < 10; i++) tick(7)
         assert.deepEqual(sample().steps, leanSteps, 'brief headroom does not undo cuts')
-        for (let i = 0; i < 1600; i++) { tick(7); sample() }
-        assert.deepEqual(seen, [0, 1, 2, 3, 4, 3, 2, 1, 0])
+        for (let i = 0; i < 1800; i++) { tick(7); sample() }
+        assert.deepEqual(seen, [0, 1, 2, 3, 4, 5, 4, 3, 2, 1, 0])
         assert.equal(ctrl.taaSharpness, initial.sharpness)
         assert.equal(march.detail, initial.marchDetail)
         assert.equal(ctrl.scale, 1)
@@ -969,7 +969,7 @@ await okAsync('createGraphicsSettings (#1598): upscaler presets keep governor ac
 
     ok('masked detail and RCAS never override address settings or count as recoverable work', () => {
       const { ctrl } = makeCtrl({ ...mobile, search: 'detail=1&taa_sharp=0.34' })
-      assert.deepEqual(stepsOf(pacing.governor.range.stepMask), leanSteps.slice(0, 2))
+      assert.deepEqual(stepsOf(pacing.governor.range.stepMask), leanSteps.slice(0, -2))
       for (let i = 0; i < 150; i++) ctrl.steer(16.67, 50, false, 4, false, 4)
       assert.equal(ctrl.taaSharpness, 0.34)
     })

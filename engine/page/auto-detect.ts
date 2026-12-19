@@ -734,7 +734,8 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
   const winTargetMs = Math.min(500, Math.max(100, Math.floor(c.catastrophicDwellMs * 0.6)))
   const winDts = new Float64Array(WIN_CAP)
   let winHead = 0, winCount = 0, winSumMs = 0
-  const clearWin = () => { winHead = 0; winCount = 0; winSumMs = 0 }
+  let partialGpuHits = 0
+  const clearWin = () => { winHead = 0; winCount = 0; winSumMs = 0; partialGpuHits = 0 }
   const pushWin = (dt: number) => {
     if (winCount === WIN_CAP) {
       winSumMs -= winDts[winHead]!
@@ -811,18 +812,24 @@ export function createAutoSettler(config: Partial<AutoSettlerConfig> = {}): Auto
       const cpuBound = s.workCpuMs > budget * c.cpuBoundShare && !gpuLonger
       const catastrophicCpuBound = cpuBound && (!!s.whole || s.workCpuMs > Math.max(winMeanMs, dt) * 0.5)
 
-      // Zero-stutter catastrophic overload fallback (#941, #1273): when sustained GPU overload exceeds >3x a 60 fps
-      // frame (>50 ms whole GPU) or <21 fps unclocked over the sliding throughput window, silently engage the 30 fps
-      // pacer lock without switching tiers or recompiling shaders.
+      // Zero-stutter catastrophic overload fallback (#941, #1273, #2114): when sustained GPU overload exceeds >3x a 60 fps
+      // frame (>50 ms whole GPU), <21 fps unclocked over the sliding throughput window, or <21 fps on a partial clock
+      // (Apple WebGPU `clocked && !whole`) corroborated by measured GPU time (>2x budget and >1.5x CPU work), silently
+      // engage the 30 fps pacer lock without switching tiers or recompiling shaders.
       const rescueBudget = Math.max(budget, 1000 / 60)
+      const partialGpuOver = s.clocked && !s.whole && !catastrophicCpuBound
+        && s.totalGpuMs > rescueBudget * 2.0 && s.totalGpuMs > s.workCpuMs * 1.5
+      partialGpuHits = partialGpuOver ? Math.min(partialGpuHits + 1, 16) : 0
+      const partialGpuCatastrophic = partialGpuHits >= 3
+        && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8
       const catastrophic = !catastrophicCpuBound && (s.whole
         ? s.totalGpuMs > rescueBudget * 3.0
-        : !s.clocked && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8)
+        : partialGpuCatastrophic || (!s.clocked && winSumMs >= winTargetMs && winMeanMs > rescueBudget * 2.8))
       const catastrophicNeed = s.whole
         ? c.catastrophicDwellMs
         : Math.max(100, c.catastrophicDwellMs - winTargetMs)
       if (catastrophic) {
-        catastrophicMs += dt
+        catastrophicMs += partialGpuCatastrophic ? Math.min(dt, 100) : dt
         if (catastrophicMs >= catastrophicNeed) {
           locked30 = true
           floorMs = 0

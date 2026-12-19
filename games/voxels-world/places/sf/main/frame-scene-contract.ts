@@ -294,6 +294,7 @@ export interface MutableMarchExtra {
   dynShadowActive: boolean
   clusterActive: boolean
   skipLocalLights: boolean
+  skipGtao: boolean
   froxelFogActive: boolean
   giActive: boolean
   giReset: boolean

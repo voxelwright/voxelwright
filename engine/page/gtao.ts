@@ -107,6 +107,8 @@ export interface GtaoStats {
 }
 
 export interface GtaoPass {
+  /** True when screen-sized GTAO textures are allocated and ready to dispatch (false after `releaseTargets()` until `resize()`). */
+  readonly ready: boolean
   /** Persistent denoised AO texture (`rgba16float`: `.r` = AO, `.g` = linear depth, `.ba` = view normal XY). */
   readonly texture: GPUTexture
   /** Default view of `texture`. */
@@ -117,6 +119,16 @@ export interface GtaoPass {
   readonly depthPyramid: GPUTexture
   /** Encodes the 3-stage GTAO compute pipeline and returns the denoised AO `GPUTextureView`. */
   dispatch(encoder: GPUCommandEncoder, options: GtaoDispatchOptions): GPUTextureView
+  /**
+   * Releases all screen-sized GTAO textures while keeping compiled compute pipelines, layouts, uniform buffer,
+   * and 1x1 dummy normal alive so orientation refits and background trims never recompile shaders (#2114).
+   */
+  releaseTargets(): void
+  /**
+   * Reallocates screen-sized GTAO textures in place for `maxSize`, reusing the existing compiled pipelines
+   * (zero shader/pipeline compilation, resets temporal history, #2114).
+   */
+  resize(maxSize: readonly [number, number]): void
   /** Reports active dimensions, half-res mode, dispatch count, and reallocation count. */
   stats(): GtaoStats
   /** Releases all GPU resources owned by this pass. */
@@ -791,15 +803,10 @@ const ceilDiv = (n: number, d: number) => Math.max(1, Math.ceil(n / d))
 
 /** Creates a persistent, zero-GC WebGPU compute GTAO pass allocated once at `maxSize`. When `options.halfRes` is true, AO textures allocate at half `maxSize` (saving 75% VRAM, #255). When `options.visInput` is true, reads Pass 1 `vis0`/`vis1` directly without `march-vis-depth` (#1182). */
 export async function createGtao(device: GPUDevice, maxSize: readonly [number, number], options?: { halfRes?: boolean; temporal?: boolean; visInput?: boolean; skipPrivateRaw?: boolean }): Promise<GtaoPass> {
-  const maxW = Math.max(16, Math.floor(maxSize[0]))
-  const maxH = Math.max(16, Math.floor(maxSize[1]))
   const halfAlloc = options?.halfRes === true
   const temporalAlloc = options?.temporal === true
   const visInput = options?.visInput === true
   const skipPrivateRaw = options?.skipPrivateRaw === true
-  const aoMaxW = halfAlloc ? Math.max(8, (maxW + 1) >> 1) : maxW
-  const aoMaxH = halfAlloc ? Math.max(8, (maxH + 1) >> 1) : maxH
-  const reportedMax: readonly [number, number] = [Math.max(1, Math.floor(maxSize[0])), Math.max(1, Math.floor(maxSize[1]))]
 
   const [prefilterModule, prefilter4Module, horizonModule, denoiseModule] = await Promise.all([
     shader(device, visInput ? 'gtao-prefilter-vis' : 'gtao-prefilter', prefilterCode(visInput)),
@@ -892,35 +899,6 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   const uf = new Float32Array(uniformBacking)
   const uu = new Uint32Array(uniformBacking)
 
-  const depthPyramid = device.createTexture({
-    label: 'gtao-depth-pyramid',
-    size: [maxW, maxH, 1],
-    mipLevelCount: MIP_COUNT,
-    format: 'r32float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
-  })
-  const depthPyrAllView = depthPyramid.createView({ baseMipLevel: 0, mipLevelCount: MIP_COUNT })
-  const depthMipViews: GPUTextureView[] = []
-  for (let m = 0; m < MIP_COUNT; m++) {
-    depthMipViews.push(depthPyramid.createView({ baseMipLevel: m, mipLevelCount: 1 }))
-  }
-
-  const rawTexture = device.createTexture({
-    label: 'gtao-raw-ao',
-    size: skipPrivateRaw ? [1, 1, 1] : [aoMaxW, aoMaxH, 1],
-    format: 'rgba16float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
-  })
-  const rawView = rawTexture.createView()
-
-  const denoisedTexture = device.createTexture({
-    label: 'gtao-denoised-ao',
-    size: [aoMaxW, aoMaxH, 1],
-    format: 'rgba16float',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
-  })
-  const denoisedView = denoisedTexture.createView()
-
   // 1x1 dummy normal bound when caller omits `normal`, keeping the explicit pipeline layout valid.
   const dummyNormal = device.createTexture({
     label: 'gtao-dummy-normal',
@@ -930,57 +908,30 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   })
   const dummyNormalView = dummyNormal.createView()
 
-  // Temporal history ping-pong (1x1 placeholders when temporal is off -> zero extra phone VRAM).
-  const histW = temporalAlloc ? aoMaxW : 1
-  const histH = temporalAlloc ? aoMaxH : 1
-  const histTextures: [GPUTexture, GPUTexture] = [
-    device.createTexture({
-      label: 'gtao-hist-0',
-      size: [histW, histH, 1],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    }),
-    device.createTexture({
-      label: 'gtao-hist-1',
-      size: [histW, histH, 1],
-      format: 'rgba16float',
-      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
-    }),
-  ]
-  const histViews: [GPUTextureView, GPUTextureView] = [histTextures[0].createView(), histTextures[1].createView()]
+  let maxW = 0
+  let maxH = 0
+  let reportedMax: [number, number] = [0, 0]
+  let targetsLive = false
+  let depthPyramid!: GPUTexture
+  let depthPyrAllView!: GPUTextureView
+  let depthMipViews: GPUTextureView[] = []
+  let rawTexture!: GPUTexture
+  let rawView!: GPUTextureView
+  let denoisedTexture!: GPUTexture
+  let denoisedView!: GPUTextureView
+  let histTextures!: [GPUTexture, GPUTexture]
+  let histViews!: [GPUTextureView, GPUTextureView]
+  let prefilter4BindGroup!: GPUBindGroup
+  let prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
+  let horizonCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; bg: GPUBindGroup }>()
+  let denoiseCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; pair: [GPUBindGroup, GPUBindGroup] }>()
+  let defaultHorizonRaw!: GPUTextureView
+  let defaultHorizonBg!: GPUBindGroup
 
-  const prefilter4BindGroup = device.createBindGroup({
-    label: 'gtao-prefilter4-bg',
-    layout: prefilter4Layout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-      { binding: 1, resource: depthMipViews[3] },
-      { binding: 2, resource: depthMipViews[4] },
-    ],
-  })
-
-  const defaultHorizonBindGroup = device.createBindGroup({
-    label: 'gtao-horizon-default-bg',
-    layout: horizonLayout,
-    entries: [
-      { binding: 0, resource: { buffer: uniformBuffer } },
-      { binding: 1, resource: depthPyrAllView },
-      { binding: 2, resource: dummyNormalView },
-      { binding: 3, resource: rawView },
-    ],
-  })
-
-  // WeakMap caches avoid recreating bind groups for persistent depth/normal views across frames/steer.
-  const prefilterCache = new WeakMap<GPUTextureView, GPUBindGroup>()
-  const horizonCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; bg: GPUBindGroup }>()
-  const denoiseCache = new WeakMap<GPUTextureView, { raw: GPUTextureView; pair: [GPUBindGroup, GPUBindGroup] }>()
-  let defaultHorizonRaw: GPUTextureView = rawView
-  let defaultHorizonBg: GPUBindGroup = defaultHorizonBindGroup
-
-  let lastRenderW = reportedMax[0]
-  let lastRenderH = reportedMax[1]
-  let lastAoW = reportedMax[0]
-  let lastAoH = reportedMax[1]
+  let lastRenderW = 0
+  let lastRenderH = 0
+  let lastAoW = 0
+  let lastAoH = 0
   let prevAoW = 0
   let prevAoH = 0
   let prevRenderW = 0
@@ -989,8 +940,120 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   let hasHist = false
   let lastHalfRes = false
   let dispatches = 0
-  const reallocs = 0
+  let reallocs = 0
   let destroyed = false
+
+  function freeTargets(): void {
+    if (!targetsLive) return
+    targetsLive = false
+    maxW = 0
+    maxH = 0
+    reportedMax = [0, 0]
+    hasHist = false
+    prevAoW = 0
+    prevAoH = 0
+    prevRenderW = 0
+    prevRenderH = 0
+    depthPyramid.destroy()
+    rawTexture.destroy()
+    denoisedTexture.destroy()
+    histTextures[0].destroy()
+    histTextures[1].destroy()
+    depthMipViews = []
+    prefilterCache = new WeakMap()
+    horizonCache = new WeakMap()
+    denoiseCache = new WeakMap()
+  }
+
+  function allocateTargets(nextSize: readonly [number, number]): void {
+    freeTargets()
+    maxW = Math.max(16, Math.floor(nextSize[0]))
+    maxH = Math.max(16, Math.floor(nextSize[1]))
+    const aoMaxW = halfAlloc ? Math.max(8, (maxW + 1) >> 1) : maxW
+    const aoMaxH = halfAlloc ? Math.max(8, (maxH + 1) >> 1) : maxH
+    reportedMax = [Math.max(1, Math.floor(nextSize[0])), Math.max(1, Math.floor(nextSize[1]))]
+
+    depthPyramid = device.createTexture({
+      label: 'gtao-depth-pyramid',
+      size: [maxW, maxH, 1],
+      mipLevelCount: MIP_COUNT,
+      format: 'r32float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    depthPyrAllView = depthPyramid.createView({ baseMipLevel: 0, mipLevelCount: MIP_COUNT })
+    depthMipViews = []
+    for (let m = 0; m < MIP_COUNT; m++) {
+      depthMipViews.push(depthPyramid.createView({ baseMipLevel: m, mipLevelCount: 1 }))
+    }
+
+    rawTexture = device.createTexture({
+      label: 'gtao-raw-ao',
+      size: skipPrivateRaw ? [1, 1, 1] : [aoMaxW, aoMaxH, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    rawView = rawTexture.createView()
+
+    denoisedTexture = device.createTexture({
+      label: 'gtao-denoised-ao',
+      size: [aoMaxW, aoMaxH, 1],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING | GPUTextureUsage.COPY_SRC,
+    })
+    denoisedView = denoisedTexture.createView()
+
+    // Temporal history ping-pong (1x1 placeholders when temporal is off -> zero extra phone VRAM).
+    const histW = temporalAlloc ? aoMaxW : 1
+    const histH = temporalAlloc ? aoMaxH : 1
+    histTextures = [
+      device.createTexture({
+        label: 'gtao-hist-0',
+        size: [histW, histH, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      }),
+      device.createTexture({
+        label: 'gtao-hist-1',
+        size: [histW, histH, 1],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      }),
+    ]
+    histViews = [histTextures[0].createView(), histTextures[1].createView()]
+
+    prefilter4BindGroup = device.createBindGroup({
+      label: 'gtao-prefilter4-bg',
+      layout: prefilter4Layout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: depthMipViews[3] },
+        { binding: 2, resource: depthMipViews[4] },
+      ],
+    })
+
+    defaultHorizonRaw = rawView
+    defaultHorizonBg = device.createBindGroup({
+      label: 'gtao-horizon-default-bg',
+      layout: horizonLayout,
+      entries: [
+        { binding: 0, resource: { buffer: uniformBuffer } },
+        { binding: 1, resource: depthPyrAllView },
+        { binding: 2, resource: dummyNormalView },
+        { binding: 3, resource: rawView },
+      ],
+    })
+
+    prefilterCache = new WeakMap()
+    horizonCache = new WeakMap()
+    denoiseCache = new WeakMap()
+    lastRenderW = reportedMax[0]
+    lastRenderH = reportedMax[1]
+    lastAoW = reportedMax[0]
+    lastAoH = reportedMax[1]
+    targetsLive = true
+  }
+
+  allocateTargets(maxSize)
 
   function getPrefilterBindGroup(depthView: GPUTextureView): GPUBindGroup {
     let bg = prefilterCache.get(depthView)
@@ -1069,13 +1132,15 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
   }
 
   return {
-    texture: denoisedTexture,
-    view: denoisedView,
-    rawTexture,
-    depthPyramid,
+    get ready() { return !destroyed && targetsLive },
+    get texture() { return denoisedTexture },
+    get view() { return denoisedView },
+    get rawTexture() { return rawTexture },
+    get depthPyramid() { return depthPyramid },
 
     dispatch(encoder: GPUCommandEncoder, options: GtaoDispatchOptions): GPUTextureView {
       if (destroyed) throw new Error('gtao: dispatch called after destroy()')
+      if (!targetsLive) throw new Error('gtao: dispatch called while targets are released; call resize() first')
       const allocW = Math.max(1, Math.min(maxW, Math.floor(options.allocSize[0])))
       const allocH = Math.max(1, Math.min(maxH, Math.floor(options.allocSize[1])))
       const renderW = Math.max(1, Math.min(allocW, Math.floor(options.renderSize[0])))
@@ -1208,6 +1273,17 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
       return denoisedView
     },
 
+    releaseTargets(): void {
+      if (destroyed) return
+      freeTargets()
+    },
+
+    resize(nextSize: readonly [number, number]): void {
+      if (destroyed) throw new Error('gtao: resize called after destroy()')
+      allocateTargets(nextSize)
+      reallocs++
+    },
+
     stats(): GtaoStats {
       return {
         maxSize: reportedMax,
@@ -1224,12 +1300,8 @@ export async function createGtao(device: GPUDevice, maxSize: readonly [number, n
     destroy(): void {
       if (destroyed) return
       destroyed = true
+      freeTargets()
       uniformBuffer.destroy()
-      depthPyramid.destroy()
-      rawTexture.destroy()
-      denoisedTexture.destroy()
-      histTextures[0].destroy()
-      histTextures[1].destroy()
       dummyNormal.destroy()
     },
   }

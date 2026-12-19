@@ -110,6 +110,8 @@ export interface HwUiRenderer {
   prewarm(): Promise<void>
   /** Records the UI into `encoder`, over `target`; returns whether anything was drawn. */
   encode(encoder: GPUCommandEncoder, scene: HwSceneSource, target: GPUTextureView | (() => GPUTextureView), targetSize: readonly [number, number], frame: HwUiFrame): boolean
+  /** Releases screen-sized mip-chain pyramid, guide, and retained surfaces before an orientation refit or background trim (#2114). */
+  releaseScreenTargets(): void
   stats(): HwUiStats
   destroy(): void
 }
@@ -884,6 +886,7 @@ export async function createHwUiRenderer(device: GPUDevice, options: HwUiOptions
       encodeMs = performance.now() - began
       return true
     },
+    releaseScreenTargets: releaseSurfaces,
     stats: () => ({
       primitives: count,
       dropped,

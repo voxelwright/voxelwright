@@ -13,6 +13,8 @@ import assert from 'node:assert/strict'
 import { REFIT_UNION_RATIO, RESIZE_SETTLE_MS, fittedAllocationSize, growScaleFor, planTargetFit } from '../page/target-fit.ts'
 import { BUDGETS } from '../page/bay.ts'
 import { NOTABLE_CRASH_EVENTS } from '../page/recorder/recovery-probe.ts'
+import { createGtao } from '../page/gtao.ts'
+import { ensureGtaoSize, releaseGtaoTargets } from '../page/march/resources.ts'
 
 const ALLOC_SCALE = BUDGETS.phone.maxRenderScale // what graphics-settings.ts allocates for (`allocScale`)
 
@@ -166,4 +168,199 @@ for (const scale of [1, 0.9, 0.95, 1]) {
   assert.equal(planTargetFit({ ...down, alloc: down.cap, draw, cap: draw }).grow, null)
 }
 
-console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px)`)
+// Rotation screen-target release & refit must free GTAO textures and resize in place with ZERO shader/pipeline recompiles (#2114).
+{
+  const prevGlobals = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+  }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    let shaderModules = 0
+    let computePipelines = 0
+    let texturesCreated = 0
+    let texturesDestroyed = 0
+    let lastUniformF32 = null
+    const destroyedViews = new WeakSet()
+    const checkBindGroupLive = (bg, where) => {
+      for (const entry of bg?.entries ?? []) {
+        if (entry?.resource && typeof entry.resource === 'object' && destroyedViews.has(entry.resource)) {
+          throw new Error(`${where} referenced destroyed texture view (${entry.resource.label})`)
+        }
+      }
+    }
+    const stubDevice = {
+      createShaderModule() {
+        shaderModules++
+        return { getCompilationInfo: async () => ({ messages: [] }) }
+      },
+      createBindGroupLayout(d) { return { label: d?.label } },
+      createPipelineLayout(d) { return { label: d?.label } },
+      async createComputePipelineAsync(d) { computePipelines++; return { label: d?.label } },
+      createBuffer(d) { return { label: d?.label, destroy() {} } },
+      createTexture(d) {
+        texturesCreated++
+        let destroyed = false
+        const views = []
+        return {
+          label: d?.label,
+          size: d?.size,
+          createView(v) {
+            const view = { label: d?.label, view: v ?? null }
+            views.push(view)
+            if (destroyed) destroyedViews.add(view)
+            return view
+          },
+          destroy() {
+            if (!destroyed) {
+              destroyed = true
+              texturesDestroyed++
+              for (const view of views) destroyedViews.add(view)
+            }
+          },
+        }
+      },
+      createBindGroup(d) {
+        const bg = { label: d?.label, entries: d?.entries }
+        checkBindGroupLive(bg, `createBindGroup(${d?.label})`)
+        return bg
+      },
+      queue: {
+        writeBuffer(_buf, _off, data) {
+          if (ArrayBuffer.isView(data)) {
+            lastUniformF32 = new Float32Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength))
+          }
+        },
+        onSubmittedWorkDone: async () => {},
+      },
+    }
+    const makeEncoder = () => {
+      let passes = 0
+      return {
+        get passes() { return passes },
+        beginComputePass() {
+          passes++
+          return {
+            setPipeline() {},
+            setBindGroup(_i, bg) { checkBindGroupLive(bg, 'setBindGroup') },
+            dispatchWorkgroups() {},
+            end() {},
+          }
+        },
+      }
+    }
+    const gtao = await createGtao(stubDevice, [1652, 756], { halfRes: true, temporal: false, visInput: true, skipPrivateRaw: true })
+    assert.equal(shaderModules, 4, 'initial createGtao compiles 4 vis-input shaders')
+    assert.equal(computePipelines, 4, 'initial createGtao compiles 4 vis-input compute pipelines')
+    assert.equal(gtao.ready, true)
+    const initCreated = texturesCreated // 1 dummy normal + 5 screen targets (depthPyramid, raw, denoised, hist0, hist1)
+    assert.equal(initCreated, 6)
+
+    const vis0View = { label: 'vis0' }
+    const vis1View = { label: 'vis1' }
+    const dispatchOnce = (pass, w, h, extra = {}) => {
+      const enc = makeEncoder()
+      const out = pass.dispatch(enc, {
+        vis0: vis0View,
+        vis1: vis1View,
+        renderSize: [w, h],
+        allocSize: [w, h],
+        projParams: { tanHalfFovY: 0.55 },
+        halfRes: true,
+        ...extra,
+      })
+      assert.equal(enc.passes, 4, 'GTAO encodes all 4 compute passes with live views')
+      assert.equal(destroyedViews.has(out), false, 'returned denoised view is live')
+      return out
+    }
+
+    const fallbackView = { label: 'gtao-fallback' }
+    const stubState = {
+      device: stubDevice,
+      marchDestroyed: false,
+      gtaoWanted: true,
+      hasCompute: true,
+      behind: false,
+      gtaoGrowing: null,
+      gtaoFailed: false,
+      gtaoGen: 0,
+      gtaoPass: gtao,
+      gtaoMax: [1652, 756],
+      gtaoFallbackView: fallbackView,
+      lastGtaoRan: true,
+      boundGtaoView: gtao.view,
+      boundGiView: { label: 'gi-zero' },
+      boundRestirView: { label: 'restir-zero' },
+      halfGeomView: null,
+      zeroHalfView: { label: 'zero-half' },
+      reflFallbackView: { label: 'refl-fallback' },
+      reflHistView: null,
+      vis0View,
+      vis1View,
+      shadeExtra: { label: 'shade-extra' },
+      shadeLayout1: { label: 'shade-layout1' },
+      shadeBind1: null,
+      shadeBind1Refl: null,
+      taaMetaOn: false,
+    }
+
+    // Dispatch before rotation
+    dispatchOnce(gtao, 1652, 756)
+
+    // Landscape -> portrait rotation release + resize + dispatch
+    releaseGtaoTargets(stubState)
+    assert.equal(stubState.gtaoPass, gtao, 'releaseGtaoTargets preserves the compiled GtaoPass instance')
+    assert.equal(stubState.lastGtaoRan, false, 'releaseGtaoTargets clears lastGtaoRan so resume resets history')
+    assert.equal(gtao.ready, false, 'screen targets are released while draining')
+    assert.equal(stubState.boundGtaoView, fallbackView, 'shadeBind1 falls back to 1.0 AO view before textures are destroyed')
+    assert.equal(texturesDestroyed, 5, 'all 5 screen-sized GTAO textures destroyed before drain')
+    checkBindGroupLive(stubState.shadeBind1, 'shadeBind1 after releaseGtaoTargets')
+
+    ensureGtaoSize(stubState, 880, 1528)
+    assert.equal(stubState.gtaoPass, gtao, 'ensureGtaoSize reuses existing GtaoPass synchronously')
+    assert.equal(gtao.ready, true)
+    assert.deepEqual(stubState.gtaoMax, [880, 1528])
+    assert.equal(stubState.boundGtaoView, gtao.view)
+    checkBindGroupLive(stubState.shadeBind1, 'shadeBind1 after portrait resize')
+    dispatchOnce(gtao, 880, 1528)
+
+    // Portrait -> landscape rotation back + dispatch
+    releaseGtaoTargets(stubState)
+    assert.equal(texturesDestroyed, 10)
+    ensureGtaoSize(stubState, 1652, 756)
+    assert.equal(gtao.ready, true)
+    assert.deepEqual(stubState.gtaoMax, [1652, 756])
+    checkBindGroupLive(stubState.shadeBind1, 'shadeBind1 after landscape resize')
+    dispatchOnce(gtao, 1652, 756)
+    assert.equal(gtao.stats().dispatches, 3)
+    assert.equal(gtao.stats().reallocs, 2)
+    assert.equal(shaderModules, 4, 'zero shader recompiles across landscape <-> portrait rotations')
+    assert.equal(computePipelines, 4, 'zero compute pipeline recompiles across landscape <-> portrait rotations')
+
+    gtao.destroy()
+    assert.equal(texturesDestroyed, texturesCreated, 'destroy frees remaining textures including dummy normal')
+
+    // Temporal GTAO resume after skip must clear temporalValid when reset=true (!lastGtaoRan, #2114).
+    const temporalGtao = await createGtao(stubDevice, [640, 360], { halfRes: true, temporal: true, visInput: true, skipPrivateRaw: true })
+    const pvp = new Float32Array(16)
+    dispatchOnce(temporalGtao, 640, 360, { prevViewProj: pvp, reset: false })
+    assert.equal(lastUniformF32[55], 0, 'first frame has no prior temporal history')
+    dispatchOnce(temporalGtao, 640, 360, { prevViewProj: pvp, reset: false })
+    assert.equal(lastUniformF32[55], 1, 'consecutive frame enables temporal reprojection')
+    // Simulate a skipped frame (`gtaoOff` shed) -> first resumed dispatch passes reset: true (`!st.lastGtaoRan`).
+    dispatchOnce(temporalGtao, 640, 360, { prevViewProj: pvp, reset: true })
+    assert.equal(lastUniformF32[55], 0, 'resumed frame after skip resets temporal history instead of reprojecting stale AO')
+    temporalGtao.destroy()
+    assert.equal(texturesDestroyed, texturesCreated, 'temporal GTAO destroy frees all textures')
+  } finally {
+    for (const [k, v] of Object.entries(prevGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+  }
+}
+
+console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px; GTAO rotation 0 recompiles)`)

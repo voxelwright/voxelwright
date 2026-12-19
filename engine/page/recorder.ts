@@ -366,6 +366,8 @@ export interface CrashMemory {
   moverWasm: number
   /** Sector maker workers' `WebAssembly.Memory.buffer.byteLength`. */
   makerWasm: number[]
+  /** Paged brick worker `WebAssembly.Memory.buffer.byteLength` (#2114). */
+  pagedWasm?: number
   /** Sum of reported WASM linear memory bytes across page and workers. */
   totalWasm: number
   /** Chromium `performance.memory` snapshot where available. */
@@ -651,6 +653,7 @@ export interface RecorderDeps {
     pageWasm: number
     moverWasm: number
     makerWasm: number[]
+    pagedWasm?: number
     gpu?: {
       bufferBytes: number
       textureBytes: number

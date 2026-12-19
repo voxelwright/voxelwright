@@ -21,6 +21,7 @@ import { createAppHsm } from '../runtime/app-hsm.ts'
 import { coreBuildOf, largestFunction, loadCoreBuild, readStamp, stampCore } from '../page/core-meta.ts'
 import { CRASH_STORAGE_KEY, createRecorder } from '../page/recorder.ts'
 import { createHudProbe } from '../page/recorder/hud-probe.ts'
+import { createMemoryProbe } from '../page/recorder/memory-probe.ts'
 import { createPedestrianProbe } from '../page/recorder/pedestrian-probe.ts'
 import { createRecoveryProbe } from '../page/recorder/recovery-probe.ts'
 import { createRuntimeProbe } from '../page/recorder/runtime-probe.ts'
@@ -1143,6 +1144,50 @@ test('a boot-recovery report waits for the core it names (#1924)', async t => {
   rec.dispose()
   assert.equal(posted[0]?.reason, 'unclean_exit')
   assert.deepEqual(posted[0].meta.coreBuild, build)
+})
+
+test('crash breadcrumb and memory probe include pagedWasm in totalWasm and native memory (#2114)', () => {
+  const storage = createMemStorage()
+  const pagedWasm = 96 << 20
+  const pageWasm = 55 << 20
+  const moverWasm = 78 << 20
+  const makerWasm = [59 << 20, 59 << 20]
+  const gpuBytes = 500 << 20
+  const crashState = () => ({
+    settingsOpen: false,
+    feedbackOpen: false,
+    debris: 0,
+    smokeGrids: 0,
+    smokeCells: 0,
+    pageWasm,
+    moverWasm,
+    makerWasm,
+    pagedWasm,
+    gpu: { bufferBytes: 250 << 20, textureBytes: 250 << 20, totalBytes: gpuBytes, buffers: 100, textures: 50, peakBytes: gpuBytes },
+  })
+  const env = makeDeps({ storage, crashState })
+  const rec = createRecorder(env.deps)
+  rec.event('targets_grown', { from: [1652, 756], to: [880, 1528], refit: true })
+  const raw = storage.getItem(CRASH_STORAGE_KEY)
+  assert.ok(raw, 'breadcrumb written on targets_grown')
+  const crumb = JSON.parse(raw)
+  const expectedWasm = pageWasm + moverWasm + makerWasm[0] + makerWasm[1] + pagedWasm
+  assert.equal(crumb.memory.pagedWasm, pagedWasm)
+  assert.equal(crumb.memory.totalWasm, expectedWasm)
+  rec.dispose()
+
+  const anomalies = []
+  const memProbe = createMemoryProbe({
+    crashState,
+    memoryBudgetBytes: 900 << 20,
+    playerCell: () => [0, 0, 0],
+    pushAnomaly: (kind, severity, summary, detail) => anomalies.push({ kind, severity, summary, detail }),
+  })
+  assert.equal(memProbe.readNativeBytes(), expectedWasm + gpuBytes)
+  memProbe.checkPeriodic(1000)
+  assert.equal(anomalies.length, 1, 'pagedWasm pushes combined memory past 85% budget threshold')
+  assert.equal(anomalies[0].kind, 'memory_pressure')
+  assert.equal(anomalies[0].detail.reason, 'wasm_gpu_budget')
 })
 
 const BUILT = new URL('../page/core.wasm', import.meta.url)

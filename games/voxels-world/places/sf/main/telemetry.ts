@@ -323,6 +323,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
           pageWasm: core.memory.buffer.byteLength,
           moverWasm: m.wasmBytes,
           makerWasm: world.workerHealth().wasmBytes,
+          pagedWasm: world.pagedHealth()?.workerBytes ?? 0,
           gpu: {
             bufferBytes: g.bufferBytes,
             textureBytes: g.textureBytes,

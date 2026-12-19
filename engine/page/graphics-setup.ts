@@ -33,6 +33,7 @@ export function profileStepMask(profile: QualityProfile, sharpen = profile.taaSh
     lightsBudget: !profile.fastShade,
     restirOff: profile.restir,
     giOff: profile.gi,
+    gtaoOff: profile.gtao,
     rcasOff: sharpen,
     coarseDetail: detail,
   }
