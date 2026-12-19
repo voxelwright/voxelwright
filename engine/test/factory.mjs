@@ -68,7 +68,7 @@ assert.equal(localMeshNode.params.blenderThreads, 4)
 assert.ok(carLocal.nodes.every((n) => n.provider !== 'fal'), 'car-local has zero fal fallback')
 const localAsmArgs = carLocal.nodes.find((n) => n.id === 'assemble').args
 assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'fast', 'car-local assemble uses --reduce fast')
-assert.ok(!localAsmArgs.includes('--rear-hardware'), 'car-local assemble keeps --rear-hardware opt-in/default-off (#1970)')
+assert.ok(localAsmArgs.includes('--rear-hardware'), 'car-local assemble passes --rear-hardware by default (#2095)')
 assert.ok(!car.nodes.find((n) => n.id === 'assemble').args.includes('--rear-hardware'), 'hosted car assemble keeps --rear-hardware off')
 assert.ok(carLocal.nodes.find((n) => n.id === 'fair').args.includes('--unified'), 'car-local fair uses --unified')
 assert.ok(car.nodes.find((n) => n.id === 'fair').args.includes('--continuous'), 'hosted car fair keeps --continuous')
