@@ -3,6 +3,7 @@ import { canopyHits } from '../../../../../engine/page/edit-reactions.ts'
 // Shooting/ballistics, ragdoll knockback/limp slots, Small Magic (`startPillars`), cleave (`cleft`, `cut`),
 // weapon pose sync (`syncWeapon`), lazy combat/spells loader, `stepShooter`, `stepSpells`, `drawSpells`,
 // `stepFight`, and `shooterApi` extracted from `engine/page/main.ts` (#166, #226, #859, #863, #865).
+import { PLAYER_RAGDOLL } from './car-bailout.ts'
 import { createFolkKnockback, KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST } from './combat-knockback.ts'
 export { KO_RETIRE_DIST, LIMP_LONGEST, LIMP_MOST }
 import { createCombatOpticsFeed } from './combat-optics-feed.ts'
@@ -686,7 +687,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     clear: (at, lying) => roomToStand((x, y, z) => core.world_kind(x, y, z), at, lying),
     carAt: (x, y, z, radius, seconds) => getStreetLife()?.carAt(x, y, z, radius, seconds) ?? false,
   })
-  const { localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk } = createFolkKnockback({
+  const { sweepRagdolls, localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk } = createFolkKnockback({
     deps, limp, folkRise, ragdolls: () => ragdolls, limbs, markShot, emitGunshotShock,
   })
 
@@ -1403,6 +1404,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     simClock.setRate('spell', rate)
     syncPaceChannels()
     if (lastBlast) { lastBlast.t += dt; if (lastBlast.t > 0.7) lastBlast = null }
+    sweepRagdolls(PLAYER_RAGDOLL)
     if (limp.size) {
       folkRise.step()
       const simStep = dt * simClock.unpausedRate
