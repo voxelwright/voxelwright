@@ -122,6 +122,11 @@ const AIM_S = 2
 const WAKE_S = 6
 /** A pack car that has not gone this far along the route (cells) in COP_STUCK_S while the K3 goes is taken off and made again. */
 const COP_STUCK_CELLS = 60, COP_STUCK_S = 4
+/**
+ * On the opening's ramp, one this far behind the car (metres) for this long (seconds) is taken off and made again behind it too. The
+ * ramp's bends can hold both cruisers to a crawl, which is not stuck, and the press at its foot needs one within 40 m (pressure.ts).
+ */
+const COP_LEFT_M = 45, COP_LEFT_S = 1.5
 /** The core's pilot holds a pack car's front axle this far less than its gap behind the K3's middle (cells): its own middle is then at the gap. */
 const AXLE = 15
 /** The street's own traffic is held off the roadblock's approach for this far before it (metres). */
@@ -172,9 +177,10 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastW
  * core's pilot drives it from then, held at its gap behind the K3), when that was asked, the lane offset its pilot
  * holds, whether its pilot is on the route's line (else a line into the city), its route fix and progress, whether
  * it follows the K3 into the city and when it was last aimed. `owed`: how far back on the way driven (metres) it is
- * still to be made, 0 once it has had a body: one wrecked downtown after that stays wrecked.
+ * still to be made, 0 once it has had a body: one wrecked downtown after that stays wrecked. `close`: when it was last not
+ * left behind on the ramp.
  */
-interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; owed: number; told?: { role: string; off: number; speed: number; gap: number } }
+interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; close: number; follows: boolean; aimed: number; owed: number; told?: { role: string; off: number; speed: number; gap: number } }
 let pack: Cop[] = []
 /** The opening's cruisers after the escape that the player can still see: each stands, and is put away once out of view. */
 let leaving: number[] = []
@@ -283,7 +289,7 @@ function dropCop(street: IntroStreet | null, c: Cop): void {
 function clearPack(street: IntroStreet | null): void {
   for (const c of pack) dropCop(street, c)
   for (const id of leaving.splice(0)) street?.remove(id)
-  pack = (o?.opening ? [{ gap: 14, lane: -1 }, { gap: 17, lane: 1 }] : PACK).map((p) => ({ id: -1, thing: null, asked: 0, offset: 0, onRoute: true, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, went: { s: 0, at: 0 }, follows: false, aimed: -Infinity, owed: 0 }))
+  pack = (o?.opening ? [{ gap: 14, lane: -1 }, { gap: 17, lane: 1 }] : PACK).map((p) => ({ id: -1, thing: null, asked: 0, offset: 0, onRoute: true, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, went: { s: 0, at: 0 }, close: 0, follows: false, aimed: -Infinity, owed: 0 }))
 }
 
 /** Puts the K3 at `sCells` in its lane, facing the route's way, moving at `speed` (cells a second). */
@@ -572,6 +578,9 @@ function hunt(street: IntroStreet, init: IntroInit, c: Cop, w: { at: readonly nu
     c.onRoute = true; c.aimed = clock
     if (c.fix.s - c.went.s > COP_STUCK_CELLS || k3Speed < 50 || order.role !== 'tail') c.went = { s: c.fix.s, at: clock }
     else if (clock - c.went.at > COP_STUCK_S) { log('police stuck', `${c.gap} m`); dropCop(street, c); return }
+    const far = fix.s - c.fix.s
+    if (order.role !== 'tail' || fix.s < FORK_M * M || far < COP_LEFT_M * M) c.close = clock
+    else if (clock - c.close > COP_LEFT_S) { log('police left behind', `${Math.round(far / M)} m`); dropCop(street, c); return }
   }
   const at = route.spot(c.fix.s, c.fix.i), half = (road.lanes * LANE) / 2 - 10
   const beside = Math.max(-half, Math.min(half, fix.right + order.aside))

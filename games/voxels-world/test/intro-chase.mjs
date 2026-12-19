@@ -7,6 +7,7 @@ import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
 import { BayRun, PINNED_S, STALLED_S } from '../places/sf/intro/act-zero.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { attentive, passive, playIntro } from './intro-sim.mjs'
+import { longestWait } from './lib/longest-wait.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../places/sf/intro/chase.ts'
 
@@ -242,6 +243,21 @@ for (const lanes of [3, 4, 5]) {
     check(clear && clear.t > backAt + 8, `and the escape still comes without the missing one (${(clear?.t - backAt).toFixed(1)} s after the retry)`)
   }
 
+  // Run 40: the ramp's bends held both cruisers to a crawl. They were never stuck, so nobody came back to press at its foot, and
+  // the way from the last bend to Fremont was 13 s of driving with nothing to answer.
+  {
+    const held = new Set()
+    let furthest = 0
+    const r = await playIntro({
+      driver: attentive(), until: end('downtown', 'retry'), most: 110,
+      drag: (c, s) => { const m = s.car.s / 10; if (m > 3400 && m < 3460) held.add(c.id); return held.has(c.id) ? 80 : Infinity },
+    })
+    const w = longestWait(r.events), foot = r.events.find((e) => e.kind === 'flank' && e.s > 3800), bend = r.events.filter((e) => e.kind === 'bend').at(-1), left = r.events.filter((e) => e.kind === 'police left behind')
+    for (const e of left) furthest = Math.max(furthest, parseFloat(e.note))
+    check(held.size >= 2 && !r.events.some((e) => e.kind === 'police stuck') && foot && bend && w.wait <= 10, `two cruisers held to 8 m/s on the ramp, and one still presses at its foot (${held.size} held, ${left.length} made again from ${furthest} m back at most, ${foot ? `pressed ${(foot.t - bend.t).toFixed(1)} s after the last bend` : 'no press'}, ${w.wait.toFixed(1)} s at most with nothing to answer)`)
+    const near = await playIntro({ driver: attentive(), until: end('downtown', 'retry'), most: 110 })
+    check(!near.events.some((e) => e.kind === 'police left behind'), 'one that keeps up is left where it is')
+  }
   // Away from them, nobody drives on blind into the street the player comes out on: run 39 found it locked by one that had.
   for (const [seenFor, name] of [[0, 'none in view'], [5, 'in view for 5 s more']]) {
     let out = Infinity, had = [], fastest = 0, left = null

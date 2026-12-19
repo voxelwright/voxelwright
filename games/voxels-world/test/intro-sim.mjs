@@ -30,9 +30,10 @@ const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673
  * what a player can see: the prompt, the car's own place and speed, and the cruisers. `hidden(car)` is when the town's
  * walls are between the car and the police. Ends at `until(sim)` or after `most` seconds. `refuse(sim)` is when the street
  * has no room for another police car, and `mend` how many seconds the solver takes to tell the page a car is whole again.
+ * `drag(cruiser, sim)` is the most a police car can go just now (cells a second), as when a bend holds it up.
  * `sim.wreck(m, right)` leaves a struck car on the route: it stands there, for the player and the police, until the street is restaged.
  */
-export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, mend = 0, most = 150, opening = {}, seconds = DT } = {}) {
+export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, drag = () => Infinity, mend = 0, most = 150, opening = {}, seconds = DT } = {}) {
   const route = downtownRoute(), things = new Map(), removed = [], wrecks = []
   const way = new Route({ points: [...route.line, ...TOWN.slice(1).flat()], spans: [0, 5, 2] })
   let ids = 1, t = 0, prompt = ['', ''], boost = false
@@ -104,6 +105,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
         let want = p.speed
         if (p.follow) { const k = { near: 0, way: p.way }, lead = spotOn(k, car.x, car.z), e = lead.s - p.follow.gap - (on.s + 15); want = Math.max(0, Math.min(p.speed, p.follow.lead.v + Math.max(-200, Math.min(250, 1.2 * e)))) }
         if (on.s > p.way.length - 10) want = 0
+        want = Math.min(want, drag(c, sim))
         if (wrecks.some((k) => k.s > on.s && k.s - on.s < LONG + 40 && Math.abs(k.right - on.right) < WIDE)) want = c.v = 0
         c.v += Math.max(-BRAKE * seconds, Math.min(PULL * seconds, want - c.v))
         const r = on.right + Math.max(-SHIFT * seconds, Math.min(SHIFT * seconds, p.offset - on.right)), q = p.way.spot(on.s + c.v * seconds, p.near)
