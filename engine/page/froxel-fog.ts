@@ -674,8 +674,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095).
       // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
       let nightScale = clamp(nightVolWeight, 0.0, 1.0);
-      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (4.5 + 7.5 * nightVolWeight) + rainMist * (1.80 + 3.20 * nightVolWeight));
-      let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.50 + 0.90 * nightVolWeight));
+      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (1.25 + 1.95 * nightVolWeight) + rainMist * (1.40 + 2.40 * nightVolWeight));
+      let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.45 + 0.80 * nightVolWeight));
       let mediumBoost = 1.0 + crimsonMedium + headMedium;
 
       var emitCol = l.colSpot.xyz;
@@ -698,11 +698,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
     let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
-    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 1.6 -> ceiling ~4.2 m^-1) keeps intense braking ruby-crimson.
+    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.45 -> ceiling ~1.15 m^-1) keeps dense drift-smoke brake glow moody crimson instead of a white-peach fireball.
     let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
     var crScale = 1.0;
-    if (crPeak > 1.6) {
-      crScale = (1.6 + 2.6 * (1.0 - exp(-(crPeak - 1.6) * 0.45))) / crPeak;
+    if (crPeak > 0.45) {
+      crScale = (0.45 + 0.70 * (1.0 - exp(-(crPeak - 0.45) * 1.15))) / crPeak;
     }
     inScatter = albedo * (envLightAccum * envWakeBoost + localLightAccum * localWakeBoost) * sigmaT + rawCrimsonScatter * crScale;
   }
