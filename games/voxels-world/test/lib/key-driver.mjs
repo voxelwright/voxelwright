@@ -1,0 +1,240 @@
+// Plays the opening's driving as a person would: it looks, decides, and presses the real keys (W A S D, Shift). It never
+// calls the engine's line-follower, sets the boost, moves a car or changes the traffic.
+//
+// What it may look at is what is on screen: the prompt, the road it is on, the cars and walls in front of it, its own
+// speed, and in the drive to Mack's the GPS line. Which streets to run down after the ramp is its own choice (`way`),
+// as it is a player's; where to be on them is decided from what is in the way.
+//
+// What it cannot say: whether the chase is fun, or whether a person sees a thing in time in the picture. It looks every
+// frame it can and reacts to a prompt after `late` seconds; it does not get tired, and it is not surprised.
+import { readsPrompt } from './reads-prompt.mjs'
+
+/** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
+function install({ reads, way, spans, late, cruise }) {
+  const LANE = 33, HALF = 24, WIDE = 11
+  const answer = new Function(`return (${reads})`)()
+  const makePath = (pts) => {
+    const at = [0]
+    for (let i = 2; i < pts.length; i += 2) at.push(at.at(-1) + Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]))
+    const n = at.length
+    const spot = (s) => {
+      let lo = 1, hi = n - 1
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (at[mid] < s) lo = mid + 1; else hi = mid }
+      const a = 2 * (lo - 1), seg = at[lo] - at[lo - 1] || 1, f = (s - at[lo - 1]) / seg, g = Math.max(0, Math.min(1, f))
+      return { x: pts[a] + (pts[a + 2] - pts[a]) * g, z: pts[a + 1] + (pts[a + 3] - pts[a + 1]) * g, dx: (pts[a + 2] - pts[a]) / seg, dz: (pts[a + 3] - pts[a + 1]) / seg }
+    }
+    const project = (x, z, from, to) => {
+      let best = { d: Infinity, s: 0, right: 0 }
+      for (let i = 1; i < n; i++) {
+        if (at[i] < from || at[i - 1] > to) continue
+        const ax = pts[2 * i - 2], az = pts[2 * i - 1], seg = at[i] - at[i - 1] || 1, dx = (pts[2 * i] - ax) / seg, dz = (pts[2 * i + 1] - az) / seg
+        const t = Math.max(0, Math.min(seg, (x - ax) * dx + (z - az) * dz)), d = Math.hypot(x - ax - dx * t, z - az - dz * t)
+        if (d < best.d) best = { d, s: at[i - 1] + t, right: -(x - ax) * dz + (z - az) * dx }
+      }
+      return best
+    }
+    return { pts, at, spot, project, length: at[n - 1] }
+  }
+  const chase = makePath(way)
+  const lanesAt = (s) => { let l = 4; for (let i = 0; i < spans.length; i += 3) if (chase.at[spans[i]] <= s + 1e-6) l = spans[i + 1]; return l }
+  const rampEnd = chase.at[spans.at(-3) ?? 0]
+  const me = {
+    path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
+    slow: 0, backTill: 0, backTurn: 0, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
+  }
+  const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
+  requestAnimationFrame(beat)
+
+  /** The prompt on screen now, and what the player has made of it by now. */
+  const readPrompt = (t) => {
+    const panel = document.querySelector('[data-panel="bay-run"]')
+    const text = panel && !panel.hidden ? ['title', 'detail'].map((k) => panel.querySelector(`.vx-event-banner-${k}`)?.textContent.trim() ?? '') : ['', '']
+    const key = text.join('|').replace(/\d+ (m|s)\b/g, '')
+    if (key !== me.seen) { me.seen = key; me.told.push({ t: t + late * 1000, text }); me.prompts.push({ t: Math.round(t), text }) }
+    let fresh = false
+    while (me.told.length && t >= me.told[0].t) { me.saidText = me.told.shift().text; me.said = answer(...me.saidText); fresh = true }
+    return { text, fresh }
+  }
+
+  const decide = () => {
+    const e = globalThis.engine, t = performance.now(), dt = Math.min(0.25, (t - (me.last || t)) / 1000)
+    me.last = t
+    const car = e?.alive?.riding, w = car && e.alive.where(car), run = e?.intro
+    const { text, fresh } = readPrompt(t)
+    if (!w || !run || !['chase', 'escaped'].includes(run.state)) return { keys: [], idle: run?.state ?? 'none', text, t }
+    const [x, y, z] = w.at, fx = w.front[0], fz = w.front[2], fl = Math.hypot(fx, fz) || 1, hx = fx / fl, hz = fz / fl
+    const v = (e.alive.telemetry?.kmh ?? 0) / 3.6 * 10, scene = run.scene
+    // The streets: the player's own choice in the chase, the GPS line to Mack's after it.
+    const r = scene === 'garage' ? e.map?.route : null
+    if (r?.routed && me.gps !== r.points) {
+      me.gps = r.points
+      const pts = Array.from(r.points, (p) => p * 10)
+      me.path = makePath([...pts, ...me.bay])
+      me.s = -1
+    } else if (scene !== 'garage' && me.path !== chase) { me.path = chase; me.s = -1 }
+    const path = me.path, town = path !== chase || me.s > rampEnd
+    let on = me.s < 0 ? path.project(x, z, 0, Infinity) : path.project(x, z, me.s - 150, me.s + 500)
+    if (on.d > 260) on = path.project(x, z, 0, Infinity)
+    me.s = on.s
+    // As wide as the road stays over the next seconds: the deck loses two lanes at the fork.
+    let half = 75
+    if (!town) for (let d = 0, l = 9; d <= Math.max(150, v * 2.2); d += 50) { l = Math.min(l, lanesAt(Math.min(on.s + d, rampEnd - 1))); half = (l * LANE) / 2 }
+    // Nobody drives with the mirror on the parapet: a metre and a half of it is left.
+    const edge = half - WIDE - (town ? 0 : 14)
+
+    // ── What the prompt asks ──
+    const said = me.passive ? {} : me.said
+    if (fresh && !me.passive) {
+      if (said.lane) me.wish = said.lane === 'right' ? 50 : said.lane === 'left' ? -50 : 0
+      if (said.from) {
+        // Away from it if there is a lane to go to, else on the brakes and let it go by.
+        const to = on.right + (said.from === 'left' ? 40 : -40)
+        if (Math.abs(to) <= edge + 8) me.wish = to; else me.brakeTill = t + 1300
+      }
+      if (said.brake) me.brakeTill = t + 1300
+    }
+    me.wish = Math.max(-edge, Math.min(edge, me.wish))
+    if (town) {
+      // Keep right where the street runs both ways (a road's flag 1 is one way), as the traffic does.
+      const here = path === chase ? null : e.street.roads(x, z, 120, 200)[0]
+      me.wish = here && !(here.flags & 1) ? 18 : 0
+    }
+
+    // ── What is in the way ──
+    const reachS = Math.max(220, Math.min(900, v * 2.2))
+    const cars = e.street.snapshot(x, z, reachS + 60, 'extent').filter((c) => {
+      const dx = c.x - x, dz = c.z - z, a = dx * hx + dz * hz
+      return Math.hypot(dx, dz) > 8 && a > -40 && Math.abs(c.y - y) < 45 && !(c.living && c.modelId === car.modelId && Math.hypot(dx, dz) < 30)
+    }).map((c) => {
+      const p = path.project(c.x, c.z, on.s - 60, on.s + reachS + 80), q = path.spot(p.s), along = Math.cos(c.heading) * q.dx + Math.sin(c.heading) * q.dz
+      const side = Math.abs(Math.sin(c.heading) * q.dx - Math.cos(c.heading) * q.dz)
+      return { id: c.id, s: p.s - on.s, right: p.right, v: c.v * along, long: (c.long * Math.abs(along) + c.wide * side) / 2, wide: (c.wide * Math.abs(along) + c.long * side) / 2, d: p.d, wait: c.wait, waitReason: c.waitReason, police: c.emergency === 'police', model: c.modelId }
+    }).filter((c) => c.d < 110)
+    // A wall, a post, a parked van: cells at bumper height. On the decks the parapets are the lanes' edges instead.
+    const wall = (px, pz) => {
+      if (!town) return false
+      const g = Math.round(e.ground(px / 10, pz / 10) * 10)
+      if (Math.abs(g - y) > 60) return false
+      const filled = (up) => { const k = e.kind(px, g + up, pz) & 15; return k !== 0 && k !== 5 }
+      return filled(7) && filled(9)
+    }
+    const out = town ? half - WIDE : edge
+    let best = null
+    const options = []
+    for (let o = -Math.floor(out / 8) * 8; o <= out; o += 8) {
+      let free = reachS, by = null
+      for (const c of cars) {
+        // The car as it will be when we get there, at the speed each has now.
+        const gap = c.s - c.long - HALF
+        if (c.s + c.long < -HALF) continue
+        const closing = v - c.v, when = closing > 5 ? Math.max(0, gap) / closing : 99
+        const shifted = on.right + Math.sign(o - on.right) * Math.min(Math.abs(o - on.right), 45 * when)
+        const room = c.wide + WIDE + 5
+        // One alongside now is a wall to whatever lies beyond it.
+        if (Math.abs(c.s) < c.long + HALF && Math.sign(c.right - on.right) === Math.sign(o - on.right) && Math.abs(o - on.right) > Math.max(0, Math.abs(c.right - on.right) - room)) { free = 0; by = c; continue }
+        if (when < 6 && Math.abs(shifted - c.right) < room && Math.max(0, gap) < free) { free = Math.max(0, gap); by = c }
+      }
+      for (let d = 30; d < Math.min(free, 420); d += 18) {
+        const q = path.spot(on.s + d), k = Math.min(1, d / Math.max(60, v * 0.9)), at = on.right + (o - on.right) * k
+        if (wall(q.x - q.dz * at, q.z + q.dx * at) || wall(q.x - q.dz * (at - 9), q.z + q.dx * (at - 9)) || wall(q.x - q.dz * (at + 9), q.z + q.dx * (at + 9))) { if (d < free) { free = d; by = { wall: true, s: d } } break }
+      }
+      const cost = (1 - free / reachS) * 260 + Math.abs(o - me.wish) * 0.9 + Math.abs(o - me.offset) * 0.5
+      options.push({ o, free, by, cost })
+      if (!best || cost < best.cost) best = { o, free, by, cost }
+    }
+    me.offset = me.passive ? 0 : best.o
+
+    // ── How fast ──
+    let want = cruise
+    const m = on.s / 10
+    if (!town && m > 3290) want = m > 3640 && m < 3830 ? 240 : 290
+    if (town) want = path === chase ? 210 : 170
+    if (said.boost) want = 420
+    if (said.hide && scene === 'hide') want = 55
+    // Bends ahead: the speed each can be taken at, and the road there is to slow in.
+    // The line is drawn with corners; a deck's lanes let a car round one over a longer way than a street does.
+    const reach = town ? 35 : 100
+    for (let d = 0; d < Math.min(1100, v * v / 110 + 120); d += 25) {
+      const a = path.spot(on.s + d - reach), b = path.spot(on.s + d + reach), turn = Math.abs(Math.atan2(a.dx * b.dz - a.dz * b.dx, a.dx * b.dx + a.dz * b.dz)) / (2 * reach)
+      if (turn > 1e-4) want = Math.min(want, Math.sqrt(75 / turn + 110 * Math.max(0, d - 20)))
+    }
+    if (me.path !== chase && me.path.length - on.s < 260) want = Math.min(want, 70)
+    if (!me.passive && best.by && best.free < reachS) {
+      const lead = best.by.wall ? 0 : Math.max(0, best.by.v)
+      want = Math.min(want, lead + Math.sqrt(Math.max(0, 2 * 60 * (best.free - 25))))
+    }
+    if (t < me.brakeTill) want = Math.min(want, 200)
+
+    // ── Stuck: back off and try the other side, as anyone would ──
+    if (v > 15) { me.slow = 0; me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else { me.slow += dt; me.stillFrom ||= t }
+    if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) { me.backTill = t + 1300; me.slow = 0; me.backTurn = best.o >= on.right ? -1 : 1 }
+    const backing = t < me.backTill
+
+    // ── Steering: aim at a point ahead on the wanted line; a key is down for as much of the time as the bend asks ──
+    const look = Math.max(75, Math.min(260, v * 0.55 + 35)), q = path.spot(on.s + look)
+    const tx = q.x - q.dz * me.offset - x, tz = q.z + q.dx * me.offset - z, dist = Math.hypot(tx, tz) || 1
+    const side = -tx * hz + tz * hx, ahead = tx * hx + tz * hz, bend = (2 * side) / (dist * dist)
+    const full = Math.min(0.018, 118 / Math.max(1, v * v))
+    let u = ahead < 0 ? Math.sign(side) : Math.max(-1, Math.min(1, bend / full))
+    if (backing) u = me.backTurn
+    me.acc = Math.max(-0.12, Math.min(0.12, me.acc + (u - me.was) * dt))
+    const turn = Math.abs(u) > 0.92 ? Math.sign(u) : me.acc > 0.02 ? 1 : me.acc < -0.02 ? -1 : 0
+    me.was = turn
+
+    const keys = []
+    if (turn > 0) keys.push('d'); else if (turn < 0) keys.push('a')
+    if (backing) keys.push('s')
+    else if (v > want + 45 || (want < 10 && v > 12)) keys.push('s')
+    else if (v < want) keys.push('w')
+    if (said.boost && !backing) keys.push('Shift')
+    return {
+      t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.length, touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+    }
+  }
+  globalThis.__player = { me, decide }
+}
+
+/**
+ * Takes the wheel with the keyboard. `way` is the streets to run down (cells, x z pairs) with `spans` as the chase route
+ * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
+ */
+export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
+  await page.evaluate(install, { reads: readsPrompt.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
+  const down = new Set(), log = []
+  let on = true, presses = 0
+  const press = async (want) => {
+    for (const k of [...down]) if (!want.includes(k)) { down.delete(k); await page.keyboard.up(k) }
+    for (const k of want) if (!down.has(k)) { down.add(k); presses++; await page.keyboard.down(k) }
+  }
+  const driving = (async () => {
+    let last = null
+    while (on) {
+      const now = await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => done(globalThis.__player?.decide()))))
+      if (!now) break
+      await press(now.keys)
+      // A blow: more speed gone between two looks than the brakes can take off.
+      if (last && now.v !== undefined && last.v !== undefined) {
+        const took = Math.max(0.02, (now.t - last.t) / 1000)
+        if (last.v - now.v > 3 + 14 * took) { const hit = { ...now, lost: Math.round((last.v - now.v) * 10) / 10, before: last }; log.push({ hit }); note('hit', hit) }
+      }
+      log.push(now)
+      last = now
+    }
+    await press([])
+  })()
+  return {
+    log,
+    get presses() { return presses },
+    /** From now on it holds the gas and its lane and answers nothing (or answers again). */
+    ignore: (yes) => page.evaluate((yes) => { globalThis.__player.me.passive = yes }, yes),
+    async letGo() {
+      on = false
+      await driving
+      return page.evaluate(() => { const { prompts, stillMost, frames } = globalThis.__player.me; const gaps = frames.slice(1).map((t, i) => t - frames[i]).sort((a, b) => a - b); return { prompts, stillMost: Math.round(stillMost), frames: { n: gaps.length, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], worst: gaps.at(-1) } } })
+    },
+    /** Rejects if the driving loop did. */
+    driving,
+  }
+}

@@ -866,7 +866,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     downtown: fromEnd <= 3 && fix.d < 16 * M,
     boosted: open.boosted(), onAir: open.hud.onAir, seen, nearest, speed: k3Speed / M,
     wreck: !k3.alive || !!k3.state?.wrecked || !open.inCar(k3) || !!at && (at[1] < -15 || !at.every(Number.isFinite)),
-    held: pressure.held >= HELD_S,
+    held: pressure.held >= HELD_S, at: at ? [at[0] / M, at[2] / M] : undefined,
   })
   lost = story.lost
   open.hud.frame(dt, story, m, fromEnd)

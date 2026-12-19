@@ -8,6 +8,7 @@
 // INTRO_ROOT runs another checkout's chase in the same street.
 import { pathToFileURL } from 'node:url'
 import { resolve } from 'node:path'
+import { readsPrompt } from './lib/reads-prompt.mjs'
 
 const root = process.env.INTRO_ROOT ? pathToFileURL(resolve(process.env.INTRO_ROOT) + '/').href : new URL('../../../', import.meta.url).href
 const sf = (p) => import(new URL(`games/voxels-world/places/sf/${p}`, root).href)
@@ -140,12 +141,10 @@ export function attentive({ late = 1, cruise = 42.5 } = {}) {
     if (key !== seen) { seen = key; told.push({ t: t + late, prompt }) }
     while (told.length && t >= told[0].t) {
       said = told.shift().prompt
-      const [head, detail] = said
-      if (/Gap on the right|Exit right/.test(head + detail)) lane = 50
-      else if (/Gap on the left/.test(detail)) lane = -50
-      else if (/Cruiser on your/.test(head)) lane = /left/.test(head) ? Math.min(half - 12, right + 40) : Math.max(12 - half, right - 40)
-      else if (/Shake them off|Boxing/.test(head)) brake = t + 1.3
-      else if (/Follow the ramp|Keep left|Ease off/.test(head + detail)) lane = 0
+      const does = readsPrompt(...said)
+      if (does.lane) lane = does.lane === 'right' ? 50 : does.lane === 'left' ? -50 : 0
+      if (does.from) lane = does.from === 'left' ? Math.min(half - 12, right + 40) : Math.max(12 - half, right - 40)
+      if (does.brake) brake = t + 1.3
     }
     const ramp = m > 3290 && !town
     // A cruiser nosed in or slow ahead in this lane: go round it, as anyone looking at the road would.

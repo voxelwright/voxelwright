@@ -2,7 +2,7 @@ import { actions, type InputDevice } from '../../../../../engine/page/actions.ts
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { EVENT_BANNER_SLOT, eventBannerView, renderEventBanner } from '../../../../../engine/page/hud-shell.ts'
 import type { Sound } from '../../../../../engine/page/sound/sound.ts'
-import { CLEAR_S, FORK_M, PINNED_S, type BayRun } from './act-zero.ts'
+import { CLEAR_S, FORK_M, HIDDEN_S, PINNED_S, type BayRun } from './act-zero.ts'
 import { GATES, PINCER_M } from './pressure.ts'
 import { createScanner } from './radio.ts'
 
@@ -27,7 +27,8 @@ export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: I
   }
   if (run.scene === 'boost') return run.boosted ? ['Boost', 'Get off the main grid'] : ['Hold ' + (device === 'pad' ? 'B / ○' : actions.glyph('sprint', device)), 'Burn past the roadblock']
   if (run.scene === 'garage') return ['Mack’s Bay 2', 'Pull into Avenue Body Shop']
-  if (!run.seen && (run.lost === 0 || run.lost >= CLEAR_S)) return ['Out of sight', 'Stay low until the sweep passes']
+  // A gap between two buildings is not a hiding place: told to stay low there, a driver slows down in the open street.
+  if (run.unseen >= HIDDEN_S && (run.lost === 0 || run.lost >= CLEAR_S)) return ['Out of sight', 'Stay low until the sweep passes']
   if (run.lost > 0) return ['Evading', 'Stay hidden  ·  ' + Math.max(1, Math.ceil(CLEAR_S - run.lost)) + ' s']
   return ['Break line of sight', 'Lose the cops in the alleys']
 }

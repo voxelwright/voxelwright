@@ -8,40 +8,9 @@
 // longer than 10 s and is not judged: its answer, the run for the closing shutter, is a trial behind a switch.
 // What it cannot say: whether a decision is a good one, or is seen in time in the picture.
 import { attentive, playIntro } from './intro-sim.mjs'
+import { longestWait } from './lib/longest-wait.mjs'
 
 const MOST_S = 10
-/** What opens something to decide, and what settles it. One that nothing settles is the moment it happens, no more. */
-const OPENS = {
-  barricade: ['smash', 'threaded'], gate: ['smash', 'threaded'],
-  flank: ['squeeze', 'broke', 'boxed'], squeeze: ['box', 'broke', 'boxed'], box: ['broke', 'boxed'],
-  pincer: ['ramp'], ramp: [], bend: [], cutoff: ['downtown'], downtown: ['boost'], boost: [], turn: [],
-  // The set pieces' own (intro/set-pieces.ts), when they are in the run.
-  drop: [], through: [], jump: [], print: [],
-  // Out of sight: whether to stay put is decided until the sweep ends or a cruiser sees the car.
-  lost: ['clear', 'flank'],
-}
-/** An obstacle is laid up to 325 m off. It is a thing to decide only from where its prompt shows, this long before. */
-const SEEN_S = 4
-
-/** The longest stretch with nothing to decide, from the wheel to the escape (or the run's end): seconds, and where. */
-export function longestWait(events) {
-  const from = events.find((e) => e.kind === 'handover')?.t ?? 0, to = events.find((e) => e.kind === 'clear')?.t ?? events.at(-1).t
-  const open = [[from, from]]
-  const settled = new Set()
-  for (const [i, e] of events.entries()) {
-    const by = OPENS[e.kind]
-    if (!by || e.t < from || e.t > to) continue
-    const j = events.findIndex((x, k) => k > i && !settled.has(k) && by.includes(x.kind) && (!['barricade', 'gate'].includes(e.kind) || !x.note || x.note === e.kind))
-    const end = j < 0 ? e.t : events[j].t
-    if (j >= 0 && ['barricade', 'gate'].includes(e.kind)) settled.add(j)
-    open.push([['barricade', 'gate'].includes(e.kind) ? Math.max(e.t, end - SEEN_S) : e.t, end])
-  }
-  open.push([to, to])
-  open.sort((a, b) => a[0] - b[0])
-  let worst = { wait: 0, from, to: from }, last = from
-  for (const [a, b] of open) { if (a - last > worst.wait) worst = { wait: a - last, from: last, to: a }; last = Math.max(last, b) }
-  return worst
-}
 
 // The same driver on the chase as it was at 930fb57e6, before the beats: recorded with
 //   INTRO_ROOT=<that checkout> (test/intro-sim.mjs). One barricade, then 52 s to the cut-in.

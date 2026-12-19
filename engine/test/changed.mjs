@@ -205,6 +205,7 @@ export const OUTSIDE_RUNNERS = {
   'sf-free-roam.mjs': { kind: 'sf-closer', reason: 'street dares, timber, driving records and retries in a built solo SF realm' },
   'sf-north-beach.mjs': { kind: 'sf-closer', reason: 'North Beach run through the real square with breakable boards, delivery, personal best, upgrade and replay (built SF, WebGPU)' },
   'sf-act-zero.mjs': { kind: 'sf-closer', reason: 'The whole intro in the loaded city, from the Bay Bridge to Mack, Valet and North Beach (built SF, WebGPU)' },
+  'sf-intro-play.mjs': { kind: 'sf-closer', reason: 'the opening played with the keyboard in normal traffic, with its prompts as the only guide: first run, a messy one and a replay (built SF, WebGPU, minutes)' },
   'sf-intro-chase.mjs': { kind: 'sf-closer', reason: "the intro's chase driven in a built SF realm (GPU, minutes): the pack, the handover, the roadblock, the escape and the HUD over it (test/intro-hud.mjs)" },
   'sf-intro-route.mjs': { kind: 'sf-closer', reason: "the intro chase's road surveyed and driven end to end in a built SF realm (GPU, minutes); its detectors are imported by test/intro-route.mjs" },
   'sf-knock.mjs': { kind: 'sf-closer', reason: 'a car against street lamps, a stop sign and wooden poles in a built SF realm (#1450): what falls, what stands, the arcs and their light (GPU, needs dist-sf, a few minutes)' },

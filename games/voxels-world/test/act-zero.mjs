@@ -107,6 +107,21 @@ test('the bridge cannot auto-clear, boost reacts once and regaining sight resets
   assert.deepEqual(cues, ['call', 'boost', 'hide', 'hot', 'lost', 'lost', 'clear'])
 })
 
+test('a moment out of sight in the open street does not tell the driver to stay low', () => {
+  const { run, step } = play()
+  step(1, { downtown: true })
+  step(50, { boosted: true })
+  step(10)
+  assert.equal(run.scene, 'hide')
+  // As on Mission Street with Mack still talking: out of the cruisers' view for 1.8 s between two sightings.
+  const says = []
+  for (let i = 0; i < 18; i++) { step(1, { seen: false, onAir: true }); says.push(drivingPrompt(run, 0, 0, 'keyboard')[0]) }
+  step(1)
+  assert.deepEqual([...new Set(says)], ['Break line of sight'])
+  step(30, { seen: false, onAir: true })
+  assert.equal(drivingPrompt(run, 0, 0, 'keyboard')[0], 'Out of sight')
+})
+
 test('mounted pad prompts use the throttle trigger and face button for boost', () => {
   const { run, step } = play()
   assert.match(drivingPrompt(run, OPENING_M, 800, 'pad')[0], /RT/)
@@ -157,6 +172,33 @@ test('stationary capture warns before BOXED IN and low-speed boost does not trig
   assert.ok(pinnedFar.run.pinned >= 2.9 && pinnedFar.run.failure === null)
   pinnedFar.step(25, { speed: 0, nearest: 16, seen: true })
   assert.equal(pinnedFar.run.failure, 'boxed')
+})
+
+// Played with the keys on 2026-12-18 a car went back and forth at the fork for 373 s, 7 m from a cruiser: each shuffle
+// over 1.5 m/s cleared the warning, so it was neither caught nor away.
+test('a car kept to one spot by the police is caught even while it shuffles, and is warned first', () => {
+  const shuffle = (run, step, seconds, frame = {}) => {
+    let warnedAt = null
+    for (let i = 0; i < seconds * 10 && !run.failure; i++) {
+      step(1, { speed: 4, nearest: 7, seen: true, at: [5000 + 6 * Math.sin(i / 8), 6000 + 4 * Math.cos(i / 8)], ...frame })
+      if (warnedAt === null && run.pinned >= 1) warnedAt = i / 10
+    }
+    return warnedAt
+  }
+  const stuck = play(), warned = shuffle(stuck.run, stuck.step, 60)
+  assert.equal(stuck.run.failure, 'boxed')
+  assert.ok(warned !== null && warned >= 8, `warned at ${warned} s: time to get out first`)
+  // Getting away from the spot answers it, and so does a spot no cruiser is near or can see.
+  const away = play()
+  shuffle(away.run, away.step, 14)
+  assert.ok(away.run.pinned > 0 && away.run.failure === null)
+  away.step(1, { speed: 12, nearest: 7, seen: true, at: [5040, 6000] })
+  assert.equal(away.run.pinned, 0)
+  for (const frame of [{ nearest: 60 }, { seen: false }]) { const free = play(); shuffle(free.run, free.step, 60, frame); assert.notEqual(free.run.failure, 'boxed') }
+  // A slow but steady drive is no shuffle.
+  const slow = play()
+  for (let i = 0; i < 600; i++) slow.step(1, { speed: 4, nearest: 7, seen: true, at: [5000 + i * 0.4, 6000] })
+  assert.equal(slow.run.failure, null)
 })
 
 test('captions work without sound and a retry or clean escape displaces stale radio', () => {

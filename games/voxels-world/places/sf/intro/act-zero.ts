@@ -9,10 +9,17 @@ export const FORK_M = CHASE_ROUTE.marks.anchorage
 // Three and a half seconds to choose a lane before the first hit at 95 mph.
 export const BARRIER_M = OPENING_M + 150
 export const CLEAR_S = 8
+/** Unseen for this long (seconds), the car counts as hidden and the prompt says to stay put. */
+export const HIDDEN_S = 2
 /** Seconds stationary beside a cruiser before containment triggers (`BOXED IN`). */
 export const PINNED_S = 5
 /** Max cruiser distance (metres) that counts as surrounding a stationary player car (`BOXED IN`). */
 export const PINNED_M = 22
+/**
+ * Kept within this of one place (metres) with a cruiser on it for this long (seconds), a car is contained whether it
+ * stands or shuffles to and fro. Without it one that rocked at 2 m/s beside a cruiser was neither caught nor away.
+ */
+export const CORNERED_M = 25, CORNERED_S = 12
 /** Minimum car speed (m/s, ~50 mph) before Unit 22 calls the player out as flying at 140. */
 export const BOOST_CALL_MS = 22
 export const TORO = { model: 'toro_furia_60', respray: { colour: '#ff670b', finish: 1 } } as const
@@ -118,6 +125,8 @@ export interface RunFrame {
   wreck: boolean
   /** Held still by a cruiser across the front (pressure.ts): it counts as contained at once. */
   held?: boolean
+  /** Where the car is (metres, x and z), to tell a car going somewhere from one kept to a spot. */
+  at?: readonly [number, number]
 }
 
 export class BayRun {
@@ -127,11 +136,15 @@ export class BayRun {
   boosted = false
   failure: Failure | null = null
   private _pinned = 0
+  private spot: readonly [number, number] | null = null
+  private cornered = 0
   private inScene = 0
   private spotted = 0
+  /** Seconds since a cruiser last saw the car. */
+  unseen = 0
   private warned = false
   private calledSearch = false
-  /** Seconds spent stationary within 12 m of a cruiser (0..PINNED_S), so the HUD warns before BOXED IN. */
+  /** Seconds contained by a cruiser within PINNED_M (0..PINNED_S), so the HUD warns before BOXED IN. */
   get pinned(): number { return this._pinned }
   /** The press on the car now, for the prompt: what it is and the cruiser's side. */
   press: { stage: 'tail' | 'flank' | 'squeeze' | 'box'; side: number } = { stage: 'tail', side: 1 }
@@ -149,7 +162,11 @@ export class BayRun {
     if (this.scene === 'done' || this.failure || dt <= 0) return
     this.inScene += dt
     this.seen = f.seen
-    this._pinned = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen && f.speed < 1.5 ? this._pinned + dt : 0
+    this.unseen = f.seen ? 0 : this.unseen + dt
+    const onIt = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen
+    if (f.at && (!this.spot || Math.hypot(f.at[0] - this.spot[0], f.at[1] - this.spot[1]) > CORNERED_M)) { this.spot = [f.at[0], f.at[1]]; this.cornered = 0 }
+    if (f.at) this.cornered = onIt ? this.cornered + dt : Math.max(0, this.cornered - dt)
+    this._pinned = onIt && (f.speed < 1.5 || this.cornered >= CORNERED_S) ? this._pinned + dt : 0
     if (f.wreck || this._pinned >= PINNED_S || (f.held && this.scene !== 'garage')) {
       this.failure = f.wreck ? 'wreck' : 'boxed'
       this.say(this.failure)
