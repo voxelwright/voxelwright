@@ -166,6 +166,10 @@ pub struct Live {
     pub(in crate::bodies) impact_cool: f32,
     /// The hardest blow lately, as what it took of the speed (cells a second), and the solver's step it came in.
     blows: [Blow; 4],
+    /// Two most recent solver steps where this vehicle took a fresh vehicle-to-vehicle blow, paired with the other
+    /// vehicle's body id (#2017). Holding two slots lets a middle car struck by both a follower and the car ahead
+    /// in the same step propagate the chain without one overwriting the other.
+    chain: [(u64, u32); 2],
     pub brush: f32,
     pub(in crate::bodies) hull: Option<Box<super::hull::Hull>>,
     pub(in crate::bodies) given: V,
@@ -181,9 +185,28 @@ impl Live {
     /// It feels no blow of before and rubs on nothing: it was put somewhere, put back, or repaired.
     pub(super) fn forget_blows(&mut self) {
         self.blows = Default::default();
+        self.chain = Default::default();
         if let Some(veh) = self.vehicle_mut() {
             veh.rub = Rub::default();
         }
+    }
+
+    fn chain_excluding(&self, other_id: u32) -> u64 {
+        self.chain
+            .iter()
+            .filter(|&&(at, who)| at != 0 && who != 0 && who != other_id)
+            .map(|&(at, _)| at)
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn note_chain(&mut self, now: u64, from: u32) {
+        if let Some(slot) = self.chain.iter_mut().find(|&&mut (_, who)| who == from) {
+            slot.0 = now;
+            return;
+        }
+        let idx = if self.chain[0].0 <= self.chain[1].0 { 0 } else { 1 };
+        self.chain[idx] = (now, from);
     }
 
     pub fn new() -> Live {
@@ -216,6 +239,7 @@ impl Live {
             jolt: 0.0,
             impact_cool: 0.0,
             blows: [Blow::default(); 4],
+            chain: [(0, 0); 2],
             brush: 0.0,
             hull: None,
             given: [0.0; 3],
@@ -649,6 +673,10 @@ const NEW_BLOW: f32 = 1.5;
 const SPLIT_STEPS: u64 = 6;
 /// Another thing, or a push another way, is new from this share of what is still felt: the wall behind the car it clipped.
 const OTHER_BLOW: f32 = 0.5;
+/// A distinct dynamic vehicle (or a vehicle checked by a third vehicle in a parked-row chain) is felt from this share of
+/// what is still felt, once past `SPLIT_STEPS` and above `CHAIN_MIN` cells/s (~5.4 km/h) so light settling taps stay quiet (#2017).
+const CHAIN_BLOW: f32 = 0.18;
+const CHAIN_MIN: f32 = 15.0;
 /// Two faces of the standing world this far apart along the push (cells) are two things.
 const OTHER_FACE: f32 = 10.0;
 
@@ -661,6 +689,8 @@ struct Blow {
     from: u32,
     way: V,
     on: V,
+    /// True when `from` was a rolling vehicle (`Live::rides`) at impact time.
+    vehicle: bool,
 }
 impl Blow {
     /// What is left of it at step `now`.
@@ -1917,31 +1947,75 @@ impl Bodies {
         true
     }
 
-    /// Whether a vehicle that loses `took` to `from` (a body's id, 0 for the standing world), pushed `way` at `on`, still
-    /// feels a blow that this is more of: a bounce, a rub, one that took two steps. From the same thing the same way it has
-    /// to be harder than what is left to be new. From something else, or another way, half as hard will do.
-    pub(super) fn feels(&mut self, i: usize, took: f32, from: u32, way: V, on: V) -> bool {
-        let now = self.solver_step;
-        let Some(live) = self.list[i].live.as_mut().filter(|l| l.rides()) else { return false };
+    /// Pure check against a vehicle's pre-step blow memory and the partner's latest chain step (`other_chain`).
+    fn blow_again(live: &Live, now: u64, took: f32, from: u32, from_vehicle: bool, other_chain: u64, way: V, on: V) -> bool {
         let same = |b: &Blow| {
             b.from == from && dot(b.way, way) > 0.5 && (from != 0 || dot(sub(on, b.on), way).abs() < OTHER_FACE)
         };
-        let again = live.blows.iter().any(|b| {
+        live.blows.iter().any(|b| {
             let soon = now.saturating_sub(b.at) < SPLIT_STEPS;
+            let chained = from_vehicle
+                && b.vehicle
+                && (b.from != from || (other_chain > b.at && other_chain <= now));
+            if chained && !soon && took >= CHAIN_MIN {
+                return took <= b.left(now) * CHAIN_BLOW;
+            }
             let new = match (same(b), soon) {
                 (true, true) => 2.0 * NEW_BLOW,
                 (true, false) | (false, true) => NEW_BLOW,
                 (false, false) => OTHER_BLOW,
             };
             took <= b.left(now) * new
-        });
+        })
+    }
+
+    fn record_blow(
+        live: &mut Live,
+        now: u64,
+        again: bool,
+        took: f32,
+        from: u32,
+        from_vehicle: bool,
+        other_chain: u64,
+        way: V,
+        on: V,
+    ) {
+        let same = |b: &Blow| {
+            b.from == from && dot(b.way, way) > 0.5 && (from != 0 || dot(sub(on, b.on), way).abs() < OTHER_FACE)
+        };
         // It takes the place of the last from there, or of the one least felt.
         let slot = live.blows.iter().position(same).unwrap_or_else(|| {
             (0..live.blows.len()).min_by(|&a, &b| live.blows[a].left(now).total_cmp(&live.blows[b].left(now))).unwrap()
         });
-        if took > live.blows[slot].left(now) {
-            live.blows[slot] = Blow { hard: took, at: now, from, way, on };
+        let chain_refresh = !again && from_vehicle && other_chain > live.blows[slot].at && other_chain <= now;
+        if took > live.blows[slot].left(now) || chain_refresh {
+            live.blows[slot] = Blow { hard: took, at: now, from, way, on, vehicle: from_vehicle };
         }
+        if !again && from_vehicle && took >= CHAIN_MIN {
+            live.note_chain(now, from);
+        }
+    }
+
+    /// Whether a vehicle that loses `took` to `from` (a body's id, 0 for the standing world), pushed `way` at `on`, still
+    /// feels a blow that this is more of: a bounce, a rub, one that took two steps. From the same thing the same way it has
+    /// to be harder than what is left to be new. From something else, or another way, half as hard will do; from another
+    /// rolling vehicle (or one just checked by a third rolling vehicle in a chain), `CHAIN_BLOW` suffices once past `SPLIT_STEPS`.
+    pub(super) fn feels(&mut self, i: usize, took: f32, from: u32, way: V, on: V) -> bool {
+        let now = self.solver_step;
+        let self_id = self.list[i].id;
+        let (from_vehicle, other_chain) = if from != 0 {
+            self.list
+                .iter()
+                .find(|b| b.id == from)
+                .and_then(|b| b.live.as_ref())
+                .filter(|l| l.rides())
+                .map_or((false, 0), |l| (true, l.chain_excluding(self_id)))
+        } else {
+            (false, 0)
+        };
+        let Some(live) = self.list[i].live.as_mut().filter(|l| l.rides()) else { return false };
+        let again = Self::blow_again(live, now, took, from, from_vehicle, other_chain, way, on);
+        Self::record_blow(live, now, again, took, from, from_vehicle, other_chain, way, on);
         again
     }
 
@@ -2021,8 +2095,21 @@ impl Bodies {
 
     /// Of this step's touches, the hardest meetings are kept to be told (`STRUCK`) and vehicle crashes applied.
     pub(in crate::bodies) fn meetings(&mut self) -> usize {
+        struct Meet {
+            found: Option<usize>,
+            side: usize,
+            body: usize,
+            self_id: u32,
+            other: usize,
+            from: u32,
+            from_vehicle: bool,
+            took: f32,
+            way: V,
+            on: V,
+        }
         let from = self.struck.len();
         let mut found: Vec<(Struck, usize)> = Vec::new();
+        let mut meets: Vec<Meet> = Vec::new();
         let mut crashes: Vec<VehicleImpact> = Vec::new();
         let mut t = 0;
         while t < self.touches.len() {
@@ -2095,16 +2182,6 @@ impl Bodies {
                 let given = all * body.inv_mass;
                 body.live.as_ref().map_or(given, |l| given.min((sign * dot(sub(body.vel, l.was), way)).max(0.0)))
             });
-            let mut flags = flags;
-            if flags & 24 == 0 && !road {
-                let on = add(self.list[a].pos, self.touches[hardest].ra);
-                for (side, (i, other)) in [(a, b), (b, a)].into_iter().enumerate() {
-                    let from = if other == NONE { 0 } else { self.list[other].id };
-                    if i != NONE && self.feels(i, took[side], from, scale(way, [1.0, -1.0][side]), on) {
-                        flags |= STRUCK_AGAIN[side];
-                    }
-                }
-            }
             let body = &self.list[a];
             let touch = &self.touches[hardest];
             let told = if b != NONE
@@ -2116,7 +2193,8 @@ impl Bodies {
             } else {
                 reported
             };
-            if told >= STRUCK_FROM {
+            let found_idx = if told >= STRUCK_FROM {
+                let idx = found.len();
                 found.push((
                     Struck {
                         a: body.id,
@@ -2131,6 +2209,34 @@ impl Bodies {
                     },
                     hardest,
                 ));
+                Some(idx)
+            } else {
+                None
+            };
+            if flags & 24 == 0 && !road {
+                let on = add(self.list[a].pos, self.touches[hardest].ra);
+                for (side, (i, other)) in [(a, b), (b, a)].into_iter().enumerate() {
+                    if i == NONE || !self.list[i].live.as_ref().is_some_and(|l| l.rides()) {
+                        continue;
+                    }
+                    let (from_id, from_vehicle) = if other == NONE {
+                        (0, false)
+                    } else {
+                        (self.list[other].id, self.list[other].live.as_ref().is_some_and(|l| l.rides()))
+                    };
+                    meets.push(Meet {
+                        found: found_idx,
+                        side,
+                        body: i,
+                        self_id: self.list[i].id,
+                        other,
+                        from: from_id,
+                        from_vehicle,
+                        took: took[side],
+                        way: scale(way, [1.0, -1.0][side]),
+                        on,
+                    });
+                }
             }
             if push > 0.0 && flags & 24 == 0 {
                 for (idx, other) in [(a, b), (b, a)] {
@@ -2210,6 +2316,81 @@ impl Bodies {
                     }
                 } else {
                     crashes.push(crash);
+                }
+            }
+        }
+        if !meets.is_empty() {
+            // Resolve vehicle blow suppression and same-step chain transfers independently of contact/spawn order (#2017):
+            // evaluate every vehicle contact against pre-step blow memory via a monotone fixed point, then commit in
+            // canonical strength order.
+            let now = self.solver_step;
+            let mut felt = vec![false; meets.len()];
+            let base_chain: Vec<u64> = meets
+                .iter()
+                .map(|m| {
+                    if !m.from_vehicle || m.other == NONE {
+                        return 0;
+                    }
+                    self.list[m.other].live.as_ref().map_or(0, |l| l.chain_excluding(m.self_id))
+                })
+                .collect();
+            let same_step_chain = |k: usize, felt: &[bool]| -> u64 {
+                let m = &meets[k];
+                let mut other_chain = base_chain[k];
+                if m.from_vehicle {
+                    for (j, peer) in meets.iter().enumerate() {
+                        if felt[j]
+                            && peer.self_id == m.from
+                            && peer.from_vehicle
+                            && peer.from != m.self_id
+                            && peer.took >= CHAIN_MIN
+                        {
+                            other_chain = other_chain.max(now);
+                            break;
+                        }
+                    }
+                }
+                other_chain
+            };
+            // Monotone fixed point on `{false, true}^N`: each pass flips at least one entry or exits, so it always
+            // converges in at most `meets.len()` passes to the unique order-independent least fixed point.
+            for _ in 0..meets.len().max(1) {
+                let mut changed = false;
+                for (k, m) in meets.iter().enumerate() {
+                    if felt[k] {
+                        continue;
+                    }
+                    let other_chain = same_step_chain(k, &felt);
+                    let live = self.list[m.body].live.as_ref().expect("rides meet has live");
+                    if !Self::blow_again(live, now, m.took, m.from, m.from_vehicle, other_chain, m.way, m.on) {
+                        felt[k] = true;
+                        changed = true;
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            let chain_used: Vec<u64> = (0..meets.len()).map(|k| same_step_chain(k, &felt)).collect();
+            for (k, m) in meets.iter().enumerate() {
+                if !felt[k] {
+                    if let Some(fi) = m.found {
+                        found[fi].0.flags |= STRUCK_AGAIN[m.side];
+                    }
+                }
+            }
+            let mut order: Vec<usize> = (0..meets.len()).collect();
+            order.sort_by(|&a, &b| {
+                meets[b]
+                    .took
+                    .total_cmp(&meets[a].took)
+                    .then_with(|| felt[b].cmp(&felt[a]))
+                    .then_with(|| meets[b].from_vehicle.cmp(&meets[a].from_vehicle))
+            });
+            for k in order {
+                let m = &meets[k];
+                if let Some(live) = self.list[m.body].live.as_mut() {
+                    Self::record_blow(live, now, !felt[k], m.took, m.from, m.from_vehicle, chain_used[k], m.way, m.on);
                 }
             }
         }

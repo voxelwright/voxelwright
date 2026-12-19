@@ -207,14 +207,19 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `hatch` | blue saloon, taxi | 445 (160 km/h) | 100 | 1.42 | 0.60 | 360 | 0.35 | 0.00 |
 | `suv` | Richter K3 | 420 (151 km/h) | 96 | 1.48 | 0.54 | 460 | 0.15 | 0.25 |
 | `patrol` | Caliber Interceptor (rear-drive V8 coupe) | 600 (216 km/h) | 150 | 1.30 | 0.58 | 460 | 0.85 | 0.10 |
+| `caliber_hawk` | Caliber Hawk (and marked patrol Hawk) | 605 (218 km/h) | 164 | 1.44 | 0.60 | 460 | 0.75 | 0.12 |
 | `steiner` | Steiner 990 Turbo (rear-engine coupe) | 580 (209 km/h) | 160 | 1.52 | 0.62 | 400 | 0.95 | 0.00 |
 | `pious` | Kensho Pious | 380 (137 km/h) | 72 | 1.30 | 0.56 | 380 | 0.10 | 0.00 |
 | `polygon` | Marconi Polygon | 500 (180 km/h) | 150 | 1.25 | 0.48 | 620 | 0.30 | 0.70 |
-| `furia` | Toro Furia | 625 (225 km/h) | 165 | 1.45 | 0.56 | 380 | 1.00 | 0.05 |
+| `furia` | Toro Furia Classic | 625 (225 km/h) | 165 | 1.45 | 0.56 | 380 | 1.00 | 0.05 |
+| `toro_furia_60` | Toro Furia 6.0 | 625 (225 km/h) | 190 | 1.66 | 0.56 | 380 | 1.00 | 0.05 |
+| `valor_duelist` | Valor Duelist | 565 (203 km/h) | 145 | 1.12 | 0.57 | 460 | 0.58 | 0.76 |
 | `adler` | Adler V8 GT | 590 (212 km/h) | 150 | 1.40 | 0.55 | 440 | 0.80 | 0.15 |
 | `robotaxi` | Jäger T-Pose (PayMo) | 440 (158 km/h) | 108 | 1.52 | 0.58 | 400 | 0.25 | 0.10 |
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
+
+When an older pinned SF release carries an unmodified pre-tuning baseline record for `toro_furia_60`, `caliber_hawk`, or `caliber_hawk_patrol` (matching baseline power, top speed, grip, steer, toughness, traits, and mass), `withCurb` in `engine/page/living/motor.ts` upgrades it in memory to the current `HANDLING` row while leaving customized or Race Tuner motors untouched.
 
 Run `node scripts/fleet-factory.mjs` with the pinned city staged to compare the release, Valet, starter choices and shared catalog. The audit checks the hashes of the index, vehicle records and primary meshes against the pin and lists the current format for each target. The starter body column exposes borrowed cars. The fixed-lamp Furia 6.0 has its own row because it needs a different body from the older Furia. The format column describes asset coverage only. Inspect both packs in play before accepting a rebuild.
 

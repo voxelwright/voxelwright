@@ -1378,7 +1378,7 @@ pub(super) fn step_vehicle(
             let corner = (1.15 * veh.wheelbase * G * live.grip / (goes * goes).max(1.0)).min(lock);
             // Give steering back to the driver during a drift. Catch slides beyond 0.30..0.40 rad.
             power_slide *= if by_hand { ((wide - rear_slip.abs()) / 0.15).clamp(0.0, 1.0) } else { ((0.40 - rear_slip.abs()) / 0.10).clamp(0.0, 1.0) };
-            let hb_fade = if by_hand { hb_fade.max(((rear_slip.abs() - wide) / 0.3).clamp(0.0, 1.0)) } else { hb_fade };
+            let hb_fade = if by_hand { hb_fade.max(((rear_slip.abs() - wide) / 0.15).clamp(0.0, 1.0)) } else { hb_fade };
             let blend = hb_fade * (1.0 - power_slide);
             let angle = lock + (corner - lock) * blend;
             // Ignore uneven-road chatter on straights. At speed, even a small slip angle
@@ -1814,6 +1814,13 @@ pub(super) fn step_vehicle(
         if !wd.was_grounded {
             if !in_burnout && (!w.drives || go.abs() < 0.05) && along * go >= -1.0 && handbrake < 0.05 {
                 wd.omega = along / w.radius;
+            } else if !in_burnout && w.drives && along * go > 0.0 && along.abs() > 20.0 && handbrake < 0.05 {
+                // Clamp airborne free-spin overspeed on touchdown so a single landing rear wheel does not
+                // fire an asymmetric spin-down impulse across the rear axle (#2017).
+                let max_rim = along.abs() * (1.0 + 1.5 * PEAK_SLIP_RATIO);
+                if wd.omega * go.signum() * w.radius > max_rim {
+                    wd.omega = go.signum() * max_rim / w.radius;
+                }
             }
             wd.was_grounded = true;
             wd.last_vx = along;

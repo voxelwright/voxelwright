@@ -163,10 +163,11 @@ export const HANDLING = {
   trolley:  { power: 78,  top: 245, grip: 1.10, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 13500, low: 7 },
   streetcar: { power: 60, top: 220, grip: 0.80, steer: 0.38, tough: 720, sport: 0.0,  heavy: 1.00, mass: 15000, low: 6 },
   'cable-car': { power: 44, top: 150, grip: 0.80, steer: 0.42, tough: 620, sport: 0.0, heavy: 1.00, mass: 6500, low: 6 },
-  // The kart (page/summon.ts) and the two cars with their own body since #1861.
+  // The kart (page/summon.ts) and the cars with their own body/pursuit tuning since #1861 / #2017.
   kart:     { power: 70,  top: 140, grip: 1.60, steer: 0.70, tough: 300, sport: 0.0,  heavy: 0.0,  mass: 190 },
   valor_duelist: { power: 145, top: 565, grip: 1.12, steer: 0.57, tough: 460, sport: 0.58, heavy: 0.76, mass: 1780 },
-  toro_furia_60: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
+  toro_furia_60: { power: 190, top: 625, grip: 1.66, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
+  caliber_hawk:  { power: 164, top: 605, grip: 1.44, steer: 0.60, tough: 460, sport: 0.75, heavy: 0.12, mass: 1780 },
 }
 
 /** Normalizes an optional numeric kg weight or `{ mass, com, moments }` ballast spec on a handling table entry. */

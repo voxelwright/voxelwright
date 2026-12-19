@@ -99,6 +99,21 @@ for (const [id, curb] of Object.entries(CURB)) {
   check(back?.motor.mass?.front === front && back.motor.mass.com === undefined, 'where its weight is comes through a shared world')
   check([0, 1, -0.2, 'x', null].every((bad) => controlsOf({ scheme: 'drive', motor: { ...toro, mass: { mass, front: bad } } })?.motor.mass.front === undefined), 'a share that is none is not taken')
   check(withCurb(motor, 'no-such-car') === motor && withCurb(motor, undefined) === motor && withCurb(motor, 'constructor') === motor, 'a car no table names is left as it is')
+  const legacyToro = { ...toro, power: 165, top: 625, grip: 1.45, steer: 0.56, sport: 1, heavy: 0.05 }
+  const upToro = withCurb(legacyToro, 'toro_furia_60')
+  check(upToro.power === HANDLING.toro_furia_60.power && upToro.grip === HANDLING.toro_furia_60.grip && upToro.steer === HANDLING.toro_furia_60.steer, 'pinned pre-tuning Toro record upgrades to HANDLING')
+  const customToro = { ...legacyToro, grip: 1.2, mass: { mass: 1590, front: 0.46 } }
+  check(withCurb(customToro, 'toro_furia_60') === customToro, 'custom or Race-Tuner Toro motor is kept untouched')
+  const hawkMotor = loadCar('caliber_hawk', { curb: false }).motor
+  const legacyHawk = { ...hawkMotor, power: 150, top: 600, grip: 1.3, steer: 0.58, sport: 0.85, heavy: 0.1 }
+  const upHawk = withCurb(legacyHawk, 'caliber_hawk')
+  const upPatrolHawk = withCurb(legacyHawk, 'caliber_hawk_patrol')
+  check(upHawk.power === HANDLING.caliber_hawk.power && upHawk.top === HANDLING.caliber_hawk.top && upHawk.grip === HANDLING.caliber_hawk.grip && upHawk.sport === HANDLING.caliber_hawk.sport && upHawk.heavy === HANDLING.caliber_hawk.heavy, 'pinned pre-tuning Hawk record upgrades to HANDLING')
+  check(upPatrolHawk.power === HANDLING.caliber_hawk.power && upPatrolHawk.grip === HANDLING.caliber_hawk.grip && upPatrolHawk.sport === HANDLING.caliber_hawk.sport && upPatrolHawk.heavy === HANDLING.caliber_hawk.heavy, 'pinned pre-tuning marked patrol Hawk record upgrades to match civilian Hawk')
+  const customHawkTough = { ...legacyHawk, tough: 600, mass: { mass: 1780 } }
+  const customHawkBallast = { ...legacyHawk, mass: { mass: 2200 } }
+  check(withCurb(customHawkTough, 'caliber_hawk') === customHawkTough && controlsOf({ scheme: 'drive', motor: customHawkTough, husk: { id: 'caliber_hawk' } })?.motor.power === 150, 'old Hawk with custom toughness is not retuned')
+  check(withCurb(customHawkBallast, 'caliber_hawk') === customHawkBallast && controlsOf({ scheme: 'drive', motor: customHawkBallast, husk: { id: 'caliber_hawk' } })?.motor.grip === 1.3, 'old Hawk with custom ballast is not retuned')
 }
 
 {
@@ -247,6 +262,22 @@ for (const id of ['toro_furia_60', 'furia']) {
   }
   const [now, then] = [{}, even].map((o) => driveOn(core, car, 'brake', o).read['m to stop'])
   check(now < then + 0.3, `${id}: and stops as short (${now.toFixed(1)} m against ${then.toFixed(1)})`)
+}
+{
+  console.log('The five launch cars separate clearly by personality:')
+  const toro = loadCar('toro_furia_60'), hoshi = loadCar('hoshi_wrt'), hawk = loadCar('caliber_hawk'), saloon = loadCar('saloon'), valor = loadCar('valor_duelist')
+  const tLaunch = driveOn(core, toro, 'launch').read['s to 100']
+  const hLaunch = driveOn(core, hoshi, 'launch').read['s to 100']
+  const kLaunch = driveOn(core, hawk, 'launch').read['s to 100']
+  const sLaunch = driveOn(core, saloon, 'launch').read['s to 100']
+  const vLaunch = driveOn(core, valor, 'launch').read['s to 100']
+  const tSlalom = driveOn(core, toro, 'slalom').read['peak yaw/s']
+  const hSlalom = driveOn(core, hoshi, 'slalom').read['peak yaw/s']
+  const kBrake = driveOn(core, hawk, 'brake').read['m to stop']
+  const sBrake = driveOn(core, saloon, 'brake').read['m to stop']
+  check(tLaunch < hLaunch - 0.25, `Toro Furia 6.0 unmistakably beats Hoshi WRT 0–100 km/h (${tLaunch.toFixed(2)} s vs ${hLaunch.toFixed(2)} s)`)
+  check(tSlalom > hSlalom + 2.0, `Toro Furia 6.0 turns in crisper than Hoshi WRT in slalom (${tSlalom.toFixed(1)}°/s vs ${hSlalom.toFixed(1)}°/s)`)
+  check(kLaunch > hLaunch + 0.2 && kLaunch < sLaunch && sLaunch < vLaunch && kBrake < sBrake, `Caliber Hawk sits cleanly in pursuit tier (0–100 ${kLaunch.toFixed(2)} s between Hoshi ${hLaunch.toFixed(2)} s and Marconi ${sLaunch.toFixed(2)} s; brake ${kBrake.toFixed(1)} m < ${sBrake.toFixed(1)} m; Valor ${vLaunch.toFixed(2)} s)`)
 }
 {
   // The page's own worker, with the real core behind it: it passes the share on as a car is made, and again when the tuner asks.

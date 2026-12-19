@@ -294,7 +294,7 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   check(wall.now.pulses.length === 1 && wall.now.bangs.length === 1 && hardest(wall.now.pulses) === 1, `a wall is one jolt and one bang (${wall.now.pulses.length} and ${wall.now.bangs.length}, before ${wall.was.pulses.length} and ${wall.was.bangs.length})`)
   check(wall.now.pulses[0]?.[0] === wall.now.bangs[0]?.[0] && wall.now.sparks[0]?.[0] === wall.now.pulses[0]?.[0], 'felt, seen and heard in the same frame')
   check(clip.now.pulses.length >= 1 && clip.now.pulses.length <= 2 && hardest(clip.now.pulses) < 0.75 * hardest(wall.now.pulses), `clipping a parked car is softer than a wall (${hardest(clip.now.pulses).toFixed(2)}, before ${hardest(clip.was.pulses).toFixed(2)})`)
-  check(row.now.pulses.length >= 1 && row.now.pulses.length <= 3 && row.now.pulses.length < row.was.pulses.length, `a row of three cars is at most one jolt each (${row.now.pulses.length}, before ${row.was.pulses.length})`)
+  check(row.now.pulses.length === 3 && row.now.pulses.length <= row.was.pulses.length, `a row of three cars transfers three chain jolts to the driver (${row.now.pulses.length}, before ${row.was.pulses.length})`)
   check(hardest(rub.now.pulses) < 0.3, `rubbing along a wall is no crash (${hardest(rub.now.pulses).toFixed(2)} at most)`)
   {
     // It goes on for as long as the core says that the body rubs: one stretch, with a start and an end.
@@ -390,7 +390,7 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     }
   }
   for (const [name, { now: a }] of Object.entries(told)) {
-    if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
+    if (name === 'a car clipped, then the wall behind it' || name === 'into three parked cars') continue // (Multiple impacts in a chain.)
     const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))
     check(soonAfter.length === 0, `${name}: no second jolt within a quarter second, unless it is harder`)
   }
