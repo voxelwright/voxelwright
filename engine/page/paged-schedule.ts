@@ -1,7 +1,7 @@
 // A sector can leave while its maker's snapshot is waiting for upload.
 // A write can pass independent debris, but never a read of its pre-image.
 import type { Edit } from './edits.ts'
-import { surveyBounds } from './paged-effects.ts'
+import type { Floor, ReactionRequest } from './paged-effects.ts'
 import type { Command, Drop, Seed } from './paged-runtime.ts'
 import { columnKey } from './world-types.ts'
 
@@ -17,6 +17,27 @@ export function bulk(cmd: Command): boolean {
   if (cmd.type !== 'edit') return false
   const r = cmd.request
   return !cmd.group && r?.upper === false && !r.impact && !r.breach && !r.retire && !r.farSeed && cmd.edit.words[0] === 1
+}
+
+export const touchesFloor = (b: Box, f: Floor) =>
+  b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256
+
+// The grid can already be off-centre, and a re-used rubble floor can
+// straddle a survey tile boundary well outside the cut itself.
+export function surveyBounds(box: Box, request?: ReactionRequest): Box {
+  if (!request?.impact && !request?.floors?.length) return box
+  let [x0, , z0, x1, , z1] = box
+  const cover = (x: number, z: number, size: number) => {
+    x0 = Math.min(x0, x); z0 = Math.min(z0, z)
+    x1 = Math.max(x1, x + size); z1 = Math.max(z1, z + size)
+  }
+  if (request.impact) {
+    const { at, radius, region, rubble } = request.impact
+    if (region) cover(region.origin[0], region.origin[2], region.side * region.step)
+    if (rubble && radius >= 10) cover(Math.round(at[0]) - 128, Math.round(at[2]) - 128, 256)
+  }
+  if (request.floors) for (const f of request.floors) if (touchesFloor(box, f)) cover(f.x, f.z, 256)
+  return [x0, box[1], z0, x1, box[4], z1]
 }
 
 export function footprint(cmd: Op): Box {

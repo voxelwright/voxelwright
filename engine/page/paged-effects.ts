@@ -4,6 +4,7 @@ import type { CoreBrowserExports } from './core-abi.d.ts'
 import { canopyHits, excludeFar, lampTracker, sampleStruckKind, type FarEdit, type PlacedLamp } from './edit-reactions.ts'
 import { stream, type Edit } from './edits.ts'
 import { EDITS } from './march/config.ts'
+import { touchesFloor } from './paged-schedule.ts'
 import { createUpperWindowMaterializer } from './upper-window.ts'
 import { wasmView } from './wasm.ts'
 
@@ -34,27 +35,6 @@ export interface ReactionRequest {
   impact?: { at: Point; radius: number; region?: SmokeRegion; rubble: boolean }
   floors?: Floor[]
 }
-const touchesFloor = (b: Edit['box'], f: Floor) =>
-  b[3] > f.x && b[0] < f.x + 256 && b[5] > f.z && b[2] < f.z + 256
-
-// The grid can already be off-centre, and a re-used rubble floor can
-// straddle a survey tile boundary well outside the cut itself.
-export function surveyBounds(box: Edit['box'], request?: ReactionRequest): Edit['box'] {
-  if (!request?.impact && !request?.floors?.length) return box
-  let [x0, , z0, x1, , z1] = box
-  const cover = (x: number, z: number, size: number) => {
-    x0 = Math.min(x0, x); z0 = Math.min(z0, z)
-    x1 = Math.max(x1, x + size); z1 = Math.max(z1, z + size)
-  }
-  if (request.impact) {
-    const { at, radius, region, rubble } = request.impact
-    if (region) cover(region.origin[0], region.origin[2], region.side * region.step)
-    if (rubble && radius >= 10) cover(Math.round(at[0]) - 128, Math.round(at[2]) - 128, 256)
-  }
-  if (request.floors) for (const f of request.floors) if (touchesFloor(box, f)) cover(f.x, f.z, 256)
-  return [x0, box[1], z0, x1, box[4], z1]
-}
-
 interface Room { key: string; edit: Edit }
 export interface Reaction {
   intent: number

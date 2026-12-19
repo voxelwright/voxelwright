@@ -2,8 +2,8 @@
 // this core allocates GPU addresses or advances world_rev/last_ack_intent.
 import type { CoreBrowserExports } from './core-abi.d.ts'
 import type { Edit } from './edits.ts'
-import { PagedEffects, surveyBounds, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
-import { evict, footprint, prioritizeRoad, promote, sectorKey, touches } from './paged-schedule.ts'
+import { PagedEffects, type Reaction, type ReactionRequest, type SmokeRegion } from './paged-effects.ts'
+import { evict, footprint, prioritizeRoad, promote, sectorKey, surveyBounds, touches } from './paged-schedule.ts'
 import { wasmView } from './wasm.ts'
 
 export interface Seed {
