@@ -999,6 +999,22 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   ok('both front doors swing independently with their previous poses, shattered glass and detached panels, closed batching unaffected')
 }
 
+// ── Exact exhaust flame anchors from HSK1 header (#1970) ──
+{
+  const { huskExhaustTips } = huskCar
+  assert.equal(huskExhaustTips(undefined), null, 'legacy pack without exhaustTips returns null so caller keeps heuristic')
+  assert.deepEqual(huskExhaustTips([]), [], 'EV pack with empty exhaustTips returns [] to suppress flames')
+  assert.deepEqual(
+    huskExhaustTips([[-88, 12, -24], [-88, 12, 24], [Number.NaN, 12, 0], [1, 2]]),
+    [[-22, 3, -6], [-22, 3, 6]],
+    'valid fine-cell exhaust anchors scale by HUSK_UNIT and malformed/non-finite entries are filtered out',
+  )
+  const read = (p) => readSource(join(here, p), 'utf8')
+  assert.match(read('page/husk-street.ts'), /exhaustTipsFor:\s*\(modelName\)/, 'husk-street exposes exhaustTipsFor')
+  assert.match(read('../kits/vehicles/living/frame.ts'), /huskStreet\(\)\?\.exhaustTipsFor\?\.\(meshId\)/, 'living frame reads exact pack exhaust anchors')
+  ok('huskExhaustTips: legacy null fallback, EV empty [], HUSK_UNIT scaling, finite filtering, and street/living wiring verified')
+}
+
 // Optional full-size workbench sequence, in capture order. Keep the camera and strip lights fixed.
 const frames = process.argv.indexOf('--paint-frames')
 if (frames !== -1) {

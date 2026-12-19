@@ -412,9 +412,19 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const pipeOffsets = centrePipes ? [-1.35, 1.35] : dualPipes ? [halfW * 0.58, -halfW * 0.58] : [halfW * 0.62]
         const rearTips: [number, number, number][] = []
         if (isCombustion) {
-          for (const sideOff of pipeOffsets) {
-            const tip = ls.placeOf(ls.riding, [cx - lf[0] * (halfL + 0.15) + lr[0] * sideOff, pipeY, cz - lf[2] * (halfL + 0.15) + lr[2] * sideOff])
-            if (tip) rearTips.push(tip)
+          const meshId = ls.riding.husk?.id ?? ls.riding.modelId
+          const packTips = meshId ? huskStreet()?.exhaustTipsFor?.(meshId) ?? null : null
+          if (packTips !== null) {
+            const bx = ls.riding.size[0] * 0.5, bz = ls.riding.size[2] * 0.5
+            for (const [fwd, up, right] of packTips) {
+              const tip = ls.placeOf(ls.riding, [bx + lf[0] * fwd + lr[0] * right, up, bz + lf[2] * fwd + lr[2] * right])
+              if (tip) rearTips.push(tip)
+            }
+          } else {
+            for (const sideOff of pipeOffsets) {
+              const tip = ls.placeOf(ls.riding, [cx - lf[0] * (halfL + 0.15) + lr[0] * sideOff, pipeY, cz - lf[2] * (halfL + 0.15) + lr[2] * sideOff])
+              if (tip) rearTips.push(tip)
+            }
           }
         }
         const fireExhaust = (pop: boolean, boost: boolean) => {

@@ -13,7 +13,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { schedule } from '../sf/assemble/schedule.mjs'
@@ -77,7 +77,27 @@ assert.ok(!resolveNode(paintNode, { ...lampVals, keyViews: undefined }, { python
 // #1214: on the uncut route the car is the masked car with its cabin (interior.py), and the gate reads the cabin row.
 const uncutPaint = list.nodes.find((n) => n.name === 'paintcheck' && n.routes?.includes('uncut')), interiorNode = list.nodes.find((n) => n.name === 'interior')
 const uncutVals = { ...lampVals, route: 'uncut', lengthMm: 4470, gates: '/g' }
-assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-badged.glb'), 'uncut: the car is the masked car with its cabin and its badge (#1373)')
+assert.ok(resolveNode(uncutPaint, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-hardware.glb'), 'uncut: paintcheck takes the masked car after cabin, badge, and rear hardware (#1373, #1970)')
+const hardwareNode = list.nodes.find((n) => n.name === 'hardware')
+assert.ok(resolveNode(hardwareNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('/w/car-badged.glb') && !resolveNode(hardwareNode, uncutVals, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'hardware node passes through without --rear-hardware')
+assert.ok(resolveNode(hardwareNode, { ...uncutVals, rearHardware: true }, { python: 'py', blender: 'bl' }).cmd.includes('--enable'), 'hardware node enables Blender rear hardware when --rear-hardware is set')
+assert.equal(resolveNode(hardwareNode, { ...uncutVals, route: 'twomesh' }, { python: 'py', blender: 'bl' }), null, 'hardware node is uncut only')
+{
+  const hwDir = mkdtempSync(join(tmpdir(), 'car-hw-off-'))
+  try {
+    const src = join(hwDir, 'in.glb'), dst = join(hwDir, 'out.glb'), rep = join(hwDir, 'rep.json')
+    const sampleBytes = Buffer.from('glTF\x02\x00\x00\x00rear-hardware-passthrough-check')
+    writeFileSync(src, sampleBytes)
+    const r = spawnSync(process.execPath, [new URL('../sf/assemble/hardware.mjs', import.meta.url).pathname, src, join(hwDir, 'w.json'), hwDir, hwDir, dst, rep], { encoding: 'utf8' })
+    assert.equal(r.status, 0, `hardware.mjs default-off exited ${r.status}: ${r.stderr}`)
+    assert.ok(readFileSync(dst).equals(sampleBytes), 'hardware.mjs default-off copies GLB byte-for-byte without launching Blender')
+    const parsed = JSON.parse(readFileSync(rep, 'utf8'))
+    assert.equal(parsed.enabled, false)
+    assert.equal(parsed.present, false)
+    assert.deepEqual(parsed.exhaust_tips, [])
+    assert.equal(parsed.triangles, 0)
+  } finally { rmSync(hwDir, { recursive: true, force: true }) }
+}
 // #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
 // badge gate expects a badge only when a brand was given. The uncut gate reads its row.
 const badgeNode = list.nodes.find((n) => n.name === 'badge'), badgeGate = list.nodes.find((n) => n.name === 'badgegate')

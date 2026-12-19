@@ -343,7 +343,8 @@ def normal_bake(bad):
     e16, e8 = err(n16), err(n8)
     ok16 = e16 < 0.1 and z16['edge_mm_p95'] is not None and z16['edge_mm_p95'] <= 15
     ok8 = z8['edge_mm_p95'] is not None and z8['edge_mm_p95'] > 15
-    if not (ok16 and ok8): bad.append(f'normal bake: 16-bit p99 {e16:.3f} deg from the high mesh, paint row {z16["edge_mm_p95"]} mm (want < 0.1 deg, <= 15); 8-bit {e8:.3f} deg, paint row {z8["edge_mm_p95"]} mm (want over 15)')
+    diag_ok = (zh.get('region_m2', 0) > 0 and 0 < zh.get('measured_share', 0) <= 1.0 and zh.get('turn_36mm_p95_deg') is not None)
+    if not (ok16 and ok8 and diag_ok): bad.append(f'normal bake: 16-bit p99 {e16:.3f} deg from the high mesh, paint row {z16["edge_mm_p95"]} mm (want < 0.1 deg, <= 15); 8-bit {e8:.3f} deg, paint row {z8["edge_mm_p95"]} mm (want over 15); diag_ok={diag_ok}')
     else: print(f'  ok   normal bake of a sphere patch onto a flat-normal panel: 16-bit within {e16:.3f} deg of the high mesh (p99), paint row {z16["edge_mm_p95"]} mm; rounded to 8 bits {e8:.3f} deg, {z8["edge_mm_p95"]} mm fails; png16 round trip + Pillow exact')
     # Non-orthonormal / mirrored-UV / partial-coverage / sharp-crease / singular-frame bake check (#976 review)
     import open3d as o3d, normalbake as NB, frames as FR
@@ -1222,6 +1223,59 @@ def canonical_import_adapter(bad):
         bad.append(f'canonical_import.selftest failed: {exc}')
 
 
+def zebra_rear_ripple(bad):
+    """Diagnostic coverage (#1970): zebra.py exposes rear/rear34 cameras, measured_share, and
+    surface_ripple_metrics that separate broad sign-changing panel ripples from both smooth panels
+    and single coherent narrow creases without turning diagnostic metrics into acceptance thresholds."""
+    import math, zebra as ZB
+    lo = np.array([-2.3, 0.0, -0.9]); hi = np.array([2.3, 1.35, 0.9])
+    for front, sign in (('x>0', 1.0), ('x<0', -1.0)):
+        vw = ZB.views_of(lo, hi, front)
+        if 'rear' not in vw or 'rear34' not in vw:
+            bad.append(f'zebra.views_of({front}) missing rear/rear34: {sorted(vw)}')
+            return
+        if vw['rear'][1][0] * sign >= 0:
+            bad.append(f'zebra.views_of({front}) rear camera does not look from -fwd: {vw["rear"][1]}')
+            return
+    H, W = 180, 320
+    mmpx = 3.0
+    yy, xx = np.mgrid[:H, :W]
+    region = np.ones((H, W), dtype=bool)
+    jump = np.zeros((H, W), dtype=bool)
+
+    def mk_norm(ax, ay):
+        n = np.stack([ax, ay, np.ones_like(ax)], axis=-1)
+        return n / np.linalg.norm(n, axis=-1, keepdims=True)
+
+    # 1. Smooth gently curved panel (normal turns ~0.008 deg/mm)
+    n_smooth = mk_norm((xx - W * 0.5) * 0.0004, (yy - H * 0.5) * 0.0004)
+    m_smooth = ZB.surface_ripple_metrics(n_smooth, region, jump, region, mmpx)
+
+    # 2. Broad sign-changing panel ripples (60 mm wavelength, +/-12 deg normal oscillation)
+    amp = math.tan(math.radians(12.0))
+    wave = amp * np.sin(2.0 * np.pi * (xx * mmpx) / 60.0)
+    n_ripple = mk_norm(wave * 0.5, wave)
+    m_ripple = ZB.surface_ripple_metrics(n_ripple, region, jump, region, mmpx)
+
+    # 3. Clean panel with ONE coherent narrow 25-deg horizontal crease across the middle
+    n_crease = mk_norm(np.zeros((H, W)), np.where(yy < H // 2, -0.22, 0.22))
+    smooth_away_from_crease = region.copy()
+    smooth_away_from_crease[H // 2 - 8:H // 2 + 8, :] = False
+    m_crease = ZB.surface_ripple_metrics(n_crease, region, jump, smooth_away_from_crease, mmpx)
+
+    if not (m_smooth['turn_12mm_p95_deg'] < 2.0 and m_smooth['turn_36mm_p95_deg'] < 5.0 and m_smooth['ripple_flips_per_m'] == 0.0):
+        bad.append(f'zebra.surface_ripple_metrics smooth panel too noisy: {m_smooth}')
+    elif not (m_ripple['turn_12mm_p95_deg'] > 8.0 and m_ripple['turn_36mm_p95_deg'] > 18.0 and m_ripple['ripple_flips_per_m'] > 10.0):
+        bad.append(f'zebra.surface_ripple_metrics failed to catch rippled panel: {m_ripple}')
+    elif not (m_crease['interior_36mm_p75_deg'] < 3.0 and m_crease['ripple_flips_per_m'] < 1.0):
+        bad.append(f'zebra.surface_ripple_metrics confused single crease with panel ripples: {m_crease}')
+    else:
+        print(f'  ok   zebra rear/rear34 & ripple diagnostics: smooth 36mm p95={m_smooth["turn_36mm_p95_deg"]}° ({m_smooth["ripple_flips_per_m"]} flips/m), '
+              f'ripple={m_ripple["turn_36mm_p95_deg"]}° ({m_ripple["ripple_flips_per_m"]} flips/m), '
+              f'single crease int36 p75={m_crease["interior_36mm_p75_deg"]}° ({m_crease["ripple_flips_per_m"]} flips/m)')
+
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -1261,6 +1315,7 @@ def main():
     tapered_door_card(bad)
     skin_tail_deglare(bad)
     canonical_import_adapter(bad)
+    zebra_rear_ripple(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':

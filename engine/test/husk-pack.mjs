@@ -279,8 +279,31 @@ function syntheticCar() {
   big.wheels.wheels.front_right.radius_mm.default = 430
   const bigPack = decodeHuskPack(packHusk(read, big))
   assert.ok(archFaults(huskArchFit(bigPack.parts[0].vertex, bigPack.header.wheels), bigPack.header.wheels).some((f) => /front_right: cuts/.test(f)), 'an oversized tyre cuts the arch')
-  assert.throws(() => packHusk([...read, { ...read[1], name: 'spoiler' }], manifest), /not outside, lamp_\*, badge, cabin or pane_/, 'an unknown node name is refused, not guessed')
+  assert.throws(() => packHusk([...read, { ...read[1], name: 'spoiler' }], manifest), /not outside, lamp_\*, hardware_\*, badge, cabin or pane_/, 'an unknown node name is refused, not guessed')
   ok('a dropped part, a wheel moved 15 cm, an oversized tyre and an unknown node all fail')
+
+  // Rear hardware node + exhaust flame anchors (#1970): `hardware_rear` packs as paint with its own materialTexture,
+  // `header.exhaustTips` carries fine-cell flame anchors (turned when front is -x), `[]` on EVs, omitted on legacy manifests.
+  const hwPart = {
+    name: 'hardware_rear',
+    positions: Float32Array.from([-2.2, 0.2, -0.5, -2.2, 0.2, 0.5, -2.2, 0.35, 0.5]),
+    normals: Float32Array.from([-1, 0, 0, -1, 0, 0, -1, 0, 0]),
+    indices: Uint32Array.from([0, 1, 2]),
+    uvs: Float32Array.from([0.25, 0.25, 0.75, 0.25, 0.25, 0.75]),
+    basePng: png(2, 2, [214, 218, 224, 255]),
+    materialPng: png(2, 2, [0, 42, 255, 255]),
+  }
+  const hwManifest = { ...structuredClone(manifest), exhaust_tips: [{ centre_mm: [-2200, 120, -500] }, { centre_mm: [-2200, 120, 500] }] }
+  const hwPack = decodeHuskPack(packHusk([...read, hwPart], hwManifest))
+  const hwp = hwPack.parts.find((p) => p.name === 'hardware_rear')
+  assert.equal(hwp?.kind, 'paint', 'hardware_rear packs as paint so it uses litShade + materialTexture across L0..L4')
+  assert.ok(hwp?.material?.length > 0, 'hardware_rear preserves its linear materialTexture')
+  assert.equal(hwPack.header.exhaustTips?.length, 2, 'header.exhaustTips records both flame anchors')
+  assert.ok(hwPack.header.exhaustTips[0][0] < 0 && hwPack.header.exhaustTips[0][2] < 0 && hwPack.header.exhaustTips[1][2] > 0, 'exhaust tips stay at rear with symmetric left/right Z')
+  const evPack = decodeHuskPack(packHusk(read, { ...structuredClone(manifest), exhaust_tips: [] }))
+  assert.deepEqual(evPack.header.exhaustTips, [], 'EV manifest emits empty header.exhaustTips array (no heuristic fallback)')
+  assert.equal(pack.header.exhaustTips, undefined, 'legacy manifest omits header.exhaustTips')
+  ok('hardware_rear packs as paint with materialTexture and header.exhaustTips (combustion, EV empty, legacy omitted)')
 
   // A car whose manifest has its front at -x is turned to face +x: the wheels and the body turn together.
   const turned = structuredClone(manifest)
@@ -289,6 +312,8 @@ function syntheticCar() {
   assert.equal(tp.header.turned, true)
   assert.ok(tp.header.wheels.filter((w) => w.axle === 'front').every((w) => w.centre[0] > 0), 'front wheels face +x')
   assert.deepEqual(archFaults(huskArchFit(tp.parts[0].vertex, tp.header.wheels), tp.header.wheels), [])
+  const turnedHw = decodeHuskPack(packHusk(read, { ...structuredClone(turned), exhaust_tips: [{ centre_mm: [2200, 120, 500] }] }))
+  assert.ok(turnedHw.header.exhaustTips[0][0] < 0 && turnedHw.header.exhaustTips[0][2] < 0, 'exhaust tips turn with a -x-facing car')
   ok('a car facing -x is turned to +x with its wheels still in their arches')
 }
 

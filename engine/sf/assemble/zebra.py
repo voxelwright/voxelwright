@@ -30,7 +30,7 @@ import glbx, frames
 from concurrent.futures import ThreadPoolExecutor
 
 LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
-CAR_MM = float(os.environ['CAR_MM']); FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
+CAR_MM = float(os.environ['CAR_MM']) if 'CAR_MM' in os.environ else None; FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
 WIN_MM, EXCL_MM, CREASE_MM, CREASE_DEG, MIN_PIECE_MM, STRIPE_DEG = 150.0, 8.0, 10.0, 15.0, 100.0, 4.0
 RES = (1600, 900)
 
@@ -91,7 +91,62 @@ def views_of(lo, hi, front):
     up = np.array([0, 1.0, 0]); left = np.array([0, 0, -1.0 * fs]); fwd = np.array([fs * 1.0, 0, 0])
     ctr = mid.copy()
     return {'side': (ctr, left + up * 0.08, L * 1.55), 'front34': (ctr, fwd * 0.8 + left * 0.6 + up * 0.28, L * 1.6),
+            'rear': (ctr, -fwd + up * 0.10, L * 1.35), 'rear34': (ctr, -fwd * 0.8 + left * 0.6 + up * 0.25, L * 1.55),
             'door': (ctr + fwd * L * 0.12 + left * 0.0, left + fwd * 0.25 + up * 0.1, L * 0.75)}
+
+
+def surface_ripple_metrics(N, region, jump, smooth, mmpx):
+    """Unmasked 12/36 mm normal-turn distribution, interior curvature, and sign-changing ripple count per meter.
+
+    Distinguishes broad sign-changing panel ripples from coherent narrow character lines without relying on
+    zebra's 15-deg crease mask (which otherwise hides large rippled areas by excluding them from measured_m2).
+    """
+    H, W = region.shape
+    k12 = max(1, int(round(12.0 / max(mmpx, 0.2))))
+    k36 = max(1, int(round(36.0 / max(mmpx, 0.2))))
+    ks = max(1, int(round(15.0 / max(mmpx, 0.2))))
+
+    def turns(mask, k):
+        if H <= k or W <= k:
+            return None
+        mh = mask[:, :-k] & mask[:, k:] & ~jump[:, :-k] & ~jump[:, k:]
+        mv = mask[:-k, :] & mask[k:, :] & ~jump[:-k, :] & ~jump[k:, :]
+        ah = np.degrees(np.arccos(np.clip((N[:, :-k][mh] * N[:, k:][mh]).sum(-1), -1, 1))) if mh.any() else np.empty(0)
+        av = np.degrees(np.arccos(np.clip((N[:-k, :][mv] * N[k:, :][mv]).sum(-1), -1, 1))) if mv.any() else np.empty(0)
+        a = np.concatenate([ah, av])
+        return a if a.size else None
+
+    a12 = turns(region, k12)
+    a36 = turns(region, k36)
+    i36 = turns(smooth, k36)
+
+    flips = 0
+    span_m = 0.0
+    if W > ks:
+        dny = N[:, ks:, 1] - N[:, :-ks, 1]
+        mh_s = region[:, :-ks] & region[:, ks:] & ~jump[:, :-ks] & ~jump[:, ks:]
+        for row_i in range(0, H, 2):
+            m_row = mh_s[row_i]
+            cnt = int(m_row.sum())
+            if cnt < 10:
+                continue
+            vals = dny[row_i, m_row]
+            sig = np.sign(vals[np.abs(vals) > 0.02])
+            if sig.size >= 2:
+                flips += int((sig[1:] != sig[:-1]).sum())
+            span_m += cnt * (mmpx / 1000.0)
+
+    return {
+        'turn_12mm_p50_deg': round(float(np.percentile(a12, 50)), 2) if a12 is not None else None,
+        'turn_12mm_p95_deg': round(float(np.percentile(a12, 95)), 2) if a12 is not None else None,
+        'turn_36mm_p50_deg': round(float(np.percentile(a36, 50)), 2) if a36 is not None else None,
+        'turn_36mm_p75_deg': round(float(np.percentile(a36, 75)), 2) if a36 is not None else None,
+        'turn_36mm_p90_deg': round(float(np.percentile(a36, 90)), 2) if a36 is not None else None,
+        'turn_36mm_p95_deg': round(float(np.percentile(a36, 95)), 2) if a36 is not None else None,
+        'interior_36mm_p50_deg': round(float(np.percentile(i36, 50)), 2) if i36 is not None else None,
+        'interior_36mm_p75_deg': round(float(np.percentile(i36, 75)), 2) if i36 is not None else None,
+        'ripple_flips_per_m': round(flips / max(1e-6, span_m), 2) if span_m > 0 else 0.0,
+    }
 
 def rays(target, direction, dist, res=None, fov_tan=None):
     W, H = res or RES; d = direction / np.linalg.norm(direction); eye = target + d * dist; f = -d
@@ -181,7 +236,8 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     parts = load(path, control, use_nmap)
     # frame_of: another GLB whose bounds place the cameras and tyres, so two meshes of one car (the faired source and the game
     # car) are seen along the same rays and crease.py can compare them pixel by pixel.
-    allp = np.concatenate([p['pos'] for p in (_body_parts(glbx.read(frame_of, images=False)) if frame_of else parts)]); lo, hi = allp.min(0), allp.max(0); MM = CAR_MM / (hi - lo)[0]
+    car_mm = float(os.environ['CAR_MM']) if CAR_MM is None else CAR_MM
+    allp = np.concatenate([p['pos'] for p in (_body_parts(glbx.read(frame_of, images=False)) if frame_of else parts)]); lo, hi = allp.min(0), allp.max(0); MM = car_mm / (hi - lo)[0]
     scene, tyre = scene_of(parts, wheels, lo, hi, MM, front)
     VW = views_of(lo, hi, front)
     # The final car's glass never votes as paint on the source. Trace only its classification
@@ -191,7 +247,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
         cp = np.concatenate([p['pos'] for p in car])
         c0, c1 = cp.min(0), cp.max(0)
         cv = views_of(c0, c1, front)
-        cs, ct = scene_of(car, wheels, c0, c1, CAR_MM / (c1 - c0)[0], front)
+        cs, ct = scene_of(car, wheels, c0, c1, car_mm / (c1 - c0)[0], front)
     def trace(name):
         v = shade(parts, scene, tyre, *rays(*VW[name]))
         if glass_model: v['G'] = v['valid'] & shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
@@ -262,11 +318,15 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
                 edge &= meas & np.isfinite(g) & (g > 1e-6) & (np.abs(ph - phf) < 2)
                 disp.append(np.minimum(np.abs(ph - phf)[edge] / g[edge] * mmpx, 100.0))
             disp = np.concatenate(disp); a = ang[meas]; area = meas.sum() * mmpx ** 2 / 1e6
-            vout[rname] = {'measured_m2': round(float(area), 3), 'region_m2': round(float(region.sum() * mmpx ** 2 / 1e6), 3),
+            reg_area = float(region.sum() * mmpx ** 2 / 1e6)
+            vout[rname] = {'measured_m2': round(float(area), 3), 'region_m2': round(reg_area, 3),
+                           'measured_share': round(float(area) / max(1e-9, reg_area), 3) if reg_area > 0 else 0.0,
                            'wobble_deg_p50': round(float(np.median(a)), 3) if a.size else None,
                            'wobble_deg_p95': round(float(np.percentile(a, 95)), 3) if a.size else None,
                            'edge_mm_p50': round(float(np.median(disp)), 1) if disp.size else None,
                            'edge_mm_p95': round(float(np.percentile(disp, 95)), 1) if disp.size else None, 'edge_px': int(disp.size)}
+            if rname == 'paint':
+                vout[rname].update(surface_ripple_metrics(N, region, jump, meas, mmpx))
             stripe = (np.floor(el) % 2 == 0)
             vis = region & valid
             zeb[vis] = np.where(stripe[vis, None], 0.95, 0.04) * np.where(meas[vis, None], 1.0, 0.55) + np.where(meas[vis, None], 0, 0.2)

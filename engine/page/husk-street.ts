@@ -26,7 +26,7 @@ import { createHuskGpu, drawHuskRanges, movingHuskDoors, writeHuskDoors, type Hu
 import { estimateTextureBytes } from '../probe/gpu.ts'
 import {
   fleetLod2SlotName, huskDoorCount, HUSK_LEVEL_COUNT, HUSK_MAX_L0, HUSK_PHONE_MAX_BYTES,
-  huskCarHasDamage, huskCarHasHiddenRanges, huskCarNeedsCarved, huskLampAt,
+  huskCarHasDamage, huskCarHasHiddenRanges, huskCarNeedsCarved, huskExhaustTips, huskLampAt,
   huskModelMatrix, isFleetLod2SlotName, markFleetLod2Ready, planHuskLevelsMulti, resetFleetLod2Ready,
   type FleetArchetypeId, type FleetLod2ReadyInfo, type HuskCamera, type HuskCarCoarseLive, type HuskCarPose,
   type HuskModelStats, type HuskPlanGroup, type HuskPlanned, type HuskStreetPass, type HuskStreetStats, type HuskVariant,
@@ -2021,6 +2021,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     },
     get lampAt() { return (models.find((m) => m.loaded !== null) ?? models[0])?.lampAt ?? null },
     lampAtFor: (modelName) => byName.get(modelName)?.lampAt ?? null,
+    exhaustTipsFor: (modelName) => huskExhaustTips(byName.get(modelName)?.loaded?.header.exhaustTips),
     driverDoorFor(name, size, side = 'fl') {
       const model = byName.get(name)?.loaded
       const door = side === 'fl' ? model?.driverDoor : model?.passengerDoor
