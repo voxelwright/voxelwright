@@ -146,6 +146,7 @@ export const DEVICES = { keys: 1, pad: 1 / 6, touch: 1 / 9 }
 export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], approach = 0, script, frames, rain = 0, tune = {}, device = 'keys', setup } = {}) {
   const t = { ...DEFAULT_DRIVE_TUNE, ...tune }
   const lab = createLab(module, boxes, { rain }), id = lab.spawn(car, at, { grip: t.tireGrip })
+  if (t.slideHold < 0.5) lab.core.living_slides?.(id, 0)
   let s = lab.settle(id)
   setup?.(lab, id)
   for (let i = 0; i < 1200 && s.speed * KMH < approach; i++) s = lab.step(id, 1)

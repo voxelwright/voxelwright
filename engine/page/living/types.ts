@@ -420,6 +420,8 @@ export interface DriveTune {
   tireGrip: number
   /** -1 softens the handbrake at speed (plants the rear), +1 adds a little automatic handbrake in hard turns (the rear steps out early). */
   driftBias: number
+  /** 1: the driver holds, steers and catches a slide. 0: it slides as it did before, kept to compare with (#2017). */
+  slideHold: number
   /** Exponent on the steering input's size. */
   steerCurve: number
   /** Multiplies how fast the chase eye follows the car's heading. */
@@ -438,6 +440,7 @@ export interface DriveTune {
 export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   tireGrip: 1,
   driftBias: 0,
+  slideHold: 1,
   steerCurve: 1,
   chaseSpring: 1,
   chaseFov: 0,

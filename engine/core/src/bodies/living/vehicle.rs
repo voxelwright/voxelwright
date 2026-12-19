@@ -11,6 +11,15 @@ use super::{
     HOLD_RELEASE, HOLD_SPEED, Live, MAX_FEET, ROAD, ROLL_RESIST, SAG, STOP,
 };
 
+/// A slide the driver holds (#2017): the rear slip angle (radians) the front wheels let it reach with the wheel centred
+/// and at full lock (a heavy car goes wider), how far and to what wheel angle they catch what goes past it, and how many
+/// times over the throttle takes rear grip while it lasts.
+const SLIDE_LEAST: f32 = 0.22;
+const SLIDE_MOST: f32 = 0.36;
+const SLIDE_CATCH: f32 = 1.3;
+const SLIDE_RACK: f32 = 1.1;
+const SLIDE_CUT: f32 = 2.2;
+
 /// Peak longitudinal slip ratio (10%, Michelin car tyre range 5–15%).
 pub const PEAK_SLIP_RATIO: f32 = 0.10;
 /// Peak lateral slip angle in radians (~6.6 deg, Michelin car tyre range 4–7 deg).
@@ -194,7 +203,11 @@ pub struct VehicleState {
     pub steer_now: f32,
     pub steer_rad: f32,
     /// Handbrake-initiated power slide, 0..1. Fades while the driver holds the same turn.
-    drift: f32,
+    pub(crate) drift: f32,
+    /// Which way the driver steered (-1 or 1) when the handbrake last began a slide: it is held only by steering that way.
+    pub(crate) drift_way: f32,
+    /// The driver holds, steers and catches a slide (#2017), or it goes as it did before (the Race Tuner's `slideHold`).
+    pub(crate) slides: bool,
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
@@ -302,6 +315,8 @@ impl VehicleState {
             steer_now: 0.0,
             steer_rad: 0.0,
             drift: 0.0,
+            drift_way: 0.0,
+            slides: true,
             sport,
             heavy,
             wheelbase,
@@ -1206,11 +1221,42 @@ pub(super) fn step_vehicle(
     let pull_speed_scale = (rolls.abs() / 35.0).clamp(0.0, 1.0);
     let steer_pull = front_pull_asym * 0.14 * pull_speed_scale;
 
-    // Let a handbrake tap start a powered slide without making normal throttle a drift command.
-    // Build over 0.2 s and fade over 2 s at most. Unwinding, reversing lock or lifting cancels it.
+    let (rear_sum, rear_n) = live
+        .feet
+        .iter()
+        .enumerate()
+        .filter(|&(idx, f)| !veh.wheel_detached(idx) && !f.steers)
+        .fold((0.0f32, 0.0f32), |(s, c), (_, f)| (s + dot(sub(f.at, b.com), local_fwd), c + 1.0));
+    let rear_along = if rear_n > 0.0 { rear_sum / rear_n } else { -0.5 * veh.wheelbase };
+    let rear_lat = lat_vel - b.spin[1] * rear_along;
     let recent_hit = b.apart < 0.35 || b.touched > 0 || live.impact_cool > 0.0;
     let assisted = live.upright == 0.0 && !flies && veh.tc_enabled && veh.pilot_steer.is_none();
-    veh.drift = if assisted && !recent_hit && turning * veh.steer_now >= 0.0 && turning.abs() > 0.1
+    let by_hand = assisted && veh.slides;
+    // A car well round still goes as fast, though little of it is along its nose.
+    let pace = crate::math::fast_hypot(rolls, lat_vel);
+    let rear_slip = if rolls > 20.0 || by_hand && rolls > 0.0 && pace > 20.0 { rear_lat.atan2(rolls.max(15.0)) } else { 0.0 };
+
+    // Let a handbrake tap start a powered slide without making normal throttle a drift command. It builds over 0.2 s.
+    // How wide the slide may go before the front wheels hold it: as far as the driver steers into it.
+    let lean = if veh.steer_now * rear_slip <= 0.0 { veh.steer_now.abs() } else { 0.0 };
+    let wide = SLIDE_LEAST + (SLIDE_MOST + 0.20 * heavy + 0.05 * sport - SLIDE_LEAST) * lean;
+    // How far this is a slide and not a corner: nothing in ordinary driving reaches 9 degrees at the rear.
+    let slides = if by_hand { ((rear_slip.abs() - 0.15) / 0.07).clamp(0.0, 1.0) } else { 0.0 };
+    veh.drift = if by_hand && !recent_hit {
+        // A slide lives on what the driver does: steering the way it was begun, on the throttle, with the rear sliding.
+        // Straightened up, lifted off or steered against it is over in a third of a second, and a blow ends it at once.
+        // It has to begin with the handbrake: a corner taken after it is a corner.
+        let moves = rolls > 0.0 && pace > 35.0 && live.on >= 2;
+        let mut start = if moves { handbrake * (turning.abs() / 0.3).min(1.0) } else { 0.0 };
+        if start > 0.0 && turning * veh.drift_way <= 0.0 {
+            // The other way: what is held this way fades first, and then that one begins from nothing.
+            if veh.drift > 0.0 { start = 0.0 } else { veh.drift_way = turning.signum() }
+        }
+        let asks = if turning * veh.drift_way > 0.0 { (turning.abs() / 0.3).min(1.0) * ((go - 0.1) / 0.3).clamp(0.0, 1.0) } else { 0.0 };
+        let keep = if moves { asks * ((rear_slip.abs() - 0.10) / 0.10).clamp(0.0, 1.0) } else { 0.0 };
+        let want = start.max(veh.drift.min(keep));
+        want.clamp(veh.drift - (3.0 - 2.5 * asks) * h, veh.drift + 5.0 * h)
+    } else if assisted && !recent_hit && turning * veh.steer_now >= 0.0 && turning.abs() > 0.1
         && go > 0.25 && rolls > 35.0 && live.on >= 2
     {
         (veh.drift - 0.5 * h).max(handbrake.min(veh.drift + 5.0 * h))
@@ -1235,19 +1281,12 @@ pub(super) fn step_vehicle(
         if turning == 0.0 && veh.steer_now.abs() < 1e-4 {
             veh.steer_now = 0.0;
         }
-        let ratio = (rolls.abs() / live.top.max(1.0)).min(1.5);
+        // In a slide the wheels are turned for how fast the car goes, not for how little of it is ahead.
+        let goes = rolls + (pace - rolls) * slides;
+        let ratio = (goes.abs() / live.top.max(1.0)).min(1.5);
         let fall = 1.15 - 0.18 * sport + 0.15 * heavy;
         let curve = 1.0 / (1.0 + ratio * fall + ratio * ratio * 0.55);
-        let (rear_sum, rear_n) = live
-            .feet
-            .iter()
-            .enumerate()
-            .filter(|&(idx, f)| !veh.wheel_detached(idx) && !f.steers)
-            .fold((0.0f32, 0.0f32), |(s, c), (_, f)| (s + dot(sub(f.at, b.com), local_fwd), c + 1.0));
-        let rear_along = if rear_n > 0.0 { rear_sum / rear_n } else { -0.5 * veh.wheelbase };
-        let rear_lat = lat_vel - b.spin[1] * rear_along;
-        let rear_slip = if rolls > 20.0 { rear_lat.atan2(rolls.max(15.0)) } else { 0.0 };
-        let speed_fade = ((rolls - 20.0) / 25.0).clamp(0.0, 1.0);
+        let speed_fade = ((goes - 20.0) / 25.0).clamp(0.0, 1.0);
         let hb_fade = 1.0 - ((handbrake - 0.5) / 0.3).clamp(0.0, 1.0);
         if let Some(wheel) = veh.pilot_steer {
             let wheel = wheel.clamp(-live.steer * 1.1, live.steer * 1.1);
@@ -1257,9 +1296,10 @@ pub(super) fn step_vehicle(
             // Bicycle model: wheel angle ≈ wheelbase / radius, with radius = v² / (μg).
             // Keep 15% extra lock for turn-in. Use nominal dry grip so slick surfaces still push wide.
             let lock = live.steer * curve;
-            let corner = (1.15 * veh.wheelbase * G * live.grip / (rolls * rolls).max(1.0)).min(lock);
+            let corner = (1.15 * veh.wheelbase * G * live.grip / (goes * goes).max(1.0)).min(lock);
             // Give steering back to the driver during a drift. Catch slides beyond 0.30..0.40 rad.
-            power_slide *= ((0.40 - rear_slip.abs()) / 0.10).clamp(0.0, 1.0);
+            power_slide *= if by_hand { ((wide - rear_slip.abs()) / 0.15).clamp(0.0, 1.0) } else { ((0.40 - rear_slip.abs()) / 0.10).clamp(0.0, 1.0) };
+            let hb_fade = if by_hand { hb_fade.max(((rear_slip.abs() - wide) / 0.3).clamp(0.0, 1.0)) } else { hb_fade };
             let blend = hb_fade * (1.0 - power_slide);
             let angle = lock + (corner - lock) * blend;
             // Ignore uneven-road chatter on straights. At speed, even a small slip angle
@@ -1270,18 +1310,34 @@ pub(super) fn step_vehicle(
             let engagement = slip_response.max(((corner_g - 0.25) / 0.40).clamp(0.0, 1.0));
             // Steer slightly past the rear travel direction to unwind yaw, bounded
             // by rack travel and a 7 rad/s reversal rate.
+            let catch_max = if by_hand { SLIDE_CATCH } else { 0.55 };
+            let rack = if by_hand { SLIDE_RACK.max(live.steer * 1.1) } else { live.steer * 1.1 };
             let catch = if told && !recent_hit {
-                (rear_slip * 1.25).clamp(-0.55, 0.55) * engagement * speed_fade * blend
+                (rear_slip * 1.25).clamp(-catch_max, catch_max) * engagement * speed_fade * blend
             } else {
                 0.0
             };
-            let target = (angle * veh.steer_now + catch + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
+            let asked = angle * veh.steer_now;
+            let mut steered = asked + catch;
+            // Opposite lock and the catch turn the same way. In a slide the larger is enough: added up they go past the
+            // angle the front tyres grip best at.
+            if slides > 0.0 && steered * catch > 0.0 {
+                steered -= (steered.abs() - asked.abs().max(catch.abs())).max(0.0) * slides * catch.signum();
+            }
+            let target = (steered + steer_pull).clamp(-rack, rack);
             let slew = 7.0 * h;
             target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
         } else {
             let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
             let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
-            (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1)
+            let target = (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
+            // A car that goes round past side on gets here with its wheels still turned to catch it. They take their time.
+            if by_hand && pace > 20.0 && (lat_vel.abs() > rolls.abs() || veh.steer_rad.abs() > live.steer * 1.1) {
+                let slew = 7.0 * h;
+                target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
+            } else {
+                target
+            }
         }
     };
     veh.steer_rad = steer_rad;
@@ -1895,7 +1951,7 @@ pub(super) fn step_vehicle(
                     && veh.steer_now.abs() > 0.4
                     && rolls > 45.0 - 10.0 * sport
                 {
-                    w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs() * power_slide)
+                    w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs() * power_slide * if by_hand { SLIDE_CUT } else { 1.0 })
                 } else {
                     w.base_most
                 }
@@ -2289,10 +2345,12 @@ pub(super) fn step_vehicle(
                             * (1.1 + (new_rolls / live.top.max(1.0)).min(1.0) * 0.95)
                             * (1.0 + (1.0 - surf).max(0.0) * 0.35)
                             * hold;
-                        (want_yaw - spin_y) * (h * 4.2).min(1.0)
-                    } else if turning == 0.0 && handbrake < 0.05 {
+                        // A slide held by hand is turned by its tyres alone.
+                        if by_hand { 0.0 } else { (want_yaw - spin_y) * (h * 4.2).min(1.0) }
+                    } else if handbrake < 0.05 && (turning == 0.0 || slides > 0.0 && turning * rear_slip > 0.0 && spin_y * rear_slip > 0.0) {
+                        // With the wheel let go. Opposite lock in a slide asks for no less, until the car stops turning into it.
                         let settle = (2.6 + 1.4 * heavy - 0.4 * sport).max(1.5);
-                        -spin_y * (settle * h).min(1.0)
+                        -spin_y * (settle * h).min(1.0) * if turning == 0.0 { 1.0 } else { slides }
                     } else {
                         0.0
                     };
