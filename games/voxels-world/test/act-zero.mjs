@@ -134,6 +134,21 @@ test('on the way to Mack the prompt names the street, and the door only near it'
   assert.match(says(-60), /Pull into Avenue Body Shop/)
 })
 
+test('a cruiser alongside does not take the boost off the screen where it is taught', () => {
+  const { run, step } = play()
+  step(1, { downtown: true })
+  run.press = { stage: 'flank', side: 1 }
+  const [head, detail] = drivingPrompt(run, 0, 0, 'keyboard')
+  assert.match(head, /^Hold /)
+  assert.match(detail, /cruiser on your right/)
+  // What cannot be boosted out of is still said first, and once the boost is learnt a cruiser is news again.
+  run.press = { stage: 'box', side: 1 }
+  assert.equal(drivingPrompt(run, 0, 0, 'keyboard')[0], 'Boxing you in')
+  run.press = { stage: 'flank', side: 1 }
+  step(1, { boosted: true })
+  assert.equal(drivingPrompt(run, 0, 0, 'keyboard')[0], 'Cruiser on your right')
+})
+
 test('mounted pad prompts use the throttle trigger and face button for boost', () => {
   const { run, step } = play()
   assert.match(drivingPrompt(run, OPENING_M, 800, 'pad')[0], /RT/)

@@ -13,6 +13,9 @@ export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: I
   const { stage, side } = run.press, from = side < 0 ? 'left' : 'right'
   if (stage === 'box') return ['Boxing you in', 'Brake hard and go around']
   if (run.pinned >= 1) return ['Cops closing in', 'Move now  ·  ' + Math.max(1, Math.ceil(PINNED_S - run.pinned)) + ' s']
+  const boost = 'Hold ' + (device === 'pad' ? 'B / ○' : actions.glyph('sprint', device)), learning = run.scene === 'boost' && !run.boosted
+  // Pulling away is the answer to a cruiser alongside, and this is the one place that says how.
+  if (stage === 'flank' && learning) return [boost, 'Burn past the cruiser on your ' + from]
   if (stage === 'flank') return ['Cruiser on your ' + from, 'Change lanes, brake or pull away']
   if (stage === 'squeeze') return ['Shake them off', 'Brake hard or shove ' + from]
   if (run.scene === 'bridge') {
@@ -25,7 +28,7 @@ export function drivingPrompt(run: BayRun, m: number, fromEnd: number, device: I
     if (m > FORK_M - 525) return ['Take right lane', 'Downtown exit  ·  ' + Math.ceil((FORK_M - m) / 10) * 10 + ' m']
     return [steerGlyphs(device), 'Get off the bridge']
   }
-  if (run.scene === 'boost') return run.boosted ? ['Boost', 'Get off the main grid'] : ['Hold ' + (device === 'pad' ? 'B / ○' : actions.glyph('sprint', device)), 'Burn past the roadblock']
+  if (run.scene === 'boost') return learning ? [boost, 'Burn past the roadblock'] : ['Boost', 'Get off the main grid']
   if (run.scene === 'garage') return ['Mack’s Bay 2', run.toBay < BAY_NEAR_M ? 'Pull into Avenue Body Shop' : 'Follow the map to South Van Ness']
   // A gap between two buildings is not a hiding place: told to stay low there, a driver slows down in the open street.
   if (run.unseen >= HIDDEN_S && (run.lost === 0 || run.lost >= CLEAR_S)) return ['Out of sight', 'Stay low until the sweep passes']
