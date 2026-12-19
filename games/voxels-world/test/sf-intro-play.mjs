@@ -73,7 +73,7 @@ const save = async () => {
   // (The reload in North Beach starts a new page with none: what was read before it stands.)
   const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
   if (now.length) record.events = now
-  if (wheel) { record.looks = wheel.log.filter((l) => !l.hit); record.presses = wheel.presses }
+  if (wheel) { record.looks = wheel.log.filter((l) => !l.hit); record.presses = wheel.presses; record.jams = await wheel.jams().catch(() => []) }
   writeFileSync(join(out, 'play.json'), JSON.stringify(record))
 }
 
@@ -229,6 +229,7 @@ try {
     check(there.stars === 0, 'no second pursuit on the way')
   }
   record.events = await page.evaluate(() => globalThis.__seen)
+  record.jams = await wheel.jams()
   record.drive = await wheel.letGo()
   const drove = wheel
   wheel = null

@@ -41,7 +41,7 @@ function install({ reads, way, spans, late, cruise }) {
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
     slow: 0, backTill: 0, backTurn: 0, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, prompts: [], stillMost: 0, stillFrom: 0,
-    offered: 0, unstuck: [],
+    offered: 0, unstuck: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
   requestAnimationFrame(beat)
@@ -55,6 +55,23 @@ function install({ reads, way, spans, late, cruise }) {
     let fresh = false
     while (me.told.length && t >= me.told[0].t) { me.saidText = me.told.shift().text; me.said = answer(...me.saidText); fresh = true }
     return { text, fresh }
+  }
+
+  /** What holds a car that will not move: how it stands, the living things by it, and a map of what is solid at its height (8 m square, a mark each 2 cells). */
+  const jam = (e, car, w, t) => {
+    const [x, y, z] = w.at, map = []
+    for (let dz = -40; dz <= 40; dz += 2) {
+      let row = ''
+      for (let dx = -40; dx <= 40; dx += 2) {
+        const X = Math.round(x + dx), Z = Math.round(z + dz)
+        let up = 0
+        for (let k = 1; k < 14; k++) { const kind = e.kind(X, Math.round(y) - 5 + k, Z) & 15; if (kind !== 0 && kind !== 5) up = k }
+        row += up ? up.toString(16) : '.'
+      }
+      map.push(row)
+    }
+    const things = e.alive.things.filter((o) => o.alive && o !== car).map((o) => ({ id: o.id, name: o.name, size: o.size, at: e.alive.where(o)?.at.map(Math.round) })).filter((o) => o.at && Math.hypot(o.at[0] - x, o.at[2] - z) < 80)
+    return { t: Math.round(t), at: w.at, rot: w.rot, feet: car.state?.feet, touches: car.state?.touches, wrecked: car.state?.wrecked, things, map }
   }
 
   const decide = () => {
@@ -170,6 +187,7 @@ function install({ reads, way, spans, late, cruise }) {
     if (v > 15) { me.slow = 0; me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else { me.slow += dt; me.stillFrom ||= t }
     if (!me.passive && me.slow > 1.4 && !(said.hide && scene === 'hide') && t > me.backTill + 1500) { me.backTill = t + 1300; me.slow = 0; me.backTurn = best.o >= on.right ? -1 : 1 }
     const backing = t < me.backTill
+    if (me.stillFrom && t - me.stillFrom > 8000 && me.jammed !== me.stillFrom) { me.jammed = me.stillFrom; me.jams.push({ scene, state: run.state, ...jam(e, car, w, t) }) }
 
     // The game's own way out of a jam, taken as a player would: read it for a second, then press the key it names.
     const offer = document.querySelector('#recovery-prompt'), offering = offer && !offer.hidden && /^Stuck\? Press/.test(offer.textContent.trim())
@@ -240,6 +258,8 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
     get presses() { return presses },
     /** Every prompt so far as the screen had it, with the page's time it came up (ms). */
     prompts: () => page.evaluate(() => globalThis.__player.me.prompts),
+    /** Each time the car has stayed put for eight seconds, with what was round it. */
+    jams: () => page.evaluate(() => globalThis.__player.me.jams),
     /** From now on it holds the gas and its lane and answers nothing (or answers again). */
     ignore: (yes) => page.evaluate((yes) => { globalThis.__player.me.passive = yes }, yes),
     async letGo() {
