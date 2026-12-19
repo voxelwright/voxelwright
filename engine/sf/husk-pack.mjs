@@ -246,26 +246,35 @@ function pickEmissiveUv(maskImg, colImg, rear) {
   }
   if (bestScore <= 0) return null
   const cut = bestScore * 0.96
-  let sx = 0, sy = 0, count = 0
+  // Compute L-inf interior clearance inside the qualifying bright set (two-pass distance transform),
+  // so disconnected bright swatches never average into a border/gap texel vulnerable to mip-2 bleeding (#2012 review).
+  const dist = new Int32Array(mw * mh)
+  const INF = mw + mh
   for (let y = 0; y < mh; y++) {
     for (let x = 0; x < mw; x++) {
-      if (scores[y * mw + x] >= cut) { sx += x + 0.5; sy += y + 0.5; count++ }
+      const i = y * mw + x
+      if (scores[i] < cut) { dist[i] = 0; continue }
+      let d = (x === 0 || y === 0) ? 1 : INF
+      if (x > 0) d = Math.min(d, dist[i - 1] + 1)
+      if (y > 0) d = Math.min(d, dist[i - mw] + 1)
+      dist[i] = d
     }
   }
-  if (count === 0) return null
-  const meanX = sx / count, meanY = sy / count
-  const mx = Math.min(mw - 1, Math.floor(meanX)), my = Math.min(mh - 1, Math.floor(meanY))
-  if (scores[my * mw + mx] >= cut) return [meanX / mw, meanY / mh]
-  // Non-convex bright set: choose the qualifying pixel closest to the centroid.
-  let bestD2 = Infinity, bestU = 0.5, bestV = 0.5
-  for (let y = 0; y < mh; y++) {
-    for (let x = 0; x < mw; x++) {
-      if (scores[y * mw + x] < cut) continue
-      const dx = (x + 0.5) - meanX, dy = (y + 0.5) - meanY, d2 = dx * dx + dy * dy
-      if (d2 < bestD2) { bestD2 = d2; bestU = (x + 0.5) / mw; bestV = (y + 0.5) / mh }
+  let bestClear = -1, bestTieScore = -1, bestU = 0.5, bestV = 0.5
+  for (let y = mh - 1; y >= 0; y--) {
+    for (let x = mw - 1; x >= 0; x--) {
+      const i = y * mw + x
+      if (dist[i] === 0) continue
+      let d = (x === mw - 1 || y === mh - 1) ? 1 : dist[i]
+      if (x + 1 < mw) d = Math.min(d, dist[i + 1] + 1)
+      if (y + 1 < mh) d = Math.min(d, dist[i + mw] + 1)
+      dist[i] = d
+      if (d > bestClear || (d === bestClear && scores[i] > bestTieScore)) {
+        bestClear = d; bestTieScore = scores[i]; bestU = (x + 0.5) / mw; bestV = (y + 0.5) / mh
+      }
     }
   }
-  return [bestU, bestV]
+  return bestClear > 0 ? [bestU, bestV] : null
 }
 
 /**

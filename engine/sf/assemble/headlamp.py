@@ -493,13 +493,14 @@ def _dist_to_false(mask, max_r=8):
     return d
 
 
-def repaint_distance_field(m, paint, fix):
-    """Update a #2007 signed-distance material map strictly inside `fix` without altering any texel outside `fix`."""
+def repaint_distance_field(m, paint, fix, texel_mm=6.0):
+    """Update a #2007 signed-distance material map strictly inside `fix` using physical mm / 32.0 (matching partmaps.py REACH_MM=16)."""
     if not fix.any(): return m
     out = m.copy()
     paint_region = (m[..., 0] > 127) | fix
-    signed_px = _dist_to_false(paint_region, 8) - 0.5
-    encoded_d = np.clip(np.round((0.5 + signed_px / 8.0) * 255.0), 0, 255).astype(np.uint8)
+    max_r = max(4, int(np.ceil(16.0 / max(float(texel_mm), 0.25))) + 1)
+    signed_mm = (_dist_to_false(paint_region, max_r) - 0.5) * float(texel_mm)
+    encoded_d = np.clip(np.round((0.5 + signed_mm / 32.0) * 255.0), 0, 255).astype(np.uint8)
     out[fix, 0] = np.maximum(out[fix, 0], encoded_d[fix])
     med = np.median(m[paint], 0).astype(np.uint8)
     out[fix, 1:] = med[1:]
@@ -533,11 +534,15 @@ def repaint(body, lens_frames):
     if ref is None: return out, 0
     unit = lambda x: x / np.maximum(np.linalg.norm(x, axis=-1, keepdims=True), 1); like = (unit(c) @ unit(ref) > 0.965) & (c.max(-1) > 0.35 * ref.max())
     if body.distance_edges:
-        # Preserve #2007 signed distance semantics: recompute signed distance strictly inside `fix` so unrelated dark trim/glass is untouched.
+        # Preserve #2007 signed distance semantics: recompute physical mm distance strictly inside `fix` so unrelated dark trim/glass is untouched.
         other_parts = np.maximum.reduce([pick(mask)[..., 0], pick(mask)[..., 2], pick(mask)[..., 3]])
         fix = near & like & (m[..., 0] < 240) & (other_parts < 64)
         if not fix.any(): return out, 0
-        m = repaint_distance_field(m, paint, fix)
+        e_mm = np.linalg.norm(body.pos[body.idx[:, 1]] - body.pos[body.idx[:, 0]], axis=1)
+        e_px = np.linalg.norm((body.uv[body.idx[:, 1]] - body.uv[body.idx[:, 0]]) * [w, h], axis=1)
+        valid_e = e_px > 1e-4
+        texel_mm = float(np.median(e_mm[valid_e] / e_px[valid_e])) if valid_e.any() else 6.0
+        m = repaint_distance_field(m, paint, fix, texel_mm)
         out[v] = encode(m); return out, int(fix.sum())
     fix = near & like & ~paint; m[fix] = np.median(m[paint], 0); out[v] = encode(m); return out, int(fix.sum())
 

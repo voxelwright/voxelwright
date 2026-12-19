@@ -1176,8 +1176,28 @@ const faceSet = (index) => {
   const dualPack = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, lampHead, lampHeadLod, coverL, coverR, lampTail, tailCoverL, tailCoverR])), manifest))
   const tailL1 = dualPack.levels[1].parts.find((p) => p.name === 'lamp_tail')
   assert.ok(tailL1 && tailL1.triangles > 0, 'combined front+rear pack builds lamp_tail L1 proxy from pane_lamp_tail_*')
-  assert.ok(Math.abs(tailL1.vertex[6] - 0.6875) < 0.06 && Math.abs(tailL1.vertex[7] - 0.5) < 0.06, `lamp_tail proxy UV (${tailL1.vertex[6].toFixed(3)},${tailL1.vertex[7].toFixed(3)}) lands at ruby swatch interior`)
+  assert.ok(Math.abs(tailL1.vertex[6] - 0.6875) < 0.08 && Math.abs(tailL1.vertex[7] - 0.5) < 0.08, `lamp_tail proxy UV (${tailL1.vertex[6].toFixed(3)},${tailL1.vertex[7].toFixed(3)}) lands at ruby swatch interior`)
   assert.equal(dualPack.levels[1].parts.some((p) => lampCover(p.name)), false, 'combined front+rear pack drops both front and rear covers at L1')
+  // Disconnected bright swatches separated by a dark gap must pick an interior texel of one swatch, NEVER a border texel (#2012 re-review).
+  const splitTail = grid('lamp_tail', 12, 12, (u, v) => [-2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(32, 32, (u, v) => {
+      const px = Math.floor(u * 32), py = Math.floor(v * 32)
+      const inSwatch = py < 8 && (px < 8 || (px >= 16 && px < 24))
+      return inSwatch ? [245, 16, 12, 255] : [16, 16, 20, 255]
+    }),
+    maskPng: patternPng(32, 32, (u, v) => {
+      const px = Math.floor(u * 32), py = Math.floor(v * 32)
+      const inSwatch = py < 8 && (px < 8 || (px >= 16 && px < 24))
+      return [0, 0, inSwatch ? 255 : 0, 0]
+    }),
+    materialPng: patternPng(32, 32, () => [0, 40, 20, 200]),
+  })
+  const splitPack = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, splitTail, tailCoverL, tailCoverR])), manifest))
+  const splitL1 = splitPack.levels[1].parts.find((p) => p.name === 'lamp_tail')
+  const sx = splitL1.vertex[6] * 32, sy = splitL1.vertex[7] * 32
+  const inLeftInterior = sx >= 2.5 && sx <= 5.5 && sy >= 2.5 && sy <= 5.5
+  const inRightInterior = sx >= 18.5 && sx <= 21.5 && sy >= 2.5 && sy <= 5.5
+  assert.ok(inLeftInterior || inRightInterior, `disconnected swatches pick interior texel (${sx.toFixed(1)},${sy.toFixed(1)}), never border`)
 
   // Blocker 3: husk-read.mjs round-trips cleanly alongside #2007 distance maps (`edges: 'distance'`) and #2049 `exhaustTips`.
   const syn = syntheticCar()
@@ -1229,9 +1249,11 @@ m[:, 8:10, 0] = 40; m[:, 8:10, 1:] = [20, 0, 255]
 m[:, 10:, 0] = 0; m[:, 10:, 1:] = [160, 0, 30]
 paint = m[..., 0] > 200
 fix = np.zeros((16, 16), bool); fix[:, 8:10] = True
-out = H.repaint_distance_field(m, paint, fix)
+out = H.repaint_distance_field(m, paint, fix, texel_mm=8.0)
 assert (out[:, 10:, 0] == 0).all(), f'unrelated dark texel modified: {out[0, 10:, 0]}'
-assert (out[:, 8:10, 0] > 128).all(), f'2-texel paint spill under-restored: {out[0, 8:10, 0]}'
+# At texel_mm=8.0, 1-texel-deep boundary inside fix has signed_mm = 0.5*8 = 4 mm -> (0.5 + 4/32)*255 = 159 (not 4mm/px hardcoded 144).
+assert int(out[0, 9, 0]) == round((0.5 + 4.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 159, got {out[0, 9, 0]}'
+assert int(out[0, 8, 0]) == round((0.5 + 12.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 223, got {out[0, 8, 0]}'
 assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'lamp_tail'}, {'name': 'pane_lamp_tail_left'}, {'name': 'pane_lamp_tail_right'}]) is False
 assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'pane_lamp_left'}]) is True
 print('headlamp_behavioral_ok')
