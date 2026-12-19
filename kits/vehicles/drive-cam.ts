@@ -159,6 +159,8 @@ const JOLT_MOST = 0.6
 const JOLT_NOD = 0.07
 /** And it stays so far out of the car's own outline (cells). */
 const JOLT_OFF = 2
+/** How long before the eye comes to something a jolt would have it in that is begun to be taken off (seconds), and how fast it is (metres a second): at 80 km/h a beam is there one frame after it was not. */
+const JOLT_LOOK = 0.15, JOLT_EASE = 5
 /** What is left of the shake, which is the same whichever side the car was hit on, where the jolt tells it. */
 const JOLT_SHAKE = 0.4
 /** Cinema shot kinds cycled dynamically. */
@@ -195,11 +197,14 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let camFov = 0, camRoll = 0, camPull = 0, camPullVel = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
-  // How far a jolt would have the eye from its place (metres, world axes), how fast that goes, and how far it has: never as much as `JOLT_MOST`.
-  const joltAt: [number, number, number] = [0, 0, 0], joltVel: [number, number, number] = [0, 0, 0], thrown: [number, number, number] = [0, 0, 0]
-  const unjolt = () => { joltAt.fill(0); joltVel.fill(0); thrown.fill(0) }
-  // What of the shake and a jolt is in the place that a glide between two views started from (metres).
-  let cineFromShake = 0, exitFromShake = 0
+  // A jolt's spring (metres, world axes) and its speed, how far it would have the eye from its place (never as much as `JOLT_MOST`),
+  // and how far off its place `deps.pose` is for it. It goes on top of the finished eye: nothing else here knows of it.
+  const joltAt: [number, number, number] = [0, 0, 0], joltVel: [number, number, number] = [0, 0, 0], joltOff: [number, number, number] = [0, 0, 0], thrown: [number, number, number] = [0, 0, 0]
+  const unjolt = () => { joltAt.fill(0); joltVel.fill(0); joltOff.fill(0) }
+  // How much of it this view has: all behind the car, none in a cinema shot, and eased between as the glides between them are. And where the eye belonged in the last frame (cells).
+  let joltShare: number | null = null, stood: [number, number, number] | null = null
+  // What of the shake is in the place that a glide between two views started from (metres), and in this frame's.
+  let cineFromShake = 0, exitFromShake = 0, shaken = 0
   // Multi-ray anti-clipping state.
   let room = 1, roomVel = 0, roomPush = 0, shakeM = 0
   // How far (cells) the eye is kept nearer than its room, for what stands close beside its way, and how fast that goes.
@@ -518,15 +523,64 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     return { pos: [x, y, z], target: [ctx.at[0] + fx * len * 0.22, ctx.at[1] + tall * 0.32, ctx.at[2] + fz * len * 0.22], fovBias: 0, roll: 0.022 * side }
   }
 
+  /** Puts the eye, which belongs at `x`, `y`, `z` (cells), where a jolt has it: as far that way as is clear, so not in what stands by it, the ground or
+   *  the car. What that takes off it stays off. It is begun before the eye is there (`JOLT_LOOK`), going on as it went in this frame. */
+  const putEye = (x: number, y: number, z: number, ctx: DriveCamInput) => {
+    const { at, rot, visualBox } = ctx, off = Math.hypot(...joltOff), far = off * (joltShare ?? 0) * (1 - curMountMix) * M
+    // (As the eye went: the car's `vel` is smoothed, and goes on for a while when it has stopped dead.)
+    const goes = stood && ctx.dt > 0 ? [(x - stood[0]) / ctx.dt, (y - stood[1]) / ctx.dt, (z - stood[2]) / ctx.dt] as const : [0, 0, 0] as const
+    stood = [x, y, z]
+    thrown.fill(0)
+    if (far > 1e-4) {
+      const way = [joltOff[0] / off * far, joltOff[1] / off * far, joltOff[2] / off * far] as const, body = ctx.place([(visualBox[0] + visualBox[3]) / 2, (visualBox[1] + visualBox[4]) / 2, (visualBox[2] + visualBox[5]) / 2]) ?? at
+      /** How far it is clear (cells) with the eye's place and the car this many seconds on. */
+      const clearFrom = (t: number): number => {
+        const from = [x + goes[0] * t, y + goes[1] * t, z + goes[2] * t] as const
+        const fits = (k: number): boolean => {
+          const px = from[0] + way[0] * k, py = from[1] + way[1] * k, pz = from[2] + way[2] * k, surf = deps.ground(px / M, pz / M) * M
+          if (surf <= at[1] + goes[1] * t + 25 && py < Math.min(from[1], surf + 4.5)) return false
+          const own = turned([-rot[0], -rot[1], -rot[2], rot[3]], [px - goes[0] * t - body[0], py - goes[1] * t - body[1], pz - goes[2] * t - body[2]])
+          return own.some((v, a) => Math.abs(v) > (visualBox[a + 3] - visualBox[a]) / 2 + JOLT_OFF) && eyeClear(deps.stands, px, py, pz)
+        }
+        let free = clearWay(deps.stands, from, way)
+        if (!fits(free)) {
+          let clear = 0
+          for (let i = 0; i < 8; i++) { const mid = (clear + free) / 2; if (fits(mid)) clear = mid; else free = mid }
+          free = clear
+        }
+        return free * far
+      }
+      // (Three cells apart: nothing is so thin that it is missed between two, each looking two to its sides.)
+      const looks = clamp(Math.ceil(Math.hypot(...goes) * JOLT_LOOK / 3), 1, 30)
+      let most = far
+      for (let i = 0; i <= looks; i++) {
+        const t = JOLT_LOOK * i / looks, spare = JOLT_EASE * M * t
+        if (spare >= most) break
+        most = Math.min(most, spare + clearFrom(t))
+      }
+      for (let a = 0; a < 3; a++) thrown[a] = way[a] * most / far / M
+      if (most < far) {
+        const k = JOLT_MOST * Math.atanh(off * most / far / JOLT_MOST) / Math.hypot(...joltAt)
+        for (let a = 0; a < 3; a++) { joltAt[a] *= k; joltVel[a] *= k; joltOff[a] *= most / far }
+      }
+    }
+    shakeM = shaken + Math.hypot(...thrown)
+    deps.pose.x = x / M + thrown[0]
+    deps.pose.y = y / M + thrown[1]
+    deps.pose.z = z / M + thrown[2]
+  }
+  /** Where the eye of the last frame belonged (cells): a glide to another view starts there, and the jolt goes on top of that. */
+  const eyeWas = (): [number, number, number] => [(deps.pose.x - thrown[0]) * M, (deps.pose.y - thrown[1]) * M, (deps.pose.z - thrown[2]) * M]
+
   const startCinema = (fromPose: boolean) => {
     cineAge = 0
     cineOccluded = 0
     cineFlyAnchor = null
     if (fromPose) {
-      cineFromPos = [deps.pose.x * M, deps.pose.y * M, deps.pose.z * M]
+      cineFromPos = eyeWas()
       cineFromYaw = deps.pose.yaw
       cineFromPitch = deps.pose.pitch
-      cineFromShake = shakeM
+      cineFromShake = shaken
       cineTransition = 1
     } else {
       cineFromPos = null
@@ -535,10 +589,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   }
 
   const leaveCinema = () => {
-    exitFromPos = [deps.pose.x * M, deps.pose.y * M, deps.pose.z * M]
+    exitFromPos = eyeWas()
     exitFromYaw = deps.pose.yaw
     exitFromPitch = deps.pose.pitch
-    exitFromShake = shakeM
+    exitFromShake = shaken
     exitTransition = 1
     blendReady = false
   }
@@ -559,7 +613,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     reset() {
       camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
-      shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0; unjolt()
+      shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
@@ -574,7 +628,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
-      camSideOff = 0; drift = 0; slideYaw = 0; unjolt()
+      camSideOff = 0; drift = 0; slideYaw = 0; unjolt(); joltShare = null; stood = null
       camDriftBlur = 0
       prevFinalYaw = null
       lookBackBlend = 0
@@ -608,7 +662,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; unjolt(); room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -692,7 +746,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       // Impact / landing shake + subtle bumper road micro-vibration.
       let shakeYaw = 0, shakePitch = 0, shakeRoll = 0
       const shakeNow = motion > 0 ? shakeAmp * 0.65 : 0
-      shakeM = 0
+      shaken = 0
       if (shakeAmp > 0.0005 && motion > 0) {
         shakeT += dt * 46
         shakeYaw = Math.sin(shakeT * 1.13) * shakeAmp * 0.65
@@ -713,9 +767,11 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         }
         // The further, the less more of it does: a row of cars hit one after another is not a longer and longer way.
         const far = Math.hypot(...joltAt), k = far > 0 ? JOLT_MOST * Math.tanh(far / JOLT_MOST) / far : 0
-        for (let a = 0; a < 3; a++) thrown[a] = joltAt[a] * k
+        for (let a = 0; a < 3; a++) joltOff[a] = joltAt[a] * k
         if (far < 1e-4 && Math.hypot(...joltVel) < 1e-3) unjolt()
       }
+      const filmed = mode === 'cinema' && lookBackBlend < 0.01
+      joltShare = joltShare === null ? (filmed ? 0 : 1) : joltShare + ((filmed ? 0 : 1) - joltShare) * (1 - Math.exp(-dt / MODE_TAU))
       if (mode === 'bumper' && feet >= 2 && horizSpeed > 30 && motion > 0) {
         roadBuzzT += dt * (28 + speedFrac * 36)
         const buzz = Math.min(0.0028, speedFrac * 0.0024)
@@ -795,7 +851,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       camSideOff += (wantSide - camSideOff) * (1 - Math.exp(-dt * (5.5 - 1.3 * drift)))
 
       // ── Mode 5: Dynamic GTA Cinematic Mode (unless Look-Back X is held) ──
-      if (mode === 'cinema' && lookBackBlend < 0.01) {
+      if (filmed) {
         if (wasCineLookBack) { wasCineLookBack = false; startCinema(true) }
         const carHead: [number, number, number] = [at[0], at[1] + size[1] * 0.5 + 4, at[2]]
         if (cineAge === 0 && !cineFlyAnchor) pickCinemaShot(ctx, false)
@@ -824,6 +880,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
           pickCinemaShot(ctx, true)
           cineTransition = 0
           cineFromPos = null
+          joltShare = 0
         }
         const active = computeCinemaPos(cineKind, cineSide, clamp(cineAge / cineDur, 0, 1), ctx, visLen, frontAxis < 2 ? visualBox[5] - visualBox[2] : visualBox[3] - visualBox[0], cineFlyAnchor)!
         let pos = active.pos
@@ -842,7 +899,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         if (cineTransition > 0.005 && cineFromPos && !reducedMotion) {
           cineTransition *= Math.exp(-dt / MODE_TAU)
           const w = cineTransition
-          shakeM = cineFromShake * w
+          shaken = cineFromShake * w
           pos = [pos[0] + (cineFromPos[0] - pos[0]) * w, pos[1] + (cineFromPos[1] - pos[1]) * w, pos[2] + (cineFromPos[2] - pos[2]) * w]
           yaw = wrap(yaw + wrap(cineFromYaw - yaw) * w)
           pitch = pitch + (cineFromPitch - pitch) * w
@@ -864,9 +921,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         camDriftBlur += (cineDrift - camDriftBlur) * Math.min(1, dt * 5)
 
         deps.pose.tilt = undefined
-        deps.pose.x = pos[0] / M
-        deps.pose.y = pos[1] / M
-        deps.pose.z = pos[2] / M
+        putEye(pos[0], pos[1], pos[2], ctx)
         deps.pose.yaw = wrap(yaw + shakeYaw * 0.5)
         deps.pose.pitch = clamp(pitch + shakePitch * 0.5, -1.2, 0.85)
         deps.lens?.(camFov, camRoll + shakeRoll * 0.5, camEnergy, camDriftBlur)
@@ -974,8 +1029,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const orbitPitchClamped = curMountMix > 0.5 ? clamp(orbitPitch, -0.22, 0.35) : orbitPitch
       let finalYaw = wrap(baseYaw + orbitClamped * (1 - lookBackBlend) + lookBackYaw + shakeYaw)
       // (Thrown forward, a mounted eye looks down and, to its right, leans right.)
-      const nod = curMountMix * JOLT_NOD, nodPitch = -(thrown[0] * Math.sin(finalYaw) - thrown[2] * Math.cos(finalYaw)) * nod + thrown[1] * nod
-      const nodRoll = -(thrown[0] * Math.cos(finalYaw) + thrown[2] * Math.sin(finalYaw)) * nod
+      const nod = curMountMix * JOLT_NOD, nodPitch = -(joltOff[0] * Math.sin(finalYaw) - joltOff[2] * Math.cos(finalYaw)) * nod + joltOff[1] * nod
+      const nodRoll = -(joltOff[0] * Math.cos(finalYaw) + joltOff[2] * Math.sin(finalYaw)) * nod
       let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch + nodPitch, -1.2, 0.85)
 
       // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (gated by km/h speed; zero under reduced-motion).
@@ -1089,32 +1144,8 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       }
       const chasePos = along(Math.max(0, chaseRoom - beside / chaseFar))
 
-      // A jolt takes it from there, as far as the way is clear: not into what stands by it, the ground or the car. What that
-      // takes off it stays off. (Put into the place it wants, above, it had the springs of its room look past the edge of a wall: 3.2 m in a frame.)
-      if (curMountMix < 0.99 && thrown.some((v) => v !== 0)) {
-        const from = [...chasePos] as const, way = [thrown[0] * M, thrown[1] * M, thrown[2] * M] as const, lowest = Math.min(from[1], chaseFloor)
-        const body = ctx.place([(visualBox[0] + visualBox[3]) / 2, (visualBox[1] + visualBox[4]) / 2, (visualBox[2] + visualBox[5]) / 2]) ?? at
-        const there = (k: number): [number, number, number] => [from[0] + way[0] * k, from[1] + way[1] * k, from[2] + way[2] * k]
-        const fits = (k: number): boolean => {
-          const p = there(k), own = turned([-rot[0], -rot[1], -rot[2], rot[3]], [p[0] - body[0], p[1] - body[1], p[2] - body[2]])
-          return p[1] >= lowest && own.some((v, a) => Math.abs(v) > (visualBox[a + 3] - visualBox[a]) / 2 + JOLT_OFF) && eyeClear(deps.stands, ...p)
-        }
-        let free = clearWay(deps.stands, from, way)
-        if (!fits(free)) {
-          let clear = 0
-          for (let i = 0; i < 8; i++) { const mid = (clear + free) / 2; if (fits(mid)) clear = mid; else free = mid }
-          free = clear
-        }
-        if (free < 1) {
-          const k = JOLT_MOST * Math.atanh(Math.hypot(...thrown) * free / JOLT_MOST) / Math.hypot(...joltAt)
-          for (let a = 0; a < 3; a++) { thrown[a] *= free; joltAt[a] *= k; joltVel[a] *= k }
-        }
-        const p = there(free)
-        for (let a = 0; a < 3; a++) chasePos[a] = p[a]
-      }
-
       // (The shake turns the view, and the eye behind the car turns round it.)
-      shakeM = (shakeNow * backM * chaseRoom + Math.hypot(...thrown)) * (1 - curMountMix)
+      shaken = shakeNow * backM * chaseRoom * (1 - curMountMix)
 
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos
@@ -1154,7 +1185,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       if (exitTransition > 0.005 && exitFromPos && !reducedMotion) {
         exitTransition *= Math.exp(-dt / MODE_TAU)
         const w = exitTransition
-        shakeM = shakeM * (1 - w) + exitFromShake * w
+        shaken = shaken * (1 - w) + exitFromShake * w
         blendTo = finalPos
         finalPos = [
           finalPos[0] + (exitFromPos[0] - finalPos[0]) * w,
@@ -1251,9 +1282,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const up = finalPos[1] + glide - at[1]
       eyeUpVel = eyeUp !== null && dt > 0 ? (up - eyeUp) / dt : 0
       eyeUp = up
-      deps.pose.x = finalPos[0] / M
-      deps.pose.y = (finalPos[1] + glide) / M
-      deps.pose.z = finalPos[2] / M
+      putEye(finalPos[0], finalPos[1] + glide, finalPos[2], ctx)
     },
   }
 }

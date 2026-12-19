@@ -660,8 +660,10 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       const felt = ls.tune.crashFeel >= 0.5
       let blow: Struck | null = null, took = BLOW_FROM
       // (`all` is how hard the whole of it was: a pulse takes the place of the one before, where shakes and sparks add up.)
+      // (What an answer tells that was on its way when the car was put somewhere may be the old place's: felt and heard, but the eye, new there, stays still.)
+      const still = placing && ls.tune.chaseJolt > 0
       const answerCrash = (s: Struck, hit: number, push?: readonly [number, number], all = hit) => {
-        ls.cam.shake(hit * 0.032)
+        if (!still) ls.cam.shake(hit * 0.032)
         if (ls.inside) ls.cabin.jolt('hit', hit, push)
         ls.o.fx?.sparks(s.at, hit)
         ls.o.input.pulse?.('crash', all)
@@ -673,8 +675,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const involvesPerson = (s.flags & 24) !== 0 || !!ls.o.person?.(s.a) || (s.b !== 0 && !!ls.o.person?.(s.b))
         if (ls.riding && (s.a === ls.riding.id || s.b === ls.riding.id) && (s.flags & 3) !== 0 && !involvesPerson) {
           if (!felt) { if (s.speed > 18) answerCrash(s, Math.min(1, s.speed / 120)) }
-          // (What an answer tells that was on its way when the car was put somewhere was the old place's.)
-          else if (!placing && blowTo(s, ls.riding.id) > took) { blow = s; took = blowTo(s, ls.riding.id) }
+          else if (blowTo(s, ls.riding.id) > took) { blow = s; took = blowTo(s, ls.riding.id) }
         }
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
@@ -693,7 +694,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const last = ls.crashes.find((c) => moreOf(c, id, other, way, blow!.at)), before = last?.hit ?? 0
         if (hit > before) {
           const more = took - (last?.took ?? 0)
-          ls.cam.jolt([way[0] * more, way[1] > 0 ? ls.raised(way[1] * took) : way[1] * more, way[2] * more])
+          // (Up off the road is what the wheels may have told as a landing already; up off something else is its own.)
+          if (!still) ls.cam.jolt([way[0] * more, other === 0 && way[1] > 0 ? ls.raised(way[1] * took) : way[1] * more, way[2] * more])
           answerCrash(blow, hit - before, rot && pushOn(blow, id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])), hit)
           if (last) { last.hit = hit; last.took = took } else ls.crashes.push({ id, other, way, at: [...blow.at], frame: ls.frameCount, hit, took })
         }

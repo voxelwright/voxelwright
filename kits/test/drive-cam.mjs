@@ -1196,15 +1196,15 @@ for (const fps of [20, 30, 60]) {
 // car was hit on, and stopped dead in the frame the car did.
 {
   const KMH = 0.36
-  /** A car going ahead (-z) at `kmh` whose speed changes by `by` (cells a second) at once, half a second in. Where the eye is from its place for that, frame by frame. */
-  const crashed = (by, { kmh = 80, fps = 60, seconds = 1.5, mode = 'close', tune, told = true, reducedMotion = false, stands = () => false } = {}) => {
+  /** A car going ahead (-z) at `kmh`, and `aside` at so much (cells a second), whose speed changes by `by` (cells a second) at once, half a second in. Where the eye is from its place for that, frame by frame. */
+  const crashed = (by, { kmh = 80, fps = 60, seconds = 1.5, mode = 'close', tune, told = true, reducedMotion = false, stands = () => false, aside = 0 } = {}) => {
     const run = (hit) => {
       const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, out = []
       let roll = 0
       const cam = createDriveCam({ pose, ground: () => 0, stands, lens: (_f, r) => { roll = r }, tune })
       cam.setMode(mode)
       cam.sync(0, 0, true)
-      const at = [1000, 7.5, 1000], vel = [0, 0, -kmh / KMH], dt = 1 / fps, when = Math.round(fps / 2)
+      const at = [1000 - aside / 2, 7.5, 1000], vel = [aside, 0, -kmh / KMH], dt = 1 / fps, when = Math.round(fps / 2)
       for (let i = 0; i < when + seconds * fps; i++) {
         if (i === when) { for (let a = 0; a < 3; a++) vel[a] += by[a]; if (hit) cam.jolt(by) }
         for (let a = 0; a < 3; a++) at[a] += vel[a] * dt
@@ -1314,6 +1314,44 @@ for (const fps of [20, 30, 60]) {
     const at = (rate, frames) => { const { cam, pose } = makeHarness(); for (let i = 0; i < 60; i++) cam.frame(baseCtx()); const from = pose.z; cam.jolt([0, 0, 120]); for (let i = 0; i < frames; i++) cam.frame(baseCtx({ dt: 1 / 60, worldDt: rate / 60 })); return from - pose.z }
     check(Math.abs(at(1, 6) - at(0.1, 60)) < 1e-6 && at(1, 6) > 0.2, `at a tenth of the speed it takes ten times as long (${at(1, 6).toFixed(3)} and ${at(0.1, 60).toFixed(3)} m)`)
     check(at(0, 30) === 0, 'and while the world stands still it does not move')
+  }
+  {
+    // Sliding, and stopped from sliding, beside something low over the road: thrown at it, the eye is drawn back before it is there (#2033 review: 0.48 m of it went in one frame).
+    for (const kmh of [40, 80, 140, 220]) for (const side of [-1, 1]) {
+      let jump = 0, held = 0
+      for (let along = 0; along < 90; along += 6) {
+        const from = 1000 + 62 - kmh / KMH * 0.5 - along
+        const r = crashed([-side * 200, 0, 0], { kmh, aside: side * 200, seconds: 0.7, stands: (x, y, z) => (side > 0 ? x >= 992 : x <= 1008) && y >= 18 && z >= from - 4 && z < from })
+        // (From its seventh frame: before that it is on its way out, as fast as that goes.)
+        jump = Math.max(jump, ...r.off.slice(1).map((o, i) => Math.hypot(...o.map((v, k) => v - r.off[i][k]))).slice(8))
+        if (r.most < 0.4) held++
+      }
+      check(jump < 0.15 && held > 0 && held < 15, `past a beam at ${kmh} km/h, thrown ${side > 0 ? 'right' : 'left'} at it: ${jump.toFixed(2)} m of it goes in a frame at the most (${held} of 15 places held it back)`)
+    }
+  }
+  {
+    // Into a shot with a wall beside the way there, and the jolt ended on the way: nothing of it is left in the glide, and what is in the picture is told.
+    const glide = (by, { wall = () => false, end } = {}) => {
+      const tune = { chaseSpring: 1, chaseFov: 0, chaseJolt: 1 }, pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, cam = createDriveCam({ pose, ground: () => 0, stands: wall, lens() {}, tune }), out = []
+      cam.sync(0, 0, true)
+      for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+      if (by) cam.jolt(by)
+      for (let i = 0; i < 4; i++) cam.frame(baseCtx())
+      cam.setMode('cinema'); cam.frame(baseCtx())
+      if (end === 'settle') cam.settle(); else if (end) tune.chaseJolt = 0
+      for (let i = 0; i < 40; i++) { cam.frame(baseCtx()); out.push([pose.x, pose.y, pose.z, cam.shakeM]) }
+      return out
+    }
+    const over = (a, b) => Math.max(...a.map((f, i) => Math.hypot(f[0] - b[i][0], f[1] - b[i][1], f[2] - b[i][2]) - f[3]))
+    const wall = (x, _y, z) => x <= 993 && z >= 1051 && z < 1055
+    for (const by of [[200, 0, 0], [-200, 0, 0], [0, 0, 220]]) check(over(glide(by, { wall }), glide(null, { wall })) < 0.01, `into a shot beside a wall, pushed ${by}, the eye is no further off than it says (${over(glide(by, { wall }), glide(null, { wall })).toFixed(3)} m)`)
+    for (const end of ['settle', 'tuner']) check(over(glide([0, 0, 220], { end }), glide(null)) < 1e-6, `and ended by the ${end} on the way it is gone from the glide (${over(glide([0, 0, 220], { end }), glide(null)).toFixed(3)} m left)`)
+    // Hit while a shot is on, it is not seen, nor as the view comes back.
+    const back = (hit) => { const { cam, pose } = makeHarness(), out = []; cam.setMode('cinema'); cam.sync(0, 0, true); for (let i = 0; i < 30; i++) cam.frame(baseCtx()); if (hit) cam.jolt([0, 0, 220]); for (let i = 0; i < 4; i++) cam.frame(baseCtx()); cam.setMode('close'); for (let i = 0; i < 40; i++) { cam.frame(baseCtx()); out.push([pose.x, pose.y, pose.z]) } return out }
+    const rnd = Math.random; Math.random = () => 0.4
+    const [hit, calm] = [back(true), back(false)]; Math.random = rnd
+    const off = hit.map((f, i) => Math.hypot(...f.map((v, k) => v - calm[i][k])))
+    check(Math.max(off[0], ...off.slice(1).map((v, i) => v - off[i])) < 0.12, `hit in a shot and back behind the car at once, it comes in over frames (${Math.max(off[0], ...off.slice(1).map((v, i) => v - off[i])).toFixed(3)} m in one at the most)`)
   }
   const nod = crashed([0, 0, stop], { mode: 'hood' }), lean = crashed([-60, 0, 0], { mode: 'hood' })
   const pitched = Math.min(...nod.a.map((f, i) => f.pitch - nod.b[i].pitch)), rolled = Math.min(...lean.a.map((f, i) => f.roll - lean.b[i].roll))

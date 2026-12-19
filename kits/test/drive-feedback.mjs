@@ -351,13 +351,16 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     const still = await play(saloon, { ...DRIVES.cruise, tune: { chaseJolt: 0 }, during: ({ alive, thing, i }) => { if (i === 10) alive.hit(thing, [0, 0, 0], [0, 0, 1], 60, 7200) } })
     check(far(thrown(flat.rows, still.rows)).every((v) => Math.abs(v) < 1e-9), 'and with the tuner at 0 a bus moves the eye no more than it did')
     // Blows told by hand while it cruises: [frame, the way it is pushed, how much of its speed that takes, where].
-    const tell = ({ alive, id, lab }, way, took, off = [0, 0, 0]) => alive.heard(said({ step: true, steps: 2 }), { ...none(), struck: [{ a: id, b: 0, at: lab.get(id).pos.map((v, k) => v + off[k]), speed: took, push: took * 1500, kindA: 12, kindB: 8, flags: 1, took: [took, 0], way }] })
+    const tell = ({ alive, id, lab }, way, took, off = [0, 0, 0], by = 0) => alive.heard(said({ step: true, steps: 2 }), { ...none(), struck: [{ a: id, b: by, at: lab.get(id).pos.map((v, k) => v + off[k]), speed: took, push: took * 1500, kindA: 12, kindB: 8, flags: 1, took: [took, 0], way }] })
     const cruising = (during) => play(saloon, { ...DRIVES.cruise, during }), calm = await cruising()
-    const blows = async (list) => far(thrown((await cruising((d) => { for (const [i, way, took, off] of list) if (d.i === i) tell(d, way, took, off) })).rows, calm.rows))
+    const blows = async (list) => far(thrown((await cruising((d) => { for (const [i, way, took, off, by] of list) if (d.i === i) tell(d, way, took, off, by) })).rows, calm.rows))
     const [second, corner] = [await blows([[15, [-1, 0, 0], 120]]), await blows([[10, [0, 0, -1], 97], [15, [-1, 0, 0], 120]])]
     check(corner[0] > 0.9 * second[0] && corner[0] < 1.1 * second[0], `into a second wall five frames after the first, it is thrown on by all of that one (${corner[0].toFixed(2)} m, ${second[0].toFixed(2)} by it alone)`)
     const [whole, loaded] = [await blows([[10, [-1, 0, 0], 120]]), await blows([[10, [-1, 0, 0], 60], [12, [-1, 0, 0], 120]])]
     check(loaded[0] > 0.8 * whole[0] && loaded[0] < 1.02 * whole[0], `one wall that loads up over two frames is one (${loaded[0].toFixed(2)} m, ${whole[0].toFixed(2)} at once)`)
+    // Thrown up by one thing and then by another is two pushes: only the road under it is the landing's.
+    const [once, twice, road] = [await blows([[10, [0, 1, 0], 72, , 901]]), await blows([[10, [0, 1, 0], 72, , 901], [13, [0, 1, 0], 72, , 902]]), await blows([[10, [0, 1, 0], 72], [13, [0, 1, 0], 72, [0, -20, 0]]])]
+    check(twice[1] < 1.3 * once[1] && Math.abs(road[1] - once[1]) < 0.02, `thrown up by two things it dips ${(-twice[1]).toFixed(2)} m, by one ${(-once[1]).toFixed(2)}, and by the road told twice ${(-road[1]).toFixed(2)}`)
     // Down hard enough for the hull to meet the road after the wheels: told twice, and one landing.
     const thrownUp = (tune) => play(saloon, { ...DRIVES.cruise, approach: 40, tune, script: [[260, ['KeyW']]], during: ({ lab, id, i }) => { if (i === 5) lab.core.living_kick(id, 0, 142, 0) } })
     const [landed, level] = [await thrownUp(), await thrownUp({ chaseJolt: 0 })], dips = thrown(landed.rows, level.rows), dip = far(dips), both = landed.rows.flatMap((f, i) => f.struck.filter((s) => s.way[1] > 0.9 && s.took[0] > 80).map(() => i))
@@ -371,6 +374,8 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     for (const [name, before, after] of [['before it was put down', true, false], ['told after, and from before', false, true]]) {
       const rows = (await put(before, after)).rows, off = far(thrown(rows.slice(12), placed.slice(12)))
       check(Math.hypot(...off) < 1e-6, `a crash ${name} does not throw it there (${Math.hypot(...off).toFixed(3)} m)`)
+      // (It may be one there as well: hit while it was being put down.)
+      if (after) { const { pulses, sparks } = answers(rows); check(pulses.length === 1 && sparks.length === 1, `but it is felt in the pad and seen (${pulses.length} and ${sparks.length})`) }
     }
   }
   for (const [name, { now: a }] of Object.entries(told)) {
