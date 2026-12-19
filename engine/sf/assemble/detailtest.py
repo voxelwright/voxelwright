@@ -163,6 +163,12 @@ def cabins(tmp, bad):
     sub = G.door_underbody_cm2(straddle_P, straddle_tri, straddle_entry)
     if not (300.0 < sub['right'] < 380.0) or sub['left'] != 0.0:
         bad.append(f'straddling floor triangle clip wrong: expected ~338 cm² on right, got {sub}')
+    # Coplanar horizontal 15 cm² triangle sitting exactly on an internal profile row must be counted once, not twice.
+    coplanar_P = np.array([[0.0, 120.0, 600.0], [0.0, 120.0, 660.0], [50.0, 120.0, 600.0]], dtype=np.float64)
+    coplanar_entry = {'rear': -200.0, 'front': 900.0, 'bottom': 180.0, 'belt': 860.0, 'halfWidth': 900.0, 'profile': [[50.0, -200.0, 900.0], [120.0, -200.0, 900.0], [860.0, -200.0, 900.0]]}
+    cub = G.door_underbody_cm2(coplanar_P, straddle_tri, coplanar_entry)
+    if abs(cub['right'] - 15.0) > 1e-6 or cub['left'] != 0.0:
+        bad.append(f'coplanar boundary triangle double-counted: expected 15.0 cm², got {cub}')
 
     # 3. Isolate doorline.underbody_ceiling (raised outboard pan above low center floor) and doorline.skirt_ceiling (stepped rocker shelf).
     import doorline as DL

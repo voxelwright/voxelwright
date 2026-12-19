@@ -347,8 +347,10 @@ def door_underbody_cm2(P, tri, entry):
             p = _clip_poly(p, z_out - p[:, 2] * side)
             if len(p) < 3:
                 continue
-            for b_lo, b_hi, c_lo, c_hi, a0, b0, a1, b1 in bands:
+            for bi, (b_lo, b_hi, c_lo, c_hi, a0, b0, a1, b1) in enumerate(bands):
                 if p[:, 1].max() < c_lo or p[:, 1].min() > c_hi:
+                    continue
+                if bi < len(bands) - 1 and p[:, 1].min() >= c_hi:
                     continue
                 q = _clip_poly(p, p[:, 1] - c_lo)
                 if len(q) < 3:
