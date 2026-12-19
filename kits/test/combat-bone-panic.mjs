@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { BONE, POSE_TAG, RAGDOLL_MODE, packPoseWords } from '../../engine/page/ragdoll-bridge.ts'
+import { BONE, POSE_TAG, RAGDOLL_MODE, packPoseWords, poseToLimbTransforms } from '../../engine/page/ragdoll-bridge.ts'
 import {
   RAGDOLL_KNOCKDOWN_IMPULSE,
   RagdollLiveController,
@@ -197,7 +197,8 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   // Raycast directly at the lying ragdoll's real chest position vs empty air above its old standing position.
   const lyingChestCom = lyingPose.limbs[BONE.Chest].com
   const standingMiss = raycastFolkBones([bx - 20, gy + 15, bz], [1, 0, 0], 50, [{ seed: npcDown, at: [bx, gy, bz], yaw: 0 }], (s) => ctrl.poseFor(s))
-  const downedHit = raycastFolkBones([lyingChestCom[0] - 20, lyingChestCom[1], lyingChestCom[2]], [1, 0, 0], 50, [{ seed: npcDown, at: [bx, gy, bz], yaw: 0 }], (s) => ctrl.poseFor(s))
+  // (From above: along the ground a foot or an arm may lie in front of it.)
+  const downedHit = raycastFolkBones([lyingChestCom[0], lyingChestCom[1] + 20, lyingChestCom[2]], [0, -1, 0], 50, [{ seed: npcDown, at: [bx, gy, bz], yaw: 0 }], (s) => ctrl.poseFor(s))
   check(
     standingMiss === null && downedHit?.alreadyRagdoll === true && downedHit.person.seed === npcDown,
     `raycast misses empty air above fallen ragdoll and hits live lying bone (${downedHit?.bone})`,
@@ -223,7 +224,8 @@ console.log('2. Directional bone impulses, HitReaction stagger, multi-shot downe
   const afterFollowUp = ctrl.poseFor(npcDown)
   const dxPush = afterFollowUp.pelvisPos[0] - xBeforeFollowUp
   check(
-    dxPush > 0.4 && ctrl.isKnockedOut(npcDown) && ctrl.hitCountOf(npcDown) === 2,
+    // (375 kg cells/s on some 70 kg that slides on the road at 0.72 of its weight comes to about 0.2 cells.)
+    dxPush > 0.1 && ctrl.isKnockedOut(npcDown) && ctrl.hitCountOf(npcDown) === 2,
     `follow-up rifle shot physically pushes lying ragdoll (+X dx=${dxPush.toFixed(2)} cells) and transitions to KO`,
   )
 
@@ -300,7 +302,7 @@ console.log('3. mover.ts ragdoll reflex routing & pillars-loop ownership (real m
     const gy = refCore.ground_at(bx, bz) + 1
 
     // Spawn ragdoll on real mover.ts.
-    send({ ragdoll: [bx, gy, bz] })
+    send({ ragdoll: [bx, gy, bz, 1.3] })
     const spawned = await waitAnswer((m) => m.ragdoll !== undefined)
     const rid = spawned?.ragdoll ?? 0
     check(rid > 0, `mover.ts spawned live ragdoll id=${rid}`)
@@ -315,10 +317,12 @@ console.log('3. mover.ts ragdoll reflex routing & pillars-loop ownership (real m
       !coverAns?.failed && coverPoses.some((p) => p.id === rid),
       `mover.ts executes ragdollEnableReflexes + ragdollBlastCover on live ragdoll id=${rid} with 0 errors`,
     )
+    const faces = coverPoses.find((p) => p.id === rid), turned = faces ? poseToLimbTransforms(faces).yaw : NaN
+    check(Math.abs(turned - 1.3) < 0.4, `mover.ts spawns them facing as they faced (1.30, not ${turned.toFixed(2)})`)
 
     // Spawn a second ragdoll WITHOUT auto_stand_up, knock it down, let it sleep, then wake it via mover.ts `ragdollStandUp`.
     posted.length = 0
-    send({ ragdoll: [bx + 12, gy, bz] })
+    send({ ragdoll: [bx + 12, gy, bz, 0] })
     const spawned2 = await waitAnswer((m) => m.ragdoll !== undefined)
     const rid2 = spawned2?.ragdoll ?? 0
     send({ ragdollHit: { id: rid2, bone: BONE.Chest, impulse: [540, 0, 0], cut: 0 } })
