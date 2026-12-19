@@ -235,7 +235,15 @@ export function createPostOverlayFx(
       const reactiveView = taaActive && taaPass ? taaPass.reactiveTarget(to.allocSize ?? to.size) : null
       let reactiveWritten = false
       let drawPuffs = false
+      // The driven car's boost flame is the Mach-diamond pass's whenever it can draw it; the puffs' jet is the
+      // fallback for when it cannot: off on this tier, or not loaded yet (#2095).
+      const dv = ph?.alive.drivingVisuals ?? null
+      const activeSpec = frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)
+      const drivingVfx = getDrivingVfx?.() ?? null
+      const drivingOpticsMode = activeSpec.drivingOptics
+      const drivingVfxShown = drivingOpticsMode !== 'off' && !indoors && !podiumActive && !march.under && !off.has('drivingVfx')
       if (smoke) {
+        smoke.coverBoostJets(drivingVfx && drivingVfxShown && dv?.boosting ? dv.exhaustTips : null)
         smoke.billowsEnabled = billowsAsked && !off.has('billows')
         // Smoke, steam and flames are effects, not surfaces: debug views leave them out (#584).
         if (!indoors && !off.has('puffs') && (falling?.debugView ?? 'beauty') === 'beauty') {
@@ -274,7 +282,6 @@ export function createPostOverlayFx(
         contactPrepScratch.jitter = jitter
         drawContact = contactShadows.prepare(contactPrepScratch)
       }
-      const activeSpec = frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)
       const lowTier = phone || qualityTier === 'min'
       const ambientAir = getAmbientAir?.() ?? null
       let drawAmbientAir = false
@@ -307,7 +314,6 @@ export function createPostOverlayFx(
 
       // Post-v1 asphalt-conforming dynamic braking-zone racing ribbon (0 GPU work when no race is active, #1567).
       const reducedMotionNow = isReducedMotion()
-      const dv = ph?.alive.drivingVisuals ?? null
       let drawRacingRibbon = false
       const racingRibbon = getRacingRibbon?.() ?? null
       const raceLine = (racing?.state === 'racing' || racing?.state === 'countdown') && !indoors && !podiumActive && !off.has('racingRibbon')
@@ -333,10 +339,8 @@ export function createPostOverlayFx(
 
       // >160 km/h airflow condensation vortices & Mach-diamond nitrous/downshift exhaust backfires (#1567, #1600).
       let drawDrivingVfx = false
-      const drivingVfx = getDrivingVfx?.() ?? null
-      const drivingOpticsMode = activeSpec.drivingOptics
       const drivingVfxLowTier = lowTier || drivingOpticsMode !== 'full'
-      if (drivingOpticsMode !== 'off' && !indoors && !podiumActive && !march.under && !off.has('drivingVfx')) {
+      if (drivingVfxShown) {
         const wantVfxBoot = Boolean(dv && ((!drivingVfxLowTier && !reducedMotionNow && dv.kmh > AERO_VORTEX_MIN_KMH) || dv.boosting))
         if (wantVfxBoot && !drivingVfx) ensureDrivingVfx?.()
         if (drivingVfx) {

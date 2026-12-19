@@ -1,8 +1,9 @@
 // World-space high-speed driving VFX pass (#1567, merged into `overlayGraph` post-overlay Render Graph):
 //   1. >160 km/h airflow condensation vortices streaming off the tracked hero car's side mirrors & rear spoiler tips
 //      (4 f64-stored trailing ribbons with helical vapour cores, C1 soft depth fade, skipped on Mobile/Low & reducedMotion).
-//   2. Mach-diamond nitrous & downshift/overrun exhaust backfire plumes (axis-aligned 3D supersonic shock-cell cones
-//      with periodic Prandtl-Meyer Mach diamonds in linear HDR premultiplied alpha + `taa-reactive` output).
+//   2. Mach-diamond nitrous & downshift/overrun exhaust backfire plumes (two crossed axial fins with periodic
+//      Prandtl-Meyer Mach diamonds, giving way to a round muzzle flame seen down the pipe, #2095; linear HDR
+//      premultiplied alpha + `taa-reactive` output).
 //
 // Zero-cost idle guarantee: when `prepare()` returns `false` (stopped, < 160 km/h with no exhaust pop/boost,
 // or skipped on Mobile/Low), 0 GPU uploads and 0 draw calls run.
@@ -19,10 +20,11 @@ export const AERO_VORTEX_MIN_KMH = 160
 const MAX_TRAILS = 4
 const TRAIL_NODES = 20
 const MAX_EXHAUSTS = 8
-// Max quads: 4 trails * 19 segments + 8 exhaust plumes = 84 quads -> reserve 112 quads.
-const MAX_QUADS = 112
+// Max quads: 4 trails * 19 segments + (8 explicit + 8 backfire plumes) * 3 = 124 quads -> reserve 128.
+const MAX_QUADS = 128
 // Vertex layout: pos(3), uv(2), color(4), meta(4) = 13 floats = 52 bytes.
-// meta: x = kind (0 = aero vortex, 1 = nitrous Mach diamond, 2 = backfire Mach diamond), y = intensity, z = phase, w = radiusCells
+// meta: x = kind (0 = aero vortex, 1 / 2 = nitrous / backfire Mach-diamond fin, 3 / 4 = nitrous / backfire muzzle disc),
+//       y = intensity, z = phase, w = radiusCells
 const VERTEX_FLOATS = 13
 const VERTEX_BYTES = VERTEX_FLOATS * 4
 const MAX_VERTS = MAX_QUADS * 6
@@ -91,6 +93,19 @@ export interface DrivingVfxPass {
   destroy(): void
 }
 
+/** `|dot(view, exhaust)|` above which a plume starts to read end-on and its round muzzle flame fades in (#2095). */
+export const PLUME_END_ON_FROM = 0.72
+/** `|dot(view, exhaust)|` at which only the muzzle flame is left: fins this foreshortened project as daggers. */
+export const PLUME_END_ON_FULL = 0.92
+/** The most any channel of one plume pixel emits, linear HDR. */
+export const PLUME_HDR_PEAK = 7.5
+
+/** Share of a plume drawn as the round muzzle flame (the rest is the axial fins), from `|dot(view, exhaust)|`. */
+export function computePlumeEndOnBlend(align: number): number {
+  const t = Math.max(0, Math.min(1, (Math.abs(align) - PLUME_END_ON_FROM) / (PLUME_END_ON_FULL - PLUME_END_ON_FROM)))
+  return t * t * (3 - 2 * t)
+}
+
 /** Pure speed & humidity ramp for >160 km/h airflow condensation vortices (`0` below 160 km/h or on Low/Reduced). */
 export function computeAeroVortexStrength(
   speedKmh: number,
@@ -130,6 +145,7 @@ struct VOut {
 
 const NEAR_Z = ${NEAR.toFixed(1)};
 const FAR_Z = ${FAR.toFixed(1)};
+const PLUME_PEAK = ${PLUME_HDR_PEAK.toFixed(1)};
 
 @vertex fn vs(
   @location(0) relPos: vec3f,
@@ -193,44 +209,62 @@ fn evalDrivingVfx(in: VOut) -> ShadeOut {
       let rgb = mix(nightRgb, dayRgb, smoothstep(0.12, 0.65, u.dayRain.x)) * in.col.rgb;
       result = ShadeOut(vec4f(rgb * alpha, alpha), clamp(alpha * 1.1, 0.0, 0.88));
     } else {
-      // Mach-diamond supersonic exhaust plume (kind 1 = nitrous cyan-white, kind 2 = backfire amber-orange + blue root).
-      let along = clamp(in.uv.x, 0.0, 1.0); // 0 = tailpipe nozzle, 1 = plume tip
-      let across = in.uv.y; // -1..+1 across plume diameter
-      let isNitro = kind == 1u;
-
-      // Supersonic expansion-compression boundary: pinches subtly at each shock diamond cell.
-      let cellFreq = select(3.6, 4.4, isNitro);
-      let wave = 0.5 + 0.5 * cos(along * cellFreq * 6.2831853 - phase * 22.0);
-      let taper = mix(0.86, 0.14, pow(along, 0.82)) * (0.86 + 0.14 * wave);
-      let rNorm = abs(across) / max(taper, 0.05);
-      let sheath = exp(-rNorm * rNorm * 2.4) * (1.0 - smoothstep(0.72, 1.0, along)) * smoothstep(0.0, 0.035, along);
-
-      // Periodic Prandtl-Meyer Mach shock diamonds along the centerline (4 crisp bright nodes decaying along jet).
-      let cellCoord = fract(along * cellFreq - 0.12);
-      let diamondAxial = exp(-pow((cellCoord - 0.5) / 0.19, 2.0));
-      let diamondRadial = exp(-pow(rNorm / 0.46, 2.0));
-      let diamondDecay = (1.0 - along * 0.72) * smoothstep(0.03, 0.11, along) * (1.0 - smoothstep(0.78, 0.98, along));
-      let machDiamond = diamondAxial * diamondRadial * diamondDecay * (0.88 + 0.12 * sin(phase * 45.0 + along * 14.0));
-
-      // Incandescent nozzle root glow.
-      let rootGlow = exp(-along * 7.5) * exp(-rNorm * rNorm * 3.2);
-
+      let isNitro = kind == 1u || kind == 3u;
       var hdr = vec3f(0.0);
-      if (isNitro) {
-        let sheathCol = vec3f(0.24, 1.35, 8.4);
-        let diamondCol = vec3f(9.2, 12.8, 17.5);
-        let rootCol = vec3f(6.5, 10.5, 16.0);
-        hdr = sheathCol * sheath * 1.15 + diamondCol * machDiamond * 1.45 + rootCol * rootGlow * 0.95;
+      var shape = 0.0;
+      if (kind >= 3u) {
+        // Round muzzle flame seen down the pipe (uv -1..+1): Gaussian, and nothing left by the quad's edge.
+        let r = length(in.uv);
+        let edge = 1.0 - smoothstep(0.7, 1.0, r);
+        let halo = exp(-r * r * 4.0) * edge;
+        let core = exp(-r * r * 16.0) * edge * (0.92 + 0.08 * sin(phase * 45.0));
+        let haloCol = select(vec3f(3.6, 0.9, 0.05), vec3f(0.16, 0.9, 5.6), isNitro);
+        let coreCol = select(vec3f(5.6, 3.2, 1.0), vec3f(3.9, 5.5, 7.5), isNitro);
+        hdr = haloCol * halo + coreCol * core;
+        shape = halo + core * 0.6;
       } else {
-        // Downshift / overrun backfire: intense blue-white unburned-fuel root shock -> roaring amber-orange Mach diamonds.
-        let rootBlue = vec3f(3.8, 6.2, 12.0) * rootGlow;
-        let sheathCol = mix(vec3f(5.2, 1.45, 0.10), vec3f(2.4, 0.28, 0.02), along);
-        let diamondCol = mix(vec3f(11.5, 6.4, 1.45), vec3f(7.5, 2.6, 0.25), along);
-        hdr = rootBlue + sheathCol * sheath * 1.10 + diamondCol * machDiamond * 1.40;
+        // Mach-diamond supersonic exhaust plume fin.
+        let along = clamp(in.uv.x, 0.0, 1.0); // 0 = tailpipe nozzle, 1 = plume tip
+        let across = in.uv.y; // -1..+1 across plume diameter
+
+        // Supersonic expansion-compression boundary: pinches subtly at each shock diamond cell.
+        let cellFreq = select(3.6, 4.4, isNitro);
+        let wave = 0.5 + 0.5 * cos(along * cellFreq * 6.2831853 - phase * 22.0);
+        let taper = mix(0.86, 0.14, pow(along, 0.82)) * (0.86 + 0.14 * wave);
+        let rNorm = abs(across) / max(taper, 0.05);
+        // Every term ends at zero inside the quad, so no side of the polygon ever shows.
+        let edge = (1.0 - smoothstep(0.7, 1.0, abs(across))) * smoothstep(0.0, 0.09, along) * (1.0 - smoothstep(0.85, 1.0, along));
+        let sheath = exp(-rNorm * rNorm * 2.4) * (1.0 - smoothstep(0.72, 1.0, along)) * edge;
+
+        // Periodic Prandtl-Meyer Mach shock diamonds along the centerline (4 crisp bright nodes decaying along jet).
+        let cellCoord = fract(along * cellFreq - 0.12);
+        let diamondAxial = exp(-pow((cellCoord - 0.5) / 0.19, 2.0));
+        let diamondRadial = exp(-pow(rNorm / 0.46, 2.0));
+        let diamondDecay = (1.0 - along * 0.72) * smoothstep(0.03, 0.11, along) * (1.0 - smoothstep(0.78, 0.98, along));
+        let machDiamond = diamondAxial * diamondRadial * diamondDecay * edge * (0.88 + 0.12 * sin(phase * 45.0 + along * 14.0));
+
+        // Incandescent nozzle root glow.
+        let rootGlow = exp(-along * 7.5) * exp(-rNorm * rNorm * 3.2) * edge;
+
+        if (isNitro) {
+          let sheathCol = vec3f(0.10, 0.58, 3.6);
+          let diamondCol = vec3f(3.9, 5.5, 7.5);
+          let rootCol = vec3f(2.8, 4.5, 6.9);
+          hdr = sheathCol * sheath * 1.15 + diamondCol * machDiamond + rootCol * rootGlow;
+        } else {
+          // Downshift / overrun backfire: intense blue-white unburned-fuel root shock -> roaring amber-orange Mach diamonds.
+          let rootBlue = vec3f(2.4, 3.9, 7.5) * rootGlow;
+          let sheathCol = mix(vec3f(3.4, 0.95, 0.07), vec3f(1.6, 0.18, 0.01), along);
+          let diamondCol = mix(vec3f(7.5, 4.2, 0.95), vec3f(4.9, 1.7, 0.16), along);
+          hdr = rootBlue + sheathCol * sheath * 1.10 + diamondCol * machDiamond;
+        }
+        shape = sheath + machDiamond * 0.9 + rootGlow * 0.6;
       }
 
-      let plumeVis = clamp(sheath + machDiamond * 0.9 + rootGlow * 0.6, 0.0, 1.0) * strength * softFade;
-      let outRgb = hdr * (strength * softFade);
+      let plumeVis = clamp(shape, 0.0, 1.0) * strength * softFade;
+      var outRgb = hdr * (strength * softFade);
+      // One ceiling for the summed terms, scaling all three channels so the hue holds.
+      outRgb *= min(1.0, PLUME_PEAK / max(max(outRgb.r, max(outRgb.g, outRgb.b)), 1e-4));
       let outAlpha = clamp(plumeVis * 0.35, 0.0, 0.55);
       result = ShadeOut(vec4f(outRgb, outAlpha), clamp(plumeVis * 0.96, 0.0, 0.96));
     }
@@ -385,8 +419,9 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
     return true
   }
 
+  /** Returns the quads it added: two crossed fins along the jet and, seen near end-on, a round muzzle disc. */
   const addExhaustPlume = (
-    ex: number, ey: number, ez: number,
+    view: View,
     px: number, py: number, pz: number,
     dx: number, dy: number, dz: number,
     boost: boolean,
@@ -394,36 +429,61 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
     length: number,
     radius: number,
     phase: number,
-  ): boolean => {
+  ): number => {
     const dl = Math.hypot(dx, dy, dz)
-    if (!(dl > 1e-4) || !(strength > 0.01)) return false
+    if (!(dl > 1e-4) || !(strength > 0.01)) return 0
     const nx = dx / dl, ny = dy / dl, nz = dz / dl
-    const r0x = px - ex, r0y = py - ey, r0z = pz - ez
+    const r0x = px - view.eye[0], r0y = py - view.eye[1], r0z = pz - view.eye[2]
     const r1x = r0x + nx * length, r1y = r0y + ny * length, r1z = r0z + nz * length
-    // Build camera-facing side axis perpendicular to the exhaust jet axis.
-    const mx = (r0x + r1x) * 0.5, my = (r0y + r1y) * 0.5, mz = (r0z + r1z) * 0.5
-    let sx = ny * mz - nz * my
-    let sy = nz * mx - nx * mz
-    let sz = nx * my - ny * mx
-    let sl = Math.hypot(sx, sy, sz)
-    if (sl < 1e-4) {
-      // Looking straight down the tailpipe: fall back to horizontal perpendicular.
-      sx = -nz; sy = 0; sz = nx
-      sl = Math.hypot(sx, sy, sz) || 1
+    const vl = Math.hypot(r0x, r0y, r0z) || 1
+    const vx = r0x / vl, vy = r0y / vl, vz = r0z / vl
+    const endOn = computePlumeEndOnBlend(vx * nx + vy * ny + vz * nz)
+
+    // Two fins fixed to the jet: `a` level, `b` square to it. Each is the other's normal.
+    let ax = -nz, ay = 0, az = nx
+    const al = Math.hypot(ax, az)
+    if (al < 1e-4) { ax = 1; az = 0 } else { ax /= al; az /= al }
+    const bx = ny * az - nz * ay, by = nz * ax - nx * az, bz = nx * ay - ny * ax
+    // Each fin's share is how squarely it faces the eye, so an edge-on fin never draws as a hard line.
+    const faceA = (vx * bx + vy * by + vz * bz) ** 2
+    const faceB = (vx * ax + vy * ay + vz * az) ** 2
+    const faces = faceA + faceB
+
+    let quads = 0
+    const fin = (sx: number, sy: number, sz: number, weight: number) => {
+      if (weight * strength <= 0.01) return
+      if (pushQuad(
+        r0x - sx * radius, r0y - sy * radius, r0z - sz * radius,
+        r1x - sx * radius, r1y - sy * radius, r1z - sz * radius,
+        r1x + sx * radius, r1y + sy * radius, r1z + sz * radius,
+        r0x + sx * radius, r0y + sy * radius, r0z + sz * radius,
+        0, 1,
+        1, 1, 1, 1,
+        boost ? 1 : 2, strength * weight, phase, radius,
+      )) quads++
     }
-    sx = (sx / sl) * radius
-    sy = (sy / sl) * radius
-    sz = (sz / sl) * radius
-    const kind = boost ? 1 : 2
-    return pushQuad(
-      r0x - sx, r0y - sy, r0z - sz,
-      r1x - sx, r1y - sy, r1z - sz,
-      r1x + sx, r1y + sy, r1z + sz,
-      r0x + sx, r0y + sy, r0z + sz,
-      0, 1,
-      1, 1, 1, 1,
-      kind, strength, phase, radius,
-    )
+    if (faces > 1e-8) {
+      fin(ax, ay, az, (1 - endOn) * faceA / faces)
+      fin(bx, by, bz, (1 - endOn) * faceB / faces)
+    }
+
+    if (endOn * strength > 0.01) {
+      // Camera-facing disc, set a radius down the jet so the bumper's depth does not swallow it.
+      const cx = r0x + nx * radius, cy = r0y + ny * radius, cz = r0z + nz * radius
+      const h = radius * 1.35
+      const rx = view.right[0] * h, ry = view.right[1] * h, rz = view.right[2] * h
+      const ux = view.up[0] * h, uy = view.up[1] * h, uz = view.up[2] * h
+      if (pushQuad(
+        cx - rx - ux, cy - ry - uy, cz - rz - uz,
+        cx + rx - ux, cy + ry - uy, cz + rz - uz,
+        cx + rx + ux, cy + ry + uy, cz + rz + uz,
+        cx - rx + ux, cy - ry + uy, cz - rz + uz,
+        -1, 1,
+        1, 1, 1, 1,
+        boost ? 3 : 4, strength * endOn, phase, radius * 0.55,
+      )) quads++
+    }
+    return quads
   }
 
   return {
@@ -587,14 +647,12 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
           const e = input.exhausts[i]
           const len = e.length ?? (e.boost ? 8.2 : 5.8)
           const rad = e.radius ?? (e.boost ? 1.12 : 0.96)
-          if (addExhaustPlume(
-            ex, ey, ez,
+          exhaustQuads += addExhaustPlume(
+            view,
             e.pos[0], e.pos[1], e.pos[2],
             e.dir[0], e.dir[1], e.dir[2],
             e.boost, e.strength, len, rad, e.phase ?? (input.time + i * 0.53),
-          )) {
-            exhaustQuads++
-          }
+          )
         }
       }
 
@@ -606,14 +664,12 @@ export async function createDrivingVfx(device: GPUDevice, colorFormat: GPUTextur
         if (env <= 0.01) continue
         const len = 5.4 * (0.65 + 0.55 * (1 - frac))
         const rad = 0.98 * (0.75 + 0.45 * (1 - frac))
-        if (addExhaustPlume(
-          ex, ey, ez,
+        exhaustQuads += addExhaustPlume(
+          view,
           b.px, b.py, b.pz,
           b.dx, b.dy, b.dz,
           false, b.strength * env, len, rad, input.time + b.phase,
-        )) {
-          exhaustQuads++
-        }
+        )
       }
 
       if (vertexCount === 0) {

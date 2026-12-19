@@ -124,6 +124,9 @@ const GLOWS = 0.08
 // The same one-draw lifetime as the vent flames, but a facing quad like
 // other exhaust particles. Negative flame phases are always <= -1.
 const ATTACHED_JET = -0.5
+/** An attached jet this near (cells) a nozzle whose plume is drawn elsewhere is left out (#2095). Wide enough for
+ * last step's jet, which a car at 200 km/h has left 10 to 40 cells behind. */
+const JET_COVERED = 64
 /** How far (cells) a fire nobody names may move in a frame and still be the same fire: 20 m/s at 10 frames a second. */
 const FIRE_REACH = 30
 /** Where a burning engine is this frame; its glowing puffs go with it (#1296). `lit` is the step it was first seen, `fed` the last it burned. */
@@ -607,6 +610,9 @@ export interface Puffs {
   tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
+  /** The nozzles whose boost flame another pass draws from the next `prepare()` on (null: none). Their jets are not
+   * drawn here; a jet elsewhere still is. */
+  coverBoostJets(nozzles: readonly (readonly [number, number, number])[] | null): void
   /** A crash (#37): a little road dust and grit knocked up where two things met, `strength` 0 to 1; gone in two seconds. */
   crash(at: readonly [number, number, number], strength: number): void
   /** A struck engine under a vehicle's bonnet (#37, #92, #584), for one frame of `dt` seconds: white radiator steam in Stage 1 (`0.25 <= level < 0.52`), dark-grey oil smoke with warm wisps in Stage 2 (`0.52 <= level < 0.78`), and roaring orange engine-bay fire + thick dark soot + firelight in Stage 3 (`level >= 0.78`). `out` is the nose's outward world direction (optional; works for stationary charred hulks when omitted). Everything that glows goes with the engine while it does, and its smoke is left in the air (#1296): `car` names which engine this is from frame to frame; without it, the nearest fire of the frame before is taken for it. A fire not fed for a step stops glowing. */
@@ -1057,6 +1063,14 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
   const fireX = new Float64Array(6), fireY = new Float64Array(6), fireZ = new Float64Array(6)
   const fireW = new Float32Array(6), fireHeat = new Float32Array(6), fireSize = new Float32Array(6)
   let preparedCount = 0, layers = 0, step = 1, smallDrawn = false
+  let coveredNozzles: readonly (readonly [number, number, number])[] | null = null
+  const jetCovered = (i: number) => {
+    if (late[i] !== ATTACHED_JET || !coveredNozzles) return false
+    for (const n of coveredNozzles) {
+      if ((p[i * 3] - n[0]) ** 2 + (p[i * 3 + 1] - n[1]) ** 2 + (p[i * 3 + 2] - n[2]) ** 2 < JET_COVERED * JET_COVERED) return true
+    }
+    return false
+  }
   let preparedOwnBind: GPUBindGroup | null = null
   let preparedWorldBind: GPUBindGroup | null = null
   const self: Puffs = {
@@ -1343,6 +1357,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       rides[i] = null
       dirty = true
     },
+    coverBoostJets(nozzles) { coveredNozzles = nozzles },
     exhaust(at, dir, pop = false, boost = false) {
       if (worldRate <= 0) return
       if (boost) {
@@ -1668,7 +1683,7 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       // The furthest first: each covers what is behind it.
       let n = 0
       for (let i = 0; i < MOST; i++) {
-        if (life[i] <= 0) continue
+        if (life[i] <= 0 || jetCovered(i)) continue
         far[i] = (p[i * 3] - view.eye[0]) * view.forward[0] + (p[i * 3 + 1] - view.eye[1]) * view.forward[1] + (p[i * 3 + 2] - view.eye[2]) * view.forward[2]
         order[n++] = i
       }

@@ -6,6 +6,8 @@
 //   3. Zero idle overhead: 0 Render Graph passes / 0 transients / 0 ms when driving optics, racing ribbon,
 //      checkpoint light gates, driving VFX, or rain rooster-tails are inactive.
 //   4. >160 km/h mirror & spoiler airflow condensation vortices + Mach-diamond nitrous & downshift backfire plumes.
+//      Plumes are two crossed fins that give way to a round muzzle disc seen down the pipe (#2095): the chase-cam
+//      captures (scenarios B and C) look end-on. Their geometry is checked without a GPU in effects-steam-skid.mjs.
 //   5. Night & wet street atmosphere: two-pass Render Graph horizontal anamorphic headlight/taillight streaks
 //      (strictly 0 in `#1407` dry SF daylight), stretched wet-asphalt specular ribbons (`wetLightSheen`),
 //      volumetric drift smoke lit from inside by red taillights & warm streetlights (`puffs` + `froxel-fog`),
