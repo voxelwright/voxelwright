@@ -58,7 +58,7 @@
       "provider": "local", "model": "pixal3d-geom",
       "params": {
         "resolution": 1536,
-        "fovDeg": 20,
+        "fovDeg": 2,
         "seed": 42,
         "maxTokens": 49152,
         "sparseProjection": true,
@@ -79,7 +79,7 @@
       "about": "textures to PNG, then the source fairing at the car's length",
       "program": "engine/factory/programs/fair.mjs",
       "deps": ["engine/sf/source-fair.mjs", "engine/sf/fair-native.mjs", "engine/sf/fair-shape.mjs", "engine/sf/fair-topology.mjs", "engine/sf/fair-texture.mjs", "engine/core/car-fair/Cargo.toml", "engine/core/car-fair/Cargo.lock", "engine/core/car-fair/src", "engine/sf/generate-car-glb.mjs", "engine/page/fine-core.ts", "engine/page/core.wasm"],
-      "args": ["{mesh.glb}", "{dir}/fair.glb", "{input.lengthMm}", "--continuous"],
+      "args": ["{mesh.glb}", "{dir}/fair.glb", "{input.lengthMm}", "--unified"],
       "out": { "glb": "fair.glb" }
     },
     {
