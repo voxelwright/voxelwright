@@ -156,7 +156,26 @@ def seat_hip(m):
     return back, max(back + 305, min(foot - 1040, m['side_front_x'] - 450))
 
 
-def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None, outline=None, pillars=None):
+def hinge_limit(scene, hip, front, bottom, belt, half_width):
+    """The furthest x (mm) the front door can hinge: `front`, or short of where the body's side turns in under it.
+
+    A hinge over the front wheel tub leaves the card's front end with no skin to stand in. `clamp_inside` then folds it
+    into the tub, and that fold swings through the dash and the seats as the door opens. Rays go sideways from the middle
+    over the card's lower two thirds (above them the glass leans in anyway); the skin must be within 150 mm of the doors'
+    half width."""
+    import open3d as o3d
+    xs = np.arange(front, hip + 200, -10.0)
+    if not len(xs): return front
+    ys = np.linspace(bottom + 20, bottom + .65 * (belt - bottom), 8)
+    rays = np.array([[x, y, 0, 0, 0, side] for x in xs for y in ys for side in (-1, 1)], np.float32)
+    reach = scene.cast_rays(o3d.core.Tensor(rays))['t_hit'].numpy().reshape(len(xs), -1)
+    # Only a run that starts at the hinge end counts. A body narrow all the way back is no tub, and keeps its opening.
+    clear = np.flatnonzero(~(reach < half_width - 150).any(1))
+    if not len(clear) or clear[0] == 0: return front
+    return float(xs[clear[0]])
+
+
+def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None, outline=None, pillars=None, skin=None):
     """Measure placement in mm. The kit owns the geometry shared with existing cars."""
     belt, hw = m['belt_y'], m['half_w_belt']
     floor = max(floor_lo + 25, belt - 680)
@@ -194,6 +213,9 @@ def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None
         if seams and seams[0] > back and seams[1] < foot + 130:
             m['seam_rear_x'], m['seam_front_x'] = seams
             spec['opening'].update(rear=seams[0] / 1000, front=seams[1] / 1000)
+    if skin is not None:
+        opening = spec['opening']
+        opening['front'] = hinge_limit(skin, hip, opening['front'] * 1000, opening['bottom'] * 1000, belt, hw) / 1000
     # A door that reaches under the floor needs a sill face to open off and a lining down to its own foot.
     if outline and outline[0][0] < spec['opening']['bottom'] * 1000 - 20:
         spec['doorFoot'] = [v / 1000 for v in outline[0]]
@@ -462,7 +484,7 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=
             rows, seen = doorline.read(scene, P, tri, uv, colour, glass_panes(P, tri, glass), m, *seams, max(floor + 25, m['belt_y'] - 680), body_floor=floor)
             door = seen, rows
     parts, lay = layout(m, floor, roof_at, paint, kind, second, lining, door[1] if door else None,
-                        pillar_lining(scene, glass, m, lining) if lining else None)
+                        pillar_lining(scene, glass, m, lining) if lining else None, scene)
     if door:
         lay['door_outline'] = door[0]
         if door[1]: lay['entry']['profile'] = door[1]
@@ -562,7 +584,46 @@ def add_cabin(J, B, P, N, U, T, rep, emblem=None):
     return J, blobs
 
 
+def selftest():
+    """A box car whose front wheel tubs turn the lower sides in under the front of the doors (#2098): the hinge must
+    stand short of them, and the door trim must swing open without cutting a fixed cabin part."""
+    from interiorgate import measure_swing
+    pos, tri, uv = [], [], []
+    def quad(a, b, c, d, glass=False):
+        n, base = 8, len(pos); a, b, c, d = map(np.array, (a, b, c, d))
+        for j in range(n + 1):
+            for i in range(n + 1):
+                pos.append((a + (b - a) * i / n) * (1 - j / n) + (d + (c - d) * i / n) * j / n)
+                uv.append((.75 if glass else .25, .5))
+        for j in range(n):
+            for i in range(n):
+                k = base + j * (n + 1) + i
+                tri.extend([[k, k + 1, k + n + 2], [k, k + n + 2, k + n + 1]])
+    X0, X1, BELT, TOP, W, TUB, TX, TY = -2.3, 2.3, .85, 1.45, .95, .54, 1.0, .55
+    quad([X0, 0, -W], [X1, 0, -W], [X1, 0, W], [X0, 0, W]); quad([X0, TOP, W], [X1, TOP, W], [X1, TOP, -W], [X0, TOP, -W])
+    for end in (X0, X1):
+        quad([end, 0, -W], [end, 0, W], [end, BELT, W], [end, BELT, -W]); quad([end, BELT, -W], [end, BELT, W], [end, TOP, W], [end, TOP, -W], True)
+    for z in (-W, W):
+        t = np.sign(z) * TUB
+        quad([X0, 0, z], [TX, 0, z], [TX, TY, z], [X0, TY, z]); quad([X0, TY, z], [TX, TY, z], [TX, BELT, z], [X0, BELT, z])
+        quad([TX, TY, z], [X1, TY, z], [X1, BELT, z], [TX, BELT, z])
+        quad([TX, 0, t], [X1, 0, t], [X1, TY, t], [TX, TY, t])                                  # the tub's inner wall
+        quad([TX, 0, z], [TX, 0, t], [TX, TY, t], [TX, TY, z]); quad([TX, TY, z], [TX, TY, t], [X1, TY, t], [X1, TY, z])
+        for a, b, glass in ((X0, -1.2, False), (-1.2, 1.1, True), (1.1, X1, False)):
+            quad([a, BELT, z], [b, BELT, z], [b, TOP, z], [a, TOP, z], glass)
+    pos, tri, uv = np.array(pos), np.array(tri), np.array(uv)
+    mask = np.zeros((8, 8, 4), np.uint8); mask[:, 4:, 0] = 255
+    C, _, _, T, rep = build(pos, tri, uv, mask, 4600.0, 1.0)
+    F = Frame(pos, 4600.0, 1.0)
+    swing = measure_swing(F.to(pos), tri, F.to(C.astype(np.float64)), T.astype(np.int64), rep['entry'])
+    front = rep['entry']['front']
+    assert not any(n for row in swing.values() for n in row.values()), f'door trim cuts a fixed part as it opens: {swing}'
+    assert front < TX * 1000, f'the front door hinges at {front:.0f} mm, over the wheel tub that starts at {TX * 1000:.0f}'
+    print(f'interior selftest: the hinge stands at {front:.0f} mm, short of the wheel tub, and both doors swing clear')
+
+
 def main():
+    if sys.argv[1:] == ['--selftest']: return selftest()
     import argparse
     ap = argparse.ArgumentParser(prog='interior.py')
     ap.add_argument('car'); ap.add_argument('wheels'); ap.add_argument('length_mm', type=float)
