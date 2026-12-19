@@ -293,7 +293,8 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   assert.equal(await page.locator('.mack-chat article').count(), 1, 'one message on reopening or resuming')
   // What the landing waits on, behind the cover: the frames drawn, and the car's reports they saw.
   await page.evaluate(() => {
-    const log = globalThis.__landing = { frames: 0, longest: 0, reports: 0, wheeled: 0, over: null }
+    const log = globalThis.__landing = { frames: 0, longest: 0, reports: 0, wheeled: 0, lastReport: 0, solverWentOn: 0, over: null }
+    const others = new Map()
     let was = engine.alive.riding?.state, at = engine.alive.where(engine.alive.riding)?.at, t = performance.now(), from = 0
     const tick = () => {
       const now = performance.now(), car = engine.alive.riding, here = car && engine.alive.where(car)?.at
@@ -301,9 +302,13 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
       if (!from && here && at && Math.hypot(here[0] - at[0], here[2] - at[2]) > 5000) from = now
       if (from && !log.over) {
         log.frames++; log.longest = Math.max(log.longest, Math.round(now - t))
-        if (car?.state !== was) { log.reports++; if ((car?.state?.feet ?? 0) >= 2) log.wheeled++ }
+        if (car?.state !== was) { log.reports++; log.lastReport = Math.round(now - from); log.solverWentOn = 0; if ((car?.state?.feet ?? 0) >= 2) log.wheeled++ }
+        // Reports of any other car after this one's last: the solver goes on, and it is this car that is asleep.
+        let news = false
+        for (const o of engine.alive.things) if (o !== car && others.get(o.id) !== o.state) { if (others.has(o.id)) news = true; others.set(o.id, o.state) }
+        if (news && car?.state === was) log.solverWentOn++
         const landed = engine.save.get('intro')?.state === 'completed'
-        if (landed || document.querySelector('#mack')?.dataset.view === 'error') log.over = { ms: Math.round(now - from), landed }
+        if (landed || document.querySelector('#mack')?.dataset.view === 'error') log.over = { ms: Math.round(now - from), landed, feet: car?.state?.feet, drawn: here?.map(Math.round), solver: engine.alive.where(car, 'solver')?.at.map(Math.round) ?? null }
       }
       was = car?.state; at = here; t = now
       if (!log.over) requestAnimationFrame(tick)
