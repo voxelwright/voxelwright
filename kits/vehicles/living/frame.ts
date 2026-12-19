@@ -48,6 +48,35 @@ const EXIT_GIVE_UP_SECONDS = EXIT_BRAKE_SECONDS + 2
 /** Slower than this (cells a second) the handbrake finishes the stop. */
 const EXIT_HANDBRAKE_SPEED = 10
 
+const WET_SPRAY_COL: readonly [number, number, number] = [0.46, 0.52, 0.58]
+const WET_DRIFT_COL: readonly [number, number, number] = [0.76, 0.83, 0.90]
+const DRY_PAVED_COL: readonly [number, number, number] = [0.86, 0.87, 0.90]
+const DIRT_DUST_COL: readonly [number, number, number] = [0.64, 0.52, 0.36]
+
+/** Zero-GC tire smoke/spray colour: darker translucent mist for wet non-drift braking so rear road crimson reflections stay clear (#2096). */
+export function wetTireSmokeColor(wet: boolean, drifting: boolean, paved: boolean): readonly [number, number, number] {
+  return wet ? (drifting ? WET_DRIFT_COL : WET_SPRAY_COL) : paved ? DRY_PAVED_COL : DIRT_DUST_COL
+}
+
+/** Zero-GC tire smoke/spray intensity: moderates non-drift wet braking/cruising spray while keeping full drift smoke (#2096). */
+export function wetTireSmokeLevel(
+  wet: boolean,
+  drifting: boolean,
+  paved: boolean,
+  wheelSlip: number,
+  horizSpeed: number,
+  frontSteerOnly: boolean,
+): number {
+  const raw = frontSteerOnly
+    ? wheelSlip
+    : Math.max(
+        wheelSlip,
+        wet && horizSpeed > 55 ? Math.min(0.32, (horizSpeed - 50) / 220) : 0,
+        !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0,
+      )
+  return wet && !drifting ? raw * 0.28 : raw
+}
+
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
@@ -604,7 +633,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ls.smokeAcc += worldDt * (18 + slipAmt * 38)
           const emitSmoke = worldRate > 0 && ls.smokeAcc >= 1
           if (emitSmoke) ls.smokeAcc -= Math.floor(ls.smokeAcc)
-          const smokeCol: readonly [number, number, number] = wet ? [0.76, 0.83, 0.90] : paved ? [0.86, 0.87, 0.90] : [0.64, 0.52, 0.36]
+          const smokeCol = wetTireSmokeColor(wet, drifting, paved)
           const roadCol: readonly [number, number, number] = wet ? [0.025, 0.035, 0.05] : [0.03, 0.03, 0.035], earthCol: readonly [number, number, number] = [0.16, 0.11, 0.07]
           for (let i = 0; i < wheels.length; i++) {
             const f = wheels[i], footIdx = ls.riding.motor.feet.indexOf(f)
@@ -621,8 +650,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             const lateral = tyres ? tyres.across[footIdx] ?? 0 : Math.max(0, Math.min(1, slideSlip))
             if (onRoad && lateral >= RUBBER_SLIP && horizSpeed > 20) ls.o.fx.rubber?.(i, p, lateral)
             else ls.o.fx.rubberLift?.(i)
-            // Spray and dust come off the rear wheels only, as they did.
-            const puffLevel = tyres && f.steers && !f.drives ? wheelSlip : Math.max(wheelSlip, wet && horizSpeed > 55 ? Math.min(0.55, (horizSpeed - 50) / 140) : 0, !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0)
+            // Spray and dust come off the rear wheels only, as they did; wet non-drift spray stays subtle so crimson brake reflections remain clear (#2096).
+            const puffLevel = wetTireSmokeLevel(wet, drifting, paved, wheelSlip, horizSpeed, Boolean(tyres && f.steers && !f.drives))
             // The chase eye rises over the cloud a slide lays (#333): the slip that smokes, not spray or dust at speed.
             if (!f.steers && wheelSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, wheelSlip)
             if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)

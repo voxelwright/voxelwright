@@ -1,7 +1,73 @@
 // Real headless Chrome WebGPU verification for engine/page/froxel-fog.ts (#165).
 //
-//   node engine/test/froxel-fog.mjs [--headed]
-import { start } from './kit.mjs'
+//   node engine/test/froxel-fog.mjs [--cpu] [--headed]
+import { has, start } from './kit.mjs'
+import {
+  DEFAULT_FROXEL_DIMS,
+  DEFAULT_MAX_DIST,
+  DEFAULT_NEAR_DIST,
+  FROXEL_INJECT_WGSL,
+  depthToSlice,
+  henyeyGreenstein,
+  sliceToDepth,
+} from '../page/froxel-fog.ts'
+
+/** Pure-CPU verification of froxel slice math and rain-mist crimson chromaticity/moderation (#2096). */
+function runCpuChecks() {
+  const cpuFailures = []
+  const cpuCheck = (ok, what) => {
+    console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+    if (!ok) cpuFailures.push(what)
+  }
+  console.log('\n0. CPU froxel-fog slice math & rain-mist crimson checks (#2096):')
+
+  const [, , D] = DEFAULT_FROXEL_DIMS
+  let maxSliceErr = 0
+  for (let s = 0; s <= D; s += 0.5) {
+    const d = sliceToDepth(s, D, DEFAULT_NEAR_DIST, DEFAULT_MAX_DIST)
+    const sBack = depthToSlice(d, D, DEFAULT_NEAR_DIST, DEFAULT_MAX_DIST)
+    maxSliceErr = Math.max(maxSliceErr, Math.abs(sBack - s))
+  }
+  cpuCheck(maxSliceErr < 1e-5, `sliceToDepth/depthToSlice round-trip max err=${maxSliceErr.toExponential(2)} < 1e-5`)
+  const hgRatio = henyeyGreenstein(1, 0.65) / henyeyGreenstein(0, 0.65)
+  cpuCheck(hgRatio > 20, `Henyey-Greenstein g=0.65 forward/90deg ratio=${hgRatio.toFixed(1)}x > 20x`)
+
+  // Verify rainMist crimson scattering is moderated so rear bumper rain haze stays crimson, not milky pink.
+  const rainMedMatch = FROXEL_INJECT_WGSL.match(/let\s+crimsonMedium\s*=[^\n]*rainMist\s*\*\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*nightVolWeight\s*\)/)
+  cpuCheck(Boolean(rainMedMatch), 'FROXEL_INJECT_WGSL declares rainMist crimson medium multiplier')
+  if (rainMedMatch) {
+    const a = Number(rainMedMatch[1]), b = Number(rainMedMatch[2])
+    const atFullNight = 1 + 0.95 * 0.9 * (a + b * 0.95)
+    cpuCheck(
+      a <= 1.05 && b <= 1.75 && atFullNight >= 2.6 && atFullNight <= 3.4,
+      `rainMist crimson medium boost moderated (a=${a}, b=${b}, boost@night=${atFullNight.toFixed(2)}x in [2.6, 3.4])`,
+    )
+  }
+
+  // Verify rainMist participates in strong crimson chromaLock and ambient washout suppression.
+  const chromaRainMatch = FROXEL_INJECT_WGSL.match(/max\(\s*driftSmokeMask\s*,\s*rainMist\s*\*\s*([0-9.]+)\s*\)/)
+  cpuCheck(
+    Boolean(chromaRainMatch) && Number(chromaRainMatch[1]) >= 0.9,
+    `rainMist chromaLock keeps deep ruby saturation (rainMist weight=${chromaRainMatch?.[1] ?? 'missing'} >= 0.9)`,
+  )
+  const supprMatch = FROXEL_INJECT_WGSL.match(/let\s+crimsonMistMask\s*=\s*max\(\s*driftSmokeMask\s*,\s*rainMist\s*\*\s*([0-9.]+)\s*\)/)
+  cpuCheck(
+    Boolean(supprMatch) && Number(supprMatch[1]) >= 0.5,
+    `crimsonMistMask suppresses pale ambient washout in rain braking (weight=${supprMatch?.[1] ?? 'missing'} >= 0.5)`,
+  )
+
+  return cpuFailures
+}
+
+const cpuFailures = runCpuChecks()
+if (has('cpu')) {
+  console.log(`\nfroxel-fog --cpu: ${cpuFailures.length ? `FAIL (${cpuFailures.length})\n  - ${cpuFailures.join('\n  - ')}` : 'PASS'}`)
+  process.exit(cpuFailures.length ? 1 : 0)
+}
+if (cpuFailures.length) {
+  console.error(`CPU froxel-fog checks failed:\n  - ${cpuFailures.join('\n  - ')}`)
+  process.exit(1)
+}
 
 const { url, page: open, check, failures, finish } = await start()
 

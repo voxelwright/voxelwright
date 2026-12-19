@@ -959,7 +959,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
         const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.92) : hi > 0.2 ? 0.88 : 0.78
         const focus = 1.0
-        const spec = hi > 0.2 ? 1.45 : 1.15
+        const spec = hi > 0.2 ? 1.05 : 0.68
 
         if (twin) {
           const sc = baseScore * (1.35 + hi * 0.35)
@@ -1014,20 +1014,20 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
         const wetTailBoost = 1 + frameWet * 0.65 * nightFade
-        const wetBrakeBoost = 1 + frameWet * 0.45 * nightFade
-        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 4.8 * lampDayScale * wetBrakeBoost)
+        const wetBrakeBoost = 1 + frameWet * 0.55 * nightFade
+        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 5.2 * lampDayScale * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
           const lone = !!tails && !(left && right)
           const loneCorner = !lone ? 1 : left ? rl : rr
-          const d0x = -fx - ux * 0.56, d0y = -fy - uy * 0.56, d0z = -fz - uz * 0.56
+          const d0x = -fx - ux * 0.32, d0y = -fy - uy * 0.32, d0z = -fz - uz * 0.32
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-          const green = 0.015
-          const blue = 0.004
-          const brakeRange = braking ? Math.round(32 + 56 * nightFade) : Math.round(54 + 26 * nightFade)
-          const brakeHalf = braking ? Math.round(8 + 16 * nightFade) : Math.round(14 + 8 * nightFade)
-          const spec = (braking ? 1.50 + 0.55 * nightFade : 1.10 + 0.35 * nightFade) * (1 + frameWet * 0.65 * nightFade)
+          const green = 0.012
+          const blue = 0.003
+          const brakeRange = braking ? Math.round(52 + 88 * nightFade) : Math.round(64 + 36 * nightFade)
+          const brakeHalf = braking ? Math.round(14 + 26 * nightFade) : Math.round(16 + 12 * nightFade)
+          const spec = (braking ? 1.65 + 0.65 * nightFade : 1.15 + 0.35 * nightFade) * (1 + frameWet * 0.70 * nightFade)
           const score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {
             // Each lamp takes half, so the pair throws what the one light between them did.
@@ -1042,7 +1042,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
                 bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
                 d0x * inv0, d0y * inv0, d0z * inv0,
                 power, green * power, blue * power,
-                brakeRange, brakeHalf, 0.44, 0.82,
+                brakeRange, brakeHalf, 0.16, 0.68,
                 0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL | sideBit(side), true,
               )
             }
@@ -1059,7 +1059,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
               d0x * inv0, d0y * inv0, d0z * inv0,
               power, green * power, blue * power,
-              brakeRange, brakeHalf, 0.44, 0.82,
+              brakeRange, brakeHalf, 0.16, 0.68,
               0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
             )
           }

@@ -1345,12 +1345,12 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       v0[i * 3] = vel[0] * 0.28 + (Math.random() - 0.5) * 8.5
       v0[i * 3 + 1] = 2.6 + 5.2 * k + Math.random() * 3.2
       v0[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
-      size0[i] = size[i] = 2.1 + 2.5 * k + Math.random() * 1.2
-      grow[i] = 6.2 + 5.5 * k
-      life[i] = span[i] = 0.85 + 0.95 * k + Math.random() * 0.45
-      heat0[i] = heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
+      size0[i] = size[i] = 1.6 + 3.0 * k + Math.random() * 1.0
+      grow[i] = 4.2 + 7.5 * k
+      life[i] = span[i] = 0.55 + 1.25 * k + Math.random() * 0.35
+      heat0[i] = heat[i] = 0; cool[i] = 0; rise[i] = 2.6 + 3.6 * k; drag[i] = 2.4
       born[i] = billowsInst.clock
-      tone.set([colour[0], colour[1], colour[2], 0.28 + 0.36 * k], i * 4)
+      tone.set([colour[0], colour[1], colour[2], 0.10 + 0.54 * k], i * 4)
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
       wind[i] = 1

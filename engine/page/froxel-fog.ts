@@ -671,18 +671,18 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
         lPhase += isHeadlight * rainMist * (0.045 + 0.075 * nightVolWeight);
       }
 
-      // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095).
+      // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095, #2096).
       // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
       let nightScale = clamp(nightVolWeight, 0.0, 1.0);
-      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (1.25 + 1.95 * nightVolWeight) + rainMist * (1.40 + 2.40 * nightVolWeight));
+      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (1.25 + 1.95 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
       let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.45 + 0.80 * nightVolWeight));
       let mediumBoost = 1.0 + crimsonMedium + headMedium;
 
       var emitCol = l.colSpot.xyz;
       if (isCrimson > 0.01 && nightScale > 0.001 && (driftSmokeMask > 0.001 || rainMist > 0.001)) {
         // Preserve deep saturated crimson chromaticity inside night smoke/rain (suppress G/B lift so tonemapping never washes to pink/white).
-        let chromaLock = isCrimson * nightScale * clamp(max(driftSmokeMask, rainMist * 0.75), 0.0, 1.0);
-        emitCol = vec3f(emitCol.r, emitCol.g * mix(1.0, 0.35, chromaLock), emitCol.b * mix(1.0, 0.25, chromaLock));
+        let chromaLock = isCrimson * nightScale * clamp(max(driftSmokeMask, rainMist * 0.95), 0.0, 1.0);
+        emitCol = vec3f(emitCol.r, emitCol.g * mix(1.0, 0.25, chromaLock), emitCol.b * mix(1.0, 0.18, chromaLock));
       }
 
       let lightContrib = emitCol * (falloff * cone * lPhase * l.params.z * bleedBoost * mediumBoost);
@@ -698,12 +698,13 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
     let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
-    // Inside brake-lit night drift smoke, suppress warm ambient/streetlamp green-blue lift so tire smoke reads moody ruby-crimson instead of orange fire (#2096).
+    // Inside brake-lit night drift smoke or rain mist, suppress pale ambient/streetlamp green-blue lift so rear brake scatter reads deep crimson instead of milky pink (#2096).
     let nightScaleFinal = clamp(nightVolWeight, 0.0, 1.0);
+    let crimsonMistMask = max(driftSmokeMask, rainMist * 0.65);
     var envSuppr = 1.0;
     var nonCrimsonTint = vec3f(1.0);
-    if (driftSmokeMask > 0.001 && crimsonLightAccum.r > 0.05 && nightScaleFinal > 0.001) {
-      let crDom = clamp(driftSmokeMask * smoothstep(0.05, 0.35, crimsonLightAccum.r) * nightScaleFinal, 0.0, 1.0);
+    if (crimsonMistMask > 0.001 && crimsonLightAccum.r > 0.05 && nightScaleFinal > 0.001) {
+      let crDom = clamp(crimsonMistMask * smoothstep(0.05, 0.35, crimsonLightAccum.r) * nightScaleFinal, 0.0, 1.0);
       envSuppr = mix(1.0, 0.38, crDom);
       nonCrimsonTint = vec3f(mix(1.0, 0.78, crDom), mix(1.0, 0.28, crDom), mix(1.0, 0.22, crDom));
     }
@@ -743,6 +744,8 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
   textureStore(currScatter, vec3i(gid), result);
 }
 `
+
+export const FROXEL_INJECT_WGSL = INJECT_WGSL
 
 const INTEGRATE_WGSL = /* wgsl */ `
 ${COMPUTE_COMMON_WGSL}

@@ -310,15 +310,15 @@ fn projectWorld(relPos: vec3f) -> vec4f {
     }
   } else if (classId == 1u) {
     // ── Class 1: Nighttime streetlamp moths ──
-    let nightGate = smoothstep(0.02, 0.32, duskNight) * (1.0 - smoothstep(0.45, 0.92, rain));
+    let nightGate = smoothstep(0.02, 0.32, duskNight) * (1.0 - smoothstep(0.18, 0.50, rain));
     let perLamp = max(u.info.y, 1u);
     let lampIdx = inst / perLamp;
     let mothSlot = inst % perLamp;
     if (nightGate > 0.01 && (u.info.x & 2u) != 0u && lampIdx < localLights.info.x && lampIdx < u.info.z) {
       let l = localLights.items[lampIdx];
-      // Select streetlamps (downward cone with cosOuter around -0.05) and warm static lamps; exclude car headlights/hazards.
+      // Select streetlamps (downward cone with cosOuter around -0.05) and genuinely warm amber static lamps; exclude cyan/blue/cool-white car lights (boost, reverse, headlights) & hazards (#2096).
       let isStreetLamp = l.dirCone.y < -0.9 && l.dirCone.w > -0.5 && l.dirCone.w < 0.25 && l.shape.y < 0.25;
-      let isWarmStatic = l.dirCone.w < -1.5 && l.posRange.w <= 0.0005 && l.colSpot.g >= l.colSpot.r * 0.32;
+      let isWarmStatic = l.dirCone.w < -1.5 && l.posRange.w <= 0.0005 && l.colSpot.r > 0.05 && l.colSpot.r > l.colSpot.b * 1.4 && l.colSpot.g >= l.colSpot.r * 0.32 && l.colSpot.g <= l.colSpot.r * 0.92;
       if (isStreetLamp || isWarmStatic) {
         let lampCenter = l.posRange.xyz + vec3f(0.0, select(0.5, 1.35, isStreetLamp), 0.0);
         let lampRel = lampCenter - u.eye;
@@ -1115,7 +1115,7 @@ export async function createAmbientAir(
 
     // Per-class dynamic instance counts (0 => draw call completely skipped).
     const dustCount = day > 0.06 && sunDirect > 0.04 && rain < 0.65 && groundAboveSea > 2.0 ? budget.dust : 0
-    const lampSlots = hasLocalLights && duskNight > 0.02 && rain < 0.92 && activeLightCount > 0
+    const lampSlots = hasLocalLights && duskNight > 0.02 && rain < 0.50 && activeLightCount > 0
       ? Math.min(budget.maxLampSlots, activeLightCount)
       : 0
     const mothCount = lampSlots * budget.mothsPerLamp
