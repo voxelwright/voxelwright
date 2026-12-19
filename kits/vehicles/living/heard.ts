@@ -71,8 +71,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         if (!t.alive || !t.husk) continue
         const at = ls.o.piece(t.id)?.pos
         const dist = at ? Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) : Infinity
-        // Keep the player's ridden or nearby summoned/restored car ahead of ambient street cars without pinning far cars (#1645).
-        const d = t === ls.riding ? NEED_RIDDEN : (!at || dist <= 500) ? NEED_SUMMONED : dist
+        // Prefer a nearby placed player/summoned car over ambient traffic without promoting it to un-evictable NEED_SUMMONED (#1645).
+        const d = t === ls.riding ? NEED_RIDDEN : !at ? NEED_SUMMONED : dist <= 500 ? dist * 0.05 : dist
         if (d < (out.get(t.husk.id) ?? Infinity)) out.set(t.husk.id, d)
       }
     },

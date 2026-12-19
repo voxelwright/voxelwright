@@ -1811,6 +1811,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (isFleetLod2SlotName(modelName)) return false
     const slot = byName.get(modelName)
     if (!slot || !slot.loaded) return false
+    // Preserve any real upload failure before `gpu.destroy` cancels the slice so `packError()` never loses it (#1645).
+    const uploadErr = slot.slice?.failed() ?? null
+    if (uploadErr && !slot.loadError) slot.loadError = uploadErr
     gpu.destroy(slot.loaded)
     megaOpaqueGroups.clear()
     megaSlabs.releaseModel(modelName)

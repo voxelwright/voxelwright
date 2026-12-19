@@ -42,18 +42,25 @@ export interface HuskStreetBootParams {
   readonly collectDemand: (eye: readonly [number, number, number], out: Map<string, number>) => void
 }
 
-let wakeResidency: (() => void) | null = null
+const residencyWakers = new Set<() => void>()
 
-/** Wakes a sleeping residency loop immediately when a player/restored car appears (#1645). */
+/** Wakes any sleeping residency loop immediately when a player/restored car appears (#1645). */
 export function pokeHuskResidency(): void {
-  const fn = wakeResidency
-  wakeResidency = null
-  fn?.()
+  for (const fn of [...residencyWakers]) fn()
+}
+
+/** True while the opaque loading cover or overhead arrival transition hides live street rendering (#1645). */
+export function isHuskBootCovered(): boolean {
+  if (typeof document === 'undefined') return false
+  const el = document.getElementById('loading')
+  if (el && !el.classList.contains('done') && !el.classList.contains('failed')) return true
+  return document.documentElement.classList.contains('arriving')
 }
 
 /**
  * Waits behind the loader / arrival dive until a restored HSK1 player car's full pack is uploaded on the GPU
- * (or fails / is not configured for this build), pumping upload slices on each frame while waiting (#1645).
+ * (or fails / is not configured for this build). Pumps multi-slice uploads ONLY while covered so visible
+ * gameplay never bypasses `prepare()`'s 1-slice/frame budget (#1645).
  */
 export async function waitForHuskModelReady(id: string, timeoutMs = 15_000): Promise<boolean> {
   const until = performance.now() + timeoutMs
@@ -66,7 +73,7 @@ export async function waitForHuskModelReady(id: string, timeoutMs = 15_000): Pro
       if (hs.knowsModel && !hs.knowsModel(id)) return false
       if (hs.hasFullPackReady?.(id, true)) return true
       hs.setPriorityModels?.([id])
-      hs.tickUploads?.(16)
+      if (isHuskBootCovered()) hs.tickUploads?.(16)
       pokeHuskResidency()
     }
     await nextFrame()
@@ -190,17 +197,17 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
     const finish = () => {
       if (done) return
       done = true
-      if (wakeResidency === finish) wakeResidency = null
+      residencyWakers.delete(finish)
       clearTimeout(timer)
       resolve()
     }
     const timer = setTimeout(finish, ms)
-    wakeResidency = finish
+    residencyWakers.add(finish)
   })
   const unsubExpect = onExpectModel(pokeHuskResidency)
   try {
     for (;;) {
-      if (stale()) { wakeResidency = null; return }
+      if (stale()) return
       // A phone that entered Min stays on the direct path until reload. Do not
       // recreate the geometry copies or compile indirect shaders during play.
       if (params.phoneMin?.() && hs.gpuIndirectEnabled) hs.gpuIndirectEnabled = false
@@ -213,6 +220,5 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
     }
   } finally {
     unsubExpect()
-    wakeResidency = null
   }
 }

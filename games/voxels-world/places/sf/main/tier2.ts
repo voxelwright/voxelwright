@@ -45,7 +45,7 @@ import { createTelemetrySystem } from './telemetry.ts'
 import { warmStreetVelocity } from '../../../../../engine/page/perf-mode.ts'
 import { gettingUp } from './folk-rise.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
-import { bootTier2HuskStreet } from './tier2-husk-residency.ts'
+import { bootTier2HuskStreet, isHuskBootCovered } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
 import { EXPERIMENTAL_NAMES, createToolsAndApi } from './tools-api.ts'
 import { paceExtension, paceProbe, paceReset, paceStatus } from '../../../../../engine/page/pace-probe.ts'
@@ -325,12 +325,6 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     arrivalGoalCells = [Math.round(g0.x * M), 1800, Math.round(g0.z * M)]
     if (!camera.ahead) camera.ahead = arrivalGoalCells
   }
-  const isHuskBootCovered = () => {
-    if (typeof document === 'undefined') return false
-    const el = document.getElementById('loading')
-    if (el && !el.classList.contains('done') && !el.classList.contains('failed')) return true
-    return document.documentElement.classList.contains('arriving')
-  }
   const getPriorityHuskModels = (): readonly string[] => {
     const covered = isHuskBootCovered()
     const hasLiveHusk = Boolean(livingWiring?.alive.things.some((t) => t.alive && t.husk))
@@ -366,7 +360,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,
       setHuskStreet, resolveHuskWarm,
-      getEye: () => camera.ahead ?? arrivalGoalCells ?? camera.view().eye,
+      getEye: () => camera.ahead ?? camera.view().eye,
       getPriorityModels: getPriorityHuskModels,
       isCovered: isHuskBootCovered,
       collectDemand(eye, out) {

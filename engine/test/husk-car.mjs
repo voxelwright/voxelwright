@@ -544,6 +544,19 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     assert.equal(hsCov.hasFullPackReady('rove', true), true, 'tickUploads(16) drains pack to full readiness behind cover')
     assert.ok(covMaxBatch > 1, `tickUploads(16) uploads multiple slices per covered tick (saw max ${covMaxBatch})`)
     assert.ok(covTicks < 12, `tickUploads(16) completes phone pack in < 12 covered ticks (took ${covTicks})`)
+    // Normal eviction leaves packError null; upload failure followed by demoteToLod2 preserves packError until retry (#1645).
+    assert.equal(hsCov.demoteToLod2('rove'), true)
+    assert.equal(hsCov.packError('rove'), null, 'normal demoteToLod2 does not set a synthetic packError')
+    await hsCov.loadModel('rove', '/p1.phone.bin')
+    devCov.popErrorScope = async () => ({ message: 'simulated upload OOM' })
+    hsCov.tickUploads(1)
+    await new Promise((r) => setTimeout(r, 0))
+    assert.match(hsCov.packError('rove') ?? '', /simulated upload OOM/, 'upload failure surfaces via packError')
+    assert.equal(hsCov.demoteToLod2('rove'), true)
+    assert.match(hsCov.packError('rove') ?? '', /simulated upload OOM/, 'demoteToLod2 preserves real upload failure for waiting callers (#1645)')
+    devCov.popErrorScope = async () => null
+    await hsCov.loadModel('rove', '/p1.phone.bin')
+    assert.equal(hsCov.packError('rove'), null, 'fresh loadModel clears preserved upload error')
     hsCov.unload()
 
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
@@ -877,7 +890,7 @@ if (process.env.VW_HUSK_RECORD && process.env.VW_HUSK_PACK) {
   const localUiSrc = read('../games/voxels-world/places/sf/main/local-ui.ts')
   assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(16\)/, 'frame-loop drains HSK1 uploads behind the loading cover (#1645)')
   assert.match(loop, /huskStreet\(\)\?\.tickUploads\?\.\(8\)/, 'frame-loop drains HSK1 uploads during overhead arrival map dive (#1645)')
-  assert.match(boot, /getEye:\s*\(\)\s*=>\s*camera\.ahead \?\? arrivalGoalCells \?\? camera\.view\(\)\.eye/, 'tier2 aims HSK1 residency demand at the landing/spawn eye before landing (#1645)')
+  assert.match(boot, /getEye:\s*\(\)\s*=>\s*camera\.ahead \?\? camera\.view\(\)\.eye/, 'tier2 aims HSK1 residency demand at camera.ahead during arrival and releases cleanly to camera.view().eye after landing (#1645)')
   assert.match(playFeatSrc, /if \(thing\.hero \|\| thing\.husk\) await waitForOpeningCar\(alive, thing\)/, 'opening car spawn waits for HSK1 Factory pack readiness before drive handoff (#1645)')
   assert.match(localUiSrc, /if \(thing\?\.husk\) await waitForHuskModelReady\(thing\.husk\.id\)/, 'arrival car restore waits for player HSK1 pack readiness behind cover (#1645)')
   ok('multi-model switches, phone variant selection, off-by-default lazy wiring, and #1645 close-range preload wiring verified')
