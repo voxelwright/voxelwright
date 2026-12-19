@@ -519,6 +519,11 @@ impl Live {
         matches!(self.archetype, Archetype::Vehicle(_))
     }
 
+    /// A rolling vehicle that goes through what is thin and gives (`breach.rs`).
+    pub(in crate::bodies) fn breaks_through(&self) -> bool {
+        !self.ghost && !self.figure && matches!(&self.archetype, Archetype::Vehicle(v) if v.breaks)
+    }
+
     /// Whether it is being told to go somewhere.
     #[inline]
     pub(in crate::bodies) fn going(&self) -> bool {
@@ -1373,6 +1378,13 @@ impl Bodies {
             veh.drift = 0.0;
         }
         veh.slides = on;
+        true
+    }
+
+    /// Whether it goes through a thin thing it has the energy to break (#2017), or stops at it as it did before.
+    pub fn breaks(&mut self, id: u32, on: bool) -> bool {
+        let Some(veh) = self.living(id).and_then(|b| b.live.as_mut()).and_then(|l| l.vehicle_mut()) else { return false };
+        veh.breaks = on;
         true
     }
 

@@ -41,6 +41,7 @@ interface Orders {
   /** After any repair in the same ask: how much of a rolling vehicle's crumple reserve stays spent, 0..1 (#704: a racer's car put back on the course partly repaired). */ wear?: { id: number; wear: number }
   /** Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704: a race keeps its driver in; told.ts `wrecked`). Alone, it gets no answer. */ keep?: { id: number; on: boolean }
   /** Whether the driver of a rolling vehicle holds, steers and catches a slide, or it slides as before (#2017, the Race Tuner's `slideHold`). Alone, it gets no answer. */ slides?: { id: number; on: boolean }
+  /** Whether a rolling vehicle goes through a thin thing it has the energy to break, or stops at it as before (#2017, the Race Tuner's `breakThrough`). Alone, it gets no answer. */ breaks?: { id: number; on: boolean }
   /** Which world the page had when it asked (#450, main.ts `reset`): the answer says it again, and one of a world since put back is let by. */ age?: number
   radius?: number
   after?: number

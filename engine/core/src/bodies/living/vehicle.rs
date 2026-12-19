@@ -228,6 +228,9 @@ pub struct VehicleState {
     pub(crate) drift_way: f32,
     /// The driver holds, steers and catches a slide (#2017), or it goes as it did before (the Race Tuner's `slideHold`).
     pub(crate) slides: bool,
+    /// It goes through a fence or a pane it has the energy for (#2017), or stops at it as it did before (the Race Tuner's
+    /// `breakThrough`).
+    pub(crate) breaks: bool,
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
@@ -339,6 +342,7 @@ impl VehicleState {
             drift: 0.0,
             drift_way: 0.0,
             slides: true,
+            breaks: true,
             sport,
             heavy,
             wheelbase,

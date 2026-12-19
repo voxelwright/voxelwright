@@ -157,7 +157,8 @@ and when to break them, is in `agentic-development`.
   rather than retrying forever.
 - Heavy jobs share one queue per machine (`engine/heavy.mjs`, #584): a lane
   runs `node engine/heavy.mjs submit bake|capture|fair|split|cpu|gpu|ml ...`
-  (with optional `--vram <mb>` or `--exclusive`), which prints a job id at once,
+  (with optional `--vram <mb>`, `--exclusive` to keep other jobs of its class
+  out, or `--alone` to keep every job out of a timed run), which prints a job id at once,
   then `node engine/heavy.mjs wait <id> --max 540` (exit 124 means still going:
   call it again). By default on `knz-omarchy` (RTX 4090 24 GB) it overlaps up to
   3 GPU + 2 CPU jobs with live VRAM headroom gating (2048 MB floor, leaving 1 of

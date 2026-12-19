@@ -49,7 +49,7 @@ const play = async (car, { tune = {}, boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
   if (!carsFirst) for (const low of cars) lab.spawn(car, low)
   let s = lab.settle(id)
   let keys = [], row = null
-  const asks = [], pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
+  const asks = [], switches = [], pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const piece = { pos: s.pos, rot: s.rot, cell: 1, born: { id, cells: 1, low: [...at], size: [...car.size], com: s.middle.map((v, a) => v - at[a]), faces: new Uint32Array(0) }, destroy() {} }
   const alive = living({
     body: () => null, kind: (_x, y) => (y < PAD_Y ? 6 : 0), send: (ask) => asks.push(ask), wake() {}, piece: () => piece,
@@ -82,7 +82,10 @@ const play = async (car, { tune = {}, boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
     row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], scrapes: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
-    for (const ask of asks.splice(0)) if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
+    for (const ask of asks.splice(0)) {
+      if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
+      if (ask.breaks) { lab.core.living_breaks(ask.breaks.id, ask.breaks.on ? 1 : 0); switches.push([ask.breaks.id, ask.breaks.on]) }
+    }
     for (let k = 0; k < answers; k++) {
       const told = lab.advance(rate / 60), steps = lab.core.bodies_last_steps()
       s = lab.get(id)
@@ -100,7 +103,7 @@ const play = async (car, { tune = {}, boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
   for (let i = 0; i < 1500 && s.speed * KMH < approach; i++) frame()
   let i = 0
   for (const [n, held] of script) for (let k = 0; k < n; k++, i++) { keys = held; during?.({ alive, thing, lab, id, i, pace: (r) => { rate = r } }); rows.push(frame()) }
-  return { rows, alive, thing, lab, id, frame }
+  return { rows, alive, thing, lab, id, frame, switches }
 }
 const most = (rows, of) => Math.max(...rows.map(of)), slip = (r) => r.sound?.slip ?? 0
 const front = (r) => Math.max(r.marks[0], r.marks[1]), rear = (r) => Math.max(r.marks[2], r.marks[3])
@@ -382,6 +385,20 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
     const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))
     check(soonAfter.length === 0, `${name}: no second jolt within a quarter second, unless it is harder`)
+  }
+  {
+    // A fence of boards (kind 10), the width of the street. It is gone through, and told as one knock of what it took.
+    const fence = { boxes: [...WIDE_PAD, [X, X + 1, PAD_Y, PAD_Y + 12, 3900, 4200, 10]] }, through = await crash('head on into a wall', 1, undefined, fence), a = answers(through.rows), met = a.pulses[0]?.[0] ?? -1
+// (Half a second on and later the car may catch up with a board that lies there: a knock of its own, and no jolt.)
+    const broke = a.bangs.filter(([i]) => i < met + 30)
+    check(a.pulses.length === 1 && broke.length === 1 && broke[0][0] === met && a.bangs.length <= 2 && hardest(a.pulses) < 0.6 * hardest(wall.now.pulses) && hardest(a.bangs) < hardest(wall.now.bangs), `a board fence is one jolt and one bang, softer than a wall (${hardest(a.pulses).toFixed(2)} against ${hardest(wall.now.pulses).toFixed(2)})`)
+    check(through.rows.slice(met).every((f) => f.kmh > 70) && through.rows.every((f) => !(f.rumble?.scrape > 0.1)), `the car goes on at ${Math.min(...through.rows.slice(met).map((f) => f.kmh)).toFixed(0)} km/h and rubs on nothing`)
+    // The tuner's switch reaches the core by the page, and a car that is left has its own way back.
+    const stopped = await crash('head on into a wall', 1, undefined, { ...fence, during: ({ alive, i }) => { if (i === 0) alive.tune.breakThrough = 0 } })
+    check(Math.min(...stopped.rows.map((f) => f.kmh)) < 40 && stopped.switches.length === 1 && stopped.switches[0][1] === false, `switched off in the tuner, the fence takes it down to ${Math.min(...stopped.rows.map((f) => f.kmh)).toFixed(0)} km/h`)
+    stopped.alive.mount(null)
+    stopped.frame()
+    check(stopped.switches.length === 2 && stopped.switches[1][0] === stopped.id && stopped.switches[1][1] === true && through.switches.length === 0, 'and the car got out of is as it was')
   }
   const hill = [await play(saloon, { ...DRIVES.hill, felt: 0 }), await play(saloon, DRIVES.hill)].map((r) => answers(r.rows).pulses)
   check(hill[1].length <= 1 && hill[0].length > hill[1].length, `a landing is not a string of crashes (${hill[1].length}, before ${hill[0].length})`)
