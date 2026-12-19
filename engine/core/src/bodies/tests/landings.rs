@@ -8,7 +8,7 @@ use living::tests::{car, fleet, level, spot, the};
 const MIDDLE: i32 = 2700;
 
 /// A hill of `grade` falling (or with less than 0 climbing) along x or z, whole steps of cells high, about `[1500, MIDDLE, 4500]`.
-fn hill(bodies: &mut Bodies, grade: f32, along: usize) {
+pub(super) fn hill(bodies: &mut Bodies, grade: f32, along: usize) {
     let (mut runs, half) = (Vec::new(), 500i32);
     for k in -half..half {
         let top = MIDDLE - (k as f32 * grade).floor() as i32;
@@ -25,7 +25,7 @@ fn hill(bodies: &mut Bodies, grade: f32, along: usize) {
 }
 
 /// The highest cell of the ground at a place.
-fn top_at(bodies: &mut Bodies, x: i32, z: i32) -> i32 {
+pub(super) fn top_at(bodies: &mut Bodies, x: i32, z: i32) -> i32 {
     (2300..3000).rev().find(|&y| bodies.ground.stops(x, y, z)).unwrap()
 }
 

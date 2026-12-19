@@ -92,7 +92,7 @@ interface Payload {
   /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure: { low: Vec; size: Vec; motor: Float32Array }
   /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave: { eye: Vec; normal: Vec; e1: Vec; e2: Vec; theta: number; reach: number; slide: Vec }
   /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat: Combat
-  /** A person gone limp (#166, ragdoll-live.ts): their feet. The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll: Vec
+  /** A person gone limp (#166, ragdoll-live.ts): their feet and the way they faced (radians, as `Person.yaw`). The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll: readonly [number, number, number, number]
   /** Someone throws themselves out of a vehicle (#1405): their feet from its middle of mass, the way they face, and their push over its own speed. Answered as `ragdoll` is, with 0 where there is no room. */ bail: Bail
 }
 

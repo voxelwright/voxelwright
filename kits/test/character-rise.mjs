@@ -27,7 +27,7 @@ const ok = (what) => { passed++; console.log(`  ok  ${what}`) }
 /** Someone stood at a flat place, thrown `dir` (radians) at `speed` cells/s and left till they are slow: the core's records, with the ground at 0. */
 const thrown = (dir, speed, spin, after = false) => {
   const x = 720, z = 4070, floor = core.ground_at(x, z) + 1
-  const id = core.ragdoll_spawn(x, floor, z), out = []
+  const id = core.ragdoll_spawn(x, floor, z, 0), out = []
   const push = [Math.cos(dir) * speed, 30, Math.sin(dir) * speed]
   for (let b = 0; b < 13; b++) core.ragdoll_hit(id, b, ...push.map((v) => v * (b < 3 ? 12 : 3) * (b === BONE.Head ? 1 + spin : 1)), 0)
   let was = null, up = false
