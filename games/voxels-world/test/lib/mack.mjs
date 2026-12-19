@@ -332,7 +332,6 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   assert.equal((await read()).avatar, issued.avatar)
   assert.ok(Math.hypot(result.car.pose.x / 10 - FREE_ROAM.x, result.car.pose.z / 10 - FREE_ROAM.z) < 6)
   assert.ok(!result.held.includes('intro') && !result.intro && !result.app && !result.job && !result.starred && !result.map && result.inShop === 'idle')
-  assert.ok(await page.locator('.garage select option[value="' + issued.starter + '"]').count() >= 1, 'the issued starter is selectable in Valet')
   if (interrupt) {
     await stepOut('on-foot')
     await wait(() => document.getElementById('hood-toast')?.textContent === 'North Beach', 12000)

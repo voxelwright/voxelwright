@@ -156,7 +156,7 @@ async function begin() {
   // otherwise take the entire 150 m approach to the first barrier.
   const line = Array.from(route.line)
   const steer = (offset, speed) => page.evaluate(({ line, offset, speed }) => engine.alive.pilot(engine.alive.riding, Float32Array.from(line), offset, speed), { line, offset, speed })
-  if (has('drive')) await page.evaluate(() => engine.street.raceTraffic({ line: null, density: 0 }))
+  if (has('drive') || has('no-traffic')) await page.evaluate(() => engine.street.raceTraffic({ line: null, density: 0 }))
   if (!has('short') && !has('retry') && (!has('phone') || has('drive'))) {
     await steer(48, 365)
     // Register the bridge weave on the page before taking screenshots so GPU readback never misses a gate.
@@ -170,9 +170,9 @@ async function begin() {
         else if (leg === 1 && m >= 2380) { leg = 2; e.alive.pilot(car, pts, -44, 320) }
         else if (leg === 2 && m >= 2655) { leg = 3; e.alive.pilot(car, pts, 0, 300) }
         else if (leg === 3 && m >= 2705) { leg = 4; e.alive.pilot(car, pts, 44, 300) }
-        else if (leg === 4 && m >= 2930) { leg = 5; e.alive.pilot(car, pts, 32, 260) }
-        else if (leg === 5 && m >= 3115) { leg = 6; e.alive.pilot(car, pts, 8, 250) }
-        else if (leg === 6 && m >= 3210) { leg = 7; e.alive.pilot(car, pts, 20, 210); return }
+        else if (leg === 4 && m >= 2850) { leg = 5; e.alive.pilot(car, pts, 42, 360) }
+        else if (leg === 5 && m >= 3020) { leg = 6; e.alive.pilot(car, pts, 22, 240) }
+        else if (leg === 6 && m >= 3200) { leg = 7; e.alive.pilot(car, pts, 20, 210); return }
         requestAnimationFrame(weave)
       }
       requestAnimationFrame(weave)
@@ -269,9 +269,10 @@ async function begin() {
     await page.evaluate(({ line }) => {
       const e = globalThis.engine, car = e.alive.riding, pts = Float32Array.from(line)
       let rampShifted = false, burn = false, cleared = false, cornered = false, slowed = false
+      let laneOff = 0, stuckSince = 0, lastDodge = 0
       const advance = () => {
         if (!e.intro || e.alive.riding !== car) return
-        const x = e.alive.rider.at[0]
+        const x = e.alive.rider.at[0], now = performance.now()
         if (!rampShifted && e.intro.scene === 'bridge' && e.intro.metres >= 3850) {
           rampShifted = true
           e.alive.pilot(car, pts, -24, 240)
@@ -286,15 +287,28 @@ async function begin() {
           e.alive.pilot(car, pts, 0, 185)
           cleared = true
         }
+        // Under normal traffic, steer around any stopped civilian car in our lane on Fremont/Mission instead of parking behind it.
+        if (cleared && !cornered) {
+          const kmh = e.alive.telemetry?.kmh ?? 99
+          if (kmh < 12) {
+            if (!stuckSince) stuckSince = now
+            else if (now - stuckSince > 450 && now - lastDodge > 1500) {
+              laneOff = laneOff === 0 ? -32 : laneOff < 0 ? 32 : 0
+              lastDodge = now
+              stuckSince = 0
+              e.alive.pilot(car, pts, laneOff, 185)
+            }
+          } else stuckSince = 0
+        }
         if (x < 512900 || e.alive.rider.at[2] > 692000) return
-        // Brake cleanly into the 90-degree Ecker Alley turn, then lay low once tucked behind the corner.
+        // Brake cleanly into the 90-degree Ecker Alley turn, carry pace round Stevenson, then lay low behind two corners.
         if (cleared && !cornered && x < 530120) {
           cornered = true
-          e.alive.pilot(car, pts, 0, 95)
+          e.alive.pilot(car, pts, 0, 105)
         }
-        if (cornered && !slowed && x < 529550) {
+        if (cornered && !slowed && x < 529100) {
           slowed = true
-          e.alive.pilot(car, pts, 0, 55)
+          e.alive.pilot(car, pts, 0, 65)
         }
         if (slowed && x < 528200) {
           e.alive.pilot(car, pts, 0, 165)
