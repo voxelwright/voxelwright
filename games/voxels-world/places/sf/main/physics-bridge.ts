@@ -538,6 +538,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
   const steppedFor = (answer: Pick<Answer, 'steps' | 'steppedSeconds'>) => answer.steps === undefined ? answer.steppedSeconds ?? tickWorldDt : answer.steps / 120
   // A car must be driven throughout this solver step. Placing it starts a new path at its destination.
   let drivingStep = 0
+  /** The car the player drove last, until it has rolled to a stop or they drive another, and the same for this step: with
+   * nobody in it, it still knocks people down. */
+  let leftCar = 0, leftStep = 0
   // Only the rider needs continuity across a late reply. Keep the previous
   // draw independent of both the pooled solver records and the piece buffers.
   let drawnRide: Went | undefined
@@ -1140,10 +1143,12 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       }
       const rider = alive.riding
       if (step) noteRideTurn(told)
-      if (step && rider && rider.id === drivingStep && folkSeen.size && getLocalRagdolls()) {
-        const piece = moving.get(rider.id), motion = piece && went.get(piece)
+      const striker = rider ? rider.id === drivingStep ? drivingStep : 0 : leftStep
+      if (step && striker && folkSeen.size && getLocalRagdolls()) {
+        const piece = moving.get(striker), motion = piece && went.get(piece)
         if (piece && motion?.hasFrom && motion.step === stepped) {
-          strikePedestrians(piece.born, motion, stepDt, folkSeen.values(), getKnockByVehicle())
+          const rolls = strikePedestrians(piece.born, motion, stepDt, folkSeen.values(), getKnockByVehicle())
+          if (!rider && !rolls) leftCar = 0
         }
       }
       const streetLife = getStreetLife()
@@ -1237,6 +1242,8 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const rider = getAlive().riding
       stepRide = rider
       drivingStep = rider && !repositioned.has(rider.id) && (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
+      if (rider) leftCar = (rider.controls ?? 'drive') === 'drive' ? rider.id : 0
+      leftStep = repositioned.has(leftCar) ? 0 : leftCar
       repositioned.clear()
       const take = Math.min(owed, 0.1)
       owed -= take

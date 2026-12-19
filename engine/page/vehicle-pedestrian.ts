@@ -467,12 +467,14 @@ function touches(at: Person['at'], body: Pick<Born, 'com' | 'size'>, motion: Mot
   return true
 }
 
+/** False once the car is too slow to knock anybody down. */
 export function strikePedestrians(body: Pick<Born, 'com' | 'size'>, motion: Motion, seconds: number,
-  people: Iterable<Person>, hit: (person: Person, impulse: Vec3) => void): void {
-  if (!(seconds > 0)) return
+  people: Iterable<Person>, hit: (person: Person, impulse: Vec3) => void): boolean {
+  if (!(seconds > 0)) return true
   const dx = motion.toPos[0] - motion.fromPos[0], dy = motion.toPos[1] - motion.fromPos[1], dz = motion.toPos[2] - motion.fromPos[2]
   const distance = Math.hypot(dx, dz), speed = distance / seconds
-  if (speed < VEHICLE_IMPACT_SPEED || Math.hypot(distance, dy) > AHEAD_SPEED * seconds) return
+  if (speed < VEHICLE_IMPACT_SPEED) return false
+  if (Math.hypot(distance, dy) > AHEAD_SPEED * seconds) return true
   const start = quatToAxes(motion.fromRot), end = quatToAxes(motion.toRot)
   const axes0 = [start.right, start.up, start.back], axes1 = [end.right, end.up, end.back]
   // Transfer 55 kg at the car's road speed, capped at 6 m/s; even a slow hit exceeds the solver's knockdown impulse.
@@ -481,4 +483,5 @@ export function strikePedestrians(body: Pick<Born, 'com' | 'size'>, motion: Moti
   for (const p of people) {
     if (!p.inCar && touches(p.at, body, motion, axes0, axes1)) hit(p, impulse)
   }
+  return true
 }

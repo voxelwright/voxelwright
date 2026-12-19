@@ -428,8 +428,9 @@ console.log('4. Car accelerating from rest past 52 cells/s: walker who stepped c
 // ── 5. A car at speed: seen in time, too late, a close pass, a safe one ──────
 console.log('5. A car at speed: people look, get out of its way if they can, and are hit if they cannot')
 /** One car driven past one walker, told from when it would be level with them: `notice` seconds before that it appears,
- * `aside` cells to one side of where they will be. What they show and when, and whether the car hits them. */
-async function drivenPast(kmh, aside, notice = 2.2) {
+ * `aside` cells to one side of where they will be. What they show and when, and whether the car hits them. `stood`: the
+ * player is that many cells up the road, out of the car, and not behind it. */
+async function drivenPast(kmh, aside, notice = 2.2, stood = 0) {
   const cx = 700, cz = 4070, v = kmh / 0.36, dt = 1 / 60, rot = yawQuat(1, 0)
   const walks = [-6, -4, -2, 0, 2, 4, 6].map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 240, cx + k, cz + 240])
   const body = { size: [42, 16, 20], com: [21, 8, 10] }, told = { look: NaN, flinch: NaN, moves: NaN, hit: false, down: false, turns: 0, stops: 0, walksOn: false }
@@ -448,7 +449,7 @@ async function drivenPast(kmh, aside, notice = 2.2) {
       car._where.at = to
       car.state.speed = v
       // Seen from where the player's camera is: behind the car.
-      view.eye = [to[0] - 75, to[1] + 18, to[2]]
+      view.eye = stood ? [meet[0] + stood, to[1] + 18, cz] : [to[0] - 75, to[1] + 18, to[2]]
       if (!told.hit) strikePedestrians(body, { fromPos: from, toPos: to, fromRot: rot, toRot: rot }, dt, list, (p) => { if (p.seed === seed) told.hit = true })
       list = step(dt)
       const p = list.find((q) => q.seed === seed)
@@ -479,6 +480,9 @@ for (const kmh of [27, 40, 60, 100]) {
   const safe = await drivenPast(kmh, 36)
   check(!safe.hit && safe.look < 0 && Number.isNaN(safe.flinch) && Number.isNaN(safe.moves) && safe.walksOn, `${kmh} km/h, past over two metres off: looks at ${safe.look.toFixed(2)} s and walks on`)
 }
+// Jumped out of, a car rolls on without the player. People 70 m off are still drawn.
+const empty = await drivenPast(60, 0, 2.2, 700)
+check(!empty.hit && empty.look < -1 && empty.moves < -0.6, `60 km/h, its driver 70 m away: looks at ${empty.look.toFixed(2)} s, runs at ${empty.moves.toFixed(2)}, not hit`)
 
 if (failures.length) {
   console.error(`\nped-yield-car: ${failures.length} FAILED:\n  ${failures.join('\n  ')}`)

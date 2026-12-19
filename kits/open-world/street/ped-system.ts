@@ -769,7 +769,9 @@ export function createPedSystem(
       const th = o.alive.things[ti]
       if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
       const w = o.alive.where(th)
-      if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > 470) continue
+      // A fast one is seen coming by everybody in the second ring, from wherever it is.
+      const fast = Math.abs(th.state?.speed ?? 0) > ROLL_YIELD_MAX_SPEED
+      if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > (fast ? RING2_RADIUS + 470 : 470)) continue
       const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
       if (rc) rollingCars.push(rc)
     }
