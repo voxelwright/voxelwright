@@ -10,6 +10,7 @@ import { createStreetRecords, validGhost } from '../../../engine/page/street-rec
 import { createStuntEngine } from '../../../engine/page/stunts.ts'
 import { createToldScratch, readInto, STRUCK_POST, STRUCK_ROAD_LOAD } from '../../../engine/page/told.ts'
 import { openSave, SAVE_KEY } from '../../../engine/page/save.ts'
+import { checkFenceBoards, waitForFence } from './lib/fence-ready.mjs'
 
 const [plaza, marina, pier, ocean, palace, park] = SPOTS
 const land = { feet_at: () => 100 }
@@ -826,4 +827,98 @@ test('simultaneous saves keep both openings and the better score paired with the
   assert.equal(loaded.get(plaza).gap, 20)
   assert.equal(loaded.get(pier).best.score, 108)
   assert.deepEqual(loaded.get(pier).best, best)
+})
+
+function fenceClock() {
+  let ms = 0
+  return {
+    now: () => ms,
+    sleep: dt => { ms += dt },
+  }
+}
+
+test('fence readiness probe waits for delayed outer boards on reload and entry where immediate checks fail', async () => {
+  // Reload race seen on Marina: tile streams in at 500 ms with [132, 0, 138].
+  const reloadClock = fenceClock()
+  const reloadSample = () => (reloadClock.now() < 500 ? [0, 0, 0] : [132, 0, 138])
+  assert.throws(() => checkFenceBoards(reloadSample(), 'open', 'marina reload'), /outer fence sections missing.*\[0, 0, 0\]/)
+  await assert.rejects(
+    () => waitForFence(reloadSample, { middle: 'open', timeoutMs: 0, label: 'marina reload', ...reloadClock }),
+    /outer fence sections not ready.*\[0, 0, 0\]/,
+  )
+  const reloadReady = await waitForFence(reloadSample, {
+    middle: 'open',
+    timeoutMs: 2000,
+    pollMs: 100,
+    label: 'marina reload',
+    ...reloadClock,
+  })
+  assert.deepEqual(reloadReady, { counts: [132, 0, 138], samples: 6, elapsedMs: 500 })
+
+  // Early entry before the fence tile lands, plus a partial outer sample before both sides appear.
+  const entryClock = fenceClock()
+  const entrySample = () => (entryClock.now() < 200 ? [0, 0, 0] : entryClock.now() < 400 ? [132, 0, 0] : [132, 120, 138])
+  assert.throws(() => checkFenceBoards(entrySample(), 'intact', 'marina entry'), /outer fence sections missing.*\[0, 0, 0\]/)
+  const entryReady = await waitForFence(entrySample, {
+    middle: 'intact',
+    timeoutMs: 2000,
+    pollMs: 100,
+    label: 'marina entry',
+    ...entryClock,
+  })
+  assert.deepEqual(entryReady, { counts: [132, 120, 138], samples: 5, elapsedMs: 400 })
+})
+
+test('fence readiness probe rejects permanently absent outer boards with actual counts at timeout', async () => {
+  for (const [counts, pattern] of [
+    [[0, 0, 0], /outer fence sections not ready after 500 ms \(6 samples, counts \[0, 0, 0\]\)/],
+    [[132, 0, 0], /outer fence sections not ready after 500 ms \(6 samples, counts \[132, 0, 0\]\)/],
+  ]) {
+    const clock = fenceClock()
+    let calls = 0
+    await assert.rejects(
+      () => waitForFence(() => { calls++; return counts }, {
+        middle: 'open',
+        timeoutMs: 500,
+        pollMs: 100,
+        label: 'marina reload',
+        ...clock,
+      }),
+      pattern,
+    )
+    assert.equal(calls, 6)
+    assert.equal(clock.now(), 500)
+  }
+})
+
+test('fence readiness probe rejects a filled-in middle gap on reload and a missing middle on entry immediately once outer boards load', async () => {
+  const reloadClock = fenceClock()
+  let reloadCalls = 0
+  await assert.rejects(
+    () => waitForFence(() => { reloadCalls++; return reloadClock.now() < 200 ? [0, 0, 0] : [132, 120, 138] }, {
+      middle: 'open',
+      timeoutMs: 2000,
+      pollMs: 100,
+      label: 'marina reload',
+      ...reloadClock,
+    }),
+    /only the broken sections stay open.*\[132, 120, 138\]/,
+  )
+  assert.equal(reloadCalls, 3)
+  assert.equal(reloadClock.now(), 200)
+
+  const entryClock = fenceClock()
+  let entryCalls = 0
+  await assert.rejects(
+    () => waitForFence(() => { entryCalls++; return [132, 0, 138] }, {
+      middle: 'intact',
+      timeoutMs: 2000,
+      pollMs: 100,
+      label: 'marina entry',
+      ...entryClock,
+    }),
+    /striped timber is present in the world.*\[132, 0, 138\]/,
+  )
+  assert.equal(entryCalls, 1)
+  assert.equal(entryClock.now(), 0)
 })

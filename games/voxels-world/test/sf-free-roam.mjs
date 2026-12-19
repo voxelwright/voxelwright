@@ -10,6 +10,7 @@ import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { plain } from '../../../engine/player/serve.mjs'
 import { SPOTS, entry } from '../places/sf/free-roam-spots.ts'
 import { validGhost } from '../../../engine/page/street-records.ts'
+import { waitForFence } from './lib/fence-ready.mjs'
 
 const spot = SPOTS.find(s => s.id === arg('spot', 'plaza'))
 assert.ok(spot, 'choose a known SF dare')
@@ -400,7 +401,9 @@ async function chase() {
 
 async function replay() {
   const initial = await enter()
-  if (spot.cut) assert.ok((await lane()).every(n => n > 0), 'striped timber is present in the world')
+  if (spot.cut) {
+    await waitForFence(lane, { middle: 'intact', label: `${prefix} entry` })
+  }
   if (!has('rolling')) await lineUp(initial.car, true)
   const result = await drive(initial.car)
   if ((await read()).wanted) {
@@ -417,8 +420,7 @@ async function replay() {
     const after = await enter(true)
     assert.deepEqual([after.gap, after.best, after.ghost], [result.gap, result.best, result.ghost])
     if (spot.cut) {
-      const [left, middle, right] = await lane()
-      assert.ok(left && right && !middle, 'only the broken sections stay open')
+      await waitForFence(lane, { middle: 'open', label: `${prefix} reload` })
     }
   }
   const again = await read()
