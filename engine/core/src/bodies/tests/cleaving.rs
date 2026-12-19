@@ -195,6 +195,8 @@ fn set_pose_puts_a_body_back_awake_and_lets_go_of_a_hold() {
     assert!(b.rot.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-5), "its turn is put, made whole: {:?}", b.rot);
     assert_eq!(bodies.captured(), 0, "a body put from outside is let go");
     assert!(!bodies.set_pose(99, to, q, [0.0; 3], [0.0; 3]));
+    assert!(!bodies.set_pose(1, to, q, [f32::INFINITY, 0.0, 0.0], [0.0; 3]), "no speed for a body");
+    assert!(!bodies.set_pose(1, to, q, [0.0; 3], [0.0, f32::NAN, 0.0]));
 }
 
 #[test]
