@@ -10,7 +10,7 @@ import { attentive, passive, playIntro } from './intro-sim.mjs'
 import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../places/sf/intro/chase.ts'
 
-let passed = 0
+let passed = 0, r39 = {}
 const failures = []
 const check = (ok, what) => { if (ok) { passed++; console.log(`  ok  ${what}`) } else { failures.push(what); console.log(`  FAIL ${what}`) } }
 
@@ -240,6 +240,23 @@ for (const lanes of [3, 4, 5]) {
     const cops = one.samples.filter((p) => p.t > backAt + 1.5 && p.scene === 'hide').map((p) => p.cops), clear = one.events.find((e) => e.kind === 'clear')
     check(cops.length > 30 && cops.every((n) => n === 1) && !led.size, `one cruiser refused: the other is not led to a car it cannot see (${cops[0]} there, led at ${[...led].slice(0, 5).join(', ') || 'no time'} s)`)
     check(clear && clear.t > backAt + 8, `and the escape still comes without the missing one (${(clear?.t - backAt).toFixed(1)} s after the retry)`)
+  }
+
+  // Away from them, nobody drives on blind into the street the player comes out on: run 39 found it locked by one that had.
+  for (const [seenFor, name] of [[0, 'none in view'], [5, 'in view for 5 s more']]) {
+    let out = Infinity, had = [], fastest = 0, left = null
+    const r = await playIntro({
+      driver: attentive(), hidden: (c) => { const gone = r39.feature?.state === 'escaped'; if (gone && out === Infinity) out = r39.t; return gone ? r39.t >= out + seenFor : c.s > 46_500 },
+      until: (s) => {
+        r39 = s
+        const cops = [...s.things.values()].filter((c) => c.alive)
+        if (s.feature.state !== 'escaped') { had = [...s.feature.police]; return false }
+        for (const c of cops) if (had.includes(c.id)) fastest = Math.max(fastest, c.pilot?.speed ?? 0)
+        if (left === null && !cops.some((c) => had.includes(c.id))) left = s.t - out
+        return s.t > out + seenFor + 3
+      }, most: 200,
+    })
+    check(had.length >= 2 && left !== null && left >= seenFor - 0.1 && left < seenFor + 0.5 && fastest === 0, `${name}: the cruisers are gone ${left === null ? 'never' : `${left.toFixed(1)} s after`} the escape, and drive nowhere meanwhile (${had.length} then, told ${fastest} cells a second, ${r.events.at(-1).kind})`)
   }
 
   // Out of sight long before the radio says to hide: the beat starts where hiding started, not where police last looked.

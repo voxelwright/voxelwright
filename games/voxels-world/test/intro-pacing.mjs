@@ -15,7 +15,7 @@ import { timeBox } from './lib/time-box.mjs'
 import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, followsAt, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -187,6 +187,9 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(patience({ ...bus, wait: 'queue', along: -0.63 }, standingTransit) === 15 && patience({ ...bus, wait: 'queue', along: 0.98 }, standingTransit) === Infinity, 'run 38: nor is one that faces us, across the crossing, at a stop to wait behind')
   const wedged = { ...bus, wait: 'car' }, queued = { ...car, wait: 'queue' }
   check([wedged, queued].every((by) => patience(by, standingTransit, 40) >= 15 && patience(by, standingTransit, 46) < 2) && patience(null, standingTransit, 46) === 15, 'run 34: a bus wedged beside a car, a light ahead, is given up on once nothing has moved for longer than a red lasts, and not before')
+  // Run 39: at the mouth of an alley, a wreck on each side, before a car in a street that had locked.
+  const lean = (by, stood) => leansOn(by, patience(by, standingTransit, stood))
+  check(lean(queued, 46) && !lean(queued, 40) && !lean(bus, 40) && lean({ ...car, wait: 'struck' }, 2) && lean({ wall: true, s: 20 }, 2) && !lean(null, 60) && leansOn(null, 0), 'run 39: hemmed in, it leans on a car that has not moved for longer than a red lasts, and on none before')
   const stood = { s: -35, right: -16, v: 0, long: 61.05, wide: 13.23, wait: 'queue', parked: false, model: 'bus' }
   check(roadOn(16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 220 && roadOn(-16, { cars: [stood], right: 16, v: 0, reach: 220, keeps: true, rules }).free === 0, 'run 26: past the bus beside us the street is open, and its own lane is not')
   let t = 0

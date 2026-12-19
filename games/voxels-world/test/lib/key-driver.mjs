@@ -10,12 +10,12 @@
 import { backsOff, roadTo, wayRound } from './backs-off.mjs'
 import { carsBy as carsRound, isTraffic as isTrafficCar } from './cars-by.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
-import { backingTurn, crossing, followsAt, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './street-manners.mjs'
+import { backingTurn, crossing, followsAt, leansOn, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './street-manners.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, traffic, way, spans, late, cruise }) {
+function install({ reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, traffic, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11
-  const [answer, backsOff, roadTo, wayRound, stopsAtLight, ourSide, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, stillRound, pedal, roadOn, patience, isTraffic] = [reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, traffic].map((f) => new Function(`return (${f})`)())
+  const [answer, backsOff, roadTo, wayRound, stopsAtLight, ourSide, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, stillRound, pedal, roadOn, patience, leansOn, isTraffic] = [reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, lean, traffic].map((f) => new Function(`return (${f})`)())
   const rules = { roadTo, staysBehind, standingTransit }
   const makePath = (pts) => {
     const at = [0]
@@ -231,7 +231,7 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
       const back = backsOff(me, { t, dt, v, want, patience: calm, behind: v > 15 ? 0 : clearBehind(), x, z })
       // Between two wrecks with no room behind, a person leans on the gas: the one ahead gives, or the game offers Unstuck.
       // (Not a driver in a queue: that one is waited for.)
-      if (back < 0 && (scene !== 'garage' || best.by?.wall || best.by?.wait === 'struck')) me.pushTill = t + 4000
+      if (back < 0 && leansOn(best.by, scene === 'garage' ? calm : 0)) me.pushTill = t + 4000
       if (back > 0) {
         // Round what is in the way, if there is a way: the line to take is picked before backing, so that the nose comes out pointing at it.
         const c = best.by && !best.by.wall ? best.by : null, all = []
@@ -289,7 +289,7 @@ function install({ reads, backs, road, past, light, side, round, cross, nose, tr
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), side: ourSide.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), still: stillRound.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), side: ourSide.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), still: stillRound.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), lean: leansOn.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

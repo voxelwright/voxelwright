@@ -176,6 +176,8 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastW
  */
 interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; owed: number; told?: { role: string; off: number; speed: number; gap: number } }
 let pack: Cop[] = []
+/** The opening's cruisers after the escape that the player can still see: each stands, and is put away once out of view. */
+let leaving: number[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
 /** The road the location label was last told (`IntroInit.road`), '' for none. */
@@ -280,6 +282,7 @@ function dropCop(street: IntroStreet | null, c: Cop): void {
 
 function clearPack(street: IntroStreet | null): void {
   for (const c of pack) dropCop(street, c)
+  for (const id of leaving.splice(0)) street?.remove(id)
   pack = (o?.opening ? [{ gap: 14, lane: -1 }, { gap: 17, lane: 1 }] : PACK).map((p) => ({ id: -1, thing: null, asked: 0, offset: 0, onRoute: true, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, went: { s: 0, at: 0 }, follows: false, aimed: -Infinity, owed: 0 }))
 }
 
@@ -702,19 +705,45 @@ function nearestCop(street: IntroStreet): number {
   return best
 }
 
+/** Whether the player can see the car at `pose`: a straight line to it from their own car `w`, or from the view above and behind it. */
+function inView(init: IntroInit, w: { at: readonly number[]; front: readonly number[] }): boolean {
+  const n = Math.hypot(w.front[0], w.front[2]) || 1, [x, y, z] = w.at
+  const sees = (ax: number, ay: number, az: number) => seesCar({ x: ax, y: ay, z: az, heading: Math.atan2(pose[2] - az, pose[0] - ax) }, pose, init.solid, init.los)
+  return sees(x, y, z) || sees(x - (w.front[0] / n) * 8 * M, y + 2.5 * M, z - (w.front[2] / n) * 8 * M)
+}
+
+/** Puts away the cruisers that the player has driven out of sight of. */
+function stepLeaving(street: IntroStreet, init: IntroInit, w: { at: readonly number[]; front: readonly number[] }): void {
+  leaving = leaving.filter((id) => {
+    if (!street.where(id, pose)) return false
+    if (inView(init, w)) return true
+    street.remove(id)
+    return false
+  })
+}
+
 function escape(street: IntroStreet): void {
   if (!o) return
   state = 'escaped'
   log('escaped')
   nameRoad('')
   if (held) { street.holdGrid(null); held = false }
-  // The pack goes on as the street's wrecks do (put away out of reach), driven on along its line meanwhile.
+  // The opening's cruisers are out of the story here. Sent on along their last line they ran into the traffic where the player
+  // comes out of the alley, and the street behind that stood for good (run 39). On the deck the pack goes on as the street's
+  // wrecks do (put away out of reach), driven on along its line meanwhile.
   for (const c of pack) {
+    if (o.opening && c.id >= 0) {
+      if (c.thing?.alive) { o.alive.pilot(c.thing, null, c.offset, 0, null); c.thing.strobes = false }
+      leaving.push(c.id); c.id = -1; c.thing = null
+      continue
+    }
     if (c.thing?.alive) o.alive.pilot(c.thing, null, c.offset, OVERSHOOT, null)
     if (c.id >= 0) street.release(c.id)
     c.id = -1
     c.thing = null
   }
+  const w = k3 && leaving.length ? o.alive.where(k3) : null
+  if (w) stepLeaving(street, o, w)
   clearBlock(street)
   if (k3) o.alive.refit(k3, 0)
   o.alive.race.keep = false
@@ -962,6 +991,7 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
   }
   if (story.scene === 'garage') {
     if (state !== 'escaped') escape(street)
+    else if (where && leaving.length && clock >= nextSight) { nextSight = clock + 0.1; stepLeaving(street, init, where) }
     return
   }
   stepPack(street)

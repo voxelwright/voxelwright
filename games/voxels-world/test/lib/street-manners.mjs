@@ -89,6 +89,15 @@ export function patience(by, standingTransit, stood = 0) {
   return by && standingTransit(by) && by.wait !== 'vehicle' && !(by.along < 0) ? Infinity : 15
 }
 
+/**
+ * Whether, hemmed in with no room to back up, we lean on what is ahead (`by`): a wall, or a car that is waited for no longer (`patient`,
+ * the seconds `patience` gives it). One in a queue is not pushed. Run 39 stood for good before a car that the street itself had given
+ * up on, with a wreck on each side.
+ */
+export function leansOn(by, patient) {
+  return patient < 2 || !!by?.wall
+}
+
 /** Whether the car `id` that we go round is still ahead or beside us, among `cars` (each { id, s, long }). Once it is not, we go back to our own side. */
 export function stillRound(id, cars) {
   return cars.some((c) => c.id === id && c.s + c.long > -24)
