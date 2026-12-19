@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { HUSK_VERTEX_STRIDE, HUSK_INDEX_STRIDE, createHuskMegaSlabs, firstGap } from '../page/husk-cull.ts'
 import {
   CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
-  createHuskResidency, planHuskResidency, streetCast,
+  createHuskResidency, expectedNeeds, expectModel, planHuskResidency, streetCast,
 } from '../page/husk-residency.ts'
 
 let count = 0
@@ -55,6 +55,21 @@ const rig = (variant, demand, fail = new Set(), uploaded = async () => {}, phone
   })
   return { r, held, events, most: () => most }
 }
+
+await check('a model whose car is not in the world yet loads like a summoned one, and keeps its place until let go', async () => {
+  const near = wants({ car_1: 400, car_2: 500 })
+  const { r, held } = rig('phone', (out) => { for (const [id, d] of near) out.set(id, d); expectedNeeds(out) })
+  const release = expectModel('car_9')
+  await r.tick(0)
+  assert.deepEqual([...held], ['car_9'], 'before the traffic')
+  for (let i = 3; i < 9; i++) near.set(`car_${i}`, 10)
+  for (let i = 0; i < 12; i++) await r.tick(i)
+  assert.ok(held.has('car_9'), 'traffic beside the player does not push it out')
+  release()
+  near.set('car_10', 5)
+  for (let i = 0; i < 12; i++) await r.tick(i)
+  assert.ok(!held.has('car_9') && held.has('car_10'))
+})
 
 await check('phone min holds the nearest pack against churn and releases excess packs after med', async () => {
   let min = true, near = 1, summon = false

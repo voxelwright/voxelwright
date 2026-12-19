@@ -1,7 +1,7 @@
 // HSK1 street-pack residency loop and load-window telemetry (`huskLoad` / `huskResidency`)
 // extracted from `tier2.ts` (#1883).
 import { huskCarsParam, huskPackUrls, type HuskVariant } from '../../../../../engine/page/husk-car.ts'
-import { createHuskResidency, NEED_SUMMONED } from '../../../../../engine/page/husk-residency.ts'
+import { createHuskResidency, expectedNeeds, NEED_SUMMONED } from '../../../../../engine/page/husk-residency.ts'
 import type { HuskStreet } from '../../../../../engine/page/husk-street.ts'
 import type { GameServices } from './services.ts'
 
@@ -114,6 +114,7 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
     phoneMin: named.length <= 2 ? params.phoneMin : undefined,
     demand(out) {
       collectDemand(getEye(), out)
+      expectedNeeds(out)
       for (const id of named) out.set(id, Math.min(out.get(id) ?? Infinity, NEED_SUMMONED))
     },
     onLoaded(id, result) {

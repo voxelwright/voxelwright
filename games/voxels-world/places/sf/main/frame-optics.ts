@@ -139,6 +139,7 @@ export function populateOverlayInput(
   scratch.physSun = sceneOut.physSun
   scratch.skyLutActive = sceneOut.skyLutActive
   scratch.giActive = sceneOut.giActive
+  scratch.dynShadowRan = sceneOut.dynShadowRan
   scratch.skyExposure = sceneOut.skyExposure
   scratch.aerialStrength = sceneOut.aerialStrength
   scratch.shownDirect = shownDirect

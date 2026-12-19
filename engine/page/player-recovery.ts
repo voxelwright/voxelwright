@@ -441,10 +441,13 @@ export function* headingSearch(g: RecoveryGround, land: Landing, prefer: number,
 }
 export const openHeading = (...ask: Parameters<typeof headingSearch>) => finish(headingSearch(...ask))
 
+/** Longest pause that is still the same attempt: a driver rocking a car swaps forward and back with the pedal at nothing between (#1972). */
+const SWAP_S = 0.5
+
 /** A jam takes sustained attempts to move, or sustained overlap with solid geometry. Time is in sim seconds. */
 export function stuckDetector() {
-  let elapsed = 0, linger = 0, startX = 0, startY = 0, startZ = 0, previousBody = 0
-  const reset = () => { elapsed = linger = 0 }
+  let elapsed = 0, idle = 0, linger = 0, startX = 0, startY = 0, startZ = 0, previousBody = 0
+  const reset = () => { elapsed = idle = linger = 0 }
   return {
     reset,
     tick(dt: number, body: number, x: number, y: number, z: number, wantsMove: boolean, embedded: boolean) {
@@ -452,10 +455,12 @@ export function stuckDetector() {
       previousBody = body
       if (!wantsMove && !embedded) {
         // Give the player time to take their fingers off the movement controls and use the prompt.
-        elapsed = 0
+        idle += dt
+        if (idle > SWAP_S) elapsed = 0
         linger = Math.max(0, linger - dt)
         return linger > 0
       }
+      idle = 0
       if (!elapsed) { startX = x; startY = y; startZ = z }
       elapsed += dt
       if (elapsed >= (embedded ? 0.8 : 2.5)) linger = 3

@@ -239,6 +239,8 @@ export interface MoverBridge {
   put(): void
   drawAhead(now: number): void
   leaning(): number
+  /** Says that something was put down, pushed or thrown: at least one more step is asked for, whatever an older answer says. */
+  wake(): void
   fallOn(dt: number): void
   blockIfShielded(): boolean
   blast(radius?: number, spark?: boolean): Promise<{ at: [number, number, number]; t: number; material: number; colour: number } | null>

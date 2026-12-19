@@ -904,6 +904,11 @@ export interface ActiveTrapRecord {
   fallLocalOrigin: [number, number, number]
   /** Exact last observed local brick-grid extents `[ex, ey, ez]`. */
   fallExtents: [number, number, number]
+  /** Where the deck was, and when (`simTime`), since it last moved: position, then quaternion. */
+  readonly restPose: [number, number, number, number, number, number, number]
+  restSince: number
+  /** Where it was reported as a roadblock while its body is still awake (cells), null once that body is gone. If it moves off, the roadblock goes with it. */
+  restsAt: readonly [number, number, number] | null
   /** Highest impact tier already applied to each cruiser during this fall (`deflected` may upgrade to `crushed`). */
   readonly struckCruisers: Map<number, 'deflected' | 'crushed'>
 }
@@ -1000,6 +1005,8 @@ export interface PursuitBreakerWorldAdapter {
   onPoliceImpact?(carId: number, at: readonly [number, number, number], kind: 'crushed' | 'deflected'): void
   /** Notifies Street + Police AI when a pursuit breaker settles into a static BMD2 rubble roadblock. */
   onRubbleRoadblock?(at: readonly [number, number, number], radiusCells: number, trapId: string): void
+  /** The roadblock this trap was reported as is not there any more: the deck lay still and then moved on. */
+  onRoadblockLifted?(at: readonly [number, number, number], radiusCells: number, trapId: string): void
   /** Feedback hook when a trap triggers (smash audio, nitro refill, stunts, debris). */
   onTrapTriggered?(placement: SfPursuitBreakerPlacement, at: readonly [number, number, number]): void
 }
@@ -1008,6 +1015,12 @@ export interface PursuitBreakerWorldAdapter {
 export const TRAP_ARM_RADIUS_M = 220
 /** Maximum seconds a paged trap waits for `BMD2` rubble confirmation after SBV sleep before closing out without a roadblock. */
 export const TRAP_SETTLING_TIMEOUT_S = 4.0
+
+/** A fallen deck that has not moved for this long blocks the road, whatever it lies on. On a car's roof its body never goes to sleep. */
+export const TRAP_REST_S = 1.0
+/** A deck reported as a roadblock has moved off it once it is this far (cells) from where it lay, or turned by 15 degrees. */
+export const TRAP_OFF_CELLS = 10
+const OFF_TURN = Math.cos((15 * Math.PI) / 360)
 
 /**
  * Coordinates streaming/arming of authored SF pursuit breakers, observing Phase 4 Dynamic SBV
@@ -1046,6 +1059,9 @@ export class PursuitBreakerController {
       fallQuat: [0, 0, 0, 1],
       fallLocalOrigin: [0, 0, 0],
       fallExtents: [0, 0, 0],
+      restPose: [0, 0, 0, 0, 0, 0, 1],
+      restSince: -1,
+      restsAt: null,
       struckCruisers: new Map<number, 'deflected' | 'crushed'>(),
     }))
   }
@@ -1066,6 +1082,7 @@ export class PursuitBreakerController {
       t.settlingSince = -1
       t.settledAt = -1
       t.roadblockEmitted = false
+      t.restsAt = null
       t.struckCruisers.clear()
     }
   }
@@ -1117,7 +1134,7 @@ export class PursuitBreakerController {
           this.markTrapFalling(trap, sbv.bodyId, sbv.posCells)
         }
       }
-      if (!trap || trap.state !== 'falling' || !trap.stamp) continue
+      if (!trap || (trap.state !== 'falling' && !trap.restsAt) || !trap.stamp) continue
       const q = sbv.quat ?? IDENTITY_QUAT
       const lo = sbv.localOrigin ?? (
         this.localOriginScratch[0] = -sbv.extentsCells[0] * 0.5,
@@ -1137,7 +1154,7 @@ export class PursuitBreakerController {
         trap.stamp.region.deckLocalY,
         trap.fallBox,
       )
-      this.checkCruiserImpacts(trap)
+      this.follow(trap)
     }
 
     // In paged mode, SBV disappearance means the body went to sleep and emitted a rubble batch;
@@ -1148,6 +1165,8 @@ export class PursuitBreakerController {
         t.state = 'settling'
         t.settlingSince = this.simTime
         this.byBody.delete(t.detachedBodyId)
+      } else if (t.restsAt && !activeBodyIds.has(t.detachedBodyId)) {
+        this.leaveAtRest(t)
       }
     }
     activeBodyIds.clear()
@@ -1193,7 +1212,7 @@ export class PursuitBreakerController {
       }
     }
     for (const t of this.traps) {
-      if (t.state !== 'falling' || t.detachedBodyId <= 0 || !t.stamp) continue
+      if ((t.state !== 'falling' && !t.restsAt) || t.detachedBodyId <= 0 || !t.stamp) continue
       const p = moving.get(t.detachedBodyId)
       if (!p) continue
       const sz = p.born.size
@@ -1216,13 +1235,12 @@ export class PursuitBreakerController {
         t.stamp.region.deckLocalY,
         t.fallBox,
       )
-      this.checkCruiserImpacts(t)
+      this.follow(t)
     }
     for (let i = 0; i < goneIds.length; i++) {
       const trap = this.byBody.get(goneIds[i])
-      if (trap && trap.state === 'falling') {
-        this.markTrapSettled(trap)
-      }
+      if (trap && trap.state === 'falling') this.markTrapSettled(trap)
+      else if (trap?.restsAt) this.leaveAtRest(trap)
     }
   }
 
@@ -1315,6 +1333,7 @@ export class PursuitBreakerController {
     t.supportIds = []
     t.staticEditSeq = 0
     t.stamp = null
+    t.restsAt = null
     t.struckCruisers.clear()
   }
 
@@ -1398,6 +1417,7 @@ export class PursuitBreakerController {
     t.detachedBodyId = bodyId
     t.triggeredAt = this.simTime
     t.settlingSince = -1
+    t.restSince = -1
     t.struckCruisers.clear()
     this.byBody.set(bodyId, t)
     this.world.onTrapTriggered?.(t.placement, posCells)
@@ -1497,12 +1517,53 @@ export class PursuitBreakerController {
     }
   }
 
+  /** What a deck does where it was just seen: lie on as the roadblock it is, or fall, hit what is under it and come to rest. */
+  private follow(t: ActiveTrapRecord): void {
+    if (t.restsAt && !this.movedOff(t, t.restsAt)) return
+    this.checkCruiserImpacts(t)
+    this.settleAtRest(t)
+  }
+
+  /** True once a deck that lay still is somewhere else: its roadblock is lifted and it is falling again. */
+  private movedOff(t: ActiveTrapRecord, from: readonly [number, number, number]): boolean {
+    const [x, y, z] = t.fallPos, [qx, qy, qz, qw] = t.fallQuat, r = t.restPose
+    if (Math.hypot(x - r[0], y - r[1], z - r[2]) <= TRAP_OFF_CELLS && Math.abs(qx * r[3] + qy * r[4] + qz * r[5] + qw * r[6]) >= OFF_TURN) return false
+    t.state = 'falling'
+    t.restsAt = null
+    t.roadblockEmitted = false
+    t.restSince = t.settledAt = -1
+    this.world.onRoadblockLifted?.(from, t.placement.rubbleRadiusCells, t.placement.id)
+    return true
+  }
+
+  /** Its body is gone from where it lay, to sleep or to rubble: the roadblock stays, and there is nothing left to follow. */
+  private leaveAtRest(t: ActiveTrapRecord): void {
+    t.restsAt = null
+    this.byBody.delete(t.detachedBodyId)
+  }
+
+  /** A deck that lies still low over the road is a roadblock already, though its body is still awake. The car under it stays there. */
+  private settleAtRest(t: ActiveTrapRecord): void {
+    const [x, y, z] = t.fallPos, [qx, qy, qz, qw] = t.fallQuat, r = t.restPose
+    const turned = Math.abs(qx * r[3] + qy * r[4] + qz * r[5] + qw * r[6]) < 0.9999
+    if (t.restSince < 0 || turned || Math.hypot(x - r[0], y - r[1], z - r[2]) > 1) {
+      r[0] = x; r[1] = y; r[2] = z; r[3] = qx; r[4] = qy; r[5] = qz; r[6] = qw
+      t.restSince = this.simTime
+      return
+    }
+    // Twice a car's height: it may lie on a van. Higher up it still hangs, and the road under it is open.
+    const low = t.fallBox[1] <= (t.stamp?.groundY ?? 0) + CRUISER_ROOF_CELLS * 2
+    if (!low || this.simTime - t.restSince < TRAP_REST_S) return
+    t.restsAt = this.markTrapSettled(t)
+    this.byBody.set(t.detachedBodyId, t)
+  }
+
   private markTrapSettled(
     t: ActiveTrapRecord,
     atOverride?: readonly [number, number, number],
     radiusOverride?: number,
-  ): void {
-    if (t.roadblockEmitted) return
+  ): readonly [number, number, number] | null {
+    if (t.roadblockEmitted) return null
     t.state = 'settled'
     t.settledAt = this.simTime
     t.settlingSince = -1
@@ -1513,5 +1574,6 @@ export class PursuitBreakerController {
     const cz = atOverride ? atOverride[2] : (t.fallBox[2] + t.fallBox[5]) * 0.5 || t.placement.atM[1] * CELLS_PER_M
     const radius = radiusOverride ?? t.placement.rubbleRadiusCells
     this.world.onRubbleRoadblock?.([cx, cy, cz], radius, t.placement.id)
+    return [cx, cy, cz]
   }
 }

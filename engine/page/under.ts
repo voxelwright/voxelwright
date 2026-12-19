@@ -3,7 +3,7 @@
 // its footprint darkened, softly at the edges, as the sky's light is kept from under a thing whatever the sun does,
 // fading as it rises off the ground and at night. One quad a thing, laid on the ground at its corners, tested
 // against the depth of what is marched, darkening what is drawn there. Its shadow cast across the street by a low sun
-// is not this: that is the body's cells in the sun's maps.
+// is not this: that is the body's cells in the sun's maps, or the moving things' own (dynamic-shadows.ts).
 import { DEPTH, shader, type Target } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { SHADER_PROBE_FIND_WGSL, SHADER_PROBE_STRUCTS_WGSL } from './shader-probe.ts'
@@ -57,7 +57,7 @@ export interface Shade { at: readonly [number, number, number]; yaw: number; hal
 
 export interface Under {
   /** Prepares vertex and uniform buffers before a render pass begins; returns true when at least one shadow quad will draw. */
-  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], temporal?: OverlayTemporal, contactScale?: number, scorchScale?: number): boolean
+  prepare(to: Target, view: View, shades: readonly Shade[], ground: (x: number, y: number, z: number) => number, light: number, sun: readonly [number, number, number], temporal?: OverlayTemporal, contactScale?: number, scorchScale?: number, sunDrawn?: boolean): boolean
   /** Records the prepared shadow quads into an active `(to.color, to.depth)` render pass. */
   record(pass: GPURenderPassEncoder): void
   /** Workbench-only lazy probe pass: multiplies `probeOut[slot].envContact.w` by `(1 - linA)` at probed pixels matching `depthView`. */
@@ -69,6 +69,18 @@ export interface Under {
 }
 
 const MOST = 48, FLOATS = 6
+
+/**
+ * How far the shade under a thing `high` cells tall is moved the way its shadow falls (cells, x and z), with `sun` towards the sun: as
+ * far as half its height would throw it. Not where the frame draws the sun's own shadow of it (`sunDrawn`): that one knows where the
+ * sun is kept off by the houses, and this one beside it was a second, black, on a street that lay in shade already (#1972).
+ * Nor with no sun up, at night and in a dark studio.
+ */
+export function thrown(high: number, sun: readonly [number, number, number], sunDrawn: boolean): [number, number] {
+  if (sunDrawn || sun[1] <= 0.05) return [0, 0]
+  const flat = Math.hypot(sun[0], sun[2]) || 1, far = Math.min(8, high / 2 / Math.max(sun[1], 0.25)) * Math.min(1, flat * 2)
+  return [-(sun[0] / flat) * far, -(sun[2] / flat) * far]
+}
 
 export async function under(device: GPUDevice, format: GPUTextureFormat, options?: { defer?: boolean }): Promise<Under> {
   const bgl = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: GPUShaderStage.VERTEX, buffer: {} }] })
@@ -159,7 +171,7 @@ ${SHADER_PROBE_FIND_WGSL}
   }
   const self: Under = {
     warm,
-    prepare(to, view, shades, ground, light, sun, temporal, contactScale = 1.0, scorchScale = 1.0) {
+    prepare(to, view, shades, ground, light, sun, temporal, contactScale = 1.0, scorchScale = 1.0, sunDrawn = false) {
       if (!pipeline || !pipelineVel) { prepared = 0; void warm(); return false }
       preparedWriteVel = Boolean(temporal?.writeVelocity)
       let n = 0
@@ -171,12 +183,9 @@ ${SHADER_PROBE_FIND_WGSL}
           ? Math.min(0.92, s.scorch! * scorchScale) * Math.max(0, 1 - s.lift / 28)
           : Math.min(0.95, 0.82 * light * contactScale) * Math.max(0, 1 - s.lift / 20)
         if (dark <= 0.01) continue
-        // Moved a little the way the sun's shadow falls (`sun` is towards the sun), as far as half its height would throw it.
-        // In night or darkroom studio lighting (`sun[1] <= 0.05`), center the contact occlusion shadow directly under the chassis & tires!
         const c = Math.cos(s.yaw), sn = Math.sin(s.yaw), pad = isScorch ? 14 : Math.min(5, Math.max(2, Math.min(s.half[0], s.half[1]) * 0.45))
         const hx = s.half[0] + pad, hz = s.half[1] + pad
-        const throw_ = isScorch || sun[1] <= 0.05 ? 0 : Math.min(8, s.high / 2 / Math.max(sun[1], 0.25))
-        const flat = Math.hypot(sun[0], sun[2]) || 1, mx = s.at[0] - (sun[0] / flat) * throw_ * Math.min(1, flat * 2), mz = s.at[2] - (sun[2] / flat) * throw_ * Math.min(1, flat * 2)
+        const [tx, tz] = thrown(isScorch ? 0 : s.high, sun, sunDrawn), mx = s.at[0] + tx, mz = s.at[2] + tz
         const encDark = isScorch ? -dark : dark
         // Laid a cell over the ground at each corner: a road climbs in steps of a cell, and lower it was cut by each step.
         const corner = (u: number, v: number) => {

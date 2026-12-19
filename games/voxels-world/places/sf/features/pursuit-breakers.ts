@@ -46,6 +46,7 @@ export interface SfPursuitBreakersInit {
   street(): PursuitBreakersStreet | null
   onPoliceImpact?(carId: number, at: readonly [number, number, number], kind: 'crushed' | 'deflected'): void
   onRubbleRoadblock?(at: readonly [number, number, number], radiusCells: number, trapId: string): void
+  onRoadblockLifted?(at: readonly [number, number, number], radiusCells: number, trapId: string): void
   onTrapTriggered?(placement: SfPursuitBreakerPlacement, at: readonly [number, number, number]): void
 }
 
@@ -128,6 +129,7 @@ export const sfPursuitBreakersFeature: SfPursuitBreakersFeature = {
       },
       onPoliceImpact: init.onPoliceImpact,
       onRubbleRoadblock: init.onRubbleRoadblock,
+      onRoadblockLifted: init.onRoadblockLifted,
       onTrapTriggered: init.onTrapTriggered,
     }, SF_PURSUIT_BREAKERS)
   },
