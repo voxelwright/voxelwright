@@ -29,3 +29,29 @@ export function runsBothWays(roads, x, z, dx, dz) {
   // A road's flag 1 is one way.
   return best !== null && !(best.flags & 1)
 }
+
+/**
+ * The road (cells) to where a car crossing ours will be as we get there, or Infinity. `at(d)` is our place `d` cells on,
+ * `v` our speed and `ahead` how long we look (s). A car going our way, or standing, is not crossing: the lanes' own rules
+ * see to it. Coming out of an alley without this, the driver ran into the side of a pickup it had not looked for.
+ */
+export function crossing({ cars, at, hx, hz, v, ahead = 2 }) {
+  let road = Infinity
+  for (const c of cars) {
+    const cx = Math.cos(c.heading), cz = Math.sin(c.heading)
+    if (Math.abs(c.v) < 12 || cx * hx + cz * hz > 0.8) continue
+    for (let t = 0.2; t <= ahead; t += 0.2) {
+      const d = Math.max(v, 40) * t, p = at(d), dx = p.x - c.x - cx * c.v * t, dz = p.z - c.z - cz * c.v * t
+      // From the middle of our car to the nearest of its length: half its width, our half length, and daylight.
+      const along = Math.max(-c.long / 2, Math.min(c.long / 2, dx * cx + dz * cz))
+      if (Math.hypot(dx - cx * along, dz - cz * along) < c.wide / 2 + 26) { road = Math.min(road, d); break }
+    }
+  }
+  return road
+}
+
+/** Which way to hold the wheel backing up (-1 left, 1 right, 0 straight), for the nose to come round to `side` (cells right of it) at `ahead`. */
+export function backingTurn(side, ahead) {
+  const off = Math.atan2(side, ahead)
+  return Math.abs(off) < 0.15 ? 0 : off > 0 ? -1 : 1
+}

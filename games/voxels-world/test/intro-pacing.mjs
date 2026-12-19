@@ -13,7 +13,7 @@ import { carsBy } from './lib/cars-by.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { runsBothWays, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, runsBothWays, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -90,6 +90,12 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(full(120) === 40 && full(30) === Infinity && full(200) === Infinity, 'nor is a junction driven into that has no room left beyond it')
   const two = { flags: 0, line: [0, 0, 500, 0] }, one = { flags: 1, line: [0, 0, 500, 0] }, across = { flags: 1, line: [100, -200, 100, 200] }
   check(runsBothWays([across, two], 100, 10, 1, 0) && !runsBothWays([{ ...across, flags: 0 }, one], 100, 10, 1, 0) && !runsBothWays([], 0, 0, 1, 0), 'a two-way street is known by its own road, not by the one that crosses it')
+  // Out of the alley onto Mission (run 21): a pickup going across, 8 m ahead as they met, at 6 m/s.
+  const looks = (o, v = 60) => crossing({ cars: [{ x: 90, z: -60, heading: Math.PI / 2, v: 60, long: 57, wide: 26, ...o }], at: (d) => ({ x: d, z: 0 }), hx: 1, hz: 0, v })
+  check(looks({}) > 30 && looks({}) < 90, `a car that crosses ahead is seen in time to stop for it (${looks({}).toFixed(0)} cells of road)`)
+  check(looks({ z: 60 }) === Infinity && looks({ v: 0 }) === Infinity && looks({ heading: 0, z: 0 }) === Infinity && looks({ z: -400 }) === Infinity, 'one that has gone by, stands, goes our way or is far off is not waited for')
+  check(looks({}, 0) < 90, 'and standing at the mouth of the alley it still waits for it')
+  check(backingTurn(110, 0) === -1 && backingTurn(-110, 10) === 1 && backingTurn(5, 110) === 0, 'backing out of a turn too wide, the nose comes round to the road and not away from it')
 }
 
 // The road ahead on the Bay Bridge, as two films of it recorded: how far it was made in cells of 0.1 to 1.6 m (#1972).

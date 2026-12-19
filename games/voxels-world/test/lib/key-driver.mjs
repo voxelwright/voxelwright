@@ -10,12 +10,12 @@
 import { backsOff, roadTo, wayRound } from './backs-off.mjs'
 import { carsBy as carsRound } from './cars-by.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
-import { runsBothWays, stopsAtLight } from './street-manners.mjs'
+import { backingTurn, crossing, runsBothWays, stopsAtLight } from './street-manners.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, backs, road, past, light, both, round, way, spans, late, cruise }) {
+function install({ reads, backs, road, past, light, both, round, cross, nose, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11, STOP_LINE = 35
-  const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy] = [reads, backs, road, past, light, both, round].map((f) => new Function(`return (${f})`)())
+  const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy, crossing, backingTurn] = [reads, backs, road, past, light, both, round, cross, nose].map((f) => new Function(`return (${f})`)())
   const makePath = (pts) => {
     const at = [0]
     for (let i = 2; i < pts.length; i += 2) at.push(at.at(-1) + Math.hypot(pts[i] - pts[i - 2], pts[i + 1] - pts[i - 1]))
@@ -43,7 +43,7 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
   const rampEnd = chase.at[spans.at(-3) ?? 0]
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
-    slow: 0, waited: 0, backTill: 0, pushTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, act: null, prompts: [], stillMost: 0, stillFrom: 0,
+    slow: 0, waited: 0, backTill: 0, pushTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, act: null, yielded: 0, prompts: [], stillMost: 0, stillFrom: 0,
     offered: 0, roundTill: 0, round: 0, unstuck: [], reversed: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
@@ -136,13 +136,13 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
 
     // ── What is in the way ──
     const reachS = Math.max(220, Math.min(900, v * 2.2))
-    const cars = carsBy(e, car, x, z, reachS + 60).filter((c) => {
+    const about = carsBy(e, car, x, z, reachS + 60), cars = about.filter((c) => {
       const dx = c.x - x, dz = c.z - z, a = dx * hx + dz * hz
       return Math.hypot(dx, dz) > 8 && a > -40 && Math.abs(c.y - y) < 45
     }).map((c) => {
       const p = path.project(c.x, c.z, on.s - 60, on.s + reachS + 80), q = path.spot(p.s), along = Math.cos(c.heading) * q.dx + Math.sin(c.heading) * q.dz
       const side = Math.abs(Math.sin(c.heading) * q.dx - Math.cos(c.heading) * q.dz)
-      return { id: c.id, s: p.s - on.s, right: p.right, v: c.v * along, long: (c.long * Math.abs(along) + c.wide * side) / 2, wide: (c.wide * Math.abs(along) + c.long * side) / 2, d: p.d, wait: c.wait, waitReason: c.waitReason, police: c.emergency === 'police', model: c.modelId }
+      return { id: c.id, s: p.s - on.s, right: p.right, v: c.v * along, long: (c.long * Math.abs(along) + c.wide * side) / 2, wide: (c.wide * Math.abs(along) + c.long * side) / 2, d: p.d, wait: c.wait, waitReason: c.waitReason, parked: c.kind === 'parked', police: c.emergency === 'police', model: c.modelId }
     }).filter((c) => c.d < 110)
     // A wall, a post, a parked van: cells at bumper height. On the decks the parapets are the lanes' edges instead.
     const wall = (px, pz) => {
@@ -216,14 +216,19 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
     const standing = best.by && (best.by.wall || best.by.v < 15) ? best.free : Infinity, light = scene === 'garage' && path !== chase ? lightAhead(e, path, on.s, x, z, v, standing) : Infinity
     if (light < Infinity) {
       want = Math.min(want, Math.sqrt(2 * 60 * Math.max(0, light - 5)))
-      // Standing at one, or in the queue for it, is not waiting for the car ahead to move. A junction that stays full is.
-      if (lightAhead(e, path, on.s, x, z, v, Infinity) < Infinity) me.waited = 0
+      // Standing at one, or in the queue for it, is not waiting for the car ahead to move. A junction that stays full is,
+      // and so is a car at the kerb with nobody in it.
+      if (!best.by?.parked && best.by?.wait !== 'struck' && lightAhead(e, path, on.s, x, z, v, Infinity) < Infinity) me.waited = 0
     }
+
+    // Out of an alley or a side street, the cars that cross are looked for: waited for at first, then only the near ones.
+    const meets = scene === 'garage' && path !== chase ? crossing({ cars: about.filter((c) => Math.abs(c.y - y) < 45), at: (d) => { const q = path.spot(on.s + d); return { x: q.x - q.dz * me.offset, z: q.z + q.dx * me.offset } }, hx, hz, v, ahead: me.yielded > 8 ? 0.8 : 2 }) : Infinity
+    if (meets < Infinity) { want = Math.min(want, Math.sqrt(2 * 60 * Math.max(0, meets - 50))); me.yielded += v < 15 ? dt : 0; me.waited = 0 } else if (v > 60) me.yielded = 0
 
     // ── Stuck: back off and try the other side, as anyone would; a queue is waited for, though not with the police behind ──
     if (v > 15) { me.stillMost = Math.max(me.stillMost, me.stillFrom ? t - me.stillFrom : 0); me.stillFrom = 0 } else me.stillFrom ||= t
     if (!me.passive && !(said.hide && scene === 'hide')) {
-      const back = backsOff(me, { t, dt, v, want, patience: scene === 'garage' && best.by?.wait !== 'struck' ? 15 : 1.4, behind: v > 15 ? 0 : clearBehind(), x, z })
+      const back = backsOff(me, { t, dt, v, want, patience: scene === 'garage' && best.by?.wait !== 'struck' && !best.by?.parked ? 15 : 1.4, behind: v > 15 ? 0 : clearBehind(), x, z })
       // Between two wrecks with no room behind, a person leans on the gas: the one ahead gives, or the game offers Unstuck.
       // (Not a driver in a queue: that one is waited for.)
       if (back < 0 && (scene !== 'garage' || best.by?.wall || best.by?.wait === 'struck')) me.pushTill = t + 4000
@@ -235,7 +240,9 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
         const round = c && wayRound(c, { cars, lines: all, right: on.right, room: WIDE + 5, open })
         me.round = round ?? me.wish
         me.backTill = t + back; me.roundTill = t + back + 10_000
-        me.backTurn = round !== null ? (Math.abs(round - on.right) < 8 ? 0 : round > on.right ? -1 : 1) : (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
+        // With nothing in the way on our line it is the turn that was too wide: back with the nose coming round to the road.
+        const g = path.spot(on.s + 110), gx = g.x - g.dz * me.wish - x, gz = g.z + g.dx * me.wish - z, bend = backingTurn(-gx * hz + gz * hx, gx * hx + gz * hz)
+        me.backTurn = round !== null ? (Math.abs(round - on.right) < 8 ? 0 : round > on.right ? -1 : 1) : bend || (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
         me.reversed.push({ t: Math.round(t), ms: Math.round(back), want: Math.round(want), round, by: best.by && { wall: best.by.wall, v: best.by.v, wait: best.by.wait, s: Math.round(best.by.s) } })
       }
     }
@@ -272,7 +279,7 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
     if (said.boost && !backing) keys.push('Shift')
     return {
       t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
-      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, pushing, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, meets: meets < Infinity ? Math.round(meets) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, pushing, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
     }
   }
   globalThis.__player = { me, decide }
@@ -283,7 +290,7 @@ function install({ reads, backs, road, past, light, both, round, way, spans, lat
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), both: runsBothWays.toString(), round: carsRound.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), both: runsBothWays.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

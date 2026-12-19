@@ -6,6 +6,8 @@
 //     --bail      presses F at the wheel in the chase: the car is made again at the beat with the driver in it
 //     --replay    as a player who has finished it before: from their city, by Settings' "Play the intro" (their driver, first
 //                 starter, cars and money must survive)
+//     --drive     a focused repro: the drive to Mack's and all after it, from the alley the chase was lost in. The run is
+//                 put at the ramp's end and the car in the alley, so it says nothing of the chase
 //     --jam       a diagnosis, not a way through: puts the car where it lodged at the alley's corner as hiding begins, and
 //                 asks that the driver gets out of it with the run as it was
 //     --pileup    a focused repro, not a way through: from the ramp, struck cars shut the one lane off it in front of the
@@ -48,6 +50,8 @@ const BEAT_M = 15, HIDE_M = 45
 const WARN_S = 2
 /** The pile-up: where the run is put (the ramp's beat), where the car is when the lane is shut, and where that is (metres). */
 const PILE = { from: 3850, lay: 3905, at: 4000 }
+/** Where the first full run on 2b2f2f0cc was when the police gave up, in the alley off Second (cells, and the way it faced). */
+const AWAY = { x: 529009, z: 673745, facing: 127 * Math.PI / 180 }
 /** The alley's corner, where a Toro lodged in the solver's bench (cells, and the way it faced). */
 const JAM = { x: 529283, z: 673571, facing: -165 * Math.PI / 180 }
 /** The streets the driver picks after the ramp (metres): Fremont, left on Mission, Ecker's alley, Stevenson, out on Second. */
@@ -81,7 +85,7 @@ const failures = [], passed = []
 const check = (ok, what) => { (ok ? passed : failures).push(what); console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`) }
 
 let wheel = null
-const record = { mode: ['mess', 'bail', 'replay', 'jam', 'pileup'].filter(has).join('+') || 'first', quality: arg('quality', ''), hits: [], unstuck: [] }
+const record = { mode: ['mess', 'bail', 'replay', 'jam', 'pileup', 'drive'].filter(has).join('+') || 'first', quality: arg('quality', ''), hits: [], unstuck: [] }
 const save = async () => {
   // (The reload in North Beach starts a new page with none: what was read before it stands.)
   const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
@@ -223,6 +227,18 @@ try {
     record.bail = { left, tumbled: tumble.length && (tumble.at(-1).t - tumble[0].t) / 1000, after, frames: frames.filter((_, i) => i % 6 === 0) }
     check(!wrong.length, wrong.join('; ') || `for 3 s after the retry the driver is at the wheel of a new car (${left.id}, then ${after.car}) with nothing of the tumble left, and the view is at most ${after.away.toFixed(1)} m from it in ${after.frames} frames`)
   }
+  if (has('drive')) {
+    await page.evaluate(() => engine.intro.jump(3985, 'chase'))
+    await road((s) => s.scene === 'hide', 90, 'hiding')
+    await wheel.act('still')
+    await page.evaluate((to) => {
+      const e = engine, car = e.alive.riding
+      e.alive.place(car, [to.x, e.ground(to.x / 10, to.z / 10) * 10 + 9, to.z], [0, Math.sin(-to.facing / 2), 0, Math.cos(to.facing / 2)])
+      e.alive.kick(car, [0, 0, 0])
+    }, AWAY)
+    await road((s) => s.state === 'escaped', 90, 'the police giving up')
+    await wheel.act(null)
+  }
   if (has('pileup')) {
     const laid = [], on = { s: 0, right: 0, d: 0, i: 1 }
     /** The struck cars on the ramp and its foot, whoever struck them: metres along the route. */
@@ -306,18 +322,19 @@ try {
   const retries = list.filter((k) => k === 'retry').length
   check(retries <= (has('pileup') ? 4 : has('mess') || has('bail') ? 3 : 2), `${retries} retries on the way to the escape`)
   // (Who answers nothing is never told of the boost: the chase goes on without it.)
-  if (!has('pileup')) for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
+  const whole = !has('pileup') && !has('drive')
+  if (whole) for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
   const gates = new Set(seen.filter((e) => e.kind === 'gate').map((e) => e.note))
-  if (!has('pileup')) check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
+  if (whole) check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
   const from = list.lastIndexOf('retry') + 1, shoved = wheel.log.filter((l) => l.touch).map((l) => [l.t / 1000, l.t / 1000])
   // After a retry, from the moment the car was the player's again.
   const played = from ? [{ ...seen[from - 1], kind: 'handover' }, ...seen.slice(from)] : seen
   const waited = longestWait(played.map((e) => ({ ...e, t: e.wall / 1000 })), shoved)
   record.wait = waited
-  check(waited.wait <= WAIT_S, `${waited.wait.toFixed(1)} s at most with nothing to decide${from ? ' since the retry' : ''}`)
+  if (!has('drive')) check(waited.wait <= WAIT_S, `${waited.wait.toFixed(1)} s at most with nothing to decide${from ? ' since the retry' : ''}`)
   const town = wheel.log.filter((l) => l.near !== undefined && ['boost', 'hide'].includes(l.scene)), share = town.filter((l) => l.near > 0).length / Math.max(1, town.length)
   // (The car put down at the alley's corner never drove Fremont, where most of the traffic is.)
-  if (!has('jam')) check(share > 0.25, `the streets had traffic on them: a car that is not the police's in the way ahead in ${Math.round(share * 100)}% of the looks`)
+  if (!has('jam') && !has('drive')) check(share > 0.25, `the streets had traffic on them: a car that is not the police's in the way ahead in ${Math.round(share * 100)}% of the looks`)
   if (!has('chase')) {
     const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's")
     check(there.stars === 0, 'no second pursuit on the way')
