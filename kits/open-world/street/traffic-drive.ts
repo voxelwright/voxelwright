@@ -16,6 +16,7 @@ import {
   BRAKE,
   CURVE,
   GATHER,
+  LINE_CLEAR,
   RACE_GRIDLOCK_S,
   RACE_MARSHAL_WAIT_S,
   TRAFFIC_RETIRE,
@@ -52,8 +53,6 @@ import { type TrafficShared } from './traffic-state.ts'
 
 /** Cells ahead that a car looks for the next crossing, over as many pieces of road as that takes. */
 const APPROACH = 400
-/** Cells between a stopped car's nose and the lanes that cross in front of it, on top of the gap it leaves by itself. */
-const LINE_CLEAR = 4
 /** A vehicle this long does not enter a crossing it cannot leave. Cars do: held back, they starve the short blocks behind them. */
 const LONG_VEHICLE = 80
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */

@@ -1,5 +1,6 @@
 // The opening owns the start only for a new solo game or an explicit replay.
 // A visit from an older build without an intro record is a returning player too.
+import type { HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { replayIntro } from '../../../../../engine/page/remember.ts'
 import type { IntroRecord, Save } from '../../../../../engine/page/save.ts'
@@ -26,6 +27,11 @@ export async function waitForOpeningCar(alive: Pick<Living, 'heroStatus' | 'piec
   }
   return false
 }
+
+/** Whether a model's full mesh is on the GPU, or has failed and is not worth a wait. Until then its car is drawn as
+ * the plain body it collides with. */
+export const modelSettled = (street: Pick<HuskStreetPass, 'hasFullPackReady' | 'packError'> | null, id: string) =>
+  !street || Boolean(street.packError?.(id)) || Boolean(street.hasFullPackReady?.(id, true))
 
 export function startOpening(query: URLSearchParams, saved: IntroRecord | null | undefined, returning: boolean, publicGame: boolean): boolean {
   if (query.get('delivery') === '1' || query.has('shared') || query.has('realm') || query.has('join') || query.has('lobbies') || query.has('scenario')) return false

@@ -713,6 +713,11 @@ export interface Street {
   }
   inTrack(x: number, z: number, half?: number): boolean
   roads(x: number, z: number, r: number, probes?: number): RoadView[]
+  /**
+   * The signal heads drawn now whose roads end within `r`: where each road ends, the way it runs there, what its head shows, and
+   * how far before that end (`line`, cells) the street's own cars keep their bumper, clear of the lanes that cross.
+   */
+  signalsShown(x: number, z: number, r: number): { x: number; z: number; dx: number; dz: number; shown: string; line: number }[]
   readonly roadAsk: { readonly scanned: number; readonly probed: number; readonly unknown: number }
   carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number; emergency?: EmergencyKind } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]
@@ -737,6 +742,11 @@ export interface Street {
   racerGrid(at: readonly [number, number], heading: number, n: number): { slots: GridSlot[]; against: boolean } | null
   holdGrid(grid: { slots: readonly GridSlot[]; against: boolean; ahead: number } | null): readonly string[]
   holdLine(line: ArrayLike<number> | null, layers?: ArrayLike<number>): readonly string[]
+  /**
+   * The street as it was, for a mission's beat that starts again: every struck car goes (never the one being driven), and
+   * with a line so does the traffic standing on its roads. In sight or not, so only at a cut. Returns how many went.
+   */
+  restage(line: ArrayLike<number> | null, layers?: ArrayLike<number>): number
   raceTraffic(race: { line: ArrayLike<number> | null; density: number } | null): readonly string[]
   pace(carId: number, cellsPerSecond: number | null): boolean
   setSiren(carId: number, active: boolean): boolean

@@ -135,6 +135,8 @@ export interface LivingShared {
   /** The car the player got out of as it went, and how long it has stood still since (the solver's seconds). */
   left: Thing | null
   leftStill: number
+  /** Answers of the solver that moved time (`Thing.toldAt`). */
+  advanced: number
   near: Thing | null
   room: number
   was: number[] | null

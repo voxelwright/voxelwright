@@ -53,6 +53,7 @@ interface MutableOverlayFrameInput {
   physSun: readonly [number, number, number]
   skyLutActive: boolean
   giActive: boolean
+  dynShadowRan: boolean
   skyExposure: number
   aerialStrength: number
   shownDirect: number
@@ -205,6 +206,7 @@ export function createFrameScratch(clock: FrameTimestampClock | null, rawSun: Ov
     physSun: rawSun,
     skyLutActive: false,
     giActive: true,
+    dynShadowRan: false,
     skyExposure: 1,
     aerialStrength: 0,
     shownDirect: 1,

@@ -816,6 +816,19 @@ test('a jam needs sustained blocked input and leaves time to use the prompt', ()
   for (let i = 0; i < 60; i++) equal(jam.tick(0.1, 1, 15 + i * 4, 0, 0, true, false), false)
 })
 
+test('a driver rocking a jammed car forward and back is offered Unstuck, and keeps the offer (#1972)', () => {
+  // The opening, played by keyboard: 1.4 s of W, 1.4 s of S, the pedal through nothing for a tenth of a second between.
+  const jam = stuckDetector(), seen = []
+  for (let i = 0; i < 1200; i++) seen.push(jam.tick(0.05, 1, i % 60 < 30 ? 0 : 1, 0, 0, i % 30 >= 2, false))
+  ok(seen.findIndex(Boolean) * 0.05 <= 3.5, `first offered after ${(seen.findIndex(Boolean) * 0.05).toFixed(1)} s`)
+  ok(seen.slice(70).every(Boolean), 'and it stays while the car is still held')
+  // Letting go for longer is giving up: the next push starts again.
+  const rest = stuckDetector()
+  for (let i = 0; i < 40; i++) rest.tick(0.05, 1, 0, 0, 0, true, false)
+  for (let i = 0; i < 20; i++) rest.tick(0.05, 1, 0, 0, 0, false, false)
+  for (let i = 0; i < 40; i++) equal(rest.tick(0.05, 1, 0, 0, 0, true, false), false)
+})
+
 test('geometry overlap can show Unstuck without input and vehicle swaps clear the prompt', () => {
   const jam = stuckDetector()
   equal(jam.tick(0.5, 1, 1, 2, 0, false, true), false)

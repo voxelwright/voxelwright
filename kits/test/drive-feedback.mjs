@@ -250,6 +250,12 @@ console.log('Nothing of before is heard after:')
   set.alive.place(set.thing, [1800, PAD_Y + 10, 4000], [0, 0, 0, 1])
   const put = set.frame(0)
   check(slip(set.rows.at(-1)) > 0.6 && slip(put) === 0 && Math.max(...put.marks) === 0, 'put down elsewhere, it is silent too')
+  // A retry puts the car down elsewhere, facing another way.
+  const off = (f, yaw) => Math.abs(Math.atan2(Math.sin(f.yaw - yaw), Math.cos(f.yaw - yaw))), quarter = [0, Math.SQRT1_2, 0, Math.SQRT1_2]
+  const ride = await play(saloon, { approach: 90, script: [[40, ['KeyW']]] }), turned = ride.rows.at(-1).yaw - Math.PI / 2
+  ride.alive.place(ride.thing, [1800, PAD_Y + 10, 2500], quarter)
+  const cut = ride.frame(0)
+  check(off(ride.rows.at(-1), turned) > 1.5 && off(cut, turned) < 0.1, `put down far off facing another way, the view is behind it in the first frame (${(off(cut, turned) * 57.3).toFixed(0)} degrees off)`)
 }
 {
   // The wheels' words, by hand: one wheel, then the next answer before any frame, then frames with no answer.

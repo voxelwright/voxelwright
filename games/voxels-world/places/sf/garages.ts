@@ -646,11 +646,11 @@ export function mechanicAt(bay: Bay, car: readonly number[], front: readonly num
 export interface ServiceNeeds<T> {
   /** The car the player drives, or null. */
   riding(): T | null
-  /** Where a car is (cells), the way its nose points, and how fast it goes (metres a second); null once it is gone. */
-  where(car: T): { at: readonly number[]; front: readonly number[]; speed: number } | null
+  /** Where a car is (cells), the way its nose points, and how fast it goes (metres a second); null once it is gone. `solver`: where its body last was, not where it is drawn. */
+  where(car: T, source?: 'solver'): { at: readonly number[]; front: readonly number[]; speed: number } | null
   /** Only this car, at the delivery bay, may begin work during a bound delivery. */
   deliveryCar?(): T | null
-  /** A story delivery takes over at the same stop line, before a repair starts. */
+  /** A story delivery takes over as the car comes in, at any speed, before a repair starts. It stops the car itself. */
   received?(): void
   /** The bays there are now. */
   bays(): readonly Bay[]
@@ -736,12 +736,16 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
       const r = n.riding()
       if (phase === 'idle') {
         if (!r) return
-        const w = n.where(r)
-        if (!w || w.speed > 3) return
+        const target = n.deliveryCar?.(), taken = !!target && !!n.received
+        // At speed the car is drawn ahead of its body, through a wall its body is about to hit.
+        const w = taken ? n.where(r, 'solver') : n.where(r)
+        if (!w) return
+        // Whoever takes the car over sets it down itself, so it is theirs as it comes in. At 3 m/s a player who drove in at
+        // 6.5 (2026-12-19) was only noticed once the tool chests had stopped them.
+        if (w.speed > 3 && !taken) return
         const b = n.bays().find((b) => inBay(b, w.at))
-        const target = n.deliveryCar?.()
         if (!b || (target && (target !== r || b.site.id !== DELIVERY_GARAGE))) return
-        if (target && n.received) { n.received(); return }
+        if (taken) { n.received!(); return }
         bay = b; car = r; mended = false; fresh = false; busy = false; out = false
         wore = picked = n.paint(r)
         n.hold(true)

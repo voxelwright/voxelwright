@@ -23,7 +23,7 @@ export interface Dare {
 }
 
 export interface StreetWorld extends StreetSite {
-  alive: Pick<Living, 'riding' | 'where' | 'tune'>
+  alive: Pick<Living, 'riding' | 'where' | 'tune' | 'asleep'>
   stunts: StuntEngine
   available(ejected?: boolean): boolean
   wanted(): boolean
@@ -233,7 +233,7 @@ export function freeRoam(world: StreetWorld, hud: RoamHud, book = spotRecords())
       return
     }
     if (dare.phase === 'settling') {
-      if (settled?.(car.state, at)) phase('ready')
+      if (settled?.(car.state, alive.where(car, 'solver')?.at, alive.asleep(car))) phase('ready')
       else if (age > 3) finish('Try lining up again')
       return
     }

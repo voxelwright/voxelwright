@@ -31,7 +31,7 @@ function rig(spot, prefs = memory()) {
     return [p.x * 10, y, p.z * 10]
   }
   let pos = at(0)
-  const alive = { riding: car, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }), tune: { crashFeel: 1 } }
+  const alive = { riding: car, asleep: () => !!state.asleep, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }), tune: { crashFeel: 1 } }
   const roam = freeRoam({
     land, alive, stunts, ready: () => state.ready, lay: e => state.edits.push(e), retained: n => !!state.edits[n - 1],
     available: (broken = false) => (alive.riding || broken) && state.allowed, wanted: () => state.wanted,
@@ -376,6 +376,20 @@ test('a late post strike gives no boost while settling or after cancelling the p
   assert.deepEqual(h.state.awards, [])
   h.contact([strike])
   assert.equal(h.state.awards.length, 1, 'a new hit still counts')
+})
+
+test('a car that has gone to sleep on the line is ready, one whose solver has stopped is not', async () => {
+  for (const asleep of [true, false]) {
+    const h = rig(plaza)
+    h.through(2, 32)
+    await h.roam.retry()
+    h.drive(34)
+    h.drive(0) // on its way when the car was put there
+    h.drive(0) // the one report in place that a slow page saw
+    h.state.asleep = asleep
+    for (let i = 0; i < 5; i++) h.roam.frame(0.1, false)
+    assert.equal(h.roam.current.phase, asleep ? 'ready' : 'settling')
+  }
 })
 
 test('an invitation can expire, an explicit line-up can wait for the driver', async () => {

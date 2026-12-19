@@ -1050,7 +1050,11 @@ pub fn kind_at(cb: &ColumnBridges, ground_g: i32, mid: i32, size: i32) -> Kind {
     for i in 0..cb.deck_n as usize {
         let Some(d) = cb.decks[i] else { continue };
         let top_solid = d.top_solid(ground_g);
-        if mid < d.soffit || mid > top_solid {
+        // A coarse cell is what its middle is, and a deck is thinner than one: between two middles the road was not there
+        // at all, and a car ahead of the finer boxes drove over open water (#1972). One cell always holds it, the one
+        // whose top is nearest the road's. Past 3.2 m it would shut the street beneath.
+        let low = if size > 4 && size <= 32 { d.soffit.min(d.top_g - size + 1) } else { d.soffit };
+        if mid < low || mid > top_solid {
             continue;
         }
         // Flush abutment ramp-in: only fill above ground (never overwrite ground below)
@@ -1460,6 +1464,20 @@ mod tests {
         assert_eq!(br.deck_y_for_layer(150, 200, 0), i32::MIN, "ground road does not snap up to layer>=1 bridges");
         assert_eq!(br.deck_y_for_layer(150, 200, 1), 161, "layer 1 hits lower deck");
         assert_eq!(br.deck_y_for_layer(150, 200, 2), 241, "layer 2 hits upper deck");
+    }
+
+    #[test]
+    fn a_coarse_cell_always_holds_the_road() {
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (2 << 6) | (3 << 9);
+        for (size, top) in [8, 16, 32].into_iter().flat_map(|s| (0..32).map(move |t| (s, 100 + t))) {
+            let bin = make_test_bin(&[(f, 12, &[(0, 200, top * 4, 60, 60, 0), (600, 200, top * 4, 60, 60, 0)])], &[]);
+            let cb = Bridges::parse(&bin).expect("valid BRDG bytes").eval_point(150.5, 200.5, size);
+            let road = cb.decks[0].expect("a deck").top_g;
+            let held: Vec<i32> = (0..=160 / size).map(|i| i * size).filter(|y| kind_at(&cb, 0, y + size / 2, size) != 0).collect();
+            assert!(!held.is_empty(), "no road in cells of {size} at height {road}");
+            assert!((held.last().unwrap() + size - 1 - road).abs() <= size / 2, "cells of {size} draw the road at {road} from {held:?}");
+            assert!(held[0] >= road - (size * 3 / 2).max(12 + size / 2), "cells of {size} shut the street under a road at {road}: {held:?}");
+        }
     }
 
     #[test]

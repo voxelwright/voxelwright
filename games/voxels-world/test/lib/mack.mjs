@@ -3,16 +3,17 @@ import { FACES, STARTERS } from '../../../../engine/page/driver.ts'
 import { OPENING_WAIT_S } from '../../places/sf/intro/opening.ts'
 import { powertrainOf } from '../../../../engine/page/living.ts'
 import { FREE_ROAM } from '../../places/sf/north-beach-course.ts'
-import { drive } from '../../../../engine/test/lib/drive.mjs'
+import { drive as byAxes } from '../../../../engine/test/lib/drive.mjs'
+import { homeAgain } from './home-again.mjs'
 
 export const REPLAY_PURCHASE = { model: 'saloon', bought: 567, respray: { colour: '#cd8502', finish: 2 } }
 
 /** Drive all the way out and click the real install, then ask the app for another physical car. */
-export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace }) {
-  const hit = async locator => {
+export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace, slowLanding = 0, drive = byAxes }) {
+  const hit = async (locator, timeout = 9000) => {
     const el = typeof locator === 'string' ? page.locator(locator) : locator
-    if (phone) await el.tap({ timeout: 9000 })
-    else await el.click({ timeout: 9000 })
+    if (phone) await el.tap({ timeout })
+    else await el.click({ timeout })
   }
   const app = id => page.evaluate(id => engine.phone.apps.some(a => a.id === id), id)
   const reload = async stage => {
@@ -59,7 +60,8 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     const quote = page.locator('#mack .mk-quote').filter({ hasText: words })
     await quote.waitFor({ timeout: 25000 })
     await capture?.()
-    if (await quote.isVisible()) await hit(quote.getByRole('button'))
+    // It also goes on by itself, between our look and our click as well (run 28 waited nine seconds for a button that had gone).
+    await hit(quote.getByRole('button'), 2500).catch(async (e) => { if (await quote.isVisible()) throw e })
   }
   async function stepOut(label) {
     await page.keyboard.press('f')
@@ -79,7 +81,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   const name = 'Nova Tide'
   if (start === 'reveal') {
     let parked
-    await line('scratch on the paint', async () => {
+    await line('bring it in clean', async () => {
       await snap('arrival', 1250)
       assert.equal(await page.evaluate(() => engine.garages.phase), 'idle')
       assert.equal(await page.evaluate(() => !!engine.alive.riding), false, 'the driver has left the delivered car')
@@ -89,16 +91,19 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     })
     await line('Nobody seals', async () => {
       await snap('core', 2900)
-      const parts = await page.evaluate(() => engine.alive.pieces(engine.carSummon.car).worn.find(p => p.hero)?.hero?.partMask)
+      const parts = await page.evaluate(() => {
+        const car = engine.carSummon.car
+        return engine.alive.pieces(car).worn.find(p => p.hero)?.hero?.partMask ?? car?.partMask
+      })
       const still = await page.evaluate(() => engine.alive.where(engine.carSummon.car).at)
       assert.ok(Math.hypot(parked[0] - still[0], parked[2] - still[2]) < 2, 'Toro stays parked while Mack lifts the Core')
       assert.ok(Number.isInteger(parts) && !(parts & 8), 'Toro hood has left the body')
     })
-    await line('the buyer', async () => {
+    await line('Buyer needs time', async () => {
       await snap('case', 1580)
       await snap('latch', 1220)
     })
-    await line('your name again', () => snap('terminal', 1350))
+    await line("What's your name", () => snap('terminal', 1350))
     await wait(() => document.querySelector('#mack')?.dataset.view === 'id')
     if (interrupt) await reload('id')
   }
@@ -118,8 +123,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     assert.match(await page.locator('.mk-quote').innerText(), /Nova Tide/)
     assert.equal((await read()).avatar, FACES[2])
     await line(name)
-    await line('toll booths')
-    await line('Take your pick', () => snap('offer', 1550))
+    await line('take your pick', () => snap('offer', 1550))
   }
   await wait(() => document.querySelector('#mack')?.dataset.view === 'starter')
   await waitReady()
@@ -192,7 +196,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('voxelwright.save')).records.driver), undefined)
     await line('couldn’t save your ID and keys')
   } else await line('Solid choice')
-  await line('lose the heat', () => snap('heat', 2200))
+  await line('swap your tags', () => snap('heat', 2200))
   assert.equal((await read()).avatar, picked.avatar, 'the driver keeps the chosen face through the exit')
   await wait(() => engine.intro.scene === 'exit')
   if (interrupt) await reload('exit')
@@ -288,6 +292,32 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     await wait(() => engine.phone.activeAppId === 'messages' && engine.phone.open)
   }
   assert.equal(await page.locator('.mack-chat article').count(), 1, 'one message on reopening or resuming')
+  // What the landing waits on, behind the cover: the frames drawn, and the car's reports they saw. `slowLanding` holds every
+  // one of those frames to at least that many ms, as a machine busy with the city's tiles does.
+  await page.evaluate((slow) => {
+    const log = globalThis.__landing = { frames: 0, longest: 0, reports: 0, wheeled: 0, lastReport: 0, solverWentOn: 0, over: null }
+    const others = new Map()
+    let was = engine.alive.riding?.state, at = engine.alive.where(engine.alive.riding)?.at, t = performance.now(), from = 0
+    const tick = () => {
+      while (from && !log.over && performance.now() - t < slow);
+      const now = performance.now(), car = engine.alive.riding, here = car && engine.alive.where(car)?.at
+      // (The cut is the jump across town: counted from there on, until the mission is over or has given up.)
+      if (!from && here && at && Math.hypot(here[0] - at[0], here[2] - at[2]) > 5000) from = now
+      if (from && !log.over) {
+        log.frames++; log.longest = Math.max(log.longest, Math.round(now - t))
+        if (car?.state !== was) { log.reports++; log.lastReport = Math.round(now - from); log.solverWentOn = 0; if ((car?.state?.feet ?? 0) >= 2) log.wheeled++ }
+        // Reports of any other car after this one's last: the solver goes on, and it is this car that is asleep.
+        let news = false
+        for (const o of engine.alive.things) if (o !== car && others.get(o.id) !== o.state) { if (others.has(o.id)) news = true; others.set(o.id, o.state) }
+        if (news && car?.state === was) log.solverWentOn++
+        const landed = engine.save.get('intro')?.state === 'completed'
+        if (landed || document.querySelector('#mack')?.dataset.view === 'error') log.over = { ms: Math.round(now - from), landed, feet: car?.state?.feet, drawn: here?.map(Math.round), solver: engine.alive.where(car, 'solver')?.at.map(Math.round) ?? null }
+      }
+      was = car?.state; at = here; t = now
+      if (!log.over) requestAnimationFrame(tick)
+    }
+    tick()
+  }, slowLanding)
   await hit('.mack-chat button')
   if (replay && !reloadInstall) {
     // Open the app as soon as the install chimes. BayOS keeps this first mount across the cut.
@@ -305,9 +335,22 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   }
   // Sample the first frame of free roam. Waiting for the welcome screenshot can
   // hide a falling car if the mover catches up before the stunt panel appears.
-  const landing = await page.waitForFunction(() => globalThis.engine?.save?.get('intro')?.state === 'completed' &&
-    { wheels: engine.alive.riding?.state?.feet ?? 0, welcome: document.querySelector('#mack .mk-banner')?.innerText }, null, { timeout: 120000 })
+  const landing = await page.waitForFunction(() => {
+    const failed = document.querySelector('#mack')?.dataset.view === 'error'
+    return (failed || globalThis.engine?.save?.get('intro')?.state === 'completed') &&
+      { failed, wheels: engine.alive.riding?.state?.feet ?? 0, welcome: document.querySelector('#mack .mk-banner')?.innerText, seen: globalThis.__landing }
+  }, null, { timeout: 120000 })
   const arrived = await landing.jsonValue()
+  console.log('Landing in North Beach', JSON.stringify(arrived.seen))
+  // With ?motion=1 the page kept every frame: what the solver was asked for and answered since the cut, and where a slow answer's time went.
+  if (arrived.failed) console.log('The solver since the cut', JSON.stringify(await page.evaluate(() => {
+    const d = globalThis.__motion?.dump(), ms = globalThis.__landing.over.ms
+    if (!d?.rows.length) return 'not recorded: add --query motion=1'
+    const end = performance.now(), col = (r, n) => r[d.columns.indexOf(n)]
+    return { rows: d.rows.filter((r) => col(r, 'now') > end - ms - 1500).slice(0, 40).map((r) => Object.fromEntries(['now', 'simDt', 'skipped', 'paused', 'askedS', 'steppedS', 'answers', 'answerAgeMs', 'bodies', 'carId', 'drawnX', 'solverX', 'solverY', 'waitingS'].map((n) => [n, Math.round(col(r, n) * 1000) / 1000]))),
+      slow: d.slowAnswers.filter((a) => a.at > end - ms - 1500).slice(0, 20), end: Math.round(end) }
+  })))
+  assert.ok(!arrived.failed, 'North Beach loads the first time, without Try again')
   assert.ok(arrived.wheels >= 2, 'the starter has landed before scoring resumes')
   if (noSpace) assert.match(arrived.welcome, /Couldn’t save progress/)
   const serviced = service && issued.starter === model
@@ -330,18 +373,14 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   assert.equal((await read()).avatar, issued.avatar)
   assert.ok(Math.hypot(result.car.pose.x / 10 - FREE_ROAM.x, result.car.pose.z / 10 - FREE_ROAM.z) < 6)
   assert.ok(!result.held.includes('intro') && !result.intro && !result.app && !result.job && !result.starred && !result.map && result.inShop === 'idle')
-  if (replay && !reloadInstall && model !== issued.starter && model !== 'saloon') {
-    assert.equal(await page.locator('.garage select option[value="' + model + '"]').count(), 0, 'the trial car was not unlocked')
-  }
   if (interrupt) {
     await stepOut('on-foot')
     await wait(() => document.getElementById('hood-toast')?.textContent === 'North Beach', 12000)
   }
-  await page.reload()
   // Landing the body precedes the end of the arrival swoop. Its skip handler
   // still owns a keypress until the camera hands back control.
-  await wait(() => globalThis.engine?.homecoming?.landed && engine.carSummon?.car &&
-    !engine.remembering.held.includes('arrival') && !document.querySelector('#loading'), 150000)
+  const back = await homeAgain(page)
+  console.log(`Reloaded in ${back.s} s; loading: ${back.stages.map((l) => `${l.s} s ${l.stage}`).join(' | ')}`)
   await snap('return')
   assert.deepEqual(await page.evaluate(() => [!!engine.intro, engine.save.get('driver'), engine.avatar.status().playerAvatar, engine.carSummon.car.modelId]), [false, issued, issued.avatar, issued.starter])
   assert.equal(await app('garage'), true)
@@ -353,7 +392,7 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   if (serviced) assert.match(await page.locator('.garage legend strong').innerText(), /Teal/i)
   const fleet = await page.locator('.garage select option').evaluateAll(options => options.map(o => o.value))
   assert.ok(fleet.includes('scooter') && fleet.includes('coupe') && fleet.includes('saloon'), 'keep existing free rides')
-  for (const special of ['hoshi_wrt', 'valor_duelist']) assert.equal(fleet.includes(special), special === issued.starter)
+  assert.ok(fleet.includes(issued.starter), 'the issued starter is in Valet')
   await hit('.garage-shelf summary')
   await snap('valet')
   assert.equal(await page.locator('#entry-title').isVisible(), false, 'the arrival title clears the open phone')

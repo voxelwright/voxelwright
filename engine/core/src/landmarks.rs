@@ -282,6 +282,59 @@ impl LandmarkVolume {
     }
 }
 
+/// Where each layer of a volume's bricks starts and ends in `bricks` (sorted by height first), as far as it was asked.
+#[derive(Default)]
+pub struct Layers(Vec<(i32, usize, usize)>);
+
+impl Layers {
+    fn of(&mut self, bricks: &[LandmarkBrick], by: i32) -> (usize, usize) {
+        if let Some(&(_, from, to)) = self.0.iter().find(|l| l.0 == by) {
+            return (from, to);
+        }
+        let layer = |b: &LandmarkBrick| (b.key >> 40) as i64 - COORD_BIAS;
+        let from = bricks.partition_point(|b| layer(b) < i64::from(by));
+        let to = from + bricks[from..].partition_point(|b| layer(b) == i64::from(by));
+        self.0.push((by, from, to));
+        (from, to)
+    }
+}
+
+/// One column of a volume, asked at heights one after another: the brick is looked up again only when the height leaves it.
+struct BrickColumn<'a> {
+    vol: &'a LandmarkVolume,
+    layers: &'a mut Layers,
+    inv: f32,
+    vu: i32,
+    vw: i32,
+    by: i32,
+    brick: Option<LandmarkBrick>,
+}
+
+impl<'a> BrickColumn<'a> {
+    fn new(vol: &'a LandmarkVolume, layers: &'a mut Layers, u: f32, w: f32) -> Self {
+        let inv = 10.0 / f32::from(vol.step_dm.max(1));
+        Self { vol, layers, inv, vu: (u * inv).floor() as i32, vw: (w * inv).floor() as i32, by: i32::MIN, brick: None }
+    }
+
+    /// The same answer as `LandmarkVolume::sample_metres`.
+    #[inline]
+    fn at(&mut self, y: f32) -> Kind {
+        let vy = (y * self.inv).floor() as i32;
+        let by = vy.div_euclid(4);
+        if by != self.by {
+            self.by = by;
+            let (from, to) = self.layers.of(&self.vol.bricks, by);
+            self.brick = pack_brick_key(self.vu.div_euclid(4), by, self.vw.div_euclid(4)).and_then(|key| {
+                let layer = &self.vol.bricks[from..to];
+                layer.binary_search_by_key(&key, |b| b.key).ok().map(|i| layer[i])
+            });
+        }
+        self.brick.map_or(0, |b| {
+            b.sample(&self.vol.pool, self.vu.rem_euclid(4) as usize, vy.rem_euclid(4) as usize, self.vw.rem_euclid(4) as usize)
+        })
+    }
+}
+
 /// 2D ownership overlay cell supporting solid footprint, `y >= a`, and `y <= a || y >= b` bridge arches.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct OwnsCell {
@@ -381,7 +434,13 @@ impl DeckStrip {
             -2 => layer >= 2 || (layer == 0 && u < self.layer0_u_max),
             target => layer == target || (layer == 0 && u < self.layer0_u_max),
         };
-        if !layer_ok || self.du <= 0.0 || self.knots.len() < 2 {
+        if layer_ok { self.height(u, w) } else { None }
+    }
+
+    /// The deck's height there, whichever road asks.
+    #[inline]
+    pub fn height(&self, u: f32, w: f32) -> Option<f32> {
+        if self.du <= 0.0 || self.knots.len() < 2 {
             return None;
         }
         let f = (u - self.u0) / self.du;
@@ -525,6 +584,26 @@ impl LandmarkPack {
             .or_else(|| self.volume_for_step_mode(step_dm, true))
     }
 
+    /// The decks over a place, for cells coarser than 0.4 m: a coarse volume is sampled at its cells' middles, a deck is
+    /// thinner than one, and a car ahead of the finer boxes drove over open water (#1972). `bridges::kind_at` has the
+    /// same rule for the surveyed bridges.
+    #[inline]
+    fn coarse_roads(&self, u: f32, w: f32, step_dm: u16) -> [Option<f32>; MAX_DECK_STRIPS] {
+        std::array::from_fn(|i| if step_dm > 4 { self.decks.get(i).and_then(|d| d.height(u, w)) } else { None })
+    }
+
+    /// The road in the coarse cell whose middle is at `up`: one cell holds each deck, the one whose top is nearest it.
+    /// It has the road's own kind, from the finest volume.
+    #[inline]
+    fn coarse_road(&self, roads: &[Option<f32>; MAX_DECK_STRIPS], u: f32, up: f32, w: f32, s_m: f32) -> Kind {
+        // In whole 10 cm, where the middle of so coarse a cell always is: rounding must not leave a road between two cells.
+        let dm = |y: f32| (y * 10.0 + 0.01).floor() as i32;
+        let (mid, size) = (dm(up), dm(s_m));
+        let Some(road) = roads.iter().flatten().find(|&&y| (0..size).contains(&(dm(y) - mid))) else { return 0 };
+        let fine = self.volume_for_step_mode(1, false);
+        (0..6).map(|i| road + 0.15 - i as f32 * 0.1).find_map(|y| fine.map(|v| v.sample_metres(u, y, w)).filter(|&k| k != 0)).unwrap_or(crate::kinds::kind(crate::kinds::ASPHALT, crate::kinds::grey(10)))
+    }
+
     #[inline]
     pub fn kind_at_world(&self, u: f32, up: f32, over_g: f32, w: f32, s_m: f32) -> Kind {
         let step_dm = ((s_m * 10.0).round() as u16).max(1);
@@ -537,10 +616,53 @@ impl LandmarkPack {
             }
         }
         let y = if self.flags & FLAG_OVER_GROUND_Y != 0 { over_g } else { up };
-        let Some(vol) = self.volume_for_step_mode(step_dm, false) else {
-            return 0;
+        match self.volume_for_step_mode(step_dm, false).map_or(0, |v| v.sample_metres(u, y, w)) {
+            0 => self.coarse_road(&self.coarse_roads(u, w, step_dm), u, up, w, s_m),
+            k => k,
+        }
+    }
+
+    /// `kind_at_world` and `owns_world` for a column's cells, bottom up: `at(i)` is cell `i`'s middle over the foot and over
+    /// the ground. Writes the kind of each cell `made` has as air, and answers a bit for each whose air the pack owns.
+    /// The volumes are picked once and a brick is found once for the cells in it; `layers` keeps where each layer of
+    /// bricks is from column to column.
+    fn column_at_world(&self, layers: &mut [Layers; 2], u: f32, w: f32, s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+        let step_dm = ((s_m * 10.0).round() as u16).max(1);
+        let [og_layers, foot_layers] = layers;
+        let mut over = self.volume_for_step_mode(step_dm, true).map(|v| BrickColumn::new(v, og_layers, u, w));
+        let mut foot = self.volume_for_step_mode(step_dm, false).map(|v| BrickColumn::new(v, foot_layers, u, w));
+        let by_ground = self.flags & FLAG_OVER_GROUND_Y != 0;
+        let owns_over = self.flags & FLAG_OWNS_OVER_GROUND != 0;
+        let cell = if self.flags & FLAG_OWNS_ALL != 0 {
+            Some(OwnsCell { mode: OWNS_ALL, a_dm: 0, b_dm: 0 })
+        } else {
+            self.owns_grid.as_ref().and_then(|g| g.sample_metres(u, w)).map(OwnsCell::unpack)
         };
-        vol.sample_metres(u, y, w)
+        let roads = self.coarse_roads(u, w, step_dm);
+        let mut owned = 0u64;
+        for i in cells {
+            if made[i] != 0 {
+                continue;
+            }
+            let (up, over_g) = at(i);
+            let y = if by_ground { over_g } else { up };
+            let mut k = 0;
+            if over_g > 0.0 {
+                k = over.as_mut().map_or(0, |v| v.at(over_g));
+            }
+            if k == 0 {
+                k = foot.as_mut().map_or(0, |v| v.at(y));
+            }
+            if k == 0 {
+                k = self.coarse_road(&roads, u, up, w, s_m);
+            }
+            made[i] = k;
+            let held = if owns_over { over_g >= 0.0 && cell.is_some_and(|c| c.owns_y(y)) } else { cell.is_some_and(|c| c.owns_y(up)) };
+            if k == 0 && held {
+                owned |= 1 << i;
+            }
+        }
+        owned
     }
 
     /// Encodes this landmark pack into compact little-endian `LND1` binary wire format.
@@ -1157,6 +1279,13 @@ pub fn kind_at_world(id: u32, u: f32, up: f32, over_g: f32, w: f32, s_m: f32) ->
     })
 }
 
+/// `LandmarkPack::column_at_world` of a loaded pack. A sector on the Bay Bridge took 23 ms with each of its 262,144 cells
+/// looking up the pack and searching its bricks, where one beside the bridge took 2: at 90 mph the road ahead never came,
+/// and every coarser box waited behind it (#1972).
+pub fn column_at_world(id: u32, layers: &mut [Layers; 2], (u, w): (f32, f32), s_m: f32, at: impl Fn(usize) -> (f32, f32), cells: std::ops::Range<usize>, made: &mut [Kind; 64]) -> u64 {
+    REGISTRY.with(|r| r.borrow().packs.get(&id).map_or(0, |p| p.column_at_world(layers, u, w, s_m, at, cells, made)))
+}
+
 /// Emits outside voxel faces for a block of a loaded landmark pack (for far-bake & audit tools).
 #[cfg(feature = "offline-tools")]
 pub fn faces(id: u32, step: i32, from: [i32; 3], size: [i32; 3]) -> usize {
@@ -1390,6 +1519,79 @@ mod tests {
         for step in [1, 2, 4, 8, REALM_MOST] {
             let s = step as f32 / 10.;
             assert_eq!(decoded.kind_at_world(s/2., s/2., 1., s/2., s), kind(BRICK, step as u8));
+        }
+    }
+
+    #[test]
+    fn a_column_is_what_its_cells_are_one_by_one() {
+        let brick = |seed: usize| std::array::from_fn(|i| if (i * 7 + seed) % 3 == 0 { 0 } else { kind(BRICK, (i + seed) as u8 & 31) });
+        let bricks = |n: i32| (0..n * n * n).filter(|i| i % 4 != 1).map(move |i| ([i % n - 1, i / n % n - 1, i / n / n - 1], brick(i as usize))).collect::<Vec<_>>();
+        let owns = |mode, a_dm, b_dm| OwnsCell { mode, a_dm, b_dm }.pack();
+        for flags in [0, FLAG_OWNS_ALL, FLAG_OWNS_OVER_GROUND, FLAG_OVER_GROUND_Y, FLAG_OWNS_OVER_GROUND | FLAG_OVER_GROUND_Y] {
+            let pack = LandmarkPack {
+                id: 1,
+                flags,
+                reach: [0.; 6],
+                night: [0.; 12],
+                volumes: vec![
+                    LandmarkVolume::from_bricks(1, bricks(6)),
+                    LandmarkVolume::from_bricks(4, bricks(4)),
+                    LandmarkVolume::from_bricks_with_mode(2, true, bricks(3)),
+                ],
+                owns_grid: Some(Grid2D {
+                    u0_dm: -4, w0_dm: -4, step_dm: 8, nu: 2, nw: 2,
+                    data: vec![owns(OWNS_NONE, 0, 0), owns(OWNS_ALL, 0, 0), owns(OWNS_ABOVE, 6, 0), owns(OWNS_OUTSIDE_GAP, 2, 12)],
+                }),
+                surface_grid: None, tread_grid: None, mask_grid: None,
+                decks: vec![DeckStrip { layer: -1, layer0_u_max: 0., u0: -1., du: 4., knots: vec![DeckKnot { center_w: 0.5, half_w: 1., y_m: 3.1, slope_w: 0.1 }; 2] }],
+            };
+            for size in [1, 2, 4, 8, 16] {
+                let (s_m, mut layers, mut solid) = (size as f32 * 0.1, Default::default(), 0);
+                for (cu, cw) in (-8..20).flat_map(|a| (-8..20).map(move |b| (a, b))) {
+                    let (u, w, g) = (cu as f32 * 0.1 + 0.05, cw as f32 * 0.1 + 0.05, (cu + cw) % 5);
+                    let at = |i: usize| ((i as i32 * size - 12) as f32 * 0.1 + s_m / 2., (i as i32 * size - 12 - g) as f32 * 0.1 + s_m / 2.);
+                    let mut made = [0; 64];
+                    let owned = pack.column_at_world(&mut layers, u, w, s_m, at, 0..64, &mut made);
+                    for (i, &k) in made.iter().enumerate() {
+                        let (up, over_g) = at(i);
+                        assert_eq!(k, pack.kind_at_world(u, up, over_g, w, s_m), "{flags} {size} {u} {w} {i}");
+                        assert_eq!(owned >> i & 1 != 0, k == 0 && pack.owns_world(u, up, over_g, w), "{flags} {size} {u} {w} {i}");
+                        solid += usize::from(k != 0);
+                    }
+                }
+                assert!(solid > 500);
+            }
+        }
+    }
+
+    #[test]
+    fn a_coarse_cell_always_holds_each_deck() {
+        // Two decks 0.3 m thick, as the finest volume has them, and a coarsest volume that lost both.
+        let decks = [31.3f32, 38.0];
+        let mut bricks = std::collections::BTreeMap::new();
+        for v in decks.iter().map(|y| (y * 10.).round() as i32).flat_map(|top| top - 3..top) {
+            for side in 0..16 {
+                let cells = bricks.entry([side % 4, v.div_euclid(4), side / 4]).or_insert([0; 64]);
+                cells[16 * v.rem_euclid(4) as usize..][..16].fill(kind(GLASS, 3));
+            }
+        }
+        let strip = |y_m| DeckStrip { layer: -1, layer0_u_max: 0., u0: 0., du: 10., knots: vec![DeckKnot { center_w: 0.8, half_w: 0.8, y_m, slope_w: 0. }; 2] };
+        let pack = LandmarkPack {
+            id: 1, flags: FLAG_OWNS_ALL, reach: [0.; 6], night: [0.; 12],
+            volumes: vec![LandmarkVolume::from_bricks(1, bricks), LandmarkVolume::from_bricks(8, [])],
+            owns_grid: None, surface_grid: None, tread_grid: None, mask_grid: None, decks: decks.map(strip).to_vec(),
+        };
+        for size in [8, 16] {
+            let s_m = size as f32 * 0.1;
+            for foot in 0..size {
+                let at = |i: usize| { let up = (i as i32 * size - foot) as f32 * 0.1 + s_m / 2.; (up, up) };
+                let mut made = [0; 64];
+                pack.column_at_world(&mut Default::default(), 0.8, 0.8, s_m, at, 0..64, &mut made);
+                let held: Vec<f32> = (0..64).filter(|&i| made[i] != 0).map(|i| at(i).0 + s_m / 2.).collect();
+                assert_eq!(held.len(), 2, "cells of {size}, foot {foot}: {held:?}");
+                assert!(held.iter().zip(decks).all(|(top, deck)| (top - deck).abs() <= s_m / 2. + 1e-3), "{held:?}");
+                assert!(made.iter().all(|&k| k == 0 || k == kind(GLASS, 3)), "the road keeps its own kind");
+            }
         }
     }
 

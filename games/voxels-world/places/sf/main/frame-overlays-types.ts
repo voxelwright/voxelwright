@@ -116,6 +116,8 @@ export interface OverlayFrameInput {
   readonly skyLutActive: boolean
   /** The frame draws voxel GI (the mesh car's Style C night fill follows it, #1117 round 5). */
   readonly giActive: boolean
+  /** The frame drew the sun's shadows of moving things (dynamic-shadows.ts): the shade under them is then not thrown by the sun too. */
+  readonly dynShadowRan: boolean
   /** Decoupled diffuse sky SH / hero IBL exposure (`skyShExposure`, #1042); equals `skyExposure` by default. */
   readonly skyExposure: number
   readonly aerialStrength: number

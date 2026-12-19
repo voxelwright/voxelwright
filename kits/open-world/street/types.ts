@@ -190,6 +190,8 @@ export const BRAKE = 30
 export const CABLE_SPEED = 42
 export const CABLE_EVERY = CYCLE * 2
 export const LANE_CELLS = 33
+/** Cells between a stopped car's nose and the lanes that cross in front of it, on top of the gap it leaves by itself. */
+export const LINE_CLEAR = 4
 export const TRAM_TRACK_HALF = 16
 export const CABLE_TRACK_HALF = 15
 export const GRID_ROW = 90

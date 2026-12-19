@@ -2,6 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import { alias, checkpoint, FACES, introSession, STARTERS, starterCar, starterIds } from '../../../engine/page/driver.ts'
 import { bindOpening, startOpening, waitForOpeningCar } from '../places/sf/intro/opening.ts'
 import { buyCar, ownedCars } from '../places/sf/auto-stores.ts'
@@ -9,6 +10,8 @@ import { createWallet } from '../../../engine/page/money.ts'
 import { localHistory } from '../places/sf/north-beach.ts'
 import { replayIntro } from '../../../engine/page/remember.ts'
 import { openSave, SAVE_KEY, SAVE_VERSION } from '../../../engine/page/save.ts'
+import { setHuskStreet } from '../../../engine/page/husk-car.ts'
+import { expectedNeeds } from '../../../engine/page/husk-residency.ts'
 import { sfPackedRoster, SF_PLAYER_SKIN } from '../../../engine/page/sf-resident-roster.ts'
 
 const identity = { name: 'Nova Tide', avatar: FACES[2] }
@@ -104,6 +107,96 @@ test('the picker withholds a Factory car until the renderer replaces its collisi
   assert.ok(body.meshDrawn)
   alive.heroStatus = () => ({ status: 'failed' })
   assert.equal(await waitForOpeningCar(alive, car), false, 'fail immediately if the model could not load')
+})
+
+/** Mack's scene from his bay to the picker, with its drawing and its buttons stood in for. `load` is how far the first
+ * starter's model has come; a car made before it has is drawn as its plain body. */
+async function bayScene(t, load) {
+  const seen = { shots: [], lines: [], made: [], boxed: 0, keys: null, covered: true }
+  const nothing = () => {}
+  globalThis.mackFakes = {
+    stage: { update: shot => { if (seen.shots.at(-1) !== shot) seen.shots.push(shot) }, setPhoto: nothing, lights: nothing, destroy: nothing },
+    ui: keys => { seen.keys = keys; return { mode: 'quote', view: null, wait: nothing, id: nothing, ready: nothing, banner: nothing, error: nothing, destroy: nothing,
+      line: (text, label, action) => seen.lines.push(action), cars: () => keys.preview('hoshi_wrt') } },
+  }
+  const fakes = {
+    './bay-stage.ts': 'export const MACK = 1, MACK_SKIN = "mack", bayStage = () => globalThis.mackFakes.stage',
+    './mack-ui.ts': 'export const mackUi = keys => globalThis.mackFakes.ui(keys)',
+  }
+  const hooks = registerHooks({
+    resolve: (name, context, next) => fakes[name] && context.parentURL?.endsWith('/intro/mack.ts')
+      ? { url: 'data:text/javascript,' + encodeURIComponent(fakes[name]), shortCircuit: true } : next(name, context),
+  })
+  // Before the page is stood in for: what it imports looks for a page of its own.
+  const { mackStory } = await import('../places/sf/intro/mack.ts')
+  const had = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame }
+  globalThis.document = { hidden: false, documentElement: { classList: { toggle: nothing }, matches: () => false } }
+  globalThis.requestAnimationFrame = cb => setImmediate(cb)
+  t.after(() => { hooks.deregister(); setHuskStreet(null); delete globalThis.mackFakes; Object.assign(globalThis, had) })
+  setHuskStreet({ hasFullPackReady: id => id === 'hoshi_wrt' && load.ready, packError: () => load.error ?? null })
+  const thing = model => ({ alive: true, id: seen.made.length, modelId: model, state: {}, motor: { front: 0 }, husk: { id: model }, coarseMesh: {} })
+  const drawn = car => car.husk.id !== 'hoshi_wrt' || load.ready
+  const toro = thing('toro_furia_60')
+  const alive = {
+    race: {}, riding: null, place: nothing, mount: nothing, vanish: car => { car.alive = false },
+    heroStatus: car => ({ status: drawn(car) ? 'ready' : load.error ? 'failed' : 'loading' }), pieces: car => ({ body: { meshDrawn: drawn(car) } }),
+  }
+  const story = mackStory({
+    alive, getEars: () => null, finishLoading: () => { seen.covered = false }, core: { feet_at: () => 0 }, carKinds: new WeakMap(),
+    opening: { resumeAt: () => true }, controls: { push: () => nothing },
+    avatar: { use: async () => {}, setNpc: async () => {} }, folk: { characters: { load: async () => {} } },
+    carSummon: { remake: async ({ model }) => { const car = thing(model); seen.made.push(car); return car } },
+  }, { reserveBay: nothing, phase: 'idle', bays: [{ site: { id: 'avenue-body-shop' }, lane: 60,
+    fit: { nx: 0, nz: 1, doorX: 0, doorZ: 0, doorLocalX: 5, depthM: 9, floorYCells: 0 } }] }, { closePhone: nothing }, async () => {}, nothing, nothing)
+  const run = async seconds => {
+    for (let i = 0; i < seconds * 10; i++) {
+      story.tick(0.1)
+      await new Promise(setImmediate)
+      const car = seen.made.at(-1)
+      if (['offer', 'cars'].includes(seen.shots.at(-1)) && car?.alive && !drawn(car)) seen.boxed++
+    }
+  }
+  return { seen, story, toro, run, needs: () => { const out = new Map(); expectedNeeds(out); return out } }
+}
+const toTheName = async ({ seen, story, toro, run }) => {
+  story.begin(toro)
+  await run(30)
+  assert.equal(seen.shots.at(-1), 'id')
+  seen.keys.face(2)
+  await run(0.2)
+  seen.keys.print('Nova Tide')
+  await run(0.2)
+  assert.equal(seen.shots.at(-1), 'hash')
+}
+
+test('the camera never cuts to a starter that is still drawn as its plain body', async t => {
+  const load = { ready: false }, scene = await bayScene(t, load), { seen, run } = scene
+  await toTheName(scene)
+  assert.ok(scene.needs().has('hoshi_wrt'), 'its model is asked for while Mack talks')
+  seen.keys.next()
+  await run(3)
+  assert.equal(seen.shots.at(-1), 'hash', 'Continue waits for the car')
+  assert.equal(seen.lines.at(-1), 'Bringing it out…', 'and says so')
+  assert.equal(seen.lines.filter(line => line === 'Bringing it out…').length, 1)
+  load.ready = true
+  await run(0.5)
+  assert.equal(seen.shots.at(-1), 'offer', 'the press is remembered')
+  assert.equal(seen.boxed, 0)
+  assert.equal(scene.needs().size, 0, 'the car on the floor asks for itself')
+})
+
+test('a starter whose model never comes does not keep Mack talking', async t => {
+  for (const load of [{ ready: false }, { ready: false, error: 'not found' }]) {
+    await t.test(load.error ?? 'too slow', async t => {
+      const scene = await bayScene(t, load)
+      await toTheName(scene)
+      scene.seen.keys.next()
+      await scene.run(load.error ? 0.3 : 20)
+      assert.ok(['offer', 'cars'].includes(scene.seen.shots.at(-1)))
+      scene.story.destroy()
+      assert.equal(scene.needs().size, 0)
+    })
+  }
 })
 
 test('each confirmed starter publishes the ID, paint, one car and recovery point together', async () => {
