@@ -1861,7 +1861,24 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     if (isFleetLod2SlotName(modelName)) return false
     const m = byName.get(modelName)
     if (!m || !m.loaded) return false
-    if (allLevels) return m.loaded.levels.length > 0 && m.loaded.levels.every(l => isLevelReady(m, l.level))
+    const levels = m.loaded.levels
+    if (allLevels) {
+      if (levels.length === 0) return false
+      for (let i = 0; i < levels.length; i++) if (!isLevelReady(m, levels[i].level)) return false
+      return true
+    }
+    // Wait for L3 or finer before handing off from preloaded `fleet:*` (L2/L3) to the full pack so street cars
+    // never dip `3 -> 4 -> 3` for a frame while only L4 has uploaded (#1924). Keep an L4 fallback for synthetic packs
+    // that carry no level <= 3 so callers never hang.
+    let hasL3OrFiner = false
+    for (let i = 0; i < levels.length; i++) {
+      const l = levels[i].level
+      if (l <= 3) {
+        hasL3OrFiner = true
+        if (isLevelReady(m, l)) return true
+      }
+    }
+    if (hasL3OrFiner) return false
     for (let l = HUSK_LEVEL_COUNT - 1; l >= 0; l--) if (isLevelReady(m, l)) return true
     return false
   }
