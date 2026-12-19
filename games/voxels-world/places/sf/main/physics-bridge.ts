@@ -400,6 +400,11 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     }
   }
   const repositioned = new Set<number>()
+  // Something was put down, pushed or thrown since the last step was asked for. An answer already on its way knows nothing
+  // of it, and may say that nothing moves: with no body moving no step is asked for again, so a car put down in North Beach
+  // now and then hung where it was put (#1972).
+  let woken = false
+  const wake = (): void => { if (!far) woken = true; setBodies(Math.max(getBodies(), 1)) }
   // There is at most one outstanding solo step. It belongs to the rider
   // who submitted it, even if they leave or switch cars before the reply.
   let stepRide: Thing | null = null
@@ -421,6 +426,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
         receipt = undefined
         heard = waiting = owed = hangOwed = moverHanging = 0
         repositioned.clear()
+        woken = false
         stepRide = null
         drivingStep = leftStep = 0
         for (const done of ragdollMade.splice(0)) done(0)
@@ -1167,7 +1173,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       if ((!far || far.live) && told.dust.length) {
         emitToldDustEffects(told.dust, alive, moving, hue, debris, smoke, fell)
       }
-      setBodies(answer.bodies)
+      setBodies(woken ? Math.max(answer.bodies, 1) : answer.bodies)
       burning = answer.burning
       running = answer.flowing || answer.released
       if (told.water) {
@@ -1245,6 +1251,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const left = getAlive().left
       leftStep = rider ? drivingStep : left && !repositioned.has(left.id) ? left.id : 0
       repositioned.clear()
+      woken = false
       const take = Math.min(owed, 0.1)
       owed -= take
       tickPostedAt = performance.now()
@@ -1426,6 +1433,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     put,
     drawAhead,
     leaning,
+    wake,
     fallOn,
     blockIfShielded,
     blast,

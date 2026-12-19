@@ -10,8 +10,8 @@
 //                 put at the ramp's end and the car in the alley, so it says nothing of the chase
 //     --bay       a focused repro: Mack's and all after it, as a player who left at the reveal and came back. No chase and no
 //                 drive to the garage, so it finds faults after them and is never the proof that the route can be played
-//     --slow-landing <ms>   draws the arrival in North Beach no faster than a frame in that many ms (400: the cover stayed
-//                 up for good on 2026-12-19, on a busy machine). With --bay
+//     --slow-landing <ms>   draws the arrival in North Beach no faster than a frame in that many ms, as a busy machine does.
+//                 With --bay. The car has to land all the same
 //     --jam       a diagnosis, not a way through: puts the car where it lodged at the alley's corner as hiding begins, and
 //                 asks that the driver gets out of it with the run as it was
 //     --pileup    a focused repro, not a way through: from the ramp, struck cars shut the one lane off it in front of the

@@ -459,6 +459,74 @@ test('the real Hoshi, dropped in the real solver, has landed for a page that dra
   assert.equal(ear.asleep(thing), false, 'and that is not called sleep')
 })
 
+test('a step asked for before the car was put down cannot leave it hanging there, whichever comes first', async () => {
+  // The real bridge, the real solver and the landing rule. Only the way between the page and the worker is the test's:
+  // asks are done in order, and an answer is handed over when the test says. In the arrival that hung (2026-12-19) the
+  // last step's answer came 5 ms after the car was placed, and said that nothing moved. The others had it before.
+  const asks = [], was = { Worker: globalThis.Worker, location: globalThis.location, engine: globalThis.engine, setInterval: globalThis.setInterval }
+  // (The page's bridge lives as long as the page, and so does its timer. Left running, it would keep this process from ending.)
+  const timers = []
+  globalThis.setInterval = (...of) => { const timer = was.setInterval(...of); timers.push(timer); return timer }
+  globalThis.Worker = class { postMessage(ask) { asks.push(ask) } addEventListener() {} terminate() {} }
+  globalThis.location = new URL('http://localhost/')
+  globalThis.engine = {}
+  try {
+    const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+    const { createToldScratch } = await import('../../../engine/page/told.ts')
+    for (const order of ['after', 'before']) {
+      const lab = createLab(openCore(), WIDE_PAD), id = lab.spawn(loadCar('hoshi_wrt'), [1000, PAD_Y + 3, 4040]), at = [3000, PAD_Y, 4050]
+      for (let i = 0; i < 480; i++) lab.advance()
+      assert.equal(lab.core.bodies_count(), 0, 'parked at Mack’s, it sleeps')
+      const thing = { id, alive: true, state: { feet: 4 }, motor: { feet: [], steer: 0, upright: 0 } }, ear = createLivingHeard(hearing(thing))
+      const piece = { pos: [...lab.get(id).pos], rot: [0, 0, 0, 1] }, noop = () => {}
+      let bodies = 1, ticking = false, sent = 0
+      asks.length = 0
+      const bridge = await createMoverBridge({
+        query: location.searchParams, stageWorkbench: false, world: { stats: {}, paged: {}, edit: noop }, off: new Set(), moverBudget: { tier: 2 },
+        getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: thing, things: [thing], tune: { crashFeel: 1 }, heard: ear.heard }),
+        getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }), shots: () => ({ heard: noop }),
+        getBodies: () => bodies, setBodies: (n) => { bodies = n }, onRoadContact: noop, getTicking: () => ticking, setTicking: (on) => { ticking = on },
+        getTickSentAt: () => sent, setTickSentAt: (t) => { sent = t }, getWorldPace: () => 1, march: { rain: 0 },
+        getRewind: noop, getShadow: noop, getEars: noop, onCollision: noop, water: { landings: [] }, getFrameMs: () => 17, getScale: () => 1, post: noop,
+        getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+        staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
+        createToldScratch, readInto: (told) => told, extrapolatePose: noop, spent: { heard: 0 }, report: { notes: [] },
+      })
+      bridge.moving.set(id, piece)
+      const coming = []
+      const work = () => {
+        for (const ask of asks.splice(0)) {
+          if (ask.place) lab.core.living_place(ask.place.id, ...ask.place.at, ...ask.place.rot)
+          if (ask.tick === undefined) continue
+          const words = lab.advance(ask.tick)
+          coming.push({ words, step: true, steps: Math.round(ask.tick * 120), bodies: lab.core.bodies_count(), burning: 0, flowing: false, released: false, ms: 0, age: ask.age })
+        }
+      }
+      const hear = () => { while (coming.length) bridge.mover.onmessage({ data: coming.shift() }) }
+      bridge.fallOn(1 / 60); work()
+      assert.deepEqual(coming.map((a) => a.bodies), [0], 'the last step before the cut is on its way back, and nothing moved in it')
+      if (order === 'before') hear()
+      const settled = pickupSettled(thing.state, ...at)
+      // (As `Living.place` does.)
+      thing.toldAt = undefined
+      bridge.mover.postMessage({ place: { id, at: [at[0], at[1] + 8, at[2]], rot: [0, 0, 0, 1] } })
+      bridge.wake()
+      if (order === 'after') hear()
+      let landed = 0
+      for (let frame = 1; frame <= 600 && !landed; frame++) {
+        bridge.fallOn(1 / 60); work()
+        if (frame === 1) assert.equal(coming.length, 1, `the answer ${order} the car was put down: a step goes out for it`)
+        hear()
+        if (settled(thing.state, bridge.went.get(piece)?.toPos, ear.asleep(thing))) landed = frame
+      }
+      assert.ok(landed > 0 && landed < 120, `the answer ${order}: it lands by its own report (frame ${landed})`)
+      assert.ok(thing.state.feet >= 2 && Math.abs(bridge.went.get(piece).toPos[0] - at[0]) < 50)
+      for (let i = 0; i < 400; i++) { bridge.fallOn(1 / 60); work(); hear() }
+      assert.equal(ticking || bodies > 0, false, 'and once it sleeps no more steps are asked for')
+    }
+  } finally { timers.forEach(clearInterval); Object.assign(globalThis, was) }
+})
+
 test('a solver that stops is not a car that sleeps', () => {
   // One, two and three reports in place, and then no answer of any kind.
   for (const stops of [700, 1000, 1250]) assert.equal(drop(300, { stops }), Infinity, `the solver stops after ${stops} ms`)

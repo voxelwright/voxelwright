@@ -341,6 +341,14 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   }, null, { timeout: 120000 })
   const arrived = await landing.jsonValue()
   console.log('Landing in North Beach', JSON.stringify(arrived.seen))
+  // With ?motion=1 the page kept every frame: what the solver was asked for and answered since the cut, and where a slow answer's time went.
+  if (arrived.failed) console.log('The solver since the cut', JSON.stringify(await page.evaluate(() => {
+    const d = globalThis.__motion?.dump(), ms = globalThis.__landing.over.ms
+    if (!d?.rows.length) return 'not recorded: add --query motion=1'
+    const end = performance.now(), col = (r, n) => r[d.columns.indexOf(n)]
+    return { rows: d.rows.filter((r) => col(r, 'now') > end - ms - 1500).slice(0, 40).map((r) => Object.fromEntries(['now', 'simDt', 'skipped', 'paused', 'askedS', 'steppedS', 'answers', 'answerAgeMs', 'bodies', 'carId', 'drawnX', 'solverX', 'solverY', 'waitingS'].map((n) => [n, Math.round(col(r, n) * 1000) / 1000]))),
+      slow: d.slowAnswers.filter((a) => a.at > end - ms - 1500).slice(0, 20), end: Math.round(end) }
+  })))
   assert.ok(!arrived.failed, 'North Beach loads the first time, without Try again')
   assert.ok(arrived.wheels >= 2, 'the starter has landed before scoring resumes')
   if (noSpace) assert.match(arrived.welcome, /Couldn’t save progress/)

@@ -137,7 +137,7 @@ export interface TelemetryDeps {
   getDevice?: () => GPUDevice
   getMoverState: () => TelemetryMoverState
   getInvisibleHit?: () => number
-  ensureBodyCount: (min: number) => void
+  wake: () => void
   onTelemetryReady?: (recorder: Recorder, feedback: FeedbackUi) => void
   getPlayHudMode?: () => string | null
   compat: CompatHarness
@@ -419,7 +419,7 @@ export function createTelemetrySystem(deps: TelemetryDeps): TelemetrySystem {
       else if (e.op === 'ignite' && e.at) { mover.postMessage({ ignite: e.at, radius: e.radius ?? 4, tick: 0 } satisfies Ask) }
       else if (e.op === 'shoot' && e.from && e.speed) {
         mover.postMessage({ ball: { from: e.from, speed: e.speed, radius: e.radius ?? 4, kind: 12 | (5 << 8) } } satisfies Ask)
-        deps.ensureBodyCount(1)
+        deps.wake()
       }
       else if (e.op === 'cut' && e.at) void cut(e.at, e.radius ?? 44)
       else if (e.op === 'place' && e.at) make(ball(e.at[0], e.at[1], e.at[2], e.radius ?? 5, e.kind ?? (8 | (30 << 8))), e.at)

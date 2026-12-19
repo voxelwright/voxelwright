@@ -376,7 +376,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     }))
   }
 
-  const wake = () => { sim.bodies = Math.max(sim.bodies, 1) }
+  const wake = () => moverBridge.wake()
 
   // 3. Mover worker + break/blast physics bridge.
   const moverBridge = await createMoverBridge({
@@ -1123,7 +1123,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
       waiting: moverBridge.waiting, wasmBytes: moverBridge.moverWasmBytes,
     }),
     getInvisibleHit: () => moverBridge.invisibleHit,
-    ensureBodyCount: (min) => { sim.bodies = Math.max(sim.bodies, min) },
+    wake,
     onTelemetryReady: (recorder, feedback) => { worldUi.telemetry = recorder; worldUi.feedback = feedback },
     compat,
   })
@@ -1166,7 +1166,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getCleave: () => cs.cleave, getRubble: () => cs.rubble,
     getHour: () => atmos.hour, setHour: (h) => atmos.setHour(h), setSunAngles: (az, el) => atmos.setSunAngles(az, el),
     getFov: () => camera.fov, setFov: (v) => { camera.fov = v },
-    getBodies: () => sim.bodies, setBodies: (b) => { sim.bodies = b },
+    getBodies: () => sim.bodies, setBodies: (b) => { sim.bodies = b }, wake,
     getBurning: () => moverBridge.burning, setBurning: (b) => { moverBridge.burning = b },
     getLying: () => moverBridge.lying, clearLying: () => { moverBridge.lying = [] }, clearPutting,
     setRunning: (r) => { moverBridge.running = r }, setFlames: (f) => { sim.flames = f },
