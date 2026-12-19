@@ -50,8 +50,9 @@ fn findProbeSlot(fragPos: vec2f) -> i32 {
 `
 
 export const NIGHT_SURFACE_WGSL = /* wgsl */ `
-// Stretched dual-lobe specular light ribbons across wet asphalt (#1567, shared across march, ReSTIR, and lights):
-// combines a narrow view-aligned wet-film mirror ribbon with a wider damp-asphalt sheen bed.
+// Stretched dual-lobe specular light ribbons across wet asphalt (#1567, #2096, shared across march, ReSTIR, and lights):
+// combines a narrow view-aligned wet-film mirror ribbon with a tight damp-asphalt sheen bed and soft-shoulder saturation
+// so twin headlights stay crisp and separated at 16 m without clipping into a merged white bar.
 // Strictly 0 on dry roads (wet == 0) and scales super-linearly from damp to soaked so daylight & dry roads stay untouched.
 fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 {
   let off = back - L;
@@ -59,15 +60,16 @@ fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 
   let across2 = across * across;
   let along2 = max(dot(off, off) - across2, 0.0);
   // 1. Tight high-energy wet-film specular ribbon stretching down the road toward the eye.
-  let coreRibbon = exp(-across2 * mix(560.0, 760.0, wet) - along2 * mix(5.2, 1.35, wet));
-  // 2. Broader damp-asphalt sheen halo wrapping around the ribbon so it reads as wet road film.
-  let wideSheen = exp(-across2 * 185.0 - along2 * mix(9.2, 3.8, wet));
-  let wetCurve = wet * (0.42 + 0.58 * wet);
+  let coreRibbon = exp(-across2 * mix(680.0, 960.0, wet) - along2 * mix(5.4, 1.45, wet));
+  // 2. Tighter damp-asphalt sheen halo wrapping around the ribbon without bridging twin lamps into one bar.
+  let wideSheen = exp(-across2 * 420.0 - along2 * mix(10.5, 4.4, wet));
+  let wetCurve = wet * (0.36 + 0.64 * wet);
   let ndh2 = ndh * ndh;
   let ndh4 = ndh2 * ndh2;
   let ndh8 = ndh4 * ndh4;
-  let lobe = (ndh8 * ndh8 * ndh8) * 0.20 + wideSheen * (0.34 + 0.36 * wet) + coreRibbon * (0.58 + 0.78 * wet);
-  return lobe * wetCurve * 0.72;
+  let lobe = (ndh8 * ndh8 * ndh8) * 0.14 + wideSheen * (0.20 + 0.20 * wet) + coreRibbon * (0.50 + 0.66 * wet);
+  let raw = lobe * wetCurve * 0.60;
+  return raw / (1.0 + raw * 0.38);
 }
 fn retroReturn(L: vec3f, rd: vec3f, n: vec3f) -> f32 {
   let facing = dot(n, L);
@@ -886,9 +888,16 @@ fn ${p}ggxMultiScatterComp(NdotV: f32, roughness: f32, f0: vec3f) -> vec3f {
   return vec3f(1.0) + f0 * kms;
 }
 
-// Unified wet-asphalt / focused-beam specular boost shared across uniform, clustered, and ReSTIR paths (#1492).
+// Unified dry GGX specular balance shared across uniform, clustered, and ReSTIR paths (#1492).
 fn ${p}localLightSpecBoost(focus: f32) -> f32 {
   return mix(1.0, 1.25, clamp(focus, 0.0, 1.0));
+}
+
+// Unified wet-asphalt sheen scale shared across uniform, clustered, and ReSTIR paths (#2096).
+// Keeps focused twin headlights (focus = 1) from clipping into a white bar on soaked asphalt while boosting
+// saturated crimson taillights/brakes & streetlamps (focus = 0) consistently across all three lighting paths.
+fn ${p}wetLightSpecScale(focus: f32) -> f32 {
+  return mix(1.45, 0.46, clamp(focus, 0.0, 1.0));
 }
 
 // Unified smooth windowed inverse-square attenuation matching lights.ts dHalf^2 radiance calibration:
@@ -994,15 +1003,20 @@ fn ${p}evalLocalGgxBrdf(
 //     headlight/taillight/neon speculars far below the night bloom threshold (1.10 / 0.65 = 1.69 linear).
 //   - Diffuse stays lossless up to 0.26 linear and rolls off gently toward 1.14 linear (~1.8x the old
 //     ceiling) so warm streetlamp pools stand out while pale walls and white car doors stay below lit windows.
-//   - Specular stays lossless up to 1.80 linear and rolls off softly toward 7.14 linear so colored
-//     taillight, emergency-light, headlight, and neon reflections drive crisp wet-asphalt sheen & HDR bloom.
+//   - Specular scales uniformly by peak ratio (exact chromaticity preservation for crimson/neon/boost) while
+//     applying a tighter soft-shoulder for low-saturation white/warm-white headlights (knee 1.05 -> ceiling 2.08)
+//     and keeping high-saturation colored speculars lossless up to 1.80 -> ceiling 7.14 (#1492, #2096).
 fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let d = max(diffRgb, vec3f(0.0));
   let s = max(specRgb, vec3f(0.0));
   let dPeak = max(d.r, max(d.g, d.b));
   let sPeak = max(s.r, max(s.g, s.b));
+  let sMin = min(s.r, min(s.g, s.b));
+  let sSat = select(0.0, (sPeak - sMin) / max(sPeak, 1e-4), sPeak > 1e-4);
+  let sKnee = mix(1.05, 1.80, sSat);
+  let sSlope = mix(0.48, 0.14, sSat);
   let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);
-  let sOut = s / (1.0 + max(sPeak - 1.80, 0.0) * 0.14);
+  let sOut = s / (1.0 + max(sPeak - sKnee, 0.0) * sSlope);
   return dOut + sOut;
 }
 `

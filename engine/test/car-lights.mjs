@@ -2,12 +2,14 @@
 // and San Francisco street lamps illuminating the environment, people, and other cars across Low/Medium/High presets.
 //
 //   node test/car-lights.mjs [--cpu] [--no-build] [--dist dist-sf] [--shots /path/to/shots] [--headed]
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import { arg, CHROME, has, here, loadPlaywright, turn } from './kit.mjs'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
+import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
 import { plain } from '../player/serve.mjs'
 
 const failures = [], errors = []
@@ -64,7 +66,7 @@ function runCpuChecks() {
     return items
   }
 
-  // (a) Wet-road night taillight/brake radiance, specBoost, brakeRange >= 88, dHalf >= 24, and daytime restraint.
+  // (a) Wet-road night taillight/brake radiance, shallower wider cone, longer reach (brakeRange >= 135, dHalf >= 38), and daytime restraint (#2096).
   const wetBrake = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 })
   const wetTails = wetBrake.filter((l) => l.dx < 0)
   check(wetTails.length === 2, `night wet braking emits twin rear lights (${wetTails.length})`)
@@ -73,14 +75,25 @@ function runCpuChecks() {
   const minBrakeCr = Math.min(...wetTails.map((l) => l.cr))
   const minBrakeSpec = Math.min(...wetTails.map((l) => l.spec))
   const maxBrakeDy = Math.max(...wetTails.map((l) => l.dy))
+  const minBrakeDy = Math.min(...wetTails.map((l) => l.dy))
+  const maxBrakeCosOuter = Math.max(...wetTails.map((l) => l.cosOuter))
+  const maxBrakeCosInner = Math.max(...wetTails.map((l) => l.cosInner))
   const maxBrakeGRatio = Math.max(...wetTails.map((l) => l.cg / Math.max(l.cr, 1e-6)))
   const maxBrakeBRatio = Math.max(...wetTails.map((l) => l.cb / Math.max(l.cr, 1e-6)))
-  check(minBrakeRange >= 88 && minBrakeHalf >= 24, `wet night brake range=${minBrakeRange} (>= 88) & dHalf=${minBrakeHalf} (>= 24)`)
-  check(minBrakeCr >= 2.8 && minBrakeSpec >= 2.5, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 2.8) & spec=${minBrakeSpec.toFixed(2)} (>= 2.5)`)
-  check(maxBrakeDy <= -0.45 && maxBrakeGRatio <= 0.02 && maxBrakeBRatio <= 0.008, `steep brake wet-road pitch (dy=${maxBrakeDy.toFixed(3)} <= -0.45) & saturated crimson (G/R=${maxBrakeGRatio.toFixed(4)}, B/R=${maxBrakeBRatio.toFixed(4)})`)
+  const minBrakeChromaRatio = Math.min(...wetTails.map((l) => l.cr / Math.max(l.cg + l.cb, 1e-6)))
+  check(minBrakeRange >= 135 && minBrakeHalf >= 38, `wet night brake range=${minBrakeRange} (>= 135) & dHalf=${minBrakeHalf} (>= 38)`)
+  check(minBrakeCr >= 3.2 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 3.2) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
+  check(
+    minBrakeDy >= -0.36 && maxBrakeDy <= -0.26 && maxBrakeCosOuter <= 0.18 && maxBrakeCosInner <= 0.70,
+    `shallower wider chase-cam brake cone (dy=${maxBrakeDy.toFixed(3)} in [-0.36, -0.26], cosOuter=${maxBrakeCosOuter.toFixed(2)} <= 0.18, cosInner=${maxBrakeCosInner.toFixed(2)} <= 0.70)`,
+  )
+  check(
+    maxBrakeGRatio <= 0.015 && maxBrakeBRatio <= 0.005 && minBrakeChromaRatio >= 55,
+    `saturated crimson brake colour (G/R=${maxBrakeGRatio.toFixed(4)} <= 0.015, B/R=${maxBrakeBRatio.toFixed(4)} <= 0.005, R/(G+B)=${minBrakeChromaRatio.toFixed(1)} >= 55)`,
+  )
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
-  check(dryBrake.length === 2 && dryBrake[0].range >= 88 && dryBrake[0].dHalf >= 24 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
+  check(dryBrake.length === 2 && dryBrake[0].range >= 135 && dryBrake[0].dHalf >= 38 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
 
   const evalWgsl = localLightsEval({ withOcclusion: false, withWet: true })
   check(/l\.shape\.w/.test(evalWgsl), 'localLightsEval reads per-light spec boost l.shape.w for wet asphalt & car flanks')
@@ -89,11 +102,163 @@ function runCpuChecks() {
   const dayBrake = emitOnce({ dark: 0.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
   check(dayBrake.length === 2 && dayBrake[0].cr < 1.0, `daytime brake stays restrained (cr=${dayBrake[0]?.cr.toFixed(2)} < 1.0)`)
 
-  // Low-beam near-bumper scatter pool & restored forward power (keeps cosOuter=0.77, cosInner=0.92, focus=1.0, cr >= 5.5).
+  // Low-beam near-bumper scatter pool & restored forward diffuse power (cr >= 5.5), keeping dry spec=1.15 (wet sheen bounded by shared wetLightSpecScale) (#2096).
   const lowHeads = wetBrake.filter((l) => l.dx > 0)
   check(
-    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.93 && lowHeads[0].focus >= 0.95 && lowHeads[0].cr >= 5.5,
-    `low-beam near-bumper scatter & forward power preserved (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)}, cr=${lowHeads[0]?.cr.toFixed(2)})`,
+    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.93 && lowHeads[0].focus >= 0.95 && lowHeads[0].cr >= 5.5 && Math.abs(lowHeads[0].spec - 1.15) < 1e-4,
+    `low-beam diffuse & dry GGX spec preserved (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)}, cr=${lowHeads[0]?.cr.toFixed(2)}, spec=${lowHeads[0]?.spec.toFixed(2)})`,
+  )
+
+  // (a2) WGSL wetLightSheen + localLightSpecBoost (dry) + wetLightSpecScale (wet parity) + compressLocalLightHdr (#2096).
+  const pbrWgsl = localPbrGgxWgsl('')
+  const extractBody = (src, fnName) => {
+    const idx = src.indexOf(`fn ${fnName}(`)
+    if (idx < 0) return null
+    const start = src.indexOf('{', idx)
+    let depth = 0
+    for (let i = start; i < src.length; i++) {
+      if (src[i] === '{') depth++
+      else if (src[i] === '}') { depth--; if (depth === 0) return src.slice(start + 1, i) }
+    }
+    return null
+  }
+  const sheenBody = extractBody(NIGHT_SURFACE_WGSL, 'wetLightSheen')
+  const boostBody = extractBody(pbrWgsl, 'localLightSpecBoost')
+  const wetScaleBody = extractBody(pbrWgsl, 'wetLightSpecScale')
+  const compBody = extractBody(pbrWgsl, 'compressLocalLightHdr')
+  check(Boolean(sheenBody && boostBody && wetScaleBody && compBody), 'extracted wetLightSheen, localLightSpecBoost, wetLightSpecScale & compressLocalLightHdr WGSL bodies')
+  if (sheenBody && boostBody && wetScaleBody && compBody) {
+    const wgslToJs = (body) => body
+      .replace(/\/\/[^\n]*/g, '')
+      .replace(/\blet\s+/g, 'const ')
+      .replace(/\bvar\s+/g, 'let ')
+      .replace(/vec3f\(([^)]+)\)/g, 'v3($1)')
+      .replace(/\.xz\b/g, '._xz')
+    const helpers = `
+      const mix = (a, b, t) => a + (b - a) * t;
+      const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+      const exp = Math.exp;
+      const select = (f, t, c) => (c ? t : f);
+      const v3 = (a, b = a, c = a) => ({ r: a, g: b, b: c, x: a, y: b, z: c });
+      const max = (a, b) => (typeof a === 'number' ? Math.max(a, b) : v3(Math.max(a.r, b.r), Math.max(a.g, b.g), Math.max(a.b, b.b)));
+      const min = (a, b) => (typeof a === 'number' ? Math.min(a, b) : v3(Math.min(a.r, b.r), Math.min(a.g, b.g), Math.min(a.b, b.b)));
+      const dot = (a, b) => ('z' in a ? a.x * b.x + a.y * b.y + a.z * b.z : a.x * b.x + a.y * b.y);
+      const sub3 = (a, b) => ({ x: a.x - b.x, y: a.y - b.y, z: a.z - b.z, _xz: { x: a.x - b.x, y: a.z - b.z } });
+    `
+    const jsSheen = wgslToJs(sheenBody).replace(/back\s*-\s*L/g, 'sub3(back, L)')
+    const evalSheen = new Function('back', 'side', 'L', 'ndh', 'wet', `${helpers}\n${jsSheen}`)
+    const evalBoost = new Function('focus', `${helpers}\n${wgslToJs(boostBody)}`)
+    const evalWetScale = new Function('focus', `${helpers}\n${wgslToJs(wetScaleBody)}`)
+    const jsComp = wgslToJs(compBody)
+      .replace(/d\s*\/\s*\(([^;]+)\)/g, 'v3(d.r/($1), d.g/($1), d.b/($1))')
+      .replace(/s\s*\/\s*\(([^;]+)\)/g, 'v3(s.r/($1), s.g/($1), s.b/($1))')
+      .replace(/return\s+dOut\s*\+\s*sOut;/g, 'return v3(dOut.r+sOut.r, dOut.g+sOut.g, dOut.b+sOut.b);')
+    const evalComp = new Function('diffRgb', 'specRgb', `${helpers}\n${jsComp}`)
+
+    // Dry GGX preservation & uniform/clustered/ReSTIR wet parity (#2096 review).
+    check(
+      Math.abs(evalBoost(0.0) - 1.0) < 1e-4 && Math.abs(evalBoost(1.0) - 1.25) < 1e-4,
+      `dry localLightSpecBoost preserved (focus=0 -> ${evalBoost(0.0).toFixed(2)}, focus=1 -> ${evalBoost(1.0).toFixed(2)})`,
+    )
+    const clusterLightsSrc = readFileSync(fileURLToPath(new URL('../page/march-shade/lights.ts', import.meta.url)), 'utf8')
+    const restirSrc = readFileSync(fileURLToPath(new URL('../page/restir-wgsl.ts', import.meta.url)), 'utf8')
+    check(
+      /ll_wetLightSpecScale\(l\.shape\.y\)/.test(evalWgsl) && /wetLightSpecScale\(l\.extra\.w\)/.test(clusterLightsSrc) && /wetLightSpecScale\(light\.extra\.w\)/.test(restirSrc) && evalWetScale(0.0) >= 1.40 && evalWetScale(1.0) <= 0.50,
+      `wetLightSpecScale shared across uniform/clustered/ReSTIR (tail=${evalWetScale(0.0).toFixed(2)} >= 1.40, head=${evalWetScale(1.0).toFixed(2)} <= 0.50)`,
+    )
+    check(
+      /\/\s*max\(sPeak,\s*1e-4\)/.test(compBody) && Number.isFinite(evalComp({ r: 0, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }).r),
+      'compressLocalLightHdr guards sPeak divisor with max(sPeak, 1e-4) (no WGSL select 0/0 NaN)',
+    )
+
+    const norm3 = (v) => { const l = Math.hypot(v.x, v.y, v.z); return { x: v.x / l, y: v.y / l, z: v.z / l } }
+    const reflectUp = (rd) => ({ x: rd.x, y: -rd.y, z: rd.z })
+    const sideOf = (rd) => { const lx = -rd.z + 1e-5, ly = rd.x, l = Math.hypot(lx, ly); return { x: lx / l, y: ly / l } }
+
+    // Dry/damp/soaked monotonicity (matches night-racing-shade.mjs geometry) + peak soft-shoulder bound.
+    const rdNrs = norm3({ x: 0, y: -27.5, z: 260 })
+    const lNrs = norm3({ x: 3, y: 7.5, z: 300 })
+    const hNrs = norm3({ x: lNrs.x - rdNrs.x, y: lNrs.y - rdNrs.y, z: lNrs.z - rdNrs.z })
+    const sDry = evalSheen(reflectUp(rdNrs), sideOf(rdNrs), lNrs, Math.max(hNrs.y, 0), 0.0)
+    const sDamp = evalSheen(reflectUp(rdNrs), sideOf(rdNrs), lNrs, Math.max(hNrs.y, 0), 0.5)
+    const sSoak = evalSheen(reflectUp(rdNrs), sideOf(rdNrs), lNrs, Math.max(hNrs.y, 0), 1.0)
+    const sExactPeak = evalSheen({ x: 0, y: 0.1, z: 0.995 }, { x: 1, y: 0 }, { x: 0, y: 0.1, z: 0.995 }, 1.0, 1.0)
+    check(
+      sDry === 0 && sDamp > 0 && sSoak > sDamp * 2 && sExactPeak <= 0.78,
+      `wetLightSheen dry=0, soaked>2x damp & soft-shouldered peak (dry=${sDry}, damp=${sDamp.toFixed(4)}, soak=${sSoak.toFixed(4)}, peak=${sExactPeak.toFixed(3)} <= 0.78)`,
+    )
+
+    // 16 m soaked asphalt twin headlights profile (identical across uniform/clustered/ReSTIR): bounded peak + clear dark valley.
+    const cam16 = { x: 0, y: 14, z: 160 }
+    const heads16 = [{ x: -6.5, y: 7.5, z: 0 }, { x: 6.5, y: 7.5, z: 0 }]
+    const sample16 = (x) => {
+      const p = { x, y: 0, z: 80 }
+      const rd = norm3({ x: p.x - cam16.x, y: p.y - cam16.y, z: p.z - cam16.z })
+      const bk = reflectUp(rd), sd = sideOf(rd)
+      let sr = 0, sg = 0, sb = 0
+      const wScale = evalWetScale(1.0)
+      for (const h of heads16) {
+        const toL = { x: h.x - p.x, y: h.y - p.y, z: h.z - p.z }
+        const d2 = toL.x * toL.x + toL.y * toL.y + toL.z * toL.z
+        const att = (1 - (d2 / 1e6) ** 2) ** 2 / (1 + d2 / (82 * 82))
+        const L = norm3(toL)
+        const H = norm3({ x: L.x - rd.x, y: L.y - rd.y, z: L.z - rd.z })
+        const w = evalSheen(bk, sd, L, Math.max(H.y, 0), 0.9) * wScale * att
+        sr += 5.78 * w; sg += 5.37 * w; sb += 4.74 * w
+      }
+      return evalComp({ r: 0, g: 0, b: 0 }, { r: sr, g: sg, b: sb })
+    }
+    const peakL = sample16(-3.5)
+    const midValley = sample16(0.0)
+    const valleyRatio = midValley.r / Math.max(peakL.r, 1e-6)
+    check(
+      peakL.r > 0.45 && peakL.r <= 1.35 && valleyRatio <= 0.22,
+      `16m soaked twin headlights stay separated & unclipped (peakR=${peakL.r.toFixed(2)} in (0.45, 1.35], midR=${midValley.r.toFixed(2)}, valley/peak=${valleyRatio.toFixed(2)} <= 0.22)`,
+    )
+
+    // Chromaticity-preserving specular compression: crimson keeps R > 2.5 & exact R/G=20 while white specular caps cleanly.
+    const compDiff = evalComp({ r: 8, g: 4, b: 2 }, { r: 0, g: 0, b: 0 })
+    const compCrimson = evalComp({ r: 0, g: 0, b: 0 }, { r: 4.0, g: 0.2, b: 0.2 })
+    const compWhite = evalComp({ r: 0, g: 0, b: 0 }, { r: 6.0, g: 5.58, b: 4.92 })
+    const crimsonRatio = compCrimson.r / Math.max(compCrimson.g, 1e-6)
+    check(
+      compDiff.r > 0.85 && compDiff.r < 1.20 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compWhite.r <= 2.15,
+      `compressLocalLightHdr preserves crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) & caps white headlight bar (R=${compWhite.r.toFixed(2)} <= 2.15)`,
+    )
+  }
+
+  // (a3) Wet non-drift brake spray moderation in living/frame.ts & puffs.ts (#2096).
+  // Read via path.resolve (no engine -> kits module import) and evaluate the real production helper block.
+  const frameSrc = readFileSync(resolve(here, '..', 'kits', 'vehicles', 'living', 'frame.ts'), 'utf8')
+  const helperBlock = frameSrc.match(/(const WET_SPRAY_COL[\s\S]*?return wet && !drifting[\s\S]*?\n\})/)?.[1]
+  check(Boolean(helperBlock), 'living/frame.ts defines wetTireSmokeColor & wetTireSmokeLevel helpers')
+  if (helperBlock) {
+    const jsHelpers = helperBlock
+      .replace(/:\s*readonly\s*\[[^\]]+\](?:\s*\|\s*readonly\s*\[[^\]]+\])*/g, '')
+      .replace(/:\s*(?:boolean|number)\b/g, '')
+      .replace(/\bexport\s+/g, '')
+    const { wetTireSmokeColor, wetTireSmokeLevel } = new Function(`${jsHelpers}\nreturn { wetTireSmokeColor, wetTireSmokeLevel };`)()
+    const wetBrakeLvl = wetTireSmokeLevel(true, false, true, 0.80, 90, false)
+    const wetCruiseLvl = wetTireSmokeLevel(true, false, true, 0.0, 120, false)
+    const wetDriftLvl = wetTireSmokeLevel(true, true, true, 0.80, 90, false)
+    const wetBrakeCol = wetTireSmokeColor(true, false, true)
+    const wetDriftCol = wetTireSmokeColor(true, true, true)
+    check(
+      wetBrakeLvl <= 0.25 && wetCruiseLvl <= 0.13 && wetDriftLvl >= 0.75 && wetBrakeCol[0] <= 0.55 && wetBrakeCol[3] <= 0.50 && wetDriftCol[0] >= 0.72 && wetDriftCol.length === 3,
+      `wet non-drift spray moderated (brake=${wetBrakeLvl.toFixed(2)} <= 0.25, cruise=${wetCruiseLvl.toFixed(2)} <= 0.13, col=[${wetBrakeCol.join(',')}]) while drift smoke stays full 3-channel (${wetDriftLvl.toFixed(2)} >= 0.75)`,
+    )
+  }
+  check(
+    /const effectiveSlip = wet && !drifting \? wheelSlip \* 0\.28 : wheelSlip/.test(frameSrc) && /if \(!f\.steers && effectiveSlip > 0\.13/.test(frameSrc),
+    'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (no lift on suppressed wet spray)',
+  )
+  const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
+  const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
+  const dryDriftCover = coverMatch ? Number(coverMatch[1]) + Number(coverMatch[2]) * 0.40 : 0
+  const wetSprayCover = coverMatch ? (Number(coverMatch[1]) + Number(coverMatch[2]) * 0.22) * 0.42 : 1
+  check(
+    Boolean(coverMatch) && Math.abs(dryDriftCover - 0.424) < 1e-4 && wetSprayCover <= 0.18,
+    `puffs.ts tireSmoke keeps dry/drift cover intact (k=0.40 -> ${dryDriftCover.toFixed(3)}) while 4th-channel wet spray stays translucent (${wetSprayCover.toFixed(3)} <= 0.18)`,
   )
 
   // (b) Boost point light splits outboard left/right exhaustTips into twin side reflections, shifts center tips 1.5 cells aft, suppresses EV ([]), and keeps legacy fallback (null).

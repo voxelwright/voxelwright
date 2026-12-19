@@ -253,7 +253,7 @@ fn evalRestirLightScene(
     let rd = -V;
     let back = reflect(rd, vec3f(0.0, 1.0, 0.0));
     let side = normalize(vec2f(-rd.z, rd.x) + vec2f(0.00001, 0.0));
-    specRgb += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+    specRgb += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * wetLightSpecScale(light.extra.w));
   }
   return RestirSceneEval(diffuseIrr, specRgb);
 }

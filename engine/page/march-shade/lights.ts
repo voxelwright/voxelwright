@@ -68,7 +68,7 @@ export function shadeLightsWgsl(world: World, deps: ShadeCodeDeps, useF16: boole
         let specBoost = localLightSpecBoost(l.extra.w);
         var sAdd = rad * (brdf.specFactor * specBoost);
         if (wet > 0.02) {
-          sAdd += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * specBoost);
+          sAdd += rad * (wetLightSheen(back, side, L, brdf.ndh, wet) * wetLightSpecScale(l.extra.w));
         }
         ${useF16 ? 'specSum = vec3<f16>(min(vec3f(specSum) + max(sAdd, vec3f(0.0)), vec3f(60000.0)));' : 'specSum += sAdd;'}
       }

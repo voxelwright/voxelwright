@@ -606,8 +606,8 @@ export interface Puffs {
    * within a second where they are made, with no wind to carry them: the mist stays round the car in a closed bay.
    */
   paint(at: readonly [number, number, number], vel: readonly [number, number, number], colour: readonly [number, number, number], cloud?: boolean): void
-  /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1). */
-  tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number]): void
+  /** Tire smoke, dirt dust or wet road spray kicked up behind a sliding wheel (intensity 0 to 1; optional 4th colour component scales opacity/size for translucent wet spray). */
+  tireSmoke(at: readonly [number, number, number], vel: readonly [number, number, number], intensity: number, colour?: readonly [number, number, number] | readonly [number, number, number, number]): void
   /** Exhaust puff, backfire flame flash on upshift / overrun, or blue-white nitrous boost flame burst. */
   exhaust(at: readonly [number, number, number], dir: readonly [number, number, number], pop?: boolean, boost?: boolean): void
   /** The nozzles whose boost flame another pass draws from the next `prepare()` on (null: none). Their jets are not
@@ -1339,18 +1339,20 @@ export async function puffs(device: GPUDevice, format: GPUTextureFormat, march?:
       if (worldRate <= 0) return
       const k = Math.max(0, Math.min(1, intensity))
       if (k <= 0.02) return
+      const alphaScale = colour.length >= 4 && Number.isFinite(colour[3]) ? Math.max(0, Math.min(1, colour[3]!)) : 1
+      const geomScale = 0.7 + 0.3 * alphaScale
       const i = KEPT + (next++ % (MOST - KEPT))
       const dx = (Math.random() - 0.5) * 1.8, dy = 0.25 + Math.random() * 0.55, dz = (Math.random() - 0.5) * 1.8
       p0[i * 3] = p[i * 3] = at[0] + dx; p0[i * 3 + 1] = p[i * 3 + 1] = at[1] + dy; p0[i * 3 + 2] = p[i * 3 + 2] = at[2] + dz
       v0[i * 3] = vel[0] * 0.28 + (Math.random() - 0.5) * 8.5
       v0[i * 3 + 1] = 2.6 + 5.2 * k + Math.random() * 3.2
       v0[i * 3 + 2] = vel[2] * 0.28 + (Math.random() - 0.5) * 8.5
-      size0[i] = size[i] = 2.1 + 2.5 * k + Math.random() * 1.2
-      grow[i] = 6.2 + 5.5 * k
-      life[i] = span[i] = 0.85 + 0.95 * k + Math.random() * 0.45
+      size0[i] = size[i] = (2.1 + 2.5 * k + Math.random() * 1.2) * geomScale
+      grow[i] = (6.2 + 5.5 * k) * geomScale
+      life[i] = span[i] = (0.85 + 0.95 * k + Math.random() * 0.45) * geomScale
       heat0[i] = heat[i] = 0; cool[i] = 0; rise[i] = 3.4 + 2.8 * k; drag[i] = 2.4
       born[i] = billowsInst.clock
-      tone.set([colour[0], colour[1], colour[2], 0.28 + 0.36 * k], i * 4)
+      tone.set([colour[0], colour[1], colour[2], (0.28 + 0.36 * k) * alphaScale], i * 4)
       seed[i] = Math.floor(Math.random() * 65536)
       late[i] = 0
       wind[i] = 1

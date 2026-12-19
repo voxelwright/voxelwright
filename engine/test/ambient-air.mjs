@@ -6,8 +6,83 @@
 //      reversed-Z opaque depth occlusion, worldRate pause, and tier scaling (`ultra > high > med > min >= phone`).
 //   5. GPU frame time within the <= 0.2 ms Desktop High budget (measured via WebGPU `timestamp-query` + paced batch).
 //
-//   node engine/test/ambient-air.mjs
-import { start } from './kit.mjs'
+//   node engine/test/ambient-air.mjs [--cpu]
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { has, start } from './kit.mjs'
+import { AMBIENT_AIR_WGSL } from '../page/ambient-air.ts'
+
+/** Pure-CPU verification of moth warm-light selection and rain suppression (#2096). */
+function runCpuChecks() {
+  const cpuFailures = []
+  const cpuCheck = (ok, what) => {
+    console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`)
+    if (!ok) cpuFailures.push(what)
+  }
+  console.log('\n0. CPU ambient-air moth predicate & rain gate checks (#2096):')
+
+  const warmMatch = AMBIENT_AIR_WGSL.match(/let\s+isWarmStatic\s*=\s*([^;]+);/)
+  cpuCheck(Boolean(warmMatch), 'AMBIENT_AIR_WGSL declares isWarmStatic predicate')
+  if (warmMatch) {
+    const evalWarmStatic = new Function(
+      'l',
+      `return Boolean(${warmMatch[1]});`,
+    )
+    const makePoint = (r, g, b, range = 125) => ({
+      dirCone: { x: 0, y: -1, z: 0, w: -2.0 },
+      posRange: { x: 0, y: 0, z: 0, w: 1 / (range * range) },
+      colSpot: { r, g, b, w: 1 },
+    })
+    const boostCyan = makePoint(0.16 * 5, 0.74 * 5, 1.0 * 5, 125)
+    const reverseCool = makePoint(0.92 * 3.6, 0.96 * 3.6, 1.0 * 3.6, 150)
+    const headlightWhite = makePoint(1.0 * 5.8, 0.93 * 5.8, 0.82 * 5.8, 380)
+    const hazardAmber = makePoint(1.0 * 1.25, 0.28 * 1.25, 0.01 * 1.25, 105)
+    const warmAmberLamp = makePoint(1.0 * 3.0, 0.65 * 3.0, 0.25 * 3.0, 140)
+    const warmSodiumLamp = makePoint(3.8, 2.2, 0.85, 215)
+
+    cpuCheck(!evalWarmStatic(boostCyan), 'isWarmStatic rejects cyan nitrous boost point light (0.16, 0.74, 1.0)')
+    cpuCheck(!evalWarmStatic(reverseCool), 'isWarmStatic rejects cool-white reverse light (0.92, 0.96, 1.0)')
+    cpuCheck(!evalWarmStatic(headlightWhite), 'isWarmStatic rejects warm-white headlight colour (1.0, 0.93, 0.82)')
+    cpuCheck(!evalWarmStatic(hazardAmber), 'isWarmStatic rejects amber hazard blinker (1.0, 0.28, 0.01)')
+    cpuCheck(evalWarmStatic(warmAmberLamp), 'isWarmStatic accepts warm amber static lamp (1.0, 0.65, 0.25)')
+    cpuCheck(evalWarmStatic(warmSodiumLamp), 'isWarmStatic accepts warm sodium static lamp (3.8, 2.2, 0.85)')
+  }
+
+  const gateMatch = AMBIENT_AIR_WGSL.match(/let\s+nightGate\s*=\s*smoothstep\([^)]+\)\s*\*\s*\(1\.0\s*-\s*smoothstep\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*rain\s*\)\)\s*;/)
+  cpuCheck(Boolean(gateMatch), 'AMBIENT_AIR_WGSL declares moth rain smoothstep gate')
+  if (gateMatch) {
+    const edge0 = Number(gateMatch[1])
+    const edge1 = Number(gateMatch[2])
+    const smoothstep = (a, b, x) => {
+      const t = Math.max(0, Math.min(1, (x - a) / (b - a)))
+      return t * t * (3 - 2 * t)
+    }
+    const rainGate = (r) => 1 - smoothstep(edge0, edge1, r)
+    cpuCheck(
+      rainGate(0.0) === 1 && rainGate(0.5) === 0 && rainGate(0.85) === 0 && edge1 <= 0.50,
+      `moth rain gate reaches 0 by rain >= 0.5 (edges=[${edge0}, ${edge1}], gate(0)=${rainGate(0).toFixed(2)}, gate(0.5)=${rainGate(0.5).toFixed(3)})`,
+    )
+  }
+
+  const src = readFileSync(fileURLToPath(new URL('../page/ambient-air.ts', import.meta.url)), 'utf8')
+  const cpuRainMatch = src.match(/const\s+lampSlots\s*=[^\n]*rain\s*<\s*([0-9.]+)/)
+  cpuCheck(
+    Boolean(cpuRainMatch) && Number(cpuRainMatch[1]) <= 0.50,
+    `CPU lampSlots rain cutoff skips moth draws by rain >= 0.5 (rain < ${cpuRainMatch?.[1] ?? 'missing'})`,
+  )
+
+  return cpuFailures
+}
+
+const cpuFailures = runCpuChecks()
+if (has('cpu')) {
+  console.log(`\nambient-air --cpu: ${cpuFailures.length ? `FAIL (${cpuFailures.length})\n  - ${cpuFailures.join('\n  - ')}` : 'PASS'}`)
+  process.exit(cpuFailures.length ? 1 : 0)
+}
+if (cpuFailures.length) {
+  console.error(`CPU ambient-air checks failed:\n  - ${cpuFailures.join('\n  - ')}`)
+  process.exit(1)
+}
 
 const { url, page: open, check, finish } = await start()
 
