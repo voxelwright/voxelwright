@@ -5,6 +5,7 @@
 //
 //   node ../kits/test/drive-feedback.mjs
 import { crest, createLab, FLAT_STRIP, LAUNCH, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../engine/test/lib/drive-lab.mjs'
+import { tellMass } from '../../engine/page/living/motor.ts'
 import { createTyres, feelTyres, hearTyres, restTyres, WHEELS_WORDS } from '../../engine/page/living/tyres.ts'
 import { blowTo, pushOn } from '../../engine/page/living/blows.ts'
 import { cockpit } from '../../engine/page/cockpit.ts'
@@ -85,6 +86,7 @@ const play = async (car, { tune = {}, boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
     for (const ask of asks.splice(0)) {
       if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
       if (ask.breaks) { lab.core.living_breaks(ask.breaks.id, ask.breaks.on ? 1 : 0); switches.push([ask.breaks.id, ask.breaks.on]) }
+      if (ask.weigh) { tellMass(lab.core, ask.weigh.id, ask.weigh.mass); switches.push([ask.weigh.id, ask.weigh.mass.front]) }
     }
     for (let k = 0; k < answers; k++) {
       const told = lab.advance(rate / 60), steps = lab.core.bodies_last_steps()
@@ -399,6 +401,15 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     stopped.alive.mount(null)
     stopped.frame()
     check(stopped.switches.length === 2 && stopped.switches[1][0] === stopped.id && stopped.switches[1][1] === true && through.switches.length === 0, 'and the car got out of is as it was')
+  }
+  {
+    // Where its weight is, by the same switch: told once, told back when the car is left, and only to a car that says where.
+    const off = { script: [[30, ['KeyW']]], tune: { weightBalance: 0 } }, toro = loadCar('toro_furia_60'), run = await play(toro, off), even = run.lab.spec(run.id).comX
+    run.alive.mount(null)
+    run.frame()
+    const own = run.lab.spec(run.id).comX, other = await play(saloon, off)
+    check(run.switches.length === 2 && run.switches[0][1] === undefined && run.switches[1][1] === toro.motor.mass.front && even - own > 0.8, `the balance switch reaches the core, and goes back when the car is left (${even.toFixed(1)}, then ${own.toFixed(1)})`)
+    check(other.switches.length === 0, 'a car that says nothing of its balance is told nothing')
   }
   const hill = [await play(saloon, { ...DRIVES.hill, felt: 0 }), await play(saloon, DRIVES.hill)].map((r) => answers(r.rows).pulses)
   check(hill[1].length <= 1 && hill[0].length > hill[1].length, `a landing is not a string of crashes (${hill[1].length}, before ${hill[0].length})`)

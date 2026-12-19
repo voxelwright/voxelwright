@@ -29,7 +29,7 @@ fn fast_car(bodies: &mut Bodies, low: [i32; 3], floor: usize) -> u32 {
 
 /// A sedan's numbers for the engine's fast car (48 by 16 by 22 cells, its floor a cell up, its axles at x 9.6 and
 /// 38.6): 1.5 t, 57% of it on the front axle, its middle of mass 0.5 m up, and moments of a car that size.
-const SPEC: MassSpec = MassSpec { mass: Some(1500.0), com: Some([26.0, 5.0, 11.0]), moments: Some([550.0, 2600.0, 2400.0]) };
+const SPEC: MassSpec = MassSpec { mass: Some(1500.0), com: Some([26.0, 5.0, 11.0]), moments: Some([550.0, 2600.0, 2400.0]), front: None };
 
 /// Where a body's middle of mass is in the world, in cells.
 fn com_at(bodies: &Bodies, id: u32) -> V {
@@ -90,7 +90,7 @@ fn a_car_told_a_weight_alone_is_not_sent_to_the_page_again() {
     let id = fast_car(&mut bodies, low, 1);
     let com = the(&bodies, id).com;
     bodies.out.clear();
-    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1500.0), com: None, moments: None }));
+    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1500.0), ..Default::default() }));
     let b = the(&bodies, id);
     assert!((1.0 / b.inv_mass - 1500.0).abs() < 1.0, "mass {}", 1.0 / b.inv_mass);
     assert!((0..3).all(|a| (b.com[a] - com[a]).abs() < 1e-3), "its middle stayed: {com:?} to {:?}", b.com);
@@ -104,7 +104,7 @@ fn what_a_wreck_leaves_weighs_what_the_car_did() {
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);
     let id = living::tests::car(&mut bodies, low);
-    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1680.0), com: None, moments: None }));
+    assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1680.0), ..Default::default() }));
     let at = bodies.list.iter().position(|b| b.id == id).unwrap();
     let whole = bodies.list.remove(at);
     bodies.shatter(whole);
