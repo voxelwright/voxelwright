@@ -17,7 +17,7 @@ export function downtime(looks) {
   let stop = null
   const ends = () => { if (stop && stop.s > out.longest.s) { const { by, ...rest } = stop; out.longest = { ...rest, why: Object.entries(by).sort((a, b) => b[1] - a[1])[0][0] } } stop = null }
   for (let i = 1; i < looks.length; i++) {
-    const l = looks[i - 1], s = Math.min(1, (looks[i].t - l.t) / 1000)
+    const l = looks[i - 1], s = (looks[i].t - l.t) / 1000
     out.total += s
     if (l.v >= STANDS) { if (l.v < SLOW) out.slow += s; ends(); continue }
     const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')

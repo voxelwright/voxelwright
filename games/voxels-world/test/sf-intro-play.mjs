@@ -37,6 +37,7 @@ import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
 import { downtime } from './lib/downtime.mjs'
+import { timeBox } from './lib/time-box.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
@@ -81,6 +82,8 @@ page.on('crash', () => { errors.push('the page crashed'); console.error('Error: 
 page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const wait = (check, timeout = 120_000, arg = null) => page.waitForFunction(check, arg, { timeout })
 const shot = async (name) => { if (has('shots')) await realmShot(page, join(out, name + '.png')) }
+/** What the drive from the alley to Mack's should take at most (s), lights and traffic and all. */
+const DRIVE_S = 420
 const replay = has('replay') ? { name: 'Sol Ray', avatar: FACES[3], starter: 'hoshi_wrt' } : null
 const failures = [], passed = []
 const check = (ok, what) => { (ok ? passed : failures).push(what); console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`) }
@@ -93,7 +96,7 @@ const save = async () => {
   if (now.length) record.events = now
   if (wheel) { record.looks = wheel.log.filter((l) => !l.hit); record.presses = wheel.presses; record.jams = await wheel.jams().catch(() => []) }
   const d = record.downtime = downtime((record.looks ?? []).filter((l) => l.scene === 'garage' && l.at)), s = (n) => `${n.toFixed(0)} s`
-  if (d.total) console.log(`The drive to Mack's: ${s(d.total)}, standing ${s(d.red)} at red lights it obeyed, ${s(d.transit)} behind a bus at its stop, ${s(d.traffic)} in traffic and ${s(d.own)} by its own choice; ${s(d.slow)} under 8 m/s; longest stop ${s(d.longest.s)} (${d.longest.why}) at ${d.longest.at}`)
+  if (d.total) console.log(`The drive to Mack's: ${s(d.total)} on the clock${d.total > DRIVE_S ? ` (PACING MISS: over ${DRIVE_S} s)` : ''}, ${s(d.total - d.red)} of it not at a red light; standing ${s(d.red)} at red lights it obeyed, or in the queue for one, ${s(d.transit)} behind a bus at its stop, ${s(d.traffic)} in traffic and ${s(d.own)} by its own choice; ${s(d.slow)} under 8 m/s; longest stop ${s(d.longest.s)} (${d.longest.why}) at ${d.longest.at}`)
   writeFileSync(join(out, 'play.json'), JSON.stringify(record))
 }
 
@@ -157,11 +160,9 @@ try {
   // Two distances: along the route the driver follows, into the bay, and as the crow flies to it.
   const togo = (l) => (l?.at && l.left !== undefined ? `${Math.round(l.left)} m of route left, ${Math.round(Math.hypot(l.at[0] / 10 - BAY_ROUTE.at(-1)[0], l.at[1] / 10 - BAY_ROUTE.at(-1)[1]))} m in a straight line, light ${l.light ?? 'none'}, behind ${l.by?.model ?? 'nobody'}` : 'no look')
   let told = 0
-  // `past`: for how long more it may go on once the time is up, if it still gets nearer. The run has failed by then: it is for
-  // what lies beyond, which three runs in a row never came to.
+  // `past`: a late stretch has failed the run, which goes on for that long to show what lies beyond (lib/time-box.mjs).
   const road = async (until, most, what, past = 0) => {
-    let end = Date.now() + most * 1000, late = false
-    let spot = null, since = Date.now()
+    const box = timeBox({ most, past }, Date.now())
     for (;;) {
       const s = await page.evaluate(() => ({ state: engine.intro?.state, scene: engine.intro?.scene, delivery: engine.garages?.delivery, stars: engine.police?.stars, failed: document.querySelector('#vw-fail-detail')?.textContent }))
       if (s.failed) throw new Error(s.failed)
@@ -171,14 +172,10 @@ try {
       if (until(s, list)) return s
       // No point in driving on once it is plain the run is lost: the same beat five times, or a minute in one place.
       if (list.filter((k) => k === 'retry').length > 5) throw new Error(`${what}: more than 5 retries`)
-      if (l?.at && (!spot || Math.hypot(l.at[0] - spot[0], l.at[1] - spot[1]) > 300)) { spot = l.at; since = Date.now() }
-      if (Date.now() - since > 60_000) throw new Error(`${what}: a minute within 30 m of ${spot}`)
-      if (Date.now() > end) {
-        const over = `${what}: not in ${most} s (${togo(l)})`
-        if (late || !past) throw new Error(late ? `${what}: not in ${most + past} s either (${togo(l)})` : over)
-        check(false, `${over}. It goes on for ${past} s at most, to see what comes after`)
-        late = true; end += past * 1000
-      }
+      const how = box.look(Date.now(), l?.at)
+      if (how === 'stuck') throw new Error(`${what}: a minute within 30 m of ${box.spot} (${togo(l)})`)
+      if (how === 'over') throw new Error(`${what}: not in ${box.late ? most + past : most} s (${togo(l)})`)
+      if (how === 'late') check(false, `PACING MISS, ${what}: not in ${most} s (${togo(l)}). It goes on for ${past} s at most, to see what comes after`)
       await page.waitForTimeout(250)
     }
   }
@@ -348,7 +345,9 @@ try {
   // (The car put down at the alley's corner never drove Fremont, where most of the traffic is.)
   if (!has('jam') && !has('drive')) check(share > 0.25, `the streets had traffic on them: a car that is not the police's in the way ahead in ${Math.round(share * 100)}% of the looks`)
   if (!has('chase')) {
-    const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's", 240)
+    const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', DRIVE_S, "the drive to Mack's", 240)
+    // The ten seconds at most with nothing to decide are counted up to the escape. Nothing here says whether the drive after it is dull.
+    console.log("  note the rule of ten seconds without a decision ends at the escape: whether the drive to Mack's holds a player is for a viewer to say")
     check(there.stars === 0, 'no second pursuit on the way')
   }
   record.events = await page.evaluate(() => globalThis.__seen)

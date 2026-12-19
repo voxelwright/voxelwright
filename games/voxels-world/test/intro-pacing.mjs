@@ -11,6 +11,7 @@ import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy } from './lib/cars-by.mjs'
 import { downtime } from './lib/downtime.mjs'
+import { timeBox } from './lib/time-box.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
@@ -125,6 +126,19 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(backingTurn(110, 0) === -1 && backingTurn(-110, 10) === 1 && backingTurn(5, 110) === 0, 'backing out of a turn too wide, the nose comes round to the road and not away from it')
 }
 
+// A drive that is late but gets there, one that stands, and one that never comes (#1972, run 27: 423 s, at the last light).
+{
+  const drive = (place, box = {}) => {
+    const b = timeBox({ most: 420, past: 240, ...box }, 5000), said = []
+    for (let t = 0; t < 900; t += 0.25) { const how = b.look(5000 + t * 1000, place(t)); if (how !== 'on') said.push(`${how}@${t.toFixed(0)}`); if (how === 'over' || how === 'stuck') break }
+    return said.join()
+  }
+  const rolls = (t) => [t * 72, 0], waits = (t) => [Math.floor(t / 55) * 400, 0]
+  check(drive(rolls) === 'late@420,over@660' && drive(waits) === 'late@420,over@660', `a drive that still gets on is told late once, and goes on for its 240 s (${drive(waits)})`)
+  check(drive((t) => [Math.min(t, 430) * 72, 0]).startsWith('late@420,stuck@4') && drive((t) => [Math.min(t, 100) * 72, 0]).startsWith('stuck@1'), 'one that stands for a minute is stuck, late or not')
+  check(drive(rolls, { past: 0 }) === 'over@420' && drive(() => null) === 'stuck@60', 'a stretch with no time to spare ends at its limit, and one with no car to see does not go on for ever')
+}
+
 // What the drive to Mack's made the car wait for, apart from what the driver chose (#1972): run 23 stood for 135 s of 423.
 {
   const bus = { model: 'trolley', v: 0, wait: 'bus stop', s: 86 }, car = { model: 'paymo', v: 0, wait: 'queue', s: 60 }
@@ -150,6 +164,7 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   add(6, { by: car, free: 10 }); add(3, { by: car, free: 10, backing: true }); add(2, { by: { wall: true, s: 20, v: 0 }, free: 10 }); add(4, { meets: 40 }); add(1, { v: 17 })
   const d = downtime(looks), near = (a, b) => Math.abs(a - b) < 0.3
   // Run 24: behind a car that other cars had locked in the crossing, through two reds and a green.
+  check(downtime([{ t: 0, v: 0, at: [0, 0] }, { t: 4000, v: 0, at: [0, 0] }]).total === 4, 'a gap between two looks is on the clock in full')
   const locked = downtime(Array.from({ length: 600 }, (_, i) => ({ t: i * 100, v: 0, at: [0, 0], free: 2, by: { ...car, wait: 'car' }, ...(i % 300 < 200 ? { light: 70 } : {}) })))
   check(near(locked.traffic, 60) && locked.red === 0 && locked.longest.why === 'traffic', `a car locked in the crossing is traffic, and not its red light (${JSON.stringify(locked)})`)
   check(near(d.red, 25) && near(d.transit, 8) && near(d.traffic, 6) && near(d.own, 9) && near(d.slow, 5) && near(d.total, 64), `lights, stops, traffic and the driver's own waits are told apart (${JSON.stringify(d)})`)
