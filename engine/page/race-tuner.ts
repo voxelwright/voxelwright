@@ -20,7 +20,7 @@ import type { StudioExtension } from './studio/types.ts'
 
 export const PRESET_SCHEMA = 'voxelwright.race-tuner/1'
 
-export type KnobKey = 'tireGrip' | 'driftBias' | 'slideHold' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'chaseDistance' | 'chaseHeight' | 'chasePitch' | 'tyreCues' | 'crashFeel' | 'motionBlur' | 'neonIntensity' | 'duckGain'
+export type KnobKey = 'tireGrip' | 'driftBias' | 'slideHold' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'chaseDistance' | 'chaseHeight' | 'chasePitch' | 'chaseJolt' | 'tyreCues' | 'crashFeel' | 'motionBlur' | 'neonIntensity' | 'duckGain'
 export type KnobGroup = 'Handling' | 'Camera' | 'Look' | 'Sound'
 
 export interface KnobDef {
@@ -49,6 +49,7 @@ export const KNOBS: readonly KnobDef[] = [
   { key: 'chaseDistance', label: 'Chase-cam distance', group: 'Camera', min: 0.6, max: 2, step: 0.05, default: 1, unit: '×', hint: 'Multiplies how far behind the car the chase camera sits.' },
   { key: 'chaseHeight', label: 'Chase-cam height', group: 'Camera', min: -0.6, max: 2, step: 0.05, default: 0, unit: 'm', hint: 'Metres added to the chase camera\'s height above the car.' },
   { key: 'chasePitch', label: 'Chase-cam pitch', group: 'Camera', min: -15, max: 15, step: 0.5, default: 0, unit: '°', hint: 'Degrees added to the chase camera\'s vertical tilt. Negative looks lower, positive looks higher.' },
+  { key: 'chaseJolt', label: 'Crash camera', group: 'Camera', min: 0, max: 2, step: 0.1, default: 1, unit: '×', hint: 'Multiplies how far a crash or a landing throws the outside cameras, the way the blow went. 0 only shakes them as before, to compare with.' },
   { key: 'tyreCues', label: 'Tyre cues', group: 'Look', min: 0, max: 1, step: 1, default: 1, unit: '', hint: '1 hears and shows what each wheel does. 0 is the old guess from the car\'s motion and the keys held, to compare with.' },
   { key: 'crashFeel', label: 'Crash answers', group: 'Look', min: 0, max: 1, step: 1, default: 1, unit: '', hint: '1 answers a crash once, as hard as what it took of the car\'s speed. 0 answers every touch by how fast the two were closing, to compare with.' },
   { key: 'motionBlur', label: 'Motion blur', group: 'Look', min: 0, max: 1, step: 0.01, default: 0.3, unit: '', hint: 'Strength of the velocity-tile motion blur (march.setMotionBlur).' },

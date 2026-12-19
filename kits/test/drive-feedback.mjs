@@ -41,7 +41,7 @@ const said = (more) => ({ age: 0, words: new Int32Array(0), bodies: 1, burning: 
  * Drives `car` from a standing start to `approach` km/h, then plays `script` ([frames, keys held] rows) through the page:
  * its keys in, its `drive` asks to the core, the core's answer back to it. A row for each frame.
  */
-const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], carsFirst = false, powertrain = 'combustion', shared = false, rate = 1, script, during }) => {
+const play = async (car, { tune = {}, boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain = 0, approach = 0, cues = 1, felt = 1, cars = [], carsFirst = false, powertrain = 'combustion', shared = false, rate = 1, script, during }) => {
   clock += 60
   const lab = createLab(core, boxes, { rain }), early = carsFirst ? cars : []
   for (const low of early) lab.spawn(car, low)
@@ -49,7 +49,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   if (!carsFirst) for (const low of cars) lab.spawn(car, low)
   let s = lab.settle(id)
   let keys = [], row = null
-  const asks = []
+  const asks = [], pose = { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }
   const piece = { pos: s.pos, rot: s.rot, cell: 1, born: { id, cells: 1, low: [...at], size: [...car.size], com: s.middle.map((v, a) => v - at[a]), faces: new Uint32Array(0) }, destroy() {} }
   const alive = living({
     body: () => null, kind: (_x, y) => (y < PAD_Y ? 6 : 0), send: (ask) => asks.push(ask), wake() {}, piece: () => piece,
@@ -58,7 +58,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       rumble: (v) => { if (row) row.rumble = v }, pulse: (kind, strength) => row?.pulses.push([kind, strength]),
     },
     hud: { panel: element, cue: () => ({ remove() {} }), card() {}, notice() {} },
-    pose: { x: 0, y: 40, z: 0, yaw: 0, pitch: 0 }, ground: () => PAD_Y / 10, rate: () => rate,
+    pose, ground: () => PAD_Y / 10, rate: () => rate,
     audio: { drive: (v) => { if (row) row.sound = v }, event: (kind, force) => row?.events.push([kind, force]), horn() {} },
     fx: {
       day: () => 1, rain: () => rain, surface: () => 6, sparks: (_at, strength) => row?.sparks.push(strength), exhaust() {}, engine() {}, crash() {}, lift() {},
@@ -68,6 +68,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   })
   alive.tune.tyreCues = cues
   alive.tune.crashFeel = felt
+  Object.assign(alive.tune, tune)
   const context = { currentTime: 0 }
   const voice = { context, play(p, how) { row?.played.push([p, how.force]); return true }, set() {}, hear: () => ({ gain: 1, pan: 0, lp: 20000, late: 0, far: 2 }), listen() {}, flush() {}, hold: () => 0, release() {}, glide() {}, place: () => 0, forget() {}, hush() {}, running: true, told: null, spent: 0, out: null }
   const world = hearing(voice, { ground: () => 0, paving: () => 8, rain: () => 0, under: () => false, flames: () => new Float32Array(0), bodies: () => 0, hour: () => 12, making: () => false, kind: () => 0, crashFelt: () => alive.tune.crashFeel >= 0.5 }, { music: false })
@@ -77,7 +78,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   alive.mount(thing)
   const rows = []
   const frame = (answers = 1) => {
-    const wheels = s.wheels && structuredClone(s.wheels) // what the page has heard, and goes by in this frame
+    const wheels = s.wheels && structuredClone(s.wheels), was = s.pos // what the page has heard, and goes by in this frame
     row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], scrapes: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
@@ -93,7 +94,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       // (Someone else's server says what its world did, and not that it took a step: link.ts.)
       alive.heard(said(shared ? {} : { step: true, steps }), told)
     }
-    return { ...row, kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels, ...out }
+    return { ...row, at: was, yaw: pose.yaw, eye: [pose.x - was[0] / 10, pose.y - was[1] / 10, pose.z - was[2] / 10], kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, feet: s.feet, wheels, ...out }
   }
   keys = ['KeyW']
   for (let i = 0; i < 1500 && s.speed * KMH < approach; i++) frame()
@@ -184,6 +185,14 @@ console.log('A wheel that slides is heard, seen and felt, and only that wheel:')
   check(most(r, (f) => Math.max(...f.rubber)) === 1 && most(now('lock'), (f) => Math.max(...f.rubber)) === 0, 'a slide sideways lays rubber that lasts; locked wheels in a straight line do not')
   const sliding = r.filter((f) => f.drifting)
   check(sliding.length > 30 && new Set(sliding.map((f) => f.gear)).size === 1, `the gear is held through a slide (${[...new Set(sliding.map((f) => f.gear))]}, the guess went through ${[...new Set(was('slide').map((f) => f.gear))]})`)
+}
+
+console.log('The road a slide goes to is in the picture:')
+for (const id of ['toro_furia_60', 'hoshi_wrt', 'valor_duelist', 'saloon', 'caliber_hawk']) {
+  // From the eye to where the car will be a second on, off the middle of the picture. Its half width is 45 degrees on a desk, 21 on a phone held upright.
+  const { rows } = await play(loadCar(id), { ...DRIVES.slide, script: [[36, ['KeyW', 'KeyD', 'Space']], [200, ['KeyW', 'KeyD']]] })
+  const off = rows.slice(0, -60).map((f, i) => { const to = rows[i + 60].at.map((v, k) => v / 10 - f.at[k] / 10 - f.eye[k]), a = Math.atan2(to[0], -to[2]) - f.yaw; return Math.abs(a - 2 * Math.PI * Math.round(a / 2 / Math.PI)) * 180 / Math.PI })
+  check(rows.filter((f) => f.drifting).length > 60 && Math.max(...off) < 25, `${id} in a held slide: where it is in a second is ${Math.max(...off).toFixed(0)} degrees off the middle at the most`)
 }
 
 console.log('A landing is heard once, when it happens and as hard as it is:')
@@ -325,6 +334,49 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     left.alive.mount(null); left.alive.mount(left.thing)
     const first = left.frame(0)
     check(!first.rumble?.scrape && !first.sparks.length, 'got out of and into again, it starts without')
+  }
+  {
+    // Where the eye outside is thrown, against the same drive with the tuner's crash camera at 0. (It drives along +x, its right is +z.)
+    const shaken = { tune: { chaseJolt: 0 } }, thrown = (a, b) => a.map((f, i) => f.eye.map((v, k) => v - b[i].eye[k])), far = (list) => list.reduce((top, o) => (Math.hypot(...o) > Math.hypot(...top) ? o : top))
+    const ways = thrown(wall.run.rows, (await crash('head on into a wall', 1, undefined, shaken)).rows), met = wall.now.pulses[0][0], on = far(ways)
+    check(on[0] > 0.35 && on[0] < 0.66 && Math.abs(on[2]) < 0.1, `into a wall the eye goes on ahead by ${on[0].toFixed(2)} m`)
+    check(ways.slice(0, met).every((o) => Math.hypot(...o) < 1e-9) && Math.hypot(...ways[met + 45]) < 0.1 * on[0], 'not before it, and it is back within three quarters of a second')
+    const hill = DRIVES.hill, down = far(thrown(now('hill'), (await play(saloon, { ...hill, ...shaken })).rows))
+    check(down[1] < -0.03 && down[1] > -0.4, `coming down off a hill it dips (${down[1].toFixed(2)} m)`)
+    // A bus throws the car back by itself, to its left: no contact of the core's tells it.
+    const bus = (by, tune) => play(saloon, { ...DRIVES.cruise, tune, during: ({ alive, thing, i }) => { if (i === 10) alive.hit(thing, [0, 0, 0], [0, 0, 1], 60, 7200, by) } })
+    const [hit, flat, before] = [await bus([0, 0, -75]), await bus([0, 0, -75], { chaseJolt: 0 }), await bus()], side = far(thrown(hit.rows, flat.rows)), felt = answers(hit.rows)
+    check(felt.pulses.length === 1 && felt.pulses[0][1] > 0.3 && side[2] > 0.1 && Math.abs(side[0]) < 0.05, `thrown left by a bus, the pad jolts and the eye goes right by ${side[2].toFixed(2)} m`)
+    check(answers(before.rows).pulses.length === 0, '(a shot at the bodywork is not felt as a crash)')
+    const still = await play(saloon, { ...DRIVES.cruise, tune: { chaseJolt: 0 }, during: ({ alive, thing, i }) => { if (i === 10) alive.hit(thing, [0, 0, 0], [0, 0, 1], 60, 7200) } })
+    check(far(thrown(flat.rows, still.rows)).every((v) => Math.abs(v) < 1e-9), 'and with the tuner at 0 a bus moves the eye no more than it did')
+    // Blows told by hand while it cruises: [frame, the way it is pushed, how much of its speed that takes, where].
+    const tell = ({ alive, id, lab }, way, took, off = [0, 0, 0], by = 0) => alive.heard(said({ step: true, steps: 2 }), { ...none(), struck: [{ a: id, b: by, at: lab.get(id).pos.map((v, k) => v + off[k]), speed: took, push: took * 1500, kindA: 12, kindB: 8, flags: 1, took: [took, 0], way }] })
+    const cruising = (during) => play(saloon, { ...DRIVES.cruise, during }), calm = await cruising()
+    const blows = async (list) => far(thrown((await cruising((d) => { for (const [i, way, took, off, by] of list) if (d.i === i) tell(d, way, took, off, by) })).rows, calm.rows))
+    const [second, corner] = [await blows([[15, [-1, 0, 0], 120]]), await blows([[10, [0, 0, -1], 97], [15, [-1, 0, 0], 120]])]
+    check(corner[0] > 0.9 * second[0] && corner[0] < 1.1 * second[0], `into a second wall five frames after the first, it is thrown on by all of that one (${corner[0].toFixed(2)} m, ${second[0].toFixed(2)} by it alone)`)
+    const [whole, loaded] = [await blows([[10, [-1, 0, 0], 120]]), await blows([[10, [-1, 0, 0], 60], [12, [-1, 0, 0], 120]])]
+    check(loaded[0] > 0.8 * whole[0] && loaded[0] < 1.02 * whole[0], `one wall that loads up over two frames is one (${loaded[0].toFixed(2)} m, ${whole[0].toFixed(2)} at once)`)
+    // Thrown up by one thing and then by another is two pushes: only the road under it is the landing's.
+    const [once, twice, road] = [await blows([[10, [0, 1, 0], 72, , 901]]), await blows([[10, [0, 1, 0], 72, , 901], [13, [0, 1, 0], 72, , 902]]), await blows([[10, [0, 1, 0], 72], [13, [0, 1, 0], 72, [0, -20, 0]]])]
+    check(twice[1] < 1.3 * once[1] && Math.abs(road[1] - once[1]) < 0.02, `thrown up by two things it dips ${(-twice[1]).toFixed(2)} m, by one ${(-once[1]).toFixed(2)}, and by the road told twice ${(-road[1]).toFixed(2)}`)
+    // Down hard enough for the hull to meet the road after the wheels: told twice, and one landing.
+    const thrownUp = (tune) => play(saloon, { ...DRIVES.cruise, approach: 40, tune, script: [[260, ['KeyW']]], during: ({ lab, id, i }) => { if (i === 5) lab.core.living_kick(id, 0, 142, 0) } })
+    const [landed, level] = [await thrownUp(), await thrownUp({ chaseJolt: 0 })], dips = thrown(landed.rows, level.rows), dip = far(dips), both = landed.rows.flatMap((f, i) => f.struck.filter((s) => s.way[1] > 0.9 && s.took[0] > 80).map(() => i))
+    check(both.length > 0 && landed.rows[both[0] - 1].events.some(([kind]) => kind === 'thump') && dip[1] < -0.2 && dip[1] > -0.36, `a landing that the wheels tell and then the hull dips it ${(-dip[1]).toFixed(2)} m, as one`)
+    // Put somewhere: what was under way is over, and an answer that was on its way does not bring it back.
+    const put = (before, after) => cruising((d) => {
+      if (before && d.i === 9) tell(d, [-1, 0, 0], 200)
+      if (d.i === 11) { const at = d.lab.get(d.id); d.alive.place(d.thing, at.pos, at.rot); if (after) tell(d, [-1, 0, 0], 200) }
+    })
+    const placed = (await put(false, false)).rows
+    for (const [name, before, after] of [['before it was put down', true, false], ['told after, and from before', false, true]]) {
+      const rows = (await put(before, after)).rows, off = far(thrown(rows.slice(12), placed.slice(12)))
+      check(Math.hypot(...off) < 1e-6, `a crash ${name} does not throw it there (${Math.hypot(...off).toFixed(3)} m)`)
+      // (It may be one there as well: hit while it was being put down.)
+      if (after) { const { pulses, sparks } = answers(rows); check(pulses.length === 1 && sparks.length === 1, `but it is felt in the pad and seen (${pulses.length} and ${sparks.length})`) }
+    }
   }
   for (const [name, { now: a }] of Object.entries(told)) {
     if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
