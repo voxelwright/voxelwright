@@ -846,6 +846,7 @@ mod step_guard_tests {
             rb: [0.0; 3],
             n: [0.0, 1.0, 0.0],
             depth: 0.5,
+            ahead: None,
             pushed: 0.0,
             rubbed: [0.0, 0.0],
             closing: -10.0,

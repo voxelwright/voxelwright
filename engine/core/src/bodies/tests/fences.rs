@@ -294,6 +294,53 @@ fn the_pieces_weigh_what_was_paid_for() {
     }
 }
 
+/// A piece of two stuffs of unlike thickness would weigh as the more of them does: each is a piece of its own.
+#[test]
+fn a_piece_of_brick_and_plaster_weighs_what_was_paid_for() {
+    // (As high and as wide as one piece is cut: more brick in it than plaster.)
+    let z = LINE.div_euclid(7) * 7;
+    let walls = [slab(FACE..FACE + 1, 0..6, z..z + 4, BRICK), slab(FACE..FACE + 1, 0..6, z + 4..z + 7, crate::kinds::PLASTER)].concat();
+    let mut blow = strike(walls.clone(), 0.0, [250.0, 0.0, 0.0], 0.0);
+    let cut: usize = gone(&mut blow.bodies, &walls);
+    let (mut weigh, mut paid) = (0.0, 0.0);
+    for &id in &blow.pieces {
+        let b = the(&blow.bodies, id);
+        let of = |stuff: u8| b.cells.iter().filter(|&&kind| kind != 0 && material(kind) == stuff).count() as f32 * crate::kinds::weighs(stuff);
+        let (brick, plaster) = (of(BRICK), of(crate::kinds::PLASTER));
+        assert!(brick == 0.0 || plaster == 0.0, "a piece is of one thickness");
+        weigh += 1.0 / b.inv_mass;
+        paid += brick + 0.3 * plaster;
+    }
+    assert!(cut == 42 && blow.pieces.len() >= 2, "all {cut} cells go, in {} pieces", blow.pieces.len());
+    assert!((weigh / paid - 1.0).abs() < 0.02, "they weigh {weigh:.1} and were paid for as {paid:.1}");
+}
+
+/// A thing in the air beside a pane, in the step in which a car breaks that: what it is about to meet at a slant is the
+/// concrete next to it, and it does not go through there.
+#[test]
+fn what_flies_past_a_broken_pane_still_meets_the_wall_beside_it() {
+    for glass in [false, true] {
+        let mut bodies = Bodies::new();
+        let (id, _) = stand(&mut bodies, "patrol", true);
+        let high = spot(&bodies, id)[1];
+        let mut walls = slab(FACE..FACE + 1, 0..30, LINE + 12..LINE + 60, CONCRETE);
+        if glass {
+            walls.extend(slab(FACE..FACE + 1, 0..30, LINE - 60..LINE + 12, GLASS));
+        }
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        let front = the(&bodies, id).aabb().max[0] - the(&bodies, id).pos[0];
+        bodies.set_pose(id, [FACE as f32 - 0.2 - front, high, LINE as f32], [0.0, 0.0, 0.0, 1.0], [350.0, 0.0, 0.0], [0.0; 3]);
+        // (It goes 4 cells back and 6 aside in the step: from over what the car cuts, past the edge between the two.)
+        let thrown = bodies.next;
+        bodies.throw_ball([FACE as f32 + 3.0, 2406.5, LINE as f32 + 9.0], [-480.0, 0.0, 720.0], 0, kind(STEEL, OWN));
+        bodies.advance(STEP);
+        assert!(!bodies.ground.solid(FACE, 2406, LINE + 8), "the car has broken the pane");
+        assert!(bodies.ground.solid(FACE, 2406, LINE + 14), "and not the wall");
+        let x = spot(&bodies, thrown)[0];
+        assert!(x > FACE as f32 + 1.0, "with the pane {glass}: it is at {x:.1}, and the wall's face at {}", FACE + 1);
+    }
+}
+
 /// Two cars abreast break the same panel in the same step: neither meets what the other broke, whichever is asked first.
 #[test]
 fn cars_abreast_break_a_fence_together() {

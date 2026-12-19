@@ -74,6 +74,8 @@ thread_local! {
 
 /// What is in a car's way and can be broken.
 pub(super) struct Breach {
+    /// The car, by its place in the list while the step is worked out.
+    car: usize,
     /// The cells.
     cells: Vec<([i32; 3], Kind)>,
     /// What they take (the solver's units) and what they weigh.
@@ -88,11 +90,11 @@ pub(super) struct Breach {
 }
 
 impl Bodies {
-    /// Once a step, when it is known what touches what and before any of it is pushed. What it gives is gone for every
-    /// body in this step, and is to be opened when the step is done.
+    /// Once a step, when it is known what touches what and before any of it is pushed. What it gives is gone for the cars
+    /// that broke it in this step, and for the rest when it is opened, after the step.
     pub(super) fn break_through(&mut self, h: f32) -> Vec<Breach> {
         // The hardest each vehicle meets the standing world in a level way, and no glance.
-        let mut meets: Vec<(usize, V, V, f32)> = Vec::new();
+        let mut meets: Vec<(usize, V, V, f32, Option<V>)> = Vec::new();
         for t in &self.touches {
             if t.b != NONE || t.n[1].abs() > 0.5 {
                 continue;
@@ -110,13 +112,13 @@ impl Bodies {
             let p = sub(add(b.pos, t.ra), scale(t.n, (-t.depth).max(0.0)));
             match meets.iter_mut().find(|m| m.0 == t.a) {
                 Some(m) if closing <= m.3 => {}
-                Some(m) => *m = (t.a, p, n, closing),
-                None => meets.push((t.a, p, n, closing)),
+                Some(m) => *m = (t.a, p, n, closing, t.ahead),
+                None => meets.push((t.a, p, n, closing, t.ahead)),
             }
         }
         let mut gaps: Vec<Breach> = Vec::new();
-        for (i, p, n, _) in meets {
-            let Some(at) = self.met(p, n).or_else(|| self.beside(p)) else { continue };
+        for (i, p, n, _, ahead) in meets {
+            let Some(at) = self.touched(i, p, n, ahead) else { continue };
             let Some(mut gap) = self.breach(i, at, n, h) else { continue };
             let out = scale(n, -1.0);
             // The car is pushed where the middle of it is, at its own height: what it breaks does not pitch it.
@@ -161,25 +163,30 @@ impl Bodies {
         gaps
     }
 
-    /// Nothing is there to touch any more, for any body: of two cars side by side, the second met what the first had broken.
+    /// The cars that broke something touch none of what was broken any more: of two side by side, the second met what the
+    /// first had broken. Whatever else lies against it has met it as it stood, and is let go when it is opened: a thing
+    /// thrown at it, let through in the middle of a step, would be past what stands behind.
     fn let_go(&mut self, gaps: &[Breach]) {
         let mut gone: Vec<[i32; 3]> = gaps.iter().flat_map(|g| g.cells.iter().map(|c| c.0)).collect();
         gone.sort_unstable();
-        let (lo, hi) = bounds(gone.iter().copied());
         let mut touches = std::mem::take(&mut self.touches);
         touches.retain(|t| {
-            if t.b != NONE {
+            if t.b != NONE || !gaps.iter().any(|g| g.car == t.a) {
                 return true;
             }
             let p = sub(add(self.list[t.a].pos, t.ra), scale(t.n, (-t.depth).max(0.0)));
-            let c = self.origin.cell(p);
-            if (0..3).any(|a| c[a] < lo[a] - 2 || c[a] > hi[a] + 2) {
-                return true;
-            }
-            let on = self.met(p, t.n).or_else(|| self.beside(p));
-            on.is_none_or(|c| gone.binary_search(&c).is_err())
+            self.touched(t.a, p, t.n, t.ahead).is_none_or(|c| gone.binary_search(&c).is_err())
         });
         self.touches = touches;
+    }
+
+    /// The world's cell that a body's touch is with. `p`: where it is met, going straight back from its face. One that is
+    /// still ahead is known, and is not there for a body that goes past at a slant.
+    fn touched(&mut self, body: usize, p: V, n: V, ahead: Option<V>) -> Option<[i32; 3]> {
+        match ahead {
+            Some(to) => Some(self.origin.cell(add(self.list[body].pos, to))),
+            None => self.met(p, n).or_else(|| self.beside(p)),
+        }
     }
 
     /// The cell nearest to a place that has one beside it. (The face of a fence that stands at a slant is a staircase, and
@@ -257,7 +264,7 @@ impl Bodies {
             face = next;
         }
         let face = self.ground.kind(face[0], face[1], face[2]);
-        let mut found = Breach { cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3] };
+        let mut found = Breach { car, cells: Vec::new(), energy: 0.0, weight: 0.0, middle: [0.0; 3], face, vel: [0.0; 3] };
         for across in u0..u1 {
             // What was cut in the row over this one: under the car's floor only the foot of that goes, and no kerb.
             let mut over: Vec<[i32; 2]> = Vec::new();
@@ -344,22 +351,29 @@ impl Bodies {
             self.change(runs);
             self.crushes += 1;
             let (lo, hi) = bounds(gap.cells.iter().map(|c| c.0));
-            let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
-            for &(c, kind) in gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS) {
-                lumps.entry([c[0].div_euclid(7), c[1].div_euclid(6), c[2].div_euclid(7)]).or_default().push((c, kind));
-            }
             let (before, speed) = (self.next, dot(gap.vel, gap.vel).sqrt().max(1.0));
-            self.lumps_from_map(lumps, Vec::new(), [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2), 0, CRASH_LUMPS);
-            for b in self.list.iter_mut().filter(|b| b.id >= before) {
-                // A board is not as thick as its cell: it weighs what the car paid to move.
-                if let Some(gives) = thin(b.stuff) {
-                    b.inv_mass /= gives.weighs;
-                    b.inv_inertia = b.inv_inertia.map(|row| scale(row, 1.0 / gives.weighs));
+            let at = [0, 1, 2].map(|a| (lo[a] + hi[a]) / 2);
+            // A board is not as thick as its cell: it weighs what the car paid to move. So what is of another share is
+            // another piece, or a piece of brick and plaster would weigh as all brick does.
+            let share = |kind: Kind| thin(material(kind)).map_or(1.0, |gives| gives.weighs);
+            let mut shares: Vec<f32> = gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS).map(|&(_, kind)| share(kind)).collect();
+            shares.sort_unstable_by(f32::total_cmp);
+            shares.dedup();
+            for weighs in shares {
+                let mut lumps: Map<[i32; 3], Vec<([i32; 3], Kind)>> = Map::default();
+                for &(c, kind) in gap.cells.iter().filter(|(_, kind)| material(*kind) != GLASS && share(*kind) == weighs) {
+                    lumps.entry([c[0].div_euclid(7), c[1].div_euclid(6), c[2].div_euclid(7)]).or_default().push((c, kind));
                 }
-                let off = sub(b.pos, gap.middle);
-                let across = (off[0] * gap.vel[2] - off[2] * gap.vel[0]) / speed;
-                let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
-                b.vel = add(add(gap.vel, aside), [0.0, UP, 0.0]);
+                let first = self.next;
+                self.lumps_from_map(lumps, Vec::new(), at, 0, CRASH_LUMPS.saturating_sub((first - before) as usize));
+                for b in self.list.iter_mut().filter(|b| b.id >= first) {
+                    b.inv_mass /= weighs;
+                    b.inv_inertia = b.inv_inertia.map(|row| scale(row, 1.0 / weighs));
+                    let off = sub(b.pos, gap.middle);
+                    let across = (off[0] * gap.vel[2] - off[2] * gap.vel[0]) / speed;
+                    let aside = scale([gap.vel[2], 0.0, -gap.vel[0]], ASIDE * (across / HALF_CAR).clamp(-1.0, 1.0) / speed);
+                    b.vel = add(add(gap.vel, aside), [0.0, UP, 0.0]);
+                }
             }
             // What the whole of it held up, and not only what was over the place the car met: the top of a wide pane hung there.
             let left = CRASH_LUMPS.saturating_sub((self.next - before) as usize);
