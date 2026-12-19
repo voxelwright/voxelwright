@@ -5,7 +5,7 @@ import { enterGap, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
 import { ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
-import { emitEmergencyFlashers } from "../../../engine/page/traffic-ai.ts"
+import { MARKED_PATROL, emitEmergencyFlashers } from "../../../engine/page/traffic-ai.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
 import { setVehicleSteer } from "../../../engine/page/wheels.ts"
@@ -18,6 +18,9 @@ import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
+
+/** A police car by its model, which has no other paint. A summoned car names its mesh in `husk`, a street car in `modelId`. */
+const marked = (car: Thing): boolean => (car.husk?.id ?? car.modelId) === MARKED_PATROL
 
 /** The core tells of the driven car in every step it takes. After this long without a word (the world's seconds) what it said last is over. */
 const UNHEARD = 0.3
@@ -98,7 +101,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
         // Only an active patrol car (wearing its patrol livery, driven by the player) emits roof/body strobes here;
         // civilian Caliber Interceptors and parked patrol cars stay dark, and AI emergency vehicles emit in street.ts.
-        if (shouldEmitPatrolFlashers(car === ls.riding, car.alive, p?.hero?.liveryOn, car.strobes)) {
+        if (shouldEmitPatrolFlashers(car === ls.riding, car.alive, p?.hero?.liveryOn || marked(car), car.strobes)) {
           const at = ls.where(car)
           if (at) {
             const fwd = turned(at.rot, FRONTS[car.motor.front])
@@ -289,7 +292,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       if (isDrive && at && dt > 0) {
         const pt = powertrainOf(ls.riding)
         const isCombustion = pt === 'combustion'
-        const isPolice = Boolean(ls.looks.get(ls.riding)?.[0]?.piece.hero?.liveryOn)
+        const isPolice = marked(ls.riding) || Boolean(ls.looks.get(ls.riding)?.[0]?.piece.hero?.liveryOn)
         const wantHorn = actions.held(ls.o.input, 'horn') || ls.held.horn
         stepPoliceHornSiren(ls.policeHornSiren, isPolice, wantHorn, dt)
         if (ls.policeHornSiren.hornOn !== ls.hornOn) { ls.hornOn = ls.policeHornSiren.hornOn; ls.o.audio?.horn(ls.hornOn, pt) }

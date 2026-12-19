@@ -66,7 +66,8 @@ import {
   type VehicleTable,
 } from './vehicles.ts'
 import type { StreetWorldGraph } from './world-graph.ts'
-import { policeLiveryName } from './geometry.ts'
+import { onlyPolice, policeLiveryName } from './geometry.ts'
+import { MARKED_PATROL, emergencyPulse } from '../../../engine/page/traffic-ai.ts'
 
 export type FineCells = {
   cells: Uint16Array
@@ -137,7 +138,9 @@ export function createModelsRender(
 ) {
   const models = new Map<string, Promise<Model | null>>()
   const ready = new Map<string, Model>()
-  const patrolCar = () => ready.get('patrol') ?? ready.get('suv')
+  const patrolCar = () => ready.get(MARKED_PATROL) ?? ready.get('patrol') ?? ready.get('suv')
+  /** The model the police drive in this release, loaded or not: whoever needs that very car waits for it (`hasModel`). */
+  const policeModel = () => (library.some((c) => c.id === MARKED_PATROL) ? MARKED_PATROL : 'patrol')
   let library: { id: string; kind: string }[] = []
 
   const serviceById = new Map<string, RobotaxiService>()
@@ -1204,6 +1207,10 @@ export function createModelsRender(
     return paint ? { paint } : {}
   }
 
+  /** The light bar of a marked car: its lamps flash with the light they throw, and are dark while the siren is off. */
+  const strobeOf = (c: Car, on: boolean): { strobe?: readonly [number, number] } =>
+    c.model.id === MARKED_PATROL ? { strobe: on ? emergencyPulse('police', hooks.getSimTime(), c.seed) : [0, 0] } : {}
+
   const huskCars = (id: string, out: HuskCarPose[]): HuskCarPose[] => {
     out.length = 0
     const husk = huskStreet()
@@ -1233,6 +1240,7 @@ export function createModelsRender(
       out.push({
         key: t.id, cabinSeed: c.seed, pos: body.pos, rot: body.rot, size: c.model.size, hide: hideList, lamps: body.lamps,
         ...coatOf(c),
+        ...strobeOf(c, !!t.strobes),
         off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         ...(partMask !== undefined ? { partMask } : {}),
         ...(shatteredGlass ? { shatteredGlass } : {}),
@@ -1251,6 +1259,7 @@ export function createModelsRender(
         key: -1 - c.id, cabinSeed: c.seed, pos: [c.x, c.y, c.z], rot, size: c.model.size, hide: EMPTY_HIDE, lamps: c.lamps,
         off: [c.model.size[0] / 2, 0, c.model.size[2] / 2],
         ...coatOf(c),
+        ...strobeOf(c, vehicles.hasFlag(c, VF_SIREN_ACTIVE)),
         ...(c.doorFL && c.doorFL > 0 ? { doorFL: c.doorFL } : {}),
         ...(c.doorFR && c.doorFR > 0 ? { doorFR: c.doorFR } : {}),
       })
@@ -1277,7 +1286,8 @@ export function createModelsRender(
 
   /** The mesh models traffic draws from now (#1861). Null while the fleet is small enough for all of them to stay loaded. */
   const castNow = (): readonly string[] | null => {
-    const ids = library.filter((c) => c.kind === 'car' && ready.get(c.id)?.husk?.desktop).map((c) => c.id)
+    // (The marked patrol car is no part of it: traffic never draws it, and a pursuit asks for its own.)
+    const ids = library.filter((c) => { const m = ready.get(c.id); return c.kind === 'car' && m?.husk?.desktop && !onlyPolice(m) }).map((c) => c.id)
     const size = STREET_CAST[DEVICE === 'phone' ? 'phone' : 'desktop']
     return ids.length > size ? streetCast(ids, size, (o.clock?.() ?? hooks.getSimTime()) * 1000) : null
   }
@@ -1315,6 +1325,7 @@ export function createModelsRender(
     ready,
     get library() { return library },
     patrolCar,
+    policeModel,
     serviceById,
     robotaxiModels,
     serviceOf,

@@ -10,7 +10,7 @@
 //   exit      from there it takes the Bayshore Boulevard exit; the police must lose it and the delivery must start.
 //
 //   node test/sf-intro-chase.mjs --dist <an sf/build.mjs folder> [--out DIR] [--size 640x360] [--from 4600] [--handover 6125]
-//                                [--police patrol] [--shots] [--watch N] [--only pack,roadblock,exit] [--hour 16]
+//                                [--police <model>] [--shots] [--watch N] [--only pack,roadblock,exit] [--hour 16]
 //                                [--plant a,b] [--look M,…]
 //
 // `--police suv` plants the fault the check is for (police spawned as the SUV): it must fail. `--shots` keeps frames of
@@ -34,7 +34,7 @@ const KEEP_SHARE = 0.8
 
 const dist = resolve(here, arg('dist', 'dist-sf')), out = resolve(arg('out', join(here, '..', '.check', 'intro-chase')))
 const [width, height] = arg('size', '640x360').split('x').map(Number)
-const from = Number(arg('from', '4600')), handover = Number(arg('handover', String(HANDOVER_M))), police = arg('police', 'patrol')
+const from = Number(arg('from', '4600')), handover = Number(arg('handover', String(HANDOVER_M))), police = arg('police', '')
 const legs = new Set(arg('only', 'pack,roadblock,exit').split(','))
 const shots = has('shots'), watch = Number(arg('watch', '0'))
 /** `--plant a,b`: old behaviours the page puts back (page/intro/plant.ts), each to show this check fails on it. */
@@ -61,7 +61,7 @@ try {
   const context = await browser.newContext({ viewport: { width, height } })
   const page = await context.newPage()
   page.on('pageerror', (e) => errors.push(e.message))
-  const q = ['intro=1', 'route=101', 'sound=0', 'scale=0.5', `hour=${hour}`, `from=${from}`, `handover=${handover}`, `police=${police}`, ...(plant ? [`introPlant=${plant}`] : [])]
+  const q = ['intro=1', 'route=101', 'sound=0', 'scale=0.5', `hour=${hour}`, `from=${from}`, `handover=${handover}`, ...(police ? [`police=${police}`] : []), ...(plant ? [`introPlant=${plant}`] : [])]
   const began = Date.now()
   await page.goto(`${site.url}/sf/index.html?${q.join('&')}`)
   await page.waitForFunction(() => document.documentElement?.dataset?.failed === '1' || ['pursuit', 'chase', 'failed'].includes(globalThis.engine?.intro?.state), null, { timeout: 420_000 })
@@ -114,7 +114,7 @@ try {
       for (const c of s.cars) models.add(c.model)
       if (s.at) {
         const k = along(s.at[0], s.at[2]), lanes = route.spot(k.s * M).lanes
-        // Only the pack's cars: the street's own police (also the Interceptor) come and go.
+        // Only the pack's cars: the street's own police (the same model) come and go.
         const ours = s.cars.filter((c) => s.police.includes(c.id)), gaps = ours.map((c) => k.s - along(c.x, c.z).s)
         deck.road(k.s, s.ground)
         if ((Date.now() - t0) / 1000 > 3) await lookHud(s, k)
@@ -302,7 +302,8 @@ try {
   if (!hudSeen.size) console.log('  the HUD: no stunt banner, overlap, wrong road or gear 1 seen')
   console.log(`police models seen: ${[...models].join(', ') || 'none'}`)
   if (!models.size) fail('no police car was seen on the street')
-  for (const m of models) if (m !== 'patrol') fail(`a police car is the ${m}, not the Caliber Interceptor (patrol)`)
+  const marked = await page.evaluate(() => globalThis.engine.street.policeModel())
+  for (const m of models) if (m !== marked) fail(`a police car is the ${m}, not the street's own police car (${marked})`)
   if (errors.length) fail(`page errors: ${[...new Set(errors)].slice(0, 5).join(' | ')}`)
 } catch (err) { fail(String(err?.stack ?? err)) } finally {
   await browser.close().catch(() => {})

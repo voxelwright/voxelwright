@@ -751,6 +751,8 @@ export interface Street {
   pace(carId: number, cellsPerSecond: number | null): boolean
   setSiren(carId: number, active: boolean): boolean
   hasModel(id: string): boolean
+  /** The model the police drive in this release, whether it has loaded or not. */
+  policeModel(): string
   remove(carId: number): boolean
   where(carId: number, out: Float64Array): boolean
   readonly nearMissCues: readonly PedestrianNearMissCue[]

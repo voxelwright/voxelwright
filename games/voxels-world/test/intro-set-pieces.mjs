@@ -115,6 +115,7 @@ function stage(w, piece, id, police = [], clock = 0) {
   const street = {
     where: (n, pose) => { const k = w.cars.get(n); if (!k?.x) return false; pose[0] = k.x; pose[1] = k.y - 7; pose[2] = k.z; return true },
     hitCar: (n) => { hits.push(n); return true },
+    policeModel: () => 'patrol',
     spawnDriven: (o) => { street.made.push(o); return { id: 900 + street.made.length, body: Promise.resolve(null) } },
     made: [],
   }

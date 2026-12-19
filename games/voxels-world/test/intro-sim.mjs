@@ -40,10 +40,13 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
   const prompts = [], lines = []
   const thing = (x, z, heading, v) => { const c = { id: ids++, alive: true, state: { wrecked: false, speed: v, feet: 4 }, x, z, heading, v, pilot: null }; return c }
   const car = { ...thing(0, 0, 0, 0), s: 0, right: 0 }
+  // The street says which car its police drive, and every police car the mission asks for has to be that one.
+  const isPolice = (o) => { if (o.emergency === 'police' && o.model !== 'the police car') throw new Error(`the mission asked for a police car of model ${o.model}`) }
   const street = {
+    policeModel: () => 'the police car',
     macro: { router: null, load: async () => {} }, hasModel: () => true, warmAt() {}, snapshot: () => null,
-    spawnRacer: (o) => { if (refuse(sim)) return null; const c = thing(o.at[0], o.at[1], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, x: c.x, y: 600, z: c.z, heading: c.heading, road: 'deck', paints: 1 } },
-    spawnDriven: (o) => { if (refuse(sim)) return null; const c = thing(o.at[0], o.at[2], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, body: Promise.resolve(c) } },
+    spawnRacer: (o) => { isPolice(o); if (refuse(sim)) return null; const c = thing(o.at[0], o.at[1], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, x: c.x, y: 600, z: c.z, heading: c.heading, road: 'deck', paints: 1 } },
+    spawnDriven: (o) => { isPolice(o); if (refuse(sim)) return null; const c = thing(o.at[0], o.at[2], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, body: Promise.resolve(c) } },
     drive: async (id) => things.get(id) ?? null,
     release: () => true, pace: () => true, holdGrid: () => [], holdLine: () => ['deck'], hitCar: () => true,
     restage: () => wrecks.splice(0).length,
@@ -62,7 +65,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       hud, mack: { resuming: false, scene: null, begin() {}, destroy() {} }, reveal() {}, boosted: () => boost, inCar: () => true,
       delivered: () => delivered, cancelDelivery() {}, finish() {}, ...opening,
     },
-    police: 'patrol', from: OPENING_M, handover: OPENING_M, street: () => street, ready: () => true, roadTop: () => 600, solid: () => false,
+    from: OPENING_M, handover: OPENING_M, street: () => street, ready: () => true, roadTop: () => 600, solid: () => false,
     los: () => !hidden(car), reach: async () => {}, lay: () => 1, deliver() {}, road() {}, notice() {},
     makeK3: async (at) => { made++; car.alive = true; car.state.wrecked = false; put(at.x, at.z, 0); return car },
     alive: {

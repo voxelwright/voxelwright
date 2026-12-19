@@ -15,6 +15,7 @@ import { wasmEncodeRuns } from '../page/fine-core.ts'
 import { wornLooks } from '../page/hero-limits.mjs'
 import { carColors } from '../page/summon.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
+import { onlyPolice } from '../page/traffic-ai.ts'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 
 export function parseValetFleetArgs(argv = process.argv.slice(2)) {
@@ -63,7 +64,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     // Older city pins named the car after its operator.
     const service = ROBOTAXI_SERVICES.find(s => s.id === id && s.name === rec.name)
     const name = service?.vehicleName ?? rec.drive?.name ?? rec.name
-    if (controls !== 'drive') continue
+    if (controls !== 'drive' || onlyPolice({ ...rec, id })) continue
     if (heroMesh || husk || hasHuskPack(id, opts.huskDirs)) {
       mesh.push(id)
       keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body })

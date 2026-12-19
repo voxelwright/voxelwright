@@ -7,6 +7,8 @@ import { chance } from '../../../engine/page/residents.ts'
 import {
   macroEdgeOfRoad,
   macroHandoff,
+  onlyPolice,
+  policeLiveryName,
   type DetourCache,
   type DetourGraph,
   type TrafficRoad,
@@ -44,9 +46,7 @@ import {
   type TrafficDriverModel,
 } from './types.ts'
 
-/** Variant name of a model's police/emergency livery, if any (e.g. `'patrol'` on the Caliber Interceptor). */
-export const policeLiveryName = (m: { id: string; heroLivery?: { variant?: string } }): string | null =>
-  m.heroLivery?.variant ?? (m.id === 'patrol' ? 'patrol' : null)
+export { onlyPolice, policeLiveryName }
 
 /**
  * Picks a civilian paint index for `park()` and non-emergency traffic `spawn()`.

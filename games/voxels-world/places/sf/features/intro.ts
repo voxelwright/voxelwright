@@ -20,7 +20,7 @@ import { introPlant } from '../intro/plant.ts'
 import { chaseRoadName } from '../intro/road-name.ts'
 import { BLOCK_NEAR_M, BLOCK_STAGE_M, CITY_COP_MS, FOLLOW_M, HANDOVER_M, LOST_S, M, PACK, PACK_TOP, POLICE_LIVERY, LANE, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes } from '../intro/chase.ts'
 
-export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'restage' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar'>
+export type IntroStreet = Pick<Street, 'spawnRacer' | 'spawnDriven' | 'drive' | 'release' | 'pace' | 'where' | 'remove' | 'holdGrid' | 'holdLine' | 'restage' | 'warmAt' | 'snapshot' | 'macro' | 'hasModel' | 'hitCar' | 'policeModel'>
 
 export interface IntroInit {
   opening?: {
@@ -37,8 +37,8 @@ export interface IntroInit {
     covered?(): boolean
     finish(scene: string): void
   }
-  /** The model every police car is (`patrol`, the Caliber Interceptor). The intro waits for it and never uses another. */
-  police: string
+  /** The model every police car is, for a test that asks for one. Otherwise the street says (`policeModel`). The intro waits for it and never uses another. */
+  police?: string
   /** Metres along the route where the K3 starts, and where the player takes over (test hooks; PR 3's skip). */
   from: number
   handover: number
@@ -246,15 +246,18 @@ function k3Offset(lanes: number): number { return laneOffset(k3Lane(lanes), lane
 
 function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 
+/** The model of every police car the mission puts on the street: the one a test asked for, else the street's own. */
+function policeCar(street: IntroStreet): string { return o!.police ?? street.policeModel() }
+
 /** Puts a pack car on the street `gap` metres behind `sCells`; false while the street cannot. */
 function spawnCop(street: IntroStreet, c: Cop, sCells: number, hidden: boolean): boolean {
   const p = route.spot(sCells - c.gap * M, fix.i), lane = packLane(p.lanes, c.lane), off = laneOffset(lane, p.lanes)
   const at: [number, number] = [p.x - p.dz * off, p.z + p.dx * off]
-  const made = street.spawnRacer({ at, heading: headingOf(p.dx, p.dz), model: o!.police, variant: POLICE_LIVERY, layer: p.layer, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
+  const made = street.spawnRacer({ at, heading: headingOf(p.dx, p.dz), model: policeCar(street), variant: POLICE_LIVERY, layer: p.layer, emergency: 'police', line: route.line, speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
   if (!made) {
     // Where the street has no road (parts of the bridge's west span have no street life): made a body straight away.
     if (introPlant('drawn') || !o!.ready(at[0], at[1])) return false
-    const driven = street.spawnDriven({ at: [at[0], o!.roadTop(Math.round(at[0]), Math.round(at[1]), p.layer), at[1]], heading: headingOf(p.dx, p.dz), model: o!.police, variant: POLICE_LIVERY, emergency: 'police', speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
+    const driven = street.spawnDriven({ at: [at[0], o!.roadTop(Math.round(at[0]), Math.round(at[1]), p.layer), at[1]], heading: headingOf(p.dx, p.dz), model: policeCar(street), variant: POLICE_LIVERY, emergency: 'police', speed: k3Speed, ...(hidden ? { hidden: true } : {}) })
     if (!driven) return false
     c.id = driven.id; c.road = ''; c.follows = false; c.aimed = -Infinity; c.thing = null; c.asked = clock; c.onRoute = true; c.offset = off
     c.fix.i = p.i; c.fix.s = sCells - c.gap * M; c.went = { s: c.fix.s, at: clock }
@@ -433,7 +436,7 @@ function spawnBehind(street: IntroStreet, c: Cop): void {
   const q = driven[i], r = driven[i - 1], heading = headingOf(q.x - r.x, q.z - r.z)
   if (!init.ready(q.x, q.z)) return
   for (const other of pack) if (other !== c && other.id >= 0 && street.where(other.id, pose) && Math.hypot(pose[0] - q.x, pose[2] - q.z) < APART_M * M / 2) return
-  const made = street.spawnDriven({ at: [q.x, init.roadTop(Math.round(q.x), Math.round(q.z), 0), q.z], heading, model: init.police, variant: POLICE_LIVERY, emergency: 'police', speed: HIDE_MS * M })
+  const made = street.spawnDriven({ at: [q.x, init.roadTop(Math.round(q.x), Math.round(q.z), 0), q.z], heading, model: policeCar(street), variant: POLICE_LIVERY, emergency: 'police', speed: HIDE_MS * M })
   if (!made) return
   c.id = made.id; c.asked = clock; c.onRoute = false; c.offset = 0
   void made.body.then((thing) => {
@@ -493,7 +496,7 @@ function stageBlock(street: IntroStreet): void {
       const line = introPlant('blockline'), p = route.spot((ROADBLOCK_M - (line ? 9 : spot.back)) * M)
       const lane = [0, Math.floor(lanes / 2), lanes - 1][spot.lane], off = laneOffset(lane, p.lanes), x = p.x - p.dz * off, z = p.z + p.dx * off
       if (!init.ready(x, z)) break
-      const made = street.spawnDriven({ at: [x, init.roadTop(Math.round(x), Math.round(z), p.layer), z], heading: headingOf(p.dx, p.dz) + (line ? 0 : spot.turn), model: init.police, variant: POLICE_LIVERY, emergency: 'police' })
+      const made = street.spawnDriven({ at: [x, init.roadTop(Math.round(x), Math.round(z), p.layer), z], heading: headingOf(p.dx, p.dz) + (line ? 0 : spot.turn), model: policeCar(street), variant: POLICE_LIVERY, emergency: 'police' })
       if (!made) break
       blockCars.push(made.id)
       void made.body.then((thing) => { if (thing && !blockCars.includes(made.id)) street.remove(made.id) })
@@ -782,7 +785,7 @@ function stageCutoff(street: IntroStreet, init: IntroInit) {
   if (!init.ready(x, z)) return
   const made = street.spawnDriven({
     at: [x, init.roadTop(x, z, 0), z], heading: -0.78,
-    model: init.police, variant: POLICE_LIVERY, speed: 42, emergency: 'police',
+    model: policeCar(street), variant: POLICE_LIVERY, speed: 42, emergency: 'police',
   })
   if (!made) return
   blockCars.push(made.id)
@@ -831,7 +834,7 @@ function stepPincer(street: IntroStreet, init: IntroInit, story: BayRun, m: numb
   if (!pincer && m > PINCER_M && m < FORK_M - 120 && !passed.has('pincer')) {
     const s = Math.min(m + PINCER_AHEAD_M, FORK_M - 40) * M, p = route.spot(s), off = -2 * LANE, x = p.x - p.dz * off, z = p.z + p.dx * off
     if (!init.ready(x, z)) return
-    const made = street.spawnDriven({ at: [x, init.roadTop(Math.round(x), Math.round(z), p.layer), z], heading: headingOf(p.dx, p.dz), model: init.police, variant: POLICE_LIVERY, speed: PINCER_MS * M, emergency: 'police' })
+    const made = street.spawnDriven({ at: [x, init.roadTop(Math.round(x), Math.round(z), p.layer), z], heading: headingOf(p.dx, p.dz), model: policeCar(street), variant: POLICE_LIVERY, speed: PINCER_MS * M, emergency: 'police' })
     if (!made) return
     const car = { id: made.id, thing: null as Thing | null, at: clock, moves: false, ramp: false }
     pincer = car
@@ -1086,8 +1089,9 @@ export const introFeature: IntroFeature = {
       const p = back ?? route.spot(init.from * M)
       street?.warmAt(p.x, p.z)
       if (starting) return
-      if (street?.hasModel(init.police) && (recovering || init.ready(p.x, p.z))) { starting = true; void street.macro.load(); void begin().catch((e) => fail(String(e))); return }
-      if (since > OPENING_WAIT_S) fail(street ? `the ${init.police === 'patrol' ? 'Caliber Interceptor' : init.police} did not load` : 'no street life here')
+      const police = street ? policeCar(street) : ''
+      if (street?.hasModel(police) && (recovering || init.ready(p.x, p.z))) { starting = true; void street.macro.load(); void begin().catch((e) => fail(String(e))); return }
+      if (since > OPENING_WAIT_S) fail(street ? `the police car (${police}) did not load` : 'no street life here')
       return
     }
     if (!k3 || !street) return

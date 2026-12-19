@@ -47,9 +47,9 @@ import {
   alignParkedSlot,
   along,
   offLine,
+  onlyPolice,
   overlapsLiveVehicle,
   pickCivilianPaint,
-  policeLiveryName,
   raceLineNear,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
@@ -154,11 +154,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return tc.models.library
       .filter((c) => c.kind === 'car')
       .map((c) => ready.get(c.id))
-      .filter((m): m is Model => {
-        if (!m || !tc.models.inCast(m)) return false
-        const livery = policeLiveryName(m)
-        return !livery || m.variants.some((v) => v.name !== livery)
-      })
+      .filter((m): m is Model => Boolean(m && tc.models.inCast(m) && !onlyPolice(m)))
   }
   const mixOf = (r: Road, cars: Model[]): Model => {
     const only = tc.o.onlyModel ? ready.get(tc.o.onlyModel) : undefined

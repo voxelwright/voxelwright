@@ -89,6 +89,8 @@ To restock the cars with mesh cars, `engine/sf/ship-cars.mjs` does the whole of 
 flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add hoshi_wrt --pin
 ```
 
+The marked patrol car is the Caliber Hawk repainted, with a light bar added (#1972). `node engine/sf/patrol-livery.mjs <car.glb> <car.json> <out.glb> --car caliber_hawk` writes it from the civilian car's source, and `husk-pack.mjs` packs it as any car. It ships as `caliber_hawk_patrol` with `patrol` as its one variant, which keeps it out of traffic and Valet. `node kits/test/patrol-car.mjs` checks the paint and the bar without the private source.
+
 The car record pins desktop, phone and optional wheel packs by content hash. Valet portraits load the release wheel from that record alongside the desktop body. The build lists them in the realm and keeps the large streams out of the car index download.
 
 If updating the Valet fleet separately, run `node engine/sf/valet-fleet.mjs <release>/cars --portraits` (or `--portraits --husk-dir <dir>`) so the garage lists the same cars and generates any missing podium portraits (`valet-podium.mjs`); a mesh car is summoned from the release's own cars folder (`meshFleet`). `node engine/test/mesh-car-wheels.mjs <cars dir>` must pass first: a mesh car's outside looks are what parked and traffic cars are drawn with, and they must hold their wheels.
