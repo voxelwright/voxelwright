@@ -501,6 +501,7 @@ impl Bodies {
         let mut sc = std::mem::take(&mut self.step_scratch);
         let mut joint_bodies = std::mem::take(&mut self.joint_bodies_buf);
         self.gather_step_contacts(h, elec_active, &mut sc, &mut joint_bodies, &mut timer);
+        self.break_through(h);
         stats::tally(|t| t.contacts = t.contacts.saturating_add(stats::count(self.touches.len())));
         self.solve_step_islands(h, &mut sc, &mut joint_bodies);
         self.finish_step_post_solve(h, elec_active, sc, &mut joint_bodies, rest_budget, &mut timer);

@@ -90,6 +90,13 @@ pub extern "C" fn living_slides(id: u32, on: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| moving(i).slides(id, on != 0) as u32)
 }
 
+/// Whether a rolling vehicle goes through a fence, a pane or a thin wall it has the energy to break (#2017, the
+/// default), or stops at it as it did before, to compare with. Returns 1 if it is a rolling vehicle.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_breaks(id: u32, on: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).breaks(id, on != 0) as u32)
+}
+
 /// Tells a living thing what to do, until it is told again or a second has gone: go, turn and rise from -1 to 1,
 /// whether to roll over once and whether to jump. Returns 1 if there is such a thing.
 #[unsafe(no_mangle)]
