@@ -302,7 +302,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         launching = !ls.awaitingDrivePose && (ls.riding.state?.launching ?? false)
         burnoutCharge = ls.awaitingDrivePose ? 0 : ls.riding.state?.burnout ?? 0
         // Suspension landing thump, camera punch & bottom-out scrape sparks after cresting an SF hill.
-        const fall = landed(ls.air, onWheels, tyres ? -tyres.land : ls.velSm[1])
+        const guessed = landed(ls.air, onWheels, ls.velSm[1]), fall = tyres ? -tyres.land : guessed
         if (fall < -20) {
           const drop = Math.min(1, (-fall - 18) / 70)
           ls.o.audio?.event('thump', 0.4 + drop * 0.6, pt)
@@ -341,7 +341,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const RATIOS = ls.GEAR_RATIOS
         // The engine turns with the driven wheels: it flares as they spin up and falls as they lock. The gears are still
         // chosen by how fast the car goes, or a spinning wheel would change up.
-        const turning = tyres ? Math.max(0, tyres.spin) : Math.max(0, fwdSpeed)
+        const rolls = tyres?.geared ? tyres.spin : fwdSpeed, turning = Math.max(0, rolls)
         /** What the engine wants to turn at in gear `g`, 0 to 1, with its wheels going round at `speed`. */
         const revs = (g: number, speed: number): number => {
           const hi = top * RATIOS[g], lo = g === 1 ? 0 : top * RATIOS[g - 1] * 0.62
@@ -401,7 +401,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           // Single-speed electric car or e-scooter: smooth continuous motor RPM proportional to wheel speed + throttle/regen load.
           if (fwdSpeed < -6 && axes.go < -0.1) {
             ls.gear = -1
-            const want = 0.14 + Math.min(0.62, Math.abs(fwdSpeed) / (top * 0.45))
+            const want = 0.14 + Math.min(0.62, Math.abs(rolls) / (top * 0.45))
             ls.rpm += (want - ls.rpm) * Math.min(1, dt * 10)
           } else if (Math.abs(fwdSpeed) < 2 && Math.abs(axes.go) < 0.05) {
             ls.gear = 0
@@ -410,14 +410,14 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             ls.rpm += (idleTarget - ls.rpm) * Math.min(1, dt * 7)
           } else {
             ls.gear = 1
-            const speedNorm = Math.min(1, (tyres ? Math.abs(tyres.spin) : Math.abs(fwdSpeed)) / Math.max(80, top * 0.92))
+            const speedNorm = Math.min(1, Math.abs(rolls) / Math.max(80, top * 0.92))
             let want = (pt === 'electric' ? 0.08 : 0.04) + 0.88 * speedNorm + Math.max(0, axes.go) * 0.12
             if (boosting) want = Math.max(want, 0.72 + speedNorm * 0.25)
             ls.rpm += (Math.min(1, want) - ls.rpm) * Math.min(1, dt * 10)
           }
         } else if (fwdSpeed < -6 && axes.go < -0.1) {
           ls.gear = -1
-          const want = 0.22 + Math.min(0.68, Math.abs(fwdSpeed) / (top * 0.35))
+          const want = 0.22 + Math.min(0.68, Math.abs(rolls) / (top * 0.35))
           ls.rpm += (want - ls.rpm) * Math.min(1, dt * 10)
         } else if (Math.abs(fwdSpeed) < 5 && Math.abs(axes.go) < 0.05) {
           ls.gear = 0
@@ -560,7 +560,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             // as the burnout look fades (charge decay, partial handbrake) the fronts keep only their own slip.
             const wheelSlip = tyres ? tyres.each[footIdx] ?? 0 : !f.steers ? slipAmt : pinned ? 0 : slipFront
             const onRoad = tyres ? tyres.now.surface[footIdx] !== 2 : paved
-            const markStrength = wheelSlip > 0.14 ? Math.min(1, wheelSlip * 1.12) : 0
+            const rubbed = tyres ? tyres.marks[footIdx] ?? 0 : wheelSlip, markStrength = rubbed > 0.14 ? Math.min(1, rubbed * 1.12) : 0
             if (markStrength > 0) ls.o.fx.track(i, p, markStrength, onRoad ? roadCol : earthCol)
             else ls.o.fx.lift(i)
             // Rubber that outlasts the lap: only a sideways slide on a paved road lays it, not a burnout on the spot.

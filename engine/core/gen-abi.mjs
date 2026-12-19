@@ -397,6 +397,9 @@ export type ToldStreamTag =
   | 16 // SKIN_CLIP
   | 17 // DISPLAY_CUT
   | 18 // FELLED
+  | 19 // PLOUGH
+  | 20 // EDIT_SKIP
+  | 21 // WHEELS
 
 export interface ToldStreamLayout {
   readonly tag: ToldStreamTag

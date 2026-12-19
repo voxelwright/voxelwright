@@ -196,6 +196,12 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
     eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])
     eq(`stream ${name} stride words matches page/told.ts STRIDE`, st.stride, pageStride[name] ?? 0)
   }
+  // The generated union of tags names every record the page reads, and no other.
+  const union = /export type ToldStreamTag =((?:\n\s*\|[^\n]*)+)/.exec(await readFile(here + 'page/core-abi.d.ts', 'utf8'))?.[1] ?? ''
+  const named = Object.fromEntries([...union.matchAll(/\|\s*(\d+)\s*\/\/\s*(\w+)/g)].map((m) => [m[2], Number(m[1])]))
+  const read_ = Object.keys(pageLeast)
+  eq('ToldStreamTag names every record told.ts reads', read_.filter((n) => named[n] !== page[n]).join(), '')
+  eq('ToldStreamTag names no record told.ts does not read', Object.keys(named).filter((n) => !read_.includes(n)).join(), '')
   // Lock POSE wire constants against page/ragdoll-bridge.ts
   const pose = T('POSE')
   eq('POSE tag vs POSE_TAG', pose.tag, POSE_TAG)
@@ -294,7 +300,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   const tyres = createWheels()
   if (decoded.wheels[0]) readWheels(decoded.wheels[0].words, tyres)
   const near = (name, got, want) => eq(`probe WHEELS ${name}`, Math.abs(got - want) < 0.02, true)
-  eq('probe WHEELS feet/down/abs/surface', `${tyres.feet}/${tyres.down[0]}/${tyres.abs[0]}/${tyres.surface[0]}`, '1/1/1/0')
+  eq('probe WHEELS feet/on/down/abs/gone/surface', `${tyres.feet}/${tyres.on}/${tyres.down[0]}/${tyres.abs[0]}/${tyres.gone[0]}/${tyres.surface[0]}`, `1/${liveCar?.feet}/1/1/1/0`)
   near('slip ratio', tyres.ratio[0], -1)
   near('slip angle', tyres.angle[0], 0.5)
   near('slip over the best', tyres.over[0], 4)

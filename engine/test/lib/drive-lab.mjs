@@ -43,6 +43,8 @@ export const wrapAngle = (a) => {
   return d
 }
 
+/** Where a damage record keeps its lost wheels (core `LIVING_DAMAGE_DETACHED_WHEELS`). */
+const LOST_WHEELS = 2
 /** Names of what `living_spec_get` reads back, in its order (core `Bodies::vehicle_spec`). */
 export const SPEC = ['mass', 'comX', 'comY', 'comZ', 'rollMoment', 'yawMoment', 'pitchMoment', 'sport', 'heavy', 'grip', 'power', 'top', 'steer', 'tough', 'front', 'feet', 'drives', 'go', 'turn', 'rise']
 
@@ -98,7 +100,7 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
     core.living_drive(id, go, turn, rise, 0, 0)
     if (boost) core.living_drive_aux(id, 1, NaN, NaN)
   }
-  const advance = () => ingest(core.bodies_advance(DT))
+  const advance = (dt = DT) => ingest(core.bodies_advance(dt))
   const step = (id, go, turn = 0, rise = 0, boost = false) => { drive(id, go, turn, rise, boost); advance(); return state.get(id) }
   const settle = (id, secs = 1) => { for (let i = 0; i < Math.round(secs / DT); i++) step(id, 0); return state.get(id) }
   /** What the core holds of a car (`SPEC`), read back from it. */
@@ -108,7 +110,19 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
     const floats = new Float32Array(core.memory.buffer, core.living_spec_ptr(), count)
     return Object.fromEntries(SPEC.map((name, i) => [name, floats[i]]))
   }
-  return { core, spawn, drive, advance, step, settle, spec, get: (id) => state.get(id), isBroken: (id) => broken.has(id) }
+  /** Knocks wheel `i` off, as a crash does. */
+  const loseWheel = (id, i) => {
+    const count = core.living_damage_get(id), words = [...new Int32Array(core.memory.buffer, core.living_damage_ptr(), count)]
+    words[LOST_WHEELS] |= 1 << i
+    writeInts(words)
+    if (!core.living_damage_set(id, count)) throw new Error(`living_damage_set failed for wheel ${i}`)
+  }
+  /** Has the core drive it along a line of `[x, z]` points at `speed` cells a second, or with no line lets it go. */
+  const pilot = (id, line, speed = -1) => {
+    writeInts([...new Int32Array(Float32Array.from(line.flat()).buffer)])
+    if (!core.living_pilot(id, line.length * 2, 0, speed)) throw new Error('living_pilot failed')
+  }
+  return { core, spawn, drive, advance, step, settle, spec, loseWheel, pilot, get: (id) => state.get(id), isBroken: (id) => broken.has(id) }
 }
 
 /** The signed angle (degrees) from where a car points to where it goes: 0 rolling straight, up to 180. Under 1 m/s, 0. */

@@ -83,8 +83,6 @@ pub struct WheelPeaks {
 /// Words of one wheel in a `WHEELS` record, and of a whole car (#2017).
 pub(crate) const WHEEL_WORDS: usize = 3;
 pub(crate) const WHEELS_WORDS: usize = 2 + 4 * WHEEL_WORDS;
-/// Seconds after its last order that a car still tells its wheels: long enough to coast to a stop.
-pub(super) const WHEELS_FOR: f32 = 12.0;
 
 /// How fast the road climbs (cells/s) under a wheel that comes down on it at `at` going `v`, by the ground 24 cells on.
 /// How hard a wheel lands is how fast it and the road meet: a car that comes down a hill as steep as it falls lands
@@ -144,13 +142,13 @@ impl WheelDyn {
     }
 
     /// The wheel as the page is told it, and its peaks begun again. Three words, low byte first: slip ratio and slip
-    /// angle (signed, of 63 and 80), load (of 63), flags (1 on the ground, 2 ABS, 4 traction control) | the rim's speed
+    /// angle (signed, of 63 and 80), load (of 63), flags (1 on the ground, 2 ABS, 4 traction control, 8 gone) | the rim's speed
     /// (16 bits signed, of 16), slide and landing (cells/s) | slip over the best (of 32), how far `foot`'s spring is
     /// pressed of its reach (of 255), traction control's cut (of 255), the surface.
-    fn told(&mut self, foot: &super::Foot) -> [u32; WHEEL_WORDS] {
+    fn told(&mut self, foot: &super::Foot, gone: bool) -> [u32; WHEEL_WORDS] {
         let p = std::mem::take(&mut self.peak);
         let down = self.was_grounded;
-        let flags = down as u32 | (self.abs_active as u32) << 1 | ((p.cut > 0.05) as u32) << 2;
+        let flags = down as u32 | (self.abs_active as u32) << 1 | ((p.cut > 0.05) as u32) << 2 | (gone as u32) << 3;
         let load = if down { self.load } else { 0.0 };
         let rim = (self.omega * self.radius * 16.0).round().clamp(-32767.0, 32767.0) as i32 as u32 & 0xffff;
         [
@@ -179,6 +177,7 @@ impl WheelDyn {
         self.was_grounded = false;
         self.last_vx = 0.0;
         self.load = 0.0;
+        self.peak = WheelPeaks::default();
     }
 }
 
@@ -205,6 +204,9 @@ pub struct VehicleState {
     pub drivetrain: DrivetrainKind,
     /// Per-wheel Rung-2 rotational dynamics & slip telemetry (indexed by foot index `0..MAX_FEET`).
     pub wheels: [WheelDyn; MAX_FEET],
+    /// Someone has given it an order since a pilot last had it, and its wheels moved since they were last told (#2017).
+    pub(crate) driven: bool,
+    pub(crate) untold: bool,
     /// Anti-lock braking system enabled (default `true`; modulates brake torque near peak slip ratio).
     pub abs_enabled: bool,
     /// Traction control enabled (default `true`; trims excessive drive wheelspin above peak slip).
@@ -305,6 +307,8 @@ impl VehicleState {
             wheelbase,
             drivetrain,
             wheels,
+            driven: false,
+            untold: false,
             abs_enabled: true,
             tc_enabled: true,
             lsd_lock_override: None,
@@ -394,13 +398,30 @@ impl VehicleState {
         self.road_cross = 0.0;
     }
 
-    /// What the car `id` tells of its first four wheels since it last told (`WHEELS`, #2017): its id, how many wheels it
-    /// has, and `WheelDyn::told` of each.
-    pub(super) fn tell_wheels(&mut self, id: u32, feet: &[super::Foot]) -> [u32; WHEELS_WORDS] {
+    /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before.
+    pub(super) fn taken(&mut self) {
+        if !self.driven {
+            self.driven = true;
+            self.untold = false;
+            self.wheels.iter_mut().for_each(|w| w.peak = WheelPeaks::default());
+        }
+    }
+
+    /// Whether it says what its tyres do. Traffic follows its pilot along a line, and nobody hears its tyres.
+    #[inline]
+    pub(super) fn tells(&self) -> bool {
+        self.driven && self.pilot.is_none()
+    }
+
+    /// What the car `id` tells of its first four wheels since it last told (`WHEELS`, #2017): its id, how many of them it
+    /// has and how many of all its wheels are `on` the ground (from bit 8), and `WheelDyn::told` of each.
+    pub(super) fn tell_wheels(&mut self, id: u32, feet: &[super::Foot], on: u32) -> [u32; WHEELS_WORDS] {
+        self.untold = false;
         let mut words = [0u32; WHEELS_WORDS];
-        (words[0], words[1]) = (id, feet.len().min(4) as u32);
+        (words[0], words[1]) = (id, feet.len().min(4) as u32 | on << 8);
         for (i, foot) in feet.iter().enumerate().take(4) {
-            words[2 + i * WHEEL_WORDS..][..WHEEL_WORDS].copy_from_slice(&self.wheels[i].told(foot));
+            let gone = self.wheel_detached(i);
+            words[2 + i * WHEEL_WORDS..][..WHEEL_WORDS].copy_from_slice(&self.wheels[i].told(foot, gone));
         }
         words
     }
@@ -976,6 +997,8 @@ pub(super) fn step_vehicle(
 ) {
     fly_pilot(live, veh, b, o, h);
     live.heard += h;
+    let tells = veh.tells();
+    veh.untold = tells;
     let told = live.heard < HOLD;
     if !told {
         veh.wetness = 0.0;
@@ -1437,7 +1460,7 @@ pub(super) fn step_vehicle(
         let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
         let rising = foot.rise + relief_speed;
         let v_up = dot(b.speed_at(r), [0.0, 1.0, 0.0]) - rising;
-        if !wd.was_grounded {
+        if tells && !wd.was_grounded {
             let v = b.speed_at(r);
             wd.peak.land = wd.peak.land.max(road_climb(ground, o, add(start, scale(down, far)), v) - v[1]);
         }
@@ -2065,7 +2088,9 @@ pub(super) fn step_vehicle(
             let sy_n = slip_angle / alpha_peak;
             let sigma = (sx_n * sx_n + sy_n * sy_n).sqrt();
             let env = brush_tyre_envelope(sigma, w.slide_ratio);
-            wd.peak.over = wd.peak.over.max(sigma);
+            if tells {
+                wd.peak.over = wd.peak.over.max(sigma);
+            }
             // Above peak slip (`sigma > 1`), 4-wheel vehicle tyres drop progressively toward `w.slide_ratio`
             // for realistic drift breakaway and locked-wheel braking. Upright single-track two-wheelers
             // (`upright > 0`) keep flat toroidal-tyre grip across full-lock lean angles so narrow front-heavy
@@ -2225,7 +2250,9 @@ pub(super) fn step_vehicle(
             wd.slip_ratio = ((v_w_new - v_x_new) / v_denom_x).clamp(-2.0, 2.0);
             wd.slip_angle = (-v_y_new).atan2(v_x_new.abs().max(MIN_LAT_DENOM));
             wd.load = w.press * n / weight;
-            wd.note((v_w_new - v_x_new).hypot(v_y_new));
+            if tells {
+                wd.note((v_w_new - v_x_new).hypot(v_y_new));
+            }
             foot.spun += omega_new * w.radius * h;
         }
 

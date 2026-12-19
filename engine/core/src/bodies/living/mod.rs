@@ -1207,6 +1207,7 @@ impl Bodies {
         (live.go, live.turn, live.rise) = (clean(go), clean(turn), clean(rise));
         if let Some(v) = live.vehicle_mut() {
             v.boost_ask = false;
+            v.taken();
         }
         live.heard = 0.0;
         if roll && live.upright > 0.0 {
@@ -1241,6 +1242,7 @@ impl Bodies {
                 return false;
             };
             veh.pilot = Some(Box::new(p));
+            veh.driven = false;
         }
         b.rouse();
         true
@@ -1964,12 +1966,12 @@ impl Bodies {
             if b.asleep {
                 continue;
             }
-            // Someone's own car tells what its tyres do. Traffic drives itself along a line, and nobody hears its tyres.
-            if live.heard < vehicle::WHEELS_FOR
-                && let Archetype::Vehicle(veh) = &mut live.archetype
-                && veh.pilot.is_none()
+            // Not between steps: an answer that moved nothing would say that a wheel which slides does not.
+            if let Archetype::Vehicle(veh) = &mut live.archetype
+                && veh.tells()
+                && veh.untold
             {
-                wheels.extend(veh.tell_wheels(b.id, &live.feet));
+                wheels.extend(veh.tell_wheels(b.id, &live.feet, live.on));
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
             let touches = b.touched;
