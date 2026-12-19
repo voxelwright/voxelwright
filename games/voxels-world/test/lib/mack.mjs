@@ -4,6 +4,7 @@ import { OPENING_WAIT_S } from '../../places/sf/intro/opening.ts'
 import { powertrainOf } from '../../../../engine/page/living.ts'
 import { FREE_ROAM } from '../../places/sf/north-beach-course.ts'
 import { drive as byAxes } from '../../../../engine/test/lib/drive.mjs'
+import { homeAgain } from './home-again.mjs'
 
 export const REPLAY_PURCHASE = { model: 'saloon', bought: 567, respray: { colour: '#cd8502', finish: 2 } }
 
@@ -376,11 +377,10 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     await stepOut('on-foot')
     await wait(() => document.getElementById('hood-toast')?.textContent === 'North Beach', 12000)
   }
-  await page.reload()
   // Landing the body precedes the end of the arrival swoop. Its skip handler
   // still owns a keypress until the camera hands back control.
-  await wait(() => globalThis.engine?.homecoming?.landed && engine.carSummon?.car &&
-    !engine.remembering.held.includes('arrival') && !document.querySelector('#loading'), 150000)
+  const back = await homeAgain(page)
+  console.log(`Reloaded in ${back.s} s; loading: ${back.stages.map((l) => `${l.s} s ${l.stage}`).join(' | ')}`)
   await snap('return')
   assert.deepEqual(await page.evaluate(() => [!!engine.intro, engine.save.get('driver'), engine.avatar.status().playerAvatar, engine.carSummon.car.modelId]), [false, issued, issued.avatar, issued.starter])
   assert.equal(await app('garage'), true)

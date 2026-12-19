@@ -12,6 +12,7 @@ import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy, isTraffic } from './lib/cars-by.mjs'
 import { downtime, waitsFor } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
+import { homeAgain } from './lib/home-again.mjs'
 import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
@@ -215,6 +216,23 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(late.wait > 19 && late.m === 2872, `twenty seconds over a bridge not made yet are seen (${late.wait.toFixed(1)} s, up to ${late.m} m)`)
   check(whole.wait === 0, 'and a road that is there is not one of them')
   check(longestUnmade(bridge([0, 0, 0, 64, 538, 9520, 112], 5)).wait === 0, 'nor a car that stands while the street round it is made')
+}
+
+// The reload after the intro: run 40 gave up at 150 s with the cover up and could not say what it was waiting for (#1972).
+{
+  const held = { document: globalThis.document, engine: globalThis.engine }, page = { reload: async () => {}, evaluate: async (read) => read() }
+  const cover = (text) => { globalThis.document = { querySelector: () => text && { innerText: text } } }
+  cover('Warming graphics\n25/28'); globalThis.engine = undefined
+  const why = await homeAgain(page, 120, 10).then(() => 'came back', (e) => e.message)
+  check(/cover is still up, not landed, no starter beside the player, the arrival still holds/.test(why) && /"Warming graphics \/ 25\/28"/.test(why), `a reload that runs out of time says what it lacked (${why})`)
+  cover(''); globalThis.engine = { homecoming: { landed: true }, carSummon: { car: {} }, remembering: { held: ['arrival'] } }
+  check(/in 0\.12 s: the arrival still holds the controls \(/.test(await homeAgain(page, 120, 10).then(() => '', (e) => e.message)), 'and names only what is outstanding')
+  const silent = await homeAgain({ ...page, evaluate: () => new Promise(() => {}) }, 120, 10).then(() => '', (e) => e.message)
+  check(/nothing answered yet/.test(silent), 'a page that never answers still ends in time')
+  cover('Landing'); setTimeout(() => { cover(''); engine.remembering.held = [] }, 60)
+  const back = await homeAgain(page, 2000, 10)
+  check(back.s < 1 && back.stages.map((l) => l.stage).join() === 'Landing', `and one that does come back gives its time and stages (${JSON.stringify(back)})`)
+  Object.assign(globalThis, held)
 }
 
 console.log(failures.length ? `intro-pacing: ${failures.length} failed, ${passed} passed` : `intro-pacing: ${passed} passed`)
