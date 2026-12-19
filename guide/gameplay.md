@@ -219,7 +219,7 @@ The street's kept cars get their motors from `HANDLING` in `engine/sf/fleet.mjs`
 | `van` | delivery van | 345 (124 km/h) | 84 | 1.32 | 0.48 | 520 | 0.00 | 0.50 |
 | `truck` | box truck | 295 (106 km/h) | 76 | 1.28 | 0.42 | 620 | 0.00 | 0.85 |
 
-When an older pinned SF release still carries pre-tuning baseline motors for `toro_furia_60`, `caliber_hawk`, or `caliber_hawk_patrol`, `withCurb` in `engine/page/living/motor.ts` upgrades them in memory to the current `HANDLING` row while leaving custom or Race Tuner motors untouched.
+When an older pinned SF release carries an unmodified pre-tuning baseline record for `toro_furia_60`, `caliber_hawk`, or `caliber_hawk_patrol` (matching baseline power, top speed, grip, steer, toughness, traits, and mass), `withCurb` in `engine/page/living/motor.ts` upgrades it in memory to the current `HANDLING` row while leaving customized or Race Tuner motors untouched.
 
 Run `node scripts/fleet-factory.mjs` with the pinned city staged to compare the release, Valet, starter choices and shared catalog. The audit checks the hashes of the index, vehicle records and primary meshes against the pin and lists the current format for each target. The starter body column exposes borrowed cars. The fixed-lamp Furia 6.0 has its own row because it needs a different body from the older Furia. The format column describes asset coverage only. Inspect both packs in play before accepting a rebuild.
 

@@ -110,6 +110,10 @@ for (const [id, curb] of Object.entries(CURB)) {
   const upPatrolHawk = withCurb(legacyHawk, 'caliber_hawk_patrol')
   check(upHawk.power === HANDLING.caliber_hawk.power && upHawk.top === HANDLING.caliber_hawk.top && upHawk.grip === HANDLING.caliber_hawk.grip && upHawk.sport === HANDLING.caliber_hawk.sport && upHawk.heavy === HANDLING.caliber_hawk.heavy, 'pinned pre-tuning Hawk record upgrades to HANDLING')
   check(upPatrolHawk.power === HANDLING.caliber_hawk.power && upPatrolHawk.grip === HANDLING.caliber_hawk.grip && upPatrolHawk.sport === HANDLING.caliber_hawk.sport && upPatrolHawk.heavy === HANDLING.caliber_hawk.heavy, 'pinned pre-tuning marked patrol Hawk record upgrades to match civilian Hawk')
+  const customHawkTough = { ...legacyHawk, tough: 600, mass: { mass: 1780 } }
+  const customHawkBallast = { ...legacyHawk, mass: { mass: 2200 } }
+  check(withCurb(customHawkTough, 'caliber_hawk') === customHawkTough && controlsOf({ scheme: 'drive', motor: customHawkTough, husk: { id: 'caliber_hawk' } })?.motor.power === 150, 'old Hawk with custom toughness is not retuned')
+  check(withCurb(customHawkBallast, 'caliber_hawk') === customHawkBallast && controlsOf({ scheme: 'drive', motor: customHawkBallast, husk: { id: 'caliber_hawk' } })?.motor.grip === 1.3, 'old Hawk with custom ballast is not retuned')
 }
 
 {

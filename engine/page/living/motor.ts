@@ -68,20 +68,38 @@ export const CURB: Readonly<Record<string, Curb>> = {
  * custom or Race Tuner motors.
  */
 interface PinnedMotorUpgrade {
-  readonly was: { readonly power: number; readonly top: number; readonly grip: number; readonly steer: number; readonly sport?: number; readonly heavy?: number }
+  readonly was: {
+    readonly power: number
+    readonly top: number
+    readonly grip: number
+    readonly steer: number
+    readonly tough: number
+    readonly sport?: number
+    readonly heavy?: number
+    readonly mass: number
+    readonly front?: number
+  }
   readonly now: { readonly power: number; readonly top: number; readonly grip: number; readonly steer: number; readonly sport?: number; readonly heavy?: number }
 }
 const HAWK_UPGRADE: PinnedMotorUpgrade = {
-  was: { power: 150, top: 600, grip: 1.3, steer: 0.58, sport: 0.85, heavy: 0.1 },
+  was: { power: 150, top: 600, grip: 1.3, steer: 0.58, tough: 460, sport: 0.85, heavy: 0.1, mass: 1780 },
   now: { power: 164, top: 605, grip: 1.44, steer: 0.60, sport: 0.75, heavy: 0.12 },
 }
 const PINNED_MOTOR_UPGRADES: Readonly<Record<string, PinnedMotorUpgrade>> = {
   toro_furia_60: {
-    was: { power: 165, top: 625, grip: 1.45, steer: 0.56, sport: 1, heavy: 0.05 },
+    was: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1, heavy: 0.05, mass: 1590, front: 0.46 },
     now: { power: 190, top: 625, grip: 1.66, steer: 0.56, sport: 1, heavy: 0.05 },
   },
   caliber_hawk: HAWK_UPGRADE,
   caliber_hawk_patrol: HAWK_UPGRADE,
+}
+
+function matchesBaselineMass(mass: Motor['mass'], w: PinnedMotorUpgrade['was']): boolean {
+  if (mass === undefined) return true
+  if (mass.com !== undefined || mass.moments !== undefined) return false
+  if (mass.mass !== undefined && mass.mass !== w.mass) return false
+  if (mass.front !== undefined && mass.front !== w.front) return false
+  return true
 }
 
 function upgradePinnedMotor(motor: Motor, modelId: string): Motor {
@@ -93,8 +111,10 @@ function upgradePinnedMotor(motor: Motor, modelId: string): Motor {
     && motor.top === w.top
     && motor.grip === w.grip
     && motor.steer === w.steer
+    && motor.tough === w.tough
     && (motor.sport === undefined || motor.sport === w.sport)
     && (motor.heavy === undefined || motor.heavy === w.heavy)
+    && matchesBaselineMass(motor.mass, w)
   ) {
     return { ...motor, ...up.now }
   }

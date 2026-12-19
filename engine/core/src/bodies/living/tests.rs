@@ -3142,35 +3142,82 @@ fn a_blow_fades_and_one_from_something_else_is_new() {
         assert!(!bodies.feels(i, 5.0, 0, back, on), "{how}, it starts afresh");
     }
 
-    // Direct row of distinct parked cars: second and third are felt past SPLIT_STEPS when above CHAIN_MIN,
+    // Direct row of distinct real vehicles: second and third are felt past SPLIT_STEPS when above CHAIN_MIN,
     // while light taps stay suppressed.
-    afresh(&mut bodies);
-    const CAR2: u32 = CAR + 1;
-    const CAR3: u32 = CAR + 2;
-    assert!(!bodies.feels(i, 145.0, CAR, back, on), "first parked car is felt");
-    bodies.solver_step += 20;
-    assert!(bodies.feels(i, 10.0, CAR2, back, on), "light tap below CHAIN_MIN stays quiet");
-    assert!(!bodies.feels(i, 38.0, CAR2, back, on), "second parked car in a row is felt");
-    bodies.solver_step += 16;
-    assert!(!bodies.feels(i, 25.0, CAR3, back, on), "third parked car in a row is felt");
-
-    // Nose-to-tail parked-row chain: player hits car A, car A hits car B, player slams back into checked car A.
     let car_a = car(&mut bodies, [low[0] + 70, low[1], low[2]]);
     let car_b = car(&mut bodies, [low[0] + 130, low[1], low[2]]);
+    let car_c = car(&mut bodies, [low[0] + 190, low[1], low[2]]);
+    let debris = bodies.spawn(vec![kind(WOOD, OWN); 8], [2, 2, 2], [low[0] + 240, low[1], low[2]], false);
     let ia = bodies.list.iter().position(|b| b.id == car_a).unwrap();
     let ib = bodies.list.iter().position(|b| b.id == car_b).unwrap();
+    afresh(&mut bodies);
+    assert!(!bodies.feels(i, 145.0, car_a, back, on), "first parked car is felt");
+    bodies.solver_step += 20;
+    assert!(bodies.feels(i, 10.0, car_b, back, on), "light tap below CHAIN_MIN stays quiet");
+    // Fresh check against car_b at the next step (not shadowed by the light tap's same-step record).
+    bodies.solver_step += SPLIT_STEPS;
+    assert!(!bodies.feels(i, 38.0, car_b, back, on), "second parked car in a row is felt");
+    bodies.solver_step += 16;
+    assert!(!bodies.feels(i, 25.0, car_c, back, on), "third parked car in a row is felt");
+
+    // Non-vehicle loose debris does not lower the suppression threshold to CHAIN_BLOW.
+    afresh(&mut bodies);
+    assert!(!bodies.feels(i, 145.0, car_a, back, on), "first parked car is felt");
+    bodies.solver_step += 20;
+    assert!(bodies.feels(i, 38.0, debris, back, on), "non-vehicle loose debris does not lower threshold to CHAIN_BLOW");
+
+    // Nose-to-tail parked-row chain: player hits car A, car A hits car B, player slams back into checked car A;
+    // car A hitting loose debris does NOT seed a chain transfer to the player.
     afresh(&mut bodies);
     bodies.list[ia].live.as_mut().unwrap().forget_blows();
     bodies.list[ib].live.as_mut().unwrap().forget_blows();
     assert!(!bodies.feels(i, 145.0, car_a, back, on), "player hits car A");
     assert!(!bodies.feels(ia, 145.0, id, [1.0, 0.0, 0.0], on), "car A feels player");
     bodies.solver_step += 10;
+    assert!(!bodies.feels(ia, 65.0, debris, back, on), "car A hits loose debris");
+    bodies.solver_step += 10;
+    assert!(bodies.feels(i, 38.0, car_a, back, on), "loose debris hit by car A must not trigger chain feel on player");
     assert!(!bodies.feels(ia, 65.0, car_b, back, on), "car A hits car B");
     assert!(!bodies.feels(ib, 65.0, car_a, [1.0, 0.0, 0.0], on), "car B feels car A");
     bodies.solver_step += 10;
     assert!(!bodies.feels(i, 38.0, car_a, back, on), "player feels chain slam back into checked car A");
     bodies.solver_step += 4;
     assert!(bodies.feels(i, 25.0, car_a, back, on), "immediate follow-up settle against car A stays suppressed");
+}
+
+#[test]
+fn parked_row_chain_feel_is_spawn_order_independent() {
+    let run_row = |offsets: [i32; 3]| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let player = fleet(&mut bodies, "prius", low);
+        for dx in offsets {
+            let _ = fleet(&mut bodies, "prius", [low[0] + 150 + dx, low[1], low[2]]);
+        }
+        run(&mut bodies, 0.5, player, [0.0; 3]);
+        {
+            let b = bodies.list.iter_mut().find(|b| b.id == player).unwrap();
+            b.rouse();
+            b.vel = [250.0, 0.0, 0.0];
+        }
+        let mut felt_steps = Vec::new();
+        for step in 0..160 {
+            bodies.drive(player, 1.0, 0.0, 0.0, false, false);
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            for s in records(&bodies.out, STRUCK).iter().filter(|s| (s[0] == player || s[1] == player) && s[9] & STRUCK_ROAD_LOAD == 0) {
+                let side = usize::from(s[0] != player);
+                if s[9] & STRUCK_AGAIN[side] == 0 {
+                    felt_steps.push(step);
+                }
+            }
+        }
+        felt_steps
+    };
+    let forward = run_row([0, 64, 128]);
+    let reversed = run_row([128, 64, 0]);
+    assert!(forward.len() >= 2, "expected multiple felt chain jolts into 3 parked cars, got {forward:?}");
+    assert_eq!(forward, reversed, "parked-row chain jolts must not depend on vehicle spawn order");
 }
 
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from
