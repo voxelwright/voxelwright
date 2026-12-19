@@ -460,13 +460,16 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return null
   }
 
+  /** The lane a car gets onto `to` in from `lane` of the road before: its own, as far as there is one, and a bus the one at the kerb. */
+  const laneInto = (c: Car, to: Road, lane: number) => (c.route ? to.lanes - 1 : Math.min(lane, to.lanes - 1))
+
   /** Where a car is drawn for the road, lane and place it is at. Only its position and heading: `pose` also settles it on the ground. */
   const place = (c: Car) => {
     const r = c.road!, s = c.s!, lane = c.lane!
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
     const bend = (from: Road, to: Road, u: number) => {
-      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = Math.min(lane, to.lanes - 1), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
+      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = to === r ? lane : laneInto(c, to, lane), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
       lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
       lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
       lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
@@ -870,6 +873,6 @@ export function createTrafficSpawn(tc: TrafficShared) {
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
     roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, place, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
-    spawn, standsAside, oncoming, busSpawn,
+    spawn, laneInto, standsAside, oncoming, busSpawn,
   }
 }
