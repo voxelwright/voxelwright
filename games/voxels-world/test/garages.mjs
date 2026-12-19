@@ -286,9 +286,10 @@ if (bay) {
     w.tick(0.1)
     check(!receipts, 'Mack waits for a physical entry into Bay 2')
     p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
+    p.car.speed = 6.5 // As a driver still on the gas did, into the tool chests.
     w.tick(0.1)
     check(receipts === 1 && w.phase === 'idle' && !p.held && !p.repaired, 'Mack receives the Toro before a repair can start')
-    p.riding = { ...p.car, id: 2 }
+    p.riding = { ...p.car, id: 2, speed: 0 }
     w.tick(0.1)
     check(receipts === 1 && w.phase === 'arriving' && p.held, 'once released, the same shop services a different car normally')
   }
