@@ -9,6 +9,10 @@
 # point. A texel is a lamp (or glass) when more than half the weight says so, so views that disagree leave it paint. Head, tail and
 # reflector texels are dilated DILATE texels so the texture filter does not bleed paint into the lamp.
 # Channels (husk-pack.mjs): R glass, G head lamp, B tail lamp, A reflector, stored as is (the pack inverts A itself).
+# Opt-in (#2096): when <mesh views dir> holds render_views.py's ortho_meta.json (or --ortho-meta <file> names one), the mesh views are
+# exact orthographic renders and their cameras come from it instead of a silhouette fit; each key view still fits its render
+# (render_views.key_fit), because an image editor may hand the picture back a few pixels off.
+# --sam-snap moves mask edges by at most about 3 mm onto the mesh view's edges (sam_snap.py; --cpu-fallback keeps it off the GPU).
 import sys, os, json, time, io
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
@@ -203,20 +207,44 @@ def build_mask_rgba(num, den, yy, xx, size, has_panes=False, sockets=False):
     return rgba
 
 
-def register(body, key_dir, mesh_dir):
+def register(body, key_dir, mesh_dir, ortho_meta=None, snap=None):
+    """snap: None, 'auto' (SAM 3.1 when it can run, else the CPU edge snap) or 'cpu'."""
     cams, rep, masks, fits = {}, {}, {}, {}
+    ortho, images = None, {}
+    meta = ortho_meta or f'{mesh_dir}/ortho_meta.json'
+    if ortho_meta or os.path.exists(meta):
+        import render_views
+        ortho = render_views.cameras_for(meta, body, mesh_dir)
     for v in CL.VIEWS:
         k8 = np.asarray(Image.open(f'{key_dir}/{v}.png').convert('RGB')); mv = CL.load_rgb(f'{mesh_dir}/{v}.png'); H, W = mv.shape[:2]
-        cam, reg = CL.register_view(body, v, mv); cams[v] = cam
+        if ortho and abs(k8.shape[1] / k8.shape[0] - W / H) > 0.01 * W / H:
+            raise SystemExit(f'{key_dir}/{v}.png is {k8.shape[1]} x {k8.shape[0]}, not the shape of its {W} x {H} orthographic render')
+        cam, reg = (ortho[v], 0.0) if ortho else CL.register_view(body, v, mv); cams[v] = cam
         kr = np.asarray(Image.fromarray(k8).resize((W, H), Image.Resampling.LANCZOS)).astype(np.float32) / 255.0
-        q, fit = CL.fit_frame(mv, kr)                       # the key view's own scale and shift onto the mesh view
+        # the key view's own scale and shift onto the mesh view
+        q, fit = render_views.key_fit(mv, kr) if ortho else CL.fit_frame(mv, kr)
         fits[v] = np.r_[reg, q]
         masks[v] = {}
         for c in CLASSES:
             m = np.asarray(Image.fromarray(key_mask(k8, KEYS[c]).astype(np.float32), 'F').resize((W, H), Image.Resampling.BILINEAR))
             masks[v][c] = ndi.gaussian_filter(CL.warp_frame(q, m, (H, W)), 0.7)
+        if snap: images[v] = mv
         rep[v] = dict(mesh_reg_mm=reg, key_fit=fit, key_px={c: int((masks[v][c] > 0.5).sum()) for c in CLASSES})
+    if ortho: rep['projection'] = 'orthographic'
+    if snap:
+        import sam_snap
+        masks, rep['sam_snap'] = sam_snap.snap(masks, images, {v: cams[v].mm_per_px() for v in cams}, cpu_fallback=snap == 'cpu')
     return cams, rep, masks, fits
+
+
+def options(args):
+    """Takes the opt-in flags out, leaving the positional arguments the graph passes. Returns (args, register's keywords)."""
+    args, opt = list(args), {}
+    if '--ortho-meta' in args:
+        i = args.index('--ortho-meta'); opt['ortho_meta'] = args[i + 1]; del args[i:i + 2]
+    if '--sam-snap' in args: opt['snap'] = 'cpu' if '--cpu-fallback' in args else 'auto'
+    elif '--cpu-fallback' in args: raise SystemExit('lampmask: --cpu-fallback only means something with --sam-snap')
+    return [a for a in args if a not in ('--sam-snap', '--cpu-fallback')], opt
 
 
 def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None, sockets=False, body=None, registered=None):
@@ -269,11 +297,15 @@ def paint_texels(body_path, car_path, key_dir, mesh_dir, size=SIZE, cache=None, 
 
 
 def main(args, body=None, registered=None):
+    args, opt = options(args)
     body_p, car_p, key_dir, mesh_dir, glb_out, png_out, json_out = args[:7]
     dbg = args[7] if len(args) > 7 else None
     # --project writes a projection cache in place of the GLB. The graph attaches
     # this PNG to the normal bake once both parallel branches have completed.
     cache = glb_out if args[8:9] == ['--project'] else None
+    if opt:
+        if body is None: body = CL.Body(CL.read_glb(body_p)[0], float(os.environ['CAR_MM']), geometry_only=True)
+        registered = register(body, key_dir, mesh_dir, **opt)
     rgba, rep, ids, out, body = paint_texels(body_p, car_p, key_dir, mesh_dir, cache=cache, sockets=args[9:] == ['uncut'],
                                                    body=body, registered=registered)
     buf = io.BytesIO(); Image.fromarray(rgba, 'RGBA').save(buf, 'PNG'); png = buf.getvalue()
