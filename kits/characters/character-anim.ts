@@ -273,8 +273,24 @@ export interface CharacterAnimInstance {
   turnToe: number
   turnX: number
   turnZ: number
+  /** Seconds since a sharp turn began, while its steps still show (`turnStep`), how far the hips have sunk into it, which
+   * way round an about-face goes (1 clockwise from above, -1 the other way, 0 the shorter), and the left and right shoe. */
+  pivotAge: number
+  pivotDrop: number
+  /** How long the last step of the turn was (seconds). */
+  pivotStep: number
+  pivotWay: number
+  turnShoes: [TurnShoe, TurnShoe]
+  /** The way the body faced when it was asked to set off, NaN while nobody asks it to go. */
+  setOff: number
   /** Rise over run of the ground under the feet along the way they go, eased (+ uphill). */
   grade: number
+  /** How the road climbs along the world's x and z under shoes that lie along it, eased, and how high over the body's own
+   * level its plane was under each ankle (NaN where they do not). */
+  tiltX: number
+  tiltZ: number
+  climbL: number
+  climbR: number
   /** The way the drawn body faces (radians, `Person.yaw`'s convention), turned smoothly toward `p.yaw`. */
   facing: number
   hasFacing: boolean
@@ -422,7 +438,17 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
+    pivotAge: Infinity,
+    pivotDrop: 0,
+    pivotStep: 0,
+    pivotWay: 0,
+    turnShoes: [turnShoe(NaN, NaN), turnShoe(NaN, NaN)],
+    setOff: NaN,
     grade: 0,
+    tiltX: 0,
+    tiltZ: 0,
+    climbL: NaN,
+    climbR: NaN,
     facing: 0,
     hasFacing: false,
     carryWeight: 0,
@@ -1136,22 +1162,21 @@ function measureStride(asset: CharacterAsset, clip: number): Stride {
   return stride
 }
 
-// At push-off and on an abrupt reversal, find a frame with a foot ready
-// to bear weight under the incoming path. Reuse the stride samples across
+// At push-off, find a frame with a foot ready to bear weight under the
+// incoming path. Reuse the stride samples across
 // all wearers. Travel remains under the controller's authority.
 const STEP_BLEND = 0.10
-function matchStep(inst: CharacterAnimInstance, p: Person, clip: number, pivot: boolean): number {
+function matchStep(inst: CharacterAnimInstance, p: Person, clip: number): number {
   const { asset, worldMats: wm } = inst
   const rig = limbRigFor(asset)
   const { feet, pace } = measureStride(asset, clip)
   const motion = p.footMotion
   if (!feet || !motion || pace <= 0 || rig.toeL < 0 || rig.toeR < 0) return 0
   const scale = STEP_BLEND * (motion.timeScale ?? 1) * 0.5 / inst.variety.heightScale
-  // A reversing motor brakes along the old heading before taking off again.
   // The body can only get partway round during the blend.
   const turn = Math.max(-MAX_FREE_TURN * STEP_BLEND, Math.min(MAX_FREE_TURN * STEP_BLEND, wrapAngle(p.yaw - inst.facing)))
   const c = Math.cos(turn), s = Math.sin(turn)
-  const travel = (motion.measured + (pivot ? 0 : motion.requested)) * scale
+  const travel = (motion.measured + motion.requested) * scale
   const duration = asset.clips[clip].duration
   const count = GAIT_SAMPLES
   const ahead = Math.max(1, Math.round(travel * count / (pace * duration)))
@@ -1166,13 +1191,11 @@ function matchStep(inst: CharacterAnimInstance, p: Person, clip: number, pivot: 
       const next = (side * count + (k + ahead) % count) * 3
       // Both feet should match the departure pose. The supporting one
       // should still be down at the same world point after the blend.
-      const dx = c * feet[next] - s * feet[next+2] - x + (pivot ? 0 : s * travel)
-      const dz = s * feet[next] + c * feet[next+2] - z - (pivot ? travel : c * travel)
+      const dx = c * feet[next] - s * feet[next+2] - x + s * travel
+      const dz = s * feet[next] + c * feet[next+2] - z - c * travel
       const offset = (feet[at] - x)**2 + (feet[at+2] - z)**2
       pose += offset + (feet[at+1] - wm[toe+1])**2
-      // At the slow point of a reversal the next shoe must be down
-      // even if the outgoing frame happens to be airborne.
-      const lift = (wm[toe+1] - floor)**2 + (feet[at+1] - floor)**2 + (pivot ? 6 : 1) * (feet[next+1] - floor)**2
+      const lift = (wm[toe+1] - floor)**2 + (feet[at+1] - floor)**2 + (feet[next+1] - floor)**2
       const cost = offset + dx*dx + dz*dz + 4 * lift
       if (cost < support) {
         support = cost
@@ -1189,6 +1212,152 @@ function matchStep(inst: CharacterAnimInstance, p: Person, clip: number, pivot: 
     inst.turnX = inst.outAnchor[0] + m[12] + m[0]*wm[t] + m[8]*wm[t+2]
     inst.turnZ = inst.outAnchor[2] + m[14] + m[2]*wm[t] + m[10]*wm[t+2]
   } else inst.turnToe = -1
+  return frame * duration / count
+}
+
+// The mover brakes at about 48 m/s² and pulls away at 30 (cells here), and the body is nearly round in a fifth of a second.
+const PIVOT_BRAKE = 480, PIVOT_PUSH = 300, PIVOT_TURN = 0.2
+/** Setting off from a standstill further round than this is stepped round too (radians). */
+const STAND_TURN = 0.6
+/** How far from under the body a shoe can stand and still carry it (model cells). */
+const PIVOT_REACH = 5
+/** How high the ball of a foot is still taken to stand: it is up by 0.7 as a walk peels its toes off the road (model cells). */
+const PIVOT_STANDS = 0.8
+/** How near the road a heel ahead of the hips has struck it, with the toes still up (model cells). */
+const PIVOT_STRIKES = 0.15
+/** From the ball of the foot to past the back of the heel, which comes round low over the road (world cells). */
+const SHOE_REACH = 2.5
+/** How high the ground at a world spot lies over the body's own feet (model cells), as `Person.footGround` has it. */
+function groundOver(inst: CharacterAnimInstance, p: Person, y: number, x: number, z: number): number {
+  const g = p.footGround?.(x, z, y)
+  return g !== undefined && Number.isFinite(g) && Math.abs(g - y) <= FOOT_GROUND_IGNORE ? (g - y) / inst.variety.heightScale : 0
+}
+
+/** The road under the body as a plane: its height over the feet's own level, how it climbs along the model's x and z, and
+ * along the world's. Ground that is no plane (a kerb, a flight of steps) counts as level at the body's own spot. */
+const road = new Float64Array(5)
+/** Cells either side of the body that the climb is read across, and the steepest that is still a road. */
+const ROAD_SPAN = 3, ROAD_STEEPEST = 0.5
+/** How far paint, ruts, patches and iron covers stand out of the road, and how far off the plane read across them a shoe's
+ * own ground can then be. A kerb is 1. (World cells.) */
+const ROAD_RELIEF = 0.15, ROAD_OFF = 0.5
+function roadUnder(inst: CharacterAnimInstance, p: Person): boolean {
+  road.fill(0)
+  const [x, y, z] = p.at, size = inst.variety.heightScale, middle = road[0] = groundOver(inst, p, y, x, z)
+  if (!p.footGround) return false
+  const east = groundOver(inst, p, y, x + ROAD_SPAN, z), west = groundOver(inst, p, y, x - ROAD_SPAN, z)
+  const south = groundOver(inst, p, y, x, z + ROAD_SPAN), north = groundOver(inst, p, y, x, z - ROAD_SPAN)
+  const dx = (east - west) * size / (2 * ROAD_SPAN), dz = (south - north) * size / (2 * ROAD_SPAN)
+  // Each of the three heights in a row can be out by the relief, the middle one twice over.
+  const bent = Math.max(Math.abs(east + west - 2 * middle), Math.abs(south + north - 2 * middle)) * size
+  if (Math.hypot(dx, dz) > ROAD_STEEPEST || bent > 4 * ROAD_RELIEF) return false
+  road[0] = (middle + east + west + south + north) / 5
+  const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+  road[1] = dx * c + dz * s
+  road[2] = dz * c - dx * s
+  road[3] = dx
+  road[4] = dz
+  return true
+}
+
+/** Whether a shoe has room to turn on the ball of its foot at a world spot: no kerb or step within its length. Say what the
+ * road is first (`roadUnder`). */
+function roomToTurn(inst: CharacterAnimInstance, p: Person, y: number, x: number, z: number): boolean {
+  const at = groundOver(inst, p, y, x, z), size = inst.variety.heightScale
+  for (let k = 0; k < 8; k++) {
+    const dx = SHOE_REACH * Math.cos(k * Math.PI / 4), dz = SHOE_REACH * Math.sin(k * Math.PI / 4)
+    if (Math.abs((groundOver(inst, p, y, x + dx, z + dz) - at) * size - road[3] * dx - road[4] * dz) > ROAD_OFF) return false
+  }
+  return true
+}
+
+/** Setting off from a standstill, and into a run (world cells a second, measured and asked for): the body has some 5 by the
+ * first frame at 30 a second, and a walk has 14. */
+const PIVOT_RESTS = 8, PIVOT_RUNS = 30
+
+/** How far round the body can turn over a shoe, `way` about (1 clockwise from above), before that leg crosses the other
+ * (radians). `x` and `z` are where the shoe stands under the body, `own` is 1 for the right shoe and -1 for the left. */
+const carriesRound = (x: number, z: number, own: number, way: number): number => Math.max(0, Math.atan2(own * x, -way * own * z))
+
+/** Where one shoe of a sharp turn stands (world cells, NaN while it is in the air), how much of its step off that spot is
+ * done (0 to 1), how far the last frame skidded it along the road, and where the recording last had it, front to back, and
+ * whether it was swinging it forward. */
+interface TurnShoe { x: number, z: number, leaving: number, skidX: number, skidZ: number, along: number, swings: boolean }
+const turnShoe = (x: number, z: number): TurnShoe => ({ x, z, leaving: 0, skidX: 0, skidZ: 0, along: -Infinity, swings: false })
+
+/** A sharp turn: the shoe that stays in reach while the body brakes, turns and leaves takes the weight, and the stride
+ * starts at the frame that has that shoe in its place once the turn is done. Going slowly that is the shoe behind, which
+ * the body is about to pass over; at a run, the one in front, which it stops over and pushes off. Setting off into a run,
+ * it is the one that carries furthest round, or of two that both do the one behind, and the other goes out ahead at once:
+ * held too, both would be left behind. */
+function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: number): number {
+  const { asset, worldMats: wm } = inst
+  const rig = limbRigFor(asset)
+  const { feet, pace } = measureStride(asset, clip)
+  const motion = p.footMotion
+  inst.turnToe = -1
+  inst.turnShoes = [turnShoe(NaN, NaN), turnShoe(NaN, NaN)]
+  if (!feet || !motion || pace <= 0 || rig.toeL < 0 || rig.toeR < 0 || !rig.legL || !rig.legR) return 0
+  const size = 1 / inst.variety.heightScale
+  const over = motion.measured * motion.measured / (2 * PIVOT_BRAKE)
+  const after = Math.max(0, PIVOT_TURN - motion.measured / PIVOT_BRAKE)
+  const rising = Math.min(after, motion.requested / PIVOT_PUSH)
+  const gone = 0.5 * PIVOT_PUSH * rising * rising + motion.requested * (after - rising)
+  const turn = wrapAngle(p.yaw - inst.facing), c = Math.cos(turn), s = Math.sin(turn)
+  // Where the last frame drew a toe, and how far over the ground there.
+  const m = inst.outModel, from = inst.outAnchor
+  const spot = (t: number): [number, number] => [from[0] + m[12] + m[0]*wm[t] + m[8]*wm[t+2], from[2] + m[14] + m[2]*wm[t] + m[10]*wm[t+2]]
+  const overRoad = (bone: number, rest: number): number => wm[bone * 16 + 13] - rest - groundOver(inst, p, from[1] + m[13], ...spot(bone * 16 + 12))
+  const lifts = [overRoad(rig.toeL, rig.toeLY), overRoad(rig.toeR, rig.toeRY)]
+  const heels = [overRoad(rig.legL[2], rig.ankleLY), overRoad(rig.legR[2], rig.ankleRY)]
+  roadUnder(inst, p)
+  const left = leftToTurn(inst, p.yaw), sprints = motion.measured < PIVOT_RESTS && motion.requested > PIVOT_RUNS
+  let side = -1, least = Infinity
+  for (let k = 0; k < 2; k++) {
+    const t = (k ? rig.toeR : rig.toeL) * 16 + 12, lift = lifts[k]
+    if (!roomToTurn(inst, p, from[1] + m[13], ...spot(t))) continue
+    // One still in the air is planted where it comes down (`turnStep`).
+    if (lift < PIVOT_STANDS || wm[t+2] < 0 && heels[k] < PIVOT_STRIKES) inst.turnShoes[k] = turnShoe(...spot(t))
+    const stretch = Math.hypot(wm[t] + s * over * size, wm[t+2] - c * over * size)
+    const short = sprints ? Math.max(0, Math.abs(left) - carriesRound(wm[t], wm[t+2] + over * size, k ? 1 : -1, Math.sign(left))) : 0
+    const cost = 3 * short + 3 * Math.max(0, lift - 0.4) + (stretch > PIVOT_REACH ? 20 : 0) + (sprints ? 0.5 : -0.5) * (s * wm[t] - c * wm[t+2])
+    if (cost < least) { least = cost; side = k }
+  }
+  // With a kerb at both shoes neither can turn where it stands: step off as from any other start.
+  if (side < 0) {
+    inst.pivotAge = Infinity
+    return matchStep(inst, p, clip)
+  }
+  if (sprints) {
+    inst.pivotAge = dt
+    // One with no room to stand there is in the air already.
+    if (!Number.isNaN(inst.turnShoes[1 - side].x)) inst.turnShoes[1 - side].leaving = 1e-6
+    // The start of any other run, if that pushes off the same shoe: its other leg is already on the way out.
+    const start = matchStep(inst, p, clip), same = inst.turnToe === (side ? rig.toeR : rig.toeL)
+    inst.turnToe = -1
+    if (same) return start
+  }
+  const t = (side ? rig.toeR : rig.toeL) * 16 + 12, floor = side ? rig.toeRY : rig.toeLY
+  const net = (gone - over) * size, count = GAIT_SAMPLES, duration = asset.clips[clip].duration
+  // That shoe's place under the body after the turn, in the body's own frame by then.
+  const wx = wm[t] - s * net, wz = wm[t+2] + c * net
+  const x = c * wx + s * wz, z = c * wz - s * wx
+  const ahead = Math.max(1, Math.round((gone + over) * size * count / (pace * duration)))
+  let best = Infinity, frame = 0
+  for (let k = 0; k < count; k++) {
+    const at = (side * count + k) * 3, mid = (side * count + (k + (ahead >> 1)) % count) * 3, next = (side * count + (k + ahead) % count) * 3
+    let pose = 0
+    for (let foot = 0; foot < 2; foot++) {
+      const i = (foot * count + k) * 3, j = (foot ? rig.toeR : rig.toeL) * 16 + 12
+      pose += (feet[i] - wm[j])**2 + (feet[i+1] - (foot ? rig.toeRY : rig.toeLY) - lifts[foot])**2 + (feet[i+2] - wm[j+2])**2
+    }
+    // A walk swings its shoe two centimetres clear, so height alone does not tell the shoe that carries: that one goes back.
+    const back = feet[next+2] - feet[at+2] > 0 && feet[mid+2] - feet[at+2] >= 0
+    const cost = 2 * ((feet[next] - x)**2 + (feet[next+2] - z)**2) + 0.2 * pose + (back ? 0 : 50) +
+      20 * ((feet[at+1] - floor)**2 + (feet[mid+1] - floor)**2 + (feet[next+1] - floor)**2)
+    if (cost < best) { best = cost; frame = k }
+  }
+  inst.pivotAge = dt
   return frame * duration / count
 }
 
@@ -1461,8 +1630,27 @@ function adjustPose(
       const liftR = Math.max(0, Math.min(ankleLiftR, toeLiftR))
       const wL = 1 - smoothstep01((liftL - 0.25) / 1.0)
       const wR = 1 - smoothstep01((liftR - 0.25) / 1.0)
-      const rawL = dL >= 0 ? Math.max(0, dL - liftL) : dL * wL
-      const rawR = dR >= 0 ? Math.max(0, dR - liftR) : dR * wR
+      // A swinging shoe's own height takes it over a kerb. A road that climbs is under it all the way: there it keeps that
+      // height over the road, and lies along it.
+      const along = !!p.footMotion && roadUnder(inst, p)
+      const climb = (node: number): number => road[0] + road[1] * wm[node * 16 + 12] + road[2] * wm[node * 16 + 14]
+      const atL = climb(rig.legL[2]), atR = climb(rig.legR[2])
+      const overL = dL - Math.max(atL, rig.toeL < 0 ? atL : climb(rig.toeL)), overR = dR - Math.max(atR, rig.toeR < 0 ? atR : climb(rig.toeR))
+      const lies = along && Math.abs(overL) * scale < ROAD_OFF && Math.abs(overR) * scale < ROAD_OFF
+      const kTilt = snapImmediate || teleported ? 1 : 1 - Math.exp(-dt * 12)
+      inst.tiltX += ((lies ? road[3] : 0) - inst.tiltX) * kTilt
+      inst.tiltZ += ((lies ? road[4] : 0) - inst.tiltZ) * kTilt
+      if (lies && !Number.isNaN(inst.climbL)) {
+        // The road is followed as it is, also under a body that skips downhill, and only what stands out of it is eased.
+        inst.footOffL += atL - inst.climbL
+        inst.footOffR += atR - inst.climbR
+        inst.lastGroundY = py
+      }
+      inst.climbL = lies ? atL : NaN
+      inst.climbR = lies ? atR : NaN
+      const gdL = lies ? overL + atL : dL, gdR = lies ? overR + atR : dR
+      const rawL = lies ? gdL : dL >= 0 ? Math.max(0, dL - liftL) : dL * wL
+      const rawR = lies ? gdR : dR >= 0 ? Math.max(0, dR - liftR) : dR * wR
       const isSit = p.move?.move === NAMED.sit
       const rawHip = isSit ? 0 : Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, Math.min(rawL, rawR)))
 
@@ -1471,13 +1659,17 @@ function adjustPose(
       inst.lastFootSampleL = dL
       inst.lastFootSampleR = dR
       inst.hasLastFootSamples = true
-      stepDampedFootOffsets(inst, rawL, rawR, rawHip, dL, dR, liftL, liftR, py, scale, dt, SLOPE_HIP_DROP_MAX, snapImmediate, teleported)
+      stepDampedFootOffsets(inst, rawL, rawR, rawHip, gdL, gdR, liftL, liftR, py, scale, dt, SLOPE_HIP_DROP_MAX, snapImmediate, teleported)
       shiftL = inst.footOffL
       shiftR = inst.footOffR
       hipShift = inst.hipOff
       inst.targetFootAnkleL = FOOT_AT[1] + shiftL
       inst.targetFootAnkleR = FOOT_AT[4] + shiftR
-    } else if (inst.hasFootGround) {
+    } else {
+      inst.tiltX = inst.tiltZ = 0
+      inst.climbL = inst.climbR = NaN
+    }
+    if (!hasFootSample && inst.hasFootGround) {
       inst.hasLastFootSamples = false
       if (snapImmediate || teleported) {
         inst.footOffL = 0; inst.footOffR = 0; inst.hipOff = 0; inst.hasFootGround = false
@@ -1501,13 +1693,17 @@ function adjustPose(
 
     if (runLandingDip !== 0) hipShift += runLandingDip
 
-    const tiltAnkle = sloped && !hasFootSample
+    const tilted = hasFootSample && Math.abs(inst.tiltX) + Math.abs(inst.tiltZ) > 1e-3
+    const tiltAnkle = tilted || sloped && !hasFootSample
     if (tiltAnkle || Math.abs(shiftL) > 1e-4 || Math.abs(shiftR) > 1e-4 || Math.abs(hipShift) > 1e-4) {
       if (Math.abs(hipShift) > 1e-4) {
         translateNodeModel(asset, wm, inst.localT, rig.hips, 0, hipShift, 0)
         forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
       }
-      if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
+      if (tilted) {
+        const c = Math.cos(inst.facing), s = Math.sin(inst.facing)
+        qbetween(0, 1, 0, -(inst.tiltX * c + inst.tiltZ * s), 1, -(inst.tiltZ * c - inst.tiltX * s), SLOPE_Q, 0)
+      } else if (tiltAnkle) qbetween(0, 1, 0, -gmx, 1, -gmz, SLOPE_Q, 0)
       for (let k = 0; k < 2; k++) {
         const s = k === 0 ? shiftL : shiftR
         if (!tiltAnkle && Math.abs(s - hipShift) < 1e-4) continue
@@ -1684,6 +1880,169 @@ function plantStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numb
   }
   fitLeg(inst, leg, wm[f] + shiftX, wm[f+1], wm[f+2] + shiftZ, 1)
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+}
+
+/** The longest a turn holds shoes to the road (seconds), and how high one is picked up from it, less as the
+ * recording itself takes it over the road (model cells). */
+const PIVOT_SECONDS = 0.45, PIVOT_LIFT = 0.7
+/** The least and the most seconds a shoe takes to step round, and how fast it goes to where the recording has it, in
+ * between (model cells a second). */
+const PIVOT_LEAVE = 0.07, PIVOT_LEAVE_MOST = 0.2, PIVOT_STEPS = 75
+/** The most the hips sink to reach a standing shoe, and how fast (model cells, and those a second). */
+const PIVOT_DROP = 0.3, PIVOT_SINK = 20
+/** The least a shoe keeps to its own side of the hips, how far round the other ankle one that steps goes (model cells), and
+ * how far ahead the first is looked (seconds). */
+const PIVOT_SIDE = 0.45, PIVOT_ROUND = 0.7, PIVOT_LEAD = 0.04
+/** The fastest a shoe skids to its own side (model cells a second). */
+const PIVOT_SKIDS = 100
+/** How near the road the recorded shoe comes down on it, and how far over it that shoe has left (model cells). */
+const PIVOT_LANDS = 0.35, PIVOT_FLIES = 0.6
+/** How far out of the leg's reach a run leaves the shoe that it pushes off (model cells). */
+const PIVOT_PUSHES = 0.3
+/** How much of its step round a shoe has made when the other need not wait for it any more (0..1). */
+const PIVOT_NEARLY = 0.65
+/** How far the heel comes up for the shoe to turn on its ball (radians), and how soon (seconds): one that has just struck
+ * the road sweeps over it until then. */
+const PIVOT_HEEL = 0.16, PIVOT_TIPS = 0.035
+/** Both shoes of a sharp turn stand where they come down and turn there on the ball of the foot. The body turns about its
+ * own middle, so it soon has one of them on the wrong side or out of reach: that one is picked up and stepped round while
+ * the other carries. With nothing else to stand on it skids instead, so the legs never cross. Once the body is round, a
+ * shoe leaves with its own recorded step. A moment drawn twice (`dt` 0) is one picture: a skid counts from the next. */
+function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly number[], dt: number): void {
+  const { asset, model: m, worldMats: wm, turnShoes } = inst
+  const rig = limbRigFor(asset)
+  if (!rig.legL || !rig.legR) return
+  if (dt > 0) inst.pivotStep = dt
+  roadUnder(inst, p)
+  const inv = 1 / (m[0] * m[0] + m[2] * m[2]), over = inst.pivotAge > PIVOT_SECONDS
+  const left = leftToTurn(inst, p.yaw), most = MAX_FREE_TURN * PIVOT_LEAD, next = Math.max(-most, Math.min(most, left))
+  const c = Math.cos(next), s = Math.sin(next), round = Math.abs(left) < 0.6
+  const legs = [rig.legL, rig.legR].map((leg, k) => {
+    const shoe = turnShoes[k], toe = k ? rig.toeR : rig.toeL, own = k ? 1 : -1
+    const t = toe * 16 + 12, [h, knee, f] = leg.map((bone) => bone * 16 + 12)
+    if (dt > 0 && (shoe.skidX || shoe.skidZ)) {
+      shoe.x += shoe.skidX
+      shoe.z += shoe.skidZ
+      // Up to a kerb, it steps off.
+      if (shoe.leaving <= 0 && !roomToTurn(inst, p, p.at[1], shoe.x, shoe.z)) shoe.leaving = 1e-6
+    }
+    shoe.skidX = shoe.skidZ = 0
+    const place = (): [number, number] => {
+      const wx = shoe.x - anchor[0] - m[12], wz = shoe.z - anchor[2] - m[14]
+      return [(m[0]*wx + m[2]*wz) * inv, (m[8]*wx + m[10]*wz) * inv]
+    }
+    let [x, z] = place()
+    if (shoe.leaving > 0) {
+      // Eased in and out, it is half as fast again in the middle.
+      const takes = 1.5 * Math.hypot(x - wm[t], z - wm[t+2]) / PIVOT_STEPS
+      shoe.leaving += dt / Math.max(PIVOT_LEAVE, Math.min(PIVOT_LEAVE_MOST, takes))
+      if (shoe.leaving >= 1) {
+        shoe.x = NaN
+        shoe.leaving = 0
+      }
+    }
+    const height = wm[t+1] - (k ? rig.toeRY : rig.toeLY)
+    const atX = anchor[0] + m[12] + m[0]*wm[t] + m[8]*wm[t+2], atZ = anchor[2] + m[14] + m[2]*wm[t] + m[10]*wm[t+2]
+    const lift = height - groundOver(inst, p, p.at[1], atX, atZ)
+    if (dt > 0) {
+      shoe.swings = wm[t+2] < shoe.along - 0.01
+      shoe.along = wm[t+2]
+    }
+    const { swings } = shoe
+    const heelX = anchor[0] + m[12] + m[0]*wm[f] + m[8]*wm[f+2], heelZ = anchor[2] + m[14] + m[2]*wm[f] + m[10]*wm[f+2]
+    const strikes = !round && wm[t+2] < 0 && wm[f+1] - (k ? rig.ankleRY : rig.ankleLY) - groundOver(inst, p, p.at[1], heelX, heelZ) < PIVOT_STRIKES
+    if (Number.isNaN(shoe.x) && !over && !swings && (lift < PIVOT_LANDS || strikes) && roomToTurn(inst, p, p.at[1], atX, atZ)) {
+      shoe.x = atX
+      shoe.z = atZ;
+      [x, z] = place()
+    }
+    const stands = !Number.isNaN(shoe.x), ankle = [wm[f], wm[f+1], wm[f+2]]
+    const rise = stands ? groundOver(inst, p, p.at[1], shoe.x, shoe.z) - height : 0
+    const long = 0.985 * (Math.hypot(wm[h]-wm[knee], wm[h+1]-wm[knee+1], wm[h+2]-wm[knee+2]) + Math.hypot(wm[knee]-wm[f], wm[knee+1]-wm[f+1], wm[knee+2]-wm[f+2]))
+    // How far the hips must sink for the leg to reach with its ankle moved by so much.
+    const sink = (dx: number, dy: number, dz: number): number => wm[h+1] - wm[f+1] - dy -
+      Math.sqrt(Math.max(0, long * long - (wm[f] + dx - wm[h])**2 - (wm[f+2] + dz - wm[h+2])**2))
+    const beyond = stands ? Math.max(0, sink(x - wm[t], rise, z - wm[t+2]) - PIVOT_DROP) : 0
+    const unfit = stands ? Math.max(0, PIVOT_SIDE - own * (c * x + s * z)) + beyond : 0
+    const done = stands && (over || round && (swings && inst.pivotAge > 0.12 || z > 0 && lift > PIVOT_FLIES))
+    return { shoe, leg, toe, own, t, h, f, ankle, x, z, lift, rise, long, sink, stands, beyond, unfit, done, dx: 0, dy: 0, dz: 0, heel: 0, axisX: 1, axisZ: 0 }
+  })
+  // One that has done its part still waits for the other to come down from its own step round, or nearly down if it skids.
+  legs.forEach(({ shoe, done, unfit }, k) => {
+    const other = legs[1 - k].shoe.leaving
+    if (done && shoe.leaving <= 0 && (over || other <= 0 || unfit > 0 && other > PIVOT_NEARLY)) shoe.leaving = 1e-6
+  })
+  // A run pushes off from as far back as the leg goes, with the other one in the air ahead of it.
+  if (p.footMotion && p.footMotion.requested > PIVOT_RUNS) legs.forEach(({ shoe, z, beyond, ankle }, k) => {
+    const ahead = legs[1 - k]
+    if (beyond > PIVOT_PUSHES && shoe.leaving <= 0 && z > 0 && !ahead.stands && ahead.ankle[2] < ankle[2]) shoe.leaving = 1e-6
+  })
+  const [worse, other] = legs[0].unfit >= legs[1].unfit ? legs : [legs[1], legs[0]]
+  if (worse.unfit > 0 && worse.shoe.leaving <= 0 && other.stands && other.shoe.leaving <= 0) worse.shoe.leaving = 1e-6
+  let want = 0
+  for (const l of legs) {
+    if (!l.stands) continue
+    const { shoe, t, f } = l, stays = shoe.leaving <= 0
+    if (stays && l.own * l.x < PIVOT_SIDE) {
+      const most = PIVOT_SKIDS * inst.pivotStep, by = Math.max(-most, Math.min(most, l.own * PIVOT_SIDE - l.x))
+      l.x += by
+      shoe.skidX += m[0] * by
+      shoe.skidZ += m[2] * by
+    }
+    const weight = 1 - smoothstep01(shoe.leaving)
+    // Up on the ball: flat, the heel would sweep a circle round it.
+    const ax = wm[f] - wm[t], ay = wm[f+1] - wm[t+1], az = wm[f+2] - wm[t+2], flat = Math.max(1e-5, Math.hypot(ax, az))
+    const high = l.own < 0 ? rig.ankleLY - rig.toeLY : rig.ankleRY - rig.toeRY, rest = Math.atan2(high, flat)
+    const up = rest + PIVOT_HEEL * Math.min(1, Math.abs(left) / 0.5) - Math.atan2(ay - road[1] * ax - road[2] * az, flat)
+    l.heel = Math.max(0, up) * weight * smoothstep01(inst.pivotAge / PIVOT_TIPS)
+    l.axisX = -az / flat
+    l.axisZ = ax / flat
+    const ch = Math.cos(l.heel), sh = Math.sin(l.heel), back = (flat * ch - ay * sh) / flat - 1
+    l.dx = (l.x - wm[t]) * weight + ax * back
+    // In the air it goes round the leg that stands, unless the recording has it nearer.
+    if (!stays) {
+      const by = legs[l.own < 0 ? 1 : 0], stood = by.own * Math.max(PIVOT_SIDE, by.own * by.x) + by.ankle[0] - wm[by.t]
+      const ankle = by.stands ? Math.min(l.own * wm[f], l.own * stood + PIVOT_ROUND) : -Infinity
+      l.dx += l.own * Math.max(0, Math.min(PIVOT_SIDE, l.own * wm[t]) - l.own * (wm[t] + l.dx), ankle - l.own * (wm[f] + l.dx))
+    }
+    l.dz = (l.z - wm[t+2]) * weight + az * back
+    // One that came down on its heel stands on that: the toes follow as it tips.
+    const stood = Math.max(0, high + road[1] * ax + road[2] * az - ay * ch - flat * sh)
+    l.dy = ay * ch + flat * sh - ay + (l.rise + stood) * weight +
+      PIVOT_LIFT * Math.sin(Math.PI * shoe.leaving) * (1 - smoothstep01(l.lift * (1 - weight) / PIVOT_LIFT))
+    // The hips come up as the weight comes off a leaving shoe, not at once.
+    want = Math.max(want, weight * Math.min(PIVOT_DROP, l.sink(l.dx, l.dy, l.dz)))
+  }
+  inst.pivotDrop += Math.max(-PIVOT_SINK * 0.6 * dt, Math.min(PIVOT_SINK * dt, want - inst.pivotDrop))
+  if (inst.pivotDrop > 0.001) {
+    translateNodeModel(asset, wm, inst.localT, asset.bones.hips, 0, -inst.pivotDrop, 0)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  }
+  for (const l of legs) {
+    if (l.stands && l.shoe.leaving <= 0) {
+      // Out of reach even from as low as the hips are going, it skids in under the body with its weight on the road.
+      const dx = l.ankle[0] + l.dx - wm[l.h], dz = l.ankle[2] + l.dz - wm[l.h+2]
+      const drop = wm[l.h+1] - Math.max(0, want - inst.pivotDrop) - l.ankle[1] - l.dy
+      const span = Math.hypot(dx, dz), reach = Math.sqrt(Math.max(0, l.long * l.long - drop * drop))
+      if (span > reach) {
+        const inX = dx * (reach / span - 1), inZ = dz * (reach / span - 1)
+        l.dx += inX
+        l.dz += inZ
+        l.shoe.skidX += m[0]*inX + m[8]*inZ
+        l.shoe.skidZ += m[2]*inX + m[10]*inZ
+      }
+    }
+    fitLeg(inst, l.leg, l.ankle[0] + l.dx, l.ankle[1] + l.dy, l.ankle[2] + l.dz, 1)
+  }
+  forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  for (const l of legs) if (l.heel > 0.001) {
+    // The shoe tips forward over its ball and the toes stay flat.
+    rotateNodeModelAxis(asset, wm, inst.localR, l.leg[2], l.axisX, 0, l.axisZ, l.heel)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+    rotateNodeModelAxis(asset, wm, inst.localR, l.toe, l.axisX, 0, l.axisZ, -l.heel)
+    forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
+  }
+  if (over && legs.every((l) => Number.isNaN(l.shoe.x))) inst.pivotAge = Infinity
 }
 
 /** Keep the supporting shoe in world space as the actor turns. */
@@ -2060,6 +2419,36 @@ function isAimingFacing(p: Person): boolean {
   return Boolean(wa && (wa.ads || (wa.fireAge >= 0 && wa.fireAge < 0.75)))
 }
 
+/** Further round than this either way is as short, so the feet choose it (radians). */
+const ABOUT = 2.8
+/** How much further round the longer way has to carry to be taken (radians). */
+const LONGER = 0.2
+
+/** Which way an about-face goes round: the way that a shoe on the ground can carry the body furthest before the legs
+ * cross. Running, only one is down, and the body stops a little way past where it is now. */
+function wayRound(inst: CharacterAnimInstance, p: Person, shorter: number): number {
+  const rig = limbRigFor(inst.asset), wm = inst.worldMats
+  if (rig.toeL < 0 || rig.toeR < 0) return shorter
+  const up = [wm[rig.toeL * 16 + 13] - rig.toeLY, wm[rig.toeR * 16 + 13] - rig.toeRY], down = up[0] < up[1] ? 0 : 1
+  const stops = (p.footMotion?.measured ?? 0) ** 2 / (2 * PIVOT_BRAKE) / inst.variety.heightScale
+  let best = 0, way = shorter
+  for (const k of up[1 - down] > PIVOT_STANDS ? [down] : [0, 1]) for (const about of [1, -1]) {
+    const t = (k ? rig.toeR : rig.toeL) * 16 + 12
+    const round = carriesRound(wm[t], wm[t+2] + stops, k ? 1 : -1, about) + (about === shorter ? LONGER : 0)
+    if (round > best) {
+      best = round
+      way = about
+    }
+  }
+  return way
+}
+
+/** How far the body has still to turn to `yaw`, the way it is going round (radians). */
+function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
+  const error = wrapAngle(yaw - inst.facing)
+  return Math.abs(error) > ABOUT && error * inst.pivotWay < 0 ? error + inst.pivotWay * 2 * Math.PI : error
+}
+
 // Keep the model and the held pose on the same clock. Bound the first
 // frame of a reversal, then ease the last few degrees into the new heading.
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
@@ -2069,10 +2458,15 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     inst.hasFacing = true
     inst.lookAhead = 0
     inst.glanceYaw = 0
+    inst.pivotWay = 0
     return
   }
   const free = !armed(p) || followsTravel(p)
-  const error = wrapAngle(target - inst.facing)
+  const shorter = wrapAngle(target - inst.facing)
+  // Only a body whose shoes are fitted to the road steps round: anybody else turns the shorter way.
+  if (!free || !p.footMotion || Math.abs(shorter) <= ABOUT) inst.pivotWay = 0
+  else if (!inst.pivotWay) inst.pivotWay = wayRound(inst, p, Math.sign(shorter))
+  const error = leftToTurn(inst, target)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
   const delta = error * (1 - Math.exp(-dt * rate))
   const limit = free ? (inst.sinceRise < RISE_TURN_SECONDS ? RISE_TURN : MAX_FREE_TURN) * dt : Math.PI
@@ -2416,6 +2810,8 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
   const py = p.at[1]
   const cosYaw = Math.cos(inst.facing), sinYaw = Math.sin(inst.facing)
   let lifted = false, sampled = false
+  const walks = !!p.footMotion && inst.activeState === 'locomotion'
+  const along = walks && roadUnder(inst, p)
   for (let k = 0; k < 2; k++) {
     const ankle = legs[k][2]
     const explicit = k === 0 ? p.footGroundL : p.footGroundR
@@ -2433,7 +2829,11 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
         d = Math.max(-SLOPE_HIP_DROP_MAX, Math.min(SLOPE_HIP_DROP_MAX, (g - py) / scale))
       }
     }
-    const level = Math.abs(d) < LEVEL_GROUND && p.footMotion && inst.activeState === 'locomotion'
+    // Where the ground at this foot is the road the body stands on, and no kerb or step beside it. A shoe the body turns
+    // over has room round it, and stays on its own ground as the body steps up or down from there.
+    const climb = road[1] * wm[ankle * 16 + 12] + road[2] * wm[ankle * 16 + 14]
+    const turnedOver = inst.pivotAge < Infinity && !Number.isNaN(inst.turnShoes[k].x)
+    const level = walks && (turnedOver || (along || Math.abs(road[0]) * scale < ROAD_RELIEF) && Math.abs(d - road[0] - climb) * scale < ROAD_OFF)
     if (!level && (!inst.inertializer.active || !(d > 0.08))) continue
     const ankleBindY = k === 0 ? rig.ankleLY : rig.ankleRY
     const targetAnkleY = k === 0 ? inst.targetFootAnkleL : inst.targetFootAnkleR
@@ -2445,12 +2845,19 @@ function enforceFootFloor(inst: CharacterAnimInstance, p: Person): void {
     if (level) {
       // Even with the ankle and toe clear, the edge of a pitched
       // shoe can cut through the road as the knee bends under load.
-      if (!sampled) { sampleSkinFloor(inst, true); sampled = true }
-      const toe = k === 0 ? rig.toeL : rig.toeR
+      if (!sampled) { sampleSkinFloor(inst, true, road[1], road[2]); sampled = true }
+      const toe = k === 0 ? rig.toeL : rig.toeR, t = toe * 16 + 12
       const toeFloor = k === 0 ? rig.toeLY : rig.toeRY
-      pen = -low[3+k]
+      // Over whatever stands out of the road along the shoe: paint, a rut's edge, an iron cover.
+      let over = d - road[0] - climb
+      if (toe >= 0) for (const part of [0.5, 1]) {
+        const x = wm[ankle * 16 + 12] + part * (wm[t] - wm[ankle * 16 + 12]), z = wm[ankle * 16 + 14] + part * (wm[t+2] - wm[ankle * 16 + 14])
+        const out = groundOver(inst, p, py, p.at[0] + scale * (x * cosYaw - z * sinYaw), p.at[2] + scale * (x * sinYaw + z * cosYaw)) - road[0] - road[1] * x - road[2] * z
+        if (out * scale < ROAD_OFF) over = Math.max(over, out)
+      }
+      pen = road[0] + over - low[3+k]
       if (inst.inertializer.active) {
-        pen = Math.max(pen, ankleBindY - curAnkleY, toe >= 0 ? toeFloor - wm[toe * 16 + 13] : 0)
+        pen = Math.max(pen, ankleBindY + d - curAnkleY, toe >= 0 ? toeFloor + d - climb + road[1] * wm[t] + road[2] * wm[t+2] - wm[t+1] : 0)
       }
     }
     if (pen > 1e-3) {
@@ -2606,6 +3013,10 @@ export function stepCharacterAnim(
   const pivot = !inst.loco.pivoting && error > BACK_ENTER && isGaitClip(asset, inst.activeClip)
   inst.loco.pivoting = error > (inst.loco.pivoting ? BACK_EXIT : BACK_ENTER)
   const motion = p.footMotion
+  // The body starts to turn the moment it is asked to go, some frames before the motor moves it and the stride begins.
+  if (!motion || motion.requested < 1 || teleported || override?.clip) inst.setOff = NaN
+  else if (Number.isNaN(inst.setOff)) inst.setOff = inst.facing
+  const setOff = Number.isNaN(inst.setOff) ? 0 : Math.abs(wrapAngle(targetYaw - inst.setOff))
   inst.loco.limitedFor = motion && !teleported && !override?.clip && !inst.loco.pivoting &&
     motion.requested >= 1 && motion.measured < motion.requested * 0.8
     ? (inst.loco.limitedFor ?? 0) + dt * (motion.timeScale ?? 1) : 0
@@ -2624,6 +3035,7 @@ export function stepCharacterAnim(
   const freeMotion = !!motion && !snapImmediate && !teleported && !override?.clip && plan.state === 'locomotion' &&
     (!plan.upper || !!plan.upper.lowCarry)
   const freeStep = freeMotion && isGaitClip(asset, want.clip)
+  inst.pivotAge = freeStep ? inst.pivotAge + dt * (motion.timeScale ?? 1) : Infinity
   if (want.clip !== inst.activeClip || tokenChanged || freeStep && pivot) {
     const fromStanding = inst.activeClip === asset.clipAliases.idle ||
       inst.activeClip === asset.clipAliases.idleFidget1 ||
@@ -2674,7 +3086,7 @@ export function stepCharacterAnim(
     // A one-handed carry borrows the idle arm. Its clock must not
     // choose the whole body's resting pose when the player stops.
     inst.activeTime = want.drivenTime ?? (plan.upper === want && !want.lowCarry && inst.upperClip === want.clip ? inst.upperTime
-      : match ? matchStep(inst, p, want.clip, pivot)
+      : match ? (Math.max(error, fromStanding ? setOff : 0) > STAND_TURN ? matchPivot(inst, p, want.clip, dt * (motion.timeScale ?? 1)) : matchStep(inst, p, want.clip))
       : stride >= 0 ? timeAtGaitPhase(asset, want.clip, stride)
       : want.loop && !override?.clip ? startTime(inst.variety, asset, want.clip) : 0)
     inst.activeLoop = want.loop
@@ -2996,12 +3408,21 @@ export function stepCharacterAnim(
   forwardKinematics(asset, inst.localT, inst.localR, inst.localS, wm)
   const stopping = freeMotion && motion.measured < 4 && inst.activeClip === asset.clipAliases.idle &&
     !!inst.inertializer.followThrough
-  if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
+  const level = Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01
+  if (freeStep && (level || p.footGround) && lodTier === 0 && !p.crouching && !p.aloft && !p.frame && !p.struck &&
+      (inst.pivotAge < Infinity || inst.pivotDrop > 0.001)) {
+    turnStep(inst, p, anchor, dt * (motion.timeScale ?? 1))
+  } else if (lodTier === 0 && !snapImmediate && !teleported && inst.activeState === 'locomotion' &&
       (stopping || isGaitClip(asset, inst.activeClip) && (Math.abs(inst.lookAhead) > 0.005 || freeStep && inst.turnToe >= 0)) &&
       !p.crouching && !p.aloft && !p.frame && !p.struck && (!plan.upper || freeCarry && !p.weaponAnim?.transition) &&
-      Math.abs(inst.grade) < 0.01 && Math.abs(inst.footOffL) + Math.abs(inst.footOffR) < 0.01) {
+      level) {
+    inst.pivotDrop = 0
     plantStep(inst, p, anchor, stopping)
-  } else inst.turnToe = -1
+  } else {
+    inst.turnToe = -1
+    inst.pivotAge = Infinity
+    inst.pivotDrop = 0
+  }
   if (!override?.clip && !ragOn) {
     if ((inst.inertializer.active || freeStep) && lodTier < 2 && inst.hasLastFootSamples && !p.inCar && !p.aloft && !p.carEntry && !p.struck && (p.down ?? 0) <= 0.05) {
       enforceFootFloor(inst, p)
@@ -3034,7 +3455,7 @@ export function stepCharacterAnim(
   const poseDt = inst.lastFullSeconds >= 0 ? Math.max(0, Math.min(0.4, seconds - inst.lastFullSeconds)) : dt
   if (inst.hasOut && !snapImmediate && !teleported && poseDt > 1e-4) {
     recordPoseVelocity(inst.inertializer, inst.outT, inst.outR, inst.outS, inst.localT, inst.localR, inst.localS, poseDt, nodeTransScaleFor(asset))
-  } else {
+  } else if (!inst.hasOut || snapImmediate || teleported) {
     inst.inertializer.hasVelocity = false
   }
   inst.lastFullSeconds = seconds
