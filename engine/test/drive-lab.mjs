@@ -14,7 +14,7 @@ import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
+import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, rotate, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
@@ -216,6 +216,25 @@ for (const id of LAUNCH) {
     const slid = [{}, { tune: { slideHold: 0 } }].map((options) => hashOf(driveOn(core, car, 'slide', options).run))
     check(slid[0] !== slid[1], `${id}: and a slide is not`)
     check(plain.length === 8 && other.length === 0, `${id}: ${plain.length} drives without a slide are the same with slide control off${other.length ? ` (not ${other})` : ''}`)
+  }
+}
+
+console.log('Over a hill of 18 in 100 it comes down on its wheels, and straight, wherever on a tread it lands:')
+for (const id of LAUNCH) {
+  // The hill begins at four places of a tread of 5 or 6 cells. At 60 and 90 km/h nobody steers: a car alike on both sides
+  // has little to turn it, and in the 500 m to the end it does not come as far as the next lane (3.5 m). At 120 km/h somebody
+  // holds the wheel, lightly, and the car (2 m wide) stays inside its own.
+  const car = loadCar(id)
+  for (const kmh of [60, 90, 120]) {
+    const runs = [0, 2, 4, 8].map((on) => {
+      const at = [2000, PAD_Y + 3, 4040], mid = at[2] + car.size[2] / 2
+      const lane = (s) => { const [x, , z] = rotate(s.rot, [1, 0, 0]), to = Math.max(-0.1, Math.min(0.1, (mid - s.pos[2]) / 200)); return Math.max(-0.35, Math.min(0.35, (to - Math.atan2(z, x)) * 2)) }
+      return replay(core, car, { boxes: crest(0.18, 400, 60, 6000 + on), at, approach: kmh, frames: Math.round(5200 / (kmh / KMH / 60)) + 240, script: (_i, s) => ({ go: Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15)), turn: kmh < 100 ? 0 : lane(s) }) }).rows
+    })
+    const aside = runs.map((rows) => (kmh < 100 ? Math.abs(rows.at(-1).z - rows[0].z) : Math.max(...rows.map((r) => Math.abs(r.z - rows[0].z)))) / 10), least = Math.min(...runs.flat().map((r) => r.up))
+    const whole = runs.every((rows) => rows.some((r) => r.feet === 0) && rows.at(-1).x > 7000 && rows.at(-1).feet === 4 && rows.at(-1).kmh > 0.9 * kmh)
+    const straight = Math.max(...aside) < (kmh < 100 ? 3.5 : 0.75)
+    check(whole && least > 0.9 && straight, `${id}: at ${kmh} km/h${kmh < 100 ? '' : ', steered'} (${aside.map((m) => m.toFixed(1)).join(', ')} m aside${least > 0.9 ? '' : ', rolled over'}${whole ? '' : ', not at its speed on four wheels'})`)
   }
 }
 

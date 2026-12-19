@@ -152,12 +152,66 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
     (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
 }
 
+/// Whether what stands between two places on the face of a wall (`n` out of it, `deep` in its first layer) is wall too, so
+/// that a car that meets it at both meets one thing. Between two posts, or across a doorway, it is not.
+pub(super) fn one_wall(from: V, to: V, n: V, deep: f32, origin: Origin, ground: &mut Ground) -> bool {
+    let way = sub(to, from);
+    let many = way.iter().fold(1.0f32, |m, v| m.max(v.abs())).ceil();
+    (0..=many as i32).all(|k| {
+        let p = add(from, scale(way, k as f32 / many));
+        met_cell(add(p, scale(n, deep.max(0.0))), n, origin, ground).or_else(|| met_cell(p, n, origin, ground)).is_some()
+    })
+}
+
+/// The solid cell that a place on a body's side has met, going in against `n`.
+pub(super) fn met_cell(p: V, n: V, origin: Origin, ground: &mut Ground) -> Option<[i32; 3]> {
+    [0.3, 0.0, 0.6, 1.0].into_iter().map(|deep| origin.cell(sub(p, scale(n, deep)))).find(|c| ground.stops(c[0], c[1], c[2]))
+}
+
+/// How much the ground climbs over a cell along x or z round its top cell `at`, where it is a hill: read `EACH` cells apart
+/// and `LOOKS` times each way. A hill climbs on both sides of a place, and no part of the way is much steeper than the
+/// steeper side of it, which is all there is to see at a ramp's foot. What climbs in one part is a kerb, a step or a wall,
+/// and is read as level: one tread and the next made a hill of 45 degrees of a kerb in two steps (#2017). Two such steps
+/// that cannot be told from a hill of 4 in 100 are read as one.
+fn grade(at: [i32; 3], dx: i32, dz: i32, ground: &mut Ground) -> f32 {
+    const EACH: i32 = 8;
+    const LOOKS: i32 = 3;
+    const MOST: i32 = 4;
+    // How far it can be read that way, how much higher it is there, and the most it climbs or falls between two looks.
+    let mut side = |way: i32| {
+        let (mut y, mut looks, mut most) = (at[1], 0, 0);
+        for k in 1..=LOOKS {
+            let (x, z) = (at[0] + dx * way * EACH * k, at[2] + dz * way * EACH * k);
+            let step = if ground.stops(x, y + 1, z) {
+                (1..=MOST).find(|&up| !ground.stops(x, y + up + 1, z))
+            } else {
+                (0..=MOST).find(|&down| ground.stops(x, y - down, z)).map(|down| -down)
+            };
+            let Some(step) = step else { break };
+            (y, looks, most) = (y + step, k, most.max(step.abs()));
+        }
+        (looks, y - at[1], most)
+    };
+    let ((back, was, one), (on, next, two)) = (side(-1), side(1));
+    let level = back > 0 && on > 0 && was.signum() * next.signum() >= 0;
+    let steep = (was.abs() as f32 / back.max(1) as f32).max(next.abs() as f32 / on.max(1) as f32);
+    // (Between walls there is too little of it to tell a hill by.)
+    if back + on < LOOKS || level || one.max(two) as f32 > steep + 1.0 { 0.0 } else { (next - was) as f32 / ((back + on) * EACH) as f32 }
+}
+
+/// Which way the ground faces whose top cell is `at`. A hill is a staircase of cells, and each tread of it is level: taken
+/// for a floor, it stopped all of a car's way down that touched it with its belly, and not only what went into the hill,
+/// which threw the car off the street (#2017).
+pub(super) fn hill_under(at: [i32; 3], ground: &mut Ground) -> V {
+    unit([-grade(at, 1, 0, ground), 1.0, -grade(at, 0, 1, ground)])
+}
+
 /// For a rolling vehicle point `p` inside solid cell `cell`, recovers the smooth outward normal and
 /// perpendicular depth of sloped voxel terrain (hills and ramps up to ~2 cells/cell) instead of snapping to
 /// an axis-aligned 90° riser or falling back to an inward-pinching `unit(-r)` wedge (#364).
 /// Returns `None` for vertical walls, sheer cliffs/barriers (>= 3 cells in 1 cell), ceilings hit from below,
 /// or points buried deeper than 8 cells below the surface.
-pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
+pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, rides: bool, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
     let at = origin.out(cell);
     // Do not pull an upper-body point upward through a ceiling or bridge underside hit from below.
     if r[1] >= 0.0 && (1..=4).any(|d| !ground.stops(at[0], at[1] - d, at[2])) {
@@ -223,8 +277,12 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
     if sx == 0 && sz == 0 {
         return None;
     }
-    let gx = if sx > 0 { (hx_pos - hx_neg) as f32 / sx as f32 } else { 0.0 };
-    let gz = if sz > 0 { (hz_pos - hz_neg) as f32 / sz as f32 } else { 0.0 };
+    // Three cells each way are too few for a street, whose treads are longer: it was read level, or twice as steep.
+    let mut street = |dx, dz| if rides { grade([at[0], y0 - 1, at[2]], dx, dz, ground) } else { 0.0 };
+    // (Where it is level, one step of 10 cm is no slope: it is a tread's edge, or a kerb's.)
+    let near = |up: i32, span: i32| if span > 0 && !(rides && up.abs() < 2) { up as f32 / span as f32 } else { 0.0 };
+    let gx = Some(street(1, 0)).filter(|&g| g != 0.0).unwrap_or(near(hx_pos - hx_neg, sx));
+    let gz = Some(street(0, 1)).filter(|&g| g != 0.0).unwrap_or(near(hz_pos - hz_neg, sz));
     let n = unit([-gx, 1.0, -gz]);
     let top_local_y = (cell[1] + k_top) as f32;
     let dy = top_local_y + (p[0] - (cell[0] as f32 + 0.5)) * gx + (p[2] - (cell[2] as f32 + 0.5)) * gz - p[1];
@@ -352,7 +410,7 @@ pub(super) fn sweep_world_point(
         // (e.g. 52° ramps at 130 km/h) receive the true continuous slope normal instead of a vertical wall normal.
         if rides || felled {
             let hit_p = add(p, scale(disp, t_hit.max(0.0)));
-            if let Some((sn, _)) = ride_slope_contact(hit_p, cell, r, origin, ground) {
+            if let Some((sn, _)) = ride_slope_contact(hit_p, cell, r, rides, origin, ground) {
                 let closing_s = -dot(disp, sn);
                 if closing_s <= 1e-4 {
                     return None;

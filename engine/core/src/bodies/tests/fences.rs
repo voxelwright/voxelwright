@@ -228,6 +228,11 @@ fn strike(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Blow {
 
 /// The same, or nothing where it went over what stands there.
 fn strikes(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
+    strikes_from(0.2, walls, yaw, vel, spin)
+}
+
+/// The same, from `away` cells off.
+fn strikes_from(away: f32, walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
     let mut bodies = Bodies::new();
     let (id, _) = stand(&mut bodies, "patrol", true);
     let far = walls.iter().map(|r| r.x1).max().unwrap() as f32;
@@ -236,7 +241,7 @@ fn strikes(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
     let high = spot(&bodies, id)[1];
     assert!(bodies.set_pose(id, [700.0, high, LINE as f32], [0.0, s, 0.0, c], vel, [0.0, spin, 0.0]));
     let (b, at) = (the(&bodies, id).aabb(), the(&bodies, id).pos[0]);
-    let x = if vel[0] >= 0.0 { FACE as f32 - 0.2 - (b.max[0] - at) } else { far + 0.2 + at - b.min[0] };
+    let x = if vel[0] >= 0.0 { FACE as f32 - away - (b.max[0] - at) } else { far + away + at - b.min[0] };
     assert!(bodies.set_pose(id, [x, high, LINE as f32], [0.0, s, 0.0, c], vel, [0.0, spin, 0.0]));
     for _ in 0..40 {
         let (was, had, next) = (the(&bodies, id).vel, energy(the(&bodies, id)), bodies.next);
@@ -528,3 +533,90 @@ fn looking_for_a_way_through_is_bounded() {
         assert!(blow.told.0 == GLASS && looked > 0 && looked < 45_000, "{yaw} degrees at {speed}: {looked} cells looked at");
     }
 }
+
+/// Told by the face it met however fast it comes and from wherever in its step: at 120 km/h the next cells are looked at
+/// before the car is in them (`sweep_world_point`).
+#[test]
+fn boards_before_bricks_are_told_as_boards() {
+    let walls = || [slab(FACE..FACE + 1, 0..12, LINE - 60..LINE + 60, WOOD), slab(FACE + 1..FACE + 4, 0..12, LINE - 60..LINE + 60, BRICK)].concat();
+    for fast in [60.0, 150.0, 250.0, 335.0, 420.0] {
+        for tenths in 0..35 {
+            let away = 0.1 + tenths as f32 / 10.0;
+            let blow = strikes_from(away, walls(), 0.0, [fast, 0.0, 0.0], 0.0).expect("it meets its wall");
+            assert_eq!(blow.told.0, WOOD, "at {fast} cells a second, from {away:.1} cells off");
+        }
+    }
+}
+
+/// A car that meets a wall square, with all its nose, breaks as much of it as one that meets it with a corner.
+#[test]
+fn a_square_hit_breaks_as_much_as_a_corner() {
+    for stuff in [BRICK, CONCRETE] {
+        for fast in [60.0f32, 100.0, 140.0, 250.0] {
+            let [square, corner] = [0.0f32, 6.0].map(|yaw| {
+                let walls = slab(FACE..FACE + 6, 0..24, LINE - 60..LINE + 60, stuff);
+                let (s, c) = yaw.to_radians().sin_cos();
+                let mut blow = strike(walls.clone(), -yaw, [fast * c, 0.0, fast * s], 0.0);
+                (0..60).for_each(|_| { blow.bodies.advance(STEP); });
+                gone(&mut blow.bodies, &walls)
+            });
+            eprintln!("stuff {stuff} at {fast}: {square} cells square on, {corner} with a corner");
+            assert!(square * 3 >= corner * 2 && square > 30, "stuff {stuff} at {fast}: {square} cells square on, {corner} with a corner");
+        }
+    }
+}
+
+/// What is between two places where a car touches says whether it touches one thing at both.
+#[test]
+fn two_posts_are_not_one_wall() {
+    let meets = |walls: Vec<Run>, from: V, to: V, deep: f32| {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        super::super::vehicle::one_wall(from, to, [-1.0, 0.0, 0.0], deep, Origin::default(), &mut bodies.ground)
+    };
+    let of = |z: std::ops::Range<i32>| slab(FACE..FACE + 4, 0..12, LINE + z.start..LINE + z.end, BRICK);
+    // At its face, short of it by less than a step, and in its second layer (its first is `deep` back).
+    for (x, deep) in [(0.0, 0.0), (-0.2, -0.2), (0.4, 0.4), (1.6, 1.6)] {
+        let at = |y: f32, z: f32| [FACE as f32 + x, 2400.0 + y, LINE as f32 + z];
+        let (left, right) = (at(4.0, -8.0), at(7.0, 8.0));
+        assert!(meets(of(-30..30), left, right, deep), "{x}: a wall");
+        assert!(meets(of(-30..30), left, left, deep), "{x}: the same place twice");
+        assert!(!meets([of(-9..-5), of(5..9)].concat(), left, right, deep), "{x}: two posts");
+        assert!(!meets([of(-30..-1), of(0..30)].concat(), left, right, deep), "{x}: a gap of a cell");
+        assert!(meets([of(-9..-5), of(5..9)].concat(), left, at(9.0, -6.0), deep), "{x}: two places on one post");
+    }
+}
+
+/// Two piers struck at once by a car so light that neither takes enough to break stay whole. The same two with wall between
+/// them are one thing, take both blows and break.
+#[test]
+fn a_pier_is_not_broken_by_what_another_took() {
+    for speed in [38.0f32, 40.0, 42.0] {
+        let [apart, joined] = [false, true].map(|between| {
+            let walls = if between { slab(FACE..FACE + 4, 0..12, LINE - 9..LINE + 9, BRICK) } else { [slab(FACE..FACE + 4, 0..12, LINE - 9..LINE - 5, BRICK), slab(FACE..FACE + 4, 0..12, LINE + 5..LINE + 9, BRICK)].concat() };
+            let mut bodies = Bodies::new();
+            let (id, _) = stand(&mut bodies, "patrol", true);
+            assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(LIGHT), com: None, moments: None }));
+            bodies.ground.push(Edit::Runs(walls.clone()), false, None);
+            let high = spot(&bodies, id)[1];
+            let nose = { let b = the(&bodies, id); b.aabb().max[0] - b.pos[0] };
+            assert!(bodies.set_pose(id, [FACE as f32 - 0.2 - nose, high, LINE as f32], [0.0, 0.0, 0.0, 1.0], [speed, 0.0, 0.0], [0.0; 3]));
+            let (mut all, mut one) = (0.0f32, 0.0f32);
+            for _ in 0..60 {
+                bodies.out.clear();
+                bodies.advance(STEP);
+                // (It stands straight, with its middle between them.)
+                let on = |side: f32| bodies.touches.iter().filter(|t| bodies.list.get(t.a).is_some_and(|b| b.id == id) && t.b == NONE && t.n[0] < -0.8 && t.ra[2] * side > 0.0).map(|t| t.pushed).sum::<f32>();
+                let (a, b) = (on(1.0), on(-1.0));
+                (all, one) = (all.max(a + b), one.max(a.max(b)));
+            }
+            (gone(&mut bodies, &walls), all, one)
+        });
+        eprintln!("at {speed}: piers {apart:?}, a wall {joined:?} (cells gone, the most pushed in a step, and on one side)");
+        assert!(apart.2 < HARD && apart.1 > HARD, "at {speed}: neither pier takes enough by itself and both do, {apart:?}");
+        assert_eq!(apart.0, 0, "at {speed}: a pier broke by what the other took, {apart:?}");
+        assert!(joined.0 > 0, "at {speed}: one wall takes it all, {joined:?}");
+    }
+}
+/// What such a car weighs (kg).
+const LIGHT: f32 = 280.0;

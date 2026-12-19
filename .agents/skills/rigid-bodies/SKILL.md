@@ -87,7 +87,7 @@ seconds and kilograms.
   fences, or glass), body pairs from `DynamicBvh::query_active_pairs` (cell points + fast `Body::ray_cell`
   speculative CCD, `hull::meet` / `hull::meet_speculative` for vehicles, `hull::meet_body` for figures),
   `keep` keeps all of a body's world touches or a pair's touches up to 16 (`KEPT`; filtering each face to real
-  touches whenever present), then `IslandSolver` partitions awake bodies, contacts, and `JointSet` constraints
+  touches whenever present; of many on one face of a vehicle, also the place across the car from each it picks), then `IslandSolver` partitions awake bodies, contacts, and `JointSet` constraints
   into connected islands solved together per island with adaptive substepped TGS-Soft/XPBD (retiring the
   legacy 56-round `PILE_ROUNDS` / `PILE_WORK` pass, #1496): per substep, external gravity + spin damping
   `1.0 - 0.4 * h_sub`, contact + joint warm-starting (`ManifoldCache`), graph-colored 4-wide `wasm32::simd128`
@@ -262,7 +262,7 @@ seconds and kilograms.
 
 14. **Destruction is decided once and told; only the support rule is exact.** What stands is integer
     (`support/mod.rs`) and fracture seeds come from `hash3`, but what triggers a break is float (`knock > takes`,
-    `t.pushed > HARD`), so a page and the world process can disagree about whether something broke. In a shared
+    `push > HARD`: a body's hardest touch, for a vehicle all it pushed on that face of one wall), so a page and the world process can disagree about whether something broke. In a shared
     world only `world.mjs` decides, and sends cells and bodies (Fiedler: "Because we send state, we don't need
     perfect determinism"). Teardown goes further and makes the breaking itself exact: "destruction done
     deterministically, while most other things use state synchronization". *Broken:* a client deciding a break from its own float motion diverges for good.
