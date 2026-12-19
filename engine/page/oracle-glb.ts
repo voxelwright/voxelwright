@@ -467,7 +467,7 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
 // Dual-layer ruby-bezel + incandescent LED filament palette (#2096): calibrated to AgX/GT7 so brake = 1.5 stays deep saturated ruby (no pink-white washout).
 const TAIL_RUBY_BEZEL_COL = vec3f(1.0, 0.002, 0.0005);
-const TAIL_FILAMENT_CORE_COL = vec3f(1.0, 0.052, 0.0005);
+const TAIL_FILAMENT_CORE_COL = vec3f(1.0, 0.058, 0.0005);
 const REVERSE_LAMP_COL = vec3f(0.96, 0.98, 1.04);
 // A police car's warning lamps (#1972): the mask map marks them as head lamp and tail lamp at once. Only a car that has
 // them (a strobe level other than 0) reads the mark so, and every other car keeps its lamps as they were.
@@ -536,8 +536,8 @@ fn litTailOptics(in: LitV, mask: vec4f, lamps: vec4f, lens: vec3f, nv: f32) -> v
     let lensHot = smoothstep(0.08, 0.42, red);
     let filamentCore = clamp(bladeRib * (0.45 + 0.55 * axial) * (0.55 + 0.45 * lensHot), 0.0, 1.0);
     let idleSheen = 1.0 + (0.065 * sin(ledPhase * 6.2831853 + in.localPos.z * 0.24) * min(head, 1.0) * (1.0 - brakeNorm));
-    let bezelPower = max(min(head, 1.0) * 0.55 * idleSheen, effBrake * 1.15 + brakeEdge * 0.32);
-    let corePower = max(min(head, 1.0) * 1.15 * idleSheen, effBrake * 1.95 + brakeEdge * 0.68);
+    let bezelPower = max(min(head, 1.0) * 0.55 * idleSheen, effBrake * 2.25 + brakeEdge * 0.45);
+    let corePower = max(min(head, 1.0) * 1.15 * idleSheen, effBrake * 3.15 + brakeEdge * 0.85);
     let bezelCol = TAIL_RUBY_BEZEL_COL * bezelPower;
     let coreCol = TAIL_FILAMENT_CORE_COL * corePower;
     tailCol = mix(bezelCol, coreCol, filamentCore * (0.42 + 0.40 * brakeNorm)) * tailTrans;
@@ -577,7 +577,7 @@ fn litTailOwnBounce(
   let halfL = select(84.0, boxOff.x, boxOff.x > 10.0);
   let halfW = select(36.0, boxOff.z, boxOff.z > 4.0);
   let distFromRear = max(in.localPos.x + halfL, 0.0);
-  let rearProx = 1.0 - smoothstep(4.0, 26.0, distFromRear);
+  let rearProx = 1.0 - smoothstep(4.0, 34.0, distFromRear);
   if (rearProx <= 0.001) { return vec3f(0.0); }
 
   let heightEnv = smoothstep(2.0, 9.0, in.localPos.y) * (1.0 - smoothstep(34.0, 48.0, in.localPos.y));
@@ -603,8 +603,8 @@ fn litTailOwnBounce(
   let chromeRim = metal * (1.0 - smoothstep(22.0, 32.0, in.localPos.y)) * 0.65;
   let coatRim = coat * (0.12 + 0.48 * pow(1.0 - nvB, 2.0));
   let crimsonCol = vec3f(1.0, 0.025, 0.008);
-  let diffTerm = baseCol * (1.0 - metal) * (0.34 * tailDrive);
-  let specTerm = mix(vec3f(1.0), baseCol, metal) * (specLobe * (coatRim + chromeRim) * 0.45 * tailDrive);
+  let diffTerm = baseCol * (1.0 - metal) * (0.78 * tailDrive);
+  let specTerm = mix(vec3f(1.0), baseCol, metal) * (specLobe * (coatRim + chromeRim) * 0.95 * tailDrive);
   var bounce = crimsonCol * (diffTerm + specTerm) * weight;
 
   if (revAmt > 0.05) {

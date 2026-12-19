@@ -72,8 +72,12 @@ function runCpuChecks() {
   const minBrakeHalf = Math.min(...wetTails.map((l) => l.dHalf))
   const minBrakeCr = Math.min(...wetTails.map((l) => l.cr))
   const minBrakeSpec = Math.min(...wetTails.map((l) => l.spec))
+  const maxBrakeDy = Math.max(...wetTails.map((l) => l.dy))
+  const maxBrakeGRatio = Math.max(...wetTails.map((l) => l.cg / Math.max(l.cr, 1e-6)))
+  const maxBrakeBRatio = Math.max(...wetTails.map((l) => l.cb / Math.max(l.cr, 1e-6)))
   check(minBrakeRange >= 88 && minBrakeHalf >= 24, `wet night brake range=${minBrakeRange} (>= 88) & dHalf=${minBrakeHalf} (>= 24)`)
-  check(minBrakeCr >= 2.8 && minBrakeSpec >= 2.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 2.8) & spec=${minBrakeSpec.toFixed(2)} (>= 2.0)`)
+  check(minBrakeCr >= 2.8 && minBrakeSpec >= 2.5, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 2.8) & spec=${minBrakeSpec.toFixed(2)} (>= 2.5)`)
+  check(maxBrakeDy <= -0.45 && maxBrakeGRatio <= 0.02 && maxBrakeBRatio <= 0.008, `steep brake wet-road pitch (dy=${maxBrakeDy.toFixed(3)} <= -0.45) & saturated crimson (G/R=${maxBrakeGRatio.toFixed(4)}, B/R=${maxBrakeBRatio.toFixed(4)})`)
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
   check(dryBrake.length === 2 && dryBrake[0].range >= 88 && dryBrake[0].dHalf >= 24 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
@@ -85,23 +89,41 @@ function runCpuChecks() {
   const dayBrake = emitOnce({ dark: 0.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
   check(dayBrake.length === 2 && dayBrake[0].cr < 1.0, `daytime brake stays restrained (cr=${dayBrake[0]?.cr.toFixed(2)} < 1.0)`)
 
-  // Low-beam near-bumper scatter pool widened (keeps cosOuter=0.77 and focus=1.0 for forward road luminance while widening cosInner).
+  // Low-beam near-bumper scatter pool & restored forward power (keeps cosOuter=0.77, cosInner=0.92, focus=1.0, cr >= 5.5).
   const lowHeads = wetBrake.filter((l) => l.dx > 0)
   check(
-    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.91 && lowHeads[0].focus >= 0.95,
-    `low-beam near-bumper scatter widened while preserving forward focus (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)})`,
+    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.93 && lowHeads[0].focus >= 0.95 && lowHeads[0].cr >= 5.5,
+    `low-beam near-bumper scatter & forward power preserved (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)}, cr=${lowHeads[0]?.cr.toFixed(2)})`,
   )
 
-  // (b) Boost point light tracks transformed exhaustTips centroid; exhaustTips: [] suppresses boost light; null/undefined preserves legacy fallback.
+  // (b) Boost point light splits outboard left/right exhaustTips into twin side reflections, shifts center tips 1.5 cells aft, suppresses EV ([]), and keeps legacy fallback (null).
   const tipPose = { bx: 120, by: 12, bz: -40, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 }
+  const outboardBoost = emitOnce({
+    ...tipPose, dark: 1.0, wet: 0.85, head: 0, brake: 0, boost: 1.0,
+    exhaustTips: [[-24, 3.2, -5.8], [-24, 3.2, -4.6], [-24, 3.2, 4.6], [-24, 3.2, 5.8]],
+  }).filter((l) => l.cosOuter < -1.5)
+  const outSorted = [...outboardBoost].sort((a, b) => a.px - b.px)
+  // Left centroid: fwd=-25.5, up=3.2, right=-5.2 -> world (114.8, 15.2, -14.5); right centroid: right=+5.2 -> (125.2, 15.2, -14.5).
+  const leftErr = outSorted[0] ? Math.hypot(outSorted[0].px - 114.8, outSorted[0].py - 15.2, outSorted[0].pz - (-14.5)) : Infinity
+  const rightErr = outSorted[1] ? Math.hypot(outSorted[1].px - 125.2, outSorted[1].py - 15.2, outSorted[1].pz - (-14.5)) : Infinity
+  check(
+    outboardBoost.length === 2 && leftErr < 1e-4 && rightErr < 1e-4 && outSorted[0].cb >= 2.4 && outSorted[0].cb <= 3.2,
+    `outboard left+right exhaustTips emit TWO side boost lights with zero centerline spike (count=${outboardBoost.length}, leftErr=${leftErr.toFixed(4)}, rightErr=${rightErr.toFixed(4)}, cb=${outSorted[0]?.cb.toFixed(2)})`,
+  )
+
+  const centerBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: [[-24, 3.2, -1.2], [-24, 3.2, 1.2]] }).filter((l) => l.cosOuter < -1.5)
+  // Center centroid shifted 1.5 cells aft: fwd=-25.5, up=3.2, right=0 -> world (120, 15.2, -14.5).
+  const centerErr = centerBoost[0] ? Math.hypot(centerBoost[0].px - 120, centerBoost[0].py - 15.2, centerBoost[0].pz - (-14.5)) : Infinity
+  check(centerBoost.length === 1 && centerErr < 1e-4, `center-only exhaustTips emit ONE boost light 1.5 cells aft of tips (count=${centerBoost.length}, err=${centerErr.toFixed(4)})`)
+
   const tipsBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: [[-24, 3.2, -6], [-24, 3.2, 2]] })
   const boostLights = tipsBoost.filter((l) => l.cosOuter < -1.5)
-  // Centroid in local frame: fwd=-24, up=3.2, right=-2 -> world: (120 + 1*(-2), 12 + 1*3.2, -40 + (-1)*(-24)) = (118, 15.2, -16).
-  const expectedPos = [118, 15.2, -16]
+  // Single-side + center centroid shifted 1.5 cells aft: fwd=-25.5, up=3.2, right=-2 -> world (118, 15.2, -14.5).
+  const expectedPos = [118, 15.2, -14.5]
   const posErr = boostLights[0]
     ? Math.hypot(boostLights[0].px - expectedPos[0], boostLights[0].py - expectedPos[1], boostLights[0].pz - expectedPos[2])
     : Infinity
-  check(boostLights.length === 1 && posErr < 1e-4, `boost light tracks transformed exhaustTips centroid (${boostLights[0] ? `${boostLights[0].px.toFixed(2)},${boostLights[0].py.toFixed(2)},${boostLights[0].pz.toFixed(2)}` : 'none'} vs 118,15.2,-16)`)
+  check(boostLights.length === 1 && posErr < 1e-4, `single-side exhaustTips track shifted centroid (${boostLights[0] ? `${boostLights[0].px.toFixed(2)},${boostLights[0].py.toFixed(2)},${boostLights[0].pz.toFixed(2)}` : 'none'} vs 118,15.2,-14.5)`)
 
   const evBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: [] })
   check(evBoost.length === 0, `exhaustTips: [] (EV) emits zero boost exhaust flame lights (got ${evBoost.length})`)
