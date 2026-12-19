@@ -65,17 +65,20 @@ const step = (id) => {
     }
     const low = quatRotate(pose.bones[BONE.Pelvis], [0, -0.45, 0]), hips = pose.pelvisPos.map((v, k) => v + low[k] - d.go[k] * DT)
     w.hips = Math.max(w.hips, Math.hypot(...hips.map((v, k) => v - d.body.hips[k])))
-    // (Nothing has struck them: whatever turns fast now was thrown about by the start itself.)
+    // (Nothing has struck them: a limb that turns fast now was thrown about by the start itself. A foot comes down on the road.)
     const next = step(id)
-    for (let b = 0; b < 13; b++) { const spin = between(quatRotate(pose.bones[b], along(b)), quatRotate(next.bones[b], along(b))) / DT; if (spin > w.spin) { w.spin = spin; w.spins = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` } }
+    for (let b = 0; b < 13; b++) { const spin = between(quatRotate(pose.bones[b], along(b)), quatRotate(next.bones[b], along(b))) / DT; if (b !== BONE.FootL && b !== BONE.FootR && spin > w.spin) { w.spin = spin; w.spins = `${asset.name}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` } }
     core.ragdoll_remove(id)
   }
   for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a foot at most ${degrees(w.foot).toFixed(1)} degrees (${w.whose}); a limb then turns at ${w.spin.toFixed(1)} rad/s at most (${w.spins})`)
   for (const [what, w] of Object.entries(worst)) console.log(`      ${what}: a limb points at most ${degrees(w.turn).toFixed(1)} degrees from where it was drawn (${w.who}), the hips ${w.hips.toFixed(2)} cells`)
-  // What the eye takes for a jump from one frame to the next. The drawing blends the rest away.
+  // Two things this body cannot do as it was drawn: its ankles only bend, and turn neither out nor far, and its legs are one
+  // length, so that whoever has shorter ones is lifted by the difference. The drawing eases both in (RAGDOLL_IN_SECONDS).
   for (const [what, w] of Object.entries(worst)) {
     assert.ok(degrees(w.turn) < 15, `${what}: ${w.who} jumps ${degrees(w.turn).toFixed(0)} degrees as the ragdoll takes over`)
-    assert.ok(w.hips < 1.2, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
+    assert.ok(degrees(w.foot) < 55, `${what}: ${w.whose} jumps ${degrees(w.foot).toFixed(0)} degrees`)
+    assert.ok(w.hips < 1.7, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
+    assert.ok(w.spin < 8, `${what}: ${w.spins} is thrown about at ${w.spin.toFixed(1)} rad/s by the start itself`)
   }
   ok(`${packs.length} rigs, ${Object.keys(DOING).length} things to be doing: the ragdoll begins in the pose that was drawn`)
 }
