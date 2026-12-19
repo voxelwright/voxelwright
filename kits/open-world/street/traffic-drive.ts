@@ -66,6 +66,8 @@ const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
 const BACK_SPEED = 14, BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
+/** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, and the seconds ahead it judges who gets there first. */
+const MERGE_LOOK = 220, MERGE_AHEAD_S = 1
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -638,6 +640,33 @@ export function createTrafficDrive(tc: TrafficShared) {
       let emergencyCaution = false
       let leftTurnCheck: { ax: number; az: number; jx: number; jz: number } | null = null
       const line = (at: number, because: string) => { if (left - at < gap) { gap = left - at; lead = 0; why = because } held = true }
+
+      // Two lanes that run into one, and a bus in one of them: its tail swings out as it comes into line, so side by side the guard
+      // between bodies stops both for good. Who gets to where the lanes meet first goes first, and the other stays before that
+      // place until there is room behind it. Between two cars this did harm: it lies past the stop line, and who waits there
+      // stands in the way of the street that crosses.
+      if (c.next && left < MERGE_LOOK && !isEmergencyActive && !tc.isOffLane(c)) {
+        const into = tc.laneInto(c, c.next, c.lane!), meets = -Math.min(CURVE, r.len / 2), mine = c.model.long / 2 - left
+        const count = tc.trafficGrid.queryRadius(c.x, c.z, 320, tc.trIdxScratch)
+        for (let k = 0; k < count; k++) {
+          const o = tc.vehicles.records[tc.trIdxScratch[k]]
+          if (!o || o === c || (c.model.long <= LONG_VEHICLE && o.model.long <= LONG_VEHICLE)) continue
+          if (o.kind !== 'traffic' || isEvicted(o.lifecycle) || tc.isOffLane(o) || tc.standsAside(o) || partingFrom(c, o, simTime)) continue
+          // Both noses in cells past the end of this road.
+          let nose: number
+          if (o.road === c.next && o.lane === into) nose = o.s! + o.model.long / 2
+          else if (o.road === r && o.next === c.next && o.lane !== c.lane && tc.laneInto(o, c.next, o.lane!) === into) {
+            nose = o.model.long / 2 - (r.len - o.s!)
+            const inIt = nose > meets, amIn = mine > meets
+            if (amIn && !inIt) continue
+            if (!inIt && o.v < 2) continue // It stands further back, at a stop or in a queue.
+            const ahead = inIt ? (amIn ? nose - mine : 1) : nose + o.v * MERGE_AHEAD_S - mine - c.v * MERGE_AHEAD_S
+            if (ahead < 0 || (ahead === 0 && o.id > c.id)) continue
+          } else continue
+          const room = Math.max(nose - o.model.long - mine, meets - mine)
+          if (room < gap) { gap = room; lead = room > meets - mine ? o.v : 0; why = 'car'; leadCar = o; leadAlive = hitCrater = false }
+        }
+      }
 
       // Most signals stand at the end of a piece of road shorter than its own crossing is wide: the stop line is then on a
       // piece before it. It lies clear of the lanes that cross, so a car at it is in nobody's way.

@@ -17,6 +17,8 @@
 //      stands behind it. A bus that backed onto the road before keeps to its lane and serves no stop twice. Nobody jumps
 //      sideways onto a bend it never came round, and a driverless car that its station takes in is out of the standoff.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
+//  10. Where a bus and a car run into the same lane across a crossing, whoever gets there first goes first. Side by side both
+//      drive on, also with the player's car close behind the car so that it cannot back up.
 //
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
@@ -706,6 +708,46 @@ console.log('8. A race, and the tram lines')
   }
   const none = await stands([], false), early = await stands([tram, back], false), after = await stands([tram, back], true)
   check(none.join() !== early.join() && early.every((d, i) => Math.abs(d - after[i]) <= 2), `tram lines move the stop lines, whenever they load (${none.join(', ')} cells from the middle without; ${early.join(', ')} with; ${after.join(', ')} when late)`)
+}
+
+console.log('10. Two lanes into one')
+{
+  // Four lanes one way, then two: the kerb lane and the one beside the middle both run into the kerb lane of the road ahead.
+  const [ux, uz] = [-0.7186, 0.6954], at = (s) => [CX + ux * s, CZ + uz * s], along = (c) => (c.x - CX) * ux + (c.z - CZ) * uz
+  const roads = [[MARKET, 1, 2, 4, 57, [MARKET, 3], 0, ...at(-1500), ...at(0)], [MARKET, 2, 3, 2, 57, [], 0, ...at(0), ...at(2500)]]
+  // As long and wide as the bus that stood there. An ambulance is the one long body that can be put in a lane by hand.
+  const models = { ...MODELS, van: model('van', 'van', 122, 26), saloon: model('saloon', 'car', 47, 23) }
+  const merge = async (off, followed) => {
+    const things = [], player = { alive: true, size: [47, 15, 24], state: { speed: 0 }, where: null }, gone = new Set(), still = new Map()
+    let stood = 0, touch = Infinity
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const put = (kind, lane, s) => st.spawnEmergency({ kind, roadKey: key(MARKET, 1, 2), lane, s, siren: false })
+      const bus = put('ambulance', 3, 900), car = put('police', 1, 900 + off), next = put('police', 3, 790)
+      check(bus && car && next, `${off} cells apart: all three are on the road`)
+      for (let t = 0; t < 60 && gone.size < 3; t += 0.05) {
+        step()
+        const all = cars()
+        for (const c of all) {
+          if (along(c) > 300) gone.add(c.id)
+          still.set(c.id, c.v < 2 && !gone.has(c.id) ? (still.get(c.id) ?? 0) + 0.05 : 0)
+          stood = Math.max(stood, still.get(c.id))
+        }
+        for (let a = 0; a < all.length; a++) for (let b = a + 1; b < all.length; b++) touch = Math.min(touch, gapOf(all[a], all[b]))
+        const c = all.find((o) => o.id === car?.id)
+        things.length = 0
+        if (!followed || !c || gone.has(c.id)) continue
+        // Two cells behind it all the way, and standing wherever it stands.
+        const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+        player.where = { at: [c.x - hx * 49, c.y, c.z - hz * 49], front: [hx, 0, hz] }; player.state.speed = c.v; things.push(player)
+      }
+    }, { roads, bus: null, models, things, eye: [CX + 300, 90, CZ - 300] })
+    return { stood, touch, through: gone.size }
+  }
+  for (const followed of [true, false]) for (const off of [-60, -15, 15]) {
+    const { stood, touch, through } = await merge(off, followed)
+    check(through === 3 && stood < 12 && touch > -2, `a bus and a car ${off} cells ahead of it, ${followed ? 'the player right behind the car' : 'nobody behind'}: all drive on (${through} of 3 through, stood ${stood.toFixed(0)} s at most, never nearer than ${touch === Infinity ? '-' : touch.toFixed(1)})`)
+  }
 }
 
 console.log(failures.length ? `\nFAILED (${failures.length})` : '\nok')
