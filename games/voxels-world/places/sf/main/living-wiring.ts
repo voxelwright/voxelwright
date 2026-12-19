@@ -119,6 +119,7 @@ export interface LivingWiringDeps {
   /** Optional physical car-entry hook (#1279): returns true when an animated entry sequence owns mounting `thing`. */
   readonly onEnterThing?: (thing: Thing) => boolean
   readonly onExitThing?: (thing: Thing) => boolean
+  readonly exitWaits?: (thing: Thing) => boolean
   /** Suppresses the enter-vehicle prompt while an entry sequence is already underway (#1279). */
   readonly suppressEnter?: () => boolean
   /** Live intro state reader used to silence stunt popups during the opening chase. */
@@ -229,6 +230,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,
     onExit: (thing) => walkAfterRide && Boolean(deps.onExitThing?.(thing)),
+    exitWaits: (thing) => walkAfterRide && Boolean(deps.exitWaits?.(thing)),
     suppressEnter,
     kind: (x, y, z) => core.world_kind(x, y, z),
     clearWay: (hx, hy, hz, ox, oy, oz) => {
@@ -283,7 +285,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     input: controls, hud: over, pose,
     ground: (x, z) => core.ground_at(Math.round(x * M), Math.round(z * M)) / M,
     world: far, made: getMade,
-    ridden: (on, eye) => {
+    ridden: (on, eye, keepHeld) => {
       if (on) {
         const me = getMe()
         walkAfterRide = me.on
@@ -297,7 +299,7 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
         }
       } else if (walkAfterRide) {
         walkAfterRide = false
-        getMe().walk(true, false, eye)
+        getMe().walk(true, false, eye, keepHeld)
       }
     },
     dropped: (id) => moving.delete(id),

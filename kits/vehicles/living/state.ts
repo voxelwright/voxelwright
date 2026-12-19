@@ -216,6 +216,12 @@ export interface LivingShared {
   since: number
   facing: number
   once: "roll" | "jump" | "leave" | undefined
+  /** How long the driver has been stopping the car to get out of it (seconds), or null. */
+  leaving: number | null
+  /** How long of that every wheel has been off the ground, without a break (seconds). */
+  leavingAir: number
+  /** The seat's keys go to the body on foot as they are held. */
+  keepHeld: boolean
   reached: Thing | null
   leave: (() => void) | null
   outline: Footprint
