@@ -455,6 +455,8 @@ interface Actor {
   mover: RagdollMoverCallbacks
   pendingHits: number
   pose?: RagdollRenderPose
+  /** Where they were made, for as long as nothing has been told of them (`middles`). */
+  from?: Readonly<Vec3>
   lastLyingPose?: RagdollRenderPose
   reflex: RagdollReflexState
   damage: number
@@ -487,6 +489,8 @@ export class RagdollLiveController {
   private byRagdoll = new Map<number, Actor>()
   private readonly enableSurvivalReflexes: boolean
   private readonly nowMs: () => number
+  /** Where the core has been asked to throw somebody out of a car, until it answers. */
+  private leaving: Readonly<Vec3> | null = null
 
   constructor(options: RagdollLiveOptions = {}) {
     this.enableSurvivalReflexes = options.enableSurvivalReflexes ?? true
@@ -496,6 +500,16 @@ export class RagdollLiveController {
   get activeCount(): number {
     return this.byNpc.size
   }
+
+  /** Where the middle of each body in the world is, as it was last told. One that is only being made is where it begins:
+   * what is round it has to be there in its first step (drawn-cars.ts). */
+  middles(): Readonly<Vec3>[] {
+    const at = [...this.byNpc.values()].flatMap((a) => a.pose ? [a.pose.pelvisPos] : a.from ? [a.from] : [])
+    return this.leaving ? [...at, this.leaving] : at
+  }
+
+  /** The core is asked to throw somebody out there, or (null) it will not (`adopt`). */
+  expect(at: Readonly<Vec3> | null): void { this.leaving = at }
 
   poseFor(npcId: number): RagdollRenderPose | undefined {
     return this.byNpc.get(npcId)?.pose
@@ -538,6 +552,7 @@ export class RagdollLiveController {
     if (!actor) {
       actor = {
         npcId,
+        from: at,
         ragdollId: 0,
         spawn: Promise.resolve(mover.ragdollSpawn(at, yaw)),
         mover,
@@ -579,7 +594,9 @@ export class RagdollLiveController {
     const actor: Actor = {
       npcId, ragdollId, spawn: Promise.resolve(ragdollId), mover, pendingHits: 0, reflex: emptyReflexState(),
       damage: 0, hits: 0, ko: false, lastVocalAtMs: -Infinity, state: 'downed', detached: new Map(),
+      ...this.leaving && { from: this.leaving },
     }
+    this.leaving = null
     this.byNpc.set(npcId, actor)
     this.byRagdoll.set(ragdollId, actor)
   }

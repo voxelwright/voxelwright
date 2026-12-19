@@ -519,6 +519,7 @@ let checks = [
   ['traffic-ai', 'node', ['../games/voxels-world/test/traffic-ai.mjs'], false],
   ['traffic-impact', 'node', ['../games/voxels-world/test/traffic-impact.mjs'], false],
   ['traffic-drivers', 'node', ['../kits/test/traffic-drivers.mjs'], false],
+  ['drawn-cars', 'node', ['../kits/test/drawn-cars.mjs'], false],
   ['traffic-dead-end', 'node', ['../kits/test/traffic-dead-end.mjs'], false],
   ['traffic-junctions', 'node', ['../kits/test/traffic-junctions.mjs'], false],
   ['junction-graph', 'node', ['test/junction-graph.mjs', '--pilot-if-missing'], false],
