@@ -152,37 +152,41 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
     (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
 }
 
-/// How far from a rolling vehicle's point its ground is read for a hill (`tread`, cells each way): the treads of a street
-/// of 8 in 100 are 12 cells long.
-const TREAD: i32 = 12;
-
-/// The tread of a hill along x or z that the ground's top cell `at` is in: how long it is, and how much the hill rises
-/// over a cell of it. It has a step down on one side and a step up on the other, two cells high at most: a single step, a
-/// kerb or a wall beside it makes no hill.
-fn tread(at: [i32; 3], dx: i32, dz: i32, ground: &mut Ground) -> Option<(i32, f32)> {
-    let mut step = |side: i32| {
-        for far in 1..=TREAD {
-            let (x, z) = (at[0] + dx * side * far, at[2] + dz * side * far);
-            if ground.stops(x, at[1] + 1, z) {
-                return (2..=3).find(|&up| !ground.stops(x, at[1] + up, z)).map(|up| (far, up - 1));
-            }
-            if !ground.stops(x, at[1], z) {
-                return (1..=2).find(|&down| ground.stops(x, at[1] - down, z)).map(|down| (far, -down));
-            }
+/// How much the ground climbs over a cell along x or z round its top cell `at`, where it is a hill: read `EACH` cells apart
+/// and `LOOKS` times each way. A hill climbs on both sides of a place and about as much in every part of the way. What
+/// climbs in one of them is a kerb, a step or a wall, also where it goes up by two small steps, and is read as level. One
+/// tread and the next are not enough to go by: two steps of a kerb a cell apart made a hill of 45 degrees (#2017).
+fn grade(at: [i32; 3], dx: i32, dz: i32, ground: &mut Ground) -> f32 {
+    const EACH: i32 = 8;
+    const LOOKS: i32 = 3;
+    const MOST: i32 = 4;
+    // How far it can be read that way, how much higher it is there, and the most it climbs or falls between two looks.
+    let mut side = |way: i32| {
+        let (mut y, mut looks, mut most) = (at[1], 0, 0);
+        for k in 1..=LOOKS {
+            let (x, z) = (at[0] + dx * way * EACH * k, at[2] + dz * way * EACH * k);
+            let step = if ground.stops(x, y + 1, z) {
+                (1..=MOST).find(|&up| !ground.stops(x, y + up + 1, z))
+            } else {
+                (0..=MOST).find(|&down| ground.stops(x, y - down, z)).map(|down| -down)
+            };
+            let Some(step) = step else { break };
+            (y, looks, most) = (y + step, k, most.max(step.abs()));
         }
-        None
+        (looks, y - at[1], most)
     };
-    let ((back, was), (on, next)) = (step(-1)?, step(1)?);
-    let long = back + on - 1;
-    ((was < 0) != (next < 0)).then(|| (long, (next - was) as f32 * 0.5 / long as f32))
+    let ((back, was, one), (on, next, two)) = (side(-1), side(1));
+    let (looks, rise) = (back + on, next - was);
+    let level = back > 0 && on > 0 && was.signum() * next.signum() >= 0;
+    let even = one.max(two) as f32 <= rise.abs() as f32 / looks.max(1) as f32 + 1.0;
+    if looks == 0 || level || !even || rise.abs() * 16 < looks * EACH { 0.0 } else { rise as f32 / (looks * EACH) as f32 }
 }
 
 /// Which way the ground faces whose top cell is `at`. A hill is a staircase of cells, and each tread of it is level: taken
 /// for a floor, it stopped all of a car's way down that touched it with its belly, and not only what went into the hill,
 /// which threw the car off the street (#2017).
 pub(super) fn hill_under(at: [i32; 3], ground: &mut Ground) -> V {
-    let mut rise = |dx, dz| tread(at, dx, dz, ground).map_or(0.0, |t| t.1);
-    unit([-rise(1, 0), 1.0, -rise(0, 1)])
+    unit([-grade(at, 1, 0, ground), 1.0, -grade(at, 0, 1, ground)])
 }
 
 /// For a rolling vehicle point `p` inside solid cell `cell`, recovers the smooth outward normal and
@@ -257,9 +261,10 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, rides: bool, origin
         return None;
     }
     // Three cells each way are too few for a street, whose treads are longer: it was read level, or twice as steep.
-    let mut street = |dx, dz| tread([at[0], y0 - 1, at[2]], dx, dz, ground).filter(|t| rides && t.0 >= 3).map(|t| t.1);
-    let gx = street(1, 0).unwrap_or(if sx > 0 { (hx_pos - hx_neg) as f32 / sx as f32 } else { 0.0 });
-    let gz = street(0, 1).unwrap_or(if sz > 0 { (hz_pos - hz_neg) as f32 / sz as f32 } else { 0.0 });
+    let mut street = |dx, dz| if rides { grade([at[0], y0 - 1, at[2]], dx, dz, ground) } else { 0.0 };
+    let near = |up: i32, span: i32| if span > 0 { up as f32 / span as f32 } else { 0.0 };
+    let gx = Some(street(1, 0)).filter(|&g| g != 0.0).unwrap_or(near(hx_pos - hx_neg, sx));
+    let gz = Some(street(0, 1)).filter(|&g| g != 0.0).unwrap_or(near(hz_pos - hz_neg, sz));
     let n = unit([-gx, 1.0, -gz]);
     let top_local_y = (cell[1] + k_top) as f32;
     let dy = top_local_y + (p[0] - (cell[0] as f32 + 0.5)) * gx + (p[2] - (cell[2] as f32 + 0.5)) * gz - p[1];

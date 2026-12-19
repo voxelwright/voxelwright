@@ -519,6 +519,11 @@ impl Live {
         matches!(self.archetype, Archetype::Vehicle(_))
     }
 
+    /// Which of its own ways is across it, if it drives: `FRONTS` is along x or along z.
+    pub(in crate::bodies) fn across(&self) -> Option<usize> {
+        self.rides().then_some(if self.front < 2 { 2 } else { 0 })
+    }
+
     /// A rolling vehicle that goes through what is thin and gives (`breach.rs`).
     pub(in crate::bodies) fn breaks_through(&self) -> bool {
         !self.ghost && !self.figure && matches!(&self.archetype, Archetype::Vehicle(v) if v.breaks)
@@ -889,12 +894,13 @@ impl Bodies {
         let Some(b) = self.living(id) else { return false };
         let rot = b.rot;
         let live = b.live.as_mut().unwrap();
+        let along = live.front < 2;
         if !live.set(numbers) {
             return false;
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
-        if live.rides() && live.hull.is_none() {
+        if live.rides() && (live.hull.is_none() || along != (live.front < 2)) {
             // It is known only now that it drives, and which way is across it.
             super::carve::repoint(b);
         }
@@ -1919,7 +1925,7 @@ impl Bodies {
             let (ra, n) = (self.touches[k].ra, self.touches[k].n);
             let at = add(self.list[a].pos, ra);
             // A low car meets a wall no higher than others meet a kerb: what stands on past it is a wall.
-            if !high && !self.met(at, n).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
+            if !high && !self.met_first(at, n, self.touches[k].depth).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
                 continue;
             }
             // Between two walls, or in a row of cars, it rubs on all of them in the one step.
@@ -2168,9 +2174,9 @@ impl Bodies {
 
     /// The world's cell that a touch is with, looked for from the face the body came through: a fast car's point is in
     /// the second layer of a wall before it is known to have met the first, and boards before bricks were told as bricks
-    /// (#2017). `at` is the point and `deep` how far it is in, or how far it still has to go.
-    fn met_first(&mut self, at: V, n: V, deep: f32) -> Option<[i32; 3]> {
-        self.met(add(at, scale(n, deep)), n).or_else(|| self.met(at, n))
+    /// (#2017). `at` is the point and `deep` how far it is in. (Under zero it had still to go, and has gone by now.)
+    pub(in crate::bodies) fn met_first(&mut self, at: V, n: V, deep: f32) -> Option<[i32; 3]> {
+        self.met(add(at, scale(n, deep.max(0.0))), n).or_else(|| self.met(at, n))
     }
 
     pub(in crate::bodies) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {

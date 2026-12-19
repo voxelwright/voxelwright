@@ -1107,6 +1107,8 @@ const FAINT: f32 = 12.0;
 const KEPT: usize = 16;
 const FACES: usize = 6;
 const OF_A_FACE: [usize; 2] = [9, 5];
+/// And of a face of what drives so many more, for the places across from those (`thin_in_pairs`).
+const TWINS: usize = 3;
 
 /// `most` of some places on a body, spread over all of them.
 fn thin(from: &[V], most: usize, to: &mut Vec<V>) {
@@ -1157,7 +1159,7 @@ fn thin_in_pairs(from: &[V], most: usize, com: V, size: [usize; 3], side: usize,
 /// middle of the face, whichever was found first: what is kept of a face that is the same either side is so too.
 /// `frame` is how the first body is turned: the ways across a face are its own, so a box's corners are its corners
 /// however it stands.
-fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut Vec<Touch>) {
+fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, side: Option<usize>, out: &mut Vec<Touch>) {
     if found.is_empty() {
         return;
     }
@@ -1204,13 +1206,13 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
         faces[best].2 += 1;
         of[idx] = best as u8;
     }
-    let most = OF_A_FACE[(count > 2) as usize];
+    let most = OF_A_FACE[(count > 2) as usize] + if side.is_some() { TWINS } else { 0 };
     let axes = crate::math::quat_to_inv_rot_mat(frame);
     for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
         let any_real = (0..found.len()).any(|i| of[i] == k as u8 && found[i].3 >= 0.0);
         let mine = |i: usize| of[i] == k as u8 && (!any_real || found[i].3 >= 0.0);
         let real_many = if any_real { (0..found.len()).filter(|&i| mine(i)).count() } else { many };
-        let mut kept_real = [usize::MAX; 9];
+        let mut kept_real = [usize::MAX; OF_A_FACE[0] + TWINS];
         let mut kept_real_n = 0usize;
         if real_many <= most {
             for i in (0..found.len()).filter(|&i| mine(i)) {
@@ -1232,7 +1234,7 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
             let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
             let t1 = unit(t1);
             let t2 = cross(n, t1);
-            let mut picked = [usize::MAX; 9];
+            let mut picked = [usize::MAX; OF_A_FACE[0] + TWINS];
             let mut picks = 0;
             let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
             // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
@@ -1244,7 +1246,17 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
                     (deep, off) = (i, aside);
                 }
             }
+            // The place across a car from one that is kept, where that touches too: with the deepest of two sides that came
+            // down alike kept on one of them only, a car that nobody steered turned off its way (#2017).
+            let twin = |i: usize| {
+                let (side, here) = (side?, back(frame, found[i].0));
+                (0..found.len()).filter(|&k| k != i && mine(k)).find(|&k| {
+                    let there = back(frame, found[k].0);
+                    (0..3).all(|a| (there[a] - if a == side { -here[a] } else { here[a] }).abs() < 0.02)
+                })
+            };
             pick(deep);
+            twin(deep).into_iter().for_each(&mut pick);
             for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
                 let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
@@ -1256,6 +1268,7 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
                     }
                 }
                 pick(best);
+                twin(best).into_iter().for_each(&mut pick);
             }
             for &i in &picked[..picks] {
                 push(&found[i]);

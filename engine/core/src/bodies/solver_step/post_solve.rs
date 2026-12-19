@@ -224,7 +224,7 @@ impl Bodies {
         self.since_crush += h;
         let crush_gap = if self.list.len() > 120 { 0.25 } else { 0.12 };
         if self.since_crush > crush_gap && self.list.len() < self.body_limit() {
-            let mut worst: Option<([i32; 3], f32, u32, Option<(V, V)>, bool, bool, f32)> = None;
+            let mut worst: Option<([i32; 3], f32, u32, Option<([V; 2], V, f32)>, bool, bool, f32, f32)> = None;
             for t in &self.touches {
                 let body = &self.list[t.a];
                 // A living thing may stand on a pavement for an hour: its weight alone breaks nothing, only a blow.
@@ -235,16 +235,27 @@ impl Bodies {
                     let met = add(live.was, cross(body.spin, t.ra));
                     -t.closing < GLANCE_SIN * dot(met, met).sqrt()
                 });
-                if t.b == NONE && !body.is_sbv_tracked() && body.count >= 60 && !(body.lump && body.broken > 0) && t.pushed > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| t.pushed > w.1) {
+                // A car breaks a wall by all that it pushes that face of it with, and where the middle of that is. By its
+                // hardest touch alone, one that met it square broke a quarter of what one corner did (#2017).
+                let (push, middle) = if vehicle {
+                    let face = self.touches.iter().filter(|o| o.a == t.a && o.b == NONE && dot(o.n, t.n) > 0.8);
+                    let (all, sum) = face.fold((0.0f32, [0.0f32; 3]), |(all, sum), o| (all + o.pushed, add(sum, scale(o.ra, o.pushed))));
+                    (all, if all > 0.0 { scale(sum, 1.0 / all) } else { t.ra })
+                } else {
+                    (t.pushed, t.ra)
+                };
+                if t.b == NONE && !body.is_sbv_tracked() && body.count >= 60 && !(body.lump && body.broken > 0) && push > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| push > w.1 || push == w.1 && t.pushed > w.7) {
                     let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), t.pushed, body.id, body.live.is_some().then_some((add(body.pos, t.ra), t.n)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }));
+                    worst = Some((origin.cell(p), push, body.id, body.live.is_some().then_some(([middle, t.ra].map(|r| add(body.pos, r)), t.n, t.depth)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }, t.pushed));
                 }
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
-            if let Some((at, push, id, live, fragments, glances, energy)) = worst {
-                // A living thing goes fast and what it hits may be thin: the cell it met is looked for.
-                let at = live.and_then(|(p, n)| self.met(p, n)).unwrap_or(at);
-                let hit_k = self.ground.kind(at[0], at[1], at[2]);
+            if let Some((at, push, id, live, fragments, glances, energy, _)) = worst {
+                // A living thing goes fast and what it hits may be thin: the cell it met is looked for. What it breaks is
+                // judged by the face it came through, and the hole is made round where it has got to.
+                let first = live.and_then(|(on, n, deep)| on.into_iter().find_map(|p| self.met_first(p, n, deep))).unwrap_or(at);
+                let at = live.and_then(|(on, n, _)| on.into_iter().find_map(|p| self.met(p, n))).unwrap_or(at);
+                let hit_k = self.ground.kind(first[0], first[1], first[2]);
                 let hard = matches!(material(hit_k), CONCRETE | BRICK | crate::kinds::STEEL);
                 // A fallen lamp's mast breaks a window, never the pavement it lands on.
                 let glances = glances || self.list.iter().any(|b| b.id == id && b.felled.is_some());

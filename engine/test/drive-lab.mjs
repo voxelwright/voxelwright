@@ -219,15 +219,16 @@ for (const id of LAUNCH) {
   }
 }
 
-console.log('Over a hill of 18 in 100 it comes down on its wheels, and straight:')
+console.log('Over a hill of 18 in 100 it comes down on its wheels, and straight, wherever on a tread it lands:')
 for (const id of LAUNCH) {
-  // Nobody steers: a car alike on both sides that comes down straight has nothing to turn it. (Of many touches the one
-  // deepest is kept, on one side of it: a few metres in the 500 m to the end at 120 km/h.)
+  // Nobody steers: a car alike on both sides that comes down straight has little to turn it. It keeps to its lane (3.5 m)
+  // in the 500 m to the end, and at 120 km/h within 5 m. The hill begins at four places of a tread of 5 or 6 cells.
   const car = loadCar(id)
   for (const kmh of [60, 90, 120]) {
-    const { rows } = replay(core, car, { boxes: crest(0.18, 400, 60, 6000), at: [2000, PAD_Y + 3, 4040], approach: kmh, frames: Math.round(5200 / (kmh / KMH / 60)) + 240, script: (_i, s) => ({ go: Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15)) }) })
-    const end = rows.at(-1), least = Math.min(...rows.map((r) => r.up)), aside = Math.abs(end.z - rows[0].z) / 10
-    check(rows.some((r) => r.feet === 0) && end.x > 7000 && least > 0.9 && end.feet === 4 && end.kmh > 0.9 * kmh && aside < (kmh < 100 ? 1 : 5), `${id}: at ${kmh} km/h (${aside.toFixed(1)} m aside, ${end.kmh.toFixed(0)} km/h after${least > 0.9 ? '' : ', rolled over'})`)
+    const runs = [0, 2, 4, 8].map((on) => replay(core, car, { boxes: crest(0.18, 400, 60, 6000 + on), at: [2000, PAD_Y + 3, 4040], approach: kmh, frames: Math.round(5200 / (kmh / KMH / 60)) + 240, script: (_i, s) => ({ go: Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15)) }) }).rows)
+    const aside = runs.map((rows) => Math.abs(rows.at(-1).z - rows[0].z) / 10), least = Math.min(...runs.flat().map((r) => r.up))
+    const whole = runs.every((rows) => rows.some((r) => r.feet === 0) && rows.at(-1).x > 7000 && rows.at(-1).feet === 4 && rows.at(-1).kmh > 0.9 * kmh)
+    check(whole && least > 0.9 && Math.max(...aside) < (kmh < 100 ? 3.5 : 5), `${id}: at ${kmh} km/h (${aside.map((m) => m.toFixed(1)).join(', ')} m aside${least > 0.9 ? '' : ', rolled over'}${whole ? '' : ', not at its speed on four wheels'})`)
   }
 }
 

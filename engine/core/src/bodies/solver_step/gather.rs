@@ -503,7 +503,7 @@ impl Bodies {
             if found.iter().any(|f| f.3 >= 0.0) {
                 self.list[i].apart = 0.0;
             }
-            keep(found, i, NONE, rot, &mut self.touches);
+            keep(found, i, NONE, rot, self.list[i].live.as_ref().and_then(|l| l.across()), &mut self.touches);
         }
         if !torn.is_empty() {
             let mut from = 0;
@@ -714,7 +714,7 @@ impl Bodies {
                     }
                 }
             }
-            keep(found, i, j, self.list[i].rot, &mut self.touches);
+            keep(found, i, j, self.list[i].rot, None, &mut self.touches);
         }
         // Whoever that woke has its turn: moved by its motor if it lives, then as everything awake was above.
         // Bounded to `MAX_WAKE_PASSES` so a cascaded crash never stalls a substep; on the final pass, sync `live.was`

@@ -1412,8 +1412,7 @@ fn rebuild_surface_points(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>
     body.radius = max_r2.sqrt();
     let most = (12 + body.count).min(POINTS);
     body.points.clear();
-    // Which way is across it, for what drives: FRONTS is along x or along z.
-    let side = body.live.as_ref().filter(|l| l.rides()).map(|l| if l.front < 2 { 2 } else { 0 });
+    let side = body.live.as_ref().and_then(|l| l.across());
     for (from, of) in [(&*sharp, 5), (&*flat, 8)] {
         let room = most * of / 8 - body.points.len();
         match side {

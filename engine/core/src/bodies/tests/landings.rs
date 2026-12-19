@@ -2,7 +2,7 @@
 //! hill faces where its belly meets it.
 use super::*;
 use living::surface::about;
-use living::tests::{car, fleet, level, the};
+use living::tests::{car, fleet, level, spot, the};
 
 /// How high the middle of a hill is.
 const MIDDLE: i32 = 2700;
@@ -64,23 +64,81 @@ fn a_tread_of_a_hill_faces_as_the_hill_does() {
                 let y = top_at(&mut bodies, x, z);
                 let n = hill_under([x, y, z], &mut bodies.ground);
                 let off = dot(n, want).clamp(-1.0, 1.0).acos().to_degrees();
-                assert!(off < 6.0, "a hill of {grade} along {along}, {k} cells on: it faces {n:?}, {off:.1} degrees off");
+                assert!(off < 2.5, "a hill of {grade} along {along}, {k} cells on: it faces {n:?}, {off:.1} degrees off");
             }
         }
     }
-    // A road with a kerb 20 cm high, its gutter a cell down, and a house behind the pavement: none of it is a hill.
+    // Kerbs: 20 cm with the gutter a cell down, and as two steps 1, 3, 5 and 9 cells apart; a house behind each.
+    for apart in [0, 1, 3, 5, 9] {
+        let mut bodies = Bodies::new();
+        let mut runs = Vec::new();
+        for x in 1400..1600 {
+            let top = match x {
+                1540.. => 2440,
+                1500 if apart == 0 => 2399,
+                _ if x <= 1500 => 2400,
+                _ if x <= 1500 + apart => 2401,
+                _ => 2402,
+            };
+            runs.extend((2390..top).flat_map(|y| (4450..4550).map(move |z| Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) })));
+        }
+        runs.sort_by_key(|r: &Run| (r.y, r.z, r.x0));
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        for x in 1440..1540 {
+            let y = top_at(&mut bodies, x, 4500);
+            assert_eq!(hill_under([x, y, 4500], &mut bodies.ground), [0.0, 1.0, 0.0], "steps {apart} apart, {} cells from the first", x - 1501);
+        }
+    }
+}
+
+/// A hill that climbs along x and along z faces both ways, and the same a cell down as at its top.
+#[test]
+fn a_hill_that_climbs_both_ways_faces_both_ways() {
+    for grade in [0.07, 0.12, 0.18] {
+        let mut bodies = Bodies::new();
+        let top = |x: i32, z: i32| MIDDLE + ((x - 1500) as f32 * grade + (z - 4500) as f32 * grade).round() as i32;
+        let mut runs: Vec<Run> = (1440..1560)
+            .flat_map(|x| (4440..4560).flat_map(move |z| (top(x, z) - 6..top(x, z)).map(move |y| Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) })))
+            .collect();
+        runs.sort_by_key(|r| (r.y, r.z, r.x0));
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let want = unit([-grade, 1.0, -grade]);
+        for (x, z) in (-12..12).flat_map(|x| (-12..12).map(move |z| (1500 + x, 4500 + z))) {
+            let y = top(x, z) - 1;
+            for down in 0..2 {
+                let n = if down == 0 {
+                    hill_under([x, y, z], &mut bodies.ground)
+                } else {
+                    let p = [x as f32 + 0.5, y as f32 - 0.5, z as f32 + 0.5];
+                    super::super::vehicle::ride_slope_contact(p, [x, y - 1, z], [0.0, -4.0, 0.0], true, Origin::default(), &mut bodies.ground).expect("a hill").0
+                };
+                let off = dot(n, want).clamp(-1.0, 1.0).acos().to_degrees();
+                assert!(off < 3.5, "{grade} both ways, at {x} {z}, {down} down: it faces {n:?}, {off:.1} degrees off");
+            }
+        }
+    }
+}
+
+/// Told that it faces the other way, a car touches with its two new sides alike.
+#[test]
+fn a_car_turned_about_by_its_motor_is_paired_again() {
     let mut bodies = Bodies::new();
-    let mut runs = Vec::new();
-    for x in 1400..1600 {
-        let top = match x { ..1500 => 2400, 1500 => 2399, 1501..1530 => 2402, _ => 2440 };
-        runs.extend((2390..top).flat_map(|y| (4450..4550).map(move |z| Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) })));
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "patrol", low);
+    let odd = |bodies: &Bodies, side: usize| {
+        let b = the(bodies, id);
+        let of = |p: &V| p.map(|v| (v * 16.0).round() as i32);
+        b.points.iter().filter(|p| { let mut q = **p; q[side] = -q[side]; !b.points.iter().any(|o| of(o) == of(&q)) }).count()
+    };
+    let before = odd(&bodies, 2);
+    // (Its wheels are where they were, which is all the same to what it touches with.)
+    let mut numbers = vec![2.0, 1.3, 150.0, 600.0, 0.58, 0.0, 0.0, 0.0, 0.0, 0.0, 460.0];
+    for (x, z) in [(9.5, 1.0), (9.5, 19.0), (38.5, 1.0), (38.5, 19.0)] {
+        numbers.extend([x, 3.1, z, 6.2, (x > 20.0) as u32 as f32, 1.0]);
     }
-    runs.sort_by_key(|r: &Run| (r.y, r.z, r.x0));
-    bodies.ground.push(Edit::Runs(runs), false, None);
-    for x in 1440..1530 {
-        let y = top_at(&mut bodies, x, 4500);
-        assert_eq!(hill_under([x, y, 4500], &mut bodies.ground), [0.0, 1.0, 0.0], "{} cells from the kerb", x - 1501);
-    }
+    assert!(bodies.motor(id, &numbers));
+    eprintln!("{before} with none across from them before, {} after", odd(&bodies, 0));
+    assert!(odd(&bodies, 0) < the(&bodies, id).points.len() / 4);
 }
 
 /// How fast a car comes off a hill of `grade` that it hits with its belly (cells a second, the way the hill faces): its
@@ -95,12 +153,18 @@ fn thrown(name: &str, grade: f32, kmh: f32, into: f32) -> f32 {
     b.live.as_mut().unwrap().vehicle_mut().unwrap().detached_wheels = 0b1111;
     b.rot = about(2, -grade.atan());
     b.vel = add(scale([n[1], -n[0], 0.0], kmh / 0.36), scale(n, -into));
-    let mut most = f32::MIN;
+    let (mut most, mut met) = (f32::MIN, false);
     for _ in 0..90 {
         bodies.out.clear();
         bodies.advance(STEP);
-        most = most.max(dot(the(&bodies, id).vel, n));
+        let b = the(&bodies, id);
+        met |= b.apart == 0.0;
+        most = most.max(dot(b.vel, n));
     }
+    // (Through the hill or past it, it would not have been thrown off it either.)
+    let at = spot(&bodies, id);
+    let over = at[1] - top_at(&mut bodies, at[0] as i32, at[2] as i32) as f32;
+    assert!(met && over > 2.0 && over < 45.0, "{name} on a hill of {grade}: met it {met}, and ends {over:.0} cells over it");
     most
 }
 
@@ -127,21 +191,21 @@ fn a_wall_ahead_of_a_wheel_that_lands_is_not_a_hill() {
         let at = bodies.origin.local([x as f64, top_at(bodies, x, 4500) as f64 + 1.0, 4500.0]);
         living::vehicle::road_climb(&mut bodies.ground, bodies.origin, at, [250.0, -60.0, 0.0])
     };
-    for grade in [0.1, 0.2, 0.32, -0.1, -0.2, -0.32] {
+    for grade in [0.1, 0.2, 0.32, 0.5, 0.6, -0.1, -0.2, -0.32, -0.5] {
         let mut bodies = Bodies::new();
         hill(&mut bodies, grade, 0);
         let got = climb(&mut bodies, 1500);
         assert!((got + grade * 250.0).abs() < 12.0, "a road that climbs {} in 1, at 250 cells/s: {got:.0} cells/s", -grade);
     }
-    // A level road, with a wall of 3 m at x 1520, and with a drop of 3 m there.
-    for high in [30, -30] {
+    // A level road, and something on it that begins 4, 12 or 20 cells on: a barrier, a wall, or a drop.
+    for (high, from) in [-30, -6, 4, 6, 10, 30].into_iter().flat_map(|high| [1504, 1512, 1520].map(|from| (high, from))) {
         let mut bodies = Bodies::new();
         let mut runs: Vec<Run> = (1400..1600).flat_map(|x| {
-            let top = if x < 1520 { MIDDLE } else { MIDDLE + high };
+            let top = if x < from { MIDDLE } else { MIDDLE + high };
             (MIDDLE - 40..top).flat_map(move |y| (4450..4550).map(move |z| Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) }))
         }).collect();
         runs.sort_by_key(|r| (r.y, r.z, r.x0));
         bodies.ground.push(Edit::Runs(runs), false, None);
-        assert_eq!(climb(&mut bodies, 1500), 0.0, "what stands {high} cells up 2 m ahead of a wheel is no hill");
+        assert_eq!(climb(&mut bodies, 1500), 0.0, "what stands {high} cells up, {} ahead of a wheel, is no hill", from - 1500);
     }
 }

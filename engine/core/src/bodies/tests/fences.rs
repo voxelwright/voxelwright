@@ -228,6 +228,11 @@ fn strike(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Blow {
 
 /// The same, or nothing where it went over what stands there.
 fn strikes(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
+    strikes_from(0.2, walls, yaw, vel, spin)
+}
+
+/// The same, from `away` cells off.
+fn strikes_from(away: f32, walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
     let mut bodies = Bodies::new();
     let (id, _) = stand(&mut bodies, "patrol", true);
     let far = walls.iter().map(|r| r.x1).max().unwrap() as f32;
@@ -236,7 +241,7 @@ fn strikes(walls: Vec<Run>, yaw: f32, vel: V, spin: f32) -> Option<Blow> {
     let high = spot(&bodies, id)[1];
     assert!(bodies.set_pose(id, [700.0, high, LINE as f32], [0.0, s, 0.0, c], vel, [0.0, spin, 0.0]));
     let (b, at) = (the(&bodies, id).aabb(), the(&bodies, id).pos[0]);
-    let x = if vel[0] >= 0.0 { FACE as f32 - 0.2 - (b.max[0] - at) } else { far + 0.2 + at - b.min[0] };
+    let x = if vel[0] >= 0.0 { FACE as f32 - away - (b.max[0] - at) } else { far + away + at - b.min[0] };
     assert!(bodies.set_pose(id, [x, high, LINE as f32], [0.0, s, 0.0, c], vel, [0.0, spin, 0.0]));
     for _ in 0..40 {
         let (was, had, next) = (the(&bodies, id).vel, energy(the(&bodies, id)), bodies.next);
@@ -526,5 +531,37 @@ fn looking_for_a_way_through_is_bounded() {
         let looked = breach::LOOKED.with(std::cell::Cell::get);
         eprintln!("{yaw} degrees, {speed} cells/s: {looked} cells");
         assert!(blow.told.0 == GLASS && looked > 0 && looked < 45_000, "{yaw} degrees at {speed}: {looked} cells looked at");
+    }
+}
+
+/// Told by the face it met however fast it comes and from wherever in its step: at 120 km/h the next cells are looked at
+/// before the car is in them (`sweep_world_point`).
+#[test]
+fn boards_before_bricks_are_told_as_boards() {
+    let walls = || [slab(FACE..FACE + 1, 0..12, LINE - 60..LINE + 60, WOOD), slab(FACE + 1..FACE + 4, 0..12, LINE - 60..LINE + 60, BRICK)].concat();
+    for fast in [60.0, 150.0, 250.0, 335.0, 420.0] {
+        for tenths in 0..35 {
+            let away = 0.1 + tenths as f32 / 10.0;
+            let blow = strikes_from(away, walls(), 0.0, [fast, 0.0, 0.0], 0.0).expect("it meets its wall");
+            assert_eq!(blow.told.0, WOOD, "at {fast} cells a second, from {away:.1} cells off");
+        }
+    }
+}
+
+/// A car that meets a wall square, with all its nose, breaks as much of it as one that meets it with a corner.
+#[test]
+fn a_square_hit_breaks_as_much_as_a_corner() {
+    for stuff in [BRICK, CONCRETE] {
+        for fast in [60.0f32, 100.0, 140.0, 250.0] {
+            let [square, corner] = [0.0f32, 6.0].map(|yaw| {
+                let walls = slab(FACE..FACE + 6, 0..24, LINE - 60..LINE + 60, stuff);
+                let (s, c) = yaw.to_radians().sin_cos();
+                let mut blow = strike(walls.clone(), -yaw, [fast * c, 0.0, fast * s], 0.0);
+                (0..60).for_each(|_| { blow.bodies.advance(STEP); });
+                gone(&mut blow.bodies, &walls)
+            });
+            eprintln!("stuff {stuff} at {fast}: {square} cells square on, {corner} with a corner");
+            assert!(square * 3 >= corner * 2 && square > 30, "stuff {stuff} at {fast}: {square} cells square on, {corner} with a corner");
+        }
     }
 }
