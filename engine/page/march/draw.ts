@@ -674,7 +674,7 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
             eyeLocal: [view.eye[0] - anchor[0], view.eye[1] - anchor[1], view.eye[2] - anchor[2]],
             eyeDelta: st.hasPrevView ? [view.eye[0] - st.prevEye[0], view.eye[1] - st.prevEye[1], view.eye[2] - st.prevEye[2]] : [0, 0, 0],
             prevForward: st.prevFwd,
-            reset: !st.hasPrevView || Boolean(extra?.resetHistory),
+            reset: !st.hasPrevView || !st.lastGtaoRan || Boolean(extra?.resetHistory),
             jitter: [jx, jy],
             surfTagInNormalAlpha: true,
             rawView: resolveView(gtaoH),

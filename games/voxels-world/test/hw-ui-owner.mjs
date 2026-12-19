@@ -64,3 +64,134 @@ test('a device lost while hw-ui prewarms never publishes its mount, and the repl
   }
 })
 
+test('hw-ui releases screen surfaces on releaseScreenTargets and on post-allocation failure (#2114)', async () => {
+  const prevGlobals = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+  }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    const { createHwUiRenderer } = await import('../../../engine/page/hw-ui/gpu.ts')
+    const { mountHwUi } = await import('../../../engine/page/hw-ui/mount.ts')
+    let pyramidLive = 0
+    let submitShouldThrow = false
+    const stubDevice = {
+      features: new Set(),
+      lost: new Promise(() => {}),
+      pushErrorScope() {},
+      popErrorScope: async () => null,
+      createShaderModule() { return { getCompilationInfo: async () => ({ messages: [] }) } },
+      createBindGroupLayout(d) { return { label: d?.label } },
+      createPipelineLayout(d) { return { label: d?.label } },
+      createSampler() { return {} },
+      async createComputePipelineAsync(d) { return { label: d?.label } },
+      async createRenderPipelineAsync(d) { return { label: d?.label } },
+      createBuffer(d) { return { label: d?.label, destroy() {} } },
+      createTexture(d) {
+        const isPyramid = d?.label === 'hw-ui-pyramid'
+        if (isPyramid) pyramidLive++
+        let destroyed = false
+        return {
+          label: d?.label,
+          width: d?.size?.[0] ?? 1,
+          height: d?.size?.[1] ?? 1,
+          createView() { return { label: d?.label } },
+          destroy() {
+            if (!destroyed) {
+              destroyed = true
+              if (isPyramid) pyramidLive--
+            }
+          },
+        }
+      },
+      createBindGroup(d) { return { label: d?.label } },
+      createCommandEncoder() {
+        return {
+          beginComputePass() { return { setPipeline() {}, setBindGroup() {}, dispatchWorkgroups() {}, end() {} } },
+          beginRenderPass() { return { setViewport() {}, setScissorRect() {}, setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, draw() {}, end() {} } },
+          finish() { return {} },
+        }
+      },
+      queue: {
+        writeBuffer() {},
+        submit() { if (submitShouldThrow) throw new Error('injected submit failure') },
+      },
+    }
+
+    // 1. Direct renderer: encode allocates pyramid; releaseScreenTargets frees it without destroying pipelines.
+    const renderer = await createHwUiRenderer(stubDevice, { format: 'bgra8unorm', lazy: false })
+    renderer.setPrimitives([{ kind: 'knob', x: 10, y: 10, w: 64, h: 64, depth: 4, value: 0.5 }])
+    const enc = stubDevice.createCommandEncoder()
+    assert.equal(renderer.encode(enc, { color: { label: 'scene' }, size: [800, 600] }, { label: 'target' }, [800, 600], { time: 0, exposure: 1, scale: 1 }), true)
+    assert.equal(pyramidLive, 1, 'direct encode allocates hw-ui-pyramid')
+    assert.ok(renderer.stats().pyramidLevels > 0)
+    const pipesBefore = renderer.stats().compiledPipelines
+    renderer.releaseScreenTargets()
+    assert.equal(pyramidLive, 0, 'releaseScreenTargets destroys hw-ui-pyramid')
+    assert.equal(renderer.stats().pyramidLevels, 0)
+    assert.equal(renderer.stats().compiledPipelines, pipesBefore, 'compiled pipelines remain intact across releaseScreenTargets')
+    renderer.destroy()
+
+    // 2. Mount: submit allocates pyramid, then post-allocation failure inside submit() immediately releases surfaces,
+    //    and a subsequent trim stays safe while device is live.
+    const attrs = new Map([['data-vx-surface', 'hardware'], ['data-vx-gpu-ready', '1'], ['data-vx-hw', 'knob']])
+    const root = {
+      isConnected: true,
+      hidden: false,
+      parentElement: null,
+      classList: { contains: () => false },
+      hasAttribute: (k) => attrs.has(k),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      matches: (sel) => sel.includes('[data-vx-hw]'),
+      closest: (sel) => (sel === '[data-vx-surface="hardware"]' ? root : null),
+      querySelectorAll: () => [],
+      querySelector: () => null,
+      getBoundingClientRect: () => ({ left: 10, top: 10, width: 64, height: 64, right: 74, bottom: 74 }),
+      dataset: { vxHw: 'knob' },
+    }
+    const doc = {
+      documentElement: { getAttribute: () => null, setAttribute() {}, removeAttribute() {}, contains: () => true },
+      body: { contains: () => true },
+      getElementById: () => null,
+      getElementsByClassName: () => [],
+      querySelectorAll: (sel) => (sel === '[data-vx-surface="hardware"]' ? [root] : []),
+    }
+    const canvas = {
+      ownerDocument: doc,
+      width: 800,
+      height: 600,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+    }
+    const prevWarn = console.warn
+    console.warn = () => {}
+    try {
+      const mounted = await mountHwUi({ device: stubDevice, format: 'bgra8unorm', canvas, lazy: false })
+      assert.ok(mounted, 'mountHwUi resolves on stub device')
+      submitShouldThrow = false
+      mounted.submit({ color: { label: 'scene' }, size: [800, 600] }, { label: 'target' }, [800, 600], 1)
+      assert.equal(pyramidLive, 1, 'successful mount submit allocates hw-ui-pyramid')
+      // Post-allocation failure immediately frees surfaces instead of leaking until destroy.
+      submitShouldThrow = true
+      mounted.submit({ color: { label: 'scene' }, size: [800, 600] }, { label: 'target' }, [800, 600], 1)
+      assert.equal(mounted.stats().reason, 'failed')
+      assert.equal(pyramidLive, 0, 'fail() releases allocated screen surfaces immediately')
+      // Calling releaseScreenTargets after failure stays safe while device is live.
+      mounted.releaseScreenTargets()
+      assert.equal(pyramidLive, 0)
+      mounted.destroy()
+    } finally {
+      console.warn = prevWarn
+    }
+  } finally {
+    for (const [k, v] of Object.entries(prevGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+  }
+})
+

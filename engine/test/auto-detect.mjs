@@ -427,6 +427,20 @@ check('AutoSettler (#941, #1273): floor exhaustion and catastrophic rescue engag
   }
   assert.equal(sAppleCpu.locked30, false, 'CPU-bound partial-clock session does not trigger GPU locked30 (#2114)')
 
+  // Isolated hitch on a partial clock (7 healthy 16 ms frames + one 400 ms spike reporting 43 ms GPU) must NOT lock 30 (#2114).
+  const sAppleHitch = createAutoSettler()
+  for (let i = 0; i < 7; i++) {
+    assert.equal(sAppleHitch.update({
+      ...play, dtMs: 16, tier: 'med', whole: false, clocked: true, scale: 1.0, floor: 0.95,
+      shed: 0, totalGpuMs: 10, workCpuMs: 4, lateShare: 0.0, budgetMs: 16.67, canLock30: true,
+    }), null)
+  }
+  assert.equal(sAppleHitch.update({
+    ...play, dtMs: 400, tier: 'med', whole: false, clocked: true, scale: 0.95, floor: 0.95,
+    shed: 10, totalGpuMs: 43, workCpuMs: 8, lateShare: 0.3, budgetMs: 16.67, canLock30: true,
+  }), null)
+  assert.equal(sAppleHitch.locked30, false, 'isolated 400 ms hitch on partial clock does not trigger locked30 (#2114)')
+
   // Mild overload on a fast GPU (22 ms vs 16.67 ms = 1.3x) does NOT trigger catastrophic rescue before warmup.
   const sNotCat = createAutoSettler()
   for (let i = 0; i < 20; i++) {

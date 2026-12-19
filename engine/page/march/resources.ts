@@ -156,6 +156,7 @@ export function releaseGtaoTargets(st: MarchState) {
   st.gtaoGen++
   st.gtaoGrowing = null
   st.gtaoMax = [0, 0]
+  st.lastGtaoRan = false
   st.boundGtaoView = st.gtaoFallbackView
   if (st.gtaoPass) {
     rebuildShadeBind1(st)

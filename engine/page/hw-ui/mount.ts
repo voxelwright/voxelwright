@@ -106,6 +106,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
     failed = true
     reason = 'failed'
     deactivate()
+    try { renderer.releaseScreenTargets() } catch { /* device already lost or closing */ }
     console.warn('hardware UI pass failed; the CSS hardware stays', error)
   }
   // Raised modals (`#realm-sky`, feedback, radial wheel) render via CSS hardware without creating a second
@@ -185,7 +186,7 @@ export async function mountHwUi(options: HwUiMountOptions): Promise<HwUiMount | 
       }
     },
     releaseScreenTargets() {
-      if (!lost && !failed) renderer.releaseScreenTargets()
+      if (!lost) renderer.releaseScreenTargets()
     },
     stats: () => ({ ...renderer.stats(), reason, adapter: adapter.stats() }),
     destroy() {
