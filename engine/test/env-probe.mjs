@@ -223,8 +223,18 @@ test('froxel-fog cs_inject boosts crimson taillight/brake & twin headlight scatt
   assert.match(csInjectFn, /crimsonMedium[\s\S]*?driftSmokeMask[\s\S]*?rainMist/, 'boosts crimson taillights/brakes inside drift smoke and rain')
   assert.match(csInjectFn, /headMedium[\s\S]*?rainMist/, 'boosts twin headlights inside rain curtains')
 
-  // Chromaticity lock + uniform-RGB soft-shoulder prevents washing out crimson to white/pink.
-  assert.match(csInjectFn, /chromaLock/, 'applies G/B chroma lock to keep crimson taillights saturated')
+  // Chromaticity lock + uniform-RGB soft-shoulder prevents washing out crimson to white/pink, gated by darkness & zero-safe (#2095 review).
+  assert.match(csInjectFn, /let\s+nightScale\s*=\s*clamp\(\s*nightVolWeight/, 'gates crimson/headlight medium boost by nightScale')
+  assert.match(csInjectFn, /crimsonMedium\s*=\s*isCrimson\s*\*\s*nightScale/, 'daylight (nightScale=0) adds zero crimson amplification')
+  assert.match(csInjectFn, /chromaLock\s*=\s*isCrimson\s*\*\s*nightScale/, 'daylight (nightScale=0) applies zero crimson chroma suppression')
+  assert.match(csInjectFn, /if\s*\(\s*crPeak\s*>\s*1\.6\s*\)\s*\{[\s\S]*?\/\s*crPeak/, 'guards crPeak division behind if (crPeak > 1.6) rather than eager select')
+  assert.doesNotMatch(csInjectFn, /select\([^;]*\/\s*crPeak/, 'must not divide by crPeak inside eager select()')
   assert.match(csInjectFn, /crimsonLightAccum/, 'separates crimson taillight accumulation for chromaticity-preserving soft-shoulder')
   assert.match(csInjectFn, /rawCrimsonScatter\s*\*\s*crScale/, 'soft-shoulders crimson peak uniformly across RGB to avoid white/pink washout')
+
+  // Near-field chase-cam smoke coverage: ambientNearDist fades ambient fog while SF froxel nearDist covers 4-6 m behind chase camera (#2095 review).
+  assert.match(csInjectFn, /let\s+ambNear\s*=\s*u\.timing\.z/, 'cs_inject reads ambientNearDist from u.timing.z')
+  const sfFroxelSrc = readFileSync(new URL('../../games/voxels-world/places/sf/main/frame-froxel.ts', import.meta.url), 'utf8')
+  assert.match(sfFroxelSrc, /const\s+nearDist\s*=\s*(?:2[0-9]|3[0-5])\b/, 'SF frame-froxel nearDist starts <= 35 cells so 4-6 m chase-cam smoke is inside the froxel volume')
+  assert.match(sfFroxelSrc, /froxelUpdateParamsScratch\.ambientNearDist\s*=\s*ambientNearDist/, 'SF frame-froxel passes ambientNearDist so atmospheric fog stays clear of the hero car')
 })

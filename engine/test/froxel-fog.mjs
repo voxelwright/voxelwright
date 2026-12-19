@@ -364,6 +364,8 @@ try {
       fog.update(enc, {
         view: viewLights,
         aspect,
+        nearDist: opts.nearDist ?? 24,
+        ambientNearDist: opts.ambientNearDist ?? 0,
         baseDensity: opts.baseDensity ?? 0.002,
         heightDensity: 0,
         noiseAmount: 0,
@@ -371,8 +373,8 @@ try {
         ambientSky: [0, 0, 0],
         ambientGround: [0, 0, 0],
         rainCurtains: opts.rainCurtains ?? 0,
-        nightUrbanDome: 0,
-        neonBleedGain: 0.95,
+        nightUrbanDome: opts.nightUrbanDome ?? 0,
+        neonBleedGain: opts.neonBleedGain ?? 0.95,
         localLights,
         temporalJitter: false,
         reset: true,
@@ -413,13 +415,28 @@ try {
     }]
     const dryHead = await evalNightLocal(playerHeadLight, { baseDensity: 0.004, rainCurtains: 0 })
     const rainHead = await evalNightLocal(playerHeadLight, { baseDensity: 0.004, rainCurtains: 0.9 })
-    const smokeBrakeNonFinite = dryBrake.nonFinite + smokeBrake.nonFinite + rainBrake.nonFinite + dryHead.nonFinite + rainHead.nonFinite
+    // SF chase-camera near-field proof (4-6 m = 40-60 cells from camera, ambientNearDist = 110 cells) + daytime control (neonBleedGain = 0).
+    const chaseBrakeLight = [{
+      ...brakeLight[0],
+      position: [0, 25, 58],
+    }]
+    fog.clearWakes()
+    fog.pushDriftSmokeWake([0, 25, 48], [1, 0, 0], 18, 0.9, 2.0)
+    const chaseSmokeNight = await evalNightLocal(chaseBrakeLight, { nearDist: 24, ambientNearDist: 110, baseDensity: 0.002, rainCurtains: 0, neonBleedGain: 0.95 })
+    const chaseSmokeDay = await evalNightLocal(chaseBrakeLight, { nearDist: 24, ambientNearDist: 110, baseDensity: 0.002, rainCurtains: 0, neonBleedGain: 0, nightUrbanDome: 0 })
+    fog.clearWakes()
+    const rainBrakeDay = await evalNightLocal(brakeLight, { baseDensity: 0.002, rainCurtains: 0.9, neonBleedGain: 0, nightUrbanDome: 0 })
+    const dryBrakeDay = await evalNightLocal(brakeLight, { baseDensity: 0.002, rainCurtains: 0, neonBleedGain: 0, nightUrbanDome: 0 })
+    const smokeBrakeNonFinite = dryBrake.nonFinite + smokeBrake.nonFinite + rainBrake.nonFinite + dryHead.nonFinite + rainHead.nonFinite + chaseSmokeNight.nonFinite + chaseSmokeDay.nonFinite + rainBrakeDay.nonFinite + dryBrakeDay.nonFinite
     const smokeBrakeBoost = smokeBrake.px[0] / Math.max(dryBrake.px[0], 1e-6)
     const rainBrakeBoost = rainBrake.px[0] / Math.max(dryBrake.px[0], 1e-6)
     const rainHeadBoost = lum(rainHead.px) / Math.max(lum(dryHead.px), 1e-6)
     const smokeCrimsonRg = smokeBrake.px[0] / Math.max(smokeBrake.px[1], 1e-6)
     const smokeCrimsonRb = smokeBrake.px[0] / Math.max(smokeBrake.px[2], 1e-6)
     const rainCrimsonRg = rainBrake.px[0] / Math.max(rainBrake.px[1], 1e-6)
+    const chaseSmokeNightR = chaseSmokeNight.px[0]
+    const chaseSmokeNightOverDay = chaseSmokeNight.px[0] / Math.max(chaseSmokeDay.px[0], 1e-6)
+    const dayRainBrakeRatio = rainBrakeDay.px[0] / Math.max(dryBrakeDay.px[0], 1e-6)
 
     // ── Test 4: Temporal convergence, camera motion & instant reset ────────────
     const samplePatch = (data) => {
@@ -662,6 +679,9 @@ try {
         rainBrakeBoost,
         rainCrimsonRg,
         rainHeadBoost,
+        chaseSmokeNightR,
+        chaseSmokeNightOverDay,
+        dayRainBrakeRatio,
       },
       test4: {
         temporalNonFinite,
@@ -716,6 +736,8 @@ try {
     `Test 3d crimson brake glow in kind==3 drift smoke: R=${result.test3.smokeBrakeR.toFixed(3)} (${result.test3.smokeBrakeBoost.toFixed(1)}x vs dry), R/G=${result.test3.smokeCrimsonRg.toFixed(1)}x, R/B=${result.test3.smokeCrimsonRb.toFixed(1)}x`)
   check(result.test3.rainBrakeBoost > 2.0 && result.test3.rainCrimsonRg > 8.0 && result.test3.rainHeadBoost > 2.0,
     `Test 3d rain-curtain lamp scatter boost: brake=${result.test3.rainBrakeBoost.toFixed(1)}x (R/G=${result.test3.rainCrimsonRg.toFixed(1)}x), headlight=${result.test3.rainHeadBoost.toFixed(1)}x`)
+  check(result.test3.chaseSmokeNightR > 0.08 && result.test3.chaseSmokeNightOverDay > 3.0 && result.test3.dayRainBrakeRatio < 1.35,
+    `Test 3d SF chase-cam near-field smoke & daylight gate: chaseNightR=${result.test3.chaseSmokeNightR.toFixed(3)} (${result.test3.chaseSmokeNightOverDay.toFixed(1)}x vs day), dayRainRatio=${result.test3.dayRainBrakeRatio.toFixed(2)}x`)
 
   // Test 4: Temporal convergence, camera motion & reset
   check(result.test4.temporalNonFinite === 0 && result.test4.motionNonFinite === 0 && result.test4.resetNonFinite === 0,
