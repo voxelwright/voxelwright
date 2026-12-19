@@ -11,10 +11,10 @@ export const hash = data => createHash('sha256').update(data instanceof ArrayBuf
 export const scenarios = ['stride', 'stroll', 'reverse', 'wall', 'late', 'fuzz']
 const gaits = ['idle', 'stroll', 'briskWalk', 'walk', 'run', 'sprint']
 
-function* script(scenario, fps, seed) {
+function* script(scenario, fps, seed, own) {
   if (scenario === 'fuzz') return yield* interruptions(fps, seed)
   const walk = 0.32
-  const segments = {
+  const segments = own ? { [scenario]: own } : {
     stride: [[0.5, 0], [1.6, walk], [0.9, 0]],
     stroll: [[0.5, 0], [2.5, 0.2], [0.9, 0]],
     reverse: [[0.5, 0], [1.2, 1], [1.2, 1, Math.PI], [0.9, 0]],
@@ -35,7 +35,9 @@ function pack(name) {
   return asset
 }
 
-export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60, seed = 1405 } = {}, hooks = {}) {
+/** `segments`: the scenario's own keys, as [seconds, strength, yaw], for a turn at another point of the stride.
+ * `slope`, `relief` and `skip`: the road, as `street` has it. */
+export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60, seed = 1405, segments, slope = 0, relief = 0, skip = 0 } = {}, hooks = {}) {
   assert.ok([30, 60, 120].includes(fps) && scenarios.includes(scenario), 'Expected 30/60/120 Hz and a known scenario')
   assert.ok(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff, 'Expected uint32 seed')
   const base = pack(rig)
@@ -52,11 +54,12 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
   cacheSupportSkin(mesh)
   const asset = { ...mesh, staticVertices: new Float32Array(), skinJoints: new Uint16Array(),
     skinWeights: new Uint16Array(), indices: new Uint32Array(), images: [], ao: undefined }
-  let sample, lastContacts
-  const step = street(fps, { wall: scenario === 'wall', wide: scenario === 'fuzz', mesh, asset, override: hooks.override,
+  let sample, lastContacts, treads
+  const plants = [0, 1].map(() => ({ points: new Map(), landed: 0 }))
+  const step = street(fps, { wall: scenario === 'wall', wide: scenario === 'fuzz', slope, relief, skip, mesh, asset, override: hooks.override,
     observe(state) { hooks.draw?.(state); sample = state } })
   let transition = 'start'
-  for (const input of script(scenario, fps, seed)) {
+  for (const input of script(scenario, fps, seed, segments)) {
     const { clip, contacts, soles, speed, facing, rate } = step(input.strength, input.yaw, input.late)
     const { inst, pose, t, origin, p, shoes } = sample
     const name = mesh.clips[clip].name
@@ -75,8 +78,19 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
       transition = (previous ? clips[previous.clip].slot : 'start') + ' -> ' + slot
       transitions[transition] = (transitions[transition] ?? 0) + 1
     }
+    const over = ([x, y, z]) => y - p.footGround(x, z)
     const model = Array.from(inst.model)
     for (let i = 0; i < 3; i++) model[12 + i] += origin[i]
+    // The underside of each shoe, a few dozen points of it as the body first stands.
+    treads ??= shoes.map((vertices) => {
+      const y = vertices.map((v) => skinnedMiddle(mesh, inst.currJoints, [v])[1]), least = Math.min(...y)
+      const under = vertices.filter((v, k) => y[k] < least + 0.2), every = Math.ceil(under.length / 48)
+      return under.filter((v, k) => k % every === 0)
+    })
+    const underside = treads.map((vertices) => vertices.map((v) => {
+      const [x, y, z] = skinnedMiddle(mesh, inst.currJoints, [v])
+      return [0, 1, 2].map((k) => model[k]*x + model[4+k]*y + model[8+k]*z + model[12+k])
+    }))
     const contact = shoes.map((vertices, i) => {
       const center = skinnedMiddle(mesh, inst.currJoints, vertices)
       const tip = skinnedMiddle(mesh, inst.currJoints, [contacts[i].vertex])
@@ -87,14 +101,25 @@ export function replay({ rig = player.name, donor, scenario = 'stride', fps = 60
       if (previous && previous.shoes[i].heightCm < 1.5 && soles[i] < 0.15) {
         const prev = previous.shoes[i]
         const patch = skinnedMiddle(mesh, inst.currJoints, [lastContacts[i].vertex])
-        if (world(1, patch) - 513 < 0.15) {
+        if (over([0, 1, 2].map((k) => world(k, patch))) < 0.15) {
           const dx = world(0, patch) - prev.lowX, dz = world(2, patch) - prev.lowZ
           slideCm = 10 * Math.hypot(dx, dz)
           const vx = p.at[0] - previous.at[0], vz = p.at[2] - previous.at[2]
           if (speed >= 0.5) lateralCm = 10 * (dx*vz - dz*vx) / Math.hypot(vx, vz)
         }
       }
-      return { slideCm, lateralCm, x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
+      // A shoe that turns on its ball sweeps its tip and its heel round one part of the tread that stays where it landed.
+      // So follow the same points of the tread for as long as they touch the road: how far has the best of them strayed
+      // from where it came down? One that skates takes them all along. `landed` counts the times the shoe took new points.
+      const plant = plants[i]
+      for (const [k, spot] of plant.points) if (over(underside[i][k]) >= 0.1) plant.points.delete(k)
+        else spot.far = Math.max(spot.far, 10 * Math.hypot(underside[i][k][0] - spot.x, underside[i][k][2] - spot.z))
+      if (!plant.points.size) {
+        underside[i].forEach((at, k) => { if (over(at) < 0.1) plant.points.set(k, { x: at[0], z: at[2], far: 0 }) })
+        if (plant.points.size) plant.landed++
+      }
+      const strayCm = plant.points.size ? Math.min(...[...plant.points.values()].map((spot) => spot.far)) : null
+      return { slideCm, strayCm, landed: plant.landed, lateralCm, x: world(0, center), z: world(2, center), lowX: world(0, tip), lowZ: world(2, tip), heightCm: soles[i] * 10 }
     })
     lastContacts = contacts
     assert.ok(inst.currJoints.every(Number.isFinite) && model.every(Number.isFinite), 'Invalid pose at ' + t)
