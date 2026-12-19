@@ -140,12 +140,14 @@ fn corners_of(size: [usize; 3]) -> [V; 8] {
 
 /// A car's intact mass properties as its maker tells them: mass (kg), middle of mass (in its grid's cells, as its
 /// feet are), and the moment about each of its own axes through that middle (kg·m²). Any left out (`None`) is what
-/// its cells give.
+/// its cells give. `front` is the share of its weight its front axle carries (#2017): where its middle lies between its
+/// axles, its height and side left as its cells give them. A `com` wins over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MassSpec {
     pub mass: Option<f32>,
     pub com: Option<V>,
     pub moments: Option<V>,
+    pub front: Option<f32>,
 }
 
 /// Fits a weight over a whole body's cells so that, weighed with it, it has `spec`'s mass, middle and moments (as
@@ -253,7 +255,7 @@ mod tests {
     fn a_fitted_weight_gives_the_told_mass_middle_and_moments() {
         let size = [40, 14, 18];
         let cells = shell(size);
-        let spec = MassSpec { mass: Some(1400.0), com: Some([22.0, 4.5, 9.0]), moments: Some([450.0, 2300.0, 2100.0]) };
+        let spec = MassSpec { mass: Some(1400.0), com: Some([22.0, 4.5, 9.0]), moments: Some([450.0, 2300.0, 2100.0]), ..Default::default() };
         let b = fit(&cells, size, [100, 50, 200], spec).unwrap();
         let w = weigh(&cells, size, [100, 50, 200], Some(&b));
         assert!((w.mass - 1400.0).abs() < 1.0, "mass {}", w.mass);

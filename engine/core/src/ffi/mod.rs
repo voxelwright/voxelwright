@@ -385,6 +385,23 @@ pub(super) fn moving(i: &mut Instance) -> &mut crate::bodies::Bodies {
     i.bodies.get_or_insert_with(|| make_bodies(cfg))
 }
 
+/// Runs a call that answers with something else than its records (`EDIT`, `BORN`), and keeps those it writes for the next
+/// delivery. Where it writes none, what was there is left for whoever has yet to read it: a thing just made is given its
+/// motor before its `BORN` is read.
+pub(super) fn keeping<T>(i: &mut Instance, f: impl FnOnce(&mut crate::bodies::Bodies) -> T) -> T {
+    let pending = i.out_pending;
+    let b = moving(i);
+    let before = b.out.len();
+    let answer = f(b);
+    if b.out.len() > before {
+        if !pending {
+            b.out.drain(..before);
+        }
+        i.out_pending = true;
+    }
+    answer
+}
+
 /// Returns the solver for a call whose return value is `b.out.len()`, clearing `b.out` unless a preceding
 /// `bodies_hang_tick` left `EDIT`/`BORN`/`DUST` records waiting to ride out with this response (#334).
 pub(super) fn begin_out(i: &mut Instance) -> &mut crate::bodies::Bodies {

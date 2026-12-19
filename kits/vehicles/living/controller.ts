@@ -85,7 +85,7 @@ export function living(o: LivingOptions): Living {
     o, M, things, waiting, struck,
     riding: null, left: null, leftStill: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
-    tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null,
+    tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null, balanceOld: null,
     cam: undefined as unknown as LivingShared["cam"],
     awaitingDrivePose: false, prevAt: null, velSm: [0, 0, 0], prevFwd: 0,
     prevAtScratch: [0, 0, 0], AXES_3: ["go", "turn", "rise"] as const, GEAR_RATIOS: [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const,
@@ -164,7 +164,7 @@ export function living(o: LivingOptions): Living {
   }
   /** The car whose motor was last told a tuned grip, and by how much (1: as built). */
   const tellGrip = (thing: Thing, k: number) => { if (!o.world && thing.alive) o.send({ motor: { id: thing.id, numbers: numbers({ ...thing.motor, grip: thing.motor.grip * k }) } }) }
-  /** Keeps the tuned grip, way of sliding and way with fences on the car being driven, and gives a car that is left its own back. */
+  /** Keeps the tuned grip, way of sliding, way with fences and balance on the car being driven, and gives a car that is left its own back. */
   const syncGrip = () => {
     const car = ls.riding && (ls.riding.controls ?? 'drive') === 'drive' ? ls.riding : null
     const old = car && tune.slideHold < 0.5 ? car : null
@@ -178,6 +178,12 @@ export function living(o: LivingOptions): Living {
       if (ls.breaksOld?.alive) o.send({ breaks: { id: ls.breaksOld.id, on: true } })
       if (stopped) o.send({ breaks: { id: stopped.id, on: false } })
       ls.breaksOld = stopped
+    }
+    const even = car && tune.weightBalance < 0.5 && car.motor.mass?.front !== undefined ? car : null
+    if (even !== ls.balanceOld && !o.world) {
+      if (ls.balanceOld?.alive) o.send({ weigh: { id: ls.balanceOld.id, mass: ls.balanceOld.motor.mass! } })
+      if (even) { const { front: _, ...mass } = even.motor.mass!; o.send({ weigh: { id: even.id, mass } }) }
+      ls.balanceOld = even
     }
     const k = car ? tune.tireGrip : 1
     if (car === ls.gripTold && k === ls.gripToldK) return

@@ -38,6 +38,8 @@ export interface MassSpec {
   mass?: number
   /** Intact centre of mass in the body's grid cells (omitted keeps cell COM). */
   com?: [number, number, number]
+  /** What share of the weight the front axle carries, told in place of `com`; the springs are made for it. The core holds it to 0.25 to 0.75 (#2017). */
+  front?: number
   /** Intact principal moments of inertia `[ix, iy, iz]` in kg·m² (`<= 0` leaves that axis cell-computed). */
   moments?: [number, number, number]
 }
@@ -250,7 +252,8 @@ export function controlsOf(value: unknown): Controls | null {
         if (real(rawMass.mass) && rawMass.mass > 0) out.mass = rawMass.mass
         if (finite(rawMass.com, 3)) out.com = [rawMass.com[0], rawMass.com[1], rawMass.com[2]]
         if (finite(rawMass.moments, 3)) out.moments = [rawMass.moments[0], rawMass.moments[1], rawMass.moments[2]]
-        return out.mass !== undefined || out.com !== undefined || out.moments !== undefined ? out : undefined
+        if (real(rawMass.front) && rawMass.front > 0 && rawMass.front < 1) out.front = rawMass.front
+        return Object.keys(out).length ? out : undefined
       })()
     : undefined
   const traits = { ...(real(m.sport) ? { sport: m.sport } : {}), ...(real(m.heavy) ? { heavy: m.heavy } : {}), ...(massSpec ? { mass: massSpec } : {}) }
@@ -424,6 +427,8 @@ export interface DriveTune {
   slideHold: number
   /** 1: a car with the speed for it goes through a fence, a pane or a thin wall. 0: it stops there as it did before, kept to compare with (#2017). */
   breakThrough: number
+  /** 1: a car whose maker says where its weight is carries it there. 0: it is where its cells are, as before, kept to compare with (#2017). */
+  weightBalance: number
   /** Exponent on the steering input's size. */
   steerCurve: number
   /** Multiplies how fast the chase eye follows the car's heading. */
@@ -448,6 +453,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   driftBias: 0,
   slideHold: 1,
   breakThrough: 1,
+  weightBalance: 1,
   steerCurve: 1,
   chaseSpring: 1,
   chaseFov: 0,
