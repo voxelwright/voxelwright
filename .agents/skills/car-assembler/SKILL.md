@@ -21,7 +21,7 @@ Measured on knz-omarchy, December 8, 2026 (`pip list` in the venv the acceptance
 | Pillow | 13.0.0 | reading views and GLB textures, writing pictures |
 | xatlas | 0.0.11 | `reduce_fast.py` (UV atlas) |
 | Node (the one running `run.mjs`) with `meshoptimizer` 1.3.0 and `mikktspace` 1.1.1 from `engine/node_modules` | Node 26.12 here | `reduce_dec.mjs`, `reduce_mikk.mjs`, called by `reduce_fast.py` as `VW_NODE` (settings in [mesh-reduction](../mesh-reduction/SKILL.md)) |
-| Blender | 4.2.23 LTS | `pack.py` (glTF export), `render5.py` (Cycles renders), and `reduce.py` (decimate, unwrap, bake) only with `--reduce blender` |
+| Blender | 4.2.23 LTS | `pack.py` (glTF export), `render5.py` (Cycles renders), `rear_hardware.py` (opt-in `--rear-hardware`), and `reduce.py` (decimate, unwrap, bake) only with `--reduce blender` |
 
 The pins are in `engine/sf/assemble/requirements.txt` (the npm pins are in `engine/package.json`; `npm --prefix engine ci` installs them). open3d pulls in dash, plotly, Flask, nbformat and others; the
 stages use none of them.
@@ -44,8 +44,8 @@ uses `blender` on the PATH, or `--blender` or `VW_BLENDER`. Blender runs its own
   to `--length-mm`. `-I` drops the program's folder from `sys.path`, so every stage puts its own folder back to import
   its siblings (`glbio`, `open_parts`, `report`, `glbx`, `glbw`, `wheelview`, `meshside`, `glbslice`, `cutlamps`). `-B`
   keeps `__pycache__` out of the checkout: `-I` ignores `PYTHONDONTWRITEBYTECODE`.
-- Blender stages: `nice <blender> -b -P <program> -- <args>`.
-- Node stages (`fairdark` #976, `core` & `coregate` #1213): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules (`engine/sf/source-fair.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`) and the built Wasm core (`engine/core/src/bake.rs`) instead of porting them to Python. `core` emits `<out>/car-core.json` (10 cm `Body.cells`, zero 2.5 cm fine voxel skin) directly from `car.glb` + `car.json`, and `coregate` writes `<out>/gates/coregate.json` (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`), which `gate_uncut.py --coregate` folds into `<out>/gate.json` as the `coarse_core` row.
+- Blender stages: `nice <blender> -b -t 4 --python-exit-code 1 -P <program> -- <args>`.
+- Node stages (`fairdark` #976, `hardware` #1970, `core` & `coregate` #1213): `nice <the runner's own node> <program> <args>`, so they import the engine's own modules (`engine/sf/source-fair.mjs`, `engine/sf/coarse-core.mjs`, `engine/sf/core-gate.mjs`) and the built Wasm core (`engine/core/src/bake.rs`) instead of porting them to Python, or wrap optional Blender stages (`hardware.mjs` passes through unchanged without `--rear-hardware` and exports `VW_BLENDER` when enabled). `core` emits `<out>/car-core.json` (10 cm `Body.cells`, zero 2.5 cm fine voxel skin) directly from `car.glb` + `car.json`, and `coregate` writes `<out>/gates/coregate.json` (`no_fine_skin`, `single_component`, `wheels_in_arches`, `mesh_agreement`), which `gate_uncut.py --coregate` folds into `<out>/gate.json` as the `coarse_core` row.
 - Uncut reduction defaults to `fast` (panel UVs and tiles) with a global `xatlas` option. Two-mesh reduction has the older `blender` option.
   The runner exports its own Node as `VW_NODE` for Python stages.
 - A stage needs current outputs, a matching command key and current inputs, program and `uses` modules. `<out>/work/args.json` records the command for inspection.

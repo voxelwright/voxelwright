@@ -146,7 +146,7 @@ export function resolveNode(base, vals, tools) {
   const groups = (node.optional ?? []).filter((g) => vals[g.when])
   const args = [...node.args, ...groups.flatMap((g) => g.args)].map(fill)
   const program = join(HERE, node.program)
-  const cmd = node.tool === 'blender' ? [tools.blender, '-b', '-P', program, '--', ...args]
+  const cmd = node.tool === 'blender' ? [tools.blender, '-b', '-t', '4', '--python-exit-code', '1', '-P', program, '--', ...args]
     : node.tool === 'node' ? [process.execPath, program, ...args] : [tools.python, '-I', '-B', program, ...args]
   return {
     name: node.name, cmd, program,
@@ -218,6 +218,7 @@ const OPTIONS = {
   'ref-views': { type: 'string', description: 'optional, uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node and bespoke wheelpack generator' },
   badge: { type: 'string', description: "optional, uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (else VW_BADGE; empty: no brand, the car passes through the badge node)" },
   'badge-place': { type: 'string', description: 'optional, uncut: a JSON file of badge placement overrides ({front|rear: {y_mm, z_mm, size_mm} or false})' },
+  'rear-hardware': { type: 'boolean', description: 'optional, uncut: run the headless Blender view-driven rear hardware stage (exhaust tips + flame anchors, matte diffuser valance/fins, detached rear wing)' },
   'wheel-id': { type: 'string', description: 'optional: strictly in-game wheel asset ID for the generated WHL1 wheel pack (defaults to a safe slug from --out)' },
   reduce: { type: 'string', description: 'fast (default), xatlas (uncut) or blender (twomesh)' },
   from: { type: 'string', description: 'start at this node' },
@@ -381,6 +382,10 @@ async function main() {
     if (!existsSync(p)) throw new Error(`--badge-place ${p} does not exist`)
     vals.badgePlace = p
   }
+  if (o['rear-hardware']) {
+    if (route !== 'uncut') throw new Error('--rear-hardware is for the uncut route')
+    vals.rearHardware = true
+  }
   const tools = {
     python: o.python ?? process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python'),
     blender: o.blender ?? process.env.VW_BLENDER ?? 'blender',
@@ -401,7 +406,7 @@ async function main() {
   const timesPath = join(out, 'times.json')
   const times = existsSync(timesPath) ? JSON.parse(readFileSync(timesPath, 'utf8')) : {}
   // BLAS otherwise launches one thread per logical CPU for each tiny dot product.
-  const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath, OPENBLAS_NUM_THREADS: '1', MKL_NUM_THREADS: '1' }
+  const env = { ...process.env, CAR_MM: String(lengthMm), VW_NODE: process.execPath, VW_BLENDER: tools.blender, OPENBLAS_NUM_THREADS: '1', MKL_NUM_THREADS: '1' }
   const t0 = Date.now()
   const tasks = nodes.flatMap((node, i) => {
     if (i < from || i > to || (only && !only.has(node.name)) || (node.name === 'render' && vals.game)) return []

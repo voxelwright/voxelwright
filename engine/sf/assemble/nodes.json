@@ -22,7 +22,8 @@
     "refViews": "uncut: the plain reference views (rear.png and left.png are read): turns on the lampshape node, the bespoke wheelpack generator, and the gate's tail-lamp shape row",
     "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (VW_BADGE when not given): the badge node builds it as a small bevelled chrome part on the nose and the tail, and the badge gate expects it",
     "rearBadge": "uncut: a distinct tailgate emblem when the make has one",
-    "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search"
+    "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search",
+    "rearHardware": "uncut (opt-in, default-off): run the headless Blender view-driven rear hardware stage (layout-driven chrome exhaust tips + exact flame anchors, curved matte diffuser valance/fins when detected; EV strict no-op)"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -175,6 +176,15 @@
         { "when": "badgePlace", "args": ["--place", "{badgePlace}"], "inputs": ["{badgePlace}"] }]
     },
     {
+      "name": "hardware", "routes": ["uncut"], "tool": "node", "program": "hardware.mjs", "budgetS": 25,
+      "uses": ["rear_hardware.py", "glbw.py"],
+      "when": "keyViews",
+      "args": ["{work}/car-badged.glb", "{work}/wells/car.json", "{keyMeshViews}", "{keyViews}", "{work}/car-hardware.glb", "{work}/rear-hardware.json"],
+      "inputs": ["{work}/car-badged.glb", "{work}/wells/car.json", "{keyMeshViews}/rear.png", "{keyViews}/rear.png"],
+      "outputs": ["{work}/car-hardware.glb", "{work}/rear-hardware.json"],
+      "optional": [{ "when": "rearHardware", "args": ["--enable"] }]
+    },
+    {
       "name": "paintcheck", "routes": ["twomesh"], "tool": "python", "program": "paint_check.py",
       "args": ["{work}/car-normal.json", "{work}/car-normal.glb", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.glb"],
@@ -187,7 +197,7 @@
       "args": ["{work}/car-normal.json", "{work}/car-normal.npy", "{out}/car.glb"],
       "inputs": ["{work}/car-normal.json", "{work}/car-normal.npy"],
       "outputs": ["{out}/car.glb"],
-      "optional": [{ "when": "keyViews", "args": ["{work}/car-badged.glb"], "inputs": ["{work}/car-badged.glb"] }]
+      "optional": [{ "when": "keyViews", "args": ["{work}/car-hardware.glb"], "inputs": ["{work}/car-hardware.glb"] }]
     },
     {
       "name": "reflection", "tool": "python", "program": "zebra.py", "uses": ["glbx.py", "frames.py", "frames.mjs", "png16.py", "../oracle-diff.mjs"],
@@ -257,7 +267,8 @@
       "name": "manifest", "routes": ["uncut"], "tool": "python", "program": "manifest.py",
       "args": ["{work}", "{out}", "{work}/stages.json", "uncut"],
       "inputs": ["{work}/reduce.json", "{work}/wheels.json", "{work}/stages.json"],
-      "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] }],
+      "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] },
+        { "when": "keyViews", "args": ["hardware={work}/rear-hardware.json"], "inputs": ["{work}/rear-hardware.json"] }],
       "outputs": ["{out}/car.json"]
     },
     {
