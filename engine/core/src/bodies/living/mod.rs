@@ -20,6 +20,8 @@ pub use flyer::FlyerState;
 pub(in crate::bodies) use surface::ray;
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
+#[cfg(feature = "test-ffi")]
+pub(crate) use vehicle::{WHEELS_WORDS, WheelPeaks};
 pub(crate) use vehicle::{crush_cells, impact_severity};
 pub use walker::{WalkerState, WallClingerState};
 
@@ -1205,6 +1207,7 @@ impl Bodies {
         (live.go, live.turn, live.rise) = (clean(go), clean(turn), clean(rise));
         if let Some(v) = live.vehicle_mut() {
             v.boost_ask = false;
+            v.taken();
         }
         live.heard = 0.0;
         if roll && live.upright > 0.0 {
@@ -1239,6 +1242,7 @@ impl Bodies {
                 return false;
             };
             veh.pilot = Some(Box::new(p));
+            veh.driven = false;
         }
         b.rouse();
         true
@@ -1956,10 +1960,22 @@ impl Bodies {
     /// Tells how each awake living thing is doing (`LIVE` stream).
     pub(in crate::bodies) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
+        let mut wheels: Vec<u32> = Vec::new();
         for b in &mut self.list {
             let Some(live) = &mut b.live else { continue };
             if b.asleep {
+                // What its wheels did before it slept is no news once it wakes.
+                if let Archetype::Vehicle(veh) = &mut live.archetype {
+                    veh.untold = false;
+                }
                 continue;
+            }
+            // Not between steps: an answer that moved nothing would say that a wheel which slides does not.
+            if let Archetype::Vehicle(veh) = &mut live.archetype
+                && veh.tells()
+                && veh.untold
+            {
+                wheels.extend(veh.tell_wheels(b.id, &live.feet, live.on));
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
             let touches = b.touched;
@@ -2002,6 +2018,9 @@ impl Bodies {
         }
         if !words.is_empty() {
             self.record(LIVE, &words);
+        }
+        if !wheels.is_empty() {
+            self.record(WHEELS, &wheels);
         }
     }
 

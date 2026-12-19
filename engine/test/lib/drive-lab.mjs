@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { curveSteer, DEFAULT_DRIVE_TUNE, driftRise, numbers } from '../../page/living/types.ts'
 import { tellMass, tellMotor, withCurb } from '../../page/living/motor.ts'
+import { createWheels, readWheels } from '../../page/living/tyres.ts'
 import { unrun } from '../../page/runs.ts'
 import { createToldScratch, readInto } from '../../page/told.ts'
 
@@ -42,6 +43,8 @@ export const wrapAngle = (a) => {
   return d
 }
 
+/** Where a damage record keeps its lost wheels (core `LIVING_DAMAGE_DETACHED_WHEELS`). */
+const LOST_WHEELS = 2
 /** Names of what `living_spec_get` reads back, in its order (core `Bodies::vehicle_spec`). */
 export const SPEC = ['mass', 'comX', 'comY', 'comZ', 'rollMoment', 'yawMoment', 'pitchMoment', 'sport', 'heavy', 'grip', 'power', 'top', 'steer', 'tough', 'front', 'feet', 'drives', 'go', 'turn', 'rise']
 
@@ -76,6 +79,7 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
       const s = state.get(l.id)
       if (s) Object.assign(s, { speed: l.speed, boosting: l.boosting, feet: l.feet, touches: l.touches, steerRad: l.frame[0], wear: l.wear, wrecked: l.wrecked, detachedWheels: l.detachedWheels })
     }
+    for (const w of told.wheels) { const s = state.get(w.id); if (s) readWheels(w.words, s.wheels ??= createWheels()) }
     for (const id of told.broke) broken.add(id)
     return told
   }
@@ -96,7 +100,7 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
     core.living_drive(id, go, turn, rise, 0, 0)
     if (boost) core.living_drive_aux(id, 1, NaN, NaN)
   }
-  const advance = () => ingest(core.bodies_advance(DT))
+  const advance = (dt = DT) => ingest(core.bodies_advance(dt))
   const step = (id, go, turn = 0, rise = 0, boost = false) => { drive(id, go, turn, rise, boost); advance(); return state.get(id) }
   const settle = (id, secs = 1) => { for (let i = 0; i < Math.round(secs / DT); i++) step(id, 0); return state.get(id) }
   /** What the core holds of a car (`SPEC`), read back from it. */
@@ -106,7 +110,19 @@ export function createLab(module, boxes, { rain = 0 } = {}) {
     const floats = new Float32Array(core.memory.buffer, core.living_spec_ptr(), count)
     return Object.fromEntries(SPEC.map((name, i) => [name, floats[i]]))
   }
-  return { core, spawn, drive, advance, step, settle, spec, get: (id) => state.get(id), isBroken: (id) => broken.has(id) }
+  /** Knocks wheel `i` off, as a crash does. */
+  const loseWheel = (id, i) => {
+    const count = core.living_damage_get(id), words = [...new Int32Array(core.memory.buffer, core.living_damage_ptr(), count)]
+    words[LOST_WHEELS] |= 1 << i
+    writeInts(words)
+    if (!core.living_damage_set(id, count)) throw new Error(`living_damage_set failed for wheel ${i}`)
+  }
+  /** Has the core drive it along a line of `[x, z]` points at `speed` cells a second, or with no line lets it go. */
+  const pilot = (id, line, speed = -1) => {
+    writeInts([...new Int32Array(Float32Array.from(line.flat()).buffer)])
+    if (!core.living_pilot(id, line.length * 2, 0, speed)) throw new Error('living_pilot failed')
+  }
+  return { core, spawn, drive, advance, step, settle, spec, loseWheel, pilot, get: (id) => state.get(id), isBroken: (id) => broken.has(id) }
 }
 
 /** The signed angle (degrees) from where a car points to where it goes: 0 rolling straight, up to 180. Under 1 m/s, 0. */
@@ -137,7 +153,7 @@ export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
   const entry = s.speed * KMH, start = [...s.pos], spec = lab.core.living_spec_get ? lab.spec(id) : null, ask = typeof script === 'function' ? script : scripted(script)
   const total = frames ?? (typeof script === 'function' ? 0 : script.reduce((n, [f]) => n + f, 0))
   if (!total) throw new Error('a script that is a function needs `frames`')
-  const held = { go: approach > 0 ? 1 : 0, turn: 0, rise: 0 }, rate = DEVICES[device], rows = []
+  const held = { go: approach > 0 ? 1 : 0, turn: 0, rise: 0 }, rate = DEVICES[device], rows = [], wheels = []
   if (!rate) throw new Error(`no device ${device}`)
   for (let i = 0; i < total; i++) {
     const want = ask(i, s)
@@ -146,8 +162,9 @@ export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
     s = lab.step(id, held.go, turn, rise, want.boost)
     if (lab.isBroken(id)) break
     rows.push({ go: held.go, turn, rise, x: s.pos[0], y: s.pos[1], z: s.pos[2], kmh: Math.hypot(s.vel[0], s.vel[2]) * KMH, ahead: s.speed * KMH, slip: sideslip(s), yaw: s.yawRate * DEG, steer: s.steerRad * DEG, feet: s.feet, touches: s.touches, up: rotate(s.rot, [0, 1, 0])[1] })
+    if (s.wheels) wheels.push(structuredClone(s.wheels))
   }
-  return { car: car.id, entry, start, rows, broken: lab.isBroken(id), spec }
+  return { car: car.id, entry, start, rows, wheels, broken: lab.isBroken(id), spec }
 }
 const scripted = (script) => {
   const ends = []

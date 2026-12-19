@@ -432,6 +432,8 @@ export interface DriveTune {
   chaseHeight: number
   /** Degrees added to the chase eye's base pitch. */
   chasePitch: number
+  /** 1: tyre sound, smoke, marks, rumble, revs and the drawn wheels go by what each wheel does (tyres.ts). 0: by the old guess from the car's motion and the keys, kept to compare with (#2017). */
+  tyreCues: number
 }
 export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   tireGrip: 1,
@@ -442,6 +444,7 @@ export const DEFAULT_DRIVE_TUNE: Readonly<DriveTune> = {
   chaseDistance: 1,
   chaseHeight: 0,
   chasePitch: 0,
+  tyreCues: 1,
 }
 
 /** The steering input shaped by the tuner's curve: `sign(turn) * |turn|^curve`. */
@@ -587,7 +590,7 @@ export interface Living {
   /** Live wheel-animation inputs while driving a wheeled vehicle, or null (wheels.ts). */
   /** How a car is driven by touch (drive-touch.ts): its scheme, its settings and the Controls sheet. */
   readonly touch: DriveTouch
-  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number } | null
+  readonly wheelDrive: { id: number; steer: number; throttle: number; brake: number; handbrake: boolean; fwdSpeed: number; latSpeed: number; slip: number; drifting: boolean; burnout: number; pinned: boolean; decel: number; /** Each wheel's own rim speed (cells a second), where the core has told it. */ rims?: ArrayLike<number> } | null
   /** Appends the active driven vehicle's dynamic lights (headlights, taillights, brake, reverse, boost) for unified scene lighting. */
   lights(sink: LocalLightSink): void
   /** Appends live shared/local vehicles carrying an HSK1 `husk` reference for `id` into `out` (deduplicated by body key, #1151). */

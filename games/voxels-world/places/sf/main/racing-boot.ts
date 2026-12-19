@@ -114,6 +114,7 @@ export async function initRacingBoot(deps: RacingBootDeps): Promise<RacingBootHa
         chaseDistance: (v) => { alive.tune.chaseDistance = v },
         chaseHeight: (v) => { alive.tune.chaseHeight = v },
         chasePitch: (v) => { alive.tune.chasePitch = v },
+        tyreCues: (v) => { alive.tune.tyreCues = v },
         // (The player's Motion blur strength at 0, off, wins over the knob.)
         motionBlur: (v) => march.setMotionBlur(pacing.motionBlur > 0 ? v : 0),
         neonIntensity: (v) => { march.neonGain = v },

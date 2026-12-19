@@ -14,6 +14,7 @@ import { filterCarvedSurface } from "../../../engine/page/wheel-carve.ts"
 import { CUT_CAPSULE, CUT_NONE, CUT_PLANE, CUT_SPHERE, clipFineSkin, keepExteriorPanelShell, panelCoarseBox, stripAllGlass, stripPanelsFromSkin } from "../../../engine/page/skin-clip.ts"
 import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONTS, cachedOutsideAir, controlsOf, kindsOf, turned, type Fine, type Living, type Thing } from "../../../engine/page/living/types.ts"
+import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
@@ -622,6 +623,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           ls.mount(null)
           ls.tellWrecked(thing)
         }
+      }
+      if (ls.riding) {
+        const id = ls.riding.id
+        let spoke = false
+        for (const w of told.wheels ?? []) if (w.id === id) { hearTyres(ls.tyres, w.words); spoke = true }
+        if (!spoke && answer.step && !told.live.some((l) => l.id === id)) restTyres(ls.tyres)
       }
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)

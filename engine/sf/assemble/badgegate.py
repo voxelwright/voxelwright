@@ -211,7 +211,7 @@ def edit_badge(src, dst, fn):
 
 def selftest():
     """The box car through the badge stage: a car with no brand passes through byte for byte and passes the gate, a brand without a badge
-    fails, the stage's badges pass every row (twice the same bytes), and a picture on a flat backdrop is keyed and stamped while a busy one stops
+    fails, the stage's badges pass every row (twice the same bytes), emblems with sharp points pass at sizes where they once broke, and a picture on a flat backdrop is keyed and stamped while a busy one stops
     the stage. So does an end with no mount (unless --place turned it off). A long thin picture is loaded without its length squared in
     memory, a hollow ring passes every row, and a rim with no outline to walk is a failed row, not a crash. Faults made from the stage's output each fail their row: a repaintable badge, one sunk into the body, one lifted off it, one off
     the centreline, one tilted to face the sky (view: frontal), and one with a bite out of its rim (view: rim)."""
@@ -255,6 +255,13 @@ def selftest():
         # Measuring only the larger one also miscentres the close-up of the rim.
         split, _ = stage('split', '--badge', 'marconi')
         verdict(split, True, 'separate strokes of one Marconi emblem', True, arg='marconi')
+        # Sharp points, at sizes real cars asked for. With the face's normals
+        # taken from the nearest edge, each point's rim read the lean of its
+        # other side and these failed the view row with runs of 4.0 to 4.5 mm.
+        for brand, mm in (('hoshi', 129.7), ('hoshi', 112.0), ('valor', 122.0)):
+            with open(f'{d}/size.json', 'w') as f: json.dump({e: {'y_mm': 770.0, 'size_mm': mm, 'pitch_deg': 0.0} for e in ('front', 'rear')}, f)
+            o, _ = stage(f'{brand}-{mm}', '--badge', brand, '--place', f'{d}/size.json')
+            verdict(o, True, f'the sharp points of {brand} at {mm} mm', True, arg=brand)
         stag = os.path.join(BD.ICONS, 'jager-rear.webp')
         with open(f'{d}/defaults.json', 'w') as f: json.dump({'rear': None}, f)
         pair, _ = stage('pair', '--badge', 'jager', '--rear-badge', stag, '--place', f'{d}/defaults.json')

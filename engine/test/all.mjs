@@ -289,6 +289,7 @@ let checks = [
   ['riding', 'node', ['../kits/test/riding.mjs'], false],
   ['fleet-handling', 'node', ['test/fleet-handling.mjs'], false],
   ['drive-lab', 'node', ['test/drive-lab.mjs'], false],
+  ['drive-feedback', 'node', ['../kits/test/drive-feedback.mjs'], false],
   ['turns', 'node', ['test/turns.mjs'], false],
   ['hands', 'node', ['test/hands.mjs'], true],
   ['hold', 'node', ['test/hold.mjs'], true],

@@ -250,6 +250,12 @@ console.log('7. core-reported wheel steering angle')
   const freed = (renderer.state.get(889)?.wheels ?? []).filter((_, i) => making.motor.feet[i].steers).map((w) => w.roll)
   check(freed.length === 2 && freed.every((r) => r > 0), `front wheels roll once the core ends its burnout (${freed.map((r) => r.toFixed(3)).join(', ')})`)
 
+  // Told each wheel's own speed (#2017), it is drawn at that and nothing is guessed: one locked, one spinning, two rolling.
+  renderer.clear()
+  renderer.step(1 / 60, [{ ...wv, id: 891, fwdSpeed: 200, throttle: 1, slip: 1, burnout: 0.9, pinned: true, steerRad: 0, rims: [60, 60, 0, 120] }], () => road * M)
+  const rims = (renderer.state.get(891)?.wheels ?? []).map((w) => w.roll)
+  check(rims.length === 4 && rims[2] === 0 && rims[0] > 0 && Math.abs(rims[3] / rims[0] - 2) < 1e-3, `each wheel is drawn at its own rim's speed (${rims.map((r) => r.toFixed(3)).join(', ')})`)
+
   // Living.ts burnout smoke and skidmarks: while the core pins the fronts (W + Space at a standstill) only the rear
   // wheels smoke and mark; as a released burnout's charge fades (W alone) the still front wheels stay clean too.
   const fxWith = async (held, speed = 0, burnout = 0.9, rate = 1) => {

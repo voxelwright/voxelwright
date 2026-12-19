@@ -56,9 +56,55 @@ pub struct WheelDyn {
     /// Fraction of drive torque trimmed by Traction Control (`0..1`) on this wheel.
     pub tc_cut: f32,
     /// Whether this wheel was grounded on the previous step (used for clean touchdown spin sync).
-    was_grounded: bool,
+    pub(crate) was_grounded: bool,
     /// Post-solve contact patch forward velocity from the previous grounded step (tracks external kicks/impacts).
     last_vx: f32,
+    /// What it carried in the last step over what it carries standing still (`0` off the ground, `4` at most).
+    pub(crate) load: f32,
+    /// The most of each since the page was last told.
+    pub(crate) peak: WheelPeaks,
+}
+
+/// The most a wheel did since the page was last told (#2017).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct WheelPeaks {
+    /// Slip ratio and slip angle (radians), the largest of either sign.
+    pub ratio: f32,
+    pub angle: f32,
+    /// Combined slip over the slip it grips best at: past `1` the tyre lets go.
+    pub over: f32,
+    /// How fast the tyre slid over the road, and how fast the wheel met the ground when it last landed (cells/s).
+    pub slide: f32,
+    pub land: f32,
+    /// The share of its torque traction control took.
+    pub cut: f32,
+}
+
+/// Words of one wheel in a `WHEELS` record, and of a whole car (#2017).
+pub(crate) const WHEEL_WORDS: usize = 3;
+pub(crate) const WHEELS_WORDS: usize = 2 + 4 * WHEEL_WORDS;
+
+/// How fast the road climbs (cells/s) under a wheel that comes down on it at `at` going `v`, by the ground 24 cells on.
+/// How hard a wheel lands is how fast it and the road meet: a car that comes down a hill as steep as it falls lands
+/// softly, and the fall alone called it hard (#2017). One look for each wheel that lands.
+fn road_climb(ground: &mut Ground, o: Origin, at: V, v: V) -> f32 {
+    const AHEAD: f32 = 24.0;
+    let speed = v[0].hypot(v[2]);
+    if speed < 20.0 {
+        return 0.0;
+    }
+    let from = add(at, [v[0] / speed * AHEAD, AHEAD * 0.5, v[2] / speed * AHEAD]);
+    super::surface::ray(ground, o, from, [0.0, -1.0, 0.0], AHEAD).map_or(0.0, |far| (AHEAD * 0.5 - far) / AHEAD * speed)
+}
+
+/// `v` in steps of `1 / per`, held to a byte.
+fn byte(v: f32, per: f32) -> u32 {
+    (v * per).round().clamp(0.0, 255.0) as u32
+}
+
+/// `v` with its sign, in steps of `1 / per`, held to a byte.
+fn signed_byte(v: f32, per: f32) -> u32 {
+    (v * per).round().clamp(-127.0, 127.0) as i32 as u32 & 0xff
 }
 
 impl WheelDyn {
@@ -75,7 +121,44 @@ impl WheelDyn {
             tc_cut: 0.0,
             was_grounded: false,
             last_vx: 0.0,
+            load: 0.0,
+            peak: WheelPeaks { ratio: 0.0, angle: 0.0, over: 0.0, slide: 0.0, land: 0.0, cut: 0.0 },
         }
+    }
+
+    /// Keeps the most of a grounded step for the next report. `slide` is how fast the tyre slid over the road.
+    #[inline]
+    fn note(&mut self, slide: f32) {
+        let p = &mut self.peak;
+        if self.slip_ratio.abs() > p.ratio.abs() {
+            p.ratio = self.slip_ratio;
+        }
+        if self.slip_angle.abs() > p.angle.abs() {
+            p.angle = self.slip_angle;
+        }
+        p.over = p.over.max(self.slip_ratio.abs() / PEAK_SLIP_RATIO);
+        p.slide = p.slide.max(slide);
+        p.cut = p.cut.max(self.tc_cut);
+    }
+
+    /// The wheel as the page is told it, and its peaks begun again. Three words, low byte first: slip ratio and slip
+    /// angle (signed, of 63 and 80), load (of 63), flags (1 on the ground, 2 ABS, 4 traction control, 8 gone) | the rim's speed
+    /// (16 bits signed, of 16), slide and landing (cells/s) | slip over the best (of 32), how far `foot`'s spring is
+    /// pressed of its reach (of 255), traction control's cut (of 255), the surface.
+    fn told(&mut self, foot: &super::Foot, gone: bool) -> [u32; WHEEL_WORDS] {
+        let p = std::mem::take(&mut self.peak);
+        let down = self.was_grounded;
+        let flags = down as u32 | (self.abs_active as u32) << 1 | ((p.cut > 0.05) as u32) << 2 | (gone as u32) << 3;
+        let load = if down { self.load } else { 0.0 };
+        let rim = (self.omega * self.radius * 16.0).round().clamp(-32767.0, 32767.0) as i32 as u32 & 0xffff;
+        [
+            signed_byte(p.ratio, 63.0) | signed_byte(p.angle, 80.0) << 8 | byte(load, 63.0) << 16 | flags << 24,
+            rim | byte(p.slide, 1.0) << 16 | byte(p.land, 1.0) << 24,
+            byte(p.over, 32.0)
+                | byte(foot.pressed / foot.reach.max(1e-3), 255.0) << 8
+                | byte(p.cut, 255.0) << 16
+                | (foot.surf_class as u32) << 24,
+        ]
     }
 
     #[inline]
@@ -93,6 +176,8 @@ impl WheelDyn {
         self.tc_cut = 0.0;
         self.was_grounded = false;
         self.last_vx = 0.0;
+        self.load = 0.0;
+        self.peak = WheelPeaks::default();
     }
 }
 
@@ -119,6 +204,9 @@ pub struct VehicleState {
     pub drivetrain: DrivetrainKind,
     /// Per-wheel Rung-2 rotational dynamics & slip telemetry (indexed by foot index `0..MAX_FEET`).
     pub wheels: [WheelDyn; MAX_FEET],
+    /// Someone has given it an order since a pilot last had it, and its wheels moved since they were last told (#2017).
+    pub(crate) driven: bool,
+    pub(crate) untold: bool,
     /// Anti-lock braking system enabled (default `true`; modulates brake torque near peak slip ratio).
     pub abs_enabled: bool,
     /// Traction control enabled (default `true`; trims excessive drive wheelspin above peak slip).
@@ -219,6 +307,8 @@ impl VehicleState {
             wheelbase,
             drivetrain,
             wheels,
+            driven: false,
+            untold: false,
             abs_enabled: true,
             tc_enabled: true,
             lsd_lock_override: None,
@@ -306,6 +396,35 @@ impl VehicleState {
         self.drift = 0.0;
         self.road_grade = 0.0;
         self.road_cross = 0.0;
+    }
+
+    /// Someone took the wheel: from here it says what its tyres do, and nothing of what they did before. An order to a
+    /// car that its pilot still steers takes nothing.
+    pub(super) fn taken(&mut self) {
+        if !self.driven && self.pilot.is_none() {
+            self.driven = true;
+            self.untold = false;
+            self.wheels.iter_mut().for_each(|w| w.peak = WheelPeaks::default());
+        }
+    }
+
+    /// Whether it says what its tyres do. Traffic follows its pilot along a line, and nobody hears its tyres.
+    #[inline]
+    pub(super) fn tells(&self) -> bool {
+        self.driven && self.pilot.is_none()
+    }
+
+    /// What the car `id` tells of its first four wheels since it last told (`WHEELS`, #2017): its id, how many of them it
+    /// has and how many of all its wheels are `on` the ground (from bit 8), and `WheelDyn::told` of each.
+    pub(super) fn tell_wheels(&mut self, id: u32, feet: &[super::Foot], on: u32) -> [u32; WHEELS_WORDS] {
+        self.untold = false;
+        let mut words = [0u32; WHEELS_WORDS];
+        (words[0], words[1]) = (id, feet.len().min(4) as u32 | on << 8);
+        for (i, foot) in feet.iter().enumerate().take(4) {
+            let gone = self.wheel_detached(i);
+            words[2 + i * WHEEL_WORDS..][..WHEEL_WORDS].copy_from_slice(&self.wheels[i].told(foot, gone));
+        }
+        words
     }
 
     #[inline]
@@ -879,6 +998,8 @@ pub(super) fn step_vehicle(
 ) {
     fly_pilot(live, veh, b, o, h);
     live.heard += h;
+    let tells = veh.tells();
+    veh.untold = tells;
     let told = live.heard < HOLD;
     if !told {
         veh.wetness = 0.0;
@@ -1340,6 +1461,10 @@ pub(super) fn step_vehicle(
         let damp = 2.0 * DAMP * (spring * mass / n).sqrt();
         let rising = foot.rise + relief_speed;
         let v_up = dot(b.speed_at(r), [0.0, 1.0, 0.0]) - rising;
+        if tells && !wd.was_grounded {
+            let v = b.speed_at(r);
+            wd.peak.land = wd.peak.land.max(road_climb(ground, o, add(start, scale(down, far)), v) - v[1]);
+        }
         let more = (foot.pressed - SAG * foot.reach).max(0.0);
         let stop = spring * more * more / (STOP * foot.reach);
         let press = (spring * foot.pressed + stop - damp * v_up).clamp(0.0, weight * 4.0 / n);
@@ -1743,7 +1868,7 @@ pub(super) fn step_vehicle(
         let dv_drive_flat = (total_drive_flat + jet) * b.inv_mass;
         let eng_max = ENGINE_BRAKE * (1.0 - 0.38 * heavy);
         // Peak lateral slip angle:
-        // - Rear tyres peak at textbook road-tyre `PEAK_SLIP_ANGLE` (0.175 rad / ~10 deg) for progressive drift breakaway.
+        // - Rear tyres peak at textbook road-tyre `PEAK_SLIP_ANGLE` (0.115 rad / ~6.6 deg) for progressive drift breakaway.
         // - Front steered tyres tolerate slightly higher turn-in angles (0.24..0.30 rad) so digital full-lock steering
         //   stays crisp instead of washing out into immediate understeer.
         // - Rounded-profile two-wheeler tyres (`upright > 0`) peak broadly around 0.32 rad (~18 deg).
@@ -1964,6 +2089,9 @@ pub(super) fn step_vehicle(
             let sy_n = slip_angle / alpha_peak;
             let sigma = (sx_n * sx_n + sy_n * sy_n).sqrt();
             let env = brush_tyre_envelope(sigma, w.slide_ratio);
+            if tells {
+                wd.peak.over = wd.peak.over.max(sigma);
+            }
             // Above peak slip (`sigma > 1`), 4-wheel vehicle tyres drop progressively toward `w.slide_ratio`
             // for realistic drift breakaway and locked-wheel braking. Upright single-track two-wheelers
             // (`upright > 0`) keep flat toroidal-tyre grip across full-lock lean angles so narrow front-heavy
@@ -2122,6 +2250,10 @@ pub(super) fn step_vehicle(
                 .max(if active { MIN_ACTIVE_LONG_DENOM } else { MIN_PASSIVE_LONG_DENOM });
             wd.slip_ratio = ((v_w_new - v_x_new) / v_denom_x).clamp(-2.0, 2.0);
             wd.slip_angle = (-v_y_new).atan2(v_x_new.abs().max(MIN_LAT_DENOM));
+            wd.load = w.press * n / weight;
+            if tells {
+                wd.note((v_w_new - v_x_new).hypot(v_y_new));
+            }
             foot.spun += omega_new * w.radius * h;
         }
 
