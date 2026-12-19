@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { createAnimInstance, RAGDOLL_OUT_SECONDS, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES } from '../characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES, roomToStand } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { lowest, shoeVertices, skinOf } from './motion/skin.mjs'
@@ -224,4 +224,42 @@ for (const [on, take] of Object.entries(RISES)) {
   assert.ok(take.seconds * 1 < 2 && player.clips[player.clipAliases[take.clip]].duration >= take.to - 1e-3, `${on}: up within two seconds`)
 }
 ok('the takes begin where the fit says they do')
+
+// Lying 1.5 cells in front of a solid wall or window sill: `roomToStand` keeps the standing spot at least 3 cells clear,
+// while crawling (`lying = true`) can still pass through a narrow gap to reach open ground.
+{
+  const wallZ = 100
+  const wall = (_x, y, z) => (z >= wallZ && y >= 0 ? 1 : 0)
+  const lowSill = (_x, y, z) => (z >= wallZ && y >= 3 && y < 4 ? 1 : 0)
+  const midSill = (_x, y, z) => (z >= wallZ && y >= 7 && y < 8 ? 1 : 0)
+  for (const [label, kind] of [['wall', wall], ['low sill', lowSill], ['mid sill', midSill]]) {
+    for (const on of ['prone', 'supine']) {
+      for (const [hx, hz] of [[1, 0], [-1, 0], [0, -1]]) {
+        const pz = wallZ - 1.5
+        const pose = {
+          pelvisPos: [10, 0, pz],
+          yaw: 0,
+          limbs: {
+            [BONE.Chest]: { frame: [1, 0, 0, 0, 1, 0, 0, on === 'prone' ? 1 : -1, 0], com: [10, 1, pz] },
+            [BONE.Head]: { frame: [1, 0, 0, 0, 1, 0, 0, 0, 1], com: [10 + hx * 5, 1, pz + hz * 5] },
+          },
+        }
+        const place = placeRise(pose, () => 0, (at, lying) => roomToStand(kind, at, lying))
+        assert.ok(wallZ - place.at[2] >= 3.0, `${label} (${on}, head [${hx}, ${hz}]): stood at z=${place.at[2].toFixed(2)}, only ${(wallZ - place.at[2]).toFixed(2)} cells from wallZ=${wallZ}`)
+      }
+    }
+  }
+  const narrowGap = (x, y, z) => (y >= 0 && x < 20 && (z < 96 || z >= 100) ? 1 : 0)
+  const gapPose = {
+    pelvisPos: [10, 0, 98],
+    yaw: 0,
+    limbs: {
+      [BONE.Chest]: { frame: [1, 0, 0, 0, 1, 0, 0, -1, 0], com: [10, 1, 98] },
+      [BONE.Head]: { frame: [1, 0, 0, 0, 1, 0, 0, 0, 1], com: [5, 1, 98] },
+    },
+  }
+  const gapPlace = placeRise(gapPose, () => 0, (at, lying) => roomToStand(narrowGap, at, lying))
+  assert.ok(gapPlace.at[0] >= 23, `narrow gap: expected crawl out to open ground (x >= 23), got x=${gapPlace.at[0].toFixed(2)}`)
+  ok('beside a wall or window sill they crawl at least 3 cells clear before standing')
+}
 console.log(`character-rise: ${passed} checks passed`)

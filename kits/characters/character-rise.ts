@@ -49,9 +49,29 @@ export interface RisePlace {
   readonly frame: readonly [number, number, number, number]
 }
 
+/** Horizontal footprint (cells, ~30 cm character radius) checked at standing heights so knees, shins and hands clear walls and sills. */
+const STAND_RADIUS = 3
+const STAND_DIAG = STAND_RADIUS * Math.SQRT1_2
+const STAND_RING: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [STAND_RADIUS, 0],
+  [STAND_DIAG, STAND_DIAG],
+  [0, STAND_RADIUS],
+  [-STAND_DIAG, STAND_DIAG],
+  [-STAND_RADIUS, 0],
+  [-STAND_DIAG, -STAND_DIAG],
+  [0, -STAND_RADIUS],
+  [STAND_DIAG, -STAND_DIAG],
+]
+const STAND_HEIGHTS = [3, 7, 11, 14] as const
+
 /** Room in the world for someone's legs and chest at a place to stand, or (`lying`) only to crawl through. */
 export function roomToStand(kind: (x: number, y: number, z: number) => number, [x, y, z]: Vec, lying = false): boolean {
-  return (lying ? [2] : [4, 9, 14]).every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
+  if (lying) return kind(Math.floor(x), Math.floor(y + 2), Math.floor(z)) === 0
+  return STAND_HEIGHTS.every((up) => {
+    const iy = Math.floor(y + up)
+    return STAND_RING.every(([dx, dz]) => kind(Math.floor(x + dx), iy, Math.floor(z + dz)) === 0)
+  })
 }
 
 /** Where the body stands for the rise that begins from this pose. `clear`: whether someone has room to stand there, or (`lying`) to crawl. */
