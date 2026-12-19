@@ -147,6 +147,14 @@ assert.equal(await pending, false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollSpawn: () => 0 }), false)
 assert.equal(await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollHit: () => false }), false)
 assert.equal(cues.length, 3)
+// Their ragdoll begins as they stood, turned as they were turned: it began facing one way whoever it was (#1405).
+controller.clear()
+const faced = []
+await controller.onHitOrBlast(npc, feet, impulse, BONE.Chest, { ...mover, ragdollSpawn: (at, yaw) => { faced.push(yaw); return 18 } }, { yaw: 2.1 })
+controller.clear()
+await controller.onNearbyBlast(npc, feet, [0, 0, 0], 1, { ...mover, ragdollSpawn: (at, yaw) => { faced.push(yaw); return 19 } }, -0.7)
+assert.deepEqual(faced, [2.1, -0.7])
+controller.clear()
 console.log('PASS: 256 LIVE flag combinations, wheel instance counts, shared spawn, impact audio, 13 articulated bones, severed subtree, stump cap, recovery, forgetting and reset')
 
 // Optional end-to-end solver check after npm --prefix engine run core.
@@ -156,11 +164,23 @@ if (process.argv.includes('--wasm')) {
   const { instance } = await WebAssembly.instantiate(wasm)
   const core = instance.exports, live = new RagdollLiveController()
   assert.ok(await live.onHitOrBlast(npc, [720, 200, 4070], [120, 0, 0], BONE.Chest, {
-    ragdollSpawn: feet => core.ragdoll_spawn(...feet),
+    ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(...feet, yaw),
     ragdollHit: (id, bone, impulse, cut) => !!core.ragdoll_hit(id, bone, ...impulse, cut),
   }))
   const count = core.bodies_advance(1 / 60)
   live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), count)).poses)
   assert.equal(live.poseFor(npc).limbs.length, 13)
-  console.log('PASS: Wasm spawn, hit and bodies_advance produced 13 renderable bones')
+  for (const yaw of [0, 1.3, -2.4, 3]) {
+    live.clear()
+    await live.onHitOrBlast(npc, [720, 200, 4070], [1, 0, 0], BONE.Chest, {
+      ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(...feet, yaw),
+      ragdollHit: (id, bone, impulse, cut) => !!core.ragdoll_hit(id, bone, ...impulse, cut),
+    }, { yaw })
+    const words = core.bodies_advance(1 / 60)
+    live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words)).poses)
+    const off = Math.atan2(Math.sin(live.poseFor(npc).yaw - yaw), Math.cos(live.poseFor(npc).yaw - yaw))
+    // (Their stance settles by an eighth of a radian in the first step; the fault was anything up to half a turn.)
+    assert.ok(Math.abs(off) < 0.3, `somebody facing ${yaw} is struck facing ${live.poseFor(npc).yaw.toFixed(2)}`)
+  }
+  console.log('PASS: Wasm spawn, hit and bodies_advance produced 13 renderable bones, turned as they stood')
 }

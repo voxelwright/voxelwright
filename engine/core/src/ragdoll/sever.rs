@@ -121,7 +121,7 @@ impl DetachedLimb {
         // 3. Collect voxel contacts once per substep.
         contacts.clear();
         for (idx, b) in self.bones.iter().enumerate() {
-            collect_bone_voxel_contacts(idx, b, &mut solid, &mut contacts);
+            collect_bone_voxel_contacts(idx, b, &mut solid, &mut going, &mut contacts);
         }
         for c in &mut contacts {
             if let Some(vel) = going(c.cell) {

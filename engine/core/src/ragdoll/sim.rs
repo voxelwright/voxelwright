@@ -749,7 +749,7 @@ impl Ragdoll {
         contacts.clear();
         for b in BoneId::ALL {
             if !self.is_missing(b) {
-                collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, &mut contacts);
+                collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, going, &mut contacts);
             }
         }
         for c in &mut contacts {

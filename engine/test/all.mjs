@@ -457,7 +457,7 @@ let checks = [
   ['feedback-anomalies', 'node', ['../kits/test/feedback-anomalies.mjs'], false],
   ['network-opt', 'node', ['test/network-opt.mjs'], false],
   ['page-anomaly-clusters-node', 'node', ['../kits/test/page-anomaly-clusters.mjs', '--node-only'], false],
-  ['ragdoll-live', 'node', ['test/ragdoll-live.mjs'], false],
+  ['ragdoll-live', 'node', ['test/ragdoll-live.mjs', '--wasm'], false],
   ['combat-bone-panic', 'node', ['../kits/test/combat-bone-panic.mjs'], false],
   ['server-security', 'node', ['test/server-security.mjs'], false],
   ['build-server-regressions', 'node', ['--test', 'test/build-server-regressions.mjs'], false],

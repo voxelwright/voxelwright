@@ -573,9 +573,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
 
   /** What a person is told when they go limp (ragdoll-live.ts): made, struck, and reflex-driven on the mover worker (#166, #859). */
   const limbs: RagdollMoverCallbacks = {
-    ragdollSpawn: (feet) => far || isResetInProgress() ? 0 : new Promise<number>((done) => {
+    ragdollSpawn: (feet, yaw) => far || isResetInProgress() ? 0 : new Promise<number>((done) => {
       ragdollMade.push(done)
-      mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2]] } satisfies Ask)
+      mover.postMessage({ ragdoll: [feet[0], feet[1], feet[2], yaw] } satisfies Ask)
       wakeBodies()
     }),
     ragdollHit: (id, bone, impulse, cut) => {
