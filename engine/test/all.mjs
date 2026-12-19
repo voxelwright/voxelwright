@@ -332,6 +332,7 @@ let checks = [
   ['character-fall', 'node', ['../kits/test/character-fall.mjs'], false],
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
+  ['ragdoll-pedestrian', 'node', ['../kits/test/ragdoll-pedestrian.mjs'], false, here, { noCore: true }],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],
   ['folk-rise', 'node', ['../games/voxels-world/test/folk-rise.mjs'], false],
   ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],

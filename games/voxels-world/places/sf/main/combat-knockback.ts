@@ -9,6 +9,7 @@ import type {
   ShotWeapon,
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
+import { createRagdollSweep } from '../../../../../engine/page/ragdoll-pedestrian.ts'
 import { drawnWords } from '../../../../../engine/page/ragdoll-bridge.ts'
 
 import { RAGDOLL_KNOCKDOWN_IMPULSE, type RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
@@ -184,5 +185,8 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     return hit ? applyFolkShot(hit, dir, weapon, opts) : null
   }
 
-  return { localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk }
+  const sweep = createRagdollSweep(getRagdolls, folkSeen, limp, knockByVehicle)
+  const sweepRagdolls = (player: number) => { if (localRagdolls) sweep(player) }
+
+  return { sweepRagdolls, localRagdolls, knockByVehicle, knock, applyFolkShot, shootFolk }
 }
