@@ -227,25 +227,28 @@ def delight_lab(rgb8, exclude_mask=None):
     dL = np.maximum(0.0, L - L_ref)
     is_color = _smoothstep(10.0, 22.0, C_ref)
 
-    # 1. Blown white studio lightbox stripes on colored panels: high L*, dropped chroma, elevated over panel.
+    # 1. Blown white studio lightbox stripes on colored panels: high L*, elevated over local panel, AND measurable chroma drop
+    #    (requiring chroma_drop guarantees saturated bright paints like yellow (255,255,0) are never altered).
     chroma_drop = 1.0 - C / np.maximum(C_ref, 1.0)
     w_blown_color = (
         _smoothstep(70.0, 88.0, L)
         * _smoothstep(6.0, 22.0, dL)
-        * _smoothstep(0.15, 0.58, chroma_drop)
+        * _smoothstep(0.15, 0.55, chroma_drop)
     )
-    # 2. Localized super-bright studio specular stripes on neutral/white/silver panels.
-    w_blown_neutral = (
-        _smoothstep(82.0, 95.0, L)
-        * _smoothstep(10.0, 24.0, dL)
-    )
-    # 3. Moderate glossy specular sheen on colored panels (L* elevated even without full desaturation).
-    w_sheen_color = (
-        0.72
-        * _smoothstep(74.0, 90.0, L)
-        * _smoothstep(14.0, 30.0, dL)
-    )
-    w_spec = is_color * np.maximum(w_blown_color, w_sheen_color) + (1.0 - is_color) * w_blown_neutral
+    # 2. Localized super-bright studio specular stripes on neutral/white/silver panels:
+    #    require clipped white (L* > 97.5, RGB >= ~248) AND a square morphological top-hat so large
+    #    flat white panels (including their 90-deg corners on an atlas) are 100% untouched while
+    #    narrow blown-out lightbox stripes are suppressed cleanly.
+    hot_neutral = eligible & (L > 97.5)
+    if hot_neutral.any():
+        r_hat = max(3, int(round(min(h, w) * 0.04)))
+        sq = np.ones((2 * r_hat + 1, 2 * r_hat + 1), dtype=bool)
+        opened = ndi.binary_dilation(ndi.binary_erosion(hot_neutral, structure=sq), structure=sq)
+        narrow_stripe = (hot_neutral & ~opened).astype(np.float64)
+    else:
+        narrow_stripe = np.zeros_like(L)
+    w_blown_neutral = narrow_stripe * _smoothstep(10.0, 24.0, dL)
+    w_spec = is_color * w_blown_color + (1.0 - is_color) * w_blown_neutral
     w = np.clip(w_spec, 0.0, 1.0)
     w = np.where(eligible, w, 0.0)
     # Feather edges lightly so highlight boundaries stay smooth; keep dark trim strictly zero.

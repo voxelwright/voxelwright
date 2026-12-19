@@ -146,13 +146,24 @@ def whole_pane(v, known, mpp):
     return (g & (ndi.distance_transform_edt(~wide) * mpp < 46) & (off < 25)) | known
 
 
-def views_of(body, proj_path, proj, key_dir, mesh_dir):
+def views_of(body, proj_path, proj, key_dir, mesh_dir, snap=None):
     """The seven views: the four square-on ones with their key masks on lampmask's cameras, and the three EXTRA ones."""
     V = {}
     with np.load(proj_path, allow_pickle=False) as d:
         for name in CL.VIEWS:
             with Image.open(f'{mesh_dir}/{name}.png') as m: shape = (m.height, m.width)
             V[name] = square_view(name, proj.views[name][0], shape, np.asarray(Image.open(f'{key_dir}/{name}.png').convert('RGB')), d[name + '_fit'][1:])
+    if snap:
+        import sam_snap
+        masks_in = {name: {c: V[name].key[c].astype(np.float32) for c in PARTS} for name in CL.VIEWS}
+        images_in = {
+            name: np.asarray(Image.open(f'{mesh_dir}/{name}.png').convert('RGB').resize((V[name].shape[1], V[name].shape[0]), Image.Resampling.BILINEAR), np.uint8)
+            for name in CL.VIEWS
+        }
+        mpps = {name: mpp_of(V[name]) for name in CL.VIEWS}
+        snapped, _ = sam_snap.snap(masks_in, images_in, mpps, cpu_fallback=(snap == 'cpu'))
+        for name in CL.VIEWS:
+            V[name].key = {c: snapped[name][c] > 0.5 for c in PARTS}
     s = 1 / MM_PER_PX
     for name, (t, r, up) in EXTRA.items():
         a, b = body.P @ r, body.P @ up
@@ -268,13 +279,13 @@ def png(a):
     buf = io.BytesIO(); Image.fromarray(a, 'RGBA').save(buf, 'PNG'); return buf.getvalue()
 
 
-def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report):
+def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report, snap=None):
     t0 = time.time(); mm = float(os.environ['CAR_MM']); say = lambda *a: print(round(time.time() - t0, 1), *a, flush=True)
     body = CL.Body(CL.read_glb(body_path)[0], mm)
     low = next(p for p in CL.read_glb(car_in) if p['name'] == 'outside')
     proj = projection.load(proj_path, body_path, low, LM.SIZE, mesh_dir, key_dir)
     if proj is None: raise SystemExit('partmaps: the lamp registration is stale for this shell, run lampmask again')
-    V = views_of(body, proj_path, proj, key_dir, mesh_dir)
+    V = views_of(body, proj_path, proj, key_dir, mesh_dir, snap=snap)
     say('seven views')
     mode = pigment(np.concatenate([V[k].rgb[V[k].on] for k in ('left', 'right')]))
     F = fields_of(V, mode); say('outline distances, pigment', None if mode is None else mode.round(3).tolist())
@@ -319,4 +330,10 @@ def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report):
     json.dump(rep, open(report, 'w'), indent=1); print(json.dumps(rep))
 
 
-if __name__ == '__main__': main(*sys.argv[1:])
+if __name__ == '__main__':
+    args = list(sys.argv[1:])
+    snap = None
+    if '--sam-snap' in args:
+        snap = 'cpu' if '--cpu-fallback' in args else 'auto'
+        args = [a for a in args if a not in ('--sam-snap', '--cpu-fallback')]
+    main(*args, snap=snap)

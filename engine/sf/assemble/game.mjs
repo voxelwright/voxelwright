@@ -14,9 +14,9 @@ import { serve } from '../../test/kit.mjs'
 import { assertValidWheelId } from '../../page/wheel-pack.ts'
 import { digest, packs, pictures, tiers } from '../packed-review.mjs'
 
-function build(out, game, desktop, signal, onDesktop) {
+function build(out, glbPath, game, desktop, signal, onDesktop) {
   const script = fileURLToPath(new URL('../husk-pack.mjs', import.meta.url))
-  const args = [script, join(out, 'car.glb'), join(out, 'car.json'), join(game, packs.desktop),
+  const args = [script, glbPath, join(out, 'car.json'), join(game, packs.desktop),
     '--core', join(out, 'car-core.json'), '--phone-out', join(game, packs.phone), '--preview-desktop', desktop]
   return new Promise((resolve, reject) => {
     const p = spawn(process.execPath, args, { signal, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
@@ -124,7 +124,7 @@ async function capture({ tier, upload, poses }) {
   return { width: c.width, height: c.height, name: w.getHuskName(), timings }
 }
 
-export async function renderGame(out, { existing = false, scene = false } = {}) {
+export async function renderGame(out, { existing = false, scene = false, glb = null } = {}) {
   const started = Date.now(), ms = () => Date.now() - started
   const game = join(out, 'game'), pics = join(game, 'pics')
   mkdirSync(pics, { recursive: true })
@@ -144,13 +144,18 @@ export async function renderGame(out, { existing = false, scene = false } = {}) 
     wheelMeta = JSON.parse(read(out, 'wheel.json'))
     if (!wheelMeta.ok || wheelMeta.id !== wheel) throw new Error('Wrong wheel pack')
   }
-  read(out, 'car.glb')
+  const glbPath = glb ? resolve(glb) : join(out, 'car.glb')
+  {
+    const bytes = readFileSync(glbPath)
+    sizes['car.glb'] = bytes.byteLength
+    hashes['car.glb'] = digest(bytes)
+  }
   const root = mkdtempSync(join(tmpdir(), 'car-review-'))
   mkdirSync(join(root, 'husk'))
   const desktop = join(root, 'husk', 'desktop.bin')
   const abort = new AbortController()
   const preview = Promise.withResolvers()
-  const packing = (existing ? Promise.resolve() : build(out, game, desktop, abort.signal, preview.resolve)).then(() => { times.packed = ms() })
+  const packing = (existing ? Promise.resolve() : build(out, glbPath, game, desktop, abort.signal, preview.resolve)).then(() => { times.packed = ms() })
   // Settle the request even if the child exits before it can send a preview.
   packing.then(preview.resolve, preview.reject)
   preview.promise.catch(() => {})
@@ -246,7 +251,14 @@ export async function renderGame(out, { existing = false, scene = false } = {}) 
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const [out, ...options] = process.argv.slice(2)
-  if (!out || options.some(o => !['--existing', '--scene'].includes(o))) throw new Error('usage: game.mjs <assembly output> [--existing] [--scene]')
-  await renderGame(resolve(out), { existing: options.includes('--existing'), scene: options.includes('--scene') })
+  const [out, ...rest] = process.argv.slice(2)
+  let existing = false, scene = false, glb = null
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i] === '--existing') existing = true
+    else if (rest[i] === '--scene') scene = true
+    else if (rest[i] === '--glb' && i + 1 < rest.length) glb = rest[++i]
+    else throw new Error('usage: game.mjs <assembly output> [--existing] [--scene] [--glb <car.glb>]')
+  }
+  if (!out) throw new Error('usage: game.mjs <assembly output> [--existing] [--scene] [--glb <car.glb>]')
+  await renderGame(resolve(out), { existing, scene, glb })
 }

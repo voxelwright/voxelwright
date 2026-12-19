@@ -1609,6 +1609,21 @@ def delight_stage(bad):
         )
         return
 
+    # 1b. Regressions (#2110 review): flat white panel (245) on silver atlas (160) must darken 0 pixels,
+    #     and saturated yellow (255,255,0) on gray 100 must keep hue delta <= 1.0 (0 pixels altered).
+    white_atlas = np.full((256, 256, 3), 160, np.uint8)
+    white_atlas[64:192, 64:192] = 245
+    out_white, rep_white = DL.delight_lab(white_atlas)
+    if rep_white.get('pixels_delit', 0) != 0 or not np.array_equal(out_white, white_atlas):
+        bad.append(f'delight darkened flat white panel on silver atlas: {rep_white}')
+        return
+    yellow_atlas = np.full((256, 256, 3), 100, np.uint8)
+    yellow_atlas[64:192, 64:192] = (255, 255, 0)
+    out_yellow, rep_yellow = DL.delight_lab(yellow_atlas)
+    if rep_yellow.get('pixels_delit', 0) != 0 or rep_yellow.get('mean_hue_delta_srgb', 99.0) > 1.0:
+        bad.append(f'delight shifted saturated yellow panel: {rep_yellow}')
+        return
+
     # 2. --mode stabledelight must gracefully fall back to lab when weights dir is absent.
     out_fb = f'{d}/panel_fb.png'
     rep_fb = f'{d}/panel_fb.json'
