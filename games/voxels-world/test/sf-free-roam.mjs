@@ -3,9 +3,10 @@
 // No jobs, fabricated contacts or scores.
 // node games/voxels-world/test/sf-free-roam.mjs --dist dist-sf --spot plaza [--phone] [--rolling] [--live] [--pursuit] [--slow] [--reload] [--interrupt] [--shots]
 import assert from 'node:assert/strict'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
+import { arg, has, here, IGPU, launchChrome, shotBuffer, turn } from '../../../engine/test/kit.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { plain } from '../../../engine/player/serve.mjs'
 import { SPOTS, entry } from '../places/sf/free-roam-spots.ts'
 import { validGhost } from '../../../engine/page/street-records.ts'
@@ -28,6 +29,7 @@ cleanup.defer(() => site.stop())
 const browser = await launchChrome()
 cleanup.defer(() => browser.close())
 const page = await browser.newPage({ viewport: phone ? { width: 390, height: 844 } : { width: 1280, height: 720 }, hasTouch: phone })
+if (has('shots') && !IGPU) await mirrorPage(page.context())
 const cdp = await page.context().newCDPSession(page), touches = new Map()
 const errors = []
 page.on('pageerror', err => { errors.push(err.message); console.error(err.message.slice(0, 200)) })
@@ -35,7 +37,11 @@ page.on('console', m => {
   if (m.text().includes('minimap layer failed')) errors.push(m.text())
   if (/play features init failed|boot failed|could not open/i.test(m.text())) console.error(m.text().slice(0, 240))
 })
-const shot = async name => { if (has('shots')) await page.screenshot({ path: join(out, prefix + '-' + name + '.png') }) }
+const shot = async name => {
+  if (!has('shots')) return
+  const png = await shotBuffer(page, { requireCanvas: name !== 'failure' })
+  writeFileSync(join(out, prefix + '-' + name + '.png'), png)
+}
 const panel = '[data-panel="free-roam"]'
 const waitPhase = phase => page.waitForFunction(([css, phase]) => {
   const p = document.querySelector(css)
@@ -157,6 +163,17 @@ async function enter(reload = false) {
   }
   await waitPhase('offer')
   if (approach) await press('gas', false)
+  // A fading district toast must yield to the free-roam dare banner (#1479).
+  const toastHidden = await page.evaluate(() => {
+    const toast = document.getElementById('hood-toast')
+    if (!toast) return true
+    const wasOn = toast.classList.contains('on')
+    toast.classList.add('on')
+    const vis = getComputedStyle(toast).visibility
+    if (!wasOn) toast.classList.remove('on')
+    return vis === 'hidden'
+  })
+  assert.ok(toastHidden, '#hood-toast must stay hidden while the free-roam dare banner is visible (#1479)')
   const state = await read()
   if (!phone) assert.match(state.prompt, /E · Line up/i, 'keyboard hint survives a mouse click')
   if (approach) assert.ok(state.along > -43 && state.along < -10, 'the offer appears as the driver pulls up')

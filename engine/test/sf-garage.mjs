@@ -16,12 +16,12 @@
 // Frames along the way are saved for looking at (`--shots`), and with `--video` a recording of each run.
 //
 //   node test/sf-garage.mjs [--no-build] [--dist dist-sf] [--shots ~/.village/engine/sf/garage] [--only desk,phone] [--video] [--headed]
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { decodePng } from '../sf/corridor-shots.mjs'
 import { plain } from '../player/serve.mjs'
 import { nearestColour, PAINT_FAMILIES } from '../page/paint.ts'
@@ -43,7 +43,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 
 /** The way into Avenue Body Shop from the K3's start (metres): up South Van Ness in the northbound lane, clear of the cars parked at the kerbs, then a right through the door. */
 import { drive, BAY_ROUTE as ROUTE } from './lib/drive.mjs'
@@ -249,10 +249,15 @@ async function work(page, { site, shot, mobile, drove, delivery, colour = RED })
 
 async function deliver(name, { viewport = { width: 1280, height: 720 }, mobile = false, reload = false, second = null } = {}) {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: 1, ...(mobile ? { isMobile: true, hasTouch: true } : {}), ...(video ? { recordVideo: { dir: shots, size: viewport } } : {}) })
+  if (!IGPU) await mirrorPage(ctx)
   const page = await ctx.newPage()
   const errors = []
   page.on('pageerror', (e) => errors.push(e.message))
-  const shot = (what) => page.screenshot({ path: join(shots, `${name}-${what}.png`) })
+  const shot = async (what) => {
+    const png = await shotBuffer(page)
+    writeFileSync(join(shots, `${name}-${what}.png`), png)
+    return png
+  }
   await page.goto(`${site.url}/sf/index.html?delivery=1`)
   await page.waitForFunction(() => globalThis.engine?.garages?.delivery === 'going' && globalThis.engine.alive.riding?.name === 'Richter K3', null, { timeout: 180_000 })
   await page.waitForFunction(() => globalThis.engine.map?.destination, null, { timeout: 30_000 }).catch(() => {})
