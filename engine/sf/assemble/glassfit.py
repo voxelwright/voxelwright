@@ -97,6 +97,12 @@ def fit(mesh, glass, tex, length_mm, surfaces):
     M = tex[y, x].astype(np.float32) / 32767.5 - 1
     high = unit(M[:, :1]*T + M[:, 1:2]*B + M[:, 2:]*N)
     facing = N @ DIRECTIONS.T
+    # Forward-pitched windshields (nx > 0.18) whose upper rim curves toward the roof still
+    # belong to the front windshield pane (direction 0), not the flat sunroof bucket
+    # (direction 4, [0, 1, 0]). Splitting one curved windshield across two quadratic fits
+    # leaves a sharp reflection step across the glass, while flat sunroofs (|nx| <= 0.18)
+    # and rearward-sloping panoramic roofs (nx < 0) stay in bucket 4.
+    facing[(N[:, 0] > 0.18) & (facing[:, 0] > .72), 4] = -1.0
     label = facing.argmax(1)
     updated = 0
     for i in range(len(DIRECTIONS)):

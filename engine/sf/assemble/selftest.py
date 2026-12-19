@@ -1004,6 +1004,179 @@ def glassfit_outlier_trim(bad):
             print(f'  ok   glassfit outlier trim: 5% far off-plane outliers fail untrimmed SVD, pass trimmed ({len(new_res[0])}/{len(pts)} pts), 3D cloud rejected')
 
 
+def glassfit_pitched_windshield(bad):
+    """Regression (#1970): the flat sunroof bucket ([0, 1, 0]) must not steal the upper rim of
+    a forward-pitched windshield (nx > 0.18), while flat/rearward panoramic roofs stay in bucket 4."""
+    import glassfit
+    # Build two separate glass quads in UV space:
+    # Left half (u in 0.05..0.45): curved forward-pitched windshield whose slope curves from nx=0.52
+    # at the bottom to nx=0.22 at the top (crossing the 18.4 deg bisector nx=0.316 with [0,1,0]).
+    # Right half (u in 0.55..0.95): gently rearward-sloping panoramic roof (nx=-0.21, ny=0.978).
+    nx_grid, ny_grid = 20, 20
+    pos_list, nrm_list, uv_list, idx_list = [], [], [], []
+
+    def add_patch(u0, u1, v0, v1, fn):
+        base = len(pos_list)
+        for j in range(ny_grid + 1):
+            tv = j / ny_grid
+            for i in range(nx_grid + 1):
+                tu = i / nx_grid
+                p, n = fn(tu, tv)
+                n = n / np.linalg.norm(n)
+                pos_list.append(p)
+                nrm_list.append(n)
+                uv_list.append((u0 + tu * (u1 - u0), v0 + tv * (v1 - v0)))
+        for j in range(ny_grid):
+            for i in range(nx_grid):
+                k = base + j * (nx_grid + 1) + i
+                idx_list.extend([[k, k + 1, k + nx_grid + 2], [k, k + nx_grid + 2, k + nx_grid + 1]])
+
+    # Curved windshield: shallow parabolic arch in (x, y) over z in [-0.55, 0.55], length ~1.0 m -> mm=4600/4.6
+    # Wait: glassfit computes mm = length_mm / ptp(pos[:, 0]), so add 2 invisible body corner verts spanning x in [-2.3, 2.3].
+    def ws_fn(tu, tv):
+        z = (tu - 0.5) * 1.1
+        # x goes from 1.2 (foot, tv=0) to 0.4 (top, tv=1); slope dy/dx = 0.55 at foot, 0.22 at top
+        s = tv  # 0 at foot, 1 at top
+        x = 1.2 - 0.8 * s
+        # y(s) such that dy/ds = 0.8 * (0.55 - 0.33 * s) => normal ~ (dy/ds, 0.8, 0) => nx ~ 0.56..0.22
+        y = 0.72 + 0.8 * (0.55 * s - 0.165 * s * s)
+        dy_ds = 0.8 * (0.55 - 0.33 * s)
+        return np.array([x, y, z], dtype=np.float32), np.array([dy_ds, 0.8, 0.0], dtype=np.float32)
+
+    def roof_fn(tu, tv):
+        z = (tu - 0.5) * 0.9
+        x = 0.1 - 0.8 * tv  # behind windshield
+        y = 1.18 - 0.215 * (0.1 - x)  # rearward slope nx=-0.21, ny=0.978
+        return np.array([x, y, z], dtype=np.float32), np.array([-0.21, 0.978, 0.0], dtype=np.float32)
+
+    add_patch(0.05, 0.45, 0.10, 0.90, ws_fn)
+    add_patch(0.55, 0.95, 0.10, 0.90, roof_fn)
+    # Add two tiny non-glass anchor triangles at x=-2.3 and x=2.3 so ptp(pos[:, 0]) == 4.6 m
+    for xa, uu in ((-2.3, 0.005), (2.3, 0.995)):
+        b = len(pos_list)
+        pos_list.extend([[xa, 0.0, 0.0], [xa, 0.01, 0.0], [xa, 0.0, 0.01]])
+        nrm_list.extend([[0.0, 1.0, 0.0]] * 3)
+        uv_list.extend([(uu, 0.005), (uu, 0.008), (uu + 0.002, 0.005)])
+        idx_list.append([b, b + 1, b + 2])
+
+    mesh = dict(
+        pos=np.asarray(pos_list, np.float32),
+        nrm=np.asarray(nrm_list, np.float32),
+        uv=np.asarray(uv_list, np.float32),
+        idx=np.asarray(idx_list, np.int32),
+    )
+    W = 128
+    glass = np.zeros((W, W), np.uint8)
+    glass[int(0.12 * W):int(0.88 * W), int(0.07 * W):int(0.43 * W)] = 255
+    glass[int(0.12 * W):int(0.88 * W), int(0.57 * W):int(0.93 * W)] = 255
+    # Start with flat tangent-space normal map (0.5, 0.5, 1.0)
+    tex = np.zeros((W, W, 3), np.uint16)
+    tex[..., 0] = 32768; tex[..., 1] = 32768; tex[..., 2] = 65535
+    surfaces = []
+    updated = glassfit.fit(mesh, glass, tex, 4600.0, surfaces)
+    dirs = [np.asarray(s['direction']) for s in surfaces]
+    has_front = any(d[0] > 0.4 and d[1] > 0.6 for d in dirs)
+    has_roof = any(abs(d[0]) < 0.1 and d[1] > 0.95 for d in dirs)
+    # Check that upper windshield texels (tv=0.75..0.90, nx=0.22..0.30) were NOT stolen by the roof fit:
+    # If bucket 4 stole the upper windshield, its surface origin_x would be pulled toward +0.5 or two fits
+    # would fight across the windshield. With the fix, roof surface origin_x stays over the roof (< 0.0).
+    roof_surfs = [s for s in surfaces if abs(s['direction'][0]) < 0.1 and s['direction'][1] > 0.95]
+    front_surfs = [s for s in surfaces if s['direction'][0] > 0.4 and s['direction'][1] > 0.6]
+    if not has_front or not has_roof:
+        bad.append(f'glassfit pitched windshield: expected both front and roof surfaces, got {len(surfaces)} (front={has_front}, roof={has_roof})')
+    elif roof_surfs[0]['origin'][0] > 0.0:
+        bad.append(f'glassfit pitched windshield: roof bucket [0,1,0] stole upper windshield (roof origin_x={roof_surfs[0]["origin"][0]:.3f})')
+    elif front_surfs[0]['origin'][0] > 0.90:
+        bad.append(f'glassfit pitched windshield: front windshield fit lost its upper rim (front origin_x={front_surfs[0]["origin"][0]:.3f})')
+    else:
+        print(f'  ok   glassfit pitched windshield: curved windshield (nx 0.56..0.22) united in dir 0 (x={front_surfs[0]["origin"][0]:.2f}), rearward roof kept in dir 4 (x={roof_surfs[0]["origin"][0]:.2f}), {updated} texels')
+
+
+def tapered_door_card(bad):
+    """Regression (#1970): a wide-haunch shell whose front shoulder pinches sharply inward at the
+    A-pillar (970 mm lower door -> 720 mm front beltline) must not tilt the door backing through
+    the upholstery insert during clamp_inside."""
+    import subprocess, io
+    d = tempfile.mkdtemp(prefix='vw-taper-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__))
+    # Wide lower/rear door (0.97 m) pinching smoothly inward at the front shoulder (x=0.15..0.60, y=0.58..0.73)
+    # to 0.72 m at the front beltline and 0.62 m at the roof.
+    def z_of(x, y):
+        t_x = float(np.clip((x - 0.15) / 0.45, 0.0, 1.0))
+        z_belt = 0.95 * (1.0 - t_x) + 0.72 * t_x
+        if y <= 0.58: return 0.97
+        if y <= 0.73:
+            ty = (y - 0.58) / 0.15
+            return 0.97 * (1.0 - ty) + z_belt * ty
+        ty = float(np.clip((y - 0.73) / (1.02 - 0.73), 0.0, 1.0))
+        return z_belt * (1.0 - ty) + 0.62 * ty
+
+    verts, tris, uvs = [], [], []
+    xs = np.linspace(-2.25, 2.25, 25)
+    ys = np.array([0.0, 0.30, 0.58, 0.66, 0.73, 0.87, 1.02])
+    for sgn in (1, -1):
+        for j in range(len(ys) - 1):
+            for i in range(len(xs) - 1):
+                x0, x1 = xs[i], xs[i + 1]; y0, y1 = ys[j], ys[j + 1]
+                xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+                is_g = (ym > 0.73) and (-0.60 <= xm <= 0.85)
+                u0 = (0.75, 0.5) if is_g else (0.25, 0.5)
+                p00 = [x0, y0, sgn * z_of(x0, y0)]; p10 = [x1, y0, sgn * z_of(x1, y0)]
+                p11 = [x1, y1, sgn * z_of(x1, y1)]; p01 = [x0, y1, sgn * z_of(x0, y1)]
+                b = len(verts); verts.extend([p00, p10, p11, p01]); uvs.extend([u0] * 4)
+                if sgn > 0: tris.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]])
+                else: tris.extend([[b, b + 2, b + 1], [b, b + 3, b + 2]])
+    for i in range(len(xs) - 1):
+        x0, x1 = xs[i], xs[i + 1]
+        b = len(verts)
+        verts.extend([[x0, 0.0, -z_of(x0, 0.0)], [x1, 0.0, -z_of(x1, 0.0)], [x1, 0.0, z_of(x1, 0.0)], [x0, 0.0, z_of(x0, 0.0)]])
+        uvs.extend([(0.25, 0.5)] * 4); tris.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]])
+        b = len(verts)
+        verts.extend([[x0, 1.02, z_of(x0, 1.02)], [x1, 1.02, z_of(x1, 1.02)], [x1, 1.02, -z_of(x1, 1.02)], [x0, 1.02, -z_of(x0, 1.02)]])
+        uvs.extend([(0.25, 0.5)] * 4); tris.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]])
+    for j in range(len(ys) - 1):
+        y0, y1 = ys[j], ys[j + 1]; ym = (y0 + y1) / 2
+        u0 = (0.75, 0.5) if ym > 0.73 else (0.25, 0.5)
+        b = len(verts)
+        verts.extend([[2.25, y0, z_of(2.25, y0)], [2.25, y0, -z_of(2.25, y0)], [2.25, y1, -z_of(2.25, y1)], [2.25, y1, z_of(2.25, y1)]])
+        uvs.extend([u0] * 4); tris.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]])
+        b = len(verts)
+        verts.extend([[-2.25, y0, -z_of(-2.25, y0)], [-2.25, y0, z_of(-2.25, y0)], [-2.25, y1, z_of(-2.25, y1)], [-2.25, y1, -z_of(-2.25, y1)]])
+        uvs.extend([u0] * 4); tris.extend([[b, b + 1, b + 2], [b, b + 2, b + 3]])
+
+    pos = np.array(verts, np.float32); idx = np.array(tris, np.uint32).ravel(); uv = np.array(uvs, np.float32)
+    col = np.full((8, 8, 4), (210, 120, 40, 255), np.uint8)
+    msk = np.zeros((8, 8, 4), np.uint8); msk[:, 4:, 0] = 255; msk[:, :, 3] = 255
+    png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    blobs = [pos.tobytes(), uv.tobytes(), idx.tobytes(), png(col), png(msk)]
+    views, off = [], 0
+    for b in blobs: views.append({'buffer': 0, 'byteOffset': off, 'byteLength': len(b)}); off += len(b) + (-len(b) % 4)
+    body = b''.join(b + b'\0' * (-len(b) % 4) for b in blobs)
+    J = {'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}], 'nodes': [{'name': 'outside', 'mesh': 0}],
+         'buffers': [{'byteLength': len(body)}], 'bufferViews': views,
+         'accessors': [{'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                       {'bufferView': 1, 'componentType': 5126, 'count': len(uv), 'type': 'VEC2'},
+                       {'bufferView': 2, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'}],
+         'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'TEXCOORD_0': 1}, 'indices': 2, 'material': 0}]}],
+         'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}, 'extras': {'maskTexture': {'index': 1}}}],
+         'textures': [{'source': 0}, {'source': 1}],
+         'images': [{'bufferView': 3, 'mimeType': 'image/png'}, {'bufferView': 4, 'mimeType': 'image/png'}]}
+    js = json.dumps(J).encode(); js += b' ' * (-len(js) % 4)
+    with open(f'{d}/taper.glb', 'wb') as f:
+        f.write(struct.pack('<III', 0x46546C67, 2, 12 + 8 + len(js) + 8 + len(body)))
+        f.write(struct.pack('<II', len(js), 0x4E4F534A)); f.write(js)
+        f.write(struct.pack('<II', len(body), 0x004E4942)); f.write(body)
+    wheels = {'wheels': {'front_left': {'arch_centre_mm': [1350, 320, -900]}, 'front_right': {'arch_centre_mm': [1350, 320, 900]},
+                         'rear_left': {'arch_centre_mm': [-1350, 320, -900]}, 'rear_right': {'arch_centre_mm': [-1350, 320, 900]}}}
+    json.dump(wheels, open(f'{d}/wheels.json', 'w'))
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interior.py', f'{d}/taper.glb', f'{d}/wheels.json', '4500', f'{d}/filled.glb', f'{d}/int.json'], check=True, capture_output=True)
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/interiorgate.py', f'{d}/filled.glb', f'{d}/wheels.json', '4500', f'{d}/gate.json'], check=False, capture_output=True)
+    gt = json.load(open(f'{d}/gate.json'))
+    if not gt['entry'] or gt['poke_tris'] != 0:
+        bad.append(f'tapered door card: front-pinched supercar shoulder failed entry/poke: entry={gt["entry"]}, poke={gt["poke_tris"]}, why={gt["why"]}')
+    else:
+        print(f'  ok   tapered door card: 970->720 mm front-pinched shoulder passes entry & zero poke (tris={gt["cabin_triangles"]})')
+
+
 def skin_tail_deglare(bad):
     """Regression (#1970): studio-glare subtraction inside skin.deglare_tail_lens() runs strictly
     inside the registered 3D tail-lamp mask, keeping red body paint adjacent to the lens and white
@@ -1079,6 +1252,8 @@ def main():
     uncut_cabin(bad)
     badge_stage(bad)
     glassfit_outlier_trim(bad)
+    glassfit_pitched_windshield(bad)
+    tapered_door_card(bad)
     skin_tail_deglare(bad)
     canonical_import_adapter(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
