@@ -199,7 +199,7 @@ function install({ reads, way, spans, late, cruise }) {
     if (said.boost && !backing) keys.push('Shift')
     return {
       t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
-      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.length, touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, near: cars.filter((c) => !c.police).length, touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
     }
   }
   globalThis.__player = { me, decide }
@@ -230,6 +230,7 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
         if (last.v - now.v > 3 + 14 * took) { const hit = { ...now, lost: Math.round((last.v - now.v) * 10) / 10, before: last }; log.push({ hit }); note('hit', hit) }
       }
       log.push(now)
+      if (now.unstuck) note('unstuck', now)
       last = now
     }
     await press([])
@@ -237,6 +238,8 @@ export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise =
   return {
     log,
     get presses() { return presses },
+    /** Every prompt so far as the screen had it, with the page's time it came up (ms). */
+    prompts: () => page.evaluate(() => globalThis.__player.me.prompts),
     /** From now on it holds the gas and its lane and answers nothing (or answers again). */
     ignore: (yes) => page.evaluate((yes) => { globalThis.__player.me.passive = yes }, yes),
     async letGo() {

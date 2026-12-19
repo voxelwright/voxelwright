@@ -4,9 +4,12 @@
 //   node games/voxels-world/test/sf-intro-play.mjs --dist <built SF> --out <dir> [--quality min|high|ultra]
 //     --mess      ignores the prompts until the police stop the car, then plays on from the retry
 //     --bail      presses F at the wheel in the chase: the car is made again at the beat with the driver in it
-//     --replay    as a player who has finished it before (their driver, cars and money must survive)
+//     --replay    as a player who has finished it before: from their city, by Settings' "Play the intro" (their driver, first
+//                 starter, cars and money must survive)
+//     --jam       a diagnosis, not a way through: puts the car where it lodged at the alley's corner as hiding begins, and
+//                 asks that the driver gets out of it with the run as it was
 //     --chase     stops at the clean escape
-//     --film      records the page to <out>/*.webm (for a viewer; costs frames)
+//     --shots     a still at each stage      --film  the whole run as a film, <out>/film.mp4 (for a viewer; costs frames)
 //
 // sf-act-zero.mjs is the scripted check: the engine's line-follower steers, the boost is forced and the car is put down
 // near Bay 2. This one does none of that (test/lib/key-driver.mjs), so it is the one that says the route can be played.
@@ -15,23 +18,32 @@
 import { strict as assert } from 'node:assert'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { arg, has, here, launchChrome, turn } from '../../../engine/test/kit.mjs'
+import { IGPU, arg, has, here, launchChrome, realmShot, turn } from '../../../engine/test/kit.mjs'
 import { BAY_ROUTE } from '../../../engine/test/lib/drive.mjs'
+import { mirrorPage } from '../../../engine/test/lib/mirror.mjs'
 import { FACES } from '../../../engine/page/driver.ts'
 import { parseQualityTier } from '../../../engine/page/perf-mode.ts'
 import { plain } from '../../../engine/player/serve.mjs'
 import { OPENING_M, TORO, downtownRoute } from '../places/sf/intro/act-zero.ts'
+import { beatFor } from '../places/sf/intro/pressure.ts'
+import { filmPage } from './lib/film.mjs'
 import { driveByKeys, takeTheWheel } from './lib/key-driver.mjs'
 import { longestWait } from './lib/longest-wait.mjs'
 import { finishIntro, REPLAY_PURCHASE } from './lib/mack.mjs'
 
 /** Most wall-clock seconds from the moment the run fails to the wheel answering again, and with nothing to decide. */
 const RETRY_S = 3, WAIT_S = 10
+/** How far from its beat a retry may start (metres); hiding starts again once there is this much way behind it for the cruisers. */
+const BEAT_M = 15, HIDE_M = 45
+/** The least time between the first warning on screen and the police stopping the car (seconds). */
+const WARN_S = 2
+/** The alley's corner, where a Toro lodged in the solver's bench (cells, and the way it faced). */
+const JAM = { x: 529283, z: 673571, facing: -165 * Math.PI / 180 }
 /** The streets the driver picks after the ramp (metres): Fremont, left on Mission, Ecker's alley, Stevenson, out on Second. */
 const STREETS = [
   [53263, 67405], [53186, 67328], [53135, 67277], [53128, 67270], [53124, 67266], [53120, 67264.8], [53116, 67265.4], [53111, 67268.8], [53033.7, 67346.3],
-  [52991, 67389], [52983, 67397], [52979.5, 67399.4], [52976, 67400.1], [52972, 67399.3], [52968.2, 67396.5], [52958, 67381], [52937, 67362], [52932, 67357.5],
-  [52926, 67356.5], [52921, 67358.5], [52915, 67364], [52870.4, 67409.1], [52844, 67435.9], [52839, 67441.5], [52837.5, 67445.7], [52838.1, 67449.1],
+  [52991, 67389], [52983, 67397], [52979.5, 67399.4], [52976, 67400.1], [52972, 67399.3], [52968.2, 67396.5], [52958, 67381], [52942, 67364.5], [52936.5, 67358],
+  [52930.5, 67354.6], [52924, 67353.8], [52918.5, 67356], [52913, 67361], [52870.4, 67409.1], [52844, 67435.9], [52839, 67441.5], [52837.5, 67445.7], [52838.1, 67449.1],
   [52840.6, 67452.1], [52860, 67470.8], [52877.4, 67487.8], [52880, 67492], [52880.4, 67496], [52878, 67500.7], [52870, 67509], [52846.4, 67535.5], [52778.8, 67604.2],
 ]
 
@@ -42,19 +54,21 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { back(); p
 const site = await plain(dist, '127.0.0.1', 0)
 const browser = await launchChrome()
 const viewport = { width: Number(arg('width', 1280)), height: Number(arg('height', 720)) }
-const context = await browser.newContext({ viewport, ...(has('film') ? { recordVideo: { dir: out, size: viewport } } : {}) })
+const context = await browser.newContext({ viewport })
+if (has('film') || (has('shots') && !IGPU)) await mirrorPage(context)
 const page = await context.newPage()
+const film = has('film') ? await filmPage(context, page, join(out, 'film.mp4'), viewport) : null
 const errors = []
 page.on('console', (m) => { if (m.type() === 'error' && /frame error|device lost|unhandled|validation error/i.test(m.text())) { errors.push(m.text().slice(0, 240)); console.error(errors.at(-1)) } })
 page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const wait = (check, timeout = 120_000) => page.waitForFunction(check, null, { timeout })
-const shot = async (name) => { if (has('shots')) await page.screenshot({ path: join(out, name + '.png') }) }
+const shot = async (name) => { if (has('shots')) await realmShot(page, join(out, name + '.png')) }
 const replay = has('replay') ? { name: 'Sol Ray', avatar: FACES[3], starter: 'hoshi_wrt' } : null
 const failures = [], passed = []
 const check = (ok, what) => { (ok ? passed : failures).push(what); console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`) }
 
 let wheel = null
-const record = { mode: has('mess') ? 'mess' : replay ? 'replay' : 'first', quality: arg('quality', ''), hits: [] }
+const record = { mode: ['mess', 'bail', 'replay', 'jam'].filter(has).join('+') || 'first', quality: arg('quality', ''), hits: [], unstuck: [] }
 const save = async () => {
   // (The reload in North Beach starts a new page with none: what was read before it stands.)
   const now = await page.evaluate(() => globalThis.__seen ?? []).catch(() => [])
@@ -69,12 +83,25 @@ try {
     await page.addInitScript((records) => { if (!localStorage.getItem('voxelwright.save')) localStorage.setItem('voxelwright.save', JSON.stringify({ v: 1, records })) }, {
       driver: { at, value: replay }, owned: { at, value: { cars: [REPLAY_PURCHASE] } }, money: { at, value: { balance: 145, earned: 95, spent: 25 } },
       'pref:vw.north-beach.v1': { at, value: JSON.stringify({ deliveries: 2, clean: 1, jump: true, rep: 22 }) },
+      intro: { at, value: { state: 'completed', run: 1 } },
     })
   }
-  const url = new URL('/sf/index.html?newGame=1&sound=0&weather=clear', site.url)
+  const url = new URL(`/sf/index.html?${replay ? '' : 'newGame=1&'}sound=0&weather=clear`, site.url)
   if (has('scale')) url.searchParams.set('scale', arg('scale', ''))
   if (has('quality')) { const q = parseQualityTier(arg('quality', '')); assert.ok(q, 'choose a supported graphics quality'); url.searchParams.set('quality', q) }
   await page.goto(url.href)
+  if (replay) {
+    // From their own city, by the button a player has.
+    await wait(() => globalThis.engine?.homecoming?.landed && engine.remembering && !engine.remembering.held.includes('arrival') && !document.querySelector('#loading'), 400_000)
+    assert.equal(await page.evaluate(() => !!engine.intro), false, 'a finished intro does not play by itself')
+    await shot('home')
+    const was = await page.evaluate(() => performance.timeOrigin)
+    await page.keyboard.press('Escape')
+    await page.locator('#esc-tab-system').click()
+    await page.getByRole('button', { name: 'Play the intro' }).click()
+    await page.waitForFunction((was) => performance.timeOrigin !== was, was, { timeout: 60_000 })
+    check(true, 'started by Settings, "Play the intro"')
+  }
   await wait(() => globalThis.engine?.bootGate?.failed || (globalThis.engine?.intro && !document.querySelector('#loading')), 400_000)
   assert.equal(await page.evaluate(() => engine.bootGate?.failed), false, 'the opening must pass the startup checks')
   // The chase's events again with the wall clock on them: its own `t` runs slow in slow motion.
@@ -83,7 +110,7 @@ try {
     let n = 0
     const tick = () => {
       const i = globalThis.engine?.intro
-      if (i?.events) { if (i.events.length < n) n = 0; for (; n < i.events.length; n++) { const e = i.events[n]; seen.push({ kind: e.kind, note: e.note, t: e.t, s: e.s, wall: performance.now() }) } }
+      if (i?.events) { if (i.events.length < n) n = 0; for (; n < i.events.length; n++) { const e = i.events[n]; seen.push({ kind: e.kind, note: e.note, t: e.t, s: e.s, wall: performance.now(), scene: i.scene, at: engine.alive.riding && engine.alive.where(engine.alive.riding)?.at.map(Math.round) }) } }
       requestAnimationFrame(tick)
     }
     tick()
@@ -95,7 +122,7 @@ try {
   spans.push(n - 1, 4, 0)
   wheel = await takeTheWheel(page, {
     way: [...route.line, ...STREETS.flatMap(([x, z]) => [x * 10, z * 10])], spans, bay: BAY_ROUTE.slice(1).flatMap(([x, z]) => [x * 10, z * 10]),
-    note: (kind, hit) => { record.hits.push(hit); console.log(`  hit: lost ${hit.lost} m/s at ${hit.m} m ${hit.scene} ${JSON.stringify(hit.at)} aim ${hit.before.aim} right ${hit.before.right} by ${JSON.stringify(hit.before.by)} "${hit.text.join(' · ')}"`) },
+    note: (kind, hit) => { if (kind === 'unstuck') { record.unstuck.push(hit); console.log(`  Unstuck pressed at ${hit.m} m ${hit.scene} ${JSON.stringify(hit.at)}`); return } record.hits.push(hit); console.log(`  hit: lost ${hit.lost} m/s at ${hit.m} m ${hit.scene} ${JSON.stringify(hit.at)} aim ${hit.before.aim} right ${hit.before.right} by ${JSON.stringify(hit.before.by)} "${hit.text.join(' · ')}"`) },
   })
   if (has('mess')) await wheel.ignore(true)
   wheel.driving.catch((e) => { failures.push(`the driver stopped: ${e.message}`) })
@@ -125,35 +152,59 @@ try {
     throw new Error(`${what}: not in ${most} s`)
   }
 
-  /** The run's last failure: when it came, what warned of it, and when the car moved under the player's keys again. */
+  /** The run's last failure: when it came, where it put the car back, and when the car answered the player's keys again. */
   const recovered = async (failures) => {
-    await page.waitForFunction(() => engine.intro.state === 'chase' && engine.alive.riding && engine.alive.telemetry?.kmh > 20, null, { timeout: 10_000 })
+    // Rolling is not driving: the car is put back with its speed. The pedals or the wheel have to move with the keys.
+    await page.waitForFunction(() => { const w = engine.alive.wheelDrive; return engine.intro.state === 'chase' && engine.alive.riding && w && (w.throttle > 0.2 || w.brake > 0.2 || Math.abs(w.steer) > 0.2) }, null, { timeout: 10_000 })
     const answers = await page.evaluate(() => performance.now()), seen = await page.evaluate(() => globalThis.__seen)
     const retry = seen.findLastIndex((e) => e.kind === 'retry'), down = seen.slice(0, retry).findLastIndex((e) => failures.includes(e.kind))
     if (down < 0) throw new Error(`no ${failures} before the retry: ${seen.map((e) => e.kind)}`)
-    const warned = seen.slice(0, down).filter((e) => ['flank', 'squeeze', 'box', 'barricade', 'gate'].includes(e.kind)), took = (answers - seen[down].wall) / 1000
-    record.mess = { failed: seen[down], retry: seen[retry], warned, control: answers }
-    check(took <= RETRY_S, `${took.toFixed(1)} s from ${seen[down].kind} to driving again (at most ${RETRY_S} s)`)
-    check(Math.abs(seen[retry].s - seen[down].s) < 600, `the retry is at the beat that failed (${seen[down].kind} at ${Math.round(seen[down].s)} m, back at ${Math.round(seen[retry].s)} m, "${seen[retry].note}")`)
-    return { warned, down: seen[down] }
+    const fell = seen[down], back = seen[retry], took = (answers - fell.wall) / 1000, beat = beatFor(fell.scene, fell.s, downtownRoute().length / 10)
+    record.mess = { failed: fell, retry: back, beat, control: answers }
+    check(took <= RETRY_S, `${took.toFixed(1)} s from ${fell.kind} to driving again (at most ${RETRY_S} s)`)
+    const hid = seen.slice(0, down).findLast((e) => e.kind === 'hide'), off = beat.at >= 0 ? Math.abs(back.s - beat.at) : Math.hypot(back.at[0] - hid.at[0], back.at[2] - hid.at[2]) / 10
+    check(back.note === beat.id && off <= (beat.at >= 0 ? BEAT_M : HIDE_M), `the retry is at the beat that failed (${fell.kind} at ${Math.round(fell.s)} m in ${fell.scene}: "${back.note}", ${off.toFixed(0)} m from where "${beat.id}" starts)`)
+    return { down: fell, back }
   }
   if (has('mess')) {
     await road((s, k) => k.includes('retry'), 150, 'the police stop a driver who answers nothing')
     await wheel.ignore(false)
-    const { warned, down } = await recovered(['boxed', 'wreck'])
-    check(warned.length >= 2, `the police warned before they stopped the car (${warned.map((e) => e.kind).join(', ')}; first ${((down.wall - (warned[0]?.wall ?? down.wall)) / 1000).toFixed(1)} s before)`)
+    const { down } = await recovered(['boxed', 'wreck'])
+    // What was on the screen, not what the chase meant to say.
+    const warned = (await wheel.prompts()).filter((p) => p.t < down.wall && p.t > down.wall - 30_000 && /Cruiser on your|cruiser on your|Shake them off|Boxing you in|Cops closing in/.test(p.text.join(' ')))
+    record.mess.warned = warned
+    check(warned.length > 0 && down.wall - warned[0].t >= WARN_S * 1000, `the screen warned before the police stopped the car (${warned.map((p) => `${((down.wall - p.t) / 1000).toFixed(1)} s before: ${p.text[0]}`).join(', ')})`)
     await shot('retry')
   }
   if (has('bail')) {
     // F at the wheel in the chase: the driver is out, the car is made again at the beat, and they stay in it.
     await road((s, k) => k.includes('flank'), 90, 'a cruiser alongside')
+    const left = await page.evaluate(() => engine.alive.riding?.id)
     await page.keyboard.press('f')
+    const out = await wait(() => !engine.alive.riding, 6000).then(() => true, () => false)
+    check(out, 'F gets the driver out of the moving car')
     await road((s, k) => k.includes('retry'), 20, 'the retry after the driver got out')
     await recovered(['wreck'])
     const car = await page.evaluate(() => engine.alive.riding?.id)
+    check(car && car !== left, `the car was made again (${left}, then ${car})`)
     await shot('bail')
     await page.waitForTimeout(3000)
     check(car && car === await page.evaluate(() => engine.alive.riding?.id), 'the driver stays at the wheel after the retry')
+  }
+  if (has('jam')) {
+    await road((s, k) => k.includes('hide'), 300, 'hiding')
+    const before = await page.evaluate((jam) => {
+      const e = engine, car = e.alive.riding, at = e.alive.where(car).at
+      e.alive.place(car, [jam.x, e.ground(jam.x / 10, jam.z / 10) * 10 + 9, jam.z], [0, Math.sin(-jam.facing / 2), 0, Math.cos(jam.facing / 2)])
+      e.alive.kick(car, [0, 0, 0])
+      return { at, scene: e.intro.scene, retries: e.intro.events.filter((v) => v.kind === 'retry').length, t: performance.now() }
+    }, JAM)
+    const out = await page.waitForFunction((jam) => { const at = engine.alive.riding && engine.alive.where(engine.alive.riding)?.at; return at && Math.hypot(at[0] - jam.x, at[2] - jam.z) > 150 }, JAM, { timeout: 30_000 }).then(() => true, () => false)
+    const after = await page.evaluate(() => ({ scene: engine.intro.scene, state: engine.intro.state, retries: engine.intro.events.filter((v) => v.kind === 'retry').length, t: performance.now() }))
+    record.jam = { before, after, unstuck: record.unstuck.length }
+    check(out, `out of the corner in ${((after.t - before.t) / 1000).toFixed(1)} s (${record.unstuck.length ? 'by Unstuck' : 'by driving'})`)
+    check(after.retries === before.retries && ['hide', 'garage'].includes(after.scene), `with the run as it was (${before.scene}, then ${after.scene}; ${after.retries - before.retries} retries)`)
+    await shot('jam')
   }
   await road((s) => s.state === 'escaped', 420, 'a clean escape')
   await shot('escape')
@@ -162,11 +213,17 @@ try {
   check(retries <= (has('mess') || has('bail') ? 3 : 2), `${retries} retries on the way to the escape`)
   // (Who answers nothing is never told of the boost: the chase goes on without it.)
   for (const k of ['barricade', 'gate', 'flank', 'pincer', 'cutoff', 'downtown', ...(has('mess') ? [] : ['boost']), 'hide', 'lost', 'clear']) check(list.includes(k), `met: ${k}`)
+  const gates = new Set(seen.filter((e) => e.kind === 'gate').map((e) => e.note))
+  check(gates.size === 2, `both later barricades, one to each side (${[...gates]})`)
   const from = list.lastIndexOf('retry') + 1, shoved = wheel.log.filter((l) => l.touch).map((l) => [l.t / 1000, l.t / 1000])
-  const waited = longestWait(seen.map((e) => ({ ...e, t: e.wall / 1000 })), shoved)
+  // After a retry, from the moment the car was the player's again.
+  const played = from ? [{ ...seen[from - 1], kind: 'handover' }, ...seen.slice(from)] : seen
+  const waited = longestWait(played.map((e) => ({ ...e, t: e.wall / 1000 })), shoved)
   record.wait = waited
-  if (!from) check(waited.wait <= WAIT_S, `${waited.wait.toFixed(1)} s at most with nothing to decide`)
-  check(wheel.log.some((l) => l.near > 0 && l.scene !== 'bridge'), 'the streets had traffic on them')
+  check(waited.wait <= WAIT_S, `${waited.wait.toFixed(1)} s at most with nothing to decide${from ? ' since the retry' : ''}`)
+  const town = wheel.log.filter((l) => l.near !== undefined && ['boost', 'hide'].includes(l.scene)), share = town.filter((l) => l.near > 0).length / Math.max(1, town.length)
+  // (The car put down at the alley's corner never drove Fremont, where most of the traffic is.)
+  if (!has('jam')) check(share > 0.25, `the streets had traffic on them: a car that is not the police's in the way ahead in ${Math.round(share * 100)}% of the looks`)
   if (!has('chase')) {
     const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's")
     check(there.stars === 0, 'no second pursuit on the way')
@@ -188,7 +245,7 @@ try {
   console.log(failures.length ? `sf-intro-play: ${failures.length} failed, ${passed.length} passed` : `sf-intro-play: ${passed.length} passed`)
   process.exitCode = failures.length ? 1 : 0
 } catch (e) {
-  await page.screenshot({ path: join(out, 'failed.png') }).catch(() => {})
+  await realmShot(page, join(out, 'failed.png')).catch(() => page.screenshot({ path: join(out, 'failed.png') })).catch(() => {})
   record.failed = String(e.message)
   // The street around the car, with what each car is waiting for: a car held up by our own set piece is the game's fault.
   record.around = await page.evaluate(() => { const at = engine.alive.rider?.at; return at && { at, events: engine.intro?.events.map((v) => `${v.kind}@${Math.round(v.s)}${v.note ? ':' + v.note : ''}`), cars: engine.street.snapshot(at[0], at[2], 500) } }).catch(() => null)
@@ -196,6 +253,8 @@ try {
   console.log('Last look', JSON.stringify(record.looks?.at(-1)))
   throw e
 } finally {
+  // The film is for a viewer: losing it fails the command, and says so apart from how the run went.
+  if (film) await film.stop().then((path) => console.log('film', path), (e) => { console.error(`NO FILM (the run's own result stands): ${e.message}`); process.exitCode ||= 2 })
   await context.close()
   await browser.close()
   site.stop()

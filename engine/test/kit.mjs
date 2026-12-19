@@ -940,7 +940,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
   const holdId = await page.evaluate(() => globalThis.engine?.recorder?.beginHold?.('shotBuffer') ?? null).catch(() => null)
   let frame = null
   try {
-    frame = await page.evaluateHandle(async () => {
+    frame = await page.evaluateHandle(async (requireCanvas) => {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
       // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
@@ -965,6 +965,8 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         // These retained surfaces can be between submissions. Copying their
         // current texture then hides the last presented image behind a blank.
         if (canvas.matches('.mm-ov, .wm-ov, .mm-gpu, .vx-canvas, [data-hw-overlay]')) continue
+        // `mirrorPage` (lib/mirror.mjs) already lays an ordinary copy over this one.
+        if (canvas.nextElementSibling?.dataset?.hwOverlay === 'mirror') continue
         const box = canvas.getBoundingClientRect()
         if (box.width < 2 || box.height < 2 || box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth) continue
         const style = getComputedStyle(canvas)
@@ -984,6 +986,11 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
           copy = null
         }
         if (copy) {
+          if (requireCanvas && canvas === world) {
+            const probe = new OffscreenCanvas(64, 36).getContext('2d')
+            probe.drawImage(copy, 0, 0, 64, 36)
+            if (!probe.getImageData(0, 0, 64, 36).data.some((v, i) => i % 4 !== 3 && v > 0)) throw Error('the world came out black: headless Chrome cannot read a WebGPU canvas on this GPU. Call mirrorPage (engine/test/lib/mirror.mjs) before the first goto')
+          }
           clones.push({ canvas, box, style, node: copy })
           continue
         }
@@ -1013,7 +1020,7 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
         pictures.push({ picture, canvas, prevVis })
       }
       return pictures
-    })
+    }, requireCanvas)
     const png = await page.screenshot(clip ? { clip } : undefined)
     if (requireCanvas) {
       await page.evaluate(async (bytes) => {
