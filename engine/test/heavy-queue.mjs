@@ -8,6 +8,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { mayStart } from '../heavy.mjs'
 
 const ENGINE = join(dirname(fileURLToPath(import.meta.url)), '..')
 const HEAVY = join(ENGINE, 'heavy.mjs')
@@ -40,6 +41,8 @@ const log = (home) => { try { return readFileSync(join(home, '.village', 'heavy'
 const logged = async (home, n, ms = 30_000) => { const until = Date.now() + ms; while (log(home).length < n && Date.now() < until) await sleep(100); return log(home) }
 /** A job that writes `<name> start|end <ms>` to `file` around a sleep of `ms`. */
 const marker = (file, name, ms) => ['--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(file)},'${name} start '+Date.now()+'\\n');setTimeout(()=>f.appendFileSync(${JSON.stringify(file)},'${name} end '+Date.now()+'\\n'),${ms})`]
+/** Waits until a marker says it has begun. */
+const begun = async (file, name, ms = 20_000) => { const until = Date.now() + ms; while (Date.now() < until) { if (existsSync(file) && readFileSync(file, 'utf8').includes(`${name} start`)) return; await sleep(25) } throw new Error(`${name} never began`) }
 const spans = (file) => {
   const s = {}
   for (const line of readFileSync(file, 'utf8').trim().split('\n')) { const [n, what, at] = line.split(' '); (s[n] ??= {})[what] = Number(at) }
@@ -311,6 +314,36 @@ try {
     const s = spans(file)
     check(s.solo.start >= s.before.end, '--exclusive GPU job waited for running GPU job to drain')
     check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
+  }
+
+  // ── A timed job and one before it in line that has not begun: the one before goes first, or both would start at once ──
+  {
+    const job = (id, cls, state, more) => ({ id, cls, state, submitted: 0, ...more }), cfg = { overlap: true, gpuSlots: 3, cpuSlots: 2 }
+    const line = [job('a', 'cpu', 'waiting'), job('timed', 'gpu', 'waiting', { alone: true, exclusive: true }), job('b', 'cpu', 'waiting')]
+    const may = (gpuFree = true, live = line) => live.filter((t) => mayStart(t, live, cfg, gpuFree)).map((t) => t.id).join()
+    check(may() === 'a', `first the job before it alone (${may()})`)
+    check(may(true, line.slice(1)) === 'timed', 'then the timed job alone')
+    check(may(false, line.slice(1)) === 'b', 'and while no GPU turn is to be had, it holds no CPU job back')
+  }
+
+  // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──
+  for (const [flag, cls] of [['--exclusive', 'gpu'], ['--alone', 'gpu'], ['--alone', 'cpu']]) {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_VRAM_FREE_MB: '20000' }, other = cls === 'gpu' ? 'cpu' : 'gpu'
+    const file = join(home, 'alone.txt')
+    submit(env, [other, '--label', 'before', ...marker(file, 'before', 1500)])
+    await begun(file, 'before')
+    submit(env, [cls, flag, '--label', 'timed', ...marker(file, 'timed', 1500)])
+    if (flag === '--exclusive') await begun(file, 'timed')
+    submit(env, [other, '--label', 'after', ...marker(file, 'after', 200)])
+    // Every job takes the lock to run, whatever it thinks of the line: that of a timed one is not to be shared.
+    await begun(file, 'timed')
+    const shared = spawnSync('flock', ['-s', '-n', join(home, '.village', 'heavy.lock'), 'true']).status === 0
+    check(shared === (flag === '--exclusive'), `the lock of an ${flag} ${cls} job ${flag === '--alone' ? 'keeps out a job that decided to start all the same' : 'is shared'}`)
+    await logged(home, 3)
+    const s = spans(file)
+    if (flag === '--exclusive') check(s.timed.start < s.before.end && s.after.start < s.timed.end, 'an --exclusive GPU job does not hold CPU jobs back')
+    else check(s.timed.start >= s.before.end && s.after.start >= s.timed.end, `an --alone ${cls} job has no ${other} job beside it, before or after it in line`)
   }
 } finally {
   for (const h of homes) rmSync(h, { recursive: true, force: true })
