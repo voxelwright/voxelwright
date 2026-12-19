@@ -5,7 +5,7 @@
 import type { Car, Model, Street } from '../../../engine/page/street-api.ts'
 import { unrun } from '../../../engine/page/runs.ts'
 import { turnOf } from './models-render.ts'
-import type { TrafficContext } from './traffic-state.ts'
+import type { TrafficShared } from './traffic-state.ts'
 import { isEvicted, vehicleThingOf } from './vehicles.ts'
 
 /** How far from somebody's middle a car's side may be for them to meet before the next few steps are told of (cells): both
@@ -37,7 +37,7 @@ export function outlineOf(m: Model): Float32Array {
 }
 
 /** `Street.drawnCars`: the drawn cars near any of these places, in the words of drawn.rs (`DRAWN_HEAD`). */
-export function createDrawnCars(tc: TrafficContext): Street['drawnCars'] {
+export function createDrawnCars(tc: TrafficShared): Street['drawnCars'] {
   return (near) => {
     if (!near.length || !tc.hooks.isEnabled()) return new Float32Array(0)
     tc.ensureAllVehicleGrid()

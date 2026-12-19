@@ -110,7 +110,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   const shut = () => { shutting = door !== null }
 
   /** Room to stand, in the world and among the street's cars. One that had stopped over them had them get up through its bonnet. */
-  const clear = (at: Vec, lying = false) =>
+  const clear = (at: Readonly<Vec>, lying = false) =>
     (deps.clear?.(at, lying) ?? true) && (lying || !deps.carAt?.(at[0], at[1], at[2], ROOM, LOOKS_AHEAD))
 
   /** Where they leave by, on `side`, from the car's middle of mass, and how they push off: the world's axes. */
