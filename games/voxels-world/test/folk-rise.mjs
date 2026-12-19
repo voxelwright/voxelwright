@@ -15,6 +15,8 @@ import { createFolkRise } from '../places/sf/main/folk-rise.ts'
 let checks = 0
 const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const DT = 1 / 60, V = 50 / 0.36
+/** The pace of an easy walk (cells a second). */
+const WALKS = 14
 const far = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 
 /** One walker run down at 50 km/h. `drives(t, hit)` is how fast the car goes `t` seconds after it struck them (NaN: the
@@ -80,7 +82,10 @@ async function struck({ drives = () => V, parks = null, seconds = 9, again = nul
       if (Number.isNaN(hit)) continue
       const state = up ? 'up' : limp.has(seed) ? 'down' : 'walks'
       // Where their hips are on the ground, as far as one can tell: the ragdoll's, then the rise's place.
-      told.push({ t: time - hit, state, at: state === 'down' ? [...pose?.pelvisPos ?? p.at] : up?.at ?? up?.feetPos ?? [...p.at], street: [...p.at], yaw: p.yaw, rise: up ? (up.at ?? up.feetPos) : null, walking: p.walking ?? 0, pace: p.pace ?? 0, pen: street.carAt(p.at[0], p.at[1], p.at[2], 1.5), car: [x, 0, z], seen: street.carAt(x, fy, z, 1), v })
+      // Where the take that is drawn has its hips as it begins.
+      const take = up?.on && RISES[up.on], c = Math.cos(up?.yaw ?? 0), sn = Math.sin(up?.yaw ?? 0)
+      const begins = take ? [up.at[0] + c * take.hips[0] - sn * take.hips[1], 0, up.at[2] + sn * take.hips[0] + c * take.hips[1]] : null
+      told.push({ t: time - hit, state, begins, at: state === 'down' ? [...pose?.pelvisPos ?? p.at] : up?.at ?? up?.feetPos ?? [...p.at], street: [...p.at], yaw: p.yaw, rise: up ? (up.at ?? up.feetPos) : null, walking: p.walking ?? 0, pace: p.pace ?? 0, pen: street.carAt(p.at[0], p.at[1], p.at[2], 1.5), car: [x, 0, z], seen: street.carAt(x, fy, z, 1), v })
     }
   })
   const first = (state, from = 0) => told.findIndex((s, i) => i >= from && s.state === state)
@@ -92,6 +97,11 @@ function flows(r, what) {
   const { told } = r
   for (let i = 1; i < told.length; i++) {
     const a = told[i - 1], b = told[i], step = far(a.street, b.street)
+    if (b.begins) {
+      const lay = told.slice(0, i).findLast((s) => s.state === 'down').at
+      if (!a.begins) assert.ok(far(lay, b.begins) < 1.5, `${what}: the rise begins ${far(lay, b.begins).toFixed(1)} cells from where they lay, at ${b.t.toFixed(2)} s`)
+      else assert.ok(far(a.begins, b.begins) < WALKS * DT, `${what}: they shoot off at ${(far(a.begins, b.begins) / DT).toFixed(0)} cells a second as they get up`)
+    }
     if (b.state === 'walks') assert.ok(step < 42 * DT + 0.35, `${what}: ${step.toFixed(2)} cells in a frame at ${b.t.toFixed(2)} s, ${a.state} to ${b.state}`)
     if (b.state === 'walks' && a.state === 'up') {
       assert.ok(far(b.street, a.rise) < 1 && Math.abs(b.street[1] - a.rise[1]) < 0.6, `${what}: the street has them ${far(b.street, a.rise).toFixed(2)} cells from where they stood up, ${Math.abs(b.street[1] - a.rise[1]).toFixed(2)} higher or lower`)
@@ -125,7 +135,8 @@ console.log('2. The car stops where they lie')
     const clear = r.told.filter((s) => s.state !== 'down').every((s) => !s.pen)
     assert.ok(clear, `${who}: they stand up beside the car, not in it`)
     flows(r, who)
-    ok(`${who}: up at ${up.t.toFixed(1)} s, ${far(up.car, up.rise).toFixed(0)} cells from its middle`)
+    const rose = r.told.filter((s) => s.begins)
+    ok(`${who}: up at ${up.t.toFixed(1)} s, ${far(up.car, up.rise).toFixed(0)} cells from its middle, ${far(rose[0].begins, rose.at(-1).begins).toFixed(1)} of them as they got up`)
   }
 }
 
@@ -169,6 +180,48 @@ console.log('5. Somebody left lying on a car')
   assert.ok(reach(9), `the push is the short way off the car (${(px / out).toFixed(2)}, ${(pz / out).toFixed(2)})`)
   assert.ok(!pushes.includes('up'), 'nobody stands up on a car')
   ok('they roll off it by the short way, and do not stand up on it')
+}
+
+console.log('6. Somebody left leaning on a car')
+{
+  // The same car. Their hips are on the road before its nose, their chest and head on the bonnet.
+  const lean = (hips, chest, head, carAt = (x, _y, z, r) => Math.abs(x) < 23 + r && Math.abs(z) < 10 + r) => {
+    let time = 0
+    const did = [], limp = new Map([[7, { age: 0, ko: false, token: 1, at: hips }]])
+    const pose = poseToLimbTransforms({ id: 1, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: hips, missingLimbs: 0, bones: Array(13).fill([0.5, 0.5, -0.5, 0.5]) })
+    pose.limbs[BONE.Chest].com = chest; pose.limbs[BONE.Head].com = head
+    const rise = createFolkRise({
+      limp, now: () => time, ground: () => 0, clear: () => true, carAt,
+      ragdolls: () => ({ poseFor: () => pose, isKnockedOut: () => false, release: () => { did.push('up') }, nudge: (_seed, push) => { did.push(push) } }),
+    })
+    for (; time < 20 && did.at(-1) !== 'up'; time += DT) rise.step()
+    return { did, time }
+  }
+  const on = lean([27, 4, 0], [23, 8, 0], [19, 10, 0]), [first] = on.did
+  assert.ok(first !== 'up' && first[0] > 0 && Math.abs(first[2]) < first[0], `they slide off over its nose before they get up (${JSON.stringify(on.did.slice(0, 2))})`)
+  assert.ok(on.did.at(-1) === 'up' && on.time < 12, 'and get up in the end if they cannot')
+  const beside = lean([30, 2, 0], [35, 2, 0], [39, 2, 0])
+  assert.deepEqual(beside.did, ['up'], 'lying before it, they just get up')
+  ok('they slide off it first, and nobody is kept down by it')
+}
+
+console.log('7. A car stands too near for their feet')
+{
+  // Lying half under its flank, with no room to stand nearer than 8 cells off. They shot over the road in a third of a second as the ragdoll let go.
+  let time = 0
+  const hips = [0, 2, 6], did = [], limp = new Map([[7, { age: 0, ko: false, token: 1, at: hips }]])
+  const pose = () => poseToLimbTransforms({ id: 1, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: [...hips], missingLimbs: 0, bones: Array(13).fill([0.5, 0.5, -0.5, 0.5]) })
+  const rise = createFolkRise({
+    limp, now: () => time, ground: () => 0, clear: () => true, carAt: (x, _y, z, r) => Math.abs(x) < 23 + r && Math.abs(z) < 10 + r,
+    // (A push slides them as far as it would on a road.)
+    ragdolls: () => ({ poseFor: pose, isKnockedOut: () => false, release: () => { did.push('up') }, nudge: (_seed, push) => { did.push(push); const v = Math.hypot(push[0], push[2]); hips[0] += push[0] / v * 5; hips[2] += push[2] / v * 5 } }),
+  })
+  for (; time < 20 && did.at(-1) !== 'up'; time += DT) rise.step()
+  assert.ok(did.length > 1 && did.at(-1) === 'up' && did.slice(0, -1).every((push) => push[2] > 0), `they roll away from it, then get up (${JSON.stringify(did)})`)
+  time += DT / 2
+  const up = rise.drawn(7), at = rise.lying(7).at
+  assert.ok(Math.hypot(up.at[0] - at[0], up.at[2] - at[2]) < 7, 'and have no more than a step to go as they do')
+  ok('they roll clear of it first')
 }
 
 const longest = Math.max(...Object.values(RISES).map((r) => r.seconds))

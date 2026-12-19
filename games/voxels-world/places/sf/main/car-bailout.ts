@@ -10,7 +10,7 @@ import type { Tumble } from '../../../../../engine/page/person.ts'
 import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { placeRise, riseFrame, RISE_WALKS, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 
 type Vec = [number, number, number]
 
@@ -219,7 +219,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (rise) {
         const { seconds } = RISES[rise.on], u = (t - rose) / seconds
         if (u >= (wantsUp ? RISE_WALKS : 1)) return null
-        return { on: rise.on, at: rise.at, yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: t - rose, duration: seconds }
+        return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: t - rose, duration: seconds }
       }
       const pose = deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ?? null
       // (From the seat this is asked once, to know where the body is: their time out there has not begun.)
@@ -236,7 +236,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
       rise = placeRise(last, deps.ground, deps.clear); rose = t
       letGo()
-      return last = { ...last, feetPos: [...rise.at], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
+      return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },
     frame(dt) {
       if (!shutting || !door) return

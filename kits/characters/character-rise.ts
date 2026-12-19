@@ -38,6 +38,8 @@ export interface RisePlace {
   readonly on: LyingOn
   /** Where they will stand, and the way they will face. */
   readonly at: readonly [number, number, number]
+  /** Where they would stand to begin with their hips where they lie. It is `at` unless something is in the way there. */
+  readonly from: readonly [number, number, number]
   readonly yaw: number
   /** The lie of the ground under them, as a turn of the world's axes. */
   readonly frame: readonly [number, number, number, number]
@@ -62,10 +64,12 @@ export function placeRise(
   const c = Math.cos(yaw), s = Math.sin(yaw)
   const tx = -(c * take.hips[0] - s * take.hips[1]), tz = -(s * take.hips[0] + c * take.hips[1])
   let at: [number, number, number] = [px, ground(px, py + 4, pz), pz]
+  const under = at[1]
   // Nearer to where the hips lie if something stands where the feet would come down. Under something too low to stand up
-  // in, the nearest place out from under it that can be crawled to.
+  // in, the nearest place out from under it that can be crawled to, on the side their feet are.
   const spots: [number, number][] = [1, 0.6, 0.3, 0].map((part) => [tx * part, tz * part])
-  for (const far of CRAWLS) for (let k = 0; k < 8; k++) spots.push([Math.cos(k * Math.PI / 4) * far, Math.sin(k * Math.PI / 4) * far])
+  const feet = Math.atan2(tz, tx)
+  for (const far of CRAWLS) for (const k of [0, 1, -1, 2, -2, 3, -3, 4]) spots.push([Math.cos(feet + k * Math.PI / 4) * far, Math.sin(feet + k * Math.PI / 4) * far])
   for (const [dx, dz] of spots) {
     const x = px + dx, z = pz + dz, to: [number, number, number] = [x, ground(x, py + 4, z), z]
     if (Math.abs(to[1] - at[1]) >= 6 || !clear(to)) continue
@@ -80,7 +84,15 @@ export function placeRise(
   const along = rise(ux, uz, 6), across = rise(-uz, ux, 2)
   const gx = along * ux - across * uz, gz = along * uz + across * ux, steep = Math.hypot(gx, gz)
   const lean = Math.min(LIE_MOST, Math.atan(steep)), k = steep > 1e-4 ? Math.sin(lean / 2) / steep : 0
-  return { on, at, yaw, frame: [-gz * k, 0, gx * k, Math.cos(lean / 2)] }
+  const from: Vec = at[0] === px + tx && at[2] === pz + tz ? at : [px + tx, under, pz + tz]
+  return { on, at, from, yaw, frame: [-gz * k, 0, gx * k, Math.cos(lean / 2)] }
+}
+
+/** Where the body stands so far into the rise (of the whole): off to where there is room as they push themselves up, and
+ * there by the time they may walk. Set down there at once, they shot over the road as the ragdoll let go. */
+export function riseAt({ from, at }: RisePlace, u: number): [number, number, number] {
+  const x = Math.max(0, Math.min(1, u / RISE_WALKS)), k = x * x * (3 - 2 * x)
+  return [from[0] + (at[0] - from[0]) * k, from[1] + (at[1] - from[1]) * k, from[2] + (at[2] - from[2]) * k]
 }
 
 /** The lie of the ground, stood up out of as the feet come under the body. */

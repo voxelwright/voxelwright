@@ -5,8 +5,8 @@
 import type { RagdollLiveController } from '../../../../../engine/page/ragdoll-live.ts'
 import type { Person } from '../../../../../engine/page/people.ts'
 import type { Tumble } from '../../../../../engine/page/person.ts'
-import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
-import { placeRise, riseFrame, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { BONE, RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
+import { placeRise, riseAt, riseFrame, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 import type { LimpEntry } from './combat-spells.ts'
 
 type Vec = readonly [number, number, number]
@@ -15,7 +15,7 @@ type Vec = readonly [number, number, number]
 const LIES_LEAST = 0.9, LIES_MORE = 1.2
 /** Their hips moved this far have not lain still (cells). */
 const STIRS = 1
-/** With the hips this near the ground they lie on it (cells), and not on a car. */
+/** With the hips, the chest and the head this near the ground they lie on it (cells), and not on a car. */
 const LIES_LOW = 6
 /** The room someone needs among cars to stand up (cells), and how far ahead a car that rolls is looked at (seconds). */
 const ROOM = 4, LOOKS_AHEAD = 2
@@ -23,6 +23,10 @@ const ROOM = 4, LOOKS_AHEAD = 2
 const WAITS_MOST = 12
 /** How hard someone left lying on a car rolls off it (kg cells a second), and how long they lie there first (seconds). */
 const ROLLS_OFF = 2600, LIES_ON_CAR = 0.8
+/** Whoever only leans on it, or cannot get clear of it, gets up where they are after so many tries. */
+const ROLLS_MOST = 5
+/** Further than this (cells, about from their hips to their feet) they do not crawl as they get up. They roll there first. */
+const CRAWLS_MOST = 7
 
 export interface FolkRiseDeps {
   /** Who is limp, by seed: from being struck until they are on their feet again. */
@@ -85,10 +89,16 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
       }
       d.last = pose
       const still = t - d.since
-      if (y - deps.ground(x, y + 4, z) > LIES_LOW && deps.carAt(x, deps.ground(x, y + 4, z), z, 1, 0)) {
-        // On a car that has stopped: off it to the side, the one they are nearer to if the first will not do.
+      const onCar = (at?: Vec): Vec | null => {
+        const g = at ? deps.ground(at[0], at[1] + 4, at[2]) : 0
+        return at && at[1] - g > LIES_LOW && deps.carAt(at[0], g, at[2], 1, 0) ? [at[0], g, at[2]] : null
+      }
+      // On a car that has stopped, or with the chest or the head on it: off it to the side, the one they are nearer to if
+      // the first will not do. Getting up from there, they came up through its bonnet.
+      const hips = onCar(pose.pelvisPos), on = hips ?? (d.rolls < ROLLS_MOST ? onCar(pose.limbs[BONE.Chest]?.com) ?? onCar(pose.limbs[BONE.Head]?.com) : null)
+      if (on) {
         if (still < LIES_ON_CAR) continue
-        dolls.nudge(seed, offCar(x, deps.ground(x, y + 4, z), z, ROLLS_OFF, d.rolls++))
+        dolls.nudge(seed, offCar(on[0], on[1], on[2], ROLLS_OFF, d.rolls++))
         d.since = t
         continue
       }
@@ -96,6 +106,12 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
       const clear = (at: Vec, lying = false) => deps.clear(at, lying) && (lying || !deps.carAt(at[0], at[1], at[2], ROOM, LOOKS_AHEAD))
       const place = placeRise(pose, deps.ground, clear)
       if (!clear(place.at) && still < WAITS_MOST) continue
+      const dx = place.at[0] - place.from[0], dz = place.at[2] - place.from[2], off = Math.hypot(dx, dz)
+      if (off > CRAWLS_MOST && d.rolls < ROLLS_MOST) {
+        dolls.nudge(seed, [dx / off * ROLLS_OFF, ROLLS_OFF * 0.25, dz / off * ROLLS_OFF])
+        d.rolls++; d.since = t
+        continue
+      }
       d.rise = place; d.rose = t
       dolls.release(seed)
     }
@@ -119,8 +135,8 @@ export function createFolkRise(deps: FolkRiseDeps): FolkRise {
       if (!d?.rise) return null
       const t = deps.now() - d.rose, { seconds } = RISES[d.rise.on]
       // The ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      if (t <= 0) return { ...d.last, feetPos: [...d.rise.at], yaw: d.rise.yaw, frame: d.rise.frame }
-      return { on: d.rise.on, at: d.rise.at, yaw: d.rise.yaw, frame: riseFrame(d.rise.frame, t / seconds), lie: d.rise.frame, t, duration: seconds }
+      if (t <= 0) return { ...d.last, feetPos: [...d.rise.from], yaw: d.rise.yaw, frame: d.rise.frame }
+      return { on: d.rise.on, at: riseAt(d.rise, t / seconds), yaw: d.rise.yaw, frame: riseFrame(d.rise.frame, t / seconds), lie: d.rise.frame, t, duration: seconds }
     },
     lying(seed) {
       const entry = deps.limp.get(seed)
