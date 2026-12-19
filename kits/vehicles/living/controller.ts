@@ -83,7 +83,7 @@ export function living(o: LivingOptions): Living {
 
   const ls: LivingShared = {
     o, M, things, waiting, struck,
-    riding: null, left: null, leftStill: 0, near: null, room: 1, was: null, stands, reducedMotion,
+    riding: null, left: null, leftStill: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null, balanceOld: null,
     cam: undefined as unknown as LivingShared["cam"],
@@ -239,6 +239,7 @@ export function living(o: LivingOptions): Living {
       piece.pos = [at[0], at[1], at[2]]
       piece.rot = [rot[0], rot[1], rot[2], rot[3]]
     }
+    thing.toldAt = undefined // It is awake from here on: what was last told is of the old place.
     o.send({ place: { id: thing.id, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]] } })
     o.wake()
   }
@@ -438,6 +439,7 @@ export function living(o: LivingOptions): Living {
     const f = turned(rot, FRONTS[thing.motor.front]), flat = Math.hypot(f[0], f[2]) || 1
     return { at: motion?.toPos ?? piece.pos, rot, front: [f[0] / flat, 0, f[2] / flat], com: piece.born?.com, size: piece.born?.size }
   }
+  const asleep: Living['asleep'] = (thing) => thing.toldAt !== undefined && ls.advanced > thing.toldAt
   /** Zero-GC quaternion vector rotation into `out`. */
   const rotVecQuat = (q: readonly number[], vx: number, vy: number, vz: number, out: [number, number, number]): void => {
     const tx = 2 * (q[1] * vz - q[2] * vy)
@@ -947,7 +949,7 @@ export function living(o: LivingOptions): Living {
   Object.assign(ls, heardApi, frameApi)
 
   return {
-    things, struck, where, placeLocal: placeOf, mount, view, setSeat,
+    things, struck, where, asleep, placeLocal: placeOf, mount, view, setSeat,
     get seatEnabled() { return ls.seatEnabled },
     carved: ls.isCarved,
     corners: (thing) => {

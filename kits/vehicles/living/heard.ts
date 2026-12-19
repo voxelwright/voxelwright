@@ -641,9 +641,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         // Once it says nothing for long (a pilot has the wheel, a shared world has gone quiet), what it said last is over (frame.ts).
         if (spoke || asleep) { hearScrape(ls.scrape, told.scrapes, id); ls.unheard = asleep ? -Infinity : 0 }
       }
+      const moved = !answer.step ? 0 : answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+      if (moved > 0) ls.advanced++
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)
         if (thing) {
+          thing.toldAt = ls.advanced
           const repairChanged = thing.state?.needsRepair !== state.needsRepair
           thing.state = state
           if (thing === ls.riding && answer.step) ls.awaitingDrivePose = false
@@ -659,7 +662,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       }
       // The car its driver left rolling: at rest, or asleep (not told of at all), whatever moves it next is not the player's
       // doing. By the solver's own time, since it can be a second behind the picture.
-      const { left } = ls, moved = !answer.step ? 0 : answer.steps !== undefined ? answer.steps / 120 : answer.steppedSeconds ?? 0
+      const { left } = ls
       if (left && moved > 0) {
         const at = told.live.find((l) => l.id === left.id)
         ls.leftStill = at && Math.max(Math.abs(at.speed), at.horizontalSpeed ?? 0) >= LEFT_STILL ? 0 : ls.leftStill + moved

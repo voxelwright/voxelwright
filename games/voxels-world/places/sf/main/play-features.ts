@@ -555,7 +555,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
               await new Promise(requestAnimationFrame)
               if (!valid()) return null
               const landing = alive.where(staged, 'solver')
-              if (!landing || !settled(staged.state, landing.at)) continue
+              if (!landing || !settled(staged.state, landing.at, alive.asleep(staged))) continue
               if (!driving) {
                 carKinds.set(staged, { from: 'summon', model, color, respray, rims })
                 me.walk(false)

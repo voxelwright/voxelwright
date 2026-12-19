@@ -137,7 +137,7 @@ function fixture(transfer = false) {
   const sub = control(), cargo = control(), title = control()
   const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : control() }
   const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : strip, querySelectorAll: () => [cargo, control()], remove() {} }
-  const alive = { riding: car, telemetry: { kmh: 0 }, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
+  const alive = { riding: car, telemetry: { kmh: 0 }, asleep: () => false, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
   const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
   const run = createNorthBeach({
     land, alive, player: () => ({ ...moved, driving: true }), phone: { closePhone() {} },
@@ -408,23 +408,35 @@ test('the optimistic render position cannot count as a settled pickup', () => {
   assert.equal(settled({ feet: 4 }, at), true)
 })
 
-test('a car that falls asleep before a slow page has seen five reports has landed', () => {
-  // As measured on the Hoshi: awake for 1.3 s after it is put down, then not a word. One look a drawn frame.
-  const land = (ms, { feet = 4, off = 0, awake = 1300 } = {}) => {
-    let t = 0
-    const old = { feet: 4 }, settled = pickupSettled(old, 30, 16, 70, () => t)
-    let report = old, last = 0
-    for (t = ms; t <= 10000; t += ms) {
-      if (Math.min(t, awake) > last) { report = { feet }; last = Math.min(t, awake) }
-      if (settled(report, [30 + off, 24, 70])) return t
-    }
-    return Infinity
+// The Hoshi as measured: awake and told of for 1.3 s after it is put down, then asleep. The page looks once a drawn frame.
+function drop(ms, { feet = 4, awake = 1300, stops = Infinity, pose = () => [30, 24, 70] } = {}) {
+  const old = { feet: 4 }, settled = pickupSettled(old, 30, 16, 70)
+  let report = old, told = 0
+  for (let t = ms; t <= 10000; t += ms) {
+    const solver = Math.min(t, stops) // The solver's own clock: past `stops` no answer comes.
+    if (Math.min(solver, awake) > told) { report = { feet }; told = Math.min(solver, awake) }
+    if (settled(report, pose(t), solver > awake)) return t
   }
-  for (const ms of [17, 100, 250, 300, 400, 600]) assert.ok(land(ms) < 3000, `a frame every ${ms} ms: ${land(ms)} ms`)
-  assert.ok(land(17) < 200, 'a fast page waits for no silence')
-  assert.equal(land(300, { feet: 0 }), Infinity, 'silent in the air is not down')
-  assert.equal(land(300, { off: 60 }), Infinity, 'nor is a car asleep somewhere else')
-  assert.equal(land(300, { awake: 0 }), Infinity, 'nor one that never said a word since it was put there')
+  return Infinity
+}
+
+test('a car that falls asleep before a slow page has seen five reports has landed', () => {
+  for (const ms of [17, 100, 250, 300, 400, 600]) assert.ok(drop(ms) < 3000, `a frame every ${ms} ms: ${drop(ms)} ms`)
+  assert.ok(drop(17) < 200, 'a fast page waits for no sleep')
+  assert.equal(drop(300, { feet: 0 }), Infinity, 'asleep with no wheel down is not landed')
+  assert.equal(drop(300, { awake: 0 }), Infinity, 'nor is one never told of since it was put there')
+})
+
+test('a solver that stops is not a car that sleeps', () => {
+  // One, two and three reports in place, and then no answer of any kind.
+  for (const stops of [700, 1000, 1250]) assert.equal(drop(300, { stops }), Infinity, `the solver stops after ${stops} ms`)
+})
+
+test('a car asleep has to be where it was put, by the solver, at the moment it is asked', () => {
+  // Four reports in place, the last at 1.5 s, and only then, with the car silent, is it somewhere else.
+  const after = (bad) => (t) => (t > 1500 ? bad : [30, 24, 70])
+  for (const [why, bad] of [['no position', undefined], ['not a number', [NaN, 24, 70]], ['five metres along', [81, 24, 70]],
+    ['two metres up', [30, 36, 70]], ['under the world', [30, -2, 70]]]) assert.equal(drop(300, { pose: after(bad) }), Infinity, why)
 })
 
 test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {

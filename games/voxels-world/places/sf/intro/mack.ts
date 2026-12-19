@@ -344,7 +344,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
         if (!car.alive || car.state?.wrecked || alive.riding !== car || inner !== d.getInner()) break
         // A slow mover can report five positions inside the landing zone
         // while the car is still falling. Resume scoring on wheel contact.
-        if (!settled(car.state, alive.where(car)?.at) || (car.state?.feet ?? 0) < 2) continue
+        if (!settled(car.state, alive.where(car, 'solver')?.at, alive.asleep(car)) || (car.state?.feet ?? 0) < 2) continue
         const banner = ui
         d.resetTaa()
         scene = null

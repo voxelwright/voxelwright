@@ -31,7 +31,7 @@ function rig(spot, prefs = memory()) {
     return [p.x * 10, y, p.z * 10]
   }
   let pos = at(0)
-  const alive = { riding: car, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }), tune: { crashFeel: 1 } }
+  const alive = { riding: car, asleep: () => !!state.asleep, where: (_, source) => ({ at: source === 'solver' ? pos : state.drawn ?? pos, front }), tune: { crashFeel: 1 } }
   const roam = freeRoam({
     land, alive, stunts, ready: () => state.ready, lay: e => state.edits.push(e), retained: n => !!state.edits[n - 1],
     available: (broken = false) => (alive.riding || broken) && state.allowed, wanted: () => state.wanted,
