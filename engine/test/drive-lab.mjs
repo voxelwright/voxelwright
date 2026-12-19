@@ -186,15 +186,29 @@ for (const id of LAUNCH) {
   check(far.every((k) => k.mean > 12 && k.mean < 45 && k.most < 75), `${id}: in rain, in a downpour and from 150 km/h too (${far.map((k) => k.mean.toFixed(0)).join(', ')}°)`)
   const half = held(24, 80, 0.5), whole = held(24, 80)
   check(whole.mean > half.mean + 3, `${id}: half the steering, less of a slide (${half.mean.toFixed(0)}° against ${whole.mean.toFixed(0)}°)`)
+  // However long the pull, up to a second and a half: the car comes round no further than side on, and is caught.
+  const most = (rows) => Math.max(...rows.map((r) => Math.abs(r.slip)))
+  const longer = [80, 120].flatMap((kmh) => [54, 66, 78, 90].map((pull) => held(pull, kmh)))
+  check(longer.every((k) => k.most < 90 && k.mean < 45), `${id}: a pull of 0.9 to 1.5 s at 80 or 120 km/h is caught short of side on (${Math.max(...longer.map((k) => k.most)).toFixed(0)}° at most)`)
+  // Without the handbrake there is no new slide: not in the next bend, nor by lifting off in this one.
+  const bend = (before) => most(replay(core, car, { approach: 80, script: [...before, [60, { go: 1 }], [200, { go: 1, turn: -1 }]] }).rows.slice(-160))
+  const [next, fresh] = [bend([[24, { ...full, rise: 1 }], [60, full]]), bend([])]
+  check(next < fresh + 4, `${id}: straightened for a second, the next bend is a bend (${next.toFixed(1)}° against ${fresh.toFixed(1)}° fresh)`)
+  const eased = Math.abs(replay(core, car, { approach: 80, script: [[24, { ...full, rise: 1 }], [60, full], [75, { turn: 1 }]] }).rows.at(-1).slip)
+  check(eased < 12, `${id}: lifted off with the wheel still turned, it comes in (${eased.toFixed(1)}° after 1.25 s)`)
+  const [none, hair] = [0, 0.001].map((go) => replay(core, car, { approach: 80, script: [[24, { go, turn: 1, rise: 1 }], [220, full]] }).rows.slice(-40).reduce((n, r) => n + Math.abs(r.slip) / 40, 0))
+  check(Math.abs(none - hair) < 3, `${id}: a hair of throttle in the pull decides nothing (${none.toFixed(1)}° without, ${hair.toFixed(1)}° with)`)
   const lift = replay(core, car, { approach: 80, script: [[24, { ...full, rise: 1 }], [60, full], [75, {}]] })
   check(Math.abs(lift.rows.at(-1).slip) < 4 && Math.abs(lift.rows.at(-1).yaw) < 8, `${id}: let go of everything and it straightens (${Math.abs(lift.rows.at(-1).slip).toFixed(1)}° after 1.25 s)`)
 }
 
 {
-  // Only a slide is driven differently: everything else is the same to the bit with the Race Tuner's `slideHold` on and off.
+  // Only a slide and the handbrake are driven differently: the rest is the same to the bit with the Race Tuner's `slideHold` on and off.
   const plain = Object.keys(DRIVES).filter((name) => !['tap', 'slide', 'catch'].includes(name))
   for (const id of LAUNCH) {
     const car = loadCar(id), other = plain.filter((name) => hashOf(driveOn(core, car, name).run) !== hashOf(driveOn(core, car, name, { tune: { slideHold: 0 } }).run))
+    const slid = [{}, { tune: { slideHold: 0 } }].map((options) => hashOf(driveOn(core, car, 'slide', options).run))
+    check(slid[0] !== slid[1], `${id}: and a slide is not`)
     check(plain.length === 8 && other.length === 0, `${id}: ${plain.length} drives without a slide are the same with slide control off${other.length ? ` (not ${other})` : ''}`)
   }
 }

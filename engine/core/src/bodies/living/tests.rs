@@ -1371,7 +1371,8 @@ fn surface_grip_modulates_drift_angles_and_archetypes_differ() {
             let right = [-flat[2], 0.0, flat[0]];
             let fwd = dot(b.vel, flat);
             let lat = dot(b.vel, right).abs();
-            if fwd > 10.0 {
+            // A car gone round reads over 90 degrees here, however little of its speed is ahead.
+            if fwd > 10.0 || slides && fwd.hypot(lat) > 20.0 {
                 max_slip = max_slip.max(lat.atan2(fwd));
             }
             max_tip = max_tip.max(tipped(b));
@@ -2654,7 +2655,8 @@ fn a_blow_ends_a_held_slide() {
             b.vel = [200.0, 0.0, -60.0];
             let live = b.live.as_mut().unwrap();
             live.impact_cool = impact_cool;
-            live.vehicle_mut().unwrap().drift = 1.0;
+            let veh = live.vehicle_mut().unwrap();
+            (veh.drift, veh.drift_way) = (1.0, 1.0);
         }
         bodies.drive(id, 1.0, 1.0, 0.0, false, false);
         bodies.out.clear();
@@ -2664,6 +2666,50 @@ fn a_blow_ends_a_held_slide() {
     let (kept, struck) = (drift_after(0.0), drift_after(0.35));
     assert!(kept > 0.9, "steered into and on the throttle, the slide goes on: {kept:.2}");
     assert!(struck == 0.0, "a blow ends it: {struck:.2}");
+}
+
+/// Begun with the handbrake and driven into a wall, a slide is over, and the driver still steering on the throttle does
+/// not bring it back: only the handbrake does. Nor does it outlive the Race Tuner's switch.
+#[test]
+fn a_slide_into_a_wall_is_over_until_the_handbrake_begins_another() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    run(&mut bodies, 1.0, id, [0.0; 3]);
+    let wall_x = low[0] + 110;
+    let wall: Vec<Run> = (2400..2425).flat_map(|y| (low[2] - 80..low[2] + 100).map(move |z| Run {
+        x0: wall_x, x1: wall_x + 5, y, z, kind: kind(STEEL, OWN),
+    })).collect();
+    bodies.ground.push(Edit::Runs(wall), false, None);
+    {
+        // (Set rolling. A kick is a blow, and nothing is begun in one.)
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.vel = [140.0, 0.0, 0.0];
+    }
+    let drift = |bodies: &Bodies| the(bodies, id).live.as_ref().unwrap().vehicle().unwrap().drift;
+    let (mut before, mut met, mut after) = (0.0f32, None, 0.0f32);
+    for i in 0..240 {
+        bodies.drive(id, 1.0, 0.6, if i < 24 { 1.0 } else { 0.0 }, false, false);
+        bodies.out.clear();
+        bodies.advance(STEP);
+        if met.is_none() && the(&bodies, id).live.as_ref().unwrap().impact_cool > 0.0 {
+            met = Some(i);
+        }
+        match met {
+            None => before = before.max(drift(&bodies)),
+            Some(m) if i > m => after = after.max(drift(&bodies)),
+            _ => {}
+        }
+    }
+    eprintln!("a slide held at {before:.2} met the wall at step {met:?}, and held {after:.2} after it");
+    assert!(before > 0.5, "the handbrake began it: {before:.2}");
+    assert!(met.is_some_and(|m| m >= 24), "it met the wall with the handbrake off: {met:?}");
+    assert!(after == 0.0, "it stays over: {after:.2}");
+
+    bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().drift = 1.0;
+    assert!(bodies.slides(id, true) && drift(&bodies) == 1.0, "told what it is already, nothing changes");
+    assert!(bodies.slides(id, false) && drift(&bodies) == 0.0, "switched over, the old slide's hold is gone");
 }
 
 /// Item 10 (#307): roll-over recovery must not fire mid-tumble, and when lying on its side must roll away from

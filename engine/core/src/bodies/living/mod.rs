@@ -1297,6 +1297,9 @@ impl Bodies {
     /// Whether its driver can hold, steer and catch a slide (#2017), or it slides as it did before.
     pub fn slides(&mut self, id: u32, on: bool) -> bool {
         let Some(veh) = self.living(id).and_then(|b| b.live.as_mut()).and_then(|l| l.vehicle_mut()) else { return false };
+        if veh.slides != on {
+            veh.drift = 0.0;
+        }
         veh.slides = on;
         true
     }
