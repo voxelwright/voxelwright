@@ -5,7 +5,8 @@
 //   1. A car that waits for the light stands clear of every lane that crosses in front of it.
 //   2. A car already in the crossing leaves it, whatever the light turns to, and gives way to oncoming cars when it turns across.
 //   3. A bus does not enter a crossing that it cannot leave, and it serves its stops and drives on.
-//   4. Cars that block each other in view get apart by themselves, and no body goes through another.
+//   4. Cars that block each other in view get apart by themselves, also in the middle of the crossing, and no body goes
+//      through another.
 //   5. A car that has stood longer than a light cycle where nobody looks goes back to the street's pool.
 //   6. Nobody drives through a red light, also where crosswalks cut the street before it into pieces shorter than the crossing.
 //   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road. Where it may
@@ -193,6 +194,22 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
     check(deep.size === 0, `${say} no body goes into another (${[...deep].map(([k, g]) => `${k} by ${-g} cells`).join(', ') || 'none'})`)
   })
 }
+
+console.log('1b. A knot in the crossing comes undone')
+// Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
+// backs up got clear of the other's way.
+await corner(33, async ({ step, cars }) => {
+  const still = new Map()
+  let longest = 0, touch = Infinity
+  for (let tick = 0; tick < 7200; tick++) {
+    step()
+    if (tick % 5) continue
+    const near = cars().filter((c) => apart(c) < 330)
+    for (const c of near) { still.set(c.id, c.v < 1 ? (still.get(c.id) ?? 0) + 0.25 : 0); longest = Math.max(longest, still.get(c.id)) }
+    for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) touch = Math.min(touch, gapOf(near[a], near[b]))
+  }
+  check(longest < 120 && touch > -3, `nobody stands there for two minutes (longest ${longest} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
+})
 
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
 const wrecks = (up = 0) => {
