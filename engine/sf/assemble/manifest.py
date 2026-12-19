@@ -24,4 +24,17 @@ if wheel_arg and os.path.exists(wheel_arg):
         }
     elif wp.get('fallback'):
         m['wheel_pack'] = {'fallback': True, 'reason': wp.get('reason')}
+hw_arg = next((a[9:] for a in sys.argv[4:] if a.startswith('hardware=')), None)
+if hw_arg and os.path.exists(hw_arg):
+    hw = json.load(open(hw_arg))
+    enabled = hw.get('enabled', True)
+    m['rear_hardware'] = {
+        'enabled': bool(enabled),
+        'present': bool(hw.get('present')),
+        'exhaust_layout': hw.get('exhaust_layout', 'none'),
+        'diffuser': bool((hw.get('diffuser') or {}).get('built')),
+        'triangles': int(hw.get('triangles', 0)),
+    }
+    if enabled and hw.get('present') and isinstance(hw.get('exhaust_tips'), list) and len(hw['exhaust_tips']) > 0:
+        m['exhaust_tips'] = hw['exhaust_tips']
 json.dump(m, open(f'{out}/car.json', 'w'), indent=1); print('manifest', f'{out}/car.json')

@@ -256,6 +256,21 @@ export function huskLampAt(lamps: { head: (readonly number[] | null)[] | null; t
 }
 
 /**
+ * The pack's exhaust flame anchors (fine cells: x forward, y up, z right from outside box bottom middle) scaled to
+ * world cells. Returns `null` for legacy packs without `exhaustTips` (caller falls back to heuristic) and `[]` for EVs.
+ */
+export function huskExhaustTips(tips: readonly (readonly number[])[] | undefined): readonly V3[] | null {
+  if (!Array.isArray(tips)) return null
+  const out: V3[] = []
+  for (const p of tips) {
+    if (Array.isArray(p) && p.length === 3 && p.every(Number.isFinite)) {
+      out.push([p[0] * HUSK_UNIT, p[1] * HUSK_UNIT, p[2] * HUSK_UNIT])
+    }
+  }
+  return out
+}
+
+/**
  * The column-major model matrix that draws pack points of a car at `pose`, relative to `origin` (world cells):
  * translate(pos - origin) · rotate(rot) · translate(centre - off) · scale(HUSK_UNIT), centre the box's middle on its floor.
  */
@@ -494,6 +509,8 @@ export interface HuskStreetPass {
   readonly lampAt: VehicleLampAt | null
   /** Lamp centres for any loaded model by street model id, or null if unknown or maskless. */
   lampAtFor(name: string): VehicleLampAt | null
+  /** Exhaust flame anchors in world cells from box bottom middle (`[fwd, up, right]`), `[]` for EVs, or `null` for legacy packs. */
+  exhaustTipsFor?(name: string): readonly V3[] | null
   /** Transform the loaded driver panel to the body's low-corner frame. */
   driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */

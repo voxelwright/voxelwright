@@ -22,7 +22,7 @@ Verified on `knz-omarchy` (32 GB RAM, December 18, 2026):
 | --- | --- |
 | Blender binary | `/home/pasha_knz/.local/bin/blender` — **Blender 4.2.23 LTS** (`hash d0cbe84903e8`, built `2026-07-21`) |
 | Bundled Python | CPython 3.11 (standalone; needs no external venv) |
-| Headless command | `blender -b -t 4 -P engine/sf/assemble/blender_clean.py -- <in.glb> <out.glb> [flags]` |
+| Headless command | `blender -b -t 4 --python-exit-code 1 -P engine/sf/assemble/blender_clean.py -- <in.glb> <out.glb> [flags]` |
 | Thread cap | Always pass `-t 4` (or `<= 8` when idle) on 32 GB hosts so CPU spikes never perturb GPU ML jobs or hit `MemoryHigh=22G` |
 
 Primary sources: installed Blender 4.2.23 LTS RNA inspection (`bpy.ops.export_scene.gltf.get_rna_type()`,
@@ -114,6 +114,16 @@ bpy.ops.export_scene.gltf(
 - **Weighted normals (`--weighted-normals`)**: add `WEIGHTED_NORMAL` modifier (`keep_sharp=True`,
   `weight=50`) and apply before export. Use only when vertex normals on flat panels show shading
   gradients; never use to replace `normalbake.py`.
+
+### 6. Appending parametric rear hardware without mutating `outside` (`rear_hardware.py`)
+`engine/sf/assemble/rear_hardware.py` (opt-in `--rear-hardware` via `hardware.mjs`) builds
+layout-driven chrome exhaust tips + exact flame anchors and, when a wide dark matte valance is
+detected, a curved matte diffuser valance/fins directly in `bmesh`, then appends one
+`hardware_rear` node via `glbw.py` with a 32×32 colour + linear PBR `extras.materialTexture`
+atlas (~11 KB GPU mip chain). Always pass `--python-exit-code 1` to Blender so Python exceptions never exit 0, avoid
+`PIL`/`scipy` imports (Blender 4.2's bundled CPython 3.11 ships `numpy` + `zlib` only), and never
+mutate `outside` or extend geometry rearward of `outside`'s `x_min` (keeping `zebra.py` camera
+frames identical to `sourceref`).
 
 ## Verified traps (paid for in #1970)
 
