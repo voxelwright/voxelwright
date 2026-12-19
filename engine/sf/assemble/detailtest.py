@@ -25,7 +25,7 @@ def top_at(x, kind):
     return np.interp(x, *zip(*pts))
 
 
-def car(kind, path, one_sided=False, seams=True):
+def car(kind, path, one_sided=False, seams=True, sill_line=True, floor_y=0.0):
     """A closed body with glass, painted shut lines and a mask map, as the mask stage leaves it. Writes `path`."""
     xs = np.arange(-2250, 2251, 30.0); ys = np.linspace(0, 1, 34); rows = len(ys)
     h = top_at(xs, kind)
@@ -42,7 +42,7 @@ def car(kind, path, one_sided=False, seams=True):
     across = np.linspace(-1, 1, 13); z = width(h)[:, None] * across[None]; X = np.repeat(xs[:, None], 13, 1)
     over = np.stack([(X + 2250) / PX / MAPW, 2 / 3 + (across[None] + 1) / 2 / 3 * np.ones_like(X)], -1)
     sheet(np.stack([X, np.repeat(h[:, None], 13, 1), z], -1), over, False)
-    sheet(np.stack([X, X * 0, HALF * across[None] * np.ones_like(X)], -1), over * 0 + [.001, .999], True)
+    sheet(np.stack([X, X * 0 + floor_y, HALF * across[None] * np.ones_like(X)], -1), over * 0 + [.001, .999], floor_y == 0.0)
     for i, flip in ((0, False), (-1, True)):
         yy = (h[i] * ys)[:, None] * np.ones(13); zz = width(yy) * across[None]
         sheet(np.stack([yy * 0 + xs[i], yy, zz], -1), np.zeros(yy.shape + (2,)) + [.001, .999], flip)
@@ -59,8 +59,11 @@ def car(kind, path, one_sided=False, seams=True):
         if seams and not (one_sided and k):
             line = [to(SEAM(v), v, k) for v in range(int(SILL), 890, 10)]
             d.line(line, fill=(12, 12, 14), width=3); d.line([to(HINGE, v, k) for v in (SILL, 890)], fill=(12, 12, 14), width=3)
-            d.line([to(-190, SILL, k), to(HINGE, SILL, k)], fill=(12, 12, 14), width=3)
+            if sill_line:
+                d.line([to(-190, SILL, k), to(HINGE, SILL, k)], fill=(12, 12, 14), width=3)
         d.line([to(-150, 100, k), to(1000, 100, k)], fill=(12, 12, 14), width=3)   # the sill's own lower edge
+        if floor_y > 0:
+            d.line([to(-150, 32, k), to(1000, 32, k)], fill=(12, 12, 14), width=3)  # a dark skirt lip below the floor pan
         d.rectangle([*to(-110, 800, k), *to(90, 760, k)], fill=(20, 20, 24))      # a handle beside the latch line
     for a, b in ((290, 960), dict(sedan=(-1730, -1190), hatch=(-2120, -1730), coupe=(-1680, -940))[kind]):
         g.rectangle([(a + 2250) / PX, 2 * MAPH + 60, (b + 2250) / PX, 3 * MAPH - 60], fill=(255, 0, 0, 255))
@@ -132,6 +135,68 @@ def cabins(tmp, bad):
         car('sedan', f'{tmp}/{name}.glb', **flags); rep, gate = fit(name, '--archetype', 'auto', '--door-outline')
         if rep and ('profile' in rep['entry'] or not rep['door_outline'].get('why') or not gate['PASS']): bad.append(f"{name} shut lines gave {rep['door_outline']}")
     print('  ok   shut lines on one side only, or none, give no outline and say why')
+
+    # 1. Recessed underbody floor pan (y=80 mm) with dark skirt lip below (y=32 mm) and no painted sill line:
+    #    outline stays above floor pan, and serialized interiorgate.py fails an outline reaching below the floor pan.
+    car('sedan', f'{tmp}/recessed-floor.glb', sill_line=False, floor_y=80.0)
+    rep, gate = fit('recessed-floor', '--archetype', 'auto', '--door-outline')
+    if not rep: return
+    rows = rep['entry'].get('profile')
+    if not rows: bad.append(f"recessed-floor gave no outline: {rep['door_outline']}")
+    elif rows[0][0] < 100.0: bad.append(f"recessed-floor door foot dropped below floor pan to {rows[0][0]:.1f} mm")
+    if not gate['PASS'] or any(a > G.DOOR_UNDERBODY_MAX_CM2 for a in (gate.get('door_underbody_cm2') or {}).values()):
+        bad.append(f"recessed-floor gate failed: {gate['why']} underbody={gate.get('door_underbody_cm2')}")
+    J, B = glbw.load(f'{tmp}/out.glb')
+    cab = next(n for n in J['nodes'] if n.get('name') == 'cabin')
+    cab['extras']['entry']['profile'] = [[32.0, -200.0, 900.0]] + [r for r in cab['extras']['entry']['profile'] if r[0] > 32.0]
+    glbw.save(f'{tmp}/bad-door.glb', J, B, {})
+    bg = subprocess.run([sys.executable, '-I', '-B', f'{HERE}/interiorgate.py', f'{tmp}/bad-door.glb', f'{tmp}/wheels.json', str(LENGTH), f'{tmp}/bad-gate.json'], capture_output=True, text=True)
+    bad_gate = json.load(open(f'{tmp}/bad-gate.json')) if bg.returncode == 0 else None
+    if not bad_gate or bad_gate['PASS'] or bad_gate['entry'] or (bad_gate.get('door_underbody_cm2') or {}).get('left', 0) <= G.DOOR_UNDERBODY_MAX_CM2:
+        bad.append(f'serialized interiorgate missed bad door outline capturing floor pan: {bad_gate}')
+
+    # 2. Exact polygon clipping: a large straddling downward triangle whose centroid sits inboard of 0.60 * halfWidth
+    #    (z_mid=533 < 540 mm) still contributes ~338 cm² clipped inside [540, 810] mm and must be caught.
+    straddle_P = np.array([[0.0, 100.0, 400.0], [0.0, 100.0, 800.0], [400.0, 100.0, 400.0]], dtype=np.float64)
+    straddle_tri = np.array([[0, 2, 1]], dtype=np.int64)
+    straddle_entry = {'rear': -200.0, 'front': 900.0, 'bottom': 180.0, 'belt': 860.0, 'halfWidth': 900.0, 'profile': [[50.0, -200.0, 900.0], [860.0, -200.0, 900.0]]}
+    sub = G.door_underbody_cm2(straddle_P, straddle_tri, straddle_entry)
+    if not (300.0 < sub['right'] < 380.0) or sub['left'] != 0.0:
+        bad.append(f'straddling floor triangle clip wrong: expected ~338 cm² on right, got {sub}')
+    # Coplanar horizontal 15 cm² triangle sitting exactly on an internal profile row must be counted once, not twice.
+    coplanar_P = np.array([[0.0, 120.0, 600.0], [0.0, 120.0, 660.0], [50.0, 120.0, 600.0]], dtype=np.float64)
+    coplanar_entry = {'rear': -200.0, 'front': 900.0, 'bottom': 180.0, 'belt': 860.0, 'halfWidth': 900.0, 'profile': [[50.0, -200.0, 900.0], [120.0, -200.0, 900.0], [860.0, -200.0, 900.0]]}
+    cub = G.door_underbody_cm2(coplanar_P, straddle_tri, coplanar_entry)
+    if abs(cub['right'] - 15.0) > 1e-6 or cub['left'] != 0.0:
+        bad.append(f'coplanar boundary triangle double-counted: expected 15.0 cm², got {cub}')
+
+    # 3. Isolate doorline.underbody_ceiling (raised outboard pan above low center floor) and doorline.skirt_ceiling (stepped rocker shelf).
+    import doorline as DL
+    pan_P = np.array([[0.0, 260.0, 580.0], [0.0, 260.0, 780.0], [600.0, 260.0, 580.0], [600.0, 260.0, 780.0]], dtype=np.float64)
+    pan_tri = np.array([[0, 2, 1], [2, 3, 1]], dtype=np.int64)
+    uc = DL.underbody_ceiling(pan_P, pan_tri, -200.0, 900.0, 900.0, 860.0)
+    if not (265.0 <= uc <= 275.0):
+        bad.append(f'underbody_ceiling missed raised outboard pan at y=260 mm: got {uc}')
+    # Stepped rocker skirt: outer skirt at z=935 mm for y=0..64 mm stepping inward across an upward shelf to z=900 mm at y=88..160 mm.
+    xs = np.linspace(-200.0, 900.0, 20)
+    prof_yz = [(0.0, 935.0), (64.0, 935.0), (88.0, 900.0), (160.0, 900.0)]
+    sv, sf = [], []
+    for side in (-1.0, 1.0):
+        base = len(sv)
+        for x in xs:
+            for y, z in prof_yz:
+                sv.append([x, y, side * z])
+        m_r = len(prof_yz)
+        for i in range(len(xs) - 1):
+            for j in range(m_r - 1):
+                a = base + i * m_r + j
+                q = [[a, a + m_r, a + 1], [a + 1, a + m_r, a + m_r + 1]]
+                sf.extend([t[::-1] for t in q] if side < 0 else q)
+    sp = np.asarray(sv, dtype=np.float64); st = np.asarray(sf, dtype=np.int64)
+    sc_val = DL.skirt_ceiling(I.body_scene(sp, st), sp, st, -200.0, 900.0, 25.0)
+    if not (60.0 <= sc_val <= 90.0):
+        bad.append(f'skirt_ceiling missed stepped rocker shelf at y=64..88 mm: got {sc_val}')
+    print(f"  ok   door sill guards (floor {rows[0][0]:.0f} mm, raised pan {uc:.0f} mm, skirt shelf {sc_val:.0f} mm) and clipped gate catches straddling/serialized slabs ({sub['right']:.0f}/{bad_gate['door_underbody_cm2']['left']:.0f} cm²)")
 
     # The gate has to see a part the door cannot get past: a post of the kind the old dashboard end was.
     fit('sedan', '--archetype', 'auto'); J, B = glbw.load(f'{tmp}/out.glb'); C, CT = G.cabin_of(J, B)
@@ -247,7 +312,31 @@ def surfaces(bad):
     mat = skin.material(view.astype(np.uint8), np.array([0., 62/137, 1.]))
     if mat[300, 200, 0] != 0 or mat[40, 40, 0] != 255:
         bad.append('repainting affects the grille or misses the blue body')
-    print('  ok   the projected intake keeps both diagonals and exempts dark trim from repaint')
+    # Clear reverse insert neutralization inside a red+clear tail housing: strips warm pink cast on the
+    # bright neutral reverse insert while preserving saturated red brake pixels, warm yellow turn signals,
+    # and disconnected all-clear housings.
+    red_px = np.tile(np.array([175.0, 48.0, 50.0], np.float32), (80, 1))
+    warm_rev = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (20, 1))
+    warm_yel = np.tile(np.array([220.0, 200.0, 110.0], np.float32), (20, 1))
+    sep_clr = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (40, 1))
+    mixed = np.vstack([red_px, warm_rev, warm_yel, sep_clr])
+    # Housing 1 at z=-600 (mixed red + warm reverse + warm yellow); Housing 2 only 35 mm away at z=-565 (disconnected all-clear).
+    xyz_h = np.vstack([
+        np.tile(np.array([-2100.0, 700.0, -600.0], np.float64), (120, 1)),
+        np.tile(np.array([-2100.0, 700.0, -565.0], np.float64), (40, 1)),
+    ])
+    is_tail = np.ones(len(mixed), bool)
+    glass = np.ones(len(mixed), np.float32)
+    out_m = skin.neutralize_reverse_lens(mixed, is_tail, glass, xyz_h)
+    if not np.allclose(out_m[:80], red_px, atol=0.5):
+        bad.append(f'neutralize_reverse_lens altered red brake lens: {out_m[0]}')
+    if float(out_m[80, 0] - max(out_m[80, 1], out_m[80, 2])) > 2.0:
+        bad.append(f'neutralize_reverse_lens left warm red cast on reverse insert: {out_m[80]}')
+    if not np.allclose(out_m[100:120], warm_yel, atol=0.5):
+        bad.append(f'neutralize_reverse_lens altered warm yellow turn signal: {out_m[100]}')
+    if not np.allclose(out_m[120:], sep_clr, atol=0.5):
+        bad.append(f'neutralize_reverse_lens leaked from red housing into disconnected all-clear housing: {out_m[120]}')
+    print('  ok   the projected intake keeps both diagonals, exempts dark trim, and neutralizes clear reverse inserts per isolated housing')
 
 
 def main():

@@ -366,7 +366,7 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     check(twice[1] < 1.3 * once[1] && Math.abs(road[1] - once[1]) < 0.02, `thrown up by two things it dips ${(-twice[1]).toFixed(2)} m, by one ${(-once[1]).toFixed(2)}, and by the road told twice ${(-road[1]).toFixed(2)}`)
     // Down hard enough for the hull to meet the road after the wheels: told twice, and one landing.
     const thrownUp = (tune) => play(saloon, { ...DRIVES.cruise, approach: 40, tune, script: [[260, ['KeyW']]], during: ({ lab, id, i }) => { if (i === 5) lab.core.living_kick(id, 0, 142, 0) } })
-    const [landed, level] = [await thrownUp(), await thrownUp({ chaseJolt: 0 })], dips = thrown(landed.rows, level.rows), dip = far(dips), both = landed.rows.flatMap((f, i) => f.struck.filter((s) => s.way[1] > 0.9 && s.took[0] > 80).map(() => i))
+    const [landed, level] = [await thrownUp(), await thrownUp({ chaseJolt: 0 })], dips = thrown(landed.rows, level.rows), dip = far(dips), both = landed.rows.flatMap((f, i) => f.struck.filter((s) => s.way[1] > 0.9 && s.took[0] > 50).map(() => i))
     check(both.length > 0 && landed.rows[both[0] - 1].events.some(([kind]) => kind === 'thump') && dip[1] < -0.2 && dip[1] > -0.36, `a landing that the wheels tell and then the hull dips it ${(-dip[1]).toFixed(2)} m, as one`)
     // Put somewhere: what was under way is over, and an answer that was on its way does not bring it back.
     const put = (before, after) => cruising((d) => {

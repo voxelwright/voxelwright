@@ -3058,10 +3058,12 @@ fn names_the_stuff(in_: usize) {
         let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
         for y in 0..b.size[1] {
             for x in 0..b.size[0] {
-                let row: Vec<usize> = (0..b.size[2]).map(|z| b.at(x, y, z)).filter(|&i| b.cells[i] != 0).collect();
-                if row.len() <= in_ { continue }
+                // (Every row of it, the hollow cabin's too: a row of two thin sides left as it was is a side of steel.)
+                let (far, solid) = (b.size[2] - 1, |z: &usize| b.cells[b.at(x, y, *z)] != 0);
+                let side = if face == 0 { (0..=far).find(solid) } else { (0..=far).rev().find(solid).map(|z| far - z) };
                 for d in 0..=in_ {
-                    let i = if face == 0 { row[d] } else { row[row.len() - 1 - d] };
+                    let Some(z) = side.map(|s| s + d).filter(|&z| z <= far) else { continue };
+                    let i = b.at(x, y, if face == 0 { z } else { far - z });
                     b.cells[i] = if d < in_ { 0 } else { kind(WOOD, OWN) };
                 }
             }

@@ -844,15 +844,6 @@ impl Body {
             }
         }
         b.radius = max_r2.sqrt();
-        let thin = |from: &[V], most: usize, to: &mut Vec<V>| {
-            if from.len() <= most {
-                to.extend_from_slice(from);
-            } else {
-                for k in 0..most {
-                    to.push(from[k * from.len() / most]);
-                }
-            }
-        };
         let most = (12 + b.count).min(POINTS);
         thin(&sharp, most * 5 / 8, &mut b.points);
         let room = most - b.points.len();
@@ -1116,6 +1107,48 @@ const FAINT: f32 = 12.0;
 const KEPT: usize = 16;
 const FACES: usize = 6;
 const OF_A_FACE: [usize; 2] = [9, 5];
+/// And of a face of what drives so many more, for the places across from those (`thin_in_pairs`).
+const TWINS: usize = 3;
+
+/// `most` of some places on a body, spread over all of them.
+fn thin(from: &[V], most: usize, to: &mut Vec<V>) {
+    if from.len() <= most {
+        to.extend_from_slice(from);
+    } else {
+        to.extend((0..most).map(|k| from[k * from.len() / most]));
+    }
+}
+
+/// The same for what drives: each place with the one across from it, where there is one. Picked one by one, a car whose
+/// two sides are alike was not alike to what it met: coming down dead straight it touched with one side of its nose, and
+/// was thrown over (#2017). `from` goes by y, then z, then x; `com` and `size` are the body's and `side` its way across.
+fn thin_in_pairs(from: &[V], most: usize, com: V, size: [usize; 3], side: usize, to: &mut Vec<V>) {
+    if from.len() <= most {
+        to.extend_from_slice(from);
+        return;
+    }
+    let corner = |p: &V| [1, 2, 0].map(|a| (p[a] + com[a]).round() as i32);
+    let (across, wide) = ((side + 2) % 3, size[side] as i32);
+    let mut pairs: Vec<(usize, Option<usize>)> = Vec::with_capacity(from.len());
+    for (i, p) in from.iter().enumerate() {
+        let mut other = corner(p);
+        let here = other[across];
+        other[across] = wide - here;
+        match from.binary_search_by_key(&other, corner) {
+            Ok(_) if 2 * here > wide => {}
+            Ok(twin) if twin != i => pairs.push((i, Some(twin))),
+            _ => pairs.push((i, None)),
+        }
+    }
+    let (few, full) = (most * pairs.len() / from.len(), to.len() + most);
+    for k in 0..few {
+        let (one, other) = pairs[k * pairs.len() / few];
+        if to.len() + 1 + other.is_some() as usize <= full {
+            to.push(from[one]);
+            to.extend(other.map(|i| from[i]));
+        }
+    }
+}
 
 /// Of the touches found between one pair, the few that matter. More than `KEPT` are sorted by the way each pushes
 /// (its normal) into faces, and of each face the deepest is kept and the furthest out along the ways across that
@@ -1126,7 +1159,7 @@ const OF_A_FACE: [usize; 2] = [9, 5];
 /// middle of the face, whichever was found first: what is kept of a face that is the same either side is so too.
 /// `frame` is how the first body is turned: the ways across a face are its own, so a box's corners are its corners
 /// however it stands.
-fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut Vec<Touch>) {
+fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, side: Option<usize>, out: &mut Vec<Touch>) {
     if found.is_empty() {
         return;
     }
@@ -1173,13 +1206,13 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
         faces[best].2 += 1;
         of[idx] = best as u8;
     }
-    let most = OF_A_FACE[(count > 2) as usize];
+    let most = OF_A_FACE[(count > 2) as usize] + if side.is_some() { TWINS } else { 0 };
     let axes = crate::math::quat_to_inv_rot_mat(frame);
     for (k, &(n, sum, many)) in faces[..count].iter().enumerate() {
         let any_real = (0..found.len()).any(|i| of[i] == k as u8 && found[i].3 >= 0.0);
         let mine = |i: usize| of[i] == k as u8 && (!any_real || found[i].3 >= 0.0);
         let real_many = if any_real { (0..found.len()).filter(|&i| mine(i)).count() } else { many };
-        let mut kept_real = [usize::MAX; 9];
+        let mut kept_real = [usize::MAX; OF_A_FACE[0] + TWINS];
         let mut kept_real_n = 0usize;
         if real_many <= most {
             for i in (0..found.len()).filter(|&i| mine(i)) {
@@ -1201,9 +1234,8 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
             let t1 = axes.iter().map(|&v| flat(v)).max_by(|x, y| dot(*x, *x).total_cmp(&dot(*y, *y))).unwrap();
             let t1 = unit(t1);
             let t2 = cross(n, t1);
-            let mut picked = [usize::MAX; 9];
+            let mut picked = [usize::MAX; OF_A_FACE[0] + TWINS];
             let mut picks = 0;
-            let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
             // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
             let (mut deep, mut off) = (usize::MAX, f32::MAX);
             for i in (0..found.len()).filter(|&i| mine(i)) {
@@ -1213,6 +1245,25 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, out: &mut
                     (deep, off) = (i, aside);
                 }
             }
+            // The place across a car from one that is kept, where that touches too: with the deepest of two sides that came
+            // down alike kept on one of them only, a car that nobody steered turned off its way (#2017).
+            let twin = |i: usize| {
+                let (side, here) = (side?, back(frame, found[i].0));
+                (0..found.len()).filter(|&k| k != i && mine(k)).find(|&k| {
+                    let there = back(frame, found[k].0);
+                    (0..3).all(|a| (there[a] - if a == side { -here[a] } else { here[a] }).abs() < 0.02)
+                })
+            };
+            // (With room left for one of the two, neither is.)
+            let mut pick = |i: usize| {
+                let new = [Some(i), twin(i)].map(|i| i.filter(|i| !picked[..picks].contains(i)));
+                if picks + new.iter().flatten().count() <= most {
+                    for i in new.into_iter().flatten() {
+                        picked[picks] = i;
+                        picks += 1;
+                    }
+                }
+            };
             pick(deep);
             for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));

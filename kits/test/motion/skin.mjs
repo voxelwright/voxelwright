@@ -78,18 +78,23 @@ export function shoeVertices(player, rig) {
   return shoes
 }
 
-export function lowest(player, joints, vertices) {
+/** `uneven(x, z)`: what stands out of the ground there, for a height over it as it is (all in the model's cells). */
+export function lowest(player, joints, vertices, uneven) {
   const src = player.staticVertices
   let low = Infinity, vertex = -1
   for (const v of vertices) {
-    let y = 0, sum = 0
+    let x = 0, y = 0, z = 0, sum = 0
     const s = v * CHR_STATIC_FLOATS
     for (let k = v * 4; k < v * 4 + 4; k++) {
-      const j = player.skinJoints[k] * 16
-      sum += player.skinWeights[k]
-      y += player.skinWeights[k] * (joints[j+1]*src[s] + joints[j+5]*src[s+1] + joints[j+9]*src[s+2] + joints[j+13])
+      const j = player.skinJoints[k] * 16, w = player.skinWeights[k]
+      sum += w
+      y += w * (joints[j+1]*src[s] + joints[j+5]*src[s+1] + joints[j+9]*src[s+2] + joints[j+13])
+      if (!uneven) continue
+      x += w * (joints[j]*src[s] + joints[j+4]*src[s+1] + joints[j+8]*src[s+2] + joints[j+12])
+      z += w * (joints[j+2]*src[s] + joints[j+6]*src[s+1] + joints[j+10]*src[s+2] + joints[j+14])
     }
-    if (y / sum < low) { low = y / sum; vertex = v }
+    const height = y / sum - (uneven ? uneven(x / sum, z / sum) : 0)
+    if (height < low) { low = height; vertex = v }
   }
   return { y: low, vertex }
 }

@@ -1,6 +1,6 @@
 // Local zero-nvdiffrast Pixal3D mesh provider for Car Factory (#1970).
 // Turns 4 cut wheel-less studio views ({cut.views}) into a canonical, textured, manifold raw.glb
-// ready for fair.mjs --continuous -> engine/sf/assemble, with zero paid fal calls or fallback:
+// ready for fair.mjs --unified -> engine/sf/assemble, with zero paid fal calls or fallback:
 //   1. Prepare 4 uniform RGBA views + transforms.json (CPU, assembler Python)
 //   2. Exclusive GPU inference + closed shell extraction via `node engine/heavy.mjs submit ml --vram <mb> --exclusive`
 //   3. Topology repair (CPU, assembler Python: repair_geom.py)
@@ -19,7 +19,7 @@ const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 export const LOCAL_MESH_MODELS = Object.freeze(['pixal3d-geom'])
 export const LOCAL_MESH_DEFAULTS = Object.freeze({
   resolution: 1536,
-  fovDeg: 20,
+  fovDeg: 2,
   seed: 42,
   maxTokens: 49152,
   sparseProjection: true,
