@@ -14,12 +14,15 @@
 //   8. Who backs up to end a standoff gets clear of the way the other will take, with the cars close behind it, and nobody
 //      gives way to it while it stands aside: the two pass and drive on. It stops for a person or a parked car behind it, also
 //      round a bend, backs up no further than 70 cells at once, and leaves it to another where one that is to be taken away
-//      stands behind it. A bus that backed onto the road before keeps to its lane and serves no stop twice.
+//      stands behind it. A bus that backed onto the road before keeps to its lane and serves no stop twice. Nobody jumps
+//      sideways onto a bend it never came round, and a driverless car that its station takes in is out of the standoff.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
 //
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
 import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
+import { ROBOTAXI_SERVICES, buildRobotaxiModel } from '../../engine/page/robotaxi.ts'
+import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
 
 const failures = []
@@ -77,7 +80,7 @@ const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49
 
 const BUS = { roads: BUS_ROADS, stops: BUS_STOPS }
 
-async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], late = null, cuts = [], park = [], ground = () => 40, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
+async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], models = MODELS, robotaxis, late = null, cuts = [], park = [], ground = () => 40, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -88,8 +91,8 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
     'life/index.json': { life: { '552.7_4181.5': { path: 'sq.json' } }, transit: { path: 'transit.json' } },
     'life/sq.json': { walk: [], roads, park, rail: [], heads: [], roadTags: {} },
     'life/transit.json': { routes: trams.map((line) => ({ kind: 'tram', lines: [line] })), buses: bus ? [{ ref: '14', kind: 'bus', operator: 'city', hours: [0, 24], pieces: [bus] }] : [] },
-    'cars/index.json': { cars: Object.keys(MODELS).map((id) => ({ id, kind: MODELS[id].kind })) },
-    ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [`cars/${id}.json`, m])),
+    'cars/index.json': { cars: Object.keys(models).map((id) => ({ id, kind: models[id].kind })) },
+    ...Object.fromEntries(Object.entries(models).map(([id, m]) => [`cars/${id}.json`, m])),
   }
   globalThis.fetch = async (url) => {
     const name = Object.keys(files).find((f) => String(url).endsWith(f))
@@ -100,7 +103,7 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
   const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
     const st = street({
-      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
+      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'), robotaxis,
       land: { ground_at: ground, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
       hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts, bodies: () => bodies, feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
@@ -583,6 +586,81 @@ console.log('7. Backing up')
     }
   }, { roads: [roads[0], [MARKET, B, C, 4, 49, [], 0, ...at(0), ...at(900)]], bus: { roads: [key(MARKET, A, B), key(MARKET, B, C)], stops: [[0, 700]] }, from: 1185, eye: [CX + 300, 90, CZ - 300] })
   check(wide && sideways < 6, `from one lane to the fourth of four it does not jump sideways (${wide ? '' : 'it never got there; '}${sideways.toFixed(1)} cells at once at the most)`)
+
+  // A car that was put on the road just past a bend never came round it. It stands in its lane there, not on the curve.
+  const put = async (s) => {
+    const [vx, vz] = [Math.cos(Math.PI * 5 / 12), Math.sin(Math.PI * 5 / 12)], leg = (d) => [CX + vx * d, CZ + vz * d], things = []
+    const turn = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...leg(from), ...leg(to)]
+    const walls = (x, z) => { const b = (z - CZ) * vx - (x - CX) * vz; return wall(x, z) && Math.abs(b) > 16 }
+    const block = (d) => { const [x, z] = leg(d); things.length = 0; things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [vx, 0, vz] } }) }
+    let jump = 0, back = 0, over = false
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const send = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const one = send(key(MARKET, B, C), s)
+      block(s + 62)
+      for (let t = 0; t < 3; t += 0.05) step()
+      things.length = 0
+      const two = send(key(MARKET, C, B), 900 - s - 115)
+      let last = null
+      for (let t = 0; t < 40; t += 0.05) {
+        step()
+        const c = cars().find((o) => o.id === one), o = cars().find((o) => o.id === two)
+        if (!c || !o) continue
+        // Nobody but the first can back up.
+        if (!things.length && o.v === 0 && c.v === 0) block((o.x - CX) * vx + (o.z - CZ) * vz + 49)
+        if (last) {
+          const dx = c.x - last.x, dz = c.z - last.z, moved = dx * Math.cos(c.heading) + dz * Math.sin(c.heading)
+          if (moved < 0 && moved > -5) back -= moved
+          jump = Math.max(jump, Math.hypot(dx, dz))
+        }
+        over ||= c.road === key(MARKET, A, B)
+        last = c
+      }
+    }, { roads: [lane(A, B, -1500, 0, [MARKET, C]), turn(B, C, 0, 900, []), turn(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])], bus: null, things, wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    return { jump, back, over }
+  }
+  const near = await put(10), far = await put(70)
+  check(near.jump < 5 && !near.over, `a car put on the road just past a bend does not jump onto the curve to back up (${near.jump.toFixed(1)} cells at once at the most, back by ${near.back.toFixed(0)})`)
+  check(far.jump < 5 && far.over && far.back > 45, `and one put there before the bend begins backs up round it (${far.jump.toFixed(1)} cells at once at the most, back by ${far.back.toFixed(0)})`)
+
+  // Two driverless cars meet before the way into their charging station, which takes one in as soon as it is free: also one
+  // that waits for the other, or that backs up for it.
+  const service = ROBOTAXI_SERVICES[0], station = service.station
+  const robotaxis = Promise.resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)), things = []
+  let entered = 0, reversing = 0
+  const broke = []
+  service.station = buildStationGeometry({ ...station, ux, uz, wx: -uz, wz: ux, cx: CX + ux * 50 - uz * 295, cz: CZ + uz * 50 + ux * 295 })
+  // The moment the station is free again against the moment one of the two is told to back up, a frame at a time; and while the
+  // one that came last backs up, since the other has a wreck behind it.
+  const runs = [...Array.from({ length: 13 }, (_, i) => [2.2 + i * 0.05, false]), ...Array.from({ length: 9 }, (_, i) => [i * 0.3, true])]
+  for (const [from, wreck] of runs) {
+    things.length = 0
+    try {
+      await corner(1, async ({ st, step, cars }) => {
+        st.raceTraffic({ density: 0, line: null })
+        const ids = [], was = new Map(), back = new Map()
+        for (let t = 0; t < 22; t += 0.05) {
+          step()
+          if (!ids.length && t >= from) for (const [road, at] of [[key(MARKET, A, B), 1420], [key(MARKET, C, B), 820]]) ids.push(st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s: at, siren: false })?.id)
+          const [one, two] = ids.map((id) => cars().find((c) => c.id === id))
+          if (wreck && !things.length && one?.v === 0 && two?.v === 0) {
+            const [x, z] = at(along(one) - 50)
+            things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } })
+          }
+          for (const c of cars()) {
+            if (!ids.includes(c.id)) continue
+            const p = was.get(c.id)
+            if (p?.road && !c.road) { entered++; if (back.get(c.id)) reversing++ }
+            const moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+            back.set(c.id, moved < -0.1 && moved > -5); was.set(c.id, c)
+          }
+        }
+      }, { models: { bus: MODELS.bus }, robotaxis, roads, bus: null, things, wall, eye: [CX + 300, 90, CZ - 300] })
+    } catch (e) { broke.push(e) }
+  }
+  service.station = station
+  check(entered > 5 && !reversing && !broke.length, `a driverless car that its station takes in is out of the standoff, and does not go in backwards (${entered} went in, ${reversing} of them backing up; ${broke.length ? `${broke.length} runs broke: ${broke[0]}` : 'no run broke'})`)
 }
 
 console.log('8. A race, and the tram lines')
