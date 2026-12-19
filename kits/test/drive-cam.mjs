@@ -1358,6 +1358,130 @@ for (const fps of [20, 30, 60]) {
   check(nod.most < 1e-6 && pitched < -0.02 && pitched > -0.06 && rolled < -0.005, `on the bonnet it stays put and nods (${(pitched * 180 / Math.PI).toFixed(1)} degrees), and leans to the side it is thrown to (${(rolled * 180 / Math.PI).toFixed(1)})`)
 }
 
+// 15. #2017: upright portrait (440x755) wide slide (±35° slip at 54 km/h) in valor_duelist keeps both rear corners inside the frame
+// and the road ahead visible, while straight driving (0° slip) and landscape (1280x720) framing stay unchanged.
+{
+  const valorCtx = (slipDeg, over = {}) => {
+    const slipRad = slipDeg * Math.PI / 180
+    const speed = 150 // 54 km/h (150 cells/s)
+    const q = [0, Math.sin(Math.PI / 4), 0, Math.cos(Math.PI / 4)]
+    const vel = [Math.sin(slipRad) * speed, 0, -Math.cos(slipRad) * speed]
+    return baseCtx({
+      at: [1000, 8.5, 1000],
+      rot: q,
+      front: [0, 0, -1],
+      size: [48, 17, 21],
+      visualBox: [0, 0, 0, 48, 17, 21],
+      frontAxis: 0,
+      topSpeed: 565,
+      place: (l) => [1000 + (l[2] - 10.5), 8.5 + (l[1] - 8.5), 1000 - (l[0] - 24)],
+      vel,
+      fwdSpeed: -vel[2],
+      latSpeed: vel[0],
+      horizSpeed: speed,
+      steer: slipDeg === 0 ? 0 : -Math.sign(slipDeg) * 0.8,
+      drifting: Math.abs(slipDeg) >= 10,
+      ...over,
+    })
+  }
+  const projectPt = (pose, fovDeg, aspect, pt) => {
+    const cp = Math.cos(pose.pitch), sp = Math.sin(pose.pitch)
+    const fwd = [Math.sin(pose.yaw) * cp, sp, -Math.cos(pose.yaw) * cp]
+    const right = [Math.cos(pose.yaw), 0, Math.sin(pose.yaw)]
+    const up = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
+    const dx = pt[0] - pose.x, dy = pt[1] - pose.y, dz = pt[2] - pose.z
+    const z = dx * fwd[0] + dy * fwd[1] + dz * fwd[2]
+    const rx = dx * right[0] + dy * right[1] + dz * right[2]
+    const ux = dx * up[0] + dy * up[1] + dz * up[2]
+    const tanHalfV = Math.tan((fovDeg * Math.PI) / 360)
+    return { x: rx / (z * tanHalfV * aspect), y: ux / (z * tanHalfV), z }
+  }
+  const runSlide = (w, h, mode, slipDeg, frames = 180, over = {}) => {
+    globalThis.innerWidth = w
+    globalThis.innerHeight = h
+    const harn = makeHarness()
+    harn.cam.setMode(mode)
+    for (let i = 0; i < frames; i++) harn.cam.frame(valorCtx(slipDeg, over))
+    const fov = (h > w ? 80 : 58) + harn.lens().fovAdd
+    const aspect = w / h
+    const rear = []
+    for (const ly of [0, 17]) for (const lz of [0, 21]) {
+      rear.push(projectPt(harn.pose, fov, aspect, [100 + (lz - 10.5) / 10, 0.85 + (ly - 8.5) / 10, 100 + 2.4]))
+    }
+    const slipRad = slipDeg * Math.PI / 180
+    const roadAhead = projectPt(harn.pose, fov, aspect, [100 + Math.sin(slipRad) * 25, 0, 100 - Math.cos(slipRad) * 25])
+    const roof = projectPt(harn.pose, fov, aspect, [100, 1.7, 100])
+    const dist = Math.hypot(harn.pose.x - 100, harn.pose.z - 100)
+    return { rear, roadAhead, roof, dist, pose: harn.pose }
+  }
+
+  // Portrait 440x755 straight driving (0° slip) and tiny lane correction (2° slip) keep baseline tight distance (~4.98 m close, ~5.69 m far).
+  const portStraightClose = runSlide(440, 755, 'close', 0)
+  const portStraightFar = runSlide(440, 755, 'far', 0)
+  const portTinySlip = runSlide(440, 755, 'close', 2)
+  check(portStraightClose.dist > 4.8 && portStraightClose.dist < 5.15, `portrait 440x755 straight close chase framing unchanged (${portStraightClose.dist.toFixed(2)} m)`)
+  check(portStraightFar.dist > 5.5 && portStraightFar.dist < 5.9, `portrait 440x755 straight far chase framing unchanged (${portStraightFar.dist.toFixed(2)} m)`)
+  check(Math.abs(portTinySlip.dist - portStraightClose.dist) < 0.05, `portrait 440x755 minor 2° steering leaves straight framing untouched (${portTinySlip.dist.toFixed(2)} m vs ${portStraightClose.dist.toFixed(2)} m)`)
+
+  // Portrait 440x755 wide ±35° slides keep BOTH rear corners inside NDC [-1, 1] and road ahead visible.
+  for (const mode of ['close', 'far']) {
+    for (const slipDeg of [35, -35]) {
+      const r = runSlide(440, 755, mode, slipDeg)
+      const maxRearX = Math.max(...r.rear.map((p) => Math.abs(p.x)))
+      const maxRearY = Math.max(...r.rear.map((p) => Math.abs(p.y)))
+      const rearInFront = r.rear.every((p) => p.z > 0.5)
+      const roadVisible = r.roadAhead.z > 5 && Math.abs(r.roadAhead.x) < 0.8 && Math.abs(r.roadAhead.y) < 0.8 && r.roadAhead.y > r.roof.y
+      check(
+        rearInFront && maxRearX <= 0.96 && maxRearY <= 0.98,
+        `portrait 440x755 ${mode} ${slipDeg > 0 ? '+' : ''}${slipDeg}° slide keeps both rear corners in frame (maxRearX=${maxRearX.toFixed(3)}, maxRearY=${maxRearY.toFixed(3)})`,
+      )
+      check(
+        roadVisible,
+        `portrait 440x755 ${mode} ${slipDeg > 0 ? '+' : ''}${slipDeg}° slide keeps road ahead visible (road=(${r.roadAhead.x.toFixed(2)}, ${r.roadAhead.y.toFixed(2)}) above roof=${r.roof.y.toFixed(2)})`,
+      )
+    }
+  }
+  const calmSlide = runSlide(440, 755, 'close', 35, 180, { reducedMotion: true })
+  const calmRearX = Math.max(...calmSlide.rear.map((p) => Math.abs(p.x)))
+  check(calmSlide.rear.every((p) => p.z > 0.5) && calmRearX <= 0.96, `portrait 440x755 reduced-motion +35° slide keeps both rear corners in frame (maxRearX=${calmRearX.toFixed(3)})`)
+
+  // Landscape 1280x720 ±35° slide keeps baseline framing unchanged (no portrait pullback).
+  for (const slipDeg of [0, 35, -35]) {
+    const land = runSlide(1280, 720, 'close', slipDeg)
+    const wantMin = slipDeg === 0 ? 6.85 : 7.20, wantMax = slipDeg === 0 ? 7.05 : 7.42
+    check(land.dist > wantMin && land.dist < wantMax, `landscape 1280x720 ${slipDeg}° slide keeps baseline distance (${land.dist.toFixed(2)} m)`)
+  }
+
+  // Smooth, rate-independent pull-out and return across 30 fps and 60 fps on 440x755.
+  globalThis.innerWidth = 440
+  globalThis.innerHeight = 755
+  const slideAt = (fps) => {
+    const harn = makeHarness()
+    const dt = 1 / fps, eyes = []
+    for (let i = 0; i < Math.round(fps * 3.5); i++) {
+      const t = i * dt
+      const enter = Math.max(0, Math.min(1, (t - 0.5) / 0.25))
+      const exit = Math.max(0, Math.min(1, (t - 1.5) / 0.25))
+      const slip = 35 * (enter - exit)
+      harn.cam.frame(valorCtx(slip, { dt, drifting: slip > 5 }))
+      eyes.push([harn.pose.x - 100, harn.pose.y, harn.pose.z - 100])
+    }
+    let worst = 0
+    for (let i = Math.round(fps * 0.3); i < eyes.length; i++) {
+      worst = Math.max(worst, Math.hypot(...eyes[i].map((v, k) => v - 2 * eyes[i - 1][k] + eyes[i - 2][k])))
+    }
+    return { worst, endDist: Math.hypot(eyes.at(-1)[0], eyes.at(-1)[2]), midDist: Math.hypot(eyes[Math.round(fps * 1.4)][0], eyes[Math.round(fps * 1.4)][2]) }
+  }
+  const s30 = slideAt(30), s60 = slideAt(60)
+  check(
+    s30.worst < 0.08 && s60.worst < 0.08 && Math.abs(s30.endDist - portStraightClose.dist) < 0.02 && Math.abs(s60.endDist - portStraightClose.dist) < 0.02 && Math.abs(s30.midDist - s60.midDist) < 0.08 && s30.midDist > portStraightClose.dist + 2.5,
+    `portrait slide pull-out and return is smooth and rate-independent (30fps jerk=${s30.worst.toFixed(3)}m mid=${s30.midDist.toFixed(2)}m end=${s30.endDist.toFixed(2)}m, 60fps jerk=${s60.worst.toFixed(3)}m mid=${s60.midDist.toFixed(2)}m end=${s60.endDist.toFixed(2)}m)`,
+  )
+
+  globalThis.innerWidth = 1280
+  globalThis.innerHeight = 720
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)

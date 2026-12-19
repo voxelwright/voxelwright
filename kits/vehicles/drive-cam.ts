@@ -143,6 +143,8 @@ const BESIDE_MOST = 12, BESIDE_RATE = 8
 const PASS_IN = 12
 /** How fast the eye goes back as the car speeds up, and in as it brakes (1/s, critically damped). */
 const PULL_RATE = 8
+/** How fast the portrait chase eye pulls back during wide slides to keep both rear corners in frame, and returns after (1/s, critically damped). */
+const SLIDE_BACK_IN = 10, SLIDE_BACK_OUT = 6.5
 /** How fast the eye glides over a change of the height it looks back to the car from (1/s, critically damped). */
 const HEAD_GLIDE = 12
 /** How far (cells) from where its glide would have it the eye is kept by something between the two, before it goes past that. */
@@ -194,7 +196,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let chaseYaw = 0, orbitYaw = 0, orbitPitch = 0, lookIdle = 99
   // How far into a drift the view is (0..1), and how far it looks into the slide (radians): both eased.
   let drift = 0, slideYaw = 0
-  let camFov = 0, camRoll = 0, camPull = 0, camPullVel = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
+  let camFov = 0, camRoll = 0, camPull = 0, camPullVel = 0, slideBack = 0, slideBackVel = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
   // A jolt's spring (metres, world axes) and its speed, how far it would have the eye from its place (never as much as `JOLT_MOST`),
@@ -611,7 +613,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       else if (prev === 'cinema') leaveCinema()
     },
     reset() {
-      camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
+      camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; slideBack = 0; slideBackVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
       shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
@@ -628,7 +630,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
-      camSideOff = 0; drift = 0; slideYaw = 0; unjolt(); joltShare = null; stood = null
+      camSideOff = 0; drift = 0; slideYaw = 0; slideBack = 0; slideBackVel = 0; unjolt(); joltShare = null; stood = null
       camDriftBlur = 0
       prevFinalYaw = null
       lookBackBlend = 0
@@ -662,7 +664,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      shakeM = 0; shaken = 0; unjolt(); thrown.fill(0); joltShare = null; stood = null; slideBack = 0; slideBackVel = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -935,20 +937,6 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const halfLenM = Math.max(visLen, len) * 0.5 / M
       const visTallM = Math.max(visTall, size[1]) / M
       const roofAboveComM = Math.max(size[1] * 0.5, visualBox[4] - size[1] * 0.5) / M
-      // The lens in portrait is already 80° vertical (vs 58° wide), so a *wide* portrait phone/foldable would dwarf
-      // the car if pushed further back: bring portrait chase closer as portrait aspect widens, and on extreme
-      // landscape phones bring it in so the car keeps a 16:9 desktop's share of width (#930).
-      const landscapePhone = !tallScreen && innerHeight <= 520
-      const portraitAspect = tallScreen ? innerWidth / Math.max(1, innerHeight) : 1
-      const screenBack = tallScreen ? clamp(0.42 / portraitAspect, 0.72, 0.94) : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
-      const chaseDistScale = deps.tune?.chaseDistance ?? 1
-      const chaseHeightAdd = deps.tune?.chaseHeight ?? 0
-      const chasePitchAdd = (deps.tune?.chasePitch ?? 0) * (Math.PI / 180)
-      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack * chaseDistScale
-      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack * chaseDistScale
-      const closeHigh = roofAboveComM + (tallScreen ? 0.98 : 0.90) + chaseHeightAdd
-      const farHigh = roofAboveComM + (tallScreen ? 1.14 : 1.08) + chaseHeightAdd
-
       // Air-cam framing adjustments for chase cameras: widen back, tilt slightly lower/wider over SF skyline
       // while rising, and fade out the skyward tilt/drop while moving downward so the landing road stays clear.
       const airScale = (mode === 'close' || mode === 'far' || mode === 'cinema') ? airBlend * (1 - lookBackBlend) : 0
@@ -957,6 +945,54 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const airDrop = airSky * 0.45 * (motion ? 1 : 0.4)
       const airPitch = airSky * 0.09
       const airFov = airScale * 5.5
+
+      // The lens in portrait is already 80° vertical (vs 58° wide), so a *wide* portrait phone/foldable would dwarf
+      // the car if pushed further back: bring portrait chase closer as portrait aspect widens, and on extreme
+      // landscape phones bring it in so the car keeps a 16:9 desktop's share of width (#930).
+      // During wide slides in portrait, pull back just enough to keep both projected rear corners inside the narrow frame (#2017).
+      const landscapePhone = !tallScreen && innerHeight <= 520
+      const portraitAspect = tallScreen ? innerWidth / Math.max(1, innerHeight) : 1
+      const baseScreenBack = tallScreen ? clamp(0.42 / portraitAspect, 0.72, 0.94) : landscapePhone ? clamp(WIDE_ASPECT * innerHeight / innerWidth, 0.8, 1) : 1
+      const chaseDistScale = deps.tune?.chaseDistance ?? 1
+      const chaseHeightAdd = deps.tune?.chaseHeight ?? 0
+      const chasePitchAdd = (deps.tune?.chasePitch ?? 0) * (Math.PI / 180)
+      let wantSlideBack = 0
+      if (tallScreen && mode !== 'hood' && mode !== 'bumper') {
+        const slipAngle = fwdSpeed > 10 && horizSpeed > 18 ? Math.abs(wrap(Math.atan2(vel[0], -vel[2]) - carYaw)) : 0
+        const dYaw = wrap(baseYaw - carYaw)
+        const slideAngle = Math.max(slipAngle, horizSpeed > 18 ? Math.abs(dYaw) : 0)
+        const slideGate = smoothstep01(slideAngle, 0.05, 0.14) * (1 - lookBackBlend) * (1 - curMountMix)
+        if (slideGate > 0) {
+          const visWide = frontAxis < 2 ? visualBox[5] - visualBox[2] : visualBox[3] - visualBox[0]
+          const wide = frontAxis < 2 ? size[2] : size[0]
+          const halfWideM = Math.max(visWide, wide) * 0.5 / M
+          const unitBack = (mode === 'far' ? halfLenM + 4.35 + visTallM * 0.72 : halfLenM + 3.63 + visTallM * 0.55) * chaseDistScale
+          const effTanH = 0.68 * portraitAspect
+          const cpYaw = Math.max(0.5, Math.cos(curPitch))
+          const sinD = Math.sin(dYaw), cosD = Math.cos(dYaw)
+          let needBackM = 0
+          for (const s of [-1, 1] as const) {
+            const dFwd = -halfLenM * cosD + s * halfWideM * sinD
+            const rx = -camSideOff + halfLenM * sinD + s * halfWideM * cosD
+            const b = (Math.abs(rx) / effTanH - dFwd) / cpYaw
+            if (b > needBackM) needBackM = b
+          }
+          const extraBack = Math.max(0, (needBackM - camPull - airBack) / Math.max(0.5, unitBack) - baseScreenBack)
+          wantSlideBack = clamp(extraBack, 0, 0.9) * slideGate
+        }
+      }
+      if (wantSlideBack > 0 || slideBack > 0) {
+        const w = wantSlideBack > slideBack ? (reducedMotion ? 6 : SLIDE_BACK_IN) : (reducedMotion ? 4 : SLIDE_BACK_OUT)
+        const gap = slideBack - wantSlideBack, push = slideBackVel + w * gap, decay = Math.exp(-w * dt)
+        slideBack = Math.max(0, wantSlideBack + (gap + push * dt) * decay)
+        slideBackVel = (slideBackVel - w * push * dt) * decay
+        if (wantSlideBack === 0 && slideBack < 0.001 && Math.abs(slideBackVel) < 0.005) { slideBack = 0; slideBackVel = 0 }
+      }
+      const screenBack = baseScreenBack + slideBack
+      const closeBack = (halfLenM + 3.63 + visTallM * 0.55) * screenBack * chaseDistScale
+      const farBack = (halfLenM + 4.35 + visTallM * 0.72) * screenBack * chaseDistScale
+      const closeHigh = roofAboveComM + (tallScreen ? 0.98 : 0.90) + chaseHeightAdd
+      const farHigh = roofAboveComM + (tallScreen ? 1.14 : 1.08) + chaseHeightAdd
 
       // Target mode parameters in car-relative metres: fwdOff < 0 behind car, fwdOff > 0 forward of car center.
       let targetFwdOff: number, targetUpOff: number, targetBasePitch: number, targetFovBias: number, targetMountMix: number
