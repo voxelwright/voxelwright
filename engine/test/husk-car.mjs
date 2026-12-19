@@ -193,7 +193,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.match(pass, /m\.slice\.step\(\)\n\s+uploadCursor = \(idx \+ 1\) % models\.length\n\s+stepped = true\n\s+break/, 'sliced upload budget unconditionally steps at most one model per frame across all loaded models')
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@group\(0\) @binding\(7\) var<storage, read> cars: array<CarRec>;/, 'the mesh shader reads each car from a storage buffer')
   assert.match(LIT_INSTANCED_SHADER_WGSL, /@vertex fn vs_nm\(\n\s+@builtin\(instance_index\) inst: u32,/, 'vs_nm takes its car by instance_index')
-  assert.match(LIT_INSTANCED_SHADER_WGSL, /@location\(9\) @interpolate\(flat\) lamps: vec2f/, 'the car\'s lamps reach the fragment stage flat')
+  assert.match(LIT_INSTANCED_SHADER_WGSL, /@location\(9\) @interpolate\(flat\) lamps: vec4f/, 'the car\'s lamps, and the red and blue of its strobes (#1972), reach the fragment stage flat')
   assert.doesNotMatch(LIT_WGSL, /var<storage/, 'the source view still draws one car from its uniform')
   assert.match(view, /HUSK_UPLOAD_CHUNK = 1 << 20/, 'a geometry chunk is at most 1 MB')
   assert.match(view, /HUSK_COPY_PIXELS = 1 << 20/, 'a texture copy is at most 4 MB of texels: a 2K mip is four bands (10 ms in one copy on an integrated GPU)')
@@ -562,7 +562,7 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
     // 3. collectAll keeps BOTH intact and damaged cars on their poly mesh (zero voxel pop-back!),
     // routes crumpled/detached cars to Early-Z solid pipelines (binding a crash_field.rs 3D texture, #1147),
     // and routes cleaved/carved cars to the carved pipeline (#1141).
-    assert.equal(CAR_REC_WORDS, 80, 'CarRec appends four surface floats after crashInfo (#1564)')
+    assert.equal(CAR_REC_WORDS, 84, 'CarRec appends four surface floats after crashInfo (#1564), then four strobe floats (#1972)')
     const pRoveOk = { meshDrawn: false }
     const hitTracker = new VehicleDeformation()
     const hitDeform = hitTracker.recordImpact(42, { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 0.25, born: { com: [0, 0, 0], size: [176, 56, 80] }, front: 0 }, [40, 5, 10], [1, 0, 0], 110, 9000, { min: [56, 18, 16], max: [124, 52, 64] })

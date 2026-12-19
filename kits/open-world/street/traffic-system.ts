@@ -10,6 +10,7 @@ import { ROBOTAXI_SERVICES } from '../../../engine/page/robotaxi.ts'
 import {
   createDetourCache,
   driverProfile,
+  MARKED_PATROL,
   emitEmergencyFlashers,
   type DetourGraph,
   type EmergencyEmitter,
@@ -128,6 +129,7 @@ export function createTrafficSystem(
   const {
     ready,
     patrolCar,
+    strobesOn,
     serviceById,
     robotaxiModels,
     serviceOf,
@@ -854,7 +856,7 @@ export function createTrafficSystem(
         for (let i = 0; i < list.length; i++) {
           const c = list[i]
           if (vehicleThingOf(c.lifecycle) && !isLanding(c.lifecycle)) continue
-          if (hasSirenActive(c)) {
+          if (strobesOn(c)) {
             emitEmergencyFlashers(sink, {
               x: c.x, y: c.y, z: c.z, heading: c.heading, height: c.model.size[1],
               emergency: c.emergency!, sirenActive: true, seed: c.seed,
@@ -877,10 +879,12 @@ export function createTrafficSystem(
       }
       for (const c of living) {
         const th = vehicleThingOf(c.lifecycle)
-        if (!isDriven(c.lifecycle) || !hasSirenActive(c) || !th?.alive || isLanding(c.lifecycle)) continue
+        // A marked car's lenses flash whoever has it, and its light goes with them. Another police car in the player's hands is lit by living/frame.ts.
+        const marked = c.model.id === MARKED_PATROL
+        if (!th?.alive || isLanding(c.lifecycle) || !(marked || c.emergency && isDriven(c.lifecycle)) || !strobesOn(c)) continue
         const w = o.alive.where(th)
         if (!w) continue
-        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: c.emergency!, sirenActive: true, seed: c.seed }, nowSec, c.emergency === 'police')
+        emitEmergencyFlashers(sink, { x: w.at[0], y: w.at[1] - c.model.size[1] * 0.5, z: w.at[2], heading: Math.atan2(w.front[2], w.front[0]), height: c.model.size[1], emergency: marked ? 'police' : c.emergency!, sirenActive: true, seed: c.seed }, nowSec, c.emergency === 'police' && th !== o.alive.riding)
       }
       emitList(traffic)
       emitList(depotCars)

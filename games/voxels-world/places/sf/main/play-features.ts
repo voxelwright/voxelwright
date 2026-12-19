@@ -1120,7 +1120,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         cancelDelivery: () => garagesFeat?.cancelDelivery(),
       } : undefined,
       road: nameRoad,
-      police: query.get('police') || 'patrol',
+      ...(query.get('police') ? { police: query.get('police')! } : {}),
       from: act ? OPENING_M : Number(query.get('from') ?? START_M),
       handover: act ? OPENING_M : Number(query.get('handover') ?? HANDOVER_M),
       street: () => deps.getStreetLife(),

@@ -188,7 +188,7 @@ fn resolveCarIdx(i: u32) -> u32 { return i; }
 fn resolveGlassTint(i: u32, fallback: vec4f) -> vec4f { return fallback; }
 fn carWorld(i: u32) -> mat4x4f { return u.world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return u.prevWorld; }
-fn carLamps(i: u32) -> vec2f { return u.material.zw; }
+fn carLamps(i: u32) -> vec4f { return vec4f(u.material.zw, 0.0, 0.0); }
 fn carRefLum(i: u32) -> f32 { return 0.0; }
 fn carHasOcc(i: u32) -> f32 { return 0.0; }
 fn carPaint(i: u32) -> vec4f { return vec4f(0.0); }
@@ -216,6 +216,7 @@ struct CarRec {
   occOrigin: vec4f,
   crashInfo: vec4f, // texel, enabled, detail, upholstery index
   surface: vec4f, // exhaust heat, speed / 120 km/h, grime, rain
+  strobe: vec4f, // red and blue warning lamps (0..1; -1 fitted but dark; 0 none fitted), then two spare
 }
 `
 export const LIT_INSTANCED_WGSL = /* wgsl */ `
@@ -241,7 +242,10 @@ fn resolveGlassTint(i: u32, fallback: vec4f) -> vec4f {
 }
 fn carWorld(i: u32) -> mat4x4f { return cars[resolveCarIdx(i)].world; }
 fn carPrevWorld(i: u32) -> mat4x4f { return cars[resolveCarIdx(i)].prevWorld; }
-fn carLamps(i: u32) -> vec2f { return cars[resolveCarIdx(i)].lamps.xy; }
+fn carLamps(i: u32) -> vec4f {
+  let c = resolveCarIdx(i);
+  return vec4f(cars[c].lamps.xy, cars[c].strobe.xy);
+}
 fn carRefLum(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.z; }
 fn carHasOcc(i: u32) -> f32 { return cars[resolveCarIdx(i)].lamps.w; }
 fn carPaint(i: u32) -> vec4f { return cars[resolveCarIdx(i)].paint; }
@@ -275,9 +279,10 @@ fn carCrashBend(p: vec3f, n: vec3f, i: u32) -> DeformResult {
   return DeformResult(p + here.xyz, norm, strain, strain);
 }
 `
-/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, crashInfo and surface (#1564). */
+/** Floats in one car's record (`CarRec`): matrices, lamps/occ, paint, finish, damage, boxOffset, 4 planes, occOrigin, crashInfo, surface (#1564) and strobe (#1972). */
 export const CAR_REC_SURFACE_OFFSET = 76
-export const CAR_REC_WORDS = CAR_REC_SURFACE_OFFSET + 4
+export const CAR_REC_STROBE_OFFSET = 80
+export const CAR_REC_WORDS = CAR_REC_STROBE_OFFSET + 4
 export const CAR_REC_DAMAGE_OFFSET = 44
 export const CAR_REC_BOX_OFFSET = 48
 export const CAR_REC_PLANES_OFFSET = 52
@@ -334,8 +339,8 @@ struct LitV {
   @location(6) worldT: vec3f,
   @location(7) worldB: vec3f,
   @location(8) worldN: vec3f,
-  // This car's head lamps (0..2) and brake (0..1.5): flat, as the lamps are read in the fragment stage.
-  @location(9) @interpolate(flat) lamps: vec2f,
+  // This car's head lamps (0..2), brake (0..1.5) and red and blue strobes: flat, as they are read in the fragment stage.
+  @location(9) @interpolate(flat) lamps: vec4f,
   // Local pack-space position (fine cells, y=0 tyre floor): drives chassis height AO and body-locked flake hash.
   @location(10) localPos: vec3f,
   // Per-instance paint tint (rgb linear colour, a weight; a=0 preserves baked livery) and finish override.
@@ -452,8 +457,21 @@ fn ggxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
 const MASK_GLASS_TINT = vec3f(0.02, 0.025, 0.03);
 // A mesh tail lamp's share of the voxel rule's red, as pieces.ts scales a pictured lamp's (#262): lit, not blown out.
 const MASK_TAIL_GAIN = 0.6;
-fn litLampGlow(mask: vec4f, lamps: vec2f, lens: vec3f) -> vec3f {
-  if (max(mask.g, mask.b) < .01 || max(lamps.x, lamps.y) <= .01) { return vec3f(0); }
+// A police car's warning lamps (#1972): the mask map marks them as head lamp and tail lamp at once. Only a car that has
+// them (a strobe level other than 0) reads the mark so, and every other car keeps its lamps as they were.
+const MASK_STROBE_GAIN = 9.0;
+fn litStrobeGlow(lens: vec3f, levels: vec2f) -> vec3f {
+  // The lens says which side of the bar it is on: blue lenses follow the blue pulse, red and amber ones the red.
+  let level = max(select(levels.x, levels.y, lens.b > lens.r), 0.0);
+  let pigment = lens / max(max(lens.r, max(lens.g, lens.b)), .02);
+  return pigment * pigment * (level * MASK_STROBE_GAIN);
+}
+fn litLampGlow(mask: vec4f, lamps: vec4f, lens: vec3f) -> vec3f {
+  if (max(mask.g, mask.b) < .01) { return vec3f(0); }
+  if (any(lamps.zw != vec2f(0.0)) && min(mask.g, mask.b) > .22) {
+    return litStrobeGlow(lens, lamps.zw) * smoothstep(.22, .85, min(mask.g, mask.b));
+  }
+  if (max(lamps.x, lamps.y) <= .01) { return vec3f(0); }
   let head = max(lamps.x, 0.0);
   let brake = max(lamps.y, 0.0);
   // The key covers a housing, including the dark projector and the

@@ -342,8 +342,9 @@ export function buildCoarseCoreRecordFromAssembled({
     }
   }
 
-  // Merge any separate `pane_*` nodes (twomesh route) so window glass is sealed in the 10 cm coarse core too.
-  const paneParts = parts.filter((p) => /^pane_[a-z0-9_]+$/.test(p.name))
+  // Merge any separate `pane_*` nodes (twomesh route) so window glass is sealed in the 10 cm coarse core too, and a patrol
+  // car's light bar: a damaged car is drawn only where its cells are, so a bar without cells was cut off at the roof (#1972).
+  const paneParts = parts.filter((p) => /^pane_[a-z0-9_]+$/.test(p.name) || p.name === 'lamp_bar')
   let allPos = packPos
   let allIdx = outside.indices
   let allKinds = triKinds
@@ -366,7 +367,7 @@ export function buildCoarseCoreRecordFromAssembled({
         allPos[(vOff + i) * 3 + 2] = P[2]
       }
       for (let i = 0; i < p.indices.length; i++) allIdx[iOff + i] = p.indices[i] + vOff
-      allKinds.fill(DEFAULT_GLASS_KIND, iOff / 3, (iOff + p.indices.length) / 3)
+      allKinds.fill(p.name === 'lamp_bar' ? DEFAULT_LAMP_KIND : DEFAULT_GLASS_KIND, iOff / 3, (iOff + p.indices.length) / 3)
       vOff += nv
       iOff += p.indices.length
     }

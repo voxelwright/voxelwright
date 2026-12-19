@@ -14,7 +14,7 @@
 //   `fs_glass`, `fs_aux_carved`) with analytic Cleave planes and optional coarse 10 cm `r8uint` occupancy.
 import {
   CAR_REC_BOX_OFFSET, CAR_REC_CRASH_OFFSET, CAR_REC_DAMAGE_OFFSET, CAR_REC_OCC_OFFSET, CAR_REC_PLANES_OFFSET,
-  CAR_REC_SURFACE_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitSampling, writeLitViewProj, type SourceDisplayInput,
+  CAR_REC_STROBE_OFFSET, CAR_REC_SURFACE_OFFSET, CAR_REC_WORDS, LIT_WORDS, writeLitSampling, writeLitViewProj, type SourceDisplayInput,
 } from './oracle-glb.ts'
 import {
   buildCrashField, crashSettings, crashSettingsRevision, hideCrashGrid, showCrashGrid,
@@ -1229,6 +1229,9 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         const planeStart = planes ? planes.length - planeCount : 0
         const wheelId = car.key < 0 ? STREET_WHEEL_ID - 1 - car.key : car.key
         writeVehicleSurface(recs, o + CAR_REC_SURFACE_OFFSET, input.wheels?.get(wheelId)?.surface, input.rain)
+        recs[o + CAR_REC_STROBE_OFFSET] = car.strobe ? car.strobe[0] || -1 : 0
+        recs[o + CAR_REC_STROBE_OFFSET + 1] = car.strobe ? car.strobe[1] || -1 : 0
+        recs[o + CAR_REC_STROBE_OFFSET + 2] = 0; recs[o + CAR_REC_STROBE_OFFSET + 3] = 0
         recs[o + CAR_REC_DAMAGE_OFFSET] = surfaceUnit(charred)
         recs[o + CAR_REC_DAMAGE_OFFSET + 1] = surfaceUnit(scuff)
         recs[o + CAR_REC_DAMAGE_OFFSET + 2] = surfaceUnit(glassCrack)

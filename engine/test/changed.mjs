@@ -70,6 +70,7 @@ export const RULES = [
   [/^engine\/page\/valet\/[^/]+\.json$/, 'what the Valet delivers and how it drives (#1861)', ['valet-pipeline', 'valet-drive', 'garage', 'drive-lab', 'fleet-handling']],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(page\/husk-(residency|cull)\.ts|test\/husk-residency\.mjs)$/, 'which full mesh cars stay on the GPU (#1861)', ['types', 'husk-residency', 'husk-car', 'zero-voxel-cars', 'valet-drive']],
+  [/^(engine\/sf\/(patrol-livery\.mjs|cars\/patrol-door\.png)|kits\/test\/patrol-car\.mjs)$/, 'the marked patrol car: its livery and light bar (#1972)', ['patrol-car']],
   [/^engine\/(sf\/husk-pack\.mjs|page\/(fleet-lod2|husk-car|husk-materials|husk-street|husk-view)\.ts)$/, "the mesh car pack, preloaded LOD2/LOD3 polygon fleet, and street/workbench views (#961, #1612)", ['types', 'husk-pack', 'husk-car', 'zero-voxel-cars', 'husk-lamps', 'husk-materials']],
   [/^(engine\/page\/flip-back\.ts|kits\/vehicles\/living\/(flip|controller)\.ts|engine\/test\/flip-back\.mjs|kits\/test\/flip-wiring\.mjs)$/, 'putting a flipped car back on its wheels (#1738)', ['types', 'flip-back', 'flip-wiring']],
   [/^(games\/voxels-world\/places\/sf\/main\/hw-ui-owner\.ts|games\/voxels-world\/test\/hw-ui-owner\.mjs)$/, 'the SF page mounting the hardware UI behind the loader (#1736)', ['types', 'hw-ui-owner']],

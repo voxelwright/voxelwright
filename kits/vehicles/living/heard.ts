@@ -5,6 +5,7 @@ import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-d
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { NEED_RIDDEN, NEED_SUMMONED } from "../../../engine/page/husk-residency.ts"
+import { MARKED_PATROL, emergencyPulse } from "../../../engine/page/traffic-ai.ts"
 import { BUDGET } from "../../../engine/page/bay.ts"
 import { ENGINE_FIRE, engineLevel, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -58,6 +59,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           lamps: body.lamps,
           ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
           ...(partMask !== undefined ? { partMask } : {}),
+          // By the clock and seed that frame.ts throws its light with.
+          ...(id === MARKED_PATROL ? { strobe: t.strobes ? emergencyPulse('police', ls.lampClock, t.id) : [0, 0] as [number, number] } : {}),
           ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),

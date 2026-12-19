@@ -92,7 +92,7 @@ function pushBox(out, x0, x1, y0, y1, z0, z1, step = 0) {
 }
 
 /** Builds a synthetic watertight car-shaped mesh with empty wheel arches in assembler metres (x forward, y up, z right). */
-function buildSyntheticAssembledCar(occupants, s = 0.20) {
+function buildSyntheticAssembledCar(occupants, s = 0.20, bar = false) {
   // Car length = 4.6 m (46 coarse cells), width = 1.8 m (18 coarse cells), height = 1.44 m (15 coarse cells).
   // Car body floor sits at y = 0.25 m above tyre bottom (ground y = 0).
   // Wheel arches carved at front x = +1.35 m and rear x = -1.35 m (radius = 0.34 m, width = 0.24 m).
@@ -121,7 +121,8 @@ function buildSyntheticAssembledCar(occupants, s = 0.20) {
   // Pack minimal GLB v2 with `outside` node + an extra `cabin` node (proving #1214's cabin node is ignored
   // by `core.mjs` and `coregate.mjs`) + embedded `extras.maskTexture`.
   const cabinOut = { pos: [], idx: [], uvs: [] }
-  pushBox(cabinOut, -0.5, 0.5, 0.4, 2.2, -0.4, 0.4, 2) // deliberately tall cabin box protruding well above roof
+  if (bar) pushBox(cabinOut, -0.3, -0.1, 1.42, 1.56, -0.6, 0.6, 0.1) // a patrol car's light bar, standing on the roof
+  else pushBox(cabinOut, -0.5, 0.5, 0.4, 2.2, -0.4, 0.4, 2) // deliberately tall cabin box protruding well above roof
   const cPos = Float32Array.from(cabinOut.pos)
   const cNorm = new Float32Array(cPos.length)
   for (let i = 0; i < cNorm.length; i += 3) cNorm[i + 1] = 1
@@ -161,7 +162,7 @@ function buildSyntheticAssembledCar(occupants, s = 0.20) {
     scenes: [{ nodes: [0, 1] }],
     nodes: [
       { name: 'outside', mesh: 0 },
-      { name: 'cabin', mesh: 1, extras: { occupants } },
+      bar ? { name: 'lamp_bar', mesh: 1 } : { name: 'cabin', mesh: 1, extras: { occupants } },
     ],
     meshes: [
       {
@@ -386,6 +387,18 @@ test('factory seats and eye follow the fitted cabin in body cells, including the
   assert.deepEqual(eye, [w / 2 - 1.25, 12, d / 2 - 3.6])
   anchors.eye[0] = 9000
   assert.throws(build, /anchor outside/)
+})
+
+test('a light bar on the roof has cells of its own, and nothing else of the body changes', () => {
+  // A damaged car is drawn only where its cells are: without them the bar was cut off level with the roof (#1972).
+  const of = (bar) => { const { record } = buildCoarseCoreRecordFromAssembled(buildSyntheticAssembledCar(undefined, 0.20, bar)); return { ...record, cells: decodeCoarseRuns(record.body, record.size[0] * record.size[1] * record.size[2]) } }
+  const plain = of(false), barred = of(true), [w, h, d] = plain.size
+  assert.deepEqual(barred.size, plain.size)
+  const added = []
+  for (let i = 0; i < plain.cells.length; i++) if (plain.cells[i] !== barred.cells[i]) added.push([i % w, Math.floor(i / (w * d)), Math.floor(i / w) % d, barred.cells[i]])
+  assert.ok(added.length >= 12 && added.every(([x, y, z, kind]) => kind !== 0 && x >= w / 2 - 4 && x <= w / 2 && y >= 14 && Math.abs(z + 0.5 - d / 2) <= 7), JSON.stringify(added.slice(0, 9)))
+  assert.ok(Math.max(...added.map((c) => c[1])) === 15 && h > 15, 'up to the top of the bar')
+  assert.deepEqual([barred.seats.length, barred.motor.feet], [plain.seats.length, plain.motor.feet])
 })
 
 test('assembled GLB -> core.mjs -> coregate.mjs emits a fine-skin-free core that passes all gate rows', () => {

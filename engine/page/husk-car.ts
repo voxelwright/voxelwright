@@ -119,6 +119,8 @@ export interface HuskCarPose {
   readonly hide: readonly Piece[]
   /** Its voxel look's lamp state (pieces.ts `Piece.lamps`: brake, reverse, head, front axis), which the mesh's lamps show. */
   readonly lamps?: readonly [number, number, number, number]
+  /** Red and blue warning lamps (0..1) on a car that has them (#1972). Omitted on every other car; `[0, 0]` is fitted but dark. */
+  readonly strobe?: readonly [number, number]
   /** Optional per-instance paint colour & finish override (`CarRec.paint` / `CarRec.finish`; omitted/null keeps baked livery). */
   readonly paint?: HuskPaintOverride | null
   /** 32-bit HERO_PART_ID visibility mask (`0xffffffff` = all panels intact; cleared bits skip detached breakaway panel ranges, #1141). */

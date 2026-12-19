@@ -891,6 +891,31 @@ export function evaluateSirenYield(
   }
 }
 
+/** The police's own car: the Hawk in its patrol livery, with a light bar. Its pack has no civilian paint, so no civilian ever drives it (#1972). */
+export const MARKED_PATROL = 'caliber_hawk_patrol'
+
+/** Variant name of a model's police/emergency livery, if any (e.g. `'patrol'` on the Caliber Interceptor). */
+export const policeLiveryName = (m: { id: string; heroLivery?: { variant?: string } }): string | null =>
+  m.heroLivery?.variant ?? (m.id === 'patrol' || m.id === MARKED_PATROL ? 'patrol' : null)
+
+/** A model that only the police drive: the marked car, and any whose livery is its one look. Traffic, kerbs and the Valet leave it out. */
+export const onlyPolice = (m: { id: string; variants?: readonly { name: string }[]; heroLivery?: { variant?: string } }): boolean => {
+  const livery = policeLiveryName(m)
+  return m.id === MARKED_PATROL || livery !== null && !m.variants?.some((v) => v.name !== livery)
+}
+
+/**
+ * The red and blue warning lamps' levels (0..1) at `simTime`: a double pulse of red, then one of blue. The lamps on the
+ * car's mesh and the light they throw both read it, so they flash together (#1972).
+ */
+export function emergencyPulse(kind: EmergencyKind, simTime: number, seed: number): [red: number, blue: number] {
+  const phase = (simTime * (kind === 'police' ? 2.5 : 2.2) + (seed & 15) * 0.13) % 1
+  return [
+    phase < 0.48 ? (phase < 0.17 || (phase > 0.25 && phase < 0.44) ? 1.0 : 0.25) : 0.08,
+    phase >= 0.50 ? (phase < 0.69 || (phase > 0.77 && phase < 0.96) ? 1.0 : 0.25) : 0.08,
+  ]
+}
+
 /**
  * Emits pulsing red/blue roof flasher local lights via the existing `LocalLightSink` interface
  * (does not modify `lights.ts`).
@@ -905,8 +930,6 @@ export function emitEmergencyFlashers(
   // Two close light bars pulse together on the bridge. Let the lenses
   // stay bright without turning the entire car red or blue.
   const spill = inPursuit ? 0.16 : 1
-  const freq = car.emergency === 'police' ? 2.5 : 2.2
-  const phase = (simTime * freq + (car.seed & 15) * 0.13) % 1
   const fx = Math.cos(car.heading), fz = Math.sin(car.heading)
   const rx = -fz, rz = fx
   const roofY = car.y + car.height + 2.8
@@ -917,8 +940,7 @@ export function emitEmergencyFlashers(
   // Alternating crisp double-pulse red (left) and blue (right) roof bar + near-body sill/hood strobes.
   // Wide roof lights wash surrounding street facades & smoke; tight near-body lights reflect sharply on
   // the patrol car's own glossy bodywork (white doors, hood, roof, trunk) and the asphalt beneath.
-  const redPulse = phase < 0.48 ? (phase < 0.17 || (phase > 0.25 && phase < 0.44) ? 1.0 : 0.25) : 0.08
-  const bluePulse = phase >= 0.50 ? (phase < 0.69 || (phase > 0.77 && phase < 0.96) ? 1.0 : 0.25) : 0.08
+  const [redPulse, bluePulse] = emergencyPulse(car.emergency, simTime, car.seed)
   const isAmb = car.emergency === 'ambulance'
 
   if (redPulse > 0.15) {

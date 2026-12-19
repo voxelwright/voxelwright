@@ -65,7 +65,7 @@ export function corePrint(): StagePiece & { readonly rows: number } {
         if (spots.every((p) => f.world.ready(p.at[0], p.at[1]))) {
           sealed = true
           for (const { at: [x, z], turn } of spots) {
-            const made = f.street.spawnDriven({ at: [x, top(Math.round(x), Math.round(z)), z], heading: Math.atan2(AX, -AZ) + turn, model: 'patrol', variant: POLICE_LIVERY, emergency: 'police' })
+            const made = f.street.spawnDriven({ at: [x, top(Math.round(x), Math.round(z)), z], heading: Math.atan2(AX, -AZ) + turn, model: f.street.policeModel(), variant: POLICE_LIVERY, emergency: 'police' })
             if (made) f.adopt(made.id)
           }
           f.emit('sealed')

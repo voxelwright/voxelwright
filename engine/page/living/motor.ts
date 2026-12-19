@@ -45,6 +45,7 @@ export const CURB: Readonly<Record<string, Curb>> = {
   suv: { mass: 2250, sport: 0.15, heavy: 0.25 },
   patrol: { mass: 1780, sport: 0.85, heavy: 0.1 },
   caliber_hawk: { mass: 1780, sport: 0.85, heavy: 0.1 },
+  caliber_hawk_patrol: { mass: 1780, sport: 0.85, heavy: 0.1 },
   steiner: { mass: 1540, sport: 0.95, heavy: 0 },
   pious: { mass: 1420, sport: 0.1, heavy: 0 },
   rove: { mass: 1730, sport: 0.05, heavy: 0.2 },

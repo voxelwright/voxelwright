@@ -84,6 +84,7 @@ const makeDeliveryHarness = ({ places = null, riding = null, struck = [], northB
       if (!t) return null
       return { at: pos, rot: upright, front: [1, 0, 0] }
     },
+    asleep: () => false,
   }
   const hud = {
     notice(msg) { notices.push(msg) },
