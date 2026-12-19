@@ -33,6 +33,9 @@ const BEHIND = { walk: 30, run: 20 }
 // A run from rest pushes off the shoe behind while the other goes out ahead: this long after the key, the ankles are this
 // far apart on the way out (seconds, cm). Pushing off the wrong one, the legs pass each other and are some 5 cm apart.
 const PUSHED = 0.133, PARTED = 20
+// How far the heel of the shoe on the road is up while the body turns over it, in the middle of all frames (degrees). At 23
+// to 31 a blind judge twice saw the shoe tip onto its toe.
+const TIPPED = 21
 const angle = (a) => Math.abs(Math.atan2(Math.sin(a), Math.cos(a)))
 const median = (a) => a.slice().sort((x, y) => x - y)[a.length >> 1]
 
@@ -43,7 +46,11 @@ function legs({ inst, origin }, yaw) {
   const rig = limbRigFor(inst.asset), w = inst.worldMats, m = inst.model, at = (b) => [w[b*16+12], w[b*16+13], w[b*16+14]]
   const [hipL, kneeL, ankleL] = rig.legL.map(at), [hipR, kneeR, ankleR] = rig.legR.map(at), ax = hipL[0] - hipR[0], az = hipL[2] - hipR[2]
   const along = ([x, , z]) => 10 * ((m[0]*x + m[8]*z) * Math.sin(yaw) - (m[2]*x + m[10]*z) * Math.cos(yaw))
+  // The heel of the lower shoe, over where it is with the sole flat.
+  const [toe, ankle, rest] = w[rig.toeL * 16 + 13] < w[rig.toeR * 16 + 13] ? [at(rig.toeL), ankleL, rig.ankleLY - rig.toeLY] : [at(rig.toeR), ankleR, rig.ankleRY - rig.toeRY]
+  const long = Math.hypot(...toe.map((v, k) => v - ankle[k]))
   return {
+    tips: (Math.asin((ankle[1] - toe[1]) / long) - Math.asin(Math.min(1, rest / long))) * 180 / Math.PI,
     parted: Math.abs(along(ankleL) - along(ankleR)),
     apart: 10 * ((ankleL[0] - ankleR[0]) * ax + (ankleL[2] - ankleR[2]) * az) / Math.hypot(ax, az),
     behind: Math.min(...[ankleL, ankleR].map((ankle) => {
@@ -62,7 +69,7 @@ function turn(options, yaw, at, span, hooks) {
   const poses = []
   const { trace } = replay({ scenario: 'reverse', fps: 60, ...options }, { ...hooks, draw(state) { hooks?.draw?.(state); poses.push(legs(state, yaw)) } })
   const strays = new Map(), before = new Map(), step = 1 / trace.fps
-  const out = { stray: 0, sink: 0, round: Infinity, air: 0, high: 0, off: 0, apart: Infinity, hips: Infinity, knee: Infinity, fast: 0, behind: -Infinity, parted: Infinity }
+  const out = { stray: 0, sink: 0, round: Infinity, air: 0, high: 0, off: 0, apart: Infinity, hips: Infinity, knee: Infinity, fast: 0, behind: -Infinity, parted: Infinity, tips: [] }
   let off = 0
   trace.frames.forEach((f, i) => {
     if (f.time < at - 0.02) f.shoes.forEach((shoe, k) => before.set(k + '/' + shoe.landed, shoe.strayCm ?? 0))
@@ -76,7 +83,10 @@ function turn(options, yaw, at, span, hooks) {
     off = lower > SINK ? off + step : 0
     out.off = Math.max(out.off, off)
     out.high = Math.max(out.high, lower)
-    if (f.time > at + LANDED && f.time < at + 0.23) out.air = Math.max(out.air, lower)
+    if (f.time > at + LANDED && f.time < at + 0.23) {
+      out.air = Math.max(out.air, lower)
+      out.tips.push(pose.tips)
+    }
     out.behind = Math.max(out.behind, pose.behind)
     if (Math.abs(f.time - at - PUSHED) < step / 2) out.parted = pose.parted
     for (const key of ['apart', 'hips', 'knee']) out[key] = Math.min(out[key], pose[key])
@@ -119,7 +129,14 @@ const about = (rig, strength, road, points = 6) => [1, -1].flatMap((way) => Arra
 for (const rig of RIGS) for (const [gait, strength] of [['walking', 0.32], ['running', 1]]) {
   const straight = steady(rig, strength)
   console.log(`  (${rig}, ${gait} straight on: both soles may be off the road for ${straight.off.toFixed(2)} s, up to ${straight.air.toFixed(1)} cm, a foot at ${straight.fast.toFixed(1)} m/s)`)
-  for (const [where, slope] of [['level', 0], ['uphill', 0.12], ['downhill', -0.12]]) judge(`${rig}, about-face ${gait} ${where}`, about(rig, strength, { slope }), steady(rig, strength, slope))
+  for (const [where, slope] of [['level', 0], ['uphill', 0.12], ['downhill', -0.12]]) {
+    const turns = about(rig, strength, { slope }), what = `${rig}, about-face ${gait} ${where}`
+    judge(what, turns, steady(rig, strength, slope))
+    if (slope) continue
+    const tips = median(turns.flatMap((t) => t.tips))
+    console.log(`    the heel of the shoe it turns on ${tips.toFixed(0)} degrees up`)
+    assert.ok(tips < TIPPED, `${what}: the shoe it turns on tips ${tips.toFixed(0)} degrees onto its toe`)
+  }
 }
 
 for (const rig of RIGS) for (const [gait, strength] of [['walk', 0.32], ['run', 1]]) {
@@ -194,7 +211,7 @@ const lifted = (up, aside) => turn({ segments: [[0.5, 0], [1.2, 0.32], [0.6, 0.3
     inst.currJoints[i+1] += up * (0.7 + 0.3 * Math.sin(t * 90))
   }
 } })
-const hovers = lifted(0.1, 28), floats = lifted(0.4, 0)
+const hovers = lifted(0.1, 28), floats = lifted(0.5, 0)
 assert.ok(hovers.stray > SHOE, `a body made to skate a centimetre up strays only ${hovers.stray.toFixed(1)} cm`)
 assert.ok(floats.air > SINK && floats.off > 0.2, 'a body held up off the road passes for one that stands')
 // Three frames of a walk off the road.

@@ -1222,8 +1222,8 @@ const PIVOT_REACH = 5
 const PIVOT_STANDS = 0.8
 /** How near the road a heel ahead of the hips has struck it, with the toes still up (model cells). */
 const PIVOT_STRIKES = 0.15
-/** From the ball of the foot to the back of the heel (world cells). */
-const SHOE_REACH = 2.2
+/** From the ball of the foot to past the back of the heel, which comes round low over the road (world cells). */
+const SHOE_REACH = 2.5
 /** How high the ground at a world spot lies over the body's own feet (model cells), as `Person.footGround` has it. */
 function groundOver(inst: CharacterAnimInstance, p: Person, y: number, x: number, z: number): number {
   const g = p.footGround?.(x, z, y)
@@ -1886,15 +1886,16 @@ const PIVOT_LEAVE = 0.07, PIVOT_LEAVE_MOST = 0.2, PIVOT_STEPS = 75
 /** The most the hips sink to reach a standing shoe, and how fast (model cells, and those a second). */
 const PIVOT_DROP = 0.3, PIVOT_SINK = 20
 /** The least a standing shoe keeps to its own side of the hips (model cells), and how far ahead that is looked (seconds). */
-const PIVOT_SIDE = 0.3, PIVOT_LEAD = 0.04
+const PIVOT_SIDE = 0.45, PIVOT_LEAD = 0.04
 /** How near the road the recorded shoe comes down on it, and how far over it that shoe has left (model cells). */
 const PIVOT_LANDS = 0.35, PIVOT_FLIES = 0.6
 /** How far out of the leg's reach a run leaves the shoe that it pushes off (model cells). */
 const PIVOT_PUSHES = 0.3
 /** How much of its step round a shoe has made when the other need not wait for it any more (0..1). */
 const PIVOT_NEARLY = 0.65
-/** How far the heel comes up for the shoe to turn on its ball (radians). */
-const PIVOT_HEEL = 0.4
+/** How far the heel comes up for the shoe to turn on its ball (radians), and how soon (seconds): one that has just struck
+ * the road sweeps over it until then. */
+const PIVOT_HEEL = 0.16, PIVOT_TIPS = 0.035
 /** Both shoes of a sharp turn stand where they come down and turn there on the ball of the foot. The body turns about its
  * own middle, so it soon has one of them on the wrong side or out of reach: that one is picked up and stepped round while
  * the other carries. With nothing else to stand on it skids instead, so the legs never cross. Once the body is round, a
@@ -1984,7 +1985,7 @@ function turnStep(inst: CharacterAnimInstance, p: Person, anchor: readonly numbe
     const ax = wm[f] - wm[t], ay = wm[f+1] - wm[t+1], az = wm[f+2] - wm[t+2], flat = Math.max(1e-5, Math.hypot(ax, az))
     const rest = Math.atan2(l.own < 0 ? rig.ankleLY - rig.toeLY : rig.ankleRY - rig.toeRY, flat)
     const up = rest + PIVOT_HEEL * Math.min(1, Math.abs(left) / 0.5) - Math.atan2(ay - road[1] * ax - road[2] * az, flat)
-    l.heel = Math.max(0, up) * weight * smoothstep01(inst.pivotAge / 0.05)
+    l.heel = Math.max(0, up) * weight * smoothstep01(inst.pivotAge / PIVOT_TIPS)
     l.axisX = -az / flat
     l.axisZ = ax / flat
     const ch = Math.cos(l.heel), sh = Math.sin(l.heel), back = (flat * ch - ay * sh) / flat - 1
