@@ -229,7 +229,7 @@ export const HUSK_LOAD_OVER_MS = 8
  *   `sliced` at most one slow (>= 2 ms) husk upload call (`writeBuffer`, `writeTexture`, `copyExternalImageToTexture`)
  *            lands in any single frame (sliced upload executes <= 1 slice per frame across all models).
  */
-export function judgeHuskLoad({ gaps = [], gapAt = [], preChaseAt = [], calls = [], load = null, cars = null, drawn = null, damaged = null, decodes = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
+export function judgeHuskLoad({ gaps = [], gapAt = [], preChaseAt = [], coverDismissedAt = null, calls = [], load = null, cars = null, drawn = null, damaged = null, decodes = null, overMs = HUSK_LOAD_OVER_MS, budgetMs = 1000 / 60 } = {}) {
   const failures = []
   const fail = (rule, message) => failures.push({ rule, message })
   const dmg = num(damaged) ?? num(load?.damaged) ?? 0
@@ -269,18 +269,21 @@ export function judgeHuskLoad({ gaps = [], gapAt = [], preChaseAt = [], calls = 
     const end = gapAt[i], start = end - gaps[i]
     ;(end > t0 && start < t1 ? inside : outside).push(gaps[i])
   }
-  if (outside.length < 60 || inside.length < 1) {
-    fail('evidence', `${outside.length} frames outside the load and ${inside.length} in it: not a load to judge (needs 60 and 1)`)
+  // Only visible draws are sampled. A completed preload can have no
+  // overlapping frames, but still needs the chase baseline and fleet checks.
+  const covered = inside.length === 0 && num(coverDismissedAt) !== null && t1 <= coverDismissedAt
+  if (outside.length < 60 || (!covered && inside.length < 1)) {
+    fail('evidence', `${outside.length} frames outside the load and ${inside.length} in it: not a load to judge (needs 60 and ${covered ? 0 : 1})`)
     return { ok: false, failures, facts }
   }
   outside.sort((a, b) => a - b)
   const p95 = outside[Math.min(outside.length - 1, Math.floor(outside.length * 0.95))]
-  const worst = Math.max(...inside)
-  Object.assign(facts, { loadFrames: inside.length, loadWorstMs: r1(worst), p95Ms: r1(p95) })
+  const worst = covered ? null : Math.max(...inside)
+  Object.assign(facts, { loadFrames: inside.length, loadWorstMs: covered ? null : r1(worst), p95Ms: r1(p95) })
   // On a GPU-bound page (usual frame over 2.5 refreshes) the frames are quantised by the GPU and a slow one is noise: the
   // thread and slicing rules below are then the verdict, and the gap rule is said as skipped.
   const usual = outside[Math.floor(outside.length / 2)]
-  facts.gapRule = usual > 2.5 * budgetMs ? 'skipped: the GPU holds every frame' : 'judged'
+  facts.gapRule = covered ? 'loaded behind cover' : usual > 2.5 * budgetMs ? 'skipped: the GPU holds every frame' : 'judged'
   if (facts.gapRule === 'judged' && worst > p95 + overMs) fail('load', `a ${r1(worst)} ms frame in the ${facts.loadMs} ms load (${inside.length} frames), over the run's slow frames (${r1(p95)} ms) by more than ${overMs} ms`)
   // The page's thread, where the GPU hides the frame it held (a GPU-bound page's frames are long whatever the thread did):
   // judge both single calls and per-frame bursts of the pack's upload calls (resources labelled `husk-...`).
@@ -520,6 +523,26 @@ if (isMain) {
       calls: [{ call: 'queue.writeBuffer', ms: 24, at: 1036, on: 'husk-vertex' }] })
     check(rules(stalled) === 'load,thread' && stalled.facts.loadWorstMs === 48, 'a pre-chase upload holding a frame past ready fails both rules')
     check(rules(judgeHuskLoad(chase)) === 'evidence', 'chase frames alone cannot prove an earlier mesh load')
+    const covered = { ...chase, gaps: chase.gaps.slice(0, 60), gapAt: chase.gapAt.slice(0, 60), coverDismissedAt: 1040 }
+    const preload = judgeHuskLoad(covered)
+    check(preload.ok && preload.facts.loadFrames === 0 && sayHuskLoad(preload).includes('loaded behind cover'),
+      'a fleet ready at handoff needs only 60 outside frames')
+    check(judgeHuskLoad({ ...covered, coverDismissedAt: 1050 }).ok, 'a fleet ready before handoff passes')
+    check(rules(judgeHuskLoad({ ...covered, gaps: covered.gaps.slice(1), gapAt: covered.gapAt.slice(1) })) === 'evidence',
+      'a covered preload still needs 60 outside frames')
+    check(rules(judgeHuskLoad({ ...covered, drawn: 12 })) === 'drawn', 'covered cars must all stay on mesh')
+    check(rules(judgeHuskLoad({ ...covered, cars: 0, drawn: 0 })) === 'evidence', 'covered preload needs cars')
+    check(rules(judgeHuskLoad({ ...covered, load: { ...covered.load, error: 'upload failed' } })) === 'load',
+      'handoff cannot excuse an upload error')
+    for (const coverDismissedAt of [null, 1039]) {
+      check(rules(judgeHuskLoad({ ...covered, coverDismissedAt })) === 'evidence',
+        'missing or earlier handoff requires in-load frames')
+    }
+    const visible = judgeHuskLoad({ ...covered, coverDismissedAt: 1000, preChaseAt: [1000, 1048],
+      calls: [1005, 1020].map(at => ({ call: 'queue.writeBuffer', ms: 12, at, on: 'husk-vertex' })) })
+    check(rules(visible) === 'load,thread,sliced', 'visible stalls and upload bursts after handoff fail all three rules')
+    check(rules(judgeHuskLoad({ ...covered, preChaseAt: [1000, 1048] })) === 'load',
+      'measured overlapping frames are judged even with a later dismissal timestamp')
     const run = (mid, o = {}) => { const gaps = [...frames(200, 16.7), ...mid, ...frames(200, 16.7)]; const gapAt = at(gaps, 0); return judgeHuskLoad({ gaps, gapAt, load: { startedAt: gapAt[199], readyAt: gapAt[199 + mid.length] }, cars: 60, drawn: 60, ...o }) }
     check(run(frames(30, 17.5)).ok, 'a sliced load whose frames stay near the run\'s own passes')
     check(run([...frames(10, 16.7), 41, ...frames(19, 16.7)]).failures.map((x) => x.rule).join() === 'load', 'a load that holds one frame for 41 ms fails `load`')
