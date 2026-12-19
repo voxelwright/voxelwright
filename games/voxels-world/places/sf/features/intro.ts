@@ -100,6 +100,8 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
 const WRECK_HOLD_S = 1.5
 /** The solver tells the page a moment after `refit` that the car is whole: until then (seconds) its old wreck is not a new one. */
 const MEND_S = 1
+/** A repair the solver has not told of by now is lost, and the car is a wreck like any other. */
+const MEND_MOST_S = 10
 /** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
 const BLOCK_BLOW = 200
 /** Driven for the player, a K3 that has not gone this far along the route (cells) in STUCK_S seconds is put back in its lane. */
@@ -197,6 +199,8 @@ let driven: Crumb[] = []
 /** Where the car waits (cells along the route) while the loader is still up, -1 once it has lifted. */
 let covered = -1
 let corner = NaN, detour = -1, mendedAt = -Infinity, owedAt = -Infinity
+/** Repaired for a retry, and not yet told of as whole: a wreck it is still said to be is the one already paid for. */
+let mending = false
 /** Where hiding began, how fast (metres a second), and the way there. */
 let hideAt: { x: number; z: number; dx: number; dz: number; speed: number; way: Crumb[] } | null = null
 /** A failed run's way back: the beat, its place, and whether the world is in there. */
@@ -369,6 +373,7 @@ function again(init: IntroInit, street: IntroStreet | null): void {
   if (!k3) return
   init.alive.refit(k3, 0)
   mendedAt = clock
+  mending = true
   init.alive.race.keep = true
   clearPack(street)
   // What the last try struck, and the queue behind it, would stand across the one lane off the ramp in every try after.
@@ -901,14 +906,16 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     introStage.step(stage)
   }
   const before = story.scene
-  if (left && clock - owedAt > OWED_S) for (const c of pack) if (c.owed) { c.owed = 0; log('police short', `${OWED_S} s`) }
-  // With a cruiser still on its way nobody has got away: the countdown waits for it.
-  const seen = nearest !== Infinity || (left && (clock - lastSeenAt < SIGHT_GRACE_S || pack.some((c) => c.owed > 0)))
-  const broken = !!k3.state?.wrecked || !!at && (at[1] < -15 || !at.every(Number.isFinite))
+  // One cruiser may stay away. With none at all there is nobody to get away from: the street is asked until it has room.
+  if (left && clock - owedAt > OWED_S && pack.some((c) => c.thing)) for (const c of pack) if (c.owed) { c.owed = 0; log('police short', `${OWED_S} s`) }
+  const seen = nearest !== Infinity || (left && clock - lastSeenAt < SIGHT_GRACE_S), mendedFor = clock - mendedAt
+  if (!k3.state?.wrecked || mendedFor >= MEND_MOST_S) mending = false
+  const astray = !!at && (at[1] < -15 || !at.every(Number.isFinite))
+  const broken = !!k3.state?.wrecked && !mending || astray && mendedFor >= MEND_S
   story.tick(dt, {
     downtown: fromEnd <= 3 && fix.d < 16 * M,
-    boosted: open.boosted(), onAir: open.hud.onAir, seen, nearest, speed: k3Speed / M,
-    wreck: !k3.alive || !open.inCar(k3) || broken && clock - mendedAt >= MEND_S,
+    boosted: open.boosted(), onAir: open.hud.onAir, seen, owed: left && pack.some((c) => c.owed > 0), nearest, speed: k3Speed / M,
+    wreck: !k3.alive || !open.inCar(k3) || broken,
     held: pressure.held >= HELD_S, at: at ? [at[0] / M, at[2] / M] : undefined,
   })
   lost = story.lost
@@ -972,7 +979,7 @@ export const introFeature: IntroFeature = {
     state = 'waiting'
     since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity; lastWarmX = NaN; lastWarmZ = NaN
     events.length = 0
-    back = null; trail = []; driven = []; hideAt = null; mendedAt = -Infinity; owedAt = -Infinity; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); exitGuide = null; pressure.reset()
+    back = null; trail = []; driven = []; hideAt = null; mendedAt = -Infinity; mending = false; owedAt = -Infinity; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); exitGuide = null; pressure.reset()
     clearPack(null)
     if (init.opening?.mack.resuming) {
       state = 'escaped'

@@ -627,6 +627,16 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
       check(after.every((c) => c.road !== road) && before.some((c) => Math.abs(c.z - z) > 300 && after.some((k) => k.id === c.id)), `the line is clear and the other streets keep their traffic (${gone} gone, ${after.length} left)`)
       aliveStub.riding = null
       check(st.restage(null) >= 1 && !ridden.thing.alive && civil().length === after.length, 'without a line only struck cars go')
+      // Struck just before: its body is still being made as the beat begins again, and comes after it.
+      const hit = civil()[0], late = []
+      spawnHandler = () => new Promise((resolve) => { late.push(resolve) })
+      st.hitCar(hit.id, [hit.x, 50, hit.z], [1, 0, 0], 'rocket')
+      for (let f = 0; f < 4 && !late.length; f++) { clockS += 0.05; st.frame(0.05, view); await new Promise((r) => setTimeout(r, 1)) }
+      st.restage(null)
+      const lateBody = { id: 914, alive: true }
+      for (const come of late.splice(0)) come(lateBody)
+      for (let f = 0; f < 10; f++) { clockS += 0.05; st.frame(0.05, view); await new Promise((r) => setTimeout(r, 1)) }
+      check(vanished.includes(914) && !lateBody.alive && !st.snapshot(eye[0], eye[2], 6000).some((c) => c.id === hit.id), 'a car struck just before, whose body comes late, is not in the new beat')
       st.remove(cruiser.id)
     }
 

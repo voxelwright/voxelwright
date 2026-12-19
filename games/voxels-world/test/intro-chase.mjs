@@ -198,21 +198,46 @@ for (const lanes of [3, 4, 5]) {
   check(cut && lostOne.events.some((e) => e.kind === 'police wrecked') && lostOne.police.length > 0 && !lostOne.police.some((id) => id > Math.max(...cut.had)), `a cruiser wrecked downtown is not made again (had ${cut?.had}, has ${lostOne.police})`)
 
   // The solver tells the page a moment later that the car is whole: the new run must not take the old wreck for its own.
-  let once = false
-  const late2 = attentive(), slowMend = await playIntro({ mend: 0.2, driver: (p) => { const wreck = !once && p.m > 2300; once ||= wreck; return { ...late2(p), wreck } }, until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + 4 } })
-  check(slowMend.events.filter((e) => e.kind === 'retry').length === 1, `one wreck is one retry when the repair comes late (${slowMend.events.filter((e) => ['wreck', 'retry'].includes(e.kind)).map((e) => `${e.kind} ${e.t.toFixed(2)}`).join(', ')})`)
+  const mended = async (mend, past) => {
+    let once = false
+    const drive = attentive(), r = await playIntro({ mend, driver: (p) => { const wreck = !once && p.m > 2300; once ||= wreck; return { ...drive(p), wreck } }, until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + past } })
+    return { retries: r.events.filter((e) => e.kind === 'retry').length, says: r.events.filter((e) => ['wreck', 'retry'].includes(e.kind)).map((e) => `${e.kind} ${e.t.toFixed(2)}`).join(', ') }
+  }
+  for (const mend of [0.2, 1.4, 4]) { const r = await mended(mend, mend + 4); check(r.retries === 1, `one wreck is one retry when the repair comes ${mend} s late (${r.says})`) }
+  // A car that is gone (it sank, or the solver lost it) is made again, and the run goes on from the same beat.
+  {
+    let gone = -1
+    const drive = attentive(), r = await playIntro({ driver: (p) => { if (gone < 0 && p.m > 2300) { gone = p.t; p.car.alive = false } return drive(p) }, until: (s) => s.events.some((e) => e.kind === 'retry' && s.t > e.t + 2) || gone > 0 && s.t > gone + 12 })
+    const k = r.events.find((e) => e.kind === 'retry')
+    check(r.made === 2 && k && k.t - gone < 3, `a car that is gone is made again at its beat (${r.made} made, ${k ? `${(k.t - gone).toFixed(1)} s, ${k.note}` : 'no retry'})`)
+  }
+  const never = await mended(60, 13)
+  check(never.retries === 2, `and a repair that never comes is asked for again (${never.says})`)
 
   // The street may have no room for the cruisers as the player is put back. They are owed: nobody gets away from no police.
-  for (const [from, name, where] of [[4500, 'hiding', (p) => p.sim.feature.scene === 'hide'], [4090, 'downtown', () => true]]) {
+  for (const [from, name, where, full] of [[4500, 'hiding', (p) => p.sim.feature.scene === 'hide', 5], [4090, 'downtown', () => true, 5], [4500, 'hiding', (p) => p.sim.feature.scene === 'hide', 28]]) {
     let crash = false, backAt = Infinity
     const drive = attentive(), short = await playIntro({
       driver: (p) => { const wreck = !crash && p.m > from && where(p); crash ||= wreck; return { ...drive(p), wreck } },
       hidden: (c) => c.s > 46_500 || crash,
-      refuse: (s) => { const k = s.events.find((e) => e.kind === 'retry'); if (k) backAt = Math.min(backAt, k.t); else if (crash) return true; return s.t < backAt + 5 && crash },
-      until: (s) => s.t > backAt + 14, most: 170,
+      refuse: (s) => { const k = s.events.find((e) => e.kind === 'retry'); if (k) backAt = Math.min(backAt, k.t); else if (crash) return true; return s.t < backAt + full && crash },
+      until: (s) => s.t > backAt + full + 9, most: 200,
     })
-    const none = short.samples.filter((p) => p.t > backAt + 0.2 && p.t < backAt + 4.5), after = short.samples.filter((p) => p.t > backAt + 6 && p.t < backAt + 8)
-    check(none.length && none.every((p) => p.cops === 0) && after.every((p) => p.cops >= 2) && !short.events.some((e) => e.kind === 'clear' && e.t < backAt + 12), `${name}: cruisers the street refused for 5 s still come, and nobody escapes meanwhile (${after[0]?.cops} at ${(after[0]?.t - backAt).toFixed(1)} s)`)
+    const none = short.samples.filter((p) => p.t > backAt + 0.2 && p.t < backAt + full - 0.5), after = short.samples.filter((p) => p.t > backAt + full + 1 && p.t < backAt + full + 3), clear = short.events.find((e) => e.kind === 'clear')
+    check(none.length && none.every((p) => p.cops === 0) && after.length && after.every((p) => p.cops >= 2) && !(clear?.t < backAt + full + 7), `${name}: cruisers the street refused for ${full} s still come, and nobody escapes meanwhile (${after[0]?.cops} at ${(after[0]?.t - backAt).toFixed(1)} s${clear ? `, clear at ${(clear.t - backAt).toFixed(1)} s` : ''})`)
+  }
+  // One of the two is refused: the other searches where it last saw the car, and does not follow it through the walls.
+  {
+    let crash = false, backAt = Infinity
+    const drive = attentive(), led = new Set(), one = await playIntro({
+      driver: (p) => { const wreck = !crash && p.m > 4500 && p.sim.feature.scene === 'hide'; crash ||= wreck; return { ...drive(p), wreck } },
+      hidden: (c) => c.s > 46_500 || crash,
+      refuse: (s) => { const k = s.events.find((e) => e.kind === 'retry'); if (k) backAt = Math.min(backAt, k.t); return crash && (!k || [...s.things.values()].some((c) => c.alive)) },
+      until: (s) => { if (s.t > backAt + 1.5) for (const c of s.things.values()) if (c.pilot?.follow) led.add(Math.round(s.t - backAt)); return s.t > backAt + 30 || s.events.some((e) => e.kind === 'clear') }, most: 200,
+    })
+    const cops = one.samples.filter((p) => p.t > backAt + 1.5 && p.scene === 'hide').map((p) => p.cops), clear = one.events.find((e) => e.kind === 'clear')
+    check(cops.length > 30 && cops.every((n) => n === 1) && !led.size, `one cruiser refused: the other is not led to a car it cannot see (${cops[0]} there, led at ${[...led].slice(0, 5).join(', ') || 'no time'} s)`)
+    check(clear && clear.t > backAt + 8, `and the escape still comes without the missing one (${(clear?.t - backAt).toFixed(1)} s after the retry)`)
   }
 
   // Out of sight long before the radio says to hide: the beat starts where hiding started, not where police last looked.

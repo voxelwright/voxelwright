@@ -80,7 +80,9 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   /** Notify Police AI that a falling pursuit-breaker structure crushed or deflected a cruiser (#1774). */
   onPursuitBreakerImpact(carId: number, at: readonly [number, number, number], kind: 'crushed' | 'deflected'): boolean
   /** Notify Police AI and macro routing that settled BMD2 rubble formed a roadblock (#1774). */
-  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number): number
+  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number, source?: string): number
+  /** The roadblock `source` told of is not there any more. */
+  liftRoadblock(source: string): void
   /** Clear wanted level immediately. */
   clear(): void
   /** Call Fixer to clear wanted (1★..4★). */
@@ -329,12 +331,13 @@ export const policeFeature: PoliceFeature = {
     handleEvents()
     return ok
   },
-  onRubbleRoadblock(x, y, z, radiusCells) {
+  onRubbleRoadblock(x, y, z, radiusCells, source) {
     if (!sys || !o || o.suspended()) return 0
-    const n = sys.onRubbleRoadblock(x, y, z, radiusCells)
+    const n = sys.onRubbleRoadblock(x, y, z, radiusCells, source)
     handleEvents()
     return n
   },
+  liftRoadblock(source) { sys?.liftRoadblock(source) },
   setWanted(stars) {
     if (!sys || !o) return
     const p = o.player()

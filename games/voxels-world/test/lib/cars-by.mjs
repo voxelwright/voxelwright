@@ -1,6 +1,9 @@
 // The cars the played check's driver (test/lib/key-driver.mjs) can see round it. Checked without a page in
 // intro-pacing.mjs, and self-contained: its source goes to the page.
 
+/** A car that is traffic: not the police's, and not a struck one left standing, which is there whether the street is or not. */
+export const isTraffic = (c) => !c.police && c.wait !== 'struck'
+
 /**
  * Every car within `r` of a place but our own (`own`, the thing ridden): the street's, and the struck ones left standing
  * with nobody in them, which its snapshot leaves out. The driver pushed against one of those for half a minute.

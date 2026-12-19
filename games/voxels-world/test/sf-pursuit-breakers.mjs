@@ -663,7 +663,8 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
       nearbyCruisers: (x, z, r) => [...cruisers.values()].filter((c) => Math.hypot(c.x - x, c.z - z) <= r),
       impactVehicle: (carId, at, dir, crush) => { vehicleImpacts.push({ carId, at, dir, crush }) },
       onPoliceImpact: (carId, at, kind) => { police.onPursuitBreakerImpact(carId, at, kind) },
-      onRubbleRoadblock: (at, r) => { police.onRubbleRoadblock(at[0], at[1], at[2], r) },
+      onRubbleRoadblock: (at, r, id) => { police.onRubbleRoadblock(at[0], at[1], at[2], r, id) },
+      onRoadblockLifted: (at, r, id) => { police.liftRoadblock(id) },
     },
     [trap],
   )
@@ -777,6 +778,48 @@ test('4. Paged settling/rejection, router crater handle cleanup, PoliceSystem fl
   assert.equal(liveCraters.size, 1, 'and it stays one roadblock when it turns into rubble after all')
   police.reset()
   assert.equal(liveCraters.size, 0)
+
+  // The car under it drives off, and the deck slides nine metres before it turns to rubble: the roadblock is where the rubble is.
+  const places = () => police.roadblocks.map((b) => Math.round((b.x - tx) / 10)).join()
+  const slides = async (bodyId, told) => {
+    ctrl.reset()
+    ctrl.step(0.05, trap.atM[0], trap.atM[1])
+    await new Promise((r) => setTimeout(r, 0))
+    const regionHandle = ctrl.snapshot().traps[0].regionHandle
+    return (x, y, seconds) => {
+      for (let t = 0; t < seconds; t += 0.05) {
+        ctrl.step(0.05, trap.atM[0], trap.atM[1])
+        told({ bodyId, regionHandle, posCells: [tx + x, y, tz], quat: [0, 0, 0, 1], localOrigin: [-22, -24, -10], extentsCells: [44, 48, 20] })
+      }
+    }
+  }
+  {
+    const lies = await slides(81, (b) => ctrl.observeSbvs([b]))
+    lies(0, 112, 1.3)
+    assert.equal(places(), '0', 'the still deck is a roadblock where it lies')
+    lies(4, 112, 0.5)
+    assert.equal(places(), '0', 'a nudge leaves it one')
+    lies(90, 106, 0.1)
+    assert.equal(ctrl.snapshot().falling, 1, 'a deck that moves off is falling again')
+    assert.equal(places(), '', 'and the road it lay on is open')
+    assert.equal(liveCraters.size, 0, 'for the router too')
+    ctrl.observeSbvs([])
+    ctrl.onRubbleSettled([tx + 68, 100, tz - 12, tx + 112, 110, tz + 12])
+    assert.equal(places(), '9', 'the rubble blocks the road where it is')
+    assert.equal(liveCraters.size, 1)
+    police.reset()
+    // Moved, and still again without turning to rubble.
+    const again = await slides(82, (b) => ctrl.observeSbvs([b]))
+    again(0, 112, 1.3); again(90, 106, 1.3)
+    assert.equal(places(), '9', 'at rest again it is a roadblock at its new place, and only there')
+    assert.equal(liveCraters.size, 1)
+    // Something else lies there too: that stays when the deck goes.
+    police.onRubbleRoadblock(tx + 90, 100, tz, 34)
+    again(0, 112, 0.1)
+    assert.equal(places(), '9', 'other rubble in the same place keeps its roadblock')
+    police.reset()
+    assert.equal(liveCraters.size, 0)
+  }
 
   // 4B (Finding 9): Unbiased real `StreetMacro` + `JunctionRouter` rerouting on SF pilot graph!
   const graphs = join(ROOT, 'engine/sf/pilot-graph')

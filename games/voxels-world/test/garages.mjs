@@ -281,12 +281,18 @@ if (bay) {
   }
   {
     const p = page(), target = { ...bay, site: { ...bay.site, id: DELIVERY_GARAGE } }
-    let expected = p.car, receipts = 0
-    const w = service({ ...p.n, deliveryCar: () => expected, bays: () => [target], received() { expected = null; receipts++ } })
+    let expected = p.car, receipts = 0, body = p.car
+    const w = service({ ...p.n, where: (car, source) => (source === 'solver' && car === p.car ? body : car), deliveryCar: () => expected, bays: () => [target], received() { expected = null; receipts++ } })
     w.tick(0.1)
     check(!receipts, 'Mack waits for a physical entry into Bay 2')
-    p.car.at = [s.x, bay.fit.floorYCells + 6, s.z]
-    p.car.speed = 6.5 // As a driver still on the gas did, into the tool chests.
+    // At speed outside the wall: the picture runs ahead of the body, through it and into the bay.
+    const inside = [s.x, bay.fit.floorYCells + 6, s.z]
+    body = { ...p.car, speed: 30 }
+    p.car.at = inside
+    w.tick(0.1)
+    check(!receipts, 'nor is a car drawn in the bay in it while its body is still outside')
+    body.at = inside
+    p.car.speed = body.speed = 6.5 // As a driver still on the gas did, into the tool chests.
     w.tick(0.1)
     check(receipts === 1 && w.phase === 'idle' && !p.held && !p.repaired, 'Mack receives the Toro before a repair can start')
     p.riding = { ...p.car, id: 2, speed: 0 }

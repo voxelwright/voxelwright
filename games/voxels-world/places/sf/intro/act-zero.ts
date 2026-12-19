@@ -128,7 +128,10 @@ export interface RunFrame {
   downtown: boolean
   boosted: boolean
   onAir: boolean
+  /** A cruiser sees the car. */
   seen: boolean
+  /** A cruiser the street still owes the chase is on its way: nobody has got away yet, though nobody sees the car. */
+  owed?: boolean
   nearest: number // metres to the closest cruiser
   speed: number // metres per second
   wreck: boolean
@@ -177,8 +180,9 @@ export class BayRun {
     if (this.scene === 'done' || this.failure || dt <= 0) return
     this.inScene += dt
     this.seen = f.seen
+    const away = !f.seen && !f.owed
     if (f.at) this.toBay = Math.hypot(f.at[0] - BAY[0], f.at[1] - BAY[1])
-    this.unseen = f.seen ? 0 : this.unseen + dt
+    this.unseen = away ? this.unseen + dt : 0
     const onIt = this.scene !== 'garage' && f.nearest < PINNED_M && f.seen
     if (f.at && (!this.spot || Math.hypot(f.at[0] - this.spot[0], f.at[1] - this.spot[1]) > CORNERED_M)) { this.spot = [f.at[0], f.at[1]]; this.cornered = this.stalled = 0 }
     if (f.at) {
@@ -203,16 +207,16 @@ export class BayRun {
       // Finish the exchange about boost before telling the driver to hide, but not past HIDE_BY_S: the exchange lasts
       // 12 s, and until the objective changes there is only a straight street to hold the wheel down.
       // The caption clock runs even on devices with no speech support.
-      if ((!f.onAir || this.sinceBoost >= HIDE_BY_S) && this.inScene >= 4 && (this.boosted || !f.seen || f.nearest > 55 || this.inScene >= 16)) this.enter('hide', 'hide')
+      if ((!f.onAir || this.sinceBoost >= HIDE_BY_S) && this.inScene >= 4 && (this.boosted || away || f.nearest > 55 || this.inScene >= 16)) this.enter('hide', 'hide')
       return
     }
     this.spotted = f.seen ? this.spotted + dt : 0
     // The eight-second sweep starts on Dispatch's "Visual lost". Getting
     // behind cover during Mack's call is useful, but never queue a stale
     // sighting that only airs after the player has been spotted again.
-    if (f.seen) this.calledSearch = false
-    if (!f.seen && !this.calledSearch && !f.onAir) { this.calledSearch = true; this.say('lost') }
-    this.lost = !this.calledSearch || f.seen ? 0 : this.lost + dt
+    if (!away) this.calledSearch = false
+    if (away && !this.calledSearch && !f.onAir) { this.calledSearch = true; this.say('lost') }
+    this.lost = this.calledSearch && away ? this.lost + dt : 0
     if (this.spotted >= 25 && !this.warned) { this.warned = true; this.say('hot') }
     if (this.lost >= CLEAR_S && !f.onAir) this.enter('garage', 'clear')
   }

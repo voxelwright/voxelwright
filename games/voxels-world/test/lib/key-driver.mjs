@@ -8,14 +8,14 @@
 // What it cannot say: whether the chase is fun, or whether a person sees a thing in time in the picture. It looks every
 // frame it can and reacts to a prompt after `late` seconds; it does not get tired, and it is not surprised.
 import { backsOff, roadTo, wayRound } from './backs-off.mjs'
-import { carsBy as carsRound } from './cars-by.mjs'
+import { carsBy as carsRound, isTraffic as isTrafficCar } from './cars-by.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
 import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './street-manners.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, way, spans, late, cruise }) {
+function install({ reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, traffic, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11
-  const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, pedal, roadOn, patience] = [reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm].map((f) => new Function(`return (${f})`)())
+  const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, pedal, roadOn, patience, isTraffic] = [reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, traffic].map((f) => new Function(`return (${f})`)())
   const rules = { roadTo, staysBehind, standingTransit }
   const makePath = (pts) => {
     const at = [0]
@@ -274,7 +274,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     if (said.boost && !backing) keys.push('Shift')
     return {
       t: Math.round(t), keys, scene, state: run.state, text, m: Math.round(run.metres), s: Math.round(on.s), right: Math.round(on.right), off: Math.round(on.d), aim: me.offset, wish: Math.round(me.wish), v: Math.round(v) / 10, want: Math.round(want) / 10,
-      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, meets: meets < Infinity ? Math.round(meets) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, pushing, rollsBack: me.rollsBack && v > 8 || undefined, near: cars.filter((c) => !c.police).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
+      at: [Math.round(x), Math.round(z)], free: Math.round(best.free), light: light < Infinity ? Math.round(light) : undefined, meets: meets < Infinity ? Math.round(meets) : undefined, by: best.by && { ...best.by, s: Math.round(best.by.s), right: Math.round(best.by.right ?? 0) }, backing, pushing, rollsBack: me.rollsBack && v > 8 || undefined, near: cars.filter(isTraffic).length, stream: streamed(e, hx, hz), touch: cars.some((c) => c.police && Math.abs(c.s) < c.long + HALF + 8 && Math.abs(c.right - on.right) < c.wide + WIDE + 8), left: Math.round((path.length - on.s) / 10),
     }
   }
   globalThis.__player = { me, decide }
@@ -285,7 +285,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), both: runsBothWays.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), both: runsBothWays.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

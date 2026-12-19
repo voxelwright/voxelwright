@@ -695,7 +695,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         lay: layCells,
         retained: laidStill,
         riding: () => intro?.state === 'chase' ? null : alive.riding,
-        where: (t) => (t.alive ? alive.where(t) : null),
+        where: (t, source) => (t.alive ? alive.where(t, source) : null),
         speed: () => (alive.telemetry?.kmh ?? 0) / 3.6,
         hold: (on) => { alive.race.hold = on; if (on && alive.riding) carWheels.cool(alive.riding.id) },
         repair: (t) => alive.repair(t),
@@ -954,12 +954,17 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         onPoliceImpact: (carId, at, kind) => {
           policeFeat?.onPursuitBreakerImpact(carId, at, kind)
         },
-        onRubbleRoadblock: (at, radiusCells) => {
+        onRubbleRoadblock: (at, radiusCells, trapId) => {
           if (policeFeat) {
-            policeFeat.onRubbleRoadblock(at[0], at[1], at[2], radiusCells)
+            policeFeat.onRubbleRoadblock(at[0], at[1], at[2], radiusCells, trapId)
           } else {
             deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
           }
+        },
+        onRoadblockLifted: (at, radiusCells, trapId) => {
+          policeFeat?.liftRoadblock(trapId)
+          // The street looks at the road there again, and finds it open.
+          deps.cuts?.push({ at: [at[0], at[1], at[2]], radius: radiusCells })
         },
         onTrapTriggered: (placement, at) => {
           debris.burst(at, 22, 36, [0.72, 0.42, 0.16], 1.2, 3.0, 0.45, 'splinter')

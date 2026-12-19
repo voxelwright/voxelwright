@@ -18,6 +18,26 @@ const SEEN_S = 4
 /** Nothing is being decided for longer than this without something new: driving about with the police behind is a wait. */
 const DECIDE_S = 12
 
+/** What ends a try that failed: the hold on the picture after it is the game's, not a wait in the chase. */
+const FAILED = ['wreck', 'boxed']
+
+/**
+ * The longest such stretch of a run with retries in it: each try by itself, from the wheel (or the retry that gave it
+ * back) to what ended it. A dull stretch before a retry was played like any other.
+ */
+export function longestWaitOfTries(events, busy = []) {
+  let worst = null
+  for (let from = 0; from < events.length;) {
+    const next = events.findIndex((e, i) => i > from && e.kind === 'retry'), end = next < 0 ? events.length : next
+    const failed = next < 0 ? -1 : events.findLastIndex((e, i) => i > from && i < next && FAILED.includes(e.kind))
+    const played = events.slice(from, failed < 0 ? Math.min(end + 1, events.length) : failed + 1)
+    const w = longestWait(from ? [{ ...played[0], kind: 'handover' }, ...played.slice(1)] : played, busy)
+    if (!worst || w.wait > worst.wait) worst = w
+    from = end
+  }
+  return worst
+}
+
 /**
  * The longest stretch with nothing to decide, from the wheel to the escape (or the run's end): seconds, and where.
  * `busy` is what a real drive has beyond its events: spans [from, to] with a cruiser against the car, shoving it.

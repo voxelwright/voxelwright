@@ -9,10 +9,10 @@
 // What it cannot say: whether a decision is a good one, or is seen in time in the picture.
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
-import { carsBy } from './lib/cars-by.mjs'
+import { carsBy, isTraffic } from './lib/cars-by.mjs'
 import { downtime } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
-import { longestWait } from './lib/longest-wait.mjs'
+import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
 import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './lib/street-manners.mjs'
@@ -36,8 +36,21 @@ check(wander.wait > MOST_S, `a minute of hiding in which nothing happens is a wa
 for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late: 0.6 }], ['a careful one, at 76 mph', { cruise: 34 }]]) {
   const run = await playIntro({ driver: attentive(opts), hidden: (c) => c.s > 46_500, until: (s) => s.events.some((e) => e.kind === 'clear' || e.kind === 'retry'), most: 160 })
   const w = longestWait(run.events), bridge = run.events.filter((e) => ['barricade', 'gate', 'flank', 'pincer'].includes(e.kind) && e.s < 3292)
+  check(longestWaitOfTries(run.events).wait === w.wait, `${name}, with no retry, is one try`)
   check(run.events.some((e) => e.kind === 'clear') && w.wait <= MOST_S, `${name} never waits over ${MOST_S} s (${say(w)})`)
   check(new Set(bridge.map((e) => e.kind)).size >= 3, `${name} meets at least three kinds of thing on the bridge (${bridge.map((e) => `${e.kind} ${e.t.toFixed(0)} s`).join(', ')})`)
+}
+
+// A run with retries is judged in every try: a dull minute and a half is not forgiven for the wreck at the end of it.
+{
+  const tries = (list, busy) => longestWaitOfTries(list.map(([t, kind]) => ({ t, kind })), busy)
+  const quick = [[0, 'handover'], [4, 'flank'], [9, 'broke'], [14, 'boost'], [20, 'boost'], [24, 'wreck'], [26, 'retry'], [30, 'flank'], [36, 'broke'], [40, 'boost'], [44, 'clear']]
+  const dull = tries([[0, 'handover'], [4, 'boost'], [94, 'wreck'], [95.5, 'retry'], [99, 'flank'], [104, 'broke'], [108, 'clear']])
+  check(dull.wait === 90 && dull.from === 4 && dull.to === 94, `90 idle seconds before a retry are a wait (${say(dull)})`)
+  const second = tries([[0, 'handover'], [3, 'wreck'], [5, 'retry'], [8, 'boost'], [60, 'boxed'], [62, 'retry'], [66, 'clear']])
+  check(second.wait === 52 && second.from === 8, `so are those of a second try (${say(second)})`)
+  check(tries(quick).wait <= 6 && tries([[0, 'handover'], [5, 'wreck'], [40, 'retry'], [44, 'clear']]).wait === 5, `a lively run passes, and the hold after a wreck is no part of a try (${say(tries(quick))})`)
+  check(tries([[0, 'handover'], [4, 'boost'], [94, 'wreck'], [95.5, 'retry'], [99, 'clear']], Array.from({ length: 30 }, (_, i) => [i * 3, i * 3])).wait <= 7, 'a car shoved about all that time was not idle')
 }
 
 // What the played bail-out check makes of the frames after its retry. It once took no frames at all for a good view.
@@ -84,6 +97,8 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const street = { carOfThing: (id) => ({ 1: { id: 11 }, 2: { id: 12 }, 3: { id: 13 } })[id] ?? null, snapshot: () => [{ id: 11, modelId: 'toro_furia_60', x: 0, z: 0 }, { id: 12, modelId: 'toro_furia_60', x: 90, z: 0 }] }
   const seen = carsBy({ street, alive: { things: [own, driven, struck, crate], where: (o) => ({ at: o.at, front: [1, 0, 0] }) } }, own, 0, 0, 300)
   check(seen.map((c) => c.id).join() === '12,13' && seen[1].x === 30 && seen[1].long === 46, 'it sees the car it struck and one of its own model, and not itself')
+  // Left standing there, it would be traffic for as long as it stands, in a street with none.
+  check(!isTraffic(seen[1]) && isTraffic(seen[0]) && !isTraffic({ ...seen[0], police: true }), 'of which only the one that drives is traffic')
   const light = (shown, left, v = 170) => stopsAtLight({ shown, left, v })
   check(light('red', 300) === 300 && light('red', 100) === 100 && light('red', -5, 0) === 0, 'a red light is stopped for at its line')
   check(light('green', 100) === Infinity && light('red', -40, 60) === Infinity, 'a green one is not, nor one whose line is behind')

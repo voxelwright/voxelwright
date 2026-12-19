@@ -603,6 +603,12 @@ export function createTrafficSystem(
         tc.sleep(c)
         gone++
       }
+      // Struck a moment ago, its body still being made: freed now, `wake` puts the body away when it comes.
+      for (const [c, how] of [...pending]) {
+        if (!how.push || how.toDrive || vehicleToDriveOf(c.lifecycle) || isEntryHeld(c.lifecycle)) continue
+        freeVehicle(c)
+        gone++
+      }
       if (!line || line.length < 4) return gone
       const along = roadsAlong(line, layers, new Set<string>())
       for (let i = traffic.length - 1; i >= 0; i--) {
