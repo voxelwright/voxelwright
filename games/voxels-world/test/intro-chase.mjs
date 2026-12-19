@@ -127,16 +127,16 @@ for (const lanes of [3, 4, 5]) {
   await wreckAt('downtown', (p) => p.m > 4090, 'downtown')
   const hid = await wreckAt('while hiding', (p) => p.sim.feature.scene === 'hide' && p.m > 4700, 'hide', (c) => c.s > 46_500)
   check(hid.at.m > 4300 && hid.at.m < 4700, `hiding starts again where it began (${hid.at.m.toFixed(0)} m)`)
-  // Failing in `hide` before driving 25 m through town falls back to `downtown` so two cruisers always spawn behind.
-  {
+  // Hiding that began at the ramp's very foot has no way behind it for the cruisers: `downtown` then. With a little more
+  // it starts where it is. Two cruisers are behind the car either way.
+  for (const [creep, beat] of [[true, 'downtown'], [false, 'hide']]) {
     let wrecked = false
     const drive = attentive()
     const r = await playIntro({
       driver: (p) => {
-        if (!p.town) return drive(p)
+        if (!p.town) return creep && p.m > 3990 ? { ...drive(p), speed: 5 } : drive(p)
         const wreck = !wrecked && p.sim.feature.scene === 'hide'
         wrecked ||= wreck
-        // Stop right at the ramp foot so < 25 m of town trail is recorded before `hide` starts.
         return { speed: 0, right: 0, wreck }
       },
       hidden: () => true,
@@ -144,7 +144,7 @@ for (const lanes of [3, 4, 5]) {
       most: 160,
     })
     const k = has(r, 'retry'), at = r.samples.find((p) => p.t > (k?.t ?? 0) + 0.1)
-    check(k?.note === 'downtown' && at?.cops >= 2, `short-trail hide retry falls back to '${k?.note}' with ${at?.cops} cruisers`)
+    check(k?.note === beat && at?.cops >= 2, `wrecked hiding ${creep ? 'at' : 'just past'} the ramp's foot: back to ${k?.note} with ${at?.cops} cruisers`)
   }
   // Every beat a run can go back to is clear of what stands there.
   check(BEATS.every((b) => GATES.every((g) => g.at < b.at || g.at - b.at > 120)), 'no beat starts within three seconds of a barricade')
@@ -168,8 +168,39 @@ for (const lanes of [3, 4, 5]) {
   check(maxDrift < 20 && seen.m < 1815 && seen.v > 38 && Math.abs(late.s - 1980) < 25 && !lifted.events.some((e) => e.kind === 'barricade' && e.t < 60), `sixty seconds of loader cost the player none of the road (max drift ${maxDrift.toFixed(1)} m, ${seen.m.toFixed(0)} m as it lifts, the wheel at ${late?.s} m)`)
   // A fallen load's cruiser is gone for good downtown.
   let cut = null
-  const drop = attentive(), lostOne = await playIntro({ driver: drop, until: (s) => { const left = s.events.some((e) => e.kind === 'left the route'); if (left && !cut && s.car.s > 40_900) { const c = [...s.things.values()].find((v) => v.pilot?.follow); if (c) { cut = { id: c.id, t: s.t }; c.state.wrecked = true } } return cut && s.t > cut.t + 12 }, most: 120 })
-  check(cut && lostOne.events.some((e) => e.kind === 'police wrecked') && !lostOne.feature.police.length, 'a cruiser wrecked downtown is not made again')
+  const drop = attentive(), lostOne = await playIntro({ driver: drop, until: (s) => { const left = s.events.some((e) => e.kind === 'left the route'); if (left && !cut && s.car.s > 40_900) { const c = [...s.things.values()].find((v) => v.pilot?.follow); if (c) { cut = { id: c.id, t: s.t, had: [...s.feature.police] }; c.state.wrecked = true } } return cut && s.t > cut.t + 12 }, most: 120 })
+  check(cut && lostOne.events.some((e) => e.kind === 'police wrecked') && lostOne.police.length > 0 && !lostOne.police.some((id) => id > Math.max(...cut.had)), `a cruiser wrecked downtown is not made again (had ${cut?.had}, has ${lostOne.police})`)
+
+  // The solver tells the page a moment later that the car is whole: the new run must not take the old wreck for its own.
+  let once = false
+  const late2 = attentive(), slowMend = await playIntro({ mend: 0.2, driver: (p) => { const wreck = !once && p.m > 2300; once ||= wreck; return { ...late2(p), wreck } }, until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + 4 } })
+  check(slowMend.events.filter((e) => e.kind === 'retry').length === 1, `one wreck is one retry when the repair comes late (${slowMend.events.filter((e) => ['wreck', 'retry'].includes(e.kind)).map((e) => `${e.kind} ${e.t.toFixed(2)}`).join(', ')})`)
+
+  // The street may have no room for the cruisers as the player is put back. They are owed: nobody gets away from no police.
+  for (const [from, name, where] of [[4700, 'hiding', (p) => p.sim.feature.scene === 'hide'], [4090, 'downtown', () => true]]) {
+    let crash = false, backAt = Infinity
+    const drive = attentive(), short = await playIntro({
+      driver: (p) => { const wreck = !crash && p.m > from && where(p); crash ||= wreck; return { ...drive(p), wreck } },
+      hidden: (c) => c.s > 46_500 || crash,
+      refuse: (s) => { const k = s.events.find((e) => e.kind === 'retry'); if (k) backAt = Math.min(backAt, k.t); else if (crash) return true; return s.t < backAt + 5 && crash },
+      until: (s) => s.t > backAt + 14, most: 170,
+    })
+    const none = short.samples.filter((p) => p.t > backAt + 0.2 && p.t < backAt + 4.5), after = short.samples.filter((p) => p.t > backAt + 6 && p.t < backAt + 8)
+    check(none.length && none.every((p) => p.cops === 0) && after.every((p) => p.cops >= 2) && !short.events.some((e) => e.kind === 'clear' && e.t < backAt + 12), `${name}: cruisers the street refused for 5 s still come, and nobody escapes meanwhile (${after[0]?.cops} at ${(after[0]?.t - backAt).toFixed(1)} s)`)
+  }
+
+  // Out of sight long before the radio says to hide: the beat starts where hiding started, not where police last looked.
+  {
+    let crash = false
+    const drive = attentive(), r = await playIntro({
+      driver: (p) => { const h = p.sim.events.find((e) => e.kind === 'hide'), wreck = !crash && !!h && p.t > h.t + 1; crash ||= wreck; return { ...drive(p), wreck } },
+      hidden: (c) => c.s > 40_700, until: (s) => { const k = s.events.find((e) => e.kind === 'retry'); return k && s.t > k.t + 0.2 }, most: 170,
+    })
+    const h = has(r, 'hide'), k = has(r, 'retry'), began = r.samples.find((p) => p.t >= h?.t), at = r.samples.find((p) => p.t > k?.t)
+    const [one, two] = r.places, apart = two ? Math.hypot(one.x - two.x, one.z - two.z) : 0
+    check(k?.note === 'hide' && Math.abs(at.m - began.m) < 15, `hiding unseen starts again where it began (${began?.m.toFixed(0)} m, back at ${at?.m.toFixed(0)} m)`)
+    check(apart > 8, `its two cruisers stand apart (${apart.toFixed(0)} m)`)
+  }
 }
 
 console.log(failures.length ? `intro-chase: ${failures.length} failed, ${passed} passed` : `intro-chase: ${passed} passed`)

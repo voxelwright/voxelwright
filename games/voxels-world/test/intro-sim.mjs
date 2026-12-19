@@ -28,9 +28,10 @@ const TOWN = [[533259, 674673], [533250, 674670], [532630, 674050], [531860, 673
 /**
  * Drives one opening. `driver(seen)` is asked every tick for { speed (m/s), right (cells), boost?, wreck? } and is told
  * what a player can see: the prompt, the car's own place and speed, and the cruisers. `hidden(car)` is when the town's
- * walls are between the car and the police. Ends at `until(sim)` or after `most` seconds.
+ * walls are between the car and the police. Ends at `until(sim)` or after `most` seconds. `refuse(sim)` is when the street
+ * has no room for another police car, and `mend` how many seconds the solver takes to tell the page a car is whole again.
  */
-export async function playIntro({ driver, hidden = () => false, until = () => false, most = 150, opening = {}, seconds = DT } = {}) {
+export async function playIntro({ driver, hidden = () => false, until = () => false, refuse = () => false, mend = 0, most = 150, opening = {}, seconds = DT } = {}) {
   const route = downtownRoute(), things = new Map(), removed = []
   const way = new Route({ points: [...route.line, ...TOWN.slice(1).flat()], spans: [0, 5, 2] })
   let ids = 1, t = 0, prompt = ['', ''], boost = false
@@ -39,8 +40,8 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
   const car = { ...thing(0, 0, 0, 0), s: 0, right: 0 }
   const street = {
     macro: { router: null, load: async () => {} }, hasModel: () => true, warmAt() {}, snapshot: () => null,
-    spawnRacer: (o) => { const c = thing(o.at[0], o.at[1], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, x: c.x, y: 600, z: c.z, heading: c.heading, road: 'deck', paints: 1 } },
-    spawnDriven: (o) => { const c = thing(o.at[0], o.at[2], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, body: Promise.resolve(c) } },
+    spawnRacer: (o) => { if (refuse(sim)) return null; const c = thing(o.at[0], o.at[1], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, x: c.x, y: 600, z: c.z, heading: c.heading, road: 'deck', paints: 1 } },
+    spawnDriven: (o) => { if (refuse(sim)) return null; const c = thing(o.at[0], o.at[2], o.heading, o.speed ?? 0); things.set(c.id, c); return { id: c.id, body: Promise.resolve(c) } },
     drive: async (id) => things.get(id) ?? null,
     release: () => true, pace: () => true, holdGrid: () => [], holdLine: () => ['deck'], hitCar: () => true,
     remove: (id) => { removed.push(id); const c = things.get(id); if (c) c.alive = false; return things.delete(id) },
@@ -71,7 +72,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
       where: (c) => c.alive ? { at: [c.x, 600, c.z], front: [Math.cos(c.heading), 0, Math.sin(c.heading)] } : null,
       place(c, at, heading) { c.x = at[0]; c.z = at[2]; c.heading = heading; if (c === car) put(at[0], at[2], heading) },
       kick(c, v) { c.v = Math.hypot(v[0], v[2]); c.state.speed = c.v },
-      refit(c) { c.state.wrecked = false }, race: { keep: false },
+      refit(c) { if (mend && c.state.wrecked) c.mendsAt = t + mend; else c.state.wrecked = false }, race: { keep: false },
     },
   }
   introFeature.init(init)
@@ -81,6 +82,7 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
   const spotOn = (p, x, z) => { p.way.project(x, z, p.near || p.way.nearest(x, z), out); p.near = out.i; return { s: out.s, right: out.right } }
   while (t < most && !until(sim)) {
     t += seconds
+    for (const c of [car, ...things.values()]) if (c.mendsAt <= t) { c.mendsAt = undefined; c.state.wrecked = false }
     if (introFeature.state === 'chase' || introFeature.state === 'escaped' || introFeature.state === 'pursuit') {
       const lanes = car.s < route.length ? route.spot(car.s).lanes : 4, half = (lanes * 33) / 2
       const told = car.pilot ? { speed: car.pilot.speed / 10, right: car.pilot.offset } : driver({ t, m: car.s / 10, right: car.right, speed: car.v / 10, prompt, half, town: car.s >= route.length, cops: [...things.values()], car, sim })
@@ -121,9 +123,11 @@ export async function playIntro({ driver, hidden = () => false, until = () => fa
     samples.push({ t, m: car.s / 10, right: car.right, v: car.v / 10, scene: introFeature.scene, state: introFeature.state, cops: introFeature.police.length })
     await 0; await 0; await 0; await 0
   }
-  const events = introFeature.events.map((e) => ({ ...e }))
+  const events = introFeature.events.map((e) => ({ ...e })), police = introFeature.police
+  // Where each of its police stands as it ends: the teardown takes them off.
+  const places = police.map((id) => things.get(id)).filter(Boolean).map((c) => ({ id: c.id, x: c.x / 10, z: c.z / 10 }))
   introFeature.destroy()
-  return { ...sim, t, events, scene: samples.at(-1)?.scene }
+  return { ...sim, t, events, police, places, scene: samples.at(-1)?.scene }
 }
 
 /** Holds the lane and the gas and answers nothing. */

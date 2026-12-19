@@ -98,6 +98,8 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
 
 /** How long a wreck holds before the K3 is put back (seconds). */
 const WRECK_HOLD_S = 1.5
+/** The solver tells the page a moment after `refit` that the car is whole: until then (seconds) its old wreck is not a new one. */
+const MEND_S = 1
 /** A blow on the K3 near the roadblock that slows it faster than this (cells a second, a second: 2 g) is a wreck there. */
 const BLOCK_BLOW = 200
 /** Driven for the player, a K3 that has not gone this far along the route (cells) in STUCK_S seconds is put back in its lane. */
@@ -145,6 +147,10 @@ const DETOUR_S = 6
 const COVERED_MS = 0.5, COVERED_MAX_M = 12
 /** Seconds a downtown cruiser holds last-seen tracking through a brief occlusion (curb, pillar, traffic car). */
 const SIGHT_GRACE_S = 0.6
+/** A cruiser the street had no body for as the player was put back is asked for again this long (seconds), and the player counts as seen meanwhile. */
+const OWED_S = 15
+/** Hiding starts again with the cruisers on the way the car came: it needs this much of it (metres), and they stand this far apart at least. */
+const HIDE_ROOM_M = 32, APART_M = 12
 
 let route = new Route()
 let run: BayRun | null = null
@@ -163,9 +169,10 @@ let k3Speed = 0, offsetTold = NaN, prevAt: [number, number] | null = null, lastW
  * Each pack car: its street id (-1 when not on the street), its body once the street made it one (`street.drive`; the
  * core's pilot drives it from then, held at its gap behind the K3), when that was asked, the lane offset its pilot
  * holds, whether its pilot is on the route's line (else a line into the city), its route fix and progress, whether
- * it follows the K3 into the city and when it was last aimed.
+ * it follows the K3 into the city and when it was last aimed. `owed`: how far back on the way driven (metres) it is
+ * still to be made, 0 once it has had a body: one wrecked downtown after that stays wrecked.
  */
-interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; told?: { role: string; off: number; speed: number; gap: number } }
+interface Cop { id: number; thing: Thing | null; asked: number; offset: number; onRoute: boolean; road: string; gap: number; lane: number; fix: { s: number; right: number; d: number; i: number }; went: { s: number; at: number }; follows: boolean; aimed: number; owed: number; told?: { role: string; off: number; speed: number; gap: number } }
 let pack: Cop[] = []
 let blockCars: number[] = []
 let blockEdit: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
@@ -182,11 +189,16 @@ let laid: ({ boxes: Int32Array; box: [number, number, number, number, number, nu
 let exitGuide: { boxes: Int32Array; box: [number, number, number, number, number, number] } | null = null
 let passed = new Set<string>(), prevS = 0
 let pincer: { id: number; thing: Thing | null; at: number; moves: boolean; ramp: boolean } | null = null
-/** The way driven through town (x, z cells and the metre of the way), while a cruiser saw it. */
-let trail: { x: number; z: number; s: number }[] = []
+interface Crumb { x: number; z: number; s: number }
+/** The way driven through town (x, z and how far along it, in cells), while a cruiser saw it: what the police know. */
+let trail: Crumb[] = []
+/** All of it, seen or not: where a run put back has its cruisers. They are never told it. */
+let driven: Crumb[] = []
 /** Where the car waits (cells along the route) while the loader is still up, -1 once it has lifted. */
 let covered = -1
-let trailS = 0, corner = NaN, detour = -1, hideAt: { x: number; z: number; dx: number; dz: number } | null = null
+let corner = NaN, detour = -1, mendedAt = -Infinity, owedAt = -Infinity
+/** Where hiding began, how fast (metres a second), and the way there. */
+let hideAt: { x: number; z: number; dx: number; dz: number; speed: number; way: Crumb[] } | null = null
 /** A failed run's way back: the beat, its place, and whether the world is in there. */
 let back: { id: BeatId; x: number; z: number; dx: number; dz: number; speed: number; s: number; ready: boolean } | null = null
 const nears: Near[] = [{ live: false, ahead: 0, aside: 0 }, { live: false, ahead: 0, aside: 0 }]
@@ -251,7 +263,7 @@ function bodyFor(street: IntroStreet, c: Cop, id: number, body: Promise<Thing | 
   void body.then((thing) => {
     if (c.id !== id) { if (thing) street.remove(id); return }
     if (!thing || !k3 || !o) return
-    c.thing = thing
+    c.thing = thing; c.owed = 0
     o.alive.pilot(thing, route.line, c.offset, PACK_TOP, { lead: k3, gap: c.gap * M - AXLE })
   })
 }
@@ -264,7 +276,7 @@ function dropCop(street: IntroStreet | null, c: Cop): void {
 
 function clearPack(street: IntroStreet | null): void {
   for (const c of pack) dropCop(street, c)
-  pack = (o?.opening ? [{ gap: 14, lane: -1 }, { gap: 17, lane: 1 }] : PACK).map((p) => ({ id: -1, thing: null, asked: 0, offset: 0, onRoute: true, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, went: { s: 0, at: 0 }, follows: false, aimed: -Infinity }))
+  pack = (o?.opening ? [{ gap: 14, lane: -1 }, { gap: 17, lane: 1 }] : PACK).map((p) => ({ id: -1, thing: null, asked: 0, offset: 0, onRoute: true, road: '', gap: p.gap, lane: p.lane, fix: { s: 0, right: 0, d: 0, i: 1 }, went: { s: 0, at: 0 }, follows: false, aimed: -Infinity, owed: 0 }))
 }
 
 /** Puts the K3 at `sCells` in its lane, facing the route's way, moving at `speed` (cells a second). */
@@ -341,15 +353,12 @@ function newRun(init: IntroInit, scene: Scene): BayRun {
 /** Where the beat that failed starts, for `again`. The world there is asked for at once, not after the wreck is held. */
 function wayBack(init: IntroInit, m: number): void {
   const beat = beatFor(run?.scene ?? 'bridge', m, route.length / M)
-  // Only resume in `hide` when enough trail exists behind `hideAt` for `spawnBehind` to place pursuers.
-  const hideIdx = hideAt ? trail.findIndex((c) => c.x === hideAt!.x && c.z === hideAt!.z) : -1
-  const hasTrail = hideIdx >= 1 && (trail[hideIdx].s - trail[0].s) >= 25 * M
-  const hide = beat.id === 'hide' && hasTrail ? hideAt : null
-  // Never hid (or the place was not kept): the straight at the ramp's foot.
+  const hide = beat.id === 'hide' ? hideAt : null
+  // Wrecked before there was room behind the hiding place for its cruisers: the straight at the ramp's foot.
   const at = beat.at >= 0 ? beat.at : route.length / M - 40
   const p = route.spot(at * M), off = k3Offset(p.lanes)
   const here = hide ? { x: hide.x, z: hide.z, dx: hide.dx, dz: hide.dz, s: -1 } : { x: p.x - p.dz * off, z: p.z + p.dx * off, dx: p.dx, dz: p.dz, s: at * M }
-  const to = { id: hide || beat.id !== 'hide' ? beat.id : 'downtown' as BeatId, ...here, speed: beat.speed * M, ready: false }
+  const to = { id: hide || beat.id !== 'hide' ? beat.id : 'downtown' as BeatId, ...here, speed: (hide ? hide.speed : beat.speed) * M, ready: false }
   back = to
   void init.reach(to.x, to.z).then(() => { to.ready = true }, (e) => { if (back === to) fail(String(e)) })
 }
@@ -359,6 +368,7 @@ function again(init: IntroInit, street: IntroStreet | null): void {
   const to = back!
   if (!k3) return
   init.alive.refit(k3, 0)
+  mendedAt = clock
   init.alive.race.keep = true
   clearPack(street)
   if (to.s >= 0) {
@@ -372,14 +382,13 @@ function again(init: IntroInit, street: IntroStreet | null): void {
   }
   run = newRun(init, to.id === 'hide' ? 'hide' : to.id === 'downtown' ? 'boost' : 'bridge')
   if (to.s >= 0) {
-    trail = []
+    trail = []; driven = []; hideAt = null
     if (street) for (const c of pack) spawnCop(street, c, fix.s, false)
   } else {
     left = true
-    const i = trail.findIndex((c) => c.x === to.x && c.z === to.z)
-    if (i >= 0) trail.length = i + 1
-    trailS = trail.length ? trail[trail.length - 1].s : 0
-    if (street) pack.forEach((c, k) => { c.follows = true; spawnBehind(street, c, HIDE_GAPS_M[k]) })
+    trail = hideAt!.way.slice(); driven = hideAt!.way.slice()
+    owe((c) => { c.follows = true; return true })
+    if (street) for (const c of pack) spawnBehind(street, c)
   }
   recovering = false
   starting = false
@@ -388,20 +397,31 @@ function again(init: IntroInit, street: IntroStreet | null): void {
   log('retry', to.id)
 }
 
-/** Puts a cruiser in town `gap` metres back on the way the car came. */
-function spawnBehind(street: IntroStreet, c: Cop, gap: number): void {
-  const end = trail.length - 1, init = o!
+/** Marks the cruisers `which` picks as still to be made on the way the car came. */
+function owe(which: (c: Cop) => boolean): void {
+  pack.forEach((c, i) => { if (which(c)) { c.owed = HIDE_GAPS_M[i]; owedAt = clock } })
+}
+
+/** How much way the car has behind it (metres). */
+const wayBehind = () => driven.length ? (driven[driven.length - 1].s - driven[0].s) / M : 0
+
+/** Puts a cruiser in town on the way the car came, `owed` metres back or as far as there is. It is asked for again until it has a body. */
+function spawnBehind(street: IntroStreet, c: Cop): void {
+  const init = o!, room = wayBehind()
+  if (room < HIDE_ROOM_M) return
+  const gap = Math.min(c.owed, room - (HIDE_GAPS_M[1] - c.owed > 0 ? APART_M : 0)) * M, end = driven.length - 1
   let i = end
-  while (i > 1 && trail[end].s - trail[i].s < gap * M) i--
-  if (i < 1 || trail[end].s - trail[i].s < 20 * M) return
-  const q = trail[i], r = trail[i - 1], heading = headingOf(q.x - r.x, q.z - r.z)
+  while (i > 1 && driven[end].s - driven[i].s < gap) i--
+  const q = driven[i], r = driven[i - 1], heading = headingOf(q.x - r.x, q.z - r.z)
   if (!init.ready(q.x, q.z)) return
+  for (const other of pack) if (other !== c && other.id >= 0 && street.where(other.id, pose) && Math.hypot(pose[0] - q.x, pose[2] - q.z) < APART_M * M / 2) return
   const made = street.spawnDriven({ at: [q.x, init.roadTop(Math.round(q.x), Math.round(q.z), 0), q.z], heading, model: init.police, variant: POLICE_LIVERY, emergency: 'police', speed: HIDE_MS * M })
   if (!made) return
   c.id = made.id; c.asked = clock; c.onRoute = false; c.offset = 0
   void made.body.then((thing) => {
     if (c.id !== made.id) { if (thing) street.remove(made.id); return }
-    c.thing = thing
+    if (!thing) { dropCop(street, c); return }
+    c.thing = thing; c.owed = 0
   })
 }
 
@@ -611,6 +631,7 @@ function stepPack(street: IntroStreet): void {
     if (c.id < 0) {
       // Gone (let go out of sight, wrecked, stuck): one comes back behind, unseen, while the K3 is on the route.
       if (!left) spawnCop(street, c, fix.s, state !== 'pursuit' || c.fix.s > 0)
+      else if (c.owed) spawnBehind(street, c)
       continue
     }
     if (!c.thing) {
@@ -783,22 +804,25 @@ function stepPincer(street: IntroStreet, init: IntroInit, m: number): void {
 }
 const spare = { s: 0, right: 0, d: 0, i: 1 }
 
-/** Keeps the way driven through town: only what a cruiser sees, so nobody follows through a wall they lost the car behind. */
+/** Adds the car's place to a way it has driven, every CRUMB_CELLS. */
+function dropCrumb(list: Crumb[], x: number, z: number): void {
+  const last = list[list.length - 1], d = last ? Math.hypot(x - last.x, z - last.z) : 0
+  if (last && d < CRUMB_CELLS) return
+  list.push({ x, z, s: last ? last.s + d : 0 })
+  if (list.length > CRUMBS) list.shift()
+}
+
+/** Keeps the way driven through town. The police's has only what a cruiser sees: nobody follows through a wall they lost the car behind. */
 function stepTrail(w: { at: readonly number[]; front: readonly number[] }, seen: boolean): void {
   // A corner taken is the choice this part of the chase is made of.
   const way = Math.atan2(w.front[2], w.front[0]), turned = Math.atan2(Math.sin(way - corner), Math.cos(way - corner))
   if (Number.isNaN(corner)) corner = way
   else if (Math.abs(turned) > 0.9) { corner = way; log('turn', turned > 0 ? 'right' : 'left') }
-  const last = trail[trail.length - 1]
-  if (!seen && last) return
-  const d = last ? Math.hypot(w.at[0] - last.x, w.at[2] - last.z) : 0
-  if (last && d < CRUMB_CELLS) return
-  trailS += d
-  trail.push({ x: w.at[0], z: w.at[2], s: trailS })
-  if (trail.length > CRUMBS) trail.shift()
+  dropCrumb(driven, w.at[0], w.at[2])
+  if (seen || !trail.length) dropCrumb(trail, w.at[0], w.at[2])
 }
 
-const stage: StageFrame = { dt: 0, clock: 0, scene: 'bridge', world: null as never, street: null as never, car: { at: [0, 0, 0], front: [1, 0, 0], speed: 0, feet: 0 }, police: [], emit: (kind, note) => { if (kind === 'through') { trail = []; detour = clock + DETOUR_S } log(kind, note) }, adopt: (id) => { if (!blockCars.includes(id)) blockCars.push(id) } }
+const stage: StageFrame = { dt: 0, clock: 0, scene: 'bridge', world: null as never, street: null as never, car: { at: [0, 0, 0], front: [1, 0, 0], speed: 0, feet: 0 }, police: [], emit: (kind, note) => { if (kind === 'through') { trail = []; driven = []; detour = clock + DETOUR_S } log(kind, note) }, adopt: (id) => { if (!blockCars.includes(id)) blockCars.push(id) } }
 
 function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, street: IntroStreet, story: BayRun,
   where: ReturnType<IntroInit['alive']['where']>, dt: number) {
@@ -861,11 +885,14 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
     introStage.step(stage)
   }
   const before = story.scene
-  const seen = nearest !== Infinity || (left && clock - lastSeenAt < SIGHT_GRACE_S)
+  if (left && clock - owedAt > OWED_S) for (const c of pack) if (c.owed) { c.owed = 0; log('police short', `${OWED_S} s`) }
+  // With a cruiser still on its way nobody has got away: the countdown waits for it.
+  const seen = nearest !== Infinity || (left && (clock - lastSeenAt < SIGHT_GRACE_S || pack.some((c) => c.owed > 0)))
+  const broken = !!k3.state?.wrecked || !!at && (at[1] < -15 || !at.every(Number.isFinite))
   story.tick(dt, {
     downtown: fromEnd <= 3 && fix.d < 16 * M,
     boosted: open.boosted(), onAir: open.hud.onAir, seen, nearest, speed: k3Speed / M,
-    wreck: !k3.alive || !!k3.state?.wrecked || !open.inCar(k3) || !!at && (at[1] < -15 || !at.every(Number.isFinite)),
+    wreck: !k3.alive || !open.inCar(k3) || broken && clock - mendedAt >= MEND_S,
     held: pressure.held >= HELD_S, at: at ? [at[0] / M, at[2] / M] : undefined,
   })
   lost = story.lost
@@ -896,16 +923,19 @@ function stepOpening(init: IntroInit, open: NonNullable<IntroInit['opening']>, s
   if (!left && fromEnd <= 15 && story.scene !== 'bridge') {
     left = true
     radar.route = fremont
-    for (const c of pack) c.follows = true
+    owe((c) => { c.follows = true; return !c.thing })
     log('left the route')
   }
   if (story.scene === 'hide' && before !== 'hide') {
     radar.route = []
     if (held) street.holdGrid(null)
     held = false
-    const n = trail.length
-    if (n > 1) hideAt = { x: trail[n - 1].x, z: trail[n - 1].z, dx: (trail[n - 1].x - trail[n - 2].x) / CRUMB_CELLS, dz: (trail[n - 1].z - trail[n - 2].z) / CRUMB_CELLS }
-    if (hideAt) { const d = Math.hypot(hideAt.dx, hideAt.dz) || 1; hideAt.dx /= d; hideAt.dz /= d }
+    hideAt = null
+  }
+  // Kept where the car itself is, once there is way enough behind it for the cruisers (there is none just through a wall).
+  if (story.scene === 'hide' && !hideAt && where && wayBehind() >= HIDE_ROOM_M) {
+    const d = Math.hypot(where.front[0], where.front[2]) || 1
+    hideAt = { x: where.at[0], z: where.at[2], dx: where.front[0] / d, dz: where.front[2] / d, speed: Math.max(HIDE_MS / 3, Math.min(HIDE_MS, k3Speed / M)), way: driven.slice() }
   }
   if (story.scene === 'garage') {
     if (state !== 'escaped') escape(street)
@@ -926,7 +956,7 @@ export const introFeature: IntroFeature = {
     state = 'waiting'
     since = 0; clock = 0; starting = false; roadTold = ''; heldAt = -Infinity; lastWarmX = NaN; lastWarmZ = NaN
     events.length = 0
-    back = null; trail = []; trailS = 0; hideAt = null; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); exitGuide = null; pressure.reset()
+    back = null; trail = []; driven = []; hideAt = null; mendedAt = -Infinity; owedAt = -Infinity; covered = -1; passed = new Set(); pincer = null; laid = GATES.map(() => null); exitGuide = null; pressure.reset()
     clearPack(null)
     if (init.opening?.mack.resuming) {
       state = 'escaped'
