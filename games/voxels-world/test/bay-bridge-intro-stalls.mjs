@@ -85,7 +85,7 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
     check(w0.terminated === false && spawned.length === 1,
       `healthy 53 MiB SF phone worker (40 MiB baseline) performs 0 recycles across 20 columns (spawned=${spawned.length})`)
 
-    // 1b. Genuine dynamic growth past baseWasmBytes + 20 MiB (62 MiB > 60 MiB) MUST still recycle cleanly!
+    // 1b. Genuine dynamic growth past baseWasmBytes + 24 MiB (66 MiB > 64 MiB) MUST still recycle cleanly!
     if (!w0.sent.length) sfWorld.update([2000, 0, 0])
     assert.ok(w0.sent.length > 0, 'worker has asks queued for leak test')
     while (w0.sent.length) {
@@ -94,12 +94,12 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
         data: {
           id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
           sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
-          ms: 2, refused: 0, wasmBytes: 62 * MB, baseWasmBytes: 40 * MB,
+          ms: 2, refused: 0, wasmBytes: 66 * MB, baseWasmBytes: 40 * MB,
         },
       })
     }
     check(w0.terminated === true && spawned.length === 2 && sfWorld.stats.crashed === 0,
-      `leaking SF phone worker (62 MiB > 40 + 20 MiB) still recycles cleanly (spawned=${spawned.length}, crashed=${sfWorld.stats.crashed})`)
+      `leaking SF phone worker (66 MiB > 40 + 24 MiB) still recycles cleanly (spawned=${spawned.length}, crashed=${sfWorld.stats.crashed})`)
     sfWorld.close?.()
 
     // 1c. Even without baseWasmBytes in a 2-worker pool where a healthy sibling keeps answering under cap,

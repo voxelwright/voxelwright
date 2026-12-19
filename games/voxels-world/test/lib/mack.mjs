@@ -9,10 +9,10 @@ export const REPLAY_PURCHASE = { model: 'saloon', bought: 567, respray: { colour
 
 /** Drive all the way out and click the real install, then ask the app for another physical car. */
 export async function finishIntro(page, { wait, shot, model, phone, interrupt, start, replay, reloadInstall, service, skipMessage, noSpace, drive = byAxes }) {
-  const hit = async locator => {
+  const hit = async (locator, timeout = 9000) => {
     const el = typeof locator === 'string' ? page.locator(locator) : locator
-    if (phone) await el.tap({ timeout: 9000 })
-    else await el.click({ timeout: 9000 })
+    if (phone) await el.tap({ timeout })
+    else await el.click({ timeout })
   }
   const app = id => page.evaluate(id => engine.phone.apps.some(a => a.id === id), id)
   const reload = async stage => {
@@ -59,7 +59,8 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     const quote = page.locator('#mack .mk-quote').filter({ hasText: words })
     await quote.waitFor({ timeout: 25000 })
     await capture?.()
-    if (await quote.isVisible()) await hit(quote.getByRole('button'))
+    // It also goes on by itself, between our look and our click as well (run 28 waited nine seconds for a button that had gone).
+    await hit(quote.getByRole('button'), 2500).catch(async (e) => { if (await quote.isVisible()) throw e })
   }
   async function stepOut(label) {
     await page.keyboard.press('f')
