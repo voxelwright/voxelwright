@@ -671,13 +671,17 @@ def project_four_views(pos, nrm, idx, views_dir):
     x, y, z = q[:, 0], q[:, 1], q[:, 2]
     score = np.stack([-nrm[:, 2], nrm[:, 2], nrm[:, 0], -nrm[:, 0]], axis=1)
     score += np.stack([-z, z, x, -x], axis=1) * 0.65
-    score[:, 2:] -= (np.abs(x) < 0.34)[:, None] * 2.0
+    # Keep side panels (|x| < 0.34) on left/right, while allowing upward-facing hood/trunk
+    # surfaces (nrm.y > 0.35, not facing sideways) to project cleanly from front/rear.
+    side_lock = (np.abs(x) < 0.34) & ~((nrm[:, 1] > 0.35) & (np.abs(nrm[:, 2]) < 0.45) & ((x > 0.16) | (x < -0.22)))
+    score[:, 2:] -= side_lock[:, None] * 2.0
     face_view = (score[idx[:, 0]] + score[idx[:, 1]] + score[idx[:, 2]]).argmax(axis=1)
 
     split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
     src_v = split % len(pos)
     panel = split // len(pos)
     qc = q[src_v]
+    nc = nrm[src_v]
 
     tile_w, tile_h = 1024, 512
     atlas = Image.new('RGB', (tile_w * 2, tile_h * 2), (128, 128, 128))
@@ -685,8 +689,25 @@ def project_four_views(pos, nrm, idx, views_dir):
 
     for i, nm in enumerate(names):
         rgb, fg, (x0, y0, x1, y1) = views[nm]
-        # Dilate foreground colour into background via EDT so chart gutters never bleed backdrop.
-        iy, ix = ndi.distance_transform_edt(~fg, return_distances=False, return_indices=True)
+        h_img, w_img = rgb.shape[:2]
+        m_px = max(4, min(20, w_img // 20, h_img // 20))
+        border = np.concatenate([
+            rgb[:m_px, :].reshape(-1, 3),
+            rgb[-m_px:, :].reshape(-1, 3),
+            rgb[:, :m_px].reshape(-1, 3),
+            rgb[:, -m_px:].reshape(-1, 3),
+        ], axis=0)
+        bg = np.median(border, axis=0)
+        # Strip the 2-px anti-aliased studio-backdrop fringe before EDT dilation so
+        # chart gutters and grazing silhouette samples never bleed neutral studio grey.
+        fg_core = ndi.binary_erosion(fg, iterations=2) & (np.abs(rgb.astype(np.float32) - bg).max(axis=-1) > 22.0)
+        if not fg_core.any():
+            fg_core = ndi.binary_erosion(fg, iterations=1)
+        if not fg_core.any():
+            fg_core = fg
+        iy, ix = ndi.distance_transform_edt(~fg_core, return_distances=False, return_indices=True)
+        has_fg = fg.any(axis=0)
+        top_row = np.where(has_fg, np.argmax(fg, axis=0), y0).astype(np.float64)
         filled = Image.fromarray(rgb[iy, ix, :3])
         im_w, im_h = filled.size
         if (im_w, im_h) != (tile_w, tile_h):
@@ -694,6 +715,7 @@ def project_four_views(pos, nrm, idx, views_dir):
             filled = filled.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
             bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
         else:
+            sx, sy = 1.0, 1.0
             bx0, by0, bx1, by1 = float(x0), float(y0), float(x1), float(y1)
         ox, oy = (i % 2) * tile_w, (i // 2) * tile_h
         atlas.paste(filled, (ox, oy))
@@ -714,8 +736,22 @@ def project_four_views(pos, nrm, idx, views_dir):
 
         bw = max(bx1 - bx0 - 1.0, 1.0)
         bh = max(by1 - by0 - 1.0, 1.0)
-        uv[sel, 0] = (ox + bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw) / (tile_w * 2)
-        uv[sel, 1] = (oy + by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh) / (tile_h * 2)
+        u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
+        v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
+
+        # Upward-facing roof/top surfaces on side views sit at a grazing silhouette edge
+        # where the topmost 1–3 px are studio ceiling glint or backdrop anti-aliasing.
+        # Pull grazing upward samples slightly inward (~1.8% of car height) to the real roof paint band.
+        if nm in ('left', 'right'):
+            grazing_up = nc[sel, 1] > 0.65
+            if np.any(grazing_up):
+                col_orig = np.clip(np.round(u_px[grazing_up] / sx).astype(int), 0, im_w - 1)
+                inset_px = max(4.0, 0.018 * bh)
+                min_v_px = top_row[col_orig] * sy + inset_px
+                v_px[grazing_up] = np.maximum(v_px[grazing_up], min_v_px)
+
+        uv[sel, 0] = (ox + u_px) / (tile_w * 2)
+        uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / (tile_h * 2)
 
     png_buf = io.BytesIO()
     atlas.save(png_buf, format='PNG')
@@ -1190,6 +1226,27 @@ def selftest():
         assert rep_dw['triangles'] == len(f_can), f'expected only outer {len(f_can)} tris, got {rep_dw["triangles"]}'
         assert rep_dw['outer_probe']['thin_second_hit_share'] < 0.05
         print(f'  ok   canonical_import strip-inner-shell: {len(f_dw)} -> {rep_dw["triangles"]} tris, thin_second_hit={rep_dw["outer_probe"]["thin_second_hit_share"]}')
+
+        # 5. Roof grazing paint-band inset + halo stripping: blue car with 2-px grey studio fringe on top silhouette
+        #    must project blue (not studio grey) onto upward-facing roof vertices.
+        vdir_halo = td / 'views_halo'
+        vdir_halo.mkdir()
+        for nm in ('left', 'right', 'front', 'rear'):
+            im_h = np.full((256, 512, 3), 128, dtype=np.uint8)
+            im_h[60:200, 60:452] = (40, 95, 195)   # vibrant blue body
+            im_h[60:63, 60:452] = (146, 146, 146)  # 3-px anti-aliased grey/white studio top fringe (>14 from bg 128)
+            Image.fromarray(im_h).save(vdir_halo / f'{nm}.png')
+        out_halo = td / 'out_halo.glb'
+        canonicalize(in_bare, out_halo, views_dir=vdir_halo, nose='-z')
+        m_halo = glbio.read(str(out_halo))
+        pos_h, nrm_h, uv_h, img_h = m_halo['pos'], m_halo['nrm'], m_halo['uv'], m_halo['img']
+        roof_sel = nrm_h[:, 1] > 0.7
+        assert roof_sel.any()
+        px_h = np.clip((uv_h[roof_sel, 0] * img_h.shape[1]).astype(int), 0, img_h.shape[1] - 1)
+        py_h = np.clip((uv_h[roof_sel, 1] * img_h.shape[0]).astype(int), 0, img_h.shape[0] - 1)
+        med_roof = np.median(img_h[py_h, px_h], axis=0)
+        assert float(med_roof[2] - med_roof[0]) > 60.0, f'roof bled grey silhouette halo: median RGB {med_roof.tolist()}'
+        print(f'  ok   canonical_import roof-halo: top roof median RGB {med_roof.astype(int).tolist()} (blue preserved, grey fringe stripped)')
 
 
 def main(argv=None):

@@ -501,6 +501,17 @@ def selftest():
             f'filled={rep["holes_filled_faces"]}+{rep["tri_filled_faces"]} faces in {rep["seconds"]}s'
         )
 
+        # Symmetrize path: bisect across centreline and mirror cleanly without crashing.
+        out_sym = td / 'sym_box.glb'
+        rep_sym = clean_glb(out_glb, out_sym, fill_holes=True, symmetrize=True, weighted_normals=False)
+        assert rep_sym['symmetrize'] is True
+        assert rep_sym['after']['boundary_edges'] == 0, f'expected watertight symmetrized mesh: {rep_sym["after"]}'
+        assert out_sym.is_file() and out_sym.stat().st_size > 1000
+        print(
+            f'  ok   blender_clean --symmetrize selftest: '
+            f'boundary={rep_sym["after"]["boundary_edges"]}, nonmanifold={rep_sym["after"]["nonmanifold_edges"]} in {rep_sym["seconds"]}s'
+        )
+
 
 def main():
     args = _parse_args(sys.argv)

@@ -29,6 +29,25 @@ def arch_run(yb, sill, rise=40.0, tol=20.0):
     lo = hi = y[a]
     while a > 0 and y[a - 1] <= lo + tol: a -= 1; lo = min(lo, y[a])
     while b < len(y) - 1 and y[b + 1] <= hi + tol: b += 1; hi = min(hi, y[b])
+    # A lower bumper or valance shelf that sits above sill + rise without rising back up
+    # stays nearly flat for tens of millimetres once the arch leg has fallen below mid-height.
+    # Trim that flat tail so it cannot pull the circle fit wide and low (cf. #1002, #1970).
+    top_y = float(np.nanmax(y[a:b + 1]))
+    mid = int(round((top[0] + top[-1]) / 2))
+    half_y = sill + 0.45 * (top_y - sill)
+    win = int(round(60.0 / PITCH))  # 60 mm window along x
+    for i in range(mid - 1, a - 1, -1):
+        if y[i] < half_y and i - win >= a:
+            sl = y[i - win:i]
+            if np.isfinite(sl).any() and (y[i] - float(np.nanmin(sl))) < 15.0:
+                a = i
+                break
+    for i in range(mid + 1, b + 1):
+        if y[i] < half_y and i + win <= b:
+            sl = y[i + 1:i + win + 1]
+            if np.isfinite(sl).any() and (y[i] - float(np.nanmin(sl))) < 15.0:
+                b = i
+                break
     return run[a:b + 1]
 
 

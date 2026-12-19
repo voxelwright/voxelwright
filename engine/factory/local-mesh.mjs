@@ -26,6 +26,7 @@ export const LOCAL_MESH_DEFAULTS = Object.freeze({
   lowVram: true,
   stripInnerShell: 'auto',
   blenderClean: true,
+  symmetrize: true,
   blenderThreads: 4,
   vramMb: 20000,
   minFreeVramMb: 20500,
@@ -89,6 +90,12 @@ export function normalizeLocalMeshParams(raw = {}) {
   }
   if (typeof p.blenderClean !== 'boolean') {
     throw new Error(`local mesh blenderClean must be a boolean (got ${p.blenderClean})`)
+  }
+  if (typeof p.symmetrize !== 'boolean') {
+    throw new Error(`local mesh symmetrize must be a boolean (got ${p.symmetrize})`)
+  }
+  if (p.symmetrize && !p.blenderClean) {
+    throw new Error('local mesh symmetrize requires blenderClean: true')
   }
   if (!Number.isInteger(p.blenderThreads) || p.blenderThreads < 1 || p.blenderThreads > 64) {
     throw new Error(`local mesh blenderThreads must be an integer between 1 and 64 (got ${p.blenderThreads})`)
@@ -647,23 +654,60 @@ export async function runLocalMesh({
     ])
     const repairReport = existsSync(repairReportPath) ? readJsonOrThrow(repairReportPath, 'repair-report.json') : null
 
-    // 4. Canonical +X/+Y/+Z frame, inner-shell strip & 4-view PNG projection (canonical_import.py)
+    // 4. Canonical +X/+Y/+Z frame, inner-shell strip & (when not symmetrizing) 4-view PNG projection
+    const doSymmetrize = p.blenderClean && p.symmetrize
     const canonicalGlb = join(adapterDir, 'canonical.glb')
     const canonicalReportPath = join(adapterDir, 'canonical-report.json')
     const canonicalRes = await runStage('canonical_import', resolved.assemblePython, [
       '-I', '-B', resolved.canonicalImportScript,
       repairedGlb, canonicalGlb,
-      '--views', viewsDir,
+      ...(doSymmetrize ? [] : ['--views', viewsDir]),
       '--nose=-z',
       '--strip-inner-shell', p.stripInnerShell,
       '--report', canonicalReportPath,
     ])
     const canonicalReport = readJsonOrThrow(canonicalReportPath, 'canonical-report.json')
 
-    // 5. Targeted Blender 4.2 manifold hole sealing (blender_clean.py)
+    // 5. Targeted Blender 4.2 manifold hole sealing (and optional bilateral symmetrization)
     let blenderRes = null
     let blenderReport = null
-    if (p.blenderClean) {
+    let symRepairRes = null
+    let symRepairReport = null
+    let projectRes = null
+    let projectReport = null
+    if (doSymmetrize) {
+      const symGlb = join(adapterDir, 'blender-sym.glb')
+      const blenderReportPath = join(adapterDir, 'blender-report.json')
+      blenderRes = await runStage('blender_clean', resolved.blender, [
+        '-b', '-t', String(p.blenderThreads),
+        '-P', resolved.blenderCleanScript,
+        '--', canonicalGlb, symGlb,
+        '--symmetrize',
+        '--report', blenderReportPath,
+      ])
+      blenderReport = existsSync(blenderReportPath) ? readJsonOrThrow(blenderReportPath, 'blender-report.json') : null
+
+      // Heal any centreline non-manifold seam edges created by bisect/mirror back to 0/0 topology.
+      const symRepairedGlb = join(adapterDir, 'sym-repaired.glb')
+      const symRepairReportPath = join(adapterDir, 'sym-repair-report.json')
+      symRepairRes = await runStage('repair_sym', resolved.assemblePython, [
+        '-I', '-B', resolved.repairScript,
+        symGlb, symRepairedGlb, '--report', symRepairReportPath,
+      ])
+      symRepairReport = existsSync(symRepairReportPath) ? readJsonOrThrow(symRepairReportPath, 'sym-repair-report.json') : null
+
+      // Project real left/right/front/rear 4-view PNGs onto the final symmetrized 0/0 manifold mesh.
+      const projectReportPath = join(adapterDir, 'project-report.json')
+      projectRes = await runStage('project_views', resolved.assemblePython, [
+        '-I', '-B', resolved.canonicalImportScript,
+        symRepairedGlb, partPath,
+        '--views', viewsDir,
+        '--nose=+x',
+        '--strip-inner-shell', 'off',
+        '--report', projectReportPath,
+      ])
+      projectReport = readJsonOrThrow(projectReportPath, 'project-report.json')
+    } else if (p.blenderClean) {
       const blenderReportPath = join(adapterDir, 'blender-report.json')
       blenderRes = await runStage('blender_clean', resolved.blender, [
         '-b', '-t', String(p.blenderThreads),
@@ -683,7 +727,8 @@ export async function runLocalMesh({
     renameSync(partPath, finalPath)
 
     const totalS = Math.round((Date.now() - tStart) / 10) / 100
-    const topo = blenderReport?.after ?? canonicalReport?.topology ?? null
+    const finalCanonicalReport = projectReport ?? canonicalReport
+    const topo = projectReport?.topology ?? blenderReport?.after ?? canonicalReport?.topology ?? null
     const provenance = {
       provider: 'local',
       model,
@@ -700,6 +745,7 @@ export async function runLocalMesh({
       lowVram: p.lowVram,
       stripInnerShell: p.stripInnerShell,
       blenderClean: p.blenderClean,
+      symmetrize: p.symmetrize,
       blenderThreads: p.blenderThreads,
       sha256: glbInfo.sha256,
       rawMeshSha256: geomReport.files?.['a-raw.glb'] ?? null,
@@ -718,7 +764,7 @@ export async function runLocalMesh({
         triangles: glbInfo.triangles,
         boundaryEdges: topo?.boundary_edges ?? null,
         nonmanifoldEdges: topo?.nonmanifold_edges ?? null,
-        textureSource: canonicalReport.texture_source ?? null,
+        textureSource: finalCanonicalReport.texture_source ?? null,
       },
       licenceChain: PIXAL3D_LICENCE_CHAIN,
       timings: {
@@ -729,6 +775,8 @@ export async function runLocalMesh({
         repairS: repairReport?.seconds ?? repairRes.seconds,
         canonicalImportS: canonicalReport.seconds ?? canonicalRes.seconds,
         blenderCleanS: blenderReport?.seconds ?? blenderRes?.seconds ?? 0,
+        symRepairS: symRepairReport?.seconds ?? symRepairRes?.seconds ?? 0,
+        projectViewsS: projectReport?.seconds ?? projectRes?.seconds ?? 0,
         totalS,
       },
     }

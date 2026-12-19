@@ -63,10 +63,11 @@ assert.equal(localMeshNode.params.sparseProjection, true)
 assert.equal(localMeshNode.params.lowVram, true)
 assert.equal(localMeshNode.params.stripInnerShell, 'auto')
 assert.equal(localMeshNode.params.blenderClean, true)
+assert.equal(localMeshNode.params.symmetrize, true)
 assert.equal(localMeshNode.params.blenderThreads, 4)
 assert.ok(carLocal.nodes.every((n) => n.provider !== 'fal'), 'car-local has zero fal fallback')
 const localAsmArgs = carLocal.nodes.find((n) => n.id === 'assemble').args
-assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'xatlas', 'car-local assemble uses --reduce xatlas')
+assert.ok(localAsmArgs.includes('--reduce') && localAsmArgs[localAsmArgs.indexOf('--reduce') + 1] === 'fast', 'car-local assemble uses --reduce fast')
 const carLocalReplay = resolveWorkflow('car-local-replay', undefined, () => null)
 assert.equal(estimate(carLocalReplay).total, 0, 'car-local-replay has zero fal cost')
 assert.equal(estimate(carLocalReplay).paid, 0)
@@ -108,6 +109,7 @@ assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'tri
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.resolution = 100 }).some((f) => f.includes('resolution')))
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.fovDeg = 0 }).some((f) => f.includes('fovDeg')))
 assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.stripInnerShell = 'bogus' }).some((f) => f.includes('stripInnerShell')))
+assert.ok(brokenLocal((w) => { w.nodes.find((n) => n.id === 'mesh').params.blenderClean = false; w.nodes.find((n) => n.id === 'mesh').params.symmetrize = true }).some((f) => f.includes('symmetrize')))
 assert.ok(broken((w) => { w.nodes.find((n) => n.id === 'mesh').model = 'pixal3d-geom' }).some((f) => f.includes('is none of')))
 ok('a missing program, a step read before it runs, an optional step read by a plain one, bad local params and mismatched provider/models each fault')
 
@@ -1197,19 +1199,29 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
         return { code: 0, stdout: '{}', stderr: '' }
       }
       if (args.some((a) => String(a).endsWith('canonical_import.py'))) {
-        assert.ok(args.includes('--nose=-z') && args.includes('--strip-inner-shell') && args.includes('--views'))
-        const outGlb = args[args.indexOf('--views') - 1]
+        assert.ok(args.includes('--strip-inner-shell'))
+        const scriptIdx = args.findIndex((a) => String(a).endsWith('canonical_import.py'))
+        const outGlb = args[scriptIdx + 2]
         const rep = args[args.indexOf('--report') + 1]
-        writeFileSync(outGlb, validGlb)
-        writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 4.1 }))
+        const hasViews = args.includes('--views')
+        if (hasViews) {
+          assert.ok(args.includes('--nose=+x'), 'post-symmetrize 4-view projection must keep +x nose')
+          writeFileSync(outGlb, scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
+          writeFileSync(rep, JSON.stringify({ texture_source: 'projected_4view_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 1.4 }))
+        } else {
+          assert.ok(args.includes('--nose=-z'), 'initial canonical frame pass must convert -z nose')
+          writeFileSync(outGlb, validGlb)
+          writeFileSync(rep, JSON.stringify({ texture_source: 'fallback_neutral_png', topology: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 2.1 }))
+        }
         return { code: 0, stdout: '{}', stderr: '' }
       }
       if (args.some((a) => String(a).endsWith('blender_clean.py'))) {
+        assert.ok(args.includes('--symmetrize'), 'car-local runs Blender with --symmetrize')
         const dash = args.indexOf('--')
         const outGlb = args[dash + 2]
         const rep = args[args.indexOf('--report') + 1]
-        writeFileSync(outGlb, scenario === 'corrupt-glb' ? Buffer.from('corrupt-bytes') : validGlb)
-        writeFileSync(rep, JSON.stringify({ after: { boundary_edges: 0, nonmanifold_edges: 0 }, seconds: 6.4 }))
+        writeFileSync(outGlb, validGlb)
+        writeFileSync(rep, JSON.stringify({ after: { boundary_edges: 0, nonmanifold_edges: 12 }, seconds: 6.4 }))
         return { code: 0, stdout: '{}', stderr: '' }
       }
       throw new Error(`unexpected command: ${cmd} ${args.join(' ')}`)
@@ -1245,6 +1257,11 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
   assert.equal(goodLocal.res.provenance.timings.geomS, 66.5)
   assert.equal(goodLocal.res.provenance.timings.shellS, 5.2)
   assert.equal(goodLocal.res.provenance.timings.blenderCleanS, 6.4)
+  assert.equal(goodLocal.res.provenance.symmetrize, true)
+  assert.equal(goodLocal.res.provenance.topology.nonmanifoldEdges, 0, 'post-symmetrize repair heals centreline seam to 0 non-manifold edges')
+  assert.equal(goodLocal.res.provenance.topology.textureSource, 'projected_4view_png')
+  assert.equal(goodLocal.res.provenance.timings.symRepairS, 2.8)
+  assert.equal(goodLocal.res.provenance.timings.projectViewsS, 1.4)
   assert.deepEqual(JSON.parse(readFileSync(join(goodLocal.outDir, 'provenance.json'), 'utf8')).sha256, glbCheck.sha256)
 
   await assert.rejects(runStubbedLocal('gpu-fail'), /exited 3[\s\S]*8000 MiB/)
