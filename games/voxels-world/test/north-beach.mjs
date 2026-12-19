@@ -494,7 +494,7 @@ test('a step asked for before the car was put down cannot leave it hanging there
         getBodies: () => bodies, setBodies: (n) => { bodies = n }, onRoadContact: noop, getTicking: () => ticking, setTicking: (on) => { ticking = on },
         getTickSentAt: () => sent, setTickSentAt: (t) => { sent = t }, getWorldPace: () => 1, march: { rain: 0 },
         getRewind: noop, getShadow: noop, getEars: noop, onCollision: noop, water: { landings: [] }, getFrameMs: () => 17, getScale: () => 1, post: noop,
-        getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+        getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getThrown: () => [], getFlames: () => [], folkSeen: new Map(),
         staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
         createToldScratch, readInto: (told) => told, extrapolatePose: noop, spent: { heard: 0 }, report: { notes: [] },
       })
