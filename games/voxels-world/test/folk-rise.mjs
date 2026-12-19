@@ -438,4 +438,58 @@ console.log('10. Past a car that stands in their way')
   assert.ok(spot < 1, `nobody held up walks on the spot (${spot.toFixed(1)} s)`)
   ok(`${past} of ${people} walk past it, nobody on the spot for more than ${spot.toFixed(1)} s`)
 }
+console.log('11. Thrown across a car from their route')
+{
+  // Up again on the far side of the car from where their route is, whichever way it goes by then. They went to the car and
+  // back by turns, seven or eight times in ten seconds, and slid to where their route had stopped as if they stood there.
+  const cx = 700, cz = 4090
+  let people = 0, back = 0, turns = 0, slid = 0, walked = 0
+  for (const off of [0, 7, -7]) {
+    const lying = new Map(), up = new Map(), tracks = new Map(), seen = new Set()
+    await runDrivewaySim({
+      cx, cz, walks: Array.from({ length: 13 }, (_, i) => 2 * i - 12).map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 84, cx + k, cz + 84]),
+      makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: [42, 16, 20], motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx, fy + 8, cz], front: [0, 0, 1], com: [21, 8, 10] } }),
+      more: () => ({ lying: (seed) => lying.get(seed) ?? null }),
+    }, async ({ step, view, fy, alive, car }) => {
+      alive.riding = null; alive.left = car
+      view.eye = [cx - 120, fy + 30, cz]
+      for (let f = 0; f < 30 / DT; f++) {
+        for (const p of step(DT)) {
+          const side = p.at[2] - cz
+          if (p.lod !== 1) continue
+          if (!seen.has(p.seed) && Math.abs(side) > 25 && Math.abs(side) < 55) {
+            seen.add(p.seed); up.set(p.seed, f + 180)
+            lying.set(p.seed, { at: [cx + off, fy, cz - Math.sign(side) * 42], yaw: p.yaw })
+          } else if (seen.has(p.seed) && !lying.has(p.seed)) {
+            if (!tracks.has(p.seed)) tracks.set(p.seed, [])
+            tracks.get(p.seed).push({ at: [...p.at], walks: p.walking > 0.5 })
+          }
+        }
+        for (const [seed, at] of up) if (f === at) lying.delete(seed)
+      }
+    })
+    for (const all of tracks.values()) {
+      const track = all.slice(0, 600)
+      if (track.length < 120) continue
+      people++
+      // About-faces within ten seconds, by how they went over a tenth of a second each time.
+      let last = null, about = 0
+      for (let i = 6; i < track.length; i += 6) {
+        const way = [0, 2].map((k) => (track[i].at[k] - track[i - 6].at[k]) / (6 * DT)), v = Math.hypot(...way)
+        if (v > 4) { if (track[i].walks) walked++; else slid++ }
+        if (v < 5) continue
+        if (last && way[0] * last[0] + way[1] * last[1] < -0.8 * v * Math.hypot(...last)) about++
+        last = way
+      }
+      turns = Math.max(turns, about)
+      if (about >= 3) back++
+    }
+  }
+  if (process.argv.includes('--rows')) console.log(`   ${people} up again, ${back} to and fro (${turns} turns at most), ${slid} of ${slid + walked} tenths of a second slid standing`)
+  assert.ok(people >= 12, `enough of them get up (${people})`)
+  assert.equal(back, 0, `nobody goes to and fro (${back} of ${people}, ${turns} times about at most)`)
+  ok(`${people} up again across the car from their route, about at most ${turns} times in ten seconds`)
+  assert.ok(slid < 0.03 * walked, `they walk to where they go (${slid} of ${slid + walked} tenths of a second they slid standing)`)
+  ok('and they walk there')
+}
 console.log(`folk-rise: ${checks} ok`)

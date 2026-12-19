@@ -118,6 +118,8 @@ const SET_OFF = 0.12, SETS_OFF_MOST = 3
 /** They are back with their route this near its pace (cells a second) and its place (cells). Until then their steps are timed
  * to how fast they go. */
 const OFF_PACE = 2, BACK_WITHIN = 4
+/** A place their route waits at that a car stands on: this near (cells), in the middle of it or not, is there. */
+const STOP_TAKEN = 28
 /** How far round the head goes to watch a car without the body (radians). */
 const NECK = 1.1
 /** How far round somebody down in the road others walk (cells). */
@@ -1376,7 +1378,8 @@ export function createPedSystem(
               if (dt > 1e-4 && lod === 1 && !ev.frozen && !rtReact && wantSpd > 2.5 && (!hasYieldUntil || seconds >= pedTable.yieldUntil[slot])) {
                 const routeSpd = Math.hypot(routeVx, routeVz)
                 let baseUx = prefVx / wantSpd, baseUz = prefVz / wantSpd
-                if (cold.avoidSign !== undefined && routeSpd > 1.5) {
+                // (Not when their route goes the other way: thrown across a car from it, they went its way and back to the car by turns.)
+                if (cold.avoidSign !== undefined && routeSpd > 1.5 && routeVx * prefVx + routeVz * prefVz > 0) {
                   baseUx = routeVx / routeSpd
                   baseUz = routeVz / routeSpd
                 }
@@ -1392,13 +1395,21 @@ export function createPedSystem(
                   }
                   return clearD
                 }
-                const directClear = probeRay(directUx, directUz, 16, 4)
-                const fwdClear = cold.avoidSign !== undefined ? probeRay(baseUx, baseUz, 16, 4) : directClear
-                const needAvoid = fwdClear < 16 || (cold.avoidSign !== undefined && directClear < 16)
-                if (needAvoid) {
+                // (Where their route stands still they look no further than that: a car behind the place turned them about before it.)
+                const goalD = Math.hypot(goalX - sx, goalZ - sz)
+                // (And go no faster than brings them there: they went past it and back.)
+                const cruise = Math.min(maxSpeed, Math.max(ev.speed, 13), routeSpd > 1.5 ? Infinity : wantSpd)
+                const ahead = routeSpd > 1.5 ? 16 : Math.min(16, Math.max(1, Math.floor(goalD / 4)) * 4)
+                const directClear = probeRay(directUx, directUz, ahead, 4)
+                const fwdClear = cold.avoidSign !== undefined ? probeRay(baseUx, baseUz, ahead, 4) : directClear
+                const needAvoid = fwdClear < ahead || (cold.avoidSign !== undefined && directClear < ahead)
+                if (routeSpd <= 1.5 && directClear < ahead && (goalD < BACK_WITHIN || goalD < STOP_TAKEN && !isPedSpotClear(goalX, sy, goalZ, true, 1.4))) {
+                  // Something stands where they would: they stay beside it. They went round and round it.
+                  prefVx = 0; prefVz = 0
+                } else if (needAvoid) {
                   flags = 0
                   pedTable.avoidClearS[slot] = 0
-                  if (fwdClear < 16) {
+                  if (fwdClear < ahead) {
                     let bestScore = -1e9
                     let bestAng = pedTable.avoidAngle[slot]
                     let bestSign: 1 | -1 = cold.avoidSign ?? (chance(seed, 611) < 0.5 ? 1 : -1)
@@ -1444,7 +1455,6 @@ export function createPedSystem(
                       const dAng = Math.max(-maxTurn, Math.min(maxTurn, bestAng - prevAng))
                       pedTable.avoidAngle[slot] = prevAng + dAng
                       const ca = Math.cos(pedTable.avoidAngle[slot]), sa = Math.sin(pedTable.avoidAngle[slot])
-                      const cruise = Math.min(maxSpeed, Math.max(ev.speed, 13))
                       prefVx = (baseUx * ca - baseUz * sa) * cruise
                       prefVz = (baseUx * sa + baseUz * ca) * cruise
                     }
@@ -1452,7 +1462,6 @@ export function createPedSystem(
                     const prevAng = pedTable.avoidAngle[slot]
                     pedTable.avoidAngle[slot] = Math.abs(prevAng) <= maxTurn ? 0 : prevAng - Math.sign(prevAng) * maxTurn
                     const ca = Math.cos(pedTable.avoidAngle[slot]), sa = Math.sin(pedTable.avoidAngle[slot])
-                    const cruise = Math.min(maxSpeed, Math.max(ev.speed, 13))
                     prefVx = (baseUx * ca - baseUz * sa) * cruise
                     prefVz = (baseUx * sa + baseUz * ca) * cruise
                   }
@@ -2191,6 +2200,10 @@ export function createPedSystem(
         walkingVal = pr.rainSheltered ? 0 : (actualSpeed > 1.5 ? 1 : 0)
         activityVal = pr.rainSheltered ? 'sheltering' : 'seeking_shelter'
       }
+      // Still on their way to where their route already stands, they walk there. They stood as they would there, and slid.
+      const coming = s >= 0 && pr.mode === 'walk' && !panicRole && !frozen && !rtReact && pr.shockDown <= 0.3 && ev.walking < 1
+        && actualSpeed > 2 && Math.hypot(x - pr.nomX, z - pr.nomZ) > BACK_WITHIN
+      if (coming) walkingVal = 1
       if (s >= 0) {
         const yielding = (pedTable.flags[s] & PF_HAS_YIELD_UNTIL) !== 0 && seconds < pedTable.yieldUntil[s]
         const stalled = ((dt > 1e-4 || pedTable.cold[s].went !== undefined) && actualSpeed < 1.5) || pedTable.netSpeed[s] < 1.2 || pedTable.stuckS[s] >= 1.0 || yielding
@@ -2199,13 +2212,13 @@ export function createPedSystem(
       p.walking = walkingVal
       // Held up, setting off, or catching up with their route, they take the steps that take them there, and not their route's
       // own. Nobody else hurries: passed or pushed aside they go faster for a moment, and are no runners for it.
-      if (s >= 0 && pr.mode === 'walk' && !panicRole && walkingVal > 0 && (pedTable.cold[s].behind || actualSpeed < ev.speed - OFF_PACE)) {
+      if (s >= 0 && pr.mode === 'walk' && !panicRole && walkingVal > 0 && (coming || pedTable.cold[s].behind || actualSpeed < ev.speed - OFF_PACE)) {
         paceVal = actualSpeed
         if (!pedTable.cold[s].setsOff && Math.abs(actualSpeed - ev.speed) <= OFF_PACE && Math.hypot(x - pr.nomX, z - pr.nomZ) <= BACK_WITHIN) pedTable.cold[s].behind = undefined
       }
       p.pace = paceVal
       p.running = paceVal > 16.5 && walkingVal > 0.2 ? Math.min(1, (paceVal - 16.5) / 8) : 0
-      p.reading = lod <= 2 && !rtReact && !panicRole && pr.mode !== 'yield' && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
+      p.reading = lod <= 2 && !rtReact && !panicRole && pr.mode !== 'yield' && !coming && ev.still && ev.far && chance(seed, 29) < 0.45 && !hornFlinch ? ease((ev.stood - 2.5) / 1.2) : 0
       const wasShot = Math.max(down, pr.shockDown) > 0.05 || Boolean(o.injured?.(seed))
       p.filming = !wasShot && panicRole === 'film' ? panicEnv : 0
       p.robotaxiId = rtReact?.car.id
