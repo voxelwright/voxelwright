@@ -31,7 +31,9 @@ export function longestWaitOfTries(events, busy = []) {
     const next = events.findIndex((e, i) => i > from && e.kind === 'retry'), end = next < 0 ? events.length : next
     const failed = next < 0 ? -1 : events.findLastIndex((e, i) => i > from && i < next && FAILED.includes(e.kind))
     const played = events.slice(from, failed < 0 ? Math.min(end + 1, events.length) : failed + 1)
-    const w = longestWait(from ? [{ ...played[0], kind: 'handover' }, ...played.slice(1)] : played, busy)
+    // Put back where the hiding began, the player picks a street again, with the cruisers behind, as the first time.
+    const again = from && played[0].note === 'hide' ? [{ ...played[0], kind: 'hide' }] : []
+    const w = longestWait(from ? [{ ...played[0], kind: 'handover' }, ...again, ...played.slice(1)] : played, busy)
     if (!worst || w.wait > worst.wait) worst = w
     from = end
   }

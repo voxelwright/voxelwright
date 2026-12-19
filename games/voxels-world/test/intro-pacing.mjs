@@ -43,13 +43,16 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
 
 // A run with retries is judged in every try: a dull minute and a half is not forgiven for the wreck at the end of it.
 {
-  const tries = (list, busy) => longestWaitOfTries(list.map(([t, kind]) => ({ t, kind })), busy)
+  const tries = (list, busy) => longestWaitOfTries(list.map(([t, kind, note]) => ({ t, kind, note })), busy)
   const quick = [[0, 'handover'], [4, 'flank'], [9, 'broke'], [14, 'boost'], [20, 'boost'], [24, 'wreck'], [26, 'retry'], [30, 'flank'], [36, 'broke'], [40, 'boost'], [44, 'clear']]
   const dull = tries([[0, 'handover'], [4, 'boost'], [94, 'wreck'], [95.5, 'retry'], [99, 'flank'], [104, 'broke'], [108, 'clear']])
   check(dull.wait === 90 && dull.from === 4 && dull.to === 94, `90 idle seconds before a retry are a wait (${say(dull)})`)
   const second = tries([[0, 'handover'], [3, 'wreck'], [5, 'retry'], [8, 'boost'], [60, 'boxed'], [62, 'retry'], [66, 'clear']])
   check(second.wait === 52 && second.from === 8, `so are those of a second try (${say(second)})`)
   check(tries(quick).wait <= 6 && tries([[0, 'handover'], [5, 'wreck'], [40, 'retry'], [44, 'clear']]).wait === 5, `a lively run passes, and the hold after a wreck is no part of a try (${say(tries(quick))})`)
+  // Run 39, from the retry: the street to hide in is the player's to pick, as it is when the hiding first begins, and for no longer.
+  const hiding = (to, lost) => tries([[0, 'handover'], [2, 'boxed'], [134.4, 'retry', to], [140.6, 'turn'], [lost, 'lost'], [lost + 5, 'clear']])
+  check(hiding('hide', 151).wait < 5 && hiding('downtown', 151).wait > MOST_S && hiding('hide', 160).wait > MOST_S, `a retry that starts the hiding again counts as the first did, one further back does not, and ${(160 - 146.4).toFixed(0)} s after that choice is still a wait (${say(hiding('hide', 160))})`)
   check(tries([[0, 'handover'], [4, 'boost'], [94, 'wreck'], [95.5, 'retry'], [99, 'clear']], Array.from({ length: 30 }, (_, i) => [i * 3, i * 3])).wait <= 7, 'a car shoved about all that time was not idle')
 }
 
