@@ -1370,9 +1370,10 @@ export function createPedSystem(
               maxSpeed = distNom > 450 ? Math.max(26, ev.speed * 1.8) : rtReact ? Math.max(22, ev.speed * 1.6) : Math.max(16, ev.speed * 1.4)
               if (lod === 1 && (distNom > 3 || cold.avoidSign !== undefined)) flags = 0
 
-              const wantSpd = Math.hypot(prefVx, prefVz), maxTurn = dt > 1e-4 ? Math.max(0.15, 5.5 * Math.max(dt, 1 / 60)) : 0
+              const wantSpd = Math.hypot(prefVx, prefVz), maxTurn = Math.max(0.15, 5.5 * Math.max(dt, 1 / 60))
               const hasYieldUntil = (pedTable.flags[slot] & PF_HAS_YIELD_UNTIL) !== 0
-              if (lod === 1 && !ev.frozen && !rtReact && wantSpd > 2.5 && (!hasYieldUntil || seconds >= pedTable.yieldUntil[slot])) {
+              // (Asked again with no time gone by, they choose nothing new.)
+              if (dt > 1e-4 && lod === 1 && !ev.frozen && !rtReact && wantSpd > 2.5 && (!hasYieldUntil || seconds >= pedTable.yieldUntil[slot])) {
                 const routeSpd = Math.hypot(routeVx, routeVz)
                 let baseUx = prefVx / wantSpd, baseUz = prefVz / wantSpd
                 if (cold.avoidSign !== undefined && routeSpd > 1.5) {
@@ -1459,10 +1460,6 @@ export function createPedSystem(
                   pedTable.avoidClearS[slot] += dt
                   const prevAng = pedTable.avoidAngle[slot]
                   pedTable.avoidAngle[slot] = Math.abs(prevAng) <= maxTurn ? 0 : prevAng - Math.sign(prevAng) * maxTurn
-                  // Back by degrees. Straight for it again at once, they had it before them at once, and walked on the spot there.
-                  const ca = Math.cos(pedTable.avoidAngle[slot]), sa = Math.sin(pedTable.avoidAngle[slot]), vx = prefVx
-                  prefVx = vx * ca - prefVz * sa
-                  prefVz = vx * sa + prefVz * ca
                   if (pedTable.avoidClearS[slot] >= 0.45 && Math.abs(pedTable.avoidAngle[slot]) < 0.08) {
                     cold.avoidSign = undefined
                     pedTable.avoidAngle[slot] = 0
@@ -2155,7 +2152,8 @@ export function createPedSystem(
         glance = Math.max(-1, Math.min(1, to))
       }
 
-      const actualSpeed = s >= 0 ? Math.min(Math.hypot(pedTable.vx[s], pedTable.vz[s]), pr.movedSpeed) : ev.speed
+      if (s >= 0 && dt > 1e-4) pedTable.cold[s].went = pr.movedSpeed
+      const actualSpeed = s >= 0 ? Math.min(Math.hypot(pedTable.vx[s], pedTable.vz[s]), pedTable.cold[s].went ?? pr.movedSpeed) : ev.speed
       const p = (shown[n] ??= { at: [0, 0, 0], yaw: 0, seed: 0, sfResident: true }) as { -readonly [K in keyof Person]: Person[K] }
       const at = (p.at as [number, number, number])
       at[0] = x; at[1] = y; at[2] = z
@@ -2195,12 +2193,13 @@ export function createPedSystem(
       }
       if (s >= 0) {
         const yielding = (pedTable.flags[s] & PF_HAS_YIELD_UNTIL) !== 0 && seconds < pedTable.yieldUntil[s]
-        const stalled = (dt > 1e-4 && actualSpeed < 1.5) || pedTable.netSpeed[s] < 1.2 || pedTable.stuckS[s] >= 1.0 || yielding
+        const stalled = ((dt > 1e-4 || pedTable.cold[s].went !== undefined) && actualSpeed < 1.5) || pedTable.netSpeed[s] < 1.2 || pedTable.stuckS[s] >= 1.0 || yielding
         if (stalled) walkingVal = 0
       }
       p.walking = walkingVal
-      // Setting off, or catching up with their route, they take the steps that take them there, and not their route's own.
-      if (s >= 0 && pr.mode === 'walk' && !panicRole && walkingVal > 0 && pedTable.cold[s].behind) {
+      // Held up, setting off, or catching up with their route, they take the steps that take them there, and not their route's
+      // own. Nobody else hurries: passed or pushed aside they go faster for a moment, and are no runners for it.
+      if (s >= 0 && pr.mode === 'walk' && !panicRole && walkingVal > 0 && (pedTable.cold[s].behind || actualSpeed < ev.speed - OFF_PACE)) {
         paceVal = actualSpeed
         if (!pedTable.cold[s].setsOff && Math.abs(actualSpeed - ev.speed) <= OFF_PACE && Math.hypot(x - pr.nomX, z - pr.nomZ) <= BACK_WITHIN) pedTable.cold[s].behind = undefined
       }

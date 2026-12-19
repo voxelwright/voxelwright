@@ -60,6 +60,8 @@ export interface PedColdState {
   setsOff?: { yaw: number; since: number }
   /** They lay in the road, and have not caught up with their route yet. */
   behind?: boolean
+  /** How fast they went over the ground in the last frame that took any time (cells a second). */
+  went?: number
 }
 
 export interface PedSpawnInit {
@@ -232,6 +234,7 @@ export class PedTable {
     c.detourSign = undefined
     c.setsOff = undefined
     c.behind = undefined
+    c.went = undefined
 
     return { handle: makePedHandle(slot, this.generation[slot]), slot }
   }

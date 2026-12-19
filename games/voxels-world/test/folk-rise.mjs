@@ -397,37 +397,45 @@ console.log('9. Up, and on their way')
 }
 console.log('10. Past a car that stands in their way')
 {
-  // Left standing on their walk, its nose to them or its side. They walked on the spot two metres before it for two seconds
-  // and more: turned away from it they had nothing before them any more, and went straight for it again.
-  const cx = 700, cz = 4070, rows = []
-  for (const [name, front] of [['its nose', [0, 0, 1]], ['its side', [1, 0, 0]]]) for (const asks of [0, 2]) await runDrivewaySim({
-    cx, cz, walks: [-6, -4, -2, 0, 2, 4, 6].map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 240, cx + k, cz + 240]),
-    makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: [42, 16, 20], motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx, fy + 8, cz], front, com: [21, 8, 10] } }),
-  }, async ({ step, view, fy, alive, car }) => {
-    alive.riding = null; alive.left = car
-    view.eye = [cx - 120, fy + 30, cz]
-    const tracks = new Map()
-    for (let f = 0; f < 20 / DT; f++) {
-      let list = step(DT)
-      for (let k = 0; k < asks; k++) list = step(0)
-      for (const p of list) if (p.lod === 1 && Math.abs(p.at[2] - cz) < 90) { if (!tracks.has(p.seed)) tracks.set(p.seed, []); tracks.get(p.seed).push({ f, at: [...p.at], steps: p.walking > 0.5 ? p.pace * DT : 0 }) }
-    }
-    for (const [seed, track] of tracks) {
-      // Over any second: how far their steps would have taken them, and how far they got.
-      let spot = 0
-      for (let i = 60; i < track.length; i++) {
-        if (track[i].f - track[i - 60].f !== 60) continue
-        const steps = track.slice(i - 59, i + 1).reduce((n, s) => n + s.steps, 0)
-        if (steps > 8 && far(track[i].at, track[i - 60].at) < steps * 0.4) spot += DT
+  // Left standing on their walk, its nose to them or its side. The street may be asked for its people more than once a frame.
+  // Each time they chose their way again and turned by a frame's worth, and they walked on the spot two metres before it.
+  // (A fence crosses that street seven metres to one side of 4070, and a court stands eleven to the other.)
+  const cx = 700, cz = 4090, told = (p) => [p.seed, ...p.at, p.yaw, p.walking, p.pace, p.running, p.glance, p.activity].join(' ')
+  let spot = 0, past = 0, people = 0
+  for (const [name, front] of [['its nose', [0, 0, 1]], ['its side', [1, 0, 0]]]) {
+    const seen = []
+    for (const asks of [0, 1, 2]) await runDrivewaySim({
+      cx, cz, walks: Array.from({ length: 13 }, (_, i) => 2 * i - 12).map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 84, cx + k, cz + 84]),
+      makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: [42, 16, 20], motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx, fy + 8, cz], front, com: [21, 8, 10] } }),
+    }, async ({ step, view, fy, alive, car }) => {
+      alive.riding = null; alive.left = car
+      view.eye = [cx - 120, fy + 30, cz]
+      const tracks = new Map()
+      for (let f = 0; f < 20 / DT; f++) {
+        const list = step(DT), now = list.map(told).join('\n')
+        if (!asks) {
+          seen.push(now)
+          for (const p of list) if (p.lod === 1) { if (!tracks.has(p.seed)) tracks.set(p.seed, []); tracks.get(p.seed).push({ f, at: [...p.at], steps: p.walking > 0.5 ? p.pace * DT : 0 }) }
+        } else assert.equal(now, seen[f], `${name}: asked ${asks + 1} times a frame the street is another after ${(f * DT).toFixed(2)} s`)
+        for (let k = 0; k < asks; k++) assert.equal(step(0).map(told).join('\n'), now, `${name}: asked again at ${(f * DT).toFixed(2)} s it tells otherwise`)
       }
-      const near = track.filter((s) => Math.abs(s.at[2] - cz) < 60)
-      rows.push({ name, asks, seed, spot, side: near.length ? Math.sign(near[0].at[2] - cz) : 0, past: near.length > 0 && Math.sign(near[0].at[2] - cz) !== Math.sign(near.at(-1).at[2] - cz) })
-    }
-  })
-  if (process.argv.includes('--rows')) for (const r of rows) console.log('  ', r.name, 'asked', r.asks, r.seed, r.past ? 'past it' : 'not past', r.spot.toFixed(1), 's on the spot')
-  const worst = rows.reduce((a, b) => (b.spot > a.spot ? b : a)), went = rows.filter((r) => r.past)
-  assert.ok(went.length >= 8, `some walk past it (${went.length} of ${rows.length})`)
-  assert.ok(worst.spot < 0.5, `nobody walks on the spot before a car that stands in their way (${worst.spot.toFixed(1)} s before ${worst.name})`)
-  ok(`${went.length} walk past it, none on the spot for more than ${worst.spot.toFixed(1)} s`)
+      for (const track of tracks.values()) {
+        // Over any second: how far their steps would have taken them, and how far they got.
+        let on = 0
+        for (let i = 60; i < track.length; i++) {
+          if (track[i].f - track[i - 60].f !== 60) continue
+          const steps = track.slice(i - 59, i + 1).reduce((n, s) => n + s.steps, 0)
+          if (steps > 8 && far(track[i].at, track[i - 60].at) < steps * 0.4) on += DT
+        }
+        spot = Math.max(spot, on); people++
+        past += track.some((s) => s.at[2] < cz - 24) && track.some((s) => s.at[2] > cz + 24)
+      }
+    })
+  }
+  if (process.argv.includes('--rows')) console.log(`   ${people} people, ${past} past the car, on the spot for at most ${spot.toFixed(2)} s`)
+  assert.ok(past >= 2, `some walk past it (${past} of ${people})`)
+  ok('asked once a frame or three times, the street is the same')
+  assert.ok(spot < 1, `nobody held up walks on the spot (${spot.toFixed(1)} s)`)
+  ok(`${past} of ${people} walk past it, nobody on the spot for more than ${spot.toFixed(1)} s`)
 }
 console.log(`folk-rise: ${checks} ok`)
