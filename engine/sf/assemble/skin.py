@@ -132,7 +132,17 @@ def _resize_mask(mask, shape, order=0):
     return np.asarray(Image.fromarray(arr).resize((shape[1], shape[0]), resample), np.float32)
 
 
-def material(colour, mode, glass_mask=None, empty_mask=None, glass_border=None):
+def _paint_score(rgb, mode):
+    lo, hi = rgb.min(2), rgb.max(2)
+    chroma = hi - lo
+    if mode is not None:
+        hue = (rgb - lo[..., None]) / np.maximum(chroma[..., None], 1.0)
+        distance = np.abs(hue - mode).max(2)
+        return ramp((chroma - 10.0) / 22.0) * ramp((.38 - distance) / .19), lo, hi, chroma
+    return ramp((hi - 24.0) / 36.0) * ramp((.58 - chroma / hi.clip(1.0)) / .30), lo, hi, chroma
+
+
+def material(colour, mode, glass_mask=None, empty_mask=None, glass_border=None, size=None):
     """Classify the actual albedo into 5 automotive PBR classes, including UV padding.
 
     Channels encode (paintMask, roughness, metallic, clearcoat):
@@ -142,24 +152,52 @@ def material(colour, mode, glass_mask=None, empty_mask=None, glass_border=None):
       4. Bare / chrome metal:              r=0.16, m=0.95, c=0.20
       5. Rubber window seals / weatherstrip: r=0.82, m=0.00, c=0.00
     """
-    # This map carries broad material regions, not the sharp lens edges.
-    # 448 square costs 1.07 MB including mip levels.
-    rgb = np.asarray(Image.fromarray(colour).resize((448, 448), Image.Resampling.BOX), np.float32)
-    shape = rgb.shape[:2]
-    lo, hi = rgb.min(2), rgb.max(2)
-    chroma = hi - lo
-    if mode is not None:
-        hue = (rgb - lo[..., None]) / np.maximum(chroma[..., None], 1.0)
-        distance = abs(hue - mode).max(2)
-        paint = ramp((chroma - 10.0) / 22.0) * ramp((.38 - distance) / .19)
+    # Match partmaps.SIZE (1024) for full-res textures so partmaps' resize_rgba never
+    # bilinearly smears 448->1024 boundaries into intermediate paint/clearcoat ghosts;
+    # keep 448 for smaller inputs/fixtures.
+    h_in, w_in = colour.shape[:2]
+    if size is None:
+        size = 1024 if max(h_in, w_in) >= 1024 else 448
+    shape = (size, size)
+
+    # Classify paint BEFORE downsampling so BOX averaging across paint/dark-trim edges
+    # never leaks paint chroma/clearcoat into neighboring dark trim or matte intakes.
+    if max(h_in, w_in) > size:
+        rgb_hi = np.asarray(colour, np.float32)
+        paint_hi, _, _, _ = _paint_score(rgb_hi, mode)
+        paint_frac = np.asarray(
+            Image.fromarray(paint_hi.astype(np.float32), 'F').resize((size, size), Image.Resampling.BOX),
+            np.float32,
+        )
+        paint = (paint_frac >= 0.5).astype(np.float32)
+        np_mask = (paint_hi < 0.5).astype(np.float32)
+        w_np = np.asarray(Image.fromarray(np_mask, 'F').resize((size, size), Image.Resampling.BOX), np.float32)
+        rgb_box = np.asarray(Image.fromarray(colour).resize((size, size), Image.Resampling.BOX), np.float32)
+        rgb_np_sum = np.stack([
+            np.asarray(
+                Image.fromarray(rgb_hi[..., c] * np_mask, 'F').resize((size, size), Image.Resampling.BOX),
+                np.float32,
+            )
+            for c in range(3)
+        ], axis=-1)
+        rgb = np.where((w_np > 1e-4)[..., None], rgb_np_sum / np.maximum(w_np, 1e-4)[..., None], rgb_box)
+        lo, hi = rgb.min(2), rgb.max(2)
+        chroma = hi - lo
     else:
-        paint = ramp((hi - 24.0) / 36.0) * ramp((.58 - chroma / hi.clip(1.0)) / .30)
+        rgb = np.asarray(
+            Image.fromarray(colour).resize((size, size), Image.Resampling.BOX)
+            if (h_in, w_in) != shape else colour,
+            np.float32,
+        )
+        paint_soft, lo, hi, chroma = _paint_score(rgb, mode)
+        paint = (paint_soft >= 0.5).astype(np.float32)
 
     if glass_mask is not None:
         gw = np.clip(_resize_mask(glass_mask, shape, order=1), 0.0, 1.0)
         if gw.max() > 1.5:
             gw = gw / 255.0
         glass_b = gw > 0.5
+        gw = glass_b.astype(np.float32)
         paint = paint * (1.0 - gw)
     else:
         gw = np.zeros(shape, np.float32)
