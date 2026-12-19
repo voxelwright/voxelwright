@@ -34,6 +34,9 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
   `npm run core:browser` (`node core/build.mjs --release --browser`, or `node sf/build.mjs --browser-core`) builds
   with `--no-default-features` for the slim browser `engine/page/core.wasm`.
   The file is ignored by git. A fresh checkout needs it before the city page works.
+- After a change to how bodies move, run every check without a browser, not a list picked by hand: #2037 ran
+  such a list and broke `sf-pursuit-breakers`, which nobody saw until it was on main (#2045). CI runs none of them.
+  `node test/all.mjs --no-draw --list` names them; compare what fails with main, where some already do (listed on #2017).
 - The build passes `--remap-path-prefix` through `cargo --config`, which adds to the target's flags in
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
 - Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`, `strip = true`; `fast-wasm` inherits it with `opt-level 2`,

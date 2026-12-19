@@ -15,7 +15,7 @@ fn gap(kmh: f32) -> i32 {
 fn stand(bodies: &mut Bodies, car: &str, breaks: bool) -> (u32, [i32; 3]) {
     let low = level(bodies);
     let id = fleet(bodies, car, low);
-    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None }));
+    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() }));
     run(bodies, 1.0, id, [0.0; 3]);
     assert!(bodies.keep(id, true) && bodies.breaks(id, breaks));
     (id, low)
@@ -359,7 +359,7 @@ fn cars_abreast_break_a_fence_together() {
         let low = level(&mut bodies);
         let ids = [0, 1].map(|_| {
             let id = fleet(&mut bodies, "patrol", low);
-            bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None });
+            bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() });
             bodies.breaks(id, true);
             bodies.set_pose(id, [400.0, high, 4150.0], [0.0, 0.0, 0.0, 1.0], [0.0; 3], [0.0; 3]);
             id
@@ -489,7 +489,7 @@ fn pieces_over_the_budget_do_not_mix_up_the_step() {
     }
     let cars = [4100, 4020].map(|z| {
         let id = fleet(&mut bodies, "patrol", [FACE - 60, low[1], z - 10]);
-        bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None });
+        bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), ..Default::default() });
         bodies.breaks(id, true);
         id
     });
@@ -596,7 +596,7 @@ fn a_pier_is_not_broken_by_what_another_took() {
             let walls = if between { slab(FACE..FACE + 4, 0..12, LINE - 9..LINE + 9, BRICK) } else { [slab(FACE..FACE + 4, 0..12, LINE - 9..LINE - 5, BRICK), slab(FACE..FACE + 4, 0..12, LINE + 5..LINE + 9, BRICK)].concat() };
             let mut bodies = Bodies::new();
             let (id, _) = stand(&mut bodies, "patrol", true);
-            assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(LIGHT), com: None, moments: None }));
+            assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(LIGHT), ..Default::default() }));
             bodies.ground.push(Edit::Runs(walls.clone()), false, None);
             let high = spot(&bodies, id)[1];
             let nose = { let b = the(&bodies, id); b.aabb().max[0] - b.pos[0] };

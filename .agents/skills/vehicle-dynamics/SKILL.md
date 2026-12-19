@@ -54,7 +54,8 @@ What does not bend: units, conservation of momentum through contacts, and a fixe
   applies speed-dependent rain/hydroplaning grip loss from core `Bodies::rain_intensity` (`bodies_set_env`, the
   single owner of rain for player, resident, and traffic vehicles, reconciled via `max` with any explicit
   per-vehicle `drive_aux` wetness override) to both live ground and explicit `surface_grip` overrides. The page
-  sends motor numbers with `living_motor`, optional curb mass / ballast specs with `living_mass`, controls with
+  sends motor numbers with `living_motor`, optional curb mass / ballast specs with `living_mass` (its `front` is the
+  share of the weight on the front axle, and each axle's springs are made for what it carries, #2017), controls with
   `living_drive` (which clears `boost_ask`), and boost / optional overrides with `living_drive_aux` (`engine/page/mover.ts`);
   omitted wetness (`NaN`), `HOLD` expiry, sleep, and `living_place` clear `veh.wetness` back to `0.0` (follow core
   `rain_intensity`), while an omitted `surface_grip` (`NaN`) leaves the surface override as it was.
@@ -161,6 +162,13 @@ apply.
    things, the same for a scooter and a bus. *Spot:* torques computed from smoothed acceleration and added to
    angular velocity while the springs are live; a force application point moved to cure a tip-over. *Does not
    apply:* body lean drawn on the render side only, which touches no physics state.
+
+   *Balance and springs go together (#2017):* every wheel's spring used to be made for an even part of the weight, so a
+   car whose middle of mass was moved back to 43 % front stood 1.1° nose-up, 5 cm over its wheelbase. Moving it also
+   shortens the longest handbrake pull a rear-drive car comes back from: the Toro at 160 km/h off the throttle, 1.07 s
+   with 51 % on the front axle, 1.0 s at 46 %, and at 41 % a pull of one second takes it right round. Choose the share
+   by the car's layout, and read `drive-lab`'s one-second pull before its 0 to 100. Whatever is shared out evenly over
+   the wheels has to follow: the spring, its damper (or a level drop lands nose-first) and the most a wheel may press.
 
 5. **Grip per unit load falls as load rises.** Michelin's lateral coefficient drops from about 0.74 to 0.62 as load
    goes from 100 to 600 daN; race-tyre data shows about −12 % when load doubles. That is why load transfer costs

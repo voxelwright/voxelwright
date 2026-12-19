@@ -148,6 +148,7 @@ export function replay(module, car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4
   const lab = createLab(module, boxes, { rain }), id = lab.spawn(car, at, { grip: t.tireGrip })
   if (t.slideHold < 0.5) lab.core.living_slides?.(id, 0)
   if (t.breakThrough < 0.5) lab.core.living_breaks?.(id, 0)
+  if (t.weightBalance < 0.5 && car.motor.mass?.front !== undefined) { const { front: _, ...mass } = car.motor.mass; tellMass(lab.core, id, mass) }
   let s = lab.settle(id)
   setup?.(lab, id)
   for (let i = 0; i < 1200 && s.speed * KMH < approach; i++) s = lab.step(id, 1)

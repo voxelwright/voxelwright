@@ -2176,7 +2176,7 @@ mod handling_307_tests {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
         let id = car(&mut bodies, low);
-        assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(1680.0), com: None, moments: None }));
+        assert!(bodies.set_mass_spec(id, crate::bodies::ballast::MassSpec { mass: Some(1680.0), ..Default::default() }));
         run(&mut bodies, 1.0, id, [0.0; 3]);
 
         // Moderate bump below tough * 0.48 (57.6) leaves panels intact.

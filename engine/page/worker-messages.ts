@@ -1,3 +1,5 @@
+import type { MassSpec } from './living/types.ts'
+
 type Vec = [number, number, number]
 
 /** A weapon's work (#166), each as the core's own call of that name takes it. */
@@ -42,6 +44,7 @@ interface Orders {
   /** Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704: a race keeps its driver in; told.ts `wrecked`). Alone, it gets no answer. */ keep?: { id: number; on: boolean }
   /** Whether the driver of a rolling vehicle holds, steers and catches a slide, or it slides as before (#2017, the Race Tuner's `slideHold`). Alone, it gets no answer. */ slides?: { id: number; on: boolean }
   /** Whether a rolling vehicle goes through a thin thing it has the energy to break, or stops at it as before (#2017, the Race Tuner's `breakThrough`). Alone, it gets no answer. */ breaks?: { id: number; on: boolean }
+  /** Tells a whole vehicle again what it weighs and where (#2017, the Race Tuner's `weightBalance`). What it leaves out is as its cells give it. Alone, it gets no answer. */ weigh?: { id: number; mass: MassSpec }
   /** Which world the page had when it asked (#450, main.ts `reset`): the answer says it again, and one of a world since put back is let by. */ age?: number
   radius?: number
   after?: number
@@ -88,7 +91,7 @@ interface Payload {
   tick: number
   release: Vec
   /** A ball thrown: from where, how fast (cells a second), its radius and kind. */ ball: { from: Vec; speed: Vec; radius: number; kind: number }
-  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: { mass?: number; com?: Vec; moments?: Vec } }
+  /** A living thing to make (#245): its cells (one kind each, laid out x, then z, then y), its size, where its low corner is, whether those cells are taken out of the world as it is born, its motor's numbers (living.ts `numbers`), and optional intact mass/ballast spec (`living_mass`, #1497). The answer says its id. */ spawn: { cells: Int32Array; size: Vec; low: Vec; take?: boolean; motor: Float32Array; mass?: MassSpec }
   /** Someone's body to make (#264, person.ts): where its low corner is, its size, its motor's numbers. The answer says its id. */ figure: { low: Vec; size: Vec; motor: Float32Array }
   /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave: { eye: Vec; normal: Vec; e1: Vec; e2: Vec; theta: number; reach: number; slide: Vec }
   /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat: Combat

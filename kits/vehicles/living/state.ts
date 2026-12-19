@@ -153,6 +153,8 @@ export interface LivingShared {
   slidesOld: Thing | null
   /** The car last told to stop at a fence as before (the tuner's `breakThrough` at 0), if any. */
   breaksOld: Thing | null
+  /** The car last told to carry its weight as before (the tuner's `weightBalance` at 0), if any. */
+  balanceOld: Thing | null
   cam: ReturnType<typeof createDriveCam>
   prevAt: [number, number, number] | null
   velSm: [number, number, number]
