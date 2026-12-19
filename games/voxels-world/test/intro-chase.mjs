@@ -201,18 +201,43 @@ for (const lanes of [3, 4, 5]) {
   // Nothing stands in for the marked car: the run starts once its mesh is on the GPU, keeps it there, and lets it go at the escape.
   {
     const asked = () => { const out = new Map(); expectedNeeds(out); return [...out.keys()].join() }
-    let mesh = false, waited = ''
+    let mesh = false, waited = '', after = null
     const held = []
     globalThis.requestAnimationFrame ??= (f) => setImmediate(f)
-    setHuskStreet({ knowsModel: () => true, hasFullPackReady: () => mesh, packError: () => (mesh ? null : '404') })
     const play = attentive(), turn = () => new Promise((go) => setImmediate(go))
-    const r = await playIntro({ driver: play, hidden: (c) => c.s > 46_500, most: 160, until: (s) => { if (s.t < 2) { waited ||= s.things.size ? 'a cruiser' : s.feature.state !== 'waiting' ? s.feature.state : ''; if (s.t > 0) held.push(asked()) } else mesh = true; if (s.feature.state === 'chase') held.push(asked()); return s.events.some((e) => e.kind === 'escaped') }, tick: turn })
-    const after = asked()
+    const pass = { knowsModel: () => true, hasFullPackReady: () => mesh, packError: () => (mesh ? null : '404') }
+    setHuskStreet(pass)
+    const r = await playIntro({ driver: play, hidden: (c) => c.s > 46_500, most: 160, until: (s) => { if (s.t < 2) { waited ||= s.things.size ? 'a cruiser' : s.feature.state !== 'waiting' ? s.feature.state : ''; if (s.t > 0) held.push(asked()) } else mesh = true; if (s.feature.state === 'chase') held.push(asked()); const out = s.events.some((e) => e.kind === 'escaped'); if (out) after = asked(); return out }, tick: turn })
     setHuskStreet(null)
     check(!waited && r.events.some((e) => e.kind === 'begun' && e.t >= 2) && held.length > 100 && held.every((id) => id === 'the police car') && after === '', `the chase waits for the police car's own mesh and keeps it to the escape (${waited || 'nothing'} before it, then '${after}')`)
     const dark = r.events.some((e) => e.kind === 'escaped') ? r.sirens : []
     check(dark.length >= 2 && dark.every(([, on]) => !on), `the escape switches off the sirens of the cruisers it leaves (${dark.length})`)
+    // Wrecked on the way to Mack's: the retry brings the cruisers back, and by then the street may have dropped their mesh.
+    for (const comes of [0.8, Infinity]) {
+      let crash = -1, hit = false, stood = null
+      const clock = performance.now, again = attentive()
+      mesh = true
+      setHuskStreet(pass)
+      const s2 = await playIntro({
+        driver: (p) => { const wreck = crash > 0 && !hit; hit ||= wreck; return { ...again(p), wreck } }, hidden: (c) => c.s > 46_500, most: 170, tick: turn,
+        until: (s) => {
+          performance.now = () => s.t * 1000
+          if (crash < 0 && s.events.some((e) => e.kind === 'escaped')) { crash = s.t; mesh = false }
+          if (crash > 0 && s.t > crash + comes) mesh = true
+          const retry = s.events.find((e) => e.kind === 'retry')
+          if (retry && !stood) stood = { mesh, asked: asked(), took: s.t - crash }
+          return !!retry && s.t > retry.t + 1
+        },
+      })
+      performance.now = clock
+      setHuskStreet(null)
+      check(stood?.asked === 'the police car' && stood.took < 3 && (comes < 3 ? stood.mesh : stood.took > 2) && s2.police.length > 0, `a wreck after the escape asks for the police car's mesh again and is driving in ${stood?.took.toFixed(1)} s (${stood?.mesh ? 'mesh there' : 'no mesh came'}, ${s2.police.length} cruisers)`)
+    }
     const late = { knowsModel: () => true, hasFullPackReady: () => false }
+    setHuskStreet(late)
+    const lostPass = waitForModel('x', () => true, performance.now() + 20)
+    setHuskStreet(null)
+    check(!await lostPass, 'a mesh pass lost during the wait is not taken for a page without meshes')
     setHuskStreet(late)
     const given = await waitForModel('x', () => true, performance.now() + 20)
     setHuskStreet({ ...late, knowsModel: () => false })

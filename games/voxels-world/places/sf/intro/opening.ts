@@ -35,11 +35,13 @@ export const modelSettled = (street: Pick<HuskStreetPass, 'hasFullPackReady' | '
 
 /** Waits until a model's cars are drawn as themselves. False when its mesh has not come in time. A mesh that failed is asked
  * for again meanwhile and is no reason to go on: this is for a car that must not be a stand-in, such as the police's. Where
- * the page draws no mesh cars there is nothing to wait for. */
+ * the page draws no mesh cars there is nothing to wait for; a mesh pass lost during the wait is waited for too. */
 export async function waitForModel(id: string, live: () => boolean, until = performance.now() + OPENING_WAIT_S * 1000): Promise<boolean> {
-  while (live()) {
+  for (let known = false; live();) {
     const pass = huskStreet()
-    if (!pass?.knowsModel?.(id) || pass.hasFullPackReady?.(id, true)) return true
+    if (pass?.knowsModel?.(id)) known = true
+    else if (!known) return true
+    if (known && pass?.hasFullPackReady?.(id, true)) return true
     if (performance.now() >= until) return false
     await new Promise(requestAnimationFrame)
   }

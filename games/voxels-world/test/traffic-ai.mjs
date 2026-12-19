@@ -1601,11 +1601,12 @@ console.log('13. The marked car flashes its lenses and throws its light together
   const marked = { ...createMockCarModel(MARKED_PATROL, 'car', 49, 21, 16), variants: [{ name: 'patrol', body: [0, 12], looks: [[0, 12]] }] }
   const born = { low: [0, 0, 0], com: [0, 0, 0], size: [49, 16, 21], faces: new Uint32Array(0), cells: 0 }
   const body = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born, lamps: [0, 0, 0, 0], destroy() {} }
+  let making = null
   const things = [], alive = {
     things, riding: null, kick() {}, vanish() {}, hit() {}, mount() {}, pilot: () => true, unpilot() {}, place(th, at) { th.at = [...at] },
     where: (th) => ({ at: th.at, front: [1, 0, 0], rot: [0, 0, 0, 1] }),
     pieces: () => ({ body, worn: [] }),
-    spawn: async (m) => { const th = { id: 500 + things.length, alive: true, strobes: m.strobes, parked: m.parked, size: m.size, low: [0, 0, 0], motor: m.motor, controls: 'drive', state: { speed: 0, feet: 4 }, at: [...m.low] }; things.push(th); return th },
+    spawn: async (m) => { const th = { id: 500 + things.length, alive: true, strobes: m.strobes, parked: m.parked, size: m.size, low: [0, 0, 0], motor: m.motor, controls: 'drive', state: { speed: 0, feet: 4 }, at: [...m.low] }; things.push(th); await making; return th },
   }
   setHuskStreet({ names: [MARKED_PATROL], fleetLod2Ready: true, hasFullPackReady: () => true, lampAtFor: () => null })
   await runHeadlessStreet({ square: buildTestSquare({ r2Lanes: 2 }), extraCars: { [MARKED_PATROL]: marked }, alive, eye: [-100, 60, 16.5] }, async ({ st, step }) => {
@@ -1647,6 +1648,24 @@ console.log('13. The marked car flashes its lenses and throws its light together
     flashing('in the player\'s hands')
     thing.strobes = false
     dark('in the player\'s hands with the siren off')
+    // A siren switched while the body is being made reaches the body too.
+    alive.riding = null
+    thing.alive = false
+    for (const on of [false, true]) {
+      const next = st.spawnEmergency({ kind: 'police', roadKey: '100/1/2', lane: 0, s: 60, siren: !on })
+      st.pace(next.id, 0)
+      let land, body = null
+      making = new Promise((go) => { land = go })
+      const before = things.length
+      void st.drive(next.id).then((t) => { body = t })
+      for (let i = 0; i < 20 && things.length === before; i++) { step(0.05); await new Promise((r) => setTimeout(r, 0)) }
+      st.setSiren(next.id, on)
+      making = null; land()
+      for (let i = 0; i < 20 && !body; i++) { step(0.05); await new Promise((r) => setTimeout(r, 0)) }
+      check(things.length === before + 1 && body?.strobes === on, `switched ${on ? 'on' : 'off'} while its body was made`)
+      if (on) flashing('after that'); else dark('after that')
+      st.remove(next.id)
+    }
   })
   setHuskStreet(null)
 }

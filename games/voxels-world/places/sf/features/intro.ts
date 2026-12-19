@@ -99,6 +99,8 @@ export interface IntroFeature extends Feature<'intro', IntroInit> {
 
 /** How long a wreck holds before the K3 is put back (seconds). */
 const WRECK_HOLD_S = 1.5
+/** The longest a retry waits for the police car's mesh (seconds): the player is driving again within 3 s of the wreck. */
+const RETRY_MESH_S = 2.5
 /** The solver tells the page a moment after `refit` that the car is whole: until then (seconds) its old wreck is not a new one. */
 const MEND_S = 1
 /** A repair the solver has not told of by now is lost, and the car is a wreck like any other. */
@@ -252,7 +254,7 @@ function headingOf(dx: number, dz: number): number { return Math.atan2(dz, dx) }
 /** The model of every police car the mission puts on the street: the one a test asked for, else the street's own. */
 function policeCar(street: IntroStreet): string { return o!.police ?? street.policeModel() }
 
-/** Keeps the police car's mesh on the GPU from the wait for the first cruiser to the escape, so a retry finds it there too. */
+/** Keeps the police car's mesh on the GPU from the wait for the first cruiser to the escape, and again from a wreck after it. */
 function expectPolice(model: string): void {
   if (model === expected.model) return
   expected.release?.()
@@ -330,7 +332,8 @@ async function begin(): Promise<void> {
   k3 = car
   // Asked after the player's car, whose own wait ends with the mesh pass running. Nothing but the marked car may stand in for the police.
   const police = expected.model
-  const shown = await waitForModel(police, () => o === init && state === 'waiting')
+  // A car made again after a wreck has had its wait in `wayBack`.
+  const shown = recovering || await waitForModel(police, () => o === init && state === 'waiting')
   if (o !== init || state !== 'waiting') return
   if (!shown) { fail(`the police car (${police}) was not drawn`); return }
   init.alive.race.keep = true
@@ -391,7 +394,11 @@ function wayBack(init: IntroInit, m: number): void {
   const here = hide ? { x: hide.x, z: hide.z, dx: hide.dx, dz: hide.dz, s: -1 } : { x: p.x - p.dz * off, z: p.z + p.dx * off, dx: p.dx, dz: p.dz, s: at * M }
   const to = { id: hide || beat.id !== 'hide' ? beat.id : 'downtown' as BeatId, ...here, speed: (hide ? hide.speed : beat.speed) * M, ready: false }
   back = to
-  void init.reach(to.x, to.z).then(() => { to.ready = true }, (e) => { if (back === to) fail(String(e)) })
+  // Let go at the escape, so after it the cruisers' mesh may be gone. The retry waits for it as long as a retry may take, and no longer.
+  const street = init.street(), police = street ? policeCar(street) : ''
+  expectPolice(police)
+  const shown = waitForModel(police, () => back === to, performance.now() + RETRY_MESH_S * 1000)
+  void Promise.all([init.reach(to.x, to.z), shown]).then(() => { to.ready = true }, (e) => { if (back === to) fail(String(e)) })
 }
 
 /** Puts the car, mended and rolling, at the start of the beat that failed, the cruisers formed up behind it. */

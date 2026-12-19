@@ -237,6 +237,8 @@ export function createTrafficWake(tc: TrafficShared) {
         }
         return false
       }
+      // The siren may have been switched while the body was made.
+      thing.strobes = tc.hasSirenActive(c)
       const at = tc.o.alive.where(thing), com = at ? [at.at[0] - low[0], at.at[1] - low[1], at.at[2] - low[2]] : [m.size[0] / 2, m.size[1] / 3, m.size[2] / 2]
       const q = turnOf(m, c.heading, c.pitch, c.roll ?? 0), off = rotate(q, [com[0] - m.size[0] / 2, com[1], com[2] - m.size[2] / 2])
       tc.o.alive.place(thing, [c.x + off[0], c.y + off[1], c.z + off[2]], q)
