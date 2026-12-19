@@ -159,7 +159,7 @@ const changesIn = (scales, a, b) => { let n = 0; for (let i = a + 1; i < b; i++)
   const all = QUALITY_STEPS.length
   const up = Array.from({ length: all }, (_, i) => i + 1)
   assert.deepEqual(order, [...up, ...up.slice(0, -1).reverse(), 0], `steps: shed then restored as ${order.join(',')}`)
-  assert.equal(all, 9)
+  assert.equal(all, 10)
   const firstShed = a.sheds.findIndex((s) => s > 0)
   assert.ok(a.scales[firstShed] <= RANGE.min + 1e-9, 'steps (legacy scale-first): shed only at the minimum scale')
   const quick = run({ frames: 3600, load: (i) => ({ k: Math.floor(i / 150) % 2 ? 40 : 8, fixed: Math.floor(i / 150) % 2 ? 6 : 4 }), config: { shedFirst: false, restoreDwell: 0, shedDwell: 1 } })

@@ -135,7 +135,7 @@ export function makeShadeBind1With(st: MarchState, reflView: GPUTextureView) {
     { binding: 0, resource: st.vis0View },
     { binding: 1, resource: st.vis1View },
     { binding: 2, resource: { buffer: st.shadeExtra } },
-    { binding: 3, resource: st.gtaoPass ? st.gtaoPass.view : st.gtaoFallbackView },
+    { binding: 3, resource: st.boundGtaoView },
     { binding: 4, resource: st.boundGiView },
     { binding: 5, resource: st.boundRestirView },
     { binding: 6, resource: st.halfGeomView ?? st.zeroHalfView },
@@ -150,6 +150,19 @@ export function rebuildShadeBind1(st: MarchState) {
   st.shadeBind1Refl = st.reflHistView ? [makeShadeBind1With(st, st.reflHistView[0]), makeShadeBind1With(st, st.reflHistView[1])] : null
 }
 
+// Releases only GTAO's screen-sized textures while keeping its 4 compiled compute pipelines alive across
+// phone rotations and background trims, eliminating `latePipelineCompile` / `cold_draw` bursts (#2114).
+export function releaseGtaoTargets(st: MarchState) {
+  st.gtaoGen++
+  st.gtaoGrowing = null
+  st.gtaoMax = [0, 0]
+  st.boundGtaoView = st.gtaoFallbackView
+  if (st.gtaoPass) {
+    rebuildShadeBind1(st)
+    st.gtaoPass.releaseTargets()
+  }
+}
+
 // The viewport may still fit on a smaller display when dropping a tier.
 // Cancel pending work too, so a late completion cannot put the large pass back.
 export function releaseGtao(st: MarchState) {
@@ -158,6 +171,7 @@ export function releaseGtao(st: MarchState) {
   const old = st.gtaoPass
   st.gtaoPass = null
   st.gtaoMax = [0, 0]
+  st.boundGtaoView = st.gtaoFallbackView
   if (old) {
     rebuildShadeBind1(st)
     old.destroy()
@@ -167,9 +181,18 @@ export function releaseGtao(st: MarchState) {
 export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
   if (st.marchDestroyed || !st.gtaoWanted || !st.hasCompute || st.behind || st.gtaoGrowing || st.gtaoFailed) return
   if (needW < 16 || needH < 16) return
-  if (st.gtaoPass && needW <= st.gtaoMax[0] && needH <= st.gtaoMax[1]) return
-  const { size } = fittedAllocationSize(st.gtaoPass ? st.gtaoMax : [0, 0], [needW, needH])
+  if (st.gtaoPass?.ready && needW <= st.gtaoMax[0] && needH <= st.gtaoMax[1]) return
+  const { size } = fittedAllocationSize(st.gtaoPass?.ready ? st.gtaoMax : [0, 0], [needW, needH])
   const nextMax: [number, number] = [Math.max(16, size[0]), Math.max(16, size[1])]
+  // Fast path (#2114): when the pass already exists with compiled compute pipelines, resize textures in place
+  // synchronously instead of destroying and recompiling all 4 GTAO pipelines on every rotation/resize.
+  if (st.gtaoPass) {
+    st.gtaoPass.resize(nextMax)
+    st.gtaoMax = nextMax
+    st.boundGtaoView = st.gtaoPass.view
+    rebuildShadeBind1(st)
+    return
+  }
   const gen = st.gtaoGen
   const p = import('../gtao.ts')
     .then(({ createGtao }) => createGtao(st.device, nextMax, { halfRes: true, temporal: st.taaMetaOn, visInput: true, skipPrivateRaw: true }))
@@ -179,6 +202,7 @@ export function ensureGtaoSize(st: MarchState, needW: number, needH: number) {
         const oldPass = st.gtaoPass
         st.gtaoPass = nextPass
         st.gtaoMax = nextMax
+        st.boundGtaoView = nextPass.view
         rebuildShadeBind1(st)
         if (oldPass) {
           const done = st.device.queue.onSubmittedWorkDone?.()
@@ -697,6 +721,7 @@ export function createFrameBuffers(st: MarchState): void {
   st.halfGbufBind1 = null
   st.shadeBind1 = null
   st.shadeBind1Refl = null
+  st.boundGtaoView = st.gtaoPass?.ready ? st.gtaoPass.view : st.gtaoFallbackView
   st.boundGiView = st.zeroHalfView
   st.boundRestirView = st.zeroHalfArrayView
 
@@ -845,7 +870,7 @@ export function releaseScreenTargets(st: MarchState): void {
   st.boundGiView = st.zeroHalfView
   st.boundRestirView = st.zeroHalfArrayView
   st.halfGeomView = null
-  safe(() => releaseGtao(st))
+  safe(() => releaseGtaoTargets(st))
   if (st.restirPackedTex) { safe(() => st.restirPackedTex!.destroy()); st.restirPackedTex = null; st.restirPackedView = null }
   st.restirPackedW = 0; st.restirPackedH = 0
   if (st.vis0CoarseTex) { safe(() => st.vis0CoarseTex!.destroy()); st.vis0CoarseTex = null; st.vis0CoarseView = null }

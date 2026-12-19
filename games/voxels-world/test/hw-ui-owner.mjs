@@ -8,6 +8,8 @@ test('the SF page mounts hw-ui behind the loader as a warm-up provider and prewa
   const ownerSrc = readFileSync(new URL('../places/sf/main/hw-ui-owner.ts', import.meta.url), 'utf8')
   assert.match(ownerSrc, /registerWarmupProvider\(\{[\s\S]{0,80}id: 'hw-ui'/, 'hw-ui-owner registers a hw-ui warm-up provider')
   assert.match(ownerSrc, /prewarm: !isLoaderDismissed\(curDev\)/, 'the page prewarms hw-ui only behind the loader')
+  const wiringSrc = readFileSync(new URL('../places/sf/main/graphics-wiring.ts', import.meta.url), 'utf8')
+  assert.match(wiringSrc, /onReleaseScreenTargets[\s\S]{0,300}hwUi\?\.releaseScreenTargets\?\.\(\)/, 'onReleaseScreenTargets releases hw-ui screen surfaces before rotation drain (#2114)')
 })
 
 test('a device lost while hw-ui prewarms never publishes its mount, and the replacement device mounts (#1736)', async () => {

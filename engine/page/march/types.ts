@@ -95,6 +95,8 @@ export interface MarcherDrawExtra {
   readonly clusterActive?: boolean
   /** Skips local-light evaluation in `march-shade.ts` when `localLights` is anchored to a different camera frame (e.g. sky-elevated interior room lighting). */
   readonly skipLocalLights?: boolean
+  /** Skips the GTAO compute passes and binds the 1.0 fallback AO view without switching shade pipelines (`gtaoOff` shed step, #2114). */
+  readonly skipGtao?: boolean
   /** Suppresses legacy `inFog()` in `march-shade.ts` when 3D froxel volumetric fog composites after overlays, and zeroes the
    * bank's thickness (`g.fog.x`) so that the far model, which reads it, is not fogged a second time (#407). */
   readonly froxelFogActive?: boolean

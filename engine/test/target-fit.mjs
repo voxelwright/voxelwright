@@ -13,6 +13,8 @@ import assert from 'node:assert/strict'
 import { REFIT_UNION_RATIO, RESIZE_SETTLE_MS, fittedAllocationSize, growScaleFor, planTargetFit } from '../page/target-fit.ts'
 import { BUDGETS } from '../page/bay.ts'
 import { NOTABLE_CRASH_EVENTS } from '../page/recorder/recovery-probe.ts'
+import { createGtao } from '../page/gtao.ts'
+import { ensureGtaoSize, releaseGtaoTargets } from '../page/march/resources.ts'
 
 const ALLOC_SCALE = BUDGETS.phone.maxRenderScale // what graphics-settings.ts allocates for (`allocScale`)
 
@@ -166,4 +168,110 @@ for (const scale of [1, 0.9, 0.95, 1]) {
   assert.equal(planTargetFit({ ...down, alloc: down.cap, draw, cap: draw }).grow, null)
 }
 
-console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px)`)
+// Rotation screen-target release & refit must free GTAO textures and resize in place with ZERO shader/pipeline recompiles (#2114).
+{
+  const prevGlobals = {
+    GPUShaderStage: globalThis.GPUShaderStage,
+    GPUBufferUsage: globalThis.GPUBufferUsage,
+    GPUTextureUsage: globalThis.GPUTextureUsage,
+  }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUBufferUsage ??= { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }
+  globalThis.GPUTextureUsage ??= { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
+  try {
+    let shaderModules = 0
+    let computePipelines = 0
+    let texturesCreated = 0
+    let texturesDestroyed = 0
+    const stubDevice = {
+      createShaderModule() {
+        shaderModules++
+        return { getCompilationInfo: async () => ({ messages: [] }) }
+      },
+      createBindGroupLayout(d) { return { label: d?.label } },
+      createPipelineLayout(d) { return { label: d?.label } },
+      async createComputePipelineAsync(d) { computePipelines++; return { label: d?.label } },
+      createBuffer(d) { return { label: d?.label, destroy() {} } },
+      createTexture(d) {
+        texturesCreated++
+        let destroyed = false
+        return {
+          label: d?.label,
+          size: d?.size,
+          createView(v) { return { label: d?.label, view: v ?? null } },
+          destroy() { if (!destroyed) { destroyed = true; texturesDestroyed++ } },
+        }
+      },
+      createBindGroup(d) { return { label: d?.label, entries: d?.entries } },
+      queue: { writeBuffer() {}, onSubmittedWorkDone: async () => {} },
+    }
+    const gtao = await createGtao(stubDevice, [1652, 756], { halfRes: true, temporal: false, visInput: true, skipPrivateRaw: true })
+    assert.equal(shaderModules, 4, 'initial createGtao compiles 4 vis-input shaders')
+    assert.equal(computePipelines, 4, 'initial createGtao compiles 4 vis-input compute pipelines')
+    assert.equal(gtao.ready, true)
+    const initCreated = texturesCreated // 1 dummy normal + 5 screen targets (depthPyramid, raw, denoised, hist0, hist1)
+    assert.equal(initCreated, 6)
+
+    const fallbackView = { label: 'gtao-fallback' }
+    const stubState = {
+      device: stubDevice,
+      marchDestroyed: false,
+      gtaoWanted: true,
+      hasCompute: true,
+      behind: false,
+      gtaoGrowing: null,
+      gtaoFailed: false,
+      gtaoGen: 0,
+      gtaoPass: gtao,
+      gtaoMax: [1652, 756],
+      gtaoFallbackView: fallbackView,
+      boundGtaoView: gtao.view,
+      boundGiView: { label: 'gi-zero' },
+      boundRestirView: { label: 'restir-zero' },
+      halfGeomView: null,
+      zeroHalfView: { label: 'zero-half' },
+      reflFallbackView: { label: 'refl-fallback' },
+      reflHistView: null,
+      vis0View: { label: 'vis0' },
+      vis1View: { label: 'vis1' },
+      shadeExtra: { label: 'shade-extra' },
+      shadeLayout1: { label: 'shade-layout1' },
+      shadeBind1: null,
+      shadeBind1Refl: null,
+      taaMetaOn: false,
+    }
+
+    // Landscape -> portrait rotation release + resize
+    releaseGtaoTargets(stubState)
+    assert.equal(stubState.gtaoPass, gtao, 'releaseGtaoTargets preserves the compiled GtaoPass instance')
+    assert.equal(gtao.ready, false, 'screen targets are released while draining')
+    assert.equal(stubState.boundGtaoView, fallbackView, 'shadeBind1 falls back to 1.0 AO view before textures are destroyed')
+    assert.equal(texturesDestroyed, 5, 'all 5 screen-sized GTAO textures destroyed before drain')
+
+    ensureGtaoSize(stubState, 880, 1528)
+    assert.equal(stubState.gtaoPass, gtao, 'ensureGtaoSize reuses existing GtaoPass synchronously')
+    assert.equal(gtao.ready, true)
+    assert.deepEqual(stubState.gtaoMax, [880, 1528])
+    assert.equal(stubState.boundGtaoView, gtao.view)
+
+    // Portrait -> landscape rotation back
+    releaseGtaoTargets(stubState)
+    assert.equal(texturesDestroyed, 10)
+    ensureGtaoSize(stubState, 1652, 756)
+    assert.equal(gtao.ready, true)
+    assert.deepEqual(stubState.gtaoMax, [1652, 756])
+    assert.equal(gtao.stats().reallocs, 2)
+    assert.equal(shaderModules, 4, 'zero shader recompiles across landscape <-> portrait rotations')
+    assert.equal(computePipelines, 4, 'zero compute pipeline recompiles across landscape <-> portrait rotations')
+
+    gtao.destroy()
+    assert.equal(texturesDestroyed, texturesCreated, 'destroy frees remaining textures including dummy normal')
+  } finally {
+    for (const [k, v] of Object.entries(prevGlobals)) {
+      if (v === undefined) delete globalThis[k]
+      else globalThis[k] = v
+    }
+  }
+}
+
+console.log(`target-fit: ok (old rule ${before.growths.length} growths a turn, new 1 refit; crash turn peak ${Math.round(prevUnion.peakPixels / 1000)}k -> ${Math.round(fixedCrash.peakPixels / 1000)}k px; GTAO rotation 0 recompiles)`)

@@ -540,6 +540,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     dynShadowActive: false,
     clusterActive: false,
     skipLocalLights: false,
+    skipGtao: false,
     froxelFogActive: false,
     giActive: false,
     giReset: false,
@@ -1388,6 +1389,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       marchExtraScratch.dynShadowActive = dynShadowActive && (dynShadows?.stats().active ?? false)
       marchExtraScratch.clusterActive = clusterActive
       marchExtraScratch.skipLocalLights = indoors
+      marchExtraScratch.skipGtao = shedding('gtaoOff')
       marchExtraScratch.froxelFogActive = froxelFogActive
       marchExtraScratch.giActive = giActive
       marchExtraScratch.giReset = giDoReset

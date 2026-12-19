@@ -108,6 +108,8 @@ export const QUALITY_STEPS = [
   'restirOff',
   /** The voxel GI off: the frame is lit as Graphics quality Medium lights it. */
   'giOff',
+  /** Skip the GTAO compute passes and bind the 1.0 fallback view without switching shade pipelines (#2114). */
+  'gtaoOff',
   /** Skip the output-size RCAS filter. Native demodulation still remodulates when necessary. */
   'rcasOff',
   /** Widen the march ray cone to the lean preset's LOD without a shader change. */
@@ -1141,9 +1143,9 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
     // though no second of it passes `lateShare`. A phone keeps `lateShare` alone.)
     const missed = clocked && miss > (headroom ? c.lockLate : c.missShare)
     if (clocked && !headroom && miss > c.missShare && !cpuBound) missRun += tk; else missRun = 0
-    // A restored quality step under `shedFirst` (or a kept visit step) is judged by `lateShare` and the slow average
-    // rather than `probeShare` so stray 3-9% late frames do not immediately re-shed it (#1014, #1598).
-    const strict = probing && (c.shedFirst ? !lastRaiseStep : !(kept && lastRaiseStep))
+    // A restored quality step is judged by `lateShare` and the slow average rather than `probeShare` so stray
+    // 3-9% late frames do not immediately re-shed it after a lock release or under `shedFirst` (#1014, #1598, #2114).
+    const strict = probing && !lastRaiseStep
     const quick = late > (strict ? Math.min(c.lateShare, c.probeShare) : c.lateShare) || (headroom && probing && lateNow && taught && Number.isFinite(c.lockLate))
     if ((missed || quick) && !cpuBound) {
       calmRun = 0
@@ -1156,7 +1158,10 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
         if (lastRaiseStep) {
           if (c.shedFirst) {
             stepBackoffs++
-            hold = c.dropHolds[Math.min(stepBackoffs - 1, c.dropHolds.length - 1)]
+            hold = Math.max(
+              c.dropHolds[Math.min(stepBackoffs - 1, c.dropHolds.length - 1)],
+              c.probeDwell * (1 << Math.min(3, stepBackoffs - 1)),
+            )
           } else {
             backoffs++
             climbing = false
@@ -1235,7 +1240,7 @@ export function createGovernor(range: GovernorRange, config: Partial<GovernorCon
       const wantScaleFirst = c.shedFirst && scaleCalm && scale < ceiling() - 1e-6 && (up < scaleFailedAt - 1e-6 || !hasShedSteps(shed))
       const wantStepNow = c.shedFirst && !wantScaleFirst && hasShedSteps(shed)
       const dwell = wantStepNow
-        ? (stepBackoffs === 0 ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, stepBackoffs - 1)))
+        ? Math.min(c.probeDwell, c.raiseDwell)
         : (climbing && room ? Math.min(c.probeDwell, c.raiseDwell) : c.probeDwell * (1 << Math.min(3, Math.max(0, backoffs - 1))))
       calmRun += tk
       if (calmRun < dwell || sinceChange < hold) return false

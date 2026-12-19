@@ -102,13 +102,15 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
   const w = Math.max(1, to.size[0]), h = Math.max(1, to.size[1])
 
   let runGtao = false
-  if (st.gtaoWanted && !podiumFast && runCompute && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
-    if (st.gtaoPass && allocSize[0] <= st.gtaoMax[0] && allocSize[1] <= st.gtaoMax[1]) runGtao = true
-    else if (st.gtaoPass || st.secondaryWarmStarted || !st.deferNonCritical) ensureGtaoSize(st, allocSize[0], allocSize[1])
+  if (st.gtaoWanted && !extra?.skipGtao && !podiumFast && runCompute && !isReadback && !wantUnder && !only && (flags & SHADOWS) !== 0 && (flags & (FLAT | HEAT | COUNT | PICK)) === 0 && w >= 16 && h >= 16) {
+    if (!st.gtaoPass?.ready || allocSize[0] > st.gtaoMax[0] || allocSize[1] > st.gtaoMax[1]) {
+      if (st.gtaoPass || st.secondaryWarmStarted || !st.deferNonCritical) ensureGtaoSize(st, allocSize[0], allocSize[1])
+    }
+    if (st.gtaoPass?.ready && allocSize[0] <= st.gtaoMax[0] && allocSize[1] <= st.gtaoMax[1]) runGtao = true
   }
-  // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) while GTAO warms
-  // (reading `gtaoFallbackView` = 1.0 when `runGtao` is false) and when shadows are off or FLAT is set.
-  const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
+  // Reuse the leaner USE_GTAO=1 pipeline (which dead-code-eliminates openness()) while GTAO warms,
+  // when `gtaoOff` sheds GTAO (`extra.skipGtao`, binding `gtaoFallbackView` = 1.0), and when shadows are off or FLAT is set.
+  const shadeUseGtao = !isReadback && !wantUnder && (runGtao || (st.gtaoWanted && st.hasCompute && !st.behind && !only && (st.deferNonCritical || Boolean(extra?.skipGtao) || (st.gtaoPass !== null && ((marchFlags & SHADOWS) === 0 || (marchFlags & FLAT) !== 0)))))
 
   const wantGi = Boolean(
     !podiumFast && runCompute && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive) && st.halfGbufPipeline
@@ -586,14 +588,21 @@ export function drawMarch(st: MarchState, encoder: GPUCommandEncoder, to: Target
     const runHalfGbuf = Boolean((runGi || runRestir) && st.halfGbufPipeline && st.halfGbufBind1)
     const runGiPass = Boolean(runHalfGbuf && runGi && ((st.extGi && st.voxelizer) || st.extPhase6Gi?.isActive))
     const runRestirPass = Boolean(runHalfGbuf && runRestir && st.extRestir && st.localLights.clustered)
-    const runGtaoLive = Boolean(runGtao && st.gtaoPass && st.vis0View && st.vis1View && !frozen?.has('gtao'))
+    const runGtaoLive = Boolean(runGtao && st.gtaoPass?.ready && st.vis0View && st.vis1View && !frozen?.has('gtao'))
     const giAtrousCount = Math.max(0, Math.min(3, lightBudget().giAtrous, 3))
     const halfPoolW = Math.max(1, (st.visAllocW + 1) >> 1)
     const halfPoolH = Math.max(1, (st.visAllocH + 1) >> 1)
 
     st.marchGraph.beginFrame()
-    // If GI is disabled this frame, drop any retained pooled GI view so trim() can never destroy a bound texture.
+    // Sync GTAO and GI bound views with active pass state so skipped passes read 1.0/zero fallbacks instead of stale frames.
     let needShadeBindRebuild = false
+    const wantGtaoView = (runGtaoLive || (runGtao && st.gtaoPass?.ready && frozen?.has('gtao'))) && st.gtaoPass?.ready
+      ? st.gtaoPass.view
+      : st.gtaoFallbackView
+    if (st.boundGtaoView !== wantGtaoView) {
+      st.boundGtaoView = wantGtaoView
+      needShadeBindRebuild = true
+    }
     if (!runGiPass && st.boundGiView !== st.zeroHalfView) {
       st.boundGiView = st.zeroHalfView
       needShadeBindRebuild = true

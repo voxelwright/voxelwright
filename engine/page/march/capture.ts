@@ -363,7 +363,7 @@ export function probeShade(st: MarchState, encoder: GPUCommandEncoder, to: Targe
       { binding: 0, resource: st.vis0View },
       { binding: 1, resource: st.vis1View },
       { binding: 2, resource: { buffer: st.shadeExtra } },
-      { binding: 3, resource: st.gtaoPass?.view ?? st.gtaoFallbackView },
+      { binding: 3, resource: st.boundGtaoView },
       { binding: 4, resource: st.boundGiView },
       { binding: 5, resource: st.boundRestirView },
       { binding: 6, resource: st.halfGeomView ?? st.zeroHalfView },

@@ -405,6 +405,28 @@ check('AutoSettler (#941, #1273): floor exhaustion and catastrophic rescue engag
   assert.equal(sBurst.downshifts, 0)
   assert.equal(sBurst.locked30, true)
 
+  // Apple WebGPU partial clock (clocked: true, whole: false) under severe night GPU overload
+  // (fb-20261219-224311Z-fb5407c5: ~61 ms frames, 43 ms partial GPU, 15 ms CPU) engages locked30 without tier shift (#2114).
+  const sAppleGpu = createAutoSettler()
+  for (let i = 0; i < 20; i++) {
+    assert.equal(sAppleGpu.update({
+      ...play, dtMs: 61, tier: 'med', whole: false, clocked: true, scale: 0.95, floor: 0.95,
+      shed: 10, totalGpuMs: 43, workCpuMs: 15, lateShare: 0.9, budgetMs: 16.67, canLock30: true,
+    }), null)
+  }
+  assert.equal(sAppleGpu.downshifts, 0)
+  assert.equal(sAppleGpu.locked30, true, 'partial-clock Apple GPU catastrophic overload engages locked30 (#2114)')
+
+  // Partial clock that is genuinely CPU-bound (10 ms GPU, 25 ms CPU, 61 ms frame) must NOT falsely lock 30 (#2114).
+  const sAppleCpu = createAutoSettler()
+  for (let i = 0; i < 30; i++) {
+    assert.equal(sAppleCpu.update({
+      ...play, dtMs: 61, tier: 'med', whole: false, clocked: true, scale: 0.95, floor: 0.95,
+      shed: 10, totalGpuMs: 10, workCpuMs: 25, lateShare: 0.9, budgetMs: 16.67, canLock30: true,
+    }), null)
+  }
+  assert.equal(sAppleCpu.locked30, false, 'CPU-bound partial-clock session does not trigger GPU locked30 (#2114)')
+
   // Mild overload on a fast GPU (22 ms vs 16.67 ms = 1.3x) does NOT trigger catastrophic rescue before warmup.
   const sNotCat = createAutoSettler()
   for (let i = 0; i < 20; i++) {

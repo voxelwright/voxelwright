@@ -46,7 +46,7 @@ export function createMemoryProbe(opts: MemoryProbeOptions): MemoryProbe {
   const readNativeBytes = (): number => {
     const cs = opts.crashState?.()
     if (!cs) return 0
-    let bytes = (cs.pageWasm || 0) + (cs.moverWasm || 0) + (cs.gpu?.totalBytes ?? 0)
+    let bytes = (cs.pageWasm || 0) + (cs.moverWasm || 0) + (cs.pagedWasm || 0) + (cs.gpu?.totalBytes ?? 0)
     if (Array.isArray(cs.makerWasm)) {
       for (let i = 0; i < cs.makerWasm.length; i++) bytes += cs.makerWasm[i] || 0
     }
@@ -56,7 +56,7 @@ export function createMemoryProbe(opts: MemoryProbeOptions): MemoryProbe {
   const checkNativeMemory = (now: number, trigger: 'periodic' | 'reset', center: readonly [number, number, number]) => {
     const cs = opts.crashState?.()
     if (!cs || nativeBudgetBytes <= 0) return
-    let wasmBytes = (cs.pageWasm || 0) + (cs.moverWasm || 0)
+    let wasmBytes = (cs.pageWasm || 0) + (cs.moverWasm || 0) + (cs.pagedWasm || 0)
     if (Array.isArray(cs.makerWasm)) for (let i = 0; i < cs.makerWasm.length; i++) wasmBytes += cs.makerWasm[i] || 0
     const gpuBytes = cs.gpu?.totalBytes ?? 0
     const totalBytes = wasmBytes + gpuBytes

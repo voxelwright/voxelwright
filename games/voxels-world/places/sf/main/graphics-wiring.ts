@@ -98,6 +98,7 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
         p.blit.releaseScreenTargets()
         p.farModel.releaseScreenTargets()
         p.smoke?.releaseScreenTargets?.()
+        gpuSvc.hwUi?.releaseScreenTargets?.()
       },
       warmNewPasses: async (covered) => gpuSvc.pipelines?.rewarmPasses(covered),
       onTierChanged: (tier, spec) => {
