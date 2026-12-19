@@ -2300,12 +2300,14 @@ function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTak
   if (!Number.isFinite(low[0])) return
   const settle = 1 - smoothstep01((phase - take.lifts) / 0.14)
   const most = since < Infinity ? 1 + 3 * brought : 1
-  let dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle * out
+  // (Down sooner than up: who had tumbled onto their neck hung over the road as the legs came round.)
+  const want = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle
+  let dy = want * (want > 0 ? out : smoothstep01(since / 0.1))
   // A leg that is still on its way up through the road holds the body until it is out, and then nothing does: let down at
   // once, the hips fell 9 cm in two frames.
   if (since < Infinity) {
     const was = inst.letDown, past = since - was.since
-    if (past > 0 && past < 0.1) dy = Math.max(dy, was.dy - LET_DOWN * past)
+    if (past >= 0 && past < 0.1) dy = Math.max(dy, was.dy - LET_DOWN * past)
     was.since = since; was.dy = dy
   }
   translateNodeModel(asset, w, localT, rig.hips, 0, dy, 0)
@@ -2560,6 +2562,7 @@ function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
 // frame of a reversal, then ease the last few degrees into the new heading.
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
   inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
+  if (!p.gettingUp?.on) inst.letDown.since = Infinity
   if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || isAimingFacing(p)) {
     inst.facing = target
     inst.hasFacing = true

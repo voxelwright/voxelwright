@@ -103,26 +103,35 @@ const step = (id, dt = DT) => {
   // Struck at 50 km/h from every side, nobody's legs open into a split. The hips let a thigh go out straight sideways: in
   // 41 of 96 such falls the legs stood more than 100 degrees apart for over 0.3 s, in the air and on the road.
   const asset = packs.find((a) => a.name.startsWith('resident')), down = [0, -1, 0]
-  let open = 0, whose = '', splits = 0, falls = 0
+  let open = 0, whose = '', splits = 0, falls = 0, kick = 0
   for (const what of ['walking', 'running', 'standing']) for (const frames of [60, 72]) for (let way = 0; way < 8; way++) {
     const id = spawn(drawnAs(asset, DOING[what], frames)), a = way * Math.PI / 4
     core.ragdoll_hit(id, BONE.Pelvis, 8000 * Math.cos(a), 1800, 8000 * Math.sin(a), 0)
-    let wide = 0, longest = 0
+    let wide = 0, longest = 0, seen = 0, from = null, went = 0
     for (let i = 0; i < 150; i++) {
       const p = step(id)
       if (!p) break
+      from ??= [...p.pelvisPos]; went = Math.hypot(p.pelvisPos[0] - from[0], p.pelvisPos[2] - from[2]); seen++
       const apart = degrees(between(quatRotate(p.bones[BONE.ThighL], down), quatRotate(p.bones[BONE.ThighR], down)))
       if (apart > open) { open = apart; whose = `${what}, pushed at ${way * 45} degrees` }
       longest = Math.max(longest, wide = apart > 100 ? wide + DT : 0)
+      // How far up in front of the body a leg comes with its knee straight.
+      const [hx, hy, hz, hw] = p.bones[BONE.Pelvis]
+      for (const [thigh, shin] of [[BONE.ThighL, BONE.ShinL], [BONE.ThighR, BONE.ShinR]]) {
+        const along = quatRotate(p.bones[thigh], down), d = quatRotate([-hx, -hy, -hz, hw], along)
+        if (degrees(between(along, quatRotate(p.bones[shin], down))) < 20) kick = Math.max(kick, degrees(Math.atan2(-d[2], -d[1])))
+      }
     }
     core.ragdoll_remove(id)
+    assert.ok(seen === 150 && went > 10, `${what}, pushed at ${way * 45} degrees: thrown and followed to the end (${seen} steps, ${went.toFixed(0)} cells)`)
     falls++
     if (longest > 0.3) splits++
   }
   console.log(`      legs at most ${open.toFixed(0)} degrees apart (${whose}); over 100 for more than 0.3 s in ${splits} of ${falls} falls`)
   // (They are held at 100, and are a little past it only for the moment a blow lands.)
   assert.ok(open < 115 && splits === 0, `people are thrown into splits (${open.toFixed(0)} degrees, ${splits} of ${falls} falls)`)
-  ok('nobody who is struck falls into a split')
+  assert.ok(kick < 105, `a straight leg comes ${kick.toFixed(0)} degrees up in front of them`)
+  ok(`nobody who is struck falls into a split, or kicks a straight leg more than ${kick.toFixed(0)} degrees up`)
 }
 {
   // A driver jumps out at 100 km/h: their ragdoll starts beside the door. Told in the car's own frame, they go out by it.

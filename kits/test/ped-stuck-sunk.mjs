@@ -382,9 +382,12 @@ console.log('4. street.ts keeps Ring-1 & Ring-2 walkers grounded on steep sloped
       } else if (f === 160) {
         tileDropCells = 0
         view.eye = homeEye
+      } else if (f === 200) {
+        // And by as little as a step: their height follows a step by degrees, and left them in the ground.
+        tileDropCells = 2
       }
       // A dt=0 snapshot on the very frame the tile changes, before any moving step can correct heights.
-      const still = f === 100 || f === 160
+      const still = f === 100 || f === 160 || f === 200
       const list = still ? st.folk(viewSlope, getSimSec()) : step(dt)
       if (still) {
         const grounded = (p) => {

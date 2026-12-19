@@ -62,9 +62,9 @@ const bodyOf = (asset) => {
 /**
  * Draws somebody lying as `rec`, then their getting up, then standing: per frame the lowest point of their skin over the
  * ground (cells) and where their hips, head, hands and feet are. `slope`: the ground falls that much a cell along x.
- * `room`: how far from their hips the nearest place to stand is.
+ * `room`: how far from their hips the nearest place to stand is. `asks`: how often each frame is asked for.
  */
-const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
+const play = (asset, recs, { slope = 0, walks = false, room = 0, asks = 1 } = {}) => {
   const inst = createAnimInstance(asset), { rig, all, shoes } = bodyOf(asset), frames = []
   const lean = Math.atan(slope), q = [0, 0, Math.sin(lean / 2), Math.cos(lean / 2)]
   const tilt = (r) => ({ ...r, pelvisPos: quatRotate(q, r.pelvisPos), bones: r.bones.map((b) => quatMul(q, b)) })
@@ -72,7 +72,7 @@ const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
   let t = 50
   const draw = (person, what) => {
     t += DT
-    stepCharacterAnim(inst, { seed: 1, own: true, walking: 0, running: 0, pace: 0, stride: 0, time: t, down: 0, ...person }, [0, 0, 0], t)
+    for (let n = 0; n < asks; n++) stepCharacterAnim(inst, { seed: 1, own: true, walking: 0, running: 0, pace: 0, stride: 0, time: t, down: 0, ...person }, [0, 0, 0], t)
     const m = inst.model, w = inst.worldMats
     const world = (x, y, z) => [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]]
     const at = (n) => world(w[n * 16 + 12], w[n * 16 + 13], w[n * 16 + 14])
@@ -105,7 +105,7 @@ const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
     at[0] += pace * DT; at[1] = ground(at[0])
     draw({ at: [...at], yaw: Math.PI / 2, walking: 1, running: 1, pace, stride: 0, footMotion: { requested: runs, measured: pace }, footGround: (x) => ground(x) }, 'walks')
   }
-  return { frames, stands, lies }
+  return { frames, stands, lies, inst }
 }
 
 const dist = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
@@ -172,6 +172,19 @@ const off = falls.map((recs, k) => judged(player, `${k} running off`, recs, { wa
 if (process.argv.includes('--rows')) for (const r of off) console.log(show(r))
 else holds(off, 'running off')
 ok('with a key held they run off out of it and do not snap upright')
+
+// Asked for twice, a frame is the same frame: the second asking let the body drop the rest of the way. And what one rise was
+// let down from is gone with it.
+{
+  let off = 0
+  for (const recs of falls) {
+    const once = play(player, recs), twice = play(player, recs, { asks: 2 })
+    once.frames.forEach((f, i) => { if (f.what === 'rises') off = Math.max(off, dist(f.hips, twice.frames[i].hips)) })
+    assert.equal(once.inst.letDown.since, Infinity, 'up again, they remember nothing of how they were let down')
+  }
+  assert.ok(off < 0.02, `a frame asked for twice puts the hips ${off.toFixed(2)} cells elsewhere`)
+  ok('asked for twice a frame, the rise is the same')
+}
 
 // Something stands where their feet would come down: they get up beside it. Set down there as the ragdoll let go, they shot
 // over the road.

@@ -474,6 +474,9 @@ pub(super) fn solve_angular_correction(a: &mut BoneState, b: &mut BoneState, del
     b.rot = q_integrate(b.rot, dqb, 1.0);
 }
 
+/// Both knees bend about this axis of the thigh.
+const KNEE_AXIS: Vec3 = [-1.0, 0.0, 0.0];
+
 /// Exact signed hinge angle in `(-pi, pi]` for a hinge joint.
 pub(super) fn compute_hinge_angle(qa: Quat, qb: Quat, axis_local: Vec3, perp_local: Vec3) -> f32 {
     let a_w = q_rotate(qa, axis_local);
@@ -492,6 +495,15 @@ pub(super) fn solve_legs_open(left: &mut BoneState, right: &mut BoneState, most:
     let open = crate::math::fast_acos(v_dot(l, r).clamp(-1.0, 1.0));
     if open > most {
         solve_angular_correction(left, right, v_scale(v_unit_or(v_cross(r, l), v_perp(l)), open - most));
+    }
+}
+
+/// Bends a knee to at least `least` (radians), between the thigh and the shin alike.
+pub(super) fn solve_knee_gives(thigh: &mut BoneState, shin: &mut BoneState, least: f32) {
+    let angle = compute_hinge_angle(thigh.rot, shin.rot, KNEE_AXIS, [0.0, -1.0, 0.0]);
+    if angle < least {
+        let across = q_rotate(thigh.rot, KNEE_AXIS);
+        solve_angular_correction(thigh, shin, v_scale(across, least - angle));
     }
 }
 

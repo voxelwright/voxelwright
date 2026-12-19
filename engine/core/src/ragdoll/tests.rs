@@ -195,11 +195,10 @@ use super::*;
         );
     }
 
-    /// Runs a bail-out until they are on their feet: (seconds until up, cells travelled, lowest pelvis, furthest x).
     /// The hips let a leg go out straight sideways, and people flew and lay in splits.
     #[test]
     fn nobody_is_thrown_into_a_split() {
-        let (mut open, mut out, mut back) = (0.0f32, 0.0f32, 0.0f32);
+        let (mut open, mut out, mut back, mut kick) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for ch in [STRIDE, PoseChannels::default()] {
             for way in 0..8 {
                 let (s, c) = (way as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
@@ -214,15 +213,22 @@ use super::*;
                     open = open.max(v_dot(l, rt).clamp(-1.0, 1.0).acos());
                     out = out.max((-l[0]).max(rt[0]).clamp(-1.0, 1.0).asin());
                     // (Ahead is -Z. A thigh that points up is bent forward as far as it goes.)
+                    for (d, shin) in [(l, BoneId::ShinL), (rt, BoneId::ShinR)] {
+                        if r.hinge_angle(shin).is_some_and(|knee| knee < 0.35) {
+                            kick = kick.max((-d[2]).atan2(-d[1]));
+                        }
+                    }
                     back = [l, rt].iter().filter(|d| d[1] < 0.0).fold(back, |m, d| m.max(d[2].atan2(-d[1])));
                 }
             }
         }
-        let [open, out, back] = [open, out, back].map(f32::to_degrees);
-        println!("legs at most {open:.0} degrees apart, a thigh {out:.0} out to its side and {back:.0} behind");
+        let [open, out, back, kick] = [open, out, back, kick].map(f32::to_degrees);
+        println!("legs at most {open:.0} degrees apart, a thigh {out:.0} out to its side and {back:.0} behind, a straight leg {kick:.0} ahead");
         assert!(open < 110.0 && out < 52.0 && back < 38.0, "legs {open:.0} degrees apart, a thigh {out:.0} out and {back:.0} behind");
+        assert!(kick < 105.0, "a straight leg kicks {kick:.0} degrees up in front of them");
     }
 
+    /// Runs a bail-out until they are on their feet: (seconds until up, cells travelled, lowest pelvis, furthest x).
     fn bail(vel: Vec3, yaw: f32, most: f32, solid: impl Fn([i32; 3]) -> bool) -> (Option<f32>, f32, f32, f32) {
         let mut r = Ragdoll::bailing([0.0, 3.0, 0.0], yaw, vel);
         let (mut t, mut low, mut far) = (0.0, f32::INFINITY, f32::NEG_INFINITY);
@@ -297,8 +303,8 @@ use super::*;
         println!("bail sweep: half are up after {:.2} s, 19 in 20 after {most:.2} s; the last ones {:?}", ups[ups.len() / 2].0, &ups[ups.len() - 6..]);
         println!("bail sweep: joints apart by {worst:.2} cells at the worst, up after {longest:.2} s at the latest");
         assert!(worst < 1.0, "a joint came {worst:.2} cells apart");
-        // (The last of 384 is one tumble that went on and on, at over 200 km/h: it says less than how long nearly everybody takes.)
-        assert!(most < 5.5 && longest < 6.5, "one in 20 is helpless for {most:.1} s, the last for {longest:.1} s");
+        // (The last of 384 is one tumble at over 200 km/h. How long nearly everybody takes says more.)
+        assert!(most < 5.5 && longest < 6.0, "one in 20 is helpless for {most:.1} s, the last for {longest:.1} s");
     }
 
     #[test]

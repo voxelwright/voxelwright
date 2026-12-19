@@ -2088,7 +2088,8 @@ export function createPedSystem(
         const stood = pedTable.cold[s].stood ??= { y, at: -1 }, past = seconds - stood.at
         if (!pr.lies && past >= 0 && past < 0.25 && Math.abs(y - stood.y) < 3) {
           const most = (STEPS_UP + Math.hypot(pedTable.vx[s], pedTable.vz[s]) / 2) * past
-          y = stood.y + Math.max(-most, Math.min(most, y - stood.y))
+          // (Never under ground that has just come up, as a tile does when it loads.)
+          y = graph.clampPedY(stood.y + Math.max(-most, Math.min(most, y - stood.y)), x, z, 10)
         }
         stood.y = y; stood.at = seconds
       }
