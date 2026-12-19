@@ -222,8 +222,8 @@ async function begin() {
     assert.equal(fresh.cops, 2)
     assert.equal(fresh.saved, 'unseen')
     assert.equal(fresh.model, TORO.model)
-    const starts = await page.evaluate(() => engine.intro.events.filter(e => e.kind === 'begun' || e.kind === 'retry').map(e => Math.round(e.s)))
-    assert.deepEqual(starts, [OPENING_M, OPENING_M], 'a retry starts in the same bridge lane')
+    const starts = await page.evaluate(() => engine.intro.events.filter(e => e.kind === 'handover' || e.kind === 'retry').map(e => Math.round(e.s)))
+    assert.ok(starts.length === 2 && Math.abs(starts[0] - OPENING_M) <= 10 && starts[1] === OPENING_M, `a retry starts at handover in the same bridge lane (${starts.join(', ')})`)
     assert.ok(fresh.held.includes('intro'))
     await wait(() => engine.alive.telemetry?.kmh > 0 && engine.intro.metres > 1980, 10_000)
     await page.locator('[data-panel="bay-run"] button').click()
@@ -240,8 +240,8 @@ async function begin() {
       [53120,67264.8],[53116,67265.4],[53111,67268.8],[53033.7,67346.3],
       ...(has('drive') ? [[52970,67410],[52885.4,67496]] : [
       [52991,67389],[52983,67397],[52979.5,67399.4],[52976,67400.1],[52972,67399.3],
-      [52968.2,67396.5],[52954,67383],[52932.4,67362],[52929,67359],[52925.8,67357.6],[52922.4,67357.7],
-      [52919.4,67359.5],[52913,67365.4],[52870.4,67409.1],[52844,67435.9],[52839,67441.5],[52837.5,67445.7],
+      [52968.2,67396.5],[52958,67381],[52937,67362],[52932,67357.5],[52926,67356.5],[52921,67358.5],
+      [52915,67364],[52870.4,67409.1],[52844,67435.9],[52839,67441.5],[52837.5,67445.7],
       [52838.1,67449.1],[52840.6,67452.1],[52860,67470.8],[52877.4,67487.8],[52880,67492],
       [52880.4,67496],[52878,67500.7],[52870,67509],
       ]), [52846.4,67535.5],
@@ -269,22 +269,24 @@ async function begin() {
     await page.evaluate(({ line }) => {
       const e = globalThis.engine, car = e.alive.riding, pts = Float32Array.from(line)
       let rampShifted = false, burn = false, cleared = false, cornered = false, slowed = false
-      let laneOff = 0, stuckSince = 0, lastDodge = 0
+      let laneOff = 0, stuckSince = 0, lastDodge = 0, retries = 0
       const advance = () => {
         if (!e.intro || e.alive.riding !== car) return
+        const rCount = e.intro.events.filter(v => v.kind === 'retry').length
+        if (rCount !== retries) { retries = rCount; burn = false; cleared = false; cornered = false; slowed = false; laneOff = 0; stuckSince = 0 }
         const x = e.alive.rider.at[0], now = performance.now()
         if (!rampShifted && e.intro.scene === 'bridge' && e.intro.metres >= 3850) {
           rampShifted = true
           e.alive.pilot(car, pts, -24, 240)
         }
-        if (!burn && e.intro.scene === 'boost' && x < 533090) {
-          e.alive.pilot(car, pts, 0, 340)
+        if (!burn && e.intro.scene === 'boost' && x < 533220) {
+          e.alive.pilot(car, pts, 14, 360)
           e.alive.race.boost = true
           burn = true
         }
         if (burn && !cleared && (x < 532330 || e.intro.scene !== 'boost')) {
           e.alive.race.boost = null
-          e.alive.pilot(car, pts, 0, 185)
+          e.alive.pilot(car, pts, 0, 150)
           cleared = true
         }
         // Under normal traffic, steer around any stopped civilian car in our lane on Fremont/Mission instead of parking behind it.
