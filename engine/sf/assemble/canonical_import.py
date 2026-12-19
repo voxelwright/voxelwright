@@ -539,19 +539,27 @@ def topology_stats(pos, idx):
     }
 
 
-def strip_inner_shell(pos, idx, *, max_crevice_island=80):
+def default_max_crevice_island(n_faces):
+    """Scale small-crevice preservation threshold proportionally with mesh face count."""
+    return max(80, int(round(120.0 * int(n_faces) / 1_000_000.0)))
+
+
+def strip_inner_shell(pos, idx, *, max_crevice_island=None):
     """Extract the exterior-visible single-layer outer shell from a double-walled or cabin-filled mesh.
 
     Casts outward-hemisphere rays (normal + 8 at 55 deg + 8 at 75 deg) from each triangle centroid
     using Open3D Embree raycasting. Triangles whose outward hemisphere escapes to infinity belong to
-    the outer skin; small enclosed crevice islands (<= max_crevice_island faces) surrounded by outer
-    skin are preserved so mirror stalks, handles, and arch corners stay intact, while large internal
+    the outer skin; small enclosed crevice islands (<= max_crevice_island faces, scaled proportionally
+    with mesh face count so dense shells keep narrow shadowed wiper-cowl crevices intact) surrounded by
+    outer skin are preserved so mirror stalks, handles, and arch corners stay intact, while large internal
     shells/cabins/baffles are dropped cleanly. Returns boolean face mask of kept triangles and stats.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
     t0 = time.monotonic()
+    if max_crevice_island is None:
+        max_crevice_island = default_max_crevice_island(len(idx))
     ext = np.ptp(pos, axis=0)
     L = float(ext.max())
     sc = o3d.t.geometry.RaycastingScene()
@@ -641,6 +649,7 @@ def strip_inner_shell(pos, idx, *, max_crevice_island=80):
         'triangles_in': int(len(idx)),
         'escaped_triangles': int(escaped.sum()),
         'crevice_restored': int((keep & ~escaped).sum()),
+        'max_crevice_island': int(max_crevice_island),
         'triangles_out': int(final_mask.sum()),
         'seconds': round(time.monotonic() - t0, 3),
     }
@@ -684,44 +693,150 @@ def subdivide_midpoint(pos, idx):
     return new_pos, new_idx
 
 
-def project_four_views(pos, nrm, idx, views_dir):
-    """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
+def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
+    """Project canonical 4-view orthographic UVs with silhouette registration and ray-cast occlusion rejection.
+
+    Reuses `cutlamps.register_view` (falling back to bounding-box coordinates when registration error exceeds
+    45 mm or on degenerate synthetic views) so projected base colour aligns with the assembler's mask cameras.
+    Casts orthographic visibility rays per view with Open3D so occluded cavities (wheel-well liners, underbody,
+    deep recesses) never receive outer-panel paint bleed and instead map to a neutral dark charcoal swatch.
+    """
+    from types import SimpleNamespace
+    import open3d as o3d
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import cutlamps as CL
+
     vdir = Path(views_dir)
     names = ('left', 'right', 'front', 'rear')
-    views = {}
-    for nm in names:
-        p = vdir / f'{nm}.png'
-        if not p.is_file():
-            raise FileNotFoundError(f'missing view {p} for bare-mesh projection')
-        views[nm] = load_view_foreground(p)
+    view_dirs = np.array([
+        [0.0, 0.0, -1.0],  # left
+        [0.0, 0.0,  1.0],  # right
+        [1.0, 0.0,  0.0],  # front
+        [-1.0, 0.0, 0.0],  # rear
+    ], dtype=np.float64)
 
     lo = pos.min(axis=0)
     hi = pos.max(axis=0)
     ext = np.maximum(hi - lo, 1e-9)
     q = (pos - lo) / ext - 0.5  # [-0.5, 0.5] in canonical (+X nose, +Y up, +Z right)
 
-    # Prefer side views except near ends; match canonical VIEWS in cutlamps.py:
-    # left:  t=(0,0,-1), r=(-1,0,0) -> normal dot (-Z), pos toward -Z
-    # right: t=(0,0,+1), r=(+1,0,0) -> normal dot (+Z), pos toward +Z
-    # front: t=(+1,0,0), r=(0,0,-1) -> normal dot (+X), pos toward +X
-    # rear:  t=(-1,0,0), r=(0,0,+1) -> normal dot (-X), pos toward -X
-    x, y, z = q[:, 0], q[:, 1], q[:, 2]
-    score = np.stack([-nrm[:, 2], nrm[:, 2], nrm[:, 0], -nrm[:, 0]], axis=1)
-    score += np.stack([-z, z, x, -x], axis=1) * 0.65
-    # Keep side panels (|x| < 0.34) on left/right, while allowing upward-facing hood/trunk
-    # surfaces (nrm.y > 0.35, not facing sideways) to project cleanly from front/rear.
-    side_lock = (np.abs(x) < 0.34) & ~((nrm[:, 1] > 0.35) & (np.abs(nrm[:, 2]) < 0.45) & ((x > 0.16) | (x < -0.22)))
-    score[:, 2:] -= side_lock[:, None] * 2.0
-    face_view = (score[idx[:, 0]] + score[idx[:, 1]] + score[idx[:, 2]]).argmax(axis=1)
+    # Nominal 4600 mm centered body frame matching cutlamps.py (X forward, Y up from 0, Z right).
+    scale_mm = 4600.0 / float(ext[0])
+    mid = 0.5 * (lo + hi)
+    P_mm = (pos - mid) * scale_mm
+    P_mm[:, 1] -= P_mm[:, 1].min()
+    sc_mm = o3d.t.geometry.RaycastingScene()
+    sc_mm.add_triangles(o3d.core.Tensor(P_mm.astype(np.float32)), o3d.core.Tensor(idx.astype(np.uint32)))
+    body_mm = SimpleNamespace(P=P_mm, scn=sc_mm)
+
+    views = {}
+    cams = {}
+    reg_mm_map = {}
+    for nm in names:
+        p = vdir / f'{nm}.png'
+        if not p.is_file():
+            raise FileNotFoundError(f'missing view {p} for bare-mesh projection')
+        views[nm] = load_view_foreground(p)
+        try:
+            mv = CL.load_rgb(str(p))
+            cam, reg_mm = CL.register_view(body_mm, nm, mv)
+            reg_mm_map[nm] = round(float(reg_mm), 2)
+            cams[nm] = cam if float(reg_mm) <= 45.0 else None
+        except Exception:
+            reg_mm_map[nm] = None
+            cams[nm] = None
+
+    # Exact ray-cast orthographic visibility per face in canonical mesh coordinates.
+    # Keep ray start offset well under 5 mm (~1.4 mm normal + ~0.9 mm along ray on a 4.6 m car)
+    # so thin liners behind outer panels cannot skip through the occluding panel.
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(o3d.core.Tensor(pos.astype(np.float32)), o3d.core.Tensor(idx.astype(np.uint32)))
+    v0, v1, v2 = pos[idx[:, 0]], pos[idx[:, 1]], pos[idx[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
+    fc = (v0 + v1 + v2) / 3.0
+    fc_q = (fc - lo) / ext - 0.5
+    eps_n = float(ext.max()) * 0.0003
+    eps_v = float(ext.max()) * 0.0002
+
+    n_faces = len(idx)
+    dots = fn @ view_dirs.T  # (F, 4)
+    vis = np.zeros((n_faces, 4), dtype=bool)
+    for vi in range(4):
+        cand = np.flatnonzero(dots[:, vi] > 0.05)
+        if not len(cand):
+            continue
+        orig = (fc[cand] + eps_n * fn[cand] + eps_v * view_dirs[vi]).astype(np.float32)
+        dirs = np.broadcast_to(view_dirs[vi].astype(np.float32), orig.shape).copy()
+        t_hit = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig, dirs], axis=1)))['t_hit'].numpy()
+        vis[cand, vi] = ~np.isfinite(t_hit)
+
+    # Prefer side views on near-horizontal hood tops (fn.y > 0.55, dots_front < 0.30) so open front intakes
+    # cannot bleed dark recess pixels across the top of a hood scoop.
+    vis_score = np.where(vis, dots, -10.0)
+    flat_hood_top = (fn[:, 1] > 0.55) & (fc_q[:, 0] > 0.08) & (dots[:, 2] < 0.30)
+    vis_score[:, 2] -= np.where(flat_hood_top, 0.40, 0.0)
+
+    any_vis = vis.any(axis=1)
+    face_view = np.full(n_faces, 4, dtype=np.int64)
+    face_view[any_vis] = vis_score[any_vis].argmax(axis=1)
+
+    # Distinguish truly enclosed cavities (wheel-well liners, underbody, enclosed upper/lower pockets ->
+    # panel 4 dark charcoal) from grazing/self-occluded exterior surfaces (flat roof/fender crest open
+    # to sky, or inner spoiler endplates open fore/aft along oblique exterior rays -> rescue onto their
+    # best facing exterior view). Every rescued face must prove actual exterior exposure.
+    rem = np.flatnonzero(face_view == 4)
+    if len(rem):
+        probe_dirs = np.array([
+            [0.0, 1.0, 0.0],
+            [0.85, 0.52, 0.0], [-0.85, 0.52, 0.0],
+            [0.0, 0.52, 0.85], [0.0, 0.52, -0.85],
+            [0.94, 0.0, 0.34], [0.94, 0.0, -0.34],
+            [-0.94, 0.0, 0.34], [-0.94, 0.0, -0.34],
+        ], dtype=np.float64)
+        probe_dirs /= np.linalg.norm(probe_dirs, axis=1, keepdims=True)
+        sky_open = np.zeros(len(rem), dtype=bool)
+        oblique_open = np.zeros(len(rem), dtype=bool)
+        for pi, pd in enumerate(probe_dirs):
+            sel = np.flatnonzero(fn[rem, 1] > -0.15) if pi == 0 else np.flatnonzero((fn[rem] @ pd) > 0.05)
+            if not len(sel):
+                continue
+            ri = rem[sel]
+            orig = (fc[ri] + eps_n * fn[ri] + eps_v * pd).astype(np.float32)
+            dirs = np.broadcast_to(pd.astype(np.float32), orig.shape).copy()
+            t_hit = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig, dirs], axis=1)))['t_hit'].numpy()
+            hit_free = ~np.isfinite(t_hit)
+            if pi == 0:
+                sky_open[sel] = hit_free
+            else:
+                oblique_open[sel] |= hit_free
+        ext_rescue = (sky_open & (fn[rem, 1] > -0.15)) | ((fc_q[rem, 1] > 0.12) & (fn[rem, 1] > -0.35) & oblique_open)
+        r_idx = rem[ext_rescue]
+        if len(r_idx):
+            side_choice = np.where(fc_q[r_idx, 2] <= 0, 0, 1)
+            end_dom = np.abs(fn[r_idx, 0]) > np.maximum(np.abs(fn[r_idx, 2]), 0.45)
+            end_choice = np.where(fn[r_idx, 0] >= 0, 2, 3)
+            face_view[r_idx] = np.where(end_dom & ~flat_hood_top[r_idx], end_choice, side_choice)
+
+    if report_out is not None:
+        report_out['view_reg_mm'] = reg_mm_map
+        report_out['view_faces'] = {nm: int((face_view == i).sum()) for i, nm in enumerate(names)}
+        report_out['occluded_dark_faces'] = int((face_view == 4).sum())
 
     split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
     src_v = split % len(pos)
     panel = split // len(pos)
     qc = q[src_v]
+    P_mm_s = P_mm[src_v]
     nc = nrm[src_v]
 
-    tile_w, tile_h = 1024, 512
-    atlas = Image.new('RGB', (tile_w * 2, tile_h * 2), (128, 128, 128))
+    # Power-of-two 2048x1024 atlas: four 1024x504 view tiles plus a 16 px solid dark charcoal strip
+    # at y=1008..1024 for genuinely occluded interior/wheel-well/underbody faces.
+    tile_w, tile_h = 1024, 504
+    atlas = Image.new('RGB', (2048, 1024), (28, 30, 34))
     uv = np.empty((len(split), 2), dtype=np.float64)
 
     for i, nm in enumerate(names):
@@ -740,7 +855,6 @@ def project_four_views(pos, nrm, idx, views_dir):
             rgb[:, -m_px:].reshape(-1, 3),
         ], axis=0)
         bg = np.median(border, axis=0)
-        # Check whether the original file had meaningful alpha; if so, erosion alone is exact.
         with Image.open(vdir / f'{nm}.png') as raw_im:
             raw_arr = np.asarray(raw_im)
             has_alpha = raw_arr.ndim == 3 and raw_arr.shape[2] == 4 and int(raw_arr[:, :, 3].min()) < 250
@@ -758,48 +872,54 @@ def project_four_views(pos, nrm, idx, views_dir):
         top_row = np.where(has_fg, np.argmax(fg, axis=0), y0).astype(np.float64)
         filled = Image.fromarray(rgb[iy, ix, :3])
         im_w, im_h = filled.size
+        sx, sy = tile_w / im_w, tile_h / im_h
         if (im_w, im_h) != (tile_w, tile_h):
-            sx, sy = tile_w / im_w, tile_h / im_h
-            filled = filled.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
-            bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
-        else:
-            sx, sy = 1.0, 1.0
-            bx0, by0, bx1, by1 = float(x0), float(y0), float(x1), float(y1)
+            filled = filled.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+        bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
         ox, oy = (i % 2) * tile_w, (i // 2) * tile_h
         atlas.paste(filled, (ox, oy))
 
         sel = panel == i
         if not np.any(sel):
             continue
-        # Canonical horizontal coord u_norm in [0, 1] left->right in each view:
-        if nm == 'left':
-            u_norm = 0.5 - qc[sel, 0]     # +X nose at image-left, -X tail at image-right
-        elif nm == 'right':
-            u_norm = 0.5 + qc[sel, 0]     # -X tail at image-left, +X nose at image-right
-        elif nm == 'front':
-            u_norm = 0.5 - qc[sel, 2]     # +Z right at image-left, -Z left at image-right
-        else:  # rear
-            u_norm = 0.5 + qc[sel, 2]     # -Z left at image-left, +Z right at image-right
-        v_norm = 0.5 - qc[sel, 1]         # +Y top at image-top (v=0), -Y bottom at image-bottom (v=1)
-
-        bw = max(bx1 - bx0 - 1.0, 1.0)
-        bh = max(by1 - by0 - 1.0, 1.0)
-        u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
-        v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
+        cam = cams[nm]
+        if cam is not None:
+            u_orig, v_orig = cam.proj(P_mm_s[sel])
+            u_px = u_orig * sx
+            v_px = v_orig * sy
+        else:
+            if nm == 'left':
+                u_norm = 0.5 - qc[sel, 0]
+            elif nm == 'right':
+                u_norm = 0.5 + qc[sel, 0]
+            elif nm == 'front':
+                u_norm = 0.5 - qc[sel, 2]
+            else:  # rear
+                u_norm = 0.5 + qc[sel, 2]
+            v_norm = 0.5 - qc[sel, 1]
+            bw = max(bx1 - bx0 - 1.0, 1.0)
+            bh = max(by1 - by0 - 1.0, 1.0)
+            u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
+            v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
 
         # Upward-facing roof/top surfaces on side views sit at a grazing silhouette edge
         # where the topmost 1–3 px are studio ceiling glint or backdrop anti-aliasing.
-        # Pull grazing upward samples slightly inward (~1.8% of car height) to the real roof paint band.
         if nm in ('left', 'right'):
             grazing_up = nc[sel, 1] > 0.65
             if np.any(grazing_up):
                 col_orig = np.clip(np.round(u_px[grazing_up] / sx).astype(int), 0, im_w - 1)
+                bh = max(by1 - by0 - 1.0, 1.0)
                 inset_px = max(4.0, 0.018 * bh)
                 min_v_px = top_row[col_orig] * sy + inset_px
                 v_px[grazing_up] = np.maximum(v_px[grazing_up], min_v_px)
 
-        uv[sel, 0] = (ox + u_px) / (tile_w * 2)
-        uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / (tile_h * 2)
+        uv[sel, 0] = (ox + np.clip(u_px, 0.5, tile_w - 0.5)) / 2048.0
+        uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / 1024.0
+
+    occ = panel == 4
+    if np.any(occ):
+        uv[occ, 0] = 0.5
+        uv[occ, 1] = 1016.0 / 1024.0
 
     png_buf = io.BytesIO()
     atlas.save(png_buf, format='PNG')
@@ -1026,11 +1146,13 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         recomputed_normals = True
 
     # Ensure valid UVs and embedded PNG base colour.
+    projection_info = None
     has_valid_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv)))
     if has_valid_uv and base_png is not None:
         texture_source = 'preserved_reencoded_png' if geom['tex_reencoded'] else 'preserved_png'
     elif views_dir is not None and all((Path(views_dir) / f'{v}.png').is_file() for v in ('left', 'right', 'front', 'rear')):
-        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir)
+        projection_info = {}
+        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir, report_out=projection_info)
         mr_png = None
         texture_source = 'projected_4view_png'
     else:
@@ -1075,6 +1197,7 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         'subdivided': subdiv_stats,
         'recomputed_normals': recomputed_normals,
         'texture_source': texture_source,
+        **({'projection': projection_info} if projection_info else {}),
         'bounds_extents': [round(float(x), 6) for x in ext],
         'signed_volume': round(vol, 6),
         'outer_probe': probe,
@@ -1349,6 +1472,115 @@ def selftest():
             f'textured input without --views must not drop UVs: {rep_sub_tex}'
         )
         print(f'  ok   canonical_import subdivide-midpoint: {len(f_can)} -> {rep_sub["triangles"]} tris, topology 0/0 & textured-input guard preserved')
+
+        # 8. Occlusion rejection in project_four_views:
+        #    (a) deeply enclosed lower liner, (b) close-spaced thin occluder (5 mm behind outer wall on a 4.6 m car),
+        #    and (c) enclosed upper cavity (>62% body height) must ALL map to dark charcoal rather than outer blue paint.
+        # Use a clean closed rectangular hull around the inner liners so outer wall Z is exact everywhere.
+        bx0, bx1 = -0.5, 0.5
+        by0, by1 = 0.0, 0.30
+        bz0, bz1 = -0.20, 0.20
+        v_hull = np.array([
+            [bx0, by0, bz0], [bx1, by0, bz0], [bx1, by1, bz0], [bx0, by1, bz0],
+            [bx0, by0, bz1], [bx1, by0, bz1], [bx1, by1, bz1], [bx0, by1, bz1],
+        ], dtype=np.float64)
+        f_hull = np.array([
+            [0, 2, 1], [0, 3, 2],  # -Z
+            [4, 5, 6], [4, 6, 7],  # +Z
+            [0, 1, 5], [0, 5, 4],  # -Y
+            [3, 7, 6], [3, 6, 2],  # +Y
+            [0, 4, 7], [0, 7, 3],  # -X
+            [1, 2, 6], [1, 6, 5],  # +X
+        ], dtype=np.int64)
+        z_thin_box = bz1 - (5.0 / 4600.0) * (bx1 - bx0)  # 5 mm behind +Z outer wall on 4.6 m car
+        v_occ = np.vstack([
+            v_hull,
+            # (a) Deep lower liner facing +Z
+            np.array([[-0.10, 0.03, 0.10], [0.10, 0.03, 0.10], [0.10, 0.10, 0.10], [-0.10, 0.10, 0.10]], dtype=np.float64),
+            # (b) Thin-gap liner 5 mm behind +Z wall, facing +Z
+            np.array([[-0.10, 0.05, z_thin_box], [0.10, 0.05, z_thin_box], [0.10, 0.12, z_thin_box], [-0.10, 0.12, z_thin_box]], dtype=np.float64),
+            # (c) Enclosed upper cavity wall above 62% height (y=0.21..0.27 -> 70%..90%), facing +Z
+            np.array([[-0.10, 0.21, 0.10], [0.10, 0.21, 0.10], [0.10, 0.27, 0.10], [-0.10, 0.27, 0.10]], dtype=np.float64),
+        ])
+        b0, b1, b2 = len(v_hull), len(v_hull) + 4, len(v_hull) + 8
+        f_occ = np.vstack([
+            f_hull,
+            np.array([[b0, b0 + 1, b0 + 2], [b0, b0 + 2, b0 + 3]], dtype=np.int64),
+            np.array([[b1, b1 + 1, b1 + 2], [b1, b1 + 2, b1 + 3]], dtype=np.int64),
+            np.array([[b2, b2 + 1, b2 + 2], [b2, b2 + 2, b2 + 3]], dtype=np.int64),
+        ])
+        n_occ = compute_vertex_normals(v_occ, f_occ)
+        proj_rep = {}
+        p_o, n_o, uv_o, idx_o, png_o = project_four_views(v_occ, n_occ, f_occ, vdir_halo, report_out=proj_rep)
+        img_o = np.asarray(Image.open(io.BytesIO(png_o)).convert('RGB'))
+        for label, sl in (('deep-lower', slice(-6, -4)), ('thin-5mm', slice(-4, -2)), ('enclosed-upper', slice(-2, None))):
+            lv = np.unique(idx_o[sl].ravel())
+            lx = np.clip((uv_o[lv, 0] * img_o.shape[1]).astype(int), 0, img_o.shape[1] - 1)
+            ly = np.clip((uv_o[lv, 1] * img_o.shape[0]).astype(int), 0, img_o.shape[0] - 1)
+            lrgb = np.median(img_o[ly, lx], axis=0)
+            assert float(lrgb.max()) < 50.0, f'{label} liner bled outer paint instead of dark charcoal: rgb={lrgb.tolist()}, rep={proj_rep}'
+        assert proj_rep['occluded_dark_faces'] >= 6, f'expected >=6 dark faces, got {proj_rep}'
+        # Also verify silhouette registration succeeded on the matching rectangular views.
+        assert all(v is not None and v <= 45.0 for v in proj_rep['view_reg_mm'].values()), (
+            f'expected silhouette registration success (<=45 mm), got {proj_rep["view_reg_mm"]}'
+        )
+        print(f'  ok   canonical_import occlusion-reject: deep-lower + 5mm-thin + enclosed-upper dark, reg_mm={proj_rep["view_reg_mm"]}')
+
+        # 9. Registration fallback: a view with an empty/degenerate foreground must fall back cleanly to bbox
+        #    projection without crashing and produce valid finite UVs in [0, 1].
+        vdir_fb = td / 'views_fallback'
+        vdir_fb.mkdir()
+        for nm in ('left', 'right', 'front', 'rear'):
+            im_f = np.full((256, 512, 3), 128, dtype=np.uint8)
+            if nm == 'left':
+                # Tiny 6x6 corner speck cannot register against the full car silhouette -> triggers fallback
+                im_f[10:16, 10:16] = (40, 95, 195)
+            else:
+                im_f[60:200, 60:452] = (40, 95, 195)
+            Image.fromarray(im_f).save(vdir_fb / f'{nm}.png')
+        fb_rep = {}
+        _, _, uv_fb, _, _ = project_four_views(v_hull, compute_vertex_normals(v_hull, f_hull), f_hull, vdir_fb, report_out=fb_rep)
+        assert np.isfinite(uv_fb).all() and float(uv_fb.min()) >= 0.0 and float(uv_fb.max()) <= 1.0
+        assert fb_rep['view_reg_mm']['left'] is None or fb_rep['view_reg_mm']['left'] > 45.0, (
+            f'degenerate left view should fail registration and fall back: {fb_rep["view_reg_mm"]}'
+        )
+        print(f'  ok   canonical_import registration-fallback: left reg_mm={fb_rep["view_reg_mm"]["left"]} fell back cleanly')
+
+        # 10. Scaled crevice preservation threshold in strip_inner_shell: an unseen interior pocket connected to the
+        #     outer skin is preserved when its face count <= max_crevice_island and stripped when strictly above.
+        # Build a 2x2 grid pocket of 8 unseen faces inside the box attached along an outer edge.
+        v_p = list(v_hull)
+        f_p = list(f_hull)
+        # Replace one outer triangle [4, 5, 6] with an inward-protruding closed pocket of 6 faces whose outward normals
+        # face inward into the enclosed box (unseen by exterior rays) and share edges with the outer skin.
+        base_p = len(v_p)
+        # Two enclosed interior triangles sharing edge (4, 5) with the outer box and facing inward (-Y / -Z)
+        # Create a small 4-face enclosed baffle touching edge (4,5) inside the hull.
+        v_p.extend([
+            [0.0, 0.05, 0.0],
+            [0.0, 0.15, 0.0],
+            [-0.2, 0.10, 0.0],
+            [0.2, 0.10, 0.0],
+        ])
+        # Four inward-facing enclosed tris forming one edge-connected 4-face unseen island touching outer edge (4, 5).
+        f_p.extend([
+            [4, base_p, 5],
+            [5, base_p, base_p + 1],
+            [base_p, base_p + 2, base_p + 1],
+            [base_p + 2, base_p + 3, base_p + 1],
+        ])
+        v_p_arr = np.array(v_p, dtype=np.float64)
+        f_p_arr = np.array(f_p, dtype=np.int64)
+        assert default_max_crevice_island(100_000) == 80
+        assert default_max_crevice_island(1_000_000) == 120
+        assert default_max_crevice_island(4_000_000) == 480
+        keep_hi, st_hi = strip_inner_shell(v_p_arr, f_p_arr, max_crevice_island=4)
+        keep_lo, st_lo = strip_inner_shell(v_p_arr, f_p_arr, max_crevice_island=3)
+        assert st_hi['max_crevice_island'] == 4 and st_lo['max_crevice_island'] == 3
+        assert st_hi['crevice_restored'] == 4 and st_lo['crevice_restored'] == 0, (
+            f'crevice threshold must keep 4-face island at max=4 and strip at max=3: hi={st_hi}, lo={st_lo}'
+        )
+        print(f'  ok   canonical_import crevice-threshold: max=4 kept {int(keep_hi.sum())}/{len(f_p_arr)}, max=3 kept {int(keep_lo.sum())}/{len(f_p_arr)}')
 
 
 def main(argv=None):

@@ -261,6 +261,115 @@ def entry_fault(J, C, CT, uv=None):
 
 
 OPEN_DEG = (12, 24, 36, 48, 62)      # the game opens a front door to 62 degrees (page/car-entry.ts DOOR_OPEN_MAX_RAD)
+DOOR_UNDERBODY_MAX_CM2 = 25.0
+
+
+def _clip_poly(pts, vals):
+    """Clip a 3D convex polygon `pts` (N, 3) to the half-space `vals >= 0` (Sutherland-Hodgman)."""
+    if len(pts) < 3:
+        return pts[:0]
+    out = []
+    n = len(pts)
+    for i in range(n):
+        j = (i + 1) % n
+        a, b = pts[i], pts[j]
+        da, db = vals[i], vals[j]
+        if da >= 0.0:
+            out.append(a)
+        if (da >= 0.0) != (db >= 0.0):
+            t = da / (da - db)
+            out.append(a + t * (b - a))
+    return np.asarray(out, dtype=np.float64) if len(out) >= 3 else pts[:0]
+
+
+def _poly_area_cm2(pts):
+    if len(pts) < 3:
+        return 0.0
+    e1 = pts[1:-1] - pts[0]
+    e2 = pts[2:] - pts[0]
+    return float(np.linalg.norm(np.cross(e1, e2), axis=1).sum()) * 0.5 / 100.0
+
+
+def door_underbody_cm2(P, tri, entry):
+    """Exact clipped area (cm²) of inboard downward-facing underbody triangles inside each front door's cut aperture.
+
+    Matches the packer's `doorPlanes` aperture (engine/sf/husk-bindings.mjs): `side * z >= 0.60 * halfWidth` and the
+    interpolated `[rear(y), front(y)]` outline bands (or plain rectangle), clipped per triangle before summing area so
+    large straddling floor triangles cannot evade detection by centroid position. Returns unrounded floats."""
+    if not entry:
+        return {'left': 0.0, 'right': 0.0}
+    v = P[tri]
+    fn = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    ny = fn[:, 1] / np.maximum(np.linalg.norm(fn, axis=1), 1e-9)
+    hw = float(entry['halfWidth'])
+    prof = entry.get('profile')
+    lo_y = float(prof[0][0]) if prof else float(entry['bottom'])
+    hi_y = min(float(entry['belt']) - 40.0, max(float(entry['bottom']) + 40.0, 0.5 * float(entry['belt'])))
+    if hi_y <= lo_y:
+        return {'left': 0.0, 'right': 0.0}
+    if prof:
+        rows = np.asarray(prof, dtype=np.float64)
+        bands = []
+        for i in range(len(rows) - 1):
+            b_lo, a0, b0 = rows[i]
+            b_hi, a1, b1 = rows[i + 1]
+            c_lo, c_hi = max(b_lo, lo_y), min(b_hi, hi_y)
+            if c_hi > c_lo:
+                bands.append((b_lo, b_hi, c_lo, c_hi, a0, b0, a1, b1))
+        x_min, x_max = float(rows[:, 1].min()), float(rows[:, 2].max())
+    else:
+        r0, f0 = float(entry['rear']), float(entry['front'])
+        bands = [(lo_y, hi_y, lo_y, hi_y, r0, f0, r0, f0)]
+        x_min, x_max = r0, f0
+    if not bands:
+        return {'left': 0.0, 'right': 0.0}
+    # Coarse bbox pre-filter before exact polygon clipping.
+    vmin = v.min(axis=1); vmax = v.max(axis=1)
+    cand = np.flatnonzero(
+        (ny < -0.6)
+        & (vmax[:, 1] >= lo_y) & (vmin[:, 1] <= hi_y)
+        & (vmax[:, 0] >= x_min) & (vmin[:, 0] <= x_max)
+    )
+    out = {'left': 0.0, 'right': 0.0}
+    if not len(cand):
+        return out
+    z_in, z_out = 0.60 * hw, 0.90 * hw
+    for name, side in (('left', -1.0), ('right', 1.0)):
+        total = 0.0
+        for ti in cand:
+            tri_pts = v[ti]
+            sz = tri_pts[:, 2] * side
+            if sz.max() < z_in or sz.min() > z_out:
+                continue
+            p = _clip_poly(tri_pts, sz - z_in)
+            if len(p) < 3:
+                continue
+            p = _clip_poly(p, z_out - p[:, 2] * side)
+            if len(p) < 3:
+                continue
+            for bi, (b_lo, b_hi, c_lo, c_hi, a0, b0, a1, b1) in enumerate(bands):
+                if p[:, 1].max() < c_lo or p[:, 1].min() > c_hi:
+                    continue
+                if bi < len(bands) - 1 and p[:, 1].min() >= c_hi:
+                    continue
+                q = _clip_poly(p, p[:, 1] - c_lo)
+                if len(q) < 3:
+                    continue
+                q = _clip_poly(q, c_hi - q[:, 1])
+                if len(q) < 3:
+                    continue
+                dh = b_hi - b_lo
+                if dh > 0.0:
+                    rear_val = q[:, 0] - (a0 + (a1 - a0) * (q[:, 1] - b_lo) / dh)
+                    q = _clip_poly(q, rear_val)
+                    if len(q) < 3:
+                        continue
+                    front_val = (b0 + (b1 - b0) * (q[:, 1] - b_lo) / dh) - q[:, 0]
+                    q = _clip_poly(q, front_val)
+                    if len(q) >= 3:
+                        total += _poly_area_cm2(q)
+        out[name] = total
+    return out
 
 
 def door_hinge(P, tri, entry, side):
@@ -317,6 +426,12 @@ def main():
         attrs = J['meshes'][cabin['mesh']]['primitives'][0]['attributes']
         trim_uv = I.accessor(J, B, attrs['TEXCOORD_0'])
     fault = entry_fault(J, CP, CT, trim_uv)
+    entry_meta = cabin['extras'].get('entry') if cabin else None
+    door_underbody = door_underbody_cm2(P, tri, entry_meta) if entry_meta else None
+    if fault is None and door_underbody:
+        bad_sides = [f'{side} ({a:.1f} cm²)' for side, a in door_underbody.items() if a > DOOR_UNDERBODY_MAX_CM2]
+        if bad_sides:
+            fault = f'opened door captures underbody floor (over {DOOR_UNDERBODY_MAX_CM2:.0f} cm²): ' + ', '.join(bad_sides)
     swing = measure_swing(P, tri, CP, CT, cabin['extras']['entry']) if fault is None else None
     stuck = [] if swing is None else [f'{side} at {deg} degrees ({n} triangles)' for side, row in swing.items() for deg, n in row.items() if n]
     if stuck: fault = 'door trim passes through a fixed part as it opens: ' + ', '.join(stuck)
@@ -328,7 +443,7 @@ def main():
            f'{share:.0%} of visible pane glass area shows cabin (floor {FLOOR:.0%}), worst view {worst:.0%} (floor {WORST:.0%}), upper {upper_share:.0%}')
     res = {'PASS': ok, 'entry': fault is None, 'why': why, 'share': round(share, 3), 'worst_view': round(worst, 3), 'upper_share': round(upper_share, 3),
            'floor': FLOOR, 'worst_floor': WORST, 'upper_floor': UPPER_FLOOR,
-           'swing': swing, 'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
+           'swing': swing, 'door_underbody_cm2': None if door_underbody is None else {k: round(v, 1) for k, v in door_underbody.items()}, 'poke_tris': poke_tris, 'max_poke_mm': max_poke_mm,
            'belt_y_mm': round(belt, 1), 'cabin_triangles': 0 if CT is None else int(len(CT)), 'glass_triangles': int(panes.sum()), 'views': views}
     json.dump(res, open(outp, 'w'), indent=1)
     print('interiorgate', 'PASS' if ok else 'FAIL', why)

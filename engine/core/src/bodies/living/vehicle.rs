@@ -115,15 +115,27 @@ pub(crate) const WHEELS_WORDS: usize = 2 + 4 * WHEEL_WORDS;
 
 /// How fast the road climbs (cells/s) under a wheel that comes down on it at `at` going `v`, by the ground 24 cells on.
 /// How hard a wheel lands is how fast it and the road meet: a car that comes down a hill as steep as it falls lands
-/// softly, and the fall alone called it hard (#2017). One look for each wheel that lands.
-fn road_climb(ground: &mut Ground, o: Origin, at: V, v: V) -> f32 {
+/// softly, and the fall alone called it hard (#2017). Three looks for each wheel that lands: a road climbs in each third
+/// of the way, and what climbs all in one is a wall, a barrier or an edge and says nothing of the road. Read as a hill, a
+/// wall in front made a hard landing of a soft one.
+pub(crate) fn road_climb(ground: &mut Ground, o: Origin, at: V, v: V) -> f32 {
     const AHEAD: f32 = 24.0;
+    const HIGH: f32 = 16.0;
+    // (A cell for where the steps of a hill fall, and one for a kerb.)
+    const STEPS: f32 = 2.0;
     let speed = v[0].hypot(v[2]);
     if speed < 20.0 {
         return 0.0;
     }
-    let from = add(at, [v[0] / speed * AHEAD, AHEAD * 0.5, v[2] / speed * AHEAD]);
-    super::surface::ray(ground, o, from, [0.0, -1.0, 0.0], AHEAD).map_or(0.0, |far| (AHEAD * 0.5 - far) / AHEAD * speed)
+    let (mut up, mut most) = (0.0f32, 0.0f32);
+    for third in 1..=3 {
+        let on = AHEAD * third as f32 / 3.0;
+        let from = add(at, [v[0] / speed * on, HIGH, v[2] / speed * on]);
+        let Some(far) = super::surface::ray(ground, o, from, [0.0, -1.0, 0.0], 2.0 * HIGH) else { return 0.0 };
+        most = most.max((HIGH - far - up).abs());
+        up = HIGH - far;
+    }
+    if most > up.abs() / 3.0 + STEPS { 0.0 } else { up / AHEAD * speed }
 }
 
 /// `v` in steps of `1 / per`, held to a byte.

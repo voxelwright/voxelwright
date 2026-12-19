@@ -57,17 +57,68 @@ def edge(light, x, seam):
     return (xs.mean(0), good, float(good.mean())) if good.sum() >= 8 else (None, good, float(good.mean()))
 
 
-def sill(light, y, x, rear, front):
+def sill(light, y, x, rear, front, min_y=0.0):
     """The height of the shut line along the sill, or None: it has to run across most of the door on both sides."""
     a, b = np.searchsorted(x, rear + .15 * (front - rear)), np.searchsorted(x, rear + .8 * (front - rear))
     d = dips(light, 1)[:, :, a:b]; k = 2
     # The line may climb a little along the door, so a column counts within 8 mm of the row.
     wide = np.stack([d[:, max(0, i - k):i + k + 1].max(1) for i in range(d.shape[1])], 1)
-    share = (wide >= DIP).mean(2).min(0); on = np.flatnonzero(share >= .6)
-    if not len(on): return None, float(share.max())
+    share = (wide >= DIP).mean(2).min(0)
+    valid = y >= min_y
+    on = np.flatnonzero(valid & (share >= .6))
+    if not len(on): return None, float(share[valid].max()) if valid.any() else 0.0
     # The door's foot is the highest such line. The ones under it are the sill's own edges.
     run = on[on > on[-1] - 6]; i = int(run[share[run].argmax()])
     return float(y[i]), float(share[i])
+
+
+def underbody_ceiling(P, tri, rear, front, half_w, belt_y):
+    """Height (mm) above any inboard downward-facing underbody floor inside the door span, or 0.0."""
+    v = P[tri]
+    mid = v.mean(1)
+    fn = np.cross(v[:, 1] - v[:, 0], v[:, 2] - v[:, 0])
+    area = np.linalg.norm(fn, axis=1) * 0.5
+    ny = fn[:, 1] / np.maximum(np.linalg.norm(fn, axis=1), 1e-9)
+    inb = (
+        (ny < -0.6)
+        & (mid[:, 0] >= rear) & (mid[:, 0] <= front)
+        & (np.abs(mid[:, 2]) >= 0.60 * half_w) & (np.abs(mid[:, 2]) < 0.90 * half_w)
+        & (mid[:, 1] < 0.5 * belt_y)
+    )
+    if float(area[inb].sum()) < 2500.0:
+        return 0.0
+    ys = mid[inb, 1]; ws = area[inb]
+    order = np.argsort(ys); c = np.cumsum(ws[order])
+    return float(ys[order[min(np.searchsorted(c, 0.95 * c[-1]), len(order) - 1)]]) + 10.0
+
+
+def skirt_ceiling(scene, P, tri, rear, front, body_floor):
+    """Top height (mm) of a protruding lower rocker skirt that steps inward across an upward shelf, or 0.0."""
+    import open3d as o3d
+    ys = np.arange(0.0, max(body_floor + 80.0, 140.0), 8.0)
+    if len(ys) < 6:
+        return 0.0
+    xs = np.linspace(rear + 0.15 * (front - rear), rear + 0.80 * (front - rear), 16)
+    X, Y = np.meshgrid(xs, ys)
+    fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-9)
+    top = 0.0
+    for side in (-1, 1):
+        hit = scene.cast_rays(o3d.core.Tensor(np.stack([X, Y, X * 0 + side * 1800, X * 0, X * 0, X * 0 - side], -1).astype(np.float32)))
+        ids = hit['primitive_ids'].numpy(); t = hit['t_hit'].numpy()
+        valid = (ids < len(tri)) & np.isfinite(t)
+        z = np.where(valid, 1800.0 - t, np.nan)
+        ny = np.where(valid, fn[np.minimum(ids, len(tri) - 1), 1], np.nan)
+        z_med = np.array([np.nanmedian(r) if np.isfinite(r).any() else np.nan for r in z])
+        ny_med = np.array([np.nanmedian(r) if np.isfinite(r).any() else np.nan for r in ny])
+        for i in range(len(ys) - 2):
+            if not (np.isfinite(ny_med[i]) and ny_med[i] > 0.35 and np.isfinite(z_med[i])):
+                continue
+            below = z_med[:i + 1]; below = below[np.isfinite(below)]
+            above = z_med[i + 1:min(len(ys), i + 9)]; above = above[np.isfinite(above)]
+            if len(below) and len(above) and float(below.max()) >= float(above.min()) + 12.0:
+                top = max(top, float(ys[i]))
+    return top
 
 
 def mirror_front(scene, heights, xs, belt, rear, front):
@@ -97,7 +148,7 @@ def simplify(rows, tol):
         keep.append(i)
 
 
-def read(scene, P, tri, uv, colour, panes, m, rear, front, floor):
+def read(scene, P, tri, uv, colour, panes, m, rear, front, floor, body_floor=None):
     """(profile rows [height, rear, front] rising, report). Profile None, with the reason, when the paint does not say."""
     import open3d as o3d
     belt, top = m['belt_y'], m['side_top_y']; x = np.arange(rear - 400, front + 400, STEP)
@@ -112,12 +163,21 @@ def read(scene, P, tri, uv, colour, panes, m, rear, front, floor):
         h = low[body]; smooth = np.interp(h, h[good], line[good])
         k = 5; pad = np.pad(smooth, k, mode='edge'); ends.append(np.array([np.median(pad[i:i + 2 * k + 1]) for i in range(len(h))]))
     h = low[body]
-    foot, share = sill(light[:, low < floor + 110], low[low < floor + 110], x, rear, front); rep['sill_seen'] = round(share, 2)
+    floor_min = float(body_floor) if body_floor is not None else 0.0
+    min_sill = max(
+        floor_min,
+        underbody_ceiling(P, tri, rear, front, m['half_w_belt'], belt),
+        skirt_ceiling(scene, P, tri, rear, front, floor_min),
+    )
+    rep['sill_floor_mm'] = round(min_sill, 1)
+    foot, share = sill(light[:, low < floor + 110], low[low < floor + 110], x, rear, front, min_y=min_sill); rep['sill_seen'] = round(share, 2)
     rows = [[float(v), float(a), float(b)] for v, a, b in zip(h, *ends)]
-    bottom = foot if foot is not None else floor + 73
-    if foot is not None:
+    bottom = foot if foot is not None else max(floor + 73, min_sill)
+    if bottom < h[0]:
         a, b = np.polyfit(h[:30], ends[0][:30], 1), np.polyfit(h[:30], ends[1][:30], 1)
         rows.insert(0, [bottom, float(np.polyval(a, bottom)), float(np.polyval(b, bottom))])
+    elif bottom > h[0]:
+        rows = [[bottom, float(np.interp(bottom, h, ends[0])), float(np.interp(bottom, h, ends[1]))]] + [r for r in rows if r[0] > bottom + 1e-6]
     rows = [r for r in rows if r[0] >= bottom]
     # Over the belt: the frame round the front window. Where the next window is known the line runs up mid pillar.
     # The windscreen shows past the pillar from the side, so only glass that faces across the car counts.
