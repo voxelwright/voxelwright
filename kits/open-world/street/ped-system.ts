@@ -14,6 +14,7 @@ import {
   carThreatFlinch,
   evaluateCarThreat,
   evaluateRollingCarYield,
+  goesItsOwnWay,
   ROLL_YIELD_MAX_SPEED,
   rollingCarOf,
   vehicleBoxCenter,
@@ -237,7 +238,7 @@ export function createPedSystem(
   /** Cars that knock people down at the speed they go, so that nobody steps out of their way as out of a standing car's. */
   const pedCarsFast: PedCarBox[] = []
   /** How the player's car and the one they left go over the ground, sideways too. */
-  const carGoes = new WeakMap<object, NonNullable<Car['going']>>()
+  const carGoes = new WeakMap<object, NonNullable<Car['going']> & { own?: boolean }>()
   const shown: Person[] = []
   const held = new Map<number, { x: number; z: number; at: number }>()
   const watching = new Map<number, RouteHold>()
@@ -319,13 +320,13 @@ export function createPedSystem(
     return clear
   }
 
-  /** Whether they can see a car from where they stand: one of its front corners, past walls, decks and the brow of a hill. */
+  /** Whether they can see a car from where they stand: one of its corners, past walls, decks and the brow of a hill. */
   const seesCar = (x: number, y: number, z: number, c: RollingCar): boolean => {
     const { world_los } = o.land
     if (!world_los) return true
-    for (const side of [-0.8, 0.8]) {
-      const cx = c.cx + c.mx * c.hl - c.mz * c.hw * side, cz = c.cz + c.mz * c.hl + c.mx * c.hw * side
-      if (world_los(x, y + 15, z, cx, c.cy + (c.climb ?? 0) * c.hl + 9, cz)) return true
+    const front = (side: number): readonly [number, number, number] => [c.cx + c.mx * c.hl - c.mz * c.hw * side, c.cy + (c.climb ?? 0) * c.hl + 9, c.cz + c.mz * c.hl + c.mx * c.hw * side]
+    for (const at of c.seen ?? [front(-0.8), front(0.8)]) {
+      if (world_los(x, y + 15, z, at[0], at[1], at[2])) return true
     }
     return false
   }
@@ -723,14 +724,14 @@ export function createPedSystem(
       if (!w) continue
       const spd = th.state?.speed ?? 0
       // At speed, sideways too, the player's car and the one they jumped out of knock people down instead of pushing them along.
-      const knocks = o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive'
+      const drives = (th.controls ?? 'drive') === 'drive', knocks = o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && drives
       const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
       if (!box) continue
       const sz = w.size ?? th.size
-      let goes = knocks ? carGoes.get(th) : undefined
+      let goes = drives ? carGoes.get(th) : undefined
       if (goes) followed(goes, box.cx, box.cz, dt, th.state?.horizontalSpeed)
-      else if (knocks) carGoes.set(th, goes = { x: box.cx, z: box.cz, vx: box.fx * spd, vz: box.fz * spd, dt: 0 })
-      if (goes && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) pedCarsFast.push({ cx: box.cx, cy: box.cy, cz: box.cz, fx: box.fx, fz: box.fz, hl: box.hl, hw: box.hw, tall: sz[1], vx: goes.vx, vz: goes.vz })
+      else if (drives) carGoes.set(th, goes = { x: box.cx, z: box.cz, vx: box.fx * spd, vz: box.fz * spd, dt: 0 })
+      if (knocks && goes && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) pedCarsFast.push({ cx: box.cx, cy: box.cy, cz: box.cz, fx: box.fx, fz: box.fz, hl: box.hl, hw: box.hw, tall: sz[1], vx: goes.vx, vz: goes.vz })
       else pushPedCarBox(box.cx, box.cy, box.cz, box.fx, box.fz, box.hl, box.hw, sz[1], box.fx * spd, box.fz * spd)
     }
     for (let ci = 0; ci < traffic.length; ci++) pushPedCar(traffic[ci])
@@ -830,9 +831,12 @@ export function createPedSystem(
       if (th.alive === false || (th.controls ?? 'drive') !== 'drive') continue
       const w = o.alive.where(th)
       // A fast one is seen coming by everybody in the second ring, from wherever it is.
-      const fast = Math.abs(th.state?.speed ?? 0) > ROLL_YIELD_MAX_SPEED
+      const fast = Math.max(Math.abs(th.state?.speed ?? 0), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED
       if (!w || Math.hypot(w.at[0] - eye[0], w.at[2] - eye[2]) > (fast ? RING2_RADIUS + 470 : 470)) continue
-      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front)
+      // (Only with the speed it tells: one that has been put somewhere else has not gone there.)
+      const goes = th.state?.horizontalSpeed === undefined ? undefined : carGoes.get(th)
+      if (goes) goes.own = goesItsOwnWay(goes.own ?? false, th.state!.horizontalSpeed!, goes, w.front)
+      const rc = rollingCarOf(th.id ?? (ti + 1), w.at, w.front, w.size ?? th.size, th.state?.speed ?? 0, th.state?.go ?? 0, w.com, th.motor?.front, goes?.own ? goes : undefined)
       if (rc) rollingCars.push(rc)
     }
     const fastCars = rollingCars.some((c) => c.speed > ROLL_YIELD_MAX_SPEED)
