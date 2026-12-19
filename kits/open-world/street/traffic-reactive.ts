@@ -745,7 +745,7 @@ export function createTrafficReactive(tc: TrafficShared) {
             const at = between(m, c)
             frighten([...at], 14 + blowForce(into) * 24, now)
             if (!m.ridden) return
-            tc.o.alive.hit(m.thing, at, [nx, 0, nz], into, into * 120)
+            tc.o.alive.hit(m.thing, at, [nx, 0, nz], into, into * 120, [-nx * into, 0, -nz * into])
             tc.o.onCrash?.({ at, speed: into, force: blowForce(into), car: carName(c.model, c.paint), carId: c.id, emergency: c.emergency, woke: true, ridden: true, thingId: m.thing.id })
             tc.o.onPlayerCollision?.(into, [m.x, m.y, m.z], true)
           }
@@ -812,7 +812,7 @@ export function createTrafficReactive(tc: TrafficShared) {
         const bounce = closing * (m.ridden ? 1.25 : 1.15)
         shove(m, -nx * bounce, 0, -nz * bounce)
         if (m.ridden || closing > 30) {
-          tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], closing, closing * 120)
+          tc.o.alive.hit(m.thing, hitAt, [nx, 0, nz], closing, closing * 120, [-nx * bounce, 0, -nz * bounce])
           tc.crashShocks.push({ at: hitAt, radius: 14 + force * 20, t: tc.o.clock() })
           if (tc.crashShocks.length > 16) tc.crashShocks.shift()
           // (A bus brushed at speed is no crash at that speed: it is as hard as what the car was thrown back by.)

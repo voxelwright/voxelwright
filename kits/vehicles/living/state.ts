@@ -162,7 +162,7 @@ export interface LivingShared {
   /** What the tyres of the ridden car do, as the core tells it (#2017). */
   tyres: Tyres
   /** The last crash answered: of which car, with what, in which frame and how hard (#2017). */
-  crashed: { id: number; other: number; frame: number; hit: number } | null
+  crashed: { id: number; other: number; frame: number; hit: number; took: number } | null
   /** Its body rubbing along something (#2017). */
   scrape: Scrape
   /** How long the core has said nothing of the driven car's wheels (the world's seconds). While it sleeps there is nothing to say, and it is -Infinity. */

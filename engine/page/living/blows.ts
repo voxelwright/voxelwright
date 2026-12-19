@@ -25,10 +25,20 @@ export const crashOn = (s: Struck, id: number, tune: { readonly crashFeel: numbe
 
 /** The way vehicle `id` was pushed in a meeting, in its own frame: ahead and to its right, of a push one long. `front` and `up` are the ways its nose and its roof point, so on its roof its right is still its driver's. Nothing where the way was not told. */
 export function pushOn(s: Struck, id: number, front: V3, up: V3): [number, number] | undefined {
-  const [x, y, z] = s.way, sign = s.b === id ? -1 : 1
-  if (x === 0 && y === 0 && z === 0) return undefined
+  const by = changeOf(s, id, 1)
+  return by && inFrame(by, front, up)
+}
+
+/** How far a way in the world points ahead and to the right of something whose nose and roof point `front` and `up`. */
+export function inFrame([x, y, z]: V3, front: V3, up: V3): [number, number] {
   const right = [front[1] * up[2] - front[2] * up[1], front[2] * up[0] - front[0] * up[2], front[0] * up[1] - front[1] * up[0]]
-  return [sign * (x * front[0] + y * front[1] + z * front[2]), sign * (x * right[0] + y * right[1] + z * right[2])]
+  return [x * front[0] + y * front[1] + z * front[2], x * right[0] + y * right[1] + z * right[2]]
+}
+
+/** What a meeting did to vehicle `id`'s speed (world axes, cells a second), of the `took` it lost. Nothing where the way was not told. */
+export function changeOf(s: Struck, id: number, took: number): [number, number, number] | undefined {
+  const by = s.b === id ? -took : took
+  return s.way.some((v) => v !== 0) ? [s.way[0] * by, s.way[1] * by, s.way[2] * by] : undefined
 }
 
 /** How hard a meeting with a vehicle in it is heard (cells a second), or 0 where it is no sound of its own. */

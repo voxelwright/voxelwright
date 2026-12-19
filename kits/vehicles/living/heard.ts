@@ -14,7 +14,7 @@ import { filterCarvedSurface } from "../../../engine/page/wheel-carve.ts"
 import { CUT_CAPSULE, CUT_NONE, CUT_PLANE, CUT_SPHERE, clipFineSkin, keepExteriorPanelShell, panelCoarseBox, stripAllGlass, stripPanelsFromSkin } from "../../../engine/page/skin-clip.ts"
 import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONTS, cachedOutsideAir, controlsOf, kindsOf, turned, type Fine, type Living, type Thing } from "../../../engine/page/living/types.ts"
-import { BLOW_FROM, blowForce, blowTo, pushOn } from "../../../engine/page/living/blows.ts"
+import { BLOW_FROM, blowForce, blowTo, changeOf, inFrame, pushOn } from "../../../engine/page/living/blows.ts"
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
@@ -689,8 +689,10 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const id = ls.riding.id, other = blow.a === id ? blow.b : blow.a, hit = blowForce(took), last = ls.crashed
         const before = last && last.id === id && last.other === other && ls.frameCount - last.frame <= 5 ? last.hit : 0
         if (hit > before) {
+          const by = changeOf(blow, id, took - (before ? last!.took : 0))
+          if (by) ls.cam.jolt(by)
           answerCrash(blow, hit - before, rot && pushOn(blow, id, turned(rot, FRONTS[ls.riding.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])), hit)
-          ls.crashed = { id, other, frame: before ? last!.frame : ls.frameCount, hit }
+          ls.crashed = { id, other, frame: before ? last!.frame : ls.frameCount, hit, took }
         }
       }
       if (hardest) for (const [thing, s] of hardest) {
@@ -710,7 +712,16 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       }
     },
     damage: (thing) => ls.dents.get(ls.dentId(thing, 0)) ?? null,
-    hit(thing, worldHit, worldNormal, speed, push = 4000) {
+    hit(thing, worldHit, worldNormal, speed, push = 4000, by) {
+      // A bus, or a car whose body has yet to come, throws the ridden one back by itself: the core has no crash to tell.
+      const took = by ? Math.hypot(...by) : 0
+      if (by && thing === ls.riding && thing.alive && ls.tune.crashFeel >= 0.5 && took > BLOW_FROM) {
+        const rot = ls.where(thing)?.rot, hit = blowForce(took)
+        ls.cam.shake(hit * 0.032)
+        ls.cam.jolt(by)
+        if (ls.inside) ls.cabin.jolt('hit', hit, rot && inFrame([by[0] / took, by[1] / took, by[2] / took], turned(rot, FRONTS[thing.motor.front] ?? FRONTS[0]), turned(rot, [0, 1, 0])))
+        ls.o.input.pulse?.('crash', hit)
+      }
       if (!thing.alive || speed < DENTS_FROM || (thing.controls ?? 'drive') !== 'drive') return
       const cracked = Math.max(...(ls.dents.get(ls.dentId(thing, 0))?.glassCrack ?? [0]))
       ls.applyDent(thing, worldHit, worldNormal, speed, push, undefined)

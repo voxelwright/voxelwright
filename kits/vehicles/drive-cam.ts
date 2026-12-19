@@ -37,6 +37,7 @@ export interface DriveCamDeps {
     readonly chaseDistance?: number
     readonly chaseHeight?: number
     readonly chasePitch?: number
+    readonly chaseJolt?: number
   }
 }
 
@@ -81,7 +82,7 @@ export interface DriveCam {
   readonly mode: DriveCamMode
   readonly label: string
   readonly fovAdd: number
-  /** The furthest the shake can have moved this frame's eye (metres): 0 at rest, and for an eye that is not behind the car. */
+  /** The furthest the shake and a jolt can have moved this frame's eye (metres): 0 at rest, and for an eye that is not behind the car. */
   readonly shakeM: number
   /** How much of its way back the eye is at for what stands behind the car (0: at the car, 1: all of it). */
   readonly room: number
@@ -95,6 +96,9 @@ export interface DriveCam {
   handOver(from: { readonly x: number; readonly y: number; readonly z: number; readonly yaw: number; readonly pitch: number }): void
   /** Injects an impact/landing camera shake impulse. */
   shake(amp: number): void
+  /** The car's speed changed at once by `by` (world axes, cells a second), as in a crash or a landing: the eye has weight
+   * and goes on as it went, and is then drawn back (#2017). Nothing with the tuner's `chaseJolt` at 0, or with reduced motion. */
+  jolt(by: readonly [number, number, number]): void
   /** Updates `pose` and `lens` for one external driving frame (in 'seat', when the seat cannot be placed, it frames as 'close'). */
   frame(ctx: DriveCamInput): void
   /** Updates dynamic FOV and speed-energy while in the seat ('seat': C round to it, or V). */
@@ -143,6 +147,14 @@ const GLIDE_HOLD = 4
 const GLIDE_HOP = 0.8
 /** How much more of the way back another height has to have clear before it looks back from there. */
 const HEAD_KEEP = 0.1
+/** How the eye is drawn back to its place after a jolt (1/s, critically damped): the furthest at 0.09 s, all but back by 0.5 s. */
+const JOLT_RATE = 11
+/** The furthest a jolt takes the eye from its place (metres). */
+const JOLT_MOST = 0.6
+/** A mounted eye is the car's and does not leave its place: it nods and leans instead, by so much for a metre (radians). */
+const JOLT_NOD = 0.07
+/** What is left of the shake, which is the same whichever side the car was hit on, where the jolt tells it. */
+const JOLT_SHAKE = 0.4
 /** Cinema shot kinds cycled dynamically. */
 type CinemaKind = 'hero' | 'fender' | 'flyby' | 'heli'
 const CINEMA_ORDER: readonly CinemaKind[] = ['hero', 'fender', 'flyby', 'heli']
@@ -177,6 +189,9 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
   let camFov = 0, camRoll = 0, camPull = 0, camPullVel = 0, camHill = 0, camEnergy = 0, camSideOff = 0, camDriftBlur = 0, camSmoke = 0, camSmokeVel = 0
   let prevFinalYaw: number | null = null
   let shakeAmp = 0, shakeT = 0, roadBuzzT = 0
+  // How far a jolt has the eye from its place (metres, world axes), and how fast that goes.
+  const joltAt: [number, number, number] = [0, 0, 0], joltVel: [number, number, number] = [0, 0, 0]
+  const unjolt = () => { joltAt.fill(0); joltVel.fill(0) }
   // Multi-ray anti-clipping state.
   let room = 1, roomVel = 0, roomPush = 0, shakeM = 0
   // How far (cells) the eye is kept nearer than its room, for what stands close beside its way, and how fast that goes.
@@ -534,7 +549,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
     reset() {
       camFov = 0; camRoll = 0; camPull = 0; camPullVel = 0; camHill = 0; camEnergy = 0; camSideOff = 0; camDriftBlur = 0; camSmoke = 0; camSmokeVel = 0
       prevFinalYaw = null
-      shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0
+      shakeAmp = 0; shakeT = 0; roadBuzzT = 0; shakeM = 0; unjolt()
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       lookBackBlend = 0
       airTime = 0; airBlend = 0
@@ -549,7 +564,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       orbitPitch = 0
       lookIdle = orbitOffset ? 0 : 99
       room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
-      camSideOff = 0; drift = 0; slideYaw = 0
+      camSideOff = 0; drift = 0; slideYaw = 0; unjolt()
       camDriftBlur = 0
       prevFinalYaw = null
       lookBackBlend = 0
@@ -567,13 +582,21 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       exitTransition = 1
     },
     shake(amp) {
-      shakeAmp = Math.max(shakeAmp, amp)
+      shakeAmp = Math.max(shakeAmp, amp * ((deps.tune?.chaseJolt ?? 1) > 0 ? JOLT_SHAKE : 1))
+    },
+    jolt(by) {
+      const much = deps.tune?.chaseJolt ?? 1
+      if (!(much > 0) || !by.every(Number.isFinite)) return
+      for (let a = 0; a < 3; a++) joltVel[a] -= by[a] / M * much
+      // As much as still leaves it within its furthest: a row of cars hit one after another is not a longer and longer way.
+      const most = Math.max(0, JOLT_MOST * Math.max(1, much) - Math.hypot(...joltAt)) * Math.E * JOLT_RATE, fast = Math.hypot(...joltVel)
+      if (fast > most) for (let a = 0; a < 3; a++) joltVel[a] *= most / fast
     },
     frameSeat(dt, fwdSpeed, topSpeed, reducedMotion) {
       const motion = reducedMotion ? 0 : 1
       const top = Math.max(120, topSpeed), speedFrac = Math.min(1.2, Math.abs(fwdSpeed) / Math.max(160, top))
       const targetFov = motion * Math.min(10, speedFrac * speedFrac * 8 + speedFrac * 2)
-      shakeM = 0; room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
+      shakeM = 0; unjolt(); room = 1; roomVel = 0; roomPush = 0; beside = 0; besideVel = 0; aimWas = null; swing = 0; headAt = 1; headLeft = 0; headVel = 0; eyeUp = null; hemmed = false; comingIn = false; placed = false
       camFov += (targetFov - camFov) * Math.min(1, dt * 6)
       camEnergy += (motion * Math.max(0, Math.min(0.75, (Math.abs(fwdSpeed) * 0.36 - 42) / 120)) - camEnergy) * Math.min(1, dt * 5)
       camDriftBlur *= Math.exp(-dt * 8)
@@ -666,6 +689,16 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
         shakeAmp *= Math.exp(-dt * 8.5)
       } else {
         shakeAmp = 0
+      }
+      if (!motion) unjolt()
+      else if (joltAt.some((v) => v !== 0) || joltVel.some((v) => v !== 0)) {
+        const left = Math.exp(-JOLT_RATE * dt)
+        for (let a = 0; a < 3; a++) {
+          const push = joltVel[a] + JOLT_RATE * joltAt[a]
+          joltAt[a] = (joltAt[a] + push * dt) * left
+          joltVel[a] = (joltVel[a] - JOLT_RATE * push * dt) * left
+        }
+        if (Math.hypot(...joltAt) < 1e-4 && Math.hypot(...joltVel) < 1e-3) unjolt()
       }
       if (mode === 'bumper' && feet >= 2 && horizSpeed > 30 && motion > 0) {
         roadBuzzT += dt * (28 + speedFrac * 36)
@@ -923,7 +956,10 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const orbitClamped = curMountMix > 0.5 ? clamp(orbitYaw, -1.15, 1.15) : orbitYaw
       const orbitPitchClamped = curMountMix > 0.5 ? clamp(orbitPitch, -0.22, 0.35) : orbitPitch
       let finalYaw = wrap(baseYaw + orbitClamped * (1 - lookBackBlend) + lookBackYaw + shakeYaw)
-      let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch, -1.2, 0.85)
+      // (Thrown forward, a mounted eye looks down and, to its right, leans right.)
+      const nod = curMountMix * JOLT_NOD, nodPitch = -(joltAt[0] * Math.sin(finalYaw) - joltAt[2] * Math.cos(finalYaw)) * nod + joltAt[1] * nod
+      const nodRoll = -(joltAt[0] * Math.cos(finalYaw) + joltAt[2] * Math.sin(finalYaw)) * nod
+      let finalPitch = clamp(curPitch + orbitPitchClamped * (1 - lookBackBlend) + shakePitch + nodPitch, -1.2, 0.85)
 
       // Signed lateral/rotational drift motion blur from camera yaw swing + slide angle (gated by km/h speed; zero under reduced-motion).
       const yawRate = prevFinalYaw !== null && dt > 1e-4 ? wrap(finalYaw - prevFinalYaw) / dt : 0
@@ -939,7 +975,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       deps.pose.tilt = undefined
       deps.pose.yaw = finalYaw
       deps.pose.pitch = finalPitch
-      deps.lens?.(camFov, camRoll + shakeRoll, camEnergy, camDriftBlur)
+      deps.lens?.(camFov, camRoll + shakeRoll + nodRoll, camEnergy, camDriftBlur)
 
       // Compute chase camera position (when behind the car): direct eye height above car center on flat/uphill
       // roads (no base-pitch compounding), pivoting up along the back arc for user orbitPitch and downhill slopes.
@@ -956,12 +992,13 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const chaseSideM = camSideOff * (1 - curMountMix)
       // (Set below: what the eye looks past the car from.)
       const headPos: [number, number, number] = [at[0], at[1] + size[1] / 2 + 5, at[2]]
-      const eyeWantX = at[0] - look[0] * backM * M + sideX * chaseSideM * M
-      const eyeWantZ = at[2] - look[2] * backM * M + sideZ * chaseSideM * M
+      // (A jolt is in the place it wants, so that what stands in its way there keeps it out like any other.)
+      const eyeWantX = at[0] - look[0] * backM * M + sideX * chaseSideM * M + joltAt[0] * M
+      const eyeWantZ = at[2] - look[2] * backM * M + sideZ * chaseSideM * M + joltAt[2] * M
       const chaseSurf = deps.ground(eyeWantX / M, eyeWantZ / M) * M
       const chaseFloor = chaseSurf > at[1] + 25 ? -1e9 : chaseSurf + 4.5
       const chaseWantY = Math.max(
-        at[1] + (curUpOff + roofClear + pivotVertM) * M,
+        at[1] + (curUpOff + roofClear + pivotVertM + joltAt[1]) * M,
         chaseFloor,
       )
       // From a little over its roof; where that has no clear way back, from whichever of there, the roof and the car's middle
@@ -1036,7 +1073,7 @@ export function createDriveCam(deps: DriveCamDeps): DriveCam {
       const chasePos = along(Math.max(0, chaseRoom - beside / chaseFar))
 
       // (The shake turns the view, and the eye behind the car turns round it.)
-      shakeM = shakeNow * backM * chaseRoom * (1 - curMountMix)
+      shakeM = (shakeNow * backM * chaseRoom + Math.hypot(...joltAt)) * (1 - curMountMix)
 
       // Compute exact car-mounted 3D position for hood / bumper (and their clean rear-facing look-back anchors).
       let finalPos = chasePos

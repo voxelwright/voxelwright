@@ -1192,6 +1192,69 @@ for (const fps of [20, 30, 60]) {
     'hood camera ignores chaseDistance, chaseHeight, and chasePitch')
 }
 
+// 14. #2017: a crash and a landing throw the eye the way its own weight takes it. It only shook, the same whichever side the
+// car was hit on, and stopped dead in the frame the car did.
+{
+  const KMH = 0.36
+  /** A car going ahead (-z) at `kmh` whose speed changes by `by` (cells a second) at once, half a second in. Where the eye is from its place for that, frame by frame. */
+  const crashed = (by, { kmh = 80, fps = 60, seconds = 1.5, mode = 'close', tune, told = true, reducedMotion = false, stands = () => false } = {}) => {
+    const run = (hit) => {
+      const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, out = []
+      let roll = 0
+      const cam = createDriveCam({ pose, ground: () => 0, stands, lens: (_f, r) => { roll = r }, tune })
+      cam.setMode(mode)
+      cam.sync(0, 0, true)
+      const at = [1000, 7.5, 1000], vel = [0, 0, -kmh / KMH], dt = 1 / fps, when = Math.round(fps / 2)
+      for (let i = 0; i < when + seconds * fps; i++) {
+        if (i === when) { for (let a = 0; a < 3; a++) vel[a] += by[a]; if (hit) cam.jolt(by) }
+        for (let a = 0; a < 3; a++) at[a] += vel[a] * dt
+        cam.frame(baseCtx({ dt, at: [...at], vel: [...vel], fwdSpeed: -vel[2], latSpeed: vel[0], horizSpeed: Math.hypot(vel[0], vel[2]), reducedMotion,
+          place: (l) => [at[0] + l[0] - 9.5, at[1] + l[1] - 6.5, at[2] + l[2] - 22.5] }))
+        out.push({ at: [pose.x, pose.y, pose.z], pitch: pose.pitch, roll, shakeM: cam.shakeM })
+      }
+      return out.slice(when - 2)
+    }
+    const a = run(told), b = run(false)
+    const off = a.map((f, i) => f.at.map((v, k) => v - b[i].at[k])), far = off.map((o) => Math.hypot(...o)), most = Math.max(...far)
+    const jerk = (rows) => Math.max(...rows.slice(2).map((f, i) => Math.hypot(...f.at.map((v, k) => v - 2 * rows[i + 1].at[k] + rows[i].at[k]))))
+    return { a, b, off, far, most, peak: off[far.indexOf(most)], when: (far.indexOf(most) - 1) / fps, jerk: jerk(a), stiff: jerk(b) }
+  }
+  const stop = 80 / KMH
+  const wall = crashed([0, 0, stop]), right = crashed([-60, 0, 0]), left = crashed([60, 0, 0]), behind = crashed([0, 0, -60])
+  check(wall.peak[2] < -0.3 && Math.abs(wall.peak[0]) < 0.02, `into a wall at 80 km/h the eye goes on ahead, ${(-wall.peak[2]).toFixed(2)} m at the most`)
+  check(right.peak[0] > 0.1 && left.peak[0] < -0.1 && Math.abs(right.peak[0] + left.peak[0]) < 1e-6, `hit from the right it goes to the right, from the left to the left (${right.peak[0].toFixed(2)} m, ${left.peak[0].toFixed(2)} m)`)
+  check(behind.peak[2] > 0.1, `hit from behind it is left behind (${behind.peak[2].toFixed(2)} m)`)
+  const down = crashed([0, 40, 0])
+  check(down.peak[1] < -0.05 && Math.abs(down.peak[0]) + Math.abs(down.peak[2]) < 0.02, `a landing takes it down (${down.peak[1].toFixed(2)} m)`)
+  check(wall.jerk < 0.6 * wall.stiff && right.jerk < 0.6 * right.stiff, `so it stops less suddenly than the car: ${wall.jerk.toFixed(2)} m a frame of it at the wall, ${wall.stiff.toFixed(2)} before`)
+  const fence = crashed([0, 0, 15]), clip = crashed([0, 0, 45])
+  check(fence.most < 0.08 && fence.most > 0.02 && clip.most > 2 * fence.most && wall.most > 2 * clip.most, `a fence, a clipped car and a wall are ${[fence, clip, wall].map((r) => r.most.toFixed(2)).join(', ')} m`)
+  for (const r of [wall, right]) check(r.far.at(-1) < 0.002 && r.far[2 + 30] < 0.15 * r.most && r.when > 0.04 && r.when < 0.15 && r.off.every((o) => o[0] * r.peak[0] + o[2] * r.peak[2] > -1e-4), `it is furthest after ${r.when.toFixed(2)} s, all but back in half a second, and never swings past`)
+  const rates = [30, 60, 120].map((fps) => crashed([-60, 0, 0], { fps })), atQuarter = rates.map((r, i) => r.far[1 + [30, 60, 120][i] * 0.2])
+  check(Math.max(...atQuarter) - Math.min(...atQuarter) < 0.002, `at 30, 60 and 120 fps alike (${atQuarter.map((v) => v.toFixed(3)).join(', ')} m after a fifth of a second)`)
+  check(wall.a.every((f, i) => f.shakeM >= wall.far[i] - 1e-6), 'it never goes further than the camera says it does')
+  // A row of cars, a tenth of a second apart: no longer way each time.
+  {
+    const { cam, pose } = makeHarness()
+    for (let i = 0; i < 60; i++) cam.frame(baseCtx())
+    const from = pose.z
+    let most = 0
+    for (let i = 0; i < 90; i++) { if (i % 6 === 0 && i < 60) cam.jolt([0, 0, 120]); cam.frame(baseCtx()); most = Math.max(most, from - pose.z) }
+    check(most > 0.4 && most < 0.62, `ten crashes in a second take it ${most.toFixed(2)} m, as one hard one does`)
+    cam.jolt([0, 0, 120]); cam.sync(0, 0, true); cam.frame(baseCtx())
+    check(Math.abs(pose.z - from) < 1e-6, 'and a car got into, or put back, starts with none of it')
+  }
+  // Hit from the front with a wall right behind: the eye is thrown at the car. Hit from behind, at the wall, which holds it.
+  const back = (z) => z > 1000 + 62
+  const kept = crashed([0, 0, -200], { kmh: 0, seconds: 1, stands: (_x, _y, z) => back(z) })
+  check(kept.a.every((f) => !back(f.at[2] * 10)), 'it is never thrown into a wall behind it')
+  const calm = crashed([0, 0, stop], { reducedMotion: true }), off = crashed([0, 0, stop], { tune: { chaseSpring: 1, chaseFov: 0, chaseJolt: 0 } })
+  check(calm.most === 0 && off.most === 0, 'with reduced motion it does not move for it, nor with the tuner at 0')
+  const nod = crashed([0, 0, stop], { mode: 'hood' }), lean = crashed([-60, 0, 0], { mode: 'hood' })
+  const pitched = Math.min(...nod.a.map((f, i) => f.pitch - nod.b[i].pitch)), rolled = Math.min(...lean.a.map((f, i) => f.roll - lean.b[i].roll))
+  check(nod.most < 1e-6 && pitched < -0.02 && pitched > -0.06 && rolled < -0.005, `on the bonnet it stays put and nods (${(pitched * 180 / Math.PI).toFixed(1)} degrees), and leans to the side it is thrown to (${(rolled * 180 / Math.PI).toFixed(1)})`)
+}
+
 if (failures.length) {
   console.error(`FAILED\n  ${failures.join('\n  ')}`)
   process.exit(1)
