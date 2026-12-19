@@ -629,8 +629,10 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const id = ls.riding.id
         let spoke = false
         for (const w of told.wheels ?? []) if (w.id === id) { hearTyres(ls.tyres, w.words); spoke = true }
-        if (!spoke && answer.step && !told.live.some((l) => l.id === id)) restTyres(ls.tyres)
-        if (answer.step) hearScrape(ls.scrape, ls.tune.crashFeel >= 0.5 ? told.scrapes : undefined, id)
+        const asleep = !spoke && answer.step && !told.live.some((l) => l.id === id)
+        if (asleep) restTyres(ls.tyres)
+        // The tyres are told with every answer that moved it, here or in a shared world. One that moved nothing (slow motion) says nothing of a scrape either.
+        if (spoke || asleep) hearScrape(ls.scrape, told.scrapes, id)
       }
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)

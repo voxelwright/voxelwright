@@ -47,6 +47,7 @@ import { learnEmotes } from './page/emotes.ts'
 import { learnClips, lengthOf, moveName, moveOf } from './page/moves.ts'
 import { SF_PLAYER_SKIN, sfDonorSkins, sfPackedRoster } from './page/sf-resident-roster.ts'
 import { residents, whereabouts } from './page/residents.ts'
+import { PASSING } from './page/told.ts'
 import { createWalkGraph, squareBounds } from './sf-walks.mjs'
 import { lookOf, ownLook } from './page/wear.ts'
 import { plugger } from './plugins.mjs'
@@ -282,17 +283,14 @@ function boxRound(runs) {
   for (const [x0, x1, y, z] of runs) [x0, y, z, x1, y + 1, z + 1].forEach((v, a) => { box[a] = a < 3 ? Math.min(box[a], v) : Math.max(box[a], v) })
   return box
 }
-/** The core's records (bodies.rs): which are log and which are state. */
-const STATE = new Set([5, 7, 8, 10, 11])   // 10 what struck what and 11 how living things are doing (#245): transient stream, durable vehicle damage is snapshotted in controls.damage (#1151)
-
-/** The words of the last call, parted into what is log and what is state. `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
+/** The words of the last call, parted into what is log and what is state (`PASSING`: durable vehicle damage is snapshotted in controls.damage, #1151). `how` the cells it changed are to the anchor zones (`witness`); `also` are rows to be logged ahead of them. */
 function told(n, released, how = 'loose', also = []) {
   const at = core.bodies_words()
   const words = new Uint32Array(core.memory.buffer, at, n)
   const log = [], state = [], bursts = []
   for (let i = 0; i < words.length;) {
     const size = 2 + words[i + 1]
-    ;(STATE.has(words[i]) ? state : log).push(words.subarray(i, i + size))
+    ;(PASSING.has(words[i]) ? state : log).push(words.subarray(i, i + size))
     if (words[i] === 9) {
       const at = new Float32Array(words.buffer, words.byteOffset + (i + 2) * 4, 3)
       bursts.push([Array.from(at), words[i + 5]])

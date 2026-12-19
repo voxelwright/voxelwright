@@ -22,7 +22,7 @@ import { RESTIR_LIGHT_BYTES, RESTIR_STRUCTS_WGSL } from '../page/restir.ts'
 import { LIVING_DAMAGE_LANES, LIVING_DAMAGE_WORDS } from '../page/vehicle-damage.ts'
 import { HERO_SHADER } from '../page/hero-mesh.ts'
 import { POSE_PACKED_WORDS, POSE_RECORD_WORDS, POSE_TAG, POSE_WIRE_BYTES, RAGDOLL_MODE } from '../page/ragdoll-bridge.ts'
-import { SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
+import { PASSING, SKIN_CLIP_TAG, read as readTold } from '../page/told.ts'
 import { createWheels, readWheels, WHEELS_WORDS } from '../page/living/tyres.ts'
 import { DISPLAY_CUT } from '../page/wasm.ts'
 import { STEP_STATS_FIELDS } from '../page/step-stats.ts'
@@ -171,6 +171,12 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   const tags = [...rust.slice(from, to).matchAll(/^pub const (\w+): u32 = (\d+);/gm)].map((m) => [m[1], +m[2]])
   eq('kinds of record found in bodies/mod.rs (at least 16)', from > 0 && to > from && tags.length >= 16, true)
   for (const [name, n] of tags) eq(`record ${n}`, tags.filter((t) => t[1] === n).map((t) => t[0]).join(' and '), name)
+  // A shared world's server logs a record for good, or sends it on and forgets it. What goes on must not be logged: WHEELS
+  // was, for every car driven (#2017). A new kind of record is put in one of the two here.
+  const LOGGED = ['EDIT', 'BORN', 'GONE', 'DUST', 'BROKE', 'BURST', 'FIGURE', 'TOOK', 'POSE', 'EDIT_BOXES', 'SKIN_CLIP', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP']
+  const passing = ['MOVES', 'FIRE', 'FLOW', 'STRUCK', 'LIVE', 'WHEELS', 'SCRAPE']
+  eq('every kind of record is logged or passing', tags.map(([name]) => name).filter((n) => LOGGED.includes(n) === passing.includes(n)).join(), '')
+  eq('PASSING is what the server does not log', tags.filter(([, n]) => PASSING.has(n)).map(([name]) => name).sort().join(), [...passing].sort().join())
   const page = { POSE: POSE_TAG, SKIN_CLIP: SKIN_CLIP_TAG, DISPLAY_CUT }
   for (const m of /^const (EDIT = 1, .*)$/m.exec(told)?.[1].matchAll(/(\w+) = (\d+)/g) ?? []) page[m[1]] = +m[2]
   for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'FELLED', 'PLOUGH', 'EDIT_SKIP', 'SKIN_CLIP']) eq(`the page reads ${name}`, page[name], Object.fromEntries(tags)[name])

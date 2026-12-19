@@ -15,7 +15,7 @@ import {
   type Living, type Thing,
 } from "../../../engine/page/living/types.ts"
 import { feelTyres } from "../../../engine/page/living/tyres.ts"
-import { feelScrape } from "../../../engine/page/living/scrape.ts"
+import { feelScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
@@ -505,6 +505,7 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         ls.o.audio?.drive({ rpm: ls.rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: ls.riding.name })
+        if (ls.tune.crashFeel < 0.5) resetScrape(ls.scrape)
         const thrown = feelScrape(ls.scrape, worldDt)
         if (thrown > 0 && !ls.reducedMotion.matches) ls.o.fx?.sparks(ls.scrape.at, 0.2 + 0.5 * ls.scrape.level)
         ls.o.input.rumble?.(worldRate <= 0 ? null : { rpm: ls.rpm, slip: slipAmt, scrape: ls.scrape.level, rough, roadPulse: ls.roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })

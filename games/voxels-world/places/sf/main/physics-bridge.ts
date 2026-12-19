@@ -965,8 +965,10 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       // The next tick follows place on the worker's FIFO channel.
       const placed = driver && repositioned.has(driver.id) ? driver.id : null
       if (placed !== null) {
-        for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
-        for (let i = told.wheels.length - 1; i >= 0; i--) if (told.wheels[i].id === placed) told.wheels.splice(i, 1)
+        const drop = (of: { id: number }[]) => { for (let i = of.length - 1; i >= 0; i--) if (of[i].id === placed) of.splice(i, 1) }
+        drop(told.live)
+        drop(told.wheels)
+        drop(told.scrapes)
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id, alive.tune.crashFeel >= 0.5) : 0
       if (speed > 0 || placed !== null) drawnRide = undefined

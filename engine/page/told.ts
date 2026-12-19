@@ -121,6 +121,12 @@ export function fits(tag: number, n: number, at: number, length: number, words?:
   return !stride || (n - least) % stride === 0
 }
 
+/**
+ * The records that say how things are now. A shared world's server sends them on and never logs them (world.mjs): whoever joins
+ * later is told how things are then. What is logged is kept for good, and is told again to each who joins.
+ */
+export const PASSING: ReadonlySet<number> = new Set([MOVES, FIRE, FLOW, STRUCK, LIVE, WHEELS, SCRAPE])
+
 /** Reusable scratch holder for `readInto`, keeping per-frame `moves` decoding allocation-free (#330). */
 export interface ToldScratch {
   told: Told

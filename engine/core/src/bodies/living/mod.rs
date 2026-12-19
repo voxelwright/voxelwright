@@ -21,6 +21,7 @@ pub(in crate::bodies) use surface::ray;
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
 pub(crate) use vehicle::Rub;
+use vehicle::Rubbing;
 #[cfg(feature = "test-ffi")]
 pub(crate) use vehicle::{SCRAPE_WORDS, WHEELS_WORDS, WheelPeaks};
 pub(crate) use vehicle::{crush_cells, impact_severity};
@@ -645,6 +646,8 @@ impl Blow {
 }
 /// Slower than this along what it touches (cells a second, 5 km/h) a car's body leans and does not scrape.
 const RUBS_FROM: f32 = 14.0;
+/// No part of a car's hull higher than this over its lowest cells (cells) meets a kerb it drives over or along.
+const KERB_REACH: f32 = 1.5;
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -678,6 +681,15 @@ impl Body {
             }
         }
         self.stuff as Kind
+    }
+
+    /// What it is made of where something that it pushes along `n` touches it at `at`: there, or a little way in.
+    fn stuff_met(&self, at: V, n: V) -> Kind {
+        [0.0, 0.3, 0.6, 1.0]
+            .into_iter()
+            .map(|deep| self.cell_at(sub(at, scale(n, deep))).0)
+            .find(|&c| self.solid(c))
+            .map_or(self.stuff as Kind, |c| self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)])
     }
 }
 
@@ -1838,18 +1850,20 @@ impl Bodies {
         again
     }
 
-    /// Notes what the body of a car someone drives slides along in this step (`SCRAPE`, #2017), from the pushes along the
-    /// face that the solver gave its touches. A touch that closes faster than it slides is a blow and no scrape.
+    /// Notes what the body of a car someone drives slides along in this step (`SCRAPE`, #2017): the standing world or
+    /// another vehicle, by the pushes along the face that the solver gave its touches. A touch that closes faster than it
+    /// slides is a blow and no scrape, and what it stands on or drives over is the road.
     fn rubs(&mut self, a: usize, b: usize, touches: std::ops::Range<usize>) {
         for me in [a, b] {
-            if me == NONE || !self.list[me].live.as_ref().and_then(|l| l.vehicle()).is_some_and(|v| v.tells()) {
+            let drives = |l: &Live| !l.wrecked && l.heard < HOLD && l.vehicle().is_some_and(|v| v.tells());
+            if me == NONE || !self.list[me].live.as_ref().is_some_and(|l| drives(l)) {
                 continue;
             }
             let other = if me == a { b } else { a };
-            if other != NONE && (self.list[other].ghostly() || self.list[other].live.as_ref().is_some_and(|l| l.figure)) {
+            if other != NONE && (self.list[other].ghostly() || !self.list[other].live.as_ref().is_some_and(|l| l.rides())) {
                 continue;
             }
-            let (mut all, mut most) = (0.0f32, (0.0f32, 0.0f32, a));
+            let (mut all, mut most, mut high) = (0.0f32, (0.0f32, 0.0f32, a), false);
             for k in touches.clone() {
                 let t = &self.touches[k];
                 let one = &self.list[a];
@@ -1857,6 +1871,8 @@ impl Bodies {
                 if b != NONE {
                     let two = &self.list[b];
                     going = sub(going, add(two.vel, cross(two.spin, t.rb)));
+                } else if t.n[1] > 0.7 && back(one.rot, t.n)[1] > 0.7 {
+                    continue;
                 }
                 let along = sub(going, scale(t.n, dot(going, t.n)));
                 let slid = dot(along, along).sqrt();
@@ -1864,24 +1880,39 @@ impl Bodies {
                 if rub <= 0.0 || slid < RUBS_FROM || -t.closing > slid {
                     continue;
                 }
+                high |= b != NONE || back(one.rot, t.ra)[1] + one.com[1] > KERB_REACH;
                 all += rub;
                 if rub > most.0 {
                     most = (rub, slid, k);
                 }
             }
-            let drag = all * self.list[me].inv_mass / STEP;
-            let (_, slid, k) = most;
-            if drag <= 0.0 || drag <= self.list[me].live.as_ref().and_then(|l| l.vehicle()).map_or(0.0, |v| v.rub.drag) {
+            let (rub, slid, k) = most;
+            if !high {
                 continue;
             }
-            let (at, n) = (add(self.list[a].pos, self.touches[k].ra), self.touches[k].n);
-            let kind = if other == NONE {
-                self.met(at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
-            } else {
-                self.list[other].stuff as Kind
-            };
+            // Between two walls, or in a row of cars, it rubs on all of them in the one step.
+            let step = self.solver_step;
+            let before = self.list[me].live.as_ref().and_then(|l| l.vehicle()).map(|v| v.rubbing).filter(|r| r.step == step);
+            let mut now = before.unwrap_or(Rubbing { step, ..Rubbing::default() });
+            if rub > now.most {
+                let (ra, n) = (self.touches[k].ra, self.touches[k].n);
+                let at = add(self.list[a].pos, ra);
+                let kind = if other == NONE {
+                    self.met(at, n).map_or(0, |c| surface::surface_kind_at(&mut self.ground, c))
+                } else if other == a {
+                    self.list[a].kind_at(ra)
+                } else {
+                    self.list[b].stuff_met(at, n)
+                };
+                now.most = rub;
+                now.of = Rub { at, slid, kind, ..now.of };
+            }
+            now.of.drag += all * self.list[me].inv_mass / STEP;
             if let Some(veh) = self.list[me].live.as_mut().and_then(|l| l.vehicle_mut()) {
-                veh.rub = Rub { at, slid, drag, kind };
+                veh.rubbing = now;
+                if now.of.drag > veh.rub.drag {
+                    veh.rub = now.of;
+                }
             }
         }
     }
@@ -2089,13 +2120,7 @@ impl Bodies {
             let theirs = if b == NONE {
                 self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
-                let other = &self.list[b];
-                let (cell, _) = other.cell_at(s.at);
-                if other.solid(cell) {
-                    other.cells[other.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]
-                } else {
-                    other.stuff as Kind
-                }
+                self.list[b].stuff_met(s.at, n)
             };
             s.kinds = [self.list[a].kind_at(ra), theirs];
             self.struck.push(s);
