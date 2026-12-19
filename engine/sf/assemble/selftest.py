@@ -1536,6 +1536,198 @@ def recessed_taillamp_stage(bad):
         print('  ok   taillamp (no tail mask): graceful byte-for-byte pass-through')
 
 
+def delight_stage(bad):
+    # #2097: pre-skin specular de-lighting (delight.py + engine/factory/programs/delight_views.py).
+    # Synthetic vivid-red car panel on uniform studio grey backdrop with a bright white lightbox reflection stripe
+    # (L* > 90, low chroma) and matte black trim. Must fail before de-lighting (stripe L* > 90), and after de-lighting
+    # must reduce the white stripe peak L* by >= 25 points while keeping mean paint hue shift <= 3 sRGB and leaving
+    # matte black trim, backdrop, and maskTexture-marked lamp/glass texels bit-for-bit untouched.
+    import io
+    import delight as DL
+    import glbw
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    factory_wrapper = os.path.abspath(os.path.join(here, '..', '..', 'factory', 'programs', 'delight_views.py'))
+    d = tempfile.mkdtemp(prefix='vw-delight-')
+    MADE.append(d)
+
+    H_, W_ = 256, 384
+    img = np.full((H_, W_, 3), 128, np.uint8)              # studio grey backdrop
+    body_mask = np.zeros((H_, W_), bool)
+    body_mask[40:216, 48:336] = True
+    img[body_mask] = (200, 28, 32)                         # vivid red car paint (L* ~ 44, C* ~ 81)
+    trim_mask = np.zeros((H_, W_), bool)
+    trim_mask[184:216, 64:320] = True
+    img[trim_mask] = (18, 18, 20)                          # matte black splitter / lower trim (L* ~ 5.5)
+
+    # Horizontal studio lightbox specular reflection stripe across the painted hood/door panel (L* > 90, low chroma).
+    yy, xx = np.mgrid[:H_, :W_]
+    stripe_core = (np.abs(yy - 104) <= 6) & (xx >= 76) & (xx <= 308)
+    stripe_band = (np.abs(yy - 104) <= 12) & (xx >= 70) & (xx <= 314)
+    dist_y = np.abs(yy - 104).astype(np.float64)
+    blend = np.where((xx >= 70) & (xx <= 314), np.exp(-0.5 * (np.maximum(dist_y - 5.0, 0.0) / 2.5) ** 2), 0.0)
+    blend = np.where(body_mask & ~trim_mask & (dist_y <= 14), blend, 0.0)
+    white_spec = np.array([248.0, 240.0, 240.0])
+    img_f = img.astype(np.float64) * (1.0 - blend[..., None]) + white_spec * blend[..., None]
+    img = np.clip(np.rint(img_f), 0, 255).astype(np.uint8)
+    paint_clean = body_mask & ~trim_mask & ~stripe_band
+    bg_mask = ~body_mask
+
+    # Failing-before check: raw input carries a blown white lightbox stripe (L* > 90, low chroma).
+    lab_before = DL.srgb_to_lab(img)
+    peak_before = float(lab_before[..., 0][stripe_core].max())
+    chroma_stripe = float(np.hypot(lab_before[..., 1][stripe_core], lab_before[..., 2][stripe_core]).mean())
+    if not (peak_before > 90.0 and chroma_stripe < 8.0):
+        bad.append(f'delight synthetic setup invalid: stripe peak L*={peak_before:.1f}, chroma={chroma_stripe:.1f}')
+        return
+
+    src_png = f'{d}/panel.png'
+    out_lab = f'{d}/panel_lab.png'
+    rep_lab = f'{d}/panel_lab.json'
+    Image.fromarray(img, 'RGB').save(src_png, 'PNG')
+
+    # 1. Pure-CPU CIELAB mode via CLI.
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/delight.py', src_png, out_lab, '--mode', 'lab', '--report', rep_lab],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        bad.append(f'delight.py --mode lab exited {r.returncode}: {r.stderr[-300:]}')
+        return
+    rep = json.load(open(rep_lab))
+    after = np.asarray(Image.open(out_lab).convert('RGB'), dtype=np.uint8)
+    lab_after = DL.srgb_to_lab(after)
+    peak_after = float(lab_after[..., 0][stripe_core].max())
+    hue_shift = DL.mean_hue_delta_srgb(img, after, mask=body_mask & ~trim_mask)
+    trim_diff = int(np.abs(after[trim_mask].astype(int) - img[trim_mask].astype(int)).max())
+    bg_diff = int(np.abs(after[bg_mask].astype(int) - img[bg_mask].astype(int)).max())
+    clean_diff = int(np.abs(after[paint_clean].astype(int) - img[paint_clean].astype(int)).max())
+    if (rep.get('mode') != 'lab' or rep.get('pixels_delit', 0) <= 0
+            or peak_after > peak_before - 25.0 or hue_shift > 3.0 or rep.get('mean_hue_delta_srgb', 99.0) > 3.0
+            or trim_diff != 0 or bg_diff != 0 or clean_diff > 2):
+        bad.append(
+            f'delight lab failed: peak L* {peak_before:.1f}->{peak_after:.1f}, hue_shift={hue_shift:.3f}, '
+            f'rep={rep}, trim_diff={trim_diff}, bg_diff={bg_diff}, clean_diff={clean_diff}'
+        )
+        return
+
+    # 1b. Regressions (#2110 review): flat white panel (245) on silver atlas (160) must darken 0 pixels,
+    #     and saturated yellow (255,255,0) on gray 100 must keep hue delta <= 1.0 (0 pixels altered).
+    white_atlas = np.full((256, 256, 3), 160, np.uint8)
+    white_atlas[64:192, 64:192] = 245
+    out_white, rep_white = DL.delight_lab(white_atlas)
+    if rep_white.get('pixels_delit', 0) != 0 or not np.array_equal(out_white, white_atlas):
+        bad.append(f'delight darkened flat white panel on silver atlas: {rep_white}')
+        return
+    yellow_atlas = np.full((256, 256, 3), 100, np.uint8)
+    yellow_atlas[64:192, 64:192] = (255, 255, 0)
+    out_yellow, rep_yellow = DL.delight_lab(yellow_atlas)
+    if rep_yellow.get('pixels_delit', 0) != 0 or rep_yellow.get('mean_hue_delta_srgb', 99.0) > 1.0:
+        bad.append(f'delight shifted saturated yellow panel: {rep_yellow}')
+        return
+
+    # 2. --mode stabledelight must gracefully fall back to lab when weights dir is absent.
+    out_fb = f'{d}/panel_fb.png'
+    rep_fb = f'{d}/panel_fb.json'
+    env_no_sd = {**os.environ, 'VW_DELIGHT_DIR': f'{d}/missing-sd-weights'}
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/delight.py', src_png, out_fb, '--mode', 'stabledelight', '--report', rep_fb],
+                       capture_output=True, text=True, env=env_no_sd)
+    if r.returncode != 0:
+        bad.append(f'delight.py --mode stabledelight fallback exited {r.returncode}: {r.stderr[-300:]}')
+        return
+    rfb = json.load(open(rep_fb))
+    if rfb.get('mode') != 'lab' or not rfb.get('fallback_reason') or rfb.get('pixels_delit', 0) <= 0:
+        bad.append(f'delight stabledelight fallback unexpected report: {rfb}')
+        return
+
+    # 3. --no-delight must pass through byte-for-byte unchanged.
+    out_pass = f'{d}/panel_pass.png'
+    rep_pass = f'{d}/panel_pass.json'
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/delight.py', src_png, out_pass, '--no-delight', '--report', rep_pass],
+                       capture_output=True, text=True)
+    if r.returncode != 0 or open(src_png, 'rb').read() != open(out_pass, 'rb').read():
+        bad.append(f'delight --no-delight did not pass through byte-for-byte (rc={r.returncode})')
+        return
+    rpass = json.load(open(rep_pass))
+    if rpass.get('enabled') is not False or rpass.get('mode') != 'passthrough' or rpass.get('pixels_delit') != 0:
+        bad.append(f'delight --no-delight unexpected report: {rpass}')
+        return
+
+    # 4. Thin factory wrapper engine/factory/programs/delight_views.py on a 4-view folder.
+    v_in, v_out, v_rep = f'{d}/views_in', f'{d}/views_out', f'{d}/views_rep.json'
+    os.makedirs(v_in, exist_ok=True)
+    for vn in ('front', 'left', 'rear', 'right'):
+        Image.fromarray(img, 'RGB').save(f'{v_in}/{vn}.png', 'PNG')
+    r = subprocess.run([sys.executable, '-I', '-B', factory_wrapper, v_in, v_out, v_rep, '--mode', 'lab'],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        bad.append(f'delight_views.py exited {r.returncode}: {r.stderr[-300:]}')
+        return
+    rv = json.load(open(v_rep))
+    if rv.get('mode') != 'lab' or rv.get('pixels_delit', 0) <= 0 or rv.get('mean_hue_delta_srgb', 99.0) > 3.0:
+        bad.append(f'delight_views.py unexpected report: {rv}')
+        return
+    for vn in ('front', 'left', 'rear', 'right'):
+        if not os.path.isfile(f'{v_out}/{vn}.png'):
+            bad.append(f'delight_views.py missing output view {vn}.png')
+            return
+
+    # 5. GLB mode (nodes.json pre-skin path): opt-in pass-through vs --enable respecting maskTexture.
+    mask_rgba = np.zeros((H_, W_, 4), np.uint8)
+    mask_rgba[96:112, 260:300, 0] = 255                    # glass region overlapping the white stripe must stay untouched
+    def encode_png(arr, mode_):
+        buf = io.BytesIO()
+        Image.fromarray(arr, mode_).save(buf, 'PNG')
+        return buf.getvalue()
+    pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], np.float32)
+    idx = np.array([0, 1, 2], np.uint32)
+    b_pos, b_idx, b_col, b_msk = pos.tobytes(), idx.tobytes(), encode_png(img, 'RGB'), encode_png(mask_rgba, 'RGBA')
+    J = {
+        'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+        'nodes': [{'name': 'outside', 'mesh': 0}],
+        'buffers': [{'byteLength': 0}],
+        'bufferViews': [
+            {'buffer': 0, 'byteOffset': 0, 'byteLength': len(b_pos)},
+            {'buffer': 0, 'byteOffset': 0, 'byteLength': len(b_idx)},
+            {'buffer': 0, 'byteOffset': 0, 'byteLength': len(b_col)},
+            {'buffer': 0, 'byteOffset': 0, 'byteLength': len(b_msk)},
+        ],
+        'accessors': [
+            {'bufferView': 0, 'componentType': 5126, 'count': 3, 'type': 'VEC3', 'min': [0, 0, 0], 'max': [1, 1, 0]},
+            {'bufferView': 1, 'componentType': 5125, 'count': 3, 'type': 'SCALAR'},
+        ],
+        'meshes': [{'primitives': [{'attributes': {'POSITION': 0}, 'indices': 1, 'material': 0}]}],
+        'materials': [{
+            'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}},
+            'extras': {'maskTexture': {'index': 1}},
+        }],
+        'textures': [{'source': 0}, {'source': 1}],
+        'images': [{'bufferView': 2, 'mimeType': 'image/png'}, {'bufferView': 3, 'mimeType': 'image/png'}],
+    }
+    in_glb, out_glb_off, out_glb_on = f'{d}/in.glb', f'{d}/out_off.glb', f'{d}/out_on.glb'
+    glbw.save(in_glb, J, b'', {0: b_pos, 1: b_idx, 2: b_col, 3: b_msk})
+    r_off = subprocess.run([sys.executable, '-I', '-B', f'{here}/delight.py', in_glb, out_glb_off, '--report', f'{d}/glb_off.json', '--opt-in'],
+                           capture_output=True, text=True)
+    if r_off.returncode != 0 or open(in_glb, 'rb').read() != open(out_glb_off, 'rb').read():
+        bad.append(f'delight GLB --opt-in default-off did not pass through byte-for-byte (rc={r_off.returncode})')
+        return
+    r_on = subprocess.run([sys.executable, '-I', '-B', f'{here}/delight.py', in_glb, out_glb_on, '--report', f'{d}/glb_on.json', '--opt-in', '--enable', '--mode', 'lab'],
+                          capture_output=True, text=True)
+    if r_on.returncode != 0:
+        bad.append(f'delight GLB --enable exited {r_on.returncode}: {r_on.stderr[-300:]}')
+        return
+    J2, B2 = glbw.load(out_glb_on)
+    bv_col = J2['bufferViews'][J2['images'][0]['bufferView']]
+    glb_rgb = np.asarray(Image.open(io.BytesIO(B2[bv_col['byteOffset']:bv_col['byteOffset'] + bv_col['byteLength']])).convert('RGB'), dtype=np.uint8)
+    glass_overlap = mask_rgba[..., 0] > 127
+    unmasked_stripe = stripe_core & ~glass_overlap
+    glb_peak_after = float(DL.srgb_to_lab(glb_rgb)[..., 0][unmasked_stripe].max())
+    glass_diff = int(np.abs(glb_rgb[glass_overlap].astype(int) - img[glass_overlap].astype(int)).max())
+    glb_trim_diff = int(np.abs(glb_rgb[trim_mask].astype(int) - img[trim_mask].astype(int)).max())
+    if glb_peak_after > peak_before - 25.0 or glass_diff != 0 or glb_trim_diff != 0:
+        bad.append(f'delight GLB failed: peak {peak_before:.1f}->{glb_peak_after:.1f}, glass_diff={glass_diff}, trim_diff={glb_trim_diff}')
+        return
+    print(f'  ok   delight: stripe L* {peak_before:.1f} -> {peak_after:.1f} (hue delta {hue_shift:.3f} sRGB <= 3, trim/backdrop/mask glass untouched, fallback + wrapper + GLB verified)')
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -1578,6 +1770,7 @@ def main():
     zebra_rear_ripple(bad)
     part_maps(bad)
     recessed_taillamp_stage(bad)
+    delight_stage(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':
