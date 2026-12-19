@@ -4,6 +4,8 @@ import { ground, unpin } from '../../../../../engine/page/bay.ts'
 import { playDeliverySfx } from '../../../../../engine/page/delivery-sound.ts'
 import type { GaragesFeature } from '../features/garages.ts'
 import { DELIVERY_GARAGE, outOf, standing, toWorld, type Bay } from '../garages.ts'
+import { huskStreet } from '../../../../../engine/page/husk-car.ts'
+import { expectModel } from '../../../../../engine/page/husk-residency.ts'
 import type { LocalLightSink } from '../../../../../engine/page/lights.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayFeaturesDeps } from '../main/play-features.ts'
@@ -17,7 +19,7 @@ import { bayStage, MACK, MACK_SKIN, type BayStage, type Shot } from './bay-stage
 import { FACES, STARTERS, checkpoint, starterCar, type BayCheckpoint, type Driver, type Identity, type Starter } from '../../../../../engine/page/driver.ts'
 import { mackUi, type MackUi } from './mack-ui.ts'
 import { mackMessage } from './messages.ts'
-import { waitForOpeningCar } from './opening.ts'
+import { modelSettled, OPENING_WAIT_S, waitForOpeningCar } from './opening.ts'
 import { localSpeech } from './radio.ts'
 
 const speech = {
@@ -31,6 +33,11 @@ const speech = {
   keys: 'Solid choice. Keys are in it, plates are clean.',
   heat: "If the cops clock you again, duck in here unfollowed and I'll swap your tags. Go.",
 }
+
+/** The car the picker opens on. Its model loads while Mack talks, and the camera stays on him until it has. */
+const FIRST: Starter = 'hoshi_wrt'
+/** The longest he is held past his line (seconds). A car later than this is the picker's to explain. */
+const HOLD_S = 6
 
 const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
 
@@ -54,7 +61,8 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
   let scene: Scene | null = null
   let bay: Bay, ui: MackUi, stage: BayStage | null = null
   let identity: Identity, driver: Driver
-  let shot: Shot | null = null, elapsed = 0, duration = 0
+  let shot: Shot | null = null, elapsed = 0, duration = 0, held = false
+  let unexpect: (() => void) | null = null
   let toro: Thing | null = null, starter: Thing | null = null
   let servicePaint: Respray | null | undefined
   let wanted: Starter | null = null, showing: Starter | null = null, bringing = false
@@ -85,6 +93,8 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
     stage?.destroy()
     stage = null
     shot = null
+    unexpect?.()
+    unexpect = null
     void avatar.setNpc(MACK, null)
   }
   function destroy() {
@@ -190,6 +200,8 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       }
       showing = asked
       starter = car
+      unexpect?.()
+      unexpect = null
       describe(asked)
     }
     bringing = false
@@ -231,6 +243,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
     shot = next
     elapsed = 0
     duration = Infinity
+    held = false
     if (next === 'shutter' || next === 'open') {
       ui.wait()
       duration = next === 'shutter' ? 1.4 : 0.68
@@ -248,7 +261,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       if (next === 'offer') {
         discard(toro)
         toro = null
-        void preview('hoshi_wrt')
+        void preview(FIRST)
       }
       const text = next === 'hash' ? speech.hash(identity.name) : speech[next]
       ui.line(text, next === 'hash' ? 'Mack  ·  Hash queued — Propagating…' : 'Mack',
@@ -265,7 +278,13 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       case 'core': cue('case'); break
       case 'case': cue('name'); break
       case 'name': cue('id'); break
-      case 'hash': cue('offer'); break
+      case 'hash':
+        // The next shot is the car itself.
+        if (!modelSettled(huskStreet(), FIRST) && elapsed < duration + HOLD_S) {
+          if (!held) ui.line(speech.hash(identity.name), 'Mack', 'Bringing it out…')
+          held = true
+        } else cue('offer')
+        break
       case 'offer': cue('cars'); break
       case 'keys': cue('heat'); break
       case 'heat': cue('open'); break
@@ -433,6 +452,12 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
       if (!live()) return
       await avatar.setNpc(MACK, MACK_SKIN)
       if (!live()) { void avatar.setNpc(MACK, null); return }
+      if (point.stage !== 'keys') unexpect ??= expectModel(FIRST)
+      if (point.stage === 'starter') {
+        const until = performance.now() + OPENING_WAIT_S * 1000
+        while (live() && !modelSettled(huskStreet(), FIRST) && performance.now() < until) await frame()
+        if (!live()) return
+      }
       stage = bayStage(d, bay, toro, ui)
       cue(point.stage === 'reveal' ? 'shutter' : point.stage === 'id' ? 'id' : point.stage === 'starter' ? 'cars' : 'keys')
       d.finishLoading()
@@ -449,7 +474,7 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
     if (shot && stage) {
       elapsed += dt
       stage.update(shot, elapsed, dt)
-      if (elapsed >= duration && (!speaker.speaking || elapsed > duration + 3)) next()
+      if (held || elapsed >= duration && (!speaker.speaking || elapsed > duration + 3)) next()
       return
     }
     // Service remakes the car a second time to face the door. Remember that
