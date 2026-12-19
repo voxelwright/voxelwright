@@ -952,12 +952,12 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // Each lamp of a pair takes 0.76 of one beam. A lone marked lamp keeps a whole beam's strength, never more than
         // the pair threw for the same damage.
         const pairShare = twin && !lone ? 0.76 : 1.0
-        const power = (low * 6.4 + hi * 4.2) * pairShare
+        const power = (low * 7.6 + hi * 4.2) * pairShare
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
         const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
-        const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.89) : hi > 0.2 ? 0.88 : 0.78
+        const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.92) : hi > 0.2 ? 0.88 : 0.78
         const focus = 1.0
         const spec = hi > 0.2 ? 1.45 : 1.15
 
@@ -1021,12 +1021,13 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
           const lone = !!tails && !(left && right)
           const loneCorner = !lone ? 1 : left ? rl : rr
-          const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
+          const d0x = -fx - ux * 0.56, d0y = -fy - uy * 0.56, d0z = -fz - uz * 0.56
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-          const green = braking ? 0.042 : 0.032
+          const green = 0.015
+          const blue = 0.004
           const brakeRange = braking ? Math.round(32 + 56 * nightFade) : Math.round(54 + 26 * nightFade)
           const brakeHalf = braking ? Math.round(8 + 16 * nightFade) : Math.round(14 + 8 * nightFade)
-          const spec = (braking ? 1.35 + 0.45 * nightFade : 1.05 + 0.30 * nightFade) * (1 + frameWet * 0.55 * nightFade)
+          const spec = (braking ? 1.50 + 0.55 * nightFade : 1.10 + 0.35 * nightFade) * (1 + frameWet * 0.65 * nightFade)
           const score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {
             // Each lamp takes half, so the pair throws what the one light between them did.
@@ -1040,7 +1041,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
                 tailUniform, tailCluster,
                 bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
                 d0x * inv0, d0y * inv0, d0z * inv0,
-                power, green * power, 0.012 * power,
+                power, green * power, blue * power,
                 brakeRange, brakeHalf, 0.44, 0.82,
                 0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL | sideBit(side), true,
               )
@@ -1057,7 +1058,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               tailUniform, tailCluster,
               bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
               d0x * inv0, d0y * inv0, d0z * inv0,
-              power, green * power, 0.012 * power,
+              power, green * power, blue * power,
               brakeRange, brakeHalf, 0.44, 0.82,
               0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
             )
@@ -1096,41 +1097,41 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         )
       }
 
-      // 5. Nitrous boost exhaust glow (player boost).
+      // 5. Nitrous boost exhaust glow (player boost): split outboard left/right clusters so quad/dual pipes cast twin road reflections (#2096).
       if (boost > 0.05) {
-        let px = 0, py = 0, pz = 0
-        let emitBoost = true
+        const emitBoostPoint = (cf: number, cu: number, cr: number, scale: number, range: number, dHalf: number, spec: number, roleTag: number) => {
+          const power = boost * 5.0 * scale
+          pushEmit(
+            inUniform, inCluster,
+            bx + fx * cf + ux * cu + rx * cr,
+            by + fy * cf + uy * cu + ry * cr,
+            bz + fz * cf + uz * cu + rz * cr,
+            0, -1, 0,
+            0.16 * power, 0.74 * power, 1.0 * power,
+            range, dHalf, -2.0, -1.0, 0.0, 0.0, spec, baseScore * 1.4, LIGHT_CAR, roleTag,
+          )
+        }
         if (Array.isArray(exhaustTips)) {
           let sumF = 0, sumU = 0, sumR = 0, tipCount = 0
+          let lF = 0, lU = 0, lR = 0, lCount = 0
+          let rF = 0, rU = 0, rR = 0, rCount = 0
           for (let i = 0; i < exhaustTips.length; i++) {
             const tip = exhaustTips[i]
             if (tip && Number.isFinite(tip[0]) && Number.isFinite(tip[1]) && Number.isFinite(tip[2])) {
               sumF += tip[0]; sumU += tip[1]; sumR += tip[2]; tipCount++
+              if (tip[2] < -4) { lF += tip[0]; lU += tip[1]; lR += tip[2]; lCount++ }
+              else if (tip[2] > 4) { rF += tip[0]; rU += tip[1]; rR += tip[2]; rCount++ }
             }
           }
-          if (tipCount === 0) {
-            emitBoost = false
-          } else {
-            const cf = sumF / tipCount, cu = sumU / tipCount, cr = sumR / tipCount
-            px = bx + fx * cf + ux * cu + rx * cr
-            py = by + fy * cf + uy * cu + ry * cr
-            pz = bz + fz * cf + uz * cu + rz * cr
+          if (lCount > 0 && rCount > 0) {
+            emitBoostPoint(lF / lCount - 1.5, lU / lCount, lR / lCount, 0.58, 125, 34, 1.35, ROLE_BOOST | SIDE_LEFT)
+            emitBoostPoint(rF / rCount - 1.5, rU / rCount, rR / rCount, 0.58, 125, 34, 1.35, ROLE_BOOST | SIDE_RIGHT)
+          } else if (tipCount > 0) {
+            emitBoostPoint(sumF / tipCount - 1.5, sumU / tipCount, sumR / tipCount, 1.0, 145, 40, 1.25, ROLE_BOOST)
           }
         } else {
           const backOff = halfLen + 2.5
-          px = bx - fx * backOff + ux * 4.5
-          py = by - fy * backOff + uy * 4.5
-          pz = bz - fz * backOff + uz * 4.5
-        }
-        if (emitBoost) {
-          const power = boost * 5.0
-          pushEmit(
-            inUniform, inCluster,
-            px, py, pz,
-            0, -1, 0,
-            0.16 * power, 0.74 * power, 1.0 * power,
-            155, 44, -2.0, -1.0, 0.0, 0.0, 1.2, baseScore * 1.4, LIGHT_CAR, ROLE_BOOST,
-          )
+          emitBoostPoint(-backOff, 4.5, 0, 1.0, 155, 44, 1.2, ROLE_BOOST)
         }
       }
     },

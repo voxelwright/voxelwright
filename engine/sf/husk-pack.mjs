@@ -463,6 +463,8 @@ function packVariant(parts, manifest, options, shared) {
   }
   const outside = renderParts.find((p) => p.name === 'outside')
   if (!outside) throw new Error('the GLB has no node named outside')
+  const hasFrontLamp = renderParts.some((q) => isLampPart(q.name) && !isRearLamp(q.name))
+  const hasRearLamp = renderParts.some((q) => isLampPart(q.name) && isRearLamp(q.name))
   const frame = shared.frame ??= huskFrame(outside, manifest)
   const toVertex = (p, kind) => {
     const n = p.positions.length / 3, vertex = new Float32Array(n * PACK_VERTEX_FLOATS)
@@ -530,7 +532,13 @@ function packVariant(parts, manifest, options, shared) {
     if (p.maskPng && p.uvs && kind !== 'glass') {
       const mask = decode(p.maskPng)
       lampSamples(mask, vertex, p.indices, lampSums)
-      sections[`${p.name}.mask`] = packMask(downsampleRgba(mask, capTex, 'linear'))
+      // A distance mask keeps its edges when shrunk. When both front and rear lamps live on dedicated `lamp_*`
+      // modules (#2096), `outside.mask` no longer draws the small lamps, so phone packs halve it like `outside.material`
+      // to keep `outside >= 40k` tris inside the 30 MB GPU cap without tripping near-budget retries.
+      const maskSide = p.name === 'outside' && p.maskEdges === 'distance' && spec.maxTextureSize && hasFrontLamp && hasRearLamp
+        ? Math.min(capTex, spec.maxTextureSize / 2)
+        : capTex
+      sections[`${p.name}.mask`] = packMask(downsampleRgba(mask, maskSide, 'linear'))
       meta.mask = `${p.name}.mask`
     }
     if (p.materialPng && p.uvs) {
@@ -736,10 +744,13 @@ function packVariant(parts, manifest, options, shared) {
     // The phone tier also runs on Intel, which expands the paint mesh.
     // Fit both layouts before returning this pack to any caller.
     const gpu = huskGpuBytes(container, { separatePaintCorners: true })
-    // A car with heavy textures gives up near triangles, down to the budget of a desktop's same level.
+    // A car with heavy textures trims only the near triangles needed to fit the 30 MB budget (min 4% step to converge quickly).
     if (gpu.total > HUSK_PHONE_MAX_BYTES && nearScale > 0.4) {
-      console.warn(`phone pack: ${(gpu.total / 1e6).toFixed(2)} MB on the GPU; packing again with ${Math.round((nearScale - 0.2) * 100)}% of the near budget`)
-      return packVariant(parts, manifest, { ...options, nearScale: nearScale - 0.2 }, shared)
+      const over = gpu.total - HUSK_PHONE_MAX_BYTES
+      const drop = Math.max(0.04, Math.min(0.25, (over / Math.max(gpu.geometry, 1)) * 1.15))
+      const nextScale = Math.max(0.35, Math.round((nearScale - drop) * 100) / 100)
+      console.warn(`phone pack: ${(gpu.total / 1e6).toFixed(2)} MB on the GPU; packing again with ${Math.round(nextScale * 100)}% of the near budget`)
+      return packVariant(parts, manifest, { ...options, nearScale: nextScale }, shared)
     }
     if (gpu.total > HUSK_PHONE_MAX_BYTES) {
       throw new Error(`phone husk pack GPU footprint ${(gpu.total / 1e6).toFixed(2)} MB exceeds ${(HUSK_PHONE_MAX_BYTES / 1e6).toFixed(0)} MB budget`)

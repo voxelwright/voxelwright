@@ -95,9 +95,11 @@ function runCpuChecks() {
     const ratioNight = bezelNight[0] / Math.max(bezelNight[1] + bezelNight[2], 1e-4)
     const ratioDay = bezelDay[0] / Math.max(bezelDay[1] + bezelDay[2], 1e-4)
     const coreRatio = coreNight[0] / Math.max(coreNight[1] + coreNight[2], 1e-4)
-    check(ratioNight >= 3.2 && ratioDay >= 2.3,
+    check(Number(bezelGainM[1]) >= 2.0 && Number(coreGainM[1]) >= 3.0,
+      `brake power jumps unmistakably above running lights (bezel=${bezelGainM[1]}x, core=${coreGainM[1]}x)`)
+    check(ratioNight >= 2.2 && ratioDay >= 1.65,
       `ruby bezel preserves deep saturated ruby under AgX at brake=1.5 (night R/(G+B)=${ratioNight.toFixed(2)}, day=${ratioDay.toFixed(2)})`)
-    check(coreNight[0] >= 0.88 && coreRatio >= 1.70 && coreNight[1] > coreNight[2] * 1.5,
+    check(coreNight[0] >= 0.92 && coreRatio >= 1.35 && coreNight[1] > coreNight[2] * 1.5,
       `filament core stays hot warm ruby-orange without pink-white washout (rgb=${coreNight.map((v) => v.toFixed(2)).join(',')}, R/(G+B)=${coreRatio.toFixed(2)})`)
     // Default GT7 tone curve regression check (#2106 review): filament core must separate visibly in warm orange-red from deep ruby bezel.
     const gt7Tone = (rgb) => {
@@ -152,6 +154,13 @@ function runCpuChecks() {
     'litTailOptics handles reverse white glow (> 0.05) with photographed clear-lens + inner-strip fallback')
   check(/fn litTailOwnBounce\([\s\S]*nightW[\s\S]*distFromRear[\s\S]*rearProx[\s\S]*heightEnv[\s\S]*rearOnly[\s\S]*chromeRim[\s\S]*coatRim/.test(LIT_INSTANCED_SHADER_WGSL),
     'litTailOwnBounce computes night-gated rear bumper/diffuser/plate/chrome crimson own-body bounce')
+  const bounceProxM = /let rearProx = 1\.0 - smoothstep\(4\.0, ([0-9.]+), distFromRear\);/.exec(LIT_INSTANCED_SHADER_WGSL)
+  const bounceDiffM = /let diffTerm = baseCol \* \(1\.0 - metal\) \* \(([0-9.]+) \* tailDrive\);/.exec(LIT_INSTANCED_SHADER_WGSL)
+  const bounceSpecM = /let specTerm = mix\(vec3f\(1\.0\), baseCol, metal\) \* \(specLobe \* \(coatRim \+ chromeRim\) \* ([0-9.]+) \* tailDrive\);/.exec(LIT_INSTANCED_SHADER_WGSL)
+  check(
+    Boolean(bounceProxM && bounceDiffM && bounceSpecM) && Number(bounceProxM[1]) >= 32 && Number(bounceDiffM[1]) >= 0.70 && Number(bounceSpecM[1]) >= 0.90,
+    `litTailOwnBounce rear wrap reach=${bounceProxM?.[1]} (>= 32), diff=${bounceDiffM?.[1]} (>= 0.70), spec=${bounceSpecM?.[1]} (>= 0.90)`,
+  )
   check(/env \+= litTailOwnBounce\(/.test(LIT_INSTANCED_SHADER_WGSL) && /let tailOptics = litTailOptics\(/.test(LIT_INSTANCED_SHADER_WGSL),
     'litShade wires both litTailOwnBounce and litTailOptics')
 

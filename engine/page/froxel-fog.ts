@@ -698,13 +698,22 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
     let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
-    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.45 -> ceiling ~1.15 m^-1) keeps dense drift-smoke brake glow moody crimson instead of a white-peach fireball.
+    // Inside brake-lit night drift smoke, suppress warm ambient/streetlamp green-blue lift so tire smoke reads moody ruby-crimson instead of orange fire (#2096).
+    let nightScaleFinal = clamp(nightVolWeight, 0.0, 1.0);
+    var envSuppr = 1.0;
+    var nonCrimsonTint = vec3f(1.0);
+    if (driftSmokeMask > 0.001 && crimsonLightAccum.r > 0.05 && nightScaleFinal > 0.001) {
+      let crDom = clamp(driftSmokeMask * smoothstep(0.05, 0.35, crimsonLightAccum.r) * nightScaleFinal, 0.0, 1.0);
+      envSuppr = mix(1.0, 0.38, crDom);
+      nonCrimsonTint = vec3f(mix(1.0, 0.78, crDom), mix(1.0, 0.28, crDom), mix(1.0, 0.22, crDom));
+    }
+    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.36 -> ceiling ~0.92 m^-1) keeps dense drift-smoke brake glow moody crimson instead of orange fire or cream-white.
     let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
     var crScale = 1.0;
-    if (crPeak > 0.45) {
-      crScale = (0.45 + 0.70 * (1.0 - exp(-(crPeak - 0.45) * 1.15))) / crPeak;
+    if (crPeak > 0.36) {
+      crScale = (0.36 + 0.56 * (1.0 - exp(-(crPeak - 0.36) * 1.78))) / crPeak;
     }
-    inScatter = albedo * (envLightAccum * envWakeBoost + localLightAccum * localWakeBoost) * sigmaT + rawCrimsonScatter * crScale;
+    inScatter = albedo * (envLightAccum * envWakeBoost * envSuppr + localLightAccum * localWakeBoost) * nonCrimsonTint * sigmaT + rawCrimsonScatter * crScale;
   }
 
   var result = vec4f(inScatter, sigmaT);
