@@ -354,6 +354,8 @@ async function main() {
     // Every frame's start on the page's clock and its laps, in arrays made once: nothing is allocated as frames pass.
     const CAP = 40_000
     const G = (globalThis.__play = { on: false, openedAt: 0, gaps: [], gapAt: [], slowCalls: [], samples: [], stalls: [], lapMost: {}, gpuSum: 0, gpuN: 0, lastSample: 0, n: 0, ticks: new Float64Array(CAP), laps: new Float32Array(CAP * LAPS.length), calls: {} })
+    G.preChaseAt = []
+    G.preChaseCalls = []
     // The browser's own calls that can hold the page's thread (an upload that reads back from the GPU, a pipeline
     // compiled where it is made, a layout forced), each timed where it is called: how often, how long in all, and the
     // longest one. It needs no profiler, so it says the same of a deployed, bundled page and of a phone's. Two clock
@@ -365,20 +367,27 @@ async function main() {
         if (typeof made !== 'function') continue
         const row = (G.calls[`${label}.${name}`] = { n: 0, ms: 0, worst: 0 })
         proto[name] = function () {
-          if (!G.on) return made.apply(this, arguments)
+          // A street pack can upload before the chase. Keep its slow calls
+          // separately so boot never contributes to the chase totals or cap.
+          const playing = G.on
+          if (!playing) {
+            const load = globalThis.engine?.huskLoad
+            if (G.openedAt || load?.startedAt == null || load.readyAt != null) return made.apply(this, arguments)
+          }
+          const slow = playing ? G.slowCalls : G.preChaseCalls
           const t = performance.now()
           try { return made.apply(this, arguments) } finally {
             const d = performance.now() - t
-            row.n++; row.ms += d
+            if (playing) { row.n++; row.ms += d }
             // A call of 2 ms or more, kept with when it ended and which resource it was for (the mesh car's load is judged on its own).
-            if (d >= 2 && G.slowCalls.length < 600) {
+            if (d >= 2 && slow.length < 600) {
               const a0 = arguments[0], a1 = arguments[1]
               // A call with no labelled resource (`createImageBitmap` on a Blob or bitmap) is named by the page file
               // that made it, so the mesh car's own decode on the page's thread is judged with its uploads (#961).
               const on = String(a0?.label ?? a0?.texture?.label ?? a1?.texture?.label ?? '') || (String(new Error().stack).match(/\b(husk-[a-z-]+)(?:-[A-Za-z0-9_]{6,})?\.(?:ts|js)/)?.[1] ?? '')
-              G.slowCalls.push({ call: `${label}.${name}`, ms: d, at: performance.now(), on })
+              if (playing || /husk/.test(on)) slow.push({ call: `${label}.${name}`, ms: d, at: performance.now(), on })
             }
-            if (d > row.worst) {
+            if (playing && d > row.worst) {
               row.worst = d
               // The longest one, if it is long: who called it (this wrapper is still on their stack) and with what.
               if (d >= 8) {
@@ -429,6 +438,9 @@ async function main() {
         drawnWas = frames
         if (typeof e.frameAt === 'number' && e.frameAt > 0) now = e.frameAt
       }
+      // Keep actual draws through the first draw in the chase, closing
+      // any load gap across the boundary. Never count loader-only refreshes.
+      if (frames > 0 && e.frameAt > 0 && (!G.openedAt || last < G.openedAt)) G.preChaseAt.push(now)
       if (G.on && e && G.n < CAP) {
         // (The laps read at a frame's start are those of the frame before it.)
         const laps = e.laps ?? {}, at = G.n * LAPS.length
@@ -581,7 +593,7 @@ async function main() {
     return {
       gpuPassMs: e.gpuPassMs ?? null,
       recorderStalls: (e.recorder?.anomalies ?? []).filter(a => a.kind === 'frame_stall' && Date.parse(a.at) >= performance.timeOrigin + G.openedAt).map(a => a.detail),
-      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.slowCalls, husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
+      windowMs: performance.now() - G.openedAt, openedWallMs: performance.timeOrigin + G.openedAt, openedPageMs: G.openedAt, gaps: G.gaps, gapAt: G.gapAt, slowCalls: G.preChaseCalls.concat(G.slowCalls), husk: (() => { const st = e.huskStreet?.(); return e.huskLoad ? { preChaseAt: G.preChaseAt, load: { ...e.huskLoad }, cars: st?.cars ?? null, drawn: st?.drawn ?? null, decodes: st?.decodes ?? null, byLevel: st?.byLevel ?? null, draws: st?.draws ?? null, triangles: st?.triangles ?? null, uploadQueueBytes: st?.uploadQueueBytes ?? null } : null })(), samples: G.samples, stalls: G.stalls, calls: G.calls, ticks: Array.from(G.ticks.subarray(0, G.n)), laps: Array.from(G.laps.subarray(0, G.n * (G.laps.length / G.ticks.length))), told: e.recorder?.summary?.() ?? null, arrivals: (() => { const a = e.alive?.arrivals; return a ? { worn: a.worn.slice(), kits: { ...a.kits }, occupancy: a.occupancy ?? null, openedAt: G.openedAt } : null })(), gpuErrors: G.gpuErrors, lockAtOpen: G.lockAtOpen ?? null, governor: e.governor ?? null, tiered: (() => { const g = e.graphics; return g ? { preset: g.preset ?? null, settler: g.autoDetect?.settler ?? null, atOpen: globalThis.__play.tierAtOpen ?? null } : null })(), characters: (() => { const st = e.avatar?.status?.(); return st ? { drawn: st.drawnInstances, triangles: st.drawnTriangles, shadowCasters: st.shadowCasters ?? null, dynamicShadows: Boolean(e.dynShadows?.active), dynamicShadowsMs: e.dynShadows?.ms ?? null } : null })(), resolution: (() => { const r = e.graphics?.resolution ?? {}; return { target: r.target ?? null, refreshHz: r.refreshHz ?? null } })(), pipelines: pr ? { totalCompiled: pr.totalCompiled, warmupFrames: pr.warmupFrames, latePipelineCompiles: pr.latePipelineCompiles, playCompilesStarted: pr.playCompilesStarted ?? null, playCompilesPending: pr.playCompilesPending ?? null, playCompileLabels: pr.playCompileLabels ?? [], lateCompiles: (pr.lateCompiles ?? []).slice(0, 16).map((c) => ({ ...c, atS: typeof pr.loaderDismissedAtMs === 'number' ? Math.round((pr.loaderDismissedAtMs + c.elapsedSec * 1000 - G.openedAt) / 100) / 10 : null })) } : null, pageMem: { jsUsedMB: pm ? Math.round(pm.usedJSHeapSize / 1048576) : null, jsTotalMB: pm ? Math.round(pm.totalJSHeapSize / 1048576) : null, gpuLedgerMB: gl ? Math.round((gl.totalBytes ?? 0) / 1048576) : null, gpuPeakMB: gl ? Math.round((gl.peakBytes ?? 0) / 1048576) : null, coreWasmMB: cm ? Math.round((cm.wasmBytes ?? 0) / 1048576) : null, workersWasmMB: null, workerCount: null, tilesHeldMB: null },
     }
   })
   // (The governor's feed is kept in a file of its own: 4096 rows.)
