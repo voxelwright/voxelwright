@@ -357,6 +357,7 @@ export function street(o: StreetOptions): Street {
     snapshot: trafficSys.snapshot,
     policeCars: trafficSys.policeCars,
     pushOutFoot: trafficSys.pushOutFoot,
+    carAt: pedSys.carAt,
     macro: trafficSys.macro,
     trafficAiStats: trafficSys.trafficAiStats,
     crowdAiStats: pedSys.crowdAiStats,

@@ -40,10 +40,16 @@ const FRONTS: readonly (readonly [number, number, number])[] = [
 
 /** Lateral stand-off outside the driver's door flank (cells; 4.4 cells = 0.44 m) so hands reach the handle without clipping. */
 export const DOOR_STANDOFF_CELLS = 4.4
+/** The same from the door's hinge, where the panel is (cells). */
+const DOOR_STAND_FROM_HINGE_CELLS = 5.4
+const SILL_FROM_HINGE_CELLS = 6.4
 /** Lateral stand-off beside an open vehicle with no door (scooter/kart, cells). */
 export const OPEN_VEHICLE_STANDOFF_CELLS = 4.5
-/** Maximum driver-door swing angle (radians; ~62 deg). */
-export const DOOR_OPEN_MAX_RAD = 1.08
+/** Maximum driver-door swing angle (radians; ~70 deg). A low coupe's window frame leans in over the seat: at 62 deg it was
+ * through a shoulder. */
+export const DOOR_OPEN_MAX_RAD = 1.22
+/** How far this door opens (radians): a long one less, or its pull is out of reach from the seat. */
+export const doorOpenRad = (door: { readonly length: number }): number => Math.min(DOOR_OPEN_MAX_RAD, Math.max(1.1, DOOR_OPEN_MAX_RAD - (door.length - 11.5) * 0.07))
 /** Horizontal arrival tolerance to the driver-door anchor before starting `open` (cells). */
 export const DOOR_APPROACH_ARRIVE_CELLS = 2.8
 /** Approach run speed (cells/s; 3.6 m/s), easing down to walk speed near the door. */
@@ -84,8 +90,8 @@ export interface DriverPull {
 export const CAR_ENTRY_OPEN_DOOR_START = 0.31
 export const CAR_ENTRY_OPEN_DOOR_END = 0.74
 /** Normalized clip progress in `enter` over which the driver's door swings shut from `DOOR_OPEN_MAX_RAD` to 0. */
-export const CAR_ENTRY_CLOSE_DOOR_START = 0.55
-export const CAR_ENTRY_CLOSE_DOOR_END = 0.81
+export const CAR_ENTRY_CLOSE_DOOR_START = 0.57
+export const CAR_ENTRY_CLOSE_DOOR_END = 0.86
 /**
  * Model-space yaw turn baked into `car_enter` from standing-facing-door (`f=0`) to seated-facing-wheel (`f=1`, radians).
  * Cancel this turn while the entrance clip is playing. Fade the correction out with that clip.
@@ -354,6 +360,9 @@ function nlerpQuat(a: readonly number[], b: readonly number[], t: number): [numb
   return [x / l, y / l, z / l, w / l]
 }
 
+/** How much of the way forward to the seat is gone as they pass the opening. */
+const SEAT_FORWARD_FIRST = 0.24
+
 /** Place a rider at the recorded point in the sit, shared by the player and departing drivers.
  * The outside foot stays planted until the inner leg lifts. Unwind the take's turn as Driving replaces it. */
 export function seatTransfer(
@@ -363,9 +372,13 @@ export function seatTransfer(
   const travel = smoothstep(0.29, 0.81, frac)
   // A displaced driver travels farther, carried by the pull even after clearing the sill.
   const across = pulled ? 1 - pullTravel(1 - frac) : travel
-  at[0] = outside[0] + (seat[0] - outside[0]) * across
+  // Behind the open door first, and then forward to the wheel: forward sooner, a shoulder goes through the window's frame,
+  // which leans in over a low seat. Later, the hips go through the rear edge of the opening.
+  const ix = Math.sin(doorYaw), iz = -Math.cos(doorYaw), dx = seat[0] - outside[0], dz = seat[2] - outside[2], inward = dx * ix + dz * iz
+  const along = pulled ? across : SEAT_FORWARD_FIRST * smoothstep(0.35, 0.6, frac) + (1 - SEAT_FORWARD_FIRST) * smoothstep(0.38, 0.94, frac)
+  at[0] = outside[0] + ix * inward * across + (dx - ix * inward) * along
   at[1] = outside[1] + (seat[1] - outside[1]) * travel
-  at[2] = outside[2] + (seat[2] - outside[2]) * across
+  at[2] = outside[2] + iz * inward * across + (dz - iz * inward) * along
   const seatBlend = cabin.enclosed ? smoothstep(0.35, 0.94, frac) : 0
   const turn = CAR_ENTRY_ENTER_CLIP_YAW_OFFSET * (1 - drivingBlend(frac))
   const qStart = quatFromPersonYaw(doorYaw)
@@ -417,12 +430,16 @@ export function computeCarEntryAnchors(spec: CarEntryVehicleSpec): CarEntryAncho
     outer: [10.25, 0.3, 0.4], inner: [6, 2, 0.8] }
   const hingeAlong = (door.hinge[0] - sx / 2) * f[0] + (door.hinge[2] - sz / 2) * f[2]
   const doorAlong = hasDoor ? hingeAlong - door.length - 2.35 : along
-  const thresholdLocal = sidePoint(hasDoor ? Math.min(along - 0.8, hingeAlong - 9.65) : along, doorStandoff)
   const latOut = halfWide + doorStandoff
+  // Beside the door, and the door may stand well in from the car's widest point: from farther out, the swing carries them
+  // off the shoe they stand on.
+  const hingeOut = -((door.hinge[0] - sx / 2) * r[0] + (door.hinge[2] - sz / 2) * r[2])
+  const standOut = hasDoor ? Math.min(latOut, hingeOut + DOOR_STAND_FROM_HINGE_CELLS) : latOut
+  const thresholdLocal = sidePoint(hasDoor ? Math.min(along - 0.8, hingeAlong - 9.65) : along, (hasDoor ? Math.min(latOut, hingeOut + SILL_FROM_HINGE_CELLS) : latOut) - halfWide)
   const doorStandLocal: [number, number, number] = [
-    +(sx * 0.5 + f[0] * doorAlong - r[0] * latOut).toFixed(2),
+    +(sx * 0.5 + f[0] * doorAlong - r[0] * standOut).toFixed(2),
     0,
-    +(sz * 0.5 + f[2] * doorAlong - r[2] * latOut).toFixed(2),
+    +(sz * 0.5 + f[2] * doorAlong - r[2] * standOut).toFixed(2),
   ]
 
   // Ejected driver steps outward and slightly rearward so they clear the open door and entering player.
@@ -1080,7 +1097,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       return [x, groundY(x, z, doorY), z]
     }
     const swing = (fraction: number): boolean => {
-      const u = doorAngle / DOOR_OPEN_MAX_RAD
+      const u = doorAngle / doorOpenRad(anc.door)
       const weight = smoothstep(0.03, CAR_ENTRY_OPEN_DOOR_START, fraction) * (1 - smoothstep(CAR_ENTRY_OPEN_DOOR_END, 0.96, fraction))
       const clear = smoothstep(0.69, 1, fraction)
       // Clear the inside edge of the glass as it swings behind the
@@ -1125,7 +1142,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
 
     if (phase === 'close') {
       const remaining = 1 - clamp01(phaseTime / phaseDuration)
-      doorAngle = DOOR_OPEN_MAX_RAD * smoothstep(CAR_ENTRY_OPEN_DOOR_START, CAR_ENTRY_OPEN_DOOR_END, remaining)
+      doorAngle = doorOpenRad(anc.door) * smoothstep(CAR_ENTRY_OPEN_DOOR_START, CAR_ENTRY_OPEN_DOOR_END, remaining)
       activeTarget.setDoorAngle?.(doorAngle)
       if (!swing(remaining)) return abort('blocked', true)
       // Whoever is already on the pavement may go when they like. The door shuts by itself behind them.
@@ -1141,7 +1158,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     if (phase === 'open') {
       const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
       const openFactor = smoothstep(CAR_ENTRY_OPEN_DOOR_START, CAR_ENTRY_OPEN_DOOR_END, frac)
-      doorAngle = Math.max(doorAngle, DOOR_OPEN_MAX_RAD * openFactor)
+      doorAngle = Math.max(doorAngle, doorOpenRad(anc.door) * openFactor)
       activeTarget.setDoorAngle?.(doorAngle)
       if (!swing(frac)) return abort('blocked', true)
       setSafeExterior(...curAt)
@@ -1151,7 +1168,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
       }
 
       if (phaseTime >= phaseDuration) {
-        doorAngle = DOOR_OPEN_MAX_RAD
+        doorAngle = doorOpenRad(anc.door)
         activeTarget.setDoorAngle?.(doorAngle)
         requestWake(activeTarget)
         if (activeTarget.hasOccupant()) {
@@ -1165,7 +1182,7 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     }
 
     if (phase === 'pull') {
-      doorAngle = DOOR_OPEN_MAX_RAD
+      doorAngle = doorOpenRad(anc.door)
       activeTarget.setDoorAngle?.(doorAngle)
 
       const frac = clamp01(phaseTime / Math.max(0.05, phaseDuration))
@@ -1244,13 +1261,14 @@ export function createCarEntryController(options: CarEntryControllerOptions = {}
     const { seatBlend, frame } = seatTransfer(curAt, threshold, seatWorld, sample.rot, basis.doorFaceYaw, anc, frac)
 
     if (anc.hasDoor) {
-      // In a low seat the shoulder drops behind the sill sooner. Start
-      // drawing the panel in as soon as the palm has taken its weight.
-      const start = CAR_ENTRY_CLOSE_DOOR_START - 0.05 * (1 - smoothstep(7.8, 9.8, anc.door.top))
-      const closeFactor = smoothstep(start, CAR_ENTRY_CLOSE_DOOR_END, frac)
-      doorAngle = DOOR_OPEN_MAX_RAD * (1 - closeFactor)
-      const weight = smoothstep(0.26, 0.5, frac) * (1 - smoothstep(0.81, 0.94, frac))
-      if (weight > 0) grip = { hand: 'left', at: panelPoint(...anc.door.inner), weight }
+      const closeFactor = smoothstep(CAR_ENTRY_CLOSE_DOOR_START, CAR_ENTRY_CLOSE_DOOR_END, frac)
+      doorAngle = doorOpenRad(anc.door) * (1 - closeFactor)
+      const weight = smoothstep(0.26, 0.5, frac) * (1 - smoothstep(CAR_ENTRY_CLOSE_DOOR_END, 0.96, frac))
+      if (weight > 0) {
+        // The elbow keeps in from the panel and under the window, whose frame leans in over the seat.
+        const [d, inset, drop] = anc.door.inner, at = panelPoint(d, inset, drop), inward = panelPoint(d, inset + 1, drop + 1)
+        grip = { hand: 'left', at, weight, elbow: [inward[0] - at[0], inward[1] - at[1], inward[2] - at[2]] }
+      }
       else if (occupantEjected && !leaving && frac < 0.26) catchJamb(1 - smoothstep(0.10, 0.26, frac))
       activeTarget.setDoorAngle?.(doorAngle)
     }

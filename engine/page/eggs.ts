@@ -926,7 +926,7 @@ export function eggs(page: EggsPage) {
   // Over every other mode a lane puts down (a tool's use goes to the top first): the moon takes a shot at it, and
   // under IDDQD no tool breaks anything.
   // E beside a thing of the city's that starts an egg uses it (a key held down is one use, not one each repeat). Pushed
-  // once, not as one comes near: a mode put on or taken off lets go of every key held, and a walk past was a stop.
+  // once, not as one comes near.
   page.controls.push({
     name: 'eggs',
     key: (code, e) => actions.matches('interact', code) && !e.repeat && found.key(),

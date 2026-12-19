@@ -331,6 +331,8 @@ let checks = [
   ['car-entry-clips', 'node', ['../kits/test/car-entry-clips.mjs'], false, here, { noCore: true }],
   ['car-entry', 'node', ['../games/voxels-world/test/car-entry.mjs'], false, here, { noCore: true }],
   ['car-bailout', 'node', ['../games/voxels-world/test/car-bailout.mjs'], false, here, { noCore: true }],
+  ['folk-rise', 'node', ['../games/voxels-world/test/folk-rise.mjs'], false],
+  ['folk-off-car', 'node', ['../games/voxels-world/test/folk-off-car.mjs'], false],
   ['character-gpu', 'node', ['../kits/test/character-gpu.mjs'], true],
   ['character-shadow', 'node', ['test/character-shadow.mjs'], true],
   ['living', 'node', ['test/living.mjs'], true],

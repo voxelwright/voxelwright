@@ -12,6 +12,7 @@ const tick = (s = 1 / 60) => { clock.step(s) }
 const seconds = () => clock.nowMs() / 1000
 const { createCarBailout, PLAYER_RAGDOLL, BAIL_LEAST_SPEED } = await import('../places/sf/main/car-bailout.ts')
 const { createCarEntryRuntime } = await import('../places/sf/main/car-entry-runtime.ts')
+const { computeCarEntryAnchors, doorOpenRad } = await import('../../../engine/page/car-entry.ts')
 const { PlayerHealth } = await import('../../../kits/combat/player-health.ts')
 const { RAGDOLL_MODE, poseToLimbTransforms } = await import('../../../engine/page/ragdoll-bridge.ts')
 const { placeRise, RISES, RISE_WALKS } = await import('../../../kits/characters/character-rise.ts')
@@ -20,7 +21,7 @@ const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const flush = () => new Promise((r) => setTimeout(r, 0))
 
 /** A car at `speed` cells/s along +x, and a core that answers with `answers` in turn (ids, 0 for no room). */
-const jumper = (answers, { speed = 278, ground = () => 33 } = {}) => {
+const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined } = {}) => {
   const is = { asks: [], adopted: [], forgot: 0, removed: [], hurt: [], pose: null, at: [100, 48, 200] }
   const thing = { id: 40, doorFL: 0, doorFR: 0 }
   const size = [46, 15, 20]
@@ -35,7 +36,7 @@ const jumper = (answers, { speed = 278, ground = () => 33 } = {}) => {
     poseFor: () => is.pose,
   }
   const bail = createCarBailout({
-    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground,
+    ragdolls: () => dolls, limbs: () => ({ ragdollRemove: (id) => is.removed.push(id) }), middleOf: () => is.at, ground, ...(clear ? { clear } : {}),
     throwOut: async (b) => { is.asks.push(b); return answers.shift() ?? 0 },
     hurt: (hit) => is.hurt.push(hit),
   })
@@ -60,6 +61,28 @@ const jumper = (answers, { speed = 278, ground = () => 33 } = {}) => {
   assert.ok(Math.abs(push[0]) < 1e-9 && push[1] > 0, 'the push is sideways and up: the car’s own speed is added in the core, not here')
   assert.ok(Math.abs(thing.doorFL) > 0.5 && !thing.doorFR, 'by the driver’s door, which is open')
   ok(`out by the driver's door ${(frames / 60).toFixed(2)} s after the key`)
+}
+{
+  // The core may answer before the door is wide open. It was shut from there: seen open 51 to 66 degrees, by the frame rate.
+  const peaks = []
+  for (const fps of [20, 60, 120]) for (const answers of [[7], [0, 7]]) {
+    const { is, thing, target, bail, lie } = jumper(answers), by = answers.length > 1 ? 'doorFR' : 'doorFL'
+    bail.start(thing, target)
+    let most = 0, was = 0, said = 'wait', jump = 0, frames = 0
+    for (; frames < 3 * fps; frames++) {
+      tick(1 / fps)
+      if (said === 'wait') { said = bail.step(); await flush(); if (is.adopted.length && !is.pose) lie([...is.at]); if (said === 'go') bail.out() }
+      bail.frame(1 / fps)
+      const now = Math.abs(thing[by])
+      most = Math.max(most, now); jump = Math.max(jump, Math.abs(now - was) * fps); was = now
+    }
+    assert.equal(said, 'go')
+    assert.ok(Math.abs(most - doorOpenRad(computeCarEntryAnchors(target.spec).door)) < 1e-6, `${fps} fps: wide open, not ${most.toFixed(3)} rad`)
+    assert.deepEqual([thing.doorFL, thing.doorFR], [0, 0], `${fps} fps: shut behind them`)
+    assert.ok(jump < 12, `${fps} fps: it swings, ${jump.toFixed(1)} rad/s at most`)
+    peaks.push(most)
+  }
+  ok(`their door swings wide open, ${(peaks[0] * 180 / Math.PI).toFixed(0)} degrees, before the wind shuts it: at 20, 60 and 120 fps, by either door`)
 }
 {
   // The runtime reads the body once from the seat, then they go. That one look began their time out there at zero: it was
@@ -105,6 +128,24 @@ const jumper = (answers, { speed = 278, ground = () => 33 } = {}) => {
     assert.deepEqual(j.is.removed, [7], `${what}: the ragdoll is taken out of the world`)
   }
   ok('whatever becomes of the ragdoll, they get up')
+}
+{
+  // No room to stand within 13 cells of where they lie: they crawl out of there no faster than someone can, and stand in the
+  // place that was looked at. Held to go, they were let go a frame short of it.
+  for (const wants of [false, true]) {
+    const lay = [100, 34, 200], near = (at) => Math.hypot(at[0] - lay[0], at[2] - lay[2]) < 13
+    const j = jumper([7], { clear: (at, lying) => lying || !near(at) })
+    j.bail.start(j.thing, j.target); await j.ready(); j.bail.pose(false); j.bail.out()
+    for (let i = 0; i < 60; i++) { tick(); j.lie([...lay]) ; if ('on' in j.bail.pose(false)) break }
+    const want = placeRise(j.is.pose ?? poseToLimbTransforms({ id: 7, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: lay, missingLimbs: 0, bones: Array(13).fill([-0.5, -0.5, -0.5, 0.5]) }), () => 33, (at, lying) => lying || !near(at))
+    const went = []
+    for (let i = 0; i < 60 * 20; i++) { tick(); const at = j.bail.pose(wants || went.length > 0 && wants); if (!at) break; if ('on' in at) went.push(at.at) }
+    const steps = went.slice(1).map((at, k) => Math.hypot(at[0] - went[k][0], at[2] - went[k][2]) * 60), last = went.at(-1)
+    assert.ok(went.length > 60, `they get up (${went.length} frames)`)
+    assert.ok(Math.max(...steps) < 14, `no faster than an easy walk (${Math.max(...steps).toFixed(0)} cells/s)`)
+    assert.ok(Math.hypot(last[0] - want.at[0], last[2] - want.at[2]) < 1e-6 && !near(last), `and are let go where there is room (${Math.hypot(last[0] - want.at[0], last[2] - want.at[2]).toFixed(2)} cells from it)`)
+  }
+  ok('with no room where they lie they crawl out, and stand in the place that was looked at')
 }
 {
   // The ragdoll's last pose is told once more from where the rise stands, so nothing but its frame of reference changes.

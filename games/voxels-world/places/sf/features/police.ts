@@ -72,6 +72,8 @@ export interface PoliceFeature extends Feature<'police', PoliceInit> {
   onVehicleHit(carId: number, isPolice: boolean, weapon: 'rifle' | 'rocket' | 'laser' | 'cannon' | 'crash', at: readonly [number, number, number]): void
   /** Notify a hit on a spawned foot officer (`isPoliceSeed(seed)`). */
   onOfficerHit(seed: number, damage: number, fatal: boolean): boolean
+  /** Whether a foot officer is down for good. */
+  officerDown(seed: number): boolean
   /** Called when a garage finishes respraying the player's car (Pay'n'Spray clears wanted). */
   onGarageRespray(): boolean
   /** Directly set wanted level (0..5) for QA / Studio / testing. */
@@ -316,6 +318,8 @@ export const policeFeature: PoliceFeature = {
     handleEvents()
     return hit
   },
+
+  officerDown: (seed) => sys?.officerDown(seed) ?? false,
 
   onGarageRespray() {
     if (!sys) return false

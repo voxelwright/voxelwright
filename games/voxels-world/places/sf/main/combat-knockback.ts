@@ -10,9 +10,10 @@ import type {
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { M } from '../../../../../engine/page/main/types.ts'
 
-import type { RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
+import { RAGDOLL_KNOCKDOWN_IMPULSE, type RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
 import type { CombatSpellsDeps, LimpEntry } from './combat-spells.ts'
 import { unitV, type V3 } from './combat-vec.ts'
+import type { FolkRise } from './folk-rise.ts'
 
 /** The most people down at once. */
 export const LIMP_MOST = 12
@@ -24,6 +25,8 @@ export interface FolkKnockbackContext {
   readonly deps: CombatSpellsDeps
   /** Who is limp now, by seed: the controller's, which also ages and draws them. */
   readonly limp: Map<number, LimpEntry>
+  /** Whoever of them is getting up again, and can be struck again (folk-rise.ts). */
+  readonly folkRise: Pick<FolkRise, 'rises' | 'stop'>
   /** The ragdoll controller as it is now (a lost device brings a new one). */
   readonly ragdolls: () => CombatSpellsDeps['ragdolls']
   /** How a struck body asks the mover for its ragdoll. */
@@ -32,7 +35,7 @@ export interface FolkKnockbackContext {
   readonly emitGunshotShock: (at: readonly number[], radius: number) => void
 }
 
-export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, markShot, emitGunshotShock }: FolkKnockbackContext) {
+export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdolls, limbs, markShot, emitGunshotShock }: FolkKnockbackContext) {
   const {
     far,
     query,
@@ -65,45 +68,56 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
     }
     if (evictSeed === null) return false
     limp.delete(evictSeed)
-    getRagdolls().forget(evictSeed)
+    getRagdolls().release(evictSeed)
     return true
   }
 
   const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
-    const seed = p.seed, token = ++limpToken
-    const existing = limp.get(seed)
-    const poseNow = getRagdolls().poseFor(seed)
+    const seed = p.seed, existing = limp.get(seed), poseNow = getRagdolls().poseFor(seed)
+    const out = existing?.ko || getRagdolls().isKnockedOut(seed)
     // If a KO'd ragdoll sat unhit past `bodies/mod.rs::RAGDOLL_RETIRE` (30 s), drop its stale id so a follow-up shot respawns where it lies.
-    if (existing && existing.age >= 29) getRagdolls().forget(seed)
+    if (existing && existing.age >= 29) {
+      // A new one is made on its feet. One too weak to fell it would leave them standing.
+      if (out && poseNow && Math.hypot(...impulse) < RAGDOLL_KNOCKDOWN_IMPULSE) return
+      getRagdolls().forget(seed)
+    }
+    const token = ++limpToken
+    folkRise.stop(seed)
     const spawnAt: V3 = poseNow ? [poseNow.feetPos[0], poseNow.feetPos[1], poseNow.feetPos[2]] : [p.at[0], p.at[1], p.at[2]]
     const entry: LimpEntry = {
       age: 0,
-      ko: Boolean(opts?.ko || existing?.ko || getRagdolls().isKnockedOut(seed)),
+      ko: Boolean(opts?.ko || out),
       token,
       at: poseNow ? [poseNow.pelvisPos[0], poseNow.pelvisPos[1], poseNow.pelvisPos[2]] : [p.at[0], p.at[1] + 9, p.at[2]],
     }
     limp.set(seed, entry)
     const failed = () => { if (limp.get(seed)?.token === token && !getRagdolls().poseFor(seed)) limp.delete(seed) }
-    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
+    void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, ...out && { ko: true, vocal: false }, yaw: poseNow?.yaw ?? p.yaw }).then((done) => {
       if (!done) { failed(); return }
       const cur = limp.get(seed)
       if (cur && getRagdolls().isKnockedOut(seed)) cur.ko = true
     }, failed)
   }
 
+  /** The police hear that one of theirs was struck, now limp. An officer who is down for good does not get up again. */
+  const strikeOfficer = (seed: number, damage: number, fatal: boolean) => {
+    const policeFeat = getPoliceFeat()
+    policeFeat?.onOfficerHit(seed, damage, fatal)
+    const entry = limp.get(seed)
+    if (entry && policeFeat?.officerDown(seed)) entry.ko = true
+  }
+
   const knockByVehicle = (p: Person, impulse: V3) => {
-    if (!limp.has(p.seed) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
+    if ((!limp.has(p.seed) || folkRise.rises(p.seed)) && !blockIfShielded() && ensureLimpSlot(p.seed)) {
       knockPerson(p, impulse, BONE.Pelvis)
-      const policeFeat = getPoliceFeat()
-      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, 90, true)
-      else policeFeat?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
+      if (isPoliceSeed(p.seed)) strikeOfficer(p.seed, 90, true)
+      else getPoliceFeat()?.reportCrime('assault_civilian', [p.at[0], p.at[1], p.at[2]])
     }
   }
 
   /** People within `radius` of a place go limp, thrown out from it (`power`: their speed, cells a second); with `cut`, a blade's. */
   const knock = (at: readonly number[], radius: number, power: number, cutEnergy = 0) => {
     if (!localRagdolls || blockIfShielded()) return
-    const policeFeat = getPoliceFeat()
     for (const p of folkSeen.values()) {
       if (p.inCar) continue
       const poseNow = getRagdolls().poseFor(p.seed)
@@ -115,7 +129,7 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
       if (!ensureLimpSlot(p.seed)) return
       const k = power * 70 * (1 - d / radius) ** 0.5, w = unitV([o[0], Math.abs(o[1]) + d * 0.6 + 1, o[2]])
       knockPerson(p, [w[0] * k, w[1] * k, w[2] * k], cutEnergy > 0 ? { bone: BONE.Chest, cutEnergy } : { radius: radius / M })
-      if (isPoliceSeed(p.seed)) policeFeat?.onOfficerHit(p.seed, cutEnergy > 0 ? 120 : Math.round(power * 2), cutEnergy > 0 || power >= 35)
+      if (isPoliceSeed(p.seed)) strikeOfficer(p.seed, cutEnergy > 0 ? 120 : Math.round(power * 2), cutEnergy > 0 || power >= 35)
     }
   }
 
@@ -143,11 +157,10 @@ export function createFolkKnockback({ deps, limp, ragdolls: getRagdolls, limbs, 
       const gy = groundUnder(gx, hit.pos[1] + 6, gz)
       gt.stampCombatStain([gx, gy, gz], impact.fatal || impact.cutEnergy > 0 ? 4.8 : 3.2, impact.fatal ? 0.95 : 0.78)
     }
-    const policeFeat = getPoliceFeat()
     if (isPoliceSeed(hit.person.seed)) {
-      policeFeat?.onOfficerHit(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
+      strikeOfficer(hit.person.seed, Math.max(25, Math.round(impact.damage * 100)), impact.fatal || hit.bone === BONE.Head)
     } else {
-      policeFeat?.reportCrime('assault_civilian', hit.pos)
+      getPoliceFeat()?.reportCrime('assault_civilian', hit.pos)
     }
     markShot(weapon, hit.bone === BONE.Head)
     if (hit.dist > 80) emitGunshotShock(hit.pos, weapon === 'cannon' ? 28 : weapon === 'laser' ? 14 : 20)

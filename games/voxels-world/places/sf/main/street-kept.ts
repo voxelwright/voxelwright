@@ -128,6 +128,8 @@ export interface StreetKeptDeps {
   readonly takenOff: Set<number>
   readonly shotFolkSeeds: Set<number>
   readonly limp: ReadonlyMap<number, unknown>
+  /** Where somebody is who is down in the road or getting up off it (folk-rise.ts). */
+  readonly lyingAt: (seed: number) => { readonly at: readonly [number, number, number]; readonly yaw?: number } | null
   readonly cuts: readonly { at: readonly [number, number, number]; radius: number }[]
   readonly inTheWay: () => readonly (readonly [number, number, number])[]
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
@@ -487,7 +489,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         life: new URL(streetCfg.life, location.href), cars: new URL(streetCfg.cars, location.href), land: core,
         place: deps.place ?? undefined,
         noParking: (x, z) => (garagesWanted && isBeforeGarageDoor(x / M, z / M)) || (storesWanted && onForecourt(x / M, z / M)),
-        fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
+        fine: (x, z) => !STREAM || holds(deps.getInner(), x - 40, z - 40, x + 40, z + 40, 1), hour: () => deps.getHour() ?? 11, rain: () => march.rain, lights: () => march.lights, clock: () => folkClock.now(), shocks, taken: takenOff, injured: (seed) => shotFolkSeeds.has(seed) || limp.has(seed), lying: (seed) => deps.lyingAt(seed), cuts, bodies: () => inTheWay(), settled: () => neighborhood?.settled() ?? EMPTY_PEOPLE, feet: () => me.feet?.at ?? null, pieces: falling, alive, vehicleRagdolls: localRagdolls, hud: over, input: controls,
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
         facePool,

@@ -43,7 +43,7 @@ import {
   vehicleCrashedAtOf,
   vehicleThingOf,
 } from './vehicles.ts'
-import { trafficDriverSeed } from './geometry.ts'
+import { followed, trafficDriverSeed } from './geometry.ts'
 import { rotate, turnOf } from './models-render.ts'
 import { pedCarBoxPen } from './ped-system.ts'
 import { type Mover, type TrafficShared } from './traffic-state.ts'
@@ -547,21 +547,6 @@ export function createTrafficReactive(tc: TrafficShared) {
     return true
   }
 
-  // A presentation frame may contain several solver answers or none. Use the
-  // direction between reported poses and the solver's ground speed (including
-  // sideslip). For older senders without ground speed, time the displacement.
-  const followed = (g: NonNullable<Car['going']>, x: number, z: number, dt: number, groundSpeed?: number) => {
-    if (Number.isNaN(g.x)) { g.x = x; g.z = z; g.dt = 0; return }
-    g.dt += dt
-    const mx = x - g.x, mz = z - g.z, travel = Math.hypot(mx, mz)
-    if (travel > 1e-3 && g.dt > 1e-4) {
-      if (groundSpeed !== undefined || travel / g.dt < 900) {
-        const scale = groundSpeed === undefined ? 1 / g.dt : groundSpeed / travel
-        g.vx = mx * scale; g.vz = mz * scale
-      }
-      g.x = x; g.z = z; g.dt = 0
-    } else if (g.dt > 0.08) { g.vx = 0; g.vz = 0 }
-  }
   const reaches = (m: Mover, c: Car, cfx: number, cfz: number, cHalfL: number, cHalfW: number, ahead: number) => {
     tc.TOUCH.gap = tc.obbOverlap(m.x, m.z, m.fx, m.fz, m.halfL, m.halfW, c.x, c.z, cfx, cfz, cHalfL, cHalfW)
     tc.TOUCH.touches = tc.TOUCH.gap <= CONTACT_BAND

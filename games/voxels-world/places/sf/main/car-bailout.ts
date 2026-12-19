@@ -2,7 +2,7 @@
 // player from the car's own body at its own velocity (`Ragdoll::bailing`), and they tumble over the real ground. Once
 // they are slow the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`).
 // `car-entry-runtime.ts` draws them and holds the camera while it lasts.
-import { computeCarEntryAnchors, rotateQuat, DOOR_OPEN_MAX_RAD, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
+import { computeCarEntryAnchors, rotateQuat, doorOpenRad, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayerDamage } from '../../../../../engine/page/damage-events.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
@@ -10,7 +10,7 @@ import type { Tumble } from '../../../../../engine/page/person.ts'
 import { RAGDOLL_MODE, type RagdollRenderPose } from '../../../../../engine/page/ragdoll-bridge.ts'
 import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { getActiveSimClock } from '../../../../../engine/runtime/sim-clock.ts'
-import { placeRise, riseFrame, RISE_WALKS, RISES, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, riseSeconds, RISE_WALKS, type RisePlace } from '../../../../../kits/characters/character-rise.ts'
 
 type Vec = [number, number, number]
 
@@ -74,13 +74,13 @@ export interface CarBailout {
 export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   let thing: Thing | null = null, target: CarEntryTarget | null = null
   let began = 0, stepped = 0, side: 1 | -1 = -1, asked = false, refused = false, id = 0, out = false, left = 0, run = 0
-  let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0
+  let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0, stands = false
   /** Slow and on the ground when they were last told of: at rest the core says no more about them. */
   let slow = false
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
   let crash: (() => void) | null = null
   /** The car whose doors these are, how far the left and the right one stand open, and when the one they leave by began to. */
-  let door: Thing | null = null, shutting = false, opened = 0
+  let door: Thing | null = null, opening = false, shutting = false, opened = 0, wide = 0
   const doors = { [-1]: 0, [1]: 0 }
   const trail: { t: number; at: Vec }[] = []
   let hardest = 0, lastBlow = 0
@@ -95,7 +95,13 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   }
   /** Swings a door to, `by` further; whether it is shut. */
   const pull = (on: 1 | -1, by: number) => { swing(on, Math.max(0, doors[on] - by)); return doors[on] === 0 }
-  const slam = () => { swing(-1, 0); swing(1, 0); door = null; shutting = false }
+  const slam = () => { swing(-1, 0); swing(1, 0); door = null; opening = shutting = false }
+  /** Swings the one they leave by on towards wide open; whether it is. */
+  const push = () => {
+    const u = Math.min(1, (now() - opened) / DOOR_SECONDS)
+    swing(side, Math.max(doors[side], wide * u))
+    return u === 1
+  }
   const shut = () => { shutting = door !== null }
 
   /** Where they leave by, on `side`, from the car's middle of mass, and how they push off: the world's axes. */
@@ -197,7 +203,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       run++
       if (door && door !== t) slam()
       door = t; shutting = false
-      thing = t; target = next; began = stepped = opened = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
+      thing = t; target = next; wide = doorOpenRad(anc.door); began = stepped = opened = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
       return true
     },
     step() {
@@ -205,21 +211,23 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       const t = now() - began, dt = now() - stepped
       stepped = now()
       if (refused) { pull(-1, dt * DOOR_PULLED); pull(1, dt * DOOR_PULLED); return 'no' }
-      const open = now() - opened
-      swing(side, Math.max(doors[side], DOOR_OPEN_MAX_RAD * Math.min(1, open / DOOR_SECONDS)))
+      push()
       if (side > 0) pull(-1, dt * DOOR_PULLED)
-      if (!asked && open >= GO_AT) ask()
+      if (!asked && now() - opened >= GO_AT) ask()
       if (refused || t > ANSWER_SECONDS) { refuse(); return 'no' }
       return id && deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ? 'go' : 'wait'
     },
-    out() { out = true; left = now(); shut() },
+    // (The core may answer before the door is wide open: it goes on opening behind them, and is shut only then.)
+    out() { out = true; left = now(); opening = true; shut() },
     get tumbling() { return out },
     pose(wantsUp) {
       const t = now()
       if (rise) {
-        const { seconds } = RISES[rise.on], u = (t - rose) / seconds
-        if (u >= (wantsUp ? RISE_WALKS : 1)) return null
-        return { on: rise.on, at: rise.at, yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: t - rose, duration: seconds }
+        // (Where they end is told before they are let go, or they would walk off from a frame short of it.)
+        if (stands) return null
+        const seconds = riseSeconds(rise), up = wantsUp ? RISE_WALKS : 1, u = Math.min(up, (t - rose) / seconds)
+        stands = u >= up
+        return { on: rise.on, at: riseAt(rise, u), yaw: rise.yaw, frame: riseFrame(rise.frame, u), lie: rise.frame, t: Math.min(t - rose, seconds), duration: seconds }
       }
       const pose = deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ?? null
       // (From the seat this is asked once, to know where the body is: their time out there has not begun.)
@@ -234,12 +242,13 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (!last) return null
       if (lies && !(wantsUp && slow && t - left > 0.5) && t - left <= TUMBLE_MOST) return last
       // Up from here: the ragdoll's last pose, told once more from where the rise stands, so that nothing moves as one takes over from the other.
-      rise = placeRise(last, deps.ground, deps.clear); rose = t
+      rise = placeRise(last, deps.ground, deps.clear); rose = t; stands = false
       letGo()
-      return last = { ...last, feetPos: [...rise.at], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
+      return last = { ...last, feetPos: [...rise.from], yaw: rise.yaw, frame: rise.frame } as RagdollRenderPose
     },
     frame(dt) {
       if (!shutting || !door) return
+      if (opening) { opening = !push(); pull(side < 0 ? 1 : -1, dt * DOOR_SHUTS); return }
       const left = pull(-1, dt * DOOR_SHUTS), right = pull(1, dt * DOOR_SHUTS)
       if (left && right) { door = null; shutting = false }
     },

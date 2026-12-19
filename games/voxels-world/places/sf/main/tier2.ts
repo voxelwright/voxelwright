@@ -43,6 +43,7 @@ import { createStreetAndKept, type StreetKeptController } from './street-kept.ts
 import { bootWorkbenchAndStudio } from './stage-boot.ts'
 import { createTelemetrySystem } from './telemetry.ts'
 import { warmStreetVelocity } from '../../../../../engine/page/perf-mode.ts'
+import { gettingUp } from './folk-rise.ts'
 import { wireTier2BootGate } from './tier2-boot-gate.ts'
 import { bootTier2HuskStreet } from './tier2-husk-residency.ts'
 import { loadTier2DeferredModules, rebindTier2Gpu, wireTier2RacingAndShell, wireTier2Recovery, type RetainedFolkProviders } from './tier2-recovery.ts'
@@ -177,10 +178,14 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
         const p = list[i]
         let next: Person = p
         if (!p.inCar) {
-          const ragdollPose = r.poseFor(p.seed)
+          const tumble = combatSpells?.folkRise.drawn(p.seed)
+          const ragdollPose = tumble ? undefined : r.poseFor(p.seed)
           const shot = shotFolkSeeds.has(p.seed)
-          const walked = walkBack.step(p, ragdollPose, s)
-          if (walked !== p) {
+          const walked = walkBack.step(p, tumble ? { feetPos: [...('limbs' in tumble ? tumble.feetPos : tumble.at)] } : ragdollPose, s)
+          if (tumble) {
+            next = gettingUp(p, tumble)
+            folkSeen.set(p.seed, next)
+          } else if (walked !== p) {
             folkSeen.set(p.seed, walked)
             next = walked
           } else if (ragdollPose || (shot && (p.filming || p.says !== undefined))) {
@@ -337,7 +342,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   }
   bootHuskStreet(device, gpu.sceneFormat)
 
-  const ragdolls = new RagdollLiveController({ autoStandUpDelayMs: 3000, nowMs: () => simClock.nowMs() })
+  const ragdolls = new RagdollLiveController({ nowMs: () => simClock.nowMs() })
   pipelines.ragdolls = ragdolls
 
   let inTheWayFn = (): readonly (readonly [number, number, number])[] => []
@@ -852,7 +857,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     seen, arrivalAsked, stageWorkbench, garagesWanted, localRagdolls: cs.localRagdolls,
     isBeforeGarageDoor: (xM, zM, reach, width) => playFeat?.isBeforeGarageDoor(xM, zM, reach, width) ?? false,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks, takenOff, shotFolkSeeds,
-    limp: cs.limp, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
+    limp: cs.limp, lyingAt: cs.folkRise.lying, cuts, inTheWay: () => inTheWayFn(), lookFaces, facePool,
     loadHeroRenderer: (mode) => gpuSvc.pipelines!.loadHeroRenderer(mode), askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload: mapNav.ensurePlacesPayload,
     storefrontPlacement: (id) => playFeat?.walkIn?.placementFor(id),
