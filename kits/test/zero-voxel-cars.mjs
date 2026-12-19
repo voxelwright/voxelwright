@@ -16,9 +16,11 @@ import {
   carPaintOverrideFor,
   FACTORY_BASE_PAINT,
   FLEET_ARCHETYPES,
+  FLEET_PAINT_TILE_LUM,
   FLEET_LOD2_MAX_BYTES,
   FLEET_UV,
 } from '../../engine/page/fleet-lod2.ts'
+import { CAR_REC_REF_LUM_OFFSET, writeCarPaintRec } from '../../engine/page/husk-materials.ts'
 import {
   fleetLod2Info,
   fleetLod2Ready,
@@ -68,7 +70,7 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     totalGpuBytes += g.vertices.byteLength + g.frames.byteLength + g.indices.byteLength
     totalTris += g.totalTriangles
   }
-  assert.ok(totalGpuBytes <= FLEET_LOD2_MAX_BYTES, `total fleet LOD2/LOD3 GPU bytes (${totalGpuBytes}) <= ${FLEET_LOD2_MAX_BYTES}`)
+  assert.ok(totalGpuBytes < FLEET_LOD2_MAX_BYTES, `total fleet LOD2/LOD3 GPU bytes (${totalGpuBytes}) <= ${FLEET_LOD2_MAX_BYTES}`)
 
   const sampleIds = [
     ['saloon', 'car', 'saloon'],
@@ -206,6 +208,51 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
       'pickup has a straight sail where the saloon roof drops to the boot')
   }
   ok('fleet bodies: lamps are shaped emitters in unlit housings on the ends, glass split by pillars, windscreens on transit, arch liners, pickup wedge identity')
+
+  // #1645 C3a: the pickup's sloping front screen is glass from the apex to the hood, and its cut arches are trimmed.
+  {
+    const g = buildFleetArchetypeGeometry('pickup')
+    const hl = g.sizeCells[0] * 2, hw = g.sizeCells[2] * 2
+    for (const lod of ['lod2', 'lod3']) {
+      const tris = trisOf(g, lod)
+      const screen = tris.filter((t) => t.n[1] > 0.5 && Math.abs(t.n[2]) < 0.2 && t.pts.every((p) => p[0] >= 0.04 * hl - 0.01 && p[0] <= 0.52 * hl + 0.01 && p[1] > 0.55 * g.sizeCells[1] * 4) && (t.tile === 'glass' || t.tile === 'paint'))
+      assert.ok(screen.length > 0 && screen.every((t) => t.tile === 'glass'), `pickup ${lod} front screen carries glass UV over its whole slope`)
+      for (const axle of [0.59 * hl, -0.60 * hl]) for (const side of [-1, 1]) {
+        const trim = tris.filter((t) => t.tile === 'trim' && t.n[2] * side > 0.55 && t.pts.every((p) => p[2] * side > 0.8 * hw && Math.abs(p[0] - axle) < 25))
+        const xs = trim.flatMap((t) => t.pts.map((p) => p[0]))
+        assert.ok(xs.length && Math.min(...xs) <= axle - 18 && Math.max(...xs) >= axle + 18 && trim.some((t) => t.pts.some((p) => p[1] > 34 && Math.abs(p[0] - axle) < 8)),
+          `pickup ${lod} dark trim follows the cut arch at x ${axle.toFixed(0)}, side ${side}`)
+      }
+    }
+  }
+
+  // #1645 C3a: factory fallback doors against the matched full-pack doors. The patches are mean sRGB of 40x24 door
+  // regions from GPU captures made before this calibration; the "after" value is a linear-albedo prediction from
+  // them (the tint rule of `huskPaintTintAt` on the values `writeCarPaintRec` uploads), not a new capture.
+  {
+    const lin = (b) => ((b / 255 + 0.055) / 1.055) ** 2.4
+    const srgb = (l) => 255 * (1.055 * l ** (1 / 2.4) - 0.055)
+    const gap = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])))
+    const flagged = (a, b) => gap(a, b) > 15
+    const predict = (id, off) => {
+      const rec = new Float32Array(128)
+      writeCarPaintRec(rec, 0, carPaintOverrideFor({ id, kind: 'car' }, -1), 0.58)
+      const detail = Math.min(1.35, Math.max(0.25, FLEET_PAINT_TILE_LUM / rec[CAR_REC_REF_LUM_OFFSET]))
+      return off.map((v) => srgb(lin(v) * detail))
+    }
+    for (const [id, off, on] of [['polygon', [95, 100, 115], [107, 116, 142]], ['suv', [91, 98, 113], [59, 65, 78]]]) {
+      assert.ok(flagged(off, on), `${id}: the uncalibrated factory pair is flagged (gap ${gap(off, on)})`)
+      const after = predict(id, off)
+      assert.ok(!flagged(after, on), `${id}: predicted factory fallback door within 15 of the full pack (gap ${gap(after, on).toFixed(1)})`)
+    }
+    for (const [off, on] of [[[33, 50, 129], [23, 47, 140]], [[12, 27, 174], [15, 27, 173]]]) assert.ok(!flagged(off, on), 'variant paint pairs already match')
+    for (const id of ['polygon', 'suv']) {
+      const model = { id, kind: 'car', body: { palette: [0, (20 << 8) | 12], roles: ['', 'paint'] }, variants: [{ name: 'red', body: [0, (20 << 8) | 12] }] }
+      const { id: _, ...anonymous } = model
+      assert.deepEqual(carPaintOverrideFor(model, 0), carPaintOverrideFor(anonymous, 0), `${id}: a variant wins, with no factory calibration`)
+      assert.equal(carPaintOverrideFor(model, 0).refLuminance, undefined)
+    }
+  }
 
   const paintOverride = carPaintOverrideFor({
     id: 'saloon',
