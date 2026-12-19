@@ -103,6 +103,7 @@ fn cleave_building(bodies: &mut Bodies, low: [i32; 3], size: [i32; 3]) {
 }
 
 mod crashes;
+mod drawn_cars;
 mod resting;
 mod blasts;
 mod counts;

@@ -405,6 +405,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getRubble: () => combatSpells?.rubble ?? null, getPillars: () => combatSpells?.pillars ?? null,
     getEars: () => pipelines.ears, getStreetLife: () => streetKept?.streetLife ?? null,
     getPoliceFeat: () => playFeat?.police ?? null, getLocalRagdolls: () => combatSpells?.localRagdolls ?? false,
+    getThrown: () => ragdolls.middles(),
     getKnockByVehicle: () => combatSpells ? combatSpells.knockByVehicle : () => {},
     getTelemetry: () => worldUi.telemetry, blasted: (at, radius, color, prepared) => combatSpells?.blasted(at, radius, color, prepared),
     isShielded: () => Boolean(worldUi.eggs?.shielded?.()),

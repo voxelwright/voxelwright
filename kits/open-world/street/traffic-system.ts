@@ -80,6 +80,7 @@ import {
 export type { TrafficSystemHooks } from './traffic-state.ts'
 import { createTrafficSpawn } from './traffic-spawn.ts'
 import { createTrafficWake } from './traffic-wake.ts'
+import { createDrawnCars } from './drawn-cars.ts'
 import { createTrafficDepots } from './traffic-depots.ts'
 import { createTrafficDrive } from './traffic-drive.ts'
 import { createTrafficTransit } from './traffic-transit.ts'
@@ -812,6 +813,7 @@ export function createTrafficSystem(
     },
     pushOutFoot: tc.pushOutFoot,
     raycast: tc.raycast,
+    drawnCars: createDrawnCars(tc),
     hitCar: tc.hitCar,
     lights(sink: LocalLightSink) {
       if (!hooks.isEnabled()) return

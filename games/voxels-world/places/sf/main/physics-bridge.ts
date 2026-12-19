@@ -164,6 +164,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
     getStreetLife,
     getPoliceFeat,
     getLocalRagdolls,
+    getThrown,
     getKnockByVehicle,
     getTelemetry,
     blasted,
@@ -1250,7 +1251,9 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       tickPostedAt = performance.now()
       setTicking(true); setTickSentAt(tickPostedAt); tickAt = frameAt - owed * 1000; tickWorldDt = take * getWorldPace()
       getMe().asked(owed)
-      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}) } satisfies Ask)
+      // (With nobody thrown the solver forgets the street's cars by itself.)
+      const thrown = getThrown(), cars = thrown.length ? getStreetLife()?.drawnCars(thrown) : undefined
+      mover.postMessage({ tick: tickWorldDt, ...(hangOwed > 0 ? { hang: Math.min(hangOwed, 0.1) } : {}), ...(cars ? { cars } : {}) } satisfies Ask)
       hangOwed = 0
     }
     if (!far && (silent(moverWorker) > moverPatience || (getTicking() && getTickSentAt() > 0 && performance.now() - getTickSentAt() > moverPatience))) {

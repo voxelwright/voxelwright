@@ -1,6 +1,6 @@
 //! Systemic carving, environment, joints, ragdolls, ballistics, shockwaves, and beams FFI exports (#1499).
 
-use super::{INSTANCE, begin_out, moving};
+use super::{INSTANCE, begin_out, moving, reclaim_edits_scratch};
 use crate::*;
 
 // ── Systemic body carving, environment, joints, ragdolls, ballistics, shockwaves & beams (#166) ──
@@ -62,6 +62,18 @@ pub extern "C" fn bodies_set_env(sea_on: i32, sea_y: f32, rain: f32) {
     INSTANCE.with_borrow_mut(|i| {
         moving(i).set_env(if sea_on != 0 { Some(sea_y) } else { None }, rain);
     });
+}
+
+/// The cars the page draws near a ragdoll, where they are now (#1405, bodies/drawn.rs `DRAWN_HEAD`): `count` f32 words in
+/// the edits room, all of them in place of those told before. Returns how many cars were taken, 0 if the words are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn bodies_drawn_cars(count: usize) -> u32 {
+    INSTANCE.with_borrow_mut(|i| {
+        let words: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
+        reclaim_edits_scratch(&mut i.edits);
+        if words.len() != count { return 0 }
+        moving(i).set_drawn_cars(&words).unwrap_or(0) as u32
+    })
 }
 
 /// Adds a 1-DOF revolute hinge between bodies `a` and `b` (`0` = static world) at world pivot `(px, py, pz)`

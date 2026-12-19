@@ -497,6 +497,11 @@ export class RagdollLiveController {
     return this.byNpc.size
   }
 
+  /** Where the middle of each body in the world is, as it was last told. */
+  middles(): Readonly<Vec3>[] {
+    return [...this.byNpc.values()].flatMap((a) => a.pose ? [a.pose.pelvisPos] : [])
+  }
+
   poseFor(npcId: number): RagdollRenderPose | undefined {
     return this.byNpc.get(npcId)?.pose
   }
