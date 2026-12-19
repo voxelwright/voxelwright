@@ -1247,9 +1247,10 @@ pub(super) fn step_vehicle(
         // Straightened up, lifted off or steered against it is over in a third of a second, and a blow ends it at once.
         // It has to begin with the handbrake: a corner taken after it is a corner.
         let moves = rolls > 0.0 && pace > 35.0 && live.on >= 2;
-        let start = if moves { handbrake * (turning.abs() / 0.3).min(1.0) } else { 0.0 };
-        if start > 0.0 {
-            veh.drift_way = turning.signum();
+        let mut start = if moves { handbrake * (turning.abs() / 0.3).min(1.0) } else { 0.0 };
+        if start > 0.0 && turning * veh.drift_way <= 0.0 {
+            // The other way: what is held this way fades first, and then that one begins from nothing.
+            if veh.drift > 0.0 { start = 0.0 } else { veh.drift_way = turning.signum() }
         }
         let asks = if turning * veh.drift_way > 0.0 { (turning.abs() / 0.3).min(1.0) * ((go - 0.1) / 0.3).clamp(0.0, 1.0) } else { 0.0 };
         let keep = if moves { asks * ((rear_slip.abs() - 0.10) / 0.10).clamp(0.0, 1.0) } else { 0.0 };
@@ -1329,7 +1330,14 @@ pub(super) fn step_vehicle(
         } else {
             let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
             let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
-            (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1)
+            let target = (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
+            // A car that goes round past side on gets here with its wheels still turned to catch it. They take their time.
+            if by_hand && pace > 20.0 && (lat_vel.abs() > rolls.abs() || veh.steer_rad.abs() > live.steer * 1.1) {
+                let slew = 7.0 * h;
+                target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
+            } else {
+                target
+            }
         }
     };
     veh.steer_rad = steer_rad;

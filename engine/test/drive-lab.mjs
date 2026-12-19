@@ -186,10 +186,16 @@ for (const id of LAUNCH) {
   check(far.every((k) => k.mean > 12 && k.mean < 45 && k.most < 75), `${id}: in rain, in a downpour and from 150 km/h too (${far.map((k) => k.mean.toFixed(0)).join(', ')}°)`)
   const half = held(24, 80, 0.5), whole = held(24, 80)
   check(whole.mean > half.mean + 3, `${id}: half the steering, less of a slide (${half.mean.toFixed(0)}° against ${whole.mean.toFixed(0)}°)`)
-  // However long the pull, up to a second and a half: the car comes round no further than side on, and is caught.
-  const most = (rows) => Math.max(...rows.map((r) => Math.abs(r.slip)))
-  const longer = [80, 120].flatMap((kmh) => [54, 66, 78, 90].map((pull) => held(pull, kmh)))
-  check(longer.every((k) => k.most < 90 && k.mean < 45), `${id}: a pull of 0.9 to 1.5 s at 80 or 120 km/h is caught short of side on (${Math.max(...longer.map((k) => k.most)).toFixed(0)}° at most)`)
+  // A pull of a second, at any speed and throttle: the car comes round no further than side on, and is caught. The wheels
+  // never jump to do it, nor when a pull of two seconds does take the car round.
+  const most = (rows) => Math.max(...rows.map((r) => Math.abs(r.slip))), rack = (rows) => Math.max(...rows.slice(1).map((r, i) => Math.abs(r.steer - rows[i].steer)))
+  const pulled = (frames) => [60, 110, 160].flatMap((kmh) => [0, 0.5, 1].map((go) => replay(core, car, { approach: kmh, script: [[frames, { go, turn: 1, rise: 1 }], [150, full]] }).rows))
+  const [second, two] = [pulled(60), pulled(120)]
+  check(second.every((r) => most(r) < 85 && most(r.slice(-40)) < 45), `${id}: a pull of a second from 60 to 160 km/h is caught short of side on, whatever the throttle (${Math.max(...second.map(most)).toFixed(0)}° at most)`)
+  check([...second, ...two].every((r) => rack(r) < 7), `${id}: its wheels turn at the pace they can, also as it goes round (${Math.max(...[...second, ...two].map(rack)).toFixed(1)}° in a frame at most)`)
+  // Steered through the middle in the pull, what was held one way is not handed to the other.
+  const [centred, crossed] = [0, -0.001].map((turn) => most(replay(core, car, { approach: 80, script: [[22, { ...full, rise: 1 }], [1, { go: 1, rise: 1 }], [1, { go: 1, turn, rise: 1 }], [220, { go: 1, turn: -1 }]] }).rows.slice(-40)))
+  check(Math.abs(centred - crossed) < 3, `${id}: a hair of steering the other way in the pull decides nothing (${centred.toFixed(1)}° without, ${crossed.toFixed(1)}° with)`)
   // Without the handbrake there is no new slide: not in the next bend, nor by lifting off in this one.
   const bend = (before) => most(replay(core, car, { approach: 80, script: [...before, [60, { go: 1 }], [200, { go: 1, turn: -1 }]] }).rows.slice(-160))
   const [next, fresh] = [bend([[24, { ...full, rise: 1 }], [60, full]]), bend([])]
