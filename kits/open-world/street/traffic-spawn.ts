@@ -460,7 +460,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return null
   }
 
-  const pose = (c: Car, keepGridClean = false) => {
+  /** Where a car is drawn for the road, lane and place it is at. Only its position and heading: `pose` also settles it on the ground. */
+  const place = (c: Car) => {
     const r = c.road!, s = c.s!, lane = c.lane!
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
     const steerYaw = c.steerYaw ?? 0
@@ -499,6 +500,9 @@ export function createTrafficSpawn(tc: TrafficShared) {
       c.z = tc.P.z + tc.P.tx * totalShift
       c.heading = Math.atan2(tc.P.tz, tc.P.tx) + steerYaw
     }
+  }
+  const pose = (c: Car, keepGridClean = false) => {
+    place(c)
     settle(c)
     if (keepGridClean) tc.indexVehicleImmediate(c)
     else tc.syncVehicle(c)
@@ -772,12 +776,15 @@ export function createTrafficSpawn(tc: TrafficShared) {
     }
   }
 
+  /** A car that backs up to end a standoff, or stands aside after it: nobody gives way to it. */
+  const standsAside = (c: Car) => (c.backing ?? 0) > 0 || (c.givesWay ?? 0) > tc.simTimeNow()
+
   // ── Oncoming traffic check (drivingSide-aware & spatially indexed via trafficGrid) ──
   const oncoming = (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => {
     const checkCandidate = (oCar: Car | null | undefined): boolean => {
       if (!oCar || oCar === c || isEvicted(oCar.lifecycle) || oCar.kind !== 'traffic' || !oCar.road) return false
       // It stands there because of `c`: giving way to it would hold them both.
-      if (oCar.v < 2 && oCar.waitsOn === c) return false
+      if ((oCar.v < 2 && oCar.waitsOn === c) || standsAside(oCar)) return false
       const or = oCar.road
       if (or.b === r.b && or !== r) {
         along(or.p, or.cum, or.len, tc.Q)
@@ -861,8 +868,8 @@ export function createTrafficSpawn(tc: TrafficShared) {
     isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
-    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, pose,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, place, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
-    spawn, oncoming, busSpawn,
+    spawn, standsAside, oncoming, busSpawn,
   }
 }
