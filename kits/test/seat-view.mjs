@@ -25,7 +25,8 @@ import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { DRIVE_CAM_LABELS, DRIVE_CAM_MODES } from '../vehicles/drive-cam.ts'
 import { car } from '../../engine/page/living.ts'
-import { arg, here, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { arg, here, IGPU, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -99,7 +100,7 @@ function firstMet(c, eye, side, down) {
 const BAND = { x: [0.38, 0.62], y: [0.28, 0.42] }
 /** The picture as shown, 160 by 90, as brightness 0 to 1: the band's pixels. */
 const band = async (page, path) => {
-  const buf = await shotBuffer(page)
+  const buf = await shotBuffer(page, { requireCanvas: true })
   if (path) writeFileSync(path, buf)
   const png = buf.toString('base64')
   return page.evaluate(async ([png, B]) => {
@@ -111,18 +112,22 @@ const band = async (page, path) => {
     return out
   }, [png, BAND])
 }
-/** How the seat's band follows the street's: their correlation, and the seat's contrast over the street's. */
+/** How the seat's band follows the street's: their correlation, the seat's contrast over the street's, and the street's own luminance std (guards against reading a blank canvas). */
 const follows = (seat, street) => {
   const mean = (v) => v.reduce((a, b) => a + b, 0) / v.length, ms = mean(seat), mt = mean(street)
   let cov = 0, vs = 0, vt = 0
   for (let i = 0; i < seat.length; i++) { cov += (seat[i] - ms) * (street[i] - mt); vs += (seat[i] - ms) ** 2; vt += (street[i] - mt) ** 2 }
-  return { r: vs && vt ? cov / Math.sqrt(vs * vt) : 0, contrast: vt ? Math.sqrt(vs / vt) : 0 }
+  return { r: vs && vt ? cov / Math.sqrt(vs * vt) : 0, contrast: vt ? Math.sqrt(vs / vt) : 0, streetStd: Math.sqrt(vt / Math.max(1, street.length)) }
 }
 
 const { city, check, failures, finish } = await start()
 try {
   for (const mirrors of [1, 0]) {
-    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&seat=1&mirrors=${mirrors}`, { size: [1280, 720], dpr: 1 })
+    const page = await city(`fire=0&sound=0&music=0&people=0&scale=1&hour=11&seat=1&mirrors=${mirrors}`, {
+      size: [1280, 720],
+      dpr: 1,
+      beforeGoto: (p) => (!IGPU ? mirrorPage(p.context()) : undefined),
+    })
     await still(page)
     await page.evaluate(() => { const off = globalThis.engine.off; off.add('puffs'); off.add('crumbs') })
     const tap = async (code) => { await page.keyboard.down(code); await page.waitForTimeout(60); await page.keyboard.up(code); await page.waitForTimeout(150) }
@@ -159,10 +164,31 @@ try {
     }
 
     // ── Every car, from its seat ──
+    const settleSeat = () => page.evaluate(() => new Promise((done) => {
+      const e = globalThis.engine
+      let prev = null, stable = 0
+      const deadline = performance.now() + 3000
+      const tick = () => {
+        const p = e.pose
+        if (e.alive.inside && p) {
+          const cur = [p.x, p.y, p.z, p.yaw, p.pitch]
+          if (prev && Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]) < 0.005 && Math.abs(cur[3] - prev[3]) < 0.001 && Math.abs(cur[4] - prev[4]) < 0.001) {
+            if (++stable >= 4) { done(); return }
+          } else {
+            stable = 0
+          }
+          prev = cur
+        }
+        if (performance.now() >= deadline) { done(); return }
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    }))
     for (const c of cars) {
       await ride(c)
       await tap('KeyV')
-      await page.waitForTimeout(900)
+      await still(page)
+      await settleSeat()
       // The eye the page uses, in the car's own cells from its low corner.
       const eye = await page.evaluate(() => { const t = globalThis.engine.alive.riding; return t.eye ?? (t.seats?.[0] ? [t.seats[0][0], t.seats[0][1] + 12, t.seats[0][2]] : null) })
       if (mirrors) {
@@ -173,11 +199,10 @@ try {
       const name = `${c.id}-mirrors-${mirrors ? 'on' : 'off'}`
       const seat = await band(page, out && join(out, `${name}-seat.png`))
       await page.evaluate(async () => { globalThis.engine.off.add('pieces'); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))) })
-      await page.waitForTimeout(150)
       const street = await band(page, out && join(out, `${name}-street.png`))
       await page.evaluate(() => globalThis.engine.off.delete('pieces'))
       const f = follows(seat, street), inside = await page.evaluate(() => globalThis.engine.alive.inside)
-      check(inside && f.r > 0.6 && f.contrast > 0.33, `${c.id}, mirrors ${mirrors ? 'on' : 'off'}: through its windscreen from the seat the street is seen (its light and shade follow the street's by ${f.r.toFixed(2)}, ${(f.contrast * 100).toFixed(0)}% of its contrast)`)
+      check(inside && f.streetStd > 0.03 && f.r > 0.6 && f.contrast > 0.33, `${c.id}, mirrors ${mirrors ? 'on' : 'off'}: through its windscreen from the seat the street is seen (street std ${f.streetStd.toFixed(3)}, follows by ${f.r.toFixed(2)}, ${(f.contrast * 100).toFixed(0)}% of its contrast)`)
       await tap('KeyV')
     }
     await page.evaluate(() => { const e = globalThis.engine; for (const t of [...e.alive.things]) e.alive.vanish(t) })

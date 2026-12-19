@@ -12,7 +12,8 @@ import { join, resolve } from 'node:path'
 import { computeCarPlayScreenLocal, detectCarPlayProfile, transformCarPlayScreenWorld } from '../../engine/page/carplay.ts'
 import { DRIVE_CAM_MODES } from '../vehicles/drive-cam.ts'
 import { car } from '../../engine/page/living.ts'
-import { arg, here, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { arg, here, IGPU, shotBuffer, start, still } from '../../engine/test/kit.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
@@ -102,7 +103,11 @@ try {
   if (!keptCars.length) {
     console.log(`  left out: real WebGPU saloon/SUV cockpit checks (shelf ${shelf} not on this machine)`)
   } else {
-    const page = await city('fire=0&sound=1&radio=baydrive&music=0&people=0&scale=1&hour=11&seat=1', { size: [1280, 720], dpr: 1 })
+    const page = await city('fire=0&sound=1&radio=baydrive&music=0&people=0&scale=1&hour=11&seat=1', {
+      size: [1280, 720],
+      dpr: 1,
+      beforeGoto: (p) => (!IGPU ? mirrorPage(p.context()) : undefined),
+    })
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(e.message || String(e)))
     await still(page)
@@ -160,25 +165,26 @@ try {
     // Measure pixel difference in the dashboard screen region (CarPlay ON vs OFF) to prove it renders visibly in WebGPU.
     const measureScreenDiff = async (shotPath) => {
       await still(page)
-      // Suspend temporal passes (TAA Halton jitter, GI, ReSTIR) only across the A/B toggle so
-      // skyline edges across the clear windshield don't shift between frames (#621).
+      // Suspend temporal/drifting passes (TAA Halton jitter, GI, ReSTIR, volumetric clouds, ambient air,
+      // wind sway, people, distant street traffic) only across the A/B toggle so sky and street motion
+      // across the clear windshield don't shift between frames (#621).
       await page.evaluate(async () => {
         const off = globalThis.engine.off
-        off.add('taa'); off.add('gi'); off.add('restir')
+        off.add('taa'); off.add('gi'); off.add('restir'); off.add('volClouds'); off.add('ambientAir'); off.add('wind'); off.add('people'); off.add('streetCars')
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       })
       await page.waitForTimeout(80)
-      const withCp = await shotBuffer(page)
+      const withCp = await shotBuffer(page, { requireCanvas: true })
       if (shotPath) writeFileSync(shotPath, withCp)
       await page.evaluate(async () => {
         globalThis.engine.off.add('carplay')
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       })
       await page.waitForTimeout(120)
-      const withoutCp = await shotBuffer(page)
+      const withoutCp = await shotBuffer(page, { requireCanvas: true })
       await page.evaluate(async () => {
         const off = globalThis.engine.off
-        off.delete('carplay'); off.delete('taa'); off.delete('gi'); off.delete('restir')
+        off.delete('carplay'); off.delete('taa'); off.delete('gi'); off.delete('restir'); off.delete('volClouds'); off.delete('ambientAir'); off.delete('wind'); off.delete('people'); off.delete('streetCars')
         await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       })
       return page.evaluate(async ([aB64, bB64]) => {
@@ -194,7 +200,7 @@ try {
         // Measure strictly inside the cockpit dashboard zone (x: 0.50..0.96, y: 0.40..0.78) to exclude the top-left FPS text & clouds,
         // and also verify the driver's forward windshield sightline (x: 0.38..0.62, y: 0.28..0.42) stays completely clear!
         let changed = 0, sumDiff = 0, minX = w, maxX = 0, minY = h, maxY = 0
-        let windshieldChanged = 0
+        let windshieldChanged = 0, wsMinX = w, wsMaxX = 0, wsMinY = h, wsMaxY = 0
         for (let y = 0; y < h; y++) {
           const ny = y / h
           for (let x = 0; x < w; x++) {
@@ -211,6 +217,10 @@ try {
               if (y > maxY) maxY = y
             } else if (nx >= 0.38 && nx <= 0.62 && ny >= 0.28 && ny <= 0.42) {
               windshieldChanged++
+              if (x < wsMinX) wsMinX = x
+              if (x > wsMaxX) wsMaxX = x
+              if (y < wsMinY) wsMinY = y
+              if (y > wsMaxY) wsMaxY = y
             }
           }
         }
@@ -219,6 +229,7 @@ try {
           windshieldChanged,
           meanDiff: changed ? Math.round((sumDiff / changed) * 10) / 10 : 0,
           box: changed ? [+(minX / w).toFixed(2), +(minY / h).toFixed(2), +(maxX / w).toFixed(2), +(maxY / h).toFixed(2)] : null,
+          wsBox: windshieldChanged ? [+(wsMinX / w).toFixed(2), +(wsMinY / h).toFixed(2), +(wsMaxX / w).toFixed(2), +(wsMaxY / h).toFixed(2)] : null,
         }
       }, [withCp.toString('base64'), withoutCp.toString('base64')])
     }
@@ -257,11 +268,11 @@ try {
       // Slightly turn head ~18 deg right so the full center console CarPlay display is centered for inspection, then verify WebGPU pixels!
       if (out) {
         // Capture straight-ahead driver's seat view first (real driving framing).
-        const straightBuf = await shotBuffer(page)
+        const straightBuf = await shotBuffer(page, { requireCanvas: true })
         writeFileSync(join(out, `${c.id}-seat-straight.png`), straightBuf)
       }
       const diff = await measureScreenDiff(out ? join(out, `${c.id}-seat-carplay.png`) : '')
-      check(diff.changed >= 200 && diff.meanDiff >= 25 && diff.box !== null && diff.windshieldChanged <= 12, `${c.id}: CarPlay renders visibly inside the right-center dashboard bezel in WebGPU with clear windshield (changed=${diff.changed} px, meanDiff=${diff.meanDiff}, box=${JSON.stringify(diff.box)}, windshieldChanged=${diff.windshieldChanged})`)
+      check(diff.changed >= 200 && diff.meanDiff >= 25 && diff.box !== null && diff.windshieldChanged <= 12, `${c.id}: CarPlay renders visibly inside the right-center dashboard bezel in WebGPU with clear windshield (changed=${diff.changed} px, meanDiff=${diff.meanDiff}, box=${JSON.stringify(diff.box)}, windshieldChanged=${diff.windshieldChanged}${diff.wsBox ? `, wsBox=${JSON.stringify(diff.wsBox)}` : ''})`)
 
       // 2c. Fullscreen map (M) from seat view undocks cleanly, then closing M re-docks in seat view.
       await tap('KeyM')

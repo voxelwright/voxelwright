@@ -944,16 +944,23 @@ export async function shotBuffer(page, { clip, requireCanvas = false } = {}) {
       const world = document.querySelector('body > canvas') ?? document.querySelector('canvas')
       if (!world || !world.width || !world.height) return null
       // Wait for an actually rendered frame (not a skipped rest rAF) and run in its microtask right after queue.submit().
-      await new Promise((done) => {
-        const e = globalThis.engine
-        if (typeof e?.watch === 'function' && !e.resting) {
-          let off = () => {}
-          const timer = setTimeout(() => { off(); done() }, 5000)
-          off = e.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
-        } else {
-          requestAnimationFrame(done)
-        }
-      })
+      // When mirrorPage() is active (headless NVIDIA Vulkan), wait until a freshly submitted frame has completed
+      // its GPU->2D readback into the mirror canvas so screenshots never capture stale pre-toggle frames.
+      if (typeof globalThis.__vwMirrorFlush === 'function') {
+        await globalThis.__vwMirrorFlush()
+        await new Promise((done) => requestAnimationFrame(done))
+      } else {
+        await new Promise((done) => {
+          const e = globalThis.engine
+          if (typeof e?.watch === 'function' && !e.resting) {
+            let off = () => {}
+            const timer = setTimeout(() => { off(); done() }, 5000)
+            off = e.watch(() => { off(); clearTimeout(timer); queueMicrotask(done) })
+          } else {
+            requestAnimationFrame(done)
+          }
+        })
+      }
       const pictures = []
       const clones = []
       for (const canvas of document.querySelectorAll('canvas')) {
