@@ -11,8 +11,9 @@
 // 5. Unless `--no-valet`, updates `engine/page/valet/` and `valet-models.ts` via `sf/valet-fleet.mjs`, and unless
 //    `--skip-portraits`, photographs newly added or missing mesh cars on the podium via `sf/valet-podium.mjs`.
 // 6. `--pin` verifies Valet portraits (`test/valet-portraits.mjs`), copies the manifest to
-//    engine/sf/pilot/releases/<digest>/, points current.json at it, and runs `node engine/sf/build.mjs` and
-//    `node services/deploy/data.mjs pack` (release.md §4). Commit the pin, manifest, data.json, and updated valet files together.
+//    engine/sf/pilot/releases/<digest>/, points current.json at it, writes the opening's road from it again
+//    (`engine/sf/intro/route.mjs`), and runs `node engine/sf/build.mjs` and `node services/deploy/data.mjs pack`
+//    (release.md §4). Commit the pin, manifest, data.json, chase-route.ts, and updated valet files together.
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
@@ -182,9 +183,10 @@ function main(argv) {
   mkdirSync(dest, { recursive: true })
   copyFileSync(join(PAINT, 'releases', digest, 'manifest.json'), join(dest, 'manifest.json'))
   writeFileSync(join(repo, 'engine/sf/pilot/current.json'), JSON.stringify({ version: 1, release: digest, manifest: `releases/${digest}/manifest.json` }, null, 2) + '\n')
+  run(process.execPath, ['engine/sf/intro/route.mjs'], { stdio: 'inherit' })
   run(process.execPath, ['engine/sf/build.mjs', ...huskDirs.flatMap((d) => ['--husk-dir', d])], { stdio: 'inherit' })
   run(process.execPath, ['services/deploy/data.mjs', 'pack'], { stdio: 'inherit' })
-  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, services/deploy/data.json, and engine/page/valet/ together`)
+  console.log(`pinned ${digest}: commit engine/sf/pilot/current.json, engine/sf/pilot/releases/${digest}/manifest.json, services/deploy/data.json, games/voxels-world/places/sf/intro/chase-route.ts, and engine/page/valet/ together`)
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main(process.argv.slice(2))
