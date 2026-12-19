@@ -33,6 +33,7 @@ export const LOCAL_MESH_DEFAULTS = Object.freeze({
   minAvailRamMb: 12288,
   maxMemPsiAvg10: 25,
   targetFaces: 1_000_000,
+  minOuterFaces: 600_000,
 })
 
 /** Repo files whose contents invalidate a cached local mesh step when edited. */
@@ -120,6 +121,9 @@ export function normalizeLocalMeshParams(raw = {}) {
   }
   if (!Number.isInteger(p.targetFaces) || p.targetFaces < 1000) {
     throw new Error(`local mesh targetFaces must be an integer >= 1000 (got ${p.targetFaces})`)
+  }
+  if (!Number.isInteger(p.minOuterFaces) || p.minOuterFaces < 0) {
+    throw new Error(`local mesh minOuterFaces must be a non-negative integer (got ${p.minOuterFaces})`)
   }
   return p
 }
@@ -657,6 +661,8 @@ export async function runLocalMesh({
     ])
     const repairReport = existsSync(repairReportPath) ? readJsonOrThrow(repairReportPath, 'repair-report.json') : null
 
+    const minFaceArgs = p.minOuterFaces > 0 ? ['--min-faces', String(p.minOuterFaces)] : []
+
     // 4. Canonical +X/+Y/+Z frame, inner-shell strip & (when not symmetrizing) 4-view PNG projection
     const doSymmetrize = p.blenderClean && p.symmetrize
     const canonicalGlb = join(adapterDir, 'canonical.glb')
@@ -664,7 +670,7 @@ export async function runLocalMesh({
     const canonicalRes = await runStage('canonical_import', resolved.assemblePython, [
       '-I', '-B', resolved.canonicalImportScript,
       repairedGlb, canonicalGlb,
-      ...(doSymmetrize ? [] : ['--views', viewsDir]),
+      ...(doSymmetrize ? [] : ['--views', viewsDir, ...minFaceArgs]),
       '--nose=-z',
       '--strip-inner-shell', p.stripInnerShell,
       '--report', canonicalReportPath,
@@ -705,6 +711,7 @@ export async function runLocalMesh({
         '-I', '-B', resolved.canonicalImportScript,
         symRepairedGlb, partPath,
         '--views', viewsDir,
+        ...minFaceArgs,
         '--nose=+x',
         '--up=+y',
         '--strip-inner-shell', 'off',
@@ -750,6 +757,7 @@ export async function runLocalMesh({
       stripInnerShell: p.stripInnerShell,
       blenderClean: p.blenderClean,
       symmetrize: p.symmetrize,
+      minOuterFaces: p.minOuterFaces,
       blenderThreads: p.blenderThreads,
       sha256: glbInfo.sha256,
       rawMeshSha256: geomReport.files?.['a-raw.glb'] ?? null,
