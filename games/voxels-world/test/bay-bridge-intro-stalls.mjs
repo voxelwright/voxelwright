@@ -307,8 +307,15 @@ console.log('\n4. seesCar single-call LOS fast path')
   const cop = { x: 0, y: 10, z: 0, heading: 0 }
   const seen = seesCar(cop, [600, 10, 0], solid, () => { losCalls++; return true })
   const blocked = seesCar(cop, [600, 10, 0], solid, () => { losCalls++; return false })
-  check(seen === true && blocked === false && solidCalls === 0 && losCalls === 2,
+  // A clear view is one ray. A blocked one is two: at the bumper, then at the roof.
+  check(seen === true && blocked === false && solidCalls === 0 && losCalls === 3,
     `seesCar with los callback skips per-step solid() loop (solidCalls=${solidCalls}, losCalls=${losCalls})`)
+  // Both ways of looking, past a wall up to each height halfway along: a low one hides nothing, a tall one does.
+  const wallTo = (top) => (x, y) => x >= 290 && x < 310 && y < top
+  const past = (top) => [seesCar(cop, [600, 10, 0], wallTo(top)), seesCar(cop, [600, 10, 0], wallTo(top), (ax, ay, az, bx, by) => (ay + by) / 2 >= top)]
+  const low = past(20), tall = past(40)
+  check(low.every((v) => v === true) && tall.every((v) => v === false),
+    `a curb or a low car between them does not hide the player, a wall does (low ${low}, tall ${tall})`)
 
   // Verify against real core.wasm `world_los` on clear sky and an edited concrete wall.
   const wasmBytes = readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url))
