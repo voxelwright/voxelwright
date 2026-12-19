@@ -108,10 +108,10 @@ console.log('1b. a car left rolling')
   const at = [x0 + 20, road * M + 6, z0 + 9]
   const drive = async () => {
     const h = harness(), car = await h.spawn(makeAwdCar(low()), [21, 8, 9], at)
-    /** Rolls at `speed` for `seconds`, as the solver tells it. */
+    /** Rolls at `speed` for `seconds`, as the solver tells it: asleep (null), it is not told at all. */
     const rolls = (speed, seconds) => {
       for (let t = 0; t < seconds; t += 1 / 20) {
-        h.alive.heard({ ...said([]), spawned: undefined }, { ...told, live: [{ id: car.id, speed, horizontalSpeed: Math.abs(speed), feet: 4, touches: 0, go: 0, turn: 0, rise: 0, aloft: false, boosting: false, launching: false, needsRepair: false, wrecked: false, boost: 1, burnout: 0, detachedWheels: 0, wear: 0, frame: [0, 0, 0, 1] }] })
+        h.alive.heard({ ...said([]), spawned: undefined, step: true, steps: 6 }, { ...told, live: speed === null ? [] : [{ id: car.id, speed, horizontalSpeed: Math.abs(speed), feet: 4, touches: 0, go: 0, turn: 0, rise: 0, aloft: false, boosting: false, launching: false, needsRepair: false, wrecked: false, boost: 1, burnout: 0, detachedWheels: 0, wear: 0, frame: [0, 0, 0, 1] }] })
         h.alive.frame(1 / 20)
       }
     }
@@ -131,6 +131,18 @@ console.log('1b. a car left rolling')
   check(a.alive.left === null, 'stood still for a second, it is not')
   a.rolls(90, 0.5)
   check(a.alive.left === null, 'whatever moves it after that')
+  const slow = await drive()
+  slow.rolls(0.5, 0.2)
+  for (let f = 0; f < 90; f++) slow.alive.frame(1 / 60)
+  check(slow.alive.left === slow.car, 'a busy solver says nothing for a second and a half: how it stood before that is no news')
+  slow.rolls(70, 0.2)
+  check(slow.alive.left === slow.car, 'and it was rolling downhill')
+  slow.rolls(null, 0.05)
+  check(slow.alive.left === null, 'the solver put it to sleep: it has come to rest')
+  const reset = await drive()
+  reset.alive.mount(reset.car)
+  reset.alive.forget()
+  check(reset.alive.left === null && reset.alive.riding === null, 'in a world that was reset while they drove it, nobody left it')
   for (const [what, does] of [
     ['placed by the game', (h) => h.alive.place(h.car, at, [0, 0, 0, 1])],
     ['taken by a pilot', (h) => h.alive.pilot(h.car, null, 0, 90)],

@@ -704,8 +704,8 @@ export function createPedSystem(
       const w = o.alive.where(th)
       if (!w) continue
       const spd = th.state?.speed ?? 0
-      // At speed the player's car, and the one they jumped out of, knock people down instead of pushing them along.
-      if (o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive' && Math.abs(spd) > ROLL_YIELD_MAX_SPEED) continue
+      // At speed, sideways too, the player's car and the one they jumped out of knock people down instead of pushing them along.
+      if (o.vehicleRagdolls && (th === o.alive.riding || th === o.alive.left) && (th.controls ?? 'drive') === 'drive' && Math.max(Math.abs(spd), th.state?.horizontalSpeed ?? 0) > ROLL_YIELD_MAX_SPEED) continue
       const box = vehicleBoxCenter(w.at, w.front, w.size ?? th.size, w.com, th.motor?.front)
       if (!box) continue
       const sz = w.size ?? th.size

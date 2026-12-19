@@ -20,7 +20,11 @@ try {
       const e = globalThis.engine
       return e.street?.folk(e.view()).some(p => !p.inCar)
     })
-  } else await still(page)
+  } else {
+    await still(page)
+    // Nobody is drawn, or can be hit, before the first picture: a car sent off sooner got there first on some runs.
+    await page.waitForFunction(() => globalThis.engine?.seen?.first > 0, null, { timeout: 60_000 })
+  }
   const target = await page.evaluate(async sf => {
     const e = globalThis.engine
     // Hold the resident's walking route at a repeatable point. The car and ragdoll keep normal physics time.

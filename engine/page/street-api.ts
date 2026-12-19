@@ -545,8 +545,8 @@ export interface Car {
   waitReason?: 'obstruction-no-bypass'
   sweptCar?: Car
 
-  // Bus route
-  route?: { piece: BusPiece; i: number; served: number; dwell?: number }
+  // Bus route: the road of the piece it is on, and how far along it the stops are served. `past` is the furthest road it was on before it backed up.
+  route?: { piece: BusPiece; i: number; served: number; dwell?: number; past?: { i: number; served: number } }
 
   // Robotaxi dome & cooldowns
   dome?: Piece | null

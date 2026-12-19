@@ -337,6 +337,9 @@ export const ESCAPE_EASE = 60, ESCAPE_STOP = 170
 /** Clear of it but still in the road, with its edge in reach, they go on to it this fast (cells/s). */
 export const ESCAPE_ON = 20
 
+/** How far (cells) one clearance probe is sure to reach. */
+const PROBE_REACH = 18
+
 /** How much room (cells) there has to be ahead for them to go on to the edge of the road. */
 const ESCAPE_EDGE = 12
 
@@ -356,8 +359,8 @@ export interface CarThreatState {
   dirX: number
   dirZ: number
   pace: number
-  /** Every car at speed they know of: since when, and when it was last near enough to mind. */
-  known: { id: number; since: number; last: number }[]
+  /** Every car at speed they know of: since when, when it was last near enough to mind, and whether they have acted on it. */
+  known: { id: number; since: number; last: number; acted: boolean }[]
 }
 
 export interface CarThreat {
@@ -387,7 +390,7 @@ const comingTo = (c: RollingCar, px: number, pz: number): { seconds: number; ahe
 
 /** What a walker does about a car that comes faster than they would politely let by (`evaluateRollingCarYield`): from when
  * it would be level with them and how far from its side their own walk has them by then. `nerve` (0..1) is how quick this
- * person is, `sight` whether nothing solid stands between them and a car they have not noticed yet, `road` whether cars
+ * person is, `sight` whether nothing solid stands between them and a car they have not acted on yet, `road` whether cars
  * drive at a place: they would rather get off it than further into it.
  * Nobody is kept safe by it: whoever has too little time or room is still in the way, and is hit. */
 export function evaluateCarThreat(
@@ -439,12 +442,17 @@ export function evaluateCarThreat(
     if (past > THREAT_LOOK) continue
     if (!knows) {
       if (sight && !sight(c)) continue
-      known.push(knows = { id: c.id, since: now, last: now })
+      known.push(knows = { id: c.id, since: now, last: now, acted: false })
     }
     knows.last = now
     // One that would hit them before one that passes close, that before one they are clear of, and of two alike the sooner
     // one. Until they have taken it in, any car is one to look at, and they go on with what they were doing.
-    const bad = now - knows.since < reacts ? 0 : past < THREAT_IN_PATH + (running ? 3 : 0) ? 3 : past < THREAT_FLINCH ? 2 : running ? 1 : 0
+    let bad = now - knows.since < reacts ? 0 : past < THREAT_IN_PATH + (running ? 3 : 0) ? 3 : past < THREAT_FLINCH ? 2 : running ? 1 : 0
+    // Gone behind something solid while they took it in, it is one to look for and not yet one to run from.
+    if (bad && !knows.acted) {
+      if (sight && !sight(c)) bad = 0
+      else knows.acted = true
+    }
     if (bad < worst || bad === worst && seconds >= soonest) continue
     car = c; worst = bad; soonest = seconds; across = side; gap = past; along = ahead
   }
@@ -481,7 +489,10 @@ export function evaluateCarThreat(
     /** Whether there is room to get clear on that side: no wall, and not into the way of another car. */
     const open = (sign: 1 | -1): boolean => {
       const on = far(sign), x = px + rx * sign * on, z = pz + rz * sign * on
-      if (probeClearance && probeClearance(px, py, pz, rx, rz, sign) < Math.min(on, 18)) return false
+      // (A probe reaches some way, and the far side of a car's path is further than that.)
+      for (let d = 0; probeClearance && d < on; d += PROBE_REACH) {
+        if (probeClearance(px + rx * sign * d, py, pz + rz * sign * d, rx, rz, sign) < Math.min(on - d, PROBE_REACH)) return false
+      }
       return !cars.some((c) => {
         if (c === car || c.speed <= ROLL_YIELD_MAX_SPEED || Math.abs(py - c.cy) > 28) return false
         const to = comingTo(c, x, z)
