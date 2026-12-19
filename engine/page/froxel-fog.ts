@@ -693,7 +693,10 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
 
-    let crimsonWakeBoost = 1.0 + wakeScatterBoost * 0.95;
+    // Inside kind==3 drift smoke, keep ambient sky scatter modest so tire smoke absorbs crimson brake glow without turning milky/pink.
+    let envWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.20, driftSmokeMask > 0.001);
+    let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
+    let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
     // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 1.6 -> ceiling ~4.2 m^-1) keeps intense braking ruby-crimson.
     let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
@@ -701,9 +704,6 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     if (crPeak > 1.6) {
       crScale = (1.6 + 2.6 * (1.0 - exp(-(crPeak - 1.6) * 0.45))) / crPeak;
     }
-    // Inside kind==3 drift smoke, keep ambient sky scatter modest so tire smoke absorbs crimson brake glow without turning milky/pink.
-    let envWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.20, driftSmokeMask > 0.001);
-    let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
     inScatter = albedo * (envLightAccum * envWakeBoost + localLightAccum * localWakeBoost) * sigmaT + rawCrimsonScatter * crScale;
   }
 
