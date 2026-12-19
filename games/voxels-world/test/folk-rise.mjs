@@ -18,8 +18,9 @@ const DT = 1 / 60, V = 50 / 0.36
 const far = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
 
 /** One walker run down at 50 km/h. `drives(t, hit)` is how fast the car goes `t` seconds after it struck them (NaN: the
- * frame's own), `again(t)` strikes them once more. What was drawn of them, frame by frame. */
-async function struck({ drives = () => V, seconds = 9, again = null, occupied = true } = {}) {
+ * frame's own), `parks(t)` whether it stands right over them as they lie, `again` strikes them once more as they get up.
+ * What was drawn of them, frame by frame. */
+async function struck({ drives = () => V, parks = null, seconds = 9, again = null, occupied = true } = {}) {
   const cx = 700, cz = 4070, rot = yawQuat(1, 0), body = { size: [42, 16, 20], com: [21, 8, 10] }
   const limp = new Map(), live = new RagdollLiveController(), told = []
   let time = 0, rise, streetNow = null
@@ -47,14 +48,16 @@ async function struck({ drives = () => V, seconds = 9, again = null, occupied = 
     for (let f = 0; f < 60; f++) { advance(); list = step(DT) }
     const found = list.find((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && Math.abs(p.at[2] - cz) < 120)
     const seed = found.seed, meet = [found.at[0], found.at[2] - Math.cos(found.yaw) * found.pace * 0.3]
-    let x = meet[0] - 21 - V * 0.3, hit = NaN, twice = false, v = V
+    let x = meet[0] - 21 - V * 0.3, z = meet[1], hit = NaN, twice = false, v = V
     for (let f = 0; f < (seconds + 0.5) / DT; f++) {
       time = 100 + f * DT
       const t = time - hit
       if (!Number.isNaN(hit)) v = drives(t, v)
-      const fromPos = [x, fy + 8, meet[1]]
+      const fromPos = [x, fy + 8, z]
       x += v * DT
-      car._where.at = [x, fy + 8, meet[1]]; car.state.speed = v
+      const lies = live.poseFor(seed)
+      if (parks?.(t) && lies) { x = lies.pelvisPos[0]; z = lies.pelvisPos[2]; v = 0; fromPos[0] = x; fromPos[2] = z }
+      car._where.at = [x, fy + 8, z]; car.state.speed = v
       view.eye = [meet[0] - 120, fy + 30, cz]
       const knock = (p, impulse) => {
         rise.stop(p.seed)
@@ -77,7 +80,7 @@ async function struck({ drives = () => V, seconds = 9, again = null, occupied = 
       if (Number.isNaN(hit)) continue
       const state = up ? 'up' : limp.has(seed) ? 'down' : 'walks'
       // Where their hips are on the ground, as far as one can tell: the ragdoll's, then the rise's place.
-      told.push({ t: time - hit, state, at: state === 'down' ? pose?.pelvisPos ?? p.at : up?.at ?? up?.feetPos ?? [...p.at], street: [...p.at], yaw: p.yaw, rise: up ? (up.at ?? up.feetPos) : null, walking: p.walking ?? 0, pace: p.pace ?? 0, pen: street.carAt(p.at[0], p.at[1], p.at[2], 1.5), car: x, v })
+      told.push({ t: time - hit, state, at: state === 'down' ? [...pose?.pelvisPos ?? p.at] : up?.at ?? up?.feetPos ?? [...p.at], street: [...p.at], yaw: p.yaw, rise: up ? (up.at ?? up.feetPos) : null, walking: p.walking ?? 0, pace: p.pace ?? 0, pen: street.carAt(p.at[0], p.at[1], p.at[2], 1.5), car: [x, 0, z], seen: street.carAt(x, fy, z, 1), v })
     }
   })
   const first = (state, from = 0) => told.findIndex((s, i) => i >= from && s.state === state)
@@ -113,31 +116,35 @@ for (const occupied of [true, false]) {
 
 console.log('2. The car stops where they lie')
 {
-  // Hard on the brakes: it ends up over them or beside them, and stays.
-  for (const brake of [90, 160, 320]) {
-    const r = await struck({ drives: (_t, v) => Math.max(0, v - brake * DT), seconds: 15 }), up = r.at('up')
-    const held = r.told.filter((s) => s.state !== 'down').every((s) => !s.pen)
-    assert.ok(up, `braked at ${brake}: gets up`)
-    assert.ok(held || up.t > 12, `braked at ${brake}: they stand up clear of the car, or only once they have waited for it`)
-    flows(r, `braked at ${brake}`)
-    ok(`braked at ${brake / 10} m/s²: up at ${up.t.toFixed(1)} s, ${held ? 'clear of the car' : 'in its way after waiting'}`)
+  // Over them for good, and for five seconds.
+  for (const goes of [Infinity, 5]) {
+    const r = await struck({ parks: (t) => t > 1.2 && t < goes, drives: (t) => t < 1.2 ? V : t < goes ? 0 : 60, seconds: 16 }), up = r.at('up'), who = goes === 5 ? 'it goes after 5 s' : 'it stays'
+    const stood = r.told.filter((s) => s.t > 1.4 && s.t < Math.min(goes, 10))
+    assert.ok(stood.every((s) => s.seen), `${who}: the street knows the car that stands there`)
+    assert.ok(up, `${who}: gets up`)
+    const clear = r.told.filter((s) => s.state !== 'down').every((s) => !s.pen)
+    assert.ok(clear, `${who}: they stand up beside the car, not in it`)
+    flows(r, who)
+    ok(`${who}: up at ${up.t.toFixed(1)} s, ${far(up.car, up.rise).toFixed(0)} cells from its middle`)
   }
 }
 
-console.log('3. It stops, and drives on over where they would stand')
-{
-  const r = await struck({ drives: (t, v) => t < 2.2 ? Math.max(0, v - 320 * DT) : Math.min(60, v + 40 * DT), seconds: 12 }), up = r.at('up')
-  assert.ok(up, 'gets up')
-  assert.ok(r.told.filter((s) => s.state !== 'down').every((s) => !s.pen), 'never in the car as it goes by')
-  flows(r, 'off again')
-  ok(`up at ${up.t.toFixed(1)} s, with the car ${Math.abs(up.car - up.rise[0]).toFixed(0)} cells off`)
+console.log('3. A car comes to where they lie')
+for (const v of [30, 60, 140]) {
+  // Back along the way it went, over them, from when they would have got up.
+  const r = await struck({ drives: (t) => t < 1.4 ? V : t < 1.6 ? 0 : -v, seconds: 14 }), up = r.at('up')
+  assert.ok(up, `${v}: gets up`)
+  const met = r.told.filter((s) => s.state !== 'down' && s.pen)
+  assert.equal(met.length, 0, `${v} cells/s: the car went through them ${met.length} frames as they got up (at ${met[0]?.t.toFixed(2)} s)`)
+  flows(r, `${v} cells/s`)
+  ok(`at ${(v * 0.36).toFixed(0)} km/h: up at ${up.t.toFixed(1)} s, the car ${far(up.car, up.rise).toFixed(0)} cells off`)
 }
 
 console.log('4. Struck again while getting up')
 {
   const r = await struck({ again: 0, seconds: 12 }), up = r.first('up'), down = r.first('down', up), twice = r.first('up', down), walks = r.first('walks', twice)
   assert.ok(up > 0 && down > up && twice > down && walks > twice, `down, up, down, up, on (${up}, ${down}, ${twice}, ${walks})`)
-  assert.ok(far(r.told[down].at, r.told[down - 1].rise) < 8, 'they fall from where they were getting up')
+  assert.ok(far(r.told[down].at, r.told[down - 1].rise) < 8, `they fall from where they were getting up (${far(r.told[down].at, r.told[down - 1].rise).toFixed(1)} cells off: ${r.told.slice(down - 2, down + 3).map((s) => `${s.state} ${s.at.map((v) => v.toFixed(1))}`).join(' | ')})`)
   flows(r, 'struck again')
   ok('they go down from where they stood, and get up again')
 }
