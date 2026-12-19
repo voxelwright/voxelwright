@@ -646,7 +646,7 @@ impl Blow {
 }
 /// Slower than this along what it touches (cells a second, 5 km/h) a car's body leans and does not scrape.
 const RUBS_FROM: f32 = 14.0;
-/// No part of a car's hull higher than this over its lowest cells (cells) meets a kerb it drives over or along.
+/// A kerb that a car drives over or along pushes at its hull no higher than this over the lowest of it (cells).
 const KERB_REACH: f32 = 1.5;
 
 #[inline]
@@ -1880,7 +1880,8 @@ impl Bodies {
                 if rub <= 0.0 || slid < RUBS_FROM || -t.closing > slid {
                     continue;
                 }
-                high |= b != NONE || back(one.rot, t.ra)[1] + one.com[1] > KERB_REACH;
+                // (The road pushes up, and here only at a car that stands on its nose or lies over.)
+                high |= b != NONE || t.n[1] > 0.7 || back(one.rot, t.ra)[1] + one.com[1] > KERB_REACH;
                 all += rub;
                 if rub > most.0 {
                     most = (rub, slid, k);

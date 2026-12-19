@@ -2827,7 +2827,7 @@ fn rubbed(bodies: &mut Bodies, id: u32, for_: usize, orders: Option<[f32; 3]>) -
 }
 
 /// What a car stands on, drives over or knocks aside is no scrape: a landing that takes its belly to the road, a kerb
-/// crossed or run along, something loose. On its roof or its side it does scrape along the road (#2017).
+/// crossed or run along, something loose. On its roof, its side or its nose it does scrape along the road (#2017).
 #[test]
 fn a_landing_a_kerb_and_a_loose_thing_are_no_scrape() {
     let going = |fall: f32, vel: V, boxes: &[([i32; 2], [i32; 2], [i32; 2])], rot: Q, up: f32| {
@@ -2859,7 +2859,10 @@ fn a_landing_a_kerb_and_a_loose_thing_are_no_scrape() {
     let half = std::f32::consts::FRAC_1_SQRT_2;
     let (roof, _) = going(0.0, [150.0, 0.0, 0.0], &[], [1.0, 0.0, 0.0, 0.0], 3.0);
     let (side, _) = going(0.0, [150.0, 0.0, 0.0], &[], [half, 0.0, 0.0, half], 6.0);
+    let dive = 1.2f32;
+    let (nose, _) = going(0.0, [60.0, 0.0, 0.0], &[], [0.0, 0.0, -(dive * 0.5).sin(), (dive * 0.5).cos()], 20.0);
     assert!(roof.len() > 10 && side.len() > 10, "on its roof {} answers, on its side {}", roof.len(), side.len());
+    assert!(!nose.is_empty(), "on its nose");
 
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);

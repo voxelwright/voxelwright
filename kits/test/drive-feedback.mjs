@@ -83,7 +83,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
     for (const ask of asks.splice(0)) if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
     for (let k = 0; k < answers; k++) {
-      const told = lab.advance(rate / 60), steps = core.bodies_last_steps()
+      const told = lab.advance(rate / 60), steps = lab.core.bodies_last_steps()
       s = lab.get(id)
       piece.pos = s.pos; piece.rot = s.rot
       row.struck.push(...structuredClone(told.struck))
@@ -289,7 +289,7 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     check(before.every((f) => !(f.rumble?.scrape) && !f.played.some(([p]) => p === WORLD.carScrape)), 'the old answers have none of it')
     const clipsOf = (rs) => rs.flatMap((f) => f.played.filter(([p]) => p === WORLD.carScrape).map(([, hard]) => hard)), slow = Math.max(0, ...clipsOf(wall.run.rows)), fast = Math.max(...clipsOf(rows))
     check(now('cruise').every((f) => !f.rumble?.scrape && !f.scrapes.length) && clipsOf(now('cruise')).length === 0, 'the open road does not scrape')
-    check(slow < 0.4 * fast, `pushed along the wall at walking pace after a crash it scrapes softly (${slow.toFixed(2)}, at speed ${fast.toFixed(2)})`)
+    check(slow > 0 && slow < 0.4 * fast, `thrown up on its nose by the wall, it scrapes softly along the road (${slow.toFixed(2)}, at speed ${fast.toFixed(2)})`)
     const along = (more) => play(loadCar('saloon'), { at: [1800, PAD_Y + 3, Z], approach: 80, ...CRASHES['rubbing along a wall'], ...more })
     const buzzes = (rs) => rs.filter((f) => (f.rumble?.scrape ?? 0) > 0.1).length, flown = (rs) => rs.reduce((n, f) => n + f.sparks.length, 0)
     const theirs = (await along({ shared: true })).rows
