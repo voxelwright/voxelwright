@@ -13,6 +13,7 @@ import {
   RUN_ENTER_PACE,
   limitedByGround,
   COMBAT_BLEND_SECONDS,
+  JUMP_OUT_SECONDS,
   RAGDOLL_IN_SECONDS,
   RAGDOLL_OUT_SECONDS,
   WALK_REF_PACE,
@@ -211,12 +212,16 @@ export interface CharacterAnimInstance {
   readonly outS: Float32Array<ArrayBuffer>
   readonly outModel: Float32Array<ArrayBuffer>
   readonly outAnchor: [number, number, number]
+  /** How fast the drawn place went from the frame before the last to the last (world cells a second). */
+  readonly outGoes: [number, number, number]
   hasOut: boolean
   readonly snapT: Float32Array<ArrayBuffer>
   readonly snapR: Float32Array<ArrayBuffer>
   readonly snapS: Float32Array<ArrayBuffer>
   readonly snapModel: Float32Array<ArrayBuffer>
   readonly snapAnchor: [number, number, number]
+  /** How the remembered placement goes on while it is blended out of (world cells a second). */
+  readonly snapGoes: [number, number, number]
   snapElapsed: number
   snapDuration: number
   /** Independent placement blend timer so car-exit/ragdoll model blends finish without resetting on locomotion changes (#1497). */
@@ -397,12 +402,14 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     outS: new Float32Array(nNodes * 3),
     outModel: new Float32Array(16),
     outAnchor: [0, 0, 0],
+    outGoes: [0, 0, 0],
     hasOut: false,
     snapT: new Float32Array(nNodes * 3),
     snapR: new Float32Array(nNodes * 4),
     snapS: new Float32Array(nNodes * 3),
     snapModel: new Float32Array(16),
     snapAnchor: [0, 0, 0],
+    snapGoes: [0, 0, 0],
     snapElapsed: 0,
     snapDuration: 0,
     modelBlendElapsed: 0,
@@ -1419,6 +1426,7 @@ export function snapshotPose(
   if (blendModel) {
     inst.snapModel.set(inst.outModel)
     inst.snapAnchor[0] = inst.outAnchor[0]; inst.snapAnchor[1] = inst.outAnchor[1]; inst.snapAnchor[2] = inst.outAnchor[2]
+    inst.snapGoes.fill(0)
     inst.modelBlendElapsed = 0
     inst.modelBlendDuration = duration
   }
@@ -1429,6 +1437,15 @@ export function snapshotPose(
 }
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
+
+/** Keeps the placement this frame is drawn with, and how it went since the last. */
+function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number): void {
+  for (let k = 0; k < 3; k++) {
+    inst.outGoes[k] = inst.hasOut && dt > 1e-4 ? (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt : 0
+    inst.outAnchor[k] = anchor[k]
+  }
+  inst.outModel.set(inst.model)
+}
 
 const smoothstep01 = (x: number): number => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t) }
 
@@ -3000,8 +3017,7 @@ export function stepCharacterRootOnly(
   }
 
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
-  inst.outModel.set(inst.model)
-  inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
+  keepPlacement(inst, anchor, dt)
   inst.prevAnchor[0] = anchor[0]; inst.prevAnchor[1] = anchor[1]; inst.prevAnchor[2] = anchor[2]
   inst.wasInCar = Boolean(p.inCar)
 
@@ -3334,7 +3350,9 @@ export function stepCharacterAnim(
   // Arm ragdoll entry/exit transitions before target-velocity sampling so same-clip ragdoll exits
   // still compute incoming target velocities at the clean pre-IK clip stage.
   if (ragOn !== inst.ragdollOn) {
-    if (!snapImmediate) snapshotPose(inst, ragOn ? RAGDOLL_IN_SECONDS : RAGDOLL_OUT_SECONDS, null, true)
+    if (!snapImmediate) snapshotPose(inst, !ragOn ? RAGDOLL_OUT_SECONDS : inst.wasInCar ? JUMP_OUT_SECONDS : RAGDOLL_IN_SECONDS, null, true)
+    // What they leave goes on as it went: the seat of a car at 100 km/h. Left where it was, it had them come out far behind the door.
+    if (ragOn && !snapImmediate) { inst.snapGoes[0] = inst.outGoes[0]; inst.snapGoes[1] = inst.outGoes[1]; inst.snapGoes[2] = inst.outGoes[2] }
     inst.ragdollOn = ragOn
   }
 
@@ -3458,9 +3476,7 @@ export function stepCharacterAnim(
         // Aiming, the body stands where it aims now: drop the remembered placement so the blend never turns it back.
         if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
         SNAP_MODEL_SCRATCH.set(inst.snapModel)
-        SNAP_MODEL_SCRATCH[12] += inst.snapAnchor[0] - anchor[0]
-        SNAP_MODEL_SCRATCH[13] += inst.snapAnchor[1] - anchor[1]
-        SNAP_MODEL_SCRATCH[14] += inst.snapAnchor[2] - anchor[2]
+        for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * inst.modelBlendElapsed - anchor[k]
         const w = mu * mu * (3 - 2 * mu)
         blendSimilarity(SNAP_MODEL_SCRATCH, inst.model, w, inst.model)
       }
@@ -3528,8 +3544,7 @@ export function stepCharacterAnim(
   inst.lastFullSeconds = seconds
   inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
-  inst.outModel.set(inst.model)
-  inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
+  keepPlacement(inst, anchor, dt)
   inst.hasOut = true
 
   if (asset.jointNodes.length > 0) {

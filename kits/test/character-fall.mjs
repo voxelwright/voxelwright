@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs'
 import { createAnimInstance, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { ragdollRigFor, segmentsOf } from '../characters/character-ragdoll.ts'
-import { BONE, drawnWords, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
+import { BONE, drawnWords, poseToLimbTransforms, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { roster, donors } from './motion/cast.mjs'
 
@@ -78,7 +78,9 @@ const step = (id) => {
     assert.ok(degrees(w.turn) < 15, `${what}: ${w.who} jumps ${degrees(w.turn).toFixed(0)} degrees as the ragdoll takes over`)
     assert.ok(degrees(w.foot) < 55, `${what}: ${w.whose} jumps ${degrees(w.foot).toFixed(0)} degrees`)
     assert.ok(w.hips < 1.7, `${what}: the hips jump ${w.hips.toFixed(2)} cells`)
-    assert.ok(w.spin < 8, `${what}: ${w.spins} is thrown about at ${w.spin.toFixed(1)} rad/s by the start itself`)
+    // (A shin is 4 cells long: it turns at that rate over a planted foot, by itself.)
+    const own = (DOING[what].pace ?? 0) / 4
+    assert.ok(w.spin < 5 + own, `${what}: ${w.spins} is thrown about at ${w.spin.toFixed(1)} rad/s by the start itself`)
   }
   ok(`${packs.length} rigs, ${Object.keys(DOING).length} things to be doing: the ragdoll begins in the pose that was drawn`)
 }
@@ -95,6 +97,26 @@ const step = (id) => {
   console.log(`      how far any two of them come to lie apart: ${pairs.map((v) => v.toFixed(0)).join(', ')} degrees`)
   assert.ok(Math.min(...pairs) > 20, `two of them fall as one (${Math.min(...pairs).toFixed(0)} degrees apart at most)`)
   ok('struck alike in different strides, no two fall alike')
+}
+{
+  // A driver jumps out at 100 km/h: their ragdoll starts beside the door. Told in the car's own frame, they go out by it.
+  const asset = packs[0], rig = ragdollRigFor(asset), inst = createAnimInstance(asset), SPEED = 278, SIDE = 14
+  const id = core.ragdoll_spawn(X, FLOOR, Z, 0), raw = step(id)
+  core.ragdoll_remove(id)
+  let quickest = 0, behind = 0, last = null, end = null
+  for (let i = 0; i < 60; i++) {
+    const t = 50 + i * DT, z = Z - SPEED * i * DT, at = [X, FLOOR, z], out = i >= 30
+    const how = out ? { at: [X + SIDE, FLOOR, z], ragdollPose: poseToLimbTransforms({ ...raw, pelvisPos: [X + SIDE, raw.pelvisPos[1], z] }) } : { at, inCar: true }
+    stepCharacterAnim(inst, { seed: 11, own: true, walking: 0, running: 0, stride: 0, time: t, down: 0, yaw: 0, ...how }, [X - 8, FLOOR, Z - 8], t)
+    const { hips } = segmentsOf(asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), here = [hips[0] - X, hips[1], hips[2] - z]
+    if (out) { quickest = Math.max(quickest, Math.hypot(...here.map((v, k) => v - last[k]))); behind = Math.max(behind, here[2] - Math.max(last[2], 0)) }
+    last = here; end = here
+  }
+  console.log(`      out of the seat they move ${quickest.toFixed(1)} cells a frame at the most, and lag ${behind.toFixed(1)} behind the door`)
+  assert.ok(Math.abs(end[0] - SIDE) < 1, `they end where the ragdoll is (${end.map((v) => v.toFixed(1))})`)
+  assert.ok(quickest < 2.6, `they are beside the car from one frame to the next (${quickest.toFixed(1)} cells)`)
+  assert.ok(behind < 1.5, `they come out ${behind.toFixed(1)} cells behind the door`)
+  ok('out of a moving car they go by its door, and not from the seat to the road in two frames')
 }
 {
   // Words that are no pose: somebody stands there, as before.
