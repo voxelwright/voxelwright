@@ -246,13 +246,6 @@ pub struct VehicleState {
     /// Explicit handling traits (`0..1`), decoupled from `top` and `wheelbase` (#307 box 19).
     pub sport: f32,
     pub heavy: f32,
-    /// The share of its weight its front axle was told to carry (`Bodies::set_mass_spec`, #2017): its springs are made
-    /// for that. `None`: every wheel's is made for the same weight.
-    pub(super) front_share: Option<f32>,
-    /// What its maker last told it of its mass, worked out again when its axles move. `told_due`: it was told with a panel
-    /// off, and takes it when Repair has made it whole, or the panel would come back on top of the weight it was told.
-    pub(super) told: Option<crate::bodies::ballast::MassSpec>,
-    pub(super) told_due: bool,
     /// Derived wheelbase along chassis forward axis (cells).
     pub wheelbase: f32,
     /// Drivetrain layout (FWD / RWD / AWD) derived from driving feet.
@@ -398,9 +391,6 @@ impl VehicleState {
             breaks: true,
             sport,
             heavy,
-            front_share: None,
-            told: None,
-            told_due: false,
             wheelbase,
             drivetrain,
             wheels,
@@ -1454,7 +1444,7 @@ pub(super) fn step_vehicle(
     let fz_nom = (weight / n).max(1.0);
     let share = mass / n;
     // A car told where its weight is has springs made for what each axle carries, and stands level on them.
-    let sprung = veh.front_share.and_then(|s| Some((s, Axles::of(&live.feet, live.front)?)));
+    let sprung = live.told.as_ref().and_then(|t| Some((t.share?, Axles::of(&live.feet, live.front)?)));
 
     // 1. Suspension ray casts, road-profile tracking, surface & wetness sampling.
     for (idx, foot) in live.feet.iter_mut().enumerate() {

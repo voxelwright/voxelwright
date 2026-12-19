@@ -9,6 +9,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { CURB, tellMotor, withCurb } from '../page/living/motor.ts'
+import { LIVING_DAMAGE_LANES } from '../page/vehicle-damage.ts'
+import { read } from '../page/told.ts'
 import { numbers } from '../page/living/types.ts'
 import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
@@ -271,6 +273,20 @@ for (const id of ['toro_furia_60', 'furia']) {
   const off = share()
   await ask({ tick: 0, weigh: { id, mass: car.motor.mass } })
   check(Math.abs(made - front) < 2e-3 && off > front + 0.03 && Math.abs(share() - front) < 2e-3, `the page's worker tells it as the car is made, and by the tuner's switch (${[made, off, share()].map((v) => (v * 100).toFixed(1)).join(', ')} in 100 ahead)`)
+  // What changes of its body in the core is told to the page, or the car is drawn beside where it is and with the hole it had.
+  const middle = () => { const n = exports.living_spec_get(id); return [...new Float32Array(exports.memory.buffer, exports.living_spec_ptr(), n)].slice(SPEC.indexOf('comX'), SPEC.indexOf('comX') + 3) }
+  const hears = async (what, data, moves) => {
+    const was = middle(), born = read((await ask({ tick: 0, ...data })).words).born.filter((b) => b.id === id), now = middle()
+    const moved = Math.hypot(...now.map((v, i) => v - was[i])), off = born.length ? Math.hypot(...now.map((v, i) => v - born.at(-1).com[i])) : NaN
+    check((moved > 0.02) === moves && born.length === 1 && off < 1e-4, `the page hears of it when ${what} (its middle moved ${(moved * 10).toFixed(1)} cm, told ${born.length} time${born.length === 1 ? '' : 's'}${born.length ? `, ${(off * 10).toFixed(1)} cm off` : ''})`)
+  }
+  const n = exports.living_damage_get(id), damage = new Uint32Array(exports.memory.buffer, exports.living_damage_ptr(), n).slice()
+  damage[LIVING_DAMAGE_LANES.detachedPanels] |= 1
+  new Uint32Array(exports.memory.buffer, exports.edits_room(n), n).set(damage)
+  assert.equal(exports.living_damage_set(id, n), 1)
+  await ask({ tick: 0 })
+  await hears('Repair puts a bumper back', { repair: id }, false)
+  await hears('its wheels are moved', { motor: { id, numbers: numbers({ ...car.motor, feet: car.motor.feet.map((f) => ({ ...f, at: [f.at[0] - 1, f.at[1], f.at[2]] })) }) } }, true)
   globalThis.fetch = fetched
 }
 

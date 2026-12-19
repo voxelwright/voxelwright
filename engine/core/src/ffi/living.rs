@@ -1,6 +1,6 @@
 //! Living-vehicle and figure driving, spawning, repair, and damage-snapshot FFI exports (#1499).
 
-use super::{INSTANCE, begin_out, moving, prune_phone_ground_edits, reclaim_edits_scratch};
+use super::{INSTANCE, begin_out, keeping, moving, prune_phone_ground_edits, reclaim_edits_scratch};
 use std::cell::RefCell;
 use crate::*;
 
@@ -44,7 +44,7 @@ pub extern "C" fn living_motor(id: u32, count: usize) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         let numbers: Vec<f32> = i.edits.iter().take(count).map(|&w| f32::from_bits(w as u32)).collect();
         reclaim_edits_scratch(&mut i.edits);
-        (numbers.len() == count && moving(i).motor(id, &numbers)) as u32
+        (numbers.len() == count && keeping(i, |b| b.motor(id, &numbers))) as u32
     })
 }
 
@@ -70,20 +70,7 @@ pub extern "C" fn living_mass(id: u32, mass: f32, cx: f32, cy: f32, cz: f32, ix:
         moments: [ix, iy, iz].iter().any(|&v| given(v).is_some()).then(|| [ix, iy, iz].map(|v| given(v).unwrap_or(f32::NAN))),
         front: given(front),
     };
-    // The `BORN` it tells is kept for the next delivery, as `bodies_hang_tick`'s records are.
-    INSTANCE.with_borrow_mut(|i| {
-        let clear = !i.out_pending;
-        let b = moving(i);
-        if clear {
-            b.out.clear();
-        }
-        let before = b.out.len();
-        let took = b.set_mass_spec(id, spec);
-        if b.out.len() > before {
-            i.out_pending = true;
-        }
-        took as u32
-    })
+    INSTANCE.with_borrow_mut(|i| keeping(i, |b| b.set_mass_spec(id, spec)) as u32)
 }
 
 /// Whether the driver of a rolling vehicle can hold, steer and catch a slide (#2017, the default), or it slides as it
@@ -117,7 +104,7 @@ pub extern "C" fn living_drive_aux(id: u32, boost: f32, wetness: f32, surface_gr
 /// Repairs a rolling vehicle's collision hull and wheels lost in crashes. Returns 1 if the vehicle exists.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_repair(id: u32) -> u32 {
-    INSTANCE.with_borrow_mut(|i| moving(i).repair(id) as u32)
+    INSTANCE.with_borrow_mut(|i| keeping(i, |b| b.repair(id)) as u32)
 }
 
 /// Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704, a race keeps its

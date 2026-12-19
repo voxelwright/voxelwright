@@ -468,11 +468,11 @@ fn a_car_told_what_its_front_axle_carries_stands_level_on_springs_made_for_it() 
     for front in [None, Some(f32::NAN)] {
         assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1600.0), front: Some(0.4), ..Default::default() }));
         assert!(bodies.set_mass_spec(id, MassSpec { mass: Some(1600.0), front, ..Default::default() }));
-        assert!((the(&bodies, id).com[0] - own[0]).abs() < 1e-3 && the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().front_share.is_none());
+        assert!((the(&bodies, id).com[0] - own[0]).abs() < 1e-3 && the(&bodies, id).live.as_ref().unwrap().told.as_ref().unwrap().share.is_none());
     }
     // A place wins over a share, and its springs are then as they always were.
     assert!(bodies.set_mass_spec(id, MassSpec { com: Some([20.0, own[1], own[2]]), front: Some(0.7), ..Default::default() }));
-    assert!((the(&bodies, id).com[0] - 20.0).abs() < 0.05 && the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().front_share.is_none());
+    assert!((the(&bodies, id).com[0] - 20.0).abs() < 0.05 && the(&bodies, id).live.as_ref().unwrap().told.as_ref().unwrap().share.is_none());
 }
 
 /// A motor for `car`, facing `front` (0 is +x, 1 is -x), with these wheels: x, z, steers, drives. They stand it two cells
@@ -494,30 +494,39 @@ fn nose_up(bodies: &Bodies, id: u32) -> f32 {
 }
 
 #[test]
-fn a_car_told_its_weight_with_a_panel_off_takes_it_when_it_is_whole_again() {
+fn a_car_with_a_panel_off_is_told_the_weight_of_the_whole_of_it() {
+    // It is told its weight before its front bumper comes off, or after. Nothing it goes through then tells the two apart.
     let told = |front| MassSpec { mass: Some(1600.0), front, ..Default::default() };
-    let mut bodies = Bodies::new();
-    let low = level(&mut bodies);
-    let id = car(&mut bodies, low);
-    assert!(bodies.set_mass_spec(id, told(Some(0.46))));
-    let (whole, cells) = (kg(&bodies, id), the(&bodies, id).count);
-    // Its front bumper comes off, as a shared world tells it. It is told an even spread and then a share again.
-    let mut damage = bodies.damage_snapshot(id).unwrap();
-    damage[LIVING_DAMAGE_DETACHED_PANELS] |= 1;
-    assert!(bodies.restore_damage(id, &damage) && the(&bodies, id).count < cells, "its bumper is off");
-    let (off, at) = (kg(&bodies, id), the(&bodies, id).com);
-    for front in [None, Some(0.40)] {
-        assert!(bodies.set_mass_spec(id, told(front)));
-        assert!(kg(&bodies, id) == off && the(&bodies, id).com == at, "what is left of it is not weighed as a whole car");
+    for (front, cut) in [(None, false), (Some(0.40), false), (None, true), (Some(0.40), true)] {
+        let ends = [true, false].map(|first| {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            let cells = the(&bodies, id).count;
+            assert!(!first || bodies.set_mass_spec(id, told(front)));
+            let mut damage = bodies.damage_snapshot(id).unwrap();
+            damage[LIVING_DAMAGE_DETACHED_PANELS] |= 1;
+            assert!(bodies.restore_damage(id, &damage) && the(&bodies, id).count < cells, "its bumper is off");
+            assert!(first || bodies.set_mass_spec(id, told(front)));
+            let off = (kg(&bodies, id), the(&bodies, id).com);
+            assert!((off.0 - 1600.0).abs() < 0.5 && the(&bodies, id).count < cells, "it weighs {} kg with its bumper off", off.0);
+            if cut {
+                let b = the(&bodies, id);
+                let roof = add(bodies.origin.told(b.pos), turn(b.rot, sub([20.0, 9.0, 9.0], b.com)));
+                assert!(bodies.carve_sphere(id, roof, 4.0) > 0 && the(&bodies, id).live.as_ref().is_some_and(|l| l.carved));
+            }
+            assert!(bodies.repair(id));
+            let b = the(&bodies, id);
+            if !cut {
+                assert!(b.count == cells && (kg(&bodies, id) - 1600.0).abs() < 0.5, "whole again it weighs {} kg", kg(&bodies, id));
+            }
+            if let (Some(share), false) = (front, cut) {
+                assert!((b.com[0] - (7.0 + share * 28.0)).abs() < 0.05, "its middle is at {}", b.com[0]);
+            }
+            (off, kg(&bodies, id), b.com)
+        });
+        assert_eq!(ends[0], ends[1], "front {front:?}, cut {cut}: told before, and told after");
     }
-    // Whole again, it weighs what it was told and not its bumper more, and carries it where it was last told.
-    assert!(bodies.repair(id));
-    let b = the(&bodies, id);
-    assert!(b.count == cells && (kg(&bodies, id) - whole).abs() < 0.5, "{} kg, and {whole} before", kg(&bodies, id));
-    assert!((b.com[0] - (7.0 + 0.40 * 28.0)).abs() < 0.05, "its middle is at {}", b.com[0]);
-    // Repaired once more, with nothing told since, it stays so.
-    let (mass, com) = (kg(&bodies, id), b.com);
-    assert!(bodies.repair(id) && kg(&bodies, id) == mass && the(&bodies, id).com == com);
 }
 
 #[test]
@@ -535,6 +544,23 @@ fn a_share_goes_with_the_axles_it_is_of() {
         let b = the(&bodies, id);
         assert!((b.com[0] - middle).abs() < 0.05 && (kg(&bodies, id) - 1600.0).abs() < 0.5, "facing {front}: {} kg at {}", kg(&bodies, id), b.com[0]);
         assert!(nose_up(&bodies, id).abs() < 0.004, "facing {front}: it stands with its nose up {}", nose_up(&bodies, id));
+    }
+    // It is on one axle for a while, and then has no wheels and flies. It weighs the same and no axle has a share, until
+    // it stands on two again.
+    let feet = [(7.0, 1.0, false, true), (7.0, 17.0, false, true), (35.0, 1.0, true, false), (35.0, 17.0, true, false)];
+    let mut flies = on_wheels(0.0, &[]);
+    flies[5] = 6.0;
+    for between in [on_wheels(0.0, &[(21.0, 1.0, true, true), (21.0, 17.0, true, true)]), flies] {
+        assert!(bodies.motor(id, &between) && bodies.motor(id, &on_wheels(0.0, &feet)));
+        let own = the(&bodies, id).com[0];
+        assert!((own - (7.0 + 0.40 * 28.0)).abs() < 0.05, "its middle is at {own}");
+        assert!(bodies.motor(id, &between));
+        assert!((the(&bodies, id).com[0] - own).abs() > 1.0 && (kg(&bodies, id) - 1600.0).abs() < 0.5, "{} kg at {}", kg(&bodies, id), the(&bodies, id).com[0]);
+        let further = feet.map(|(x, z, steers, drives)| (x + 2.0, z, steers, drives));
+        assert!(bodies.motor(id, &on_wheels(0.0, &further)));
+        run(&mut bodies, 2.0, id, [0.0; 3]);
+        assert!((the(&bodies, id).com[0] - own - 2.0).abs() < 0.05 && (kg(&bodies, id) - 1600.0).abs() < 0.5, "{} kg at {}", kg(&bodies, id), the(&bodies, id).com[0]);
+        assert!(nose_up(&bodies, id).abs() < 0.004, "it stands with its nose up {}", nose_up(&bodies, id));
     }
 }
 
