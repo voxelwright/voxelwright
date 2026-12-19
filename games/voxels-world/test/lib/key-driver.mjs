@@ -10,12 +10,12 @@
 import { backsOff, roadTo, wayRound } from './backs-off.mjs'
 import { carsBy as carsRound, isTraffic as isTrafficCar } from './cars-by.mjs'
 import { readsPrompt } from './reads-prompt.mjs'
-import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './street-manners.mjs'
+import { backingTurn, crossing, followsAt, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './street-manners.mjs'
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
-function install({ reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, traffic, way, spans, late, cruise }) {
+function install({ reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, traffic, way, spans, late, cruise }) {
   const LANE = 33, HALF = 24, WIDE = 11
-  const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, pedal, roadOn, patience, isTraffic] = [reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, traffic].map((f) => new Function(`return (${f})`)())
+  const [answer, backsOff, roadTo, wayRound, stopsAtLight, ourSide, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, stillRound, pedal, roadOn, patience, isTraffic] = [reads, backs, road, past, light, side, round, cross, nose, transit, follow, stay, still, foot, line, calm, traffic].map((f) => new Function(`return (${f})`)())
   const rules = { roadTo, staysBehind, standingTransit }
   const makePath = (pts) => {
     const at = [0]
@@ -45,7 +45,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
   const me = {
     path: chase, gps: null, s: -1, wish: 0, offset: 0, brakeTill: 0, told: [], seen: '', said: {}, saidText: ['', ''],
     slow: 0, waited: 0, backTill: 0, pushTill: 0, backTurn: 0, backs: 0, backAt: null, acc: 0, last: 0, was: 0, frames: [], hits: [], passive: false, act: null, yielded: 0, prompts: [], stillMost: 0, stillFrom: 0,
-    offered: 0, from: null, rollsBack: false, roundTill: 0, round: 0, unstuck: [], reversed: [], jams: [], jammed: 0,
+    offered: 0, from: null, rollsBack: false, roundTill: 0, round: 0, roundOf: null, unstuck: [], reversed: [], jams: [], jammed: 0,
   }
   const beat = (t) => { me.frames.push(t); requestAnimationFrame(beat) }
   requestAnimationFrame(beat)
@@ -135,9 +135,9 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
       if (said.brake) me.brakeTill = t + 1300
     }
     me.wish = Math.max(-edge, Math.min(edge, me.wish))
-    // Keep right where the street runs both ways, as the traffic does.
-    const ours = path.spot(on.s), both = town && path !== chase && runsBothWays(e.street.roads(x, z, 120, 200), x, z, ours.dx, ours.dz)
-    if (town) me.wish = t < me.roundTill ? me.round : both ? 18 : 0
+    // Keep to our own side of the street, as the traffic does.
+    const here = path.spot(on.s), ours = town && path !== chase ? ourSide(e.street.roads(x, z, 120, 200), here.x, here.z, here.dx, here.dz) : { wish: 0, left: -Infinity }
+    if (town) me.wish = t < me.roundTill ? me.round : ours.wish
 
     // ── What is in the way ──
     const reachS = Math.max(220, Math.min(900, v * 2.2))
@@ -147,8 +147,10 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     }).map((c) => {
       const p = path.project(c.x, c.z, on.s - 60, on.s + reachS + 80), q = path.spot(p.s), along = Math.cos(c.heading) * q.dx + Math.sin(c.heading) * q.dz
       const side = Math.abs(Math.sin(c.heading) * q.dx - Math.cos(c.heading) * q.dz)
-      return { id: c.id, s: p.s - on.s, right: p.right, v: c.v * along, long: (c.long * Math.abs(along) + c.wide * side) / 2, wide: (c.wide * Math.abs(along) + c.long * side) / 2, d: p.d, wait: c.wait, waitReason: c.waitReason, parked: c.kind === 'parked', police: c.emergency === 'police', model: c.modelId }
+      return { id: c.id, s: p.s - on.s, right: p.right, v: c.v * along, long: (c.long * Math.abs(along) + c.wide * side) / 2, wide: (c.wide * Math.abs(along) + c.long * side) / 2, d: p.d, wait: c.wait, waitReason: c.waitReason, parked: c.kind === 'parked', police: c.emergency === 'police', model: c.modelId, along }
     }).filter((c) => c.d < 110)
+    // Past what it went round, it goes back to its own side: run 38 held the far side for ten seconds, as far as the next light.
+    if (me.roundOf !== null && t > me.backTill && !stillRound(me.roundOf, cars)) { me.roundOf = null; me.roundTill = 0 }
     // A wall, a post, a parked van: cells at bumper height. On the decks the parapets are the lanes' edges instead.
     const wall = (px, pz) => {
       if (!town) return false
@@ -170,8 +172,8 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     const out = town ? half - WIDE : edge
     let best = null
     const options = [], lines = []
-    // The other side of a two-way street is only for going round what does not move.
-    for (let o = both && t > me.roundTill ? 8 : -Math.floor(out / 8) * 8; o <= out; o += 8) lines.push(o)
+    // The other side of the street is only for going round what does not move.
+    for (let o = Math.ceil(Math.max(-out, t > me.roundTill ? ours.left : -Infinity) / 8) * 8; o <= out; o += 8) lines.push(o)
     // Off the street already, it can also go on beside it: a car standing between it and the street is no wall ahead.
     if (Math.abs(on.right) > out) lines.push(on.right)
     for (const o of lines) {
@@ -237,7 +239,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
         const open = (o) => { for (let d = 20; d < c.s + c.long + 60; d += 12) { const q = path.spot(on.s + d); for (const w of [-WIDE, 0, WIDE]) if (wall(q.x - q.dz * (o + w), q.z + q.dx * (o + w))) return false } return true }
         const round = c && wayRound(c, { cars, lines: all, right: on.right, room: WIDE + 5, open })
         me.round = round ?? me.wish
-        me.backTill = t + back; me.roundTill = t + back + 10_000
+        me.backTill = t + back; me.roundTill = t + back + 10_000; me.roundOf = round === null ? null : c.id
         // With nothing in the way on our line it is the turn that was too wide: back with the nose coming round to the road.
         const g = path.spot(on.s + 110), gx = g.x - g.dz * me.wish - x, gz = g.z + g.dx * me.wish - z, bend = backingTurn(-gx * hz + gz * hx, gx * hx + gz * hz)
         me.backTurn = round !== null ? (Math.abs(round - on.right) < 8 ? 0 : round > on.right ? -1 : 1) : bend || (best.o >= on.right ? -1 : 1) * (me.backs % 2 ? -1 : 1)
@@ -287,7 +289,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
  * has them, `bay` the last few metres into Mack's (cells). `late` is how long after a prompt changes it is acted on (s).
  */
 export async function takeTheWheel(page, { way, spans, bay, late = 0.6, cruise = 400, note = () => {} }) {
-  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), both: runsBothWays.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
+  await page.evaluate(install, { reads: readsPrompt.toString(), backs: backsOff.toString(), road: roadTo.toString(), past: wayRound.toString(), light: stopsAtLight.toString(), side: ourSide.toString(), round: carsRound.toString(), cross: crossing.toString(), nose: backingTurn.toString(), transit: standingTransit.toString(), follow: followsAt.toString(), stay: staysBehind.toString(), still: stillRound.toString(), foot: pedal.toString(), line: roadOn.toString(), calm: patience.toString(), traffic: isTrafficCar.toString(), way: Array.from(way), spans: Array.from(spans), late, cruise })
   await page.evaluate((bay) => { globalThis.__player.me.bay = bay }, bay)
   const down = new Set(), log = []
   let on = true, presses = 0

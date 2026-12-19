@@ -5,6 +5,14 @@ import { standingTransit } from './street-manners.mjs'
 /** Slower than this (m/s) is standing, and slower than `SLOW` is not getting on with it. */
 const STANDS = 1.5, SLOW = 8
 
+/** What the car stands for at one look, as `downtime` names it, or '' if it moves. */
+export function waitsFor(l) {
+  if (l.v >= STANDS) return ''
+  const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
+  const red = l.light !== undefined && (!c || !c.wait || c.wait === 'lights' || c.wait === 'queue')
+  return l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : red ? 'red' : c ? 'traffic' : 'own'
+}
+
 /**
  * Seconds of `looks` (each { t in ms, v in m/s, light, by, free, backing }) by what the car waited for:
  * `red` at a light, or in the queue for one (a player may drive through it; this driver never does), but not behind a car
@@ -19,10 +27,8 @@ export function downtime(looks) {
   for (let i = 1; i < looks.length; i++) {
     const l = looks[i - 1], s = (looks[i].t - l.t) / 1000
     out.total += s
-    if (l.v >= STANDS) { if (l.v < SLOW) out.slow += s; ends(); continue }
-    const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
-    const red = l.light !== undefined && (!c || !c.wait || c.wait === 'lights' || c.wait === 'queue')
-    const why = l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : red ? 'red' : c ? 'traffic' : 'own'
+    const why = waitsFor(l)
+    if (!why) { if (l.v < SLOW) out.slow += s; ends(); continue }
     out[why] += s
     stop ??= { s: 0, at: l.at, by: {} }
     stop.s += s; stop.by[why] = (stop.by[why] ?? 0) + s

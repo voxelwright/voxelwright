@@ -10,12 +10,12 @@
 import { attentive, playIntro } from './intro-sim.mjs'
 import { backsOff, roadTo, wayRound } from './lib/backs-off.mjs'
 import { carsBy, isTraffic } from './lib/cars-by.mjs'
-import { downtime } from './lib/downtime.mjs'
+import { downtime, waitsFor } from './lib/downtime.mjs'
 import { timeBox } from './lib/time-box.mjs'
 import { longestWait, longestWaitOfTries } from './lib/longest-wait.mjs'
 import { longestUnmade } from './lib/road-ahead.mjs'
 import { seatedAfter } from './lib/seated-after.mjs'
-import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays, standingTransit, staysBehind, stopsAtLight } from './lib/street-manners.mjs'
+import { backingTurn, crossing, followsAt, ourSide, patience, pedal, roadOn, standingTransit, staysBehind, stillRound, stopsAtLight } from './lib/street-manners.mjs'
 
 const MOST_S = 10
 
@@ -105,8 +105,12 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(light('amber', 300) === 300 && light('amber', 100) === Infinity, 'an amber is, with the road to stop in')
   const full = (standing) => stopsAtLight({ shown: 'green', left: 40, v: 100, across: 70, standing })
   check(full(120) === 40 && full(30) === Infinity && full(200) === Infinity, 'nor is a junction driven into that has no room left beyond it')
-  const two = { flags: 0, line: [0, 0, 500, 0] }, one = { flags: 1, line: [0, 0, 500, 0] }, across = { flags: 1, line: [100, -200, 100, 200] }
-  check(runsBothWays([across, two], 100, 10, 1, 0) && !runsBothWays([{ ...across, flags: 0 }, one], 100, 10, 1, 0) && !runsBothWays([], 0, 0, 1, 0), 'a two-way street is known by its own road, not by the one that crosses it')
+  const two = { flags: 0, lanes: 1, line: [0, 0, 500, 0] }, one = { flags: 1, lanes: 2, line: [0, 0, 500, 0] }, across = { flags: 1, lanes: 2, line: [100, -200, 100, 200] }, whole = { wish: 0, left: -Infinity }
+  check(ourSide([across, two], 100, 10, 1, 0).left === 8 && ourSide([{ ...across, flags: 0 }, one], 100, 10, 1, 0).left === -Infinity && JSON.stringify(ourSide([], 0, 0, 1, 0)) === JSON.stringify(whole), 'a two-way street is known by its own road, not by the one that crosses it')
+  // Run 38: South Van Ness, three lanes each way as two one-way roads, where it stood for the red light 60 cells left of its line.
+  const down = { flags: 65, lanes: 3, line: [511915, 692055, 512003, 692304] }, up = [{ flags: 73, lanes: 3, line: [512112, 692274, 512085, 692158] }, { flags: 73, lanes: 3, line: [512085, 692158, 512039, 691935] }]
+  const len = Math.hypot(88, 249), dx = 88 / len, dz = 249 / len, at = (s) => ourSide([down, ...up, across], 511915 + dx * s, 692055 + dz * s, dx, dz)
+  check([40, 110, 160, 240].every((s) => at(s).left === -38.5 && at(s).wish === 0) && ourSide([down], 511950, 692154, dx, dz).left === -Infinity, 'run 38: on a divided street its own lanes are its side, and on a one-way street by itself the whole width is')
   // Out of the alley onto Mission (run 21): a pickup going across, 8 m ahead as they met, at 6 m/s.
   const looks = (o, v = 60) => crossing({ cars: [{ x: 90, z: -60, heading: Math.PI / 2, v: 60, long: 57, wide: 26, ...o }], at: (d) => ({ x: d, z: 0 }), hx: 1, hz: 0, v })
   check(looks({}) > 30 && looks({}) < 90, `a car that crosses ahead is seen in time to stop for it (${looks({}).toFixed(0)} cells of road)`)
@@ -152,6 +156,12 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(drive(rolls) === 'late@420,over@660' && drive(waits) === 'late@420,over@660', `a drive that still gets on is told late once, and goes on for its 240 s (${drive(waits)})`)
   check(drive((t) => [Math.min(t, 430) * 72, 0]).startsWith('late@420,stuck@4') && drive((t) => [Math.min(t, 100) * 72, 0]).startsWith('stuck@1'), 'one that stands for a minute is stuck, late or not')
   check(drive(rolls, { past: 0 }) === 'over@420' && drive(() => null) === 'stuck@60', 'a stretch with no time to spare ends at its limit, and one with no car to see does not go on for ever')
+  // [seconds, place, whether at a red light it obeyed], as recorded. Run 38 got going again after its light and then came up behind
+  // a bus, which by the same street stepped on from there drives away. Run 34 stood behind a bus that never did.
+  const stood = (parts, box) => { const b = timeBox({ most: 420, past: 240, ...box }, 0); let t = 0; for (const [s, at, red] of parts) for (const end = t + s; t < end; t += 0.25) if (b.look(t * 1000, at, red) === 'stuck') return Math.round(t); return null }
+  const light38 = [[0.7, [511958, 692018]], [8.6, [511940, 692041]], [1.4, [511985, 692086]], [32.4, [512009, 692145], true], [4.1, [512008, 692141]], [1.3, [512013, 692207]], [15.9, [512026, 692267]]], lock34 = [[2.1, [512006, 691980]], [0.4, [511974, 692008], true], [40.5, [511977, 692006]], [3.3, [511973, 692019], true], [64.5, [511966, 692027]]]
+  check(stood(light38) === null && stood(light38.map(([s, at]) => [s, at])) !== null, 'run 38: a red light it obeys is not being stuck')
+  check(stood(lock34) !== null && stood([[200, [0, 0], true]]) === 94, `run 34: a lock is, though a light ahead is red, and so is a queue that outlasts its red (${stood(lock34)} s)`)
 }
 
 // What the drive to Mack's made the car wait for, apart from what the driver chose (#1972): run 23 stood for 135 s of 423.
@@ -171,6 +181,10 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const behind = roadOn(26, { cars: [pushed], right: 26, v: 55, reach: 220, keeps: true, rules })
   check(behind.by === pushed && followsAt(behind.free, pushed.v) < 20, `run 25: against the car ahead it lets go of the gas (${followsAt(behind.free, pushed.v).toFixed(0)} cells a second behind ${pushed.v})`)
   check(patience({ s: 64, right: -16, v: 0, long: 61, wide: 13.1, wait: 'vehicle', waitReason: 'obstruction-no-bypass', parked: false, model: 'bus' }, standingTransit) === 15 && patience(bus, standingTransit) === Infinity && patience({ ...car, wait: 'struck' }, standingTransit) < 2 && patience(null, standingTransit) === 15, 'run 25: a bus that waits for us is backed away from, one at its stop is not')
+  // It went round the car it had struck at 26,022 on its route, and held that line to the light at 26,071.
+  const went = (s) => stillRound(2159, [{ id: 2159, s: 26_022 - s, long: 24 }, { id: 2325, s: 60, long: 28 }])
+  check(went(25_972) && went(26_030) && !went(26_071) && !stillRound(2159, []), 'run 38: past the car it goes round, it is on its way back to its own side')
+  check(patience({ ...bus, wait: 'queue', along: -0.63 }, standingTransit) === 15 && patience({ ...bus, wait: 'queue', along: 0.98 }, standingTransit) === Infinity, 'run 38: nor is one that faces us, across the crossing, at a stop to wait behind')
   const wedged = { ...bus, wait: 'car' }, queued = { ...car, wait: 'queue' }
   check([wedged, queued].every((by) => patience(by, standingTransit, 40) >= 15 && patience(by, standingTransit, 46) < 2) && patience(null, standingTransit, 46) === 15, 'run 34: a bus wedged beside a car, a light ahead, is given up on once nothing has moved for longer than a red lasts, and not before')
   const stood = { s: -35, right: -16, v: 0, long: 61.05, wide: 13.23, wait: 'queue', parked: false, model: 'bus' }

@@ -18,18 +18,34 @@ export function stopsAtLight({ shown, left, v, across, standing = Infinity }) {
   return standing > left && standing < left + across + 48 ? Math.max(0, left) : Infinity
 }
 
-/** Whether the street we run along (its `roads` near us, each { flags, line }) has traffic coming the other way. False where there is none. */
-export function runsBothWays(roads, x, z, dx, dz) {
-  let best = null, near = 60
-  for (const r of roads) for (let i = 2; i < r.line.length; i += 2) {
-    const ax = r.line[i - 2], az = r.line[i - 1], seg = Math.hypot(r.line[i] - ax, r.line[i + 1] - az) || 1, tx = (r.line[i] - ax) / seg, tz = (r.line[i + 1] - az) / seg
-    // Not the street that crosses ours.
-    if (Math.abs(tx * dx + tz * dz) < 0.8) continue
-    const t = Math.max(0, Math.min(seg, (x - ax) * tx + (z - az) * tz)), d = Math.hypot(x - ax - tx * t, z - az - tz * t)
-    if (d < near) { near = d; best = r }
+/**
+ * Where to be on the street we run along at (x, z), a place on the route, in cells right of it: { wish, left }, the line to keep
+ * to and the furthest one left that is still ours. `roads` are those near us, each { flags, lanes, line }. With traffic coming the
+ * other way we keep right of the middle. A divided street is two one-way roads side by side: ours ends at its own lanes, and it
+ * was taken for a one-way street with the whole width to use (run 38 stood for a red light six metres left of its line, in the
+ * middle of the street). On a one-way street by itself every lane is ours.
+ */
+export function ourSide(roads, x, z, dx, dz) {
+  const LANE = 33, WIDE = 11
+  let ours = null, near = 60
+  const beside = []
+  for (const r of roads) {
+    // A road's flag 1 is one way. Against us it is the other half of a divided street.
+    const one = !!(r.flags & 1)
+    let d = Infinity
+    for (let i = 2; i < r.line.length; i += 2) {
+      const ax = r.line[i - 2], az = r.line[i - 1], seg = Math.hypot(r.line[i] - ax, r.line[i + 1] - az) || 1, tx = (r.line[i] - ax) / seg, tz = (r.line[i + 1] - az) / seg, way = tx * dx + tz * dz
+      // Not the street that crosses ours.
+      if (Math.abs(way) < 0.8) continue
+      const t = Math.max(0, Math.min(seg, (x - ax) * tx + (z - az) * tz)), away = Math.hypot(x - ax - tx * t, z - az - tz * t)
+      if (one && way < 0) beside.push({ away, lanes: r.lanes }); else d = Math.min(d, away)
+    }
+    if (d < near) { near = d; ours = r }
   }
-  // A road's flag 1 is one way.
-  return best !== null && !(best.flags & 1)
+  if (!ours) return { wish: 0, left: -Infinity }
+  if (!(ours.flags & 1)) return { wish: 18, left: 8 }
+  const half = (ours.lanes * LANE) / 2
+  return { wish: 0, left: beside.some((b) => b.away < half + (b.lanes * LANE) / 2 + 60) ? WIDE - half : -Infinity }
 }
 
 /**
@@ -63,13 +79,19 @@ export function standingTransit(c) {
 
 /**
  * How long (s) whoever holds us up (`by`, if anyone) is waited for in the streets before going round. A bus at its stop, for as
- * long as it stays; one that itself waits for a car left in its way may be waiting for us. `stood` is how long we have not
+ * long as it stays; one that itself waits for a car left in its way may be waiting for us, and one that faces us is at no stop of
+ * our side (`along`: 1 our way, -1 against it). `stood` is how long we have not
  * moved (s): a red lasts 34 s and a bus stays 22 at its stop, so after 45 whoever is ahead is stuck and not in a queue.
  * (Run 34 stood behind a bus wedged beside a car until the minute was up, a light ahead of them.)
  */
 export function patience(by, standingTransit, stood = 0) {
   if (by && (by.wait === 'struck' || by.parked || stood > 45)) return 1.4
-  return by && standingTransit(by) && by.wait !== 'vehicle' ? Infinity : 15
+  return by && standingTransit(by) && by.wait !== 'vehicle' && !(by.along < 0) ? Infinity : 15
+}
+
+/** Whether the car `id` that we go round is still ahead or beside us, among `cars` (each { id, s, long }). Once it is not, we go back to our own side. */
+export function stillRound(id, cars) {
+  return cars.some((c) => c.id === id && c.s + c.long > -24)
 }
 
 /** Which way to hold the wheel backing up (-1 left, 1 right, 0 straight), for the nose to come round to `side` (cells right of it) at `ahead`. */
