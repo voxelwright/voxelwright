@@ -154,7 +154,7 @@ export function carPaintOverrideFor(
     const id = model.id.toLowerCase().trim()
     const factoryRgb = FACTORY_BASE_PAINT[id]
     const gain = FLEET_FACTORY_GAIN[id]
-    if (factoryRgb) return { color: factoryRgb, weight: 1, finish: FACTORY_CLEARCOAT, ...(gain ? { refLuminance: FLEET_PAINT_TILE_LUM / gain } : {}) }
+    if (factoryRgb) return { color: factoryRgb, weight: 1, finish: FACTORY_CLEARCOAT, ...(gain && paint < 0 ? { refLuminance: FLEET_PAINT_TILE_LUM / gain } : {}) }
   }
   const body = model.body
   if (!body) return null
