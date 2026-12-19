@@ -601,6 +601,61 @@ use super::*;
         assert_eq!(before, after, "detached limb moved on non-finite/negative dt");
     }
 
+    /// Somebody with their reflexes on thrown `dir` at `speed` from `feet`, for three seconds: the most steps on end they held
+    /// on to something, and how high their hips are in the end.
+    fn held_on(feet: Vec3, dir: f32, speed: f32, solid: impl Fn([i32; 3]) -> bool, going: impl Fn([i32; 3]) -> Option<Vec3>) -> (usize, f32) {
+        let mut thrown = Ragdoll::standing_with_reflexes(feet, dir);
+        thrown.set_mode(RagdollMode::FullRagdoll);
+        for b in &mut thrown.bones {
+            b.vel = [dir.cos() * speed, 30.0, dir.sin() * speed];
+        }
+        let (mut held, mut now) = (0, 0);
+        for _ in 0..720 {
+            thrown.step_substep_among(1.0 / 240.0, &solid, &going);
+            now = if thrown.is_grabbing() { now + 1 } else { 0 };
+            held = held.max(now);
+        }
+        (held, thrown.bones[BoneId::Pelvis.index()].pos[1])
+    }
+
+    #[test]
+    fn nobody_thrown_down_holds_on_to_the_road_or_to_a_car() {
+        // A road with a kerb, and a block as long and as high as a car that rolls along it.
+        let road = |c: [i32; 3]| c[1] < 0 || c[1] < 2 && c[2] > 12;
+        let car = |c: [i32; 3]| (-23..23).contains(&c[0]) && (2..12).contains(&c[1]) && (-11..11).contains(&c[2]);
+        for k in 0..24 {
+            let dir = k as f32 * std::f32::consts::TAU / 24.0;
+            let (on_road, _) = held_on([0.0, 0.0, 0.0], dir, 60.0 + (k % 4) as f32 * 45.0, road, |_| None);
+            assert_eq!(on_road, 0, "thrown {k} of 24 ways on a road they held on to it for {on_road} steps");
+            let (on_car, _) = held_on([0.0, 12.0, 0.0], dir, 20.0 + (k % 4) as f32 * 20.0, |c| road(c) || car(c), |c| car(c).then_some([30.0, 0.0, 0.0]));
+            assert_eq!(on_car, 0, "thrown {k} of 24 ways off a car they held on to it for {on_car} steps");
+        }
+    }
+
+    #[test]
+    fn whoever_drops_past_a_roof_edge_within_reach_hangs_from_it() {
+        let house = |c: [i32; 3]| c[1] < 0 || c[0] < 0 && c[1] < 60;
+        for k in 0..8 {
+            let (held, high) = held_on([1.0 + k as f32 * 0.5, 62.0, 0.0], std::f32::consts::PI * k as f32 / 4.0, 4.0, house, |_| None);
+            // Towards the house or along it they hang from its edge. Thrown out from it they come down on the road, and leave
+            // go of that: on the old rule they held on to it for over a second.
+            let (hangs, most) = if (2..=5).contains(&k) { (true, usize::MAX) } else { (false, 12) };
+            assert!((high > 40.0) == hangs && (held > 240) == hangs && held <= most, "{k} of 8: held on for {held} steps, with their hips {high:.0} cells up in the end");
+        }
+    }
+
+    /// The same edge over the same drop, once a roof's and once a car's that stands at the edge of a quay: the drop would let
+    /// them hold on to either, so it is being a car's that does not.
+    #[test]
+    fn nobody_holds_on_to_a_car_over_a_drop() {
+        let edge = |c: [i32; 3]| c[1] < 0 || c[0] < 0 && c[1] < 60;
+        for k in 2..=5 {
+            let thrown = |going: &dyn Fn([i32; 3]) -> Option<Vec3>| held_on([1.0 + k as f32 * 0.5, 62.0, 0.0], std::f32::consts::PI * k as f32 / 4.0, 4.0, edge, going).0;
+            assert!(thrown(&|_| None) > 240, "{k}: a roof's edge is held on to");
+            assert_eq!(thrown(&|c| (edge(c) && c[1] >= 45).then_some([0.0; 3])), 0, "{k}: a car's is not");
+        }
+    }
+
     #[test]
     fn survival_reflexes_stumble_blast_cover_grab_cling_and_auto_stand_up() {
         let dt = 1.0 / 120.0;

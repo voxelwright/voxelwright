@@ -681,6 +681,9 @@ export interface Street {
   readonly people: readonly Person[]
   /** Active resolved place configuration (`drivingSide`, `speedUnit`, `activityProfile` density scales). */
   readonly placeConfig: StreetPlaceConfig
+  /** Whether a car stands where someone would, with their feet at a place, or will have rolled there within `seconds`.
+   * As of the latest `folk()` pass. */
+  carAt(x: number, y: number, z: number, radius: number, seconds?: number): boolean
   /** Drive, park and draw once per frame. While a solver step is outstanding,
    * keep traffic moving but defer reactions against the old body poses. */
   frame(dt: number, view: View, solverPending?: boolean): void
@@ -778,6 +781,9 @@ export interface StreetOptions {
   shocks: readonly Shock[]
   taken?: { has(seed: number): boolean }
   injured?: (seed: number) => boolean
+  /** Who is down in the road or getting up off it, and where (cells, radians). The street keeps them there with their
+   * route held, and they walk on from that place once it says no more of them (#1405). */
+  lying?: (seed: number) => { readonly at: readonly [number, number, number]; readonly yaw?: number } | null
   cuts?: readonly { at: readonly [number, number, number]; radius: number }[]
   bodies: () => readonly (readonly [number, number, number])[]
   settled?: () => readonly { readonly at: readonly [number, number, number] }[]

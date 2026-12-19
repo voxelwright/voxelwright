@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { createAnimInstance, RAGDOLL_OUT_SECONDS, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { placeRise, riseFrame, RISE_WALKS, RISES } from '../characters/character-rise.ts'
+import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { lowest, skinOf } from './motion/skin.mjs'
@@ -62,8 +62,9 @@ const bodyOf = (asset) => {
 /**
  * Draws somebody lying as `rec`, then their getting up, then standing: per frame the lowest point of their skin over the
  * ground (cells) and where their hips, head, hands and feet are. `slope`: the ground falls that much a cell along x.
+ * `room`: how far from their hips the nearest place to stand is.
  */
-const play = (asset, recs, { slope = 0, walks = false } = {}) => {
+const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
   const inst = createAnimInstance(asset), { rig, all } = bodyOf(asset), frames = []
   const lean = Math.atan(slope), q = [0, 0, Math.sin(lean / 2), Math.cos(lean / 2)]
   const tilt = (r) => ({ ...r, pelvisPos: quatRotate(q, r.pelvisPos), bones: r.bones.map((b) => quatMul(q, b)) })
@@ -90,9 +91,10 @@ const play = (asset, recs, { slope = 0, walks = false } = {}) => {
   if (CORE) {
     for (const r of recs.slice(1)) { const p = poseToLimbTransforms(tilt(r)); draw({ at: p.feetPos, yaw: p.yaw, ragdollPose: p }, 'rises'); stands = { at: p.feetPos, yaw: p.yaw } }
   } else {
-    const place = placeRise(lies, ground), { seconds } = RISES[place.on]
-    draw({ at: place.at, yaw: place.yaw, frame: place.frame, ragdollPose: { ...lies, feetPos: place.at, yaw: place.yaw } }, 'lies')
-    for (let s = 0; s < seconds * (walks ? RISE_WALKS : 1); s += DT) draw({ at: place.at, yaw: place.yaw, frame: riseFrame(place.frame, s / seconds), gettingUp: { t: s, duration: seconds, on: place.on, lie: place.frame } }, 'rises')
+    const near = ([x, , z]) => Math.hypot(x - lies.pelvisPos[0], z - lies.pelvisPos[2]) < room
+    const place = placeRise(lies, ground, (at, lying) => lying || !near(at)), { seconds } = RISES[place.on]
+    draw({ at: place.from, yaw: place.yaw, frame: place.frame, ragdollPose: { ...lies, feetPos: place.from, yaw: place.yaw } }, 'lies')
+    for (let s = 0; s < seconds * (walks ? RISE_WALKS : 1); s += DT) draw({ at: riseAt(place, s / seconds), yaw: place.yaw, frame: riseFrame(place.frame, s / seconds), gettingUp: { t: s, duration: seconds, on: place.on, lie: place.frame } }, 'rises')
     stands = { at: place.at, yaw: place.yaw, on: place.on }
   }
   // With a key held they are let go early and run off, as the game has them do: up to a run in 0.15 s, and the way they go.
@@ -166,6 +168,17 @@ const off = falls.map((recs, k) => judged(player, `${k} running off`, recs, { wa
 if (process.argv.includes('--rows')) for (const r of off) console.log(show(r))
 else holds(off, 'running off')
 ok('with a key held they run off out of it and do not snap upright')
+
+// Something stands where their feet would come down: they get up beside it. Set down there as the ragdoll let go, they shot
+// over the road.
+const beside = falls.map((recs, k) => judged(player, `${k} beside`, recs, { room: 7.5 }))
+if (process.argv.includes('--rows')) for (const r of beside) console.log(show(r))
+else {
+  holds(beside, 'beside something')
+  const most = Math.max(...beside.map((r) => r.hips))
+  assert.ok(most < 40, `they move off as fast as someone can get up (${most.toFixed(0)} cells a second)`)
+}
+ok('with something in the way they begin where they lie and get up beside it')
 
 // A road falls away under them: San Francisco's steepest are about 0.3.
 for (const slope of [-0.3, -0.15, 0.15, 0.3]) {
