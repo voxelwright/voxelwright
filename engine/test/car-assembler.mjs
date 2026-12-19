@@ -101,6 +101,15 @@ assert.equal(resolveNode(hardwareNode, { ...uncutVals, route: 'twomesh' }, { pyt
 const partsNode = list.nodes.find((n) => n.name === 'partmaps')
 assert.ok(resolveNode(partsNode, uncutVals, { python: 'py', blender: 'bl' }).inputs.includes('/w/car-hardware.glb'), 'part maps are written on the post-hardware car')
 assert.equal(resolveNode(partsNode, { ...uncutVals, keyViews: undefined }, { python: 'py', blender: 'bl' }), null, 'no key views, no outlines: partmaps is off')
+const taillampNode = list.nodes.find((n) => n.name === 'taillamp')
+assert.ok(taillampNode, 'nodes.json defines the taillamp node (#2096)')
+assert.equal(taillampNode.when, 'recessedOptics', 'taillamp node is gated behind recessedOptics (--recessed-optics)')
+assert.equal(resolveNode(taillampNode, uncutVals, { python: 'py', blender: 'bl' }), null, 'taillamp is off by default without --recessed-optics')
+const taillampResolved = resolveNode(taillampNode, { ...uncutVals, recessedOptics: true }, { python: 'py', blender: 'bl' })
+assert.ok(taillampResolved, 'taillamp resolves when --recessed-optics is set')
+assert.equal(taillampResolved.cmd[0], 'bl', 'taillamp runs in headless Blender')
+assert.ok(taillampResolved.cmd.some((a) => a.endsWith('taillamp.py')) && taillampResolved.cmd.includes('/o/car.glb') && taillampResolved.cmd.includes('/o/car.json') && taillampResolved.cmd.includes('/w/car-taillamp.glb'), 'taillamp invokes taillamp.py with car.glb, car.json, and car-taillamp.glb')
+assert.equal(resolveNode(taillampNode, { ...uncutVals, route: 'twomesh', recessedOptics: true }, { python: 'py', blender: 'bl' }), null, 'taillamp is uncut only')
 assert.ok(list.nodes.find((n) => n.name === 'gate' && n.routes?.includes('uncut')).optional.some((g) => g.inputs?.includes('{gates}/paintgate.json')), 'the uncut gate reads the paint coverage row (#2004)')
 // #1373: the badge node takes the car with its cabin and always runs on the uncut route; without --badge it passes the car through, and the
 // badge gate expects a badge only when a brand was given. The uncut gate reads its row.

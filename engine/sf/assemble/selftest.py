@@ -1316,6 +1316,226 @@ def zebra_rear_ripple(bad):
 
 
 
+def recessed_taillamp_stage(bad):
+    """Recessed 3D taillight optics stage (#2096): twin-ring quad and horizontal C-blade/bar clusters
+    inside dark smoked reflector buckets, flush curved outer covers, and graceful no-mask pass-through."""
+    import io, shutil, glbw
+    here = os.path.dirname(os.path.abspath(__file__))
+    blender = os.environ.get('VW_BLENDER') or shutil.which('blender') or os.path.expanduser('~/.local/bin/blender')
+    if not blender or not os.path.exists(blender):
+        bad.append('taillamp: missing blender binary to run recessed_taillamp_stage selftest')
+        return
+    d = tempfile.mkdtemp(prefix='vw-taillamp-'); MADE.append(d)
+
+    # Build a smooth rear-curved car shell [-2.25 .. 2.25] x [0.0 .. 1.0] x [-0.90 .. 0.90] (4.5 m long).
+    # Keep the lower central bumper at x = -2.25 outside the cutouts so x_min stays exact after opening.
+    ny, nz = 40, 72
+    ys = np.linspace(0.0, 1.0, ny + 1)
+    zs = np.linspace(-0.90, 0.90, nz + 1)
+    V, N, UV, F = [], [], [], []
+    # Rear face with gentle horizontal curvature (+0.07 m wraparound at outer corners, flat below y=0.35).
+    for j, y in enumerate(ys):
+        fade = np.clip((y - 0.30) / 0.20, 0.0, 1.0)
+        for i, z in enumerate(zs):
+            x = -2.25 + 0.07 * fade * (z / 0.90) ** 2
+            nx = -1.0
+            nz_v = 2.0 * 0.07 * fade * z / (0.90 ** 2)
+            nv = np.array([nx, 0.0, nz_v], np.float64); nv /= np.linalg.norm(nv)
+            V.append([x, y, z]); N.append(nv)
+            UV.append([(z + 0.90) / 1.80, (1.0 - y) / 1.0])
+    for j in range(ny):
+        for i in range(nz):
+            a = j * (nz + 1) + i; b = a + 1; c = a + nz + 1; e = c + 1
+            F.extend([[a, b, c], [b, e, c]])
+    # Closed outer shell walls to front (+2.25) so bounding box and ray hits are realistic.
+    base = len(V)
+    front_pts = [
+        [2.25, 0.0, -0.90], [2.25, 0.0, 0.90], [2.25, 1.0, 0.90], [2.25, 1.0, -0.90],
+        [-2.25, 0.0, -0.90], [-2.25, 0.0, 0.90], [-2.18, 1.0, 0.90], [-2.18, 1.0, -0.90],
+    ]
+    front_nrm = [
+        [1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0],
+        [0, -1, 0], [0, -1, 0], [0, 1, 0], [0, 1, 0],
+    ]
+    for pt, nm in zip(front_pts, front_nrm):
+        V.append(pt); N.append(nm); UV.append([0.02, 0.02])
+    F.extend([
+        [base + 0, base + 2, base + 1], [base + 0, base + 3, base + 2],
+        [base + 4, base + 1, base + 5], [base + 4, base + 0, base + 1],
+        [base + 7, base + 2, base + 3], [base + 7, base + 6, base + 2],
+        [base + 4, base + 3, base + 0], [base + 4, base + 7, base + 3],
+        [base + 5, base + 2, base + 6], [base + 5, base + 1, base + 2],
+    ])
+    pos = np.array(V, np.float32); nrm = np.array(N, np.float32); uv = np.array(UV, np.float32); idx = np.array(F, np.uint32).ravel()
+
+    W_m, H_m = 360, 200  # 5 mm/px across 1800 x 1000 mm rear face
+    yy, xx = np.mgrid[:H_m, :W_m]
+    z_mm = (xx + 0.5) / W_m * 1800.0 - 900.0
+    y_mm = (1.0 - (yy + 0.5) / H_m) * 1000.0
+    col_base = np.full((H_m, W_m, 3), (185, 188, 192), np.uint8)
+    png = lambda im: (lambda b: (Image.fromarray(im).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+
+    def write_case(name, tail_mask):
+        msk = np.zeros((H_m, W_m, 4), np.uint8)
+        msk[tail_mask, 2] = 255
+        msk[:10, :10, 1] = 255  # synthetic headlamp mark elsewhere (must stay intact)
+        col = col_base.copy()
+        col[tail_mask] = (205, 28, 30)
+        blobs = dict(enumerate([pos.tobytes(), nrm.tobytes(), uv.tobytes(), idx.tobytes(), png(col), png(msk)]))
+        J = {
+            'asset': {'version': '2.0'}, 'scene': 0, 'scenes': [{'nodes': [0]}],
+            'nodes': [{'name': 'outside', 'mesh': 0}],
+            'buffers': [{'byteLength': 0}],
+            'bufferViews': [{'buffer': 0, 'byteOffset': 0, 'byteLength': len(b)} for b in blobs.values()],
+            'accessors': [
+                {'bufferView': 0, 'componentType': 5126, 'count': len(pos), 'type': 'VEC3', 'min': pos.min(0).tolist(), 'max': pos.max(0).tolist()},
+                {'bufferView': 1, 'componentType': 5126, 'count': len(nrm), 'type': 'VEC3'},
+                {'bufferView': 2, 'componentType': 5126, 'count': len(uv), 'type': 'VEC2'},
+                {'bufferView': 3, 'componentType': 5125, 'count': len(idx), 'type': 'SCALAR'},
+            ],
+            'meshes': [{'primitives': [{'attributes': {'POSITION': 0, 'NORMAL': 1, 'TEXCOORD_0': 2}, 'indices': 3, 'material': 0}]}],
+            'materials': [{'pbrMetallicRoughness': {'baseColorTexture': {'index': 0}}, 'extras': {'maskTexture': {'index': 1}}}],
+            'textures': [{'source': 0}, {'source': 1}],
+            'images': [{'bufferView': 4, 'mimeType': 'image/png'}, {'bufferView': 5, 'mimeType': 'image/png'}],
+        }
+        p = f'{d}/{name}.glb'
+        glbw.save(p, J, b'', blobs)
+        return p
+
+    manifest = {
+        'car_length_mm': 4500.0,
+        'wheels': {'wheels': {'front_right': {'arch_centre_mm': [1350.0, 320.0, 880.0]}, 'rear_right': {'arch_centre_mm': [-1350.0, 320.0, 880.0]}}},
+    }
+    json.dump(manifest, open(f'{d}/car.json', 'w'))
+
+    def read_glb_node(J, B, name):
+        nd = next((x for x in J['nodes'] if x.get('name') == name), None)
+        if nd is None:
+            return None
+        prim = J['meshes'][nd['mesh']]['primitives'][0]
+        ct = {5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+        nc = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3}
+        def acc(i):
+            a = J['accessors'][i]; v = J['bufferViews'][a['bufferView']]
+            return np.frombuffer(B, ct[a['componentType']], a['count'] * nc[a['type']], v.get('byteOffset', 0) + a.get('byteOffset', 0)).reshape(a['count'], nc[a['type']])
+        p = acc(prim['attributes']['POSITION']).astype(np.float64)
+        n = acc(prim['attributes']['NORMAL']).astype(np.float64)
+        u = acc(prim['attributes']['TEXCOORD_0']).astype(np.float64) if 'TEXCOORD_0' in prim['attributes'] else None
+        tri = acc(prim['indices']).reshape(-1, 3).astype(np.int64)
+        mat = J['materials'][prim['material']]
+        def img_of(info):
+            if info is None:
+                return None
+            v = J['bufferViews'][J['images'][J['textures'][info['index']]['source']]['bufferView']]
+            return np.asarray(Image.open(io.BytesIO(B[v.get('byteOffset', 0):v.get('byteOffset', 0) + v['byteLength']])).convert('RGBA'))
+        return {
+            'node': nd, 'pos': p, 'nrm': n, 'uv': u, 'tri': tri, 'mat': mat,
+            'mask': img_of((mat.get('extras') or {}).get('maskTexture')),
+        }
+
+    # Case 1: Twin-ring supercar quad (two separated circular lobes per side = 4 rings across rear).
+    m_quad = (
+        (np.hypot(np.abs(z_mm) - 730.0, y_mm - 660.0) < 48.0)
+        | (np.hypot(np.abs(z_mm) - 570.0, y_mm - 660.0) < 48.0)
+    )
+    # Case 2: Connected twin-ring supercar capsule (two round lobes bridged by a narrower waist).
+    m_capsule = (
+        (np.hypot(np.abs(z_mm) - 710.0, y_mm - 660.0) < 46.0)
+        | (np.hypot(np.abs(z_mm) - 580.0, y_mm - 660.0) < 46.0)
+        | ((np.abs(z_mm) >= 580.0) & (np.abs(z_mm) <= 710.0) & (np.abs(y_mm - 660.0) < 18.0))
+    )
+    # Case 3: Horizontal C-blade / bar sedan cluster (~340 x 140 mm with inboard C-notch).
+    m_sedan = (
+        (np.abs(z_mm) >= 440.0) & (np.abs(z_mm) <= 780.0) & (y_mm >= 580.0) & (y_mm <= 720.0)
+        & ~((np.abs(z_mm) < 550.0) & (y_mm > 625.0) & (y_mm < 675.0))
+    )
+    # Case 4: No tail-lamp mask regions (graceful pass-through).
+    m_empty = np.zeros((H_m, W_m), bool)
+
+    for label, mask_arr, want_arch, min_led_tris in (
+        ('quad', m_quad, 'single_ring', 200),
+        ('capsule', m_capsule, 'twin_rings', 200),
+        ('sedan', m_sedan, 'blade', 120),
+    ):
+        in_glb = write_case(f'{label}_in', mask_arr)
+        out_glb = f'{d}/{label}_out.glb'
+        rep_json = f'{d}/{label}_rep.json'
+        r = subprocess.run(
+            [blender, '-b', '-t', '4', '--python-exit-code', '1', '-P', f'{here}/taillamp.py', '--', in_glb, f'{d}/car.json', out_glb, '--report', rep_json],
+            capture_output=True, text=True,
+        )
+        if r.returncode != 0:
+            bad.append(f'taillamp ({label}): blender exited {r.returncode}: {r.stderr[-400:]}')
+            return
+        rep = json.load(open(rep_json))
+        if not rep.get('present') or want_arch not in rep['outline']['archetypes']:
+            bad.append(f'taillamp ({label}): unexpected report {rep}')
+            return
+        J, B = glbw.load(out_glb)
+        outside = read_glb_node(J, B, 'outside')
+        tail = read_glb_node(J, B, 'lamp_tail')
+        cov_l = read_glb_node(J, B, 'pane_lamp_tail_left')
+        cov_r = read_glb_node(J, B, 'pane_lamp_tail_right')
+        if not all((outside, tail, cov_l, cov_r)):
+            bad.append(f'taillamp ({label}): missing expected GLB nodes')
+            return
+        if outside['mask'][..., 2].any() or outside['mask'][0, 0, 1] != 255:
+            bad.append(f'taillamp ({label}): outside mask channel B not cleared or channel G disturbed')
+            return
+        if not outside['node'].get('extras', {}).get('nearPins'):
+            bad.append(f'taillamp ({label}): outside missing nearPins on cut border')
+            return
+        for part_name, part in (('outside', outside), ('lamp_tail', tail), ('pane_lamp_tail_left', cov_l), ('pane_lamp_tail_right', cov_r)):
+            p, n, tri = part['pos'], part['nrm'], part['tri']
+            if not (np.isfinite(p).all() and np.isfinite(n).all()):
+                bad.append(f'taillamp ({label}): non-finite vertex/normal in {part_name}')
+                return
+            area = np.linalg.norm(np.cross(p[tri[:, 1]] - p[tri[:, 0]], p[tri[:, 2]] - p[tri[:, 0]]), axis=1)
+            if (area <= 1e-10).any():
+                bad.append(f'taillamp ({label}): degenerate triangle in {part_name}')
+                return
+            nlen = np.linalg.norm(n, axis=1)
+            if (nlen < 0.9).any():
+                bad.append(f'taillamp ({label}): zero/short normal in {part_name}')
+                return
+        # Check flush outer cover normals point cleanly rearward (-x) and match rim pins.
+        if cov_l['nrm'][:, 0].max() > -0.7 or cov_r['nrm'][:, 0].max() > -0.7:
+            bad.append(f'taillamp ({label}): outer cover normals not pointing rearward')
+            return
+        if not cov_l['node'].get('extras', {}).get('nearPins') or not cov_r['node'].get('extras', {}).get('nearPins'):
+            bad.append(f'taillamp ({label}): cover missing nearPins')
+            return
+        # Check recessed smoked bucket depth & raised LED tube placement behind cover (in mm: * 1000).
+        t_pos, t_uv, t_tri, t_mask = tail['pos'], tail['uv'], tail['tri'], tail['mask']
+        mu = t_uv[t_tri].mean(1)
+        px = np.clip((mu[:, 0] * t_mask.shape[1]).astype(int), 0, t_mask.shape[1] - 1)
+        py = np.clip((mu[:, 1] * t_mask.shape[0]).astype(int), 0, t_mask.shape[0] - 1)
+        led_tri = t_mask[py, px, 2] > 127
+        if int(led_tri.sum()) < min_led_tris:
+            bad.append(f'taillamp ({label}): expected >= {min_led_tris} raised LED triangles, got {int(led_tri.sum())}')
+            return
+        cover_x_mm = float(min(cov_l['pos'][:, 0].min(), cov_r['pos'][:, 0].min()) * 1000.0)
+        led_x_mm = float(t_pos[t_tri[led_tri]].mean(1)[:, 0].min() * 1000.0)
+        bucket_deep_mm = float(t_pos[:, 0].max() * 1000.0)
+        if not (led_x_mm > cover_x_mm + 4.0 and bucket_deep_mm > led_x_mm + 12.0):
+            bad.append(f'taillamp ({label}): invalid layer depth order cover={cover_x_mm:.1f} led={led_x_mm:.1f} floor={bucket_deep_mm:.1f} mm')
+            return
+        print(f'  ok   taillamp ({label}): {rep["outline"]["archetypes"]} ({len(t_tri)} tris, {int(led_tri.sum())} LED tris), cover={cover_x_mm:.1f} < led={led_x_mm:.1f} < bucket={bucket_deep_mm:.1f} mm')
+
+    # Empty tail mask must pass through byte-for-byte unchanged.
+    empty_in = write_case('empty_in', m_empty)
+    empty_out = f'{d}/empty_out.glb'
+    empty_rep = f'{d}/empty_rep.json'
+    r = subprocess.run(
+        [blender, '-b', '-t', '4', '--python-exit-code', '1', '-P', f'{here}/taillamp.py', '--', empty_in, f'{d}/car.json', empty_out, '--report', empty_rep],
+        capture_output=True, text=True,
+    )
+    if r.returncode != 0 or json.load(open(empty_rep)).get('present') is not False or open(empty_in, 'rb').read() != open(empty_out, 'rb').read():
+        bad.append(f'taillamp (empty): expected byte-for-byte pass-through, rc={r.returncode}')
+    else:
+        print('  ok   taillamp (no tail mask): graceful byte-for-byte pass-through')
+
+
 def main():
     import subprocess
     src = tempfile.mkdtemp(prefix='vw-views-src-'); out = tempfile.mkdtemp(prefix='vw-views-out-'); MADE.extend([src, out]); im = side()
@@ -1357,6 +1577,7 @@ def main():
     canonical_import_adapter(bad)
     zebra_rear_ripple(bad)
     part_maps(bad)
+    recessed_taillamp_stage(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':

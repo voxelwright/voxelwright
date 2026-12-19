@@ -23,6 +23,7 @@ In a refined game GLB, a node can list zero-based vertex indices in `extras.near
 | `--jobs` | Maximum simultaneous stages. The default considers cores and memory, up to four. Use `1` to diagnose a stage in isolation. |
 | `--render` | Standalone runs default to `cycles`. For uncut use `packed` for Car Factory's isolated game vehicle pass or `scene` for the full workbench. |
 | `--rear-hardware` | Optional on uncut (default off). Enables the headless Blender rear hardware node (`hardware.mjs` / `rear_hardware.py`) to append layout-driven chrome exhaust tips + exact `header.exhaustTips` flame anchors and, when a wide solid dark matte valance is detected, a curved matte diffuser valance/fins, leaving `outside` untouched (strict byte-identical no-op on electric vehicles). |
+| `--recessed-optics` | Optional on uncut (default off). Enables recessed 3D taillight optics (`taillamp.py`), replacing flat rear tail masks with smoked inner buckets, raised ruby/amber LED rings or C-blade bars, and flush outer covers (`pane_lamp_tail_*`). |
 
 Use the [assembler venv](../../../.agents/skills/car-assembler/SKILL.md), `npm --prefix engine ci` and `npm --prefix engine run core`. Native fairing builds with Cargo offline. The packed route needs Chromium with WebGPU. Blender 4.2 LTS handles Cycles, two-mesh export and the optional Blender reduction. Pass `--python` and `--blender`, or set `VW_ASSEMBLE_PYTHON` and `VW_BLENDER`. Defaults are `~/.village/engine/assemble/venv/bin/python` and `blender` on the path.
 

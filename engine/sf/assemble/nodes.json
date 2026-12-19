@@ -23,7 +23,8 @@
     "badge": "uncut: the brand's emblem, a brand id with an icon in engine/page/brands, or a picture with a transparent background or one flat backdrop colour (VW_BADGE when not given): the badge node builds it as a small bevelled chrome part on the nose and the tail, and the badge gate expects it",
     "rearBadge": "uncut: a distinct tailgate emblem when the make has one",
     "badgePlace": "uncut: a JSON file of per-car badge placement ({front|rear: {y_mm, z_mm, size_mm} or false}), over the badge node's own search",
-    "rearHardware": "uncut (opt-in, default-off): run the headless Blender view-driven rear hardware stage (layout-driven chrome exhaust tips + exact flame anchors, curved matte diffuser valance/fins when detected; EV strict no-op)"
+    "rearHardware": "uncut (opt-in, default-off): run the headless Blender view-driven rear hardware stage (layout-driven chrome exhaust tips + exact flame anchors, curved matte diffuser valance/fins when detected; EV strict no-op)",
+    "recessedOptics": "uncut (opt-in, default-off): run the headless Blender recessed 3D taillight optics stage (`taillamp.py`)"
   },
   "runnerWrites": ["{work}/args.json", "{work}/stages.json"],
   "nodes": [
@@ -280,6 +281,14 @@
       "optional": [{ "when": "refViews", "args": ["wheel={out}/wheel.json"], "inputs": ["{out}/wheel.json"] },
         { "when": "keyViews", "args": ["hardware={work}/rear-hardware.json"], "inputs": ["{work}/rear-hardware.json"] }],
       "outputs": ["{out}/car.json"]
+    },
+    {
+      "name": "taillamp", "routes": ["uncut"], "tool": "blender", "program": "taillamp.py", "budgetS": 25,
+      "uses": ["glbw.py"],
+      "when": "recessedOptics",
+      "args": ["{out}/car.glb", "{out}/car.json", "{work}/car-taillamp.glb", "--report", "{work}/taillamp.json"],
+      "inputs": ["{out}/car.glb", "{out}/car.json"],
+      "outputs": ["{work}/car-taillamp.glb", "{work}/taillamp.json"]
     },
     {
       "name": "core", "tool": "node", "program": "core.mjs",
