@@ -1941,7 +1941,7 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
 // closing of the door, 2.3 s after the key, and the door must neither shut through them nor be run through.
 {
   const asset = loadPack('style-c.chr'), slid = []
-  // Set off running `ahead`, 0.37 s of it: how far the shoes that are down slide, the one that slides less when both are.
+  // Set off running `ahead`, 0.67 s of it: how far the shoes that are down slide, the one that slides less when both are.
   const runs = (a, at, ahead, time, each) => {
     let skates = 0, toes = null
     const v = [0, 0]
@@ -1954,13 +1954,21 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
       at[0] += v[0] / 60; at[2] += v[1] / 60
       a.pose({ at: [...at], yaw: Math.atan2(dir[1], dir[0]) + Math.PI / 2, seed: 1, walking: 1, running: 1, pace: speed, footMotion: { requested: 45, measured: speed } }, time + i / 60)
       const now = [a.rig.toeL, a.rig.toeR].map((n) => a.world(n)), down = now.map((v) => v[1] < 40.5)
-      if (toes && i < 22 && (down[0] || down[1])) skates += Math.min(...now.map((v, k) => down[k] ? Math.hypot(v[0] - toes[k][0], v[2] - toes[k][2]) : Infinity))
+      // On the road in both frames: the last of its way down to it is no slide.
+      const slides = now.map((v, k) => toes && down[k] && toes[k][1] < 40.5 ? Math.hypot(v[0] - toes[k][0], v[2] - toes[k][2]) : Infinity), least = Math.min(...slides)
+      if (i < 40 && least < Infinity) skates += least
       toes = now
       each.frame?.(i, at)
     }
     return skates
   }
-  for (const name of [null, ...Object.keys(DOORS)]) for (const when of name ? ['held at the wheel'] : ['held at the wheel', 'pressed at the door']) for (const way of [0, Math.PI / 2, Math.PI, -Math.PI / 2]) {
+  // Every car from straight on round to straight back, away from its side: into the side they are stopped by the car. The
+  // nominal one degree by degree about an about-face, where in a window 1.25 degrees wide they slid 96 cm.
+  const STEPS = [0, -30, -60, -90, -120, -150, -180], FINE = Array.from({ length: 41 }, (_, k) => -60 - k)
+  const starts = [...[...STEPS, ...FINE].map((deg) => [null, 'held at the wheel', deg]), ...[0, -90, -180].map((deg) => [null, 'pressed at the door', deg]),
+    ...Object.keys(DOORS).flatMap((name) => STEPS.map((deg) => [name, 'held at the wheel', deg]))]
+  for (const [name, when, deg] of starts) {
+    const way = deg * Math.PI / 180
     const car = makeMockTarget({ heading: 0.76, ...(name ? { spec: shippedCar(name) } : {}) }), anc = computeCarEntryAnchors(car.spec), sample = car.sample()
     const a = actor(asset), { hips, spine, armL, armR, legL, legR } = a.rig
     const joints = [hips, spine[1], armL[2], armR[2], legL[2], legR[2]]
@@ -1970,7 +1978,7 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
     const held = () => when === 'held at the wheel' || ctrl.phase === 'close' && ctrl.phaseTime > 0.3
     for (; ctrl.active && time < 4; time += 1 / 60) {
       a.pose({ ...ctrl.pose, seed: 1 }, time)
-      faced = ctrl.pose.yaw
+      faced = Math.atan2(-a.inst.outModel[8], a.inst.outModel[10])
       earlier = before; before = joints.map(n => a.world(n)); ankles = [a.world(legL[2])[1], a.world(legR[2])[1]]
       assert.ok(distance(ctrl.walkerAt, ctrl.phase === 'close' ? ctrl.pose.at : sample.placeLocal(anc.thresholdLocal).with(1, 40)) < 1e-6, 'the body on foot is under the drawn one')
       result = ctrl.step({ dt: 1 / 60, groundAt: () => 40, moveMagnitude: held() ? 1 : 0 })
@@ -1980,8 +1988,6 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
     assert.ok(Math.max(...ankles) - Math.min(...ankles) < 1, `${when}: both feet are down (${ankles.map(v => v.toFixed(1))})`)
     // Set off in each direction, steered as the body on foot is.
     const f = rotateQuat(sample.rot, anc.frontLocal), ahead = Math.atan2(f[2], f[0]) + way
-    // Into the car's own side is no way to go: the body is stopped by the car.
-    if (way === Math.PI / 2) continue
     const at = [...ctrl.safeExteriorAt]
     if (when === 'held at the wheel') [at[0], , at[2]] = sample.placeLocal(anc.thresholdLocal)
     const swung = (d) => { const c = Math.cos(car.state.doorAngle), n = Math.sin(car.state.doorAngle), h = anc.door.hinge, F = anc.frontLocal, R = anc.rightLocal
@@ -2003,25 +2009,27 @@ for (const [phase, progress] of [['open', 0.55], ['enter', 0.95]]) {
       for (let i = 0; i < 60; i++) b.pose({ at: from, yaw: faced, seed: 1, walking: 0, pace: 0 }, i / 60)
       const usual = runs(b, [...from], ahead, 1, { way: (_p, _yaw, i) => steered[i] })
       if (process.argv.includes('--runs')) { const g = (v) => Math.round(v * 180 / Math.PI); console.log(`      ${name ?? 'nominal'} ${g(way)}: slide ${(skates * 10).toFixed(1)} (stand ${(usual * 10).toFixed(1)}), door ${(near * 10).toFixed(0)} cm, first frame ${(jump * 10).toFixed(1)}, length ${anc.door.length.toFixed(1)}, faces ${g(Math.atan2(Math.sin(faced - ahead - Math.PI / 2), Math.cos(faced - ahead - Math.PI / 2)))} off, steered ${[0, 6, 12, 18, 24, 30].map(i => g(Math.atan2(Math.sin(Math.atan2(steered[i][1], steered[i][0]) - ahead), Math.cos(Math.atan2(steered[i][1], steered[i][0]) - ahead)))).join(' ')}`) }
-      const which = `${name ?? 'the nominal car'}, off ${Math.round(way * 180 / Math.PI)} degrees from the nose`
+      const which = `${name ?? 'the nominal car'}, off ${deg} degrees from the nose`
       // Half a body is 2 cells wide: past the longest doors, which they clear by least, there are still 4 cm to spare.
       assert.ok(near > 2.4, `${which}: they pass ${(near * 10).toFixed(0)} cm from the open door`)
       assert.ok(jump < 1.2, `${which}: the first running frame moves a joint ${(jump * 10).toFixed(1)} cm`)
-      slid.push({ name, skates, usual })
+      slid.push({ name, deg, skates, usual })
     }
     assert.ok(shut !== null && shut < 1.6, `the door was left open (${car.state.doorAngle})`)
     if (!name && way === 0 && when === 'held at the wheel') ok(`#1405 a held run starts ${time.toFixed(2)} s after the key with both feet down, round the open door by ${(near * 10).toFixed(0)} cm, first frame ${(jump * 10).toFixed(1)} cm, door shut ${shut.toFixed(2)} s later`)
   }
-  // By direction a stand slides 4 to 22 cm, as the turn finds a foot in the air or on the ground. So each car by its worst
-  // direction: no more than the worst from a stand. They used to keep the car's way and slide up to 73 cm.
-  const worst = (of, key) => Math.max(...of.map((s) => s[key]))
+  // Direction by direction beside the stand. Either may find a foot in the air where the other has it down, so it is the mean
+  // of each car's that is compared. No start slides a shoe's own length (`character-turns.mjs`).
+  const worst = (key) => Math.max(...slid.map((s) => s[key]))
   for (const name of new Set(slid.map((s) => s.name))) {
-    const of = slid.filter((s) => s.name === name)
-    assert.equal(of.length, 3, 'forward, back and away from the car')
-    // (Not yet right: round a door 40 cm thick, #1405.)
-    assert.ok(worst(of, 'skates') < worst(of, 'usual') + (name === 'steiner' ? 0.65 : 0.5), `${name ?? 'the nominal car'}: both shoes slide ${(worst(of, 'skates') * 10).toFixed(1)} cm under them, ${(worst(of, 'usual') * 10).toFixed(1)} cm from a stand`)
+    const of = slid.filter((s) => s.name === name), mean = (key) => of.reduce((n, s) => n + s[key], 0) / of.length
+    assert.equal(of.length, name ? STEPS.length : STEPS.length + FINE.length)
+    // (Not yet right, #1405: round this long door, the corner at the tip finds the shoe on the road.)
+    if (process.argv.includes('--runs')) console.log(`      ${name ?? 'nominal'}: slides ${(mean('skates') * 10).toFixed(1)} cm on average, ${(mean('usual') * 10).toFixed(1)} from a stand`)
+    assert.ok(mean('skates') < mean('usual') + (name === 'valor_duelist' ? 0.7 : 0.5), `${name ?? 'the nominal car'}: the shoe on the road slides ${(mean('skates') * 10).toFixed(1)} cm, ${(mean('usual') * 10).toFixed(1)} cm from a stand`)
   }
-  const [most, usual] = ['skates', 'usual'].map((key) => (10 * worst(slid, key)).toFixed(0))
+  for (const { name, deg, skates } of slid) assert.ok(skates < 2.9, `${name ?? 'the nominal car'}, off ${deg} degrees from the nose: both shoes slide ${(skates * 10).toFixed(1)} cm under them`)
+  const [most, usual] = ['skates', 'usual'].map((key) => (10 * worst(key)).toFixed(0))
   ok(`#1405 whoever runs from the door of ${Object.keys(DOORS).length} shipped cars leaves it to shut behind them, and their shoes slide ${most} cm at most (${usual} from an equal stand)`)
 }
 {

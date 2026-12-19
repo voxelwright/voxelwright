@@ -1321,6 +1321,8 @@ function matchPivot(inst: CharacterAnimInstance, p: Person, clip: number, dt: nu
   const lifts = [overRoad(rig.toeL, rig.toeLY), overRoad(rig.toeR, rig.toeRY)]
   const heels = [overRoad(rig.legL[2], rig.ankleLY), overRoad(rig.legR[2], rig.ankleRY)]
   roadUnder(inst, p)
+  // The way round first: the shoe that carries it one way is left behind the other way.
+  chooseWay(inst, p, p.yaw)
   const left = leftToTurn(inst, p.yaw), sprints = motion.measured < PIVOT_RESTS && motion.requested > PIVOT_RUNS
   let side = -1, least = Infinity
   for (let k = 0; k < 2; k++) {
@@ -2490,6 +2492,14 @@ function wayRound(inst: CharacterAnimInstance, p: Person, shorter: number): numb
   return way
 }
 
+/** Settles which way it goes round to `yaw`, once for each about-face. Only a body whose shoes are fitted to the road steps
+ * round: anybody else turns the shorter way. */
+function chooseWay(inst: CharacterAnimInstance, p: Person, yaw: number): void {
+  const shorter = wrapAngle(yaw - inst.facing)
+  if (armed(p) && !followsTravel(p) || !p.footMotion || Math.abs(shorter) <= ABOUT) inst.pivotWay = 0
+  else if (!inst.pivotWay) inst.pivotWay = wayRound(inst, p, Math.sign(shorter))
+}
+
 /** How far the body has still to turn to `yaw`, the way it is going round (radians). */
 function leftToTurn(inst: CharacterAnimInstance, yaw: number): number {
   const error = wrapAngle(yaw - inst.facing)
@@ -2509,10 +2519,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
     return
   }
   const free = !armed(p) || followsTravel(p)
-  const shorter = wrapAngle(target - inst.facing)
-  // Only a body whose shoes are fitted to the road steps round: anybody else turns the shorter way.
-  if (!free || !p.footMotion || Math.abs(shorter) <= ABOUT) inst.pivotWay = 0
-  else if (!inst.pivotWay) inst.pivotWay = wayRound(inst, p, Math.sign(shorter))
+  chooseWay(inst, p, target)
   const error = leftToTurn(inst, target)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
   const delta = error * (1 - Math.exp(-dt * rate))
