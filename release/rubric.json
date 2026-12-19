@@ -458,10 +458,10 @@
       ],
       "subchecks": [
         { "id": "loop-delivery-access", "text": "Players can walk into most SF restaurants, cafés and stores for deliveries. Fitted displays leave the doorway and its approach clear (#1407).", "done": true },
-        { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": false },
+        { "id": "loop-free-roam", "text": "Outside jobs, find persistent breakable shortcuts, repeat street challenges against a personal best and hear the city react to stunts and crashes.", "done": true },
         { "id": "loop-north-beach", "text": "Drive a North Beach pizza run, open a reusable shortcut, hear from a regular and earn an upgrade inside ten minutes. Retry against a personal ghost. Street records, discoveries, local reputation and earned car finishes survive a return visit (#1455).", "done": true },
         { "id": "loop-deliveries", "text": "Unified-pipeline scooter, bespoke delivery vehicles removed, Valet integration, upgrades & shared money", "done": true },
-        { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": false },
+        { "id": "loop-auto-stores", "text": "SF Auto Stores reuse podium w/ preset palm lighting, buy/color/polish + free Test Drive + hover note", "done": true },
         { "id": "loop-recovery-all", "text": "Every death shows Wasted, clears wanted stars and respawns at the nearest hospital. Bay->shore fade, flip prompt, stuck detection + Unstuck, arrest->PD", "done": true },
         { "id": "loop-prune-cut", "text": "Street races, multiplayer, and unfinished dev modes hidden in public build", "done": true }
       ],
