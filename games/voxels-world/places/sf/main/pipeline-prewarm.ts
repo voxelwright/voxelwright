@@ -111,6 +111,13 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
       const activeTier = deps.getActiveTier()
       const activeFeats = deps.getActiveFeatures()
       const wantOptics = hasCompute && !activeFeats.fastShade && tierAllows(activeTier, 'med')
+      const wantGiProbe = Boolean(
+        hasCompute &&
+        giParam !== '0' &&
+        query.get('charGi') !== '0' &&
+        (ctrl.giOverride ?? deps.getActiveSpec().gi) &&
+        typeof device.createComputePipelineAsync === 'function',
+      )
       const waitTier2Overlays = tier2OverlaysWarmPromise
         ? tier2OverlaysWarmPromise
         : tier2OverlaysExpected
@@ -144,7 +151,10 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         }),
         import('../../../../../kits/characters/characters.ts').then((m) => {
           charsMod = m
-          return m.warmCharacterPipelines(device, gpu.sceneFormat, { skinCache: !phone && query.get('charCompute') === '1' })
+          return m.warmCharacterPipelines(device, gpu.sceneFormat, {
+            skinCache: !phone && query.get('charCompute') === '1',
+            giProbe: wantGiProbe,
+          })
         }),
       ])
       let warmupTimeoutId: ReturnType<typeof setTimeout> | null = null
