@@ -350,8 +350,19 @@ def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=
                 ndimage.map_coordinates(im_v[..., c], [w[use], u[use]], order=1, mode='nearest')
                 for c in range(3)
             ], axis=1)
-            proj_num[use] += wt[use, None] * samp
-            proj_den[use] += wt[use]
+            # Reject dark low-chroma window/glass samples onto already-painted/bright non-glass texels
+            # so a slightly misregistered view hitting the windshield never smears dark glass onto a clean A-pillar.
+            samp_hi = samp.max(1)
+            samp_ch = samp_hi - samp.min(1)
+            cur_hi = out_rgb[use].max(1)
+            cur_ch = cur_hi - out_rgb[use].min(1)
+            glass_bleed = (samp_hi < 50.0) & (samp_ch < 22.0) & ((cur_hi > samp_hi + 25.0) | (cur_ch > 35.0))
+            keep = ~glass_bleed
+            if not keep.any():
+                continue
+            use_k = use[keep]
+            proj_num[use_k] += wt[use_k, None] * samp[keep]
+            proj_den[use_k] += wt[use_k]
 
         has_proj = proj_den > 1e-4
         if has_proj.any():
@@ -361,7 +372,12 @@ def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=
             if int(ref.sum()) >= 64:
                 gain = np.clip(np.median(out_rgb[ref] / np.maximum(proj_rgb[ref], 1.0), axis=0), 0.75, 1.35)
                 proj_rgb[has_proj] = np.clip(proj_rgb[has_proj] * gain[None, :], 0.0, 255.0)
-            blend_mask = (~is_part) & has_proj & (max_cos >= cos_blind) & (max_cos < 0.58)
+            proj_hi = proj_rgb.max(1)
+            proj_ch = proj_hi - proj_rgb.min(1)
+            out_hi = out_rgb.max(1)
+            out_ch = out_hi - out_rgb.min(1)
+            dark_bleed = (proj_hi < 55.0) & (proj_ch < 25.0) & ((out_hi > proj_hi + 25.0) | (out_ch > 35.0))
+            blend_mask = (~is_part) & has_proj & (~dark_bleed) & (max_cos >= cos_blind) & (max_cos < 0.58)
             if blend_mask.any():
                 alpha = ramp((0.58 - max_cos[blend_mask]) / 0.14).astype(np.float32)
                 smear_drop = (out_rgb[blend_mask].max(1) < 0.55 * proj_rgb[blend_mask].max(1)) & (proj_rgb[blend_mask].max(1) > 60.0)

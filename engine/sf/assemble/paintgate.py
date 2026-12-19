@@ -67,24 +67,44 @@ def judge_pbr_classes(rgb, mask_rgba, mat_rgba):
     """Verify 5-class automotive PBR separation on `(N, 3)` RGB 0..255, `(N, 4)` mask 0..1, `(N, 4)` material 0..1."""
     paint, rough, metal, coat = mat_rgba.T
     part = mask_rgba.max(1)
-    paint_sel = (paint >= 0.95) & (part <= 0.1)
-    dark_trim_sel = (paint <= 0.1) & (metal <= 0.1) & (part <= 0.1) & (rgb.max(1) < 110.0)
-    chrome_sel = (metal >= 0.85) & (rgb.min(1) > 120.0) & (part <= 0.1)
-    rubber_sel = (paint <= 0.1) & (metal <= 0.1) & (rough >= 0.78) & (coat == 0.0) & (part <= 0.1)
+    non_part = part <= 0.1
+    paint_sel = (paint >= 0.95) & non_part
+    dark_trim_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 110.0)
+    intake_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 40.0)
+    chrome_sel = (metal >= 0.85) & (rgb.min(1) > 120.0) & non_part
+    rubber_sel = (paint <= 0.1) & (metal <= 0.1) & (rough >= 0.78) & (coat <= 0.02) & non_part
     reasons = []
-    if paint_sel.any() and float(coat[paint_sel].min()) < 0.95:
-        reasons.append(f'body paint clearcoat min {float(coat[paint_sel].min()):.2f} < 0.95')
-    if dark_trim_sel.any() and float(coat[dark_trim_sel].max()) > 0.15:
-        reasons.append(f'dark trim clearcoat max {float(coat[dark_trim_sel].max()):.2f} > 0.15')
+    bright_non_part = non_part & (rgb.max(1) > 55.0)
+    if non_part.any() and int(bright_non_part.sum()) >= max(4, int(0.10 * int(non_part.sum()))):
+        if not paint_sel.any() and not chrome_sel.any():
+            reasons.append('material map missing body paint classification on bright exterior')
+    if paint_sel.any():
+        p5_coat = float(np.percentile(coat[paint_sel], 5))
+        if p5_coat < 0.92:
+            reasons.append(f'body paint clearcoat p5 {p5_coat:.2f} < 0.92')
+    if dark_trim_sel.any():
+        p95_trim_coat = float(np.percentile(coat[dark_trim_sel], 95))
+        if p95_trim_coat > 0.15:
+            reasons.append(f'dark trim clearcoat p95 {p95_trim_coat:.2f} > 0.15')
+    if intake_sel.any():
+        p95_intake_coat = float(np.percentile(coat[intake_sel], 95))
+        p5_intake_rough = float(np.percentile(rough[intake_sel], 5))
+        if p95_intake_coat > 0.10 or p5_intake_rough < 0.55:
+            reasons.append(f'matte intake out of range (coat p95={p95_intake_coat:.2f}, rough p5={p5_intake_rough:.2f})')
+    if chrome_sel.any():
+        p95_chrome_rough = float(np.percentile(rough[chrome_sel], 95))
+        if p95_chrome_rough > 0.30:
+            reasons.append(f'chrome roughness p95 {p95_chrome_rough:.2f} > 0.30')
     return dict(
         PASS=not reasons,
         why='5-class PBR materials separated' if not reasons else '; '.join(reasons),
         paint_texels=int(paint_sel.sum()),
         dark_trim_texels=int(dark_trim_sel.sum()),
+        intake_texels=int(intake_sel.sum()),
         chrome_texels=int(chrome_sel.sum()),
         rubber_texels=int(rubber_sel.sum()),
-        paint_coat_min=round(float(coat[paint_sel].min()), 3) if paint_sel.any() else None,
-        dark_trim_coat_max=round(float(coat[dark_trim_sel].max()), 3) if dark_trim_sel.any() else None,
+        paint_coat_p5=round(float(np.percentile(coat[paint_sel], 5)), 3) if paint_sel.any() else None,
+        dark_trim_coat_p95=round(float(np.percentile(coat[dark_trim_sel], 95)), 3) if dark_trim_sel.any() else None,
     )
 
 
@@ -198,6 +218,17 @@ def _check_grazing_apillar_inpaint():
     bfixed, _ = skin.fix_grazing_smears(brgb, bp_mm, bnrm, bmask, views=views)
     assert float(np.abs(bfixed[80:] - red_rgb).max()) <= 3.0, f'bumper corner grazing smear remained: {bfixed[80]}'
 
+    # Regression (#2113 review): visible clean painted A-pillar (cos=0.40) projecting onto dark windshield
+    # pixels in a view must NOT be darkened into glass.
+    im_glass_view = np.full((64, 64, 3), glass_rgb, np.float32)
+    views_glass = {'front': (cam_front, im_glass_view, np.ones((64, 64), bool), np.ones(20, bool))}
+    gp_mm = np.zeros((20, 3), np.float64)
+    gnrm = np.tile(np.array([0.40, 0.9165, 0.0]), (20, 1))
+    grgb = np.tile(paint_rgb, (20, 1))
+    gmask = np.zeros((20, 4), np.uint8)
+    gfixed, _ = skin.fix_grazing_smears(grgb, gp_mm, gnrm, gmask, mode=mode, views=views_glass)
+    assert float(np.abs(gfixed - paint_rgb).max()) <= 1.0, f'reprojection smeared dark glass onto clean paint: {gfixed[0]}'
+
 
 def _check_5class_pbr_materials():
     import partmaps as PM, skin
@@ -242,13 +273,25 @@ def _check_5class_pbr_materials():
     mask_full = np.zeros((S, S, 4), np.float64)
     mask_full[390:, :, 0] = 1.0
     rep_pbr = judge_pbr_classes(colour.reshape(-1, 3).astype(np.float64), mask_full.reshape(-1, 4), m.reshape(-1, 4))
-    assert rep_pbr['PASS'] and rep_pbr['rubber_texels'] > 0 and rep_pbr['chrome_texels'] > 0, rep_pbr
+    assert rep_pbr['PASS'] and rep_pbr['rubber_texels'] > 0 and rep_pbr['chrome_texels'] > 0 and rep_pbr['intake_texels'] > 0, rep_pbr
 
-    # partmaps.py aperture protection compatibility: skin's aperture overlay [0, 173, 245, 0] must satisfy
-    # partmaps.remap_material's aperture = (old[:, 2] > .5) & (old[:, 3] < .5) so paint coverage never overwrites it.
+    # Regressions (#2113 review):
+    # 1) All-zero material map on bright paint must FAIL judge_pbr_classes.
+    zero_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (20, 1)), np.zeros((20, 4)), np.zeros((20, 4)))
+    assert not zero_rep['PASS'], f'all-zero material map should fail: {zero_rep}'
+    # 2) Single bilinear-filtered seam texel (coat=0.75 among 100 clean paint texels) must NOT fail the car.
+    seam_mat = np.tile([1.0, 0.28, 0.0, 1.0], (100, 1))
+    seam_mat[0, 3] = 0.75
+    seam_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (100, 1)), np.zeros((100, 4)), seam_mat)
+    assert seam_rep['PASS'], f'single filtered seam texel should not fail car: {seam_rep}'
+    # 3) partmaps.py aperture protection: rough matte aperture [0, 173/255, 245/255, 0] stays protected,
+    #    while smooth chrome [0, 0.16, 0.95, 0.20] is NOT mistaken for a grille aperture when paint rises to 1.
     aperture_old = np.array([[0.0, 173.0 / 255.0, 245.0 / 255.0, 0.0]], np.float64)
     remapped = PM.remap_material(aperture_old, np.array([1.0]), np.array([False]))
     assert np.allclose(remapped[0], aperture_old[0, 1:], atol=1e-6), f'partmaps broke aperture protection: {remapped[0]}'
+    chrome_old = np.array([[0.0, 0.16, 0.95, 0.20]], np.float64)
+    remapped_chrome = PM.remap_material(chrome_old, np.array([1.0]), np.array([False]))
+    assert np.allclose(remapped_chrome[0], PM.PAINT, atol=1e-6), f'chrome was falsely treated as grille aperture: {remapped_chrome[0]}'
 
 
 def selftest():
