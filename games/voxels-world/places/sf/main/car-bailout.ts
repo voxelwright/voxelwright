@@ -26,6 +26,8 @@ const DOOR_SHUTS = 2.2, DOOR_PULLED = 8
 const PUSH_OUT = 28, PUSH_UP = 14
 /** How far off the flank their middle starts (cells): clear of the body with their arms over their head. */
 const OFF_FLANK = 5
+/** How much higher than the car's underside the ground beside it may be to land on (cells). */
+const BESIDE_RISES = 7
 /** The way they face, turned outward from the car's front (radians). */
 const FACE_OUT = 0.6
 /** With no answer or no pose by then (seconds), the jump is off. */
@@ -77,18 +79,23 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   let slow = false
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
   let crash: (() => void) | null = null
-  let door: Thing | null = null, doorSide: 1 | -1 = -1, doorAngle = 0, shutting = false
+  /** The car whose doors these are, how far the left and the right one stand open, and when the one they leave by began to. */
+  let door: Thing | null = null, shutting = false, opened = 0
+  const doors = { [-1]: 0, [1]: 0 }
   const trail: { t: number; at: Vec }[] = []
   let hardest = 0, lastBlow = 0
   // (The world's own time: slowed or held, they fall and get up with it, and a slowed fall is no blow.)
   const now = () => getActiveSimClock().nowMs() / 1000
 
-  const swing = (angle: number) => {
-    doorAngle = angle
-    if (!door) return
-    if (doorSide < 0) door.doorFL = angle
+  const swing = (on: 1 | -1, angle: number) => {
+    if (!door || doors[on] === 0 && angle === 0) return
+    doors[on] = angle
+    if (on < 0) door.doorFL = angle
     else door.doorFR = angle
   }
+  /** Swings a door to, `by` further; whether it is shut. */
+  const pull = (on: 1 | -1, by: number) => { swing(on, Math.max(0, doors[on] - by)); return doors[on] === 0 }
+  const slam = () => { swing(-1, 0); swing(1, 0); door = null; shutting = false }
   const shut = () => { shutting = door !== null }
 
   /** Where they leave by, on `side`, from the car's middle of mass, and how they push off: the world's axes. */
@@ -104,11 +111,17 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     const along = [0, 1, 2].reduce((n, k) => n + (anc.seatLocal[k] - centre[k]) * anc.frontLocal[k], 0)
     const at = sample.placeLocal([
       centre[0] + anc.frontLocal[0] * along, 0.5, centre[2] + anc.frontLocal[2] * along])
-    const reach = anc.halfWide + OFF_FLANK
+    const reach = anc.halfWide + OFF_FLANK, px = at[0] + rx * reach, pz = at[2] + rz * reach
+    // On ground that rises beside the car they stand on it, there and where the car has them a moment later: as low as the
+    // car's own underside they were in the hill, and the core found no room on that side.
+    const up = [0, 10].reduce((y, on) => {
+      const g = deps.ground(px + front[0] * on, at[1] + BESIDE_RISES, pz + front[2] * on) + 0.5
+      return g - at[1] < BESIDE_RISES ? Math.max(y, g) : y
+    }, at[1])
     const face = Math.atan2(front[0], -front[2]) + side * FACE_OUT
     return {
       car: thing.id, yaw: face,
-      off: [at[0] + rx * reach - com[0], at[1] - com[1], at[2] + rz * reach - com[2]],
+      off: [at[0] + rx * reach - com[0], up - com[1], at[2] + rz * reach - com[2]],
       push: [rx * PUSH_OUT, PUSH_UP, rz * PUSH_OUT],
     }
   }
@@ -129,9 +142,8 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
         id = got
         dolls.adopt(PLAYER_RAGDOLL, got, { ...limbs, onSettled: undefined })
       } else if (side < 0) {
-        // Something stands against the driver's door: the other one.
-        side = 1; asked = false
-        shut()
+        // Something stands against the driver's door: the other one, which has yet to open.
+        side = 1; asked = false; opened = now()
       } else refused = true
     }, () => { if (mine === run) refuse() })
   }
@@ -152,7 +164,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     letGo()
     // (Still in the seat, nothing runs the door after this.)
     if (out) shut()
-    else if (thing) { swing(0); door = null; shutting = false }
+    else if (thing) slam()
     thing = null; target = null; asked = refused = out = false; last = rise = null; crash = null
     trail.length = 0
   }
@@ -183,17 +195,20 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (!deps.throwOut || !deps.ragdolls() || !deps.limbs() || thing || !anc.hasDoor || !sample?.alive) return false
       if (sample.speed < BAIL_LEAST_SPEED || rotateQuat(sample.rot, [0, 1, 0])[1] < CAR_ENTRY_MAX_TILT_COS) return false
       run++
-      thing = t; target = next; began = stepped = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
+      if (door && door !== t) slam()
+      door = t; shutting = false
+      thing = t; target = next; began = stepped = opened = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
       return true
     },
     step() {
       if (!thing) return 'no'
       const t = now() - began, dt = now() - stepped
       stepped = now()
-      if (refused) { if (door) swing(Math.max(0, doorAngle - dt * DOOR_PULLED)); return 'no' }
-      if (door !== thing || doorSide !== side || shutting) { if (door !== thing || doorSide !== side) swing(0); door = thing; doorSide = side; shutting = false }
-      swing(Math.max(doorAngle, DOOR_OPEN_MAX_RAD * Math.min(1, t / DOOR_SECONDS)))
-      if (!asked && t >= GO_AT) ask()
+      if (refused) { pull(-1, dt * DOOR_PULLED); pull(1, dt * DOOR_PULLED); return 'no' }
+      const open = now() - opened
+      swing(side, Math.max(doors[side], DOOR_OPEN_MAX_RAD * Math.min(1, open / DOOR_SECONDS)))
+      if (side > 0) pull(-1, dt * DOOR_PULLED)
+      if (!asked && open >= GO_AT) ask()
       if (refused || t > ANSWER_SECONDS) { refuse(); return 'no' }
       return id && deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ? 'go' : 'wait'
     },
@@ -225,8 +240,8 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     },
     frame(dt) {
       if (!shutting || !door) return
-      swing(Math.max(0, doorAngle - dt * DOOR_SHUTS))
-      if (doorAngle === 0) { door = null; shutting = false }
+      const left = pull(-1, dt * DOOR_SHUTS), right = pull(1, dt * DOOR_SHUTS)
+      if (left && right) { door = null; shutting = false }
     },
     stop,
   }
