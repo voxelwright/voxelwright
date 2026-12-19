@@ -1,5 +1,6 @@
 // Data-Oriented Pedestrian SoA table (`PedTable`) with generational entity handles
 // for Ring-1 / Ring-2 crowd agents (#1497 Unit 2).
+import type { CarThreatState } from '../../../engine/page/vehicle-pedestrian.ts'
 import {
   HANDLE_MAX_GEN,
   INVALID_PED_HANDLE,
@@ -51,6 +52,8 @@ export interface PedColdState {
   yieldCarId?: number
   yieldSide?: 1 | -1
   yieldAction?: 'step' | 'wait'
+  /** The car coming at speed that this one knows of. */
+  threat?: CarThreatState
   avoidSign?: 1 | -1
   detourSign?: number
 }
@@ -220,6 +223,7 @@ export class PedTable {
     c.yieldCarId = undefined
     c.yieldSide = undefined
     c.yieldAction = undefined
+    c.threat = undefined
     c.avoidSign = undefined
     c.detourSign = undefined
 
@@ -282,6 +286,7 @@ export class PedTable {
     c.yieldCarId = undefined
     c.yieldSide = undefined
     c.yieldAction = undefined
+    c.threat = undefined
     c.avoidSign = undefined
     c.detourSign = undefined
 
@@ -325,6 +330,7 @@ export class PedTable {
       c.yieldCarId = undefined
       c.yieldSide = undefined
       c.yieldAction = undefined
+      c.threat = undefined
       c.avoidSign = undefined
       c.detourSign = undefined
       const nextGen = (this.generation[slot] + 1) & HANDLE_MAX_GEN

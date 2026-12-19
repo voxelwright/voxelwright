@@ -70,7 +70,9 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   `f32` coordinates too. `street.ts` steps it every frame with the frame `dt`; parked and nearby cars enter as
   wall segments and static circles (player-driven cars stay in ORCA up to `ROLL_YIELD_MAX_SPEED = 42` cells/s,
   where Ring 1 walkers also run `evaluateRollingCarYield` from `vehicle-pedestrian.ts` to step aside or wait at
-  driveways before resuming; above 42 cells/s the car skips ORCA so `strikePedestrians` resolves high-speed knockdown).
+  driveways before resuming; above 42 cells/s the car skips ORCA so `strikePedestrians` resolves high-speed knockdown,
+  and Ring 1 walkers run `evaluateCarThreat` from the same file: look, flinch, escape, watch, by seconds to contact and
+  side gap. It never moves anybody out of a hit they had no time for).
   Ring 1 normal walking also runs proactive multi-angle forward obstacle probes (`isPedSpotClear`: full `+3..+17`
   height column, shoulders, slow/parked vehicle OBBs, and props), smooth preferred-velocity acceleration and body-yaw
   alignment, and strict post-RVO swept collision clamping (`isPedStepClear`) with tangential sliding and post-clamp

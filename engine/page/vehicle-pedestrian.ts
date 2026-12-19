@@ -67,6 +67,8 @@ export interface RollingCarYield {
   readonly sideGap: number
   /** Car speed along its travel axis in world cells/s (10 cells/s = 1 m/s). */
   readonly speed: number
+  /** How fast a step aside has to be to be clear in time (cells/s, 0 when waiting). */
+  readonly pace?: number
 }
 
 /** Computes a vehicle's geometric box center and `(hl, hw)` half-extents in world XZ (cells). */
@@ -286,17 +288,19 @@ export function evaluateRollingCarYield(
       dirX /= dl
       dirZ /= dl
 
+      const pace = 1.4 * Math.max(0, stepExitHalfW - across * sideInTravel) * c.speed / Math.max(4, bumperDist)
       // Stepping out of a direct path always outranks merely waiting for another car.
       const score = 1000 + urgency * 100 - Math.max(0, bumperDist)
       if (score > bestScore) {
         bestScore = score
-        best = { carId: c.id, action: 'step', side: (sideInTravel * c.travelSign) as 1 | -1, dirX, dirZ, towardCar, urgency, sideGap, speed: c.speed }
+        best = { carId: c.id, action: 'step', side: (sideInTravel * c.travelSign) as 1 | -1, dirX, dirZ, towardCar, urgency, sideGap, speed: c.speed, pace }
       }
       continue
     }
 
     const waitMaxAcross = corridorHalfW + ROLL_YIELD_WAIT_BAND + (sameCar ? 6 : 0)
-    if (absAcross < waitMaxAcross && along >= -c.hl - 4) {
+    // In its way but not in its reach yet, they walk on until it is time to step aside: no stop first.
+    if ((absAcross >= corridorHalfW || sameCar) && absAcross < waitMaxAcross && along >= -c.hl - 4) {
       const sideInTravel: 1 | -1 = across >= 0 ? 1 : -1
       const towardCorridor = -sideInTravel * (wantVx * rx + wantVz * rz)
       const shouldWait = wasStepping
@@ -316,6 +320,129 @@ export function evaluateRollingCarYield(
   }
 
   return best
+}
+
+/** Seconds before a car at speed would reach them that somebody facing it sees it coming, and that somebody with their back
+ * to it hears it. */
+export const THREAT_SEEN_S = 1.5, THREAT_HEARD_S = 0.9
+/** The quickest and the slowest to act once they know (seconds). */
+export const THREAT_REACT_S = [0.18, 0.42] as const
+/** How far past the car's side (cells) a pass is worth a look, makes them flinch, and is too near to stand there. */
+export const THREAT_LOOK = 25, THREAT_FLINCH = 12, THREAT_IN_PATH = 5
+/** How long they watch it go before they walk on (seconds). */
+export const THREAT_WATCH_S = 0.9
+/** How fast somebody gets out of the way: at first, at most (cells/s), and how quickly it builds up (cells/s²). */
+export const ESCAPE_FROM = 14, ESCAPE_MOST = 42, ESCAPE_PUSH = 110
+/** How quickly they pull up once they are clear (cells/s²). */
+export const ESCAPE_STOP = 170
+
+/** What one walker knows of a car coming at speed, kept from frame to frame. */
+export interface CarThreatState {
+  carId: number
+  /** When they noticed it, and when it was last a threat (seconds). */
+  since: number
+  last: number
+  /** When they set off out of its way (NaN: they have not), and to which side of its travel. */
+  away: number
+  side: 1 | -1
+  /** The way out they last took and how fast, to run the last step out (world XZ, cells/s). */
+  dirX: number
+  dirZ: number
+  pace: number
+}
+
+export interface CarThreat {
+  readonly carId: number
+  /** `look`: the head turns and they walk on. `flinch`: it passes close, and they stop short of it. `escape`: they are in
+   * its path and get out. `watch`: it has gone by, or they are clear of it. */
+  readonly stage: 'look' | 'flinch' | 'escape' | 'watch'
+  /** Which way out, in world XZ, and how fast (cells/s). */
+  readonly dirX: number
+  readonly dirZ: number
+  readonly pace: number
+  readonly towardCar: number
+  /** Seconds until it is level with them, and how far past its side they would be then (cells, below 0: hit). */
+  readonly seconds: number
+  readonly gap: number
+  readonly speed: number
+}
+
+/** What a walker does about a car that comes faster than they would politely let by (`evaluateRollingCarYield`): from when
+ * it would be level with them and how far from its side they would stand then. `nerve` (0..1) is how quick this person is.
+ * Nobody is kept safe by it: whoever has too little time or room is still in the way, and is hit. */
+export function evaluateCarThreat(
+  px: number, py: number, pz: number,
+  vx: number, vz: number,
+  yaw: number,
+  radius: number,
+  nerve: number,
+  cars: readonly RollingCar[],
+  now: number,
+  dt: number,
+  state: CarThreatState | undefined,
+  probeClearance?: (px: number, py: number, pz: number, rx: number, rz: number, sign: 1 | -1) => number,
+): { threat: CarThreat; state: CarThreatState } | null {
+  let car: RollingCar | null = null, soonest = Infinity, across = 0, gap = 0, along = 0
+  for (const c of cars) {
+    const known = state?.carId === c.id
+    if (c.speed <= ROLL_YIELD_MAX_SPEED && !(known && c.speed > VEHICLE_IMPACT_SPEED) || Math.abs(py - c.cy) > 28) continue
+    const dx = px - c.cx, dz = pz - c.cz, ahead = dx * c.mx + dz * c.mz - c.hl
+    if (ahead < -2 * c.hl - 2) continue
+    const seconds = Math.max(0, ahead) / c.speed
+    const sees = -Math.sin(yaw) * dx + Math.cos(yaw) * dz > -0.2 * Math.hypot(dx, dz)
+    if (seconds > (sees ? THREAT_SEEN_S : THREAT_HEARD_S) + (known ? 0.4 : 0)) continue
+    const side = -dx * c.mz + dz * c.mx
+    // Where their own walk takes them by then counts too, if it takes them nearer.
+    const then = state && !Number.isNaN(state.away) && known ? side : side + (vz * c.mx - vx * c.mz) * seconds
+    const nearest = side * then < 0 ? 0 : Math.min(Math.abs(side), Math.abs(then))
+    const past = nearest - c.hw - radius
+    if (past > THREAT_LOOK || seconds >= soonest) continue
+    car = c; soonest = seconds; across = side; gap = past; along = ahead
+  }
+  if (!car) {
+    if (!state || now - state.last > THREAT_WATCH_S) return null
+    const gone = cars.find((c) => c.id === state.carId)
+    // Only somebody who had to do something about it stands and looks after it.
+    if (!gone || Number.isNaN(state.away)) return null
+    const towardCar = Math.atan2(gone.cx - px, -(gone.cz - pz)), slows = { ...state, pace: Math.max(0, state.pace - ESCAPE_STOP * dt) }
+    return { state: slows, threat: { carId: gone.id, stage: 'watch', dirX: slows.dirX, dirZ: slows.dirZ, pace: slows.pace, towardCar, seconds: Infinity, gap: Infinity, speed: gone.speed } }
+  }
+  const next: CarThreatState = state?.carId === car.id ? { ...state, last: now } : { carId: car.id, since: now, last: now, away: NaN, side: across < 0 ? -1 : 1, dirX: 0, dirZ: 0, pace: 0 }
+  const rx = -car.mz, rz = car.mx, towardCar = Math.atan2(car.cx - px, -(car.cz - pz))
+  const base = { carId: car.id, towardCar, seconds: soonest, gap, speed: car.speed }
+  const acts = now - next.since >= THREAT_REACT_S[1] + (THREAT_REACT_S[0] - THREAT_REACT_S[1]) * nerve
+  const away = !Number.isNaN(next.away)
+  const still = { dirX: 0, dirZ: 0, pace: 0 }
+  if (!acts || gap >= THREAT_FLINCH && !away) return { state: next, threat: { ...base, ...still, stage: 'look' } }
+  // Clear of it by a step more than it took to set off, they pull up and look.
+  if (gap >= THREAT_IN_PATH + (away ? 3 : 0)) {
+    next.pace = Math.max(0, next.pace - ESCAPE_STOP * dt)
+    return { state: next, threat: { ...base, dirX: next.dirX, dirZ: next.dirZ, pace: next.pace, stage: away ? 'watch' : 'flinch' } }
+  }
+  if (!away) {
+    next.away = now
+    const need = car.hw + radius + THREAT_IN_PATH, room = (sign: 1 | -1): number => probeClearance ? probeClearance(px, py, pz, rx, rz, sign) : 24
+    const near: 1 | -1 = across < 0 ? -1 : 1, far: 1 | -1 = near < 0 ? 1 : -1
+    // The near side, unless a wall is in the way there and the other side is open.
+    next.side = room(near) < Math.min(need - Math.abs(across), 18) && room(far) >= Math.min(need + Math.abs(across), 18) ? far : near
+  }
+  // Beside it already, the only way is out from its side.
+  const side = along < 0 ? (across < 0 ? -1 : 1) : next.side
+  const on = along > 0 ? 0.2 : 0, length = Math.hypot(1, on)
+  next.dirX = (rx * side + car.mx * on) / length
+  next.dirZ = (rz * side + car.mz * on) / length
+  // Nobody is off at full speed with their back to the way out: the body comes round as they push off.
+  const faces = Math.sin(yaw) * next.dirX - Math.cos(yaw) * next.dirZ
+  next.pace = Math.min(ESCAPE_MOST, ESCAPE_FROM + ESCAPE_PUSH * (now - next.away)) * Math.max(0.2, Math.min(1, 0.6 + 0.6 * faces))
+  return { state: next, threat: { ...base, stage: 'escape', dirX: next.dirX, dirZ: next.dirZ, pace: next.pace } }
+}
+
+/** How hard that makes them flinch (0..1): from a glance, not at all. */
+export function carThreatFlinch(threat: CarThreat | null): number {
+  if (!threat) return 0
+  if (threat.stage === 'escape') return 0.85
+  // A close pass: the nearer and the sooner, the harder, and over as soon as it is by.
+  return threat.stage === 'flinch' && threat.seconds < 0.7 ? 0.3 + 0.32 * Math.max(0, Math.min(1, 1 - (threat.gap - THREAT_IN_PATH) / (THREAT_FLINCH - THREAT_IN_PATH))) : 0
 }
 
 /** Clip the path of the pedestrian's centre in the moving car's local frame against its three slabs.
