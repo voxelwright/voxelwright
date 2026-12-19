@@ -175,6 +175,34 @@ The owner had been first to spot six visible faults in 14 days.
   within an hour.
 - No branch runs more than a day or 15 commits ahead of main. Ship unfinished
   work behind a switch.
+- **Short counted wave units (owner, December 19, 2026):** Do not run long
+  multi-PR pillar threads or let agents sit idle waiting on GPU/CPU turns
+  (idling wastes wall time and blows cached-token windows). Split work into
+  three explicit unit shapes with counted caps:
+  - **Planner (30–45 min; Neon `xhigh`, Opus `high`–`xhigh`, or Fable `high`):**
+    investigates one fault or scopes one `release/rubric.json` subcheck,
+    reproduces it, and writes exact slices on the GitHub issue naming files,
+    changes, ≤2 skills, and the failing-before/passing-after CPU check.
+  - **Implementer (≤20 min target / 30 min hard stop; prioritize Neon `high`,
+    alongside Hydrogen, Sonnet, or Astra):** owns **one slice = one PR**
+    (~100–250 LOC), runs fast CPU checks only, **never waits for GPU, CI, or
+    reviews**, opens the PR with a short relay on the issue, and exits. If the
+    plan does not match the code, stop and report instead of re-planning.
+  - **Verifier (15 min cap; Neon `high` or Astra `medium`):** dispatched only
+    when `node engine/heavy.mjs status` shows a free GPU slot; runs GPU checks
+    and cold visual looks on ready PR head(s), merges green PRs (or files
+    concrete findings as new ≤20-min slices on the issue), ticks proven
+    `release/rubric.json` subchecks, and runs
+    `node scripts/release-status.mjs --snapshot`.
+  - **Counted drift tripwires:** `10` commits ahead warn / `15` hard stop;
+    implementer runtime `>20 min` (hard stop `30 min`) or idling on queue; `3`
+    consecutive failures of the same check; `3` consecutive waves with `0`
+    rubric subchecks moved. When any tripwire fires (or a lane feels offtrack),
+    spawn a fresh un-anchored **Gemini 4 Neon** advisor (`high`–`xhigh`) with
+    only raw factual pointers and the simple prompt `"do you agree with the
+    direction and implementation?"`. Rotate the coordinator after a wave lands
+    or 6 hours. Keep `engine/heavy.mjs` at **2 CPU slots** while `knz-omarchy`
+    has 31 GiB RAM.
 
 ## Agents and models
 

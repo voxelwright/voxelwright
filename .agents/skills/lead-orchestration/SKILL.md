@@ -75,6 +75,25 @@ and when to break them, is in `agentic-development`.
   delegate, stacked on the pushed branch, never queued into a running turn. On
   Nov 21 a lane ran as one turn for over six hours, kept alive by polling loops,
   so the lead's queued messages reached it 53 and 150 minutes late.
+- **Planner / ≤20-min Implementer / 15-min Verifier wave split (owner, December 19, 2026):**
+  Never brief 4–5 deliverables into one pillar-scoped thread. Instead:
+  - **Planner (30–45 min, Neon `xhigh` / Opus `high`–`xhigh` / Fable `high`):**
+    1 fault or 1 rubric subcheck per thread; writes concrete slices on the issue
+    (exact files, exact change, ≤2 skills, failing-before/passing-after CPU check).
+  - **Implementer (≤20 min target / 30 min hard stop, prioritize Neon `high` alongside Hydrogen / Sonnet / Astra):**
+    1 slice = 1 PR (~100–250 LOC), fast CPU checks only, zero GPU/CI/review
+    waiting, opens PR + 5-line relay on the issue and exits.
+  - **Verifier (15 min cap, Neon `high` / Astra `medium`):**
+    launch only when `node engine/heavy.mjs status` shows a free GPU slot;
+    batches GPU checks & cold visual review on ready PR head(s), merges or files
+    fix slices, updates proven `release/rubric.json` subchecks, and runs
+    `node scripts/release-status.mjs --snapshot`.
+  - **Counted tripwires (from git & thread metadata):** `10` commits warn / `15`
+    stop; implementer `>20 min` (hard stop `30 min`) or idling on queue; `3`
+    same-check failures; `3` waves with `0` rubric subchecks moved → fresh
+    un-anchored Neon `high`–`xhigh` advisor with `"do you agree with the
+    direction and implementation?"`. Rotate coordinator after a wave lands or
+    6 hours. Keep `knz-omarchy` at 2 CPU slots while on 31 GiB RAM.
 - Check file ownership at dispatch, against the lanes already running. On
   Nov 21 three lanes all edited `boards.ts`, `boards.json` and `sf-boards.mjs`.
   That cost four conflicted rebases and four failed budget runs.
