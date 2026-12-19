@@ -42,7 +42,7 @@ const NIGHT_PAINT = 0.15
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
 /** Chromium's reflectance head-on (linear; Real-Time Rendering's table of metals): a badge brighter than that, or one
  * with much diffuse colour under its shine, reads as white chalk under the night's ambient light. */
-const CHROMIUM = 0.556, CHALK_DIFFUSE = 0.05
+const CHROMIUM = 0.561, CHALK_DIFFUSE = 0.05   // 0.556 and a byte of the colour map's rounding; the diffuse bound is provisional, until a night look
 
 const BADGE_CHECKS = `
 import sys, json
@@ -54,8 +54,13 @@ def check(ok, what): rows.append([bool(ok), what])
 colour, mat, coat, share = B.maps(np.ones((256, 256)), np.ones((256, 256, 3)))
 for name, (x, y) in (('face', (B.ICON_PX // 2, B.ICON_PX // 2)), ('edge', ((B.CHROME_PATCH[0] + B.CHROME_PATCH[2]) // 2, (B.CHROME_PATCH[1] + B.CHROME_PATCH[3]) // 2))):
     base = float(B.lin(colour[y, x] / 255.0).max()); metallic = float(mat[y, x, 2]) / 255
-    check(base <= float(sys.argv[2]) + 0.005 and base * (1 - metallic) <= float(sys.argv[3]),
+    check(base <= float(sys.argv[2]) and base * (1 - metallic) <= float(sys.argv[3]),
           f'a white emblem\\'s {name} is dark chrome: base {base:.3f} (at most {sys.argv[2]}), diffuse {base * (1 - metallic):.3f} (at most {sys.argv[3]})')
+# A gold emblem keeps its hue under the cap.
+gold = np.array([0.9, 0.6, 0.25])
+colour = B.maps(np.ones((256, 256)), np.ones((256, 256, 3)) * gold)[0]
+got = B.lin(colour[B.ICON_PX // 2, B.ICON_PX // 2] / 255.0)
+check(np.abs(got / got.max() - gold / gold.max()).max() < 0.02, f'a gold emblem stays gold: {np.round(got, 2).tolist()} from {gold.tolist()}')
 # Placement: a car's own anchors, under an explicit --place.
 o = B.placement('toro_furia_60', {})
 check(o.get('rear') is False and o.get('front', {}).get('height_mm', 0) >= 470, f'toro_furia_60: a nose crest at least 470 mm up and no rear shield: {o}')

@@ -382,7 +382,9 @@ def maps(alpha, colour):
     col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
     # Bright metal ink is lifted to stay visible against a dark garage, up to
     # chromium, without lifting the black enamel of the icon itself.
-    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.5, .04, CHROME_F0[1]), li)
+    ink = np.maximum(li * 1.5, .04)
+    ink *= np.minimum(1.0, CHROME_F0[1] / ink.max(-1, keepdims=True))   # all channels together: a per-channel clip turns gold grey
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], ink, li)
     mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], SATIN, ENAMEL)
     x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
     x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH
