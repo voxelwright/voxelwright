@@ -163,8 +163,8 @@ function runCpuChecks() {
     const clusterLightsSrc = readFileSync(fileURLToPath(new URL('../page/march-shade/lights.ts', import.meta.url)), 'utf8')
     const restirSrc = readFileSync(fileURLToPath(new URL('../page/restir-wgsl.ts', import.meta.url)), 'utf8')
     check(
-      /ll_wetLightSpecScale\(l\.shape\.y\)/.test(evalWgsl) && /wetLightSpecScale\(l\.extra\.w\)/.test(clusterLightsSrc) && /wetLightSpecScale\(light\.extra\.w\)/.test(restirSrc) && evalWetScale(0.0) >= 1.40 && evalWetScale(1.0) <= 0.50,
-      `wetLightSpecScale shared across uniform/clustered/ReSTIR (tail=${evalWetScale(0.0).toFixed(2)} >= 1.40, head=${evalWetScale(1.0).toFixed(2)} <= 0.50)`,
+      /ll_wetLightSpecScale\(l\.shape\.y\)/.test(evalWgsl) && /wetLightSpecScale\(l\.extra\.w\)/.test(clusterLightsSrc) && /wetLightSpecScale\(light\.extra\.w\)/.test(restirSrc) && evalWetScale(0.0) >= 1.75 && evalWetScale(1.0) <= 0.62,
+      `wetLightSpecScale shared across uniform/clustered/ReSTIR (tail=${evalWetScale(0.0).toFixed(2)} >= 1.75, head=${evalWetScale(1.0).toFixed(2)} <= 0.62)`,
     )
     check(
       /\/\s*max\(sPeak,\s*1e-4\)/.test(compBody) && Number.isFinite(evalComp({ r: 0, g: 0, b: 0 }, { r: 0, g: 0, b: 0 }).r),
@@ -204,7 +204,7 @@ function runCpuChecks() {
         const L = norm3(toL)
         const H = norm3({ x: L.x - rd.x, y: L.y - rd.y, z: L.z - rd.z })
         const w = evalSheen(bk, sd, L, Math.max(H.y, 0), 0.9) * wScale * att
-        sr += 5.78 * w; sg += 5.37 * w; sb += 4.74 * w
+        sr += 6.38 * w; sg += 5.93 * w; sb += 5.23 * w
       }
       return evalComp({ r: 0, g: 0, b: 0 }, { r: sr, g: sg, b: sb })
     }
@@ -212,18 +212,19 @@ function runCpuChecks() {
     const midValley = sample16(0.0)
     const valleyRatio = midValley.r / Math.max(peakL.r, 1e-6)
     check(
-      peakL.r > 0.45 && peakL.r <= 1.35 && valleyRatio <= 0.22,
-      `16m soaked twin headlights stay separated & unclipped (peakR=${peakL.r.toFixed(2)} in (0.45, 1.35], midR=${midValley.r.toFixed(2)}, valley/peak=${valleyRatio.toFixed(2)} <= 0.22)`,
+      peakL.r > 0.60 && peakL.r <= 1.55 && valleyRatio <= 0.22,
+      `16m soaked twin headlights stay separated & unclipped (peakR=${peakL.r.toFixed(2)} in (0.60, 1.55], midR=${midValley.r.toFixed(2)}, valley/peak=${valleyRatio.toFixed(2)} <= 0.22)`,
     )
 
-    // Chromaticity-preserving specular compression: crimson keeps R > 2.5 & exact R/G=20 while white specular caps cleanly.
+    // Chromaticity-preserving specular compression: crimson keeps R > 2.5 & exact R/G=20, dry low-sat knee >= 1.50 avoids front-gain loss, white specular stays bounded.
     const compDiff = evalComp({ r: 8, g: 4, b: 2 }, { r: 0, g: 0, b: 0 })
     const compCrimson = evalComp({ r: 0, g: 0, b: 0 }, { r: 4.0, g: 0.2, b: 0.2 })
     const compWhite = evalComp({ r: 0, g: 0, b: 0 }, { r: 6.0, g: 5.58, b: 4.92 })
+    const compDryHead = evalComp({ r: 0, g: 0, b: 0 }, { r: 1.50, g: 1.40, b: 1.25 })
     const crimsonRatio = compCrimson.r / Math.max(compCrimson.g, 1e-6)
     check(
-      compDiff.r > 0.85 && compDiff.r < 1.20 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compWhite.r <= 2.15,
-      `compressLocalLightHdr preserves crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) & caps white headlight bar (R=${compWhite.r.toFixed(2)} <= 2.15)`,
+      compDiff.r > 0.85 && compDiff.r < 1.20 && compCrimson.r > 2.5 && Math.abs(crimsonRatio - 20.0) < 1e-3 && compDryHead.r >= 1.49 && compWhite.r <= 3.05,
+      `compressLocalLightHdr preserves dry low-sat (1.50 -> ${compDryHead.r.toFixed(2)}) & crimson (R=${compCrimson.r.toFixed(2)}>2.5, R/G=${crimsonRatio.toFixed(2)}) while capping white glare (R=${compWhite.r.toFixed(2)} <= 3.05)`,
     )
   }
 
