@@ -165,6 +165,8 @@ export interface LivingShared {
   crashed: { id: number; other: number; frame: number; hit: number } | null
   /** Its body rubbing along something (#2017). */
   scrape: Scrape
+  /** How long the core has said nothing of the driven car's wheels (the world's seconds). While it sleeps there is nothing to say, and it is -Infinity. */
+  unheard: number
   gear: number
   rpm: number
   shiftCool: number

@@ -82,7 +82,7 @@ export function living(o: LivingOptions): Living {
     awaitingDrivePose: false, prevAt: null, velSm: [0, 0, 0], prevFwd: 0,
     prevAtScratch: [0, 0, 0], AXES_3: ["go", "turn", "rise"] as const, GEAR_RATIOS: [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const,
     brokeSetScratch: new Set<number>(), selfSkinClipsScratch: new Map(), preTickSkinsScratch: new Map(),
-    air: { up: false, fall: 0 }, tyres: createTyres(), crashed: null, scrape: createScrape(),
+    air: { up: false, fall: 0 }, tyres: createTyres(), crashed: null, scrape: createScrape(), unheard: 0,
     gear: 1, rpm: 0.16, shiftCool: 0, shiftCut: 0, loadSmooth: 0.1, popCool: 0, handbrakeCool: 0,
     wasThrottle: 0, wasDrifting: false, wasHandbraking: false, hornOn: false, sirenAudioOn: false,
     smokeAcc: 0, wasBoosting: false, wasLaunching: false,

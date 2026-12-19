@@ -14,10 +14,13 @@ import {
   curveSteer, driftRise, powertrainOf, schemeCodeOf, shouldEmitPatrolFlashers, stepPoliceHornSiren, turned,
   type Living, type Thing,
 } from "../../../engine/page/living/types.ts"
-import { feelTyres } from "../../../engine/page/living/tyres.ts"
-import { feelScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
+import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
+import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
+
+/** The core tells of the driven car in every step it takes. After this long without a word (the world's seconds) what it said last is over. */
+const UNHEARD = 0.3
 
 /** The box round everything drawn of a thing, in its own cells: `[x0, y0, z0, x1, y1, z1]`. */
 const visualBoxOf = (thing: Thing): [number, number, number, number, number, number] => {
@@ -317,6 +320,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const grounded = onWheels >= 2
         // What the tyres do is the core's to say (#2017). Until it has told of this car, and with the tuner's `tyreCues`
         // at 0, it is guessed from the car's motion and the keys, as it was.
+        ls.unheard += worldDt
+        if (ls.unheard > UNHEARD) { resetTyres(ls.tyres); hearScrape(ls.scrape, undefined, ls.riding.id) }
         if (ls.tyres.heard) feelTyres(ls.tyres, ls.riding.motor.feet, dt)
         const tyres = ls.tyres.heard && ls.tune.tyreCues > 0 && !ls.awaitingDrivePose ? ls.tyres : null
         boostFuel = ls.riding.state ? ls.riding.state.boost : 1

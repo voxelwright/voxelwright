@@ -2952,9 +2952,103 @@ fn a_scrape_is_the_drivers_and_is_told_whole() {
     assert!((most[1] - most[0] - most[2]).abs() < 0.02 * most[1], "the middle one tells of both: {most:.1?}");
 }
 
-/// A car told what it rubs on is told the stuff of the place, not what most of the other is made of (#2017).
+/// A kart is so low that a wall touches it no higher than a kerb touches others. Along the wall it scrapes, and along the
+/// kerb it does not (#2017).
+#[test]
+fn a_low_car_scrapes_along_a_wall_and_not_along_a_kerb() {
+    let beside = |high: i32| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        // A floor pan one cell high as wide as its wheels, and a narrow seat on it no higher than that again.
+        let size = [20, 2, 14];
+        let mut cells = vec![0; size[0] * size[1] * size[2]];
+        for y in 0..size[1] {
+            for z in if y < 1 { 0..size[2] } else { 5..9 } {
+                for x in if y < 1 { 0..size[0] } else { 6..14 } {
+                    cells[x + size[0] * (z + size[2] * y)] = kind(STEEL, OWN);
+                }
+            }
+        }
+        let id = bodies.spawn(cells, size, [low[0], 2401, low[2]], false);
+        let mut numbers = vec![0.0, 1.2, 80.0, 400.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.0, 400.0];
+        for (x, z, front) in [(3.0, 1.0, 0.0), (3.0, 13.0, 0.0), (17.0, 1.0, 1.0), (17.0, 13.0, 1.0)] {
+            numbers.extend([x, 1.5, z, 3.0, front, 1.0 - front]);
+        }
+        assert!(bodies.motor(id, &numbers));
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let side = low[2] + size[2] as i32 + 1;
+        let runs = (2400..2400 + high).flat_map(|y| (side..side + 20).map(move |z| Run { x0: 0, x1: 3000, y, z, kind: kind(STEEL, OWN) })).collect();
+        bodies.ground.push(Edit::Runs(runs), false, None);
+        let mut told = 0;
+        for _ in 0..60 {
+            bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+            let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+            b.rouse();
+            b.vel = [50.0, b.vel[1], 14.0];
+            told += rubbed(&mut bodies, id, 1, Some([0.0; 3])).len();
+        }
+        told
+    };
+    let (wall, kerb) = (beside(30), beside(2));
+    eprintln!("told in {wall} of 60 frames along a wall, {kerb} along a kerb");
+    assert!(wall > 40 && kerb == 0, "told in {wall} of 60 frames along a wall, and in {kerb} along a kerb");
+}
+
+/// Left and asleep, a car is nobody's, however long ago that was: no step counts it while all the world sleeps (#2017).
+#[test]
+fn a_car_left_to_sleep_tells_no_scrape_when_it_is_knocked() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies);
+    let id = fleet(&mut bodies, "prius", low);
+    let runs = (2400..2430).flat_map(|y| (low[2] + 22..low[2] + 30).map(move |z| Run { x0: 0, x1: 3000, y, z, kind: kind(STEEL, OWN) })).collect();
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    run(&mut bodies, 4.0, id, [0.0; 3]);
+    let b = the(&bodies, id);
+    assert!(b.asleep, "it sleeps: {:?} {:?} quiet {} at {:?}", b.vel, b.spin, b.live.as_ref().unwrap().quiet, spot(&bodies, id));
+    bodies.drive(id, 0.0, 0.0, 0.0, false, false);
+    assert!(the(&bodies, id).asleep, "and the last word of who drove it does not wake it");
+    let knock = |bodies: &mut Bodies| assert!(bodies.kick(id, [140.0, 0.0, 30.0]));
+    knock(&mut bodies);
+    let left = rubbed(&mut bodies, id, 40, None);
+    assert!(left.is_empty(), "knocked along a wall with nobody in it: {left:.0?}");
+    knock(&mut bodies);
+    assert!(!rubbed(&mut bodies, id, 40, Some([0.0; 3])).is_empty(), "(with someone in it, it scrapes)");
+    // Whoever gets in and goes is heard from the first step.
+    run(&mut bodies, 12.0, id, [0.0; 3]);
+    assert!(the(&bodies, id).asleep);
+    bodies.drive(id, 1.0, 0.0, 0.0, false, false);
+    assert!(!the(&bodies, id).asleep && the(&bodies, id).live.as_ref().unwrap().heard == 0.0, "told to go, it wakes and goes");
+}
+
+/// The stuff of a house's wall that nobody has edited: the town's houses are known by the sector (#2017).
+#[test]
+fn a_wall_is_of_the_stuff_it_is_of() {
+    let mut whole = Bodies::new();
+    let mut panes = 0;
+    for (x, y, z) in (160..224).step_by(2).flat_map(|x| (90..104).step_by(2).flat_map(move |y| (4930..4975).map(move |z| (x, y, z)))) {
+        let k = whole.ground.kind(x, y, z);
+        if k != 0 && y > city::ground(x, z) {
+            panes += usize::from(material(k) == crate::kinds::GLASS);
+            assert_eq!(super::surface::wall_kind_at(&mut whole.ground, [x, y, z]), k, "at {x} {y} {z}");
+            if panes % 50 == 1 {
+                // (Asked cold, with nothing made before.)
+                assert_eq!(super::surface::wall_kind_at(&mut Bodies::new().ground, [x, y, z]), k, "at {x} {y} {z}, cold");
+            }
+        }
+    }
+    assert!(panes > 50, "there is glass there: {panes} cells");
+}
+
+/// A car told what it rubs on is told the stuff of the place, not what most of the other is made of (#2017). `in_` is how
+/// many cells its side lies in from its hull.
 #[test]
 fn a_scrape_names_the_stuff_it_meets() {
+    for in_ in [0, 2] {
+        names_the_stuff(in_);
+    }
+}
+
+fn names_the_stuff(in_: usize) {
     let mut bodies = Bodies::new();
     let low = level(&mut bodies);
     let ids = [0, 1].map(|i| fleet(&mut bodies, "prius", [low[0], low[1], low[2] + i * 19]));
@@ -2965,8 +3059,11 @@ fn a_scrape_names_the_stuff_it_meets() {
         for y in 0..b.size[1] {
             for x in 0..b.size[0] {
                 let row: Vec<usize> = (0..b.size[2]).map(|z| b.at(x, y, z)).filter(|&i| b.cells[i] != 0).collect();
-                let Some(&i) = (if face == 0 { row.first() } else { row.last() }) else { continue };
-                b.cells[i] = kind(WOOD, OWN);
+                if row.len() <= in_ { continue }
+                for d in 0..=in_ {
+                    let i = if face == 0 { row[d] } else { row[row.len() - 1 - d] };
+                    b.cells[i] = if d < in_ { 0 } else { kind(WOOD, OWN) };
+                }
             }
         }
         assert_ne!(material(b.stuff as Kind), WOOD, "most of it is something else");
@@ -2985,7 +3082,7 @@ fn a_scrape_names_the_stuff_it_meets() {
             kinds[usize::from(r[0] != ids[0])] = Some(material(r[6] as Kind));
         }
     }
-    assert_eq!(kinds, [Some(WOOD); 2], "each tells what is at the touch");
+    assert_eq!(kinds, [Some(WOOD); 2], "each tells what is at the touch, {in_} cells in");
 }
 
 /// A blow is felt for half a second, less and less. From the same thing the same way only a much harder one is new, and

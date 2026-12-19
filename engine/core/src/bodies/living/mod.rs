@@ -648,6 +648,8 @@ impl Blow {
 const RUBS_FROM: f32 = 14.0;
 /// A kerb that a car drives over or along pushes at its hull no higher than this over the lowest of it (cells).
 const KERB_REACH: f32 = 1.5;
+/// And what is there so many cells over the place it touches is a wall all the same.
+const KERB_HIGH: i32 = 2;
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -683,11 +685,16 @@ impl Body {
         self.stuff as Kind
     }
 
-    /// What it is made of where something that it pushes along `n` touches it at `at`: there, or a little way in.
+    /// What it is made of where something that it pushes along `n` touches it at `at`: there, or a way in. (A hull is
+    /// as wide as the car is anywhere, and its doors may be some cells in from it. A touch on an edge lies on the box
+    /// round the body or a hair past it.)
     fn stuff_met(&self, at: V, n: V) -> Kind {
-        [0.0, 0.3, 0.6, 1.0]
+        [0.0, 0.3, 0.6, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
             .into_iter()
-            .map(|deep| self.cell_at(sub(at, scale(n, deep))).0)
+            .map(|deep| {
+                let (c, _) = self.cell_at(sub(at, scale(n, deep)));
+                [0, 1, 2].map(|a| c[a].clamp(0, self.size[a] as i32 - 1))
+            })
             .find(|&c| self.solid(c))
             .map_or(self.stuff as Kind, |c| self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)])
     }
@@ -1281,6 +1288,8 @@ impl Bodies {
         live.hop |= jump;
         if !live.idle() {
             b.rouse();
+            // (What wakes it is told it, `rouse`.)
+            b.live.as_mut().unwrap().heard = 0.0;
         }
         true
     }
@@ -1888,7 +1897,13 @@ impl Bodies {
                 }
             }
             let (rub, slid, k) = most;
-            if !high {
+            if rub <= 0.0 {
+                continue;
+            }
+            let (ra, n) = (self.touches[k].ra, self.touches[k].n);
+            let at = add(self.list[a].pos, ra);
+            // A low car meets a wall no higher than others meet a kerb: what stands on past it is a wall.
+            if !high && !self.met(at, n).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
                 continue;
             }
             // Between two walls, or in a row of cars, it rubs on all of them in the one step.
@@ -1896,14 +1911,14 @@ impl Bodies {
             let before = self.list[me].live.as_ref().and_then(|l| l.vehicle()).map(|v| v.rubbing).filter(|r| r.step == step);
             let mut now = before.unwrap_or(Rubbing { step, ..Rubbing::default() });
             if rub > now.most {
-                let (ra, n) = (self.touches[k].ra, self.touches[k].n);
-                let at = add(self.list[a].pos, ra);
+                // (The place may lie as deep in either as the two overlap: its outside is looked at first.)
+                let over = scale(n, self.touches[k].depth.max(0.0));
                 let kind = if other == NONE {
-                    self.met(at, n).map_or(0, |c| surface::surface_kind_at(&mut self.ground, c))
+                    self.met(at, n).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
                 } else if other == a {
-                    self.list[a].kind_at(ra)
+                    self.list[a].stuff_met(sub(at, over), scale(n, -1.0))
                 } else {
-                    self.list[b].stuff_met(at, n)
+                    self.list[b].stuff_met(add(at, over), n)
                 };
                 now.most = rub;
                 now.of = Rub { at, slid, kind, ..now.of };

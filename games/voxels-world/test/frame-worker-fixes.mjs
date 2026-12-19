@@ -1089,14 +1089,23 @@ await check('#1475: delayed steps keep the submitting driver and never undo a ne
     const afterOldReply = piece.pos[0]
     bridge.fallOn(0.05)
     reply(101)
-    console.log(JSON.stringify({ contacts, live, felt, impactPoses, afterOldReply, fresh: piece.pos[0], hasFrom: bridge.went.get(piece).hasFrom }))
+    const hasFrom = bridge.went.get(piece).hasFrom
+    // Nobody drives as the step begins. Then someone gets in and is put elsewhere before its answer.
+    alive.riding = null
+    bridge.fallOn(0.05)
+    alive.riding = car
+    bridge.mover.postMessage({ place: { id: car.id, at: piece.pos, rot: piece.rot } })
+    reply(40)
+    const gotIn = [live.at(-1), felt.at(-1)]
+    console.log(JSON.stringify({ contacts, live, felt, impactPoses, afterOldReply, fresh: piece.pos[0], hasFrom, gotIn }))
     process.exit(0)
   `)
   assert.deepEqual(result.contacts, [[7, 20, true], [7, 30, true]], 'dismount and placement each keep cuts without awarding old hits')
-  assert.deepEqual(result.live, [[7], [7], [], [7]])
+  assert.deepEqual(result.live, [[7], [7], [], [7], []])
+  assert.deepEqual(result.gotIn, [[], [[8], [8]]], 'nor what a car did before it was placed, to whoever got in before the answer')
   const both = [[8, 7], [7, 8]]
-  assert.deepEqual(result.felt, [both, both, [[8], [8]], both], 'nor are its tyres or its scrape of before the placement told after it')
-  assert.deepEqual(result.impactPoses, [20, 25, 30, 101], 'damage sees the pose at impact before drawing discards it')
+  assert.deepEqual(result.felt, [both, both, [[8], [8]], both, [[8], [8]]], 'nor are its tyres or its scrape of before the placement told after it')
+  assert.deepEqual(result.impactPoses, [20, 25, 30, 101, 40], 'damage sees the pose at impact before drawing discards it')
   assert.equal(result.afterOldReply, 100)
   assert.equal(result.fresh, 101)
   assert.equal(result.hasFrom, false, 'no motion from the previous street to the new start')

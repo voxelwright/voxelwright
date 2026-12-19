@@ -300,6 +300,23 @@ console.log('A crash is answered once, as hard as what it took of the car:')
     const slowly = (await along({ during: ({ i, pace }) => pace(i < 8 ? 1 : 0.25), script: [[8, ['KeyW', 'KeyD']], [400, ['KeyW']]] })).rows, told4 = slowly.map((f, i) => [i, f.scrapes.length]).filter(([, n]) => n).map(([i]) => i)
     for (const f of slowly.slice(told4[0] + 12, told4.at(-1))) if (!((f.rumble?.scrape ?? 0) > 0.1)) drop++
     check(told4.length > 45 && drop === 0 && flown(slowly) > 10, `in slow motion it goes on between steps too (${drop} of ${told4.at(-1) - told4[0] - 12} frames without it, ${flown(slowly)} sparks)`)
+    // What the core said last is over once it says no more: the world goes quiet, or a pilot has the wheel. Time that stands still ends nothing.
+    const rubbing = (more) => along({ script: [[8, ['KeyW', 'KeyD']], [60, ['KeyW']]], ...more }), scrape = (f) => f.rumble?.scrape ?? 0
+    for (const shared of [false, true]) {
+      const lost = await rubbing({ shared }), had = scrape(lost.rows.at(-1)), after = Array.from({ length: 60 }, () => lost.frame(0))
+      check(had > 0.1 && scrape(after[8]) > 0.1 && after.slice(36).every((f) => scrape(f) < 0.03 && !f.sparks.length && slip(f) < 0.03), `with no answer ${shared ? 'of a shared world ' : ''}for half a second, neither scrape nor tyres go on (${scrape(after.at(-1)).toFixed(2)}, was ${had.toFixed(2)})`)
+    }
+    const flown_ = await rubbing(), line = new Float32Array([1000, 4000, 9000, 4000]), core = flown_.lab.core, room = core.edits_room(line.length)
+    new Float32Array(core.memory.buffer, room, line.length).set(line)
+    core.living_pilot(flown_.id, line.length, 0, 200)
+    const piloted = Array.from({ length: 60 }, () => flown_.frame())
+    check(scrape(flown_.rows.at(-1)) > 0.1 && piloted.slice(36).every((f) => scrape(f) < 0.03 && !f.sparks.length), `nor once a pilot has the wheel (${scrape(piloted.at(-1)).toFixed(2)})`)
+    let pace
+    const still = await rubbing({ during: (d) => { pace = d.pace } })
+    pace(0)
+    for (let i = 0; i < 60; i++) still.frame()
+    pace(1)
+    check(scrape(still.frame()) > 0.1, 'and paused in the middle of one for a second, it goes on after')
     const off = await crash('rubbing along a wall', 1, undefined, { script: [[8, ['KeyW', 'KeyD']], [60, ['KeyW']]] }), was = off.rows.at(-1).rumble?.scrape ?? 0
     off.alive.tune.crashFeel = 0
     const next = off.frame(0)
