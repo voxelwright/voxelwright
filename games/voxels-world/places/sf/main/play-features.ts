@@ -1053,8 +1053,8 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
   const startIntro = async () => {
     await ensurePlayFeatures()
     if (!garagesFeat || !phoneOs) return
-    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }, { pageDirector }] = await Promise.all([
-      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'), import('../intro/director-page.ts'),
+    const [{ introFeature }, { HANDOVER_M, START_M }, { OPENING_M, TORO }, { openingHud }, { mackStory }, { pageDirector }, { introCover }] = await Promise.all([
+      import('../features/intro.ts'), import('../intro/chase.ts'), import('../intro/act-zero.ts'), import('../intro/run-ui.ts'), import('../intro/mack.ts'), import('../intro/director-page.ts'), import('../intro/cut.ts'),
     ])
     const act = !highwayTest(query)
     if (act) {
@@ -1136,6 +1136,7 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
         inCar: (car) => alive.riding === car,
         delivered: () => garagesFeat?.delivery === 'done',
         cancelDelivery: () => garagesFeat?.cancelDelivery(),
+        cover: introCover(() => controls.push({ name: 'intro-cut', solid: true, still: true, neutralMovement: true })),
       } : undefined,
       road: nameRoad,
       ...(query.get('police') ? { police: query.get('police')! } : {}),

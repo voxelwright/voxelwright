@@ -4,7 +4,7 @@
 //   node test/intro-chase.mjs
 import { CHASE_ROUTE } from '../places/sf/intro/chase-route.ts'
 import { BEATS, GATES } from '../places/sf/intro/pressure.ts'
-import { BayRun, PINNED_S, STALLED_S } from '../places/sf/intro/act-zero.ts'
+import { BAY, BayRun, PINNED_S, STALLED_S } from '../places/sf/intro/act-zero.ts'
 import { drivingPrompt } from '../places/sf/intro/run-ui.ts'
 import { waitForModel } from '../places/sf/intro/opening.ts'
 import { setHuskStreet } from '../../../engine/page/husk-car.ts'
@@ -15,6 +15,7 @@ import { DECK_SLACK, deckJudge } from '../../../engine/test/intro-deck.mjs'
 import { BLOCK_STAGE_M, CITY_COP_MS, HANDOVER_M, LANE, LOST_M, M, PACK, PURSUIT_SPEED, RETRY_M, ROADBLOCK_M, Route, START_M, boxesBox, cityPace, k3Lane, laneOffset, lostFor, packLane, roadblockBoxes, PACK_TOP } from '../places/sf/intro/chase.ts'
 
 let passed = 0, r39 = {}
+const covers = []
 const failures = []
 const check = (ok, what) => { if (ok) { passed++; console.log(`  ok  ${what}`) } else { failures.push(what); console.log(`  FAIL ${what}`) } }
 
@@ -337,6 +338,21 @@ for (const lanes of [3, 4, 5]) {
     check(k?.note === 'hide' && Math.abs(at.m - began.m) < 15, `hiding unseen starts again where it began (${began?.m.toFixed(0)} m, back at ${at?.m.toFixed(0)} m)`)
     check(apart > 8, `its two cruisers stand apart (${apart.toFixed(0)} m)`)
   }
+}
+
+// The quiet drive after the escape is cut to the last block before Mack's (#2063): 9 to 10 minutes of lights and traffic without it.
+for (const [name, opening] of [['covered', { cover: async (on) => { covers.push(on) } }], ['no cover', {}]]) {
+  covers.length = 0
+  const r = await playIntro({ driver: attentive(), hidden: (c) => c.s > 46_500, opening, most: 260, until: (s) => s.events.some((e) => e.kind === 'cut') })
+  const clear = r.events.find((e) => e.kind === 'clear'), cut = r.events.find((e) => e.kind === 'cut'), last = r.sent.at(-1), off = last ? Math.hypot(last.x - BAY[0], last.z - BAY[1]) : Infinity
+  check(clear && cut && cut.t - clear.t <= 45 && off < 150 && (name === 'no cover' || covers.join() === 'true,false'), `${name}: the drive is cut ${cut && clear ? (cut.t - clear.t).toFixed(1) + ' s after the all-clear' : 'never'}, ${off.toFixed(0)} m from Mack's door (cover ${covers})`)
+}
+
+{
+  covers.length = 0
+  let out = 0
+  const r = await playIntro({ driver: attentive(), hidden: (c) => c.s > 46_500, opening: { cover: async (on) => { covers.push(on) } }, reach: () => Promise.reject(new Error('planted')), most: 260, until: (s) => covers.length > 1 && ++out > 30 })
+  check(covers.join() === 'true,false' && r.sent.every((p) => Math.hypot(p.x - BAY[0], p.z - BAY[1]) > 600) && r.state !== 'failed', `a street at Mack's that does not load gives the picture back and leaves the car where it is (cover ${covers})`)
 }
 
 // Beaten to the exit by the slow cruiser, a driver used to be left behind its bumper all the way down, with nothing said.

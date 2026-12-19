@@ -86,8 +86,8 @@ page.on('crash', () => { errors.push('the page crashed'); console.error('Error: 
 page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message.slice(0, 220)) })
 const wait = (check, timeout = 120_000, arg = null) => page.waitForFunction(check, arg, { timeout })
 const shot = async (name) => { if (has('shots')) await realmShot(page, join(out, name + '.png')) }
-/** What the drive from the alley to Mack's should take at most (s), lights and traffic and all. */
-const DRIVE_S = 420
+/** What the way from the all-clear to Mack's should take at most (s), the cut and all: less than the chase before it (142 s, #2063). */
+const DRIVE_S = 140
 /** Started in the bay at the reveal: none of the chase, nor the drive there, is played. */
 const bay = has('bay')
 const replay = has('replay') ? { name: 'Sol Ray', avatar: FACES[3], starter: 'hoshi_wrt' } : null
