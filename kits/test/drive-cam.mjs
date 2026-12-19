@@ -1266,9 +1266,14 @@ for (const fps of [20, 30, 60]) {
   }
   // Under something low the eye is close behind the car already: thrown ahead, it does not come into the car (2.25 m to its tail, 0.65 m to its roof).
   for (const by of [[0, 0, 200], [0, 0, 100], [0, 60, 200]]) {
-    const r = crashed(by, { kmh: 0, seconds: 1, stands: (_x, y) => y >= 16 && y < 21 })
-    const into = r.a.filter((f, i) => { const p = f.at.map((v, k) => v * 10 - [1000, 7.5, 1000][k]), q = r.b[i].at.map((v, k) => v * 10 - [1000, 7.5, 1000][k]), inside = (o) => Math.abs(o[0]) < 9.5 && Math.abs(o[1]) < 6.5 && Math.abs(o[2]) < 22.5; return inside(p) && !inside(q) })
-    check(into.length === 0, `under a low roof, pushed ${by}: the eye stays out of the car (${into.length} frames in it)`)
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 }, cam = createDriveCam({ pose, ground: () => 0, stands: (_x, y) => y >= 16 && y < 21, lens() {} })
+    cam.sync(0, 0, true)
+    for (let i = 0; i < 90; i++) cam.frame(baseCtx())
+    const inside = () => Math.abs(pose.x * 10 - 1000) < 9.5 && Math.abs(pose.y * 10 - 7.5) < 6.5 && Math.abs(pose.z * 10 - 1000) < 22.5, was = inside()
+    let into = 0
+    cam.jolt(by)
+    for (let i = 0; i < 60; i++) { cam.frame(baseCtx()); into += inside() ? 1 : 0 }
+    check(!was && into === 0, `under a low roof, pushed ${by}: the eye stays out of the car (${into} frames in it)`)
   }
   {
     // What comes in one frame is one push, whichever is told first.
