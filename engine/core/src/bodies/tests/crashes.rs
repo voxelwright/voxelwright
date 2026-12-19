@@ -877,8 +877,9 @@ struct RunDown {
     high: f32,
     /// The quickest it went (cells a second).
     fastest: f32,
-    /// The longest three or more bones were in the car once it had had 0.7 s to put them out (seconds).
-    through: f32,
+    /// The furthest behind the car's nose three or more bones were in it, as a share of its length: driven through, they
+    /// come out at its tail.
+    deep: f32,
     /// The most the hips' upward speed grew in a thirtieth of a second once the blow was over (cells a second), and when.
     kicked: f32,
     when: f32,
@@ -935,12 +936,12 @@ fn run_down_by(name: &str, speed: f32, ahead: f32, aside: f32, driven: bool, gra
     };
     let (stood, _) = middle(&mut bodies);
     let mut was = [0.0f32; 2];
-    let mut told = RunDown { high: 0.0, fastest: 0.0, through: 0.0, kicked: 0.0, when: 0.0 };
-    let mut through = 0;
+    let mut told = RunDown { high: 0.0, fastest: 0.0, deep: 0.0, kicked: 0.0, when: 0.0 };
     for frame in 0..4 * 60 {
         if driven { bodies.drive(car, 1.0, 0.0, 0.0, false, false); }
         bodies.advance(1.0 / 60.0);
         let (y, v) = middle(&mut bodies);
+        assert!(bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.is_finite(), "{name} at {speed} cells/s, {ahead}, {aside}: lost after {frame} frames");
         told.high = told.high.max(y - stood);
         told.fastest = told.fastest.max(dot(v, v).sqrt());
         let hips = bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll.bones[BoneId::Pelvis.index()].vel[1];
@@ -951,9 +952,11 @@ fn run_down_by(name: &str, speed: f32, ahead: f32, aside: f32, driven: bool, gra
         was = [was[1], hips];
         let b = living::tests::the(&bodies, car);
         let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
-        let inside = r.bones.iter().filter(|bone| b.holds_place(bone.pos)).count();
-        through = if frame >= 42 && inside > 2 { through + 1 } else { 0 };
-        told.through = told.through.max(through as f32 / 60.0);
+        let inside: Vec<_> = r.bones.iter().filter(|bone| b.holds_place(bone.pos)).collect();
+        if inside.len() > 2 {
+            let at = inside.iter().map(|bone| back(b.rot, sub(bone.pos, b.pos))[0] + b.com[0]).sum::<f32>() / inside.len() as f32;
+            told.deep = told.deep.max(1.0 - at / b.size[0] as f32);
+        }
     }
     told
 }
@@ -973,11 +976,11 @@ fn run_down_by_the_fleet() {
         }
         let over = |of: fn(&RunDown) -> f32, most: f32| all.iter().filter(|(a, _)| of(a) > most).count();
         let mean = |of: fn(&RunDown) -> f32| all.iter().map(|(a, _)| of(a)).sum::<f32>() / all.len() as f32;
-        let mut out = format!("{name}, grade {grade}{}: up {:.1} on average, over 13 in {}, over 25 in {}; kicked {:.0} on average, over 60 in {}, over 100 in {}; in it over 0.5 s in {}\n",
-            if driven { ", driven" } else { "" }, mean(|a| a.high), over(|a| a.high, 13.0), over(|a| a.high, 25.0), mean(|a| a.kicked), over(|a| a.kicked, 60.0), over(|a| a.kicked, 100.0), over(|a| a.through, 0.5));
+        let mut out = format!("{name}, grade {grade}{}: up {:.1} on average, over 13 in {}, over 25 in {}; kicked {:.0} on average, over 60 in {}, over 100 in {}; in it over 0.6 of its length behind its nose in {}\n",
+            if driven { ", driven" } else { "" }, mean(|a| a.high), over(|a| a.high, 13.0), over(|a| a.high, 25.0), mean(|a| a.kicked), over(|a| a.kicked, 60.0), over(|a| a.kicked, 100.0), over(|a| a.deep, 0.6));
         for by in [|a: &RunDown| a.high, |a: &RunDown| a.kicked] {
             let (a, what) = all.iter().max_by(|a, b| by(&a.0).total_cmp(&by(&b.0))).unwrap();
-            out += &format!("    up {:.1}, {:.0} cells/s at most, through {:.2} s, kicked {:.0} at {:.2} s: {what}\n", a.high, a.fastest, a.through, a.kicked, a.when);
+            out += &format!("    up {:.1}, {:.0} cells/s at most, {:.2} deep, kicked {:.0} at {:.2} s: {what}\n", a.high, a.fastest, a.deep, a.kicked, a.when);
         }
         out
     };
@@ -996,25 +999,25 @@ fn run_down_by_the_fleet() {
 /// them: a limb caught under the bumper as it pushes them along is as much of them as stays in it.
 #[test]
 fn somebody_run_down_is_not_thrown_over_the_roofs() {
-    let mut worst = (0.0f32, 0.0f32);
+    let mut worst = (0.0f32, 0.0f32, 0.0f32);
     for driven in [false, true] {
         for kmh in [20.0f32, 35.0, 50.0, 80.0] {
             let speed = kmh / 0.36;
             // As the page finds them: touching the bumper, or up to a frame's travel inside it, in the middle or at a corner.
             for ahead in [44.0f32, 42.0, 40.0, 37.0, 34.0] {
                 for aside in [9.0f32, 4.0, 15.0] {
-                    let RunDown { high, fastest, through, .. } = run_down(speed, ahead, aside, driven, 0.0);
+                    let RunDown { high, fastest, deep, .. } = run_down(speed, ahead, aside, driven, 0.0);
                     let what = format!("{kmh} km/h at {ahead}, {aside}{}", if driven { ", driven" } else { "" });
                     assert!(high < 13.0, "{what}: their middle went up {high:.1} cells");
                     assert!(driven || fastest < speed * 1.3, "{what}: they left at {fastest:.0} cells/s, {:.2} of the car's", fastest / speed);
                     assert!(fastest > speed * 0.5, "{what}: they were struck, {fastest:.0} cells/s");
-                    assert!(through < 0.25, "{what}: driven through for {through:.2} s");
-                    worst = (worst.0.max(high), worst.1.max(if driven { 0.0 } else { fastest / speed }));
+                    assert!(deep < 0.6, "{what}: driven through, {deep:.2} of the car's length behind its nose");
+                    worst = (worst.0.max(high), worst.1.max(if driven { 0.0 } else { fastest / speed }), worst.2.max(deep));
                 }
             }
         }
     }
-    println!("run down at 20 to 80 km/h: up {:.1} cells at most, {:.2} of the car's speed", worst.0, worst.1);
+    println!("run down at 20 to 80 km/h: up {:.1} cells at most, {:.2} of the car's speed, in it {:.2} of its length behind its nose at most", worst.0, worst.1, worst.2);
 }
 
 /// The same with the fleet's own cars, up a hill: their slanted glass throws somebody further up than the plain car's
@@ -1033,13 +1036,48 @@ fn nobody_is_kicked_up_by_the_fleet_on_a_hill() {
         runs.into_iter().flat_map(|run| run.join().unwrap()).collect()
     });
     let high: Vec<_> = all.iter().filter(|(_, r)| r.high > 25.0).collect();
-    println!("{} run down on a hill: {} over 25 cells up, kicked {:.0} cells/s at most", all.len(), high.len(), all.iter().fold(0.0f32, |m, (_, r)| m.max(r.kicked)));
+    let most = |of: fn(&RunDown) -> f32| all.iter().fold(0.0f32, |m, (_, r)| m.max(of(r)));
+    println!("{} run down on a hill: {} over 25 cells up, kicked {:.0} cells/s at most, in it {:.2} of its length behind its nose at most, the slowest at {:.0} cells/s", all.len(), high.len(), most(|r| r.kicked), most(|r| r.deep), all.iter().fold(f32::MAX, |m, (_, r)| m.min(r.fastest)));
     for (what, r) in &all {
         assert!(r.kicked < 100.0, "{what}: kicked up at {:.0} cells/s after {:.2} s", r.kicked, r.when);
         assert!(r.high < 45.0, "{what}: their middle went up {:.1} cells", r.high);
-        assert!(r.through < 0.5, "{what}: driven through for {:.2} s", r.through);
+        assert!(r.deep < 0.6, "{what}: driven through, {:.2} of the car's length behind its nose", r.deep);
+        assert!(r.fastest > speed * 0.5, "{what}: they were struck, {:.0} cells/s", r.fastest);
     }
     assert!(high.len() * 6 <= all.len(), "{} of {} went over 25 cells up: {:?}", high.len(), all.len(), high.iter().map(|(what, r)| format!("{what}: {:.0}", r.high)).collect::<Vec<_>>());
+}
+
+/// Somebody between a car and a wall one cell thick is pinned there or goes up over the bonnet: the car neither puts
+/// them out of itself through the wall nor presses them through it. A foot and a shin may be caught in so thin a wall
+/// and come out behind it; the rest of them stays in front. (Their whole body went through before #1405.)
+#[test]
+fn nobody_is_pushed_through_a_thin_wall() {
+    use crate::ragdoll::BoneId;
+    for kmh in [12.0f32, 30.0] {
+        for aside in [4.0f32, 9.0, 15.0] {
+            let mut bodies = Bodies::new();
+            let low = living::tests::level(&mut bodies);
+            let car = living::tests::car(&mut bodies, low);
+            for _ in 0..30 { bodies.advance(1.0 / 60.0); }
+            let (nose, middle, half) = { let b = living::tests::the(&bodies, car); let at = bodies.origin.told(b.pos); (at[0] - b.com[0] + b.size[0] as f32, at[2] - b.com[2] + aside, b.size[2]) };
+            // They stand 3 cells in front of it, with the wall 3 cells behind them.
+            let wall = nose.floor() as i32 + 6;
+            let (z0, z1) = (low[2] - 12, low[2] + half as i32 + 12);
+            bodies.ground.push(Edit::Runs((2400..2440).flat_map(|y| (z0..z1).map(move |z| Run { x0: wall, x1: wall + 1, y, z, kind: kind(ASPHALT, OWN) })).collect()), false, None);
+            let id = bodies.ragdoll_spawn([nose + 3.0, 2400.0, middle], std::f32::consts::PI * 0.5);
+            assert!(bodies.ragdoll_hit(id, BoneId::Pelvis.index() as u32, [500.0, 60.0, 0.0], 0.0));
+            bodies.kick(car, [kmh / 0.36, 0.0, 0.0]);
+            for frame in 0..90 {
+                bodies.drive(car, 1.0, 0.0, 0.0, false, false);
+                bodies.advance(1.0 / 60.0);
+                let stands = bodies.ground.solid(wall, 2410, middle.floor() as i32);
+                let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+                assert!(r.is_finite());
+                let beyond = r.bones.iter().map(|b| bodies.origin.told(b.pos)).filter(|at| at[0] > wall as f32 + 1.0 && at[1] < 2440.0).count();
+                assert!(!stands || beyond <= 2, "{kmh} km/h at {aside}: {beyond} bones are beyond the wall after {frame} frames");
+            }
+        }
+    }
 }
 
 /// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a

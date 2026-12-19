@@ -170,17 +170,19 @@ if (process.argv.includes('--wasm')) {
   const count = core.bodies_advance(1 / 60)
   live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), count)).poses)
   assert.equal(live.poseFor(npc).limbs.length, 13)
+  let last = 1
   for (const yaw of [0, 1.3, -2.4, 3]) {
+    // (Each alone: two in one place push each other round.)
     live.clear()
+    assert.equal(core.ragdoll_remove(last), 1)
     await live.onHitOrBlast(npc, [720, 200, 4070], [1, 0, 0], BONE.Chest, {
-      ragdollSpawn: (feet, yaw) => core.ragdoll_spawn(...feet, yaw),
+      ragdollSpawn: (feet, yaw) => (last = core.ragdoll_spawn(...feet, yaw)),
       ragdollHit: (id, bone, impulse, cut) => !!core.ragdoll_hit(id, bone, ...impulse, cut),
     }, { yaw })
     const words = core.bodies_advance(1 / 60)
     live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words)).poses)
     const off = Math.atan2(Math.sin(live.poseFor(npc).yaw - yaw), Math.cos(live.poseFor(npc).yaw - yaw))
-    // (Their stance settles by an eighth of a radian in the first step; the fault was anything up to half a turn.)
-    assert.ok(Math.abs(off) < 0.3, `somebody facing ${yaw} is struck facing ${live.poseFor(npc).yaw.toFixed(2)}`)
+    assert.ok(Math.abs(off) < 0.15, `somebody facing ${yaw} is struck facing ${live.poseFor(npc).yaw.toFixed(2)}`)
   }
   console.log('PASS: Wasm spawn, hit and bodies_advance produced 13 renderable bones, turned as they stood')
 }

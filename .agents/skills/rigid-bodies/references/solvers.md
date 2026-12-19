@@ -109,8 +109,11 @@ suspect.
 Ragdolls (`ragdoll.rs`) are a third solver, stepped by frame time in chunks of at most 1/30 s with 2 to 8
 substeps (at least 240 Hz). They meet the world through `ground.solid` and each other through
 `collide_ragdolls`, not through `Bodies::step`. A car is solid to them cell by cell, and it moves by whole steps:
-its contacts carry its surface's velocity (`WorldContact::carried_by`), and the way out of it is the way it goes
+its contacts carry its surface's velocity (`WorldContact::put_out`), and the way out of it is the way it goes
 (`out_of_car`), not the nearest face (#1405). Position correction that becomes velocity is the trap here: XPBD derives
-a bone's velocity from how far it was put, so a deep contact resolved in one substep is a launch. Hold a change to
-`somebody_run_down_is_not_thrown_over_the_roofs`, and judge it over a spread of places and speeds: one case tells
-nothing, the outcome turns on a tenth of a cell.
+a bone's velocity from how far it was put, so a deep contact resolved in one substep is a launch. The velocity pass
+therefore takes back what the correction alone gave (`WorldContact::left`), and a bone squeezed between a car and the
+world gives way into the car (`settle_contacts`): pressed into the road, it was kicked up as it came out from under.
+Judge a change over a spread of cars, places and grades with
+`cargo test run_down_by_the_fleet -- --ignored --nocapture` (1,080 starts): one case tells nothing, the outcome turns on
+a tenth of a cell.

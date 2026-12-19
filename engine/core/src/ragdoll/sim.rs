@@ -752,10 +752,7 @@ impl Ragdoll {
                 collect_bone_voxel_contacts(b.index(), &self.bones[b.index()], &mut solid, going, &mut contacts);
             }
         }
-        for c in &mut contacts {
-            let vel = going(c.cell).unwrap_or([0.0; 3]);
-            c.put_out(&self.bones[c.bone_idx], vel, prev_pos[c.bone_idx], prev_rot[c.bone_idx], h);
-        }
+        settle_contacts(&mut contacts, &self.bones, &prev_pos, &prev_rot, going, h);
 
         // 6. XPBD constraint iterations (alternating top-down / bottom-up sweeps for fast convergence).
         let self_collide = self.mode == RagdollMode::FullRagdoll;

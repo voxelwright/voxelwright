@@ -226,7 +226,7 @@ pub extern "C" fn bodies_cleft_cells() -> i32 {
 }
 
 /// Puts body `id` where it was (a rewind resumed): place, turn (quaternion x, y, z, w), velocity and spin, awake.
-/// Returns 1 if there is such a body.
+/// Returns 1 if there is such a body and all of that is finite.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub extern "C" fn bodies_set_pose(
