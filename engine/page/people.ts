@@ -236,7 +236,8 @@ export interface PersonCarEntryAnim {
   /** Grip on the other actor's forearm after both skeletons are evaluated. */
   readonly brace?: { readonly seed: number; readonly weight: number }
   /** Palm contact in absolute world cells, including when the view origin shifts. */
-  readonly grip?: { hand: 'left' | 'right'; at: readonly [number, number, number]; weight: number }
+  /** `elbow`: which way the elbow keeps as the hand holds there (a direction in the world), away from what it holds. */
+  readonly grip?: { hand: 'left' | 'right'; at: readonly [number, number, number]; weight: number; elbow?: readonly [number, number, number] }
   readonly phase: 'open' | 'pull' | 'enter'
   readonly t: number
   readonly duration: number

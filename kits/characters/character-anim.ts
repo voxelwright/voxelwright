@@ -273,6 +273,8 @@ export interface CharacterAnimInstance {
   turnToe: number
   turnX: number
   turnZ: number
+  /** Whether the last frame was posed in something else's frame, a car's say, where `facing` is not the way they face. */
+  framed: boolean
   /** Seconds since a sharp turn began, while its steps still show (`turnStep`), how far the hips have sunk into it, which
    * way round an about-face goes (1 clockwise from above, -1 the other way, 0 the shorter), and the left and right shoe. */
   pivotAge: number
@@ -438,6 +440,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     turnToe: -1,
     turnX: 0,
     turnZ: 0,
+    framed: false,
     pivotAge: Infinity,
     pivotDrop: 0,
     pivotStep: 0,
@@ -2282,7 +2285,7 @@ const palmRot = new Float64Array(4)
 
 /** Keep the palm on the moving contact through the final blended pose. The
  * target is in world cells, the arm solve in unscaled model cells. */
-function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false): void {
+function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false, elbow?: readonly number[]): void {
   if (weight < 1e-4) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
@@ -2397,9 +2400,11 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   quatFromMat(wm, c - 12, palmRot, 0)
   qmul(palmTurn, 0, palmRot, 0, palmRot, 0)
   const blend = (1 - weight) / Math.max(1e-5, Math.hypot(wm[b] - wm[a], wm[b+1] - wm[a+1], wm[b+2] - wm[a+2]))
+  const n = elbow ? Math.sqrt(inv) : 0
   solveTwoBone(asset, wm, localR, arm, x - ox, y - oy, z - oz,
-    (wm[b] - wm[a]) * blend + (right ? 0.6 : -0.6) * weight, (wm[b+1] - wm[a+1]) * blend - weight,
-    (wm[b+2] - wm[a+2]) * blend + (opening ? 1.4 : 0.4) * weight, weight, palmRot)
+    (wm[b] - wm[a]) * blend + (elbow ? (elbow[0] * m[0] + elbow[1] * m[1] + elbow[2] * m[2]) * n : right ? 0.6 : -0.6) * weight,
+    (wm[b+1] - wm[a+1]) * blend + (elbow ? (elbow[0] * m[4] + elbow[1] * m[5] + elbow[2] * m[6]) * n : -1) * weight,
+    (wm[b+2] - wm[a+2]) * blend + (elbow ? (elbow[0] * m[8] + elbow[1] * m[9] + elbow[2] * m[10]) * n : opening ? 1.4 : 0.4) * weight, weight, palmRot)
   forwardKinematics(asset, localT, localR, localS, wm)
 }
 
@@ -2992,6 +2997,9 @@ export function stepCharacterAnim(
 
   // How the body moves over the ground (#1083, #1176): velocity, the slope it walks on, time off its feet.
   const targetYaw = p.ragdollPose?.yaw ?? p.yaw
+  // Out of a car they turn from the way they were last drawn in it.
+  if (inst.framed && !p.frame && inst.hasOut) inst.facing = Math.atan2(-inst.outModel[8], inst.outModel[10])
+  inst.framed = !!p.frame
   const teleported = advanceRootMotion(inst, p, dt)
 
   // Armed, the body faces the aim and may move any way: the legs go the way it moves (backwards past 105 degrees).
@@ -3446,7 +3454,7 @@ export function stepCharacterAnim(
     const grip = p.carEntry?.grip
     if (grip) {
       const { at, weight } = grip, m = inst.model
-      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open')
+      reachForGrip(inst, grip.hand === 'right', at[0] - anchor[0] - m[12], at[1] - anchor[1] - m[13], at[2] - anchor[2] - m[14], weight, p.carEntry?.phase === 'open', grip.elbow)
     } else if (p.carry) {
       // Fit both hands to the same rigid object after blending the reach and walk clips.
       const { left, right, weight } = p.carry, m = inst.model

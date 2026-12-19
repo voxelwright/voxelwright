@@ -2,7 +2,7 @@
 // player from the car's own body at its own velocity (`Ragdoll::bailing`), and they tumble over the real ground. Once
 // they are slow the ragdoll is let go and the recorded rise takes over from where they lie (`character-rise.ts`).
 // `car-entry-runtime.ts` draws them and holds the camera while it lasts.
-import { computeCarEntryAnchors, rotateQuat, DOOR_OPEN_MAX_RAD, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
+import { computeCarEntryAnchors, rotateQuat, doorOpenRad, CAR_ENTRY_MAX_TILT_COS, type CarEntryTarget } from '../../../../../engine/page/car-entry.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { PlayerDamage } from '../../../../../engine/page/damage-events.ts'
 import type { RagdollLiveController, RagdollMoverCallbacks } from '../../../../../engine/page/ragdoll-live.ts'
@@ -80,7 +80,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
   let crash: (() => void) | null = null
   /** The car whose doors these are, how far the left and the right one stand open, and when the one they leave by began to. */
-  let door: Thing | null = null, shutting = false, opened = 0
+  let door: Thing | null = null, shutting = false, opened = 0, wide = 0
   const doors = { [-1]: 0, [1]: 0 }
   const trail: { t: number; at: Vec }[] = []
   let hardest = 0, lastBlow = 0
@@ -197,7 +197,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       run++
       if (door && door !== t) slam()
       door = t; shutting = false
-      thing = t; target = next; began = stepped = opened = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
+      thing = t; target = next; wide = doorOpenRad(anc.door); began = stepped = opened = now(); side = -1; slow = false; hardest = 0; lastBlow = 0
       return true
     },
     step() {
@@ -206,7 +206,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       stepped = now()
       if (refused) { pull(-1, dt * DOOR_PULLED); pull(1, dt * DOOR_PULLED); return 'no' }
       const open = now() - opened
-      swing(side, Math.max(doors[side], DOOR_OPEN_MAX_RAD * Math.min(1, open / DOOR_SECONDS)))
+      swing(side, Math.max(doors[side], wide * Math.min(1, open / DOOR_SECONDS)))
       if (side > 0) pull(-1, dt * DOOR_PULLED)
       if (!asked && open >= GO_AT) ask()
       if (refused || t > ANSWER_SECONDS) { refuse(); return 'no' }
