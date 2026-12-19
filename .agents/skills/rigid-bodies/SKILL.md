@@ -262,7 +262,7 @@ seconds and kilograms.
 
 14. **Destruction is decided once and told; only the support rule is exact.** What stands is integer
     (`support/mod.rs`) and fracture seeds come from `hash3`, but what triggers a break is float (`knock > takes`,
-    `push > HARD`: a body's hardest touch, for a vehicle all it pushed on that face), so a page and the world process can disagree about whether something broke. In a shared
+    `push > HARD`: a body's hardest touch, for a vehicle all it pushed on that face of one wall), so a page and the world process can disagree about whether something broke. In a shared
     world only `world.mjs` decides, and sends cells and bodies (Fiedler: "Because we send state, we don't need
     perfect determinism"). Teardown goes further and makes the breaking itself exact: "destruction done
     deterministically, while most other things use state synchronization". *Broken:* a client deciding a break from its own float motion diverges for good.

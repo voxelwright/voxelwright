@@ -1236,7 +1236,6 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, side: Opt
             let t2 = cross(n, t1);
             let mut picked = [usize::MAX; OF_A_FACE[0] + TWINS];
             let mut picks = 0;
-            let mut pick = |i: usize| { if !picked[..picks].contains(&i) && picks < most { picked[picks] = i; picks += 1; } };
             // The deepest: it is what the pair is eased apart by. (Two vehicles' touches are all as deep, hull.rs.)
             let (mut deep, mut off) = (usize::MAX, f32::MAX);
             for i in (0..found.len()).filter(|&i| mine(i)) {
@@ -1255,8 +1254,17 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, side: Opt
                     (0..3).all(|a| (there[a] - if a == side { -here[a] } else { here[a] }).abs() < 0.02)
                 })
             };
+            // (With room left for one of the two, neither is.)
+            let mut pick = |i: usize| {
+                let new = [Some(i), twin(i)].map(|i| i.filter(|i| !picked[..picks].contains(i)));
+                if picks + new.iter().flatten().count() <= most {
+                    for i in new.into_iter().flatten() {
+                        picked[picks] = i;
+                        picks += 1;
+                    }
+                }
+            };
             pick(deep);
-            twin(deep).into_iter().for_each(&mut pick);
             for (u, v) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
                 let (w, side) = (add(scale(t1, u), scale(t2, v)), sub(scale(t2, u), scale(t1, v)));
                 let (mut best, mut far, mut off) = (usize::MAX, f32::MIN, f32::MAX);
@@ -1268,7 +1276,6 @@ fn keep(found: &mut Vec<(V, V, V, f32)>, a: usize, b: usize, frame: Q, side: Opt
                     }
                 }
                 pick(best);
-                twin(best).into_iter().for_each(&mut pick);
             }
             for &i in &picked[..picks] {
                 push(&found[i]);

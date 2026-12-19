@@ -565,3 +565,24 @@ fn a_square_hit_breaks_as_much_as_a_corner() {
         }
     }
 }
+
+/// What is between two places where a car touches says whether it touches one thing at both.
+#[test]
+fn two_posts_are_not_one_wall() {
+    let meets = |walls: Vec<Run>, from: V, to: V, deep: f32| {
+        let mut bodies = Bodies::new();
+        bodies.ground.push(Edit::Runs(walls), false, None);
+        super::super::vehicle::one_wall(from, to, [-1.0, 0.0, 0.0], deep, Origin::default(), &mut bodies.ground)
+    };
+    let of = |z: std::ops::Range<i32>| slab(FACE..FACE + 4, 0..12, LINE + z.start..LINE + z.end, BRICK);
+    // At its face, short of it by less than a step, and in its second layer (its first is `deep` back).
+    for (x, deep) in [(0.0, 0.0), (-0.2, -0.2), (0.4, 0.4), (1.6, 1.6)] {
+        let at = |y: f32, z: f32| [FACE as f32 + x, 2400.0 + y, LINE as f32 + z];
+        let (left, right) = (at(4.0, -8.0), at(7.0, 8.0));
+        assert!(meets(of(-30..30), left, right, deep), "{x}: a wall");
+        assert!(meets(of(-30..30), left, left, deep), "{x}: the same place twice");
+        assert!(!meets([of(-9..-5), of(5..9)].concat(), left, right, deep), "{x}: two posts");
+        assert!(!meets([of(-30..-1), of(0..30)].concat(), left, right, deep), "{x}: a gap of a cell");
+        assert!(meets([of(-9..-5), of(5..9)].concat(), left, at(9.0, -6.0), deep), "{x}: two places on one post");
+    }
+}

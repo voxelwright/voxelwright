@@ -235,19 +235,24 @@ impl Bodies {
                     let met = add(live.was, cross(body.spin, t.ra));
                     -t.closing < GLANCE_SIN * dot(met, met).sqrt()
                 });
+                if t.b != NONE || body.is_sbv_tracked() || body.count < 60 || body.lump && body.broken > 0 || body.live.as_ref().is_some_and(|live| t.closing >= -15.0 || live.figure) { continue; }
                 // A car breaks a wall by all that it pushes that face of it with, and where the middle of that is. By its
-                // hardest touch alone, one that met it square broke a quarter of what one corner did (#2017).
-                let (push, middle) = if vehicle {
-                    let face = self.touches.iter().filter(|o| o.a == t.a && o.b == NONE && dot(o.n, t.n) > 0.8);
-                    let (all, sum) = face.fold((0.0f32, [0.0f32; 3]), |(all, sum), o| (all + o.pushed, add(sum, scale(o.ra, o.pushed))));
-                    (all, if all > 0.0 { scale(sum, 1.0 / all) } else { t.ra })
-                } else {
-                    (t.pushed, t.ra)
-                };
-                if t.b == NONE && !body.is_sbv_tracked() && body.count >= 60 && !(body.lump && body.broken > 0) && push > HARD && body.live.as_ref().is_none_or(|live| t.closing < -15.0 && !live.figure) && worst.as_ref().is_none_or(|w| push > w.1 || push == w.1 && t.pushed > w.7) {
-                    let p = sub(add(body.pos, t.ra), scale(t.n, 0.5));
-                    worst = Some((origin.cell(p), push, body.id, body.live.is_some().then_some(([middle, t.ra].map(|r| add(body.pos, r)), t.n, t.depth)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }, t.pushed));
+                // hardest touch alone, one that met it square broke a quarter of what one corner did (#2017). What it
+                // pushes another post with, or the far side of a doorway, is not on this one.
+                let more = |push: f32| push > HARD && worst.as_ref().is_none_or(|w| push > w.1 || push == w.1 && t.pushed > w.7);
+                let face = || self.touches.iter().filter(|o| vehicle && o.a == t.a && o.b == NONE && dot(o.n, t.n) > 0.8);
+                if !more(if vehicle { face().map(|o| o.pushed).sum() } else { t.pushed }) { continue; }
+                let on = add(body.pos, t.ra);
+                let (mut push, mut middle) = (0.0f32, [0.0f32; 3]);
+                for o in face() {
+                    if super::super::vehicle::one_wall(on, add(body.pos, o.ra), t.n, t.depth, origin, &mut self.ground) {
+                        (push, middle) = (push + o.pushed, add(middle, scale(o.ra, o.pushed)));
+                    }
                 }
+                let (push, middle) = if push > t.pushed { (push, scale(middle, 1.0 / push)) } else { (t.pushed, t.ra) };
+                if !more(push) { continue; }
+                let p = sub(on, scale(t.n, 0.5));
+                worst = Some((origin.cell(p), push, body.id, body.live.is_some().then_some(([middle, t.ra].map(|r| add(body.pos, r)), t.n, t.depth)), vehicle || body.lump || body.broken > 0, glances, if vehicle { 0.0 } else { 0.5 * t.pushed * t.closing.abs() }, t.pushed));
             }
             // The ground and loose rubble itself are not broken by what lands on it: only intact built structure.
             if let Some((at, push, id, live, fragments, glances, energy, _)) = worst {

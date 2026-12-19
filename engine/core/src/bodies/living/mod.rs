@@ -2180,11 +2180,7 @@ impl Bodies {
     }
 
     pub(in crate::bodies) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
-        let o = self.origin;
-        [0.3, 0.0, 0.6, 1.0]
-            .into_iter()
-            .map(|deep| o.cell(sub(p, scale(n, deep))))
-            .find(|c| self.ground.stops(c[0], c[1], c[2]))
+        super::vehicle::met_cell(p, n, self.origin, &mut self.ground)
     }
 
     pub(in crate::bodies) fn broke(&mut self, id: u32, from: usize) {

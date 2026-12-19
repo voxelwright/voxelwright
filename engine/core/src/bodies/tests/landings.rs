@@ -55,7 +55,7 @@ fn a_car_meets_the_world_alike_with_both_its_sides() {
 #[test]
 fn a_tread_of_a_hill_faces_as_the_hill_does() {
     for along in [0usize, 2] {
-        for grade in [0.1f32, 0.18, 0.25, 0.32, 0.5, -0.1, -0.18, -0.32] {
+        for grade in [0.05f32, 0.1, 0.18, 0.25, 0.32, 0.5, -0.05, -0.1, -0.18, -0.32] {
             let mut bodies = Bodies::new();
             hill(&mut bodies, grade, along);
             let want = unit(if along == 0 { [grade, 1.0, 0.0] } else { [0.0, 1.0, grade] });
@@ -68,7 +68,8 @@ fn a_tread_of_a_hill_faces_as_the_hill_does() {
             }
         }
     }
-    // Kerbs: 20 cm with the gutter a cell down, and as two steps 1, 3, 5 and 9 cells apart; a house behind each.
+    // Kerbs: 20 cm with the gutter a cell down, and as two steps 1, 3, 5 and 9 cells apart; a house behind each. Two steps
+    // are at most the hill of 4 in 100 that they might be.
     for apart in [0, 1, 3, 5, 9] {
         let mut bodies = Bodies::new();
         let mut runs = Vec::new();
@@ -86,15 +87,84 @@ fn a_tread_of_a_hill_faces_as_the_hill_does() {
         bodies.ground.push(Edit::Runs(runs), false, None);
         for x in 1440..1540 {
             let y = top_at(&mut bodies, x, 4500);
-            assert_eq!(hill_under([x, y, 4500], &mut bodies.ground), [0.0, 1.0, 0.0], "steps {apart} apart, {} cells from the first", x - 1501);
+            let n = hill_under([x, y, 4500], &mut bodies.ground);
+            let off = n[1].clamp(-1.0, 1.0).acos().to_degrees();
+            assert!(off < if apart == 0 { 0.1 } else { 2.5 }, "steps {apart} apart, {} cells from the first: {off:.1} degrees", x - 1501);
         }
+    }
+}
+
+/// Columns of street from `x0` to `x1`, as high as `top` says.
+fn street(x0: i32, x1: i32, top: impl Fn(i32) -> i32) -> Bodies {
+    let mut bodies = Bodies::new();
+    let mut runs: Vec<Run> = (x0..x1)
+        .flat_map(|x| { let top = top(x); (MIDDLE - 10..top).flat_map(move |y| (4450..4550).map(move |z| Run { x0: x, x1: x + 1, y, z, kind: kind(ASPHALT, OWN) })) })
+        .collect();
+    runs.sort_by_key(|r| (r.y, r.z, r.x0));
+    bodies.ground.push(Edit::Runs(runs), false, None);
+    bodies
+}
+
+/// At the foot of a ramp the ground behind is level: its treads face some way up the ramp, more from one to the next.
+#[test]
+fn the_foot_of_a_ramp_is_a_hill_too() {
+    for grade in [0.12f32, 0.18, 0.32, 0.46] {
+        let mut bodies = street(1420, 1580, |x| MIDDLE + ((x - 1500).max(0) as f32 * grade).round() as i32);
+        let full = grade.atan().to_degrees();
+        let off: Vec<f32> = (1480..1550).map(|x| {
+            let y = top_at(&mut bodies, x, 4500);
+            let n = hill_under([x, y, 4500], &mut bodies.ground);
+            (-n[0]).atan2(n[1]).to_degrees()
+        }).collect();
+        let foot = (1480..1550).position(|x| top_at(&mut bodies, x, 4500) >= MIDDLE).unwrap();
+        assert!(off[..foot].iter().all(|o| o.abs() < 2.5), "{grade}: the level before it is level, {off:?}");
+        assert!(off[foot..].iter().all(|&o| o > 0.3 * full && o < full + 2.5), "{grade}: every tread of it faces up it, {off:?}");
+        assert!(off[foot..].windows(2).all(|o| o[1] > o[0] - 3.0), "{grade}: and no less than the one before, {off:?}");
+    }
+}
+
+/// A kerb in two steps between two walls, or with one at its back, is not a hill because less of the street can be seen.
+#[test]
+fn a_kerb_between_walls_is_no_hill() {
+    for (back, on) in [(-8, 16), (-8, 60), (-60, 8), (-16, 16), (-24, 9)] {
+        for apart in [1, 2, 4] {
+            let mut bodies = street(1420, 1580, |x| match x - 1500 {
+                k if k <= back || k >= on => MIDDLE + 40,
+                k if k <= 0 => MIDDLE,
+                k if k <= apart => MIDDLE + 1,
+                _ => MIDDLE + 2,
+            });
+            for x in 1500 + back + 1..1500 + on {
+                let y = top_at(&mut bodies, x, 4500);
+                let n = hill_under([x, y, 4500], &mut bodies.ground);
+                let off = n[1].clamp(-1.0, 1.0).acos().to_degrees();
+                assert!(off < 5.0, "walls at {back} and {on}, steps {apart} apart, at {}: {off:.1} degrees", x - 1500);
+            }
+        }
+    }
+}
+
+/// What is kept of a face that a car touches at many places is alike on both its sides, however many faces it touches.
+#[test]
+fn a_kept_touch_has_the_one_across_from_it() {
+    let floor = [([0.0, 0.0], 0.5), ([5.0, 5.0], 0.2), ([5.0, -5.0], 0.2), ([-5.0, 5.0], 0.2), ([-5.0, -5.0], 0.2), ([7.0, 1.0], 0.1), ([7.0, -1.0], 0.1), ([-7.0, 1.0], 0.1), ([-7.0, -1.0], 0.1), ([0.0, 7.0], 0.1), ([0.0, -7.0], 0.1)];
+    for others in 0..3 {
+        let mut found: Vec<(V, V, V, f32)> = floor.iter().map(|&([x, z], deep)| ([x, -3.0, z], [0.0; 3], [0.0, 1.0, 0.0], deep)).collect();
+        for (k, n) in [[-1.0, 0.0, 0.0], [0.0, 0.0, -1.0]].into_iter().enumerate().take(others) {
+            found.extend((0..3).map(|i| (if k == 0 { [8.0, i as f32, i as f32 - 1.0] } else { [i as f32, i as f32, 8.0] }, [0.0; 3], n, 0.1)));
+        }
+        let mut out = Vec::new();
+        keep(&mut found, 0, NONE, [0.0, 0.0, 0.0, 1.0], Some(2), &mut out);
+        let kept: Vec<[f32; 2]> = out.iter().filter(|t| t.n[1] > 0.9).map(|t| [t.ra[0], t.ra[2]]).collect();
+        assert!(kept.len() >= 7 && kept.contains(&[0.0, 0.0]), "{others} more faces: {kept:?}");
+        assert!(kept.iter().all(|&[x, z]| kept.contains(&[x, -z])), "{others} more faces: one side of a pair is kept, {kept:?}");
     }
 }
 
 /// A hill that climbs along x and along z faces both ways, and the same a cell down as at its top.
 #[test]
 fn a_hill_that_climbs_both_ways_faces_both_ways() {
-    for grade in [0.07, 0.12, 0.18] {
+    for grade in [0.04, 0.057, 0.07, 0.12, 0.18] {
         let mut bodies = Bodies::new();
         let top = |x: i32, z: i32| MIDDLE + ((x - 1500) as f32 * grade + (z - 4500) as f32 * grade).round() as i32;
         let mut runs: Vec<Run> = (1440..1560)
