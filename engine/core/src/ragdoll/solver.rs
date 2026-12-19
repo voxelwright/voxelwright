@@ -352,10 +352,9 @@ pub(super) fn collect_bone_voxel_contacts<F, G>(
                             if dist_face < best_any.1 {
                                 best_any = (n, dist_face);
                             }
-                            if !solid(nb) {
-                                if best_open.is_none_or(|(_, bd)| dist_face < bd) {
-                                    best_open = Some((n, dist_face));
-                                }
+                            // (What a car is in is open to it: the car gives, and the far side of a wall is no way out.)
+                            if (!solid(nb) || going(nb).is_some()) && best_open.is_none_or(|(_, bd)| dist_face < bd) {
+                                best_open = Some((n, dist_face));
                             }
                         }
                         best_open.unwrap_or(best_any)

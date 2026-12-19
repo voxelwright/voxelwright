@@ -1080,6 +1080,35 @@ fn nobody_is_pushed_through_a_thin_wall() {
     }
 }
 
+/// A car's step may leave its nose in a wall, so that a cell is the car's and the wall's at once. The wall has it:
+/// somebody the car holds there is not let out on the wall's far side, however fast the car goes that way.
+#[test]
+fn nobody_leaves_a_car_through_the_wall_its_nose_is_in() {
+    for (deep, kmh) in [(1.5f32, 0.0f32), (1.5, 50.0), (2.5, 50.0)] {
+        for aside in [6.0f32, 9.0, 12.0] {
+            let mut bodies = Bodies::new();
+            let low = living::tests::level(&mut bodies);
+            let car = living::tests::car(&mut bodies, low);
+            for _ in 0..30 { bodies.advance(1.0 / 60.0); }
+            let (nose, middle, half) = { let b = living::tests::the(&bodies, car); let at = bodies.origin.told(b.pos); (at[0] - b.com[0] + b.size[0] as f32, at[2] - b.com[2] + aside, b.size[2]) };
+            // The wall, a cell thick, is in the last cells of the car's nose.
+            let wall = nose.floor() as i32 - 1;
+            let (z0, z1) = (low[2] - 12, low[2] + half as i32 + 12);
+            bodies.ground.push(Edit::Runs((2400..2440).flat_map(|y| (z0..z1).map(move |z| Run { x0: wall, x1: wall + 1, y, z, kind: kind(ASPHALT, OWN) })).collect()), false, None);
+            let id = bodies.ragdoll_spawn([wall as f32 + 1.0 - deep, 2400.0, middle], std::f32::consts::PI * 0.5);
+            assert!(bodies.ragdoll_hit(id, crate::ragdoll::BoneId::Pelvis.index() as u32, [1.0, 0.0, 0.0], 0.0));
+            bodies.kick(car, [kmh / 0.36, 0.0, 0.0]);
+            for frame in 0..30 {
+                bodies.advance(1.0 / 60.0);
+                let r = &bodies.ragdolls.iter().find(|r| r.id == id).unwrap().ragdoll;
+                assert!(r.is_finite());
+                let beyond = r.bones.iter().map(|b| bodies.origin.told(b.pos)).filter(|at| at[0] > wall as f32 + 1.0 && at[1] < 2440.0).count();
+                assert!(!bodies.ground.solid(wall, 2410, middle.floor() as i32) || beyond <= 2, "{deep} cells in at {kmh} km/h, {aside} aside: {beyond} bones are beyond the wall after {frame} frames");
+            }
+        }
+    }
+}
+
 /// A car that runs someone down at speed throws them, and leaves none of them inside it and none flying off at a
 /// speed no blow gave (#704): the person is made inside the hull of a car at 200 cells a second (72 km/h).
 #[test]
