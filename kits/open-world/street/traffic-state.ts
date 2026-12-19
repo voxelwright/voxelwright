@@ -277,6 +277,7 @@ export interface TrafficShared {
   alongLine: (r: Road, line: ArrayLike<number>) => Road | null
   exitOf: (c: Car, r: Road) => Road | null
   nextOf: (c: Car, r: Road) => Road | null
+  place: (c: Car) => void
   pose: (c: Car, keepGridClean?: boolean) => void
   limit: (r: Road) => number
   unseen: (x: number, z: number, view: View) => boolean
@@ -295,6 +296,7 @@ export interface TrafficShared {
   passKind: (car: Car, kmh: number) => "car" | "truck" | "tram" | "train"
   passBy: (car: Car, eye: readonly number[], listen: boolean) => void
   spawn: (view: View, any: boolean) => void
+  standsAside: (c: Car) => boolean
   oncoming: (c: Car, r: Road, ax: number, az: number, jx: number, jz: number) => boolean
   busSpawn: (view: View, any: boolean, t: number) => void
 
@@ -522,12 +524,12 @@ export function createTrafficShared(
     loadJunctions: async () => "off", raceWay: () => 0, raceNode: () => false,
     marshalled: () => false, turning: () => 0, raceMarshal: () => "",
     roadHeld: () => false, civilHeld: () => false, asphaltAt: () => true,
-    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, pose: () => {},
+    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, place: () => {}, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,
     sleep: () => {}, landed: () => {}, reachable: () => {}, passKind: () => "car",
-    passBy: () => {}, spawn: () => {}, oncoming: () => false, busSpawn: () => {},
+    passBy: () => {}, spawn: () => {}, standsAside: () => false, oncoming: () => false, busSpawn: () => {},
     onRobotaxiModelReady: () => {}, smoothWaypoints: () => ({ pts: [], cum: [] }), sampleDepotPath: () => ({ x: 0, z: 0, heading: 0 }),
     exitPathFor: () => ({ pts: [], cum: [] }), enterPathFor: () => ({ pts: [], cum: [] }), attachToCityRoad: () => false,
     spawnDepotRobotaxi: () => { throw new Error('uninitialized') }, hideDepot: () => {}, hideStations: () => {},

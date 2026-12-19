@@ -5,12 +5,15 @@
 //   1. A car that waits for the light stands clear of every lane that crosses in front of it.
 //   2. A car already in the crossing leaves it, whatever the light turns to, and gives way to oncoming cars when it turns across.
 //   3. A bus does not enter a crossing that it cannot leave, and it serves its stops and drives on.
-//   4. Cars that block each other in view get apart by themselves, and no body goes through another.
+//   4. Cars that block each other in view get apart by themselves, also in the middle of the crossing, and no body goes
+//      through another.
 //   5. A car that has stood longer than a light cycle where nobody looks goes back to the street's pool.
 //   6. Nobody drives through a red light, also where crosswalks cut the street before it into pieces shorter than the crossing.
 //   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road. Where it may
 //      choose, it settles on one way out that has room, and never on a road that a race holds.
-//   8. Who backs up to end a standoff stops for a person behind it, and a bus that backed onto the road before still knows its stops.
+//   8. Who backs up to end a standoff gets clear of the way the other will take, with the cars close behind it, and nobody
+//      gives way to it while it stands aside: the two pass and drive on. It stops for a person behind it, and a bus that
+//      backed onto the road before still knows its stops.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
 //
 //   node kits/test/traffic-junctions.mjs
@@ -192,6 +195,22 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
   })
 }
 
+console.log('1b. A knot in the crossing comes undone')
+// Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
+// backs up got clear of the other's way.
+await corner(33, async ({ step, cars }) => {
+  const still = new Map()
+  let longest = 0, touch = Infinity
+  for (let tick = 0; tick < 7200; tick++) {
+    step()
+    if (tick % 5) continue
+    const near = cars().filter((c) => apart(c) < 330)
+    for (const c of near) { still.set(c.id, c.v < 1 ? (still.get(c.id) ?? 0) + 0.25 : 0); longest = Math.max(longest, still.get(c.id)) }
+    for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) touch = Math.min(touch, gapOf(near[a], near[b]))
+  }
+  check(longest < 120 && touch > -3, `nobody stands there for two minutes (longest ${longest} s), and no body goes into another (never nearer than ${touch.toFixed(1)})`)
+})
+
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
 const wrecks = (up = 0) => {
   const [x0, z0, x1, z1] = ROADS.find((r) => r[0] === MAIN && r[1] === SE).slice(7), len = Math.hypot(x1 - x0, z1 - z0), tx = (x1 - x0) / len, tz = (z1 - z0) / len
@@ -333,33 +352,76 @@ console.log('7. Backing up')
   const lane = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...at(from), ...at(to)]
   const roads = [lane(A, B, -1500, 0, [MARKET, C]), lane(B, C, 0, 900, []), lane(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
   const along = (c) => (c.x - CX) * ux + (c.z - CZ) * uz, wall = (x, z) => Math.abs((z - CZ) * ux - (x - CX) * uz) > 16
-  const meet = async (bodies, act) => {
-    let back = 0, near = Infinity
+  const meet = async (bodies, act, behind = 0) => {
+    let back = 0, near = Infinity, touch = Infinity, left = 0
+    const followed = new Map()
     await corner(1, async ({ st, step, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const one = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, A, B), lane: 0, s: 1350, siren: false })
       const two = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 700, siren: false })
+      // Those who queue behind each of the two.
+      for (let k = 1; k <= behind; k++) for (const [road, s] of [[key(MARKET, A, B), 1350], [key(MARKET, C, B), 700]]) st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s: s - 70 * k, siren: false })
       const was = new Map(), ran = new Map()
       for (let t = 0; t < 40; t += 0.1) {
         step(); step()
-        for (const c of cars()) {
-          if (c.id !== one?.id && c.id !== two?.id) continue
+        const all = cars()
+        left = all.length
+        for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) touch = Math.min(touch, gapOf(all[i], all[k]))
+        for (const c of all) {
           const before = was.get(c.id) ?? c, hx = Math.cos(c.heading), hz = Math.sin(c.heading), moved = (c.x - before.x) * hx + (c.z - before.z) * hz
           was.set(c.id, c)
           ran.set(c.id, moved < 0 && moved > -5 ? (ran.get(c.id) ?? 0) - moved : moved > 0 ? 0 : ran.get(c.id) ?? 0)
+          if (c.id !== one?.id && c.id !== two?.id) { followed.set(c.id, Math.max(followed.get(c.id) ?? 0, ran.get(c.id))); continue }
           back = Math.max(back, ran.get(c.id))
           act?.(c, Math.sign(hx * ux + hz * uz), ran.get(c.id))
           for (const [x, , z] of bodies) near = Math.min(near, boxGap(c.x, c.z, Math.cos(c.heading), Math.sin(c.heading), c.long / 2, c.wide / 2, x, z, 1, 0, 3, 3))
         }
       }
     }, { roads, bus: null, bodies, wall, eye: [CX + 300, 90, CZ - 300] })
-    return { back, near }
+    return { back, near, touch, left, followed: [...followed.values()].filter((d) => d > 10).length }
   }
   const free = await meet([])
   check(free.back > 20, `two cars nose to nose: one backs up (${free.back.toFixed(0)} cells)`)
+  const files = await meet([], undefined, 2)
+  check(files.left === 6 && files.back > 10 && files.followed >= 2 && files.touch > -2, `with two more cars close behind each, a whole file backs up (${files.back.toFixed(0)} cells, ${files.followed} of those behind with it, never nearer than ${files.touch.toFixed(1)})`)
   const bodies = []
   const stepped = await meet(bodies, (c, dir, back) => { if (back > 5 && !bodies.length) bodies.push([c.x - ux * dir * (c.long / 2 + 25), 41, c.z - uz * dir * (c.long / 2 + 25)]) })
   check(bodies.length === 1 && stepped.near > 2, `and stops for a person who steps behind it (${stepped.near.toFixed(1)} cells between them)`)
+
+  // At the mouth of the alley one of the two turns off: they can pass, once the other has backed clear of that turn. Two cars
+  // stand close behind it, so it has to take them along; a few cells back would only bring them nose to nose again.
+  {
+    const D = 4, side = (s) => [CX - uz * s, CZ + ux * s]
+    const mouth = [lane(A, B, -1500, 0, [MARKET, D]), [MARKET, B, D, 1, 49, [], 0, ...at(0), ...side(900)], lane(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
+    const walls = (x, z) => wall(x, z) && !((x - CX) * -uz + (z - CZ) * ux > 0 && Math.abs(along({ x, z })) < 40)
+    let turned = 0, through = 0, touch = Infinity, met = 0, time = 0
+    const back = new Map()
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const put = (road, s) => st.spawnEmergency({ kind: 'police', roadKey: road, lane: 0, s, siren: false })?.id
+      const turns = put(key(MARKET, A, B), 1400), file = [760, 690, 620].map((s) => put(key(MARKET, C, B), s)), was = new Map()
+      for (let t = 0; t < 60; t += 0.1) {
+        step(); step()
+        const all = cars(), by = (id) => all.find((c) => c.id === id)
+        for (let i = 0; i < all.length; i++) for (let k = i + 1; k < all.length; k++) touch = Math.min(touch, gapOf(all[i], all[k]))
+        for (const id of file) {
+          const c = by(id), p = was.get(id); if (!c) continue
+          const moved = p ? (c.x - p.x) * Math.cos(c.heading) + (c.z - p.z) * Math.sin(c.heading) : 0
+          if (moved < 0 && moved > -5) back.set(id, (back.get(id) ?? 0) - moved)
+          was.set(id, c)
+        }
+        const lead = by(file[0]), other = by(turns)
+        if (other && lead && other.v < 1 && lead.v < 1 && gapOf(other, lead) < 12) met += 0.1
+        if (!turned && other?.road === key(MARKET, B, D) && other.s > 60) turned = t
+        if (!through && file.every((id) => by(id)?.road === key(MARKET, B, A) && by(id).s > 60)) through = t
+        time = t
+        if (turned && through) break
+      }
+    }, { roads: mouth, bus: null, wall: walls, eye: [CX + 300, 90, CZ - 300] })
+    const went = [...back.values()]
+    check(met > 1 && turned > 0 && through > 0 && touch > -2, `where one turns off they meet, pass and drive on (nose to nose for ${met.toFixed(0)} s; turned off after ${turned ? turned.toFixed(0) : 'never'}, the others through after ${through ? through.toFixed(0) : 'never'} of ${time.toFixed(0)} s; never nearer than ${touch.toFixed(1)})`)
+    check(went.length === 3 && Math.min(...went) > 20, `and those close behind make the room (back by ${went.map((d) => d.toFixed(0)).join(', ') || 'nothing'} cells)`)
+  }
 
   // The bus meets a car that cannot back up, just past the start of the road that its stop is on.
   let crossed = 0, stops = 0, was = 0, end = false

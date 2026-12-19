@@ -46,7 +46,6 @@ import {
   boxGap,
   offLine,
   stepDeepensOverlap,
-  sweptPathNear,
   trafficObstacleGap,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
@@ -61,6 +60,10 @@ const LONG_VEHICLE = 80
 const STOOD_S = 75
 /** Seconds that a circle of cars waits for itself before one of them does something about it: twice this is still under the 12 s a person calls stuck. */
 const STANDOFF_S = 4
+/** Cells between the places looked at along a car's way, how far it looks ahead, how far one backs up, and the most cars of a file that do so together. */
+const BACK_STEP = 4, WAY_AHEAD = 100, BACK_MOST = 70, FILE_MOST = 6
+/** Seconds that a car which backed up lets the others go first. */
+const GIVES_WAY_S = 7
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
@@ -223,35 +226,101 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     return room
   }
-  /** Clear road behind a car. */
-  const roomBehind = (c: Car): number => {
-    const hx = Math.cos(c.heading), hz = Math.sin(c.heading)
-    let room = c.s!
-    for (let i = c.route?.i, r = backOnto(c, c.road!, i); r && room < 90; r = backOnto(c, r, i)) { room += r.len; if (i !== undefined) i-- }
-    room = Math.min(room, footRoom(c, hx, hz))
+  /** Takes a car `by` cells back along its way, onto the road before its own where that one ends. False where there is none. */
+  const stepBack = (c: Car, by: number): boolean => {
+    c.s! -= by
+    if (c.s! >= 0) return true
+    const r = c.road!, from = backOnto(c, r)
+    if (!from) { c.s = 0; return false }
+    // The stops on the road behind are served already.
+    if (c.route) { c.route.i--; c.route.served = from.len; c.route.dwell = undefined }
+    // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
+    c.prev = backOnto(c, from) ?? null
+    c.next = r; c.road = from
+    c.lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1); c.fromLane = undefined
+    c.s! += from.len
+    return true
+  }
+  /** Runs `look` with a car moved along its way, and puts it back as it was. */
+  const imagine = <T>(c: Car, look: () => T): T => {
+    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane }, route = c.route && { ...c.route }
+    const seen = look()
+    Object.assign(c, was); if (route) Object.assign(c.route!, route)
+    return seen
+  }
+  type Box = { x: number; z: number; hx: number; hz: number; halfL: number; halfW: number }
+  const boxOf = (c: Car): Box => ({ x: c.x, z: c.z, hx: Math.cos(c.heading), hz: Math.sin(c.heading), halfL: c.model.long / 2, halfW: c.model.wide / 2 })
+  const between = (a: Box, b: Box) => boxGap(a.x, a.z, a.hx, a.hz, a.halfL, a.halfW, b.x, b.z, b.hx, b.hz, b.halfL, b.halfW)
+  /** Clear road behind a car, round the bend it came by, and the car of the street's that ends it, if one does. */
+  const roomBehind = (c: Car): { room: number; by?: Car } => imagine(c, () => {
+    const most = footRoom(c, Math.cos(c.heading), Math.sin(c.heading)), here = boxOf(c), near: { o: (typeof tc.liveEntries)[number]; gap: number }[] = []
     const n = tc.liveVehicleGrid.queryRadius(c.x, c.z, 260, tc.lvIdxScratch)
-    for (let k = 0; k < n; k++) {
-      const le = tc.liveEntries[tc.lvIdxScratch[k]]
-      if (le.car === c || Math.abs(le.y - c.y) > 25) continue
-      const near = sweptPathNear(c.x, c.z, -hx, -hz, c.model.wide / 2 + 2, { x: le.x, z: le.z, hx: le.hx, hz: le.hz, long: le.halfL, wide: le.halfW })
-      if (near > 0) room = Math.min(room, near - c.model.long / 2)
+    for (let k = 0; k < n; k++) { const o = tc.liveEntries[tc.lvIdxScratch[k]]; if (o.car !== c && Math.abs(o.y - c.y) <= 25) near.push({ o, gap: between(here, o) }) }
+    let room = 0
+    while (room + BACK_STEP <= most && stepBack(c, BACK_STEP)) {
+      tc.place(c)
+      const box = boxOf(c), met = near.find((e) => { const g = between(box, e.o); return g < 2 && g < e.gap })
+      if (met) return { room, by: met.o.car }
+      room += BACK_STEP
     }
-    return room
+    return { room }
+  })
+  /** How far `c` has to back up to be out of the way that `o` is about to drive, or 0 where backing up does not get it out. */
+  const outOfTheWay = (c: Car, o: Car): number => {
+    const way = imagine(o, () => {
+      const at: Box[] = []
+      for (let d = 0; d < WAY_AHEAD; d += BACK_STEP) {
+        o.s! += BACK_STEP
+        if (o.s! >= o.road!.len) {
+          if (!o.next) break
+          o.s! -= o.road!.len; o.fromLane = o.lane; o.prev = o.road!; o.road = o.next; o.next = null
+          o.lane = o.route ? o.road.lanes - 1 : Math.min(o.lane!, o.road.lanes - 1)
+        }
+        tc.place(o); at.push(boxOf(o))
+      }
+      return at
+    })
+    return imagine(c, () => {
+      for (let d = BACK_STEP; d <= BACK_MOST && stepBack(c, BACK_STEP); d += BACK_STEP) {
+        tc.place(c)
+        const box = boxOf(c)
+        if (way.every((b) => between(box, b) > 2)) return d
+      }
+      return 0
+    })
+  }
+  /** The cars that have to back up for `c` to have `need` cells: itself and those close behind it, as far as one that has the room. */
+  const fileBehind = (c: Car, need: number): { cars: Car[]; room: number } | undefined => {
+    const cars = [c]
+    for (let last = c; ;) {
+      const { room, by } = roomBehind(last)
+      if (room >= need) return { cars, room }
+      if (!by || by.kind !== 'traffic' || by.racer !== undefined || by.v >= 2 || cars.length >= FILE_MOST || cars.includes(by) || Math.cos(by.heading - last.heading) < 0.5) return undefined
+      cars.push(last = by)
+    }
   }
   /**
-   * First the two may close up on each other, for where their bodies still clear; when that has not done it, whoever in the
-   * circle has the most road behind backs up and gives way. No car ever passes through another.
+   * First the two may close up on each other, for where their bodies still clear; when that has not done it, one of the circle
+   * backs up out of the way of the car that waits for it, with the cars close behind it, and gives way: whoever takes the fewest
+   * back, and of those the one with the shortest way. Where nobody gets out of the way, whoever has the most road behind backs
+   * up as far as that goes. No car ever passes through another.
    */
   const endStandoff = (c: Car, now: number) => {
     if (!c.parting || c.parting.until < now - 10) { c.parting = { car: c.waitsOn!, until: now + STANDOFF_S }; return }
-    let most: Car | undefined, room = 14
-    for (let o: Car | undefined = c, k = 0; o && k < 16; k++) {
-      const behind = o.racer === undefined ? roomBehind(o) : 0
-      if (behind > room) { room = behind; most = o }
-      o = o.waitsOn
-      if (o === c) break
+    const ring = [c]
+    for (let o = c.waitsOn; o && o !== c && ring.length < 16; o = o.waitsOn) ring.push(o)
+    let best: { cars: Car[]; by: number } | undefined, last: { cars: Car[]; by: number } | undefined
+    for (let i = 0; i < ring.length; i++) {
+      const o = ring[i]
+      if (o.racer !== undefined) continue
+      const out = outOfTheWay(o, ring[(i + ring.length - 1) % ring.length]), file = out ? fileBehind(o, out + 6) : undefined
+      if (file && (!best || file.cars.length < best.cars.length || (file.cars.length === best.cars.length && out < best.by))) best = { cars: file.cars, by: out }
+      const any = best ? undefined : fileBehind(o, 15)
+      if (any && (!last || any.room - 6 > last.by)) last = { cars: any.cars, by: Math.min(BACK_MOST, any.room - 6) }
     }
-    if (most) most.backing = Math.min(70, room - 6)
+    const move = best ?? last
+    // Its turn at the crossing goes to the others with it.
+    for (const o of move?.cars ?? []) { o.backing = move!.by; tc.letGo(o) }
   }
 
   const drive = (dt: number, view: View, t: number) => {
@@ -584,7 +653,7 @@ export function createTrafficDrive(tc: TrafficShared) {
               else line(30, 'stop sign')
             }
           }
-          if (!held && !isEmergencyActive) {
+          if (!held && !isEmergencyActive && !tc.standsAside(c)) {
             let h = tc.holds.get(r.b)
             if (!h) tc.holds.set(r.b, h = new Map())
             if (h.has(c)) {
@@ -796,20 +865,8 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (backs) {
         // Whoever steps behind it ends it there.
         const ds = Math.min(c.backing!, 14 * dt, Math.max(0, footRoom(c, hx, hz) - 8))
-        c.v = 0; c.s! -= ds; c.backing! = ds ? c.backing! - ds : 0
-        if (c.s! < 0) {
-          const from = backOnto(c, r)
-          if (from) {
-            // The stops on the road behind are served already.
-            if (c.route) { c.route.i--; c.route.served = from.len; c.route.dwell = undefined }
-            // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
-            c.prev = backOnto(c, from) ?? null
-            c.next = r; c.road = from
-            c.lane = Math.min(c.fromLane ?? c.lane!, from.lanes - 1); c.fromLane = undefined
-            c.s! += from.len
-          } else { c.s = 0; c.backing = 0 }
-        }
-        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = simTime + 4 }
+        c.v = 0; c.backing = ds && stepBack(c, ds) ? c.backing! - ds : 0
+        if (c.backing! < 0.01) { c.backing = 0; c.givesWay = simTime + GIVES_WAY_S }
       } else if (givesWay) c.v = 0
       c.s! += c.v * dt
       if (leftTurnCheck && r.len - c.s! < turnAt - 5) {
