@@ -23,6 +23,7 @@ import { ENVIRONMENT_SFX, environmentSound } from '../page/sound/environment.ts'
 import { WORLD_PACK_SFX } from '../sound/packs/world-cues.mjs'
 import { publishAudioImports } from '../sound/bank-write.mjs'
 import { findWorldHits, publishWorldBank, scanWorldHits, sustainWorldTone } from '../sound/packs/build-world.mjs'
+import { preflightRecordedOverlay } from '../sound/packs/overlay.mjs'
 import { copyGameAudioBank, verifyGameAudioBank } from '../sound/packs/game-bank.mjs'
 import { BREAK, HIT, WORLD } from '../page/sound/kinds.ts'
 import { COMBAT_PATCHES } from '../page/sound/combat.ts'
@@ -95,6 +96,14 @@ function makeToneFile(outPath, freqHz, durSec, { pulsed = false } = {}) {
 }
 
 try {
+  let preflightFailed = false
+  if (localPacks) {
+    console.log('0. Preflight check for local Sonniss/Nox recording overlay (Node)')
+    const preflight = preflightRecordedOverlay()
+    check(preflight.ok, preflight.message)
+    preflightFailed = !preflight.ok
+  }
+  if (!preflightFailed) {
   console.log('1. Catalog, cue registry, and ceiling curve (Node)')
   {
     const musicCues = new Set(MUSIC_ITEMS.map((m) => m.cue))
@@ -533,6 +542,21 @@ try {
     check(partialBank.recordedBank?.clips[thunder] && productionRejected,
       'a local build can audition a single recording while production requires the full overlay')
 
+    const missingPreflight = preflightRecordedOverlay(join(work, 'absent-overlay'))
+    const partialPreflight = preflightRecordedOverlay(partial)
+    check(
+      !missingPreflight.ok && missingPreflight.status === 'missing-root' && /missing local recording overlay root/i.test(missingPreflight.message),
+      'overlay preflight reports a missing overlay root distinctly with its resolved path',
+    )
+    check(
+      !partialPreflight.ok &&
+        partialPreflight.status === 'partial' &&
+        partialPreflight.missingCues.includes('hit_concrete') &&
+        !partialPreflight.missingCues.includes('world_thunder') &&
+        partialPreflight.message.includes('hit_concrete'),
+      'overlay preflight reports a partial overlay and names missing required cues explicitly (hit_concrete)',
+    )
+
     const command = fileURLToPath(new URL('../sound/packs/build-world.mjs', import.meta.url))
     const verified = execFileSync(process.execPath, [command, '--verify', ...(localPacks ? ['--local'] : [])], { encoding: 'utf8' }).trim()
     check(verified.startsWith('ok:'), verified)
@@ -921,6 +945,7 @@ try {
       appServer.stop()
       packServer.close()
     }
+  }
   }
 } catch (e) {
   check(false, `unexpected error: ${e.stack ?? e}`)
