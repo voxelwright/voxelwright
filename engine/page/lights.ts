@@ -161,6 +161,7 @@ export interface LocalLightSink {
     player: boolean,
     lampMask?: readonly [number, number, number, number],
     lampAt?: VehicleLampAt | null,
+    exhaustTips?: readonly LampPoint[] | null,
   ): void
   /** Emits nearby San Francisco street lamps `[x, y, z, ...]` extracted from `.bay` `SFST` trailers. */
   /** `night` is `nightWeight(day)`: how far the lamps take the Style C night gain and tint. */
@@ -351,7 +352,8 @@ fn evalLocalLights(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, cle
         let brdf = ll_evalLocalGgxBrdf(n, V, L, albedo, rough, 0.0, clearcoat);
         diffSum += albedo * rad * brdf.diffFactor;
         if (ndl > 0.0) {
-          let specBoost = ll_localLightSpecBoost(l.shape.y);
+          let specMul = select(1.0, l.shape.w, l.shape.w > 0.0);
+          let specBoost = ll_localLightSpecBoost(l.shape.y) * specMul;
           specSum += rad * (brdf.specFactor * specBoost);
           ${opts.withWet ? `if (wet > 0.02) {
             // Elongated wet-asphalt reflection streak toward the eye for car lights, signals, and street lamps.
@@ -894,6 +896,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       player,
       lampMask,
       lampAt,
+      exhaustTips,
     ) {
       const vx = bx - frameEyeX, vy = by - frameEyeY, vz = bz - frameEyeZ
       const dist = Math.hypot(vx, vy, vz)
@@ -954,7 +957,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
         const cosOuter = twin ? 0.77 : hi > 0.2 ? 0.34 : 0.42
-        const cosInner = twin ? 0.96 : hi > 0.2 ? 0.88 : 0.84
+        const cosInner = twin ? (hi > 0.2 ? 0.96 : 0.89) : hi > 0.2 ? 0.88 : 0.78
+        const focus = hi > 0.2 ? 1.0 : 0.68
         const spec = hi > 0.2 ? 1.45 : 1.15
 
         if (twin) {
@@ -973,7 +977,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat,
               sx * invS, sy * invS, sz * invS,
               cr * lit, cg * lit, cb * lit, range, dHalf, cosOuter, cosInner,
-              1.0, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
+              focus, 0.0, spec, sc, LIGHT_CAR, ROLE_HEAD | sideBit(side),
             )
           }
         } else {
@@ -992,7 +996,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               inUniform, inCluster,
               bx + fx * fwdOff + ux * up + rx * lat, by + fy * fwdOff + uy * up + ry * lat, bz + fz * fwdOff + uz * up + rz * lat, dx, dy, dz,
               cr * beamScale, cg * beamScale, cb * beamScale, range, dHalf, cosOuter, cosInner,
-              1.0, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
+              focus, 0.0, spec, baseScore * (1.3 + hi * 0.3), LIGHT_CAR, ROLE_HEAD,
             )
           }
         }
@@ -1009,7 +1013,9 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const stop = Math.min(brake, 1.35)
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
-        const full = Math.max(tail * 1.15, stop * 2.85 * lampDayScale)
+        const wetTailBoost = 1 + frameWet * 0.65 * nightFade
+        const wetBrakeBoost = 1 + frameWet * 0.45 * nightFade
+        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 4.8 * lampDayScale * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
@@ -1018,9 +1024,10 @@ export function createLocalLights(device: GPUDevice): LocalLights {
           const d0x = -fx - ux * 0.30, d0y = -fy - uy * 0.30, d0z = -fz - uz * 0.30
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const green = braking ? 0.042 : 0.032
-          const brakeRange = braking ? Math.round(32 + 24 * nightFade) : 54
-          const brakeHalf = braking ? Math.round(8 + 6 * nightFade) : 14
-          const spec = braking ? 1.35 : 1.05, score = baseScore * (braking ? 1.15 : 0.85)
+          const brakeRange = braking ? Math.round(32 + 56 * nightFade) : Math.round(54 + 26 * nightFade)
+          const brakeHalf = braking ? Math.round(8 + 16 * nightFade) : Math.round(14 + 8 * nightFade)
+          const spec = (braking ? 1.35 + 0.45 * nightFade : 1.05 + 0.30 * nightFade) * (1 + frameWet * 0.55 * nightFade)
+          const score = baseScore * (braking ? 1.15 : 0.85)
           if (twin) {
             // Each lamp takes half, so the pair throws what the one light between them did.
             for (let side = -1; side <= 1; side += 2) {
@@ -1091,15 +1098,40 @@ export function createLocalLights(device: GPUDevice): LocalLights {
 
       // 5. Nitrous boost exhaust glow (player boost).
       if (boost > 0.05) {
-        const backOff = halfLen + 2.5
-        const power = boost * 5.0
-        pushEmit(
-          inUniform, inCluster,
-          bx - fx * backOff + ux * 4.5, by - fy * backOff + uy * 4.5, bz - fz * backOff + uz * 4.5,
-          0, -1, 0,
-          0.16 * power, 0.74 * power, 1.0 * power,
-          155, 44, -2.0, -1.0, 0.0, 0.0, 1.2, baseScore * 1.4, LIGHT_CAR, ROLE_BOOST,
-        )
+        let px = 0, py = 0, pz = 0
+        let emitBoost = true
+        if (Array.isArray(exhaustTips)) {
+          let sumF = 0, sumU = 0, sumR = 0, tipCount = 0
+          for (let i = 0; i < exhaustTips.length; i++) {
+            const tip = exhaustTips[i]
+            if (tip && Number.isFinite(tip[0]) && Number.isFinite(tip[1]) && Number.isFinite(tip[2])) {
+              sumF += tip[0]; sumU += tip[1]; sumR += tip[2]; tipCount++
+            }
+          }
+          if (tipCount === 0) {
+            emitBoost = false
+          } else {
+            const cf = sumF / tipCount, cu = sumU / tipCount, cr = sumR / tipCount
+            px = bx + fx * cf + ux * cu + rx * cr
+            py = by + fy * cf + uy * cu + ry * cr
+            pz = bz + fz * cf + uz * cu + rz * cr
+          }
+        } else {
+          const backOff = halfLen + 2.5
+          px = bx - fx * backOff + ux * 4.5
+          py = by - fy * backOff + uy * 4.5
+          pz = bz - fz * backOff + uz * 4.5
+        }
+        if (emitBoost) {
+          const power = boost * 5.0
+          pushEmit(
+            inUniform, inCluster,
+            px, py, pz,
+            0, -1, 0,
+            0.16 * power, 0.74 * power, 1.0 * power,
+            155, 44, -2.0, -1.0, 0.0, 0.0, 1.2, baseScore * 1.4, LIGHT_CAR, ROLE_BOOST,
+          )
+        }
       }
     },
     addStreetLamps(lamps, count = lamps.length, nightW = 0, meshHeads = false) {
