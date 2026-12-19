@@ -1,4 +1,5 @@
 // Shared avatar and rendering contracts for the page, Studio and skinned renderers.
+import type { DrawnBody } from './ragdoll-bridge.ts'
 import type { Offscreen } from '../probe/gpu.ts'
 import type { CharacterAsset } from './character-format.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
@@ -95,6 +96,8 @@ export interface CharacterRenderer {
    * character, or under an open canopy (`skinnedDeclineReason`), is left to `figure()`.
    */
   claim(p: Person, distCells?: number): CharacterPlacement
+  /** The body of `seed` as it was drawn in this frame or the last, or null if it was not: what a fall starts from (#1405). */
+  drawnBody(seed: number): DrawnBody | null
   /** Uploads instance & joint palettes for all claimed characters and prepares pipelines. */
   prepare(to: Offscreen, view: View, temporal?: OverlayTemporal): boolean
   /** Records skinned character draws into the shared TBDR overlay render pass. */

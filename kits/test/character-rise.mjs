@@ -14,7 +14,7 @@ import { limbRigFor } from '../characters/character-ik.ts'
 import { placeRise, riseAt, riseFrame, RISE_WALKS, RISES } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
-import { lowest, skinOf } from './motion/skin.mjs'
+import { lowest, shoeVertices, skinOf } from './motion/skin.mjs'
 import { roster, donors } from './motion/cast.mjs'
 
 const CORE = process.argv.includes('--core'), DT = 1 / 60
@@ -54,7 +54,7 @@ const bodyOf = (asset) => {
   if (!skin.has(asset)) {
     const rig = limbRigFor(asset), joints = Array.from(asset.jointNodes, (_, j) => j)
     const some = (j) => { const all = skinOf(asset, j); return all.filter((_, i) => i % Math.max(1, Math.floor(all.length / 60)) === 0) }
-    skin.set(asset, { rig, all: joints.flatMap(some) })
+    skin.set(asset, { rig, all: joints.flatMap(some), shoes: shoeVertices(asset, rig) })
   }
   return skin.get(asset)
 }
@@ -65,7 +65,7 @@ const bodyOf = (asset) => {
  * `room`: how far from their hips the nearest place to stand is.
  */
 const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
-  const inst = createAnimInstance(asset), { rig, all } = bodyOf(asset), frames = []
+  const inst = createAnimInstance(asset), { rig, all, shoes } = bodyOf(asset), frames = []
   const lean = Math.atan(slope), q = [0, 0, Math.sin(lean / 2), Math.cos(lean / 2)]
   const tilt = (r) => ({ ...r, pelvisPos: quatRotate(q, r.pelvisPos), bones: r.bones.map((b) => quatMul(q, b)) })
   const ground = (x) => x * slope
@@ -83,7 +83,7 @@ const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
       M[j + c] = o[0]; M[j + c + 1] = (o[1] - o[0] * slope) * k; M[j + c + 2] = o[2]; M[j + c + 3] = J[j + c + 3]
     }
     const { y: low, vertex } = lowest(asset, M, all), part = asset.nodes[asset.jointNodes[asset.skinJoints[vertex * 4]]].name
-    frames.push({ what, low, part, faces: inst.facing, hips: at(rig.hips), head: at(asset.bones.head), hands: [at(rig.armL[2]), at(rig.armR[2])], feet: [at(rig.legL[2]), at(rig.legR[2])] })
+    frames.push({ what, low, part, shoes: shoes.map((s) => lowest(asset, M, s).y), faces: inst.facing, hips: at(rig.hips), head: at(asset.bones.head), hands: [at(rig.armL[2]), at(rig.armR[2])], feet: [at(rig.legL[2]), at(rig.legR[2])] })
   }
   const lies = poseToLimbTransforms(tilt(recs[0]))
   for (let i = 0; i < 20; i++) draw({ at: lies.feetPos, yaw: lies.yaw, ragdollPose: lies }, 'lies')
@@ -109,9 +109,9 @@ const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
 }
 
 const dist = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
-const judge = ({ frames }) => {
+const judge = ({ frames, stands }) => {
   for (const f of frames) assert.ok([f.low, ...f.hips, ...f.head].every(Number.isFinite), `${f.what}: a body is drawn (${f.low}, ${f.hips})`)
-  const r = { float: 0, sunk: 0, hips: 0, head: 0, hand: 0, lastHips: 0, lastFeet: 0, up: 0, pop: 0, turn: 0 }
+  const r = { float: 0, sunk: 0, hips: 0, head: 0, hand: 0, lastHips: 0, lastFeet: 0, up: 0, pop: 0, turn: 0, legs: 0 }
   // (The ragdoll leaves them a little over the road or in it, a pack on the back up to 30 cm in. They come to it by degrees:
   // until the ragdoll is blended out they may be as far off as they lay.)
   const from = frames.findIndex((f) => f.what === 'rises'), lay = frames[from - 1].low
@@ -122,6 +122,10 @@ const judge = ({ frames }) => {
       r.float = Math.max(r.float, f.what === 'walks' ? 0 : f.low - (early ? Math.max(0, lay) : 0))
       r.sunk = Math.max(r.sunk, -f.low - (early ? Math.max(0, -lay) : 0))
     }
+    // Off their back both legs hung in the air as the chest came up, with nothing under them but the seat. Each is down for
+    // as long as it is held, and then one of them.
+    const rising = (i - from) * DT, held = (stands.on && RISES[stands.on].feetLie || 0) * (RISES[stands.on]?.seconds ?? 0)
+    if (f.what === 'rises' && rising > RAGDOLL_OUT_SECONDS + 0.05 && rising < 0.9) r.legs = Math.max(r.legs, rising < held ? Math.max(...f.shoes) : Math.min(...f.shoes))
     if (f.what === 'lies' && i < 20) continue
     r.hips = Math.max(r.hips, dist(f.hips, was.hips) / DT); r.head = Math.max(r.head, dist(f.head, was.head) / DT)
     // A jump: how far the hips are from where the two frames before would have them next.
@@ -144,10 +148,10 @@ if (process.argv.includes('--trace')) {
   frames.forEach((f, i) => { if (i > 17 && i < 110 && (i < 45 || i % 5 === 0)) console.log(i, f.what, 'low', f.low.toFixed(2), f.part, '| hips', f1(f.hips), '| hands', f1(f.hands[0]), '/', f1(f.hands[1]), '| feet', f1(f.feet[0]), '/', f1(f.feet[1])) })
   process.exit()
 }
-const show = (r) => `${r.name.padEnd(22)} ${r.on.padEnd(6)} floats ${r.float.toFixed(2)}  sinks ${r.sunk.toFixed(2)}  hips ${r.hips.toFixed(0)}/s  head ${r.head.toFixed(0)}/s  hands ${r.hand.toFixed(0)}/s  letting go: hips ${r.lastHips.toFixed(2)} feet ${r.lastFeet.toFixed(2)} head up ${r.up.toFixed(0)}/s  pop ${r.pop.toFixed(2)}  turns ${r.turn.toFixed(1)}/s`
+const show = (r) => `${r.name.padEnd(22)} ${r.on.padEnd(6)} floats ${r.float.toFixed(2)}  sinks ${r.sunk.toFixed(2)}  hips ${r.hips.toFixed(0)}/s  head ${r.head.toFixed(0)}/s  hands ${r.hand.toFixed(0)}/s  letting go: hips ${r.lastHips.toFixed(2)} feet ${r.lastFeet.toFixed(2)} head up ${r.up.toFixed(0)}/s  pop ${r.pop.toFixed(2)}  turns ${r.turn.toFixed(1)}/s  legs ${r.legs.toFixed(2)}`
 /** What nobody should see (cells, 10 cm): the whole body off the ground or a limb in it, a part that jumps, a slide or a spin as the rise lets go, or
  * somebody who springs out of a crouch faster than legs put them there (2 m/s). */
-const MOST = { float: 0.5, sunk: 0.5, hips: 60, head: 75, hand: 150, lastHips: 2, lastFeet: 1.5, up: 20, pop: 0.5, turn: 7.1 }
+const MOST = { float: 0.5, sunk: 0.5, hips: 60, head: 75, hand: 150, lastHips: 2, lastFeet: 1.5, up: 20, pop: 0.5, turn: 7.1, legs: 0.3 }
 const holds = (rows, what) => {
   for (const [k, most] of Object.entries(MOST)) {
     const worst = rows.reduce((a, b) => (b[k] > a[k] ? b : a))

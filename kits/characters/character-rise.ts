@@ -20,11 +20,13 @@ export interface RiseTake {
   /** When the hands and then the body leave the floor (fractions of the whole take): until then they are held to it. */
   readonly handsLift: number
   readonly lifts: number
+  /** Until when the shoes lie on the floor too (a fraction of the whole take), though the take has them over it. */
+  readonly feetLie?: number
 }
 
 export const RISES: Readonly<Record<LyingOn, RiseTake>> = {
   prone: { clip: 'getUpProne', from: 0.4, to: 1.84, seconds: 1.25, hips: [-0.70, -3.77], head: -2.042, handsLift: 0.3, lifts: 0.43 },
-  supine: { clip: 'getUpSupine', from: 0, to: 1.7, seconds: 1.7, hips: [5.33, 3.66], head: 0.729, handsLift: 0.5, lifts: 0.5 },
+  supine: { clip: 'getUpSupine', from: 0, to: 1.7, seconds: 1.7, hips: [5.33, 3.66], head: 0.729, handsLift: 0.5, lifts: 0.5, feetLie: 0.46 },
 }
 
 /** How far in they are on their feet, and one who asks to move may (of the whole rise). */

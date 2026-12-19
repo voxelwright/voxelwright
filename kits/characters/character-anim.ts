@@ -13,6 +13,7 @@ import {
   RUN_ENTER_PACE,
   limitedByGround,
   COMBAT_BLEND_SECONDS,
+  JUMP_OUT_SECONDS,
   RAGDOLL_IN_SECONDS,
   RAGDOLL_OUT_SECONDS,
   WALK_REF_PACE,
@@ -38,7 +39,8 @@ import {
   type PoseInertializer,
   type TransitionMode,
 } from './character-graph.ts'
-import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor } from './character-ragdoll.ts'
+import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
+import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -211,12 +213,16 @@ export interface CharacterAnimInstance {
   readonly outS: Float32Array<ArrayBuffer>
   readonly outModel: Float32Array<ArrayBuffer>
   readonly outAnchor: [number, number, number]
+  /** How fast the drawn place went from the frame before the last to the last (world cells a second). */
+  readonly outGoes: [number, number, number]
   hasOut: boolean
   readonly snapT: Float32Array<ArrayBuffer>
   readonly snapR: Float32Array<ArrayBuffer>
   readonly snapS: Float32Array<ArrayBuffer>
   readonly snapModel: Float32Array<ArrayBuffer>
   readonly snapAnchor: [number, number, number]
+  /** How the remembered placement goes on while it is blended out of (world cells a second). */
+  readonly snapGoes: [number, number, number]
   snapElapsed: number
   snapDuration: number
   /** Independent placement blend timer so car-exit/ragdoll model blends finish without resetting on locomotion changes (#1497). */
@@ -397,12 +403,14 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     outS: new Float32Array(nNodes * 3),
     outModel: new Float32Array(16),
     outAnchor: [0, 0, 0],
+    outGoes: [0, 0, 0],
     hasOut: false,
     snapT: new Float32Array(nNodes * 3),
     snapR: new Float32Array(nNodes * 4),
     snapS: new Float32Array(nNodes * 3),
     snapModel: new Float32Array(16),
     snapAnchor: [0, 0, 0],
+    snapGoes: [0, 0, 0],
     snapElapsed: 0,
     snapDuration: 0,
     modelBlendElapsed: 0,
@@ -1419,6 +1427,7 @@ export function snapshotPose(
   if (blendModel) {
     inst.snapModel.set(inst.outModel)
     inst.snapAnchor[0] = inst.outAnchor[0]; inst.snapAnchor[1] = inst.outAnchor[1]; inst.snapAnchor[2] = inst.outAnchor[2]
+    inst.snapGoes.fill(0)
     inst.modelBlendElapsed = 0
     inst.modelBlendDuration = duration
   }
@@ -1429,6 +1438,23 @@ export function snapshotPose(
 }
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
+
+/** Keeps the placement this frame is drawn with, and how it went since the last. Put down somewhere else, it went
+ * nowhere. With time stopped it is as it was. */
+function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean): void {
+  for (let k = 0; k < 3; k++) {
+    if (teleported || !inst.hasOut) inst.outGoes[k] = 0
+    else if (dt > 1e-3) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
+    inst.outAnchor[k] = anchor[k]
+  }
+  inst.outModel.set(inst.model)
+}
+
+/** The body as it was last drawn, and as it was going: what somebody who is struck falls from. */
+export function drawnBodyOf(inst: CharacterAnimInstance): DrawnBody | null {
+  const rig = inst.hasOut ? ragdollRigFor(inst.asset) : null
+  return rig && { ...segmentsOf(inst.asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), goes: [inst.velX, 0, inst.velZ] }
+}
 
 const smoothstep01 = (x: number): number => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t) }
 
@@ -2289,6 +2315,17 @@ function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTak
     solveTwoBone(asset, w, localR, arm, w[a+12] + x*spread, y, w[a+14] + z*spread,
       w[b+12] - w[a+12], w[b+13] - w[a+13], w[b+14] - w[a+14], weight)
   }
+  // Off their back the recorded legs hang 10 cm over the road for half a second as the chest comes up: a sit-up, with
+  // nothing under it but the seat.
+  const lies = take.feetLie === undefined || !rig.legL || !rig.legR ? 0 : brought * (1 - smoothstep01((phase - take.feetLie) / 0.14))
+  if (lies > 0) for (const [k, leg] of [rig.legL!, rig.legR!].entries()) {
+    const over = low[3 + k] + dy - 0.04
+    if (!(over > 0) || !Number.isFinite(over)) continue
+    const a = leg[0]*16, b = leg[1]*16, c = leg[2]*16
+    // (The knee stays over the line from hip to ankle: a leg nearly straight may not fold the other way.)
+    solveTwoBone(asset, w, localR, leg, w[c+12], w[c+13] - over, w[c+14],
+      w[b+12] - w[a+12], w[b+13] - w[a+13] + over, w[b+14] - w[a+14], lies)
+  }
   forwardKinematics(asset, localT, localR, localS, w)
 }
 
@@ -3000,8 +3037,7 @@ export function stepCharacterRootOnly(
   }
 
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
-  inst.outModel.set(inst.model)
-  inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
+  keepPlacement(inst, anchor, dt, teleported)
   inst.prevAnchor[0] = anchor[0]; inst.prevAnchor[1] = anchor[1]; inst.prevAnchor[2] = anchor[2]
   inst.wasInCar = Boolean(p.inCar)
 
@@ -3334,7 +3370,9 @@ export function stepCharacterAnim(
   // Arm ragdoll entry/exit transitions before target-velocity sampling so same-clip ragdoll exits
   // still compute incoming target velocities at the clean pre-IK clip stage.
   if (ragOn !== inst.ragdollOn) {
-    if (!snapImmediate) snapshotPose(inst, ragOn ? RAGDOLL_IN_SECONDS : RAGDOLL_OUT_SECONDS, null, true)
+    if (!snapImmediate) snapshotPose(inst, !ragOn ? RAGDOLL_OUT_SECONDS : inst.wasInCar ? JUMP_OUT_SECONDS : RAGDOLL_IN_SECONDS, null, true)
+    // What they leave goes on as it went: the seat of a car at 100 km/h. Left where it was, it had them come out far behind the door.
+    if (ragOn && !snapImmediate) { inst.snapGoes[0] = inst.outGoes[0]; inst.snapGoes[1] = inst.outGoes[1]; inst.snapGoes[2] = inst.outGoes[2] }
     inst.ragdollOn = ragOn
   }
 
@@ -3458,9 +3496,7 @@ export function stepCharacterAnim(
         // Aiming, the body stands where it aims now: drop the remembered placement so the blend never turns it back.
         if (aiming) { inst.snapModel.set(inst.model); inst.snapAnchor[0] = anchor[0]; inst.snapAnchor[1] = anchor[1]; inst.snapAnchor[2] = anchor[2] }
         SNAP_MODEL_SCRATCH.set(inst.snapModel)
-        SNAP_MODEL_SCRATCH[12] += inst.snapAnchor[0] - anchor[0]
-        SNAP_MODEL_SCRATCH[13] += inst.snapAnchor[1] - anchor[1]
-        SNAP_MODEL_SCRATCH[14] += inst.snapAnchor[2] - anchor[2]
+        for (let k = 0; k < 3; k++) SNAP_MODEL_SCRATCH[12 + k] += inst.snapAnchor[k] + inst.snapGoes[k] * inst.modelBlendElapsed - anchor[k]
         const w = mu * mu * (3 - 2 * mu)
         blendSimilarity(SNAP_MODEL_SCRATCH, inst.model, w, inst.model)
       }
@@ -3528,8 +3564,7 @@ export function stepCharacterAnim(
   inst.lastFullSeconds = seconds
   inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
-  inst.outModel.set(inst.model)
-  inst.outAnchor[0] = anchor[0]; inst.outAnchor[1] = anchor[1]; inst.outAnchor[2] = anchor[2]
+  keepPlacement(inst, anchor, dt, teleported)
   inst.hasOut = true
 
   if (asset.jointNodes.length > 0) {
