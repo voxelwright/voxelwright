@@ -24,11 +24,22 @@ export const NEED_SUMMONED = -1
 export const NEED_CAST = 1e9
 
 const expected = new Set<string>()
+const expectListeners = new Set<() => void>()
 /** Asks for a model whose car is not in the world yet, such as one the camera is about to cut to. It loads as a summoned
  * car's does and keeps its place until the returned call. */
 export function expectModel(id: string): () => void {
   expected.add(id)
+  for (const fn of expectListeners) fn()
   return () => { expected.delete(id) }
+}
+/** True while `expectModel(id)` is actively holding a preload request (#1645). */
+export function isModelExpected(id: string): boolean {
+  return expected.has(id)
+}
+/** Subscribes to new `expectModel` requests so the residency loop can wake immediately instead of waiting for its idle timer (#1645). */
+export function onExpectModel(fn: () => void): () => void {
+  expectListeners.add(fn)
+  return () => { expectListeners.delete(fn) }
 }
 /** Writes what `expectModel` asked for into `out`, beside what the world's own cars need. */
 export function expectedNeeds(out: Map<string, number>): void {
