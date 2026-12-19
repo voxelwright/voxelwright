@@ -1,19 +1,127 @@
 // Real-world verification of unified vehicle lighting (headlights, taillights, brake lights, hazards)
 // and San Francisco street lamps illuminating the environment, people, and other cars across Low/Medium/High presets.
 //
-//   node test/car-lights.mjs [--no-build] [--dist dist-sf] [--shots /path/to/shots] [--headed]
+//   node test/car-lights.mjs [--cpu] [--no-build] [--dist dist-sf] [--shots /path/to/shots] [--headed]
 import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { arg, CHROME, has, here, loadPlaywright, turn } from './kit.mjs'
+import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { plain } from '../player/serve.mjs'
+
+const failures = [], errors = []
+const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
+
+/** Pure-JS CPU verification of addVehicle brake/taillight wet-road radiance, low-beam scatter, and exhaustTips boost anchor. */
+function runCpuChecks() {
+  console.log('\n0. CPU addVehicle checks (taillight wet-road bounce, low-beam pool, exhaustTips boost anchor):')
+  const writes = []
+  globalThis.GPUBufferUsage ??= { UNIFORM: 1, COPY_DST: 2 }
+  globalThis.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
+  globalThis.GPUTextureUsage ??= { TEXTURE_BINDING: 1 }
+  const mockDevice = {
+    createBuffer: (d) => ({ size: d.size, label: d.label }),
+    queue: {
+      writeBuffer: (_buf, _off, data, dOff = 0, size) => {
+        const bytes = data instanceof ArrayBuffer
+          ? new Uint8Array(data, dOff, size)
+          : new Uint8Array(data.buffer, data.byteOffset + dOff * 4, size ? size * 4 : undefined)
+        writes.push(bytes.slice())
+      },
+    },
+  }
+  const view = { eye: [0, 20, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.7 }
+  const lights = createLocalLights(mockDevice)
+  const HEADER_FLOATS = 8, CELLS_U32 = 128, ITEMS_BASE = HEADER_FLOATS + CELLS_U32, STRIDE = 16
+
+  const emitOnce = ({ dark, wet, head, brake, boost, fx = 1, fy = 0, fz = 0, rx = 0, ry = 0, rz = 1, ux = 0, uy = 1, uz = 0, bx = 100, by = 0, bz = 0, exhaustTips = undefined }) => {
+    writes.length = 0
+    lights.beginFrame(view, 0, 0, 0, 'high', dark, wet)
+    lights.addVehicle(bx, by, bz, fx, fy, fz, rx, ry, rz, ux, uy, uz, 22, 10, 14, head, brake, 0, 0, boost, true, undefined, null, exhaustTips)
+    lights.finishFrame()
+    if (lights.count === 0) return []
+    const last = writes[writes.length - 1]
+    const f32 = new Float32Array(last.buffer)
+    const u32 = new Uint32Array(last.buffer)
+    const count = u32[4]
+    const items = []
+    for (let i = 0; i < count; i++) {
+      const o = ITEMS_BASE + i * STRIDE
+      const cosOuter = f32[o + 7]
+      const cosInner = cosOuter + 1 / f32[o + 11]
+      items.push({
+        px: f32[o], py: f32[o + 1], pz: f32[o + 2],
+        range: Math.round(Math.sqrt(1 / f32[o + 3])),
+        dx: f32[o + 4], dy: f32[o + 5], dz: f32[o + 6],
+        cosOuter, cosInner,
+        cr: f32[o + 8], cg: f32[o + 9], cb: f32[o + 10],
+        dHalf: Math.round(Math.sqrt(1 / f32[o + 12])),
+        focus: f32[o + 13],
+        spec: f32[o + 15],
+      })
+    }
+    return items
+  }
+
+  // (a) Wet-road night taillight/brake radiance, specBoost, brakeRange >= 88, dHalf >= 24, and daytime restraint.
+  const wetBrake = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 })
+  const wetTails = wetBrake.filter((l) => l.dx < 0)
+  check(wetTails.length === 2, `night wet braking emits twin rear lights (${wetTails.length})`)
+  const minBrakeRange = Math.min(...wetTails.map((l) => l.range))
+  const minBrakeHalf = Math.min(...wetTails.map((l) => l.dHalf))
+  const minBrakeCr = Math.min(...wetTails.map((l) => l.cr))
+  const minBrakeSpec = Math.min(...wetTails.map((l) => l.spec))
+  check(minBrakeRange >= 88 && minBrakeHalf >= 24, `wet night brake range=${minBrakeRange} (>= 88) & dHalf=${minBrakeHalf} (>= 24)`)
+  check(minBrakeCr >= 2.8 && minBrakeSpec >= 2.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 2.8) & spec=${minBrakeSpec.toFixed(2)} (>= 2.0)`)
+
+  const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
+  check(dryBrake.length === 2 && dryBrake[0].range >= 88 && dryBrake[0].dHalf >= 24 && dryBrake[0].cr >= 2.2, `dry night brake reaches range=${dryBrake[0]?.range}, dHalf=${dryBrake[0]?.dHalf}, cr=${dryBrake[0]?.cr.toFixed(2)}`)
+
+  const evalWgsl = localLightsEval({ withOcclusion: false, withWet: true })
+  check(/l\.shape\.w/.test(evalWgsl), 'localLightsEval reads per-light spec boost l.shape.w for wet asphalt & car flanks')
+
+  // Daytime safety: brake lights stay restrained when dark === 0 even in rain with headlights on.
+  const dayBrake = emitOnce({ dark: 0.0, wet: 0.85, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
+  check(dayBrake.length === 2 && dayBrake[0].cr < 1.0, `daytime brake stays restrained (cr=${dayBrake[0]?.cr.toFixed(2)} < 1.0)`)
+
+  // Low-beam near-bumper scatter pool widened (keeps cosOuter=0.77 for skin-clip compatibility while widening cosInner/focus).
+  const lowHeads = wetBrake.filter((l) => l.dx > 0)
+  check(
+    lowHeads.length === 2 && Math.abs(lowHeads[0].cosOuter - 0.77) < 1e-4 && lowHeads[0].cosInner <= 0.91 && lowHeads[0].focus < 0.85,
+    `low-beam near-bumper scatter widened (cosOuter=${lowHeads[0]?.cosOuter.toFixed(2)}, cosInner=${lowHeads[0]?.cosInner.toFixed(2)}, focus=${lowHeads[0]?.focus.toFixed(2)})`,
+  )
+
+  // (b) Boost point light tracks transformed exhaustTips centroid; exhaustTips: [] suppresses boost light; null/undefined preserves legacy fallback.
+  const tipPose = { bx: 120, by: 12, bz: -40, fx: 0, fy: 0, fz: -1, rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 }
+  const tipsBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: [[-24, 3.2, -6], [-24, 3.2, 2]] })
+  const boostLights = tipsBoost.filter((l) => l.cosOuter < -1.5)
+  // Centroid in local frame: fwd=-24, up=3.2, right=-2 -> world: (120 + 1*(-2), 12 + 1*3.2, -40 + (-1)*(-24)) = (118, 15.2, -16).
+  const expectedPos = [118, 15.2, -16]
+  const posErr = boostLights[0]
+    ? Math.hypot(boostLights[0].px - expectedPos[0], boostLights[0].py - expectedPos[1], boostLights[0].pz - expectedPos[2])
+    : Infinity
+  check(boostLights.length === 1 && posErr < 1e-4, `boost light tracks transformed exhaustTips centroid (${boostLights[0] ? `${boostLights[0].px.toFixed(2)},${boostLights[0].py.toFixed(2)},${boostLights[0].pz.toFixed(2)}` : 'none'} vs 118,15.2,-16)`)
+
+  const evBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: [] })
+  check(evBoost.length === 0, `exhaustTips: [] (EV) emits zero boost exhaust flame lights (got ${evBoost.length})`)
+
+  const legacyBoost = emitOnce({ ...tipPose, dark: 1.0, wet: 0.0, head: 0, brake: 0, boost: 1.0, exhaustTips: null })
+  const legacyExpected = [120, 16.5, -15.5] // bx - fx*(22+2.5) + ux*4.5
+  const legacyErr = legacyBoost[0]
+    ? Math.hypot(legacyBoost[0].px - legacyExpected[0], legacyBoost[0].py - legacyExpected[1], legacyBoost[0].pz - legacyExpected[2])
+    : Infinity
+  check(legacyBoost.length === 1 && legacyErr < 1e-4, `exhaustTips: null preserves legacy center-bumper fallback (err=${legacyErr.toFixed(5)})`)
+}
+
+runCpuChecks()
+if (has('cpu')) {
+  console.log(`\ncar-lights --cpu: ${failures.length ? `FAIL (${failures.length})\n  - ${failures.join('\n  - ')}` : 'PASS'}`)
+  process.exit(failures.length ? 1 : 0)
+}
 
 const dist = resolve(here, arg('dist', 'dist-sf'))
 const shots = arg('shots', join(homedir(), '.village', 'engine', 'sf', 'car-lights-check'))
-const failures = [], errors = []
-const check = (ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failures.push(what) }
 
 if (!has('no-build')) {
   const built = spawnSync(process.execPath, [join(here, 'sf/build.mjs'), '--out', dist], { cwd: here, encoding: 'utf8' })
@@ -24,6 +132,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
+const { chromium } = await loadPlaywright()
 const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 const settle = (page) =>
