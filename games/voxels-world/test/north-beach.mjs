@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../places/sf/north-beach.ts'
 import { createLab, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../../engine/test/lib/drive-lab.mjs'
 import { createLivingHeard } from '../../../kits/vehicles/living/heard.ts'
-import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
+import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, nicoSays, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
 import { runTime } from '../places/sf/north-beach-ui.ts'
 import { openSave, SAVE_KEY, save } from '../../../engine/page/save.ts'
 import { createStreetRecords } from '../../../engine/page/street-records.ts'
@@ -228,6 +228,12 @@ test('an interrupted courier placement rolls back exactly once and releases the 
     f.run.destroy()
     assert.deepEqual(f.landings, [false], cause)
   }
+})
+
+test('Nico calls out only to a player near enough to read it between the houses', () => {
+  assert.equal(nicoSays(80, false), undefined, 'from 80 m his line was drawn half behind a corner')
+  assert.match(nicoSays(45, false), /stripes/)
+  assert.match(nicoSays(10, true), /again/)
 })
 
 test('waiting out the welcome in the square preserves Nico’s tip and the optional invitation', () => {
@@ -464,10 +470,10 @@ test('a step asked for before the car was put down cannot leave it hanging there
   // asks are done in order, and an answer is handed over when the test says. In the arrival that hung (2026-12-19) the
   // last step's answer came 5 ms after the car was placed, and said that nothing moved. The others had it before.
   const asks = [], was = { Worker: globalThis.Worker, location: globalThis.location, engine: globalThis.engine, setInterval: globalThis.setInterval }
-  // (The page's bridge lives as long as the page, and so does its timer. Left running, it would keep this process from ending.)
-  const timers = []
+  // (The page's bridge lives as long as the page, and so do its timer and its worker, with a line to it and a ping. Any of them left keeps this process from ending.)
+  const timers = [], workers = []
   globalThis.setInterval = (...of) => { const timer = was.setInterval(...of); timers.push(timer); return timer }
-  globalThis.Worker = class { postMessage(ask) { asks.push(ask) } addEventListener() {} terminate() {} }
+  globalThis.Worker = class { constructor() { workers.push(this) } postMessage(ask) { asks.push(ask) } addEventListener() {} terminate() {} }
   globalThis.location = new URL('http://localhost/')
   globalThis.engine = {}
   try {
@@ -524,7 +530,10 @@ test('a step asked for before the car was put down cannot leave it hanging there
       for (let i = 0; i < 400; i++) { bridge.fallOn(1 / 60); work(); hear() }
       assert.equal(ticking || bodies > 0, false, 'and once it sleeps no more steps are asked for')
     }
-  } finally { timers.forEach(clearInterval); Object.assign(globalThis, was) }
+  } finally { timers.forEach(clearInterval); for (const worker of workers) worker.terminate(); Object.assign(globalThis, was) }
+  // It hung the machine's queue for forty minutes on 2026-12-19.
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(process.getActiveResourcesInfo().filter((r) => r === 'MessagePort'), [], 'nothing of the bridge is left open')
 })
 
 test('a solver that stops is not a car that sleeps', () => {
