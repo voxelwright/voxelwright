@@ -258,6 +258,57 @@ console.log('  ok   only the views node reads the source views; a node reading t
 
 await (await import('./lib/packed-review.mjs')).checkPackedReview()
 
+// #2004: playedges.mjs must reject dark sky-tinted shadows and pale sky reflections around lamps/glass without
+// false-positiving, while still catching saturated source-paint bleed around lamps and into dark glass panes.
+{
+  const { measure, faultsOf, LAMP_PX, PANE_SHARE } = await import('../sf/assemble/playedges.mjs')
+  const hue = [0, 0.34, 1]
+  const W = 96, H = 96
+  const makeCase = (fillFn) => {
+    const data = new Uint8Array(W * H * 4), map = new Uint8Array(W * H)
+    // Lamp (id 1): 20x20 = 400 px (>= 200) at [10..29, 10..29]
+    for (let y = 10; y < 30; y++) for (let x = 10; x < 30; x++) map[y * W + x] = 1
+    // Rear pane (id 5): 56x56 = 3136 px (interior 52x52 = 2704 > 2000) at [36..91, 36..91]
+    for (let y = 36; y < 92; y++) for (let x = 36; x < 92; x++) map[y * W + x] = 5
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const [r, g, b] = fillFn(x, y, map[y * W + x])
+      const i = (y * W + x) * 4
+      data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = 255
+    }
+    return { frame: { width: W, height: H, data }, map }
+  }
+  const inRing = (x, y) => x >= 10 && x < 30 && y >= 30 && y < 34 // 20x4 = 80 px strictly inside 8 px ring outside lamp
+  // 1. Dark cool sky shadow in crevice around lamp & on glass: hi=78, ch=58, blue hue -> must NOT false-positive
+  {
+    const { frame, map } = makeCase((x, y, m) => (inRing(x, y) || m === 5) ? [20, 34, 78] : [28, 28, 30])
+    const got = measure(frame, map, hue)
+    assert.equal(got['head left'], 0, `dark cool shadow near lamp must not count as source paint bleed (got ${got['head left']})`)
+    assert.equal(got['rear pane'], 0, `dark cool shadow on rear glass must not count as bleed (got ${got['rear pane']})`)
+    assert.equal(faultsOf(got).length, 0)
+  }
+  // 2. Pale sky-tinted neutral specular reflection on bezel/chrome: hi=207, ch=61, sat=0.29 -> must NOT false-positive
+  {
+    const { frame, map } = makeCase((x, y) => inRing(x, y) ? [146, 159, 207] : [28, 28, 30])
+    const got = measure(frame, map, hue)
+    assert.equal(got['head left'], 0, `pale sky reflection near lamp must not count as source paint bleed (got ${got['head left']})`)
+    assert.equal(faultsOf(got).length, 0)
+  }
+  // 3. Genuine saturated source-paint bleed beside lamp ([42, 74, 156]) and dark-luma paint bleed into rear glass ([38, 65, 140], luma 65 <= 110)
+  {
+    const { frame, map } = makeCase((x, y, m) => {
+      if (inRing(x, y)) return [42, 74, 156]
+      if (m === 5 && y < 56) return [38, 65, 140]
+      return [28, 28, 30]
+    })
+    const got = measure(frame, map, hue)
+    assert.ok(got['head left'] > LAMP_PX, `real lamp border paint bleed must exceed ${LAMP_PX} (got ${got['head left']})`)
+    assert.ok(got['rear pane'] > PANE_SHARE, `saturated source-paint bleed on rear glass must exceed ${PANE_SHARE} (got ${got['rear pane']})`)
+    const faultNames = faultsOf(got).map(([n]) => n)
+    assert.ok(faultNames.includes('head left') && faultNames.includes('rear pane'), `expected both lamp and pane faults, got ${JSON.stringify(got)}`)
+  }
+  console.log('  ok   playedges rejects dark shadows and pale sky reflections while catching lamp and glass source-paint bleed (#2004)')
+}
+
 if (noPython) {
   console.log('  skip selftest.py (--no-python): Python wheel, closed-body, lamp, and uncut self-tests did not run')
 } else {

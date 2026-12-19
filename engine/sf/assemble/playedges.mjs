@@ -12,6 +12,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { plain } from '../../player/serve.mjs'
 import { CHROME, launchChrome, turn } from '../../test/kit.mjs'
 import { readPng, writePng } from '../detail.mjs'
@@ -19,6 +20,16 @@ import { decodeHuskPack } from '../husk-pack.mjs'
 import { huskModelMatrix } from '../../page/husk-car.ts'
 
 export const LAMP_PX = 40, PANE_SHARE = 0.1, PANE_LUMA = 110, RING = 8
+// Source-paint pixel thresholds (#2004): matches paintgate/partmaps pigment brightness (hi > 90) and chroma (ch > 45),
+// plus a minimum HSV saturation (ch / hi >= 0.42) so genuine dark cool shadows (hi <= 90) and pale sky-tinted neutral
+// reflections on bezels/chrome (sat < 0.42) never false-positive while saturated paint bleed around lamps or into glass does.
+export const SOURCE_CHROMA = 45, SOURCE_VAL = 90, SOURCE_SAT = 0.42, SOURCE_HUE_TOL = 0.3
+
+/** Whether an sRGB pixel carries saturated source paint (not a dark shadow or pale sky reflection). */
+export function isSourcePaint(r, g, b, hue) {
+  const lo = Math.min(r, g, b), hi = Math.max(r, g, b), ch = hi - lo
+  return hi > SOURCE_VAL && ch > SOURCE_CHROMA && ch / hi >= SOURCE_SAT && [r, g, b].every((c, k) => Math.abs((c - lo) / ch - hue[k]) < SOURCE_HUE_TOL)
+}
 
 const sub = (a, b) => a.map((v, i) => v - b[i]), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 
@@ -74,10 +85,7 @@ function paintRegions(regions, meta) {
 /** One frame's numbers: source-coloured pixels round each lamp in sight, and the rear pane's bright share. */
 export function measure(frame, map, hue, counted = null) {
   const { width: w, height: h, data } = frame
-  const source = (i) => {
-    const r = data[i * 4], g = data[i * 4 + 1], b = data[i * 4 + 2], lo = Math.min(r, g, b), ch = Math.max(r, g, b) - lo
-    return ch > 45 && Math.max(r, g, b) > 70 && [r, g, b].every((c, k) => Math.abs((c - lo) / ch - hue[k]) < 0.3)
-  }
+  const source = (i) => isSourcePaint(data[i * 4], data[i * 4 + 1], data[i * 4 + 2], hue)
   const out = {}
   for (const [id, name] of [[1, 'head left'], [2, 'head right'], [3, 'tail left'], [4, 'tail right']]) {
     const near = new Uint8Array(w * h)
@@ -99,13 +107,13 @@ export function measure(frame, map, hue, counted = null) {
     const i = y * w + x
     if (map[i] !== 5 || [i - 2, i + 2, i - 2 * w, i + 2 * w].some((j) => map[j] !== 5)) continue    // the pane's own edge is not its face
     pane++
-    if (0.2126 * data[i * 4] + 0.7152 * data[i * 4 + 1] + 0.0722 * data[i * 4 + 2] > PANE_LUMA) bright++
+    if (0.2126 * data[i * 4] + 0.7152 * data[i * 4 + 1] + 0.0722 * data[i * 4 + 2] > PANE_LUMA || source(i)) bright++
   }
   if (pane > 2000) out['rear pane'] = Math.round((bright / pane) * 1000) / 1000
   return out
 }
 
-const faultsOf = (got) => Object.entries(got).filter(([name, v]) => v > (name === 'rear pane' ? PANE_SHARE : LAMP_PX))
+export const faultsOf = (got) => Object.entries(got).filter(([name, v]) => v > (name === 'rear pane' ? PANE_SHARE : LAMP_PX))
 
 async function shoot({ dist, out, car, packs }) {
   const site = await plain(dist, '127.0.0.1', 0), back = await turn(), log = {}
@@ -157,26 +165,28 @@ async function shoot({ dist, out, car, packs }) {
   writeFileSync(join(out, 'frames.json'), JSON.stringify(log, null, 1))
 }
 
-const { values: args } = parseArgs({ options: {
-  dist: { type: 'string' }, out: { type: 'string' }, regions: { type: 'string' }, hue: { type: 'string' },
-  car: { type: 'string', default: 'hoshi_wrt' }, pack: { type: 'string', multiple: true }, 'measure-only': { type: 'boolean' },
-} })
-if (!args.out || !args.regions || !args.hue || !args.pack?.length || (!args.dist && !args['measure-only'])) throw new Error('Supply --dist, --out, --regions, --hue and one or more --pack name=<pack.bin>')
-const out = resolve(args.out), packs = args.pack.map((a) => [a.slice(0, a.indexOf('=')), resolve(a.slice(a.indexOf('=') + 1))])
-mkdirSync(out, { recursive: true })
-if (!args['measure-only']) await shoot({ dist: resolve(args.dist), out, car: args.car, packs })
-const regions = regionsOf(readFileSync(args.regions)), hue = args.hue.split(',').map(Number), frames = JSON.parse(readFileSync(join(out, 'frames.json'))), report = {}
-for (const [name, meta] of Object.entries(frames)) {
-  assert.equal(meta.scale, 1, `${name}: drawn at render scale ${meta.scale}, two frames are only comparable at 1`)
-  const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got)
-  // Where it read: lamps green, the rear pane yellow, each counted pixel cyan. A number is only as good as this picture.
-  for (let i = 0; i < map.length; i++) if (map[i]) frame.data.set(map[i] === 5 ? [255, 255, 0] : [0, 255, 0], i * 4)
-  for (const i of counted) frame.data.set([0, 255, 255], i * 4)
-  writeFileSync(join(out, `${name}.regions.png`), writePng(frame.width, frame.height, frame.data, 1))
-  report[name] = { ...got, PASS: !faults.length }
-  console.log(`${name.padEnd(22)} ${faults.length ? 'FAIL' : 'PASS'} ${JSON.stringify(got)}`)
+if (resolve(process.argv[1] ?? '') === fileURLToPath(import.meta.url)) {
+  const { values: args } = parseArgs({ options: {
+    dist: { type: 'string' }, out: { type: 'string' }, regions: { type: 'string' }, hue: { type: 'string' },
+    car: { type: 'string', default: 'hoshi_wrt' }, pack: { type: 'string', multiple: true }, 'measure-only': { type: 'boolean' },
+  } })
+  if (!args.out || !args.regions || !args.hue || !args.pack?.length || (!args.dist && !args['measure-only'])) throw new Error('Supply --dist, --out, --regions, --hue and one or more --pack name=<pack.bin>')
+  const out = resolve(args.out), packs = args.pack.map((a) => [a.slice(0, a.indexOf('=')), resolve(a.slice(a.indexOf('=') + 1))])
+  mkdirSync(out, { recursive: true })
+  if (!args['measure-only']) await shoot({ dist: resolve(args.dist), out, car: args.car, packs })
+  const regions = regionsOf(readFileSync(args.regions)), hue = args.hue.split(',').map(Number), frames = JSON.parse(readFileSync(join(out, 'frames.json'))), report = {}
+  for (const [name, meta] of Object.entries(frames)) {
+    assert.equal(meta.scale, 1, `${name}: drawn at render scale ${meta.scale}, two frames are only comparable at 1`)
+    const frame = readPng(readFileSync(join(out, `${name}.png`))), map = paintRegions(regions, meta), counted = [], got = measure(frame, map, hue, counted), faults = faultsOf(got)
+    // Where it read: lamps green, the rear pane yellow, each counted pixel cyan. A number is only as good as this picture.
+    for (let i = 0; i < map.length; i++) if (map[i]) frame.data.set(map[i] === 5 ? [255, 255, 0] : [0, 255, 0], i * 4)
+    for (const i of counted) frame.data.set([0, 255, 255], i * 4)
+    writeFileSync(join(out, `${name}.regions.png`), writePng(frame.width, frame.height, frame.data, 1))
+    report[name] = { ...got, PASS: !faults.length }
+    console.log(`${name.padEnd(22)} ${faults.length ? 'FAIL' : 'PASS'} ${JSON.stringify(got)}`)
+  }
+  writeFileSync(join(out, 'edges.json'), JSON.stringify(report, null, 1))
+  const last = packs.at(-1)[0]
+  process.exitCode = Object.entries(report).some(([name, r]) => name.endsWith(`-${last}`) && !r.PASS) ? 1 : 0
+  process.exit(process.exitCode)                                  // the game's server and browser leave handles open
 }
-writeFileSync(join(out, 'edges.json'), JSON.stringify(report, null, 1))
-const last = packs.at(-1)[0]
-process.exitCode = Object.entries(report).some(([name, r]) => name.endsWith(`-${last}`) && !r.PASS) ? 1 : 0
-process.exit(process.exitCode)                                  // the game's server and browser leave handles open
