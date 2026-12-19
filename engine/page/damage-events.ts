@@ -11,6 +11,8 @@ export type PlayerDamage =
   | { kind: 'fall'; speed: number; jumpSpeed?: number }
   | { kind: 'collision'; speed: number; inVehicle?: boolean }
   | { kind: 'weapon' | 'hazard'; speed: number }
+  /** A blow in a jump out of a moving car: the change of speed (cells a second), and the hardest one already paid for. */
+  | { kind: 'bailout'; speed: number; had: number }
   | { kind: 'explosion'; radius: number; distance: number }
 
 export interface PlayerDeath {

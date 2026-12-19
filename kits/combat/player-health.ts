@@ -8,9 +8,15 @@ const VEHICLE_COLLISION_THRESHOLD = 180 // cells/s (~18 m/s ≈ 40 mph); crumple
 const VEHICLE_COLLISION_SPAN = 240      // reaches cap at ~420 cells/s (~94 mph)
 const VEHICLE_COLLISION_MAX_HP = 28     // a single car crash never instant-kills a healthy driver (#1280)
 
+// Jumping out of a car hurts by the hardest blow on the way: nothing for a clean roll, this much into a wall at 100 km/h.
+const BAILOUT_THRESHOLD = 70
+const BAILOUT_MAX_HP = 35
+const bailoutAmount = (speed: number): number => Math.min(BAILOUT_MAX_HP, Math.max(0, speed - BAILOUT_THRESHOLD) * (BAILOUT_MAX_HP / 210))
+
 function damageAmount(hit: PlayerDamage): number {
   switch (hit.kind) {
     case 'police': return hit.amount
+    case 'bailout': return bailoutAmount(hit.speed) - bailoutAmount(hit.had)
     // Ignore jumps, parachute landings and ordinary road contact. Speeds are in cells/s.
     case 'fall': return (hit.speed - Math.max(80, (hit.jumpSpeed ?? 0) + 5)) * (100 / 140)
     case 'collision':
@@ -54,7 +60,8 @@ export class PlayerHealth {
       if (this.collisionCooldown > 0) return false
       this.collisionCooldown = hit.inVehicle ? 0.85 : 0.35
     }
-    this.hp = Math.max(0, this.hp - amount)
+    // The jump by itself never kills: it is the player's own way out.
+    this.hp = Math.max(hit.kind === 'bailout' ? Math.min(this.hp, 1) : 0, this.hp - amount)
     this.sinceHit = 0
     this.flash = Math.min(1, this.flash + 0.65)
     if (this.hp === 0) this.onDeath({ cause: hit.kind, from: { x: from.x, z: from.z } })

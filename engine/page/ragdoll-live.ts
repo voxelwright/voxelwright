@@ -10,6 +10,9 @@ import type { CombatSound } from './sound/combat.ts'
 /** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
 export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
 
+/** The most a ragdoll goes on in one answer (`step_ragdolls` in the core), however far its world does: below 24 frames a second it falls behind. */
+const RAGDOLL_MOST_SECONDS = 5 / 120
+
 /** Direct-fire weapon categories handled by per-bone shot resolution (#859). */
 export type ShotWeapon = 'rifle' | 'laser' | 'cannon'
 
@@ -424,6 +427,8 @@ export interface RagdollMoverCallbacks {
   ragdollReleaseGrab?(id: number, hand: GrabHandBone): Reply<boolean>
   /** Optional Wave 2 hook initiating dynamic prone/supine `GetUp` transition (#601). */
   ragdollStandUp?(id: number): Reply<boolean>
+  /** Takes a ragdoll out of the world: whoever it was is drawn another way from here (#1405). */
+  ragdollRemove?(id: number): void
   /** Optional Wave 2 hook reading live `SurvivalReflex` state directly from `core.wasm` (#601). */
   ragdollActiveReflex?(id: number): Reply<RagdollReflexKind>
   /** Notified whenever an actor's active survival reflex state changes (#601). */
@@ -566,6 +571,18 @@ export class RagdollLiveController {
     return { actor, id }
   }
 
+  /** Takes on someone the core threw out of a vehicle (#1405): `ragdollId` is theirs, and they get up by themselves. */
+  adopt(npcId: number, ragdollId: number, mover: RagdollMoverCallbacks): void {
+    this.forget(npcId)
+    const actor: Actor = {
+      npcId, ragdollId, spawn: Promise.resolve(ragdollId), mover, pendingHits: 0, reflex: emptyReflexState(),
+      damage: 0, hits: 0, ko: false, lastVocalAtMs: -Infinity, state: 'downed', detached: new Map(),
+    }
+    actor.reflex.standUpRequested = true
+    this.byNpc.set(npcId, actor)
+    this.byRagdoll.set(ragdollId, actor)
+  }
+
   private setActiveReflex(actor: Actor, next: RagdollReflexKind): void {
     if (actor.reflex.active === next) return
     actor.reflex.active = next
@@ -693,14 +710,20 @@ export class RagdollLiveController {
     return true
   }
 
-  ingestPoses(poses: readonly RagdollPoseRecord[]): void {
+  /** The seconds the core has stepped, as its answers told them. */
+  private stepped = 0
+
+  /** `seconds`: how far the core went on in the answer that brought these. */
+  ingestPoses(poses: readonly RagdollPoseRecord[], seconds = 0): void {
     const now = this.nowMs()
+    this.stepped += Math.min(seconds, RAGDOLL_MOST_SECONDS)
     for (const record of poses) {
       const actor = this.byRagdoll.get(record.id)
       if (!actor) continue
       // The upright spawn can precede the hit. A recovered intact non-KO person can resume their route.
       if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && !actor.ko && (!actor.pose || actor.pendingHits)) continue
       const pose = poseToLimbTransforms(record)
+      if (this.stepped > 0) pose.toldAt = this.stepped
       if ((record.missingLimbs & LETHAL_SEVER_MASK) !== 0) {
         actor.ko = true
         actor.state = 'ko'

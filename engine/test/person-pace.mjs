@@ -21,10 +21,10 @@ const hud = { panel: stub, cue: () => ({ remove() {} }), card() {}, notice() {} 
  * Walks someone along x through frames of `dts`, each drawn from what the frame before it asked for. `at(t)`: where the solver
  * has the body at its own time `t`; it goes in whole steps, and says where between two of them the time asked for falls.
  */
-const walk = ({ dts, at, seconds = 3, own = false, kind = () => 0, head = false, push = null, late = () => false, before = () => {}, air = () => false, horizon = 0.1, cap = Infinity, rate = 1 }) => {
+const walk = ({ dts, at, seconds = 3, own = false, kind = () => 0, head = false, push = null, late = () => false, before = () => {}, air = () => false, horizon = 0.1, cap = Infinity, rate = 1, onFoot }) => {
   const asks = [], from = []
   const pose = { x: 100, y: 20, z: 100, yaw: Math.PI / 2, pitch: -0.1 }
-  const me = person({ send: (a) => asks.push(a), wake() {}, own, kind, input: { held: (k) => k === 'KeyW' || k === 'ShiftLeft', turn: () => [0, 0], stick: [0, -1], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1 })
+  const me = person({ send: (a) => asks.push(a), wake() {}, own, kind, input: { held: (k) => k === 'KeyW' || k === 'ShiftLeft', turn: () => [0, 0], stick: [0, -1], push: () => () => {} }, hud, pose, folk: { from, draw() {}, drop() {} }, seed: 1, onFoot })
   if (head) me.view = 'head'
   if (push) me.footPushOut = push
   if (own) me.clock = rate
@@ -155,6 +155,21 @@ for (const own of [false, true]) {
   const { figures, me } = walk({ dts: [1 / 60, 1 / 30], at: (t) => [1000 + 45 * Math.min(t, 1), 200, 1000], seconds: 2 })
   const { off } = walk({ dts: [1 / 60, 1 / 10], at: run(45) })
   check(off < 1e-3 && Math.abs(figures.at(-1)[0] - 1045) < 1e-3 && Math.abs(me.feet.at[0] - 1045) < 1e-3, 'stopped, it stands where the solver has it')
+}
+// Thrown out of a car they tumble down the road with the body that walks hidden under them, and it is set down wherever they
+// are. Down a hill it was in the air the whole way, and as they got to their feet it landed: a fall of seconds, as an injury.
+{
+  const lands = (tumbles) => {
+    const heard = [], drop = (t) => Math.max(0, Math.min(t, 1.6) - 0.8)
+    walk({
+      dts: [1 / 60], seconds: 2.2, at: (t) => [1000, 300 - 90 * drop(t), 1000], air: (t) => t > 0.8 && t < 1.6, onFoot: (m) => { if (m.kind === 'land') heard.push(m) },
+      before: (me, _i, t) => { me.tumble = tumbles && t > 0.8 && t < 1.7 ? { on: 'prone', at: [1000, 300 - 90 * drop(t), 1000], yaw: 0, frame: [0, 0, 0, 1], t: 0, duration: 1 } : null },
+    })
+    return heard
+  }
+  const fell = lands(false), tumbled = lands(true)
+  check(fell.length === 1 && fell[0].speed > 60, `someone who falls 7 m lands (${fell.map((m) => m.speed.toFixed(0))} cells/s)`)
+  check(tumbled.length === 0, `someone who tumbles down as far does not land on top of it (${tumbled.length})`)
 }
 
 console.log(failures.length ? `person-pace: ${failures.length} failed` : 'person-pace: ok')

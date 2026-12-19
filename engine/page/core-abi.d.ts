@@ -266,6 +266,8 @@ export interface CoreBrowserExports {
   bodies_capture_orbit(cx: number, cy: number, cz: number, radius: number, max_count: number): number
   bodies_capture_fling(dx: number, dy: number, dz: number, speed: number): number
   ragdoll_spawn(x: number, y: number, z: number): number
+  ragdoll_bail(car: number, ox: number, oy: number, oz: number, yaw: number, px: number, py: number, pz: number): number
+  ragdoll_remove(id: number): number
   ragdoll_hit(id: number, bone: number, ix: number, iy: number, iz: number, cut_energy: number): number
   ballistics_fire(caliber: number, ox: number, oy: number, oz: number, dx: number, dy: number, dz: number): number
   shockwave_blast(x: number, y: number, z: number, radius: number, pressure: number, shrapnel: number): number

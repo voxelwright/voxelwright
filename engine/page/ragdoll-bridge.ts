@@ -174,6 +174,8 @@ export interface LimbTransform {
 /** Complete render-ready pose output produced by `poseToLimbTransforms`. */
 export interface RagdollRenderPose {
   id: number
+  /** The core's own time it is of (seconds of simulation, from any start). A slowed or capped world advances less than the page's clock says. */
+  toldAt?: number
   mode: RagdollMode
   pelvisPos: Vec3
   /** Estimated world feet anchor (`HIP origin - hipHeight * pelvisUp`) for `people.ts` shadow/LOD/sign placement. */

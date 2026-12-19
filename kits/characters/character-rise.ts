@@ -1,0 +1,86 @@
+// Getting up off the ground with the recorded motion (#1405): which take answers how someone lies, and where the body
+// must stand for that take to begin where they lie. A solver's ragdoll has no way to put a hand or a foot under itself,
+// so raised by hand it floats; the take is fitted to it instead.
+import { BONE, type RagdollRenderPose } from '../../engine/page/ragdoll-bridge.ts'
+import type { CanonicalClipKey } from '../../engine/page/character-format.ts'
+
+type Vec = readonly [number, number, number]
+export type LyingOn = 'prone' | 'supine'
+
+export interface RiseTake {
+  readonly clip: CanonicalClipKey
+  /** The part of the take that is played (its own seconds), and how long that takes here. */
+  readonly from: number
+  readonly to: number
+  readonly seconds: number
+  /** Where the hips lie as it begins and which way the head is from them (radians from +x towards +z), in cells with the
+   * body standing at the origin and facing -z as it ends. `character-rise.mjs` holds them to the clip. */
+  readonly hips: readonly [number, number]
+  readonly head: number
+  /** When the hands and then the body leave the floor (fractions of the whole take): until then they are held to it. */
+  readonly handsLift: number
+  readonly lifts: number
+}
+
+export const RISES: Readonly<Record<LyingOn, RiseTake>> = {
+  prone: { clip: 'getUpProne', from: 0.4, to: 1.84, seconds: 1.25, hips: [-0.70, -3.77], head: -2.042, handsLift: 0.3, lifts: 0.43 },
+  supine: { clip: 'getUpSupine', from: 0, to: 1.7, seconds: 1.7, hips: [5.33, 3.66], head: 0.729, handsLift: 0.5, lifts: 0.5 },
+}
+
+/** How far in they are on their feet, and one who asks to move may (of the whole rise). */
+export const RISE_WALKS = 0.94
+/** How far off someone with no room to stand up where they lie looks for it (cells). */
+const CRAWLS = [8, 14, 20, 28]
+/** The steepest ground a body is laid along (radians). */
+const LIE_MOST = 0.45
+
+export interface RisePlace {
+  readonly on: LyingOn
+  /** Where they will stand, and the way they will face. */
+  readonly at: readonly [number, number, number]
+  readonly yaw: number
+  /** The lie of the ground under them, as a turn of the world's axes. */
+  readonly frame: readonly [number, number, number, number]
+}
+
+/** Where the body stands for the rise that begins from this pose. `clear`: whether someone has room to stand there, or (`lying`) to crawl. */
+export function placeRise(
+  pose: Pick<RagdollRenderPose, 'pelvisPos' | 'yaw' | 'limbs'>,
+  ground: (x: number, y: number, z: number) => number,
+  clear: (at: Vec, lying?: boolean) => boolean = () => true,
+): RisePlace {
+  const [px, py, pz] = pose.pelvisPos, chest = pose.limbs[BONE.Chest], head = pose.limbs[BONE.Head]
+  // A limb's frame is its right, up and back axes: lying with the back uppermost is lying prone.
+  const on: LyingOn = (chest?.frame[7] ?? 1) >= 0 ? 'prone' : 'supine', take = RISES[on]
+  const hx = head ? head.com[0] - px : 0, hz = head ? head.com[2] - pz : 0, long = Math.hypot(hx, hz)
+  const yaw = long > 2 ? Math.atan2(hz, hx) - take.head : pose.yaw
+  const c = Math.cos(yaw), s = Math.sin(yaw)
+  const tx = -(c * take.hips[0] - s * take.hips[1]), tz = -(s * take.hips[0] + c * take.hips[1])
+  let at: [number, number, number] = [px, ground(px, py + 4, pz), pz]
+  // Nearer to where the hips lie if something stands where the feet would come down. Under something too low to stand up
+  // in, the nearest place out from under it that can be crawled to.
+  const spots: [number, number][] = [1, 0.6, 0.3, 0].map((part) => [tx * part, tz * part])
+  for (const far of CRAWLS) for (let k = 0; k < 8; k++) spots.push([Math.cos(k * Math.PI / 4) * far, Math.sin(k * Math.PI / 4) * far])
+  for (const [dx, dz] of spots) {
+    const x = px + dx, z = pz + dz, to: [number, number, number] = [x, ground(x, py + 4, z), z]
+    if (Math.abs(to[1] - at[1]) >= 6 || !clear(to)) continue
+    const steps = Math.ceil(Math.hypot(dx, dz) / 2), from = at
+    if (!Array.from({ length: steps }, (_, i) => (i + 1) / steps).every((u) => clear([px + dx * u, from[1] + (to[1] - from[1]) * u, pz + dz * u], true))) continue
+    at = to
+    break
+  }
+  // The ground from under the head to under the feet, and across.
+  const ux = long > 2 ? hx / long : 1, uz = long > 2 ? hz / long : 0
+  const rise = (dx: number, dz: number, far: number) => (ground(px + dx * far, py + 4, pz + dz * far) - ground(px - dx * far, py + 4, pz - dz * far)) / (2 * far)
+  const along = rise(ux, uz, 6), across = rise(-uz, ux, 2)
+  const gx = along * ux - across * uz, gz = along * uz + across * ux, steep = Math.hypot(gx, gz)
+  const lean = Math.min(LIE_MOST, Math.atan(steep)), k = steep > 1e-4 ? Math.sin(lean / 2) / steep : 0
+  return { on, at, yaw, frame: [-gz * k, 0, gx * k, Math.cos(lean / 2)] }
+}
+
+/** The lie of the ground, stood up out of as the feet come under the body. */
+export function riseFrame(lie: RisePlace['frame'], u: number): [number, number, number, number] {
+  const x = Math.max(0, Math.min(1, (u - 0.3) / 0.45)), k = 1 - x * x * (3 - 2 * x)
+  const half = Math.acos(Math.min(1, lie[3])) * k, l = Math.hypot(lie[0], lie[2]) || 1
+  return [lie[0] / l * Math.sin(half), 0, lie[2] / l * Math.sin(half), Math.cos(half)]
+}

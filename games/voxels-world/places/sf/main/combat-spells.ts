@@ -49,6 +49,7 @@ import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import { LOCAL } from '../../../../../engine/page/local.ts'
 import type { Marcher, View } from '../../../../../engine/page/march.ts'
 import type { Ask, Combat } from '../../../../../engine/page/mover.ts'
+import type { Bail } from '../../../../../engine/page/worker-messages.ts'
 import { createWeaponAnimTracker, type Person } from '../../../../../engine/page/people.ts'
 import type { Me } from '../../../../../engine/page/person.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
@@ -263,6 +264,8 @@ export interface CombatSpellsController {
   readonly ragdollMade: ((id: number) => void)[]
   readonly cleftWaiters: (() => void)[]
   readonly localRagdolls: boolean
+  readonly limbs: RagdollMoverCallbacks
+  readonly throwOut: (bail: Bail) => Promise<number>
   readonly firstPersonWeapon: WeaponMount | null
   readonly cleave: Cleave | null
   readonly rewind: Rewind | null
@@ -611,6 +614,11 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       wakeBodies()
       return true
     },
+    ragdollRemove: (id) => {
+      if (far || isResetInProgress()) return
+      mover.postMessage({ ragdollRemove: id } satisfies Ask)
+      wakeBodies()
+    },
     onSettled: (npc) => { limp.delete(npc) },
     combatAudio: {
       bluntHit: (o) => getEars()?.combat.bluntHit(o) ?? false,
@@ -619,6 +627,13 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       npcVocal: (o) => getEars()?.combat.npcVocal(o) ?? false,
     },
   }
+
+  /** The player jumps out of a moving car (car-bailout.ts): their ragdoll's id, or 0 where there is no room. */
+  const throwOut = (bail: Bail): Promise<number> => far || isResetInProgress() ? Promise.resolve(0) : new Promise<number>((done) => {
+    ragdollMade.push(done)
+    mover.postMessage({ bail } satisfies Ask)
+    wakeBodies()
+  })
 
   let pillarsPromise: Promise<PillarsLoop | null> | null = null
   const startPillars = () => (pillarsPromise ??= import('../../../../../engine/page/pillars-loop.ts').then(({ createPillarsLoop }) => {
@@ -1485,6 +1500,8 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
     ragdollMade,
     cleftWaiters,
     localRagdolls,
+    limbs,
+    throwOut,
     get firstPersonWeapon() { return firstPersonWeapon },
     get cleave() { return cleave },
     get rewind() { return rewind },

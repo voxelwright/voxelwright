@@ -33,7 +33,7 @@ for (let mask = 0; mask < 16; mask++) {
     f.set([0, 1, 0, 0], 10)
     const [live] = read(words).live
     assert.deepEqual(live, {
-      id: 21, speed: 12.5, feet: 3, touches: 4, go: 0.75, turn: -0.25, rise: 1,
+      id: 21, speed: 12.5, feet: 3, touches: 4, go: 0.75, turn: -0.25, rise: 1, horizontalSpeed: undefined, roadPulse: 0,
       aloft: true, boosting: true, launching: true, needsRepair: true, wrecked: false, boost: 171 / 255, burnout: 127 / 255,
       frame: [0, 1, 0, 0], detachedWheels: mask, wear: panels / 15,
     })

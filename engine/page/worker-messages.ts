@@ -75,7 +75,10 @@ interface Orders {
   /** Latches a live ragdoll's forearm hand onto a world anchor (#601, #859). Alone, it gets no answer. */ ragdollGrab?: { id: number; hand: number; anchorPos: Vec }
   /** Releases a latched forearm grab anchor on a live ragdoll (#601, #859). Alone, it gets no answer. */ ragdollReleaseGrab?: { id: number; hand: number }
   /** Initiates dynamic prone/supine `GetUp` recovery on a live ragdoll owned by this mover (#601, #859). Alone, it gets no answer. */ ragdollStandUp?: number
+  /** Takes a ragdoll out of the world (#1405). Alone, it gets no answer. */ ragdollRemove?: number
 }
+
+export interface Bail { car: number; off: Vec; yaw: number; push: Vec }
 
 interface Payload {
   /** Repairs a rolling vehicle by id. */ repair: number
@@ -89,6 +92,7 @@ interface Payload {
   /** The Cleave (#226, cleave.ts): everything the flat sheet through `eye` crosses comes apart along it. The sheet faces `normal` (up, so that what is above it is what slides); the stroke is the wedge from the eye that starts along `e1` and turns `theta` radians towards `e2`, and what it was drawn across within `reach` cells is cut through whole (bodies.rs `cleave_targets`); what is above goes the way of `slide`. Answered as a blast is (`released`), with nothing if this core cannot cleave. */ cleave: { eye: Vec; normal: Vec; e1: Vec; e2: Vec; theta: number; reach: number; slide: Vec }
   /** A weapon's work in the world (#166, combat-tools.ts): answered as a blast is (`released`), with what it cut, melted or set alight. */ combat: Combat
   /** A person gone limp (#166, ragdoll-live.ts): their feet. The answer says the ragdoll's id (`ragdoll`), and nothing else. */ ragdoll: Vec
+  /** Someone throws themselves out of a vehicle (#1405): their feet from its middle of mass, the way they face, and their push over its own speed. Answered as `ragdoll` is, with 0 where there is no room. */ bail: Bail
 }
 
 export type Primary = keyof Payload
@@ -115,6 +119,7 @@ export function actionOf(ask: Ask): Action {
   if (ask.spawn !== undefined) return { kind: 'spawn', value: ask.spawn }
   if (ask.figure !== undefined) return { kind: 'figure', value: ask.figure }
   if (ask.ragdoll !== undefined) return { kind: 'ragdoll', value: ask.ragdoll }
+  if (ask.bail !== undefined) return { kind: 'bail', value: ask.bail }
   if (ask.tick !== undefined) return { kind: 'tick', value: ask.tick }
   if (ask.repair !== undefined) return { kind: 'repair', value: ask.repair }
   if (ask.forget !== undefined) return { kind: 'forget', value: ask.forget }

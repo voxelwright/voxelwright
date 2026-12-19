@@ -37,7 +37,7 @@ const ALIASES = {
   pistolFire67: 22, pistolFireDeagle: 23, pistolFire1h: 19, pistolAim1h: 18, pistolAim2h: 8, pistolHold2h: 7,
   pistolLower: 9, awpFire: 25, rifleFire: 24, rifleAim: 11, rifleHold: 10, rifleToPistol: 26, pistolToRifle: 27,
   pistolSwap: 17, pistolDraw: 13, rifleDraw: 14, pistolHolster: 15, rifleHolster: 16, hitArmed: 12, hitUnarmed: 44,
-  hit: 12, vaultLow: 20, getUpProne: 21, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
+  hit: 12, vaultLow: 20, getUpProne: 21, getUpSupine: 50, carOpen: 28, carPull: 29, carEnter: 30, aim: 8,
 }
 assert.deepEqual(pack.clips.slice(0, EARLIER.length).map((c) => [c.name, +c.duration.toFixed(3)]), EARLIER)
 assert.deepEqual(pack.clipAliases, ALIASES)
@@ -378,6 +378,19 @@ function fallLoop(asset, clip) {
   return `freefall flail with ${(handSpan * 100).toFixed(0)} cm arm travel and ${(footLift * 100).toFixed(0)} cm leg lift`
 }
 
+function getUpSupine(asset, clip) {
+  const J = track(asset, clip), n = J.Hips.length, standH = asset.bounds.standHipYCells / 10
+  const lies = Math.max(J.Hips[0][1], J.Head[0][1], J.Spine2[0][1])
+  assert.ok(lies <= 0.35, `Get Up Supine: begins with a part of the trunk ${(lies * 100).toFixed(0)} cm up, not lying`)
+  // (It ends with the knees still giving a little: the standing take brings them straight.)
+  assert.ok(J.Hips[n - 1][1] > standH * 0.8, `Get Up Supine: ends at hip ${J.Hips[n - 1][1].toFixed(2)} m, of ${standH.toFixed(2)} standing`)
+  // Nobody is lifted by the hips: while they leave the floor a hand is on it, or both feet are under them.
+  const off = J.Hips.findIndex((p) => p[1] > J.Hips[0][1] + 0.15)
+  const hand = Math.min(J.LeftHand[off][1], J.RightHand[off][1])
+  assert.ok(hand <= 0.2, `Get Up Supine: the hips leave the floor with the nearest hand ${(hand * 100).toFixed(0)} cm over it`)
+  return `from lying to standing in ${clip.duration.toFixed(2)} s, a hand within ${(hand * 100).toFixed(0)} cm of the floor as the hips leave it`
+}
+
 const GRAFTED = [
   { name: 'Hop For Joy', index: 32, seconds: [2.9, 3.1], does: hopForJoy },
   { name: 'Big Wave', index: 33, seconds: [3.4, 3.6], does: bigWave },
@@ -397,6 +410,7 @@ const GRAFTED = [
   { name: 'Idle Look Around', index: 47, seconds: [3.35, 3.6], does: idleLookAround },
   { name: 'Idle Stretch', index: 48, seconds: [3.35, 3.6], does: idleStretch },
   { name: 'Fall Loop', index: 49, seconds: [1.3, 1.5], does: fallLoop, airborne: true },
+  { name: 'Get Up Supine', index: 50, seconds: [1.6, 1.8], does: getUpSupine, lying: true },
 ]
 
 /** What a record must say, by where its motion came from. */
@@ -413,12 +427,12 @@ function checkRecord(record) {
   if (record.kind === 'recorded') for (const field of SOURCE_FIELDS) assert.ok(given(record.source[field]), `${name}: the record's source has no ${field}`)
 }
 const sources = JSON.parse(readFileSync(join(DIR, 'clip-sources.json'), 'utf8')).clips
-for (const { name, index, seconds, does, airborne } of GRAFTED) {
+for (const { name, index, seconds, does, airborne, lying } of GRAFTED) {
   const clip = pack.clips[index]
   assert.equal(clip?.name, name, `the pack holds "${name}" as clip ${index}`)
   assert.ok(clip.duration >= seconds[0] && clip.duration <= seconds[1], `${name} lasts ${clip.duration.toFixed(2)} s`)
   const what = does(pack, clip)
-  if (!airborne) standsOnFloor(pack, clip)
+  if (!airborne && !lying) standsOnFloor(pack, clip)
   const record = sources.find((s) => s.clip === name)
   assert.ok(record, `clip-sources.json records "${name}"`)
   checkRecord(record)
