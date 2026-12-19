@@ -8,13 +8,15 @@
 // What they cannot say: whether any of it sounds like the thing, or is pleasant. That takes ears.
 //
 //   node test/sound.mjs [--out dir]    with --out, a WAV and a picture of each sound are kept there
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { CEILING, NOTE, SET, Synth } from '../page/sound/dsp.ts'
 import { compile, patch, sounds } from '../page/sound/patch.ts'
 import { BREAK, HIT, MATERIALS, WORLD } from '../page/sound/kinds.ts'
 import { worldHushControl } from '../page/sound/sound.ts'
 import { hearing } from '../page/sound/world.ts'
+import { preflightRecordedOverlay, requiredRecordedOverlayCues, resolveOverlayDir } from '../sound/packs/overlay.mjs'
 import * as ears from './ears.mjs'
 import { arg } from './kit.mjs'
 
@@ -512,6 +514,107 @@ console.log('Pause while driving')
   h.setPaused(false)
   h.frame([0, 20, 0], 0, 1 / 60)
   check(sets.get(SET.worldHush) === 0, 'opening the shutter restores the street bus')
+}
+
+console.log('Local recording overlay preflight and worktree resolution')
+{
+  const tmp = mkdtempSync(join(tmpdir(), 'vw-overlay-preflight-'))
+  try {
+    const workOverlay = join(tmp, 'worktree', 'engine', '.recorded-sound')
+    const mainOverlay = join(tmp, 'main', 'engine', '.recorded-sound')
+    const envOverlay = join(tmp, 'env-overlay')
+
+    check(
+      resolveOverlayDir({ env: {}, localDir: workOverlay, mainDir: mainOverlay }) === mainOverlay,
+      'missing worktree overlay falls back to the main checkout overlay path',
+    )
+    mkdirSync(mainOverlay, { recursive: true })
+    writeFileSync(join(mainOverlay, 'manifest.json'), JSON.stringify({ sfx: {}, beds: {} }))
+    check(
+      resolveOverlayDir({ env: {}, localDir: workOverlay, mainDir: mainOverlay }) === mainOverlay,
+      'linked worktree automatically resolves an existing main checkout overlay',
+    )
+    mkdirSync(workOverlay, { recursive: true })
+    writeFileSync(join(workOverlay, 'manifest.json'), JSON.stringify({ sfx: {}, beds: {} }))
+    check(
+      resolveOverlayDir({ env: {}, localDir: workOverlay, mainDir: mainOverlay }) === workOverlay,
+      'local worktree overlay manifest takes precedence over main checkout fallback',
+    )
+    check(
+      resolveOverlayDir({ env: { VOXELWRIGHT_RECORDED_SOUND: envOverlay }, localDir: workOverlay, mainDir: mainOverlay }) === envOverlay,
+      'VOXELWRIGHT_RECORDED_SOUND overrides local and main overlay directories',
+    )
+
+    const absent = preflightRecordedOverlay(join(tmp, 'does-not-exist'))
+    check(
+      !absent.ok && absent.status === 'missing-root' && absent.message.includes('does-not-exist'),
+      'preflight distinguishes a missing overlay root and reports the exact path',
+    )
+
+    const emptyDir = join(tmp, 'empty-dir')
+    mkdirSync(emptyDir, { recursive: true })
+    const noManifest = preflightRecordedOverlay(emptyDir)
+    check(
+      !noManifest.ok && noManifest.status === 'missing-manifest' && noManifest.message.includes('manifest.json'),
+      'preflight distinguishes an overlay root missing manifest.json',
+    )
+
+    const partialDir = join(tmp, 'partial-dir')
+    mkdirSync(join(partialDir, 'recorded', 'sfx'), { recursive: true })
+    const thunderRel = 'recorded/sfx/world_thunder-0000000000000001.mp3'
+    writeFileSync(join(partialDir, thunderRel), 'mp3')
+    writeFileSync(join(partialDir, 'manifest.json'), JSON.stringify({
+      sfx: { world_thunder: { files: [thunderRel], source: 'sonniss' } },
+      beds: {},
+    }))
+    const partial = preflightRecordedOverlay(partialDir)
+    check(
+      !partial.ok &&
+        partial.status === 'partial' &&
+        partial.missingCues.includes('hit_concrete') &&
+        !partial.missingCues.includes('world_thunder') &&
+        partial.message.includes('hit_concrete'),
+      'preflight distinguishes a partial overlay and names missing required cues explicitly (hit_concrete)',
+    )
+
+    const completeDir = join(tmp, 'complete-dir')
+    mkdirSync(join(completeDir, 'recorded', 'sfx'), { recursive: true })
+    mkdirSync(join(completeDir, 'recorded', 'beds'), { recursive: true })
+    const fullBank = { sfx: {}, beds: {} }
+    const required = requiredRecordedOverlayCues()
+    for (const { kind, cue, count, source } of required) {
+      if (kind === 'beds') {
+        const rel = `recorded/beds/${cue}-0000000000000001.mp3`
+        writeFileSync(join(completeDir, rel), 'mp3')
+        fullBank.beds[cue] = { file: rel, source }
+      } else {
+        const files = Array.from({ length: count }, (_, idx) => {
+          const rel = `recorded/sfx/${cue}-000000000000000${idx + 1}.mp3`
+          writeFileSync(join(completeDir, rel), 'mp3')
+          return rel
+        })
+        fullBank.sfx[cue] = { files, source }
+      }
+    }
+    writeFileSync(join(completeDir, 'manifest.json'), JSON.stringify(fullBank))
+    const okRes = preflightRecordedOverlay(completeDir)
+    check(okRes.ok && okRes.status === 'ok' && okRes.presentCues.length === required.length,
+      `preflight passes when all ${required.length} required Sonniss cues and clip files are present`)
+
+    // Removing one clip file on disk turns a manifest entry into an invalid/partial overlay error.
+    const missingClipCue = required[0]
+    const clipEntry = fullBank[missingClipCue.kind][missingClipCue.cue]
+    rmSync(join(completeDir, clipEntry.files?.[0] ?? clipEntry.file))
+    const missingClipRes = preflightRecordedOverlay(completeDir)
+    check(
+      !missingClipRes.ok &&
+        missingClipRes.status === 'partial' &&
+        missingClipRes.invalidCues.some((d) => d.startsWith(missingClipCue.cue)),
+      `preflight detects missing clip files on disk for ${missingClipCue.cue}`,
+    )
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 }
 
 if (failures.length) { console.error(`FAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
