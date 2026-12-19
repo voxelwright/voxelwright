@@ -5,7 +5,7 @@ description: "The three libraries under the car assembler's fast `reduce` node (
 
 # Mesh reduction
 
-On the uncut route, `--reduce fast` uses `reduce_tiles.mjs` and `reduce_panels.mjs`. Tiled reduction preserves border vertices before the global pass. Projection groups large smooth panels and keeps small disconnected features separate. Inspect winding, overlap, atlas coverage and the actual reduced phone UVs. Run `npm --prefix engine run check -- --only car-panels` after changing charts or tiles.
+On the uncut route, `--reduce fast` uses `reduce_tiles.mjs` and `reduce_panels.mjs`. Tiled reduction preserves border vertices before the global pass. Projection groups large smooth panels and keeps small disconnected features separate. When the charts cannot pack at 4 mm a texel on the 4 px grid, a second pass packs them on a 2 px grid with the same 2 px padding (#2098: 4,091 charts on one low wide body). Inspect winding, overlap, atlas coverage and the actual reduced phone UVs. Run `npm --prefix engine run check -- --only car-panels` after changing charts or tiles.
 
 Use `--reduce xatlas` on that route for comparison. Both uncut choices defer the normal map to the 16-bit geometry bake. The placeholder in the intermediate GLB is unsuitable for judging highlights. The MikkTSpace bake and the older timings below refer to the split route or earlier measurements.
 

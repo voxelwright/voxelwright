@@ -63,17 +63,17 @@ function charts(points, faces, density) {
 // Each row of cells touching the chart is reserved, including the padding.
 // Take extrema over clipped edge segments, so long thin triangles and holes
 // cannot fall between sample points.
-function spans(chart, scale, pad) {
-  const h = Math.ceil(chart.h * scale + 2 * pad), w = Math.ceil(chart.w * scale + 2 * pad)
+function spans(chart, scale, pad, dx = 0, dy = 0) {
+  const h = Math.ceil(chart.h * scale + 2 * pad + dy), w = Math.ceil(chart.w * scale + 2 * pad + dx)
   const left = new Int32Array(h).fill(w), right = new Int32Array(h)
   for (const tri of chart.tris) for (let k = 0; k < 3; k++) {
     let a = tri[k], b = tri[(k + 1) % 3]
     if (a[1] > b[1]) [a, b] = [b, a]
-    const x = a[0] * scale + pad, y = a[1] * scale + pad, end = b[1] * scale + pad
-    const dx = (b[0] - a[0]) * scale, slope = dx / (end - y || 1)
+    const x = a[0] * scale + pad + dx, y = a[1] * scale + pad + dy, end = b[1] * scale + pad + dy
+    const run = (b[0] - a[0]) * scale, slope = run / (end - y || 1)
     for (let j = Math.floor(y - pad); j < Math.ceil(end + pad); j++) {
       const x0 = j - pad <= y ? x : x + slope * (j - pad - y)
-      const x1 = j + 1 + pad >= end ? x + dx : x + slope * (j + 1 + pad - y)
+      const x1 = j + 1 + pad >= end ? x + run : x + slope * (j + 1 + pad - y)
       left[j] = Math.min(left[j], Math.max(0, Math.floor(Math.min(x0, x1) - pad)))
       right[j] = Math.max(right[j], Math.min(w, Math.ceil(Math.max(x0, x1) + pad)))
     }
@@ -81,11 +81,16 @@ function spans(chart, scale, pad) {
   return { w, h, left, right }
 }
 
-function pack(list, res, scale) {
-  const step = 4, pad = 2.5, side = res / step
+// `tight` is the second try, for a body whose many small islands do not fit: 2 px cells, and each chart's own
+// sub-texel shift is known before it is placed, so it keeps the same two pixels of padding without the spare half.
+function pack(list, res, scale, tight = false) {
+  const step = tight ? 2 : 4, pad = tight ? 2 : 2.5, side = res / step
   const rows = Array.from({ length: side }, () => new Int32Array(side))
   for (const chart of list) {
-    const { w, h, left, right } = spans(chart, scale / step, pad / step)
+    const centre = axis => chart.tris[0].reduce((s, p) => s + p[axis], 0) * scale / 3
+    // 0..1 px that puts the seed triangle's middle on a texel's middle.
+    const [dx, dy] = tight ? [0, 1].map(axis => { const d = 0.5 - centre(axis) - pad; return d - Math.floor(d) }) : [0, 0]
+    const { w, h, left, right } = spans(chart, scale / step, pad / step, dx / step, dy / step)
     let placed = false
     for (let y = 0; !placed && y + h <= side; y++) {
       next: for (let x = 0; x + w <= side;) {
@@ -99,9 +104,8 @@ function pack(list, res, scale) {
         for (let j = 0; j < h; ++j) rows[y + j].fill(x + right[j], x + left[j], x + right[j])
         // Centre one texel on the seed triangle, even on tiny trim islands.
         // The half-pixel allowance keeps at least two pixels of padding.
-        const centre = axis => chart.tris[0].reduce((s, p) => s + p[axis], 0) * scale / 3
-        chart.x = x * step + pad + Math.round(centre(0)) - centre(0)
-        chart.y = y * step + pad + Math.round(centre(1)) - centre(1)
+        chart.x = x * step + pad + (tight ? dx : Math.round(centre(0)) - centre(0))
+        chart.y = y * step + pad + (tight ? dy : Math.round(centre(1)) - centre(1))
         placed = true
         break
       }
@@ -163,12 +167,15 @@ export function panels(points, faces, res, mm) {
   }
   const list = charts(points, faces, 128 / Math.max(...sub(hi, lo)))
   const area = list.reduce((sum, c) => sum + c.area, 0)
-  let scale = Math.min(res * Math.sqrt(0.59 / area), (res - 5) / list[0].w)
+  const first = Math.min(res * Math.sqrt(0.59 / area), (res - 5) / list[0].w)
+  let scale = first
   // normalbake doubles the colour side once, up to 4096. Reserve enough
   // coverage for its 2 mm average pitch, including foreshortening.
   const surface = list.reduce((sum, c) => sum + c.surface, 0)
   const pitch = () => mm * Math.sqrt(surface / area) / scale
   while (pitch() <= 4 && !pack(list, res, scale)) scale *= 0.96
+  // Only a body the pass above cannot fit gets the slower, tighter one; every other atlas stays as it was.
+  if (pitch() > 4) for (scale = first; pitch() <= 4 && !pack(list, res, scale, true);) scale *= 0.99
   if (pitch() > 4) throw new Error('panel packing cannot meet texel pitch, try --atlas xatlas')
   const mapping = [], uv = [], indices = []
   for (const chart of list) {

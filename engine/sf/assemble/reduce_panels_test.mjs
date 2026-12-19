@@ -103,3 +103,26 @@ test('invalid source corners cannot silently weld to vertex zero', async () => {
   pos[0] = NaN
   await assert.rejects(simplifyTiles(pos, Uint32Array.of(0, 1, 2), nrm, 1, 0.01), /weld grid/)
 })
+
+test('a low wide wedge with many small islands packs within the pitch, keeping its padding', () => {
+  // #2098: thousands of tiny charts left the 4 px grid too coarse to reach 4 mm.
+  const mesh = [[0, 0, 0], [2, 0.3, 0], [2, 0.3, 1], [0, 0, 1]], tris = [[0, 2, 1], [0, 3, 2]]
+  for (let i = 0; i < 2500; i++) {
+    const x = (i % 50) / 25, z = 1.1 + Math.floor(i / 50) / 50, v = mesh.length
+    mesh.push([x, 0, z], [x, 0, z + 0.003], [x + 0.003, 0, z])
+    tris.push([v, v + 1, v + 2])
+  }
+  const { uv, indices, charts, pitch } = panels(mesh, tris, 512, 930)
+  assert.equal(charts, 2501)
+  assert.ok(pitch <= 4, 'pitch ' + pitch)
+  validate(uv, indices)
+  for (const pair of uv) for (const v of pair) assert.ok(v * 512 >= 1.999 && v * 512 <= 510.001)
+  // Each island keeps two pixels of its own on every side, and a texel centre.
+  const boxes = indices.slice(2).map(t => [0, 1].map(d => {
+    const at = t.map(i => uv[i][d] * 512)
+    assert.ok(Math.abs((at[0] + at[1] + at[2]) / 3 % 1 - 0.5) < 0.001)
+    return [Math.min(...at), Math.max(...at)]
+  }))
+  for (const [i, a] of boxes.entries()) for (const b of boxes.slice(i + 1))
+    assert.ok([0, 1].some(d => Math.max(a[d][0] - b[d][1], b[d][0] - a[d][1]) >= 3.999))
+})
