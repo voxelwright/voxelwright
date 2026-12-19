@@ -249,6 +249,10 @@ pub struct VehicleState {
     /// The share of its weight its front axle was told to carry (`Bodies::set_mass_spec`, #2017): its springs are made
     /// for that. `None`: every wheel's is made for the same weight.
     pub(super) front_share: Option<f32>,
+    /// What its maker last told it of its mass, worked out again when its axles move. `told_due`: it was told with a panel
+    /// off, and takes it when Repair has made it whole, or the panel would come back on top of the weight it was told.
+    pub(super) told: Option<crate::bodies::ballast::MassSpec>,
+    pub(super) told_due: bool,
     /// Derived wheelbase along chassis forward axis (cells).
     pub wheelbase: f32,
     /// Drivetrain layout (FWD / RWD / AWD) derived from driving feet.
@@ -319,6 +323,7 @@ pub struct VehicleState {
 }
 
 /// Where a vehicle's two axles are along the way it drives (its grid's cells), and how many wheels each has (#2017).
+#[derive(Clone, Copy, PartialEq)]
 pub(super) struct Axles {
     /// The middle of all its wheels: one ahead of it is of the front axle.
     mid: f32,
@@ -394,6 +399,8 @@ impl VehicleState {
             sport,
             heavy,
             front_share: None,
+            told: None,
+            told_due: false,
             wheelbase,
             drivetrain,
             wheels,
@@ -1010,6 +1017,8 @@ struct WheelPatch {
     damp: f32,
     v_up: f32,
     press: f32,
+    /// The most it may press with.
+    most: f32,
     base: f32,
     surf: f32,
     surf_class: SurfaceClass,
@@ -1052,6 +1061,7 @@ const EMPTY_WHEEL: WheelPatch = WheelPatch {
     damp: 0.0,
     v_up: 0.0,
     press: 0.0,
+    most: 0.0,
     base: 1.0,
     surf: 1.0,
     surf_class: SurfaceClass::Asphalt,
@@ -1605,7 +1615,9 @@ pub(super) fn step_vehicle(
         }
         let more = (foot.pressed - SAG * foot.reach).max(0.0);
         let stop = spring * more * more / (STOP * foot.reach);
-        let press = (spring * foot.pressed + stop - damp * v_up).clamp(0.0, weight * 4.0 / n);
+        // Four times an even part, and as much more as its spring is made for.
+        let most = weight * 4.0 / n * made_for.max(1.0);
+        let press = (spring * foot.pressed + stop - damp * v_up).clamp(0.0, most);
 
         let foot_at = add(r, scale(down, far));
         let h_cg = dot(foot_at, down);
@@ -1659,6 +1671,7 @@ pub(super) fn step_vehicle(
                 damp,
                 v_up,
                 press,
+                most,
                 base: w_base,
                 surf: w_surf,
                 surf_class: foot.surf_class,
@@ -1692,7 +1705,6 @@ pub(super) fn step_vehicle(
 
     // 2. Physical spring-coupled anti-roll bars across left/right axle pairs (#307 box 15).
     if live.upright == 0.0 && n_wheels >= 2 {
-        let max_press = weight * 4.0 / n;
         let arb_ratio = 0.35 + 0.35 * sport + 2.8 * heavy;
         let arb_damp_ratio = arb_ratio.sqrt();
         let mut paired = [false; MAX_FEET];
@@ -1721,8 +1733,8 @@ pub(super) fn step_vehicle(
                 let k_arb = arb_ratio * 0.5 * (wheels[i].spring + wheels[j].spring);
                 let c_arb = arb_damp_ratio * 0.5 * (wheels[i].damp + wheels[j].damp);
                 let raw_arb = k_arb * (wheels[i].pressed - wheels[j].pressed) - c_arb * (wheels[i].v_up - wheels[j].v_up);
-                let lo_arb = (-wheels[i].press).max(wheels[j].press - max_press);
-                let hi_arb = wheels[j].press.min(max_press - wheels[i].press);
+                let lo_arb = (-wheels[i].press).max(wheels[j].press - wheels[j].most);
+                let hi_arb = wheels[j].press.min(wheels[i].most - wheels[i].press);
                 let f_arb = raw_arb.clamp(lo_arb, hi_arb);
                 wheels[i].press += f_arb;
                 wheels[j].press -= f_arb;

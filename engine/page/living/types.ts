@@ -38,7 +38,7 @@ export interface MassSpec {
   mass?: number
   /** Intact centre of mass in the body's grid cells (omitted keeps cell COM). */
   com?: [number, number, number]
-  /** What share of the weight the front axle carries (0 to 1), told in place of `com`; the springs are made for it (#2017). */
+  /** What share of the weight the front axle carries, told in place of `com`; the springs are made for it. The core holds it to 0.25 to 0.75 (#2017). */
   front?: number
   /** Intact principal moments of inertia `[ix, iy, iz]` in kg·m² (`<= 0` leaves that axis cell-computed). */
   moments?: [number, number, number]

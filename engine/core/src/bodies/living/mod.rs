@@ -221,6 +221,12 @@ impl Live {
         }
     }
 
+    /// A vehicle told the share of its weight its front axle carries: what it was told, and where its axles are.
+    fn told_axles(&self) -> Option<(super::ballast::MassSpec, vehicle::Axles)> {
+        let spec = self.vehicle()?.told.filter(|told| told.front.is_some())?;
+        Some((spec, vehicle::Axles::of(&self.feet, self.front)?))
+    }
+
     /// Mutably borrows vehicle state if this living body is an `Archetype::Vehicle`.
     #[inline]
     pub fn vehicle_mut(&mut self) -> Option<&mut VehicleState> {
@@ -742,6 +748,25 @@ pub(crate) fn fit_points_to_hull(b: &mut Body) {
     b.turned.extend(b.points.iter().map(|&p| turn(b.rot, p)));
 }
 
+/// Fits a weight over a whole living thing's cells to what its maker tells of its mass, the share its front axle carries
+/// among it. Not weighed yet (`carve::reweigh`). False for one with no cells.
+fn fit_told(b: &mut Body, mut spec: super::ballast::MassSpec) -> bool {
+    let live = b.live.as_ref().unwrap();
+    // Past this an axle would carry next to nothing: no car, and one that stands on two wheels.
+    let share = spec.front.filter(|s| spec.com.is_none() && s.is_finite()).map(|s| s.clamp(0.25, 0.75));
+    let balance = share.and_then(|s| Some((s, vehicle::Axles::of(&live.feet, live.front)?.middle(s))));
+    if let Some((_, at)) = balance {
+        let (own, fwd) = (super::ballast::weigh(&b.cells, b.size, b.born, None).com, FRONTS[live.front as usize]);
+        spec.com = Some(add(own, scale(fwd, at - dot(own, fwd))));
+    }
+    let Some(ballast) = super::ballast::fit(&b.cells, b.size, b.born, spec) else { return false };
+    b.ballast = Some(Box::new(ballast));
+    if let Some(veh) = b.live.as_mut().and_then(|l| l.vehicle_mut()) {
+        veh.front_share = balance.map(|(s, _)| s);
+    }
+    true
+}
+
 impl Bodies {
     /// Every living thing that is awake is moved by its motor.
     pub(in crate::bodies) fn motors(&mut self, h: f32) {
@@ -895,9 +920,11 @@ impl Bodies {
         let rot = b.rot;
         let live = b.live.as_mut().unwrap();
         let along = live.front < 2;
+        let stood = live.told_axles();
         if !live.set(numbers) {
             return false;
         }
+        let stands = live.told_axles();
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
         if live.rides() && (live.hull.is_none() || along != (live.front < 2)) {
@@ -908,13 +935,17 @@ impl Bodies {
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
         b.live.as_mut().unwrap().hull = hull;
+        // The share it was told is of its axles: where those have moved, so has its middle.
+        if let Some((spec, _)) = stands.filter(|_| stood.is_some() && stood != stands) {
+            self.set_mass_spec(id, spec);
+        }
         true
     }
 
     /// Tells a whole living vehicle its mass, middle of mass and moments (ballast.rs, #1149), or in place of its middle
     /// the share of its weight its front axle carries (#2017). What it is not told is as its cells give it, also where an
-    /// earlier telling said otherwise.
-    pub fn set_mass_spec(&mut self, id: u32, mut spec: super::ballast::MassSpec) -> bool {
+    /// earlier telling said otherwise. One with a panel off takes it when Repair has put that back.
+    pub fn set_mass_spec(&mut self, id: u32, spec: super::ballast::MassSpec) -> bool {
         let finite = spec.mass.is_none_or(f32::is_finite) && spec.com.is_none_or(|c| c.iter().all(|v| v.is_finite()));
         let Some(idx) = self
             .list
@@ -927,19 +958,16 @@ impl Bodies {
             return false;
         }
         let b = &mut self.list[idx];
-        let live = b.live.as_ref().unwrap();
-        // Past this an axle would carry next to nothing: no car, and one that stands on two wheels.
-        let share = spec.front.filter(|s| spec.com.is_none() && s.is_finite()).map(|s| s.clamp(0.25, 0.75));
-        let balance = share.and_then(|s| Some((s, vehicle::Axles::of(&live.feet, live.front)?.middle(s))));
-        if let Some((_, at)) = balance {
-            let (own, fwd) = (super::ballast::weigh(&b.cells, b.size, b.born, None).com, FRONTS[live.front as usize]);
-            spec.com = Some(add(own, scale(fwd, at - dot(own, fwd))));
-        }
-        let Some(ballast) = super::ballast::fit(&b.cells, b.size, b.born, spec) else { return false };
-        let (old_born, old_com) = (b.born, b.com);
-        b.ballast = Some(Box::new(ballast));
         if let Some(veh) = b.live.as_mut().and_then(|l| l.vehicle_mut()) {
-            veh.front_share = balance.map(|(s, _)| s);
+            veh.told = Some(spec);
+            veh.told_due = veh.detached_panel_cells.iter().any(|cells| !cells.is_empty());
+            if veh.told_due {
+                return true;
+            }
+        }
+        let (old_born, old_com) = (b.born, b.com);
+        if !fit_told(b, spec) {
+            return false;
         }
         super::carve::reweigh(b);
         self.keep_joints_on(idx, old_born, old_com);
@@ -1018,10 +1046,12 @@ impl Bodies {
         };
         let old_bounds = self.list[at].live.as_ref().and_then(|l| l.hull_bounds());
         let mut restored_cells = false;
+        let (old_born, old_com, mut due) = (self.list[at].born, self.list[at].com, None);
         let new_bounds = {
             let b = &mut self.list[at];
             let saved_panels = {
                 let live = b.live.as_mut().unwrap();
+                let whole = !live.carved;
                 live.hurt = false;
                 live.wrecked = false;
                 live.forget_blows();
@@ -1034,6 +1064,9 @@ impl Bodies {
                 veh.detached_panels = veh.carved_panels;
                 veh.panel_health = [1.0; 6];
                 veh.elec_stall = 0.0;
+                if std::mem::take(&mut veh.told_due) && whole {
+                    due = veh.told;
+                }
                 std::mem::replace(&mut veh.detached_panel_cells, std::array::from_fn(|_| Vec::new()))
             };
             for cells in saved_panels {
@@ -1048,9 +1081,15 @@ impl Bodies {
                 }
             }
             b.wear = 0.0;
+            if let Some(spec) = due {
+                restored_cells |= fit_told(b, spec);
+            }
             super::carve::reweigh(b);
             b.live.as_ref().and_then(|l| l.hull_bounds())
         };
+        if due.is_some() {
+            self.keep_joints_on(at, old_born, old_com);
+        }
         if let (Some((old_lo, old_hi)), Some((new_lo, new_hi))) = (old_bounds, new_bounds) {
             let origin = self.origin;
             let mut moved = false;

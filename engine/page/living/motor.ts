@@ -66,9 +66,9 @@ export function withCurb(motor: Motor, modelId: string | undefined): Motor {
   const curb = modelId !== undefined && Object.hasOwn(CURB, modelId) ? CURB[modelId] : undefined
   if (!curb) return motor
   const sport = motor.sport ?? curb.sport, heavy = motor.heavy ?? curb.heavy, told = motor.mass
-  // A record may say what it weighs and not where (a car a world saved before there was a share to say).
+  // A record may say what it weighs and not where (a car a world saved before there was a share to say), or the other way round.
   const placed = curb.front === undefined || told?.front !== undefined || told?.com !== undefined
-  const mass = told && placed ? told : { ...(told ?? { mass: curb.mass }), ...(placed ? {} : { front: curb.front }) }
+  const mass = told?.mass !== undefined && placed ? told : { ...told, mass: told?.mass ?? curb.mass, ...(placed ? {} : { front: curb.front }) }
   if (sport === motor.sport && heavy === motor.heavy && mass === motor.mass) return motor
   return { ...motor, ...(sport !== undefined ? { sport } : {}), ...(heavy !== undefined ? { heavy } : {}), mass }
 }

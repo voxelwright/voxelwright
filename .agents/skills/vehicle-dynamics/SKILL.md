@@ -167,7 +167,8 @@ apply.
    car whose middle of mass was moved back to 43 % front stood 1.1° nose-up, 5 cm over its wheelbase. Moving it also
    shortens the longest handbrake pull a rear-drive car comes back from: the Toro at 160 km/h off the throttle, 1.07 s
    with 51 % on the front axle, 1.0 s at 46 %, and at 41 % a pull of one second takes it right round. Choose the share
-   by the car's layout, and read `drive-lab`'s one-second pull before its 0 to 100.
+   by the car's layout, and read `drive-lab`'s one-second pull before its 0 to 100. Whatever is shared out evenly over
+   the wheels has to follow: the spring, its damper (or a level drop lands nose-first) and the most a wheel may press.
 
 5. **Grip per unit load falls as load rises.** Michelin's lateral coefficient drops from about 0.74 to 0.62 as load
    goes from 100 to 600 daN; race-tyre data shows about −12 % when load doubles. That is why load transfer costs
