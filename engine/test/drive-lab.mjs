@@ -14,7 +14,7 @@ import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { airOf, createLab, DRIVES, driveOn, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
+import { airOf, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
@@ -113,6 +113,54 @@ console.log('The measures read what they say:')
     const top = Math.max(...run.rows.map((r) => r.kmh))
     check(run.broken === wrecked && (run.rows.length === 600) === !wrecked && top < 200 && near(run.spec.mass, CURB.saloon.mass, 1e-3), `a saloon that takes ${tough} into a wall at 160 km/h ${wrecked ? `is a wreck, and its trace ends there (${run.rows.length} frames` : `lives, and is read to the end (${run.rows.length} frames`}, at most ${top.toFixed(0)} km/h)`)
   }
+}
+
+console.log('The wheels tell what they do:')
+{
+  const car = loadCar('saloon'), top = (run, of) => Math.max(...run.wheels.map((w) => Math.max(...w[of])))
+  const grips = replay(core, car, { approach: 100, script: [[60, { go: 0.4 }]] }), brakes = replay(core, car, { approach: 100, script: [[60, { go: -1 }]] }), locks = replay(core, car, { approach: 80, script: [[60, { rise: 1 }]] })
+  check(top(grips, 'over') < 0.1 && top(grips, 'slide') < 2, `a car that grips does not slide (${top(grips, 'over').toFixed(2)} of its best slip)`)
+  check(top(brakes, 'over') > 0.6 && top(brakes, 'over') < 1 && brakes.wheels.some((w) => w.abs[0]), `ABS holds the tyres under what they grip best at (${top(brakes, 'over').toFixed(2)})`)
+  check(locks.wheels.slice(10).every((w) => w.over[2] > 2 && w.slide[2] > 80 && w.over[0] < 0.5), 'the handbrake locks the rear wheels and leaves the front ones rolling')
+  // Dropped a metre on the flat it lands at what it falls at. Down a hill the road falls away under it, and it lands softer.
+  const lab = createLab(core, WIDE_PAD), id = lab.spawn(car, [1800, PAD_Y + 13, 4000])
+  let hit = 0, fell = 0
+  for (let i = 0; i < 60 && !hit; i++) { const was = lab.get(id).vel[1]; lab.step(id, 0); hit = Math.max(...lab.get(id).wheels.land); if (!hit) fell = Math.min(fell, was, lab.get(id).vel[1]) }
+  check(Math.abs(hit + fell) < 6, `dropped, it lands at ${hit} where it fell at ${(-fell).toFixed(0)} cells/s`)
+  const over = replay(core, car, { boxes: crest(0.08), at: [2000, PAD_Y + 3, 4040], approach: 120, frames: 200, script: () => ({ go: 0.6 }) })
+  const down = over.rows.findIndex((r, i) => i > 3 && over.rows[i - 1].feet === 0 && r.feet > 0), falls = -(over.rows[down - 1].y - over.rows[down - 2].y) * 60, road = 0.08 * over.rows[down - 1].kmh / 0.36
+  check(down > 0 && Math.abs(Math.max(...over.wheels[down].land) - (falls - road)) < 12, `over a hill it falls at ${falls.toFixed(0)}, the road at ${road.toFixed(0)}, and it lands at ${Math.max(...over.wheels[down].land)}`)
+}
+
+{
+  // Who tells its wheels: a car someone has driven, from its first order, with nothing of what a pilot did before.
+  const car = loadCar('saloon'), lab = createLab(core, WIDE_PAD), id = lab.spawn(car, [1800, PAD_Y + 3, 4000])
+  const quiet = Array.from({ length: 30 }, () => lab.advance().wheels.length)
+  lab.pilot(id, [[1000, 4000], [8000, 4000]], 280)
+  for (let i = 0; i < 300; i++) { if (i === 150) lab.drive(id, 1); quiet.push(lab.advance().wheels.length) } // (An order while the pilot steers takes nothing.)
+  const fast = lab.get(id).speed
+  lab.pilot(id, [])
+  lab.core.living_place(id, 1800, PAD_Y + 20, 4000, 0, 0, 0, 1)
+  for (let i = 0; i < 120; i++) quiet.push(lab.advance().wheels.length)
+  check(quiet.every((n) => n === 0) && fast > 200, `nobody at the wheel, or a pilot (${(fast * KMH).toFixed(0)} km/h): not a word`)
+  const s = lab.step(id, 0.2)
+  check(s.wheels && Math.max(...s.wheels.slide) < 20 && Math.max(...s.wheels.land) === 0, `taken over standing, its first word is of now (slide ${s.wheels && Math.max(...s.wheels.slide)}, landing ${s.wheels && Math.max(...s.wheels.land)})`)
+  // Asleep it says nothing, and woken it has nothing to say until a step has run.
+  let still = 0
+  for (let i = 0; i < 1200 && still < 5; i++) still = lab.advance().live.length ? 0 : still + 1
+  lab.core.living_kick(id, 20, 0, 0)
+  const woken = lab.advance(0).wheels.length, moved = lab.advance().wheels.length
+  check(still === 5 && woken === 0 && moved === 1, `pushed awake, it speaks once it has moved and not before (${woken}, then ${moved})`)
+}
+{
+  // Slow motion: most answers move nothing, and those must not say that a spinning wheel grips.
+  const car = loadCar('saloon'), lab = createLab(core, WIDE_PAD), id = lab.spawn(car, [1800, PAD_Y + 3, 4000])
+  lab.settle(id)
+  for (let i = 0; i < 60; i++) lab.step(id, 1, 0, 1)
+  const slides = []
+  let answers = 0
+  for (let i = 0; i < 120; i++) { lab.drive(id, 1, 0, 1); answers++; const told = lab.advance(DT * 0.15); if (told.wheels.length) slides.push(lab.get(id).wheels.slide[2]) }
+  check(slides.length > 10 && slides.length < answers && Math.min(...slides) > 60, `a burnout at 0.15 of the speed: ${slides.length} of ${answers} answers tell, the rear slide never under ${Math.min(...slides)}`)
 }
 
 console.log('A replay repeats:')

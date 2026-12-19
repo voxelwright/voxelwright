@@ -101,7 +101,7 @@ The weapon wheel has eight slots, clockwise from twelve o'clock (`WEAPON_SLOTS` 
 | Reset the world (asks first: Keep playing, or Reset the world; clears smoke, billows, smoke grid, crumbs, grass marks and blast flash, as does switching realms) | Backspace, then 2 | Reset world, in settings | Menu, then Reset world |
 | Report an issue (canvas + last 30 s trace) | F8, `/bug <note>` on the ask bar, or Report in settings | Report, in settings | - |
 | Quick Race in local builds: open the menu (Enter starts), end a race; restart while one runs; the special ability; on the finish card race again, next course or free roam ([racing](/racing)) | F6; R; X; R, N, F | - | - |
-| Race Tuner in local builds: grip, drift bias, steering curve, chase camera spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking (kept in the browser; Export Preset JSON) | F9 | - | - |
+| Race Tuner in local builds: grip, drift bias, steering curve, chase camera spring, FOV, distance, height and pitch, motion blur, street neon, audio ducking, tyre cues (1 from the wheels, 0 the old guess, to compare) (kept in the browser; Export Preset JSON) | F9 | - | - |
 | Toggle Studio IDE (local dev only) | Cmd/Ctrl+Shift+I | - | - |
 | Mirrors | Shift+M | - | - |
 | Cycle the look, snapshots panel, creation bar, Cinema photo | Shift+L, Shift+K, Shift+B, Shift+P (not while typing or with a dialog open) | - | - |
@@ -287,7 +287,7 @@ Only active moving traffic, rail vehicles and the car you ride light up their la
 | Reverse | The gear is R |
 | Headlights | They start on auto (on after dusk). L then cycles low, high and off (from auto after dusk it goes straight to high). |
 
-`engine/page/tracks.ts` draws onto the ground after the world's cells. Rear wheels that slide lay **skidmarks**, dark on asphalt and brown off-road. It keeps the last 1024 segments (`MAX_SEGS`), each fading out by 18 s (`LIFE`). A segment that crosses one of a road's one-cell steps is drawn in two, each half on its own tread, split where the ground says the riser is, so a mark up a hill is neither cut into dashes nor floating a cell over the lower tread. No taillight, exhaust or headlight glow is laid on the road: the light pools `tracks.ts` once had were never called and are gone (#414). Alongside `tracks.ts`, `engine/page/ground-trails.ts` (`#1559`, `?trails=0` opt-out) maintains a camera-centered toroidal 64 m × 64 m ground-trail render target so player/NPC footsteps, combat stains, and wheeled vehicles leave indented soft-ground footprints and tire ruts on sand, dirt, and snow (suppressing snow sparkle inside prints) and step-fading, drying wet/mud/blood prints across sidewalks and roads.
+`engine/page/tracks.ts` draws onto the ground after the world's cells. Each wheel that slides lays **skidmarks**, dark on asphalt and brown off-road. Which ones slide comes from the core's own wheels (#2017): a tyre marks once it is past its grip and rubs faster than about 13 km/h, so a car braking with ABS leaves none, not even in the last metre, where its wheels lock, a handbrake turn marks with the rear pair, and a wheel in the air marks nothing. It keeps the last 1024 segments (`MAX_SEGS`), each fading out by 18 s (`LIFE`). A segment that crosses one of a road's one-cell steps is drawn in two, each half on its own tread, split where the ground says the riser is, so a mark up a hill is neither cut into dashes nor floating a cell over the lower tread. No taillight, exhaust or headlight glow is laid on the road: the light pools `tracks.ts` once had were never called and are gone (#414). Alongside `tracks.ts`, `engine/page/ground-trails.ts` (`#1559`, `?trails=0` opt-out) maintains a camera-centered toroidal 64 m × 64 m ground-trail render target so player/NPC footsteps, combat stains, and wheeled vehicles leave indented soft-ground footprints and tire ruts on sand, dirt, and snow (suppressing snow sparkle inside prints) and step-fading, drying wet/mud/blood prints across sidewalks and roads.
 
 ### Traffic
 
@@ -493,7 +493,7 @@ The road graph, places and landmarks come from `map.bin` (format `MAP1`), which 
 
 **Menus by pad alone** (`nav` in `engine/page/input.ts`). Where a menu is up, the pad steers it instead of play: an open dialog or popover, the map, Settings opened by Menu, the first view, or a key the pad itself put the focus on. There the d-pad moves the focus from key to key, A presses the focused key, and B backs out (it closes a dialog or popover, or is Escape to the panel). A button a menu takes does nothing in play until it is let go, so A in a menu never jumps or holds the handbrake. With the tool wheel open, the d-pad goes round the wedges, the right stick points at one (with or without the mouse held), and A or LB picks. Anywhere else the buttons are play's, as in the table. A phone open while driving leaves them so. A question (`hud.choose`, such as Reset world's) asked by a press of the player's is a pad's menu at once, its first answer in focus. One that comes by itself (a Make that needs a place) takes no focus and leaves A and B to play: the pad's Menu takes it up. Whichever device was used last (keys, mouse, touch or pad) is `input.device`, and `<html data-input>`. Prompts read it: the Fly and Walk cues say D-pad ↓, the Parachute cue A, the tool's key LB and the stopped-time pill D-pad ←, and keys a pad has no button for (such as Interact's E or a witness's prompt) are not named to it.
 
-The left stick has a radial dead zone of 0.12 (`STICK_DEADZONE`), the triggers 0.04 (`TRIGGER_DEADZONE`). Steering follows a cubic curve for precision near the centre, and the triggers a gentle square curve. **Rumble** runs on pads that support dual-rumble: a continuous hum from revs, tyre slip and rough ground, and pulses for crashes, hard landings and gear shifts. Reduced motion turns it off.
+The left stick has a radial dead zone of 0.12 (`STICK_DEADZONE`), the triggers 0.04 (`TRIGGER_DEADZONE`). Steering follows a cubic curve for precision near the centre, and the triggers a gentle square curve. **Rumble** runs on pads that support dual-rumble: a continuous hum from revs, tyre slip and rough ground, and pulses for crashes, hard landings and gear shifts. A landing is as hard as the car and the road meet, so coming down along a hill is softer than dropping onto the flat. Reduced motion turns it off.
 
 ## Sky, sun and weather
 
@@ -845,7 +845,9 @@ Run one from `engine/` with `node test/<name>.mjs`.
 
 One module owns every key, pointer and touch: `engine/page/input.ts`. It keeps a stack of **modes**. A key goes to the top mode first and on down until one takes it. A `solid` mode stops it there, which is how a car takes C, L, X, H and N from the page while it is driven. A `text` mode (the ask bar) swallows letters. The first view is a `still` mode that turns the page's keys and pointer lock off.
 
-Camera modes other than the seat, skidmarks, lamps, traffic's reactions, the drawn wheels and summoning have no check of their own yet.
+`node kits/test/drive-feedback.mjs` (Node, no browser) drives the real core through the page's own driving code and holds what the tyres give to sound, smoke, marks, rumble and the drawn wheels: a cruise and ABS stay quiet, a burnout, a locked rear axle and a slide do not, the engine goes by the driven wheels that are left, and a landing is one thump (#2017). `--both` prints the old guess beside it.
+
+Camera modes other than the seat, lamps, traffic's reactions and summoning have no check of their own yet.
 
 Signs and eggs have their own tools:
 

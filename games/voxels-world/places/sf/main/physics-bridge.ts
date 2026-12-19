@@ -966,6 +966,7 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const placed = driver && repositioned.has(driver.id) ? driver.id : null
       if (placed !== null) {
         for (let i = told.live.length - 1; i >= 0; i--) if (told.live[i].id === placed) told.live.splice(i, 1)
+        for (let i = told.wheels.length - 1; i >= 0; i--) if (told.wheels[i].id === placed) told.wheels.splice(i, 1)
       }
       const speed = !far || far.live ? playerImpactSpeed(told.struck, rideBefore?.id ?? 0, far ? 0 : me.id) : 0
       if (speed > 0 || placed !== null) drawnRide = undefined

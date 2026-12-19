@@ -31,6 +31,8 @@ pub use living::{
 };
 #[cfg(feature = "test-ffi")]
 pub use living::LIVING_SPEC_FLOATS;
+#[cfg(feature = "test-ffi")]
+pub(crate) use living::WHEELS_WORDS;
 mod pilot;
 mod sleep;
 pub(crate) mod stats;
@@ -1278,6 +1280,7 @@ pub const SKIN_CLIP: u32 = 16; // child_id, parent_id, off_xyz (3 i32), size_xyz
 pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knock.rs): its body's id, what it was (bay/furniture.rs), its foot (3 i32), its heading (2 floats), how (1 a car, 2 a blast, 4 cut)
 pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
 pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)
+pub const WHEELS: u32 = 21; // for each rolling vehicle awake that someone has driven: id, how many wheels | on the ground << 8, then three words for each of four wheels (vehicle.rs `WheelDyn::told`)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -3695,7 +3698,13 @@ impl Bodies {
             veh.boost_fuel = 153.0 / 255.0;
             veh.burnout_charge = 102.0 / 255.0;
             veh.detached_wheels = 5;
+            (veh.driven, veh.untold) = (true, true);
+            let wheel = &mut veh.wheels[0];
+            (wheel.was_grounded, wheel.abs_active, wheel.load) = (true, true, 2.0);
+            (wheel.omega, wheel.radius) = (-50.0, 2.0);
+            wheel.peak = living::WheelPeaks { ratio: -1.0, angle: 0.5, over: 4.0, slide: 120.0, land: 33.0, cut: 0.6 };
         }
+        car_live.feet[0].pressed = 1.2;
         car.live = Some(Box::new(car_live));
         let clip_words = build_skin_clip_words(&car, 77, SKIN_CUT_SPHERE, [1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5])
             .expect("probe skin clip words");
