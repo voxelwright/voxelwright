@@ -249,8 +249,8 @@ def paint_distance(D, own, chroma, mode, blind):
 
 
 def remap_material(old, cover_new, in_part):
-    """skin.py's (roughness, metal, coat), moved only where the paint coverage moved. Its joint and grille aperture (metal, no coat) stays."""
-    out = old[:, 1:].copy(); aperture = (old[:, 2] > .5) & (old[:, 3] < .5)
+    """skin.py's (roughness, metal, coat), moved only where the paint coverage moved. Its rough matte joint and grille aperture (rough > .5, metal > .5, coat < .5) stays; smooth chrome (rough < .5) is not treated as an aperture."""
+    out = old[:, 1:].copy(); aperture = (old[:, 1] > .5) & (old[:, 2] > .5) & (old[:, 3] < .5)
     up = ramp(cover_new - old[:, 0]) * ~aperture; down = ramp(old[:, 0] - cover_new)
     out += up[:, None] * (np.array(PAINT) - out)
     out += down[:, None] * (np.where(in_part[:, None], np.array(LENS), np.array(TRIM)) - out)

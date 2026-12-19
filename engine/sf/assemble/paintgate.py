@@ -63,6 +63,51 @@ def exposed(P, N, idx, Q, n):
     return ~np.isfinite(hit['t_hit']) & (n[:, 1] > -.5)
 
 
+def judge_pbr_classes(rgb, mask_rgba, mat_rgba):
+    """Verify 5-class automotive PBR separation on `(N, 3)` RGB 0..255, `(N, 4)` mask 0..1, `(N, 4)` material 0..1."""
+    paint, rough, metal, coat = mat_rgba.T
+    part = mask_rgba.max(1)
+    non_part = part <= 0.1
+    paint_sel = (paint >= 0.95) & non_part
+    dark_trim_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 110.0)
+    intake_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 40.0)
+    chrome_sel = (metal >= 0.85) & (rgb.min(1) > 120.0) & non_part
+    rubber_sel = (paint <= 0.1) & (metal <= 0.1) & (rough >= 0.78) & (coat <= 0.02) & non_part
+    reasons = []
+    bright_non_part = non_part & (rgb.max(1) > 55.0)
+    if non_part.any() and int(bright_non_part.sum()) >= max(4, int(0.10 * int(non_part.sum()))):
+        if not paint_sel.any() and not chrome_sel.any():
+            reasons.append('material map missing body paint classification on bright exterior')
+    if paint_sel.any():
+        p5_coat = float(np.percentile(coat[paint_sel], 5))
+        if p5_coat < 0.92:
+            reasons.append(f'body paint clearcoat p5 {p5_coat:.2f} < 0.92')
+    if dark_trim_sel.any():
+        p95_trim_coat = float(np.percentile(coat[dark_trim_sel], 95))
+        if p95_trim_coat > 0.15:
+            reasons.append(f'dark trim clearcoat p95 {p95_trim_coat:.2f} > 0.15')
+    if intake_sel.any():
+        p95_intake_coat = float(np.percentile(coat[intake_sel], 95))
+        p5_intake_rough = float(np.percentile(rough[intake_sel], 5))
+        if p95_intake_coat > 0.10 or p5_intake_rough < 0.55:
+            reasons.append(f'matte intake out of range (coat p95={p95_intake_coat:.2f}, rough p5={p5_intake_rough:.2f})')
+    if chrome_sel.any():
+        p95_chrome_rough = float(np.percentile(rough[chrome_sel], 95))
+        if p95_chrome_rough > 0.30:
+            reasons.append(f'chrome roughness p95 {p95_chrome_rough:.2f} > 0.30')
+    return dict(
+        PASS=not reasons,
+        why='5-class PBR materials separated' if not reasons else '; '.join(reasons),
+        paint_texels=int(paint_sel.sum()),
+        dark_trim_texels=int(dark_trim_sel.sum()),
+        intake_texels=int(intake_sel.sum()),
+        chrome_texels=int(chrome_sel.sum()),
+        rubber_texels=int(rubber_sel.sum()),
+        paint_coat_p5=round(float(np.percentile(coat[paint_sel], 5)), 3) if paint_sel.any() else None,
+        dark_trim_coat_p95=round(float(np.percentile(coat[dark_trim_sel], 95)), 3) if dark_trim_sel.any() else None,
+    )
+
+
 def main(car, out):
     P, N, uv, idx, art, mask, material = read(car)
     if mask is None or material is None: res = dict(PASS=False, judged=False, why='car.glb carries no mask map or no material map')
@@ -81,8 +126,172 @@ def main(car, out):
             elif mode == 'RGBA': arr = np.stack([np.asarray(ch.resize((size, size), Image.Resampling.BOX), np.float64) for ch in conv.split()], axis=-1)
             else: arr = np.asarray(conv.resize((size, size), Image.Resampling.BOX), np.float64)
             return arr[yy, xx]
-        res = judge(at(art, 'RGB'), at(mask, 'RGBA').max(1) / 255, at(material, 'RGBA')[:, 0] / 255, exposed(P, N, idx, Q, n), area)
+        art_rgb = at(art, 'RGB'); mask_rgba = at(mask, 'RGBA') / 255.0; mat_rgba = at(material, 'RGBA') / 255.0
+        res = judge(art_rgb, mask_rgba.max(1), mat_rgba[:, 0], exposed(P, N, idx, Q, n), area)
+        res['pbr_classes'] = judge_pbr_classes(art_rgb, mask_rgba, mat_rgba)
     json.dump(res, open(out, 'w'), indent=1); print(json.dumps(res))
+
+
+def _check_grazing_apillar_inpaint():
+    import cutlamps as CL, skin
+    paint_rgb = np.array([35.0, 95.0, 210.0], np.float32)
+    glass_rgb = np.array([14.0, 16.0, 20.0], np.float32)
+    smear_rgb = np.array([18.0, 20.0, 24.0], np.float32)
+    trim_rgb = np.array([42.0, 44.0, 48.0], np.float32)
+
+    # Synthetic A-pillar + windshield + fender + lower dark trim patch:
+    # 0..39: well-seen painted A-pillar/fender (max_cos >= 0.50)
+    # 40..59: grazing A-pillar blind-spot texels (max_cos < 0.28) smeared dark
+    # 60..79: windshield glass texels (mask R=255), physically adjacent to grazing A-pillar
+    # 80..99: well-seen dark trim (max_cos >= 0.60)
+    # 100..109: blind-spot dark trim (max_cos < 0.28) adjacent to well-seen dark trim
+    n_tot = 110
+    p_mm = np.zeros((n_tot, 3), np.float64)
+    nrm = np.zeros((n_tot, 3), np.float64)
+    rgb = np.zeros((n_tot, 3), np.float32)
+    mask_at = np.zeros((n_tot, 4), np.uint8)
+
+    # Well-seen painted A-pillar/fender along X=600..650, Y=900..1100, Z=520..560
+    p_mm[:40] = np.c_[np.linspace(600, 650, 40), np.linspace(900, 1080, 40), np.full(40, 540.0)]
+    nrm[:40] = np.array([0.45, 0.72, 0.526]); nrm[:40] /= np.linalg.norm(nrm[:40], axis=1, keepdims=True)
+    rgb[:40] = paint_rgb
+
+    # Grazing A-pillar blind spot (max_cos ~ 0.18 < 0.28), 15 mm from painted edge and 8 mm from glass
+    p_mm[40:60] = np.c_[np.linspace(610, 645, 20), np.linspace(920, 1060, 20), np.full(20, 526.0)]
+    nrm[40:60] = np.array([0.16, 0.968, 0.18]); nrm[40:60] /= np.linalg.norm(nrm[40:60], axis=1, keepdims=True)
+    rgb[40:60] = smear_rgb
+
+    # Windshield glass (R=255), right beside the grazing A-pillar at Z=518
+    p_mm[60:80] = np.c_[np.linspace(610, 645, 20), np.linspace(920, 1060, 20), np.full(20, 518.0)]
+    nrm[60:80] = np.array([0.16, 0.968, 0.18]); nrm[60:80] /= np.linalg.norm(nrm[60:80], axis=1, keepdims=True)
+    rgb[60:80] = glass_rgb
+    mask_at[60:80, 0] = 255
+
+    # Well-seen dark trim (lower rocker/diffuser, Y=120)
+    p_mm[80:100] = np.c_[np.linspace(800, 900, 20), np.full(20, 120.0), np.full(20, 600.0)]
+    nrm[80:100] = np.array([0.0, 0.20, 0.98]); nrm[80:100] /= np.linalg.norm(nrm[80:100], axis=1, keepdims=True)
+    rgb[80:100] = trim_rgb
+
+    # Blind-spot dark trim edge (Y=105, max_cos ~ 0.18)
+    p_mm[100:110] = np.c_[np.linspace(810, 890, 10), np.full(10, 105.0), np.full(10, 592.0)]
+    nrm[100:110] = np.array([0.0, 0.984, 0.18]); nrm[100:110] /= np.linalg.norm(nrm[100:110], axis=1, keepdims=True)
+    rgb[100:110] = trim_rgb
+
+    # Failing-before check: smeared A-pillar texels have huge error & dark smear
+    before_err = float(np.abs(rgb[40:60] - paint_rgb).mean())
+    assert before_err > 80.0, f'expected dark smear before fix, got err={before_err}'
+
+    mode = np.array([0.0, (95.0 - 35.0) / (210.0 - 35.0), 1.0])
+    fixed, stats = skin.fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=mode)
+    assert stats['inpainted'] >= 20, stats
+    after_err = float(np.abs(fixed[40:60] - paint_rgb).max())
+    after_std = float(fixed[40:60].std(axis=0).max())
+    assert after_err <= 3.0 and after_std <= 2.0, f'grazing A-pillar not cleanly inpainted: err={after_err}, std={after_std}, sample={fixed[40]}'
+    assert np.allclose(fixed[60:80], glass_rgb, atol=0.5), f'glass altered: {fixed[60]}'
+    assert np.allclose(fixed[100:110], trim_rgb, atol=3.0), f'dark trim boundary violated: {fixed[100]}'
+
+    # Sharpened view-angle projection weighting (cos^4): curved bumper corner seen squarely by left (cos=0.85)
+    # and grazing by front (cos=0.20, dark smear in front view).
+    red_rgb = np.array([205.0, 42.0, 38.0], np.float32)
+    im_front = np.full((64, 64, 3), 18.0, np.float32)   # grazing front smears dark background/shadow
+    im_left = np.full((64, 64, 3), 18.0, np.float32)
+    im_left[10:54, 10:54] = red_rgb                    # clean bumper corner in square left view
+    fg_front = np.ones((64, 64), bool); fg_left = np.ones((64, 64), bool)
+    cam_front = CL.Cam('front', [0.05, 0.05, 32.0, 32.0])
+    cam_left = CL.Cam('left', [0.05, 0.05, 32.0, 32.0])
+    views = {
+        'front': (cam_front, im_front, fg_front, np.ones(120, bool)),
+        'left': (cam_left, im_left, fg_left, np.ones(120, bool)),
+    }
+    bp_mm = np.zeros((120, 3), np.float64)
+    bp_mm[:, 0] = np.linspace(-200, 200, 120)
+    bp_mm[:, 1] = 0.0
+    bp_mm[:, 2] = 0.0
+    bnrm = np.zeros((120, 3), np.float64)
+    # 0..79: well-seen reference (cos_left >= 0.70); 80..119: curved bumper corner (cos_left=0.45, cos_front=0.20)
+    bnrm[:80] = np.array([0.10, 0.0, -0.995])
+    bnrm[80:] = np.array([0.20, 0.87, -0.45]); bnrm[80:] /= np.linalg.norm(bnrm[80:], axis=1, keepdims=True)
+    brgb = np.tile(red_rgb, (120, 1))
+    brgb[80:] = smear_rgb  # dark grazing smear before fix
+    bmask = np.zeros((120, 4), np.uint8)
+    assert float(np.abs(brgb[80:] - red_rgb).mean()) > 60.0
+    bfixed, _ = skin.fix_grazing_smears(brgb, bp_mm, bnrm, bmask, views=views)
+    assert float(np.abs(bfixed[80:] - red_rgb).max()) <= 3.0, f'bumper corner grazing smear remained: {bfixed[80]}'
+
+    # Regression (#2113 review): visible clean painted A-pillar (cos=0.40) projecting onto dark windshield
+    # pixels in a view must NOT be darkened into glass.
+    im_glass_view = np.full((64, 64, 3), glass_rgb, np.float32)
+    views_glass = {'front': (cam_front, im_glass_view, np.ones((64, 64), bool), np.ones(20, bool))}
+    gp_mm = np.zeros((20, 3), np.float64)
+    gnrm = np.tile(np.array([0.40, 0.9165, 0.0]), (20, 1))
+    grgb = np.tile(paint_rgb, (20, 1))
+    gmask = np.zeros((20, 4), np.uint8)
+    gfixed, _ = skin.fix_grazing_smears(grgb, gp_mm, gnrm, gmask, mode=mode, views=views_glass)
+    assert float(np.abs(gfixed - paint_rgb).max()) <= 1.0, f'reprojection smeared dark glass onto clean paint: {gfixed[0]}'
+
+
+def _check_5class_pbr_materials():
+    import partmaps as PM, skin
+    # 448x448 test sheet with all 5 classes + glass:
+    # - Body paint (blue [35, 95, 210]): top half y < 224
+    # - Satin plastic diffuser/trim ([58, 60, 64]): y in [224, 300), x < 224
+    # - Matte black intake/grille ([16, 18, 20]): y in [224, 300), x >= 224
+    # - Chrome metal ([215, 218, 222]): y in [300, 370)
+    # - Glass (mask=1) at y in [390, 448) and rubber window seal ([24, 24, 26]) bordering glass at y in [374, 390)
+    S = 448
+    colour = np.full((S, S, 3), [35, 95, 210], np.uint8)
+    colour[224:300, :224] = [58, 60, 64]
+    colour[224:300, 224:] = [16, 18, 20]
+    colour[300:370, :] = [215, 218, 222]
+    colour[370:390, :] = [24, 24, 26]
+    colour[390:, :] = [14, 16, 20]
+    glass_mask = np.zeros((S, S), np.float32)
+    glass_mask[390:, :] = 1.0
+
+    # Failing-before check: legacy uniform trim clearcoat=0.25 fails judge_pbr_classes
+    bad_mat = np.zeros((4, 4), np.float64)
+    bad_mat[:, 1] = 0.63; bad_mat[:, 3] = 0.25
+    bad_rgb = np.tile([58.0, 60.0, 64.0], (4, 1))
+    assert not judge_pbr_classes(bad_rgb, np.zeros((4, 4)), bad_mat)['PASS'], 'excess trim clearcoat should fail'
+
+    mode = np.array([0.0, (95.0 - 35.0) / (210.0 - 35.0), 1.0])
+    mat = skin.material(colour, mode, glass_mask=glass_mask)
+    m = mat.astype(np.float64) / 255.0
+
+    # Class 1: body paint
+    assert m[100, 100, 0] >= 0.95 and 0.22 <= m[100, 100, 1] <= 0.32 and m[100, 100, 2] <= 0.15 and m[100, 100, 3] >= 0.95, m[100, 100]
+    # Class 2: satin plastic diffuser/trim
+    assert m[260, 100, 0] <= 0.05 and m[260, 100, 2] <= 0.05 and m[260, 100, 3] <= 0.15 and m[260, 100, 1] >= 0.65, m[260, 100]
+    # Class 3: matte black intake/grille
+    assert m[260, 320, 0] <= 0.05 and m[260, 320, 2] <= 0.05 and m[260, 320, 3] == 0.0 and m[260, 320, 1] >= 0.60, m[260, 320]
+    # Class 4: chrome / bare metal
+    assert m[335, 200, 0] <= 0.05 and m[335, 200, 2] >= 0.85 and m[335, 200, 1] <= 0.25 and m[335, 200, 3] <= 0.25, m[335, 200]
+    # Class 5: rubber window seal adjacent to glass
+    assert m[388, 200, 0] <= 0.05 and m[388, 200, 1] >= 0.78 and m[388, 200, 2] == 0.0 and m[388, 200, 3] == 0.0, m[388, 200]
+
+    # Whole-sheet judge_pbr_classes check
+    mask_full = np.zeros((S, S, 4), np.float64)
+    mask_full[390:, :, 0] = 1.0
+    rep_pbr = judge_pbr_classes(colour.reshape(-1, 3).astype(np.float64), mask_full.reshape(-1, 4), m.reshape(-1, 4))
+    assert rep_pbr['PASS'] and rep_pbr['rubber_texels'] > 0 and rep_pbr['chrome_texels'] > 0 and rep_pbr['intake_texels'] > 0, rep_pbr
+
+    # Regressions (#2113 review):
+    # 1) All-zero material map on bright paint must FAIL judge_pbr_classes.
+    zero_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (20, 1)), np.zeros((20, 4)), np.zeros((20, 4)))
+    assert not zero_rep['PASS'], f'all-zero material map should fail: {zero_rep}'
+    # 2) Single bilinear-filtered seam texel (coat=0.75 among 100 clean paint texels) must NOT fail the car.
+    seam_mat = np.tile([1.0, 0.28, 0.0, 1.0], (100, 1))
+    seam_mat[0, 3] = 0.75
+    seam_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (100, 1)), np.zeros((100, 4)), seam_mat)
+    assert seam_rep['PASS'], f'single filtered seam texel should not fail car: {seam_rep}'
+    # 3) partmaps.py aperture protection: rough matte aperture [0, 173/255, 245/255, 0] stays protected,
+    #    while smooth chrome [0, 0.16, 0.95, 0.20] is NOT mistaken for a grille aperture when paint rises to 1.
+    aperture_old = np.array([[0.0, 173.0 / 255.0, 245.0 / 255.0, 0.0]], np.float64)
+    remapped = PM.remap_material(aperture_old, np.array([1.0]), np.array([False]))
+    assert np.allclose(remapped[0], aperture_old[0, 1:], atol=1e-6), f'partmaps broke aperture protection: {remapped[0]}'
+    chrome_old = np.array([[0.0, 0.16, 0.95, 0.20]], np.float64)
+    remapped_chrome = PM.remap_material(chrome_old, np.array([1.0]), np.array([False]))
+    assert np.allclose(remapped_chrome[0], PM.PAINT, atol=1e-6), f'chrome was falsely treated as grille aperture: {remapped_chrome[0]}'
 
 
 def selftest():
@@ -95,6 +304,8 @@ def selftest():
     hidden = seen.copy(); hidden[1200:1500] = False; assert judge(rgb, part, strip, hidden, area)['PASS']
     small = paint.copy(); small[1450:1500] = 0; assert judge(rgb, part, small, seen, area)['PASS']
     grey = np.tile([180., 182, 185], (n, 1)); assert judge(grey, part, strip, seen, area)['judged'] is False
+    _check_grazing_apillar_inpaint()
+    _check_5class_pbr_materials()
     print('paintgate selftest ok')
 
 

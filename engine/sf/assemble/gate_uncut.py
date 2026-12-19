@@ -93,7 +93,14 @@ if ig_path:
     rows['cabin'] = {'pass': bool(ig['PASS']), 'why': ig['why'], 'share': ig['share'], 'worst_view': ig['worst_view']}
 if pg_path:
     pg = json.load(open(pg_path))
-    rows['paint_coverage'] = {'pass': bool(pg['PASS']), 'why': pg['why'], 'unpainted_cm2': pg.get('unpainted_cm2'), 'limit_cm2': pg.get('limit_cm2')}
+    pbr = pg.get('pbr_classes')
+    pbr_ok = True if not isinstance(pbr, dict) else bool(pbr.get('PASS', True))
+    row_pg = {'pass': bool(pg['PASS']) and pbr_ok, 'why': pg['why'], 'unpainted_cm2': pg.get('unpainted_cm2'), 'limit_cm2': pg.get('limit_cm2')}
+    if isinstance(pbr, dict):
+        row_pg['pbr_classes'] = pbr
+        if not pbr_ok and pbr.get('why'):
+            row_pg['why'] = f"{row_pg['why']}; {pbr['why']}"
+    rows['paint_coverage'] = row_pg
 if bg_path:
     bg = json.load(open(bg_path))
     rows['badge'] = {'pass': bool(bg['PASS']), 'why': bg['why'], 'present': bg['present'], 'expected': bg['expect'],
