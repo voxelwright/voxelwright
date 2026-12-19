@@ -1,6 +1,6 @@
 # The car's brand badge (#1373): the brand's emblem as its own small mesh on the nose and the tailgate, raised and bevelled, standing on
 # a plinth, with its own 256 px colour and material maps. The outside's mesh and maps are not touched; the badge is one more node, `badge`.
-#   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>]
+#   python -I -B badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>] [--car <in-game id>]
 # Without --badge (or with an empty one) the car passes through unchanged and badge.json says why (a car with no brand). With one, a
 # picture that cannot be made into an emblem stops the stage (exit 1): a branded car never passes as an unbranded one. So does an end
 # with no mount, unless --place turned that end off: a car never ships with one badge by accident.
@@ -28,15 +28,17 @@
 # drops as a chrome wall to the badge's back, then as a dark plinth to RAY_PAST behind the body under each outline point.
 #
 # Maps (ATLAS px; the icon in the top-left ICON_PX square, a chrome patch and a plinth patch in the bottom row):
-# - colour: satin metallic ink for light, unsaturated strokes and solid chrome around the raised edge.
-#   Otherwise the flat face reflects the black background and disappears against the grille. Dark or saturated strokes stay enamel.
+# - colour: satin metallic ink for light, unsaturated strokes and solid chrome around the raised edge, neither brighter than chromium.
+#   Dark or saturated strokes stay enamel. The metal has no diffuse colour: with 70% of it diffuse and a base up to 1.0 (#2095), a
+#   light emblem read as chalk under the night's ambient light.
 # - material: R (paint mask) 0 everywhere, so a respray never paints the badge; G roughness, B metallic, A coat 255.
 #
 # Placement, per end: on the centreline at the height of that end's lamps in the mask map (0.55 of its height without them), searched
 # SEARCH_MM up and down. The badge faces the end, tilted at most PITCH_MAX_DEG to the surface behind it; its footprint must hit the body
 # everywhere within MAX_GAP_MM behind its frontmost point and touch no glass, lamp or reflector. The flattest, squarest spot nearest the
 # anchor wins. --place <json> overrides it: {"front": {"y_mm", "z_mm", "size_mm", "pitch_deg"} | false, "rear": ...} (y from the
-# body's lowest point, z across; false: no badge at that end).
+# body's lowest point, z across; false: no badge at that end). --car <in-game id> applies that car's photo-matched ends from
+# CAR_PLACE under --place; `height_mm` there is the height the badge's centre is to stand at, whatever the pitch.
 import sys, os, io, json, time, hashlib, shutil
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np
@@ -57,8 +59,12 @@ EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
 METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
-SATIN = (0, 108, 77, 255)
-CHROME_F0, PLINTH_RGB = (0.80, 0.80, 0.82), (0.025, 0.025, 0.028)                  # linear
+SATIN = (0, 77, 255, 255)
+CHROME_F0, PLINTH_RGB = (0.549, 0.556, 0.554), (0.025, 0.025, 0.028)              # linear; chromium head-on
+# Per car, where the photographs put the badges (badgegate.py still wants both ends and at most 30 deg off the end: a car that
+# differs does not pass it yet). toro_furia_60: a crest on the sloped nose hood, and at the tail a wordmark, no shield.
+CAR_PLACE = {'toro_furia_60': {'front': {'height_mm': 485.0, 'pitch_deg': 60.0, 'size_mm': 100.0}, 'rear': False}}
+HEIGHT_TOL_MM = 20.0
 
 
 def unit(v): return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
@@ -325,9 +331,23 @@ def plate_lip(S, end, lamps):
     return None
 
 
+def placement(car, override):
+    """The per-end overrides: the car's own anchors, each end replaced by --place where it names that end."""
+    return {**CAR_PLACE.get(car, {}), **override}
+
+
 def place(S, end, name, width, end_height, override):
-    if override is False: return None, 'off (--place)'
+    if override is False: return None, 'off (--place or --car)'
     o = override or {}; size = float(o.get('size_mm', np.clip(SIZE_SHARE * width, *SIZE_MM)))
+    if 'height_mm' in o:
+        # A pitched site's centre is not at the y it is cast from: try heights until the centre lands where it is wanted.
+        want = float(o['height_mm']); near = []
+        for y in np.arange(want - 100.0, want + 600.0, STEP_MM):
+            st, _ = site_at(S, end, float(y), 0.0, size, o.get('pitch_deg'))
+            if st and abs(st['centre_mm'][1] - want) <= HEIGHT_TOL_MM: near.append((abs(float(st['centre_mm'][1]) - want), float(y), st))
+        if near: return dict(min(near, key=lambda n: n[:2])[2], anchor=f'car {want:.0f} mm'), None
+        st, why = place(S, end, name, width, end_height, None)
+        return (dict(st, anchor=f'{st["anchor"]}; no spot at {want:.0f} mm') if st else None), why
     if 'y_mm' in o:
         st, why = site_at(S, end, float(o['y_mm']), float(o.get('z_mm', 0.0)), size, o.get('pitch_deg'))
         return (dict(st, anchor='--place') if st else None), why
@@ -360,9 +380,9 @@ def maps(alpha, colour):
     li = lin(rgb); lum = li @ np.array([0.2126, 0.7152, 0.0722]); sat = rgb.max(-1) - rgb.min(-1)
     metal = (lum > 0.18) & (sat < 0.55)
     col = np.zeros((ATLAS, ATLAS, 3)); mat = np.zeros((ATLAS, ATLAS, 4), np.uint8); mat[:] = PLINTH
-    # Bright metal ink must remain visible when the flat emblem reflects a
-    # dark garage, without lifting the black enamel of the icon itself.
-    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.5, .04, 1), li)
+    # Bright metal ink is lifted to stay visible against a dark garage, up to
+    # chromium, without lifting the black enamel of the icon itself.
+    col[:ICON_PX, :ICON_PX] = np.where(metal[..., None], np.clip(li * 1.5, .04, CHROME_F0[1]), li)
     mat[:ICON_PX, :ICON_PX] = np.where(metal[..., None], SATIN, ENAMEL)
     x0, y0, x1, y1 = CHROME_PATCH; col[y0:y1, x0:x1] = CHROME_F0; mat[y0:y1, x0:x1] = METAL
     x0, y0, x1, y1 = PLINTH_PATCH; col[y0:y1, x0:x1] = PLINTH_RGB; mat[y0:y1, x0:x1] = PLINTH
@@ -430,10 +450,10 @@ def main(argv):
     def opt(k):
         if k not in argv: return None
         i = argv.index(k); v = argv[i + 1]; del argv[i:i + 2]; return v
-    badge_arg, place_arg = opt('--badge'), opt('--place')
+    badge_arg, place_arg, car = opt('--badge'), opt('--place'), opt('--car')
     rear_arg = opt('--rear-badge')
     if rear_arg and not badge_arg: sys.exit('badge: --rear-badge requires --badge')
-    if len(argv) != 4: sys.exit('usage: badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>]')
+    if len(argv) != 4: sys.exit('usage: badge.py <car.glb> <wells/car.json> <out car.glb> <out badge.json> [--badge <brand id | picture>] [--rear-badge <picture>] [--place <json>] [--car <in-game id>]')
     src, wells_p, dst, rep_p = argv
     t0 = time.time(); rep = dict(present=False, part=None, sites={})
     def write(): json.dump(rep, open(rep_p, 'w'), indent=1)
@@ -454,7 +474,7 @@ def main(argv):
         icons.append((ra, rc))
         rep['rear_badge'] = dict(path=os.path.basename(rear), sha256=hashlib.sha256(open(rear, 'rb').read()).hexdigest()[:16], alpha=how)
     length = float(os.environ['CAR_MM']); wells = json.load(open(wells_p)); fs = 1.0 if wells.get('front_is', 'x>0') == 'x>0' else -1.0
-    override = json.load(open(place_arg)) if place_arg else {}
+    override = placement(car, json.load(open(place_arg)) if place_arg else {})
     # Give the long leaping stag room for the pressed antlers. Explicit placement wins.
     if rear_arg and override.get('rear') is not False:
         override['rear'] = {'size_mm': 195.0, **(override.get('rear') or {})}
