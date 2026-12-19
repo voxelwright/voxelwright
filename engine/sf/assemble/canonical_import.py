@@ -539,19 +539,22 @@ def topology_stats(pos, idx):
     }
 
 
-def strip_inner_shell(pos, idx, *, max_crevice_island=80):
+def strip_inner_shell(pos, idx, *, max_crevice_island=None):
     """Extract the exterior-visible single-layer outer shell from a double-walled or cabin-filled mesh.
 
     Casts outward-hemisphere rays (normal + 8 at 55 deg + 8 at 75 deg) from each triangle centroid
     using Open3D Embree raycasting. Triangles whose outward hemisphere escapes to infinity belong to
-    the outer skin; small enclosed crevice islands (<= max_crevice_island faces) surrounded by outer
-    skin are preserved so mirror stalks, handles, and arch corners stay intact, while large internal
+    the outer skin; small enclosed crevice islands (<= max_crevice_island faces, scaled proportionally
+    with mesh face count so dense shells keep narrow shadowed wiper-cowl crevices intact) surrounded by
+    outer skin are preserved so mirror stalks, handles, and arch corners stay intact, while large internal
     shells/cabins/baffles are dropped cleanly. Returns boolean face mask of kept triangles and stats.
     """
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
 
     t0 = time.monotonic()
+    if max_crevice_island is None:
+        max_crevice_island = max(80, int(round(120.0 * len(idx) / 1_000_000.0)))
     ext = np.ptp(pos, axis=0)
     L = float(ext.max())
     sc = o3d.t.geometry.RaycastingScene()
@@ -684,44 +687,127 @@ def subdivide_midpoint(pos, idx):
     return new_pos, new_idx
 
 
-def project_four_views(pos, nrm, idx, views_dir):
-    """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
+def project_four_views(pos, nrm, idx, views_dir, *, report_out=None):
+    """Project canonical 4-view orthographic UVs with silhouette registration and ray-cast occlusion rejection.
+
+    Reuses `cutlamps.register_view` (falling back to bounding-box coordinates when registration error exceeds
+    45 mm or on degenerate synthetic views) so projected base colour aligns with the assembler's mask cameras.
+    Casts orthographic visibility rays per view with Open3D so occluded cavities (wheel-well liners, underbody,
+    deep recesses) never receive outer-panel paint bleed and instead map to a neutral dark charcoal swatch.
+    """
+    from types import SimpleNamespace
+    import open3d as o3d
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import cutlamps as CL
+
     vdir = Path(views_dir)
     names = ('left', 'right', 'front', 'rear')
-    views = {}
-    for nm in names:
-        p = vdir / f'{nm}.png'
-        if not p.is_file():
-            raise FileNotFoundError(f'missing view {p} for bare-mesh projection')
-        views[nm] = load_view_foreground(p)
+    view_dirs = np.array([
+        [0.0, 0.0, -1.0],  # left
+        [0.0, 0.0,  1.0],  # right
+        [1.0, 0.0,  0.0],  # front
+        [-1.0, 0.0, 0.0],  # rear
+    ], dtype=np.float64)
 
     lo = pos.min(axis=0)
     hi = pos.max(axis=0)
     ext = np.maximum(hi - lo, 1e-9)
     q = (pos - lo) / ext - 0.5  # [-0.5, 0.5] in canonical (+X nose, +Y up, +Z right)
 
-    # Prefer side views except near ends; match canonical VIEWS in cutlamps.py:
-    # left:  t=(0,0,-1), r=(-1,0,0) -> normal dot (-Z), pos toward -Z
-    # right: t=(0,0,+1), r=(+1,0,0) -> normal dot (+Z), pos toward +Z
-    # front: t=(+1,0,0), r=(0,0,-1) -> normal dot (+X), pos toward +X
-    # rear:  t=(-1,0,0), r=(0,0,+1) -> normal dot (-X), pos toward -X
-    x, y, z = q[:, 0], q[:, 1], q[:, 2]
-    score = np.stack([-nrm[:, 2], nrm[:, 2], nrm[:, 0], -nrm[:, 0]], axis=1)
-    score += np.stack([-z, z, x, -x], axis=1) * 0.65
-    # Keep side panels (|x| < 0.34) on left/right, while allowing upward-facing hood/trunk
-    # surfaces (nrm.y > 0.35, not facing sideways) to project cleanly from front/rear.
-    side_lock = (np.abs(x) < 0.34) & ~((nrm[:, 1] > 0.35) & (np.abs(nrm[:, 2]) < 0.45) & ((x > 0.16) | (x < -0.22)))
-    score[:, 2:] -= side_lock[:, None] * 2.0
-    face_view = (score[idx[:, 0]] + score[idx[:, 1]] + score[idx[:, 2]]).argmax(axis=1)
+    # Nominal 4600 mm centered body frame matching cutlamps.py (X forward, Y up from 0, Z right).
+    scale_mm = 4600.0 / float(ext[0])
+    mid = 0.5 * (lo + hi)
+    P_mm = (pos - mid) * scale_mm
+    P_mm[:, 1] -= P_mm[:, 1].min()
+    sc_mm = o3d.t.geometry.RaycastingScene()
+    sc_mm.add_triangles(o3d.core.Tensor(P_mm.astype(np.float32)), o3d.core.Tensor(idx.astype(np.uint32)))
+    body_mm = SimpleNamespace(P=P_mm, scn=sc_mm)
+
+    views = {}
+    cams = {}
+    reg_mm_map = {}
+    for nm in names:
+        p = vdir / f'{nm}.png'
+        if not p.is_file():
+            raise FileNotFoundError(f'missing view {p} for bare-mesh projection')
+        views[nm] = load_view_foreground(p)
+        try:
+            mv = CL.load_rgb(str(p))
+            cam, reg_mm = CL.register_view(body_mm, nm, mv)
+            reg_mm_map[nm] = round(float(reg_mm), 2)
+            cams[nm] = cam if float(reg_mm) <= 45.0 else None
+        except Exception:
+            reg_mm_map[nm] = None
+            cams[nm] = None
+
+    # Exact ray-cast orthographic visibility per face in canonical mesh coordinates.
+    sc = o3d.t.geometry.RaycastingScene()
+    sc.add_triangles(o3d.core.Tensor(pos.astype(np.float32)), o3d.core.Tensor(idx.astype(np.uint32)))
+    v0, v1, v2 = pos[idx[:, 0]], pos[idx[:, 1]], pos[idx[:, 2]]
+    fn = np.cross(v1 - v0, v2 - v0)
+    fn /= np.maximum(np.linalg.norm(fn, axis=1, keepdims=True), 1e-12)
+    fc = (v0 + v1 + v2) / 3.0
+    fc_q = (fc - lo) / ext - 0.5
+    eps = float(ext.max()) * 0.0025
+
+    n_faces = len(idx)
+    dots = fn @ view_dirs.T  # (F, 4)
+    vis = np.zeros((n_faces, 4), dtype=bool)
+    for vi in range(4):
+        cand = np.flatnonzero(dots[:, vi] > 0.05)
+        if not len(cand):
+            continue
+        orig = (fc[cand] + eps * view_dirs[vi]).astype(np.float32)
+        dirs = np.broadcast_to(view_dirs[vi].astype(np.float32), orig.shape).copy()
+        t_hit = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig, dirs], axis=1)))['t_hit'].numpy()
+        vis[cand, vi] = ~np.isfinite(t_hit)
+
+    # Prefer side views on near-horizontal hood tops (fn.y > 0.55, dots_front < 0.30) so open front intakes
+    # cannot bleed dark recess pixels across the top of a hood scoop.
+    vis_score = np.where(vis, dots, -10.0)
+    flat_hood_top = (fn[:, 1] > 0.55) & (fc_q[:, 0] > 0.08) & (dots[:, 2] < 0.30)
+    vis_score[:, 2] -= np.where(flat_hood_top, 0.40, 0.0)
+
+    any_vis = vis.any(axis=1)
+    face_view = np.full(n_faces, 4, dtype=np.int64)
+    face_view[any_vis] = vis_score[any_vis].argmax(axis=1)
+
+    # Distinguish truly enclosed cavities (wheel-well liners, underbody, deep lower recesses -> panel 4 dark charcoal)
+    # from grazing/self-occluded exterior surfaces (flat roof/fender crest open to sky, or inner spoiler endplates
+    # above the beltline -> rescue onto their best facing exterior view).
+    rem = np.flatnonzero(face_view == 4)
+    if len(rem):
+        orig = (fc[rem] + eps * np.array([0.0, 1.0, 0.0])).astype(np.float32)
+        dirs = np.broadcast_to(np.array([0.0, 1.0, 0.0], dtype=np.float32), orig.shape).copy()
+        t_up = sc.cast_rays(o3d.core.Tensor(np.concatenate([orig, dirs], axis=1)))['t_hit'].numpy()
+        sky_open = ~np.isfinite(t_up)
+        ext_rescue = (sky_open & (fn[rem, 1] > -0.15)) | ((fc_q[rem, 1] > 0.12) & (fn[rem, 1] > -0.35))
+        r_idx = rem[ext_rescue]
+        if len(r_idx):
+            side_choice = np.where(fc_q[r_idx, 2] <= 0, 0, 1)
+            end_dom = np.abs(fn[r_idx, 0]) > np.maximum(np.abs(fn[r_idx, 2]), 0.45)
+            end_choice = np.where(fn[r_idx, 0] >= 0, 2, 3)
+            face_view[r_idx] = np.where(end_dom & ~flat_hood_top[r_idx], end_choice, side_choice)
+
+    if report_out is not None:
+        report_out['view_reg_mm'] = reg_mm_map
+        report_out['view_faces'] = {nm: int((face_view == i).sum()) for i, nm in enumerate(names)}
+        report_out['occluded_dark_faces'] = int((face_view == 4).sum())
 
     split, new_idx = np.unique((idx + face_view[:, None] * len(pos)).ravel(), return_inverse=True)
     src_v = split % len(pos)
     panel = split // len(pos)
     qc = q[src_v]
+    P_mm_s = P_mm[src_v]
     nc = nrm[src_v]
 
-    tile_w, tile_h = 1024, 512
-    atlas = Image.new('RGB', (tile_w * 2, tile_h * 2), (128, 128, 128))
+    # Power-of-two 2048x1024 atlas: four 1024x504 view tiles plus a 16 px solid dark charcoal strip
+    # at y=1008..1024 for genuinely occluded interior/wheel-well/underbody faces.
+    tile_w, tile_h = 1024, 504
+    atlas = Image.new('RGB', (2048, 1024), (28, 30, 34))
     uv = np.empty((len(split), 2), dtype=np.float64)
 
     for i, nm in enumerate(names):
@@ -740,7 +826,6 @@ def project_four_views(pos, nrm, idx, views_dir):
             rgb[:, -m_px:].reshape(-1, 3),
         ], axis=0)
         bg = np.median(border, axis=0)
-        # Check whether the original file had meaningful alpha; if so, erosion alone is exact.
         with Image.open(vdir / f'{nm}.png') as raw_im:
             raw_arr = np.asarray(raw_im)
             has_alpha = raw_arr.ndim == 3 and raw_arr.shape[2] == 4 and int(raw_arr[:, :, 3].min()) < 250
@@ -758,48 +843,54 @@ def project_four_views(pos, nrm, idx, views_dir):
         top_row = np.where(has_fg, np.argmax(fg, axis=0), y0).astype(np.float64)
         filled = Image.fromarray(rgb[iy, ix, :3])
         im_w, im_h = filled.size
+        sx, sy = tile_w / im_w, tile_h / im_h
         if (im_w, im_h) != (tile_w, tile_h):
-            sx, sy = tile_w / im_w, tile_h / im_h
-            filled = filled.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
-            bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
-        else:
-            sx, sy = 1.0, 1.0
-            bx0, by0, bx1, by1 = float(x0), float(y0), float(x1), float(y1)
+            filled = filled.resize((tile_w, tile_h), Image.Resampling.LANCZOS)
+        bx0, by0, bx1, by1 = x0 * sx, y0 * sy, x1 * sx, y1 * sy
         ox, oy = (i % 2) * tile_w, (i // 2) * tile_h
         atlas.paste(filled, (ox, oy))
 
         sel = panel == i
         if not np.any(sel):
             continue
-        # Canonical horizontal coord u_norm in [0, 1] left->right in each view:
-        if nm == 'left':
-            u_norm = 0.5 - qc[sel, 0]     # +X nose at image-left, -X tail at image-right
-        elif nm == 'right':
-            u_norm = 0.5 + qc[sel, 0]     # -X tail at image-left, +X nose at image-right
-        elif nm == 'front':
-            u_norm = 0.5 - qc[sel, 2]     # +Z right at image-left, -Z left at image-right
-        else:  # rear
-            u_norm = 0.5 + qc[sel, 2]     # -Z left at image-left, +Z right at image-right
-        v_norm = 0.5 - qc[sel, 1]         # +Y top at image-top (v=0), -Y bottom at image-bottom (v=1)
-
-        bw = max(bx1 - bx0 - 1.0, 1.0)
-        bh = max(by1 - by0 - 1.0, 1.0)
-        u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
-        v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
+        cam = cams[nm]
+        if cam is not None:
+            u_orig, v_orig = cam.proj(P_mm_s[sel])
+            u_px = u_orig * sx
+            v_px = v_orig * sy
+        else:
+            if nm == 'left':
+                u_norm = 0.5 - qc[sel, 0]
+            elif nm == 'right':
+                u_norm = 0.5 + qc[sel, 0]
+            elif nm == 'front':
+                u_norm = 0.5 - qc[sel, 2]
+            else:  # rear
+                u_norm = 0.5 + qc[sel, 2]
+            v_norm = 0.5 - qc[sel, 1]
+            bw = max(bx1 - bx0 - 1.0, 1.0)
+            bh = max(by1 - by0 - 1.0, 1.0)
+            u_px = bx0 + 0.5 + np.clip(u_norm, 0.0, 1.0) * bw
+            v_px = by0 + 0.5 + np.clip(v_norm, 0.0, 1.0) * bh
 
         # Upward-facing roof/top surfaces on side views sit at a grazing silhouette edge
         # where the topmost 1–3 px are studio ceiling glint or backdrop anti-aliasing.
-        # Pull grazing upward samples slightly inward (~1.8% of car height) to the real roof paint band.
         if nm in ('left', 'right'):
             grazing_up = nc[sel, 1] > 0.65
             if np.any(grazing_up):
                 col_orig = np.clip(np.round(u_px[grazing_up] / sx).astype(int), 0, im_w - 1)
+                bh = max(by1 - by0 - 1.0, 1.0)
                 inset_px = max(4.0, 0.018 * bh)
                 min_v_px = top_row[col_orig] * sy + inset_px
                 v_px[grazing_up] = np.maximum(v_px[grazing_up], min_v_px)
 
-        uv[sel, 0] = (ox + u_px) / (tile_w * 2)
-        uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / (tile_h * 2)
+        uv[sel, 0] = (ox + np.clip(u_px, 0.5, tile_w - 0.5)) / 2048.0
+        uv[sel, 1] = (oy + np.clip(v_px, 0.5, tile_h - 0.5)) / 1024.0
+
+    occ = panel == 4
+    if np.any(occ):
+        uv[occ, 0] = 0.5
+        uv[occ, 1] = 1016.0 / 1024.0
 
     png_buf = io.BytesIO()
     atlas.save(png_buf, format='PNG')
@@ -1026,11 +1117,13 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         recomputed_normals = True
 
     # Ensure valid UVs and embedded PNG base colour.
+    projection_info = None
     has_valid_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv)))
     if has_valid_uv and base_png is not None:
         texture_source = 'preserved_reencoded_png' if geom['tex_reencoded'] else 'preserved_png'
     elif views_dir is not None and all((Path(views_dir) / f'{v}.png').is_file() for v in ('left', 'right', 'front', 'rear')):
-        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir)
+        projection_info = {}
+        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir, report_out=projection_info)
         mr_png = None
         texture_source = 'projected_4view_png'
     else:
@@ -1075,6 +1168,7 @@ def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', s
         'subdivided': subdiv_stats,
         'recomputed_normals': recomputed_normals,
         'texture_source': texture_source,
+        **({'projection': projection_info} if projection_info else {}),
         'bounds_extents': [round(float(x), 6) for x in ext],
         'signed_volume': round(vol, 6),
         'outer_probe': probe,
@@ -1349,6 +1443,33 @@ def selftest():
             f'textured input without --views must not drop UVs: {rep_sub_tex}'
         )
         print(f'  ok   canonical_import subdivide-midpoint: {len(f_can)} -> {rep_sub["triangles"]} tris, topology 0/0 & textured-input guard preserved')
+
+        # 8. Occlusion rejection in project_four_views: an inner wall enclosed beneath the roof and behind the outer
+        #    side wall (like a wheel-well liner) must map to the dark charcoal swatch rather than picking up outer blue paint.
+        lo_c, hi_c = v_can.min(axis=0), v_can.max(axis=0)
+        y_lo = lo_c[1] + 0.08 * (hi_c[1] - lo_c[1])
+        y_hi = lo_c[1] + 0.32 * (hi_c[1] - lo_c[1])
+        z_in = lo_c[2] + 0.65 * (hi_c[2] - lo_c[2])
+        v_occ = np.vstack([
+            v_can,
+            # Inner vertical liner facing +Z strictly inside the lower outer right wall & under the roof.
+            np.array([[-0.10, y_lo, z_in], [0.10, y_lo, z_in], [0.10, y_hi, z_in], [-0.10, y_hi, z_in]], dtype=np.float64),
+        ])
+        base_v = len(v_can)
+        f_occ = np.vstack([f_can, np.array([[base_v, base_v + 1, base_v + 2], [base_v, base_v + 2, base_v + 3]], dtype=np.int64)])
+        n_occ = compute_vertex_normals(v_occ, f_occ)
+        proj_rep = {}
+        p_o, n_o, uv_o, idx_o, png_o = project_four_views(v_occ, n_occ, f_occ, vdir_halo, report_out=proj_rep)
+        img_o = np.asarray(Image.open(io.BytesIO(png_o)).convert('RGB'))
+        # Check the last 2 faces (the enclosed inner liner): they must map to dark charcoal (RGB ~28,30,34), not blue (40,95,195).
+        liner_v = np.unique(idx_o[-2:].ravel())
+        lx = np.clip((uv_o[liner_v, 0] * img_o.shape[1]).astype(int), 0, img_o.shape[1] - 1)
+        ly = np.clip((uv_o[liner_v, 1] * img_o.shape[0]).astype(int), 0, img_o.shape[0] - 1)
+        liner_rgb = np.median(img_o[ly, lx], axis=0)
+        assert float(liner_rgb.max()) < 50.0 and proj_rep['occluded_dark_faces'] >= 2, (
+            f'enclosed inner liner bled outer paint instead of dark charcoal: rgb={liner_rgb.tolist()}, rep={proj_rep}'
+        )
+        print(f'  ok   canonical_import occlusion-reject: enclosed inner liner RGB {liner_rgb.astype(int).tolist()} (occluded={proj_rep["occluded_dark_faces"]})')
 
 
 def main(argv=None):
