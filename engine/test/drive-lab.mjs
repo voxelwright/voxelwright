@@ -14,7 +14,7 @@ import { defaultPreset, parsePreset } from '../page/race-tuner.ts'
 import { HANDLING } from '../sf/fleet.mjs'
 import { controlsOf } from '../page/living/types.ts'
 import { KEPT } from '../rules/kept.mjs'
-import { airOf, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
+import { airOf, ASPHALT, createLab, crest, DRIVES, driveOn, DT, KMH, hashOf, holdScript, holdSweep, LAUNCH, loadCar, openCore, PAD_Y, replay, slideOf, stopOf, WIDE_PAD } from './lib/drive-lab.mjs'
 
 const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1] }
 const has = (name) => process.argv.includes(`--${name}`)
@@ -216,6 +216,25 @@ for (const id of LAUNCH) {
     const slid = [{}, { tune: { slideHold: 0 } }].map((options) => hashOf(driveOn(core, car, 'slide', options).run))
     check(slid[0] !== slid[1], `${id}: and a slide is not`)
     check(plain.length === 8 && other.length === 0, `${id}: ${plain.length} drives without a slide are the same with slide control off${other.length ? ` (not ${other})` : ''}`)
+  }
+}
+
+console.log('A thin fence is gone through, a wall is not:')
+{
+  const X = 3000, BRICK = 8, WOOD = 10, floor = [0, 40000, PAD_Y - 2, PAD_Y, 3800, 4300, ASPHALT]
+  // It holds 50 km/h up to what stands in its way, and then a little throttle for a second.
+  const meet = (car, kind, thick, tune) => {
+    const at = X - car.size[0] / 2, rows = replay(core, car, { boxes: [floor, [X, X + thick, PAD_Y, PAD_Y + 12, 3900, 4200, kind]], at: [1800, PAD_Y + 3, 4040], frames: 720, tune, script: (_i, s) => ({ go: s.pos[0] > at - 30 ? 0.3 : Math.max(-1, Math.min(1, (50 - s.speed * KMH) * 0.15)) }) }).rows
+    const there = rows.findIndex((r) => r.x > at - 30), after = rows.slice(there, there + 60)
+    return { came: rows[there].kmh, least: Math.min(...after.map((r) => r.kmh)), past: (rows.at(-1).x - at) / 10 }
+  }
+  for (const id of LAUNCH) {
+    const car = loadCar(id), boards = meet(car, WOOD, 1), before = meet(car, WOOD, 1, { breakThrough: 0 }), wall = meet(car, BRICK, 2)
+    check(boards.least > 0.8 * boards.came && boards.least < boards.came - 0.3 && boards.past > 5, `${id}: boards at ${boards.came.toFixed(1)} km/h leave it ${boards.least.toFixed(1)}`)
+    check(before.least < 0.35 * before.came, `${id}: with the tuner's switch off they leave it ${before.least.toFixed(0)}, as before`)
+    check(wall.least < 10 && wall.past < 1, `${id}: a wall of whole bricks stops it (${wall.least.toFixed(0)} km/h, ${wall.past.toFixed(1)} m past its face)`)
+    const other = Object.keys(DRIVES).filter((name) => hashOf(driveOn(core, car, name).run) !== hashOf(driveOn(core, car, name, { tune: { breakThrough: 0 } }).run))
+    check(other.length === 0, `${id}: with nothing in the way the switch changes nothing${other.length ? ` (but ${other})` : ''}`)
   }
 }
 

@@ -148,6 +148,8 @@ export interface LivingShared {
   gripToldK: number
   /** The car last told to slide as before (the tuner's `slideHold` at 0), if any. */
   slidesOld: Thing | null
+  /** The car last told to stop at a fence as before (the tuner's `breakThrough` at 0), if any. */
+  breaksOld: Thing | null
   cam: ReturnType<typeof createDriveCam>
   prevAt: [number, number, number] | null
   velSm: [number, number, number]

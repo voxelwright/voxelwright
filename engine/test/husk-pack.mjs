@@ -975,6 +975,25 @@ const faceSet = (index) => {
     eye: [0, 1.15, -0.41], sy: 0.47, before: 0, fronts: [[0, 0.47, -0.41], [0, 0.47, 0.41]], rears: [],
     floorY: 0.14, belt: 0.86, middle: 0, sides: [0.85, 0.85], xBack: -0.92, foot: [1, 0.89], xf: 0.8, top0: 0.83,
   })
+  // Moving door backing cards must carry interior cap vertices with consistent outward winding (#1970).
+  const cards = parts.filter(p => p.slot === 'card' && p.door)
+  assert.equal(cards.length, 2, 'furnish emits two moving door backing cards')
+  for (const card of cards) {
+    assert.ok(card.P.length > 48 && card.T.length > 60, `door backing card carries subdivided caps (${card.P.length} verts, ${card.T.length} tris)`)
+    const centre = [0, 1, 2].map(k => card.P.reduce((s, p) => s + p[k], 0) / card.P.length)
+    let capTris = 0
+    for (const [i0, i1, i2] of card.T) {
+      const a = card.P[i0], b = card.P[i1], c = card.P[i2]
+      const nx = (b[1] - a[1]) * (c[2] - a[2]) - (b[2] - a[2]) * (c[1] - a[1])
+      const ny = (b[2] - a[2]) * (c[0] - a[0]) - (b[0] - a[0]) * (c[2] - a[2])
+      const nz = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+      if (Math.abs(nz) <= Math.hypot(nx, ny) * 2) continue
+      const zMid = (a[2] + b[2] + c[2]) / 3
+      assert.ok(nz * (zMid - centre[2]) > 0, 'door backing cap triangle faces outward')
+      capTris++
+    }
+    assert.equal(capTris, 28, 'each door backing card has 28 subdivided cap triangles')
+  }
   const swatch = name => {
     const i = Object.keys(leather).indexOf(name)
     return [(i % 4 + 0.5) / 8, (Math.floor(i / 4) + 0.5) / 4]

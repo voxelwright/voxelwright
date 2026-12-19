@@ -41,7 +41,7 @@ function box(c, s, slot, { tilt = 0, steps = 3, top = null, clear = 0.035 } = {}
 }
 
 // Loft chamfered sections along an axis. Duplicate the end loops for crisp caps.
-function loft(c, size, slot, radius, { axis = 1, lean = 0, taper = 0, bevel = true } = {}) {
+function loft(c, size, slot, radius, { axis = 1, lean = 0, taper = 0, bevel = true, grid = false } = {}) {
   const a = (axis + 1) % 3, b = (axis + 2) % 3
   const r = Math.min(radius, size[a] * 0.42, size[b] * 0.42)
   const lip = Math.min(r * 0.55, size[axis] * 0.28)
@@ -67,7 +67,30 @@ function loft(c, size, slot, radius, { axis = 1, lean = 0, taper = 0, bevel = tr
   }
   const cap = P.length
   P.push(...P.slice(0, 8), ...P.slice(last))
-  for (let i = 1; i < 7; i++) T.push([cap, cap+i+1, cap+i], [cap+8, cap+i+8, cap+i+9])
+  if (grid) {
+    // 2x2 interior grid on each cap so clamp_inside can bend a full-height door backing to
+    // a tapered shoulder without tilting a single flat cap through the upholstery insert.
+    for (const [base, rev] of [[cap, true], [cap + 8, false]]) {
+      const m = (i, j) => [0, 1, 2].map((k) => (P[base + i][k] + P[base + j][k]) / 2)
+      const c0 = m(0, 7), c1 = m(1, 2), c2 = m(3, 4), c3 = m(5, 6)
+      const ctr = [0, 1, 2].map((k) => (c0[k] + c1[k] + c2[k] + c3[k]) / 4)
+      const q = P.length
+      for (const pt of [c0, c1, c2, c3]) P.push([0, 1, 2].map((k) => (pt[k] + ctr[k]) / 2))
+      const [a, b, c_, d] = [q, q + 1, q + 2, q + 3]
+      const tris = [
+        [7, 0, a], [1, 2, b], [3, 4, c_], [5, 6, d],
+        [0, 1, b], [0, b, a], [2, 3, c_], [2, c_, b],
+        [4, 5, d], [4, d, c_], [6, 7, a], [6, a, d],
+        [a, b, c_], [a, c_, d],
+      ]
+      for (const [u, v, w] of tris) {
+        const uu = u < 8 ? base + u : u, vv = v < 8 ? base + v : v, ww = w < 8 ? base + w : w
+        T.push(rev ? [uu, ww, vv] : [uu, vv, ww])
+      }
+    }
+  } else {
+    for (let i = 1; i < 7; i++) T.push([cap, cap+i+1, cap+i], [cap+8, cap+i+8, cap+i+9])
+  }
   return { P, T, slot, clear: 0.025 }
 }
 
@@ -182,7 +205,7 @@ function door(parts, side, rear, front, bottom, belt, wall, window, fixed = fals
       size[1] = belt - foot[0] - 0.012
       c[1] = belt - size[1] / 2
     }
-    const p = loft(c, size, slot, Math.min(0.037, height * h / 3), { axis: 2, bevel })
+    const p = loft(c, size, slot, Math.min(0.037, height * h / 3), { axis: 2, bevel, grid: slot === 'card' })
     if (tilt) for (const q of p.P) q[0] += (q[1] - c[1]) * tilt
     // Follow the inward rake of the glass at the belt. Otherwise the shell
     // clamp can push the top of the backing through the insert and latch.

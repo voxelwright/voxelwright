@@ -20,7 +20,7 @@ import type { StudioExtension } from './studio/types.ts'
 
 export const PRESET_SCHEMA = 'voxelwright.race-tuner/1'
 
-export type KnobKey = 'tireGrip' | 'driftBias' | 'slideHold' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'chaseDistance' | 'chaseHeight' | 'chasePitch' | 'chaseJolt' | 'tyreCues' | 'crashFeel' | 'motionBlur' | 'neonIntensity' | 'duckGain'
+export type KnobKey = 'tireGrip' | 'driftBias' | 'slideHold' | 'breakThrough' | 'steerCurve' | 'chaseSpring' | 'chaseFov' | 'chaseDistance' | 'chaseHeight' | 'chasePitch' | 'chaseJolt' | 'tyreCues' | 'crashFeel' | 'motionBlur' | 'neonIntensity' | 'duckGain'
 export type KnobGroup = 'Handling' | 'Camera' | 'Look' | 'Sound'
 
 export interface KnobDef {
@@ -43,6 +43,7 @@ export const KNOBS: readonly KnobDef[] = [
   { key: 'tireGrip', label: 'Tire grip', group: 'Handling', min: 0.5, max: 1.5, step: 0.01, default: 1, unit: '×', hint: 'Multiplies the car\'s grip. Below 1 slides sooner, above 1 holds the road.' },
   { key: 'driftBias', label: 'Drift bias', group: 'Handling', min: -1, max: 1, step: 0.05, default: 0, unit: '', hint: '-1 plants the rear, 0 is the car as built, +1 lets the rear step out early.' },
   { key: 'slideHold', label: 'Slide control', group: 'Handling', min: 0, max: 1, step: 1, default: 1, unit: '', hint: '1 lets the driver hold a slide on the throttle, set its angle with the wheel and catch it. 0 slides as before, to compare with.' },
+  { key: 'breakThrough', label: 'Break through', group: 'Handling', min: 0, max: 1, step: 1, default: 1, unit: '', hint: '1 lets a car with the speed for it go through a fence, a pane or a thin wall. 0 stops it there as before, to compare with.' },
   { key: 'steerCurve', label: 'Steering curve', group: 'Handling', min: 0.5, max: 2, step: 0.05, default: 1, unit: '', hint: 'Exponent on the steering input: below 1 is quick off centre, above 1 is calm near centre.' },
   { key: 'chaseSpring', label: 'Chase-cam spring', group: 'Camera', min: 0.3, max: 3, step: 0.05, default: 1, unit: '×', hint: 'Multiplies how fast the chase camera follows the car\'s heading. Low swings wide, high is rigid.' },
   { key: 'chaseFov', label: 'Chase-cam FOV', group: 'Camera', min: -20, max: 30, step: 1, default: 0, unit: '°', hint: 'Degrees added to the chase camera\'s field of view.' },

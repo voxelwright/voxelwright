@@ -77,7 +77,11 @@ That removes one restriction. It is **not** clearance to ship:
    `fair.mjs --continuous`, then the uncut route with `--reduce fast` (default `panels`; if an unsymmetrized seed ever exceeds the 4 mm panel pitch cap, `--reduce xatlas` remains available).
 
 Run the GPU steps through `node engine/heavy.mjs submit ml --vram 20000 --exclusive`, with at least 16 GB of
-video memory free.
+video memory free for sedan-sized shapes. Taller 1536 shapes with higher sparse token counts (e.g. `paymo`
+with rooftop LiDAR dome at `29,293` tokens peaked at `21,172 MiB` process VRAM / `23,083 MiB` card peak and
+`17,501 MiB` resident host RAM) need at least `23,220 MiB` free VRAM (`21,172` + `2,048` shared margin) and
+sufficient host/cgroup RAM headroom verified explicitly before and after queue admission (`--vram 21172 --exclusive`;
+`heavy.mjs` skips the free-VRAM check when idle).
 
 ## Results
 

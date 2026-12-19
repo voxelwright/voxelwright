@@ -1066,10 +1066,14 @@ fn fast_body_and_vehicle_at_150kmh_never_tunnel_10cm_wall_fence_or_glass() {
     }
 
     // Part B: full living vehicle driven at 150 km/h straight into a 1-cell steel wall, 1-cell wood fence, and 1-cell glass pane.
-    for (label, mat, height, must_halt) in [
-        ("vehicle vs 10 cm steel wall", STEEL, 24, true),
-        ("vehicle vs 10 cm wood fence", WOOD, 14, false),
-        ("vehicle vs 10 cm glass pane", GLASS, 20, false),
+    // A fence or a pane stops it as a wall does with `breaks` off (#2017). With it on it goes through, and then the
+    // thing was met and is gone: nothing of it is left standing where the car has been.
+    for (label, mat, height, must_halt, breaks) in [
+        ("vehicle vs 10 cm steel wall", STEEL, 24, true, true),
+        ("vehicle vs 10 cm wood fence", WOOD, 14, false, false),
+        ("vehicle vs 10 cm glass pane", GLASS, 20, false, false),
+        ("vehicle through 10 cm wood fence", WOOD, 14, false, true),
+        ("vehicle through 10 cm glass pane", GLASS, 20, false, true),
     ] {
         let mut bodies = Bodies::new();
         let low = level(&mut bodies);
@@ -1084,12 +1088,15 @@ fn fast_body_and_vehicle_at_150kmh_never_tunnel_10cm_wall_fence_or_glass() {
             live.tough = 2000.0; // keep chassis intact on 150 km/h wall slam so nose position is tracked
         }
         steps(&mut bodies, 90);
+        assert!(bodies.breaks(veh, breaks));
         assert!(bodies.kick(veh, [V_150KMH, 0.0, 0.0]));
 
         let mut max_nose_x = f32::NEG_INFINITY;
         let mut min_vel_x = V_150KMH;
+        let mut met = false;
         for _ in 0..25 {
-            steps(&mut bodies, 1);
+            let out = steps(&mut bodies, 1);
+            met |= records(&out, STRUCK).iter().any(|s| s[0] == veh && s[1] == 0 && material(s[8] as Kind) == mat);
             let b = the(&bodies, veh);
             assert!(b.pos.iter().all(|v| v.is_finite()) && b.vel.iter().all(|v| v.is_finite()));
             let aabb = b.aabb();
@@ -1103,10 +1110,20 @@ fn fast_body_and_vehicle_at_150kmh_never_tunnel_10cm_wall_fence_or_glass() {
                 "{label}: 150 km/h vehicle tunneled past 1-cell steel wall at x={wall_x} (max nose_x={max_nose_x:.2})"
             );
         }
-        assert!(
-            min_vel_x < V_150KMH * 0.85,
-            "{label}: 150 km/h vehicle passed through 1-cell barrier without swept CCD impact (min vel_x={min_vel_x:.1})"
-        );
+        assert!(met, "{label}: never told that it met it");
+        if breaks && !must_halt {
+            let b = the(&bodies, veh);
+            let (lo, hi) = (bodies.origin.told(b.aabb().min), bodies.origin.told(b.aabb().max));
+            assert!(max_nose_x > wall_x as f32 + 10.0 && min_vel_x > V_150KMH * 0.6, "{label}: it goes on (nose {max_nose_x:.1}, min vel_x {min_vel_x:.1})");
+            let standing = (lo[1].ceil() as i32..hi[1].floor() as i32).flat_map(|y| (lo[2].ceil() as i32..hi[2].floor() as i32).map(move |z| [wall_x, y, z]))
+                .filter(|c| bodies.ground.kind(c[0], c[1], c[2]) != 0).count();
+            assert_eq!(standing, 0, "{label}: cells still stand where the car has been");
+        } else {
+            assert!(
+                min_vel_x < V_150KMH * 0.85,
+                "{label}: 150 km/h vehicle passed through 1-cell barrier without swept CCD impact (min vel_x={min_vel_x:.1})"
+            );
+        }
     }
 
     // Part C: fast 150 km/h body-body swept CCD against a thin 2-cell sleeping steel slab.
