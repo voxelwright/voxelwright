@@ -32,7 +32,7 @@ pub use living::{
 #[cfg(feature = "test-ffi")]
 pub use living::LIVING_SPEC_FLOATS;
 #[cfg(feature = "test-ffi")]
-pub(crate) use living::WHEELS_WORDS;
+pub(crate) use living::{SCRAPE_WORDS, WHEELS_WORDS};
 mod pilot;
 mod sleep;
 pub(crate) mod stats;
@@ -1281,6 +1281,7 @@ pub const FELLED: u32 = 18; // a street lamp, sign or pole came down whole (knoc
 pub const PLOUGH: u32 = 19; // loose cells driven through, before their EDIT: [body id, world x, y, z, original kind] per cell
 pub const EDIT_SKIP: u32 = 20; // 0-word marker emitted in stream order when batched SBV rubble absorbs an owned Ground serial (#1778)
 pub const WHEELS: u32 = 21; // for each rolling vehicle awake that someone has driven: id, how many wheels | on the ground << 8, then three words for each of four wheels (vehicle.rs `WheelDyn::told`)
+pub const SCRAPE: u32 = 22; // for each car someone drives whose body rubs along something: id, where (3 floats), how fast it slides there, how much speed the rubbing takes (cells/s²), what kind it rubs on (vehicle.rs `Rub`)
 pub const SKIN_CUT_MASK_ONLY: u32 = 0;
 pub const SKIN_CUT_SPHERE: u32 = 1;
 pub const SKIN_CUT_PLANE: u32 = 2;
@@ -3703,6 +3704,7 @@ impl Bodies {
             (wheel.was_grounded, wheel.abs_active, wheel.load) = (true, true, 2.0);
             (wheel.omega, wheel.radius) = (-50.0, 2.0);
             wheel.peak = living::WheelPeaks { ratio: -1.0, angle: 0.5, over: 4.0, slide: 120.0, land: 33.0, cut: 0.6 };
+            veh.rub = living::Rub { at: [12.5, 34.25, -56.75], slid: 150.0, drag: 45.0, kind: 0x33 };
         }
         car_live.feet[0].pressed = 1.2;
         car.live = Some(Box::new(car_live));

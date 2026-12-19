@@ -24,6 +24,7 @@ import {
 } from "../../../engine/page/living/types.ts"
 import { type Air } from "../../../engine/page/living/cabin.ts"
 import { createTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
+import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { withCurb } from "../../../engine/page/living/motor.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
 import type { Broke, ChunkSkin, LivingOptions, LivingShared, OrigSkin, Worn } from "./state.ts"
@@ -81,7 +82,7 @@ export function living(o: LivingOptions): Living {
     awaitingDrivePose: false, prevAt: null, velSm: [0, 0, 0], prevFwd: 0,
     prevAtScratch: [0, 0, 0], AXES_3: ["go", "turn", "rise"] as const, GEAR_RATIOS: [0, 0.21, 0.36, 0.52, 0.69, 0.85, 1.06] as const,
     brokeSetScratch: new Set<number>(), selfSkinClipsScratch: new Map(), preTickSkinsScratch: new Map(),
-    air: { up: false, fall: 0 }, tyres: createTyres(), crashed: null,
+    air: { up: false, fall: 0 }, tyres: createTyres(), crashed: null, scrape: createScrape(),
     gear: 1, rpm: 0.16, shiftCool: 0, shiftCut: 0, loadSmooth: 0.1, popCool: 0, handbrakeCool: 0,
     wasThrottle: 0, wasDrifting: false, wasHandbraking: false, hornOn: false, sirenAudioOn: false,
     smokeAcc: 0, wasBoosting: false, wasLaunching: false,
@@ -247,6 +248,7 @@ export function living(o: LivingOptions): Living {
     ls.prevAt = null; ls.velSm = [0, 0, 0]; ls.prevFwd = 0; air.up = false; air.fall = 0
     resetTyres(ls.tyres)
     ls.crashed = null
+    resetScrape(ls.scrape)
     ls.telemetryNow = null
     ls.wheelDriveNow = null
   }

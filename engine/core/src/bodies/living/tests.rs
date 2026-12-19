@@ -2762,6 +2762,52 @@ fn a_meeting_tells_what_it_took_of_each_side_and_which_way() {
     }
 }
 
+/// A car someone drives tells of its body rubbing along a wall in every answer while it does, and of nothing on the open
+/// road. One that nobody drives tells nothing, and one put down elsewhere has nothing left to tell (#2017).
+#[test]
+fn a_body_that_rubs_along_a_wall_is_told_while_it_does() {
+    let drive_by = |wall: bool, driven: bool| {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = fleet(&mut bodies, "prius", low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        if !driven {
+            bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().driven = false;
+        }
+        if wall {
+            let side = low[2] + 18 + 2;
+            let cells: Vec<Run> = (2400..2425).flat_map(|y| (side..side + 5).map(move |z| Run {
+                x0: low[0] - 60, x1: low[0] + 900, y, z, kind: kind(STEEL, OWN),
+            })).collect();
+            bodies.ground.push(Edit::Runs(cells), false, None);
+        }
+        let b = bodies.list.iter_mut().find(|b| b.id == id).unwrap();
+        b.rouse();
+        b.vel = [150.0, 0.0, 25.0];
+        let mut told = Vec::new();
+        for i in 0..60 {
+            if driven { bodies.drive(id, 0.6, 0.25, 0.0, false, false); }
+            bodies.out.clear();
+            bodies.advance(1.0 / 60.0);
+            let found = records(&bodies.out, SCRAPE);
+            assert!(found.len() <= 1 && found.iter().all(|r| r.len() == SCRAPE_WORDS && r[0] == id));
+            told.extend(found.iter().map(|r| (i, f32::from_bits(r[4]), f32::from_bits(r[5]), material(r[6] as Kind))));
+        }
+        (bodies, id, low, told)
+    };
+    let (mut bodies, id, low, told) = drive_by(true, true);
+    eprintln!("rubbing along steel: {} answers of 60, {:.0?}", told.len(), &told[..told.len().min(6)]);
+    assert!(told.len() >= 20, "told while it rubs: {} answers", told.len());
+    assert!(told.iter().all(|&(_, slid, drag, on)| (RUBS_FROM..200.0).contains(&slid) && drag > 0.0 && on == STEEL), "{told:.0?}");
+    bodies.living(id).unwrap().live.as_mut().unwrap().vehicle_mut().unwrap().rub = Rub { at: [0.0; 3], slid: 90.0, drag: 9.0, kind: 1 };
+    bodies.place(id, [low[0] as f32 + 2000.0, 2404.0, low[2] as f32], [0.0, 0.0, 0.0, 1.0]);
+    bodies.out.clear();
+    bodies.advance(1.0 / 60.0);
+    assert!(records(&bodies.out, SCRAPE).is_empty(), "put down elsewhere, it has nothing left to tell");
+    assert!(drive_by(false, true).3.is_empty(), "nothing on the open road");
+    assert!(drive_by(true, false).3.is_empty(), "nothing of a car that nobody drives");
+}
+
 /// A blow is felt for half a second, less and less. From the same thing the same way only a much harder one is new, and
 /// from something else or another way half of it is enough (#2017). A car put back, put elsewhere or repaired feels none.
 #[test]

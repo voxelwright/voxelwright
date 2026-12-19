@@ -190,7 +190,7 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   }
   const pageLeast = Object.fromEntries([...leastLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
   const pageStride = Object.fromEntries([...strideLine.matchAll(/\[(\w+)\]:\s*([^,}]+)/g)].map((m) => [m[1], resolveVal(m[2])]))
-  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS']) {
+  for (const name of ['EDIT', 'EDIT_BOXES', 'DISPLAY_CUT', 'BORN', 'GONE', 'DUST', 'MOVES', 'BROKE', 'FIRE', 'FLOW', 'BURST', 'STRUCK', 'LIVE', 'FIGURE', 'POSE', 'SKIN_CLIP', 'FELLED', 'WHEELS', 'SCRAPE']) {
     const st = T(name)
     eq(`stream ${name} tag matches page/told.ts`, st.tag, page[name])
     eq(`stream ${name} least words matches page/told.ts LEAST`, st.least, pageLeast[name])
@@ -319,6 +319,9 @@ const snake = (s) => s.replace(/[A-Z]/g, (c) => `_${c.toLowerCase()}`)
   near('spring', tyres.press[0], 0.6)
   near('traction control', tyres.cut[0], 0.6)
   eq('probe WHEELS of wheels it has not got', `${tyres.down[1]}/${tyres.load[1]}/${tyres.slide[1]}`, '0/0/0')
+
+  // SCRAPE (the same car's body along a wall)
+  eq('probe SCRAPE', JSON.stringify(decoded.scrapes), JSON.stringify([{ id: 2, at: [12.5, 34.25, -56.75], slid: 150, drag: 45, kind: 0x33 }]))
 
   // 10. POSE (active ragdoll via `pack_pose_words` -> `unpackPoseWords`)
   eq('probe poses count', decoded.poses.length, 1)

@@ -16,6 +16,7 @@ import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { CRASH_FROM, DENTS_FROM, ENGINE_SEEN, FINE_PARTS, FINE_PART_CELLS, FRONTS, cachedOutsideAir, controlsOf, kindsOf, turned, type Fine, type Living, type Thing } from "../../../engine/page/living/types.ts"
 import { BLOW_FROM, blowForce, blowTo, pushOn } from "../../../engine/page/living/blows.ts"
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
+import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
 
@@ -629,6 +630,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         let spoke = false
         for (const w of told.wheels ?? []) if (w.id === id) { hearTyres(ls.tyres, w.words); spoke = true }
         if (!spoke && answer.step && !told.live.some((l) => l.id === id)) restTyres(ls.tyres)
+        if (answer.step) hearScrape(ls.scrape, ls.tune.crashFeel >= 0.5 ? told.scrapes : undefined, id)
       }
       for (const state of told.live) {
         const thing = ls.things.find((t) => t.id === state.id)

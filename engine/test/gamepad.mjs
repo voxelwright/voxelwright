@@ -457,6 +457,12 @@ check(lk0x === 0 && lk0y === 0 && approx(lk1x, 1) && approx(lk1y, 0), 'lookCurve
   const resetsBeforeNull = m.resets
   gp.rumble(null)
   check(m.resets > resetsBeforeNull, 'rumble(null) silences active motors')
+  {
+    // The body rubbing along a wall, in the air or not: a buzz for as long as it lasts (#2017).
+    const still = { rpm: 0, slip: 0, rough: 0, speed: 60, grounded: false, drifting: false }, felt = (t) => { nowMs += 400; const n = m.effects.length; gp.rumble(t); return m.effects.slice(n).at(-1) }
+    const none = felt(still), scrape = felt({ ...still, scrape: 0.6 }), after = felt(still)
+    check((none?.weakMagnitude ?? 0) < 0.02 && scrape?.weakMagnitude > 0.25 && scrape.weakMagnitude > 2 * scrape.strongMagnitude && (after?.weakMagnitude ?? 0) < 0.02, `a scrape buzzes the light motor while it lasts (${scrape?.weakMagnitude.toFixed(2)}, the heavy one ${scrape?.strongMagnitude.toFixed(2)})`)
+  }
   const onLine = { rpm: 0, slip: 0, rough: 0, speed: 110, grounded: true, drifting: false, roadPulse: 1 }
   const beforeLine = m.effects.length
   nowMs += 100

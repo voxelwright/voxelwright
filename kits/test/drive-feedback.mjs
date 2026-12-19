@@ -78,7 +78,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
   const rows = []
   const frame = (answers = 1) => {
     const wheels = s.wheels && structuredClone(s.wheels) // what the page has heard, and goes by in this frame
-    row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
+    row = { sound: null, rumble: null, events: [], pulses: [], sparks: [], played: [], struck: [], scrapes: [], marks: [0, 0, 0, 0], smoke: [], rubber: [0, 0, 0, 0] }
     alive.frame(1 / 60)
     const t = alive.telemetry, out = { gear: t?.gear, rpm: t?.rpm, drifting: t?.drifting, rims: alive.wheelDrive?.rims ? [...alive.wheelDrive.rims] : null, road: s.speed }
     for (const ask of asks.splice(0)) if (ask.drive) lab.drive(id, ask.drive.go, ask.drive.turn, ask.drive.rise, ask.drive.boost)
@@ -87,6 +87,7 @@ const play = async (car, { boxes = WIDE_PAD, at = [1800, PAD_Y + 3, 4000], rain 
       s = lab.get(id)
       piece.pos = s.pos; piece.rot = s.rot
       row.struck.push(...structuredClone(told.struck))
+      row.scrapes.push(...structuredClone(told.scrapes))
       context.currentTime += 1 / 60; clock += 1 / 60
       world.told(told, new Map())
       alive.heard(said({ step: 1 }), told)
@@ -274,6 +275,25 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   check(clip.now.pulses.length >= 1 && clip.now.pulses.length <= 2 && hardest(clip.now.pulses) < 0.75 * hardest(wall.now.pulses), `clipping a parked car is softer than a wall (${hardest(clip.now.pulses).toFixed(2)}, before ${hardest(clip.was.pulses).toFixed(2)})`)
   check(row.now.pulses.length >= 1 && row.now.pulses.length <= 3 && row.now.pulses.length < row.was.pulses.length, `a row of three cars is at most one jolt each (${row.now.pulses.length}, before ${row.was.pulses.length})`)
   check(hardest(rub.now.pulses) < 0.3, `rubbing along a wall is no crash (${hardest(rub.now.pulses).toFixed(2)} at most)`)
+  {
+    // It goes on for as long as the core says that the body rubs: one stretch, with a start and an end.
+    const rows = rub.run.rows, on = rows.map((f, i) => [i, f.scrapes.length]).filter(([, n]) => n).map(([i]) => i), from = on[0], to = on.at(-1)
+    const felt = rows.map((f) => f.rumble?.scrape ?? 0), clips = rows.flatMap((f, i) => f.played.filter(([p]) => p === WORLD.carScrape).map(() => i)), sparks = rows.flatMap((f, i) => f.sparks.map(() => i))
+    const gap = (at) => Math.max(...at.slice(1).map((i, k) => i - at[k]))
+    check(to - from > 45 && on.length > 0.8 * (to - from), `a rub goes on: told for ${on.length} of ${to - from + 1} frames`)
+    check(Math.min(...felt.slice(from + 4, to)) > 0.1 && Math.max(...felt.slice(0, from + 1)) === 0 && Math.max(0, ...felt.slice(to + 20)) === 0, `the pad buzzes with it from start to end and not after (${Math.min(...felt.slice(from + 4, to)).toFixed(2)} to ${Math.max(...felt).toFixed(2)})`)
+    check(clips.length > 2 && gap(clips) <= 24 && clips[0] - from <= 1 && clips.at(-1) <= to + 1, `it is heard as one sound: ${clips.length} stretches of the clip, ${gap(clips)} frames apart at most`)
+    check(sparks.length > 10 && sparks.at(-1) <= to + 1, `and sparks all along (${sparks.length})`)
+    const before = (await crash('rubbing along a wall', 0)).rows
+    check(before.every((f) => !(f.rumble?.scrape) && !f.played.some(([p]) => p === WORLD.carScrape)), 'the old answers have none of it')
+    const clipsOf = (rs) => rs.flatMap((f) => f.played.filter(([p]) => p === WORLD.carScrape).map(([, hard]) => hard)), slow = Math.max(0, ...clipsOf(wall.run.rows)), fast = Math.max(...clipsOf(rows))
+    check(now('cruise').every((f) => !f.rumble?.scrape && !f.scrapes.length) && clipsOf(now('cruise')).length === 0, 'the open road does not scrape')
+    check(slow < 0.4 * fast, `pushed along the wall at walking pace after a crash it scrapes softly (${slow.toFixed(2)}, at speed ${fast.toFixed(2)})`)
+    const left = await crash('rubbing along a wall', 1)
+    left.alive.mount(null); left.alive.mount(left.thing)
+    const first = left.frame(0)
+    check(!first.rumble?.scrape && !first.sparks.length, 'got out of and into again, it starts without')
+  }
   for (const [name, { now: a }] of Object.entries(told)) {
     if (name === 'a car clipped, then the wall behind it') continue // (Two crashes, below.)
     const soonAfter = a.pulses.filter(([i, hard], k) => a.pulses.some(([j, harder], m) => m < k && i - j < 15 && harder >= hard))

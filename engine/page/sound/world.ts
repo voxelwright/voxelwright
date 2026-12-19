@@ -12,6 +12,7 @@ import { LIKES } from './likes.ts'
 import { toned, patch as readPatch, type Patch } from './patch.ts'
 import type { Told } from '../told.ts'
 import { heardOf } from '../living/blows.ts'
+import { scrapeForce } from '../living/scrape.ts'
 import { conductor } from './music/conductor.ts'
 import { MODES, MOODS, PACE, moodKey, resolve } from './music/compose.ts'
 import { played } from './things.ts'
@@ -137,6 +138,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const struckQuiet = new Map<number, { until: number; hard: number }>()
   /** The same for two that met, whichever of them the core names first: a third that one of them meets next is heard. */
   const pairQuiet = new Map<number, { until: number; hard: number }>()
+  /** When each scraping car's next stretch of the clip is due: each runs on under the one after it, so it is one sound. */
+  const scrapeDue = new Map<number, number>()
   /** Living things (driven cars, people) by when the solver last told of them as alive: their meetings are heard from
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
@@ -683,6 +686,13 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       if (struckQuiet.size > 256) struckQuiet.clear()
       if (pairQuiet.size > 256) pairQuiet.clear()
+      if (scene.crashFelt?.() !== false) for (const r of told.scrapes ?? []) {
+        const force = scrapeForce(r.slid, r.drag)
+        if (force < 0.08 || now < (scrapeDue.get(r.id) ?? 0)) continue
+        scrapeDue.set(r.id, now + 0.26 + 0.08 * Math.random())
+        voice.play(WORLD.carScrape, { at: r.at, force: 0.8 * force, size: 1.7 - 0.4 * Math.min(1, r.slid / 300) + 0.15 * Math.random(), reach: 12, travels: false })
+      }
+      if (scrapeDue.size > 64) scrapeDue.clear()
       const blows: { at: [number, number, number]; hard: number; cells: number; kind: number }[] = []
       for (const m of told.moves) {
         if (now - (living.get(m.id) ?? -Infinity) < 2) { seen.delete(m.id); continue }
