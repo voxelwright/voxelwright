@@ -38,6 +38,8 @@ const SLOWEST: f32 = 20.0;
 const FOOT: u32 = 3;
 /// How far over the car's roof is cleared (cells): it rises and dips on its springs while it goes through.
 const HEADROOM: i32 = 2;
+/// And beside it: the middles of the cells so far past its sides go too, or it would rub through a hole of its own size.
+const BESIDE: f32 = 1.0;
 /// How much open room there has to be behind it (cells).
 const ROOM: f32 = 8.0;
 /// How far ahead of the car's nose is emptied (cells), and in steps of its travel: a fence met at a slant is not asked of
@@ -87,7 +89,7 @@ impl Bodies {
                 }
             }
             let Some((p, n, closing)) = worst else { continue };
-            let Some(at) = self.met(p, n) else { continue };
+            let Some(at) = self.met(p, n).or_else(|| self.beside(p)) else { continue };
             let Some(gap) = self.breach(i, at, fast, h) else { continue };
             let out = scale(n, -1.0);
             // The car is pushed where the middle of it is, at its own height: what it breaks does not pitch it.
@@ -139,6 +141,22 @@ impl Bodies {
         }
     }
 
+    /// The cell nearest to a place that has one beside it. (The face of a fence that stands at a slant is a staircase, and
+    /// a car that meets it may touch between two of the steps.)
+    fn beside(&mut self, p: V) -> Option<[i32; 3]> {
+        let at = self.origin.cell(p);
+        let mut best: Option<([i32; 3], f32)> = None;
+        for k in 0..27 {
+            let c = [at[0] + k % 3 - 1, at[1] + k / 3 % 3 - 1, at[2] + k / 9 - 1];
+            let off = sub(add(self.origin.corner(c), [0.5; 3]), p);
+            let far = dot(off, off);
+            if best.is_none_or(|b| far < b.1) && self.ground.stops(c[0], c[1], c[2]) {
+                best = Some((c, far));
+            }
+        }
+        best.map(|b| b.0)
+    }
+
     /// What stands in this car's way round the cell it met, if all of it is thin and of what breaks.
     fn breach(&mut self, car: usize, at: [i32; 3], fast: f32, h: f32) -> Option<Breach> {
         thin(material(self.ground.kind(at[0], at[1], at[2])))?;
@@ -161,7 +179,7 @@ impl Bodies {
         // Cells are gone through one behind the other along the axis it goes along most.
         let a = if dir[0].abs() >= dir[2].abs() { 0 } else { 2 };
         let u = 2 - a;
-        let corners = [(0.0, wide[0]), (0.0, wide[1]), (sees, wide[0]), (sees, wide[1])].map(|(f, s)| [pos[a] + dir[a] * f + side[a] * s, pos[u] + dir[u] * f + side[u] * s]);
+        let corners = [(0.0, wide[0] - BESIDE), (0.0, wide[1] + BESIDE), (sees, wide[0] - BESIDE), (sees, wide[1] + BESIDE)].map(|(f, s)| [pos[a] + dir[a] * f + side[a] * s, pos[u] + dir[u] * f + side[u] * s]);
         let span = |k: usize| {
             let (low, top) = corners.iter().fold((f32::MAX, f32::MIN), |(l, t), c| (l.min(c[k]), t.max(c[k])));
             (low.floor() as i32, top.ceil() as i32)
@@ -184,7 +202,7 @@ impl Bodies {
                     let r = [c[0] as f32 + 0.5 - pos[0], 0.0, c[2] as f32 + 0.5 - pos[2]];
                     let (f, s) = (dot(r, dir), dot(r, side));
                     // (All along the car too: its roof may meet what its nose went under.)
-                    if !(-nose..sees).contains(&f) || s < wide[0] - 0.5 || s > wide[1] + 0.5 || !self.ground.stops(c[0], y, c[2]) {
+                    if !(-nose..sees).contains(&f) || s < wide[0] - BESIDE || s > wide[1] + BESIDE || !self.ground.stops(c[0], y, c[2]) {
                         continue;
                     }
                     let kind = self.ground.kind(c[0], y, c[2]);

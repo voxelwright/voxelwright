@@ -1,11 +1,25 @@
 //! A car goes through a fence, a pane or a thin wall that it has the energy for, and pays for it (#2017). What is
 //! thick, or of concrete or steel, is the crash it was: to the bit, as with `breaks` off.
 use super::*;
+use crate::kinds::STEEL;
 use living::tests::{fleet, level, records, run, spot, the};
 
 const KMH: f32 = 1.0 / 0.36;
-/// How far in front of the car's nose the wall stands (cells).
+/// How far in front of the car's nose the wall stands (cells): a slow car coasts no further than some of it.
 const GAP: i32 = 30;
+fn gap(kmh: f32) -> i32 {
+    ((kmh * 0.6) as i32).clamp(3, GAP)
+}
+
+/// A car of `fleet` on the road of `level`, of a real car's weight (its box of steel comes to 18 t), standing.
+fn stand(bodies: &mut Bodies, car: &str, breaks: bool) -> (u32, [i32; 3]) {
+    let low = level(bodies);
+    let id = fleet(bodies, car, low);
+    assert!(bodies.set_mass_spec(id, super::super::ballast::MassSpec { mass: Some(1500.0), com: None, moments: None }));
+    run(bodies, 1.0, id, [0.0; 3]);
+    assert!(bodies.keep(id, true) && bodies.breaks(id, breaks));
+    (id, low)
+}
 
 /// A wall across the road of `level`, `thick` cells through and `high` over the road.
 fn wall(x: i32, thick: i32, high: i32, stuff: u8) -> Vec<Run> {
@@ -29,16 +43,13 @@ struct Met {
 
 fn meet(car: &str, stuff: u8, thick: i32, high: i32, kmh: f32, breaks: bool) -> Met {
     let mut bodies = Bodies::new();
-    let low = level(&mut bodies);
-    let id = fleet(&mut bodies, car, low);
-    run(&mut bodies, 1.0, id, [0.0; 3]);
-    assert!(bodies.keep(id, true) && bodies.breaks(id, breaks));
+    let (id, low) = stand(&mut bodies, car, breaks);
     let size = the(&bodies, id).size;
-    let x = low[0] + size[0] as i32 + GAP;
+    let x = low[0] + size[0] as i32 + gap(kmh);
     bodies.ground.push(Edit::Runs(wall(x, thick, high, stuff)), false, None);
     bodies.list.iter_mut().find(|b| b.id == id).unwrap().vel = [kmh * KMH, 0.0, 0.0];
     let mut met = Met { before: 0.0, after: 0.0, past: f32::MIN, struck: Vec::new(), stands: 0, way: Vec::new() };
-    for _ in 0..(GAP as f32 / (kmh * KMH) * 120.0) as usize + 120 {
+    for _ in 0..(gap(kmh) as f32 / (kmh * KMH) * 120.0) as usize + 120 {
         // Told, with no throttle and no brake, so that what it loses is the wall's.
         bodies.drive(id, 0.0, 0.0, 0.0, false, false);
         if met.struck.is_empty() {
@@ -70,15 +81,16 @@ fn a_car_goes_through_a_thin_fence_and_pays_for_it() {
     ] {
         for car in ["prius", "patrol"] {
             let on = meet(car, stuff, 1, high, kmh, true);
-            let lost = (on.before - on.after) / KMH;
+            // (It coasts all the while: against the same road with nothing on it.)
+            let lost = (meet(car, stuff, 1, 0, kmh, true).after - on.after) / KMH;
             let told = on.struck.iter().map(|s| s.1).fold(0.0, f32::max) / KMH;
             eprintln!("{car}, {label}: {:.0} -> {:.0} km/h, told {told:.1}, {:.0} cells past, {} told", on.before / KMH, on.after / KMH, on.past, on.struck.len());
             assert!(on.past > 60.0, "{car}, {label}: it goes through ({:.0} cells past)", on.past);
             assert!(loses.contains(&lost), "{car}, {label}: it lost {lost:.1} km/h");
             assert_eq!(on.stands, 0, "{car}, {label}: nothing is left standing where it went");
             assert_eq!(on.struck.first().map(|s| s.0), Some(stuff), "{car}, {label}: it is told what it broke");
-            // Coasting for a second costs a little too. Nothing else does: the pieces are not a second wall.
-            assert!((lost - told).abs() < 6.0, "{car}, {label}: told that it cost {told:.1} km/h, and it lost {lost:.1}");
+            // Nothing else costs it much: the pieces are not a second wall.
+            assert!((lost - told).abs() < 5.0, "{car}, {label}: told that it cost {told:.1} km/h, and it lost {lost:.1}");
             // With the switch off it is the crash it was.
             let off = meet(car, stuff, 1, high, kmh, false);
             assert!(off.past < 20.0 && off.after < 0.3 * off.before, "{car}, {label}: without it the car is stopped ({:.0} -> {:.0} km/h)", off.before / KMH, off.after / KMH);
@@ -110,10 +122,7 @@ fn the_roadblock_still_stops_a_car() {
     let mut ends = Vec::new();
     for breaks in [true, false] {
         let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = fleet(&mut bodies, "patrol", low);
-        run(&mut bodies, 1.0, id, [0.0; 3]);
-        assert!(bodies.keep(id, true) && bodies.breaks(id, breaks));
+        let (id, low) = stand(&mut bodies, "patrol", breaks);
         let x = low[0] + the(&bodies, id).size[0] as i32 + 60;
         let mut runs = Vec::new();
         for back in [0, 30] {
@@ -137,10 +146,7 @@ fn the_roadblock_still_stops_a_car() {
 fn a_slanted_fence_is_cut_in_few_goes() {
     for (deg, kmh) in [(90.0f32, 120.0f32), (50.0, 90.0), (35.0, 90.0)] {
         let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = fleet(&mut bodies, "patrol", low);
-        run(&mut bodies, 1.0, id, [0.0; 3]);
-        assert!(bodies.keep(id, true) && bodies.breaks(id, true));
+        let (id, low) = stand(&mut bodies, "patrol", true);
         // A fence a cell thick along a line that the car's way crosses at `deg`, 4 m in front of its nose.
         let (x0, z0) = (low[0] as f32 + 48.0 + 40.0, low[2] as f32 + 10.0);
         let (s, c) = deg.to_radians().sin_cos();
@@ -160,7 +166,7 @@ fn a_slanted_fence_is_cut_in_few_goes() {
         }
         let (at, v) = (spot(&bodies, id), the(&bodies, id).vel[0] / KMH);
         eprintln!("{deg} degrees at {kmh}: {edits} edits and {most} pieces in a second, {v:.0} km/h after, {:.0} cells on", at[0] - from[0]);
-        assert!(at[0] - from[0] > 120.0, "{deg} degrees: it goes through ({:.0} cells on)", at[0] - from[0]);
+        assert!(at[0] - from[0] > 120.0 && v > 0.7 * kmh, "{deg} degrees: it goes through and on ({:.0} cells, {v:.0} km/h)", at[0] - from[0]);
         assert!(edits <= 12, "{deg} degrees: {edits} cuts in one second");
         assert!(most <= 12, "{deg} degrees: {most} pieces at once");
     }
@@ -171,10 +177,7 @@ fn a_slanted_fence_is_cut_in_few_goes() {
 fn a_car_does_not_go_into_a_solid_thing_behind_a_thin_skin() {
     let [on, off] = [true, false].map(|breaks| {
         let mut bodies = Bodies::new();
-        let low = level(&mut bodies);
-        let id = fleet(&mut bodies, "patrol", low);
-        run(&mut bodies, 1.0, id, [0.0; 3]);
-        assert!(bodies.keep(id, true) && bodies.breaks(id, breaks));
+        let (id, low) = stand(&mut bodies, "patrol", breaks);
         let x = low[0] + 48 + GAP;
         let mut runs = wall(x, 1, 30, WOOD);
         runs.extend(wall(x + 1, 40, 30, CONCRETE));
