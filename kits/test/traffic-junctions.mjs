@@ -7,10 +7,15 @@
 //   3. A bus does not enter a crossing that it cannot leave, and it serves its stops and drives on.
 //   4. Cars that block each other in view get apart by themselves, and no body goes through another.
 //   5. A car that has stood longer than a light cycle where nobody looks goes back to the street's pool.
+//   6. Nobody drives through a red light, also where crosswalks cut the street before it into pieces shorter than the crossing.
+//   7. A bus looks at the way it will take, at its own height, and leaves its line when a race holds the road.
+//   8. Who backs up to end a standoff stops for a person behind it, and a bus that backed onto the road before still knows its stops.
+//   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
 //
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
 import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
+import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
 
 const failures = []
 const check = (ok, what) => {
@@ -65,7 +70,9 @@ const model = (id, kind, long, wide = 19) => {
 }
 const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49), van: model('van', 'van', 57), bus: model('bus', 'bus', 122) }
 
-async function corner(seed, fn, { things = [], from = 1000 + seed * 17 } = {}) {
+const BUS = { roads: BUS_ROADS, stops: BUS_STOPS }
+
+async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], late = null, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -74,22 +81,23 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17 } = {}) {
   globalThis.document = { documentElement: { classList: { contains: () => false }, dataset: {} } }
   const files = {
     'life/index.json': { life: { '552.7_4181.5': { path: 'sq.json' } }, transit: { path: 'transit.json' } },
-    'life/sq.json': { walk: [], roads: ROADS, park: [], rail: [], heads: [], roadTags: {} },
-    'life/transit.json': { routes: [], buses: [{ ref: '14', kind: 'bus', operator: 'city', hours: [0, 24], pieces: [{ roads: BUS_ROADS, stops: BUS_STOPS }] }] },
+    'life/sq.json': { walk: [], roads, park: [], rail: [], heads: [], roadTags: {} },
+    'life/transit.json': { routes: trams.map((line) => ({ kind: 'tram', lines: [line] })), buses: bus ? [{ ref: '14', kind: 'bus', operator: 'city', hours: [0, 24], pieces: [bus] }] : [] },
     'cars/index.json': { cars: Object.keys(MODELS).map((id) => ({ id, kind: MODELS[id].kind })) },
     ...Object.fromEntries(Object.entries(MODELS).map(([id, m]) => [`cars/${id}.json`, m])),
   }
   globalThis.fetch = async (url) => {
     const name = Object.keys(files).find((f) => String(url).endsWith(f))
+    if (late && name === 'life/transit.json') await late
     return name ? new Response(JSON.stringify(files[name])) : new Response('{}', { status: 404 })
   }
   let clock = from
-  const view = { eye: [CX + 120, 90, CZ - 120], forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
+  const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
     const st = street({
       life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
-      land: { ground_at: () => 40, feet_at: () => 41, world_kind: (_x, y) => (y < 41 ? 6 : 0), top_at: () => 6 },
-      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], bodies: () => [], feet: () => null,
+      land: { ground_at: () => 40, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
+      hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], bodies: () => bodies, feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
       alive: { things, riding: null, where: (t) => t.where, spawn: async () => ({ alive: false }), place() {}, kick() {}, vanish() {}, hit() {}, mount() {} },
       hud: { cue: () => ({ remove() {} }), notice() {} }, input: { held: () => false, always: () => () => {}, push: () => () => {} },
@@ -103,7 +111,7 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17 } = {}) {
     for (const c of st.snapshot(CX, CZ, 9000)) st.remove(c.id)
     st.rng = seed
     state = seed
-    return await fn({ st, view, step, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
+    return await fn({ st, view, step, now: () => clock, cars: () => st.snapshot(CX, CZ, 4000).filter((c) => c.kind === 'traffic') })
   } finally {
     globalThis.fetch = kept.fetch; globalThis.Worker = kept.Worker; globalThis.matchMedia = kept.matchMedia; globalThis.document = kept.document; Math.random = kept.random
   }
@@ -121,11 +129,33 @@ const LANES = ROADS.filter((r) => r[1] === J || r[2] === J).flatMap((r) => {
 const crosses = (a, b) => Math.abs(Math.sin(a.heading - b.heading)) > 0.6
 
 const apart = (c) => Math.hypot(c.x - CX, c.z - CZ)
+// The light as the street works it out: a 60 s clock that starts at a moment of the crossing's own.
+const [MAIN_WAY, EAST_WAY] = [[CX - 527766, CZ - 675888, 6], [CX - 527905, CZ - 675926, 5]].map(([x, z, cls]) => ({ cls, len: Math.hypot(x, z), way: 0, a: 0, tx: x / Math.hypot(x, z), tz: z / Math.hypot(x, z) }))
+const SIGNAL = { axes: buildSignalAxes([MAIN_WAY, EAST_WAY]), phases: 2, offset: chance(idSeed(J), 11) * CYCLE }
+/** Who drives into the crossing on red: the light was red when it came by 110 cells, before any stop line, and all the way in. (A siren may.) */
+const redWatch = () => {
+  const red = new Map(), ran = new Set(), stopped = new Set()
+  return {
+    ran, stopped,
+    look(all, t) {
+      for (const c of all) {
+        const d = apart(c), hx = Math.cos(c.heading), hz = Math.sin(c.heading)
+        if (c.emergency || d > 320 || ((CX - c.x) * hx + (CZ - c.z) * hz) / d < 0.8) { red.delete(c.id); continue }
+        const isRed = lightFor(SIGNAL, hx, hz, t) === 'red'
+        if (d >= 110) red.set(c.id, isRed)
+        else if (!isRed) red.set(c.id, false)
+        if (c.wait === 'lights' && isRed) stopped.add(c.id)
+        if (d < 50 && red.get(c.id)) ran.add(c.id)
+      }
+    },
+  }
+}
 const inCrossing = (c) => apart(c) < 170 && LANES.some((l) => crosses(c, l) && gapOf(c, l) < -2)
 
 console.log('1. Six minutes at Third and Mission, seen from the corner')
 for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
-  await corner(seed, async ({ st, step, cars }) => {
+  await corner(seed, async ({ st, step, cars, now }) => {
+    const lights = redWatch()
     const still = new Map(), inWay = new Map(), caught = new Set(), ended = new Set(), deep = new Map()
     let longest = 0, peak = 0
     for (let tick = 0; tick < 7200; tick++) {
@@ -133,6 +163,7 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
       if (tick % 5) continue
       const all = cars()
       peak = Math.max(peak, all.length)
+      lights.look(all, now())
       for (const c of all) {
         if (c.wait === 'end') ended.add(c.id)
         if (c.v >= 1) { still.delete(c.id); continue }
@@ -152,6 +183,7 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
     check(peak >= 30 && longest < 120, `${say} nothing locks: of up to ${peak} cars none stands two minutes (longest ${longest} s)`)
     check(inWay.size === 0, `${say} who waits for the light stands clear of the lanes that cross (${inWay.size} in the way${inWay.size ? `, for up to ${Math.max(...inWay.values())} s` : ''})`)
     check(caught.size === 0, `${say} the light never holds a car that is already in the crossing (${caught.size})`)
+    check(lights.stopped.size > 5 && lights.ran.size === 0, `${say} nobody drives through a red light (${lights.ran.size} did, ${lights.stopped.size} stopped for it)`)
     check(left.turns > 0 && left.conflicts === 0, `${say} who turns across gives way (${left.turns} turns, ${left.conflicts} in front of an oncoming car)`)
     check(buses.stops > 0, `${say} the bus serves its stops and drives on (${buses.stops})`)
     check(ended.size === 0, `${say} no car takes a congested road for the end of the road (${ended.size})`)
@@ -160,11 +192,11 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 }
 
 // Two wrecks side by side, close behind the crossing, on the only way out of the bus's road.
-const wrecks = () => {
+const wrecks = (up = 0) => {
   const [x0, z0, x1, z1] = ROADS.find((r) => r[0] === MAIN && r[1] === SE).slice(7), len = Math.hypot(x1 - x0, z1 - z0), tx = (x1 - x0) / len, tz = (z1 - z0) / len
   return [0, 1].map((lane) => {
     const off = laneOffset(2, 49, lane, 0, 'right')
-    return { size: [47, 15, 19], state: { speed: 0 }, where: { at: [x0 + tx * 90 - tz * off, 48, z0 + tz * 90 + tx * off], front: [tx, 0, tz] } }
+    return { size: [47, 15, 19], state: { speed: 0 }, where: { at: [x0 + tx * 90 - tz * off, 48 + up, z0 + tz * 90 + tx * off], front: [tx, 0, tz] } }
   })
 }
 
@@ -210,6 +242,164 @@ console.log('4. The guard between two bodies')
   for (let i = 0; i < 500; i++) { if (stepDeepensOverlap(box(x), box(x + 0.04), other)) refused++; else x += 0.04 }
   check(x < 0.5, `a car that tries again every frame does not creep through the next (${x.toFixed(1)} cells in, ${refused} steps refused)`)
   check(!stepDeepensOverlap(box(3), box(2.9), other), 'and may always back out')
+}
+
+/** The bus of the 1194 s timetable on its way: what it waited for, and how many stops it served. */
+const busRide = async (seconds, options, act) => {
+  const waits = new Set(), on = new Set()
+  let stops = 0, red = null
+  await corner(1, async ({ st, step, cars, now }) => {
+    act?.(st)
+    red = redWatch()
+    for (let t = 0; t < seconds; t += 0.25) {
+      for (let k = 0; k < 5; k++) step()
+      red.look(cars(), now())
+      for (const c of cars()) if (c.long > 100) { waits.add(c.wait); on.add(c.road) }
+    }
+    stops = st.audit(1).buses.stops
+  }, { from: 1185, ...options })
+  return { waits, on, stops, red }
+}
+const key = (...k) => k.join('/')
+
+console.log('5. The street before the light is cut into pieces')
+{
+  // The 70 cells from the crosswalk to the light in two: a car must look two roads ahead for its stop line.
+  const MID = 7209255299, [mx, mz] = [(527905 + CX) / 2, (675926 + CZ) / 2]
+  const roads = ROADS.flatMap((r) => {
+    if (key(r[0], r[1], r[2]) === key(EAST, 6587947115, NE)) return [[...r.slice(0, 5), [EAST, MID], ...r.slice(6)]]
+    if (key(r[0], r[1], r[2]) === key(EAST, J, NE)) return [[EAST, J, MID, 1, 42, [EAST, NE], 0, CX, CZ, mx, mz], [EAST, MID, NE, 1, 42, r[5], 0, mx, mz, 527905, 675926]]
+    if (r[2] === J && r[5].includes(NE)) return [[...r.slice(0, 5), r[5].map((n) => (n === NE ? MID : n)), ...r.slice(6)]]
+    if (key(r[0], r[1], r[2]) !== key(EAST, NE, J)) return [r]
+    return [[EAST, NE, MID, 1, 42, [EAST, J], 0, 527905, 675926, mx, mz], [EAST, MID, J, 1, 42, r[5], 2, mx, mz, CX, CZ]]
+  })
+  for (const [what, cut] of [['whole', ROADS], ['cut', roads]]) await corner(1, async ({ step, cars, now }) => {
+    const watch = redWatch(), east = new Set()
+    for (let t = 0; t < 240; t += 0.25) {
+      for (let k = 0; k < 5; k++) step()
+      const all = cars().filter((c) => c.x > CX - 20 && c.z < CZ + 20)
+      watch.look(all, now())
+      for (const c of all) if (c.wait === 'lights') east.add(Math.round(apart(c)))
+    }
+    check(watch.stopped.size > 2 && !watch.ran.size, `${what}: cars from the north-east stop for the red light (${watch.stopped.size} did, ${watch.ran.size} drove through it; they stand from ${Math.min(...east)} cells off)`)
+  }, { roads: cut })
+}
+
+console.log('6. The way the bus will take')
+{
+  const turns = { roads: [key(MARKET, FAR_NW, 65329978), key(MARKET, 65329978, NW), key(MARKET, NW, J), key(EAST, J, NE), key(EAST, NE, 6587947115), key(EAST, 6587947115, FAR_NE)], stops: [[0, 700], [4, 250]] }
+  const turning = await busRide(170, { bus: turns, things: wrecks() })
+  check(!turning.waits.has('no room') && turning.on.has(turns.roads[4]) && turning.stops >= 2, `a bus that turns does not wait for a wreck on the road straight on (${turning.stops} stops)`)
+  const under = await busRide(170, { things: wrecks(100) })
+  check(!under.waits.has('no room') && under.stops >= 2, `nor one that goes straight on for a wreck on a deck ten metres over it (${under.stops} stops)`)
+  const held = await busRide(150, {}, (st) => st.holdGrid({ slots: [{ road: key(MAIN, J, SE), s: 10 }], ahead: 0, against: false }))
+  check(held.on.has(key(MARKET, NW, J)) && ![...held.on].some((k) => k.startsWith(`${MAIN}/`)) && !held.waits.has('end') && held.on.size > 3, `where a race holds its road it drives another way (${[...held.on].map((k) => k.split('/').slice(1).join('-')).join(', ')})`)
+}
+
+console.log('7. Backing up')
+{
+  // An alley, one lane for both ways between its walls: who meets there can only back up.
+  const [ux, uz] = [Math.SQRT1_2, Math.SQRT1_2], at = (s) => [CX + ux * s, CZ + uz * s], A = 1, B = 2, C = 3
+  const lane = (a, b, from, to, next) => [MARKET, a, b, 1, 49, next, 0, ...at(from), ...at(to)]
+  const roads = [lane(A, B, -1500, 0, [MARKET, C]), lane(B, C, 0, 900, []), lane(C, B, 900, 0, [MARKET, A]), lane(B, A, 0, -1500, [])]
+  const along = (c) => (c.x - CX) * ux + (c.z - CZ) * uz, wall = (x, z) => Math.abs((z - CZ) * ux - (x - CX) * uz) > 16
+  const meet = async (bodies, act) => {
+    let back = 0, near = Infinity
+    await corner(1, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const one = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, A, B), lane: 0, s: 1350, siren: false })
+      const two = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 700, siren: false })
+      const was = new Map(), ran = new Map()
+      for (let t = 0; t < 40; t += 0.1) {
+        step(); step()
+        for (const c of cars()) {
+          if (c.id !== one?.id && c.id !== two?.id) continue
+          const before = was.get(c.id) ?? c, hx = Math.cos(c.heading), hz = Math.sin(c.heading), moved = (c.x - before.x) * hx + (c.z - before.z) * hz
+          was.set(c.id, c)
+          ran.set(c.id, moved < 0 && moved > -5 ? (ran.get(c.id) ?? 0) - moved : moved > 0 ? 0 : ran.get(c.id) ?? 0)
+          back = Math.max(back, ran.get(c.id))
+          act?.(c, Math.sign(hx * ux + hz * uz), ran.get(c.id))
+          for (const [x, , z] of bodies) near = Math.min(near, boxGap(c.x, c.z, Math.cos(c.heading), Math.sin(c.heading), c.long / 2, c.wide / 2, x, z, 1, 0, 3, 3))
+        }
+      }
+    }, { roads, bus: null, bodies, wall, eye: [CX + 300, 90, CZ - 300] })
+    return { back, near }
+  }
+  const free = await meet([])
+  check(free.back > 20, `two cars nose to nose: one backs up (${free.back.toFixed(0)} cells)`)
+  const bodies = []
+  const stepped = await meet(bodies, (c, dir, back) => { if (back > 5 && !bodies.length) bodies.push([c.x - ux * dir * (c.long / 2 + 25), 41, c.z - uz * dir * (c.long / 2 + 25)]) })
+  check(bodies.length === 1 && stepped.near > 2, `and stops for a person who steps behind it (${stepped.near.toFixed(1)} cells between them)`)
+
+  // The bus meets a car that cannot back up, just past the start of the road that its stop is on.
+  let crossed = 0, stops = 0, was = 0, end = false
+  const things = []
+  await corner(1, async ({ st, step, cars }) => {
+    st.raceTraffic({ density: 0, line: null })
+    let car = null, on = ''
+    for (let t = 0; t < 140; t += 0.1) {
+      step(); step()
+      const bus = cars().find((c) => c.long > 100)
+      if (!bus) continue
+      if (!car && along(bus) > -180) car = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, C, B), lane: 0, s: 600, siren: false })
+      const met = car && cars().find((c) => c.id === car.id)
+      if (met && met.v === 0 && bus.v === 0 && !things.length && !crossed) {
+        const [x, z] = at(along(met) + 24.5 + 23.5 + 2)
+        things.push({ size: [47, 15, 19], state: { speed: 0 }, where: { at: [x, 48, z], front: [ux, 0, uz] } })
+      }
+      if (on === key(MARKET, B, C) && bus.road === key(MARKET, A, B)) crossed++
+      on = bus.road
+      if (crossed && car && car.id >= 0 && bus.wait !== 'car') { st.remove(car.id); things.length = 0; car = { id: -1 }; was = st.audit(1).buses.stops }
+      if (crossed && bus.wait === 'end' && along(bus) < 800) end = true
+    }
+    stops = st.audit(1).buses.stops
+  }, { roads, bus: { roads: [key(MARKET, A, B), key(MARKET, B, C)], stops: [[0, 700], [1, 500]] }, things, wall, from: 1185, eye: [CX + 300, 90, CZ - 300] })
+  check(crossed > 0 && stops > was && !end, `a bus that backed onto the road before goes on to its next stop (${crossed ? 'it did back over' : 'it never did'}; ${stops - was} stops after)`)
+}
+
+console.log('8. A race, and the tram lines')
+{
+  const line = [529138, 674672, 528138, 675689, CX, CZ, 527187, 676641, 526187, 677641]
+  await corner(1, async ({ st, step, cars }) => {
+    st.raceTraffic({ density: 1, line })
+    let seen = 0, held = 0
+    for (let t = 0; t < 120; t += 0.25) {
+      for (let k = 0; k < 5; k++) step()
+      for (const c of cars()) if (c.x > CX + 60 && apart(c) < 260 && Math.cos(c.heading) < 0) { seen++; if (c.wait === 'lights') held++ }
+    }
+    check(seen > 20 && held === 0, `no light stops the street's cars on the line of a race (${held} of ${seen} looks)`)
+  })
+  // The same car down each lane of the four, with tram lines in the cross street from the start and with them late.
+  const tram = [526187, 677641, 527187, 676641, CX, CZ, 528138, 675689, 529138, 674672]
+  const back = tram.reduce((a, _, i) => (i % 2 ? a : [tram[i], tram[i + 1], ...a]), [])
+  const stands = async (trams, wait) => {
+    let open = () => {}
+    const late = wait ? new Promise((r) => { open = r }) : null, at = []
+    await corner(2, async ({ st, step, cars }) => {
+      st.raceTraffic({ density: 0, line: null })
+      const send = (lane) => {
+        for (let go = 0; go < 4; go++) {
+          const car = st.spawnEmergency({ kind: 'police', roadKey: key(MARKET, 65329978, NW), lane, s: 10, siren: false })
+          let there = null
+          for (let t = 0; t < 45 && !there; t += 0.25) {
+            for (let k = 0; k < 5; k++) step()
+            const c = cars().find((o) => o.id === car?.id)
+            if (c?.wait === 'lights' && c.v === 0) there = Math.round(apart(c))
+          }
+          if (car) st.remove(car.id)
+          if (there) return there
+        }
+        return NaN
+      }
+      for (const lane of [0, 1, 2, 3]) send(lane)
+      open()
+      for (let i = 0; i < 20; i++) { step(1e-4); await new Promise((r) => setTimeout(r, 1)) }
+      for (const lane of [0, 1, 2, 3]) at.push(send(lane))
+    }, { trams, late, bus: null })
+    return at
+  }
+  const none = await stands([], false), early = await stands([tram, back], false), after = await stands([tram, back], true)
+  check(none.join() !== early.join() && early.every((d, i) => Math.abs(d - after[i]) <= 2), `tram lines move the stop lines, whenever they load (${none.join(', ')} cells from the middle without; ${early.join(', ')} with; ${after.join(', ')} when late)`)
 }
 
 console.log(failures.length ? `\nFAILED (${failures.length})` : '\nok')

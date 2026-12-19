@@ -225,7 +225,7 @@ export interface TrafficShared {
     s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined; fromLane: number | undefined
     laneShift: number; overtakeShift: number; sirenYieldShift: number
     laneShiftVel: number; overtakeShiftVel: number; sirenYieldVel: number; steerYaw: number
-    route: Car["route"] | undefined
+    route: Car["route"] | undefined; overtake: Car["overtake"]
   }
   aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[]
   liveEntries: { x: number; y: number; z: number; heading: number; hx: number; hz: number; halfL: number; halfW: number; v: number; car?: Car }[]
@@ -446,7 +446,7 @@ export function createTrafficShared(
     s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined, fromLane: undefined as number | undefined,
     laneShift: 0, overtakeShift: 0, sirenYieldShift: 0,
     laneShiftVel: 0, overtakeShiftVel: 0, sirenYieldVel: 0, steerYaw: 0,
-    route: undefined as Car["route"] | undefined,
+    route: undefined as Car["route"] | undefined, overtake: undefined as Car["overtake"],
   }
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
   const liveEntries: { x: number; y: number; z: number; heading: number; hx: number; hz: number; halfL: number; halfW: number; v: number; car?: Car }[] = []
