@@ -844,15 +844,6 @@ impl Body {
             }
         }
         b.radius = max_r2.sqrt();
-        let thin = |from: &[V], most: usize, to: &mut Vec<V>| {
-            if from.len() <= most {
-                to.extend_from_slice(from);
-            } else {
-                for k in 0..most {
-                    to.push(from[k * from.len() / most]);
-                }
-            }
-        };
         let most = (12 + b.count).min(POINTS);
         thin(&sharp, most * 5 / 8, &mut b.points);
         let room = most - b.points.len();
@@ -1116,6 +1107,46 @@ const FAINT: f32 = 12.0;
 const KEPT: usize = 16;
 const FACES: usize = 6;
 const OF_A_FACE: [usize; 2] = [9, 5];
+
+/// `most` of some places on a body, spread over all of them.
+fn thin(from: &[V], most: usize, to: &mut Vec<V>) {
+    if from.len() <= most {
+        to.extend_from_slice(from);
+    } else {
+        to.extend((0..most).map(|k| from[k * from.len() / most]));
+    }
+}
+
+/// The same for what drives: each place with the one across from it, where there is one. Picked one by one, a car whose
+/// two sides are alike was not alike to what it met: coming down dead straight it touched with one side of its nose, and
+/// was thrown over (#2017). `from` goes by y, then z, then x; `com` and `size` are the body's and `side` its way across.
+fn thin_in_pairs(from: &[V], most: usize, com: V, size: [usize; 3], side: usize, to: &mut Vec<V>) {
+    if from.len() <= most {
+        to.extend_from_slice(from);
+        return;
+    }
+    let corner = |p: &V| [1, 2, 0].map(|a| (p[a] + com[a]).round() as i32);
+    let (across, wide) = ((side + 2) % 3, size[side] as i32);
+    let mut pairs: Vec<(usize, Option<usize>)> = Vec::with_capacity(from.len());
+    for (i, p) in from.iter().enumerate() {
+        let mut other = corner(p);
+        let here = other[across];
+        other[across] = wide - here;
+        match from.binary_search_by_key(&other, corner) {
+            Ok(_) if 2 * here > wide => {}
+            Ok(twin) if twin != i => pairs.push((i, Some(twin))),
+            _ => pairs.push((i, None)),
+        }
+    }
+    let (few, full) = (most * pairs.len() / from.len(), to.len() + most);
+    for k in 0..few {
+        let (one, other) = pairs[k * pairs.len() / few];
+        if to.len() + 1 + other.is_some() as usize <= full {
+            to.push(from[one]);
+            to.extend(other.map(|i| from[i]));
+        }
+    }
+}
 
 /// Of the touches found between one pair, the few that matter. More than `KEPT` are sorted by the way each pushes
 /// (its normal) into faces, and of each face the deepest is kept and the furthest out along the ways across that

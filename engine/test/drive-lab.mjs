@@ -219,6 +219,18 @@ for (const id of LAUNCH) {
   }
 }
 
+console.log('Over a hill of 18 in 100 it comes down on its wheels, and straight:')
+for (const id of LAUNCH) {
+  // Nobody steers: a car alike on both sides that comes down straight has nothing to turn it. (Of many touches the one
+  // deepest is kept, on one side of it: a few metres in the 500 m to the end at 120 km/h.)
+  const car = loadCar(id)
+  for (const kmh of [60, 90, 120]) {
+    const { rows } = replay(core, car, { boxes: crest(0.18, 400, 60, 6000), at: [2000, PAD_Y + 3, 4040], approach: kmh, frames: Math.round(5200 / (kmh / KMH / 60)) + 240, script: (_i, s) => ({ go: Math.max(-1, Math.min(1, (kmh - s.speed * KMH) * 0.15)) }) })
+    const end = rows.at(-1), least = Math.min(...rows.map((r) => r.up)), aside = Math.abs(end.z - rows[0].z) / 10
+    check(rows.some((r) => r.feet === 0) && end.x > 7000 && least > 0.9 && end.feet === 4 && end.kmh > 0.9 * kmh && aside < (kmh < 100 ? 1 : 5), `${id}: at ${kmh} km/h (${aside.toFixed(1)} m aside, ${end.kmh.toFixed(0)} km/h after${least > 0.9 ? '' : ', rolled over'})`)
+  }
+}
+
 console.log('A thin fence is gone through, a wall is not:')
 {
   const X = 3000, BRICK = 8, WOOD = 10, floor = [0, 40000, PAD_Y - 2, PAD_Y, 3800, 4300, ASPHALT]

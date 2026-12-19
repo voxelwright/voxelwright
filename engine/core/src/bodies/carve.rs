@@ -190,16 +190,21 @@ fn feet_held(body: &Body, removed: &[([usize; 3], Kind)]) -> u8 {
     held
 }
 
+/// Picks a body's collision points again, from the cells it has (`thin_in_pairs` for what drives).
+pub(super) fn repoint(body: &mut Body) {
+    SCRATCH.with(|cell| {
+        let s = &mut *cell.borrow_mut();
+        rebuild_surface_points(body, &mut s.sharp, &mut s.flat);
+    });
+}
+
 /// Refreshes a vehicle's collision points and hull from its updated `cells` after detaching or restoring a
 /// breakaway panel, keeping `com`, `pos`, `inv_mass` and `inv_inertia` fixed so losing a body panel never
 /// shifts the chassis coordinate frame or causes a world-space jump (#1141).
 pub fn refresh_panel_geometry(body: &mut Body) {
     let old_hull = crushed_hull(body);
     body.count = body.cells.iter().filter(|&&k| k != 0).count();
-    SCRATCH.with(|cell| {
-        let s = &mut *cell.borrow_mut();
-        rebuild_surface_points(body, &mut s.sharp, &mut s.flat);
-    });
+    repoint(body);
     sync_hull_after_carve(body);
     if let (Some(planes), Some(hull)) = (old_hull, body.live.as_mut().and_then(|l| l.hull.as_mut())) {
         hull.keep_crush(planes, [0.0; 3]);
@@ -1405,20 +1410,17 @@ fn rebuild_surface_points(body: &mut Body, sharp: &mut Vec<V>, flat: &mut Vec<V>
     }
 
     body.radius = max_r2.sqrt();
-    let thin = |from: &[V], most: usize, to: &mut Vec<V>| {
-        if from.len() <= most {
-            to.extend_from_slice(from);
-        } else {
-            for k in 0..most {
-                to.push(from[k * from.len() / most]);
-            }
-        }
-    };
     let most = (12 + body.count).min(POINTS);
     body.points.clear();
-    thin(sharp, most * 5 / 8, &mut body.points);
-    let room = most - body.points.len();
-    thin(flat, room, &mut body.points);
+    // Which way is across it, for what drives: FRONTS is along x or along z.
+    let side = body.live.as_ref().filter(|l| l.rides()).map(|l| if l.front < 2 { 2 } else { 0 });
+    for (from, of) in [(&*sharp, 5), (&*flat, 8)] {
+        let room = most * of / 8 - body.points.len();
+        match side {
+            Some(side) => thin_in_pairs(from, room, com, [sx, sy, sz], side, &mut body.points),
+            None => thin(from, room, &mut body.points),
+        }
+    }
     if body.lump {
         body.limit_points(LUMP_POINTS);
     }

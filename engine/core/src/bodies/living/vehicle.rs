@@ -115,15 +115,18 @@ pub(crate) const WHEELS_WORDS: usize = 2 + 4 * WHEEL_WORDS;
 
 /// How fast the road climbs (cells/s) under a wheel that comes down on it at `at` going `v`, by the ground 24 cells on.
 /// How hard a wheel lands is how fast it and the road meet: a car that comes down a hill as steep as it falls lands
-/// softly, and the fall alone called it hard (#2017). One look for each wheel that lands.
-fn road_climb(ground: &mut Ground, o: Origin, at: V, v: V) -> f32 {
+/// softly, and the fall alone called it hard (#2017). One look for each wheel that lands. What is steeper than `STEEPEST`
+/// on is a wall or an edge and says nothing of the road: read as a hill, a wall in front made a hard landing of a soft one.
+pub(crate) fn road_climb(ground: &mut Ground, o: Origin, at: V, v: V) -> f32 {
     const AHEAD: f32 = 24.0;
+    const STEEPEST: f32 = 0.45;
     let speed = v[0].hypot(v[2]);
     if speed < 20.0 {
         return 0.0;
     }
     let from = add(at, [v[0] / speed * AHEAD, AHEAD * 0.5, v[2] / speed * AHEAD]);
-    super::surface::ray(ground, o, from, [0.0, -1.0, 0.0], AHEAD).map_or(0.0, |far| (AHEAD * 0.5 - far) / AHEAD * speed)
+    let up = super::surface::ray(ground, o, from, [0.0, -1.0, 0.0], AHEAD).map_or(0.0, |far| (AHEAD * 0.5 - far) / AHEAD);
+    if up.abs() > STEEPEST { 0.0 } else { up * speed }
 }
 
 /// `v` in steps of `1 / per`, held to a byte.

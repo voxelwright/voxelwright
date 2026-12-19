@@ -894,6 +894,10 @@ impl Bodies {
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
+        if live.rides() && live.hull.is_none() {
+            // It is known only now that it drives, and which way is across it.
+            super::carve::repoint(b);
+        }
         off_the_wheels(b);
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
@@ -1926,7 +1930,7 @@ impl Bodies {
                 // (The place may lie as deep in either as the two overlap: its outside is looked at first.)
                 let over = scale(n, self.touches[k].depth.max(0.0));
                 let kind = if other == NONE {
-                    self.met(at, n).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
+                    self.met_first(at, n, self.touches[k].depth).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
                 } else if other == a {
                     self.list[a].stuff_met(sub(at, over), scale(n, -1.0))
                 } else {
@@ -2141,12 +2145,12 @@ impl Bodies {
         }
         self.limit_strikes(&mut found, |(hit, _)| hit);
         for (mut s, k) in found {
-            let (a, b, ra, n) = {
+            let (a, b, ra, n, deep) = {
                 let t = &self.touches[k];
-                (t.a, t.b, t.ra, t.n)
+                (t.a, t.b, t.ra, t.n, t.depth)
             };
             let theirs = if b == NONE {
-                self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
+                self.met_first(s.at, n, deep).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
                 self.list[b].stuff_met(s.at, n)
             };
@@ -2160,6 +2164,13 @@ impl Bodies {
             }
         }
         from
+    }
+
+    /// The world's cell that a touch is with, looked for from the face the body came through: a fast car's point is in
+    /// the second layer of a wall before it is known to have met the first, and boards before bricks were told as bricks
+    /// (#2017). `at` is the point and `deep` how far it is in, or how far it still has to go.
+    fn met_first(&mut self, at: V, n: V, deep: f32) -> Option<[i32; 3]> {
+        self.met(add(at, scale(n, deep)), n).or_else(|| self.met(at, n))
     }
 
     pub(in crate::bodies) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {

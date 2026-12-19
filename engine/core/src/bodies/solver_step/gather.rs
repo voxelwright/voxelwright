@@ -368,7 +368,8 @@ impl Bodies {
                 // out of the riser's face, a car at 190 km/h that grazed one with a corner was stopped dead and broke.
                 let rides = self.list[i].live.as_ref().is_some_and(|live| live.rides());
                 if r[1] < 0.0 && rides && !self.ground.stops(at[0], at[1] + 1, at[2]) {
-                    found.push((r, [0.0; 3], [0.0, 1.0, 0.0], (cell[1] + 1) as f32 - p[1]));
+                    let n = hill_under(at, &mut self.ground);
+                    found.push((r, [0.0; 3], n, ((cell[1] + 1) as f32 - p[1]) * n[1]));
                     continue;
                 }
                 // Sloped voxel terrain (hills and ramps): use the continuous surface normal rather than a 90° riser
@@ -376,7 +377,7 @@ impl Bodies {
                 // A lamp or a sign that a car sweeps off its foot too (#1450): on a street of 10% its foot caught on the
                 // next riser, spun it round as it stood and kept it on the bonnet for a second.
                 if (rides || self.list[i].felled.is_some())
-                    && let Some((n, deep)) = ride_slope_contact(p, cell, r, origin, &mut self.ground)
+                    && let Some((n, deep)) = ride_slope_contact(p, cell, r, rides, origin, &mut self.ground)
                 {
                     // (Its foot, that is: what lies rolls on its sides.)
                     let r = if body_upright { self.list[i].on_its_line(r) } else { r };

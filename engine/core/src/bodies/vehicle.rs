@@ -152,12 +152,45 @@ fn wall_face(ground: &mut Ground, at: [i32; 3]) -> Option<V> {
     (open >= 4 && g >= 10.0).then(|| [gx as f32 / g, 0.0, gz as f32 / g])
 }
 
+/// How far from a rolling vehicle's point its ground is read for a hill (`tread`, cells each way): the treads of a street
+/// of 8 in 100 are 12 cells long.
+const TREAD: i32 = 12;
+
+/// The tread of a hill along x or z that the ground's top cell `at` is in: how long it is, and how much the hill rises
+/// over a cell of it. It has a step down on one side and a step up on the other, two cells high at most: a single step, a
+/// kerb or a wall beside it makes no hill.
+fn tread(at: [i32; 3], dx: i32, dz: i32, ground: &mut Ground) -> Option<(i32, f32)> {
+    let mut step = |side: i32| {
+        for far in 1..=TREAD {
+            let (x, z) = (at[0] + dx * side * far, at[2] + dz * side * far);
+            if ground.stops(x, at[1] + 1, z) {
+                return (2..=3).find(|&up| !ground.stops(x, at[1] + up, z)).map(|up| (far, up - 1));
+            }
+            if !ground.stops(x, at[1], z) {
+                return (1..=2).find(|&down| ground.stops(x, at[1] - down, z)).map(|down| (far, -down));
+            }
+        }
+        None
+    };
+    let ((back, was), (on, next)) = (step(-1)?, step(1)?);
+    let long = back + on - 1;
+    ((was < 0) != (next < 0)).then(|| (long, (next - was) as f32 * 0.5 / long as f32))
+}
+
+/// Which way the ground faces whose top cell is `at`. A hill is a staircase of cells, and each tread of it is level: taken
+/// for a floor, it stopped all of a car's way down that touched it with its belly, and not only what went into the hill,
+/// which threw the car off the street (#2017).
+pub(super) fn hill_under(at: [i32; 3], ground: &mut Ground) -> V {
+    let mut rise = |dx, dz| tread(at, dx, dz, ground).map_or(0.0, |t| t.1);
+    unit([-rise(1, 0), 1.0, -rise(0, 1)])
+}
+
 /// For a rolling vehicle point `p` inside solid cell `cell`, recovers the smooth outward normal and
 /// perpendicular depth of sloped voxel terrain (hills and ramps up to ~2 cells/cell) instead of snapping to
 /// an axis-aligned 90° riser or falling back to an inward-pinching `unit(-r)` wedge (#364).
 /// Returns `None` for vertical walls, sheer cliffs/barriers (>= 3 cells in 1 cell), ceilings hit from below,
 /// or points buried deeper than 8 cells below the surface.
-pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
+pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, rides: bool, origin: Origin, ground: &mut Ground) -> Option<(V, f32)> {
     let at = origin.out(cell);
     // Do not pull an upper-body point upward through a ceiling or bridge underside hit from below.
     if r[1] >= 0.0 && (1..=4).any(|d| !ground.stops(at[0], at[1] - d, at[2])) {
@@ -223,8 +256,10 @@ pub(super) fn ride_slope_contact(p: V, cell: [i32; 3], r: V, origin: Origin, gro
     if sx == 0 && sz == 0 {
         return None;
     }
-    let gx = if sx > 0 { (hx_pos - hx_neg) as f32 / sx as f32 } else { 0.0 };
-    let gz = if sz > 0 { (hz_pos - hz_neg) as f32 / sz as f32 } else { 0.0 };
+    // Three cells each way are too few for a street, whose treads are longer: it was read level, or twice as steep.
+    let mut street = |dx, dz| tread([at[0], y0 - 1, at[2]], dx, dz, ground).filter(|t| rides && t.0 >= 3).map(|t| t.1);
+    let gx = street(1, 0).unwrap_or(if sx > 0 { (hx_pos - hx_neg) as f32 / sx as f32 } else { 0.0 });
+    let gz = street(0, 1).unwrap_or(if sz > 0 { (hz_pos - hz_neg) as f32 / sz as f32 } else { 0.0 });
     let n = unit([-gx, 1.0, -gz]);
     let top_local_y = (cell[1] + k_top) as f32;
     let dy = top_local_y + (p[0] - (cell[0] as f32 + 0.5)) * gx + (p[2] - (cell[2] as f32 + 0.5)) * gz - p[1];
@@ -352,7 +387,7 @@ pub(super) fn sweep_world_point(
         // (e.g. 52° ramps at 130 km/h) receive the true continuous slope normal instead of a vertical wall normal.
         if rides || felled {
             let hit_p = add(p, scale(disp, t_hit.max(0.0)));
-            if let Some((sn, _)) = ride_slope_contact(hit_p, cell, r, origin, ground) {
+            if let Some((sn, _)) = ride_slope_contact(hit_p, cell, r, rides, origin, ground) {
                 let closing_s = -dot(disp, sn);
                 if closing_s <= 1e-4 {
                     return None;
