@@ -684,48 +684,7 @@ def subdivide_midpoint(pos, idx):
     return new_pos, new_idx
 
 
-def _deglare_tail_lamps(rgb, key_path):
-    """Remove baked white studio softbox glare from red tail-lamp lenses using the key-view mask.
-
-    A 2D studio photo of a glossy red polycarbonate lens adds a neutral white reflection veil
-    (min(G, B) ~ 40-65) on top of the ruby red pigment; when the game's own studio lighting shades
-    that double-lit albedo, the sunlit tail lamp clips early before brake emission can brighten it.
-    Restricting de-glaring strictly to red-dominant pixels inside the key view's flat-blue tail-lamp
-    mask keeps red body paint and white/silver reverse-light lenses untouched.
-    """
-    kp = Path(key_path)
-    if not kp.is_file():
-        return rgb
-    with Image.open(kp) as kim:
-        k_rgb = kim.convert('RGB')
-        if k_rgb.size != (rgb.shape[1], rgb.shape[0]):
-            k_rgb = k_rgb.resize((rgb.shape[1], rgb.shape[0]), Image.Resampling.NEAREST)
-        k_arr = np.asarray(k_rgb, dtype=np.int16)
-    # Match lampmask.py key_mask rule for tail lamps: flat blue (0, 0, 255), tol 60, chroma >= 100.
-    tail_key = (
-        np.all(np.abs(k_arr - np.array([0, 0, 255], dtype=np.int16)) <= 60, axis=2)
-        & ((k_arr.max(axis=2) - k_arr.min(axis=2)) >= 100)
-    )
-    if not np.any(tail_key):
-        return rgb
-    tail_region = ndi.binary_dilation(tail_key, iterations=4)
-    arr = rgb.astype(np.float32)
-    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-    chroma = r - np.maximum(g, b)
-    w = (
-        tail_region.astype(np.float32)
-        * np.clip((chroma - 35.0) / 40.0, 0.0, 1.0)
-        * np.clip((r - 85.0) / 30.0, 0.0, 1.0)
-    )
-    if not np.any(w > 0.0):
-        return rgb
-    veil = np.minimum(g, b)
-    sub = 0.90 * veil * w
-    out = np.clip(arr - sub[:, :, None], 0.0, 255.0)
-    return np.round(out).astype(np.uint8)
-
-
-def project_four_views(pos, nrm, idx, views_dir, key_views_dir=None):
+def project_four_views(pos, nrm, idx, views_dir):
     """Project canonical 4-view orthographic UVs and build a 2048x1024 RGB PNG atlas with gutter dilation."""
     vdir = Path(views_dir)
     names = ('left', 'right', 'front', 'rear')
@@ -767,8 +726,6 @@ def project_four_views(pos, nrm, idx, views_dir, key_views_dir=None):
 
     for i, nm in enumerate(names):
         rgb, fg, (x0, y0, x1, y1) = views[nm]
-        if key_views_dir is not None and nm in ('rear', 'left', 'right'):
-            rgb = _deglare_tail_lamps(rgb, Path(key_views_dir) / f'{nm}.png')
         # Strip the anti-aliased studio-backdrop fringe ONLY in the narrow silhouette rim
         # (2..4 px inside fg) so deep interior mid-grey/silver paint on a #808080 backdrop
         # is never overwritten.
@@ -975,7 +932,7 @@ def write_canonical_glb(out_path, pos, nrm, uv, idx, base_png, mr_png=None, mat_
         raise
 
 
-def canonicalize(in_path, out_path, *, views_dir=None, key_views_dir=None, nose='auto', up='auto', strip_inner='off', min_faces=0, report_path=None):
+def canonicalize(in_path, out_path, *, views_dir=None, nose='auto', up='auto', strip_inner='off', min_faces=0, report_path=None):
     t0 = time.monotonic()
     J, B = parse_glb(in_path)
     geom = extract_primary_geometry(J, B)
@@ -1030,10 +987,14 @@ def canonicalize(in_path, out_path, *, views_dir=None, key_views_dir=None, nose=
             uv = uv[used2]
         probe = probe_outer_surface(pos, idx)
 
-    # Optionally refine coarse local outer shells via exact midpoint subdivision so downstream
-    # bilateral normal fairing has dense vertices along curved panels without moving geometry.
+    # Optionally refine coarse bare/projected local outer shells via exact midpoint subdivision so
+    # downstream bilateral normal fairing has dense vertices along curved panels without moving geometry.
+    # Never drop UVs on an input whose own texture is being preserved.
+    base_png = geom['base_png']
+    mr_png = geom['mr_png']
+    preserving_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv))) and base_png is not None
     subdiv_stats = None
-    if min_faces > 0 and len(idx) < min_faces:
+    if min_faces > 0 and len(idx) < min_faces and not preserving_uv:
         faces_before = int(len(idx))
         passes = 0
         while len(idx) < min_faces and passes < 2:
@@ -1065,13 +1026,11 @@ def canonicalize(in_path, out_path, *, views_dir=None, key_views_dir=None, nose=
         recomputed_normals = True
 
     # Ensure valid UVs and embedded PNG base colour.
-    base_png = geom['base_png']
-    mr_png = geom['mr_png']
     has_valid_uv = uv is not None and len(uv) == len(pos) and bool(np.all(np.isfinite(uv)))
     if has_valid_uv and base_png is not None:
         texture_source = 'preserved_reencoded_png' if geom['tex_reencoded'] else 'preserved_png'
     elif views_dir is not None and all((Path(views_dir) / f'{v}.png').is_file() for v in ('left', 'right', 'front', 'rear')):
-        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir, key_views_dir=key_views_dir)
+        pos, nrm, uv, idx, base_png = project_four_views(pos, nrm, idx, views_dir)
         mr_png = None
         texture_source = 'projected_4view_png'
     else:
@@ -1376,38 +1335,20 @@ def selftest():
         assert float(med_grey[0]) > 110.0, f'interior grey paint was overwritten by halo stripping: median RGB {med_grey.tolist()}'
         print(f'  ok   canonical_import grey-car: interior grey body median RGB {med_grey.astype(int).tolist()} preserved')
 
-        # 7. Midpoint subdivision via --min-faces preserves 0/0 manifold topology, bounds, volume, and symmetry.
+        # 7. Midpoint subdivision via --min-faces preserves 0/0 manifold topology, bounds, volume, and symmetry,
+        #    and skips textured inputs without --views so existing UVs/textures are never dropped.
         out_sub = td / 'out_sub.glb'
         rep_sub = canonicalize(in_bare, out_sub, views_dir=vdir_halo, nose='-z', min_faces=len(f_can) * 3)
         assert rep_sub['subdivided'] is not None and rep_sub['subdivided']['passes'] == 1
         assert rep_sub['triangles'] == len(f_can) * 4, f'expected 4x faces, got {rep_sub["triangles"]}'
         assert rep_sub['topology'] == {'boundary_edges': 0, 'nonmanifold_edges': 0}, f'subdiv broke topology: {rep_sub["topology"]}'
         assert abs(rep_sub['signed_volume'] - signed_volume(v_can, f_can)) < 1e-4
-        print(f'  ok   canonical_import subdivide-midpoint: {len(f_can)} -> {rep_sub["triangles"]} tris, topology 0/0 preserved')
-
-        # 8. Key-guided tail-lamp studio de-glare on a RED car: removes white glare from red tail lamp,
-        #    keeps white reverse lens neutral, and leaves red body paint outside the key mask untouched.
-        vdir_red = td / 'views_red'
-        kdir_red = td / 'key_red'
-        vdir_red.mkdir(); kdir_red.mkdir()
-        for nm in ('left', 'right', 'front', 'rear'):
-            im_r = np.full((256, 512, 3), 128, dtype=np.uint8)
-            im_r[60:200, 60:452] = (185, 45, 48)    # red body paint (glare-like G/B)
-            im_k = np.full((256, 512, 3), 128, dtype=np.uint8)
-            if nm == 'rear':
-                im_r[95:145, 90:150] = (195, 50, 55)    # glare-washed red tail lamp
-                im_r[110:130, 110:135] = (210, 205, 205)  # white reverse lens inside tail lamp
-                im_k[95:145, 90:150] = (0, 0, 255)      # flat blue tail-lamp key ONLY on lamp
-            Image.fromarray(im_r).save(vdir_red / f'{nm}.png')
-            Image.fromarray(im_k).save(kdir_red / f'{nm}.png')
-        deglared = _deglare_tail_lamps(np.asarray(Image.open(vdir_red / 'rear.png').convert('RGB')), kdir_red / 'rear.png')
-        lamp_px = deglared[100, 95]
-        rev_px = deglared[120, 120]
-        paint_px = deglared[170, 250]
-        assert int(lamp_px[0]) >= 140 and int(lamp_px[1]) <= 12 and int(lamp_px[2]) <= 15, f'tail lamp not de-glared: {lamp_px.tolist()}'
-        assert np.allclose(rev_px, [210, 205, 205], atol=2), f'reverse lens altered: {rev_px.tolist()}'
-        assert np.allclose(paint_px, [185, 45, 48], atol=1), f'red body paint altered: {paint_px.tolist()}'
-        print(f'  ok   canonical_import tail-lamp-deglare: lamp {lamp_px.tolist()}, reverse {rev_px.tolist()}, red paint {paint_px.tolist()} untouched')
+        out_sub_tex = td / 'out_sub_tex.glb'
+        rep_sub_tex = canonicalize(td / 'in_canon_pos_x.glb', out_sub_tex, min_faces=len(f_can) * 3)
+        assert rep_sub_tex['subdivided'] is None and rep_sub_tex['texture_source'] == 'preserved_png', (
+            f'textured input without --views must not drop UVs: {rep_sub_tex}'
+        )
+        print(f'  ok   canonical_import subdivide-midpoint: {len(f_can)} -> {rep_sub["triangles"]} tris, topology 0/0 & textured-input guard preserved')
 
 
 def main(argv=None):
@@ -1415,7 +1356,6 @@ def main(argv=None):
     ap.add_argument('input', nargs='?', help='Input GLB path')
     ap.add_argument('output', nargs='?', help='Output canonical GLB path')
     ap.add_argument('--views', default=None, help='Optional 4-view directory (front/rear/left/right .png)')
-    ap.add_argument('--key-views', default=None, help='Optional 4-view key-colour directory for surgical tail-lamp studio de-glaring')
     ap.add_argument('--nose', default='auto', choices=('auto', '+x', '-x', '+z', '-z'), help='Source nose axis override')
     ap.add_argument('--up', default='auto', choices=('auto', '+y', '-y', '+z', '-z'), help='Source up axis override')
     ap.add_argument('--strip-inner-shell', default='off', choices=('off', 'auto', 'force'),
@@ -1432,7 +1372,7 @@ def main(argv=None):
         ap.error('input and output GLB paths are required unless --selftest is given')
     rep = canonicalize(
         args.input, args.output,
-        views_dir=args.views, key_views_dir=args.key_views, nose=args.nose, up=args.up,
+        views_dir=args.views, nose=args.nose, up=args.up,
         strip_inner=args.strip_inner_shell, min_faces=args.min_faces, report_path=args.report,
     )
     print(json.dumps(rep, indent=2))

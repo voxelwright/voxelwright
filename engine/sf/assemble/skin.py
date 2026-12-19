@@ -136,6 +136,31 @@ def material(colour, mode):
     return np.clip(result * 255 + .5, 0, 255).astype(np.uint8)
 
 
+def deglare_tail_lens(rgb, is_tail, glass):
+    """Remove baked white studio softbox glare from red tail-lamp lenses using the registered 3D mask.
+
+    A studio-lit photo of a glossy red polycarbonate lens adds a neutral white veil (min(G, B))
+    on top of the red pigment; removing that veil strictly inside the registered tail-lamp mask
+    keeps red body paint outside the lens and white reverse-light centres untouched, while capping
+    the red subtraction at 25% of R keeps bright glints monotonically brighter than the lens.
+    """
+    if not np.any(is_tail):
+        return rgb
+    r, g, b = rgb[:, 0], rgb[:, 1], rgb[:, 2]
+    chroma = r - np.maximum(g, b)
+    w = is_tail.astype(np.float32) * glass * ramp((chroma - 35.0) / 40.0) * ramp((r - 85.0) / 30.0)
+    if not np.any(w > 0.0):
+        return rgb
+    veil = np.minimum(g, b)
+    sub_gb = 0.90 * veil * w
+    sub_r = np.minimum(0.90 * veil, 0.25 * r) * w
+    out = rgb.copy()
+    out[:, 0] = np.clip(r - sub_r, 0.0, 255.0)
+    out[:, 1] = np.clip(g - sub_gb, 0.0, 255.0)
+    out[:, 2] = np.clip(b - sub_gb, 0.0, 255.0)
+    return out
+
+
 def png(array):
     buf = io.BytesIO()
     Image.fromarray(array).save(buf, 'PNG', compress_level=2)
@@ -193,6 +218,8 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     # along an imperfect key-view boundary would scratch the bumper.
     glass = ramp((dist+1)/6)
     q = rgb[optic]
+    is_tail = mask[my[optic], mx[optic], 2] > 127
+    q = deglare_tail_lens(q, is_tail, glass)
     # Restore the dark projector and bright lens while preserving hue.
     q += glass[:, None] * .68 * (q-132)
     rgb[optic] = q

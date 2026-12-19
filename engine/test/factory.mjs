@@ -1268,7 +1268,6 @@ for name, w, h, rect in (('front', 491, 397, (108, 91, 447, 310)), ('left', 853,
   assert.equal(goodLocal.res.provenance.timings.blenderCleanS, 6.4)
   assert.equal(goodLocal.res.provenance.symmetrize, true)
   assert.equal(goodLocal.res.provenance.minOuterFaces, 600000)
-  assert.equal(goodLocal.res.provenance.keyViewsDeglared, false)
   assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('repair_geom.py'))).length, 2, 'symmetrize path runs repair_geom before canonical_import and again after blender --symmetrize')
   assert.equal(goodLocal.commands.filter((c) => c.args.some((a) => String(a).endsWith('canonical_import.py'))).length, 2, 'symmetrize path runs canonical_import for frame+strip and again for 4-view projection')
   assert.equal(goodLocal.res.provenance.topology.textureSource, 'projected_4view_png')

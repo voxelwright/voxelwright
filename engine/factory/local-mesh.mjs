@@ -458,7 +458,6 @@ export async function runLocalMesh({
   model = 'pixal3d-geom',
   params = {},
   viewsDir,
-  keyViewsDir = null,
   outDir,
   outFile = 'raw.glb',
   config = {},
@@ -662,12 +661,6 @@ export async function runLocalMesh({
     ])
     const repairReport = existsSync(repairReportPath) ? readJsonOrThrow(repairReportPath, 'repair-report.json') : null
 
-    // Auto-detect sibling cut/key directory (written alongside cut/views) for surgical tail-lamp de-glaring.
-    const siblingKeyDir = join(dirname(viewsDir), 'key')
-    const resolvedKeyViewsDir = keyViewsDir ?? (
-      VIEW_NAMES.every((v) => existsSync(join(siblingKeyDir, `${v}.png`))) ? siblingKeyDir : null
-    )
-    const keyViewArgs = resolvedKeyViewsDir ? ['--key-views', resolvedKeyViewsDir] : []
     const minFaceArgs = p.minOuterFaces > 0 ? ['--min-faces', String(p.minOuterFaces)] : []
 
     // 4. Canonical +X/+Y/+Z frame, inner-shell strip & (when not symmetrizing) 4-view PNG projection
@@ -677,7 +670,7 @@ export async function runLocalMesh({
     const canonicalRes = await runStage('canonical_import', resolved.assemblePython, [
       '-I', '-B', resolved.canonicalImportScript,
       repairedGlb, canonicalGlb,
-      ...(doSymmetrize ? [] : ['--views', viewsDir, ...keyViewArgs, ...minFaceArgs]),
+      ...(doSymmetrize ? [] : ['--views', viewsDir, ...minFaceArgs]),
       '--nose=-z',
       '--strip-inner-shell', p.stripInnerShell,
       '--report', canonicalReportPath,
@@ -718,7 +711,6 @@ export async function runLocalMesh({
         '-I', '-B', resolved.canonicalImportScript,
         symRepairedGlb, partPath,
         '--views', viewsDir,
-        ...keyViewArgs,
         ...minFaceArgs,
         '--nose=+x',
         '--up=+y',
@@ -766,7 +758,6 @@ export async function runLocalMesh({
       blenderClean: p.blenderClean,
       symmetrize: p.symmetrize,
       minOuterFaces: p.minOuterFaces,
-      keyViewsDeglared: Boolean(resolvedKeyViewsDir),
       blenderThreads: p.blenderThreads,
       sha256: glbInfo.sha256,
       rawMeshSha256: geomReport.files?.['a-raw.glb'] ?? null,

@@ -24,11 +24,13 @@ def pane(points, normals, mm, direction=None):
     # end-plate can sit >500 mm off the window plane and inflate the L2 SVD thickness ratio.
     # Trim gross out-of-plane outliers along the group direction before computing the plane.
     q_svd = q[::16]
+    in_plane_all = None
     if direction is not None and len(q_svd) >= 32:
-        proj_mm = np.abs(q_svd @ np.asarray(direction, dtype=np.float64)) * mm
-        in_plane = proj_mm < 250.0
-        if int(in_plane.sum()) * 2 >= len(q_svd):
-            q_svd = q_svd[in_plane]
+        dir_vec = np.asarray(direction, dtype=np.float64)
+        proj_all = np.abs(q @ dir_vec) * mm < 250.0
+        if int(proj_all.sum()) * 2 >= len(q):
+            in_plane_all = proj_all
+            q_svd = q[in_plane_all][::16]
     _, extent, axes = np.linalg.svd(q_svd, full_matrices=False)
     if extent[1] * mm < 20 * np.sqrt(len(q_svd)) or extent[2] >= .4 * extent[1]:
         return None
@@ -38,7 +40,8 @@ def pane(points, normals, mm, direction=None):
     A = np.column_stack([x*x, y*y, x*y, x, y, np.ones(len(x))])
     # Exclude misregistered borders and dividers. Use fixed samples, so a rebuild
     # of an unchanged mesh has the same fit regardless of the worker count.
-    sample = use = np.arange(0, len(q), 8)
+    base_idx = np.flatnonzero(in_plane_all) if in_plane_all is not None else np.arange(len(q))
+    sample = use = base_idx[::8]
     for _ in range(4):
         co, _, rank, _ = np.linalg.lstsq(A[use], z[use], rcond=None)
         if rank < 6:

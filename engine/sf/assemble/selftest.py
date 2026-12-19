@@ -984,10 +984,10 @@ def glassfit_outlier_trim(bad):
     t2 = np.cross(d, t1); t2 /= np.linalg.norm(t2)
     pts_win = np.outer(u, t1) + np.outer(v, t2) + np.outer(0.02 * (u * u + v * v), d)
     nrm_win = np.tile(d, (len(pts_win), 1)).astype(np.float32)
-    # Add 20 stray pixels (1%) ~1100 mm off-plane (e.g. opposite mirror inner face)
-    off = np.outer(rng.uniform(-0.02, 0.02, 20), t1) + np.outer(rng.uniform(-0.02, 0.02, 20), t2) + np.outer(np.full(20, -1100.0 / mm), d)
+    # Add 5% far-offset strays (~1100 mm off-plane, e.g. opposite mirror / spoiler fin)
+    off = np.outer(rng.uniform(0.35, 0.50, 100), t1) + np.outer(rng.uniform(-0.02, 0.02, 100), t2) + np.outer(np.full(100, -1100.0 / mm), d)
     pts = np.vstack([pts_win, off]).astype(np.float32)
-    nrms = np.vstack([nrm_win, np.tile(d, (20, 1)).astype(np.float32)])
+    nrms = np.vstack([nrm_win, np.tile(d, (100, 1)).astype(np.float32)])
     # Without direction-based outlier trimming, the L2 SVD rejects the valid pane
     old_res = glassfit.pane(pts, nrms, mm, direction=None)
     new_res = glassfit.pane(pts, nrms, mm, direction=d)
@@ -1001,7 +1001,37 @@ def glassfit_outlier_trim(bad):
         if glassfit.pane(cube, nrm_win, mm, direction=d) is not None:
             bad.append('glassfit outlier regression: 3D cube cloud was falsely accepted as a pane')
         else:
-            print(f'  ok   glassfit outlier trim: 1% off-plane outliers fail untrimmed SVD, pass trimmed ({len(new_res[0])}/{len(pts)} pts), 3D cloud rejected')
+            print(f'  ok   glassfit outlier trim: 5% far off-plane outliers fail untrimmed SVD, pass trimmed ({len(new_res[0])}/{len(pts)} pts), 3D cloud rejected')
+
+
+def skin_tail_deglare(bad):
+    """Regression (#1970): studio-glare subtraction inside skin.deglare_tail_lens() runs strictly
+    inside the registered 3D tail-lamp mask, keeping red body paint adjacent to the lens and white
+    reverse centres untouched while keeping bright lens glints monotonically brighter than the lens."""
+    import skin
+    rgb = np.array([
+        [195.0,  50.0,  55.0],  # 0: glare-washed red tail lens (inside mask)
+        [230.0, 150.0, 155.0],  # 1: bright specular glint inside red tail lens
+        [210.0, 205.0, 205.0],  # 2: white reverse lens inside tail mask
+        [185.0,  45.0,  48.0],  # 3: red body paint 1 px outside tail mask (is_tail=False)
+        [185.0,  45.0,  48.0],  # 4: red body paint at zero socket ramp (glass=0)
+        [158.0,   9.0,  19.0],  # 5: already de-lit hosted tail lens
+    ], dtype=np.float32)
+    is_tail = np.array([True, True, True, False, True, True])
+    glass = np.array([1.0, 1.0, 1.0, 1.0, 0.0, 1.0], dtype=np.float32)
+    out = skin.deglare_tail_lens(rgb, is_tail, glass)
+    if not (140.0 <= out[0, 0] <= 160.0 and out[0, 1] <= 10.0 and out[0, 2] <= 15.0):
+        bad.append(f'skin.deglare_tail_lens: red lens not de-glared cleanly: {out[0].tolist()}')
+    elif not (out[1, 0] > out[0, 0] and out[1, 1] <= 20.0):
+        bad.append(f'skin.deglare_tail_lens: bright lens glint inverted darker than lens ({out[1].tolist()} vs {out[0].tolist()})')
+    elif not np.allclose(out[2], rgb[2], atol=0.5):
+        bad.append(f'skin.deglare_tail_lens: white reverse lens altered: {out[2].tolist()}')
+    elif not np.allclose(out[3], rgb[3], atol=1e-4) or not np.allclose(out[4], rgb[4], atol=1e-4):
+        bad.append(f'skin.deglare_tail_lens: adjacent red body paint altered: {out[3].tolist()} / {out[4].tolist()}')
+    elif out[5, 0] < 145.0:
+        bad.append(f'skin.deglare_tail_lens: already de-lit lens over-darkened: {out[5].tolist()}')
+    else:
+        print(f'  ok   skin.deglare_tail_lens: lens {out[0].round(1).tolist()}, glint {out[1].round(1).tolist()} (monotonic), reverse & adjacent red paint untouched')
 
 
 def canonical_import_adapter(bad):
@@ -1049,6 +1079,7 @@ def main():
     uncut_cabin(bad)
     badge_stage(bad)
     glassfit_outlier_trim(bad)
+    skin_tail_deglare(bad)
     canonical_import_adapter(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
     print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
