@@ -519,6 +519,11 @@ impl Live {
         matches!(self.archetype, Archetype::Vehicle(_))
     }
 
+    /// Which of its own ways is across it, if it drives: `FRONTS` is along x or along z.
+    pub(in crate::bodies) fn across(&self) -> Option<usize> {
+        self.rides().then_some(if self.front < 2 { 2 } else { 0 })
+    }
+
     /// A rolling vehicle that goes through what is thin and gives (`breach.rs`).
     pub(in crate::bodies) fn breaks_through(&self) -> bool {
         !self.ghost && !self.figure && matches!(&self.archetype, Archetype::Vehicle(v) if v.breaks)
@@ -889,11 +894,16 @@ impl Bodies {
         let Some(b) = self.living(id) else { return false };
         let rot = b.rot;
         let live = b.live.as_mut().unwrap();
+        let along = live.front < 2;
         if !live.set(numbers) {
             return false;
         }
         let front = turn(rot, FRONTS[live.front as usize]);
         live.heading = front[2].atan2(front[0]);
+        if live.rides() && (live.hull.is_none() || along != (live.front < 2)) {
+            // It is known only now that it drives, and which way is across it.
+            super::carve::repoint(b);
+        }
         off_the_wheels(b);
         b.rouse();
         let hull = b.live.as_ref().unwrap().rides().then(|| Box::new(super::hull::Hull::of(b)));
@@ -1915,7 +1925,7 @@ impl Bodies {
             let (ra, n) = (self.touches[k].ra, self.touches[k].n);
             let at = add(self.list[a].pos, ra);
             // A low car meets a wall no higher than others meet a kerb: what stands on past it is a wall.
-            if !high && !self.met(at, n).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
+            if !high && !self.met_first(at, n, self.touches[k].depth).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
                 continue;
             }
             // Between two walls, or in a row of cars, it rubs on all of them in the one step.
@@ -1926,7 +1936,7 @@ impl Bodies {
                 // (The place may lie as deep in either as the two overlap: its outside is looked at first.)
                 let over = scale(n, self.touches[k].depth.max(0.0));
                 let kind = if other == NONE {
-                    self.met(at, n).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
+                    self.met_first(at, n, self.touches[k].depth).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
                 } else if other == a {
                     self.list[a].stuff_met(sub(at, over), scale(n, -1.0))
                 } else {
@@ -2141,12 +2151,12 @@ impl Bodies {
         }
         self.limit_strikes(&mut found, |(hit, _)| hit);
         for (mut s, k) in found {
-            let (a, b, ra, n) = {
+            let (a, b, ra, n, deep) = {
                 let t = &self.touches[k];
-                (t.a, t.b, t.ra, t.n)
+                (t.a, t.b, t.ra, t.n, t.depth)
             };
             let theirs = if b == NONE {
-                self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
+                self.met_first(s.at, n, deep).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
                 self.list[b].stuff_met(s.at, n)
             };
@@ -2162,12 +2172,15 @@ impl Bodies {
         from
     }
 
+    /// The world's cell that a touch is with, looked for from the face the body came through: a fast car's point is in
+    /// the second layer of a wall before it is known to have met the first, and boards before bricks were told as bricks
+    /// (#2017). `at` is the point and `deep` how far it is in. (Under zero it had still to go, and has gone by now.)
+    pub(in crate::bodies) fn met_first(&mut self, at: V, n: V, deep: f32) -> Option<[i32; 3]> {
+        self.met(add(at, scale(n, deep.max(0.0))), n).or_else(|| self.met(at, n))
+    }
+
     pub(in crate::bodies) fn met(&mut self, p: V, n: V) -> Option<[i32; 3]> {
-        let o = self.origin;
-        [0.3, 0.0, 0.6, 1.0]
-            .into_iter()
-            .map(|deep| o.cell(sub(p, scale(n, deep))))
-            .find(|c| self.ground.stops(c[0], c[1], c[2]))
+        super::vehicle::met_cell(p, n, self.origin, &mut self.ground)
     }
 
     pub(in crate::bodies) fn broke(&mut self, id: u32, from: usize) {

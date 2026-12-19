@@ -84,7 +84,7 @@ fn every_face_that_is_touched_keeps_its_corners() {
         }
     }
     let mut out = Vec::new();
-    keep(&mut found, 0, NONE, [0.0, 0.0, 0.0, 1.0], &mut out);
+    keep(&mut found, 0, NONE, [0.0, 0.0, 0.0, 1.0], None, &mut out);
     assert!(found.is_empty() && out.len() <= 18, "{} are kept", out.len());
     let wall: Vec<f32> = out.iter().filter(|t| t.n[0] < -0.5).map(|t| t.ra[2]).collect();
     assert!(wall.contains(&-3.0) && wall.contains(&3.0), "the wall keeps a touch at each end of it: it keeps those at z {wall:?}");

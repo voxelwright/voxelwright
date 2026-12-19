@@ -490,8 +490,16 @@ test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing 
   let cruiserMinSpeedInZone = cruiserInitialSpeed
   let controlMinSpeed = cruiserInitialSpeed
   let controlMaxZDrift = 0
+  let stillOnWreck = null
 
   for (let step = 0; step < 960; step++) {
+    // Which way it falls hangs on the last bit of every touch: past the cruiser onto the road, where it settles, or onto
+    // it, where it lies still on something that may yet move and stays one body. Five seconds on the wreck is cleared,
+    // as the game clears them, and what lay on it must come down on the road and settle there.
+    if (step === 540 && !sbvSettled) {
+      stillOnWreck = readSbvs(core).find((s) => s.regionHandle === handle)?.posCells
+      core.living_vanish(cruiserId)
+    }
     const dt = step < 300 ? STEP : 1 / 60
     const wLen = core.bodies_advance(dt)
     const sbvs = readSbvs(core)
@@ -537,6 +545,10 @@ test('3. Real core.wasm falling pursuit-breaker SBV crushes/deflects a pursuing 
       if (dz > controlMaxZDrift) controlMaxZDrift = dz
     }
 
+    if (stillOnWreck && step === 539 + 60) {
+      const now = sbvs.find((s) => s.regionHandle === handle)?.posCells
+      assert.ok(!now || Math.hypot(...now.map((v, a) => v - stillOnWreck[a])) > 1, 'a deck must not hang where the wreck under it was')
+    }
     if (sbvSettled && step > 240) break
   }
 

@@ -12,9 +12,13 @@ import { limbRigFor } from '../../characters/character-ik.ts'
 globalThis.matchMedia ??= () => ({ matches: false })
 const wasm = new WebAssembly.Module(file('page/core.wasm'))
 
-export function street(fps, { wall = false, carry = false, asset = player, own = true, mesh = asset, wide = false, observe, override } = {}) {
+/** `slope`: how much the drawn road climbs a cell toward yaw 0, `relief`: how far its surface stands out of that plane, as
+ * paint, ruts and patches do, `kerb`: the x from which the ground stands a cell higher, and `skip`: how high over it the
+ * body rides, as it does running downhill (cells). The motor still runs on its level pad. */
+export function street(fps, { wall = false, carry = false, asset = player, own = true, mesh = asset, wide = false, slope = 0, relief = 0, kerb = Infinity, skip = 0, observe, override } = {}) {
   const rig = limbRigFor(asset), shoes = shoeVertices(mesh, rig)
-  const dt = 1 / fps
+  const dt = 1 / fps, road = (x, z) => 513 + slope * (4060 - z)
+  const surface = (x, z) => road(x, z) + (relief && relief * Math.sin(0.9 * x) * Math.sin(0.7 * z)) + (x >= kerb ? 1 : 0)
   const core = new WebAssembly.Instance(wasm, {}).exports
   const pad = []
   // A fuzz seed can keep running in one direction for the full 30 seconds.
@@ -63,7 +67,8 @@ export function street(fps, { wall = false, carry = false, asset = player, own =
     const t = frame++ / fps
     const p = from[0](null, t)[0]
     assert.ok(Math.abs(p.at[1] - 513) < 0.01, 'stay on the pad')
-    p.footGround = () => 513
+    if (slope || skip || p.at[0] >= kerb) p.at = [p.at[0], road(p.at[0], p.at[2]) + (p.at[0] >= kerb ? 1 : 0) + skip, p.at[2]]
+    p.footGround = relief || kerb < Infinity ? surface : road
     if (carry) p.weaponAnim = { tool: 'sixSeven', ads: false, fireAge: Infinity }
     const origin = frame % 2 ? [700, 513, 4060] : [640, 513, 4096]
     const pose = stepCharacterAnim(inst, p, origin, t, override?.(t))
@@ -81,8 +86,16 @@ export function street(fps, { wall = false, carry = false, asset = player, own =
       reply = null
     }
     observe?.({ inst, pose, origin, p, t, speed, shoes })
-    const contacts = shoes.map(v => lowest(mesh, inst.currJoints, v))
-    const soles = contacts.map(c => c.y * inst.model[5] + inst.model[13])
+    // Heights are over the road as it lies: shear the slope out of the joints before looking for the lowest vertex. What
+    // stands out of that plane is looked up under each vertex.
+    const m = inst.model, joints = slope ? inst.currJoints.slice() : inst.currJoints
+    if (slope) for (let j = 0; j < joints.length; j += 4) joints[j+1] += slope * (m[2]*joints[j] + m[10]*joints[j+2]) / m[5]
+    const uneven = p.footGround === surface && ((x, z) => {
+      const wx = origin[0] + m[0]*x + m[8]*z + m[12], wz = origin[2] + m[2]*x + m[10]*z + m[14]
+      return (surface(wx, wz) - road(wx, wz)) / m[5]
+    })
+    const contacts = shoes.map(v => lowest(mesh, joints, v, uneven || undefined))
+    const soles = contacts.map(c => c.y * m[5] + m[13] - slope * (4060 - origin[2] - m[14]))
     if (observe) return { contacts, soles, speed, clip: pose.activeClipIndex, rate: inst.activeRate, facing: inst.facing }
     return { speed, clip: pose.activeClipIndex, time: inst.activeTime, rate: inst.activeRate, facing: inst.facing, soles,
       wrist: toe(asset.bones.leftHand, origin), toes: [toe(rig.toeL, origin), toe(rig.toeR, origin)] }
