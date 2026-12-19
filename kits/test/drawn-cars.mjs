@@ -96,7 +96,8 @@ ok('those driving and parked near whoever was thrown are told, the nearest 32 at
 const wasm = await WebAssembly.compile(page('core.wasm'))
 async function thrownAt(model, tells) {
   const { exports: core } = await WebAssembly.instantiate(wasm)
-  const write = (values, Type) => new Type(core.memory.buffer, core.edits_room(values.length), values.length).set(values)
+  // The room is asked for first: the core's memory may grow for it, and the buffer taken before it is gone.
+  const write = (values, Type) => { const at = core.edits_room(values.length); new Type(core.memory.buffer, at, values.length).set(values) }
   write([5, 1, 0, 1000, 2398, 2400, 100, 700, 6], Int32Array)
   core.world_edit(-1)
   const live = new RagdollLiveController(), callbacks = createWasmRagdollCallbacks(core)

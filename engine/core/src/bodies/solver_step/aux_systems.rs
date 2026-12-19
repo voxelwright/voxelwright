@@ -111,16 +111,19 @@ impl Bodies {
             let (lo, hi) = r.bounds();
             out.extend(drawn_cars.iter().copied().filter(|&k| drawn.car(k).near(lo, hi, RAGDOLL_CAR_REACH)));
         };
+        // The cars near one at rest, and where each is from its pelvis (`ActiveRagdoll::under`). Drawn cars have no number
+        // in here and are told in any order: each is known by where it is.
+        let beside = |list: &[Body], drawn: &drawn::DrawnCars, r: &ActiveRagdoll, near: &mut Vec<usize>, passing: &mut Vec<usize>| -> Vec<(u32, V)> {
+            near_cars(list, r, near);
+            near_drawn(drawn, r, passing);
+            let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
+            near.iter().map(|&i| (list[i].id, sub(list[i].pos, pelvis)))
+                .chain(passing.iter().map(|&k| (u32::MAX, sub(drawn.car(k).here, pelvis)))).collect()
+        };
         let near = &mut sc.ragdoll_near;
-        near.clear();
         let passing = &mut sc.ragdoll_near_drawn;
         for r in self.ragdolls.iter_mut().filter(|r| r.asleep) {
-            near_cars(&self.list, r, near);
-            near_drawn(&self.drawn, r, passing);
-            let pelvis = r.ragdoll.bones[crate::ragdoll::BoneId::Pelvis.index()].pos;
-            // (Drawn cars have no number in here and are told in any order: each is known by where it is.)
-            let now: Vec<(u32, V)> = near.iter().map(|&i| (self.list[i].id, sub(self.list[i].pos, pelvis)))
-                .chain(passing.iter().map(|&k| (u32::MAX, sub(self.drawn.car(k).here, pelvis)))).collect();
+            let now = beside(&self.list, &self.drawn, r, near, passing);
             let fast = |v: V| dot(v, v) > RAGDOLL_CAR_STIRS * RAGDOLL_CAR_STIRS;
             let moving = near.iter().any(|&i| { let b = &self.list[i]; fast(b.vel) || dot(b.spin, b.spin) > 0.0025 })
                 || passing.iter().any(|&k| fast(self.drawn.car(k).vel));
@@ -214,6 +217,8 @@ impl Bodies {
             for (i, r) in self.ragdolls.iter_mut().enumerate() {
                 if !sc.ragdoll_unready[sc.ragdoll_tops[i]] && !r.asleep {
                     r.asleep = true;
+                    // Noted now and not in the next step: a car gone by then would never be missed.
+                    r.under = Some(beside(&self.list, &self.drawn, r, near, passing));
                     for b in r.ragdoll.bones.iter_mut().chain(r.detached.iter_mut().flat_map(|l| l.bones.iter_mut())) {
                         (b.vel, b.ang_vel) = ([0.0; 3], [0.0; 3]);
                     }
