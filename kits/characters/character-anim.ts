@@ -73,6 +73,8 @@ export type {
 const TURN_RATE = 14
 /** Peak angular speed (rad/s) when turning freely, including an abrupt reversal. */
 const MAX_FREE_TURN = 14
+/** And for this long after getting up off the ground, half as fast: their feet have yet to come round under them. */
+const RISE_TURN = 7, RISE_TURN_SECONDS = 0.45
 /** Faster when a weapon is out and the body follows the aim. */
 const TURN_RATE_ARMED = 28
 /** Backwards locomotion (armed, moving against the way the body faces): enter beyond 105 degrees, leave inside 75. */
@@ -263,6 +265,8 @@ export interface CharacterAnimInstance {
   trailingZ: number
   /** Signed look into a turn (radians), eased independently of the root. */
   lookAhead: number
+  /** Seconds since they got up off the ground where they lay (`gettingUp.on`). */
+  sinceRise: number
   /** Smoothed pedestrian/character head glance toward nearby threats or vehicles (radians, from `p.glance`). */
   glanceYaw: number
   /** Supporting toe in world cells during a free turn. -1 between contacts. */
@@ -413,6 +417,7 @@ export function createAnimInstance(asset: CharacterAsset, variety: CrowdVariety 
     trailingX: 0,
     trailingZ: 0,
     lookAhead: 0,
+    sinceRise: Infinity,
     glanceYaw: 0,
     turnToe: -1,
     turnX: 0,
@@ -1848,15 +1853,16 @@ function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTak
   if (rig.hips < 0 || !rig.armL || !rig.armR) return
   climbOf(inst, lie)
   feetOnClimb(inst)
-  legsOverFloor(inst, 1 - smoothstep01((since - RAGDOLL_OUT_SECONDS) / 0.15))
+  // (The ragdoll lies up to 10 cm in the road, and a pack on its back 30: out of it by degrees, not at once.)
+  const out = smoothstep01(since / 0.2)
+  legsOverFloor(inst, smoothstep01(since / 0.05) * (1 - smoothstep01((since - RAGDOLL_OUT_SECONDS) / 0.15)))
   const brought = smoothstep01(since / RAGDOLL_OUT_SECONDS), [gx, gz] = climbs
   sampleSkinFloor(inst, false, gx, gz)
   low[0] = Math.min(low[0], low[3], low[4])
   if (!Number.isFinite(low[0])) return
   const settle = 1 - smoothstep01((phase - take.lifts) / 0.14)
-  // (A pack on the back holds whoever lies on it 30 cm up. The ragdoll let it into the road: out of it by degrees.)
   const most = since < Infinity ? 1 + 3 * brought : 1
-  const dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle
+  const dy = Math.max(-1.4, Math.min(most, 0.04 - low[0])) * settle * out
   translateNodeModel(asset, w, localT, rig.hips, 0, dy, 0)
   // The hands take the weight first and lift last. Solve against the
   // previous shoulder positions before moving the whole hierarchy.
@@ -2057,6 +2063,7 @@ function isAimingFacing(p: Person): boolean {
 // Keep the model and the held pose on the same clock. Bound the first
 // frame of a reversal, then ease the last few degrees into the new heading.
 function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, dt: number, snap: boolean): void {
+  inst.sinceRise = p.gettingUp?.on ? 0 : inst.sinceRise + dt
   if (!inst.hasFacing || snap || p.ragdollPose || p.inCar || p.carEntry || p.struck?.catchAt || p.vaulting || isAimingFacing(p)) {
     inst.facing = target
     inst.hasFacing = true
@@ -2068,7 +2075,7 @@ function advanceFacing(inst: CharacterAnimInstance, p: Person, target: number, d
   const error = wrapAngle(target - inst.facing)
   const rate = free ? TURN_RATE : TURN_RATE_ARMED
   const delta = error * (1 - Math.exp(-dt * rate))
-  const limit = free ? MAX_FREE_TURN * dt : Math.PI
+  const limit = free ? (inst.sinceRise < RISE_TURN_SECONDS ? RISE_TURN : MAX_FREE_TURN) * dt : Math.PI
   inst.facing = wrapAngle(inst.facing + Math.max(-limit, Math.min(limit, delta)))
   const look = free ? Math.max(-0.32, Math.min(0.32, error * 0.7)) : 0
   inst.lookAhead += (look - inst.lookAhead) * (1 - Math.exp(-dt * 22))

@@ -10,6 +10,9 @@ import type { CombatSound } from './sound/combat.ts'
 /** Linear impulse threshold (`kg * cells/s`) above which `ragdoll.rs::apply_hit` forces `FullRagdoll`. */
 export const RAGDOLL_KNOCKDOWN_IMPULSE = 450
 
+/** The most a ragdoll goes on in one answer (`step_ragdolls` in the core), however far its world does: below 24 frames a second it falls behind. */
+const RAGDOLL_MOST_SECONDS = 5 / 120
+
 /** Direct-fire weapon categories handled by per-bone shot resolution (#859). */
 export type ShotWeapon = 'rifle' | 'laser' | 'cannon'
 
@@ -707,14 +710,20 @@ export class RagdollLiveController {
     return true
   }
 
-  ingestPoses(poses: readonly RagdollPoseRecord[]): void {
+  /** The seconds the core has stepped, as its answers told them. */
+  private stepped = 0
+
+  /** `seconds`: how far the core went on in the answer that brought these. */
+  ingestPoses(poses: readonly RagdollPoseRecord[], seconds = 0): void {
     const now = this.nowMs()
+    this.stepped += Math.min(seconds, RAGDOLL_MOST_SECONDS)
     for (const record of poses) {
       const actor = this.byRagdoll.get(record.id)
       if (!actor) continue
       // The upright spawn can precede the hit. A recovered intact non-KO person can resume their route.
       if (record.mode === RAGDOLL_MODE.Locomotion && !record.missingLimbs && !actor.ko && (!actor.pose || actor.pendingHits)) continue
       const pose = poseToLimbTransforms(record)
+      if (this.stepped > 0) pose.toldAt = this.stepped
       if ((record.missingLimbs & LETHAL_SEVER_MASK) !== 0) {
         actor.ko = true
         actor.state = 'ko'

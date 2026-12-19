@@ -28,7 +28,9 @@ export const RISES: Readonly<Record<LyingOn, RiseTake>> = {
 }
 
 /** How far in they are on their feet, and one who asks to move may (of the whole rise). */
-export const RISE_WALKS = 0.88
+export const RISE_WALKS = 0.94
+/** How far off someone with no room to stand up where they lie looks for it (cells). */
+const CRAWLS = [8, 14, 20, 28]
 /** The steepest ground a body is laid along (radians). */
 const LIE_MOST = 0.45
 
@@ -41,11 +43,11 @@ export interface RisePlace {
   readonly frame: readonly [number, number, number, number]
 }
 
-/** Where the body stands for the rise that begins from this pose. `clear`: whether someone has room to stand there. */
+/** Where the body stands for the rise that begins from this pose. `clear`: whether someone has room to stand there, or (`lying`) to crawl. */
 export function placeRise(
   pose: Pick<RagdollRenderPose, 'pelvisPos' | 'yaw' | 'limbs'>,
   ground: (x: number, y: number, z: number) => number,
-  clear: (at: Vec) => boolean = () => true,
+  clear: (at: Vec, lying?: boolean) => boolean = () => true,
 ): RisePlace {
   const [px, py, pz] = pose.pelvisPos, chest = pose.limbs[BONE.Chest], head = pose.limbs[BONE.Head]
   // A limb's frame is its right, up and back axes: lying with the back uppermost is lying prone.
@@ -55,10 +57,17 @@ export function placeRise(
   const c = Math.cos(yaw), s = Math.sin(yaw)
   const tx = -(c * take.hips[0] - s * take.hips[1]), tz = -(s * take.hips[0] + c * take.hips[1])
   let at: [number, number, number] = [px, ground(px, py + 4, pz), pz]
-  // Nearer to where the hips lie if something stands where the feet would come down.
-  for (const part of [1, 0.6, 0.3]) {
-    const x = px + tx * part, z = pz + tz * part, to: [number, number, number] = [x, ground(x, py + 4, z), z]
-    if (Math.abs(to[1] - at[1]) < 6 && clear(to)) { at = to; break }
+  // Nearer to where the hips lie if something stands where the feet would come down. Under something too low to stand up
+  // in, the nearest place out from under it that can be crawled to.
+  const spots: [number, number][] = [1, 0.6, 0.3, 0].map((part) => [tx * part, tz * part])
+  for (const far of CRAWLS) for (let k = 0; k < 8; k++) spots.push([Math.cos(k * Math.PI / 4) * far, Math.sin(k * Math.PI / 4) * far])
+  for (const [dx, dz] of spots) {
+    const x = px + dx, z = pz + dz, to: [number, number, number] = [x, ground(x, py + 4, z), z]
+    if (Math.abs(to[1] - at[1]) >= 6 || !clear(to)) continue
+    const steps = Math.ceil(Math.hypot(dx, dz) / 2), from = at
+    if (!Array.from({ length: steps }, (_, i) => (i + 1) / steps).every((u) => clear([px + dx * u, from[1] + (to[1] - from[1]) * u, pz + dz * u], true))) continue
+    at = to
+    break
   }
   // The ground from under the head to under the feet, and across.
   const ux = long > 2 ? hx / long : 1, uz = long > 2 ? hz / long : 0

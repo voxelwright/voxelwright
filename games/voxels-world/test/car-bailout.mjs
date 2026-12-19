@@ -14,7 +14,7 @@ const { createCarBailout, PLAYER_RAGDOLL, BAIL_LEAST_SPEED } = await import('../
 const { createCarEntryRuntime } = await import('../places/sf/main/car-entry-runtime.ts')
 const { PlayerHealth } = await import('../../../kits/combat/player-health.ts')
 const { RAGDOLL_MODE, poseToLimbTransforms } = await import('../../../engine/page/ragdoll-bridge.ts')
-const { RISES, RISE_WALKS } = await import('../../../kits/characters/character-rise.ts')
+const { placeRise, RISES, RISE_WALKS } = await import('../../../kits/characters/character-rise.ts')
 let checks = 0
 const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
 const flush = () => new Promise((r) => setTimeout(r, 0))
@@ -181,20 +181,83 @@ const jumper = (answers, { speed = 278 } = {}) => {
 }
 {
   const { is, thing, target, bail, lie, ready } = jumper([7])
-  assert.equal(bail.gone, false)
+  let felt = 0
+  const crash = () => { const was = felt; bail.crashed(() => felt++); return felt - was }
+  assert.equal(crash(), 1)
   bail.start(thing, target)
-  assert.equal(bail.gone, false, 'still in the seat')
+  assert.equal(crash(), 1, 'still in the seat')
   await ready()
-  assert.equal(bail.gone, true, 'the core has them out of the car before the page does: its crash is not theirs')
+  assert.equal(crash(), 0, 'the core has them out of the car before the page does: its crash is not theirs')
   bail.pose(false); bail.out()
   for (let i = 0; i < 60; i++) { tick(); lie([300, 34, 200]); bail.pose(false) }
   bail.pose(true); tick(); bail.pose(true)
-  assert.equal(bail.gone, false, 'and getting up they can be hurt again')
+  assert.equal(crash(), 1, 'and getting up they can be hurt again')
   for (let i = 0; i < 120; i++) bail.frame(1 / 60)
   assert.equal(thing.doorFL, 0, 'the wind has shut the door of the car they left')
   bail.stop()
   assert.deepEqual([bail.tumbling, is.removed], [false, [7]])
   ok('the car they left is nothing to them until they are getting up')
+}
+{
+  // The car is struck between the asking and the answer: the answer says whose crash it was. Taken for granted as the empty
+  // car's, it spared a driver who was never thrown out.
+  const asking = async (answers) => {
+    const j = jumper(answers), hits = []
+    j.bail.start(j.thing, j.target)
+    for (let i = 0; i < 60 && !j.is.asks.length; i++) { tick(); j.bail.step() }
+    j.bail.crashed(() => hits.push('first')); j.bail.crashed(() => hits.push('second'))
+    assert.deepEqual(hits, [], 'nobody knows yet')
+    await flush()
+    return hits
+  }
+  assert.deepEqual(await asking([7]), [], 'thrown out before it')
+  assert.deepEqual(await asking([0, 0]), ['first', 'second'], 'still in the seat')
+  ok('a crash while the core is asked is theirs only if it keeps them in the seat')
+}
+{
+  // An answer that comes after the driver has given the jump up and begun to brake. It put a body on the road for somebody who still drove.
+  const j = jumper([])
+  let answer
+  j.bail.stop()
+  const { createCarBailout: make } = await import('../places/sf/main/car-bailout.ts')
+  const removed = [], adopted = []
+  const bail = make({
+    ragdolls: () => ({ adopt: (...a) => adopted.push(a), forget() {}, poseFor: () => null }), limbs: () => ({ ragdollRemove: (id) => removed.push(id) }), middleOf: () => j.is.at, ground: () => 33,
+    throwOut: () => new Promise((r) => { answer = r }), hurt() {},
+  })
+  bail.start(j.thing, j.target)
+  let said = 'wait'
+  for (let i = 0; i < 180 && said === 'wait'; i++) { tick(); said = bail.step() }
+  assert.equal(said, 'no', 'they do not wait for ever')
+  answer(7); await flush()
+  assert.deepEqual([adopted, removed, bail.step()], [[], [7], 'no'])
+  ok('an answer that comes too late throws nobody out and leaves nobody on the road')
+}
+{
+  // Ten answers a second are too few for the ragdoll, which falls behind the page's clock, and the weapon wheel lets go of a
+  // slowed world in the middle of it. Told by the page's clock, an even slide was then a blow.
+  const j = jumper([7])
+  j.bail.start(j.thing, j.target); await j.ready(); j.bail.pose(false); j.bail.out()
+  let x = 100, at = 0
+  for (let i = 0; i < 60; i++) {
+    const rate = i < 30 ? 0.15 : 1, went = Math.min(rate / 15, 5 / 120)
+    tick(rate / 15); at += went; x += 400 * went
+    j.lie([x, 34, 200]); j.is.pose.toldAt = at
+    j.bail.pose(false)
+  }
+  assert.deepEqual(j.is.hurt, [], `an even slide is no blow (${j.is.hurt.map((h) => h.speed.toFixed(0))})`)
+  ok('a blow is read on the ragdoll’s own clock')
+}
+{
+  // Under something they cannot stand up in, they come out from under it. They stood up through it.
+  const lies = poseToLimbTransforms({ id: 7, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: [100, 2, 200], missingLimbs: 0, bones: Array(13).fill([-0.5, -0.5, -0.5, 0.5]) })
+  const under = ([x, , z]) => Math.abs(x - 100) < 12 && Math.abs(z - 200) < 12
+  const roof = (at, lying) => lying || !under(at)
+  const out = placeRise(lies, () => 0, roof)
+  assert.ok(!under(out.at) && Math.hypot(out.at[0] - 100, out.at[2] - 200) < 20, `they get up beside it (${out.at})`)
+  const shut = placeRise(lies, () => 0, (at, lying) => (lying ? at[0] < 108 : !under(at)))
+  assert.ok(shut.at[0] < 108, 'and not through a wall of it')
+  ok('under a low roof they come out to get up')
 }
 {
   // The whole way through the page's runtime: the key, the jump, and then the game ending it from outside. Death, a ride to
@@ -215,7 +278,7 @@ const jumper = (answers, { speed = 278 } = {}) => {
     let said = 'coast'
     for (let i = 0; i < 120 && said === 'coast'; i++) { tick(); said = runtime.exitWaits(thing, false); await flush(); if (is.adopted.length && !is.pose) lie([...is.at]) }
     assert.equal(said, false, 'the seat lets them go')
-    assert.equal(runtime.thrown, true); assert.equal(runtime.exitLiving(thing), true)
+    runtime.crashed(() => assert.fail('they are out of it')); assert.equal(runtime.exitLiving(thing), true)
     for (let i = 0; i < 30; i++) { tick(); lie([100 + i, 34, 200]); assert.equal(runtime.frame(1 / 60), true) }
     assert.ok(me.tumble && runtime.active && alive.riding === null && modes.on === 1, 'out of the car and tumbling')
     return { is, me, runtime, modes }
@@ -223,7 +286,9 @@ const jumper = (answers, { speed = 278 } = {}) => {
   const after = ({ is, me, runtime, modes }, what) => {
     me.stood.length = 0; me.feet = { at: [5000, 33, 5000] }
     for (let i = 0; i < 30; i++) { tick(); runtime.frame(1 / 60) }
-    assert.deepEqual([me.stood.length, me.tumble, runtime.active, runtime.thrown, modes.on], [0, null, false, false, 0], `${what}: they stay where the game put them`)
+    let felt = 0
+    runtime.crashed(() => felt++)
+    assert.deepEqual([me.stood.length, me.tumble, runtime.active, felt, modes.on], [0, null, false, 1, 0], `${what}: they stay where the game put them`)
     assert.deepEqual(is.removed, [7], `${what}: and no ragdoll is left on the road`)
   }
   const cancelled = await jumped(); assert.equal(cancelled.runtime.cancel(), true); after(cancelled, 'cancelled')

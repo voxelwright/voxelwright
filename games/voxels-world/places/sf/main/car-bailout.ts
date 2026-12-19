@@ -53,9 +53,8 @@ export interface CarBailoutDeps {
 export interface CarBailout {
   /** Whether the player is on the way out of `thing` this way, from the key to the moment they leave the seat. */
   leaving(thing: Thing): boolean
-  /** Whether the ragdoll has them as far as the core knows, from when the jump is asked until they get up: what hits the car
-   * or the body on foot meanwhile does not hit them. */
-  readonly gone: boolean
+  /** The car they were in was struck. `hit` hurts whoever sits in it: them, unless the core has thrown them out or is about to. */
+  crashed(hit: () => void): void
   /** Begins, if this car can be jumped out of. */
   start(thing: Thing, target: CarEntryTarget): boolean
   /** Moves on towards leaving: `wait` in the seat, `go` (the body is out there), or `no` room on either side. */
@@ -76,6 +75,8 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
   let last: RagdollRenderPose | null = null, rise: RisePlace | null = null, rose = 0
   /** Slow and on the ground when they were last told of: at rest the core says no more about them. */
   let slow = false
+  /** What the car was struck with while the core was asked to throw them out: theirs only if it does not. */
+  let crash: (() => void) | null = null
   let door: Thing | null = null, doorSide: 1 | -1 = -1, doorAngle = 0, shutting = false
   const trail: { t: number; at: Vec }[] = []
   let hardest = 0, lastBlow = 0
@@ -119,7 +120,11 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     const mine = run
     void deps.throwOut(bail).then((got) => {
       const limbs = deps.limbs(), dolls = deps.ragdolls()
-      if (mine !== run || !thing) { if (got) limbs?.ragdollRemove?.(got); return }
+      // (Too late, the driver has begun to brake instead.)
+      if (mine !== run || !thing || refused) { if (got) limbs?.ragdollRemove?.(got); return }
+      const hit = crash
+      crash = null
+      if (!got) hit?.()
       if (got && limbs && dolls) {
         id = got
         dolls.adopt(PLAYER_RAGDOLL, got, { ...limbs, onSettled: undefined })
@@ -128,8 +133,11 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
         side = 1; asked = false
         shut()
       } else refused = true
-    }, () => { if (mine === run) refused = true })
+    }, () => { if (mine === run) refuse() })
   }
+
+  /** They stay in the seat, and what it was hit by meanwhile was theirs. */
+  const refuse = () => { refused = true; const hit = crash; crash = null; hit?.() }
 
   /** The ragdoll is done with. Left in the world it lay there unseen for half a minute, for a car to hit. */
   const letGo = () => {
@@ -145,7 +153,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     // (Still in the seat, nothing runs the door after this.)
     if (out) shut()
     else if (thing) { swing(0); door = null; shutting = false }
-    thing = null; target = null; asked = refused = out = false; last = rise = null
+    thing = null; target = null; asked = refused = out = false; last = rise = null; crash = null
     trail.length = 0
   }
 
@@ -166,7 +174,10 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
 
   return {
     leaving: (t) => thing === t && !out,
-    get gone() { return !rise && (out || (asked && !refused)) },
+    crashed(hit) {
+      if (rise || !(out || asked) || refused) hit()
+      else if (!out && !id) { const before = crash; crash = () => { before?.(); hit() } }
+    },
     start(t, next) {
       const sample = next.sample(), anc = computeCarEntryAnchors(next.spec)
       if (!deps.throwOut || !deps.ragdolls() || !deps.limbs() || thing || !anc.hasDoor || !sample?.alive) return false
@@ -183,7 +194,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (door !== thing || doorSide !== side || shutting) { if (door !== thing || doorSide !== side) swing(0); door = thing; doorSide = side; shutting = false }
       swing(Math.max(doorAngle, DOOR_OPEN_MAX_RAD * Math.min(1, t / DOOR_SECONDS)))
       if (!asked && t >= GO_AT) ask()
-      if (refused || t > ANSWER_SECONDS) { refused = true; return 'no' }
+      if (refused || t > ANSWER_SECONDS) { refuse(); return 'no' }
       return id && deps.ragdolls()?.poseFor(PLAYER_RAGDOLL) ? 'go' : 'wait'
     },
     out() { out = true; left = now(); shut() },
@@ -200,7 +211,7 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
       if (!out) return last = pose
       const lies = pose?.mode === RAGDOLL_MODE.FullRagdoll
       if (pose && lies && pose !== last) {
-        felt(pose, t)
+        felt(pose, pose.toldAt ?? t)
         const was = trail[trail.length - 2], is = trail[trail.length - 1], [x, y, z] = pose.pelvisPos
         slow = Boolean(was) && Math.hypot(...is.at.map((v, k) => v - was.at[k])) < UP_SPEED * (is.t - was.t) && y - deps.ground(x, y + 4, z) < LIES_LOW
         last = pose

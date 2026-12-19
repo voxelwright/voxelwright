@@ -33,6 +33,8 @@ export const LANDING_RUN_BEAT = 0.22
 export const HEAVY_STRUCK_FORCE = 55
 /** Blend duration (seconds) when recovering out of a mid-clip heavy hit stagger back into idle/locomotion. */
 const STRUCK_EXIT_BLEND = 0.28
+/** Blend (seconds) out of a rise off the ground, let go with the knees still bent: any shorter and a runner springs upright. */
+const RISE_EXIT_BLEND = 0.35
 
 /** Reference ground speeds (world cells/s; 10 cells = 1 m) where walk/run/sprint clips play at 1.0x speed. */
 export const WALK_REF_PACE = 14.5
@@ -504,15 +506,15 @@ function evaluateLocomotionBlendTree(ctx: AnimGraphContext): GraphEvaluation {
 
   // Keep the combat layer running across starts and stops (#1405) so arms never fade back to locomotion mid-blend.
   // Only apply the short stop blend when already in locomotion; exiting a mid-clip heavy stagger uses a fuller recovery glide.
-  const leavingStruck = loco?.state === 'struck'
+  const recovery = loco?.state === 'struck' ? STRUCK_EXIT_BLEND : loco?.state === 'getUp' ? RISE_EXIT_BLEND : 0
   const stop = motion && !isMoving && loco?.state === 'locomotion'
-  const blend = leavingStruck ? STRUCK_EXIT_BLEND : stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS
+  const blend = recovery || (stop ? Math.min(CLIP_BLEND_SECONDS, 0.035 + pace * 0.0045) : CLIP_BLEND_SECONDS)
   if (action) {
     if (!isMoving && !p.crouching) {
       const blendDuration = action.drivenTime !== undefined ? COMBAT_BLEND_SECONDS : blend
       return { state: 'locomotion', base: action, upper: p.weaponAnim ? action : null, blendDuration, transitionMode: 'inertialize' }
     }
-    return { state: 'locomotion', base, upper: action, blendDuration: leavingStruck ? STRUCK_EXIT_BLEND : CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
+    return { state: 'locomotion', base, upper: action, blendDuration: recovery || CLIP_BLEND_SECONDS, transitionMode: 'inertialize' }
   }
   return { state: 'locomotion', base, upper: null, blendDuration: blend, transitionMode: 'inertialize' }
 }

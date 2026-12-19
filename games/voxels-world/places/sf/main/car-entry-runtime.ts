@@ -59,8 +59,8 @@ export interface CarEntryRuntimeDeps {
 export interface CarEntryRuntime {
   readonly controller: CarEntryController
   readonly active: boolean
-  /** Whether the core has thrown the player out of the car and they are not getting up yet (`car-bailout.ts`). */
-  readonly thrown: boolean
+  /** The player's car or body was struck: `hit` hurts them, unless they are out of the car and tumbling (`car-bailout.ts`). */
+  crashed(hit: () => void): void
   startForLiving(thing: Thing): boolean
   exitLiving(thing: Thing): boolean
   /** What a driver who asked to get out does first (`LivingOptions.exitWaits`). */
@@ -78,8 +78,8 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   const stands = standsBy(kind, clearWayFast)
   const ctrl = createCarEntryController({ solidAt: stands })
 
-  /** Room for someone's legs and chest at a place to stand. */
-  const clear = ([x, y, z]: readonly [number, number, number]): boolean => [4, 9, 14].every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
+  /** Room for someone's legs and chest at a place to stand, or only to crawl through. */
+  const clear = ([x, y, z]: readonly [number, number, number], lying = false): boolean => (lying ? [2] : [4, 9, 14]).every((up) => kind(Math.floor(x), Math.floor(y + up), Math.floor(z)) === 0)
   const bail = deps.bailout ? createCarBailout({ ...deps.bailout, ground: groundUnder, clear }) : null
   /** Where the tumbling body was seen last (cells). */
   let fallenAt: readonly number[] = [0, 0, 0]
@@ -558,7 +558,7 @@ export function createCarEntryRuntime(deps: CarEntryRuntimeDeps): CarEntryRuntim
   return {
     controller: ctrl,
     get active() { return ctrl.active || Boolean(bail?.tumbling) },
-    get thrown() { return Boolean(bail?.gone) },
+    crashed: (hit) => { if (bail) bail.crashed(hit); else hit() },
     startForLiving,
     exitLiving,
     exitWaits,

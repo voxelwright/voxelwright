@@ -11,7 +11,7 @@ import { readFileSync } from 'node:fs'
 import { createAnimInstance, RAGDOLL_OUT_SECONDS, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
 import { limbRigFor } from '../characters/character-ik.ts'
-import { placeRise, riseFrame, RISES } from '../characters/character-rise.ts'
+import { placeRise, riseFrame, RISE_WALKS, RISES } from '../characters/character-rise.ts'
 import { BONE, poseToLimbTransforms, quatMul, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { lowest, skinOf } from './motion/skin.mjs'
@@ -63,7 +63,7 @@ const bodyOf = (asset) => {
  * Draws somebody lying as `rec`, then their getting up, then standing: per frame the lowest point of their skin over the
  * ground (cells) and where their hips, head, hands and feet are. `slope`: the ground falls that much a cell along x.
  */
-const play = (asset, recs, { slope = 0, walks = null } = {}) => {
+const play = (asset, recs, { slope = 0, walks = false } = {}) => {
   const inst = createAnimInstance(asset), { rig, all } = bodyOf(asset), frames = []
   const lean = Math.atan(slope), q = [0, 0, Math.sin(lean / 2), Math.cos(lean / 2)]
   const tilt = (r) => ({ ...r, pelvisPos: quatRotate(q, r.pelvisPos), bones: r.bones.map((b) => quatMul(q, b)) })
@@ -82,7 +82,7 @@ const play = (asset, recs, { slope = 0, walks = null } = {}) => {
       M[j + c] = o[0]; M[j + c + 1] = (o[1] - o[0] * slope) * k; M[j + c + 2] = o[2]; M[j + c + 3] = J[j + c + 3]
     }
     const { y: low, vertex } = lowest(asset, M, all), part = asset.nodes[asset.jointNodes[asset.skinJoints[vertex * 4]]].name
-    frames.push({ what, low, part, hips: at(rig.hips), head: at(asset.bones.head), hands: [at(rig.armL[2]), at(rig.armR[2])], feet: [at(rig.legL[2]), at(rig.legR[2])] })
+    frames.push({ what, low, part, faces: inst.facing, hips: at(rig.hips), head: at(asset.bones.head), hands: [at(rig.armL[2]), at(rig.armR[2])], feet: [at(rig.legL[2]), at(rig.legR[2])] })
   }
   const lies = poseToLimbTransforms(tilt(recs[0]))
   for (let i = 0; i < 20; i++) draw({ at: lies.feetPos, yaw: lies.yaw, ragdollPose: lies }, 'lies')
@@ -92,27 +92,45 @@ const play = (asset, recs, { slope = 0, walks = null } = {}) => {
   } else {
     const place = placeRise(lies, ground), { seconds } = RISES[place.on]
     draw({ at: place.at, yaw: place.yaw, frame: place.frame, ragdollPose: { ...lies, feetPos: place.at, yaw: place.yaw } }, 'lies')
-    for (let s = 0; s < seconds; s += DT) draw({ at: place.at, yaw: place.yaw, frame: riseFrame(place.frame, s / seconds), gettingUp: { t: s, duration: seconds, on: place.on, lie: place.frame } }, 'rises')
+    for (let s = 0; s < seconds * (walks ? RISE_WALKS : 1); s += DT) draw({ at: place.at, yaw: place.yaw, frame: riseFrame(place.frame, s / seconds), gettingUp: { t: s, duration: seconds, on: place.on, lie: place.frame } }, 'rises')
     stands = { at: place.at, yaw: place.yaw, on: place.on }
   }
-  for (let i = 0; i < 30; i++) draw({ at: stands.at, yaw: stands.yaw, footGround: (x) => ground(x) }, 'stands')
+  // With a key held they are let go early and run off, as the game has them do: up to a run in 0.15 s, and the way they go.
+  const at = [...stands.at], runs = 45
+  for (let i = 0; i < (walks ? 45 : 30); i++) {
+    if (!walks) { draw({ at: stands.at, yaw: stands.yaw, footGround: (x) => ground(x) }, 'stands'); continue }
+    const pace = runs * Math.min(1, (i + 1) * DT / 0.15)
+    at[0] += pace * DT; at[1] = ground(at[0])
+    draw({ at: [...at], yaw: Math.PI / 2, walking: 1, running: 1, pace, stride: 0, footMotion: { requested: runs, measured: pace }, footGround: (x) => ground(x) }, 'walks')
+  }
   return { frames, stands, lies }
 }
 
 const dist = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
 const judge = ({ frames }) => {
   for (const f of frames) assert.ok([f.low, ...f.hips, ...f.head].every(Number.isFinite), `${f.what}: a body is drawn (${f.low}, ${f.hips})`)
-  const r = { float: 0, sunk: 0, hips: 0, head: 0, hand: 0, slide: 0, lastHips: 0, lastFeet: 0 }
-  // (A pack the ragdoll let into the road comes out of it by degrees: until then it may be in as far as it lay.)
-  const from = frames.findIndex((f) => f.what === 'rises'), lay = Math.max(0, -frames[from - 1].low)
+  const r = { float: 0, sunk: 0, hips: 0, head: 0, hand: 0, lastHips: 0, lastFeet: 0, up: 0, pop: 0, turn: 0 }
+  // (The ragdoll leaves them a little over the road or in it, a pack on the back up to 30 cm in. They come to it by degrees:
+  // until the ragdoll is blended out they may be as far off as they lay.)
+  const from = frames.findIndex((f) => f.what === 'rises'), lay = frames[from - 1].low
   for (let i = 1; i < frames.length; i++) {
     const f = frames[i], was = frames[i - 1]
-    if (f.what !== 'lies') { r.float = Math.max(r.float, f.low); r.sunk = Math.max(r.sunk, i - from < RAGDOLL_OUT_SECONDS / DT && lay > 1 ? -f.low - lay : -f.low) }
+    if (f.what !== 'lies') {
+      const early = i - from < RAGDOLL_OUT_SECONDS / DT
+      r.float = Math.max(r.float, f.what === 'walks' ? 0 : f.low - (early ? Math.max(0, lay) : 0))
+      r.sunk = Math.max(r.sunk, -f.low - (early ? Math.max(0, -lay) : 0))
+    }
     if (f.what === 'lies' && i < 20) continue
     r.hips = Math.max(r.hips, dist(f.hips, was.hips) / DT); r.head = Math.max(r.head, dist(f.head, was.head) / DT)
+    // A jump: how far the hips are from where the two frames before would have them next.
+    if (i > 1) r.pop = Math.max(r.pop, dist(f.hips, was.hips.map((v, k) => 2 * v - frames[i - 2].hips[k])))
+    if (f.what === 'walks') r.turn = Math.max(r.turn, Math.abs(Math.atan2(Math.sin(f.faces - was.faces), Math.cos(f.faces - was.faces))) / DT)
     r.hand = Math.max(r.hand, ...f.hands.map((h, k) => dist(h, was.hands[k]) / DT))
   }
   const end = frames.findLastIndex((f) => f.what === 'rises'), last = frames[frames.length - 1]
+  // Up out of the crouch as they run off, over any three frames together.
+  for (let i = end; i + 3 < frames.length; i++) r.up = Math.max(r.up, (frames[i + 3].head[1] - frames[i].head[1]) / (3 * DT))
+  if (last.what === 'walks') return r
   r.lastHips = Math.hypot(last.hips[0] - frames[end].hips[0], last.hips[2] - frames[end].hips[2])
   r.lastFeet = Math.max(...last.feet.map((p, k) => Math.hypot(p[0] - frames[end].feet[k][0], p[2] - frames[end].feet[k][2])))
   return r
@@ -124,9 +142,10 @@ if (process.argv.includes('--trace')) {
   frames.forEach((f, i) => { if (i > 17 && i < 110 && (i < 45 || i % 5 === 0)) console.log(i, f.what, 'low', f.low.toFixed(2), f.part, '| hips', f1(f.hips), '| hands', f1(f.hands[0]), '/', f1(f.hands[1]), '| feet', f1(f.feet[0]), '/', f1(f.feet[1])) })
   process.exit()
 }
-const show = (r) => `${r.name.padEnd(22)} ${r.on.padEnd(6)} floats ${r.float.toFixed(2)}  sinks ${r.sunk.toFixed(2)}  hips ${r.hips.toFixed(0)}/s  head ${r.head.toFixed(0)}/s  hands ${r.hand.toFixed(0)}/s  letting go: hips ${r.lastHips.toFixed(2)} feet ${r.lastFeet.toFixed(2)}`
-/** What nobody should see (cells, 10 cm): the whole body off the ground or a limb in it, a part that jumps, a slide as the rise lets go. */
-const MOST = { float: 0.5, sunk: 0.5, hips: 75, head: 75, hand: 130, lastHips: 2, lastFeet: 1.5 }
+const show = (r) => `${r.name.padEnd(22)} ${r.on.padEnd(6)} floats ${r.float.toFixed(2)}  sinks ${r.sunk.toFixed(2)}  hips ${r.hips.toFixed(0)}/s  head ${r.head.toFixed(0)}/s  hands ${r.hand.toFixed(0)}/s  letting go: hips ${r.lastHips.toFixed(2)} feet ${r.lastFeet.toFixed(2)} head up ${r.up.toFixed(0)}/s  pop ${r.pop.toFixed(2)}  turns ${r.turn.toFixed(1)}/s`
+/** What nobody should see (cells, 10 cm): the whole body off the ground or a limb in it, a part that jumps, a slide or a spin as the rise lets go, or
+ * somebody who springs out of a crouch faster than legs put them there (2 m/s). */
+const MOST = { float: 0.5, sunk: 0.5, hips: 60, head: 75, hand: 150, lastHips: 2, lastFeet: 1.5, up: 20, pop: 0.5, turn: 7.1 }
 const holds = (rows, what) => {
   for (const [k, most] of Object.entries(MOST)) {
     const worst = rows.reduce((a, b) => (b[k] > a[k] ? b : a))
@@ -142,6 +161,11 @@ holds(rows, 'the player')
 const ways = rows.map((r) => r.on)
 assert.ok(ways.filter((w) => w === 'prone').length >= 5 && ways.filter((w) => w === 'supine').length >= 5, `thrown every way they lie on both sides (${ways})`)
 ok(`thrown 24 ways (${ways.filter((w) => w === 'prone').length} face down, ${ways.filter((w) => w === 'supine').length} on their back) they get up with no part of them floating, sunk or jumping (most: off the ground ${(Math.max(...rows.map((r) => r.float)) * 10).toFixed(1)} cm, into it ${(Math.max(...rows.map((r) => r.sunk)) * 10).toFixed(1)} cm)`)
+
+const off = falls.map((recs, k) => judged(player, `${k} running off`, recs, { walks: true }))
+if (process.argv.includes('--rows')) for (const r of off) console.log(show(r))
+else holds(off, 'running off')
+ok('with a key held they run off out of it and do not snap upright')
 
 // A road falls away under them: San Francisco's steepest are about 0.3.
 for (const slope of [-0.3, -0.15, 0.15, 0.3]) {

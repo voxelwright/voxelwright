@@ -3707,6 +3707,38 @@ fn nobody_jumps_out_through_a_thin_wall() {
     }
 }
 
+/// A rail is as much in the way as a wall, whatever its height between the knee and the head, and a kerb is not (#1405).
+#[test]
+fn nobody_jumps_out_through_a_rail() {
+    for high in [1, 3, 4, 5, 6, 7, 8] {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 1.0, id, [0.0; 3]);
+        let off = beside(&bodies, id, 5.0);
+        let flank = the(&bodies, id).aabb().max[2];
+        let z = bodies.origin.told([0.0, 0.0, flank])[2].ceil() as i32;
+        let feet = bodies.origin.told(add(the(&bodies, id).pos, off))[1].floor() as i32;
+        let y = feet + high;
+        bodies.ground.push(Edit::Runs(vec![Run { x0: low[0] - 20, x1: low[0] + 80, y, z, kind: kind(STEEL, OWN) }]), false, None);
+        let went = bodies.ragdoll_bail(id, off, 1.2, [0.0, 14.0, 28.0]) != 0;
+        assert_eq!(went, high < 2, "a rail {high} cells over the road");
+    }
+}
+
+/// Whoever lay asleep on somebody who is taken away falls, and is not left in the air.
+#[test]
+fn what_lay_on_a_ragdoll_wakes_when_it_goes() {
+    let mut bodies = Bodies::new();
+    let low = level(&mut bodies).map(|v| v as f32);
+    let (under, over) = (bodies.ragdoll_spawn(low, 0.0), bodies.ragdoll_spawn([low[0] + 1.0, low[1] + 3.0, low[2]], 0.0));
+    for r in &mut bodies.ragdolls {
+        r.asleep = true;
+    }
+    assert!(bodies.ragdoll_remove(under));
+    assert!(!bodies.ragdolls.iter().find(|r| r.id == over).unwrap().asleep, "left hanging in the air");
+}
+
 /// Someone the page has no more use for is gone, with what was cut off them; nobody else is.
 #[test]
 fn a_ragdoll_can_be_taken_out_of_the_world() {

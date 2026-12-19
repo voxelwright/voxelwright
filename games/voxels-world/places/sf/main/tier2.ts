@@ -417,10 +417,11 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     onCollision: (speed, at, inVehicle) => {
       // Thrown out of a car, what hits them is felt by the ragdoll (car-bailout.ts), not by the body waiting under it nor,
       // in the answer that brings both, by the seat they have just left: the empty car's crash was theirs a second time.
-      if (carEntry?.thrown) return
-      if (playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] })) {
-        combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.65)
+      const hit = () => {
+        if (playerHealth.damage({ kind: 'collision', speed, inVehicle }, { x: at[0], z: at[2] })) combatSpells?.onPlayerDamage({ x: at[0], z: at[2] }, 0.65)
       }
+      if (carEntry) carEntry.crashed(hit)
+      else hit()
     },
     onRoadContact: (car, told, physicalOnly) => {
       if (told.ploughed.length) playFeat?.delivery?.ctrl?.northBeach?.contact(car.id, told.ploughed)
