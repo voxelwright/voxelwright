@@ -389,7 +389,9 @@ console.log('A crash is answered once, as hard as what it took of the car:')
   {
     // A fence of boards (kind 10), the width of the street. It is gone through, and told as one knock of what it took.
     const fence = { boxes: [...WIDE_PAD, [X, X + 1, PAD_Y, PAD_Y + 12, 3900, 4200, 10]] }, through = await crash('head on into a wall', 1, undefined, fence), a = answers(through.rows), met = a.pulses[0]?.[0] ?? -1
-    check(a.pulses.length === 1 && a.bangs.length === 1 && a.bangs[0][0] === met && hardest(a.pulses) < 0.6 * hardest(wall.now.pulses) && hardest(a.bangs) < hardest(wall.now.bangs), `a board fence is one jolt and one bang, softer than a wall (${hardest(a.pulses).toFixed(2)} against ${hardest(wall.now.pulses).toFixed(2)})`)
+// (Half a second on and later the car may catch up with a board that lies there: a knock of its own, and no jolt.)
+    const broke = a.bangs.filter(([i]) => i < met + 30)
+    check(a.pulses.length === 1 && broke.length === 1 && broke[0][0] === met && a.bangs.length <= 2 && hardest(a.pulses) < 0.6 * hardest(wall.now.pulses) && hardest(a.bangs) < hardest(wall.now.bangs), `a board fence is one jolt and one bang, softer than a wall (${hardest(a.pulses).toFixed(2)} against ${hardest(wall.now.pulses).toFixed(2)})`)
     check(through.rows.slice(met).every((f) => f.kmh > 70) && through.rows.every((f) => !(f.rumble?.scrape > 0.1)), `the car goes on at ${Math.min(...through.rows.slice(met).map((f) => f.kmh)).toFixed(0)} km/h and rubs on nothing`)
     // The tuner's switch reaches the core by the page, and a car that is left has its own way back.
     const stopped = await crash('head on into a wall', 1, undefined, { ...fence, during: ({ alive, i }) => { if (i === 0) alive.tune.breakThrough = 0 } })
