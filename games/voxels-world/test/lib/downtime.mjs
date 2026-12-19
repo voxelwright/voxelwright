@@ -7,7 +7,8 @@ const STANDS = 1.5, SLOW = 8
 
 /**
  * Seconds of `looks` (each { t in ms, v in m/s, light, by, free, backing }) by what the car waited for:
- * `red` at a light, or in the queue for one (a player may drive through it; this driver never does); `transit` behind a bus
+ * `red` at a light, or in the queue for one (a player may drive through it; this driver never does), but not behind a car
+ * that itself waits for another car or a person there: that is a lock, and it lasts through the green; `transit` behind a bus
  * at its stop; `traffic` behind any other car that stands; `own` everything the driver chose itself. `slow` is the time
  * on the move below 8 m/s, and `longest` the longest single stop, with where and why.
  */
@@ -20,7 +21,8 @@ export function downtime(looks) {
     out.total += s
     if (l.v >= STANDS) { if (l.v < SLOW) out.slow += s; ends(); continue }
     const c = l.by && l.free < 80 && Math.abs(l.by.v) < 15 ? l.by : null, stuck = c && (c.wall || c.parked || c.wait === 'struck')
-    const why = l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : l.light !== undefined ? 'red' : c ? 'traffic' : 'own'
+    const red = l.light !== undefined && (!c || !c.wait || c.wait === 'lights' || c.wait === 'queue')
+    const why = l.backing || stuck ? 'own' : c && standingTransit(c) && c.wait === 'bus stop' ? 'transit' : red ? 'red' : c ? 'traffic' : 'own'
     out[why] += s
     stop ??= { s: 0, at: l.at, by: {} }
     stop.s += s; stop.by[why] = (stop.by[why] ?? 0) + s

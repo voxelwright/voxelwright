@@ -108,6 +108,9 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   add(10, { v: 17 }); add(20, { light: 12 }); add(5, { light: 60, by: car, free: 10 }); add(8, { by: bus, free: 1, light: 300 }); add(5, { v: 4 })
   add(6, { by: car, free: 10 }); add(3, { by: car, free: 10, backing: true }); add(2, { by: { wall: true, s: 20, v: 0 }, free: 10 }); add(4, { meets: 40 }); add(1, { v: 17 })
   const d = downtime(looks), near = (a, b) => Math.abs(a - b) < 0.3
+  // Run 24: behind a car that other cars had locked in the crossing, through two reds and a green.
+  const locked = downtime(Array.from({ length: 600 }, (_, i) => ({ t: i * 100, v: 0, at: [0, 0], free: 2, by: { ...car, wait: 'car' }, ...(i % 300 < 200 ? { light: 70 } : {}) })))
+  check(near(locked.traffic, 60) && locked.red === 0 && locked.longest.why === 'traffic', `a car locked in the crossing is traffic, and not its red light (${JSON.stringify(locked)})`)
   check(near(d.red, 25) && near(d.transit, 8) && near(d.traffic, 6) && near(d.own, 9) && near(d.slow, 5) && near(d.total, 64), `lights, stops, traffic and the driver's own waits are told apart (${JSON.stringify(d)})`)
   check(near(d.longest.s, 33) && d.longest.why === 'red', `and the longest single stop is named (${d.longest.s.toFixed(0)} s, ${d.longest.why})`)
 }
