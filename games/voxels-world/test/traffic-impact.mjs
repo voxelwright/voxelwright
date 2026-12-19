@@ -117,7 +117,7 @@ async function replay(hz, scene, scrape, fifo = false, felt = 1, during) {
       if (fifo) pendingKicks.push([t.id, ...dv])
       else assert.ok(core.living_kick(t.id, ...dv))
     },
-    hit(t, at, n, speed) { hits.push([tick, t.id, n[0], n[2], speed]) },
+    hit(t, at, n, speed, push, by) { hits.push([tick, t.id, n[0], n[2], speed, by]) },
   }
   const vehicles = new VehicleTable()
   const tc = createTrafficShared({
@@ -241,6 +241,7 @@ for (const { free, bus, street, chain, wake, late, stall } of results) {
     assert.ok(run.minZ > -sport.wide / 2 && run.dz < free.dz, 'scrape deflects the car without throwing it clear of its own width')
     assert.ok(thrownOnce(run) && run.hits.length === 1, 'thrown back once')
     assert.ok(Math.abs(run.crashes[0][3] - 1.25 * run.closing) < 1e-6, 'a bus brushed at speed is as hard as it threw the car back, not as fast as they went (#2017)')
+    assert.deepEqual(run.hits[0][5], [vx, 0, vz], 'its driver feels what it was thrown back by (#2017)')
     assert.equal(run.crashes.length, 1, 'the bus cannot fling the rider into oncoming traffic')
     assert.ok(run.maxExtra < 0.001, 'all travel accounted for by the reported speed')
   }

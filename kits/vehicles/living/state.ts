@@ -17,6 +17,7 @@ import type { LookKit } from "../../../engine/page/look-kit.ts"
 import type { standsBy } from "../../../engine/page/eye.ts"
 import type { Tyres } from "../../../engine/page/living/tyres.ts"
 import type { Scrape } from "../../../engine/page/living/scrape.ts"
+import type { Answered } from "../../../engine/page/living/blows.ts"
 import type { DriveTune, Fine, FineKept, Living, Making, Motor, Scheme, Thing, createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
 import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
@@ -161,8 +162,10 @@ export interface LivingShared {
   air: Air
   /** What the tyres of the ridden car do, as the core tells it (#2017). */
   tyres: Tyres
-  /** The last crash answered: of which car, with what, in which frame and how hard (#2017). */
-  crashed: { id: number; other: number; frame: number; hit: number } | null
+  /** The crashes answered in the last few frames (#2017). */
+  crashes: Answered[]
+  /** What the eye outside is still to be thrown by of a change of speed `up` (cells a second): the wheels tell a landing and the hull tells it again, and it is one. */
+  raised(up: number): number
   /** Its body rubbing along something (#2017). */
   scrape: Scrape
   /** How long the core has said nothing of the driven car's wheels (the world's seconds). While it sleeps there is nothing to say, and it is -Infinity. */
