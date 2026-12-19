@@ -42,7 +42,7 @@ node engine/sf/assemble/run.mjs --list [--route twomesh]   # the route's nodes i
 To time a clean local build from an existing mesh, use a fresh output folder. Include fairing and readback in the wall time. Keep provider latency and the separate garage tests out of this number.
 
 ```sh
-node engine/factory/programs/fair.mjs "$raw" "$dir/fair.glb" "$mm" --continuous
+node engine/factory/programs/fair.mjs "$raw" "$dir/fair.glb" "$mm" --continuous   # hosted meshes (or --unified for local Pixal3D meshes)
 node engine/sf/assemble/run.mjs --route uncut --body "$dir/fair.glb" --views "$views" --key-views "$key" --ref-views "$ref" --length-mm "$mm" --wheel-id "$wheel" --badge "$brand" --out "$dir/out" --force --render packed
 node engine/factory/programs/review.mjs "$dir/out/game/capture.json" "$dir/out/gate.json" "$dir"
 ```

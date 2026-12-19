@@ -35,6 +35,14 @@ export const SOURCE_FAIR_DEFAULTS = Object.freeze({
   ball: Object.freeze({ cell: 0.5, radius: 3, sigmaDeg: 12, passes: 2, tangentShare: 0.35 }),
 })
 
+/** Non-terracing single-class fairing preset for local meshes (#1970): removes the Otsu class wall
+ * and replaces 60-round sigma 5° self-guided diffusion (which shock-filters curved panels into
+ * saw-tooth contours) with 10-round sigma 10° graph diffusion plus the same 2-pass ball filter. */
+export const SOURCE_FAIR_UNIFIED = Object.freeze({
+  graph: Object.freeze({ iterations: 10, sigmaDeg: 10 }),
+  ball: Object.freeze({ cell: 0.5, radius: 3, sigmaDeg: 12, passes: 2, tangentShare: 0.35 }),
+})
+
 // ── GLB container ──
 
 export function parseGlb(bytes) {
@@ -126,8 +134,10 @@ export function verifiedFair(json, bin, lengthMm) {
   const unsigned = structuredClone(json)
   unsigned.asset.extras.voxelwrightFair = params
   const expected = signature(unsigned, bin)
+  const expectedFair = mark.unified === true ? SOURCE_FAIR_UNIFIED : SOURCE_FAIR_DEFAULTS
   if (expected !== digest || mark.version !== FAIR_VERSION || mark.lengthMm !== lengthMm ||
-      JSON.stringify(mark.fair) !== JSON.stringify(SOURCE_FAIR_DEFAULTS)) throw new Error('stale or damaged combined fairing, rerun fair from the raw mesh')
+      (mark.unified !== undefined && mark.unified !== true) ||
+      JSON.stringify(mark.fair) !== JSON.stringify(expectedFair)) throw new Error('stale or damaged combined fairing, rerun fair from the raw mesh')
   return mark
 }
 
@@ -487,7 +497,8 @@ export const sourcePose = ({ long, pad = 2, fitTall = 0, fitWide = 0, flipFront 
   ({ long, pad, fitTall, fitWide, flipFront, symmetrize, bilateralIters, creaseCos: 0.72 })
 
 /** Fairs and erases one GLB's body (its largest primitive). Returns the new GLB bytes and a report. */
-export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = SOURCE_FAIR_DEFAULTS, lengthMm = null, textures = null, shape = false, continuous = false, preflight = false, log = () => {} }) {
+export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], fair = undefined, lengthMm = null, textures = null, shape = false, continuous = false, unified = false, preflight = false, log = () => {} }) {
+  const fairSpec = fair === undefined ? (unified ? SOURCE_FAIR_UNIFIED : SOURCE_FAIR_DEFAULTS) : fair
   const { json, bin } = parseGlb(glbBytes)
   const { readGlb } = await import('./glb-read.mjs')
   const { describeCoreFailure, wasmBakePose } = await import('../page/fine-core.ts')
@@ -495,7 +506,9 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   for (const node of json.nodes ?? []) if (node.matrix || node.translation || node.rotation || node.scale) throw new Error('source fairing expects identity node transforms')
   if (json.asset?.extras?.voxelwrightFair !== undefined) throw new Error('already faired, use the raw mesh')
   const combined = lengthMm !== null
-  if (combined && (!(lengthMm >= 1000 && lengthMm <= 20000) || pose.long !== Math.round(lengthMm / 25) || !fair || erase.length || thicken.length)) throw new Error('invalid combined fairing options')
+  if (unified && !combined) throw new Error('unified fairing requires combined mode')
+  if (unified && continuous) throw new Error('unified fairing cannot be combined with continuous mode')
+  if (combined && (!(lengthMm >= 1000 && lengthMm <= 20000) || pose.long !== Math.round(lengthMm / 25) || !fairSpec || erase.length || thicken.length)) throw new Error('invalid combined fairing options')
   if (shape && !combined) throw new Error('position fairing requires both classes')
   const { body, local, normalsLocal, uvs, indices, n, single } = bodyData(json, bin, shape || erase.length || thicken.length)
   const glb = single ? { verts: local, indices } : readGlb(glbBytes)
@@ -602,20 +615,23 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   }
   let moved = null
   let faired = normals
-  if (fair) {
+  if (fairSpec) {
     const t1 = performance.now()
-    const classes = active.slice()
+    const classes = unified ? new Uint8Array(n).fill(1) : active.slice()
     // Match both original cluster grids, including their origins and physical
-    // scales. Nothing in either filter crosses a class boundary.
-    const dark = combined && !shape ? darkFrame(local, lengthMm) : null
-    for (let i = 0; i < n; i++) if (!active[i]) {
-      if (!combined) classes[i] = 2 // inactive
-      if (dark) {
-        toLocal(normals, 3 * i, normals)
-        for (let j = 3 * i; j < 3 * i + 3; j++) posed[j] = dark[j]
+    // scales. Nothing in either filter crosses a class boundary. In unified mode
+    // every vertex shares one posed class so no Otsu boundary cuts across shadowed paint.
+    const dark = combined && !shape && !unified ? darkFrame(local, lengthMm) : null
+    if (!unified) {
+      for (let i = 0; i < n; i++) if (!active[i]) {
+        if (!combined) classes[i] = 2 // inactive
+        if (dark) {
+          toLocal(normals, 3 * i, normals)
+          for (let j = 3 * i; j < 3 * i + 3; j++) posed[j] = dark[j]
+        }
       }
     }
-    const result = await filterSource({ positions: posed, normals, indices, classes, fair, midZ: shape ? baked.size[2] / 2 : 0 })
+    const result = await filterSource({ positions: posed, normals, indices, classes, fair: fairSpec, midZ: shape ? baked.size[2] / 2 : 0 })
     log(result.log)
     faired = result.normals
     if (shape) {
@@ -624,7 +640,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
       posed.set(result.positions)
       report.afterPanels = scanPanels(posed, baked.size)
     }
-    report.fair = { ...fair, seconds: +((performance.now() - t1) / 1000).toFixed(1) }
+    report.fair = { ...fairSpec, unified, seconds: +((performance.now() - t1) / 1000).toFixed(1) }
     log(`fair: ${report.fair.seconds} s`)
   }
   if (erased || thickened) {
@@ -637,7 +653,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
   const outPos = Float32Array.from(local), outNrm = new Float32Array(n * 3)
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
   for (let i = 0; i < n; i++) {
-    if (combined && !shape && !active[i]) {
+    if (combined && !shape && !unified && !active[i]) {
       for (let k = 3 * i; k < 3 * i + 3; k++) outNrm[k] = faired[k]
       continue
     }
@@ -660,7 +676,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
     log(`topology: ${droppedSlivers} sliver faces dropped, ${badEdges} pinched edges tolerated`)
     Object.assign(report, { droppedSlivers, pinchedEdges: badEdges })
   }
-  const mark = combined ? { version: FAIR_VERSION, lengthMm, fair, shape, ...(continuous ? { continuous: true } : {}), vertices: n, darkVertices: n - paint, lumaSplit: split } : null
+  const mark = combined ? { version: FAIR_VERSION, lengthMm, fair: fairSpec, shape, ...(continuous ? { continuous: true } : {}), ...(unified ? { unified: true } : {}), vertices: n, darkVertices: unified ? 0 : n - paint, lumaSplit: split } : null
   return { bytes: writeGlb(json, bin, replace, mark), report }
 }
 
