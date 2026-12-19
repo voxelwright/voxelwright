@@ -50,7 +50,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { arg, CHROME, has, here, holders, launchChrome, quiet, turn } from './kit.mjs'
+import { arg, CHROME, has, here, launchChrome, quiet, turn, turnPeers } from './kit.mjs'
 import { buildPlayGateUrl, evenShares, judgeHuskLoad, judgePlay, provesNothing, sayHuskLoad, sayVerdict, voided } from './play-verdict.mjs'
 import { attribute, markScript, sayTrace, startTrace } from './play-trace.mjs'
 import { bootFailure, censusScript, sayCensus, summarizeCensus, worldStorage } from './play-census.mjs'
@@ -326,7 +326,7 @@ async function main() {
   // Every turn on the GPU, so that no other check draws beside this one (kit.mjs `quiet`); after `--wait` seconds without
   // them it runs anyway, and the run is void if anyone else held a turn while it did.
   const giveQuiet = await quiet({ within: Number(arg('wait', '600')) * 1000 })
-  const peers = () => holders().filter((h) => h.pid !== process.pid).map((h) => `pid ${h.pid} (${h.what})`)
+  const peers = () => turnPeers().map((h) => `pid ${h.pid} (${h.what})`)
   const peersAtStart = peers()
   // (As a player's browser: with `webdriver` set the page skips its GPU probe and takes a tier no player gets.)
   // `--chrome-arg=<switch>` (repeatable): a switch for Chrome itself, as test/metal-trace.mjs passes Dawn's

@@ -620,6 +620,22 @@ export function holders() {
     return { place: String(n), pid, what, since, ...(lease ? { renewed, leaseMs: lease.leaseMs, maxMs: lease.maxMs } : {}) }
   }).filter((h) => h.since || Number.isInteger(h.pid))
 }
+// A runner can lend one turn and hold others for unrelated jobs. Exempt only
+// the matching live slot, checking again at each end of a timing run.
+export function turnPeers() {
+  let ref = null
+  if (!own && !leaseLost && process.env.ENGINE_TURN && process.env.ENGINE_TURN_LEASE_REF) {
+    try { ref = JSON.parse(process.env.ENGINE_TURN_LEASE_REF) } catch { /* no verified lender */ }
+  }
+  return holders().filter((h) => {
+    if (h.pid === process.pid) return false
+    if (ref?.n !== Number(h.place) || ref.pid !== h.pid || !ref.token) return true
+    const place = placeOf(ref.n)
+    if (expiryOf(place)) return true
+    const lease = readLease(place)
+    return lease?.pid !== h.pid || lease.token !== ref.token || holderOf(place) !== h.pid
+  })
+}
 const told = () => holders().map((h) => `pid ${h.pid} (${h.what}) since ${h.since ? h.since.toTimeString().slice(0, 8) : '?'}`).join('; ') || 'nobody'
 /** Says, while a wait goes on, who it waits on: after two seconds, and every five minutes. Throws once `limit` is past, or returns false where the caller would rather have nothing (`soft`). */
 const waiter = (what, limit, soft) => {
