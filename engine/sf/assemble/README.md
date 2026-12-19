@@ -246,13 +246,32 @@ The pack. `husk-pack.mjs` packs `badge` (and `badge_*`) as its own part kind, li
 
 Not yet: in the matched renders' dark studio the chrome strokes read dark grey (roughness was raised from 0.18 to 0.25 after them and not rendered again); only the builder has looked at the frames. The badge is not dented with the body.
 
+## Recessed head lamps (#1970, #2096, standalone, no node runs it yet)
+
+`headlamp.py` (Blender 4.2, about 10 s at 4 threads) cuts each head lamp out of a finished `car.glb` along its lens outline (padded by `pad_mm = 2.0` mm to align cleanly with `#2004` distance-field part maps) and puts a real lamp behind it: a gasket, a stepped dark housing, an LED guide, a projector and a side reflector facing straight ahead, a clear cover flush with the body, and a flush lens-wide emissive LOD1+ proxy (`lamp_head_lod`).
+
+```sh
+blender -b -t 4 --python-exit-code 1 -P engine/sf/assemble/headlamp.py -- <out>/car.glb <out>/car.json <lit>/car.glb \
+  --report <lit>/headlamp.json --blend <lit>/headlamp.blend
+```
+
+- The outline is the mask map's G channel, sampled bilinearly when the outside carries `#2004` `edges: 'distance'` part maps (preserving the distance ramp in `materialTexture` around the opening). `--mask-from <glb>` takes it from another GLB of the same body in the same box. Both sides are read in one mirrored frame and averaged.
+- It adds the nodes `lamp_head` (opaque, both sides), `lamp_head_lod` (flush lens-wide emissive fallback folded into `lamp_head` by `husk-pack.mjs` from LOD1 on desktop and LOD2 on phone so distant headlights stay bright beyond 10 m) and `pane_lamp_left` / `pane_lamp_right` (covers). `cabin`, `badge` and every kept `outside` vertex and texture texel outside the mask and material maps stay as they were; the cut edge is in `outside`'s `extras.nearPins`, which holds it at levels 0 and 1.
+- Every lamp material has paint mask R 0, so a respray does not reach it. Only the guide, the projector lens, the pupil, the reflector bowl and the LOD proxy are lamp in the mask (G), and `header.lamps.head` in the pack comes from `lamp_head`, not from the body.
+- `DESIGN` is in millimetres and fractions of the outline; `--design <json>` overrides any of it. Nothing in it names a car.
+- The stage fails when more than 0.4% of sight lines through a cover, from six sides, get past the lamp into the body.
+- It also opens any part of the body that stands between a cover and its lamp, such as the inner wall of a double-walled shell, and fails if some is left.
+- An optic sits at most `setback` (90 mm) behind its cover. On a lens that sweeps back hard the projector moves inboard to stay within it, and the stage fails if there is no such place.
+
+In the pack a `pane_lamp_*` part is glass that belongs to the lamps (`LAMPS_FRONT` / `LAMPS_REAR`, no window pane or crack zone) and is dropped when opaque (`L2+`) or when the flush emissive proxy takes over (`L1+` on desktop). Each dedicated `lamp_*` module (`lamp_head`, `lamp_tail`, etc.) has its own capped triangle pool (`<= 1,800` triangles on desktop, `<= 800` on phone) separate from `outside`'s budget so adding recessed lamps never steals triangles from the body shell. Pack again afterwards and read `packed-review.mjs`'s `readReview`. Run this after the gates: `lampgate.py`, `lampshape.py`, `maskgate.py` and the badge's lamp height read only `outside`'s mask, where the head lamps no longer are.
+
 ## Not built
 
 - Sheets and generation calls: the nodes upstream of the two meshes.
 - A `seam` gate node in `nodes.json`: `seamgate.py` passes on Rove, Patrol, and Furia, but stays standalone until its 33M-ray Embree pass (~90 s) is replaced with a fast native rasterizer (tracked as a follow-up).
 - The old opening finder still runs its full fit to find and name openings (about 12 s); only the names and rough places are used.
 - The classifier does not yet take the measured glass as its boundary (the gate's poke row).
-- Quarter-glass doming, the rear wiper mount, gloss-black trim, and lamps as separate parts (the mask map lights lamps in place; it does not cut them out).
+- Quarter-glass doming, the rear wiper mount, gloss-black trim, and tail lamps and fog lamps as separate parts (the mask map lights them in place; only head lamps can be cut out, by `headlamp.py`, and no node runs it).
 - Where the generated mesh's lamp surface is rough or sits a few cm from the photo's lamp, the mask follows the mesh: a lamp can come out in pieces or a little low. The detector for that is a night frame of the car in the game, not the gate's area floor.
 - The wheel finder on real photographs with a dark contact shadow under the tyre: on one bench photo the shadow hides the front tyre's lower arc and the finder misplaces that wheel. Generated views and studio photos with a light floor work.
 

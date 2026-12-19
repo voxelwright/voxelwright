@@ -16,7 +16,9 @@
 // pieces (welded by position, since the atlas splits vertices at chart seams), and each piece of at least
 // MIN_PANE_CM2 is a pane. Every pane has the window zone page/crash-field.ts cracks and living.ts shatters
 // (`glassCrack[z]`, `shatteredGlass` bit z: 0 front, 1 rear, 2 left, 3 right), from its area-weighted normal.
-// Glass triangles take part GLASS_FIXED, before any panel.
+// Glass triangles take part GLASS_FIXED, before any panel. A lamp's clear cover (`pane_lamp_*`, #1970) and dedicated
+// recessed lamp modules (`lamp_head`, `lamp_tail`, etc., #2096) are not windows or breakaway panels: they take
+// LAMPS_FRONT / LAMPS_REAR and no pane.
 //
 // Levels. Level 0 is classified as above; every other level's triangle takes the label of the nearest level-0
 // triangle facing its way, so pane ids and panels mean the same thing at every level. Each part's index buffer is
@@ -29,7 +31,9 @@ import { PACK_VERTEX_FLOATS } from './oracle-diff.mjs'
 import { PANEL_NAMES, PANEL_ZONES } from './chassis.mjs'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { HERO_PART_ID } from '../page/hero-limits.mjs'
-import { MM_PER_FINE } from './husk-read.mjs'
+import { isLampPart, lampCover, MM_PER_FINE } from './husk-read.mjs'
+
+const lampHeroPart = (name) => /(?:^|_)tail(?:_|$)|(?:^|_)rear(?:_|$)/.test(name) ? HERO_PART_ID.LAMPS_REAR : HERO_PART_ID.LAMPS_FRONT
 
 const F = PACK_VERTEX_FLOATS
 /** Fine cells (2.5 cm) per body cell (10 cm). */
@@ -679,7 +683,9 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
   let glassIn = 0, glassAll = 0, paneArea = 0
   for (const p of base) {
     const t = p.index.length / 3
-    if (p.kind === 'paint' || p.kind === 'badge') {   // a badge (#1373) goes with the panel it sits on
+    if (isLampPart(p.name)) {
+      labels.set(p.name, { part: new Uint8Array(t).fill(lampHeroPart(p.name)), pane: new Int16Array(t).fill(-1), geo: triangleGeometry(p.vertex, p.index) })
+    } else if (p.kind === 'paint' || p.kind === 'badge') {   // a badge (#1373) goes with the panel it sits on
       const png = masks.get(p.name)
       const mask = png ? readPng(png) : null
       const L = classifyPaint(p.vertex, p.index, grid, mask)
@@ -717,6 +723,8 @@ export function bindParts(base, masks, { lengthMm, bodySize = null, entry = null
         }
       }
       labels.set(p.name, L)
+    } else if (lampCover(p.name)) {
+      labels.set(p.name, { part: new Uint8Array(t).fill(lampHeroPart(p.name)), pane: new Int16Array(t).fill(-1), geo: triangleGeometry(p.vertex, p.index) })
     } else if (p.kind === 'glass') {
       const geo = triangleGeometry(p.vertex, p.index), w = weighted(Array.from({ length: t }, (_, i) => i), geo)
       const id = panes.length, zone = paneNodeZone(p.name) ?? windowZone(w.normal)
@@ -763,7 +771,7 @@ export function bindLevelPart(labels, part, isLevel0, { includeAnim = false, cut
   const wantAnim = Boolean(includeAnim && L.anim)
   if (cut && L.planes) return cutDoor(part, isLevel0 ? L : transferLabels(L, part.vertex, part.index), L.planes, L.windows)
   if (isLevel0) return rangeIndices(part.index, L.part, L.pane, wantAnim ? L.anim : null)
-  if (part.kind === 'paint' || part.kind === 'badge') {
+  if ((part.kind === 'paint' && !isLampPart(part.name)) || part.kind === 'badge') {
     const { part: pl, pane, anim } = transferLabels(L, part.vertex, part.index)
     return rangeIndices(part.index, pl, pane, wantAnim ? anim : null)
   }

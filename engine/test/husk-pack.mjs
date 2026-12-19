@@ -9,6 +9,7 @@
 //                               (`VW_WORKBENCH_DIR`, else <tmpdir>/vw-workbench)
 
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,7 +19,7 @@ import { addFactoryCar, factoryAssets, checkEntry } from '../sf/factory-car.mjs'
 import { decodeCoarseRuns, encodeCoarseRuns } from '../sf/coarse-core.mjs'
 import { inspectHuskPackFile } from '../sf/husk-read.mjs'
 import { bindParts, bindLevelPart, transferLabels, triangleGeometry } from '../sf/husk-bindings.mjs'
-import { buildLevels, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, normalsFromPng, packHusk, packHuskPair, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
+import { buildLevels, HUSK_LAMP_MAX_TRIS, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, decodeHuskPack, downsampleNormals, huskArchFit, huskGpuBytes, isLampPart, lampCover, normalsFromPng, packHusk, packHuskPair, packNormals, pngDimensions, readGlbParts } from '../sf/husk-pack.mjs'
 import { carryNormals } from '../sf/normal-carry.mjs'
 import { settleTrim, turnedOver } from '../sf/trim-settle.mjs'
 import { readContainer, writeContainer } from '../sf/oracle-diff.mjs'
@@ -34,9 +35,9 @@ const ok = (name) => console.log(`  ok   ${name}`)
 const here = new URL('..', import.meta.url).pathname
 /** The levels' budgets (triangles) as the spec has them, written here and not read from the builder: a pack is judged against this. */
 const HUSK_LEVELS = [
-  { level: 0, body: 60000, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }, { level: 1, body: 15000, cabin: 2000, pane: 200, glass: 2000, badge: 2000 },
-  { level: 2, body: 4000, cabin: 0, pane: 40, glass: 400, badge: 0 }, { level: 3, body: 1200, cabin: 0, pane: 12, glass: 120, badge: 0 },
-  { level: 4, body: 300, cabin: 0, pane: 0, glass: 0, badge: 0 },
+  { level: 0, body: 60000, lamp: 1800, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }, { level: 1, body: 15000, lamp: 800, cabin: 2000, pane: 200, glass: 2000, badge: 2000 },
+  { level: 2, body: 4000, lamp: 400, cabin: 0, pane: 40, glass: 400, badge: 0 }, { level: 3, body: 1200, lamp: 200, cabin: 0, pane: 12, glass: 120, badge: 0 },
+  { level: 4, body: 300, lamp: 100, cabin: 0, pane: 0, glass: 0, badge: 0 },
 ]
 const BUDGET_SLACK = 1.05
 /** From this level the cabin is gone and no normal map is read. */
@@ -89,11 +90,14 @@ const levelFaults = (pack) => {
     const L = pack.levels[li], tag = `L${b.level}`
     if (L.level !== b.level) out.push(`${tag}: out of order`)
     const sum = (kind) => L.parts.filter((p) => p.kind === kind).reduce((a, p) => a + p.triangles, 0)
+    const bodyTris = L.parts.filter((p) => p.kind === 'paint' && !isLampPart(p.name)).reduce((a, p) => a + p.triangles, 0)
+    const lamps = L.parts.filter((p) => p.kind === 'paint' && isLampPart(p.name))
     const panes = L.parts.filter((p) => p.kind === 'glass')
     const total = pack.levels[0].parts.filter((p) => p.kind === 'glass').length
     const perPane = total ? Math.min(b.pane, Math.floor(b.glass / total)) : 0
     if (!L.parts.some((p) => p.kind === 'paint')) out.push(`${tag}: no body`)
-    if (sum('paint') > b.body * BUDGET_SLACK) out.push(`${tag}: body ${sum('paint')} > ${b.body}`)
+    if (bodyTris > b.body * BUDGET_SLACK) out.push(`${tag}: body ${bodyTris} > ${b.body}`)
+    for (const p of lamps) if (p.triangles > b.lamp) out.push(`${tag}: ${p.name} ${p.triangles} > ${b.lamp}`)
     if (sum('cabin') > b.cabin * BUDGET_SLACK) out.push(`${tag}: cabin ${sum('cabin')} > ${b.cabin}`)
     if (sum('glass') > b.glass * BUDGET_SLACK) out.push(`${tag}: glass ${sum('glass')} > ${b.glass}`)
     if (sum('badge') > b.badge * BUDGET_SLACK) out.push(`${tag}: badge ${sum('badge')} > ${b.badge}`)
@@ -416,7 +420,7 @@ const ZONES = [
   [0.06, 0.24, 0.44, 0.74, 0.10, 0.90], [0.29, 0.69, 0.14, 0.66, 0.00, 0.18], [0.29, 0.69, 0.14, 0.66, 0.82, 1.00],
 ]
 const PANEL_PARTS = [1, 2, 3, 4, 5, 6]
-const BODY = 0, COCKPIT = 10, GLASS = 11
+const BODY = 0, COCKPIT = 10, GLASS = 11, LAMPS_FRONT = 12, LAMPS_REAR = 13
 const IN_BOX = 0.85, BOX_REACH = 2
 /** What a person would see go wrong when a mesh car loses a panel or a pane: every fault, in words. */
 const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
@@ -486,8 +490,8 @@ const bindingFaults = (pack, { panes: wantPanes = 0, glass = null } = {}) => {
         if (keys.has(key)) out.push(`${tag}: ${key} split in two ranges`)
         keys.add(key)
         if (p.kind === 'cabin' && part !== COCKPIT) out.push(`${tag}: cabin triangles as part ${part}`)
-        if (p.kind === 'glass' && part !== GLASS) out.push(`${tag}: pane triangles as part ${part}`)
-        if (p.kind === 'paint' && ![BODY, GLASS, ...PANEL_PARTS].includes(part)) out.push(`${tag}: paint triangles as part ${part}`)
+        if (p.kind === 'glass' && (lampCover(p.name) ? ![LAMPS_FRONT, LAMPS_REAR].includes(part) : part !== GLASS)) out.push(`${tag}: pane triangles as part ${part}`)
+        if (p.kind === 'paint' && (isLampPart(p.name) ? ![LAMPS_FRONT, LAMPS_REAR].includes(part) : ![BODY, GLASS, ...PANEL_PARTS].includes(part))) out.push(`${tag}: paint triangles as part ${part}`)
         if ((part === GLASS) !== (pane >= 0)) out.push(`${tag}: part ${part} with pane ${pane}`)
         if (pane >= 0 && !paneIds.has(pane)) out.push(`${tag}: pane ${pane} not in the header`)
         if (count <= 0 || count % 3 || (part !== GLASS && PANEL_PARTS.indexOf(part) < 0)) continue
@@ -631,6 +635,14 @@ const faceSet = (index) => {
   const cut = decodeHuskPack(packHusk(readGlbParts(glb(cutNodes)), manifest))
   assert.deepEqual(bindingFaults(cut, { panes: 3 }), [])
   assert.deepEqual(cut.header.bindings.panes.map((p) => [p.part, p.source, p.zoneName]), [['pane_windscreen', 'node', 'front'], ['pane_rear', 'node', 'rear'], ['pane_left_rear_door', 'node', 'left']])
+  // A lamp's clear cover is glass with no window (#1970): its name says left, yet the left window's crack must not reach it.
+  const covered = decodeHuskPack(packHusk(readGlbParts(glb([...cutNodes, at('pane_lamp_left', (u, v) => [1.9 + 0.05 * v, 0.6 + 0.1 * v, -0.8 + 0.2 * u])])), manifest))
+  assert.deepEqual(bindingFaults(covered, { panes: 3 }), [])
+  assert.deepEqual(covered.header.bindings.panes, cut.header.bindings.panes, 'a lamp cover adds no pane')
+  const covers = covered.levels.map((l) => l.parts.find((p) => p.name === 'pane_lamp_left'))
+  assert.deepEqual(covers.map(Boolean), [true, true, false, false, false], 'a lamp cover goes where panes turn opaque')
+  for (const p of covers.slice(0, 2)) assert.deepEqual([p.kind, p.ranges], ['glass', [[LAMPS_FRONT, -1, 0, p.index.length]]])
+  ok('a lamp cover draws as clear glass near, belongs to no window, and is gone from level 2')
   ok(`cut panes: ${cut.header.bindings.panes.map((p) => `${p.part} -> ${p.zoneName}`).join(', ')}`)
 }
 
@@ -1033,9 +1045,222 @@ const faceSet = (index) => {
   for (const i of index) if (vertex[i * 9 + 7] === 0.5) rim.add(Math.round(vertex[i * 9 + 6] * n) % n)
   assert.equal(rim.size, n, 'keep all projected rim points through phone reduction')
   assert.ok(index.length < lamp.indices.length, 'other vertices still simplify')
+  assert.ok(index.length / 3 <= HUSK_LAMP_MAX_TRIS.phone, `phone lamp stays <= ${HUSK_LAMP_MAX_TRIS.phone} tris (${index.length / 3})`)
+  // A pinned point on a UV seam is several vertices. The copy in a scrap of a chart may go as long as the point stays (#1970).
+  const torn = [], faces = [], pins = [...lamp.extras.nearPins]
+  for (let r = 0; r < rows; r++) for (let c = 0; c < n; c++) { const a = r * (n + 1) + c, b = a + n + 1; faces.push(a, b, a + 1, a + 1, b, b + 1) }
+  for (let i = 0; i < lamp.positions.length / 3; i++) torn.push(...[0, 1, 2].map((k) => lamp.positions[i * 3 + k] * 40), 1, 0, 0, lamp.uvs[i * 2], lamp.uvs[i * 2 + 1], 0)
+  for (const pin of lamp.extras.nearPins) {
+    const face = faces.indexOf(pin) - faces.indexOf(pin) % 3
+    for (let j = 0; j < 3; j++) {
+      const from = faces[face + j]
+      faces[face + j] = torn.length / 9
+      if (from === pin) pins.push(torn.length / 9)
+      torn.push(...torn.slice(from * 9, from * 9 + 6), j === 1 ? 0.4 : 0.1, j === 2 ? 0.4 : 0.1, 0)
+    }
+  }
+  const part = { name: lamp.name, kind: 'paint', vertex: Float32Array.from(torn), index: Uint32Array.from(faces), frame: null, nearPins: pins }
+  const [near] = buildLevels([part], [{ level: 1, body: 500 }])[0].parts
+  const points = (p, of) => new Set(Array.from(of, (i) => p.vertex.slice(i * 9, i * 9 + 3).join()))
+  const left = points(near, near.index)
+  assert.ok(near.nearPins.length < pins.length, 'this reduction does drop seam copies')
+  assert.ok([...points(part, pins)].every((p) => left.has(p)), 'and every pinned point is still there')
   parts.at(-1).extras.nearPins = [lamp.positions.length / 3]
   assert.throws(() => packHusk(parts, manifest), /nearPins/)
   ok('the pinned projector rim stays round in the phone pack')
+}
+
+// ── Recessed 3D headlamps (#2012, #2096): dedicated lamp pool, LOD1+ emissive proxy, #2007 distance maps & #2049 exhaustTips ──
+{
+  const { nodes, manifest } = bigCar({ panes: false })
+  // 2-swatch lamp atlas: left half dark housing (mask G=0), right half bright emissive proxy/guide (mask G=244).
+  const lampCol = patternPng(16, 8, (u) => (u < 0.5 ? [20, 22, 26, 255] : [182, 190, 200, 255]))
+  const lampMask = patternPng(16, 8, (u) => (u < 0.5 ? [0, 0, 0, 0] : [0, 244, 0, 0]))
+  const lampMat = patternPng(16, 8, (u) => (u < 0.5 ? [0, 150, 40, 0] : [0, 30, 0, 255]))
+  // Dense recessed lamp_head (6,000 tris across both sides, mostly dark housing with a small emissive strip).
+  const housingL = grid('lamp_head', 40, 37, (u, v) => [2.05 - 0.05 * Math.sin(u * Math.PI), 0.58 + 0.12 * v, -0.78 + 0.28 * u])
+  const housingR = grid('lamp_head', 40, 38, (u, v) => [2.05 - 0.05 * Math.sin(u * Math.PI), 0.58 + 0.12 * v, 0.50 + 0.28 * u])
+  const setU = (g, fn) => { const uvs = g.uvs.slice(); for (let i = 0; i < uvs.length; i += 2) uvs[i] = fn(uvs[i], uvs[i + 1]); return uvs }
+  const hBase = housingL.positions.length / 3
+  const lampHead = {
+    name: 'lamp_head',
+    positions: Float32Array.from([...housingL.positions, ...housingR.positions]),
+    normals: Float32Array.from([...housingL.normals, ...housingR.normals]),
+    uvs: Float32Array.from([...setU(housingL, (u, v) => (v > 0.78 ? 0.75 : 0.25)), ...setU(housingR, (u, v) => (v > 0.78 ? 0.75 : 0.25))]),
+    indices: Uint32Array.from([...housingL.indices, ...Array.from(housingR.indices, (i) => i + hBase)]),
+    basePng: lampCol, maskPng: lampMask, materialPng: lampMat,
+  }
+  assert.equal(lampHead.indices.length / 3, 6000, 'dense source recessed headlamp (6k tris)')
+  const coverL = grid('pane_lamp_left', 8, 6, (u, v) => [2.12, 0.58 + 0.12 * v, -0.78 + 0.28 * u], { uvs: null, tint: [0.1, 0.11, 0.12, 0.04] })
+  const coverR = grid('pane_lamp_right', 8, 6, (u, v) => [2.12, 0.58 + 0.12 * v, 0.50 + 0.28 * u], { uvs: null, tint: [0.1, 0.11, 0.12, 0.04] })
+  const pBase = coverL.positions.length / 3
+  const lampHeadLod = {
+    name: 'lamp_head_lod',
+    positions: Float32Array.from([...coverL.positions, ...coverR.positions]),
+    normals: Float32Array.from([...coverL.normals, ...coverR.normals]),
+    uvs: Float32Array.from(Array.from({ length: (pBase * 2) * 2 }, (_, i) => (i % 2 === 0 ? 0.75 : 0.5))),
+    indices: Uint32Array.from([...coverL.indices, ...Array.from(coverR.indices, (i) => i + pBase)]),
+    basePng: lampCol, maskPng: lampMask, materialPng: lampMat,
+    extras: { lodFallbackFor: 'lamp_head', minLevel: 1 },
+  }
+  const { desktop: dBytes, phone: pBytes } = packHuskPair(readGlbParts(glb([...nodes, lampHead, lampHeadLod, coverL, coverR])), manifest)
+  const desk = decodeHuskPack(dBytes), phone = decodeHuskPack(pBytes)
+  // Blocker 2: dedicated lamp pool — adding 6k-tri lamp_head never steals triangles from `outside` on phone or desktop.
+  const phoneOutside = phone.levels[0].parts.find((p) => p.name === 'outside')
+  const deskOutside = desk.levels[0].parts.find((p) => p.name === 'outside')
+  assert.ok(phoneOutside.triangles >= 40000, `phone outside must stay >= 40k tris with lamp_head present (got ${phoneOutside.triangles})`)
+  assert.ok(deskOutside.triangles >= 57000, `desktop outside stays near 60k tris with lamp_head present (got ${deskOutside.triangles})`)
+  // Blocker 2: hard per-lamp caps (<= 1,800 desktop, <= 800 phone) and clean bindings.
+  const deskLamp0 = desk.levels[0].parts.find((p) => p.name === 'lamp_head')
+  const phoneLamp1 = phone.levels[0].parts.find((p) => p.name === 'lamp_head')
+  assert.ok(deskLamp0.triangles > 0 && deskLamp0.triangles <= HUSK_LAMP_MAX_TRIS.desktop, `desktop lamp_head <= 1,800 tris (got ${deskLamp0.triangles})`)
+  assert.ok(phoneLamp1.triangles > 0 && phoneLamp1.triangles <= HUSK_LAMP_MAX_TRIS.phone, `phone lamp_head <= 800 tris (got ${phoneLamp1.triangles})`)
+  assert.equal(desk.parts.some((p) => p.name === 'lamp_head_lod'), false, 'lamp_head_lod folds into lamp_head with no extra part')
+  assert.deepEqual(deskLamp0.ranges, [[LAMPS_FRONT, -1, 0, deskLamp0.index.length]], 'lamp_head binds to LAMPS_FRONT, no window pane')
+  assert.deepEqual(phoneLamp1.ranges, [[LAMPS_FRONT, -1, 0, phoneLamp1.index.length]], 'phone lamp_head binds to LAMPS_FRONT')
+  assert.deepEqual(levelFaults(desk), [], 'desktop levels pass budget & draw-plan checks with recessed lamp')
+  assert.deepEqual(bindingFaults(desk), [], 'desktop bindings pass with lamp_head and pane_lamp_*')
+  assert.deepEqual(bindingFaults(phone), [], 'phone bindings pass with lamp_head and pane_lamp_*')
+  // Blocker 1: LOD1+ lens-wide emissive proxy on desktop L1..L4 and phone L2..L4; clear covers stay at near level and drop when proxied.
+  const emissiveShare = (part) => {
+    let lit = 0
+    for (let i = 0; i < part.vertexCount; i++) if (part.vertex[i * 9 + 6] > 0.5) lit++
+    return lit / Math.max(1, part.vertexCount)
+  }
+  assert.ok(emissiveShare(deskLamp0) < 0.5, 'desktop L0 keeps detailed recessed optics (housing + emissive elements)')
+  assert.equal(desk.parts.find((p) => p.name === 'lamp_head').lodProxyFrom, 1, 'desktop swaps to emissive proxy at L1')
+  assert.equal(phone.parts.find((p) => p.name === 'lamp_head').lodProxyFrom, 2, 'phone keeps recessed optics at L1 near and proxies at L2+')
+  for (const L of desk.levels.slice(1)) {
+    const lp = L.parts.find((p) => p.name === 'lamp_head')
+    assert.ok(lp && lp.triangles > 0 && emissiveShare(lp) === 1, `desktop L${L.level} uses flush lens-wide emissive proxy (share ${emissiveShare(lp)})`)
+    assert.equal(L.parts.some((p) => lampCover(p.name)), false, `desktop L${L.level} drops clear cover while flush proxy is active`)
+  }
+  assert.equal(desk.levels[0].parts.filter((p) => lampCover(p.name)).length, 2, 'desktop L0 keeps both clear covers')
+  assert.equal(phone.levels[0].parts.filter((p) => lampCover(p.name)).length, 2, 'phone L1 near keeps both clear covers')
+  assert.ok(emissiveShare(phoneLamp1) < 0.5, 'phone L1 near keeps recessed optics matching desktop L0')
+  for (const L of phone.levels.slice(1)) {
+    const lp = L.parts.find((p) => p.name === 'lamp_head')
+    assert.ok(lp && lp.triangles > 0 && emissiveShare(lp) === 1, `phone L${L.level} uses flush lens-wide emissive proxy`)
+    assert.equal(L.parts.some((p) => lampCover(p.name)), false, `phone L${L.level} drops clear cover at L2+`)
+  }
+  // Blocker 1 automatic cover fallback: even without an explicit lamp_head_lod node, pane_lamp_* synthesizes an emissive L1+ proxy
+  // whose UV sits at the INTERIOR centroid of the brightest swatch (never on a border texel that bleeds dark neighbors at mip 2).
+  const autoDesk = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, lampHead, coverL, coverR])), manifest))
+  const autoL1 = autoDesk.levels[1].parts.find((p) => p.name === 'lamp_head')
+  assert.ok(autoL1 && emissiveShare(autoL1) === 1, 'automatic cover fallback maps L1 proxy onto the brightest emissive swatch')
+  assert.equal(autoDesk.levels[1].parts.some((p) => lampCover(p.name)), false, 'automatic cover fallback drops pane_lamp_* at L1')
+  const autoU = autoL1.vertex[6], autoV = autoL1.vertex[7]
+  assert.ok(Math.abs(autoU - 0.75) < 0.08 && Math.abs(autoV - 0.5) < 0.08, `automatic cover fallback picks interior centroid UV (${autoU.toFixed(3)},${autoV.toFixed(3)}) away from dark swatch border`)
+
+  // Blocker 2 hard cap regression (#2012 review): pinned dense lamp_head must NEVER silently exceed 800 phone / 1,800 desktop tris.
+  const densePinnedLamp = grid('lamp_head', 34, 34, (u, v) => [2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(16, 16, (u) => u < 0.5 ? [20, 20, 24, 255] : [255, 250, 240, 255]),
+    maskPng: patternPng(16, 16, (u) => [0, u < 0.5 ? 0 : 255, 0, 0]),
+    materialPng: patternPng(16, 16, () => [0, 40, 20, 200]),
+    extras: { nearPins: Array.from({ length: 850 }, (_, i) => i) },
+  })
+  assert.throws(
+    () => packHusk(readGlbParts(glb([...nodes, densePinnedLamp, lampHeadLod, coverL, coverR])), manifest, { variant: 'phone' }),
+    /hard triangle cap|exceeds its triangle budget/,
+    'pinned lamp_head that cannot meet hard 800-tri phone cap fails explicitly rather than exceeding cap',
+  )
+
+  // Combined front + rear recessed optics (#2012 + #2108): ruby rear swatch atlas auto-fallback picks interior of ruby swatch & binds LAMPS_REAR.
+  const lampTail = grid('lamp_tail', 16, 16, (u, v) => [-2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(32, 32, (u, v) => (u >= 0.5 && u <= 0.875 && v >= 0.25 && v <= 0.75) ? [245, 16, 12, 255] : [18, 18, 22, 255]),
+    maskPng: patternPng(32, 32, (u, v) => [0, 0, (u >= 0.5 && u <= 0.875 && v >= 0.25 && v <= 0.75) ? 255 : 0, 0]),
+    materialPng: patternPng(32, 32, () => [0, 40, 20, 200]),
+  })
+  const tailCoverL = { ...grid('pane_lamp_tail_left', 4, 4, (u, v) => [-2.28, 0.55 + 0.20 * v, -0.75 + 0.45 * u]), blend: true }
+  const tailCoverR = { ...grid('pane_lamp_tail_right', 4, 4, (u, v) => [-2.28, 0.55 + 0.20 * v, 0.30 + 0.45 * u]), blend: true }
+  const dualPack = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, lampHead, lampHeadLod, coverL, coverR, lampTail, tailCoverL, tailCoverR])), manifest))
+  const tailL1 = dualPack.levels[1].parts.find((p) => p.name === 'lamp_tail')
+  assert.ok(tailL1 && tailL1.triangles > 0, 'combined front+rear pack builds lamp_tail L1 proxy from pane_lamp_tail_*')
+  assert.ok(Math.abs(tailL1.vertex[6] - 0.6875) < 0.08 && Math.abs(tailL1.vertex[7] - 0.5) < 0.08, `lamp_tail proxy UV (${tailL1.vertex[6].toFixed(3)},${tailL1.vertex[7].toFixed(3)}) lands at ruby swatch interior`)
+  assert.equal(dualPack.levels[1].parts.some((p) => lampCover(p.name)), false, 'combined front+rear pack drops both front and rear covers at L1')
+  // Disconnected bright swatches separated by a dark gap must pick an interior texel of one swatch, NEVER a border texel (#2012 re-review).
+  const splitTail = grid('lamp_tail', 12, 12, (u, v) => [-2.25, 0.55 + 0.20 * v, -0.75 + 1.50 * u], {
+    basePng: patternPng(32, 32, (u, v) => {
+      const px = Math.floor(u * 32), py = Math.floor(v * 32)
+      const inSwatch = py < 8 && (px < 8 || (px >= 16 && px < 24))
+      return inSwatch ? [245, 16, 12, 255] : [16, 16, 20, 255]
+    }),
+    maskPng: patternPng(32, 32, (u, v) => {
+      const px = Math.floor(u * 32), py = Math.floor(v * 32)
+      const inSwatch = py < 8 && (px < 8 || (px >= 16 && px < 24))
+      return [0, 0, inSwatch ? 255 : 0, 0]
+    }),
+    materialPng: patternPng(32, 32, () => [0, 40, 20, 200]),
+  })
+  const splitPack = decodeHuskPack(packHusk(readGlbParts(glb([...nodes, splitTail, tailCoverL, tailCoverR])), manifest))
+  const splitL1 = splitPack.levels[1].parts.find((p) => p.name === 'lamp_tail')
+  const sx = splitL1.vertex[6] * 32, sy = splitL1.vertex[7] * 32
+  const inLeftInterior = sx >= 2.5 && sx <= 5.5 && sy >= 2.5 && sy <= 5.5
+  const inRightInterior = sx >= 18.5 && sx <= 21.5 && sy >= 2.5 && sy <= 5.5
+  assert.ok(inLeftInterior || inRightInterior, `disconnected swatches pick interior texel (${sx.toFixed(1)},${sy.toFixed(1)}), never border`)
+
+  // Blocker 3: husk-read.mjs round-trips cleanly alongside #2007 distance maps (`edges: 'distance'`) and #2049 `exhaustTips`.
+  const syn = syntheticCar()
+  const coverD = (inside) => Math.round(255 * Math.min(1, Math.max(0, 0.5 + inside / 5)))
+  const discD = (u, v, x, y, r) => coverD((r - Math.hypot(u - x, v - y)) * 128)
+  const distOutside = grid('outside', 40, 40, (u, v) => [-2.3 + 4.6 * u, 0.5 + 0.5 * Math.sin(v * Math.PI), -LIP + 2 * LIP * v], {
+    basePng: png(4, 4, [200, 200, 200, 255]),
+    maskPng: patternPng(128, 128, (u, v) => [discD(u, v, 0.5, 0.7, 0.15), 0, discD(u, v, 0.1, 0.5, 0.05), 0]),
+    materialPng: patternPng(128, 128, (u) => [coverD((0.6 - u) * 128), 90, 30, 200]),
+    maskEdges: 'distance', materialEdges: 'distance',
+  })
+  const hwRear = {
+    name: 'hardware_rear',
+    positions: Float32Array.from([-2.2, 0.2, -0.5, -2.2, 0.2, 0.5, -2.2, 0.35, 0.5]),
+    normals: Float32Array.from([-1, 0, 0, -1, 0, 0, -1, 0, 0]),
+    indices: Uint32Array.from([0, 1, 2]),
+    uvs: Float32Array.from([0.25, 0.25, 0.75, 0.25, 0.25, 0.75]),
+    basePng: png(2, 2, [214, 218, 224, 255]),
+    materialPng: png(2, 2, [0, 42, 255, 255]),
+  }
+  const combinedManifest = { ...structuredClone(syn.manifest), exhaust_tips: [{ centre_mm: [-2200, 120, -500] }, { centre_mm: [-2200, 120, 500] }] }
+  const combined = decodeHuskPack(packHusk(readGlbParts(glb([distOutside, ...syn.nodes.slice(1), hwRear, lampHead, lampHeadLod, coverL, coverR])), combinedManifest))
+  assert.equal(combined.parts.find((p) => p.name === 'outside').edges, 'distance', '#2007 distance-field edges flag preserved')
+  assert.equal(combined.parts.find((p) => p.name === 'lamp_head').edges, undefined, 'swatch-atlas lamp_head stays hard-texel')
+  assert.equal(combined.header.exhaustTips?.length, 2, '#2049 exhaustTips preserved alongside recessed headlamp')
+  assert.ok(combined.header.lamps.head?.every(Boolean), 'head lamp centres come from lamp_head when outside mask G is cleared')
+  const plan0 = huskDrawPlan(combined.header, 0)
+  assert.equal(plan0.draws.find((d) => d.parts.includes('outside')).edges, true, 'outside draws with distance-field edges')
+  assert.equal(plan0.draws.find((d) => d.parts.includes('lamp_head')).edges, false, 'lamp_head draws with swatch texels')
+  const headlampSrc = readFileSync(join(here, 'sf/assemble/headlamp.py'), 'utf8')
+  assert.match(headlampSrc, /'pad_mm':\s*2\.0\b/, 'headlamp.py aligns its 2 mm lens border pad with #2007 distance maps')
+  assert.match(headlampSrc, /'proxy':\s*\(/, 'headlamp.py defines the flush LOD1+ emissive proxy swatch')
+  assert.match(headlampSrc, /'lodFallbackFor':\s*'lamp_head'/, 'headlamp.py emits the lamp_head_lod fallback node')
+  // Behavioral Python check on headlamp.py repaint_distance_field + rear-lamp coexistence (#2012 review).
+  const pyBin = [process.env.VW_ASSEMBLE_PYTHON, join(process.env.HOME || '', '.village/engine/assemble/venv/bin/python'), 'python3'].find((p) => p && (p === 'python3' || existsSync(p)))
+  if (pyBin) {
+    const pyCheck = spawnSync(pyBin, ['-c', `
+import sys, types, numpy as np
+sys.modules['bpy'] = types.ModuleType('bpy')
+mu = types.ModuleType('mathutils'); mu.Vector = object
+mub = types.ModuleType('mathutils.bvhtree'); mub.BVHTree = object
+mug = types.ModuleType('mathutils.geometry'); mug.delaunay_2d_cdt = object
+sys.modules.update({'mathutils': mu, 'mathutils.bvhtree': mub, 'mathutils.geometry': mug})
+sys.path.insert(0, ${JSON.stringify(join(here, 'sf/assemble'))})
+import headlamp as H
+m = np.zeros((16, 16, 4), np.uint8)
+m[:, :8, 0] = 255; m[:, :8, 1:] = [90, 0, 255]
+m[:, 8:10, 0] = 40; m[:, 8:10, 1:] = [20, 0, 255]
+m[:, 10:, 0] = 0; m[:, 10:, 1:] = [160, 0, 30]
+paint = m[..., 0] > 200
+fix = np.zeros((16, 16), bool); fix[:, 8:10] = True
+out = H.repaint_distance_field(m, paint, fix, texel_mm=8.0)
+assert (out[:, 10:, 0] == 0).all(), f'unrelated dark texel modified: {out[0, 10:, 0]}'
+# At texel_mm=8.0, 1-texel-deep boundary inside fix has signed_mm = 0.5*8 = 4 mm -> (0.5 + 4/32)*255 = 159 (not 4mm/px hardcoded 144).
+assert int(out[0, 9, 0]) == round((0.5 + 4.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 159, got {out[0, 9, 0]}'
+assert int(out[0, 8, 0]) == round((0.5 + 12.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 223, got {out[0, 8, 0]}'
+assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'lamp_tail'}, {'name': 'pane_lamp_tail_left'}, {'name': 'pane_lamp_tail_right'}]) is False
+assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'pane_lamp_left'}]) is True
+print('headlamp_behavioral_ok')
+`], { encoding: 'utf8' })
+    assert.equal(pyCheck.status, 0, `headlamp.py behavioral check failed: ${pyCheck.stderr || pyCheck.stdout}`)
+  }
+  ok(`recessed headlamps (#2096): phone outside ${phoneOutside.triangles} tris (>= 40k), lamp_head ${deskLamp0.triangles}/${phoneLamp1.triangles} tris (<= 1800/800), LOD1+ emissive proxy & #2007/#2049 round-trip`)
 }
 
 // Use the actual steering hub, including the bevel coincident with its face.
