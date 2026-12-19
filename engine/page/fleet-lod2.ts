@@ -121,6 +121,20 @@ export const FACTORY_BASE_PAINT: Readonly<Record<string, readonly [number, numbe
   valor_duelist: [0.715, 0.397, 0.057],
 })
 
+/** Linear luminance of the fleet atlas's neutral paint tile (200/255 sRGB): the `srcLum` every fallback paint texel has. */
+export const FLEET_PAINT_TILE_LUM = 0.578
+
+/**
+ * Fleet-only brightness gain over `FACTORY_BASE_PAINT`, for the models whose factory fallback door did not match the
+ * full pack in matched captures (#1645 C3a). Sent as `refLuminance` (the shader paints `color * tileLum / refLuminance`),
+ * so `.color` stays the baked value that garage and finish-only resprays read. The shader caps the gain at 1.35 and
+ * `writeCarPaintRec` caps `refLuminance` at 1, so the lowest gain possible is `FLEET_PAINT_TILE_LUM`.
+ */
+export const FLEET_FACTORY_GAIN: Readonly<Record<string, number>> = Object.freeze({
+  suv: FLEET_PAINT_TILE_LUM,
+  polygon: 1.35,
+})
+
 /**
  * Extracts a linear RGB `HuskPaintOverride` for a street car from its model record + paint variant index.
  * Uses measured factory linear RGB + dielectric clearcoat when no variant is active (`paint < 0`), matching the
@@ -137,8 +151,10 @@ export function carPaintOverrideFor(
 ): HuskPaintOverride | null {
   const variant = paint >= 0 && model.variants && paint < model.variants.length ? model.variants[paint] : null
   if (!variant && model.id) {
-    const factoryRgb = FACTORY_BASE_PAINT[model.id.toLowerCase().trim()]
-    if (factoryRgb) return { color: factoryRgb, weight: 1, finish: FACTORY_CLEARCOAT }
+    const id = model.id.toLowerCase().trim()
+    const factoryRgb = FACTORY_BASE_PAINT[id]
+    const gain = FLEET_FACTORY_GAIN[id]
+    if (factoryRgb) return { color: factoryRgb, weight: 1, finish: FACTORY_CLEARCOAT, ...(gain && paint < 0 ? { refLuminance: FLEET_PAINT_TILE_LUM / gain } : {}) }
   }
   const body = model.body
   if (!body) return null
@@ -397,7 +413,7 @@ class MeshBuilder {
     longSubdivs: number,
     upperUv: readonly [number, number] = UV_PAINT,
     lowerUv: readonly [number, number] = UV_PAINT,
-    opts: { readonly crown?: number; readonly pillars?: readonly number[]; readonly pillarW?: number; readonly linear?: boolean; readonly wells?: { axles: number[]; radius: number } } = {},
+    opts: { readonly crown?: number; readonly pillars?: readonly number[]; readonly pillarW?: number; readonly linear?: boolean; readonly wells?: { axles: number[]; radius: number }; readonly archTrim?: boolean } = {},
   ) {
     // [x, yBot, yBelt, yTop, wBot, wBelt, wTop, glass, pillar, glazed crown (both for the segment starting here)]
     type St = [number, number, number, number, number, number, number, number, number, number]
@@ -529,6 +545,17 @@ class MeshBuilder {
           if (a.y > sill[i]) this.addTriFacing(l, floor(x1, b, sill[i + 1]), floor(x0, a, sill[i]), side, UV_ARCH)
         }
         this.addQuad(floor(x0, br0, sill[i]), floor(x0, bl0, sill[i]), floor(x1, bl1, sill[i + 1]), floor(x1, br1, sill[i + 1]), UV_TRIM)
+        // A dark strip on the flank along the cut edge, just proud of the panel and never down into the opening.
+        if (opts.archTrim) for (const [rim, up, side] of [[0, 1, -1], [nRing - 1, nRing - 2, 1]]) {
+          const edge = (ring: typeof r0, x: number) => {
+            const a = ring[rim], b = ring[up]
+            const t = Math.min(1, 2.4 / (b.y - a.y))
+            return [[x, a.y, a.z + side * 0.3], [x, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + side * 0.3]]
+          }
+          const [a0, a1] = edge(r0, x0), [b0, b1] = edge(r1, x1)
+          this.addTriFacing(a0, b0, b1, [0, 0, side], UV_TRIM)
+          this.addTriFacing(a0, b1, a1, [0, 0, side], UV_TRIM)
+        }
       } else {
         this.addQuad([x0, br0.y, br0.z], [x0, bl0.y, bl0.z], [x1, bl1.y, bl1.z], [x1, br1.y, br1.z], UV_TRIM)
       }
@@ -678,6 +705,8 @@ interface PassengerCfg {
   stations?: (hl: number, hw: number, H: number) => [number, number, number, number, number, number, number, number][]
   linear?: boolean
   crown?: number
+  /** Dark trim strips around the cut wheel arches. */
+  archTrim?: boolean
 }
 
 function makePassengerSpec(sizeCells: readonly [number, number, number], cfg: PassengerCfg): ArchetypeSpec {
@@ -718,7 +747,7 @@ function makePassengerSpec(sizeCells: readonly [number, number, number], cfg: Pa
     build(mb, detailed) {
       mb.addLoftedBody(stations, detailed ? 6 : 3, detailed ? 3 : 1, UV_PAINT, UV_PAINT, {
         wells: { axles: [hl * 0.59, -hl * 0.60], radius: wheelR },
-        crown: cfg.crown, linear: cfg.linear, pillars: (cfg.pillars ?? []).map((f) => f * hl), pillarW: detailed ? 3.2 : 4,
+        crown: cfg.crown, linear: cfg.linear, archTrim: cfg.archTrim, pillars: (cfg.pillars ?? []).map((f) => f * hl), pillarW: detailed ? 3.2 : 4,
       })
       addLampCluster(mb, hl, true, head.y0, head.y1, head.zIn, head.zOut, style, detailed)
       addLampCluster(mb, -hl, false, rear.y0, rear.y1, rear.zIn, rear.zOut, style, detailed)
@@ -815,7 +844,7 @@ const ARCHETYPE_SPECS: Readonly<Record<FleetArchetypeId, ArchetypeSpec>> = {
   pickup: makePassengerSpec([57, 19, 21], {
     yBot: 0.24, yBelt: 0.60, yRoof: 0.98,
     trunkX: -0.40, roofBackX: -0.22, windX: 0.04, hoodX: 0.5,
-    roofWFrac: 0.68, noseDrop: 0.9, pillars: [-0.07], lamps: 'strip', wheelR: 17, linear: true, crown: 0.03,
+    roofWFrac: 0.68, noseDrop: 0.9, pillars: [-0.07], lamps: 'strip', wheelR: 17, linear: true, crown: 0.03, archTrim: true,
     stations: (hl, hw, H) => {
       const tail = 0.66 * H, apex = 0.98 * H, apexX = 0.04 * hl
       const sail = (x: number) => tail + (apex - tail) * ((x + hl) / (apexX + hl))
