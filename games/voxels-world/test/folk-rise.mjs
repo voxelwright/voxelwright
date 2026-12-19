@@ -1,0 +1,169 @@
+// Knocked down by a car, and up again (#1405), on a street with its walkers and a real core: they lie where the ragdoll
+// lies, get up there once no car is in the way, and walk on from there. The street held their route meanwhile, where it
+// used to walk it without them, and put them back metres further on.
+//
+//   node games/voxels-world/test/folk-rise.mjs
+import assert from 'node:assert/strict'
+import { runDrivewaySim, yawQuat } from '../../../kits/test/driveway.mjs'
+import { read } from '../../../engine/page/told.ts'
+import { strikePedestrians } from '../../../engine/page/vehicle-pedestrian.ts'
+import { createWasmRagdollCallbacks, RagdollLiveController } from '../../../engine/page/ragdoll-live.ts'
+import { BONE, RAGDOLL_MODE, poseToLimbTransforms } from '../../../engine/page/ragdoll-bridge.ts'
+import { RISES, roomToStand } from '../../../kits/characters/character-rise.ts'
+import { createFolkRise } from '../places/sf/main/folk-rise.ts'
+
+let checks = 0
+const ok = (what) => { checks++; console.log(`  ok  ${what}`) }
+const DT = 1 / 60, V = 50 / 0.36
+const far = (a, b) => Math.hypot(a[0] - b[0], a[2] - b[2])
+
+/** One walker run down at 50 km/h. `drives(t, hit)` is how fast the car goes `t` seconds after it struck them (NaN: the
+ * frame's own), `again(t)` strikes them once more. What was drawn of them, frame by frame. */
+async function struck({ drives = () => V, seconds = 9, again = null, occupied = true } = {}) {
+  const cx = 700, cz = 4070, rot = yawQuat(1, 0), body = { size: [42, 16, 20], com: [21, 8, 10] }
+  const limp = new Map(), live = new RagdollLiveController(), told = []
+  let time = 0, rise, streetNow = null
+  await runDrivewaySim({
+    cx, cz, walks: [-6, -4, -2, 0, 2, 4, 6].map((k, i) => [100 + 2 * i, 101 + 2 * i, 0, 100, cx + k, cz - 240, cx + k, cz + 240]),
+    makeCar: (fy) => ({ id: 44, alive: true, controls: 'drive', size: body.size, motor: { front: 0 }, state: { speed: 0, go: 0 }, _where: { at: [cx - 460, fy + 8, cz], front: [1, 0, 0], com: body.com } }),
+    more: (core) => {
+      rise = createFolkRise({
+        limp, ragdolls: () => live, now: () => time,
+        ground: (x, _y, z) => core.feet_at(Math.round(x), Math.round(z)),
+        clear: (at, lying) => roomToStand((x, y, z) => core.world_kind(x, y, z), at, lying),
+        carAt: (...a) => streetNow?.carAt(...a) ?? false,
+      })
+      return { lying: (seed) => rise.lying(seed) }
+    },
+  }, async ({ core, car, fy, step, view, alive, street }) => {
+    streetNow = street
+    if (!occupied) { alive.riding = null; alive.left = car }
+    const callbacks = { ...createWasmRagdollCallbacks(core), ragdollRemove: (id) => core.ragdoll_remove(id) }
+    const advance = () => {
+      const words = core.bodies_advance(DT)
+      live.ingestPoses(read(new Uint32Array(core.memory.buffer, core.bodies_words(), words)).poses, DT)
+    }
+    let list = []
+    for (let f = 0; f < 60; f++) { advance(); list = step(DT) }
+    const found = list.find((p) => p.lod === 1 && (p.walking ?? 0) > 0.5 && Math.abs(p.at[2] - cz) < 120)
+    const seed = found.seed, meet = [found.at[0], found.at[2] - Math.cos(found.yaw) * found.pace * 0.3]
+    let x = meet[0] - 21 - V * 0.3, hit = NaN, twice = false, v = V
+    for (let f = 0; f < (seconds + 0.5) / DT; f++) {
+      time = 100 + f * DT
+      const t = time - hit
+      if (!Number.isNaN(hit)) v = drives(t, v)
+      const fromPos = [x, fy + 8, meet[1]]
+      x += v * DT
+      car._where.at = [x, fy + 8, meet[1]]; car.state.speed = v
+      view.eye = [meet[0] - 120, fy + 30, cz]
+      const knock = (p, impulse) => {
+        rise.stop(p.seed)
+        const was = live.poseFor(p.seed)
+        limp.set(p.seed, { age: 0, ko: false, token: 1, at: [p.at[0], p.at[1] + 9, p.at[2]] })
+        void live.onHitOrBlast(p.seed, was?.feetPos ?? [...p.at], impulse, BONE.Pelvis, callbacks, { yaw: p.yaw })
+      }
+      strikePedestrians(body, { fromPos, toPos: car._where.at, fromRot: rot, toRot: rot }, DT, list, (p, impulse) => {
+        if (p.seed !== seed || limp.has(seed) && !rise.rises(seed)) return
+        if (Number.isNaN(hit)) hit = time
+        knock(p, impulse)
+      })
+      if (again !== null && !twice && rise.rises(seed) && t > again) { twice = true; const p = list.find((q) => q.seed === seed); knock(p, [900, 200, 0]) }
+      await Promise.resolve(); await Promise.resolve()
+      advance()
+      rise.step()
+      list = step(DT)
+      const p = list.find((q) => q.seed === seed), pose = live.poseFor(seed), up = rise.drawn(seed)
+      assert.ok(p, 'the street keeps them while they are down')
+      if (Number.isNaN(hit)) continue
+      const state = up ? 'up' : limp.has(seed) ? 'down' : 'walks'
+      // Where their hips are on the ground, as far as one can tell: the ragdoll's, then the rise's place.
+      told.push({ t: time - hit, state, at: state === 'down' ? pose?.pelvisPos ?? p.at : up?.at ?? up?.feetPos ?? [...p.at], street: [...p.at], yaw: p.yaw, rise: up ? (up.at ?? up.feetPos) : null, walking: p.walking ?? 0, pace: p.pace ?? 0, pen: street.carAt(p.at[0], p.at[1], p.at[2], 1.5), car: x, v })
+    }
+  })
+  const first = (state, from = 0) => told.findIndex((s, i) => i >= from && s.state === state)
+  return { told, first, at: (state, from) => told[first(state, from)] }
+}
+
+/** From the frame they were struck to walking again nobody jumps: not as the ragdoll lets go, nor as the rise does. */
+function flows(r, what) {
+  const { told } = r
+  for (let i = 1; i < told.length; i++) {
+    const a = told[i - 1], b = told[i], step = far(a.street, b.street)
+    if (b.state === 'walks') assert.ok(step < 42 * DT + 0.35, `${what}: ${step.toFixed(2)} cells in a frame at ${b.t.toFixed(2)} s, ${a.state} to ${b.state}`)
+    if (b.state === 'walks' && a.state === 'up') {
+      assert.ok(far(b.street, a.rise) < 1 && Math.abs(b.street[1] - a.rise[1]) < 0.6, `${what}: the street has them ${far(b.street, a.rise).toFixed(2)} cells from where they stood up, ${Math.abs(b.street[1] - a.rise[1]).toFixed(2)} higher or lower`)
+    }
+  }
+}
+
+console.log('1. The car drives on')
+for (const occupied of [true, false]) {
+  const r = await struck({ occupied }), down = r.at('down'), up = r.at('up'), walks = r.at('walks', r.first('up')), who = occupied ? 'driven' : 'nobody in it'
+  assert.ok(down && up && walks, `${who}: down, up and on their way (${[...new Set(r.told.map((s) => s.state))]})`)
+  const lay = r.told[r.first('up') - 1]
+  assert.ok(up.t > 1 && up.t < 8, `${who}: gets up at ${up.t.toFixed(1)} s`)
+  assert.ok(walks.t - up.t > 1.2 && walks.t - up.t < 2, `${who}: the rise takes ${(walks.t - up.t).toFixed(2)} s`)
+  assert.ok(far(lay.at, up.rise) < 8, `${who}: they get up ${far(lay.at, up.rise).toFixed(1)} cells from where they lie`)
+  for (const s of r.told) if (s.state === 'down' && s.t > 0.1) assert.ok(far(s.street, s.at) < 4, `${who}: the street has them where they lie at ${s.t.toFixed(2)} s (${far(s.street, s.at).toFixed(1)} cells off)`)
+  flows(r, who)
+  const last = r.told.at(-1)
+  assert.ok(last.walking > 0.5 && far(last.street, walks.street) > 3, `${who}: and walks on (${far(last.street, walks.street).toFixed(1)} cells)`)
+  ok(`${who}: down ${far(down.at, lay.at).toFixed(0)} cells on, up at ${up.t.toFixed(1)} s where they lie, walking at ${walks.t.toFixed(1)} s with no jump`)
+}
+
+console.log('2. The car stops where they lie')
+{
+  // Hard on the brakes: it ends up over them or beside them, and stays.
+  for (const brake of [90, 160, 320]) {
+    const r = await struck({ drives: (_t, v) => Math.max(0, v - brake * DT), seconds: 15 }), up = r.at('up')
+    const held = r.told.filter((s) => s.state !== 'down').every((s) => !s.pen)
+    assert.ok(up, `braked at ${brake}: gets up`)
+    assert.ok(held || up.t > 12, `braked at ${brake}: they stand up clear of the car, or only once they have waited for it`)
+    flows(r, `braked at ${brake}`)
+    ok(`braked at ${brake / 10} m/s²: up at ${up.t.toFixed(1)} s, ${held ? 'clear of the car' : 'in its way after waiting'}`)
+  }
+}
+
+console.log('3. It stops, and drives on over where they would stand')
+{
+  const r = await struck({ drives: (t, v) => t < 2.2 ? Math.max(0, v - 320 * DT) : Math.min(60, v + 40 * DT), seconds: 12 }), up = r.at('up')
+  assert.ok(up, 'gets up')
+  assert.ok(r.told.filter((s) => s.state !== 'down').every((s) => !s.pen), 'never in the car as it goes by')
+  flows(r, 'off again')
+  ok(`up at ${up.t.toFixed(1)} s, with the car ${Math.abs(up.car - up.rise[0]).toFixed(0)} cells off`)
+}
+
+console.log('4. Struck again while getting up')
+{
+  const r = await struck({ again: 0, seconds: 12 }), up = r.first('up'), down = r.first('down', up), twice = r.first('up', down), walks = r.first('walks', twice)
+  assert.ok(up > 0 && down > up && twice > down && walks > twice, `down, up, down, up, on (${up}, ${down}, ${twice}, ${walks})`)
+  assert.ok(far(r.told[down].at, r.told[down - 1].rise) < 8, 'they fall from where they were getting up')
+  flows(r, 'struck again')
+  ok('they go down from where they stood, and get up again')
+}
+
+console.log('5. Somebody left lying on a car')
+{
+  // A car 46 by 20 at the origin, 12 high, and somebody on its bonnet who does not move.
+  let time = 0
+  const pushes = [], limp = new Map([[7, { age: 0, ko: false, token: 1, at: [18, 14, 3] }]])
+  const pose = poseToLimbTransforms({ id: 1, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: [18, 14, 3], missingLimbs: 0, bones: Array(13).fill([0.5, 0.5, -0.5, 0.5]) })
+  const rise = createFolkRise({
+    limp, now: () => time, ground: () => 0, clear: () => true,
+    ragdolls: () => ({ poseFor: () => pose, isKnockedOut: () => false, release: () => { pushes.push('up') }, nudge: (_seed, push) => { pushes.push(push) } }),
+    carAt: (x, _y, z, r) => Math.abs(x) < 23 + r && Math.abs(z) < 10 + r,
+  })
+  for (; time < 0.7; time += DT) rise.step()
+  assert.equal(pushes.length, 0, 'they lie there a moment')
+  for (; time < 1; time += DT) rise.step()
+  assert.equal(pushes.length, 1)
+  assert.ok(Math.abs(pushes[0][0]) < 2600 * 0.95 || pushes[0][0] > 0, 'off the nearest side')
+  const [px, , pz] = pushes[0], out = Math.hypot(px, pz), reach = (d) => Math.abs(18 + px / out * d) >= 24 || Math.abs(3 + pz / out * d) >= 11
+  assert.ok(reach(9), `the push is the short way off the car (${(px / out).toFixed(2)}, ${(pz / out).toFixed(2)})`)
+  assert.ok(!pushes.includes('up'), 'nobody stands up on a car')
+  ok('they roll off it by the short way, and do not stand up on it')
+}
+
+const longest = Math.max(...Object.values(RISES).map((r) => r.seconds))
+assert.ok(longest < 2)
+console.log(`folk-rise: ${checks} ok`)
