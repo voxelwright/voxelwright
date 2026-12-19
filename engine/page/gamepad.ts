@@ -38,6 +38,8 @@ export interface RumbleTelemetry {
   rpm: number
   /** Tire slip during drifts, burnouts, or brake lockups (0..1). */
   slip: number
+  /** The body rubbing along a wall or another car (0..1). */
+  scrape?: number
   /** Surface roughness (0..1; ~0.05 smooth asphalt, ~0.9 off-road gravel/grass). */
   rough: number
   /** Short tyre deflection over paint, rails or raised reflectors (0..1). */
@@ -659,10 +661,10 @@ export function gamepad(options: GamepadOptions = {}): GamepadController {
       // Subtle high-energy boost hum.
       const boostHum = clamp((t.boost ?? 0) * 0.16, 0, 0.16)
 
-      const pulse = pendingRoad
+      const pulse = pendingRoad, scrape = clamp(t.scrape ?? 0, 0, 1)
       pendingRoad = 0
-      const weak = clamp(0.38 * pulse + rpmPurr + slipWeak + gravelWeak + boostHum, 0, 1)
-      const strong = clamp(0.15 * pulse + slipStrong + gravelStrong + speedNorm * (t.rough > 0.25 && t.grounded ? 0.04 : 0), 0, 1)
+      const weak = clamp(0.38 * pulse + rpmPurr + slipWeak + gravelWeak + boostHum + 0.5 * scrape, 0, 1)
+      const strong = clamp(0.15 * pulse + slipStrong + gravelStrong + 0.22 * scrape + speedNorm * (t.rough > 0.25 && t.grounded ? 0.04 : 0), 0, 1)
 
       if (weak < 0.015 && strong < 0.015) {
         if (rumbleOn) {

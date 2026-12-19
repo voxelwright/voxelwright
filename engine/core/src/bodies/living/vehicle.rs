@@ -89,6 +89,26 @@ pub struct WheelPeaks {
     pub cut: f32,
 }
 
+/// What the body of a car someone drives rubbed along since it last told (`SCRAPE`, #2017): where it rubbed hardest, how
+/// fast it slid there (cells/s), how much speed all its rubbing took (cells/s², the most of any step), and on what.
+/// Not the road under it or a kerb, nothing loose, and nothing once it is a wreck or no one has steered it for a second.
+/// A scrape goes on, so it is told as long as it does and is no blow (`STRUCK`). Nothing told is nothing rubbed.
+#[derive(Clone, Copy, Default)]
+pub struct Rub {
+    pub at: V,
+    pub slid: f32,
+    pub drag: f32,
+    pub kind: Kind,
+}
+pub(crate) const SCRAPE_WORDS: usize = 7;
+/// The rubbing of one step of the solver, on everything the car touches in it: how hard it rubbed `most` on any one.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Rubbing {
+    pub step: u64,
+    pub most: f32,
+    pub of: Rub,
+}
+
 /// Words of one wheel in a `WHEELS` record, and of a whole car (#2017).
 pub(crate) const WHEEL_WORDS: usize = 3;
 pub(crate) const WHEELS_WORDS: usize = 2 + 4 * WHEEL_WORDS;
@@ -220,6 +240,8 @@ pub struct VehicleState {
     /// Someone has given it an order since a pilot last had it, and its wheels moved since they were last told (#2017).
     pub(crate) driven: bool,
     pub(crate) untold: bool,
+    pub(crate) rub: Rub,
+    pub(super) rubbing: Rubbing,
     /// Anti-lock braking system enabled (default `true`; modulates brake torque near peak slip ratio).
     pub abs_enabled: bool,
     /// Traction control enabled (default `true`; trims excessive drive wheelspin above peak slip).
@@ -324,6 +346,8 @@ impl VehicleState {
             wheels,
             driven: false,
             untold: false,
+            rub: Rub::default(),
+            rubbing: Rubbing::default(),
             abs_enabled: true,
             tc_enabled: true,
             lsd_lock_override: None,
@@ -419,6 +443,7 @@ impl VehicleState {
         if !self.driven && self.pilot.is_none() {
             self.driven = true;
             self.untold = false;
+            self.rub = Rub::default();
             self.wheels.iter_mut().for_each(|w| w.peak = WheelPeaks::default());
         }
     }
@@ -459,6 +484,7 @@ impl VehicleState {
         (self.boost_ask, self.boost_on, self.boost_cd, self.air_time, self.overturned) =
             (false, false, 0.0, 0.0, 0.0);
         self.wetness = 0.0;
+        self.rub = Rub::default();
         self.road_pulse = 0;
         self.elec_stall = 0.0;
         self.surf_base = 1.0;

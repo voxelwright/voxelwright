@@ -14,9 +14,13 @@ import {
   curveSteer, driftRise, powertrainOf, schemeCodeOf, shouldEmitPatrolFlashers, stepPoliceHornSiren, turned,
   type Living, type Thing,
 } from "../../../engine/page/living/types.ts"
-import { feelTyres } from "../../../engine/page/living/tyres.ts"
+import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
+import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
 import type { LivingShared } from "./state.ts"
+
+/** The core tells of the driven car in every step it takes. After this long without a word (the world's seconds) what it said last is over. */
+const UNHEARD = 0.3
 
 /** The box round everything drawn of a thing, in its own cells: `[x0, y0, z0, x1, y1, z1]`. */
 const visualBoxOf = (thing: Thing): [number, number, number, number, number, number] => {
@@ -316,6 +320,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const grounded = onWheels >= 2
         // What the tyres do is the core's to say (#2017). Until it has told of this car, and with the tuner's `tyreCues`
         // at 0, it is guessed from the car's motion and the keys, as it was.
+        ls.unheard += worldDt
+        if (ls.unheard > UNHEARD) { resetTyres(ls.tyres); hearScrape(ls.scrape, undefined, ls.riding.id) }
         if (ls.tyres.heard) feelTyres(ls.tyres, ls.riding.motor.feet, dt)
         const tyres = ls.tyres.heard && ls.tune.tyreCues > 0 && !ls.awaitingDrivePose ? ls.tyres : null
         boostFuel = ls.riding.state ? ls.riding.state.boost : 1
@@ -504,7 +510,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         const turbo = boosting ? 1 : Math.min(0.65, burnoutCharge * 0.5 + (launching ? 0.55 : 0))
         const rollNorm = pt === 'scooter' ? Math.min(1, horizSpeed / 135) : Math.min(1, horizSpeed / 260)
         ls.o.audio?.drive({ rpm: ls.rpm, load, tone, slip: slipAmt, roll: grounded ? rollNorm : 0, rough, boost: turbo, kind: pt, car: ls.riding.name })
-        ls.o.input.rumble?.(worldRate <= 0 ? null : { rpm: ls.rpm, slip: slipAmt, rough, roadPulse: ls.roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
+        if (ls.tune.crashFeel < 0.5) resetScrape(ls.scrape)
+        const thrown = feelScrape(ls.scrape, worldDt)
+        if (thrown > 0 && !ls.reducedMotion.matches) ls.o.fx?.sparks(ls.scrape.at, 0.2 + 0.5 * ls.scrape.level)
+        ls.o.input.rumble?.(worldRate <= 0 ? null : { rpm: ls.rpm, slip: slipAmt, scrape: ls.scrape.level, rough, roadPulse: ls.roadPulse, speed: horizSpeed, grounded, drifting, boost: boosting ? 1 : (gp?.boost ?? 0) })
         ls.roadPulse = Math.max(0, ls.roadPulse - dt * 10)
         const motion = ls.reducedMotion.matches ? 0 : 1
         ls.boostFovPunch += (motion * (boosting ? 5.5 : launching ? 2.2 : 0) - ls.boostFovPunch) * Math.min(1, dt * 6.5)

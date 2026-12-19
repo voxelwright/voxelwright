@@ -336,6 +336,9 @@ whether the mix is right. The owner chose recorded foley over synthesised wood a
   bumps, and layers damped `carBump` / `carCrunch` (never ringing `HIT.steel`) for vehicle impacts and `carCrash()`. A vehicle's impact is as loud as the speed
   it took off the car (`living/blows.ts` `heardOf`, #2017), and the aftermath of a harder one is silent. The
   quiet after a blow is kept for each pair that met, not for each body, so the order bodies were made in cannot silence one.
+  A scrape (`told.scrapes`) is a state: `carScrape` starts again every 0.26 to 0.34 s while it lasts. The clip is 0.85 s
+  long, so the stretches overlap. It is the blade scrape's clip, lower: the Sonniss metal-box drag was measured and has
+  400 to 8000 Hz about 30 dB under its rumble. Nobody has listened to it.
 - A hammer was first heard as an explosion too (the engine calls it a small blast): blasts under 8 cells are
   now blows only, and a check compares the two.
 - The picture never waits for sound: `main.ts` starts it and goes on; a worklet that never loads leaves a silent

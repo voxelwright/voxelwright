@@ -20,8 +20,10 @@ pub use flyer::FlyerState;
 pub(in crate::bodies) use surface::ray;
 pub use surface::SurfaceClass;
 pub use vehicle::{VehicleState, panel_local_box};
+pub(crate) use vehicle::Rub;
+use vehicle::Rubbing;
 #[cfg(feature = "test-ffi")]
-pub(crate) use vehicle::{WHEELS_WORDS, WheelPeaks};
+pub(crate) use vehicle::{SCRAPE_WORDS, WHEELS_WORDS, WheelPeaks};
 pub(crate) use vehicle::{crush_cells, impact_severity};
 pub use walker::{WalkerState, WallClingerState};
 
@@ -163,9 +165,12 @@ pub struct Live {
 }
 
 impl Live {
-    /// It feels no blow of before: it was put somewhere, put back, or repaired.
+    /// It feels no blow of before and rubs on nothing: it was put somewhere, put back, or repaired.
     pub(super) fn forget_blows(&mut self) {
         self.blows = Default::default();
+        if let Some(veh) = self.vehicle_mut() {
+            veh.rub = Rub::default();
+        }
     }
 
     pub fn new() -> Live {
@@ -639,6 +644,12 @@ impl Blow {
         self.hard * (1.0 - now.saturating_sub(self.at) as f32 / FELT_STEPS).max(0.0)
     }
 }
+/// Slower than this along what it touches (cells a second, 5 km/h) a car's body leans and does not scrape.
+const RUBS_FROM: f32 = 14.0;
+/// A kerb that a car drives over or along pushes at its hull no higher than this over the lowest of it (cells).
+const KERB_REACH: f32 = 1.5;
+/// And what is there so many cells over the place it touches is a wall all the same.
+const KERB_HIGH: i32 = 2;
 
 #[inline]
 fn road_load(rot: Q, inward: V, speed: f32) -> bool {
@@ -672,6 +683,20 @@ impl Body {
             }
         }
         self.stuff as Kind
+    }
+
+    /// What it is made of where something that it pushes along `n` touches it at `at`: there, or a way in. (A hull is
+    /// as wide as the car is anywhere, and its doors may be some cells in from it. A touch on an edge lies on the box
+    /// round the body or a hair past it.)
+    fn stuff_met(&self, at: V, n: V) -> Kind {
+        [0.0, 0.3, 0.6, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
+            .into_iter()
+            .map(|deep| {
+                let (c, _) = self.cell_at(sub(at, scale(n, deep)));
+                [0, 1, 2].map(|a| c[a].clamp(0, self.size[a] as i32 - 1))
+            })
+            .find(|&c| self.solid(c))
+            .map_or(self.stuff as Kind, |c| self.cells[self.at(c[0] as usize, c[1] as usize, c[2] as usize)])
     }
 }
 
@@ -1263,6 +1288,8 @@ impl Bodies {
         live.hop |= jump;
         if !live.idle() {
             b.rouse();
+            // (What wakes it is told it, `rouse`.)
+            b.live.as_mut().unwrap().heard = 0.0;
         }
         true
     }
@@ -1832,6 +1859,80 @@ impl Bodies {
         again
     }
 
+    /// Notes what the body of a car someone drives slides along in this step (`SCRAPE`, #2017): the standing world or
+    /// another vehicle, by the pushes along the face that the solver gave its touches. A touch that closes faster than it
+    /// slides is a blow and no scrape, and what it stands on or drives over is the road.
+    fn rubs(&mut self, a: usize, b: usize, touches: std::ops::Range<usize>) {
+        for me in [a, b] {
+            let drives = |l: &Live| !l.wrecked && l.heard < HOLD && l.vehicle().is_some_and(|v| v.tells());
+            if me == NONE || !self.list[me].live.as_ref().is_some_and(|l| drives(l)) {
+                continue;
+            }
+            let other = if me == a { b } else { a };
+            if other != NONE && (self.list[other].ghostly() || !self.list[other].live.as_ref().is_some_and(|l| l.rides())) {
+                continue;
+            }
+            let (mut all, mut most, mut high) = (0.0f32, (0.0f32, 0.0f32, a), false);
+            for k in touches.clone() {
+                let t = &self.touches[k];
+                let one = &self.list[a];
+                let mut going = add(one.vel, cross(one.spin, t.ra));
+                if b != NONE {
+                    let two = &self.list[b];
+                    going = sub(going, add(two.vel, cross(two.spin, t.rb)));
+                } else if t.n[1] > 0.7 && back(one.rot, t.n)[1] > 0.7 {
+                    continue;
+                }
+                let along = sub(going, scale(t.n, dot(going, t.n)));
+                let slid = dot(along, along).sqrt();
+                let rub = (t.rubbed[0] * t.rubbed[0] + t.rubbed[1] * t.rubbed[1]).sqrt();
+                if rub <= 0.0 || slid < RUBS_FROM || -t.closing > slid {
+                    continue;
+                }
+                // (The road pushes up, and here only at a car that stands on its nose or lies over.)
+                high |= b != NONE || t.n[1] > 0.7 || back(one.rot, t.ra)[1] + one.com[1] > KERB_REACH;
+                all += rub;
+                if rub > most.0 {
+                    most = (rub, slid, k);
+                }
+            }
+            let (rub, slid, k) = most;
+            if rub <= 0.0 {
+                continue;
+            }
+            let (ra, n) = (self.touches[k].ra, self.touches[k].n);
+            let at = add(self.list[a].pos, ra);
+            // A low car meets a wall no higher than others meet a kerb: what stands on past it is a wall.
+            if !high && !self.met(at, n).is_some_and(|c| self.ground.stops(c[0], c[1] + KERB_HIGH, c[2])) {
+                continue;
+            }
+            // Between two walls, or in a row of cars, it rubs on all of them in the one step.
+            let step = self.solver_step;
+            let before = self.list[me].live.as_ref().and_then(|l| l.vehicle()).map(|v| v.rubbing).filter(|r| r.step == step);
+            let mut now = before.unwrap_or(Rubbing { step, ..Rubbing::default() });
+            if rub > now.most {
+                // (The place may lie as deep in either as the two overlap: its outside is looked at first.)
+                let over = scale(n, self.touches[k].depth.max(0.0));
+                let kind = if other == NONE {
+                    self.met(at, n).map_or(0, |c| surface::wall_kind_at(&mut self.ground, c))
+                } else if other == a {
+                    self.list[a].stuff_met(sub(at, over), scale(n, -1.0))
+                } else {
+                    self.list[b].stuff_met(add(at, over), n)
+                };
+                now.most = rub;
+                now.of = Rub { at, slid, kind, ..now.of };
+            }
+            now.of.drag += all * self.list[me].inv_mass / STEP;
+            if let Some(veh) = self.list[me].live.as_mut().and_then(|l| l.vehicle_mut()) {
+                veh.rubbing = now;
+                if now.of.drag > veh.rub.drag {
+                    veh.rub = now.of;
+                }
+            }
+        }
+    }
+
     /// Of this step's touches, the hardest meetings are kept to be told (`STRUCK`) and vehicle crashes applied.
     pub(in crate::bodies) fn meetings(&mut self) -> usize {
         let from = self.struck.len();
@@ -1851,6 +1952,9 @@ impl Bodies {
             }
             let start = t;
             t = end;
+            if push > 0.0 {
+                self.rubs(a, b, start..end);
+            }
             let body = &self.list[a];
             let closing_speed = -self.touches[hardest].closing;
             // In a pileup two bumpers can already be travelling together when a
@@ -2032,13 +2136,7 @@ impl Bodies {
             let theirs = if b == NONE {
                 self.met(s.at, n).map_or(0, |c| self.ground.kind(c[0], c[1], c[2]))
             } else {
-                let other = &self.list[b];
-                let (cell, _) = other.cell_at(s.at);
-                if other.solid(cell) {
-                    other.cells[other.at(cell[0] as usize, cell[1] as usize, cell[2] as usize)]
-                } else {
-                    other.stuff as Kind
-                }
+                self.list[b].stuff_met(s.at, n)
             };
             s.kinds = [self.list[a].kind_at(ra), theirs];
             self.struck.push(s);
@@ -2072,12 +2170,14 @@ impl Bodies {
     pub(in crate::bodies) fn tell_live(&mut self) {
         let mut words: Vec<u32> = Vec::new();
         let mut wheels: Vec<u32> = Vec::new();
+        let mut rubs: Vec<u32> = Vec::new();
         for b in &mut self.list {
             let Some(live) = &mut b.live else { continue };
             if b.asleep {
                 // What its wheels did before it slept is no news once it wakes.
                 if let Archetype::Vehicle(veh) = &mut live.archetype {
                     veh.untold = false;
+                    veh.rub = Rub::default();
                 }
                 continue;
             }
@@ -2087,6 +2187,12 @@ impl Bodies {
                 && veh.untold
             {
                 wheels.extend(veh.tell_wheels(b.id, &live.feet, live.on));
+                let rub = std::mem::take(&mut veh.rub);
+                if rub.drag > 0.0 {
+                    let at = self.origin.words(rub.at);
+                    let rub: [u32; vehicle::SCRAPE_WORDS] = [b.id, at[0], at[1], at[2], rub.slid.to_bits(), rub.drag.to_bits(), rub.kind as u32];
+                    rubs.extend(rub);
+                }
             }
             let front = turn(b.rot, FRONTS[live.front as usize]);
             let touches = b.touched;
@@ -2132,6 +2238,9 @@ impl Bodies {
         }
         if !wheels.is_empty() {
             self.record(WHEELS, &wheels);
+        }
+        if !rubs.is_empty() {
+            self.record(SCRAPE, &rubs);
         }
     }
 

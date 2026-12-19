@@ -4,7 +4,7 @@
 //
 // A patch's pitch is for a piece about 30 cm across: a bigger piece is lower and rings longer, by the synthesiser's rule.
 import type { Patch } from './patch.ts'
-import { cueOf, tagCues } from './ai.ts'
+import { tagCue, cueOf, tagCues } from './ai.ts'
 
 /** The core's materials by number (core/src/kinds.rs), as form.mjs names them. */
 export const MATERIALS = ['air', 'earth', 'rock', 'grass', 'sand', 'water', 'asphalt', 'concrete', 'brick', 'plaster', 'wood', 'glass', 'steel', 'leaves', 'roofing', 'lamp'] as const
@@ -76,6 +76,8 @@ export const WORLD: Record<string, Patch> = {
   bodyBump: { how: 'struck', hard: 0.14, rough: 0.45, shape: 'lump', pitch: 82, ring: 0.055, damp: 0.92, bend: -0.15, air: { from: 320, to: 90, for: 0.06, gain: 0.35, q: 0.6 }, gain: 0.48 },
   carBump: { how: 'struck', hard: 0.32, rough: 0.55, shape: 'skin', pitch: 66, ring: 0.11, damp: 0.9, bend: -0.25, air: { from: 520, to: 110, for: 0.1, gain: 0.55, q: 0.65 }, gain: 0.8 },
   carCrunch: { how: 'struck', hard: 0.72, rough: 0.95, shape: 'plate', pitch: 155, ring: 0.16, damp: 0.82, bend: -0.2, pieces: { count: 6, over: 0.22, spread: 0.45 }, air: { from: 2400, to: 260, for: 0.22, gain: 0.85, q: 0.5 }, gain: 0.88 },
+  // The body rubbing along a wall, made again while it goes on. It plays the metal scrape clip the blades have, lower (#2017).
+  carScrape: { how: 'rubbed', hard: 0.7, rough: 0.95, shape: 'plate', pitch: 240, ring: 0.12, damp: 0.8, air: { from: 1900, to: 700, for: 0.35, gain: 0.6, q: 0.7 }, gain: 0.5 },
   carHorn: { how: 'blown', hard: 0.9, rough: 0.15, shape: 'tube', pitch: 415, ring: 0.08, damp: 0.28, gain: 0.55 },
   policeSiren: { how: 'blown', hard: 0.72, rough: 0.08, shape: 'tube', pitch: 680, ring: 0.12, damp: 0.3, gain: 0.42 },
   // Electric cars (EV) foley & motor surges: soft power-latch door, welcome chime + contactor click, electric torque surge.
@@ -111,3 +113,4 @@ tagCues(HIT, (k) => `hit_${k}`)
 // BREAK aliases (asphalt -> concrete, etc.) share the canonical patch reference; tag canonical entries first and preserve them.
 for (const [k, p] of Object.entries(BREAK)) if (!cueOf(p)) tagCues({ [k]: p }, () => `break_${k}`)
 tagCues(WORLD, (k) => `world_${camelToSnake(k)}`)
+tagCue(WORLD.carScrape, 'combat_blade_scrape')

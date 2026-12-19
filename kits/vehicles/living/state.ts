@@ -16,6 +16,7 @@ import type { GlassPanes, VehicleFront, WindowZone } from "../../../engine/page/
 import type { LookKit } from "../../../engine/page/look-kit.ts"
 import type { standsBy } from "../../../engine/page/eye.ts"
 import type { Tyres } from "../../../engine/page/living/tyres.ts"
+import type { Scrape } from "../../../engine/page/living/scrape.ts"
 import type { DriveTune, Fine, FineKept, Living, Making, Motor, Scheme, Thing, createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
 import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
@@ -162,6 +163,10 @@ export interface LivingShared {
   tyres: Tyres
   /** The last crash answered: of which car, with what, in which frame and how hard (#2017). */
   crashed: { id: number; other: number; frame: number; hit: number } | null
+  /** Its body rubbing along something (#2017). */
+  scrape: Scrape
+  /** How long the core has said nothing of the driven car's wheels (the world's seconds). While it sleeps there is nothing to say, and it is -Infinity. */
+  unheard: number
   gear: number
   rpm: number
   shiftCool: number
