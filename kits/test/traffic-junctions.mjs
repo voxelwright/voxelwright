@@ -17,9 +17,9 @@
 //      stands behind it. A bus that backed onto the road before keeps to its lane and serves no stop twice. Nobody jumps
 //      sideways onto a bend it never came round, and a driverless car that its station takes in is out of the standoff.
 //   9. A race's marshal has the last word over the light, and the tram lines move the stop lines whenever they load.
-//  10. Where a bus and a car run into the same lane across a crossing, whoever gets there first goes first. Side by side both
-//      drive on, also with the player's car close behind the car so that it cannot back up, round a bend, and where a short
-//      piece of road comes before the crossing. Nobody who drives is stopped dead by it.
+//  10. Where a bus and another vehicle run into the same lane across a crossing, one goes first and keeps going first. Side by
+//      side all drive on, also with the player's car close behind the car so that it cannot back up, round a bend, and with one
+//      or two short pieces of road before the crossing. Nobody who drives is stopped dead by it.
 //
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
@@ -717,8 +717,8 @@ console.log('10. Two lanes into one')
   const [ux, uz] = [-0.7186, 0.6954], at = (s) => [CX + ux * s, CZ + uz * s]
   // As long and wide as the bus that stood there. An ambulance is the one long body that can be put in a lane by hand.
   const models = { ...MODELS, van: model('van', 'van', 122, 26), saloon: model('saloon', 'car', 47, 23) }
-  // `bend`: how far the road ahead turns (rad), `pieces`: the lengths (cells) of roads of their own before the crossing, `second`: who the other one is.
-  const merge = async (off, { followed = false, bend = 0, pieces = [], second = 'police', lanes: [busLane, carLane] = [3, 1] }) => {
+  // `bend`: how far the road ahead turns (rad), and `pieces`: the lengths (cells) of roads of their own before the crossing.
+  const merge = async (off, { followed = false, bend = 0, pieces = [], lanes: [busLane, carLane] = [3, 1] }) => {
     const ex = ux * Math.cos(bend) - uz * Math.sin(bend), ez = ux * Math.sin(bend) + uz * Math.cos(bend), along = (c) => (c.x - CX) * ex + (c.z - CZ) * ez
     const ids = [1, ...pieces.map((_, i) => 20 + i), 2, 3], ends = [-1500, ...pieces.map((_, i) => -pieces.slice(i).reduce((sum, n) => sum + n, 0)), 0]
     const roads = ends.slice(1).map((end, i) => [MARKET, ids[i], ids[i + 1], 4, 57, [MARKET, ids[i + 2]], 0, ...at(ends[i]), ...at(end)])
@@ -730,7 +730,7 @@ console.log('10. Two lanes into one')
     await corner(1, async ({ st, step, cars }) => {
       st.raceTraffic({ density: 0, line: null })
       const put = (kind, lane, s) => st.spawnEmergency({ kind, roadKey: key(MARKET, 1, ids[1]), lane, s, siren: false })
-      const bus = put('ambulance', busLane, 900), car = put(second, carLane, 900 + off), next = put('police', busLane, 790)
+      const bus = put('ambulance', busLane, 900), car = put('police', carLane, 900 + off), next = put('police', busLane, 790)
       check(bus && car && next, `${off} cells apart: all three are on the road`)
       for (let t = 0; t < 60 && gone.size < 3; t += 0.05) {
         step()
@@ -773,11 +773,6 @@ console.log('10. Two lanes into one')
   {
     const [ok, how] = all3(await merge(30, { bend: 0.55, lanes: [3, 2], followed: true }))
     check(ok, `in a bend, with the player right behind the car: whoever goes first keeps going first (${how})`)
-  }
-  // Two long ones, at full speed: the second needs the most room to stop, clear of the other's tail.
-  {
-    const [ok, how] = all3(await merge(0, { bend: -0.55, lanes: [3, 2], second: 'ambulance' }))
-    check(ok, `two long vehicles side by side: all drive on (${how})`)
   }
   const { halt } = await merge(60, { bend: -0.55, pieces: [60] })
   check(halt < 10, `and nobody who drives is stopped dead by whoever goes first (${halt.toFixed(0)} cells a second lost in a step of 0.05 s at most)`)

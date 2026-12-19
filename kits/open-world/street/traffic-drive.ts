@@ -67,7 +67,7 @@ const BACK_SPEED = 14, BACK_CLEAR = 2, BACK_CLEAR_FEET = 8
 /** Seconds that a car which backed up lets the others go first. */
 const GIVES_WAY_S = 7
 /** Cells before the end of a road from which a car looks for one that runs into the same lane behind it, and the seconds ahead it judges who gets there first. */
-const MERGE_LOOK = 300, MERGE_AHEAD_S = 1
+const MERGE_LOOK = 220, MERGE_AHEAD_S = 1
 
 export function createTrafficDrive(tc: TrafficShared) {
   const {
