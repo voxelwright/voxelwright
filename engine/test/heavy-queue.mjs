@@ -336,6 +336,10 @@ try {
     submit(env, [cls, flag, '--label', 'timed', ...marker(file, 'timed', 1500)])
     if (flag === '--exclusive') await begun(file, 'timed')
     submit(env, [other, '--label', 'after', ...marker(file, 'after', 200)])
+    // Every job takes the lock to run, whatever it thinks of the line: that of a timed one is not to be shared.
+    await begun(file, 'timed')
+    const shared = spawnSync('flock', ['-s', '-n', join(home, '.village', 'heavy.lock'), 'true']).status === 0
+    check(shared === (flag === '--exclusive'), `the lock of an ${flag} ${cls} job ${flag === '--alone' ? 'keeps out a job that decided to start all the same' : 'is shared'}`)
     await logged(home, 3)
     const s = spans(file)
     if (flag === '--exclusive') check(s.timed.start < s.before.end && s.after.start < s.timed.end, 'an --exclusive GPU job does not hold CPU jobs back')

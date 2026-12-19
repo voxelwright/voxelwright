@@ -426,7 +426,9 @@ async function runner(id) {
       } else console.log(`heavy: ${id} (${t.kind}${t.label ? ` ${t.label}` : ''}) taking ${LEGACY_LOCK}`)
       const wait = lent ? ['-w', String(LOCK_WAIT_WITH_TURN), '-E', String(RETRY)] : []
       updateTicket(id, { lockAsked: Date.now() })
-      child = spawn('flock', [...wait, concurrent ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
+      // A job for itself holds the lock for itself: who decided on an older look at the line, or runs a heavy.mjs from
+      // before `--alone`, still cannot start beside it.
+      child = spawn('flock', [...wait, concurrent && !t.alone ? '-s' : '-x', LEGACY_LOCK, node, SELF, '_exec', id], {
         cwd: t.cwd, detached: true, stdio: 'inherit', env: { ...process.env, ...(lent ? { ...lent.env, VW_HEAVY_TURN_LENT: '1' } : {}) },
       })
       const code = await new Promise((done) => {
