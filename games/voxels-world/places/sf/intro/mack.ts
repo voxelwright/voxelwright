@@ -356,8 +356,10 @@ export function mackStory(d: PlayFeaturesDeps, garages: GaragesFeature, phone: P
         return
       }
       throw new Error('Car has not landed')
-    } catch {
+    } catch (e) {
       if (fresh && fresh !== alive.riding) discard(fresh)
+      // The player gets one message for every reason. Which it was is for whoever has to mend it.
+      console.warn(`North Beach: ${e instanceof Error ? e.message : e}`)
       if (token === generation) error('North Beach didn’t load. Try the drive again.', () => void arrive())
     } finally { unpin(pins) }
   }

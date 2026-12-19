@@ -408,6 +408,25 @@ test('the optimistic render position cannot count as a settled pickup', () => {
   assert.equal(settled({ feet: 4 }, at), true)
 })
 
+test('a car that falls asleep before a slow page has seen five reports has landed', () => {
+  // As measured on the Hoshi: awake for 1.3 s after it is put down, then not a word. One look a drawn frame.
+  const land = (ms, { feet = 4, off = 0, awake = 1300 } = {}) => {
+    let t = 0
+    const old = { feet: 4 }, settled = pickupSettled(old, 30, 16, 70, () => t)
+    let report = old, last = 0
+    for (t = ms; t <= 10000; t += ms) {
+      if (Math.min(t, awake) > last) { report = { feet }; last = Math.min(t, awake) }
+      if (settled(report, [30 + off, 24, 70])) return t
+    }
+    return Infinity
+  }
+  for (const ms of [17, 100, 250, 300, 400, 600]) assert.ok(land(ms) < 3000, `a frame every ${ms} ms: ${land(ms)} ms`)
+  assert.ok(land(17) < 200, 'a fast page waits for no silence')
+  assert.equal(land(300, { feet: 0 }), Infinity, 'silent in the air is not down')
+  assert.equal(land(300, { off: 60 }), Infinity, 'nor is a car asleep somewhere else')
+  assert.equal(land(300, { awake: 0 }), Infinity, 'nor one that never said a word since it was put there')
+})
+
 test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {
   const f = fixture()
   f.alive.where = () => ({ at: [START.x * 10, -21, START.z * 10] })

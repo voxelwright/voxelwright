@@ -6,11 +6,16 @@ import { stampBoxes, looseTimber, looseScaffold } from '../../../../engine/page/
 const M = 10
 // The mover issues one new LIVE object per physics report. A render frame
 // alone can repeat the optimistic position from Living.place indefinitely.
-export function pickupSettled(before: object | undefined, x: number, y: number, z: number) {
-  let prior = before, settled = 0, received = false
+// A car at rest goes to sleep about 1.3 s after it is put down, and then reports nothing more. A page that draws slowly
+// while a district loads sees too few of those reports to count five: one in place and then silence is a landing too.
+const ASLEEP_MS = 500
+export function pickupSettled(before: object | undefined, x: number, y: number, z: number, now = () => performance.now()) {
+  let prior = before, settled = 0, received = false, heard = 0
   return (report: { feet: number } | undefined, at: readonly number[] | undefined) => {
-    if (!report || report === prior) return false
+    if (!report) return false
+    if (report === prior) return settled > 0 && now() - heard >= ASLEEP_MS
     prior = report
+    heard = now()
     // One response can already be in flight before placement is posted.
     if (!received) { received = true; return false }
     // Placement tolerance in cells, 50 horizontally (5 m) and 18 vertically (1.8 m).

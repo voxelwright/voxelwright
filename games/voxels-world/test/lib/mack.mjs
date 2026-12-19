@@ -291,6 +291,25 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
     await wait(() => engine.phone.activeAppId === 'messages' && engine.phone.open)
   }
   assert.equal(await page.locator('.mack-chat article').count(), 1, 'one message on reopening or resuming')
+  // What the landing waits on, behind the cover: the frames drawn, and the car's reports they saw.
+  await page.evaluate(() => {
+    const log = globalThis.__landing = { frames: 0, longest: 0, reports: 0, wheeled: 0, over: null }
+    let was = engine.alive.riding?.state, at = engine.alive.where(engine.alive.riding)?.at, t = performance.now(), from = 0
+    const tick = () => {
+      const now = performance.now(), car = engine.alive.riding, here = car && engine.alive.where(car)?.at
+      // (The cut is the jump across town: counted from there on, until the mission is over or has given up.)
+      if (!from && here && at && Math.hypot(here[0] - at[0], here[2] - at[2]) > 5000) from = now
+      if (from && !log.over) {
+        log.frames++; log.longest = Math.max(log.longest, Math.round(now - t))
+        if (car?.state !== was) { log.reports++; if ((car?.state?.feet ?? 0) >= 2) log.wheeled++ }
+        const landed = engine.save.get('intro')?.state === 'completed'
+        if (landed || document.querySelector('#mack')?.dataset.view === 'error') log.over = { ms: Math.round(now - from), landed }
+      }
+      was = car?.state; at = here; t = now
+      if (!log.over) requestAnimationFrame(tick)
+    }
+    tick()
+  })
   await hit('.mack-chat button')
   if (replay && !reloadInstall) {
     // Open the app as soon as the install chimes. BayOS keeps this first mount across the cut.
@@ -308,9 +327,14 @@ export async function finishIntro(page, { wait, shot, model, phone, interrupt, s
   }
   // Sample the first frame of free roam. Waiting for the welcome screenshot can
   // hide a falling car if the mover catches up before the stunt panel appears.
-  const landing = await page.waitForFunction(() => globalThis.engine?.save?.get('intro')?.state === 'completed' &&
-    { wheels: engine.alive.riding?.state?.feet ?? 0, welcome: document.querySelector('#mack .mk-banner')?.innerText }, null, { timeout: 120000 })
+  const landing = await page.waitForFunction(() => {
+    const failed = document.querySelector('#mack')?.dataset.view === 'error'
+    return (failed || globalThis.engine?.save?.get('intro')?.state === 'completed') &&
+      { failed, wheels: engine.alive.riding?.state?.feet ?? 0, welcome: document.querySelector('#mack .mk-banner')?.innerText, seen: globalThis.__landing }
+  }, null, { timeout: 120000 })
   const arrived = await landing.jsonValue()
+  console.log('Landing in North Beach', JSON.stringify(arrived.seen))
+  assert.ok(!arrived.failed, 'North Beach loads the first time, without Try again')
   assert.ok(arrived.wheels >= 2, 'the starter has landed before scoring resumes')
   if (noSpace) assert.match(arrived.welcome, /Couldn’t save progress/)
   const serviced = service && issued.starter === model
