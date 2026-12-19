@@ -109,7 +109,7 @@ const play = (asset, recs, { slope = 0, walks = false, room = 0 } = {}) => {
 }
 
 const dist = (a, b) => Math.hypot(...a.map((v, k) => v - b[k]))
-const judge = ({ frames }) => {
+const judge = ({ frames, stands }) => {
   for (const f of frames) assert.ok([f.low, ...f.hips, ...f.head].every(Number.isFinite), `${f.what}: a body is drawn (${f.low}, ${f.hips})`)
   const r = { float: 0, sunk: 0, hips: 0, head: 0, hand: 0, lastHips: 0, lastFeet: 0, up: 0, pop: 0, turn: 0, legs: 0 }
   // (The ragdoll leaves them a little over the road or in it, a pack on the back up to 30 cm in. They come to it by degrees:
@@ -122,9 +122,10 @@ const judge = ({ frames }) => {
       r.float = Math.max(r.float, f.what === 'walks' ? 0 : f.low - (early ? Math.max(0, lay) : 0))
       r.sunk = Math.max(r.sunk, -f.low - (early ? Math.max(0, -lay) : 0))
     }
-    // Off their back both legs hung in the air as the chest came up, with nothing under them but the seat.
-    const rising = (i - from) * DT
-    if (f.what === 'rises' && rising > RAGDOLL_OUT_SECONDS + 0.05 && rising < 0.9) r.legs = Math.max(r.legs, Math.min(...f.shoes))
+    // Off their back both legs hung in the air as the chest came up, with nothing under them but the seat. Each is down for
+    // as long as it is held, and then one of them.
+    const rising = (i - from) * DT, held = (stands.on && RISES[stands.on].feetLie || 0) * (RISES[stands.on]?.seconds ?? 0)
+    if (f.what === 'rises' && rising > RAGDOLL_OUT_SECONDS + 0.05 && rising < 0.9) r.legs = Math.max(r.legs, rising < held ? Math.max(...f.shoes) : Math.min(...f.shoes))
     if (f.what === 'lies' && i < 20) continue
     r.hips = Math.max(r.hips, dist(f.hips, was.hips) / DT); r.head = Math.max(r.head, dist(f.head, was.head) / DT)
     // A jump: how far the hips are from where the two frames before would have them next.

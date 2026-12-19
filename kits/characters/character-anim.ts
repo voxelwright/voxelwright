@@ -39,7 +39,8 @@ import {
   type PoseInertializer,
   type TransitionMode,
 } from './character-graph.ts'
-import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor } from './character-ragdoll.ts'
+import { applyRagdollPose, blendSimilarity, decomposeSimilarity, ragdollRigFor, segmentsOf } from './character-ragdoll.ts'
+import type { DrawnBody } from '../../engine/page/ragdoll-bridge.ts'
 import { RISES, type RiseTake } from './character-rise.ts'
 import {
   forwardKinematics, limbRigFor, mulMat4Into, qaxis, qbetween, qmul, qrot, quatFromMat, rotateNodeModelAxis, solveLeg, solveTwoBone,
@@ -1438,13 +1439,21 @@ export function snapshotPose(
 
 const SNAP_MODEL_SCRATCH = new Float32Array(16)
 
-/** Keeps the placement this frame is drawn with, and how it went since the last. */
-function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number): void {
+/** Keeps the placement this frame is drawn with, and how it went since the last. Put down somewhere else, it went
+ * nowhere. With time stopped it is as it was. */
+function keepPlacement(inst: CharacterAnimInstance, anchor: ArrayLike<number>, dt: number, teleported: boolean): void {
   for (let k = 0; k < 3; k++) {
-    inst.outGoes[k] = inst.hasOut && dt > 1e-4 ? (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt : 0
+    if (teleported || !inst.hasOut) inst.outGoes[k] = 0
+    else if (dt > 1e-3) inst.outGoes[k] = (inst.model[12 + k] + anchor[k] - inst.outModel[12 + k] - inst.outAnchor[k]) / dt
     inst.outAnchor[k] = anchor[k]
   }
   inst.outModel.set(inst.model)
+}
+
+/** The body as it was last drawn, and as it was going: what somebody who is struck falls from. */
+export function drawnBodyOf(inst: CharacterAnimInstance): DrawnBody | null {
+  const rig = inst.hasOut ? ragdollRigFor(inst.asset) : null
+  return rig && { ...segmentsOf(inst.asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), goes: [inst.velX, 0, inst.velZ] }
 }
 
 const smoothstep01 = (x: number): number => { const t = Math.max(0, Math.min(1, x)); return t * t * (3 - 2 * t) }
@@ -3028,7 +3037,7 @@ export function stepCharacterRootOnly(
   }
 
   writeCharacterModelMatrix(inst.model, p, anchor, asset.bounds, inst.variety.heightScale, inst.facing)
-  keepPlacement(inst, anchor, dt)
+  keepPlacement(inst, anchor, dt, teleported)
   inst.prevAnchor[0] = anchor[0]; inst.prevAnchor[1] = anchor[1]; inst.prevAnchor[2] = anchor[2]
   inst.wasInCar = Boolean(p.inCar)
 
@@ -3555,7 +3564,7 @@ export function stepCharacterAnim(
   inst.lastFullSeconds = seconds
   inst.wasInCar = Boolean(p.inCar)
   inst.outT.set(inst.localT); inst.outR.set(inst.localR); inst.outS.set(inst.localS)
-  keepPlacement(inst, anchor, dt)
+  keepPlacement(inst, anchor, dt, teleported)
   inst.hasOut = true
 
   if (asset.jointNodes.length > 0) {

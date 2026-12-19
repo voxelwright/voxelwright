@@ -641,12 +641,19 @@ export interface DrawnBody {
   readonly hips: Vec3
   /** World turn of each of the 13 segments (`x, y, z, w` each, by `BONE`). */
   readonly turns: Float32Array<ArrayBuffer>
+  /** The way they were really going, whichever way they faced (cells a second). */
+  readonly goes: Vec3
 }
 
-/** A drawn body going at `vel` (cells/s), as the core's `ragdoll_spawn_drawn` reads it. */
-export function drawnWords({ hips, turns }: DrawnBody, vel: Readonly<Vec3>): Float32Array<ArrayBuffer> {
+/** The furthest somebody's hips are from over their feet, crouched, at a run or lying (cells). */
+const HIPS_FROM_FEET = 12
+
+/** A drawn body as the core's `ragdoll_spawn_drawn` reads it. None if it was drawn somewhere else than where they stand
+ * now (`feet`): put down there, wound back in time or seen last somewhere else, they would fall where they are not. */
+export function drawnWords({ hips, turns, goes }: DrawnBody, feet: Readonly<Vec3>): Float32Array<ArrayBuffer> | undefined {
+  if (!(Math.hypot(hips[0] - feet[0], hips[2] - feet[2]) <= HIPS_FROM_FEET && Math.abs(hips[1] - feet[1]) <= HIPS_FROM_FEET)) return undefined
   const words = new Float32Array(6 + BONE_COUNT * 4)
-  words.set(hips, 0); words.set(vel, 3); words.set(turns, 6)
+  words.set(hips, 0); words.set(goes, 3); words.set(turns, 6)
   return words
 }
 

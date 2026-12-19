@@ -362,7 +362,7 @@ export function segmentsOf(
   world: ArrayLike<number>,
   model: ArrayLike<number>,
   anchor: readonly [number, number, number],
-): DrawnBody {
+): Omit<DrawnBody, 'goes'> {
   const turns = new Float32Array(BONE_COUNT * 4)
   decomposeSimilarity(model, 0, MODEL_Q, 0)
   for (let e = 0; e < rig.node.length; e++) {

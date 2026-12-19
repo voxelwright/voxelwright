@@ -74,12 +74,6 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
     return true
   }
 
-  /** The pose somebody falls from: the one they were last drawn in, going as they went. */
-  const lastDrawn = (p: Person) => {
-    const body = drawnBody?.(p.seed), pace = p.walking ? p.pace ?? 0 : 0
-    return body ? drawnWords(body, [Math.sin(p.yaw) * pace, 0, -Math.cos(p.yaw) * pace]) : undefined
-  }
-
   const knockPerson = (p: Person, impulse: V3, hit: HitOrBlast, opts?: HitOptions) => {
     const seed = p.seed, existing = limp.get(seed), poseNow = getRagdolls().poseFor(seed)
     const out = existing?.ko || getRagdolls().isKnockedOut(seed)
@@ -99,7 +93,8 @@ export function createFolkKnockback({ deps, limp, folkRise, ragdolls: getRagdoll
       at: poseNow ? [poseNow.pelvisPos[0], poseNow.pelvisPos[1], poseNow.pelvisPos[2]] : [p.at[0], p.at[1] + 9, p.at[2]],
     }
     limp.set(seed, entry)
-    const drawn = lastDrawn(p)
+    // The pose they fall from: the one they were last drawn in, going as they went.
+    const body = drawnBody?.(seed), drawn = body ? drawnWords(body, spawnAt) : undefined
     const failed = () => { if (limp.get(seed)?.token === token && !getRagdolls().poseFor(seed)) limp.delete(seed) }
     void getRagdolls().onHitOrBlast(seed, spawnAt, impulse, hit, limbs, { ...opts, ...out && { ko: true, vocal: false }, yaw: poseNow?.yaw ?? p.yaw, drawn }).then((done) => {
       if (!done) { failed(); return }

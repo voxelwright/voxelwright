@@ -7,9 +7,9 @@
 // With --standing the same is measured of the standing start, which fails.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { createAnimInstance, stepCharacterAnim } from '../characters/character-anim.ts'
+import { createAnimInstance, drawnBodyOf, stepCharacterAnim } from '../characters/character-anim.ts'
 import { borrowClips } from '../characters/character-borrow.ts'
-import { ragdollRigFor, segmentsOf } from '../characters/character-ragdoll.ts'
+import { ragdollRigFor } from '../characters/character-ragdoll.ts'
 import { BONE, drawnWords, poseToLimbTransforms, quatRotate } from '../../engine/page/ragdoll-bridge.ts'
 import { read } from '../../engine/page/told.ts'
 import { roster, donors } from './motion/cast.mjs'
@@ -30,25 +30,26 @@ const DOING = {
   standing: {}, walking: { walking: 1, pace: 14 }, running: { walking: 1, running: 1, pace: 40 },
   'filming with a phone': { filming: 1 }, 'on a phone as they walk': { reading: 1, walking: 1, pace: 12 }, crouching: { crouching: true, walking: 1, pace: 8 },
 }
-/** Somebody drawn at the place above for `frames`, then their body as the renderer hands it over. */
-const drawnAs = (asset, person, frames, yaw = 0.7) => {
-  const inst = createAnimInstance(asset), pace = person.pace ?? 0, go = [Math.sin(yaw) * pace, 0, -Math.cos(yaw) * pace]
+/** Somebody drawn at the place above for `frames`, then their body as the renderer hands it over. `aside`: how far from the way
+ * they face they go (radians). */
+const drawnAs = (asset, person, frames, yaw = 0.7, aside = 0) => {
+  const inst = createAnimInstance(asset), pace = person.pace ?? 0, go = [Math.sin(yaw + aside) * pace, 0, -Math.cos(yaw + aside) * pace]
   let t = 50
   for (let i = frames; i >= 0; i--) {
     t += DT
     const at = [X - go[0] * i * DT, FLOOR, Z - go[2] * i * DT]
     stepCharacterAnim(inst, { seed: 11, own: false, walking: 0, running: 0, stride: 0, time: t, down: 0, yaw, ...person, at }, [X - 8, FLOOR, Z - 8], t)
   }
-  return { body: segmentsOf(asset, ragdollRigFor(asset), inst.worldMats, inst.outModel, inst.outAnchor), go, yaw }
+  return { body: drawnBodyOf(inst), go, yaw, inst, t }
 }
-const spawn = ({ body, go, yaw }) => {
+const spawn = ({ body, yaw }) => {
   if (STANDING) return core.ragdoll_spawn(X, FLOOR, Z, yaw)
-  const words = drawnWords(body, go), room = core.edits_room(words.length)
+  const words = drawnWords(body, [X, FLOOR, Z]), room = core.edits_room(words.length)
   new Float32Array(core.memory.buffer, room, words.length).set(words)
   return core.ragdoll_spawn_drawn(X, FLOOR, Z, yaw, words.length)
 }
-const step = (id) => {
-  const n = core.bodies_advance(DT)
+const step = (id, dt = DT) => {
+  const n = core.bodies_advance(dt)
   return read(new Uint32Array(core.memory.buffer, core.bodies_words(), n)).poses.find((p) => p.id === id)
 }
 
@@ -100,7 +101,7 @@ const step = (id) => {
 }
 {
   // A driver jumps out at 100 km/h: their ragdoll starts beside the door. Told in the car's own frame, they go out by it.
-  const asset = packs[0], rig = ragdollRigFor(asset), inst = createAnimInstance(asset), SPEED = 278, SIDE = 14
+  const asset = packs[0], inst = createAnimInstance(asset), SPEED = 278, SIDE = 14
   const id = core.ragdoll_spawn(X, FLOOR, Z, 0), raw = step(id)
   core.ragdoll_remove(id)
   let quickest = 0, behind = 0, last = null, end = null
@@ -108,7 +109,7 @@ const step = (id) => {
     const t = 50 + i * DT, z = Z - SPEED * i * DT, at = [X, FLOOR, z], out = i >= 30
     const how = out ? { at: [X + SIDE, FLOOR, z], ragdollPose: poseToLimbTransforms({ ...raw, pelvisPos: [X + SIDE, raw.pelvisPos[1], z] }) } : { at, inCar: true }
     stepCharacterAnim(inst, { seed: 11, own: true, walking: 0, running: 0, stride: 0, time: t, down: 0, yaw: 0, ...how }, [X - 8, FLOOR, Z - 8], t)
-    const { hips } = segmentsOf(asset, rig, inst.worldMats, inst.outModel, inst.outAnchor), here = [hips[0] - X, hips[1], hips[2] - z]
+    const { hips } = drawnBodyOf(inst), here = [hips[0] - X, hips[1], hips[2] - z]
     if (out) { quickest = Math.max(quickest, Math.hypot(...here.map((v, k) => v - last[k]))); behind = Math.max(behind, here[2] - Math.max(last[2], 0)) }
     last = here; end = here
   }
@@ -119,13 +120,67 @@ const step = (id) => {
   ok('out of a moving car they go by its door, and not from the seat to the road in two frames')
 }
 {
+  // Knocked about, every limb is solid to the others. A phone held to the chest may not be flung off it by the first step:
+  // struck twice with nothing left over, they only begin to fall.
+  let worst = 0, whose = ''
+  for (const asset of packs) for (const what of ['filming with a phone', 'on a phone as they walk', 'running']) {
+    const d = drawnAs(asset, DOING[what], 71), id = spawn(d)
+    for (const way of [1, -1]) core.ragdoll_hit(id, BONE.Pelvis, 4000 * way, 0, 0, 0)
+    let was = step(id, 1 / 240)
+    assert.equal(was.mode, 2, 'they are limp')
+    for (let i = 0; i < 4; i++) {
+      const now = step(id, 1 / 240)
+      for (let b = 0; b < 13; b++) {
+        const spin = between(quatRotate(was.bones[b], along(b)), quatRotate(now.bones[b], along(b))) * 240 - (DOING[what].pace ?? 0) / 4
+        if (b !== BONE.FootL && b !== BONE.FootR && spin > worst) { worst = spin; whose = `${asset.name}, ${what}, ${Object.keys(BONE).find((k) => BONE[k] === b)}` }
+      }
+      was = now
+    }
+    core.ragdoll_remove(id)
+  }
+  console.log(`      limp, a limb turns at ${worst.toFixed(1)} rad/s at the most in the first steps (${whose})`)
+  assert.ok(worst < 8, `a limb is flung off the body it starts in (${worst.toFixed(1)} rad/s: ${whose})`)
+  ok('nor are limbs that touch flung apart as they go limp')
+}
+{
+  // An officer backs off and steps aside with their eyes on whoever they aim at. Struck, they fell towards them.
+  for (const aside of [Math.PI, Math.PI / 2, -Math.PI / 2]) {
+    const { body, go } = drawnAs(packs[0], { walking: 1, pace: 18 }, 60, 0.7, aside)
+    assert.ok(Math.hypot(body.goes[0] - go[0], body.goes[2] - go[2]) < 1 && body.goes[1] === 0, `they fall the way they went (${body.goes}, not ${go})`)
+  }
+  ok('they fall the way they were going, whichever way they faced')
+}
+{
+  // Put down somewhere else: the body that was drawn is not there, and the way there was no speed of theirs.
+  const there = drawnAs(packs[0], DOING.walking, 60)
+  assert.equal(drawnWords(there.body, [X + 100, FLOOR, Z]), undefined, 'a body drawn 10 m away is nobody’s here')
+  assert.ok(drawnWords(there.body, [X + 3, FLOOR, Z]), 'one that was drawn a step ago is')
+  const { inst, t } = there, pose = { ...step(spawn(there)) }, at = [X + 100, FLOOR, Z], anchor = [X - 8, FLOOR, Z - 8]
+  const how = { seed: 11, own: false, walking: 0, running: 0, stride: 0, down: 0, yaw: 0.7, at }
+  stepCharacterAnim(inst, { ...how, time: t + DT }, anchor, t + DT)
+  let far = 0
+  for (let i = 2; i < 14; i++) {
+    stepCharacterAnim(inst, { ...how, time: t + i * DT, ragdollPose: poseToLimbTransforms({ ...pose, pelvisPos: [at[0], pose.pelvisPos[1], Z] }) }, anchor, t + i * DT)
+    const { hips } = drawnBodyOf(inst)
+    far = Math.max(far, Math.hypot(hips[0] - at[0], hips[2] - Z))
+  }
+  assert.ok(far < 4, `struck as they were put down, they are drawn ${far.toFixed(0)} cells from where they lie`)
+  ok('somebody put down elsewhere falls there, and does not fly on')
+}
+{
   // Words that are no pose: somebody stands there, as before.
   for (const spoil of [(w) => { w[0] = NaN }, (w) => { w.fill(0, 6, 10) }, (w) => w.subarray(1)]) {
-    let words = drawnWords(drawnAs(packs[0], {}, 60).body, [0, 0, 0]); words = spoil(words) ?? words
+    let words = drawnWords(drawnAs(packs[0], {}, 60).body, [X, FLOOR, Z]); words = spoil(words) ?? words
     new Float32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words)
     const id = core.ragdoll_spawn_drawn(X, FLOOR, Z, 0, words.length), pose = step(id)
     assert.ok(pose && quatRotate(pose.bones[BONE.Chest], [0, 1, 0])[1] > 0.99 && pose.pelvisPos.every(Number.isFinite))
     core.ragdoll_remove(id)
+  }
+  // A place that is none: nobody is made, and that is said.
+  const words = drawnWords(drawnAs(packs[0], {}, 60).body, [X, FLOOR, Z])
+  for (const at of [[NaN, FLOOR, Z], [X, Infinity, Z], [X, FLOOR, -Infinity]]) {
+    new Float32Array(core.memory.buffer, core.edits_room(words.length), words.length).set(words)
+    assert.deepEqual([core.ragdoll_spawn_drawn(...at, 0, words.length), core.ragdoll_spawn(...at, 0)], [0, 0])
   }
   ok('told nonsense, the core stands them up straight')
 }
