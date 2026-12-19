@@ -161,13 +161,14 @@ def deglare_tail_lens(rgb, is_tail, glass):
     return out
 
 
-def neutralize_reverse_lens(rgb, is_tail, glass):
+def neutralize_reverse_lens(rgb, is_tail, glass, xyz=None):
     """Neutralize warm pink/red cast on a clear reverse insert inside a red-and-clear tail lamp.
 
-    Runs strictly inside the registered tail-lamp mask (`is_tail`) and only when the housing
-    contains a substantial red brake region (>= 20% of tail texels) alongside a bright neutral
-    insert (`min(G, B) > 85`, `R - max(G, B) < 35`), so all-clear housings and red lenses stay
-    untouched while preventing warm white cast from crossing the shader's linear-red brake floor.
+    Runs strictly inside each isolated physical tail-lamp housing (`is_tail`, clustered in 3D when
+    `xyz` is given so a red housing cannot enable neutralization in a separate all-clear housing)
+    and only when that housing contains a substantial red brake region (>= 20% of its texels)
+    alongside a genuinely neutral bright insert (`min(G, B) > 85`, `R - max(G, B) < 35`,
+    `|G - B| < 25`), preserving red lenses, warm yellow turn signals, and all-clear housings.
     """
     if not np.any(is_tail):
         return rgb
@@ -175,13 +176,39 @@ def neutralize_reverse_lens(rgb, is_tail, glass):
     mx_gb = np.maximum(g, b)
     mn_gb = np.minimum(g, b)
     chroma = r - mx_gb
-    red_zone = is_tail & (r > 70.0) & (chroma > 35.0)
-    if int(red_zone.sum()) < 0.20 * int(is_tail.sum()):
+    red_px = is_tail & (r > 70.0) & (chroma > 35.0)
+    eligible = np.zeros(len(rgb), bool)
+    tail_idx = np.flatnonzero(is_tail)
+    if xyz is not None and len(tail_idx):
+        # Cluster tail texels into disconnected physical housings via 50 mm 3D voxel occupancy.
+        pts = xyz[tail_idx]
+        vox = np.floor(pts / 50.0).astype(np.int64)
+        uniq, inv = np.unique(vox, axis=0, return_inverse=True)
+        lo = uniq.min(axis=0)
+        rel = uniq - lo
+        dims = rel.max(axis=0) + 1
+        if int(dims[0] * dims[1] * dims[2]) <= 500_000:
+            grid = np.zeros(tuple(int(d) for d in dims), bool)
+            grid[rel[:, 0], rel[:, 1], rel[:, 2]] = True
+            lab3d, n_h = ndimage.label(grid, structure=np.ones((3, 3, 3), int))
+            h_id = lab3d[rel[inv, 0], rel[inv, 1], rel[inv, 2]]
+        else:
+            h_id = np.where(pts[:, 2] < 0, 1, 2)
+            n_h = 2
+        for hid in range(1, n_h + 1):
+            sel = tail_idx[h_id == hid]
+            if len(sel) and int(red_px[sel].sum()) >= 0.20 * len(sel):
+                eligible[sel] = True
+    else:
+        if int(red_px.sum()) >= 0.20 * int(is_tail.sum()):
+            eligible = is_tail
+    if not np.any(eligible):
         return rgb
-    w = (is_tail.astype(np.float32) * glass
+    w = (eligible.astype(np.float32) * glass
          * ramp((35.0 - chroma) / 15.0)
          * ramp((mn_gb - 85.0) / 25.0)
          * ramp((25.0 - (mx_gb - r)) / 10.0)
+         * ramp((25.0 - np.abs(g - b)) / 10.0)
          * (chroma > 0.0).astype(np.float32))
     if not np.any(w > 0.0):
         return rgb
@@ -249,7 +276,7 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     q = rgb[optic]
     is_tail = mask[my[optic], mx[optic], 2] > 127
     q = deglare_tail_lens(q, is_tail, glass)
-    q = neutralize_reverse_lens(q, is_tail, glass)
+    q = neutralize_reverse_lens(q, is_tail, glass, xyz[optic])
     # Restore the dark projector and bright lens while preserving hue.
     q += glass[:, None] * .68 * (q-132)
     rgb[optic] = q

@@ -313,23 +313,30 @@ def surfaces(bad):
     if mat[300, 200, 0] != 0 or mat[40, 40, 0] != 255:
         bad.append('repainting affects the grille or misses the blue body')
     # Clear reverse insert neutralization inside a red+clear tail housing: strips warm pink cast on the
-    # bright neutral reverse insert while preserving saturated red brake pixels and leaving all-clear housings alone.
+    # bright neutral reverse insert while preserving saturated red brake pixels, warm yellow turn signals,
+    # and disconnected all-clear housings.
     red_px = np.tile(np.array([175.0, 48.0, 50.0], np.float32), (80, 1))
     warm_rev = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (20, 1))
-    mixed = np.vstack([red_px, warm_rev])
+    warm_yel = np.tile(np.array([220.0, 200.0, 110.0], np.float32), (20, 1))
+    sep_clr = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (40, 1))
+    mixed = np.vstack([red_px, warm_rev, warm_yel, sep_clr])
+    # Housing 1 at z=-600 (mixed red + warm reverse + warm yellow); Housing 2 at z=+600 (disconnected all-clear).
+    xyz_h = np.vstack([
+        np.tile(np.array([-2100.0, 700.0, -600.0], np.float64), (120, 1)),
+        np.tile(np.array([-2100.0, 700.0,  600.0], np.float64), (40, 1)),
+    ])
     is_tail = np.ones(len(mixed), bool)
     glass = np.ones(len(mixed), np.float32)
-    out_m = skin.neutralize_reverse_lens(mixed, is_tail, glass)
+    out_m = skin.neutralize_reverse_lens(mixed, is_tail, glass, xyz_h)
     if not np.allclose(out_m[:80], red_px, atol=0.5):
         bad.append(f'neutralize_reverse_lens altered red brake lens: {out_m[0]}')
     if float(out_m[80, 0] - max(out_m[80, 1], out_m[80, 2])) > 2.0:
         bad.append(f'neutralize_reverse_lens left warm red cast on reverse insert: {out_m[80]}')
-    # All-clear housing (no red pixels): must stay untouched.
-    clear_only = np.tile(np.array([161.0, 145.0, 141.0], np.float32), (100, 1))
-    out_c = skin.neutralize_reverse_lens(clear_only, np.ones(100, bool), np.ones(100, np.float32))
-    if not np.array_equal(out_c, clear_only):
-        bad.append('neutralize_reverse_lens altered an all-clear housing')
-    print('  ok   the projected intake keeps both diagonals, exempts dark trim, and neutralizes clear reverse inserts inside red+clear housings only')
+    if not np.allclose(out_m[100:120], warm_yel, atol=0.5):
+        bad.append(f'neutralize_reverse_lens altered warm yellow turn signal: {out_m[100]}')
+    if not np.allclose(out_m[120:], sep_clr, atol=0.5):
+        bad.append(f'neutralize_reverse_lens leaked from red housing into disconnected all-clear housing: {out_m[120]}')
+    print('  ok   the projected intake keeps both diagonals, exempts dark trim, and neutralizes clear reverse inserts per isolated housing')
 
 
 def main():

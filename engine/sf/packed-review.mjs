@@ -154,7 +154,7 @@ export function projectRearTailClasses(pack, coreSize, width, height) {
     if (cz <= 0.1) return null
     const cx = dx * rx[0] + dy * rx[1] + dz * rx[2]
     const cy = dx * ux[0] + dy * ux[1] + dz * ux[2]
-    return [((cx * f / aspect) / cz * 0.5 + 0.5) * width, (0.5 - (cy * f) / cz * 0.5) * height, cz, pos[o + 6], pos[o + 7]]
+    return [((cx * f / aspect) / cz * 0.5 + 0.5) * width, (0.5 - (cy * f) / cz * 0.5) * height, 1 / cz, pos[o + 6] / cz, pos[o + 7] / cz]
   }
   const sample = (img, u, v) => {
     const uu = ((u % 1) + 1) % 1, vv = ((v % 1) + 1) % 1
@@ -181,18 +181,20 @@ export function projectRearTailClasses(pack, coreSize, width, height) {
         const w1 = ((p2[0] - px) * (p0[1] - py) - (p2[1] - py) * (p0[0] - px)) * invA
         const w2 = 1 - w0 - w1
         if (w0 < 0 || w1 < 0 || w2 < 0) continue
-        const z = w0 * p0[2] + w1 * p1[2] + w2 * p2[2]
+        const invZ = w0 * p0[2] + w1 * p1[2] + w2 * p2[2]
+        if (!(invZ > 0)) continue
+        const z = 1 / invZ
         const pid = y * width + x
         if (z >= zbuf[pid]) continue
         zbuf[pid] = z
-        const uu = w0 * p0[3] + w1 * p1[3] + w2 * p2[3]
-        const vv = w0 * p0[4] + w1 * p1[4] + w2 * p2[4]
+        const uu = (w0 * p0[3] + w1 * p1[3] + w2 * p2[3]) * z
+        const vv = (w0 * p0[4] + w1 * p1[4] + w2 * p2[4]) * z
         const m = sample(mask, uu, vv)
         if (m[2] > 127) {
           const c = sample(colour, uu, vv)
           const ch = c[0] - Math.max(c[1], c[2])
           if (c[0] > 70 && ch > 35) cls[pid] = 1
-          else if (Math.min(c[1], c[2]) > 95 && c[0] > 95 && ch < 35 && Math.max(c[1], c[2]) - c[0] < 25) cls[pid] = 2
+          else if (Math.min(c[1], c[2]) > 95 && c[0] > 95 && ch < 35 && Math.max(c[1], c[2]) - c[0] < 25 && Math.abs(c[1] - c[2]) < 25) cls[pid] = 2
           else cls[pid] = 3
         } else cls[pid] = 0
       }
@@ -202,42 +204,64 @@ export function projectRearTailClasses(pack, coreSize, width, height) {
 }
 
 // Compare off/on brake red gain on clear reverse inserts (2) separately from red brake
-// areas (1), per side. Only flags sides that have BOTH a real red brake zone (>= 150 px)
-// and a distinct clear insert (>= 100 px), so all-clear housings suffer zero penalty.
+// areas (1), isolated per connected tail-lamp housing so a red housing can never enable
+// checks on a separate all-clear housing. Only flags housings that have BOTH a real red
+// brake zone (>= 150 px) and a distinct clear insert (>= 100 px).
 export function judgeTailClearInsert(cls, width, height, rear, brakes) {
-  const sides = []
+  const seen = new Uint8Array(width * height)
+  const housings = []
   let spill = false
-  for (let s = 0; s < 2; s++) {
-    const xs0 = s === 0 ? 0 : (width >> 1), xs1 = s === 0 ? (width >> 1) : width
+  for (let sy = 2; sy < height - 2; sy++) for (let sx = 2; sx < width - 2; sx++) {
+    const start = sy * width + sx
+    if (!cls[start] || seen[start]) continue
+    seen[start] = 1
+    const q = [start]
     const redDr = [], clrDr = []
-    for (let y = 2; y < height - 2; y++) for (let x = Math.max(2, xs0); x < Math.min(width - 2, xs1); x++) {
-      const p = y * width + x, c = cls[p]
-      if (c === 0) continue
+    let sumX = 0
+    for (let i = 0; i < q.length; i++) {
+      const p = q[i], x = p % width, y = (p - x) / width
+      sumX += x
+      const c = cls[p]
       const dr = brakes.data[p * 4] - rear.data[p * 4]
       if (c === 1) redDr.push(dr)
-      else if (c === 2) {
+      else if (c === 2 && x >= 2 && x < width - 2 && y >= 2 && y < height - 2) {
         let nearRed = false
         for (let dy = -2; dy <= 2 && !nearRed; dy++) for (let dx = -2; dx <= 2; dx++) {
           if (cls[(y + dy) * width + (x + dx)] === 1) { nearRed = true; break }
         }
         if (!nearRed) clrDr.push(dr)
       }
+      if (x > 0 && cls[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; q.push(p - 1) }
+      if (x + 1 < width && cls[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; q.push(p + 1) }
+      if (y > 0 && cls[p - width] && !seen[p - width]) { seen[p - width] = 1; q.push(p - width) }
+      if (y + 1 < height && cls[p + width] && !seen[p + width]) { seen[p + width] = 1; q.push(p + width) }
     }
+    if (q.length < 40) continue
     redDr.sort((a, b) => a - b)
     clrDr.sort((a, b) => a - b)
     const med = a => a.length ? a[a.length >> 1] : null
     const clrLit = clrDr.length ? round(clrDr.filter(v => v > 55).length / clrDr.length) : 0
     const clrMed = med(clrDr)
-    const sideSpill = redDr.length >= 150 && clrDr.length >= 100 && clrMed > 55 && clrLit > 0.45
-    if (sideSpill) spill = true
-    sides.push({ side: s === 0 ? 'left' : 'right', redPx: redDr.length, redGainMed: med(redDr), clearPx: clrDr.length, clearGainMed: clrMed, clearLitShare: clrLit, spill: sideSpill })
+    const housingSpill = redDr.length >= 150 && clrDr.length >= 100 && clrMed > 55 && clrLit > 0.45
+    if (housingSpill) spill = true
+    housings.push({ side: sumX / q.length < width * 0.5 ? 'left' : 'right', pixels: q.length, redPx: redDr.length, redGainMed: med(redDr), clearPx: clrDr.length, clearGainMed: clrMed, clearLitShare: clrLit, spill: housingSpill })
   }
-  return { spill, sides }
+  return { spill, housings }
 }
 
 export function checkTailClearInsert(pack, coreSize, rear, brakes) {
   const cls = projectRearTailClasses(pack, coreSize, rear.width, rear.height)
   return cls ? judgeTailClearInsert(cls, rear.width, rear.height, rear, brakes) : null
+}
+
+export function applyTailClearInsert(row, rev) {
+  if (!rev) return
+  row.measures.brakes.reverseInsert = rev
+  if (rev.spill) {
+    row.pass = false
+    const msg = 'brake light spills into clear reverse insert'
+    row.why = row.why.startsWith('both front doors') ? msg : `${row.why}, ${msg}`
+  }
 }
 
 export function readReview(out, packDir = join(out, 'game')) {
@@ -271,16 +295,7 @@ export function readReview(out, packDir = join(out, 'game')) {
   }
   const rows = inspectFrames(getPic)
   for (const t of tiers) {
-    const rev = checkTailClearInsert(decoded[t], core.size, getPic(t + '-rear.png'), getPic(t + '-brakes.png'))
-    if (rev) {
-      const row = rows[t + '_actions']
-      row.measures.brakes.reverseInsert = rev
-      if (rev.spill) {
-        row.pass = false
-        const msg = 'brake light spills into clear reverse insert'
-        row.why = row.why.startsWith('both front doors') ? msg : `${row.why}, ${msg}`
-      }
-    }
+    applyTailClearInsert(rows[t + '_actions'], checkTailClearInsert(decoded[t], core.size, getPic(t + '-rear.png'), getPic(t + '-brakes.png')))
   }
   const jumps = chartJumps(nearest.desktop, nearest.phone)
   const lost = lostSwatches(nearest.desktop, nearest.phone)
