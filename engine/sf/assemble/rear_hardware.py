@@ -217,14 +217,53 @@ def foreground_mask(rgb):
     return ~outer_bg, is_bg, bg
 
 
-def key_exclusions(key_rgb):
-    r, g, b = key_rgb[:, :, 0], key_rgb[:, :, 1], key_rgb[:, :, 2]
-    return (
-        ((r > 160) & (b > 160) & (g < 100)) |
-        ((g > 160) & (r < 100) & (b < 100)) |
-        ((b > 160) & (r < 100) & (g < 100)) |
-        ((r > 160) & (g > 160) & (b < 100))
-    )
+def key_exclusions(key_rgb, tol=60.0):
+    """Pixels matching lampmask.py's four key colours (glass, head, tail, reflector) within tol=60."""
+    mx = key_rgb.max(axis=2)
+    mn = key_rgb.min(axis=2)
+    sat = ((mx - mn) >= 100.0) & ((mx - mn) >= 0.5 * np.maximum(mx, 1.0))
+    out = np.zeros(key_rgb.shape[:2], dtype=bool)
+    for target in ((255.0, 0.0, 255.0), (0.0, 255.0, 0.0), (0.0, 0.0, 255.0), (255.0, 255.0, 0.0)):
+        t = np.array(target, dtype=np.float32)
+        out |= np.all(np.abs(key_rgb - t) <= tol, axis=2) & sat
+    return out
+
+
+def align_key_exclusions(rear_key, fg_ref, bx0, bx1, y0, y1):
+    """Map rear key-view exclusions into `rear_rgb`'s exact pixel grid, handling both
+    mismatched resolutions and framing shifts (e.g. wheeled key sheet vs wheelless mesh view)."""
+    H, W = fg_ref.shape
+    if rear_key is None:
+        return np.zeros((H, W), dtype=bool)
+    raw_excl = key_exclusions(rear_key)
+    kh, kw = raw_excl.shape
+    fg_k, _, _ = foreground_mask(rear_key)
+    kys, _ = np.nonzero(fg_k)
+    if len(kys) >= 100:
+        ky0, ky1 = int(kys.min()), int(kys.max())
+        kym_lo = ky0 + int(0.55 * (ky1 - ky0))
+        kbody_cols = np.nonzero(fg_k[kym_lo:ky1 + 1].any(axis=0))[0]
+    else:
+        kbody_cols = np.empty(0, dtype=np.int64)
+
+    if len(kys) >= 100 and len(kbody_cols) >= 20 and (bx1 > bx0) and (y1 > y0):
+        kbx0, kbx1 = int(kbody_cols.min()), int(kbody_cols.max())
+        sx = (kbx1 - kbx0) / float(bx1 - bx0)
+        sy = (ky1 - ky0) / float(y1 - y0)
+        xs = np.rint(kbx0 + (np.arange(W, dtype=np.float64) - bx0) * sx).astype(np.int64)
+        ys = np.rint(ky0 + (np.arange(H, dtype=np.float64) - y0) * sy).astype(np.int64)
+        vx = (xs >= 0) & (xs < kw)
+        vy = (ys >= 0) & (ys < kh)
+        aligned = np.zeros((H, W), dtype=bool)
+        if vy.any() and vx.any():
+            aligned[np.ix_(vy, vx)] = raw_excl[np.ix_(ys[vy], xs[vx])]
+    elif (kh, kw) == (H, W):
+        aligned = raw_excl
+    else:
+        xs = np.clip(np.rint((np.arange(W, dtype=np.float64) + 0.5) * (kw / float(W)) - 0.5).astype(np.int64), 0, kw - 1)
+        ys = np.clip(np.rint((np.arange(H, dtype=np.float64) + 0.5) * (kh / float(H)) - 0.5).astype(np.int64), 0, kh - 1)
+        aligned = raw_excl[np.ix_(ys, xs)]
+    return morph_dilate(aligned, 2, 2)
 
 
 # ------------------------------------------------------------------ view + 3D detector
@@ -258,7 +297,7 @@ def detect_exhausts_and_diffuser(rear_rgb, rear_key, Pmm):
 
     lum = 0.299 * rear_rgb[:, :, 0] + 0.587 * rear_rgb[:, :, 1] + 0.114 * rear_rgb[:, :, 2]
     chroma = rear_rgb.max(axis=2) - rear_rgb.min(axis=2)
-    excl = morph_dilate(key_exclusions(rear_key), 2, 2) if rear_key is not None else np.zeros_like(fg)
+    excl = align_key_exclusions(rear_key, fg, bx0, bx1, y0, y1)
 
     y_search_top = y1 - int(0.32 * (y1 - y0))
     roi = np.zeros_like(fg)
@@ -698,7 +737,7 @@ def add_diffuser_valance(bm, uv_layer, bvh, x_min, diffuser, tips):
 
 
 def build_hardware_atlas(valance_rgb):
-    """Build compact 256x256 4-quadrant colour PNG + linear PBR material PNG."""
+    """Build compact 32x32 4-quadrant colour PNG + linear PBR material PNG."""
     half = ATLAS_SIZE // 2
     col = np.zeros((ATLAS_SIZE, ATLAS_SIZE, 3), dtype=np.uint8)
     mat = np.zeros((ATLAS_SIZE, ATLAS_SIZE, 4), dtype=np.uint8)
@@ -722,6 +761,7 @@ def export_bmesh_arrays(bm, uv_layer):
     bmesh.ops.triangulate(bm, faces=bm.faces)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.normal_update()
+    bm.verts.index_update()
 
     pos, nrm, uv, idx = [], [], [], []
     smooth_map = {}
@@ -932,9 +972,9 @@ def run_stage(src_glb, wells_json, views_dir, key_dir, dst_glb, rep_json, enable
             x_surf = h_ctr
         else:
             x_surf = x_min + 40.0
-        # Place open rear mouth 14 mm proud of surrounding valance/bumper lip, never behind outside's overall rear x_min
-        # (keeping zebra.py's camera frame bit-identical to sourceref).
-        x_mouth = max(x_min + 2.0, x_surf - 14.0)
+        # Place open rear mouth 14 mm proud of surrounding valance/bumper lip, leaving >= 2.5 mm margin after the
+        # 3.5 mm top slash bevel so hardware_rear never extends behind outside's rear x_min (locking zebra's camera frame).
+        x_mouth = max(x_min + 6.0, x_surf - 14.0)
         add_exhaust_pipe(bm_hw, uv_hw, x_mouth, y_c, z_c, r_out, r_bore, segs=28)
         # Flame anchor sits right at open bore mouth in wells/manifest mm coordinates (turned back by fs)
         anchor_mm = [round(float((x_mouth - 4.0) * fs), 1), round(y_c, 1), round(float(z_c * fs), 1)]
@@ -1061,6 +1101,20 @@ def selftest():
     assert ex1['layout'] == 'quad_outer' and len(ex1['tips']) == 4, f'Case 1 exhausts failed: {ex1}'
     assert ex1['diffuser'] is not None and len(ex1['diffuser']['fins_z_mm']) >= 2, f'Case 1 diffuser failed: {ex1}'
 
+    # Case 1b: Mismatched-resolution + shifted-framing key view masks out fake outer circular reflectors cleanly
+    rear1_fake = rear1.copy()
+    for px in (128, 352):
+        draw_circle(rear1_fake, px, 272, 7.5, 5.0, [205, 208, 212], [12, 12, 14])
+    key_hi = np.full((540, 720, 3), 128.0, dtype=np.float32)
+    # Shifted & scaled car silhouette (1.5x scale + offset) with yellow reflectors marking those two fake circles
+    key_hi[90:420, 140:530] = [45, 95, 195]
+    for fx in (128, 352):
+        kx = int(round(140 + (fx - 110) * (530 - 140) / float(370 - 110)))
+        ky = int(round(90 + (272 - 80) * (420 - 90) / float(300 - 80)))
+        key_hi[ky - 16:ky + 17, kx - 16:kx + 17] = [255, 255, 0]
+    ex1b = detect_exhausts_and_diffuser(rear1_fake, key_hi, P1)
+    assert ex1b['layout'] == 'quad_outer' and len(ex1b['tips']) == 4, f'Case 1b mismatched key registration failed: {ex1b}'
+
     # Case 2: Dual center exhausts, painted bumper (no wide dark diffuser)
     rear2 = np.broadcast_to(bg, (H, W, 3)).copy()
     rear2[120:300, 100:380] = [220, 120, 30]        # orange body bumper
@@ -1115,6 +1169,38 @@ def selftest():
             p_in = read_outside_mesh(J_in, B_in)
             p_out = read_outside_mesh(J_out, B_out)
             assert np.array_equal(p_in['pos'], p_out['pos']) and np.array_equal(p_in['idx'], p_out['idx']), 'outside mesh was mutated!'
+            # Inspect exported `hardware_rear` positions, UVs, triangle areas, rear camera bound, and welded topology
+            hw_node = next(n for n in J_out['nodes'] if n.get('name') == 'hardware_rear')
+            hw_prim = J_out['meshes'][hw_node['mesh']]['primitives'][0]
+            def _read_acc(J_g, B_g, ai):
+                a = J_g['accessors'][ai]; bv = J_g['bufferViews'][a['bufferView']]
+                off = bv.get('byteOffset', 0) + a.get('byteOffset', 0)
+                dt = np.float32 if a['componentType'] == 5126 else np.uint32
+                nc = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3}[a['type']]
+                return np.frombuffer(B_g, dt, count=a['count'] * nc, offset=off).reshape(a['count'], nc)
+            hw_pos = _read_acc(J_out, B_out, hw_prim['attributes']['POSITION'])
+            hw_uv = _read_acc(J_out, B_out, hw_prim['attributes']['TEXCOORD_0'])
+            hw_idx = _read_acc(J_out, B_out, hw_prim['indices']).reshape(-1, 3)
+            assert np.isfinite(hw_pos).all() and np.isfinite(hw_uv).all(), 'Non-finite exported hardware arrays'
+            assert float(hw_uv.min()) >= 0.0 and float(hw_uv.max()) <= 1.0, f'Exported UVs out of [0,1]: {hw_uv.min()}..{hw_uv.max()}'
+            assert float(hw_pos[:, 0].min()) >= float(p_out['pos'][:, 0].min()), (
+                f'hardware_rear protruded behind outside x_min: {hw_pos[:, 0].min()} < {p_out["pos"][:, 0].min()}'
+            )
+            tris_e = hw_pos[hw_idx].astype(np.float64)
+            areas_e = 0.5 * np.linalg.norm(np.cross(tris_e[:, 1] - tris_e[:, 0], tris_e[:, 2] - tris_e[:, 0]), axis=1)
+            assert float(areas_e.min()) > 1e-10, f'Degenerate zero-area hardware triangle: min area {areas_e.min()}'
+            # Verify exported welded mesh is strictly closed manifold (0 boundary, 0 non-manifold edges)
+            q_hw = np.round(hw_pos.astype(np.float64) * 1e5).astype(np.int64)
+            _, inv_hw = np.unique(q_hw, axis=0, return_inverse=True)
+            f_w = inv_hw[hw_idx]
+            edge_cnt = {}
+            for a_i, b_i, c_i in f_w.tolist():
+                for u_i, v_i in ((a_i, b_i), (b_i, c_i), (c_i, a_i)):
+                    ek = (u_i, v_i) if u_i < v_i else (v_i, u_i)
+                    edge_cnt[ek] = edge_cnt.get(ek, 0) + 1
+            exp_bdry = sum(1 for c_v in edge_cnt.values() if c_v == 1)
+            exp_nonman = sum(1 for c_v in edge_cnt.values() if c_v > 2)
+            assert exp_bdry == 0 and exp_nonman == 0, f'Exported hardware_rear non-manifold: bdry={exp_bdry} nonman={exp_nonman}'
 
             dst3 = os.path.join(tmp_dir, 'out3.glb')
             rep3_p = os.path.join(tmp_dir, 'rep3.json')

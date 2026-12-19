@@ -32,9 +32,9 @@ if hw_arg and os.path.exists(hw_arg):
         'enabled': bool(enabled),
         'present': bool(hw.get('present')),
         'exhaust_layout': hw.get('exhaust_layout', 'none'),
-        'diffuser': bool(hw.get('diffuser')),
+        'diffuser': bool((hw.get('diffuser') or {}).get('built')),
         'triangles': int(hw.get('triangles', 0)),
     }
-    if enabled and isinstance(hw.get('exhaust_tips'), list):
+    if enabled and hw.get('present') and isinstance(hw.get('exhaust_tips'), list) and len(hw['exhaust_tips']) > 0:
         m['exhaust_tips'] = hw['exhaust_tips']
 json.dump(m, open(f'{out}/car.json', 'w'), indent=1); print('manifest', f'{out}/car.json')

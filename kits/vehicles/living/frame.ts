@@ -417,7 +417,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           if (packTips !== null) {
             const bx = ls.riding.size[0] * 0.5, bz = ls.riding.size[2] * 0.5
             for (const [fwd, up, right] of packTips) {
-              const tip = ls.placeOf(ls.riding, [bx + lf[0] * fwd + lr[0] * right, up, bz + lf[2] * fwd + lr[2] * right])
+              // HSK1 packs are canonicalized to +X forward, +Z right and rendered with raw `body.rot` (`huskModelMatrix`).
+              const tip = ls.placeOf(ls.riding, [bx + fwd, up, bz + right])
               if (tip) rearTips.push(tip)
             }
           } else {

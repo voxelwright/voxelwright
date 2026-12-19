@@ -1263,16 +1263,24 @@ def zebra_rear_ripple(bad):
     smooth_away_from_crease[H // 2 - 8:H // 2 + 8, :] = False
     m_crease = ZB.surface_ripple_metrics(n_crease, region, jump, smooth_away_from_crease, mmpx)
 
+    # 4. Two smooth oppositely-sloped panels separated by a 1-px depth jump must NOT bridge turns or sign flips
+    n_split = mk_norm(np.zeros((H, W)), np.where(xx < W // 2, -0.3 + xx * 0.004, 0.3 - (xx - W // 2) * 0.004))
+    jump_split = np.zeros((H, W), dtype=bool)
+    jump_split[:, W // 2] = True
+    m_split = ZB.surface_ripple_metrics(n_split, region, jump_split, region & ~jump_split, mmpx)
+
     if not (m_smooth['turn_12mm_p95_deg'] < 2.0 and m_smooth['turn_36mm_p95_deg'] < 5.0 and m_smooth['ripple_flips_per_m'] == 0.0):
         bad.append(f'zebra.surface_ripple_metrics smooth panel too noisy: {m_smooth}')
     elif not (m_ripple['turn_12mm_p95_deg'] > 8.0 and m_ripple['turn_36mm_p95_deg'] > 18.0 and m_ripple['ripple_flips_per_m'] > 10.0):
         bad.append(f'zebra.surface_ripple_metrics failed to catch rippled panel: {m_ripple}')
     elif not (m_crease['interior_36mm_p75_deg'] < 3.0 and m_crease['ripple_flips_per_m'] < 1.0):
         bad.append(f'zebra.surface_ripple_metrics confused single crease with panel ripples: {m_crease}')
+    elif not (m_split['turn_36mm_p95_deg'] < 5.0 and m_split['ripple_flips_per_m'] == 0.0):
+        bad.append(f'zebra.surface_ripple_metrics bridged a depth jump: {m_split}')
     else:
         print(f'  ok   zebra rear/rear34 & ripple diagnostics: smooth 36mm p95={m_smooth["turn_36mm_p95_deg"]}° ({m_smooth["ripple_flips_per_m"]} flips/m), '
               f'ripple={m_ripple["turn_36mm_p95_deg"]}° ({m_ripple["ripple_flips_per_m"]} flips/m), '
-              f'single crease int36 p75={m_crease["interior_36mm_p75_deg"]}° ({m_crease["ripple_flips_per_m"]} flips/m)')
+              f'single crease int36 p75={m_crease["interior_36mm_p75_deg"]}°, split-jump p95={m_split["turn_36mm_p95_deg"]}° ({m_split["ripple_flips_per_m"]} flips/m)')
 
 
 

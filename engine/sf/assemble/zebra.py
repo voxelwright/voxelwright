@@ -109,8 +109,12 @@ def surface_ripple_metrics(N, region, jump, smooth, mmpx):
     def turns(mask, k):
         if H <= k or W <= k:
             return None
-        mh = mask[:, :-k] & mask[:, k:] & ~jump[:, :-k] & ~jump[:, k:]
-        mv = mask[:-k, :] & mask[k:, :] & ~jump[:-k, :] & ~jump[k:, :]
+        good = mask & ~jump
+        # Require every intermediate pixel in [p .. p+k] to be valid & jump-free so spans never bridge masked gaps.
+        bad_h = np.cumsum(~good, axis=1)
+        mh = (bad_h[:, k:] - bad_h[:, :-k] == 0) & good[:, :-k] & good[:, k:]
+        bad_v = np.cumsum(~good, axis=0)
+        mv = (bad_v[k:, :] - bad_v[:-k, :] == 0) & good[:-k, :] & good[k:, :]
         ah = np.degrees(np.arccos(np.clip((N[:, :-k][mh] * N[:, k:][mh]).sum(-1), -1, 1))) if mh.any() else np.empty(0)
         av = np.degrees(np.arccos(np.clip((N[:-k, :][mv] * N[k:, :][mv]).sum(-1), -1, 1))) if mv.any() else np.empty(0)
         a = np.concatenate([ah, av])
@@ -123,18 +127,27 @@ def surface_ripple_metrics(N, region, jump, smooth, mmpx):
     flips = 0
     span_m = 0.0
     if W > ks:
+        good_r = region & ~jump
+        bad_r = np.cumsum(~good_r, axis=1)
+        mh_s = (bad_r[:, ks:] - bad_r[:, :-ks] == 0) & good_r[:, :-ks] & good_r[:, ks:]
         dny = N[:, ks:, 1] - N[:, :-ks, 1]
-        mh_s = region[:, :-ks] & region[:, ks:] & ~jump[:, :-ks] & ~jump[:, ks:]
         for row_i in range(0, H, 2):
             m_row = mh_s[row_i]
-            cnt = int(m_row.sum())
-            if cnt < 10:
+            if not m_row.any():
                 continue
-            vals = dny[row_i, m_row]
-            sig = np.sign(vals[np.abs(vals) > 0.02])
-            if sig.size >= 2:
-                flips += int((sig[1:] != sig[:-1]).sum())
-            span_m += cnt * (mmpx / 1000.0)
+            # Count sign flips strictly inside each contiguous valid run (never bridging across gaps or depth jumps).
+            padded = np.r_[False, m_row, False]
+            starts = np.nonzero(padded[1:] & ~padded[:-1])[0]
+            ends = np.nonzero(~padded[1:] & padded[:-1])[0]
+            for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+                cnt = e_i - s_i
+                if cnt < 10:
+                    continue
+                vals = dny[row_i, s_i:e_i]
+                sig = np.sign(vals[np.abs(vals) > 0.02])
+                if sig.size >= 2:
+                    flips += int((sig[1:] != sig[:-1]).sum())
+                span_m += cnt * (mmpx / 1000.0)
 
     return {
         'turn_12mm_p50_deg': round(float(np.percentile(a12, 50)), 2) if a12 is not None else None,
