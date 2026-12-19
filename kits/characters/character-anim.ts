@@ -2306,6 +2306,17 @@ function groundLanding(inst: CharacterAnimInstance, phase: number, take: RiseTak
     solveTwoBone(asset, w, localR, arm, w[a+12] + x*spread, y, w[a+14] + z*spread,
       w[b+12] - w[a+12], w[b+13] - w[a+13], w[b+14] - w[a+14], weight)
   }
+  // Off their back the recorded legs hang 10 cm over the road for half a second as the chest comes up: a sit-up, with
+  // nothing under it but the seat.
+  const lies = take.feetLie === undefined || !rig.legL || !rig.legR ? 0 : brought * (1 - smoothstep01((phase - take.feetLie) / 0.14))
+  if (lies > 0) for (const [k, leg] of [rig.legL!, rig.legR!].entries()) {
+    const over = low[3 + k] + dy - 0.04
+    if (!(over > 0) || !Number.isFinite(over)) continue
+    const a = leg[0]*16, b = leg[1]*16, c = leg[2]*16
+    // (The knee stays over the line from hip to ankle: a leg nearly straight may not fold the other way.)
+    solveTwoBone(asset, w, localR, leg, w[c+12], w[c+13] - over, w[c+14],
+      w[b+12] - w[a+12], w[b+13] - w[a+13] + over, w[b+14] - w[a+14], lies)
+  }
   forwardKinematics(asset, localT, localR, localS, w)
 }
 
