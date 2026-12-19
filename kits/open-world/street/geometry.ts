@@ -31,6 +31,7 @@ import {
   RACE_WRECK_REST,
   TRAM_TRACK_HALF,
   mix,
+  type Car,
   type GridSlot,
   type LaneRoad,
   type MacroCar,
@@ -1067,4 +1068,21 @@ export function inTrackEnvelope(
     }
   }
   return false
+}
+
+/** How a driven car goes over the ground, from where it was last seen.
+ * A presentation frame may contain several solver answers or none. Use the
+ * direction between reported poses and the solver's ground speed (including
+ * sideslip). For older senders without ground speed, time the displacement. */
+export function followed(g: NonNullable<Car['going']>, x: number, z: number, dt: number, groundSpeed?: number): void {
+  if (Number.isNaN(g.x)) { g.x = x; g.z = z; g.dt = 0; return }
+  g.dt += dt
+  const mx = x - g.x, mz = z - g.z, travel = Math.hypot(mx, mz)
+  if (travel > 1e-3 && g.dt > 1e-4) {
+    if (groundSpeed !== undefined || travel / g.dt < 900) {
+      const scale = groundSpeed === undefined ? 1 / g.dt : groundSpeed / travel
+      g.vx = mx * scale; g.vz = mz * scale
+    }
+    g.x = x; g.z = z; g.dt = 0
+  } else if (g.dt > 0.08) { g.vx = 0; g.vz = 0 }
 }

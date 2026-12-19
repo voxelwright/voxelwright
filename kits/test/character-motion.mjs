@@ -1149,6 +1149,30 @@ check(() => {
   ok('a zero, tiny, five-second and backward step leave every joint finite and the body recovers')
 })
 
+// A shoe held through a bend is moved over, and goes back by degrees as it lifts. Beside a kerb there may be no room for that:
+// refused there on one frame, it was put there on the next ones, on its way back.
+check(() => {
+  let held = 0, inside = 0, who = ''
+  const { legL, legR, toeL, toeR, ankleLY, ankleRY } = limbRigFor(player)
+  for (const turn of [1.5, 2.6, 4, 6, 8]) for (const way of [1, -1]) for (const start of [0, 10, 20]) for (let kerb = 0.5; kerb < 2; kerb += 0.25) {
+    const inst = createAnimInstance(player), at = [0, 0, 0], ground = (x) => x >= kerb ? 1 : 0
+    let yaw = way * 0.4
+    for (let f = 0; f < 100; f++) {
+      if (f > start && f % 60 < 40) yaw += way * turn * DT
+      at[0] = Math.min(at[0] + Math.sin(yaw) * 6 * DT, kerb - 0.1); at[2] -= Math.cos(yaw) * 6 * DT
+      stepCharacterAnim(inst, { at: [...at], yaw, seed: 1, walking: 1, pace: 6, footGround: ground }, [0, 0, 0], f * DT)
+      // (The legs must be as they were moved over: not reached down to the ground as well.)
+      if (inst.heldToe < 0 || Math.abs(inst.footOffL) + Math.abs(inst.footOffR) > 0.01) continue
+      held++
+      const left = inst.heldToe === toeL, ankle = (left ? legL : legR)[2], over = local(inst, ankle)[1] - (left ? ankleLY : ankleRY)
+      if (over < 0.8 && [ankle, left ? toeL : toeR].some((n) => ground(world(inst, n)[0]) > 0)) { inside++; who ||= `turning at ${way * turn} rad/s, kerb ${kerb}, frame ${f}` }
+    }
+  }
+  assert.ok(held > 4000, `shoes are held beside a kerb (${held} frames)`)
+  assert.equal(inside, 0, `a held shoe stands in the kerb on ${inside} of ${held} frames (${who})`)
+  ok(`#1405 a shoe held through a bend, or on its way back from that, is never put into a kerb (${held} frames)`)
+})
+
 check(() => {
   const elder = byName.get('resident-10-chinatown-elder')
   const inst = createAnimInstance(elder)

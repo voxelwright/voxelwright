@@ -19,6 +19,10 @@ pub enum SurvivalReflex {
     StandingUp = 4,
 }
 
+/// How far the fall under someone must still go (cells, 2.5 m) for them to catch at an edge: further than from a road, a
+/// kerb or the roof of a car.
+const LEDGE_DROP: i32 = 25;
+
 /// Active hand grab-and-cling constraint anchored to a world point (#601).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GrabAnchor {
@@ -116,9 +120,13 @@ impl Ragdoll {
         r
     }
 
-    /// Enables all four autonomous PD survival reflexes on this ragdoll (#601).
+    /// Enables stumbling, covering from a blast and grabbing on this ragdoll (#601). Getting up is asked for
+    /// (`begin_get_up`): it has no hand or foot to push with, and the page has the recorded motion for it (#1405).
     pub fn enable_survival_reflexes(&mut self) {
-        self.reflexes = ReflexConfig::survival();
+        self.reflexes = ReflexConfig {
+            auto_stand_up: false,
+            ..ReflexConfig::survival()
+        };
     }
 
     /// Currently active survival reflex (#601).
@@ -221,10 +229,11 @@ impl Ragdoll {
     /// Evaluates active PD survival reflexes (balance stumble recovery, blast cover pose,
     /// ledge grab-and-cling auto-latch, and autonomous dynamic stand-up transition) (#601).
     /// Returns `(eff_target_pose, eff_pelvis_anchor_pos, eff_pelvis_hold_gain, eff_bone_gain)`.
-    pub(super) fn evaluate_survival_reflexes<F: FnMut([i32; 3]) -> bool>(
+    pub(super) fn evaluate_survival_reflexes<F: FnMut([i32; 3]) -> bool, G: FnMut([i32; 3]) -> Option<Vec3>>(
         &mut self,
         h: f32,
         solid: &mut F,
+        going: &mut G,
     ) -> ([Quat; BONE_COUNT], Vec3, f32, [f32; BONE_COUNT]) {
         let mut eff_target = self.target_pose;
         let mut eff_pelvis_pos = self.pelvis_anchor_pos;
@@ -243,11 +252,17 @@ impl Ragdoll {
             self.reflex_state.grab_right = None;
         }
 
-        // 1. Auto-ledge grab when falling and `grab_cling` is enabled.
+        // 1. Auto-ledge grab when falling and `grab_cling` is enabled. A ledge is an edge of the world's with a drop under
+        // them (#1405). Whoever was thrown down on a road held on to the road, and to the bonnet of a car that then drove
+        // off from under the place in the air their hand was fixed to.
         if self.reflexes.grab_cling
             && !self.is_missing(BoneId::Pelvis)
             && !self.is_missing(BoneId::Chest)
             && self.bones[BoneId::Pelvis.index()].vel[1] < -18.0
+            && {
+                let [x, y, z] = self.bones[BoneId::Pelvis.index()].pos.map(|v| v.floor() as i32);
+                !(1..=LEDGE_DROP).any(|down| solid([x, y - down, z]))
+            }
         {
             let reach = self.reflexes.grab_reach.max(1.0);
             for hand in [BoneId::ForearmL, BoneId::ForearmR] {
@@ -269,7 +284,7 @@ impl Ragdoll {
                     for dz in -2..=2 {
                         for dx in -2..=2 {
                             let c = [cx + dx, cy + dy, cz + dz];
-                            if solid(c) && !solid([c[0], c[1] + 1, c[2]]) {
+                            if solid(c) && !solid([c[0], c[1] + 1, c[2]]) && going(c).is_none() {
                                 let p = [c[0] as f32 + 0.5, (c[1] + 1) as f32, c[2] as f32 + 0.5];
                                 let dist = v_len(v_sub(p, tip));
                                 if dist <= reach && best.is_none_or(|(bd, _)| dist < bd) {
