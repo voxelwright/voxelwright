@@ -50,6 +50,8 @@ interface PartMeta {
   mask?: string | null
   /** Optional PBR material map (#961): linear RGBA8 (R paintMask, G rough, B metal, A coat). */
   material?: string | null
+  /** Set when the mask and the material's paint channel are distances to part outlines (#2004); absent: hard texels. */
+  edges?: 'distance'
   frame: boolean
   tint: number[] | null
   ranges?: readonly [number, number, number, number][]
@@ -115,17 +117,30 @@ fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32)
 // Clamping fw <= 0.49 keeps [0.5 - fw, 0.5 + fw] inside [0.01, 0.99], so legacy hard 0/255 masks never widen past
 // their raw bilinear transition (close up they sharpen; at distance they pass through unchanged).
 @group(0) @binding(6) var maskTex: texture_2d<f32>;
+// x is 1 when this part's mask and material maps are distances to part outlines (#2004, the pack's \`edges\`): every
+// channel of the mask and the paint border are then smoothed by the pixel's own footprint. A pack with hard texels
+// draws as it always did: only glass is sharpened and paint is cut at .5.
+@group(0) @binding(14) var<uniform> partEdges: vec4f;
+fn litEdge(m: vec4f) -> vec4f {
+  let fw = clamp(fwidth(m) * 0.65, vec4f(0.015), vec4f(0.49));
+  return smoothstep(vec4f(0.5) - fw, vec4f(0.5) + fw, m);
+}
 fn litMask(uv: vec2f) -> vec4f {
   let m = textureSample(maskTex, albedoSampler, uv);
-  let fw = clamp(fwidth(m.r) * 0.65, 0.015, 0.49);
-  let glass = smoothstep(0.5 - fw, 0.5 + fw, m.r);
-  return vec4f(glass, m.gb, 1.0 - m.a);
+  let e = litEdge(m);
+  let v = select(vec4f(e.r, m.gba), e, partEdges.x > 0.5);
+  return vec4f(v.rgb, 1.0 - v.a);
 }
 // Per-part PBR material map (#961, bound per draw in group 0 next to mask): R paintMask, G roughness, B metallic, A coat.
 @group(0) @binding(8) var materialTex: texture_2d<f32>;
 fn litMaterial(uv: vec2f) -> vec4f {
-  return textureSample(materialTex, albedoSampler, uv);
+  let m = textureSample(materialTex, albedoSampler, uv);
+  let e = litEdge(m);
+  return vec4f(select(m.r, e.r, partEdges.x > 0.5), m.gba);
 }
+// Paint ends where a part begins. Two distance maps agree on that edge, so the smaller coverage is the paint's.
+fn litPaintMask(paint: f32, parts: f32) -> f32 { return select(paint * (1.0 - parts), min(paint, 1.0 - parts), partEdges.x > 0.5); }
+fn litPaintCoverage(paintMask: f32) -> f32 { return select(smoothstep(0.5, 0.65, paintMask), paintMask, partEdges.x > 0.5); }
 // Street environment probe + L2 sky SH + chassis/specular AO (mirrors hero-mesh.ts:2934-2990).
 fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, rough: f32, coatR: f32, localY: f32) -> LitEnvResult {
   let nv = max(dot(n, v), 0.001);
@@ -574,7 +589,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0, separatePaintCorners
     if (z !== undefined && z >= 0 && z < 4) paneZone.set(pn.id, z)
   }
   // One draw per texture set: the opaque parts each have their own; panes sharing a tint are one draw.
-  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; normalMap: NormalOctMeta | null; mask: string | null; material: string | null; tint: number[] | null; ranges: HuskPartRange[] }[] = []
+  const draws: { key: string; glass: boolean; opaque: boolean; firstIndex: number; indexCount: number; parts: string[]; colour: string | null; normal: string | null; normalMap: NormalOctMeta | null; mask: string | null; material: string | null; edges?: boolean; tint: number[] | null; ranges: HuskPartRange[] }[] = []
   // Mask glass (#1214): on an uncut car the glass is the mask map's panes over the paint part (bindings put them last
   // in its index buffer, part GLASS_FIXED). Where the level carries a cabin, those ranges draw as see-through glass so
   // the cabin shows; without a cabin, or from HUSK_FLAT_FROM, they stay opaque mask glass so no hollow shell shows.
@@ -603,7 +618,7 @@ export function huskDrawPlan(header: HuskHeader, level = 0, separatePaintCorners
     if (last && last.key === key && last.firstIndex + last.indexCount === r.firstIndex) {
       last.indexCount += indexCount; last.parts.push(r.part.name); last.ranges.push(...partRanges)
     } else {
-      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, normalMap: flat ? null : r.part.normalMap ?? null, mask: r.part.mask ?? null, material: r.part.material ?? null, tint: r.part.tint, ranges: partRanges })
+      draws.push({ key, glass: glass && !flat, opaque: glass && flat, firstIndex: r.firstIndex, indexCount, parts: [r.part.name], colour: r.part.colour, normal: flat ? null : r.part.normal, normalMap: flat ? null : r.part.normalMap ?? null, mask: r.part.mask ?? null, material: r.part.material ?? null, edges: r.part.edges === 'distance', tint: r.part.tint, ranges: partRanges })
     }
   }
   for (const g of maskGlass) {
@@ -725,7 +740,7 @@ export interface HuskView extends SourceDisplayPass {
 }
 
 /** A drawn pack's GPU side: its buffers, textures and one draw per texture set, with a bind group per slot. */
-export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
+export interface HuskTextureSet { colour: GPUTextureView; normal: GPUTextureView; mask: GPUTextureView; material: GPUTextureView; /** The part's maps are distances to outlines (#2004). */ edges?: boolean; /** Bumped when a view is replaced by a fuller one, so a bind group over it is made again. */ version: number }
 /** `set` is shared by every level that draws the part the same way, so a bind group is made once for it. */
 export interface HuskDraw { glass: boolean; firstIndex: number; indexCount: number; set: HuskTextureSet; tint?: readonly number[] | null; ranges?: readonly HuskPartRange[]; doorMask?: number; groups: [GPUBindGroup | null, GPUBindGroup | null]; groupVersion: [number, number] }
 export interface HuskLevelRange { readonly level: number; readonly baseVertex: number; readonly vertexCount: number; readonly firstIndex: number; readonly indexCount: number }
@@ -810,6 +825,8 @@ export function createHuskGpu(device: GPUDevice) {
       // GPU-driven culling visible car/material indirection (`vec2u(carIdx, matIdx)`) and storage material table (#1495).
       { binding: 12, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage', hasDynamicOffset: true } },
       { binding: 13, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+      // How the drawn part's maps carry their edges (#2004): `partEdges[0]` or `[1]`, chosen by its texture set.
+      { binding: 14, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
     ],
   })
   const worldLayout = device.createBindGroupLayout({
@@ -925,6 +942,12 @@ export function createHuskGpu(device: GPUDevice) {
   device.queue.writeBuffer(dummyVisibleIds, 0, new Uint32Array(4))
   const dummyMaterials = device.createBuffer({ label: 'husk-dummy-materials', size: 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
   device.queue.writeBuffer(dummyMaterials, 0, new Float32Array([0, 0, 0, 0, 1, 1, 1, 0]))
+  // `partEdges` for hard texels and for distance maps (#2004); a bind group takes the one its texture set asks for.
+  const partEdges = [0, 1].map((x) => {
+    const b = device.createBuffer({ label: `husk-part-edges-${x}`, size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+    device.queue.writeBuffer(b, 0, new Float32Array([x, 0, 0, 0]))
+    return b
+  })
 
   const dummyOcc = device.createTexture({ label: 'husk-dummy-occ', size: [1, 1, 1], dimension: '3d', format: 'r8uint', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
   device.queue.writeTexture({ texture: dummyOcc }, new Uint8Array([1]), { bytesPerRow: 1, rowsPerImage: 1 }, [1, 1, 1])
@@ -1159,7 +1182,7 @@ export function createHuskGpu(device: GPUDevice) {
         const setKey = `${d.key}|${d.normal ? 'n' : 'f'}`
         let set = sets.get(setKey)
         if (!set) {
-          set = { colour: noMaskView, normal: flatView, mask: noMaskView, material: matDefaults.defaultMatView, version: 0 }
+          set = { colour: noMaskView, normal: flatView, mask: noMaskView, material: matDefaults.defaultMatView, edges: !!d.edges, version: 0 }
           sets.set(setKey, set)
           if (d.glass || d.opaque) {
             const tintTex = solid(d.tint ?? [0.02, 0.025, 0.03, 0.75], `husk-tint-${d.parts[0]}`)
@@ -1517,6 +1540,7 @@ export function createHuskGpu(device: GPUDevice) {
     shadowCascadeCache = null
     dummyVisibleIds.destroy()
     dummyMaterials.destroy()
+    for (const b of partEdges) b.destroy()
     compressor.trim()
   }
 
@@ -1588,6 +1612,7 @@ export function createHuskGpu(device: GPUDevice) {
         { binding: 11, resource: crashSampler },
         { binding: 12, resource: { buffer: dummyVisibleIds } },
         { binding: 13, resource: { buffer: dummyMaterials } },
+        { binding: 14, resource: { buffer: partEdges[0]! } },
       ],
     })
     const bg1 = worldGroup(world)
@@ -1625,7 +1650,7 @@ export function createHuskGpu(device: GPUDevice) {
     /** Textures decoded in the worker, on this thread, and handed back to this thread when the worker failed. */
     decodeStats: () => ({ ...decodes }),
     defaultMatView: matDefaults.defaultMatView, flatView, noMaskView, dummyOccView, dummyCrashView, crashSampler,
-    dummyVisibleIds, dummyMaterials,
+    dummyVisibleIds, dummyMaterials, partEdges,
     shadowPipelineFor, shadowPipelineIfReady, warmShadowPipelineFor, shadowCascadeGroups, writeShadowCascadeSel, shadowModelGroup, destroyShadow,
   }
 }
@@ -1760,6 +1785,7 @@ export function createHuskView(device: GPUDevice, world: () => HuskWorld, tubeLi
         { binding: 6, resource: d.set.mask }, { binding: 7, resource: { buffer: slot.car } }, { binding: 8, resource: d.set.material },
         { binding: 9, resource: gpu.dummyOccView }, { binding: 10, resource: gpu.dummyCrashView }, { binding: 11, resource: gpu.crashSampler },
         { binding: 12, resource: { buffer: gpu.dummyVisibleIds } }, { binding: 13, resource: { buffer: gpu.dummyMaterials } },
+        { binding: 14, resource: { buffer: gpu.partEdges[d.set.edges ? 1 : 0]! } },
       ] })
     }
     const v = input.view

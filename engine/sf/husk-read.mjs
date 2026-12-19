@@ -59,6 +59,9 @@ export function readGlbParts(glbBytes) {
       normalPng: image(mat.normalTexture),
       maskPng: image(mat.extras?.maskTexture) ?? imageBytes(json.images?.find((im) => im.name === `${nd.name ?? mesh.name}_mask`)),
       materialPng: image(mat.extras?.materialTexture) ?? imageBytes(json.images?.find((im) => im.name === `${nd.name ?? mesh.name}_material`)),
+      // How the two maps carry their edges (#2004): 'distance' when assemble/partmaps.py wrote them, else hard texels.
+      maskEdges: mat.extras?.maskTexture?.extras?.edges ?? null,
+      materialEdges: mat.extras?.materialTexture?.extras?.edges ?? null,
       baseColor: pbr.baseColorFactor ?? [1, 1, 1, 1],
       roughness: pbr.roughnessFactor ?? 1,
       blend: mat.alphaMode === 'BLEND',

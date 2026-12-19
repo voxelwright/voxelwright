@@ -416,6 +416,12 @@ function packVariant(parts, manifest, options, shared) {
     const meta = { name: p.name, kind, vertexCount: n, indexCount: p.indices.length, triangles: p.indices.length / 3, colour: null, normal: null, normalMap: null, mask: null, material: null, frame: false, roughness: p.roughness, tint: null }
     if (kind === 'glass') meta.tint = p.baseColor
     if (p.basePng) { sections[`${p.name}.colour`] = downsamplePng(p.basePng, capTex, 'srgb', decode); meta.colour = `${p.name}.colour` }
+    // Edge encoding (#2004): the page reads a distance map and a hard one differently, so the pack says which this part
+    // carries. partmaps.py writes both maps from one set of outlines; one without the other is not a car it wrote.
+    if (p.maskEdges || p.materialEdges) {
+      if (p.maskEdges !== 'distance' || p.materialEdges !== 'distance' || !p.maskPng || !p.materialPng) throw new Error(`${p.name}: mask and material must both be distance maps (mask ${p.maskEdges}, material ${p.materialEdges})`)
+      meta.edges = 'distance'
+    }
     if (p.maskPng && p.uvs && kind !== 'glass') {
       const mask = decode(p.maskPng)
       lampSamples(mask, vertex, p.indices, lampSums)
@@ -423,7 +429,10 @@ function packVariant(parts, manifest, options, shared) {
       meta.mask = `${p.name}.mask`
     }
     if (p.materialPng && p.uvs) {
-      sections[`${p.name}.material`] = downsamplePng(p.materialPng, capTex, 'linear', decode)
+      // A distance map keeps its edges when it shrinks, so a phone takes the paint one at half its texture cap: at 1024 it cost the
+      // phone's near mesh half its triangles (30 MB budget, #2004). The mask stays at the cap, for the small lamps.
+      const side = p.materialEdges === 'distance' && spec.maxTextureSize ? Math.min(capTex, spec.maxTextureSize / 2) : capTex
+      sections[`${p.name}.material`] = downsamplePng(p.materialPng, side, 'linear', decode)
       meta.material = `${p.name}.material`
     }
     if (p.normalPng && p.uvs) {

@@ -168,6 +168,8 @@ fn litAmbient(n: vec3f, v: vec3f, direct: f32, l: vec3f, fallback: vec3f) -> vec
 fn litLocal(p: vec3f, n: vec3f, rd: vec3f, albedo: vec3f, rough: f32, coat: f32) -> vec3f { return vec3f(0.0); }
 fn litMask(uv: vec2f) -> vec4f { return vec4f(0.0); }
 fn litMaterial(uv: vec2f) -> vec4f { return vec4f(1.0, u.clipState.y, 0.0, u.clipState.z); }
+fn litPaintMask(paint: f32, parts: f32) -> f32 { return paint * (1.0 - parts); }
+fn litPaintCoverage(paintMask: f32) -> f32 { return smoothstep(0.5, 0.65, paintMask); }
 fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, rough: f32, coatR: f32, localY: f32) -> LitEnvResult {
   let ground = 0.058 * (amb + solar * max(l.y, 0.0) / PI);
   let hemiRefl = mix(ground, amb * 1.4, smoothstep(0.0, 0.4, r.y));
@@ -491,10 +493,10 @@ fn litBaseAlbedo(in: LitV, mask: vec4f, mat: vec4f) -> vec3f {
   let wheel = in.wheelScuff.x;
   let isWheel = wheel > 0.5 && wheel < 1.5;
   let isCabin = wheel > 1.5;
-  let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
+  let paintMask = select(litPaintMask(mat.r, smooth_), 0.0, isWheel || isCabin);
   let rawAlbedo = textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias).rgb;
   if (wheel > 3.5 && in.paintTint.w > 0.0) { return in.paintTint.rgb; }
-  let tinted = huskApplyPaintTint(rawAlbedo, paintMask, in.paintTint, carRefLum(in.instIdx));
+  let tinted = huskPaintTintAt(rawAlbedo, litPaintCoverage(paintMask), in.paintTint, carRefLum(in.instIdx));
   return mix(tinted, MASK_GLASS_TINT, mask.r);
 }
 
@@ -507,7 +509,7 @@ fn litShade(in: LitV, front: bool, rimStatus: u32) -> vec3f {
   let wheel = in.wheelScuff.x;
   let isWheel = wheel > 0.5 && wheel < 1.5;
   let isCabin = wheel > 1.5;
-  let paintMask = select(mat.r * (1.0 - smooth_), 0.0, isWheel || isCabin);
+  let paintMask = select(litPaintMask(mat.r, smooth_), 0.0, isWheel || isCabin);
   ${preview ? `let surface = workbenchSurface(in, mask, mat);
   var baseCol0 = surface.albedo;` : 'var baseCol0 = litBaseAlbedo(in, mask, mat);'}
   // Every layer below (diffuse, base specular, coat, softboxes, tubes) reads this one normal, so with a normal map the
