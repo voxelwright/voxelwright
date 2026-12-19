@@ -858,7 +858,12 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
       // While the opaque loading overlay covers the canvas before `seen.near`, keep feeding sector workers every rAF
       // but throttle invisible WebGPU raymarching to ~4 Hz so the GPU & compositor stay free for the podium video and
       // sector uploads; draw immediately during hidden warmup frames or as soon as the opening frustum is ready (#840, #1611).
-      const cover = seen.first > 0 && !podiumActive ? document.getElementById('loading') : null
+      const coverEl = !podiumActive ? document.getElementById('loading') : null
+      if (coverEl && !coverEl.classList.contains('done') && !coverEl.classList.contains('failed') && !off.has('husk')) {
+        // Keep HSK1 uploads draining every rAF behind the opaque loading cover even while invisible raymarching throttles to 4 Hz (#1645).
+        huskStreet()?.tickUploads?.(16)
+      }
+      const cover = seen.first > 0 ? coverEl : null
       if (hiddenWarmup.pending > 0) {
         lastCoveredDraw = now
       } else if (cover && !seen.near) {
@@ -1052,6 +1057,9 @@ export function createFrameLoop(deps: FrameLoopDeps): FrameLoopController {
         froxelFogRan = overlayOut.froxelFogRan
         deferredFroxelSkyWeight = overlayOut.deferredFroxelSkyWeight
         drawParts.end('overlays')
+      } else if (!podiumActive && !off.has('husk')) {
+        // Drain HSK1 packs during the overhead arrival map dive so close-range cars are full meshes before landing (#1645).
+        huskStreet()?.tickUploads?.(8)
       }
 
       // The Cleave's seam and point and time's motes, over everything; then what they do to the whole picture (glow.ts).
