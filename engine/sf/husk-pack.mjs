@@ -64,29 +64,31 @@ import { assertValidWheelId } from '../page/wheel-pack.ts'
 export { decodeHuskPack, HUSK_MAGIC, HUSK_PHONE_MAX_BYTES, huskFrame, huskGpuBytes, huskWheels, isLampPart, lampCover, lampLodTarget, MM_PER_FINE, PART_KINDS, partKind, pngDimensions, readGlbParts }
 /** Per-lamp triangle cap for dedicated `lamp_*` parts (#2096): kept in its own pool so lamps never steal triangles from `outside`. */
 export const HUSK_LAMP_MAX_TRIS = Object.freeze({ desktop: 1800, phone: 800 })
+/** Dedicated hardware part predicate (`hardware_rear`, etc., #2095/#2097): uses its own pool so exhausts/diffusers never steal phone `outside` tris. */
+const isHardwarePart = (name) => name.startsWith('hardware_')
 /**
  * Pack variants: desktop carries L0..L4 with full textures; phone starts at L1 with 1K textures (<= 30 MB GPU). `near` replaces
  * budgets of the variant's first level. On a desktop L1 is a car down the street; on a phone it is the one in the garage (#1818).
- * `trim` is the part of `body` legacy split trim gets there; dedicated `lamp_*` modules use their own capped `lamp` pool (#2096).
+ * `trim` is the part of `body` legacy split trim gets there; dedicated `lamp_*` and `hardware_*` modules use their own capped pools.
  */
 export const HUSK_VARIANTS = Object.freeze({
   desktop: Object.freeze({ topLevel: 0, maxTextureSize: 0 }),
-  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 42000, trim: 11000, lamp: HUSK_LAMP_MAX_TRIS.phone, cabin: 4000, badge: 4000 }) }),
+  phone: Object.freeze({ topLevel: 1, maxTextureSize: 1024, near: Object.freeze({ body: 42000, trim: 11000, lamp: HUSK_LAMP_MAX_TRIS.phone, hardware: 3200, cabin: 4000, badge: 4000 }) }),
 })
 await Simplifier.ready
 /**
  * The budgets (triangles) of each level: `body` is shared by `outside` and legacy trim, `lamp` is each dedicated `lamp_*`
- * module's own hard cap (#2096, never taken out of `body`), `cabin` by the cabin, `badge` by the brand's emblem (#1373: its own
+ * module's own hard cap (#2096, never taken out of `body`), `hardware` is dedicated `hardware_*` trim's pool, `cabin` by the cabin, `badge` by the brand's emblem (#1373: its own
  * budget, so a badge never makes the body simplify again; gone from level 2, a few pixels there), `pane` is one pane's,
  * `glass` all panes' together. 0 drops the kind. Screen height thresholds are the street's (page/husk-street.ts). A part
  * already under its budget (or within 5 %, except hard-capped lamps) is kept as it is.
  */
 export const HUSK_LEVELS = Object.freeze([
-  Object.freeze({ level: 0, body: 60000, lamp: HUSK_LAMP_MAX_TRIS.desktop, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }),
-  Object.freeze({ level: 1, body: 15000, lamp: HUSK_LAMP_MAX_TRIS.phone, cabin: 2000, pane: 200, glass: 2000, badge: 2000 }),
-  Object.freeze({ level: 2, body: 4000, lamp: 400, cabin: 0, pane: 40, glass: 400, badge: 0 }),
-  Object.freeze({ level: 3, body: 1200, lamp: 200, cabin: 0, pane: 12, glass: 120, badge: 0 }),
-  Object.freeze({ level: 4, body: 300, lamp: 100, cabin: 0, pane: 0, glass: 0, badge: 0 }),
+  Object.freeze({ level: 0, body: 60000, lamp: HUSK_LAMP_MAX_TRIS.desktop, hardware: 3200, cabin: 8000, pane: 2000, glass: 8000, badge: 8000 }),
+  Object.freeze({ level: 1, body: 15000, lamp: HUSK_LAMP_MAX_TRIS.phone, hardware: 800, cabin: 2000, pane: 200, glass: 2000, badge: 2000 }),
+  Object.freeze({ level: 2, body: 4000, lamp: 400, hardware: 200, cabin: 0, pane: 40, glass: 400, badge: 0 }),
+  Object.freeze({ level: 3, body: 1200, lamp: 200, hardware: 60, cabin: 0, pane: 12, glass: 120, badge: 0 }),
+  Object.freeze({ level: 4, body: 300, lamp: 100, hardware: 20, cabin: 0, pane: 0, glass: 0, badge: 0 }),
 ])
 export const BUDGET_SLACK = 1.05
 
@@ -292,8 +294,10 @@ export function buildLevels(parts, levels = HUSK_LEVELS, { lodProxyFrom = 1 } = 
     }
     const paint = parts.filter((p) => p.kind === 'paint'), cabin = parts.filter((p) => p.kind === 'cabin')
     const hasLampPool = typeof b.lamp === 'number'
+    const hasHwPool = typeof b.hardware === 'number'
     const lamps = hasLampPool ? paint.filter((p) => isLampPart(p.name)) : []
-    const bodyPaint = hasLampPool ? paint.filter((p) => !isLampPart(p.name)) : paint
+    const hwParts = hasHwPool ? paint.filter((p) => isHardwarePart(p.name)) : []
+    const bodyPaint = paint.filter((p) => !(hasLampPool && isLampPart(p.name)) && !(hasHwPool && isHardwarePart(p.name)))
     const trim = b.trim ? bodyPaint.filter((p) => p.name !== 'outside') : []
     if (trim.length) {
       // What little trim leaves over goes back to the shell.
@@ -301,6 +305,7 @@ export function buildLevels(parts, levels = HUSK_LEVELS, { lodProxyFrom = 1 } = 
       share(bodyPaint.filter((p) => !trim.includes(p)), b.body - budget)
       share(trim, budget)
     } else if (bodyPaint.length && b.body > 0) share(bodyPaint, b.body)
+    if (hwParts.length && b.hardware > 0) share(hwParts, b.hardware)
     const proxied = { front: false, rear: false }
     if (lamps.length && b.lamp > 0) {
       for (const p of lamps) {
@@ -615,10 +620,10 @@ function packVariant(parts, manifest, options, shared) {
   const baseIndex = new Map(base.map((p) => [p.name, p.index]))
   // A phone's legacy lamps and trim are cut from the desktop's full level: straight from the Hoshi's GLB, 3.7 % of them showed the wrong
   // colour from outside, against 2.9 % in two steps. `settleTrim` then takes it under 2 %. Dedicated `lamp_*` modules use their own pool.
-  const legacyTrim = spec.near && base.some((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name))
+  const legacyTrim = spec.near && base.some((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name) && !isHardwarePart(p.name))
   const full = legacyTrim ? new Map((shared.level0 ??= buildLevels(base, HUSK_LEVELS.slice(0, 1), { lodProxyFrom: 1 })[0].parts)
     .map((p) => [p.name, { ...p, texels: base.find(q => q.name === p.name).texels }])) : null
-  const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name) ? full.get(p.name) : p) : base
+  const from = full ? base.map((p) => p.kind === 'paint' && p.name !== 'outside' && !isLampPart(p.name) && !isHardwarePart(p.name) ? full.get(p.name) : p) : base
   // L2 and below have identical budgets and bindings. A legacy trim stack
   // derives its phone paint from L0, so its input geometry is different.
   const coarse = shared.coarse ??= new Map()
@@ -642,7 +647,7 @@ function packVariant(parts, manifest, options, shared) {
     // Both door cuts add faces after reduction. Charge the measured cost
     // to the shell alone, keeping separate trim and dedicated lamps at their full share.
     const at = L.parts.findIndex((p) => p.name === 'outside')
-    const other = L.parts.reduce((sum, q, i) => sum + (q.kind === 'paint' && i !== at && !isLampPart(q.name) ? q.index.length / 3 : 0), 0)
+    const other = L.parts.reduce((sum, q, i) => sum + (q.kind === 'paint' && i !== at && !isLampPart(q.name) && !isHardwarePart(q.name) ? q.index.length / 3 : 0), 0)
     const budget = levelSpecs[li].body, limit = Math.floor(budget * BUDGET_SLACK) - other
     for (let retry = 0; ; retry++) {
       const triangles = bind(L.parts[at], L.level).index.length / 3
@@ -653,8 +658,8 @@ function packVariant(parts, manifest, options, shared) {
     }
   })
   if (full) {
-    // After the shell is final, since legacy trim is put in order over it (recessed `lamp_*` modules sit inside their openings).
-    const paint = (list) => list.filter((p) => p.kind === 'paint' && !isLampPart(p.name)), settled = settleTrim(paint([...full.values()]), paint(built[0].parts))
+    // After the shell is final, since legacy trim is put in order over it (recessed `lamp_*` and `hardware_*` modules sit in their own pools).
+    const paint = (list) => list.filter((p) => p.kind === 'paint' && !isLampPart(p.name) && !isHardwarePart(p.name)), settled = settleTrim(paint([...full.values()]), paint(built[0].parts))
     built[0].parts = built[0].parts.map((p) => settled.find((q) => q.name === p.name) ?? p)
   }
   const levels = built.map((L) => ({

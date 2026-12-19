@@ -69,10 +69,10 @@ def judge_pbr_classes(rgb, mask_rgba, mat_rgba):
     part = mask_rgba.max(1)
     non_part = part <= 0.1
     paint_sel = (paint >= 0.95) & non_part
-    dark_trim_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 110.0)
-    intake_sel = (paint <= 0.1) & (metal <= 0.1) & non_part & (rgb.max(1) < 40.0)
+    dark_trim_sel = (paint <= 0.02) & (metal <= 0.1) & non_part & (rgb.max(1) < 110.0)
+    intake_sel = (paint <= 0.02) & (metal <= 0.1) & non_part & (rgb.max(1) < 40.0)
     chrome_sel = (metal >= 0.85) & (rgb.min(1) > 120.0) & non_part
-    rubber_sel = (paint <= 0.1) & (metal <= 0.1) & (rough >= 0.78) & (coat <= 0.02) & non_part
+    rubber_sel = (paint <= 0.02) & (metal <= 0.1) & (rough >= 0.78) & (coat <= 0.02) & non_part
     reasons = []
     bright_non_part = non_part & (rgb.max(1) > 55.0)
     if non_part.any() and int(bright_non_part.sum()) >= max(4, int(0.10 * int(non_part.sum()))):
@@ -279,11 +279,15 @@ def _check_5class_pbr_materials():
     # 1) All-zero material map on bright paint must FAIL judge_pbr_classes.
     zero_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (20, 1)), np.zeros((20, 4)), np.zeros((20, 4)))
     assert not zero_rep['PASS'], f'all-zero material map should fail: {zero_rep}'
-    # 2) Single bilinear-filtered seam texel (coat=0.75 among 100 clean paint texels) must NOT fail the car.
+    # 2) Single bilinear-filtered seam texel (coat=0.75 among 100 clean paint texels) must NOT fail the car,
+    #    and paint/trim boundary texels (paint=0.09, coat=0.16) are excluded from interior dark_trim_sel.
     seam_mat = np.tile([1.0, 0.28, 0.0, 1.0], (100, 1))
     seam_mat[0, 3] = 0.75
     seam_rep = judge_pbr_classes(np.tile([35.0, 95.0, 210.0], (100, 1)), np.zeros((100, 4)), seam_mat)
     assert seam_rep['PASS'], f'single filtered seam texel should not fail car: {seam_rep}'
+    bdy_mat = np.vstack([np.tile([0.0, 0.72, 0.0, 0.06], (20, 1)), np.tile([0.09, 0.68, 0.0, 0.16], (10, 1))])
+    bdy_rep = judge_pbr_classes(np.tile([45.0, 46.0, 48.0], (30, 1)), np.zeros((30, 4)), bdy_mat)
+    assert bdy_rep['PASS'] and bdy_rep['dark_trim_texels'] == 20, f'boundary trim texel polluted dark_trim_sel: {bdy_rep}'
     # 3) partmaps.py aperture protection: rough matte aperture [0, 173/255, 245/255, 0] stays protected,
     #    while smooth chrome [0, 0.16, 0.95, 0.20] is NOT mistaken for a grille aperture when paint rises to 1.
     aperture_old = np.array([[0.0, 173.0 / 255.0, 245.0 / 255.0, 0.0]], np.float64)
