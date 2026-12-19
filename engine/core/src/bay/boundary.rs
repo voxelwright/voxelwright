@@ -584,6 +584,7 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
             let ground_band = 3 * size.max(2);
             let plain_walls = k == 0 && STATE.with(|st| st.rules.borrow().wall_overrides.is_empty());
             let sector_tunnel = STATE.with(|st| st.tunnels.borrow().sector_near(x_min, z_min, x_max, z_max));
+            let mut hero_layers = Vec::new();
             for (idx, oc) in cache.cols.iter().enumerate() {
                 let (cx, cz, from, to) = if sphere.is_some() { clipped[idx] } else {
                     ((idx % SIDE) as i32, (idx / SIDE) as i32, 0, side)
@@ -672,9 +673,17 @@ pub(crate) fn make_clipped(s: &mut Scratch, sphere: Option<([i32; 3], i32)>) {
                         c.fixtures.extend_from_slice(&oc.fixtures);
                     }
                 }
+                let mut hero_made = [0; SIDE];
+                let hero_air = if c.hero_n == 0 { 0 } else {
+                    heroes_column(&c, low_y, k as i32, cy_start as usize..cy_end.max(cy_start) as usize, &mut hero_layers, &mut hero_made)
+                };
                 for cy in cy_start..cy_end {
                     let y = low_y + (cy << k);
-                    let v = if sector_tunnel { kind_at(&c, x, y, z, size) } else { kind_outside_tunnels(&c, x, y, z, size) };
+                    let tunnel = if sector_tunnel { tunnel_at(&c, x, y, z, size) } else { None };
+                    let v = tunnel.or_else(|| ground_kind(&c, y, size)).unwrap_or_else(|| {
+                        let made = hero_made[cy as usize];
+                        if made != 0 || hero_air >> cy & 1 != 0 { made } else { kind_past_heroes(&c, x, y, z, size) }
+                    });
                     if v != 0 {
                         s.cells[at(cx as usize, cy as usize, cz as usize)] = v;
                     }

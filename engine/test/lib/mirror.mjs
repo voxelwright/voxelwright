@@ -1,0 +1,54 @@
+// Makes a page's WebGPU pictures visible to the browser's own (page.screenshot, a screencast). In headless Chrome on an
+// NVIDIA card neither the browser nor a 2D canvas's drawImage gets anything but black from a WebGPU canvas. So each such
+// canvas is copied out on the GPU right after the frame that drew it, read back, and drawn on an ordinary canvas laid
+// over it. It costs the page frames: never mirror a page whose speed is being measured.
+
+/** Call before the first `goto`. */
+export async function mirrorPage(context) {
+  await context.addInitScript(() => {
+    if (typeof GPUCanvasContext === 'undefined') return
+    const P = GPUCanvasContext.prototype, configure = P.configure, current = P.getCurrentTexture, submit = GPUQueue.prototype.submit
+    /** Each context's device and format, its canvas's copy, and the buffers its frames are read through. */
+    const known = new Map(), drawn = new Map()
+    let due = false
+    P.configure = function (d) {
+      known.set(this, { ...known.get(this), device: d.device, format: d.format, spare: [], made: 0 })
+      return configure.call(this, { ...d, usage: (d.usage ?? GPUTextureUsage.RENDER_ATTACHMENT) | GPUTextureUsage.COPY_SRC })
+    }
+    P.getCurrentTexture = function () { const t = current.call(this); drawn.set(this, t); return t }
+    GPUQueue.prototype.submit = function (list) {
+      submit.call(this, list)
+      // Once the frame's own code has run out: the texture lives to the end of this task.
+      if (drawn.size && !due) { due = true; queueMicrotask(() => { due = false; for (const [c, t] of drawn) mirror(c, t); drawn.clear() }) }
+    }
+    const lay = (canvas, k) => {
+      const world = canvas.parentElement === document.body, style = getComputedStyle(canvas)
+      if (!k.copy) { k.copy = document.createElement('canvas'); k.copy.dataset.hwOverlay = 'mirror'; k.pen = k.copy.getContext('2d') }
+      if (canvas.nextSibling !== k.copy) canvas.after(k.copy)
+      Object.assign(k.copy.style, world ? { position: 'fixed', inset: '0', width: '100%', height: '100%' }
+        : { position: 'absolute', inset: 'auto', left: `${canvas.offsetLeft}px`, top: `${canvas.offsetTop}px`, width: `${canvas.offsetWidth}px`, height: `${canvas.offsetHeight}px` },
+      { margin: '0', pointerEvents: 'none', zIndex: style.zIndex, opacity: style.opacity, borderRadius: style.borderRadius, display: style.display, visibility: style.visibility })
+    }
+    const mirror = (context, texture) => {
+      const canvas = context.canvas, k = known.get(context)
+      if (!k || !(canvas instanceof HTMLCanvasElement) || !canvas.isConnected || !/^(bgra|rgba)8unorm/.test(k.format)) return
+      const { width, height } = texture, stride = Math.ceil(width * 4 / 256) * 256, size = stride * height
+      k.spare = k.spare.filter((b) => b.size === size || (b.destroy(), k.made--, false))
+      const buffer = k.spare.pop() ?? (k.made < 4 ? (k.made++, k.device.createBuffer({ label: 'test-mirror', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })) : null)
+      if (!buffer) return // (The last four are still on their way: this frame goes without.)
+      const encoder = k.device.createCommandEncoder({ label: 'test-mirror' })
+      encoder.copyTextureToBuffer({ texture }, { buffer, bytesPerRow: stride }, [width, height])
+      submit.call(k.device.queue, [encoder.finish()])
+      buffer.mapAsync(GPUMapMode.READ).then(() => {
+        const opaque = canvas.parentElement === document.body, form = (k.format.startsWith('bgra') ? 'BGR' : 'RGB') + (opaque ? 'X' : 'A')
+        const frame = new VideoFrame(buffer.getMappedRange(), { format: form, codedWidth: width, codedHeight: height, layout: [{ offset: 0, stride }], timestamp: 0 })
+        if (canvas.isConnected) {
+          lay(canvas, k)
+          if (k.copy.width !== width || k.copy.height !== height) { k.copy.width = width; k.copy.height = height } else k.pen.clearRect(0, 0, width, height)
+          k.pen.drawImage(frame, 0, 0)
+        }
+        frame.close(); buffer.unmap(); k.spare.push(buffer)
+      }).catch((e) => { k.made--; console.warn('mirror:', e.message) })
+    }
+  })
+}

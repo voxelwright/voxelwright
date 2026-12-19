@@ -6,17 +6,22 @@ import { stampBoxes, looseTimber, looseScaffold } from '../../../../engine/page/
 const M = 10
 // The mover issues one new LIVE object per physics report. A render frame
 // alone can repeat the optimistic position from Living.place indefinitely.
+// A car at rest goes to sleep about 1.3 s after it is put down, and then reports nothing more. A page that draws slowly
+// while a district loads sees too few of those reports to count five. So one in place is enough for a car that the
+// solver itself has let sleep there (`Living.asleep`). Silence alone is not: a solver that stopped is silent too.
+// `at` is the solver's own position, never the drawn one.
 export function pickupSettled(before: object | undefined, x: number, y: number, z: number) {
   let prior = before, settled = 0, received = false
-  return (report: { feet: number } | undefined, at: readonly number[] | undefined) => {
-    if (!report || report === prior) return false
+  return (report: { feet: number } | undefined, at: readonly number[] | undefined, asleep = false) => {
+    if (!report) return false
+    // Placement tolerance in cells, 50 horizontally (5 m) and 18 vertically (1.8 m).
+    const down = report.feet >= 2 && !!at && at.every(Number.isFinite) && at[1] > 0 &&
+      Math.hypot(at[0] - x, at[2] - z) < 50 && Math.abs(at[1] - y) <= 18
+    if (report === prior) return asleep && settled > 0 && down
     prior = report
     // One response can already be in flight before placement is posted.
     if (!received) { received = true; return false }
-    // Placement tolerance in cells, 50 horizontally (5 m) and 18 vertically (1.8 m).
-    if (report.feet < 2 || !at || !at.every(Number.isFinite) || at[1] <= 0 ||
-      Math.hypot(at[0] - x, at[2] - z) >= 50 || Math.abs(at[1] - y) > 18) settled = 0
-    else settled++
+    settled = down ? settled + 1 : 0
     return settled >= 5
   }
 }

@@ -3,7 +3,9 @@ import { test } from 'node:test'
 import { pickupCompletion } from '../places/sf/main/play-features.ts'
 import assert from 'node:assert/strict'
 import { atCustomer, createNorthBeach, dinner, greeting, localHistory, mechanicLine, mergeHistory } from '../places/sf/north-beach.ts'
-import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
+import { createLab, loadCar, openCore, PAD_Y, WIDE_PAD } from '../../../engine/test/lib/drive-lab.mjs'
+import { createLivingHeard } from '../../../kits/vehicles/living/heard.ts'
+import { acrossSquare, createSquare, FENCE, FINISH, fenceEdit, inSquare, JUMP, jumpEdit, landmark, nicoSays, pickupSettled, RAMP, START } from '../places/sf/north-beach-course.ts'
 import { runTime } from '../places/sf/north-beach-ui.ts'
 import { openSave, SAVE_KEY, save } from '../../../engine/page/save.ts'
 import { createStreetRecords } from '../../../engine/page/street-records.ts'
@@ -137,7 +139,7 @@ function fixture(transfer = false) {
   const sub = control(), cargo = control(), title = control()
   const strip = { ...control(), querySelector: s => s === '.vx-event-banner-title' ? title : control() }
   const panel = { ...control(), querySelector: s => s === '.nb-line' ? sub : strip, querySelectorAll: () => [cargo, control()], remove() {} }
-  const alive = { riding: car, telemetry: { kmh: 0 }, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
+  const alive = { riding: car, telemetry: { kmh: 0 }, asleep: () => false, where: () => ({ at: [moved.x * 10, 35, moved.z * 10], front: [0, 0, -1] }) }
   const engine = { setStreetStunts: s => { sink = s }, resetSession: () => sink?.settle(0) }
   const run = createNorthBeach({
     land, alive, player: () => ({ ...moved, driving: true }), phone: { closePhone() {} },
@@ -226,6 +228,12 @@ test('an interrupted courier placement rolls back exactly once and releases the 
     f.run.destroy()
     assert.deepEqual(f.landings, [false], cause)
   }
+})
+
+test('Nico calls out only to a player near enough to read it between the houses', () => {
+  assert.equal(nicoSays(80, false), undefined, 'from 80 m his line was drawn half behind a corner')
+  assert.match(nicoSays(45, false), /stripes/)
+  assert.match(nicoSays(10, true), /again/)
 })
 
 test('waiting out the welcome in the square preserves Nico’s tip and the optional invitation', () => {
@@ -406,6 +414,138 @@ test('the optimistic render position cannot count as a settled pickup', () => {
   assert.equal(settled({ feet: 4 }, [30, -2, 70]), false)
   for (let i = 0; i < 4; i++) assert.equal(settled({ feet: 4 }, at), false)
   assert.equal(settled({ feet: 4 }, at), true)
+})
+
+/** What the page's ear keeps beside the cars, with nothing in it but one. */
+const hearing = (thing) => new Proxy({ things: [thing], riding: null, left: null, advanced: 0, struck: [], tune: { crashFeel: 1, chaseJolt: 1 }, o: { input: {} } }, {
+  get: (ls, key) => (key in ls ? ls[key] : (ls[key] = new Map())),
+})
+
+// The Hoshi as measured: awake and told of for 1.3 s after it is put down, then asleep. The page looks once a drawn frame.
+function drop(ms, { feet = 4, awake = 1300, stops = Infinity, pose = () => [30, 24, 70] } = {}) {
+  const old = { feet: 4 }, settled = pickupSettled(old, 30, 16, 70)
+  let report = old, told = 0
+  for (let t = ms; t <= 10000; t += ms) {
+    const solver = Math.min(t, stops) // The solver's own clock: past `stops` no answer comes.
+    if (Math.min(solver, awake) > told) { report = { feet }; told = Math.min(solver, awake) }
+    if (settled(report, pose(t), solver > awake)) return t
+  }
+  return Infinity
+}
+
+test('a car that falls asleep before a slow page has seen five reports has landed', () => {
+  for (const ms of [17, 100, 250, 300, 400, 600]) assert.ok(drop(ms) < 3000, `a frame every ${ms} ms: ${drop(ms)} ms`)
+  assert.ok(drop(17) < 200, 'a fast page waits for no sleep')
+  assert.equal(drop(300, { feet: 0 }), Infinity, 'asleep with no wheel down is not landed')
+  assert.equal(drop(300, { awake: 0 }), Infinity, 'nor is one never told of since it was put there')
+})
+
+test('the real Hoshi, dropped in the real solver, has landed for a page that draws slowly', () => {
+  // The core's own answers, through the page's own ear (kits/vehicles/living/heard.ts), to the rule.
+  const lab = createLab(openCore(), WIDE_PAD), id = lab.spawn(loadCar('hoshi_wrt'), [1000, PAD_Y + 3, 4040]), at = [3000, PAD_Y, 4050]
+  lab.settle(id, 2)
+  const thing = { id, alive: true, motor: { feet: [], steer: 0, upright: 0 } }
+  const ear = createLivingHeard(hearing(thing)), answer = { step: true, steps: 2 }
+  const look = (ms, stops = Infinity) => {
+    thing.toldAt = undefined // as `Living.place` does
+    lab.core.living_place(id, at[0], at[1] + 8, at[2], 0, 0, 0, 1)
+    const settled = pickupSettled(thing.state, ...at)
+    for (let i = 1, next = ms; i <= 600; i++) {
+      const t = i * 1000 / 60
+      if (t <= stops) ear.heard(answer, lab.advance())
+      if (t < next) continue
+      next += ms
+      if (settled(thing.state, lab.get(id).pos, ear.asleep(thing))) return t
+    }
+    return Infinity
+  }
+  for (const ms of [17, 250, 300, 400, 600]) { const t = look(ms); assert.ok(t < 3000, `a frame every ${ms} ms: ${t} ms`) }
+  assert.equal(ear.asleep(thing), true, 'it sleeps where it was put')
+  assert.equal(look(300, 1000), Infinity, 'the solver stopped a second in: no landing')
+  assert.equal(ear.asleep(thing), false, 'and that is not called sleep')
+})
+
+test('a step asked for before the car was put down cannot leave it hanging there, whichever comes first', async () => {
+  // The real bridge, the real solver and the landing rule. Only the way between the page and the worker is the test's:
+  // asks are done in order, and an answer is handed over when the test says. In the arrival that hung (2026-12-19) the
+  // last step's answer came 5 ms after the car was placed, and said that nothing moved. The others had it before.
+  const asks = [], was = { Worker: globalThis.Worker, location: globalThis.location, engine: globalThis.engine, setInterval: globalThis.setInterval }
+  // (The page's bridge lives as long as the page, and so do its timer and its worker, with a line to it and a ping. Any of them left keeps this process from ending.)
+  const timers = [], workers = []
+  globalThis.setInterval = (...of) => { const timer = was.setInterval(...of); timers.push(timer); return timer }
+  globalThis.Worker = class { constructor() { workers.push(this) } postMessage(ask) { asks.push(ask) } addEventListener() {} terminate() {} }
+  globalThis.location = new URL('http://localhost/')
+  globalThis.engine = {}
+  try {
+    const { createMoverBridge } = await import('../places/sf/main/physics-bridge.ts')
+    const { createToldScratch } = await import('../../../engine/page/told.ts')
+    for (const order of ['after', 'before']) {
+      const lab = createLab(openCore(), WIDE_PAD), id = lab.spawn(loadCar('hoshi_wrt'), [1000, PAD_Y + 3, 4040]), at = [3000, PAD_Y, 4050]
+      for (let i = 0; i < 480; i++) lab.advance()
+      assert.equal(lab.core.bodies_count(), 0, 'parked at Mack’s, it sleeps')
+      const thing = { id, alive: true, state: { feet: 4 }, motor: { feet: [], steer: 0, upright: 0 } }, ear = createLivingHeard(hearing(thing))
+      const piece = { pos: [...lab.get(id).pos], rot: [0, 0, 0, 1] }, noop = () => {}
+      let bodies = 1, ticking = false, sent = 0
+      asks.length = 0
+      const bridge = await createMoverBridge({
+        query: location.searchParams, stageWorkbench: false, world: { stats: {}, paged: {}, edit: noop }, off: new Set(), moverBudget: { tier: 2 },
+        getPodiumActive: noop, getResetInProgress: noop, getAlive: () => ({ riding: thing, things: [thing], tune: { crashFeel: 1 }, heard: ear.heard }),
+        getMe: () => ({ heard: noop, asked: noop, drawn: noop, edit: noop }), shots: () => ({ heard: noop }),
+        getBodies: () => bodies, setBodies: (n) => { bodies = n }, onRoadContact: noop, getTicking: () => ticking, setTicking: (on) => { ticking = on },
+        getTickSentAt: () => sent, setTickSentAt: (t) => { sent = t }, getWorldPace: () => 1, march: { rain: 0 },
+        getRewind: noop, getShadow: noop, getEars: noop, onCollision: noop, water: { landings: [] }, getFrameMs: () => 17, getScale: () => 1, post: noop,
+        getCleave: noop, getPillars: noop, getRubble: noop, getStreetLife: noop, getFlames: () => [], folkSeen: new Map(),
+        staff: { changed: noop }, farModel: {}, markGiEditPending: noop, spoiled: [],
+        createToldScratch, readInto: (told) => told, extrapolatePose: noop, spent: { heard: 0 }, report: { notes: [] },
+      })
+      bridge.moving.set(id, piece)
+      const coming = []
+      const work = () => {
+        for (const ask of asks.splice(0)) {
+          if (ask.place) lab.core.living_place(ask.place.id, ...ask.place.at, ...ask.place.rot)
+          if (ask.tick === undefined) continue
+          const words = lab.advance(ask.tick)
+          coming.push({ words, step: true, steps: Math.round(ask.tick * 120), bodies: lab.core.bodies_count(), burning: 0, flowing: false, released: false, ms: 0, age: ask.age })
+        }
+      }
+      const hear = () => { while (coming.length) bridge.mover.onmessage({ data: coming.shift() }) }
+      bridge.fallOn(1 / 60); work()
+      assert.deepEqual(coming.map((a) => a.bodies), [0], 'the last step before the cut is on its way back, and nothing moved in it')
+      if (order === 'before') hear()
+      const settled = pickupSettled(thing.state, ...at)
+      // (As `Living.place` does.)
+      thing.toldAt = undefined
+      bridge.mover.postMessage({ place: { id, at: [at[0], at[1] + 8, at[2]], rot: [0, 0, 0, 1] } })
+      bridge.wake()
+      if (order === 'after') hear()
+      let landed = 0
+      for (let frame = 1; frame <= 600 && !landed; frame++) {
+        bridge.fallOn(1 / 60); work()
+        if (frame === 1) assert.equal(coming.length, 1, `the answer ${order} the car was put down: a step goes out for it`)
+        hear()
+        if (settled(thing.state, bridge.went.get(piece)?.toPos, ear.asleep(thing))) landed = frame
+      }
+      assert.ok(landed > 0 && landed < 120, `the answer ${order}: it lands by its own report (frame ${landed})`)
+      assert.ok(thing.state.feet >= 2 && Math.abs(bridge.went.get(piece).toPos[0] - at[0]) < 50)
+      for (let i = 0; i < 400; i++) { bridge.fallOn(1 / 60); work(); hear() }
+      assert.equal(ticking || bodies > 0, false, 'and once it sleeps no more steps are asked for')
+    }
+  } finally { timers.forEach(clearInterval); for (const worker of workers) worker.terminate(); Object.assign(globalThis, was) }
+  // It hung the machine's queue for forty minutes on 2026-12-19.
+  await new Promise((r) => setTimeout(r, 20))
+  assert.deepEqual(process.getActiveResourcesInfo().filter((r) => r === 'MessagePort'), [], 'nothing of the bridge is left open')
+})
+
+test('a solver that stops is not a car that sleeps', () => {
+  // One, two and three reports in place, and then no answer of any kind.
+  for (const stops of [700, 1000, 1250]) assert.equal(drop(300, { stops }), Infinity, `the solver stops after ${stops} ms`)
+})
+
+test('a car asleep has to be where it was put, by the solver, at the moment it is asked', () => {
+  // Four reports in place, the last at 1.5 s, and only then, with the car silent, is it somewhere else.
+  const after = (bad) => (t) => (t > 1500 ? bad : [30, 24, 70])
+  for (const [why, bad] of [['no position', undefined], ['not a number', [NaN, 24, 70]], ['five metres along', [81, 24, 70]],
+    ['two metres up', [30, 36, 70]], ['under the world', [30, -2, 70]]]) assert.equal(drop(300, { pose: after(bad) }), Infinity, why)
 })
 
 test('an unstreamed Grant Avenue cannot start a timer or take custody of a delivery', async () => {

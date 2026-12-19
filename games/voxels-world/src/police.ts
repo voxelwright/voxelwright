@@ -394,6 +394,8 @@ export interface RubbleRoadblock {
   expiresAt: number
   /** Opaque router crater handle returned by `world.onRoadblock`, or `-1` when none was allocated. */
   handle: number
+  /** Who told of it and may take it back ('' for nobody: plain rubble, or more than one thing lies there). */
+  source: string
 }
 
 /** How long (world simulation seconds) Police AI actively routes around a settled rubble roadblock. */
@@ -1161,11 +1163,12 @@ export class PoliceSystem {
    * Registers a newly settled `BMD2` rubble roadblock so pursuing cruisers immediately replan
    * around the obstruction instead of piling into it or gridlocking (#1774).
    */
-  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number): number {
+  onRubbleRoadblock(x: number, y: number, z: number, radiusCells: number, source = ''): number {
     const r = Math.max(16, Math.min(120, radiusCells))
     const existing = this.roadblocks.find((rb) => Math.hypot(rb.x - x, rb.z - z) < Math.max(28, r) && Math.abs(rb.y - y) < 40)
     if (existing) {
       existing.expiresAt = Math.max(existing.expiresAt, this.simTime + RUBBLE_ROADBLOCK_TTL_S)
+      if (existing.source !== source) existing.source = ''
     } else {
       if (this.roadblocks.length >= MAX_RUBBLE_ROADBLOCKS) {
         const evicted = this.roadblocks.shift()
@@ -1173,7 +1176,7 @@ export class PoliceSystem {
       }
       const rawHandle = this.world.onRoadblock?.(x, y, z, r)
       const handle = typeof rawHandle === 'number' && Number.isInteger(rawHandle) && rawHandle >= 0 ? rawHandle : -1
-      this.roadblocks.push({ x, y, z, radiusCells: r, expiresAt: this.simTime + RUBBLE_ROADBLOCK_TTL_S, handle })
+      this.roadblocks.push({ x, y, z, radiusCells: r, expiresAt: this.simTime + RUBBLE_ROADBLOCK_TTL_S, handle, source })
       this.events.push({ type: 'rubble_roadblock', at: [x, y, z], radiusCells: r })
     }
 
@@ -1191,6 +1194,14 @@ export class PoliceSystem {
       }
     }
     return rerouted
+  }
+
+  /** What `source` told of has moved off the road: nobody routes round the place any more. */
+  liftRoadblock(source: string): void {
+    const i = source ? this.roadblocks.findIndex((rb) => rb.source === source) : -1
+    if (i < 0) return
+    const [gone] = this.roadblocks.splice(i, 1)
+    if (gone.handle >= 0) this.world.onRoadblockExpired?.(gone.handle)
   }
 
   private clearAllRoadblocks(): void {

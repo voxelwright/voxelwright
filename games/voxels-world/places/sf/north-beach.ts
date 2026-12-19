@@ -337,7 +337,7 @@ export function createNorthBeach(o: DeliveryEngineOptions, world: NorthBeachWorl
     const w = o.alive.where(car)
     if (!w) { if (trip) stop(); return }
     if (trip?.arrival) {
-      if (!trip.arrival.settled(car.state, o.alive.where(car, 'solver')?.at)) {
+      if (!trip.arrival.settled(car.state, o.alive.where(car, 'solver')?.at, o.alive.asleep(car))) {
         trip.arrival.age += dt
         if (trip.arrival.age > 3) stop()
         return

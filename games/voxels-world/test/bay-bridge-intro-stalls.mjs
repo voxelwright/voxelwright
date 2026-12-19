@@ -85,7 +85,7 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
     check(w0.terminated === false && spawned.length === 1,
       `healthy 53 MiB SF phone worker (40 MiB baseline) performs 0 recycles across 20 columns (spawned=${spawned.length})`)
 
-    // 1b. Genuine dynamic growth past baseWasmBytes + 20 MiB (62 MiB > 60 MiB) MUST still recycle cleanly!
+    // 1b. Genuine dynamic growth past baseWasmBytes + 24 MiB (66 MiB > 64 MiB) MUST still recycle cleanly!
     if (!w0.sent.length) sfWorld.update([2000, 0, 0])
     assert.ok(w0.sent.length > 0, 'worker has asks queued for leak test')
     while (w0.sent.length) {
@@ -94,12 +94,12 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
         data: {
           id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
           sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
-          ms: 2, refused: 0, wasmBytes: 62 * MB, baseWasmBytes: 40 * MB,
+          ms: 2, refused: 0, wasmBytes: 66 * MB, baseWasmBytes: 40 * MB,
         },
       })
     }
     check(w0.terminated === true && spawned.length === 2 && sfWorld.stats.crashed === 0,
-      `leaking SF phone worker (62 MiB > 40 + 20 MiB) still recycles cleanly (spawned=${spawned.length}, crashed=${sfWorld.stats.crashed})`)
+      `leaking SF phone worker (66 MiB > 40 + 24 MiB) still recycles cleanly (spawned=${spawned.length}, crashed=${sfWorld.stats.crashed})`)
     sfWorld.close?.()
 
     // 1c. Even without baseWasmBytes in a 2-worker pool where a healthy sibling keeps answering under cap,
@@ -135,7 +135,8 @@ console.log('\n1. Phone World worker recycle baseline & thrash guard')
           data: {
             id: m.id, level: m.level, sx: m.sx, sz: m.sz, y0: m.y0,
             sizes: new Uint32Array(m.y1 - m.y0 + 1), words: new Uint32Array(0),
-            ms: 1, refused: 0, wasmBytes: 35 * MB,
+            // Over by more than 15% but under 35%: above that it is an emergency, which no count holds back.
+            ms: 1, refused: 0, wasmBytes: 30 * MB,
           },
         })
       }
@@ -270,7 +271,7 @@ console.log('\n3. Browser localSpeech off-rAF deferral & voice caching')
   globalThis.SpeechSynthesisUtterance = FakeUtterance
   const sound = { running: true, getVolume: () => ({ master: 1, sfx: 1, music: 1, muted: false }), play() {} }
   try {
-    const sp = localSpeech()
+    const sp = localSpeech(() => 1) // the station's reports: the mission's own lines are clips (intro-sound.mjs)
     sp.say(sound, 'Dispatch', 'Line one.')
     // Synchronous rAF lap('steer') call MUST NOT touch speechSynthesis XPC!
     check(getVoicesCalls === 0 && speakCalls === 0 && cancelCalls === 0,
@@ -306,8 +307,15 @@ console.log('\n4. seesCar single-call LOS fast path')
   const cop = { x: 0, y: 10, z: 0, heading: 0 }
   const seen = seesCar(cop, [600, 10, 0], solid, () => { losCalls++; return true })
   const blocked = seesCar(cop, [600, 10, 0], solid, () => { losCalls++; return false })
-  check(seen === true && blocked === false && solidCalls === 0 && losCalls === 2,
+  // A clear view is one ray. A blocked one is two: at the bumper, then at the roof.
+  check(seen === true && blocked === false && solidCalls === 0 && losCalls === 3,
     `seesCar with los callback skips per-step solid() loop (solidCalls=${solidCalls}, losCalls=${losCalls})`)
+  // Both ways of looking, past a wall up to each height halfway along: a low one hides nothing, a tall one does.
+  const wallTo = (top) => (x, y) => x >= 290 && x < 310 && y < top
+  const past = (top) => [seesCar(cop, [600, 10, 0], wallTo(top)), seesCar(cop, [600, 10, 0], wallTo(top), (ax, ay, az, bx, by) => (ay + by) / 2 >= top)]
+  const low = past(20), tall = past(40)
+  check(low.every((v) => v === true) && tall.every((v) => v === false),
+    `a curb or a low car between them does not hide the player, a wall does (low ${low}, tall ${tall})`)
 
   // Verify against real core.wasm `world_los` on clear sky and an edited concrete wall.
   const wasmBytes = readFileSync(new URL('../../../engine/page/core.wasm', import.meta.url))

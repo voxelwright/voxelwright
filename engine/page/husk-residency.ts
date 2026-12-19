@@ -23,6 +23,18 @@ export const NEED_SUMMONED = -1
 /** The street cast before any of its cars are near: wanted, but after everything in sight. */
 export const NEED_CAST = 1e9
 
+const expected = new Set<string>()
+/** Asks for a model whose car is not in the world yet, such as one the camera is about to cut to. It loads as a summoned
+ * car's does and keeps its place until the returned call. */
+export function expectModel(id: string): () => void {
+  expected.add(id)
+  return () => { expected.delete(id) }
+}
+/** Writes what `expectModel` asked for into `out`, beside what the world's own cars need. */
+export function expectedNeeds(out: Map<string, number>): void {
+  for (const id of expected) out.set(id, Math.min(out.get(id) ?? Infinity, NEED_SUMMONED))
+}
+
 export interface HuskResidencyPlan {
   /** The next pack to fetch, or null. One at a time: packs uploading together share the frame's slice and all finish last. */
   load: string | null

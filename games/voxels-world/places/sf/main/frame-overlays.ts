@@ -546,6 +546,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         physSun,
         skyLutActive,
         giActive,
+        dynShadowRan,
         skyExposure,
         aerialStrength,
         shownDirect,
@@ -1037,7 +1038,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       // Shared TBDR overlay pass (#165): run all CPU prep, queue.writeBuffer uploads, and crumbs-compute BEFORE
       // beginning ONE shared GPURenderPassEncoder over (to.color, to.depth) (plus velocityView when TSR is active).
       const shadeLight = Math.max(march.day, march.tubeLights.active ? 0.94 : 0.52)
-      const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain))
+      const drawShade = Boolean(shade && ph && !indoors && !off.has('under') && (ph.alive.things.length > 0 || ph.alive.chunks().length > 0) && shade.prepare(to, v, ph.shades(), ph.groundUnder, shadeLight, march.sun.s, overlayTemporal, march.knobs.values.contactShadowStrength, march.knobs.values.scorchGain, dynShadowRan))
       const drawTracks = Boolean(roadTracks && ph && !indoors && !off.has('under') && roadTracks.prepare(to, v, ph.groundUnder, overlayTemporal))
       const drawWheels = Boolean(!hideWheels && carWheels && !indoors && !off.has('wheels') && carWheels.prepare(to, v, overlayTemporal, true, 0))
       if (falling) falling.farCut = off.has('fineFar') ? 600 : Infinity
