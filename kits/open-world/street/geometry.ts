@@ -204,7 +204,8 @@ export function stepDeepensOverlap(
     prev.x, prev.z, Math.cos(prev.heading), Math.sin(prev.heading), prev.halfL, prev.halfW,
     other.x, other.z, Math.cos(other.heading), Math.sin(other.heading), other.halfL, other.halfW,
   )
-  return gapNext < gapPrev - 0.05
+  // The least step in counts: an allowance a frame lets a car that starts and is stopped, frame after frame, creep through.
+  return gapNext < gapPrev - 1e-4
 }
 
 /**

@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
+import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, writeGlb } from '../../sf/source-fair.mjs'
 import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
 import { filterSource } from '../../sf/fair-native.mjs'
 import { writePng } from '../../sf/detail.mjs'
@@ -95,7 +95,57 @@ try {
   invalid.bin.writeUInt16LE(0, invalid.json.bufferViews[3].byteOffset)
   invalid.bin.writeFloatLE(NaN, 0)
   assert.throws(() => bodyData(invalid.json, invalid.bin), /invalid position/)
-  console.log('ok  combined and standalone CLI, metadata, unchanged positions, malformed meshes')
+  // Unified single-class combined fairing: verified by fairdark without refiltering, rejects tampering & --continuous mix.
+  const unified = join(dir, 'unified.glb'), unifiedRes = join(dir, 'unified-res.glb'), unifiedRep = join(dir, 'unified-rep.json')
+  cli('factory/programs/fair.mjs', input, unified, '4595', '--unified')
+  cli('sf/assemble/fairdark.mjs', unified, unifiedRes, unifiedRep)
+  assert.deepEqual(readFileSync(unifiedRes), readFileSync(unified))
+  const uRep = JSON.parse(readFileSync(unifiedRep))
+  assert.equal(uRep.combined, true)
+  assert.equal(uRep.unified, true)
+  assert.deepEqual(uRep.fair, SOURCE_FAIR_UNIFIED)
+  const uGlb = parseGlb(readFileSync(unified))
+  const uMark = verifiedFair(uGlb.json, uGlb.bin, 4595)
+  assert.equal(uMark.unified, true)
+  assert.equal(uMark.darkVertices, 0)
+  assert.throws(() => verifiedFair(uGlb.json, uGlb.bin, 4600), /stale/)
+  const uTamper = structuredClone(uGlb.json)
+  uTamper.asset.extras.voxelwrightFair.unified = false
+  assert.throws(() => verifiedFair(uTamper, uGlb.bin, 4595), /damaged/)
+  const uTamperIter = structuredClone(uGlb.json)
+  uTamperIter.asset.extras.voxelwrightFair.fair.graph.iterations++
+  assert.throws(() => verifiedFair(uTamperIter, uGlb.bin, 4595), /damaged/)
+  // Contradictory unified marks (even with freshly recomputed digests) must be rejected.
+  for (const patch of [{ continuous: true }, { darkVertices: 4 }]) {
+    const badMark = { ...uMark, ...patch }
+    delete badMark.digest
+    const resig = parseGlb(writeGlb(uGlb.json, uGlb.bin, new Map(), badMark))
+    assert.throws(() => verifiedFair(resig.json, resig.bin, 4595), /damaged/)
+  }
+  // Rotated-pose fixture (car length along Z instead of X so wasmBakePose rotates 90° around Y):
+  // verify unified fairing converts formerly dark vertices back to GLB-local normal coordinates.
+  {
+    const rot = parseGlb(raw)
+    const rPos = bodyData(rot.json, rot.bin).local
+    const rNrm = bodyData(rot.json, rot.bin).normalsLocal
+    // Swap X and Z (90° rotation about Y: x' = -z, z' = x) on both positions and normals.
+    const posRot = new Float32Array(rPos.length), nrmRot = new Float32Array(rNrm.length)
+    for (let i = 0; i < rPos.length; i += 3) {
+      posRot[i] = -rPos[i + 2]; posRot[i + 1] = rPos[i + 1]; posRot[i + 2] = rPos[i]
+      // Set explicit local +Z normal on every vertex (including the 4 dark vertices) so posed normal points along ±X.
+      nrmRot[i] = 0; nrmRot[i + 1] = 0; nrmRot[i + 2] = 1
+    }
+    const rotBytes = writeGlb(rot.json, rot.bin, new Map([[0, posRot], [1, nrmRot]]))
+    const { bytes: uRotBytes } = await fairSourceGlb({ glbBytes: rotBytes, lengthMm: 4595, pose: sourcePose({ long: 184 }), unified: true })
+    const outRotNrm = bodyData(parseGlb(uRotBytes).json, parseGlb(uRotBytes).bin).normalsLocal
+    // Every vertex (including formerly dark vertices 0..3) must remain aligned with local +Z, not stuck in posed ±X.
+    for (let i = 0; i < outRotNrm.length; i += 3) {
+      assert.ok(outRotNrm[i + 2] > 0.99 && Math.abs(outRotNrm[i]) < 0.05,
+        `vertex ${i / 3} normal failed GLB-local round-trip: [${outRotNrm.subarray(i, i + 3)}]`)
+    }
+  }
+  assert.throws(() => cli('factory/programs/fair.mjs', input, unified, '4595', '--unified', '--continuous'))
+  console.log('ok  combined, unified and standalone CLI, metadata, unchanged positions, malformed meshes')
 } finally { rmSync(dir, { recursive: true, force: true }) }
 
 // Dense side envelopes, one-cell samples. Change one thing per failure.
@@ -160,3 +210,58 @@ moved[z(30)] += 0.1
 assert.throws(() => checkMovement(opts.positions, moved, indices, 25), /moved vertex/)
 assert.throws(() => checkMovement([0,0,0, 1,0,0, 0,1,0], [0,0,0, 0,1,0, 1,0,0], [0,1,2], 0.1), /folded/)
 console.log('ok  deterministic workers, local symmetry, creases, class boundaries, displacement and face guards')
+
+// Curved bumper panel with shadow transition + genuine 35° character crease (#1970):
+// default g60/5 + Otsu class wall creates terraced cliff steps across smooth curvature,
+// while SOURCE_FAIR_UNIFIED (single class g10/10 + b12 p2) creates zero cliffs and retains the real crease.
+{
+  const nx = 40, ny = 24, n = nx * ny
+  const p = new Float32Array(n * 3), nrm = new Float32Array(n * 3)
+  const splitCls = new Uint8Array(n), unifiedCls = new Uint8Array(n).fill(1)
+  const idx = []
+  const R = 14.0
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    const i = y * nx + x
+    // Smooth arc turning ~4.4°/step for x in 0..29, then a sharp 35° character crease at x >= 30.
+    const baseAng = x < 30 ? (x - 15) * (4.4 * Math.PI / 180) : (14 * 4.4 + 35 + (x - 30) * 1.5) * Math.PI / 180
+    // Slight deterministic micro-ripple (~1.6°) like a generated mesh.
+    const ripple = (x < 29 && x > 1) ? (((x + y) & 1) ? 0.028 : -0.028) : 0
+    const ang = baseAng + ripple
+    p[i * 3] = x < 30 ? R * Math.sin((x - 15) * (4.4 * Math.PI / 180)) : R * Math.sin(14 * 4.4 * Math.PI / 180) + (x - 29) * 0.9
+    p[i * 3 + 1] = y * 0.35
+    p[i * 3 + 2] = x < 30 ? R * Math.cos((x - 15) * (4.4 * Math.PI / 180)) : R * Math.cos(14 * 4.4 * Math.PI / 180) - (x - 29) * 0.65
+    nrm[i * 3] = Math.sin(ang)
+    nrm[i * 3 + 1] = 0
+    nrm[i * 3 + 2] = Math.cos(ang)
+    splitCls[i] = x >= 15 ? 1 : 0 // Otsu shadow line across curved bumper
+    if (x && y) {
+      idx.push(i - nx - 1, i - nx, i, i - nx - 1, i, i - 1)
+    }
+  }
+  const indicesU32 = Uint32Array.from(idx)
+  const deg = (arr, a, b) => {
+    const dot = Math.max(-1, Math.min(1, arr[a * 3] * arr[b * 3] + arr[a * 3 + 1] * arr[b * 3 + 1] + arr[a * 3 + 2] * arr[b * 3 + 2]))
+    return Math.acos(dot) * 180 / Math.PI
+  }
+  const measure = (outNrm) => {
+    let createdCliffs = 0, maxSmoothStep = 0
+    const yMid = 12
+    for (let x = 2; x < 27; x++) {
+      const a = yMid * nx + x, b = a + 1
+      const rawStep = deg(nrm, a, b), outStep = deg(outNrm, a, b)
+      maxSmoothStep = Math.max(maxSmoothStep, outStep)
+      if (rawStep < 9.0 && outStep > 11.0) createdCliffs++
+    }
+    const creaseRaw = deg(nrm, yMid * nx + 29, yMid * nx + 30)
+    const creaseOut = deg(outNrm, yMid * nx + 29, yMid * nx + 30)
+    return { createdCliffs, maxSmoothStep, creaseKeep: creaseOut / creaseRaw }
+  }
+  const defRes = await filterSource({ positions: p, normals: nrm, indices: indicesU32, classes: splitCls, fair: SOURCE_FAIR_DEFAULTS, workers: 1 })
+  const uniRes = await filterSource({ positions: p, normals: nrm, indices: indicesU32, classes: unifiedCls, fair: SOURCE_FAIR_UNIFIED, workers: 1 })
+  const defM = measure(defRes.normals), uniM = measure(uniRes.normals)
+  assert.ok(defM.createdCliffs >= 1, `expected default g60/5+split to terrace smooth arc, got ${JSON.stringify(defM)}`)
+  assert.equal(uniM.createdCliffs, 0, `expected unified fairing to create zero cliffs, got ${JSON.stringify(uniM)}`)
+  assert.ok(uniM.maxSmoothStep < 7.5, `expected smooth arc steps < 7.5°, got ${uniM.maxSmoothStep.toFixed(2)}°`)
+  assert.ok(uniM.creaseKeep > 0.85, `expected unified fairing to retain >85% of 35° crease, got ${(uniM.creaseKeep * 100).toFixed(1)}%`)
+  console.log(`ok  unified fairing removes curved-panel terracing (cliffs ${defM.createdCliffs} -> ${uniM.createdCliffs}, maxStep ${defM.maxSmoothStep.toFixed(1)}° -> ${uniM.maxSmoothStep.toFixed(1)}°, crease ${(uniM.creaseKeep * 100).toFixed(0)}%)`)
+}

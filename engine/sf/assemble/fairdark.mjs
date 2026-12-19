@@ -34,6 +34,6 @@ if (mark) {
   stats = { vertices: n, darkVertices: n - paint, lumaSplit: split }
 }
 publishFair(outp, bytes)
-const report = { input: inp, ...stats, fair, combined: !!mark, seconds: +((performance.now() - t0) / 1000).toFixed(1) }
+const report = { input: inp, ...stats, fair: mark?.fair ?? fair, unified: !!mark?.unified, combined: !!mark, seconds: +((performance.now() - t0) / 1000).toFixed(1) }
 writeFileSync(repp, `${JSON.stringify(report, null, 1)}\n`)
 console.log(JSON.stringify(report))
