@@ -699,6 +699,8 @@ export interface Street {
   huskNeeds(eye: readonly number[], out: Map<string, number>): void
   reset(): void
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
+  /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405). */
+  drawnCars(near: readonly (readonly number[])[]): Float32Array<ArrayBuffer>
   hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
   carOfThing(thingId: number): { id: number; kind: Car['kind']; emergency?: EmergencyKind } | null
   entryTargetForThing?(thing: Thing): CarEntryTarget | null

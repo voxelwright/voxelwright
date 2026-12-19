@@ -24,7 +24,7 @@ export const RULES = [
   [/^kits\/vehicles\//, 'vehicle controller and cameras', ['types', 'drive-cam', 'getting-out', 'seat-view', 'riding', 'drive-feedback', 'car-entry', 'vehicle-damage-snapshot', 'frame-worker-fixes', 'driving-hud']],
   [/^kits\/combat\//, 'combat and health', ['types', 'combat-tools', 'combat-aim-rig', 'combat-spells-regressions', 'player-recovery', 'police', 'weapon-roster-recoil', 'weapon-names']],
   [/^(games\/voxels-world\/places\/sf\/main\/tools-api\.ts|games\/voxels-world\/test\/weapon-names\.mjs)$/, 'the SF tool table naming each firearm (#1302)', ['types', 'weapon-names']],
-  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-impact', 'traffic-drivers', 'crowd-wiring', 'ped-yield-car', 'folk-rise', 'folk-off-car', 'sf-life']],
+  [/^kits\/open-world\//, 'street simulation and sky', ['types', 'place-boot', 'almanac', 'street-soa', 'street-macro', 'lane-grid', 'street', 'traffic-ai', 'traffic-impact', 'traffic-drivers', 'drawn-cars', 'crowd-wiring', 'ped-yield-car', 'folk-rise', 'folk-off-car', 'sf-life']],
   [/^games\/voxels-world\/src\/police/, 'police response and HUD', ['types', 'police', 'police-hud']],
   [/^games\/voxels-world\/src\/neighborhood/, 'neighborhoods', ['types', 'neighborhood', 'map-search', 'sf-neighborhood']],
   [/^(?:games\/voxels-world\/places\/sf\/intro\/(?:radio|score|clip-bus|clips)\.ts|games\/voxels-world\/sound\/intro-.*|engine\/page\/sound\/ai\/intro\/.*)$/, "the opening's voices and score (#1972)", ['types', 'intro-sound', 'act-zero', 'mack', 'north-beach', 'bay-bridge-intro-stalls']],

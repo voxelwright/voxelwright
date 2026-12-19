@@ -47,6 +47,7 @@ mod breach;
 mod breakup;
 mod cleave;
 mod domino;
+mod drawn;
 mod far;
 mod ground;
 mod queries;
@@ -1811,6 +1812,8 @@ pub struct Bodies {
     owed: f32,
     /// Fixed 240 Hz ragdoll ceil-accumulator (`ragdoll::RAGDOLL_STEP`, in `(-H, 0.0]` after each call, #334).
     ragdoll_owed: f32,
+    /// The cars the page draws near a ragdoll, solid to its bones though nothing here steps them (drawn.rs, #1405).
+    drawn: drawn::DrawnCars,
     /// Fixed 60 Hz accumulator for per-step queue budgets (`far`, `tall_far`, `fuses`, `let_out`, `rest_budget`, #334).
     queue_owed: f32,
     /// Fractional 60 Hz accumulator for time-sliced `support_jobs` slices (follows `dt.min(STEP * FEW_STEPS)`,
@@ -2053,6 +2056,8 @@ pub(super) struct StepScratch {
     pub(super) of: Vec<u8>,
     pub(super) ragdoll_cars: Vec<usize>,
     pub(super) ragdoll_near: Vec<usize>,
+    pub(super) ragdoll_drawn: Vec<usize>,
+    pub(super) ragdoll_near_drawn: Vec<usize>,
     pub(super) ragdoll_touching: Vec<(usize, usize)>,
     pub(super) ragdoll_group: Vec<usize>,
     pub(super) ragdoll_tops: Vec<usize>,
@@ -2242,6 +2247,7 @@ impl Bodies {
             parted: Vec::new(),
             owed: 0.0,
             ragdoll_owed: 0.0,
+            drawn: drawn::DrawnCars::default(),
             queue_owed: 0.0,
             support_owed: 0.0,
             support_waited: 0,
