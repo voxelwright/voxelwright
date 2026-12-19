@@ -253,7 +253,7 @@ html[data-vx-enclosure="glazed-ceramic"] #minimap:has(> .mm-housing[data-vx-gpu]
 #hood-toast::after { right: 6px; }
 #hood-toast.on { opacity: 1; transition-duration: 0.2s; }
 @media (pointer: fine) { #hood-toast { display: flex; zoom: var(--hud-scale, 1); } }
-html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer) #hood-toast,
+html:is(.first, .arriving, .map-open, .scoped, .in-interior, .phone-open, .drawer, .auto-store-open) #hood-toast,
 html:has(#realm .time-stop-pill:not([hidden]), #ask.open, #notices p, #entry-title.on, [data-panel="bay-run"]:not([hidden]), [data-panel="north-beach"]:not([hidden]), [data-panel="free-roam"]:not([hidden]), #garage-goal:not([hidden])) #hood-toast { visibility: hidden; }
 @media (prefers-reduced-motion: reduce) { #hood-toast { transition: none; } }
 html[data-vx-motion="reduce"] #hood-toast { transition: none; }

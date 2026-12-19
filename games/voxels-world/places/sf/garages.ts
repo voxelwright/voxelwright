@@ -10,7 +10,9 @@
 import { boxes, type Edit } from '../../../../engine/page/edits.ts'
 import { fitWalkInFootprint, type WalkInPlacement } from '../../../../engine/page/walkin-interiors.ts'
 import type { InteriorLand, StorePlaceMeta } from '../../../../engine/page/interiors.ts'
-import type { Respray } from '../../../../engine/page/paint.ts'
+import { FACTORY_BASE_PAINT } from '../../../../engine/page/fleet-lod2.ts'
+import { huskFinishById, type HuskPaintOverride } from '../../../../engine/page/husk-materials.ts'
+import { hexToPaint, type Respray } from '../../../../engine/page/paint.ts'
 import type { Patch } from '../../../../engine/page/sound/patch.ts'
 import { GARAGE_SITES } from './garage-sites.ts'
 
@@ -506,9 +508,37 @@ export function inBay(bay: Bay, at: readonly number[], past = 30): boolean {
   const { fit } = bay, [lx, lz] = toRoom(fit, at[0], at[2]), W = fit.widthM * M, D = fit.depthM * M
   return lx > 4 && lx < W - 4 && lz > past && lz < D - 4 && at[1] > fit.floorYCells - 10 && at[1] < fit.floorYCells + fit.heightM * M
 }
-/** Whether a car's middle (cells) is out of the bay's door, on the street side (it may come back for more). */
+/** Whether a car's middle (cells) is out of the bay (past its door on the street side, or relocated clear of the room). */
 export function outOf(bay: Bay, at: readonly number[]): boolean {
-  return toRoom(bay.fit, at[0], at[2])[1] < -10
+  const { fit } = bay, [lx, lz] = toRoom(fit, at[0], at[2]), W = fit.widthM * M, D = fit.depthM * M
+  return lz < -10 || lx < -20 || lx > W + 20 || lz > D + 20 || at[1] < fit.floorYCells - 30 || at[1] > fit.floorYCells + fit.heightM * M + 30
+}
+
+/**
+ * Live HSK1 paint override shown on a car in a garage bay before Spray commits it (#2061).
+ * Mirrors `decodeKept` (street-kept.ts): custom colours tint directly, finish-only keeps the car's
+ * factory or street-variant colour so the shader applies the finish, and Stock (`null`) clears an
+ * earlier respray back to stock while rolling back an unresprayed car to its original paint.
+ */
+export function previewHuskPaint(
+  orig: HuskPaintOverride | null | undefined,
+  modelId: string | undefined,
+  paint: Respray | null,
+  hadRespray = false,
+): HuskPaintOverride | null | undefined {
+  if (!paint || (!paint.colour && paint.finish === null)) {
+    return hadRespray ? undefined : orig
+  }
+  const finish = huskFinishById(paint.finish) ?? undefined
+  const baseColor = !hadRespray && orig?.color
+    ? orig.color
+    : (modelId ? FACTORY_BASE_PAINT[modelId.toLowerCase().trim()] : undefined) ?? ([0.80, 0.81, 0.82] as const)
+  const color = paint.colour ? hexToPaint(paint.colour) : baseColor
+  return {
+    ...(orig?.refLuminance !== undefined ? { refLuminance: orig.refLuminance } : {}),
+    color,
+    ...(finish ? { finish } : {}),
+  }
 }
 /** Where a car stands in the bay when the work is done: between the lines, clear of the rear tool chests (`D - 7..D - 1`) and door, facing out (cells, `y` the floor's top cell as `ground_at` says; facing 0 north). */
 export function standing(bay: Bay, halfLength = 28): { x: number; y: number; z: number; yaw: number } {
@@ -757,8 +787,9 @@ export function service<T>(n: ServiceNeeds<T>): Service<T> {
         if (!w || !bay || outOf(bay, w.at)) { bay = null; car = null; phase = 'idle'; t = 0; n.step('idle', null, 0) }
         return
       }
-      // Out of the car, or the car gone: the work stops where it is.
-      if (!car || r !== car || !n.where(car)) { if (!busy) stop(); return }
+      // Out of the car, the car gone, or relocated clear of the bay: the work stops where it is.
+      const w = car ? n.where(car) : null
+      if (!car || r !== car || !w || !bay || outOf(bay, w.at)) { if (!busy) stop(); return }
       if (phase === 'arriving') { if (t >= ARRIVE_S) go('repair'); else n.step(phase, bay, t / ARRIVE_S) }
       else if (phase === 'repair') {
         if (!mended && t >= REPAIR_S / 2) { mended = true; n.repair(car) }

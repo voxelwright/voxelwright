@@ -368,7 +368,7 @@ Roll in slowly (under about 10 km/h) until the whole car is through the door. Th
    - **On an upright phone** the screen is split in half: a framed window on the bay on top, which you drag to turn the camera round the car, and the paint deck below, with no key legends and nothing to scroll.
    - **Its look** is the hardware build chosen for this site (the seven [hardware kit](/kit) builds, Obsidian & Walnut unless you picked another): case, keycaps and light colour. The three translucent builds frost the bay behind them.
 
-3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it.
+3. **Drive out** (Esc). The car is turned to face the street and the camera goes back behind it. While the bay holds your car you are sheltered indoors from police pursuit, and finishing a respray clears your wanted heat.
 
 A car drawn in cells takes the palette colour nearest the one you picked and Satin, Matte and Brushed do not shine. The respray is saved with the car (`respray` in the `car` record), so the car made again on your next visit wears it.
 
@@ -382,13 +382,13 @@ Four Auto Stores sell cars (`games/voxels-world/places/sf/auto-stores.ts`), each
 
 Pull up at the kerb in front of one (under about 13 km/h, within 9 m of its front), or walk up to its door, and stay a moment. A showroom car is parked along the shop front, lit by the [Car Podium](/studio)'s **Palm Split** lights (the `nfs-cyber` preset, `engine/page/showroom-light.ts`): the city goes dark round it, with cyan from one side and magenta from the other. Rain and fog clear while you are there, and any change of weather waits until you leave. The camera watches it from the street, and a card at the side (a sheet at the foot of an upright phone) lets you choose. It has none of the Podium's developer controls. Your own car is held while the card is up, and street parking leaves each store's kerb clear for the showroom car.
 
-- **Model:** nine cars, from the Racing kart ($600) to the Toro Furia ($12,000). The showroom cards show each branded car's emblem beside its name. The Delivery Scooter is not sold (it is free in Valet), nor are the robotaxi and the police Interceptor.
+- **Model:** fourteen cars, from the Racing kart ($600) to the Toro Furia 6.0 ($15,000), including the Kensho Rove, Caliber Hawk, Hoshi WRT, Valor Duelist and Toro Furia 6.0. The showroom cards show each branded car's emblem beside its name. The Delivery Scooter is not sold (it is free in Valet), nor are the robotaxi and the police Interceptor.
 - **Colour and finish:** the same picker a garage uses. The car on show is remade in what you pick.
 - **Buy:** pays from your money (a new player holds $75, and deliveries earn more) and the car is yours. Valet marks it **Owned** and offers the paint you bought it in. Hovering or focusing Buy shows *"More ways to earn money coming soon — feel free to drive it off the lot, this one's on us."*; on a touch screen the note is always shown. With too little money, the card says how much more you need and nothing is taken.
 - **Test Drive:** free. You get the car on show, in its paint, and drive off. Nothing is paid, nothing is owed, there is no timer, and you can leave it anywhere. As after a Valet summon, only one such car is kept: the one it replaces goes.
 - **Leave** (or Esc, or B on a gamepad) puts the street back. Drag beside the card, or use the turn buttons, to look round the car.
 
-A store stays shut while the police are after you, during a race or the intro, and while a garage is working on your car. It does not open again until you have left its forecourt. You can still summon any car on the standard Valet list and test drive cars at stores for free. The two special garage builds appear in Valet when you own them.
+A store stays shut while the police are after you, during a race, the intro or a North Beach delivery, with the phone open or inside a walk-in shop, and while a garage is working on your car. It does not open again until you have left its forecourt. You can still summon any car on the standard Valet list and test drive cars at stores for free. The two special garage builds appear in Valet when you own them.
 
 `node games/voxels-world/test/auto-stores.mjs` checks the rules without a page: the sites and their signs, buying and what survives a reload, the free test drive, every way out of a visit, the lights going up and coming down, the card's controls and the note's words, and where the car on show is parked. `node games/voxels-world/test/auto-stores-card.mjs` opens headless Chrome to check that the card's Buy and Test Drive keys fit inside it.
 

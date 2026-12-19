@@ -293,7 +293,7 @@ check('the district toast is brief, slim, and steps aside for the intro, the map
   assert.match(mapCss, /#hood-toast\.on \{ opacity: 1;/)
   const hide = toastHide
   assert.ok(hide, 'a hide rule')
-  for (const c of ['.first', '.map-open', '.scoped', '.in-interior']) assert.ok(hide[1].includes(c), c)
+  for (const c of ['.first', '.map-open', '.scoped', '.in-interior', '.auto-store-open']) assert.ok(hide[1].includes(c), c)
   assert.ok(hide[2].includes('.time-stop-pill'))
   assert.ok(hide[2].includes('[data-panel="free-roam"]:not([hidden])'), 'steps aside for free-roam dare banner (#1479)')
   assert.match(mapSrc, /const toastText = toast\.appendChild\(document\.createTextNode\(''\)\)/, 'written into a kept text node (#974)')

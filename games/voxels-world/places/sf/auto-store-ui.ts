@@ -26,7 +26,7 @@ export const AUTO_STORE_STYLE = /* css */ `
 #auto-store .where { font: 600 11px/1.2 var(--vx-font, system-ui, sans-serif); letter-spacing: 0.09em; text-transform: uppercase; color: var(--vx-hw-ink-dim, rgb(214 224 234 / 0.78)); }
 #auto-store .balance { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 #auto-store .balance b { font-variant-numeric: tabular-nums; color: var(--vx-hw-ink, #f4f7fa); }
-#auto-store .cars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: none; }
+#auto-store .cars { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; flex: 0 1 auto; max-block-size: min(210px, 30dvh); overflow-y: auto; overscroll-behavior: contain; padding-inline-end: 2px; }
 #auto-store .cars label { position: relative; display: grid; gap: 1px; align-content: center; min-block-size: 44px; box-sizing: border-box; padding: 5px 8px; border-radius: 4px; cursor: pointer;
   background: var(--vx-hw-well, #0e1116); box-shadow: 0 0 0 1px var(--vx-hw-rule, rgb(255 255 255 / 0.14)) inset; }
 #auto-store .cars input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
@@ -44,7 +44,7 @@ ${paintPickerCss('#auto-store')}
 #auto-store .keys { display: flex; flex-wrap: wrap; gap: 8px; align-items: stretch; }
 #auto-store .keys button { min-block-size: 44px; justify-content: center; inline-size: 100%; padding-inline: 8px; }
 #auto-store .keys .vx-button { font-weight: 700; }
-#auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--vx-hw-ink-dim, #b6c3cb); opacity: 0.72; }
+#auto-store .keys .vx-button[aria-disabled="true"] { --_on: var(--vx-ink, #1b1d2a); color: var(--_on); opacity: 0.9; }
 #auto-store .keys .vx-button[aria-disabled="true"] .vx-label { opacity: 0.9; }
 #auto-store .buy-wrap { position: relative; display: flex; flex: 1 1 auto; }
 #auto-store .drive-wrap { display: flex; flex: 1 1 auto; }
@@ -53,6 +53,7 @@ ${paintPickerCss('#auto-store')}
 #auto-store .buy-wrap:is(:hover, :focus-within) .buy-note { opacity: 1; visibility: visible; }
 #auto-store .foot { display: flex; gap: 8px; }
 #auto-store .foot button { min-block-size: 40px; justify-content: center; }
+#auto-store .foot :is(.turn-left, .turn-right) { font-family: system-ui, sans-serif; font-size: 18px; }
 #auto-store .foot .leave { flex: 1; }
 /* (No hover on a touch screen: the note is said under the keys instead.) */
 @media (hover: none) {
@@ -62,9 +63,9 @@ ${paintPickerCss('#auto-store')}
 @media (max-width: 640px), (pointer: coarse) and (orientation: portrait) {
   #auto-store { inset: auto max(10px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px)); margin: auto auto 0; inline-size: auto; max-inline-size: none; max-block-size: 58dvh; }
   #auto-store .card { max-block-size: 58dvh; }
-  #auto-store .cars { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #auto-store .cars { grid-template-columns: repeat(3, minmax(0, 1fr)); max-block-size: 132px; }
 }
-html.auto-store-open :is(#cues, #aim, #ask, #tools, #boom, [data-panel="drive-hud"], [data-panel="stunts"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"], [data-panel="summon"], [data-panel="wand-take"], [data-panel="wand"], [data-panel="awp-scope"], [data-panel="hitmarker"]) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
+html.auto-store-open :is(#cues, #aim, #ask, #tools, #boom, [data-panel="drive-hud"], [data-panel="stunts"], [data-panel="free-roam"], [data-panel="north-beach"], [data-panel="police"], #card, [data-panel="phone-trigger"], [data-panel="radio-trigger"], [data-panel="phone-toast"], #where, #minimap, #realm, [data-panel="living"], [data-panel="summon"], [data-panel="wand-take"], [data-panel="wand"], [data-panel="awp-scope"], [data-panel="hitmarker"]) { opacity: 0 !important; visibility: hidden !important; pointer-events: none !important; }
 `
 
 /** The card's markup. Only what a shopper picks: no cameras, scenes, lights, optics or build line (the podium's workshop). */
@@ -87,13 +88,13 @@ export function autoStoreHtml(): string {
     <div class="paint-box">${paintPickerHtml({ name: 'auto-store', swatches: true })}</div>
     <p class="said" role="status"></p>
     <div class="keys">
-      <span class="buy-wrap"><button class="vx-button buy vx-hw-key" type="button" aria-describedby="auto-store-note"><span class="vx-label">Buy</span></button><span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span></span>
+      <span class="buy-wrap"><button class="vx-button buy" type="button" aria-describedby="auto-store-note"><span class="vx-label">Buy</span></button><span class="buy-note" id="auto-store-note" role="tooltip">${BUY_NOTE}</span></span>
       <span class="drive-wrap"><button class="vx-button drive" type="button" data-vx-kind="main"><span class="vx-label">Test Drive</span></button></span>
     </div>
     <div class="foot">
-      <button class="vx-hw-key vx-button turn-left" type="button" aria-label="Turn the view left">⟲</button>
-      <button class="vx-hw-key vx-button turn-right" type="button" aria-label="Turn the view right">⟳</button>
-      <button class="vx-hw-key vx-button leave" type="button">Leave</button>
+      <button class="vx-button turn-left" type="button" aria-label="Turn the view left"><span class="vx-label">⟲</span></button>
+      <button class="vx-button turn-right" type="button" aria-label="Turn the view right"><span class="vx-label">⟳</span></button>
+      <button class="vx-button leave" type="button"><span class="vx-label">Leave</span></button>
     </div>
   </div>`
 }

@@ -5,6 +5,7 @@
 import { AUTO_STORES, SWING_FIRST, SWING_MOST, autoStore, ownedCars, storeEye, storeKind, storeRemade, type AutoStore, type AutoStoreSite, type OwnedCars, type StorePlayer } from '../auto-stores.ts'
 import { autoStoreUi, type AutoStoreUi, type AutoStoreUiNeeds } from '../auto-store-ui.ts'
 import type { Feature } from '../../../../../engine/page/feature-registry.ts'
+import { expectModel } from '../../../../../engine/page/husk-residency.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
 import type { Thing } from '../../../../../engine/page/living.ts'
 import type { MapMarker } from '../../../../../engine/page/minimap.ts'
@@ -77,6 +78,9 @@ let stage: Shown['at'] | null = null
 let swing = SWING_FIRST
 /** Which visit this is: two visits to one store share its site, so a late car is told apart by this. */
 let visits = 0
+/** Releases the HSK1 residency pin for the model currently on the showroom floor (#2061). */
+let unexpect: (() => void) | null = null
+const dropExpected = () => { unexpect?.(); unexpect = null }
 
 /** Takes the screen for a visit, and returns the one way to give all of it back. */
 function enter(o: AutoStoresInit, site: AutoStoreSite): () => void {
@@ -100,6 +104,7 @@ function enter(o: AutoStoresInit, site: AutoStoreSite): () => void {
     },
   })
   return () => {
+    dropExpected()
     leaveInput()
     if (held) o.hold(false)
     o.shot(null)
@@ -121,6 +126,8 @@ export const autoStoresFeature: AutoStoresFeature = {
       closedBecause: () => o.closedBecause(),
       enter: (site) => enter(o, site),
       async show(site, model, paint, old) {
+        dropExpected()
+        unexpect = expectModel(model)
         const ask = storeRemade(model, paint)
         if (old && stage) return o.cars.remake(ask, stage, old, () => o.remove(old), true)
         const visit = visits
@@ -156,6 +163,7 @@ export const autoStoresFeature: AutoStoresFeature = {
   },
   destroy() {
     store?.cancel()
+    dropExpected()
     ui?.destroy()
     ui = null; store = null; init = null; stage = null
   },
