@@ -952,7 +952,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         // Each lamp of a pair takes 0.76 of one beam. A lone marked lamp keeps a whole beam's strength, never more than
         // the pair threw for the same damage.
         const pairShare = twin && !lone ? 0.76 : 1.0
-        const power = (low * 7.6 + hi * 4.2) * pairShare
+        const power = (low * 8.4 + hi * 4.2) * pairShare
         const cr = 1.0 * power
         const cg = (0.93 + 0.05 * hi) * power
         const cb = (0.82 + 0.14 * hi) * power
@@ -1014,8 +1014,8 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
         const wetTailBoost = 1 + frameWet * 0.65 * nightFade
-        const wetBrakeBoost = 1 + frameWet * 0.55 * nightFade
-        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 5.2 * lampDayScale * wetBrakeBoost)
+        const wetBrakeBoost = 1 + frameWet * 0.80 * nightFade
+        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 6.0 * lampDayScale * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null

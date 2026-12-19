@@ -897,7 +897,7 @@ fn ${p}localLightSpecBoost(focus: f32) -> f32 {
 // Keeps focused twin headlights (focus = 1) from clipping into a white bar on soaked asphalt while boosting
 // saturated crimson taillights/brakes & streetlamps (focus = 0) consistently across all three lighting paths.
 fn ${p}wetLightSpecScale(focus: f32) -> f32 {
-  return mix(1.45, 0.46, clamp(focus, 0.0, 1.0));
+  return mix(1.85, 0.56, clamp(focus, 0.0, 1.0));
 }
 
 // Unified smooth windowed inverse-square attenuation matching lights.ts dHalf^2 radiance calibration:
@@ -1004,8 +1004,9 @@ fn ${p}evalLocalGgxBrdf(
 //   - Diffuse stays lossless up to 0.26 linear and rolls off gently toward 1.14 linear (~1.8x the old
 //     ceiling) so warm streetlamp pools stand out while pale walls and white car doors stay below lit windows.
 //   - Specular scales uniformly by peak ratio (exact chromaticity preservation for crimson/neon/boost) while
-//     applying a tighter soft-shoulder for low-saturation white/warm-white headlights (knee 1.05 -> ceiling 2.08)
-//     and keeping high-saturation colored speculars lossless up to 1.80 -> ceiling 7.14 (#1492, #2096).
+//     applying a soft-shoulder for low-saturation white/warm-white speculars (knee 1.55, slope 0.24 -> preserves
+//     dry front road & streetlamp illumination while capping soaked wet headlight glare) and keeping high-saturation
+//     colored speculars lossless up to 1.80 -> ceiling 7.14 (#1492, #2096).
 fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let d = max(diffRgb, vec3f(0.0));
   let s = max(specRgb, vec3f(0.0));
@@ -1013,8 +1014,8 @@ fn ${p}compressLocalLightHdr(diffRgb: vec3f, specRgb: vec3f) -> vec3f {
   let sPeak = max(s.r, max(s.g, s.b));
   let sMin = min(s.r, min(s.g, s.b));
   let sSat = select(0.0, (sPeak - sMin) / max(sPeak, 1e-4), sPeak > 1e-4);
-  let sKnee = mix(1.05, 1.80, sSat);
-  let sSlope = mix(0.48, 0.14, sSat);
+  let sKnee = mix(1.55, 1.80, sSat);
+  let sSlope = mix(0.24, 0.14, sSat);
   let dOut = d / (1.0 + max(dPeak - 0.26, 0.0) * 0.88);
   let sOut = s / (1.0 + max(sPeak - sKnee, 0.0) * sSlope);
   return dOut + sOut;
