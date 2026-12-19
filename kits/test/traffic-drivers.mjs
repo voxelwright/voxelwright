@@ -488,6 +488,10 @@ console.log('2. Integrated street(): active traffic vs robotaxi vs parked, hill+
       }
       st.frame(0.05, lookView)
       const takeHandler = inputHandlers.find((h) => h.name === 'take')
+      // (F still down from getting out of the last car is not a wish for this one.)
+      const leant = takeHandler?.key(actions.codeOf('vehicle'), { repeat: true })
+      for (let i = 0; i < 6; i++) { st.frame(0, lookView); await new Promise((r) => setTimeout(r, 10)) }
+      check(leant === true && mountedThing === null, 'a vehicle key held down takes no car')
       const took = takeHandler ? takeHandler.key(actions.codeOf('vehicle')) : false
       // Step frames and flush microtasks so pending faces/wake() + mount() completes.
       for (let i = 0; i < 6; i++) {

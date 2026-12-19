@@ -490,6 +490,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     living, stunts, thing, refitLook, drawsWheels, rollsOnCarWheels, engineVent, engineVentRest, engineOut, introPlant,
     onEnterThing: (t) => carEntry?.startForLiving(t) ?? false,
     onExitThing: (t) => carEntry?.exitLiving(t) ?? false,
+    exitWaits: (t) => carEntry?.exitWaits(t) ?? false,
     suppressEnter: () => Boolean(carEntry?.active),
   })
   const { alive, stuntHud, shades, wheelVehicles, groundUnder, loose } = livingWiring
