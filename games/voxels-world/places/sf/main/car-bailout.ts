@@ -130,7 +130,10 @@ export function createCarBailout(deps: CarBailoutDeps): CarBailout {
     const along = [0, 1, 2].reduce((n, k) => n + (anc.seatLocal[k] - centre[k]) * anc.frontLocal[k], 0)
     const at = sample.placeLocal([
       centre[0] + anc.frontLocal[0] * along, 0.5, centre[2] + anc.frontLocal[2] * along])
-    const reach = anc.halfWide + OFF_FLANK, px = at[0] + rx * reach, pz = at[2] + rz * reach
+    // On a rolled street the upper body leans outward past `y = 0.5`: clear its horizontal overhang (#1405).
+    const upVec = rotateQuat(sample.rot, [0, 1, 0])
+    const leanOut = Math.max(0, upVec[0] * rx + upVec[2] * rz)
+    const reach = anc.halfWide + OFF_FLANK + Math.max(0, size[1] - 0.5) * leanOut, px = at[0] + rx * reach, pz = at[2] + rz * reach
     // On ground that rises beside the car they stand on it, there and where the car has them a moment later: as low as the
     // car's own underside they were in the hill, and the core found no room on that side.
     const up = [0, 10].reduce((y, on) => {

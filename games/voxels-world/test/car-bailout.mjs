@@ -4,6 +4,7 @@
 //
 //   node games/voxels-world/test/car-bailout.mjs
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { createSimClock, setActiveSimClock } from '../../../engine/runtime/sim-clock.ts'
 globalThis.matchMedia ??= () => ({ matches: false })
 const clock = setActiveSimClock(createSimClock())
@@ -12,7 +13,7 @@ const tick = (s = 1 / 60) => { clock.step(s) }
 const seconds = () => clock.nowMs() / 1000
 const { createCarBailout, PLAYER_RAGDOLL, BAIL_LEAST_SPEED } = await import('../places/sf/main/car-bailout.ts')
 const { createCarEntryRuntime } = await import('../places/sf/main/car-entry-runtime.ts')
-const { computeCarEntryAnchors, doorOpenRad } = await import('../../../engine/page/car-entry.ts')
+const { computeCarEntryAnchors, doorOpenRad, rotateQuat } = await import('../../../engine/page/car-entry.ts')
 const { PlayerHealth } = await import('../../../kits/combat/player-health.ts')
 const { RAGDOLL_MODE, poseToLimbTransforms } = await import('../../../engine/page/ragdoll-bridge.ts')
 const { placeRise, RISES, RISE_WALKS } = await import('../../../kits/characters/character-rise.ts')
@@ -412,5 +413,106 @@ const jumper = (answers, { speed = 278, ground = () => 33, clear = undefined, ca
   const put = await jumped(); put.runtime.reset(); after(put, 'set down elsewhere')
   const stood = await jumped(); stood.me.tumble = null; after(stood, 'stood up by the walker itself')
   ok('a jump the game ends from outside lets go of them at once')
+}
+{
+  // On a left-rolled street (~9.5 deg), anchoring at y = 0.5 shifted the spawn inward while the upper hull leaned outward,
+  // overlapping the car's own hull and wrongly flipping exit to the right door (#1405).
+  const normQuat = (q) => { const n = Math.hypot(...q); return q.map((v) => v / n) }
+  const rolledLeft = normQuat([-0.064, -0.666, -0.051, 0.741])
+  const rollQuat = (deg) => { const a = deg * Math.PI / 180; return [Math.sin(a / 2), 0, 0, Math.cos(a / 2)] }
+  const hoshiSize = [47, 17, 22], hoshiCom = [23.416834, 7.33067, 10.994476], hoshiSeat = [[23.46, 6.51, 6.78]]
+  const probeBail = async (rot, { answers = [7], size = hoshiSize, comLocal = hoshiCom, seats = hoshiSeat, worldCom = [1023.4, 2430, 4061], ground = () => 2400, throwOut = null } = {}) => {
+    const asks = []
+    const thing = { id: 1, doorFL: 0, doorFR: 0 }
+    const target = {
+      id: 'living:1', powertrain: 'combustion',
+      spec: { size, front: 0, seats, kind: 'car' },
+      sample: () => ({
+        alive: true, center: worldCom, rot, speed: 150,
+        placeLocal: (local) => {
+          const off = rotateQuat(rot, [local[0] - comLocal[0], local[1] - comLocal[1], local[2] - comLocal[2]])
+          return [worldCom[0] + off[0], worldCom[1] + off[1], worldCom[2] + off[2]]
+        },
+      }),
+    }
+    let pose = null
+    const dolls = { adopt() { pose = poseToLimbTransforms({ id: 7, mode: RAGDOLL_MODE.FullRagdoll, pelvisPos: worldCom, missingLimbs: 0, bones: Array(13).fill([-0.5, -0.5, -0.5, 0.5]) }) }, expect() {}, forget() { pose = null }, poseFor: () => pose }
+    const bail = createCarBailout({
+      ragdolls: () => dolls, limbs: () => ({ ragdollRemove() {} }), middleOf: () => worldCom, ground,
+      throwOut: async (b) => { const res = throwOut ? throwOut(b) : (answers.shift() ?? 0); asks.push({ b, res }); return res },
+      hurt() {},
+    })
+    assert.equal(bail.start(thing, target), true)
+    let said = 'wait'
+    for (let i = 0; i < 60 && said === 'wait'; i++) { tick(); said = bail.step(); await flush() }
+    bail.stop()
+    return { said, asks, target, worldCom }
+  }
+
+  // Flat car: lateral offset from the car's centre line is unchanged (halfWide + OFF_FLANK = 11 + 5 = 16 cells).
+  const flat = await probeBail([0, 0, 0, 1])
+  assert.equal(flat.said, 'go')
+  const flatAt = flat.target.sample().placeLocal([hoshiSize[0] / 2, 0.5, hoshiSize[2] / 2])
+  const flatReach = flatAt[2] - (flat.worldCom[2] + flat.asks[0].b.off[2])
+  assert.ok(Math.abs(flatReach - 16) < 1e-6, `flat car reach unchanged (${flatReach})`)
+
+  // Opposite-side roll (rolled right ~10 deg, exiting left): leanOut is 0 so reach stays 16 cells from y = 0.5 anchor.
+  const oppRoll = await probeBail(rollQuat(10))
+  assert.equal(oppRoll.said, 'go')
+  const oppRight = rotateQuat(rollQuat(10), [0, 0, 1]), oppFlat = Math.hypot(oppRight[0], oppRight[2])
+  const oppAt = oppRoll.target.sample().placeLocal([hoshiSize[0] / 2, 0.5, hoshiSize[2] / 2])
+  const oppReach = (oppRoll.worldCom[0] + oppRoll.asks[0].b.off[0] - oppAt[0]) * (-oppRight[0] / oppFlat) +
+    (oppRoll.worldCom[2] + oppRoll.asks[0].b.off[2] - oppAt[2]) * (-oppRight[2] / oppFlat)
+  assert.ok(Math.abs(oppReach - 16) < 1e-6, `opposite roll leaves reach at 16 (${oppReach})`)
+
+  // Downhill-rolled street: spawned feet must clear the rolled upper flank edge by at least OFF_FLANK (5 cells).
+  for (const [label, rot, side, answers] of [
+    ['9.5 deg left roll, driver door', rolledLeft, -1, [7]],
+    ['20 deg left roll, driver door', rollQuat(-20), -1, [7]],
+    ['10 deg right roll, passenger door', rollQuat(10), 1, [0, 7]],
+  ]) {
+    const run = await probeBail(rot, { answers })
+    assert.equal(run.said, 'go', label)
+    const { b } = run.asks.at(-1)
+    const right = rotateQuat(rot, [0, 0, 1]), rFlat = Math.hypot(right[0], right[2])
+    const rx = right[0] / rFlat * side, rz = right[2] / rFlat * side
+    const topOuter = run.target.sample().placeLocal([hoshiSize[0] / 2, hoshiSize[1], hoshiSize[2] / 2 + side * (hoshiSize[2] / 2)])
+    const flankProj = (topOuter[0] - run.worldCom[0]) * rx + (topOuter[2] - run.worldCom[2]) * rz
+    const bailProj = b.off[0] * rx + b.off[2] * rz
+    assert.ok(bailProj - flankProj >= 4.99, `${label}: clearance ${(bailProj - flankProj).toFixed(2)} cells past rolled upper flank must be >= 5`)
+  }
+
+  // Real core.wasm check when built: rolled hoshi_wrt must spawn a bailing ragdoll (> 0) on the first driver-door ask.
+  const coreWasm = new URL('../../../engine/page/core.wasm', import.meta.url)
+  if (existsSync(coreWasm)) {
+    const { openCore, createLab, loadCar, FLAT_STRIP, PAD_Y } = await import('../../../engine/test/lib/drive-lab.mjs')
+    const car = loadCar('hoshi_wrt'), lab = createLab(openCore(coreWasm), FLAT_STRIP)
+    const id = lab.spawn(car, [1000, PAD_Y + 20, 4050]), sp = lab.spec(id), comLocal = [sp.comX, sp.comY, sp.comZ]
+    const worldCom = [1000 + comLocal[0], PAD_Y + 30, 4050 + comLocal[2]]
+    const runCore = async (label, rot, { blockLeft = false } = {}) => {
+      lab.core.bodies_set_pose(id, worldCom[0], worldCom[1], worldCom[2], rot[0], rot[1], rot[2], rot[3], 0, 0, 150, 0, 0, 0)
+      let first = true
+      const run = await probeBail(rot, {
+        size: car.size, comLocal, worldCom, ground: () => PAD_Y,
+        throwOut: (b) => {
+          if (blockLeft && first) { first = false; return 0 }
+          const rid = lab.core.ragdoll_bail(id, b.off[0], b.off[1], b.off[2], b.yaw, b.push[0], b.push[1], b.push[2])
+          if (rid) lab.core.ragdoll_remove(rid)
+          return rid
+        },
+      })
+      assert.equal(run.said, 'go', `${label} (core.wasm): bailout succeeds`)
+      const expectedAsks = blockLeft ? 2 : 1
+      assert.equal(run.asks.length, expectedAsks, `${label} (core.wasm): expected ${expectedAsks} ask(s), got ${run.asks.length} (${run.asks.map((a) => a.res)})`)
+      assert.ok(run.asks.at(-1).res > 0, `${label} (core.wasm): ragdoll_bail returned ${run.asks.at(-1).res}`)
+    }
+    await runCore('9.5 deg left roll', rolledLeft)
+    await runCore('20 deg left roll', rollQuat(-20))
+    await runCore('10 deg right roll, passenger door', rollQuat(10), { blockLeft: true })
+    await runCore('flat car', [0, 0, 0, 1])
+    ok('rolled car bailout clears the upper-body overhang on both doors (geometry + core.wasm)')
+  } else {
+    ok('rolled car bailout clears the upper-body overhang on both doors (geometry)')
+  }
 }
 console.log(`car-bailout: ${checks} checks passed`)
