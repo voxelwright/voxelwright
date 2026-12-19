@@ -87,7 +87,7 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   check(light('red', 300) === 300 && light('red', 100) === 100 && light('red', -5, 0) === 0, 'a red light is stopped for at its line')
   check(light('green', 100) === Infinity && light('red', -40, 60) === Infinity, 'a green one is not, nor one whose line is behind')
   check(light('amber', 300) === 300 && light('amber', 100) === Infinity, 'an amber is, with the road to stop in')
-  const full = (standing) => stopsAtLight({ shown: 'green', left: 40, v: 100, standing })
+  const full = (standing) => stopsAtLight({ shown: 'green', left: 40, v: 100, across: 70, standing })
   check(full(120) === 40 && full(30) === Infinity && full(200) === Infinity, 'nor is a junction driven into that has no room left beyond it')
   const two = { flags: 0, line: [0, 0, 500, 0] }, one = { flags: 1, line: [0, 0, 500, 0] }, across = { flags: 1, line: [100, -200, 100, 200] }
   check(runsBothWays([across, two], 100, 10, 1, 0) && !runsBothWays([{ ...across, flags: 0 }, one], 100, 10, 1, 0) && !runsBothWays([], 0, 0, 1, 0), 'a two-way street is known by its own road, not by the one that crosses it')
@@ -95,6 +95,9 @@ for (const [name, opts] of [['a first-time player', {}], ['a quick one', { late:
   const looks = (o, v = 60) => crossing({ cars: [{ x: 90, z: -60, heading: Math.PI / 2, v: 60, long: 57, wide: 26, ...o }], at: (d) => ({ x: d, z: 0 }), hx: 1, hz: 0, v })
   check(looks({}) > 30 && looks({}) < 90, `a car that crosses ahead is seen in time to stop for it (${looks({}).toFixed(0)} cells of road)`)
   check(looks({ z: 60 }) === Infinity && looks({ v: 0 }) === Infinity && looks({ heading: 0, z: 0 }) === Infinity && looks({ z: -400 }) === Infinity, 'one that has gone by, stands, goes our way or is far off is not waited for')
+  // Run 27, at the last light before the shop: the crossing's lanes reach 9 m up our street, and it stood 3.8 m before its middle.
+  const last = (line) => stopsAtLight({ shown: 'red', left: 62 + 100 - line, v: 100, across: 2 * line })
+  check(last(94) === 68 && stopsAtLight({ shown: 'red', left: 62 - 24 - 94, v: 0, across: 188 }) === Infinity, 'it stops where the lanes that cross begin, however wide they are, and one that is in among them drives out')
   check(looks({}, 0) < 90, 'and standing at the mouth of the alley it still waits for it')
   // Mission, two ways (run 26): it stood still for a bus in the other lane as if that crossed, and then beside it for a minute,
   // because it wanted more room next to the bus than there was. Tried in streets full of cars drawn at random, not in that one.

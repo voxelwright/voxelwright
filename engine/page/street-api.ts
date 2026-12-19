@@ -706,8 +706,11 @@ export interface Street {
   }
   inTrack(x: number, z: number, half?: number): boolean
   roads(x: number, z: number, r: number, probes?: number): RoadView[]
-  /** The signal heads drawn now whose roads end within `r`: where each road ends, the way it runs there, and what its head shows. */
-  signalsShown(x: number, z: number, r: number): { x: number; z: number; dx: number; dz: number; shown: string }[]
+  /**
+   * The signal heads drawn now whose roads end within `r`: where each road ends, the way it runs there, what its head shows, and
+   * how far before that end (`line`, cells) the street's own cars keep their bumper, clear of the lanes that cross.
+   */
+  signalsShown(x: number, z: number, r: number): { x: number; z: number; dx: number; dz: number; shown: string; line: number }[]
   readonly roadAsk: { readonly scanned: number; readonly probed: number; readonly unknown: number }
   carOf(thing: Thing): { model: string; paint: number; name: string; coat?: number; emergency?: EmergencyKind } | null
   cars(x: number, z: number, r: number): { id: number; kind: Car['kind']; model: string; service: string; x: number; y: number; z: number; heading: number; name: string; v: number; living: boolean; wait: string; stuck: number }[]

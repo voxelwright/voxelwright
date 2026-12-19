@@ -154,11 +154,15 @@ try {
   assert.ok(began.m < OPENING_M + 100 && began.model === TORO.model && began.cops === 2, JSON.stringify(began))
 
   const kinds = () => page.evaluate(() => globalThis.__seen.map((e) => e.kind))
+  // Two distances: along the route the driver follows, into the bay, and as the crow flies to it.
+  const togo = (l) => (l?.at && l.left !== undefined ? `${Math.round(l.left)} m of route left, ${Math.round(Math.hypot(l.at[0] / 10 - BAY_ROUTE.at(-1)[0], l.at[1] / 10 - BAY_ROUTE.at(-1)[1]))} m in a straight line, light ${l.light ?? 'none'}, behind ${l.by?.model ?? 'nobody'}` : 'no look')
   let told = 0
-  const road = async (until, most, what) => {
-    const end = Date.now() + most * 1000
+  // `past`: for how long more it may go on once the time is up, if it still gets nearer. The run has failed by then: it is for
+  // what lies beyond, which three runs in a row never came to.
+  const road = async (until, most, what, past = 0) => {
+    let end = Date.now() + most * 1000, late = false
     let spot = null, since = Date.now()
-    while (Date.now() < end) {
+    for (;;) {
       const s = await page.evaluate(() => ({ state: engine.intro?.state, scene: engine.intro?.scene, delivery: engine.garages?.delivery, stars: engine.police?.stars, failed: document.querySelector('#vw-fail-detail')?.textContent }))
       if (s.failed) throw new Error(s.failed)
       const l = wheel.log.at(-1)
@@ -169,9 +173,14 @@ try {
       if (list.filter((k) => k === 'retry').length > 5) throw new Error(`${what}: more than 5 retries`)
       if (l?.at && (!spot || Math.hypot(l.at[0] - spot[0], l.at[1] - spot[1]) > 300)) { spot = l.at; since = Date.now() }
       if (Date.now() - since > 60_000) throw new Error(`${what}: a minute within 30 m of ${spot}`)
+      if (Date.now() > end) {
+        const over = `${what}: not in ${most} s (${togo(l)})`
+        if (late || !past) throw new Error(late ? `${what}: not in ${most + past} s either (${togo(l)})` : over)
+        check(false, `${over}. It goes on for ${past} s at most, to see what comes after`)
+        late = true; end += past * 1000
+      }
       await page.waitForTimeout(250)
     }
-    throw new Error(`${what}: not in ${most} s`)
   }
 
   /** The run's last failure: when it came, where it put the car back, and when the car answered the player's keys again. */
@@ -339,7 +348,7 @@ try {
   // (The car put down at the alley's corner never drove Fremont, where most of the traffic is.)
   if (!has('jam') && !has('drive')) check(share > 0.25, `the streets had traffic on them: a car that is not the police's in the way ahead in ${Math.round(share * 100)}% of the looks`)
   if (!has('chase')) {
-    const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's")
+    const there = await road((s) => s.delivery === 'done' || s.scene === 'reveal', 420, "the drive to Mack's", 240)
     check(there.stars === 0, 'no second pursuit on the way')
   }
   record.events = await page.evaluate(() => globalThis.__seen)

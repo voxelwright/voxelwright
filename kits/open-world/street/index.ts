@@ -4,7 +4,7 @@
 // `PlaceManifest` / `StreetPlaceConfig`.
 import { cycleAt, lightFor, phaseOf } from '../../../engine/sf-walks.mjs'
 import { ROBOTAXI_SERVICES } from '../../../engine/page/robotaxi.ts'
-import { resolveStreetPlaceConfig, type Street, type StreetOptions } from './types.ts'
+import { LINE_CLEAR, resolveStreetPlaceConfig, type Street, type StreetOptions } from './types.ts'
 import { VehicleTable, vehicleRtStuckOf } from './vehicles.ts'
 import { along } from './geometry.ts'
 import { createWorldGraph } from './world-graph.ts'
@@ -343,7 +343,10 @@ export function street(o: StreetOptions): Street {
         const road = world.roads.get(h.key)
         if (!road) continue
         along(road.p, road.cum, road.len, end)
-        if (Math.hypot(end.x - x, end.z - z) < r) out.push({ x: end.x, z: end.z, dx: end.tx, dz: end.tz, shown: h.shown })
+        if (Math.hypot(end.x - x, end.z - z) >= r) continue
+        // As a car of the street's own length stops (traffic-drive.ts), measured to its nose.
+        const mouth = Math.max(...Array.from({ length: road.lanes }, (_, lane) => world.mouthOf(road, lane)))
+        out.push({ x: end.x, z: end.z, dx: end.tx, dz: end.tz, shown: h.shown, line: Math.max(11, Math.min(mouth + LINE_CLEAR, world.runInto(road) - 48)) })
       }
       return out
     },

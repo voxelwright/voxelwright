@@ -5,15 +5,17 @@
 
 /**
  * The road left to the stop line (cells) if it is to be stopped at, or Infinity. `left` is bumper to line, `v` our speed
- * (cells a second), `shown` what the head shows, and `standing` the road free to something standing ahead, if anything is.
+ * (cells a second), `shown` what the head shows, `across` the junction from line to line, and `standing` the road free to
+ * something standing ahead, if anything is. The line is the street's own (`signalsShown`): three and a half metres before the
+ * middle of the crossing, as it was here, is inside a wide one, where run 27 stood past the crosswalk among the cars that cross.
  */
-export function stopsAtLight({ shown, left, v, standing = Infinity }) {
+export function stopsAtLight({ shown, left, v, across, standing = Infinity }) {
   // Over the line already: get out of the junction.
   if (left < -12) return Infinity
   // An amber is stopped for if there is the road to do it in, at the braking the driver plans with.
   if (shown === 'red' || (shown === 'amber' && left > (v * v) / (2 * 60))) return Math.max(0, left)
-  // Green, but the way out is full: the junction (seven metres line to line) and our own length have to fit before it.
-  return standing > left && standing < left + 70 + 48 ? Math.max(0, left) : Infinity
+  // Green, but the way out is full: the junction and our own length have to fit before it.
+  return standing > left && standing < left + across + 48 ? Math.max(0, left) : Infinity
 }
 
 /** Whether the street we run along (its `roads` near us, each { flags, line }) has traffic coming the other way. False where there is none. */

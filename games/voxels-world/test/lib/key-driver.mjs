@@ -14,7 +14,7 @@ import { backingTurn, crossing, followsAt, patience, pedal, roadOn, runsBothWays
 
 /** The page's half: looks and decides. Runs in the page, so it is given its helpers as source. */
 function install({ reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm, way, spans, late, cruise }) {
-  const LANE = 33, HALF = 24, WIDE = 11, STOP_LINE = 35
+  const LANE = 33, HALF = 24, WIDE = 11
   const [answer, backsOff, roadTo, wayRound, stopsAtLight, runsBothWays, carsBy, crossing, backingTurn, standingTransit, followsAt, staysBehind, pedal, roadOn, patience] = [reads, backs, road, past, light, both, round, cross, nose, transit, follow, stay, foot, line, calm].map((f) => new Function(`return (${f})`)())
   const rules = { roadTo, staysBehind, standingTransit }
   const makePath = (pts) => {
@@ -86,7 +86,7 @@ function install({ reads, backs, road, past, light, both, round, cross, nose, tr
     let left = Infinity
     for (const l of e.street.signalsShown(x, z, 1000)) {
       const p = path.project(l.x, l.z, s - 20, s + 1000), q = path.spot(p.s - 60)
-      if (p.d < 90 && q.dx * l.dx + q.dz * l.dz > 0.8) left = Math.min(left, stopsAtLight({ shown: l.shown, left: p.s - STOP_LINE - s - HALF, v, standing }))
+      if (p.d < 90 && q.dx * l.dx + q.dz * l.dz > 0.8) left = Math.min(left, stopsAtLight({ shown: l.shown, left: p.s - l.line - s - HALF, across: 2 * l.line, v, standing }))
     }
     return left
   }
