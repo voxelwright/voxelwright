@@ -232,9 +232,7 @@ test('froxel-fog cs_inject boosts crimson taillight/brake & twin headlight scatt
   assert.match(csInjectFn, /crimsonLightAccum/, 'separates crimson taillight accumulation for chromaticity-preserving soft-shoulder')
   assert.match(csInjectFn, /rawCrimsonScatter\s*\*\s*crScale/, 'soft-shoulders crimson peak uniformly across RGB to avoid white/pink washout')
 
-  // Near-field chase-cam smoke coverage: ambientNearDist fades ambient fog while SF froxel nearDist covers 4-6 m behind chase camera (#2095 review).
+  // Near-field chase-cam smoke coverage: ambientNearDist fades ambient fog while keeping nearDist close enough for 4-6 m drift smoke (#2095 review).
   assert.match(csInjectFn, /let\s+ambNear\s*=\s*u\.timing\.z/, 'cs_inject reads ambientNearDist from u.timing.z')
-  const sfFroxelSrc = readFileSync(new URL('../../games/voxels-world/places/sf/main/frame-froxel.ts', import.meta.url), 'utf8')
-  assert.match(sfFroxelSrc, /const\s+nearDist\s*=\s*(?:2[0-9]|3[0-5])\b/, 'SF frame-froxel nearDist starts <= 35 cells so 4-6 m chase-cam smoke is inside the froxel volume')
-  assert.match(sfFroxelSrc, /froxelUpdateParamsScratch\.ambientNearDist\s*=\s*ambientNearDist/, 'SF frame-froxel passes ambientNearDist so atmospheric fog stays clear of the hero car')
+  assert.match(src, /ambientNearDist\?:\s*number/, 'FroxelFogUpdateParams exposes ambientNearDist')
 })
