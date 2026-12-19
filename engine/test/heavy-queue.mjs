@@ -40,6 +40,8 @@ const log = (home) => { try { return readFileSync(join(home, '.village', 'heavy'
 const logged = async (home, n, ms = 30_000) => { const until = Date.now() + ms; while (log(home).length < n && Date.now() < until) await sleep(100); return log(home) }
 /** A job that writes `<name> start|end <ms>` to `file` around a sleep of `ms`. */
 const marker = (file, name, ms) => ['--', process.execPath, '-e', `const f=require('fs');f.appendFileSync(${JSON.stringify(file)},'${name} start '+Date.now()+'\\n');setTimeout(()=>f.appendFileSync(${JSON.stringify(file)},'${name} end '+Date.now()+'\\n'),${ms})`]
+/** Waits until a marker says it has begun. */
+const begun = async (file, name, ms = 20_000) => { const until = Date.now() + ms; while (Date.now() < until) { if (existsSync(file) && readFileSync(file, 'utf8').includes(`${name} start`)) return; await sleep(25) } throw new Error(`${name} never began`) }
 const spans = (file) => {
   const s = {}
   for (const line of readFileSync(file, 'utf8').trim().split('\n')) { const [n, what, at] = line.split(' '); (s[n] ??= {})[what] = Number(at) }
@@ -311,6 +313,22 @@ try {
     const s = spans(file)
     check(s.solo.start >= s.before.end, '--exclusive GPU job waited for running GPU job to drain')
     check(s.after.start >= s.solo.end, 'GPU job behind --exclusive waited until solo finished')
+  }
+
+  // ── --exclusive is of its own class; --alone is of the whole queue, for what is timed (#2017: a build ran beside one) ──
+  for (const [flag, cls] of [['--exclusive', 'gpu'], ['--alone', 'gpu'], ['--alone', 'cpu']]) {
+    const { home, env: baseEnv } = fresh(); homes.push(home)
+    const env = { ...baseEnv, ENGINE_TURNS: '4', VW_HEAVY_VRAM_FREE_MB: '20000' }, other = cls === 'gpu' ? 'cpu' : 'gpu'
+    const file = join(home, 'alone.txt')
+    submit(env, [other, '--label', 'before', ...marker(file, 'before', 1500)])
+    await begun(file, 'before')
+    submit(env, [cls, flag, '--label', 'timed', ...marker(file, 'timed', 1500)])
+    if (flag === '--exclusive') await begun(file, 'timed')
+    submit(env, [other, '--label', 'after', ...marker(file, 'after', 200)])
+    await logged(home, 3)
+    const s = spans(file)
+    if (flag === '--exclusive') check(s.timed.start < s.before.end && s.after.start < s.timed.end, 'an --exclusive GPU job does not hold CPU jobs back')
+    else check(s.timed.start >= s.before.end && s.after.start >= s.timed.end, `an --alone ${cls} job has no ${other} job beside it, before or after it in line`)
   }
 } finally {
   for (const h of homes) rmSync(h, { recursive: true, force: true })

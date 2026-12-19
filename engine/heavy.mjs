@@ -20,12 +20,15 @@
 //   - is one command with its host (this machine today) and the files it reads and writes named in its record
 //     (`--input`/`--output`, and a bake's or a capture's own from its arguments), so it can be moved to another host.
 //
-//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive] [--input <path>]... [--output <path>]... [--] <args...>
+//   node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
 //   node engine/heavy.mjs wait <id> [--max <seconds>]     # exit 124: still queued or running, wait again
 //   node engine/heavy.mjs <kind> [...] [--] <args...>      # submit and wait to the end
 //   node engine/heavy.mjs status [--last <n>] [--json]
 //   node engine/heavy.mjs cancel <id>
 //   node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
+//
+// `--exclusive` keeps the job's own class (GPU or CPU) to itself: a model that needs the graphics memory. `--alone` keeps
+// the whole queue to itself, for what is timed: it waits for every running job, and none of either class starts beside it.
 //
 // Kinds: bake (workbench.mjs bake --offline), capture (workbench.mjs run), cut (sf/hero-mask-draft.mjs), fair
 // (sf/source-fair.mjs) take that script's arguments; split, cpu, gpu and ml take a whole command.
@@ -248,8 +251,8 @@ export function liveTickets() {
 }
 
 /**
- * Whether ticket `t` may start now: respects overlap, per-class slot limits (`gpuSlots`, `cpuSlots`), `--exclusive`,
- * GPU turn availability (`gpuFree`), and live VRAM headroom (`vram`) with startup reservation grace.
+ * Whether ticket `t` may start now: respects overlap, per-class slot limits (`gpuSlots`, `cpuSlots`), `--exclusive`
+ * (no other job of its class), `--alone` (no other job at all; `live` is in the order of the line), GPU turn availability (`gpuFree`), and live VRAM headroom (`vram`) with startup reservation grace.
  * A GPU job is passed over while every GPU turn is held (`gpuFree` false), so CPU jobs behind it are not held up.
  * The first GPU job when none are running always fits regardless of free VRAM so large models never starve.
  */
@@ -259,6 +262,9 @@ export function mayStart(t, live, cfgOrOverlap, gpuFree = true, vram = null, now
     if (live.some((o) => o.id !== t.id && o.state === 'running')) return false
     return live.find((o) => o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))?.id === t.id
   }
+  const others = live.filter((o) => o.id !== t.id), ahead = live.slice(0, Math.max(0, live.findIndex((o) => o.id === t.id)))
+  if (others.some((o) => o.state === 'running' && (t.alone || o.alone))) return false
+  if (ahead.some((o) => o.alone && o.state !== 'running' && (o.cls !== 'gpu' || gpuFree))) return false
   const line = live.filter((o) => o.cls === t.cls)
   const maxSlots = t.cls === 'gpu' ? cfg.gpuSlots : cfg.cpuSlots
   const running = line.filter((o) => o.id !== t.id && o.state === 'running')
@@ -317,7 +323,7 @@ export function legacyLock() {
   return { held, waiting }
 }
 
-function submit(kind, args, { prio = 'normal', label = '', vramMb = null, exclusive = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
+function submit(kind, args, { prio = 'normal', label = '', vramMb = null, exclusive = false, alone = false, cwd = process.cwd(), inputs = [], outputs = [], assetId = null } = {}) {
   const k = KINDS[kind]
   if (!k) throw new Error(`unknown kind "${kind}": one of ${Object.keys(KINDS).join(', ')}`)
   if (!(prio in PRIO)) throw new Error(`--prio is high, normal or low, not "${prio}"`)
@@ -330,7 +336,7 @@ function submit(kind, args, { prio = 'normal', label = '', vramMb = null, exclus
   if (vramMb !== null && (!Number.isFinite(Number(vramMb)) || Number(vramMb) < 0)) throw new Error(`--vram must be a non-negative number of MB, not "${vramMb}"`)
   const resolvedVram = vramMb !== null ? Number(vramMb) : (k.vramMb ?? 0)
   const ticket = {
-    id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, exclusive: !!exclusive,
+    id, kind, cls: k.cls, prio: PRIO[prio], label, vramMb: resolvedVram, exclusive: !!(exclusive || alone), alone: !!alone,
     host: LOCAL_HOST, dataRoot: DATA_ROOT, requires: requirements(kind, label, k.cls),
     worktree: WORKTREE, cwd: resolve(cwd), argv, ...jobFiles(kind, args, { inputs, outputs, assetId }, cwd), submitted, state: 'waiting', attempts: 0,
   }
@@ -613,7 +619,7 @@ function status({ last = 10, json = false } = {}) {
   if (json) { console.log(JSON.stringify({ ...cfg, maxTurns, vram, running: live.filter((t) => t.state === 'running'), waiting: live.filter((t) => t.state !== 'running'), legacy, turns, last: done }, null, 2)); return }
   const now = Date.now()
   const where = (t) => (t.worktree === t.cwd ? basename(t.worktree) : `${basename(t.worktree)}/${relative(t.worktree, t.cwd)}`)
-  const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}${t.exclusive ? ' [exclusive]' : ''}`
+  const name = (t) => `${t.kind}${t.label ? ` ${t.label}` : ''}${t.alone ? ' [alone]' : t.exclusive ? ' [exclusive]' : ''}`
   const mode = cfg.overlap ? `up to ${cfg.gpuSlots} gpu + ${cfg.cpuSlots} cpu jobs (VRAM headroom ${cfg.vramHeadroomMb} MB)` : 'one heavy job at a time'
   const vramLine = vram ? `  VRAM: ${vram.usedMb}/${vram.totalMb} MB used (${vram.freeMb} MB free)` : ''
   const out = [`heavy queue: ${mode}${vramLine}  (log ${LOG})`]
@@ -645,7 +651,7 @@ function cancel(id) {
   return 0
 }
 
-/** Parses `[--prio p] [--label l] [--vram mb] [--exclusive] [--max s] [--last n] [--json] [--] rest`. */
+/** Parses `[--prio p] [--label l] [--vram mb] [--exclusive] [--alone] [--max s] [--last n] [--json] [--] rest`. */
 export function parseHeavyArgs(argv) {
   const opts = {}, rest = []
   let i = 0
@@ -657,6 +663,7 @@ export function parseHeavyArgs(argv) {
     if (name === '--input' || name === '--output') { (opts[`${name.slice(2)}s`] ??= []).push(given ?? argv[++i]); continue }
     if (a === '--json') { opts.json = true; continue }
     if (a === '--exclusive') { opts.exclusive = true; continue }
+    if (a === '--alone') { opts.alone = true; continue }
     break
   }
   rest.push(...argv.slice(i))
@@ -664,9 +671,9 @@ export function parseHeavyArgs(argv) {
 }
 
 const USAGE = `usage:
-  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive] [--input <path>]... [--output <path>]... [--] <args...>
+  node engine/heavy.mjs submit <kind> [--prio high|normal|low] [--label <text>] [--vram <mb>] [--exclusive | --alone] [--input <path>]... [--output <path>]... [--] <args...>
   node engine/heavy.mjs wait <id> [--max <seconds>]   (exit ${STILL_GOING}: still queued or running)
-  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--vram <mb>] [--exclusive] [--] <args...>   (submit and wait)
+  node engine/heavy.mjs <kind> [--prio ...] [--label ...] [--vram <mb>] [--exclusive | --alone] [--] <args...>   (submit and wait)
   node engine/heavy.mjs status [--last <n>] [--json]
   node engine/heavy.mjs cancel <id>
   node engine/heavy.mjs config [overlap on|off | gpu-slots <n> | cpu-slots <n> | vram-headroom <mb>]
@@ -712,7 +719,7 @@ async function main() {
   }
   const job = submit(kind, rest, {
     prio: opts.prio ?? 'normal', label: opts.label ?? '',
-    vramMb: opts.vram !== undefined ? Number(opts.vram) : null, exclusive: !!opts.exclusive,
+    vramMb: opts.vram !== undefined ? Number(opts.vram) : null, exclusive: !!opts.exclusive, alone: !!opts.alone,
     inputs: opts.inputs ?? [], outputs: opts.outputs ?? [], assetId,
   })
   console.log(JSON.stringify(job))
