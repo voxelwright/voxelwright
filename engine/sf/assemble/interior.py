@@ -216,6 +216,9 @@ def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None
     if skin is not None:
         opening = spec['opening']
         opening['front'] = hinge_limit(skin, hip, opening['front'] * 1000, opening['bottom'] * 1000, belt, hw) / 1000
+    front_mm = spec['opening']['front'] * 1000
+    if outline:
+        outline = [[y, a, max(a + 10.0, min(b, front_mm))] for y, a, b in outline]
     # A door that reaches under the floor needs a sill face to open off and a lining down to its own foot.
     if outline and outline[0][0] < spec['opening']['bottom'] * 1000 - 20:
         spec['doorFoot'] = [v / 1000 for v in outline[0]]
@@ -231,6 +234,8 @@ def layout(m, floor_lo, roof_at, paint=None, kind=None, second=None, lining=None
         parts.append((np.asarray(v), np.asarray(t), np.full(len(v), slot), np.full(len(v), side)))
     entry = result['entry']
     entry['top'] = m['side_top_y']
+    if outline:
+        entry['profile'] = outline
     result.update(rear_headroom_mm=round(room, 1), floor_y=floor, cushion_y=cushion, hip_x=hip, seat_z=offset,
                   eye_mm=[hip, eye, -offset], seats=[dict(side=side, hip_mm=[hip, cushion, z])
                                                      for side, z in [('left', -offset), ('right', offset)]])
@@ -487,7 +492,6 @@ def build(pos, tri, uv, mask, length_mm, sx, branded=False, colour=None, wheels=
                         pillar_lining(scene, glass, m, lining) if lining else None, scene)
     if door:
         lay['door_outline'] = door[0]
-        if door[1]: lay['entry']['profile'] = door[1]
     lay['headliner_rows'] = len(lining or [])
     lay['archetype'] = found or dict(kind=None, why='not asked for', margins={}, measures=None)
     V = np.concatenate([p[0] for p in parts]); S = np.concatenate([p[2] for p in parts])
@@ -619,7 +623,14 @@ def selftest():
     front = rep['entry']['front']
     assert not any(n for row in swing.values() for n in row.values()), f'door trim cuts a fixed part as it opens: {swing}'
     assert front < TX * 1000, f'the front door hinges at {front:.0f} mm, over the wheel tub that starts at {TX * 1000:.0f}'
-    print(f'interior selftest: the hinge stands at {front:.0f} mm, short of the wheel tub, and both doors swing clear')
+    # With a painted door outline reaching past the wheel tub, the clamped hinge must clip the cut profile too (#2122 review).
+    P_mm = F.to(pos); sc = body_scene(P_mm, tri); glass = glass_triangles(tri, uv, mask); m_box = measure(P_mm, tri, glass)
+    over_outline = [[20.0, -500.0, 1150.0], [500.0, -500.0, 1150.0], [850.0, -500.0, 1080.0]]
+    roof_max = float(P_mm[:, 1].max())
+    _, lay_out = layout(m_box, float(P_mm[:, 1].min()), lambda _x: roof_max, outline=over_outline, skin=sc)
+    prof = lay_out['entry']['profile']
+    assert max(row[2] for row in prof) <= lay_out['entry']['front'] + 1e-6 and max(row[2] for row in prof) < TX * 1000, f'outline front escaped hinge clamp: {prof} vs {lay_out["entry"]["front"]}'
+    print(f'interior selftest: the hinge stands at {front:.0f} mm, short of the wheel tub, and both doors + cut profile swing clear')
 
 
 def main():
