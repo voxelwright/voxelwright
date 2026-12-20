@@ -11,10 +11,41 @@ function check(ok, message) {
   if (!ok) throw Error(message)
 }
 
-function checklist() {
+const checklist = () => readFileSync(new URL('../reference-views.md', import.meta.url), 'utf8').split('\n')
+
+// Snapshot the small selection in the private book so it can be tailored to one trim.
+function initialViews(layout) {
+  if (!layout) return Object.fromEntries([...catalogue().keys()].map(id => [id, { takes: [] }]))
+  const counts = { 'two-seat': 10, '2+2': 11, 'four-door': 12 }
+  check(Object.hasOwn(counts, layout), 'Unknown vehicle layout')
+  const groups = ['All']
+  if (layout !== 'two-seat') groups.push('Rear seats')
+  if (layout === 'four-door') groups.push('Rear doors')
+  const views = {}
+  for (const line of checklist()) {
+    const [, group, id, order, ratio, brief, review] = line.split('|').map(s => s.trim())
+    if (!groups.includes(group)) continue
+    check(!Object.hasOwn(views, id), 'Duplicate core view')
+    views[id] = { inputs: order.split(', '), ratio, brief, review, takes: [] }
+  }
+  check(Object.keys(views).length === counts[layout], 'Check layout table format and coverage')
+  return views
+}
+
+function adaptiveRows(book) {
   const rows = new Map()
-  const doc = readFileSync(new URL('../reference-views.md', import.meta.url), 'utf8')
-  for (const line of doc.split('\n').filter(line => line.startsWith('| ☐'))) {
+  for (const [id, { inputs, ratio, brief, review }] of Object.entries(book.views)) {
+    check(/^[A-Z]\d\d$/.test(id) && filled(brief) && filled(review) && filled(ratio), 'Invalid study ' + id)
+    check(Array.isArray(inputs) && inputs.every(i => filled(i) &&
+      (rows.has(i) || Object.hasOwn(book.sources, i))), id + ' needs a source or earlier view as input')
+    rows.set(id, { id, ids: inputs, ratio, prompt: brief, review })
+  }
+  return rows
+}
+
+function catalogue() {
+  const rows = new Map()
+  for (const line of checklist().filter(line => line.startsWith('| ☐'))) {
     const [, , id, inputs, ratio, prompt, review] = line.split('|').map(s => s.trim())
     const ids = inputs === '—' ? [] : inputs.split(', ')
     check(/^[A-Z]\d\d$/.test(id) && !rows.has(id) && ratio && prompt && review &&
@@ -58,8 +89,8 @@ function plan(root, book, rows) {
   const result = []
   for (const id of Object.keys(book.views)) check(rows.has(id), 'Unknown view')
   for (const { id, ids, ratio, prompt, review } of rows.values()) {
-    const { photo, brief = prompt, takes, absent } = book.views[id]
-    check(filled(brief) && Array.isArray(takes), id + ' invalid entry')
+    const { photo, brief = prompt, takes, absent, model = book.model } = book.views[id]
+    check(filled(brief) && filled(model) && Array.isArray(takes), id + ' invalid entry')
     if (filled(absent)) {
       result.push({ id, status: 'N/A', absent })
       continue
@@ -68,7 +99,7 @@ function plan(root, book, rows) {
     const order = photo ? [photo, ...ids] : ids
     check(order.every(key => rows.has(key) || available.has(key)), id + ' missing cleared source')
     const inputs = order.map(key => available.get(key))
-    const request = { id, identity: book.identity, model: book.model, size: book.size, ratio,
+    const request = { id, identity: book.identity, model, size: book.size, ratio,
       prompt: (photo ? "Match image 1's shape. Replace all original marks. " : '') + brief,
       inputs: inputs.map((input, i) => ({ id: order[i], sha256: input?.sha256 })) }
     const row = { ...request, review, draws: takes.length, status: 'blocked' }
@@ -94,19 +125,20 @@ function plan(root, book, rows) {
 }
 
 export function run(command, root, ...args) {
-  const rows = checklist()
   const path = join(root, 'book.json')
   if (command === 'init') {
+    const [layout] = args
+    const views = initialViews(layout)
     mkdirSync(root, { recursive: true, mode: 0o700 })
-    const book = { identity: 'Valor Duelist', model: 'Nano Banana 3', size: '1K',
-      requirements: '', dimensions: [], sources: { Mark: candidate('mark.png'), Grain: candidate('grain.png') },
-      views: Object.fromEntries([...rows.keys()].map(id => [id, { takes: [] }])) }
+    const book = { layout, identity: layout ? '' : 'Valor Duelist', model: 'Nano Banana 3', size: '1K',
+      requirements: '', dimensions: [], sources: layout ? { Sheet: candidate('sheet.png') }
+        : { Mark: candidate('mark.png'), Grain: candidate('grain.png') }, views }
     writeFileSync(path, json(book), { flag: 'wx', mode: 0o600 })
     return
   }
   if (command === 'plan') rmSync(join(root, 'plan.json'), { force: true })
   const book = JSON.parse(readFileSync(path, 'utf8'))
-  const list = plan(root, book, rows)
+  const list = plan(root, book, book.layout ? adaptiveRows(book) : catalogue())
   if (command === 'plan') {
     writeFileSync(join(root, 'plan.json'), json(list.map(({ request, ...row }) => row)), { mode: 0o600 })
     check(!list.some(row => row.status === 'stale'), 'Stale studies in plan')

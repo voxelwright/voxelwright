@@ -2,7 +2,7 @@
 
 The Car Factory turns photos of a car into a game car (#1028). It is one process on the workstation that owns a queue of car jobs. It has a page for people and MCP tools for agents, and both call the same HTTP API. A car asked for on the page and a car an agent adds go through the same queue, the same workflow and the same stage programs. A fix to a stage reaches every car, however it was asked for.
 
-For a new Blender sculpt, start with the [Nano Banana 3 reference checklist](reference-views.md) and [private workbook](sculpt/refs.md). They cover source permissions, the exact prompts and which images the artist can use. The [sculpt tools](#sculpt-tools) work on local files independently of the queue. They never order images.
+For a new Blender sculpt, start with the [adaptive vehicle shot list](reference-views.md) and [private workbook](sculpt/refs.md). Choose a seating and door layout, establish measurements and add studies for details the starting views miss. Supply the exact emblem and model lettering separately. The [sculpt tools](#sculpt-tools) work on local files independently of the queue. They never order images.
 
 ## Run it
 

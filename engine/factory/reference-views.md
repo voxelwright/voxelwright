@@ -1,22 +1,61 @@
-# Nano Banana 3 reference checklist
+# Vehicle references for a Blender sculpt
 
-The reference team makes one private copy per car. This is a shot list for a Blender sculpt. The [Factory queue](README.md) still makes its own mesh input sheets and masks. A checklist row orders one full image, never a collage.
-
-The prompts below are literal for the yellow Valor Duelist, a left-hand-drive 2+2. For another car, change the identity, body, trim, wheel, cabin and material descriptions once in its copy. Match the approved design and record which details vary by side. Retain the view IDs. Mark genuinely absent parts N/A with a reason. Add separate rows for distinct axles, rear doors, trim or other unique hardware as needed.
+Start with the [private workbook](sculpt/refs.md) and one consistent design. The [Factory queue](README.md) still makes its own mesh input sheets and masks. These studies guide an artist. Each request produces one full image.
 
 ## Before generating
 
 1. **Find the pictures first.** Search for front and rear three-quarter views of the same trim, a true profile, an axial wheel, both brakes with the wheel off, a cabin, rear seats, open doors, console and material close-ups. Check the original file page, uploader authority, licence and site terms. Get the owner's references too. Keep original photos, links and real vehicle names private.
 2. **Clear each file before attaching it.** Record ID, original URL or owner grant, creator, licence and evidence, date, file hash, permitted uses, attribution obligations and decision. Confirm permission for copying, sending to the provider under its terms, transformation and intended commercial game use. Carry any obligations through the derived work. Exclude unclear rights, personal details, plates and third-party artwork that lacks clearance. A search result, an owner-supplied copy or a prompt to remove marks is insufficient. If unsure, use another source or design that part from the approved brief.
 3. **Check the exact asset.** For example, [Fabric Leather 02](https://polyhaven.com/a/fabric_leather_02) has a downloadable CC0 diffuse map. [Poly Haven's terms](https://polyhaven.com/license) distinguish assets from example renders. [CC0](https://creativecommons.org/publicdomain/zero/1.0/) leaves trademark and privacy rights intact. Store the review privately, including rejected candidates.
-4. **Choose one design.** Resolve conflicting details once, before ordering variants. Here the left rear quarter has the fuel cap, the grille has the crest, the tail reads VALOR, the dash reads DUELIST and the brakes have no lettering. Track dimensions, wheel offset, mounting points and other facts separately as measured, inferred or designed. Generated cuts and nominal camera angles are visual guides. Fit the actual cameras against landmarks and take final sections from the mesh.
+4. **Resolve one trim.** Record doors, seats, steering side, pedal count, wheel design, brake finish, ports, tow eye, wipers, exhausts, switches and badge positions. Resolve conflicts before ordering dependent studies. A mirrored jamb can guide a symmetric opening. Never mirror controls, lettering or side-specific hardware.
 
-## Read the tables
+## Start with the views the artist needs
 
-Use Nano Banana 3 through the existing [Antigravity image adapter](agy.mjs). Request 1K at the listed aspect ratio. Attach the listed images in order. Send only the **Prompt** cell as the visual brief. The adapter supplies the model instruction and settings. Check actual pixel dimensions and framing. Request a larger take only when a required detail is unresolved.
+Reuse a cleared front, rear and two-profile sheet when legible. Otherwise request one sheet at 2K or better, with a common scale, neutral backdrop and straight wheels. Check actual pixels. Aim for at least 2048 px across the sheet and 500 px across each end view. If a crop hides a feature, request just that view. Check hub spacing against the measured wheelbase as described below.
 
-- **Mark** is the [approved crest](../sf/badges/valor.png). For a new make without a crest, first generate the [Factory badge](workflows/car.json) with its in-game name and approve the artwork. **Grain** is the cleared leather diffuse map. A dash means no attachment. Every other ID means the accepted output of that row. Never substitute an unreviewed draw.
-- The tables give the exact design route when no matching photograph is cleared. For a photo match, prepend one cleared view of the subject to the relevant first design row only, and prefix its prompt with `Match image 1's shape. Replace all original marks. ` Record that complete prompt and changed input order as a separate take. For example, a photo-matched W01 takes the cleared wheel face first, then Mark. Use approved art for the final lettering and emblems.
+The workbook reads this table for new layouts. Use the exact input order. Review W01, E01, E02 and I01 first. Adapt the private prompts and checks to the chosen trim, including seat and pedal counts, side-specific design, spoke count and cabin materials. Keep the geometry studies and brakes free of lettering and logos. Use opaque glass in exterior views to avoid introducing a second cabin design.
+
+| Layout | ID | Inputs | Ratio | Prompt | Check |
+|---|---|---|---|---|---|
+| All | W01 | Sheet | 1:1 | Isolate one entire wheel exactly face-on, plain center cap and tire, neutral grey studio. | Round tire, spoke roots, lug count and clear rim lip |
+| All | E01 | Sheet, W01 | 16:9 | Whole car, front left three-quarter, nose left, these wheels, dark opaque glass, grey studio. No marks or plates. | Stance, front optics, door count and wheel match |
+| All | E02 | Sheet, E01, W01 | 16:9 | Same whole car rear left three-quarter, nose left, same wheels, dark opaque glass, grey studio. No marks or plates. | Rear lamps, ports, rear valance and wheel match |
+| All | I01 | E01 | 16:9 | From rear center looking forward, show dashboard, steering, pedals and both front door panels. Plain hub, no lettering. | Steering side, pedal count, consistent trim and controls |
+| All | W02 | W01 | 1:1 | Turn this wheel 45 degrees. Show tread, rim depth and full tire on grey. | Same spokes, cap, shoulder and lip |
+| All | O05 | Sheet, E01, E02 | 16:9 | Direct overhead, nose left. Include both ends and mirrors, opaque dark glass, no markings, grey studio. | Roof seams, hood, cowl, mirrors and rear taper |
+| All | D02 | E01 | 16:9 | Close oblique left headlight, unlit. Show optics and seams through clear lens. | Inner optics, housing and perimeter |
+| All | D04 | E02 | 16:9 | Close oblique left taillight, unlit. Show lens layers and panel seam. | Housing, lens perimeter and panel split |
+| All | I06 | E01, I01 | 16:9 | Driver door fully open, outside looking in. Show jamb, sill, inner door and seat. | Correct side, glass shape, hinges, latch and trim |
+| All | I14 | I06, I01 | 1:1 | Isolate one whole driver seat from front three-quarter, headrest to rails, on grey. | Inboard buckle, outer controls, matching seams and runners |
+| Rear seats | I04 | I01 | 16:9 | Look back between front seats. Show all rear seats, headrests, belts, buckles and side trim. | Count each separately. Check restraint paths and shelf |
+| Rear doors | I17 | E02, I01, I04 | 16:9 | Left rear entry from outside. Open rear door only. Show inner panel, glass, jamb, bench and front seatback. | Match bench and door pull. Check glass against closed opening from hinge to latch |
+
+### When to add a view
+
+Use these trial thresholds to spot missing information at native size. Check whether the artist can actually see the feature. A larger crop cannot uncover an occluded part.
+
+| Gap | Action |
+|---|---|
+| Hidden feature, smallest modeled detail under 3 px or complex assembly under 120 px | Find a clearer original or add one close-up. Check mirror glass and stalk (D08, about 80 px across), handles (D09, 40 px), grille, scoop and exhaust (D01, D06, D07). |
+| Hidden cabin hardware | Check door trim I08, steering I09 (250 px across wheel), switches I11 (15 px each), center console viewed from above I12, pedals I13 and seatback I15. Draw digital graphics locally. Use I10 for unique physical gauges. |
+| Ambiguous side, light or surface | Add E03/E04, I07 or right rear I18 for actual side differences, D10 for a port alone, D03/D05 for distinct lit zones or E05/E07 for unresolved roof joins. Count any extra inputs to O05. |
+| Missing mechanical detail | Use W03 for unreadable tread, W04 for exposed barrel, W06 for wheel-off front brake, W07 for distinct rear brakes and W08 for concealed brake hardware. Use S01 for an unknown underside. |
+| Shared components or materials | Reuse a cleared example only if it exists and fits the design. Check flat battery floor versus exhaust tunnel, caliper type, pedals and materials. Otherwise source or order the relevant detail, including M01–M06 for unresolved finishes. |
+
+Label any generated section as illustrative. Use verified dimensions and real sections for axle, glasshouse, wheel and cabin fit. Sections of a new sculpt can check the result only after modeling. A prior sheet-derived shell gives an approximate outer envelope.
+
+### Exact identity
+
+Keep approved master art for the emblem, make and model. For new artwork, resolve the design with the owner before treating it as approved. Place the actual assets locally on the approved views. Inspect the nose, rear, wheel caps, steering hub and any trim marks at full size. Verify the embedded badge against the master by hash and compare lettering paths with the original vectors. Compare the source files and vector outlines, lettering, orientation, finish, relief and seam clearance. Include the separate model designation where specified. Hand off the masters and placement guides with the clean studies. Keep local layouts separate from provider takes.
+
+## Full catalogue for extra views and existing workbooks
+
+The following 60 rows preserve the original yellow Valor Duelist example and its dependencies for existing books. Use them as a menu for targeted additions. Replace example trim, inputs and checks in the private book. Skip generated identity rows B01–B03 and remove their branding instructions from clean studies. Use a concept image only if developing a new identity.
+
+Use Nano Banana 3 through the existing [Antigravity image adapter](agy.mjs). Request 1K at the listed aspect ratio. Attach the listed images in order. Send the planned prompt as the visual brief. The adapter supplies the model instruction and settings. Check actual pixel dimensions and framing. Request a larger take only when a required detail is unresolved.
+
+- **Mark** is the [approved crest](../sf/badges/valor.png). The [Factory badge](workflows/car.json) can supply a concept for a new make. **Grain** is the cleared leather diffuse map. A dash means no attachment. Every other ID means the accepted output of that row. Never substitute an unreviewed draw.
+- In the original catalogue the prompts describe a specific design. For a photo match, prepend one cleared view of the subject to the relevant first design row only, and prefix its prompt with `Match image 1's shape. Replace all original marks. ` Record that complete prompt and changed input order as a separate take. For example, a photo-matched W01 takes the cleared wheel face first, then Mark. Use approved art for the final lettering and emblems.
 - Review W01, E01, E02 and I01 before ordering their dependent shots. Reuse accepted results when the prompt, provider settings and ordered input hashes match. After a change, revisit only affected descendants. Compare each view against its inputs and cleared originals at full size. Reject crops, extra objects, mirrored asymmetry, invented text and changed designs. A tick means the image also passes its row check.
 - The team keeps the rights log, prompts and retries. Give the artist the approved images, measurement notes and applicable output requirements. A short direct brief leaves construction choices to the artist.
 
@@ -117,8 +156,8 @@ Use Nano Banana 3 through the existing [Antigravity image adapter](agy.mjs). Req
 
 ## Keep a prompt only when it works
 
-Save the row ID, exact prompt, ordered input hashes, model, settings, returned size, draw count and reason for acceptance or rejection. Compare shorter wording on identical inputs. Count all attempts, including rejected takes. Prefer fewer input tokens per accepted image at equal first-pass success. When usage is unavailable, track words, attachments and draws separately. Include the adapter's fixed instructions in any actual token accounting.
+Save the row ID, exact prompt, ordered input hashes, model, settings, returned size, draw count and reason for acceptance or rejection. Compare shorter wording on identical inputs. Report submissions, returned approvals, visual rejects, no-returns and interrupted requests separately. Reconcile uncertain outcomes before retrying. Count source views as well as final selections. Checklist reductions alone cannot establish cost savings. Prefer fewer input tokens per accepted image at equal first-pass success. When usage is unavailable, track words, attachments and draws separately. Include the adapter's fixed instructions in any actual token accounting.
 
 The initial Valor trial tested seven of the 60 shots. The short W01 prompt preserved five spoke pairs and five lugs on two independent requests, but changed the spoke roots. Use one approved face for W02 and all installed views. The short B03 prompt spelled DUELIST correctly once. Adding “automatic, two pedals” to I01 resolved an extra pedal in the returned image. These are candidate prompts. Validate repeatability on further cars before claiming a minimum.
 
-For each side view, divide the distance between hub centers by the bumper span in pixels. Compare with the measured wheelbase divided by length. Both trial profiles gave about 62% against 2,951 / 5,018 ≈ 58.8%, even with the ratio in the second prompt. Keep the shorter wording. Flag mismatches for styling use only and give the sculptor measured axle locations. Never fit the body to an inconsistent profile.
+For each side view, divide the distance between hub centers by the bumper span in pixels. Compare with the measured wheelbase divided by length. Both trial profiles gave about 62% against 2,951 / 5,018 ≈ 58.8%, even with the ratio in the second prompt. Keep the shorter wording. Flag inconsistent views for styling use only (investigate drift over one percentage point) and give the sculptor measured axle locations. Never fit the body to an inconsistent profile.

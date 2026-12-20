@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { run } from './refs.mjs'
 
-test('private workbook to selected studies', t => {
+function workbook(t) {
   const root = mkdtempSync(join(tmpdir(), 'refs-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const read = file => JSON.parse(readFileSync(join(root, file)))
@@ -22,6 +22,11 @@ test('private workbook to selected studies', t => {
   }
   const plan = () => run('plan', root)
   const row = id => read('plan.json').find(r => r.id === id)
+  return { root, read, edit, fixture, plan, row }
+}
+
+test('private workbook to selected studies', t => {
+  const { root, read, edit, fixture, plan, row } = workbook(t)
   const dest = join(root, 'artist')
   const deliver = () => run('handoff', root, dest, 'E01')
   run('init', root)
@@ -95,3 +100,55 @@ test('private workbook to selected studies', t => {
   assert.doesNotMatch(JSON.stringify(brief), /SECRET|prompt|face.png/)
   assert.deepEqual(readFileSync(join(dest, 'E01.png')), readFileSync(join(root, 'new-body.png')))
 })
+
+for (const [layout, count] of [['two-seat', 10], ['2+2', 11], ['four-door', 12]]) {
+  test(layout + ' starts from a sheet and keeps dependency checks', t => {
+    const { root, read, edit, fixture, plan, row } = workbook(t)
+    const approve = (id, file = id + '.png') =>
+      run('record', root, id, row(id).key, 'approved', file, fixture(file), '1x1', 'fixture')
+    assert.throws(() => run('init', root, 'unknown'), /layout/)
+    run('init', root, layout)
+    assert.throws(plan, /clearance/)
+    edit(b => {
+      b.identity = 'Test car'
+      b.requirements = 'Use the separate badge and model artwork'
+      b.dimensions = [{ name: 'length', mm: 4500, basis: 'designed' }]
+      Object.assign(b.sources.Sheet, { decision: 'cleared', origin: 'private', creator: 'fixture',
+        licence: 'test', evidence: 'private', date: '2026-12-20', obligations: 'test credit',
+        uses: { copy: true, provider: true, commercial: true, transform: true }, sha256: fixture('sheet.png') })
+    })
+    plan()
+    const rows = read('plan.json')
+    assert.equal(rows.length, count)
+    assert.equal(!!row('I04'), count >= 11)
+    assert.equal(!!row('I17'), count === 12)
+    assert.deepEqual(row('O05').inputs.map(i => i.id), ['Sheet', 'E01', 'E02'])
+    for (const { id } of rows) {
+      assert.equal(row(id).status, 'ready', id)
+      approve(id)
+      plan()
+    }
+    const dest = join(root, 'artist')
+    run('handoff', root, dest, ...rows.map(r => r.id))
+    assert.equal(read('artist/brief.json').studies.length, count)
+    if (count !== 12) return
+    edit(b => {
+      b.views.W06 = { inputs: ['W02'], brief: 'Front brake alone', review: 'Visible pads',
+        ratio: '1:1', model: 'Codex Image Gen', takes: [] }
+    })
+    plan()
+    assert.deepEqual(row('W06').files, ['W02.png'])
+    assert.equal(row('W06').model, 'Codex Image Gen')
+    assert.deepEqual(row('I17').files, ['E02.png', 'I01.png', 'I04.png'])
+    const oldKey = row('W06').key
+    edit(b => { delete b.views.W06.model })
+    assert.throws(() => run('record', root, 'W06', oldKey), /changed request/)
+    approve('I04', 'corrected.png')
+    assert.throws(plan, /Stale/)
+    assert.equal(row('I17').status, 'stale')
+    assert.equal(row('I06').status, 'approved')
+    assert.throws(() => run('handoff', root, join(root, 'stale'), 'I17'), /approval/)
+    edit(b => { b.views.W06.inputs = ['unknown'] })
+    assert.throws(plan, /input/)
+  })
+}

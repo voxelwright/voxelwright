@@ -1,14 +1,32 @@
 ---
 name: vehicle-reference-preparation
-description: Prepare private vehicle reference packs for a sculpt. Use for source clearance, planning ordered image studies, reviewing takes and handing approved images and dimensions to an artist. Skip for sculpting, mesh assembly and Factory queue operations.
+description: Prepare private reference packs before a vehicle sculpt. Use for measurements, source clearance, choosing the fewest useful image studies, reviewing takes and handing approved views and branding to an artist. Skip for sculpting, mesh assembly and Factory queue operations.
 ---
 
 # Prepare a vehicle reference pack
 
-Read [the shot list](../../../engine/factory/reference-views.md) for the design, permissions, exact prompts and per-view acceptance checks. Follow [the offline workbook instructions](../../../engine/factory/sculpt/refs.md). Keep one private directory per design outside git.
+Start with the [shot list](../../../engine/factory/reference-views.md) and [offline workbook](../../../engine/factory/sculpt/refs.md). Keep one private directory per design outside git. A plan grants no permission to send files or spend money.
 
-1. Ask for owner references and resolve conflicting design details before planning variants. Review the exact files, rights and privacy under the shot list. Keep rejected candidates in the private log. Leave uncertain uses uncleared.
-2. Plan locally. Use only ready rows, in the listed attachment order. A plan grants no permission to send files or spend money. Keep the full request key with each take.
-3. Inspect each result at full size beside its inputs. Apply the row check, verify dimensions, lettering and asymmetry, and log each rejection. Compare profile proportions with measurements as described in the shot list. Mark inconsistent views as styling only in the handoff requirements.
-4. Replan after changes. Hand the artist only the selected approved studies, in-game identity, labeled dimensions and applicable requirements. Check the exported folder for private material, including embedded metadata. Leave construction choices to the artist.
-5. When dimensions and axle positions are known, offer a [prepared scene](../../../engine/factory/README.md#sculpt-tools) with approved views. Convert millimetres to metres. Check the body bounds, track and wheel centres against measured values. Record camera landmarks and separate profile samples where available. Keep the scene private and use the short artist prompt.
+## Establish the design first
+
+- Ask for owner references, find matching originals and check each file for rights and privacy. Keep rejected sources and reasons in the private log. Resolve one trim, its left/right differences and all conflicting details before ordering variants.
+- Use one dimension sheet with axes and units. Record body bounds, clearance, wheelbase, axle and hub centers, tracks, tire and rim sizes, bolt circle, offset, steering and suspension travel and door hinges. Locate seat rails and hip points, floor, dash, steering center and column angle. Label measured, designed and inferred values separately. List unknowns explicitly. Resolve shared unknowns or name the artist who will design and record them. Collect real body and wheel sections where available. Never turn a generated cutaway into a measurement.
+- Prepare [scene and cameras](../../../engine/factory/README.md#sculpt-tools) as soon as the inputs exist. Convert mm to metres and check bounds and wheel centers. For each [perspective match](../../../engine/factory/sculpt/alignment.md), use at least six landmarks spread across the image and in depth. Reserve at least three separate profile points for validation. Set tolerances before fitting. Flag inconsistent profiles as styling only.
+- Assign each visible feature a source. Use measurements for fit, the sheet for styling, exact emblem and make/model art for identity, and approved details for hidden features. A future sculpt or a library asset that has yet to be built cannot supply missing evidence.
+
+Show the owner the master sheet with badge and lettering placements before making dependent views. Keep a clean copy for generation.
+
+## Order only useful studies
+
+Use the layout option at initialization. Trial starting sets are **10 views for two seats, 11 for a 2+2 and 12 for four doors**, plus a sheet if needed. These are coverage targets. Count actual requests separately.
+
+1. Approve the axial wheel W01, front and rear perspectives E01/E02 and cabin I01 before ordering the remaining views. Keep geometry unbranded and exterior glass opaque. Use the planned attachment order and save each request key.
+2. Check the overhead, oblique wheel, lamp details, entry and seat studies. Finalize the bench I04 before the rear opening I17. Compare hinge and latch edges with the closed opening. Check controls, pedal count, headrests, belts and buckles. Verify clearance and handedness before mirroring any symmetric detail.
+3. Inspect outputs at full size beside their sources. Use the [extra-view criteria](../../../engine/factory/reference-views.md#when-to-add-a-view) for occlusion, resolution, lighting, asymmetry and missing components. Reuse matching cleared assets and crops first. Add only the unresolved view and its necessary inputs.
+4. Default to Nano Banana 3. Stop that route on quota errors. After two rejections for the same reason, change the input or route. Use Codex Image Gen when authorized and cleared for those files. Replan with the correct model before ordering. Record failed and interrupted requests separately from visual rejects.
+
+## Check the handoff
+
+Replan after edits. Replace or re-review every dependent study made from a superseded input. Verify the [exact identity placements](../../../engine/factory/reference-views.md#exact-identity) separately, including the model designation. Have a fresh reviewer check full-size views for omissions, contradictions and wrong-side features. Export approved studies, usable measurements, placement guides and cleared master artwork. Inspect file metadata and inherited obligations. Keep prompts, private originals and retries out of the artist folder. Leave construction choices to the artist.
+
+Before treating the counts as proven, test a simple and a feature-rich car. Reserve extra views for independent comparison. Distinguish missing views from bad inputs, missing measurements and sculpting errors. Only recurring coverage gaps justify enlarging the starting set.
