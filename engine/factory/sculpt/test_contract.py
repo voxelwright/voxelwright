@@ -133,5 +133,22 @@ bpy.ops.object.collection_instance_add(collection=collection.name)
 expect_issue("InstancedTrim has no render UVs")
 bpy.context.object.hide_render = True
 inspect()
+spec = car()
+gmat = bpy.data.materials.new("MilkyGlass")
+gmat.use_nodes = True
+bsdf = gmat.node_tree.nodes["Principled BSDF"]
+bsdf.inputs["Transmission Weight"].default_value = 0.85
+bsdf.inputs["Metallic"].default_value = 0.18
+bpy.data.objects["Glass"].data.materials.append(gmat)
+expect_issue("transmissive glass with Metallic > 0.05")
+spec = car()
+bpy.data.objects["Shell"].scale.x = -1
+inspect()
+spec = car()
+mesh = bpy.data.objects["Steering"].data
+a = mesh.loop_triangles[0].loops[0]
+mesh.uv_layers.active.data[a].uv.x = float("nan")
+mesh.update()
+expect_issue("collapsed UVs")
 assert not failures, failures
-print("contract: clean car and 13 injected faults passed")
+print("contract: clean car, mirrored shell, and 15 injected faults passed")

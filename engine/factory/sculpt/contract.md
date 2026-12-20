@@ -43,7 +43,9 @@ A missing pattern blocks the dependent checks. A malformed plan stops the run.
 
 * Every renderable evaluated mesh needs a render UV map. Each triangle must
   cover at least 0.001 texel² on a 4096-square map. Each assigned Principled
-  material needs zero unlinked Sheen Weight, including nested groups. These
+  material needs zero unlinked Sheen Weight, including nested groups, and
+  transmissive glazing (`Transmission Weight > 0.05`) must keep `Metallic <= 0.05`
+  so glass stays dielectric without milky glare. These
   checks include collection instances. Realize parts before selecting them
   for motion and shell checks.
 * Seat points must be in cabin air. The body, glass and door meshes form
