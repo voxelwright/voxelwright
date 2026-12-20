@@ -13,30 +13,33 @@ GIT_DIR="$(git rev-parse --git-dir)"
 ZERO_SHA="0000000000000000000000000000000000000000"
 BASE_REF="origin/main"
 
-# Optional dual-provider pre-push review receipt check (#2161).
-# Activated only when VW_REQUIRE_DUAL_REVIEW=1 or a worktree sentinel exists at $GIT_DIR/vw-require-dual-review.
-if [[ "${VW_REQUIRE_DUAL_REVIEW:-0}" == "1" || -f "$GIT_DIR/vw-require-dual-review" ]]; then
+# Optional cross-provider pre-push review receipt check (#2161).
+# Activated only when VW_REQUIRE_REVIEW=1, VW_REQUIRE_DUAL_REVIEW=1, or a worktree sentinel exists at $GIT_DIR/vw-require-review or $GIT_DIR/vw-require-dual-review.
+if [[ "${VW_REQUIRE_REVIEW:-0}" == "1" || "${VW_REQUIRE_DUAL_REVIEW:-0}" == "1" || -f "$GIT_DIR/vw-require-review" || -f "$GIT_DIR/vw-require-dual-review" ]]; then
   RECEIPT="$GIT_DIR/vw-review-receipt.json"
   HEAD_SHA="$(git rev-parse HEAD)"
+  REQUIRE_DUAL="${VW_REQUIRE_DUAL_REVIEW:-0}"
+  [[ -f "$GIT_DIR/vw-require-dual-review" ]] && REQUIRE_DUAL="1"
   node -e '
     const fs = require("node:fs");
-    const receiptPath = process.argv[1];
-    const headSha = process.argv[2];
+    const [receiptPath, headSha, requireDual] = process.argv.slice(1);
     if (!fs.existsSync(receiptPath)) {
-      console.error("pre-push: missing dual-review receipt at " + receiptPath);
+      console.error("pre-push: missing review receipt at " + receiptPath);
       process.exit(1);
     }
     const r = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    const isLink = (v) => typeof v === "string" && v.includes("t3-thread://");
+    const hasReviewer = isLink(r.reviewerLink) || isLink(r.opusLink) || isLink(r.claudeLink);
+    const hasDual = isLink(r.astraLink) && (isLink(r.claudeLink) || isLink(r.opusLink));
     const ok = typeof r.reviewedSha === "string" && r.reviewedSha.length >= 7
-      && typeof r.astraLink === "string" && r.astraLink.includes("t3-thread://")
-      && typeof r.claudeLink === "string" && r.claudeLink.includes("t3-thread://")
+      && (requireDual === "1" ? hasDual : hasReviewer)
       && r.finalSha === headSha;
     if (!ok) {
-      console.error("pre-push: invalid or stale dual-review receipt (expected finalSha=" + headSha + ", reviewedSha, astraLink, claudeLink)");
+      console.error("pre-push: invalid or stale review receipt (expected finalSha=" + headSha + ", reviewedSha, reviewerLink/opusLink)");
       process.exit(1);
     }
-    console.log("pre-push: dual-review receipt verified for " + headSha.slice(0, 12));
-  ' "$RECEIPT" "$HEAD_SHA"
+    console.log("pre-push: review receipt verified for " + headSha.slice(0, 12));
+  ' "$RECEIPT" "$HEAD_SHA" "$REQUIRE_DUAL"
 fi
 
 # Read pushed ref updates from stdin (`<local_ref> <local_sha> <remote_ref> <remote_sha>`) so subsequent
