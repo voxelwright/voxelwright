@@ -674,7 +674,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095, #2096).
       // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
       let nightScale = clamp(nightVolWeight, 0.0, 1.0);
-      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (1.25 + 1.95 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
+      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (0.85 + 1.25 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
       let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.45 + 0.80 * nightVolWeight));
       let mediumBoost = 1.0 + crimsonMedium + headMedium;
 

@@ -60,9 +60,9 @@ fn wetLightSheen(back: vec3f, side: vec2f, L: vec3f, ndh: f32, wet: f32) -> f32 
   let across2 = across * across;
   let along2 = max(dot(off, off) - across2, 0.0);
   // 1. Tight high-energy wet-film specular ribbon stretching down the road toward the eye.
-  let coreRibbon = exp(-across2 * mix(680.0, 960.0, wet) - along2 * mix(5.4, 1.45, wet));
+  let coreRibbon = exp(-across2 * mix(680.0, 960.0, wet) - along2 * mix(5.4, 0.78, wet));
   // 2. Tighter damp-asphalt sheen halo wrapping around the ribbon without bridging twin lamps into one bar.
-  let wideSheen = exp(-across2 * 420.0 - along2 * mix(10.5, 4.4, wet));
+  let wideSheen = exp(-across2 * 420.0 - along2 * mix(10.5, 1.9, wet));
   let wetCurve = wet * (0.36 + 0.64 * wet);
   let ndh2 = ndh * ndh;
   let ndh4 = ndh2 * ndh2;
