@@ -27,12 +27,16 @@ Have the reference team follow
 - Write one dimensions file that every artist reads. Give the axes and units, body
   bounds, axle positions, hub centres, tire and rim sizes, wheel offset, steering
   and suspension range, door hinges and seat positions. Mark each value as measured,
-  designed, inferred or unknown.
+  designed, inferred or unknown. Settle every unknown the parts share, or name the
+  artist who will design and record it.
+- Copy the approved references, artwork and dimensions into `<run>/refs/`. Leave out
+  superseded images, so each view has one current file.
 
 ## 2. Give each artist a clean workspace
 
-Make one private run folder outside git, with a subfolder for each part. Give each
-artist a separate worktree based on a local throwaway commit without `AGENTS.md`,
+Make one private run folder outside git. Each part gets a subfolder for its working
+files, and the finished files sit at the top. The artist's checkout only supplies the
+tools. Give each artist a separate worktree based on a local throwaway commit without `AGENTS.md`,
 `.agents/skills` and `.claude/skills`. Make that commit in a new
 worktree, never in a checkout someone is using. Don't push or merge it. Check that
 the files are gone before launch.
@@ -46,7 +50,7 @@ no repository changes, no outside requests and private references. The
 | Step | Starts | Hands over |
 | --- | --- | --- |
 | Exterior | First | An early draft shell, then the finished shell, cabin-fit map, inner glass edges and door hinges |
-| Wheels, tires and brakes | With the exterior | Four placed corners and one reusable wheel, with rolling and fixed parts separate |
+| Wheels, tires and brakes | With the exterior | Four placed corners and a reusable wheel for each size, with rolling and fixed parts separate |
 | Cabin and merge | After the exterior passes its check | The cabin alone and the complete car |
 
 Start with the exact dimensions, so the wheels can be built in parallel. Have the

@@ -3,7 +3,7 @@
 Adapted from the briefs the Valor artists received, with the fixes listed in
 [the Valor record](valor.md#what-went-wrong-and-what-this-workflow-adds). Replace every
 `<...>` and delete lines that don't apply. Use absolute paths. Name required parts and
-limits, and leave the modeling method out. Don't add lessons, skills or earlier
+limits. Apart from ruling out 3D generators, leave the modeling method out. Don't add lessons, skills or earlier
 artists' techniques.
 
 ## Shared section
@@ -44,8 +44,11 @@ Put this at the end of all three briefs.
 > **Leave out:** wheels, tires, brakes and the cabin. Other artists build those. Leave
 > clear wheel openings and a hollow cabin. Nothing under the floor may show inside.
 >
-> **Doors:** make each opening door a separate assembly with its hinge at `<position or
-> "design and record it">`. It must open to `<degrees>` without hitting the body.
+> **Cameras:** fit cameras to the main reference views before detailing, and keep them for
+> your comparisons.
+>
+> **Doors:** make each opening door a separate assembly with its hinge at `<position, or
+> "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body.
 >
 > **References:** `<sheet, views, close-ups>`. **Branding:** `<artwork files and placement>`.
 >
@@ -78,7 +81,8 @@ Put this at the end of all three briefs.
 > **Outputs:** `<run>/wheels.blend` and `<run>/wheels.glb` with collection `Wheels` and
 > roots `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`. Separate rolling parts from fixed
 > brakes. `<run>/wheel_unit.glb` with one wheel and tire centred at the origin, outer face
-> toward +Y.
+> toward +Y. If front and rear sizes differ, save `wheel_unit_front.glb` and
+> `wheel_unit_rear.glb` instead.
 
 ## Cabin and merge
 
