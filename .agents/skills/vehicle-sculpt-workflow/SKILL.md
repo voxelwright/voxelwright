@@ -72,7 +72,9 @@ Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and rec
 Completion reports are claims. Open the saved files and render them yourself.
 
 - **Exterior, before the cabin starts.** Compare fitted cameras with the references.
-  Look at reflection strips, the empty cabin and the underside. Check tire clearance
+  Overlay the side profile and sample heights between the landmarks. Look along
+  the fenders with reflection strips. Check that lenses and intakes have the depth
+  the references show. Inspect the empty cabin and the underside. Check tire clearance
   at each steering angle across the full suspension travel. Repeat on the finished
   shell with the saved wheels. Sweep each door against the body, including fixed
   seam strips and seals. Check adjacent doors at independent angles on both sides.
@@ -89,14 +91,29 @@ Use the same cameras, light and paint for every comparison. Exclude studio objec
 by collection, never by name. Someone who built none of it then lists visible faults
 at full size beside the references, before any score.
 
-## 5. Keep the source and the lessons
+## 5. Prepare and review the game versions before sign-off
 
 Keep the packed Blender files, build scripts, approved references, reports and file
-hashes together. The detailed car is the master. Making game versions is separate
-work, done on copies.
+hashes together. Freeze the checked master. On copies, [prepare five levels of
+detail and test the package in play](references/lods.md). Have a reviewer who
+built none of it inspect the loaded car and transitions beside the master and
+references at full size. Fix visible faults and repeat the affected checks.
+Ship the verified files to the agreed destination. Record each part's elapsed
+time including repairs, and token use where available. Count overlapping work
+only once in the total elapsed time.
 
-Ask each artist what went wrong, what they would change and what they lacked while
-their session is still available. Put a fault and its fix in
+## 6. Ask the builders after shipping
+
+Send each builder this prompt verbatim in their original session. Keep the
+answers with the run, separate from the build time and cost.
+
+> 1. What were the biggest mistakes/dead ends you hit, and which exact geometry/material/render techniques fixed them?
+> 2. If you knew what you know now about building this car, what would you do differently?
+> 3. What do you wish you knew or had when you started building this model?
+>
+> Be concrete and specific to what actually happened in this run — skip generic advice.
+
+Put a fault and its fix in
 [blender-troubleshooting](../blender-troubleshooting/SKILL.md), a missing view or
 measurement in the reference checklist, a repeatable check in the sculpt tools and a
 handoff problem here. Don't turn one artist's method into a rule for the next.

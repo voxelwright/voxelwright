@@ -396,6 +396,7 @@
   },
   ".agents/skills/vehicle-sculpt-workflow/SKILL.md": {
     ".agents/skills/vehicle-sculpt-workflow/references/briefs.md": "lines:^## |Outputs:",
+    ".agents/skills/vehicle-sculpt-workflow/references/lods.md": "lines:^## ",
     ".agents/skills/vehicle-sculpt-workflow/references/valor.md": "lines:^## ",
     "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(studio|alignment|geometry|fit|delivery)`"
   },
