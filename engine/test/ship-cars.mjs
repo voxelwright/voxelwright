@@ -7,12 +7,15 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync } from 'node:zlib'
-import { addFactoryCar, addSculptedCar, isPureSculptedOnly, resolveSculptedPackage, sculptedAssets } from '../sf/factory-car.mjs'
+import {
+  addFactoryCar, addSculptedCar, isPureSculptedOnly, localSculptedAssets, prepareSculptedAssets,
+  resolveSculptedPackage, sculptedAssets,
+} from '../sf/factory-car.mjs'
 import { ensureStagedRelease, retire, sidecarsOf } from '../sf/ship-cars.mjs'
 import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.mjs'
 import { planPlace } from '../page/offline.ts'
@@ -224,6 +227,7 @@ test('addSculptedCar / addFactoryCar / sculptedAssets / retire / release.py hand
     assert.equal(record.sculpted.fit, 0.94)
     assert.equal(record.sculpted.base.url, `${sha256(vlod)}.vlod`)
     assert.equal(record.sculpted.hi.url, `${sha256(hi)}.glb`)
+    assert.equal(record.sculpted.lods, undefined)
     assert.equal(record.sculpted.understructure.url, `${sha256(under)}.glb`)
     assert.ok(existsSync(join(lib, record.sculpted.base.url)))
     assert.ok(existsSync(join(lib, record.sculpted.hi.url)))
@@ -283,6 +287,81 @@ test('addSculptedCar / addFactoryCar / sculptedAssets / retire / release.py hand
   } finally {
     rmSync(work, { recursive: true, force: true })
   }
+})
+
+test('traffic and coarse GLBs ship together in level order and survive restocking', (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'vw-ship-lods-'))
+  t.after(() => rmSync(work, { recursive: true, force: true }))
+  const lib = join(work, 'cars')
+  mkdirSync(lib)
+  writeFileSync(join(lib, 'index.json'), JSON.stringify({ version: 1, cars: [] }))
+  writeFileSync(join(work, 'pious.json'), JSON.stringify({
+    size: [45, 15, 18], body: { palette: [0], runs: 'AQ==' }, motor: { front: 0, feet: [] },
+    eye: [24, 11, 7], seats: [[24, 5, 7]],
+  }))
+  writeFileSync(join(work, 'pious_base.vlod'), makeSyntheticVlod())
+  writeFileSync(join(work, 'pious_hi.glb'), makeSyntheticGlb())
+  const names = ['pious_traffic.glb', 'pious_L2.glb', 'pious_L3.glb', 'pious_L4.glb']
+  const glbs = names.map(name => makeSyntheticGlb({ nodes: [{ name }] }))
+  const lods = glbs.map(b => ({ url: `${sha256(b)}.glb`, sha256: sha256(b), bytes: b.length }))
+  const add = () => addSculptedCar(lib, work, 'pious')
+  const traffic = join(work, names[0])
+  for (let i = 3; i > 0; i--) writeFileSync(join(work, names[i]), glbs[i])
+  assert.throws(add, /pious_traffic\.glb/)
+  writeFileSync(traffic, Buffer.alloc(20))
+  assert.throws(add, /pious_traffic\.glb: bad GLB magic/)
+  truncateSync(traffic, 25 * 1048576 + 1)
+  assert.throws(add, /pious_traffic\.glb.*25 MiB/)
+  writeFileSync(traffic, glbs[0])
+  const manifest = join(work, 'pious-manifest.json')
+  writeFileSync(manifest, JSON.stringify({ lods: lods.slice(1) }))
+  assert.throws(add, /all four L1-L4 GLBs/)
+  writeFileSync(manifest, JSON.stringify({ lods: lods.toReversed() }))
+  assert.throws(add, /pious_traffic\.glb.*differs from manifest/)
+  writeFileSync(manifest, JSON.stringify({ lods: lods.with(3, { ...lods[3], bytes: 1 }) }))
+  assert.throws(add, /pious_L4\.glb byte count mismatch/)
+  assert.deepEqual(readdirSync(lib), ['index.json'])
+  writeFileSync(manifest, JSON.stringify({ lods }))
+  const { record } = add()
+  assert.deepEqual(record.sculpted.lods, lods)
+  const pinned = sculptedAssets(lib, 'pious', record)
+  assert.deepEqual(pinned.lods.map(part => part.name), names)
+  const local = localSculptedAssets('pious', resolveSculptedPackage(work, 'pious'))
+  for (const pkg of [local, pinned]) {
+    const { files, sculpted } = prepareSculptedAssets(pkg, { realm: true })
+    assert.deepEqual(sculpted.lods, lods.map(({ sha256, bytes }, i) => ({
+      url: `sculpted/${names[i]}?v=${sha256.slice(0, 12)}`, sha256, bytes,
+    })))
+    assert.deepEqual(names.map(name => files.get(name)), glbs)
+  }
+  const wrongHash = lods.with(3, { ...lods[3], url: lods[0].url })
+  for (const bad of [null, [], lods.slice(1), [...lods, lods[0]], wrongHash]) {
+    const car = { sculpted: { ...record.sculpted, lods: bad } }
+    assert.throws(() => sculptedAssets(lib, 'pious', car), /sculpted/)
+    const py = spawnSync('python3', ['-c', 'import json, release, sys; release.hero_sidecars(json.load(sys.stdin))'],
+      { cwd: join(repo, 'engine/sf'), input: JSON.stringify(car), encoding: 'utf8' })
+    assert.match(py.stderr, /ValueError: invalid sculpted/)
+  }
+  retire(lib, [])
+  const base = '{}\n'
+  const old = join(work, 'releases', sha256(base))
+  mkdirSync(old, { recursive: true })
+  writeFileSync(join(old, 'manifest.json'), base)
+  const restock = () => spawnSync('python3', ['engine/sf/release.py', '--restock', '--cars', lib, '--base', sha256(base), '-', work],
+    { cwd: repo, encoding: 'utf8' })
+  const staged = restock()
+  assert.equal(staged.status, 0, staged.stderr)
+  const dir = join(work, 'releases', staged.stdout.split(' ')[0])
+  const { cars } = JSON.parse(readFileSync(join(dir, 'manifest.json')))
+  for (const [i, { url, sha256, bytes }] of lods.entries()) {
+    assert.deepEqual(cars.objects[url], { path: 'cars/' + url, sha256, bytes })
+    assert.deepEqual(readFileSync(join(dir, 'cars', url)), glbs[i])
+  }
+  writeFileSync(pinned.lods[1].file, glbs[0])
+  assert.throws(() => prepareSculptedAssets(pinned, { realm: true }), /pious_L2\.glb.*SHA-256.*mismatch/)
+  assert.match(restock().stderr, /differs from its name/)
+  retire(lib, ['pious'])
+  assert.deepEqual(readdirSync(lib), ['index.json'])
 })
 
 test('offline planPlace accepts sculpted/ assets alongside all other sf/build.mjs offline folders', () => {

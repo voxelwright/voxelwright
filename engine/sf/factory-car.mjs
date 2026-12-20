@@ -2,7 +2,7 @@
 // Role, spawn source and ownership never enter the recipe or select a mesh.
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { inspectSculptedGlbFile, inspectVlodFile, isHashedGlbName, isHashedVlodName, isValidSculptedId } from './vlod-read.mjs'
@@ -15,6 +15,8 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex')
 const json = path => JSON.parse(readFileSync(path, 'utf8'))
 /** Kinds with a closed cabin, whose front doors must open. A bus, tram, kart or scooter is boarded without them. */
 const DOORED = new Set(['car', 'robotaxi'])
+const LOD_GLBS = ['traffic', 'L2', 'L3', 'L4']
+const sculptedName = (id, label) => `${id}_${label}.${label === 'base' ? 'vlod' : 'glb'}`
 
 export function checkEntry(header) {
   for (const [key, group, name, side] of [['fl', HUSK_ANIM_ID.DOOR_FL, 'driver', -1], ['fr', HUSK_ANIM_ID.DOOR_FR, 'passenger', 1]]) {
@@ -121,7 +123,7 @@ export function factoryAssets(lib, id, record) {
 }
 
 /**
- * Locates a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb`, optional under-structure GLB
+ * Locates a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb`, optional L1-L4 GLBs, under-structure
  * and core/manifest files) inside `sourceDir/<id>` (where generic names `base.vlod` / `hi.glb` are also accepted) or
  * id-prefixed directly under `sourceDir`. Returns `null` when no VLOD1 package is present.
  */
@@ -136,9 +138,15 @@ export function resolveSculptedPackage(sourceDir, id) {
     const hiNames = allowGeneric ? [`${id}_hi.glb`, 'hi.glb'] : [`${id}_hi.glb`]
     const basePath = baseNames.map((f) => join(dir, f)).find((p) => existsSync(p))
     const hiPath = hiNames.map((f) => join(dir, f)).find((p) => existsSync(p))
-    if (!basePath && !hiPath) continue
+    const lodPaths = LOD_GLBS.map(label => join(dir, sculptedName(id, label)))
+    const hasLods = lodPaths.some(existsSync)
+    if (!basePath && !hiPath && !hasLods) continue
     if (!basePath || !hiPath) {
       throw new Error(`${id}: incomplete sculpted package in ${dir} (needs both ${id}_base.vlod and ${id}_hi.glb)`)
+    }
+    if (hasLods) {
+      const missing = lodPaths.filter(path => !existsSync(path))
+      if (missing.length) throw new Error(`${id}: incomplete sculpted L1-L4 GLBs, missing ${missing.join(', ')}`)
     }
     const coreNames = allowGeneric ? [`${id}.json`, 'car-core.json'] : [`${id}.json`]
     const corePath = coreNames.map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
@@ -153,6 +161,7 @@ export function resolveSculptedPackage(sourceDir, id) {
       dir,
       basePath,
       hiPath,
+      ...(hasLods ? { lodPaths } : {}),
       corePath,
       metaPath: metaPath && existsSync(metaPath) ? metaPath : null,
       manifestPath,
@@ -162,12 +171,63 @@ export function resolveSculptedPackage(sourceDir, id) {
   return null
 }
 
+/** Give loose imports and --sculpted-dir builds the same file names and expected digests. */
+export function localSculptedAssets(id, pkg, core) {
+  const manifest = pkg.manifestPath ? json(pkg.manifestPath) : null
+  let fit = manifest?.fit
+  if (fit == null && pkg.corePath) fit = (core ?? json(pkg.corePath))?.sculpted?.fit
+  const lods = manifest?.lods
+  if (lods !== undefined && (!pkg.lodPaths || !Array.isArray(lods) ||
+      lods.length !== LOD_GLBS.length || lods.some(lod => typeof lod?.sha256 !== 'string'))) {
+    throw new Error(`${id}: sculpted manifest must list SHA-256 for all four L1-L4 GLBs`)
+  }
+  const part = (file, label, expected = manifest?.[label]) => ({
+    file, name: sculptedName(id, label), sha256: expected?.sha256 ?? manifest?.[label + 'Sha'], bytes: expected?.bytes,
+  })
+  return {
+    id, source: 'local', fit,
+    base: part(pkg.basePath, 'base'),
+    hi: part(pkg.hiPath, 'hi'),
+    ...(pkg.lodPaths ? { lods: pkg.lodPaths.map((file, i) => part(file, LOD_GLBS[i], lods?.[i])) } : {}),
+    ...(pkg.understructurePath ? { understructure: part(pkg.understructurePath, 'understructure') } : {}),
+  }
+}
+
+/** Check every binary before publishing any. The library uses content names, the realm uses versioned model URLs. */
+export function prepareSculptedAssets(pkg, { realm = false, release = true } = {}) {
+  const files = new Map()
+  const keep = ({ file, name, sha256: expected, bytes: expectedBytes }, inspect = inspectSculptedGlbFile) => {
+    const data = readFileSync(file)
+    const info = inspect(name, data, { release })
+    const { sha256, bytes } = info
+    if (expected !== undefined && sha256 !== expected) {
+      const why = pkg.source === 'local' ? `differs from manifest (${expected})` : 'mismatch'
+      throw new Error(`${pkg.id}: ${name} SHA-256 (${sha256}) ${why}`)
+    }
+    if (expectedBytes !== undefined && bytes !== expectedBytes) throw new Error(`${pkg.id}: ${name} byte count mismatch`)
+    const key = realm ? name : sha256 + extname(name)
+    files.set(key, data)
+    const url = realm ? `sculpted/${name}?v=${sha256.slice(0, 12)}` : key
+    return { ref: { url, sha256, bytes }, info }
+  }
+  const base = keep(pkg.base, inspectVlodFile)
+  const sculpted = {
+    format: 'vlod1',
+    base: base.ref,
+    hi: keep(pkg.hi).ref,
+    ...(pkg.lods ? { lods: pkg.lods.map(part => keep(part).ref) } : {}),
+    ...(pkg.understructure ? { understructure: keep(pkg.understructure).ref } : {}),
+    ...(Number.isFinite(Number(pkg.fit)) && Number(pkg.fit) > 0 ? { fit: Number(pkg.fit) } : {}),
+  }
+  return { files, sculpted, baseInfo: base.info }
+}
+
 /** True when a car record carries sculpted VLOD1 sidecars with no fallback HSK1/HMS1 exterior mesh. */
 export const isPureSculptedOnly = (record) => Boolean(record?.sculpted && !record?.husk && !record?.heroMesh)
 
 /**
  * Imports a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb` + fitted core JSON, plus optional
- * `<id>_understructure.glb`) into an SF release `cars/` library directory, content-addressing each binary by SHA-256.
+ * L1-L4 and understructure GLBs) into an SF release `cars/` library directory, content-addressing each binary by SHA-256.
  * By default (`dropHusk: false`), preserves an existing live record's `husk` pack alongside `sculpted` so traffic,
  * Valet, and Car Podium stay playable until the VLOD1 runtime consumer (#2163) takes over; pass `{ dropHusk: true }`
  * once that cutover is active.
@@ -192,54 +252,9 @@ export function addSculptedCar(lib, sourceDir, id, { dropHusk = false } = {}) {
   }
   checkWeight(id, record.motor)
 
-  const manifest = pkg.manifestPath ? json(pkg.manifestPath) : null
-  const baseBytes = readFileSync(pkg.basePath)
-  const baseInfo = inspectVlodFile(`${id}_base.vlod`, baseBytes, { release: true })
-  const hiBytes = readFileSync(pkg.hiPath)
-  const hiInfo = inspectSculptedGlbFile(`${id}_hi.glb`, hiBytes, { release: true })
-
-  const wantBaseSha = manifest?.base?.sha256 ?? manifest?.baseSha
-  if (wantBaseSha && wantBaseSha !== baseInfo.sha256) {
-    throw new Error(`${id}: ${id}_base.vlod SHA-256 (${baseInfo.sha256}) differs from manifest (${wantBaseSha})`)
-  }
-  const wantHiSha = manifest?.hi?.sha256 ?? manifest?.hiSha
-  if (wantHiSha && wantHiSha !== hiInfo.sha256) {
-    throw new Error(`${id}: ${id}_hi.glb SHA-256 (${hiInfo.sha256}) differs from manifest (${wantHiSha})`)
-  }
-
-  const assets = new Map()
-  const keepBlob = (bytes, ext) => {
-    const sha256 = hash(bytes)
-    const url = `${sha256}${ext}`
-    assets.set(url, bytes)
-    return { url, sha256, bytes: bytes.byteLength }
-  }
-
-  const baseRef = keepBlob(baseBytes, '.vlod')
-  const hiRef = keepBlob(hiBytes, '.glb')
-  let understructureRef = null
-  if (pkg.understructurePath) {
-    const underBytes = readFileSync(pkg.understructurePath)
-    const underInfo = inspectSculptedGlbFile(`${id}_understructure.glb`, underBytes, { release: true })
-    const wantUnderSha = manifest?.understructure?.sha256 ?? manifest?.understructureSha
-    if (wantUnderSha && wantUnderSha !== underInfo.sha256) {
-      throw new Error(`${id}: ${id}_understructure.glb SHA-256 (${underInfo.sha256}) differs from manifest (${wantUnderSha})`)
-    }
-    understructureRef = keepBlob(underBytes, '.glb')
-  }
-
+  const { files, sculpted, baseInfo } = prepareSculptedAssets(localSculptedAssets(id, pkg, record))
+  sculpted.tiers = baseInfo.tiers.map(({ level, triangles, draws, shadowTriangles }) => ({ level, triangles, draws, shadowTriangles }))
   clearRoad(record)
-  const rawFit = manifest?.fit ?? record.sculpted?.fit
-  const fit = Number.isFinite(Number(rawFit)) && Number(rawFit) > 0 ? Number(rawFit) : undefined
-  const sculpted = {
-    format: 'vlod1',
-    base: baseRef,
-    hi: hiRef,
-    ...(understructureRef ? { understructure: understructureRef } : {}),
-    ...(fit !== undefined ? { fit } : {}),
-    tiers: baseInfo.tiers.map(({ level, triangles, draws, shadowTriangles }) => ({ level, triangles, draws, shadowTriangles })),
-  }
-
   const { husk: recordHusk, heroMesh: _dropHero, heroLod1: _dropLod1, heroSurfaceMask: _dropMask, heroSubMeshes: _dropSubs, ...cleanRecord } = record
   cleanRecord.name = meta?.title || record.name || baseInfo.name || id
   cleanRecord.kind = cleanRecord.kind || 'car'
@@ -274,31 +289,37 @@ export function addSculptedCar(lib, sourceDir, id, { dropHusk = false } = {}) {
   const i = index.cars.findIndex((c) => c.id === id)
   if (i < 0) index.cars.push(row)
   else index.cars[i] = row
-  for (const [url, bytes] of assets) writeFileSync(join(lib, url), bytes)
+  for (const [url, bytes] of files) writeFileSync(join(lib, url), bytes)
   writeFileSync(join(lib, path), body)
   writeFileSync(indexPath, JSON.stringify(index, null, 1))
   return { id, sculpted, record: out }
 }
 
-/** Resolves pinned sculpted-car sidecars (`<sha256>.vlod` + `<sha256>.glb` + optional understructure) from a release `cars/` dir. */
+/** Resolves pinned sculpted-car sidecars (`<sha256>.vlod` + `<sha256>.glb` + optional L1-L4 and understructure) from a release `cars/` dir. */
 export function sculptedAssets(lib, id, record) {
   const sc = record?.sculpted
   if (!sc) return null
   if (sc.format && sc.format !== 'vlod1') throw new Error(`Unsupported sculpted format for ${id}: ${sc.format}`)
-  const ref = (entry, ext, name, label) => {
+  if (!isValidSculptedId(id)) throw new Error('Invalid sculpted car id')
+  if (sc.lods !== undefined && (!Array.isArray(sc.lods) || sc.lods.length !== LOD_GLBS.length)) {
+    throw new Error(`Invalid sculpted lods for ${id}: expected L1-L4`)
+  }
+  const ref = (entry, label) => {
+    const name = sculptedName(id, label), ext = extname(name)
     const okName = ext === '.vlod' ? isHashedVlodName(entry?.url) : isHashedGlbName(entry?.url)
     if (!okName || entry.url !== `${entry.sha256}${ext}`) {
       throw new Error(`Invalid sculpted ${label} ref for ${id}`)
     }
-    return { file: join(lib, entry.url), url: entry.url, name, sha256: entry.sha256, bytes: Number(entry.bytes ?? 0) }
+    return { file: join(lib, entry.url), url: entry.url, name, sha256: entry.sha256, bytes: entry.bytes }
   }
   return {
     id,
     format: 'vlod1',
     ...(Number.isFinite(Number(sc.fit)) && Number(sc.fit) > 0 ? { fit: Number(sc.fit) } : {}),
     ...(Array.isArray(sc.tiers) ? { tiers: sc.tiers } : {}),
-    base: ref(sc.base, '.vlod', `${id}_base.vlod`, 'base'),
-    hi: ref(sc.hi, '.glb', `${id}_hi.glb`, 'hi'),
-    ...(sc.understructure ? { understructure: ref(sc.understructure, '.glb', `${id}_understructure.glb`, 'understructure') } : {}),
+    base: ref(sc.base, 'base'),
+    hi: ref(sc.hi, 'hi'),
+    ...(sc.lods ? { lods: LOD_GLBS.map((label, i) => ref(sc.lods[i], label)) } : {}),
+    ...(sc.understructure ? { understructure: ref(sc.understructure, 'understructure') } : {}),
   }
 }

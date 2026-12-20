@@ -46,6 +46,7 @@ export const sidecarsOf = (car) => [
   car.husk?.wheel,
   car.sculpted?.base,
   car.sculpted?.hi,
+  ...(car.sculpted?.lods ?? []),
   car.sculpted?.understructure,
   ...(car.heroSubMeshes ?? []).map((s) => s?.descriptor),
 ].filter(Boolean).map((r) => r.url)

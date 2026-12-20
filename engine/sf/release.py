@@ -92,10 +92,15 @@ def hero_sidecars(car):
             names.append(url)
     sculpted = car.get("sculpted")
     if isinstance(sculpted, dict):
-        for key, ext in (("base", ".vlod"), ("hi", ".glb"), ("understructure", ".glb")):
-            if key == "understructure" and key not in sculpted:
-                continue
-            ref = sculpted.get(key)
+        parts = [("base", ".vlod", sculpted.get("base")), ("hi", ".glb", sculpted.get("hi"))]
+        if "lods" in sculpted:
+            lods = sculpted["lods"]
+            if not isinstance(lods, list) or len(lods) != 4:
+                raise ValueError("invalid sculpted lods: expected L1-L4")
+            parts.extend((f"L{i}", ".glb", ref) for i, ref in enumerate(lods, 1))
+        if "understructure" in sculpted:
+            parts.append(("understructure", ".glb", sculpted["understructure"]))
+        for key, ext, ref in parts:
             url = ref.get("url") if isinstance(ref, dict) else None
             if (
                 not isinstance(url, str)
