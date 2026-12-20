@@ -44,8 +44,9 @@ import {
   HUSK_BATCH_META_WORDS, HUSK_CULL_INST_WORDS, HUSK_DRAW_TEMPLATE_WORDS, HUSK_MAT_WORDS,
 } from './husk-cull.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
-import { createSculptedCarRuntime } from './sculpted-car-runtime.ts'
+import { createSculptedCarRuntime, type SculptedLodControls, type SculptedStreamStats } from './sculpted-car-runtime.ts'
 import { streetSculptIds, type ShippedSculpts } from './sculpted-car-release.ts'
+import type { ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
 import { extractCarDeformState } from './vehicle-damage-bridge.ts'
 import type { Crumbs } from './crumbs.ts'
@@ -84,6 +85,8 @@ export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'for
   sceneColorUvScale?: readonly [number, number] | null
   /** Half-texel-inset max UV `[(size - 0.5) / allocSize]` for linear sampling of `sceneColorTex` (#2181). */
   sceneColorUvClamp?: readonly [number, number] | null
+  /** Optional explicit frame delta time in seconds (deterministic tests/replays; falls back to wall-clock). */
+  frameDtSec?: number
 }
 
 export interface HuskLoadResult {
@@ -144,6 +147,14 @@ export interface HuskStreet extends HuskStreetPass {
   readonly hasGlass?: boolean
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
+  /** Active sculpted car model ids handled by the unified sculpted runtime (#2162). */
+  readonly sculptedModels?: readonly string[]
+  /** Live two-file VLOD1 streaming & LOD telemetry for a sculpted model (#2161, #2163). */
+  sculptedStreamStats?(modelName: string): SculptedStreamStats | null
+  /** Optional runtime/verification controls for a sculpted model's LOD & eviction behavior. */
+  setSculptedLodControls?(modelName: string, controls: SculptedLodControls): boolean
+  /** Pre-loads a sculpted model's on-demand `<id>_hi.glb` (L0) tier without waiting for proximity. */
+  ensureSculptedHiLoaded?(modelName: string): Promise<boolean>
   /** Shows the voxel looks again and lets go of every model's GPU resources. */
   unload(): void
 }
@@ -319,6 +330,8 @@ export function createHuskStreet(
     shippedSculpts?: ShippedSculpts
     sculptedCars?: readonly string[]
     sculptedQuery?: Pick<URLSearchParams, 'get' | 'has'> | null
+    shippedSculpted?: readonly ShippedSculptedPackage[]
+    vlodEvictHoldSec?: number
   } = {},
 ): HuskStreet {
   const gpu = createHuskGpu(device)
@@ -487,13 +500,17 @@ export function createHuskStreet(
   const pageQuery = opts.sculptedQuery !== undefined
     ? opts.sculptedQuery
     : (typeof location !== 'undefined' && typeof location.href === 'string' ? new URL(location.href).searchParams : null)
+  const shippedList = (opts.shippedSculpted ?? opts.shippedSculpts) as ShippedSculpts
   const sculptedIds = opts.sculptedCars !== undefined
     ? opts.sculptedCars
-    : streetSculptIds(pageQuery, variant, initialNames, opts.shippedSculpts)
+    : streetSculptIds(pageQuery, variant, initialNames, shippedList)
   const sculpted = sculptedIds.length
     ? createSculptedCarRuntime(device, gpu, uniform, sculptedIds, {
       query: pageQuery,
-      shippedSculpts: opts.shippedSculpts,
+      shipped: opts.shippedSculpted ?? (opts.shippedSculpts as readonly ShippedSculptedPackage[] | undefined),
+      shippedSculpts: shippedList,
+      vlodEvictHoldSec: opts.vlodEvictHoldSec,
+      maxL0: variant === 'phone' ? 0 : undefined,
       baseHref: typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : undefined,
     })
     : null
@@ -799,9 +816,16 @@ export function createHuskStreet(
     return entry
   }
 
-  /** True when level `l` of `m` is uploaded and ready on GPU (either sliced HSK1 pack or preloaded fleet LOD2/LOD3). */
+  /** True when level `l` of `m` is uploaded and ready on GPU (either sliced HSK1 pack, sculpted VLOD1, or preloaded fleet LOD2/LOD3). */
   const isLevelReady = (m: ModelSlot, level: number): boolean => {
     if (m.slice) return m.slice.ready(level)
+    if (sculpted?.handles(m.name)) {
+      const ss = sculpted.streamStatsFor(m.name)
+      if (ss?.vlodMode) {
+        if (!m.loaded) return false
+        return level === 0 ? ss.hiState === 'resident' : hasLevelNo(m.loaded.levels, level)
+      }
+    }
     return Boolean(m.loaded && hasLevelNo(m.loaded.levels, level))
   }
   /** The best level on the GPU at or below (coarser than) the one asked for; -1 while none is. */
@@ -1267,12 +1291,17 @@ export function createHuskStreet(
     hizActiveNow = false
     // Upload at most one slice per frame across all models (before early return so loads with no cars in view finish).
     sweepExpiredOcc()
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : (frameNo + 1) * (1000 / 60)
+    const frameDtSec =
+      typeof input.frameDtSec === 'number' && Number.isFinite(input.frameDtSec) && input.frameDtSec >= 0
+        ? Math.min(0.1, input.frameDtSec)
+        : (lastLampMs > 0 ? Math.max(1 / 240, Math.min(0.1, (nowMs - lastLampMs) / 1000)) : 1 / 60)
+    lastLampMs = nowMs
+    // Still advance two-file VLOD1 far-hold eviction timers when zero sculpted cars are visible.
+    if (!totalVisible) sculpted?.tickStreams(frameDtSec, priorityModels)
     stepUploads()
     if (!totalVisible) return false
     frameNo++
-    const nowMs = typeof performance !== 'undefined' ? performance.now() : frameNo * (1000 / 60)
-    const frameDtSec = lastLampMs > 0 ? Math.max(1 / 240, Math.min(0.1, (nowMs - lastLampMs) / 1000)) : 1 / 60
-    lastLampMs = nowMs
     lampClockSec += frameDtSec
     const v = input.view
     // The march's anchor (march.ts): the world hooks (husk-view.ts) read `in.world` as the sun maps and lights do, from it.
@@ -1582,6 +1611,7 @@ export function createHuskStreet(
           input.driver,
           undefined,
           extractCarDeformState,
+          m.planned,
           paintForSculpted,
         )
         m.drawsNow = st.draws
@@ -1593,6 +1623,7 @@ export function createHuskStreet(
         trianglesNow += st.triangles
         if (st.draws > st.solid) hasGlassNow = true
       }
+      sculpted.tickStreams(frameDtSec, priorityModels)
     }
     drawInput = input
     return true
@@ -2389,8 +2420,10 @@ export function createHuskStreet(
       let uploadError: string | null = null
       let totalGpuBytes = fleetSharedTextures.reduce((a, t) => a + t.width * t.height * 4, 0)
       for (const m of models) {
-        totalGpuBytes += m.gpuBytes
-        const err = m.slice?.failed() ?? null
+        const ss = sculpted?.handles(m.name) ? sculpted.streamStatsFor(m.name) : null
+        const liveGpuBytes = ss?.vlodMode ? (ss.baseGpuBytes + ss.hiGpuBytes) : m.gpuBytes
+        totalGpuBytes += liveGpuBytes
+        const err = m.slice?.failed() ?? ss?.hiError ?? null
         if (err && !uploadError) uploadError = `${m.name}: ${err}`
         for (const p of m.shown) levels.push([p.car.key, p.level, Math.round(p.px), ...p.car.pos, ...p.car.rot])
         modelStats[m.name] = {
@@ -2399,7 +2432,7 @@ export function createHuskStreet(
           damaged: m.carsDamaged,
           visible: m.shown.length,
           culled: m.carsMeshed - m.shown.length,
-          byLevel: [...m.byLevel],
+          byLevel: ss?.vlodMode ? ss.byTier.slice(0, HUSK_LEVEL_COUNT) : [...m.byLevel],
           draws: m.drawsNow,
           solidDraws: m.solidDrawsNow,
           carvedDraws: m.carvedDrawsNow,
@@ -2407,7 +2440,7 @@ export function createHuskStreet(
           uploadQueueBytes: m.queueBytes,
           levelsReady: Array.from({ length: HUSK_LEVEL_COUNT }, (_, l) => isLevelReady(m, l)),
           uploadError: err,
-          gpuBytes: m.gpuBytes,
+          gpuBytes: liveGpuBytes,
           variant: m.packVariant,
           url: m.url,
         }
@@ -2477,6 +2510,9 @@ export function createHuskStreet(
     understructureAnchorsFor: (modelName) => sculpted?.understructureAnchorsFor(modelName) ?? null,
     wheelSparks: () => sculpted?.wheelSparks() ?? [],
     repairSculptedVehicle: (carKey) => sculpted?.repairVehicle(carKey),
+    sculptedStreamStats: (modelName) => sculpted?.streamStatsFor(modelName) ?? null,
+    setSculptedLodControls: (modelName, controls) => sculpted?.setLodControlsFor(modelName, controls) ?? false,
+    ensureSculptedHiLoaded: (modelName) => sculpted?.ensureHiLoaded(modelName) ?? Promise.resolve(false),
     warmDraw(encoder, ctx, world, format, tubeLights, knobs) {
       if (unloaded) return false
       return gpu.warmDrawPipelines(encoder, ctx, world, format, tubeLights, knobs)

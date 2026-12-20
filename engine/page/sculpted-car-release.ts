@@ -1,7 +1,8 @@
-// The current street decoder reads individual GLBs. Keep the existing phone and
-// base-only fallback until those builds have a compatible renderer.
+// Resolves which shipped sculpted vehicles activate in the street runtime (#2161, #2208).
+// Supports both 5-GLB release sets (`hi` + `lods[0..3]` on desktop) and two-file VLOD1 packages
+// (`_base.vlod` L1..L4 at boot + on-demand `_hi.glb` L0 on desktop, L1..L4 only on phone).
 import type { Local } from './local.ts'
-import { hasSculptedCarManifest, sculptedCarsParam, type SculptedCarManifest } from './sculpted-car-manifest.ts'
+import { getSculptedCarManifest, hasSculptedCarManifest, sculptedCarsParam, type SculptedCarManifest } from './sculpted-car-manifest.ts'
 
 export type ShippedSculpts = Local['sculpted']
 
@@ -11,9 +12,29 @@ export function streetSculptIds(
   names: readonly string[],
   shipped: ShippedSculpts,
 ): string[] {
-  if (query?.has('sculptedCar')) return sculptedCarsParam(query)
-  if (variant === 'phone') return []
-  return (shipped ?? []).filter(s => s.lods?.length === 4 && names.includes(s.id) && hasSculptedCarManifest(s.id)).map(s => s.id)
+  const raw = query?.get('sculptedCar')?.trim() ?? ''
+  if (raw === '0' || raw === 'false') return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (id: string) => {
+    if (!id || seen.has(id)) return
+    seen.add(id)
+    out.push(id)
+  }
+  for (const s of shipped ?? []) {
+    if (!s || !names.includes(s.id)) continue
+    const hasVlod = s.format === 'vlod1' && Boolean(s.base?.url)
+    const hasFullLods = s.lods?.length === 4
+    if (hasFullLods && variant !== 'phone' && hasSculptedCarManifest(s.id)) {
+      add(s.id)
+    } else if (hasVlod && !s.lods && getSculptedCarManifest(s.id)?.vlodStreetReady) {
+      add(s.id)
+    }
+  }
+  if (query?.has('sculptedCar')) {
+    for (const id of sculptedCarsParam(query)) add(id)
+  }
+  return out
 }
 
 export function withReleaseAssets(manifest: SculptedCarManifest, shipped: ShippedSculpts): SculptedCarManifest {

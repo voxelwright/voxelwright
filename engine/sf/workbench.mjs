@@ -1333,8 +1333,12 @@ async function cmdLoad(opts = {}) {
       ? resolve(explicitCore)
       : [join(dirname(absVlod), `${sculptedName}.json`), join(dirname(absVlod), 'car-core.json')].find((p) => existsSync(p))
     const coreDest = join(wbDir, `${sculptedName}.json`)
+    let coreFit
     if (sideCore) {
       const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))
+      if (typeof core?.sculpted?.fit === 'number' && Number.isFinite(core.sculpted.fit) && core.sculpted.fit > 0) {
+        coreFit = core.sculpted.fit
+      }
       if (core.drive) writeFileSync(coreDest, JSON.stringify({ ...core, ...core.drive }))
       else copyFileSync(resolve(sideCore), coreDest)
     } else {
@@ -1346,6 +1350,14 @@ async function cmdLoad(opts = {}) {
       id: sculptedName,
       hotSwap: false,
     })
+    let manifestFit = coreFit
+    const sideManifest = join(dirname(absVlod), 'vlod-manifest.json')
+    if (existsSync(sideManifest)) {
+      try {
+        const mf = JSON.parse(readFileSync(sideManifest, 'utf8'))
+        if (typeof mf?.fit === 'number' && Number.isFinite(mf.fit) && mf.fit > 0) manifestFit = mf.fit
+      } catch { /* ignore malformed side manifest */ }
+    }
     const sculptedParams = {
       on: true,
       name: sculptedName,
@@ -1354,6 +1366,7 @@ async function cmdLoad(opts = {}) {
       hi: `/workbench/asset/sculpted/${sculptedName}_hi.glb`,
       hiSha256: hiInfo.sha256,
       ...(underInfo ? { understructure: `/workbench/asset/sculpted/${sculptedName}_understructure.glb`, understructureSha256: underInfo.sha256 } : {}),
+      ...(manifestFit !== undefined ? { fit: manifestFit } : {}),
       reload: true,
     }
     await invokeTool(st, 'game_ext_workbench_action', { action: 'setSculptedDisplay', params: sculptedParams })
@@ -1424,6 +1437,8 @@ async function cmdLoad(opts = {}) {
   const curStatus = await invokeTool(st, 'game_ext_workbench_status', {}).catch(() => null)
   if (curStatus?.asset?.renderer === 'husk') {
     await invokeTool(st, 'game_ext_workbench_action', { action: 'setHuskDisplay', params: { on: false } }).catch(() => null)
+  } else if (curStatus?.asset?.renderer === 'sculpted') {
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setSculptedDisplay', params: { on: false } }).catch(() => null)
   }
   const staged = stageLocalAsset(st, target)
   const type = opts.type ?? flag('type')
@@ -1723,14 +1738,15 @@ async function cmdShot(opts = {}) {
   const lamps = parseLamps(opts.lamps ?? flag('lamps'))
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
-  if (paint || renderer === 'hero-mesh' || renderer === 'husk') {
+  const isMeshRenderer = renderer === 'husk' || renderer === 'sculpted'
+  if (paint || renderer === 'hero-mesh' || isMeshRenderer) {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
-  if (lamps || renderer === 'husk') {
+  if (lamps || isMeshRenderer) {
     await invokeTool(st, 'game_ext_workbench_action', { action: 'setLamps', params: lamps ?? { head: 0, brake: 0 } })
   }
-  if (renderer === 'husk' || hasFlag('doors') || opts.doors !== undefined) {
+  if (isMeshRenderer || hasFlag('doors') || opts.doors !== undefined) {
     const angles = opts.doors ?? flag('doors', hasFlag('doors') ? '' : '0,0')
     const pair = String(angles).split(',')
     if (pair.length !== 2 || pair.some(v => !v.trim() || !Number.isFinite(Number(v)))) throw new Error('--doors needs leftRad,rightRad')
@@ -2002,7 +2018,7 @@ async function cmdCheck() {
     })
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
-  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'husk') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
+  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'husk' && asset.renderer !== 'sculpted') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
 
   let staticChecks = null
   if (hasFlag('static')) {

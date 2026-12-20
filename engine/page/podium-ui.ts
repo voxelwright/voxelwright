@@ -1810,8 +1810,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const variants = $<HTMLDivElement>('.variants')
   const renderVariants = () => {
     const asset = wb.status().asset as { variant?: number; variants?: string[] } | null
-    // A full mesh car has one set of textures; Paint & Finish colours it.
-    const names = wb.getHuskDisplay?.() ? [] : asset?.variants ?? []
+    // A full mesh or sculpted car has one set of textures; Paint & Finish colours it.
+    const names = (wb.getHuskDisplay?.() || wb.getSculptedDisplay?.()) ? [] : asset?.variants ?? []
     variantsSec.hidden = names.length === 0
     // Its lamps are the head and brake ones: it has no reverse lamp to switch.
     $<HTMLButtonElement>('.reverse').hidden = !!wb.getHuskDisplay?.()

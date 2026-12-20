@@ -23,7 +23,7 @@ import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './husk-candidate.ts'
 export { huskCandidate } from './husk-candidate.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
-import { hasSculptedCarManifest, sculptedCarsParam } from './sculpted-car-manifest.ts'
+import { activeSculptedCarIds, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
 export type { FleetArchetypeId, FleetLod2ReadyInfo }
 
@@ -681,19 +681,20 @@ export function huskStreetModels(
   defaults: readonly HuskStreetModelConfig[] = HUSK_STREET_MODELS,
   shipped?: readonly HuskShippedPack[],
   variant: HuskVariant = 'desktop',
+  shippedSculpted?: readonly ShippedSculptedPackage[],
 ): HuskStreetModelConfig[] {
   const rawList = query.get('huskCars')?.trim() ?? ''
   const rawSingle = query.get('huskCar')?.trim() ?? ''
   if (rawList === '0' || rawList === 'false') return []
   if (!rawList && (rawSingle === '0' || rawSingle === 'false')) return []
   const fromQuery = huskCarsParam(query)
-  const sculptedFromQuery = sculptedCarsParam(query).filter((id) => hasSculptedCarManifest(id))
+  const sculptedActive = activeSculptedCarIds(query, shippedSculpted)
   if (fromQuery.length) {
     const out = fromQuery.map((id) => {
       const def = defaults.find((d) => d.id === id)
       return { id, pack: def?.pack ?? id, enabled: true }
     })
-    for (const sid of sculptedFromQuery) {
+    for (const sid of sculptedActive) {
       if (!out.some((entry) => entry.id === sid)) out.push({ id: sid, pack: sid, enabled: true })
     }
     return out
@@ -714,7 +715,7 @@ export function huskStreetModels(
     seen.add(s.id)
     out.push({ id: s.id, pack: s.id, enabled: true })
   }
-  for (const sid of sculptedFromQuery) {
+  for (const sid of sculptedActive) {
     if (seen.has(sid)) continue
     seen.add(sid)
     out.push({ id: sid, pack: sid, enabled: true })

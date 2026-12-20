@@ -154,6 +154,9 @@ export type SculptedTierKind = 'hero' | 'traffic' | 'coarse'
 const GLB_MAGIC = 0x46546c67 // 'glTF'
 const GLB_CHUNK_JSON = 0x4e4f534a // 'JSON'
 const GLB_CHUNK_BIN = 0x004e4942 // 'BIN\0'
+const VLOD_MAGIC = 0x444f4c56 // 'VLOD'
+const VLOD_VERSION = 1
+const VLOD_LEGACY_MATERIAL_FLOATS = 24
 const PNG_MAGIC = 0x89504e47
 const PNG_IDAT = 0x49444154
 const CORNERS = ['FL', 'FR', 'RL', 'RR'] as const
@@ -427,6 +430,54 @@ export interface SculptedCarDecoded {
   readonly shadowCount: number
   /** Extracted radiator & engine-bay anchors when decoded with `understructure: true`. */
   readonly understructureAnchors?: SculptedUnderstructureAnchors
+}
+
+export interface SculptedVlodDecodeOptions {
+  /** Optional expected lowercase 64-hex SHA-256 digest. Verified when non-null. */
+  readonly expectedSha256?: string | null
+  /** Default door swing angle in degrees when a rig bone omits `openRadians`. */
+  readonly defaultDoorOpenDegrees?: number
+}
+
+export interface SculptedVlodTierDecoded {
+  readonly level: number
+  readonly tierKind: SculptedTierKind
+  readonly vertices: number
+  readonly triangles: number
+  readonly shadowCount: number
+  readonly counts: Readonly<{ exterior: number; interior: number; wheels: number; glass: number }>
+  readonly batches: readonly SculptedDecodedBatch[]
+  readonly geo: ArrayBuffer
+  readonly indices: Uint32Array
+}
+
+export interface SculptedVlodInfo {
+  readonly sha256: string
+  readonly name: string
+  readonly bytes: number
+  readonly materials: number
+  readonly textures: number
+  readonly rigBones: number
+  readonly geometryMs: number
+  readonly decodeMs: number
+  readonly tiers: readonly {
+    readonly level: number
+    readonly vertices: number
+    readonly triangles: number
+    readonly shadowTriangles: number
+    readonly batches: number
+    readonly counts: Readonly<{ exterior: number; interior: number; wheels: number; glass: number }>
+  }[]
+}
+
+export interface SculptedVlodDecoded {
+  readonly kind: 'vlod'
+  readonly info: SculptedVlodInfo
+  readonly rig: readonly SculptedRigBone[]
+  readonly mats: Float32Array
+  readonly materials: readonly SculptedDecodedMaterial[]
+  readonly images: readonly SculptedDecodedImage[]
+  readonly tiers: readonly SculptedVlodTierDecoded[]
 }
 
 function need(condition: unknown, reason: string): asserts condition {
@@ -1698,9 +1749,331 @@ export async function decodeSculptedGlb(
   }
 }
 
+interface VlodHeaderJson {
+  readonly format?: string
+  readonly name?: string
+  readonly materialCount?: number
+  readonly materialBytes?: number
+  readonly materialFloats?: number
+  readonly pngBytes?: number
+  readonly geoDeflateOffset?: number
+  readonly geoDeflateBytes?: number
+  readonly geoRawBytes?: number
+  readonly rig?: readonly {
+    readonly index?: number
+    readonly name?: string
+    readonly pivot?: readonly number[]
+    readonly axis?: readonly number[]
+    readonly openRadians?: number
+    readonly present?: boolean
+  }[]
+  readonly materials?: readonly {
+    readonly name?: string
+    readonly tex?: readonly number[]
+    readonly glass?: boolean
+    readonly nearestMeta?: boolean
+    readonly paint?: boolean
+    readonly cabin?: boolean
+    readonly opticalRole?: number
+  }[]
+  readonly images?: readonly {
+    readonly name?: string
+    readonly kind?: string
+    readonly nearest?: boolean
+    readonly clamp?: boolean
+    readonly byteOffset: number
+    readonly byteLength: number
+  }[]
+  readonly tiers?: readonly {
+    readonly level: number
+    readonly vertices: number
+    readonly triangles: number
+    readonly shadowCount?: number
+    readonly counts?: { readonly exterior?: number; readonly interior?: number; readonly wheels?: number; readonly glass?: number }
+    readonly geoOffset: number
+    readonly geoBytes: number
+    readonly idxOffset: number
+    readonly idxBytes: number
+    readonly batches: readonly {
+      readonly glass?: boolean
+      readonly cabin?: boolean
+      readonly tex?: readonly number[]
+      readonly first: number
+      readonly count: number
+      readonly partRanges?: readonly SculptedPartRange[]
+    }[]
+  }[]
+}
+
+function needVlod(condition: unknown, reason: string): asserts condition {
+  if (!condition) throw new Error(`SculptedCar VLOD1: ${reason}`)
+}
+
+/**
+ * Decodes a `VLOD1` base container (`<id>_base.vlod`) holding tiers `L1..L4`, shared rig bones,
+ * deduplicated PBR materials (upgraded seamlessly from 24-float v1 or 32-float extended records
+ * into the frozen 32-float `SculptedMaterial` GPU layout), and shared mipmapped RGBA8 PNG textures.
+ */
+export async function decodeSculptedVlod(
+  buffer: ArrayBuffer,
+  options: SculptedVlodDecodeOptions = {},
+): Promise<SculptedVlodDecoded> {
+  const start = performance.now()
+  needVlod(buffer.byteLength >= 20, 'truncated VLOD1 header')
+  const view = new DataView(buffer)
+  const magic = view.getUint32(0, true)
+  const version = view.getUint32(4, true)
+  const totalBytes = view.getUint32(8, true)
+  const jsonLen = view.getUint32(12, true)
+  const payloadLen = view.getUint32(16, true)
+  needVlod(
+    magic === VLOD_MAGIC && version === VLOD_VERSION && totalBytes === buffer.byteLength,
+    'invalid VLOD1 header',
+  )
+  const payloadStart = 20 + jsonLen
+  needVlod(jsonLen > 0 && payloadStart + payloadLen === buffer.byteLength, 'inconsistent VLOD1 payload bounds')
+
+  const sha256 = Array.from(
+    new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
+    (n) => n.toString(16).padStart(2, '0'),
+  ).join('')
+  if (options.expectedSha256) {
+    needVlod(sha256 === options.expectedSha256, `checksum mismatch: got ${sha256}, expected ${options.expectedSha256}`)
+  }
+
+  let header: VlodHeaderJson
+  try {
+    header = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 20, jsonLen))) as VlodHeaderJson
+  } catch (err) {
+    throw new Error(`SculptedCar VLOD1: invalid JSON header: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  needVlod(header && header.format === 'VLOD1', 'header.format must be "VLOD1"')
+  needVlod(Array.isArray(header.tiers) && header.tiers.length >= 4, 'VLOD1 must contain tiers L1..L4')
+  needVlod(Array.isArray(header.rig) && header.rig.length >= SCULPTED_CORE_BONE_COUNT, 'VLOD1 missing core 16-bone rig')
+
+  const geoDeflateOffset = Number(header.geoDeflateOffset ?? -1)
+  const geoDeflateBytes = Number(header.geoDeflateBytes ?? 0)
+  const geoRawBytes = Number(header.geoRawBytes ?? 0)
+  const pngBytes = Number(header.pngBytes ?? 0)
+  needVlod(
+    Number.isInteger(pngBytes) && pngBytes >= 0 &&
+    Number.isInteger(geoDeflateOffset) && geoDeflateOffset >= pngBytes &&
+    Number.isInteger(geoDeflateBytes) && geoDeflateBytes > 0 &&
+    geoDeflateOffset + geoDeflateBytes <= payloadLen &&
+    Number.isInteger(geoRawBytes) && geoRawBytes > 0,
+    'VLOD1 payload offsets exceed container bounds',
+  )
+
+  const headerImages = Array.isArray(header.images) ? header.images : []
+  const pngJobs: Promise<SculptedDecodedImage[]> = Promise.all(
+    headerImages.map(async (im, idx) => {
+      needVlod(
+        Number.isInteger(im.byteOffset) && im.byteOffset >= 0 &&
+        Number.isInteger(im.byteLength) && im.byteLength > 0 &&
+        im.byteOffset + im.byteLength <= payloadLen,
+        `image[${idx}] out of VLOD1 payload bounds`,
+      )
+      const kind: TextureKind = im.kind === 'srgb' ? 'srgb' : im.kind === 'normal' ? 'normal' : 'linear'
+      const src = new Uint8Array(buffer, payloadStart + im.byteOffset, im.byteLength)
+      const dec = await decodePngRgba(src, kind === 'srgb', kind === 'normal', Boolean(im.nearest))
+      return {
+        ...dec,
+        name: im.name ?? `vlod_image_${idx}`,
+        kind,
+        clamp: Boolean(im.clamp),
+      }
+    }),
+  )
+
+  const deflated = new Uint8Array(buffer, payloadStart + geoDeflateOffset, geoDeflateBytes)
+  const inflatedStream = new Blob([deflated as BlobPart]).stream().pipeThrough(new DecompressionStream('deflate'))
+  const raw = new Uint8Array(await new Response(inflatedStream).arrayBuffer())
+  needVlod(raw.byteLength === geoRawBytes, `decompressed VLOD1 size mismatch (${raw.byteLength} vs ${geoRawBytes})`)
+
+  const materialCount = Number(header.materialCount ?? 0)
+  const materialBytes = Number(header.materialBytes ?? 0)
+  needVlod(
+    Number.isInteger(materialCount) && materialCount > 0 &&
+    Number.isInteger(materialBytes) && materialBytes > 0 &&
+    materialBytes <= geoRawBytes && (materialBytes & 3) === 0,
+    'invalid VLOD1 material table bounds',
+  )
+  const floatsPerMat = materialBytes / (materialCount * 4)
+  needVlod(
+    floatsPerMat === VLOD_LEGACY_MATERIAL_FLOATS || floatsPerMat === SCULPTED_MATERIAL_FLOATS,
+    `unsupported VLOD1 material float width ${floatsPerMat} (expected 24 or 32)`,
+  )
+  const rawMats = new Float32Array(raw.buffer, raw.byteOffset, materialCount * floatsPerMat)
+  const mats = new Float32Array(materialCount * SCULPTED_MATERIAL_FLOATS)
+  if (floatsPerMat === SCULPTED_MATERIAL_FLOATS) {
+    mats.set(rawMats)
+  } else {
+    for (let mi = 0; mi < materialCount; mi++) {
+      const srcOff = mi * VLOD_LEGACY_MATERIAL_FLOATS
+      const dstOff = mi * SCULPTED_MATERIAL_FLOATS
+      for (let k = 0; k < VLOD_LEGACY_MATERIAL_FLOATS; k++) {
+        mats[dstOff + k] = rawMats[srcOff + k]
+      }
+    }
+  }
+
+  const headerMaterials = Array.isArray(header.materials) ? header.materials : null
+  const materials: SculptedDecodedMaterial[] = Array.from({ length: materialCount }, (_, mi) => {
+    const hm = headerMaterials?.[mi]
+    const dstOff = mi * SCULPTED_MATERIAL_FLOATS
+    const glass = hm?.glass !== undefined ? Boolean(hm.glass) : mats[dstOff + 13] > 0
+    const paint = hm?.paint !== undefined ? Boolean(hm.paint) : mats[dstOff + 20] > 0.5
+    const cabin = hm?.cabin !== undefined ? Boolean(hm.cabin) : mats[dstOff + 21] > 0.5
+    const nearestMeta = hm?.nearestMeta !== undefined ? Boolean(hm.nearestMeta) : mats[dstOff + 22] > 0.5
+    const opticalRole = hm?.opticalRole !== undefined ? hm.opticalRole : Math.round(mats[dstOff + 23])
+    return {
+      name: hm?.name ?? `vlod_mat_${mi}`,
+      tex: Array.isArray(hm?.tex) ? hm.tex : [-1, -1, -1, -1, -1, -1],
+      glass,
+      nearestMeta,
+      paint,
+      cabin,
+      opticalRole,
+    }
+  })
+
+  const defaultDoorRad = Math.abs(options.defaultDoorOpenDegrees ?? 62) * Math.PI / 180
+  const rig: SculptedRigBone[] = Array.from({ length: SCULPTED_BONE_COUNT }, (_, bi) => {
+    const rb = header.rig?.[bi]
+    const pivot: Vec3 = Array.isArray(rb?.pivot) && rb.pivot.length === 3
+      ? [Number(rb.pivot[0]) || 0, Number(rb.pivot[1]) || 0, Number(rb.pivot[2]) || 0]
+      : [0, 0, 0]
+    const axis: Vec3 = Array.isArray(rb?.axis) && rb.axis.length === 3
+      ? [Number(rb.axis[0]) || 0, Number(rb.axis[1]) || 0, Number(rb.axis[2]) || 0]
+      : (bi === 4 || bi === 6 || bi === 8 || bi === 10 || (bi >= 16 && bi <= 19) ? [0, 0, -1] : [0, 1, 0])
+    const isDoor = bi === SCULPTED_BONE.DOOR_FL || bi === SCULPTED_BONE.DOOR_FR
+    const openRadians = typeof rb?.openRadians === 'number' && Number.isFinite(rb.openRadians)
+      ? rb.openRadians
+      : (isDoor ? defaultDoorRad : 0)
+    const present = rb !== undefined && rb !== null
+      ? (typeof rb.present === 'boolean' ? rb.present : true)
+      : false
+    return {
+      index: bi,
+      name: rb?.name ?? `Bone_${bi}`,
+      pivot,
+      axis,
+      openRadians,
+      present,
+    }
+  })
+
+  const seenLevels = new Set<number>()
+  const tiers: SculptedVlodTierDecoded[] = []
+  for (const t of header.tiers) {
+    const level = Number(t.level)
+    needVlod(Number.isInteger(level) && level >= 1 && level <= 4 && !seenLevels.has(level), `invalid or duplicate tier L${t.level}`)
+    seenLevels.add(level)
+    const vertices = Number(t.vertices)
+    const triangles = Number(t.triangles)
+    const geoOffset = Number(t.geoOffset)
+    const geoBytes = Number(t.geoBytes)
+    const idxOffset = Number(t.idxOffset)
+    const idxBytes = Number(t.idxBytes)
+    needVlod(
+      Number.isInteger(vertices) && vertices > 0 &&
+      Number.isInteger(triangles) && triangles > 0 &&
+      Number.isInteger(geoOffset) && geoOffset >= 0 &&
+      geoBytes === vertices * SCULPTED_VERTEX_STRIDE &&
+      geoOffset + geoBytes <= geoRawBytes &&
+      Number.isInteger(idxOffset) && idxOffset >= 0 &&
+      idxBytes === triangles * 12 &&
+      idxOffset + idxBytes <= geoRawBytes &&
+      Array.isArray(t.batches) && t.batches.length > 0,
+      `malformed VLOD1 tier L${level}`,
+    )
+    const geo = raw.buffer.slice(raw.byteOffset + geoOffset, raw.byteOffset + geoOffset + geoBytes)
+    const idxBuf = raw.buffer.slice(raw.byteOffset + idxOffset, raw.byteOffset + idxOffset + idxBytes)
+    const indices = new Uint32Array(idxBuf)
+    const indexCount = triangles * 3
+    const batches: SculptedDecodedBatch[] = (t.batches as NonNullable<VlodHeaderJson['tiers']>[number]['batches']).map((b, bi: number) => {
+      needVlod(
+        Number.isInteger(b.first) && b.first >= 0 &&
+        Number.isInteger(b.count) && b.count > 0 &&
+        b.first + b.count <= indexCount,
+        `L${level} batch[${bi}] out of index bounds`,
+      )
+      const partRanges: SculptedPartRange[] = Array.isArray(b.partRanges) && b.partRanges.length > 0
+        ? b.partRanges.map((pr: SculptedPartRange) => ({
+            partId: Number(pr.partId) || 0,
+            paneId: Number(pr.paneId) || 0,
+            first: Number(pr.first) || 0,
+            count: Number(pr.count) || 0,
+          }))
+        : [{ partId: 0, paneId: 0, first: b.first, count: b.count }]
+      return {
+        glass: Boolean(b.glass),
+        cabin: Boolean(b.cabin),
+        tex: Array.isArray(b.tex) ? b.tex : [-1, -1, -1, -1, -1, -1],
+        first: b.first,
+        count: b.count,
+        partRanges,
+      }
+    })
+    const shadowCount = Number.isInteger(t.shadowCount) && t.shadowCount! >= 0 && t.shadowCount! <= indexCount
+      ? t.shadowCount!
+      : batches.reduce((acc, b) => (!b.glass && !b.cabin ? Math.max(acc, b.first + b.count) : acc), 0)
+    tiers.push({
+      level,
+      tierKind: level === 1 ? 'traffic' : 'coarse',
+      vertices,
+      triangles,
+      shadowCount,
+      counts: {
+        exterior: Number(t.counts?.exterior ?? 0),
+        interior: Number(t.counts?.interior ?? 0),
+        wheels: Number(t.counts?.wheels ?? 0),
+        glass: Number(t.counts?.glass ?? 0),
+      },
+      batches,
+      geo,
+      indices,
+    })
+  }
+  for (let req = 1; req <= 4; req++) {
+    needVlod(seenLevels.has(req), `missing required tier L${req}`)
+  }
+  tiers.sort((a, b) => a.level - b.level)
+
+  const geometryMs = performance.now() - start
+  const images = await pngJobs
+  return {
+    kind: 'vlod',
+    info: {
+      sha256,
+      name: typeof header.name === 'string' ? header.name : '',
+      bytes: buffer.byteLength,
+      materials: materialCount,
+      textures: images.length,
+      rigBones: header.rig.length,
+      geometryMs,
+      decodeMs: performance.now() - start,
+      tiers: tiers.map((t) => ({
+        level: t.level,
+        vertices: t.vertices,
+        triangles: t.triangles,
+        shadowTriangles: Math.round(t.shadowCount / 3),
+        batches: t.batches.length,
+        counts: t.counts,
+      })),
+    },
+    rig,
+    mats,
+    materials,
+    images,
+    tiers,
+  }
+}
+
 export interface SculptedDecodeWorkerAsk {
+  readonly kind?: 'glb' | 'vlod'
   readonly bytes: ArrayBuffer
-  readonly options?: SculptedCarDecodeOptions
+  readonly options?: SculptedCarDecodeOptions & SculptedVlodDecodeOptions
 }
 
 // Dedicated browser worker entrypoint (never executes in Node or on the page's main thread).
@@ -1711,14 +2084,24 @@ if (typeof self !== 'undefined' && typeof document === 'undefined' && typeof (gl
   }
   workerSelf.onmessage = async ({ data }) => {
     try {
-      const decoded = await decodeSculptedGlb(data.bytes, data.options)
-      const transfers: Transferable[] = [
-        decoded.geo,
-        decoded.indices.buffer,
-        decoded.mats.buffer,
-        ...decoded.images.flatMap((im) => im.levels.map((lv) => lv.buffer)),
-      ]
-      workerSelf.postMessage(decoded, transfers)
+      if (data.kind === 'vlod') {
+        const decoded = await decodeSculptedVlod(data.bytes, data.options)
+        const transfers: Transferable[] = [
+          decoded.mats.buffer,
+          ...decoded.tiers.flatMap((t) => [t.geo, t.indices.buffer]),
+          ...decoded.images.flatMap((im) => im.levels.map((lv) => lv.buffer)),
+        ]
+        workerSelf.postMessage(decoded, transfers)
+      } else {
+        const decoded = await decodeSculptedGlb(data.bytes, data.options)
+        const transfers: Transferable[] = [
+          decoded.geo,
+          decoded.indices.buffer,
+          decoded.mats.buffer,
+          ...decoded.images.flatMap((im) => im.levels.map((lv) => lv.buffer)),
+        ]
+        workerSelf.postMessage(decoded, transfers)
+      }
     } catch (err) {
       const msg = err instanceof Error ? `${err.message} ${err.stack ?? ''}` : String(err)
       workerSelf.postMessage({ error: msg })
