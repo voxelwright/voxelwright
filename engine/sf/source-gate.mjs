@@ -46,7 +46,7 @@ export const GATE = Object.freeze({
 /**
  * Pass limits, set 2026-12-05 from the eight sources in ~/.village/engine/asset-bench (patrol, steiner and its old
  * split, pious, rove, polygon, furia, adler and its old split, the Richter K3's Tripo 3.0 source) and their faired
- * copies; the scorecards are in the vehicle-pipeline skill. `null` means reported, not gated.
+ * copies. `null` means reported, not gated.
  */
 export const GATE_LIMITS = Object.freeze({
   smoothness: Object.freeze({

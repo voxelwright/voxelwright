@@ -16,8 +16,7 @@
 //       the renders' top model fails, and the car fails when a third of its photos do. The scorer is
 //       `ref_identity.py`, so this is a refs-stage check, run when a car's refs change, not part of `check`.
 //
-// Only credited photos and generated images are read, never a car's uploaded media (the privacy invariant of the
-// vehicle-pipeline skill).
+// Only credited photos and generated images are read, never a car's uploaded media.
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'

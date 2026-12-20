@@ -360,7 +360,7 @@ if (noPython) {
     console.error(
       `car-assembler: missing assembler Python at ${python}` +
       `${envPython ? ' (from VW_ASSEMBLE_PYTHON)' : ''}; cannot run selftest.py.\n` +
-      '  Create the venv (see .agents/skills/car-assembler/SKILL.md):\n' +
+      '  Create the venv (see engine/sf/assemble/README.md):\n' +
       '    uv venv --python 3.13 ~/.village/engine/assemble/venv\n' +
       '    uv pip install --python ~/.village/engine/assemble/venv/bin/python -r engine/sf/assemble/requirements.txt\n' +
       '  Or set VW_ASSEMBLE_PYTHON=<path>, or pass --no-python to check nodes.json only.',

@@ -1,7 +1,6 @@
 // The lamp output gates (#584): sf/gates/night-lamps.mjs (m21), night-spill.mjs (M9), trim-specks.mjs (m2) and their shared reader
 // sf/gates/lamp-frames.mjs, on small synthetic frames. No GPU. The fixtures are 1280 x 720 night frames with the lamps
-// where the gates look (the on-axis views' lamp rows), built by `frame`; what a real capture of each current car reads
-// is in the vehicle-pipeline skill's gate list.
+// where the gates look (the on-axis views' lamp rows), built by `frame`.
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

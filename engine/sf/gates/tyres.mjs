@@ -26,7 +26,7 @@ const luma = (r, g, b) => 0.2126 * r + 0.7152 * g + 0.0722 * b
  *             .72 of the wheel), so the patrol's is 41% taller than its reference (the reviewers' m13); the page's old
  *             default .64 draws .50.
  *   albedo    at most .02 linear: the retired .030 drew sRGB 47-51 (mid-grey) in the podium's light and .024 still 44;
- *             .013 draws about 33 (vehicle-pipeline skill, drawn tyres).
+ *             .013 draws about 33.
  *   rough     at least .85: hero-modules' test of the same name (the retired .62 drew grey).
  *   rimOver   at least 1.2: hero-modules' test (the rim must give back 1.2x the tyre's diffuse colour).
  * The rubber's albedo and roughness are constants of wheels.ts, not of the record, so the cars cannot differ on them: a

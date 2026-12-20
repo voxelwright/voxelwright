@@ -7,7 +7,7 @@
 // way. Unmeasured and n/a never fail a run (the counts line says how many were not measured), and a report-only gate
 // never does either, so the scorecard is safe to wire into every capture. A gate says which it is with `blocking`
 // (default false): true only when it fails on real old output AND every fail it gives on the current cars was looked
-// at and is a real fault (see the vehicle-pipeline skill's gate list); otherwise report-only, with the reason beside
+// at and is a real fault; otherwise report-only, with the reason beside
 // the field in its module. A gate returns `{ status, measure, limit, where, note }`:
 //   - `pass` / `fail`: it read the output and compared `measure` with `limit`; `where` is a crop or overlay on a fail.
 //   - `unmeasured`: it could not read what it needs (no directory, no file, an error). Never a pass.

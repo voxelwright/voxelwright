@@ -14,7 +14,7 @@
 //        [--route uncut|twomesh] [--reduce fast|xatlas|blender] [--python <path>] [--blender <path>] [--badge <brand id | picture>] [--badge-place <json>]
 //
 // Python: --python, else VW_ASSEMBLE_PYTHON, else ~/.village/engine/assemble/venv/bin/python (open3d, scipy, numpy, Pillow;
-// see .agents/skills/car-assembler). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH (the `reduce` node needs
+// see requirements.txt). Blender 4.2 LTS: --blender, else VW_BLENDER, else `blender` on PATH (the `reduce` node needs
 // it only with --reduce blender; the rest of Blender's nodes are pack and render). The fast reduce route calls this Node
 // for meshoptimizer and MikkTSpace (npm packages of engine/, installed by `npm --prefix engine ci`).
 // Times: {out}/times.json keeps each node's last milliseconds across runs, so a run split into groups still sums.

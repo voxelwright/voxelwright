@@ -3,7 +3,7 @@
 // In tiles mode the inputs are unwelded. reduce_tiles.mjs welds them first.
 // reads  <dir>/<part>_w_pos.f32 (xyz), <part>_w_idx.u32 (triangles), <part>_w_nrm.f32 (smooth normals per welded vertex)
 // writes <dir>/<part>_dec_pos.f32 (all vertices, moved to the quadric optimum) and <part>_dec_idx.u32 (the kept triangles)
-// Settings measured in the spike (.agents/skills/mesh-reduction): simplifyWithUpdate (vertices placed at the
+// Settings measured in the spike: simplifyWithUpdate (vertices placed at the
 // optimum, not left on source positions), a 0.01 normal weight, target error 1.0 (no cap: the triangle target decides).
 import { MeshoptSimplifier as S } from 'meshoptimizer'
 import fs from 'node:fs'
