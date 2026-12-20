@@ -12,14 +12,14 @@ For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/
 
 ## Lead gates
 
-The lead runs `contract`, `fairness` and the SF check on the saved files. They are mandatory before the cabin or any level of detail starts, and an artist's report does not stand in for them. A tool that is not in your checkout has not run. #2214 adds `contract` and `fairness` as checks in an `inspect.mjs` plan, run as below.
+The lead runs these on the saved files, and an artist's report does not stand in for them. Before the cabin starts, the exterior must pass `fairness` and the San Francisco Gate 1. Before any level of detail, the assembled car must pass `contract`, which needs the cabin, steering and pedals and so cannot run earlier.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `contract.py` | `contract.md` | Gate on part names, hinges, hubs, UVs, sheen, light leaks and door and tire sweeps. A selector that matches nothing fails (#2214). |
-| `fairness.py` | `fairness.md` | Gate on numeric reflection ripple across exterior body panels (#2214). |
-| `sf-verify.mjs` | `sf-verify.md` | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit (#2213). |
-| `wheel_lod.py` | `wheel_lod.md` | Makes the wheel levels of detail and a reusable library entry from the master wheel (#2214). |
+| `fairness.py` | [Panel ripple](fairness.md) | Gate on numeric reflection ripple across painted panels. Runs as a check in an `inspect.mjs` plan. |
+| `sf-verify.mjs` | [SF verification](sf-verify.md) | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit. |
+| `contract.py` | [Assembled car](contract.md) | Gate on part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps. Runs as a check in an `inspect.mjs` plan. |
+| `wheel_lod.py` | [Wheel levels of detail](wheel_lod.md) | Makes the wheel levels of detail and a reusable library entry from the master wheel. |
 
 ## Running inspections
 
@@ -51,6 +51,8 @@ A bare `.blend` or `.glb` checks visible mesh geometry. For GLB topology only, t
 | `alignment` | [Perspective match](alignment.md) from measured landmarks, saved camera, silhouette overlay and errors in pixels. Reserve separate profile points to test the fit. |
 | `geometry` | [Topology and bounds](geometry.md), with optional sections as SVG. Name deliberate open sheets in `allow_open`. |
 | `fit` | [Clearance and motion](fit.md) for installed pairs, including sampled rotations and translations. Review contacts in context. A badge touching its mount may be intentional. |
+| `fairness` | [Ripple in painted panels](fairness.md) by object name, with the worst locations. |
+| `contract` | [Installed-car checks](contract.md) with part selectors, hinges, hubs and seat points. |
 | `delivery` | [Export comparison](delivery.md) with `{"glb":"car.glb"}` and a saved `.blend` source. Checks freshness, names, transforms, geometry and paired renders after reimport. |
 
 Pack external data or list extra watched dependencies beside `checks` as `"inputs":["paint.png"]`. Watch waits for two stable samples, runs one inspection at a time and retries only on a new save. Each check reopens the saved file. Keep the plan, source and `.sculpt-checks/run-*` folders private. Scene files can contain packed photos.

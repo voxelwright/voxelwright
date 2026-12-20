@@ -22,19 +22,22 @@ Put this at the end of every brief, repairs included.
 > without a 3D generator.
 >
 > **Environment.** Blender `<version and path>`, rendering on `<GPU>`. Inspection
-> tools: `<absolute path to engine/factory/sculpt/README.md>`. Before handoff run
-> `<the checks and exact commands for this part>` and fix what they find. The lead
-> reruns them.
+> tools: `<repo>/engine/factory/sculpt/README.md`. Before handoff run the checks
+> your brief names, with plans and outputs inside your folder, and fix what they
+> find. The lead reruns them.
 >
 > **Four traps that fail handoff.**
-> 1. **Sheen.** Keep Principled `Sheen Weight` at 0. The GLB export can drop the
->    weight and bring cloth back much brighter. Use sheen only after you have
->    reimported the GLB and compared it under grazing light, and report it.
-> 2. **Names.** Use these exact part, hinge and hub names, and keep rolling parts
->    separate from fixed ones: `<names from the delivery contract>`. The lead's
->    `contract` check fails when a selector matches nothing.
-> 3. **Reflections.** Body panels must pass the numeric fairness check
->    (`<command from fairness.md>`). Clean Blender zebra stripes are not enough.
+> 1. **Sheen.** Keep Principled `Sheen Weight` at 0 and unlinked on every material.
+>    The lead's contract check fails anything else, and the GLB export can drop
+>    the weight and bring cloth back much brighter.
+> 2. **Names and UVs.** The game and the lead's checks find parts by name. Use the
+>    names in your brief exactly. A selector that matches nothing fails. Give every
+>    mesh a render UV map with no collapsed triangles.
+> 3. **Reflections.** Painted panels must pass the numeric fairness check. Clean
+>    Blender zebra stripes are not enough. Run
+>    `node <repo>/engine/factory/sculpt/inspect.mjs <run>/<part>/fairness.json` with
+>    `{"source": "<your .blend, relative to that file>", "checks": {"fairness":
+>    {"objects": [<your painted panel meshes>]}}}`.
 > 4. **Materials.** Author physically honest PBR values. Never change paint or
 >    leather roughness in Blender to make up for the game's lighting. The lead
 >    checks materials in the game, and lighting faults are fixed there.
@@ -57,6 +60,12 @@ Put this at the end of every brief, repairs included.
 > bulkheads, wheelhouses, underside, `<car-specific parts>` and the exterior branding.
 > Plain `<color>` paint with no livery.
 >
+> **Names:** body meshes `Body.<detail>`, glass `Glass.<detail>` and one wheelhouse
+> liner mesh for each corner, `Arch_FL`, `Arch_FR`, `Arch_RL` and `Arch_RR`.
+>
+> **Checks:** `geometry` on your meshes, `fairness` on the painted panels and a
+> `fit` sweep of each door.
+>
 > **Easy to underbuild:** give the mirrors and the rear as much care as the front. Match the
 > mirror's housing, stalk and foot, and how they join the door. At the rear, match the
 > surface changes below the lamps and how the lower trim and any exhausts fit the bumper.
@@ -67,8 +76,10 @@ Put this at the end of every brief, repairs included.
 > **Cameras:** fit cameras to the main reference views before detailing, and keep them for
 > your comparisons.
 >
-> **Doors:** make each opening door a separate assembly with its hinge at `<position, or
-> "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
+> **Doors:** make each opening door a separate assembly: an empty at its hinge named
+> exactly `Door_FL` or `Door_FR` (`Door_RL` and `Door_RR` for rear doors), with the
+> door's meshes as its children, named `Door_FL.<detail>` and so on. Put the hinge at
+> `<position, or "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
 > seals or adjacent doors. Test unequal opening angles, including one door barely open.
 >
 > **References:** `<sheet, views, close-ups>`. **Branding:** `<artwork files and placement>`.
@@ -91,6 +102,14 @@ Put this at the end of every brief, repairs included.
 > Bolt circle `<mm>`, offset `<mm>`. Keep brakes unbadged. Make center caps separate so
 > another make can replace them.
 >
+> **Names:** an empty at each hub named exactly `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and
+> `Wheel_RR`. Under `Wheel_FL`, put tire, rim, spokes and hub under a child empty
+> `Wheel_FL_Roll`, the rotor under a child empty `Wheel_FL_Rotor` and the caliper
+> directly under `Wheel_FL`. Do the same at the other corners. Name meshes
+> `Wheel_FL.<detail>` and give each a string custom property `wheel_role`: `tire`,
+> `rim`, `spoke`, `hub`, `rotor` or `caliper`. Use all six roles. Caps and lug
+> hardware take `hub` or `rim`. Export custom properties with the GLB.
+>
 > **Leave out:** the body and cabin.
 >
 > **Fit:** when `<run>/exterior/draft.blend` appears, test a copy of your wheels in its
@@ -100,10 +119,16 @@ Put this at the end of every brief, repairs included.
 > **References:** `<wheel face, wheel depth, brakes, side view>`.
 >
 > **Outputs:** `<run>/wheels.blend` and `<run>/wheels.glb` with collection `Wheels` and
-> roots `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`. Separate rolling parts from fixed
-> brakes. `<run>/wheel_unit.glb` with one wheel and tire centred at the origin, outer face
-> toward +Y. If front and rear sizes differ, save `wheel_unit_front.glb` and
-> `wheel_unit_rear.glb` instead.
+> roots `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`. `<run>/wheel_unit.glb` with one
+> wheel, tire, rotor and caliper, hub at the origin, outer face toward +Y and Z up, with
+> the `wheel_role` properties and solid base colors. The tire must reach its radius on
+> both X and Z to within 0.1 mm. If front and rear sizes differ, save
+> `wheel_unit_front.glb` and `wheel_unit_rear.glb` instead.
+>
+> **Checks:** `geometry` and `fit` on your parts. Each wheel unit must also build levels
+> of detail, into a new folder:
+> `blender -b -t 2 --factory-startup --disable-autoexec --python-exit-code 1
+> -P <repo>/engine/factory/sculpt/wheel_lod.py -- <run>/wheel_unit.glb <run>/wheels/lod-check`
 
 ## Cabin and merge
 
@@ -120,6 +145,17 @@ Launch after the exterior passes Gate 1. Give the hashes of the approved files.
 > front and rear seats, belts, door trim, pillars, headliner, floor, mirror, visors,
 > `<car-specific parts>` and the cabin branding from `<artwork files and placement>`.
 >
+> **Names:** an empty at each control's pivot named exactly `Cabin.Steering`,
+> `Cabin.Pedal.Accelerator` and `Cabin.Pedal.Brake` (`Cabin.Tach` and `Cabin.Speed`
+> if the car has dial needles), with its meshes as children named after it, such as
+> `Cabin.Steering.<detail>`. Front door trim goes under empties `Cabin.Door.L` and
+> `Cabin.Door.R`, with meshes named `Cabin.Door.L.<detail>` and so on. Fixed trim
+> meshes are `Trim.<detail>`, the headliner is `Interior.Headliner`, the steering rim
+> material `Interior.SteeringHide` and the pedal pad material `Interior.PedalPad`.
+>
+> **Checks:** the contract plan the lead supplies, on `<run>/car.blend` and on the
+> reimported `<run>/car.glb`, and `fit` for steering and pedal travel.
+>
 > **Fit:** nothing may pass through the body or glass. Attach door trim to the body's
 > hinges and check the full opening, including adjacent doors at different angles.
 > Check steering and pedals through `<travel>`. Supply control pivots, axes and rest angles.
@@ -130,6 +166,44 @@ Launch after the exterior passes Gate 1. Give the hashes of the approved files.
 > **Outputs:** `<run>/interior.blend` with collection `Interior`. `<run>/car.blend` and
 > `<run>/car.glb` with `Exterior`, `Wheels` and `Interior`. Confirm that the supplied body
 > and wheels are unchanged in both.
+
+## Delivery contract
+
+For the lead. Save this as the `contract` plan beside the assembled car, with this car's
+door angles, steering lock, seat points and doors. The names match the briefs above.
+[contract.md](../../../../engine/factory/sculpt/contract.md) explains each field and
+check. Every pattern must match a mesh.
+
+```json
+{
+  "source": "car.blend",
+  "checks": {
+    "contract": {
+      "body": "Body.*", "glass": "Glass.*",
+      "cabin_trim": ["Trim.*", "Interior.Headliner"],
+      "steering": "Cabin.Steering.*",
+      "pedals": ["Cabin.Pedal.Accelerator.*", "Cabin.Pedal.Brake.*"],
+      "seats_m": [[0.2, 0.36, 1.1], [0.2, -0.36, 1.1]],
+      "doors": [
+        {"parts": ["Door_FL.*", "Cabin.Door.L.*"], "hinge": "Door_FL",
+         "axis": [0,0,1], "degrees": [0,-65], "samples": 27, "clearance_m": 0.002},
+        {"parts": ["Door_FR.*", "Cabin.Door.R.*"], "hinge": "Door_FR",
+         "axis": [0,0,1], "degrees": [0,65], "samples": 27, "clearance_m": 0.002}
+      ],
+      "wheels": {
+        "FL": {"parts": "Wheel_FL.*", "hub": "Wheel_FL", "arch": "Arch_FL",
+               "axis": [0,0,1], "degrees": [-30,30], "samples": 13, "clearance_m": 0.005},
+        "FR": {"parts": "Wheel_FR.*", "hub": "Wheel_FR", "arch": "Arch_FR",
+               "axis": [0,0,1], "degrees": [-30,30], "samples": 13, "clearance_m": 0.005},
+        "RL": {"parts": "Wheel_RL.*", "hub": "Wheel_RL", "arch": "Arch_RL",
+               "axis": [0,1,0], "degrees": [0,360], "samples": 25, "clearance_m": 0.005},
+        "RR": {"parts": "Wheel_RR.*", "hub": "Wheel_RR", "arch": "Arch_RR",
+               "axis": [0,1,0], "degrees": [0,360], "samples": 25, "clearance_m": 0.005}
+      }
+    }
+  }
+}
+```
 
 ## Repair
 

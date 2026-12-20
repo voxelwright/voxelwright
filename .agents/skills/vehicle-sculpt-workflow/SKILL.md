@@ -113,7 +113,8 @@ selector boot that earlier exports had added separately.
 - **Complete car.** Reimport the GLB and compare it with the Blender file. Confirm
   that the body and wheels match their approved versions. Compare the driver's view
   and rear bench under identical light. If fabric brightens after export, check
-  [sheen weight and tint](../blender-troubleshooting/references/sheen.md).
+  [sheen weight and tint](../blender-troubleshooting/references/sheen.md). The
+  contract check fails any Sheen Weight above zero, including that page's recipe.
 
 Use the same cameras, light and paint for every comparison. Exclude studio objects
 by collection, never by name. At each of the [three cold reviews](#three-cold-reviews),
@@ -122,25 +123,25 @@ references, before any score.
 
 ### Gate 1, before the cabin or any LOD
 
-Run these yourself on the frozen exterior and wheels. All three are mandatory,
-and each must pass before the cabin starts. Run contract and fairness as checks
-in an `inspect.mjs` plan (#2214).
+Run these yourself on the frozen exterior and wheels. Both must pass before the
+cabin starts, along with the door and tire sweeps above.
 
-1. **Contract** (`contract.py`, notes in `contract.md`). Part names, hinges,
-   hubs, UVs, sheen and door and tire sweeps. A selector that matches no part
-   is a failure.
-2. **Fairness** (`fairness.py`, notes in `fairness.md`). Numeric reflection
-   ripple across the body panels. Clean zebra stripes don't replace it.
-3. **San Francisco** (notes in `sf-verify.md`). Open every frame at full size
-   beside the references.
+1. **[Fairness](../../../engine/factory/sculpt/fairness.md).** Numeric ripple
+   across the painted panels, as a `fairness` check in an `inspect.mjs` plan.
+   Clean zebra stripes don't replace it.
+2. **[San Francisco](../../../engine/factory/sculpt/sf-verify.md).** Open every
+   frame at full size beside the references.
 
    ```sh
    node engine/factory/sculpt/sf-verify.mjs --gate1 <exterior.glb> --out <dir>
    ```
 
-Rerun contract and fairness on the complete car before the levels of detail.
-The tools land with #2213 and #2214. A tool missing from your checkout means
-its gate has not run, so say that before launching the next step.
+Before any level of detail, the complete car must also pass the
+[contract check](../../../engine/factory/sculpt/contract.md), on the Blender file
+and on its exported GLB, and fairness again. The contract needs the cabin,
+steering and pedals, so it cannot run on a bare exterior. Fill in the
+[delivery contract](references/briefs.md#delivery-contract) with this car's
+values, using the names the briefs give the artists.
 
 ### Repair in a fresh session
 
