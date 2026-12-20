@@ -250,12 +250,100 @@ def lamp_rims(D, own, chroma):
             D[c] = np.where((D[c] < RIM_MM) & (hue > 0), np.minimum(D[c], (.5 - hue) * 2 * REACH_MM), D[c])
 
 
+def clean_glass_distance(glass_d, ids, yy, xx, texel_mm, smooth_sigma=1.6, min_interior_speck=55, min_border_speck=16, max_hole=32):
+    """Clean per-UV-chart glass signed distances (mm): drop detached specks on mixed charts, fill tiny enclosed
+    holes, and lightly smooth multi-view ray stairsteps without crossing chart gutters or widening the AA ramp."""
+    H, W = ids.shape
+    covered = ids > 0
+    if not covered.any() or not (glass_d > 0).any():
+        return glass_d.copy()
+    field = np.full((H, W), -REACH_MM, np.float32)
+    field[yy, xx] = glass_d
+    struct4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], int)
+    struct8 = np.ones((3, 3), int)
+    chart_id, _ = ndi.label(covered, structure=struct4)
+    slices = ndi.find_objects(chart_id)
+    glass_charts = np.unique(chart_id[(field > 0) & covered])
+    glass_charts = glass_charts[glass_charts > 0]
+    pad = int(np.ceil(smooth_sigma * 3 + 4))
+    out_grid = field.copy()
+    mpp = float(max(texel_mm, 1e-3))
+
+    def drop_specks(m, sub_border, protected=None):
+        gl, gn = ndi.label(m)
+        if gn == 0:
+            return m
+        gs = np.bincount(gl.ravel()); gs[0] = 0
+        tb = np.bincount(gl[sub_border].ravel(), minlength=gn + 1) > 0
+        lim = np.where(tb, min_border_speck, min_interior_speck)
+        keep_mask = (np.arange(gn + 1) > 0) & (gs >= lim)
+        if protected is not None and protected.any():
+            # Keep any smoothed component that overlaps a pre-smooth qualifying pane (e.g. a small quarter window)
+            # so smoothing cannot erase a valid pane that shrank by a few pixels across the cutoff (#2123 review).
+            keep_mask |= (np.bincount(gl[protected].ravel(), minlength=gn + 1) > 0) & (np.arange(gn + 1) > 0)
+        keep = np.where(keep_mask)[0]
+        return np.isin(gl, keep)
+
+    for cid in glass_charts:
+        sl = slices[cid - 1]
+        y0 = max(0, sl[0].start - pad); y1 = min(H, sl[0].stop + pad)
+        x0 = max(0, sl[1].start - pad); x1 = min(W, sl[1].stop + pad)
+        sub_cov = (chart_id[y0:y1, x0:x1] == cid)
+        sub_d = field[y0:y1, x0:x1]
+        sub_g = (sub_d > 0) & sub_cov
+        cov_px = int(sub_cov.sum()); g_px = int(sub_g.sum())
+        if g_px == 0:
+            continue
+        sub_p = sub_cov & ~sub_g
+        if not sub_p.any() or g_px >= 0.98 * cov_px or (cov_px < min_interior_speck and g_px >= 0.5 * cov_px):
+            continue
+        sub_border = sub_cov & ndi.binary_dilation(~sub_cov, structure=struct8)
+        _, idx = ndi.distance_transform_edt(~sub_cov, return_indices=True)
+        pad_g = sub_g[idx[0], idx[1]]
+        holes = ndi.binary_fill_holes(pad_g) & ~pad_g
+        if holes.any():
+            hl, _ = ndi.label(holes); hs = np.bincount(hl.ravel()); hs[0] = 0
+            small_h = np.where((hs > 0) & (hs <= max_hole))[0]
+            if len(small_h):
+                pad_g = pad_g | np.isin(hl, small_h)
+        sub_g2 = drop_specks(pad_g & sub_cov, sub_border)
+        if not sub_g2.any():
+            out_grid[y0:y1, x0:x1][sub_cov] = np.minimum(sub_d[sub_cov], -REACH_MM)
+            continue
+        work_d = np.clip(sub_d, -REACH_MM, REACH_MM)
+        work_d[sub_g & ~sub_g2] = -REACH_MM
+        work_d[~sub_g & sub_g2] = REACH_MM
+        s = ndi.gaussian_filter(work_d[idx[0], idx[1]], smooth_sigma)
+        b_cov = (s > 0) & sub_cov
+        b = drop_specks(b_cov, sub_border, protected=sub_g2)
+        if not b.any():
+            out_grid[y0:y1, x0:x1][sub_cov] = np.minimum(sub_d[sub_cov], -REACH_MM)
+            continue
+        if (b != b_cov).any():
+            work_d[b_cov & ~b] = -REACH_MM
+            s = ndi.gaussian_filter(work_d[idx[0], idx[1]], smooth_sigma)
+        b_pad = s > 0
+        b_final = drop_specks(b_pad & sub_cov, sub_border, protected=sub_g2)
+        if not b_final.any():
+            out_grid[y0:y1, x0:x1][sub_cov] = np.minimum(sub_d[sub_cov], -REACH_MM)
+            continue
+        b_pad = np.where(sub_cov, b_final, b_pad)
+        d_px = np.where(b_pad, ndi.distance_transform_edt(b_pad) - 0.5, 0.5 - ndi.distance_transform_edt(~b_pad)).astype(np.float32)
+        gy, gx = np.gradient(s)
+        near = s / np.maximum(np.hypot(gx, gy), 1e-3)
+        k = np.clip((np.abs(d_px) - 1.0) / 2.0, 0.0, 1.0)
+        sdf = ((1.0 - k) * np.clip(near, -3.0, 3.0) + k * d_px) * mpp
+        sdf = np.where(b_pad, np.maximum(sdf, 1e-3), np.minimum(sdf, -1e-3))
+        out_grid[y0:y1, x0:x1][sub_cov] = sdf[sub_cov]
+    return out_grid[yy, xx].astype(np.float32)
+
+
 def paint_distance(D, own, chroma, mode, blind):
     """The paint's signed mm: the source picture's paint colour (a view's outline, or the texel's own colour where no view looks: jambs,
     liners, floor), outside every part. A texel still holding the paint's strong hue is paint wherever it is not a part."""
     parts = np.max([D[c] for c in PARTS], 0)
     paint = np.where(blind, (own - .5) * 2 * REACH_MM, D['paint'])
-    if mode is not None: paint = np.maximum(paint, (own * ramp((chroma - 45) / 30) - .5) * 2 * REACH_MM)
+    if mode is not None: paint = np.maximum(paint, (own * ramp((chroma - 18) / 22) - .5) * 2 * REACH_MM)
     return np.minimum(paint, -parts), parts
 
 
@@ -306,6 +394,7 @@ def main(body_path, car_in, proj_path, key_dir, mesh_dir, car_out, report, snap=
     texel = float(np.median(np.linalg.norm(P[low['idx'][:, 1]] - P[low['idx'][:, 0]], axis=1)
                             / np.maximum(np.linalg.norm(low['uv'][low['idx'][:, 1]] - low['uv'][low['idx'][:, 0]], axis=1) * SIZE, 1e-9)))
     D, blind = vote(V, F, Q, n); unseen(D, blind, Q, n); say('texels', len(Q))
+    D['glass'] = clean_glass_distance(D['glass'], ids, yy, xx, texel)
     rgb = np.asarray(art.resize((SIZE, SIZE), Image.Resampling.BOX if SIZE < art.width else Image.Resampling.BICUBIC), np.float32)[yy, xx]
     own = painted(rgb, mode)[0]
     if mode is not None: lamp_rims(D, own, np.ptp(rgb, axis=1))
