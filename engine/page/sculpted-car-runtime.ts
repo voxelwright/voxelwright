@@ -1,21 +1,24 @@
-// Vehicle-agnostic WebGPU pipeline & asset manager for sculpted glTF 2.0 cars (#2162).
+// Vehicle-agnostic WebGPU pipeline & asset manager for sculpted glTF 2.0 cars (#2162, #2163).
 // All pipelines route through `pipeline-registry.ts` (`createRenderPipelineAsync`, `warmPhase: 'first5m'`).
-// Zero `globalThis` state and zero vehicle-specific constants live here: multiple sculpted
-// vehicles share one compiled shader module & pipeline set, differentiated purely by manifest data.
+// Keeps settled opaque Early-Z pipelines (`LOD_DITHER = 0`, zero discard) strictly separate from
+// dithered LOD cross-fade pipelines (`LOD_DITHER = 1`), skips detached panels and shattered panes
+// via contiguous `batch.partRanges` with zero `discard`, and pre-sizes pose buffers for 256 instances.
 import { DEPTH } from '../probe/gpu.ts'
 import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 import type { createHuskGpu, HuskLoaded } from './husk-view.ts'
 import type { HuskStreetInput } from './husk-street.ts'
-import type { HuskPlanned } from './husk-car.ts'
+import { huskCarHasHiddenRanges, type HuskPlanned } from './husk-car.ts'
 import {
   decodeSculptedGlb,
+  SCULPTED_LOD_COUNT,
   SCULPTED_VERTEX_STRIDE,
   type SculptedCarDecodeOptions,
   type SculptedCarDecoded,
   type SculptedDecodedBatch,
   type SculptedDecodedInfo,
   type SculptedRigBone,
+  type SculptedTierKind,
 } from './sculpted-car-decode.ts'
 import {
   getSculptedCarManifest,
@@ -29,18 +32,40 @@ import {
 import {
   fillSculptedRig,
   SCULPTED_MODEL_PARAMS_WORDS,
+  SCULPTED_POSE_LAYOUT,
   SCULPTED_POSE_WORDS,
   sculptedDriverCabin,
   sculptedDriverDoor,
   sculptedSteeringGripLocal,
+  sculptedVisiblePartRanges,
   sculptedWheelKey,
+  writeSculptedLodDither,
   writeSculptedModelParams,
   type SculptedDriverTelemetry,
+  type SculptedVisibleSpan,
 } from './sculpted-car-rig.ts'
-import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from './sculpted-car-shader.ts'
+import { SCULPTED_BINDINGS, SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from './sculpted-car-shader.ts'
 
-const INITIAL_CAR_CAP = 16
-const MAX_SCULPTED_CARS = 256
+/** Frozen per-model instance buffer capacity (50+ cars including 2x draws during LOD cross-fades). */
+export const SCULPTED_MAX_INSTANCES = 256
+
+type SculptedPipeKey =
+  | 'solid0'
+  | 'solid1'
+  | 'glass0'
+  | 'glass1'
+  | 'aux'
+  | 'solidDither0'
+  | 'solidDither1'
+  | 'glassDither0'
+  | 'glassDither1'
+  | 'auxDither'
+  | 'shadow'
+
+interface TierInstanceRange {
+  first: number
+  count: number
+}
 
 interface RuntimeBatch extends SculptedDecodedBatch {
   group?: GPUBindGroup
@@ -56,6 +81,7 @@ interface TierTiming {
 }
 
 interface SculptedTierMesh {
+  readonly tierKind: SculptedTierKind
   readonly info: SculptedDecodedInfo
   readonly rig: readonly SculptedRigBone[]
   readonly batches: RuntimeBatch[]
@@ -81,24 +107,26 @@ interface SculptedModelSlot {
   readonly assets: ResolvedSculptedCarAssets
   readonly modelParamsBuf: GPUBuffer
   readonly tiers: SculptedTierMesh[]
-  dynamicBuf: GPUBuffer
-  dynamicCap: number
-  dynamicVersion: number
-  cpu: Float32Array
-  shadowBuf: GPUBuffer
-  shadowCap: number
-  shadowGroup: GPUBindGroup
-  sunCpu: Float32Array
-  shadowLod: Uint8Array
+  readonly dynamicBuf: GPUBuffer
+  readonly dynamicCap: number
+  readonly cpu: Float32Array
+  readonly shadowBuf: GPUBuffer
+  readonly shadowCap: number
+  readonly shadowGroup: GPUBindGroup
+  readonly sunCpu: Float32Array
+  readonly shadowLod: Uint8Array
+  readonly shadowPartMask: Uint32Array
   readonly history: Map<number, PoseHistory>
   readonly ordered: HuskPlanned[]
+  readonly settledRanges: TierInstanceRange[]
+  readonly fadingRanges: TierInstanceRange[]
   readonly castCascades: [number[], number[]]
-  nearCount: number
   totalCount: number
+  settledCount: number
+  fadingCount: number
   casts: number
   boundLightBuf: GPUBuffer | null
   boundKnobBuf: GPUBuffer | null
-  boundDynamicVersion: number
   drawsNow: number
   solidDrawsNow: number
   trianglesNow: number
@@ -162,6 +190,8 @@ export interface SculptedCarRuntime {
 export interface SculptedCarRuntimeOptions {
   readonly query?: Pick<URLSearchParams, 'get' | 'has'> | null
   readonly baseHref?: string
+  /** Per-model pose buffer capacity (defaults to `SCULPTED_MAX_INSTANCES = 256`). */
+  readonly maxInstances?: number
 }
 
 const VERTEX_LAYOUT: GPUVertexBufferLayout = {
@@ -209,6 +239,7 @@ async function decodeBytesOffThread(
 async function fetchAndDecodeTier(
   tier: ResolvedSculptedTierAsset,
   manifest: SculptedCarManifest,
+  tierKind: SculptedTierKind,
   optional: boolean,
 ): Promise<{ decoded: SculptedCarDecoded; fetchMs: number; decodeMs: number; url: string } | null> {
   let bytes: ArrayBuffer | null = null
@@ -242,6 +273,7 @@ async function fetchAndDecodeTier(
     rig: manifest.rig,
     display: manifest.display,
     defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+    tierKind,
     expectedWheelbaseMeters: manifest.wheelbaseMeters,
   }
   const decoded = await decodeBytesOffThread(bytes, decodeOptions)
@@ -272,25 +304,34 @@ export function createSculptedCarRuntime(
   }
   if (!manifests.length) return null
 
+  const maxInstances = Math.max(
+    1,
+    Math.min(
+      SCULPTED_MAX_INSTANCES,
+      typeof opts.maxInstances === 'number' && Number.isFinite(opts.maxInstances)
+        ? Math.floor(opts.maxInstances)
+        : SCULPTED_MAX_INSTANCES,
+    ),
+  )
   const F = GPUShaderStage.FRAGMENT
   const V = GPUShaderStage.VERTEX
   const drawLayout = device.createBindGroupLayout({
     label: 'sculpted-car-draw',
     entries: [
-      { binding: 0, visibility: F | V, buffer: {} },
-      { binding: 1, visibility: F, texture: {} },
-      { binding: 2, visibility: F, sampler: {} },
-      { binding: 3, visibility: F, buffer: {} },
-      { binding: 4, visibility: F, buffer: {} },
-      { binding: 5, visibility: F, texture: {} },
-      { binding: 8, visibility: F, texture: {} },
-      { binding: 15, visibility: F | V, buffer: { type: 'read-only-storage' } },
-      { binding: 16, visibility: F, buffer: { type: 'read-only-storage' } },
-      { binding: 17, visibility: F, texture: {} },
-      { binding: 18, visibility: F, texture: {} },
-      { binding: 19, visibility: F, texture: {} },
-      { binding: 20, visibility: F, sampler: {} },
-      { binding: 21, visibility: F | V, buffer: {} },
+      { binding: SCULPTED_BINDINGS.UNIFORM, visibility: F | V, buffer: {} },
+      { binding: SCULPTED_BINDINGS.ALBEDO_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, visibility: F, sampler: {} },
+      { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, visibility: F, buffer: {} },
+      { binding: SCULPTED_BINDINGS.KNOBS, visibility: F, buffer: {} },
+      { binding: SCULPTED_BINDINGS.NORMAL_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.MATERIAL_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.POSE_STORAGE, visibility: F | V, buffer: { type: 'read-only-storage' } },
+      { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, visibility: F, buffer: { type: 'read-only-storage' } },
+      { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.SHEEN_TEX, visibility: F, texture: {} },
+      { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, visibility: F, sampler: {} },
+      { binding: SCULPTED_BINDINGS.MODEL_PARAMS, visibility: F | V, buffer: {} },
     ],
   })
   const colorLayout = device.createPipelineLayout({
@@ -299,7 +340,7 @@ export function createSculptedCarRuntime(
   })
   const shadowModelLayout = device.createBindGroupLayout({
     label: 'sculpted-car-shadow',
-    entries: [{ binding: 4, visibility: V, buffer: { type: 'read-only-storage' } }],
+    entries: [{ binding: SCULPTED_BINDINGS.SHADOW_POSE_STORAGE, visibility: V, buffer: { type: 'read-only-storage' } }],
   })
 
   const repeatSampler = device.createSampler({
@@ -333,7 +374,7 @@ export function createSculptedCarRuntime(
     device.createBindGroup({
       label: `sculpted-shadow-bg-${id}`,
       layout: shadowModelLayout,
-      entries: [{ binding: 4, resource: { buffer } }],
+      entries: [{ binding: SCULPTED_BINDINGS.SHADOW_POSE_STORAGE, resource: { buffer } }],
     })
 
   const slots: SculptedModelSlot[] = []
@@ -349,8 +390,8 @@ export function createSculptedCarRuntime(
     })
     device.queue.writeBuffer(modelParamsBuf, 0, paramsData)
 
-    const dynamicBuf = createPoseBuffer(`sculpted-poses-${manifest.id}`, INITIAL_CAR_CAP)
-    const shadowBuf = createPoseBuffer(`sculpted-shadow-poses-${manifest.id}`, INITIAL_CAR_CAP)
+    const dynamicBuf = createPoseBuffer(`sculpted-poses-${manifest.id}`, maxInstances)
+    const shadowBuf = createPoseBuffer(`sculpted-shadow-poses-${manifest.id}`, maxInstances)
     const slot: SculptedModelSlot = {
       id: manifest.id,
       manifest,
@@ -358,23 +399,25 @@ export function createSculptedCarRuntime(
       modelParamsBuf,
       tiers: [],
       dynamicBuf,
-      dynamicCap: INITIAL_CAR_CAP,
-      dynamicVersion: 1,
-      cpu: new Float32Array(INITIAL_CAR_CAP * SCULPTED_POSE_WORDS),
+      dynamicCap: maxInstances,
+      cpu: new Float32Array(maxInstances * SCULPTED_POSE_WORDS),
       shadowBuf,
-      shadowCap: INITIAL_CAR_CAP,
+      shadowCap: maxInstances,
       shadowGroup: createShadowGroup(manifest.id, shadowBuf),
-      sunCpu: new Float32Array(INITIAL_CAR_CAP * SCULPTED_POSE_WORDS),
-      shadowLod: new Uint8Array(INITIAL_CAR_CAP),
+      sunCpu: new Float32Array(maxInstances * SCULPTED_POSE_WORDS),
+      shadowLod: new Uint8Array(maxInstances),
+      shadowPartMask: new Uint32Array(maxInstances),
       history: new Map(),
       ordered: [],
+      settledRanges: Array.from({ length: SCULPTED_LOD_COUNT }, () => ({ first: 0, count: 0 })),
+      fadingRanges: Array.from({ length: SCULPTED_LOD_COUNT }, () => ({ first: 0, count: 0 })),
       castCascades: [[], []],
-      nearCount: 0,
       totalCount: 0,
+      settledCount: 0,
+      fadingCount: 0,
       casts: 0,
       boundLightBuf: null,
       boundKnobBuf: null,
-      boundDynamicVersion: -1,
       drawsNow: 0,
       solidDrawsNow: 0,
       trianglesNow: 0,
@@ -394,8 +437,9 @@ export function createSculptedCarRuntime(
   const warnedCap = new Set<string>()
   const warnedShadowCap = new Set<string>()
   const warnedTrafficFallback = new Set<string>()
+  const visibleSpanScratch: SculptedVisibleSpan[] = []
 
-  const pipes: Partial<Record<'solid0' | 'solid1' | 'glass0' | 'glass1' | 'aux' | 'shadow', GPURenderPipeline>> = {}
+  const pipes: Partial<Record<SculptedPipeKey, GPURenderPipeline>> = {}
   let warmedFormat: GPUTextureFormat | null = null
   let warmInFlight: Promise<void> | null = null
 
@@ -411,7 +455,18 @@ export function createSculptedCarRuntime(
 
   async function warm(format: GPUTextureFormat, warmShadows = true): Promise<void> {
     if (unloaded) return
-    if (warmedFormat === format && pipes.solid0 && pipes.glass0 && pipes.aux && (!warmShadows || pipes.shadow)) return
+    if (
+      warmedFormat === format &&
+      pipes.solid0 &&
+      pipes.glass0 &&
+      pipes.aux &&
+      pipes.solidDither0 &&
+      pipes.glassDither0 &&
+      pipes.auxDither &&
+      (!warmShadows || pipes.shadow)
+    ) {
+      return
+    }
     if (warmInFlight) return warmInFlight
 
     warmInFlight = (async () => {
@@ -423,15 +478,12 @@ export function createSculptedCarRuntime(
         : [await compileShaderModule(SCULPTED_CAR_COLOR_WGSL, 'sculpted-car-pbr'), null]
       if (unloaded) return
 
-      const reg = (
-        key: 'solid0' | 'solid1' | 'glass0' | 'glass1' | 'aux' | 'shadow',
-        desc: GPURenderPipelineDescriptor,
-      ) =>
+      const reg = (key: SculptedPipeKey, desc: GPURenderPipelineDescriptor) =>
         createRenderPipelineAsync(device, { ...desc, label: `sculpted-car-${key}` }, { warmPhase: 'first5m' }).then((p) => {
           if (!unloaded) pipes[key] = p
         })
 
-      const makeColor = (glass: boolean, vel: boolean, aux = false) => {
+      const makeColor = (glass: boolean, vel: boolean, dither: boolean, aux = false) => {
         const blend: GPUBlendState = {
           color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
           alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' },
@@ -443,15 +495,21 @@ export function createSculptedCarRuntime(
           : glass
             ? (vel ? 'fs_sculpted_glass_vel' : 'fs_sculpted_glass')
             : (vel ? 'fs_sculpted_vel' : 'fs_sculpted')
-        const key: 'solid0' | 'solid1' | 'glass0' | 'glass1' | 'aux' = aux
-          ? 'aux'
+        const key: SculptedPipeKey = aux
+          ? (dither ? 'auxDither' : 'aux')
           : glass
-            ? (vel ? 'glass1' : 'glass0')
-            : (vel ? 'solid1' : 'solid0')
+            ? (dither ? (vel ? 'glassDither1' : 'glassDither0') : (vel ? 'glass1' : 'glass0'))
+            : (dither ? (vel ? 'solidDither1' : 'solidDither0') : (vel ? 'solid1' : 'solid0'))
         return reg(key, {
           layout: colorLayout,
           vertex: { module: colorModule, entryPoint: 'vs_sculpted', buffers: [VERTEX_LAYOUT] },
-          fragment: { module: colorModule, entryPoint, targets },
+          fragment: {
+            module: colorModule,
+            entryPoint,
+            targets,
+            // Settled Early-Z pipelines specialize LOD_DITHER = 0 (zero discard); dithered cross-fade uses 1.
+            constants: { LOD_DITHER: dither ? 1 : 0 },
+          },
           primitive: { cullMode: 'none' },
           depthStencil: {
             format: DEPTH,
@@ -462,11 +520,18 @@ export function createSculptedCarRuntime(
       }
 
       const tasks: Promise<unknown>[] = [
-        makeColor(false, false),
-        makeColor(false, true),
-        makeColor(true, false),
-        makeColor(true, true),
+        // Settled opaque/glass Early-Z fast-path pipelines (LOD_DITHER = 0, zero discard).
+        makeColor(false, false, false),
+        makeColor(false, true, false),
+        makeColor(true, false, false),
+        makeColor(true, true, false),
+        makeColor(false, false, false, true),
+        // Active LOD cross-fade pipelines (LOD_DITHER = 1, complementary IGN screen-door).
         makeColor(false, false, true),
+        makeColor(false, true, true),
+        makeColor(true, false, true),
+        makeColor(true, true, true),
+        makeColor(false, false, true, true),
       ]
       if (warmShadows && shadowModule) {
         tasks.push(
@@ -513,7 +578,8 @@ export function createSculptedCarRuntime(
   ): SculptedTierMesh {
     const stageStart = performance.now()
     const { info, images, geo, indices, mats, rig, batches, shadowCount } = decoded
-    const prefix = `sculpted-${slot.id}-${tierIdx ? 'traffic-' : ''}`
+    const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
+    const prefix = `sculpted-${slot.id}-${tierTag}`
     const alloc = (name: string, src: ArrayBuffer, usage: GPUBufferUsageFlags): GPUBuffer => {
       const alignedSize = Math.max(4, (src.byteLength + 3) & ~3)
       const buf = device.createBuffer({ label: prefix + name, usage, size: alignedSize, mappedAtCreation: true })
@@ -602,20 +668,21 @@ export function createSculptedCarRuntime(
       textureBytes,
       materialBytes: matBuf.size,
     }
-    return { info, rig, batches: runtimeBatches, shadowCount, model, views, clamp, timing, url }
+    return { tierKind: info.tierKind, info, rig, batches: runtimeBatches, shadowCount, model, views, clamp, timing, url }
   }
 
   async function loadModel(modelId: string): Promise<SculptedLoadAssetResult> {
     const slot = byId.get(modelId)
     if (!slot) throw new Error(`SculptedCar: model "${modelId}" is not active`)
     const uploadStart = performance.now()
-    const nearPromise = fetchAndDecodeTier(slot.assets.near, slot.manifest, false)
+    const nearPromise = fetchAndDecodeTier(slot.assets.near, slot.manifest, 'hero', false)
     const trafficOptional = slot.assets.traffic ? slot.assets.traffic.sha256 === null && !opts.query?.get('sculptedCarTrafficUrl') : true
     const trafficPromise = slot.assets.traffic
-      ? fetchAndDecodeTier(slot.assets.traffic, slot.manifest, trafficOptional)
+      ? fetchAndDecodeTier(slot.assets.traffic, slot.manifest, 'traffic', trafficOptional)
       : Promise.resolve(null)
+    const coarsePromises = slot.assets.coarse.map((c) => fetchAndDecodeTier(c, slot.manifest, 'coarse', true))
 
-    const [nearData, trafficData] = await Promise.all([nearPromise, trafficPromise])
+    const [nearData, trafficData, ...coarseData] = await Promise.all([nearPromise, trafficPromise, ...coarsePromises])
     if (unloaded) {
       const err = new Error(`SculptedCar "${modelId}" arrived after street was unloaded`)
       err.name = 'AbortError'
@@ -639,6 +706,15 @@ export function createSculptedCarRuntime(
       warnedTrafficFallback.add(slot.id)
       console.warn(`[SculptedCar] "${slot.id}": optional traffic GLB unavailable; rendering all distances with near tier`)
     }
+    for (let ci = 0; ci < coarseData.length; ci++) {
+      const cd = coarseData[ci]
+      if (!cd) continue
+      const tierIdx = slot.tiers.length
+      if (tierIdx >= SCULPTED_LOD_COUNT) break
+      const coarseTier = uploadTier(slot, cd.decoded, cd.fetchMs, cd.decodeMs, cd.url, tierIdx)
+      slot.tiers.push(coarseTier)
+      primary.model.levels.push({ level: tierIdx, triangles: coarseTier.info.triangles, draws: [] })
+    }
     await device.queue.onSubmittedWorkDone()
     if (unloaded) {
       for (const t of slot.tiers) gpu.destroy(t.model)
@@ -656,64 +732,37 @@ export function createSculptedCarRuntime(
     }
   }
 
-  function ensureDynamicCapacity(slot: SculptedModelSlot, count: number): number {
-    let clamped = count
-    if (clamped > MAX_SCULPTED_CARS) {
+  function clampDynamicCount(slot: SculptedModelSlot, count: number): number {
+    if (count > slot.dynamicCap) {
       if (!warnedCap.has(slot.id)) {
         warnedCap.add(slot.id)
-        console.warn(`[SculptedCar] "${slot.id}": clamping visible count ${count} to capacity ${MAX_SCULPTED_CARS}`)
+        console.warn(`[SculptedCar] "${slot.id}": clamping visible count ${count} to capacity ${slot.dynamicCap}`)
       }
-      clamped = MAX_SCULPTED_CARS
+      return slot.dynamicCap
     }
-    if (clamped <= slot.dynamicCap) return clamped
-    let nextCap = slot.dynamicCap
-    while (nextCap < clamped) nextCap = Math.min(MAX_SCULPTED_CARS, nextCap * 2)
-    const oldBuf = slot.dynamicBuf
-    void device.queue.onSubmittedWorkDone().then(() => oldBuf.destroy(), () => oldBuf.destroy())
-    slot.dynamicBuf = createPoseBuffer(`sculpted-poses-${slot.id}`, nextCap)
-    slot.dynamicCap = nextCap
-    slot.dynamicVersion++
-    slot.cpu = new Float32Array(nextCap * SCULPTED_POSE_WORDS)
-    return clamped
+    return count
   }
 
-  function ensureShadowCapacity(slot: SculptedModelSlot, count: number): boolean {
-    if (count > MAX_SCULPTED_CARS) {
+  function hasShadowCapacity(slot: SculptedModelSlot, count: number): boolean {
+    if (count > slot.shadowCap) {
       if (!warnedShadowCap.has(slot.id)) {
         warnedShadowCap.add(slot.id)
-        console.warn(`[SculptedCar] "${slot.id}": clamping shadow casters to capacity ${MAX_SCULPTED_CARS}`)
+        console.warn(`[SculptedCar] "${slot.id}": clamping shadow casters to capacity ${slot.shadowCap}`)
       }
       return false
     }
-    if (count <= slot.shadowCap) return true
-    let nextCap = slot.shadowCap
-    while (nextCap < count) nextCap = Math.min(MAX_SCULPTED_CARS, nextCap * 2)
-    const oldBuf = slot.shadowBuf
-    void device.queue.onSubmittedWorkDone().then(() => oldBuf.destroy(), () => oldBuf.destroy())
-    const nextSunCpu = new Float32Array(nextCap * SCULPTED_POSE_WORDS)
-    nextSunCpu.set(slot.sunCpu)
-    const nextLod = new Uint8Array(nextCap)
-    nextLod.set(slot.shadowLod)
-    slot.shadowBuf = createPoseBuffer(`sculpted-shadow-poses-${slot.id}`, nextCap)
-    slot.shadowCap = nextCap
-    slot.shadowGroup = createShadowGroup(slot.id, slot.shadowBuf)
-    slot.sunCpu = nextSunCpu
-    slot.shadowLod = nextLod
     return true
   }
 
   function bindSlot(slot: SculptedModelSlot, input: HuskStreetInput): void {
     if (
       !slot.tiers.length ||
-      (slot.boundLightBuf === input.tubeLights &&
-        slot.boundKnobBuf === input.knobs &&
-        slot.boundDynamicVersion === slot.dynamicVersion)
+      (slot.boundLightBuf === input.tubeLights && slot.boundKnobBuf === input.knobs)
     ) {
       return
     }
     slot.boundLightBuf = input.tubeLights
     slot.boundKnobBuf = input.knobs
-    slot.boundDynamicVersion = slot.dynamicVersion
     for (const tier of slot.tiers) {
       const fallbackView = tier.views[tier.views.length - 1]
       const texEntry = (binding: number, idx: number): GPUBindGroupEntry => ({
@@ -727,20 +776,20 @@ export function createSculptedCarRuntime(
           layout: drawLayout,
           label: `sculpted-bg-${slot.id}-${batch.first}`,
           entries: [
-            { binding: 0, resource: { buffer: uniform } },
-            texEntry(1, batch.tex[0]),
-            { binding: 2, resource: albedoSampler },
-            { binding: 3, resource: { buffer: input.tubeLights } },
-            { binding: 4, resource: { buffer: input.knobs } },
-            texEntry(5, batch.tex[2]),
-            texEntry(8, batch.tex[1]),
-            { binding: 15, resource: { buffer: slot.dynamicBuf } },
-            { binding: 16, resource: { buffer: tier.model.frame } },
-            texEntry(17, batch.tex[3]),
-            texEntry(18, batch.tex[4]),
-            texEntry(19, batch.tex[5]),
-            { binding: 20, resource: nearestSampler },
-            { binding: 21, resource: { buffer: slot.modelParamsBuf } },
+            { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: uniform } },
+            texEntry(SCULPTED_BINDINGS.ALBEDO_TEX, batch.tex[0]),
+            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: albedoSampler },
+            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: input.tubeLights } },
+            { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: input.knobs } },
+            texEntry(SCULPTED_BINDINGS.NORMAL_TEX, batch.tex[2]),
+            texEntry(SCULPTED_BINDINGS.MATERIAL_TEX, batch.tex[1]),
+            { binding: SCULPTED_BINDINGS.POSE_STORAGE, resource: { buffer: slot.dynamicBuf } },
+            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, resource: { buffer: tier.model.frame } },
+            texEntry(SCULPTED_BINDINGS.EMISSIVE_TEX, batch.tex[3]),
+            texEntry(SCULPTED_BINDINGS.COAT_ROUGH_TEX, batch.tex[4]),
+            texEntry(SCULPTED_BINDINGS.SHEEN_TEX, batch.tex[5]),
+            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, resource: nearestSampler },
+            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, resource: { buffer: slot.modelParamsBuf } },
           ],
         })
       }
@@ -751,8 +800,15 @@ export function createSculptedCarRuntime(
     ownedWheelIds.clear()
     for (const slot of slots) {
       slot.ordered.length = 0
-      slot.nearCount = 0
       slot.totalCount = 0
+      slot.settledCount = 0
+      slot.fadingCount = 0
+      for (let t = 0; t < SCULPTED_LOD_COUNT; t++) {
+        slot.settledRanges[t].first = 0
+        slot.settledRanges[t].count = 0
+        slot.fadingRanges[t].first = 0
+        slot.fadingRanges[t].count = 0
+      }
       slot.casts = 0
       slot.castCascades[0].length = 0
       slot.castCascades[1].length = 0
@@ -795,55 +851,90 @@ export function createSculptedCarRuntime(
     if (!slot || !slot.tiers.length) return { draws: 0, solid: 0, triangles: 0, shadowDraws: 0 }
 
     slot.ordered.length = 0
-    slot.nearCount = 0
-    slot.totalCount = shown.length
+    slot.totalCount = 0
+    slot.settledCount = 0
+    slot.fadingCount = 0
+    for (let t = 0; t < SCULPTED_LOD_COUNT; t++) {
+      slot.settledRanges[t].first = 0
+      slot.settledRanges[t].count = 0
+      slot.fadingRanges[t].first = 0
+      slot.fadingRanges[t].count = 0
+    }
     slot.drawsNow = 0
     slot.solidDrawsNow = 0
     slot.trianglesNow = 0
     if (!shown.length) return { draws: 0, solid: 0, triangles: 0, shadowDraws: 0 }
 
-    // Order tier 0 (near) instances contiguously ahead of tier 1 (traffic) without mutating `m.shown`.
-    for (let i = 0; i < shown.length; i++) {
-      if (shown[i].level === 0) {
-        slot.ordered.push(shown[i])
-        slot.nearCount++
+    // Group settled instances contiguously by loaded tier (0..tiers.length-1) without mutating `shown`.
+    const tierCount = slot.tiers.length
+    for (let t = 0; t < tierCount; t++) {
+      const start = slot.ordered.length
+      for (let i = 0; i < shown.length; i++) {
+        const clampedTier = Math.max(0, Math.min(shown[i].level, tierCount - 1))
+        if (clampedTier === t) slot.ordered.push(shown[i])
+      }
+      slot.settledRanges[t].first = start
+      slot.settledRanges[t].count = slot.ordered.length - start
+    }
+
+    slot.totalCount = clampDynamicCount(slot, slot.ordered.length)
+    slot.settledCount = slot.totalCount
+    // Clamp per-tier settled ranges if totalCount hit capacity.
+    for (let t = 0; t < tierCount; t++) {
+      const r = slot.settledRanges[t]
+      if (r.first >= slot.totalCount) {
+        r.first = slot.totalCount
+        r.count = 0
+      } else if (r.first + r.count > slot.totalCount) {
+        r.count = slot.totalCount - r.first
       }
     }
-    for (let i = 0; i < shown.length; i++) {
-      if (shown[i].level !== 0) slot.ordered.push(shown[i])
-    }
-
-    slot.totalCount = ensureDynamicCapacity(slot, slot.ordered.length)
-    slot.nearCount = Math.min(slot.nearCount, slot.totalCount)
     bindSlot(slot, input)
 
+    const boneFloats = SCULPTED_POSE_LAYOUT.BONE_FLOATS
+    const prevOff = SCULPTED_POSE_LAYOUT.PREV_OFFSET
     for (let i = 0; i < slot.totalCount; i++) {
       const p = slot.ordered[i]
       const car = p.car
       const o = i * SCULPTED_POSE_WORDS
-      const tier = slot.tiers[Math.min(p.level, slot.tiers.length - 1)]
+      const tierIdx = Math.max(0, Math.min(p.level, tierCount - 1))
+      const tier = slot.tiers[tierIdx]
       const carDriver = driver && (driver.carKey === undefined || driver.carKey === car.key) ? driver : undefined
-      fillSculptedRig(slot.cpu, o, car, origin, tier.rig, slot.manifest, input.wheels, input.rain ?? 0, null, carDriver)
+      fillSculptedRig(
+        slot.cpu,
+        o,
+        car,
+        origin,
+        tier.rig,
+        slot.manifest,
+        input.wheels,
+        input.rain ?? 0,
+        null,
+        carDriver,
+        tier.tierKind,
+      )
+      writeSculptedLodDither(slot.cpu, o, 0, 0, frameNo & 63, tierIdx)
 
       let prev = slot.history.get(car.key)
       if (!prev) {
-        prev = { at: -1, m: new Float32Array(256), ox: 0, oy: 0, oz: 0 }
+        prev = { at: -1, m: new Float32Array(boneFloats), ox: 0, oy: 0, oz: 0 }
         slot.history.set(car.key, prev)
       }
       if (!input.cameraCut && prev.at === frameNo - 1) {
-        slot.cpu.set(prev.m, o + 256)
+        slot.cpu.set(prev.m, o + prevOff)
         const dx = prev.ox - origin[0]
         const dy = prev.oy - origin[1]
         const dz = prev.oz - origin[2]
-        for (let j = o + 256; j < o + 512; j += 16) {
+        const prevEnd = o + prevOff + boneFloats
+        for (let j = o + prevOff; j < prevEnd; j += 16) {
           slot.cpu[j + 12] += dx
           slot.cpu[j + 13] += dy
           slot.cpu[j + 14] += dz
         }
       } else {
-        slot.cpu.copyWithin(o + 256, o, o + 256)
+        slot.cpu.copyWithin(o + prevOff, o, o + boneFloats)
       }
-      prev.m.set(slot.cpu.subarray(o, o + 256))
+      prev.m.set(slot.cpu.subarray(o, o + boneFloats))
       prev.ox = origin[0]
       prev.oy = origin[1]
       prev.oz = origin[2]
@@ -857,15 +948,44 @@ export function createSculptedCarRuntime(
     }
     device.queue.writeBuffer(slot.dynamicBuf, 0, slot.cpu.buffer, 0, slot.totalCount * SCULPTED_POSE_WORDS * 4)
 
-    // Precompute frame draw/triangle stats matching what `draw()` will issue.
-    for (let tierIdx = 0; tierIdx < slot.tiers.length; tierIdx++) {
-      const count = tierIdx === 0 ? slot.nearCount : slot.totalCount - slot.nearCount
-      if (count <= 0) continue
+    // Precompute frame draw/triangle stats matching what `draw()` will issue (including part-range skips).
+    for (let tierIdx = 0; tierIdx < tierCount; tierIdx++) {
+      const range = slot.settledRanges[tierIdx]
+      if (range.count <= 0) continue
       const batches = slot.tiers[tierIdx].batches
       for (let bi = 0; bi < batches.length; bi++) {
-        slot.drawsNow++
-        if (!batches[bi].glass) slot.solidDrawsNow++
-        slot.trianglesNow += (batches[bi].count * count) / 3
+        const batch = batches[bi]
+        let run = 0
+        for (let k = 0; k < range.count; k++) {
+          const car = slot.ordered[range.first + k].car
+          if (huskCarHasHiddenRanges(car)) {
+            if (run > 0) {
+              slot.drawsNow++
+              if (!batch.glass) slot.solidDrawsNow++
+              slot.trianglesNow += (batch.count * run) / 3
+              run = 0
+            }
+            const spans = sculptedVisiblePartRanges(
+              batch.partRanges,
+              car.partMask ?? 0xffffffff,
+              car.shatteredGlass ?? 0,
+              batch.glass,
+              visibleSpanScratch,
+            )
+            for (let si = 0; si < spans.length; si++) {
+              slot.drawsNow++
+              if (!batch.glass) slot.solidDrawsNow++
+              slot.trianglesNow += spans[si].count / 3
+            }
+          } else {
+            run++
+          }
+        }
+        if (run > 0) {
+          slot.drawsNow++
+          if (!batch.glass) slot.solidDrawsNow++
+          slot.trianglesNow += (batch.count * run) / 3
+        }
       }
     }
     return {
@@ -876,28 +996,56 @@ export function createSculptedCarRuntime(
     }
   }
 
-  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void {
-    if (unloaded || !worldGroupNow) return
-    const pipeKey = kind === 'aux' ? 'aux' : kind === 'glass' ? (velocityFlag ? 'glass1' : 'glass0') : (velocityFlag ? 'solid1' : 'solid0')
-    const pipe = pipes[pipeKey]
-    if (!pipe) return
-    const wantGlass = kind === 'glass'
-    let boundPipe = false
+  function recordTierBatches(
+    pass: GPURenderPassEncoder,
+    pipe: GPURenderPipeline,
+    slot: SculptedModelSlot,
+    tier: SculptedTierMesh,
+    range: TierInstanceRange,
+    wantGlass: boolean,
+    boundPipeRef: { bound: boolean },
+  ): void {
+    if (range.count <= 0) return
+    let boundGeo = false
+    for (const batch of tier.batches) {
+      if (batch.glass !== wantGlass || !batch.group) continue
+      let runStart = -1
+      let runCount = 0
+      const flushIntact = () => {
+        if (runCount <= 0) return
+        if (!boundPipeRef.bound) {
+          pass.setPipeline(pipe)
+          pass.setBindGroup(1, worldGroupNow!)
+          boundPipeRef.bound = true
+        }
+        if (!boundGeo) {
+          pass.setVertexBuffer(0, tier.model.vertex)
+          pass.setIndexBuffer(tier.model.index, 'uint32')
+          boundGeo = true
+        }
+        pass.setBindGroup(0, batch.group!)
+        pass.drawIndexed(batch.count, runCount, batch.first, 0, runStart)
+        runStart = -1
+        runCount = 0
+      }
 
-    for (const slot of slots) {
-      if (!slot.tiers.length || !slot.totalCount) continue
-      for (let tierIdx = 0; tierIdx < slot.tiers.length; tierIdx++) {
-        const count = tierIdx === 0 ? slot.nearCount : slot.totalCount - slot.nearCount
-        if (count <= 0) continue
-        const firstInstance = tierIdx === 0 ? 0 : slot.nearCount
-        const tier = slot.tiers[tierIdx]
-        let boundGeo = false
-        for (const batch of tier.batches) {
-          if (batch.glass !== wantGlass || !batch.group) continue
-          if (!boundPipe) {
+      for (let k = 0; k < range.count; k++) {
+        const inst = range.first + k
+        const car = slot.ordered[inst].car
+        if (huskCarHasHiddenRanges(car)) {
+          flushIntact()
+          const spans = sculptedVisiblePartRanges(
+            batch.partRanges,
+            car.partMask ?? 0xffffffff,
+            car.shatteredGlass ?? 0,
+            batch.glass,
+            visibleSpanScratch,
+          )
+          if (!spans.length) continue
+          if (!boundPipeRef.bound) {
             pass.setPipeline(pipe)
-            pass.setBindGroup(1, worldGroupNow)
-            boundPipe = true
+            pass.setBindGroup(1, worldGroupNow!)
+            boundPipeRef.bound = true
           }
           if (!boundGeo) {
             pass.setVertexBuffer(0, tier.model.vertex)
@@ -905,7 +1053,50 @@ export function createSculptedCarRuntime(
             boundGeo = true
           }
           pass.setBindGroup(0, batch.group)
-          pass.drawIndexed(batch.count, count, batch.first, 0, firstInstance)
+          for (let si = 0; si < spans.length; si++) {
+            pass.drawIndexed(spans[si].count, 1, spans[si].first, 0, inst)
+          }
+        } else {
+          if (runStart < 0) runStart = inst
+          runCount++
+        }
+      }
+      flushIntact()
+    }
+  }
+
+  function draw(pass: GPURenderPassEncoder, kind: 'solid' | 'glass' | 'aux'): void {
+    if (unloaded || !worldGroupNow) return
+    const wantGlass = kind === 'glass'
+    const settledKey: SculptedPipeKey =
+      kind === 'aux' ? 'aux' : wantGlass ? (velocityFlag ? 'glass1' : 'glass0') : (velocityFlag ? 'solid1' : 'solid0')
+    const ditherKey: SculptedPipeKey =
+      kind === 'aux'
+        ? 'auxDither'
+        : wantGlass
+          ? (velocityFlag ? 'glassDither1' : 'glassDither0')
+          : (velocityFlag ? 'solidDither1' : 'solidDither0')
+
+    // 1. Settled opaque/glass Early-Z pass (zero discard in shader).
+    const settledPipe = pipes[settledKey]
+    if (settledPipe) {
+      const boundRef = { bound: false }
+      for (const slot of slots) {
+        if (!slot.tiers.length || !slot.settledCount) continue
+        for (let tierIdx = 0; tierIdx < slot.tiers.length; tierIdx++) {
+          recordTierBatches(pass, settledPipe, slot, slot.tiers[tierIdx], slot.settledRanges[tierIdx], wantGlass, boundRef)
+        }
+      }
+    }
+
+    // 2. Active LOD cross-fade dither pass (separate pipeline with override LOD_DITHER = 1).
+    const ditherPipe = pipes[ditherKey]
+    if (ditherPipe) {
+      const boundRef = { bound: false }
+      for (const slot of slots) {
+        if (!slot.tiers.length || !slot.fadingCount) continue
+        for (let tierIdx = 0; tierIdx < slot.tiers.length; tierIdx++) {
+          recordTierBatches(pass, ditherPipe, slot, slot.tiers[tierIdx], slot.fadingRanges[tierIdx], wantGlass, boundRef)
         }
       }
     }
@@ -924,19 +1115,23 @@ export function createSculptedCarRuntime(
     const slot = byId.get(modelId)
     if (!slot || !slot.tiers.length) return
     const idx = slot.casts
-    if (!ensureShadowCapacity(slot, idx + 1)) return
-    const lod = Math.min(planned.level, slot.tiers.length - 1)
+    if (!hasShadowCapacity(slot, idx + 1)) return
+    const lod = Math.max(0, Math.min(planned.level, slot.tiers.length - 1))
+    const tier = slot.tiers[lod]
     slot.shadowLod[idx] = lod
+    slot.shadowPartMask[idx] = (planned.car.partMask ?? 0xffffffff) >>> 0
     fillSculptedRig(
       slot.sunCpu,
       idx * SCULPTED_POSE_WORDS,
       planned.car,
       origin,
-      slot.tiers[lod].rig,
+      tier.rig,
       slot.manifest,
       wheelsNow,
       rainNow,
       null,
+      undefined,
+      tier.tierKind,
     )
     if (mask & 1) slot.castCascades[0].push(idx)
     if (mask & 2) slot.castCascades[1].push(idx)
@@ -975,9 +1170,23 @@ export function createSculptedCarRuntime(
           pass.setIndexBuffer(tier.model.index, 'uint32')
           lastTier = tierIdx
         }
-        pass.drawIndexed(tier.shadowCount, 1, 0, 0, inst)
-        draws++
-        slot.shadowDrawsNow++
+        const partMask = slot.shadowPartMask[inst]
+        if (partMask === 0xffffffff) {
+          pass.drawIndexed(tier.shadowCount, 1, 0, 0, inst)
+          draws++
+          slot.shadowDrawsNow++
+        } else {
+          for (let bi = 0; bi < tier.batches.length; bi++) {
+            const batch = tier.batches[bi]
+            if (batch.glass || batch.cabin) continue
+            const spans = sculptedVisiblePartRanges(batch.partRanges, partMask, 0, false, visibleSpanScratch)
+            for (let si = 0; si < spans.length; si++) {
+              pass.drawIndexed(spans[si].count, 1, spans[si].first, 0, inst)
+              draws++
+              slot.shadowDrawsNow++
+            }
+          }
+        }
       }
     }
     return draws

@@ -59,6 +59,11 @@ export interface SculptedCarRigSpec {
   }
   readonly wheelPrefix?: string
   readonly rollSuffix?: string
+  readonly rotorSuffix?: string
+  /** Optional explicit glTF node names bound to breakaway/articulated panel bones 20..25. */
+  readonly panelNodes?: Readonly<
+    Partial<Record<'frontBumper' | 'rearBumper' | 'hood' | 'tailgate' | 'grilleFront' | 'aux', string>>
+  >
   /** The 5 active cabin control node names (bones 11..15: steering, tach, speed, accel, brake). */
   readonly cabinControls?: readonly [string, string, string, string, string]
   readonly dialSweepDeg?: number
@@ -68,7 +73,7 @@ export interface SculptedCarRigSpec {
   readonly steerRatio?: number
   readonly accelTravelRad?: number
   readonly brakeTravelRad?: number
-  /** When true, decoding fails unless all 16 rig bones are discovered in the GLB. */
+  /** When true, hero/traffic decoding fails unless all 16 core rig bones (0..15) are discovered in the GLB. */
   readonly strictRig?: boolean
 }
 
@@ -165,6 +170,8 @@ export interface SculptedCarManifest {
   readonly assets: {
     readonly near: SculptedCarAssetSpec
     readonly traffic?: SculptedCarAssetSpec
+    /** Optional coarser LOD GLB tiers (L2..L4, up to 3 entries) for 5-tier LOD streaming. */
+    readonly coarse?: readonly SculptedCarAssetSpec[]
   }
   readonly materials: SculptedCarMaterialRules
   readonly rig?: SculptedCarRigSpec
@@ -191,6 +198,7 @@ export interface ResolvedSculptedTierAsset {
 export interface ResolvedSculptedCarAssets {
   readonly near: ResolvedSculptedTierAsset
   readonly traffic: ResolvedSculptedTierAsset | null
+  readonly coarse: readonly ResolvedSculptedTierAsset[]
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/
@@ -273,6 +281,15 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
   }
   validateAssetSpec(manifest.assets?.near, 'assets.near', errors)
   if (manifest.assets?.traffic) validateAssetSpec(manifest.assets.traffic, 'assets.traffic', errors)
+  if (manifest.assets?.coarse !== undefined) {
+    if (!Array.isArray(manifest.assets.coarse) || manifest.assets.coarse.length > 3) {
+      errors.push('assets.coarse: must be an array of at most 3 coarse LOD tiers (L2..L4)')
+    } else {
+      for (let i = 0; i < manifest.assets.coarse.length; i++) {
+        validateAssetSpec(manifest.assets.coarse[i], `assets.coarse[${i}]`, errors)
+      }
+    }
+  }
   validatePatternRules(manifest.materials?.paintPatterns, 'materials.paintPatterns', errors)
   validatePatternRules(manifest.materials?.cabinPatterns, 'materials.cabinPatterns', errors)
   validatePatternRules(manifest.materials?.opticalRoles, 'materials.opticalRoles', errors)
@@ -395,7 +412,14 @@ export function resolveSculptedCarAssets(
     const sha256 = trafficShaOverride || manifest.assets.traffic?.sha256 || null
     traffic = { urls, sha256 }
   }
-  return { near: { urls: nearUrls, sha256: nearSha }, traffic }
+  const coarse: ResolvedSculptedTierAsset[] = []
+  if (manifest.assets.coarse) {
+    for (let i = 0; i < manifest.assets.coarse.length; i++) {
+      const spec = manifest.assets.coarse[i]
+      coarse.push({ urls: spec.urls.map(toUrl), sha256: spec.sha256 ?? null })
+    }
+  }
+  return { near: { urls: nearUrls, sha256: nearSha }, traffic, coarse }
 }
 
 /** First built-in sculpted vehicle manifest: Valor Duelist (all Valor-specific metadata stays strictly here). */
@@ -443,6 +467,7 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
     },
     wheelPrefix: 'Wheel_',
     rollSuffix: '_Roll',
+    rotorSuffix: '_Rotor',
     cabinControls: DEFAULT_SCULPTED_CABIN_CONTROLS,
     dialSweepDeg: 263,
     maxSpeedMph: 200,

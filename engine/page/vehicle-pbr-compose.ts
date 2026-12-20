@@ -1,0 +1,515 @@
+// Modular vehicle-agnostic WGSL composer for sculpted cars (#2163).
+// Assembles deterministic COLOR & SHADOW WGSL from the frozen 28-bone `SculptedPose` layout,
+// 32-float `SculptedMaterial` record, `override LOD_DITHER` specialization, and the 6 subsystem
+// hook modules so Waves 1–3 each edit ONLY their own file with zero merge conflicts.
+// Zero vehicle-specific constants or runtime interpolations live here.
+import { HUSK_SHADOW_WGSL, HUSK_WORLD_WGSL } from './husk-view.ts'
+import { LIT_INSTANCED_SHADER_WGSL } from './oracle-glb.ts'
+import { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from './vehicle-damage-wgsl.ts'
+import { VEHICLE_PBR_GLASS_WGSL } from './vehicle-pbr-glass.ts'
+import { VEHICLE_PBR_INTERIOR_WGSL } from './vehicle-pbr-interior.ts'
+import { VEHICLE_PBR_LIGHTS_WGSL } from './vehicle-pbr-lights.ts'
+import { VEHICLE_PBR_PAINT_WGSL } from './vehicle-pbr-paint.ts'
+import { VEHICLE_PBR_WHEELS_WGSL } from './vehicle-pbr-wheels.ts'
+
+/**
+ * Frozen bind-group slot reservations across `@group(0)` (color) and `@group(1)` (shadow)
+ * so Waves 1–3 attach crash-grid deformation and glass refraction without slot collisions.
+ */
+export const SCULPTED_BINDINGS = Object.freeze({
+  // Active @group(0) color bindings
+  UNIFORM: 0,
+  ALBEDO_TEX: 1,
+  ALBEDO_SAMPLER: 2,
+  TUBE_LIGHTS: 3,
+  KNOBS: 4,
+  NORMAL_TEX: 5,
+  MATERIAL_TEX: 8,
+  POSE_STORAGE: 15,
+  MATERIAL_STORAGE: 16,
+  EMISSIVE_TEX: 17,
+  COAT_ROUGH_TEX: 18,
+  SHEEN_TEX: 19,
+  PALETTE_SAMPLER: 20,
+  MODEL_PARAMS: 21,
+  // Reserved @group(0) bindings for Waves 1.3a/1.3b & 2.1a/2.1b
+  CRASH_GRID_TEX: 10,
+  CRASH_SAMPLER: 11,
+  SCENE_COLOR_TEX: 22,
+  SCENE_DEPTH_TEX: 23,
+  CRASH_META_STORAGE: 24,
+  // Shadow @group(1) bindings (active + reserved for deformed shadow casters)
+  SHADOW_CRASH_GRID_TEX: 2,
+  SHADOW_CRASH_SAMPLER: 3,
+  SHADOW_POSE_STORAGE: 4,
+  SHADOW_CRASH_META_STORAGE: 5,
+})
+
+/** Shared frozen 28-bone `SculptedPose` struct (936 floats = 3744 bytes, 16-byte aligned). */
+export const SCULPTED_POSE_WGSL = /* wgsl */ `
+const SCULPTED_BONE_COUNT_U: u32 = 28u;
+const SCULPTED_MAX_BONE_U: u32 = 27u;
+
+struct SculptedPose {
+  bone: array<mat4x4f, 28>,
+  last: array<mat4x4f, 28>,
+  bulbs: vec4f,
+  surface: vec4f,
+  rotor: vec4f,
+  dash: vec4f,
+  paintColor: vec4f,
+  paintFinish: vec4f,
+  glassCrack: vec4f,
+  lampDamage: vec4f,
+  tireDamage: vec4f,
+  lodDither: vec4f,
+}
+`
+
+/** Shared expanded 32-float `SculptedMaterial` struct (8 x vec4f = 128 bytes). */
+export const SCULPTED_MATERIAL_WGSL = /* wgsl */ `
+struct SculptedMaterial {
+  albedo: vec4f,
+  mr: vec4f,
+  emission: vec4f,
+  optics: vec4f,
+  pile: vec4f,
+  flags: vec4f,
+  extra0: vec4f,
+  extra1: vec4f,
+}
+`
+
+const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
+@group(1) @binding(4) var<storage, read> shadowSculptedCars: array<SculptedPose>;
+
+@vertex fn vs_sculpted_shadow(
+  @location(0) p: vec3f,
+  @location(5) ids: vec4u,
+  @builtin(instance_index) car: u32,
+) -> @builtin(position) vec4f {
+  let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
+  let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, shadowSculptedCars[car].tireDamage);
+  let point = shadowSculptedCars[car].bone[boneIdx] * vec4f(deform.pos, 1.0);
+  return huskShadowProject(point.xyz);
+}
+`
+
+const SCULPTED_COLOR_HEADER_WGSL = SCULPTED_MATERIAL_WGSL + /* wgsl */ `
+override LOD_DITHER: bool = false;
+
+struct SculptedModelParams {
+  scale: vec4f,
+  gearShift: vec4f,
+  glyphUv: vec4f,
+  displayOrigin: vec4f,
+  displayPlane: vec4f,
+  displayBounds: vec4f,
+  displayColor: vec4f,
+}
+
+@group(0) @binding(15) var<storage, read> sculptedPose: array<SculptedPose>;
+@group(0) @binding(16) var<storage, read> sculptedFinish: array<SculptedMaterial>;
+@group(0) @binding(17) var emissiveTex: texture_2d<f32>;
+@group(0) @binding(18) var coatRoughTex: texture_2d<f32>;
+@group(0) @binding(19) var sheenTex: texture_2d<f32>;
+@group(0) @binding(20) var paletteSampler: sampler;
+@group(0) @binding(21) var<uniform> modelParams: SculptedModelParams;
+
+struct SculptedV {
+  @builtin(position) position: vec4f,
+  @location(0) p: vec3f,
+  @location(1) n: vec3f,
+  @location(2) tangent: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) @interpolate(flat) ids: vec4u,
+  @location(6) cur: vec4f,
+  @location(7) prev: vec4f,
+  @location(8) rest: vec3f,
+  @location(9) @interpolate(flat) car: u32,
+}
+
+struct SculptedSurface {
+  base: vec4f,
+  n: vec3f,
+  rough: f32,
+  metal: f32,
+  coat: f32,
+  coatR: f32,
+  spec: f32,
+  f0: vec3f,
+  pile: vec3f,
+  emissive: vec3f,
+  ao: f32,
+  aniso: f32,
+  wear: f32,
+  variance: f32,
+}
+
+struct SculptedLighting {
+  v: vec3f,
+  l: vec3f,
+  h: vec3f,
+  r: vec3f,
+  nv: f32,
+  nl: f32,
+  nh: f32,
+  vh: f32,
+  seen: f32,
+  studio: f32,
+  solar: vec3f,
+  sunlight: vec3f,
+  ambient: vec3f,
+  fill: vec3f,
+  sky: vec3f,
+  lacquer: vec3f,
+  exposure: f32,
+  reflGain: f32,
+}
+`
+
+const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
+@vertex fn vs_sculpted(
+  @location(0) p: vec3f,
+  @location(1) n: vec4f,
+  @location(2) t: vec4f,
+  @location(3) uv: vec2f,
+  @location(4) color: vec4f,
+  @location(5) ids: vec4u,
+  @builtin(instance_index) car: u32,
+) -> SculptedV {
+  let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
+  let pose = sculptedPose[car].bone[boneIdx];
+  let deform = vehicleDamageVertex(p, n.xyz, ids, car, sculptedPose[car].tireDamage);
+  var point = deform.pos;
+  let restN = deform.normal;
+  var st = uv;
+  if (ids.z >= 6u) {
+    let gear = sculptedPose[car].dash.x;
+    if (ids.z == 6u && sculptedPose[car].bulbs.w > 0.5) {
+      point = vec3f(0.0);
+    }
+    if (ids.z == 7u && modelParams.gearShift.w > 0.5) {
+      point += modelParams.gearShift.xyz * gear;
+    }
+    if (ids.z >= 8u && modelParams.glyphUv.w > 0.5) {
+      let activeGlyph = f32(ids.z - 8u) == gear;
+      st = vec2f(modelParams.glyphUv.x, select(modelParams.glyphUv.y, modelParams.glyphUv.z, activeGlyph));
+    }
+  }
+  let w = pose * vec4f(point, 1.0);
+  let cur = u.vp * w;
+  let prev = u.prevVP * (sculptedPose[car].last[boneIdx] * vec4f(point, 1.0));
+  return SculptedV(
+    vec4f(cur.xy - u.jitter * cur.w, cur.zw),
+    w.xyz,
+    (pose * vec4f(restN, 0.0)).xyz,
+    vec4f((pose * vec4f(t.xyz, 0.0)).xyz, n.w),
+    st,
+    color,
+    vec4u(boneIdx, ids.y, ids.z, ids.w),
+    cur,
+    prev,
+    point * modelParams.scale.x,
+    car,
+  );
+}
+
+// Complementary screen-door Interleaved Gradient Noise (IGN) with temporal frame offset.
+// Outgoing mesh (mode < 0) keeps mask < cut; incoming mesh (mode > 0) keeps mask >= cut.
+// Dead-code-eliminated when override LOD_DITHER == false so settled opaque draws keep Early-Z.
+fn sculptedLodDitherReject(pix: vec2f, lodDither: vec4f) -> bool {
+  let mode = lodDither.y;
+  var reject = false;
+  if (abs(mode) >= 0.5) {
+    let p = floor(pix) + vec2f(5.588238, 5.588238) * lodDither.z;
+    let mask = fract(52.9829189 * fract(dot(p, vec2f(0.06711056, 0.00583715))));
+    reject = select((mask < lodDither.x), (mask >= lodDither.x), (mode < 0.0));
+  }
+  return reject;
+}
+
+fn sculptedNormal(in: SculptedV, front: bool, m: SculptedMaterial, fw: f32) -> vec3f {
+  let viewDir = normalize(u.eye.xyz - in.p);
+  var n = normalize(in.n);
+  let raw = textureSampleBias(normalTex, albedoSampler, in.uv, u.albedoBias).xyz * 2.0 - 1.0;
+  if (abs(in.tangent.w) > 0.5 && m.emission.w > 0.0) {
+    let t = normalize(in.tangent.xyz - n * dot(n, in.tangent.xyz));
+    let b = cross(n, t) * in.tangent.w;
+    n = normalize(n * raw.z + (t * raw.x + b * raw.y) * m.emission.w);
+  }
+  n *= select(-1.0, 1.0, front);
+  if ((m.flags.x > 0.0 || m.optics.y > 0.0) && fw < 0.5 && m.flags.y < 0.5) {
+    let motion = sculptedPose[in.car].surface;
+    let pose = sculptedPose[in.car].bone[in.ids.x];
+    let localN = normalize((vec4f(n, 0.0) * pose).xyz);
+    let panel = panelUV(in.rest, localN);
+    var slope = vehiclePbrPaintNormalSlope(panel, fw, m, motion);
+    slope += vehiclePbrWeatherNormalSlope(panel, fw, m, motion, dot(n, viewDir));
+    if (m.optics.y > 0.0) {
+      let crack = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+      slope += crack.normalSlope;
+    }
+    n = panelTilt(n, localN, pose, slope);
+  }
+  return n;
+}
+
+fn sculptedBase(in: SculptedV, m: SculptedMaterial) -> vec4f {
+  return textureSampleBias(albedoTex, albedoSampler, in.uv, u.albedoBias) * m.albedo * in.color;
+}
+
+// Single-exit PBR lighting composer for predictable Metal AGX compile times.
+fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
+  let m = sculptedFinish[in.ids.y];
+  let base = sculptedBase(in, m);
+  let mr = select(
+    textureSampleBias(materialTex, albedoSampler, in.uv, u.albedoBias),
+    textureSampleLevel(materialTex, paletteSampler, in.uv, 0.0),
+    m.flags.z > 0.5,
+  );
+  let coatRmap = textureSampleLevel(coatRoughTex, paletteSampler, in.uv, 0.0).g;
+  let pile = textureSampleLevel(sheenTex, paletteSampler, in.uv, 0.0).rgb * m.pile.rgb;
+  let led = select(
+    textureSampleBias(emissiveTex, albedoSampler, in.uv, u.albedoBias),
+    textureSampleLevel(emissiveTex, paletteSampler, in.uv, 0.0),
+    m.flags.z > 0.5,
+  );
+  let fw = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
+  let n0 = sculptedNormal(in, front, m, fw);
+  let dx = dpdx(n0);
+  let dy = dpdy(n0);
+  let variance = min(0.003, (dot(dx, dx) + dot(dy, dy)) * 0.07);
+  let spec0 = m.optics.x * select(select(1.0, base.a, m.optics.z > 0.5), mr.a, m.optics.z > 1.5);
+  let rough0 = clamp(pow(pow(m.mr.x * mr.g, 4.0) + variance, 0.25), 0.055, 1.0);
+  let metal0 = m.mr.y * mr.b;
+  let coat0 = m.mr.z * mix(1.0, mr.r, m.optics.w);
+  let coatR0 = clamp(pow(pow(m.mr.w * coatRmap, 4.0) + variance, 0.25), 0.065, 1.0);
+  let f0_0 = mix(vec3f(spec0), base.rgb, metal0);
+
+  var surf = SculptedSurface(
+    base,
+    n0,
+    rough0,
+    metal0,
+    coat0,
+    coatR0,
+    spec0,
+    f0_0,
+    pile,
+    m.emission.rgb * led.rgb,
+    1.0,
+    0.0,
+    0.0,
+    variance,
+  );
+
+  let bulbs = sculptedPose[in.car].bulbs;
+  let motion = sculptedPose[in.car].surface;
+  let rotorHeat = sculptedPose[in.car].rotor;
+  let paintColor = sculptedPose[in.car].paintColor;
+  let paintFinish = sculptedPose[in.car].paintFinish;
+  let glassCrack = sculptedPose[in.car].glassCrack;
+  let lampDamage = sculptedPose[in.car].lampDamage;
+  let tireDamage = sculptedPose[in.car].tireDamage;
+
+  let cabin = m.flags.y > 0.5;
+  if (m.flags.x > 0.0) {
+    surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
+  }
+  if (cabin) {
+    surf = vehiclePbrInteriorSurface(in, m, surf, fw);
+  }
+  let isWheelBone = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
+  if (isWheelBone) {
+    surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
+  }
+  if (!glass) {
+    surf = vehicleDamagePaintWear(in, m, surf, fw);
+  }
+
+  let n = surf.n;
+  let v = normalize(u.eye.xyz - in.p);
+  let l = u.sun.xyz;
+  let h = (l + v) * inverseSqrt(max(1e-7, dot(l + v, l + v)));
+  let nv = clamp(dot(n, v), 0.001, 1.0);
+  let nl = max(dot(n, l), 0.0);
+  let nh = clamp(dot(n, h), 0.0, 1.0);
+  let vh = clamp(dot(v, h), 0.0, 1.0);
+  let seen = litSunSeen(in.p, n);
+  let studio = 1.0 - min(tubeLights.header.w, 1.0) * 0.9;
+  let solar = u.sunColour.rgb * u.sun.w * knobs.lighting0.y * PI * studio;
+  let ambient = litAmbient(n, v, nl * seen, l, u.ambient.rgb) * knobs.lighting0.z * studio;
+  let r = reflect(-v, n);
+  let env = litEnv(n, v, r, l, solar, ambient, surf.rough, surf.coatR, in.rest.y);
+  let ibl = knobs.lamps0.w * studio;
+  var sky = env.skyBase * env.specAO * ibl;
+  var lacquer = env.skyCoat * env.coatAO * ibl;
+  if (tubeLights.header.y > 0.15) {
+    sky = ambient * ibl + (evalStudioSoftboxes(in.p, r, surf.rough) + vec3f(0.08 * surf.metal)) * knobs.lamps0.w * knobs.lighting0.w;
+    lacquer = ambient * ibl + evalStudioSoftboxes(in.p, r, surf.coatR) * knobs.lamps0.w * knobs.lighting0.w;
+  }
+  let exposure = u.ambient.w * knobs.lighting0.x;
+  let reflGain = knobs.paint1.y;
+  let sunlight = solar * nl * seen;
+  let directF = schlickF(vh, surf.f0);
+  let envF = schlickRoughF(nv, surf.f0, surf.rough);
+  let clearF = schlickF(nv, vec3f(0.04)).r * surf.coat;
+  let trans = 1.0 - clearF;
+  let diffuse = surf.base.rgb * (1.0 - surf.metal);
+  let directSpec = directF * ggxSpec(surf.rough, nv, nl, nh);
+  let directCoat = surf.coat * schlickF(vh, vec3f(0.04)) * ggxSpec(surf.coatR, nv, nl, nh);
+  let skySpec = sky * envF;
+  let coatSpec = lacquer * clearF;
+
+  let litEnvState = SculptedLighting(
+    v,
+    l,
+    h,
+    r,
+    nv,
+    nl,
+    nh,
+    vh,
+    seen,
+    studio,
+    solar,
+    sunlight,
+    ambient,
+    env.fill,
+    sky,
+    lacquer,
+    exposure,
+    reflGain,
+  );
+
+  var outColor = vec4f(0.0, 0.0, 0.0, 1.0);
+  if (glass) {
+    outColor = vehiclePbrGlassShade(
+      in,
+      m,
+      surf,
+      litEnvState,
+      fw,
+      envF,
+      directSpec,
+      directCoat,
+      skySpec,
+      coatSpec,
+      bulbs,
+      glassCrack,
+      lampDamage,
+    );
+  } else {
+    var em = vehiclePbrLampEmissive(in, m, surf.emissive, fw, bulbs, lampDamage);
+    em += vehiclePbrRotorEmissive(in, rotorHeat);
+    var local = litLocal(in.p, n, -v, diffuse, surf.rough, surf.coat);
+    if (cabin) {
+      local = vehiclePbrCabinShelter(local, exposure, m.flags.z > 0.5, false);
+    }
+    let occlusion = vehiclePbrCabinOcclusion(in, m) * surf.ao;
+    let directTransmission = trans * (1.0 - surf.coat * schlickF(nl, vec3f(0.04)).r);
+    let sunTerm = sunlight * ((diffuse * (1.0 - directF) / PI + directSpec * reflGain) * directTransmission + directCoat * reflGain);
+    let indirect = env.fill * diffuse * (1.0 - envF) * trans * (1.0 - surf.coat * 0.04);
+    let sheen = vehiclePbrInteriorSheen(surf, litEnvState, m);
+    let reflections = (skySpec * trans * trans + coatSpec) * reflGain;
+    let tubes = evalTubeLights(in.p, n, -v, surf.base.rgb, surf.rough, surf.metal, 0.0, 0.0) * knobs.lighting0.w * 0.275;
+    var lit = sunTerm * select(1.0, 0.22, cabin) + (indirect + sheen + reflections + tubes + local) * occlusion;
+    if (m.flags.x > 0.0) {
+      lit = vehiclePbrPaintRadiance(in, m, surf, litEnvState, lit, paintFinish);
+    }
+    outColor = vec4f(max(vec3f(0.0), (lit + em) * exposure), 1.0);
+  }
+  return outColor;
+}
+
+// Note: when override LOD_DITHER == false, Dawn/Metal dead-code-eliminates the discard branch,
+// preserving hardware Early-Z on all settled opaque cars. When LOD_DITHER == true, evaluating
+// discard AFTER sculptedLit keeps textureSampleBias and dpdx/dpdy in uniform control flow.
+@fragment fn fs_sculpted(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, false);
+  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return color;
+}
+
+@fragment fn fs_sculpted_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
+  let color = sculptedLit(in, front, false);
+  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  var velocity = vec2f(0.0);
+  if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) {
+    velocity = (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5);
+  }
+  return LitVelOut(color, velocity);
+}
+
+@fragment fn fs_sculpted_glass(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, true);
+  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return color;
+}
+
+@fragment fn fs_sculpted_glass_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
+  let color = sculptedLit(in, front, true);
+  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return LitVelOut(color, vec2f(0.0));
+}
+
+@fragment fn fs_sculpted_aux(in: SculptedV) -> @location(0) vec4f {
+  let out = vec4f(clamp(sculptedBase(in, sculptedFinish[in.ids.y]).rgb, vec3f(0.25), vec3f(1.0)), 0.0);
+  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return out;
+}
+`
+
+export interface SculptedShaderModules {
+  readonly damageVertex: string
+  readonly damage: string
+  readonly paint: string
+  readonly interior: string
+  readonly wheels: string
+  readonly lights: string
+  readonly glass: string
+}
+
+export interface ComposedSculptedShaders {
+  readonly color: string
+  readonly shadow: string
+}
+
+/**
+ * Composes deterministic COLOR & SHADOW WGSL modules from the 6 Wave 1–3 PBR/damage hook files.
+ * Optional `overrides` support unit-testing modular composition without mutating production WGSL.
+ */
+export function composeSculptedCarShaders(
+  overrides: Partial<SculptedShaderModules> = {},
+): ComposedSculptedShaders {
+  const damageVertex = overrides.damageVertex ?? VEHICLE_DAMAGE_VERTEX_WGSL
+  const damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  const paint = overrides.paint ?? VEHICLE_PBR_PAINT_WGSL
+  const interior = overrides.interior ?? VEHICLE_PBR_INTERIOR_WGSL
+  const wheels = overrides.wheels ?? VEHICLE_PBR_WHEELS_WGSL
+  const lights = overrides.lights ?? VEHICLE_PBR_LIGHTS_WGSL
+  const glass = overrides.glass ?? VEHICLE_PBR_GLASS_WGSL
+
+  const shadow =
+    HUSK_SHADOW_WGSL +
+    SCULPTED_POSE_WGSL +
+    damageVertex +
+    SCULPTED_SHADOW_ENTRY_WGSL
+
+  const color =
+    LIT_INSTANCED_SHADER_WGSL +
+    HUSK_WORLD_WGSL +
+    SCULPTED_POSE_WGSL +
+    SCULPTED_COLOR_HEADER_WGSL +
+    damage +
+    paint +
+    interior +
+    wheels +
+    lights +
+    glass +
+    SCULPTED_COLOR_ENTRYPOINTS_WGSL
+
+  return { color, shadow }
+}
