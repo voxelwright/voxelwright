@@ -658,7 +658,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Coloured neon, crimson taillight/brake & crisp twin headlight volumetric scattering (#1568, #2095).
       let cMax = max(l.colSpot.r, max(l.colSpot.g, l.colSpot.b));
       let cMin = min(l.colSpot.r, min(l.colSpot.g, l.colSpot.b));
-      let sat = select(0.0, (cMax - cMin) / cMax, cMax > 1e-4);
+      let sat = select(0.0, (cMax - cMin) / max(cMax, 1e-4), cMax > 1e-4);
       let gbMax = max(l.colSpot.g, l.colSpot.b);
       let isCrimson = smoothstep(0.55, 0.88, sat) * smoothstep(2.6, 5.0, l.colSpot.r / max(gbMax, 1e-4));
       let isHeadlight = select(0.0, 1.0, l.dirCone.w > 0.25 && l.params.y >= 0.62) * (1.0 - smoothstep(0.30, 0.55, sat));
@@ -728,7 +728,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     let locPeak = max(rawLocalScatter.r, max(rawLocalScatter.g, rawLocalScatter.b));
     var locScale = 1.0;
     if (locPeak > 0.22) {
-      locScale = (0.22 + 0.26 * (1.0 - exp(-(locPeak - 0.22) * 3.85))) / max(locPeak, 1e-4);
+      locScale = (0.22 + 0.26 * (1.0 - exp(-(locPeak - 0.22) * 3.8461538))) / max(locPeak, 1e-4);
     }
     let cappedLocalScatter = rawLocalScatter * locScale;
     let cappedCrimsonScatter = rawCrimsonScatter * crScale;
@@ -738,7 +738,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     var combLocalCrimson = cappedLocalScatter + cappedCrimsonScatter;
     let combPeak = max(combLocalCrimson.r, max(combLocalCrimson.g, combLocalCrimson.b));
     if (combPeak > 0.48) {
-      let combScale = (0.48 + 0.14 * (1.0 - exp(-(combPeak - 0.48) * 7.14))) / max(combPeak, 1e-4);
+      let combScale = (0.48 + 0.14 * (1.0 - exp(-(combPeak - 0.48) * 7.1428571))) / max(combPeak, 1e-4);
       combLocalCrimson *= combScale;
     }
     inScatter = albedo * envLightAccum * envWakeBoost * envSuppr * nonCrimsonTint * sigmaT + combLocalCrimson;
