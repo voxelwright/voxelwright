@@ -520,6 +520,22 @@ def part_maps(bad):
     p_ex, _ = PM.paint_distance(D_ex, np.ones(len(cy)), np.full(len(cy), 120.0), np.array([0., .4, 1.]), np.zeros(len(cy), bool))
     if np.any((clean_d > 0) & (p_ex > 0)):
         bad.append('partmaps clean_glass_distance broke glass/paint mutual exclusivity')
+    # #2123 review P1: diagonally touching UV islands stay isolated (4-connected chart segmentation)
+    ids_diag = np.zeros((64, 64), int)
+    ids_diag[10:30, 10:30] = 1; ids_diag[30:50, 30:50] = 2
+    dy_d, dx_d = np.nonzero(ids_diag)
+    d_diag = np.where(ids_diag[dy_d, dx_d] == 1, 16.0, -16.0).astype(np.float32)
+    c_diag = PM.clean_glass_distance(d_diag, ids_diag, dy_d, dx_d, 7.0)
+    if not np.allclose(c_diag, d_diag):
+        bad.append(f'partmaps clean_glass_distance merged diagonally touching UV islands: min1={c_diag[ids_diag[dy_d, dx_d]==1].min():.2f}, max2={c_diag[ids_diag[dy_d, dx_d]==2].max():.2f}')
+    # #2123 review P2: a qualifying 55-texel triangular quarter window survives smoothing
+    ids_qw = np.zeros((64, 64), int); ids_qw[4:60, 4:60] = 1
+    qy, qx = np.nonzero(ids_qw)
+    tri_mask = (qx >= 20) & (qy >= 20) & ((qx - 20) + (qy - 20) < 10)   # 10*11/2 = 55 px interior triangle
+    d_qw = np.where(tri_mask, 12.0, -12.0).astype(np.float32)
+    c_qw = PM.clean_glass_distance(d_qw, ids_qw, qy, qx, 7.0)
+    if int((c_qw > 0).sum()) < 30:
+        bad.append(f'partmaps clean_glass_distance erased 55-texel quarter pane (left {int((c_qw > 0).sum())} px)')
     if not bad:
         print(f'  ok   part maps store distances, paint ends at each part and rescues shadowed paint (chroma=32), clean_glass_distance cleans jaggy {q_raw["jaggy_ratio"]}->{q_clean["jaggy_ratio"]} and specks {q_raw["specks"]}->{q_clean["specks"]}; paintgate ok')
 

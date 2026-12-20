@@ -259,8 +259,9 @@ def clean_glass_distance(glass_d, ids, yy, xx, texel_mm, smooth_sigma=1.6, min_i
         return glass_d.copy()
     field = np.full((H, W), -REACH_MM, np.float32)
     field[yy, xx] = glass_d
+    struct4 = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], int)
     struct8 = np.ones((3, 3), int)
-    chart_id, _ = ndi.label(covered, structure=struct8)
+    chart_id, _ = ndi.label(covered, structure=struct4)
     slices = ndi.find_objects(chart_id)
     glass_charts = np.unique(chart_id[(field > 0) & covered])
     glass_charts = glass_charts[glass_charts > 0]
@@ -268,14 +269,19 @@ def clean_glass_distance(glass_d, ids, yy, xx, texel_mm, smooth_sigma=1.6, min_i
     out_grid = field.copy()
     mpp = float(max(texel_mm, 1e-3))
 
-    def drop_specks(m, sub_border):
+    def drop_specks(m, sub_border, protected=None):
         gl, gn = ndi.label(m)
         if gn == 0:
             return m
         gs = np.bincount(gl.ravel()); gs[0] = 0
         tb = np.bincount(gl[sub_border].ravel(), minlength=gn + 1) > 0
         lim = np.where(tb, min_border_speck, min_interior_speck)
-        keep = np.where((np.arange(gn + 1) > 0) & (gs >= lim))[0]
+        keep_mask = (np.arange(gn + 1) > 0) & (gs >= lim)
+        if protected is not None and protected.any():
+            # Keep any smoothed component that overlaps a pre-smooth qualifying pane (e.g. a small quarter window)
+            # so smoothing cannot erase a valid pane that shrank by a few pixels across the cutoff (#2123 review).
+            keep_mask |= (np.bincount(gl[protected].ravel(), minlength=gn + 1) > 0) & (np.arange(gn + 1) > 0)
+        keep = np.where(keep_mask)[0]
         return np.isin(gl, keep)
 
     for cid in glass_charts:
@@ -309,7 +315,7 @@ def clean_glass_distance(glass_d, ids, yy, xx, texel_mm, smooth_sigma=1.6, min_i
         work_d[~sub_g & sub_g2] = REACH_MM
         s = ndi.gaussian_filter(work_d[idx[0], idx[1]], smooth_sigma)
         b_cov = (s > 0) & sub_cov
-        b = drop_specks(b_cov, sub_border)
+        b = drop_specks(b_cov, sub_border, protected=sub_g2)
         if not b.any():
             out_grid[y0:y1, x0:x1][sub_cov] = np.minimum(sub_d[sub_cov], -REACH_MM)
             continue
@@ -317,7 +323,7 @@ def clean_glass_distance(glass_d, ids, yy, xx, texel_mm, smooth_sigma=1.6, min_i
             work_d[b_cov & ~b] = -REACH_MM
             s = ndi.gaussian_filter(work_d[idx[0], idx[1]], smooth_sigma)
         b_pad = s > 0
-        b_final = drop_specks(b_pad & sub_cov, sub_border)
+        b_final = drop_specks(b_pad & sub_cov, sub_border, protected=sub_g2)
         if not b_final.any():
             out_grid[y0:y1, x0:x1][sub_cov] = np.minimum(sub_d[sub_cov], -REACH_MM)
             continue
