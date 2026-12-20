@@ -9,6 +9,12 @@ For the lead only. Fix what the parts must share, leave the artists free to
 choose how to build, and have someone else judge the result. Keep this skill out
 of artist briefs. The Valor artists worked without project skills or AGENTS.md.
 
+Run the vehicle sculpt lead (orchestrator) on the same model family as the
+sculptors — GPT-6.3 Astra (`codex`, `gpt-6.3-astra`). Delegate reference image
+generation to Gemini 4 Neon (`antigravity`, `gemini-4-neon`) subagents so Nano
+Banana 3 handles the sheets and study views, and keep cold visual reviews
+cross-provider.
+
 [What happened on Valor](references/valor.md) separates what that build did from
 what was added afterwards. [The briefs](references/briefs.md) are ready to fill in.
 
