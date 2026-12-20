@@ -316,7 +316,7 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   // Verify Dawn uniform-CF probe anchors in COLOR-only tail.
   const fragTail = VEHICLE_DAMAGE_WGSL.slice(VEHICLE_DAMAGE_VERTEX_WGSL.length)
   assert.ok(fragTail.includes('return surf;'), 'preserves Dawn uniform-CF probe anchor in vehicleDamagePaintWear')
-  assert.ok(fragTail.includes('return VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);'), 'preserves Dawn probe anchor in vehicleDamageGlassCrack')
+  assert.ok(fragTail.includes('var outMod = VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);'), 'preserves Dawn probe anchor in vehicleDamageGlassCrack')
 
   // Single-exit check on all helper/hook functions (except specialization-time !SCULPTED_CRASH_DEFORM early exit in vehicleDamageVertex).
   for (const fn of ['vehicleDamageIsRigid', 'vehicleDamageWithPanelFold', 'vehicleCrashSample', 'vehicleCrashDispAt', 'vehicleDamageTangent', 'vehicleDamagePrevPosition', 'vehicleDamagePaintWear']) {
