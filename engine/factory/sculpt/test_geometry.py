@@ -99,6 +99,8 @@ create("Flat", [(0, 0, 0), (2, 0, 0), (0, 2, 0), (1, 2, 0)],
        [(0, 1, 2), (1, 0, 3), (2, 1, 3), (0, 2, 3)])
 flat = inspect("Flat")
 assert flat["issues"] and flat["objects"]["Flat"]["degenerate_components"] == 1, flat
+bpy.data.objects["Flat"].rotation_euler = (.6, .54, .2)
+assert inspect("Flat")["objects"]["Flat"]["degenerate_components"] == 1
 
 create("Empty", [], [])
 bpy.ops.object.camera_add()

@@ -79,12 +79,12 @@ def _inspect(obj, sheet, issues, cuts):
     bm = bmesh.new()
     try:
         bm.from_mesh(mesh)
-        return _topology(obj, bm, xyz, tris, polygons, sheet, issues)
+        return _topology(obj, bm, xyz, verts, tris, polygons, sheet, issues)
     finally:
         bm.free()
 
 
-def _topology(obj, bm, xyz, tris, polygons, sheet, issues):
+def _topology(obj, bm, xyz, verts, tris, polygons, sheet, issues):
     stats = dict(bounds=[xyz.min(0).tolist(), xyz.max(0).tolist()], faces=len(bm.faces),
                  open_components=0, closed_components=0)
 
@@ -123,15 +123,18 @@ def _topology(obj, bm, xyz, tris, polygons, sheet, issues):
         if sealed and consistent:
             closed.append(indices)
 
-    # Translate each island near zero before integrating signed tetrahedra.
     a, b, c = xyz[tris.T]
     cross = np.cross(b - a, c - a)
     areas = np.bincount(polygons, np.linalg.norm(cross, axis=1) / 2)
     report("degenerate_faces", np.flatnonzero(areas <= 1e-12))
-    volume = np.bincount(polygons, np.einsum("ij,ij->i", a - xyz[origins[polygons]], cross) / 6)
+    # Integrate near each island's origin before transforming. Rotating a flat
+    # shell in world space introduces roundoff that can look like real volume.
     # Blender mirrors the normal frame along with negative object scales.
-    if obj.matrix_world.is_negative:
-        volume *= -1
+    local = verts.astype(np.float64)
+    a, b, c = local[tris.T]
+    heights = a - local[origins[polygons]]
+    volumes = np.einsum("ij,ij->i", heights, np.cross(b - a, c - a)) / 6
+    volume = np.bincount(polygons, volumes) * abs(np.linalg.det(np.array(obj.matrix_world)[:3, :3]))
     shells = [(ids[0], volume[ids].sum()) for ids in closed]
     report("reversed_components", [i for i, v in shells if v < -1e-18])
     report("degenerate_components", [i for i, v in shells if abs(v) <= 1e-18])
