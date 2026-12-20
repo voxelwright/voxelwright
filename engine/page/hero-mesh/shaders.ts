@@ -14,6 +14,7 @@ import { HERO_SOOT } from "../hero-constants.ts"
 import { CRASH_RIG_NONE, HERO_BODY_PANEL_MASK, HERO_CUT_CORE, PATROL_AMBER, PATROL_BLUE, PATROL_RED, type V3 } from "./format.ts"
 import { HERO_LAYER_ID, OEM_MATERIAL_WGSL, HAS_PAINT_MATERIAL, PAINT_MATERIAL_SHIFT, HAS_PAINT_TINT, HAS_ALBEDO_ATLAS, OPAQUE_GLASS, WRECKED, STROBES_OFF, COARSE_SKIN, CENTRE_PIPES } from "./materials.ts"
 import { CAMERA_NEAR_DITHER_WGSL, VEHICLE_NEAR_FADE_END, VEHICLE_NEAR_FADE_START } from "../husk-materials.ts"
+import { ENV_PROBE_LOBE_WGSL } from "../vehicle-pbr-interior.ts"
 
 import { VEHICLE_FINISHES } from '../vehicle-finishes.ts'
 import { VEHICLE_DETAIL } from '../vehicle-surface.ts'
@@ -1810,6 +1811,7 @@ fn schlick(f0: vec3f, c: f32) -> vec3f {
   let x2 = x*x;
   return f0+(1.0-f0)*(x2*x2*x);
 }
+${ENV_PROBE_LOBE_WGSL}
 fn specularOcclusion(nv: f32, aoEff: f32, rough: f32) -> f32 {
   return clamp(pow(nv + aoEff, exp2(-16.0*rough - 1.0)) - 1.0 + aoEff, 0.0, 1.0);
 }
@@ -1936,8 +1938,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       let probeWeight = clamp(view.envProbe.x, 0.0, 1.0);
       let maxMip = view.envProbe.y;
       let probeExpo = view.envProbe.z;
-      let baseMip = clamp(m.rough * maxMip, 0.0, maxMip);
-      let coatMip = clamp(coatR * maxMip, 0.0, maxMip);
+      let baseMip = envProbeMip(m.rough, maxMip);
+      let coatMip = envProbeMip(coatR, maxMip);
       let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, baseMip).rgb * probeExpo;
       let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, reflectionDir, coatMip).rgb * probeExpo;
       let probeDiff = textureSampleLevel(envProbeTex, envProbeSampler, n, maxMip).rgb * probeExpo;
@@ -1953,8 +1955,8 @@ fn shade(in: SurfaceVertex, mIn: Material, front: bool) -> LightTerms {
       let horizonBounce = mix(ground,building,smoothstep(0.0,.12,reflectionDir.y));
       let skyVisibility = smoothstep(.18,.85,reflectionDir.y) * chassisVisibility;
       let hemispherical = mix(horizonBounce,skyUp,chassisVisibility);
-      reflectedSky = mix(horizonBounce,mix(radiance,hemispherical,clamp(m.rough*1.35,0.0,1.0)),skyVisibility);
-      reflectedCoat = mix(horizonBounce,mix(radiance,hemispherical,clamp(coatR*1.35,0.0,1.0)),skyVisibility);
+      reflectedSky = mix(horizonBounce,mix(radiance,hemispherical,envProbeBlur(m.rough)),skyVisibility);
+      reflectedCoat = mix(horizonBounce,mix(radiance,hemispherical,envProbeBlur(coatR)),skyVisibility);
     }
   }
   var amb = fill * knobs.lighting0.z * studio;${STYLE_C ? `

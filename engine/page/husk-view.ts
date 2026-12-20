@@ -24,6 +24,7 @@ import { HERO_PART_ID } from './hero-limits.mjs'
 import { HUSK_ANIM_DOOR_FL, HUSK_ANIM_DOOR_FR, huskDoorCount, huskExtraPaintVertices, huskDoorModelMatrix, huskOpenDoors, huskVisibleRanges, type HuskDoorPose, type HuskPartRange } from './husk-car.ts'
 import { getCachedWheelPack } from './wheel-pack.ts'
 import { wheels as createWheels, type WheelVehicle, type Wheels } from './wheels.ts'
+import { ENV_PROBE_LOBE_WGSL } from './vehicle-pbr-interior.ts'
 import { DEPTH, FAR, NEAR } from '../probe/gpu.ts'
 import { DEVICE } from './bay.ts'
 import { createNormalOctGpu, mipChainBytes, normalSourceSize, type NormalOctMeta, type NormalSource, type NormalUpload } from './normal-oct.ts'
@@ -98,6 +99,7 @@ ${LIGHT}
 ${SKY_IRRADIANCE_WGSL}
 ${NIGHT_SURFACE_WGSL}
 ${localLightsEval()}
+${ENV_PROBE_LOBE_WGSL}
 // In the world's shadow where the sun's maps say so; where they cannot say, in the sun (as pieces.ts reads them).
 fn litSunSeen(p: vec3f, n: vec3f) -> f32 {
   let sunny = sunlit(p, n, 0u);
@@ -180,15 +182,16 @@ fn litEnv(n: vec3f, v: vec3f, r: vec3f, l: vec3f, solar: vec3f, amb: vec3f, roug
     let skyVisibility = smoothstep(0.18, 0.85, r.y) * chassisVisibility;
     let hemispherical = mix(horizonBounce, skyUp, chassisVisibility);
     let skyTop = skyUp * 1.4;
-    reflectedSky = mix(horizonBounce, mix(skyTop, hemispherical, clamp(rough * 1.35, 0.0, 1.0)), skyVisibility);
-    reflectedCoat = mix(horizonBounce, mix(skyTop, hemispherical, clamp(coatR * 1.35, 0.0, 1.0)), skyVisibility);
+    reflectedSky = mix(horizonBounce, mix(skyTop, hemispherical, envProbeBlur(rough)), skyVisibility);
+    reflectedCoat = mix(horizonBounce, mix(skyTop, hemispherical, envProbeBlur(coatR)), skyVisibility);
   }
   if (hasProbe) {
     let probeWeight = clamp(huskEnv.probe.x, 0.0, 1.0);
     let maxMip = huskEnv.probe.y;
     let probeExpo = huskEnv.probe.z;
-    let baseMip = clamp(rough * maxMip, 0.0, maxMip);
-    let coatMip = clamp(coatR * maxMip * mix(1.0, 0.55, nightW), 0.0, maxMip);
+    let baseMip = envProbeMip(rough, maxMip);
+    // At night the coat is read as if it were smoother, not some mips up: the same streak on every probe size.
+    let coatMip = envProbeMip(coatR * mix(1.0, 0.55, nightW), maxMip);
     let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, r, baseMip).rgb * probeExpo;
     let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, r, coatMip).rgb * probeExpo;
     let probeDiff = textureSampleLevel(envProbeTex, envProbeSampler, n, maxMip).rgb * probeExpo;
