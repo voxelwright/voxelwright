@@ -1,18 +1,72 @@
-// Vehicle-agnostic pose & rig evaluator for sculpted glTF 2.0 cars (#2162).
-// Evaluates the 16-bone skeletal hierarchy (body, doors, 4x wheel steer/susp + roll,
-// 5x cabin controls), per-model shader uniform parameters, and door/cabin/hand anchors
-// purely from `SculptedCarManifest` + decoded `SculptedRigBone` metadata.
+// Vehicle-agnostic 28-bone pose & rig evaluator for sculpted glTF 2.0 cars (#2162, #2163).
+// Evaluates the frozen 28-bone skeletal hierarchy:
+//   0:     Body root
+//   1..2:  Door_FL, Door_FR
+//   3..10: 4 corners x 2 (Wheel_* fixed caliper/knuckle, *_Roll detachable tire+rim)
+//   11..15: 5 cabin active controls (Steering, Tach, Speed, Pedal.Accelerator, Pedal.Brake)
+//   16..19: 4 hub-mounted spinning brake rotors (FL_Rotor..RR_Rotor, detachableWithWheel=false)
+//   20..25: 6 breakaway/articulated body panels (FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, GRILLE_FRONT, AUX)
+//   26..27: 2 reserved extensible slots
+// Zero hardcoded float offsets live here: every pose slot reads from `SCULPTED_POSE_LAYOUT`.
 import { huskModelMatrix, type HuskCarPose } from './husk-car.ts'
+import { HUSK_MIN_ROUGHNESS, type HuskPaintOverride } from './husk-materials.ts'
 import { STREET_WHEEL_ID, writeVehicleSurface } from './vehicle-surface.ts'
 import type { Wheels } from './wheels.ts'
 import type { DriverDoor } from './car-entry.ts'
-import { SCULPTED_BONE_COUNT, type SculptedRigBone } from './sculpted-car-decode.ts'
+import {
+  SCULPTED_BONE,
+  SCULPTED_BONE_COUNT,
+  SCULPTED_PART_ID,
+  sculptedPaneZone,
+  type SculptedPartRange,
+  type SculptedRigBone,
+  type SculptedTierKind,
+} from './sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from './sculpted-car-manifest.ts'
 
-/** Per-car pose storage record width in 32-bit floats: 16 cur mats + 16 prev mats + 4 vec4f = 528. */
-export const SCULPTED_POSE_WORDS = SCULPTED_BONE_COUNT * 16 * 2 + 16
+export { SCULPTED_BONE, SCULPTED_BONE_COUNT }
+
+const BONE_FLOATS = SCULPTED_BONE_COUNT * 16 // 28 * 16 = 448 floats (1792 bytes)
+const SCALAR_START = BONE_FLOATS * 2 // 896 floats (3584 bytes)
+
+/**
+ * Frozen single-owner float32 layout matching WGSL `struct SculptedPose` (16-byte aligned).
+ * Total record width: 936 floats (3744 bytes per car instance).
+ */
+export const SCULPTED_POSE_LAYOUT = Object.freeze({
+  BONE_FLOATS,
+  PREV_OFFSET: BONE_FLOATS,
+  BULBS_OFFSET: SCALAR_START + 0,
+  SURFACE_OFFSET: SCALAR_START + 4,
+  ROTOR_OFFSET: SCALAR_START + 8,
+  DASH_OFFSET: SCALAR_START + 12,
+  PAINT_COLOR_OFFSET: SCALAR_START + 16,
+  PAINT_FINISH_OFFSET: SCALAR_START + 20,
+  GLASS_CRACK_OFFSET: SCALAR_START + 24,
+  LAMP_DAMAGE_OFFSET: SCALAR_START + 28,
+  TIRE_DAMAGE_OFFSET: SCALAR_START + 32,
+  LOD_DITHER_OFFSET: SCALAR_START + 36,
+  TOTAL_WORDS: SCALAR_START + 40,
+})
+
+/** Per-car pose storage record width in 32-bit floats (`SCULPTED_POSE_LAYOUT.TOTAL_WORDS = 936`). */
+export const SCULPTED_POSE_WORDS = SCULPTED_POSE_LAYOUT.TOTAL_WORDS
 /** Per-model uniform parameters width in 32-bit floats: 7 x vec4f = 28 (112 bytes). */
 export const SCULPTED_MODEL_PARAMS_WORDS = 28
+
+export interface SculptedDamageScalars {
+  /** Per-zone glass crack severity `[front, rear, left, right]` in `[0, 1]`. */
+  readonly glassCrack?: readonly [number, number, number, number]
+  /** Per-lamp damage/shatter `[headL, headR, tailL, tailR]` in `[0, 1]`. */
+  readonly lampDamage?: readonly [number, number, number, number]
+  /** Per-corner tire deflation/damage `[FL, FR, RL, RR]` in `[0, 1]`. */
+  readonly tireDamage?: readonly [number, number, number, number]
+}
+
+export interface SculptedVisibleSpan {
+  first: number
+  count: number
+}
 
 export interface SculptedDriverTelemetry {
   readonly carKey?: number
@@ -136,9 +190,135 @@ export function writeSculptedModelParams<T extends Float32Array>(out: T, manifes
   return out
 }
 
+const clamp01 = (v: number): number => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0)
+
+/** Writes complementary IGN LOD cross-fade state `(cut, mode, phase, tier)` into `SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET`. */
+export function writeSculptedLodDither(
+  out: Float32Array,
+  offset: number,
+  cut: number,
+  mode: -1 | 0 | 1,
+  phase: number,
+  tier: number,
+): void {
+  const at = offset + SCULPTED_POSE_LAYOUT.LOD_DITHER_OFFSET
+  out[at] = Number.isFinite(cut) ? Math.max(0, Math.min(1, cut)) : 0
+  out[at + 1] = mode
+  out[at + 2] = Number.isFinite(phase) ? phase : 0
+  out[at + 3] = Number.isFinite(tier) ? tier : 0
+}
+
+/** Writes optional per-car repaint color & finish override into `PAINT_COLOR_OFFSET` / `PAINT_FINISH_OFFSET`. */
+export function writeSculptedPaintOverride(
+  out: Float32Array,
+  offset: number,
+  paint?: HuskPaintOverride | null,
+): void {
+  const cp = offset + SCULPTED_POSE_LAYOUT.PAINT_COLOR_OFFSET
+  const fp = offset + SCULPTED_POSE_LAYOUT.PAINT_FINISH_OFFSET
+  if (!paint) {
+    out[cp] = 0; out[cp + 1] = 0; out[cp + 2] = 0; out[cp + 3] = 0
+    out[fp] = 0; out[fp + 1] = 0; out[fp + 2] = 0; out[fp + 3] = 0
+    return
+  }
+  const w = clamp01(paint.weight ?? 1)
+  out[cp] = Math.max(0, Number.isFinite(paint.color[0]) ? paint.color[0] : 0)
+  out[cp + 1] = Math.max(0, Number.isFinite(paint.color[1]) ? paint.color[1] : 0)
+  out[cp + 2] = Math.max(0, Number.isFinite(paint.color[2]) ? paint.color[2] : 0)
+  out[cp + 3] = w
+  if (paint.finish && w > 0) {
+    const flake = clamp01(paint.finish.flake ?? 0)
+    out[fp] = Math.max(HUSK_MIN_ROUGHNESS, Math.min(0.98, paint.finish.roughness))
+    out[fp + 1] = clamp01(paint.finish.metallic)
+    out[fp + 2] = clamp01(paint.finish.clearcoat)
+    out[fp + 3] = (paint.finish.pearl ? 3 : 1) + flake
+  } else {
+    out[fp] = 0; out[fp + 1] = 0; out[fp + 2] = 0; out[fp + 3] = 0
+  }
+}
+
+/** Writes per-car glass crack, lamp damage, and tire deflation scalars into `SCULPTED_POSE_LAYOUT`. */
+export function writeSculptedDamageScalars(
+  out: Float32Array,
+  offset: number,
+  damage?: SculptedDamageScalars | null,
+): void {
+  const gp = offset + SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET
+  const lp = offset + SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET
+  const tp = offset + SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET
+  const gc = damage?.glassCrack
+  const ld = damage?.lampDamage
+  const td = damage?.tireDamage
+  for (let i = 0; i < 4; i++) {
+    out[gp + i] = gc ? clamp01(gc[i]) : 0
+    out[lp + i] = ld ? clamp01(ld[i]) : 0
+    out[tp + i] = td ? clamp01(td[i]) : 0
+  }
+}
+
 /**
- * Evaluates all 16 bone matrices + lamp bulbs + wheel surface/rain + brake rotor heat + dash
- * indicators for one sculpted car instance into `out` starting at float offset `offset`.
+ * Coalesces visible `(partId, paneId)` index sub-ranges into minimal contiguous spans, skipping
+ * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set)
+ * with zero fragment `discard` in Early-Z pipelines.
+ */
+export function sculptedVisiblePartRanges(
+  ranges: readonly SculptedPartRange[],
+  partMask: number,
+  shatteredGlass: number,
+  skipShatteredPanes = true,
+  out: SculptedVisibleSpan[] = [],
+): SculptedVisibleSpan[] {
+  out.length = 0
+  const mask = partMask >>> 0
+  const glassBits = shatteredGlass >>> 0
+  const fixedGlassVisible = ((mask >>> SCULPTED_PART_ID.GLASS_FIXED) & 1) !== 0
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]
+    if (r.count <= 0) continue
+    if (r.partId >= 0 && r.partId < 32 && ((mask >>> r.partId) & 1) === 0) continue
+    if (skipShatteredPanes && r.paneId > 0) {
+      // Match hero-mesh wreck glass rule: clearing GLASS_FIXED hides all panes (including door glass).
+      if (!fixedGlassVisible) continue
+      const zone = sculptedPaneZone(r.paneId)
+      if (zone >= 0 && ((glassBits >>> zone) & 1) !== 0) continue
+    }
+    const prev = out.length > 0 ? out[out.length - 1] : null
+    if (prev && prev.first + prev.count === r.first) {
+      prev.count += r.count
+    } else {
+      out.push({ first: r.first, count: r.count })
+    }
+  }
+  return out
+}
+
+const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+
+function extractGlassCrackFromCar(car: HuskCarPose): readonly [number, number, number, number] | undefined {
+  let any = false
+  glassCrackScratch[0] = 0
+  glassCrackScratch[1] = 0
+  glassCrackScratch[2] = 0
+  glassCrackScratch[3] = 0
+  const hide = car.hide
+  for (let i = 0; i < hide.length; i++) {
+    const gc = hide[i]?.deform?.glassCrack
+    if (!gc) continue
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(gc[z] ?? 0)
+      if (v > glassCrackScratch[z]) {
+        glassCrackScratch[z] = v
+        any = true
+      }
+    }
+  }
+  return any ? glassCrackScratch : undefined
+}
+
+/**
+ * Evaluates all 28 bone matrices + lamp bulbs + wheel surface/rain + brake rotor heat + dash
+ * indicators + paint/damage/LOD-dither scalars for one sculpted car instance into `out`
+ * starting at float offset `offset`.
  */
 export function fillSculptedRig(
   out: Float32Array,
@@ -151,10 +331,15 @@ export function fillSculptedRig(
   rain: number,
   doorOverrides?: SculptedDoorOverrides | null,
   driver?: SculptedDriverTelemetry,
+  tierKind: SculptedTierKind = 'hero',
+  damage?: SculptedDamageScalars | null,
 ): void {
+  const L = SCULPTED_POSE_LAYOUT
+  const B = SCULPTED_BONE
   const { cellsPerMeter, fineCellsPerMeter } = sculptedCarFit(manifest)
   const st = wheels?.get(sculptedWheelKey(car.key))
   const w = st?.wheels
+  const coarse = tierKind === 'coarse'
 
   huskModelMatrix(rootScratch, car, origin)
   // `huskModelMatrix` scales by `HUSK_UNIT = 0.25` (world cells per fine cell).
@@ -164,27 +349,51 @@ export function fillSculptedRig(
 
   const fl = doorOverrides?.left ?? car.doorFL ?? 0
   const fr = doorOverrides?.right ?? car.doorFR ?? 0
-  pivotBoneMatrix(out, offset + 16, rootScratch, rig[1].pivot, UP, -fl)
-  pivotBoneMatrix(out, offset + 32, rootScratch, rig[2].pivot, UP, fr)
+  // Gate door articulation on bone presence (never force doors shut on coarse tiers that keep door bones).
+  if (rig[B.DOOR_FL]?.present) {
+    pivotBoneMatrix(out, offset + 16 * B.DOOR_FL, rootScratch, rig[B.DOOR_FL].pivot, UP, -fl)
+  } else {
+    out.set(rootScratch, offset + 16 * B.DOOR_FL)
+  }
+  if (rig[B.DOOR_FR]?.present) {
+    pivotBoneMatrix(out, offset + 16 * B.DOOR_FR, rootScratch, rig[B.DOOR_FR].pivot, UP, fr)
+  } else {
+    out.set(rootScratch, offset + 16 * B.DOOR_FR)
+  }
 
   for (let i = 0; i < 4; i++) {
-    const fixed = 3 + i * 2
+    const fixed = B.WHEEL_FL + i * 2
+    const roll = fixed + 1
+    const rotor = B.ROTOR_FL + i
     const corner = w?.[i]
     const susp = (corner?.susp ?? 0) / cellsPerMeter
     const steer = -(corner?.steer ?? 0)
-    pivotBoneMatrix(out, offset + 16 * fixed, rootScratch, rig[fixed].pivot, UP, steer, susp)
-    pivotBoneMatrix(
-      out,
-      offset + 16 * (fixed + 1),
-      rootScratch,
-      rig[fixed].pivot,
-      UP,
-      steer,
-      susp,
-      corner?.roll ?? 0,
-    )
-    if (corner?.detached) out.fill(0, offset + 16 * fixed, offset + 16 * (fixed + 2))
-    out[offset + 520 + i] = corner?.heat ?? 0
+    const rollAngle = corner?.roll ?? 0
+    const fixedBone = rig[fixed]
+    const rotorBone = rig[rotor]
+    const hasSeparateRotor = Boolean(rotorBone?.present)
+
+    if (fixedBone?.present) {
+      pivotBoneMatrix(out, offset + 16 * fixed, rootScratch, fixedBone.pivot, UP, steer, susp)
+      pivotBoneMatrix(out, offset + 16 * roll, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
+      // Hub-mounted rotors steer and articulate around the steering knuckle (`fixedBone.pivot`).
+      pivotBoneMatrix(out, offset + 16 * rotor, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
+      if (corner?.detached) {
+        if (hasSeparateRotor) {
+          // Split hub rotor (`detachableWithWheel=false`): only detachable tire+rim (`*_Roll`) blanks out.
+          out.fill(0, offset + 16 * roll, offset + 16 * (roll + 1))
+        } else {
+          // Legacy unsplit wheel asset: blank wheel hub, roll, and rotor slot cleanly.
+          out.fill(0, offset + 16 * fixed, offset + 16 * (fixed + 2))
+          out.fill(0, offset + 16 * rotor, offset + 16 * (rotor + 1))
+        }
+      }
+    } else {
+      out.set(rootScratch, offset + 16 * fixed)
+      out.set(rootScratch, offset + 16 * roll)
+      out.set(rootScratch, offset + 16 * rotor)
+    }
+    out[offset + L.ROTOR_OFFSET + i] = coarse ? 0 : (corner?.heat ?? 0)
   }
 
   const rigSpec = manifest.rig
@@ -198,34 +407,62 @@ export function fillSculptedRig(
 
   const speedKmh = Math.abs(driver?.kmh ?? st?.surface.speedKmh ?? 0)
   const mph = speedKmh / 1.609344
-  out[offset + 515] = Math.min(999, Math.round(mph))
-  out[offset + 524] = driver ? (driver.gear > 0 ? 3 : driver.gear < 0 ? 1 : 2) : speedKmh > 1 ? 3 : 0
-  out[offset + 525] = 0
-  out[offset + 526] = 0
-  out[offset + 527] = 0
 
-  const rpmFrac = driver
-    ? Math.max(0, Math.min(1, (driver.rpm * maxRpm - idleRpm) / Math.max(1, maxRpm - idleRpm)))
-    : Math.min(1, speedKmh * 0.0046)
-  const speedFrac = Math.min(1, mph / maxSpeedMph)
-  const throttle = Math.min(1, Math.max(0, driver?.throttle ?? 0))
-  const brake = Math.min(1, Math.max(0, car.lamps?.[0] ?? 0))
-
-  const cabinAngles = [
-    -steerRatio * (st?.steer ?? 0),
-    -dialSweep * rpmFrac,
-    -dialSweep * speedFrac,
-    -accelTravel * throttle,
-    -brakeTravel * brake,
-  ]
-  for (let i = 11; i < SCULPTED_BONE_COUNT; i++) {
-    pivotBoneMatrix(out, offset + 16 * i, rootScratch, rig[i].pivot, rig[i].axis, cabinAngles[i - 11])
+  if (coarse) {
+    for (let i = B.CABIN_STEERING; i <= B.CABIN_PEDAL_BRAKE; i++) {
+      out.set(rootScratch, offset + 16 * i)
+    }
+    out[offset + L.BULBS_OFFSET + 3] = 0
+    out[offset + L.DASH_OFFSET] = 0
+  } else {
+    const rpmFrac = driver
+      ? Math.max(0, Math.min(1, (driver.rpm * maxRpm - idleRpm) / Math.max(1, maxRpm - idleRpm)))
+      : Math.min(1, speedKmh * 0.0046)
+    const speedFrac = Math.min(1, mph / maxSpeedMph)
+    const throttle = Math.min(1, Math.max(0, driver?.throttle ?? 0))
+    const brake = Math.min(1, Math.max(0, car.lamps?.[0] ?? 0))
+    const cabinAngles = [
+      -steerRatio * (st?.steer ?? 0),
+      -dialSweep * rpmFrac,
+      -dialSweep * speedFrac,
+      -accelTravel * throttle,
+      -brakeTravel * brake,
+    ]
+    for (let i = 0; i < 5; i++) {
+      const boneIdx = B.CABIN_STEERING + i
+      const b = rig[boneIdx]
+      if (b?.present) {
+        pivotBoneMatrix(out, offset + 16 * boneIdx, rootScratch, b.pivot, b.axis, cabinAngles[i])
+      } else {
+        out.set(rootScratch, offset + 16 * boneIdx)
+      }
+    }
+    out[offset + L.BULBS_OFFSET + 3] = Math.min(999, Math.round(mph))
+    out[offset + L.DASH_OFFSET] = driver ? (driver.gear > 0 ? 3 : driver.gear < 0 ? 1 : 2) : speedKmh > 1 ? 3 : 0
   }
 
-  out[offset + 512] = car.lamps?.[2] ?? 0
-  out[offset + 513] = car.lamps?.[0] ?? 0
-  out[offset + 514] = car.lamps?.[1] ?? 0
-  writeVehicleSurface(out, offset + 516, st?.surface, rain)
+  // Breakaway/articulated panel bones (20..25) & reserved extensible slots (26..27) follow body root at rest.
+  for (let i = B.PANEL_FRONT_BUMPER; i < SCULPTED_BONE_COUNT; i++) {
+    out.set(rootScratch, offset + 16 * i)
+  }
+
+  out[offset + L.BULBS_OFFSET] = car.lamps?.[2] ?? 0
+  out[offset + L.BULBS_OFFSET + 1] = car.lamps?.[0] ?? 0
+  out[offset + L.BULBS_OFFSET + 2] = car.lamps?.[1] ?? 0
+  writeVehicleSurface(out, offset + L.SURFACE_OFFSET, st?.surface, rain)
+  out[offset + L.DASH_OFFSET + 1] = 0
+  out[offset + L.DASH_OFFSET + 2] = 0
+  out[offset + L.DASH_OFFSET + 3] = 0
+  writeSculptedPaintOverride(out, offset, car.paint ?? null)
+  const glassCrack = damage?.glassCrack ?? extractGlassCrackFromCar(car)
+  writeSculptedDamageScalars(
+    out,
+    offset,
+    damage || glassCrack
+      ? { glassCrack, lampDamage: damage?.lampDamage, tireDamage: damage?.tireDamage }
+      : null,
+  )
+  writeSculptedLodDither(out, offset, 0, 0, 0, 0)
 }
 
 /** Builds a `DriverDoor` description in body-center cells from a rig door bone and manifest dimensions. */

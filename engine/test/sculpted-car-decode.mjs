@@ -30,6 +30,7 @@ import {
   fillSculptedRig,
   pivotBoneMatrix,
   SCULPTED_MODEL_PARAMS_WORDS,
+  SCULPTED_POSE_LAYOUT,
   SCULPTED_POSE_WORDS,
   sculptedDriverCabin,
   sculptedDriverDoor,
@@ -619,11 +620,12 @@ function buildSyntheticCarGlb({
   // Detached RR wheel (bones 9 & 10) zeroes out cleanly.
   assert.equal(buf.subarray(9 * 16, 11 * 16).every((v) => v === 0), true, 'detached wheel bones zeroed')
 
-  // Lamps, rotor heat, speed (60 mph), and gear (3 = Drive) written to exact pose slots.
-  assert.ok(Math.abs(buf[512] - 1.5) < 1e-5 && Math.abs(buf[513] - 0.8) < 1e-5 && Math.abs(buf[514] - 0.25) < 1e-5)
-  assert.equal(buf[515], 60, '96.56064 km/h -> 60 mph')
-  assert.ok(Math.abs(buf[520] - 0.7) < 1e-5, 'FL rotor heat packed')
-  assert.equal(buf[524], 3, 'forward gear -> Drive (3)')
+  // Lamps, rotor heat, speed (60 mph), and gear (3 = Drive) written to exact SCULPTED_POSE_LAYOUT slots.
+  const L = SCULPTED_POSE_LAYOUT
+  assert.ok(Math.abs(buf[L.BULBS_OFFSET] - 1.5) < 1e-5 && Math.abs(buf[L.BULBS_OFFSET + 1] - 0.8) < 1e-5 && Math.abs(buf[L.BULBS_OFFSET + 2] - 0.25) < 1e-5)
+  assert.equal(buf[L.BULBS_OFFSET + 3], 60, '96.56064 km/h -> 60 mph')
+  assert.ok(Math.abs(buf[L.ROTOR_OFFSET] - 0.7) < 1e-5, 'FL rotor heat packed')
+  assert.equal(buf[L.DASH_OFFSET], 3, 'forward gear -> Drive (3)')
 
   // Door, cabin, and steering grip anchor helpers.
   const doorSpec = sculptedDriverDoor(decoded.rig[1], manifest)
@@ -645,10 +647,10 @@ function buildSyntheticCarGlb({
   const revDriver = { carKey: 42, rpm: 0.4, kmh: -24, gear: -1, throttle: 0.5 }
   fillSculptedRig(twoCarBuf, 0, car, [64, 0, 0], decoded.rig, manifest, wheelState, 0, null, revDriver)
   fillSculptedRig(twoCarBuf, SCULPTED_POSE_WORDS, parkedCar, [64, 0, 0], decoded.rig, manifest, undefined, 0, null, undefined)
-  assert.equal(twoCarBuf[524], 1, 'reversing driven car selects Reverse gear (1)')
-  assert.equal(twoCarBuf[SCULPTED_POSE_WORDS + 524], 0, 'stationary second car stays in Park (0)')
-  assert.ok(twoCarBuf[515] > 0 && twoCarBuf[SCULPTED_POSE_WORDS + 515] === 0, 'digital speed applies only to driven car')
-  ok('16-bone rig matrix math, door/wheel/cabin kinematics, keyed telemetry & anchor helpers')
+  assert.equal(twoCarBuf[L.DASH_OFFSET], 1, 'reversing driven car selects Reverse gear (1)')
+  assert.equal(twoCarBuf[SCULPTED_POSE_WORDS + L.DASH_OFFSET], 0, 'stationary second car stays in Park (0)')
+  assert.ok(twoCarBuf[L.BULBS_OFFSET + 3] > 0 && twoCarBuf[SCULPTED_POSE_WORDS + L.BULBS_OFFSET + 3] === 0, 'digital speed applies only to driven car')
+  ok('28-bone rig matrix math, door/wheel/cabin kinematics, keyed telemetry & anchor helpers')
 }
 
 // ── 5. Unified `husk-street.ts` integration & `#2160` reflection inclusion ──
@@ -736,7 +738,11 @@ function buildSyntheticCarGlb({
     assert.deepEqual(street.sculptedModels, ['valor_duelist'])
     await street.warm('rgba16float')
     const sculptedPipes = mock.pipelinesCreated.filter((l) => l.startsWith('sculpted-car-'))
-    assert.equal(sculptedPipes.length, 6, `expected 6 sculpted pipelines (solid0/1, glass0/1, aux, shadow), got ${sculptedPipes.join(',')}`)
+    assert.equal(
+      sculptedPipes.length,
+      6,
+      `expected 6 default sculpted pipelines (5 zero-discard Early-Z + shadow), got ${sculptedPipes.join(',')}`,
+    )
 
     const loadRes = await street.loadModel('valor_duelist', ['unused-hsk.bin'])
     assert.equal(loadRes.name, 'valor_duelist')
@@ -840,7 +846,7 @@ if (existsSync(CACHED_VALOR_NEAR)) {
     expectedWheelbaseMeters: VALOR_DUELIST_MANIFEST.wheelbaseMeters,
     strictRig: true,
   })
-  assert.equal(decoded.info.rigPresentMask, 0xffff, 'real Valor near GLB has all 16 rig bones')
+  assert.equal((decoded.info.rigPresentMask & 0xffff) >>> 0, 0xffff, 'real Valor near GLB has all 16 core rig bones')
   assert.ok(decoded.info.counts.exterior > 100_000)
   assert.ok(decoded.info.counts.wheels > 50_000)
   assert.ok(decoded.info.counts.interior > 50_000)
@@ -871,7 +877,7 @@ if (existsSync(CACHED_VALOR_NEAR)) {
       defaultDoorOpenDegrees: VALOR_DUELIST_MANIFEST.door.defaultOpenDegrees,
       strictRig: true,
     })
-    assert.equal(tDecoded.info.rigPresentMask, 0xffff)
+    assert.equal((tDecoded.info.rigPresentMask & 0xffff) >>> 0, 0xffff)
     assert.ok(tDecoded.info.triangles < decoded.info.triangles)
     ok(`real cached Valor traffic GLB decoded (${tDecoded.info.triangles} tris, ${tDecoded.info.textures} textures)`)
   }

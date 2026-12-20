@@ -398,6 +398,7 @@ let checks = [
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
+  ['sculpted-car-layout', 'node', ['test/sculpted-car-layout.mjs'], false, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],

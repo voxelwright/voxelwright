@@ -1849,7 +1849,7 @@ export function createHuskStreet(
         slot.lampAt = huskLampAt(asset.loaded.header.lamps)
         slot.url = asset.url
         slot.packVariant = 'desktop'
-        slot.gpuBytes = loadedGpuBytes(asset.loaded) + (asset.secondary ? loadedGpuBytes(asset.secondary) : 0)
+        slot.gpuBytes = asset.allTiers.reduce((sum, t) => sum + loadedGpuBytes(t), 0)
         slot.queueBytes = 0
         slot.shown.length = 0
         slot.activeCars.length = 0

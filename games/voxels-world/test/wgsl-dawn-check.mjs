@@ -69,6 +69,79 @@ try {
     const { DYNAMIC_SBV_CULL_WGSL, DYNAMIC_SBV_BIN_WGSL, DYNAMIC_SBV_TRACE_WGSL, DYNAMIC_SBV_SUN_WGSL } = await import('/page/dynamic-sbv-wgsl.ts')
     const { SHARD_COMPUTE_WGSL, SHARD_RENDER_WGSL, SHARD_RENDER_REACTIVE_WGSL } = await import('/page/debris-shards.ts')
     const { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } = await import('/page/sculpted-car-shader.ts')
+    const { composeSculptedCarShaders } = await import('/page/vehicle-pbr-compose.ts')
+    const { VEHICLE_PBR_PAINT_WGSL } = await import('/page/vehicle-pbr-paint.ts')
+    const { VEHICLE_PBR_INTERIOR_WGSL } = await import('/page/vehicle-pbr-interior.ts')
+    const { VEHICLE_PBR_WHEELS_WGSL } = await import('/page/vehicle-pbr-wheels.ts')
+    const { VEHICLE_PBR_LIGHTS_WGSL } = await import('/page/vehicle-pbr-lights.ts')
+    const { VEHICLE_PBR_GLASS_WGSL } = await import('/page/vehicle-pbr-glass.ts')
+    const { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } = await import('/page/vehicle-damage-wgsl.ts')
+    // Probe uniform control flow (`fwidth` + `textureSample`) in every Wave 1-3 hook and shared
+    // `sculptedPose`/`bodyPose`/`bonePose`/`strain` access across COLOR and SHADOW (#2163).
+    const mustReplace = (src, from, to) => {
+      if (!src.includes(from)) throw new Error(`sculpted-car uniform-CF probe target missing: ${from}`)
+      return src.replace(from, to)
+    }
+    const probeDamageVertex = mustReplace(
+      VEHICLE_DAMAGE_VERTEX_WGSL,
+      'return VehicleVertexDeform(p, n, 0.0);',
+      'let s = clamp(sculptedPose[car].tireDamage.x * length(bodyPose[1].xyz - bonePose[1].xyz), 0.0, 1.0); return VehicleVertexDeform(p, n, s);',
+    )
+    const probeDamageFrag = mustReplace(
+      mustReplace(
+        VEHICLE_DAMAGE_WGSL.slice(VEHICLE_DAMAGE_VERTEX_WGSL.length),
+        'return surf;',
+        'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.wear = clamp(s.wear + duv.x * 0.0 + t.a * 0.0, 0.0, 1.0); return s;',
+      ),
+      'return VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);',
+      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); return VehicleGlassCrackMod(duv * 0.0, t.a * 0.0, 0.0);',
+    )
+    const probePaint = mustReplace(
+      mustReplace(
+        mustReplace(
+          VEHICLE_PBR_PAINT_WGSL,
+          'var slope = vec2f(0.0);',
+          'var slope = fwidth(panel) * 0.0;',
+        ),
+        'return surf;',
+        'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.rough = clamp(s.rough + duv.x * 0.0 + t.a * 0.0, 0.055, 1.0); return s;',
+      ),
+      'return baseLit;',
+      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); return baseLit + vec3f(duv.x * 0.0 + t.r * 0.0);',
+    )
+    const probeComposed = composeSculptedCarShaders({
+      damageVertex: probeDamageVertex,
+      damage: probeDamageVertex + probeDamageFrag,
+      paint: probePaint,
+      interior: mustReplace(
+        VEHICLE_PBR_INTERIOR_WGSL,
+        'return surf;',
+        'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.ao = clamp(s.ao + duv.x * 0.0 + t.a * 0.0, 0.0, 1.0); return s;',
+      ),
+      wheels: mustReplace(
+        VEHICLE_PBR_WHEELS_WGSL,
+        'return surf;',
+        'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.aniso = duv.x * 0.0 + t.a * 0.0; return s;',
+      ),
+      lights: mustReplace(
+        mustReplace(
+          VEHICLE_PBR_LIGHTS_WGSL,
+          'var slope = vec2f(0.0);',
+          'var slope = fwidth(panel) * 0.0;',
+        ),
+        'var em = baseEm;',
+        'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var em = baseEm + vec3f(duv.x * 0.0 + t.r * 0.0);',
+      ),
+      glass: mustReplace(
+        mustReplace(
+          VEHICLE_PBR_GLASS_WGSL,
+          'let crack = vehicleDamageGlassCrack(',
+          'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); let crack = vehicleDamageGlassCrack(',
+        ),
+        'return vec4f(rad, alpha);',
+        'return vec4f(rad + vec3f(duv.x * 0.0 + t.r * 0.0), alpha);',
+      ),
+    })
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -120,6 +193,8 @@ try {
       HUSK_SHADOW_WGSL,
       SCULPTED_CAR_COLOR: SCULPTED_CAR_COLOR_WGSL,
       SCULPTED_CAR_SHADOW: SCULPTED_CAR_SHADOW_WGSL,
+      SCULPTED_CAR_HOOKS_UNIFORM_CF: probeComposed.color,
+      SCULPTED_CAR_SHADOW_SHARED_DEFORM: probeComposed.shadow,
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
       NORMAL_OCT_BUILD: NORMAL_OCT_BUILD_WGSL,
