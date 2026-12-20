@@ -33,7 +33,11 @@ class Vec {
 
 const isVec = (v) => v instanceof Vec
 const vec2f = (x = 0, y = x) => isVec(x) ? new Vec([x.d[0], x.d[1]]) : new Vec([x, y])
-const vec3f = (x = 0, y = x, z = x) => isVec(x) ? new Vec([x.d[0], x.d[1], x.d[2]]) : new Vec([x, y, z])
+const vec3f = (x = 0, y = x, z = x) => {
+  if (isVec(x) && x.d.length === 2) return new Vec([x.d[0], x.d[1], y])
+  if (isVec(x) && x.d.length >= 3) return new Vec([x.d[0], x.d[1], x.d[2]])
+  return new Vec([x, y, z])
+}
 const vec4f = (x = 0, y = x, z = x, w = x) => {
   if (isVec(x) && x.d.length === 3) return new Vec([x.d[0], x.d[1], x.d[2], y])
   if (isVec(x) && x.d.length === 4) return new Vec([...x.d])
@@ -448,7 +452,7 @@ const identityBone = (scale = 38) => [
   vec4f(0, 0, scale, 0),
   vec4f(0, 0, 0, 1),
 ]
-const rotatedDoorBone = (scale = 38, angleRad = 1.0) => {
+const yawBone = (scale = 38, angleRad = 0) => {
   const c = Math.cos(angleRad), s = Math.sin(angleRad)
   return [
     vec4f(scale * c, 0, -scale * s, 0),
@@ -457,19 +461,25 @@ const rotatedDoorBone = (scale = 38, angleRad = 1.0) => {
     vec4f(0, 0, 0, 1),
   ]
 }
-const makePose = (doorFlOpenRad = 0, doorFrOpenRad = 0) => {
-  const bone = Array.from({ length: 28 }, () => identityBone(38))
-  if (doorFlOpenRad !== 0) bone[1] = rotatedDoorBone(38, doorFlOpenRad)
-  if (doorFrOpenRad !== 0) bone[2] = rotatedDoorBone(38, doorFrOpenRad)
+const makePose = (doorFlOpenRad = 0, doorFrOpenRad = 0, bodyYawRad = 0) => {
+  const bone = Array.from({ length: 28 }, () => yawBone(38, bodyYawRad))
+  if (doorFlOpenRad !== 0) bone[1] = yawBone(38, bodyYawRad + doorFlOpenRad)
+  if (doorFrOpenRad !== 0) bone[2] = yawBone(38, bodyYawRad + doorFrOpenRad)
   return { bone }
 }
 const envState = {
   u: { eye: vec4f(0, 1.5, 4, 1), sun: vec4f(0.4, 0.8, 0.4, 1) },
-  sculptedPose: [makePose(0, 0), makePose(0.95, 0)],
+  sculptedPose: [
+    makePose(0, 0, 0),
+    makePose(0.95, 0, 0),
+    makePose(0, 0.95, 0),
+    makePose(0, 0, (5 * Math.PI) / 180),
+    makePose(0, 0, (45 * Math.PI) / 180),
+  ],
 }
 const wgsl = buildEvaluator(VEHICLE_PBR_INTERIOR_WGSL, envState)
 
-// ── 4. Charlie sheen BRDF invariants (r = 0.0, 0.07, 0.25, 0.5, 0.75, 1.0) ───
+// ── 4. Charlie sheen BRDF invariants (including raw r = 0.0 and 1.0 in WGSL) ─
 const PI = Math.PI
 for (const r of [0.0, 0.001, 0.07, 0.15, 0.25, 0.5, 0.75, 1.0]) {
   const rr = Math.max(0.07, Math.min(1.0, r))
@@ -490,11 +500,38 @@ for (const r of [0.0, 0.001, 0.07, 0.15, 0.25, 0.5, 0.75, 1.0]) {
     prevE = e
   }
 
-  // Numerical hemisphere integration of exact WGSL Charlie D * V * nl <= 1.0 (energy conservation)
+  // Numerical hemisphere integration calling vehiclePbrInteriorSheen directly (sunlight = nl, fill = sky = 0)
+  // Pass raw `r` (including 0.0 and 1.0) into m.pile.w so the WGSL clamp itself is tested.
   for (const nv of [0.05, 0.2, 0.5, 0.85, 0.99]) {
     const Nmu = 64, Nphi = 48
     const sinV = Math.sqrt(Math.max(0, 1 - nv * nv))
     let integral = 0
+    const matRaw = {
+      albedo: vec4f(0.5, 0.5, 0.5, 1),
+      mr: vec4f(0.8, 0, 0, 0),
+      emission: vec4f(0, 0, 0, 0),
+      optics: vec4f(0.04, 0, 0, 0),
+      pile: vec4f(1, 1, 1, r),
+      flags: vec4f(0, 0, 0, 0), // exterior cabinScale=1.0 to verify raw BRDF energy <= 1.0
+      extra0: vec4f(0, 0, 0, 0),
+      extra1: vec4f(0, 0, 0, 0),
+    }
+    const surfRaw = {
+      base: vec4f(0.5, 0.5, 0.5, 1),
+      n: vec3f(0, 1, 0),
+      rough: 0.8,
+      metal: 0,
+      coat: 0,
+      coatR: 0.1,
+      spec: 0.04,
+      f0: vec3f(0.04, 0.04, 0.04),
+      pile: vec3f(1, 1, 1),
+      emissive: vec3f(0, 0, 0),
+      ao: 1,
+      aniso: 0,
+      wear: 0,
+      variance: 0,
+    }
     for (let i = 0; i < Nmu; i++) {
       const nl = (i + 0.5) / Nmu
       const sinL = Math.sqrt(Math.max(0, 1 - nl * nl))
@@ -504,13 +541,36 @@ for (const r of [0.0, 0.001, 0.07, 0.15, 0.25, 0.5, 0.75, 1.0]) {
         const hy = sinL * Math.sin(phi)
         const hz = nv + nl
         const nh = hz / Math.hypot(hx, hy, hz)
-        const D = wgsl.interiorCharlieD(nh, alpha)
-        const V = wgsl.interiorCharlieV(nv, nl, alpha)
-        assert.ok(Number.isFinite(D) && Number.isFinite(V) && D >= 0 && V >= 0, `D,V finite & >=0 at r=${r}`)
-        integral += Math.min(16, D * V) * nl * (1 / Nmu) * ((2 * PI) / Nphi)
+        const lit = {
+          v: vec3f(sinV, nv, 0),
+          l: vec3f(sinL * Math.cos(phi), nl, sinL * Math.sin(phi)),
+          h: vec3f(hx / Math.hypot(hx, hy, hz), nh, hy / Math.hypot(hx, hy, hz)),
+          r: vec3f(0, 1, 0),
+          nv,
+          nl,
+          nh,
+          vh: 0.8,
+          seen: 1,
+          studio: 1,
+          solar: vec3f(1, 1, 1),
+          sunlight: vec3f(nl, nl, nl), // matches composer: sunlight = solar * nl * seen
+          ambient: vec3f(0, 0, 0),
+          fill: vec3f(0, 0, 0),
+          sky: vec3f(0, 0, 0),
+          lacquer: vec3f(0, 0, 0),
+          exposure: 1,
+          reflGain: 1,
+        }
+        const out = wgsl.vehiclePbrInteriorSheen(surfRaw, lit, matRaw)
+        assert.ok(Number.isFinite(out.x) && out.x >= 0, `vehiclePbrInteriorSheen finite & >=0 at r=${r}`)
+        integral += out.x * (1 / Nmu) * ((2 * PI) / Nphi)
       }
     }
-    assert.ok(integral >= 0 && integral <= 1.0, `hemisphere Charlie integral <= 1.0 at r=${r}, nv=${nv}: ${integral.toFixed(4)}`)
+    assert.ok(integral >= 0 && integral <= 1.0, `hemisphere vehiclePbrInteriorSheen integral <= 1.0 at r=${r}, nv=${nv}: ${integral.toFixed(4)}`)
+    if (r >= 0.25 && nv >= 0.2 && nv <= 0.85) {
+      const eFit = wgsl.interiorCharlieAlbedo(nv, alpha)
+      assert.ok(Math.abs(integral - eFit) < 0.14, `direct integral (${integral.toFixed(3)}) tracks interiorCharlieAlbedo (${eFit.toFixed(3)}) at r=${r}, nv=${nv}`)
+    }
   }
 }
 
@@ -518,7 +578,7 @@ for (const r of [0.0, 0.001, 0.07, 0.15, 0.25, 0.5, 0.75, 1.0]) {
 const makeMat = (opts = {}) => ({
   albedo: vec4f(...(opts.albedo ?? [0.5, 0.5, 0.5, 1])),
   mr: vec4f(opts.rough ?? 0.5, opts.metal ?? 0, opts.coat ?? 0, opts.coatR ?? 0.1),
-  emission: vec4f(0, 0, 0, 0),
+  emission: vec4f(...(opts.emissive ?? [0, 0, 0]), opts.normalScale ?? 0),
   optics: vec4f(0.04, opts.trans ?? 0, 0, 0),
   pile: vec4f(...(opts.sheenCol ?? [0, 0, 0]), opts.sheenRough ?? 0),
   flags: vec4f(0, opts.cabin ?? 1, opts.panel ?? 0, 0),
@@ -546,7 +606,7 @@ const makeSurf = (opts = {}) => ({
   spec: 0.04,
   f0: vec3f(0.04, 0.04, 0.04),
   pile: vec3f(...(opts.sheenCol ?? [0, 0, 0])),
-  emissive: vec3f(0, 0, 0),
+  emissive: vec3f(...(opts.emissive ?? [0, 0, 0])),
   ao: 1,
   aniso: 0,
   wear: 0,
@@ -579,7 +639,7 @@ const headSheen = wgsl.vehiclePbrInteriorSheen(makeSurf({ sheenCol: [0.6, 0.6, 0
 const rimSheen = wgsl.vehiclePbrInteriorSheen(makeSurf({ sheenCol: [0.6, 0.6, 0.65] }), makeLit(0.08, 0.7, 0.15), makeMat({ sheenCol: [0.6, 0.6, 0.65], sheenRough: 0.45 }))
 assert.ok(rimSheen.x > headSheen.x * 2.5, `Charlie sheen grazing rim (${rimSheen.x.toFixed(4)}) > head-on (${headSheen.x.toFixed(4)})`)
 
-// Diffuse attenuation check at grazing eye
+// Diffuse attenuation check at grazing eye (also tests raw sheenRough = 0.0 in WGSL)
 envState.u.eye = vec4f(40, 0.82, 0, 1) // grazing angle to up-facing (0, 1, 0) surface at p=(0, 0.8, 0)
 const alcSurf = wgsl.vehiclePbrInteriorSurface(
   makeVert({ p: [0, 0.8, 0], n: [0, 1, 0] }),
@@ -587,23 +647,33 @@ const alcSurf = wgsl.vehiclePbrInteriorSurface(
   makeSurf({ base: [1, 1, 1, 1], rough: 0.85, sheenCol: [0.8, 0.8, 0.8] }),
   0.1,
 )
+const alcZeroRough = wgsl.vehiclePbrInteriorSurface(
+  makeVert({ p: [0, 0.8, 0], n: [0, 1, 0] }),
+  makeMat({ sheenCol: [0.8, 0.8, 0.8], sheenRough: 0.0 }),
+  makeSurf({ base: [1, 1, 1, 1], rough: 0.85, sheenCol: [0.8, 0.8, 0.8] }),
+  0.1,
+)
 assert.ok(alcSurf.base.x < 0.75 && alcSurf.base.x >= 0.04, `diffuse attenuated under grazing Charlie sheen (${alcSurf.base.x.toFixed(3)})`)
+assert.ok(Number.isFinite(alcZeroRough.base.x) && alcZeroRough.base.x >= 0.04 && alcZeroRough.base.x <= 1.0, 'raw sheenRough=0.0 produces finite bounded attenuation')
 ok('Charlie / Estevez-Kulla sheen BRDF energy, monotonicity & edge-case invariants')
 
-// ── 5. Leather micro-grain, AA fade, stitch preservation & perforated hide ────
+// ── 5. Leather micro-grain, smooth fw AA fade, real-asset exclusions & perforated hide ────
 envState.u.eye = vec4f(0, 2.0, 2.0, 1)
-const leatherNear = wgsl.vehiclePbrInteriorSurface(
-  makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
-  makeMat({ cabin: 1 }),
-  makeSurf({ rough: 0.45, metal: 0, coat: 0, variance: 0 }),
-  0.02,
-)
-const leatherFar = wgsl.vehiclePbrInteriorSurface(
-  makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
-  makeMat({ cabin: 1 }),
-  makeSurf({ rough: 0.45, metal: 0, coat: 0, variance: 0 }),
-  0.5,
-)
+const leatherTilts = [0.01, 0.04, 0.07, 0.12, 0.25, 0.5].map((fwVal) => {
+  const s = wgsl.vehiclePbrInteriorSurface(
+    makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
+    makeMat({ cabin: 1 }),
+    makeSurf({ rough: 0.45, metal: 0, coat: 0, variance: 0 }),
+    fwVal,
+  )
+  return Math.hypot(s.n.x, s.n.z)
+})
+assert.ok(leatherTilts[0] > 0.001, `close leather gets subtle pebble normal micro-detail (tilt=${leatherTilts[0].toFixed(5)})`)
+for (let k = 1; k < leatherTilts.length; k++) {
+  assert.ok(leatherTilts[k] <= leatherTilts[k - 1] + 1e-6, `leather fw AA fade monotone non-increasing (${leatherTilts[k]} <= ${leatherTilts[k - 1]})`)
+}
+assert.equal(leatherTilts[leatherTilts.length - 1], 0, 'distant leather grain fades smoothly to zero for zero shimmer')
+
 const leatherStitch = wgsl.vehiclePbrInteriorSurface(
   makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
   makeMat({ cabin: 1 }),
@@ -616,15 +686,42 @@ const exteriorSame = wgsl.vehiclePbrInteriorSurface(
   makeSurf({ rough: 0.45, metal: 0, coat: 0, variance: 0 }),
   0.02,
 )
-const tiltNear = Math.hypot(leatherNear.n.x, leatherNear.n.z)
-const tiltFar = Math.hypot(leatherFar.n.x, leatherFar.n.z)
-const tiltStitch = Math.hypot(leatherStitch.n.x, leatherStitch.n.z)
-assert.ok(tiltNear > 0.001, `close leather gets subtle pebble normal micro-detail (tilt=${tiltNear.toFixed(5)})`)
-assert.equal(tiltFar, 0, 'distant leather grain fades smoothly to zero for zero shimmer')
-assert.equal(tiltStitch, 0, 'high-variance stitching/seams preserve crisp normal contrast')
+assert.equal(Math.hypot(leatherStitch.n.x, leatherStitch.n.z), 0, 'high-variance stitching/seams preserve crisp normal contrast')
 assert.equal(exteriorSame.rough, 0.45, 'exterior material untouched by interior grain')
 
-// Perforated hide center pore (rest=(0.5/6, 25, 0.5/6) hits pore center at panelUV * 6)
+// Verify real authored interior material parameter profiles:
+// fabrics, speaker perforations, palette trim, inlays, displays, and crystal glass must NOT get leather grain.
+const realNonLeatherMaterials = [
+  ['Charcoal Alcantara', { rough: 0.724, sheenCol: [0.044, 0.041, 0.038], sheenRough: 0.66 }],
+  ['Graphite headlining', { rough: 0.790, sheenCol: [0.023, 0.022, 0.020], sheenRough: 0.66 }],
+  ['Herringbone webbing', { rough: 0.540, sheenCol: [0.019, 0.018, 0.017], sheenRough: 0.66 }],
+  ['Tufted wool carpet', { rough: 0.840, sheenCol: [0.023, 0.021, 0.020], sheenRough: 0.66 }],
+  ['Speaker perforations', { rough: 0.538 }],
+  ['Solid trim (palette)', { rough: 0.45, panel: 1 }],
+  ['Illuminated trim (palette)', { rough: 0.45, panel: 1, emissive: [1.4, 1.4, 1.4] }],
+  ['Winged V inlay', { rough: 0.252, metal: 0.58, coat: 0.24, emissive: [0.265, 0.265, 0.265] }],
+  ['Faceted idle display', { rough: 0.182, metal: 0.11, coat: 0.17, emissive: [0.456, 0.456, 0.456] }],
+]
+for (const [label, opts] of realNonLeatherMaterials) {
+  const out = wgsl.vehiclePbrInteriorSurface(
+    makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
+    makeMat({ cabin: 1, ...opts }),
+    makeSurf({ ...opts, variance: 0 }),
+    0.02,
+  )
+  assert.equal(Math.hypot(out.n.x, out.n.z), 0, `${label} must receive zero leather micro-grain tilt`)
+}
+for (const [label, rough] of [['Anthracite dash leather', 0.446], ['Perforated sport hide', 0.465], ['Perforated wheel grip', 0.413]]) {
+  const out = wgsl.vehiclePbrInteriorSurface(
+    makeVert({ rest: [3.17, 25.4, 8.23], n: [0, 1, 0] }),
+    makeMat({ cabin: 1, rough }),
+    makeSurf({ rough, variance: 0 }),
+    0.02,
+  )
+  assert.ok(Math.hypot(out.n.x, out.n.z) > 0.001, `${label} receives subtle leather pebble grain`)
+}
+
+// Perforated hide center pore (opt-in pbrExtra0.y = 1.0)
 const perfCenter = wgsl.vehiclePbrInteriorSurface(
   makeVert({ rest: [0.5 / 6, 25, 0.5 / 6], n: [0, 1, 0] }),
   makeMat({ cabin: 1, extra0: [0, 1, 0, 0] }),
@@ -632,9 +729,9 @@ const perfCenter = wgsl.vehiclePbrInteriorSurface(
   0.02,
 )
 assert.ok(perfCenter.base.x < 0.25 && perfCenter.rough > 0.7 && perfCenter.ao < 0.8, 'perforated hide darkens & roughens pores cleanly')
-ok('Leather micro-grain AA fade, stitch preservation & perforated hide')
+ok('Leather micro-grain fw AA fade, real-asset exclusions, stitch preservation & perforated hide')
 
-// ── 6. Anisotropic brushed metal tangent guard & piano-black / crystal clearcoat ─
+// ── 6. Anisotropic brushed metal tangent guard, yaw stability & piano-black/crystal clearcoat ─
 const normalsToCheck = [
   [0, 1, 0],
   [0, -1, 0],
@@ -649,10 +746,11 @@ const tangentsToCheck = [
   [0, 1, 0, 1], // collinear with Y pole normal
   [0.57735, 0.57735, 0.57735, 1], // collinear with diagonal normal
 ]
+const testPose = envState.sculptedPose[0].bone[0]
 for (const nArr of normalsToCheck) {
   const n = vec3f(...nArr)
   for (const tArr of tangentsToCheck) {
-    const basis = wgsl.interiorTangentBasis(n, vec4f(...tArr))
+    const basis = wgsl.interiorTangentBasis(n, n, vec4f(...tArr), testPose, 38)
     for (const vec of [basis.t, basis.b]) {
       const len = Math.hypot(...vec.d)
       assert.ok(Number.isFinite(len) && Math.abs(len - 1) < 1e-4, `basis unit length for n=${nArr}, t=${tArr}: ${len}`)
@@ -668,12 +766,56 @@ for (const nArr of normalsToCheck) {
 }
 
 const brushedMetal = wgsl.vehiclePbrInteriorSurface(
-  makeVert({ n: [0, 1, 0], tangent: [0, 0, 0, 0], rest: [10, 32, 5] }),
+  makeVert({ n: [0, 1, 0], tangent: [0, 0, 0, 0], rest: [10, 32, 5], car: 0 }),
   makeMat({ cabin: 1 }),
   makeSurf({ base: [0.85, 0.87, 0.90, 1], metal: 0.92, rough: 0.34 }),
   0.02,
 )
 assert.ok(brushedMetal.aniso > 0.5, `brushed metal activates anisotropy even with missing tangent (${brushedMetal.aniso})`)
+
+// Yaw-invariance check: same rest point on near-horizontal trim with no tangent at yaw 0°, 5°, and 45°
+// (moving eye with car so bentNormal local view matches, testing car-locked streak roughness & local normal).
+const brushedYawTest = (carIdx, yawDeg) => {
+  const rad = (yawDeg * Math.PI) / 180
+  const c = Math.cos(rad), s = Math.sin(rad)
+  // Rotate world eye around Y by +yawDeg matching yawBone
+  envState.u.eye = vec4f(2.0 * s, 2.0, 2.0 * c, 1)
+  const res = wgsl.vehiclePbrInteriorSurface(
+    makeVert({ p: [0, 0.8, 0], n: [0, 1, 0], tangent: [0, 0, 0, 0], rest: [10.37, 32.11, 5.43], car: carIdx }),
+    makeMat({ cabin: 1 }),
+    makeSurf({ base: [0.85, 0.87, 0.90, 1], n: [0, 1, 0], metal: 0.92, rough: 0.347 }),
+    0.02,
+  )
+  // Transform resulting world normal back to car-local frame (transpose of yawBone)
+  const lx = c * res.n.x - s * res.n.z
+  const ly = res.n.y
+  const lz = s * res.n.x + c * res.n.z
+  return { rough: res.rough, localN: [lx, ly, lz] }
+}
+const yaw0 = brushedYawTest(0, 0)
+const yaw5 = brushedYawTest(3, 5)
+const yaw45 = brushedYawTest(4, 45)
+assert.ok(Math.abs(yaw0.rough - yaw5.rough) < 1e-5 && Math.abs(yaw0.rough - yaw45.rough) < 1e-5, `brushed streak roughness invariant under yaw (${yaw0.rough} vs ${yaw5.rough} vs ${yaw45.rough})`)
+for (let k = 0; k < 3; k++) {
+  assert.ok(Math.abs(yaw0.localN[k] - yaw5.localN[k]) < 1e-4 && Math.abs(yaw0.localN[k] - yaw45.localN[k]) < 1e-4, `brushed car-local normal invariant under yaw (axis ${k})`)
+}
+envState.u.eye = vec4f(0, 2.0, 2.0, 1)
+
+// Brushed streak Nyquist fw fade check (completely gone by fw=0.07)
+const brushFade02 = wgsl.vehiclePbrInteriorSurface(
+  makeVert({ n: [0, 1, 0], tangent: [0, 0, 0, 0], rest: [10.37, 32.11, 5.43] }),
+  makeMat({ cabin: 1 }),
+  makeSurf({ base: [0.85, 0.87, 0.90, 1], metal: 0.92, rough: 0.347 }),
+  0.02,
+)
+const brushFade07 = wgsl.vehiclePbrInteriorSurface(
+  makeVert({ n: [0, 1, 0], tangent: [0, 0, 0, 0], rest: [10.37, 32.11, 5.43] }),
+  makeMat({ cabin: 1 }),
+  makeSurf({ base: [0.85, 0.87, 0.90, 1], metal: 0.92, rough: 0.347 }),
+  0.07,
+)
+assert.equal(brushFade07.rough, 0.347, 'brushed hairline modulation fades out cleanly by fw=0.07')
+assert.notEqual(brushFade02.rough, 0.347, 'brushed hairline modulation active at close range fw=0.02')
 
 const mirrorChrome = wgsl.vehiclePbrInteriorSurface(
   makeVert({ n: [0, 1, 0], tangent: [1, 0, 0, 1], rest: [10, 32, 5] }),
@@ -686,38 +828,67 @@ assert.equal(mirrorChrome.aniso, 0, 'mirror chrome stays isotropic')
 const pianoBlack = wgsl.vehiclePbrInteriorSurface(
   makeVert({ n: [0, 1, 0], rest: [10, 30, 0] }),
   makeMat({ cabin: 1 }),
-  makeSurf({ base: [0.018, 0.018, 0.02, 1], metal: 0, rough: 0.12, coat: 0, coatR: 0.4 }),
+  makeSurf({ base: [0.018, 0.018, 0.02, 1], metal: 0, rough: 0.12, coat: 0, coatR: 0.4, variance: 0 }),
   0.02,
 )
-assert.ok(pianoBlack.coat >= 0.88 && pianoBlack.coatR >= 0.055 && pianoBlack.coatR <= 0.18, `piano-black gets crisp clearcoat (coat=${pianoBlack.coat}, coatR=${pianoBlack.coatR})`)
-ok('Anisotropic brushed metal tangent guard & piano-black/crystal clearcoat')
+const pianoBlackCurved = wgsl.vehiclePbrInteriorSurface(
+  makeVert({ n: [0, 1, 0], rest: [10, 30, 0] }),
+  makeMat({ cabin: 1 }),
+  makeSurf({ base: [0.018, 0.018, 0.02, 1], metal: 0, rough: 0.12, coat: 0, coatR: 0.234, variance: 0.003 }),
+  0.02,
+)
+assert.ok(pianoBlack.coat >= 0.88 && pianoBlack.coatR >= 0.065 && pianoBlack.coatR <= 0.10, `piano-black gets crisp clearcoat (coat=${pianoBlack.coat}, coatR=${pianoBlack.coatR})`)
+assert.ok(pianoBlackCurved.coatR > 0.22, `piano-black preserves Tokuyoshi-Kaplanyan variance AA on curved bezels (${pianoBlackCurved.coatR.toFixed(3)})`)
+
+// Instrument crystal glass must keep its authored low clearcoat (not forced to 0.96)
+const crystalGlass = wgsl.vehiclePbrInteriorSurface(
+  makeVert({ n: [0, 1, 0], rest: [20, 35, -15] }),
+  makeMat({ cabin: 1, trans: 0.998, rough: 0.057, coat: 0.045, coatR: 0.070 }),
+  makeSurf({ base: [0.945, 0.974, 1.0, 1], metal: 0, rough: 0.057, coat: 0.045, coatR: 0.070, variance: 0 }),
+  0.02,
+)
+assert.equal(crystalGlass.coat, 0.045, 'instrument crystal keeps authored low clearcoat instead of adding second mirror layer')
+ok('Anisotropic brushed metal tangent guard, yaw invariance & piano-black/crystal clearcoat')
 
 // ── 7. Spatial cabin cavity AO & local-light shelter bounds ──────────────────
 assert.equal(wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [0, 12, 0] }), makeMat({ cabin: 0 })), 1.0, 'exterior occlusion is 1.0')
 
-const aoFootwell = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [12, 12, 10], n: [0, 1, 0] }), makeMat({ cabin: 1 }))
-const aoUnderDash = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [18, 20, 10], n: [0, -0.9, 0.2] }), makeMat({ cabin: 1 }))
-const aoConsole = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [4, 24, 2], n: [0, 1, 0] }), makeMat({ cabin: 1 }))
-const aoHeadliner = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [0, 48, 8], n: [0, -0.96, 0] }), makeMat({ cabin: 1 }))
-const aoDashTop = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [16, 38, 12], n: [0.45, 0.89, 0] }), makeMat({ cabin: 1 }))
-const aoSideOuterClosed = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [0, 30, 26], n: [0, 0.4, -0.9], car: 0 }), makeMat({ cabin: 1 }))
-const aoSideOuterOpen = wgsl.vehiclePbrCabinOcclusion(makeVert({ rest: [0, 30, 26], n: [0, 0.4, -0.9], car: 1 }), makeMat({ cabin: 1 }))
+// Driver eye inside cabin at (0, 1.05, -0.35), looking at each surface from its visible side
+envState.u.eye = vec4f(0, 1.05, -0.35, 1)
+const aoFootwell = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0.3, 0.3, -0.25], rest: [12, 12, -10], n: [0, 1, 0] }), makeMat({ cabin: 1 }))
+const aoUnderDash = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0.45, 0.50, -0.25], rest: [18, 20, -10], n: [-0.75, -0.66, 0] }), makeMat({ cabin: 1 }))
+const aoConsole = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0.1, 0.60, 0.05], rest: [4, 24, 2], n: [0, 1, 0] }), makeMat({ cabin: 1 }))
+const aoHeadliner = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0, 1.25, -0.2], rest: [0, 48, -8], n: [0, -0.96, 0] }), makeMat({ cabin: 1 }))
+// Single-sided headliner whose authored normal points +Y (up) viewed from below (eye at y=1.05, p at y=1.25 -> dot < 0)
+const aoBackHeadliner = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0, 1.25, -0.2], rest: [0, 48, -8], n: [0, 0.96, 0] }), makeMat({ cabin: 1 }))
+// Dash top viewed from slightly above cowl (eye at y=1.18, x=0.1)
+envState.u.eye = vec4f(0.1, 1.18, -0.3, 1)
+const aoDashTop = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0.4, 0.95, -0.3], rest: [16, 38, -12], n: [0.45, 0.89, 0] }), makeMat({ cabin: 1 }))
+envState.u.eye = vec4f(0, 1.05, 0, 1)
+// Side-matched door boost: car 1 has FL door (-Z) open, car 2 has FR door (+Z) open
+const aoLeftClosed = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0, 0.75, -0.65], rest: [0, 30, -26], n: [0, 0.4, 0.9], car: 0 }), makeMat({ cabin: 1 }))
+const aoLeftFlOpen = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0, 0.75, -0.65], rest: [0, 30, -26], n: [0, 0.4, 0.9], car: 1 }), makeMat({ cabin: 1 }))
+const aoRightFlOpen = wgsl.vehiclePbrCabinOcclusion(makeVert({ p: [0, 0.75, 0.65], rest: [0, 30, 26], n: [0, 0.4, -0.9], car: 1 }), makeMat({ cabin: 1 }))
+envState.u.eye = vec4f(0, 2.0, 2.0, 1)
 
 for (const [label, v] of [
   ['footwell', aoFootwell],
   ['underDash', aoUnderDash],
   ['console', aoConsole],
   ['headliner', aoHeadliner],
+  ['backHeadliner', aoBackHeadliner],
   ['dashTop', aoDashTop],
-  ['outerClosed', aoSideOuterClosed],
-  ['outerOpen', aoSideOuterOpen],
+  ['leftClosed', aoLeftClosed],
+  ['leftFlOpen', aoLeftFlOpen],
+  ['rightFlOpen', aoRightFlOpen],
 ]) {
   assert.ok(Number.isFinite(v) && v >= 0.14 && v <= 0.94, `${label} AO in [0.14, 0.94]: ${v}`)
 }
 assert.ok(aoFootwell < aoConsole && aoConsole < aoDashTop, `AO ordering footwell(${aoFootwell.toFixed(3)}) < console(${aoConsole.toFixed(3)}) < dashTop(${aoDashTop.toFixed(3)})`)
 assert.ok(aoUnderDash < aoDashTop * 0.45, `under-dash overhang (${aoUnderDash.toFixed(3)}) much darker than dash top (${aoDashTop.toFixed(3)})`)
 assert.ok(aoHeadliner > aoFootwell && aoHeadliner < aoDashTop, `headliner (${aoHeadliner.toFixed(3)}) softer than dashTop (${aoDashTop.toFixed(3)}) and brighter than footwell (${aoFootwell.toFixed(3)})`)
-assert.ok(aoSideOuterOpen > aoSideOuterClosed, `open door increases outer cabin AO (${aoSideOuterOpen.toFixed(3)} > ${aoSideOuterClosed.toFixed(3)})`)
+assert.ok(Math.abs(aoBackHeadliner - aoHeadliner) < 0.01, `back-facing headliner matches front-facing headliner (${aoBackHeadliner.toFixed(3)} vs ${aoHeadliner.toFixed(3)})`)
+assert.ok(aoLeftFlOpen > aoRightFlOpen && aoLeftFlOpen > aoLeftClosed, `FL open door boosts FL (-Z) side (${aoLeftFlOpen.toFixed(3)}) more than closed FR (+Z) side (${aoRightFlOpen.toFixed(3)})`)
 
 // Shelter preserves hue & stays finite, monotonic, and attenuated
 const sh0 = wgsl.vehiclePbrCabinShelter(vec3f(0, 0, 0), 1.0, false, false)

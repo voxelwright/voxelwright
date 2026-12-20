@@ -1,8 +1,8 @@
 // Vehicle-agnostic sculpted-car interior PBR WGSL hooks (#2163, #2178).
 // Implements Wave 1.2:
 //   - Energy-conserving Charlie / Estevez-Kulla sheen BRDF consuming m.pile.rgb + m.pile.w
-//   - Object-space (rest) micro-grain leather & perforated hide with footprint AA & stitch preservation
-//   - Guarded-tangent anisotropic brushed metal + low-roughness piano-black & instrument crystal clearcoat
+//   - Object-space (rest) micro-grain leather & opt-in perforated hide (pbrExtra0.y) with fw AA & stitch preservation
+//   - Car-local guarded-tangent brushed metal (anisotropy + stable rest-space hairlines) & AA'd piano-black / crystal clearcoat
 //   - Spatially-aware cabin cavity / roof / footwell / window-aperture AO & smooth local-light shelter
 // All hooks execute in uniform control flow and remain single-exit for fast Metal AGX compilation.
 
@@ -12,29 +12,32 @@ struct InteriorBasis {
   b: vec3f,
 }
 
-// Guarded tangent frame for brushed metal & micro-grain: falls back cleanly when TANGENT is absent or collinear.
-fn interiorTangentBasis(n: vec3f, tangent: vec4f) -> InteriorBasis {
+// Guarded car-local-stable tangent frame: uses vertex TANGENT when valid & non-collinear,
+// otherwise builds an orthonormal basis from car-local axes so brushed streaks never swim under yaw.
+fn interiorTangentBasis(n: vec3f, localN: vec3f, tangent: vec4f, pose: mat4x4f, poseScale: f32) -> InteriorBasis {
   let tProj = tangent.xyz - n * dot(n, tangent.xyz);
   let tLen2 = dot(tProj, tProj);
   let validT = abs(tangent.w) > 0.5 && tLen2 > 1e-6;
-  let fallbackAxis = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(n.y) > 0.92);
-  let fallbackCross = cross(fallbackAxis, n);
-  let fallbackLen2 = dot(fallbackCross, fallbackCross);
-  let fallbackT = fallbackCross * inverseSqrt(max(fallbackLen2, 1e-6));
-  let t = select(fallbackT, tProj * inverseSqrt(max(tLen2, 1e-6)), validT);
+  let localRef = select(vec3f(0.0, 1.0, 0.0), vec3f(1.0, 0.0, 0.0), abs(localN.y) > 0.92);
+  let localCross = cross(localRef, localN);
+  let localT = localCross * inverseSqrt(max(dot(localCross, localCross), 1e-6));
+  let worldFallbackRaw = (pose * vec4f(localT, 0.0)).xyz / max(poseScale, 1e-4);
+  let worldFallbackProj = worldFallbackRaw - n * dot(n, worldFallbackRaw);
+  let worldFallback = worldFallbackProj * inverseSqrt(max(dot(worldFallbackProj, worldFallbackProj), 1e-6));
+  let t = select(worldFallback, tProj * inverseSqrt(max(tLen2, 1e-6)), validT);
   let bRaw = cross(n, t);
   let b = bRaw * inverseSqrt(max(dot(bRaw, bRaw), 1e-6)) * select(1.0, sign(tangent.w), validT);
   return InteriorBasis(t, b);
 }
 
-// Filament-style anisotropic bent normal: elongates IBL & tube reflections along the brushed tangent axis.
+// Gentle Filament-style anisotropic bent normal aligned with T (positive aniso bends in N-T plane).
 fn interiorAnisoBentNormal(n: vec3f, v: vec3f, t: vec3f, b: vec3f, aniso: f32, rough: f32) -> vec3f {
   let anisoDir = select(t, b, aniso >= 0.0);
   let anisoTan = cross(anisoDir, v);
   let anisoNrmRaw = cross(anisoTan, anisoDir);
   let len2 = dot(anisoNrmRaw, anisoNrmRaw);
   let anisoNrm = select(n, anisoNrmRaw * inverseSqrt(max(len2, 1e-6)), len2 > 1e-6);
-  let bend = abs(aniso) * clamp(0.42 * (1.0 - smoothstep(0.18, 0.70, rough)), 0.08, 0.42);
+  let bend = abs(aniso) * clamp(0.24 * (1.0 - smoothstep(0.18, 0.70, rough)), 0.05, 0.24);
   let blended = mix(n, anisoNrm, bend);
   return blended * inverseSqrt(max(dot(blended, blended), 1e-6));
 }
@@ -89,7 +92,7 @@ fn interiorCharlieAlbedo(nv: f32, alpha: f32) -> f32 {
   return clamp(floorVal + (edgeVal - floorVal) * pow(c, p), 0.0, 0.96);
 }
 
-// Per-fragment interior material hook (leather grain, perforated hide, brushed metal anisotropy,
+// Per-fragment interior material hook (leather grain, opt-in perforated hide, brushed metal anisotropy,
 // piano-black / instrument crystal clearcoat, and Charlie sheen diffuse energy conservation).
 // Called in uniform control flow (safe for fwidth/textureSample); gates cabin-only detail on m.flags.y > 0.5.
 fn vehiclePbrInteriorSurface(
@@ -101,7 +104,9 @@ fn vehiclePbrInteriorSurface(
   var surf = surfIn;
   let cabin = m.flags.y > 0.5;
   let isGlass = m.optics.y > 0.05;
+  let nearestTrim = m.flags.z > 0.5;
   let maxSheen = max(surf.pile.r, max(surf.pile.g, surf.pile.b));
+  let maxEm = max(surf.emissive.r, max(surf.emissive.g, surf.emissive.b));
   let albedoLum = dot(surf.base.rgb, vec3f(0.2126, 0.7152, 0.0722));
   let toEye = u.eye.xyz - in.p;
   let v = toEye * inverseSqrt(max(dot(toEye, toEye), 1e-8));
@@ -109,17 +114,24 @@ fn vehiclePbrInteriorSurface(
   let poseScale = max(length(pose[0].xyz), 1e-4);
   let localNRaw = (vec4f(surf.n, 0.0) * pose).xyz;
   let localN = localNRaw * inverseSqrt(max(dot(localNRaw, localNRaw), 1e-6));
-  let basis = interiorTangentBasis(surf.n, in.tangent);
+  let basis = interiorTangentBasis(surf.n, localN, in.tangent, pose, poseScale);
 
-  // 1. Matte/satin leather micro-grain & optional perforated hide (AA'd by fw, preserving sharp stitches/seams).
-  let leatherRoughBand = smoothstep(0.18, 0.28, surf.rough) * (1.0 - smoothstep(0.68, 0.86, surf.rough));
+  // 1. Matte/satin leather micro-grain & opt-in perforated hide (pbrExtra0.y).
+  // Strictly excludes fabrics (sheen > 0.002), palette trim (nearestMeta), emissives, glass, metals & clearcoats.
+  let optLeather = m.extra0.w > 0.5;
+  let leatherRoughBand = select(
+    smoothstep(0.30, 0.38, surf.rough) * (1.0 - smoothstep(0.50, 0.535, surf.rough)),
+    smoothstep(0.20, 0.28, surf.rough) * (1.0 - smoothstep(0.70, 0.84, surf.rough)),
+    optLeather,
+  );
   let leatherMask = select(
     0.0,
-    (1.0 - smoothstep(0.10, 0.30, surf.metal)) *
-      (1.0 - smoothstep(0.20, 0.45, surf.coat)) *
-      (1.0 - smoothstep(0.02, 0.12, maxSheen)) *
+    (1.0 - smoothstep(0.05, 0.15, surf.metal)) *
+      (1.0 - smoothstep(0.08, 0.25, surf.coat)) *
+      (1.0 - smoothstep(0.001, 0.008, maxSheen)) *
+      (1.0 - smoothstep(0.01, 0.04, maxEm)) *
       leatherRoughBand,
-    cabin && !isGlass,
+    cabin && !isGlass && (!nearestTrim || optLeather),
   );
   let stitchPreserve = 1.0 - smoothstep(0.00018, 0.0010, surf.variance);
   let leatherDetail = leatherMask * stitchPreserve;
@@ -132,8 +144,8 @@ fn vehiclePbrInteriorSurface(
     let gradLocal = vec3f(nX - nC, nY - nC, nZ - nC) / 0.18;
     let gradWorld = (pose * vec4f(gradLocal, 0.0)).xyz / poseScale;
     let gradTan = gradWorld - surf.n * dot(surf.n, gradWorld);
-    let pebbleAA = 1.0 - smoothstep(0.030, 0.105, fw);
-    let mesoAA = 1.0 - smoothstep(0.14, 0.42, fw);
+    let pebbleAA = 1.0 - smoothstep(0.025, 0.080, fw);
+    let mesoAA = 1.0 - smoothstep(0.12, 0.36, fw);
     let meso = deformNoise(in.rest * 2.6 + vec3f(3.7, 1.9, 6.1)) - 0.5;
     let nPerturbed = surf.n - gradTan * (0.070 * leatherDetail * pebbleAA);
     surf.n = nPerturbed * inverseSqrt(max(dot(nPerturbed, nPerturbed), 1e-6));
@@ -144,8 +156,8 @@ fn vehiclePbrInteriorSurface(
     );
     surf.ao *= 1.0 - max(0.5 - nC, 0.0) * 0.10 * leatherDetail * pebbleAA;
 
-    // Optional perforated seat/bolster hide driven via pbrExtra0.y (AA'd staggered pore lattice).
-    let perfWeight = clamp(m.extra0.y, 0.0, 1.0) * leatherDetail * (1.0 - smoothstep(0.04, 0.14, fw));
+    // Opt-in perforated seat/bolster hide via pbrExtra0.y (AA'd staggered pore lattice).
+    let perfWeight = clamp(m.extra0.y, 0.0, 1.0) * leatherDetail * (1.0 - smoothstep(0.035, 0.11, fw));
     if (perfWeight > 0.005) {
       let puv = panelUV(in.rest, localN) * 6.0;
       let row = floor(puv.y);
@@ -158,7 +170,8 @@ fn vehiclePbrInteriorSurface(
     }
   }
 
-  // 2. Brushed aluminum / stainless trim (metal > 0.7, moderate roughness): tangent anisotropy & hairline streaks.
+  // 2. Brushed aluminum / stainless trim (metal > 0.7, moderate roughness):
+  // Car-local tangent anisotropy & Nyquist-faded rest-space hairline grooves aligned across T.
   let brushedBand = smoothstep(0.10, 0.20, surf.rough) * (1.0 - smoothstep(0.58, 0.78, surf.rough));
   let customAniso = clamp(m.extra0.z, -1.0, 1.0);
   let hasCustomAniso = abs(m.extra0.z) > 0.01;
@@ -171,39 +184,46 @@ fn vehiclePbrInteriorSurface(
     let bRestRaw = (vec4f(basis.b, 0.0) * pose).xyz;
     let tRest = tRestRaw * inverseSqrt(max(dot(tRestRaw, tRestRaw), 1e-6));
     let bRest = bRestRaw * inverseSqrt(max(dot(bRestRaw, bRestRaw), 1e-6));
-    let brushCoord = vec2f(dot(in.rest, tRest) * 1.4, dot(in.rest, bRest) * 14.0);
-    let brushAA = 1.0 - smoothstep(0.035, 0.14, fw);
+    // Positive aniso elongates highlight along T, corresponding to micro-grooves running along B (slope along T).
+    let grooveAxis = select(bRest, tRest, anisoVal >= 0.0);
+    let alongAxis = select(tRest, bRest, anisoVal >= 0.0);
+    let grooveWorld = select(basis.b, basis.t, anisoVal >= 0.0);
+    let brushCoord = vec2f(dot(in.rest, alongAxis) * 1.2, dot(in.rest, grooveAxis) * 8.0);
+    let brushAA = 1.0 - smoothstep(0.025, 0.065, fw);
     let streak = deformNoise(vec3f(brushCoord, 0.5)) - 0.5;
-    let groovedN = bentN + basis.b * (streak * 0.038 * abs(anisoVal) * brushAA);
+    let groovedN = bentN + grooveWorld * (streak * 0.035 * abs(anisoVal) * brushAA);
     surf.n = groovedN * inverseSqrt(max(dot(groovedN, groovedN), 1e-6));
-    surf.rough = clamp(surf.rough + streak * 0.045 * abs(anisoVal) * brushAA, 0.055, 0.98);
-    surf.ao *= 1.0 - abs(streak) * 0.06 * abs(anisoVal) * brushAA;
+    surf.rough = clamp(surf.rough + streak * 0.042 * abs(anisoVal) * brushAA, 0.055, 0.98);
+    surf.ao *= 1.0 - abs(streak) * 0.05 * abs(anisoVal) * brushAA;
   }
 
-  // 3. Piano-black trim & instrument crystal bezels: crisp low-roughness clearcoat with variance AA.
+  // 3. Piano-black trim & instrument crystal bezels: variance-preserving AA'd clearcoat polish.
   let pianoMask = select(
     0.0,
     (1.0 - smoothstep(0.05, 0.15, surf.metal)) *
-      (1.0 - smoothstep(0.02, 0.06, maxSheen)) *
+      (1.0 - smoothstep(0.002, 0.015, maxSheen)) *
+      (1.0 - smoothstep(0.01, 0.04, maxEm)) *
       (1.0 - smoothstep(0.18, 0.28, surf.rough)) *
       (1.0 - smoothstep(0.035, 0.085, albedoLum)),
     cabin && !isGlass,
   );
   if (pianoMask > 0.005) {
     surf.coat = mix(surf.coat, max(surf.coat, 0.92), pianoMask);
-    surf.coatR = mix(surf.coatR, clamp(0.055 + sqrt(surf.variance) * 0.35, 0.055, 0.18), pianoMask);
+    let pianoCoatR = clamp(pow(pow(min(surf.coatR, 0.075), 4.0) + surf.variance, 0.25), 0.065, 1.0);
+    surf.coatR = mix(surf.coatR, pianoCoatR, pianoMask);
     surf.rough = mix(surf.rough, clamp(surf.rough, 0.055, 0.16), pianoMask);
     surf.spec = mix(surf.spec, max(surf.spec, 0.045), pianoMask);
     surf.f0 = mix(vec3f(surf.spec), surf.base.rgb, surf.metal);
   }
-  let crystalMask = select(
+  let bezelMask = select(
     0.0,
-    select(smoothstep(0.45, 0.75, surf.coat) * (1.0 - smoothstep(0.15, 0.26, surf.rough)), 1.0, isGlass),
-    cabin,
+    smoothstep(0.45, 0.75, surf.coat) * (1.0 - smoothstep(0.15, 0.26, surf.rough)),
+    cabin && !isGlass,
   );
-  if (crystalMask > 0.005) {
-    surf.coat = mix(surf.coat, max(surf.coat, 0.96), crystalMask);
-    surf.coatR = mix(surf.coatR, clamp(min(surf.coatR, 0.055) + sqrt(surf.variance) * 0.25, 0.055, 0.12), crystalMask);
+  if (bezelMask > 0.005) {
+    let bezelCoatR = clamp(pow(pow(min(surf.coatR, 0.070), 4.0) + surf.variance, 0.25), 0.065, 1.0);
+    surf.coat = mix(surf.coat, max(surf.coat, 0.94), bezelMask);
+    surf.coatR = mix(surf.coatR, bezelCoatR, bezelMask);
   }
 
   // 4. Energy-conserving Charlie sheen diffuse attenuation: 1 - max(sheenColor) * E_sheen(nv, alpha).
@@ -223,26 +243,27 @@ fn vehiclePbrInteriorSurface(
 }
 
 // Smooth luminance shoulder attenuating unoccluded local street/headlight bounce inside the cabin.
-// Preserves color gradients on upper dash/trim while preventing night lamp spikes from blowing out interiors.
+// Preserves color gradients on opaque cabin surfaces while keeping crystal/gauge glass glare conservative.
 fn vehiclePbrCabinShelter(light: vec3f, exposure: f32, panel: bool, crystal: bool) -> vec3f {
   let peak = max(light.x, max(light.y, light.z)) * max(exposure, 0.0);
-  let transmission = select(select(0.52, 0.32, panel), 0.14, crystal);
-  let limit = select(select(0.42, 0.18, panel), 0.055, crystal);
+  let transmission = select(select(0.46, 0.22, panel), 0.085, crystal);
+  let limit = select(select(0.32, 0.10, panel), 0.022, crystal);
   return light * (transmission / (1.0 + peak * (transmission / limit)));
 }
 
 // Spatially-aware cabin cavity AO (1.0 outside cabin):
-// Darker footwell & under-dash overhang, soft roof/headliner bounce, directional windscreen & side-window
-// light ingress, and open-door lateral ambient boost. Emissives add outside occlusion cleanly.
+// Darker footwell & under-dash overhang, soft roof/headliner bounce (accounting for double-sided facing),
+// directional windscreen & side-window light ingress, and side-matched open-door ambient boost.
 fn vehiclePbrCabinOcclusion(in: SculptedV, m: SculptedMaterial) -> f32 {
   let cabin = m.flags.y > 0.5;
   let bodyPose = sculptedPose[in.car].bone[0u];
   let basisScale = max(length(bodyPose[0].xyz), 1e-4);
   let pose = sculptedPose[in.car].bone[in.ids.x];
-  let localNRaw = (vec4f(in.n, 0.0) * pose).xyz;
+  let faceSign = select(-1.0, 1.0, dot(in.n, u.eye.xyz - in.p) >= 0.0);
+  let localNRaw = (vec4f(in.n * faceSign, 0.0) * pose).xyz;
   let localN = localNRaw * inverseSqrt(max(dot(localNRaw, localNRaw), 1e-6));
 
-  let heightNorm = smoothstep(10.0, 48.0, in.rest.y);
+  let heightNorm = smoothstep(8.0, 52.0, in.rest.y);
   let aboveBelt = smoothstep(18.0, 34.0, in.rest.y);
   let latProx = smoothstep(10.0, 28.0, abs(in.rest.z));
 
@@ -254,24 +275,28 @@ fn vehiclePbrCabinOcclusion(in: SculptedV, m: SculptedMaterial) -> f32 {
   let aperture = max(max(windIngress * 0.92, rearIngress * 0.65), sideIngress * 0.88) * aboveBelt;
 
   // Separate roof headliner bounce (downward-facing high surfaces) from deep under-dash/footwell overhang.
-  let roofZone = smoothstep(-0.15, -0.75, localN.y) * smoothstep(30.0, 44.0, in.rest.y);
+  let roofZone = smoothstep(-0.15, -0.75, localN.y) * smoothstep(28.0, 44.0, in.rest.y);
   let underDash = smoothstep(-0.10, -0.70, localN.y) * (1.0 - smoothstep(18.0, 34.0, in.rest.y));
   let tunnelFootwell = (1.0 - heightNorm) * (1.0 - 0.35 * latProx);
 
-  // Open door ingress: detect rotation difference between door bones (1, 2) and body bone (0).
+  // Side-matched open door ingress: bone[1] = FL (-Z side), bone[2] = FR (+Z side).
   let dL = length(sculptedPose[in.car].bone[1u][0].xyz - bodyPose[0].xyz) / basisScale;
   let dR = length(sculptedPose[in.car].bone[2u][0].xyz - bodyPose[0].xyz) / basisScale;
-  let doorOpen = clamp(max(dL, dR) * 1.1, 0.0, 1.0);
+  let sideOpen = clamp(select(dR, dL, in.rest.z < 0.0) * 1.1, 0.0, 1.0);
+  let spillOpen = clamp(max(dL, dR) * 1.1, 0.0, 1.0);
 
   let baseCavity = mix(0.16, 0.44, heightNorm) + 0.14 * upSky * aboveBelt + 0.24 * aperture;
   let withHeadliner = mix(baseCavity, 0.38 + 0.08 * latProx, roofZone);
   let withUnderDash = mix(withHeadliner, 0.15 + 0.05 * latProx, underDash * 0.82);
-  let cabinAo = withUnderDash * (1.0 - 0.18 * tunnelFootwell) + doorOpen * (0.06 + 0.14 * latProx);
+  let cabinAo = withUnderDash * (1.0 - 0.18 * tunnelFootwell) +
+    sideOpen * (0.06 + 0.16 * latProx) +
+    spillOpen * 0.03;
 
   return select(1.0, clamp(cabinAo, 0.14, 0.94), cabin);
 }
 
 // Energy-conserving Charlie / Estevez-Kulla sheen lobe for velvet, Alcantara, headliner, webbing, and carpet.
+// Note: litEnv.sunlight already carries nl (solar * nl * seen), so directBrdf omits a second nl factor.
 fn vehiclePbrInteriorSheen(
   surf: SculptedSurface,
   litEnv: SculptedLighting,
@@ -284,7 +309,7 @@ fn vehiclePbrInteriorSheen(
     let alphaSheen = sheenRough * sheenRough;
     let D = interiorCharlieD(litEnv.nh, alphaSheen);
     let V = interiorCharlieV(litEnv.nv, litEnv.nl, alphaSheen);
-    let directBrdf = min(D * V, 16.0) * max(litEnv.nl, 0.0);
+    let directBrdf = min(D * V, 16.0);
     let cabinScale = select(1.0, 0.22, m.flags.y > 0.5);
     let directSheen = litEnv.sunlight * cabinScale * directBrdf;
     let envAlbedo = interiorCharlieAlbedo(litEnv.nv, alphaSheen);
