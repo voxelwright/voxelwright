@@ -367,7 +367,8 @@ const waitShadeReady = async (page, expectLightsOff = false) => {
   await page.waitForFunction(
     (lightsOff) => {
       const m = globalThis.engine?.march
-      return Boolean(m?.shadeDrawn?.wanted) && (!lightsOff || m?.localLights?.count === 0)
+      const count = m?.localLights?.count ?? -1
+      return Boolean(m?.shadeDrawn?.wanted) && (lightsOff ? count === 0 : count > 0)
     },
     expectLightsOff,
     { timeout: 45_000 },
