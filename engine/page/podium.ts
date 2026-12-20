@@ -14,6 +14,18 @@ import type { AssetWorkbench } from './workbench.ts'
 
 export type PodiumGraphics = Required<NonNullable<RealmPage['graphics']>>
 
+/** A 5-tier sculpted vehicle's sidecars (`_base.vlod` + `_hi.glb` + optional understructure), relative to the page. */
+export interface PodiumSculptedCar {
+  format: 'vlod1'
+  base: string
+  baseSha256: string
+  hi: string
+  hiSha256: string
+  understructure?: string
+  understructureSha256?: string
+  fit?: number
+}
+
 /** What podium/build.mjs writes into the page: which build this is and where its car is. */
 export interface PodiumCar {
   /** The car's JSON, relative to the page. */
@@ -22,6 +34,8 @@ export interface PodiumCar {
   /** A full mesh car's HSK1 packs (husk-pack.mjs), relative to the page. Cars without one draw the mesh their JSON names. */
   pack?: string
   phonePack?: string
+  /** A 5-tier sculpted VLOD1 car's base + L0 sidecars, relative to the page (#2161). */
+  sculpted?: PodiumSculptedCar
   /** Set when this visit failed to load it. */
   unavailable?: boolean
 }
@@ -51,6 +65,10 @@ export interface PodiumHost {
   packUrl(name: string): string
   /** The first car's pack name, when it is a full mesh car. */
   pack: string | undefined
+  /** Where the named sculpted car's VLOD1 + L0 GLB sidecars live, resolved against the page URL. */
+  sculptedOf(name: string): PodiumSculptedCar | undefined
+  /** The first car's sculpted sidecars, when it is a 5-tier sculpted vehicle. */
+  sculpted: PodiumSculptedCar | undefined
   /** The car main.ts loads first. */
   asset: string
   ready(workbench: AssetWorkbench, graphics: PodiumGraphics): Promise<void>
@@ -63,8 +81,8 @@ const record = JSON.parse(recordText) as PodiumRecord
 const requested = new URLSearchParams(location.search).get('model')
 const selected = record.cars?.find((model) => model.car === requested)
 if (selected) {
-  // The record starts as the first car, whose pack is not the chosen one's.
-  Object.assign(record, { pack: undefined, phonePack: undefined }, selected)
+  // The record starts as the first car, whose pack/sculpted sidecars are not the chosen one's.
+  Object.assign(record, { pack: undefined, phonePack: undefined, sculpted: undefined }, selected)
   document.title = `Car Podium · ${selected.carName}`
 }
 
@@ -74,12 +92,20 @@ const brandBadge = loader.querySelector('img')
 if (brandBadge) setBrandMark(brandBadge, brandForBake(record.car, record.carName)?.badgeUrl)
 let camera: PodiumCamera
 const path = (url: string) => new URL(url, location.href).pathname
+const resolveSculpted = (sc: PodiumSculptedCar | undefined): PodiumSculptedCar | undefined => (
+  sc ? {
+    ...sc,
+    base: path(sc.base),
+    hi: path(sc.hi),
+    ...(sc.understructure ? { understructure: path(sc.understructure) } : {}),
+  } : undefined
+)
 const idOf = (item: PodiumCar) => decodeURIComponent(item.car.split('/').pop()!).replace(/\.json$/, '')
 const cars: readonly PodiumCar[] = record.cars ?? [record]
 
 /**
- * Puts one car on the stage at a time. A full mesh car is 25 MB, so each loads when it is picked, and the car on the
- * stage stays until the next one can be drawn. Picks made meanwhile wait, and only the last of them is loaded.
+ * Puts one car on the stage at a time. A full mesh or sculpted car is ~25 MB, so each loads when it is picked, and the
+ * car on the stage stays until the next one can be drawn. Picks made meanwhile wait, and only the last of them is loaded.
  */
 function showroom(workbench: AssetWorkbench) {
   let shown = cars.find((item) => item.car === record.car)!, latest = 0
@@ -89,14 +115,27 @@ function showroom(workbench: AssetWorkbench) {
     const response = await fetch(url)
     if (!response.ok) throw new Error(`car fetch failed (${response.status}): ${url}`)
     const data: unknown = await response.json()
-    if (item.pack) {
-      await workbench.setHuskDisplay!(true, idOf(item))
+    const id = idOf(item)
+    const sc = resolveSculpted(item.sculpted)
+    if (sc && workbench.setSculptedDisplay) {
+      await workbench.setHuskDisplay?.(false)
+      await workbench.setSculptedDisplay(true, { name: id, ...sc })
+      await workbench.action('setPaint', { reset: true })
+    } else if (item.pack) {
+      await workbench.setSculptedDisplay?.(false)
+      await workbench.setHuskDisplay!(true, id)
       // Through the action, which also forgets the paint and finish the last car was given.
       await workbench.action('setPaint', { reset: true })
     }
-    await workbench.load({ url, data, type: 'vehicle', id: idOf(item), provenanceUrl: '' })
+    await workbench.load({ url, data, type: 'vehicle', id, provenanceUrl: '' })
     // The body it stands on has just been placed, so the mesh is put over it again.
-    await workbench.setHuskDisplay!(!!item.pack)
+    if (sc && workbench.setSculptedDisplay) {
+      await workbench.setHuskDisplay?.(false)
+      await workbench.setSculptedDisplay(true, { name: id, ...sc })
+    } else {
+      await workbench.setSculptedDisplay?.(false)
+      await workbench.setHuskDisplay!(!!item.pack)
+    }
   }
   /** Resolves to the car on the stage (the previous one when `car` failed), or null when a later pick takes its place. */
   return (car: string): Promise<string | null> => {
@@ -144,6 +183,11 @@ const host: PodiumHost = {
     return path(DEVICE === 'phone' && item.phonePack ? item.phonePack : item.pack)
   },
   pack: record.pack && idOf(record),
+  sculptedOf(name) {
+    const item = cars.find((c) => idOf(c) === name)
+    return resolveSculpted(item?.sculpted)
+  },
+  sculpted: resolveSculpted(record.sculpted),
   asset: path(record.car),
   async ready(workbench, graphics) {
     const ui = await import('./podium-ui.ts')

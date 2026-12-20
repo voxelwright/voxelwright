@@ -61,8 +61,9 @@ import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
-import { factoryAssets } from './factory-car.mjs'
+import { factoryAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
 import { inspectHuskPackFile } from './husk-read.mjs'
+import { inspectSculptedGlbFile, inspectVlodFile } from './vlod-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
@@ -87,11 +88,31 @@ const extraCars = process.argv.flatMap((a, i) => (a === '--extra-car' && process
 if (extraCars.length && !fast) { console.error('--extra-car goes with --fast: a release never carries a car from outside it'); process.exit(1) }
 const huskPackArgs = process.argv.flatMap((a, i) => (a === '--husk' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const huskDirs = process.argv.flatMap((a, i) => (a === '--husk-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
+const sculptedDirs = process.argv.flatMap((a, i) => (a === '--sculpted-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const huskPacks = [...huskPackArgs]
 for (const dir of huskDirs) {
   if (!existsSync(dir)) fail(`--husk-dir ${dir} does not exist`)
   for (const name of readdirSync(dir).sort()) {
     if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
+  }
+}
+const sculptedPackages = []
+for (const dir of sculptedDirs) {
+  if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
+  const seenLocal = new Set()
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const id = entry.isDirectory() ? entry.name : entry.name.match(/^([a-z0-9_-]{1,64})_base\.vlod$/i)?.[1]
+    if (!id || seenLocal.has(id)) continue
+    const pkg = resolveSculptedPackage(dir, id)
+    if (!pkg) continue
+    seenLocal.add(id)
+    sculptedPackages.push({
+      id,
+      format: 'vlod1',
+      base: { file: pkg.basePath, name: `${id}_base.vlod` },
+      hi: { file: pkg.hiPath, name: `${id}_hi.glb` },
+      ...(pkg.understructurePath ? { understructure: { file: pkg.understructurePath, name: `${id}_understructure.glb` } } : {}),
+    })
   }
 }
 const wheelPackArgs = process.argv.flatMap((a, i) => (a === '--wheel' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
@@ -621,6 +642,13 @@ if (manifest.cars?.index && !streetManifest) {
       if (asset.wheel) wheelPacks.push(asset)
       else huskPacks.push(asset)
     }
+    const sc = sculptedAssets(lib, id, record)
+    if (sc) {
+      for (const part of [sc.base, sc.hi, ...(sc.understructure ? [sc.understructure] : [])]) {
+        if (manifest.cars.objects[part.url]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`)
+      }
+      sculptedPackages.push(sc)
+    }
   }
 }
 if (huskPacks.length) {
@@ -669,6 +697,40 @@ if (wheelPacks.length) {
   }
   realm.wheels = [...seenWheels.values()].sort((a, b) => a.id.localeCompare(b.id)).map((w) => w.id)
   console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
+}
+// ── Shipped 5-tier sculpted VLOD1 vehicle packages (#2161, #2162): copied to `sf/sculpted/` and listed in `realm.sculpted` ──
+if (sculptedPackages.length) {
+  const shippedSculpted = new Map()
+  mkdirSync(join(out, 'sf', 'sculpted'), { recursive: true })
+  for (const pkg of sculptedPackages) {
+    const baseBytes = readFileSync(pkg.base.file)
+    let baseInfo
+    try { baseInfo = inspectVlodFile(pkg.base.name, baseBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
+    if (pkg.base.sha256 && baseInfo.sha256 !== pkg.base.sha256) fail(`sculpted ${pkg.id}: ${pkg.base.name} SHA-256 mismatch`)
+    const hiBytes = readFileSync(pkg.hi.file)
+    let hiInfo
+    try { hiInfo = inspectSculptedGlbFile(pkg.hi.name, hiBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
+    if (pkg.hi.sha256 && hiInfo.sha256 !== pkg.hi.sha256) fail(`sculpted ${pkg.id}: ${pkg.hi.name} SHA-256 mismatch`)
+    let underInfo = null
+    if (pkg.understructure) {
+      const underBytes = readFileSync(pkg.understructure.file)
+      try { underInfo = inspectSculptedGlbFile(pkg.understructure.name, underBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
+      if (pkg.understructure.sha256 && underInfo.sha256 !== pkg.understructure.sha256) fail(`sculpted ${pkg.id}: ${pkg.understructure.name} SHA-256 mismatch`)
+      copyFileSync(pkg.understructure.file, join(out, 'sf', 'sculpted', pkg.understructure.name))
+    }
+    copyFileSync(pkg.base.file, join(out, 'sf', 'sculpted', pkg.base.name))
+    copyFileSync(pkg.hi.file, join(out, 'sf', 'sculpted', pkg.hi.name))
+    shippedSculpted.set(pkg.id, {
+      id: pkg.id,
+      format: 'vlod1',
+      base: { url: `sculpted/${pkg.base.name}`, sha256: baseInfo.sha256, bytes: baseInfo.bytes },
+      hi: { url: `sculpted/${pkg.hi.name}`, sha256: hiInfo.sha256, bytes: hiInfo.bytes },
+      ...(underInfo ? { understructure: { url: `sculpted/${pkg.understructure.name}`, sha256: underInfo.sha256, bytes: underInfo.bytes } } : {}),
+      ...(pkg.fit !== undefined ? { fit: pkg.fit } : {}),
+    })
+    console.log(`  sculpted ${pkg.id}: base ${(baseInfo.bytes / 1048576).toFixed(2)} MiB + hi ${(hiInfo.bytes / 1048576).toFixed(2)} MiB${underInfo ? ` + understructure ${(underInfo.bytes / 1048576).toFixed(2)} MiB` : ''}`)
+  }
+  realm.sculpted = [...shippedSculpted.values()].sort((a, b) => a.id.localeCompare(b.id))
 }
 // The engine's page with the PlaceManifest (`games/voxels-world/places/sf/place.json`) and realm record inlined, and its script beside it.
 const placeManifestPath = join(dirname(root), 'games', 'voxels-world', 'places', 'sf', 'place.json')
@@ -726,8 +788,9 @@ for (const k of realm.kept ?? []) {
       motor: c.motor,
       ...(c.seats ? { seats: c.seats } : {}),
       ...(c.eye ? { eye: c.eye } : {}),
-      // A full mesh car: its pack is in the game already, under its model id.
+      // A full mesh or sculpted car: its assets are in the game already, under its model id.
       ...(c.husk ? { husk: c.husk, modelId: basename(k.file, '.json'), ...(c.powertrain ? { powertrain: c.powertrain } : {}), ...(c.wheelProfile ? { wheelProfile: c.wheelProfile } : {}) } : {}),
+      ...(c.sculpted ? { sculpted: c.sculpted, modelId: basename(k.file, '.json'), ...(c.powertrain ? { powertrain: c.powertrain } : {}), ...(c.wheelProfile ? { wheelProfile: c.wheelProfile } : {}) } : {}),
       ...(!isHero && c.detail ? { detail: c.detail } : {}),
       ...(isHero ? {
         heroMesh: c.heroMesh,
@@ -805,11 +868,11 @@ if (landingScript) {
 // pointer without changing the immutable city manifest. Paths are relative to the deployed root.
 function writeOfflinePointer({ manifest, ...pin }) {
   const objects = []
-  for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/husk', 'sf/wheels']) {
+  for (const folder of ['bay', 'characters', 'page/valet', 'sf/races', 'sf/kept', 'sf/husk', 'sf/sculpted', 'sf/wheels']) {
     const dir = join(out, folder)
     if (!existsSync(dir)) continue
     for (const file of files(dir).sort()) {
-      if (!/\.(bin|json|chr|hms|png)$/.test(file)) continue
+      if (!/\.(bin|json|chr|hms|png|vlod|glb)$/.test(file)) continue
       const path = relative(out, file).split(sep).join('/').replace(/^sf\//, '')
       const data = readFileSync(file)
       const wire = folder === 'bay' && existsSync(file + '.br') ? statSync(file + '.br').size : data.length

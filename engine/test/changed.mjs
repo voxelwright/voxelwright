@@ -62,7 +62,7 @@ export const RULES = [
   [/^engine\/sf\/(normal-carry|husk-charts|packed-review)\.mjs$/, "car normals and packed review", ['husk-pack']],
   [/^engine\/sf\/(coarse-core|core-gate|husk-read)\.mjs$/, "direct 10 cm coarse-core builder and output gate (#1213)", ['coarse-core', 'husk-pack']],
   [/^engine\/sf\/hero-vehicles\.mjs$/, "the mesh cars' registry, which the gates and wheel checks read (#584)", ['types', 'coarse-core', 'mesh-car-wheels', 'source-gate', 'ref-identity', 'gates-oracle', 'gates-geometry', 'gates-geometry-2', 'gates-lights', 'workbench-tooling', 'workbench-determinism', 'street', ...REALM]],
-  [/^engine\/sf\/ship-cars\.mjs$/, "restocking and pinning mesh cars into an SF release (#584, #1214, #1260)", ['ship-cars', 'valet-pipeline', 'valet-portraits', 'valet-drive', 'garage']],
+  [/^engine\/sf\/(ship-cars|factory-car|vlod-read)\.mjs$/, "restocking and pinning mesh and 5-tier sculpted cars into an SF release (#584, #1214, #1260, #2161)", ['ship-cars', 'podium', 'valet-pipeline', 'valet-portraits', 'valet-drive', 'garage']],
   [/^engine\/page\/valet\/[^/]+\.json$/, 'what the Valet delivers and how it drives (#1861)', ['valet-pipeline', 'valet-drive', 'garage', 'drive-lab', 'fleet-handling']],
   [/^engine\/sf\/(boards|heroes|street|cars|life|pilot-life|far|landmark|roof-profile)/, "the SF realm's build and data", (m) => ['street', ...REALM, ...[PART[m[1]]].flat()]],
   [/^engine\/(page\/husk-(residency|cull)\.ts|test\/husk-residency\.mjs)$/, 'which full mesh cars stay on the GPU (#1861)', ['types', 'husk-residency', 'husk-car', 'zero-voxel-cars', 'valet-drive']],

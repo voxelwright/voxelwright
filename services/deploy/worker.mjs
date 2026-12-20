@@ -18,7 +18,7 @@ import { hasUnsafePath, parseCookies, verifyAccessJwt } from './access.mjs'
 import { ingestFeedback, queryAdminHotspots, updateHotspotStatus } from './feedback-store.mjs'
 import { takesBrotli } from './encoding.mjs'
 
-const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.txt': 'text/plain; charset=utf-8' }
+const TYPES = { '.json': 'application/json', '.bin': 'application/octet-stream', '.bay': 'application/octet-stream', '.far': 'application/octet-stream', '.pack': 'application/octet-stream', '.vlod': 'application/octet-stream', '.glb': 'model/gltf-binary', '.txt': 'text/plain; charset=utf-8' }
 const extension = (path) => (path.includes('.') ? path.slice(path.lastIndexOf('.')) : '')
 
 export const WEATHER = 'https://api.weather.gov/stations/KSFO/observations?limit=8'

@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import worker, { securityHeaders } from './worker.mjs'
 import { takesBrotli } from './encoding.mjs'
 
-const FILES = { '/releases/p/t.bay': 'PLAIN', '/releases/p/t.bay.br': 'BROTLI', '/releases/p/br-only.bay.br': 'ONLY_BR', '/releases/p/packs/landing.pack.br': 'PACK_BR', '/bay/marks.bin': 'MARKS', '/bay/map.bin.br': 'MAP_BR' }
+const FILES = { '/releases/p/t.bay': 'PLAIN', '/releases/p/t.bay.br': 'BROTLI', '/releases/p/br-only.bay.br': 'ONLY_BR', '/releases/p/packs/landing.pack.br': 'PACK_BR', '/releases/p/cars/a.vlod.br': 'VLOD_BR', '/releases/p/cars/a.glb.br': 'GLB_BR', '/bay/marks.bin': 'MARKS', '/bay/map.bin.br': 'MAP_BR' }
 const asked = []
 const env = { ASSETS: { fetch: async (r) => { const u = new URL(r.url); asked.push(u.href); const p = u.pathname; return (u.host === 'voxels.world' || u.host === 'dev.voxels.world') && p in FILES ? new Response(FILES[p], { headers: { ETag: '"e"' } }) : new Response('not found', { status: 404 }) } } }
 const get = (path, accept, method = 'GET', host = 'voxels.world') => worker.fetch(new Request(`https://${host}${path}`, { method, headers: accept === undefined ? {} : { 'Accept-Encoding': accept } }), env)
@@ -50,6 +50,14 @@ test('a Brotli-only binary asset serves br to Brotli clients and 406 with Vary t
   assert.equal(pack.headers.get('content-type'), 'application/octet-stream')
   assert.match(pack.headers.get('cache-control'), /immutable/)
   assert.equal(await pack.text(), 'PACK_BR')
+  const vlod = await get('/releases/p/cars/a.vlod', 'br')
+  assert.equal(vlod.status, 200)
+  assert.equal(vlod.headers.get('content-type'), 'application/octet-stream')
+  assert.equal(await vlod.text(), 'VLOD_BR')
+  const glb = await get('/releases/p/cars/a.glb', 'br')
+  assert.equal(glb.status, 200)
+  assert.equal(glb.headers.get('content-type'), 'model/gltf-binary')
+  assert.equal(await glb.text(), 'GLB_BR')
   assert.equal((await get('/releases/p/missing.bay', 'gzip')).status, 404)
 })
 

@@ -1,10 +1,11 @@
 // A Factory car travels as one playable record and its content-addressed assets.
 // Role, spawn source and ownership never enter the recipe or select a mesh.
 import { createHash } from 'node:crypto'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { inspectHuskPackFile } from './husk-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
+import { inspectSculptedGlbFile, inspectVlodFile, isHashedGlbName, isHashedVlodName, isValidSculptedId } from './vlod-read.mjs'
 import { clearRoad } from './coarse-core.mjs'
 import { HUSK_ANIM_ID } from '../page/husk-car.ts'
 import { withCurb } from '../page/living/motor.ts'
@@ -46,7 +47,9 @@ export function checkWeight(id, motor) {
 }
 
 export function addFactoryCar(lib, garage, id) {
-  if (!/^[a-z0-9_-]{1,64}$/.test(id)) throw new Error('Invalid Factory car id')
+  if (!isValidSculptedId(id)) throw new Error('Invalid Factory car id')
+  const sculptedPkg = resolveSculptedPackage(garage, id)
+  if (sculptedPkg) return addSculptedCar(lib, sculptedPkg.dir, id)
   const dir = join(garage, id)
   const meta = json(join(dir, 'car-meta.json'))
   const record = json(join(dir, id + '.json'))
@@ -116,4 +119,169 @@ export function factoryAssets(lib, id, record) {
     result.push(file(record.husk.wheel, wheel + '.bin', true))
   }
   return result
+}
+
+/**
+ * Locates a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb`, optional under-structure GLB
+ * and core/manifest files) inside `sourceDir` or `sourceDir/<id>`. Returns `null` when no VLOD1 package is present.
+ */
+export function resolveSculptedPackage(sourceDir, id) {
+  if (!sourceDir || !isValidSculptedId(id)) return null
+  const roots = [join(resolve(sourceDir), id), resolve(sourceDir)]
+  for (const dir of roots) {
+    const basePath = [`${id}_base.vlod`, 'base.vlod'].map((f) => join(dir, f)).find((p) => existsSync(p))
+    const hiPath = [`${id}_hi.glb`, 'hi.glb'].map((f) => join(dir, f)).find((p) => existsSync(p))
+    if (!basePath && !hiPath) continue
+    if (!basePath || !hiPath) {
+      throw new Error(`${id}: incomplete sculpted package in ${dir} (needs both ${id}_base.vlod and ${id}_hi.glb)`)
+    }
+    const corePath = [`${id}.json`, 'car-core.json'].map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    const metaPath = join(dir, 'car-meta.json')
+    const manifestPath = ['vlod-manifest.json', 'sculpted-manifest.json', `${id}-manifest.json`]
+      .map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    const understructurePath = [`${id}_understructure.glb`, 'understructure.glb']
+      .map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    return {
+      dir,
+      basePath,
+      hiPath,
+      corePath,
+      metaPath: existsSync(metaPath) ? metaPath : null,
+      manifestPath,
+      understructurePath,
+    }
+  }
+  return null
+}
+
+/**
+ * Imports a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb` + fitted core JSON, plus optional
+ * `<id>_understructure.glb`) into an SF release `cars/` library directory, content-addressing each binary by SHA-256.
+ */
+export function addSculptedCar(lib, sourceDir, id) {
+  if (!isValidSculptedId(id)) throw new Error('Invalid sculpted car id')
+  const pkg = resolveSculptedPackage(sourceDir, id)
+  if (!pkg) throw new Error(`${id}: no sculpted package (${id}_base.vlod + ${id}_hi.glb) found in ${sourceDir}`)
+  if (!pkg.corePath) throw new Error(`${id}: missing fitted core record (${id}.json or car-core.json) in ${pkg.dir}`)
+
+  const record = json(pkg.corePath)
+  const meta = pkg.metaPath ? json(pkg.metaPath) : null
+  if (meta?.id && meta.id !== id) throw new Error(`${id}: car-meta.json id (${meta.id}) does not match ${id}`)
+  if (
+    !record?.body?.runs ||
+    !Array.isArray(record.size) || record.size.length !== 3 || !record.size.every((n) => Number.isFinite(n) && n > 0) ||
+    !record.motor ||
+    !record.eye ||
+    !record.seats?.length
+  ) {
+    throw new Error(`${id}: sculpted car core must include body.runs, size[3], motor, eye, and seats`)
+  }
+  checkWeight(id, record.motor)
+
+  const manifest = pkg.manifestPath ? json(pkg.manifestPath) : null
+  const baseBytes = readFileSync(pkg.basePath)
+  const baseInfo = inspectVlodFile(`${id}_base.vlod`, baseBytes, { release: true })
+  const hiBytes = readFileSync(pkg.hiPath)
+  const hiInfo = inspectSculptedGlbFile(`${id}_hi.glb`, hiBytes, { release: true })
+
+  const wantBaseSha = manifest?.base?.sha256 ?? manifest?.baseSha
+  if (wantBaseSha && wantBaseSha !== baseInfo.sha256) {
+    throw new Error(`${id}: ${id}_base.vlod SHA-256 (${baseInfo.sha256}) differs from manifest (${wantBaseSha})`)
+  }
+  const wantHiSha = manifest?.hi?.sha256 ?? manifest?.hiSha
+  if (wantHiSha && wantHiSha !== hiInfo.sha256) {
+    throw new Error(`${id}: ${id}_hi.glb SHA-256 (${hiInfo.sha256}) differs from manifest (${wantHiSha})`)
+  }
+
+  const assets = new Map()
+  const keepBlob = (bytes, ext) => {
+    const sha256 = hash(bytes)
+    const url = `${sha256}${ext}`
+    assets.set(url, bytes)
+    return { url, sha256, bytes: bytes.byteLength }
+  }
+
+  const baseRef = keepBlob(baseBytes, '.vlod')
+  const hiRef = keepBlob(hiBytes, '.glb')
+  let understructureRef = null
+  if (pkg.understructurePath) {
+    const underBytes = readFileSync(pkg.understructurePath)
+    const underInfo = inspectSculptedGlbFile(`${id}_understructure.glb`, underBytes, { release: true })
+    const wantUnderSha = manifest?.understructure?.sha256 ?? manifest?.understructureSha
+    if (wantUnderSha && wantUnderSha !== underInfo.sha256) {
+      throw new Error(`${id}: ${id}_understructure.glb SHA-256 (${underInfo.sha256}) differs from manifest (${wantUnderSha})`)
+    }
+    understructureRef = keepBlob(underBytes, '.glb')
+  }
+
+  clearRoad(record)
+  const rawFit = manifest?.fit ?? record.sculpted?.fit
+  const fit = Number.isFinite(Number(rawFit)) && Number(rawFit) > 0 ? Number(rawFit) : undefined
+  const sculpted = {
+    format: 'vlod1',
+    base: baseRef,
+    hi: hiRef,
+    ...(understructureRef ? { understructure: understructureRef } : {}),
+    ...(fit !== undefined ? { fit } : {}),
+    tiers: baseInfo.tiers.map(({ level, triangles, draws, shadowTriangles }) => ({ level, triangles, draws, shadowTriangles })),
+  }
+
+  const { husk: _dropHusk, heroMesh: _dropHero, heroLod1: _dropLod1, heroSurfaceMask: _dropMask, heroSubMeshes: _dropSubs, ...cleanRecord } = record
+  cleanRecord.name = meta?.title || record.name || baseInfo.name || id
+  cleanRecord.kind = cleanRecord.kind || 'car'
+  cleanRecord.controls = cleanRecord.controls || 'drive'
+  cleanRecord.coreFrom = 'sculpted'
+  cleanRecord.sculpted = sculpted
+
+  const indexPath = join(lib, 'index.json'), index = json(indexPath)
+  const path = `${id}.json`
+  const live = index.cars.some((c) => c.id === id) ? json(join(lib, path)) : null
+  let out = cleanRecord
+  if (live && !live.motor) {
+    if (live.kind !== cleanRecord.kind) throw new Error(`${id} is a ${live.kind} in the release, not a ${cleanRecord.kind}`)
+    const { sculpted: sc, kind, looks, variants, coreFrom, ...drive } = cleanRecord
+    out = { ...live, sculpted: sc, drive }
+  }
+  const body = JSON.stringify(out)
+  const row = {
+    id,
+    name: out.name,
+    kind: out.kind,
+    size: out.size,
+    front: out.motor?.front ?? 0,
+    variants: (out.variants ?? []).map((v) => v.name),
+    path,
+    bytes: Buffer.byteLength(body),
+    sha256: hash(body),
+  }
+  const i = index.cars.findIndex((c) => c.id === id)
+  if (i < 0) index.cars.push(row)
+  else index.cars[i] = row
+  for (const [url, bytes] of assets) writeFileSync(join(lib, url), bytes)
+  writeFileSync(join(lib, path), body)
+  writeFileSync(indexPath, JSON.stringify(index, null, 1))
+  return { id, sculpted, record: out }
+}
+
+/** Resolves pinned sculpted-car sidecars (`<sha256>.vlod` + `<sha256>.glb` + optional understructure) from a release `cars/` dir. */
+export function sculptedAssets(lib, id, record) {
+  const sc = record?.sculpted
+  if (!sc) return null
+  if (sc.format && sc.format !== 'vlod1') throw new Error(`Unsupported sculpted format for ${id}: ${sc.format}`)
+  const ref = (entry, ext, name, label) => {
+    const okName = ext === '.vlod' ? isHashedVlodName(entry?.url) : isHashedGlbName(entry?.url)
+    if (!okName || entry.url !== `${entry.sha256}${ext}`) {
+      throw new Error(`Invalid sculpted ${label} ref for ${id}`)
+    }
+    return { file: join(lib, entry.url), url: entry.url, name, sha256: entry.sha256, bytes: Number(entry.bytes ?? 0) }
+  }
+  return {
+    id,
+    format: 'vlod1',
+    ...(Number.isFinite(Number(sc.fit)) && Number(sc.fit) > 0 ? { fit: Number(sc.fit) } : {}),
+    ...(Array.isArray(sc.tiers) ? { tiers: sc.tiers } : {}),
+    base: ref(sc.base, '.vlod', `${id}_base.vlod`, 'base'),
+    hi: ref(sc.hi, '.glb', `${id}_hi.glb`, 'hi'),
+    ...(sc.understructure ? { understructure: ref(sc.understructure, '.glb', `${id}_understructure.glb`, 'understructure') } : {}),
+  }
 }

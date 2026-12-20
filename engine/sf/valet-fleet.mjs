@@ -1,11 +1,12 @@
-// Refresh the portable Valet fleet from the pinned SF cars folder and the free Delivery Scooter (#1087, #1260).
-// node engine/sf/valet-fleet.mjs <release>/cars [--husk-dir <dir>] [--assets <dir>] [--portraits[=missing|all]] [--strict]
+// Refresh the portable Valet fleet from the pinned SF cars folder and the free Delivery Scooter (#1087, #1260, #2161).
+// node engine/sf/valet-fleet.mjs <release>/cars [--husk-dir <dir>] [--sculpted-dir <dir>] [--assets <dir>] [--portraits[=missing|all]] [--strict]
 //
-// A mesh car (one whose record names a `heroMesh`, #584, or an HSK1 `husk` / `<id>.bin` pack, #961) is listed in
-// `meshFleet`: the page summons it from the release's own cars folder (or shipped HSK1 pack), while its copy here
-// holds its coarse body and handling for solo/offline fallback. With `--portraits` (or `--portraits=all`), missing
-// (or all) mesh cars are photographed on the podium (`sf/valet-podium.mjs`) and any non-mesh vehicles are drawn by
-// `sf/valet-portraits.mjs`. `--strict` fails if any Valet portrait or mesh role fixture is still missing.
+// A mesh or sculpted car (one whose record names a `heroMesh`, #584, an HSK1 `husk` / `<id>.bin` pack, #961, or a
+// 5-tier sculpted VLOD1 `sculpted` package, #2161) is listed in `meshFleet`: the page summons it from the release's own
+// cars folder (or shipped pack), while its copy here holds its coarse body and handling for solo/offline fallback.
+// With `--portraits` (or `--portraits=all`), missing (or all) mesh/sculpted cars are photographed on the podium
+// (`sf/valet-podium.mjs`) and any non-mesh vehicles are drawn by `sf/valet-portraits.mjs`. `--strict` fails if any
+// Valet portrait or mesh role fixture is still missing.
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -16,14 +17,17 @@ import { wornLooks } from '../page/hero-limits.mjs'
 import { carColors } from '../page/summon.ts'
 import { ROBOTAXI_SERVICES } from '../page/robotaxi-services.ts'
 import { onlyPolice } from '../page/traffic-ai.ts'
+import { resolveSculptedPackage } from './factory-car.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 
 export function parseValetFleetArgs(argv = process.argv.slice(2)) {
   const huskDirs = []
+  const sculptedDirs = []
   let cars = null, assets = null, portraits = null, strict = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--husk-dir' && argv[i + 1]) huskDirs.push(resolve(argv[++i]))
+    else if (a === '--sculpted-dir' && argv[i + 1]) sculptedDirs.push(resolve(argv[++i]))
     else if (a === '--assets' && argv[i + 1]) assets = resolve(argv[++i])
     else if (a === '--portraits') portraits = 'missing'
     else if (a.startsWith('--portraits=')) portraits = a.slice('--portraits='.length) || 'missing'
@@ -34,7 +38,7 @@ export function parseValetFleetArgs(argv = process.argv.slice(2)) {
   }
   if (!cars) throw new Error('Pass the pinned SF release cars directory')
   if (portraits && portraits !== 'missing' && portraits !== 'all') throw new Error(`--portraits must be missing or all (got ${portraits})`)
-  return { cars, huskDirs, assets, portraits, strict }
+  return { cars, huskDirs, sculptedDirs, assets, portraits, strict }
 }
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -43,6 +47,10 @@ const rolesPath = fileURLToPath(new URL('../test/fixtures/valet-roles/', import.
 
 function hasHuskPack(id, huskDirs) {
   return huskDirs.some((dir) => existsSync(join(dir, `${id}.bin`)))
+}
+
+function hasSculptedPack(id, sculptedDirs) {
+  return sculptedDirs.some((dir) => Boolean(resolveSculptedPackage(dir, id)))
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
@@ -60,12 +68,12 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const rec = JSON.parse(readFileSync(join(opts.cars, path)))
     // A bus or tram keeps what a player drives in `drive` (factory-car.mjs).
     const { controls, size, motor, seats, eye, body, looks, detail, powertrain } = { ...rec, ...rec.drive }
-    const { heroMesh, husk } = rec
+    const { heroMesh, husk, sculpted } = rec
     // Older city pins named the car after its operator.
     const service = ROBOTAXI_SERVICES.find(s => s.id === id && s.name === rec.name)
     const name = service?.vehicleName ?? rec.drive?.name ?? rec.name
     if (controls !== 'drive' || onlyPolice({ ...rec, id })) continue
-    if (heroMesh || husk || hasHuskPack(id, opts.huskDirs)) {
+    if (heroMesh || husk || sculpted || hasHuskPack(id, opts.huskDirs) || hasSculptedPack(id, opts.sculptedDirs)) {
       mesh.push(id)
       keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body })
       continue
@@ -120,6 +128,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
         join(here, 'valet-podium.mjs'),
         '--assets', opts.assets ?? opts.cars,
         ...opts.huskDirs.flatMap((d) => ['--husk-dir', d]),
+        ...opts.sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
         ...meshTodo,
       ]
       execFileSync(process.execPath, podiumArgs, { stdio: 'inherit' })

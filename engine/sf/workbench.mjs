@@ -25,6 +25,7 @@ import { strobeMask, strobePhase } from '../page/workbench-camera.ts'
 import { capturePinProblems } from './capture-pins.mjs'
 import { readPng, writePng } from './detail.mjs'
 import { HUSK_MAGIC } from './husk-read.mjs'
+import { inspectSculptedGlbFile, inspectVlodFile } from './vlod-read.mjs'
 import { readContainer } from './oracle-diff.mjs'
 import {
   DEFAULT_HERO_GLB,
@@ -85,6 +86,7 @@ const BOOL_FLAGS = new Set([
   'primary-only',
   'allow-blank',
   'no-surface-mask',
+  'sculpted',
 ])
 
 export function parseWorkbenchArgs(argv = process.argv.slice(2)) {
@@ -118,7 +120,7 @@ export function formatUsage() {
     '  check [--static] [--no-reload] [--state <file>]',
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--quality high] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
-    '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>]',
+    '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>] [--hi <car_hi.glb>] [--understructure <under.glb>]',
     '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--doors leftRad,rightRad] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
@@ -1275,12 +1277,95 @@ export function buildHuskStageCore(binPath, id = 'husk') {
   }
 }
 
+export function buildSculptedStageCore(vlodPath, id = 'sculpted') {
+  const info = inspectVlodFile(basename(vlodPath), readFileSync(vlodPath))
+  const [len, tall, wide] = [48, 16, 21]
+  const feet = [
+    { at: [len * 0.22, 3, 2.5], reach: 6, steers: false, drives: true },
+    { at: [len * 0.22, 3, wide - 2.5], reach: 6, steers: false, drives: true },
+    { at: [len * 0.78, 3, 2.5], reach: 6, steers: true, drives: false },
+    { at: [len * 0.78, 3, wide - 2.5], reach: 6, steers: true, drives: false },
+  ]
+  return {
+    name: info.name || id,
+    controls: 'drive',
+    size: [len, tall, wide],
+    motor: { front: 0, grip: 1.3, power: 110, top: 480, steer: 0.56, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420, feet },
+    seats: [[len * 0.5, tall * 0.4, wide * 0.32]],
+    eye: [len * 0.5, tall * 0.72, wide * 0.32],
+    body: { palette: [0], runs: encodeUniformRuns(len * tall * wide) },
+  }
+}
+
 async function cmdLoad(opts = {}) {
   const st = opts.st ?? readDaemonState()
   const target = opts.file ?? opts.url ?? positionals[1]
   if (!target) throw new Error('load requires <fileOrUrl>')
   const id = opts.id ?? flag('id')
-  const isHusk = extname(target.split('?')[0]).toLowerCase() === '.bin' || Boolean(opts.husk ?? hasFlag('husk'))
+  const ext = extname(target.split('?')[0]).toLowerCase()
+  const isSculpted = ext === '.vlod' || Boolean(opts.sculpted ?? hasFlag('sculpted'))
+  if (isSculpted) {
+    const absVlod = resolve(target)
+    if (!existsSync(absVlod)) throw new Error(`sculpted base pack not found: ${absVlod}`)
+    const sculptedName = String(id || basename(absVlod, '.vlod').replace(/_base$/i, '')).replace(/[^a-z0-9_-]/gi, '-')
+    const baseInfo = inspectVlodFile(`${sculptedName}_base.vlod`, readFileSync(absVlod))
+    const explicitHi = opts.hi ?? flag('hi')
+    const absHi = [
+      explicitHi ? resolve(explicitHi) : null,
+      join(dirname(absVlod), `${sculptedName}_hi.glb`),
+      join(dirname(absVlod), 'hi.glb'),
+    ].filter(Boolean).find((p) => existsSync(p))
+    if (!absHi) throw new Error(`missing L0 GLB (${sculptedName}_hi.glb): pass --hi <file.glb>`)
+    const hiInfo = inspectSculptedGlbFile(`${sculptedName}_hi.glb`, readFileSync(absHi))
+    const explicitUnder = opts.understructure ?? flag('understructure')
+    const absUnder = [
+      explicitUnder ? resolve(explicitUnder) : null,
+      join(dirname(absVlod), `${sculptedName}_understructure.glb`),
+      join(dirname(absVlod), 'understructure.glb'),
+    ].filter(Boolean).find((p) => existsSync(p))
+    const underInfo = absUnder ? inspectSculptedGlbFile(`${sculptedName}_understructure.glb`, readFileSync(absUnder)) : null
+    const wbDir = resolve(st.workbenchDir)
+    mkdirSync(join(wbDir, 'sculpted'), { recursive: true })
+    copyFileSync(absVlod, join(wbDir, 'sculpted', `${sculptedName}_base.vlod`))
+    copyFileSync(absHi, join(wbDir, 'sculpted', `${sculptedName}_hi.glb`))
+    if (absUnder) copyFileSync(absUnder, join(wbDir, 'sculpted', `${sculptedName}_understructure.glb`))
+    const explicitCore = opts.core ?? flag('core')
+    const sideCore = [explicitCore, join(dirname(absVlod), `${sculptedName}.json`), join(dirname(absVlod), 'car-core.json')]
+      .filter(Boolean).find((p) => existsSync(p))
+    const coreDest = join(wbDir, `${sculptedName}.json`)
+    if (sideCore) {
+      const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))
+      if (core.drive) writeFileSync(coreDest, JSON.stringify({ ...core, ...core.drive }))
+      else copyFileSync(resolve(sideCore), coreDest)
+    } else {
+      writeFileSync(coreDest, JSON.stringify(buildSculptedStageCore(absVlod, sculptedName)))
+    }
+    const out = await invokeTool(st, 'game_ext_workbench_load', {
+      url: `/workbench/asset/${sculptedName}.json?t=${Date.now()}`,
+      type: 'vehicle',
+      id: sculptedName,
+      hotSwap: false,
+    })
+    const sculptedParams = {
+      on: true,
+      name: sculptedName,
+      base: `/workbench/asset/sculpted/${sculptedName}_base.vlod`,
+      baseSha256: baseInfo.sha256,
+      hi: `/workbench/asset/sculpted/${sculptedName}_hi.glb`,
+      hiSha256: hiInfo.sha256,
+      ...(underInfo ? { understructure: `/workbench/asset/sculpted/${sculptedName}_understructure.glb`, understructureSha256: underInfo.sha256 } : {}),
+      reload: true,
+    }
+    await invokeTool(st, 'game_ext_workbench_action', { action: 'setSculptedDisplay', params: sculptedParams })
+    const status = await invokeTool(st, 'game_ext_workbench_status', {})
+    try {
+      writeDaemonState({ ...st, lastLoad: { file: coreDest, type: 'vehicle', id: sculptedName, sculpted: sculptedParams } })
+    } catch { /* ignore state persistence failures */ }
+    const res = { ...out, sculpted: sculptedName, asset: status?.asset ?? out?.asset }
+    if (!opts.quiet) console.log(JSON.stringify(res, null, 2))
+    return res
+  }
+  const isHusk = ext === '.bin' || Boolean(opts.husk ?? hasFlag('husk'))
   if (isHusk) {
     const absBin = resolve(target)
     if (!existsSync(absBin)) throw new Error(`husk pack not found: ${absBin}`)
@@ -1427,7 +1512,7 @@ async function cmdReload(opts = {}) {
     if (st.lastLoad?.file) {
       const staged = stageLocalAsset(st, st.lastLoad.file)
       const reloadProv = st.lastLoad.provenanceUrl !== undefined ? st.lastLoad.provenanceUrl : staged.provenanceUrl
-      const variant = st.lastLoad.husk
+      const variant = st.lastLoad.husk || st.lastLoad.sculpted
         ? undefined
         : (prevStatus?.asset?.variant !== undefined ? prevStatus.asset.variant : st.lastLoad.variant)
       const loadArgs = {
@@ -1439,7 +1524,12 @@ async function cmdReload(opts = {}) {
         hotSwap: false,
       }
       await invokeTool(st, 'game_ext_workbench_load', loadArgs)
-      if (st.lastLoad.husk) {
+      if (st.lastLoad.sculpted) {
+        await invokeTool(st, 'game_ext_workbench_action', {
+          action: 'setSculptedDisplay',
+          params: { ...st.lastLoad.sculpted, on: true, reload: true },
+        })
+      } else if (st.lastLoad.husk) {
         await invokeTool(st, 'game_ext_workbench_action', {
           action: 'setHuskDisplay',
           params: { on: true, name: st.lastLoad.husk, reload: true },

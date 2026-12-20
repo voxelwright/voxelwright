@@ -1752,7 +1752,7 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   /** Makes every control describe `next`, the car now on the stage, and gives it back the paint and lamps it had. */
   const wear = (next: PodiumCar) => {
     finishes.set(record.car, { colour: picked.colour, finish: picked.finish, lamps: lamps.checked, brakes: brakes.checked, reverse: reverse.checked })
-    Object.assign(record, { pack: undefined, phonePack: undefined }, next)
+    Object.assign(record, { pack: undefined, phonePack: undefined, sculpted: undefined }, next)
     if (model) model.value = next.car
     syncBrand()
     badgeName.textContent = next.carName
@@ -1796,8 +1796,8 @@ export function mountPodium(wb: AssetWorkbench, record: PodiumRecord, graphics: 
   const picked = paintPicker(root, 'podium', (c) => {
     // RESET puts back the variant's own paint and finish (workbench-vehicle.ts setPaint `reset`).
     if (c.reset) { sendPaint({ reset: true }); return }
-    // A full mesh car's own paint is in its textures, so a finish needs a colour to go on.
-    if (!c.colour && c.finish != null && !picked.colour && wb.getHuskDisplay?.()) {
+    // A full mesh or sculpted car's own paint is in its textures, so a finish needs a colour to go on.
+    if (!c.colour && c.finish != null && !picked.colour && (wb.getHuskDisplay?.() || wb.getSculptedDisplay?.())) {
       const colour = PAINT_FAMILIES[0].shades[0][1]
       picked.set({ colour, finish: c.finish })
       sendPaint({ colour: hexToPaint(colour) })

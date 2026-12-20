@@ -75,6 +75,73 @@ try {
     assert.deepEqual([staged.size, staged.motor, staged.looks, staged.drive], [drive.size, drive.motor, [], undefined])
   })
 
+  check('a 5-tier sculpted car copies and validates its VLOD1 + L0 GLB + understructure sidecars into the podium record', () => {
+    const lib = join(work, 'sculpted-lib')
+    mkdirSync(lib)
+    const makeVlod = () => {
+      const payload = Buffer.from('deflated-geo')
+      const headerObj = {
+        name: 'Valor Duelist', format: 'VLOD1', rig: [], materialCount: 1, materialBytes: 96, images: [],
+        pngBytes: 0, geoRawBytes: 64, geoDeflateOffset: 0, geoDeflateBytes: payload.byteLength,
+        tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 3, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 3 }], geoOffset: 0, geoBytes: 32, idxOffset: 32, idxBytes: 32 })),
+      }
+      const jr = Buffer.from(JSON.stringify(headerObj), 'utf8'), jp = Math.ceil(jr.length / 4) * 4, jb = Buffer.alloc(jp, 0x20)
+      jr.copy(jb)
+      const head = Buffer.alloc(20)
+      head.write('VLOD', 0, 4, 'ascii'); head.writeUInt32LE(1, 4); head.writeUInt32LE(20 + jp + payload.byteLength, 8); head.writeUInt32LE(jp, 12); head.writeUInt32LE(payload.byteLength, 16)
+      return Buffer.concat([head, jb, payload])
+    }
+    const makeGlb = () => {
+      const jr = Buffer.from(JSON.stringify({ asset: { version: '2.0' }, meshes: [{ primitives: [{}] }], nodes: [] }), 'utf8'), jp = Math.ceil(jr.length / 4) * 4
+      const jc = Buffer.alloc(8 + jp, 0x20); jc.writeUInt32LE(jp, 0); jc.writeUInt32LE(0x4e4f534a, 4); jr.copy(jc, 8)
+      const bc = Buffer.alloc(16); bc.writeUInt32LE(8, 0); bc.writeUInt32LE(0x004e4942, 4)
+      const h = Buffer.alloc(12); h.writeUInt32LE(0x46546c67, 0); h.writeUInt32LE(2, 4); h.writeUInt32LE(12 + jc.length + bc.length, 8)
+      return Buffer.concat([h, jc, bc])
+    }
+    const vlod = makeVlod(), hi = makeGlb(), under = makeGlb()
+    const baseUrl = `${sha256(vlod)}.vlod`, hiUrl = `${sha256(hi)}.glb`, underUrl = `${sha256(under)}.glb`
+    writeFileSync(join(lib, baseUrl), vlod)
+    writeFileSync(join(lib, hiUrl), hi)
+    writeFileSync(join(lib, underUrl), under)
+    const sculptedDoc = {
+      name: 'Valor Duelist',
+      kind: 'car',
+      size: [48, 17, 21],
+      body: { runs: '' },
+      motor: {},
+      sculpted: {
+        format: 'vlod1',
+        fit: 0.9366,
+        base: { url: baseUrl, sha256: sha256(vlod), bytes: vlod.byteLength },
+        hi: { url: hiUrl, sha256: sha256(hi), bytes: hi.byteLength },
+        understructure: { url: underUrl, sha256: sha256(under), bytes: under.byteLength },
+      },
+    }
+    writeFileSync(join(lib, 'valor_duelist.json'), JSON.stringify(sculptedDoc))
+    assert.deepEqual(carSidecars(sculptedDoc), [...new Set([baseUrl, hiUrl, underUrl])].sort())
+    const made = copyCar(join(lib, 'valor_duelist.json'), join(work, 'sculpted-out'))
+    assert.equal(made.file, 'valor_duelist.json')
+    assert.equal(made.sculpted.base, baseUrl)
+    assert.equal(made.sculpted.hi, hiUrl)
+    assert.equal(made.sculpted.understructure, underUrl)
+    assert.equal(made.sculpted.fit, 0.9366)
+    assert.ok(existsSync(join(work, 'sculpted-out', baseUrl)))
+    assert.ok(existsSync(join(work, 'sculpted-out', hiUrl)))
+
+    // Corrupt VLOD1 magic must fail podium copy even if its filename matches its SHA-256.
+    const badLib = join(work, 'sculpted-bad')
+    mkdirSync(badLib)
+    const corrupt = Buffer.from('BAD!not-a-vlod-container')
+    const badBase = `${sha256(corrupt)}.vlod`
+    writeFileSync(join(badLib, badBase), corrupt)
+    writeFileSync(join(badLib, hiUrl), hi)
+    writeFileSync(join(badLib, 'valor_duelist.json'), JSON.stringify({
+      ...sculptedDoc,
+      sculpted: { format: 'vlod1', base: { url: badBase, sha256: sha256(corrupt), bytes: corrupt.byteLength }, hi: sculptedDoc.sculpted.hi },
+    }))
+    assert.throws(() => copyCar(join(badLib, 'valor_duelist.json'), join(work, 'sculpted-bad-out')), /expected magic VLOD/)
+  })
+
   check('camera presets orbit around the car, land on the requested lens and retarget from the live eye', () => {
     const start = { x: 0, y: 0, z: 5, yaw: 0, pitch: 0, fov: 41 }
     const rear = shotTransition(start, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [0, 0, -50], fov: 45 })

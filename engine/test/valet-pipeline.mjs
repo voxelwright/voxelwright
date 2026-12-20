@@ -24,7 +24,7 @@ import {
 import { parseValetFleetArgs } from '../sf/valet-fleet.mjs'
 import { planShipValet } from '../sf/ship-cars.mjs'
 import { roleOf } from './valet-portraits.mjs'
-import { buildHuskStageCore, parseLamps } from '../sf/workbench.mjs'
+import { buildHuskStageCore, buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -81,14 +81,54 @@ try {
   writeFileSync(join(huskDir, 'paymo.json'), JSON.stringify({ size: [42, 14, 18], motor: { front: 0, feet: [] } }))
   writeFileSync(join(assets, 'scooter.bin'), binBytes)
 
-  assert.throws(() => resolvePortraitTarget('hero1', { assets }), /has no husk\.desktop pack/)
+  assert.throws(() => resolvePortraitTarget('hero1', { assets }), /has no sculpted package or husk\.desktop pack/)
   const paymoTarget = resolvePortraitTarget('paymo', { assets, huskDirs: [huskDir] })
   assert.equal(paymoTarget.kind, 'husk')
   assert.equal(paymoTarget.corePath, join(huskDir, 'paymo.json'))
   const scooterTarget = resolvePortraitTarget('scooter', { assets })
   assert.equal(scooterTarget.kind, 'husk')
   assert.equal(scooterTarget.corePath, null)
-  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no HSK1 pack for missing/)
+  assert.throws(() => resolvePortraitTarget('missing', { assets }), /no sculpted package or HSK1 pack for missing/)
+
+  // 3b. Sculpted 5-tier VLOD1 portrait target resolution (--sculpted, --sculpted-dir, and release sculpted record) + buildSculptedStageCore.
+  const sculptedDir = join(tmp, 'sculpted')
+  mkdirSync(join(sculptedDir, 'valor_duelist'), { recursive: true })
+  const vlodPayload = Buffer.from('deflated-geo')
+  const vlodHeader = Buffer.from(JSON.stringify({
+    name: 'Valor Duelist', format: 'VLOD1', rig: [], materialCount: 1, materialBytes: 96, images: [],
+    pngBytes: 0, geoRawBytes: 64, geoDeflateOffset: 0, geoDeflateBytes: vlodPayload.byteLength,
+    tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 3, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 3 }], geoOffset: 0, geoBytes: 32, idxOffset: 32, idxBytes: 32 })),
+  }), 'utf8')
+  const vlodPad = Math.ceil(vlodHeader.length / 4) * 4, vlodJson = Buffer.alloc(vlodPad, 0x20); vlodHeader.copy(vlodJson)
+  const vlodHead = Buffer.alloc(20)
+  vlodHead.write('VLOD', 0, 4, 'ascii'); vlodHead.writeUInt32LE(1, 4); vlodHead.writeUInt32LE(20 + vlodPad + vlodPayload.byteLength, 8); vlodHead.writeUInt32LE(vlodPad, 12); vlodHead.writeUInt32LE(vlodPayload.byteLength, 16)
+  const vlodBytes = Buffer.concat([vlodHead, vlodJson, vlodPayload])
+  const hiBytes = Buffer.from('glb-stub')
+  writeFileSync(join(sculptedDir, 'valor_duelist', 'valor_duelist_base.vlod'), vlodBytes)
+  writeFileSync(join(sculptedDir, 'valor_duelist', 'valor_duelist_hi.glb'), hiBytes)
+  writeFileSync(join(sculptedDir, 'valor_duelist', 'valor_duelist.json'), JSON.stringify({ size: [48, 17, 21], motor: { front: 0, feet: [] } }))
+  const scDirTarget = resolvePortraitTarget('valor_duelist', { assets, sculptedDirs: [sculptedDir] })
+  assert.equal(scDirTarget.kind, 'sculpted')
+  assert.equal(scDirTarget.basePath, join(sculptedDir, 'valor_duelist', 'valor_duelist_base.vlod'))
+  assert.equal(scDirTarget.hiPath, join(sculptedDir, 'valor_duelist', 'valor_duelist_hi.glb'))
+  assert.equal(scDirTarget.corePath, join(sculptedDir, 'valor_duelist', 'valor_duelist.json'))
+  const scExplicitTarget = resolvePortraitTarget('valor_duelist', { assets, explicitSculpted: join(sculptedDir, 'valor_duelist') })
+  assert.equal(scExplicitTarget.kind, 'sculpted')
+  const scBaseSha = 'd'.repeat(64), scHiSha = 'e'.repeat(64)
+  writeFileSync(join(assets, 'marconi_3.json'), JSON.stringify({
+    sculpted: { format: 'vlod1', base: { url: `${scBaseSha}.vlod`, sha256: scBaseSha }, hi: { url: `${scHiSha}.glb`, sha256: scHiSha } },
+  }))
+  assert.throws(() => resolvePortraitTarget('marconi_3', { assets }), /Missing release sculpted base pack/)
+  writeFileSync(join(assets, `${scBaseSha}.vlod`), vlodBytes)
+  writeFileSync(join(assets, `${scHiSha}.glb`), hiBytes)
+  const scReleaseTarget = resolvePortraitTarget('marconi_3', { assets })
+  assert.equal(scReleaseTarget.kind, 'sculpted')
+  assert.equal(scReleaseTarget.basePath, join(assets, `${scBaseSha}.vlod`))
+  assert.equal(scReleaseTarget.hiPath, join(assets, `${scHiSha}.glb`))
+  const scCore = buildSculptedStageCore(join(sculptedDir, 'valor_duelist', 'valor_duelist_base.vlod'), 'valor_duelist')
+  assert.equal(scCore.name, 'Valor Duelist')
+  assert.equal(scCore.motor.feet.length, 4)
+  assert.equal(unrunCells(scCore.body, scCore.size[0] * scCore.size[1] * scCore.size[2], Int32Array).length, scCore.size[0] * scCore.size[1] * scCore.size[2])
   const ref = sha256 => ({ sha256, url: sha256 + '.bin' })
   const husk = { desktop: ref('a'.repeat(64)), phone: ref('b'.repeat(64)), wheel: ref('c'.repeat(64)) }
   writeFileSync(join(assets, 'rally.json'), JSON.stringify({ husk, motor: { wheels: { wheelId: 'rally_wheel' } } }))
@@ -111,13 +151,15 @@ try {
   assert.equal(decodedCore.length, 42 * 14 * 18)
 
   // 5. CLI arg parsers & parseLamps / valetTint / portraitCrop.
-  const pArgs = parseValetPodiumArgs(['--assets', assets, '--husk-dir', huskDir, '--missing', '--check', 'paymo'])
+  const pArgs = parseValetPodiumArgs(['--assets', assets, '--husk-dir', huskDir, '--sculpted-dir', sculptedDir, '--missing', '--check', 'paymo'])
   assert.equal(pArgs.missing, true)
   assert.equal(pArgs.check, true)
+  assert.deepEqual(pArgs.sculptedDirs, [sculptedDir])
   assert.deepEqual(pArgs.ids, ['paymo'])
-  const fArgs = parseValetFleetArgs([assets, '--husk-dir', huskDir, '--portraits=all', '--strict'])
+  const fArgs = parseValetFleetArgs([assets, '--husk-dir', huskDir, '--sculpted-dir', sculptedDir, '--portraits=all', '--strict'])
   assert.equal(fArgs.portraits, 'all')
   assert.equal(fArgs.strict, true)
+  assert.deepEqual(fArgs.sculptedDirs, [sculptedDir])
   assert.deepEqual(parseLamps('1.2,0.5'), { head: 1.2, brake: 0.5 })
   assert.throws(() => parseLamps('5,0'), /0\.\.4/)
   assert.equal(valetTint('Red').length, 3)
@@ -163,8 +205,11 @@ try {
   assert.ok(podiumSrc.includes("'--ids'"), 'valet-podium forwards target ids to valet-portraits check')
   assert.ok(wbSrc.includes("hasFlag('no-start')"), 'workbench check honors --no-start')
   assert.ok(wbSrc.includes('st.lastLoad.husk') && wbSrc.includes("action: 'setHuskDisplay'"), 'workbench reload --restore restores HSK1 display')
+  assert.ok(wbSrc.includes('st.lastLoad.sculpted') && wbSrc.includes("action: 'setSculptedDisplay'"), 'workbench load & reload --restore support sculpted VLOD1 display')
+  const wbExtSrc = readFileSync(join(engineRoot, 'page/studio/workbench-ext.ts'), 'utf8')
+  assert.ok(wbExtSrc.includes("if (act === 'setSculptedDisplay')"), 'workbench-ext forwards setSculptedDisplay')
   assert.ok(wbSrc.includes("renderer === 'husk'") && wbSrc.includes('explicitWheel'), 'workbench stages wheel packs and resets husk lamps deterministically')
-  assert.ok(shipSrc.includes("'engine/sf/build.mjs', ...huskDirs"), 'ship-cars forwards --husk-dir to sf/build.mjs')
+  assert.ok(shipSrc.includes("'engine/sf/build.mjs'") && shipSrc.includes('huskDirs') && shipSrc.includes('sculptedDirs'), 'ship-cars forwards --husk-dir and --sculpted-dir to sf/build.mjs')
   assert.ok(fleetSrc.includes('existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`))'), 'valet-fleet requires <cars>/scooter.json before promoting fallback scooter to meshFleet')
   assert.ok(fleetSrc.includes('opts.assets ?? opts.cars'), 'valet-fleet passes --assets to valet-podium')
   assert.ok(huskViewSrc.includes('Number.isFinite(budgetBytes)'), 'husk-view step() avoids Infinity & ~3 == 0')

@@ -333,6 +333,22 @@ export interface AssetWorkbench {
   huskWheelsDrawn?(): boolean
   /** `name` picks `<workbench dir>/husk/<name>.bin`; absent keeps the loaded one (or `?husk=`). */
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
+  /** A 5-tier sculpted VLOD1 vehicle (`_base.vlod` + `_hi.glb`) drawn on the workbench stage (#2161, #2162). */
+  getSculptedDisplay?(): boolean
+  setSculptedDisplay?(
+    on: boolean,
+    spec?: {
+      name: string
+      base: string
+      baseSha256?: string
+      hi: string
+      hiSha256?: string
+      understructure?: string
+      understructureSha256?: string
+      fit?: number
+    },
+    reload?: boolean,
+  ): Promise<boolean>
   previewMaterial?(edit: import('../shader/preview.ts').PreviewEdit): Promise<import('../shader/preview.ts').PreviewResult>
   cancelMaterial?(clear?: boolean): void
   shaderEditor?(ctx: import('./studio/types.ts').StudioCtx): Promise<HTMLElement>

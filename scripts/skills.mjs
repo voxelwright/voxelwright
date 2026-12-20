@@ -43,6 +43,7 @@ export const AREA_RULES = [
   [/^(kits\/open-world\/almanac|engine\/page\/(modes|weather))\.ts$/, ['sf-sky']],
   [/^engine\/page\/(input|gamepad|keys|hud|play-hud|phone|connect|models|making|maker|ask|delivery-ui|realm-ui|door|first|workshop|drive-touch|social)/, ['game-hud', 'game-ux', 'ui-craft']],
   [/^(engine\/(sf\/character-|page\/character-)|kits\/characters\/)/, ['character-animation']],
+  [/^engine\/(sf\/(ship-cars|factory-car|vlod-read|valet-podium|valet-fleet)\.mjs|podium\/|page\/podium(-ui)?\.ts)$/, ['vehicle-sculpt-workflow', 'developer-experience']],
   [/^tools\/animation-colab\//, ['character-animation']],
   [/^engine\/page\//, ['code-craft', 'performance', 'debugging', 'raw-webgpu', 'cell-engine']],
   [/^engine\/(kit|blocks)\//, ['ui-craft', 'raw-webgpu', 'site-craft', 'developer-experience']],
