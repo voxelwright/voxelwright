@@ -23,13 +23,21 @@ vertices on open boundaries, marked sharp edges and folds at or above
 remove the best linear trend in the two tangent coordinates. The RMS residual in degrees
 is `normal_residual_deg`.
 
-To separate an isolated shoulder or character line from a wave, also look
-for a reversal of curvature in the same direction. Group edges by their
-orientation in the tangent plane in 15° bins. Within 1.5 times the radius,
-a bin must contain at least two edges bending each way by more than 0.08
-radians per metre. This wider search includes extrema flanking the center.
-A patch with a reversal gets the RMS residual as its `ripple_deg`. A patch
-turning consistently in one direction scores zero.
+A smooth rise can reverse curvature once. To distinguish this from
+oscillation, the check follows the direction with the largest remaining
+normal variation. It samples a section on the same connected sheet every
+quarter radius, up to six radii either way. The first gap limits both
+sides equally. A turn across the patch of at least `crease_deg` in that
+direction counts as an intentional feature.
+
+The section needs a crest and trough in its tilt, on opposite sides of
+the underlying tilt trend. One must lie inside the patch. Both need a
+quarter wavelength of context beyond them. Tilt changes below half the
+patch RMS or 0.1° are ignored. The smaller excursion from the trend must
+reach a quarter of the larger one. Each half also needs a measurable
+departure from its own linear trend. Only qualifying patches contribute
+their RMS as `ripple_deg`. Check `normal_residual_deg` and `turn_deg` for
+the raw residual and angular spread.
 
 In `results.fairness.objects`, `rms_deg` summarizes patch scores and `worst`
 lists up to ten peaks with center `location_m` in world XYZ. Every window
@@ -42,8 +50,9 @@ vertex once. Coverage below 65% or no measurable window raises a finding.
 Inspect the surface sampling and select smooth paint separately from trim.
 
 The 60 mm default radius catches the tested 2–3 mm waves with a 300 mm
-wavelength. A wave on a strongly curved panel may never reverse the
-underlying bend. Inspect highlights in zebra light too. This check uses
-geometric normals and cannot see shader or custom-normal faults.
+wavelength. A wave near a seam can lack enough context, and one on
+a strongly curved panel may never reverse the underlying bend. Multiple
+intentional transitions close together can still register as a wave.
+Inspect highlights in zebra light too. This check uses geometric normals and cannot see shader or custom-normal faults.
 
 Run `blender -b -t 2 --factory-startup --python-exit-code 1 -P engine/factory/sculpt/test_fairness.py`.

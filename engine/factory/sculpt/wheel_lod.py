@@ -150,7 +150,7 @@ def _sections(mesh):
             outside.append((hi, y))
             inside.append((lo if hi-lo > .00001 else 0, y))
     if not outside:
-        raise ValueError(f"{mesh.name} needs a rotor or hub with axial depth")
+        return []  # A planar decal belongs only to the master.
     # Follow the bore back to the first station. A solid core just has
     # radius zero. Skip repeated rings and redundant cuts along cylinders.
     points = []
@@ -161,6 +161,35 @@ def _sections(mesh):
             points.pop()
         points.append((r, y))
     return points
+
+
+def _drums(role, meshes, n):
+    # Rank by surface area times depth. Broad but shallow wear tracks and
+    # small mounted details must not each turn into a full drum.
+    ranked = []
+    for mesh in meshes:
+        _, lo, hi, _ = _profile([mesh])
+        if round(hi, 5) > round(lo, 5):
+            ranked.append((sum(f.area for f in mesh.polygons)*(hi-lo), mesh))
+    if not ranked:
+        raise ValueError(f"{role} needs at least one mesh with axial depth")
+    ranked.sort(key=lambda item: -item[0])
+    # Reserve space for both the raised hat and the disc at the far tier.
+    # Each retained section needs at least eight angular segments.
+    budget = max(4*n, 144 if role == "rotor" else 96)
+    sections, cost = [], 0
+    for weight, mesh in ranked:
+        if weight < ranked[0][0] * .1:
+            break
+        profile = _sections(mesh)
+        step = sum(int(r > 0) + int(s > 0) for (r, _), (s, _) in zip(profile, profile[1:]))
+        if not step or (cost+step)*8 > budget:
+            if not sections:
+                raise ValueError(f"Primary {role} section cannot fit the {budget} triangle budget")
+            continue
+        sections.append((profile, mesh))
+        cost += step
+    return [_lathe(role, profile, budget // cost, _material(mesh)) for profile, mesh in sections]
 
 
 def _reduce(mesh, budget):
@@ -206,13 +235,7 @@ def _build(groups, level, mean):
     flange = [(inner, left), (rim, left), (rim, right), (inner, right), (inner, left)]
     result = dict(tire=[tire], rim=[_lathe("Rim", flange, n, _material(groups["rim"][0]))])
     for role in ("rotor", "hub"):
-        sections = [_sections(m) for m in groups[role]]
-        # Divide a cylinder’s budget among the measured steps and bore.
-        cost = sum(int(r > 0) + int(s > 0) for profile in sections
-                   for (r, _), (s, _) in zip(profile, profile[1:]))
-        segments = max(8, 4*n // cost)
-        result[role] = [_lathe(role, profile, segments, _material(mesh))
-                        for mesh, profile in zip(groups[role], sections)]
+        result[role] = _drums(role, groups[role], n)
     remaining = BUDGETS[level] - sum(len(m.loop_triangles) for group in result.values() for m in group)
     if remaining <= 0:
         raise ValueError(f"L{level} rotor and hub sections leave no room for spokes or calipers")

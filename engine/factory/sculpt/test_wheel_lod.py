@@ -61,6 +61,39 @@ def master(root):
     fixed.scale = (.018, .012, .025)
     bpy.ops.wm.save_as_mainfile(filepath=str(root/"wheel.blend"))
     bpy.ops.export_scene.gltf(filepath=str(root/"wheel.glb"), export_format='GLB', export_extras=True)
+    # Hardware belongs to the hub and rotor roles. A radial lathe per
+    # accessory consumes the far tier before any spokes are allocated.
+    details = []
+    for i in range(9):
+        angle = 2*math.pi*i/9
+        bpy.ops.mesh.primitive_cylinder_add(vertices=16, radius=.006, depth=.009,
+            location=(.042*math.cos(angle), .053, .042*math.sin(angle)), rotation=(math.pi/2, 0, 0))
+        pocket = part("hub", .15)
+        pocket.name = "Lug pocket"
+        details.append(pocket)
+    for name, radius, y in [("Bezel", .024, .054), ("Enamel cap", .019, .057)]:
+        bpy.ops.mesh.primitive_cylinder_add(vertices=32, radius=radius, depth=.003,
+                                            location=(0, y, 0), rotation=(math.pi/2, 0, 0))
+        detail = part("hub", .45)
+        detail.name = name
+        details.append(detail)
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"hardware.blend"))
+    bpy.ops.mesh.primitive_circle_add(vertices=16, radius=.004, fill_type="NGON",
+                                      location=(.12, -.0248, 0), rotation=(math.pi/2, 0, 0))
+    decal = part("rotor", .04)
+    decal.name = "Drill row"
+    # Exercise a disc and raised hat supplied as separate meshes too.
+    rotor.hide_render = True
+    for name, radius, y, depth in [("Disc", .16, -.035, .02), ("Hat", .065, .0005, .051)]:
+        bpy.ops.mesh.primitive_cylinder_add(vertices=64, radius=radius, depth=depth,
+                                            location=(0, y, 0), rotation=(math.pi/2, 0, 0))
+        drum = part("rotor", .3)
+        drum.name = name
+        details.append(drum)
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"details.blend"))
+    rotor.hide_render = False
+    for detail in [*details, decal]:
+        bpy.data.objects.remove(detail, do_unlink=True)
     hub.scale = (3.5, 3.5, 1)
     bpy.ops.wm.save_as_mainfile(filepath=str(root/"hidden.blend"))
     hub.location.y = .002
@@ -105,17 +138,24 @@ def run(source, out, error=None):
         for o in objects:
             assert o.name in tier["fixed" if o["wheel_role"] == "caliper" else "rolling"]
             assert o.data.polygons and all(t.area > 0 for t in o.data.loop_triangles)
+        if i == 0 and source.stem == "details":
+            assert sum(o["wheel_role"] == "rotor" for o in objects) == 3
+            assert sum(o["wheel_role"] == "hub" for o in objects) == 12
         if i:
             tire = next(o.data for o in objects if o["wheel_role"] == "tire")
             # Look for interpolated tread normals on the delivered mesh.
             assert any(abs(tire.corner_normals[k].vector.dot(poly.normal)) < .99999
                        for poly in tire.polygons for k in poly.loop_indices), f"L{i} flat tread"
         if 0 < i < 4:
-            rotor = next(o for o in objects if o["wheel_role"] == "rotor")
-            coords = [rotor.matrix_world @ v.co for v in rotor.data.vertices]
+            rotors = [o for o in objects if o["wheel_role"] == "rotor"]
+            coords = [o.matrix_world @ v.co for o in rotors for v in o.data.vertices]
+            assert any(math.hypot(x, z) > .15 for x, y, z in coords), f"L{i} missing disc"
+            hubs = [o for o in objects if o["wheel_role"] == "hub"]
+            assert len(hubs) == 1 and abs(hubs[0].dimensions.x - .11) < .0001
             assert all(y <= -.02 or math.hypot(x, z) < .1 for x, y, z in coords), f"L{i} buried caliper"
             assert any(y > .02 and math.hypot(x, z) > .06 for x, y, z in coords), f"L{i} missing hat"
             # End caps must keep sharp normals at the disc shoulder.
+            rotor = rotors[0]
             end_caps = [f for f in rotor.data.polygons if abs(f.normal.y) > .9999]
             assert end_caps and all(rotor.data.corner_normals[k].vector.dot(f.normal) > .9999
                                     for f in end_caps for k in f.loop_indices)
@@ -131,6 +171,8 @@ def run(source, out, error=None):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     master(root)
+    for detail in ("hardware", "details"):
+        run(root/(detail + ".blend"), root/detail)
     counts = run(root/"wheel.blend", root/"first")
     run(root/"wheel.blend", root/"repeat")
     for path in (root/"first").iterdir():
@@ -141,4 +183,4 @@ with tempfile.TemporaryDirectory() as tmp:
     run(root/"disc-hit.blend", root/"disc-hit", "rotor cannot certify 1 mm caliper clearance")
     run(root/"hub-hit.blend", root/"hub-hit", "hub cannot certify 1 mm caliper clearance")
     run(root/"hidden.blend", root/"hidden", "rotor or hub hides the caliper")
-    print("wheel_lod: deterministic tiers, dished spokes, stepped rotor, normals and 4 rejection controls passed", counts)
+    print("wheel_lod: deterministic tiers, dished spokes, stepped rotor, hardware, decals, normals and 4 rejection controls passed", counts)

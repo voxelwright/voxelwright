@@ -3,20 +3,79 @@ import math
 
 import bmesh
 import numpy as np
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 import geometry
 
 
-def _patch(center, neighbors, radius, measured):
+def _oscillates(center, direction, tree, radius, rms):
+    # Follow the strongest residual direction. Sample at physical intervals
+    # so a dense strip doesn't get more votes than a sparse one.
+    normal = center.normal
+    step = radius / 4
+    # Stop both sides at the first gap. A truncated section must not
+    # bias the end-to-end trend towards one side of the center.
+    origin = center.co + normal*radius
+    left, right = [], []
+    for i in range(1, 25):
+        offset = direction*(step*i)
+        a = tree.ray_cast(origin-offset, -normal, 2*radius)[0]
+        b = tree.ray_cast(origin+offset, -normal, 2*radius)[0]
+        if a is None or b is None:
+            break
+        left.append((a-center.co).dot(normal))
+        right.append((b-center.co).dot(normal))
+    span = len(left)
+    if span < 4:
+        return False
+    heights = [*reversed(left), 0., *right]
+    # Compare tilts over two intervals. One smooth S transition only turns
+    # once. A wave must turn back again by a measurable amount.
+    tilt = [math.atan((b-a)/(2*step)) for a, b in zip(heights, heights[2:])]
+    # Remove the underlying constant curvature. A monotonic raised
+    # shoulder has just one lobe in the remaining tilt. Look for a
+    # substantial excursion to each side of the end-to-end trend.
+    delta = np.asarray(tilt) - np.linspace(tilt[0], tilt[-1], len(tilt))
+    tolerance = math.radians(max(.1, rms/2))
+    if min(delta.max(), -delta.min()) < max(tolerance, .25*np.abs(delta).max()):
+        return False
+    # At the foot of a shoulder on a curved panel, one side can be
+    # entirely explained by the background curvature.
+    for side in (tilt[:span], tilt[span-1:]):
+        baseline = np.linspace(side[0], side[-1], len(side))
+        if np.abs(side - baseline).max() < tolerance:
+            return False
+    previous, trend, peak = tilt[0], 0, 1
+    turns = []
+    for i, angle in enumerate(tilt[1:], 2):
+        if abs(angle - previous) >= tolerance:
+            change = 1 if angle > previous else -1
+            if trend and trend != change:
+                turns.append(peak)
+            trend = change
+            previous, peak = angle, i
+        elif (angle-previous)*trend > 0:
+            previous, peak = angle, i
+    # Require a crest and trough, with a quarter wavelength of context
+    # beyond each. At least one turn must lie inside the RMS window.
+    for i, j in zip(turns, turns[1:]):
+        if min(i-1, len(tilt)-j) < (j-i)/2:
+            continue
+        if delta[i-1]*delta[j-1] < 0 and min(abs(i-span), abs(j-span)) <= 4:
+            return True
+    return False
+
+
+def _patch(center, neighbors, radius, measured, tree, crease):
     # Stay on this sheet. A spatial search alone jumps panel gaps and folds.
     seen = {center}
-    region = [center]
-    for v in region:
+    patch = [center]
+    for v in patch:
         for other in neighbors[v]:
-            if other not in seen and (other.co - center.co).length <= radius * 1.5:
+            if other not in seen and (other.co - center.co).length <= radius:
                 seen.add(other)
-                region.append(other)
-    patch = [v for v in region if (v.co - center.co).length <= radius]
+                patch.append(other)
     if len(patch) < 6:
         return None
     # In the tangent plane a constant curvature field turns normals linearly
@@ -30,29 +89,16 @@ def _patch(center, neighbors, radius, measured):
     if rank < 3:
         return None
     measured.update(patch)
-    # A shoulder or a character line can turn steeply, but keeps turning
-    # the same way. Compare signed normal changes along similarly directed
-    # edges (modulo pi) to avoid combining the two axes of a saddle.
-    # Include adjacent extrema just outside the RMS window. The maximum
-    # normal residual can lie halfway between those extrema.
-    points = np.array([v.co for v in region])
-    normals = np.array([v.normal for v in region])
-    indices = {v: i for i, v in enumerate(region)}
-    i, j = np.array([(i, indices[w]) for i, v in enumerate(region)
-                     for w in neighbors[v] if w in indices and i < indices[w]]).T
-    dx = points[j] - points[i]
-    length2 = (dx * dx).sum(axis=1)
-    bend = ((normals[j] - normals[i]) * dx).sum(axis=1) / np.maximum(length2, 1e-14)
-    dx = dx @ axes
-    bins = np.rint(np.arctan2(dx[:, 1], dx[:, 0]) * 12 / math.pi).astype(int) % 12
-    # Ignore small normal noise below 0.08 radians per metre.
-    positive = np.bincount(bins[bend > .08], minlength=12)
-    negative = np.bincount(bins[bend < -.08], minlength=12)
-    reversal = bool(((positive >= 2) & (negative >= 2)).any())
     residual = slopes - design @ fit
     rms = math.degrees(math.sqrt(float((residual ** 2).sum()) / len(patch)))
+    _, vectors = np.linalg.eigh(residual.T @ residual)
+    axis = vectors[:, -1]
+    # A roundover can turn as far as a crease over several small edges.
+    # Use the same angular cutoff for the whole patch in this direction.
+    spread = np.ptp(np.arcsin(np.clip(slopes @ axis, -1., 1.)))
+    reversal = bool(spread < crease and _oscillates(center, Vector(axes @ axis), tree, radius, rms))
     return dict(location_m=list(center.co), vertices=len(patch), normal_residual_deg=rms,
-                reversal=reversal, ripple_deg=rms if reversal else 0.)
+                turn_deg=math.degrees(spread), reversal=reversal, ripple_deg=rms if reversal else 0.)
 
 
 def _panel(obj, radius, crease, limit, issues):
@@ -65,15 +111,32 @@ def _panel(obj, radius, crease, limit, issues):
                     all(e.is_contiguous and e.smooth and e.calc_face_angle() < crease for e in v.link_edges)}
         neighbors = {v: [e.other_vert(v) for e in v.link_edges if e.other_vert(v) in interior]
                      for v in interior}
-        patches, covered, measured = [], set(), set()
-        for v in bm.verts:
-            if v not in interior:
+        patches, measured = [], set()
+        # Cast only against the connected sheet containing the center.
+        # A second skin behind a door must not fill a gap in the section.
+        for seed in bm.verts:
+            if seed not in interior or seed.tag:
                 continue
-            # Thin the centers on dense meshes, retaining overlapping windows.
-            cell = tuple(math.floor(x * 3 / radius) for x in v.co)
-            if cell not in covered and (result := _patch(v, neighbors, radius, measured)):
-                patches.append(result)
-                covered.add(cell)
+            sheet = [seed]
+            seed.tag = True
+            for v in sheet:
+                for other in neighbors[v]:
+                    if not other.tag:
+                        other.tag = True
+                        sheet.append(other)
+            ids = {v: i for i, v in enumerate(sheet)}
+            faces = [tuple(ids[w] for w in f.verts) for v in sheet for f in v.link_faces
+                     if f.verts[0] == v and all(w in ids for w in f.verts)]
+            if not faces:
+                continue
+            tree = BVHTree.FromPolygons([v.co for v in sheet], faces)
+            covered = set()
+            for v in sheet:
+                # Thin the centers on dense meshes, retaining overlapping windows.
+                cell = tuple(math.floor(x * 3 / radius) for x in v.co)
+                if cell not in covered and (result := _patch(v, neighbors, radius, measured, tree, crease)):
+                    patches.append(result)
+                    covered.add(cell)
         total = sampled = 0.
         for face in bm.faces:
             area = face.calc_area()

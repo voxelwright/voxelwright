@@ -28,15 +28,23 @@ tire radius, rim flange radius, tire width across the sidewall extremes
 | L3 | 900 | 24 segments |
 | L4 | 120 | 12 segments, two solid caps and a fixed caliper box |
 
-L1–L3 use the listed segment counts for the tire and rim. Each rotor and
-hub mesh gets its own section through the axle. Between consecutive Y
-stations, the builder traces the inner and outer radii of the crossing
-edges. This keeps raised hats and stepped bores. Separate disconnected
-drums into individual meshes. Segment counts for these parts decrease as
-the number of steps increases. Generated surfaces use the first material
-of their source and smooth normals with edges above 50° marked sharp.
-Spokes and calipers share the remaining budget by triangle count. L4 replaces the spokes with disks
-colored by their mean contribution over the rim opening.
+L1–L3 use the listed segment counts for the tire and rim. The rotor and
+hub have separate triangle budgets. Each role needs a primary mesh with
+axial depth. L0 keeps all source meshes, including flat drill markings,
+wear tracks and lug hardware. At lower levels the tool skips planar
+details and ranks the remaining meshes by surface area times axial depth.
+It keeps sections weighing at least 10% of the largest within each role
+as long as eight segments per section still fit. This lets a separate
+disc and raised hat share a budget. A primary section too complex to fit
+raises an error.
+
+Between consecutive Y stations, the builder traces inner and outer radii
+of the crossing edges. This keeps raised hats and stepped bores. Separate
+disconnected drums into individual meshes. Generated surfaces use the
+first material of their source and smooth normals with edges above 50°
+marked sharp. Spokes and calipers share the remaining budget by triangle
+count. L4 replaces the spokes with disks colored by their mean
+contribution over the rim opening.
 
 The verifier checks triangle count, part split, pivot, tire width, radius
 and lowest point at rest. During a full turn any moving point can line up

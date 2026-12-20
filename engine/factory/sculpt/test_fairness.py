@@ -58,6 +58,19 @@ def bent_strip(radius, degrees):
     return fairness.run(dict(objects=[panel.name]), None)
 
 
+def shoulder(height, width, curve):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=80, y_subdivisions=20, size=2)
+    panel = bpy.context.object
+    for v in panel.data.vertices:
+        x = v.co.x * .4
+        t = min(1., max(0., x/width + .5))
+        # Quintic transition joins both flats with zero slope and curvature.
+        v.co = x, v.co.y*.15, curve*x*x + height * t**3 * (10 - 15*t + 6*t*t)
+    panel.data.update()
+    return fairness.run(dict(objects=[panel.name]), None)
+
+
 def mixed_density():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     bpy.ops.mesh.primitive_grid_add(x_subdivisions=32, y_subdivisions=16, size=.16)
@@ -77,6 +90,12 @@ for radius, degrees in [(.02, 30), (.15, 60), (0, 11)]:
     result = bent_strip(radius, degrees)
     if result["issues"]:
         failures.append((radius, degrees, result["issues"]))
+for height, width in [(.020, .300), (.010, .100)]:
+    for curve in [0., .08]:
+        result = shoulder(height, width, curve)
+        stats, = result["objects"].values()
+        if result["issues"] or stats["coverage"] < .8:
+            failures.append((height, width, curve, result["issues"]))
 for amplitude in [.002, .003]:
     issues, stats = check(wave=amplitude, frequency=2*math.pi/.3)
     peak = stats["worst"][0]
@@ -89,4 +108,4 @@ else:
     stats, = result["objects"].values()
     assert stats["total_area_m2"] > .9 and 0 < stats["measured_area_m2"] < .03
 assert not failures, failures
-print("fairness: fair curve, crease, fillet, shoulder, character line, four waves and two coverage controls passed")
+print("fairness: fair curve, crease, fillet, shoulder, character line, four C2 shoulders, four waves and two coverage controls passed")
