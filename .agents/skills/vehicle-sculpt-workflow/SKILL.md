@@ -94,8 +94,9 @@ at full size beside the references, before any score.
 ## 5. Prepare and review the game versions before sign-off
 
 Keep the packed Blender files, build scripts, approved references, reports and file
-hashes together. Freeze the checked master. On copies, [prepare five levels of
-detail and test the package in play](references/lods.md). Have a reviewer who
+hashes together. Freeze the checked master. Follow [vehicle-lod](../vehicle-lod/SKILL.md)
+to prepare five levels of detail on copies and test the package in play.
+Have a reviewer who
 built none of it inspect the loaded car and transitions beside the master and
 references at full size. Fix visible faults and repeat the affected checks.
 Ship the verified files to the agreed destination. Record each part's elapsed
