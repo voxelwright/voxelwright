@@ -206,7 +206,17 @@ impl Store {
         self.apply_changes(packet, mutation::Layer::default(), false)
     }
 
-    fn apply_changes(&mut self, packet: &[u32], mut staged: mutation::Layer, provisional: bool) -> Result<(), Error> {
+    fn apply_changes(&mut self, packet: &[u32], staged: mutation::Layer, provisional: bool) -> Result<(), Error> {
+        self.apply_changes_with_prefiltered(packet, staged, provisional, &FastMap::default())
+    }
+
+    fn apply_changes_with_prefiltered(
+        &mut self,
+        packet: &[u32],
+        mut staged: mutation::Layer,
+        provisional: bool,
+        pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+    ) -> Result<(), Error> {
         self.publications.clear();
         let (h, data) = packet.split_at_checked(5).ok_or(Error::Invalid)?;
         if h[0] != MAGIC || h[1] != VERSION || h[4] > 256 || (h[4] == 0 && staged.is_empty()) {
@@ -229,7 +239,7 @@ impl Store {
                     }
                 }
             }
-            self.propagate(&mut changes, &mut staged)
+            self.propagate(&mut changes, &mut staged, pre_filtered)
         });
         if let Err(e) = result {
             for change in changes {

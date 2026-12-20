@@ -51,11 +51,12 @@ const WARM_LAMP = k(LAMP, hue(3, 1))
 
 // Clear projecting trim across the full doorway, including the player’s collision radius.
 const ENTRY_CLEAR_CELLS = 12
-// Stream storefronts well ahead of the player so entrances and interiors are ready long before approach (#1298):
-// 46 m on desktop matches the L0 voxel grid radius (~51 m); 34 m on phone fits its tighter memory budget.
-export const STREAM_RADIUS_M = DEVICE === 'phone' ? 34 : 46
-export const ORDER_STREAM_RADIUS_M = DEVICE === 'phone' ? 42 : 52
-export const EVICT_RADIUS_M = DEVICE === 'phone' ? 46 : 56
+// Stream storefronts inside the active L0 voxel grid radius so laying a shell mutates resident L0
+// sectors instead of triggering cold L0 sector fills inside the paged worker (#1298, #2120):
+// 46 m on desktop matches the 16×16 L0 box (~51.2 m); 24 m on phone matches the compact 8×8 L0 box (~25.6 m).
+export const STREAM_RADIUS_M = DEVICE === 'phone' ? 24 : 46
+export const ORDER_STREAM_RADIUS_M = DEVICE === 'phone' ? 28 : 52
+export const EVICT_RADIUS_M = DEVICE === 'phone' ? 38 : 56
 export const MAX_HYDRATED = DEVICE === 'phone' ? 4 : 8
 export const SCAN_INTERVAL_S = 0.2
 const MAX_INTERIOR_SIGNS = 64
@@ -125,6 +126,8 @@ export interface WalkInManagerOptions {
   land: WalkInLand
   /** The finest terrain tiles covering the whole prospective room have arrived. */
   terrainReady?: (place: StorePlaceMeta) => boolean
+  /** The resident L0 voxel sectors covering `[x0, y0, z0, x1, y1, z1]` (exclusive max) are seeded before laying a streamed shell (#2120). */
+  shellReady?: (box: readonly [number, number, number, number, number, number]) => boolean
   /** Commits a world voxel edit cleanly across sector workers, physics mover, and main-thread core. */
   lay: (edit: Edit, firstSequence?: number, covers?: number[]) => number | null
   shellRetained: (editIndex: number) => boolean
@@ -1535,11 +1538,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     }
     return true
   }
-  const startJob = (place: StorePlaceMeta, driverQueueCount: number, keep?: ReadonlySet<string>, tier: ShopTier = 'room'): Job | null => {
+  const startJob = (place: StorePlaceMeta, driverQueueCount: number, keep?: ReadonlySet<string>, tier: ShopTier = 'room', checkShellReady = true): Job | null => {
     const fit = measure(place)
     if (!fit || (tier === 'room' && fit.sharedFront)) return null
     const key = tier === 'bay' ? 'bay:' + place.id : place.id
-    const build = needsShell(key) || (tier === 'bay' && maskNeeded.has(place.id))
+    const needsLay = needsShell(key)
+    if (checkShellReady && needsLay && opts.shellReady && !opts.shellReady(fit.box)) return null
+    const build = needsLay || (tier === 'bay' && maskNeeded.has(place.id))
     const edit = build ? cachedShell(key) : null
     const common = { place, key, driverQueueCount, fit, edit, build: null }
     let j: Job
@@ -1599,7 +1604,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       if (paced) return null
     }
     if (j.tier === 'bay') {
-      if (needsShell(j.key)) layShell(j)
+      if (needsShell(j.key)) {
+        if (paced && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
+          cancelJob()
+          return null
+        }
+        layShell(j)
+      }
       else if (!stream.active.has(j.place.id)) stream.publish(j.place, j.tier, 0)
       maskNeeded.delete(j.place.id)
       breached.delete(j.place.id)
@@ -1633,7 +1644,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
           return null
         }
       }
-      if (laid) layShell(j)
+      if (laid) {
+        if (paced && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
+          cancelJob()
+          return null
+        }
+        layShell(j)
+      }
       else if (stream.active.get(j.place.id)?.tier !== 'room') stream.publish(j.place, j.tier, 0)
       if (!retainedRoom(id) || hydrated.has(j.place.id) || (paced && !lastPlayer.onFoot && j.place.id !== lastPriorityId)) {
         cancelJob()
@@ -1645,6 +1662,10 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (!j.furnitureReady) {
       j.furnitureReady = stageFurniture(j, paced)
       if (paced) return null
+    }
+    if (!opts.shopWindows && paced && needsShell(j.key) && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
+      cancelJob()
+      return null
     }
     if (!evictFor(keep, false)) {
       cancelJob()
@@ -1660,13 +1681,13 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
     if (job && job.place.id !== place.id) cancelJob()
     if (opts.shopWindows && (!stream.active.has(place.id) || needsShell('bay:' + place.id) || job?.tier === 'bay')) {
       if (job?.tier === 'room') cancelJob()
-      job ??= startJob(place, driverQueueCount, undefined, 'bay')
+      job ??= startJob(place, driverQueueCount, undefined, 'bay', false)
       if (!job) return null
       pump(Infinity)
     }
     const existing = hydrated.get(place.id)
     if (existing && retainedRoom(place.id)) return existing
-    job ??= startJob(place, driverQueueCount)
+    job ??= startJob(place, driverQueueCount, undefined, 'room', false)
     const shop = pump(Infinity) ?? existing
     return shop && retainedRoom(place.id) ? shop : null
   }
@@ -1959,8 +1980,11 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
         for (const [id, shop] of hydrated) if (playerInsideFit(shop.fit, player)) selected.add(id)
         for (const { place, tier } of nearest) {
           if (tier === 'room' && selected.size >= MAX_HYDRATED && !selected.has(place.id)) continue
-          // A shop awaiting terrain cannot pre-empt one being built.
+          // A shop awaiting terrain or resident L0 sectors cannot pre-empt one ready to build (#2120).
           if (!measured.has(place.id) && opts.terrainReady && !opts.terrainReady(place)) continue
+          const fit = measured.get(place.id)
+          const key = tier === 'bay' ? 'bay:' + place.id : place.id
+          if (fit && needsShell(key) && opts.shellReady && !opts.shellReady(fit.box)) continue
           if (tier === 'room') selected.add(place.id)
           if (tier === 'bay' || !hydrated.has(place.id) || (opts.shopWindows && needsShell(place.id)))
             stream.queued.set(place.id, { place, tier })

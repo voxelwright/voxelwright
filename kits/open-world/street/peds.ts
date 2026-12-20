@@ -55,6 +55,9 @@ export interface PedColdState {
   /** The car coming at speed that this one knows of. */
   threat?: CarThreatState
   avoidSign?: 1 | -1
+  /** Sim time (s) before which the cached `avoidTargetAng` is reused if still clear (#2120). */
+  avoidScanAt?: number
+  avoidTargetAng?: number
   detourSign?: number
   /** Up off the road, and not yet on their way: how they face, and since when they walk (seconds). */
   setsOff?: { yaw: number; since: number }

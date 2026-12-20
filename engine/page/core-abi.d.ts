@@ -79,6 +79,7 @@ export interface CoreBrowserExports {
   bodies_burning(): number
   world_kind(x: number, y: number, z: number): number
   world_solid(x: number, y: number, z: number): number
+  world_ped_blocked(px: number, fy: number, pz: number, pad: number): number
   world_stops(x: number, y: number, z: number): number
   world_los(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number
   world_clear_way(hx: number, hy: number, hz: number, ox: number, oy: number, oz: number): number

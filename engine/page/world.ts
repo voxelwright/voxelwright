@@ -1429,6 +1429,32 @@ export class World {
     return st === READY || st === STALE || st === STALE_FLYING
   }
 
+  /** Whether every voxel sector intersecting world-cell AABB `[x0, y0, z0, x1, y1, z1]` (exclusive max) at `levelIndex` is authoritatively resident (non-provisional, matching `paged/mutation.rs`, #2120). */
+  isBoxReady(levelIndex: number, box: readonly [number, number, number, number, number, number]): boolean {
+    const level = this.levels[levelIndex]
+    if (!level || !Number.isFinite(level.origin[0])) return false
+    if (box[3] <= box[0] || box[4] <= box[1] || box[5] <= box[2]) return false
+    const f = this.fineScale
+    const size = SIDE << level.index
+    const sx0 = Math.floor((box[0] * f) / size)
+    const sx1 = Math.floor((box[3] * f - 1) / size)
+    const sy0 = Math.floor((box[1] * f) / size)
+    const sy1 = Math.floor((box[4] * f - 1) / size)
+    const sz0 = Math.floor((box[2] * f) / size)
+    const sz1 = Math.floor((box[5] * f - 1) / size)
+    for (let sy = sy0; sy <= sy1; sy++) {
+      for (let sz = sz0; sz <= sz1; sz++) {
+        for (let sx = sx0; sx <= sx1; sx++) {
+          if (!level.holds(sx, sy, sz)) return false
+          const slot = level.slot(sx, sy, sz)
+          const st = level.state[slot]
+          if ((st !== READY && st !== STALE && st !== STALE_FLYING) || level.provisional[slot] !== 0) return false
+        }
+      }
+    }
+    return true
+  }
+
   /** Whether `(cx, cy, cz)` with material `kind` lies inside an active resident-L0 speculative blast opening (#1765). */
   isPredictedOpening(cx: number, cy: number, cz: number, kind = 0): boolean {
     return this.paged?.isPredictedOpening(cx, cy, cz, kind) ?? false

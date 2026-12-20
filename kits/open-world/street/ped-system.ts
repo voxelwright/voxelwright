@@ -485,6 +485,7 @@ export function createPedSystem(
   }
 
   const pedVoxelBlocked = (px: number, fy: number, pz: number, pad = 1.4): boolean => {
+    if (o.land.world_ped_blocked) return o.land.world_ped_blocked(px, fy, pz, pad) !== 0
     const ix = Math.round(px), iz = Math.round(pz)
     for (let h = 3; h <= 17; h++) if (o.land.world_kind(ix, fy + h, iz) !== 0) return true
     if (pad > 0) {
@@ -1420,39 +1421,65 @@ export function createPedSystem(
                     let bestAng = pedTable.avoidAngle[slot]
                     let bestSign: 1 | -1 = cold.avoidSign ?? (chance(seed, 611) < 0.5 ? 1 : -1)
                     let bestFree = 0
-                    const mags = [0.52, 0.90, 1.28, 1.66, 2.08]
-                    for (const sign of [1, -1] as const) {
-                      for (let mi = 0; mi < mags.length; mi++) {
-                        const mag = mags[mi]
-                        const ang = sign * mag
-                        const ca = Math.cos(ang), sa = Math.sin(ang)
-                        const dx = baseUx * ca - baseUz * sa
-                        const dz = baseUx * sa + baseUz * ca
-                        const freeD = probeRay(dx, dz, 32, 4)
-                        if (freeD < 4) continue
-                        const stepOut = Math.min(20, freeD)
-                        const ox = sx + dx * stepOut, oz = sz + dz * stepOut
-                        const oy = graph.feetAt(ox, oz)
-                        let wrapBonus = 0
-                        if (oy > -25 && isPedSpotClear(ox + baseUx * 10, oy, oz + baseUz * 10, true, 1.4)) wrapBonus += 10
-                        if (wrapBonus > 0) {
-                          const oy1 = graph.feetAt(ox + baseUx * 10, oz + baseUz * 10)
-                          if (oy1 > -25 && isPedSpotClear(ox + baseUx * 20, oy1, oz + baseUz * 20, true, 1.4)) wrapBonus += 12
+                    // Reuse a recently selected avoidance ray while it remains clear to avoid running the full
+                    // 10-ray fan every frame for obstructed pedestrians (#2120).
+                    let reusedFan = false
+                    if (
+                      cold.avoidSign !== undefined &&
+                      cold.avoidTargetAng !== undefined &&
+                      cold.avoidScanAt !== undefined &&
+                      seconds < cold.avoidScanAt
+                    ) {
+                      const ca = Math.cos(cold.avoidTargetAng), sa = Math.sin(cold.avoidTargetAng)
+                      const dx = baseUx * ca - baseUz * sa
+                      const dz = baseUx * sa + baseUz * ca
+                      const curFree = probeRay(dx, dz, 16, 4)
+                      if (curFree >= 8) {
+                        bestAng = cold.avoidTargetAng
+                        bestSign = cold.avoidSign
+                        bestFree = curFree
+                        reusedFan = true
+                      }
+                    }
+                    if (!reusedFan) {
+                      const mags = [0.52, 0.90, 1.28, 1.66, 2.08]
+                      for (const sign of [1, -1] as const) {
+                        for (let mi = 0; mi < mags.length; mi++) {
+                          const mag = mags[mi]
+                          const ang = sign * mag
+                          const ca = Math.cos(ang), sa = Math.sin(ang)
+                          const dx = baseUx * ca - baseUz * sa
+                          const dz = baseUx * sa + baseUz * ca
+                          const freeD = probeRay(dx, dz, 32, 4)
+                          if (freeD < 4) continue
+                          const stepOut = Math.min(20, freeD)
+                          const ox = sx + dx * stepOut, oz = sz + dz * stepOut
+                          const oy = graph.feetAt(ox, oz)
+                          let wrapBonus = 0
+                          if (oy > -25 && isPedSpotClear(ox + baseUx * 10, oy, oz + baseUz * 10, true, 1.4)) wrapBonus += 10
+                          if (wrapBonus > 0) {
+                            const oy1 = graph.feetAt(ox + baseUx * 10, oz + baseUz * 10)
+                            if (oy1 > -25 && isPedSpotClear(ox + baseUx * 20, oy1, oz + baseUz * 20, true, 1.4)) wrapBonus += 12
+                          }
+                          if (freeD >= 24) {
+                            const ox2 = sx + dx * 28, oz2 = sz + dz * 28
+                            const oy2 = graph.feetAt(ox2, oz2)
+                            if (oy2 > -25 && isPedSpotClear(ox2 + baseUx * 12, oy2, oz2 + baseUz * 12, true, 1.4)) wrapBonus += 14
+                          }
+                          const hyst = cold.avoidSign === sign && freeD >= 8 ? 10 : 0
+                          const fwdDot = dx * baseUx + dz * baseUz
+                          const score = freeD + wrapBonus + hyst + fwdDot * 6 - mag * 3.5
+                          if (score > bestScore) {
+                            bestScore = score
+                            bestAng = ang
+                            bestSign = sign
+                            bestFree = freeD
+                          }
                         }
-                        if (freeD >= 24) {
-                          const ox2 = sx + dx * 28, oz2 = sz + dz * 28
-                          const oy2 = graph.feetAt(ox2, oz2)
-                          if (oy2 > -25 && isPedSpotClear(ox2 + baseUx * 12, oy2, oz2 + baseUz * 12, true, 1.4)) wrapBonus += 14
-                        }
-                        const hyst = cold.avoidSign === sign && freeD >= 8 ? 10 : 0
-                        const fwdDot = dx * baseUx + dz * baseUz
-                        const score = freeD + wrapBonus + hyst + fwdDot * 6 - mag * 3.5
-                        if (score > bestScore) {
-                          bestScore = score
-                          bestAng = ang
-                          bestSign = sign
-                          bestFree = freeD
-                        }
+                      }
+                      if (bestFree >= 4) {
+                        cold.avoidTargetAng = bestAng
+                        cold.avoidScanAt = seconds + 0.14 + (slot & 7) * 0.015
                       }
                     }
                     if (bestFree >= 4) {
@@ -1477,6 +1504,8 @@ export function createPedSystem(
                   pedTable.avoidAngle[slot] = Math.abs(prevAng) <= maxTurn ? 0 : prevAng - Math.sign(prevAng) * maxTurn
                   if (pedTable.avoidClearS[slot] >= 0.45 && Math.abs(pedTable.avoidAngle[slot]) < 0.08) {
                     cold.avoidSign = undefined
+                    cold.avoidTargetAng = undefined
+                    cold.avoidScanAt = undefined
                     pedTable.avoidAngle[slot] = 0
                     pedTable.avoidClearS[slot] = 0
                   }

@@ -597,6 +597,64 @@ fn testMb() {
     const seamOff = seamMeasure(splitOff.data, splitOff.width, splitOff.height)
     const seamOn = seamMeasure(splitOn.data, splitOn.width, splitOn.height)
 
+    // ── 8. Rotation resize, releaseTargets(), and temporal resume reset (#2114 / #2120) ──
+    const rotCases = []
+    const runRotStep = async (label, allocSize, renderSize, doRelease, doReset, frameIndex) => {
+      let releasedNotReady = true
+      if (doRelease) {
+        gtaoTemp.releaseTargets()
+        releasedNotReady = !gtaoTemp.ready
+      }
+      gtaoTemp.resize(allocSize)
+      const readyAfterResize = gtaoTemp.ready
+      const rbBGRot = device.createBindGroup({
+        layout: rbPipe.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: gtaoTemp.view },
+          { binding: 1, resource: { buffer: rbStorage } },
+          { binding: 2, resource: { buffer: rbUBuf } },
+        ],
+      })
+      const enc = device.createCommandEncoder()
+      renderScene(enc, 1, renderSize, cornerCam)
+      const vp = viewProjection({ ...cornerCam, tanHalf: cornerCam.tanHalfFovY }, renderSize[0] / renderSize[1], NEAR, FAR)
+      gtaoTemp.dispatch(enc, {
+        depth: depthView,
+        normal: normalView,
+        renderSize,
+        allocSize: [MAX_W, MAX_H],
+        projParams: { tanHalfFovY: cornerCam.tanHalfFovY, aspect: renderSize[0] / renderSize[1], near: NEAR, far: FAR, right: cornerCam.right, up: cornerCam.up, forward: cornerCam.forward },
+        radius: 16,
+        power: 1.0,
+        steps: 2,
+        frameIndex,
+        halfRes: true,
+        prevViewProj: vp,
+        eyeLocal: cornerCam.eye,
+        eyeDelta: [0, 0, 0],
+        prevForward: cornerCam.forward,
+        reset: doReset,
+        surfTagInNormalAlpha: true,
+      })
+      const st = gtaoTemp.stats()
+      const [aw, ah] = st.aoSize
+      device.queue.writeBuffer(rbUBuf, 0, new Uint32Array([aw, ah, 0, 0]))
+      const cp = enc.beginComputePass()
+      cp.setPipeline(rbPipe); cp.setBindGroup(0, rbBGRot)
+      cp.dispatchWorkgroups(Math.ceil(aw / 8), Math.ceil(ah / 8))
+      cp.end()
+      const byteLen = aw * ah * 16
+      enc.copyBufferToBuffer(rbStorage, 0, rbRead, 0, byteLen)
+      device.queue.submit([enc.finish()])
+      await rbRead.mapAsync(GPUMapMode.READ, 0, byteLen)
+      const data = new Float32Array(rbRead.getMappedRange(0, byteLen).slice(0))
+      rbRead.unmap()
+      rotCases.push({ label, aoSize: st.aoSize, releasedNotReady, readyAfterResize, ...checkAllFinite(data, aw, ah) })
+    }
+    await runRotStep('landscape-826x378', [826, 378], [826, 378], false, false, 30)
+    await runRotStep('portrait-440x720', [440, 720], [440, 720], false, false, 31)
+    await runRotStep('shed-resume-landscape', [826, 378], [826, 378], true, true, 32)
+
     gtaoTemp.destroy()
     gtao.destroy()
     depthTex.destroy(); normalTex.destroy(); sceneUBuf.destroy()
@@ -628,6 +686,7 @@ fn testMb() {
         seamOff,
         seamOn,
       },
+      rotCases,
       timingFull,
       timingHalf,
     }
@@ -682,6 +741,10 @@ fn testMb() {
     tc.seamOn.jump > tc.seamOff.jump + 0.01 && tc.seamOn.right > tc.seamOff.right,
     `plane-ID edge-stopping across split parallel alcove: tag=off jump=${tc.seamOff.jump.toFixed(4)} (L=${tc.seamOff.left.toFixed(3)} R=${tc.seamOff.right.toFixed(3)}), tag=on jump=${tc.seamOn.jump.toFixed(4)} (L=${tc.seamOn.left.toFixed(3)} R=${tc.seamOn.right.toFixed(3)})`,
   )
+
+  for (const rc of result.rotCases) {
+    check(rc.releasedNotReady && rc.readyAfterResize && rc.bad === 0 && rc.outOfRange === 0, `rotation/shed-resume ${rc.label} aoSize=${rc.aoSize.join('x')} ready=${rc.readyAfterResize} bad=${rc.bad} outOfRange=${rc.outOfRange}`)
+  }
 
   // Timing report
   const fmt = (t) => t.gpuMs != null

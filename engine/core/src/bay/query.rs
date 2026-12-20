@@ -2173,6 +2173,134 @@ pub fn solid_single(x: i32, y: i32, z: i32) -> bool {
     kind_single_kept(x, y, z, in_tunnel, epoch, idx) != 0
 }
 
+/// Evaluates whether any height in `y_min..=y_max` (or `trio` when `Some`) is solid on an unedited Bay column,
+/// reusing `solid_cache`, `cell_cache` (hit-solid fast path), and building `column_for_min_y` at most once (#2120).
+fn solid_column_check(x: i32, z: i32, y_min: i32, y_max: i32, trio: Option<[i32; 3]>) -> bool {
+    let in_tunnel = STATE.with(|st| st.tunnels.borrow().near(x, z));
+    if in_tunnel {
+        return match trio {
+            Some([y0, y1, y2]) => {
+                kind_single_pack(x, y0, z) != 0
+                    || kind_single_pack(x, y1, z) != 0
+                    || kind_single_pack(x, y2, z) != 0
+            }
+            None => (y_min..=y_max).any(|y| kind_single_pack(x, y, z) != 0),
+        };
+    }
+    let epoch = STATE.with(|st| st.pack_gen.get());
+    let idx = ((x.wrapping_mul(73856093) ^ z.wrapping_mul(19349663)) as usize) & 2047;
+    let cached = STATE.with(|st| state_with_ref(&st.solid_cache, |cache| {
+        let e = cache[idx];
+        (e.epoch == epoch && e.x == x && e.z == z).then_some(e)
+    }));
+    if let Some(e) = cached {
+        if y_min > e.air_above {
+            return false;
+        }
+        if y_min <= e.g {
+            return true;
+        }
+        if y_max < e.ceil {
+            return y_min <= e.top;
+        }
+    }
+    // Fast path for repeated probes against walls / fixtures where `solid_cache` cannot short-circuit (`ceil = i32::MIN`):
+    // if `y_min` is already cached solid in `cell_cache`, return `true` without rebuilding the column.
+    if let Ok(y16) = i16::try_from(y_min) {
+        let mut h = x.wrapping_mul(73856093) ^ y_min.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+        h ^= h >> 15;
+        let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+        let solid_cached = STATE.with(|st| state_with_ref(&st.cell_cache, |cache| {
+            cache[set..set + CELL_WAYS]
+                .iter()
+                .find(|e| e.epoch == epoch && e.x == x && e.z == z && e.y == y16)
+                .is_some_and(|e| e.kind != 0)
+        }));
+        if solid_cached {
+            return true;
+        }
+    }
+    STATE.with(|st| state_with_ref(&st.packs, |packs| {
+        let (c, skipped_kerbs) = column_for_min_y(packs, x, z, 1, None);
+        if !skipped_kerbs && c.hero_n == 0 {
+            let max_fix = c.fixtures.iter().map(|f| f.high).max().unwrap_or(i32::MIN);
+            let (base_ceil, col_top) = match c.what {
+                What::Open => (c.fixtures.iter().map(|f| f.low).min().unwrap_or(i32::MAX), c.g + c.kerb),
+                What::By(_, _, roof, _, Some(t)) => (i32::MIN, t.top().max(roof + 4).max(c.g + c.kerb)),
+                What::In(_, _, roof, ..) | What::By(_, _, roof, ..) | What::Mass(roof, ..) => (i32::MIN, (roof + 4).max(c.g + c.kerb)),
+                What::Crown { top, trunk, .. } => (i32::MIN, crown_top(top, trunk).max(c.g + c.kerb)),
+                What::Palm(PalmColumn { top, .. }) => (i32::MIN, top.max(c.g + c.kerb)),
+            };
+            let (ceil, air_above) = if c.bridges.is_empty() {
+                (base_ceil, col_top.max(max_fix))
+            } else {
+                (i32::MIN, col_top.max(max_fix).max(c.bridges.max_y(c.g)))
+            };
+            STATE.with(|st| state_with_mut(&st.solid_cache, |cache| {
+                cache[idx] = SolidEntry { x, z, epoch, top: c.g + c.kerb, g: c.g, ground: c.ground, ceil, air_above };
+            }));
+        }
+        let hit_kind = match trio {
+            Some([y0, y1, y2]) => {
+                let k0 = kind_at(&c, x, y0, z, 1);
+                if k0 != 0 {
+                    Some((y0, k0))
+                } else {
+                    let k1 = kind_at(&c, x, y1, z, 1);
+                    if k1 != 0 {
+                        Some((y1, k1))
+                    } else {
+                        let k2 = kind_at(&c, x, y2, z, 1);
+                        (k2 != 0).then_some((y2, k2))
+                    }
+                }
+            }
+            None => (y_min..=y_max).find_map(|y| {
+                let k = kind_at(&c, x, y, z, 1);
+                (k != 0).then_some((y, k))
+            }),
+        };
+        if let Some((hy, hk)) = hit_kind {
+            if hy == y_min
+                && let Ok(y16) = i16::try_from(hy)
+            {
+                let mut h = x.wrapping_mul(73856093) ^ hy.wrapping_mul(19349663) ^ z.wrapping_mul(83492791);
+                h ^= h >> 15;
+                let set = (h as usize & (CELL_CACHE / CELL_WAYS - 1)) * CELL_WAYS;
+                STATE.with(|st| state_with_mut(&st.cell_cache, |cache| {
+                    let ways = &mut cache[set..set + CELL_WAYS];
+                    ways.copy_within(0..CELL_WAYS - 1, 1);
+                    ways[0] = CellEntry { x, z, epoch, y: y16, kind: hk };
+                }));
+            }
+            return true;
+        }
+        false
+    }))
+}
+
+/// Fast column solidity query over inclusive vertical range `y0..=y1` on an unedited Bay column (#2120).
+#[inline]
+pub fn solid_column_range(x: i32, z: i32, y0: i32, y1: i32) -> bool {
+    if y0 > y1 {
+        return false;
+    }
+    let origin = crate::world_source::origin();
+    let [px, py0, pz] = origin.local_to_pack(x, y0, z);
+    let py1 = origin.local_to_pack(x, y1, z)[1];
+    solid_column_check(px, pz, py0, py1, None)
+}
+
+/// Fast column solidity query over three vertical heights `[y0, y1, y2]` on an unedited Bay column (#2120).
+#[inline]
+pub fn solid_column_3(x: i32, z: i32, y0: i32, y1: i32, y2: i32) -> bool {
+    let origin = crate::world_source::origin();
+    let [px, py0, pz] = origin.local_to_pack(x, y0, z);
+    let py1 = origin.local_to_pack(x, y1, z)[1];
+    let py2 = origin.local_to_pack(x, y2, z)[1];
+    solid_column_check(px, pz, py0.min(py1).min(py2), py0.max(py1).max(py2), Some([py0, py1, py2]))
+}
+
 /// How an unedited Bay cell gives way to a body in it (kinds.rs `gives_way`, `Ground::yields`): 0 for air and for
 /// what stops a body. The ground and the kerb, which every wheel touches every step, and the open air over them are
 /// answered from the column cache without building the column; only a cell in what stands on it asks what it is.

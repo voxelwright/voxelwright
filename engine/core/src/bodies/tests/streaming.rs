@@ -2312,6 +2312,95 @@ fn bay_no_alloc_queries_across_many_edited_sectors_trigger_zero_fills() {
     assert!(g.sectors.is_empty(), "Bay no-alloc queries must not allocate 172 KB Sector::Bits slots");
 }
 
+#[test]
+fn ped_blocked_matches_27_call_kind_loop_and_populates_solid_cache_without_fills() {
+    let _guard = BayClearGuard;
+    crate::bay::clear();
+    crate::bay::begin();
+    let bytes = make_test_bay_pack(10, 20, None);
+    let ptr = crate::bay::room(bytes.len());
+    unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+    assert_eq!(crate::bay::load(), 1);
+    let _ = crate::bay::came();
+
+    let mut g = Ground::new();
+    let brick = kind(BRICK, OWN);
+    // Add an edited wall + carved doorway + overhang across one sector, leaving neighboring sectors unedited.
+    let mut runs = Vec::new();
+    for y in 20..40 {
+        for z in 96..112 {
+            let k = if z >= 102 && z <= 105 && y < 38 { 0 } else { brick };
+            runs.push(Run { x0: 100, x1: 102, y, z, kind: k });
+        }
+    }
+    // Overhang at head height (fy + 16) in an adjacent column.
+    runs.push(Run { x0: 108, x1: 109, y: 36, z: 104, kind: brick });
+    g.push(Edit::Runs(runs), false, None);
+
+    let js_round = |v: f64| -> i32 {
+        let f = v.floor();
+        (if v - f >= 0.5 { f + 1.0 } else { f }) as i32
+    };
+    assert_eq!(Ground::js_round(0.49999999999999994), 0);
+    assert_eq!(Ground::js_round(0.5), 1);
+    assert_eq!(Ground::js_round(-0.5), 0);
+    assert_eq!(Ground::js_round(-0.5000000000000001), -1);
+    assert_eq!(Ground::js_round(509881.49999999994), 509881);
+    // Place a single cell at x=1, y=23, z=0 so 0.49999999999999994 (rounds to 0 in JS) stays clear with pad=0.
+    g.push(Edit::Runs(vec![Run { x0: 1, x1: 2, y: 23, z: 0, kind: brick }]), false, None);
+    assert!(!g.ped_blocked(0.49999999999999994, 20, 0.0, 0.0), "0.49999999999999994 rounds to 0, must not hit obstacle at x=1");
+    assert!(g.ped_blocked(0.5, 20, 0.0, 0.0), "0.5 rounds to 1, must hit obstacle at x=1");
+    let reference = |ground: &mut Ground, px: f64, fy: i32, pz: f64, pad: f64| -> bool {
+        let ix = js_round(px);
+        let iz = js_round(pz);
+        for h in 3..=17 {
+            if ground.kind_no_alloc(ix, fy + h, iz) != 0 {
+                return true;
+            }
+        }
+        if pad > 0.0 {
+            for (ox, oz) in [(pad, 0.0), (-pad, 0.0), (0.0, pad), (0.0, -pad)] {
+                let sx = js_round(px + ox);
+                let sz = js_round(pz + oz);
+                if sx == ix && sz == iz {
+                    continue;
+                }
+                if ground.kind_no_alloc(sx, fy + 6, sz) != 0
+                    || ground.kind_no_alloc(sx, fy + 12, sz) != 0
+                    || ground.kind_no_alloc(sx, fy + 16, sz) != 0
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    };
+
+    // Test unedited open columns, edited wall/doorway/overhang, half-integer rounding, negative coords, and repeated passes.
+    let cases = [
+        (40.2, 20, 40.7, 1.4),
+        (40.5, 20, 40.5, 1.4),
+        (40.2, 10, 40.7, 1.4), // underground -> blocked
+        (100.4, 20, 98.3, 1.4), // solid edited wall -> blocked
+        (100.4, 20, 103.5, 1.4), // carved doorway center, padded into solid jamb -> check parity
+        (100.4, 20, 103.5, 0.0), // carved doorway with pad=0 -> clear
+        (108.0, 20, 104.0, 1.4), // head-height overhang at fy+16 -> blocked
+        (106.7, 20, 104.0, 1.4), // padded +x touches overhang at x=108 -> blocked
+        (-0.5, 20, -0.5, 1.4), // negative half-integer rounding parity with JS Math.round
+        (40.2, 20, 40.7, 0.0),
+    ];
+    for pass in 0..2 {
+        for &(px, fy, pz, pad) in &cases {
+            let got = g.ped_blocked(px, fy, pz, pad);
+            let want = reference(&mut g, px, fy, pz, pad);
+            assert_eq!(got, want, "ped_blocked mismatch pass {pass} at ({px}, {fy}, {pz}, pad={pad})");
+        }
+    }
+    assert_eq!(g.fills, 0, "ped_blocked must perform 0 full-sector fills in Bay mode");
+    assert_eq!(g.kept_cells_count(), 0, "ped_blocked must not populate Ground::kept");
+    assert!(g.sectors.is_empty(), "ped_blocked must not allocate Sector::Bits slots");
+}
+
 /// #1924. Four radius-32 rockets at parked cars and the wall behind them.
 /// Count actual 120 Hz steps, not last_dt or busy() (which includes queued jobs).
 #[test]

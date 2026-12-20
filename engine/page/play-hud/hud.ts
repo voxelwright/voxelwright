@@ -116,6 +116,12 @@ export function playHud(o: {
   ensureStylesheet(new URL('./play-hud.css', import.meta.url).href, 'play-hud')
   watchHudScale()
   const coarse = matchMedia('(pointer: coarse)')
+  let isCoarse = coarse.matches
+  let lensDirty = true
+  coarse.addEventListener?.('change', () => {
+    isCoarse = coarse.matches
+    lensDirty = true
+  })
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)')
   const short = (name: string) => name === 'Lightsaber' ? 'Saber' : name
 
@@ -571,8 +577,16 @@ export function playHud(o: {
     }
   }
   // Landing has a settings key before the first on-foot frame.
-  if (coarse.matches) lensUp()
-  let lensAt = -1e9
+  if (isCoarse) lensUp()
+  let lensDriving = html.classList.contains('driving')
+  const lensObs = typeof MutationObserver === 'function' && document.body
+    ? new MutationObserver((records) => {
+        for (const r of records) {
+          if (r.addedNodes.length) { lensDirty = true; break }
+        }
+      })
+    : null
+  lensObs?.observe(document.body, { childList: true, subtree: true })
   // A key under a thumb is marked `.hud-down` while the thumb stays, so its lens sinks and blooms: the keys' own handlers
   // take the pointer (preventDefault on pointerdown), so :active never comes by touch, and the kit, which drew the press
   // before, no longer takes these keys up. Listened for in the capture phase, ahead of those handlers.
@@ -1465,14 +1479,14 @@ export function playHud(o: {
     // (The wheel's keys are gone from under it, a menu or a death pushed over it: it goes too, and the world's pace with it.)
     if (open && !o.input.live('choosing')) choose(false)
     const eng = o.engaged()
-    emotes.frame(coarse.matches)
+    emotes.frame(isCoarse)
     if (o.me.emoting && current() >= 0) o.me.emote(null)
     if (o.ui.kit && !looked) {
       looked = true
       refreshAll(o.ui.kit)
     }
     if (!eng) return
-    const now = performance.now(), touch = coarse.matches
+    const now = performance.now(), touch = isCoarse
     if (wandKey) wandKeyed()
     // Ensure Ask collapsed trigger voxel backing & dynamically mounted riding keys are adopted into slim.
     // Scan immediately on state transitions or while a batched vehicle mount is draining; otherwise poll at ~0.7 Hz
@@ -1546,7 +1560,7 @@ export function playHud(o: {
           refreshAll(o.ui.kit)
         }
       }
-    } else if (!wandKey && now - lastKitScan >= 160) {
+    } else if (!wandKey && now - lastKitScan >= 1500) {
       lastKitScan = now
       wandKeyed()
     }
@@ -1566,15 +1580,24 @@ export function playHud(o: {
       decorateAction(upEl, JUMP_SVG + CHUTE_SVG, 'Jump')
       decorateAction(walksEl, FLY_SVG + WALK_SVG, 'Fly')
       decorateAction(downEl, DOWN_SVG, 'Down')
-      if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) touchDecorated = true
+      if (useEl && shootEl && reloadEl && aimEl && upEl && walksEl && downEl) {
+        touchDecorated = true
+        lensDirty = true
+      }
     } else if (!touch) {
       touchDecorated = false
     }
-    if (touch && now - lensAt >= 250) {
-      lensAt = now
+    const nowDriving = html.classList.contains('driving')
+    if (nowDriving !== lensDriving) {
+      lensDriving = nowDriving
+      lensDirty = true
+    }
+    if (touch && lensDirty) {
+      lensDirty = false
       // (The driving keys' pictures first, without the kit too: a page with no kit still has them.)
-      if (html.classList.contains('driving')) for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] .vx-button')) { const act = el.dataset.act ?? ''; if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act) }
+      if (nowDriving) for (const el of document.querySelectorAll<HTMLElement>('[data-panel="living"] .vx-button')) { const act = el.dataset.act ?? ''; if (DRIVE_ICONS[act]) decorateAction(el, DRIVE_ICONS[act], el.textContent?.trim() || act) }
       lensUp()
+      lensObs?.takeRecords()
     }
     // (Come in: where one is, said once on arrival.)
     if (!inside) { inside = true; named(); afootMs = 0; wasOn = o.me.on }

@@ -1452,6 +1452,84 @@ impl Ground {
         k != 0 && self.apply_blasts_at(x, y, z, key, start_pos, k) != 0
     }
 
+    #[inline]
+    fn unedited_bay_span(&self, x: i32, z: i32, y0: i32, y1: i32) -> bool {
+        if !crate::bay::on()
+            || self.blast_patch.is_some()
+            || self.predicted.touches_box([x, y0, z], [x, y1, z])
+        {
+            return false;
+        }
+        let sx = x >> 6;
+        let sz = z >> 6;
+        let sy0 = y0 >> 6;
+        let sy1 = y1 >> 6;
+        for sy in sy0..=sy1 {
+            let key = [sx, sy, sz];
+            if self.confirmed.holds(&key)
+                || self.kept.contains_key(&key)
+                || self.sector_edits.contains_key(&key)
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Exact ECMAScript `Math.round` (half toward `+Infinity`) without the `0.49999999999999994 + 0.5 == 1.0` drift.
+    #[inline]
+    pub(crate) fn js_round(v: f64) -> i32 {
+        if !v.is_finite() {
+            return 0;
+        }
+        let f = v.floor();
+        let r = if v - f >= 0.5 { f + 1.0 } else { f };
+        r as i32
+    }
+
+    /// Batched pedestrian clearance check matching `pedVoxelBlocked(px, fy, pz, pad)` bit-for-bit (#2120):
+    /// checks the center column across `fy + 3..=fy + 17`, then the 4 cardinal `±pad` columns at
+    /// `fy + 6, fy + 12, fy + 16`. Uses `bay::solid_column_range`/`solid_column_3` on unedited Bay columns
+    /// and `kind_no_alloc` on edited or non-Bay columns without crossing JS↔Wasm 27 times per point.
+    #[inline]
+    pub fn ped_blocked(&mut self, px: f64, fy: i32, pz: f64, pad: f64) -> bool {
+        let ix = Self::js_round(px);
+        let iz = Self::js_round(pz);
+        let y0 = fy.saturating_add(3);
+        let y1 = fy.saturating_add(17);
+        let center_blocked = if self.unedited_bay_span(ix, iz, y0, y1) {
+            crate::bay::solid_column_range(ix, iz, y0, y1)
+        } else {
+            (y0..=y1).any(|y| self.kind_no_alloc(ix, y, iz) != 0)
+        };
+        if center_blocked {
+            return true;
+        }
+        if pad > 0.0 && pad.is_finite() {
+            let py0 = fy.saturating_add(6);
+            let py1 = fy.saturating_add(12);
+            let py2 = fy.saturating_add(16);
+            for (ox, oz) in [(pad, 0.0), (-pad, 0.0), (0.0, pad), (0.0, -pad)] {
+                let sx = Self::js_round(px + ox);
+                let sz = Self::js_round(pz + oz);
+                if sx == ix && sz == iz {
+                    continue;
+                }
+                let side_blocked = if self.unedited_bay_span(sx, sz, py0, py2) {
+                    crate::bay::solid_column_3(sx, sz, py0, py1, py2)
+                } else {
+                    self.kind_no_alloc(sx, py0, sz) != 0
+                        || self.kind_no_alloc(sx, py1, sz) != 0
+                        || self.kind_no_alloc(sx, py2, sz) != 0
+                };
+                if side_blocked {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// What the cell is made of. Slower than `solid`: its sector is made whole, and the last few asked about are kept.
     /// In unedited Bay columns, answers directly from the single column without building a 262,144-cell sector (#73).
     pub fn kind(&mut self, x: i32, y: i32, z: i32) -> Kind {
