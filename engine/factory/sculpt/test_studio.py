@@ -110,6 +110,24 @@ def check(root):
     success(dict(options, camera=dict(detail, eye=[1.3, .8, -1])), under)
     print("OK camera looking straight up")
 
+    # Decomposing this parented world matrix loses its shear.
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.ops.object.empty_add()
+    parent = bpy.context.object
+    parent.scale = (2, 1, 1)
+    bpy.ops.mesh.primitive_cube_add(size=1)
+    cube = bpy.context.object
+    cube.parent = parent
+    cube.rotation_euler.z = np.pi / 4
+    cube.modifiers.new('Rounded', 'BEVEL').width = .08
+    shear = root / 'shear'
+    shear.mkdir()
+    top = dict(eye=[0, 0, 5], target=[0, 0, 0], scale=3.2)
+    for path in success(dict(options, camera=top), shear).values():
+        y, x = np.where(pixels(path)[:, :, 3] > .5)
+        assert abs(np.ptp(x) - 2 * np.ptp(y)) <= 3, (np.ptp(x), np.ptp(y))
+    print("OK evaluated parent shear")
+
 
 if __name__ == '__main__':
     with TemporaryDirectory() as folder:

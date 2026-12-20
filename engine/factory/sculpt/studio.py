@@ -157,8 +157,11 @@ def _render(cfg, paths):
     for obj in meshes:
         data = bpy.data.meshes.new_from_object(obj)
         data.materials.clear()
-        part = _object(scene.collection, obj.name, data, obj.matrix_world.translation)
-        part.matrix_world = obj.matrix_world
+        # A standalone object cannot represent shear from a scaled parent.
+        data.transform(obj.matrix_world)
+        if obj.matrix_world.is_negative:
+            data.flip_normals()
+        _object(scene.collection, obj.name, data, (0, 0, 0))
         points.extend(obj.matrix_world @ Vector(c) for c in obj.bound_box)
     lo, hi = (Vector(map(fn, zip(*points))) for fn in (min, max))
     center = (lo + hi) / 2
