@@ -673,8 +673,8 @@ def paint_mask_material(bad):
     if not (cs == 'colour' and c['edge_mm_p95'] <= 15 and ms == 'material' and m['region_m2'] > 1.4 * c['region_m2'] and m['edge_mm_p95'] > 15):
         bad.append(f'material paint mask: without a map {cs} {say(c)} (want colour, the ripple unseen), with one {ms} {say(m)} (want material, the whole panel, over 15 mm)')
     # the whole 4.6 x 1.15 m panel less the lamp's 5%, and the long wave
-    elif not (4.9 < m['region_m2'] < 5.15 and w.get('edge_450mm_p95') is not None and w['edge_450mm_p95'] > 2 * w['edge_mm_p95']):
-        bad.append(f'lamp exclusion or 450 mm diagnostic: region {m["region_m2"]} m2 (want 4.9 to 5.15); a 450 mm wave reads {w.get("edge_450mm_p95")} mm at 450 mm and {w["edge_mm_p95"]} mm at 150 mm')
+    elif not (4.9 < m['region_m2'] < 5.15 and c.get('edge_450mm_p95') is not None and c['edge_450mm_p95'] <= 15 and w.get('edge_450mm_p95') is not None and w['edge_450mm_p95'] > 2 * w['edge_mm_p95']):
+        bad.append(f'lamp exclusion or 450 mm diagnostic: region {m["region_m2"]} m2 (want 4.9 to 5.15); the smooth part reads {c.get("edge_450mm_p95")} mm at 450 mm (want at most 15); a 450 mm wave reads {w.get("edge_450mm_p95")} mm at 450 mm and {w["edge_mm_p95"]} mm at 150 mm')
     else: print(f'  ok   paint from the material map: {say(m)} (colour alone {say(c)}); a 450 mm wave reads {w["edge_450mm_p95"]} mm at 450 mm, {w["edge_mm_p95"]} mm at 150 mm')
 def dark_paint_fair(bad):
     # #976: source fairing fairs only above the Otsu luminance split, which on a dark car leaves its paint with the generator's crumple (the patrol:
