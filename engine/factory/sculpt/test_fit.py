@@ -65,6 +65,16 @@ class Fit(unittest.TestCase):
             self.assertIn(b, issues[0])
             self.assertEqual(blade.matrix_world, before)
 
+    def test_contact_on_thin_face_in_either_order(self):
+        plate = triangle("Thin", [])
+        plate.data.from_pydata([(0, 0, 0), (1, 0, 0), (.5, .001, 0),
+                                (0, 0, -.0001), (1, 0, -.0001), (0, 1, -.0001)],
+                               [], [(0, 1, 2), (3, 4, 5)])
+        triangle("Tip", [(.4, .0004, 0), (.4, .0004, .0001), (.4001, .0004, .0001)])
+        for a, b in [("Tip", "Thin"), ("Thin", "Tip")]:
+            issues, (m,) = self.check_pair(a, b)
+            self.assertEqual((len(issues), m["intersections"], m["distance_m"]), (1, 1, 0))
+
     def test_invalid(self):
         triangle("EmptyMesh", [])
         points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]

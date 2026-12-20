@@ -5,7 +5,7 @@ from itertools import islice
 
 import bpy
 import numpy as np
-from mathutils.bvhtree import BVHTree
+from mathutils.kdtree import KDTree
 
 CONTACT_M = 1e-7
 
@@ -63,20 +63,37 @@ def _closest(a, b):
     return best, where
 
 
-def _measure(a, b, tree):
-    # Each centroid lies on a, so its nearest distance gives an upper bound.
-    # A better witness (or any contact) must be within bound + triangle radius.
+def _index(triangles):
+    # Index bounding spheres by size. Blender's single-precision nearest-face
+    # search can discard a contact in the interior of a very thin triangle.
+    centers = triangles.mean(axis=1)
+    radii = np.linalg.norm(triangles - centers[:, None], axis=2).max(axis=1)
+    buckets = np.frexp(radii)[1]
+    sizes, counts = np.unique(buckets, return_counts=True)
+    for size in sizes[np.argsort(-counts)]:
+        ids = np.flatnonzero(buckets == size)
+        tree = KDTree(len(ids))
+        for i in ids:
+            tree.insert(centers[i], int(i))
+        tree.balance()
+        yield tree, radii[ids].max()
+
+
+def _measure(a, b, index):
     centers = a.mean(axis=1)
     radii = np.linalg.norm(a - centers[:, None], axis=2).max(axis=1)
-    distances = np.array([tree.find_nearest(c)[3] for c in centers])
-    bound = distances.min()
-    # Pad Blender's single-precision sphere searches only. Measure in float64.
+    # Centroids lie on their triangles. Any centroid pair gives an upper
+    # bound on the gap. Use the most populous bucket for a tight first bound.
+    tree = index[0][0]
+    bound = min(tree.find(c)[2] for c in centers)
     pad = 1e-5 * max(1, np.abs(a).max(), np.abs(b).max())
 
     def candidates():
-        for i in np.flatnonzero(distances <= radii + bound + pad):
-            for _, _, j, _ in tree.find_nearest_range(centers[i], radii[i] + bound + pad):
-                yield i, j
+        # Any closer pair must have centers within both radii plus the gap.
+        for tree, radius in index:
+            for i, c in enumerate(centers):
+                for _, j, _ in tree.find_range(c, radii[i] + radius + bound + pad):
+                    yield i, j
 
     pairs = candidates()
     contacts, distance = 0, math.inf
@@ -177,11 +194,10 @@ def run(config, out):
         meshes = {name: _mesh(name, graph) for name in moving + fixed}
         for b in fixed:
             triangles = meshes[b]
-            tree = BVHTree.FromPolygons(triangles.reshape(-1, 3), np.arange(triangles.size // 3).reshape(-1, 3),
-                                        all_triangles=True)
+            index = list(_index(triangles))
             for a in moving:
                 for pose, surface in _poses(meshes[a], pair):
-                    result = _measure(surface, triangles, tree)
+                    result = _measure(surface, triangles, index)
                     measurements.append(dict(a=a, b=b, clearance_m=minimum, **pose, **result))
                     hits, gap = result["intersections"], result["distance_m"]
                     at = ""
