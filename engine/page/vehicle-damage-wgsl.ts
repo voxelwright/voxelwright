@@ -1,14 +1,18 @@
 // Vehicle-agnostic sculpted-car physical destruction & wear WGSL hooks (#2163, #2180).
 // Wave 1.3b implements:
 //   - Crash-grid vertex crumple guarded by `SCULPTED_CRASH_DEFORM` (zero texture reads when intact)
-//   - Finite-difference cofactor normals (reusing `carCrashBend` math) + forward-gradient tangents
-//     `J * t` re-orthogonalized against the bent normal with pole-safe fallback on tangent-free meshes
-//   - Vehicle-agnostic hood V-fold (`partId == 3u`) & front bumper/grille nose-collapse (`partId == 1u`)
-//     weighting with strict cabin (`partId == 10u`, bones `11..15`) & wheel/rotor (`bones 3..10, 16..19`,
-//     `partId 24..35`) non-deformation guards
+//   - Finite-difference cofactor normals (matching `carCrashBend` in `oracle-glb.ts` + `sculptedNormal`'s
+//     `front_facing` flip) + forward-gradient tangents `J * t` re-orthogonalized against the bent normal
+//     with pole-safe fallback on tangent-free meshes
+//   - Frontal-push-gated vehicle-agnostic hood V-fold (`partId == 3u`) & cohesive nose-collapse
+//     (`partId == 1u, 12u`) weighting with strict wheel/rotor (`bones 3..10, 16..19`, `partId 24..35`)
+//     & cockpit (`partId == 10u`, `bones 11..15`) non-deformation guards (note: `MATERIAL_STORAGE` is
+//     fragment-only, so door-card interior trim on bones 1..2 stays cohesive with its deforming door
+//     shell while `vehicleDamagePaintWear` still excludes `m.flags.y > 0.5`)
 //   - COLOR-only `vehicleDamagePrevPosition` sampling `prevCrashGrid` for accurate impact-frame TAA velocity
 //   - Metallic-clearcoat paint wear (`vehicleDamagePaintWear`) adapting `CRASH_SHADING_WGSL`'s
-//     `deformPaintSeen` for clearcoat stripping, crazing, dark primer & anisotropic bare-steel scrapes
+//     `deformPaintSeen` in `in.rest * 0.12` space with full distance-AA fading, clearcoat stripping,
+//     crazing, dark primer & car-locked directional bare-steel groove micro-normal relief
 // Wave 3.2 (spiderweb glass cracking) and Wave 3.5 (deflated tire contact-patch squash) evolve
 // the remaining hooks in this file without altering the frozen pipeline layout.
 // Zero vehicle-specific constants or runtime WGSL interpolations live here.
@@ -19,6 +23,7 @@ export const VEHICLE_DAMAGE_SPEC = Object.freeze({
   frontBumperPartId: 1,
   hoodPartId: 3,
   cockpitPartId: 10,
+  frontLampsPartId: 12,
   tirePartMin: 24,
   hubPartMax: 35,
   wheelBoneMin: 3,
@@ -35,14 +40,19 @@ export const VEHICLE_DAMAGE_SPEC = Object.freeze({
   hoodLiftFrac: 0.12,
   noseSpanStart: 0.72,
   noseSpanEnd: 0.96,
-  noseCollapseFrac: 0.035,
-  noseVerticalFrac: 0.035,
+  noseCollapseFrac: 0.018,
+  noseVerticalFrac: 0.025,
+  wearRestScale: 0.12,
   bareSteelRgb: Object.freeze([0.54, 0.56, 0.60]),
   bareSteelMetalTarget: 0.88,
   bareSteelRoughTarget: 0.30,
   primerMetalTarget: 0.04,
-  scratchAaStartFw: 0.08,
-  scratchAaEndFw: 0.45,
+  grooveAaStartFw: 0.15,
+  grooveAaEndFw: 0.45,
+  scratchAaStartFw: 0.18,
+  scratchAaEndFw: 0.55,
+  grainAaStartFw: 0.25,
+  grainAaEndFw: 0.85,
 })
 
 /** Shared vertex deformation snippet compiled into both COLOR and SHADOW shaders. */
@@ -63,6 +73,9 @@ var<private> vehicleDeformActive: bool = false;
 
 // Rigid non-deforming vehicle parts: wheel/knuckle/roll bones (3..10), cabin active controls (11..15),
 // hub-mounted rotors (16..19), cockpit interior (partId 10), and tires/wheels/hubs (partId 24..35).
+// Note: MATERIAL_STORAGE (m.flags.y) is fragment-only in sculpted-car-runtime.ts; guarding COCKPIT +
+// cabin bones keeps cabin seats/dash/controls rigid while letting door cards on bones 1..2 bend with
+// their outer door skin instead of clipping through it.
 fn vehicleDamageIsRigid(ids: vec4u) -> bool {
   let b = ids.x;
   let part = ids.w;
@@ -72,9 +85,10 @@ fn vehicleDamageIsRigid(ids: vec4u) -> bool {
   return wheelBone || cabinBone || rigidPart;
 }
 
-// Applies vehicle-agnostic hood V-fold (partId 3 / bone 22) and front bumper/grille nose-collapse
-// (partId 1 / bones 20, 24) weighting on top of the 3D crash-grid fine-cell displacement.
-// Strictly zero when strain and rearward frontal push are zero (undamaged or pure rear-end impacts).
+// Applies vehicle-agnostic hood V-fold (partId 3 / bone 22) and cohesive front nose-collapse
+// (partId 1 bumper/grille, partId 12 front lamps / bones 20, 24) on top of crash-grid displacement.
+// Strictly gated on rearward frontal compression (-gridVal.x > 0) so undamaged, roof, side, and
+// rear-end impacts never trigger spurious hood V-fold or nose collapse.
 fn vehicleDamageWithPanelFold(
   q: vec3f,
   gridVal: vec4f,
@@ -84,15 +98,16 @@ fn vehicleDamageWithPanelFold(
 ) -> vec3f {
   var disp = gridVal.xyz;
   let isHood = partId == 3u || boneIdx == 22u;
-  let isFrontBumper = partId == 1u || boneIdx == 20u || boneIdx == 24u;
-  if (isHood || isFrontBumper) {
+  let isFrontNose = partId == 1u || partId == 12u || boneIdx == 20u || boneIdx == 24u;
+  if (isHood || isFrontNose) {
     let strain = clamp(gridVal.w, 0.0, 1.0);
     let uLong = clamp(q.x / max(extent.x, 1e-4), 0.0, 1.0);
     let uHeight = clamp(q.y / max(extent.y, 1e-4), 0.0, 1.0);
     let uLat = abs(q.z / max(extent.z, 1e-4) - 0.5) * 2.0;
     let frontalPush = clamp(-gridVal.x / max(extent.x * 0.08, 1.0), 0.0, 1.0);
-    let frontGate = smoothstep(0.45, 0.58, uLong) * smoothstep(0.03, 0.25, strain + frontalPush);
-    let frontDrive = clamp(strain * 0.70 + frontalPush * 0.65, 0.0, 1.0) * frontGate;
+    let pushGate = smoothstep(0.03, 0.25, frontalPush);
+    let frontGate = smoothstep(0.45, 0.58, uLong) * pushGate;
+    let frontDrive = clamp(frontalPush * 0.70 + strain * 0.35, 0.0, 1.0) * frontGate;
     let latProfile = 1.0 - 0.28 * uLat * uLat;
     if (isHood && frontDrive > 1e-5) {
       let hoodSpan = clamp((uLong - 0.56) / 0.40, 0.0, 1.0);
@@ -101,10 +116,10 @@ fn vehicleDamageWithPanelFold(
       let vFoldRidge = tent2 * (0.65 + 0.35 * tent2);
       disp.y += extent.y * 0.12 * vFoldRidge * latProfile * frontDrive;
     }
-    if (isFrontBumper && frontDrive > 1e-5) {
+    if (isFrontNose && frontDrive > 1e-5) {
       let noseSpan = smoothstep(0.72, 0.96, uLong);
-      disp.x -= extent.x * 0.035 * noseSpan * latProfile * frontDrive;
-      disp.y += extent.y * 0.035 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive;
+      disp.x -= extent.x * 0.018 * noseSpan * latProfile * frontDrive;
+      disp.y += extent.y * 0.025 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive;
     }
   }
   return disp;
@@ -146,7 +161,7 @@ fn vehicleDamageTangent(t: vec3f, bentNormal: vec3f) -> vec3f {
 }
 
 // Vertex crumple, cofactor normals, forward Jacobian caching & rigid wheel/cabin guard (Wave 1.3b).
-// ids.x = bone index (0..27), ids.w = semantic partId (1 = front bumper, 3 = hood, 10 = cockpit, 24..35 = wheels).
+// ids.x = bone index (0..27), ids.w = semantic partId (1 = front bumper, 3 = hood, 10 = cockpit, 12 = front lamps, 24..35 = wheels).
 // Both COLOR and SHADOW expose sculptedPose, sculptedCrashMeta, crashGrid, and crashSampler identically.
 fn vehicleDamageVertex(
   p: vec3f,
@@ -188,7 +203,7 @@ fn vehicleDamageVertex(
     outStrain = clamp(here.w, 0.0, 1.0);
 
     // Finite-difference deformation gradient J = I + d(disp)/dq and cofactor normal cof(J) * n
-    // (reuses carCrashBend math; scale cancels between q = O + s*p and p' = p + disp(q)/s).
+    // (matches carCrashBend in oracle-glb.ts; sculptedNormal's front_facing flip handles winding).
     let h = max(texel * 0.5, 0.5);
     let inv2h = 0.5 / h;
     let dx = (vehicleCrashDispAt(q + vec3f(h, 0.0, 0.0), ids.w, ids.x, extent) -
@@ -205,12 +220,7 @@ fn vehicleDamageVertex(
     vehicleDeformJacZ = fz;
     vehicleDeformActive = true;
 
-    let c0 = cross(fy, fz);
-    let c1 = cross(fz, fx);
-    let c2 = cross(fx, fy);
-    let det = dot(fx, c0);
-    let detSign = select(1.0, -1.0, det < 0.0);
-    let cof = mat3x3f(c0 * detSign, c1 * detSign, c2 * detSign);
+    let cof = mat3x3f(cross(fy, fz), cross(fz, fx), cross(fx, fy));
     let rawN = cof * nUnit;
     let rawLen2 = dot(rawN, rawN);
     outNormal = select(nUnit, rawN * inverseSqrt(rawLen2), rawLen2 > 1e-8);
@@ -260,8 +270,9 @@ fn vehicleDamagePrevPosition(
   return outPos;
 }
 
-// Metallic-clearcoat paint wear, crazed lacquer, exposed dark primer & anisotropic bare-steel scrapes (Wave 1.3b).
-// Adapts CRASH_SHADING_WGSL's deformPaintSeen for dual-layer automotive clearcoat PBR.
+// Metallic-clearcoat paint wear, crazed lacquer, exposed dark primer & bare-steel scrapes (Wave 1.3b).
+// Adapts CRASH_SHADING_WGSL's deformPaintSeen in oracle-glb.ts's in.rest * 0.12 coordinate scale with
+// multi-band distance-AA fading and car-locked bare-steel groove micro-normal tilt.
 // Strict no-op when strain <= 0.001 or on cabin/glass/wheel surfaces. Single-exit, uniform control flow.
 fn vehicleDamagePaintWear(
   in: SculptedV,
@@ -280,20 +291,34 @@ fn vehicleDamagePaintWear(
     let creaseLevel = clamp(smoothstep(0.16, 0.90, strain) * 0.95 + strain * 0.12, 0.0, 1.0);
     let isPaint = m.flags.x > 0.5;
     let fSafe = max(fw, 0.0);
-    let scratchAA = 1.0 - smoothstep(0.08, 0.45, fSafe);
+    // Match oracle-glb.ts:706 (in.restPos * 0.12) and fade every noise band below Nyquist to prevent TAA shimmer.
+    let wearP = in.rest * 0.12;
+    let grooveAA = 1.0 - smoothstep(0.15, 0.45, fSafe);
+    let scratchAA = 1.0 - smoothstep(0.18, 0.55, fSafe);
+    let grainAA = 1.0 - smoothstep(0.25, 0.85, fSafe);
 
     if (isPaint) {
-      let dp = deformPaintSeen(outSurf.base.rgb, scuffLevel, creaseLevel, in.rest, detail);
-      let coatKeep = clamp(dp.clearcoatKeep, 0.0, 1.0);
+      let dp = deformPaintSeen(outSurf.base.rgb, scuffLevel, creaseLevel, wearP, detail);
+      // Smooth spatial-mean fallback at far distances so high-frequency grain/flake never aliases.
+      let meanRubbed = smoothstep(0.10, 0.46, scuffLevel) * 0.464 * detail;
+      let meanFold = smoothstep(0.32, 0.84, creaseLevel) * detail;
+      let meanCrazed = smoothstep(0.10, 0.65, scuffLevel) * (0.50 + 0.50 * creaseLevel);
+      let meanPrimer = mix(vec3f(0.14, 0.13, 0.12), outSurf.base.rgb, 0.14);
+      let meanAlbedo = mix(outSurf.base.rgb, meanPrimer, meanRubbed);
+      let meanRoughBoost = min(0.92, scuffLevel * 0.02 + meanCrazed * 0.54 + meanRubbed * 0.62);
+      let meanCoatKeep = (1.0 - meanCrazed * 0.88) * (1.0 - meanRubbed * 0.98) * (1.0 - meanFold * 0.55);
+      let dpAlbedo = mix(meanAlbedo, dp.albedo, grainAA);
+      let dpRoughBoost = mix(meanRoughBoost, dp.roughBoost, grainAA);
+      let coatKeep = clamp(mix(meanCoatKeep, dp.clearcoatKeep, grainAA), 0.0, 1.0);
       let coatLoss = 1.0 - coatKeep;
 
       // Isolate exposed primer patches vs high-strain bare-steel gouge streaks along fold crests.
-      let grain = deformNoise(in.rest * vec3f(2.8, 5.3, 2.2));
-      let flake = deformNoise(in.rest * vec3f(1.1, 1.9, 1.1) + vec3f(9.4, 2.5, 0.3));
+      let grain = mix(0.5, deformNoise(wearP * vec3f(2.8, 5.3, 2.2)), grainAA);
+      let flake = mix(0.5, deformNoise(wearP * vec3f(1.1, 1.9, 1.1) + vec3f(9.4, 2.5, 0.3)), grainAA);
       let scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35);
       let rubbed = smoothstep(0.10, 0.46, scuffLevel) * scar * detail;
       let foldCrease = smoothstep(0.32, 0.84, creaseLevel) * detail;
-      let streakRaw = deformNoise(in.rest * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8));
+      let streakRaw = deformNoise(wearP * vec3f(7.5, 1.8, 7.5) + vec3f(2.1, 0.4, 5.8));
       let streakNoise = mix(0.55, streakRaw, scratchAA);
       let scratchLine = smoothstep(0.50, 0.80, streakNoise) * foldCrease;
       let gougeBand = smoothstep(0.58, 0.92, strain) * detail;
@@ -307,7 +332,7 @@ fn vehicleDamagePaintWear(
       // Bare stamped steel linear albedo (~0.56 linear, ~0.77 sRGB iron F0) along deep gouges/crests.
       let bareSteelRgb = vec3f(0.54, 0.56, 0.60);
       let steelBlend = clamp(steelMask * 1.15, 0.0, 1.0);
-      let wornRgb = mix(dp.albedo, bareSteelRgb, steelBlend);
+      let wornRgb = mix(dpAlbedo, bareSteelRgb, steelBlend);
       outSurf.base = vec4f(max(wornRgb, vec3f(0.0)), outSurf.base.a);
 
       // Strip clearcoat and haze surrounding crazed lacquer.
@@ -315,7 +340,7 @@ fn vehicleDamagePaintWear(
       outSurf.coatR = clamp(outSurf.coatR + coatLoss * 0.42, 0.045, 1.0);
 
       // Crazed lacquer & matte primer boost roughness; scraped bare steel settles to brushed-metal roughness.
-      let crazedRough = clamp(outSurf.rough + dp.roughBoost * 0.88, 0.045, 0.96);
+      let crazedRough = clamp(outSurf.rough + dpRoughBoost * 0.88, 0.045, 0.96);
       let steelRough = clamp(mix(0.36, 0.26, scratchLine * scratchAA), 0.22, 0.44);
       outSurf.rough = clamp(mix(crazedRough, max(outSurf.rough, steelRough), steelMask), 0.045, 0.96);
 
@@ -326,11 +351,12 @@ fn vehicleDamagePaintWear(
       // Recompute basecoat F0 so exposed steel reflects with metallic iron specular.
       outSurf.f0 = mix(vec3f(outSurf.spec), outSurf.base.rgb, outSurf.metal);
 
-      // Subtle directional scratch anisotropy & car-locked scrape micro-groove tilt (AA-faded).
+      // Directional scrape groove normal relief (visible in sculptedLit) & surf.aniso signal (AA-faded).
       let scratchAniso = clamp((steelMask * 0.55 + scratchLine * 0.35) * scratchAA, 0.0, 0.72);
       outSurf.aniso = clamp(outSurf.aniso + scratchAniso, -1.0, 1.0);
-      if (scratchAniso > 0.01) {
-        let groovePos = in.rest * vec3f(2.2, 8.5, 8.5) + vec3f(2.1, 0.4, 5.8);
+      let grooveStrength = clamp((steelMask * 0.65 + scratchLine * 0.35) * grooveAA, 0.0, 1.0);
+      if (grooveStrength > 0.01) {
+        let groovePos = wearP * vec3f(2.2, 8.5, 8.5) + vec3f(2.1, 0.4, 5.8);
         let gC = deformNoise(groovePos);
         let gY = deformNoise(groovePos + vec3f(0.0, 0.22, 0.0)) - gC;
         let gZ = deformNoise(groovePos + vec3f(0.0, 0.0, 0.22)) - gC;
@@ -338,7 +364,7 @@ fn vehicleDamagePaintWear(
         let poseScale = max(length(pose[0].xyz), 1e-4);
         let gWorld = (pose * vec4f(0.0, gY, gZ, 0.0)).xyz / poseScale;
         let gTan = gWorld - outSurf.n * dot(outSurf.n, gWorld);
-        let tilted = outSurf.n - gTan * (0.14 * scratchAniso);
+        let tilted = outSurf.n - gTan * (0.18 * grooveStrength);
         let tLen2 = dot(tilted, tilted);
         outSurf.n = select(outSurf.n, tilted * inverseSqrt(tLen2), tLen2 > 1e-8);
       }

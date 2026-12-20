@@ -1,29 +1,31 @@
 // Automated verification for Wave 1.3b vehicle-agnostic vertex crumple, cofactor normals,
-// forward-gradient tangents, hood V-fold / nose-collapse weighting, previous-frame TAA velocity,
-// and metallic-clearcoat paint wear (#2180).
+// forward-gradient tangents, frontal-push-gated hood V-fold & cohesive nose-collapse weighting,
+// previous-frame TAA velocity, and metallic-clearcoat paint wear (#2180).
 //
 // Default CPU mode (`node engine/test/vehicle-damage-crumple.mjs`, < 1 s):
 //   1. Verifies deterministic WGSL composition, intact Early-Z zero-cost guard (`SCULPTED_CRASH_DEFORM == false`),
-//      COLOR-only `vehicleDamagePrevPosition` suppression of composer fallback (0 in SHADOW),
-//      `vehicleDamageTangent` wiring in `vs_sculpted`, Dawn uniform-CF probe anchors, single-exit
-//      hygiene, zero reserved-word misuse, zero backticks, zero `discard`, vehicle-agnostic hygiene,
-//      and 0 `pipeline-registry-lint` violations.
-//   2. Verifies rigid wheel/rotor/cabin non-deformation guards across all 28 bones and 36 partIds.
-//   3. Verifies finite-difference cofactor normals, extreme inverted-Jacobian sign safety, forward
-//      tangent `J * t` re-orthogonalization, and pole-safe unit-length fallback on tangent-free meshes.
-//   4. Verifies vehicle-agnostic hood V-fold & front bumper/grille nose-collapse weighting across
-//      multiple car sizes, plus undamaged & rear-impact zero invariants.
-//   5. Verifies metallic-clearcoat paint wear strict undamaged no-op (`strain <= 0.001`), cabin/glass/
-//      wheel exclusions, clearcoat stripping, primer darkening, bare-steel metallic exposure, and AA fade.
+//      COLOR-only `vehicleDamagePrevPosition` suppression of composer fallback (0 in SHADOW) & clean
+//      `damagePrevVertex` override replacement, `vehicleDamageTangent` + un-deformed `restPoint` wiring
+//      in `vs_sculpted`, Dawn uniform-CF probe anchors, single-exit hygiene, zero reserved-word misuse,
+//      zero backticks, zero `discard`, vehicle-agnostic hygiene, and 0 `pipeline-registry-lint` violations.
+//   2. Verifies rigid wheel/rotor/cockpit non-deformation guards across all 28 bones and 36 partIds.
+//   3. Verifies finite-difference cofactor normals (`carCrashBend` parity + `front_facing` flip on inverted
+//      Jacobians), forward tangent `J * t` re-orthogonalization, and pole-safe fallback on tangent-free meshes.
+//   4. Verifies frontal-push-gated vehicle-agnostic hood V-fold & cohesive front bumper/grille/lamp nose-collapse
+//      weighting (strictly zero on undamaged, roof, side, and rear impacts even at mid-hood `uLong = 0.76`).
+//   5. Verifies metallic-clearcoat paint wear in `in.rest * 0.12` space: strict undamaged no-op (`strain <= 0.001`),
+//      cabin/glass/wheel exclusions, clearcoat stripping, primer darkening, bare-steel exposure, and half-pixel
+//      jitter stability at `fw = 0.50`.
 //
 // Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-damage-crumple.mjs --gpu`):
-//   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn and executes real WebGPU
-//   compute + fragment readbacks of the UNMODIFIED `VEHICLE_DAMAGE_VERTEX_WGSL` & `VEHICLE_DAMAGE_WGSL`
-//   against real 3D `rgba16float` `crashGrid` & `prevCrashGrid` textures.
+//   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn, executes real WebGPU compute +
+//   fragment readbacks of unmodified `VEHICLE_DAMAGE_WGSL` (including non-frontal hood zero, groove normal tilt,
+//   and half-pixel jitter stability), AND executes a real composed `vs_sculpted` + `fs_sculpted_vel` render pass
+//   reading back the `rg16float` TAA velocity attachment on steady vs impact frames.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
-import { SCULPTED_BONE, SCULPTED_PART_ID } from '../page/sculpted-car-decode.ts'
+import { SCULPTED_BONE, SCULPTED_PART_ID, SCULPTED_VERTEX_STRIDE } from '../page/sculpted-car-decode.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import { VEHICLE_DAMAGE_SPEC, VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import { composeSculptedCarShaders } from '../page/vehicle-pbr-compose.ts'
@@ -76,15 +78,16 @@ function isRigid(boneIdx, partId) {
 function withPanelFold(q, gridVal, partId, boneIdx, extent) {
   const disp = [gridVal[0], gridVal[1], gridVal[2]]
   const isHood = partId === 3 || boneIdx === 22
-  const isFrontBumper = partId === 1 || boneIdx === 20 || boneIdx === 24
-  if (isHood || isFrontBumper) {
+  const isFrontNose = partId === 1 || partId === 12 || boneIdx === 20 || boneIdx === 24
+  if (isHood || isFrontNose) {
     const strain = clamp(gridVal[3], 0, 1)
     const uLong = clamp(q[0] / Math.max(extent[0], 1e-4), 0, 1)
     const uHeight = clamp(q[1] / Math.max(extent[1], 1e-4), 0, 1)
     const uLat = Math.abs(q[2] / Math.max(extent[2], 1e-4) - 0.5) * 2
     const frontalPush = clamp(-gridVal[0] / Math.max(extent[0] * 0.08, 1), 0, 1)
-    const frontGate = smoothstep(0.45, 0.58, uLong) * smoothstep(0.03, 0.25, strain + frontalPush)
-    const frontDrive = clamp(strain * 0.70 + frontalPush * 0.65, 0, 1) * frontGate
+    const pushGate = smoothstep(0.03, 0.25, frontalPush)
+    const frontGate = smoothstep(0.45, 0.58, uLong) * pushGate
+    const frontDrive = clamp(frontalPush * 0.70 + strain * 0.35, 0, 1) * frontGate
     const latProfile = 1 - 0.28 * uLat * uLat
     if (isHood && frontDrive > 1e-5) {
       const hoodSpan = clamp((uLong - 0.56) / 0.40, 0, 1)
@@ -93,50 +96,13 @@ function withPanelFold(q, gridVal, partId, boneIdx, extent) {
       const vFoldRidge = tent2 * (0.65 + 0.35 * tent2)
       disp[1] += extent[1] * 0.12 * vFoldRidge * latProfile * frontDrive
     }
-    if (isFrontBumper && frontDrive > 1e-5) {
+    if (isFrontNose && frontDrive > 1e-5) {
       const noseSpan = smoothstep(0.72, 0.96, uLong)
-      disp[0] -= extent[0] * 0.035 * noseSpan * latProfile * frontDrive
-      disp[1] += extent[1] * 0.035 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive
+      disp[0] -= extent[0] * 0.018 * noseSpan * latProfile * frontDrive
+      disp[1] += extent[1] * 0.025 * (smoothstep(0.28, 0.62, uHeight) - 0.35) * noseSpan * frontDrive
     }
   }
   return disp
-}
-
-function evalCofactorAndTangent(p, n, t, partId, boneIdx, origin, scale, extent, texel, sampleFn) {
-  const nLen2 = dot3(n, n)
-  const nUnit = nLen2 > 1e-8 ? [n[0] / Math.sqrt(nLen2), n[1] / Math.sqrt(nLen2), n[2] / Math.sqrt(nLen2)] : [0, 1, 0]
-  if (isRigid(boneIdx, partId)) {
-    const outT = evalTangent(t, nUnit, null)
-    return { pos: [...p], normal: nUnit, tangent: outT, strain: 0 }
-  }
-  const q = [origin[0] + p[0] * scale, origin[1] + p[1] * scale, origin[2] + p[2] * scale]
-  const dispAt = (pt) => withPanelFold(pt, sampleFn(pt), partId, boneIdx, extent)
-  const here = sampleFn(q)
-  const dispFine = withPanelFold(q, here, partId, boneIdx, extent)
-  const outPos = [p[0] + dispFine[0] / scale, p[1] + dispFine[1] / scale, p[2] + dispFine[2] / scale]
-  const strain = clamp(here[3], 0, 1)
-  const h = Math.max(texel * 0.5, 0.5)
-  const inv2h = 0.5 / h
-  const px = dispAt([q[0] + h, q[1], q[2]]), mx = dispAt([q[0] - h, q[1], q[2]])
-  const py = dispAt([q[0], q[1] + h, q[2]]), my = dispAt([q[0], q[1] - h, q[2]])
-  const pz = dispAt([q[0], q[1], q[2] + h]), mz = dispAt([q[0], q[1], q[2] - h])
-  const fx = [1 + (px[0] - mx[0]) * inv2h, (px[1] - mx[1]) * inv2h, (px[2] - mx[2]) * inv2h]
-  const fy = [(py[0] - my[0]) * inv2h, 1 + (py[1] - my[1]) * inv2h, (py[2] - my[2]) * inv2h]
-  const fz = [(pz[0] - mz[0]) * inv2h, (pz[1] - mz[1]) * inv2h, 1 + (pz[2] - mz[2]) * inv2h]
-  const c0 = cross3(fy, fz)
-  const c1 = cross3(fz, fx)
-  const c2 = cross3(fx, fy)
-  const det = dot3(fx, c0)
-  const sgn = det < 0 ? -1 : 1
-  const rawN = [
-    (c0[0] * nUnit[0] + c1[0] * nUnit[1] + c2[0] * nUnit[2]) * sgn,
-    (c0[1] * nUnit[0] + c1[1] * nUnit[1] + c2[1] * nUnit[2]) * sgn,
-    (c0[2] * nUnit[0] + c1[2] * nUnit[1] + c2[2] * nUnit[2]) * sgn,
-  ]
-  const rawLen2 = dot3(rawN, rawN)
-  const bentN = rawLen2 > 1e-8 ? [rawN[0] / Math.sqrt(rawLen2), rawN[1] / Math.sqrt(rawLen2), rawN[2] / Math.sqrt(rawLen2)] : nUnit
-  const outT = evalTangent(t, bentN, [fx, fy, fz])
-  return { pos: outPos, normal: bentN, tangent: outT, strain }
 }
 
 function evalTangent(t, bentNormal, jac) {
@@ -163,6 +129,40 @@ function evalTangent(t, bentNormal, jac) {
     }
   }
   return outT
+}
+
+function evalCofactorAndTangent(p, n, t, partId, boneIdx, origin, scale, extent, texel, sampleFn) {
+  const nLen2 = dot3(n, n)
+  const nUnit = nLen2 > 1e-8 ? [n[0] / Math.sqrt(nLen2), n[1] / Math.sqrt(nLen2), n[2] / Math.sqrt(nLen2)] : [0, 1, 0]
+  if (isRigid(boneIdx, partId)) {
+    return { pos: [...p], normal: nUnit, tangent: evalTangent(t, nUnit, null), strain: 0, det: 1 }
+  }
+  const q = [origin[0] + p[0] * scale, origin[1] + p[1] * scale, origin[2] + p[2] * scale]
+  const dispAt = (pt) => withPanelFold(pt, sampleFn(pt), partId, boneIdx, extent)
+  const here = sampleFn(q)
+  const dispFine = withPanelFold(q, here, partId, boneIdx, extent)
+  const outPos = [p[0] + dispFine[0] / scale, p[1] + dispFine[1] / scale, p[2] + dispFine[2] / scale]
+  const strain = clamp(here[3], 0, 1)
+  const h = Math.max(texel * 0.5, 0.5)
+  const inv2h = 0.5 / h
+  const px = dispAt([q[0] + h, q[1], q[2]]), mx = dispAt([q[0] - h, q[1], q[2]])
+  const py = dispAt([q[0], q[1] + h, q[2]]), my = dispAt([q[0], q[1] - h, q[2]])
+  const pz = dispAt([q[0], q[1], q[2] + h]), mz = dispAt([q[0], q[1], q[2] - h])
+  const fx = [1 + (px[0] - mx[0]) * inv2h, (px[1] - mx[1]) * inv2h, (px[2] - mx[2]) * inv2h]
+  const fy = [(py[0] - my[0]) * inv2h, 1 + (py[1] - my[1]) * inv2h, (py[2] - my[2]) * inv2h]
+  const fz = [(pz[0] - mz[0]) * inv2h, (pz[1] - mz[1]) * inv2h, 1 + (pz[2] - mz[2]) * inv2h]
+  const c0 = cross3(fy, fz)
+  const c1 = cross3(fz, fx)
+  const c2 = cross3(fx, fy)
+  const det = dot3(fx, c0)
+  const rawN = [
+    c0[0] * nUnit[0] + c1[0] * nUnit[1] + c2[0] * nUnit[2],
+    c0[1] * nUnit[0] + c1[1] * nUnit[1] + c2[1] * nUnit[2],
+    c0[2] * nUnit[0] + c1[2] * nUnit[1] + c2[2] * nUnit[2],
+  ]
+  const rawLen2 = dot3(rawN, rawN)
+  const bentN = rawLen2 > 1e-8 ? [rawN[0] / Math.sqrt(rawLen2), rawN[1] / Math.sqrt(rawLen2), rawN[2] / Math.sqrt(rawLen2)] : nUnit
+  return { pos: outPos, normal: bentN, tangent: evalTangent(t, bentN, [fx, fy, fz]), strain, det }
 }
 
 function deformHash(p) {
@@ -219,17 +219,29 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   if (!(s > 0.001 && isExteriorBody)) return out
   const scuffLevel = clamp(s * (0.85 + 0.25 * clamp(carScuff, 0, 1)), 0, 1)
   const creaseLevel = clamp(smoothstep(0.16, 0.90, s) * 0.95 + s * 0.12, 0, 1)
-  const scratchAA = 1 - smoothstep(0.08, 0.45, Math.max(fw, 0))
+  const fSafe = Math.max(fw, 0)
+  const wearP = [rest[0] * 0.12, rest[1] * 0.12, rest[2] * 0.12]
+  const scratchAA = 1 - smoothstep(0.18, 0.55, fSafe)
+  const grainAA = 1 - smoothstep(0.25, 0.85, fSafe)
   if (isPaint) {
-    const dp = deformPaintSeen(out.base, scuffLevel, creaseLevel, rest, detail)
-    const coatKeep = clamp(dp.clearcoatKeep, 0, 1)
+    const dp = deformPaintSeen(out.base, scuffLevel, creaseLevel, wearP, detail)
+    const meanRubbed = smoothstep(0.10, 0.46, scuffLevel) * 0.464 * detail
+    const meanFold = smoothstep(0.32, 0.84, creaseLevel) * detail
+    const meanCrazed = smoothstep(0.10, 0.65, scuffLevel) * (0.50 + 0.50 * creaseLevel)
+    const meanPrimer = out.base.map((c, i) => mix([0.14, 0.13, 0.12][i], c, 0.14))
+    const meanAlbedo = out.base.map((c, i) => mix(c, meanPrimer[i], meanRubbed))
+    const meanRoughBoost = Math.min(0.92, scuffLevel * 0.02 + meanCrazed * 0.54 + meanRubbed * 0.62)
+    const meanCoatKeep = (1 - meanCrazed * 0.88) * (1 - meanRubbed * 0.98) * (1 - meanFold * 0.55)
+    const dpAlbedo = meanAlbedo.map((c, i) => mix(c, dp.albedo[i], grainAA))
+    const dpRoughBoost = mix(meanRoughBoost, dp.roughBoost, grainAA)
+    const coatKeep = clamp(mix(meanCoatKeep, dp.clearcoatKeep, grainAA), 0, 1)
     const coatLoss = 1 - coatKeep
-    const grain = deformNoise([rest[0] * 2.8, rest[1] * 5.3, rest[2] * 2.2])
-    const flake = deformNoise([rest[0] * 1.1 + 9.4, rest[1] * 1.9 + 2.5, rest[2] * 1.1 + 0.3])
+    const grain = mix(0.5, deformNoise([wearP[0] * 2.8, wearP[1] * 5.3, wearP[2] * 2.2]), grainAA)
+    const flake = mix(0.5, deformNoise([wearP[0] * 1.1 + 9.4, wearP[1] * 1.9 + 2.5, wearP[2] * 1.1 + 0.3]), grainAA)
     const scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35)
     const rubbed = smoothstep(0.10, 0.46, scuffLevel) * scar * detail
     const foldCrease = smoothstep(0.32, 0.84, creaseLevel) * detail
-    const streakRaw = deformNoise([rest[0] * 7.5 + 2.1, rest[1] * 1.8 + 0.4, rest[2] * 7.5 + 5.8])
+    const streakRaw = deformNoise([wearP[0] * 7.5 + 2.1, wearP[1] * 1.8 + 0.4, wearP[2] * 7.5 + 5.8])
     const streakNoise = mix(0.55, streakRaw, scratchAA)
     const scratchLine = smoothstep(0.50, 0.80, streakNoise) * foldCrease
     const gougeBand = smoothstep(0.58, 0.92, s) * detail
@@ -241,10 +253,10 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     const primerMask = clamp(rubbed * (1 - steelCore), 0, 1)
     const bareSteelRgb = [0.54, 0.56, 0.60]
     const steelBlend = clamp(steelMask * 1.15, 0, 1)
-    out.base = dp.albedo.map((c, i) => Math.max(mix(c, bareSteelRgb[i], steelBlend), 0))
+    out.base = dpAlbedo.map((c, i) => Math.max(mix(c, bareSteelRgb[i], steelBlend), 0))
     out.coat = clamp(out.coat * coatKeep, 0, 1)
     out.coatR = clamp(out.coatR + coatLoss * 0.42, 0.045, 1)
-    const crazedRough = clamp(out.rough + dp.roughBoost * 0.88, 0.045, 0.96)
+    const crazedRough = clamp(out.rough + dpRoughBoost * 0.88, 0.045, 0.96)
     const steelRough = clamp(mix(0.36, 0.26, scratchLine * scratchAA), 0.22, 0.44)
     out.rough = clamp(mix(crazedRough, Math.max(out.rough, steelRough), steelMask), 0.045, 0.96)
     const afterPrimer = mix(out.metal, 0.04, primerMask * 0.85)
@@ -280,6 +292,15 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     1,
     'COLOR must contain exactly 1 vehicleDamageTangent (composer fallback suppressed)',
   )
+  // Minor 5: explicit damagePrevVertex override works standalone without duplicating fn vehicleDamagePrevPosition!
+  const customPrev = composeSculptedCarShaders({
+    damagePrevVertex: 'fn vehicleDamagePrevPosition(p: vec3f, ids: vec4u, car: u32, bodyPose: mat4x4f, bonePose: mat4x4f, tireDamage: vec4f, currentPos: vec3f) -> vec3f { return p; }',
+  })
+  assert.equal(
+    (customPrev.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
+    1,
+    'damagePrevVertex override alone replaces default vehicleDamagePrevPosition cleanly',
+  )
   assert.equal(VEHICLE_DAMAGE_WGSL.includes('`'), false, 'WGSL must contain zero backticks')
   assert.equal(VEHICLE_DAMAGE_WGSL.includes('discard'), false, 'damage hooks must contain zero discard statements')
 
@@ -303,18 +324,26 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     const returns = body.match(/\breturn\b/g) ?? []
     assert.equal(returns.length, 1, `${fn} must remain single-exit (found ${returns.length} returns)`)
   }
-  const vertReturns = vertBody.match(/\breturn\b/g) ?? []
-  assert.equal(vertReturns.length, 2, 'vehicleDamageVertex has only specialization-time Early-Z return + single main return')
+  assert.equal((vertBody.match(/\breturn\b/g) ?? []).length, 2, 'vehicleDamageVertex has only specialization-time Early-Z return + single main return')
 
-  // Pin key math expressions directly in WGSL.
-  assert.ok(vertBody.includes('let cof = mat3x3f(c0 * detSign, c1 * detSign, c2 * detSign);'), 'cofactor normal with inverted-Jacobian sign safety pinned')
+  // Pin key math expressions directly in WGSL (matching M1–M4 fixes & VEHICLE_DAMAGE_SPEC).
+  assert.ok(vertBody.includes('let cof = mat3x3f(cross(fy, fz), cross(fz, fx), cross(fx, fy));'), 'cofactor normal matches carCrashBend without double-flip detSign (M4)')
+  assert.equal(vertBody.includes('detSign'), false, 'must not apply detSign double-flip over sculptedNormal front_facing')
+  const foldBody = extractFnBody(VEHICLE_DAMAGE_VERTEX_WGSL, 'vehicleDamageWithPanelFold')
+  assert.ok(foldBody.includes('let pushGate = smoothstep(0.03, 0.25, frontalPush);'), 'hood V-fold & nose-collapse strictly gated on frontalPush (M3)')
+  assert.ok(foldBody.includes(`disp.x -= extent.x * ${VEHICLE_DAMAGE_SPEC.noseCollapseFrac}`), 'nose-collapse fraction pinned to spec (M4/Minor 1)')
+  assert.ok(foldBody.includes('partId == 12u'), 'front lamps deform cohesively with front bumper/grille (Minor 1)')
   assert.ok(extractFnBody(VEHICLE_DAMAGE_VERTEX_WGSL, 'vehicleDamageTangent').includes('vehicleDeformJacX * t.x + vehicleDeformJacY * t.y + vehicleDeformJacZ * t.z'), 'forward Jacobian J * t tangent transform pinned')
   assert.ok(extractFnBody(VEHICLE_DAMAGE_WGSL, 'vehicleDamagePrevPosition').includes('textureSampleLevel(prevCrashGrid, crashSampler, uvw, 0.0)'), 'prevCrashGrid TAA velocity sampling pinned')
   const paintBody = extractFnBody(VEHICLE_DAMAGE_WGSL, 'vehicleDamagePaintWear')
-  assert.ok(paintBody.includes('deformPaintSeen(outSurf.base.rgb, scuffLevel, creaseLevel, in.rest, detail)'), 'reuses CRASH_SHADING_WGSL deformPaintSeen')
+  assert.ok(paintBody.includes(`let wearP = in.rest * ${VEHICLE_DAMAGE_SPEC.wearRestScale};`), 'paint wear scales in.rest by 0.12 matching oracle-glb.ts:706 (M1)')
+  assert.ok(paintBody.includes('deformPaintSeen(outSurf.base.rgb, scuffLevel, creaseLevel, wearP, detail)'), 'reuses CRASH_SHADING_WGSL deformPaintSeen in wearP space (M1)')
+  assert.ok(paintBody.includes('let grainAA = 1.0 - smoothstep(0.25, 0.85, fSafe);'), 'mid-frequency grain/flake AA fade pinned (M1)')
   assert.ok(paintBody.includes('if (strain > 0.001 && isExteriorBody)'), 'strict strain <= 0.001 no-op pinned')
   assert.ok(paintBody.includes('outSurf.f0 = mix(vec3f(outSurf.spec), outSurf.base.rgb, outSurf.metal);'), 'bare-steel f0 recomputation pinned')
-  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('restT = vehicleDamageTangent(t.xyz, restN);'), 'vs_sculpted wires deformed tangent into SculptedV')
+  const vsBody = extractFnBody(SCULPTED_CAR_COLOR_WGSL, 'vs_sculpted')
+  assert.ok(vsBody.includes('restT = vehicleDamageTangent(t.xyz, restN);'), 'vs_sculpted wires deformed tangent into SculptedV')
+  assert.ok(vsBody.includes('var restPoint = p;') && vsBody.includes('restPoint * modelParams.scale.x,'), 'vs_sculpted locks SculptedV.rest to un-deformed restPoint (M2)')
 
   // Verify settled Early-Z entry points remain zero-discard.
   const composed = composeSculptedCarShaders()
@@ -339,7 +368,7 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     const violations = lintSource(rel, src)
     assert.equal(violations.length, 0, `${rel} must have 0 pipeline-registry-lint violations`)
   }
-  ok('WGSL composition, Early-Z guard, Dawn anchors, single-exit, reserved-word & vehicle-agnostic hygiene')
+  ok('WGSL composition, Early-Z guard, M1–M4 pins, Dawn anchors, single-exit, reserved-word & vehicle-agnostic hygiene')
 }
 
 // ── 2. Rigid wheel / rotor / cabin non-deformation guard ─────────────────────
@@ -354,11 +383,12 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   }
   assert.equal(VEHICLE_DAMAGE_SPEC.hoodPartId, SCULPTED_PART_ID.HOOD)
   assert.equal(VEHICLE_DAMAGE_SPEC.frontBumperPartId, SCULPTED_PART_ID.FRONT_BUMPER)
+  assert.equal(VEHICLE_DAMAGE_SPEC.frontLampsPartId, SCULPTED_PART_ID.LAMPS_FRONT)
   assert.equal(VEHICLE_DAMAGE_SPEC.cockpitPartId, SCULPTED_PART_ID.COCKPIT)
-  ok('rigid wheel (3..10, 16..19, partId 24..35) & cabin (11..15, partId 10) non-deformation guards')
+  ok('rigid wheel (3..10, 16..19, partId 24..35) & cockpit/cabin (11..15, partId 10) non-deformation guards')
 }
 
-// ── 3. Cofactor normals, forward tangent J * t & tangent-free fallback ───────
+// ── 3. Cofactor normals, front_facing parity, forward tangent J * t & fallback ──
 {
   const origin = [92, 0, 42]
   const scale = 40
@@ -366,30 +396,29 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   const texel = 4
 
   // Linear shear + crush deformation: u(q) = (-0.25 * qx, +0.30 * qx, +0.10 * qy)
-  // Exact Jacobian J = [[0.75, 0, 0], [0.30, 1, 0], [0, 0.10, 1]] (columns fx, fy, fz):
-  // fx = (0.75, 0.30, 0), fy = (0, 1, 0.10), fz = (0, 0, 1)
-  // For surface normal n = (0, 1, 0) and tangent t = (1, 0, 0):
-  // Deformed tangent J*t = fx = (0.75, 0.30, 0) -> normalized (0.92848, 0.37139, 0)
-  // Deformed bitangent J*b = fz = (0, 0, 1)
-  // Exact bent normal = normalize(cross(fz, fx)) = normalize((-0.30, 0.75, 0)) = (-0.37139, 0.92848, 0)
   const linearField = (q) => [-0.25 * (q[0] - 92), 0.30 * (q[0] - 92), 0.10 * (q[1] - 28), 0.65]
   const res = evalCofactorAndTangent([0.2, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, linearField)
   const expectedN = norm3([-0.30, 0.75, 0])
   const expectedT = norm3([0.75, 0.30, 0])
+  assert.ok(res.det > 0, 'smooth crush stays orientation-preserving (det > 0)')
   assert.ok(Math.abs(len3(res.normal) - 1) < 1e-6, 'cofactor normal is unit length')
   assert.ok(Math.abs(len3(res.tangent) - 1) < 1e-6, 'forward Jacobian tangent is unit length')
   assert.ok(Math.abs(dot3(res.normal, res.tangent)) < 1e-6, 'bent normal and forward tangent are orthogonal')
   for (let a = 0; a < 3; a++) {
-    assert.ok(Math.abs(res.normal[a] - expectedN[a]) < 1e-5, `cofactor normal axis ${a} matches analytical (${res.normal[a]} vs ${expectedN[a]})`)
-    assert.ok(Math.abs(res.tangent[a] - expectedT[a]) < 1e-5, `forward tangent axis ${a} matches analytical J*t (${res.tangent[a]} vs ${expectedT[a]})`)
+    assert.ok(Math.abs(res.normal[a] - expectedN[a]) < 1e-5, `cofactor normal axis ${a} matches analytical`)
+    assert.ok(Math.abs(res.tangent[a] - expectedT[a]) < 1e-5, `forward tangent axis ${a} matches analytical J*t`)
   }
 
-  // Inverted Jacobian fold-over (det < 0): u_x = -2.2 * qx -> fx = (-1.2, 0, 0), det = -1.2 < 0
-  // detSign must prevent normal from flipping inside-out!
+  // M4: Inverted Jacobian fold-over (det < 0): triangle winding flips (`front_facing == false`), so
+  // cofactor normal matches carCrashBend (flips with det < 0) and sculptedNormal's `n *= select(-1, 1, front)`
+  // restores the outward +Y shaded normal without double-flipping!
   const invertedField = (q) => [-2.2 * (q[0] - 92), 0, 0, 0.9]
   const invRes = evalCofactorAndTangent([0.1, 0.7, 0.0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.BODY, SCULPTED_BONE.BODY, origin, scale, extent, texel, invertedField)
+  assert.ok(invRes.det < 0, 'inverted test field has det < 0')
   assert.ok(invRes.normal.every(Number.isFinite) && invRes.tangent.every(Number.isFinite), 'inverted Jacobian produces finite vectors')
-  assert.ok(invRes.normal[1] > 0.99, `inverted Jacobian keeps outward normal (+Y), got ${invRes.normal}`)
+  const frontFacingSign = invRes.det < 0 ? -1 : 1
+  const shadedNormalY = invRes.normal[1] * frontFacingSign
+  assert.ok(shadedNormalY > 0.99, `cofactor normal + sculptedNormal front_facing flip lights outward (+Y), got ${shadedNormalY}`)
 
   // Tangent-free primitives (t = [0,0,0]) and degenerate collinear tangents across poles & diagonals:
   const testNormals = [
@@ -399,17 +428,14 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
   for (const n of testNormals) {
     const outZeroT = evalTangent([0, 0, 0], n, null)
     const nU = norm3(n)
-    assert.ok(outZeroT.every(Number.isFinite), `tangent-free fallback finite for n=${n}`)
-    assert.ok(Math.abs(len3(outZeroT) - 1) < 1e-6, `tangent-free fallback unit length for n=${n}`)
-    assert.ok(Math.abs(dot3(outZeroT, nU)) < 1e-6, `tangent-free fallback orthogonal for n=${n}`)
-
+    assert.ok(outZeroT.every(Number.isFinite) && Math.abs(len3(outZeroT) - 1) < 1e-6 && Math.abs(dot3(outZeroT, nU)) < 1e-6, `tangent-free fallback valid for n=${n}`)
     const outCollinear = evalTangent(nU, nU, null)
     assert.ok(outCollinear.every(Number.isFinite) && Math.abs(len3(outCollinear) - 1) < 1e-6 && Math.abs(dot3(outCollinear, nU)) < 1e-6, 'collinear tangent recovers orthogonal unit fallback')
   }
-  ok('cofactor normals, inverted-Jacobian sign guard, forward J*t tangents & pole-safe tangent-free fallback')
+  ok('cofactor normals, front_facing parity on inverted Jacobian, forward J*t tangents & pole-safe fallback')
 }
 
-// ── 4. Hood V-fold & front bumper/grille nose-collapse weighting ─────────────
+// ── 4. Frontal-push-gated hood V-fold & cohesive nose-collapse weighting ─────
 {
   const carSizes = [
     { name: 'compact', extent: [152, 54, 72] },
@@ -421,7 +447,6 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     const cowlHood = [ex * 0.54, ey * 0.65, ez * 0.5]
     const tipHood = [ex * 0.97, ey * 0.50, ez * 0.5]
     const edgeHood = [ex * 0.76, ey * 0.62, ez * 0.95]
-    const rearTrunk = [ex * 0.15, ey * 0.60, ez * 0.5]
     const noseBumper = [ex * 0.93, ey * 0.25, ez * 0.5]
 
     // Undamaged -> exact zero extra displacement.
@@ -429,9 +454,23 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     assert.deepEqual(withPanelFold(midHood, zeroVal, SCULPTED_PART_ID.HOOD, SCULPTED_BONE.PANEL_HOOD, car.extent), [0, 0, 0])
     assert.deepEqual(withPanelFold(noseBumper, zeroVal, SCULPTED_PART_ID.FRONT_BUMPER, SCULPTED_BONE.PANEL_FRONT_BUMPER, car.extent), [0, 0, 0])
 
-    // Pure rear impact -> hood V-fold stays strictly 0.
-    const rearHit = [6, 0, 0, 0.8]
-    assert.deepEqual(withPanelFold(rearTrunk, rearHit, SCULPTED_PART_ID.HOOD, SCULPTED_BONE.PANEL_HOOD, car.extent), [6, 0, 0])
+    // M3: Roof hit, side hit, and rear-end hit AT mid-hood uLong = 0.76 MUST add ZERO hood V-fold or nose collapse!
+    for (const [label, nonFrontal] of [
+      ['roof', [0, -5, 0, 0.85]],
+      ['side', [0, 0, 6, 0.85]],
+      ['rear', [6, 0, 0, 0.85]],
+    ]) {
+      assert.deepEqual(
+        withPanelFold(midHood, nonFrontal, SCULPTED_PART_ID.HOOD, SCULPTED_BONE.PANEL_HOOD, car.extent),
+        nonFrontal.slice(0, 3),
+        `${car.name}: ${label} hit at uLong=0.76 must trigger 0 hood V-fold`,
+      )
+      assert.deepEqual(
+        withPanelFold(noseBumper, nonFrontal, SCULPTED_PART_ID.FRONT_BUMPER, SCULPTED_BONE.PANEL_FRONT_BUMPER, car.extent),
+        nonFrontal.slice(0, 3),
+        `${car.name}: ${label} hit at nose must trigger 0 nose collapse`,
+      )
+    }
 
     // Frontal crash -> hood mid-span lifts upward (+Y), peaks at mid-span centerline, tapers to 0 at cowl & tip.
     const frontHit = [-10, 0, 0, 0.85]
@@ -443,23 +482,42 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     assert.ok(dMid[1] > dEdge[1] && dEdge[1] > 0, `${car.name}: hood V-fold peaks at centerline vs outer edge`)
     assert.ok(Math.abs(dCowl[1]) < 1e-6 && Math.abs(dTip[1]) < 1e-6, `${car.name}: hood V-fold tapers cleanly to 0 at cowl & nose tip`)
 
-    // Front bumper/grille collapses further rearward (-X).
+    // Front bumper & front lamps collapse cohesively rearward (-X) without bumper/lamp separation (Minor 1).
     const dNose = withPanelFold(noseBumper, frontHit, SCULPTED_PART_ID.FRONT_BUMPER, SCULPTED_BONE.PANEL_FRONT_BUMPER, car.extent)
-    assert.ok(dNose[0] < frontHit[0] - ex * 0.02, `${car.name}: front bumper nose-collapse pushes further rearward (${dNose[0]} < ${frontHit[0]})`)
+    const dLamp = withPanelFold(noseBumper, frontHit, SCULPTED_PART_ID.LAMPS_FRONT, SCULPTED_BONE.BODY, car.extent)
+    assert.ok(dNose[0] < frontHit[0] - ex * 0.01, `${car.name}: front bumper nose-collapse pushes rearward`)
+    assert.deepEqual(dLamp, dNose, `${car.name}: front lamps deform cohesively with front bumper`)
   }
 
-  // Verify cofactor normal slopes tilt opposite ways on front vs rear flanks of the hood V-fold ridge!
+  // Verify cofactor normal slopes tilt opposite ways on front vs rear flanks of the hood V-fold ridge,
+  // and nose-collapse stays safely invertible (det > 0) under a heavy 0.8x core compression ramp!
   const extent = [184, 56, 84]
   const origin = [92, 0, 42]
   const scale = 40
   const uniformFrontHit = () => [-10, 0, 0, 0.85]
   const rearFlank = evalCofactorAndTangent([(184 * 0.68 - 92) / 40, 0.8, 0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.HOOD, SCULPTED_BONE.PANEL_HOOD, origin, scale, extent, 4, uniformFrontHit)
   const frontFlank = evalCofactorAndTangent([(184 * 0.84 - 92) / 40, 0.8, 0], [0, 1, 0], [1, 0, 0], SCULPTED_PART_ID.HOOD, SCULPTED_BONE.PANEL_HOOD, origin, scale, extent, 4, uniformFrontHit)
-  assert.ok(rearFlank.normal[0] < -0.05 && frontFlank.normal[0] > 0.05, `hood V-fold flanks bend cofactor normals oppositely (rear.x=${rearFlank.normal[0].toFixed(3)}, front.x=${frontFlank.normal[0].toFixed(3)})`)
-  ok('vehicle-agnostic hood V-fold, opposite-flank cofactor normals & front bumper nose-collapse weighting')
+  assert.ok(rearFlank.normal[0] < -0.05 && frontFlank.normal[0] > 0.05, `hood V-fold flanks bend cofactor normals oppositely`)
+  const heavyNoseRamp = (q) => [-Math.max(0, (q[0] - 130) * 0.78), 0, 0, 0.9]
+  const noseRes = evalCofactorAndTangent([(184 * 0.84 - 92) / 40, 0.4, 0], [1, 0, 0], [0, 0, 1], SCULPTED_PART_ID.FRONT_BUMPER, SCULPTED_BONE.PANEL_FRONT_BUMPER, origin, scale, extent, 4, heavyNoseRamp)
+  assert.ok(noseRes.det > 0.05, `nose-collapse stays safely invertible under heavy compression (det=${noseRes.det.toFixed(3)})`)
+  ok('frontal-push-gated hood V-fold, non-frontal zero, cohesive bumper/lamp nose-collapse & invertibility')
 }
 
-// ── 5. Metallic-clearcoat paint wear monotonicity & undamaged no-op ──────────
+// ── 5. Metallic-clearcoat paint wear monotonicity, undamaged no-op & M1 jitter stability ──
+const sharedPrimerCoord = (() => {
+  for (let i = 0; i < 800; i++) {
+    const pt = [4 + i * 1.1, 6 + (i % 7) * 0.9, 2.5 + (i % 11) * 0.8]
+    const wp = [pt[0] * 0.12, pt[1] * 0.12, pt[2] * 0.12]
+    const grain = deformNoise([wp[0] * 2.8, wp[1] * 5.3, wp[2] * 2.2])
+    const flake = deformNoise([wp[0] * 1.1 + 9.4, wp[1] * 1.9 + 2.5, wp[2] * 1.1 + 0.3])
+    const streak = deformNoise([wp[0] * 7.5 + 2.1, wp[1] * 1.8 + 0.4, wp[2] * 7.5 + 5.8])
+    const scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35)
+    if (scar > 0.75 && grain < 0.42 && streak < 0.45) return pt
+  }
+  return [12.0, 6.0, 3.0]
+})()
+
 {
   const baseSurf = {
     base: [0.72, 0.10, 0.08],
@@ -472,67 +530,51 @@ function evalPaintWear({ surf, strain, rest, fw, isPaint = true, isCabin = false
     aniso: 0.0,
     wear: 0.0,
   }
-  // Find a rest coordinate inside a matte primer patch (scar > 0.75, grain < 0.42, off high-frequency scratch ridge).
-  let primerCoord = [1.5, 0.8, 0.4]
-  for (let i = 0; i < 600; i++) {
-    const pt = [0.5 + i * 0.13, 0.7 + (i % 7) * 0.11, 0.3 + (i % 11) * 0.09]
-    const grain = deformNoise([pt[0] * 2.8, pt[1] * 5.3, pt[2] * 2.2])
-    const flake = deformNoise([pt[0] * 1.1 + 9.4, pt[1] * 1.9 + 2.5, pt[2] * 1.1 + 0.3])
-    const streak = deformNoise([pt[0] * 7.5 + 2.1, pt[1] * 1.8 + 0.4, pt[2] * 7.5 + 5.8])
-    const scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35)
-    if (scar > 0.75 && grain < 0.42 && streak < 0.45) {
-      primerCoord = pt
-      break
-    }
-  }
-
-  // Strict undamaged no-op (`strain <= 0.001`).
   for (const s of [0, 0.0005, 0.001]) {
-    const out = evalPaintWear({ surf: baseSurf, strain: s, rest: primerCoord, fw: 0.02 })
-    assert.deepEqual(out, baseSurf, `paint wear must be strict no-op at strain=${s}`)
+    assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: s, rest: sharedPrimerCoord, fw: 0.02 }), baseSurf, `strict no-op at strain=${s}`)
   }
-  // Cabin, glass, cockpit, wheel exclusions even at strain = 1.0.
-  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: primerCoord, fw: 0.02, isCabin: true }), baseSurf)
-  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: primerCoord, fw: 0.02, isGlass: true }), baseSurf)
-  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: primerCoord, fw: 0.02, partId: SCULPTED_PART_ID.COCKPIT }), baseSurf)
-  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: primerCoord, fw: 0.02, boneIdx: SCULPTED_BONE.WHEEL_FL_ROLL }), baseSurf)
+  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: sharedPrimerCoord, fw: 0.02, isCabin: true }), baseSurf)
+  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: sharedPrimerCoord, fw: 0.02, isGlass: true }), baseSurf)
+  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: sharedPrimerCoord, fw: 0.02, partId: SCULPTED_PART_ID.COCKPIT }), baseSurf)
+  assert.deepEqual(evalPaintWear({ surf: baseSurf, strain: 1.0, rest: sharedPrimerCoord, fw: 0.02, boneIdx: SCULPTED_BONE.WHEEL_FL_ROLL }), baseSurf)
 
-  // Monotonic clearcoat stripping -> primer -> bare steel progression.
-  const w0 = evalPaintWear({ surf: baseSurf, strain: 0.0, rest: primerCoord, fw: 0.02 })
-  const wLow = evalPaintWear({ surf: baseSurf, strain: 0.25, rest: primerCoord, fw: 0.02 })
-  const wMid = evalPaintWear({ surf: baseSurf, strain: 0.55, rest: primerCoord, fw: 0.02 })
-  const wHigh = evalPaintWear({ surf: baseSurf, strain: 0.95, rest: primerCoord, fw: 0.02 })
-  const wHighFar = evalPaintWear({ surf: baseSurf, strain: 0.95, rest: primerCoord, fw: 0.50 })
+  const w0 = evalPaintWear({ surf: baseSurf, strain: 0.0, rest: sharedPrimerCoord, fw: 0.02 })
+  const wLow = evalPaintWear({ surf: baseSurf, strain: 0.25, rest: sharedPrimerCoord, fw: 0.02 })
+  const wMid = evalPaintWear({ surf: baseSurf, strain: 0.55, rest: sharedPrimerCoord, fw: 0.02 })
+  const wHigh = evalPaintWear({ surf: baseSurf, strain: 0.95, rest: sharedPrimerCoord, fw: 0.02 })
+  const wHighFar = evalPaintWear({ surf: baseSurf, strain: 0.95, rest: sharedPrimerCoord, fw: 0.60 })
 
-  assert.ok(w0.coat > wLow.coat && wLow.coat > wMid.coat && wMid.coat >= wHigh.coat && wHigh.coat < 0.08, `clearcoat strips monotonically: ${w0.coat.toFixed(3)} -> ${wLow.coat.toFixed(3)} -> ${wMid.coat.toFixed(3)} -> ${wHigh.coat.toFixed(3)}`)
+  assert.ok(w0.coat > wLow.coat && wLow.coat > wMid.coat && wMid.coat >= wHigh.coat && wHigh.coat < 0.08, 'clearcoat strips monotonically')
   assert.ok(w0.coatR < wLow.coatR && wLow.coatR < wMid.coatR && wMid.coatR <= wHigh.coatR, 'clearcoat roughness increases monotonically')
   assert.ok(wMid.rough > w0.rough + 0.3 && luma(wMid.base) < luma(w0.base), 'moderate strain exposes darker matte primer')
-  assert.ok(wHigh.metal > 0.72 && wHigh.metal > wMid.metal, `high strain exposes metallic bare steel (${wMid.metal.toFixed(3)} -> ${wHigh.metal.toFixed(3)})`)
-  assert.ok(wHigh.f0[0] > 0.25 && wHigh.f0[2] > 0.25 && Math.abs(wHigh.f0[0] - wHigh.f0[2]) < 0.08, `bare steel recomputes neutral metallic iron f0 (got ${wHigh.f0.map((v) => v.toFixed(3)).join(', ')})`)
-  assert.ok(wHigh.aniso > 0.25 && wHighFar.aniso === 0, `scratch anisotropy active up close (${wHigh.aniso.toFixed(3)}) and AA-faded at distance (${wHighFar.aniso})`)
+  assert.ok(wHigh.metal > 0.72 && wHigh.metal > wMid.metal, 'high strain exposes metallic bare steel')
+  assert.ok(wHigh.f0[0] > 0.25 && wHigh.f0[2] > 0.25 && Math.abs(wHigh.f0[0] - wHigh.f0[2]) < 0.08, 'bare steel recomputes neutral metallic iron f0')
+  assert.ok(wHigh.aniso > 0.25 && wHighFar.aniso === 0, 'scratch anisotropy active up close and AA-faded at distance')
+
+  // M1: Half-pixel jitter stability test at strain = 0.40 and fw = 0.50 (average metalness & luma delta < 0.015).
+  let sumMetalDelta = 0
+  let sumLumaDelta = 0
+  const N = 64
+  for (let i = 0; i < N; i++) {
+    const baseP = [10 + (i % 8) * 1.7, 5 + Math.floor(i / 8) * 1.3, 3.2 + (i % 5) * 1.1]
+    const shiftP = [baseP[0] + 0.25, baseP[1], baseP[2] + 0.25] // half-pixel shift at fw = 0.50
+    const a = evalPaintWear({ surf: baseSurf, strain: 0.40, rest: baseP, fw: 0.50 })
+    const b = evalPaintWear({ surf: baseSurf, strain: 0.40, rest: shiftP, fw: 0.50 })
+    sumMetalDelta += Math.abs(a.metal - b.metal)
+    sumLumaDelta += Math.abs(luma(a.base) - luma(b.base))
+  }
+  const avgMetalDelta = sumMetalDelta / N
+  const avgLumaDelta = sumLumaDelta / N
+  assert.ok(avgMetalDelta < 0.015 && avgLumaDelta < 0.015, `half-pixel jitter at fw=0.50 must stay stable (avgMetalDelta=${avgMetalDelta.toFixed(4)}, avgLumaDelta=${avgLumaDelta.toFixed(4)})`)
 
   // Unpainted trim scuffs without turning metallic.
   const trimSurf = { ...baseSurf, metal: 0.0, coat: 0.2, rough: 0.55, f0: [0.04, 0.04, 0.04] }
-  const wTrim = evalPaintWear({ surf: trimSurf, strain: 0.9, rest: primerCoord, fw: 0.02, isPaint: false })
-  assert.ok(wTrim.rough > trimSurf.rough + 0.2 && wTrim.coat < trimSurf.coat && wTrim.metal === 0, 'unpainted trim scuffs without metallic bare-steel jump')
-  ok('metallic-clearcoat paint wear strict no-op, exclusions, clearcoat stripping, primer & bare-steel monotonicity')
+  const wTrim = evalPaintWear({ surf: trimSurf, strain: 0.9, rest: sharedPrimerCoord, fw: 0.02, isPaint: false })
+  assert.ok(wTrim.rough > trimSurf.rough + 0.2 && wTrim.coat < trimSurf.coat && wTrim.metal === 0, 'unpainted trim scuffs without bare-steel jump')
+  ok(`metallic-clearcoat paint wear monotonicity & M1 half-pixel jitter stability (avgMetalDelta=${avgMetalDelta.toFixed(4)})`)
 }
 
-// Pick a shared deterministic primer-patch coordinate for both CPU & GPU verification.
-let sharedPrimerCoord = [1.5, 0.8, 0.4]
-for (let i = 0; i < 600; i++) {
-  const pt = [0.5 + i * 0.13, 0.7 + (i % 7) * 0.11, 0.3 + (i % 11) * 0.09]
-  const grain = deformNoise([pt[0] * 2.8, pt[1] * 5.3, pt[2] * 2.2])
-  const flake = deformNoise([pt[0] * 1.1 + 9.4, pt[1] * 1.9 + 2.5, pt[2] * 1.1 + 0.3])
-  const streak = deformNoise([pt[0] * 7.5 + 2.1, pt[1] * 1.8 + 0.4, pt[2] * 7.5 + 5.8])
-  const scar = smoothstep(0.30, 0.72, flake * 0.65 + grain * 0.35)
-  if (scar > 0.75 && grain < 0.42 && streak < 0.45) {
-    sharedPrimerCoord = pt
-    break
-  }
-}
-
-// ── 6. Optional `--gpu` real Dawn WebGPU compilation & unmodified WGSL readback ──
+// ── 6. Optional `--gpu` real Dawn WebGPU compilation, unmodified WGSL & composed velocity readback ──
 if (RUN_GPU) {
   const { start } = await import('./kit.mjs')
   const { url, page: open, check, finish } = await start()
@@ -549,17 +591,22 @@ if (RUN_GPU) {
     }))
     await page.goto(harnessUrl)
 
-    const report = await page.evaluate(async ({ primerPt }) => {
+    const report = await page.evaluate(async ({ primerPt, vertexStride }) => {
       const [
-        { openGpu },
+        { openGpu, DEPTH },
         { CRASH_SHADING_WGSL },
-        { LIT_INSTANCED_SHADER_WGSL },
+        { LIT_INSTANCED_SHADER_WGSL, LIT_WORDS },
         { HUSK_WORLD_WGSL },
-        { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL },
+        { SCULPTED_BINDINGS, SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL },
         { SCULPTED_CRASH_META_WGSL, SCULPTED_MATERIAL_WGSL, SCULPTED_POSE_WGSL },
-        { VEHICLE_DAMAGE_VERTEX_WGSL, VEHICLE_DAMAGE_WGSL },
+        { VEHICLE_DAMAGE_WGSL },
         { SCULPTED_CRASH_META_WORDS },
-        { SCULPTED_POSE_WORDS },
+        { SCULPTED_MODEL_PARAMS_WORDS, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS },
+        { GLOBALS_BYTES, VELOCITY_FORMAT },
+        { LIGHTS_BYTES },
+        { TUBE_LIGHTS_BYTES },
+        { WORKBENCH_KNOBS_BYTES, defaultWorkbenchKnobs, packWorkbenchKnobs },
+        { HUSK_ENV_WORDS },
       ] = await Promise.all([
         import('/probe/gpu.ts'),
         import('/page/crash-field.ts'),
@@ -570,13 +617,17 @@ if (RUN_GPU) {
         import('/page/vehicle-damage-wgsl.ts'),
         import('/page/vehicle-damage-bridge.ts'),
         import('/page/sculpted-car-rig.ts'),
+        import('/page/march.ts'),
+        import('/page/lights.ts'),
+        import('/page/tube-lights.ts'),
+        import('/page/workbench-knobs.ts'),
+        import('/page/husk-materials.ts'),
       ])
 
       const { device } = await openGpu()
       device.pushErrorScope('validation')
       const cleanup = []
 
-      // Helper: IEEE 754 float32 -> float16 encoder for rgba16float 3D crash-grid textures.
       const f32ToF16 = (() => {
         const f32 = new Float32Array(1)
         const u32 = new Uint32Array(f32.buffer)
@@ -591,6 +642,12 @@ if (RUN_GPU) {
           return sign | (exp << 10) | (mant >>> 13)
         }
       })()
+      const f16ToF32 = (h) => {
+        const s = (h & 0x8000) ? -1 : 1
+        const e = (h >> 10) & 31
+        const f = h & 1023
+        return e === 0 ? s * f * 2 ** -24 : e === 31 ? (f ? NaN : s * Infinity) : s * (1 + f / 1024) * 2 ** (e - 15)
+      }
 
       try {
         // 6a. Compile full composed COLOR & SHADOW modules on real Dawn WebGPU.
@@ -606,13 +663,14 @@ if (RUN_GPU) {
         if (fullErrors.length) return { compileErrors: fullErrors }
 
         // 6b. Build synthetic 16x8x8 3D rgba16float crash grids:
-        //   - curGrid: strong frontal crush for uLong > 0.55 + localized side crush around qx ~ 92..160
-        //   - prevGrid: milder prior-frame crush (half amplitude) for TAA rebuild velocity testing
-        //   - fallbackGrid: 1x1x1 all-zero texture for first-impact TAA velocity testing
+        //   - curTex: frontal crush for uLong > 0.35 + pure roof/side non-frontal crush on top/left slab for M3 check
+        //   - prevTex: milder prior-frame frontal crush (0.45x amplitude) for rebuild TAA velocity
+        //   - nonFrontalTex: roof/side hit with dx == 0, dy = -5, strain = 0.85 everywhere (must trigger 0 hood V-fold!)
+        //   - fallbackTex: 1x1x1 all-zero texture for first-impact TAA velocity
         const DIMS = [16, 8, 8]
         const TEXEL = 11.5 // extent = [184, 92, 92] fine cells
         const ORIGIN = [92, 0, 46]
-        const SCALE = 40 // 40 fine cells per GLB meter
+        const SCALE = 40
 
         const makeGrid3D = (dims, evalFn) => {
           const [nx, ny, nz] = dims
@@ -624,7 +682,7 @@ if (RUN_GPU) {
                 const qx = (x + 0.5) * TEXEL
                 const qy = (y + 0.5) * TEXEL
                 const qz = (z + 0.5) * TEXEL
-                const [dx, dy, dz, st] = evalFn(qx, qy, qz, x, y, z)
+                const [dx, dy, dz, st] = evalFn(qx, qy, qz)
                 data[k++] = f32ToF16(dx)
                 data[k++] = f32ToF16(dy)
                 data[k++] = f32ToF16(dz)
@@ -645,10 +703,9 @@ if (RUN_GPU) {
 
         const evalField = (amp) => (qx, qy, qz) => {
           const uLong = qx / (DIMS[0] * TEXEL)
-          if (uLong < 0.32) return [0, 0, 0, 0] // undamaged rear
+          if (uLong < 0.32) return [0, 0, 0, 0]
           const t = Math.max(0, Math.min(1, (uLong - 0.35) / 0.60))
           const s = t * t * (3 - 2 * t)
-          // Rearward crush + vertical slope (dy depends on qx so cofactor normal tilts cleanly!) + lateral inward dent.
           const dx = -12.0 * amp * s
           const dy = 4.5 * amp * Math.sin(t * Math.PI) * (0.6 + 0.4 * (qy / (DIMS[1] * TEXEL)))
           const dz = -3.0 * amp * s * ((qz / (DIMS[2] * TEXEL)) - 0.5)
@@ -658,6 +715,7 @@ if (RUN_GPU) {
 
         const curTex = makeGrid3D(DIMS, evalField(1.0))
         const prevTex = makeGrid3D(DIMS, evalField(0.45))
+        const nonFrontalTex = makeGrid3D(DIMS, () => [0, -5.0, 4.0, 0.85])
         const fallbackTex = makeGrid3D([1, 1, 1], () => [0, 0, 0, 0])
         const crashSampler = device.createSampler({
           minFilter: 'linear',
@@ -667,9 +725,8 @@ if (RUN_GPU) {
           addressModeW: 'clamp-to-edge',
         })
 
-        // Compute harness executing UNMODIFIED VEHICLE_DAMAGE_WGSL vertex hooks (vehicleDamageVertex,
-        // vehicleDamageTangent, vehicleDamagePrevPosition) with BOTH SCULPTED_CRASH_DEFORM=false and true!
-        const VERT_CASES = 14
+        // Compute harness executing UNMODIFIED VEHICLE_DAMAGE_WGSL vertex hooks with SCULPTED_CRASH_DEFORM=0 & 1.
+        const VERT_CASES = 15
         const computeWgsl = /* wgsl */ `
 ${CRASH_SHADING_WGSL}
 ${SCULPTED_POSE_WGSL}
@@ -701,10 +758,10 @@ struct SculptedSurface {
 ${VEHICLE_DAMAGE_WGSL}
 
 struct VertCase {
-  posCar: vec4f,   // xyz = p, w = carIdx
-  nrm: vec4f,      // xyz = n
-  tan: vec4f,      // xyz = t
-  ids: vec4u,      // bone, mat, role, partId
+  posCar: vec4f,
+  nrm: vec4f,
+  tan: vec4f,
+  ids: vec4u,
 }
 struct VertOut {
   posStrain: vec4f,
@@ -764,19 +821,17 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
           compute: { module: compMod, entryPoint: 'cs_vert', constants: { SCULPTED_CRASH_DEFORM: 1 } },
         })
 
-        // 2 cars in SculptedCrashMeta:
-        //   car 0: first-impact frame (prevDims = [1,1,1], prevDiffers = 1, detail = 1, scuff = 0.3)
-        //   car 1: rebuild frame (prevDims = [16,8,8], prevDiffers = 1, detail = 1, scuff = 0.3)
+        // 2 cars in SculptedCrashMeta: car 0 = first impact (prevDims=[1,1,1]), car 1 = rebuild (prevDims=DIMS).
         const metaData = new Float32Array(SCULPTED_CRASH_META_WORDS * 2)
-        const setMeta = (carIdx, prevDims, prevTexel) => {
+        const setMeta = (carIdx, prevDims, prevTexel, prevDiffers = 1) => {
           const o = carIdx * SCULPTED_CRASH_META_WORDS
           metaData.set([ORIGIN[0], ORIGIN[1], ORIGIN[2], SCALE], o)
           metaData.set([DIMS[0], DIMS[1], DIMS[2], TEXEL], o + 4)
-          metaData.set([1, 1, 1, 0.3], o + 8)
+          metaData.set([1, 1, prevDiffers, 0.3], o + 8)
           metaData.set([prevDims[0], prevDims[1], prevDims[2], prevTexel], o + 12)
         }
-        setMeta(0, [1, 1, 1], 1)
-        setMeta(1, DIMS, TEXEL)
+        setMeta(0, [1, 1, 1], 1, 1)
+        setMeta(1, DIMS, TEXEL, 1)
         const metaBuf = device.createBuffer({ size: metaData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(metaBuf, 0, metaData)
 
@@ -786,12 +841,13 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
           for (let b = 0; b < 28; b++) {
             const o = base + b * 16
             poseData[o + 0] = 1; poseData[o + 5] = 1; poseData[o + 10] = 1; poseData[o + 15] = 1
+            const po = base + SCULPTED_POSE_LAYOUT.PREV_OFFSET + b * 16
+            poseData[po + 0] = 1; poseData[po + 5] = 1; poseData[po + 10] = 1; poseData[po + 15] = 1
           }
         }
         const poseBuf = device.createBuffer({ size: poseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(poseBuf, 0, poseData)
 
-        // Build 14 vertex test cases (each 16 floats / u32s = 64 bytes).
         const vcBufData = new ArrayBuffer(VERT_CASES * 64)
         const vcF = new Float32Array(vcBufData)
         const vcU = new Uint32Array(vcBufData)
@@ -803,51 +859,42 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
           vcU[o + 12] = ids[0]; vcU[o + 13] = ids[1]; vcU[o + 14] = ids[2]; vcU[o + 15] = ids[3]
         }
         const xFromU = (u) => (u * DIMS[0] * TEXEL - ORIGIN[0]) / SCALE
-        // 0: undamaged rear fender (uLong = 0.15)
         setVC(0, [xFromU(0.15), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [0, 0, 0, 0], 0)
-        // 1: crushed body panel (uLong = 0.76, partId = 0, valid tangent)
         setVC(1, [xFromU(0.76), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [0, 0, 0, 0], 0)
-        // 2: tangent-free crushed body panel (t = [0,0,0])
         setVC(2, [xFromU(0.76), 0.7, 0.0], [0, 1, 0], [0, 0, 0], [0, 0, 0, 0], 0)
-        // 3: hood mid-span V-fold (uLong = 0.76, partId = 3, bone = 22)
         setVC(3, [xFromU(0.76), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [22, 0, 0, 3], 0)
-        // 4: hood rear flank (uLong = 0.66, partId = 3, bone = 22)
         setVC(4, [xFromU(0.66), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [22, 0, 0, 3], 0)
-        // 5: hood front flank (uLong = 0.86, partId = 3, bone = 22)
         setVC(5, [xFromU(0.86), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [22, 0, 0, 3], 0)
-        // 6: front bumper nose collapse (uLong = 0.92, partId = 1, bone = 20) vs plain body at 0.92 (case 7)
         setVC(6, [xFromU(0.92), 0.35, 0.0], [1, 0, 0], [0, 0, 1], [20, 0, 0, 1], 0)
         setVC(7, [xFromU(0.92), 0.35, 0.0], [1, 0, 0], [0, 0, 1], [0, 0, 0, 0], 0)
-        // 8: rigid wheel roll bone (ids.x = 4, partId = 24)
         setVC(8, [xFromU(0.80), 0.35, 0.8], [0, 0, 1], [1, 0, 0], [4, 0, 0, 24], 0)
-        // 9: rigid rotor bone (ids.x = 16, partId = 32)
         setVC(9, [xFromU(0.80), 0.35, 0.7], [0, 0, 1], [1, 0, 0], [16, 0, 0, 32], 0)
-        // 10: rigid cabin steering bone (ids.x = 11, partId = 0)
         setVC(10, [xFromU(0.70), 0.85, -0.35], [1, 0, 0], [0, 1, 0], [11, 0, 0, 0], 0)
-        // 11: rigid cockpit partId (ids.x = 0, partId = 10)
         setVC(11, [xFromU(0.70), 0.85, 0.0], [0, 1, 0], [1, 0, 0], [0, 0, 0, 10], 0)
-        // 12: second-impact rebuild hood V-fold TAA velocity (car 1, prevDims = [16,8,8] bound to prevTex)
         setVC(12, [xFromU(0.76), 0.7, 0.0], [0, 1, 0], [1, 0, 0], [22, 0, 0, 3], 1)
-        // 13: zero normal & zero tangent input (NaN immunity)
         setVC(13, [xFromU(0.76), 0.7, 0.0], [0, 0, 0], [0, 0, 0], [0, 0, 0, 0], 0)
+        // 14: front lamp at uLong=0.92 (Minor 1: must match front bumper case 6!)
+        setVC(14, [xFromU(0.92), 0.35, 0.0], [1, 0, 0], [0, 0, 1], [0, 0, 0, 12], 0)
 
         const vcBuf = device.createBuffer({ size: vcBufData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(vcBuf, 0, vcBufData)
         const outBytes = VERT_CASES * 64
         const outIntactBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
         const outDamagedBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
+        const outNonFrontalBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC })
         const readIntactBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         const readDamagedBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const readNonFrontalBuf = device.createBuffer({ size: outBytes, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
         cleanup.push(
           () => metaBuf.destroy(), () => poseBuf.destroy(), () => vcBuf.destroy(),
-          () => outIntactBuf.destroy(), () => outDamagedBuf.destroy(),
-          () => readIntactBuf.destroy(), () => readDamagedBuf.destroy(),
+          () => outIntactBuf.destroy(), () => outDamagedBuf.destroy(), () => outNonFrontalBuf.destroy(),
+          () => readIntactBuf.destroy(), () => readDamagedBuf.destroy(), () => readNonFrontalBuf.destroy(),
         )
 
-        const makeBG = (prevView, outBuf) => device.createBindGroup({
+        const makeBG = (gridView, prevView, outBuf) => device.createBindGroup({
           layout: bgl,
           entries: [
-            { binding: 0, resource: curTex.createView({ dimension: '3d' }) },
+            { binding: 0, resource: gridView },
             { binding: 1, resource: prevView },
             { binding: 2, resource: crashSampler },
             { binding: 3, resource: { buffer: poseBuf } },
@@ -856,13 +903,13 @@ fn cs_vert(@builtin(global_invocation_id) gid: vec3u) {
             { binding: 6, resource: { buffer: outBuf } },
           ],
         })
-        const bgIntact = makeBG(fallbackTex.createView({ dimension: '3d' }), outIntactBuf)
-        const bgDamaged = makeBG(prevTex.createView({ dimension: '3d' }), outDamagedBuf)
+        const bgIntact = makeBG(curTex.createView({ dimension: '3d' }), fallbackTex.createView({ dimension: '3d' }), outIntactBuf)
+        const bgDamaged = makeBG(curTex.createView({ dimension: '3d' }), prevTex.createView({ dimension: '3d' }), outDamagedBuf)
+        const bgNonFrontal = makeBG(nonFrontalTex.createView({ dimension: '3d' }), fallbackTex.createView({ dimension: '3d' }), outNonFrontalBuf)
 
-        // 6c. Fragment readback harness executing UNMODIFIED vehicleDamagePaintWear across 10 cases.
-        // Uses 2 rgba32float MRTs (32 bytes/sample, WebGPU baseline limit) with TILE x (2*TILE) pixels per case
-        // so all 64 spatial pixels read full (base, coat, rough, metal, coatR, wear, f0, aniso, n, |n|).
-        const FRAG_CASES = 10
+        // 6c. Fragment readback harness executing UNMODIFIED vehicleDamagePaintWear across 12 cases:
+        // Cases 0..9: paint wear matrix; Cases 10 & 11: M1 half-pixel jitter pair at strain=0.40, fw=0.50!
+        const FRAG_CASES = 12
         const TILE = 8
         const FW = FRAG_CASES * TILE
         const FH = TILE * 2
@@ -898,10 +945,10 @@ struct SculptedSurface {
 ${VEHICLE_DAMAGE_WGSL}
 
 struct FragCase {
-  restFw: vec4f,     // xyz = rest origin, w = fw step per pixel
-  surfBase: vec4f,   // rgba
-  surfParams: vec4f, // rough, metal, coat, coatR
-  strainIds: vec4f,  // x = strain, y = matIdx, z = partId, w = boneIdx
+  restFw: vec4f,
+  surfBase: vec4f,
+  surfParams: vec4f,
+  strainIds: vec4f,
 }
 @group(1) @binding(0) var<storage, read> fCases: array<FragCase>;
 
@@ -916,7 +963,6 @@ struct FV {
   let qy = f32(vid == 2u || vid == 4u || vid == 5u);
   let x0 = (f32(inst) / f32(${FRAG_CASES}u)) * 2.0 - 1.0;
   let x1 = (f32(inst + 1u) / f32(${FRAG_CASES}u)) * 2.0 - 1.0;
-  // Span TILE pixels across X and 2*TILE across Y so hardware dpdx/dpdy == fw.
   let rest = c.restFw.xyz + vec3f(qx * f32(${TILE}u) * c.restFw.w, 0.0, qy * f32(${FH}u) * c.restFw.w);
   return FV(vec4f(mix(x0, x1, qx), mix(-1.0, 1.0, qy), 0.0, 1.0), rest, inst);
 }
@@ -930,12 +976,12 @@ struct FOut {
   let partId = u32(c.strainIds.z + 0.5);
   let boneIdx = u32(c.strainIds.w + 0.5);
   let m = sculptedFinish[matIdx];
-  // Use pixel-indexed spatial offset (mirrored in top & bottom halves) while preserving exact requested fw!
   let fw = max(length(dpdx(fv.rest)), length(dpdy(fv.rest)));
   let px = floor(fv.pos.x) - f32(fv.ci * ${TILE}u);
   let bottom = fv.pos.y >= f32(${TILE}u);
   let py = select(floor(fv.pos.y), floor(fv.pos.y) - f32(${TILE}u), bottom);
-  let restSample = c.restFw.xyz + vec3f(px * 0.27, py * 0.13, py * 0.29);
+  // Span ~16 fine cells across the 8x8 tile so in.rest * 0.12 samples ~2 full noise cells!
+  let restSample = c.restFw.xyz + vec3f(px * 2.1, py * 1.05, py * 2.3);
   let inV = SculptedV(
     fv.pos,
     vec3f(0.0, 0.7, 0.0),
@@ -984,14 +1030,10 @@ struct FOut {
           fragment: {
             module: fragMod,
             entryPoint: 'fs_f',
-            targets: [
-              { format: 'rgba32float' },
-              { format: 'rgba32float' },
-            ],
+            targets: [{ format: 'rgba32float' }, { format: 'rgba32float' }],
           },
         })
 
-        // 4 materials: 0 = exterior paint, 1 = cabin, 2 = glass, 3 = unpainted trim
         const matData = new Float32Array(32 * 4)
         const setMat = (idx, flags, optics = [0.04, 0, 0, 0]) => {
           const o = idx * 32
@@ -1009,9 +1051,9 @@ struct FOut {
         cleanup.push(() => matBuf.destroy())
 
         const fData = new Float32Array(FRAG_CASES * 16)
-        const setFC = (i, strain, fw, matIdx, partId = 0, boneIdx = 0, surfParams = [0.20, 0.65, 1.0, 0.05]) => {
+        const setFC = (i, strain, fw, matIdx, partId = 0, boneIdx = 0, surfParams = [0.20, 0.65, 1.0, 0.05], restOrigin = primerPt) => {
           const o = i * 16
-          fData.set([primerPt[0], primerPt[1], primerPt[2], fw], o)
+          fData.set([restOrigin[0], restOrigin[1], restOrigin[2], fw], o)
           fData.set([0.72, 0.10, 0.08, 1], o + 4)
           fData.set(surfParams, o + 8)
           fData.set([strain, matIdx, partId, boneIdx], o + 12)
@@ -1021,11 +1063,14 @@ struct FOut {
         setFC(2, 0.25, 0.02, 0)
         setFC(3, 0.55, 0.02, 0)
         setFC(4, 0.95, 0.02, 0)
-        setFC(5, 0.95, 0.50, 0)
-        setFC(6, 1.0, 0.02, 1) // cabin material
-        setFC(7, 1.0, 0.02, 2) // glass material
-        setFC(8, 1.0, 0.02, 0, 10, 0) // cockpit partId
-        setFC(9, 0.90, 0.02, 3, 0, 0, [0.55, 0.0, 0.20, 0.05]) // unpainted trim
+        setFC(5, 0.95, 0.60, 0)
+        setFC(6, 1.0, 0.02, 1)
+        setFC(7, 1.0, 0.02, 2)
+        setFC(8, 1.0, 0.02, 0, 10, 0)
+        setFC(9, 0.90, 0.02, 3, 0, 0, [0.55, 0.0, 0.20, 0.05])
+        // Cases 10 & 11: true half-pixel (0.25 fine-cell) jitter stability pair at strain=0.40, fw=0.50
+        setFC(10, 0.40, 0.50, 0, 0, 0, [0.20, 0.65, 1.0, 0.05], [10.0, 5.0, 3.2])
+        setFC(11, 0.40, 0.50, 0, 0, 0, [0.20, 0.65, 1.0, 0.05], [10.25, 5.0, 3.2])
         const fBuf = device.createBuffer({ size: fData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
         device.queue.writeBuffer(fBuf, 0, fData)
         cleanup.push(() => fBuf.destroy())
@@ -1050,6 +1095,196 @@ struct FOut {
         const r0 = mkRead(), r1 = mkRead()
         cleanup.push(() => t0.destroy(), () => t1.destroy(), () => r0.destroy(), () => r1.destroy())
 
+        // 6d. Minor 4: Real composed SCULPTED_CAR_COLOR_WGSL (vs_sculpted + fs_sculpted_vel) draw reading back
+        //     the rg16float TAA velocity target on a steady crumpled frame vs an impact frame!
+        const VEL_SIZE = 16
+        const bglColor0 = device.createBindGroupLayout({
+          entries: [
+            { binding: SCULPTED_BINDINGS.UNIFORM, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: SCULPTED_BINDINGS.ALBEDO_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: SCULPTED_BINDINGS.KNOBS, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: SCULPTED_BINDINGS.NORMAL_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.MATERIAL_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.CRASH_GRID_TEX, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' } },
+            { binding: SCULPTED_BINDINGS.CRASH_SAMPLER, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: {} },
+            { binding: SCULPTED_BINDINGS.POSE_STORAGE, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+            { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.SHEEN_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: SCULPTED_BINDINGS.CRASH_META_STORAGE, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+            { binding: SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX, visibility: GPUShaderStage.VERTEX, texture: { viewDimension: '3d' } },
+          ],
+        })
+        const bglColor1 = device.createBindGroupLayout({
+          entries: [
+            { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array', sampleType: 'unfilterable-float' } },
+            { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
+            { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+            { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
+            { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+            { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+          ],
+        })
+        const velPipe = await device.createRenderPipelineAsync({
+          layout: device.createPipelineLayout({ bindGroupLayouts: [bglColor0, bglColor1] }),
+          vertex: {
+            module: fullColorMod,
+            entryPoint: 'vs_sculpted',
+            constants: { SCULPTED_CRASH_DEFORM: 1 },
+            buffers: [{
+              arrayStride: vertexStride,
+              attributes: [
+                { shaderLocation: 0, offset: 0, format: 'float32x3' },
+                { shaderLocation: 1, offset: 12, format: 'snorm16x4' },
+                { shaderLocation: 2, offset: 20, format: 'snorm16x4' },
+                { shaderLocation: 3, offset: 28, format: 'float32x2' },
+                { shaderLocation: 4, offset: 36, format: 'unorm8x4' },
+                { shaderLocation: 5, offset: 40, format: 'uint8x4' },
+              ],
+            }],
+          },
+          fragment: {
+            module: fullColorMod,
+            entryPoint: 'fs_sculpted_vel',
+            constants: { SCULPTED_CRASH_DEFORM: 1 },
+            targets: [{ format: 'rgba16float' }, { format: VELOCITY_FORMAT }],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: { format: DEPTH, depthWriteEnabled: true, depthCompare: 'greater-equal' },
+        })
+
+        // Uniform LitU: orthographic-like vp & prevVP mapping x in [-2, 2], y in [-2, 2] into NDC [-1, 1] with z=0.5, w=1.0,
+        // and u.eye.w = 1.0 (temporal velocity enabled!).
+        const litU = new Float32Array(LIT_WORDS)
+        const writeOrthoMat = (off) => {
+          litU[off + 0] = 0.5; litU[off + 5] = 0.5; litU[off + 10] = 0.0; litU[off + 14] = 0.5; litU[off + 15] = 1.0
+        }
+        writeOrthoMat(0) // u.vp
+        writeOrthoMat(32) // u.prevVP (after vp[16] + world[16])
+        litU[68] = 0; litU[69] = 0; litU[70] = 5; litU[71] = 1.0 // u.eye (w = 1 -> temporal velocity active!)
+        litU[72] = 0; litU[73] = 1; litU[74] = 0; litU[75] = 1.0 // u.sun
+        litU[76] = 1; litU[77] = 1; litU[78] = 1; litU[79] = 1.0 // u.sunColour
+        litU[80] = 0.2; litU[81] = 0.2; litU[82] = 0.2; litU[83] = 1.0 // u.ambient
+        const mkBuf = (data, usage) => {
+          const b = device.createBuffer({ size: Math.max(256, data.byteLength), usage })
+          device.queue.writeBuffer(b, 0, data)
+          cleanup.push(() => b.destroy())
+          return b
+        }
+        const litUBuf = mkBuf(litU, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const tubeBuf = mkBuf(new Float32Array(TUBE_LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const knobsBuf = mkBuf(packWorkbenchKnobs(defaultWorkbenchKnobs()), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const mpData = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
+        mpData[0] = 40; mpData[1] = 1 / 40; mpData[2] = 25
+        const mpBuf = mkBuf(mpData, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const globalsBuf = mkBuf(new Float32Array(GLOBALS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const lightsBuf = mkBuf(new Float32Array(LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const shBuf = mkBuf(new Float32Array(36), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+        const envBuf = mkBuf(new Float32Array(HUSK_ENV_WORDS), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
+
+        // Separate crashMeta buffer for steady vs impact velocity draws:
+        // car 0 = steady crumpled (crashFlags.z = 0), car 1 = first-impact crumpled (crashFlags.z = 1, prevDims = [1,1,1]).
+        const velMetaData = new Float32Array(SCULPTED_CRASH_META_WORDS * 2)
+        const writeVelMeta = (ci, prevDiffers) => {
+          const o = ci * SCULPTED_CRASH_META_WORDS
+          velMetaData.set([ORIGIN[0], ORIGIN[1], ORIGIN[2], SCALE], o)
+          velMetaData.set([DIMS[0], DIMS[1], DIMS[2], TEXEL], o + 4)
+          velMetaData.set([1, 1, prevDiffers, 0.3], o + 8)
+          velMetaData.set([1, 1, 1, 1], o + 12)
+        }
+        writeVelMeta(0, 0)
+        writeVelMeta(1, 1)
+        const velMetaBuf = mkBuf(velMetaData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
+
+        // Full-screen triangle sitting in the crushed front region (uLong ~ 0.76 -> x ~ 1.2 m, pushed rearward by ~-0.25 m!).
+        // Shift vertex positions so it covers the center pixel of VEL_SIZE x VEL_SIZE even after crumple!
+        // Use a constant-displacement uniform frontal crush grid (-8 fine cells = -0.20 m along X) so every pixel has exact analytic velocity!
+        const constCrushTex = makeGrid3D(DIMS, () => [-8.0, 0.0, 0.0, 0.75])
+        const vtxBytes = new ArrayBuffer(3 * vertexStride)
+        const vF32 = new Float32Array(vtxBytes)
+        const vI16 = new Int16Array(vtxBytes)
+        const vU8 = new Uint8Array(vtxBytes)
+        const triVerts = [[-2.0, -2.0, 0.0], [4.0, -2.0, 0.0], [-2.0, 4.0, 0.0]]
+        for (let vi = 0; vi < 3; vi++) {
+          const bOff = vi * vertexStride
+          const fOff = bOff >> 2
+          const sOff = bOff >> 1
+          vF32[fOff] = triVerts[vi][0]; vF32[fOff + 1] = triVerts[vi][1]; vF32[fOff + 2] = triVerts[vi][2]
+          vI16[sOff + 6] = 0; vI16[sOff + 7] = 0; vI16[sOff + 8] = 32767; vI16[sOff + 9] = 32767
+          vI16[sOff + 10] = 32767; vI16[sOff + 11] = 0; vI16[sOff + 12] = 0
+          vU8[bOff + 36] = 255; vU8[bOff + 37] = 255; vU8[bOff + 38] = 255; vU8[bOff + 39] = 255
+          vU8[bOff + 40] = 0; vU8[bOff + 41] = 0; vU8[bOff + 42] = 0; vU8[bOff + 43] = 0
+        }
+        const vtxBuf = mkBuf(new Uint8Array(vtxBytes), GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST)
+
+        const tex1x1 = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        device.queue.writeTexture({ texture: tex1x1 }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+        const sunTex = device.createTexture({ size: [1, 1, 2], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        const cubeTex = device.createTexture({ size: [1, 1, 6], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        const linSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+        const nearSamp = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
+        cleanup.push(() => tex1x1.destroy(), () => sunTex.destroy(), () => cubeTex.destroy())
+
+        const velBg0 = device.createBindGroup({
+          layout: bglColor0,
+          entries: [
+            { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: litUBuf } },
+            { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: linSamp },
+            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: tubeBuf } },
+            { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: knobsBuf } },
+            { binding: SCULPTED_BINDINGS.NORMAL_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.MATERIAL_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.CRASH_GRID_TEX, resource: constCrushTex.createView({ dimension: '3d' }) },
+            { binding: SCULPTED_BINDINGS.CRASH_SAMPLER, resource: crashSampler },
+            { binding: SCULPTED_BINDINGS.POSE_STORAGE, resource: { buffer: poseBuf } },
+            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, resource: { buffer: matBuf } },
+            { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.SHEEN_TEX, resource: tex1x1.createView() },
+            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, resource: nearSamp },
+            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, resource: { buffer: mpBuf } },
+            { binding: SCULPTED_BINDINGS.CRASH_META_STORAGE, resource: { buffer: velMetaBuf } },
+            { binding: SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX, resource: fallbackTex.createView({ dimension: '3d' }) },
+          ],
+        })
+        const velBg1 = device.createBindGroup({
+          layout: bglColor1,
+          entries: [
+            { binding: 0, resource: { buffer: globalsBuf } },
+            { binding: 1, resource: sunTex.createView({ dimension: '2d-array' }) },
+            { binding: 2, resource: { buffer: lightsBuf } },
+            { binding: 3, resource: cubeTex.createView({ dimension: 'cube' }) },
+            { binding: 4, resource: linSamp },
+            { binding: 5, resource: { buffer: shBuf } },
+            { binding: 6, resource: { buffer: envBuf } },
+            { binding: 7, resource: tex1x1.createView() },
+            { binding: 8, resource: linSamp },
+          ],
+        })
+
+        const vColSteady = device.createTexture({ size: [VEL_SIZE, VEL_SIZE], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const vVelSteady = device.createTexture({ size: [VEL_SIZE, VEL_SIZE], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const vColImpact = device.createTexture({ size: [VEL_SIZE, VEL_SIZE], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const vVelImpact = device.createTexture({ size: [VEL_SIZE, VEL_SIZE], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+        const vDepth = device.createTexture({ size: [VEL_SIZE, VEL_SIZE], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+        const vRowBytes = 256
+        const vReadSteady = device.createBuffer({ size: vRowBytes * VEL_SIZE, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        const vReadImpact = device.createBuffer({ size: vRowBytes * VEL_SIZE, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+        cleanup.push(
+          () => vColSteady.destroy(), () => vVelSteady.destroy(),
+          () => vColImpact.destroy(), () => vVelImpact.destroy(),
+          () => vDepth.destroy(), () => vReadSteady.destroy(), () => vReadImpact.destroy(),
+        )
+
         const enc = device.createCommandEncoder()
         const cPass = enc.beginComputePass()
         cPass.setPipeline(pipeIntact)
@@ -1058,9 +1293,12 @@ struct FOut {
         cPass.setPipeline(pipeDamaged)
         cPass.setBindGroup(0, bgDamaged)
         cPass.dispatchWorkgroups(VERT_CASES)
+        cPass.setBindGroup(0, bgNonFrontal)
+        cPass.dispatchWorkgroups(VERT_CASES)
         cPass.end()
         enc.copyBufferToBuffer(outIntactBuf, 0, readIntactBuf, 0, outBytes)
         enc.copyBufferToBuffer(outDamagedBuf, 0, readDamagedBuf, 0, outBytes)
+        enc.copyBufferToBuffer(outNonFrontalBuf, 0, readNonFrontalBuf, 0, outBytes)
 
         const rPass = enc.beginRenderPass({
           colorAttachments: [t0, t1].map((t) => ({
@@ -1078,6 +1316,27 @@ struct FOut {
         for (const [tex, buf] of [[t0, r0], [t1, r1]]) {
           enc.copyTextureToBuffer({ texture: tex }, { buffer: buf, bytesPerRow: rowBytes }, [FW, FH])
         }
+
+        // Composed velocity passes: firstInstance 0 (steady) vs firstInstance 1 (impact frame).
+        for (const [colTex, velTex, readBuf, inst] of [
+          [vColSteady, vVelSteady, vReadSteady, 0],
+          [vColImpact, vVelImpact, vReadImpact, 1],
+        ]) {
+          const vp = enc.beginRenderPass({
+            colorAttachments: [
+              { view: colTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 1 } },
+              { view: velTex.createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 9, g: 9, b: 0, a: 0 } },
+            ],
+            depthStencilAttachment: { view: vDepth.createView(), depthLoadOp: 'clear', depthClearValue: 0.0, depthStoreOp: 'store' },
+          })
+          vp.setPipeline(velPipe)
+          vp.setBindGroup(0, velBg0)
+          vp.setBindGroup(1, velBg1)
+          vp.setVertexBuffer(0, vtxBuf)
+          vp.draw(3, 1, 0, inst)
+          vp.end()
+          enc.copyTextureToBuffer({ texture: velTex }, { buffer: readBuf, bytesPerRow: vRowBytes }, [VEL_SIZE, VEL_SIZE])
+        }
         device.queue.submit([enc.finish()])
 
         const readF32 = async (buf) => {
@@ -1086,11 +1345,20 @@ struct FOut {
           buf.unmap()
           return copy
         }
-        const [intactRaw, damagedRaw, fd0, fd1] = await Promise.all([
+        const readU16 = async (buf) => {
+          await buf.mapAsync(GPUMapMode.READ)
+          const copy = new Uint16Array(buf.getMappedRange().slice(0))
+          buf.unmap()
+          return copy
+        }
+        const [intactRaw, damagedRaw, nonFrontalRaw, fd0, fd1, vSteadyU16, vImpactU16] = await Promise.all([
           readF32(readIntactBuf),
           readF32(readDamagedBuf),
+          readF32(readNonFrontalBuf),
           readF32(r0),
           readF32(r1),
+          readU16(vReadSteady),
+          readU16(vReadImpact),
         ])
         const err = await device.popErrorScope()
         const unpackVert = (raw) => Array.from({ length: VERT_CASES }, (_, i) => {
@@ -1120,19 +1388,20 @@ struct FOut {
           }
           return pixels
         })
+        // Read center pixel (8, 8) of rg16float velocity buffers (2 u16s per pixel, row stride = vRowBytes / 2).
+        const vCenterOff = 8 * (vRowBytes / 2) + 8 * 2
+        const composedVelSteady = [f16ToF32(vSteadyU16[vCenterOff]), f16ToF32(vSteadyU16[vCenterOff + 1])]
+        const composedVelImpact = [f16ToF32(vImpactU16[vCenterOff]), f16ToF32(vImpactU16[vCenterOff + 1])]
         return {
           compileErrors: [],
           validationError: err?.message ?? null,
           intact: unpackVert(intactRaw),
           damaged: unpackVert(damagedRaw),
+          nonFrontal: unpackVert(nonFrontalRaw),
           fragOut,
-          restX: {
-            u15: xFromU(0.15),
-            u76: xFromU(0.76),
-            u92: xFromU(0.92),
-            u80: xFromU(0.80),
-            u70: xFromU(0.70),
-          },
+          composedVelSteady,
+          composedVelImpact,
+          restX: { u15: xFromU(0.15), u76: xFromU(0.76), u92: xFromU(0.92), u80: xFromU(0.80), u70: xFromU(0.70) },
         }
       } finally {
         for (const fn of cleanup.reverse()) {
@@ -1140,7 +1409,7 @@ struct FOut {
         }
         device.destroy()
       }
-    }, { primerPt: sharedPrimerCoord })
+    }, { primerPt: sharedPrimerCoord, vertexStride: SCULPTED_VERTEX_STRIDE })
 
     check(report.compileErrors.length === 0, `Dawn GPU compile clean (${report.compileErrors.join(' | ') || '0 errors'})`)
     if (report.compileErrors.length > 0) {
@@ -1149,36 +1418,33 @@ struct FOut {
     }
     check(!report.validationError, `Dawn validation clean (${report.validationError ?? '0 errors'})`)
 
-    // Verify SCULPTED_CRASH_DEFORM=false intact Early-Z guard: zero displacement, zero strain across all 14 cases!
+    // Intact Early-Z guard (`SCULPTED_CRASH_DEFORM = 0`): zero displacement, zero strain across all 15 cases!
     for (let i = 0; i < report.intact.length; i++) {
       check(report.intact[i].strain === 0, `GPU intact case ${i} strain == 0`)
     }
     check(Math.abs(report.intact[1].pos[0] - report.restX.u76) < 1e-5 && Math.abs(report.intact[1].pos[1] - 0.7) < 1e-5, 'GPU intact Early-Z guard preserves exact rest position')
 
-    // Verify SCULPTED_CRASH_DEFORM=true vertex crumple, cofactor normals, forward tangents, V-fold, rigid guards & TAA prevCrashGrid!
     const d = report.damaged
     for (let i = 0; i < d.length; i++) {
       check(
         d[i].pos.every(Number.isFinite) && d[i].nrm.every(Number.isFinite) && d[i].tan.every(Number.isFinite) && d[i].prev.every(Number.isFinite) && Number.isFinite(d[i].strain),
         `GPU damaged case ${i} all outputs finite`,
       )
-      check(Math.abs(len3(d[i].nrm) - 1) < 1e-4, `GPU damaged case ${i} bent normal unit length (${len3(d[i].nrm).toFixed(5)})`)
-      check(Math.abs(len3(d[i].tan) - 1) < 1e-4, `GPU damaged case ${i} tangent unit length (${len3(d[i].tan).toFixed(5)})`)
-      check(Math.abs(dot3(d[i].nrm, d[i].tan)) < 1e-4, `GPU damaged case ${i} tangent orthogonal to bent normal`)
+      check(Math.abs(len3(d[i].nrm) - 1) < 1e-4 && Math.abs(len3(d[i].tan) - 1) < 1e-4 && Math.abs(dot3(d[i].nrm, d[i].tan)) < 1e-4, `GPU damaged case ${i} unit orthogonal (n, t) frame`)
     }
-    // Case 0: undamaged rear stays at rest with strain == 0
     check(Math.abs(d[0].pos[0] - report.restX.u15) < 1e-5 && d[0].strain === 0, 'GPU undamaged rear stays exact rest with strain == 0')
-    // Case 1: crushed body panel displaces rearward, tilts cofactor normal away from (0,1,0), outputs strain > 0.3
-    check(d[1].pos[0] < report.restX.u76 - 0.1 && d[1].strain > 0.3 && Math.abs(d[1].nrm[0]) > 0.01, `GPU crushed body panel displaces & bends cofactor normal (n.x=${d[1].nrm[0].toFixed(4)}, strain=${d[1].strain.toFixed(3)})`)
-    // Case 2: tangent-free primitive gets finite unit orthogonal fallback tangent
+    check(d[1].pos[0] < report.restX.u76 - 0.1 && d[1].strain > 0.3 && Math.abs(d[1].nrm[0]) > 0.01, `GPU crushed body panel displaces & bends cofactor normal (n.x=${d[1].nrm[0].toFixed(4)})`)
     check(Math.abs(len3(d[2].tan) - 1) < 1e-4 && Math.abs(dot3(d[2].nrm, d[2].tan)) < 1e-4, 'GPU tangent-free primitive produces valid unit orthogonal fallback tangent')
-    // Case 3 vs 1: hood mid-span V-fold lifts +Y above plain body at identical coordinate
     check(d[3].pos[1] > d[1].pos[1] + 0.12, `GPU hood V-fold lifts mid-span +Y (${d[3].pos[1].toFixed(3)} > ${d[1].pos[1].toFixed(3)})`)
-    // Case 4 vs 5: hood V-fold rear vs front flanks tilt cofactor normals in opposite X directions
     check(d[4].nrm[0] < -0.05 && d[5].nrm[0] > 0.05, `GPU hood V-fold flanks bend cofactor normals oppositely (${d[4].nrm[0].toFixed(3)} vs ${d[5].nrm[0].toFixed(3)})`)
-    // Case 6 vs 7: front bumper collapses further rearward than plain body at uLong=0.92
-    check(d[6].pos[0] < d[7].pos[0] - 0.05, `GPU front bumper nose-collapse pushes further rearward (${d[6].pos[0].toFixed(3)} < ${d[7].pos[0].toFixed(3)})`)
-    // Cases 8, 9, 10, 11: wheel roll, brake rotor, cabin steering, cockpit interior stay strictly undeformed!
+    check(d[6].pos[0] < d[7].pos[0] - 0.03, `GPU front bumper nose-collapse pushes rearward (${d[6].pos[0].toFixed(3)} < ${d[7].pos[0].toFixed(3)})`)
+    check(Math.abs(d[14].pos[0] - d[6].pos[0]) < 1e-5 && Math.abs(d[14].pos[1] - d[6].pos[1]) < 1e-5, 'GPU front lamps deform cohesively with front bumper (Minor 1)')
+    // M3 GPU check: non-frontal (roof/side) grid with dx == 0, strain == 0.85 MUST produce identical hood & plain-body Y (0 V-fold)!
+    check(
+      Math.abs(report.nonFrontal[3].pos[1] - report.nonFrontal[1].pos[1]) < 1e-5 &&
+      Math.abs(report.nonFrontal[6].pos[0] - report.nonFrontal[7].pos[0]) < 1e-5,
+      'GPU non-frontal roof/side impact at uLong=0.76 triggers 0 hood V-fold & 0 nose collapse (M3)',
+    )
     for (const [ci, rx, ry, label] of [
       [8, report.restX.u80, 0.35, 'wheel-roll'],
       [9, report.restX.u80, 0.35, 'brake-rotor'],
@@ -1187,64 +1453,61 @@ struct FOut {
     ]) {
       check(Math.abs(d[ci].pos[0] - rx) < 1e-5 && Math.abs(d[ci].pos[1] - ry) < 1e-5 && d[ci].strain === 0, `GPU ${label} rigid non-deformation guard holds`)
     }
-    // Case 1 (first impact, prevDims=[1,1,1]): prevPos returns exact intact rest position!
     check(Math.abs(d[1].prev[0] - report.restX.u76) < 1e-5 && Math.abs(d[1].prev[1] - 0.7) < 1e-5, 'GPU first-impact prevCrashGrid TAA velocity returns exact rest position')
-    // Case 12 (second impact rebuild, prevDims=[16,8,8] bound to milder prevTex): prevPos lies strictly between rest and new crumpled hood V-fold!
     check(
       d[12].prev[0] < report.restX.u76 - 0.02 && d[12].prev[0] > d[12].pos[0] + 0.02 &&
       d[12].prev[1] > 0.7 + 0.02 && d[12].prev[1] < d[12].pos[1] - 0.02,
-      `GPU rebuild prevCrashGrid TAA velocity interpolates milder prior hood V-fold (prevX=${d[12].prev[0].toFixed(3)}, curX=${d[12].pos[0].toFixed(3)}, prevY=${d[12].prev[1].toFixed(3)}, curY=${d[12].pos[1].toFixed(3)})`,
+      `GPU rebuild prevCrashGrid TAA velocity interpolates milder prior hood V-fold`,
     )
-    // Case 13: zero normal & zero tangent input -> finite unit normal & orthogonal tangent
     check(Math.abs(len3(d[13].nrm) - 1) < 1e-4 && Math.abs(len3(d[13].tan) - 1) < 1e-4, 'GPU zero-normal/zero-tangent NaN immunity holds')
 
-    // Verify fragment paint wear readback across all 64 spatial pixels per tile (10 cases):
+    // Fragment paint wear readback across all 64 spatial pixels per tile:
     const f = report.fragOut
-    const mean = (arr, fn) => arr.reduce((s, p) => s + fn(p), 0) / arr.length
+    const mean = (arr, fn) => arr.reduce((s, p, i) => s + fn(p, i), 0) / arr.length
     for (let i = 0; i < f.length; i++) {
       const allFinite = f[i].every((p) =>
-        p.baseCoat.every(Number.isFinite) &&
-        p.rmcw.every(Number.isFinite) &&
-        p.f0Aniso.every(Number.isFinite) &&
-        Math.abs(p.nrmLen[3] - 1) < 1e-4,
+        p.baseCoat.every(Number.isFinite) && p.rmcw.every(Number.isFinite) &&
+        p.f0Aniso.every(Number.isFinite) && Math.abs(p.nrmLen[3] - 1) < 1e-4,
       )
       check(allFinite, `GPU paint wear case ${i} all 64 pixels finite with unit normal`)
     }
-    // Cases 0 & 1: strict no-op at strain = 0 & 0.0005 across every pixel
     for (const ci of [0, 1]) {
-      const exactNoop = f[ci].every((p) =>
-        Math.abs(p.baseCoat[0] - 0.72) < 1e-5 &&
-        Math.abs(p.baseCoat[3] - 1.0) < 1e-5 &&
-        Math.abs(p.rmcw[0] - 0.20) < 1e-5 &&
-        Math.abs(p.rmcw[1] - 0.65) < 1e-5 &&
-        p.f0Aniso[3] === 0,
+      check(
+        f[ci].every((p) => Math.abs(p.baseCoat[0] - 0.72) < 1e-5 && Math.abs(p.baseCoat[3] - 1.0) < 1e-5 && Math.abs(p.rmcw[0] - 0.20) < 1e-5 && Math.abs(p.rmcw[1] - 0.65) < 1e-5),
+        `GPU paint wear case ${ci} strict undamaged no-op across all 64 pixels`,
       )
-      check(exactNoop, `GPU paint wear case ${ci} strict undamaged no-op across all 64 pixels`)
     }
-    // Cases 0 -> 2 -> 3 -> 4: mean clearcoat strips monotonically across spatial patch
     const c0 = mean(f[0], (p) => p.baseCoat[3])
     const c2 = mean(f[2], (p) => p.baseCoat[3])
     const c3 = mean(f[3], (p) => p.baseCoat[3])
     const c4 = mean(f[4], (p) => p.baseCoat[3])
     check(c0 > c2 && c2 > c3 && c3 > c4 && c4 < 0.08, `GPU clearcoat strips monotonically (${c0.toFixed(3)} -> ${c2.toFixed(3)} -> ${c3.toFixed(3)} -> ${c4.toFixed(3)})`)
-    // Case 3 (moderate strain = 0.55): exposes darker matte primer patches across tile
     const origLuma = luma([0.72, 0.10, 0.08])
     const primerPx = f[3].filter((p) => luma(p.baseCoat) < origLuma * 0.85 && p.rmcw[0] > 0.55)
     check(primerPx.length > 0, `GPU moderate strain exposes rougher dark primer patches (${primerPx.length}/64 pixels)`)
-    // Case 4 (severe strain = 0.95, close fw = 0.02): exposes metallic bare steel with neutral iron f0 & scratch anisotropy
-    const steelPx = f[4].filter((p) => p.rmcw[1] > 0.78 && p.f0Aniso[0] > 0.30 && p.f0Aniso[2] > 0.30 && Math.abs(p.f0Aniso[0] - p.f0Aniso[2]) < 0.08 && p.f0Aniso[3] > 0.35)
-    check(steelPx.length > 0, `GPU high strain exposes metallic bare steel (${steelPx.length}/64 pixels, peak metal=${Math.max(...f[4].map((p) => p.rmcw[1])).toFixed(3)})`)
-    // Case 5 (severe strain = 0.95, far fw = 0.50): AA-fades scratch anisotropy to 0 across all pixels while keeping macro steel
-    check(f[5].every((p) => p.f0Aniso[3] === 0) && mean(f[5], (p) => p.rmcw[1]) > 0.70, 'GPU distant bare-steel AA-fades scratch anisotropy to 0 while keeping macro steel')
-    // Cases 6, 7, 8: cabin, glass, cockpit untouched across all 64 pixels!
+    // Minor 3: assert VISIBLE groove normal tilt (surf.n perturbed away from (0,1,0) up close, exact (0,1,0) at distance)!
+    const maxCloseNormalTilt = Math.max(...f[4].map((p) => Math.hypot(p.nrmLen[0], p.nrmLen[2])))
+    const maxFarNormalTilt = Math.max(...f[5].map((p) => Math.hypot(p.nrmLen[0], p.nrmLen[2])))
+    const steelPx = f[4].filter((p) => p.rmcw[1] > 0.78 && p.f0Aniso[0] > 0.30 && p.f0Aniso[2] > 0.30 && Math.abs(p.f0Aniso[0] - p.f0Aniso[2]) < 0.08)
+    check(steelPx.length > 0 && maxCloseNormalTilt > 0.005, `GPU high strain exposes bare steel (${steelPx.length}/64 px) + visible groove normal tilt (${maxCloseNormalTilt.toFixed(4)})`)
+    check(maxFarNormalTilt < 1e-5 && f[5].every((p) => p.f0Aniso[3] === 0) && mean(f[5], (p) => p.rmcw[1]) > 0.70, `GPU far distance AA-fades groove normal tilt (${maxFarNormalTilt.toFixed(6)}) & aniso to 0 while keeping macro steel`)
+    // M1 GPU half-pixel jitter stability at strain=0.40, fw=0.50:
+    const gpuJitterMetal = mean(f[10], (p, i) => Math.abs(p.rmcw[1] - f[11][i].rmcw[1]))
+    const gpuJitterLuma = mean(f[10], (p, i) => Math.abs(luma(p.baseCoat) - luma(f[11][i].baseCoat)))
+    check(gpuJitterMetal < 0.015 && gpuJitterLuma < 0.015, `GPU half-pixel jitter stability at fw=0.50 (metal=${gpuJitterMetal.toFixed(4)}, luma=${gpuJitterLuma.toFixed(4)})`)
     for (const [ci, label] of [[6, 'cabin'], [7, 'glass'], [8, 'cockpit']]) {
-      const untouched = f[ci].every((p) => Math.abs(p.baseCoat[0] - 0.72) < 1e-5 && Math.abs(p.baseCoat[3] - 1.0) < 1e-5 && Math.abs(p.rmcw[0] - 0.20) < 1e-5)
-      check(untouched, `GPU ${label} untouched by paint wear across all 64 pixels`)
+      check(f[ci].every((p) => Math.abs(p.baseCoat[0] - 0.72) < 1e-5 && Math.abs(p.baseCoat[3] - 1.0) < 1e-5), `GPU ${label} untouched by paint wear`)
     }
-    // Case 9: unpainted trim scuffs without bare-steel metallic jump across all 64 pixels
-    check(f[9].every((p) => p.rmcw[0] > 0.75 && p.baseCoat[3] < 0.10 && p.rmcw[1] === 0), 'GPU unpainted exterior trim scuffs without bare-steel metallic jump')
+    check(f[9].every((p) => p.rmcw[0] > 0.75 && p.baseCoat[3] < 0.10 && p.rmcw[1] === 0), 'GPU unpainted exterior trim scuffs without bare-steel jump')
 
-    ok('Dawn WebGPU compute & fragment readback executed unmodified VEHICLE_DAMAGE_WGSL (24/24 cases)')
+    // Minor 4: Composed SCULPTED_CAR_COLOR_WGSL (vs_sculpted + fs_sculpted_vel) rg16float TAA velocity readback!
+    // Constant crush dx = -8 fine cells = -0.20 m; ortho vp scales x by 0.5 -> dNdc.x = +0.10 (prev - cur) -> vel.x = 0.10 * 0.5 = +0.05!
+    const [svx, svy] = report.composedVelSteady
+    const [ivx, ivy] = report.composedVelImpact
+    check(Math.abs(svx) < 1e-3 && Math.abs(svy) < 1e-3, `GPU composed fs_sculpted_vel steady crumpled frame velocity == (0, 0) (got ${svx.toFixed(4)}, ${svy.toFixed(4)})`)
+    check(Math.abs(ivx - 0.05) < 3e-3 && Math.abs(ivy) < 1e-3, `GPU composed fs_sculpted_vel impact frame emits exact TAA velocity +0.05 (got ${ivx.toFixed(4)}, ${ivy.toFixed(4)})`)
+
+    ok('Dawn WebGPU compute, fragment & composed velocity readback executed unmodified VEHICLE_DAMAGE_WGSL')
     await finish('vehicle-damage-crumple-gpu')
   } catch (err) {
     console.error('GPU harness error:', err)

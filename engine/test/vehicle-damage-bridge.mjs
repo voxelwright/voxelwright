@@ -185,11 +185,11 @@ fn vehicleDamagePrevPosition(
     'defining vehicleDamagePrevPosition in VEHICLE_DAMAGE_WGSL suppresses fallback stub cleanly (no duplicate symbol)',
   )
   assert.equal(composedW13b.shadow.includes('vehicleDamagePrevPosition'), false, 'W1.3b COLOR-only hook never leaks into SHADOW')
-  const composedOverride = composeSculptedCarShaders({ damage: damageWithoutPrev, damagePrevVertex: w13bPrevFn })
+  const composedOverride = composeSculptedCarShaders({ damagePrevVertex: w13bPrevFn })
   assert.equal(
     (composedOverride.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
     1,
-    'explicit damagePrevVertex override replaces fallback stub cleanly',
+    'explicit damagePrevVertex override replaces default cleanly with zero duplicate symbol',
   )
 
   // m2: Intact cars with intact tires skip `vehicleDamageVertex` completely in both COLOR and SHADOW,

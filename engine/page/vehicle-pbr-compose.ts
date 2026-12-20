@@ -246,6 +246,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   let pose = sculptedPose[car].bone[boneIdx];
   let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
   var point = p;
+  var restPoint = p;
   var restN = n.xyz;
   var restT = t.xyz;
   var deformStrain = 0.0;
@@ -267,11 +268,13 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     let gear = sculptedPose[car].dash.x;
     if (ids.z == 6u && sculptedPose[car].bulbs.w > 0.5) {
       point = vec3f(0.0);
+      restPoint = vec3f(0.0);
       prevPoint = vec3f(0.0);
     }
     if (ids.z == 7u && modelParams.gearShift.w > 0.5) {
       let shift = modelParams.gearShift.xyz * gear;
       point += shift;
+      restPoint += shift;
       prevPoint += shift;
     }
     if (ids.z >= 8u && modelParams.glyphUv.w > 0.5) {
@@ -292,7 +295,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     vec4u(boneIdx, ids.y, ids.z, ids.w),
     cur,
     prev,
-    point * modelParams.scale.x,
+    restPoint * modelParams.scale.x,
     car,
     deformStrain,
   );
@@ -576,6 +579,23 @@ export interface ComposedSculptedShaders {
   readonly shadow: string
 }
 
+function stripWgslFn(wgsl: string, fnName: string): string {
+  const re = new RegExp(`(?:^|\\n)\\s*fn\\s+${fnName}\\s*\\(`)
+  const m = re.exec(wgsl)
+  if (!m) return wgsl
+  const start = m.index
+  const open = wgsl.indexOf('{', m.index + m[0].length)
+  if (open < 0) return wgsl
+  let depth = 0
+  for (let i = open; i < wgsl.length; i++) {
+    if (wgsl[i] === '{') depth++
+    else if (wgsl[i] === '}' && --depth === 0) {
+      return wgsl.slice(0, start) + wgsl.slice(i + 1)
+    }
+  }
+  return wgsl
+}
+
 /**
  * Composes deterministic COLOR & SHADOW WGSL modules from the 6 Wave 1–3 PBR/damage hook files.
  * Optional `overrides` support unit-testing modular composition without mutating production WGSL.
@@ -584,7 +604,10 @@ export function composeSculptedCarShaders(
   overrides: Partial<SculptedShaderModules> = {},
 ): ComposedSculptedShaders {
   const damageVertex = overrides.damageVertex ?? VEHICLE_DAMAGE_VERTEX_WGSL
-  const damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  let damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  if (overrides.damagePrevVertex !== undefined && overrides.damage === undefined) {
+    damage = stripWgslFn(damage, 'vehicleDamagePrevPosition')
+  }
   const damagePrevVertex =
     overrides.damagePrevVertex !== undefined
       ? overrides.damagePrevVertex
