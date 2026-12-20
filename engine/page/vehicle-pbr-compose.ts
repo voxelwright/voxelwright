@@ -116,7 +116,14 @@ fn vehicleDamagePrevPosition(
 }
 `
 
+export const SCULPTED_DAMAGE_TANGENT_FALLBACK_WGSL = /* wgsl */ `
+fn vehicleDamageTangent(t: vec3f, bentNormal: vec3f) -> vec3f {
+  return t;
+}
+`
+
 const HAS_PREV_VERTEX_FN_RE = /(?:^|\n)\s*fn\s+vehicleDamagePrevPosition\s*\(/
+const HAS_TANGENT_FN_RE = /(?:^|\n)\s*fn\s+vehicleDamageTangent\s*\(/
 
 // Note: uses the exact same `sculptedPose` and `sculptedCrashMeta` storage names as COLOR
 // (and `HUSK_SHADOW_WGSL` already declares `crashGrid` & `crashSampler`), so shared
@@ -240,12 +247,16 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
   var point = p;
   var restN = n.xyz;
+  var restT = t.xyz;
   var deformStrain = 0.0;
   if (deformOn) {
     let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
     point = deform.pos;
     restN = deform.normal;
     deformStrain = select(0.0, deform.strain, SCULPTED_CRASH_DEFORM);
+    if (SCULPTED_CRASH_DEFORM) {
+      restT = vehicleDamageTangent(t.xyz, restN);
+    }
   }
   var prevPoint = point;
   if (SCULPTED_CRASH_DEFORM && sculptedCrashMeta[car].crashFlags.z > 0.5) {
@@ -275,7 +286,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     vec4f(cur.xy - u.jitter * cur.w, cur.zw),
     w.xyz,
     (pose * vec4f(restN, 0.0)).xyz,
-    vec4f((pose * vec4f(t.xyz, 0.0)).xyz, n.w),
+    vec4f((pose * vec4f(restT, 0.0)).xyz, n.w),
     st,
     color,
     vec4u(boneIdx, ids.y, ids.z, ids.w),
@@ -580,6 +591,7 @@ export function composeSculptedCarShaders(
       : HAS_PREV_VERTEX_FN_RE.test(damage)
         ? ''
         : SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL
+  const damageTangent = HAS_TANGENT_FN_RE.test(damage) ? '' : SCULPTED_DAMAGE_TANGENT_FALLBACK_WGSL
   const paint = overrides.paint ?? VEHICLE_PBR_PAINT_WGSL
   const interior = overrides.interior ?? VEHICLE_PBR_INTERIOR_WGSL
   const wheels = overrides.wheels ?? VEHICLE_PBR_WHEELS_WGSL
@@ -601,6 +613,7 @@ export function composeSculptedCarShaders(
     SCULPTED_COLOR_HEADER_WGSL +
     damage +
     damagePrevVertex +
+    damageTangent +
     paint +
     interior +
     wheels +

@@ -404,6 +404,8 @@ let checks = [
   ['vehicle-pbr-paint', 'node', ['test/vehicle-pbr-paint.mjs'], false, here, { noCore: true }],
   ['vehicle-damage-bridge', 'node', ['test/vehicle-damage-bridge.mjs'], false, here],
   ['vehicle-damage-bridge-gpu', 'node', ['test/vehicle-damage-bridge.mjs', '--gpu'], true, here],
+  ['vehicle-damage-crumple', 'node', ['test/vehicle-damage-crumple.mjs'], false, here, { noCore: true }],
+  ['vehicle-damage-crumple-gpu', 'node', ['test/vehicle-damage-crumple.mjs', '--gpu'], true, here, { noCore: true }],
   ['sculpted-car-damage-continuity', 'node', ['test/sculpted-car-damage-continuity.mjs'], false, here],
   ['sculpted-car-living-continuity', 'node', ['../kits/test/sculpted-car-living-continuity.mjs'], false, here],
   ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],

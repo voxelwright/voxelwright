@@ -154,8 +154,14 @@ function parseWgslStructLayout(wgsl, structName) {
   assert.equal(SCULPTED_CAR_SHADOW_WGSL.includes('prevCrashGrid'), false, 'SHADOW must never declare or reference prevCrashGrid')
   assert.equal(SCULPTED_CAR_SHADOW_WGSL.includes('vehicleDamagePrevPosition'), false, 'SHADOW must never declare or call vehicleDamagePrevPosition')
 
-  // Verify W1.3b can define `fn vehicleDamagePrevPosition(` solely inside `VEHICLE_DAMAGE_WGSL`
-  // (without editing `vehicle-pbr-compose.ts`) and the composer suppresses the fallback stub automatically!
+  // Verify W1.3b's `fn vehicleDamagePrevPosition(` inside `VEHICLE_DAMAGE_WGSL` suppresses the
+  // composer fallback stub cleanly (exactly 1 declaration in COLOR, 0 in SHADOW), AND explicit
+  // `damagePrevVertex` override replaces cleanly when `damage` omits it.
+  assert.equal(
+    (SCULPTED_CAR_COLOR_WGSL.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
+    1,
+    'SCULPTED_CAR_COLOR_WGSL must have exactly 1 vehicleDamagePrevPosition (fallback suppressed cleanly)',
+  )
   const w13bPrevFn = `
 fn vehicleDamagePrevPosition(
   p: vec3f,
@@ -171,14 +177,15 @@ fn vehicleDamagePrevPosition(
   return currentPos + _s.xyz * 0.0 + vec3f(_meta.x * 0.0);
 }
 `
-  const composedW13b = composeSculptedCarShaders({ damage: VEHICLE_DAMAGE_WGSL + w13bPrevFn })
+  const damageWithoutPrev = VEHICLE_DAMAGE_WGSL.replace(/fn\s+vehicleDamagePrevPosition[\s\S]*?(?=\n\/\/\s+Metallic-clearcoat|\nfn\s+vehicleDamagePaintWear)/, '')
+  const composedW13b = composeSculptedCarShaders({ damage: damageWithoutPrev + w13bPrevFn })
   assert.equal(
     (composedW13b.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
     1,
     'defining vehicleDamagePrevPosition in VEHICLE_DAMAGE_WGSL suppresses fallback stub cleanly (no duplicate symbol)',
   )
   assert.equal(composedW13b.shadow.includes('vehicleDamagePrevPosition'), false, 'W1.3b COLOR-only hook never leaks into SHADOW')
-  const composedOverride = composeSculptedCarShaders({ damagePrevVertex: w13bPrevFn })
+  const composedOverride = composeSculptedCarShaders({ damage: damageWithoutPrev, damagePrevVertex: w13bPrevFn })
   assert.equal(
     (composedOverride.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
     1,
@@ -1110,27 +1117,9 @@ if (runGpu) {
         rt.unload()
         const rtStatsAfter = rt.damageBridgeStats()
 
-        // 5b. Validate W1.3b-shaped shader overriding `vehicleDamagePrevPosition` inside `VEHICLE_DAMAGE_WGSL`
+        // 5b. Validate W1.3b `vehicleDamagePrevPosition` inside `VEHICLE_DAMAGE_WGSL`
         //     (sampling `prevCrashGrid` + `sculptedCrashMeta` in COLOR only) compiles cleanly on Dawn for both COLOR & SHADOW!
-        const w13bProbe = composeSculptedCarShaders({
-          damage: VEHICLE_DAMAGE_WGSL + `
-fn vehicleDamagePrevPosition(
-  p: vec3f,
-  ids: vec4u,
-  car: u32,
-  bodyPose: mat4x4f,
-  bonePose: mat4x4f,
-  tireDamage: vec4f,
-  currentPos: vec3f,
-) -> vec3f {
-  let meta = sculptedCrashMeta[car];
-  let invDims = 1.0 / max(meta.prevDimsTexel.xyz, vec3f(1.0));
-  let uv = clamp((meta.crashOriginScale.xyz + p * meta.crashOriginScale.w) / max(meta.prevDimsTexel.w, 1.0) * invDims, vec3f(0.0), vec3f(1.0));
-  let disp = textureSampleLevel(prevCrashGrid, crashSampler, uv, 0.0).xyz / max(meta.crashOriginScale.w, 1.0);
-  return p + disp;
-}
-`,
-        })
+        const w13bProbe = composeSculptedCarShaders()
         const probeColorMod = device.createShaderModule({ label: 'w13b-prev-color-probe', code: w13bProbe.color })
         const probeShadowMod = device.createShaderModule({ label: 'w13b-prev-shadow-probe', code: w13bProbe.shadow })
         const [colorInfo, shadowInfo] = await Promise.all([
