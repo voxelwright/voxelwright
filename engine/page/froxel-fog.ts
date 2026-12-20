@@ -700,9 +700,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
 
-    // Inside kind==3 drift smoke, keep ambient sky scatter modest so tire smoke absorbs crimson brake glow without turning milky/pink.
-    let envWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.20, driftSmokeMask > 0.001);
-    let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
+    // Inside kind==3 drift smoke, do not artificially amplify ambient sky/ground scatter beyond 1.0
+    // so dense plumes never glow like a lantern when headlights are off (#2096).
+    let dm = clamp(driftSmokeMask, 0.0, 1.0);
+    let envWakeBoost = mix(1.0 + wakeScatterBoost * 0.65, 1.0, dm);
+    let localWakeBoost = mix(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, dm);
     let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
     // Inside brake-lit night drift smoke or rain mist, suppress pale ambient/streetlamp green-blue lift so rear brake scatter reads deep crimson instead of milky pink (#2096).
@@ -715,33 +717,46 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       envSuppr = mix(1.0, 0.38, crDom);
       nonCrimsonTint = vec3f(mix(1.0, 0.78, crDom), mix(1.0, 0.28, crDom), mix(1.0, 0.22, crDom));
     }
-    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.20 -> ceiling ~0.46 m^-1) keeps dense drift-smoke brake glow moody crimson with visible billow folds instead of flat R=255 clipping (#2096).
+    // Uniform-RGB C1 soft-shoulder on crimson per-meter radiance:
+    //   rain curtains / clear (dm == 0): knee 0.20 -> ceiling 0.46 m^-1 (rain crimson visibility untouched)
+    //   dense drift smoke (dm == 1): knee 0.16 -> ceiling 0.35 m^-1 (L_inf = 0.35/0.45 = 0.78 linear -> vivid textured crimson folds without flat R>=250 clipping, #2096).
+    let crKnee = mix(0.20, 0.16, dm);
+    let crHead = mix(0.26, 0.19, dm);
     let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
     var crScale = 1.0;
-    if (crPeak > 0.20) {
-      crScale = (0.20 + 0.26 * (1.0 - exp(-(crPeak - 0.20) * 3.85))) / crPeak;
+    if (crPeak > crKnee) {
+      crScale = (crKnee + crHead * (1.0 - exp(-(crPeak - crKnee) / max(crHead, 1e-4)))) / max(crPeak, 1e-4);
     }
+    let rawEnvScatter = albedo * envLightAccum * envWakeBoost * envSuppr * nonCrimsonTint * sigmaT;
     let rawLocalScatter = albedo * localLightAccum * localWakeBoost * nonCrimsonTint * sigmaT;
-    // Uniform-RGB C1 soft-shoulder on non-crimson local-light per-meter radiance (knee 0.22 -> ceiling ~0.48 m^-1)
-    // keeps twin rain-curtain headlight cones crisp (< 0.22 m^-1) while preventing dense kind==3 drift smoke
-    // from erupting into a clipped white headlight fireball (#2096).
-    let locPeak = max(rawLocalScatter.r, max(rawLocalScatter.g, rawLocalScatter.b));
+    // Uniform-RGB C1 soft-shoulder on non-crimson per-meter radiance:
+    //   normal rain curtains (dm == 0): knee 0.22 -> ceiling 0.48 m^-1, envScatter untouched (twin headlight cones stay crisp)
+    //   dense drift smoke (dm == 1): fold the drift-smoke share of ambient envScatter into the cap and couple its ceiling
+    //   to Beer-Lambert equilibrium radiance (L_inf <= 0.40 linear -> 0.081 + 0.099 = 0.18 m^-1 at sigmaT = 0.45) so paired
+    //   headlights, overhead streetlamps, and ambient sky/dome stay well below bloom threshold at any smoke density (#2096).
+    let driftSigmaEff = clamp(sigmaT, 0.01, 0.45);
+    let locKnee = mix(0.22, 0.18 * driftSigmaEff, dm);
+    let locHead = mix(0.26, 0.22 * driftSigmaEff, dm);
+    let rawNonCrimson = rawLocalScatter + rawEnvScatter * dm;
+    let locPeak = max(rawNonCrimson.r, max(rawNonCrimson.g, rawNonCrimson.b));
     var locScale = 1.0;
-    if (locPeak > 0.22) {
-      locScale = (0.22 + 0.26 * (1.0 - exp(-(locPeak - 0.22) * 3.8461538))) / max(locPeak, 1e-4);
+    if (locPeak > locKnee) {
+      locScale = (locKnee + locHead * (1.0 - exp(-(locPeak - locKnee) / max(locHead, 1e-4)))) / max(locPeak, 1e-4);
     }
-    let cappedLocalScatter = rawLocalScatter * locScale;
+    let cappedLocalScatter = rawNonCrimson * locScale;
     let cappedCrimsonScatter = rawCrimsonScatter * crScale;
-    // Bound combined local + crimson per-meter radiance (knee 0.48 -> ceiling ~0.62 m^-1) so overlapping
-    // headlights, streetlamps, boost, and crimson brakes inside thick smoke cannot stack past safe HDR
-    // headroom while leaving single-source crimson (<= 0.46) and local (<= 0.48) scatter untouched (#2096).
+    // Bound combined non-crimson + crimson per-meter radiance:
+    //   rain curtains (dm == 0): knee 0.48 -> ceiling 0.62 m^-1 (untouched)
+    //   dense drift smoke (dm == 1): knee 0.35 -> ceiling 0.44 m^-1 (L_inf <= 0.98 linear -> overlapping headlights + streetlamps + crimson brakes stay below whiteout, #2096).
+    let combKnee = mix(0.48, 0.35, dm);
+    let combHead = mix(0.14, 0.09, dm);
     var combLocalCrimson = cappedLocalScatter + cappedCrimsonScatter;
     let combPeak = max(combLocalCrimson.r, max(combLocalCrimson.g, combLocalCrimson.b));
-    if (combPeak > 0.48) {
-      let combScale = (0.48 + 0.14 * (1.0 - exp(-(combPeak - 0.48) * 7.1428571))) / max(combPeak, 1e-4);
+    if (combPeak > combKnee) {
+      let combScale = (combKnee + combHead * (1.0 - exp(-(combPeak - combKnee) / max(combHead, 1e-4)))) / max(combPeak, 1e-4);
       combLocalCrimson *= combScale;
     }
-    inScatter = albedo * envLightAccum * envWakeBoost * envSuppr * nonCrimsonTint * sigmaT + combLocalCrimson;
+    inScatter = rawEnvScatter * (1.0 - dm) + combLocalCrimson;
   }
 
   var result = vec4f(inScatter, sigmaT);
