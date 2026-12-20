@@ -1,10 +1,12 @@
 // Vehicle-agnostic sculpted-car interior PBR WGSL hooks (#2163).
 // Wave 1.2 (Charlie sheen fabric/Alcantara, procedural leather grain, brushed metal anisotropy, cabin AO)
 // evolves ONLY this file without modifying `vehicle-pbr-compose.ts` or `sculpted-car-shader.ts`.
-// Wave 0 baseline preserves W0.1a cabin shelter, height occlusion, and sheen identically.
+// All hooks are called in uniform control flow so derivatives (`fwidth`) and `textureSample` are legal
+// before per-material `m.flags.y > 0.5` checks. Wave 0 baseline preserves W0.1a visuals identically.
 
 export const VEHICLE_PBR_INTERIOR_WGSL = /* wgsl */ `
 // Per-fragment interior material hook (Wave 1.2: leather grain, Alcantara/cloth, brushed metal).
+// Called in uniform control flow (safe for fwidth/textureSample); gate writes on m.flags.y > 0.5.
 fn vehiclePbrInteriorSurface(
   in: SculptedV,
   m: SculptedMaterial,

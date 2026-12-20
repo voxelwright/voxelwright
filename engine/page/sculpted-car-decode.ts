@@ -106,6 +106,11 @@ export const SCULPTED_PART_ID = Object.freeze({
   WHEEL_FR: 29,
   WHEEL_RL: 30,
   WHEEL_RR: 31,
+  // Non-detachable hub hardware (brake calipers & hub-mounted rotors, ids 32..35 outside 32-bit partMask).
+  HUB_FL: 32,
+  HUB_FR: 33,
+  HUB_RL: 34,
+  HUB_RR: 35,
 })
 
 /** Semantic glass pane IDs recorded on `batch.partRanges` for per-window crack/shatter skipping. */
@@ -1232,10 +1237,14 @@ export async function decodeSculptedGlb(
       resolvedPartId = explicitPartId
     } else if (corner >= 0) {
       const nodeRole = typeof extras?.role === 'string' ? extras.role : ''
-      resolvedPartId =
-        nodeRole === 'tire' || nodeRole === 'sidecodes'
-          ? SCULPTED_PART_ID.TIRE_FL + corner
-          : SCULPTED_PART_ID.WHEEL_FL + corner
+      const isHubBone = bone === SCULPTED_BONE.WHEEL_FL + corner * 2 || bone === SCULPTED_BONE.ROTOR_FL + corner
+      if (nodeRole === 'tire' || nodeRole === 'sidecodes') {
+        resolvedPartId = SCULPTED_PART_ID.TIRE_FL + corner
+      } else if (isHubBone || nodeRole === 'fixed' || nodeRole === 'print' || nodeRole === 'rotor') {
+        resolvedPartId = SCULPTED_PART_ID.HUB_FL + corner
+      } else {
+        resolvedPartId = SCULPTED_PART_ID.WHEEL_FL + corner
+      }
     } else if (bone === SCULPTED_BONE.DOOR_FL) {
       resolvedPartId = SCULPTED_PART_ID.DOOR_FL
     } else if (bone === SCULPTED_BONE.DOOR_FR) {
@@ -1349,9 +1358,16 @@ export async function decodeSculptedGlb(
   const sortedGroups = Array.from(groups.values()).sort((a, b) => a.bucket - b.bucket)
 
   const batches: SculptedDecodedBatch[] = sortedGroups.map((group) => {
-    // Sort items within each texture batch by (partId, paneId) so every semantic part & glass pane
-    // forms a single contiguous range in `partRanges` for zero-discard Early-Z range skipping.
-    group.items.sort((a, b) => (a.partId - b.partId) || (a.paneId - b.paneId))
+    // Group items by (partId, paneId) in deterministic first-seen traversal order so every
+    // semantic part & glass pane forms a single contiguous range in `partRanges` WITHOUT
+    // reordering alpha-blended glass draw order relative to the authored GLB hierarchy.
+    const firstSeen = new Map<number, number>()
+    for (let k = 0; k < group.items.length; k++) {
+      const it = group.items[k]
+      const pk = (it.partId << 8) | it.paneId
+      if (!firstSeen.has(pk)) firstSeen.set(pk, k)
+    }
+    group.items.sort((a, b) => firstSeen.get((a.partId << 8) | a.paneId)! - firstSeen.get((b.partId << 8) | b.paneId)!)
     const first = ii
     const partRanges: SculptedPartRange[] = []
     let curPartId = -1

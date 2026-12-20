@@ -21,6 +21,7 @@ import {
   sculptedPaneZone,
 } from '../page/sculpted-car-decode.ts'
 import {
+  registerSculptedCar,
   resolveSculptedCarAssets,
   validateSculptedCarManifest,
   VALOR_DUELIST_MANIFEST,
@@ -430,13 +431,35 @@ function assertPartRangesValid(decoded, label) {
   ok('32-float SculptedMaterial WGSL parity & canonical HERO_PART_ID / pane-zone alignment')
 }
 
-// ── 3. Modular WGSL composer, partId/car separation & zero per-car hygiene ──
+// ── 3. Modular WGSL composer, partId/car separation, zero-discard Early-Z & shared deform contract ──
 {
   assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('@location(5) @interpolate(flat) ids: vec4u'), 'SculptedV keeps ids at location(5)')
   assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('@location(9) @interpolate(flat) car: u32'), 'SculptedV separates car at location(9)')
+  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('@location(10) strain: f32'), 'SculptedV carries vertex deform strain to fragment')
   assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('vec4u(boneIdx, ids.y, ids.z, ids.w)'), 'vs_sculpted preserves ids.w (partId)')
   assert.equal(SCULPTED_CAR_COLOR_WGSL.includes('sculptedPose[in.ids.w]'), false, 'fragment shader must index sculptedPose[in.car], never in.ids.w')
-  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('override LOD_DITHER: bool = false;'), 'LOD_DITHER override declared for Early-Z specialization')
+  assert.ok(SCULPTED_CAR_SHADOW_WGSL.includes('var<storage, read> sculptedPose: array<SculptedPose>'), 'SHADOW shares exact sculptedPose name with COLOR')
+  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('bodyPose: mat4x4f'), 'vehicleDamageVertex receives unspun bodyPose for tire squash')
+  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('bonePose: mat4x4f'), 'vehicleDamageVertex receives spinning bonePose for tire squash')
+
+  // Verify settled Early-Z entry points contain ZERO `discard` keywords in their function bodies.
+  const fnBody = (wgsl, fnName) => {
+    const idx = wgsl.indexOf(`fn ${fnName}(`)
+    assert.ok(idx >= 0, `missing WGSL entry point ${fnName}`)
+    const open = wgsl.indexOf('{', idx)
+    let depth = 0
+    for (let i = open; i < wgsl.length; i++) {
+      if (wgsl[i] === '{') depth++
+      else if (wgsl[i] === '}' && --depth === 0) return wgsl.slice(open, i + 1)
+    }
+    throw new Error(`unclosed body for ${fnName}`)
+  }
+  for (const fn of ['fs_sculpted', 'fs_sculpted_vel', 'fs_sculpted_glass', 'fs_sculpted_glass_vel', 'fs_sculpted_aux']) {
+    assert.equal(fnBody(SCULPTED_CAR_COLOR_WGSL, fn).includes('discard'), false, `settled entry point ${fn} must contain zero discard`)
+  }
+  for (const fn of ['fs_sculpted_dither', 'fs_sculpted_vel_dither', 'fs_sculpted_glass_dither', 'fs_sculpted_glass_vel_dither', 'fs_sculpted_aux_dither']) {
+    assert.equal(fnBody(SCULPTED_CAR_COLOR_WGSL, fn).includes('discard'), true, `dither entry point ${fn} must contain discard`)
+  }
 
   const requiredHooks = [
     'fn vehicleDamageVertex(',
@@ -449,6 +472,7 @@ function assertPartRangesValid(decoded, label) {
     'fn vehiclePbrCabinShelter(',
     'fn vehiclePbrCabinOcclusion(',
     'fn vehiclePbrInteriorSheen(',
+    'fn vehiclePbrIsWheelBone(',
     'fn vehiclePbrWheelCorner(',
     'fn vehiclePbrWheelSurface(',
     'fn vehiclePbrRotorEmissive(',
@@ -549,12 +573,29 @@ function assertPartRangesValid(decoded, label) {
     const brakePart = decoded.parts.find((p) => p.name === `${c} | Brake`)
     assert.equal(rotorPart?.bone, SCULPTED_BONE.ROTOR_FL + i, `${c} rotor binds to bone ${16 + i}`)
     assert.equal(rotorPart?.role, 4)
+    assert.equal(rotorPart?.partId, SCULPTED_PART_ID.HUB_FL + i, `${c} rotor gets non-detachable HUB_${c} partId`)
     assert.equal(tirePart?.bone, SCULPTED_BONE.WHEEL_FL_ROLL + i * 2)
     assert.equal(tirePart?.partId, SCULPTED_PART_ID.TIRE_FL + i)
     assert.equal(rimPart?.bone, SCULPTED_BONE.WHEEL_FL_ROLL + i * 2)
     assert.equal(rimPart?.partId, SCULPTED_PART_ID.WHEEL_FL + i)
     assert.equal(brakePart?.bone, SCULPTED_BONE.WHEEL_FL + i * 2)
+    assert.equal(brakePart?.partId, SCULPTED_PART_ID.HUB_FL + i, `${c} brake caliper gets non-detachable HUB_${c} partId`)
   }
+
+  // Verify glass batch preserves authored first-seen pane draw order (Door_FL, Door_FR, Windshield, Backlight, Quarter_L, Quarter_R).
+  const glassBatchOrder = decoded.batches.find((b) => b.glass)
+  assert.deepEqual(
+    glassBatchOrder?.partRanges.map((r) => r.paneId),
+    [
+      SCULPTED_PANE_ID.DOOR_FL,
+      SCULPTED_PANE_ID.DOOR_FR,
+      SCULPTED_PANE_ID.WINDSHIELD,
+      SCULPTED_PANE_ID.BACKLIGHT,
+      SCULPTED_PANE_ID.QUARTER_L,
+      SCULPTED_PANE_ID.QUARTER_R,
+    ],
+    'alpha-blended glass batch preserves authored first-seen draw order',
+  )
 
   // Verify breakaway panel bones 20..24.
   assert.equal(decoded.parts.find((p) => p.name === 'Paint_FRONT_BUMPER')?.bone, SCULPTED_BONE.PANEL_FRONT_BUMPER)
@@ -580,7 +621,8 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(paneIds.has(pid), true, `missing paneId ${pid} in glass batch partRanges`)
   }
 
-  // Verify split-rotor wheel detachment blanks ONLY *_Roll (bone 10), keeping caliper (9) and hub rotor (19) alive!
+  // Verify split-rotor wheel detachment blanks ONLY *_Roll (bone 10), keeping caliper (9) and hub rotor (19) alive,
+  // rotors steer around the knuckle fixedBone.pivot even when offset along the axle, and car.paint / glassCrack feed through!
   const pose = new Float32Array(SCULPTED_POSE_WORDS)
   const car = {
     key: 7,
@@ -588,24 +630,38 @@ function assertPartRangesValid(decoded, label) {
     rot: [0, 0, 0, 1],
     off: [24, 0, 10.5],
     size: [48, 14, 21],
-    hide: [],
+    hide: [{ deform: { glassCrack: [0.3, 0.1, 0.5, 0.2] } }],
+    paint: { color: [0.2, 0.6, 0.9], weight: 0.75, finish: { roughness: 0.2, metallic: 0.8, clearcoat: 1.0, flake: 0.5 } },
     lamps: [0, 0, 0, 1],
   }
   const wheels = new Map([[7, {
-    steer: 0,
+    steer: 0.4,
     surface: { speedKmh: 0, heat: 0, grime: 0 },
     wheels: [
-      { steer: 0, roll: 0.5, susp: 0, heat: 0.2, detached: false },
-      { steer: 0, roll: 0.5, susp: 0, heat: 0.2, detached: false },
+      { steer: 0.6, roll: 0.5, susp: 0, heat: 0.2, detached: false },
+      { steer: 0.6, roll: 0.5, susp: 0, heat: 0.2, detached: false },
       { steer: 0, roll: 0.5, susp: 0, heat: 0.2, detached: false },
       { steer: 0, roll: 0.5, susp: 0, heat: 0.9, detached: true },
     ],
   }]])
-  fillSculptedRig(pose, 0, car, [0, 0, 0], decoded.rig, VALOR_DUELIST_MANIFEST, wheels, 0)
+  // Offset FL_Rotor pivot 5 cm along Z to prove fillSculptedRig steers it around knuckle fixedBone.pivot.
+  const offsetRig = decoded.rig.map((b) =>
+    b.index === SCULPTED_BONE.ROTOR_FL ? { ...b, pivot: [b.pivot[0], b.pivot[1], b.pivot[2] + 0.05] } : b,
+  )
+  fillSculptedRig(pose, 0, car, [0, 0, 0], offsetRig, VALOR_DUELIST_MANIFEST, wheels, 0)
   const isZeroMat = (boneIdx) => pose.subarray(boneIdx * 16, (boneIdx + 1) * 16).every((v) => v === 0)
   assert.equal(isZeroMat(SCULPTED_BONE.WHEEL_RR_ROLL), true, 'detached RR *_Roll tire+rim bone zeroes out')
   assert.equal(isZeroMat(SCULPTED_BONE.WHEEL_RR), false, 'detached RR fixed caliper bone stays on hub')
   assert.equal(isZeroMat(SCULPTED_BONE.ROTOR_RR), false, 'detached RR hub-mounted rotor bone stays on hub')
+  for (let k = 0; k < 16; k++) {
+    assert.ok(
+      Math.abs(pose[SCULPTED_BONE.ROTOR_FL * 16 + k] - pose[SCULPTED_BONE.WHEEL_FL_ROLL * 16 + k]) < 1e-6,
+      'FL rotor steers around knuckle fixedBone.pivot identically to FL_Roll',
+    )
+  }
+  assert.ok(Math.abs(pose[SCULPTED_POSE_LAYOUT.PAINT_COLOR_OFFSET + 2] - 0.9) < 1e-5, 'car.paint flows into paintColor')
+  assert.ok(Math.abs(pose[SCULPTED_POSE_LAYOUT.PAINT_COLOR_OFFSET + 3] - 0.75) < 1e-5, 'car.paint weight flows through')
+  assert.ok(Math.abs(pose[SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET + 2] - 0.5) < 1e-5, 'car.hide[].deform.glassCrack flows through')
   // Panel bones 20..27 match body root bone 0 at rest.
   for (let b = SCULPTED_BONE.PANEL_FRONT_BUMPER; b < SCULPTED_BONE_COUNT; b++) {
     for (let k = 0; k < 16; k++) {
@@ -639,6 +695,18 @@ function assertPartRangesValid(decoded, label) {
     noWindshieldSpans.reduce((s, r) => s + r.count, 0),
     glassBatch.count - windshieldIdx,
     'shattered windshield pane skipped cleanly from glass spans',
+  )
+  // Wreck glass rule: clearing GLASS_FIXED hides ALL glass panes (including Door_FL/Door_FR panes) while keeping solid doors!
+  const noGlassMask = (0xffffffff & ~(1 << SCULPTED_PART_ID.GLASS_FIXED)) >>> 0
+  assert.deepEqual(
+    sculptedVisiblePartRanges(glassBatch.partRanges, noGlassMask, 0, true),
+    [],
+    'clearing GLASS_FIXED hides fixed AND door glass panes on wrecked cars',
+  )
+  assert.equal(
+    sculptedVisiblePartRanges(extBatch.partRanges, noGlassMask, 0, false).reduce((s, r) => s + r.count, 0),
+    extBatch.count,
+    'clearing GLASS_FIXED keeps solid door & exterior panels intact',
   )
   ok('partRanges, ids.w preservation, split *_Rotor bones, fallback & zero-discard range skipping')
 }
@@ -688,6 +756,30 @@ function assertPartRangesValid(decoded, label) {
   assert.equal(coarsePose.every(Number.isFinite), true, 'coarse pose matrices stay finite')
   assert.equal(coarsePose[SCULPTED_POSE_LAYOUT.BULBS_OFFSET + 3], 0, 'coarse tier suppresses digital dash readout')
   assert.equal(coarsePose[SCULPTED_POSE_LAYOUT.DASH_OFFSET], 0, 'coarse tier suppresses dash gear indicator')
+
+  // Coarse tier WITH door bones keeps doors open (never pops open doors shut at L1->L2 handover).
+  const coarseWithDoors = await decodeSculptedGlb(
+    buildTestGlb({ splitRotors: false, includeInterior: false, includeGlass: false, includeDoors: true, includeWheels: false }),
+    { tierKind: 'coarse', rig: VALOR_DUELIST_MANIFEST.rig },
+  )
+  const coarseDoorPose = new Float32Array(SCULPTED_POSE_WORDS)
+  fillSculptedRig(
+    coarseDoorPose,
+    0,
+    { key: 6, pos: [10, 0, 10], rot: [0, 0, 0, 1], off: [24, 0, 10.5], size: [48, 14, 21], hide: [], doorFL: 0.7 },
+    [0, 0, 0],
+    coarseWithDoors.rig,
+    VALOR_DUELIST_MANIFEST,
+    undefined,
+    0,
+    null,
+    undefined,
+    'coarse',
+  )
+  assert.ok(
+    Math.abs(coarseDoorPose[SCULPTED_BONE.DOOR_FL * 16] - coarseDoorPose[0]) > 0.1,
+    'coarse tier with present door bones preserves open door swing angle',
+  )
 
   // Manifest validation & resolution for optional 5-tier assets.coarse (L2..L4).
   const fiveTierManifest = {
@@ -781,20 +873,39 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(poseBuf?.size, expectedPoseBytes, 'dynamic pose buffer sized for 256 instances')
     assert.equal(shadowPoseBuf?.size, expectedPoseBytes, 'shadow pose buffer sized for 256 instances')
 
-    await runtime.warm('rgba16float', true)
-    for (const k of ['solid0', 'solid1', 'glass0', 'glass1', 'aux']) {
+    // Default warm() builds ONLY the 5 zero-discard Early-Z pipelines + shadow (no unused dither overhead).
+    await runtime.warm('rgba16float', true, false)
+    assert.equal(pipelineDescs.size, 6, 'default warm builds 5 Early-Z + 1 shadow pipeline')
+    for (const [k, entry] of [
+      ['solid0', 'fs_sculpted'],
+      ['solid1', 'fs_sculpted_vel'],
+      ['glass0', 'fs_sculpted_glass'],
+      ['glass1', 'fs_sculpted_glass_vel'],
+      ['aux', 'fs_sculpted_aux'],
+    ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
       assert.ok(desc, `missing settled Early-Z pipeline sculpted-car-${k}`)
-      assert.equal(desc.fragment.constants.LOD_DITHER, 0, `settled pipeline ${k} must specialize LOD_DITHER=0`)
-    }
-    for (const k of ['solidDither0', 'solidDither1', 'glassDither0', 'glassDither1', 'auxDither']) {
-      const desc = pipelineDescs.get(`sculpted-car-${k}`)
-      assert.ok(desc, `missing dither cross-fade pipeline sculpted-car-${k}`)
-      assert.equal(desc.fragment.constants.LOD_DITHER, 1, `dither pipeline ${k} must specialize LOD_DITHER=1`)
+      assert.equal(desc.fragment.entryPoint, entry, `settled pipeline ${k} uses zero-discard ${entry}`)
     }
     assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing shadow pipeline')
 
-    await runtime.loadModel('valor_duelist')
+    // Opt-in warmDither = true adds the 5 dedicated *_dither cross-fade pipelines cleanly.
+    await runtime.warm('rgba16float', true, true)
+    assert.equal(pipelineDescs.size, 11, 'warmDither adds 5 cross-fade pipelines')
+    for (const [k, entry] of [
+      ['solidDither0', 'fs_sculpted_dither'],
+      ['solidDither1', 'fs_sculpted_vel_dither'],
+      ['glassDither0', 'fs_sculpted_glass_dither'],
+      ['glassDither1', 'fs_sculpted_glass_vel_dither'],
+      ['auxDither', 'fs_sculpted_aux_dither'],
+    ]) {
+      const desc = pipelineDescs.get(`sculpted-car-${k}`)
+      assert.ok(desc, `missing dither cross-fade pipeline sculpted-car-${k}`)
+      assert.equal(desc.fragment.entryPoint, entry, `dither pipeline ${k} uses ${entry}`)
+    }
+
+    const loadedAsset = await runtime.loadModel('valor_duelist')
+    assert.equal(loadedAsset.allTiers.length, 2, 'allTiers reports near + traffic loaded tiers')
     const dummyBuf = device.createBuffer({ label: 'dummy', size: 64 })
     const streetInput = { tubeLights: dummyBuf, knobs: dummyBuf, writeVelocity: false, cameraCut: false, rain: 0 }
 
@@ -825,7 +936,31 @@ function assertPartRangesValid(decoded, label) {
     const intactIndicesDrawn = drawCalls.reduce((s, d) => s + d.indexCount * d.instanceCount, 0)
     assert.equal(boundPipes.every((p) => !p.includes('Dither')), true, 'settled cars stay strictly on Early-Z non-dither pipelines')
 
-    // Frame 2: car with detached HOOD & shattered Windshield skips those partRanges cleanly!
+    // Frame 2: one settled car + one fading car drawn simultaneously in two tiers (L0 outgoing -1, L1 incoming +1).
+    runtime.resetFrame()
+    runtime.beginPrepare(streetInput, {})
+    const fadePlanned = { car: { ...baseCar, key: 12 }, level: 0, d2: 20, px: 400, visible: true }
+    runtime.prepareModel(
+      'valor_duelist',
+      [{ car: baseCar, level: 0, d2: 10, px: 500, visible: true }],
+      streetInput,
+      [0, 0, 0],
+      undefined,
+      [
+        { planned: fadePlanned, tier: 0, mode: -1, cut: 0.6 },
+        { planned: fadePlanned, tier: 1, mode: 1, cut: 0.6 },
+      ],
+    )
+    drawCalls.length = 0
+    boundPipes.length = 0
+    runtime.draw(pass, 'solid')
+    runtime.draw(pass, 'glass')
+    assert.ok(boundPipes.includes('sculpted-car-solid0'), 'settled car draws on Early-Z solid0')
+    assert.ok(boundPipes.includes('sculpted-car-solidDither0'), 'cross-fading car draws on solidDither0')
+    assert.ok(boundPipes.includes('sculpted-car-glass0'), 'settled glass draws on glass0')
+    assert.ok(boundPipes.includes('sculpted-car-glassDither0'), 'cross-fading glass draws on glassDither0')
+
+    // Frame 3: car with detached HOOD & shattered Windshield skips those partRanges cleanly!
     runtime.resetFrame()
     runtime.beginPrepare(streetInput, {})
     const dmgStats = runtime.prepareModel('valor_duelist', [{ car: damagedCar, level: 0, d2: 10, px: 500, visible: true }], streetInput, [0, 0, 0])
@@ -853,6 +988,41 @@ function assertPartRangesValid(decoded, label) {
     assert.ok(dmgShadowIdx < intactShadowIdx, 'shadow pass skips detached exterior partRanges cleanly')
 
     runtime.unload()
+
+    // Verify fixed L0..L4 tier slots & resilient optional coarse decode:
+    // traffic returns 404, L2 coarse succeeds, L3 coarse returns corrupt bytes -> car still loads L0 + L2,
+    // and missing L1 traffic resolves to L0 (never shifting L2 into slot 1!).
+    const coarseGlbBytes = buildTestGlb({ splitRotors: false, includeInterior: false, includeGlass: false, includeDoors: false, includeWheels: false })
+    registerSculptedCar({
+      ...VALOR_DUELIST_MANIFEST,
+      id: 'test_sparse_tiers',
+      assets: {
+        near: { urls: ['sculpted/test_sparse_tiers/l0.glb'] },
+        traffic: { urls: ['sculpted/test_sparse_tiers/l1.glb'] },
+        coarse: [
+          { urls: ['sculpted/test_sparse_tiers/l2.glb'] },
+          { urls: ['sculpted/test_sparse_tiers/l3_corrupt.glb'] },
+        ],
+      },
+    })
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.includes('l0.glb')) return { ok: true, status: 200, arrayBuffer: async () => splitGlb.slice(0) }
+      if (s.includes('l1.glb')) return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }
+      if (s.includes('l2.glb')) return { ok: true, status: 200, arrayBuffer: async () => coarseGlbBytes.slice(0) }
+      if (s.includes('l3_corrupt.glb')) return { ok: true, status: 200, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer }
+      return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) }
+    }
+    const sparseRt = createSculptedCarRuntime(device, fakeGpu, uniformBuf, ['test_sparse_tiers'])
+    assert.ok(sparseRt)
+    const sparseAsset = await sparseRt.loadModel('test_sparse_tiers')
+    assert.equal(sparseAsset.allTiers.length, 2, 'L0 + L2 loaded cleanly despite missing L1 & corrupt optional L3')
+    assert.equal(sparseAsset.secondary, undefined, 'missing traffic tier stays undefined (L2 never shifted into slot 1)')
+    assert.deepEqual(sparseAsset.loaded.levels.map((l) => l.level), [0, 2], 'fixed tier indices [0, 2] preserved')
+    const sparsePlanned = { car: baseCar, level: 1, d2: 500 * 500, px: 50, visible: true }
+    sparseRt.planCar('test_sparse_tiers', sparsePlanned)
+    assert.equal(sparsePlanned.level, 0, 'missing traffic tier falls back to L0 instead of shifting to L2')
+    sparseRt.unload()
   } finally {
     globalThis.fetch = origFetch
     if (!hadShaderStage) delete globalThis.GPUShaderStage

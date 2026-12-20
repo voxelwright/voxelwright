@@ -740,8 +740,8 @@ function buildSyntheticCarGlb({
     const sculptedPipes = mock.pipelinesCreated.filter((l) => l.startsWith('sculpted-car-'))
     assert.equal(
       sculptedPipes.length,
-      11,
-      `expected 11 sculpted pipelines (5 Early-Z + 5 LOD_DITHER + shadow), got ${sculptedPipes.join(',')}`,
+      6,
+      `expected 6 default sculpted pipelines (5 zero-discard Early-Z + shadow), got ${sculptedPipes.join(',')}`,
     )
 
     const loadRes = await street.loadModel('valor_duelist', ['unused-hsk.bin'])

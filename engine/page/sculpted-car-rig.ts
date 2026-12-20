@@ -16,6 +16,7 @@ import type { DriverDoor } from './car-entry.ts'
 import {
   SCULPTED_BONE,
   SCULPTED_BONE_COUNT,
+  SCULPTED_PART_ID,
   sculptedPaneZone,
   type SculptedPartRange,
   type SculptedRigBone,
@@ -270,11 +271,14 @@ export function sculptedVisiblePartRanges(
   out.length = 0
   const mask = partMask >>> 0
   const glassBits = shatteredGlass >>> 0
+  const fixedGlassVisible = ((mask >>> SCULPTED_PART_ID.GLASS_FIXED) & 1) !== 0
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]
     if (r.count <= 0) continue
     if (r.partId >= 0 && r.partId < 32 && ((mask >>> r.partId) & 1) === 0) continue
     if (skipShatteredPanes && r.paneId > 0) {
+      // Match hero-mesh wreck glass rule: clearing GLASS_FIXED hides all panes (including door glass).
+      if (!fixedGlassVisible) continue
       const zone = sculptedPaneZone(r.paneId)
       if (zone >= 0 && ((glassBits >>> zone) & 1) !== 0) continue
     }
@@ -288,10 +292,33 @@ export function sculptedVisiblePartRanges(
   return out
 }
 
+const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+
+function extractGlassCrackFromCar(car: HuskCarPose): readonly [number, number, number, number] | undefined {
+  let any = false
+  glassCrackScratch[0] = 0
+  glassCrackScratch[1] = 0
+  glassCrackScratch[2] = 0
+  glassCrackScratch[3] = 0
+  const hide = car.hide
+  for (let i = 0; i < hide.length; i++) {
+    const gc = hide[i]?.deform?.glassCrack
+    if (!gc) continue
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(gc[z] ?? 0)
+      if (v > glassCrackScratch[z]) {
+        glassCrackScratch[z] = v
+        any = true
+      }
+    }
+  }
+  return any ? glassCrackScratch : undefined
+}
+
 /**
  * Evaluates all 28 bone matrices + lamp bulbs + wheel surface/rain + brake rotor heat + dash
- * indicators + zero-initialized paint/damage/LOD-dither scalars for one sculpted car instance
- * into `out` starting at float offset `offset`.
+ * indicators + paint/damage/LOD-dither scalars for one sculpted car instance into `out`
+ * starting at float offset `offset`.
  */
 export function fillSculptedRig(
   out: Float32Array,
@@ -305,6 +332,7 @@ export function fillSculptedRig(
   doorOverrides?: SculptedDoorOverrides | null,
   driver?: SculptedDriverTelemetry,
   tierKind: SculptedTierKind = 'hero',
+  damage?: SculptedDamageScalars | null,
 ): void {
   const L = SCULPTED_POSE_LAYOUT
   const B = SCULPTED_BONE
@@ -321,12 +349,13 @@ export function fillSculptedRig(
 
   const fl = doorOverrides?.left ?? car.doorFL ?? 0
   const fr = doorOverrides?.right ?? car.doorFR ?? 0
-  if (!coarse && rig[B.DOOR_FL]?.present) {
+  // Gate door articulation on bone presence (never force doors shut on coarse tiers that keep door bones).
+  if (rig[B.DOOR_FL]?.present) {
     pivotBoneMatrix(out, offset + 16 * B.DOOR_FL, rootScratch, rig[B.DOOR_FL].pivot, UP, -fl)
   } else {
     out.set(rootScratch, offset + 16 * B.DOOR_FL)
   }
-  if (!coarse && rig[B.DOOR_FR]?.present) {
+  if (rig[B.DOOR_FR]?.present) {
     pivotBoneMatrix(out, offset + 16 * B.DOOR_FR, rootScratch, rig[B.DOOR_FR].pivot, UP, fr)
   } else {
     out.set(rootScratch, offset + 16 * B.DOOR_FR)
@@ -347,8 +376,8 @@ export function fillSculptedRig(
     if (fixedBone?.present) {
       pivotBoneMatrix(out, offset + 16 * fixed, rootScratch, fixedBone.pivot, UP, steer, susp)
       pivotBoneMatrix(out, offset + 16 * roll, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
-      const rotorPivot = hasSeparateRotor ? rotorBone.pivot : fixedBone.pivot
-      pivotBoneMatrix(out, offset + 16 * rotor, rootScratch, rotorPivot, UP, steer, susp, rollAngle)
+      // Hub-mounted rotors steer and articulate around the steering knuckle (`fixedBone.pivot`).
+      pivotBoneMatrix(out, offset + 16 * rotor, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
       if (corner?.detached) {
         if (hasSeparateRotor) {
           // Split hub rotor (`detachableWithWheel=false`): only detachable tire+rim (`*_Roll`) blanks out.
@@ -424,8 +453,15 @@ export function fillSculptedRig(
   out[offset + L.DASH_OFFSET + 1] = 0
   out[offset + L.DASH_OFFSET + 2] = 0
   out[offset + L.DASH_OFFSET + 3] = 0
-  writeSculptedPaintOverride(out, offset, null)
-  writeSculptedDamageScalars(out, offset, null)
+  writeSculptedPaintOverride(out, offset, car.paint ?? null)
+  const glassCrack = damage?.glassCrack ?? extractGlassCrackFromCar(car)
+  writeSculptedDamageScalars(
+    out,
+    offset,
+    damage || glassCrack
+      ? { glassCrack, lampDamage: damage?.lampDamage, tireDamage: damage?.tireDamage }
+      : null,
+  )
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
 }
 

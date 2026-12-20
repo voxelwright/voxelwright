@@ -1,7 +1,9 @@
 // Modular vehicle-agnostic WGSL composer for sculpted cars (#2163).
 // Assembles deterministic COLOR & SHADOW WGSL from the frozen 28-bone `SculptedPose` layout,
-// 32-float `SculptedMaterial` record, `override LOD_DITHER` specialization, and the 6 subsystem
-// hook modules so Waves 1–3 each edit ONLY their own file with zero merge conflicts.
+// 32-float `SculptedMaterial` record, guaranteed zero-`discard` settled Early-Z entry points
+// alongside separate `*_dither` cross-fade entry points, and the 6 subsystem hook modules so
+// Waves 1–3 each edit ONLY their own file with zero merge conflicts.
+// All fragment hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`).
 // Zero vehicle-specific constants or runtime interpolations live here.
 import { HUSK_SHADOW_WGSL, HUSK_WORLD_WGSL } from './husk-view.ts'
 import { LIT_INSTANCED_SHADER_WGSL } from './oracle-glb.ts'
@@ -80,8 +82,10 @@ struct SculptedMaterial {
 }
 `
 
+// Note: uses the exact same `sculptedPose` storage name as COLOR (and `HUSK_SHADOW_WGSL` already
+// declares `crashGrid` & `crashSampler`), so shared `vehicleDamageVertex` compiles in both passes.
 const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
-@group(1) @binding(4) var<storage, read> shadowSculptedCars: array<SculptedPose>;
+@group(1) @binding(4) var<storage, read> sculptedPose: array<SculptedPose>;
 
 @vertex fn vs_sculpted_shadow(
   @location(0) p: vec3f,
@@ -89,15 +93,15 @@ const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
   @builtin(instance_index) car: u32,
 ) -> @builtin(position) vec4f {
   let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
-  let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, shadowSculptedCars[car].tireDamage);
-  let point = shadowSculptedCars[car].bone[boneIdx] * vec4f(deform.pos, 1.0);
+  let bodyPose = sculptedPose[car].bone[0u];
+  let bonePose = sculptedPose[car].bone[boneIdx];
+  let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, bodyPose, bonePose, sculptedPose[car].tireDamage);
+  let point = bonePose * vec4f(deform.pos, 1.0);
   return huskShadowProject(point.xyz);
 }
 `
 
 const SCULPTED_COLOR_HEADER_WGSL = SCULPTED_MATERIAL_WGSL + /* wgsl */ `
-override LOD_DITHER: bool = false;
-
 struct SculptedModelParams {
   scale: vec4f,
   gearShift: vec4f,
@@ -128,6 +132,7 @@ struct SculptedV {
   @location(7) prev: vec4f,
   @location(8) rest: vec3f,
   @location(9) @interpolate(flat) car: u32,
+  @location(10) strain: f32,
 }
 
 struct SculptedSurface {
@@ -180,8 +185,9 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   @builtin(instance_index) car: u32,
 ) -> SculptedV {
   let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
+  let bodyPose = sculptedPose[car].bone[0u];
   let pose = sculptedPose[car].bone[boneIdx];
-  let deform = vehicleDamageVertex(p, n.xyz, ids, car, sculptedPose[car].tireDamage);
+  let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
   var point = deform.pos;
   let restN = deform.normal;
   var st = uv;
@@ -213,12 +219,13 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     prev,
     point * modelParams.scale.x,
     car,
+    deform.strain,
   );
 }
 
 // Complementary screen-door Interleaved Gradient Noise (IGN) with temporal frame offset.
 // Outgoing mesh (mode < 0) keeps mask < cut; incoming mesh (mode > 0) keeps mask >= cut.
-// Dead-code-eliminated when override LOD_DITHER == false so settled opaque draws keep Early-Z.
+// Used exclusively by the dedicated *_dither entry points so settled pipelines contain zero discard.
 fn sculptedLodDitherReject(pix: vec2f, lodDither: vec4f) -> bool {
   let mode = lodDither.y;
   var reject = false;
@@ -240,17 +247,16 @@ fn sculptedNormal(in: SculptedV, front: bool, m: SculptedMaterial, fw: f32) -> v
     n = normalize(n * raw.z + (t * raw.x + b * raw.y) * m.emission.w);
   }
   n *= select(-1.0, 1.0, front);
+  // Evaluate all normal-slope hooks unconditionally in uniform control flow (safe for fwidth/textureSample).
+  let motion = sculptedPose[in.car].surface;
+  let pose = sculptedPose[in.car].bone[in.ids.x];
+  let localN = normalize((vec4f(n, 0.0) * pose).xyz);
+  let panel = panelUV(in.rest, localN);
+  let paintSlope = vehiclePbrPaintNormalSlope(panel, fw, m, motion);
+  let weatherSlope = vehiclePbrWeatherNormalSlope(panel, fw, m, motion, dot(n, viewDir));
+  let crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
   if ((m.flags.x > 0.0 || m.optics.y > 0.0) && fw < 0.5 && m.flags.y < 0.5) {
-    let motion = sculptedPose[in.car].surface;
-    let pose = sculptedPose[in.car].bone[in.ids.x];
-    let localN = normalize((vec4f(n, 0.0) * pose).xyz);
-    let panel = panelUV(in.rest, localN);
-    var slope = vehiclePbrPaintNormalSlope(panel, fw, m, motion);
-    slope += vehiclePbrWeatherNormalSlope(panel, fw, m, motion, dot(n, viewDir));
-    if (m.optics.y > 0.0) {
-      let crack = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
-      slope += crack.normalSlope;
-    }
+    let slope = paintSlope + weatherSlope + select(vec2f(0.0), crackMod.normalSlope, m.optics.y > 0.0);
     n = panelTilt(n, localN, pose, slope);
   }
   return n;
@@ -261,6 +267,8 @@ fn sculptedBase(in: SculptedV, m: SculptedMaterial) -> vec4f {
 }
 
 // Single-exit PBR lighting composer for predictable Metal AGX compile times.
+// Every subsystem hook is invoked unconditionally in uniform control flow so Wave 1-3 authors
+// can freely call fwidth, dpdx/dpdy, and textureSample inside their own file.
 fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let m = sculptedFinish[in.ids.y];
   let base = sculptedBase(in, m);
@@ -301,7 +309,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     m.emission.rgb * led.rgb,
     1.0,
     0.0,
-    0.0,
+    in.strain,
     variance,
   );
 
@@ -315,16 +323,9 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let tireDamage = sculptedPose[in.car].tireDamage;
 
   let cabin = m.flags.y > 0.5;
-  if (m.flags.x > 0.0) {
-    surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
-  }
-  if (cabin) {
-    surf = vehiclePbrInteriorSurface(in, m, surf, fw);
-  }
-  let isWheelBone = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
-  if (isWheelBone) {
-    surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
-  }
+  surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
+  surf = vehiclePbrInteriorSurface(in, m, surf, fw);
+  surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
   if (!glass) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
   }
@@ -416,26 +417,19 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     let reflections = (skySpec * trans * trans + coatSpec) * reflGain;
     let tubes = evalTubeLights(in.p, n, -v, surf.base.rgb, surf.rough, surf.metal, 0.0, 0.0) * knobs.lighting0.w * 0.275;
     var lit = sunTerm * select(1.0, 0.22, cabin) + (indirect + sheen + reflections + tubes + local) * occlusion;
-    if (m.flags.x > 0.0) {
-      lit = vehiclePbrPaintRadiance(in, m, surf, litEnvState, lit, paintFinish);
-    }
+    lit = vehiclePbrPaintRadiance(in, m, surf, litEnvState, lit, paintFinish);
     outColor = vec4f(max(vec3f(0.0), (lit + em) * exposure), 1.0);
   }
   return outColor;
 }
 
-// Note: when override LOD_DITHER == false, Dawn/Metal dead-code-eliminates the discard branch,
-// preserving hardware Early-Z on all settled opaque cars. When LOD_DITHER == true, evaluating
-// discard AFTER sculptedLit keeps textureSampleBias and dpdx/dpdy in uniform control flow.
+// ── Settled Early-Z entry points (guaranteed zero discard statements) ────────
 @fragment fn fs_sculpted(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let color = sculptedLit(in, front, false);
-  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
-  return color;
+  return sculptedLit(in, front, false);
 }
 
 @fragment fn fs_sculpted_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
   let color = sculptedLit(in, front, false);
-  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
   var velocity = vec2f(0.0);
   if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) {
     velocity = (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5);
@@ -444,20 +438,49 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 }
 
 @fragment fn fs_sculpted_glass(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
-  let color = sculptedLit(in, front, true);
-  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
-  return color;
+  return sculptedLit(in, front, true);
 }
 
 @fragment fn fs_sculpted_glass_vel(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
-  let color = sculptedLit(in, front, true);
-  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
-  return LitVelOut(color, vec2f(0.0));
+  return LitVelOut(sculptedLit(in, front, true), vec2f(0.0));
 }
 
 @fragment fn fs_sculpted_aux(in: SculptedV) -> @location(0) vec4f {
+  return vec4f(clamp(sculptedBase(in, sculptedFinish[in.ids.y]).rgb, vec3f(0.25), vec3f(1.0)), 0.0);
+}
+
+// ── Active LOD cross-fade entry points (complementary IGN dither after uniform shading) ──
+@fragment fn fs_sculpted_dither(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, false);
+  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return color;
+}
+
+@fragment fn fs_sculpted_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
+  let color = sculptedLit(in, front, false);
+  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  var velocity = vec2f(0.0);
+  if (u.eye.w > 0.5 && min(in.prev.w, in.cur.w) > 0.0001) {
+    velocity = (in.prev.xy / in.prev.w - in.cur.xy / in.cur.w) * vec2f(0.5, -0.5);
+  }
+  return LitVelOut(color, velocity);
+}
+
+@fragment fn fs_sculpted_glass_dither(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, true);
+  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return color;
+}
+
+@fragment fn fs_sculpted_glass_vel_dither(in: SculptedV, @builtin(front_facing) front: bool) -> LitVelOut {
+  let color = sculptedLit(in, front, true);
+  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  return LitVelOut(color, vec2f(0.0));
+}
+
+@fragment fn fs_sculpted_aux_dither(in: SculptedV) -> @location(0) vec4f {
   let out = vec4f(clamp(sculptedBase(in, sculptedFinish[in.ids.y]).rgb, vec3f(0.25), vec3f(1.0)), 0.0);
-  if (LOD_DITHER && sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
+  if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
   return out;
 }
 `

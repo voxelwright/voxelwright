@@ -1,6 +1,7 @@
 // Vehicle-agnostic sculpted-car lighting, live displays & weather response WGSL hooks (#2163).
 // Wave 3.1 (layered headlamp/taillamp optics, live dash displays, animated signals, rain/wet response)
 // evolves ONLY this file without modifying `vehicle-pbr-compose.ts` or `sculpted-car-shader.ts`.
+// All hooks are called in uniform control flow so `fwidth`/`textureSample` stay valid before per-material branches.
 // Wave 0 baseline preserves W0.1a 7-segment display, lamp modulation, and raindrop beads identically.
 
 export const VEHICLE_PBR_LIGHTS_WGSL = /* wgsl */ `
@@ -39,6 +40,7 @@ fn sculptedSevenSeg(xy: vec2f, value: u32, centerY: f32, halfHeight: f32, footpr
 }
 
 // Weather micro-detail normal slope in panel space (raindrops & wet glass bead deflection).
+// Called in uniform control flow; gates output internally on paint/glass exterior flags.
 fn vehiclePbrWeatherNormalSlope(
   panel: vec2f,
   fw: f32,
@@ -47,7 +49,7 @@ fn vehiclePbrWeatherNormalSlope(
   nv: f32,
 ) -> vec2f {
   var slope = vec2f(0.0);
-  if (motion.w > 0.001) {
+  if ((m.flags.x > 0.0 || m.optics.y > 0.0) && fw < 0.5 && m.flags.y < 0.5 && motion.w > 0.001) {
     let drop = rainSlope(panel, fw, motion.y, motion.w);
     slope = select(drop, wetPaneSlope(drop, nv), m.optics.y > 0.0);
   }
@@ -55,6 +57,7 @@ fn vehiclePbrWeatherNormalSlope(
 }
 
 // Lamp, optical strip & manifest-driven digital dash display emissive evaluation.
+// Called in uniform control flow (safe for fwidth/textureSample).
 fn vehiclePbrLampEmissive(
   in: SculptedV,
   m: SculptedMaterial,
