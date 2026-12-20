@@ -49,7 +49,18 @@ import { sculptedCarsParam } from './sculpted-car-manifest.ts'
 import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
 
 type V3 = readonly [number, number, number]
-export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number; driver?: SculptedDriverTelemetry }
+export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & {
+  world: HuskWorld
+  wheels?: Wheels['state']
+  rain?: number
+  driver?: SculptedDriverTelemetry
+  /** Read-only opaque scene-color snapshot view (mirrors `world.sceneColorTex`, or 1×1 fallback when disabled, #2181). */
+  sceneColorTex?: GPUTextureView | null
+  /** Linear clamp-to-edge sampler for `sceneColorTex` (mirrors `world.sceneColorSampler`, #2181). */
+  sceneColorSampler?: GPUSampler | null
+  /** True when `sceneColorTex` holds this frame's opaque scene-color snapshot (tier >= `med`, #2181). */
+  sceneColorEnabled?: boolean
+}
 
 export interface HuskLoadResult {
   name: string
@@ -105,6 +116,8 @@ export interface HuskStreet extends HuskStreetPass {
   setCarPaint(key: number, paint: HuskPaintOverride | null): void
   /** True when at least one ready mesh car is visible in the frustum this frame (zero-allocation check for envProbe gating). */
   readonly hasVisible: boolean
+  /** True when the prepared frame has at least one transparent vehicle glass draw (gates scene-color refraction copy, #2181). */
+  readonly hasGlass?: boolean
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
   /** Shows the voxel looks again and lets go of every model's GPU resources. */
@@ -367,7 +380,7 @@ export function createHuskStreet(
     return FACTORY_BASE_PAINT[id] ?? DEFAULT_REFL_PAINT
   }
   const rangeScratch: { firstIndex: number; indexCount: number }[] = []
-  let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
+  let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0, hasGlassNow = false
   let frameNo = 0
   let lastLampMs = 0
   let lampClockSec = 0
@@ -404,6 +417,16 @@ export function createHuskStreet(
     world: GPUBindGroup
   } | null = null
   let drawInput: HuskStreetInput | null = null
+  const resolvedWorldScratch: HuskWorld = {
+    globals: null as unknown as GPUBuffer,
+    sunMap: null as unknown as GPUTextureView,
+    localLights: null as unknown as GPUBuffer,
+    envProbe: null,
+    skySh: null,
+    sceneColorTex: null,
+    sceneColorSampler: null,
+    sceneColorEnabled: false,
+  }
 
   let megaSlabs = createHuskMegaSlabs(device)
   const culler = createHuskIndirectCuller(device, gpuIndirectEnabled)
@@ -1202,6 +1225,7 @@ export function createHuskStreet(
 
   function prepare(input: HuskStreetInput): boolean {
     active = null
+    hasGlassNow = false
     indirectDispatched = false
     indirectDrawsNow = 0
     directDrawsNow = 0
@@ -1437,6 +1461,9 @@ export function createHuskStreet(
           m.drawsNow += L.draws.length
           m.solidDrawsNow += L.draws.length
           m.trianglesNow += L.triangles * n
+          if (!hasGlassNow) {
+            for (let di = 0; di < L.draws.length; di++) if (L.draws[di].glass) { hasGlassNow = true; break }
+          }
         }
       }
       for (let si = 0; si < m.solidRangeDraws.length; si++) {
@@ -1447,6 +1474,9 @@ export function createHuskStreet(
         m.drawsNow += L.draws.length + extra
         m.solidDrawsNow += L.draws.length + extra
         m.trianglesNow += L.triangles
+        if (!hasGlassNow) {
+          for (let di = 0; di < L.draws.length; di++) if (L.draws[di].glass) { hasGlassNow = true; break }
+        }
       }
       for (let ci = 0; ci < m.carvedDrawsList.length; ci++) {
         const item = m.carvedDrawsList[ci]
@@ -1456,6 +1486,9 @@ export function createHuskStreet(
         m.drawsNow += L.draws.length + extra
         m.carvedDrawsNow += L.draws.length + extra
         m.trianglesNow += L.triangles
+        if (!hasGlassNow) {
+          for (let di = 0; di < L.draws.length; di++) if (L.draws[di].glass) { hasGlassNow = true; break }
+        }
       }
       drawsNow += m.drawsNow
       solidDrawsNow += m.solidDrawsNow
@@ -1470,6 +1503,23 @@ export function createHuskStreet(
     words[88] = 1; words[89] = 1
     device.queue.writeBuffer(uniform, 0, words)
     velocity = input.writeVelocity
+    const worldIn = input.world
+    let worldBound = worldIn
+    if (
+      (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
+      || (worldIn.sceneColorSampler === undefined && input.sceneColorSampler !== undefined)
+      || (worldIn.sceneColorEnabled === undefined && input.sceneColorEnabled !== undefined)
+    ) {
+      resolvedWorldScratch.globals = worldIn.globals
+      resolvedWorldScratch.sunMap = worldIn.sunMap
+      resolvedWorldScratch.localLights = worldIn.localLights
+      resolvedWorldScratch.envProbe = worldIn.envProbe
+      resolvedWorldScratch.skySh = worldIn.skySh
+      resolvedWorldScratch.sceneColorTex = worldIn.sceneColorTex ?? input.sceneColorTex ?? null
+      resolvedWorldScratch.sceneColorSampler = worldIn.sceneColorSampler ?? input.sceneColorSampler ?? null
+      resolvedWorldScratch.sceneColorEnabled = worldIn.sceneColorEnabled ?? input.sceneColorEnabled ?? false
+      worldBound = resolvedWorldScratch
+    }
     active = {
       litSolid: gpu.pipelineFor('lit-solid', input.format, input.writeVelocity),
       litSolidIndirect: gpuIndirectEnabled ? gpu.pipelineFor('lit-solid', input.format, input.writeVelocity, false, true) : null,
@@ -1477,7 +1527,7 @@ export function createHuskStreet(
       glassSolid: gpu.pipelineFor('glass-solid', input.format, input.writeVelocity),
       glassSolidIndirect: gpuIndirectEnabled ? gpu.pipelineFor('glass-solid', input.format, input.writeVelocity, false, true) : null,
       glassCarved: gpu.pipelineFor('glass', input.format, input.writeVelocity),
-      world: gpu.worldGroup(input.world),
+      world: gpu.worldGroup(worldBound),
     }
     if (sculpted) {
       sculpted.beginPrepare(input, active.world)
@@ -1492,6 +1542,7 @@ export function createHuskStreet(
         solidDrawsNow += st.solid
         directDrawsNow += st.draws
         trianglesNow += st.triangles
+        if (st.draws > st.solid) hasGlassNow = true
       }
     }
     drawInput = input
@@ -2097,6 +2148,7 @@ export function createHuskStreet(
     uniform.destroy()
     queueBytes = 0
     totalVisible = 0
+    hasGlassNow = false
     paintOverrides.clear()
   }
 
@@ -2137,6 +2189,7 @@ export function createHuskStreet(
     },
     demoteToLod2,
     get hasVisible() { return totalVisible > 0 },
+    get hasGlass() { return hasGlassNow },
     ownsPiece(piece) { return hidden.has(piece) },
     clear() {
       sculpted?.resetFrame()

@@ -213,5 +213,38 @@ console.log('zero-copy car glass (#1155)')
     && /heroGlassSkinsScratch\.push/.test(src) && /heroEntriesScratch\.sort\(compareDepthDesc\)/.test(src), 'car by car from the farthest, each car\'s far panes then its near ones')
 }
 
+console.log('vehicle glass refraction copy split (#2181)')
+{
+  const op = createOverlayPass(), enc = standIn()
+  const p = op.begin(enc, 'colour', 'velocity', 'depth', true, [1280, 720])
+  p.draw('husk-opaque')
+  const g = op.glass(enc, p, [1280, 720], () => { enc.order.push('copy scene-color') })
+  g.draw('husk-glass')
+  g.end()
+  const [, glassPass] = enc.passes
+  check(
+    enc.order.join(' > ') === 'begin overlay-tbdr > end overlay-tbdr > copy scene-color > begin overlay-tbdr-glass > end overlay-tbdr-glass',
+    `overlayPass.glass ends opaque pass, runs copy callback outside render pass, and opens overlay-tbdr-glass (${enc.order.join(' > ')})`,
+  )
+  check(
+    glassPass && JSON.stringify(glassPass.colors.map((c) => c.view)) === JSON.stringify(['colour', 'velocity'])
+    && glassPass.colors.every((c) => c.loadOp === 'load') && glassPass.depth.loadOp === 'load' && glassPass.depth.view === 'depth'
+    && JSON.stringify(glassPass.viewport) === '[0,0,1280,720,0,1]' && JSON.stringify(glassPass.scissor) === '[0,0,1280,720]',
+    'overlay-tbdr-glass loads colour, velocity, and depth with the active viewport/scissor',
+  )
+  const opaqueAt = src.indexOf('if (drawHusk && husk) husk.record(pass)')
+  const copySplitAt = src.indexOf('overlayPass.glass(encoder, tail, to.size')
+  const glassAt = src.indexOf('if (drawHusk && husk) husk.recordGlass(tail)')
+  check(opaqueAt > 0 && copySplitAt > opaqueAt && glassAt > copySplitAt, 'frame-overlays.ts schedules opaque -> overlayPass.glass copy -> husk.recordGlass in order')
+  check(
+    /isVehicleGlassRefractionEnabled\(qualityTier, off\)/.test(src)
+    && /huskWorldScratch\.sceneColorTex = sceneColorSnap\.view/.test(src)
+    && /huskWorldScratch\.sceneColorSampler = sceneColorSnap\.sampler/.test(src)
+    && /huskWorldScratch\.sceneColorEnabled = sceneColorSnap\.enabled/.test(src)
+    && /sceneColorCopy\.destroy\(\)/.test(src),
+    'frame-overlays.ts tier-gates sceneColorCopy, exposes HuskWorld bindings, and destroys on teardown',
+  )
+}
+
 if (failures.length) { console.log(`\noverlay-pass: ${failures.length} failed`); process.exit(1) }
 console.log('\noverlay-pass: ok')
