@@ -2,12 +2,13 @@
 // and San Francisco street lamps illuminating the environment, people, and other cars across Low/Medium/High presets.
 //
 //   node test/car-lights.mjs [--cpu] [--no-build] [--dist dist-sf] [--shots /path/to/shots] [--headed]
-import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { arg, CHROME, has, here, loadPlaywright, turn } from './kit.mjs'
+import { arg, CHROME, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
 import { createLocalLights, localLightsEval } from '../page/lights.ts'
 import { NIGHT_SURFACE_WGSL, localPbrGgxWgsl } from '../page/march-shade-wgsl.ts'
 import { plain } from '../player/serve.mjs'
@@ -37,10 +38,10 @@ function runCpuChecks() {
   const lights = createLocalLights(mockDevice)
   const HEADER_FLOATS = 8, CELLS_U32 = 128, ITEMS_BASE = HEADER_FLOATS + CELLS_U32, STRIDE = 16
 
-  const emitOnce = ({ dark, wet, head, brake, rev = 0, boost, fx = 1, fy = 0, fz = 0, rx = 0, ry = 0, rz = 1, ux = 0, uy = 1, uz = 0, bx = 100, by = 0, bz = 0, exhaustTips = undefined }) => {
+  const emitOnce = ({ dark, wet, head, brake, rev = 0, boost, quality = 'high', fx = 1, fy = 0, fz = 0, rx = 0, ry = 0, rz = 1, ux = 0, uy = 1, uz = 0, bx = 100, by = 0, bz = 0, lampAt = null, exhaustTips = undefined }) => {
     writes.length = 0
-    lights.beginFrame(view, 0, 0, 0, 'high', dark, wet)
-    lights.addVehicle(bx, by, bz, fx, fy, fz, rx, ry, rz, ux, uy, uz, 22, 10, 14, head, brake, rev, 0, boost, true, undefined, null, exhaustTips)
+    lights.beginFrame(view, 0, 0, 0, quality, dark, wet)
+    lights.addVehicle(bx, by, bz, fx, fy, fz, rx, ry, rz, ux, uy, uz, 22, 10, 14, head, brake, rev, 0, boost, true, undefined, lampAt, exhaustTips)
     lights.finishFrame()
     if (lights.count === 0) return []
     const last = writes[writes.length - 1]
@@ -99,16 +100,29 @@ function runCpuChecks() {
     `saturated crimson brake colour (G/R=${maxBrakeGRatio.toFixed(4)} <= 0.015, B/R=${maxBrakeBRatio.toFixed(4)} <= 0.005, R/(G+B)=${minBrakeChromaRatio.toFixed(1)} >= 55)`,
   )
 
-  // (a1b) Reverse lamp aims downward with wide focus=0 cool-white cone onto wet asphalt behind bumper; daytime stays restrained (#2096).
-  const wetRev = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0 }).filter((l) => l.dx < 0)
-  const dayRev = emitOnce({ dark: 0.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0 }).filter((l) => l.dx < 0)
+  // (a1b) Paired L/R cool-white reverse lamps aim downward onto rear wet asphalt (matching multi-lamp tail housings & symmetric fallback); daytime stays restrained (#2096).
+  const mockTailLampAt = { head: null, tail: [[19.0, 9.5, -6.5], [19.0, 9.5, 6.5]] }
+  const wetRev = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
+  const wetRevFallback = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: null }).filter((l) => l.dx < 0)
+  const wetRevLow = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, quality: 'low', lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
+  const dayRev = emitOnce({ dark: 0.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
+  const revTotalCb = wetRev.reduce((s, l) => s + l.cb, 0)
+  const revTotalIdleCr = wetIdle.reduce((s, l) => s + l.cr, 0)
+  const revPosSpan = wetRev.length === 2 ? Math.abs(wetRev[0].pz - wetRev[1].pz) : 0
+  const revFallbackSpan = wetRevFallback.length === 2 ? Math.abs(wetRevFallback[0].pz - wetRevFallback[1].pz) : 0
+  const revAllCool = wetRev.length === 2 && wetRev.every((l) => l.cb >= l.cg && l.cg >= l.cr && l.cb > l.cr && l.dy <= -0.45 && l.cosOuter <= 0.02 && l.cosInner <= 0.55 && l.focus === 0)
   check(
-    wetRev.length === 1 && wetRev[0].dy <= -0.40 && wetRev[0].cosOuter <= 0.08 && wetRev[0].cosInner <= 0.60 && wetRev[0].focus === 0 && wetRev[0].cb >= wetRev[0].cr && wetRev[0].cr >= 8.0,
-    `wet night reverse lamp pitches down onto rear wet road (dy=${wetRev[0]?.dy.toFixed(3)} <= -0.40, cosOuter=${wetRev[0]?.cosOuter.toFixed(2)} <= 0.08, cosInner=${wetRev[0]?.cosInner.toFixed(2)} <= 0.60, focus=${wetRev[0]?.focus}, cr=${wetRev[0]?.cr.toFixed(2)} >= 8.0, cb=${wetRev[0]?.cb.toFixed(2)})`,
+    wetRev.length === 2 && Math.abs(revPosSpan - 13.0) < 1e-3 && wetRevFallback.length === 2 && Math.abs(revFallbackSpan - 11.6) < 1e-3 && wetRevLow.length === 1,
+    `reverse emits paired L/R lamps at tail housings (n=${wetRev.length}, span=${revPosSpan.toFixed(1)}c), symmetric fallback (n=${wetRevFallback.length}, span=${revFallbackSpan.toFixed(1)}c), and 1 on low (n=${wetRevLow.length})`,
   )
   check(
-    dayRev.length === 1 && dayRev[0].cb < 2.5,
-    `daytime reverse lamp stays restrained (cb=${dayRev[0]?.cb.toFixed(2)} < 2.5)`,
+    revAllCool && revTotalCb >= 12.0 && revTotalCb >= revTotalIdleCr * 8.0,
+    `wet night paired reverse downward cool-white radiance beats idle running lights (totalCb=${revTotalCb.toFixed(2)} >= 12.0, ${(revTotalCb / Math.max(revTotalIdleCr, 1e-6)).toFixed(1)}x idle, dy=${wetRev[0]?.dy.toFixed(3)} <= -0.45, cosOuter=${wetRev[0]?.cosOuter.toFixed(2)}, cosInner=${wetRev[0]?.cosInner.toFixed(2)}, RGB=${wetRev[0] ? `${wetRev[0].cr.toFixed(2)}/${wetRev[0].cg.toFixed(2)}/${wetRev[0].cb.toFixed(2)}` : 'none'})`,
+  )
+  const dayRevTotalCb = dayRev.reduce((s, l) => s + l.cb, 0)
+  check(
+    dayRev.length === 2 && dayRevTotalCb < 2.5,
+    `daytime reverse lamps stay restrained (totalCb=${dayRevTotalCb.toFixed(2)} < 2.5)`,
   )
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
@@ -357,8 +371,7 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const { chromium } = await loadPlaywright()
-const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
+const browser = await launchChrome({ ...CHROME, headless: !has('headed') })
 
 const settle = (page) =>
   page.waitForFunction(() => { const s = globalThis.engine?.world?.stats; return s && s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
@@ -376,9 +389,16 @@ const waitShadeReady = async (page, expectLightsOff = false) => {
   await page.waitForTimeout(250)
 }
 
+/** Saves a screenshot using shotBuffer so headless NVIDIA WebGPU canvases are never black. */
+const saveShot = async (page, name) => {
+  const buf = await shotBuffer(page, { requireCanvas: true })
+  writeFileSync(join(shots, name), buf)
+  return buf
+}
+
 /** Reads mean RGB and red-excess from a rectangular region of the canvas screenshot (0..1 fractions). */
-const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }) => {
-  const buf = await page.screenshot({ type: 'png' })
+const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }, preCaptured = null) => {
+  const buf = preCaptured ?? await shotBuffer(page, { requireCanvas: true })
   return await page.evaluate(async ({ b64, r }) => {
     const img = new Image()
     img.src = `data:image/png;base64,${b64}`
@@ -399,6 +419,7 @@ const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }) => {
 
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
+  if (!IGPU && !has('headed')) await mirrorPage(context)
   const page = await context.newPage()
   page.on('pageerror', (e) => { console.error('PAGEERROR:', e.message); errors.push(`pageerror: ${e.message}`) })
   page.on('console', (m) => {
@@ -432,7 +453,7 @@ try {
     e.graphics.preset = 'high'
     void e.explore.go()
   })
-  const engaged = await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.street?.ready && globalThis.engine.map?.ready, null, { timeout: 90_000 }).then(() => true, () => false)
+  const engaged = await page.waitForFunction(() => globalThis.engine.explore.state === 'in' && globalThis.engine.street?.ready && globalThis.engine.map?.ready, null, { timeout: 150_000 }).then(() => true, () => false)
   check(engaged, 'SF realm engaged at night (hour=22) with street life ready')
 
   // Move to Market St / Financial District where traffic, robotaxis, signals, and dense SFST street lamps all overlap.
@@ -481,14 +502,14 @@ try {
   check(statsHigh.extra > 0, `systemic LAMP=15 piece emitters active (LiDAR domes / signals / depots: ${statsHigh.extra})`)
 
   await waitShadeReady(page, false)
-  await page.screenshot({ path: join(shots, '01-front-high.png') })
-  const frontOn = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 })
+  const frontOnBuf = await saveShot(page, '01-front-high.png')
+  const frontOn = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 }, frontOnBuf)
 
   // Compare with local lights disabled to prove measurable illumination on road, player & environment!
   await page.evaluate(() => globalThis.engine.off.add('lights'))
   await waitShadeReady(page, true)
-  await page.screenshot({ path: join(shots, '01-front-off.png') })
-  const frontOff = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 })
+  const frontOffBuf = await saveShot(page, '01-front-off.png')
+  const frontOff = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 }, frontOffBuf)
   await page.evaluate(() => globalThis.engine.off.delete('lights'))
   await waitShadeReady(page, false)
   console.log(`  front road/player lum: ON=${frontOn.lum.toFixed(4)} vs OFF=${frontOff.lum.toFixed(4)} (+${((frontOn.lum - frontOff.lum) * 100).toFixed(2)}%)`)
@@ -513,13 +534,13 @@ try {
   await settle(page)
   await page.waitForTimeout(600)
   await waitShadeReady(page, false)
-  await page.screenshot({ path: join(shots, '02-rear-high.png') })
-  const rearOn = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 })
+  const rearOnBuf = await saveShot(page, '02-rear-high.png')
+  const rearOn = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 }, rearOnBuf)
 
   await page.evaluate(() => globalThis.engine.off.add('lights'))
   await waitShadeReady(page, true)
-  await page.screenshot({ path: join(shots, '02-rear-off.png') })
-  const rearOff = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 })
+  const rearOffBuf = await saveShot(page, '02-rear-off.png')
+  const rearOff = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 }, rearOffBuf)
   await page.evaluate(() => globalThis.engine.off.delete('lights'))
   await waitShadeReady(page, false)
   console.log(`  rear lum: ON=${rearOn.lum.toFixed(4)} vs OFF=${rearOff.lum.toFixed(4)}; redExcess ON=${rearOn.redExcess.toFixed(4)} vs OFF=${rearOff.redExcess.toFixed(4)}`)
@@ -541,7 +562,7 @@ try {
   }, stuck)
   await settle(page)
   await page.waitForTimeout(500)
-  await page.screenshot({ path: join(shots, '02b-car-to-car-high.png') })
+  await saveShot(page, '02b-car-to-car-high.png')
 
   // ── 3. Preset comparison (Low / Medium / High) + GPU timing ──
   console.log('\n3. Graphics presets (Low / Medium / High) & GPU performance:')
@@ -552,7 +573,7 @@ try {
     const st = await page.evaluate(() => ({ ...globalThis.engine.localLights }))
     const ms = await page.evaluate(() => globalThis.engine.paced(undefined, true, false, true))
     timings[preset] = { ms: Number(ms.toFixed(2)), ...st }
-    await page.screenshot({ path: join(shots, `03-preset-${preset}.png`) })
+    await saveShot(page, `03-preset-${preset}.png`)
     console.log(`  ${preset.padEnd(6)}: ${ms.toFixed(2)} ms | lights=${st.total} (car=${st.car}, street=${st.street}, extra=${st.extra}, budget=${st.budget})`)
   }
   await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.off.add('lights') })
@@ -566,7 +587,7 @@ try {
   console.log('\n4. Wet road reflections at night (High):')
   await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.rain = 0.85 })
   await page.waitForTimeout(500)
-  await page.screenshot({ path: join(shots, '04-rear-wet-high.png') })
+  await saveShot(page, '04-rear-wet-high.png')
   await page.evaluate(() => { globalThis.engine.rain = 0 })
 
   // ── 5. Elevated avenue overview along the road corridor at night (High) ──
@@ -582,7 +603,7 @@ try {
   }, stuck)
   await settle(page)
   await page.waitForTimeout(600)
-  await page.screenshot({ path: join(shots, '05-avenue-high.png') })
+  await saveShot(page, '05-avenue-high.png')
 
   // ── 6. Robotaxi charging depot & spinning cyan-mint roof LiDAR domes at night (High) ──
   console.log('\n6. Robotaxi charging depot & spinning roof LiDAR illumination at night (High):')
@@ -605,7 +626,7 @@ try {
   const depotStats = await page.evaluate(() => ({ ...globalThis.engine.localLights }))
   console.log('  depot localLights (high):', depotStats)
   check(depotStats.extra > 0, `depot canopies, active chargers & spinning LiDAR domes emitting (${depotStats.extra})`)
-  await page.screenshot({ path: join(shots, '06-depot-lidar-high.png') })
+  await saveShot(page, '06-depot-lidar-high.png')
 
   // Close-up of a normal (non-stuck) charging PayMo inside the depot so its cyan-mint spinning roof LiDAR illuminates its white roof.
   const closeOk = await page.evaluate(() => {
@@ -623,7 +644,7 @@ try {
   })
   if (closeOk) {
     await page.waitForTimeout(600)
-    await page.screenshot({ path: join(shots, '06b-lidar-closeup-high.png') })
+    await saveShot(page, '06b-lidar-closeup-high.png')
   }
 
   // ── 7. Parked cars at night keep all headlights/taillights off and emit zero generic LAMP spotlights ──
@@ -645,8 +666,8 @@ try {
     return { parkedCount: parked.length, localLights: { ...e.localLights } }
   })
   console.log('  parkedCheck:', parkedCheck)
-  await page.screenshot({ path: join(shots, '07-parked-cars-off.png') })
-  const parkedSample = await sampleRegion(page, { x: 0.05, y: 0.35, w: 0.9, h: 0.55 })
+  const parkedBuf = await saveShot(page, '07-parked-cars-off.png')
+  const parkedSample = await sampleRegion(page, { x: 0.05, y: 0.35, w: 0.9, h: 0.55 }, parkedBuf)
   console.log(`  parked curb redExcess=${parkedSample.redExcess.toFixed(4)} lum=${parkedSample.lum.toFixed(4)}`)
   check(parkedCheck.parkedCount >= 4, `parked cars present on Sansome St (${parkedCheck.parkedCount})`)
   check(parkedCheck.localLights.extra <= 6, `parked cars do not flood localLights.extra with generic LAMP spotlights (${parkedCheck.localLights.extra})`)

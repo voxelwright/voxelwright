@@ -1066,23 +1066,51 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         }
       }
 
-      // 3. Reverse lights (crisp cool white behind rear bumper).
+      // 3. Reverse lights (paired crisp cool white at rear tail/reverse lamp housings, #2096).
       const revUniform = inUniform && (player || dist < 550)
       const revCluster = inCluster && (player || dist < 1200)
-      if (rev > 0.05 && (revUniform || revCluster)) {
-        const backOff = halfLen + 1.4
-        const d0x = -fx - ux * 0.48, d0y = -fy - uy * 0.48, d0z = -fz - uz * 0.48
+      if (rev > 0.05 && tailMask > 0.02 && (revUniform || revCluster)) {
+        const tails = lampAt?.tail
+        const left = tails?.[0] ?? null, right = tails?.[1] ?? null
+        const d0x = -fx - ux * 0.58, d0y = -fy - uy * 0.58, d0z = -fz - uz * 0.58
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-        const wetRevBoost = 1 + frameWet * 0.65 * nightFade
-        const power = rev * 7.2 * lampDayScale * wetRevBoost
-        const spec = 1.55 * (1 + frameWet * 0.50 * nightFade)
-        pushEmit(
-          revUniform, revCluster,
-          bx - fx * backOff + ux * (tailY - 0.8), by - fy * backOff + uy * (tailY - 0.8), bz - fz * backOff + uz * (tailY - 0.8),
-          d0x * inv0, d0y * inv0, d0z * inv0,
-          0.94 * power, 0.97 * power, 1.0 * power,
-          175, 52, 0.05, 0.58, 0.0, 0.0, spec, baseScore * 1.0, LIGHT_CAR, ROLE_REVERSE, true,
-        )
+        const wetRevBoost = 1 + frameWet * 0.90 * nightFade
+        const full = rev * 8.4 * lampDayScale * wetRevBoost
+        const spec = 1.65 * (1 + frameWet * 0.55 * nightFade)
+        const revLat = Math.max(3.2, halfWide * 0.58)
+        if (twin) {
+          for (let side = -1; side <= 1; side += 2) {
+            const corner = side === -1 ? rl : rr
+            if (corner <= 0.02) continue
+            const own = side === -1 ? left : right
+            const other = side === -1 ? right : left
+            const ref = own ?? other
+            const back = ref ? ref[0] + TAIL_STAND_OFF : halfLen + 1.2
+            const up = ref ? ref[1] : tailY
+            const lat = own ? own[2] : revLat * side
+            const power = full * 0.5 * corner
+            pushEmit(
+              revUniform, revCluster,
+              bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
+              d0x * inv0, d0y * inv0, d0z * inv0,
+              0.85 * power, 0.94 * power, 1.0 * power,
+              165, 48, 0.0, 0.52, 0.0, 0.0, spec, baseScore * 1.05, LIGHT_CAR, ROLE_REVERSE | sideBit(side), true,
+            )
+          }
+        } else {
+          const a = left ?? right, b = right ?? left
+          const back = a && b ? (a[0] + b[0]) * 0.5 + TAIL_PAIR_STAND_OFF : halfLen + 1.2
+          const up = a && b ? (a[1] + b[1]) * 0.5 : tailY
+          const lat = left && right ? 0 : a ? a[2] : 0
+          const power = full * tailMask
+          pushEmit(
+            revUniform, revCluster,
+            bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
+            d0x * inv0, d0y * inv0, d0z * inv0,
+            0.85 * power, 0.94 * power, 1.0 * power,
+            165, 48, 0.0, 0.52, 0.0, 0.0, spec, baseScore * 1.05, LIGHT_CAR, ROLE_REVERSE, true,
+          )
+        }
       }
 
       // 4. 4-way amber hazard blinkers (complements stuck robotaxi's amber roof LiDAR dome).
