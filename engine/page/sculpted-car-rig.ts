@@ -23,6 +23,23 @@ import {
   type SculptedTierKind,
 } from './sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from './sculpted-car-manifest.ts'
+import { SCULPTED_PANEL_INDEX, SCULPTED_PANELS } from './vehicle-damage-map.ts'
+import {
+  composePivotTransformMatrix,
+  computeLampDamageInto,
+  createPanelArticulationScratch,
+  evaluateVehiclePanelsInto,
+  hasActivePanelDamage,
+  PANEL_ARTICULATION_BOUNDS,
+  resetPanelSpringState,
+  writeDetachedPanelMatrix,
+  type DeformDamageLike,
+  type DetachedPanelBinding,
+  type DetachedPanelLookup,
+  type PanelHealth6,
+  type PanelSpringState,
+  type VehiclePanelKinematics,
+} from './vehicle-damage-panels.ts'
 
 export { SCULPTED_BONE, SCULPTED_BONE_COUNT }
 
@@ -57,10 +74,28 @@ export const SCULPTED_MODEL_PARAMS_WORDS = 28
 export interface SculptedDamageScalars {
   /** Per-zone glass crack severity `[front, rear, left, right]` in `[0, 1]`. */
   readonly glassCrack?: readonly [number, number, number, number]
-  /** Per-lamp damage/shatter `[headL, headR, tailL, tailR]` in `[0, 1]`. */
+  /** Explicit per-lamp damage/shatter override `[headL, headR, tailL, tailR]` in `[0, 1]`. When omitted, derived asymmetrically from `deform`, `panelHealth`, and `simTimeSec`. */
   readonly lampDamage?: readonly [number, number, number, number]
   /** Per-corner tire deflation/damage `[FL, FR, RL, RR]` in `[0, 1]`. */
   readonly tireDamage?: readonly [number, number, number, number]
+  /** Authoritative 6-panel health `[frontBumper, rearBumper, hood, tailgate, doorL, doorR]` from `vehicle.rs`. */
+  readonly panelHealth?: PanelHealth6 | ArrayLike<number> | null
+  /** Authoritative 6-bit `vehicle.rs` detached panel bitmask (`bit p = 1` when panel `p` detached). */
+  readonly detachedPanels?: number
+  /** True when vehicle is wrecked (extinguishes all 4 lamps cleanly). */
+  readonly wrecked?: boolean
+  /** Optional explicit `DeformState` override (otherwise read from `car.hide[].deform`). */
+  readonly deform?: Partial<DeformDamageLike> | null
+  /** Vehicle kinematics & simulation clock for hinge spring bounce, airflow hood lift, and deterministic lamp flicker. */
+  readonly kinematics?: VehiclePanelKinematics | null
+  /** Optional monotonic simulation clock in seconds (shorthand when `kinematics` is omitted; omit to let shader `g.time` drive lamp flicker). */
+  readonly simTimeSec?: number
+  /** Optional monotonic integer frame counter (shorthand when `kinematics.frameNo` is omitted) guarding spring steps to once per frame. */
+  readonly frameNo?: number
+  /** Optional per-car spring oscillator state for frame-rate-independent hinge bounce & rattle. */
+  readonly springState?: PanelSpringState | null
+  /** Optional active detached-panel body lookup retargeting detached panel bones onto live physical bodies. */
+  readonly detachedBindings?: DetachedPanelLookup | null
 }
 
 export interface SculptedVisibleSpan {
@@ -293,48 +328,98 @@ export function sculptedVisiblePartRanges(
 }
 
 const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+const cornerDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
 const lampDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
+const deformListScratch: Partial<DeformDamageLike>[] = []
+const panelArtScratch = createPanelArticulationScratch()
+const panelKinScratch: {
+  speedCellsPerSec?: number
+  speedKmh?: number
+  linearAccel?: Vec3
+  angularAccel?: Vec3
+  roadPulse?: number
+  dtSec?: number
+  simTimeSec?: number
+  frameNo?: number
+} = {}
+const evaluatePanelsParamsScratch: {
+  panelHealth?: ArrayLike<number> | null
+  detachedPanels?: number
+  cornerDamage?: ArrayLike<number> | null
+  kinematics?: VehiclePanelKinematics | null
+  rig?: readonly SculptedRigBone[] | null
+  manifest?: SculptedCarManifest
+  carSize?: Vec3 | null
+  carKey?: number
+  springState?: PanelSpringState | null
+  fallbackSpeedKmh?: number
+} = {}
+const lampInputScratch: {
+  cornerDamage?: ArrayLike<number> | null
+  deforms?: readonly Partial<DeformDamageLike>[] | null
+  panelHealth?: ArrayLike<number> | null
+  detachedPanels?: number
+  manifest?: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'lamps'> | null
+  simTimeSec?: number
+  carSeed?: number
+  wrecked?: boolean
+} = {}
 const damageScalarsScratch: {
   glassCrack?: readonly [number, number, number, number]
   lampDamage?: readonly [number, number, number, number]
   tireDamage?: readonly [number, number, number, number]
 } = {}
 
-/** Populates `glassCrackScratch` / `lampDamageScratch` in place (zero per-car allocations); returns bit 0 = anyGlass, bit 1 = anyLamp. */
-function fillDeformScratchFromCar(car: HuskCarPose): number {
+function mergeOneDeformIntoScratch(
+  deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined,
+  mask: number,
+): number {
+  if (!deform) return mask
+  deformListScratch.push(deform)
+  const gc = deform.glassCrack
+  if (gc) {
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(gc[z] ?? 0)
+      if (v > glassCrackScratch[z]) {
+        glassCrackScratch[z] = v
+        mask |= 1
+      }
+    }
+  }
+  const cd = deform.cornerDamage
+  if (cd) {
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(cd[z] ?? 0)
+      if (v > cornerDamageScratch[z]) {
+        cornerDamageScratch[z] = v
+        mask |= 2
+      }
+    }
+  }
+  if ((deform.impactCount ?? 0) > 0) {
+    mask |= 4
+  }
+  return mask
+}
+
+/** Populates `glassCrackScratch`, `cornerDamageScratch`, and `deformListScratch` in place (zero per-car allocations). */
+function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<DeformDamageLike> | null): number {
   let mask = 0
   glassCrackScratch[0] = 0
   glassCrackScratch[1] = 0
   glassCrackScratch[2] = 0
   glassCrackScratch[3] = 0
-  lampDamageScratch[0] = 0
-  lampDamageScratch[1] = 0
-  lampDamageScratch[2] = 0
-  lampDamageScratch[3] = 0
+  cornerDamageScratch[0] = 0
+  cornerDamageScratch[1] = 0
+  cornerDamageScratch[2] = 0
+  cornerDamageScratch[3] = 0
+  deformListScratch.length = 0
+
+  if (explicitDeform) mask = mergeOneDeformIntoScratch(explicitDeform, mask)
   const hide = car.hide
   for (let i = 0; i < hide.length; i++) {
     const deform = hide[i]?.deform
-    if (!deform) continue
-    const gc = deform.glassCrack
-    if (gc) {
-      for (let z = 0; z < 4; z++) {
-        const v = clamp01(gc[z] ?? 0)
-        if (v > glassCrackScratch[z]) {
-          glassCrackScratch[z] = v
-          mask |= 1
-        }
-      }
-    }
-    const cd = deform.cornerDamage
-    if (cd) {
-      for (let z = 0; z < 4; z++) {
-        const v = clamp01(cd[z] ?? 0)
-        if (v > lampDamageScratch[z]) {
-          lampDamageScratch[z] = v
-          mask |= 2
-        }
-      }
-    }
+    if (deform && deform !== explicitDeform) mask = mergeOneDeformIntoScratch(deform, mask)
   }
   return mask
 }
@@ -371,18 +456,151 @@ export function fillSculptedRig(
   for (let i = 0; i < 12; i++) rootScratch[i] *= fineCellsPerMeter
   out.set(rootScratch, offset)
 
-  const fl = doorOverrides?.left ?? car.doorFL ?? 0
-  const fr = doorOverrides?.right ?? car.doorFR ?? 0
-  // Gate door articulation on bone presence (never force doors shut on coarse tiers that keep door bones).
-  if (rig[B.DOOR_FL]?.present) {
-    pivotBoneMatrix(out, offset + 16 * B.DOOR_FL, rootScratch, rig[B.DOOR_FL].pivot, UP, -fl)
+  const speedKmh = Math.abs(driver?.kmh ?? st?.surface.speedKmh ?? 0)
+  const panelHealth = damage?.panelHealth ?? null
+  const detachedPanels = (damage?.detachedPanels ?? 0) & 0x3f
+  const panelsActive = hasActivePanelDamage(panelHealth, detachedPanels)
+  const needDeform = !damage?.glassCrack || !damage?.lampDamage || panelsActive
+  const deformBits = needDeform ? fillDeformScratchFromCar(car, damage?.deform ?? null) : 0
+
+  const rawFl = doorOverrides?.left ?? car.doorFL ?? 0
+  const rawFr = doorOverrides?.right ?? car.doorFR ?? 0
+  const fl = Number.isFinite(rawFl) ? rawFl : 0
+  const fr = Number.isFinite(rawFr) ? rawFr : 0
+  if (!panelsActive) {
+    if (damage?.springState) resetPanelSpringState(damage.springState)
+    // Intact fast-path: exact rest poses on doors & panel bones `20..27` (zero overhead).
+    if (rig[B.DOOR_FL]?.present) {
+      pivotBoneMatrix(out, offset + 16 * B.DOOR_FL, rootScratch, rig[B.DOOR_FL].pivot, UP, -fl)
+    } else {
+      out.set(rootScratch, offset + 16 * B.DOOR_FL)
+    }
+    if (rig[B.DOOR_FR]?.present) {
+      pivotBoneMatrix(out, offset + 16 * B.DOOR_FR, rootScratch, rig[B.DOOR_FR].pivot, UP, fr)
+    } else {
+      out.set(rootScratch, offset + 16 * B.DOOR_FR)
+    }
+    for (let i = B.PANEL_FRONT_BUMPER; i < SCULPTED_BONE_COUNT; i++) {
+      out.set(rootScratch, offset + 16 * i)
+    }
   } else {
-    out.set(rootScratch, offset + 16 * B.DOOR_FL)
-  }
-  if (rig[B.DOOR_FR]?.present) {
-    pivotBoneMatrix(out, offset + 16 * B.DOOR_FR, rootScratch, rig[B.DOOR_FR].pivot, UP, fr)
-  } else {
-    out.set(rootScratch, offset + 16 * B.DOOR_FR)
+    const kin = damage?.kinematics
+    panelKinScratch.speedCellsPerSec = kin?.speedCellsPerSec
+    panelKinScratch.speedKmh = kin?.speedKmh
+    panelKinScratch.linearAccel = kin?.linearAccel
+    panelKinScratch.angularAccel = kin?.angularAccel
+    panelKinScratch.roadPulse = kin?.roadPulse
+    panelKinScratch.dtSec = kin?.dtSec
+    panelKinScratch.simTimeSec = kin?.simTimeSec ?? damage?.simTimeSec ?? 0
+    panelKinScratch.frameNo = kin?.frameNo ?? damage?.frameNo
+    evaluatePanelsParamsScratch.panelHealth = panelHealth
+    evaluatePanelsParamsScratch.detachedPanels = detachedPanels
+    evaluatePanelsParamsScratch.cornerDamage = (deformBits & 2) !== 0 ? cornerDamageScratch : null
+    evaluatePanelsParamsScratch.kinematics = panelKinScratch
+    evaluatePanelsParamsScratch.rig = rig
+    evaluatePanelsParamsScratch.manifest = manifest
+    evaluatePanelsParamsScratch.carSize = car.size
+    evaluatePanelsParamsScratch.carKey = car.key
+    evaluatePanelsParamsScratch.springState = damage?.springState ?? null
+    evaluatePanelsParamsScratch.fallbackSpeedKmh = speedKmh
+    evaluateVehiclePanelsInto(panelArtScratch, evaluatePanelsParamsScratch as Parameters<typeof evaluateVehiclePanelsInto>[1])
+
+    const bindings = damage?.detachedBindings ?? null
+    // Doors (`4 = doorL -> bone 1`, `5 = doorR -> bone 2`): retarget if detached, else bend/rattle safely outside cabin.
+    for (let side = 0; side < 2; side++) {
+      const panelIdx = side === 0 ? SCULPTED_PANEL_INDEX.DOOR_L : SCULPTED_PANEL_INDEX.DOOR_R
+      const boneIdx = side === 0 ? B.DOOR_FL : B.DOOR_FR
+      const baseOpen = side === 0 ? fl : fr
+      const sign = side === 0 ? -1 : 1
+      const art = panelArtScratch[panelIdx]
+      if (art.detached) {
+        const binding = bindings?.get(car.key, panelIdx) ?? null
+        if (binding) {
+          writeDetachedPanelMatrix(out, offset + 16 * boneIdx, binding, manifest, origin, car.size)
+        } else {
+          out.fill(0, offset + 16 * boneIdx, offset + 16 * (boneIdx + 1))
+        }
+      } else if (!rig[boneIdx]?.present) {
+        out.set(rootScratch, offset + 16 * boneIdx)
+      } else if (art.intact) {
+        pivotBoneMatrix(out, offset + 16 * boneIdx, rootScratch, rig[boneIdx].pivot, UP, sign * baseOpen)
+      } else {
+        const safeBase = Number.isFinite(baseOpen) ? Math.max(0, baseOpen) : 0
+        const effOpen = Math.max(art.doorAjarRad, Math.min(safeBase, art.doorMaxOpenRad))
+        composePivotTransformMatrix(
+          out,
+          offset + 16 * boneIdx,
+          rootScratch,
+          art.pivot,
+          0,
+          sign * effOpen,
+          art.rotRad[2],
+          art.offsetMeters[0],
+          art.offsetMeters[1],
+          art.offsetMeters[2],
+        )
+      }
+    }
+
+    // Breakaway/articulated body panels (`0..3` -> bones `20..25`: bumpers, hood, tailgate, grille, aux).
+    for (let p = 0; p < 4; p++) {
+      const spec = SCULPTED_PANELS[p]
+      const art = panelArtScratch[p]
+      if (art.detached) {
+        const binding = bindings?.get(car.key, spec.index) ?? null
+        if (binding) {
+          const primaryOff = offset + 16 * spec.primaryBone
+          writeDetachedPanelMatrix(out, primaryOff, binding, manifest, origin, car.size)
+          for (let bi = 0; bi < spec.boneIndices.length; bi++) {
+            const bIdx = spec.boneIndices[bi]
+            if (bIdx === spec.primaryBone) continue
+            out.copyWithin(offset + 16 * bIdx, primaryOff, primaryOff + 16)
+          }
+        } else {
+          for (let bi = 0; bi < spec.boneIndices.length; bi++) {
+            const bIdx = spec.boneIndices[bi]
+            out.fill(0, offset + 16 * bIdx, offset + 16 * (bIdx + 1))
+          }
+        }
+      } else if (art.intact) {
+        for (let bi = 0; bi < spec.boneIndices.length; bi++) {
+          out.set(rootScratch, offset + 16 * spec.boneIndices[bi])
+        }
+      } else {
+        const primaryOff = offset + 16 * spec.primaryBone
+        composePivotTransformMatrix(
+          out,
+          primaryOff,
+          rootScratch,
+          art.pivot,
+          art.rotRad[0],
+          art.rotRad[1],
+          art.rotRad[2],
+          art.offsetMeters[0],
+          art.offsetMeters[1],
+          art.offsetMeters[2],
+        )
+        if (p === SCULPTED_PANEL_INDEX.FRONT_BUMPER) {
+          const k = PANEL_ARTICULATION_BOUNDS.grilleFollowScale
+          composePivotTransformMatrix(
+            out,
+            offset + 16 * B.PANEL_GRILLE_FRONT,
+            rootScratch,
+            art.pivot,
+            art.rotRad[0] * k,
+            art.rotRad[1] * k,
+            art.rotRad[2] * k,
+            art.offsetMeters[0] * k,
+            art.offsetMeters[1] * k,
+            art.offsetMeters[2] * k,
+          )
+        } else if (p === SCULPTED_PANEL_INDEX.TAILGATE) {
+          out.copyWithin(offset + 16 * B.PANEL_AUX, primaryOff, primaryOff + 16)
+        }
+      }
+    }
+    out.set(rootScratch, offset + 16 * B.RESERVED_0)
+    out.set(rootScratch, offset + 16 * B.RESERVED_1)
   }
 
   for (let i = 0; i < 4; i++) {
@@ -429,7 +647,6 @@ export function fillSculptedRig(
   const accelTravel = rigSpec?.accelTravelRad ?? 0.23
   const brakeTravel = rigSpec?.brakeTravelRad ?? 0.18
 
-  const speedKmh = Math.abs(driver?.kmh ?? st?.surface.speedKmh ?? 0)
   const mph = speedKmh / 1.609344
 
   if (coarse) {
@@ -465,11 +682,6 @@ export function fillSculptedRig(
     out[offset + L.DASH_OFFSET] = driver ? (driver.gear > 0 ? 3 : driver.gear < 0 ? 1 : 2) : speedKmh > 1 ? 3 : 0
   }
 
-  // Breakaway/articulated panel bones (20..25) & reserved extensible slots (26..27) follow body root at rest.
-  for (let i = B.PANEL_FRONT_BUMPER; i < SCULPTED_BONE_COUNT; i++) {
-    out.set(rootScratch, offset + 16 * i)
-  }
-
   out[offset + L.BULBS_OFFSET] = car.lamps?.[2] ?? 0
   out[offset + L.BULBS_OFFSET + 1] = car.lamps?.[0] ?? 0
   out[offset + L.BULBS_OFFSET + 2] = car.lamps?.[1] ?? 0
@@ -478,9 +690,29 @@ export function fillSculptedRig(
   out[offset + L.DASH_OFFSET + 2] = 0
   out[offset + L.DASH_OFFSET + 3] = 0
   writeSculptedPaintOverride(out, offset, car.paint ?? null)
-  const deformBits = (!damage?.glassCrack || !damage?.lampDamage) ? fillDeformScratchFromCar(car) : 0
+
   const glassCrack = damage?.glassCrack ?? ((deformBits & 1) !== 0 ? glassCrackScratch : undefined)
-  const lampDamage = damage?.lampDamage ?? ((deformBits & 2) !== 0 ? lampDamageScratch : undefined)
+  let lampDamage = damage?.lampDamage
+  if (!lampDamage) {
+    const mayHaveLampDamage =
+      Boolean(damage?.wrecked) ||
+      (deformBits & 6) !== 0 ||
+      (detachedPanels & 0x03) !== 0 ||
+      Boolean(panelHealth && ((panelHealth[0] ?? 1) < 1 || (panelHealth[1] ?? 1) < 1))
+    if (mayHaveLampDamage) {
+      lampInputScratch.cornerDamage = (deformBits & 2) !== 0 ? cornerDamageScratch : null
+      lampInputScratch.deforms = deformListScratch.length > 0 ? deformListScratch : null
+      lampInputScratch.panelHealth = panelHealth
+      lampInputScratch.detachedPanels = detachedPanels
+      lampInputScratch.manifest = manifest
+      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
+      lampInputScratch.carSeed = car.key
+      lampInputScratch.wrecked = damage?.wrecked
+      if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {
+        lampDamage = lampDamageScratch
+      }
+    }
+  }
   const tireDamage = damage?.tireDamage
   if (glassCrack || lampDamage || tireDamage) {
     damageScalarsScratch.glassCrack = glassCrack
@@ -491,6 +723,57 @@ export function fillSculptedRig(
     writeSculptedDamageScalars(out, offset, null)
   }
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
+}
+
+const DEAD_LAMPS: readonly [number, number, number, number] = Object.freeze([1, 1, 1, 1])
+
+/**
+ * Populates a full 936-float `SculptedPose` record for a detached sculpted panel sub-mesh retargeted
+ * onto its `living/mod.rs:1271` physical rigid body so callers can render it with the parent vehicle's
+ * high-detail GLB geometry, `paint` override, and `binding.partMask` via `sculptedVisiblePartRanges`.
+ * Detached panels lose electrical power (`bulbs = 0`, `lampDamage = [1, 1, 1, 1]`).
+ * Returns `false` (zeroing bones) if the binding is inactive or retired.
+ */
+export function fillDetachedPanelPose(
+  out: Float32Array,
+  offset: number,
+  binding: DetachedPanelBinding,
+  parentCar: Pick<HuskCarPose, 'size' | 'paint'>,
+  origin: Vec3,
+  manifest: SculptedCarManifest,
+  rain = 0,
+  glassCrack?: readonly [number, number, number, number] | null,
+): boolean {
+  const L = SCULPTED_POSE_LAYOUT
+  if (!writeDetachedPanelMatrix(out, offset, binding, manifest, origin, parentCar.size)) {
+    out.fill(0, offset, offset + L.TOTAL_WORDS)
+    return false
+  }
+  for (let b = 1; b < SCULPTED_BONE_COUNT; b++) {
+    out.copyWithin(offset + 16 * b, offset, offset + 16)
+  }
+  // Seed previous-frame bone matrices to current pose until history tracks the detached body ID.
+  out.copyWithin(offset + L.PREV_OFFSET, offset, offset + L.BONE_FLOATS)
+  out[offset + L.BULBS_OFFSET] = 0
+  out[offset + L.BULBS_OFFSET + 1] = 0
+  out[offset + L.BULBS_OFFSET + 2] = 0
+  out[offset + L.BULBS_OFFSET + 3] = 0
+  writeVehicleSurface(out, offset + L.SURFACE_OFFSET, undefined, rain)
+  out[offset + L.ROTOR_OFFSET] = 0
+  out[offset + L.ROTOR_OFFSET + 1] = 0
+  out[offset + L.ROTOR_OFFSET + 2] = 0
+  out[offset + L.ROTOR_OFFSET + 3] = 0
+  out[offset + L.DASH_OFFSET] = 0
+  out[offset + L.DASH_OFFSET + 1] = 0
+  out[offset + L.DASH_OFFSET + 2] = 0
+  out[offset + L.DASH_OFFSET + 3] = 0
+  writeSculptedPaintOverride(out, offset, parentCar.paint ?? null)
+  damageScalarsScratch.glassCrack = glassCrack ?? undefined
+  damageScalarsScratch.lampDamage = DEAD_LAMPS
+  damageScalarsScratch.tireDamage = undefined
+  writeSculptedDamageScalars(out, offset, damageScalarsScratch)
+  writeSculptedLodDither(out, offset, 0, 0, 0, 0)
+  return true
 }
 
 /** Builds a `DriverDoor` description in body-center cells from a rig door bone and manifest dimensions. */
