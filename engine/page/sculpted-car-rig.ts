@@ -88,8 +88,10 @@ export interface SculptedDamageScalars {
   readonly deform?: Partial<DeformDamageLike> | null
   /** Vehicle kinematics & simulation clock for hinge spring bounce, airflow hood lift, and deterministic lamp flicker. */
   readonly kinematics?: VehiclePanelKinematics | null
-  /** Monotonic simulation clock in seconds (shorthand when `kinematics` is omitted). */
+  /** Optional monotonic simulation clock in seconds (shorthand when `kinematics` is omitted; omit to let shader `g.time` drive lamp flicker). */
   readonly simTimeSec?: number
+  /** Optional monotonic integer frame counter (shorthand when `kinematics.frameNo` is omitted) guarding spring steps to once per frame. */
+  readonly frameNo?: number
   /** Optional per-car spring oscillator state for frame-rate-independent hinge bounce & rattle. */
   readonly springState?: PanelSpringState | null
   /** Optional active detached-panel body lookup retargeting detached panel bones onto live physical bodies. */
@@ -338,6 +340,19 @@ const panelKinScratch: {
   roadPulse?: number
   dtSec?: number
   simTimeSec?: number
+  frameNo?: number
+} = {}
+const evaluatePanelsParamsScratch: {
+  panelHealth?: ArrayLike<number> | null
+  detachedPanels?: number
+  cornerDamage?: ArrayLike<number> | null
+  kinematics?: VehiclePanelKinematics | null
+  rig?: readonly SculptedRigBone[] | null
+  manifest?: SculptedCarManifest
+  carSize?: Vec3 | null
+  carKey?: number
+  springState?: PanelSpringState | null
+  fallbackSpeedKmh?: number
 } = {}
 const lampInputScratch: {
   cornerDamage?: ArrayLike<number> | null
@@ -355,6 +370,38 @@ const damageScalarsScratch: {
   tireDamage?: readonly [number, number, number, number]
 } = {}
 
+function mergeOneDeformIntoScratch(
+  deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined,
+  mask: number,
+): number {
+  if (!deform) return mask
+  deformListScratch.push(deform)
+  const gc = deform.glassCrack
+  if (gc) {
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(gc[z] ?? 0)
+      if (v > glassCrackScratch[z]) {
+        glassCrackScratch[z] = v
+        mask |= 1
+      }
+    }
+  }
+  const cd = deform.cornerDamage
+  if (cd) {
+    for (let z = 0; z < 4; z++) {
+      const v = clamp01(cd[z] ?? 0)
+      if (v > cornerDamageScratch[z]) {
+        cornerDamageScratch[z] = v
+        mask |= 2
+      }
+    }
+  }
+  if ((deform.impactCount ?? 0) > 0) {
+    mask |= 4
+  }
+  return mask
+}
+
 /** Populates `glassCrackScratch`, `cornerDamageScratch`, and `deformListScratch` in place (zero per-car allocations). */
 function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<DeformDamageLike> | null): number {
   let mask = 0
@@ -368,39 +415,11 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
   cornerDamageScratch[3] = 0
   deformListScratch.length = 0
 
-  const mergeOne = (deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined) => {
-    if (!deform) return
-    deformListScratch.push(deform)
-    const gc = deform.glassCrack
-    if (gc) {
-      for (let z = 0; z < 4; z++) {
-        const v = clamp01(gc[z] ?? 0)
-        if (v > glassCrackScratch[z]) {
-          glassCrackScratch[z] = v
-          mask |= 1
-        }
-      }
-    }
-    const cd = deform.cornerDamage
-    if (cd) {
-      for (let z = 0; z < 4; z++) {
-        const v = clamp01(cd[z] ?? 0)
-        if (v > cornerDamageScratch[z]) {
-          cornerDamageScratch[z] = v
-          mask |= 2
-        }
-      }
-    }
-    if ((deform.impactCount ?? 0) > 0) {
-      mask |= 4
-    }
-  }
-
-  if (explicitDeform) mergeOne(explicitDeform)
+  if (explicitDeform) mask = mergeOneDeformIntoScratch(explicitDeform, mask)
   const hide = car.hide
   for (let i = 0; i < hide.length; i++) {
     const deform = hide[i]?.deform
-    if (deform && deform !== explicitDeform) mergeOne(deform)
+    if (deform && deform !== explicitDeform) mask = mergeOneDeformIntoScratch(deform, mask)
   }
   return mask
 }
@@ -473,18 +492,18 @@ export function fillSculptedRig(
     panelKinScratch.roadPulse = kin?.roadPulse
     panelKinScratch.dtSec = kin?.dtSec
     panelKinScratch.simTimeSec = kin?.simTimeSec ?? damage?.simTimeSec ?? 0
-    evaluateVehiclePanelsInto(panelArtScratch, {
-      panelHealth,
-      detachedPanels,
-      cornerDamage: (deformBits & 2) !== 0 ? cornerDamageScratch : null,
-      kinematics: panelKinScratch,
-      rig,
-      manifest,
-      carSize: car.size,
-      carKey: car.key,
-      springState: damage?.springState ?? null,
-      fallbackSpeedKmh: speedKmh,
-    })
+    panelKinScratch.frameNo = kin?.frameNo ?? damage?.frameNo
+    evaluatePanelsParamsScratch.panelHealth = panelHealth
+    evaluatePanelsParamsScratch.detachedPanels = detachedPanels
+    evaluatePanelsParamsScratch.cornerDamage = (deformBits & 2) !== 0 ? cornerDamageScratch : null
+    evaluatePanelsParamsScratch.kinematics = panelKinScratch
+    evaluatePanelsParamsScratch.rig = rig
+    evaluatePanelsParamsScratch.manifest = manifest
+    evaluatePanelsParamsScratch.carSize = car.size
+    evaluatePanelsParamsScratch.carKey = car.key
+    evaluatePanelsParamsScratch.springState = damage?.springState ?? null
+    evaluatePanelsParamsScratch.fallbackSpeedKmh = speedKmh
+    evaluateVehiclePanelsInto(panelArtScratch, evaluatePanelsParamsScratch as Parameters<typeof evaluateVehiclePanelsInto>[1])
 
     const bindings = damage?.detachedBindings ?? null
     // Doors (`4 = doorL -> bone 1`, `5 = doorR -> bone 2`): retarget if detached, else bend/rattle safely outside cabin.
@@ -686,7 +705,7 @@ export function fillSculptedRig(
       lampInputScratch.panelHealth = panelHealth
       lampInputScratch.detachedPanels = detachedPanels
       lampInputScratch.manifest = manifest
-      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec ?? 0
+      lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
       lampInputScratch.carSeed = car.key
       lampInputScratch.wrecked = damage?.wrecked
       if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {

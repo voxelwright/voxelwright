@@ -66,6 +66,8 @@ export interface VehiclePanelKinematics {
   readonly dtSec?: number
   /** Monotonic simulation time in seconds (deterministic; never wall-clock or non-deterministic RNG). */
   readonly simTimeSec?: number
+  /** Optional monotonic integer frame counter guarding spring integration to at most once per frame (idempotent across LOD cross-fade & shadow fills). */
+  readonly frameNo?: number
 }
 
 /** Evaluated local hinge/mount articulation for one of the 6 authoritative `vehicle.rs` panels. */
@@ -106,6 +108,10 @@ export interface PanelSpringState {
   initializedMask: number
   /** Frame counter stamped on use for LRU eviction. */
   lastSeenFrame: number
+  /** Last `frameNo` integrated (`-1` when unstepped); prevents double-stepping on LOD cross-fade / shadow fills. */
+  lastSteppedFrame: number
+  /** Bitmask of panels `0..5` already stepped during `lastSteppedFrame`. */
+  lastSteppedMask: number
 }
 
 /** Minimal physical detached rigid-body handle compatible with `Piece` (zero GPU dependencies). */
@@ -133,18 +139,20 @@ export interface DetachedPanelBinding {
   readonly boneIndices: readonly number[]
   /** Authoritative physical detached rigid-body ID spawned by `living/mod.rs:1271`. */
   readonly bodyId: number
-  /** Offset from parent car's original uncropped `orig_born` to detached body's `born` (`SKIN_CLIP.off`, 10 cm cells). */
-  readonly clipOff: readonly [number, number, number]
-  /** Detached body's coarse voxel bounding size (`SKIN_CLIP.size`, 10 cm cells). */
-  readonly clipSize: readonly [number, number, number]
+  /** Offset from parent car's original uncropped `orig_born` to detached body's `born` (`SKIN_CLIP.off`, 10 cm cells; refreshed on subsequent carves). */
+  readonly clipOff: [number, number, number]
+  /** Detached body's coarse voxel bounding size (`SKIN_CLIP.size`, 10 cm cells; refreshed on subsequent carves). */
+  readonly clipSize: [number, number, number]
   /** Parent car's original coarse box size `[sx, sy, sz]` (10 cm cells), when known. */
-  parentSize: readonly [number, number, number] | null
+  parentSize: [number, number, number] | null
   /** Live physical rigid-body `Piece` handle while active, or `null` while pending/retired. */
   piece: DetachedPhysicalBody | null
   /** True while bound to a live physical body and not retired. */
   active: boolean
   /** True while this binding owns `piece.meshDrawn = true` coarse-voxel suppression. */
   suppressesVoxel: boolean
+  /** True after parent vehicle repair detaches this still-live debris body from `byCar` so it keeps rendering sculpted until despawn. */
+  orphanedFromParent: boolean
   /** True once `piece` has been observed live at least once (matches `living/controller.ts` grace window). */
   seenOnce: boolean
   /** Consecutive sync ticks spent awaiting `BORN` before retiring an orphan `SKIN_CLIP`. */
@@ -182,7 +190,11 @@ export interface LampDamageInput {
   readonly detachedPanels?: number
   /** Sculpted vehicle manifest supplying exact vehicle-agnostic `lamps.{headMeters, tailMeters}`. */
   readonly manifest?: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'lamps'> | null
-  /** Monotonic simulation clock in seconds (drives deterministic electrical flicker, zero non-deterministic RNG). */
+  /**
+   * Optional monotonic simulation clock in seconds for deterministic CPU electrical flicker (`[0.35, 0.75)`).
+   * When omitted or non-finite, writes steady severity (`1.0` at `>= 0.75`) so `vehicle-pbr-lights.ts`
+   * flickers smoothly on shader `g.time` instead of freezing at `t = 0`.
+   */
   readonly simTimeSec?: number
   /** Stable per-car deterministic seed (`car.key`). */
   readonly carSeed?: number
@@ -252,6 +264,8 @@ export function createPanelSpringState(): PanelSpringState {
     velocity: new Float32Array(SCULPTED_PANEL_COUNT),
     initializedMask: 0,
     lastSeenFrame: 0,
+    lastSteppedFrame: -1,
+    lastSteppedMask: 0,
   }
 }
 
@@ -261,11 +275,14 @@ export function resetPanelSpringState(state: PanelSpringState, panelIndex?: Scul
     state.angle.fill(0)
     state.velocity.fill(0)
     state.initializedMask = 0
+    state.lastSteppedFrame = -1
+    state.lastSteppedMask = 0
     return
   }
   state.angle[panelIndex] = 0
   state.velocity[panelIndex] = 0
   state.initializedMask &= ~(1 << panelIndex)
+  state.lastSteppedMask &= ~(1 << panelIndex)
 }
 
 /** Pooled per-car spring-state registry with repair reset and LRU eviction. */
@@ -319,6 +336,8 @@ export class PanelSpringTracker {
  * Advances one 1-DOF damped panel hinge spring (`x'' + 2*zeta*omega*x' + omega^2*(x - target) = extAccel`)
  * using fixed `PANEL_SPRING_SUBSTEP_SEC = 1/120 s` semi-implicit Euler substeps so 30/60/120 fps
  * produce identical rate-independent bounce, strictly bounded to `[minVal, maxVal]`.
+ * When a finite `frameNo` is passed, stepping is strictly idempotent within that frame so multiple fills
+ * (e.g. LOD cross-fade tiers + shadow pass) advance the spring once and receive bit-identical angles.
  */
 export function stepDampedPanelSpring(
   state: PanelSpringState,
@@ -331,11 +350,24 @@ export function stepDampedPanelSpring(
   maxVal: number,
   dtSec: number,
   restitution = 0.28,
+  frameNo?: number,
 ): number {
   const lo = Number.isFinite(minVal) ? minVal : 0
   const hi = Number.isFinite(maxVal) && maxVal >= lo ? maxVal : lo
   const eq = clamp(target, lo, hi)
   const bit = 1 << panelIndex
+  const hasFrame = frameNo !== undefined && Number.isFinite(frameNo)
+  if (hasFrame) {
+    if (state.lastSteppedFrame === frameNo && (state.lastSteppedMask & bit) !== 0) {
+      const cached = state.angle[panelIndex]
+      return clamp(Number.isFinite(cached) ? cached : eq, lo, hi)
+    }
+    if (state.lastSteppedFrame !== frameNo) {
+      state.lastSteppedFrame = frameNo
+      state.lastSteppedMask = 0
+    }
+    state.lastSeenFrame = frameNo
+  }
   let x = state.angle[panelIndex]
   let v = state.velocity[panelIndex]
   if ((state.initializedMask & bit) === 0 || !Number.isFinite(x) || !Number.isFinite(v)) {
@@ -348,7 +380,8 @@ export function stepDampedPanelSpring(
     x = clamp(x, lo, hi)
     state.angle[panelIndex] = x
     state.velocity[panelIndex] = v
-    return x
+    if (hasFrame) state.lastSteppedMask |= bit
+    return state.angle[panelIndex]
   }
   const w = clamp(omega, 1, 40)
   const z = clamp(zeta, 0.08, 1.5)
@@ -372,7 +405,8 @@ export function stepDampedPanelSpring(
   }
   state.angle[panelIndex] = x
   state.velocity[panelIndex] = v
-  return x
+  if (hasFrame) state.lastSteppedMask |= bit
+  return state.angle[panelIndex]
 }
 
 /** Allocates a reusable 6-panel articulation scratch tuple for zero-allocation per-frame evaluation. */
@@ -453,6 +487,7 @@ export function evaluateVehiclePanelsInto(
   const roadPulse = clamp(kin?.roadPulse ?? 0, 0, 2)
   const dtSec = clamp(kin?.dtSec ?? 0, 0, PANEL_SPRING_MAX_DT_SEC)
   const simTimeSec = Number.isFinite(kin?.simTimeSec) ? (kin!.simTimeSec as number) : 0
+  const frameNo = kin?.frameNo !== undefined && Number.isFinite(kin.frameNo) ? kin.frameNo : undefined
   const seedPhase = ((carKey * 2654435761) >>> 0) * (1 / 4294967296) * Math.PI * 2
   const B = PANEL_ARTICULATION_BOUNDS
 
@@ -492,11 +527,12 @@ export function evaluateVehiclePanelsInto(
       else failSide = (((Math.abs(Math.trunc(carKey)) + panelIdx) & 1) === 0 ? -1 : 1)
 
       const bone = rig?.[isFront ? SCULPTED_BONE.PANEL_FRONT_BUMPER : SCULPTED_BONE.PANEL_REAR_BUMPER]
+      // Always anchor laterally at the surviving mount so the intact corner stays pinned rather than rising.
       const mountZ = -failSide * halfW * 0.65
       if (hasNonZeroPivot(bone)) {
         art.pivot[0] = bone!.pivot[0]
         art.pivot[1] = bone!.pivot[1]
-        art.pivot[2] = Math.abs(bone!.pivot[2]) > 1e-4 ? bone!.pivot[2] : mountZ
+        art.pivot[2] = mountZ
       } else {
         art.pivot[0] = (isFront ? 1 : -1) * halfLen * 0.80
         art.pivot[1] = heightM * (isFront ? 0.30 : 0.32)
@@ -505,9 +541,10 @@ export function evaluateVehiclePanelsInto(
 
       const targetDroop = buckle * (0.045 + 0.145 * buckle)
       const bumpExcite = roadPulse * 14 * buckle + (-ay * 0.04 + az * 0.025 * failSide + wx * 0.35 * failSide) * buckle
+      // Fixed angular frequency (amplitude modulated by speed) avoids phase jumps during acceleration.
       const flutter =
         speedMps > 1
-          ? Math.sin(simTimeSec * (15.5 + panelIdx * 2.7 + speedMps * 0.25) + seedPhase) * 0.018 * buckle * Math.min(1, speedMps / 22)
+          ? Math.sin(simTimeSec * (15.5 + panelIdx * 2.7) + seedPhase) * 0.018 * buckle * Math.min(1, speedMps / 22)
           : 0
       const droopMag =
         springState && dtSec > 0
@@ -522,6 +559,7 @@ export function evaluateVehiclePanelsInto(
               B.bumperMaxRollRad,
               dtSec,
               0.2,
+              frameNo,
             )
           : clamp(targetDroop + flutter + bumpExcite / (15.5 * 15.5), 0, B.bumperMaxRollRad)
 
@@ -546,7 +584,7 @@ export function evaluateVehiclePanelsInto(
       const aeroLift = buckle * aeroNorm * 0.42
       const buffet =
         speedMps > 2
-          ? Math.sin(simTimeSec * (11.3 + speedMps * 0.35) + seedPhase + 1.1) * 0.032 * buckle * (0.35 + 0.65 * aeroNorm)
+          ? Math.sin(simTimeSec * 11.3 + seedPhase + 1.1) * 0.032 * buckle * (0.35 + 0.65 * aeroNorm)
           : 0
       const targetLift = clamp(staticUnlatch + aeroLift + buffet, 0, B.hoodMaxLiftRad)
       // Vertical road bumps, braking deceleration (-ax), and pitch acceleration (+wz) bounce the unlatched hood.
@@ -564,6 +602,7 @@ export function evaluateVehiclePanelsInto(
               B.hoodMaxLiftRad,
               dtSec,
               0.30,
+              frameNo,
             )
           : clamp(targetLift + extAccel / (14.0 * 14.0), 0, B.hoodMaxLiftRad)
 
@@ -584,7 +623,7 @@ export function evaluateVehiclePanelsInto(
       const staticAjar = 0.03 + 0.21 * buckle
       const bumpRipple =
         (roadPulse > 0.01 || speedMps > 2)
-          ? Math.sin(simTimeSec * (13.1 + speedMps * 0.28) + seedPhase + 2.3) * 0.024 * buckle * Math.min(1, roadPulse + speedMps / 30)
+          ? Math.sin(simTimeSec * 13.1 + seedPhase + 2.3) * 0.024 * buckle * Math.min(1, roadPulse + speedMps / 30)
           : 0
       const targetLift = clamp(staticAjar + bumpRipple, 0, B.tailgateMaxLiftRad)
       // Vertical bumps and hard forward acceleration (+ax) pop the rear decklid/tailgate up.
@@ -602,6 +641,7 @@ export function evaluateVehiclePanelsInto(
               B.tailgateMaxLiftRad,
               dtSec,
               0.34,
+              frameNo,
             )
           : clamp(targetLift + extAccel / (16.0 * 16.0), 0, B.tailgateMaxLiftRad)
 
@@ -626,7 +666,7 @@ export function evaluateVehiclePanelsInto(
       const baseAjar = 0.025 + 0.13 * buckle
       const rattleWave =
         (speedMps > 1 || roadPulse > 0.01)
-          ? Math.sin(simTimeSec * (19.3 + (isLeft ? 0 : 3.9) + speedMps * 0.22) + seedPhase + panelIdx) *
+          ? Math.sin(simTimeSec * (19.3 + (isLeft ? 0 : 3.9)) + seedPhase + panelIdx) *
             0.026 *
             buckle *
             Math.min(1, roadPulse + speedMps / 25)
@@ -647,6 +687,7 @@ export function evaluateVehiclePanelsInto(
               B.doorMaxAjarRad,
               dtSec,
               0.25,
+              frameNo,
             )
           : clamp(targetAjar + extAccel / (18.5 * 18.5), minAjar, B.doorMaxAjarRad)
 
@@ -850,6 +891,24 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
     return this.#byBodyId.size
   }
 
+  #copyParentSize(binding: DetachedPanelBinding, ps: Vec3): void {
+    if (binding.parentSize) {
+      binding.parentSize[0] = ps[0]
+      binding.parentSize[1] = ps[1]
+      binding.parentSize[2] = ps[2]
+    } else {
+      binding.parentSize = [ps[0], ps[1], ps[2]]
+    }
+  }
+
+  #detachFromCarMap(binding: DetachedPanelBinding): void {
+    const carMap = this.#byCar.get(binding.carId)
+    if (carMap && carMap.get(binding.panelIndex) === binding) {
+      carMap.delete(binding.panelIndex)
+      if (carMap.size === 0) this.#byCar.delete(binding.carId)
+    }
+  }
+
   #releaseBinding(binding: DetachedPanelBinding, reason: DetachedRetireReason): void {
     if (binding.suppressesVoxel && binding.piece) {
       binding.piece.meshDrawn = false
@@ -858,11 +917,7 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
     binding.active = false
     binding.piece = null
     this.#byBodyId.delete(binding.bodyId)
-    const carMap = this.#byCar.get(binding.carId)
-    if (carMap && carMap.get(binding.panelIndex) === binding) {
-      carMap.delete(binding.panelIndex)
-      if (carMap.size === 0) this.#byCar.delete(binding.carId)
-    }
+    this.#detachFromCarMap(binding)
     this.#onRetire?.(binding, reason)
   }
 
@@ -892,9 +947,17 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
 
     const existingBody = this.#byBodyId.get(args.bodyId)
     if (existingBody) {
-      if (existingBody.carId === args.carId && existingBody.panelIndex === args.panelIndex) {
+      if (existingBody.carId === args.carId && existingBody.panelIndex === args.panelIndex && !existingBody.orphanedFromParent) {
+        existingBody.clipOff[0] = args.clipOff[0]
+        existingBody.clipOff[1] = args.clipOff[1]
+        existingBody.clipOff[2] = args.clipOff[2]
+        if (args.clipSize && finite3(args.clipSize)) {
+          existingBody.clipSize[0] = args.clipSize[0]
+          existingBody.clipSize[1] = args.clipSize[1]
+          existingBody.clipSize[2] = args.clipSize[2]
+        }
         if (args.parentSize && finite3(args.parentSize)) {
-          existingBody.parentSize = [args.parentSize[0], args.parentSize[1], args.parentSize[2]]
+          this.#copyParentSize(existingBody, args.parentSize)
         }
         if (args.piece) this.attachPiece(args.bodyId, args.piece, args.parentSize ?? undefined)
         return existingBody
@@ -910,11 +973,11 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
     const prevSlot = carMap.get(args.panelIndex)
     if (prevSlot) this.#releaseBinding(prevSlot, 'replaced')
 
-    const clipSize: readonly [number, number, number] =
+    const clipSize: [number, number, number] =
       args.clipSize && finite3(args.clipSize)
         ? [args.clipSize[0], args.clipSize[1], args.clipSize[2]]
         : [1, 1, 1]
-    const parentSize: readonly [number, number, number] | null =
+    const parentSize: [number, number, number] | null =
       args.parentSize && finite3(args.parentSize)
         ? [args.parentSize[0], args.parentSize[1], args.parentSize[2]]
         : null
@@ -933,6 +996,7 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
       piece: null,
       active: false,
       suppressesVoxel: false,
+      orphanedFromParent: false,
       seenOnce: false,
       waitTicks: 0,
     }
@@ -946,13 +1010,39 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
   }
 
   /**
-   * Ingests a solver `SKIN_CLIP` record (`cutKind = 5`, child role) emitted by `living/mod.rs:1271`
-   * and binds `(parentId, panelIdx)` -> `childId`. Returns `null` for non-child or non-panel clips.
+   * Ingests a solver `SKIN_CLIP` record:
+   * - If `clip.childId` is already bound, refreshes `clipOff` and `clipSize` in place for ANY `cutKind`
+   *   (e.g. `1..3` sphere/plane/capsule carves that re-emit `BORN` + `SKIN_CLIP` with a shifted `com`/`off`,
+   *   matching `kits/vehicles/living/heard.ts`), eliminating mesh jump after shooting/cutting a detached panel.
+   * - Otherwise, parses `cutKind = 5` (child breakaway panel emitted by `living/mod.rs:1271`) and binds
+   *   `(parentId, panelIdx) -> childId`. Brand-new splinter fragments split off by a carve (`cutKind <= 3`
+   *   with a new `childId`) have no sculpted sub-mesh range and remain unbound voxel debris until structural
+   *   cleave clipping lands in a later wave.
    */
   ingestSkinClip(
     clip: Pick<SkinClip, 'childId' | 'parentId' | 'cutKind' | 'params' | 'off' | 'size'>,
     opts?: { readonly piece?: DetachedPhysicalBody | null; readonly parentSize?: Vec3 | null },
   ): DetachedPanelBinding | null {
+    const existing = this.#byBodyId.get(clip.childId)
+    if (existing) {
+      if (finite3(clip.off)) {
+        existing.clipOff[0] = clip.off[0]
+        existing.clipOff[1] = clip.off[1]
+        existing.clipOff[2] = clip.off[2]
+      }
+      if (finite3(clip.size)) {
+        existing.clipSize[0] = clip.size[0]
+        existing.clipSize[1] = clip.size[1]
+        existing.clipSize[2] = clip.size[2]
+      }
+      if (opts?.parentSize && finite3(opts.parentSize)) {
+        this.#copyParentSize(existing, opts.parentSize)
+      }
+      if (opts?.piece) {
+        this.attachPiece(clip.childId, opts.piece, opts.parentSize ?? undefined)
+      }
+      return existing
+    }
     const parsed = parseDetachedPanelSkinClip(clip)
     if (!parsed || parsed.role !== 'child') return null
     return this.bindDetachedBody({
@@ -982,7 +1072,7 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
     binding.seenOnce = true
     binding.waitTicks = 0
     if (parentSize && finite3(parentSize)) {
-      binding.parentSize = [parentSize[0], parentSize[1], parentSize[2]]
+      this.#copyParentSize(binding, parentSize)
     }
     if (this.#suppressVoxel) {
       piece.meshDrawn = true
@@ -1019,7 +1109,7 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
         if (parentSizeOf) {
           const ps = parentSizeOf(binding.carId)
           if (ps && finite3(ps)) {
-            binding.parentSize = [ps[0], ps[1], ps[2]]
+            this.#copyParentSize(binding, ps)
           }
         }
         activeCount++
@@ -1043,21 +1133,53 @@ export class DetachedPanelTracker implements DetachedPanelLookup {
     return true
   }
 
-  /** Retires one detached panel slot on a vehicle (e.g. partial restore). */
-  retirePanel(carId: number, panelIndex: SculptedPanelIndex, reason: DetachedRetireReason = 'repair'): boolean {
+  /**
+   * Retires one detached panel slot on a vehicle.
+   * On `reason === 'repair'` (unless `opts.releaseLiveBodies` is true), still-live physical debris
+   * bodies are detached from the parent slot (`orphanedFromParent = true`) and kept tracked in
+   * `#byBodyId` with `piece.meshDrawn = true` so `core.living_repair` does not pop street debris
+   * back into coarse voxels before the physics body despawns.
+   */
+  retirePanel(
+    carId: number,
+    panelIndex: SculptedPanelIndex,
+    reason: DetachedRetireReason = 'repair',
+    opts?: { readonly releaseLiveBodies?: boolean },
+  ): boolean {
     const binding = this.#byCar.get(carId)?.get(panelIndex)
     if (!binding) return false
+    if (reason === 'repair' && !opts?.releaseLiveBodies && binding.active && binding.piece) {
+      binding.orphanedFromParent = true
+      this.#detachFromCarMap(binding)
+      return true
+    }
     this.#releaseBinding(binding, reason)
     return true
   }
 
-  /** Retires all detached panel bindings belonging to `carId` (e.g. on `core.living_repair` or despawn). */
-  retireCar(carId: number, reason: DetachedRetireReason = 'repair'): number {
+  /**
+   * Retires all detached panel slots belonging to `carId` (e.g. on `core.living_repair` or car despawn).
+   * On `reason === 'repair'` (unless `opts.releaseLiveBodies` is true), still-live detached bodies remain
+   * tracked in `#byBodyId` (`orphanedFromParent = true`, `piece.meshDrawn = true`) so they keep drawing
+   * sculpted on the street with zero voxel pop-back until `sync()` or `retireBody()` observes despawn,
+   * while `get(carId, panel)` / `activeForCar(carId)` immediately clear for the repaired parent car.
+   */
+  retireCar(
+    carId: number,
+    reason: DetachedRetireReason = 'repair',
+    opts?: { readonly releaseLiveBodies?: boolean },
+  ): number {
     const carMap = this.#byCar.get(carId)
     if (!carMap || carMap.size === 0) return 0
     let count = 0
+    const orphanLive = reason === 'repair' && !opts?.releaseLiveBodies
     for (const binding of Array.from(carMap.values())) {
-      this.#releaseBinding(binding, reason)
+      if (orphanLive && binding.active && binding.piece) {
+        binding.orphanedFromParent = true
+        this.#detachFromCarMap(binding)
+      } else {
+        this.#releaseBinding(binding, reason)
+      }
       count++
     }
     return count
@@ -1113,15 +1235,58 @@ export function createDetachedPanelTracker(opts?: DetachedPanelTrackerOptions): 
 
 // ── Asymmetric Headlight & Taillight Damage (`[headL, headR, tailL, tailR]`) ─
 
+const lampCornerScratch: [number, number, number, number] = [0, 0, 0, 0]
+const lampImpactScratch: [number, number, number, number] = [0, 0, 0, 0]
 const lampRawScratch: [number, number, number, number] = [0, 0, 0, 0]
 const lampCenterScratch: [number, number, number, number, number, number, number, number, number, number, number, number] = [
   0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 ]
 
+const smoothRamp = (v: number, edge0: number, edge1: number): number => {
+  if (v <= edge0) return 0
+  if (v >= edge1) return 1
+  const t = (v - edge0) / (edge1 - edge0)
+  return t * t * (3 - 2 * t)
+}
+
+function writeLampCenterFine(
+  slot: number,
+  front: number,
+  cx: number,
+  cz: number,
+  finePerMeter: number,
+  mx: number,
+  my: number,
+  mz: number,
+): void {
+  const dx = mx * finePerMeter
+  const dy = my * finePerMeter
+  const dz = mz * finePerMeter
+  const o = slot * 3
+  if (front === 0) {
+    lampCenterScratch[o] = cx + dx; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz + dz
+  } else if (front === 1) {
+    lampCenterScratch[o] = cx - dx; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz - dz
+  } else if (front === 2) {
+    lampCenterScratch[o] = cx - dz; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz + dx
+  } else {
+    lampCenterScratch[o] = cx + dz; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz - dx
+  }
+}
+
+function mergeCornerDamageInto(dst: [number, number, number, number], cd: ArrayLike<number> | null | undefined): boolean {
+  if (!cd) return false
+  for (let k = 0; k < 4; k++) {
+    const v = clamp01(cd[k] ?? 0)
+    if (v > dst[k]) dst[k] = v
+  }
+  return true
+}
+
 /**
  * Evaluates deterministic per-lamp failure state from raw severity in `[0, 1]`:
  * - `0`: intact, solidly lit (`0`).
- * - `(0, 0.35)`: mild scuff/cracking, solidly lit (passes raw severity with zero flicker).
+ * - `(0, 0.35)`: mild scuff/cracking, solidly lit (passes raw severity with zero CPU flicker).
  * - `[0.35, 0.75)`: deterministic multi-harmonic electrical flicker driven strictly by `simTimeSec`
  *   (zero non-deterministic RNG), oscillating between dimmed contact and brownout dropouts.
  * - `>= 0.75`: dead lamp (`1.0`).
@@ -1156,7 +1321,7 @@ export function computeLampFlickerDamage(
 }
 
 function accumulateImpactLampProximity(
-  rawOut: [number, number, number, number],
+  impactOut: [number, number, number, number],
   deform: Partial<DeformDamageLike>,
   manifest: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'lamps'> | null | undefined,
 ): void {
@@ -1183,25 +1348,10 @@ function accumulateImpactLampProximity(
   const cx = fineSize[0] * 0.5
   const cz = fineSize[2] * 0.5
 
-  const writeLampFine = (slot: number, mx: number, my: number, mz: number) => {
-    const dx = mx * finePerMeter
-    const dy = my * finePerMeter
-    const dz = mz * finePerMeter
-    const o = slot * 3
-    if (front === 0) {
-      lampCenterScratch[o] = cx + dx; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz + dz
-    } else if (front === 1) {
-      lampCenterScratch[o] = cx - dx; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz - dz
-    } else if (front === 2) {
-      lampCenterScratch[o] = cx - dz; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz + dx
-    } else {
-      lampCenterScratch[o] = cx + dz; lampCenterScratch[o + 1] = dy; lampCenterScratch[o + 2] = cz - dx
-    }
-  }
-  writeLampFine(0, head[0], head[1], -headHalfZ)
-  writeLampFine(1, head[0], head[1], headHalfZ)
-  writeLampFine(2, tail[0], tail[1], -tailHalfZ)
-  writeLampFine(3, tail[0], tail[1], tailHalfZ)
+  writeLampCenterFine(0, front, cx, cz, finePerMeter, head[0], head[1], -headHalfZ)
+  writeLampCenterFine(1, front, cx, cz, finePerMeter, head[0], head[1], headHalfZ)
+  writeLampCenterFine(2, front, cx, cz, finePerMeter, tail[0], tail[1], -tailHalfZ)
+  writeLampCenterFine(3, front, cx, cz, finePerMeter, tail[0], tail[1], tailHalfZ)
 
   const L = CRASH_IMPACT_LANES
   const maxImpacts = Math.min(count, Math.floor(impacts.length / CRASH_IMPACT_FLOATS))
@@ -1224,7 +1374,7 @@ function accumulateImpactLampProximity(
       const rad = k < 2 ? headRadiusM : tailRadiusM
       if (distM >= rad) continue
       const prox = clamp01((rad - distM) / Math.max(0.15, rad - 0.22))
-      rawOut[k] = clamp01(rawOut[k] + hitMag * prox)
+      impactOut[k] = clamp01(impactOut[k] + hitMag * prox)
     }
   }
 }
@@ -1232,7 +1382,13 @@ function accumulateImpactLampProximity(
 /**
  * Computes asymmetric per-corner lamp damage `[headL, headR, tailL, tailR]` in `[0, 1]` directly into `out`
  * (zero allocations) from `DeformState.cornerDamage`, local impact proximity against `manifest.lamps`,
- * and front/rear bumper `panel_health`. Returns `true` when any corner has non-zero lamp damage.
+ * and front/rear bumper `panel_health`.
+ * - Strictly monotonic: increasing any corner damage, impact proximity, or bumper wear never lowers any lamp's severity.
+ * - Combines `cornerDamage` and local impact proximity via `Math.max` so one hit is never double-counted.
+ * - When `simTimeSec` is supplied (finite), applies deterministic electrical flicker in `[0.35, 0.75)` and kills at `>= 0.75`.
+ * - When `simTimeSec` is omitted/non-finite (e.g. unwired runtime default), writes steady severity (`1.0` at `>= 0.75`)
+ *   so `vehicle-pbr-lights.ts` flickers smoothly on shader `g.time` instead of freezing at `t = 0`.
+ * Returns `true` when any corner has non-zero lamp damage.
  */
 export function computeLampDamageInto(out: LampDamage4, input: LampDamageInput): boolean {
   if (input.wrecked) {
@@ -1240,40 +1396,44 @@ export function computeLampDamageInto(out: LampDamage4, input: LampDamageInput):
     return true
   }
 
-  lampRawScratch[0] = 0
-  lampRawScratch[1] = 0
-  lampRawScratch[2] = 0
-  lampRawScratch[3] = 0
+  lampCornerScratch[0] = 0; lampCornerScratch[1] = 0; lampCornerScratch[2] = 0; lampCornerScratch[3] = 0
+  lampImpactScratch[0] = 0; lampImpactScratch[1] = 0; lampImpactScratch[2] = 0; lampImpactScratch[3] = 0
 
   // 1. Seed from `cornerDamage` (`[FL, FR, RL, RR]`) across explicit array and/or `DeformState`(s).
-  const mergeCorner = (cd: ArrayLike<number> | null | undefined) => {
-    if (!cd) return
-    for (let k = 0; k < 4; k++) {
-      const v = clamp01(cd[k] ?? 0)
-      if (v > lampRawScratch[k]) lampRawScratch[k] = v
-    }
-  }
-  mergeCorner(input.cornerDamage)
-  if (input.deform) mergeCorner(input.deform.cornerDamage)
-  if (input.deforms) {
-    for (let i = 0; i < input.deforms.length; i++) {
-      const d = input.deforms[i]
-      if (d) mergeCorner(d.cornerDamage)
-    }
-  }
-
-  // 2. Local impact proximity against exact manifest lamp centers (keeps L/R strictly isolated).
+  let hasSpatial = mergeCornerDamageInto(lampCornerScratch, input.cornerDamage)
   if (input.deform) {
-    accumulateImpactLampProximity(lampRawScratch, input.deform, input.manifest)
+    if (mergeCornerDamageInto(lampCornerScratch, input.deform.cornerDamage)) hasSpatial = true
+    if (input.deform.impacts) hasSpatial = true
   }
   if (input.deforms) {
     for (let i = 0; i < input.deforms.length; i++) {
       const d = input.deforms[i]
-      if (d && d !== input.deform) accumulateImpactLampProximity(lampRawScratch, d, input.manifest)
+      if (!d) continue
+      if (mergeCornerDamageInto(lampCornerScratch, d.cornerDamage)) hasSpatial = true
+      if (d.impacts) hasSpatial = true
     }
   }
 
-  // 3. Couple front/rear bumper `panel_health[0..1]` without breaking undamaged opposite sides.
+  // 2. Local impact proximity against exact manifest lamp centers (kept separate from cornerDamage so one hit is never double-counted).
+  if (input.deform) {
+    accumulateImpactLampProximity(lampImpactScratch, input.deform, input.manifest)
+  }
+  if (input.deforms) {
+    for (let i = 0; i < input.deforms.length; i++) {
+      const d = input.deforms[i]
+      if (d && d !== input.deform) accumulateImpactLampProximity(lampImpactScratch, d, input.manifest)
+    }
+  }
+
+  for (let k = 0; k < 4; k++) {
+    lampRawScratch[k] = Math.max(lampCornerScratch[k], lampImpactScratch[k])
+  }
+
+  // 3. Strictly monotonic bumper `panel_health[0..1]` coupling without cross-side relighting.
+  // When spatial evidence (`cornerDamage`/`impacts`) is present, each side couples independently via a
+  // monotone smooth gate (`0` at intact opposite side -> `1` at `>= 0.25`), so adding damage on FL never
+  // lowers FR (and an undamaged opposite corner stays exact `0`). When no spatial source exists at all
+  // (standalone `panelHealth`/`detachedPanels`), bumper wear applies symmetrically to both corners.
   const ph = input.panelHealth
   const detached = (input.detachedPanels ?? 0) & 0x3f
   for (let end = 0; end < 2; end++) {
@@ -1284,42 +1444,31 @@ export function computeLampDamageInto(out: LampDamage4, input: LampDamageInput):
 
     const iL = end * 2
     const iR = iL + 1
-    const baseL = lampRawScratch[iL]
-    const baseR = lampRawScratch[iR]
     const bumperSev = bumperWear * 0.80
-
-    // Asymmetric coupling: if local evidence hits only one side, keep the undamaged side at 0!
-    // If neither side has local evidence (standalone panel_health / symmetric center blow), apply equally.
-    let wL: number
-    let wR: number
-    if (baseL <= 1e-4 && baseR <= 1e-4) {
-      wL = 1
-      wR = 1
-    } else if (baseL <= 1e-4) {
-      wL = 0
-      wR = 1
-    } else if (baseR <= 1e-4) {
-      wL = 1
-      wR = 0
+    if (!hasSpatial) {
+      lampRawScratch[iL] = clamp01(Math.max(lampRawScratch[iL], bumperSev))
+      lampRawScratch[iR] = clamp01(Math.max(lampRawScratch[iR], bumperSev))
     } else {
-      const peak = Math.max(baseL, baseR)
-      wL = baseL / peak
-      wR = baseR / peak
-    }
-
-    if (wL > 0) {
-      lampRawScratch[iL] = clamp01(Math.max(baseL, bumperSev * wL) + 0.12 * baseL * bumperWear * wL)
-    }
-    if (wR > 0) {
-      lampRawScratch[iR] = clamp01(Math.max(baseR, bumperSev * wR) + 0.12 * baseR * bumperWear * wR)
+      const baseL = lampRawScratch[iL]
+      const baseR = lampRawScratch[iR]
+      const gateL = smoothRamp(baseL, 0, 0.25)
+      const gateR = smoothRamp(baseR, 0, 0.25)
+      lampRawScratch[iL] = clamp01(Math.max(baseL, bumperSev * gateL) + 0.12 * baseL * bumperWear)
+      lampRawScratch[iR] = clamp01(Math.max(baseR, bumperSev * gateR) + 0.12 * baseR * bumperWear)
     }
   }
 
-  const simTimeSec = Number.isFinite(input.simTimeSec) ? (input.simTimeSec as number) : 0
+  const hasClock = input.simTimeSec !== undefined && Number.isFinite(input.simTimeSec)
+  const simTimeSec = hasClock ? (input.simTimeSec as number) : 0
   const carSeed = Number.isFinite(input.carSeed) ? (input.carSeed as number) : 0
   let any = false
   for (let k = 0; k < 4; k++) {
-    const val = computeLampFlickerDamage(lampRawScratch[k], simTimeSec, k as 0 | 1 | 2 | 3, carSeed)
+    const raw = lampRawScratch[k]
+    const val = hasClock
+      ? computeLampFlickerDamage(raw, simTimeSec, k as 0 | 1 | 2 | 3, carSeed)
+      : raw >= LAMP_KILL_THRESHOLD
+        ? 1
+        : clamp01(raw)
     out[k] = val
     if (val > 0) any = true
   }

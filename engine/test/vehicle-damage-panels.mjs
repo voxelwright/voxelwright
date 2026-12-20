@@ -420,6 +420,39 @@ function boneMat(pose, boneIdx) {
     const intactLatchZ = transformPoint(boneMat(openIntact, SCULPTED_BONE.DOOR_FL), doorSamplesL[3])[2]
     const jammedLatchZ = transformPoint(boneMat(openJammed, SCULPTED_BONE.DOOR_FL), doorSamplesL[3])[2]
     assert.ok(jammedLatchZ > intactLatchZ + 0.5, `${manifest.id}: bent hinge jams open DOOR_FL short of full swing`)
+
+    // 3e. Minor 2 regression: a 2 mm off-center bumper bone pivot must NOT replace mountZ or lift the anchored surviving corner.
+    const offCenterRig = makeTestRig(manifest)
+    offCenterRig[SCULPTED_BONE.PANEL_FRONT_BUMPER] = {
+      ...offCenterRig[SCULPTED_BONE.PANEL_FRONT_BUMPER],
+      pivot: [halfLen * 0.80, 0.42, 0.002],
+    }
+    const offCenterPose = new Float32Array(SCULPTED_POSE_WORDS)
+    fillSculptedRig(offCenterPose, 0, testCar, [0, 0, 0], offCenterRig, manifest, undefined, 0, null, undefined, 'hero', {
+      panelHealth: [0.12, 1, 1, 1, 1, 1],
+      deform: { cornerDamage: [0.85, 0, 0, 0] },
+    })
+    const survivingRightRestY = transformPoint(restRoot, [halfLen * 0.90, 0.35, 0.72])[1]
+    const survivingRightDroopY = transformPoint(boneMat(offCenterPose, SCULPTED_BONE.PANEL_FRONT_BUMPER), [halfLen * 0.90, 0.35, 0.72])[1]
+    const failedLeftRestY = transformPoint(restRoot, [halfLen * 0.90, 0.35, -0.72])[1]
+    const failedLeftDroopY = transformPoint(boneMat(offCenterPose, SCULPTED_BONE.PANEL_FRONT_BUMPER), [halfLen * 0.90, 0.35, -0.72])[1]
+    assert.ok(survivingRightDroopY <= survivingRightRestY + 1e-3, `${manifest.id}: surviving bumper corner does not rise above rest even with 2mm off-center bone pivot`)
+    assert.ok(failedLeftDroopY < survivingRightDroopY - 1.0, `${manifest.id}: failed bumper corner still hangs far lower than surviving corner`)
+
+    // 3f. Minor 5 regression: decoder origin-fallback rig (`pivot: [0, 0, 0]`) still articulates all panels cleanly.
+    const originPivotRig = rig.map((b) => ({ ...b, pivot: [0, 0, 0] }))
+    const originArt = createPanelArticulationScratch()
+    evaluateVehiclePanelsInto(originArt, {
+      panelHealth: [0.25, 0.25, 0.25, 0.25, 0.25, 0.25],
+      manifest,
+      rig: originPivotRig,
+      carSize: testCar.size,
+      carKey: 7,
+      kinematics: { speedKmh: 90, roadPulse: 0.4, simTimeSec: 1.5 },
+    })
+    assert.ok(originArt[SCULPTED_PANEL_INDEX.HOOD].pivot[0] > 0.5 && originArt[SCULPTED_PANEL_INDEX.HOOD].rotRad[2] > 0.15)
+    assert.ok(originArt[SCULPTED_PANEL_INDEX.TAILGATE].pivot[0] < -0.5 && originArt[SCULPTED_PANEL_INDEX.TAILGATE].rotRad[2] < -0.1)
+    assert.ok(originArt[SCULPTED_PANEL_INDEX.DOOR_L].pivot[2] < -0.5 && originArt[SCULPTED_PANEL_INDEX.DOOR_R].pivot[2] > 0.5)
   }
   ok('progressive hood lift, airflow scaling, bumper corner sag, tailgate bounce & cabin-safe door jam verified on 2 manifests')
 }
@@ -456,6 +489,84 @@ function boneMat(pose, boneIdx) {
     settled = stepDampedPanelSpring(bounceSt, SCULPTED_PANEL_INDEX.HOOD, eq, 0, 14, 0.28, 0, 0.78, 1 / 60)
   }
   assert.ok(Math.abs(settled - eq) < 0.01, `hood spring damps smoothly to equilibrium (${settled.toFixed(4)} ~= ${eq})`)
+
+  // M4 regression: multiple fillSculptedRig calls in the same frameNo (LOD cross-fade + shadow) step spring ONCE & stay bit-identical.
+  const rigM4 = makeTestRig(VALOR_DUELIST_MANIFEST)
+  const carM4 = makeTestCar({ key: 77 })
+  const stOnce = createPanelSpringState()
+  const stTriple = createPanelSpringState()
+  const poseOnce = new Float32Array(SCULPTED_POSE_WORDS)
+  const posePass1 = new Float32Array(SCULPTED_POSE_WORDS)
+  const posePass2 = new Float32Array(SCULPTED_POSE_WORDS)
+  const posePass3 = new Float32Array(SCULPTED_POSE_WORDS)
+  for (let frameNo = 1; frameNo <= 20; frameNo++) {
+    const kin = {
+      speedKmh: 95,
+      roadPulse: frameNo <= 4 ? 0.9 : 0,
+      dtSec: 1 / 60,
+      simTimeSec: frameNo / 60,
+      frameNo,
+    }
+    fillSculptedRig(poseOnce, 0, carM4, [0, 0, 0], rigM4, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined, 'hero', {
+      panelHealth: [0.3, 0.3, 0.25, 0.35, 0.3, 0.3],
+      kinematics: kin,
+      springState: stOnce,
+    })
+    fillSculptedRig(posePass1, 0, carM4, [0, 0, 0], rigM4, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined, 'hero', {
+      panelHealth: [0.3, 0.3, 0.25, 0.35, 0.3, 0.3],
+      kinematics: kin,
+      springState: stTriple,
+    })
+    fillSculptedRig(posePass2, 0, carM4, [0, 0, 0], rigM4, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined, 'traffic', {
+      panelHealth: [0.3, 0.3, 0.25, 0.35, 0.3, 0.3],
+      kinematics: kin,
+      springState: stTriple,
+    })
+    fillSculptedRig(posePass3, 0, carM4, [0, 0, 0], rigM4, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined, 'coarse', {
+      panelHealth: [0.3, 0.3, 0.25, 0.35, 0.3, 0.3],
+      kinematics: kin,
+      springState: stTriple,
+    })
+  }
+  for (let p = 0; p < 6; p++) {
+    assert.equal(stTriple.angle[p], stOnce.angle[p], `M4: 3 fills/frame matches 1 fill/frame spring angle on panel ${p}`)
+  }
+  for (let b = SCULPTED_BONE.PANEL_FRONT_BUMPER; b <= SCULPTED_BONE.PANEL_AUX; b++) {
+    const mOnce = boneMat(poseOnce, b)
+    const m1 = boneMat(posePass1, b)
+    const m2 = boneMat(posePass2, b)
+    const m3 = boneMat(posePass3, b)
+    for (let k = 0; k < 16; k++) {
+      assert.equal(m1[k], mOnce[k], `M4: pass1 bone ${b}[${k}] matches single-fill trajectory`)
+      assert.equal(m2[k], mOnce[k], `M4: cross-fade tier2 bone ${b}[${k}] bit-identical to tier1`)
+      assert.equal(m3[k], mOnce[k], `M4: shadow/coarse pass3 bone ${b}[${k}] bit-identical to tier1`)
+    }
+  }
+
+  // Minor 1 regression: fixed-frequency buffet/rattle has zero phase scramble during acceleration at t = 60 s.
+  const accelScratch = createPanelArticulationScratch()
+  let prevHood = 0
+  let prevSign = 0
+  let reversals = 0
+  for (let i = 0; i < 120; i++) {
+    evaluateVehiclePanelsInto(accelScratch, {
+      panelHealth: [1, 1, 0.25, 1, 1, 1],
+      manifest: VALOR_DUELIST_MANIFEST,
+      rig: rigM4,
+      carSize: carM4.size,
+      carKey: 7,
+      kinematics: { speedKmh: 40 + i * 0.85, simTimeSec: 60 + i / 60 },
+    })
+    const cur = accelScratch[SCULPTED_PANEL_INDEX.HOOD].rotRad[2]
+    if (i > 0) {
+      const sign = Math.sign(cur - prevHood)
+      if (sign !== 0 && prevSign !== 0 && sign !== prevSign) reversals++
+      if (sign !== 0) prevSign = sign
+    }
+    prevHood = cur
+  }
+  // At 11.3 rad/s over 2.0 s (~3.6 cycles), genuine smooth oscillation has <= 8 half-cycle turning points (never ~80 phase-jump scrambles).
+  assert.ok(reversals <= 10, `Minor 1: hood acceleration at t=60s stays smooth with <= 10 reversals (got ${reversals})`)
 
   // Spring tracker lifecycle (create, reset, prune, delete).
   const springTracker = new PanelSpringTracker()
@@ -656,7 +767,10 @@ function boneMat(pose, boneIdx) {
   assert.equal(boneMat(afterDespawnPose, SCULPTED_BONE.PANEL_GRILLE_FRONT).every((v) => v === 0), true, 'retired detached grille bone zeroes cleanly')
   assert.equal(fillDetachedPanelPose(subMeshPose, 0, binding, parentCar, [10, 0, 20], VALOR_DUELIST_MANIFEST), false)
 
-  // Repair cleanup: detach hood & doorL, bind physical pieces, then retireCar('repair') -> clean reset!
+  // Repair cleanup (M3): detach hood & doorL, bind live physical pieces, then retireCar('repair'):
+  // - Parent car slots (`get`, `activeForCar`) clear immediately so repaired car can re-detach cleanly!
+  // - Still-live physical pieces stay orphaned in tracker with `meshDrawn === true` (ZERO voxel pop-back!)
+  //   until solver despawns them (`sync` / `retireBody`), whereas `releaseLiveBodies: true` or `clear()` releases immediately.
   const hoodPiece = { pos: [110, 11, 200], rot: [0, 0, 0, 1], born: { com: [4, 1, 7] }, meshDrawn: false }
   const doorPiece = { pos: [102, 10, 191], rot: [0, 0, 0, 1], born: { com: [5, 3, 1] }, meshDrawn: false }
   tracker.bindDetachedBody({ carId: 101, panelIndex: SCULPTED_PANEL_INDEX.HOOD, bodyId: 502, clipOff: [34, 6, 2], parentSize: parentCar.size, piece: hoodPiece })
@@ -665,10 +779,34 @@ function boneMat(pose, boneIdx) {
   assert.equal(hoodPiece.meshDrawn, true)
   assert.equal(doorPiece.meshDrawn, true)
   assert.equal(tracker.retireCar(101, 'repair'), 2)
+  assert.equal(tracker.get(101, SCULPTED_PANEL_INDEX.HOOD), null, 'repair clears parent hood slot immediately')
+  assert.equal(tracker.activeForCar(101).length, 0, 'repair clears activeForCar immediately')
+  assert.equal(hoodPiece.meshDrawn, true, 'M3: repair keeps live detached hood meshDrawn=true (zero voxel pop-back)')
+  assert.equal(doorPiece.meshDrawn, true, 'M3: repair keeps live detached door meshDrawn=true (zero voxel pop-back)')
+  assert.equal(tracker.allActive().length, 2, 'M3: orphaned live debris stays renderable via allActive() until despawn')
+  // Repaired car can crash again and detach a brand-new hood body (504) without colliding with orphaned body 502!
+  const hoodPiece2 = { pos: [112, 11, 200], rot: [0, 0, 0, 1], born: { com: [4, 1, 7] }, meshDrawn: false }
+  const reDetached = tracker.bindDetachedBody({ carId: 101, panelIndex: SCULPTED_PANEL_INDEX.HOOD, bodyId: 504, clipOff: [34, 6, 2], parentSize: parentCar.size, piece: hoodPiece2 })
+  assert.ok(reDetached && tracker.get(101, SCULPTED_PANEL_INDEX.HOOD)?.bodyId === 504)
+  assert.equal(tracker.getByBodyId(502)?.orphanedFromParent, true)
+  // Once orphaned bodies actually despawn in solver, sync retires them with zero leaks.
+  assert.equal(tracker.sync((id) => (id === 504 ? hoodPiece2 : null)), 1)
+  assert.equal(tracker.getByBodyId(502), null)
+  assert.equal(tracker.getByBodyId(503), null)
+  assert.equal(tracker.size, 1)
+  // Explicit teardown (`clear()`) releases all remaining bindings and restores meshDrawn=false.
+  tracker.clear()
   assert.equal(tracker.size, 0)
-  assert.equal(hoodPiece.meshDrawn, false)
-  assert.equal(doorPiece.meshDrawn, false)
-  assert.equal(retiredLog.filter((r) => r.reason === 'repair').length, 2)
+  assert.equal(hoodPiece2.meshDrawn, false)
+  // M2 unit check: subsequent carve SKIN_CLIP (`cutKind = 1`) on an already-bound detached body refreshes clipOff/clipSize in place.
+  const carvePiece = { pos: [120, 7, 200], rot: [0, 0, 0, 1], born: { com: [3, 3, 9.5] }, meshDrawn: false }
+  const bCarve = tracker.bindDetachedBody({ carId: 101, panelIndex: SCULPTED_PANEL_INDEX.FRONT_BUMPER, bodyId: 601, clipOff: [42, 1, 1], clipSize: [6, 6, 19], parentSize: parentCar.size, piece: carvePiece })
+  assert.ok(bCarve)
+  const refreshed = tracker.ingestSkinClip({ childId: 601, parentId: 101, cutKind: 1, off: [42, 1, 5], size: [6, 6, 15], params: [0, 0, 0, 0, 0, 0, 0, 0] })
+  assert.equal(refreshed, bCarve)
+  assert.deepEqual(bCarve.clipOff, [42, 1, 5], 'M2: cutKind=1 carve updates clipOff in place')
+  assert.deepEqual(bCarve.clipSize, [6, 6, 15], 'M2: cutKind=1 carve updates clipSize in place')
+  tracker.clear()
   // Invalid/NaN physical pose safely zeroes matrix and returns false.
   const badMat = new Float32Array(16).fill(9)
   assert.equal(
@@ -676,7 +814,7 @@ function boneMat(pose, boneIdx) {
     false,
   )
   assert.equal(badMat.every((v) => v === 0), true)
-  ok('detached physical body binding, voxel suppression, zero-pop (pos,rot) retargeting, despawn & repair cleanup verified')
+  ok('detached physical body binding, voxel suppression, zero-pop (pos,rot) retargeting, carve refresh, despawn & repair orphaning verified')
 }
 
 // ── 6. Asymmetric headlight & taillight shatter, deterministic flicker & kill ──
@@ -749,6 +887,78 @@ function boneMat(pose, boneIdx) {
   assert.equal(computeLampFlickerDamage(0.20, 1.0, 0, 1), 0.20, 'mild < 0.35 damage stays steady without flicker')
   assert.equal(computeLampFlickerDamage(0.75, 1.0, 0, 1), 1.0, 'threshold >= 0.75 kills lamp to 1.0')
 
+  // 6d2. B1 regression: calling fillSculptedRig the exact way sculpted-car-runtime.ts does (NO `damage` argument,
+  // no `simTimeSec`) writes steady severity (never frozen dark or frozen dimmed at t=0!) so shader `g.time` flickers live.
+  const runtimeRig = makeTestRig(VALOR_DUELIST_MANIFEST)
+  for (let seed = 1; seed <= 200; seed++) {
+    const rtCar = makeTestCar({
+      key: seed,
+      hide: [{ deform: { cornerDamage: new Float32Array([0.5, 0, 0, 0]), impactCount: 0 } }],
+    })
+    const rtPose = new Float32Array(SCULPTED_POSE_WORDS)
+    fillSculptedRig(rtPose, 0, rtCar, [0, 0, 0], runtimeRig, VALOR_DUELIST_MANIFEST, undefined, 0)
+    const LO = SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET
+    assert.ok(Math.abs(rtPose[LO + 0] - 0.5) < 1e-6, `B1: runtime default fill (seed=${seed}) keeps steady 0.5 without frozen t=0 flicker (got ${rtPose[LO + 0]})`)
+    assert.equal(rtPose[LO + 1], 0, `B1: undamaged headR stays 0 (seed=${seed})`)
+  }
+  const rtHeavyCar = makeTestCar({
+    key: 9,
+    hide: [{ deform: { cornerDamage: new Float32Array([0.78, 0, 0, 0]), impactCount: 0 } }],
+  })
+  const rtHeavyPose = new Float32Array(SCULPTED_POSE_WORDS)
+  fillSculptedRig(rtHeavyPose, 0, rtHeavyCar, [0, 0, 0], runtimeRig, VALOR_DUELIST_MANIFEST, undefined, 0)
+  assert.equal(rtHeavyPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 1, 'B1: runtime default fill kills lamp >= 0.75 cleanly to 1.0')
+  assert.equal(rtHeavyPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1], 0)
+
+  // 6d3. M1 regression: extra damage NEVER lowers any lamp's severity (zero relighting!), including detached bumper + 0.01 scuff.
+  const noScuffSpatial = computeLampDamage({ cornerDamage: [0, 0, 0, 0], detachedPanels: 1 << 0 })
+  const tinyScuffSpatial = computeLampDamage({ cornerDamage: [0.01, 0, 0, 0], detachedPanels: 1 << 0 })
+  for (let k = 0; k < 4; k++) {
+    assert.ok(tinyScuffSpatial[k] >= noScuffSpatial[k], `M1: adding 0.01 FL scuff never lowers lamp ${k} (${tinyScuffSpatial[k]} < ${noScuffSpatial[k]})`)
+  }
+  assert.equal(tinyScuffSpatial[1], 0, 'M1: undamaged headR stays 0')
+  // Deterministic 500-case monotonicity fuzz across (baseL, baseR, bumperHealth) + positive damage increments.
+  let rng = 0x51a7c3d1
+  const nextRand = () => {
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0
+    return rng / 4294967296
+  }
+  for (let trial = 0; trial < 500; trial++) {
+    const c0 = [nextRand(), nextRand(), nextRand(), nextRand()]
+    const c1 = [
+      Math.min(1, c0[0] + nextRand() * 0.4),
+      Math.min(1, c0[1] + nextRand() * 0.4),
+      Math.min(1, c0[2] + nextRand() * 0.4),
+      Math.min(1, c0[3] + nextRand() * 0.4),
+    ]
+    const ph0 = [nextRand(), nextRand(), 1, 1, 1, 1]
+    const ph1 = [Math.max(0, ph0[0] - nextRand() * 0.5), Math.max(0, ph0[1] - nextRand() * 0.5), 1, 1, 1, 1]
+    const before = computeLampDamage({ cornerDamage: c0, panelHealth: ph0 })
+    const after = computeLampDamage({ cornerDamage: c1, panelHealth: ph1 })
+    for (let k = 0; k < 4; k++) {
+      assert.ok(after[k] + 1e-7 >= before[k], `M1 monotonicity trial ${trial} corner ${k}: ${after[k]} < ${before[k]}`)
+    }
+  }
+
+  // 6d4. Minor 3 regression: moderate 80 cells/s (~29 km/h) corner hit is NOT double-counted into instant kill.
+  const flHeadFine = glbMetersToCrashFineCell(
+    [VALOR_DUELIST_MANIFEST.lamps.headMeters[0], VALOR_DUELIST_MANIFEST.lamps.headMeters[1], -Math.abs(VALOR_DUELIST_MANIFEST.lamps.headMeters[2])],
+    VALOR_DUELIST_MANIFEST,
+    [48, 14, 21],
+    4,
+  )
+  const midHitDeform = {
+    front: 0,
+    fineSize: new Float64Array([48 * 4, 14 * 4, 21 * 4]),
+    per: 4,
+    cornerDamage: new Float32Array([0.38, 0, 0, 0]),
+    impactCount: 1,
+    impacts: new Float32Array([flHeadFine[0], flHeadFine[1], flHeadFine[2], 1, 0, 0, 80, 9000]),
+  }
+  const midHitOut = computeLampDamage({ deform: midHitDeform, manifest: VALOR_DUELIST_MANIFEST })
+  assert.ok(midHitOut[0] >= LAMP_FLICKER_MIN && midHitOut[0] < LAMP_KILL_THRESHOLD, `Minor 3: 80 cells/s (~29 km/h) corner hit stays in flicker band (got ${midHitOut[0].toFixed(3)})`)
+  assert.equal(midHitOut[1], 0, 'Minor 3: undamaged headR stays 0')
+
   // 6e. fillSculptedRig writes asymmetric lampDamage into SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET and resets cleanly on repair!
   const rig = makeTestRig(VALOR_DUELIST_MANIFEST)
   const dents = new VehicleDeformation()
@@ -798,9 +1008,10 @@ function boneMat(pose, boneIdx) {
   ok('asymmetric lampDamage flicker/kill, local impact proximity & fillSculptedRig LAMP_DAMAGE_OFFSET + repair reset verified')
 }
 
-// ── 7. Optional end-to-end real `core.wasm` wall-crash detachment & repair check ──
+// ── 7. End-to-end real `core.wasm` wall-crash detachment, zero-pop, sphere carve & repair check ──
 const wasmPath = join(here, '../page/core.wasm')
-if (existsSync(wasmPath)) {
+assert.equal(existsSync(wasmPath), true, 'Missing engine/page/core.wasm. Run "npm --prefix engine run core" first.')
+{
   const wasmBytes = await readFile(wasmPath)
   const core = (await WebAssembly.instantiate(wasmBytes, {})).instance.exports
   core.fine_cells(1)
@@ -853,22 +1064,23 @@ if (existsSync(wasmPath)) {
       tracker.retireBody(id, 'despawn')
     }
     for (const sc of told.skinClips) {
-      const parsed = parseDetachedPanelSkinClip(sc)
-      if (parsed?.role === 'child') {
-        tracker.ingestSkinClip(sc, { parentSize: spec.size, piece: pieces.get(sc.childId) ?? null })
-      }
+      // Feed ALL SKIN_CLIPs (cutKind 5 initial detach + cutKind 1..3 subsequent carves) straight into tracker!
+      tracker.ingestSkinClip(sc, { parentSize: spec.size, piece: pieces.get(sc.childId) ?? null })
     }
     tracker.sync((id) => pieces.get(id), () => spec.size)
   }
 
   ingest(new Uint32Array(core.memory.buffer, core.bodies_words(), initN).slice())
+  const carOrigBornLow = [...pieces.get(carId).born.low]
   for (let i = 0; i < 15; i++) {
     const n = core.bodies_advance(1 / 60)
     if (n > 0) ingest(new Uint32Array(core.memory.buffer, core.bodies_words(), n).slice())
   }
   assert.equal(core.living_kick(carId, 112, 0, 0), 1)
+  const rigCore = makeTestRig(VALOR_DUELIST_MANIFEST)
   let firstDetachedMat = null
   let movedDetached = false
+  let checkedRealZeroPop = false
   for (let i = 0; i < 85; i++) {
     const n = core.bodies_advance(1 / 60)
     if (n > 0) ingest(new Uint32Array(core.memory.buffer, core.bodies_words(), n).slice())
@@ -879,6 +1091,32 @@ if (existsSync(wasmPath)) {
       assert.ok(m && m.every(Number.isFinite))
       if (!firstDetachedMat) {
         firstDetachedMat = m
+        // Minor 5: compare real core.wasm detached bumper matrix on its detach tick against parent car bone[0]!
+        const carPieceLive = pieces.get(carId)
+        assert.ok(carPieceLive)
+        const parentPose = new Float32Array(SCULPTED_POSE_WORDS)
+        const carOff = [
+          carPieceLive.born.low[0] - carOrigBornLow[0] + carPieceLive.born.com[0],
+          carPieceLive.born.low[1] - carOrigBornLow[1] + carPieceLive.born.com[1],
+          carPieceLive.born.low[2] - carOrigBornLow[2] + carPieceLive.born.com[2],
+        ]
+        fillSculptedRig(
+          parentPose,
+          0,
+          { key: carId, pos: carPieceLive.pos, rot: carPieceLive.rot, off: carOff, size: spec.size, hide: [], lamps: [0, 0, 1, 1] },
+          [0, 0, 0],
+          rigCore,
+          VALOR_DUELIST_MANIFEST,
+          undefined,
+          0,
+        )
+        const bumperPt = [VALOR_DUELIST_MANIFEST.authoredLengthMeters * 0.45, 0.35, 0]
+        const onParent = transformPoint(boneMat(parentPose, 0), bumperPt)
+        const onDetached = transformPoint(m, bumperPt)
+        const popDist = Math.hypot(onDetached[0] - onParent[0], onDetached[1] - onParent[1], onDetached[2] - onParent[2])
+        // On the exact detach tick, detached bumper gets a single-step impulse (<= 2 cells / 20 cm), never a full box-size offset jump!
+        assert.ok(popDist < 3.0, `Minor 5: real core.wasm detached bumper aligns with parent car pose at detach (delta=${popDist.toFixed(3)} cells)`)
+        checkedRealZeroPop = true
       } else if (
         Math.hypot(m[12] - firstDetachedMat[12], m[13] - firstDetachedMat[13], m[14] - firstDetachedMat[14]) > 0.25
       ) {
@@ -888,14 +1126,60 @@ if (existsSync(wasmPath)) {
   }
   const phys = unpackPhysicalDamage(new Uint32Array(core.memory.buffer, core.living_damage_ptr(), core.living_damage_get(carId)))
   assert.ok(phys && (phys.detached_panels & (1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER)) !== 0, 'real core.wasm detached front bumper')
-  assert.ok(firstDetachedMat && movedDetached, 'real core.wasm detached physical bumper moved/tumbled across steps')
+  assert.ok(firstDetachedMat && movedDetached && checkedRealZeroPop, 'real core.wasm detached physical bumper aligned at detach and tumbled across steps')
 
+  // M2 real-core regression: sphere-carve one end of the live detached bumper -> SKIN_CLIP updates clipOff with zero mesh jump!
+  const bLive = tracker.get(carId, SCULPTED_PANEL_INDEX.FRONT_BUMPER)
+  assert.ok(bLive && bLive.piece)
+  const matBeforeCarve = computeDetachedPanelMatrix(bLive, VALOR_DUELIST_MANIFEST, [0, 0, 0], spec.size)
+  const samplePtCarve = [VALOR_DUELIST_MANIFEST.authoredLengthMeters * 0.45, 0.35, 0]
+  const ptBeforeCarve = transformPoint(matBeforeCarve, samplePtCarve)
+  const prevClipOff = [...bLive.clipOff]
+  // Carve one lateral corner of the detached bumper so its bounding box shrinks and `off` shifts in real core.wasm.
+  const [qx, qy, qz, qw] = bLive.piece.rot
+  const localEdge = [0, 0, -bLive.piece.born.com[2] + 1.5]
+  const txq = 2 * (qy * localEdge[2] - qz * localEdge[1])
+  const tyq = 2 * (qz * localEdge[0] - qx * localEdge[2])
+  const tzq = 2 * (qx * localEdge[1] - qy * localEdge[0])
+  const carveWorld = [
+    bLive.piece.pos[0] + localEdge[0] + qw * txq + (qy * tzq - qz * tyq),
+    bLive.piece.pos[1] + localEdge[1] + qw * tyq + (qz * txq - qx * tzq),
+    bLive.piece.pos[2] + localEdge[2] + qw * tzq + (qx * tyq - qy * txq),
+  ]
+  const carveN = core.bodies_carve_sphere(bLive.bodyId, carveWorld[0], carveWorld[1], carveWorld[2], 4.5)
+  assert.ok(carveN > 0, 'M2: real core.wasm bodies_carve_sphere emitted records for detached bumper')
+  ingest(new Uint32Array(core.memory.buffer, core.bodies_words(), carveN).slice())
+  const bAfterCarve = tracker.getByBodyId(bLive.bodyId)
+  assert.ok(bAfterCarve && bAfterCarve.active && bAfterCarve.piece)
+  const offChanged =
+    bAfterCarve.clipOff[0] !== prevClipOff[0] ||
+    bAfterCarve.clipOff[1] !== prevClipOff[1] ||
+    bAfterCarve.clipOff[2] !== prevClipOff[2]
+  assert.equal(offChanged, true, `M2: sphere carve shifted real clipOff (${prevClipOff.join(',')} -> ${bAfterCarve.clipOff.join(',')})`)
+  const matAfterCarve = computeDetachedPanelMatrix(bAfterCarve, VALOR_DUELIST_MANIFEST, [0, 0, 0], spec.size)
+  const ptAfterCarve = transformPoint(matAfterCarve, samplePtCarve)
+  const carveJump = Math.hypot(ptAfterCarve[0] - ptBeforeCarve[0], ptAfterCarve[1] - ptBeforeCarve[1], ptAfterCarve[2] - ptBeforeCarve[2])
+  assert.ok(carveJump < 1e-3, `M2: real core.wasm sphere carve causes zero mesh jump (got ${carveJump.toFixed(6)} cells)`)
+
+  // M3 real-core regression: core.living_repair restores parent car without despawning detached debris;
+  // retireCar(carId, 'repair') detaches parent slot while keeping still-live street bumper meshDrawn === true (zero voxel pop-back!).
+  const debrisBodyId = bAfterCarve.bodyId
   assert.equal(core.living_repair(carId), 1)
   assert.ok(tracker.retireCar(carId, 'repair') >= 1)
-  assert.equal(tracker.size, 0)
-  ok('real core.wasm wall-crash detachment, live tumbling retargeting & living_repair cleanup verified')
-} else {
-  ok('real core.wasm check skipped (core.wasm not built; run npm --prefix engine run core to include)')
+  assert.equal(tracker.get(carId, SCULPTED_PANEL_INDEX.FRONT_BUMPER), null, 'M3: parent slot cleared on living_repair')
+  for (let i = 0; i < 30; i++) {
+    const n = core.bodies_advance(1 / 60)
+    if (n > 0) ingest(new Uint32Array(core.memory.buffer, core.bodies_words(), n).slice())
+  }
+  const debrisAfterRepair = pieces.get(debrisBodyId)
+  assert.ok(debrisAfterRepair, 'M3: real core.wasm detached bumper remains alive 30 steps after living_repair')
+  assert.equal(debrisAfterRepair.meshDrawn, true, 'M3: live detached bumper stays meshDrawn===true after living_repair (zero voxel pop-back)')
+  assert.equal(tracker.getByBodyId(debrisBodyId)?.orphanedFromParent, true, 'M3: live debris tracked as orphaned until despawn')
+  // Once solver actually despawns the debris body, tracker cleans up completely.
+  pieces.delete(debrisBodyId)
+  tracker.sync((id) => pieces.get(id), () => spec.size)
+  assert.equal(tracker.getByBodyId(debrisBodyId), null, 'M3: orphaned debris cleans up cleanly upon solver despawn')
+  ok('real core.wasm wall-crash detachment, zero-pop alignment, sphere-carve clipOff refresh & living_repair voxel-safe orphaning verified')
 }
 
 console.log('vehicle-damage-panels ok')
