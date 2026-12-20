@@ -1,6 +1,7 @@
 // Vehicle-agnostic sculpted-car automotive paint PBR WGSL hooks (#2163, #2177).
-// Wave 1.1: dual-layer metallic micro-flakes in 3D object space (`rest` coords, zero UV seams),
-// clearcoat orange peel, micro-swirl roughness modulation, Beer-Lambert clearcoat absorption depth,
+// Wave 1.1: dual-layer metallic micro-flakes in 3D object space (`rest` coords, zero UV seams,
+// bone-space normal perturbation locked to the car under yaw/pitch/roll), clearcoat orange peel,
+// micro-swirl roughness modulation, Snell-refracted Beer-Lambert clearcoat absorption depth,
 // deep envProbe/sky/studio-tube reflections, and per-instance `HuskPaintOverride` repaint masking.
 // All hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`), use single
 // exits for predictable WebKit Metal AGX compile times, and gate every modification strictly on
@@ -9,10 +10,12 @@
 /** Frozen physical/AA tuning constants mirroring the literals inside `VEHICLE_PBR_PAINT_WGSL`. */
 export const VEHICLE_PBR_PAINT_SPEC = Object.freeze({
   flakeFreqFineCells: 10.0,
-  flakeAaStartCellFw: 0.45,
-  flakeAaEndCellFw: 1.85,
-  flakeAaStartFw: 0.045,
-  flakeAaEndFw: 0.185,
+  flakeAaStartCellFw: 0.28,
+  flakeAaEndCellFw: 0.95,
+  flakeAaStartFw: 0.028,
+  flakeAaEndFw: 0.095,
+  stockFlakeMetalLo: 0.05,
+  stockFlakeMetalHi: 0.20,
   peelLongAaStartFw: 0.06,
   peelLongAaEndFw: 0.28,
   peelFineAaStartFw: 0.025,
@@ -56,7 +59,7 @@ struct PaintFlakeCell {
 
 // 3D object-space 2x2x2 Voronoi micro-flake kernel in 2.5 cm fine-cell rest coordinates.
 // Sites jitter by at most +/-0.22 so any cell outside the 2x2x2 cube lies >= 0.78 away,
-// strictly beyond the flake disc radius (<= 0.64), guaranteeing seam-free transitions.
+// strictly beyond the flake disc radius (<= 0.52), guaranteeing seam-free transitions.
 fn paintFlake3D(restPos: vec3f, freq: f32) -> PaintFlakeCell {
   let q = restPos * freq;
   let base = floor(q - vec3f(0.5));
@@ -85,14 +88,14 @@ fn paintFlake3D(restPos: vec3f, freq: f32) -> PaintFlakeCell {
   return PaintFlakeCell(sqrt(bestD2), h2.x, tilt);
 }
 
-// Duff et al. (2017) branchless orthonormal basis for UV-free 3D micro-flake normal perturbation.
-fn paintFlakeNormal(n: vec3f, tilt: vec2f, spread: f32) -> vec3f {
-  let s = select(-1.0, 1.0, n.z >= 0.0);
-  let a = -1.0 / (s + n.z);
-  let b = n.x * n.y * a;
-  let t1 = vec3f(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
-  let t2 = vec3f(b, s + n.y * n.y * a, -n.y);
-  let perturbed = n + (t1 * tilt.x + t2 * tilt.y) * spread;
+// Duff et al. (2017) branchless orthonormal basis in bone/object space for car-locked micro-flake tilt.
+fn paintFlakeNormal(localN: vec3f, tilt: vec2f, spread: f32) -> vec3f {
+  let s = select(-1.0, 1.0, localN.z >= 0.0);
+  let a = -1.0 / (s + localN.z);
+  let b = localN.x * localN.y * a;
+  let t1 = vec3f(1.0 + s * localN.x * localN.x * a, s * b, -s * localN.x);
+  let t2 = vec3f(b, s + localN.y * localN.y * a, -localN.y);
+  let perturbed = localN + (t1 * tilt.x + t2 * tilt.y) * spread;
   return perturbed * inverseSqrt(max(dot(perturbed, perturbed), 1e-8));
 }
 
@@ -144,17 +147,24 @@ struct PaintFinishParams {
 }
 
 // Shared finish decoder for surface & radiance stages so stock metallic paint and HuskPaintOverride
-// presets (solid gloss, metallic flake, pearl, satin wrap, matte wrap) stay strictly consistent.
-fn paintDecodeFinish(m: SculptedMaterial, surf: SculptedSurface, paintFinish: vec4f) -> PaintFinishParams {
-  let finishOn = paintFinish.w > 0.5;
+// presets stay strictly consistent and obey paintColor.a (repaintW == 0 => exact stock no-op).
+fn paintDecodeFinish(
+  m: SculptedMaterial,
+  surf: SculptedSurface,
+  paintFinish: vec4f,
+  repaintW: f32,
+) -> PaintFinishParams {
+  let finishOn = paintFinish.w > 0.5 && repaintW > 0.001;
   let pearl = finishOn && paintFinish.w >= 3.0;
   let overrideFlake = clamp(paintFinish.w - select(1.0, 3.0, pearl), 0.0, 1.0);
+  // Skip stock metallic flakes on solid enamel/urethane paints with tiny residual metal (<= 0.05).
+  let metalGate = smoothstep(0.05, 0.20, surf.metal);
   let stockFlake = select(
-    clamp(surf.metal * 0.85, 0.0, 1.0) * smoothstep(0.05, 0.35, surf.coat),
+    clamp(surf.metal * 0.85, 0.0, 1.0) * metalGate * smoothstep(0.05, 0.35, surf.coat),
     clamp(m.extra0.x, 0.0, 1.0),
     m.extra0.x > 0.001,
   );
-  let flake = select(stockFlake, overrideFlake, finishOn);
+  let flake = select(stockFlake, mix(stockFlake, overrideFlake, repaintW), finishOn);
   let rough = select(surf.rough, clamp(paintFinish.x, 0.045, 0.98), finishOn);
   let metal = select(surf.metal, clamp(paintFinish.y, 0.0, 1.0), finishOn);
   let coat = select(surf.coat, clamp(paintFinish.z, 0.0, 1.0), finishOn);
@@ -173,12 +183,12 @@ fn vehiclePbrPaintNormalSlope(
   let fSafe = max(fw, 0.0);
   if (m.flags.x > 0.5 && m.flags.y < 0.5 && m.optics.y <= 0.001 && fSafe < 0.5) {
     let coatWeight = clamp(mix(0.30, 1.0, clamp(m.mr.z, 0.0, 1.0)) * knobs.paint0.z, 0.0, 1.5);
-    // Long-wave urethane clearcoat peel (~10 mm wavelength) + 37-deg rotated fine micro-peel (~4.5 mm).
+    // Subtle factory-buffed clearcoat peel: long-wave (~10 mm) + 37-deg rotated fine peel (~4.5 mm).
     let longAA = 1.0 - smoothstep(0.06, 0.28, fSafe);
     let fineAA = 1.0 - smoothstep(0.025, 0.13, fSafe);
-    let gLong = paintPeelGrad(panel * 2.5) * (0.0085 * longAA);
+    let gLong = paintPeelGrad(panel * 2.5) * (0.0045 * longAA);
     let rotPanel = vec2f(panel.x * 0.8 - panel.y * 0.6, panel.x * 0.6 + panel.y * 0.8);
-    let gFineRaw = paintPeelGrad(rotPanel * 5.6 + vec2f(17.3, 9.1)) * (0.0040 * fineAA);
+    let gFineRaw = paintPeelGrad(rotPanel * 5.6 + vec2f(17.3, 9.1)) * (0.0022 * fineAA);
     let gFine = vec2f(gFineRaw.x * 0.8 + gFineRaw.y * 0.6, -gFineRaw.x * 0.6 + gFineRaw.y * 0.8);
     slope = (gLong + gFine) * coatWeight;
   }
@@ -207,11 +217,13 @@ fn vehiclePbrPaintSurface(
     let fSafe = max(fw, 0.0);
 
     // 1. Per-instance HuskPaintOverride repaint (strict no-op when paintColor.a <= 0).
-    // Preserves baked AO/shading luminance ratios across light, dark, textured, and palette assets.
+    // Honors authored/measured paint reference luminance in m.extra0.y for texture-atlas cars,
+    // falling back to coarse albedo mip * m.albedo for dedicated paint textures/factors.
     let repaintW = clamp(paintColor.a, 0.0, 1.0);
     if (repaintW > 0.001) {
       let srcLum = dot(max(outSurf.base.rgb, vec3f(0.0)), lumaW);
-      let rawRef = dot(max(avgTexRgb * m.albedo.rgb, vec3f(0.0)), lumaW);
+      let texRef = dot(max(avgTexRgb * m.albedo.rgb, vec3f(0.0)), lumaW);
+      let rawRef = select(texRef, m.extra0.y, m.extra0.y > 0.002);
       let uvRatio = select(1.0, clamp(srcLum / max(rawRef, 0.002), 0.18, 1.35), rawRef > 0.002);
       let paletteRatio = clamp(dot(max(in.color.rgb, vec3f(0.0)), lumaW), 0.18, 1.35);
       let shadeRatio = select(uvRatio, paletteRatio, m.flags.z > 0.5);
@@ -219,9 +231,9 @@ fn vehiclePbrPaintSurface(
       outSurf.base = vec4f(mix(outSurf.base.rgb, targetRgb, repaintW), outSurf.base.a);
     }
 
-    // 2. Decode finish override + apply neutral-by-default workbench paint knobs.
-    let fin = paintDecodeFinish(m, outSurf, paintFinish);
-    let finishBlend = select(1.0, repaintW, repaintW > 0.001);
+    // 2. Decode finish override (gated & blended strictly by repaintW) + workbench paint knobs.
+    let fin = paintDecodeFinish(m, outSurf, paintFinish, repaintW);
+    let finishBlend = repaintW;
     let rawRough = select(outSurf.rough, mix(outSurf.rough, fin.rough, finishBlend), fin.finishOn);
     let knobRough = clamp(rawRough * knobs.paint0.x + knobs.paint0.y, 0.045, 1.0);
     let r2 = knobRough * knobRough;
@@ -285,8 +297,9 @@ fn vehiclePbrPaintSurface(
   }
 }
 
-// Post-combine paint radiance hook: 3D object-space distance-AA metallic micro-flake sparkle,
-// curvature-antialiased studio clearcoat LED tube ribbons, and deep clearcoat reflection contrast.
+// Post-combine paint radiance hook: 3D object-space distance-AA metallic micro-flake sparkle
+// (with bone-space car-locked micro-normals), curvature-antialiased studio LED tube clearcoat
+// ribbons, and deep clearcoat reflection contrast.
 // Called in uniform control flow (safe for fwidth/textureSample); gates writes on paint flag.
 fn vehiclePbrPaintRadiance(
   in: SculptedV,
@@ -302,16 +315,17 @@ fn vehiclePbrPaintRadiance(
   var outLit = baseLit;
   let isPaint = m.flags.x > 0.5 && m.flags.y < 0.5 && m.optics.y <= 0.001;
   if (isPaint) {
-    let fin = paintDecodeFinish(m, surf, paintFinish);
+    let repaintW = clamp(sculptedPose[in.car].paintColor.a, 0.0, 1.0);
+    let fin = paintDecodeFinish(m, surf, paintFinish, repaintW);
     let clearF = schlickF(litEnv.nv, vec3f(0.04)).r * surf.coat;
     let trans = 1.0 - clearF;
     let directTrans = trans * (1.0 - surf.coat * schlickF(litEnv.nl, vec3f(0.04)).r);
 
-    // 1. 3D object-space metallic micro-flake sparkle & micro-normal perturbation beneath clearcoat.
-    // Smooth monotonic distance/footprint AA fade keeps flakes crisp up close and 0.0 at distance.
+    // 1. 3D object-space metallic micro-flake sparkle & car-locked bone-space normal perturbation.
+    // Smooth Nyquist-aligned AA fade (0.28..0.95 flake cells/pixel) prevents TAA shimmer at 1-4 m.
     let flakeFreq = 10.0;
     let cellFw = max(fw, 0.0) * flakeFreq;
-    let flakeAA = 1.0 - smoothstep(0.45, 1.85, cellFw);
+    let flakeAA = 1.0 - smoothstep(0.28, 0.95, cellFw);
     let wearKeep = 1.0 - clamp(surf.wear, 0.0, 1.0);
     let flakeWeight = fin.flake * flakeAA * wearKeep * smoothstep(0.02, 0.25, max(surf.coat, surf.metal));
     if (flakeWeight > 0.001) {
@@ -320,9 +334,17 @@ fn vehiclePbrPaintRadiance(
       let densityGate = smoothstep(0.28, 0.86, flake.seed);
       let flakeVis = disc * densityGate * flakeWeight;
       if (flakeVis > 0.0005) {
-        let flakeN = paintFlakeNormal(surf.n, flake.tilt, 0.22);
+        // Transform surface normal to bone space, apply flake tilt there, then transform back to world
+        // so flake orientation stays strictly locked to the car under yaw/pitch/roll (no world-Z flip).
+        let pose = sculptedPose[in.car].bone[in.ids.x];
+        let localNRaw = (vec4f(surf.n, 0.0) * pose).xyz;
+        let localN = localNRaw * inverseSqrt(max(dot(localNRaw, localNRaw), 1e-8));
+        let flakeLocalN = paintFlakeNormal(localN, flake.tilt, 0.22);
+        let flakeNRaw = (pose * vec4f(flakeLocalN, 0.0)).xyz;
+        let flakeN = flakeNRaw * inverseSqrt(max(dot(flakeNRaw, flakeNRaw), 1e-8));
+
         let nhF = clamp(dot(flakeN, litEnv.h), 0.0, 1.0);
-        let flakeAlpha = mix(0.075, 0.24, smoothstep(0.20, 1.85, cellFw));
+        let flakeAlpha = mix(0.075, 0.24, smoothstep(0.15, 0.95, cellFw));
         let a2 = flakeAlpha * flakeAlpha;
         let denom = (1.0 - nhF * nhF) + a2 * nhF * nhF;
         let ndf = min(a2 / max(PI * denom * denom, 1e-5), 12.0);
