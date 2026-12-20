@@ -31,7 +31,7 @@ export const SCULPTED_MATERIAL_LAYOUT = Object.freeze({
 })
 /** Frozen 28-bone skeletal rig count shared across all sculpted cars and 5-tier LODs (#2163). */
 export const SCULPTED_BONE_COUNT = 28
-/** Core rig bones (0..15) validated under strict L0/L1 decoding (optional bones 16..27 fall back gracefully). */
+/** Standard rig bones (0..15) validated under strict L0/L1 decoding, excluding omitted controls. */
 export const SCULPTED_CORE_BONE_COUNT = 16
 /** Number of sculpted LOD tiers (L0 hero .. L4 distant). */
 export const SCULPTED_LOD_COUNT = 5
@@ -64,8 +64,8 @@ export const SCULPTED_BONE = Object.freeze({
   PANEL_TAILGATE: 23,
   PANEL_GRILLE_FRONT: 24,
   PANEL_AUX: 25,
-  RESERVED_0: 26,
-  RESERVED_1: 27,
+  DOOR_RL: 26,
+  DOOR_RR: 27,
 })
 
 /**
@@ -189,6 +189,7 @@ interface GltfTextureInfo {
 
 interface GltfMaterialJson {
   readonly name?: string
+  readonly alphaMode?: string
   readonly extras?: Record<string, unknown>
   readonly pbrMetallicRoughness?: {
     readonly baseColorFactor?: readonly number[]
@@ -308,7 +309,7 @@ export interface SculptedCarDecodeOptions {
   readonly defaultDoorOpenDegrees?: number
   /** Tier capability level (`hero` L0 / `traffic` L1 keep strict validation; `coarse` L2..L4 allows omitted cabin/glass/controls). */
   readonly tierKind?: SculptedTierKind
-  /** Require all 16 core rig bones (0..15) to be discovered on non-coarse tiers (overrides `rig.strictRig`). */
+  /** Require the manifest's configured rig on non-coarse tiers (overrides `rig.strictRig`). */
   readonly strictRig?: boolean
   /** Optional manifest wheelbase (meters); validated against decoded front/rear wheel hubs when all 4 hubs exist. */
   readonly expectedWheelbaseMeters?: number
@@ -320,6 +321,7 @@ export interface SculptedRigBone {
   readonly pivot: Vec3
   readonly axis: Vec3
   readonly openRadians: number
+  readonly steerLimitRad?: number
   readonly present: boolean
 }
 
@@ -850,7 +852,11 @@ export async function decodeSculptedGlb(
     code: SCULPTED_OPTICAL_ROLE_CODES[r.role],
   }))
 
-  const mats = new Float32Array(SCULPTED_MATERIAL_FLOATS * doc.materials.length)
+  const lampRoles = { head: 1, tail: 2, marker: 3 }
+  const lampRules = (options.materials?.lampNodes ?? []).map((rule) => ({
+    ...rule, role: lampRoles[rule.role], re: new RegExp(rule.pattern, rule.flags ?? ''), variants: new Map<number, number>(),
+  }))
+  const records: number[] = []
   const materials: SculptedDecodedMaterial[] = doc.materials.map((m, index) => {
     const name = m.name ?? `material_${index}`
     const extras = m.extras ?? {}
@@ -859,7 +865,6 @@ export async function decodeSculptedGlb(
     const cc = ex.KHR_materials_clearcoat ?? {}
     const sp = ex.KHR_materials_specular ?? {}
     const sh = ex.KHR_materials_sheen ?? {}
-    const tr = ex.KHR_materials_transmission?.transmissionFactor ?? 0
     const ior = ex.KHR_materials_ior?.ior ?? 1.5
     const strength = ex.KHR_materials_emissive_strength?.emissiveStrength ?? 1
 
@@ -906,6 +911,11 @@ export async function decodeSculptedGlb(
     const nearestMeta = mrSampler?.minFilter === 9728
 
     const baseCol = p.baseColorFactor ?? [1, 1, 1, 1]
+    // An alpha-blended window stores opacity in base alpha. The glass shader uses alpha
+    // for the aperture mask, so transfer opacity to transmission once and leave it clear.
+    const alphaWindow = opticalRole === SCULPTED_OPTICAL_ROLE_CODES.solar_glass && m.alphaMode === 'BLEND' &&
+      !ex.KHR_materials_transmission
+    const tr = alphaWindow ? 1 - (baseCol[3] ?? 1) : ex.KHR_materials_transmission?.transmissionFactor ?? 0
     const emissive = m.emissiveFactor ?? [0, 0, 0]
     const sheenCol = sh.sheenColorFactor ?? [0, 0, 0]
     const f0 = Math.pow((ior - 1) / (ior + 1), 2) * (sp.specularFactor ?? 1)
@@ -913,22 +923,36 @@ export async function decodeSculptedGlb(
     const extra0 = readExtraVec4(extras.pbrExtra0)
     const extra1 = readExtraVec4(extras.pbrExtra1)
 
-    mats.set(
-      [
-        baseCol[0] ?? 1, baseCol[1] ?? 1, baseCol[2] ?? 1, baseCol[3] ?? 1,
-        p.roughnessFactor ?? 1, p.metallicFactor ?? 1, cc.clearcoatFactor ?? 0, cc.clearcoatRoughnessFactor ?? 0,
-        (emissive[0] ?? 0) * strength, (emissive[1] ?? 0) * strength, (emissive[2] ?? 0) * strength,
-        m.normalTexture ? (m.normalTexture.scale ?? 1) : 0,
-        f0, tr, specSource, cc.clearcoatTexture ? 1 : 0,
-        sheenCol[0] ?? 0, sheenCol[1] ?? 0, sheenCol[2] ?? 0, sh.sheenRoughnessFactor ?? 0,
-        paint ? 1 : 0, cabin ? 1 : 0, nearestMeta ? 1 : 0, opticalRole,
-        extra0[0], extra0[1], extra0[2], extra0[3],
-        extra1[0], extra1[1], extra1[2], extra1[3],
-      ],
-      index * SCULPTED_MATERIAL_FLOATS,
+    records.push(
+      baseCol[0] ?? 1, baseCol[1] ?? 1, baseCol[2] ?? 1, alphaWindow ? 1 : baseCol[3] ?? 1,
+      p.roughnessFactor ?? 1, p.metallicFactor ?? 1, cc.clearcoatFactor ?? 0, cc.clearcoatRoughnessFactor ?? 0,
+      (emissive[0] ?? 0) * strength, (emissive[1] ?? 0) * strength, (emissive[2] ?? 0) * strength,
+      m.normalTexture ? (m.normalTexture.scale ?? 1) : 0,
+      f0, tr, specSource, cc.clearcoatTexture ? 1 : 0,
+      sheenCol[0] ?? 0, sheenCol[1] ?? 0, sheenCol[2] ?? 0, sh.sheenRoughnessFactor ?? 0,
+      paint ? 1 : 0, cabin ? 1 : 0, nearestMeta ? 1 : 0, opticalRole,
+      extra0[0], extra0[1], extra0[2], extra0[3],
+      extra1[0], extra1[1], extra1[2], extra1[3],
     )
     return { name, tex, glass: tr > 0, nearestMeta, paint, cabin, opticalRole }
   })
+
+  // A lamp on shared metal or lens stock needs its own shader record, not another copy of the textures.
+  function lampVariant(source: number, rule: (typeof lampRules)[number]): number {
+    if (!rule.opticalRole && !rule.emissiveRgb) return source
+    const existing = rule.variants.get(source)
+    if (existing !== undefined) return existing
+    const material = materials[source]
+    const opticalRole = rule.opticalRole ? SCULPTED_OPTICAL_ROLE_CODES[rule.opticalRole] : material.opticalRole
+    const start = source * SCULPTED_MATERIAL_FLOATS
+    const values = records.slice(start, start + SCULPTED_MATERIAL_FLOATS)
+    values[SCULPTED_MATERIAL_LAYOUT.FLAGS_OFFSET + 3] = opticalRole
+    if (rule.emissiveRgb) values.splice(SCULPTED_MATERIAL_LAYOUT.EMISSION_OFFSET, 3, ...rule.emissiveRgb)
+    records.push(...values)
+    const index = materials.push({ ...material, opticalRole }) - 1
+    rule.variants.set(source, index)
+    return index
+  }
 
   const decodeImagesPromise: Promise<SculptedDecodedImage[]> = Promise.all(
     referencedOrigTextures.map(async (origTexIdx) => {
@@ -956,8 +980,12 @@ export async function decodeSculptedGlb(
   )
 
   // Initialize frozen 28-bone rig table with safe defaults so coarse/partial/synthetic GLBs stay ABI-valid.
-  const doorFlName = options.rig?.doorNodes?.fl ?? 'Door_FL'
-  const doorFrName = options.rig?.doorNodes?.fr ?? 'Door_FR'
+  const doors = options.rig?.doorNodes
+  const doorFlName = doors?.fl ?? 'Door_FL'
+  const doorFrName = doors?.fr ?? 'Door_FR'
+  // A distant shell may retain door transforms for fixed mirrors even after losing its cabin.
+  const doorsActive = !doors?.requireInterior || doc.nodes.some(n => n.name === 'Interior' || n.extras?.section === 'interior')
+  const splitWheel = options.rig?.splitWheel
   const cabinDoorFlName = options.rig?.doorNodes?.cabinFl ?? 'Cabin.Door.L'
   const cabinDoorFrName = options.rig?.doorNodes?.cabinFr ?? 'Cabin.Door.R'
   const wheelPrefix = options.rig?.wheelPrefix ?? 'Wheel_'
@@ -965,6 +993,7 @@ export async function decodeSculptedGlb(
   const rotorSuffix = options.rig?.rotorSuffix ?? '_Rotor'
   const panelNodes = options.rig?.panelNodes
   const cabinControls = options.rig?.cabinControls ?? DEFAULT_SCULPTED_CABIN_CONTROLS
+  const controlNames = cabinControls.map((ctrl, i) => typeof ctrl === 'string' ? ctrl : ctrl?.prefix ?? DEFAULT_SCULPTED_CABIN_CONTROLS[i])
   const defaultDoorRad = Math.abs(options.defaultDoorOpenDegrees ?? 62) * Math.PI / 180
 
   const rig: SculptedRigBone[] = [
@@ -979,11 +1008,11 @@ export async function decodeSculptedGlb(
     { index: 8, name: `${wheelPrefix}RL${rollSuffix}`, pivot: [0, 0, 0], axis: [0, 0, -1], openRadians: 0, present: false },
     { index: 9, name: `${wheelPrefix}RR`, pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
     { index: 10, name: `${wheelPrefix}RR${rollSuffix}`, pivot: [0, 0, 0], axis: [0, 0, -1], openRadians: 0, present: false },
-    { index: 11, name: cabinControls[0], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
-    { index: 12, name: cabinControls[1], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
-    { index: 13, name: cabinControls[2], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
-    { index: 14, name: cabinControls[3], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
-    { index: 15, name: cabinControls[4], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
+    { index: 11, name: controlNames[0], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
+    { index: 12, name: controlNames[1], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
+    { index: 13, name: controlNames[2], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
+    { index: 14, name: controlNames[3], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
+    { index: 15, name: controlNames[4], pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
     { index: 16, name: `FL${rotorSuffix}`, pivot: [0, 0, 0], axis: [0, 0, -1], openRadians: 0, present: false },
     { index: 17, name: `FR${rotorSuffix}`, pivot: [0, 0, 0], axis: [0, 0, -1], openRadians: 0, present: false },
     { index: 18, name: `RL${rotorSuffix}`, pivot: [0, 0, 0], axis: [0, 0, -1], openRadians: 0, present: false },
@@ -994,12 +1023,13 @@ export async function decodeSculptedGlb(
     { index: 23, name: panelNodes?.tailgate ?? 'Panel_TAILGATE', pivot: [0, 0, 0], axis: [0, 0, 1], openRadians: 0, present: false },
     { index: 24, name: panelNodes?.grilleFront ?? 'Panel_GRILLE_FRONT', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
     { index: 25, name: panelNodes?.aux ?? 'Panel_AUX', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
-    { index: 26, name: 'Reserved_0', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
-    { index: 27, name: 'Reserved_1', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
+    { index: 26, name: doors?.rl ?? 'Door_RL', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
+    { index: 27, name: doors?.rr ?? 'Door_RR', pivot: [0, 0, 0], axis: [0, 1, 0], openRadians: 0, present: false },
   ]
 
   interface BatchItem {
     readonly prim: GltfPrimitiveJson
+    readonly matIndex: number
     readonly worldMat: Mat4
     readonly normalMat: Mat3
     readonly bone: number
@@ -1154,26 +1184,28 @@ export async function decodeSculptedGlb(
     let paneId = parsePaneName(extras?.paneId)
     if (paneId === SCULPTED_PANE_ID.NONE) paneId = parsePaneName(extras?.pane)
     if (paneId === SCULPTED_PANE_ID.NONE) paneId = parentPaneId
-    if (paneId === SCULPTED_PANE_ID.NONE) paneId = inferPaneFromNodeName(name)
+    if (paneId === SCULPTED_PANE_ID.NONE) {
+      const panes = options.materials?.paneNodes
+      paneId = panes ? parsePaneName(panes[name]) : inferPaneFromNodeName(name)
+    }
 
     let bone = parentBone
     let corner = parentCorner
     const animExtra = typeof extras?.anim === 'string' ? extras.anim : ''
-    if (animExtra === 'DOOR_FL' || name === doorFlName) {
+    const doorBone =
+      animExtra === 'DOOR_FL' || name === doorFlName ? SCULPTED_BONE.DOOR_FL :
+      animExtra === 'DOOR_FR' || name === doorFrName ? SCULPTED_BONE.DOOR_FR :
+      animExtra === 'DOOR_RL' || name === doors?.rl ? SCULPTED_BONE.DOOR_RL :
+      animExtra === 'DOOR_RR' || name === doors?.rr ? SCULPTED_BONE.DOOR_RR : -1
+    if (doorsActive && doorBone >= 0) {
+      bone = doorBone
+      const degrees = extras?.openDegrees ?? extras?.degrees
+      const openRadians = typeof degrees === 'number' && Number.isFinite(degrees)
+        ? Math.abs(degrees) * Math.PI / 180 : defaultDoorRad
+      rig[bone] = { index: bone, name, pivot: pos, axis: [0, 1, 0], openRadians, present: true }
+    } else if (doorsActive && name === cabinDoorFlName) {
       bone = SCULPTED_BONE.DOOR_FL
-      const openDeg = typeof extras?.openDegrees === 'number' && Number.isFinite(extras.openDegrees)
-        ? Math.abs(extras.openDegrees)
-        : Math.abs(options.defaultDoorOpenDegrees ?? 62)
-      rig[bone] = { index: bone, name, pivot: pos, axis: [0, 1, 0], openRadians: (openDeg * Math.PI) / 180, present: true }
-    } else if (animExtra === 'DOOR_FR' || name === doorFrName) {
-      bone = SCULPTED_BONE.DOOR_FR
-      const openDeg = typeof extras?.openDegrees === 'number' && Number.isFinite(extras.openDegrees)
-        ? Math.abs(extras.openDegrees)
-        : Math.abs(options.defaultDoorOpenDegrees ?? 62)
-      rig[bone] = { index: bone, name, pivot: pos, axis: [0, 1, 0], openRadians: (openDeg * Math.PI) / 180, present: true }
-    } else if (name === cabinDoorFlName) {
-      bone = SCULPTED_BONE.DOOR_FL
-    } else if (name === cabinDoorFrName) {
+    } else if (doorsActive && name === cabinDoorFrName) {
       bone = SCULPTED_BONE.DOOR_FR
     } else {
       const cornerIdx = parentBone === SCULPTED_BONE.BODY ? wheelNameToCorner(name, extras) : -1
@@ -1181,7 +1213,9 @@ export async function decodeSculptedGlb(
         corner = cornerIdx
         bone = SCULPTED_BONE.WHEEL_FL + 2 * cornerIdx
         const rotorBone = SCULPTED_BONE.ROTOR_FL + cornerIdx
-        rig[bone] = { index: bone, name, pivot: pos, axis: [0, 1, 0], openRadians: 0, present: true }
+        const steerLimitRad = typeof extras?.steer_deg === 'number' && Number.isFinite(extras.steer_deg)
+          ? Math.abs(extras.steer_deg) * Math.PI / 180 : undefined
+        rig[bone] = { index: bone, name, pivot: pos, axis: [0, 1, 0], openRadians: 0, steerLimitRad, present: true }
         rig[bone + 1] = {
           index: bone + 1,
           name: `${name}${rollSuffix}`,
@@ -1194,23 +1228,30 @@ export async function decodeSculptedGlb(
           ...rig[rotorBone],
           pivot: pos,
         }
-      } else if (isRotorNode(name, extras, bone)) {
-        const rotorCorner = (bone - SCULPTED_BONE.WHEEL_FL) >> 1
-        bone = SCULPTED_BONE.ROTOR_FL + rotorCorner
+      } else if (isRotorNode(name, extras, bone) ||
+        (splitWheel && corner >= 0 && bone === SCULPTED_BONE.WHEEL_FL_ROLL + corner * 2 &&
+          name === splitWheel.rotorPrefix + CORNERS[corner])) {
+        bone = SCULPTED_BONE.ROTOR_FL + corner
         const axis: Vec3 = isVec3(extras?.axis) ? extras.axis : [0, 0, -1]
         rig[bone] = { index: bone, name, pivot: pos, axis, openRadians: 0, present: true }
-      } else if (isRollNode(name, extras, bone)) {
+      } else if (isRollNode(name, extras, bone) ||
+        (splitWheel && corner >= 0 && bone === SCULPTED_BONE.WHEEL_FL + corner * 2 &&
+          name === splitWheel.rollPrefix + CORNERS[corner])) {
         bone += 1
-        rig[bone] = { ...rig[bone], pivot: pos, present: true }
+        rig[bone] = { ...rig[bone], name, pivot: pos, present: true }
       } else {
-        let ctrlIdx = cabinControls.indexOf(name)
+        let ctrlIdx = cabinControls.findIndex(ctrl =>
+          typeof ctrl === 'string' ? ctrl === name : ctrl !== null && name.startsWith(ctrl.prefix))
         if (ctrlIdx < 0 && typeof extras?.cabinControl === 'number' && Number.isInteger(extras.cabinControl)) {
           if (extras.cabinControl >= 0 && extras.cabinControl < 5) ctrlIdx = extras.cabinControl
         }
         if (ctrlIdx >= 0) {
           bone = SCULPTED_BONE.CABIN_STEERING + ctrlIdx
-          const axis: Vec3 = isVec3(extras?.axis) ? extras.axis : [0, 0, 1]
-          rig[bone] = { index: bone, name, pivot: pos, axis, openRadians: 0, present: true }
+          const ctrl = cabinControls[ctrlIdx]
+          const group = typeof ctrl === 'object' ? ctrl : null
+          const axis: Vec3 = isVec3(extras?.axis) ? extras.axis :
+            extras?.axis === 'local X' ? [worldMat[0], worldMat[1], worldMat[2]] : group?.axis ?? [0, 0, 1]
+          rig[bone] = { index: bone, name: group?.prefix ?? name, pivot: group?.pivot ?? pos, axis, openRadians: 0, present: true }
         } else if (parentBone === SCULPTED_BONE.BODY) {
           const panelBone = resolvePanelBone(name, extras, section, explicitPartId)
           if (panelBone >= SCULPTED_BONE.PANEL_FRONT_BUMPER && panelBone <= SCULPTED_BONE.PANEL_AUX) {
@@ -1231,14 +1272,17 @@ export async function decodeSculptedGlb(
       }
     }
 
-    const role = resolveVertexRole(name, extras)
+    const lamp = lampRules.find(rule => rule.re.test(name))
+    const fixedBrake = splitWheel && corner >= 0 && bone === SCULPTED_BONE.WHEEL_FL + corner * 2
+    const role = resolveVertexRole(name, extras) || lamp?.role || (fixedBrake ? 5 : 0)
     let resolvedPartId: number
     if (explicitPartId !== null) {
       resolvedPartId = explicitPartId
     } else if (corner >= 0) {
       const nodeRole = typeof extras?.role === 'string' ? extras.role : ''
       const isHubBone = bone === SCULPTED_BONE.WHEEL_FL + corner * 2 || bone === SCULPTED_BONE.ROTOR_FL + corner
-      if (nodeRole === 'tire' || nodeRole === 'sidecodes') {
+      if (nodeRole === 'tire' || nodeRole === 'sidecodes' ||
+        (splitWheel && bone === SCULPTED_BONE.WHEEL_FL_ROLL + corner * 2 && name.startsWith(splitWheel.tirePrefix))) {
         resolvedPartId = SCULPTED_PART_ID.TIRE_FL + corner
       } else if (isHubBone || nodeRole === 'fixed' || nodeRole === 'print' || nodeRole === 'rotor') {
         resolvedPartId = SCULPTED_PART_ID.HUB_FL + corner
@@ -1249,6 +1293,10 @@ export async function decodeSculptedGlb(
       resolvedPartId = SCULPTED_PART_ID.DOOR_FL
     } else if (bone === SCULPTED_BONE.DOOR_FR) {
       resolvedPartId = SCULPTED_PART_ID.DOOR_FR
+    } else if (bone === SCULPTED_BONE.DOOR_RL) {
+      resolvedPartId = SCULPTED_PART_ID.DOOR_RL
+    } else if (bone === SCULPTED_BONE.DOOR_RR) {
+      resolvedPartId = SCULPTED_PART_ID.DOOR_RR
     } else if (section === 'interior') {
       resolvedPartId = SCULPTED_PART_ID.COCKPIT
     } else if (role === 1) {
@@ -1267,9 +1315,12 @@ export async function decodeSculptedGlb(
       need(!n.weights?.some(Boolean) && !mesh.weights?.some(Boolean), `node "${name}": morph weights are unsupported`)
       nodeNames.push(name)
       for (const prim of mesh.primitives) {
-        const matIndex = prim.material ?? 0
+        const source = prim.material ?? 0
+        need(doc.materials?.[source], `invalid material ${source} on node "${name}"`)
+        const matIndex = lamp ? lampVariant(source, lamp) : source
         const m = materials[matIndex]
-        need(m, `invalid material ${matIndex} on node "${name}"`)
+        const primRole = splitWheel && corner >= 0 && bone === SCULPTED_BONE.ROTOR_FL + corner &&
+          m.name === splitWheel.rotorSurface ? 4 : role
         need(prim.mode === undefined || prim.mode === 4, `node "${name}": only triangle primitives (mode=4) supported`)
         need(prim.attributes.POSITION !== undefined && prim.attributes.NORMAL !== undefined && prim.indices !== undefined,
           `node "${name}": primitive must provide POSITION, NORMAL, and indices`)
@@ -1279,24 +1330,25 @@ export async function decodeSculptedGlb(
           posAcc && idxAcc && posAcc.type === 'VEC3' && idxAcc.type === 'SCALAR' && idxAcc.count % 3 === 0,
           `node "${name}": invalid primitive accessors`,
         )
-        const bucket: 0 | 1 | 2 = m.glass ? 2 : section === 'interior' ? 1 : 0
+        const partSection = m.cabin ? 'interior' : section
+        const bucket: 0 | 1 | 2 = m.glass ? 2 : partSection === 'interior' ? 1 : 0
         const key = `${bucket}/${m.tex.join('/')}`
         let group = groups.get(key)
         if (!group) {
-          group = { bucket, glass: m.glass, cabin: section === 'interior', tex: m.tex, items: [] }
+          group = { bucket, glass: m.glass, cabin: partSection === 'interior', tex: m.tex, items: [] }
           groups.set(key, group)
         }
         const isFrit = m.opticalRole === SCULPTED_OPTICAL_ROLE_CODES.ceramic_frit
         const primPartId =
           isFrit && resolvedPartId === SCULPTED_PART_ID.GLASS_FIXED ? SCULPTED_PART_ID.BODY : resolvedPartId
         const primPaneId = isFrit ? SCULPTED_PANE_ID.NONE : paneId
-        group.items.push({ prim, worldMat, normalMat, bone, role, partId: primPartId, paneId: primPaneId, name })
+        group.items.push({ prim, matIndex, worldMat, normalMat, bone, role: primRole, partId: primPartId, paneId: primPaneId, name })
         nverts += posAcc.count
         nidx += idxAcc.count
         const tris = idxAcc.count / 3
-        counts[section] += tris
+        counts[partSection] += tris
         if (m.glass) counts.glass += tris
-        parts.push({ name, material: matIndex, bone, role, partId: primPartId, paneId: primPaneId, triangles: tris })
+        parts.push({ name, material: matIndex, bone, role: primRole, partId: primPartId, paneId: primPaneId, triangles: tris })
       }
     }
 
@@ -1314,8 +1366,12 @@ export async function decodeSculptedGlb(
   for (let i = 0; i < SCULPTED_BONE_COUNT; i++) {
     if (rig[i].present) {
       rigPresentMask = (rigPresentMask | (1 << i)) >>> 0
-    } else if (tierKind !== 'coarse' && i < SCULPTED_CORE_BONE_COUNT) {
-      missingBones.push(rig[i].name)
+    } else if (tierKind !== 'coarse') {
+      const required = i < SCULPTED_BONE.CABIN_STEERING ||
+        (i < SCULPTED_CORE_BONE_COUNT && cabinControls[i - SCULPTED_BONE.CABIN_STEERING] !== null) ||
+        (splitWheel && i >= SCULPTED_BONE.ROTOR_FL && i <= SCULPTED_BONE.ROTOR_RR) ||
+        (i === SCULPTED_BONE.DOOR_RL && doors?.rl) || (i === SCULPTED_BONE.DOOR_RR && doors?.rr)
+      if (required) missingBones.push(rig[i].name)
     }
   }
   const strictRig = tierKind === 'coarse' ? false : (options.strictRig ?? options.rig?.strictRig ?? false)
@@ -1324,12 +1380,8 @@ export async function decodeSculptedGlb(
   }
   const hasInterior = counts.interior > 0
   const hasGlass = counts.glass > 0
-  const hasCabinControls =
-    rig[SCULPTED_BONE.CABIN_STEERING].present &&
-    rig[SCULPTED_BONE.CABIN_TACH].present &&
-    rig[SCULPTED_BONE.CABIN_SPEED].present &&
-    rig[SCULPTED_BONE.CABIN_PEDAL_ACCEL].present &&
-    rig[SCULPTED_BONE.CABIN_PEDAL_BRAKE].present
+  const hasCabinControls = cabinControls.some(ctrl => ctrl !== null) &&
+    cabinControls.every((ctrl, i) => ctrl === null || rig[SCULPTED_BONE.CABIN_STEERING + i].present)
   const hasSeparateRotors =
     rig[SCULPTED_BONE.ROTOR_FL].present ||
     rig[SCULPTED_BONE.ROTOR_FR].present ||
@@ -1378,7 +1430,7 @@ export async function decodeSculptedGlb(
     let curPaneId = -1
     let curRangeFirst = ii
 
-    for (const { prim, worldMat, normalMat, bone, role, partId, paneId, name } of group.items) {
+    for (const { prim, matIndex, worldMat, normalMat, bone, role, partId, paneId, name } of group.items) {
       if (partId !== curPartId || paneId !== curPaneId) {
         if (curPartId >= 0 && ii > curRangeFirst) {
           partRanges.push({ partId: curPartId, paneId: curPaneId, first: curRangeFirst, count: ii - curRangeFirst })
@@ -1410,7 +1462,6 @@ export async function decodeSculptedGlb(
       if (col) need(col.length === vertCount * colComp, `node "${name}": COLOR_0 count does not match POSITION`)
 
       const uvScale = uv instanceof Uint16Array ? 1 / 65535 : uv instanceof Uint8Array ? 1 / 255 : 1
-      const matIndex = prim.material ?? 0
       need(matIndex <= 255, `material index ${matIndex} exceeds uint8 vertex attribute limit`)
 
       for (let i = 0; i < ix.length; i++) {
@@ -1543,7 +1594,7 @@ export async function decodeSculptedGlb(
     },
     geo,
     indices,
-    mats,
+    mats: Float32Array.from(records),
     materials,
     rig,
     parts,

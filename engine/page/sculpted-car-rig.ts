@@ -6,7 +6,7 @@
 //   11..15: 5 cabin active controls (Steering, Tach, Speed, Pedal.Accelerator, Pedal.Brake)
 //   16..19: 4 hub-mounted spinning brake rotors (FL_Rotor..RR_Rotor, detachableWithWheel=false)
 //   20..25: 6 breakaway/articulated body panels (FRONT_BUMPER, REAR_BUMPER, HOOD, TAILGATE, GRILLE_FRONT, AUX)
-//   26..27: 2 reserved extensible slots
+//   26..27: optional Door_RL, Door_RR
 // Zero hardcoded float offsets live here: every pose slot reads from `SCULPTED_POSE_LAYOUT`.
 import { huskModelMatrix, type HuskCarPose } from './husk-car.ts'
 import { HUSK_MIN_ROUGHNESS, type HuskPaintOverride } from './husk-materials.ts'
@@ -114,6 +114,8 @@ export interface SculptedDriverTelemetry {
 export interface SculptedDoorOverrides {
   readonly left?: number
   readonly right?: number
+  readonly rearLeft?: number
+  readonly rearRight?: number
 }
 
 type Mat = Float32Array | Float64Array
@@ -432,7 +434,7 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
 export function fillSculptedRig(
   out: Float32Array,
   offset: number,
-  car: HuskCarPose,
+  car: HuskCarPose & { readonly doorRL?: number; readonly doorRR?: number },
   origin: Vec3,
   rig: readonly SculptedRigBone[],
   manifest: SculptedCarManifest,
@@ -469,7 +471,7 @@ export function fillSculptedRig(
   const fr = Number.isFinite(rawFr) ? rawFr : 0
   if (!panelsActive) {
     if (damage?.springState) resetPanelSpringState(damage.springState)
-    // Intact fast-path: exact rest poses on doors & panel bones `20..27` (zero overhead).
+    // Intact fast-path: exact rest poses on panel bones 20..25.
     if (rig[B.DOOR_FL]?.present) {
       pivotBoneMatrix(out, offset + 16 * B.DOOR_FL, rootScratch, rig[B.DOOR_FL].pivot, UP, -fl)
     } else {
@@ -480,7 +482,7 @@ export function fillSculptedRig(
     } else {
       out.set(rootScratch, offset + 16 * B.DOOR_FR)
     }
-    for (let i = B.PANEL_FRONT_BUMPER; i < SCULPTED_BONE_COUNT; i++) {
+    for (let i = B.PANEL_FRONT_BUMPER; i <= B.PANEL_AUX; i++) {
       out.set(rootScratch, offset + 16 * i)
     }
   } else {
@@ -599,8 +601,17 @@ export function fillSculptedRig(
         }
       }
     }
-    out.set(rootScratch, offset + 16 * B.RESERVED_0)
-    out.set(rootScratch, offset + 16 * B.RESERVED_1)
+  }
+
+  // Rear hinges are independent of the two breakaway front door panels.
+  for (let i = B.DOOR_RL; i <= B.DOOR_RR; i++) {
+    const left = i === B.DOOR_RL
+    const angle = left ? doorOverrides?.rearLeft ?? car.doorRL : doorOverrides?.rearRight ?? car.doorRR
+    if (rig[i]?.present && angle && Number.isFinite(angle)) {
+      pivotBoneMatrix(out, offset + 16 * i, rootScratch, rig[i].pivot, UP, left ? -angle : angle)
+    } else {
+      out.set(rootScratch, offset + 16 * i)
+    }
   }
 
   for (let i = 0; i < 4; i++) {
@@ -609,7 +620,8 @@ export function fillSculptedRig(
     const rotor = B.ROTOR_FL + i
     const corner = w?.[i]
     const susp = (corner?.susp ?? 0) / cellsPerMeter
-    const steer = -(corner?.steer ?? 0)
+    const limit = rig[fixed]?.steerLimitRad ?? Infinity
+    const steer = -Math.max(-limit, Math.min(limit, corner?.steer ?? 0))
     const rollAngle = corner?.roll ?? 0
     const fixedBone = rig[fixed]
     const rotorBone = rig[rotor]
@@ -649,8 +661,14 @@ export function fillSculptedRig(
 
   const mph = speedKmh / 1.609344
 
+  const steering = rig[B.CABIN_STEERING]
+  if (steering?.present) {
+    pivotBoneMatrix(out, offset + 16 * B.CABIN_STEERING, rootScratch, steering.pivot, steering.axis, -steerRatio * (st?.steer ?? 0))
+  } else {
+    out.set(rootScratch, offset + 16 * B.CABIN_STEERING)
+  }
   if (coarse) {
-    for (let i = B.CABIN_STEERING; i <= B.CABIN_PEDAL_BRAKE; i++) {
+    for (let i = B.CABIN_TACH; i <= B.CABIN_PEDAL_BRAKE; i++) {
       out.set(rootScratch, offset + 16 * i)
     }
     out[offset + L.BULBS_OFFSET + 3] = 0
@@ -663,14 +681,13 @@ export function fillSculptedRig(
     const throttle = Math.min(1, Math.max(0, driver?.throttle ?? 0))
     const brake = Math.min(1, Math.max(0, car.lamps?.[0] ?? 0))
     const cabinAngles = [
-      -steerRatio * (st?.steer ?? 0),
       -dialSweep * rpmFrac,
       -dialSweep * speedFrac,
       -accelTravel * throttle,
       -brakeTravel * brake,
     ]
-    for (let i = 0; i < 5; i++) {
-      const boneIdx = B.CABIN_STEERING + i
+    for (let i = 0; i < cabinAngles.length; i++) {
+      const boneIdx = B.CABIN_TACH + i
       const b = rig[boneIdx]
       if (b?.present) {
         pivotBoneMatrix(out, offset + 16 * boneIdx, rootScratch, b.pivot, b.axis, cabinAngles[i])
@@ -824,14 +841,16 @@ export function sculptedSteeringGripLocal(
   const sw = manifest.cabin.steeringWheel
   if (!sw) return null
   const { cellsPerMeter } = sculptedCarFit(manifest)
-  const turn = Math.max(-sw.maxTurnRad, Math.min(sw.maxTurnRad, -sw.steerRatio * steerRad))
+  const turn = Math.max(-sw.maxTurnRad, Math.min(sw.maxTurnRad, sw.steerRatio * steerRad))
+  const axial = sw.gripOffsetMeters ?? 0
   const grip = (side: -1 | 1): Vec3 => {
-    const a = sw.baseAngleRad + side * turn
+    // Positive rotation about the forward column takes the top of the rim toward +Z.
+    const a = sw.baseAngleRad - side * turn
     const h = sw.radiusMeters * Math.sin(a)
     const z = side * sw.radiusMeters * Math.cos(a)
     return [
-      size[0] * 0.5 + (sw.centerMeters[0] + sw.tiltSin * h) * cellsPerMeter,
-      (sw.centerMeters[1] + sw.tiltCos * h) * cellsPerMeter,
+      size[0] * 0.5 + (sw.centerMeters[0] + sw.tiltCos * axial + sw.tiltSin * h) * cellsPerMeter,
+      (sw.centerMeters[1] - sw.tiltSin * axial + sw.tiltCos * h) * cellsPerMeter,
       size[2] * 0.5 + (sw.centerMeters[2] + z) * cellsPerMeter,
     ]
   }

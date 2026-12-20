@@ -52,24 +52,45 @@ export interface SculptedCarMaterialRules {
   readonly cabinPatterns?: readonly SculptedPatternRule[]
   /** Ordered material-name patterns mapping glass/lamp optics to `SCULPTED_OPTICAL_ROLE_CODES`. */
   readonly opticalRoles?: readonly SculptedOpticalRoleRule[]
+  /** Emitters may share a substrate with unlit hardware. Only matching nodes get the lamp variant. */
+  readonly lampNodes?: readonly (SculptedPatternRule & {
+    readonly role: 'head' | 'tail' | 'marker'
+    readonly opticalRole?: Exclude<SculptedOpticalRole, 'none'>
+    readonly emissiveRgb?: Vec3
+  })[]
+  /** Exact pane names replace heuristic matching when surrounding trim uses the same words. */
+  readonly paneNodes?: Readonly<Record<string, string>>
 }
+
+/** A group of sibling meshes can share an authored pivot. Null omits a mechanical control. */
+type CabinControl = string | { readonly prefix: string; readonly pivot: Vec3; readonly axis: Vec3 } | null
 
 export interface SculptedCarRigSpec {
   readonly doorNodes?: {
     readonly fl: string
     readonly fr: string
+    readonly rl?: string
+    readonly rr?: string
+    readonly requireInterior?: boolean
     readonly cabinFl?: string
     readonly cabinFr?: string
   }
   readonly wheelPrefix?: string
   readonly rollSuffix?: string
   readonly rotorSuffix?: string
+  /** Alternate hierarchy: each carrier has a fixed brake and a rolling group containing a rotor and wheel. */
+  readonly splitWheel?: {
+    readonly rollPrefix: string
+    readonly rotorPrefix: string
+    readonly tirePrefix: string
+    readonly rotorSurface: string
+  }
   /** Optional explicit glTF node names bound to breakaway/articulated panel bones 20..25. */
   readonly panelNodes?: Readonly<
     Partial<Record<'frontBumper' | 'rearBumper' | 'hood' | 'tailgate' | 'grilleFront' | 'aux', string>>
   >
-  /** The 5 active cabin control node names (bones 11..15: steering, tach, speed, accel, brake). */
-  readonly cabinControls?: readonly [string, string, string, string, string]
+  /** Bones 11..15 in steering, tach, speed, accelerator, brake order. */
+  readonly cabinControls?: readonly [CabinControl, CabinControl, CabinControl, CabinControl, CabinControl]
   readonly dialSweepDeg?: number
   readonly maxSpeedMph?: number
   readonly maxRpm?: number
@@ -77,7 +98,7 @@ export interface SculptedCarRigSpec {
   readonly steerRatio?: number
   readonly accelTravelRad?: number
   readonly brakeTravelRad?: number
-  /** When true, hero/traffic decoding fails unless all 16 core rig bones (0..15) are discovered in the GLB. */
+  /** Require the core rig, configured controls, rear doors and split rotors on hero and traffic tiers. */
   readonly strictRig?: boolean
 }
 
@@ -91,6 +112,8 @@ export interface SculptedCarDoorSpec {
 
 export interface SculptedCarSteeringAnchor {
   readonly centerMeters: Vec3
+  /** Signed distance along the column axis from the hub pivot to the rim contact plane. */
+  readonly gripOffsetMeters?: number
   readonly radiusMeters: number
   readonly tiltSin: number
   readonly tiltCos: number
@@ -101,6 +124,9 @@ export interface SculptedCarSteeringAnchor {
 
 export interface SculptedCarCabinSpec {
   readonly seatOffsetMeters: Vec3
+  /** Occupant anchors in driver, front passenger, rear left, rear right, rear center order. */
+  readonly seatsMeters?: readonly Vec3[]
+  readonly eyeMeters?: Vec3
   readonly floorYMeters: number
   readonly ceilHeightCells: number
   readonly halfWidthCells: number
@@ -297,6 +323,14 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
   validatePatternRules(manifest.materials?.paintPatterns, 'materials.paintPatterns', errors)
   validatePatternRules(manifest.materials?.cabinPatterns, 'materials.cabinPatterns', errors)
   validatePatternRules(manifest.materials?.opticalRoles, 'materials.opticalRoles', errors)
+  validatePatternRules(manifest.materials?.lampNodes, 'materials.lampNodes', errors)
+  for (const [i, lamp] of (manifest.materials?.lampNodes ?? []).entries()) {
+    if (!['head', 'tail', 'marker'].includes(lamp?.role) ||
+      (lamp.opticalRole !== undefined && !SCULPTED_OPTICAL_ROLE_CODES[lamp.opticalRole]) ||
+      (lamp.emissiveRgb !== undefined && !isFiniteV3(lamp.emissiveRgb))) {
+      errors.push(`materials.lampNodes[${i}]: invalid lamp role or emission`)
+    }
+  }
   if (manifest.materials?.opticalRoles) {
     for (let i = 0; i < manifest.materials.opticalRoles.length; i++) {
       const role: string | undefined = manifest.materials.opticalRoles[i]?.role
@@ -315,10 +349,14 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
   }
   if (manifest.cabin?.steeringWheel) {
     const sw = manifest.cabin.steeringWheel
-    if (!isFiniteV3(sw.centerMeters) || !(sw.radiusMeters > 0) || !Number.isFinite(sw.steerRatio)) {
+    if (!isFiniteV3(sw.centerMeters) || !(sw.radiusMeters > 0) || !Number.isFinite(sw.steerRatio) ||
+      !Number.isFinite(sw.gripOffsetMeters ?? 0)) {
       errors.push('cabin.steeringWheel: invalid geometry')
     }
   }
+  const seats = manifest.cabin?.seatsMeters
+  if (seats && (!Array.isArray(seats) || !seats.every(isFiniteV3))) errors.push('cabin.seatsMeters: invalid anchor')
+  if (manifest.cabin?.eyeMeters && !isFiniteV3(manifest.cabin.eyeMeters)) errors.push('cabin.eyeMeters: invalid anchor')
   if (manifest.display) {
     const d = manifest.display
     if (!d.nodeName || !isFiniteV3(d.planeOriginMeters) || !isFiniteV3(d.planeNormal) || !isFiniteV3(d.emissiveRgb)) {
@@ -546,6 +584,87 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
   },
 })
 
+const PIOUS_DRIVER: Vec3 = [0.14, 0.535, -0.359]
+const PIOUS_COLUMN_TILT = 24 * Math.PI / 180
+const PIOUS_STEER_RATIO = 7
+
+/** The origin is on the ground halfway between the axles. Keep the measured dimensions at 1:1. */
+export const KENSHO_PIOUS_MANIFEST: SculptedCarManifest = Object.freeze<SculptedCarManifest>({
+  id: 'pious',
+  displayName: 'Kensho Pious',
+  lengthMm: 4599,
+  authoredLengthMeters: 4.599,
+  wheelbaseMeters: 2.75,
+  paintFallbackRgb: [0.473, 0.493, 0.546],
+  cabinFrac: 0.42,
+  assets: {
+    near: { urls: ['sculpted/pious_hi.glb'] },
+    traffic: { urls: ['sculpted/pious_traffic.glb'] },
+    coarse: [2, 3, 4].map((level) => ({ urls: ['sculpted/pious_L' + level + '.glb'] })),
+  },
+  materials: {
+    paintPatterns: [{ pattern: '^(Argent [|] metallic silver|Silver [|] flange)$' }],
+    cabinPatterns: [{ pattern: '^KP cabin ' }],
+    opticalRoles: [
+      { pattern: '^Glass [|] soft smoke$', role: 'solar_glass' },
+      { pattern: '^Frit [|] black ceramic$', role: 'ceramic_frit' },
+      { pattern: '^Lens [|] ', role: 'projector_lens' },
+      { pattern: '^Red light guide$', role: 'tail_continuous' },
+      { pattern: '^Ruby [|] microprism$', role: 'tail_moulded' },
+      { pattern: '^(Mirror [|] cool silver|KP cabin • Chromium mirror)$', role: 'mirror' },
+    ],
+    lampNodes: [
+      { pattern: '^F[LR] [|] (running light (guide|lenslets)|eyelid (guide|lenslets)|projector [1-4] [|] plano convex)$', role: 'head' },
+      { pattern: '^F[LR] [|] projector [1-4] [|] emitter$', role: 'head', opticalRole: 'projector_lens' },
+      { pattern: '^F[LR] [|] (fender marker|marker optic([.]00[1-3])?|swept signal|mirror repeater)$', role: 'marker', emissiveRgb: [1, 0.23, 0.01] },
+      { pattern: '^(Tail [|] light guide([.]00[12])?|R[LR] [|] taillight prisms)$', role: 'tail' },
+      { pattern: '^Stop [|] light pipe$', role: 'tail', opticalRole: 'tail_continuous', emissiveRgb: [0.59, 0.002, 0.002] },
+      { pattern: '^R[LR] [|] reverse optics$', role: 'tail', opticalRole: 'light_pipe' },
+    ],
+    paneNodes: {
+      'Windscreen | laminated': 'windshield',
+      'Backlight | laminated': 'backlight',
+      'A sail L | side light 0': 'quarter_l', 'A sail R | side light 0': 'quarter_r',
+      'C sail L | side light 0': 'quarter_l', 'C sail R | side light 0': 'quarter_r',
+      'FL | side light 0': 'door_fl', 'FR | side light 0': 'door_fr',
+      'RL | side light 0': 'door_rl', 'RR | side light 0': 'door_rr',
+      'RL | side light 1': 'door_rl', 'RR | side light 1': 'door_rr',
+    },
+  },
+  rig: {
+    doorNodes: { fl: 'Door_FL', fr: 'Door_FR', rl: 'Door_RL', rr: 'Door_RR', requireInterior: true },
+    splitWheel: { rollPrefix: 'Rolling_', rotorPrefix: 'Rotor_', tirePrefix: 'Carcass • ', rotorSurface: 'KP • Radially ground iron' },
+    // The cluster is digital. Each pedal's hanger, pad, ribs and support share its upper hinge.
+    cabinControls: [
+      'Steering', null, null,
+      { prefix: 'Pedals | Accelerator • ', pivot: [0.857, 0.56, -0.207], axis: [0, 0, -1] },
+      { prefix: 'Pedals | Brake • ', pivot: [0.836, 0.572, -0.332], axis: [0, 0, -1] },
+    ],
+    // The local X shaft points away from the driver. Positive road steer moves the rim top toward +Z.
+    steerRatio: -PIOUS_STEER_RATIO,
+    strictRig: true,
+  },
+  door: {
+    lengthMeters: 1.142, topMeters: 0.947,
+    outerMeters: [0.944, -0.005, 0.12],
+    innerMeters: [0.442, 0.196, 0.163],
+    defaultOpenDegrees: 67,
+  },
+  cabin: {
+    seatOffsetMeters: PIOUS_DRIVER,
+    seatsMeters: [PIOUS_DRIVER, [0.14, 0.535, 0.359], [-0.73, 0.565, -0.384], [-0.73, 0.565, 0.384], [-0.73, 0.565, 0]],
+    eyeMeters: [0.065, 1.11, -0.359],
+    floorYMeters: 0.252, ceilHeightCells: 10.48, halfWidthCells: 3.0,
+    steeringWheel: {
+      centerMeters: [0.505, 0.791, -0.359],
+      gripOffsetMeters: -0.023388615, radiusMeters: 0.165898645,
+      tiltSin: Math.sin(PIOUS_COLUMN_TILT), tiltCos: Math.cos(PIOUS_COLUMN_TILT),
+      baseAngleRad: 0.16, maxTurnRad: 0.62, steerRatio: PIOUS_STEER_RATIO,
+    },
+  },
+  lamps: { headMeters: [2.195, 0.669, 0.614], tailMeters: [-2.061, 0.927, 0.666], exhaustTipsMeters: [] },
+})
+
 const registry = new Map<string, SculptedCarManifest>()
 
 /** Registers (or replaces) a validated sculpted car manifest in the runtime registry. */
@@ -620,3 +739,4 @@ export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar
   },
   lamps: { headMeters: [2.713, 0.942, 0.516], tailMeters: [-2.772, 1.18, 0.288], exhaustTipsMeters: [] },
 })
+registerSculptedCar(KENSHO_PIOUS_MANIFEST)
