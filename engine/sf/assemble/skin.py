@@ -919,19 +919,29 @@ def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=
         w = np.where(ok, (dot ** 2) / (5.0 + np.where(valid, dist, 0.0)), 0.0)
 
         d_paint = is_paint_px[j_safe] & ok
-        d_trim = (~d_paint) & (out_rgb[j_safe].max(2) < 95.0) & ok
+        d_rgb = out_rgb[j_safe]
+        d_hi = d_rgb.max(2)
+        d_trim = (~d_paint) & (d_hi < 95.0) & ok
+        d_silver = (~d_paint) & (d_hi > 140.0) & ((d_hi - d_rgb.min(2)) < 14.0) & ok
         paint_w = (w * d_paint).sum(1)
         trim_w = (w * d_trim).sum(1)
+        silver_w = (w * d_silver).sum(1)
         trim_dist = np.where(d_trim, dist, np.inf).min(1)
+        silver_dist = np.where(d_silver, dist, np.inf).min(1)
 
         # Painted texels take only paint donors; dark blind-spot texels keep dark trim when a
         # well-seen dark-trim surface lies nearby (< 40 mm). Protect bright metallic silver trim/rails
-        # on flat roofs from being overwritten with body paint.
+        # ONLY when a well-seen non-paint silver donor lies nearby (< 40 mm), so bright neutral
+        # ceiling glare next to painted panels still inpaints from adjacent paint donors.
         self_paint = is_paint_px[blind_idx]
         b_cur = out_rgb[blind_idx]
         b_hi = b_cur.max(1)
         b_ch = b_hi - b_cur.min(1)
-        silver_rail = (~self_paint) & (b_hi > 140.0) & (b_ch < 14.0)
+        silver_rail = (
+            (~self_paint) & (b_hi > 140.0) & (b_ch < 14.0)
+            & (silver_w > 0.35 * np.maximum(paint_w + silver_w, 1e-12))
+            & (silver_dist < 40.0)
+        )
         keep_trim = (
             ((~self_paint) & (trim_w > 0.35 * np.maximum(paint_w + trim_w, 1e-12)) & (trim_dist < 40.0))
             | silver_rail

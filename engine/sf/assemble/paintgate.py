@@ -601,6 +601,28 @@ def _check_uniform_base_paint():
     assert np.allclose(fix4[110:130], dark_seal, atol=0.5), f'dark seal turned orange: {fix4[110]}'
     assert np.allclose(fix4[130:150], glass_trim, atol=0.5), f'dark glass trim turned orange: {fix4[130]}'
 
+    # 7b) Re-review regression: neutral bright blind-spot ceiling glare (cos=0.18, 20 mm from
+    #     well-seen paint donors with agreeing normals) must still be repaired across chromatic
+    #     and neutral cars when no well-seen silver rail donor is nearby.
+    for p_col, s_col in (
+        ([35.0, 95.0, 210.0], [200.0, 202.0, 205.0]),
+        ([180.0, 30.0, 30.0], [235.0, 236.0, 238.0]),
+        ([90.0, 92.0, 96.0], [200.0, 202.0, 205.0]),
+        ([172.0, 174.0, 178.0], [235.0, 236.0, 238.0]),
+    ):
+        pg = np.zeros((110, 3), np.float64)
+        ng = np.zeros((110, 3), np.float64)
+        rg = np.zeros((110, 3), np.float32)
+        mg = np.zeros((110, 4), np.uint8)
+        pg[:80] = np.c_[np.linspace(-200, 200, 80), np.full(80, 900.0), np.full(80, 600.0)]
+        ng[:80] = [0.0, 0.72, 0.694]; ng[:80] /= np.linalg.norm(ng[:80], axis=1, keepdims=True)
+        rg[:80] = p_col
+        pg[80:] = np.c_[np.linspace(-150, 150, 30), np.full(30, 916.0), np.full(30, 588.0)]
+        ng[80:] = [0.0, 0.9837, 0.18]; ng[80:] /= np.linalg.norm(ng[80:], axis=1, keepdims=True)
+        rg[80:] = s_col
+        fg, _ = skin.fix_grazing_smears(rg, pg, ng, mg)
+        assert np.allclose(fg[80:], p_col, atol=2.0), f'blind-spot glare {s_col} on {p_col} not repaired: {fg[80]}'
+
     # 8) Review regression #5: blue panel with plain shading step (L* ~ 43 | L* ~ 20) must have
     #    ZERO fake dark contour band along the step, while both a crisp 2-px dark shutline AND a
     #    faint 2-px panel gap (L* ~ base - 4) are preserved cleanly.
