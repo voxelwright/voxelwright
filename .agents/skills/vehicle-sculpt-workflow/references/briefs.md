@@ -21,7 +21,7 @@ Put this at the end of all three briefs.
 > without a 3D generator.
 >
 > **Environment.** Blender `<version and path>`, rendering on `<GPU>`. Optional
-> inspection tools: `<absolute path to engine/factory/README.md, Sculpt tools>`.
+> inspection tools: `<absolute path to engine/factory/sculpt/README.md>`.
 >
 > **Limits.** Write only inside `<run>/<part>/` and the output paths below. Don't change
 > repository files or another artist's files. Don't send anything to an outside service.

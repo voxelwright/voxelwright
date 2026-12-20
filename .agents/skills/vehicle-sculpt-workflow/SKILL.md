@@ -1,6 +1,6 @@
 ---
 name: vehicle-sculpt-workflow
-description: Lead a complete Blender car sculpt with separate exterior, wheel and cabin artists, based on the Valor build. Load before splitting, briefing, launching, checking or merging a whole-car sculpt. Skip if you are the artist building a part, since your brief is complete without it, and for Factory queue jobs.
+description: Lead a complete Blender car sculpt with separate exterior, wheel and cabin artists, based on the Valor build. Load before splitting, briefing, launching, checking or merging a whole-car sculpt. Skip if you are the artist building a part, since your brief is complete without it.
 ---
 
 # Lead a vehicle sculpt
@@ -43,7 +43,7 @@ the files are gone before launch.
 
 The brief must then carry the limits those files would have set: where to write,
 no repository changes, no outside requests and private references. The
-[sculpt tools](../../../engine/factory/README.md#sculpt-tools) still work there. Offer them as optional.
+[sculpt tools](../../../engine/factory/sculpt/README.md) still work there. Offer them as optional.
 
 ## 3. Run the parts in this order
 

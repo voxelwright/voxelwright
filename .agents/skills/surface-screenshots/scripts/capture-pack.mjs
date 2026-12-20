@@ -777,22 +777,6 @@ async function runStudioFlow(browser, urls) {
         await ctx.close()
       }
     }
-
-    if (!landscape && urls.factoryUrl) {
-      console.log(`\n=== Car Factory (${sizeKey}) ===`)
-      const { ctx: fCtx, page: fPage } = await openContext(browser, sizeKey)
-      try {
-        await fPage.goto(urls.factoryUrl, { waitUntil: 'domcontentloaded' })
-        await fPage.waitForSelector('#view-queue', { timeout: 15_000 })
-        await sleep(800)
-        await saveShot(fPage, 'studio', sizeKey, '23-car-factory-queue', { raw: true, requireCanvas: false })
-        await fPage.click('button[data-view="workflows"]')
-        await sleep(500)
-        await saveShot(fPage, 'studio', sizeKey, '24-car-factory-workflows', { raw: true, requireCanvas: false })
-      } finally {
-        await fCtx.close()
-      }
-    }
   }
 }
 
@@ -899,31 +883,13 @@ try {
     }
 
     let audioUrl = null
-    let factoryUrl = null
     if (needsFullViewport) {
       const audioSrv = await createAudioWorkbenchServer({ port: 0, mode: 'local', writeRuntimeState: false })
       cleanup.push(() => audioSrv.close())
       audioUrl = audioSrv.url
-
-      const fPort = await freePort()
-      const fData = join(workDir, 'factory-data')
-      mkdirSync(fData, { recursive: true })
-      const fProc = spawn(process.execPath, [join(ENGINE, 'factory/server.mjs'), '--port', String(fPort), '--offline', '--data', fData], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'] })
-      cleanup.push(() => new Promise((done) => {
-        if (fProc.exitCode !== null || fProc.signalCode !== null) return done()
-        const timer = setTimeout(() => { try { fProc.kill('SIGKILL') } catch {}; done() }, 3000)
-        fProc.once('exit', () => { clearTimeout(timer); done() })
-        try { fProc.kill('SIGTERM') } catch { clearTimeout(timer); done() }
-      }))
-      factoryUrl = await new Promise((ok, bad) => {
-        let buf = ''
-        const t = setTimeout(() => bad(new Error(`factory boot timeout: ${buf}`)), 15_000)
-        fProc.stdout.on('data', (d) => { buf += d.toString('utf8'); const m = /Car Factory at (http:\/\/[^\s]+)/.exec(buf); if (m) { clearTimeout(t); ok(m[1].replace(/\/$/, '')) } })
-        fProc.stderr.on('data', (d) => { buf += d.toString('utf8') })
-      })
     }
 
-    await runStudioFlow(browser, { sfStudioUrl, wbUrl, podiumUrl, audioUrl, factoryUrl, studioHash })
+    await runStudioFlow(browser, { sfStudioUrl, wbUrl, podiumUrl, audioUrl, studioHash })
   }
 } finally {
   if (browser) await browser.close().catch(() => {})

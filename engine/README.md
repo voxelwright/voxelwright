@@ -44,7 +44,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | `--port` | 5740 | The port, on 127.0.0.1 only |
 | `--studio` | off | Start the loopback Studio Bridge alongside the page server and load Studio automatically on `/city` |
 | `--studio-port` | 5764 | Port for the Studio Bridge when `--studio` is enabled |
-| `--workbench` | off | Enable loopback asset loading and mask editing without `--studio`. Build new cars in [Car Factory](factory/README.md). |
+| `--workbench` | off | Enable loopback asset loading and mask editing without `--studio`. Sculpt new cars in Blender with [sculpt tools](factory/sculpt/README.md). |
 | `--workbench-dir` | system temp (`vw-workbench`) | Directory served and written by the Asset Workbench routes. Put a mesh in `husk/<name>.bin` to edit its body paint in Shader Studio with `?stage=workbench&studio=1&husk=<name>` |
 | `--reports` | `~/.village/engine/reports.jsonl` | Where device reports from pages are kept |
 | `--inbox` | `~/.village/engine/inbox` | Where in-game feedback (`/api/feedback`), play-session traces (`/api/session`) and inbox summaries (`/api/inbox`) are kept |
@@ -69,7 +69,7 @@ The controls and every address option are on [gameplay](../guide/gameplay.md).
 | [page/sound/](page/sound/README.md) | The synthesiser, the music and how the world sounds |
 | [sf/](sf/) | The San Francisco realm: its record (`realm.json`), signs, eggs, lockers and the static build (`sf/build.mjs`) |
 | [sf/far/](sf/far/README.md) | The far view of the city, baked as faces |
-| [sf/assemble/](sf/assemble/README.md) | The car assembler: two faired meshes of a generated car to the game car, as a node list with one runner (`node sf/assemble/run.mjs`) |
+| [factory/sculpt/](factory/sculpt/README.md) | Local reference workbook and Blender sculpt inspection tools for direct 3-artist vehicle sculpting (`node factory/sculpt/inspect.mjs`) |
 | [bay/](bay/README.md) | The Bay Area from open data: the Python pipeline that makes the city's tiles |
 | [kit/](kit/README.md) | The Voxelmorphism UI kit and its fonts |
 | [blocks/](blocks/README.md) | The kit drawn by the engine as cubes |

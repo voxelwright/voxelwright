@@ -1,4 +1,4 @@
-// Targeted headless regression tests for #1488 (Wave 1 Batch 1: bundle, serve, factory, bridge, world, brand hygiene).
+// Targeted headless regression tests for #1488 (Wave 1 Batch 1: bundle, serve, bridge, world, brand hygiene).
 // Run with: node --test engine/test/build-server-regressions.mjs
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -8,9 +8,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -19,9 +17,6 @@ import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { Worker } from 'node:worker_threads'
-import { createRunner } from '../factory/runner.mjs'
-import { createFactory, takeLock } from '../factory/server.mjs'
-import { openStore } from '../factory/store.mjs'
 import { bundlePage, createAssetPlugin } from '../sf/bundle.mjs'
 import { assembleGameCss } from '../kit/tools/css.mjs'
 import { createStudioBridge } from '../studio/bridge.mjs'
@@ -206,165 +201,7 @@ test('serve.mjs serves kit CSS/fonts and omits hardcoded personal VPS hostname f
   }
 })
 
-// 3. engine/factory/server.mjs: takeLock rejects empty/non-positive PIDs & SSE emit prunes broken clients
-test('factory takeLock recovers from empty/non-positive daemon.lock and emit prunes dead SSE clients', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'vw-factory-lock-'))
-  try {
-    const store = openStore(dir)
-    const lockPath = join(store.dirs.root, 'daemon.lock')
-    // A brand-new empty lock must not be reclaimed immediately (concurrent starter between openSync and writeFileSync).
-    writeFileSync(lockPath, '')
-    assert.throws(() => takeLock(store), /starting|empty lock/i, 'fresh empty lock must respect grace period')
-    // Stale empty lock (past grace period) and invalid/non-positive PIDs are safely reclaimed.
-    const stale = new Date(Date.now() - 10_000)
-    for (const bad of ['', '   \n', '0', '-1', 'not-a-pid']) {
-      writeFileSync(lockPath, bad)
-      utimesSync(lockPath, stale, stale)
-      const release = takeLock(store)
-      assert.equal(readFileSync(lockPath, 'utf8'), String(process.pid), `lock not reclaimed for ${JSON.stringify(bad)}`)
-      release()
-    }
-
-    const factory = createFactory({ data: dir })
-    const received = []
-    const dead = { write() { throw new Error('EPIPE') } }
-    const alive = { write(line) { received.push(line) } }
-    factory.clients.add(dead)
-    factory.clients.add(alive)
-    assert.doesNotThrow(() => factory.emit({ type: 'ping', ok: true }))
-    assert.equal(factory.clients.has(dead), false, 'broken SSE client must be pruned')
-    assert.equal(factory.clients.has(alive), true, 'healthy SSE client must remain')
-    assert.equal(received.length, 1, 'healthy SSE client must still receive the event')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-// 4. engine/factory/runner.mjs: close log.txt FD on failure/timeout and kill child process group
-test('factory runner closes log.txt FD and kills grandchild process group on timeout', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'vw-factory-runner-'))
-  let grandchildPid = null
-  try {
-    const basesDir = join(dir, 'bases')
-    mkdirSync(basesDir, { recursive: true })
-    const scriptRel = join('..', 'tmp-runner-child.mjs')
-    const pidFile = join(dir, 'grandchild.pid')
-    // Write a tiny script inside dir and point workflow at a relative path from repo root
-    const childScript = join(dir, 'spawn-grandchild.mjs')
-    writeFileSync(childScript, `
-import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-writeFileSync(${JSON.stringify(pidFile)}, String(gc.pid))
-setInterval(() => {}, 1000)
-`)
-    const relFromRepo = join('..', '..', '..', '..', '..', '..', '..', '..', '..', '..', childScript).replace(/^(\.\.\/)+/, '')
-    // Use relative path from REPO (dirname of engineRoot) to childScript
-    const repoRoot = resolve(engineRoot, '..')
-    const relProgram = join(dir, 'spawn-grandchild.mjs')
-    const { relative } = await import('node:path')
-    writeFileSync(join(basesDir, 'timeout-test.json'), JSON.stringify({
-      id: 'timeout-test',
-      name: 'Timeout Test',
-      inputs: { photos: { type: 'images', min: 1 } },
-      nodes: [
-        {
-          id: 'hang',
-          kind: 'program',
-          tool: 'node',
-          program: relative(repoRoot, relProgram),
-          args: [],
-          timeoutMin: 0.008, // ~480 ms
-          out: { done: 'done.txt' },
-        },
-      ],
-    }))
-    const store = openStore(join(dir, 'data'))
-    const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-    const photo = store.saveUpload(PNG).id
-    const runner = createRunner({
-      store,
-      config: { python: null, blender: null, workbenchDir: dir, engine: 'http://127.0.0.1:1', found: { python: false, blender: false, core: true, packages: [] } },
-      emit: () => {},
-      bases: basesDir,
-      ownsLock: () => true,
-    })
-    const job = runner.createJob({ workflow: 'timeout-test', inputs: { photos: [photo] }, by: 'test' })
-    // Wait until the job settles to failed (timed out)
-    const deadline = Date.now() + 8000
-    while (Date.now() < deadline) {
-      const cur = store.readJob(job.id)
-      if (cur.status === 'failed') break
-      await new Promise((r) => setTimeout(r, 50))
-    }
-    const finalJob = store.readJob(job.id)
-    assert.equal(finalJob.status, 'failed', `expected job to fail on timeout, got ${finalJob.status}`)
-
-    // Give the OS a brief moment to reap the signaled grandchild
-    await new Promise((r) => setTimeout(r, 150))
-    assert.ok(existsSync(pidFile), 'child script did not start and write grandchild.pid')
-    grandchildPid = Number(readFileSync(pidFile, 'utf8').trim())
-    assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0)
-    let grandchildAlive = false
-    try { process.kill(grandchildPid, 0); grandchildAlive = true } catch {}
-    assert.equal(grandchildAlive, false, `grandchild process ${grandchildPid} survived runner timeout (orphaned)`)
-
-    // On Linux, verify no open FD in this process still points to the job's log.txt
-    if (process.platform === 'linux' && existsSync('/proc/self/fd')) {
-      const logPath = join(store.jobDir(job.id), 'nodes', 'hang', 'log.txt')
-      const leaked = readdirSync('/proc/self/fd').filter((fd) => {
-        try { return readlinkSync(`/proc/self/fd/${fd}`) === logPath } catch { return false }
-      })
-      assert.equal(leaked.length, 0, `log.txt FD leaked after timeout: ${leaked.join(', ')}`)
-    }
-
-    // Also verify runner.shutdown() aborts and awaits a detached child + grandchild cleanly before lock release
-    const pidFile2 = join(dir, 'grandchild-shutdown.pid')
-    writeFileSync(childScript, `
-import { spawn } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
-const gc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
-writeFileSync(${JSON.stringify(pidFile2)}, String(gc.pid))
-setInterval(() => {}, 1000)
-`)
-    writeFileSync(join(basesDir, 'shutdown-test.json'), JSON.stringify({
-      id: 'shutdown-test',
-      name: 'Shutdown Test',
-      inputs: { photos: { type: 'images', min: 1 } },
-      nodes: [
-        {
-          id: 'hang',
-          kind: 'program',
-          tool: 'node',
-          program: relative(repoRoot, relProgram),
-          args: [],
-          timeoutMin: 10,
-          out: { done: 'done.txt' },
-        },
-      ],
-    }))
-    const shutdownJob = runner.createJob({ workflow: 'shutdown-test', inputs: { photos: [photo] }, by: 'test' })
-    const startDeadline = Date.now() + 5000
-    while (Date.now() < startDeadline && !existsSync(pidFile2)) {
-      await new Promise((r) => setTimeout(r, 30))
-    }
-    assert.ok(existsSync(pidFile2), 'shutdown test child did not write grandchild-shutdown.pid')
-    const gc2 = Number(readFileSync(pidFile2, 'utf8').trim())
-    grandchildPid = gc2
-    await runner.shutdown(3000)
-    await new Promise((r) => setTimeout(r, 100))
-    let gc2Alive = false
-    try { process.kill(gc2, 0); gc2Alive = true } catch {}
-    assert.equal(gc2Alive, false, `grandchild process ${gc2} survived runner.shutdown()`)
-    // Shutdown-interrupted work must remain `running` on disk so recover() resumes it on next start
-    assert.equal(store.readJob(shutdownJob.id).nodes.hang.status, 'running', 'shutdown-interrupted node must stay running for recover()')
-  } finally {
-    if (grandchildPid) { try { process.kill(grandchildPid, 'SIGKILL') } catch {} }
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-// 5. engine/studio/bridge.mjs: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
+// 3. engine/studio/bridge.mjs: multi-byte UTF-8 X-Studio-Secret must return 401, not 500 RangeError
 test('studio bridge rejects multi-byte X-Studio-Secret of equal UTF-16 length with 401 instead of 500', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'vw-bridge-auth-'))
   const bridge = await createStudioBridge({ port: 0, statePath: join(dir, 'state.json'), capturesDir: join(dir, 'captures') })

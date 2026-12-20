@@ -602,7 +602,7 @@ export async function fairSourceGlb({ glbBytes, pose, erase = [], thicken = [], 
       if (index === baseImage) base = decoded
     }
   }
-  if (baseImage === null || json.images[baseImage].mimeType !== 'image/png') throw new Error('source fairing needs a PNG base colour (run generate-car-glb first)')
+  if (baseImage === null || json.images[baseImage].mimeType !== 'image/png') throw new Error('source fairing needs a PNG base colour image')
   base ??= readPng(imageBytes(baseImage))
   const { active, paint, split, joined } = paintClasses(base, uvs, continuous)
   log(`paint: ${paint} of ${n} vertices (luminance split ${split})`)

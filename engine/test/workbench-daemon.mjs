@@ -111,7 +111,7 @@ try {
       const code = await within(r.ended, 60_000)
       const used = asked - before, kept = alive(fake.pid)
       try { process.kill(fake.pid, 'SIGKILL') } catch { /* stopped */ }
-      check(code === 1 && /retired.*Car Factory/.test(r.out()) && !used && kept,
+      check(code === 1 && /retired.*HSK1/.test(r.out()) && !used && kept,
         `${name} rejects baking locally (exit ${code}, requests ${used}, daemon alive ${kept})`)
     }
     await bake('stale', 1, ['bake', 'old.glb'])

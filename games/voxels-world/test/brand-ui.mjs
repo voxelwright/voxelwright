@@ -1,12 +1,9 @@
 // Headless brand assets and delivery. ffmpeg and ffprobe exercise the actual WebPs.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { once } from 'node:events'
 import { readFileSync } from 'node:fs'
-import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
-import { createHttp } from '../../../engine/factory/server.mjs'
 import { autoStoreHtml } from '../places/sf/auto-store-ui.ts'
 import { STORE_CARS } from '../places/sf/auto-stores.ts'
 import { BRAND_IDS, brandForBake, brandForCar, brandForCarName, brandForVehicle } from '../../../engine/page/brands.ts'
@@ -61,7 +58,6 @@ const gray = (value) => luminance([value, value, value])
 test('all brand WebPs keep a visible silhouette at UI size on light and dark enclosures', () => {
   const css = [
     ['page/index.html', '.car-brand-mark'],
-    ['factory/public/app.css', '#brand-preview'],
   ].map(([file, selector]) => {
     const style = readFileSync(new URL(file, engine), 'utf8').split(`${selector} {`)[1].split('}')[0]
     const well = Number.parseInt(/background: #([0-9a-f]{2})\1\1\b/.exec(style)?.[1], 16)
@@ -111,26 +107,4 @@ test('showroom model cards and the SF loading reel reference the correct assets'
   }
   const loader = loaderPage({ root: fileURLToPath(engine), name: 'San Francisco', release: '', put() {}, say() {} })
   assert.match(loader, /"feature":\{"name":"Richter K3","badge":"\.\.\/page\/brands\/richter-badge\.webp"\}/)
-})
-
-test('Car Factory serves the metallic WebP for each shipped brand', async () => {
-  const hosts = new Set()
-  const server = createServer(createHttp({}, { hosts }))
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
-  const host = `127.0.0.1:${server.address().port}`
-  hosts.add(host)
-  try {
-    for (const id of BRAND_IDS) {
-      const res = await fetch(`http://${host}/api/brands/${id}/preview`)
-      assert.equal(res.status, 200, id)
-      assert.equal(res.headers.get('content-type'), 'image/webp', id)
-      assert.deepEqual(Buffer.from(await res.arrayBuffer()), readFileSync(new URL(brandForCar(id).badgeUrl)), id)
-    }
-    const res = await fetch(`http://${host}/api/brands/unbranded/preview`)
-    assert.equal(res.status, 404)
-  } finally {
-    server.close()
-    await once(server, 'close')
-  }
 })

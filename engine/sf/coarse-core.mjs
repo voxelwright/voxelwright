@@ -4,7 +4,7 @@
 // fine voxel skin):
 //   - Hero cars (sf/bake-mesh.mjs + sf/hero-bake.mjs): rasterizes the reduced HMS1 exterior mesh directly onto
 //     `[ceil(w/4), ceil(h/4), ceil(d/4)]` with HERO_LAYER material tags (paint, glass, trim, lamp).
-//   - Assembled / Car Factory cars (sf/assemble + sf/husk-pack.mjs + engine/factory): rasterizes the assembled
+//   - HSK1 mesh cars (`sf/husk-pack.mjs`): rasterizes the car's exterior mesh into a 10 cm coarse core.
 //     `car.glb` `outside` node in the exact `huskModelMatrix` frame (`p / 4 + [size.x/2, 0, size.z/2]`), with
 //     mask-map glass/lamp tags and arch-fitted wheels from `car.json`, emitting a complete fine-skin-free game
 //     car record (`looks: []`, no `detail` atlas).
@@ -277,8 +277,8 @@ export function computeSeatsAndEyeFromCoarse(kinds, [cw, ch, cd], { restBox = nu
 }
 
 /**
- * Builds a complete, fine-skin-free 10 cm coarse car record directly from an assembled `car.glb` + `car.json`
- * (the Car Factory / car assembler output). The coarse core aligns with `huskModelMatrix`
+ * Builds a complete, fine-skin-free 10 cm coarse car record directly from a car `car.glb` + `car.json`
+ * manifest. The coarse core aligns with `huskModelMatrix`
  * (`p_pack / 4 + [size[0]/2, 0, size[2]/2]`), carries zero 2.5 cm fine voxel looks, and can be loaded and driven
  * directly in the game alongside its HSK1 pack.
  */

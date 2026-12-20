@@ -1,6 +1,6 @@
 ---
 name: vehicle-reference-preparation
-description: Prepare private reference packs before a vehicle sculpt. Use for measurements, source clearance, choosing the fewest useful image studies, reviewing takes and handing approved views and branding to an artist. Skip for sculpting, mesh assembly and Factory queue operations.
+description: Prepare private reference packs before a vehicle sculpt. Use for measurements, source clearance, choosing the fewest useful image studies, reviewing takes and handing approved views and branding to an artist. Skip for sculpting and mesh packing.
 ---
 
 # Prepare a vehicle reference pack
@@ -11,7 +11,7 @@ Start with the [shot list](../../../engine/factory/reference-views.md) and [offl
 
 - Ask for owner references, find matching originals and check each file for rights and privacy. Keep rejected sources and reasons in the private log. Resolve one trim, its left/right differences and all conflicting details before ordering variants.
 - Use one dimension sheet with axes and units. Record body bounds, clearance, wheelbase, axle and hub centers, tracks, tire and rim sizes, bolt circle, offset, steering and suspension travel and door hinges. Locate seat rails and hip points, floor, dash, steering center and column angle. Label measured, designed and inferred values separately. List unknowns explicitly. Resolve shared unknowns or name the artist who will design and record them. Collect real body and wheel sections where available. Never turn a generated cutaway into a measurement.
-- Prepare [scene and cameras](../../../engine/factory/README.md#sculpt-tools) as soon as the inputs exist. Convert mm to metres and check bounds and wheel centers. For each [perspective match](../../../engine/factory/sculpt/alignment.md), use at least six landmarks spread across the image and in depth. Reserve at least three separate profile points for validation. Set tolerances before fitting. Flag inconsistent profiles as styling only.
+- Prepare [scene and cameras](../../../engine/factory/sculpt/README.md) as soon as the inputs exist. Convert mm to metres and check bounds and wheel centers. For each [perspective match](../../../engine/factory/sculpt/alignment.md), use at least six landmarks spread across the image and in depth. Reserve at least three separate profile points for validation. Set tolerances before fitting. Flag inconsistent profiles as styling only.
 - Assign each visible feature a source. Use measurements for fit, the sheet for styling, exact emblem and make/model art for identity, and approved details for hidden features. A future sculpt or a library asset that has yet to be built cannot supply missing evidence.
 
 Show the owner the master sheet with badge and lettering placements before making dependent views. Keep a clean copy for generation.

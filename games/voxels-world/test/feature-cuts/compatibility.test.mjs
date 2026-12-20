@@ -80,7 +80,7 @@ test('legacy bake requests get an explicit retirement response from the loopback
     assert.ok(await handleWorkbenchRoute({ method }, res, new URL(path, 'http://localhost')))
     assert.equal(res.code, 410)
     assert.equal(res.body.ok, false)
-    assert.match(res.body.error, /Car Factory/)
+    assert.match(res.body.error, /retired.*HSK1/)
   }
 })
 

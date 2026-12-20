@@ -1,4 +1,4 @@
-/** Fictional vehicle emblems shared by the page, the asset baker and Car Factory. */
+/** Fictional vehicle emblems shared by the page, asset pipelines, and vehicle sculpts. */
 export const BRAND_IDS = ['adler', 'caliber', 'hoshi', 'jager', 'kensho', 'marconi', 'richter', 'steiner', 'toro', 'valor'] as const
 export type BrandId = (typeof BRAND_IDS)[number]
 

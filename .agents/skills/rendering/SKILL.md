@@ -171,9 +171,9 @@ our code where it is wrong and change this file. What does not bend: float spaci
     *Normal maps on gloss* (#976): a clear coat mirrors the map's own steps. An 8-bit code is 0.45 deg and a car door
     turns 0.01 to 0.05 deg/mm, so one code moves a reflection line 10 to 45 mm: the generated cars' zigzag reflections.
     Their map is baked in the frame the page decodes in (`vertexTangentFrames`, interpolated T, B, N, not
-    re-orthonormalised), at 16 bits and <= 2.0 mm/texel (4096 px on a full car), with 2 x 2 layout-cast footprint
-    supersampling where normals turn fast and a 1-ring UV chart border gutter extrapolated into the source surface
-    (`engine/sf/assemble/normalbake.py`); `husk-pack.mjs` packs it as 12-bit octahedral (4 B/texel `rg16float` on GPU,
+    re-orthonormalised), at 16 bits and <= 2.0 mm/texel (4096 px on a full car), with 2 x 2 footprint
+    supersampling where normals turn fast and a 1-ring UV chart border gutter extrapolated into the source surface;
+    `husk-pack.mjs` packs it as 12-bit octahedral (4 B/texel `rg16float` on GPU,
     area-weighted mips, fold-safe 3D trilinear `nrmOctSample` in `engine/page/normal-oct.ts` so filtering never crosses
     the lower-hemisphere fold).
 

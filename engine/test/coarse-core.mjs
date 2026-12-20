@@ -3,23 +3,20 @@
 // Proves:
 //   1. `wasmBakePose` + `buildCoarseCoreFromMesh` derive a single 6-connected 10 cm `Body.cells` core directly
 //      from a car mesh (no 2.5 cm fine voxel skin), pruning detached dust and tagging glass/paint/interior.
-//   2. `buildCoarseCoreRecordFromAssembled` / `assemble/core.mjs` + `assemble/coregate.mjs` emit a playable,
-//      fine-skin-free `car-core.json` from an assembled `car.glb` + `car.json` that passes every gate row.
+//   2. `buildCoarseCoreRecordFromAssembled` emits a playable, fine-skin-free `car-core.json` from a `car.glb` +
+//      `car.json` that passes every gate row.
 //   3. `core-gate.mjs` (`gateHeroCar`, `gateAssembledCar`, `gates/coarse-core.mjs`) rejects:
 //        - any pre-#1141 car carrying fine `looks` (`per >= 2`), `detail` atlas, or `mechanical` bitset
 //        - a disconnected coarse core (multiple 6-connected components)
 //        - wheels embedded in solid coarse core cells or off the ground plane
 //        - a coarse core misaligned with its visible exterior mesh
-//   4. `assemble/gate_uncut.py --coregate` folds `coarse_core` into `gate.json` and flips `PASS` on failure.
-//   5. The `skin_backing` row (#1148) passes skin over a solid core and fails skin with no core behind it the way the
+//   4. The `skin_backing` row (#1148) passes skin over a solid core and fails skin with no core behind it the way the
 //      runtime looks (a hollow shell with a panel recessed inside its wall, and a core drifted one cell), cases
 //      `mesh_agreement` lets through.
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import {
   buildCoarseCoreFromMesh,
@@ -44,8 +41,6 @@ import {
   gateHeroCar,
   SKIN_BACKING_BLOCKING,
 } from '../sf/core-gate.mjs'
-import { runCoreStage } from '../sf/assemble/core.mjs'
-import { runCoreGateStage } from '../sf/assemble/coregate.mjs'
 import { writePng } from '../sf/detail.mjs'
 import { gate as coarseCoreGate } from '../sf/gates/coarse-core.mjs'
 import { GATES } from '../sf/gates/index.mjs'
@@ -401,7 +396,7 @@ test('a light bar on the roof has cells of its own, and nothing else of the body
   assert.deepEqual([barred.seats.length, barred.motor.feet], [plain.seats.length, plain.motor.feet])
 })
 
-test('assembled GLB -> core.mjs -> coregate.mjs emits a fine-skin-free core that passes all gate rows', () => {
+test('buildCoarseCoreRecordFromAssembled emits a fine-skin-free core that passes all gate rows', () => {
   const { glbBytes, manifest } = buildSyntheticAssembledCar()
   const built = buildCoarseCoreRecordFromAssembled({ glbBytes, manifest, name: 'Test Sedan' })
   assert.deepEqual(built.record.looks, [], 'assembled car-core emits zero fine looks')
@@ -416,28 +411,6 @@ test('assembled GLB -> core.mjs -> coregate.mjs emits a fine-skin-free core that
   const sparse = buildSyntheticAssembledCar(undefined, 0)
   const reduced = gateAssembledCar({ record: built.record, glbBytes: sparse.glbBytes, manifest })
   assert.equal(reduced.pass, true, `unchanged panels at lower detail: ${reduced.why}`)
-
-  // Also test the CLI stage wrappers (`assemble/core.mjs` + `assemble/coregate.mjs`) on disk.
-  const tmp = mkdtempSync(join(tmpdir(), 'vw-coarse-core-'))
-  try {
-    const glbPath = join(tmp, 'car.glb')
-    const manPath = join(tmp, 'car.json')
-    const corePath = join(tmp, 'car-core.json')
-    const gatePath = join(tmp, 'coregate.json')
-    writeFileSync(glbPath, glbBytes)
-    writeFileSync(manPath, JSON.stringify(manifest))
-    runCoreStage(glbPath, manPath, corePath, { name: 'Test Sedan' })
-    const out = runCoreGateStage(corePath, glbPath, manPath, gatePath)
-    assert.equal(out.PASS, true, `coregate stage should PASS: ${out.why}`)
-    assert.deepEqual(out.pass, {
-      no_fine_skin: true,
-      single_component: true,
-      wheels_in_arches: true,
-      mesh_agreement: true,
-    })
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
 })
 
 test('core-gate rejects pre-#1141 fine skins, disconnected cores, embedded wheels, and misaligned meshes', async () => {
@@ -627,42 +600,6 @@ test('skin_backing fails skin the runtime finds no core behind, where mesh_agree
   const drift = gateHeroCar({ record: recordOf(solid, [1, 0, 0]), hmsBytes: boxBytes })
   assert.equal(drift.rows.skin_backing.pass, false, drift.rows.skin_backing.why)
   assert.equal(drift.pass, false, 'offset drift failing skin_backing must fail the gate')
-})
-
-/** Resolved from this file, so the check runs from the repository root or from engine/ (the check runner's cwd). */
-const GATE_UNCUT = fileURLToPath(new URL('../sf/assemble/gate_uncut.py', import.meta.url))
-
-test('gate_uncut.py folds --coregate into gate.json and fails PASS when coarse_core fails', () => {
-  const py = spawnSync('python3', ['--version'], { encoding: 'utf8' })
-  if (py.status !== 0) return
-  const tmp = mkdtempSync(join(tmpdir(), 'vw-gate-uncut-'))
-  try {
-    const w = (name, obj) => { const p = join(tmp, name); writeFileSync(p, JSON.stringify(obj)); return p }
-    const mg = w('maskgate.json', { PASS: true, why: 'ok', glass_rows: {} })
-    const lg = w('lampgate.json', { PASS: true, why: 'ok' })
-    const wg = w('wheelgate.json', { pass: true })
-    const zg = w('zebra.json', { limit_edge_mm_p95: 15, glass_source: 'mask', views: { side: { glass: { measured_m2: 0.5, edge_mm_p95: 7.0 }, paint: { measured_m2: 1.0, edge_mm_p95: 8.0 } } } })
-    const cg = w('crease.json', { pass_at_0_8: { car: true }, 'pass_at_0.8': { car: true }, min_share_of_ref: { car: 0.9 } })
-    const ccPass = w('coregate-pass.json', { PASS: true, pass: { no_fine_skin: true, single_component: true, wheels_in_arches: true, mesh_agreement: true }, why: 'all ok' })
-    const ccFail = w('coregate-fail.json', { PASS: false, pass: { no_fine_skin: false, single_component: true, wheels_in_arches: true, mesh_agreement: true }, why: 'no_fine_skin: fine look present' })
-    const outPass = join(tmp, 'gate-pass.json')
-    const outFail = join(tmp, 'gate-fail.json')
-
-    const r1 = spawnSync('python3', ['-I', GATE_UNCUT, mg, lg, wg, zg, cg, outPass, '--coregate', ccPass], { encoding: 'utf8' })
-    assert.equal(r1.status, 0, r1.stderr)
-    const g1 = JSON.parse(readFileSync(outPass, 'utf8'))
-    assert.equal(g1.PASS, true)
-    assert.equal(g1.rows.coarse_core.pass, true)
-
-    const r2 = spawnSync('python3', ['-I', GATE_UNCUT, mg, lg, wg, zg, cg, outFail, '--coregate', ccFail], { encoding: 'utf8' })
-    assert.equal(r2.status, 0, r2.stderr)
-    const g2 = JSON.parse(readFileSync(outFail, 'utf8'))
-    assert.equal(g2.PASS, false)
-    assert.equal(g2.rows.coarse_core.pass, false)
-    assert.match(g2.rows.coarse_core.why, /fine look/)
-  } finally {
-    rmSync(tmp, { recursive: true, force: true })
-  }
 })
 
 test('DEFAULT_PAINT_KIND sits at mid-grey so silver/black/white/red repaints stay distinct', () => {

@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { handle } from '../mcp.mjs'
 import { inspectSculpt, watchSculpt } from './inspect.mjs'
 
 const dir = mkdtempSync(join(tmpdir(), 'sculpt-'))
@@ -29,12 +28,8 @@ bpy.ops.export_scene.gltf(filepath=${JSON.stringify(glb)}, export_format='GLB')`
 })
 after(() => rmSync(dir, { recursive: true, force: true }))
 
-test('the local MCP path imports a real GLB and writes a private report', async () => {
-  const reply = await handle({ id: 1, method: 'tools/call', params: {
-    name: 'factory_sculpt_inspect', arguments: { file: glb },
-  } }, { daemon: {}, fetchImpl: () => assert.fail('unexpected network call') })
-  assert.ok(!reply.result.isError, reply.result.content[0].text)
-  const result = JSON.parse(reply.result.content[0].text)
+test('inspectSculpt imports a real GLB directly and writes a private report', async () => {
+  const result = await inspectSculpt(glb)
   assert.equal(result.status, 'complete', JSON.stringify(result.issues))
   const { inputs, results } = read(result.report)
   assert.deepEqual(Object.keys(results.geometry.objects).sort(), ['Cube', 'Second'])

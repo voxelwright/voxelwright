@@ -1,6 +1,6 @@
 ---
 name: surface-screenshots
-description: "Capture, compress, and package a fresh desktop + mobile screenshot pack across every Voxelwright Game and Studio surface (SF HUD, Phone apps, Settings tabs, World Map, Garage bay, Racing HUD, Landing page, in-game T3 Studio + Lab extensions, Asset Workbench, Hosted Car Podium, Audio Studio AW-02, and Car Factory). Load before capturing a multi-surface designer screenshot pack or updating surface screenshot automation."
+description: "Capture, compress, and package a fresh desktop + mobile screenshot pack across every Voxelwright Game and Studio surface (SF HUD, Phone apps, Settings tabs, World Map, Garage bay, Racing HUD, Landing page, in-game T3 Studio + Lab extensions, Asset Workbench, Hosted Car Podium, and Audio Studio AW-02). Load before capturing a multi-surface designer screenshot pack or updating surface screenshot automation."
 ---
 
 # Surface screenshots & designer packs
@@ -56,11 +56,10 @@ Use Chrome DevTools Protocol `Emulation.setSafeAreaInsetsOverride` on touch cont
 6. **Mobile flight controls:** `KeyB` does not toggle flight on touch viewports. Tap `#realm .act .walks` (`Fly`) and dispatch a touch hold (`touchstart` -> sleep -> `touchend`) on `#realm .act .up`.
 7. **Live Racing countdown (`35-racing-live-hud`):** Pressing Start Race (`dialog.race-menu button[data-vx-kind="main"]`) starts a multi-second countdown (`3, 2, 1`). Wait `~4.5 s` after `.racing` appears so the live `"GO!"` + position/speedometer HUD is captured.
 8. **Garage Bay (`?delivery=1`):** Passing `?delivery=1` skips `#first` / `engine.explore`; wait on `engine.alive?.riding && engine.garages` instead of `engine.explore`. Then drive the Avenue Body Shop route (`games/voxels-world/test/garage.mjs` coordinates) and wait for `#garage-card[data-phase="paint"]:not([hidden])`.
-9. **`Car Factory` port `0` logging trap:** `engine/factory/server.mjs` logs the passed `--port` string verbatim (`http://127.0.0.1:0` if passed `0`). Bind an ephemeral port in Node first (`net.createServer().listen(0)`), close it, and pass `--port <port>` explicitly alongside `--offline`.
-10. **Hosted Car Podium closed drawer:** `engine/page/podium-ui.ts` starts with `#podium-panel` hidden (`19-car-podium-hero`). Click `#podium-gear` and wait for `#podium-panel:not([hidden])` before shooting `20-car-podium-panel`.
-11. **Privacy in Studio captures:** Always pair `createStudioBridge` against a local synthetic mock T3 HTTP + WebSocket server (`projects`, `threads`, `prs`, `issues`, `scheduledTasks`, `preview`, `device`) so real local workspace threads and personal repository state never appear in screenshots.
+9. **Hosted Car Podium closed drawer:** `engine/page/podium-ui.ts` starts with `#podium-panel` hidden (`19-car-podium-hero`). Click `#podium-gear` and wait for `#podium-panel:not([hidden])` before shooting `20-car-podium-panel`.
+10. **Privacy in Studio captures:** Always pair `createStudioBridge` against a local synthetic mock T3 HTTP + WebSocket server (`projects`, `threads`, `prs`, `issues`, `scheduledTasks`, `preview`, `device`) so real local workspace threads and personal repository state never appear in screenshots.
 
 ## Compression & verification rules
 
 - **Format choice for `<50 MiB` packs:** Prefer `magick <in.png> -strip -quality 92 -define webp:method=6 -define webp:use-sharp-yuv=1 <out.webp>` over 256-color quantized PNGs (`PNG8`). `use-sharp-yuv=1` keeps HUD borders and crisp pixel text legible without gradients banding in sky/bloom passes, shrinking `129` sampled full-resolution PNGs from `~105.9 MB` to `~17.1 MB` (`~16%`).
-- **Verify every pass with eyes before handoff:** Never assume a filename matches what appeared on screen. Spot-check the rendered PNG/WebP files across every surface group (`09-awp-scope`, `28-hud-flying`, `34-garage-bay-respray`, `35-racing-live-hud`, Studio tabs, Workbench, Podium, Audio Studio, Car Factory), verify `unzip -tq <zip>`, and confirm `git status --short` is clean before finishing.
+- **Verify every pass with eyes before handoff:** Never assume a filename matches what appeared on screen. Spot-check the rendered PNG/WebP files across every surface group (`09-awp-scope`, `28-hud-flying`, `34-garage-bay-respray`, `35-racing-live-hud`, Studio tabs, Workbench, Podium, Audio Studio), verify `unzip -tq <zip>`, and confirm `git status --short` is clean before finishing.

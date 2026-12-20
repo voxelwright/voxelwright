@@ -18,7 +18,7 @@ import { MIME_TYPES, isInsideDir } from '../http-util.mjs'
  * }} opts
  */
 export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbenchOn, send, readJsonBody, isLoopbackReq }) {
-  const RETIRED_GEN2_MSG = 'Gen 2 HMS1 workbench baking/oracle packing is retired (#1601); use Car Factory (engine/factory/) for HSK1 cars.'
+  const RETIRED_GEN2_MSG = 'Gen 2 HMS1 workbench baking/oracle packing is retired (#1601); use the Blender sculpt workflow (engine/factory/sculpt/) and HSK1 packs.'
 
   async function handleWorkbenchCharactersRoute(req, res, url) {
     if (url.pathname !== '/workbench/characters' && url.pathname !== '/workbench/characters/import') return false
