@@ -88,8 +88,8 @@ export interface LivingOptions {
     crash?(at: readonly [number, number, number], strength: number, kind: number, glass: boolean, panel?: PanelCrumbHeat): void
     /** Reflective window glass shatter shards triggered at real glass cluster centroids (#584). */
     shatterGlass?(at: readonly [number, number, number], strength: number): void
-    /** A damaged engine under the bonnet (#37, #584), for one frame of `dt` seconds: steam, then dark smoke, then flames as `level` goes from 0.25 to 1. */
-    engine?(at: readonly [number, number, number], level: number, dt: number, source?: Piece): void
+    /** A damaged engine under the bonnet (#37, #584, #2188), for one frame of `dt` seconds: steam, then dark smoke, then flames as `level` goes from 0.25 to 1. */
+    engine?(at: readonly [number, number, number], level: number, dt: number, source?: Piece, outDir?: readonly [number, number, number]): void
     rain(): number
     day(): number
     surface(x: number, z: number): number

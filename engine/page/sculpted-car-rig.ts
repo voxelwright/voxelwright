@@ -40,6 +40,14 @@ import {
   type PanelSpringState,
   type VehiclePanelKinematics,
 } from './vehicle-damage-panels.ts'
+import {
+  applyWheelBuckleToRigBones,
+  computeWheelDamageKinematicsInto,
+  createWheelDamageKinematics,
+  kmhToMps,
+  WHEEL_BUCKLE_HEALTH_THRESHOLD,
+} from './vehicle-damage-wheels.ts'
+import { packTireDamageScalars, TIRE_SCALAR_SHREDDED } from './vehicle-damage-tires.ts'
 
 export { SCULPTED_BONE, SCULPTED_BONE_COUNT }
 
@@ -76,8 +84,26 @@ export interface SculptedDamageScalars {
   readonly glassCrack?: readonly [number, number, number, number]
   /** Explicit per-lamp damage/shatter override `[headL, headR, tailL, tailR]` in `[0, 1]`. When omitted, derived asymmetrically from `deform`, `panelHealth`, and `simTimeSec`. */
   readonly lampDamage?: readonly [number, number, number, number]
-  /** Per-corner tire deflation/damage `[FL, FR, RL, RR]` in `[0, 1]`. */
+  /** Per-corner tire deflation/damage `[FL, FR, RL, RR]` (`0` intact, `(0..1)` deflating, `1` flat, `2` shredded). */
   readonly tireDamage?: readonly [number, number, number, number]
+  /** Per-corner tire pressure `[FL, FR, RL, RR]` in `[0, 1]` (packed via `packTireDamageScalars` when `tireDamage` is omitted). */
+  readonly tirePressure?: ArrayLike<number> | null
+  /** Per-corner shredded tire bitmask (`0..0x0f`) or 4-element boolean array. */
+  readonly tireShredded?: number | ArrayLike<boolean>
+  /** Optional `motor.feet` coordinates for remapping foot-indexed tire arrays into canonical `[FL, FR, RL, RR]`. */
+  readonly feet?: readonly { readonly at: Vec3 }[] | null
+  /** Vehicle forward axis (`0: +X, 1: -X, 2: +Z, 3: -Z`) paired with `feet`. */
+  readonly front?: 0 | 1 | 2 | 3
+  /** Canonical 4-corner wheel health `[FL, FR, RL, RR]` in `[0, 1]` for buckling, wobble, collapse & sparks (#2187). */
+  readonly wheelHealth?: ArrayLike<number> | null
+  /** Canonical 4-bit detached wheel corner bitmask (`0: FL .. 3: RR`, #2187). */
+  readonly detachedWheels?: number
+  /** Current ground speed in m/s (defaults to `car.speedMps` or `driver`/`wheels` km/h). */
+  readonly speedMps?: number
+  /** Whether the vehicle's wheels are grounded (default `true`). */
+  readonly grounded?: boolean
+  /** Optional explicit paint override (supersedes `car.paint` when supplied, e.g. `HuskStreet.setCarPaint`). */
+  readonly paintOverride?: HuskPaintOverride | null
   /** Authoritative 6-panel health `[frontBumper, rearBumper, hood, tailgate, doorL, doorR]` from `vehicle.rs`. */
   readonly panelHealth?: PanelHealth6 | ArrayLike<number> | null
   /** Authoritative 6-bit `vehicle.rs` detached panel bitmask (`bit p = 1` when panel `p` detached). */
@@ -289,7 +315,8 @@ export function writeSculptedDamageScalars(
   for (let i = 0; i < 4; i++) {
     out[gp + i] = gc ? clamp01(gc[i]) : 0
     out[lp + i] = ld ? clamp01(ld[i]) : 0
-    out[tp + i] = td ? clamp01(td[i]) : 0
+    const rawTd = td ? td[i] : 0
+    out[tp + i] = Number.isFinite(rawTd) ? Math.max(0, Math.min(TIRE_SCALAR_SHREDDED, rawTd)) : 0
   }
 }
 
@@ -371,6 +398,40 @@ const damageScalarsScratch: {
   lampDamage?: readonly [number, number, number, number]
   tireDamage?: readonly [number, number, number, number]
 } = {}
+const INTACT_TIRE_PRESSURE: readonly [number, number, number, number] = Object.freeze([1, 1, 1, 1])
+const wheelKinScratch = createWheelDamageKinematics()
+const wheelKinInputScratch: {
+  cornerIdx: number
+  wheelHealth: number
+  detached: boolean
+  detachedWheels: number
+  rollRad: number
+  speedMps: number
+  grounded: boolean
+  pivot: Vec3 | null
+} = {
+  cornerIdx: 0,
+  wheelHealth: 1,
+  detached: false,
+  detachedWheels: 0,
+  rollRad: 0,
+  speedMps: 0,
+  grounded: true,
+  pivot: null,
+}
+const wheelBoneStateScratch: {
+  suspMeters: number
+  steer: number
+  steerIncludesToe: boolean
+  roll: number
+  detached: boolean
+} = {
+  suspMeters: 0,
+  steer: 0,
+  steerIncludesToe: false,
+  roll: 0,
+  detached: false,
+}
 
 function mergeOneDeformIntoScratch(
   deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined,
@@ -459,8 +520,16 @@ export function fillSculptedRig(
   out.set(rootScratch, offset)
 
   const speedKmh = Math.abs(driver?.kmh ?? st?.surface.speedKmh ?? 0)
-  const panelHealth = damage?.panelHealth ?? null
-  const detachedPanels = (damage?.detachedPanels ?? 0) & 0x3f
+  const speedMps =
+    damage?.speedMps !== undefined && Number.isFinite(damage.speedMps)
+      ? Math.abs(damage.speedMps)
+      : car.speedMps !== undefined && Number.isFinite(car.speedMps)
+        ? Math.abs(car.speedMps)
+        : kmhToMps(speedKmh)
+  const grounded = damage?.grounded ?? car.grounded ?? true
+  const panelHealth = damage?.panelHealth ?? car.panelHealth ?? null
+  const detachedPanels = ((damage?.detachedPanels ?? 0) | (car.detachedPanels ?? 0)) & 0x3f
+  const wrecked = Boolean(damage?.wrecked || car.wrecked)
   const panelsActive = hasActivePanelDamage(panelHealth, detachedPanels)
   const needDeform = !damage?.glassCrack || !damage?.lampDamage || panelsActive
   const deformBits = needDeform ? fillDeformScratchFromCar(car, damage?.deform ?? null) : 0
@@ -614,32 +683,78 @@ export function fillSculptedRig(
     }
   }
 
+  const wheelHealth = damage?.wheelHealth ?? car.wheelHealth ?? null
+  const detachedWheelsMask = (((damage?.detachedWheels ?? 0) | (car.detachedWheels ?? 0)) & 0x0f) >>> 0
+  // Pre-pack canonical [FL, FR, RL, RR] tireDamage scalars so the wheel loop below can ground flat/shredded hubs (#2168, #2189).
+  let tireDamage = damage?.tireDamage
+  const tpOffset = offset + L.TIRE_DAMAGE_OFFSET
+  if (tireDamage) {
+    for (let i = 0; i < 4; i++) {
+      const rawTd = tireDamage[i]
+      out[tpOffset + i] = Number.isFinite(rawTd) ? Math.max(0, Math.min(TIRE_SCALAR_SHREDDED, rawTd)) : 0
+    }
+  } else {
+    const tp = damage?.tirePressure ?? car.tirePressure ?? null
+    const ts = damage?.tireShredded ?? car.tireShredded ?? 0
+    const hasShred = typeof ts === 'number' ? (ts & 0x0f) !== 0 : Boolean(ts[0] || ts[1] || ts[2] || ts[3])
+    if (tp || hasShred) {
+      packTireDamageScalars(
+        out,
+        offset,
+        tp ?? INTACT_TIRE_PRESSURE,
+        ts,
+        damage?.feet ?? undefined,
+        damage?.front ?? car.front ?? 0,
+      )
+    } else {
+      out[tpOffset] = 0
+      out[tpOffset + 1] = 0
+      out[tpOffset + 2] = 0
+      out[tpOffset + 3] = 0
+    }
+  }
   for (let i = 0; i < 4; i++) {
     const fixed = B.WHEEL_FL + i * 2
     const roll = fixed + 1
     const rotor = B.ROTOR_FL + i
     const corner = w?.[i]
+    const fixedBone = rig[fixed]
     const susp = (corner?.susp ?? 0) / cellsPerMeter
     const limit = rig[fixed]?.steerLimitRad ?? Infinity
-    const steer = -Math.max(-limit, Math.min(limit, corner?.steer ?? 0))
+    const steerRaw = Math.max(-limit, Math.min(limit, corner?.steer ?? 0))
+    const steer = -steerRaw
     const rollAngle = corner?.roll ?? 0
-    const fixedBone = rig[fixed]
     const rotorBone = rig[rotor]
     const hasSeparateRotor = Boolean(rotorBone?.present)
+    const cornerDetached = Boolean(corner?.detached) || ((detachedWheelsMask & (1 << i)) !== 0)
+    const cornerHealth = wheelHealth && i < wheelHealth.length && Number.isFinite(wheelHealth[i]) ? wheelHealth[i] : 1
+    const hasWheelBuckle = cornerDetached || cornerHealth < WHEEL_BUCKLE_HEALTH_THRESHOLD
 
     if (fixedBone?.present) {
-      pivotBoneMatrix(out, offset + 16 * fixed, rootScratch, fixedBone.pivot, UP, steer, susp)
-      pivotBoneMatrix(out, offset + 16 * roll, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
-      // Hub-mounted rotors steer and articulate around the steering knuckle (`fixedBone.pivot`).
-      pivotBoneMatrix(out, offset + 16 * rotor, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
-      if (corner?.detached) {
-        if (hasSeparateRotor) {
-          // Split hub rotor (`detachableWithWheel=false`): only detachable tire+rim (`*_Roll`) blanks out.
-          out.fill(0, offset + 16 * roll, offset + 16 * (roll + 1))
-        } else {
+      if (!hasWheelBuckle) {
+        pivotBoneMatrix(out, offset + 16 * fixed, rootScratch, fixedBone.pivot, UP, steer, susp)
+        pivotBoneMatrix(out, offset + 16 * roll, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
+        // Hub-mounted rotors steer and articulate around the steering knuckle (`fixedBone.pivot`).
+        pivotBoneMatrix(out, offset + 16 * rotor, rootScratch, fixedBone.pivot, UP, steer, susp, rollAngle)
+      } else {
+        wheelKinInputScratch.cornerIdx = i
+        wheelKinInputScratch.wheelHealth = cornerHealth
+        wheelKinInputScratch.detached = cornerDetached
+        wheelKinInputScratch.detachedWheels = detachedWheelsMask
+        wheelKinInputScratch.rollRad = rollAngle
+        wheelKinInputScratch.speedMps = speedMps
+        wheelKinInputScratch.grounded = grounded
+        wheelKinInputScratch.pivot = fixedBone.pivot
+        computeWheelDamageKinematicsInto(wheelKinScratch, wheelKinInputScratch)
+        wheelBoneStateScratch.suspMeters = susp
+        wheelBoneStateScratch.steer = steerRaw
+        wheelBoneStateScratch.steerIncludesToe = Boolean(corner)
+        wheelBoneStateScratch.roll = rollAngle
+        wheelBoneStateScratch.detached = cornerDetached
+        applyWheelBuckleToRigBones(out, offset, rootScratch, rig, i, wheelBoneStateScratch, wheelKinScratch)
+        if (cornerDetached && !hasSeparateRotor) {
           // Legacy unsplit wheel asset: blank wheel hub, roll, and rotor slot cleanly.
-          out.fill(0, offset + 16 * fixed, offset + 16 * (fixed + 2))
-          out.fill(0, offset + 16 * rotor, offset + 16 * (rotor + 1))
+          out.fill(0, offset + 16 * fixed, offset + 16 * (fixed + 1))
         }
       }
     } else {
@@ -706,13 +821,13 @@ export function fillSculptedRig(
   out[offset + L.DASH_OFFSET + 1] = 0
   out[offset + L.DASH_OFFSET + 2] = 0
   out[offset + L.DASH_OFFSET + 3] = 0
-  writeSculptedPaintOverride(out, offset, car.paint ?? null)
+  writeSculptedPaintOverride(out, offset, damage?.paintOverride !== undefined ? damage.paintOverride : (car.paint ?? null))
 
   const glassCrack = damage?.glassCrack ?? ((deformBits & 1) !== 0 ? glassCrackScratch : undefined)
   let lampDamage = damage?.lampDamage
   if (!lampDamage) {
     const mayHaveLampDamage =
-      Boolean(damage?.wrecked) ||
+      wrecked ||
       (deformBits & 6) !== 0 ||
       (detachedPanels & 0x03) !== 0 ||
       Boolean(panelHealth && ((panelHealth[0] ?? 1) < 1 || (panelHealth[1] ?? 1) < 1))
@@ -724,20 +839,18 @@ export function fillSculptedRig(
       lampInputScratch.manifest = manifest
       lampInputScratch.simTimeSec = damage?.kinematics?.simTimeSec ?? damage?.simTimeSec
       lampInputScratch.carSeed = car.key
-      lampInputScratch.wrecked = damage?.wrecked
+      lampInputScratch.wrecked = wrecked
       if (computeLampDamageInto(lampDamageScratch, lampInputScratch)) {
         lampDamage = lampDamageScratch
       }
     }
   }
-  const tireDamage = damage?.tireDamage
-  if (glassCrack || lampDamage || tireDamage) {
-    damageScalarsScratch.glassCrack = glassCrack
-    damageScalarsScratch.lampDamage = lampDamage
-    damageScalarsScratch.tireDamage = tireDamage
-    writeSculptedDamageScalars(out, offset, damageScalarsScratch)
-  } else {
-    writeSculptedDamageScalars(out, offset, null)
+  // Preserve already-packed `out[tpOffset..tpOffset+3]` tireDamage scalars while writing glassCrack & lampDamage.
+  const gp = offset + L.GLASS_CRACK_OFFSET
+  const lp = offset + L.LAMP_DAMAGE_OFFSET
+  for (let i = 0; i < 4; i++) {
+    out[gp + i] = glassCrack ? clamp01(glassCrack[i]) : 0
+    out[lp + i] = lampDamage ? clamp01(lampDamage[i]) : 0
   }
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
 }

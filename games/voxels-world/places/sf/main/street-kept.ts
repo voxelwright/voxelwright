@@ -3,7 +3,7 @@
 import { behind, headway } from './behind-loader.ts'
 import { offscreen, pace, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { introPlant } from '../intro/plant.ts'
-import { bayFile, holds, ON as BAY_ON, placesData, shareCore, STREAM, WASM_SHARED_QUERY } from '../../../../../engine/page/bay.ts'
+import { bayFile, DEVICE, holds, ON as BAY_ON, placesData, shareCore, STREAM, WASM_SHARED_QUERY } from '../../../../../engine/page/bay.ts'
 import { names as streets } from '../bay.ts'
 import { boardsHere, planesHere } from '../../../../../engine/page/boards-gate.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
@@ -37,6 +37,9 @@ import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Shock } from '../../../../../engine/page/residents.ts'
 import { hexToPaint } from '../../../../../engine/page/paint.ts'
+import { huskStreet } from '../../../../../engine/page/husk-car.ts'
+import { streetSculptIds } from '../../../../../engine/page/sculpted-car-release.ts'
+import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
 import type { RobotaxiModel } from '../../../../../engine/page/robotaxi.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
@@ -297,7 +300,14 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       if (!own || own.feet.length !== m.motor?.feet.length) throw new Error(`${file}: mismatched wheel profile`)
       m.ownWheels = own
     }
-    if ((husk && 'desktop' in husk) || sculpted) {
+    const activeSculpted = huskStreet()?.sculptedModels ?? streetSculptIds(
+      typeof location !== 'undefined' && typeof location.search === 'string' ? new URLSearchParams(location.search) : null,
+      DEVICE === 'phone' ? 'phone' : 'desktop',
+      m.modelId ? [m.modelId] : [],
+      LOCAL?.sculpted,
+    )
+    const isSculpted = Boolean(m.modelId && isSculptedCarId(m.modelId, activeSculpted))
+    if ((husk && 'desktop' in husk) || sculpted || (!husk && isSculpted)) {
       if (!m.modelId) throw new Error(`${file}: missing mesh vehicle ID`)
       const { huskFinishById } = await import('../../../../../engine/page/husk-materials.ts')
       const finish = huskFinishById(respray?.finish)

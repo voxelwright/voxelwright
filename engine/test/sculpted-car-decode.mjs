@@ -768,6 +768,56 @@ function buildSyntheticCarGlb({
     })
     await assert.rejects(tampered.loadModel(shipped.id, []), /checksum mismatch/)
     tampered.unload()
+    // B1 (#2189): shipped release records with an `understructure` entry must preserve its URL and SHA-256 checksum!
+    const uPos = new Float32Array([1.95, 0.25, -0.5, 2.15, 0.25, 0.5, 2.15, 0.68, 0.5])
+    const uNrm = new Float32Array([1, 0, 0, 1, 0, 0, 1, 0, 0])
+    const uIdx = new Uint16Array([0, 1, 2])
+    const uBin = new Uint8Array(uPos.byteLength + uNrm.byteLength + 8)
+    uBin.set(new Uint8Array(uPos.buffer), 0)
+    uBin.set(new Uint8Array(uNrm.buffer), 36)
+    uBin.set(new Uint8Array(uIdx.buffer), 72)
+    const underGlbBytes = packGlb({
+      asset: { version: '2.0' },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      buffers: [{ byteLength: uBin.byteLength }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+        { buffer: 0, byteOffset: 36, byteLength: 36, target: 34962 },
+        { buffer: 0, byteOffset: 72, byteLength: 6, target: 34963 },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [1.95, 0.25, -0.5], max: [2.15, 0.68, 0.5] },
+        { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+      ],
+      materials: [{ name: 'Steel_Structural', pbrMetallicRoughness: { baseColorFactor: [0.22, 0.23, 0.25, 1], metallicFactor: 0.8, roughnessFactor: 0.45 } }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+      nodes: [{ name: 'Front_Radiator_Core', mesh: 0, extras: { revealZone: 'front', deformWithCrashGrid: true, radiatorAnchor: [2.1, 0.45, 0] } }],
+    }, uBin)
+    const underSha256 = createHash('sha256').update(new Uint8Array(underGlbBytes)).digest('hex')
+    const underAsset = { url: 'sculpted/test-under.glb?v=abcd', sha256: underSha256, bytes: underGlbBytes.byteLength }
+    const shippedWithUnder = { ...shipped, understructure: underAsset }
+    const fetchedWithUnder = []
+    globalThis.fetch = async url => {
+      fetchedWithUnder.push(url)
+      if (String(url) === underAsset.url) return { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) }
+      return syntheticFetch(url)
+    }
+    const releaseUnder = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+    await releaseUnder.loadModel(shipped.id, ['unused-hsk.bin'])
+    assert.deepEqual(
+      fetchedWithUnder.sort(),
+      [...assets.map(a => a.url), underAsset.url].sort(),
+      'shipped release record with understructure must fetch its understructure GLB',
+    )
+    assert.ok(releaseUnder.understructureAnchorsFor?.(shipped.id)?.radiatorAnchor, 'shipped understructure GLB decoded radiator anchor')
+    releaseUnder.unload()
+    const tamperedUnder = createHuskStreet(makeMockGpuDevice().device, [shipped.id], {
+      shippedSculpts: [{ ...shipped, understructure: { ...underAsset, sha256: '0'.repeat(64) } }],
+    })
+    await assert.rejects(tamperedUnder.loadModel(shipped.id, []), /checksum mismatch/)
+    tamperedUnder.unload()
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
@@ -803,16 +853,21 @@ function buildSyntheticCarGlb({
     assert.equal(street.ownsWheel?.(77), true, 'ownsWheel suppresses duplicate stock wheels without globalThis')
     assert.equal(street.ownsWheel?.(999), false)
 
-    // CRITICAL (#2160): shared reflection collector automatically includes sculpted cars!
-    // Per-car paint overrides do not diverge reflection paint from visible sculpted albedo until repainting lands.
+    // CRITICAL (#2160, #2177, #2189): shared reflection collector automatically includes sculpted cars
+    // AND forwards live repainted color (`setCarPaint` / `car.paint`) to wet asphalt reflections!
     street.setCarPaint(77, { color: [0.05, 0.9, 0.1], finish: 0, metallic: 0, roughness: 0.2, coat: 1 })
     const reflBodies = []
     const added = street.collectReflectionBodies?.(reflBodies, [10, 0, 0]) ?? 0
     assert.equal(added, 1, 'sculpted car automatically collected for wet-road reflections (#2160)')
-    assert.deepEqual(reflBodies[0].paint, VALOR_DUELIST_MANIFEST.paintFallbackRgb)
+    assert.deepEqual(reflBodies[0].paint, [0.05, 0.9, 0.1], 'repainted sculpted car reflects live override color on wet asphalt')
     assert.equal(reflBodies[0].cabinFrac, VALOR_DUELIST_MANIFEST.cabinFrac)
     assert.equal(reflBodies[0].isPlayer, true)
     assert.ok(Math.abs(reflBodies[0].headLamp - 1.2) < 1e-5)
+    // Clearing paint override falls back cleanly to manifest factory paint.
+    street.setCarPaint(77, null)
+    const fallbackRefl = []
+    street.collectReflectionBodies?.(fallbackRefl, [10, 0, 0])
+    assert.deepEqual(fallbackRefl[0].paint, VALOR_DUELIST_MANIFEST.paintFallbackRgb, 'cleared paint override falls back to factory paint')
 
     // Cabin & steering grip hooks exposed cleanly via HuskStreetPass (zero globalThis).
     const cabinAdj = street.driverCabinFor?.('valor_duelist', [48, 14, 21], { seat: [24, 2, 10.5], floorY: 2, ceilY: 11, halfW: 3 })

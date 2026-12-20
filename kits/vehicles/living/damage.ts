@@ -4,6 +4,10 @@ import { isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { SCULPTED_GLASS_SHATTER_THRESHOLD } from "../../../engine/page/vehicle-damage-map.ts"
+import { emitGlassShatterShards, evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import { computeOccupantSurvivalEnvelope } from "../../../engine/page/vehicle-damage-understructure.ts"
+import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
+import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, type CrashWheel } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -405,10 +409,39 @@ export function createLivingDamage(ls: LivingShared) {
         const live = (thing.unmatchedLiveImpacts ??= [])
         if (live.length >= 96) live.shift()
         live.push({ at: localInBox, speed })
-        for (let z = 0; z < 4; z++) {
-          if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || ((thing.shatteredGlass ?? 0) & (1 << z)) !== 0) continue
-          thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f
-          ls.o.fx?.shatterGlass?.([hitAt[0], hitAt[1], hitAt[2]], Math.min(1, speed / 95))
+        const sculptedId = thing.husk?.id ?? thing.modelId
+        const manifest = sculptedId ? getSculptedCarManifest(sculptedId) : null
+        const paneGeometry = sculptedId ? (huskStreet()?.paneGeometryFor?.(sculptedId) ?? null) : null
+        const prevPaneMask = thing.shatteredPaneMask ?? 0
+        const glassEval = evaluateVehicleGlassDamage(
+          {
+            glassCrack: state.glassCrack,
+            shatteredGlass: thing.shatteredGlass ?? 0,
+            partMask: thing.partMask,
+            detachedPanels: thing.detachedPanels ?? 0,
+            wrecked: Boolean(thing.state?.wrecked),
+          },
+          thing.detachedPanels ?? 0,
+          prevPaneMask,
+        )
+        thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | glassEval.shatteredZoneMask) & 0x0f
+        thing.shatteredPaneMask = glassEval.shatteredPaneMask
+        if (glassEval.newlyShattered.length > 0) {
+          const boxBottom = !pose ? ls.placeOf(thing, [thing.size[0] * 0.5, 0, thing.size[2] * 0.5]) : null
+          emitGlassShatterShards(
+            null,
+            glassEval.newlyShattered,
+            {
+              at: boxBottom ?? pose?.pos ?? body.pos,
+              rot: pose?.rot ?? body.rot,
+              size: thing.size,
+              manifest,
+              paneGeometry,
+              originMode: boxBottom ? 'bottom-center' : 'center',
+              reducedMotion: ls.reducedMotion.matches,
+            },
+            ls.o.fx ? { shatterGlass: ls.o.fx.shatterGlass } : null,
+          )
         }
         if (thing === ls.riding) ls.syncRepairBtn()
       }
@@ -434,7 +467,22 @@ export function createLivingDamage(ls: LivingShared) {
         if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
         normal = turned(rot, out)
       }
-      const cabin = { min: lo.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number], max: hi.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number] }
+      const sculptedManifest = isSculptedThing(thing) ? getSculptedCarManifest(thing.husk?.id ?? thing.modelId ?? '') : null
+      const cabin = sculptedManifest
+        ? (() => {
+            const env = computeOccupantSurvivalEnvelope({
+              manifest: sculptedManifest,
+              coarseSize: thing.size,
+              per: w.per,
+              low: w.low,
+              fineSize: w.size,
+            })
+            return {
+              min: [env.cabinBox.min[0], env.cabinBox.min[1], env.cabinBox.min[2]] as [number, number, number],
+              max: [env.cabinBox.max[0], env.cabinBox.max[1], env.cabinBox.max[2]] as [number, number, number],
+            }
+          })()
+        : { min: lo.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number], max: hi.map((v, a) => (v - w.low[a]) * w.per) as [number, number, number] }
       const prev = ls.dents.get(ls.dentId(thing, i))?.glassCrack
       const was0 = prev ? prev[0] : 0, was1 = prev ? prev[1] : 0, was2 = prev ? prev[2] : 0, was3 = prev ? prev[3] : 0
       const state = ls.dents.recordImpact(ls.dentId(thing, i), { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: w.size }, front: thing.motor.front as 0 | 1 | 2 | 3 }, hitAt, normal, speed, push, cabin, crashWheels(thing, w.low, w.per))
@@ -481,11 +529,40 @@ export function createLivingDamage(ls: LivingShared) {
           else { ls.windowBrokeAt = ls.frameCount; breakWindow(thing, struck) }
         }
       } else if (i === 0 && isSculptedThing(thing)) {
-        for (let z = 0; z < 4; z++) {
-          if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || (w.shatteredGlass & (1 << z)) !== 0) continue
-          w.shatteredGlass |= 1 << z
-          thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f
-          ls.o.fx?.shatterGlass?.([hitAt[0], hitAt[1], hitAt[2]], Math.min(1, speed / 95))
+        const sculptedId = thing.husk?.id ?? thing.modelId
+        const manifest = sculptedId ? getSculptedCarManifest(sculptedId) : null
+        const paneGeometry = sculptedId ? (huskStreet()?.paneGeometryFor?.(sculptedId) ?? null) : null
+        const prevPaneMask = thing.shatteredPaneMask ?? 0
+        const glassEval = evaluateVehicleGlassDamage(
+          {
+            glassCrack: state.glassCrack,
+            shatteredGlass: (thing.shatteredGlass ?? 0) | w.shatteredGlass,
+            partMask: thing.partMask,
+            detachedPanels: thing.detachedPanels ?? 0,
+            wrecked: Boolean(thing.state?.wrecked),
+          },
+          thing.detachedPanels ?? 0,
+          prevPaneMask,
+        )
+        w.shatteredGlass = (w.shatteredGlass | glassEval.shatteredZoneMask) & 0x0f
+        thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | glassEval.shatteredZoneMask) & 0x0f
+        thing.shatteredPaneMask = glassEval.shatteredPaneMask
+        if (glassEval.newlyShattered.length > 0) {
+          const boxBottom = !pose ? ls.placeOf(thing, [thing.size[0] * 0.5, 0, thing.size[2] * 0.5]) : null
+          emitGlassShatterShards(
+            null,
+            glassEval.newlyShattered,
+            {
+              at: boxBottom ?? pos,
+              rot,
+              size: thing.size,
+              manifest,
+              paneGeometry,
+              originMode: boxBottom ? 'bottom-center' : 'center',
+              reducedMotion: ls.reducedMotion.matches,
+            },
+            ls.o.fx ? { shatterGlass: ls.o.fx.shatterGlass } : null,
+          )
         }
       }
     })

@@ -53,6 +53,12 @@ export const VEHICLE_DAMAGE_SPEC = Object.freeze({
   scratchAaEndFw: 0.55,
   grainAaStartFw: 0.25,
   grainAaEndFw: 0.85,
+  tireDamageNoopEps: 0.001,
+  tireShreddedThreshold: 1.5,
+  tireContactHeightM: 0.16,
+  tireBulgeHeightM: 0.20,
+  tireMaxSquashM: 0.085,
+  tireMaxBulgeM: 0.042,
 })
 
 /** Shared vertex deformation snippet compiled into both COLOR and SHADOW shaders. */
@@ -160,19 +166,90 @@ fn vehicleDamageTangent(t: vec3f, bentNormal: vec3f) -> vec3f {
   return outT;
 }
 
-// Vertex crumple, cofactor normals, forward Jacobian caching & rigid wheel/cabin guard (Wave 1.3b).
-// ids.x = bone index (0..27), ids.w = semantic partId (1 = front bumper, 3 = hood, 10 = cockpit, 12 = front lamps, 24..35 = wheels).
-// Both COLOR and SHADOW expose sculptedPose, sculptedCrashMeta, crashGrid, and crashSampler identically.
-fn vehicleDamageVertex(
+// Vehicle-agnostic deflated rubber tire contact-patch squash & lower sidewall outward bulge (Wave 3.5 / Wave 4).
+// Applies strictly to attached rubber tires (partId 24..27 on *_Roll bones 4,6,8,10) when 0.001 < tireDamage[c] < 1.5
+// (shredded bare rims >= 1.5 hide *_Tire and leave alloy rims rigid). Uses fixedPose^-1 * (bonePose * p) so the flat
+// contact patch stays locked at the ground across spin, steer, camber, and suspension travel with zero singularity at roll=0.
+// Performs zero crashGrid or sculptedCrashMeta reads, so intact cars with flat tires stay on the Early-Z pipeline.
+fn vehicleDamageTireSquash(
   p: vec3f,
   n: vec3f,
+  ids: vec4u,
+  car: u32,
+  bonePose: mat4x4f,
+  tireDamage: vec4f,
+) -> VehicleVertexDeform {
+  var outPos = p;
+  var outNormal = n;
+  let isRubberTire = any(tireDamage > vec4f(0.001)) && ids.w >= 24u && ids.w <= 27u &&
+    (ids.x == 4u || ids.x == 6u || ids.x == 8u || ids.x == 10u);
+  if (isRubberTire) {
+    let corner = ids.w - 24u;
+    let rawDmg = select(
+      select(tireDamage.z, tireDamage.w, corner == 3u),
+      select(tireDamage.x, tireDamage.y, corner == 1u),
+      corner < 2u,
+    );
+    if (rawDmg > 0.001 && rawDmg < 1.5) {
+      let fixedPose = sculptedPose[car].bone[3u + 2u * corner];
+      let f0 = fixedPose[0].xyz;
+      let f1 = fixedPose[1].xyz;
+      let f2 = fixedPose[2].xyz;
+      let b0 = bonePose[0].xyz;
+      let b1 = bonePose[1].xyz;
+      let b2 = bonePose[2].xyz;
+      let fLen2 = dot(f0, f0);
+      let bLen2 = dot(b0, b0);
+      if (fLen2 > 1e-6 && bLen2 > 1e-6) {
+        let nLen2 = dot(n, n);
+        let nUnit = select(vec3f(0.0, 1.0, 0.0), n * inverseSqrt(nLen2), nLen2 > 1e-8);
+        let invF2 = 1.0 / fLen2;
+        let invB2 = 1.0 / bLen2;
+        let wPos = (bonePose * vec4f(p, 1.0)).xyz;
+        let dFix = wPos - fixedPose[3].xyz;
+        let pUnrolledY = dot(dFix, f1) * invF2;
+        let deflation = clamp(rawDmg, 0.0, 1.0);
+        let squashCurve = deflation * (0.65 + 0.35 * deflation);
+        let contactW = 1.0 - smoothstep(0.0, 0.16, max(pUnrolledY, 0.0));
+        let bulgeT = clamp(pUnrolledY / 0.20, 0.0, 1.0);
+        let bulgeW = sin(bulgeT * 3.14159265);
+        let nWorld = (bonePose * vec4f(nUnit, 0.0)).xyz;
+        let nUnrolledRaw = vec3f(dot(nWorld, f0), dot(nWorld, f1), dot(nWorld, f2));
+        let nULen2 = dot(nUnrolledRaw, nUnrolledRaw);
+        let nUnrolled = select(vec3f(0.0, 1.0, 0.0), nUnrolledRaw * inverseSqrt(nULen2), nULen2 > 1e-8);
+        let tireDy = 0.085 * squashCurve * contactW;
+        let tireDz = nUnrolled.z * (0.042 * squashCurve * bulgeW);
+        let wDelta = f1 * tireDy + f2 * tireDz;
+        let dpLocal = vec3f(dot(wDelta, b0), dot(wDelta, b1), dot(wDelta, b2)) * invB2;
+        outPos = p + dpLocal;
+        let tiltWorld = -f1 * (0.35 * squashCurve * contactW) + f2 * (nUnrolled.z * 0.22 * squashCurve * bulgeW);
+        let tiltedW = nWorld + tiltWorld * sqrt(bLen2) * inverseSqrt(fLen2);
+        let nLocRaw = vec3f(dot(tiltedW, b0), dot(tiltedW, b1), dot(tiltedW, b2));
+        let nLocLen2 = dot(nLocRaw, nLocRaw);
+        outNormal = select(nUnit, nLocRaw * inverseSqrt(nLocLen2), nLocLen2 > 1e-8);
+      }
+    }
+  }
+  return VehicleVertexDeform(outPos, outNormal, 0.0);
+}
+
+// Vertex crumple, cofactor normals, forward Jacobian caching, rigid wheel/cabin guard (Wave 1.3b),
+// and deflated rubber tire contact-patch squash & lower sidewall bulge (Wave 3.5 / Wave 4).
+// ids.x = bone index (0..27), ids.w = semantic partId (1 = front bumper, 3 = hood, 10 = cockpit, 12 = front lamps, 24..27 = tires, 28..35 = rims/hubs).
+// Both COLOR and SHADOW expose sculptedPose, sculptedCrashMeta, crashGrid, and crashSampler identically.
+fn vehicleDamageVertex(
+  pIn: vec3f,
+  nIn: vec3f,
   ids: vec4u,
   car: u32,
   bodyPose: mat4x4f,
   bonePose: mat4x4f,
   tireDamage: vec4f,
 ) -> VehicleVertexDeform {
-  // Pipeline specialization Early-Z guard: zero crashGrid or sculptedCrashMeta reads when intact.
+  let tireSquashed = vehicleDamageTireSquash(pIn, nIn, ids, car, bonePose, tireDamage);
+  let p = tireSquashed.pos;
+  let n = tireSquashed.normal;
+  // Pipeline specialization Early-Z guard: zero crashGrid or sculptedCrashMeta reads on intact cars.
   if (!SCULPTED_CRASH_DEFORM) {
     return VehicleVertexDeform(p, n, 0.0);
   }

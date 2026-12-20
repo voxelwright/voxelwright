@@ -1257,8 +1257,9 @@ if (runGpu) {
           colorAttachments: [],
           depthStencilAttachment: { view: shadowDepthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1.0, depthStoreOp: 'store' },
         })
-        const shadowDraws = street.recordShadow(shadowPass, 0)
+        street.recordShadow(shadowPass, 0)
         shadowPass.end()
+        const shadowDraws = street.stats().shadowDraws ?? 0
 
         const colorPass = enc.beginRenderPass({
           colorAttachments: [

@@ -6,6 +6,8 @@ import { brandForVehicle } from "../../../engine/page/brands.ts"
 import { heroControlsOf, huskControlsOf, resolveHeroControls } from "../../../engine/page/vehicle-damage.ts"
 import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
 import { computeSculptedHiddenMask } from "../../../engine/page/vehicle-damage-map.ts"
+import { syncCockpitWindshieldDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
 import { createRadioWaveMarkup } from "../../../engine/page/radio-tuner.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { standsBy } from "../../../engine/page/eye.ts"
@@ -30,7 +32,7 @@ import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
 import { withCurb } from "../../../engine/page/living/motor.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
-import { isSculptedThing, sculptedPoseMasks, type Broke, type ChunkSkin, type LivingOptions, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
+import { isSculptedThing, sculptedPoseDamageFields, sculptedPoseMasks, type Broke, type ChunkSkin, type LivingOptions, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
@@ -976,6 +978,43 @@ export function living(o: LivingOptions): Living {
     get driveCam() { return ls.telemetryNow ? cam : null },
     get drivingVisuals() { return ls.drivingVisualsNow },
     get cockpit() { return cabin.state },
+    syncCockpitWindshield(view, aspect) {
+      if (!ls.inside || !ls.riding || !ls.riding.alive || !isSculptedThing(ls.riding)) {
+        syncCockpitWindshieldDamage(cabin, { inside: false })
+        return
+      }
+      const riding = ls.riding
+      const at = where(riding)
+      const deform = dents.get(ls.dentId(riding, 0))
+      const w0 = looks.get(riding)?.[0]
+      const modelId = riding.husk?.id ?? riding.modelId
+      const manifest = modelId ? getSculptedCarManifest(modelId) : null
+      const paneGeometry = modelId ? (huskStreet()?.paneGeometryFor?.(modelId) ?? null) : null
+      const boxBottom = at ? placeOf(riding, [riding.size[0] * 0.5, 0, riding.size[2] * 0.5]) : null
+      syncCockpitWindshieldDamage(cabin, {
+        inside: true,
+        damage: {
+          glassCrack: deform?.glassCrack ?? riding.durableDamage?.glassCrack ?? null,
+          shatteredGlass: ((riding.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0)) & 0x0f,
+          detachedPanels: ((riding.detachedPanels ?? 0) | (riding.durableDamage?.detached_panels ?? 0)) & 0x3f,
+          partMask: riding.partMask ?? w0?.heroPartMask,
+          wrecked: Boolean(riding.state?.wrecked || riding.durableDamage?.wrecked),
+        },
+        view,
+        aspect,
+        pose: at
+          ? {
+              at: boxBottom ?? at.at,
+              rot: at.rot,
+              size: riding.size,
+              manifest,
+              paneGeometry,
+              originMode: boxBottom ? 'bottom-center' : 'center',
+            }
+          : null,
+        paneGeometry,
+      })
+    },
     get wheelDrive() { return ls.wheelDriveNow },
     touch,
     pieces: (thing) => {
@@ -1017,6 +1056,7 @@ export function living(o: LivingOptions): Living {
           },
         } : {}),
         ...(isStructCarved ? { carved: true } : {}),
+        ...(isSculpted ? sculptedPoseDamageFields(thing, w0) : {}),
       }
     },
     look: (thing) => ({ body: o.piece(thing.id)?.cell ?? null, parts: (looks.get(thing) ?? []).map((w) => { const p = w.piece; return { pos: [...p.pos] as [number, number, number], rot: [...p.rot] as [number, number, number, number], cell: p.cell, size: w.size, low: w.low, per: w.per, cracks: p.cracks ? p.cracks.map((c) => (c ? ([...c] as [number, number, number]) : null)) : null } }) }),

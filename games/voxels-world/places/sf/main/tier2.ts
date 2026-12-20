@@ -840,7 +840,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
     getPillars: () => cs.pillars, pose, view: () => camera.view(), baseAimForward: () => camera.baseAimForward(),
     controls, own, over, alive, me, stuntHud, gathering, made, wishes, wish, ghost, makesHere, makingSeam,
     far, joined, arrival, others, takenOff, tempo, moving, fell, leaning, loose,
-    getLyingCount: () => moverBridge.lying.length, getPuttingCount: () => moverBridge.putting.length,
+    getLyingCount: () => moverBridge.lying.length, getLying: () => moverBridge.lying, getPuttingCount: () => moverBridge.putting.length,
     getBodies: () => sim.bodies, getBurning: () => moverBridge.burning,
     getRunning: () => moverBridge.running, getWaiting: () => moverBridge.waiting,
     getResetInProgress: () => worldUi.resetInProgress, blockIfShielded, mover, afterDissolve: pipelines.afterDissolve,

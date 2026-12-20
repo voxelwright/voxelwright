@@ -245,6 +245,7 @@ export interface ToolsApiDeps {
   readonly leaning: () => number
   readonly loose: () => number
   readonly getLyingCount: () => number
+  readonly getLying?: () => readonly { readonly piece: Piece; readonly shown: number }[]
   readonly getPuttingCount: () => number
   readonly getBodies: () => number
   readonly getBurning: () => number
@@ -489,7 +490,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     getRestirOverride, setRestirOverride, getRestirPass, ensureRestirPass, resetRestir, getLastRestirActive, getPillars,
     pose, view, baseAimForward, controls, own, over, alive, me, stuntHud, gathering, made,
     wishes, wish, ghost, makesHere, makingSeam, far, joined, arrival, others, takenOff,
-    tempo, moving, fell, leaning, loose, getLyingCount, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
+    tempo, moving, fell, leaning, loose, getLyingCount, getLying, getPuttingCount, getBodies, getBurning, getRunning, getWaiting,
     getResetInProgress, blockIfShielded, mover, afterDissolve,
     getCombat, getCleave, getEars, getTelemetry,
     setWeaponEquipTool, setWeaponHeldFor, setTimeKey,
@@ -1154,6 +1155,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     gathering,
     grip,
     moving,
+    getLying,
     shades,
     wheelVehicles,
     groundUnder,

@@ -366,14 +366,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           if (p) void p.then(() => { getDebrisParticles?.()?.emitShardBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }, 0) })
         }
       },
-      engine: (at, level, dt, source) => {
+      engine: (at, level, dt, source, outDir) => {
         if (!Number.isFinite(at[0]) || !Number.isFinite(at[1]) || !Number.isFinite(at[2]) || !Number.isFinite(level) || level < 0.25 || !(dt > 0)) return
         // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
         // mechanic at its nose, nor drifts after it through the door.)
         const garagesFeat = getGarages()
         if (garagesFeat && (['arriving', 'repair'].includes(garagesFeat.phase) || isBeforeGarageDoor(at[0] / M, at[2] / M, 20, 14))) return
         if (!source) {
-          smoke.engine(at, level, dt)
+          smoke.engine(at, level, dt, outDir)
           return
         }
         const resolved = resolveEngineVent(source, at, source.texOffset ?? [0, 0, 0])
@@ -491,10 +491,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
       const look0 = deform && deform.impactCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
+      const tirePressure = t.tireState?.pressure ?? t.durableDamage?.tire_pressure
+      const tireShredded = ((t.tireState?.shredded ?? t.durableDamage?.tire_shredded ?? 0) | 0) & 0x0f
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? t.state?.detachedWheels ?? 0,
+        ...(tirePressure ? { tirePressure } : {}),
+        ...(tireShredded ? { tireShredded } : {}),
         feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length || t.hero || t.coarseMesh), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel, rims: active.rims } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),

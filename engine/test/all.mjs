@@ -417,6 +417,8 @@ let checks = [
   ['vehicle-pbr-glass', 'node', ['test/vehicle-pbr-glass.mjs'], false, here, { noCore: true }],
   ['sculpted-car-damage-continuity', 'node', ['test/sculpted-car-damage-continuity.mjs'], false, here],
   ['sculpted-car-living-continuity', 'node', ['../kits/test/sculpted-car-living-continuity.mjs'], false, here],
+  ['sculpted-car-integration', 'node', ['test/sculpted-car-integration.mjs'], false, here],
+  ['sculpted-car-integration-gpu', 'node', ['test/sculpted-car-integration.mjs', '--gpu'], true, here],
   ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],

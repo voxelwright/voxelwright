@@ -202,6 +202,13 @@ export interface SculptedCarManifest {
     readonly traffic?: SculptedCarAssetSpec
     /** Optional coarser LOD GLB tiers (L2..L4, up to 3 entries) for 5-tier LOD streaming. */
     readonly coarse?: readonly SculptedCarAssetSpec[]
+    /** Optional mechanical under-structure GLB (`understructure.glb`) revealed on panel/wheel damage (#2165, #2188). */
+    readonly understructure?: SculptedCarAssetSpec
+  }
+  /** Optional authored mechanical under-structure effect anchors (meters; overridden by loaded `understructure.glb` anchors). */
+  readonly understructureAnchors?: {
+    readonly radiatorAnchor?: Vec3
+    readonly engineBaySteamAnchor?: Vec3
   }
   /** True when the vehicle's shipped `_base.vlod` pack has verified rig and L1–L4 paint flags for live street VLOD1 streaming. */
   readonly vlodStreetReady?: boolean
@@ -244,8 +251,8 @@ export interface ResolvedSculptedCarAssets {
   readonly coarse: readonly ResolvedSculptedTierAsset[]
   /** When non-null, two-file VLOD1 mode: load `vlodBase` (L1..L4) at boot and stream `near` (`_hi.glb`, L0) on demand. */
   readonly vlodBase?: ResolvedSculptedTierAsset | null
-  /** Optional mechanical under-structure GLB revealed under damaged panels (#2165). */
-  readonly understructure?: ResolvedSculptedTierAsset | null
+  /** Optional mechanical under-structure GLB revealed under damaged panels (#2165, #2188, #2189). */
+  readonly understructure: ResolvedSculptedTierAsset | null
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/
@@ -335,6 +342,18 @@ export function validateSculptedCarManifest(manifest: SculptedCarManifest): stri
       for (let i = 0; i < manifest.assets.coarse.length; i++) {
         validateAssetSpec(manifest.assets.coarse[i], `assets.coarse[${i}]`, errors)
       }
+    }
+  }
+  if (manifest.assets?.understructure) {
+    validateAssetSpec(manifest.assets.understructure, 'assets.understructure', errors)
+  }
+  if (manifest.understructureAnchors) {
+    const ua = manifest.understructureAnchors
+    if (ua.radiatorAnchor !== undefined && !isFiniteV3(ua.radiatorAnchor)) {
+      errors.push('understructureAnchors.radiatorAnchor must be a finite Vec3')
+    }
+    if (ua.engineBaySteamAnchor !== undefined && !isFiniteV3(ua.engineBaySteamAnchor)) {
+      errors.push('understructureAnchors.engineBaySteamAnchor must be a finite Vec3')
     }
   }
   validatePatternRules(manifest.materials?.paintPatterns, 'materials.paintPatterns', errors)
@@ -503,7 +522,7 @@ export function resolveSculptedCarAssets(
   } else if (useShippedVlod && shippedPkg) {
     vlodBase = { urls: [toUrl(shippedPkg.base.url)], sha256: shippedPkg.base.sha256 }
   }
-  const understructure: ResolvedSculptedTierAsset | null = useShippedVlod && shippedPkg?.understructure
+  const shippedUnderstructure: ResolvedSculptedTierAsset | null = useShippedVlod && shippedPkg?.understructure
     ? { urls: [toUrl(shippedPkg.understructure.url)], sha256: shippedPkg.understructure.sha256 }
     : null
 
@@ -531,6 +550,23 @@ export function resolveSculptedCarAssets(
       coarse.push({ urls: spec.urls.map(toUrl), sha256: spec.sha256 ?? null })
     }
   }
+  const underUrlOverride = readParam('sculptedCarUnderstructureUrl')
+  const underShaOverride = readParam('sculptedCarUnderstructureSha')
+  if (underUrlOverride && !isSafeAssetUrl(underUrlOverride)) {
+    throw new Error(`Invalid sculptedCarUnderstructureUrl override: "${underUrlOverride}"`)
+  }
+  if (underShaOverride && !SHA256_RE.test(underShaOverride)) {
+    throw new Error('Invalid sculptedCarUnderstructureSha override: expected 64 lowercase hex chars')
+  }
+  let understructure: ResolvedSculptedTierAsset | null = shippedUnderstructure
+  if (underUrlOverride) {
+    understructure = { urls: [toUrl(underUrlOverride)], sha256: underShaOverride || null }
+  } else if (!understructure && !vlodBase && manifest.assets.understructure) {
+    understructure = {
+      urls: manifest.assets.understructure.urls.map(toUrl),
+      sha256: underShaOverride || manifest.assets.understructure.sha256 || null,
+    }
+  }
   return { near: { urls: nearUrls, sha256: nearSha }, traffic, coarse, vlodBase, understructure }
 }
 
@@ -555,6 +591,13 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
       urls: [
         '/workbench/asset/sculpted/valor_duelist/traffic.glb',
         'sculpted/valor_duelist/traffic.glb',
+      ],
+      sha256: null,
+    },
+    understructure: {
+      urls: [
+        '/workbench/asset/sculpted/valor_duelist/understructure.glb',
+        'sculpted/valor_duelist/understructure.glb',
       ],
       sha256: null,
     },

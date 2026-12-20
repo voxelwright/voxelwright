@@ -20,7 +20,7 @@ import { BLOW_FROM, ONE_BLOW, blowForce, blowTo, changeOf, inFrame, moreOf, push
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
-import { isSculptedThing, sculptedPoseMasks, type LivingShared } from "./state.ts"
+import { isSculptedThing, sculptedPoseDamageFields, sculptedPoseMasks, type LivingShared } from "./state.ts"
 
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
@@ -81,6 +81,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           ...(carved ? { carved: true } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
+          ...(isSculpted ? sculptedPoseDamageFields(t, w0) : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
         })
       }

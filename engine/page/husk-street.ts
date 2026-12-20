@@ -49,6 +49,9 @@ import { streetSculptIds, type ShippedSculpts } from './sculpted-car-release.ts'
 import type { ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
 import { extractCarDeformState } from './vehicle-damage-bridge.ts'
+import type { Crumbs } from './crumbs.ts'
+import type { GlassShatterAudioTarget } from './vehicle-damage-glass.ts'
+import type { DetachedWheelPiece } from './vehicle-damage-wheels.ts'
 
 type V3 = readonly [number, number, number]
 export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & {
@@ -56,6 +59,22 @@ export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'for
   wheels?: Wheels['state']
   rain?: number
   driver?: SculptedDriverTelemetry
+  /** Monotonic simulation clock in seconds (used for deterministic sculpted lamp flicker & panel spring rattle). */
+  simTimeSec?: number
+  /** Frame step duration in seconds (used for frame-rate-independent sculpted panel springs). */
+  dtSec?: number
+  /** Candidate physical detached wheel rigid-body pieces for `DetachedWheelTracker` binding (#2187, #2189). */
+  detachedPieces?: readonly DetachedWheelPiece[]
+  /** Live physical piece lookup by `born.id` for reconciling/pruning detached rolling GLB wheels (#2187, #2189). */
+  livePieceById?: ReadonlyMap<number, DetachedWheelPiece> | ((bodyId: number) => DetachedWheelPiece | undefined)
+  /** Live physical body ID set/predicate for pruning despawned detached rolling GLB wheels (#2187, #2189). */
+  livePieceIds?: ReadonlySet<number> | ((bodyId: number) => boolean)
+  /** Optional tumbling debris particle sink for newly shattered sculpted glass panes (#2186, #2189). */
+  crumbs?: Pick<Crumbs, 'burst'> | null
+  /** Optional glass shatter audio sink for newly shattered sculpted glass panes (#2186, #2189). */
+  glassAudio?: GlassShatterAudioTarget | null
+  /** True when reduced-motion accessibility mode suppresses glass shard bursts. */
+  reducedMotion?: boolean
   /** Read-only opaque scene-color snapshot view (mirrors `world.sceneColorTex`, or 1×1 fallback when disabled, #2181). */
   sceneColorTex?: GPUTextureView | null
   /** Linear clamp-to-edge sampler for `sceneColorTex` (mirrors `world.sceneColorSampler`, #2181). */
@@ -992,8 +1011,9 @@ export function createHuskStreet(
       device.queue.writeBuffer(m.shadowCars, 0, m.shadowRecs.buffer, 0, totalSlots * CAR_REC_WORDS * 4)
     }
 
+    shadowCastersNow += sculpted?.detachedWheelTracker.count ?? 0
     if (!shadowCastersNow) return false
-    sculpted?.finishCast()
+    sculpted?.finishCast(shadowAnchor)
     gpu.writeShadowCascadeSel(0, shadowAnchor[0] - o0[0], shadowAnchor[1] - o0[1], shadowAnchor[2] - o0[2])
     gpu.writeShadowCascadeSel(1, shadowAnchor[0] - o1[0], shadowAnchor[1] - o1[1], shadowAnchor[2] - o1[2])
     shadowCascadeGroupsNow = gpu.shadowCascadeGroups(shadows.uniformBuffer)
@@ -1210,7 +1230,10 @@ export function createHuskStreet(
       activePlanGroups.push(m.planGroup)
     }
 
-    if (!activePlanGroups.length) return
+    if (!activePlanGroups.length) {
+      if (sculpted && sculpted.detachedWheelTracker.count > 0) totalVisible += sculpted.detachedWheelTracker.count
+      return
+    }
     planHuskLevelsMulti(activePlanGroups, cam, width, height, maxL0)
 
     for (let mi = 0; mi < models.length; mi++) {
@@ -1245,6 +1268,7 @@ export function createHuskStreet(
         totalVisible++
       }
     }
+    if (sculpted && sculpted.detachedWheelTracker.count > 0) totalVisible += sculpted.detachedWheelTracker.count
   }
 
   let singleCarsRef: readonly HuskCarPose[] = []
@@ -1575,10 +1599,21 @@ export function createHuskStreet(
     }
     if (sculpted) {
       sculpted.beginPrepare(input, active.world)
+      const paintForSculpted = (car: HuskCarPose) => paintOverrides.get(car.key) ?? car.paint ?? null
       for (let mi = 0; mi < models.length; mi++) {
         const m = models[mi]
         if (!m.loaded || !sculpted.handles(m.name)) continue
-        const st = sculpted.prepareModel(m.name, m.shown, input, origin, input.driver, undefined, extractCarDeformState, m.planned)
+        const st = sculpted.prepareModel(
+          m.name,
+          m.shown,
+          input,
+          origin,
+          input.driver,
+          undefined,
+          extractCarDeformState,
+          m.planned,
+          paintForSculpted,
+        )
         m.drawsNow = st.draws
         m.solidDrawsNow = st.solid
         m.trianglesNow = st.triangles
@@ -2263,13 +2298,12 @@ export function createHuskStreet(
         // Collect from `activeCars` (all nearby ready mesh poses, not just frustum-visible `shown`)
         // so cars just outside the camera frustum still cast reflections onto wet roads and glass.
         if (!m.loaded || !m.activeCars.length) continue
-        const isSculpted = Boolean(sculpted?.handles(m.name))
         const fallbackPaint = sculpted?.paintFallbackFor(m.name) ?? factoryPaintForModel(m.name)
         const cabinFrac = sculpted?.cabinFracFor(m.name) ?? cabinFracForModel(m.name)
         for (let ci = 0; ci < m.activeCars.length; ci++) {
           const car = m.activeCars[ci]
-          const override = isSculpted ? null : (paintOverrides.get(car.key) ?? car.paint)
-          const paint = override?.color ?? fallbackPaint
+          const override = paintOverrides.get(car.key) ?? car.paint
+          const paint = override && (override.weight ?? 1) > 0 ? override.color : fallbackPaint
           const lamps = car.lamps
           const strobe = car.strobe
           let isPlayer = false
@@ -2415,6 +2449,7 @@ export function createHuskStreet(
         const withLevel = loadedModels.filter((m) => m.loaded!.levels.some((L) => L.level === l))
         return withLevel.length > 0 && withLevel.every((m) => isLevelReady(m, l))
       })
+      const sculptedTotals = sculpted?.totalStats()
       return {
         cars: carsSeen,
         drawn: carsMeshed,
@@ -2434,6 +2469,12 @@ export function createHuskStreet(
         cullError: culler.error,
         shadowCasters: shadowCastersNow,
         shadowDraws: shadowDrawsNow,
+        ...(sculptedTotals ? {
+          damagedCars: sculptedTotals.damagedCars,
+          damagedDraws: sculptedTotals.damagedDraws,
+          understructureDraws: sculptedTotals.understructureDraws,
+          detachedWheelDraws: sculptedTotals.detachedWheelDraws,
+        } : {}),
         pipelines: gpu.pipelines.size,
         triangles: trianglesNow,
         velocity,
@@ -2465,6 +2506,10 @@ export function createHuskStreet(
     driverCabinFor: (modelName, size, baseCabin) => sculpted?.driverCabinFor(modelName, size, baseCabin),
     steeringGripLocalFor: (modelName, size, steerRad) => sculpted?.steeringGripLocalFor(modelName, size, steerRad) ?? null,
     get sculptedModels() { return sculpted?.activeIds ?? [] },
+    paneGeometryFor: (modelName) => sculpted?.paneGeometryFor(modelName) ?? null,
+    understructureAnchorsFor: (modelName) => sculpted?.understructureAnchorsFor(modelName) ?? null,
+    wheelSparks: () => sculpted?.wheelSparks() ?? [],
+    repairSculptedVehicle: (carKey) => sculpted?.repairVehicle(carKey),
     sculptedStreamStats: (modelName) => sculpted?.streamStatsFor(modelName) ?? null,
     setSculptedLodControls: (modelName, controls) => sculpted?.setLodControlsFor(modelName, controls) ?? false,
     ensureSculptedHiLoaded: (modelName) => sculpted?.ensureHiLoaded(modelName) ?? Promise.resolve(false),

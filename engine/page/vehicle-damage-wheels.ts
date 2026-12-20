@@ -962,6 +962,7 @@ interface InternalDetachedWheelEntry extends Omit<DetachedWheelRenderInstance, '
   readonly key: number
   piece: DetachedWheelPiece
   prevMeshDrawn: boolean
+  orphaned: boolean
   readonly prevOrigin: [number, number, number]
 }
 
@@ -1009,9 +1010,9 @@ export class DetachedWheelTracker {
       : DETACHED_WHEEL_DEFAULT_MATCH_WINDOW
   }
 
-  /** Number of currently active detached rolling GLB wheel bindings. */
+  /** Number of currently active detached rolling GLB wheel bindings (including orphaned live street wheels). */
   get count(): number {
-    return this.byCorner.size
+    return this.byBodyId.size
   }
 
   /**
@@ -1082,6 +1083,7 @@ export class DetachedWheelTracker {
       hasPrev: false,
       piece,
       prevMeshDrawn,
+      orphaned: false,
       prevOrigin: [origin[0], origin[1], origin[2]],
     }
     this.byCorner.set(key, entry)
@@ -1244,7 +1246,7 @@ export class DetachedWheelTracker {
       ? livePieceById
       : (id: number) => livePieceById.get(id)
     let swapped = 0
-    for (const entry of this.byCorner.values()) {
+    for (const entry of this.byBodyId.values()) {
       const current = lookup(entry.bodyId)
       if (current && current !== entry.piece) {
         this.swapEntryPiece(entry, current)
@@ -1264,14 +1266,14 @@ export class DetachedWheelTracker {
     origin: Vec3 = ZERO_ORIGIN,
     livePieceById?: ReadonlyMap<number, DetachedWheelPiece> | ((bodyId: number) => DetachedWheelPiece | undefined),
   ): number {
-    if (livePieceById && this.byCorner.size > 0) {
+    if (livePieceById && this.byBodyId.size > 0) {
       this.reconcilePieces(livePieceById)
     }
     const ox = isFiniteVec3(origin) ? origin[0] : 0
     const oy = isFiniteVec3(origin) ? origin[1] : 0
     const oz = isFiniteVec3(origin) ? origin[2] : 0
     let updated = 0
-    for (const entry of this.byCorner.values()) {
+    for (const entry of this.byBodyId.values()) {
       const dxOrigin = entry.prevOrigin[0] - ox
       const dyOrigin = entry.prevOrigin[1] - oy
       const dzOrigin = entry.prevOrigin[2] - oz
@@ -1338,9 +1340,9 @@ export class DetachedWheelTracker {
   pruneDespawned(liveBodyIds: ReadonlySet<number> | ((bodyId: number) => boolean)): number {
     const isLive = typeof liveBodyIds === 'function' ? liveBodyIds : (id: number) => liveBodyIds.has(id)
     let retired = 0
-    for (const entry of this.byCorner.values()) {
+    for (const entry of this.byBodyId.values()) {
       if (!isLive(entry.bodyId)) {
-        this.releaseEntry(entry, true, false)
+        this.releaseEntry(entry, !entry.orphaned, false)
         retired++
       }
     }
@@ -1351,19 +1353,28 @@ export class DetachedWheelTracker {
   }
 
   /**
-   * Retires all active detached wheel bindings, pending match counters, and retired-corner tombstones
-   * for `carId` on car repair (`repairVehicle`), restoring `piece.meshDrawn` on any still-live pieces
-   * and recording their `bodyId`s so those old street wheels cannot be falsely re-bound in a future crash.
-   * Returns the number of active bindings retired.
+   * Retires or orphans all active detached wheel bindings, pending match counters, and retired-corner
+   * tombstones for `carId` on car repair (`repairVehicle`), recording their `bodyId`s so old street
+   * wheels cannot be falsely re-bound in a future crash.
+   * When `opts.orphanLive` is true, still-live street wheel pieces keep `piece.meshDrawn = true` and
+   * stay rendered as sculpted `*_Roll` GLB wheels (zero voxel pop-back!) until `pruneDespawned` retires
+   * them upon rigid-body despawn. Returns the number of parent corner bindings detached from `carId`.
    */
-  repairVehicle(carId: number): number {
+  repairVehicle(carId: number, opts?: { readonly orphanLive?: boolean }): number {
     if (!Number.isFinite(carId)) return 0
+    const orphanLive = opts?.orphanLive === true
     let retired = 0
     for (let c = 0; c < WHEEL_CORNER_COUNT; c++) {
       const key = cornerKey(carId, c as WheelCornerIndex)
       const entry = this.byCorner.get(key)
       if (entry) {
-        this.releaseEntry(entry, false, true)
+        if (orphanLive) {
+          this.byCorner.delete(key)
+          entry.orphaned = true
+          this.previouslyReleasedBodyIds.add(entry.bodyId)
+        } else {
+          this.releaseEntry(entry, false, true)
+        }
         retired++
       }
       this.retiredCorners.delete(key)
@@ -1394,7 +1405,7 @@ export class DetachedWheelTracker {
     out: DetachedWheelRenderInstance[] = [],
   ): DetachedWheelRenderInstance[] {
     out.length = 0
-    for (const entry of this.byCorner.values()) {
+    for (const entry of this.byBodyId.values()) {
       if (entry.modelId === modelId) out.push(entry)
     }
     return out
@@ -1403,13 +1414,13 @@ export class DetachedWheelTracker {
   /** Collects all active detached wheel instances across all models into `out` (zero-alloc when `out` is reused). */
   allInstances(out: DetachedWheelRenderInstance[] = []): DetachedWheelRenderInstance[] {
     out.length = 0
-    for (const entry of this.byCorner.values()) out.push(entry)
+    for (const entry of this.byBodyId.values()) out.push(entry)
     return out
   }
 
   /** Restores `piece.meshDrawn` on every bound piece and clears all active, pending, retired, and released state. */
   clear(): void {
-    for (const entry of this.byCorner.values()) {
+    for (const entry of this.byBodyId.values()) {
       entry.piece.meshDrawn = entry.prevMeshDrawn
     }
     this.byCorner.clear()
@@ -1432,10 +1443,10 @@ export class DetachedWheelTracker {
     rememberReleasedBody: boolean,
   ): void {
     entry.piece.meshDrawn = entry.prevMeshDrawn
-    this.byCorner.delete(entry.key)
+    if (!entry.orphaned) this.byCorner.delete(entry.key)
     this.byBodyId.delete(entry.bodyId)
     this.matchAttempts.delete(entry.key)
-    if (markRetired) this.retiredCorners.add(entry.key)
+    if (markRetired && !entry.orphaned) this.retiredCorners.add(entry.key)
     if (rememberReleasedBody) this.previouslyReleasedBodyIds.add(entry.bodyId)
   }
 }
