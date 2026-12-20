@@ -128,3 +128,9 @@ The store shares zstd geometry bases and `SFPT` rows across releases. Every hash
 The roster key is `polygon`. Its record pairs the original VLOD1 and high-detail GLB with desktop and phone HSK1 meshes built from the sculpt's traffic geometry. Until the default street and workbench renderers consume VLOD1, they use those HSK1 meshes, the existing Marconi Polygon wheel pack and the new 10 cm core. The GLB loader can select the hero separately with `?sculptedCar=polygon`. Keep its digest in the registered manifest aligned with the release. Use the combined record for Podium and Valet so they use the same fallback as the street.
 
 For a visual check, run `node engine/test/valet-drive.mjs --only polygon` on the built release and pass a pictures directory to `engine/test/podium-visit.mjs`. Both use GPU readback for headless screenshots. Check that the rims are present in the Valet previews as well as the glass and lit front strip.
+
+### Kensho Pious
+
+The game and save key is `pious`. Ship the base and hero files with `pious_traffic.glb`, `pious_L2.glb`, `pious_L3.glb` and `pious_L4.glb` in the same package directory. The desktop street loads the five GLBs together when it requests the model. It verifies each hash from the realm. Phones retain the phone pack. The packed base is also in the release for VLOD1 consumers.
+
+Run `node engine/test/valet-drive.mjs --dist <build> --only pious --shots <private-directory>` on the GPU queue. It checks the hero URL and all five triangle counts, summons the car, drives it and switches to the driver's seat. Repeat with `--phone` for the fallback.

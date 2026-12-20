@@ -305,8 +305,25 @@ if (existsSync(join(dist, 'sf', 'index.html'))) {
     const carsMap = unpack(new Uint8Array(carsBuf.buffer, carsBuf.byteOffset, carsBuf.byteLength))
     assert.ok(carsMap.has('cars/index.json'), 'cars.pack contains cars/index.json')
     for (const rec of Object.values(manifest.cars.objects)) {
-      const slice = carsMap.get(rec.path)
-      assert.ok(slice && slice.byteLength === rec.bytes && sha(slice) === rec.sha256, `cars.pack verified ${rec.path}`)
+      const streamed = /\.(bin|vlod|glb)$/.test(rec.path)
+      if (streamed) assert.ok(!carsMap.has(rec.path), `${rec.path} streams separately from cars.pack`)
+      const data = streamed ? readFileSync(join(relDir, rec.path)) : carsMap.get(rec.path)
+      assert.ok(data && data.byteLength === rec.bytes && sha(data) === rec.sha256, `verified ${rec.path}`)
+    }
+  })
+
+  if (realm.sculpted?.some(car => car.lods)) await check('sculpted L1-L4 URLs match the built files and offline inventory', () => {
+    const { offline } = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+    for (const { id, lods } of realm.sculpted) {
+      if (lods === undefined) continue
+      assert.equal(lods.length, 4)
+      for (const [i, label] of ['traffic', 'L2', 'L3', 'L4'].entries()) {
+        const path = `sculpted/${id}_${label}.glb`
+        const data = readFileSync(join(dist, 'sf', path))
+        const sha256 = sha(data), bytes = data.length
+        assert.deepEqual(lods[i], { url: `${path}?v=${sha256.slice(0, 12)}`, sha256, bytes })
+        assert.ok(offline.objects.some(obj => obj.path === path && obj.sha256 === sha256 && obj.bytes === bytes), path)
+      }
     }
   })
 }

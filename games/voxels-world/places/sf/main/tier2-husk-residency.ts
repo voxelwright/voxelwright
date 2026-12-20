@@ -1,5 +1,6 @@
 // HSK1 street-pack residency loop and load-window telemetry (`huskLoad` / `huskResidency`)
 // extracted from `tier2.ts` (#1883).
+import { LOCAL } from '../../../../../engine/page/local.ts'
 import { huskCarsParam, huskPackUrls, huskStreet, type HuskVariant } from '../../../../../engine/page/husk-car.ts'
 import { hasSculptedCarManifest, sculptedCarsParam } from '../../../../../engine/page/sculpted-car-manifest.ts'
 import { createHuskResidency, expectedNeeds, isModelExpected, NEED_SUMMONED, onExpectModel } from '../../../../../engine/page/husk-residency.ts'
@@ -96,6 +97,7 @@ export function bootTier2HuskStreet(params: HuskStreetBootParams): void {
   void import('../../../../../engine/page/husk-street.ts').then(async (m) => {
     if (stale()) { resolveHuskWarm(false); return }
     const hs = m.createHuskStreet(device, huskModels.map((x) => x.id), {
+      shippedSculpts: candidate ? undefined : LOCAL?.sculpted,
       variant: huskVariant, indirect: !params.phoneMin?.(), warmShadows: params.warmShadows, warmVelocity: params.warmVelocity,
     })
     // Pre-warm husk render + shadow pipelines asynchronously BEFORE uploading fleet buffers or publishing `hs`

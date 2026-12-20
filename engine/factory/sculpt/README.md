@@ -56,3 +56,7 @@ for test in engine/factory/sculpt/test_*.py; do
   blender -b -t 2 --factory-startup --python-exit-code 1 -P "$test" || exit 1
 done
 ```
+
+### Kensho Pious rig check
+
+Run `node engine/factory/sculpt/test_pious.mjs <lod-directory>` with the private handoff containing the JSON configuration in the package folder and `L0.glb` through `L4.glb` in the inputs folder. The six tests check the registered cabin, geometry counts, material roles, door pivots and wheel motion. For a repacked release, use a copy of the handoff with the actual release GLBs and their corresponding SHA-256 digests. Without a directory only the manifest test runs.

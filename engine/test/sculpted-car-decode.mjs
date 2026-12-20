@@ -742,6 +742,34 @@ function buildSyntheticCarGlb({
     arrayBuffer: async () => glbBytes.slice(0),
   })
   try {
+    // A complete shipped set selects the new renderer on desktop without URL flags.
+    const sha256 = createHash('sha256').update(new Uint8Array(glbBytes)).digest('hex')
+    const assets = Array.from({ length: 5 }, (_, i) => ({ url: 'sculpted/test-' + i + '.glb?v=abcd', sha256, bytes: glbBytes.byteLength }))
+    const shipped = { id: 'valor_duelist', hi: assets[0], lods: assets.slice(1) }
+    for (const options of [
+      { variant: 'phone', shippedSculpts: [shipped] },
+      { shippedSculpts: [{ ...shipped, lods: assets.slice(2) }] },
+      { sculptedQuery: new URLSearchParams('sculptedCar=0'), shippedSculpts: [shipped] },
+    ]) {
+      const fallback = createHuskStreet(makeMockGpuDevice().device, [shipped.id], options)
+      assert.deepEqual(fallback.sculptedModels, [])
+      fallback.unload()
+    }
+    const release = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shipped] })
+    assert.deepEqual(release.sculptedModels, [shipped.id])
+    const fetched = []
+    const syntheticFetch = globalThis.fetch
+    globalThis.fetch = async url => { fetched.push(url); return syntheticFetch(url) }
+    await release.loadModel(shipped.id, ['unused-hsk.bin'])
+    assert.deepEqual(fetched.sort(), assets.map(a => a.url).sort())
+    release.unload()
+    const tampered = createHuskStreet(makeMockGpuDevice().device, [shipped.id], {
+      shippedSculpts: [{ ...shipped, lods: shipped.lods.map((a, i) => i === 3 ? { ...a, sha256: '0'.repeat(64) } : a) }],
+    })
+    await assert.rejects(tampered.loadModel(shipped.id, []), /checksum mismatch/)
+    tampered.unload()
+    globalThis.fetch = syntheticFetch
+
     const mock = makeMockGpuDevice()
     const street = createHuskStreet(mock.device, ['valor_duelist'], {
       indirect: false, warmShadows: true, warmVelocity: false, sculptedCars: ['valor_duelist'],

@@ -61,9 +61,8 @@ import { createFreshSfOutput } from './build-output.mjs'
 import { JUNCTIONS_FILE, junctionsFor } from './junctions.mjs'
 import { writeLanding } from './landing.mjs'
 import { copyGameAudioBank } from '../sound/packs/game-bank.mjs'
-import { factoryAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
+import { factoryAssets, localSculptedAssets, prepareSculptedAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
 import { inspectHuskPackFile } from './husk-read.mjs'
-import { inspectSculptedGlbFile, inspectVlodFile } from './vlod-read.mjs'
 import { inspectWheelPackFile } from './wheel-pack.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors, carModels } from '../page/summon.ts'
@@ -101,33 +100,12 @@ for (const dir of sculptedDirs) {
   if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
   const seenLocal = new Set()
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-    const id = entry.isDirectory() ? entry.name : entry.name.match(/^([a-z0-9_-]{1,64})_base\.vlod$/i)?.[1]
+    const id = entry.isDirectory() ? entry.name : entry.name.match(/^([a-z0-9_-]{1,64})_(?:base\.vlod|(?:hi|traffic|L[234])\.glb)$/i)?.[1]
     if (!id || seenLocal.has(id)) continue
     const pkg = resolveSculptedPackage(dir, id)
     if (!pkg) continue
     seenLocal.add(id)
-    let fit
-    if (pkg.manifestPath) {
-      try {
-        const m = JSON.parse(readFileSync(pkg.manifestPath, 'utf8'))
-        if (Number.isFinite(Number(m?.fit)) && Number(m.fit) > 0) fit = Number(m.fit)
-      } catch { /* ignore unreadable manifest here; addSculptedCar enforces on release import */ }
-    }
-    if (fit === undefined && pkg.corePath) {
-      try {
-        const c = JSON.parse(readFileSync(pkg.corePath, 'utf8'))
-        if (Number.isFinite(Number(c?.sculpted?.fit)) && Number(c.sculpted.fit) > 0) fit = Number(c.sculpted.fit)
-      } catch { /* ignore */ }
-    }
-    localSculptedPackages.push({
-      id,
-      source: 'local',
-      format: 'vlod1',
-      ...(fit !== undefined ? { fit } : {}),
-      base: { file: pkg.basePath, name: `${id}_base.vlod` },
-      hi: { file: pkg.hiPath, name: `${id}_hi.glb` },
-      ...(pkg.understructurePath ? { understructure: { file: pkg.understructurePath, name: `${id}_understructure.glb` } } : {}),
-    })
+    localSculptedPackages.push(localSculptedAssets(id, pkg))
   }
 }
 const pinnedSculptedPackages = []
@@ -584,9 +562,13 @@ if (!noPacks) {
     const kind = name.startsWith('horizon-') ? 'far0' : name.split('-')[0]
     packsMeta[kind] = streamGroups[kind]
   }
-  // 3. Cars: index + all vehicle JSONs in one pack.
+  // 3. Keep large mesh streams out of the index pack. Legacy hero meshes and masks still travel with the records.
   if (manifest.cars?.index && manifest.cars?.objects && !streetManifest) {
-    const carPaths = [manifest.cars.index.path, ...Object.values(manifest.cars.objects).map((r) => r.path).filter(p => !p.endsWith('.bin')), ...extraCars.map((f) => `cars/${basename(f)}`)]
+    const carPaths = [
+      manifest.cars.index.path,
+      ...Object.values(manifest.cars.objects).map(r => r.path).filter(p => !/\.(bin|vlod|glb)$/.test(p)),
+      ...extraCars.map(f => `cars/${basename(f)}`),
+    ]
     packedFiles += writePack('cars.pack', carPaths); packCount++
     packsMeta.cars = 'packs/cars.pack'
   }
@@ -660,7 +642,7 @@ if (manifest.cars?.index && !streetManifest) {
     }
     const sc = sculptedAssets(lib, id, record)
     if (sc) {
-      for (const part of [sc.base, sc.hi, ...(sc.understructure ? [sc.understructure] : [])]) {
+      for (const part of [sc.base, sc.hi, ...(sc.lods ?? []), sc.understructure].filter(Boolean)) {
         if (manifest.cars.objects[part.url]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`)
       }
       pinnedSculptedPackages.push({ ...sc, source: 'pinned' })
@@ -720,46 +702,23 @@ if (wheelPacks.length) {
 const sculptedPackages = [...pinnedSculptedPackages, ...localSculptedPackages]
 if (sculptedPackages.length) {
   const shippedSculpted = new Map()
-  const seenLocalById = new Map()
-  mkdirSync(join(out, 'sf', 'sculpted'), { recursive: true })
+  const dir = join(out, 'sf', 'sculpted')
+  mkdirSync(dir, { recursive: true })
   for (const pkg of sculptedPackages) {
-    const baseBytes = readFileSync(pkg.base.file)
-    let baseInfo
-    try { baseInfo = inspectVlodFile(pkg.base.name, baseBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
-    if (pkg.base.sha256 && baseInfo.sha256 !== pkg.base.sha256) fail(`sculpted ${pkg.id}: ${pkg.base.name} SHA-256 mismatch`)
-    const hiBytes = readFileSync(pkg.hi.file)
-    let hiInfo
-    try { hiInfo = inspectSculptedGlbFile(pkg.hi.name, hiBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
-    if (pkg.hi.sha256 && hiInfo.sha256 !== pkg.hi.sha256) fail(`sculpted ${pkg.id}: ${pkg.hi.name} SHA-256 mismatch`)
-    let underInfo = null
-    if (pkg.understructure) {
-      const underBytes = readFileSync(pkg.understructure.file)
-      try { underInfo = inspectSculptedGlbFile(pkg.understructure.name, underBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
-      if (pkg.understructure.sha256 && underInfo.sha256 !== pkg.understructure.sha256) fail(`sculpted ${pkg.id}: ${pkg.understructure.name} SHA-256 mismatch`)
+    const { files, sculpted } = prepareSculptedAssets(pkg, { realm: true, release: !fast })
+    const entry = { id: pkg.id, ...sculpted }
+    const prev = shippedSculpted.get(pkg.id)
+    if (prev?.localFile && JSON.stringify(prev.entry) !== JSON.stringify(entry)) {
+      fail(`duplicate --sculpted-dir package for ${pkg.id}: ${prev.localFile} and ${pkg.base.file}`)
     }
-    if (pkg.source === 'local') {
-      const prev = seenLocalById.get(pkg.id)
-      if (prev && (prev.baseSha !== baseInfo.sha256 || prev.hiSha !== hiInfo.sha256 || prev.underSha !== (underInfo?.sha256 ?? null))) {
-        fail(`duplicate --sculpted-dir package for ${pkg.id}: ${prev.file} and ${pkg.base.file}`)
-      }
-      seenLocalById.set(pkg.id, { file: pkg.base.file, baseSha: baseInfo.sha256, hiSha: hiInfo.sha256, underSha: underInfo?.sha256 ?? null })
-    }
-    const replacingPinned = pkg.source === 'local' && shippedSculpted.has(pkg.id)
-    if (underInfo) copyFileSync(pkg.understructure.file, join(out, 'sf', 'sculpted', pkg.understructure.name))
-    else if (replacingPinned) rmSync(join(out, 'sf', 'sculpted', `${pkg.id}_understructure.glb`), { force: true })
-    copyFileSync(pkg.base.file, join(out, 'sf', 'sculpted', pkg.base.name))
-    copyFileSync(pkg.hi.file, join(out, 'sf', 'sculpted', pkg.hi.name))
-    shippedSculpted.set(pkg.id, {
-      id: pkg.id,
-      format: 'vlod1',
-      base: { url: `sculpted/${pkg.base.name}?v=${baseInfo.sha256.slice(0, 12)}`, sha256: baseInfo.sha256, bytes: baseInfo.bytes },
-      hi: { url: `sculpted/${pkg.hi.name}?v=${hiInfo.sha256.slice(0, 12)}`, sha256: hiInfo.sha256, bytes: hiInfo.bytes },
-      ...(underInfo ? { understructure: { url: `sculpted/${pkg.understructure.name}?v=${underInfo.sha256.slice(0, 12)}`, sha256: underInfo.sha256, bytes: underInfo.bytes } } : {}),
-      ...(pkg.fit !== undefined ? { fit: pkg.fit } : {}),
-    })
-    console.log(`  sculpted ${pkg.id}${replacingPinned ? ' (local override)' : ''}: base ${(baseInfo.bytes / 1048576).toFixed(2)} MiB + hi ${(hiInfo.bytes / 1048576).toFixed(2)} MiB${underInfo ? ` + understructure ${(underInfo.bytes / 1048576).toFixed(2)} MiB` : ''}`)
+    // An override can omit the optional L1-L4 or understructure GLBs. Keep stale files out of the offline inventory.
+    for (const name of prev?.names ?? []) if (!files.has(name)) rmSync(join(dir, name), { force: true })
+    for (const [name, data] of files) writeFileSync(join(dir, name), data)
+    shippedSculpted.set(pkg.id, { entry, names: [...files.keys()], localFile: pkg.source === 'local' ? pkg.base.file : null })
+    const sizes = [...files].map(([name, data]) => `${name} ${(data.length / 1048576).toFixed(2)} MiB`)
+    console.log(`  sculpted ${pkg.id}${prev ? ' (local override)' : ''}: ${sizes.join(' + ')}`)
   }
-  realm.sculpted = [...shippedSculpted.values()].sort((a, b) => a.id.localeCompare(b.id))
+  realm.sculpted = [...shippedSculpted.values()].map(s => s.entry).sort((a, b) => a.id.localeCompare(b.id))
 }
 // The engine's page with the PlaceManifest (`games/voxels-world/places/sf/place.json`) and realm record inlined, and its script beside it.
 const placeManifestPath = join(dirname(root), 'games', 'voxels-world', 'places', 'sf', 'place.json')

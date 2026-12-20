@@ -54,7 +54,10 @@ try {
       const w = e.alive.where(thing)
       // A car near the eye with its pack loaded is drawn from it, the police car from its own mesh.
       const drawn = packed ? (e.huskStreet().models[id]?.visible ?? 0) > 0 : !!thing.hero
-      return { drawn, wheels: e.wheels.state.get(thing.id)?.wheels.length ?? 0, name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.error }
+      const load = e.huskStreet().loads?.[id]
+      const shipped = JSON.parse(document.getElementById('realm')?.textContent || '{}').sculpted?.find(s => s.id === id)
+      const expected = shipped?.lods?.length === 4 ? new URL(shipped.hi.url, location.href).href : null
+      return { expected, url: load?.url, tiers: load?.levelTriangles, drawn, wheels: e.wheels.state.get(thing.id)?.wheels.length ?? 0, name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.error }
     }, { id, at: AT })
     if (got.why) { failed.push(`${id}: ${got.why}`); console.log(`FAIL ${id}: ${got.why}`); continue }
     await page.evaluate(() => globalThis.__vwMirrorFlush())
@@ -81,6 +84,11 @@ try {
     const faults = []
     if (got.ready === null) faults.push(`its mesh never loaded${got.error ? ` (${got.error})` : ''}`)
     else if (!got.drawn) faults.push('it is not drawn from its full mesh')
+    if (got.expected && !phone) {
+      if (got.url !== got.expected || got.tiers?.length !== 5 || !got.tiers.every(n => n > 0)) {
+        faults.push(`expected all five shipped tiers from ${got.expected}, got ${got.url} (${got.tiers})`)
+      } else console.log(`  ${id} release triangles: ${got.tiers.join(', ')}`)
+    }
     if (got.wheels < 2) faults.push(`it has ${got.wheels} wheels`)
     if (run.metres < 4) faults.push(`moved only ${run.metres.toFixed(1)} m in 20 s`)
     if (run.upright < 0.85) faults.push(`tipped over (up ${run.upright.toFixed(2)})`)
