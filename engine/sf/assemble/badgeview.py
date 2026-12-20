@@ -7,6 +7,9 @@
 #   frontal   the head-on picture (orthographic, along the car's length, 1 mm a pixel) holds the badge near the centreline, its face
 #             within FACING_DEG of the end, at least SPAN_MM across, and not squashed: its height over width at least SQUASH of the
 #             icon's own. A badge that faces the sky or the road (the Rove's decal on the hood's leading edge, 56 deg up) fails here.
+#             One exception, at the front only: on a laid-back nose with no upright face at lamp height (badge.nose_is_sloped), a
+#             badge mesh may face up to SLOPED_PITCH_MAX_DEG if it lies within CONFORM_DEG of the surface under it; its size and
+#             squash are then measured square to its own plane, not foreshortened head-on.
 #   rim       the picture square to the badge's own plane (RIM_PX mm a pixel): along the icon's outline (its alpha edge, fitted to the
 #             badge's box) the badge's edge lies within EDGE_MM, and just inside it the surface rolls outward by at least TILT_DEG
 #             (the shading normal, the normal map decoded in the page's frame). No run of failing outline longer than RUN_MM and
@@ -17,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np
 from scipy import ndimage as ndi
 
-FACING_DEG, SPAN_MM, SQUASH = 30.0, 70.0, 0.85
+FACING_DEG, SPAN_MM, SQUASH, CONFORM_DEG = 30.0, 70.0, 0.85, 12.0
 RIM_PX, EDGE_MM, INSET_MM, TILT_DEG, RUN_MM, BAD_SHARE = 0.25, 0.75, 0.8, 5.0, 3.0, 0.10
 FALLBACK = np.array([255, 89, 0, 255])
 
@@ -202,9 +205,25 @@ def rim(pic, alpha):
                 _pics=(E, bad, X, Y))
 
 
+def on_sloped_nose(parts, end, fr, end_height):
+    """A dedicated badge mesh lying on a laid-back nose: faces up past the upright limit, no upright face at lamp height, and within
+    CONFORM_DEG of the outside straight behind it."""
+    import badge as BD
+    n = fr['normal']; o = next(p for p in parts if p['name'] == 'outside')
+    if not any(p['name'].startswith('badge') for p in parts) or o['mask'] is None: return False
+    if not (BD.PITCH_MAX_DEG < fr['facing_deg'] <= BD.SLOPED_PITCH_MAX_DEG and n[1] > 0): return False
+    S = BD.Surface(o['mm'], o['idx'], o['uv'], o['mask']); lamps = BD.lamp_height(S, end, 1)
+    if not BD.nose_is_sloped(S, end, 0.55 * end_height if lamps is None else lamps): return False
+    r, u = BD.site_axes(n); off = BD.disc(40.0)
+    hit, _, fn, _ = S.cast(fr['centre_mm'] + n * 40.0 + off[:, :1] * r + off[:, 1:] * u, np.tile(-n, (len(off), 1)))
+    if hit.sum() < 0.8 * len(off): return False
+    under = BD.unit((fn[hit] * np.where(fn[hit] @ n < 0, -1.0, 1.0)[:, None]).sum(0))
+    return bool(np.degrees(np.arccos(np.clip(under @ n, -1, 1))) <= CONFORM_DEG)
+
+
 def judge(car, wells, badge_arg, expect=True, pics=None, rear_arg=None):
     import badge as BD
-    length = float(os.environ['CAR_MM']); fs = 1.0 if json.load(open(wells)).get('front_is', 'x>0') == 'x>0' else -1.0
+    length = float(os.environ['CAR_MM']); w = json.load(open(wells)); fs = 1.0 if w.get('front_is', 'x>0') == 'x>0' else -1.0
     parts = paint_parts(car, length); S = Scene(parts); o = next(p for p in parts if p['name'] == 'outside')
     L = np.ptp(o['mm'][:, 0]); H = np.ptp(o['mm'][:, 1])
     rows = {}
@@ -216,9 +235,16 @@ def judge(car, wells, badge_arg, expect=True, pics=None, rear_arg=None):
         if not expect: rows[name] = dict(pass_=False, why='a badge on a car with no brand'); continue
         alpha = icon_alpha(rear_arg if name == 'rear' and rear_arg else badge_arg)
         ia = alpha > 0.5; ir, ic = np.nonzero(ia); icon_aspect = (np.ptp(ir) + 1) / (np.ptp(ic) + 1)
-        squash = (fr['height_mm'] / fr['width_mm']) / icon_aspect; span = max(fr['width_mm'], fr['height_mm'])
-        okf = fr['facing_deg'] <= FACING_DEG and span >= SPAN_MM and squash >= SQUASH
-        front_row = dict(pass_=bool(okf), facing_deg=round(fr['facing_deg'], 1), width_mm=round(fr['width_mm'], 1), height_mm=round(fr['height_mm'], 1), squash=round(float(squash), 2),
+        eh = float(w.get('end_heights_mm', {}).get('x>0' if end > 0 else 'x<0', H))
+        sloped = name == 'front' and on_sloped_nose(parts, end, fr, eh)
+        width, height = fr['width_mm'], fr['height_mm']
+        if sloped:   # head-on foreshortens a laid-back face by cos(pitch): measure square to its plane
+            flat = plane_picture(S, fr['centre_mm'], fr['normal'], 2.5 * max(width, height), px=1.0)['badge']
+            lab, _ = ndi.label(ndi.binary_closing(flat, np.ones((5, 5), bool))); rows_, cols_ = np.nonzero(flat & (lab > 0))
+            if len(rows_): width, height = float(cols_.max() - cols_.min() + 1), float(rows_.max() - rows_.min() + 1)
+        squash = (height / width) / icon_aspect; span = max(width, height)
+        okf = (fr['facing_deg'] <= FACING_DEG or sloped) and span >= SPAN_MM and squash >= SQUASH
+        front_row = dict(pass_=bool(okf), facing_deg=round(fr['facing_deg'], 1), width_mm=round(width, 1), height_mm=round(height, 1), squash=round(float(squash), 2), sloped_nose=sloped,
                          centre_mm=np.round(fr['centre_mm'], 1).tolist(),
                          why=f'seen head-on: faces {fr["facing_deg"]:.0f} deg off the end, {span:.0f} mm across, height over width {squash:.2f} of the icon\'s'
                          + ('' if okf else f' (want at most {FACING_DEG:.0f} deg, at least {SPAN_MM:.0f} mm and {SQUASH})'))
