@@ -264,9 +264,9 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
     bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
-    G = np.zeros(H * W, bool)
+    G = np.zeros(H * W, bool); M = np.zeros(H * W, bool)
     if not glass_only:
-        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool); M = np.zeros(H * W, bool)
+        N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
         Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
     for k, p in enumerate(parts):
         sel = valid & (gidh == k)
@@ -276,10 +276,10 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False
             uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
         if p['glass']: G[sel] = True
         elif 'uv' in p and p.get('mask') is not None: G[sel] = sample(p['mask'], uv, False)[:, 0] >= 0.5
-        if glass_only: continue
         if 'uv' in p and p.get('paintmap') is not None:
             M[sel] = sample(p['paintmap'], uv, False)
             if p.get('lampmap') is not None: M[sel] &= ~sample(p['lampmap'], uv, False)
+        if glass_only: continue
         n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         # Double-sided back-face flip follows the triangle's geometric winding (matching @builtin(front_facing) in
@@ -295,7 +295,7 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False
                 n = I(p['tan']) * tn[:, 0:1] + I(p['bit']) * tn[:, 1:2] + I(p['nrm']) * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         else: C[sel] = p['colf'][:3]
         n[flip] *= -1; N[sel] = n
-    if glass_only: return G.reshape(H, W)
+    if glass_only: return G.reshape(H, W), M.reshape(H, W)
     for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
         sel = valid & (gidh == len(parts) + k)
         if not sel.any(): continue
@@ -316,16 +316,25 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     VW = views_of(lo, hi, front)
     # The final car's glass never votes as paint on the source. Trace only its classification
     # with the same cameras, tyres and visibility as reflection, so neither gate waits for the other.
+    own_material = any(p['name'] == 'outside' and p.get('paintmap') is not None for p in parts)
+    car_material = False
     if glass_model:
         car = load(glass_model, False, False, colours=False)
+        car_material = any(p['name'] == 'outside' and p.get('paintmap') is not None for p in car)
         cp = np.concatenate([p['pos'] for p in car])
         c0, c1 = cp.min(0), cp.max(0)
         cv = views_of(c0, c1, front)
         cs, ct = scene_of(car, wheels, c0, c1, car_mm / (c1 - c0)[0], front)
     def trace(name):
         v = shade(parts, scene, tyre, *rays(*VW[name]))
-        if glass_model: v['G'] = v['valid'] & shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
-        elif glass_from: v['G'] = v['valid'] & np.load(f'{glass_from}-{name}.npz')['glass'].astype(bool)
+        if glass_model:
+            bg, bm = shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
+            v['G'] = v['valid'] & bg
+            if car_material and not own_material: v['M'] = v['valid'] & bm; v['borrowed_paint'] = True
+        elif glass_from:
+            npz = np.load(f'{glass_from}-{name}.npz')
+            v['G'] = v['valid'] & npz['glass'].astype(bool)
+            if 'paint' in npz and not own_material: v['M'] = v['valid'] & npz['paint'].astype(bool); v['borrowed_paint'] = True
         return name, v
     # The first query commits each scene. Subsequent reads may run concurrently.
     for sc in ([scene, cs] if glass_model else [scene]):
@@ -333,6 +342,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     with ThreadPoolExecutor(max_workers=2) as pool:
         per = dict(pool.map(trace, views))
     borrowed = bool(glass_model or glass_from)
+    borrowed_paint = all(v.get('borrowed_paint', False) for v in per.values()) and bool(per)
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
@@ -340,8 +350,8 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
            'glass_source': 'from' if borrowed else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
-    by_material = any(p['name'] == 'outside' and p.get('paintmap') is not None for p in parts)
-    res['paint_mask_source'] = 'material' if by_material else 'colour'
+    by_material = own_material or borrowed_paint
+    res['paint_mask_source'] = 'material' if own_material else ('from' if borrowed_paint else 'colour')
     up = np.array([0, 1.0, 0])
     def measure(item):
         vname, v = item

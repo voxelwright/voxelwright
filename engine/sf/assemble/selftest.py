@@ -669,13 +669,19 @@ def paint_mask_material(bad):
         subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', f'{d}/{tag}.glb', tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
         r = json.load(open(f'{d}/zebra-{tag}.json')); return r.get('paint_mask_source'), r['views']['side']['paint']
     (cs, c), (ms, m), (_, w) = zebra('nomap', 130, 0.65, False), zebra('mapped', 130, 0.65, True), zebra('longwave', 450, 0.0, True)
+    # When sourceref borrows glass from the car (--glass-model), it must also borrow the car's material paint mask so identical normals
+    # never produce a false added_over_source_mm delta from mismatched paint regions (#2098 review).
+    subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', f'{d}/nomap.glb', 'srcborrow', d, '--views', 'side', '--glass-model', f'{d}/mapped.glb'], capture_output=True, text=True, env=env, check=True)
+    rb = json.load(open(f'{d}/zebra-srcborrow.json')); bs, b = rb.get('paint_mask_source'), rb['views']['side']['paint']
     say = lambda q: f'{q["region_m2"]} m2, {q["edge_mm_p95"]} mm'
     if not (cs == 'colour' and c['edge_mm_p95'] <= 15 and ms == 'material' and m['region_m2'] > 1.4 * c['region_m2'] and m['edge_mm_p95'] > 15):
         bad.append(f'material paint mask: without a map {cs} {say(c)} (want colour, the ripple unseen), with one {ms} {say(m)} (want material, the whole panel, over 15 mm)')
+    elif not (bs == 'from' and abs(b['region_m2'] - m['region_m2']) < 1e-3 and abs(b['edge_mm_p95'] - m['edge_mm_p95']) <= 0.1):
+        bad.append(f'borrowed paint mask for sourceref: {bs} {say(b)} vs car {say(m)} (must match identical normals within 0.1 mm)')
     # the whole 4.6 x 1.15 m panel less the lamp's 5%, and the long wave
     elif not (4.9 < m['region_m2'] < 5.15 and c.get('edge_450mm_p95') is not None and c['edge_450mm_p95'] <= 15 and w.get('edge_450mm_p95') is not None and w['edge_450mm_p95'] > 2 * w['edge_mm_p95']):
         bad.append(f'lamp exclusion or 450 mm diagnostic: region {m["region_m2"]} m2 (want 4.9 to 5.15); the smooth part reads {c.get("edge_450mm_p95")} mm at 450 mm (want at most 15); a 450 mm wave reads {w.get("edge_450mm_p95")} mm at 450 mm and {w["edge_mm_p95"]} mm at 150 mm')
-    else: print(f'  ok   paint from the material map: {say(m)} (colour alone {say(c)}); a 450 mm wave reads {w["edge_450mm_p95"]} mm at 450 mm, {w["edge_mm_p95"]} mm at 150 mm')
+    else: print(f'  ok   paint from the material map: {say(m)} (borrowed source {bs} {say(b)}, colour alone {say(c)}); a 450 mm wave reads {w["edge_450mm_p95"]} mm at 450 mm, {w["edge_mm_p95"]} mm at 150 mm')
 def dark_paint_fair(bad):
     # #976: source fairing fairs only above the Otsu luminance split, which on a dark car leaves its paint with the generator's crumple (the patrol:
     # 36.9 / 40.9 mm of paint reflection stray on its source, zig-zag white streaks on every dark panel). A dark panel with a pale band and crumpled
