@@ -39,6 +39,7 @@ import {
   type SculptedRigBone,
   type SculptedTierKind,
 } from './sculpted-car-decode.ts'
+import { withReleaseAssets, type ShippedSculpts } from './sculpted-car-release.ts'
 import {
   getSculptedCarManifest,
   resolveSculptedCarAssets,
@@ -258,6 +259,7 @@ export interface SculptedCarRuntime {
 
 export interface SculptedCarRuntimeOptions {
   readonly query?: Pick<URLSearchParams, 'get' | 'has'> | null
+  readonly shippedSculpts?: ShippedSculpts
   readonly baseHref?: string
   /** Per-model pose buffer capacity (defaults to `SCULPTED_MAX_INSTANCES = 256`). */
   readonly maxInstances?: number
@@ -381,7 +383,7 @@ export function createSculptedCarRuntime(
     const manifest = getSculptedCarManifest(id)
     if (!manifest) continue
     seen.add(id)
-    manifests.push(manifest)
+    manifests.push(withReleaseAssets(manifest, opts.shippedSculpts))
   }
   if (!manifests.length) return null
 
@@ -921,7 +923,7 @@ export function createSculptedCarRuntime(
     const trafficPromise = slot.assets.traffic
       ? fetchAndDecodeTier(slot.assets.traffic, slot.manifest, 'traffic', trafficOptional)
       : Promise.resolve(null)
-    const coarsePromises = slot.assets.coarse.map((c) => fetchAndDecodeTier(c, slot.manifest, 'coarse', true))
+    const coarsePromises = slot.assets.coarse.map((c) => fetchAndDecodeTier(c, slot.manifest, 'coarse', !c.sha256))
 
     const [nearData, trafficData, ...coarseData] = await Promise.all([nearPromise, trafficPromise, ...coarsePromises])
     if (unloaded) {

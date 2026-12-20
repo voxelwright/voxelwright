@@ -84,6 +84,7 @@ export interface Local extends Realm {
     readonly format: 'vlod1'
     readonly base: { readonly url: string; readonly sha256: string; readonly bytes: number }
     readonly hi: { readonly url: string; readonly sha256: string; readonly bytes: number }
+    readonly lods?: readonly { readonly url: string; readonly sha256: string; readonly bytes: number }[]
     readonly understructure?: { readonly url: string; readonly sha256: string; readonly bytes: number }
     readonly fit?: number
   }[]

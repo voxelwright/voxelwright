@@ -45,7 +45,7 @@ import {
 } from './husk-cull.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
 import { createSculptedCarRuntime } from './sculpted-car-runtime.ts'
-import { sculptedCarsParam } from './sculpted-car-manifest.ts'
+import { streetSculptIds, type ShippedSculpts } from './sculpted-car-release.ts'
 import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
 import { extractCarDeformState } from './vehicle-damage-bridge.ts'
 
@@ -297,6 +297,7 @@ export function createHuskStreet(
     indirect?: boolean
     warmShadows?: boolean
     warmVelocity?: boolean
+    shippedSculpts?: ShippedSculpts
     sculptedCars?: readonly string[]
     sculptedQuery?: Pick<URLSearchParams, 'get' | 'has'> | null
   } = {},
@@ -469,10 +470,11 @@ export function createHuskStreet(
     : (typeof location !== 'undefined' && typeof location.href === 'string' ? new URL(location.href).searchParams : null)
   const sculptedIds = opts.sculptedCars !== undefined
     ? opts.sculptedCars
-    : (pageQuery ? sculptedCarsParam(pageQuery) : [])
+    : streetSculptIds(pageQuery, variant, initialNames, opts.shippedSculpts)
   const sculpted = sculptedIds.length
     ? createSculptedCarRuntime(device, gpu, uniform, sculptedIds, {
       query: pageQuery,
+      shippedSculpts: opts.shippedSculpts,
       baseHref: typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : undefined,
     })
     : null
