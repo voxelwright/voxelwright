@@ -340,6 +340,126 @@ def _check_5class_pbr_materials():
             assert rep_pm['PASS'], f'skin.material->partmaps failed 2048 edge check: {rep_pm}'
 
 
+def _check_uniform_base_paint():
+    """Regression (#2097 Slice A): clean uniform automotive base paint eliminates baked 2D studio
+    softbox glare stripes (L* > 90) while preserving crisp 2-px dark door shutlines (L* ~ 18),
+    matte black trim, chrome bordering dark trim, and passing judge_pbr_classes on both chromatic
+    and neutral cars."""
+    import skin
+
+    S = 256
+    # 1) Chromatic blue painted panel with:
+    #    - Broad rally blue panel y in [0, 192), RGB [52, 98, 196] (L* ~ 44)
+    #    - Bright white 2D studio softbox reflection stripe across y in [48, 80) (L* > 90, RGB [236, 240, 248])
+    #      plus soft washed-out shoulder halo y in [40, 48) and [80, 88) (RGB [165, 185, 224])
+    #    - Crisp 2-px dark door shutline along x in [127, 129), y in [0, 192) (RGB [22, 38, 68], L* ~ 18)
+    #    - Adjacent matte black trim y in [192, 232) (RGB [18, 20, 22])
+    #    - Chrome strip bordering matte black trim y in [232, 256) (RGB [215, 218, 222])
+    col = np.full((S, S, 3), [52, 98, 196], np.uint8)
+    col[40:48, :] = [165, 185, 224]
+    col[48:80, :] = [236, 240, 248]
+    col[80:88, :] = [165, 185, 224]
+    col[:192, 127:129] = [22, 38, 68]
+    col[192:232, :] = [18, 20, 22]
+    col[232:, :] = [215, 218, 222]
+
+    panel_area = np.zeros((S, S), bool)
+    panel_area[:192, :] = True
+    shutline_area = np.zeros((S, S), bool)
+    shutline_area[:192, 127:129] = True
+    glare_area = np.zeros((S, S), bool)
+    glare_area[48:80, :] = True
+    glare_area &= ~shutline_area
+    broad_paint = panel_area & ~shutline_area
+
+    L_before, _, _ = skin._srgb_to_lab_f32(col)
+    spread_before = float(np.percentile(L_before[broad_paint], 95) - np.percentile(L_before[broad_paint], 50))
+    glare_L_before = float(np.median(L_before[glare_area]))
+    shut_L_before = float(np.median(L_before[shutline_area]))
+    # Failing-before check: raw panel has severe studio glare stripe (L* > 90, huge p95 - p50 spread)
+    assert glare_L_before > 90.0 and spread_before > 35.0, (glare_L_before, spread_before)
+    assert 12.0 <= shut_L_before <= 24.0, shut_L_before
+
+    cleaned, st = skin.uniform_base_paint(col, mode='auto')
+    assert st['glare_core_px'] > 0 and st['shutline_px'] > 0, st
+    L_after, _, _ = skin._srgb_to_lab_f32(cleaned)
+    spread_after = float(np.percentile(L_after[broad_paint], 95) - np.percentile(L_after[broad_paint], 50))
+    glare_L_after = float(np.median(L_after[glare_area]))
+    panel_L_after = float(np.median(L_after[broad_paint]))
+    shut_L_after = float(np.median(L_after[shutline_area]))
+
+    # (a) Studio glare stripe eliminated (small p95 - p50 spread, no washed white specular!)
+    assert spread_after <= 4.0, f'glare spread not eliminated: before={spread_before:.2f}, after={spread_after:.2f}'
+    assert abs(glare_L_after - panel_L_after) <= 4.0 and glare_L_after < 55.0, (glare_L_after, panel_L_after)
+    assert float((cleaned[glare_area, 2].astype(np.float32) - cleaned[glare_area, 0].astype(np.float32)).mean()) > 90.0, (
+        f'glare stripe stayed washed out instead of recovering blue chroma: {cleaned[64, 40].tolist()}'
+    )
+    # (b) Crisp 2-px dark door shutline stays dark & sharp
+    assert shut_L_after <= shut_L_before + 2.0 and (panel_L_after - shut_L_after) >= 20.0, (
+        f'shutline washed out: before={shut_L_before:.2f}, after={shut_L_after:.2f}, panel={panel_L_after:.2f}'
+    )
+    # (c) Matte black trim and chrome strip bordering dark trim stay bit-exact untouched
+    assert np.array_equal(cleaned[192:232], col[192:232]), 'matte black trim was altered'
+    assert np.array_equal(cleaned[232:], col[232:]), 'chrome strip bordering dark trim was altered'
+    # (d) skin.material() + judge_pbr_classes PASSES cleanly on cleaned panel
+    mode = skin._infer_paint_mode(cleaned.astype(np.float32), np.ones((S, S), bool))
+    mat = skin.material(cleaned, mode, size=S)
+    rep = judge_pbr_classes(cleaned.reshape(-1, 3).astype(np.float64), np.zeros((S * S, 4)), mat.reshape(-1, 4).astype(np.float64) / 255.0)
+    assert rep['PASS'] and rep['paint_texels'] > 0 and rep['intake_texels'] > 0 and rep['chrome_texels'] > 0, rep
+
+    # 2) Neutral silver paint (mode=None): blown white softbox stripe suppressed, 2-px dark shutline
+    #    and adjacent matte black trim untouched.
+    silver = np.full((S, S, 3), [172, 174, 178], np.uint8)
+    silver[48:80, :] = [248, 248, 250]   # blown white studio reflection stripe (L* ~ 97)
+    silver[:192, 127:129] = [38, 40, 42] # crisp 2-px dark door shutline (L* ~ 16)
+    silver[192:, :] = [20, 22, 24]       # matte black trim
+    Ls0, _, _ = skin._srgb_to_lab_f32(silver)
+    assert float(np.median(Ls0[glare_area])) > 95.0
+    sil_clean, _ = skin.uniform_base_paint(silver, mode=None)
+    Ls1, _, _ = skin._srgb_to_lab_f32(sil_clean)
+    assert float(np.percentile(Ls1[broad_paint], 95) - np.percentile(Ls1[broad_paint], 50)) <= 4.0
+    assert float(np.median(Ls1[glare_area])) < 78.0
+    assert float(np.median(Ls1[shutline_area])) <= float(np.median(Ls0[shutline_area])) + 1.0
+    assert np.array_equal(sil_clean[192:], silver[192:]), 'neutral mode altered matte black trim'
+
+    # 3) Flat roof (> 90 mm from any well-seen donor) and steeply raked A-pillar (0.28 <= cos < 0.35)
+    #    grazing fill recovers bleached roof & brown A-pillar smears to base paint while preserving
+    #    dark hood shutline, glass, and dark trim.
+    paint_rgb = np.array([245.0, 118.0, 28.0], np.float32)
+    roof_glare = np.array([212.0, 168.0, 142.0], np.float32)
+    apillar_smear = np.array([58.0, 34.0, 26.0], np.float32)
+    hood_seam = np.array([22.0, 18.0, 16.0], np.float32)
+    n_t = 120
+    p_mm = np.zeros((n_t, 3), np.float64)
+    nrm = np.zeros((n_t, 3), np.float64)
+    rgb = np.zeros((n_t, 3), np.float32)
+    mask_at = np.zeros((n_t, 4), np.uint8)
+    # 0..49: well-seen orange side doors (max_cos ~ 0.98)
+    p_mm[:50] = np.c_[np.linspace(-200, 200, 50), np.full(50, 650.0), np.full(50, 820.0)]
+    nrm[:50] = [0.0, 0.20, 0.98]; nrm[:50] /= np.linalg.norm(nrm[:50], axis=1, keepdims=True)
+    rgb[:50] = paint_rgb
+    # 50..79: flat horizontal roof center 500 mm from donors (max_cos ~ 0.05 < 0.28), bleached beige
+    p_mm[50:80] = np.c_[np.linspace(-200, 200, 30), np.full(30, 1250.0), np.full(30, 0.0)]
+    nrm[50:80] = [0.05, 0.9987, 0.0]; nrm[50:80] /= np.linalg.norm(nrm[50:80], axis=1, keepdims=True)
+    rgb[50:80] = roof_glare
+    # 80..99: steeply raked A-pillar in grazing band (max_cos ~ 0.31, 0.28..0.35) near well-seen paint, muddy brown smear
+    p_mm[80:100] = np.c_[np.linspace(-100, 100, 20), np.full(20, 665.0), np.full(20, 800.0)]
+    nrm[80:100] = [0.31, 0.9507, 0.0]; nrm[80:100] /= np.linalg.norm(nrm[80:100], axis=1, keepdims=True)
+    rgb[80:100] = apillar_smear
+    # 100..119: dark hood shutline on flat hood (> 90 mm from donors, hi < 25) must stay dark
+    p_mm[100:120] = np.c_[np.linspace(500, 700, 20), np.full(20, 900.0), np.full(20, 100.0)]
+    nrm[100:120] = [0.05, 0.9987, 0.0]; nrm[100:120] /= np.linalg.norm(nrm[100:120], axis=1, keepdims=True)
+    rgb[100:120] = hood_seam
+
+    fixed_g, gstats = skin.fix_grazing_smears(rgb, p_mm, nrm, mask_at)
+    assert gstats['grazing_filled'] >= 50, gstats
+    assert float(np.abs(fixed_g[50:80] - paint_rgb).max()) <= 15.0, f'flat roof glare not filled: {fixed_g[50]}'
+    assert float(np.abs(fixed_g[80:100] - paint_rgb).mean()) < float(np.abs(apillar_smear - paint_rgb).mean()) * 0.55, (
+        f'raked A-pillar brown smear not reduced: {fixed_g[80]}'
+    )
+    assert np.allclose(fixed_g[100:120], hood_seam, atol=0.5), f'flat hood dark shutline was overwritten: {fixed_g[100]}'
+
+
 def selftest():
     """A blue car of 1 cm2 texels: paint, a tail lamp and black trim. Unmarked blue beside the lamp fails; marked, or under the bound, passes."""
     n = 2000; rgb = np.tile([40., 90, 200], (n, 1)); rgb[1800:] = [20, 20, 22]; part = np.zeros(n); part[1500:1800] = 1
@@ -352,6 +472,7 @@ def selftest():
     grey = np.tile([180., 182, 185], (n, 1)); assert judge(grey, part, strip, seen, area)['judged'] is False
     _check_grazing_apillar_inpaint()
     _check_5class_pbr_materials()
+    _check_uniform_base_paint()
     print('paintgate selftest ok')
 
 

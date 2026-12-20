@@ -6,11 +6,13 @@ supported by the photograph or the independently fitted front door.
 """
 import io
 import os
+import time
 import numpy as np
 from PIL import Image
 from scipy import ndimage
 from scipy.spatial import cKDTree
 import cutlamps as CL
+import delight as DL
 import doorline
 import grille
 from optics import field, ramp
@@ -329,31 +331,104 @@ def _paint_like_mask(rgb, mode):
     return (ramp((hi - 24.0) / 36.0) * ramp((0.58 - ch / np.maximum(hi, 1.0)) / 0.30)) > 0.5
 
 
-def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=None,
-                       vis_by_view=None, cos_blind=GRAZING_BLIND_COS, cos_donor=GRAZING_DONOR_COS,
-                       radius_mm=90.0):
-    """Eliminate grazing-angle dark smears on raked A-pillars, mirrors, and bumper corners.
+_SRGB_LUT_F32 = np.where(
+    np.arange(256, dtype=np.float32) / 255.0 <= 0.04045,
+    (np.arange(256, dtype=np.float32) / 255.0) / 12.92,
+    np.power(((np.arange(256, dtype=np.float32) / 255.0) + 0.055) / 1.055, 2.4),
+).astype(np.float32)
+_M_RGB2XYZ_F32 = DL._M_RGB2XYZ.astype(np.float32)
+_M_XYZ2RGB_F32 = DL._M_XYZ2RGB.astype(np.float32)
+_D65_F32 = DL._D65.astype(np.float32)
+_LAB_EPS_F32 = np.float32(DL._LAB_EPS)
+_LAB_KAPPA_F32 = np.float32(DL._LAB_KAPPA)
 
-    1) When view images/cameras are supplied, re-evaluates transition/grazing texels using
-       sharpened cos^4 view-angle weighting with a hard cutoff below cos=0.22 so nearly-tangent
-       views never smear dark window or studio background pixels across curved panels.
-    2) For grazing blind-spot texels (max_cos < 0.28), inpaints RGB from the nearest well-seen
-       (max_cos >= 0.35) non-glass/non-lamp 3D neighbors with agreeing normals, respecting the
-       paint vs dark-trim boundary so dark glass never bleeds onto painted A-pillars.
-    """
-    out_rgb = rgb.astype(np.float32, copy=True)
-    n_tex = len(out_rgb)
-    stats = dict(reprojected=0, inpainted=0, blind_texels=0)
-    if n_tex == 0:
-        return out_rgb, stats
 
-    is_glass = mask_at[:, 0] > 40
-    is_lamp = mask_at[:, 1:].max(1) > 20
-    is_part = is_glass | is_lamp
+def _smoothstep(edge0, edge1, x):
+    t = np.clip((x - edge0) / max(edge1 - edge0, 1e-6), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
 
-    max_cos = np.zeros(n_tex, np.float64)
+
+def _srgb_to_lab_f32(rgb8):
+    """Fast float32 sRGB uint8 (..., 3) -> CIELAB (L*, a*, b*) matching delight.srgb_to_lab."""
+    lin = _SRGB_LUT_F32[np.asarray(rgb8, dtype=np.uint8)]
+    xyz = lin @ _M_RGB2XYZ_F32.T
+    t = xyz / _D65_F32
+    f = np.where(t > _LAB_EPS_F32, np.cbrt(np.maximum(t, np.float32(0.0))), (_LAB_KAPPA_F32 * t + np.float32(16.0)) / np.float32(116.0))
+    L = np.float32(116.0) * f[..., 1] - np.float32(16.0)
+    a = np.float32(500.0) * (f[..., 0] - f[..., 1])
+    b = np.float32(200.0) * (f[..., 1] - f[..., 2])
+    return L, a, b
+
+
+def _lab_to_lin_f32(L, a, b):
+    fy = (L + np.float32(16.0)) / np.float32(116.0)
+    fx = fy + a / np.float32(500.0)
+    fz = fy - b / np.float32(200.0)
+    fx3 = fx * fx * fx
+    fz3 = fz * fz * fz
+    x = np.where(fx3 > _LAB_EPS_F32, fx3, (np.float32(116.0) * fx - np.float32(16.0)) / _LAB_KAPPA_F32)
+    y = np.where(L > _LAB_KAPPA_F32 * _LAB_EPS_F32, fy * fy * fy, L / _LAB_KAPPA_F32)
+    z = np.where(fz3 > _LAB_EPS_F32, fz3, (np.float32(116.0) * fz - np.float32(16.0)) / _LAB_KAPPA_F32)
+    xyz = np.stack([x * _D65_F32[0], y * _D65_F32[1], z * _D65_F32[2]], axis=-1)
+    return xyz @ _M_XYZ2RGB_F32.T
+
+
+def _lab_to_srgb_f32(L, a, b):
+    """Fast float32 CIELAB -> uint8 sRGB, preserving exact hue angle at the gamut edge."""
+    Lc = np.clip(np.asarray(L, dtype=np.float32), np.float32(0.0), np.float32(100.0))
+    ac = np.asarray(a, dtype=np.float32).copy()
+    bc = np.asarray(b, dtype=np.float32).copy()
+    lin = _lab_to_lin_f32(Lc, ac, bc)
+    oob = (lin.min(axis=-1) < 0.0) | (lin.max(axis=-1) > 1.0)
+    if np.any(oob):
+        idx = np.nonzero(oob)
+        Lo, ao, bo = Lc[idx], ac[idx], bc[idx]
+        lo_s = np.zeros_like(Lo)
+        hi_s = np.ones_like(Lo)
+        for _ in range(8):
+            mid = np.float32(0.5) * (lo_s + hi_s)
+            test = _lab_to_lin_f32(Lo, ao * mid, bo * mid)
+            inside = (test.min(axis=-1) >= 0.0) & (test.max(axis=-1) <= 1.0)
+            lo_s = np.where(inside, mid, lo_s)
+            hi_s = np.where(inside, hi_s, mid)
+        ac[idx] = ao * lo_s
+        bc[idx] = bo * lo_s
+        lin = _lab_to_lin_f32(Lc, ac, bc)
+    lin = np.clip(lin, np.float32(0.0), np.float32(1.0))
+    srgb = np.where(lin <= np.float32(0.0031308), np.float32(12.92) * lin, np.float32(1.055) * np.power(lin, np.float32(1.0 / 2.4)) - np.float32(0.055))
+    return np.clip(np.rint(srgb * np.float32(255.0)), 0.0, 255.0).astype(np.uint8)
+
+
+def _gauss_fast_f32(arr, sigma, work_max=512):
+    """Fast smooth low-frequency Gaussian filter on large atlases via a working grid."""
+    h, w = arr.shape[:2]
+    scale = min(1.0, float(work_max) / float(max(h, w)))
+    if scale >= 0.999 or sigma < 5.0:
+        return ndimage.gaussian_filter(arr.astype(np.float32, copy=False), sigma=sigma)
+    sh, sw = max(16, int(round(h * scale))), max(16, int(round(w * scale)))
+    small = np.asarray(Image.fromarray(arr.astype(np.float32, copy=False), 'F').resize((sw, sh), Image.Resampling.BILINEAR), np.float32)
+    filt = ndimage.gaussian_filter(small, sigma=max(1.0, sigma * scale))
+    return np.asarray(Image.fromarray(filt, 'F').resize((w, h), Image.Resampling.BILINEAR), np.float32)
+
+
+def _infer_paint_mode(rgb_f, ref_mask):
+    """Infer normalized paint hue vector from reference pixels, or None for neutral cars."""
+    vals = rgb_f[ref_mask]
+    if len(vals) < 64:
+        return None
+    lo, hi = vals.min(1), vals.max(1)
+    ch = hi - lo
+    sat = (ch > 55.0) & (hi > 90.0)
+    if int(sat.sum()) < max(32, int(0.25 * len(vals))):
+        return None
+    return np.median((vals[sat] - lo[sat, None]) / ch[sat, None], axis=0)
+
+
+def _max_view_cos(nrm, views=None, cam_dirs=None, vis_by_view=None):
+    """Maximum positive cosine between surface normal and visible orthographic camera directions."""
+    max_cos = np.zeros(len(nrm), np.float64)
     if views:
-        for name, (cam, im_v, fg_core, vis_v) in views.items():
+        for name, (cam, _im, _fg, vis_v) in views.items():
             cos_v = nrm @ cam.t
             v_ok = (cos_v > 0.0) if vis_v is None else (vis_v & (cos_v > 0.0))
             max_cos = np.maximum(max_cos, np.where(v_ok, cos_v, 0.0))
@@ -366,6 +441,240 @@ def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=
             else:
                 v_ok = cos_v > 0.0
             max_cos = np.maximum(max_cos, np.where(v_ok, cos_v, 0.0))
+    return max_cos
+
+
+def _estimate_base_paint_rgb(rgb, is_paint, ref_mask, mode):
+    """Robust clean base paint RGB (float32, 3) from well-seen non-specular painted texels."""
+    pool = is_paint & ref_mask
+    if int(pool.sum()) < 32:
+        pool = is_paint
+    if int(pool.sum()) < 16:
+        return None
+    vals = rgb[pool]
+    lo, hi = vals.min(1), vals.max(1)
+    ch = hi - lo
+    if mode is not None:
+        c_lo = float(np.percentile(ch, 60))
+        hi_cap = min(246.0, float(np.percentile(hi, 85)))
+        pure = (ch >= c_lo) & (hi >= 65.0) & (hi <= hi_cap)
+        if int(pure.sum()) < 16:
+            pure = ch >= float(np.percentile(ch, 50))
+        sel = vals[pure] if pure.any() else vals
+    else:
+        med_hi = float(np.median(hi))
+        if med_hi > 115.0:
+            clean = (hi >= 75.0) & (hi <= 238.0)
+        else:
+            clean = hi <= float(np.percentile(hi, 72))
+        sel = vals[clean] if int(clean.sum()) >= 16 else vals
+        if len(sel) >= 32:
+            sh = sel.max(1)
+            q25, q75 = float(np.percentile(sh, 25)), float(np.percentile(sh, 75))
+            mid = (sh >= q25) & (sh <= q75)
+            if mid.any():
+                sel = sel[mid]
+    return np.median(sel, axis=0).astype(np.float32)
+
+
+def uniform_base_paint(colour, mask=None, mode='auto', empty_mask=None, nrm_2d=None, max_cos_2d=None):
+    """Clean uniform automotive base paint in CIELAB while preserving crisp dark shutlines & crevice AO.
+
+    Suppresses baked 2D studio softbox glare bands and uneven studio shading gradients on body paint
+    panels toward the car's authentic base paint L*a*b* color (both chromatic and neutral cars),
+    preserves crisp 2-3 mm dark panel shutlines and crevice AO (`local_L - nbr_L < -6`), and leaves
+    glass, lamps, matte black trim/intakes, chrome trim, rubber seals, and badges untouched.
+    """
+    t0 = time.time()
+    rgb8 = np.asarray(colour[..., :3], dtype=np.uint8)
+    h, w = rgb8.shape[:2]
+    rgb_f = rgb8.astype(np.float32)
+
+    if mask is not None:
+        m = np.asarray(mask)
+        if m.shape[:2] != (h, w):
+            m = np.asarray(Image.fromarray(m).resize((w, h), Image.Resampling.NEAREST))
+        is_part = (m[..., 0] > 40) | (m[..., 1:].max(-1) > 20)
+    else:
+        is_part = np.zeros((h, w), dtype=bool)
+
+    valid = ~is_part
+    if empty_mask is not None:
+        valid = valid & (~np.asarray(empty_mask, dtype=bool))
+
+    if isinstance(mode, str) and mode == 'auto':
+        ref_dom = valid
+        if nrm_2d is not None and max_cos_2d is not None:
+            ext = valid & (nrm_2d[..., 1] > -0.15) & (max_cos_2d >= GRAZING_DONOR_COS)
+            if int(ext.sum()) >= 256:
+                ref_dom = ext
+        mode = _infer_paint_mode(rgb_f, ref_dom)
+
+    ps, _lo, _hi, _ch = _paint_score(rgb_f, mode)
+    paint_core = valid & (ps >= 0.5)
+    if int(paint_core.sum()) < 64:
+        return rgb8.copy(), dict(paint_px=0, glare_core_px=0, shutline_px=0, base_lab=None, base_rgb=None,
+                                 ms=round((time.time() - t0) * 1000))
+
+    L, a, b = _srgb_to_lab_f32(rgb8)
+    C = np.hypot(a, b)
+
+    # Estimate authentic base paint L*a*b* from well-lit, non-specular, non-crevice painted pixels.
+    ref_pool = paint_core
+    if nrm_2d is not None and max_cos_2d is not None:
+        ext_p = paint_core & (nrm_2d[..., 1] > -0.15) & (max_cos_2d >= GRAZING_DONOR_COS)
+        if int(ext_p.sum()) >= 256:
+            ref_pool = ext_p
+
+    if mode is not None:
+        c_vals = C[ref_pool]
+        l_vals = L[ref_pool]
+        c_hi = float(np.percentile(c_vals, 70))
+        l_cap = min(80.0, float(np.percentile(l_vals, 85)))
+        pure = ref_pool & (C >= c_hi) & (L >= 26.0) & (L <= l_cap)
+        if int(pure.sum()) < 32:
+            pure = ref_pool & (C >= float(np.percentile(c_vals, 50))) & (L >= 20.0)
+        if int(pure.sum()) < 16:
+            pure = ref_pool
+        base_L = float(np.median(L[pure]))
+        base_a = float(np.median(a[pure]))
+        base_b = float(np.median(b[pure]))
+    else:
+        l_vals = L[ref_pool]
+        l_p50 = float(np.median(l_vals))
+        if l_p50 > 45.0:
+            clean_n = ref_pool & (L >= 35.0) & (L <= 92.0)
+        else:
+            clean_n = ref_pool & (L <= float(np.percentile(l_vals, 72)))
+        if int(clean_n.sum()) < 32:
+            clean_n = ref_pool
+        lc = L[clean_n]
+        q25, q75 = float(np.percentile(lc, 25)), float(np.percentile(lc, 75))
+        mid = clean_n & (L >= q25) & (L <= q75)
+        if int(mid.sum()) < 16:
+            mid = clean_n
+        base_L = float(np.median(L[mid]))
+        base_a = float(np.median(a[mid]))
+        base_b = float(np.median(b[mid]))
+    base_C = float(np.hypot(base_a, base_b))
+
+    # Recover blown white studio softbox glare cores surrounded by painted panel (chromatic cars),
+    # while leaving chrome trim bordering dark grilles, glass, or dark trim untouched.
+    glare_core = np.zeros((h, w), dtype=bool)
+    if mode is not None:
+        glare_cand = valid & (~paint_core) & (L > max(base_L + 8.0, 66.0)) & (C < max(26.0, 0.55 * base_C))
+        if glare_cand.any():
+            lab_c, n_c = ndimage.label(glare_cand)
+            ring_id = ndimage.maximum_filter(lab_c, size=5)
+            ring_m = (~glare_cand) & valid & (ring_id > 0)
+            if ring_m.any():
+                ids_r = ring_id[ring_m]
+                tot_r = np.bincount(ids_r, minlength=n_c + 1)
+                pnt_r = np.bincount(ids_r, weights=paint_core[ring_m].astype(np.float64), minlength=n_c + 1)
+                drk_r = np.bincount(ids_r, weights=((~paint_core[ring_m]) & (L[ring_m] < 42.0)).astype(np.float64), minlength=n_c + 1)
+                keep_c = (tot_r > 0) & ((pnt_r / np.maximum(tot_r, 1)) >= 0.65) & ((drk_r / np.maximum(tot_r, 1)) < 0.18)
+                keep_c[0] = False
+                glare_core = keep_c[lab_c]
+
+    paint_surface = paint_core | glare_core
+    # Protect matte/satin dark trim and dark shutlines on light neutral cars (white/silver/grey).
+    if mode is None and base_L > 45.0:
+        trim_floor = min(32.0, base_L - 22.0)
+        paint_surface = paint_surface & (L >= trim_floor)
+
+    # Local ~20-30 mm painted neighborhood luminance reference for crisp shutline & crevice AO detection.
+    sigma_local = max(4.0, min(h, w) * 0.0055)
+    ref_nbr = paint_surface & (L >= base_L - 22.0) & (L <= base_L + 14.0)
+    w_r = ref_nbr.astype(np.float32)
+    denom_r = _gauss_fast_f32(w_r, sigma_local)
+    L_nbr_r = _gauss_fast_f32(L * w_r, sigma_local) / np.maximum(denom_r, np.float32(1e-6))
+    w_a = paint_surface.astype(np.float32)
+    denom_a = _gauss_fast_f32(w_a, sigma_local)
+    L_nbr_a = _gauss_fast_f32(L * w_a, sigma_local) / np.maximum(denom_a, np.float32(1e-6))
+    L_nbr = np.where(denom_r > 0.08, L_nbr_r, np.where(denom_a > 1e-3, L_nbr_a, np.float32(base_L)))
+    L_nbr = np.minimum(L_nbr, np.float32(base_L + 8.0))
+
+    # Crisp dark shutlines and deep crevices (local_L - nbr_L < -6) stay sharp and dark.
+    drop = L_nbr - L
+    shutline_w = _smoothstep(4.5, 9.5, drop).astype(np.float32)
+    panel_w = np.float32(1.0) - shutline_w
+
+    # Compute cleaned L*a*b* strictly on paint_surface pixels (fast 1D path, bit-exact outside paint).
+    py, px = np.nonzero(paint_surface)
+    Lp = L[py, px]
+    ap = a[py, px]
+    bp = b[py, px]
+    Cp = C[py, px]
+    pw = panel_w[py, px]
+
+    excess = np.maximum(np.float32(0.0), Lp - np.float32(base_L))
+    L_hi = np.float32(base_L) + np.minimum(np.float32(2.5), np.float32(0.08) * excess)
+    deficit = np.maximum(np.float32(0.0), np.float32(base_L) - Lp)
+    dark_lift_ok = _smoothstep(12.0, 22.0, Lp).astype(np.float32)
+    if nrm_2d is not None:
+        dark_lift_ok = dark_lift_ok * _smoothstep(-0.35, -0.10, nrm_2d[py, px, 1]).astype(np.float32)
+
+    if mode is not None:
+        L_lo = Lp + np.float32(0.78) * dark_lift_ok * deficit
+    else:
+        near_base = _smoothstep(base_L - 20.0, base_L - 10.0, Lp).astype(np.float32) if base_L > 45.0 else np.zeros_like(Lp)
+        L_lo = Lp + np.float32(0.45) * dark_lift_ok * near_base * deficit
+
+    L_clean = np.where(Lp >= np.float32(base_L), L_hi, L_lo)
+    L_out = Lp + pw * (L_clean - Lp)
+
+    if mode is not None:
+        lum_scale = np.clip(L_out / np.float32(max(base_L, 1.0)), np.float32(0.55), np.float32(1.02))
+        was_glare = glare_core[py, px] | (Lp > np.float32(base_L + 3.0)) | (Cp < np.float32(0.80 * base_C))
+        chroma_w = pw * np.where(was_glare, np.float32(0.94), np.float32(0.82))
+        a_out = ap + chroma_w * (np.float32(base_a) * lum_scale - ap)
+        b_out = bp + chroma_w * (np.float32(base_b) * lum_scale - bp)
+    else:
+        chroma_w = pw * np.float32(0.80)
+        a_out = ap + chroma_w * (np.float32(base_a) - ap)
+        b_out = bp + chroma_w * (np.float32(base_b) - bp)
+
+    out_rgb8 = rgb8.copy()
+    out_rgb8[py, px] = _lab_to_srgb_f32(L_out, a_out, b_out)
+    base_rgb = _lab_to_srgb_f32(
+        np.array([base_L], np.float32), np.array([base_a], np.float32), np.array([base_b], np.float32)
+    )[0].tolist()
+    return out_rgb8, dict(
+        paint_px=int(len(py)),
+        glare_core_px=int(glare_core.sum()),
+        shutline_px=int((shutline_w[py, px] > 0.5).sum()),
+        base_lab=[round(base_L, 1), round(base_a, 1), round(base_b, 1)],
+        base_rgb=base_rgb,
+        ms=round((time.time() - t0) * 1000),
+    )
+
+
+def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=None,
+                       vis_by_view=None, cos_blind=GRAZING_BLIND_COS, cos_donor=GRAZING_DONOR_COS,
+                       radius_mm=90.0):
+    """Eliminate grazing-angle dark smears and projection stretch on flat hoods, roofs, and A-pillars.
+
+    1) When view images/cameras are supplied, re-evaluates transition/grazing texels using
+       sharpened cos^4 view-angle weighting with a hard cutoff below cos=0.22 so nearly-tangent
+       views never smear dark window or studio background pixels across curved panels.
+    2) For grazing blind-spot texels (max_cos < 0.28), inpaints RGB from the nearest well-seen
+       (max_cos >= 0.35) non-glass/non-lamp 3D neighbors with agreeing normals, respecting the
+       paint vs dark-trim boundary so dark glass never bleeds onto painted A-pillars.
+    3) For upward/raked grazing texels (max_cos < 0.35, flat hoods/roofs beyond the 90 mm 3D donor
+       reach or steeply raked A-pillars with brown/grey background or ceiling streaks), smoothly
+       adopts the car's clean base paint color while respecting glass, trim, and dark shutlines.
+    """
+    out_rgb = rgb.astype(np.float32, copy=True)
+    n_tex = len(out_rgb)
+    stats = dict(reprojected=0, inpainted=0, blind_texels=0, grazing_filled=0)
+    if n_tex == 0:
+        return out_rgb, stats
+
+    is_glass = mask_at[:, 0] > 40
+    is_lamp = mask_at[:, 1:].max(1) > 20
+    is_part = is_glass | is_lamp
+
+    max_cos = _max_view_cos(nrm, views=views, cam_dirs=cam_dirs, vis_by_view=vis_by_view)
 
     # Step 1: Sharpened cos^4 multi-view projection for grazing/transition exterior texels.
     if views:
@@ -438,47 +747,118 @@ def fix_grazing_smears(rgb, p_mm, nrm, mask_at, mode=None, views=None, cam_dirs=
     blind_mask = (~is_part) & (max_cos < cos_blind) & (nrm[:, 1] > -0.25)
     donor_mask = (~is_part) & (max_cos >= cos_donor)
     stats['blind_texels'] = int(blind_mask.sum())
-    if not blind_mask.any() or not donor_mask.any():
+    if not donor_mask.any():
         return out_rgb, stats
 
     is_paint_px = _paint_like_mask(out_rgb, mode)
+    base_paint_rgb = _estimate_base_paint_rgb(out_rgb, is_paint_px, donor_mask & (nrm[:, 1] > -0.15), mode)
     donor_idx = np.flatnonzero(donor_mask)
-    blind_idx = np.flatnonzero(blind_mask)
-    k = min(12, len(donor_idx))
-    dist, nn = cKDTree(p_mm[donor_idx]).query(p_mm[blind_idx], k=k, distance_upper_bound=radius_mm, workers=4)
-    if k == 1:
-        dist, nn = dist[:, None], nn[:, None]
+    donor_tree = cKDTree(p_mm[donor_idx])
 
-    valid = np.isfinite(dist) & (nn < len(donor_idx))
-    j_safe = donor_idx[np.where(valid, nn, 0)]
-    dot = np.einsum('ik,ijk->ij', nrm[blind_idx], nrm[j_safe])
-    ok = valid & (dot > 0.25)
-    w = np.where(ok, (dot ** 2) / (5.0 + np.where(valid, dist, 0.0)), 0.0)
+    filled_count = 0
+    if blind_mask.any():
+        blind_idx = np.flatnonzero(blind_mask)
+        k = min(12, len(donor_idx))
+        dist, nn = donor_tree.query(p_mm[blind_idx], k=k, distance_upper_bound=radius_mm, workers=4)
+        if k == 1:
+            dist, nn = dist[:, None], nn[:, None]
 
-    d_paint = is_paint_px[j_safe] & ok
-    d_trim = (~d_paint) & (out_rgb[j_safe].max(2) < 95.0) & ok
-    paint_w = (w * d_paint).sum(1)
-    trim_w = (w * d_trim).sum(1)
-    trim_dist = np.where(d_trim, dist, np.inf).min(1)
+        valid = np.isfinite(dist) & (nn < len(donor_idx))
+        j_safe = donor_idx[np.where(valid, nn, 0)]
+        dot = np.einsum('ik,ijk->ij', nrm[blind_idx], nrm[j_safe])
+        ok = valid & (dot > 0.25)
+        w = np.where(ok, (dot ** 2) / (5.0 + np.where(valid, dist, 0.0)), 0.0)
 
-    # Painted texels take only paint donors; dark blind-spot texels keep dark trim only when
-    # a genuine well-seen dark-trim surface lies nearby (< 40 mm), otherwise recover smeared paint.
-    self_paint = is_paint_px[blind_idx]
-    keep_trim = (~self_paint) & (trim_w > 0.35 * np.maximum(paint_w + trim_w, 1e-12)) & (trim_dist < 40.0)
-    use_paint = self_paint | ((~keep_trim) & (paint_w > 0.0))
+        d_paint = is_paint_px[j_safe] & ok
+        d_trim = (~d_paint) & (out_rgb[j_safe].max(2) < 95.0) & ok
+        paint_w = (w * d_paint).sum(1)
+        trim_w = (w * d_trim).sum(1)
+        trim_dist = np.where(d_trim, dist, np.inf).min(1)
 
-    w_use = np.where(
-        use_paint[:, None],
-        np.where(d_paint, w, 0.0),
-        np.where(keep_trim[:, None], np.where(d_trim, w, 0.0), w),
-    )
-    w_sum = w_use.sum(1)
-    got = w_sum > 0.0
-    if got.any():
-        donor_cols = out_rgb[j_safe[got]]
-        out_rgb[blind_idx[got]] = (w_use[got, :, None] * donor_cols).sum(1) / w_sum[got, None]
-        stats['inpainted'] = int(got.sum())
+        # Painted texels take only paint donors; dark blind-spot texels keep dark trim only when
+        # a genuine well-seen dark-trim surface lies nearby (< 40 mm), otherwise recover smeared paint.
+        self_paint = is_paint_px[blind_idx]
+        keep_trim = (~self_paint) & (trim_w > 0.35 * np.maximum(paint_w + trim_w, 1e-12)) & (trim_dist < 40.0)
+        use_paint = self_paint | ((~keep_trim) & (paint_w > 0.0))
 
+        w_use = np.where(
+            use_paint[:, None],
+            np.where(d_paint, w, 0.0),
+            np.where(keep_trim[:, None], np.where(d_trim, w, 0.0), w),
+        )
+        w_sum = w_use.sum(1)
+        got = w_sum > 0.0
+        if got.any():
+            donor_cols = out_rgb[j_safe[got]]
+            out_rgb[blind_idx[got]] = (w_use[got, :, None] * donor_cols).sum(1) / w_sum[got, None]
+            stats['inpainted'] = int(got.sum())
+
+        # Step 2b: Flat horizontal roofs/hoods & steeply raked A-pillars whose blind texels had no
+        # local 3D donor within 90 mm smoothly adopt clean base paint (preserving dark shutlines & intakes).
+        if base_paint_rgb is not None:
+            miss = (~got) & (~keep_trim) & (nrm[blind_idx, 1] > 0.25)
+            if miss.any():
+                mi = blind_idx[miss]
+                cur = out_rgb[mi]
+                cur_hi = cur.max(1)
+                cur_paint = self_paint[miss]
+                # Keep dark hood shutlines & recessed dark intakes/scoops untouched on flat surfaces;
+                # recover painted or bleached/muddy roof & raked A-pillar surfaces to clean base paint.
+                raked = nrm[mi, 1] <= 0.78
+                adopt = (cur_paint & (cur_hi > 52.0)) | ((~cur_paint) & (cur_hi > np.where(raked, 26.0, 62.0)))
+                if adopt.any():
+                    ai = mi[adopt]
+                    t_fill = ramp((cos_blind - max_cos[ai]) / 0.08).astype(np.float32)
+                    t_fill = np.maximum(t_fill, np.float32(0.85))[:, None]
+                    out_rgb[ai] = (np.float32(1.0) - t_fill) * out_rgb[ai] + t_fill * base_paint_rgb[None, :]
+                    filled_count += int(adopt.sum())
+
+    # Step 3: Grazing transition band (cos_blind <= max_cos < cos_donor) on raked A-pillars and
+    # flat roof/hood edges where studio-ceiling glare or dark brown/grey streaks leak in.
+    if base_paint_rgb is not None:
+        trans_mask = (~is_part) & (max_cos >= cos_blind) & (max_cos < cos_donor) & (nrm[:, 1] > 0.22)
+        if trans_mask.any():
+            ti = np.flatnonzero(trans_mask)
+            cur = out_rgb[ti]
+            cur_hi = cur.max(1)
+            cur_paint = is_paint_px[ti]
+            t_graze = ramp((cos_donor - max_cos[ti]) / max(cos_donor - cos_blind, 1e-4)).astype(np.float32)
+            # Painted grazing texels (not dark shutlines): smoothly pull ceiling stretch & muddy raked
+            # A-pillar darkening toward base paint.
+            p_sel = cur_paint & (cur_hi > 55.0)
+            if p_sel.any():
+                pi = ti[p_sel]
+                base_hi = float(base_paint_rgb.max())
+                muddy = cur_hi[p_sel] < 0.60 * base_hi
+                tg_p = t_graze[p_sel]
+                a_p = np.where(muddy, np.float32(0.85) * np.sqrt(tg_p), np.float32(0.70) * tg_p)[:, None]
+                out_rgb[pi] = (np.float32(1.0) - a_p) * out_rgb[pi] + a_p * base_paint_rgb[None, :]
+                filled_count += int(p_sel.sum())
+            # Off-hue muddy/brown/grey or blown ceiling streaks on raked A-pillars (not near dark trim):
+            smear_cand = (~cur_paint) & (cur_hi > 26.0)
+            if smear_cand.any():
+                si = ti[smear_cand]
+                k2 = min(8, len(donor_idx))
+                d2, nn2 = donor_tree.query(p_mm[si], k=k2, distance_upper_bound=55.0, workers=4)
+                if k2 == 1:
+                    d2, nn2 = d2[:, None], nn2[:, None]
+                v2 = np.isfinite(d2) & (nn2 < len(donor_idx))
+                j2 = donor_idx[np.where(v2, nn2, 0)]
+                w2 = np.where(v2, 1.0 / (5.0 + np.where(v2, d2, 0.0)), 0.0)
+                dp2 = is_paint_px[j2] & v2
+                dt2 = (~dp2) & (out_rgb[j2].max(2) < 95.0) & v2
+                pw2 = (w2 * dp2).sum(1)
+                tw2 = (w2 * dt2).sum(1)
+                td2 = np.where(dt2, d2, np.inf).min(1)
+                near_trim = (tw2 > 0.30 * np.maximum(pw2 + tw2, 1e-12)) & (td2 < 40.0)
+                fix_s = (~near_trim) & (pw2 > 0.0)
+                if fix_s.any():
+                    fi = si[fix_s]
+                    a_s = (np.float32(0.85) * t_graze[smear_cand][fix_s])[:, None]
+                    out_rgb[fi] = (np.float32(1.0) - a_s) * out_rgb[fi] + a_s * base_paint_rgb[None, :]
+                    filled_count += int(fix_s.sum())
+
+    stats['grazing_filled'] = filled_count
     return out_rgb, stats
 
 
@@ -596,6 +976,7 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
 
     p_mm_all = (p_all - origin) * scale
     nrm_all = _welded_outward_normals((pos - origin) * scale, tri, f_ids_all, bw_all)
+    max_cos_all = _max_view_cos(nrm_all, views=views, cam_dirs=cam_dirs, vis_by_view=vis_by_view)
     cov_rgb, grazing_stats = fix_grazing_smears(
         colour[cov_y, cov_x, :3], p_mm_all, nrm_all, mask_cov,
         views=views, cam_dirs=cam_dirs, vis_by_view=vis_by_view,
@@ -631,6 +1012,20 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     coated = rgb[paint]
     mode = pigment(coated, xyz[paint], profile['halfWidth'], profile['belt'])
     rgb[paint] = coated
+    out[y, x] = np.clip(rgb + .5, 0, 255).astype(np.uint8)
+
+    # Clean uniform automotive base paint across the entire exterior atlas (default-ON),
+    # suppressing baked 2D studio softbox glare bands while preserving crisp dark shutlines,
+    # crevice AO, glass, lamps, matte trim/intakes, chrome, and rubber seals.
+    nrm_2d = np.zeros((h, w, 3), np.float32)
+    nrm_2d[cov_y, cov_x] = nrm_all.astype(np.float32)
+    max_cos_2d = np.zeros((h, w), np.float32)
+    max_cos_2d[cov_y, cov_x] = max_cos_all.astype(np.float32)
+    out, paint_stats = uniform_base_paint(
+        out, mask=mask, mode=mode, empty_mask=empty, nrm_2d=nrm_2d, max_cos_2d=max_cos_2d,
+    )
+    rgb = out[y, x, :3].astype(np.float32)
+
     seam = paths(xyz, profile, bonnet)
     # The joint has a 4 mm core and a softer shadow at either lip. One
     # dark texel alone vanishes when the phone pack filters in linear light.
@@ -684,5 +1079,8 @@ def finish(colour, mask, pos, tri, uv, frame, profile, projection, front=None):
     mat = np.rint(mat + a[..., None]*(np.array([0, 173, 245, 0]) - mat)).astype(np.uint8)
     measured = dict(hood_samples=0 if bonnet is None else len(bonnet[0]), seam_texels=int((weight > .5).sum()),
                     paint_share=round(float(np.mean(mat[..., 0] > 127)), 3), grilles=grilles,
-                    grazing_inpainted=grazing_stats['inpainted'], grazing_reprojected=grazing_stats['reprojected'])
+                    grazing_inpainted=grazing_stats['inpainted'], grazing_reprojected=grazing_stats['reprojected'],
+                    grazing_filled=grazing_stats['grazing_filled'],
+                    base_paint_rgb=paint_stats['base_rgb'], glare_core_px=paint_stats['glare_core_px'],
+                    shutline_px=paint_stats['shutline_px'], uniform_ms=paint_stats['ms'])
     return png(out), png(mat), measured
