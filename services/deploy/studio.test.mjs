@@ -478,6 +478,9 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
     for (const name of ['icon-192.png', 'icon-512.png']) assert.ok(readFileSync(join(studio, 'icons', name)).length > 0)
     assert.equal(made.commit, sha('b2'))
     assert.equal(JSON.parse(readFileSync(join(studio, 'index.json'))).latest, sha('b2'))
+    // The deployed edge can prefer the old-bookmark redirect when the wildcard suffix is empty.
+    const routesText = readFileSync(join(out, '_redirects'), 'utf8')
+    assert.ok(routesText.split('/studio/b/:commit/ ')[0].includes('/studio/b/b2b2b2b2b2b2/ /studio/podium/ 200\n'))
     assert.match(readFileSync(join(out, '_redirects'), 'utf8'), /^\/studio\/b\/b2b2b2b2b2b2\/\* \/studio\/podium\/:splat 200$/m)
     assert.equal(JSON.parse(readFileSync(join(studio, 'podium', 'build.json'))).commit, sha('b2'))
     assert.throws(() => readFileSync(join(studio, 'b', 'a1a1a1a1a1a1', 'car', 'suv.json')), /ENOENT/)
@@ -545,7 +548,7 @@ test('the assembled site serves the hub, latest showroom, hardware route and Aud
       assert.equal(moved.headers.get('Location'), `${path}/?from=studio%20hub`)
       await moved.body?.cancel()
     }
-    for (const [path, heading] of [['/studio/', '<h1>Studio</h1>'], ['/studio/podium/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
+    for (const [path, heading] of [['/studio/', '<h1>Studio</h1>'], ['/studio/podium/', 'id="podium"'], ['/studio/b/b2b2b2b2b2b2/', 'id="podium"'], ['/studio/finish/', 'Finish &amp; Fittings']]) {
       const res = await get(path)
       assert.equal(res.status, 200, path)
       assert.ok((await res.text()).includes(heading), path)

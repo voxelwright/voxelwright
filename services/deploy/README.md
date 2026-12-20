@@ -123,7 +123,7 @@ Then set `EGG_OVERLAY_TAG` to the new tag.
 | Public path | Assembled files |
 | --- | --- |
 | `/studio/` | VWS-01 Studio Hub. Keys 1–4 open Car Podium, Audio Studio, Finish & Fittings and UI Kit. |
-| `/studio/podium/` | Latest published showroom with matching car bakes and engine. The release URL under `/studio/b/<commit>/` still works. |
+| `/studio/podium/` | Latest published showroom with matching car bakes and engine. The current `/studio/b/<commit>/` serves the showroom directly (HTTP 200). Older bookmarks redirect to it. |
 | `/studio/audio/` | Audio Studio including its bundled UI, kit, fallback catalog and previews |
 | `/studio/finish/` | FF-03 Finish & Fittings. Preview seven hardware builds on the Signal Desk and save a custom build with **Apply to workspace**. The old `/studio/customize` path redirects here. |
 | `/studio/ui-kit` | Hardware UI Kit Workbench with seven finishes and a live WebGPU waterfront under the touch controls. CSS Lite uses the packaged street image. |

@@ -939,9 +939,10 @@ export async function writeSite(out, builds, audioOptions) {
   // The deployment health check reads index.latest and probes the versioned page and build.json.
   // Serve those URLs from the same files. Bookmarks for earlier releases open the current showroom.
   const buildsPath = `${STUDIO_PREFIX}/b`
+  const currentBuild = `${buildsPath}/${latest.commit.slice(0, 12)}/`
   const podiumPath = `${STUDIO_PREFIX}/podium/`
   writeFileSync(join(studio, 'index.json'), `${JSON.stringify({ latest: latest.commit })}\n`)
-  writeFileSync(join(out, '_redirects'), `${STUDIO_PREFIX}/customize ${STUDIO_PREFIX}/finish/ 301\n${STUDIO_PREFIX}/customize/ ${STUDIO_PREFIX}/finish/ 301\n${buildsPath}/${latest.commit.slice(0, 12)}/* ${podiumPath}:splat 200\n${buildsPath}/:commit/ ${podiumPath} 302\n${buildsPath}/:commit ${podiumPath} 302\n`)
+  writeFileSync(join(out, '_redirects'), `${STUDIO_PREFIX}/customize ${STUDIO_PREFIX}/finish/ 301\n${STUDIO_PREFIX}/customize/ ${STUDIO_PREFIX}/finish/ 301\n${currentBuild} ${podiumPath} 200\n${currentBuild}* ${podiumPath}:splat 200\n${buildsPath}/:commit/ ${podiumPath} 302\n${buildsPath}/:commit ${podiumPath} 302\n`)
   writeFileSync(join(studio, '404.html'), `<!doctype html><meta charset="utf-8"><title>Not here</title><style>body{background:#10141a;color:#e8ecf1;font:16px system-ui;padding:40px}</style><p>Nothing here. <a style="color:inherit" href="${STUDIO_PREFIX}/">Voxelwright Studio</a></p>\n`)
   const all = files(out)
   if (all.length > MAX_FILES) throw new Error(`${all.length} files, over the host's ${MAX_FILES}`)
