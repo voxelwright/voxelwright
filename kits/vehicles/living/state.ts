@@ -26,6 +26,10 @@ import {
   isSculptedCarId,
   sculptedCrashRestBox,
 } from "../../../engine/page/vehicle-damage-map.ts"
+import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
+import { applyShreddedTiresToPartMask, tireCornerIndex, tireFootMaskToCornerMask } from "../../../engine/page/vehicle-damage-tires.ts"
+import { computeOccupantSurvivalEnvelope } from "../../../engine/page/vehicle-damage-understructure.ts"
+import { wheelHealthByCornerFromFeet } from "../../../engine/page/vehicle-damage-wheels.ts"
 import { HEAD_ROOM, SITTING_EYE, turned, type DriveTune, type Fine, type FineKept, type Living, type Making, type Motor, type Scheme, type Thing, type createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
 import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
@@ -447,6 +451,8 @@ export function sculptedPoseMasks(
   const basePartMask = ((thing.partMask ?? HERO_ALL_PARTS) & (w0?.heroPartMask ?? HERO_ALL_PARTS) & (dmg?.partMask ?? HERO_ALL_PARTS)) >>> 0
   const footBits = (thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0)
   const detachedWheelCorners = detachedWheelCornersFromFeet(footBits, thing.motor.feet, thing.motor.front)
+  const rawShredded = (thing.tireState?.shredded ?? dmg?.tire_shredded ?? 0) & 0x0f
+  const shreddedCorners = rawShredded !== 0 ? tireFootMaskToCornerMask(rawShredded, thing.motor.feet, thing.motor.front) : 0
   const hidden = computeSculptedHiddenMask({
     partMask: basePartMask,
     detachedPanels: (thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0),
@@ -455,10 +461,66 @@ export function sculptedPoseMasks(
     glassCrack: deform?.glassCrack ?? bodyDeform?.glassCrack ?? dmg?.glassCrack,
     wrecked: Boolean(thing.state?.wrecked || dmg?.wrecked),
   })
-  const partMask = hidden.partMask !== (HERO_ALL_PARTS >>> 0) || thing.partMask !== undefined || w0?.heroPartMask !== undefined
-    ? hidden.partMask
+  const finalPartMask = shreddedCorners !== 0 ? applyShreddedTiresToPartMask(hidden.partMask, shreddedCorners) : hidden.partMask
+  const partMask = finalPartMask !== (HERO_ALL_PARTS >>> 0) || thing.partMask !== undefined || w0?.heroPartMask !== undefined
+    ? finalPartMask
     : undefined
   return { partMask, shatteredGlass: hidden.shatteredGlass }
+}
+
+/** Single-owner canonical sculpted damage telemetry forwarded onto `HuskCarPose` (`heard.ts` & `models-render.ts`). */
+export function sculptedPoseDamageFields(thing: Thing, w0?: Worn): {
+  panelHealth?: readonly number[]
+  detachedPanels?: number
+  wheelHealth?: readonly number[]
+  detachedWheels?: number
+  tirePressure?: readonly number[]
+  tireShredded?: number
+  hullCrush?: readonly number[]
+  front?: 0 | 1 | 2 | 3
+  wrecked?: boolean
+  speedMps?: number
+  grounded?: boolean
+} {
+  const dmg = thing.durableDamage
+  const front = (thing.motor.front & 3) as 0 | 1 | 2 | 3
+  const feet = thing.motor.feet
+  const detachedPanels = ((thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0)) & 0x3f
+  const rawDetachedWheels = ((thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0)) & 0x0f
+  const detachedWheels = rawDetachedWheels !== 0 ? detachedWheelCornersFromFeet(rawDetachedWheels, feet, front) : 0
+  let wheelHealth: [number, number, number, number] | undefined
+  if (dmg?.wheel_health && dmg.wheel_health.some((h) => h < 0.999)) {
+    wheelHealth = wheelHealthByCornerFromFeet([1, 1, 1, 1], dmg.wheel_health, feet, front)
+  }
+  const rawTirePressure = thing.tireState?.pressure ?? dmg?.tire_pressure
+  const rawTireShredded = (thing.tireState?.shredded ?? dmg?.tire_shredded ?? 0) & 0x0f
+  const tireShredded = rawTireShredded !== 0 ? tireFootMaskToCornerMask(rawTireShredded, feet, front) : 0
+  let tirePressure: [number, number, number, number] | undefined
+  if (rawTirePressure && (tireShredded !== 0 || rawTirePressure.some((p) => p < 0.999))) {
+    tirePressure = [1, 1, 1, 1]
+    for (let i = 0; i < 4; i++) {
+      const c = feet && feet.length >= 4 ? tireCornerIndex(i, feet, front) : i
+      tirePressure[c] = rawTirePressure[i] ?? 1
+    }
+  }
+  const panelHealth = dmg?.panel_health && dmg.panel_health.some((h) => h < 0.999) ? dmg.panel_health : undefined
+  const hullCrush = dmg?.hull_crush && dmg.hull_crush.some((c) => c > 0) ? dmg.hull_crush : undefined
+  const wrecked = Boolean(thing.state?.wrecked || dmg?.wrecked)
+  const speedMps = thing.state ? Math.abs(thing.state.horizontalSpeed ?? thing.state.speed) * 0.1 : undefined
+  const grounded = thing.state ? !thing.state.aloft : undefined
+  return {
+    ...(panelHealth ? { panelHealth } : {}),
+    ...(detachedPanels ? { detachedPanels } : {}),
+    ...(wheelHealth ? { wheelHealth } : {}),
+    ...(detachedWheels ? { detachedWheels } : {}),
+    ...(tirePressure ? { tirePressure } : {}),
+    ...(tireShredded ? { tireShredded } : {}),
+    ...(hullCrush ? { hullCrush } : {}),
+    ...(front !== 0 ? { front } : {}),
+    ...(wrecked ? { wrecked: true } : {}),
+    ...(speedMps !== undefined ? { speedMps } : {}),
+    ...(grounded !== undefined ? { grounded } : {}),
+  }
 }
 
 /**
@@ -519,16 +581,33 @@ export function recordSculptedNoLooksImpact(
       hitNormal = turned(rot, out)
     }
   }
-  const eye = ls.eyeOf(thing)
-  const lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM]
-  const hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
-  for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
-    lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
-    hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
-  }
-  const cabin = {
-    min: lo.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
-    max: hi.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
+  const sculptedId = thing.husk?.id ?? thing.modelId
+  const manifest = sculptedId ? getSculptedCarManifest(sculptedId) : null
+  let cabin: { min: [number, number, number]; max: [number, number, number] }
+  if (manifest) {
+    const env = computeOccupantSurvivalEnvelope({
+      manifest,
+      coarseSize: thing.size,
+      per: rest.per,
+      low: rest.low,
+      fineSize: rest.size,
+    })
+    cabin = {
+      min: [env.cabinBox.min[0], env.cabinBox.min[1], env.cabinBox.min[2]],
+      max: [env.cabinBox.max[0], env.cabinBox.max[1], env.cabinBox.max[2]],
+    }
+  } else {
+    const eye = ls.eyeOf(thing)
+    const lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM]
+    const hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
+    for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
+      lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
+      hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
+    }
+    cabin = {
+      min: lo.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
+      max: hi.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
+    }
   }
   const state = ls.dents.recordImpact(
     ls.dentId(thing, 0),

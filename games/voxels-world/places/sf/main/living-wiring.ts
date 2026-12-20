@@ -366,14 +366,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
           if (p) void p.then(() => { getDebrisParticles?.()?.emitShardBurst({ center: [gx, gy, gz], radius: 5, count: cnt, material: 'glass', speed: 44 }, 0) })
         }
       },
-      engine: (at, level, dt, source) => {
+      engine: (at, level, dt, source, outDir) => {
         if (!Number.isFinite(at[0]) || !Number.isFinite(at[1]) || !Number.isFinite(at[2]) || !Number.isFinite(level) || level < 0.25 || !(dt > 0)) return
         // (A car coming into a garage, and held in its bay while it is mended, lets off no steam: none hangs over the
         // mechanic at its nose, nor drifts after it through the door.)
         const garagesFeat = getGarages()
         if (garagesFeat && (['arriving', 'repair'].includes(garagesFeat.phase) || isBeforeGarageDoor(at[0] / M, at[2] / M, 20, 14))) return
         if (!source) {
-          smoke.engine(at, level, dt)
+          smoke.engine(at, level, dt, outDir)
           return
         }
         const resolved = resolveEngineVent(source, at, source.texOffset ?? [0, 0, 0])

@@ -4,7 +4,13 @@ import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
 import { enterGap, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { AHEAD, clearWay, roomAfter } from "../../../engine/page/eye.ts"
-import { ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
+import { crashGridShown, ENGINE_FIRE, engineLevel } from "../../../engine/page/crash-field.ts"
+import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
+import { syncCockpitWindshieldDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import {
+  computeUnderstructureEffectAnchorsInto,
+  createUnderstructureEffectAnchorsScratch,
+} from "../../../engine/page/vehicle-damage-understructure.ts"
 import { MARKED_PATROL, emitEmergencyFlashers } from "../../../engine/page/traffic-ai.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -17,7 +23,7 @@ import {
 import { feelTyres, resetTyres } from "../../../engine/page/living/tyres.ts"
 import { feelScrape, hearScrape, resetScrape } from "../../../engine/page/living/scrape.ts"
 import { clearEye, fitCabin, landed, rollingOn } from "../../../engine/page/living/cabin.ts"
-import type { LivingShared } from "./state.ts"
+import { isSculptedThing, type LivingShared } from "./state.ts"
 
 /** A police car by its model, which has no other paint. A summoned car names its mesh in `husk`, a street car in `modelId`. */
 const marked = (car: Thing): boolean => (car.husk?.id ?? car.modelId) === MARKED_PATROL
@@ -78,6 +84,9 @@ export function wetTireSmokeLevel(
 }
 
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
+  const sculptedEngineAnchorScratch = createUnderstructureEffectAnchorsScratch()
+  const sculptedPoseOffScratch: [number, number, number] = [0, 0, 0]
+  let cockpitWindshieldActive = false
   const __methods: Pick<Living, "lights" | "frame"> = {
     lights(sink) {
       const emitFor = (car: Thing, head: number, brake: number, rev: number, boost: number, isPlayer: boolean) => {
@@ -199,6 +208,43 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           ])
           if (at && Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) ls.o.fx.engine(at, level, ls.reducedMotion.matches ? dt * 0.4 : dt, source)
         }
+        // Sculpted vehicles with `looks: []` emit radiator steam -> smoke -> engine-bay fire from under-structure anchors (#2188, #2189).
+        const hsEngine = huskStreet()
+        for (const thing of ls.things) {
+          if (!thing.alive || ls.looks.has(thing) || !isSculptedThing(thing)) continue
+          const deform = ls.dents.get(ls.dentId(thing, 0))
+          const body = ls.o.piece(thing.id)
+          if (!deform || !body) continue
+          const quickLevel = engineLevel(deform.hoodDamage, ls.chassisOf(thing), deform.health)
+          if (quickLevel < 0.25) continue
+          const modelId = thing.husk?.id ?? thing.modelId
+          const manifest = modelId ? getSculptedCarManifest(modelId) : null
+          const anchors = modelId ? (hsEngine?.understructureAnchorsFor?.(modelId) ?? null) : null
+          const b = body.born
+          sculptedPoseOffScratch[0] = b.low[0] - thing.low[0] + b.com[0]
+          sculptedPoseOffScratch[1] = b.low[1] - thing.low[1] + b.com[1]
+          sculptedPoseOffScratch[2] = b.low[2] - thing.low[2] + b.com[2]
+          computeUnderstructureEffectAnchorsInto(
+            {
+              manifest,
+              scaleFit: manifest ?? 1,
+              anchors,
+              pose: { pos: body.pos, rot: body.rot, size: thing.size, off: sculptedPoseOffScratch },
+              hoodDamage: deform.hoodDamage,
+              chassis: ls.chassisOf(thing),
+              health: deform.health,
+              crashGrid: crashGridShown(deform) ?? null,
+              coarseSize: thing.size,
+              per: deform.per > 0 ? deform.per : 4,
+            },
+            sculptedEngineAnchorScratch,
+          )
+          if (!sculptedEngineAnchorScratch.active) continue
+          const at = sculptedEngineAnchorScratch.primaryEmitWorld
+          if (Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) {
+            ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, ls.reducedMotion.matches ? dt * 0.4 : dt, undefined, sculptedEngineAnchorScratch.outDir)
+          }
+        }
         // Stationary / tumbling charred wreck hulks emit Stage-3 fire & thick soot that gradually settle to dark smoke.
         for (const [id, wreck] of ls.smolderingWrecks) {
           const body = ls.o.piece(id)
@@ -215,6 +261,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
         }
       }
       if (!ls.riding) {
+        if (cockpitWindshieldActive) {
+          syncCockpitWindshieldDamage(ls.cabin, { inside: false })
+          cockpitWindshieldActive = false
+        }
         if (ls.fovLeft) {
           ls.fovLeft = Math.abs(ls.fovLeft) < 0.05 ? 0 : ls.fovLeft * Math.exp(-dt / 0.12)
           ls.o.lens?.(ls.fovLeft, 0, 0, 0)
@@ -690,6 +740,19 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       }
 
       if (ls.inside && at) {
+        cockpitWindshieldActive = true
+        const ridingDeform = ls.dents.get(ls.dentId(ls.riding, 0))
+        const ridingW0 = ls.looks.get(ls.riding)?.[0]
+        syncCockpitWindshieldDamage(ls.cabin, {
+          inside: true,
+          damage: {
+            glassCrack: ridingDeform?.glassCrack ?? ls.riding.durableDamage?.glassCrack ?? null,
+            shatteredGlass: ((ls.riding.shatteredGlass ?? 0) | (ridingW0?.shatteredGlass ?? 0)) & 0x0f,
+            detachedPanels: ((ls.riding.detachedPanels ?? 0) | (ls.riding.durableDamage?.detached_panels ?? 0)) & 0x3f,
+            partMask: ls.riding.partMask ?? ridingW0?.heroPartMask,
+            wrecked: Boolean(ls.riding.state?.wrecked || ls.riding.durableDamage?.wrecked),
+          },
+        })
         // In the seat: spring-damped head G-force inertia, windshield rain/wipers, and interior night dash glow (cockpit.ts).
         const g = ls.cabin.frame({
           dt, longAcc, latSpeed, fwdSpeed, vertVel: ls.velSm[1], steer: axes.turn, rough,
@@ -719,6 +782,10 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
           }
           return true
         }
+      }
+      if (cockpitWindshieldActive && !ls.inside) {
+        syncCockpitWindshieldDamage(ls.cabin, { inside: false })
+        cockpitWindshieldActive = false
       }
       if (at && isDrive) {
         ls.facing = Math.atan2(at.front[0], -at.front[2])

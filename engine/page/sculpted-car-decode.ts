@@ -313,6 +313,8 @@ export interface SculptedCarDecodeOptions {
   readonly strictRig?: boolean
   /** Optional manifest wheelbase (meters); validated against decoded front/rear wheel hubs when all 4 hubs exist. */
   readonly expectedWheelbaseMeters?: number
+  /** When true, decodes a mechanical under-structure GLB (`extras.revealZone`, `deformWithCrashGrid: true`, and radiator/engine anchors). */
+  readonly understructure?: boolean
 }
 
 export interface SculptedRigBone {
@@ -353,6 +355,18 @@ export interface SculptedPartRange {
   readonly count: number
 }
 
+export interface SculptedUnderstructureRange {
+  readonly revealBit: number
+  readonly deformWithCrashGrid: true
+  readonly first: number
+  readonly count: number
+}
+
+export interface SculptedUnderstructureAnchors {
+  readonly radiatorAnchor: Vec3 | null
+  readonly engineBaySteamAnchor: Vec3 | null
+}
+
 export interface SculptedDecodedBatch {
   readonly glass: boolean
   readonly cabin: boolean
@@ -361,6 +375,8 @@ export interface SculptedDecodedBatch {
   readonly count: number
   /** Contiguous per-(partId, paneId) index sub-ranges partitioning `[first, first + count)` cleanly. */
   readonly partRanges: readonly SculptedPartRange[]
+  /** Contiguous per-`revealBit` under-structure ranges when decoded with `understructure: true`. */
+  readonly understructureRanges?: readonly SculptedUnderstructureRange[]
 }
 
 export interface SculptedDecodedPart {
@@ -409,6 +425,8 @@ export interface SculptedCarDecoded {
   readonly batches: readonly SculptedDecodedBatch[]
   readonly images: readonly SculptedDecodedImage[]
   readonly shadowCount: number
+  /** Extracted radiator & engine-bay anchors when decoded with `understructure: true`. */
+  readonly understructureAnchors?: SculptedUnderstructureAnchors
 }
 
 function need(condition: unknown, reason: string): asserts condition {
@@ -1036,6 +1054,7 @@ export async function decodeSculptedGlb(
     readonly role: number
     readonly partId: number
     readonly paneId: number
+    readonly revealBit: number
     readonly name: string
   }
   interface BatchGroup {
@@ -1045,6 +1064,22 @@ export async function decodeSculptedGlb(
     readonly tex: readonly number[]
     readonly items: BatchItem[]
   }
+
+  const isUnderstructure = Boolean(options.understructure)
+  const UNDERSTRUCTURE_ZONE_BITS: Readonly<Record<string, number>> = {
+    front: 1 << 0,
+    rear: 1 << 1,
+    wheel_FL: 1 << 2,
+    wheel_FR: 1 << 3,
+    wheel_RL: 1 << 4,
+    wheel_RR: 1 << 5,
+    door_L: 1 << 6,
+    door_R: 1 << 7,
+  }
+  let underRadiatorAnchor: Vec3 | null = null
+  let underEngineBayAnchor: Vec3 | null = null
+  let underRadiatorFromNode = false
+  let underEngineBayFromNode = false
 
   const groups = new Map<string, BatchGroup>()
   const nodeNames: string[] = []
@@ -1147,6 +1182,7 @@ export async function decodeSculptedGlb(
     parentPartId: number | null,
     parentPaneId: number,
     parentCorner: number,
+    inheritedDeform?: boolean,
   ): void {
     need(!seenNodes.has(id), `cycle or duplicate node reference at node ${id}`)
     seenNodes.add(id)
@@ -1175,6 +1211,21 @@ export async function decodeSculptedGlb(
     const { det, normalMat } = normalMat3FromMat4(worldMat)
     need(det > 1e-12, `node "${name}": zero or negative-determinant transform is unsupported`)
     const pos: Vec3 = [worldMat[12], worldMat[13], worldMat[14]]
+    const deformFlag = typeof extras?.deformWithCrashGrid === 'boolean' ? extras.deformWithCrashGrid : inheritedDeform
+    if (isUnderstructure && extras) {
+      if (extras.anchorRole === 'radiatorAnchor') {
+        underRadiatorAnchor = [pos[0], pos[1], pos[2]]
+        underRadiatorFromNode = true
+      } else if (!underRadiatorFromNode && !underRadiatorAnchor && isVec3(extras.radiatorAnchor)) {
+        underRadiatorAnchor = [extras.radiatorAnchor[0], extras.radiatorAnchor[1], extras.radiatorAnchor[2]]
+      }
+      if (extras.anchorRole === 'engineBaySteamAnchor') {
+        underEngineBayAnchor = [pos[0], pos[1], pos[2]]
+        underEngineBayFromNode = true
+      } else if (!underEngineBayFromNode && !underEngineBayAnchor && isVec3(extras.engineBaySteamAnchor)) {
+        underEngineBayAnchor = [extras.engineBaySteamAnchor[0], extras.engineBaySteamAnchor[1], extras.engineBaySteamAnchor[2]]
+      }
+    }
 
     const explicitPartId =
       typeof extras?.partId === 'number' && Number.isInteger(extras.partId) && extras.partId >= 0 && extras.partId <= 255
@@ -1310,6 +1361,13 @@ export async function decodeSculptedGlb(
     }
 
     if (n.mesh !== undefined) {
+      let revealBit = 0
+      if (isUnderstructure) {
+        const zoneName = typeof extras?.revealZone === 'string' ? extras.revealZone : ''
+        revealBit = UNDERSTRUCTURE_ZONE_BITS[zoneName] ?? 0
+        need(revealBit !== 0, `under-structure node "${name}": missing valid extras.revealZone`)
+        need(deformFlag === true, `under-structure node "${name}": must set deformWithCrashGrid: true`)
+      }
       const mesh = doc.meshes![n.mesh]
       need(mesh && Array.isArray(mesh.primitives), `invalid mesh ${n.mesh} on node "${name}"`)
       need(!n.weights?.some(Boolean) && !mesh.weights?.some(Boolean), `node "${name}": morph weights are unsupported`)
@@ -1339,21 +1397,26 @@ export async function decodeSculptedGlb(
           groups.set(key, group)
         }
         const isFrit = m.opticalRole === SCULPTED_OPTICAL_ROLE_CODES.ceramic_frit
-        const primPartId =
-          isFrit && resolvedPartId === SCULPTED_PART_ID.GLASS_FIXED ? SCULPTED_PART_ID.BODY : resolvedPartId
-        const primPaneId = isFrit ? SCULPTED_PANE_ID.NONE : paneId
-        group.items.push({ prim, matIndex, worldMat, normalMat, bone, role: primRole, partId: primPartId, paneId: primPaneId, name })
+        const primBone = isUnderstructure ? SCULPTED_BONE.BODY : bone
+        const primPartId = isUnderstructure
+          ? SCULPTED_PART_ID.ENGINE_BAY
+          : isFrit && resolvedPartId === SCULPTED_PART_ID.GLASS_FIXED
+            ? SCULPTED_PART_ID.BODY
+            : resolvedPartId
+        const primPaneId = isUnderstructure || isFrit ? SCULPTED_PANE_ID.NONE : paneId
+        const resolvedRole = isUnderstructure ? 0 : primRole
+        group.items.push({ prim, matIndex, worldMat, normalMat, bone: primBone, role: resolvedRole, partId: primPartId, paneId: primPaneId, revealBit, name })
         nverts += posAcc.count
         nidx += idxAcc.count
         const tris = idxAcc.count / 3
         counts[partSection] += tris
         if (m.glass) counts.glass += tris
-        parts.push({ name, material: matIndex, bone, role: primRole, partId: primPartId, paneId: primPaneId, triangles: tris })
+        parts.push({ name, material: matIndex, bone: primBone, role: resolvedRole, partId: primPartId, paneId: primPaneId, triangles: tris })
       }
     }
 
     for (const childId of n.children ?? []) {
-      walk(childId, section, worldMat, bone, explicitPartId, paneId, corner)
+      walk(childId, section, worldMat, bone, explicitPartId, paneId, corner, deformFlag)
     }
   }
 
@@ -1414,23 +1477,30 @@ export async function decodeSculptedGlb(
   const sortedGroups = Array.from(groups.values()).sort((a, b) => a.bucket - b.bucket)
 
   const batches: SculptedDecodedBatch[] = sortedGroups.map((group) => {
-    // Group items by (partId, paneId) in deterministic first-seen traversal order so every
-    // semantic part & glass pane forms a single contiguous range in `partRanges` WITHOUT
-    // reordering alpha-blended glass draw order relative to the authored GLB hierarchy.
+    // Group items by (partId, paneId) (or revealBit for under-structure) in deterministic first-seen
+    // traversal order so every semantic part, glass pane, or reveal zone forms one contiguous range
+    // WITHOUT reordering alpha-blended glass draw order relative to the authored GLB hierarchy.
     const firstSeen = new Map<number, number>()
     for (let k = 0; k < group.items.length; k++) {
       const it = group.items[k]
-      const pk = (it.partId << 8) | it.paneId
+      const pk = isUnderstructure ? it.revealBit : ((it.partId << 8) | it.paneId)
       if (!firstSeen.has(pk)) firstSeen.set(pk, k)
     }
-    group.items.sort((a, b) => firstSeen.get((a.partId << 8) | a.paneId)! - firstSeen.get((b.partId << 8) | b.paneId)!)
+    group.items.sort((a, b) => {
+      const ka = isUnderstructure ? a.revealBit : ((a.partId << 8) | a.paneId)
+      const kb = isUnderstructure ? b.revealBit : ((b.partId << 8) | b.paneId)
+      return firstSeen.get(ka)! - firstSeen.get(kb)!
+    })
     const first = ii
     const partRanges: SculptedPartRange[] = []
+    const understructureRanges: SculptedUnderstructureRange[] = []
     let curPartId = -1
     let curPaneId = -1
+    let curRevealBit = 0
     let curRangeFirst = ii
+    let curUnderFirst = ii
 
-    for (const { prim, matIndex, worldMat, normalMat, bone, role, partId, paneId, name } of group.items) {
+    for (const { prim, matIndex, worldMat, normalMat, bone, role, partId, paneId, revealBit, name } of group.items) {
       if (partId !== curPartId || paneId !== curPaneId) {
         if (curPartId >= 0 && ii > curRangeFirst) {
           partRanges.push({ partId: curPartId, paneId: curPaneId, first: curRangeFirst, count: ii - curRangeFirst })
@@ -1438,6 +1508,13 @@ export async function decodeSculptedGlb(
         curPartId = partId
         curPaneId = paneId
         curRangeFirst = ii
+      }
+      if (isUnderstructure && revealBit !== curRevealBit) {
+        if (curRevealBit !== 0 && ii > curUnderFirst) {
+          understructureRanges.push({ revealBit: curRevealBit, deformWithCrashGrid: true, first: curUnderFirst, count: ii - curUnderFirst })
+        }
+        curRevealBit = revealBit
+        curUnderFirst = ii
       }
       const attrs = prim.attributes
       const xyz = readAccessorValues(doc, buffer, binOffset, binLen, attrs.POSITION, 3)
@@ -1559,8 +1636,19 @@ export async function decodeSculptedGlb(
     if (curPartId >= 0 && ii > curRangeFirst) {
       partRanges.push({ partId: curPartId, paneId: curPaneId, first: curRangeFirst, count: ii - curRangeFirst })
     }
+    if (isUnderstructure && curRevealBit !== 0 && ii > curUnderFirst) {
+      understructureRanges.push({ revealBit: curRevealBit, deformWithCrashGrid: true, first: curUnderFirst, count: ii - curUnderFirst })
+    }
     if (!group.glass && !group.cabin) shadowCount = ii
-    return { glass: group.glass, cabin: group.cabin, tex: group.tex, first, count: ii - first, partRanges }
+    return {
+      glass: group.glass,
+      cabin: group.cabin,
+      tex: group.tex,
+      first,
+      count: ii - first,
+      partRanges,
+      ...(isUnderstructure ? { understructureRanges } : {}),
+    }
   })
 
   need(ii === nidx && vi === nverts, 'incomplete vertex/index packing')
@@ -1601,6 +1689,12 @@ export async function decodeSculptedGlb(
     batches,
     images,
     shadowCount,
+    ...(isUnderstructure ? {
+      understructureAnchors: {
+        radiatorAnchor: underRadiatorAnchor,
+        engineBaySteamAnchor: underEngineBayAnchor,
+      },
+    } : {}),
   }
 }
 

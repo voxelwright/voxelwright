@@ -318,6 +318,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sceneColorUvClamp: null,
   }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
+  const huskDetachedPiecesScratch: Piece[] = []
+  let huskWheelSparkAcc = 0
+  const huskWheelSparkOptsScratch = { speed: 70, lasts: 0.45, size: 0.16, spread: 0.65 }
+  const huskReducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
   const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
     world: huskWorldScratch,
   }
@@ -546,6 +550,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         view: v,
         overlayTemporal,
         seconds,
+        dt,
         qualityTier = 'high',
         flags,
         indoors,
@@ -1116,6 +1121,15 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.sceneColorUvClamp = sceneColorSnap.uvClamp
         h.wheels = carWheels?.state
         h.rain = march.rain
+        h.simTimeSec = seconds
+        h.dtSec = dt
+        h.reducedMotion = Boolean(huskReducedMotion?.matches)
+        huskDetachedPiecesScratch.length = 0
+        if (husk.sculptedModels?.length && ph?.moving.size) {
+          for (const piece of ph.moving.values()) huskDetachedPiecesScratch.push(piece)
+        }
+        h.detachedPieces = huskDetachedPiecesScratch.length > 0 ? huskDetachedPiecesScratch : undefined
+        h.livePieceById = ph?.moving
         const riding = ph?.alive.riding
         const telem = ph?.alive.telemetry
         if (riding && telem) {
@@ -1129,6 +1143,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           h.driver = undefined
         }
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
+        const wheelSparks = husk.wheelSparks?.()
+        if (wheelSparks && wheelSparks.length > 0 && debris && !huskReducedMotion?.matches && dt > 0) {
+          let maxRate = 0
+          for (let i = 0; i < wheelSparks.length; i++) if (wheelSparks[i].rate > maxRate) maxRate = wheelSparks[i].rate
+          huskWheelSparkAcc += dt * maxRate
+          if (huskWheelSparkAcc >= 1) {
+            huskWheelSparkAcc = Math.min(2, huskWheelSparkAcc - Math.floor(huskWheelSparkAcc))
+            for (let i = 0; i < wheelSparks.length; i++) {
+              const s = wheelSparks[i]
+              if (s.intensity <= 0.01) continue
+              huskWheelSparkOptsScratch.speed = 65 + s.intensity * 55
+              huskWheelSparkOptsScratch.lasts = 0.40 + s.intensity * 0.22
+              huskWheelSparkOptsScratch.size = 0.14 + s.intensity * 0.05
+              debris.spark(s.anchorWorld, Math.max(2, Math.round(4 + s.intensity * 10)), huskWheelSparkOptsScratch)
+            }
+          }
+        } else {
+          huskWheelSparkAcc = 0
+        }
+      }
+      if (ph?.alive.inside) {
+        ph.alive.syncCockpitWindshield?.(v, to.size[0] / Math.max(1, to.size[1]))
       }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)
       const drawWalkInSigns = !podiumActive && !indoors && !off.has('signs') && (walkInSys?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), overlayTemporal) ?? false)

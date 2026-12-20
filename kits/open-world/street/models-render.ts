@@ -1142,7 +1142,10 @@ export function createModelsRender(
       const t = vehicleThingOf(c.lifecycle)
       if (!t?.alive) continue
       if (husk?.hasFullPackReady?.(c.model.id)) { c.drawnAs = 'full'; continue }
-      const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
+      const {
+        body, worn, partMask, shatteredGlass, planes, coarseLive, carved,
+        panelHealth, detachedPanels, wheelHealth, detachedWheels, tirePressure, tireShredded, hullCrush, front, wrecked, speedMps, grounded,
+      } = o.alive.pieces(t)
       // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
       if (!body) { c.drawnAs = 'none'; continue }
       if (c.meshDrawn || body.hero || worn[0]?.hero) { c.drawnAs = 'full'; continue }
@@ -1173,6 +1176,17 @@ export function createModelsRender(
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
         ...(doorFR > 0 ? { doorFR } : {}),
+        ...(panelHealth ? { panelHealth } : {}),
+        ...(detachedPanels !== undefined ? { detachedPanels } : {}),
+        ...(wheelHealth ? { wheelHealth } : {}),
+        ...(detachedWheels !== undefined ? { detachedWheels } : {}),
+        ...(tirePressure ? { tirePressure } : {}),
+        ...(tireShredded !== undefined ? { tireShredded } : {}),
+        ...(hullCrush ? { hullCrush } : {}),
+        ...(front !== undefined ? { front } : {}),
+        ...(wrecked ? { wrecked } : {}),
+        ...(speedMps !== undefined ? { speedMps } : {}),
+        ...(grounded !== undefined ? { grounded } : {}),
       })
     }
     // A summoned or saved car waits for its pack as the same polygon car, not as its 10 cm cells.
@@ -1250,7 +1264,10 @@ export function createModelsRender(
     for (const c of hooks.getLivingCars()) {
       const t = vehicleThingOf(c.lifecycle)
       if (c.model.id !== id || !t?.alive) continue
-      const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
+      const {
+        body, worn, partMask, shatteredGlass, planes, coarseLive, carved,
+        panelHealth, detachedPanels, wheelHealth, detachedWheels, tirePressure, tireShredded, hullCrush, front, wrecked, speedMps, grounded,
+      } = o.alive.pieces(t)
       if (!body) continue
       // Sculpted cars stay on their sculpted mesh renderer through ALL damage states (zero voxel pop-back, #2166).
       if (!isSculpted && carved && !coarseLive && !(planes?.length)) continue
@@ -1270,6 +1287,17 @@ export function createModelsRender(
         ...(carved ? { carved } : {}),
         ...(doorFL > 0 ? { doorFL } : {}),
         ...(doorFR > 0 ? { doorFR } : {}),
+        ...(panelHealth ? { panelHealth } : {}),
+        ...(detachedPanels !== undefined ? { detachedPanels } : {}),
+        ...(wheelHealth ? { wheelHealth } : {}),
+        ...(detachedWheels !== undefined ? { detachedWheels } : {}),
+        ...(tirePressure ? { tirePressure } : {}),
+        ...(tireShredded !== undefined ? { tireShredded } : {}),
+        ...(hullCrush ? { hullCrush } : {}),
+        ...(front !== undefined ? { front } : {}),
+        ...(wrecked ? { wrecked } : {}),
+        ...(speedMps !== undefined ? { speedMps } : {}),
+        ...(grounded !== undefined ? { grounded } : {}),
       })
     }
     for (const c of drawn) {

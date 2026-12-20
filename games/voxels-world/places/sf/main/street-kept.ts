@@ -37,6 +37,8 @@ import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Shock } from '../../../../../engine/page/residents.ts'
 import { hexToPaint } from '../../../../../engine/page/paint.ts'
+import { huskStreet } from '../../../../../engine/page/husk-car.ts'
+import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
 import type { RobotaxiModel } from '../../../../../engine/page/robotaxi.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
@@ -296,7 +298,8 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       if (!own || own.feet.length !== m.motor?.feet.length) throw new Error(`${file}: mismatched wheel profile`)
       m.ownWheels = own
     }
-    if (husk && 'desktop' in husk) {
+    const isSculpted = Boolean(m.modelId && isSculptedCarId(m.modelId, huskStreet()?.sculptedModels))
+    if ((husk && 'desktop' in husk) || (!husk && isSculpted)) {
       if (!m.modelId) throw new Error(`${file}: missing mesh vehicle ID`)
       const { huskFinishById } = await import('../../../../../engine/page/husk-materials.ts')
       const finish = huskFinishById(respray?.finish)

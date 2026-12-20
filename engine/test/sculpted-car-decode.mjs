@@ -803,16 +803,21 @@ function buildSyntheticCarGlb({
     assert.equal(street.ownsWheel?.(77), true, 'ownsWheel suppresses duplicate stock wheels without globalThis')
     assert.equal(street.ownsWheel?.(999), false)
 
-    // CRITICAL (#2160): shared reflection collector automatically includes sculpted cars!
-    // Per-car paint overrides do not diverge reflection paint from visible sculpted albedo until repainting lands.
+    // CRITICAL (#2160, #2177, #2189): shared reflection collector automatically includes sculpted cars
+    // AND forwards live repainted color (`setCarPaint` / `car.paint`) to wet asphalt reflections!
     street.setCarPaint(77, { color: [0.05, 0.9, 0.1], finish: 0, metallic: 0, roughness: 0.2, coat: 1 })
     const reflBodies = []
     const added = street.collectReflectionBodies?.(reflBodies, [10, 0, 0]) ?? 0
     assert.equal(added, 1, 'sculpted car automatically collected for wet-road reflections (#2160)')
-    assert.deepEqual(reflBodies[0].paint, VALOR_DUELIST_MANIFEST.paintFallbackRgb)
+    assert.deepEqual(reflBodies[0].paint, [0.05, 0.9, 0.1], 'repainted sculpted car reflects live override color on wet asphalt')
     assert.equal(reflBodies[0].cabinFrac, VALOR_DUELIST_MANIFEST.cabinFrac)
     assert.equal(reflBodies[0].isPlayer, true)
     assert.ok(Math.abs(reflBodies[0].headLamp - 1.2) < 1e-5)
+    // Clearing paint override falls back cleanly to manifest factory paint.
+    street.setCarPaint(77, null)
+    const fallbackRefl = []
+    street.collectReflectionBodies?.(fallbackRefl, [10, 0, 0])
+    assert.deepEqual(fallbackRefl[0].paint, VALOR_DUELIST_MANIFEST.paintFallbackRgb, 'cleared paint override falls back to factory paint')
 
     // Cabin & steering grip hooks exposed cleanly via HuskStreetPass (zero globalThis).
     const cabinAdj = street.driverCabinFor?.('valor_duelist', [48, 14, 21], { seat: [24, 2, 10.5], floorY: 2, ceilY: 11, halfW: 3 })

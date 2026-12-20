@@ -139,6 +139,28 @@ export interface HuskCarPose {
   readonly doorFL?: number
   /** Passenger door, also positive outwards. */
   readonly doorFR?: number
+  /** Authoritative 6-panel health `[frontBumper, rearBumper, hood, tailgate, doorL, doorR]` in `[0, 1]` (#2184, #2189). */
+  readonly panelHealth?: readonly number[]
+  /** Authoritative 6-bit detached panel bitmask (`0..0x3f`, #2184, #2189). */
+  readonly detachedPanels?: number
+  /** Canonical 4-corner `[FL, FR, RL, RR]` wheel health in `[0, 1]` (#2187, #2189). */
+  readonly wheelHealth?: readonly number[]
+  /** Canonical 4-bit `[FL, FR, RL, RR]` detached wheel corner bitmask (`0..0x0f`, #2187, #2189). */
+  readonly detachedWheels?: number
+  /** Canonical 4-corner `[FL, FR, RL, RR]` tire pressure in `[0, 1]` (#2168, #2189). */
+  readonly tirePressure?: readonly number[]
+  /** Canonical 4-bit `[FL, FR, RL, RR]` shredded tire corner bitmask (`0..0x0f`, #2168, #2189). */
+  readonly tireShredded?: number
+  /** Authoritative 6-face hull crush depths `[loX, loY, loZ, hiX, hiY, hiZ]` in 10 cm body cells (#2188, #2189). */
+  readonly hullCrush?: readonly number[]
+  /** Vehicle forward axis (`0: +X, 1: -X, 2: +Z, 3: -Z`, default `0`). */
+  readonly front?: 0 | 1 | 2 | 3
+  /** True when the vehicle is wrecked (extinguishes lamps & shatters mounted glass). */
+  readonly wrecked?: boolean
+  /** Current ground speed in m/s (used for wheel scrape sparks & panel airflow lift). */
+  readonly speedMps?: number
+  /** True when vehicle wheels are grounded on pavement/terrain (suppresses airborne scrape sparks). */
+  readonly grounded?: boolean
 }
 
 /**
@@ -469,6 +491,11 @@ export interface HuskStreetStats {
   cullError?: string | null
   shadowCasters?: number
   shadowDraws?: number
+  /** Sculpted-car damaged instance count & damaged/under-structure/detached-wheel draw counts (#2179, #2189). */
+  damagedCars?: number
+  damagedDraws?: number
+  understructureDraws?: number
+  detachedWheelDraws?: number
   pipelines: number
   triangles: number
   velocity: boolean
@@ -533,6 +560,14 @@ export interface HuskStreetPass {
   steeringGripLocalFor?(name: string, size: V3, steerRad: number): { readonly left: V3; readonly right: V3 } | null
   /** Active opted-in sculpted-car model ids managed by this pass (#2162). */
   readonly sculptedModels?: readonly string[]
+  /** Measured decoded glass pane geometry & windshield aperture corners for a loaded sculpted model (#2186, #2189). */
+  paneGeometryFor?(name: string): import('./vehicle-damage-glass.ts').SculptedPaneGeometry | null
+  /** Authored/loaded mechanical under-structure radiator & engine-bay anchors (meters) for a sculpted model (#2188, #2189). */
+  understructureAnchorsFor?(name: string): { readonly radiatorAnchor: V3 | null; readonly engineBaySteamAnchor: V3 | null } | null
+  /** Active asphalt scrape spark samples collected from buckled/detached sculpted car wheels this frame (#2187, #2189). */
+  wheelSparks?(): readonly import('./vehicle-damage-wheels.ts').WheelSparkSample[]
+  /** Retires per-car sculpted damage trackers (detached wheels, panel springs, glass shatter memory) on vehicle repair (#2189). */
+  repairSculptedVehicle?(carKey: number): void
   /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
   dispatchCull?(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
   /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */

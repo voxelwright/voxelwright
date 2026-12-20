@@ -21,6 +21,7 @@ import { exposedFaces, glassCells, lookWork } from "../../../engine/page/look-ki
 import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { FINE_PARTS, HEAD_ROOM, SITTING_EYE, cachedOutsideAir, filterGlassCoords, powertrainOf, turned, type Motor, type Thing } from "../../../engine/page/living/types.ts"
 import { fitCabin } from "../../../engine/page/living/cabin.ts"
+import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { isSculptedThing, recordSculptedNoLooksImpact, type Broke, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 
 export function createLivingSkin(ls: LivingShared) {
@@ -416,7 +417,10 @@ export function createLivingSkin(ls: LivingShared) {
     thing.unmatchedLiveImpacts = undefined
     thing.detachedPanels = 0
     thing.shatteredGlass = 0
+    thing.shatteredPaneMask = 0
+    thing.tireState = undefined
     thing.durableDamage = undefined
+    if (isSculptedThing(thing)) huskStreet()?.repairSculptedVehicle?.(thing.id)
     if (thing.state) {
       thing.state.needsRepair = false
       thing.state.wrecked = false
