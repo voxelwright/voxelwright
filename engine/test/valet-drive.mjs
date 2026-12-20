@@ -3,11 +3,11 @@
 // are saved to look at: the vehicle from outside, and the view from its seat.
 //
 //   node test/valet-drive.mjs --dist <an SF build> [--only bus,kart] [--phone] [--shots <dir>]
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { chromium } from 'playwright'
-import { arg, CHROME, has, here, turn } from './kit.mjs'
+import { mirrorPage } from './lib/mirror.mjs'
+import { arg, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { meshFleet } from '../page/valet-models.ts'
 
@@ -20,10 +20,11 @@ mkdirSync(shots, { recursive: true })
 const site = await plain(dist, '127.0.0.1', 0)
 const back = await turn()
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { back(); process.exit(1) })
-const browser = await chromium.launch(CHROME)
+const browser = await launchChrome()
 const failed = []
 try {
   const context = await browser.newContext(phone ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 720 } })
+  if (!IGPU) await mirrorPage(context)
   const page = await context.newPage()
   page.setDefaultTimeout(180_000)
   page.on('pageerror', (e) => failed.push(`page error: ${e.message}`))
@@ -58,7 +59,7 @@ try {
       return { expected, url: load?.url, tiers: load?.levelTriangles, drawn, wheels: e.wheels.state.get(thing.id)?.wheels.length ?? 0, name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.error }
     }, { id, at: AT })
     if (got.why) { failed.push(`${id}: ${got.why}`); console.log(`FAIL ${id}: ${got.why}`); continue }
-    await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-out.png`) })
+    writeFileSync(join(shots, `${id}${phone ? '-phone' : ''}-out.png`), await shotBuffer(page, { requireCanvas: true }))
     const run = await page.evaluate(async () => {
       const e = globalThis.engine, t = globalThis.__thing, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
       const up = () => { const [x, , z] = e.alive.where(t).rot ?? t.rot ?? [0, 0, 0, 1]; return 1 - 2 * (x * x + z * z) }
@@ -75,7 +76,7 @@ try {
       await sleep(900)
       return { metres, upright: least, kmh: top }
     })
-    await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-seat.png`) })
+    writeFileSync(join(shots, `${id}${phone ? '-phone' : ''}-seat.png`), await shotBuffer(page, { requireCanvas: true }))
     await page.evaluate(() => globalThis.engine.alive.view(false))
     const faults = []
     if (got.ready === null) faults.push(`its mesh never loaded${got.error ? ` (${got.error})` : ''}`)
