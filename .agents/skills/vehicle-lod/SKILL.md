@@ -5,7 +5,8 @@ description: Prepare five levels of detail from a checked vehicle sculpt. Use fo
 
 # Prepare a sculpted vehicle for play
 
-Start after the [master checks](../vehicle-sculpt-workflow/SKILL.md#4-check-each-handoff).
+Start after the [master checks](../vehicle-sculpt-workflow/SKILL.md#4-check-each-handoff),
+including the [contract check](../vehicle-sculpt-workflow/SKILL.md#gate-1-before-the-cabin-or-any-lod).
 Freeze the approved Blender file, GLB and hashes. Work on copies. Agree on
 vehicle axes, ground height, hinge and control pivots, wheel hubs, lamp positions
 and material roles before splitting the parts. Use the current loader contract.
@@ -18,6 +19,25 @@ Keep the seat hip point separate from the character's animation origin.
 Test the skinned hands and shoes against the exported rim and pedal triangles
 at rest and in motion. A plane fitted before a pedal moved gave a false pass
 on Marconi 3.
+
+## Split the work
+
+- **Wheels.** Run the deterministic
+  [wheel tool](../../../engine/factory/sculpt/wheel_lod.md) on the master wheel
+  unit, with a new directory for each entry of the reusable wheel library.
+
+  ```sh
+  blender -b -t 2 --factory-startup --disable-autoexec --python-exit-code 1 \
+    -P engine/factory/sculpt/wheel_lod.py -- <wheel_unit.glb> <library-dir>
+  ```
+
+- **Exterior and interior.** Give one agent the exterior and one the interior.
+  Both work from shared scripts that they keep and improve.
+
+A triangle ratio alone is not enough. On Marconi Polygon a naive command-line
+meshopt pass failed by eye, with damaged L2 spokes, bent flat panels, a dark L3
+light bar and holes in L4. Clean L0–L4 needs shared boundary stations, paired
+skins and a lofted L4.
 
 ## Build the five levels
 
@@ -115,6 +135,20 @@ Count actual draws for the scene.
 
 ## Verify the delivery in an isolated game build
 
+Use the shared harness. Never copy or fork the engine into a car's run folder.
+The repo's [SF verification](../../../engine/factory/sculpt/sf-verify.md) takes
+the standard day and night frames in San Francisco and checks the driver against
+the exported triangles. Keep the night frames for sign-off; `--day-only` drops
+them. A renderer change the car needs goes into a repository pull request.
+
+```sh
+node engine/factory/sculpt/sf-verify.mjs --full <dir-or-glb> --spec <rig.json> --out <dir>
+```
+
+Its frames don't replace the transition, traffic and timing checks below. Run
+those from a local build of your checkout with `--sculpted-dir`, as in the
+[shipping steps](../vehicle-sculpt-workflow/references/shipping.md).
+
 1. Run CPU tests for distance bands, hover, reversal, camera cuts, the L0 cap,
    eviction and decoding. Check both files by hash again in the game build.
 2. Verify base-only startup, every settled level and its triangle count,
@@ -139,7 +173,8 @@ Count actual draws for the scene.
    travelled on each leg so a blocked car is visible in the results.
    Record actual instance counts, frame times, stalls, GPU time and memory.
 5. Have an independent reviewer inspect matched reference, master and game
-   frames. Fix visible faults, rerun affected checks and keep the results with
+   frames. This is the [final cold review](../vehicle-sculpt-workflow/SKILL.md#three-cold-reviews).
+   Fix visible faults, rerun affected checks and keep the results with
    the package. Return to the sculpt workflow for sign-off and interviews.
 
 ### Valor comparison, December 20, 2026
@@ -151,9 +186,9 @@ rainy night. The paired fleet cost averaged 0.401 ms. With 54 cars the
 five levels used 7.32 ms versus 7.78 ms for fixed L1 and 9.84 ms for fixed L0.
 These measurements describe one setup. Repeat them on the new car.
 
-On the build host, the original private study has the following entry points.
-Keep the study read-only. Adapt vehicle data to the shared loader as it lands
-under #2162 and #2163.
+On the build host, the original private study has the following scripts. Keep
+the study read-only. Copy reduction and packing scripts from it, never its
+engine copy, and adapt vehicle data to the shared loader.
 
 ```text
 ~/.cache/vw-astra-blender-valor-runtime/game/lod-experiment/tools/
@@ -161,6 +196,5 @@ under #2162 and #2163.
   pack-vlod.mjs       packing
   test-lod.mjs        controller
   test-decode.mjs     decoding
-  verify-lod.mjs      game checks
   bench-fleet50.mjs   timings
 ```

@@ -51,12 +51,44 @@ node "$refs" plan "$pack"
 
 The latest approval remains selected across rejected retries. To withdraw it change its decision to withdrawn in the workbook to block reuse, including older takes. Replan after every edit. A changed request or file blocks reuse until reviewed again. For example, replacing I04 invalidates I17. Use the new key for a replacement and regenerate the handoff. After a review-only change, reassess the existing take and withdraw it if it fails. Record no-returns and interrupted attempts separately in the private request log. Use the checklist's retry accounting when comparing prompts.
 
+## Settle sheet-vs-dimensions conflicts
+
+A contradiction between the sheet and `dimensions.md` that reaches the sculpt is built into the exterior, then again into the cabin and every level of detail. Before handoff, compare the sheet and approved views with the dimensions in these places.
+
+| Topic | Compare |
+| --- | --- |
+| `width` | Body width, including flares |
+| `arch-gap` | Static gap between tire and arch |
+| `rim-tire` | Visible rim flange diameter over tire diameter |
+| `wheelbase`, `track` | Hub spacing from the side, front and rear |
+| `trim`, `exhaust`, `badge` | One locked trim, exhaust shape, and badge placement and order |
+| `other` | Any other contradiction, such as length, height or spoke count |
+
+Record each disagreement in `conflicts` in book.json. A new workbook starts with an empty list. An older one needs the list added.
+
+```json
+"conflicts": [
+  {
+    "topic": "arch-gap",
+    "sheet": "About 86 mm over the front wheel",
+    "dimensions": "55 mm",
+    "authority": "dimensions",
+    "decision": "55 mm static gap front and rear",
+    "notes": "The sheet is styling only at the arches"
+  }
+]
+```
+
+`sheet` and `dimensions` hold the two readings. To resolve an entry, set `authority` to the source that governs (`dimensions`, `sheet`, `view` for an approved study, or `owner`), and write the `decision` and `notes`. When anything but `dimensions` governs a measured value, correct the dimensions in book.json and `dimensions.md` to match.
+
+Handoff fails without writing anything while the list is missing, a topic is unknown or any entry lacks one of these fields. brief.json carries each `topic`, `authority` and `decision` to the artist, so keep private names and links out of `decision`. The readings and notes stay private. The gate only reads what was recorded. An empty list says you compared every row above and found no conflict.
+
 ## Give the artist a selection
 
 ```sh
 node "$refs" handoff "$pack" "$pack/artist-01" W01 E01
 ```
 
-Choose approved IDs and a fresh destination. The export contains brief.json and the named images. It only checks the IDs requested. Separately include cleared master art and [verified placement guides](../reference-views.md#exact-identity) in the artist folder. Check every required feature has a usable source before sharing. The brief includes inherited obligations. Check all artist-facing text and image metadata before approval since files are copied byte for byte. Keep the workbook, plan, source files and retries private. Rebuild the selection after any changes.
+Choose approved IDs and a fresh destination. Handoff first checks requirements, dimensions and [recorded conflicts](#settle-sheet-vs-dimensions-conflicts). The export contains brief.json and the named images. It only checks the IDs requested. Separately include cleared master art and [verified placement guides](../reference-views.md#exact-identity) in the artist folder. Check every required feature has a usable source before sharing. The brief includes inherited obligations. Check all artist-facing text and image metadata before approval since files are copied byte for byte. Keep the workbook, plan, source files and retries private. Rebuild the selection after any changes.
 
 Run `node engine/factory/sculpt/test_refs.mjs` for the synthetic offline exercise.

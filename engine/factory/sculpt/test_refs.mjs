@@ -152,3 +152,44 @@ for (const [layout, count] of [['two-seat', 10], ['2+2', 11], ['four-door', 12]]
     assert.throws(plan, /input/)
   })
 }
+
+test('handoff fails until every recorded sheet-vs-dimensions conflict is resolved', t => {
+  const { root, read, edit, fixture, plan, row } = workbook(t)
+  run('init', root, 'two-seat')
+  assert.deepEqual(read('book.json').conflicts, [])
+  edit(b => {
+    b.identity = 'Test car'
+    b.requirements = 'Plain paint'
+    b.dimensions = [{ name: 'body width', mm: 1900, basis: 'designed' }]
+    Object.assign(b.sources.Sheet, { decision: 'cleared', origin: 'private', creator: 'fixture',
+      licence: 'test', evidence: 'private', date: '2026-12-20', obligations: 'none',
+      uses: { copy: true, provider: true, commercial: true, transform: true }, sha256: fixture('sheet.png') })
+  })
+  plan()
+  run('record', root, 'W01', row('W01').key, 'approved', 'wheel.png', fixture('wheel.png'), '1x1', 'fixture')
+  const dest = join(root, 'artist')
+  const deliver = () => run('handoff', root, dest, 'W01')
+  const refuses = (conflicts, message) => {
+    edit(b => { b.conflicts = conflicts })
+    assert.throws(deliver, message)
+    assert.ok(!existsSync(dest))
+  }
+  const open = { topic: 'width', sheet: 'SECRET flares scale to 1960 mm', dimensions: '1900 mm' }
+  const resolved = { ...open, authority: 'dimensions', decision: '1900 mm over the flares', notes: 'SECRET' }
+  refuses(undefined, /Missing conflicts list/)
+  refuses({}, /Missing conflicts list/)
+  refuses([open], /conflicts\[0\] width needs authority, decision, notes/)
+  for (const key of ['sheet', 'dimensions', 'authority', 'decision', 'notes'])
+    refuses([{ ...resolved, [key]: ' ' }], new RegExp('width needs ' + key))
+  refuses([{ ...resolved, authority: 'tbd' }], /width needs authority/)
+  refuses([{ ...resolved, topic: 'widht' }], /needs a topic/)
+  refuses([null], /needs a topic/)
+  refuses([resolved, { ...open, topic: 'arch-gap' }], /conflicts\[1\] arch-gap needs/)
+  edit(b => { b.conflicts = ['width', 'arch-gap', 'rim-tire', 'wheelbase', 'track', 'trim', 'exhaust', 'badge']
+    .map(topic => ({ ...resolved, topic })) })
+  deliver()
+  const brief = read('artist/brief.json')
+  assert.equal(brief.conflicts.length, 8)
+  assert.deepEqual(brief.conflicts[0], { topic: 'width', authority: 'dimensions', decision: '1900 mm over the flares' })
+  assert.doesNotMatch(JSON.stringify(brief), /SECRET/)
+})

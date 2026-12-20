@@ -3,12 +3,13 @@
 Adapted from the briefs the Valor artists received, with the fixes listed in
 [the Valor record](valor.md#what-went-wrong-and-what-this-workflow-adds). Replace every
 `<...>` and delete lines that don't apply. Use absolute paths. Name required parts and
-limits. Apart from ruling out 3D generators, leave the modeling method out. Don't add lessons, skills or earlier
+limits. Apart from ruling out 3D generators, leave the modeling method out. The four traps in the shared
+section are delivery requirements, so keep them in every brief. Don't add other lessons, skills or earlier
 artists' techniques.
 
 ## Shared section
 
-Put this at the end of all three briefs.
+Put this at the end of every brief, repairs included.
 
 > **Frame and dimensions.** Read `<run>/refs/dimensions.md`. Metres, +X toward the nose,
 > +Y vehicle left, +Z up, ground at Z = 0. Length `<m>`, body width `<m>`, width with
@@ -20,8 +21,26 @@ Put this at the end of all three briefs.
 > you can. Choose how to build it. There is no triangle limit. Model directly in Blender
 > without a 3D generator.
 >
-> **Environment.** Blender `<version and path>`, rendering on `<GPU>`. Optional
-> inspection tools: `<absolute path to engine/factory/sculpt/README.md>`.
+> **Environment.** Blender `<version and path>`, rendering on `<GPU>`. Inspection
+> tools: `<repo>/engine/factory/sculpt/README.md`. Before handoff run the checks
+> your brief names, with plans and outputs inside your folder, and fix what they
+> find. The lead reruns them.
+>
+> **Four traps that fail handoff.**
+> 1. **Sheen.** Keep Principled `Sheen Weight` at 0 and unlinked on every material.
+>    The lead's contract check fails anything else, and the GLB export can drop
+>    the weight and bring cloth back much brighter.
+> 2. **Names and UVs.** The game and the lead's checks find parts by name. Use the
+>    names in your brief exactly. A selector that matches nothing fails. Give every
+>    mesh a render UV map with no collapsed triangles.
+> 3. **Reflections.** Painted panels must pass the numeric fairness check. Clean
+>    Blender zebra stripes are not enough. Run
+>    `node <repo>/engine/factory/sculpt/inspect.mjs <run>/<part>/fairness.json` with
+>    `{"source": "<your .blend, relative to that file>", "checks": {"fairness":
+>    {"objects": [<your painted panel meshes>]}}}`.
+> 4. **Materials.** Author physically honest PBR values. Never change paint or
+>    leather roughness in Blender to make up for the game's lighting. The lead
+>    checks materials in the game, and lighting faults are fixed there.
 >
 > **Limits.** Write only inside `<run>/<part>/` and the output paths below. Don't change
 > repository files or another artist's files. Don't send anything to an outside service.
@@ -41,6 +60,12 @@ Put this at the end of all three briefs.
 > bulkheads, wheelhouses, underside, `<car-specific parts>` and the exterior branding.
 > Plain `<color>` paint with no livery.
 >
+> **Names:** body meshes `Body.<detail>`, glass `Glass.<detail>` and one wheelhouse
+> liner mesh for each corner, `Arch_FL`, `Arch_FR`, `Arch_RL` and `Arch_RR`.
+>
+> **Checks:** `geometry` on your meshes, `fairness` on the painted panels and a
+> `fit` sweep of each door.
+>
 > **Easy to underbuild:** give the mirrors and the rear as much care as the front. Match the
 > mirror's housing, stalk and foot, and how they join the door. At the rear, match the
 > surface changes below the lamps and how the lower trim and any exhausts fit the bumper.
@@ -51,8 +76,10 @@ Put this at the end of all three briefs.
 > **Cameras:** fit cameras to the main reference views before detailing, and keep them for
 > your comparisons.
 >
-> **Doors:** make each opening door a separate assembly with its hinge at `<position, or
-> "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
+> **Doors:** make each opening door a separate assembly: an empty at its hinge named
+> exactly `Door_FL` or `Door_FR` (`Door_RL` and `Door_RR` for rear doors), with the
+> door's meshes as its children, named `Door_FL.<detail>` and so on. Put the hinge at
+> `<position, or "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
 > seals or adjacent doors. Test unequal opening angles, including one door barely open.
 >
 > **References:** `<sheet, views, close-ups>`. **Branding:** `<artwork files and placement>`.
@@ -75,6 +102,14 @@ Put this at the end of all three briefs.
 > Bolt circle `<mm>`, offset `<mm>`. Keep brakes unbadged. Make center caps separate so
 > another make can replace them.
 >
+> **Names:** an empty at each hub named exactly `Wheel_FL`, `Wheel_FR`, `Wheel_RL` and
+> `Wheel_RR`. Under `Wheel_FL`, put tire, rim, spokes and hub under a child empty
+> `Wheel_FL_Roll`, the rotor under a child empty `Wheel_FL_Rotor` and the caliper
+> directly under `Wheel_FL`. Do the same at the other corners. Name meshes
+> `Wheel_FL.<detail>` and give each a string custom property `wheel_role`: `tire`,
+> `rim`, `spoke`, `hub`, `rotor` or `caliper`. Use all six roles. Caps and lug
+> hardware take `hub` or `rim`. Export custom properties with the GLB.
+>
 > **Leave out:** the body and cabin.
 >
 > **Fit:** when `<run>/exterior/draft.blend` appears, test a copy of your wheels in its
@@ -84,14 +119,20 @@ Put this at the end of all three briefs.
 > **References:** `<wheel face, wheel depth, brakes, side view>`.
 >
 > **Outputs:** `<run>/wheels.blend` and `<run>/wheels.glb` with collection `Wheels` and
-> roots `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`. Separate rolling parts from fixed
-> brakes. `<run>/wheel_unit.glb` with one wheel and tire centred at the origin, outer face
-> toward +Y. If front and rear sizes differ, save `wheel_unit_front.glb` and
-> `wheel_unit_rear.glb` instead.
+> roots `Wheel_FL`, `Wheel_FR`, `Wheel_RL`, `Wheel_RR`. `<run>/wheel_unit.glb` with one
+> wheel, tire, rotor and caliper, hub at the origin, outer face toward +Y and Z up, with
+> the `wheel_role` properties and solid base colors. The tire must reach its radius on
+> both X and Z to within 0.1 mm. If front and rear sizes differ, save
+> `wheel_unit_front.glb` and `wheel_unit_rear.glb` instead.
+>
+> **Checks:** `geometry` and `fit` on your parts. Each wheel unit must also build levels
+> of detail, into a new folder:
+> `blender -b -t 2 --factory-startup --disable-autoexec --python-exit-code 1
+> -P <repo>/engine/factory/sculpt/wheel_lod.py -- <run>/wheel_unit.glb <run>/wheels/lod-check`
 
 ## Cabin and merge
 
-Launch after the exterior passes its check. Give the hashes of the approved files.
+Launch after the exterior passes Gate 1. Give the hashes of the approved files.
 
 > Build the best and most accurate cabin you can for the car in these references, fitted
 > inside the finished body. Then merge the complete car.
@@ -104,6 +145,17 @@ Launch after the exterior passes its check. Give the hashes of the approved file
 > front and rear seats, belts, door trim, pillars, headliner, floor, mirror, visors,
 > `<car-specific parts>` and the cabin branding from `<artwork files and placement>`.
 >
+> **Names:** an empty at each control's pivot named exactly `Cabin.Steering`,
+> `Cabin.Pedal.Accelerator` and `Cabin.Pedal.Brake` (`Cabin.Tach` and `Cabin.Speed`
+> if the car has dial needles), with its meshes as children named after it, such as
+> `Cabin.Steering.<detail>`. Front door trim goes under empties `Cabin.Door.L` and
+> `Cabin.Door.R`, with meshes named `Cabin.Door.L.<detail>` and so on. Fixed trim
+> meshes are `Trim.<detail>`, the headliner is `Interior.Headliner`, the steering rim
+> material `Interior.SteeringHide` and the pedal pad material `Interior.PedalPad`.
+>
+> **Checks:** the contract plan the lead supplies, on `<run>/car.blend` and on the
+> reimported `<run>/car.glb`, and `fit` for steering and pedal travel.
+>
 > **Fit:** nothing may pass through the body or glass. Attach door trim to the body's
 > hinges and check the full opening, including adjacent doors at different angles.
 > Check steering and pedals through `<travel>`. Supply control pivots, axes and rest angles.
@@ -114,3 +166,56 @@ Launch after the exterior passes its check. Give the hashes of the approved file
 > **Outputs:** `<run>/interior.blend` with collection `Interior`. `<run>/car.blend` and
 > `<run>/car.glb` with `Exterior`, `Wheels` and `Interior`. Confirm that the supplied body
 > and wheels are unchanged in both.
+
+## Delivery contract
+
+For the lead. Save this as the `contract` plan beside the assembled car, with this car's
+door angles, steering lock, seat points and doors. The names match the briefs above.
+[contract.md](../../../../engine/factory/sculpt/contract.md) explains each field and
+check. Every pattern must match a mesh.
+
+```json
+{
+  "source": "car.blend",
+  "checks": {
+    "contract": {
+      "body": "Body.*", "glass": "Glass.*",
+      "cabin_trim": ["Trim.*", "Interior.Headliner"],
+      "steering": "Cabin.Steering.*",
+      "pedals": ["Cabin.Pedal.Accelerator.*", "Cabin.Pedal.Brake.*"],
+      "seats_m": [[0.2, 0.36, 1.1], [0.2, -0.36, 1.1]],
+      "doors": [
+        {"parts": ["Door_FL.*", "Cabin.Door.L.*"], "hinge": "Door_FL",
+         "axis": [0,0,1], "degrees": [0,-65], "samples": 27, "clearance_m": 0.002},
+        {"parts": ["Door_FR.*", "Cabin.Door.R.*"], "hinge": "Door_FR",
+         "axis": [0,0,1], "degrees": [0,65], "samples": 27, "clearance_m": 0.002}
+      ],
+      "wheels": {
+        "FL": {"parts": "Wheel_FL.*", "hub": "Wheel_FL", "arch": "Arch_FL",
+               "axis": [0,0,1], "degrees": [-30,30], "samples": 13, "clearance_m": 0.005},
+        "FR": {"parts": "Wheel_FR.*", "hub": "Wheel_FR", "arch": "Arch_FR",
+               "axis": [0,0,1], "degrees": [-30,30], "samples": 13, "clearance_m": 0.005},
+        "RL": {"parts": "Wheel_RL.*", "hub": "Wheel_RL", "arch": "Arch_RL",
+               "axis": [0,1,0], "degrees": [0,360], "samples": 25, "clearance_m": 0.005},
+        "RR": {"parts": "Wheel_RR.*", "hub": "Wheel_RR", "arch": "Arch_RR",
+               "axis": [0,1,0], "degrees": [0,360], "samples": 25, "clearance_m": 0.005}
+      }
+    }
+  }
+}
+```
+
+## Repair
+
+Launch in a new session. Give it nothing from the build session.
+
+> Fix these faults in the `<part>` and nothing else: `<numbered list, each with the part name,
+> what is seen or measured, the reference or frame that shows it and the check that must pass>`.
+>
+> **Start from:** `<run>/<part>.blend` (`<hash>`, frozen) and the rebuild scripts in
+> `<run>/<part>/`. Keep the frozen file unchanged and keep the scripts able to rebuild your result.
+>
+> **References:** `<only the views these faults need>`.
+>
+> **Outputs:** `<run>/<part>-r<n>.blend` and `<run>/<part>-r<n>.glb`, with renders of each fault
+> before and after.

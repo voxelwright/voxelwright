@@ -16,7 +16,15 @@ Start with the [shot list](../../../engine/factory/reference-views.md) and [offl
 
 Show the owner the master sheet with badge and lettering placements before making dependent views. Keep a clean copy for generation.
 
+## Settle the sheet against the dimensions
+
+A generated or drawn sheet can disagree with the dimension sheet. On Caliber Hawk contradictions over the 1.960 m flare width and the arch gap (86 mm against 55 mm) went from the exterior into the cabin and the levels of detail.
+
+Compare the sheet and the approved views with the dimension sheet for body and flare width, static arch gap, rim-to-tire diameter ratio, wheelbase and track, and the locked trim, exhaust and badges. Record every disagreement in the workbook's [conflict list](../../../engine/factory/sculpt/refs.md#settle-sheet-vs-dimensions-conflicts) and resolve each one, with its authority, decision and notes, before handing off to a sculptor. Handoff refuses an unresolved entry. It cannot see a disagreement you did not record, so check every item above yourself.
+
 ## Order only useful studies
+
+Every car meets the same quality bar, and players and NPCs can drive any of them. There is no lower tier for ordinary cars. Save cost with shared tools and by reusing cleared assets and parts, never by thinning a car's references or finish.
 
 Use the layout option at initialization. Trial starting sets are **10 views for two seats, 11 for a 2+2 and 12 for four doors**, plus a sheet if needed. These are coverage targets. Count actual requests separately.
 
@@ -27,6 +35,6 @@ Use the layout option at initialization. Trial starting sets are **10 views for 
 
 ## Check the handoff
 
-Replan after edits. Replace or re-review every dependent study made from a superseded input. Verify the [exact identity placements](../../../engine/factory/reference-views.md#exact-identity) separately, including the model designation. Have a fresh reviewer check full-size views for omissions, contradictions and wrong-side features. Export approved studies, usable measurements, placement guides and cleared master artwork. Inspect file metadata and inherited obligations. Keep prompts, private originals and retries out of the artist folder. Leave construction choices to the artist.
+Replan after edits and recheck the conflict list when the sheet or a dimension changes. Replace or re-review every dependent study made from a superseded input. Verify the [exact identity placements](../../../engine/factory/reference-views.md#exact-identity) separately, including the model designation. Have a fresh reviewer check full-size views for omissions, contradictions and wrong-side features. Export approved studies, usable measurements, placement guides and cleared master artwork. Inspect file metadata and inherited obligations. Keep prompts, private originals and retries out of the artist folder. Leave construction choices to the artist.
 
 Before treating the counts as proven, test a simple and a feature-rich car. Reserve extra views for independent comparison. Distinguish missing views from bad inputs, missing measurements and sculpting errors. Only recurring coverage gaps justify enlarging the starting set.

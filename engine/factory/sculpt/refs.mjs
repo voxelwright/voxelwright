@@ -120,6 +120,29 @@ function catalogue() {
 
 const rights = ['copy', 'provider', 'transform', 'commercial']
 const provenance = ['origin', 'creator', 'licence', 'evidence', 'date', 'obligations']
+// Where the sheet or views can contradict dimensions.md, and which source may settle it.
+const topics = ['width', 'arch-gap', 'rim-tire', 'wheelbase', 'track', 'trim', 'exhaust', 'badge', 'other']
+const authorities = ['dimensions', 'sheet', 'view', 'owner']
+
+// Checks the conflicts people recorded. It cannot find one that nobody wrote down.
+function settled(conflicts) {
+  check(Array.isArray(conflicts),
+    'Missing conflicts list: compare the sheet with dimensions.md, then record each conflict or [] (refs.md)')
+  const open = []
+  const result = conflicts.map((entry, i) => {
+    const name = 'conflicts[' + i + ']'
+    check(topics.includes(entry?.topic), name + ' needs a topic: ' + topics.join(', '))
+    const missing = ['sheet', 'dimensions', 'authority', 'decision', 'notes'].filter(k =>
+      k === 'authority' ? !authorities.includes(entry[k]) : !filled(entry[k]))
+    if (missing.length) open.push(name + ' ' + entry.topic + ' needs ' + missing.join(', '))
+    const { topic, authority, decision } = entry
+    return { topic, authority, decision }
+  })
+  check(!open.length, 'Unresolved sheet-vs-dimensions conflict (authority is ' + authorities.join(', ') +
+    '): ' + open.join('; '))
+  return result
+}
+
 function candidate(file) {
   return { file, sha256: '', decision: 'unknown', ...Object.fromEntries(provenance.map(k => [k, ''])),
     uses: Object.fromEntries(rights.map(k => [k, false])) }
@@ -193,7 +216,7 @@ export function run(command, root, ...args) {
     const views = initialViews(layout)
     mkdirSync(root, { recursive: true, mode: 0o700 })
     const book = { layout, identity: layout ? '' : 'Valor Duelist', model: 'Nano Banana 3', size: '1K',
-      requirements: '', dimensions: [], sources: layout ? { Sheet: candidate('sheet.png') }
+      requirements: '', dimensions: [], conflicts: [], sources: layout ? { Sheet: candidate('sheet.png') }
         : { Mark: candidate('mark.png'), Grain: candidate('grain.png') }, views }
     writeFileSync(path, json(book), { flag: 'wx', mode: 0o600 })
     return
@@ -225,6 +248,7 @@ export function run(command, root, ...args) {
   check(filled(requirements) && Array.isArray(dimensions) && dimensions.length &&
     dimensions.every(d => filled(d.name) && Number.isFinite(d.mm) &&
       ['measured', 'inferred', 'designed'].includes(d.basis)), 'Missing requirements or dimensions')
+  const conflicts = settled(book.conflicts)
   const studies = ids.map(id => {
     const output = list.find(row => row.id === id)?.output
     check(output, id + ' lacks current approval')
@@ -235,7 +259,7 @@ export function run(command, root, ...args) {
   mkdirSync(destination, { mode: 0o700 })
   for (const { file, bytes } of studies) writeFileSync(join(destination, file), bytes, { flag: 'wx', mode: 0o600 })
   writeFileSync(join(destination, 'brief.json'), json({ identity, requirements,
-    dimensions: dimensions.map(({ name, mm, basis }) => ({ name, mm, basis })),
+    dimensions: dimensions.map(({ name, mm, basis }) => ({ name, mm, basis })), conflicts,
     studies: studies.map(({ bytes, ...study }) => study) }), { mode: 0o600 })
 }
 

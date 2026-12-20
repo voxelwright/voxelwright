@@ -6,9 +6,20 @@ For a new Blender sculpt, start with the [adaptive vehicle shot list](../referen
 
 The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Give the artist a fresh workspace with the approved handoff and a short literal prompt such as this one.
 
-> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene and inspection tools are optional. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
+> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene is there to use. Run the inspections your brief names before handoff. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
 
 For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which splits the exterior, wheels and cabin between artists and supplies their briefs. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
+
+## Lead gates
+
+The lead runs these on the saved files, and an artist's report does not stand in for them. Before the cabin starts, the exterior must pass `fairness` and the San Francisco Gate 1. Before any level of detail, the assembled car must pass `contract`, which needs the cabin, steering and pedals and so cannot run earlier.
+
+| Tool | Notes | What it does |
+| --- | --- | --- |
+| `fairness.py` | [Panel ripple](fairness.md) | Gate on numeric reflection ripple across painted panels. Runs as a check in an `inspect.mjs` plan. |
+| `sf-verify.mjs` | [SF verification](sf-verify.md) | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit. |
+| `contract.py` | [Assembled car](contract.md) | Gate on part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps. Runs as a check in an `inspect.mjs` plan. |
+| `wheel_lod.py` | [Wheel levels of detail](wheel_lod.md) | Makes the wheel levels of detail and a reusable library entry from the master wheel. |
 
 ## Running inspections
 
@@ -40,6 +51,8 @@ A bare `.blend` or `.glb` checks visible mesh geometry. For GLB topology only, t
 | `alignment` | [Perspective match](alignment.md) from measured landmarks, saved camera, silhouette overlay and errors in pixels. Reserve separate profile points to test the fit. |
 | `geometry` | [Topology and bounds](geometry.md), with optional sections as SVG. Name deliberate open sheets in `allow_open`. |
 | `fit` | [Clearance and motion](fit.md) for installed pairs, including sampled rotations and translations. Review contacts in context. A badge touching its mount may be intentional. |
+| `fairness` | [Ripple in painted panels](fairness.md) by object name, with the worst locations. |
+| `contract` | [Installed-car checks](contract.md) with part selectors, hinges, hubs and seat points. |
 | `delivery` | [Export comparison](delivery.md) with `{"glb":"car.glb"}` and a saved `.blend` source. Checks freshness, names, transforms, geometry and paired renders after reimport. |
 
 Pack external data or list extra watched dependencies beside `checks` as `"inputs":["paint.png"]`. Watch waits for two stable samples, runs one inspection at a time and retries only on a new save. Each check reopens the saved file. Keep the plan, source and `.sculpt-checks/run-*` folders private. Scene files can contain packed photos.
