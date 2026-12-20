@@ -9,6 +9,8 @@ from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+from sculpt_visibility import renderable_objects
+
 SENSOR_MM = 36
 
 
@@ -73,20 +75,13 @@ def _fit(xyz, uv, size):
     return Matrix(world), SENSOR_MM * scale / inverse_depth
 
 
-def _renderable(collection):
-    if not collection.hide_render:
-        yield from collection.objects
-        for child in collection.children:
-            yield from _renderable(child)
-
-
 def _silhouette(names, camera, width, height):
     graph = bpy.context.evaluated_depsgraph_get()
     objects = bpy.context.scene.objects
     if names is None:
-        renderable = set(_renderable(bpy.context.scene.collection))
+        renderable = renderable_objects(bpy.context.scene)
         names = [o.name for o in bpy.context.visible_objects
-                 if o.type == 'MESH' and not o.hide_render and o in renderable]
+                 if o.type == 'MESH' and o in renderable]
     if not isinstance(names, list) or not names or not all(isinstance(n, str) for n in names):
         raise ValueError("Select at least one mesh by name for the silhouette.")
     # Join temporary, evaluated geometry in camera space. No render settings,
@@ -134,6 +129,8 @@ def _silhouette(names, camera, width, height):
 
 def run(config, out):
     """Return JSON-ready measurements. Invalid input raises ValueError."""
+    if config.keys() - {"reference", "landmarks", "objects", "profile", "max_error_px"}:
+        raise ValueError("Unknown alignment option")
     if any(out.iterdir()):
         raise ValueError("Use a fresh, empty output directory.")
     landmarks = config.get("landmarks", [])

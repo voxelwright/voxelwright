@@ -571,7 +571,8 @@
     "engine/factory/server.mjs": "lines:^port: \\{|^python: \\{|^offline: \\{|const PAGE_CSP",
     "engine/factory/workflow.mjs": "lines:^'[a-z0-9/.-]+': \\{ label|^export const (EDITABLE|KINDS)",
     "engine/factory/runner.mjs": "lines:slots = \\{|^const SECRET_ENV",
-    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_"
+    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_",
+    "engine/factory/sculpt/inspect.mjs": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
   },
   "engine/kit/BUILDING.md": {
     "engine/kit/src/looks/lit.js": "lines:^rise: |^slab: |^export const (groove|recess|lamp) =|^const (key|bar|notice) =",

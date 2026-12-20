@@ -6,6 +6,7 @@ node_modules/
 .village/
 /.agents/dispatch-log.jsonl
 .check/
+.sculpt-checks/
 __pycache__/
 /.voxelwright/
 /dist-packages/

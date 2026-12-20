@@ -6,6 +6,8 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+from sculpt_visibility import renderable_objects
+
 SIZE, BLOCK = 192, 8
 
 
@@ -23,13 +25,6 @@ def _triangles(mesh):
     return rows[np.lexsort(rows.T)]
 
 
-def _renderable(collection):
-    if not collection.hide_render:
-        yield from collection.objects
-        for child in collection.children:
-            yield from _renderable(child)
-
-
 def _snapshot():
     # Freeze the same evaluated meshes for measurement and rendering. A new
     # scene keeps the file's lights, compositor and output settings out.
@@ -37,10 +32,10 @@ def _snapshot():
     root = bpy.data.objects.new("World", None)
     stage.collection.objects.link(root)
     graph = bpy.context.evaluated_depsgraph_get()
-    renderable = set(_renderable(bpy.context.scene.collection))
+    renderable = renderable_objects(bpy.context.scene)
     parts, corners = {}, []
     for obj in graph.objects:
-        if obj.type != 'MESH' or obj.hide_render or obj.original not in renderable or not obj.data.polygons:
+        if obj.type != 'MESH' or obj.original not in renderable or not obj.data.polygons:
             continue
         if obj.name in parts:
             raise ValueError(f"ambiguous part name: {obj.name}")
@@ -121,6 +116,8 @@ def _renders(stage, views, out, tag):
 
 
 def run(config, out):
+    if config.keys() - {"glb", "camera"}:
+        raise ValueError("Unknown delivery option")
     issues = []
     result = {"issues": issues, "views": []}
     step = "reading inputs"

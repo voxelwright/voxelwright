@@ -6,6 +6,8 @@ import bpy
 import numpy as np
 from mathutils import Vector
 
+from sculpt_visibility import renderable_objects
+
 
 def _positive(value):
     if not isfinite(value) or value <= 0:
@@ -135,19 +137,12 @@ def _zebra(world):
     links.new(ramp.outputs['Color'], nodes['Background'].inputs['Color'])
 
 
-def _renderable(collection):
-    if not collection.hide_render:
-        yield from collection.objects
-        for child in collection.children:
-            yield from _renderable(child)
-
-
 def _render(cfg, paths):
     # Snapshot evaluated geometry only. Source lights, materials and compositor stay out.
     graph = bpy.context.evaluated_depsgraph_get()
-    renderable = set(_renderable(bpy.context.scene.collection))
+    renderable = renderable_objects(bpy.context.scene)
     meshes = [obj.evaluated_get(graph) for obj in bpy.context.visible_objects
-              if obj.type == 'MESH' and not obj.hide_render and obj in renderable]
+              if obj.type == 'MESH' and obj in renderable]
     if not meshes:
         raise ValueError("Render needs a visible mesh")
     scene = bpy.data.scenes.new("Inspection")
@@ -220,6 +215,9 @@ def run(config, out):
         mode = config['mode']
         if mode not in ('prepare', 'render'):
             raise ValueError("Choose prepare or render")
+        keys = {'dimensions', 'axles', 'backgrounds'} if mode == 'prepare' else {'resolution', 'camera', 'samples'}
+        if config.keys() - keys - {'mode'}:
+            raise ValueError(f"Unknown option for studio {mode}")
         files = {'reference': 'reference.blend'} if mode == 'prepare' else {
             'neutral': 'neutral.png', 'zebra': 'zebra.png'}
         paths = {key: out.resolve() / name for key, name in files.items()}
