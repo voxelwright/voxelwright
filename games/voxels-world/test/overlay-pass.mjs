@@ -238,11 +238,15 @@ console.log('vehicle glass refraction copy split (#2181)')
   check(opaqueAt > 0 && copySplitAt > opaqueAt && glassAt > copySplitAt, 'frame-overlays.ts schedules opaque -> overlayPass.glass copy -> husk.recordGlass in order')
   check(
     /isVehicleGlassRefractionEnabled\(qualityTier, off\)/.test(src)
+    && /sceneColorCopy\.prepare\(to\.size\[0\], to\.size\[1\], to\.format, wantSceneColorCopy, to\.allocSize\)/.test(src)
     && /huskWorldScratch\.sceneColorTex = sceneColorSnap\.view/.test(src)
     && /huskWorldScratch\.sceneColorSampler = sceneColorSnap\.sampler/.test(src)
     && /huskWorldScratch\.sceneColorEnabled = sceneColorSnap\.enabled/.test(src)
+    && /huskWorldScratch\.sceneColorUvScale = sceneColorSnap\.uvScale/.test(src)
+    && /huskWorldScratch\.sceneColorUvClamp = sceneColorSnap\.uvClamp/.test(src)
+    && /overlayPass\.glass\(encoder, tail, to\.size, runSceneColorCopy\)/.test(src)
     && /sceneColorCopy\.destroy\(\)/.test(src),
-    'frame-overlays.ts tier-gates sceneColorCopy, exposes HuskWorld bindings, and destroys on teardown',
+    'frame-overlays.ts tier-gates sceneColorCopy on to.allocSize, exposes HuskWorld bindings with zero-alloc callback, and destroys on teardown',
   )
 }
 

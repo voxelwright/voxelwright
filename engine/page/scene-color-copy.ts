@@ -33,9 +33,16 @@ export interface SceneColorSnapshot {
   readonly sampler: GPUSampler
   /** True when `view` is a full-res snapshot ready for this frame's opaque copy. */
   readonly enabled: boolean
-  /** Dimensions of `view` (`[1, 1]` when disabled). */
+  /** Active viewport dimensions copied into `view` (`[1, 1]` when disabled). */
   readonly width: number
   readonly height: number
+  /** Backing GPU texture dimensions (`[1, 1]` when disabled). */
+  readonly allocWidth: number
+  readonly allocHeight: number
+  /** Ratio `[width / allocWidth, height / allocHeight]` mapping normalized viewport UVs into the backing snapshot. */
+  readonly uvScale: readonly [number, number]
+  /** Half-texel-inset max UV `[(width - 0.5) / allocWidth, (height - 0.5) / allocHeight]` preventing linear bleed past the active viewport. */
+  readonly uvClamp: readonly [number, number]
   /** Format of `view` (`rgba16float` when disabled). */
   readonly format: GPUTextureFormat
 }
@@ -49,16 +56,23 @@ export interface SceneColorCopy {
   readonly texture: GPUTexture | null
   /** True when the last `prepare()` enabled the full-res snapshot. */
   readonly enabled: boolean
-  /** Current full-res snapshot dimensions (`[0, 0]` when unallocated). */
+  /** Current backing snapshot dimensions (`[0, 0]` when unallocated). */
   readonly size: readonly [number, number]
   /** Current full-res snapshot format (`null` when unallocated). */
   readonly format: GPUTextureFormat | null
   /**
-   * Ensures the snapshot texture matches `(width, height, format)` when `enabled` is true, cleanly destroying
-   * and recreating it on resize or format change. When `enabled` is false, destroys any previously allocated
-   * full-res texture and returns the 1×1 fallback view (`enabled: false`). Zero steady-state allocations.
+   * Ensures the snapshot texture matches `allocSize` (defaulting to `[width, height]`) and `format` when `enabled`
+   * is true, cleanly destroying and recreating it on backing resize or format change while avoiding reallocation
+   * churn during dynamic-resolution scale steps (`width/height <= allocSize`). When `enabled` is false, destroys
+   * any previously allocated full-res texture and returns the 1×1 fallback view (`enabled: false`). Zero steady-state allocations.
    */
-  prepare(width: number, height: number, format: GPUTextureFormat, enabled: boolean): SceneColorSnapshot
+  prepare(
+    width: number,
+    height: number,
+    format: GPUTextureFormat,
+    enabled: boolean,
+    allocSize?: readonly [number, number],
+  ): SceneColorSnapshot
   /**
    * Copies the opaque scene color from `srcTexture` (`COPY_SRC`) into the snapshot texture (`COPY_DST`).
    * Must be invoked outside any open `GPURenderPassEncoder`. Returns true if a copy was encoded.
@@ -75,6 +89,10 @@ interface MutableSceneColorSnapshot {
   enabled: boolean
   width: number
   height: number
+  allocWidth: number
+  allocHeight: number
+  uvScale: readonly [number, number]
+  uvClamp: readonly [number, number]
   format: GPUTextureFormat
 }
 
@@ -109,6 +127,8 @@ export function createSceneColorCopy(device: GPUDevice): SceneColorCopy {
   let destroyed = false
 
   const sizeScratch: [number, number] = [0, 0]
+  const uvScaleScratch: [number, number] = [1, 1]
+  const uvClampScratch: [number, number] = [1, 1]
   const srcInfoScratch: GPUTexelCopyTextureInfo = { texture: fallbackTex }
   const dstInfoScratch: GPUTexelCopyTextureInfo = { texture: fallbackTex }
   const copyExtentScratch: [number, number, number] = [1, 1, 1]
@@ -119,6 +139,10 @@ export function createSceneColorCopy(device: GPUDevice): SceneColorCopy {
     enabled: false,
     width: 1,
     height: 1,
+    allocWidth: 1,
+    allocHeight: 1,
+    uvScale: uvScaleScratch,
+    uvClamp: uvClampScratch,
     format: FALLBACK_FORMAT,
   }
 
@@ -143,39 +167,59 @@ export function createSceneColorCopy(device: GPUDevice): SceneColorCopy {
     get enabled() { return activeEnabled },
     get size(): readonly [number, number] { return sizeScratch },
     get format() { return allocFormat },
-    prepare(width: number, height: number, format: GPUTextureFormat, enabled: boolean): SceneColorSnapshot {
+    prepare(
+      width: number,
+      height: number,
+      format: GPUTextureFormat,
+      enabled: boolean,
+      allocSize?: readonly [number, number],
+    ): SceneColorSnapshot {
       if (destroyed || !enabled) {
         releaseCopyTex()
         activeEnabled = false
+        uvScaleScratch[0] = 1
+        uvScaleScratch[1] = 1
+        uvClampScratch[0] = 1
+        uvClampScratch[1] = 1
         snapshotScratch.view = fallbackView
         snapshotScratch.enabled = false
         snapshotScratch.width = 1
         snapshotScratch.height = 1
+        snapshotScratch.allocWidth = 1
+        snapshotScratch.allocHeight = 1
         snapshotScratch.format = FALLBACK_FORMAT
         return snapshotScratch
       }
       const w = Math.max(1, Math.floor(Number.isFinite(width) ? width : 1))
       const h = Math.max(1, Math.floor(Number.isFinite(height) ? height : 1))
-      if (!copyTex || allocW !== w || allocH !== h || allocFormat !== format) {
+      const reqAllocW = allocSize && Number.isFinite(allocSize[0]) ? Math.max(w, Math.floor(allocSize[0])) : w
+      const reqAllocH = allocSize && Number.isFinite(allocSize[1]) ? Math.max(h, Math.floor(allocSize[1])) : h
+      if (!copyTex || allocW !== reqAllocW || allocH !== reqAllocH || allocFormat !== format) {
         releaseCopyTex()
         copyTex = device.createTexture({
           label: 'scene-color-copy',
-          size: [w, h],
+          size: [reqAllocW, reqAllocH],
           format,
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
         })
         copyView = copyTex.createView({ label: 'scene-color-copy-view' })
-        allocW = w
-        allocH = h
+        allocW = reqAllocW
+        allocH = reqAllocH
         allocFormat = format
-        sizeScratch[0] = w
-        sizeScratch[1] = h
+        sizeScratch[0] = reqAllocW
+        sizeScratch[1] = reqAllocH
       }
+      uvScaleScratch[0] = w / allocW
+      uvScaleScratch[1] = h / allocH
+      uvClampScratch[0] = Math.max(0.5 / allocW, (w - 0.5) / allocW)
+      uvClampScratch[1] = Math.max(0.5 / allocH, (h - 0.5) / allocH)
       activeEnabled = true
       snapshotScratch.view = copyView!
       snapshotScratch.enabled = true
       snapshotScratch.width = w
       snapshotScratch.height = h
+      snapshotScratch.allocWidth = allocW
+      snapshotScratch.allocHeight = allocH
       snapshotScratch.format = format
       return snapshotScratch
     },

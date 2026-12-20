@@ -380,6 +380,10 @@ export interface HuskWorld {
   sceneColorSampler?: GPUSampler | null
   /** True when `sceneColorTex` holds the current frame's copied opaque scene color (tier >= `med`, #2181). */
   sceneColorEnabled?: boolean
+  /** Active viewport UV scale `[size / allocSize]` into grow-only `sceneColorTex` (default `[1, 1]`, #2181). */
+  sceneColorUvScale?: readonly [number, number] | null
+  /** Half-texel-inset max UV `[(size - 0.5) / allocSize]` preventing linear bleed past the active viewport (#2181). */
+  sceneColorUvClamp?: readonly [number, number] | null
 }
 
 export const GLASS_WGSL = /* wgsl */ `
@@ -880,7 +884,7 @@ export function createHuskGpu(device: GPUDevice) {
   } | null = null
   const worldGroup = (w: HuskWorld) => {
     const sceneColorEnabled = Boolean(w.sceneColorEnabled && w.sceneColorTex)
-    matDefaults.writeEnv(w.envProbe, w.skySh, sceneColorEnabled)
+    matDefaults.writeEnv(w.envProbe, w.skySh, sceneColorEnabled, w.sceneColorUvScale, w.sceneColorUvClamp)
     const envTex = w.envProbe?.texture ?? matDefaults.dummyEnvProbeView
     const envSamp = w.envProbe?.sampler ?? matDefaults.dummyEnvSampler
     const skySh = w.skySh?.shBuffer ?? matDefaults.dummySkySh

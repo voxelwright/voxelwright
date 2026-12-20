@@ -314,12 +314,23 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     sceneColorTex: null,
     sceneColorSampler: null,
     sceneColorEnabled: false,
+    sceneColorUvScale: null,
+    sceneColorUvClamp: null,
   }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
   const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
     world: huskWorldScratch,
   }
   const sceneColorCopy = createSceneColorCopy(device)
+  // Pre-allocated scratch args + callback so `overlayPass.glass(...)` allocates zero closures per frame.
+  let sceneColorCopyEncoder: GPUCommandEncoder | null = null
+  let sceneColorCopySrc: GPUTexture | null = null
+  let sceneColorCopySize: readonly [number, number] = [1, 1]
+  const runSceneColorCopy = (): void => {
+    if (sceneColorCopyEncoder && sceneColorCopySrc) {
+      sceneColorCopy.copyFrom(sceneColorCopyEncoder, sceneColorCopySrc, sceneColorCopySize)
+    }
+  }
 
   // Reusable GPU render pass attachments and descriptors.
   const reflColorAttach: [GPURenderPassColorAttachment] = [
@@ -1061,7 +1072,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         husk && !indoors && !podiumActive && !off.has('husk') && to.texture
         && isVehicleGlassRefractionEnabled(qualityTier, off),
       )
-      const sceneColorSnap = sceneColorCopy.prepare(to.size[0], to.size[1], to.format, wantSceneColorCopy)
+      const sceneColorSnap = sceneColorCopy.prepare(to.size[0], to.size[1], to.format, wantSceneColorCopy, to.allocSize)
       if (husk && !indoors && !podiumActive && !off.has('husk')) {
         heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
         const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
@@ -1095,10 +1106,14 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         huskWorldScratch.sceneColorTex = sceneColorSnap.view
         huskWorldScratch.sceneColorSampler = sceneColorSnap.sampler
         huskWorldScratch.sceneColorEnabled = sceneColorSnap.enabled
+        huskWorldScratch.sceneColorUvScale = sceneColorSnap.uvScale
+        huskWorldScratch.sceneColorUvClamp = sceneColorSnap.uvClamp
         h.world = huskWorldScratch
         h.sceneColorTex = sceneColorSnap.view
         h.sceneColorSampler = sceneColorSnap.sampler
         h.sceneColorEnabled = sceneColorSnap.enabled
+        h.sceneColorUvScale = sceneColorSnap.uvScale
+        h.sceneColorUvClamp = sceneColorSnap.uvClamp
         h.wheels = carWheels?.state
         h.rain = march.rain
         const riding = ph?.alive.riding
@@ -1237,9 +1252,12 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawBeacons) racing?.recordBeacons(tail)
         // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
         if (copySceneColorForGlass) {
-          tail = overlayPass.glass(encoder, tail, to.size, () => {
-            sceneColorCopy.copyFrom(encoder, to.texture, to.size)
-          })
+          sceneColorCopyEncoder = encoder
+          sceneColorCopySrc = to.texture
+          sceneColorCopySize = to.size
+          tail = overlayPass.glass(encoder, tail, to.size, runSceneColorCopy)
+          sceneColorCopyEncoder = null
+          sceneColorCopySrc = null
         }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)

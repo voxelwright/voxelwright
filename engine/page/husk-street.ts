@@ -60,6 +60,10 @@ export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'for
   sceneColorSampler?: GPUSampler | null
   /** True when `sceneColorTex` holds this frame's opaque scene-color snapshot (tier >= `med`, #2181). */
   sceneColorEnabled?: boolean
+  /** Active viewport UV scale `[size / allocSize]` into grow-only `sceneColorTex` (#2181). */
+  sceneColorUvScale?: readonly [number, number] | null
+  /** Half-texel-inset max UV `[(size - 0.5) / allocSize]` for linear sampling of `sceneColorTex` (#2181). */
+  sceneColorUvClamp?: readonly [number, number] | null
 }
 
 export interface HuskLoadResult {
@@ -426,6 +430,8 @@ export function createHuskStreet(
     sceneColorTex: null,
     sceneColorSampler: null,
     sceneColorEnabled: false,
+    sceneColorUvScale: null,
+    sceneColorUvClamp: null,
   }
 
   let megaSlabs = createHuskMegaSlabs(device)
@@ -1509,6 +1515,8 @@ export function createHuskStreet(
       (worldIn.sceneColorTex === undefined && input.sceneColorTex !== undefined)
       || (worldIn.sceneColorSampler === undefined && input.sceneColorSampler !== undefined)
       || (worldIn.sceneColorEnabled === undefined && input.sceneColorEnabled !== undefined)
+      || (worldIn.sceneColorUvScale === undefined && input.sceneColorUvScale !== undefined)
+      || (worldIn.sceneColorUvClamp === undefined && input.sceneColorUvClamp !== undefined)
     ) {
       resolvedWorldScratch.globals = worldIn.globals
       resolvedWorldScratch.sunMap = worldIn.sunMap
@@ -1518,6 +1526,8 @@ export function createHuskStreet(
       resolvedWorldScratch.sceneColorTex = worldIn.sceneColorTex ?? input.sceneColorTex ?? null
       resolvedWorldScratch.sceneColorSampler = worldIn.sceneColorSampler ?? input.sceneColorSampler ?? null
       resolvedWorldScratch.sceneColorEnabled = worldIn.sceneColorEnabled ?? input.sceneColorEnabled ?? false
+      resolvedWorldScratch.sceneColorUvScale = worldIn.sceneColorUvScale ?? input.sceneColorUvScale ?? null
+      resolvedWorldScratch.sceneColorUvClamp = worldIn.sceneColorUvClamp ?? input.sceneColorUvClamp ?? null
       worldBound = resolvedWorldScratch
     }
     active = {
