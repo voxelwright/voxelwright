@@ -1,0 +1,691 @@
+{
+  "issue": "#2164",
+  "vehicle": "valor_duelist",
+  "variant": "v2-rebinned",
+  "blenderVersion": "4.2.23 LTS",
+  "source": {
+    "relativePath": "near/car.glb",
+    "bytes": 24558128,
+    "sha256": "1b1f5ca486d9ae34bfdf729edf62cbd54beb87555db49aa8e2990f480b4a68cc",
+    "stats": {
+      "placedTriangles": 802548,
+      "uniqueTriangles": 672831,
+      "meshInstances": 109,
+      "placedPrimitives": 181,
+      "nodes": 128,
+      "meshes": 94,
+      "materials": 48,
+      "images": 27
+    }
+  },
+  "output": {
+    "relativeGlbPath": "v2-rebinned/near/car.glb",
+    "bytes": 24593824,
+    "sha256": "4659e7effbc8a5846e4a1850aec6ae5cb6e760ad039d59c8d6e6c00eba247898",
+    "relativeBlendPath": "v2-rebinned/valor_v2.blend",
+    "blendSha256": "e60b6d9644f9bf41cda7f0349e002dc95fea1aaab5269c5514cc081da35b1a6e",
+    "stats": {
+      "placedTriangles": 802548,
+      "uniqueTriangles": 672831,
+      "meshInstances": 113,
+      "placedPrimitives": 233,
+      "nodes": 136,
+      "meshes": 98,
+      "materials": 48,
+      "images": 27
+    },
+    "gltfValidation": {
+      "numErrors": 0,
+      "numWarnings": 0,
+      "numInfos": 0,
+      "numHints": 0
+    }
+  },
+  "exteriorRebin": {
+    "removedMixedNodes": [
+      "Brightwork",
+      "Ducts_and_trim",
+      "Fittings",
+      "Marques",
+      "Seals_and_reveals",
+      "Underbody_and_valances"
+    ],
+    "rebinnedTriangles": 174648,
+    "trianglesByPartId": {
+      "0": 87690,
+      "1": 45528,
+      "2": 31594,
+      "3": 22443,
+      "4": 13420,
+      "5": 20750,
+      "6": 20391,
+      "11": 16126,
+      "12": 56177,
+      "13": 14647,
+      "14": 10467,
+      "15": 10515
+    },
+    "newNodes": {
+      "Grille_FRONT": {
+        "partId": 1,
+        "parent": "Exterior",
+        "primitives": 7,
+        "triangles": 10974,
+        "extras": {
+          "partId": 1,
+          "subpart": "grille",
+          "separable": true
+        }
+      },
+      "Trim_BODY": {
+        "partId": 0,
+        "parent": "Exterior",
+        "primitives": 13,
+        "triangles": 55514,
+        "extras": {
+          "partId": 0
+        }
+      },
+      "Trim_FENDER_FL": {
+        "partId": 14,
+        "parent": "Exterior",
+        "primitives": 6,
+        "triangles": 2826,
+        "extras": {
+          "partId": 14
+        }
+      },
+      "Trim_FENDER_FR": {
+        "partId": 15,
+        "parent": "Exterior",
+        "primitives": 6,
+        "triangles": 2827,
+        "extras": {
+          "partId": 15
+        }
+      },
+      "Trim_FRONT_BUMPER": {
+        "partId": 1,
+        "parent": "Exterior",
+        "primitives": 4,
+        "triangles": 14200,
+        "extras": {
+          "partId": 1
+        }
+      },
+      "Trim_HOOD": {
+        "partId": 3,
+        "parent": "Exterior",
+        "primitives": 5,
+        "triangles": 7774,
+        "extras": {
+          "partId": 3
+        }
+      },
+      "Trim_LAMPS_FRONT": {
+        "partId": 12,
+        "parent": "Exterior",
+        "primitives": 8,
+        "triangles": 42545,
+        "extras": {
+          "partId": 12
+        }
+      },
+      "Trim_LAMPS_REAR": {
+        "partId": 13,
+        "parent": "Exterior",
+        "primitives": 5,
+        "triangles": 11321,
+        "extras": {
+          "partId": 13
+        }
+      },
+      "Trim_REAR_BUMPER": {
+        "partId": 2,
+        "parent": "Exterior",
+        "primitives": 9,
+        "triangles": 14833,
+        "extras": {
+          "partId": 2
+        }
+      },
+      "Trim_TAILGATE": {
+        "partId": 4,
+        "parent": "Exterior",
+        "primitives": 9,
+        "triangles": 11834,
+        "extras": {
+          "partId": 4
+        }
+      }
+    },
+    "exteriorNodes": [
+      {
+        "name": "Paint_FL",
+        "partId": 5,
+        "triangles": 14506,
+        "primitives": 1,
+        "extras": {
+          "partId": 5,
+          "animationGroup": "FL"
+        }
+      },
+      {
+        "name": "Hardware_FL",
+        "partId": 5,
+        "triangles": 4580,
+        "primitives": 6,
+        "extras": {
+          "partId": 5,
+          "animationGroup": "FL"
+        }
+      },
+      {
+        "name": "Glass_Door_FL",
+        "partId": 5,
+        "triangles": 1664,
+        "primitives": 2,
+        "extras": {
+          "partId": 5,
+          "animationGroup": "FL",
+          "pane": "Door_FL"
+        }
+      },
+      {
+        "name": "Paint_FR",
+        "partId": 6,
+        "triangles": 14484,
+        "primitives": 1,
+        "extras": {
+          "partId": 6,
+          "animationGroup": "FR"
+        }
+      },
+      {
+        "name": "Hardware_FR",
+        "partId": 6,
+        "triangles": 4233,
+        "primitives": 5,
+        "extras": {
+          "partId": 6,
+          "animationGroup": "FR"
+        }
+      },
+      {
+        "name": "Glass_Door_FR",
+        "partId": 6,
+        "triangles": 1674,
+        "primitives": 2,
+        "extras": {
+          "partId": 6,
+          "animationGroup": "FR",
+          "pane": "Door_FR"
+        }
+      },
+      {
+        "name": "Paint_FENDER_FL",
+        "partId": 14,
+        "triangles": 7641,
+        "primitives": 1,
+        "extras": {
+          "partId": 14
+        }
+      },
+      {
+        "name": "Paint_BODY",
+        "partId": 0,
+        "triangles": 32176,
+        "primitives": 1,
+        "extras": {
+          "partId": 0
+        }
+      },
+      {
+        "name": "Paint_REAR_BUMPER",
+        "partId": 2,
+        "triangles": 14257,
+        "primitives": 1,
+        "extras": {
+          "partId": 2
+        }
+      },
+      {
+        "name": "Paint_FRONT_BUMPER",
+        "partId": 1,
+        "triangles": 18425,
+        "primitives": 1,
+        "extras": {
+          "partId": 1
+        }
+      },
+      {
+        "name": "Paint_FENDER_FR",
+        "partId": 15,
+        "triangles": 7688,
+        "primitives": 1,
+        "extras": {
+          "partId": 15
+        }
+      },
+      {
+        "name": "Paint_HOOD",
+        "partId": 3,
+        "triangles": 14669,
+        "primitives": 1,
+        "extras": {
+          "partId": 3
+        }
+      },
+      {
+        "name": "Paint_TAILGATE",
+        "partId": 4,
+        "triangles": 1586,
+        "primitives": 1,
+        "extras": {
+          "partId": 4
+        }
+      },
+      {
+        "name": "Glass_Windshield",
+        "partId": 11,
+        "triangles": 6587,
+        "primitives": 2,
+        "extras": {
+          "partId": 11,
+          "pane": "Windshield"
+        }
+      },
+      {
+        "name": "Glass_Backlight",
+        "partId": 11,
+        "triangles": 7776,
+        "primitives": 3,
+        "extras": {
+          "partId": 11,
+          "pane": "Backlight"
+        }
+      },
+      {
+        "name": "Glass_Quarter_L",
+        "partId": 11,
+        "triangles": 864,
+        "primitives": 2,
+        "extras": {
+          "partId": 11,
+          "pane": "Quarter_L"
+        }
+      },
+      {
+        "name": "Glass_Quarter_R",
+        "partId": 11,
+        "triangles": 899,
+        "primitives": 2,
+        "extras": {
+          "partId": 11,
+          "pane": "Quarter_R"
+        }
+      },
+      {
+        "name": "Light_head_L",
+        "partId": 12,
+        "triangles": 6816,
+        "primitives": 3,
+        "extras": {
+          "partId": 12,
+          "lamp": "head_L"
+        }
+      },
+      {
+        "name": "Light_head_R",
+        "partId": 12,
+        "triangles": 6816,
+        "primitives": 3,
+        "extras": {
+          "partId": 12,
+          "lamp": "head_R"
+        }
+      },
+      {
+        "name": "Light_tail_L",
+        "partId": 13,
+        "triangles": 1661,
+        "primitives": 3,
+        "extras": {
+          "partId": 13,
+          "lamp": "tail_L"
+        }
+      },
+      {
+        "name": "Light_tail_R",
+        "partId": 13,
+        "triangles": 1665,
+        "primitives": 3,
+        "extras": {
+          "partId": 13,
+          "lamp": "tail_R"
+        }
+      },
+      {
+        "name": "Light_marker_front_L",
+        "partId": 1,
+        "triangles": 969,
+        "primitives": 2,
+        "extras": {
+          "partId": 1,
+          "lamp": "marker_front_L"
+        }
+      },
+      {
+        "name": "Light_marker_rear_L",
+        "partId": 2,
+        "triangles": 602,
+        "primitives": 1,
+        "extras": {
+          "partId": 2,
+          "lamp": "marker_rear_L"
+        }
+      },
+      {
+        "name": "Light_marker_front_R",
+        "partId": 1,
+        "triangles": 960,
+        "primitives": 2,
+        "extras": {
+          "partId": 1,
+          "lamp": "marker_front_R"
+        }
+      },
+      {
+        "name": "Light_marker_rear_R",
+        "partId": 2,
+        "triangles": 602,
+        "primitives": 1,
+        "extras": {
+          "partId": 2,
+          "lamp": "marker_rear_R"
+        }
+      },
+      {
+        "name": "Light_reflex_L",
+        "partId": 2,
+        "triangles": 650,
+        "primitives": 1,
+        "extras": {
+          "partId": 2,
+          "lamp": "reflex_L"
+        }
+      },
+      {
+        "name": "Light_reflex_R",
+        "partId": 2,
+        "triangles": 650,
+        "primitives": 1,
+        "extras": {
+          "partId": 2,
+          "lamp": "reflex_R"
+        }
+      },
+      {
+        "name": "Grille_FRONT",
+        "partId": 1,
+        "triangles": 10974,
+        "primitives": 7,
+        "extras": {
+          "partId": 1,
+          "subpart": "grille",
+          "separable": true
+        }
+      },
+      {
+        "name": "Trim_BODY",
+        "partId": 0,
+        "triangles": 55514,
+        "primitives": 13,
+        "extras": {
+          "partId": 0
+        }
+      },
+      {
+        "name": "Trim_FENDER_FL",
+        "partId": 14,
+        "triangles": 2826,
+        "primitives": 6,
+        "extras": {
+          "partId": 14
+        }
+      },
+      {
+        "name": "Trim_FENDER_FR",
+        "partId": 15,
+        "triangles": 2827,
+        "primitives": 6,
+        "extras": {
+          "partId": 15
+        }
+      },
+      {
+        "name": "Trim_FRONT_BUMPER",
+        "partId": 1,
+        "triangles": 14200,
+        "primitives": 4,
+        "extras": {
+          "partId": 1
+        }
+      },
+      {
+        "name": "Trim_HOOD",
+        "partId": 3,
+        "triangles": 7774,
+        "primitives": 5,
+        "extras": {
+          "partId": 3
+        }
+      },
+      {
+        "name": "Trim_LAMPS_FRONT",
+        "partId": 12,
+        "triangles": 42545,
+        "primitives": 8,
+        "extras": {
+          "partId": 12
+        }
+      },
+      {
+        "name": "Trim_LAMPS_REAR",
+        "partId": 13,
+        "triangles": 11321,
+        "primitives": 5,
+        "extras": {
+          "partId": 13
+        }
+      },
+      {
+        "name": "Trim_REAR_BUMPER",
+        "partId": 2,
+        "triangles": 14833,
+        "primitives": 9,
+        "extras": {
+          "partId": 2
+        }
+      },
+      {
+        "name": "Trim_TAILGATE",
+        "partId": 4,
+        "triangles": 11834,
+        "primitives": 9,
+        "extras": {
+          "partId": 4
+        }
+      }
+    ]
+  },
+  "wheelRotorSplit": {
+    "FL": {
+      "rollChildren": [
+        "FL | Forging",
+        "FL | Winged V",
+        "FL | Tire",
+        "FL | Molded type"
+      ],
+      "rotorNode": "FL_Rotor",
+      "rotorChildren": [
+        "FL | Rotor"
+      ],
+      "fixedChildren": [
+        "FL | Brake",
+        "FL | VALOR"
+      ]
+    },
+    "FR": {
+      "rollChildren": [
+        "FR | Forging",
+        "FR | Winged V",
+        "FR | Tire",
+        "FR | Molded type"
+      ],
+      "rotorNode": "FR_Rotor",
+      "rotorChildren": [
+        "FR | Rotor"
+      ],
+      "fixedChildren": [
+        "FR | Brake",
+        "FR | VALOR"
+      ]
+    },
+    "RL": {
+      "rollChildren": [
+        "RL | Forging",
+        "RL | Winged V",
+        "RL | Tire",
+        "RL | Molded type"
+      ],
+      "rotorNode": "RL_Rotor",
+      "rotorChildren": [
+        "RL | Rotor"
+      ],
+      "fixedChildren": [
+        "RL | Brake",
+        "RL | VALOR"
+      ]
+    },
+    "RR": {
+      "rollChildren": [
+        "RR | Forging",
+        "RR | Winged V",
+        "RR | Tire",
+        "RR | Molded type"
+      ],
+      "rotorNode": "RR_Rotor",
+      "rotorChildren": [
+        "RR | Rotor"
+      ],
+      "fixedChildren": [
+        "RR | Brake",
+        "RR | VALOR"
+      ]
+    }
+  },
+  "doorClearanceFix": {
+    "method": "C1 lateral inset on Cabin.Fixed outer flanges + pure diagonal affine on Cabin.Door/Release/Key",
+    "params": {
+      "cabinFixed": {
+        "y0": 0.695,
+        "slope": 0.25,
+        "rampWidth": 0.08
+      },
+      "cabinDoor": {
+        "sx": 0.908,
+        "x0": 0.28,
+        "sy": 0.74,
+        "yRef": 0.868,
+        "sz": 0.945,
+        "z0": 0.6
+      }
+    },
+    "cabinFixed": {
+      "movedVertices": 9202,
+      "maxDisplacementMm": 67.5,
+      "flippedTriangles": 0
+    },
+    "Door_FL": {
+      "pivotBlender": [
+        0.864,
+        0.944,
+        0.625
+      ],
+      "cabinDoor": {
+        "flippedTriangles": 0,
+        "minNormalDot": 0.9926,
+        "invertedShadingNormals": 0,
+        "sourceInvertedShadingNormals": 0,
+        "maxDisplacementMm": 82.94,
+        "p95DisplacementMm": 74.82,
+        "medianDisplacementMm": 44.08
+      },
+      "children": {
+        "Cabin.Release.L": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 49.54,
+          "p95DisplacementMm": 48.98,
+          "medianDisplacementMm": 45.69
+        },
+        "Cabin.Key.Door.L": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 76.14,
+          "p95DisplacementMm": 75.08,
+          "medianDisplacementMm": 38.83
+        }
+      },
+      "verifiedSweepAngles": 87,
+      "verifiedOverlaps": 0
+    },
+    "Door_FR": {
+      "pivotBlender": [
+        0.864,
+        -0.944,
+        0.625
+      ],
+      "cabinDoor": {
+        "flippedTriangles": 0,
+        "minNormalDot": 0.9926,
+        "invertedShadingNormals": 0,
+        "sourceInvertedShadingNormals": 0,
+        "maxDisplacementMm": 82.94,
+        "p95DisplacementMm": 74.87,
+        "medianDisplacementMm": 43.96
+      },
+      "children": {
+        "Cabin.Release.R": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 49.5,
+          "p95DisplacementMm": 49.04,
+          "medianDisplacementMm": 45.84
+        },
+        "Cabin.Key.Door.R": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9928,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 76.12,
+          "p95DisplacementMm": 75.59,
+          "medianDisplacementMm": 40.48
+        }
+      },
+      "verifiedSweepAngles": 87,
+      "verifiedOverlaps": 0
+    }
+  },
+  "runtimeIntegrationNotes": {
+    "wheelRotorBoneDependency": "Each corner's rotor now sits under Wheel_<C>/<C>_Rotor (sibling of <C>_Roll and <C>_Fixed) with detachableWithWheel=false and spin-axis metadata. The unified 28-bone runtime loader/rig (W0.1b #2163 and W3.3 wheel detachment) must bind <C>_Rotor to a hub-spinning bone separate from detachable <C>_Roll; the legacy 16-bone experiment decoder only binds <C>_Roll to the spinning bone and blanks both wheel bones on detach.",
+    "outerDoorSealGrazing": "Door_FL/FR outer painted shell and glass grazing against stationary exterior weatherstrips at 0-8 deg is inherited unmodified from the original exterior sculpt and is intentionally untouched."
+  }
+}
