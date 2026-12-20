@@ -69,6 +69,7 @@ export interface PlayHooks {
   readonly gathering: ReturnType<typeof import('../gather.ts').gather>
   readonly grip: ReturnType<typeof import('../hands.ts').hands>
   readonly moving: Map<number, Piece>
+  readonly getLying?: () => readonly { readonly piece: Piece; readonly shown: number }[]
   readonly shades: () => readonly { at: readonly [number, number, number]; yaw: number; half: readonly [number, number]; high: number; lift: number; scorch?: number }[]
   readonly wheelVehicles: () => WheelVehicle[]
   readonly groundUnder: (x: number, y: number, z: number) => number

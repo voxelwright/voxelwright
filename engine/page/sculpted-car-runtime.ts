@@ -2595,10 +2595,12 @@ export function createSculptedCarRuntime(
   }
 
   function repairVehicle(carKey: number): void {
-    detachedWheelTracker.repairVehicle(carKey)
+    // Orphan still-live detached street wheel pieces instead of unbinding them so they remain
+    // sculpted GLB wheels (meshDrawn = true, zero voxel pop-back) until the solver despawns them (#2189).
+    detachedWheelTracker.repairVehicle(carKey, { orphanLive: true })
     for (const slot of slots) {
       slot.panelSprings.delete(carKey)
-      slot.glassPaneMasks.set(carKey, 0)
+      if (slot.glassPaneMasks.has(carKey)) slot.glassPaneMasks.set(carKey, 0)
       slot.carShreddedTires.delete(carKey)
     }
   }

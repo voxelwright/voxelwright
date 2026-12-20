@@ -20,5 +20,14 @@ export function withReleaseAssets(manifest: SculptedCarManifest, shipped: Shippe
   const car = shipped?.find(s => s.id === manifest.id)
   if (car?.lods?.length !== 4) return manifest
   const spec = (asset: typeof car.hi) => ({ urls: [asset.url], sha256: asset.sha256 })
-  return { ...manifest, assets: { near: spec(car.hi), traffic: spec(car.lods[0]), coarse: car.lods.slice(1).map(spec) } }
+  const understructure = car.understructure ? spec(car.understructure) : undefined
+  return {
+    ...manifest,
+    assets: {
+      near: spec(car.hi),
+      traffic: spec(car.lods[0]),
+      coarse: car.lods.slice(1).map(spec),
+      ...(understructure ? { understructure } : {}),
+    },
+  }
 }

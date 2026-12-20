@@ -605,6 +605,10 @@ export interface WheelVehicle {
   rims?: ArrayLike<number>
   /** Bitmask (`0..15`) of detached wheels (`1 << footIndex`); omitted or 0 keeps all wheels rendered. */
   detachedWheels?: number
+  /** Per-foot tire pressure `[0..1]` (`1` inflated, `0` flat; #2168, #2189) so suspension drops flat hubs onto the road. */
+  tirePressure?: readonly number[]
+  /** Per-foot shredded-tire bitmask (`1 << footIndex`; #2168, #2189) so bare rims rest on the asphalt instead of floating. */
+  tireShredded?: number
   /** Exploded charred wreck hulk (`cutKind === 4`): squash/deflate tires, slump ride height, splay blown camber, matte soot char (#584). */
   wrecked?: boolean
   /** The vehicle the player rides: its wheels are drawn before any other's. */
@@ -622,6 +626,8 @@ export interface WheelDebug {
   tilt: number
   /** Whether this wheel has been detached and skipped from rendering (#166). */
   detached: boolean
+  /** Effective tire-radius vertical drop (coarse cells) already applied to `susp` for flat/shredded tires (#2168, #2189). */
+  tireDropCells?: number
 }
 
 /** Pure helper checking whether wheel `footIndex` is marked detached in a `0..15` bitmask. */
@@ -1473,6 +1479,7 @@ interface VehicleState {
     toe: number
     tilt: number
     detached: boolean
+    tireDropCells: number
     init: boolean
     lod: WheelLod
     prevWorld: [number, number, number]
@@ -2004,7 +2011,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             deformRev: -1,
             wheels: v.feet.map(() => ({
               roll: 0, susp: 0, heat: 0, steer: 0, offset: [0, 0, 0] as [number, number, number],
-              camber: 0, toe: 0, tilt: 0, detached: false, init: false, lod: 0 as WheelLod,
+              camber: 0, toe: 0, tilt: 0, detached: false, tireDropCells: 0, init: false, lod: 0 as WheelLod,
               prevWorld: [0, 0, 0] as [number, number, number],
               prevAx: [1, 0, 0] as [number, number, number],
               prevAy: [0, 1, 0] as [number, number, number],
@@ -2148,13 +2155,23 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
           const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
           const minDroop = -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
-          const rawDelta = bodyUp[1] > 0.35 ? (groundY + radius + 0.04 - restW[1]) / bodyUp[1] : 0
+          const tireShredded = ((v.tireShredded ?? 0) & (1 << i)) !== 0
+          const rawPressure = v.tirePressure && i < v.tirePressure.length ? v.tirePressure[i] : 1
+          const tirePressure = Number.isFinite(rawPressure) ? Math.max(0, Math.min(1, rawPressure)) : 1
+          const tireDropCells = tireShredded
+            ? Math.min(radius * 0.28, 0.95)
+            : tirePressure < 0.999
+              ? (1 - tirePressure) * 0.85
+              : 0
+          ws.tireDropCells = tireDropCells
+          const effectiveRadius = Math.max(0.5, radius - tireDropCells)
+          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + 0.04 - restW[1]) / bodyUp[1] : 0
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
             ws.init = true
           } else if (calm) {
-            ws.susp += (Math.max(Math.max(minDroop, -0.85), Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
+            ws.susp += (Math.max(Math.max(minDroop, -0.85 - tireDropCells), Math.min(0.45, clampedDelta)) - ws.susp) * Math.min(1, clampedDt * 8)
           } else {
             const dampRate = clampedDelta > ws.susp ? 24 : 14
             ws.susp += (clampedDelta - ws.susp) * Math.min(1, clampedDt * dampRate)

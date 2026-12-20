@@ -240,7 +240,13 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             sculptedEngineAnchorScratch,
           )
           if (!sculptedEngineAnchorScratch.active) continue
-          const at = sculptedEngineAnchorScratch.primaryEmitWorld
+          // Emit fire from inside the open radiator/engine bay when the hood is still attached so flames lick
+          // out through the unlatched hood gap rather than floating on top of outer hood skin (#2188, #2189).
+          const hoodDetached = (((thing.detachedPanels ?? 0) | (thing.durableDamage?.detached_panels ?? 0)) & (1 << 2)) !== 0
+          const at =
+            sculptedEngineAnchorScratch.stage === 'fire' && !hoodDetached
+              ? sculptedEngineAnchorScratch.radiatorWorld
+              : sculptedEngineAnchorScratch.primaryEmitWorld
           if (Math.hypot(at[0] - ls.o.pose.x * ls.M, at[1] - ls.o.pose.y * ls.M, at[2] - ls.o.pose.z * ls.M) < ENGINE_SEEN) {
             ls.o.fx.engine(at, sculptedEngineAnchorScratch.level, ls.reducedMotion.matches ? dt * 0.4 : dt, undefined, sculptedEngineAnchorScratch.outDir)
           }
@@ -740,19 +746,24 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
       }
 
       if (ls.inside && at) {
-        cockpitWindshieldActive = true
-        const ridingDeform = ls.dents.get(ls.dentId(ls.riding, 0))
-        const ridingW0 = ls.looks.get(ls.riding)?.[0]
-        syncCockpitWindshieldDamage(ls.cabin, {
-          inside: true,
-          damage: {
-            glassCrack: ridingDeform?.glassCrack ?? ls.riding.durableDamage?.glassCrack ?? null,
-            shatteredGlass: ((ls.riding.shatteredGlass ?? 0) | (ridingW0?.shatteredGlass ?? 0)) & 0x0f,
-            detachedPanels: ((ls.riding.detachedPanels ?? 0) | (ls.riding.durableDamage?.detached_panels ?? 0)) & 0x3f,
-            partMask: ls.riding.partMask ?? ridingW0?.heroPartMask,
-            wrecked: Boolean(ls.riding.state?.wrecked || ls.riding.durableDamage?.wrecked),
-          },
-        })
+        if (isSculptedThing(ls.riding)) {
+          cockpitWindshieldActive = true
+          const ridingDeform = ls.dents.get(ls.dentId(ls.riding, 0))
+          const ridingW0 = ls.looks.get(ls.riding)?.[0]
+          syncCockpitWindshieldDamage(ls.cabin, {
+            inside: true,
+            damage: {
+              glassCrack: ridingDeform?.glassCrack ?? ls.riding.durableDamage?.glassCrack ?? null,
+              shatteredGlass: ((ls.riding.shatteredGlass ?? 0) | (ridingW0?.shatteredGlass ?? 0)) & 0x0f,
+              detachedPanels: ((ls.riding.detachedPanels ?? 0) | (ls.riding.durableDamage?.detached_panels ?? 0)) & 0x3f,
+              partMask: ls.riding.partMask ?? ridingW0?.heroPartMask,
+              wrecked: Boolean(ls.riding.state?.wrecked || ls.riding.durableDamage?.wrecked),
+            },
+          })
+        } else if (cockpitWindshieldActive) {
+          syncCockpitWindshieldDamage(ls.cabin, { inside: false })
+          cockpitWindshieldActive = false
+        }
         // In the seat: spring-damped head G-force inertia, windshield rain/wipers, and interior night dash glow (cockpit.ts).
         const g = ls.cabin.frame({
           dt, longAcc, latSpeed, fwdSpeed, vertVel: ls.velSm[1], steer: axes.turn, rough,

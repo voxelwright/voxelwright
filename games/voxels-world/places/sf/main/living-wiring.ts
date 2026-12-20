@@ -491,10 +491,14 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
       const stBrake = st && ((st.go < -0.1 && st.speed > 8) || (st.go > 0.1 && st.speed < -8)) ? Math.min(1, Math.abs(st.go)) : 0
       const deform = alive.damage(t)
       const look0 = deform && deform.impactCount > 0 ? (t.fine?.[0] ?? t.kept?.[0] ?? t.hero?.restBox ?? t.coarseMesh) : undefined
+      const tirePressure = t.tireState?.pressure ?? t.durableDamage?.tire_pressure
+      const tireShredded = ((t.tireState?.shredded ?? t.durableDamage?.tire_shredded ?? 0) | 0) & 0x0f
       out.push({
         id: t.id, pos: piece.pos, rot: piece.rot, size: t.size, low: t.low, ridden: t === alive.riding,
         bornLow: piece.born.low, bornCom: piece.born.com,
         front: t.motor.front, steerLimit: t.motor.steer, topSpeed: t.motor.top, detachedWheels: wheelsOff.get(t.id) ?? t.state?.detachedWheels ?? 0,
+        ...(tirePressure ? { tirePressure } : {}),
+        ...(tireShredded ? { tireShredded } : {}),
         feet: t.motor.feet, look: t.motor.wheels, hasFine: !!(t.fine?.length || t.kept?.length || t.hero || t.coarseMesh), profile: t.wheelProfile,
         ...(look0 && deform ? { deform, fineLow: look0.low, finePer: look0.per } : {}),
         ...(active ? { steerInput: active.steer, throttle: active.throttle, brake: active.brake, handbrake: active.handbrake, fwdSpeed: active.fwdSpeed, latSpeed: active.latSpeed, slip: active.slip, drifting: active.drifting, burnout: active.burnout, pinned: active.pinned, decel: active.decel, rims: active.rims } : st ? { steerInput: st.turn, throttle: st.go, brake: stBrake, handbrake: st.rise > 0.1, fwdSpeed: st.speed } : {}),

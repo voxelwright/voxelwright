@@ -685,17 +685,45 @@ export function fillSculptedRig(
 
   const wheelHealth = damage?.wheelHealth ?? car.wheelHealth ?? null
   const detachedWheelsMask = (((damage?.detachedWheels ?? 0) | (car.detachedWheels ?? 0)) & 0x0f) >>> 0
+  // Pre-pack canonical [FL, FR, RL, RR] tireDamage scalars so the wheel loop below can ground flat/shredded hubs (#2168, #2189).
+  let tireDamage = damage?.tireDamage
+  const tpOffset = offset + L.TIRE_DAMAGE_OFFSET
+  if (tireDamage) {
+    for (let i = 0; i < 4; i++) {
+      const rawTd = tireDamage[i]
+      out[tpOffset + i] = Number.isFinite(rawTd) ? Math.max(0, Math.min(TIRE_SCALAR_SHREDDED, rawTd)) : 0
+    }
+  } else {
+    const tp = damage?.tirePressure ?? car.tirePressure ?? null
+    const ts = damage?.tireShredded ?? car.tireShredded ?? 0
+    const hasShred = typeof ts === 'number' ? (ts & 0x0f) !== 0 : Boolean(ts[0] || ts[1] || ts[2] || ts[3])
+    if (tp || hasShred) {
+      packTireDamageScalars(
+        out,
+        offset,
+        tp ?? INTACT_TIRE_PRESSURE,
+        ts,
+        damage?.feet ?? undefined,
+        damage?.front ?? car.front ?? 0,
+      )
+    } else {
+      out[tpOffset] = 0
+      out[tpOffset + 1] = 0
+      out[tpOffset + 2] = 0
+      out[tpOffset + 3] = 0
+    }
+  }
   for (let i = 0; i < 4; i++) {
     const fixed = B.WHEEL_FL + i * 2
     const roll = fixed + 1
     const rotor = B.ROTOR_FL + i
     const corner = w?.[i]
+    const fixedBone = rig[fixed]
     const susp = (corner?.susp ?? 0) / cellsPerMeter
     const limit = rig[fixed]?.steerLimitRad ?? Infinity
     const steerRaw = Math.max(-limit, Math.min(limit, corner?.steer ?? 0))
     const steer = -steerRaw
     const rollAngle = corner?.roll ?? 0
-    const fixedBone = rig[fixed]
     const rotorBone = rig[rotor]
     const hasSeparateRotor = Boolean(rotorBone?.present)
     const cornerDetached = Boolean(corner?.detached) || ((detachedWheelsMask & (1 << i)) !== 0)
@@ -817,29 +845,12 @@ export function fillSculptedRig(
       }
     }
   }
-  const tireDamage = damage?.tireDamage
-  if (glassCrack || lampDamage || tireDamage) {
-    damageScalarsScratch.glassCrack = glassCrack
-    damageScalarsScratch.lampDamage = lampDamage
-    damageScalarsScratch.tireDamage = tireDamage
-    writeSculptedDamageScalars(out, offset, damageScalarsScratch)
-  } else {
-    writeSculptedDamageScalars(out, offset, null)
-  }
-  if (!tireDamage) {
-    const tp = damage?.tirePressure ?? car.tirePressure ?? null
-    const ts = damage?.tireShredded ?? car.tireShredded ?? 0
-    const hasShred = typeof ts === 'number' ? (ts & 0x0f) !== 0 : Boolean(ts[0] || ts[1] || ts[2] || ts[3])
-    if (tp || hasShred) {
-      packTireDamageScalars(
-        out,
-        offset,
-        tp ?? INTACT_TIRE_PRESSURE,
-        ts,
-        damage?.feet ?? undefined,
-        damage?.front ?? car.front ?? 0,
-      )
-    }
+  // Preserve already-packed `out[tpOffset..tpOffset+3]` tireDamage scalars while writing glassCrack & lampDamage.
+  const gp = offset + L.GLASS_CRACK_OFFSET
+  const lp = offset + L.LAMP_DAMAGE_OFFSET
+  for (let i = 0; i < 4; i++) {
+    out[gp + i] = glassCrack ? clamp01(glassCrack[i]) : 0
+    out[lp + i] = lampDamage ? clamp01(lampDamage[i]) : 0
   }
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
 }

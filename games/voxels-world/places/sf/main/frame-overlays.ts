@@ -32,7 +32,7 @@ import { STREET_WHEEL_ID } from '../../../../../engine/page/vehicle-surface.ts'
 import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import { SIDE } from '../../../../../engine/page/world.ts'
 import { fogBank, getSkyControls, nightWeight } from '../../../../../engine/page/style.ts'
-import { nearestPosed } from '../../../../../engine/page/main/types.ts'
+import { nearestPosed, type PlayHooks } from '../../../../../engine/page/main/types.ts'
 
 import type {
   OverlayCensus,
@@ -322,6 +322,20 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
   let huskWheelSparkAcc = 0
   const huskWheelSparkOptsScratch = { speed: 70, lasts: 0.45, size: 0.16, spread: 0.65 }
   const huskReducedMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+  let huskLivePhRef: PlayHooks | null = null
+  const huskLivePieceLookup = (bodyId: number): Piece | undefined => {
+    const phCur = huskLivePhRef
+    if (!phCur) return undefined
+    const m = phCur.moving.get(bodyId)
+    if (m) return m
+    const lying = phCur.getLying?.()
+    if (lying) {
+      for (let i = 0; i < lying.length; i++) {
+        if (lying[i].piece.born.id === bodyId) return lying[i].piece
+      }
+    }
+    return undefined
+  }
   const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
     world: huskWorldScratch,
   }
@@ -1129,7 +1143,8 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
           for (const piece of ph.moving.values()) huskDetachedPiecesScratch.push(piece)
         }
         h.detachedPieces = huskDetachedPiecesScratch.length > 0 ? huskDetachedPiecesScratch : undefined
-        h.livePieceById = ph?.moving
+        huskLivePhRef = ph ?? null
+        h.livePieceById = ph ? huskLivePieceLookup : undefined
         const riding = ph?.alive.riding
         const telem = ph?.alive.telemetry
         if (riding && telem) {
@@ -1145,18 +1160,28 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
         const wheelSparks = husk.wheelSparks?.()
         if (wheelSparks && wheelSparks.length > 0 && debris && !huskReducedMotion?.matches && dt > 0) {
-          let maxRate = 0
-          for (let i = 0; i < wheelSparks.length; i++) if (wheelSparks[i].rate > maxRate) maxRate = wheelSparks[i].rate
-          huskWheelSparkAcc += dt * maxRate
-          if (huskWheelSparkAcc >= 1) {
-            huskWheelSparkAcc = Math.min(2, huskWheelSparkAcc - Math.floor(huskWheelSparkAcc))
-            for (let i = 0; i < wheelSparks.length; i++) {
+          // Bound combined wheel-spark emission to the documented <= 96 sparks/sec peak across active corners (#2187, #2189).
+          let totalRate = 0
+          for (let i = 0; i < wheelSparks.length; i++) {
+            if (wheelSparks[i].intensity > 0.01 && wheelSparks[i].rate > 0) totalRate += wheelSparks[i].rate
+          }
+          const cappedRate = Math.min(96, totalRate)
+          huskWheelSparkAcc += dt * cappedRate
+          const budget = Math.min(8, Math.floor(huskWheelSparkAcc))
+          if (budget > 0) {
+            huskWheelSparkAcc -= budget
+            let left = budget
+            for (let i = 0; i < wheelSparks.length && left > 0; i++) {
               const s = wheelSparks[i]
-              if (s.intensity <= 0.01) continue
+              if (s.intensity <= 0.01 || s.rate <= 0) continue
+              const share = i === wheelSparks.length - 1
+                ? left
+                : Math.min(left, Math.max(1, Math.round((s.rate / Math.max(1e-3, totalRate)) * budget)))
+              left -= share
               huskWheelSparkOptsScratch.speed = 65 + s.intensity * 55
               huskWheelSparkOptsScratch.lasts = 0.40 + s.intensity * 0.22
               huskWheelSparkOptsScratch.size = 0.14 + s.intensity * 0.05
-              debris.spark(s.anchorWorld, Math.max(2, Math.round(4 + s.intensity * 10)), huskWheelSparkOptsScratch)
+              debris.spark(s.anchorWorld, share, huskWheelSparkOptsScratch)
             }
           }
         } else {

@@ -26,9 +26,12 @@ import {
 } from '../page/sculpted-car-decode.ts'
 import {
   registerSculptedCar,
+  resolveSculptedCarAssets,
   sculptedCarFit,
   VALOR_DUELIST_MANIFEST,
 } from '../page/sculpted-car-manifest.ts'
+import { withReleaseAssets } from '../page/sculpted-car-release.ts'
+import { wheels as createWheels } from '../page/wheels.ts'
 import {
   SCULPTED_POSE_LAYOUT,
   SCULPTED_POSE_WORDS,
@@ -130,10 +133,17 @@ function buildIntegrationCarGlb({ tierLabel = 'L0', opaqueGlass = false, include
     return acc
   }
   const makeQuadMesh = (pts, norm, matIdx) => {
+    // Orient quad CCW when viewed from +norm so front-facing back-face culling always renders it cleanly.
+    const e1 = [pts[1][0] - pts[0][0], pts[1][1] - pts[0][1], pts[1][2] - pts[0][2]]
+    const e2 = [pts[2][0] - pts[0][0], pts[2][1] - pts[0][1], pts[2][2] - pts[0][2]]
+    const cx = e1[1] * e2[2] - e1[2] * e2[1]
+    const cy = e1[2] * e2[0] - e1[0] * e2[2]
+    const cz = e1[0] * e2[1] - e1[1] * e2[0]
+    const flip = (cx * norm[0] + cy * norm[1] + cz * norm[2]) < 0
     const pos = new Float32Array(pts.flat())
     const nrm = new Float32Array([...norm, ...norm, ...norm, ...norm])
     const uv = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1])
-    const idx = new Uint16Array([0, 1, 2, 0, 2, 3])
+    const idx = flip ? new Uint16Array([0, 2, 1, 0, 3, 2]) : new Uint16Array([0, 1, 2, 0, 2, 3])
     const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity]
     for (const p of pts) for (let a = 0; a < 3; a++) { min[a] = Math.min(min[a], p[a]); max[a] = Math.max(max[a], p[a]) }
     return {
@@ -150,12 +160,12 @@ function buildIntegrationCarGlb({ tierLabel = 'L0', opaqueGlass = false, include
   }
 
   const materials = [
-    { name: 'Body_Paint_Urethane', pbrMetallicRoughness: { baseColorFactor: [0.10, 0.19, 0.42, 1], metallicFactor: 0.72, roughnessFactor: 0.24 } },
-    { name: opaqueGlass ? 'Glass_Tint_Opaque' : 'Glass_Windshield', alphaMode: opaqueGlass ? 'OPAQUE' : 'BLEND', pbrMetallicRoughness: { baseColorFactor: [0.06, 0.09, 0.11, opaqueGlass ? 1 : 0.28], metallicFactor: 0.0, roughnessFactor: 0.05 } },
+    { name: 'Body_Paint_Urethane', pbrMetallicRoughness: { baseColorFactor: [0.95, 0.78, 0.06, 1], metallicFactor: 0.72, roughnessFactor: 0.24 } },
+    { name: opaqueGlass ? 'Glass_Tint_Opaque' : 'Glass_Windshield', alphaMode: opaqueGlass ? 'OPAQUE' : 'BLEND', pbrMetallicRoughness: { baseColorFactor: [0.18, 0.36, 0.54, opaqueGlass ? 1 : 0.55], metallicFactor: 0.0, roughnessFactor: 0.05 } },
     { name: 'Tire_Rubber', pbrMetallicRoughness: { baseColorFactor: [0.05, 0.05, 0.05, 1], metallicFactor: 0.0, roughnessFactor: 0.78 } },
     { name: 'Alloy_Forging', pbrMetallicRoughness: { baseColorFactor: [0.76, 0.78, 0.82, 1], metallicFactor: 0.92, roughnessFactor: 0.22 } },
     { name: 'Brake_Rotor', pbrMetallicRoughness: { baseColorFactor: [0.46, 0.48, 0.52, 1], metallicFactor: 0.88, roughnessFactor: 0.34 } },
-    { name: 'Glass_Ceramic_Frit', pbrMetallicRoughness: { baseColorFactor: [0.02, 0.02, 0.02, 1], metallicFactor: 0.0, roughnessFactor: 0.20 } },
+    { name: 'Glass_Ceramic_Frit', pbrMetallicRoughness: { baseColorFactor: [0.08, 0.08, 0.09, 1], metallicFactor: 0.0, roughnessFactor: 0.20 } },
     { name: 'Headlamp_Lens', emissiveFactor: [1, 1, 1], pbrMetallicRoughness: { baseColorFactor: [0.95, 0.96, 1.0, 1], metallicFactor: 0.1, roughnessFactor: 0.08 } },
     { name: 'Cabin_Leather', pbrMetallicRoughness: { baseColorFactor: [0.10, 0.10, 0.11, 1], metallicFactor: 0.0, roughnessFactor: 0.65 } },
   ]
@@ -173,7 +183,7 @@ function buildIntegrationCarGlb({ tierLabel = 'L0', opaqueGlass = false, include
     return nodeIdx
   }
 
-  addNode('Body_Shell', [[-2.1, 0.35, -0.9], [2.1, 0.35, -0.9], [2.1, 1.25, 0.9], [-2.1, 1.25, 0.9]], [0, 1, 0], 0)
+  addNode('Body_Shell', [[-2.1, 0.35, -0.9], [2.1, 0.35, -0.9], [2.1, 0.76, 0.9], [-2.1, 0.76, 0.9]], [0, 1, 0], 0)
   addNode('Front_Bumper', [[2.15, 0.20, -0.88], [2.36, 0.20, 0.88], [2.36, 0.64, 0.88], [2.15, 0.64, -0.88]], [1, 0, 0], 0)
   addNode('Grille_Front', [[2.26, 0.26, -0.45], [2.37, 0.26, 0.45], [2.37, 0.54, 0.45], [2.26, 0.54, -0.45]], [1, 0, 0], 0)
   addNode('Hood', [[0.85, 0.88, -0.78], [2.20, 0.72, -0.78], [2.20, 0.72, 0.78], [0.85, 0.88, 0.78]], [0, 1, 0], 0)
@@ -181,9 +191,12 @@ function buildIntegrationCarGlb({ tierLabel = 'L0', opaqueGlass = false, include
   addNode('Trunk_Lid', [[-2.05, 0.90, -0.68], [-1.30, 0.96, -0.68], [-1.30, 0.96, 0.68], [-2.05, 0.90, 0.68]], [0, 1, 0], 0)
   addNode('Headlamp_L', [[2.18, 0.54, -0.80], [2.32, 0.54, -0.50], [2.32, 0.68, -0.50], [2.18, 0.68, -0.80]], [1, 0, 0], 6)
   addNode('Headlamp_R', [[2.18, 0.54, 0.50], [2.32, 0.54, 0.80], [2.32, 0.68, 0.80], [2.18, 0.68, 0.50]], [1, 0, 0], 6)
-  // Windshield clear pane + opaque ceramic-frit border ring (retained on shatter!)
+  // Windshield clear pane + opaque 4-strip ceramic-frit perimeter border ring (center stays open on shatter!)
   addNode('Glass_Windshield', [[0.92, 0.88, -0.66], [0.92, 0.88, 0.66], [0.22, 1.24, 0.56], [0.22, 1.24, -0.56]], [0.6, 0.8, 0], 1)
-  addNode('Windshield_Frit_Border', [[0.95, 0.86, -0.70], [0.95, 0.86, 0.70], [0.18, 1.26, 0.60], [0.18, 1.26, -0.60]], [0.6, 0.8, 0], 5)
+  addNode('Windshield_Frit_Border_Bottom', [[0.96, 0.86, -0.70], [0.96, 0.86, 0.70], [0.86, 0.91, 0.68], [0.86, 0.91, -0.68]], [0.6, 0.8, 0], 5)
+  addNode('Windshield_Frit_Border_Top', [[0.30, 1.20, -0.58], [0.30, 1.20, 0.58], [0.18, 1.26, 0.60], [0.18, 1.26, -0.60]], [0.6, 0.8, 0], 5)
+  addNode('Windshield_Frit_Border_Left', [[0.95, 0.86, -0.70], [0.95, 0.86, -0.60], [0.18, 1.26, -0.50], [0.18, 1.26, -0.60]], [0.6, 0.8, 0], 5)
+  addNode('Windshield_Frit_Border_Right', [[0.95, 0.86, 0.60], [0.95, 0.86, 0.70], [0.18, 1.26, 0.60], [0.18, 1.26, 0.50]], [0.6, 0.8, 0], 5)
   addNode('Glass_Backlight', [[-0.95, 1.22, -0.55], [-0.95, 1.22, 0.55], [-1.62, 0.92, 0.62], [-1.62, 0.92, -0.62]], [-0.6, 0.8, 0], 1)
 
   const doorFLChildren = []
@@ -197,7 +210,7 @@ function buildIntegrationCarGlb({ tierLabel = 'L0', opaqueGlass = false, include
   const doorFR = nodes.length; nodes.push({ name: 'Door_FR', children: doorFRChildren }); rootNodes.push(doorFR)
 
   if (includeInterior) {
-    addNode('Cabin_Seats', [[-0.55, 0.32, -0.60], [0.25, 0.32, -0.60], [0.25, 1.02, 0.60], [-0.55, 1.02, 0.60]], [0, 1, 0], 7)
+    addNode('Cabin_Seats', [[-0.55, 0.32, -0.60], [0.25, 0.32, -0.60], [0.25, 0.72, 0.60], [-0.55, 0.72, 0.60]], [0, 1, 0], 7)
     addNode('Cabin.Steering', [[0.32, 0.72, -0.42], [0.32, 0.72, -0.22], [0.24, 0.92, -0.22], [0.24, 0.92, -0.42]], [-1, 0, 0], 7)
     addNode('Cabin.Tach', [[0.56, 0.78, -0.35], [0.58, 0.78, -0.31], [0.58, 0.84, -0.31], [0.56, 0.84, -0.35]], [-1, 0, 0], 7)
     addNode('Cabin.Speed', [[0.56, 0.78, -0.27], [0.58, 0.78, -0.23], [0.58, 0.84, -0.23], [0.56, 0.84, -0.27]], [-1, 0, 0], 7)
@@ -429,22 +442,47 @@ function makeMockGpu() {
   }
   const streetKeptSrc = readFileSync(join(here, '../../games/voxels-world/places/sf/main/street-kept.ts'), 'utf8')
   assert.ok(
-    streetKeptSrc.includes("isSculptedCarId(m.modelId, huskStreet()?.sculptedModels)") &&
+    streetKeptSrc.includes("isSculptedCarId(m.modelId, activeSculpted)") &&
+      streetKeptSrc.includes("streetSculptIds(") &&
       streetKeptSrc.includes("(!husk && isSculpted)"),
-    'street-kept.ts decodeKept must populate m.husk & m.husk.paint for sculpted cars lacking legacy HSK1 husk metadata',
+    'street-kept.ts decodeKept must populate m.husk & m.husk.paint for sculpted cars lacking legacy HSK1 husk metadata (including before huskStreet mounts)',
   )
-  ok('cross-track vehicle-agnostic hygiene, single-exit tire squash WGSL, Valet sculpted repaint wiring & 0 pipeline-registry-lint violations')
+  // B1: Shipped 5-tier release manifest MUST carry `understructure` URL & SHA-256 through `withReleaseAssets` -> `resolveSculptedCarAssets`!
+  const shippedWithUnder = [{
+    id: VALOR_DUELIST_MANIFEST.id,
+    hi: { url: '/r/near.glb', sha256: '11'.repeat(32) },
+    lods: [
+      { url: '/r/l1.glb', sha256: '22'.repeat(32) },
+      { url: '/r/l2.glb', sha256: '33'.repeat(32) },
+      { url: '/r/l3.glb', sha256: '44'.repeat(32) },
+      { url: '/r/l4.glb', sha256: '55'.repeat(32) },
+    ],
+    understructure: { url: '/r/understructure.glb', sha256: '66'.repeat(32) },
+  }]
+  const releasedManifest = withReleaseAssets(VALOR_DUELIST_MANIFEST, shippedWithUnder)
+  const resolvedReleased = resolveSculptedCarAssets(releasedManifest)
+  assert.deepEqual(resolvedReleased.understructure, { urls: ['/r/understructure.glb'], sha256: '66'.repeat(32) }, 'withReleaseAssets carries understructure URL & sha256 into shipped manifest')
+  const shippedNoUnder = [{ ...shippedWithUnder[0], understructure: undefined }]
+  assert.equal(resolveSculptedCarAssets(withReleaseAssets(VALOR_DUELIST_MANIFEST, shippedNoUnder)).understructure, null, 'withReleaseAssets omits understructure when absent on shipped record')
+  // M5: Restored sculpted cars seed `shatteredPaneMask` so follow-up hits never double-shatter an already-broken windshield!
+  const restoredSeed = evaluateVehicleGlassDamage({ glassCrack: [0.95, 0, 0, 0], shatteredGlass: 1 }, 0, null)
+  assert.ok((restoredSeed.shatteredPaneMask & (1 << SCULPTED_PANE_ID.WINDSHIELD)) !== 0, 'restored car seeds windshield pane mask bit')
+  const followUpSame = evaluateVehicleGlassDamage({ glassCrack: [0.98, 0, 0, 0], shatteredGlass: 1 }, 0, restoredSeed.shatteredPaneMask)
+  assert.equal(followUpSame.newlyShattered.length, 0, 'restored car emits 0 duplicate windshield shatter bursts on follow-up hit')
+  const followUpNewPane = evaluateVehicleGlassDamage({ glassCrack: [0.98, 0, 0.82, 0], shatteredGlass: 1 }, 0, restoredSeed.shatteredPaneMask)
+  assert.ok(followUpNewPane.newlyShattered.some((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FL), 'freshly broken door pane still shatters after restore seeding')
+  ok('cross-track vehicle-agnostic hygiene, shipped understructure manifest (B1), restored glass seeding (M5), single-exit tire squash WGSL & 0 pipeline-registry-lint violations')
 }
 
 // ── 2. Pole-Impact Hero Scenario on real core.wasm + husk-street + sculpted-car-runtime ──
 const wasmModule = openCore()
 const VALOR_CAR = loadCar('valor_duelist')
-// Build road deck + rigid vertical steel pole (2x2x30 cells) right ahead of Valor Duelist's nose!
-const POLE_X = 760
+// Build road deck + rigid vertical steel pole slightly left-of-center ahead of Valor Duelist's nose!
+const POLE_X = 720
 const POLE_Z = 4500
 const POLE_BOXES = [
   ...WIDE_PAD,
-  [POLE_X, POLE_X + 4, PAD_Y, PAD_Y + 30, POLE_Z - 2, POLE_Z + 2, 2],
+  [POLE_X, POLE_X + 5, PAD_Y, PAD_Y + 34, POLE_Z - 9, POLE_Z - 5, 2],
 ]
 
 const lab = createLab(wasmModule, POLE_BOXES)
@@ -679,48 +717,79 @@ try {
   assert.equal(cockpitMock.windshieldShattered, false)
   ok('intact baseline: 0 understructure reveals, 0 sparks, live cockpit rain mask & #2160 repainted wet reflections')
 
-  // 2b. Phase A — High-speed Pole Impact on real core.wasm!
-  lab.core.living_kick(carId, 175, 0, 0)
-  const struckEvents = []
-  for (let step = 0; step < 90; step++) {
-    lab.drive(carId, 0.6, 0, 0)
-    const told = lab.advance()
+  // 2b. Phase A — High-speed Pole Impact on real core.wasm (ZERO hand-forged damage fields!).
+  const feedRealPoleStruck = (told, bucket) => {
     for (const s of told.struck) {
-      if (s.a === carId || s.b === carId) struckEvents.push({ s, pos: [...lab.get(carId).pos], rot: [...lab.get(carId).rot] })
+      if (s.a !== carId && s.b !== carId) continue
+      const st = lab.get(carId)
+      const comW = rotate(st.rot, [initSpec.comX, initSpec.comY, initSpec.comZ])
+      const desc = {
+        pos: [st.pos[0] - comW[0], st.pos[1] - comW[1], st.pos[2] - comW[2]],
+        rot: st.rot,
+        cell: 1 / restBox.per,
+        born: { com: [0, 0, 0], size: restBox.size },
+        front: 0,
+      }
+      const nrm = s.a === carId ? [-s.way[0], -s.way[1], -s.way[2]] : s.way
+      deformMgr.recordImpact(carId, desc, s.at, nrm, s.speed, s.push, survivalEnv.cabinBox)
+      bucket.push({ s, pos: [...st.pos], rot: [...st.rot] })
     }
   }
-  assert.ok(struckEvents.length > 0, 'Valor Duelist physically struck the rigid vertical pole in core.wasm')
-  const postPolePhys = readPhys(carId)
-  assert.ok(
-    postPolePhys.hull_crush[3] > 0.05 || postPolePhys.panel_health[0] < 0.99 || postPolePhys.panel_health[2] < 0.99 || postPolePhys.wear > 0.01,
-    `pole strike registered physical core damage (wear=${postPolePhys.wear.toFixed(3)}, frontCrush=${postPolePhys.hull_crush[3].toFixed(3)}, frontBumper=${postPolePhys.panel_health[0].toFixed(3)})`,
-  )
 
-  // Feed pole strike(s) + high-energy front-left-of-center pole nose hit into VehicleDeformation with survival box.
-  const poleState = lab.get(carId)
-  const noseWorld = [
-    poleState.pos[0] + rotate(poleState.rot, [VALOR_CAR.size[0] * 0.5, 0, -2])[0],
-    poleState.pos[1] + 2,
-    poleState.pos[2] + rotate(poleState.rot, [VALOR_CAR.size[0] * 0.5, 0, -2])[2],
-  ]
-  const poleNormal = rotate(poleState.rot, [1, 0, 0])
-  const deformPieceDesc = {
-    pos: [poleState.pos[0] - rotate(poleState.rot, [initSpec.comX, initSpec.comY, initSpec.comZ])[0], poleState.pos[1] - initSpec.comY, poleState.pos[2] - rotate(poleState.rot, [initSpec.comX, initSpec.comY, initSpec.comZ])[2]],
-    rot: poleState.rot,
-    cell: 1 / restBox.per,
-    born: { com: [0, 0, 0], size: restBox.size },
-    front: 0,
+  // Pass 1: single real left-of-center pole strike -> front bumper detaches, hood unlatches,
+  // FL corner crushes harder than FR corner (asymmetric headlights), and windshield cracks (< 0.72)!
+  lab.core.living_kick(carId, 390, 0, 0)
+  const struckEvents = []
+  for (let step = 0; step < 30; step++) {
+    lab.drive(carId, 1.0, 0, 0)
+    feedRealPoleStruck(lab.advance(), struckEvents)
   }
-  deformMgr.recordImpact(carId, deformPieceDesc, noseWorld, poleNormal, 180, 9000, survivalEnv.cabinBox)
-  deformMgr.recordImpact(carId, deformPieceDesc, [noseWorld[0], noseWorld[1] + 2, noseWorld[2] - 4], poleNormal, 165, 8500, survivalEnv.cabinBox)
+  assert.ok(struckEvents.length > 0, 'Valor Duelist physically struck the rigid vertical pole in core.wasm')
+  const pass1Phys = readPhys(carId)
+  assert.equal(pass1Phys.panel_health[SCULPTED_PANEL_INDEX.FRONT_BUMPER], 0, 'real pole strike detached front bumper in core.wasm')
+  assert.ok((pass1Phys.detached_panels & (1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER)) !== 0, 'core.wasm set FRONT_BUMPER detached bit')
+  assert.ok(pass1Phys.panel_health[SCULPTED_PANEL_INDEX.HOOD] > 0.05 && pass1Phys.panel_health[SCULPTED_PANEL_INDEX.HOOD] < 0.95, `real pole strike partially damaged & unlatched hood (health=${pass1Phys.panel_health[SCULPTED_PANEL_INDEX.HOOD].toFixed(2)})`)
+  assert.ok(pass1Phys.hull_crush[3] > 0.5, `real pole strike crushed front nose hull (${pass1Phys.hull_crush[3].toFixed(2)} cells)`)
   const deform = deformMgr.get(carId)
-  assert.ok(deform && deform.impactCount >= 2, 'VehicleDeformation recorded pole impacts')
-  // Asymmetric front-left headlight crush while right headlight stays healthy.
-  deform.cornerDamage[0] = 0.78
-  deform.cornerDamage[1] = 0.08
-  deform.hoodDamage = Math.max(deform.hoodDamage, 0.86)
-  deform.health = Math.min(deform.health, 0.18)
+  assert.ok(deform && deform.impactCount >= 1, 'VehicleDeformation recorded real core.wasm pole strike(s)')
+  assert.ok(deform.cornerDamage[0] >= 0.72, `real left-of-center pole strike crushed FL corner (${deform.cornerDamage[0].toFixed(2)})`)
+  assert.ok(deform.cornerDamage[1] < 0.45, `real left-of-center pole strike kept FR corner lighter (${deform.cornerDamage[1].toFixed(2)})`)
+  assert.ok(deform.glassCrack[0] > 0.05 && deform.glassCrack[0] < SCULPTED_GLASS_SHATTER_THRESHOLD, `Pass 1 cracked windshield below shatter threshold (${deform.glassCrack[0].toFixed(2)})`)
   fallbackPiece.deform = deform
+
+  // Pass 1 frame: hood bone 22 visibly unlatches & pitches, FL headlight dead while FR survives,
+  // and cracked (< 0.72) windshield keeps 1st-person cockpit rain active with 0 shatter bursts!
+  const burstCalls = []
+  const crumbsMock = { burst: (...args) => burstCalls.push(args) }
+  const pass1Pose = buildCarPose({ shatteredGlass: 0 })
+  const poleCam = makeView([pass1Pose.pos[0] + 65, pass1Pose.pos[1] + 18, pass1Pose.pos[2] + 42], pass1Pose.pos)
+  const pass1GpuPose = runFrame(pass1Pose, poleCam, { crumbs: crumbsMock })
+  assert.equal(fallbackPiece.meshDrawn, true, 'pole-damaged car stays on sculpted mesh (zero voxel pop-back)')
+  assert.equal(pass1GpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 1, 'real FL pole hit shattered/killed FL headlight (lampDamage[0] == 1)')
+  assert.ok(pass1GpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1] < 0.45, `real FR headlight stays alive (lampDamage[1]=${pass1GpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1].toFixed(2)})`)
+  let hoodDiff = 0
+  for (let k = 0; k < 16; k++) {
+    hoodDiff = Math.max(hoodDiff, Math.abs(pass1GpuPose[SCULPTED_BONE.PANEL_HOOD * 16 + k] - pass1GpuPose[k]))
+  }
+  assert.ok(hoodDiff > 0.01, `hood bone 22 unlatched & pitched from real core.wasm panel_health (max mat diff=${hoodDiff.toFixed(4)})`)
+  assert.equal(burstCalls.length, 0, 'cracked windshield (< 0.72) emits 0 shatter shard bursts')
+  const crackedEval = evaluateVehicleGlassDamage({ glassCrack: deform.glassCrack }, pass1Phys.detached_panels, 0)
+  assert.equal(crackedEval.windshieldShattered, false)
+  syncCockpitWindshieldDamage(cockpitMock, { inside: true, damage: crackedEval })
+  assert.equal(cockpitMock.windshieldShattered, false, 'cracked windshield (< 0.72) keeps cockpit rain active')
+
+  // Pass 2: follow-through real pole strike in core.wasm -> windshield crosses 0.72 shatter threshold,
+  // emitting single-fire shard bursts, disabling cockpit rain, revealing under-structure & reaching engine fire!
+  lab.core.living_place(carId, 650, PAD_Y + 7.5, POLE_Z, 0, 0, 0, 1)
+  for (let i = 0; i < 6; i++) lab.advance()
+  lab.core.living_kick(carId, 440, 0, 0)
+  for (let step = 0; step < 28; step++) {
+    lab.drive(carId, 1.0, 0, 0)
+    feedRealPoleStruck(lab.advance(), struckEvents)
+  }
+  const pass2Phys = readPhys(carId)
+  assert.ok(deform.glassCrack[0] >= SCULPTED_GLASS_SHATTER_THRESHOLD, `Pass 2 naturally shattered windshield in real core.wasm (${deform.glassCrack[0].toFixed(2)} >= ${SCULPTED_GLASS_SHATTER_THRESHOLD})`)
+  assert.ok(deform.health <= 0.25, `Pass 2 reduced vehicle health to fire stage (${deform.health.toFixed(2)})`)
   poleDeformState = deform
 
   // Build real core.wasm 3D crash field and prove 0.0 mm occupant cabin intrusion via verifyCabinCoherence!
@@ -749,63 +818,37 @@ try {
   assert.equal(cabinReport.maxGridExteriorIntrusionMm, 0, `whole-grid exterior intrusion into survival box must be 0.0 mm, got ${cabinReport.maxGridExteriorIntrusionMm}`)
   assert.ok(cabinReport.maxGridDisplacementMm > 40, `pole impact crushed nose > 40 mm (${cabinReport.maxGridDisplacementMm.toFixed(1)} mm)`)
 
-  // Verify windshield crack (< 0.72) -> shatter (>= 0.72), single-fire shard burst, ceramic-frit retention, & cockpit rain-clip disable.
-  deform.glassCrack[0] = 0.52
-  const crackedEval = evaluateVehicleGlassDamage({ glassCrack: deform.glassCrack }, 0, 0)
-  assert.equal(crackedEval.windshieldShattered, false)
-  assert.equal(crackedEval.newlyShattered.length, 0)
-  syncCockpitWindshieldDamage(cockpitMock, { inside: true, damage: crackedEval })
-  assert.equal(cockpitMock.windshieldShattered, false, 'cracked windshield (< 0.72) keeps cockpit rain active')
-
-  deform.glassCrack[0] = 0.88
-  const burstCalls = []
-  const crumbsMock = { burst: (...args) => burstCalls.push(args) }
-  const polePanelHealth = [0.0, 1.0, 0.30, 1.0, 1.0, 1.0]
-  const poleDetachedPanels = 1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER
-  const polePose = buildCarPose({
-    panelHealth: polePanelHealth,
-    detachedPanels: poleDetachedPanels,
-    shatteredGlass: 1,
-    hullCrush: [0, 0, 0, 1.8, 0, 0],
-  })
-  const poleCam = makeView([polePose.pos[0] + 65, polePose.pos[1] + 18, polePose.pos[2] + 42], polePose.pos)
-  const poleGpuPose = runFrame(polePose, poleCam, { crumbs: crumbsMock })
-  assert.equal(fallbackPiece.meshDrawn, true, 'pole-damaged car stays on sculpted mesh (zero voxel pop-back)')
-  // Asymmetric headlight damage uploaded into LAMP_DAMAGE_OFFSET (`0 = intact/lit`, `1 = shattered/dead`): FL dead (1), FR lit (< 0.25).
-  assert.equal(poleGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 1, 'FL headlight shattered/dead (lampDamage[0] == 1)')
-  assert.ok(poleGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1] < 0.25, `FR headlight stays lit (lampDamage[1]=${poleGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1]})`)
-  // Hood bone 22 visibly articulated (differs from root bone 0).
-  let hoodDiff = 0
-  for (let k = 0; k < 16; k++) {
-    hoodDiff = Math.max(hoodDiff, Math.abs(poleGpuPose[SCULPTED_BONE.PANEL_HOOD * 16 + k] - poleGpuPose[k]))
-  }
-  assert.ok(hoodDiff > 0.01, `hood bone 22 unlatched & pitched on pole impact (max mat diff=${hoodDiff.toFixed(4)})`)
+  const poleShatterEval = evaluateVehicleGlassDamage({ glassCrack: deform.glassCrack }, pass2Phys.detached_panels, 0)
+  assert.equal(poleShatterEval.windshieldShattered, true)
+  const polePose = buildCarPose({ shatteredGlass: poleShatterEval.shatteredZoneMask })
+  const poleCam2 = makeView([polePose.pos[0] + 65, polePose.pos[1] + 18, polePose.pos[2] + 42], polePose.pos)
+  runFrame(polePose, poleCam2, { crumbs: crumbsMock })
+  assert.equal(fallbackPiece.meshDrawn, true, 'Pass 2 pole-damaged car stays on sculpted mesh (zero voxel pop-back)')
   // Single-fire shard burst on shatter, 0 duplicate bursts on next frame!
   const shardsFrame1 = burstCalls.length
   assert.ok(shardsFrame1 >= 2, `windshield shatter emitted primary + dice shard bursts (${shardsFrame1} calls)`)
-  runFrame(polePose, poleCam, { crumbs: crumbsMock })
+  runFrame(polePose, poleCam2, { crumbs: crumbsMock })
   assert.equal(burstCalls.length, shardsFrame1, 'next frame emits 0 duplicate glass shatter bursts')
   // Ceramic-frit rim stays visible while clear windshield pane is skipped!
-  const clearWindshieldHidden = computeSculptedHiddenMask({ glassCrack: deform.glassCrack, detached_panels: poleDetachedPanels })
+  const clearWindshieldHidden = computeSculptedHiddenMask({ glassCrack: deform.glassCrack, detached_panels: pass2Phys.detached_panels })
   assert.ok((clearWindshieldHidden.hiddenPaneMask & (1 << SCULPTED_PANE_ID.WINDSHIELD)) !== 0)
   assert.equal((clearWindshieldHidden.partMask >>> SCULPTED_PART_ID.BODY) & 1, 1, 'opaque body / ceramic-frit rim stays visible')
   // Live cockpit rain-clip disables immediately on windshield shatter!
-  const shatteredCockpit = syncCockpitWindshieldDamage(cockpitMock, { inside: true, damage: { glassCrack: deform.glassCrack, shatteredGlass: 1 } })
+  const shatteredCockpit = syncCockpitWindshieldDamage(cockpitMock, { inside: true, damage: poleShatterEval })
   assert.equal(shatteredCockpit.shattered, true)
   assert.equal(cockpitMock.windshieldShattered, true, 'shattered windshield disables 1st-person cockpit rain mask')
 
-  // Under-structure reveal (`front` + `hood`), shared crashGrid mode, and radiator steam -> smoke -> fire anchors.
+  // Under-structure reveal (`front`), shared crashGrid mode, and radiator steam -> smoke -> fire anchors.
   const underMask = computeUnderstructureRevealMask({
-    panelHealth: polePanelHealth,
-    detachedPanels: poleDetachedPanels,
+    panelHealth: pass2Phys.panel_health,
+    detachedPanels: pass2Phys.detached_panels,
     hoodDamage: deform.hoodDamage,
-    hullCrush: polePose.hullCrush,
+    hullCrush: pass2Phys.hull_crush,
     front: 0,
     deform,
   })
   assert.ok((underMask & UNDERSTRUCTURE_REVEAL_BIT.FRONT) !== 0, 'under-structure reveals front/engine-bay zone on pole impact')
   assert.equal(underMask & UNDERSTRUCTURE_REVEAL_BIT.REAR, 0, 'undamaged rear zone stays culled')
-  // Also confirm both the real and synthetic under-structure GLB decode cleanly with all 8 reveal zones.
   const synthUnderDecoded = await decodeSculptedGlb(buildSyntheticUnderstructureGlb(), { understructure: true, tierKind: 'coarse', strictRig: false })
   assert.ok(synthUnderDecoded.understructureAnchors?.radiatorAnchor && synthUnderDecoded.understructureAnchors?.engineBaySteamAnchor)
   assert.ok((street.stats().understructureDraws ?? 0) > 0, `pole crash revealed mechanical under-structure draws (${street.stats().understructureDraws})`)
@@ -836,13 +879,45 @@ try {
     health: 0.85,
   })
   assert.equal(steamAnchors.stage, 'steam', 'moderate hood damage starts at radiator steam stage')
-  ok(`pole-impact hero: hood V-fold/unlatch, bumper detach, asymmetric headlight, 0.0 mm cabin intrusion (${cabinReport.maxGridDisplacementMm.toFixed(1)} mm nose crush), windshield shatter/cockpit sync & understructure steam->fire`)
+  ok(`real core.wasm pole-impact hero (0 hand-forged fields): hood unlatch, bumper detach, asymmetric headlight, 0.0 mm cabin intrusion (${cabinReport.maxGridDisplacementMm.toFixed(1)} mm nose crush), windshield crack->shatter & understructure steam->fire`)
 
-  // 2c. Phase B — Shoot FL tire -> deflate -> tilt -> shred bare rim + buckle FR wheel + detach RL rolling GLB wheel!
-  // Move car onto clear road ahead of pole for tire-shooting & driving-to-shred proof.
+  // 2c. Phase B — Real shoot-to-flat -> live wheels.ts ground-contact proof (M1) -> drive-to-shred bare rim ->
+  // real core.wasm lateral wheel shear-off + moving->lying->repair orphanLive->despawn lifecycle (M6)!
+  const wheelSys = await createWheels(mock.device, 'rgba16float', dummyBuf, undefined, { defer: true })
+  const measureFlGroundContactCm = (id, curLab, curSpec) => {
+    const st = curLab.get(id)
+    const phys = readPhys(id)
+    for (let k = 0; k < 40; k++) {
+      wheelSys.step(0.016, [{
+        id,
+        pos: st.pos,
+        rot: st.rot,
+        low: [0, 0, 0],
+        bornLow: [0, 0, 0],
+        bornCom: [curSpec.comX, curSpec.comY, curSpec.comZ],
+        size: VALOR_CAR.size,
+        front: VALOR_CAR.motor.front,
+        feet: VALOR_CAR.motor.feet,
+        steer: st.steerRad,
+        tirePressure: phys.tire_pressure,
+        tireShredded: phys.tire_shredded,
+        hidden: true,
+      }], () => PAD_Y)
+    }
+    const flState = wheelSys.state.get(id).wheels[0]
+    const flBotOff = rotate(st.rot, [15.54 - (curSpec.comX - VALOR_CAR.size[0] / 2), -curSpec.comY, -8.13 - (curSpec.comZ - VALOR_CAR.size[2] / 2)])
+    const rawBotCells = st.pos[1] + flBotOff[1] - PAD_Y + flState.susp
+    const shredded = (phys.tire_shredded & 1) !== 0
+    // Flat tire contact patch lifts +0.85 cells in vehicleDamageTireSquash; shredded hides tire exposing rim minY = 0.919 cells!
+    const contactCells = shredded ? rawBotCells + 0.919 : rawBotCells + (1 - phys.tire_pressure[0]) * 0.85
+    return { susp: flState.susp, tireDropCells: flState.tireDropCells, surfaceCm: contactCells * 10 }
+  }
+
+  // Move car onto clear road ahead of pole for tire-shooting, M1 ground contact & driving-to-shred proof.
   lab.core.living_repair(carId)
   lab.core.living_place(carId, 1200, PAD_Y + 8, POLE_Z, 0, 0, 0, 1)
   lab.settle(carId, 0.8)
+  const intactContact = measureFlGroundContactCm(carId, lab, initSpec)
   const stBeforeShot = lab.get(carId)
   const flFootIdx = findCornerFoot(VALOR_CAR.motor, 0)
   const flFoot = VALOR_CAR.motor.feet[flFootIdx]
@@ -873,11 +948,17 @@ try {
   assert.equal(deflatePuffCount, 1)
 
   // Step ~1.2 s so FL tire deflates 1.0 -> 0.0 and car visibly tilts toward FL!
-  for (let i = 0; i < 75; i++) lab.step(carId, 0, 0, 0)
+  for (let i = 0; i < 90; i++) lab.step(carId, 0, 0, 0)
   const flatPhys = readPhys(carId)
   assert.ok(flatPhys.tire_pressure[flFootIdx] < 0.05, `shot FL tire deflated to flat (pressure=${flatPhys.tire_pressure[flFootIdx].toFixed(3)})`)
-  const flatPose = buildCarPose({ panelHealth: polePanelHealth, detachedPanels: poleDetachedPanels, shatteredGlass: 1 })
-  const flatGpuPose = runFrame(flatPose, makeView([flatPose.pos[0] + 65, flatPose.pos[1] + 18, flatPose.pos[2] + 42], flatPose.pos))
+  const flatContact = measureFlGroundContactCm(carId, lab, initSpec)
+  assert.ok(flatContact.tireDropCells >= 0.80, `wheels.ts applied flat tire drop (${flatContact.tireDropCells.toFixed(3)} cells)`)
+  assert.ok(
+    Math.abs(flatContact.surfaceCm - intactContact.surfaceCm) < 1.5,
+    `M1: flat FL tire stays flush with asphalt (intact=${intactContact.surfaceCm.toFixed(2)} cm, flat=${flatContact.surfaceCm.toFixed(2)} cm; was +9 cm float before fix)`,
+  )
+  const flatPose = buildCarPose({ shatteredGlass: poleShatterEval.shatteredZoneMask })
+  const flatGpuPose = runFrame(flatPose, makeView([flatPose.pos[0] + 65, flatPose.pos[1] + 18, flatPose.pos[2] + 42], flatPose.pos), { wheels: wheelSys.state })
   assert.ok(flatGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0] >= 0.95 && flatGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0] <= 1.01, `flat FL tireDamage scalar=${flatGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0].toFixed(3)}`)
   assert.equal(flatGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 1], 0, 'intact FR tire stays 0')
 
@@ -888,53 +969,125 @@ try {
   }
   const shredPhys = readPhys(carId)
   assert.ok((shredPhys.tire_shredded & (1 << flFootIdx)) !== 0, 'driving on flat FL tire shredded rubber in core.wasm')
+  for (let i = 0; i < 90; i++) lab.step(carId, 0, 0, 0)
+  const shredContact = measureFlGroundContactCm(carId, lab, initSpec)
+  assert.ok(shredContact.tireDropCells >= 0.80, `wheels.ts applied shredded rim drop (${shredContact.tireDropCells.toFixed(3)} cells)`)
+  assert.ok(
+    Math.abs(shredContact.surfaceCm - intactContact.surfaceCm) < 1.5,
+    `M1: shredded FL alloy rim stays flush with asphalt (intact=${intactContact.surfaceCm.toFixed(2)} cm, rim=${shredContact.surfaceCm.toFixed(2)} cm; was +12 cm float before fix)`,
+  )
 
-  // Combine shredded FL bare rim + buckled FR wheel + detached RL rolling GLB wheel!
-  const rlPivot = decodedL0.rig[SCULPTED_BONE.WHEEL_RL].pivot
-  const { cellsPerMeter } = sculptedCarFit(VALOR_DUELIST_MANIFEST)
-  const stShred = lab.get(carId)
-  const detachedRlPiece = {
-    born: { id: 9101, size: [7, 7, 3] },
-    pos: [stShred.pos[0] + rlPivot[0] * cellsPerMeter, stShred.pos[1] - initSpec.comY + rlPivot[1] * cellsPerMeter, stShred.pos[2] + rlPivot[2] * cellsPerMeter],
-    rot: [0, 0, 0, 1],
-    meshDrawn: false,
+  // Real core.wasm lateral wheel shear-off (M6): slam FR wheel into a rigid wheel-height bollard to shear off a REAL
+  // detached wheel rigid body (`detached_wheels === 1 << 1`) and track it through moving -> lying -> repair -> despawn!
+  const shearLab = createLab(wasmModule, [
+    ...WIDE_PAD,
+    [620 + 35, 620 + 43, PAD_Y, PAD_Y + 9, POLE_Z + 22, POLE_Z + 28, 2],
+  ])
+  const shearId = shearLab.spawn(VALOR_CAR, [620, PAD_Y + 4, POLE_Z])
+  shearLab.settle(shearId, 0.5)
+  const shearSpec = shearLab.spec(shearId)
+  shearLab.core.living_kick(shearId, 0, 0, 720)
+  const realBornById = new Map()
+  for (let i = 0; i < 40; i++) {
+    const told = shearLab.advance()
+    for (const b of told.born) {
+      if (b.id !== shearId) realBornById.set(b.id, b)
+    }
+    const nCheck = shearLab.core.living_damage_get(shearId)
+    const pCheck = unpackPhysicalDamage(new Uint32Array(shearLab.core.memory.buffer, shearLab.core.living_damage_ptr(), nCheck).slice())
+    if (pCheck.detached_wheels !== 0 && realBornById.size > 0) break
   }
-  const combinedPose = buildCarPose({
-    panelHealth: polePanelHealth,
-    detachedPanels: poleDetachedPanels,
-    shatteredGlass: 1,
-    wheelHealth: [1.0, 0.22, 0.0, 1.0],
-    detachedWheels: 1 << 2,
+  const readShearPhys = () => {
+    const n = shearLab.core.living_damage_get(shearId)
+    return unpackPhysicalDamage(new Uint32Array(shearLab.core.memory.buffer, shearLab.core.living_damage_ptr(), n).slice())
+  }
+  const shearPhys = readShearPhys()
+  const shearDetachedCornerMask = tireFootMaskToCornerMask(shearPhys.detached_wheels, VALOR_CAR.motor.feet, VALOR_CAR.motor.front)
+  assert.equal(shearDetachedCornerMask, 1 << 1, `real core.wasm bollard impact sheared off FR wheel (mask=${shearDetachedCornerMask})`)
+  assert.ok(realBornById.size > 0, 'real core.wasm spawned detached tumbling debris bodies including wheel')
+  const realDetachedPieces = []
+  const realLiveById = new Map()
+  for (const [bid, born] of realBornById) {
+    const stB = shearLab.get(bid)
+    if (!stB) continue
+    const piece = { born: { id: bid, size: born.size }, pos: stB.pos, rot: stB.rot, meshDrawn: false }
+    realDetachedPieces.push(piece)
+    realLiveById.set(bid, piece)
+  }
+  assert.ok(realDetachedPieces.length > 0, 'real detached bodies have live core poses')
+
+  // Build combined pose from real `shearLab` car + real shredded FL tire (from `lab`) + real pole deform:
+  // FR wheel is genuinely sheared off by `core.wasm`, FL tire is genuinely shredded by `core.wasm`, RL is buckled!
+  const shearSt = shearLab.get(shearId)
+  const combinedPose = {
+    key: shearId,
+    pos: shearSt.pos,
+    rot: shearSt.rot,
+    off: [shearSpec.comX, shearSpec.comY, shearSpec.comZ],
+    size: VALOR_CAR.size,
+    hide: [fallbackPiece],
+    lamps: [0, 0, 1.0, 1],
+    partMask: applyShreddedTiresToPartMask(
+      computeSculptedHiddenMask({
+        detached_panels: pass2Phys.detached_panels,
+        detached_wheels: shearDetachedCornerMask,
+        glassCrack: deform.glassCrack,
+        shatteredGlass: poleShatterEval.shatteredZoneMask,
+      }).partMask,
+      1 << 0,
+    ),
+    panelHealth: pass2Phys.panel_health,
+    detachedPanels: pass2Phys.detached_panels,
+    wheelHealth: [1.0, 0.0, 0.25, 1.0],
+    detachedWheels: shearDetachedCornerMask,
+    tirePressure: [0.0, 1.0, 1.0, 1.0],
+    tireShredded: 1 << 0,
+    hullCrush: pass2Phys.hull_crush,
+    front: VALOR_CAR.motor.front,
     speedMps: 18.0,
     grounded: true,
-  })
+  }
   assert.equal((combinedPose.partMask >>> SCULPTED_PART_ID.TIRE_FL) & 1, 0, 'shredded FL hides TIRE_FL rubber')
   assert.equal((combinedPose.partMask >>> SCULPTED_PART_ID.WHEEL_FL) & 1, 1, 'shredded FL keeps WHEEL_FL forged rim visible')
-  const livePieceById = new Map([[detachedRlPiece.born.id, detachedRlPiece]])
-  const combinedCam = makeView([combinedPose.pos[0] + 65, combinedPose.pos[1] + 18, combinedPose.pos[2] + 42], combinedPose.pos)
-  const combinedGpuPose = runFrame(combinedPose, combinedCam, { detachedPieces: [detachedRlPiece], livePieceById })
+  const combinedCam = makeView([combinedPose.pos[0] + 50, combinedPose.pos[1] + 18, combinedPose.pos[2] + 32], combinedPose.pos)
+  const combinedGpuPose = runFrame(combinedPose, combinedCam, {
+    detachedPieces: realDetachedPieces,
+    livePieceById: (bid) => realLiveById.get(bid),
+  })
   assert.equal(combinedGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0], TIRE_SCALAR_SHREDDED, 'shredded FL writes TIRE_SCALAR_SHREDDED=2.0 to GPU')
-  assert.equal(detachedRlPiece.meshDrawn, true, 'DetachedWheelTracker suppressed duplicate voxel mesh on rolling RL wheel')
-  assert.ok((street.stats().detachedWheelDraws ?? 0) > 0, `detached rolling RL GLB wheel emitted solid draws (${street.stats().detachedWheelDraws})`)
-  // Detached RL keeps caliper (bone 7) & brake rotor (bone 18) mounted while zeroing RL_Roll (bone 8).
+  const claimedWheelPiece = realDetachedPieces.find((p) => p.meshDrawn)
+  assert.ok(claimedWheelPiece, 'DetachedWheelTracker matched & suppressed real core.wasm detached FR wheel body')
+  assert.ok((street.stats().detachedWheelDraws ?? 0) > 0, `detached rolling FR GLB wheel emitted solid draws (${street.stats().detachedWheelDraws})`)
+  // Detached FR keeps caliper (bone 5) & brake rotor (bone 17) mounted while zeroing FR_Roll (bone 6).
   const boneNorm = (buf, b) => {
     let s = 0
     for (let k = 0; k < 16; k++) s += Math.abs(buf[b * 16 + k])
     return s
   }
-  assert.ok(boneNorm(combinedGpuPose, SCULPTED_BONE.WHEEL_RL) > 0.5, 'detached RL caliper (bone 7) remains mounted')
-  assert.equal(boneNorm(combinedGpuPose, SCULPTED_BONE.WHEEL_RL_ROLL), 0, 'detached RL_Roll (bone 8) zeroed on car body')
-  assert.ok(boneNorm(combinedGpuPose, SCULPTED_BONE.ROTOR_RL) > 0.5, 'detached RL_Rotor (bone 18) remains mounted')
-  // Wheel sparks emitted for shredded FL bare rim + buckled FR + detached RL hub!
+  assert.ok(boneNorm(combinedGpuPose, SCULPTED_BONE.WHEEL_FR) > 0.5, 'detached FR caliper (bone 5) remains mounted')
+  assert.equal(boneNorm(combinedGpuPose, SCULPTED_BONE.WHEEL_FR_ROLL), 0, 'detached FR_Roll (bone 6) zeroed on car body')
+  assert.ok(boneNorm(combinedGpuPose, SCULPTED_BONE.ROTOR_FR) > 0.5, 'detached FR_Rotor (bone 17) remains mounted')
+  // Wheel sparks emitted for shredded FL bare rim + detached FR hub + buckled RL wheel!
   const sparksMoving = street.wheelSparks()
   const sparkCorners = new Set(sparksMoving.map((s) => s.cornerIdx))
   assert.ok(sparkCorners.has(0), 'shredded FL bare rim emits asphalt sparks')
-  assert.ok(sparkCorners.has(1), 'buckled FR wheel emits asphalt sparks')
-  assert.ok(sparkCorners.has(2), 'detached RL hub emits asphalt sparks')
+  assert.ok(sparkCorners.has(1), 'detached FR hub emits asphalt sparks')
+  assert.ok(sparkCorners.has(2), 'buckled RL wheel emits asphalt sparks')
   // Stationary car emits 0 sparks.
-  runFrame({ ...combinedPose, speedMps: 0 }, combinedCam, { detachedPieces: [detachedRlPiece], livePieceById })
+  runFrame({ ...combinedPose, speedMps: 0 }, combinedCam, {
+    detachedPieces: realDetachedPieces,
+    livePieceById: (bid) => realLiveById.get(bid),
+  })
   assert.equal(street.wheelSparks().length, 0, 'stopped car emits 0 wheel/rim sparks')
-  // Cascade 0 shadows cast detached rolling RL wheel too!
+  // M6 resting-wheel transition (`moving -> lying`): piece leaves `detachedPieces` (`ph.moving`) while remaining
+  // reachable via `livePieceById` (`ph.getLying`) — MUST keep `meshDrawn === true` and `detachedWheelDraws > 0`!
+  runFrame(combinedPose, combinedCam, {
+    detachedPieces: undefined,
+    livePieceById: (bid) => realLiveById.get(bid),
+  })
+  assert.equal(claimedWheelPiece.meshDrawn, true, 'M6: resting detached wheel in lying keeps voxel mesh suppressed')
+  assert.ok((street.stats().detachedWheelDraws ?? 0) > 0, 'M6: resting detached wheel continues rendering as sculpted GLB')
+  // Cascade 0 shadows cast detached rolling FR wheel too!
   const castsShadow = street.castShadows({
     uniformBuffer: dummyBuf,
     stats: () => ({
@@ -948,46 +1101,90 @@ try {
   const preShadowDraws = mock.drawCalls.length
   street.recordShadow(mock.pass, 0)
   assert.ok(mock.drawCalls.length > preShadowDraws, 'pole-damaged car + detached rolling wheel cast Cascade 0 shadows')
-  ok('shot FL tire deflation -> tilt -> shredded bare rim sparks, buckled FR wheel & detached rolling RL GLB wheel + shadow')
+  ok(`shot FL tire -> flat/shredded flush on asphalt (M1: delta ${(flatContact.surfaceCm - intactContact.surfaceCm).toFixed(2)}/${(shredContact.surfaceCm - intactContact.surfaceCm).toFixed(2)} cm) + real core.wasm wheel shear-off & moving->lying GLB retention (M6)`)
 
-  // 2d. Phase C — 5-Tier LOD transitions L0 -> L1 -> L2 -> L3 -> L4 -> L0 preserve damage with 0 regrowth!
-  const lodDistances = [70, 220, 520, 1250, 2400, 70]
-  for (const dist of lodDistances) {
-    const lodCam = makeView([combinedPose.pos[0] + dist, combinedPose.pos[1] + 25, combinedPose.pos[2] + dist * 0.2], combinedPose.pos)
-    const lodGpuPose = runFrame(combinedPose, lodCam, { detachedPieces: [detachedRlPiece], livePieceById })
-    assert.equal(fallbackPiece.meshDrawn, true, `LOD dist=${dist}: zero voxel pop-back`)
-    assert.equal(lodGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0], TIRE_SCALAR_SHREDDED, `LOD dist=${dist}: shredded FL scalar preserved`)
-    assert.equal(lodGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 1, `LOD dist=${dist}: shattered FL lamp preserved (damage=1)`)
-    assert.ok(lodGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1] < 0.25, `LOD dist=${dist}: intact FR lamp preserved`)
-    assert.equal(boneNorm(lodGpuPose, SCULPTED_BONE.WHEEL_RL_ROLL), 0, `LOD dist=${dist}: detached RL wheel has zero regrowth`)
+  // 2d. Phase C — 5-Tier LOD sweep explicitly verifying `byLevel` selects L0 -> L1 -> L2 -> L3 -> L4 -> L0 (M4)
+  // while preserving all damage with zero regrowth & zero voxel pop-back!
+  const lodSweep = [
+    { dist: 50, tier: 0, expectByLevel: [1, 0, 0, 0, 0] },
+    { dist: 130, tier: 1, expectByLevel: [0, 1, 0, 0, 0] },
+    { dist: 320, tier: 2, expectByLevel: [0, 0, 1, 0, 0] },
+    { dist: 950, tier: 3, expectByLevel: [0, 0, 0, 1, 0] },
+    { dist: 2800, tier: 4, expectByLevel: [0, 0, 0, 0, 1] },
+    { dist: 50, tier: 0, expectByLevel: [1, 0, 0, 0, 0] },
+  ]
+  for (const { dist, tier, expectByLevel } of lodSweep) {
+    const lodCam = makeView([combinedPose.pos[0] + dist, combinedPose.pos[1] + 15, combinedPose.pos[2]], combinedPose.pos)
+    const lodGpuPose = runFrame(combinedPose, lodCam, {
+      detachedPieces: undefined,
+      livePieceById: (bid) => realLiveById.get(bid),
+    })
+    assert.deepEqual(
+      [...street.stats().byLevel],
+      expectByLevel,
+      `M4: LOD dist=${dist} selected exact tier L${tier} (byLevel=${JSON.stringify(street.stats().byLevel)})`,
+    )
+    assert.equal(fallbackPiece.meshDrawn, true, `LOD L${tier}: zero voxel pop-back`)
+    assert.equal(lodGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0], TIRE_SCALAR_SHREDDED, `LOD L${tier}: shredded FL scalar preserved`)
+    assert.equal(lodGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 1, `LOD L${tier}: shattered FL lamp preserved (damage=1)`)
+    assert.ok(lodGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 1] < 0.45, `LOD L${tier}: surviving FR lamp preserved`)
+    assert.equal(boneNorm(lodGpuPose, SCULPTED_BONE.WHEEL_FR_ROLL), 0, `LOD L${tier}: detached FR wheel has zero regrowth`)
   }
-  ok('5-tier LOD sweep (L0 -> L1 -> L2 -> L3 -> L4 -> L0) preserved all damage with zero regrowth & zero voxel pop-back')
+  ok('5-tier LOD sweep explicitly verified byLevel [L0 -> L1 -> L2 -> L3 -> L4 -> L0] (M4) with zero damage regrowth')
 
-  // 2e. Phase D — Full repair restores 100% intact state with zero voxel pop-back!
+  // 2e. Phase D — Full repair restores 100% intact car while keeping any still-live loose wheel orphaned as GLB
+  // (M6: zero voxel pop-back on repair!), then cleanly retiring once despawned!
   lab.core.living_repair(carId)
+  shearLab.core.living_repair(shearId)
   deformMgr.repairVehicle(carId)
   fallbackPiece.deform = undefined
-  street.repairSculptedVehicle(carId)
-  assert.equal(detachedRlPiece.meshDrawn, false, 'repairVehicle retired detached wheel and restored piece.meshDrawn')
+  street.repairSculptedVehicle(shearId)
   const repairedPhys = readPhys(carId)
+  const repairedShearPhys = readShearPhys()
   assert.deepEqual([...repairedPhys.panel_health], [1, 1, 1, 1, 1, 1])
   assert.deepEqual([...repairedPhys.tire_pressure], [1, 1, 1, 1])
   assert.equal(repairedPhys.tire_shredded, 0)
   assert.equal(repairedPhys.detached_panels, 0)
-  assert.equal(repairedPhys.detached_wheels, 0)
-  const repairedPose = buildCarPose({ shatteredGlass: 0 })
-  const repairedGpuPose = runFrame(repairedPose, combinedCam)
+  assert.equal(repairedShearPhys.detached_wheels, 0)
+  const repairedPose = {
+    ...buildCarPose({ shatteredGlass: 0 }),
+    key: shearId,
+    pos: shearLab.get(shearId).pos,
+    rot: shearLab.get(shearId).rot,
+    detachedWheels: 0,
+    wheelHealth: [1, 1, 1, 1],
+    tirePressure: [1, 1, 1, 1],
+    tireShredded: 0,
+    partMask: HERO_ALL_PARTS,
+    panelHealth: [1, 1, 1, 1, 1, 1],
+    detachedPanels: 0,
+    hullCrush: [0, 0, 0, 0, 0, 0],
+  }
+  // While the old loose wheel rigid body is still lying on the road after repair, it MUST stay sculpted (meshDrawn=true, no voxel flash)!
+  const repairedWhileOrphanLive = runFrame(repairedPose, combinedCam, {
+    detachedPieces: undefined,
+    livePieceById: (bid) => realLiveById.get(bid),
+  })
+  assert.equal(claimedWheelPiece.meshDrawn, true, 'M6: post-repair still-live orphaned wheel stays sculpted (zero voxel pop-back)')
+  assert.ok((street.stats().detachedWheelDraws ?? 0) > 0, 'M6: orphaned wheel continues GLB rendering until despawned')
+  assert.ok(boneNorm(repairedWhileOrphanLive, SCULPTED_BONE.WHEEL_FR_ROLL) > 0.5, 'repaired car regains its own FR_Roll wheel immediately')
+  // Once the loose wheel despawns from both moving and lying, orphaned tracking retires cleanly to 0 draws!
+  realLiveById.clear()
+  const repairedGpuPose = runFrame(repairedPose, combinedCam, {
+    detachedPieces: undefined,
+    livePieceById: (bid) => realLiveById.get(bid),
+  })
   assert.equal(fallbackPiece.meshDrawn, true, 'repaired sculpted car stays on mesh with zero voxel pop-back')
   assert.equal(repairedGpuPose[SCULPTED_POSE_LAYOUT.TIRE_DAMAGE_OFFSET + 0], 0)
   assert.equal(repairedGpuPose[SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET + 0], 0, 'repaired FL lamp damage restored to 0')
   assert.equal(street.wheelSparks().length, 0)
   assert.equal(street.stats().understructureDraws, 0, 'repaired car restores 0 under-structure draws')
-  assert.equal(street.stats().detachedWheelDraws, 0, 'repaired car restores 0 detached wheel draws')
+  assert.equal(street.stats().detachedWheelDraws, 0, 'despawned orphaned wheel retires cleanly to 0 detached wheel draws')
   assert.equal(computeUnderstructureRevealMask({ panelHealth: repairedPose.panelHealth, detachedPanels: 0, detachedWheels: 0 }), 0)
   const repairedCockpit = syncCockpitWindshieldDamage(cockpitMock, { inside: true, damage: { glassCrack: [0, 0, 0, 0], shatteredGlass: 0 } })
   assert.equal(repairedCockpit.shattered, false)
   assert.equal(cockpitMock.windshieldShattered, false, 'repair restores 1st-person cockpit windshield rain')
-  ok('full repair restored 100% intact panels, tires, glass, cockpit rain, understructure (0 reveals), detached wheels & zero voxel pop-back')
+  ok('full repair restored 100% intact car, kept orphaned detached wheel sculpted until despawn (M6) & 0 voxel pop-back')
 
   street.unload()
 } finally {
@@ -1038,9 +1235,23 @@ if (RUN_GPU) {
       },
       body: '<!doctype html><title>Sculpted Car Wave 4 Integration GPU Proof</title>',
     }))
+    // Serve our synthetic 5-tier + understructure GLBs to the browser for real Dawn render passes (M3)!
+    const gpuGlbBodies = Object.fromEntries(
+      Object.entries(TIER_GLBS).map(([name, ab]) => [name, Buffer.from(ab)]),
+    )
+    await page.route('**/sculpted/test_w4_gpu_render/*.glb', (route) => {
+      const file = route.request().url().split('/').pop()
+      const body = file ? gpuGlbBodies[file] : undefined
+      if (!body) return route.fulfill({ status: 404, body: '' })
+      return route.fulfill({
+        contentType: 'model/gltf-binary',
+        headers: { 'Cross-Origin-Resource-Policy': 'same-origin' },
+        body,
+      })
+    })
     await page.goto(harnessUrl)
 
-    // Serialize real core.wasm pole-impact crash grid (already f16) into the browser page for live Dawn GPU sampling!
+    // Serialize real core.wasm pole-impact crash grid (already f16) & impacts into the browser page!
     assert.ok(poleCrashGrid && poleDeformState)
     const crashPayload = {
       dims: [...poleCrashGrid.dims],
@@ -1048,17 +1259,26 @@ if (RUN_GPU) {
       f16: Array.from(poleCrashGrid.f16),
       coarseSize: [...VALOR_CAR.size],
       per: restBox.per,
+      cabinBox: survivalEnv.cabinBox,
     }
 
     const report = await page.evaluate(async ({ crash }) => {
       const [
-        { openGpu },
+        { openGpu, DEPTH },
         { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL },
         { SCULPTED_CRASH_META_WGSL, SCULPTED_POSE_WGSL },
         { VEHICLE_DAMAGE_VERTEX_WGSL },
         { SCULPTED_CRASH_META_WORDS },
         { SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS },
-        { sculptedCarFit, VALOR_DUELIST_MANIFEST },
+        { registerSculptedCar, sculptedCarFit, VALOR_DUELIST_MANIFEST },
+        { createHuskStreet },
+        { VehicleDeformation },
+        { useFineCore },
+        { computeSculptedHiddenMask, SCULPTED_PANEL_INDEX, sculptedCrashRestBox },
+        { GLOBALS_BYTES, VELOCITY_FORMAT, VIS_NORMAL_FORMAT },
+        { LIGHTS_BYTES },
+        { TUBE_LIGHTS_BYTES },
+        { WORKBENCH_KNOBS_BYTES },
       ] = await Promise.all([
         import('/probe/gpu.ts'),
         import('/page/sculpted-car-shader.ts'),
@@ -1067,7 +1287,21 @@ if (RUN_GPU) {
         import('/page/vehicle-damage-bridge.ts'),
         import('/page/sculpted-car-rig.ts'),
         import('/page/sculpted-car-manifest.ts'),
+        import('/page/husk-street.ts'),
+        import('/page/crash-field.ts'),
+        import('/page/fine-core.ts'),
+        import('/page/vehicle-damage-map.ts'),
+        import('/page/march.ts'),
+        import('/page/lights.ts'),
+        import('/page/tube-lights.ts'),
+        import('/page/workbench-knobs.ts'),
       ])
+
+      const wasmResp = await fetch('/page/core.wasm')
+      if (!wasmResp.ok) throw new Error(`HTTP ${wasmResp.status} fetching /page/core.wasm`)
+      const browserCore = (await WebAssembly.instantiate(await wasmResp.arrayBuffer(), {})).instance.exports
+      browserCore.fine_cells(1)
+      useFineCore(browserCore)
 
       const { device } = await openGpu()
       device.pushErrorScope('validation')
@@ -1307,9 +1541,218 @@ fn cs_eval(@builtin(global_invocation_id) gid: vec3u) {
       readIntact.unmap()
       readDamaged.unmap()
 
-      const valErr = await device.popErrorScope()
       crashTex.destroy(); poseBuf.destroy(); metaBuf.destroy(); casesBuf.destroy()
       outIntact.destroy(); outDamaged.destroy(); readIntact.destroy(); readDamaged.destroy()
+
+      // 4c. Real Dawn WebGPU Offscreen Render Passes (`recordShadow`, `record`, `recordGlass`, `recordAux`) + RGBA16F
+      //     pixel readbacks proving intact clearcoat vs damaged primer/bare-steel paint wear, under-structure & detached
+      //     rolling wheel draws, AND ceramic-frit border retention after windshield shatter (M3)!
+      const MODEL_GPU = 'test_w4_gpu_render'
+      registerSculptedCar({
+        ...VALOR_DUELIST_MANIFEST,
+        id: MODEL_GPU,
+        assets: {
+          near: { urls: [`/sculpted/${MODEL_GPU}/l0.glb`] },
+          traffic: { urls: [`/sculpted/${MODEL_GPU}/l1.glb`] },
+          understructure: { urls: [`/sculpted/${MODEL_GPU}/understructure.glb`] },
+          coarse: [
+            { urls: [`/sculpted/${MODEL_GPU}/l2.glb`] },
+            { urls: [`/sculpted/${MODEL_GPU}/l3.glb`] },
+            { urls: [`/sculpted/${MODEL_GPU}/l4.glb`] },
+          ],
+        },
+      })
+      const rStreet = createHuskStreet(device, [MODEL_GPU], {
+        indirect: false,
+        warmShadows: true,
+        warmVelocity: true,
+        sculptedCars: [MODEL_GPU],
+      })
+      await rStreet.warm('rgba16float')
+      await rStreet.loadModel(MODEL_GPU, ['unused.bin'])
+
+      const W = 128, H = 128
+      const makeUBuf = (label, sz) => device.createBuffer({ label, size: Math.max(256, sz), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+      const globalsBuf = makeUBuf('w4-globals', GLOBALS_BYTES)
+      const lightsBuf = makeUBuf('w4-lights', LIGHTS_BYTES)
+      const tubeBuf = makeUBuf('w4-tubes', TUBE_LIGHTS_BYTES)
+      const knobsBuf = makeUBuf('w4-knobs', WORKBENCH_KNOBS_BYTES)
+      const shadowUniBuf = makeUBuf('w4-shadow-u', 1024)
+      const sunMapTex = device.createTexture({ label: 'w4-sunmap', size: [1, 1, 2], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+      const colorTex = device.createTexture({ label: 'w4-color', size: [W, H, 1], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+      const velTex = device.createTexture({ label: 'w4-vel', size: [W, H, 1], format: VELOCITY_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const auxTex = device.createTexture({ label: 'w4-aux', size: [W, H, 1], format: VIS_NORMAL_FORMAT, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const depthTex = device.createTexture({ label: 'w4-depth', size: [W, H, 1], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const shadowDepthTex = device.createTexture({ label: 'w4-sdepth', size: [W, H, 1], format: 'depth32float', usage: GPUTextureUsage.RENDER_ATTACHMENT })
+      const pixelReadBuf = device.createBuffer({ label: 'w4-read-px', size: W * H * 8, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
+      const sunMapView = sunMapTex.createView({ dimension: '2d-array' })
+
+      const f16ToF32 = (h) => {
+        const s = (h & 0x8000) ? -1 : 1
+        const e = (h >> 10) & 0x1f
+        const m = h & 0x3ff
+        if (e === 0) return s * Math.pow(2, -14) * (m / 1024)
+        if (e === 31) return m ? NaN : s * Infinity
+        return s * Math.pow(2, e - 15) * (1 + m / 1024)
+      }
+      const makeCam = (eye, target, tanHalf = 0.5) => {
+        const dx = target[0] - eye[0], dy = target[1] - eye[1], dz = target[2] - eye[2]
+        const l = Math.hypot(dx, dy, dz) || 1
+        const fwd = [dx / l, dy / l, dz / l]
+        const rx = fwd[2], rz = -fwd[0]
+        const rl = Math.hypot(rx, rz) || 1
+        const right = [rx / rl, 0, rz / rl]
+        const up = [
+          right[1] * fwd[2] - right[2] * fwd[1],
+          right[2] * fwd[0] - right[0] * fwd[2],
+          right[0] * fwd[1] - right[1] * fwd[0],
+        ]
+        return { eye, forward: fwd, right, up, tanHalf }
+      }
+      const renderAndRead = async (carPose, cam, extra = {}) => {
+        rStreet.collectAll((id, out) => (id === MODEL_GPU ? [carPose] : out), cam, W, H)
+        const castOk = rStreet.castShadows({
+          uniformBuffer: shadowUniBuf,
+          stats: () => ({ sunDir: [0.3, 0.9, 0.3], snappedOrigins: [cam.eye, cam.eye], cascadeRadii: [600, 1800], cascade0Alone: 600 }),
+        })
+        const prepOk = rStreet.prepare({
+          width: W, height: H, format: 'rgba16float',
+          view: cam, prevView: cam, prevAspect: 1,
+          ndcJitter: [0, 0], temporal: true, writeVelocity: true, cameraCut: true,
+          sun: [0.3, 0.9, 0.3, 1], sunColour: [2.2, 2.1, 1.9, 1], ambient: [0.38, 0.42, 0.48, 1],
+          tubeLights: tubeBuf, knobs: knobsBuf,
+          world: { globals: globalsBuf, sunMap: sunMapView, localLights: lightsBuf },
+          rain: 0,
+          ...extra,
+        })
+        const enc = device.createCommandEncoder({ label: 'w4-render-frame' })
+        const sp = enc.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: { view: shadowDepthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1.0, depthStoreOp: 'store' },
+        })
+        rStreet.recordShadow(sp, 0)
+        sp.end()
+        const shadowDraws = rStreet.stats().shadowDraws ?? 0
+        const cp = enc.beginRenderPass({
+          colorAttachments: [
+            { view: colorTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' },
+            { view: velTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
+          ],
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0.0, depthStoreOp: 'store' },
+        })
+        rStreet.record(cp)
+        rStreet.recordGlass(cp)
+        cp.end()
+        const ap = enc.beginRenderPass({
+          colorAttachments: [{ view: auxTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' }],
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        rStreet.recordAux(ap)
+        ap.end()
+        enc.copyTextureToBuffer({ texture: colorTex }, { buffer: pixelReadBuf, bytesPerRow: W * 8 }, [W, H, 1])
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+        await pixelReadBuf.mapAsync(GPUMapMode.READ)
+        const raw = new Uint16Array(pixelReadBuf.getMappedRange()).slice()
+        pixelReadBuf.unmap()
+        const rgb = new Float32Array(W * H * 3)
+        for (let i = 0; i < W * H; i++) {
+          rgb[i * 3] = f16ToF32(raw[i * 4])
+          rgb[i * 3 + 1] = f16ToF32(raw[i * 4 + 1])
+          rgb[i * 3 + 2] = f16ToF32(raw[i * 4 + 2])
+        }
+        return { castOk, prepOk, shadowDraws, stats: rStreet.stats(), rgb }
+      }
+      const regionStats = (rgb, x0, y0, x1, y1) => {
+        let lit = 0, rSum = 0, gSum = 0, bSum = 0, chromaSum = 0
+        for (let y = y0; y < y1; y++) {
+          for (let x = x0; x < x1; x++) {
+            const o = (y * W + x) * 3
+            const r = rgb[o], g = rgb[o + 1], b = rgb[o + 2]
+            const lum = r * 0.299 + g * 0.587 + b * 0.114
+            if (lum > 0.004) {
+              lit++
+              rSum += r; gSum += g; bSum += b
+              const mx = Math.max(r, g, b, 1e-4)
+              chromaSum += (r - b) / mx
+            }
+          }
+        }
+        return {
+          lit,
+          meanR: lit ? rSum / lit : 0,
+          meanG: lit ? gSum / lit : 0,
+          meanB: lit ? bSum / lit : 0,
+          meanYellowChroma: lit ? chromaSum / lit : 0,
+        }
+      }
+
+      // Build real browser-side core.wasm crash grid on the hood/nose (with cabinBox protection).
+      const bDents = new VehicleDeformation()
+      const bRest = sculptedCrashRestBox(crash.coarseSize)
+      const bDesc = { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / bRest.per, born: { com: [0, 0, 0], size: bRest.size }, front: 0 }
+      // Record strong pole impacts directly into the nose/hood so strain > 0.5 triggers primer & bare-steel wear!
+      bDents.recordImpact(501, bDesc, [46, 7.5, 10.5], [1, 0, 0], 420, 600000, crash.cabinBox)
+      const bDmg = bDents.recordImpact(501, bDesc, [40, 8.0, 10.5], [0.8, -0.6, 0], 400, 550000, crash.cabinBox)
+
+      const carOriginPos = [24, 0, 10.5]
+      const intactRenderPose = {
+        key: 500,
+        pos: carOriginPos,
+        rot: [0, 0, 0, 1],
+        off: [24, 0, 10.5],
+        size: crash.coarseSize,
+        hide: [{ meshDrawn: false }],
+        lamps: [0, 0, 1, 1],
+      }
+      const detWheelPiece = { born: { id: 9801, size: [6, 6, 2] }, pos: [39.5, 3.6, 18.9], rot: [0, 0, 0, 1], meshDrawn: false }
+      const detLive = new Map([[detWheelPiece.born.id, detWheelPiece]])
+      const detMask = 1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER
+      const dmgHidden = computeSculptedHiddenMask({ detached_panels: detMask, detached_wheels: 1 << 1, glassCrack: [0.95, 0, 0, 0], shatteredGlass: 1 })
+      const damagedRenderPose = {
+        key: 501,
+        pos: carOriginPos,
+        rot: [0, 0, 0, 1],
+        off: [24, 0, 10.5],
+        size: crash.coarseSize,
+        hide: [{ deform: bDmg, meshDrawn: false }],
+        lamps: [0, 0, 1, 1],
+        partMask: dmgHidden.partMask,
+        panelHealth: [0, 1, 0.55, 1, 1, 1],
+        detachedPanels: detMask,
+        wheelHealth: [1, 0, 1, 1],
+        detachedWheels: 1 << 1,
+        hullCrush: [0, 0, 0, 2.2, 0, 0],
+        front: 0,
+      }
+
+      // Camera 1: Front-upper close-up on hood/nose to verify intact yellow paint vs damaged primer/bare-steel paint wear!
+      const hoodCam = makeCam([56, 26, 10.5], [39, 7.8, 10.5], 0.45)
+      const rIntactHood = await renderAndRead(intactRenderPose, hoodCam)
+      const rDamagedHood = await renderAndRead(damagedRenderPose, hoodCam, {
+        detachedPieces: [detWheelPiece],
+        livePieceById: (bid) => detLive.get(bid),
+      })
+      const intactHoodPx = regionStats(rIntactHood.rgb, 24, 24, 104, 104)
+      const damagedHoodPx = regionStats(rDamagedHood.rgb, 24, 24, 104, 104)
+
+      // Camera 2: Looking straight at windshield opening from front-upper so center sees glass/empty sky & edges see ceramic-frit border!
+      const glassCam = makeCam([42, 16.5, 10.5], [29.7, 10.6, 10.5], 0.38)
+      const rIntactGlass = await renderAndRead(intactRenderPose, glassCam)
+      const rShatteredGlass = await renderAndRead(damagedRenderPose, glassCam, {
+        detachedPieces: undefined,
+        livePieceById: (bid) => detLive.get(bid),
+      })
+      const intactGlassCenter = regionStats(rIntactGlass.rgb, 52, 52, 76, 76)
+      const shatteredGlassCenter = regionStats(rShatteredGlass.rgb, 52, 52, 76, 76)
+      const shatteredFritAll = regionStats(rShatteredGlass.rgb, 8, 8, 120, 120)
+
+      rStreet.unload()
+      globalsBuf.destroy(); lightsBuf.destroy(); tubeBuf.destroy(); knobsBuf.destroy(); shadowUniBuf.destroy()
+      sunMapTex.destroy(); colorTex.destroy(); velTex.destroy(); auxTex.destroy(); depthTex.destroy(); shadowDepthTex.destroy()
+      pixelReadBuf.destroy()
+
+      const valErr = await device.popErrorScope()
       return {
         compileErrors: [],
         validationError: valErr ? valErr.message : null,
@@ -1318,6 +1761,10 @@ fn cs_eval(@builtin(global_invocation_id) gid: vec3u) {
         inputs: Array.from(cF),
         carRolls,
         pivotFL,
+        render: {
+          intact: { castOk: rIntactHood.castOk, prepOk: rIntactHood.prepOk, shadowDraws: rIntactHood.shadowDraws, stats: rIntactHood.stats, hoodPx: intactHoodPx, glassCenter: intactGlassCenter },
+          damaged: { castOk: rDamagedHood.castOk, prepOk: rDamagedHood.prepOk, shadowDraws: rDamagedHood.shadowDraws, stats: rDamagedHood.stats, hoodPx: damagedHoodPx, glassCenter: shatteredGlassCenter, fritAll: shatteredFritAll, wheelSuppressed: detWheelPiece.meshDrawn },
+        },
       }
     }, { crash: crashPayload })
 
@@ -1365,7 +1812,26 @@ fn cs_eval(@builtin(global_invocation_id) gid: vec3u) {
     assert.ok(Math.hypot(c10.pos[0] - in10[0], c10.pos[1] - in10[1], c10.pos[2] - in10[2]) < 1e-6, 'GPU: cockpit cabin stays 0.000 mm rigid')
     assert.equal(c10.strain, 0, 'GPU: cockpit cabin has 0 strain')
 
-    check(true, `real Dawn WebGPU: 0 compile/validation errors, spin-invariant tire squash (+${(c1.pos[1] - in1[1]).toFixed(3)} m), nose crush (${(c8.pos[0] - in8[0]).toFixed(3)} m), hood V-fold (+${(c9.pos[1] - in9[1]).toFixed(3)} m) & 0.0 mm cabin`)
+    // Real Dawn WebGPU offscreen render pass + RGBA16F pixel readbacks (M3):
+    const rr = report.render
+    assert.ok(rr.intact.castOk && rr.intact.prepOk && rr.intact.shadowDraws > 0, `GPU render: intact shadow & prepare succeeded (${rr.intact.shadowDraws} shadow draws)`)
+    assert.equal(rr.intact.stats.understructureDraws, 0, 'GPU render: intact car issues 0 understructure draws')
+    assert.equal(rr.intact.stats.detachedWheelDraws, 0, 'GPU render: intact car issues 0 detached wheel draws')
+    assert.equal(rr.intact.stats.damagedDraws, 0, 'GPU render: intact car uses Early-Z intact pipeline (0 damaged draws)')
+    assert.ok(rr.intact.hoodPx.lit > 500 && rr.intact.hoodPx.meanYellowChroma > 0.35, `GPU render: intact yellow hood rendered (${rr.intact.hoodPx.lit} px, chroma=${rr.intact.hoodPx.meanYellowChroma.toFixed(3)})`)
+    assert.ok(rr.damaged.castOk && rr.damaged.prepOk && rr.damaged.shadowDraws > 0, `GPU render: damaged shadow & prepare succeeded (${rr.damaged.shadowDraws} shadow draws)`)
+    assert.ok(rr.damaged.stats.damagedDraws > 0, `GPU render: damaged car drew via crashGrid pipeline (${rr.damaged.stats.damagedDraws} draws)`)
+    assert.ok(rr.damaged.stats.understructureDraws > 0, `GPU render: pole damage drew mechanical understructure (${rr.damaged.stats.understructureDraws} draws)`)
+    assert.ok(rr.damaged.stats.detachedWheelDraws > 0 && rr.damaged.wheelSuppressed, `GPU render: detached rolling GLB wheel rendered & suppressed voxel mesh (${rr.damaged.stats.detachedWheelDraws} draws)`)
+    assert.ok(
+      rr.damaged.hoodPx.lit > 200 && rr.damaged.hoodPx.meanYellowChroma < rr.intact.hoodPx.meanYellowChroma - 0.04,
+      `GPU render: damaged paint wear exposed primer/bare-steel (yellow chroma ${rr.intact.hoodPx.meanYellowChroma.toFixed(3)} -> ${rr.damaged.hoodPx.meanYellowChroma.toFixed(3)})`,
+    )
+    assert.ok(rr.intact.glassCenter.lit > 100, `GPU render: intact translucent windshield rendered in center (${rr.intact.glassCenter.lit} px)`)
+    assert.equal(rr.damaged.glassCenter.lit, 0, `GPU render: shattered clear windshield pane cleared center (got ${rr.damaged.glassCenter.lit} lit px)`)
+    assert.ok(rr.damaged.fritAll.lit > 100, `GPU render: opaque ceramic-frit perimeter border retained after shatter (${rr.damaged.fritAll.lit} px)`)
+
+    check(true, `real Dawn WebGPU: 0 compile/validation errors, real shadow/color/glass/aux passes, paint-wear chroma ${rr.intact.hoodPx.meanYellowChroma.toFixed(2)}->${rr.damaged.hoodPx.meanYellowChroma.toFixed(2)}, understructure(${rr.damaged.stats.understructureDraws}), detachedWheel(${rr.damaged.stats.detachedWheelDraws}), frit retained(${rr.damaged.fritAll.lit}px, center=0), tire squash (+${(c1.pos[1] - in1[1]).toFixed(3)} m) & 0.0 mm cabin`)
   } finally {
     await finish('sculpted-car-integration-gpu')
   }

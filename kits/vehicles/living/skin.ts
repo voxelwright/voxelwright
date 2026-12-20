@@ -7,6 +7,7 @@ import {
   SCULPTED_GLASS_SHATTER_THRESHOLD,
   shatteredGlassMaskFromCracks,
 } from "../../../engine/page/vehicle-damage-map.ts"
+import { evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, pushCrashImpact, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -903,6 +904,22 @@ export function createLivingSkin(ls: LivingShared) {
       const retainedShattered = (thing.shatteredGlass ?? 0) & ~healedZones
       const nextShattered = shatteredGlassMaskFromCracks(state ? state.glassCrack : snap.glassCrack, retainedShattered)
       thing.shatteredGlass = nextShattered
+      if (isSculptedThing(thing)) {
+        // Seed per-pane shatter mask from restored snapshot so restored/late-join sculpted cars never
+        // double-shatter already-broken windows on their next live collision (#2186, #2189).
+        const restoredGlass = evaluateVehicleGlassDamage(
+          {
+            glassCrack: state ? state.glassCrack : snap.glassCrack,
+            shatteredGlass: nextShattered,
+            partMask: snap.partMask,
+            detachedPanels: snap.detached_panels ?? 0,
+            wrecked: Boolean(snap.wrecked),
+          },
+          snap.detached_panels ?? 0,
+          null,
+        )
+        thing.shatteredPaneMask = restoredGlass.shatteredPaneMask
+      }
       if (primaryWorn && !primaryWorn.glass.length && isSculptedThing(thing)) {
         primaryWorn.shatteredGlass = ((primaryWorn.shatteredGlass & ~healedZones) | nextShattered) & 0x0f
       }

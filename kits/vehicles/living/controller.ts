@@ -979,7 +979,7 @@ export function living(o: LivingOptions): Living {
     get drivingVisuals() { return ls.drivingVisualsNow },
     get cockpit() { return cabin.state },
     syncCockpitWindshield(view, aspect) {
-      if (!ls.inside || !ls.riding || !ls.riding.alive) {
+      if (!ls.inside || !ls.riding || !ls.riding.alive || !isSculptedThing(ls.riding)) {
         syncCockpitWindshieldDamage(cabin, { inside: false })
         return
       }

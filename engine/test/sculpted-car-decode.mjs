@@ -768,6 +768,56 @@ function buildSyntheticCarGlb({
     })
     await assert.rejects(tampered.loadModel(shipped.id, []), /checksum mismatch/)
     tampered.unload()
+    // B1 (#2189): shipped release records with an `understructure` entry must preserve its URL and SHA-256 checksum!
+    const uPos = new Float32Array([1.95, 0.25, -0.5, 2.15, 0.25, 0.5, 2.15, 0.68, 0.5])
+    const uNrm = new Float32Array([1, 0, 0, 1, 0, 0, 1, 0, 0])
+    const uIdx = new Uint16Array([0, 1, 2])
+    const uBin = new Uint8Array(uPos.byteLength + uNrm.byteLength + 8)
+    uBin.set(new Uint8Array(uPos.buffer), 0)
+    uBin.set(new Uint8Array(uNrm.buffer), 36)
+    uBin.set(new Uint8Array(uIdx.buffer), 72)
+    const underGlbBytes = packGlb({
+      asset: { version: '2.0' },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      buffers: [{ byteLength: uBin.byteLength }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: 36, target: 34962 },
+        { buffer: 0, byteOffset: 36, byteLength: 36, target: 34962 },
+        { buffer: 0, byteOffset: 72, byteLength: 6, target: 34963 },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: 'VEC3', min: [1.95, 0.25, -0.5], max: [2.15, 0.68, 0.5] },
+        { bufferView: 1, componentType: 5126, count: 3, type: 'VEC3' },
+        { bufferView: 2, componentType: 5123, count: 3, type: 'SCALAR' },
+      ],
+      materials: [{ name: 'Steel_Structural', pbrMetallicRoughness: { baseColorFactor: [0.22, 0.23, 0.25, 1], metallicFactor: 0.8, roughnessFactor: 0.45 } }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1 }, indices: 2, material: 0 }] }],
+      nodes: [{ name: 'Front_Radiator_Core', mesh: 0, extras: { revealZone: 'front', deformWithCrashGrid: true, radiatorAnchor: [2.1, 0.45, 0] } }],
+    }, uBin)
+    const underSha256 = createHash('sha256').update(new Uint8Array(underGlbBytes)).digest('hex')
+    const underAsset = { url: 'sculpted/test-under.glb?v=abcd', sha256: underSha256, bytes: underGlbBytes.byteLength }
+    const shippedWithUnder = { ...shipped, understructure: underAsset }
+    const fetchedWithUnder = []
+    globalThis.fetch = async url => {
+      fetchedWithUnder.push(url)
+      if (String(url) === underAsset.url) return { ok: true, status: 200, arrayBuffer: async () => underGlbBytes.slice(0) }
+      return syntheticFetch(url)
+    }
+    const releaseUnder = createHuskStreet(makeMockGpuDevice().device, [shipped.id], { shippedSculpts: [shippedWithUnder] })
+    await releaseUnder.loadModel(shipped.id, ['unused-hsk.bin'])
+    assert.deepEqual(
+      fetchedWithUnder.sort(),
+      [...assets.map(a => a.url), underAsset.url].sort(),
+      'shipped release record with understructure must fetch its understructure GLB',
+    )
+    assert.ok(releaseUnder.understructureAnchorsFor?.(shipped.id)?.radiatorAnchor, 'shipped understructure GLB decoded radiator anchor')
+    releaseUnder.unload()
+    const tamperedUnder = createHuskStreet(makeMockGpuDevice().device, [shipped.id], {
+      shippedSculpts: [{ ...shipped, understructure: { ...underAsset, sha256: '0'.repeat(64) } }],
+    })
+    await assert.rejects(tamperedUnder.loadModel(shipped.id, []), /checksum mismatch/)
+    tamperedUnder.unload()
     globalThis.fetch = syntheticFetch
 
     const mock = makeMockGpuDevice()
