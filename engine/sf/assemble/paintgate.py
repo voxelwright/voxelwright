@@ -459,6 +459,172 @@ def _check_uniform_base_paint():
     )
     assert np.allclose(fixed_g[100:120], hood_seam, atol=0.5), f'flat hood dark shutline was overwritten: {fixed_g[100]}'
 
+    # 4) Review regression #1: black ([30,32,35]), dark red ([90,14,24]), and dark blue ([24,46,96])
+    #    cars with chrome trim ([215,218,222]) must NEVER get chrome-silver roofs or dimmed chrome
+    #    (both under mode='auto' and mode=None when pigment() returns None).
+    chrome_rgb = np.array([215, 218, 222], np.uint8)
+    for label, body_col in (
+        ('black', np.array([30, 32, 35], np.uint8)),
+        ('dark_red', np.array([90, 14, 24], np.uint8)),
+        ('dark_blue', np.array([24, 46, 96], np.uint8)),
+    ):
+        sheet = np.full((S, S, 3), body_col, np.uint8)
+        sheet[220:, :] = chrome_rgb  # ~14% bright chrome trim minority
+        for m_arg in ('auto', None):
+            out_d, st_d = skin.uniform_base_paint(sheet, mode=m_arg)
+            assert st_d['base_rgb'] is None or max(st_d['base_rgb']) <= int(body_col.max()) + 15, (
+                f'{label} (mode={m_arg}) estimated chrome as base paint: {st_d["base_rgb"]}'
+            )
+            assert float(out_d[:220].max()) <= float(body_col.max()) + 12.0, (
+                f'{label} (mode={m_arg}) body/roof pulled toward chrome: {out_d[64, 64].tolist()}'
+            )
+            assert np.array_equal(out_d[220:], sheet[220:]), (
+                f'{label} (mode={m_arg}) chrome trim altered: {out_d[235, 64].tolist()}'
+            )
+        # Grazing roof & raked A-pillar check: 80 well-seen body + 20 well-seen chrome donors (20%
+        # minority, >= 16) + 20 flat blind roof + 10 grazing A-pillar texels (cos=0.31)
+        dp = np.zeros((130, 3), np.float64)
+        dn = np.zeros((130, 3), np.float64)
+        dr = np.zeros((130, 3), np.float32)
+        dm = np.zeros((130, 4), np.uint8)
+        dp[:80] = np.c_[np.linspace(-200, 200, 80), np.full(80, 650.0), np.full(80, 820.0)]
+        dn[:80] = [0.0, 0.20, 0.98]; dn[:80] /= np.linalg.norm(dn[:80], axis=1, keepdims=True)
+        dr[:80] = body_col.astype(np.float32)
+        dp[80:100] = np.c_[np.linspace(-200, 200, 20), np.full(20, 700.0), np.full(20, 820.0)]
+        dn[80:100] = [0.0, 0.20, 0.98]; dn[80:100] /= np.linalg.norm(dn[80:100], axis=1, keepdims=True)
+        dr[80:100] = chrome_rgb.astype(np.float32)
+        dp[100:120] = np.c_[np.linspace(-200, 200, 20), np.full(20, 1250.0), np.full(20, 0.0)]
+        dn[100:120] = [0.05, 0.9987, 0.0]; dn[100:120] /= np.linalg.norm(dn[100:120], axis=1, keepdims=True)
+        dr[100:120] = body_col.astype(np.float32)
+        dp[120:130] = np.c_[np.linspace(-100, 100, 10), np.full(10, 720.0), np.full(10, 810.0)]
+        dn[120:130] = [0.31, 0.9507, 0.0]; dn[120:130] /= np.linalg.norm(dn[120:130], axis=1, keepdims=True)
+        dr[120:130] = body_col.astype(np.float32)
+        dfix, _ = skin.fix_grazing_smears(dr, dp, dn, dm)
+        assert float(dfix[100:].max()) <= float(body_col.max()) + 12.0, (
+            f'{label} roof/A-pillar turned chrome-silver in fix_grazing_smears: roof={dfix[100]}, apillar={dfix[120]}'
+        )
+
+    # 5) Review regression #2: blue car with 20 px silver badge, chrome strip bordering glass mask,
+    #    chrome surround around lamp mask, and narrow 8 px white/chrome stripe -> ALL stay silver/white.
+    b_col = np.full((S, S, 3), [52, 98, 196], np.uint8)
+    b_msk = np.zeros((S, S, 4), np.uint8)
+    # 20x20 silver badge surrounded 100% by blue paint
+    b_col[20:40, 20:40] = [215, 218, 222]
+    # Chrome strip bordering glass mask
+    b_msk[80:120, 20:100, 0] = 255
+    b_col[80:120, 20:100] = [18, 22, 28]
+    b_col[120:136, 20:100] = [215, 218, 222]
+    # Chrome surround completely enclosing a headlamp mask
+    b_col[20:64, 150:220] = [215, 218, 222]
+    b_msk[28:56, 158:212, 1] = 255
+    b_col[28:56, 158:212] = [235, 238, 240]
+    # Narrow 8 px crisp white/chrome racing stripe across blue paint
+    b_col[170:178, 20:236] = [242, 244, 248]
+    b_clean, _ = skin.uniform_base_paint(b_col, mask=b_msk, mode='auto')
+    assert np.array_equal(b_clean[20:40, 20:40], b_col[20:40, 20:40]), f'20px silver badge turned blue: {b_clean[30, 30].tolist()}'
+    assert np.array_equal(b_clean[120:136, 20:100], b_col[120:136, 20:100]), f'chrome strip bordering glass turned blue: {b_clean[128, 60].tolist()}'
+    lamp_ring = np.zeros((S, S), bool)
+    lamp_ring[20:64, 150:220] = True
+    lamp_ring[28:56, 158:212] = False
+    assert np.array_equal(b_clean[lamp_ring], b_col[lamp_ring]), f'chrome lamp surround turned blue: {b_clean[24, 180].tolist()}'
+    assert np.array_equal(b_clean[170:178, 20:236], b_col[170:178, 20:236]), f'8px white/chrome stripe turned blue: {b_clean[174, 128].tolist()}'
+
+    # 6) Review regression #3: silver & graphite neutral cars with chrome [215,218,222] & alloy
+    #    [150,152,156] trim -> chrome and alloy trim MUST NOT be flattened toward body paint.
+    alloy_rgb = np.array([150, 152, 156], np.uint8)
+    for n_label, n_body in (
+        ('silver', np.array([172, 174, 178], np.uint8)),
+        ('graphite', np.array([68, 70, 74], np.uint8)),
+    ):
+        n_col = np.full((S, S, 3), n_body, np.uint8)
+        n_col[24:44, 30:220] = chrome_rgb  # standalone chrome trim strip on body paint
+        n_col[70:94, 30:220] = alloy_rgb   # standalone alloy trim strip on body paint
+        n_col[200:224, :] = [20, 22, 24]   # matte black trim
+        n_col[224:, :] = chrome_rgb        # chrome bordering dark trim
+        n_clean, _ = skin.uniform_base_paint(n_col, mode=None)
+        assert np.array_equal(n_clean[24:44, 30:220], n_col[24:44, 30:220]), (
+            f'{n_label} flattened standalone chrome trim: {n_clean[34, 100].tolist()}'
+        )
+        assert np.array_equal(n_clean[70:94, 30:220], n_col[70:94, 30:220]), (
+            f'{n_label} flattened alloy trim: {n_clean[82, 100].tolist()}'
+        )
+        assert np.array_equal(n_clean[224:, :], n_col[224:, :]), (
+            f'{n_label} flattened chrome bordering dark trim: {n_clean[240, 100].tolist()}'
+        )
+
+    # 7) Review regression #4: orange car with dark black roof [70,74,80], silver roof rails
+    #    [195,198,202], dark cowl (hi=40), dark seal [38,40,40], and dark glass trim [50,52,55]
+    #    in flat blind & grazing bands -> NONE turned orange.
+    black_roof = np.array([70.0, 74.0, 80.0], np.float32)
+    silver_rail = np.array([195.0, 198.0, 202.0], np.float32)
+    dark_cowl = np.array([36.0, 38.0, 40.0], np.float32)
+    dark_seal = np.array([38.0, 40.0, 40.0], np.float32)
+    glass_trim = np.array([50.0, 52.0, 55.0], np.float32)
+    n4 = 170
+    p4 = np.zeros((n4, 3), np.float64)
+    nrm4 = np.zeros((n4, 3), np.float64)
+    rgb4 = np.zeros((n4, 3), np.float32)
+    msk4 = np.zeros((n4, 4), np.uint8)
+    # 0..49: well-seen orange doors
+    p4[:50] = np.c_[np.linspace(-200, 200, 50), np.full(50, 650.0), np.full(50, 820.0)]
+    nrm4[:50] = [0.0, 0.20, 0.98]; nrm4[:50] /= np.linalg.norm(nrm4[:50], axis=1, keepdims=True)
+    rgb4[:50] = paint_rgb
+    # 50..69: flat black roof (> 90 mm from donors, blind)
+    p4[50:70] = np.c_[np.linspace(-200, 200, 20), np.full(20, 1250.0), np.full(20, 0.0)]
+    nrm4[50:70] = [0.05, 0.9987, 0.0]; nrm4[50:70] /= np.linalg.norm(nrm4[50:70], axis=1, keepdims=True)
+    rgb4[50:70] = black_roof
+    # 70..89: silver roof rails (both far > 90 mm and close 40 mm to doors, blind)
+    p4[70:80] = np.c_[np.linspace(-200, 200, 10), np.full(10, 1250.0), np.full(10, 450.0)]
+    p4[80:90] = np.c_[np.linspace(-200, 200, 10), np.full(10, 690.0), np.full(10, 810.0)]
+    nrm4[70:90] = [0.05, 0.9987, 0.0]; nrm4[70:90] /= np.linalg.norm(nrm4[70:90], axis=1, keepdims=True)
+    rgb4[70:90] = silver_rail
+    # 90..109: occluded dark cowl (hi=40) in grazing band (cos=0.31) within 30 mm of painted fender
+    p4[90:110] = np.c_[np.linspace(-100, 100, 20), np.full(20, 670.0), np.full(20, 800.0)]
+    nrm4[90:110] = [0.31, 0.9507, 0.0]; nrm4[90:110] /= np.linalg.norm(nrm4[90:110], axis=1, keepdims=True)
+    rgb4[90:110] = dark_cowl
+    # 110..129: dark seal [38,40,40] in grazing band (cos=0.31)
+    p4[110:130] = np.c_[np.linspace(-100, 100, 20), np.full(20, 675.0), np.full(20, 805.0)]
+    nrm4[110:130] = [0.31, 0.9507, 0.0]; nrm4[110:130] /= np.linalg.norm(nrm4[110:130], axis=1, keepdims=True)
+    rgb4[110:130] = dark_seal
+    # 130..149: dark glass trim [50,52,55] in grazing band bordering windshield glass (150..169)
+    p4[130:150] = np.c_[np.linspace(-100, 100, 20), np.full(20, 680.0), np.full(20, 790.0)]
+    nrm4[130:150] = [0.31, 0.9507, 0.0]; nrm4[130:150] /= np.linalg.norm(nrm4[130:150], axis=1, keepdims=True)
+    rgb4[130:150] = glass_trim
+    p4[150:170] = np.c_[np.linspace(-100, 100, 20), np.full(20, 680.0), np.full(20, 775.0)]
+    nrm4[150:170] = [0.31, 0.9507, 0.0]; nrm4[150:170] /= np.linalg.norm(nrm4[150:170], axis=1, keepdims=True)
+    rgb4[150:170] = [14.0, 16.0, 20.0]
+    msk4[150:170, 0] = 255
+    fix4, _ = skin.fix_grazing_smears(rgb4, p4, nrm4, msk4)
+    assert np.allclose(fix4[50:70], black_roof, atol=0.5), f'black roof turned orange: {fix4[50]}'
+    assert np.allclose(fix4[70:90], silver_rail, atol=0.5), f'silver roof rails turned orange: {fix4[70]} / {fix4[80]}'
+    assert np.allclose(fix4[90:110], dark_cowl, atol=0.5), f'dark cowl turned orange: {fix4[90]}'
+    assert np.allclose(fix4[110:130], dark_seal, atol=0.5), f'dark seal turned orange: {fix4[110]}'
+    assert np.allclose(fix4[130:150], glass_trim, atol=0.5), f'dark glass trim turned orange: {fix4[130]}'
+
+    # 8) Review regression #5: blue panel with plain shading step (L* ~ 43 | L* ~ 20) must have
+    #    ZERO fake dark contour band along the step, while both a crisp 2-px dark shutline AND a
+    #    faint 2-px panel gap (L* ~ base - 4) are preserved cleanly.
+    step_col = np.full((S, S, 3), [50, 96, 192], np.uint8)   # L* ~ 43.2 on left (x < 128)
+    step_col[:, 128:] = [22, 46, 100]                         # L* ~ 20.2 on right (x >= 128)
+    step_col[:, 50:52] = [20, 36, 66]                         # crisp 2-px dark shutline (L* ~ 16)
+    step_col[:, 88:90] = [42, 85, 174]                        # faint 2-px panel gap (L* ~ 38.7, base - 4.5)
+    L_step_in, _, _ = skin._srgb_to_lab_f32(step_col)
+    assert 41.0 <= float(L_step_in[128, 20]) <= 45.0 and 18.0 <= float(L_step_in[128, 200]) <= 22.0
+    step_clean, _ = skin.uniform_base_paint(step_col, mode='auto')
+    L_step_out, _, _ = skin._srgb_to_lab_f32(step_clean)
+    # No fake dark contour on shaded side right beside the step (x in 128..148 vs far shaded interior x in 180..240)
+    near_step_L = float(L_step_out[64:192, 128:148].min())
+    far_shaded_L = float(np.median(L_step_out[64:192, 180:240]))
+    assert far_shaded_L - near_step_L <= 0.6, (
+        f'plain shading step gained fake dark contour: near_step_L={near_step_L:.2f}, far_shaded_L={far_shaded_L:.2f}'
+    )
+    # Crisp 2-px dark shutline and faint 2-px panel gap both preserved
+    panel_left_L = float(np.median(L_step_out[64:192, 10:40]))
+    shut2_L = float(np.median(L_step_out[64:192, 50:52]))
+    faint2_L = float(np.median(L_step_out[64:192, 88:90]))
+    assert panel_left_L - shut2_L >= 20.0, f'2-px dark shutline lost: panel={panel_left_L:.2f}, shut={shut2_L:.2f}'
+    assert panel_left_L - faint2_L >= 3.0, f'faint 2-px panel gap washed out: panel={panel_left_L:.2f}, faint={faint2_L:.2f}'
+
 
 def selftest():
     """A blue car of 1 cm2 texels: paint, a tail lamp and black trim. Unmarked blue beside the lamp fails; marked, or under the bound, passes."""
