@@ -393,6 +393,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   if (!glass && SCULPTED_CRASH_DEFORM) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
   }
+  surf = vehiclePbrWeatherSurface(in, m, surf, fw, motion);
 
   let n = surf.n;
   let v = normalize(u.eye.xyz - in.p);
