@@ -106,6 +106,7 @@ Launch after the exterior passes its check. Give the hashes of the approved file
 >
 > **Fit:** nothing may pass through the body or glass. Attach door trim to the body's
 > hinges and check the full opening, including adjacent doors at different angles.
+> Check steering and pedals through `<travel>`. Supply control pivots, axes and rest angles.
 > Look from the driver's seat and from outside through the glass.
 >
 > **References:** `<cabin, seats, rear bench, door openings, controls>`.
