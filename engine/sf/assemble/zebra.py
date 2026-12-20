@@ -10,7 +10,11 @@
 # --control: replace every vertex normal by the normal of a heavily smoothed copy (1000 rounds of one-ring averaging over
 #   the welded mesh) and drop the normal map: the analytically smooth reference a person sees as clean.
 # Rules (same for every car; nothing hand-marked):
-#   paint  = base colour within 0.15 (RGB) of the body's dominant colour (mode of an 8-level histogram over all views);
+#   paint  = on a GLB whose `outside` part has extras.materialTexture: its R channel (the paint mask) > 127, off glass and the mask
+#            map's lamps and reflectors (parts without a material map are not paint). Colour and shading say nothing about it (#2098:
+#            by colour, a shaded or glared body measured a third of its paint and passed on it);
+#            without one (the faired source): base colour within 0.15 (RGB) of the body's dominant colour (mode of an 8-level histogram
+#            over all views). `paint_mask_source` says which: "material" or "colour";
 #   glass  = nodes named pane*, or texels with extras.maskTexture R >= 0.5 (uncut cars after lampmask); if a car has neither,
 #            dark (lum < .55) grey non-paint (chroma < .12) pixels above half height that do not face up (|n.up| < .9), in >= 0.04 m2 pieces;
 #   excluded = within 8 mm of anything not in the region, of a depth jump (silhouette, edge, gap), or of a crease (normals
@@ -20,8 +24,10 @@
 #            from the fit's iso-line by (phase - fit phase) / |grad fit phase| (mm on the surface, capped at 100 mm).
 #   verdict: PASS when every region/view with >= 0.05 m2 measured has stripe-edge stray p95 <= 15 mm (the degrees are
 #            reported; they separate faulty from clean less well, because large-scale shape leaks into them).
+#   edge_450mm_p95 (paint, diagnostic only, no verdict): the same stripe-edge stray against a fit over a 450 mm box, so waves about
+#            as long as the gate's window, which its local quadratic follows, still show (#2098).
 #   fit window 150 mm: control vs faulty separated best of 150/200 (control edge p95 <= 12.3 mm, faulty >= 25.8 mm).
-import sys, os, json, time, math
+import sys, os, io, json, struct, time, math
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import numpy as np, open3d as o3d
 from scipy import ndimage, sparse
@@ -32,6 +38,7 @@ from concurrent.futures import ThreadPoolExecutor
 LIMIT_EDGE_MM_P95 = float(os.environ.get('ZEBRA_LIMIT_EDGE_MM_P95', '15'))
 CAR_MM = float(os.environ['CAR_MM']) if 'CAR_MM' in os.environ else None; FRONT = os.environ.get('FRONT', 'x>0')   # the default front end when no --wells is given
 WIN_MM, EXCL_MM, CREASE_MM, CREASE_DEG, MIN_PIECE_MM, STRIPE_DEG = 150.0, 8.0, 10.0, 15.0, 100.0, 4.0
+LONG_WIN_MM = 450.0
 RES = (1600, 900)
 
 def weld(pos, eps):
@@ -65,8 +72,34 @@ def sample(img, uv, bilinear=True):
 def _body_parts(parts):
     return [p for p in parts if not any(s in p['name'].lower() for s in ('wheel', 'cabin', 'cylinder'))]
 
+def material_maps(path):
+    """One dict per glbx.read part (a node's primitive, in node order): `paintmap`, where its extras.materialTexture marks paint
+    (R > 127), and `lampmap`, where its extras.maskTexture marks a lamp or reflector (G, B, A); either only when the map is there."""
+    b = open(path, 'rb').read(); off = 12; J = B = None
+    while off < len(b):
+        ln, ty = struct.unpack_from('<II', b, off)
+        if ty == 0x4E4F534A: J = json.loads(b[off + 8:off + 8 + ln])
+        elif ty == 0x004E4942: B = memoryview(b)[off + 8:off + 8 + ln]
+        off += 8 + ln
+    def rgba(tex):
+        v = J['bufferViews'][J['images'][J['textures'][tex['index']]['source']]['bufferView']]; o = v.get('byteOffset', 0)
+        im = Image.open(io.BytesIO(B[o:o + v['byteLength']])); a = np.array(im.convert('RGBA'))
+        if 'A' not in im.getbands(): a[..., 3] = 0   # no alpha channel: no reflectors
+        return a
+    out = []
+    for node in J['nodes']:
+        if 'mesh' not in node: continue
+        for p in J['meshes'][node['mesh']]['primitives']:
+            ex = (J['materials'][p['material']] if 'material' in p else {}).get('extras') or {}; m = {}
+            if 'materialTexture' in ex: m['paintmap'] = rgba(ex['materialTexture'])[..., 0] > 127
+            if 'maskTexture' in ex: m['lampmap'] = (rgba(ex['maskTexture'])[..., 1:] > 127).any(-1)
+            out.append(m)
+    return out
+
 def load(path, control, use_nmap, *, colours=True):
-    parts = _body_parts(glbx.read(path, normal_maps=use_nmap and not control, colours=colours))
+    raw = glbx.read(path, normal_maps=use_nmap and not control, colours=colours)
+    for p, m in zip(raw, material_maps(path), strict=True): p.update(m)
+    parts = _body_parts(raw)
     for p in parts:
         if 'nrm' not in p or control: smooth_normals(p, 1000 if control else 0)
         if not use_nmap: p['nmap'] = None
@@ -189,6 +222,31 @@ def moments_fit(mask, vals, h):
     out[ok] = np.linalg.solve(Ao, rhs)[:, 0, :]
     return out, ok
 
+def reflection_fit(N, D, lab, sizes, pieces, h, minpx, mmpx):
+    """Fits each labelled piece's normals over a (2h+1) px box and compares the reflection stripes with the fit's. Returns where it
+    measured, the normal angle to the fit (deg), the reflection elevation phase (stripes) and the stripe-edge strays (mm)."""
+    H, W = lab.shape; fitN = np.zeros((H, W, 3)); meas = np.zeros((H, W), bool)
+    for i, s in enumerate(pieces):
+        if sizes[i] < minpx: continue
+        y0, y1 = max(0, s[0].start - h), min(H, s[0].stop + h); x0, x1 = max(0, s[1].start - h), min(W, s[1].stop + h)
+        m = lab[y0:y1, x0:x1] == i + 1
+        f, sup = moments_fit(m, N[y0:y1, x0:x1], h); fitN[y0:y1, x0:x1][sup] = f[sup]; meas[y0:y1, x0:x1] |= sup
+    fn = fitN / np.linalg.norm(fitN, axis=-1, keepdims=True).clip(1e-12)
+    ang = np.degrees(np.arccos(np.clip((N * fn).sum(-1), -1, 1)))
+    # stripes: reflection direction of the view ray; elevation and azimuth phases, real and fitted
+    def refl(n): return D - 2 * (D * n).sum(-1, keepdims=True) * n
+    r, rf = refl(N), refl(fn)
+    el, elf = np.degrees(np.arcsin(np.clip(r[..., 1], -1, 1))) / STRIPE_DEG, np.degrees(np.arcsin(np.clip(rf[..., 1], -1, 1))) / STRIPE_DEG
+    az, azf = np.degrees(np.arctan2(r[..., 2], r[..., 0])) / STRIPE_DEG, np.degrees(np.arctan2(rf[..., 2], rf[..., 0])) / STRIPE_DEG
+    disp = []
+    for ph, phf in ((el, elf), (az, azf)):
+        gy, gx = np.gradient(np.where(meas, phf, np.nan)); g = np.hypot(gx, gy)
+        s_ = np.floor(ph); edge = np.zeros((H, W), bool)
+        edge[:, :-1] |= (s_[:, :-1] != s_[:, 1:]) & meas[:, 1:]; edge[:-1] |= (s_[:-1] != s_[1:]) & meas[1:]
+        edge &= meas & np.isfinite(g) & (g > 1e-6) & (np.abs(ph - phf) < 2)
+        disp.append(np.minimum(np.abs(ph - phf)[edge] / g[edge] * mmpx, 100.0))
+    return meas, ang, el, np.concatenate(disp)
+
 def scene_of(parts, wheels, lo, hi, MM, front):
     """open3d ray scene of the parts (geometry id = part index) and, after them, the game's tyres; returns (scene, tyres)."""
     scene = o3d.t.geometry.RaycastingScene()
@@ -200,13 +258,13 @@ def scene_of(parts, wheels, lo, hi, MM, front):
 def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False):
     """Cast one view's rays and shade every hit as the game does: the interpolated vertex normal, turned by the normal map in the
     vertex tangent frame, flipped only on geometric back-faces (matching @builtin(front_facing)). Returns per-pixel N (shading normal),
-    C (base colour), G (glass part), P (hit point), valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture
+    C (base colour), G (glass part), M (paint by the material map), P (hit point), valid, D (ray directions) and T (a tyre). bilinear_colour: filter the colour texture
     as the game does (zebra's own paint test reads the nearest texel)."""
     H, W = D.shape[:2]
     rr = np.concatenate([np.broadcast_to(eye, D.shape), D], -1).reshape(-1, 6).astype(np.float32)
     hit = scene.cast_rays(o3d.core.Tensor(rr)); th = hit['t_hit'].numpy(); gidh = hit['geometry_ids'].numpy(); prim = hit['primitive_ids'].numpy()
     bu = hit['primitive_uvs'].numpy(); valid = np.isfinite(th)
-    G = np.zeros(H * W, bool)
+    G = np.zeros(H * W, bool); M = np.zeros(H * W, bool)
     if not glass_only:
         N = np.zeros((H * W, 3)); C = np.zeros((H * W, 3)); P = np.full((H * W, 3), np.nan); T = np.zeros(H * W, bool)
         Dv = D.reshape(-1, 3); P[valid] = eye + Dv[valid] * th[valid, None]
@@ -218,6 +276,9 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False
             uv = p['uv'][tri[:, 0]] * b0 + p['uv'][tri[:, 1]] * b1 + p['uv'][tri[:, 2]] * b2
         if p['glass']: G[sel] = True
         elif 'uv' in p and p.get('mask') is not None: G[sel] = sample(p['mask'], uv, False)[:, 0] >= 0.5
+        if 'uv' in p and p.get('paintmap') is not None:
+            M[sel] = sample(p['paintmap'], uv, False)
+            if p.get('lampmap') is not None: M[sel] &= ~sample(p['lampmap'], uv, False)
         if glass_only: continue
         n = p['nrm'][tri[:, 0]] * b0 + p['nrm'][tri[:, 1]] * b1 + p['nrm'][tri[:, 2]] * b2
         n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
@@ -234,13 +295,13 @@ def shade(parts, scene, tyre, eye, D, bilinear_colour=False, *, glass_only=False
                 n = I(p['tan']) * tn[:, 0:1] + I(p['bit']) * tn[:, 1:2] + I(p['nrm']) * tn[:, 2:3]; n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         else: C[sel] = p['colf'][:3]
         n[flip] *= -1; N[sel] = n
-    if glass_only: return G.reshape(H, W)
+    if glass_only: return G.reshape(H, W), M.reshape(H, W)
     for k, (tp, ti) in enumerate(tyre):   # a tyre: flat-shaded, never paint or glass, so its outline is an edge like any other
         sel = valid & (gidh == len(parts) + k)
         if not sel.any(): continue
         t3 = tp[ti[prim[sel]]]; n = np.cross(t3[:, 1] - t3[:, 0], t3[:, 2] - t3[:, 0]); n /= np.linalg.norm(n, axis=1, keepdims=True).clip(1e-12)
         n[(n * Dv[sel]).sum(1) > 0] *= -1; N[sel] = n; T[sel] = True
-    return dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), P=P.reshape(H, W, 3),
+    return dict(H=H, W=W, N=N.reshape(H, W, 3), C=C.reshape(H, W, 3), G=G.reshape(H, W), M=M.reshape(H, W), P=P.reshape(H, W, 3),
                 valid=valid.reshape(H, W), D=D, T=T.reshape(H, W))
 
 def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'), wheels=None, wells=None, frame_of=None, glass_from=None, glass_model=None):
@@ -255,16 +316,25 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     VW = views_of(lo, hi, front)
     # The final car's glass never votes as paint on the source. Trace only its classification
     # with the same cameras, tyres and visibility as reflection, so neither gate waits for the other.
+    own_material = any(p['name'] == 'outside' and p.get('paintmap') is not None for p in parts)
+    car_material = False
     if glass_model:
         car = load(glass_model, False, False, colours=False)
+        car_material = any(p['name'] == 'outside' and p.get('paintmap') is not None for p in car)
         cp = np.concatenate([p['pos'] for p in car])
         c0, c1 = cp.min(0), cp.max(0)
         cv = views_of(c0, c1, front)
         cs, ct = scene_of(car, wheels, c0, c1, car_mm / (c1 - c0)[0], front)
     def trace(name):
         v = shade(parts, scene, tyre, *rays(*VW[name]))
-        if glass_model: v['G'] = v['valid'] & shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
-        elif glass_from: v['G'] = v['valid'] & np.load(f'{glass_from}-{name}.npz')['glass'].astype(bool)
+        if glass_model:
+            bg, bm = shade(car, cs, ct, *rays(*cv[name]), glass_only=True)
+            v['G'] = v['valid'] & bg
+            if car_material and not own_material: v['M'] = v['valid'] & bm; v['borrowed_paint'] = True
+        elif glass_from:
+            npz = np.load(f'{glass_from}-{name}.npz')
+            v['G'] = v['valid'] & npz['glass'].astype(bool)
+            if 'paint' in npz and not own_material: v['M'] = v['valid'] & npz['paint'].astype(bool); v['borrowed_paint'] = True
         return name, v
     # The first query commits each scene. Subsequent reads may run concurrently.
     for sc in ([scene, cs] if glass_model else [scene]):
@@ -272,6 +342,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     with ThreadPoolExecutor(max_workers=2) as pool:
         per = dict(pool.map(trace, views))
     borrowed = bool(glass_model or glass_from)
+    borrowed_paint = all(v.get('borrowed_paint', False) for v in per.values()) and bool(per)
     # dominant body colour over all views (non-glass, non-tyre hits)
     cols = np.concatenate([v['C'][v['valid'] & ~v['G'] & ~v['T']] for v in per.values()])
     q = np.clip((cols * 8).astype(int), 0, 7); key = q[:, 0] * 64 + q[:, 1] * 8 + q[:, 2]; mode = np.bincount(key).argmax()
@@ -279,6 +350,8 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
     res = {'tag': tag, 'glb': path, 'control': control, 'wheels': wheels, 'front_is': front, 'normal_map': use_nmap and any(p.get('nmap') is not None for p in parts),
            'glass_source': 'from' if borrowed else ('pane' if any(p['glass'] for p in parts) else ('mask' if has_glass else 'heuristic')),
            'paint_rgb': [round(float(x), 3) for x in paint_col], 'limit_edge_mm_p95': LIMIT_EDGE_MM_P95, 'views': {}}
+    by_material = own_material or borrowed_paint
+    res['paint_mask_source'] = 'material' if own_material else ('from' if borrowed_paint else 'colour')
     up = np.array([0, 1.0, 0])
     def measure(item):
         vname, v = item
@@ -294,7 +367,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
         for sh in ((0, k), (k, 0)):
             a = N[:H - sh[0], :W - sh[1]]; b = N[sh[0]:, sh[1]:]; c = (a * b).sum(-1) < cc
             crease[:H - sh[0], :W - sh[1]] |= c; crease[sh[0]:, sh[1]:] |= c
-        paint = valid & ~v['G'] & ~v['T'] & (np.linalg.norm(C - paint_col, axis=-1) < 0.15)
+        paint = valid & ~v['G'] & ~v['T'] & (v['M'] if by_material else np.linalg.norm(C - paint_col, axis=-1) < 0.15)
         if has_glass: glass = valid & v['G']
         else:
             lum = C.mean(-1); chroma = C.max(-1) - C.min(-1); hgt = (P[..., 1] - lo[1]) / (hi - lo)[1]
@@ -302,7 +375,7 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
             lab, nl = ndimage.label(g0); area = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1)) * (mmpx ** 2) / 1e6
             glass = np.isin(lab, 1 + np.nonzero(area >= 0.04)[0])
         e = max(1, int(round(EXCL_MM / mmpx))); st = np.ones((2 * e + 1, 2 * e + 1), bool)
-        h = max(2, int(round(WIN_MM / 2 / mmpx))); minpx = (MIN_PIECE_MM / mmpx) ** 2
+        h = max(2, int(round(WIN_MM / 2 / mmpx))); h_long = max(2, int(round(LONG_WIN_MM / 2 / mmpx))); minpx = (MIN_PIECE_MM / mmpx) ** 2
         D = v['D']; vout = {'mm_per_px': round(mmpx, 2)}
         zeb = np.full((H, W, 3), 0.25, np.float32); heat = np.zeros((H, W), np.float32); measured_all = np.zeros((H, W), bool)
         sh = np.clip((N * np.array([0.3, 0.8, 0.5])).sum(-1), 0, 1) * 0.5 + 0.25
@@ -310,27 +383,9 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
         for rname, region in (('paint', paint), ('glass', glass)):
             bad = ~region | jump | crease; ok = region & ~ndimage.binary_dilation(bad, st)
             lab, nl = ndimage.label(ok); sizes = ndimage.sum(np.ones_like(lab), lab, np.arange(1, nl + 1))
-            fitN = np.zeros((H, W, 3)); meas = np.zeros((H, W), bool); sl = ndimage.find_objects(lab)
-            for i, s in enumerate(sl):
-                if sizes[i] < minpx: continue
-                y0, y1 = max(0, s[0].start - h), min(H, s[0].stop + h); x0, x1 = max(0, s[1].start - h), min(W, s[1].stop + h)
-                m = lab[y0:y1, x0:x1] == i + 1
-                f, sup = moments_fit(m, N[y0:y1, x0:x1], h); fitN[y0:y1, x0:x1][sup] = f[sup]; meas[y0:y1, x0:x1] |= sup
-            fn = fitN / np.linalg.norm(fitN, axis=-1, keepdims=True).clip(1e-12)
-            ang = np.degrees(np.arccos(np.clip((N * fn).sum(-1), -1, 1)))
-            # stripes: reflection direction of the view ray; elevation and azimuth phases, real and fitted
-            def refl(n): return D - 2 * (D * n).sum(-1, keepdims=True) * n
-            r, rf = refl(N), refl(fn)
-            el, elf = np.degrees(np.arcsin(np.clip(r[..., 1], -1, 1))) / STRIPE_DEG, np.degrees(np.arcsin(np.clip(rf[..., 1], -1, 1))) / STRIPE_DEG
-            az, azf = np.degrees(np.arctan2(r[..., 2], r[..., 0])) / STRIPE_DEG, np.degrees(np.arctan2(rf[..., 2], rf[..., 0])) / STRIPE_DEG
-            disp = []
-            for ph, phf in ((el, elf), (az, azf)):
-                gy, gx = np.gradient(np.where(meas, phf, np.nan)); g = np.hypot(gx, gy)
-                s_ = np.floor(ph); edge = np.zeros((H, W), bool)
-                edge[:, :-1] |= (s_[:, :-1] != s_[:, 1:]) & meas[:, 1:]; edge[:-1] |= (s_[:-1] != s_[1:]) & meas[1:]
-                edge &= meas & np.isfinite(g) & (g > 1e-6) & (np.abs(ph - phf) < 2)
-                disp.append(np.minimum(np.abs(ph - phf)[edge] / g[edge] * mmpx, 100.0))
-            disp = np.concatenate(disp); a = ang[meas]; area = meas.sum() * mmpx ** 2 / 1e6
+            sl = ndimage.find_objects(lab)
+            meas, ang, el, disp = reflection_fit(N, D, lab, sizes, sl, h, minpx, mmpx)
+            a = ang[meas]; area = meas.sum() * mmpx ** 2 / 1e6
             reg_area = float(region.sum() * mmpx ** 2 / 1e6)
             vout[rname] = {'measured_m2': round(float(area), 3), 'region_m2': round(reg_area, 3),
                            'measured_share': round(float(area) / max(1e-9, reg_area), 3) if reg_area > 0 else 0.0,
@@ -340,6 +395,9 @@ def run(path, tag, out, control=False, use_nmap=True, views=('side', 'front34'),
                            'edge_mm_p95': round(float(np.percentile(disp, 95)), 1) if disp.size else None, 'edge_px': int(disp.size)}
             if rname == 'paint':
                 vout[rname].update(surface_ripple_metrics(N, region, jump, meas, mmpx))
+                wide, _, _, far = reflection_fit(N, D, lab, sizes, sl, h_long, minpx, mmpx)   # diagnostic: no verdict reads it
+                vout[rname]['measured_450mm_m2'] = round(float(wide.sum() * mmpx ** 2 / 1e6), 3)
+                vout[rname]['edge_450mm_p95'] = round(float(np.percentile(far, 95)), 1) if far.size else None
             stripe = (np.floor(el) % 2 == 0)
             vis = region & valid
             zeb[vis] = np.where(stripe[vis, None], 0.95, 0.04) * np.where(meas[vis, None], 1.0, 0.55) + np.where(meas[vis, None], 0, 0.2)
