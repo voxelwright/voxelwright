@@ -12,6 +12,7 @@ import {
   isFleetLod2SlotName,
   type HuskCarPose,
 } from '../../../engine/page/husk-car.ts'
+import { isSculptedCarId } from '../../../engine/page/vehicle-damage-map.ts'
 import { NEED_CAST, NEED_RIDDEN, STREET_CAST, streetCast } from '../../../engine/page/husk-residency.ts'
 import { archetypeForModel, carPaintOverrideFor, type FleetArchetypeId } from '../../../engine/page/fleet-lod2.ts'
 import type { HuskPaintOverride } from '../../../engine/page/husk-materials.ts'
@@ -544,7 +545,7 @@ export function createModelsRender(
     const p = paint >= 0 ? m.variants[paint].body : m.body.palette, roles = m.body.roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
   }
-  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || m.husk?.desktop || huskStreet()?.names.includes(m.id))
+  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || m.husk?.desktop || huskStreet()?.names.includes(m.id) || huskStreet()?.sculptedModels?.includes(m.id))
 
   const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
     const l = m.looks[i]
@@ -1145,7 +1146,7 @@ export function createModelsRender(
       // A living car wears its exterior on a separate piece. Giving that piece to the fleet hides the loaded skin.
       if (!body) { c.drawnAs = 'none'; continue }
       if (c.meshDrawn || body.hero || worn[0]?.hero) { c.drawnAs = 'full'; continue }
-      if (carved && !coarseLive && !(planes?.length)) { c.drawnAs = 'carved'; continue }
+      if (!isSculptedCarId(c.model.id, husk?.sculptedModels) && carved && !coarseLive && !(planes?.length)) { c.drawnAs = 'carved'; continue }
       c.drawnAs = 'fleet'
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
@@ -1176,7 +1177,11 @@ export function createModelsRender(
     }
     // A summoned or saved car waits for its pack as the same polygon car, not as its 10 cm cells.
     summonedIds.clear()
-    for (const t of o.alive.things) if (t.alive && t.husk && !husk?.hasFullPackReady?.(t.husk.id)) summonedIds.add(t.husk.id)
+    for (const t of o.alive.things) {
+      if (!t.alive) continue
+      const sid = t.husk?.id ?? (isSculptedCarId(t.modelId, husk?.sculptedModels) ? t.modelId : undefined)
+      if (sid && !husk?.hasFullPackReady?.(sid)) summonedIds.add(sid)
+    }
     for (const id of summonedIds) {
       const kind = library.find((c) => c.id === id)?.kind
       // No fleet shape stands for these two.
@@ -1241,12 +1246,14 @@ export function createModelsRender(
       return out
     }
     if (husk?.hasFullPackReady && !husk.hasFullPackReady(id)) return out
+    const isSculpted = isSculptedCarId(id, husk?.sculptedModels)
     for (const c of hooks.getLivingCars()) {
       const t = vehicleThingOf(c.lifecycle)
       if (c.model.id !== id || !t?.alive) continue
       const { body, worn, partMask, shatteredGlass, planes, coarseLive, carved } = o.alive.pieces(t)
       if (!body) continue
-      if (carved && !coarseLive && !(planes?.length)) continue
+      // Sculpted cars stay on their sculpted mesh renderer through ALL damage states (zero voxel pop-back, #2166).
+      if (!isSculpted && carved && !coarseLive && !(planes?.length)) continue
       const b = body.born
       const hideList = worn.length ? (worn.includes(body) ? worn : [...worn, body]) : [body]
       const doorFL = t.doorFL ?? c.doorFL ?? 0

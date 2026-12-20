@@ -3,6 +3,7 @@ import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
 import { isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
+import { SCULPTED_GLASS_SHATTER_THRESHOLD } from "../../../engine/page/vehicle-damage-map.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, type CrashWheel } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -22,7 +23,7 @@ import {
   type Thing,
 } from "../../../engine/page/living/types.ts"
 import { clearEye, fitCabin } from "../../../engine/page/living/cabin.ts"
-import type { Broke, LivingShared, OrigSkin, WearPart, Worn } from "./state.ts"
+import { isSculptedThing, recordSculptedNoLooksImpact, type Broke, type LivingShared, type OrigSkin, type WearPart, type Worn } from "./state.ts"
 
 export function createLivingDamage(ls: LivingShared) {
   const canClipCarved = (thing: Thing) => Boolean(thing.durableDamage || ls.pendingSelfClips.has(thing.id))
@@ -394,6 +395,22 @@ export function createLivingDamage(ls: LivingShared) {
         const snap: Placed | undefined = pose ? { id: pose.id, pos: [pose.pos[0], pose.pos[1], pose.pos[2]], rot: [pose.rot[0], pose.rot[1], pose.rot[2], pose.rot[3]] } : (body ? { id: thing.id, pos: [...body.pos] as [number, number, number], rot: [...body.rot] as [number, number, number, number] } : undefined)
         if (list.length < ls.PENDING_IMPACTS) { list.push({ at: [hitAt[0], hitAt[1], hitAt[2]], normal: worldNormal ? [worldNormal[0], worldNormal[1], worldNormal[2]] : undefined, speed, push, pose: snap }); ls.pendingDents.set(thing, list) }
         if (thing === ls.riding) ls.syncRepairBtn()
+        return
+      }
+      // Sculpted cars with `looks: []` record impacts directly onto `DeformState` using coarse box / manifest rest dimensions (#2166).
+      if (!worn && body && isSculptedThing(thing)) {
+        const rec = recordSculptedNoLooksImpact(ls, thing, body, { worldHit: hitAt, normal: worldNormal, pose, speed, push })
+        if (!rec) return
+        const { state, localInBox } = rec
+        const live = (thing.unmatchedLiveImpacts ??= [])
+        if (live.length >= 96) live.shift()
+        live.push({ at: localInBox, speed })
+        for (let z = 0; z < 4; z++) {
+          if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || ((thing.shatteredGlass ?? 0) & (1 << z)) !== 0) continue
+          thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f
+          ls.o.fx?.shatterGlass?.([hitAt[0], hitAt[1], hitAt[2]], Math.min(1, speed / 95))
+        }
+        if (thing === ls.riding) ls.syncRepairBtn()
       }
       return
     }
@@ -453,14 +470,22 @@ export function createLivingDamage(ls: LivingShared) {
         }
         // Heavy glass crack (>= 0.72): cleanly blow that window out into reflective shards (#584).
         for (let z = 0; z < 4; z++) {
-          if (state.glassCrack[z] < 0.72 || (w.shatteredGlass & (1 << z)) !== 0 || !w.glass.length) continue
+          if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || (w.shatteredGlass & (1 << z)) !== 0 || !w.glass.length) continue
           w.shatteredGlass |= 1 << z
+          if (i === 0) thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f
           const struck: Broke = { w, z: z as WindowZone, at: [at[0], at[1], at[2]], rot: [rot[0], rot[1], rot[2], rot[3]], speed }
           // (A look being worn with its waiting blows takes its windows together: `replayDents`.)
           if (broke) { broke.push(struck); continue }
           // One window a frame (#958): the first on the blow, any others it broke on the frames after (`breakOwedWindow`).
           if (ls.windowBrokeAt === ls.frameCount) ls.windowsOwed.push({ thing, ...struck })
           else { ls.windowBrokeAt = ls.frameCount; breakWindow(thing, struck) }
+        }
+      } else if (i === 0 && isSculptedThing(thing)) {
+        for (let z = 0; z < 4; z++) {
+          if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || (w.shatteredGlass & (1 << z)) !== 0) continue
+          w.shatteredGlass |= 1 << z
+          thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f
+          ls.o.fx?.shatterGlass?.([hitAt[0], hitAt[1], hitAt[2]], Math.min(1, speed / 95))
         }
       }
     })

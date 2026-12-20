@@ -4,6 +4,8 @@ import { getActiveSimClock } from "../../../engine/runtime/sim-clock.ts"
 import { enteredVehicle, offerEnter, type Footprint } from "../../../engine/page/hud-enter.ts"
 import { brandForVehicle } from "../../../engine/page/brands.ts"
 import { heroControlsOf, huskControlsOf, resolveHeroControls } from "../../../engine/page/vehicle-damage.ts"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { computeSculptedHiddenMask } from "../../../engine/page/vehicle-damage-map.ts"
 import { createRadioWaveMarkup } from "../../../engine/page/radio-tuner.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { standsBy } from "../../../engine/page/eye.ts"
@@ -28,7 +30,7 @@ import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
 import { withCurb } from "../../../engine/page/living/motor.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
-import type { Broke, ChunkSkin, LivingOptions, LivingShared, OrigSkin, Worn } from "./state.ts"
+import { isSculptedThing, sculptedPoseMasks, type Broke, type ChunkSkin, type LivingOptions, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
@@ -347,7 +349,7 @@ export function living(o: LivingOptions): Living {
   }
   const isDamaged = (thing: Thing | null) => {
     if (!thing) return false
-    if (pendingDents.has(thing)) return true
+    if (pendingDents.has(thing) || thing.detachedPanels || thing.shatteredGlass) return true
     const worn = looks.get(thing)
     if (!o.world && thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
@@ -734,7 +736,7 @@ export function living(o: LivingOptions): Living {
         seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined,
       }
       things.push(thing)
-      const hasSkin = Boolean(o.look && (thing.hero || (thing.kept?.length && ls.canClipCarved(thing))))
+      const hasSkin = Boolean(isSculptedThing(thing) || (o.look && (thing.hero || (thing.kept?.length && ls.canClipCarved(thing)))))
       if (ls.isCarved(thing) && !hasSkin) ls.cut(thing)
       const kept = thing.kept
       if (thing.hero && o.look) {
@@ -979,13 +981,32 @@ export function living(o: LivingOptions): Living {
     pieces: (thing) => {
       const list = looks.get(thing) ?? []
       const w0 = list[0]
+      const body = o.piece(thing.id)
+      const deform = ls.dents.get(ls.dentId(thing, 0))
+      if (body && !w0 && deform && !body.deform) body.deform = deform
       const isStructCarved = carvedBodies.has(thing.id)
       const orig = isStructCarved ? origSkins.get(thing.id) : undefined
+      const isSculpted = isSculptedThing(thing)
+      let partMask: number | undefined = w0?.heroPartMask
+      let shatteredGlass = w0?.shatteredGlass ?? 0
+      if (isSculpted) {
+        const masks = sculptedPoseMasks(thing, w0, deform, body?.deform)
+        partMask = masks.partMask
+        shatteredGlass = masks.shatteredGlass
+      } else if (thing.detachedPanels) {
+        const hidden = computeSculptedHiddenMask({
+          partMask: w0?.heroPartMask ?? HERO_ALL_PARTS,
+          detachedPanels: thing.detachedPanels,
+          shatteredGlass: (thing.shatteredGlass ?? 0) | shatteredGlass,
+        })
+        partMask = hidden.partMask
+        shatteredGlass = hidden.shatteredGlass
+      }
       return {
-        body: o.piece(thing.id),
+        body,
         worn: list.map((w) => w.piece),
-        ...(w0?.heroPartMask !== undefined ? { partMask: w0.heroPartMask } : {}),
-        ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
+        ...(partMask !== undefined ? { partMask } : {}),
+        ...(shatteredGlass ? { shatteredGlass } : {}),
         ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
         // Export coarseLive only for structural carves (not window-only shatters, which hide panes via v3 ranges on Early-Z solid).
         ...(isStructCarved && w0?.coarseLive ? {

@@ -18,7 +18,15 @@ import type { standsBy } from "../../../engine/page/eye.ts"
 import type { Tyres } from "../../../engine/page/living/tyres.ts"
 import type { Scrape } from "../../../engine/page/living/scrape.ts"
 import type { Answered } from "../../../engine/page/living/blows.ts"
-import type { DriveTune, Fine, FineKept, Living, Making, Motor, Scheme, Thing, createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
+import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
+import { huskStreet } from "../../../engine/page/husk-car.ts"
+import {
+  computeSculptedHiddenMask,
+  detachedWheelCornersFromFeet,
+  isSculptedCarId,
+  sculptedCrashRestBox,
+} from "../../../engine/page/vehicle-damage-map.ts"
+import { HEAD_ROOM, SITTING_EYE, turned, type DriveTune, type Fine, type FineKept, type Living, type Making, type Motor, type Scheme, type Thing, type createPoliceHornSirenState } from "../../../engine/page/living/types.ts"
 import type { Air } from "../../../engine/page/living/cabin.ts"
 import type { driveReadout } from "../../../engine/page/living/readout.ts"
 
@@ -420,4 +428,119 @@ export interface LivingShared {
   hit: Living["hit"]
   lights: Living["lights"]
   frame: Living["frame"]
+}
+
+/** Single-owner check: true ONLY when `thing` matches an actively opted-in sculpted-car model (`huskStreet()?.sculptedModels`). */
+export function isSculptedThing(thing: Pick<Thing, 'husk' | 'modelId'>): boolean {
+  const active = huskStreet()?.sculptedModels
+  return isSculptedCarId(thing.husk?.id, active) || isSculptedCarId(thing.modelId, active)
+}
+
+/** Single-owner damage mask resolution for an active sculpted vehicle (`huskCars` & `pieces`). */
+export function sculptedPoseMasks(
+  thing: Thing,
+  w0: Worn | undefined,
+  deform: DeformState | undefined,
+  bodyDeform: DeformState | undefined,
+): { partMask: number | undefined; shatteredGlass: number } {
+  const dmg = thing.durableDamage
+  const basePartMask = ((thing.partMask ?? HERO_ALL_PARTS) & (w0?.heroPartMask ?? HERO_ALL_PARTS) & (dmg?.partMask ?? HERO_ALL_PARTS)) >>> 0
+  const footBits = (thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0)
+  const detachedWheelCorners = detachedWheelCornersFromFeet(footBits, thing.motor.feet, thing.motor.front)
+  const hidden = computeSculptedHiddenMask({
+    partMask: basePartMask,
+    detachedPanels: (thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0),
+    detachedWheels: detachedWheelCorners,
+    shatteredGlass: (thing.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0),
+    glassCrack: deform?.glassCrack ?? bodyDeform?.glassCrack ?? dmg?.glassCrack,
+    wrecked: Boolean(thing.state?.wrecked || dmg?.wrecked),
+  })
+  const partMask = hidden.partMask !== (HERO_ALL_PARTS >>> 0) || thing.partMask !== undefined || w0?.heroPartMask !== undefined
+    ? hidden.partMask
+    : undefined
+  return { partMask, shatteredGlass: hidden.shatteredGlass }
+}
+
+/**
+ * Single-owner `looks: []` sculpted impact recorder shared by live `applyDent` (world-space) and durable
+ * `applyLocalImpact` (local-box-space). Uses `sculptedCrashRestBox` at `per = FINE_LOOK_PER` (or `coarseMesh`).
+ */
+export function recordSculptedNoLooksImpact(
+  ls: LivingShared,
+  thing: Thing,
+  body: Piece | undefined,
+  opts: {
+    readonly localBox?: readonly [number, number, number]
+    readonly worldHit?: readonly [number, number, number]
+    readonly normal?: readonly [number, number, number]
+    readonly pose?: Placed
+    readonly speed: number
+    readonly push: number
+  },
+): { readonly state: DeformState; readonly localInBox: [number, number, number] } | null {
+  const rest = sculptedCrashRestBox(thing.size, thing.coarseMesh, thing.husk?.id ?? thing.modelId)
+  const cell = 1 / rest.per
+  let bodyPos: [number, number, number]
+  let bodyRot: [number, number, number, number]
+  let hitPoint: readonly [number, number, number]
+  let local: [number, number, number]
+  let hitNormal: [number, number, number]
+  if (opts.localBox) {
+    bodyPos = [0, 0, 0]
+    bodyRot = [0, 0, 0, 1]
+    local = [opts.localBox[0] - rest.low[0], opts.localBox[1] - rest.low[1], opts.localBox[2] - rest.low[2]]
+    hitPoint = local
+    if (opts.normal && Math.hypot(opts.normal[0], opts.normal[1], opts.normal[2]) > 1e-6) {
+      hitNormal = [opts.normal[0], opts.normal[1], opts.normal[2]]
+    } else {
+      const out = local.map((v, a) => { const d = Math.max(-1, Math.min(1, (v / cell - rest.size[a] / 2) / (rest.size[a] / 2))); return d * d * d * (a === 1 ? 0.5 : 1) })
+      if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
+      hitNormal = [out[0], out[1], out[2]]
+    }
+  } else {
+    if (!body || !opts.worldHit) return null
+    const pos = opts.pose?.pos ?? body.pos
+    const rot = opts.pose?.rot ?? body.rot
+    const b = body.born
+    const offV = turned(rot, [
+      rest.low[0] - (b.low[0] - thing.low[0]) - b.com[0],
+      rest.low[1] - (b.low[1] - thing.low[1]) - b.com[1],
+      rest.low[2] - (b.low[2] - thing.low[2]) - b.com[2],
+    ])
+    bodyPos = [pos[0] + offV[0], pos[1] + offV[1], pos[2] + offV[2]]
+    bodyRot = [rot[0], rot[1], rot[2], rot[3]]
+    hitPoint = opts.worldHit
+    local = turned([-rot[0], -rot[1], -rot[2], rot[3]], [hitPoint[0] - bodyPos[0], hitPoint[1] - bodyPos[1], hitPoint[2] - bodyPos[2]])
+    if (opts.normal && Math.hypot(opts.normal[0], opts.normal[1], opts.normal[2]) > 1e-6) {
+      hitNormal = [opts.normal[0], opts.normal[1], opts.normal[2]]
+    } else {
+      const out = local.map((v, a) => { const d = Math.max(-1, Math.min(1, (v / cell - rest.size[a] / 2) / (rest.size[a] / 2))); return d * d * d * (a === 1 ? 0.5 : 1) })
+      if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
+      hitNormal = turned(rot, out)
+    }
+  }
+  const eye = ls.eyeOf(thing)
+  const lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM]
+  const hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
+  for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
+    lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
+    hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
+  }
+  const cabin = {
+    min: lo.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
+    max: hi.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number],
+  }
+  const state = ls.dents.recordImpact(
+    ls.dentId(thing, 0),
+    { pos: bodyPos, rot: bodyRot, cell, born: { com: [0, 0, 0], size: rest.size }, front: thing.motor.front as 0 | 1 | 2 | 3 },
+    hitPoint,
+    hitNormal,
+    opts.speed,
+    opts.push,
+    cabin,
+    ls.crashWheels(thing, rest.low, rest.per),
+  )
+  if (!state) return null
+  if (body) body.deform = state
+  return { state, localInBox: [local[0] + rest.low[0], local[1] + rest.low[1], local[2] + rest.low[2]] }
 }

@@ -2,6 +2,7 @@
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-damage.ts"
+import { isSculptedCarId, parseDetachedPanelSkinClip } from "../../../engine/page/vehicle-damage-map.ts"
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { NEED_RIDDEN, NEED_SUMMONED } from "../../../engine/page/husk-residency.ts"
@@ -19,7 +20,7 @@ import { BLOW_FROM, ONE_BLOW, blowForce, blowTo, changeOf, inFrame, moreOf, push
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
-import type { LivingShared } from "./state.ts"
+import { isSculptedThing, sculptedPoseMasks, type LivingShared } from "./state.ts"
 
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
@@ -27,29 +28,43 @@ const LEFT_STILL = 3
 export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> {
   const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
+      const isSculpted = isSculptedCarId(id, huskStreet()?.sculptedModels)
       for (const t of ls.things) {
-        if (!t.alive || t.husk?.id !== id) continue
+        const matchId = t.husk?.id === id || (isSculpted && t.modelId === id)
+        if (!t.alive || !matchId) continue
         if (out.some((e) => e.key === t.id)) continue
-        // Keep structurally damaged/cut vehicles out of the intact HSK1 pass so the intact mesh never hides a cut body (#1151).
         const dmg = t.durableDamage
-        if (ls.isCarved(t) || (dmg && (
+        // Keep structurally damaged/cut legacy HSK1-only vehicles out of the intact HSK1 pass (#1151),
+        // while sculpted cars ALWAYS stay on their mesh renderer through all damage states (#2166).
+        if (!isSculpted && (ls.isCarved(t) || (dmg && (
           (dmg.cuts?.length ?? 0) > 0
           || dmg.planes.length > 0
           || (dmg.partMask >>> 0) !== (HERO_ALL_PARTS >>> 0)
           || (dmg.detached_panels ?? 0) !== 0
           || (dmg.detached_wheels ?? 0) !== 0
           || dmg.wrecked
-        ))) continue
+        )))) continue
         const body = ls.o.piece(t.id)
         if (!body) continue
         // The coarse collision body stays visible until the mesh pass takes
         // over. Hide it with its detail pieces, as for a car woken in traffic.
         const looks = ls.looks.get(t)
         const w0 = looks?.[0]
+        const deform = ls.dents.get(ls.dentId(t, 0))
+        if (!w0 && deform && !body.deform) body.deform = deform
         const hide = looks?.map((w) => w.piece) ?? []
         if (!hide.includes(body)) hide.push(body)
         const b = body.born
-        const partMask = t.partMask !== undefined ? t.partMask : w0?.heroPartMask
+        let partMask: number | undefined
+        let shatteredGlass = w0?.shatteredGlass ?? 0
+        if (isSculpted) {
+          const masks = sculptedPoseMasks(t, w0, deform, body.deform)
+          partMask = masks.partMask
+          shatteredGlass = masks.shatteredGlass
+        } else {
+          partMask = t.partMask !== undefined ? t.partMask : w0?.heroPartMask
+        }
+        const carved = isSculpted && ls.isCarved(t)
         out.push({
           key: t.id,
           pos: body.pos,
@@ -57,11 +72,13 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
           size: t.size,
           hide,
           lamps: body.lamps,
-          ...(t.husk.paint !== undefined ? { paint: t.husk.paint } : {}),
+          ...(t.husk?.paint !== undefined ? { paint: t.husk.paint } : {}),
           ...(partMask !== undefined ? { partMask } : {}),
           // By the clock and seed that frame.ts throws its light with.
           ...(id === MARKED_PATROL ? { strobe: t.strobes ? emergencyPulse('police', ls.lampClock, t.id) : [0, 0] as [number, number] } : {}),
-          ...(w0?.shatteredGlass ? { shatteredGlass: w0.shatteredGlass } : {}),
+          ...(shatteredGlass ? { shatteredGlass } : {}),
+          ...(w0?.heroPlanes?.length ? { planes: w0.heroPlanes } : {}),
+          ...(carved ? { carved: true } : {}),
           ...(t.doorFL && t.doorFL > 0 ? { doorFL: t.doorFL } : {}),
           ...(t.doorFR && t.doorFR > 0 ? { doorFR: t.doorFR } : {}),
           off: [b.low[0] - t.low[0] + b.com[0], b.low[1] - t.low[1] + b.com[1], b.low[2] - t.low[2] + b.com[2]],
@@ -70,13 +87,15 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
       return out
     },
     huskNeeds(eye, out) {
+      const active = huskStreet()?.sculptedModels
       for (const t of ls.things) {
-        if (!t.alive || !t.husk) continue
+        const id = t.husk?.id ?? (isSculptedCarId(t.modelId, active) ? t.modelId : undefined)
+        if (!t.alive || !id) continue
         const at = ls.o.piece(t.id)?.pos
         const dist = at ? Math.hypot(at[0] - eye[0], at[1] - eye[1], at[2] - eye[2]) : Infinity
         // Prefer a nearby placed player/summoned car over ambient traffic without promoting it to un-evictable NEED_SUMMONED (#1645).
         const d = t === ls.riding ? NEED_RIDDEN : !at ? NEED_SUMMONED : dist <= 500 ? dist * 0.05 : dist
-        if (d < (out.get(t.husk.id) ?? Infinity)) out.set(t.husk.id, d)
+        if (d < (out.get(id) ?? Infinity)) out.set(id, d)
       }
     },
     chunks: () => [...ls.chunkSkins.entries()].map(([id, c]) => {
@@ -156,6 +175,8 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         const thing = ls.things.find((t) => t.id === born.id), previous = ls.carvedBodies.get(born.id)
         ls.carvedBodies.set(born.id, born.low)
         if (!thing) continue
+        // Sculpted cars stay on their mesh renderer with rest-box crash coordinates; never drop looks or shift fine dents (#2166).
+        if (isSculptedThing(thing)) continue
         if (ls.looks.has(thing) && selfSkinClips.has(born.id)) continue
         const part = ls.looks.get(thing)?.[0]
         if (previous || part) {
@@ -250,6 +271,12 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         }
       }
       if (hasClips && clips) for (const clip of clips) {
+        // Record breakaway panel detachment on `Thing` directly so `looks: []` sculpted cars stay synced (#2166).
+        const parsedPanel = parseDetachedPanelSkinClip(clip)
+        if (parsedPanel?.role === 'parent') {
+          const thing = ls.things.find((t) => t.id === clip.childId)
+          if (thing) thing.detachedPanels = ((thing.detachedPanels ?? 0) | parsedPanel.panel.panelBit) & 0x3f
+        }
         const bufferSelfClip = () => {
           if (!ls.pendingSelfClips.has(clip.parentId) && ls.pendingSelfClips.size >= 64) {
             const oldest = ls.pendingSelfClips.keys().next().value
@@ -706,7 +733,7 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         if (involvesPerson || s.speed < DENTS_FROM) continue
         for (const id of [s.a, s.b]) {
           const thing = id ? ls.things.find((t) => t.id === id) : undefined
-          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!ls.looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !thing.finePending)) continue
+          if (!thing || (thing.controls ?? 'drive') !== 'drive' || (!ls.looks.has(thing) && !thing.fine?.length && !thing.kept?.length && !thing.finePending && !isSculptedThing(thing))) continue
           hardest ??= new Map()
           if ((hardest.get(thing)?.speed ?? 0) < s.speed) hardest.set(thing, s)
         }

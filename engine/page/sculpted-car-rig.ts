@@ -293,26 +293,50 @@ export function sculptedVisiblePartRanges(
 }
 
 const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+const lampDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
+const damageScalarsScratch: {
+  glassCrack?: readonly [number, number, number, number]
+  lampDamage?: readonly [number, number, number, number]
+  tireDamage?: readonly [number, number, number, number]
+} = {}
 
-function extractGlassCrackFromCar(car: HuskCarPose): readonly [number, number, number, number] | undefined {
-  let any = false
+/** Populates `glassCrackScratch` / `lampDamageScratch` in place (zero per-car allocations); returns bit 0 = anyGlass, bit 1 = anyLamp. */
+function fillDeformScratchFromCar(car: HuskCarPose): number {
+  let mask = 0
   glassCrackScratch[0] = 0
   glassCrackScratch[1] = 0
   glassCrackScratch[2] = 0
   glassCrackScratch[3] = 0
+  lampDamageScratch[0] = 0
+  lampDamageScratch[1] = 0
+  lampDamageScratch[2] = 0
+  lampDamageScratch[3] = 0
   const hide = car.hide
   for (let i = 0; i < hide.length; i++) {
-    const gc = hide[i]?.deform?.glassCrack
-    if (!gc) continue
-    for (let z = 0; z < 4; z++) {
-      const v = clamp01(gc[z] ?? 0)
-      if (v > glassCrackScratch[z]) {
-        glassCrackScratch[z] = v
-        any = true
+    const deform = hide[i]?.deform
+    if (!deform) continue
+    const gc = deform.glassCrack
+    if (gc) {
+      for (let z = 0; z < 4; z++) {
+        const v = clamp01(gc[z] ?? 0)
+        if (v > glassCrackScratch[z]) {
+          glassCrackScratch[z] = v
+          mask |= 1
+        }
+      }
+    }
+    const cd = deform.cornerDamage
+    if (cd) {
+      for (let z = 0; z < 4; z++) {
+        const v = clamp01(cd[z] ?? 0)
+        if (v > lampDamageScratch[z]) {
+          lampDamageScratch[z] = v
+          mask |= 2
+        }
       }
     }
   }
-  return any ? glassCrackScratch : undefined
+  return mask
 }
 
 /**
@@ -454,14 +478,18 @@ export function fillSculptedRig(
   out[offset + L.DASH_OFFSET + 2] = 0
   out[offset + L.DASH_OFFSET + 3] = 0
   writeSculptedPaintOverride(out, offset, car.paint ?? null)
-  const glassCrack = damage?.glassCrack ?? extractGlassCrackFromCar(car)
-  writeSculptedDamageScalars(
-    out,
-    offset,
-    damage || glassCrack
-      ? { glassCrack, lampDamage: damage?.lampDamage, tireDamage: damage?.tireDamage }
-      : null,
-  )
+  const deformBits = (!damage?.glassCrack || !damage?.lampDamage) ? fillDeformScratchFromCar(car) : 0
+  const glassCrack = damage?.glassCrack ?? ((deformBits & 1) !== 0 ? glassCrackScratch : undefined)
+  const lampDamage = damage?.lampDamage ?? ((deformBits & 2) !== 0 ? lampDamageScratch : undefined)
+  const tireDamage = damage?.tireDamage
+  if (glassCrack || lampDamage || tireDamage) {
+    damageScalarsScratch.glassCrack = glassCrack
+    damageScalarsScratch.lampDamage = lampDamage
+    damageScalarsScratch.tireDamage = tireDamage
+    writeSculptedDamageScalars(out, offset, damageScalarsScratch)
+  } else {
+    writeSculptedDamageScalars(out, offset, null)
+  }
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
 }
 
