@@ -116,13 +116,15 @@ selector boot that earlier exports had added separately.
   [sheen weight and tint](../blender-troubleshooting/references/sheen.md).
 
 Use the same cameras, light and paint for every comparison. Exclude studio objects
-by collection, never by name. Someone who built none of it then lists visible faults
-at full size beside the references, before any score.
+by collection, never by name. At each of the [three cold reviews](#three-cold-reviews),
+someone who built none of it lists visible faults at full size beside the
+references, before any score.
 
 ### Gate 1, before the cabin or any LOD
 
 Run these yourself on the frozen exterior and wheels. All three are mandatory,
-and each must pass before the cabin starts.
+and each must pass before the cabin starts. Run contract and fairness as checks
+in an `inspect.mjs` plan (#2214).
 
 1. **Contract** (`contract.py`, notes in `contract.md`). Part names, hinges,
    hubs, UVs, sheen and door and tire sweeps. A selector that matches no part

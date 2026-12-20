@@ -31,7 +31,7 @@ on Marconi 3.
 A triangle ratio alone is not enough. On Marconi Polygon a naive command-line
 meshopt pass failed by eye, with damaged L2 spokes, bent flat panels, a dark L3
 light bar and holes in L4. Clean L0–L4 needs shared boundary stations, paired
-inner and outer skins and a lofted L4.
+skins and a lofted L4.
 
 ## Build the five levels
 

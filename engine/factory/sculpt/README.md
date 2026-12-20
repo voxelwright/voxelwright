@@ -12,7 +12,7 @@ For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/
 
 ## Lead gates
 
-The lead runs `contract`, `fairness` and the SF check on the saved files. They are mandatory before the cabin or any level of detail starts, and an artist's report does not stand in for them. A tool that is not in your checkout has not run.
+The lead runs `contract`, `fairness` and the SF check on the saved files. They are mandatory before the cabin or any level of detail starts, and an artist's report does not stand in for them. A tool that is not in your checkout has not run. #2214 adds `contract` and `fairness` as checks in an `inspect.mjs` plan, run as below.
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
