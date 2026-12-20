@@ -2,8 +2,9 @@
   "issue": "#2164",
   "vehicle": "valor_duelist",
   "variant": "v2-rebinned",
+  "blenderVersion": "4.2.23 LTS",
   "source": {
-    "path": "/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/near/car.glb",
+    "relativePath": "near/car.glb",
     "bytes": 24558128,
     "sha256": "1b1f5ca486d9ae34bfdf729edf62cbd54beb87555db49aa8e2990f480b4a68cc",
     "stats": {
@@ -18,11 +19,11 @@
     }
   },
   "output": {
-    "glbPath": "/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/v2-rebinned/near/car.glb",
-    "bytes": 24593668,
-    "sha256": "249ccefa657117b1002f8b044b7565826afe612efea362828ce529bc9d7592f4",
-    "blendPath": "/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/v2-rebinned/valor_v2.blend",
-    "blendSha256": "bd6bbc98ac470a328d16e58d4b5f8dc1b4c3b24fa18743e2ca2b6742efad357a",
+    "relativeGlbPath": "v2-rebinned/near/car.glb",
+    "bytes": 24593824,
+    "sha256": "4659e7effbc8a5846e4a1850aec6ae5cb6e760ad039d59c8d6e6c00eba247898",
+    "relativeBlendPath": "v2-rebinned/valor_v2.blend",
+    "blendSha256": "e60b6d9644f9bf41cda7f0349e002dc95fea1aaab5269c5514cc081da35b1a6e",
     "stats": {
       "placedTriangles": 802548,
       "uniqueTriangles": 672831,
@@ -585,19 +586,64 @@
     }
   },
   "doorClearanceFix": {
-    "cabinFixedSillVerticesTucked": 27,
+    "method": "C1 lateral inset on Cabin.Fixed outer flanges + pure diagonal affine on Cabin.Door/Release/Key",
+    "params": {
+      "cabinFixed": {
+        "y0": 0.695,
+        "slope": 0.25,
+        "rampWidth": 0.08
+      },
+      "cabinDoor": {
+        "sx": 0.908,
+        "x0": 0.28,
+        "sy": 0.74,
+        "yRef": 0.868,
+        "sz": 0.945,
+        "z0": 0.6
+      }
+    },
+    "cabinFixed": {
+      "movedVertices": 9202,
+      "maxDisplacementMm": 67.5,
+      "flippedTriangles": 0
+    },
     "Door_FL": {
       "pivotBlender": [
         0.864,
         0.944,
         0.625
       ],
-      "convergedIter": 16,
-      "movedVertices": 1603,
-      "totalVertices": 13262,
-      "maxDisplacementMm": 85.16,
-      "medianMovedMm": 7.56,
-      "p95MovedMm": 55.36
+      "cabinDoor": {
+        "flippedTriangles": 0,
+        "minNormalDot": 0.9926,
+        "invertedShadingNormals": 0,
+        "sourceInvertedShadingNormals": 0,
+        "maxDisplacementMm": 82.94,
+        "p95DisplacementMm": 74.82,
+        "medianDisplacementMm": 44.08
+      },
+      "children": {
+        "Cabin.Release.L": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 49.54,
+          "p95DisplacementMm": 48.98,
+          "medianDisplacementMm": 45.69
+        },
+        "Cabin.Key.Door.L": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 76.14,
+          "p95DisplacementMm": 75.08,
+          "medianDisplacementMm": 38.83
+        }
+      },
+      "verifiedSweepAngles": 87,
+      "verifiedOverlaps": 0
     },
     "Door_FR": {
       "pivotBlender": [
@@ -605,12 +651,41 @@
         -0.944,
         0.625
       ],
-      "convergedIter": 16,
-      "movedVertices": 1637,
-      "totalVertices": 13313,
-      "maxDisplacementMm": 85.2,
-      "medianMovedMm": 10.16,
-      "p95MovedMm": 55.38
+      "cabinDoor": {
+        "flippedTriangles": 0,
+        "minNormalDot": 0.9926,
+        "invertedShadingNormals": 0,
+        "sourceInvertedShadingNormals": 0,
+        "maxDisplacementMm": 82.94,
+        "p95DisplacementMm": 74.87,
+        "medianDisplacementMm": 43.96
+      },
+      "children": {
+        "Cabin.Release.R": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9926,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 49.5,
+          "p95DisplacementMm": 49.04,
+          "medianDisplacementMm": 45.84
+        },
+        "Cabin.Key.Door.R": {
+          "flippedTriangles": 0,
+          "minNormalDot": 0.9928,
+          "invertedShadingNormals": 0,
+          "sourceInvertedShadingNormals": 0,
+          "maxDisplacementMm": 76.12,
+          "p95DisplacementMm": 75.59,
+          "medianDisplacementMm": 40.48
+        }
+      },
+      "verifiedSweepAngles": 87,
+      "verifiedOverlaps": 0
     }
+  },
+  "runtimeIntegrationNotes": {
+    "wheelRotorBoneDependency": "Each corner's rotor now sits under Wheel_<C>/<C>_Rotor (sibling of <C>_Roll and <C>_Fixed) with detachableWithWheel=false and spin-axis metadata. The unified 28-bone runtime loader/rig (W0.1b #2163 and W3.3 wheel detachment) must bind <C>_Rotor to a hub-spinning bone separate from detachable <C>_Roll; the legacy 16-bone experiment decoder only binds <C>_Roll to the spinning bone and blanks both wheel bones on detach.",
+    "outerDoorSealGrazing": "Door_FL/FR outer painted shell and glass grazing against stationary exterior weatherstrips at 0-8 deg is inherited unmodified from the original exterior sculpt and is intentionally untouched."
   }
 }

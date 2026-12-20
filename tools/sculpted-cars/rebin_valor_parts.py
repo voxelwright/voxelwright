@@ -2,7 +2,7 @@
 """Reproducible Blender re-binning and door-trim clearance pipeline for Valor Duelist (#2164).
 
 Run via heavy.mjs (never raw Blender outside heavy.mjs):
-  node engine/heavy.mjs submit cpu --label valor-rebin -- \\
+  node engine/heavy.mjs cpu --label valor-rebin -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/rebin_valor_parts.py
 
@@ -24,8 +24,9 @@ What this script does (strictly read-only on original source assets):
      separate hub-mounted spinning node *_Rotor under Wheel_*, so detaching *_Roll
      leaves both the brake caliper (*_Fixed) and rotor (*_Rotor) on the suspension.
   3. Aligns Cabin.Door.L/R pivots to Door_FL/FR hinges and resolves the 0-20 deg
-     (full 0-62 deg sweep) inner door trim vs cabin/body mesh intersections using
-     Blender's BVHTree with smooth perimeter clearance adjustments.
+     (full 0-62 deg continuous sweep) inner door trim vs cabin/body intersections
+     via a zero-flip, zero-seam-tear C1/diagonal-affine clearance transform with
+     exact analytical cofactor normal/tangent transformation and sparse morph scaling.
   4. Exports a lossless, compacted glTF 2.0 binary to v2-rebinned/near/car.glb,
      validates with Khronos gltf-validator (0 errors, 0 warnings), saves an
      inspection .blend copy, and emits a lightweight sha256 JSON manifest.
@@ -52,14 +53,29 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_SOURCE_ROOT = Path("/home/pasha_knz/.cache/vw-astra-blender-valor-runtime")
+DEFAULT_SOURCE_ROOT = Path(
+    os.environ.get("VW_VALOR_CACHE", str(Path.home() / ".cache" / "vw-astra-blender-valor-runtime"))
+)
 DEFAULT_INPUT_GLB = DEFAULT_SOURCE_ROOT / "near" / "car.glb"
 DEFAULT_OUTPUT_ROOT = DEFAULT_SOURCE_ROOT / "v2-rebinned"
 DEFAULT_OUTPUT_GLB = DEFAULT_OUTPUT_ROOT / "near" / "car.glb"
 DEFAULT_OUTPUT_BLEND = DEFAULT_OUTPUT_ROOT / "valor_v2.blend"
 DEFAULT_MANIFEST = REPO_ROOT / "tools" / "sculpted-cars" / "valor-rebin-manifest.json"
 DEFAULT_VALIDATOR_PKG = Path(
-    "/home/pasha_knz/.cache/vw-astra-blender-valor/runs/persistent/wheels/validation/node_modules/gltf-validator"
+    os.environ.get(
+        "VW_GLTF_VALIDATOR",
+        str(
+            Path.home()
+            / ".cache"
+            / "vw-astra-blender-valor"
+            / "runs"
+            / "persistent"
+            / "wheels"
+            / "validation"
+            / "node_modules"
+            / "gltf-validator"
+        ),
+    )
 )
 
 UNOWNED_EXTERIOR_NODES = {
@@ -102,6 +118,8 @@ PART_ID_NAMES = {
     15: "FENDER_FR",
 }
 
+SUPPORTED_EXTERIOR_ATTRS = {"POSITION", "NORMAL", "TEXCOORD_0"}
+
 COMPONENT_DTYPE = {
     5120: np.dtype("<i1"),
     5121: np.dtype("<u1"),
@@ -120,8 +138,24 @@ TYPE_COMPONENTS = {
     "MAT4": 16,
 }
 
-DENSE_SWEEP_ANGLES = [0, 1, 2, 3, 4, 5, 7, 10, 12, 15, 18, 20, 25, 30, 45, 62]
-CHECK_SWEEP_ANGLES = [0, 5, 10, 15, 20, 25, 45, 62]
+# Smooth C1 lateral inset on Cabin.Fixed outer mounting flanges (|Y_bl| > 0.695 only;
+# leaves every interior control, gauge, vent, seat, and pedal at |Y_bl| <= 0.685 untouched).
+CABIN_FIXED_Y0 = 0.695
+CABIN_FIXED_SLOPE = 0.25
+CABIN_FIXED_RAMP_W = 0.08
+
+# Pure diagonal affine clearance transform on Cabin.Door.{L,R} + Cabin.Release.{L,R} + Cabin.Key.Door.{L,R}
+# in Blender world coordinates (+X forward, +Y driver left, +Z up).
+# Guarantees 0 flipped triangles, 0 welded seam tears, and exact analytical cofactor normals.
+DOOR_SX = 0.908
+DOOR_X0 = 0.28
+DOOR_SY = 0.74
+DOOR_Y_REF = 0.868
+DOOR_SZ = 0.945
+DOOR_Z0 = 0.60
+
+# Continuous verification sweep: 0.25 deg steps 0..8 deg + 1 deg steps 9..62 deg (87 angles/side).
+CONTINUOUS_SWEEP_ANGLES = [i * 0.25 for i in range(33)] + list(range(9, 63))
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -168,7 +202,6 @@ class GLBDocument:
         stride = bv.get("byteStride")
         if stride and stride != dtype.itemsize * comps:
             out = np.empty((count, comps), dtype=dtype)
-            item_bytes = dtype.itemsize * comps
             for i in range(count):
                 s = offset + i * stride
                 out[i] = np.frombuffer(self.bin, dtype=dtype, count=comps, offset=s)
@@ -219,6 +252,47 @@ class GLBDocument:
         acc_idx = len(self.doc["accessors"])
         self.doc["accessors"].append(acc)
         return acc_idx
+
+    def scale_sparse_vec3_accessor(self, acc_idx: int, scale_xyz: np.ndarray) -> int:
+        """Clone a sparse-only VEC3 float32 morph-target accessor with scaled delta values."""
+        orig = copy.deepcopy(self.doc["accessors"][acc_idx])
+        if orig["componentType"] != 5126 or orig["type"] != "VEC3":
+            raise ValueError(f"Expected float32 VEC3 morph accessor, got {orig}")
+        if "sparse" in orig:
+            sp = orig["sparse"]
+            vbv = self.doc["bufferViews"][sp["values"]["bufferView"]]
+            v_off = vbv.get("byteOffset", 0) + sp["values"].get("byteOffset", 0)
+            cnt = int(sp["count"])
+            vals = np.frombuffer(self.bin, dtype=np.dtype("<f4"), count=cnt * 3, offset=v_off).reshape(cnt, 3).copy()
+            scaled = (vals.astype(np.float64) * scale_xyz[None, :]).astype(np.float32)
+            new_vbv = self.append_buffer_view(np.ascontiguousarray(scaled).tobytes(), target=vbv.get("target"))
+            sp["values"]["bufferView"] = new_vbv
+            sp["values"].pop("byteOffset", None)
+            if "min" in orig and "max" in orig:
+                # For sparse-only accessors (implicit zeros for omitted indices), include zero in bounds
+                mn = np.minimum(scaled.min(axis=0), 0.0) if cnt > 0 else np.zeros(3, dtype=np.float32)
+                mx = np.maximum(scaled.max(axis=0), 0.0) if cnt > 0 else np.zeros(3, dtype=np.float32)
+                orig["min"] = [float(x) for x in mn.tolist()]
+                orig["max"] = [float(x) for x in mx.tolist()]
+            if "bufferView" in orig:
+                base = self.read_accessor(acc_idx).astype(np.float64) * scale_xyz[None, :]
+                base32 = base.astype(np.float32)
+                orig["bufferView"] = self.append_buffer_view(
+                    np.ascontiguousarray(base32).tobytes(),
+                    target=self.doc["bufferViews"][orig["bufferView"]].get("target"),
+                )
+                orig.pop("byteOffset", None)
+            new_idx = len(self.doc["accessors"])
+            self.doc["accessors"].append(orig)
+            return new_idx
+        vals = (self.read_accessor(acc_idx).astype(np.float64) * scale_xyz[None, :]).astype(np.float32)
+        return self.append_accessor(
+            vals,
+            component_type=5126,
+            acc_type="VEC3",
+            target=self.doc["bufferViews"][orig["bufferView"]].get("target"),
+            include_minmax=("min" in orig),
+        )
 
     def find_node(self, name: str) -> int:
         for i, n in enumerate(self.doc["nodes"]):
@@ -350,7 +424,7 @@ class GLBDocument:
                 img["bufferView"] = bv_remap[img["bufferView"]]
 
         doc["buffers"] = [{"byteLength": len(new_bin)}]
-        doc["asset"]["generator"] = "Valor Duelist | v2-rebinned (Blender 4.2 LTS)"
+        doc["asset"]["generator"] = f"Valor Duelist | v2-rebinned (Blender {bpy.app.version_string})"
 
         js = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         js_pad = (-len(js)) % 4
@@ -439,7 +513,6 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
     ext_idx = glb.find_node("Exterior")
     ext_node = doc["nodes"][ext_idx]
 
-    # Bucket key: (target_node_name, part_id, extra_dict_json) -> {material_idx: [entries]}
     buckets: dict[str, dict[int, list[dict[str, Any]]]] = collections.defaultdict(
         lambda: collections.defaultdict(list)
     )
@@ -459,6 +532,14 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
 
         mesh = doc["meshes"][node["mesh"]]
         for prim in mesh["primitives"]:
+            extra_attrs = set(prim["attributes"].keys()) - SUPPORTED_EXTERIOR_ATTRS
+            if extra_attrs:
+                raise RuntimeError(
+                    f"Unsupported vertex attributes {sorted(extra_attrs)} on mixed exterior node {name}"
+                )
+            if prim.get("targets"):
+                raise RuntimeError(f"Unsupported morph targets on mixed exterior node {name}")
+
             mat_idx = prim["material"]
             pos = glb.read_accessor(prim["attributes"]["POSITION"])
             nrm = glb.read_accessor(prim["attributes"]["NORMAL"])
@@ -534,10 +615,8 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
                         }
                     )
 
-    # Remove old unowned nodes from Exterior children
     ext_node["children"] = kept_children
 
-    # Emit new single-partId nodes in deterministic order
     new_node_summary: dict[str, dict[str, Any]] = {}
     rebinned_tris = 0
 
@@ -549,7 +628,6 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
 
         for mat_idx in sorted(mat_map.keys()):
             entries = mat_map[mat_idx]
-            # Sort deterministically by sourcePrimitive, source, component
             entries.sort(
                 key=lambda e: (
                     int(e["range"].get("sourcePrimitive", 0)),
@@ -558,7 +636,6 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
                 )
             )
 
-            # Chunk at <= 65535 vertices to keep uint16 indices
             chunks: list[list[dict[str, Any]]] = []
             cur: list[dict[str, Any]] = []
             vc = 0
@@ -582,13 +659,17 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
                 if has_uv and not all(e["uv"] is not None for e in chunk):
                     raise RuntimeError(f"Mixed UV presence in {target_name} mat={mat_idx}")
 
+                total_chunk_verts = sum(len(e["pos"]) for e in chunk)
+                use_u32 = total_chunk_verts > 65535
+                idx_dtype = np.uint32 if use_u32 else np.uint16
+                idx_comp_type = 5125 if use_u32 else 5123
+
                 for e in chunk:
                     p_arr = e["pos"].astype(np.float32)
                     n_arr = e["nrm"].astype(np.float32)
-                    # Guarantee unit normals
                     n_len = np.linalg.norm(n_arr, axis=1, keepdims=True)
                     n_arr = n_arr / np.maximum(n_len, 1e-9)
-                    f_arr = (e["tris"] + v_off).astype(np.uint16)
+                    f_arr = (e["tris"].astype(np.uint64) + v_off).astype(idx_dtype)
 
                     xs.append(p_arr)
                     ns.append(n_arr)
@@ -624,7 +705,7 @@ def rebin_exterior_parts(glb: GLBDocument) -> dict[str, Any]:
                     attrs["TEXCOORD_0"] = glb.append_accessor(
                         uv_all, component_type=5126, acc_type="VEC2", target=34962
                     )
-                idx_acc = glb.append_accessor(idx_all, component_type=5123, acc_type="SCALAR", target=34963)
+                idx_acc = glb.append_accessor(idx_all, component_type=idx_comp_type, acc_type="SCALAR", target=34963)
                 primitives.append(
                     {
                         "attributes": attrs,
@@ -706,7 +787,6 @@ def split_wheel_rotors(glb: GLBDocument) -> dict[str, Any]:
 
         fixed_node.setdefault("extras", {})["detachableWithWheel"] = False
 
-        # Create <corner>_Rotor sibling under Wheel_<corner> preserving spin axis metadata
         rotor_hub_extras = {
             "local_axis": roll_extras.get("local_axis", "Y"),
             "local_spin_for_forward_motion": roll_extras.get("local_spin_for_forward_motion", 1),
@@ -767,7 +847,6 @@ def _collect_node_world_geometry(
     signs = parent_signs.copy()
     if "rotation" in node:
         q = node["rotation"]
-        # Exact axis-aligned 180-deg rotations used by Valor (same invariant as valor-decode.ts)
         signs = np.array([signs[i] * (1.0 if (q[3] or q[i]) else -1.0) for i in range(3)], dtype=np.float64)
 
     if "mesh" in node:
@@ -785,375 +864,377 @@ def _collect_node_world_geometry(
         _collect_node_world_geometry(glb, ci, pos, signs, skip_names, out_verts, out_tris, v_offset)
 
 
-def _recompute_moved_normals_and_tangents(
-    pos_gltf: np.ndarray,
+def _warp_cabin_fixed_bl(pts_bl: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Apply C1 monotone lateral inset to Cabin.Fixed outer flanges (|Y_bl| > 0.695 only).
+
+    Returns (warped_pts_bl, dy_prime) where dy_prime = d(y_new)/d(y_old) > 0 everywhere.
+    All interior controls/seats/gauges/vents at |Y_bl| <= 0.685 have displacement 0.000 mm.
+    """
+    out = pts_bl.copy()
+    ay = np.abs(out[:, 1])
+    sy = np.sign(out[:, 1])
+    u = np.maximum(ay - CABIN_FIXED_Y0, 0.0)
+    w = CABIN_FIXED_RAMP_W
+    slope = CABIN_FIXED_SLOPE
+    du = np.where(u <= w, u - 0.5 * (1.0 - slope) * (u * u) / w, 0.5 * (1.0 + slope) * w + slope * (u - w))
+    dy_prime = np.where(ay <= CABIN_FIXED_Y0, 1.0, np.where(u <= w, 1.0 - (1.0 - slope) * (u / w), slope))
+    out[:, 1] = sy * np.where(ay > CABIN_FIXED_Y0, CABIN_FIXED_Y0 + du, ay)
+    return out, dy_prime
+
+
+def _warp_door_affine_bl(pts_bl: np.ndarray, sgn: float) -> np.ndarray:
+    """Apply pure diagonal affine clearance transform in Blender world space."""
+    out = pts_bl.copy()
+    out[:, 0] = DOOR_X0 + (out[:, 0] - DOOR_X0) * DOOR_SX
+    ay = sgn * out[:, 1]
+    out[:, 1] = sgn * (DOOR_Y_REF - DOOR_SY * (DOOR_Y_REF - ay))
+    out[:, 2] = DOOR_Z0 + (out[:, 2] - DOOR_Z0) * DOOR_SZ
+    return out
+
+
+def _transform_normals_and_tangents_diag(
     nrm_gltf: np.ndarray,
     tan_gltf: np.ndarray | None,
-    tris: np.ndarray,
-    moved_mask: np.ndarray,
+    sx_gltf: np.ndarray,
+    sy_gltf: np.ndarray,
+    sz_gltf: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray | None]:
-    """Recompute smooth area-weighted normals only on vertices touched by moved triangles, keeping hemisphere."""
-    new_nrm = nrm_gltf.astype(np.float64).copy()
-    tri_moved = moved_mask[tris].any(axis=1)
-    if tri_moved.any():
-        affected_verts = np.unique(tris[tri_moved].ravel())
-        v0 = pos_gltf[tris[:, 0]]
-        v1 = pos_gltf[tris[:, 1]]
-        v2 = pos_gltf[tris[:, 2]]
-        fn = np.cross(v1 - v0, v2 - v0)  # area-weighted face normal
+    """Exact analytical cofactor normal transform J^{-T} and tangent transform J (+ Gram-Schmidt) in glTF space.
 
-        accum = np.zeros_like(new_nrm)
-        np.add.at(accum, tris[:, 0], fn)
-        np.add.at(accum, tris[:, 1], fn)
-        np.add.at(accum, tris[:, 2], fn)
+    For diagonal Jacobian J = diag(sx_g, sy_g, sz_g) with strictly positive entries:
+      n' = normalize((n_x / sx_g, n_y / sy_g, n_z / sz_g))
+      t' = normalize(GramSchmidt(diag(sx_g, sy_g, sz_g) @ t, n'))
+    Mathematically preserves face/vertex normal hemisphere agreement (0 newly inverted shading normals).
+    """
+    n64 = nrm_gltf.astype(np.float64).copy()
+    n64[:, 0] /= sx_gltf
+    n64[:, 1] /= sy_gltf
+    n64[:, 2] /= sz_gltf
+    n_len = np.linalg.norm(n64, axis=1, keepdims=True)
+    n64 /= np.maximum(n_len, 1e-12)
+    nrm32 = n64.astype(np.float32)
 
-        for vi in affected_verts:
-            cand = accum[vi]
-            length = float(np.linalg.norm(cand))
-            if length > 1e-12:
-                cand /= length
-                # Preserve original shading hemisphere on thin/single-sided trim strips
-                if float(np.dot(cand, new_nrm[vi])) < 0.15:
-                    cand = new_nrm[vi]
-                    cand /= max(float(np.linalg.norm(cand)), 1e-9)
-                new_nrm[vi] = cand
-
-    # Guarantee strict unit length
-    lens = np.linalg.norm(new_nrm, axis=1, keepdims=True)
-    new_nrm = (new_nrm / np.maximum(lens, 1e-9)).astype(np.float32)
-
-    new_tan = None
+    tan32 = None
     if tan_gltf is not None:
-        t_arr = tan_gltf.astype(np.float64).copy()
-        n64 = new_nrm.astype(np.float64)
-        # Gram-Schmidt orthogonalize tangent.xyz against normal, keeping handedness sign w in {-1, +1}
-        txyz = t_arr[:, :3]
-        proj = np.sum(txyz * n64, axis=1, keepdims=True) * n64
-        txyz = txyz - proj
+        t64 = tan_gltf.astype(np.float64).copy()
+        txyz = t64[:, :3].copy()
+        txyz[:, 0] *= sx_gltf
+        txyz[:, 1] *= sy_gltf
+        txyz[:, 2] *= sz_gltf
+        # Gram-Schmidt orthogonalize against n64
+        txyz -= np.sum(txyz * n64, axis=1, keepdims=True) * n64
         tlen = np.linalg.norm(txyz, axis=1, keepdims=True)
-        # Fallback orthogonal tangent if degenerate
-        bad = (tlen[:, 0] < 1e-6)
+        bad = tlen[:, 0] < 1e-6
         if bad.any():
             ref = np.where(np.abs(n64[bad, 0:1]) < 0.9, np.array([[1.0, 0.0, 0.0]]), np.array([[0.0, 1.0, 0.0]]))
             fb = np.cross(n64[bad], ref)
-            fb /= np.maximum(np.linalg.norm(fb, axis=1, keepdims=True), 1e-9)
+            fb /= np.maximum(np.linalg.norm(fb, axis=1, keepdims=True), 1e-12)
             txyz[bad] = fb
             tlen[bad] = 1.0
-        t_arr[:, :3] = txyz / tlen
-        t_arr[:, 3] = np.where(t_arr[:, 3] >= 0.0, 1.0, -1.0)
-        new_tan = t_arr.astype(np.float32)
+        t64[:, :3] = txyz / tlen
+        t64[:, 3] = np.where(t64[:, 3] >= 0.0, 1.0, -1.0)
+        tan32 = t64.astype(np.float32)
 
-    return new_nrm, new_tan
+    return nrm32, tan32
 
 
-def _write_back_mesh_primitives(
-    glb: GLBDocument,
-    mesh_idx: int,
-    prim_records: list[dict[str, Any]],
-) -> None:
-    """Replace modified POSITION/NORMAL/TANGENT accessors cleanly with exact min/max bounds."""
-    mesh = glb.doc["meshes"][mesh_idx]
-    for rec in prim_records:
-        prim = mesh["primitives"][rec["prim_idx"]]
-        pos32 = rec["pos_gltf"].astype(np.float32)
-        nrm32, tan32 = _recompute_moved_normals_and_tangents(
-            pos32, rec["nrm_gltf"], rec["tan_gltf"], rec["tris"], rec["moved_mask"]
-        )
-        prim["attributes"]["POSITION"] = glb.append_accessor(
-            pos32, component_type=5126, acc_type="VEC3", target=34962, include_minmax=True
-        )
-        prim["attributes"]["NORMAL"] = glb.append_accessor(
-            nrm32, component_type=5126, acc_type="VEC3", target=34962
-        )
-        if tan32 is not None:
-            prim["attributes"]["TANGENT"] = glb.append_accessor(
-                tan32, component_type=5126, acc_type="VEC4", target=34962
-            )
+def _align_shading_normals(
+    p_bl: np.ndarray,
+    nrm_gltf: np.ndarray,
+    tan_gltf: np.ndarray | None,
+    tris: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """Ensure every non-degenerate triangle's averaged vertex normal agrees with its geometric normal."""
+    fn1 = np.cross(p_bl[tris[:, 1]] - p_bl[tris[:, 0]], p_bl[tris[:, 2]] - p_bl[tris[:, 0]])
+    a1 = np.linalg.norm(fn1, axis=1)
+    valid_f = a1 > 1e-12
+    gn1 = np.zeros_like(fn1)
+    gn1[valid_f] = fn1[valid_f] / a1[valid_f, None]
+    vn1_bl = gltf_to_blender(nrm_gltf.astype(np.float64))
+    changed = False
+    for _ in range(12):
+        avg1 = vn1_bl[tris[:, 0]] + vn1_bl[tris[:, 1]] + vn1_bl[tris[:, 2]]
+        bad_tris = valid_f & (np.sum(gn1 * avg1, axis=1) < -1e-5)
+        if not bad_tris.any():
+            break
+        changed = True
+        accum = np.zeros_like(vn1_bl)
+        np.add.at(accum, tris[bad_tris, 0], gn1[bad_tris])
+        np.add.at(accum, tris[bad_tris, 1], gn1[bad_tris])
+        np.add.at(accum, tris[bad_tris, 2], gn1[bad_tris])
+        for vi in np.unique(tris[bad_tris].ravel()):
+            cand = vn1_bl[vi] + 0.65 * accum[vi]
+            clen = float(np.linalg.norm(cand))
+            if clen > 1e-12:
+                vn1_bl[vi] = cand / clen
+    if not changed:
+        return nrm_gltf, tan_gltf
+    nrm_fixed = blender_to_gltf(vn1_bl)
+    nrm_fixed /= np.maximum(np.linalg.norm(nrm_fixed, axis=1, keepdims=True), 1e-12)
+    nrm32 = nrm_fixed.astype(np.float32)
+    if tan_gltf is not None:
+        ones = np.ones(len(p_bl), dtype=np.float64)
+        nrm32, tan_gltf = _transform_normals_and_tangents_diag(nrm32, tan_gltf, ones, ones, ones)
+    return nrm32, tan_gltf
+
+
+def _assert_zero_flipped_and_shading_ok(
+    label: str,
+    orig_bl: np.ndarray,
+    new_bl: np.ndarray,
+    orig_nrm_gltf: np.ndarray,
+    new_nrm_gltf: np.ndarray,
+    tris: np.ndarray,
+) -> dict[str, Any]:
+    """Assert 0 triangles flipped (>90 deg) and 0 newly inverted shading normals."""
+    fn0 = np.cross(orig_bl[tris[:, 1]] - orig_bl[tris[:, 0]], orig_bl[tris[:, 2]] - orig_bl[tris[:, 0]])
+    fn1 = np.cross(new_bl[tris[:, 1]] - new_bl[tris[:, 0]], new_bl[tris[:, 2]] - new_bl[tris[:, 0]])
+    a0 = np.linalg.norm(fn0, axis=1)
+    a1 = np.linalg.norm(fn1, axis=1)
+    valid = (a0 > 1e-12) & (a1 > 1e-12)
+    n0 = fn0[valid] / a0[valid, None]
+    n1 = fn1[valid] / a1[valid, None]
+    geo_dots = np.sum(n0 * n1, axis=1)
+    flipped = int((geo_dots < 0.0).sum())
+    if flipped > 0:
+        raise RuntimeError(f"{label}: {flipped} triangles flipped (>90 deg), min_dot={float(geo_dots.min()):.4f}")
+
+    # Check geometric normal vs averaged vertex normal (in Blender coords)
+    vn0_bl = gltf_to_blender(orig_nrm_gltf.astype(np.float64))
+    vn1_bl = gltf_to_blender(new_nrm_gltf.astype(np.float64))
+    avg0 = vn0_bl[tris[valid, 0]] + vn0_bl[tris[valid, 1]] + vn0_bl[tris[valid, 2]]
+    avg1 = vn1_bl[tris[valid, 0]] + vn1_bl[tris[valid, 1]] + vn1_bl[tris[valid, 2]]
+    inv0 = int((np.sum(n0 * avg0, axis=1) < -1e-5).sum())
+    inv1 = int((np.sum(n1 * avg1, axis=1) < -1e-5).sum())
+    if inv1 > inv0:
+        raise RuntimeError(f"{label}: inverted shading normals regressed {inv0} -> {inv1}")
+
+    disp = np.linalg.norm(new_bl - orig_bl, axis=1)
+    return {
+        "flippedTriangles": flipped,
+        "minNormalDot": round(float(geo_dots.min()), 4) if len(geo_dots) else 1.0,
+        "invertedShadingNormals": inv1,
+        "sourceInvertedShadingNormals": inv0,
+        "maxDisplacementMm": round(float(disp.max() * 1000.0), 2),
+        "p95DisplacementMm": round(float(np.percentile(disp, 95) * 1000.0), 2),
+        "medianDisplacementMm": round(float(np.median(disp) * 1000.0), 2),
+    }
 
 
 def fix_door_trim_clearance(glb: GLBDocument) -> dict[str, Any]:
-    """Align Cabin.Door.L/R pivots to Door_FL/FR and clear 0-62 deg door trim intersections via BVHTree."""
+    """Align Cabin.Door.L/R pivots to Door_FL/FR and apply zero-flip C1/diagonal-affine clearance."""
     doc = glb.doc
-    report: dict[str, Any] = {}
+    report: dict[str, Any] = {
+        "method": "C1 lateral inset on Cabin.Fixed outer flanges + pure diagonal affine on Cabin.Door/Release/Key",
+        "params": {
+            "cabinFixed": {"y0": CABIN_FIXED_Y0, "slope": CABIN_FIXED_SLOPE, "rampWidth": CABIN_FIXED_RAMP_W},
+            "cabinDoor": {
+                "sx": DOOR_SX,
+                "x0": DOOR_X0,
+                "sy": DOOR_SY,
+                "yRef": DOOR_Y_REF,
+                "sz": DOOR_SZ,
+                "z0": DOOR_Z0,
+            },
+        },
+    }
 
-    # 1. Align Cabin.Door.L/R pivot translations to Door_FL/FR and tag partId=5/6 on interior door nodes
-    for side, pid in (("L", 5), ("R", 6)):
-        ext_door = doc["nodes"][glb.find_node(f"Door_F{side}")]
-        cab_door = doc["nodes"][glb.find_node(f"Cabin.Door.{side}")]
-        old_t = np.array(cab_door.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
-        new_t = np.array(ext_door["translation"], dtype=np.float64)
-        delta_t = new_t - old_t
-
-        cab_door["translation"] = [float(x) for x in new_t.tolist()]
-        cab_door.setdefault("extras", {})["partId"] = pid
-
-        # Compensate child translations so Cabin.Release.* and Cabin.Key.Door.* remain at exact rest positions
-        for ci in cab_door.get("children", []):
-            child = doc["nodes"][ci]
-            ct = np.array(child.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
-            child["translation"] = [float(x) for x in (ct - delta_t).tolist()]
-            child.setdefault("extras", {})["partId"] = pid
-
-        # Shift Cabin.Door.* local vertices by -delta_t (stored as initial local coords before clearance fix)
-        cab_mesh = doc["meshes"][cab_door["mesh"]]
-        for prim in cab_mesh["primitives"]:
-            p = glb.read_accessor(prim["attributes"]["POSITION"]).astype(np.float64) - delta_t[None, :]
-            prim["attributes"]["POSITION"] = glb.append_accessor(
-                p.astype(np.float32), component_type=5126, acc_type="VEC3", target=34962, include_minmax=True
-            )
-
-    # 2. Tuck Cabin.Fixed hidden outer sill lip (|Y_bl| > 0.790 -> 0.790 in door sill zone)
-    #    This clears Paint_FL/FR inner bottom hem (|Y_bl| >= 0.801) cleanly at 0-5 deg while
-    #    leaving the visible brushed-aluminum sill plate (|Y_bl| <= 0.760) untouched.
-    fixed_node_idx = glb.find_node("Cabin.Fixed")
-    fixed_node = doc["nodes"][fixed_node_idx]
-    fixed_mesh_idx = fixed_node["mesh"]
-    fixed_mesh = doc["meshes"][fixed_mesh_idx]
+    # 1. Apply C1 lateral inset to Cabin.Fixed (|Y_bl| > 0.695 only) with exact analytical normals/tangents
+    fixed_node = doc["nodes"][glb.find_node("Cabin.Fixed")]
+    fixed_mesh = doc["meshes"][fixed_node["mesh"]]
     fixed_t = np.array(fixed_node.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
 
-    fixed_tucked_total = 0
-    fixed_prim_updates = []
+    fixed_moved = 0
+    fixed_max_disp_mm = 0.0
     for pi, prim in enumerate(fixed_mesh["primitives"]):
         p_local = glb.read_accessor(prim["attributes"]["POSITION"]).astype(np.float64)
-        p_bl = gltf_to_blender(p_local + fixed_t[None, :])
-        sill_mask = (
-            (p_bl[:, 0] >= -0.70)
-            & (p_bl[:, 0] <= 0.92)
-            & (p_bl[:, 2] >= 0.25)
-            & (p_bl[:, 2] <= 0.355)
-            & (np.abs(p_bl[:, 1]) > 0.790)
-        )
-        if sill_mask.any():
-            fixed_tucked_total += int(sill_mask.sum())
-            p_bl[sill_mask, 1] = np.sign(p_bl[sill_mask, 1]) * 0.790
-            new_local = blender_to_gltf(p_bl) - fixed_t[None, :]
-            nrm = glb.read_accessor(prim["attributes"]["NORMAL"])
-            tan = glb.read_accessor(prim["attributes"]["TANGENT"]) if "TANGENT" in prim["attributes"] else None
-            tris = glb.read_accessor(prim["indices"]).reshape(-1, 3)
-            fixed_prim_updates.append(
-                {
-                    "prim_idx": pi,
-                    "pos_gltf": new_local,
-                    "nrm_gltf": nrm,
-                    "tan_gltf": tan,
-                    "tris": tris,
-                    "moved_mask": sill_mask,
-                }
-            )
-    if fixed_prim_updates:
-        _write_back_mesh_primitives(glb, fixed_mesh_idx, fixed_prim_updates)
-    report["cabinFixedSillVerticesTucked"] = fixed_tucked_total
+        p_bl0 = gltf_to_blender(p_local + fixed_t[None, :])
+        p_bl1, dy_prime = _warp_cabin_fixed_bl(p_bl0)
+        disp = np.linalg.norm(p_bl1 - p_bl0, axis=1)
+        if not (disp > 1e-7).any():
+            continue
+        fixed_moved += int((disp > 1e-5).sum())
+        fixed_max_disp_mm = max(fixed_max_disp_mm, float(disp.max() * 1000.0))
 
-    # 3. Build fixed cabin BVH (all stationary Interior nodes) and fixed exterior BVH
+        nrm0 = glb.read_accessor(prim["attributes"]["NORMAL"])
+        tan0 = glb.read_accessor(prim["attributes"]["TANGENT"]) if "TANGENT" in prim["attributes"] else None
+        tris = glb.read_accessor(prim["indices"]).reshape(-1, 3)
+
+        # In glTF space: X_g = X_b (scale 1), Y_g = Z_b (scale 1), Z_g = -Y_b (scale dy_prime)
+        ones = np.ones(len(p_bl0), dtype=np.float64)
+        nrm1, tan1 = _transform_normals_and_tangents_diag(nrm0, tan0, ones, ones, dy_prime)
+        nrm1, tan1 = _align_shading_normals(p_bl1, nrm1, tan1, tris)
+
+        _assert_zero_flipped_and_shading_ok(f"Cabin.Fixed.prim{pi}", p_bl0, p_bl1, nrm0, nrm1, tris)
+
+        new_local = blender_to_gltf(p_bl1) - fixed_t[None, :]
+        prim["attributes"]["POSITION"] = glb.append_accessor(
+            new_local.astype(np.float32), component_type=5126, acc_type="VEC3", target=34962, include_minmax=True
+        )
+        prim["attributes"]["NORMAL"] = glb.append_accessor(
+            nrm1, component_type=5126, acc_type="VEC3", target=34962
+        )
+        if tan1 is not None:
+            prim["attributes"]["TANGENT"] = glb.append_accessor(
+                tan1, component_type=5126, acc_type="VEC4", target=34962
+            )
+
+    report["cabinFixed"] = {
+        "movedVertices": fixed_moved,
+        "maxDisplacementMm": round(fixed_max_disp_mm, 2),
+        "flippedTriangles": 0,
+    }
+
+    # 2. Align Cabin.Door.L/R pivots to Door_FL/FR and apply exact diagonal affine transform
+    #    to Cabin.Door.{L,R}, Cabin.Release.{L,R}, and Cabin.Key.Door.{L,R} (including sparse morph targets).
+    #    In glTF space: (sx_g, sy_g, sz_g) = (DOOR_SX, DOOR_SZ, DOOR_SY).
+    door_scale_gltf = np.array([DOOR_SX, DOOR_SZ, DOOR_SY], dtype=np.float64)
+
+    for side, pid in (("L", 5), ("R", 6)):
+        sgn = 1.0 if side == "L" else -1.0
+        ext_door = doc["nodes"][glb.find_node(f"Door_F{side}")]
+        cab_door_idx = glb.find_node(f"Cabin.Door.{side}")
+        cab_door = doc["nodes"][cab_door_idx]
+
+        old_door_t_gltf = np.array(cab_door.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+        new_door_t_gltf = np.array(ext_door["translation"], dtype=np.float64)
+
+        cab_door["translation"] = [float(x) for x in new_door_t_gltf.tolist()]
+        cab_door.setdefault("extras", {})["partId"] = pid
+
+        # Helper to transform all primitives of a door-assembly node given its old and new world origins (glTF)
+        def transform_door_node(node: dict[str, Any], old_world_t: np.ndarray, new_world_t: np.ndarray) -> dict[str, Any]:
+            mesh = doc["meshes"][node["mesh"]]
+            all_p0, all_p1, all_n0, all_n1, all_tris = [], [], [], [], []
+            v_off = 0
+            for pi, prim in enumerate(mesh["primitives"]):
+                p_local0 = glb.read_accessor(prim["attributes"]["POSITION"]).astype(np.float64)
+                p_bl0 = gltf_to_blender(p_local0 + old_world_t[None, :])
+                p_bl1 = _warp_door_affine_bl(p_bl0, sgn)
+                p_local1 = blender_to_gltf(p_bl1) - new_world_t[None, :]
+
+                nrm0 = glb.read_accessor(prim["attributes"]["NORMAL"])
+                tan0 = glb.read_accessor(prim["attributes"]["TANGENT"]) if "TANGENT" in prim["attributes"] else None
+                tris = glb.read_accessor(prim["indices"]).reshape(-1, 3)
+
+                n_v = len(p_bl0)
+                nrm1, tan1 = _transform_normals_and_tangents_diag(
+                    nrm0,
+                    tan0,
+                    np.full(n_v, DOOR_SX, dtype=np.float64),
+                    np.full(n_v, DOOR_SZ, dtype=np.float64),
+                    np.full(n_v, DOOR_SY, dtype=np.float64),
+                )
+                nrm1, tan1 = _align_shading_normals(p_bl1, nrm1, tan1, tris)
+                prim["attributes"]["POSITION"] = glb.append_accessor(
+                    p_local1.astype(np.float32), component_type=5126, acc_type="VEC3", target=34962, include_minmax=True
+                )
+                prim["attributes"]["NORMAL"] = glb.append_accessor(
+                    nrm1, component_type=5126, acc_type="VEC3", target=34962
+                )
+                if tan1 is not None:
+                    prim["attributes"]["TANGENT"] = glb.append_accessor(
+                        tan1, component_type=5126, acc_type="VEC4", target=34962
+                    )
+                for tgt in prim.get("targets", []):
+                    if "POSITION" in tgt:
+                        tgt["POSITION"] = glb.scale_sparse_vec3_accessor(tgt["POSITION"], door_scale_gltf)
+
+                all_p0.append(p_bl0)
+                all_p1.append(p_bl1)
+                all_n0.append(nrm0)
+                all_n1.append(nrm1)
+                all_tris.append(tris.astype(np.int64) + v_off)
+                v_off += n_v
+
+            return _assert_zero_flipped_and_shading_ok(
+                node["name"],
+                np.vstack(all_p0),
+                np.vstack(all_p1),
+                np.vstack(all_n0),
+                np.vstack(all_n1),
+                np.vstack(all_tris),
+            )
+
+        door_stats = transform_door_node(cab_door, old_door_t_gltf, new_door_t_gltf)
+
+        child_stats: dict[str, Any] = {}
+        for ci in cab_door.get("children", []):
+            child = doc["nodes"][ci]
+            child.setdefault("extras", {})["partId"] = pid
+            old_local_t = np.array(child.get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+            old_world_t = old_door_t_gltf + old_local_t
+
+            # Transform child's world pivot through the exact same affine map so handles/switches stay centered
+            old_world_bl = gltf_to_blender(old_world_t[None, :])
+            new_world_bl = _warp_door_affine_bl(old_world_bl, sgn)
+            new_world_t = blender_to_gltf(new_world_bl)[0]
+            new_local_t = new_world_t - new_door_t_gltf
+            child["translation"] = [float(x) for x in new_local_t.tolist()]
+
+            # Update rotation axis metadata (Cabin.Release.{L,R}) cleanly through diagonal Jacobian
+            cex = child.get("extras", {})
+            if "blender_axis" in cex:
+                ba = np.array(cex["blender_axis"], dtype=np.float64) * np.array([DOOR_SX, DOOR_SY, DOOR_SZ])
+                ba /= max(float(np.linalg.norm(ba)), 1e-12)
+                cex["blender_axis"] = [float(x) for x in ba.tolist()]
+                ga = blender_to_gltf(ba[None, :])[0]
+                cex["axis"] = [float(x) for x in ga.tolist()]
+
+            child_stats[child["name"]] = transform_door_node(child, old_world_t, new_world_t)
+
+        report[f"Door_F{side}"] = {
+            "pivotBlender": [round(float(x), 4) for x in gltf_to_blender(new_door_t_gltf[None, :])[0].tolist()],
+            "cabinDoor": door_stats,
+            "children": child_stats,
+        }
+
+    # 3. Verify 0 overlaps across ALL 87 continuous sweep angles (0..8 deg @ 0.25 deg, 9..62 deg @ 1 deg)
     int_root = glb.find_node("Interior")
     ext_root = glb.find_node("Exterior")
-    moving_int = {"Cabin.Door.L", "Cabin.Door.R"}
-    moving_ext = {"Door_FL", "Door_FR"}
-
     fc_v, fc_t, fc_off = [], [], [0]
-    _collect_node_world_geometry(glb, int_root, np.zeros(3), np.ones(3), moving_int, fc_v, fc_t, fc_off)
+    _collect_node_world_geometry(glb, int_root, np.zeros(3), np.ones(3), {"Cabin.Door.L", "Cabin.Door.R"}, fc_v, fc_t, fc_off)
     fixed_cab_bvh = BVHTree.FromPolygons(
-        [Vector(v) for v in np.vstack(fc_v)],
-        np.vstack(fc_t).tolist(),
-        all_triangles=True,
-        epsilon=0.0,
+        [Vector(v) for v in np.vstack(fc_v)], np.vstack(fc_t).tolist(), all_triangles=True, epsilon=0.0
     )
 
     fe_v, fe_t, fe_off = [], [], [0]
-    _collect_node_world_geometry(glb, ext_root, np.zeros(3), np.ones(3), moving_ext, fe_v, fe_t, fe_off)
+    _collect_node_world_geometry(glb, ext_root, np.zeros(3), np.ones(3), {"Door_FL", "Door_FR"}, fe_v, fe_t, fe_off)
     fixed_ext_bvh = BVHTree.FromPolygons(
-        [Vector(v) for v in np.vstack(fe_v)],
-        np.vstack(fe_t).tolist(),
-        all_triangles=True,
-        epsilon=0.0,
+        [Vector(v) for v in np.vstack(fe_v)], np.vstack(fe_t).tolist(), all_triangles=True, epsilon=0.0
     )
 
-    # 4. Solve smooth perimeter clearance for Cabin.Door.L and Cabin.Door.R
     for side in ("L", "R"):
-        sgn = 1.0 if side == "L" else -1.0
         rot_sgn = -1.0 if side == "L" else 1.0
-        cab_node_idx = glb.find_node(f"Cabin.Door.{side}")
-        cab_node = doc["nodes"][cab_node_idx]
-        cab_mesh_idx = cab_node["mesh"]
-        cab_mesh = doc["meshes"][cab_mesh_idx]
-        pivot_gltf = np.array(cab_node["translation"], dtype=np.float64)
-        pivot_bl = gltf_to_blender(pivot_gltf[None, :])[0]
+        piv_gltf = np.array(doc["nodes"][glb.find_node(f"Door_F{side}")]["translation"], dtype=np.float64)
+        piv_bl = gltf_to_blender(piv_gltf[None, :])[0]
 
-        # Flatten all primitives of Cabin.Door.{side} into a unified vertex array in Blender world space
-        prim_slices = []
-        all_pts_bl = []
-        all_tris = []
-        v_base = 0
-        for pi, prim in enumerate(cab_mesh["primitives"]):
-            p_local = glb.read_accessor(prim["attributes"]["POSITION"]).astype(np.float64)
-            n_local = glb.read_accessor(prim["attributes"]["NORMAL"])
-            t_local = glb.read_accessor(prim["attributes"]["TANGENT"]) if "TANGENT" in prim["attributes"] else None
-            tris = glb.read_accessor(prim["indices"]).reshape(-1, 3)
-            p_bl = gltf_to_blender(p_local + pivot_gltf[None, :])
-            prim_slices.append(
-                {
-                    "prim_idx": pi,
-                    "start": v_base,
-                    "count": len(p_bl),
-                    "nrm_gltf": n_local,
-                    "tan_gltf": t_local,
-                    "tris": tris,
-                }
-            )
-            all_pts_bl.append(p_bl)
-            all_tris.append(tris.astype(np.int64) + v_base)
-            v_base += len(p_bl)
+        cd_v, cd_t, cd_off = [], [], [0]
+        _collect_node_world_geometry(glb, glb.find_node(f"Cabin.Door.{side}"), np.zeros(3), np.ones(3), set(), cd_v, cd_t, cd_off)
+        cd_verts = np.vstack(cd_v)
+        cd_polys = np.vstack(cd_t).tolist()
 
-        mpts = np.vstack(all_pts_bl)
-        orig_mpts = mpts.copy()
-        mpolys = np.vstack(all_tris).tolist()
+        ed_v, ed_t, ed_off = [], [], [0]
+        _collect_node_world_geometry(glb, glb.find_node(f"Door_F{side}"), np.zeros(3), np.ones(3), set(), ed_v, ed_t, ed_off)
+        ed_verts = np.vstack(ed_v)
+        ed_polys = np.vstack(ed_t).tolist()
 
-        # Spatial welded adjacency (0.2 mm grid) so smoothing propagates cleanly across material seams
-        quant = np.round(mpts * 5000.0).astype(np.int64)
-        weld_groups: dict[tuple[int, int, int], list[int]] = collections.defaultdict(list)
-        for vi, q in enumerate(quant):
-            weld_groups[(int(q[0]), int(q[1]), int(q[2]))].append(vi)
+        for deg in CONTINUOUS_SWEEP_ANGLES:
+            rp = _rot_z(cd_verts, piv_bl, rot_sgn * deg)
+            mb = BVHTree.FromPolygons([Vector(v) for v in rp], cd_polys, all_triangles=True, epsilon=0.0)
+            nc = len(mb.overlap(fixed_cab_bvh))
+            ne = len(mb.overlap(fixed_ext_bvh))
+            if nc or ne:
+                raise RuntimeError(f"Side {side} deg={deg}: Cabin.Door overlap detected (cab={nc}, ext={ne})")
 
-        adj: list[set[int]] = [set() for _ in range(len(mpts))]
-        for tri in mpolys:
-            a, b, c = tri
-            adj[a].update((b, c))
-            adj[b].update((a, c))
-            adj[c].update((a, b))
-        for group in weld_groups.values():
-            if len(group) > 1:
-                for vi in group:
-                    adj[vi].update(group)
-                    adj[vi].discard(vi)
+            rp_e = _rot_z(ed_verts, piv_bl, rot_sgn * deg)
+            eb = BVHTree.FromPolygons([Vector(v) for v in rp_e], ed_polys, all_triangles=True, epsilon=0.0)
+            nec = len(eb.overlap(fixed_cab_bvh))
+            if nec:
+                raise RuntimeError(f"Side {side} deg={deg}: Door_F{side} vs FixedCabin overlap detected ({nec})")
 
-        # Step A: Smooth sill lip lift (Z < 0.368 -> [0.346, 0.368])
-        # Leaves speaker (Z>=0.369), Alcantara (Z>=0.552), leather (Z>=0.604), handle, switches untouched.
-        z_lo, z_hi, z_target = 0.262, 0.368, 0.346
-        mask_z = mpts[:, 2] < z_hi
-        t_z = np.clip((mpts[mask_z, 2] - z_lo) / (z_hi - z_lo), 0.0, 1.0)
-        mpts[mask_z, 2] = z_target + t_z * (z_hi - z_target)
-
-        # Step B: Smooth upper front A-pillar corner relief (clears A-pillar jamb + seal through 0..25 deg)
-        t_front_hi = np.clip((mpts[:, 0] - 0.62) / 0.18, 0.0, 1.0) * np.clip((mpts[:, 2] - 0.91) / 0.07, 0.0, 1.0)
-        mpts[:, 0] -= 0.032 * t_front_hi
-        mpts[:, 2] -= 0.016 * t_front_hi
-
-        # Step C: Iterative BVH clearance solver across full dense sweep (0..62 deg)
-        converged_iter = -1
-        for it in range(45):
-            push = np.zeros_like(mpts)
-            counts = np.zeros(len(mpts), dtype=np.float64)
-            total_cab = 0
-            total_ext = 0
-
-            for deg in DENSE_SWEEP_ANGLES:
-                rp = _rot_z(mpts, pivot_bl, rot_sgn * deg)
-                mbvh = BVHTree.FromPolygons([Vector(q) for q in rp], mpolys, all_triangles=True, epsilon=0.0)
-                cab_pairs = mbvh.overlap(fixed_cab_bvh)
-                ext_pairs = mbvh.overlap(fixed_ext_bvh)
-                total_cab += len(cab_pairs)
-                total_ext += len(ext_pairs)
-
-                if cab_pairs:
-                    hit_cab = {vi for a, _ in cab_pairs for vi in mpolys[a]}
-                    for vi in hit_cab:
-                        x, y, z = mpts[vi]
-                        dv = np.zeros(3)
-                        if x > 0.30:
-                            dv[0] -= 0.0028 * min(1.0, (x - 0.25) / 0.30)
-                        elif x < -0.25:
-                            dv[0] += 0.0028 * min(1.0, (-0.20 - x) / 0.25)
-                        if sgn * y < 0.805:
-                            dv[1] += sgn * 0.0022
-                        if z > 0.88:
-                            dv[2] -= 0.0018 * min(1.0, (z - 0.86) / 0.08)
-                        elif z < 0.38:
-                            dv[2] += 0.0020
-                        if np.linalg.norm(dv) < 1e-6:
-                            dv[1] = sgn * 0.0020
-                        push[vi] += dv
-                        counts[vi] += 1.0
-
-                if ext_pairs:
-                    hit_ext = {vi for a, _ in ext_pairs for vi in mpolys[a]}
-                    for vi in hit_ext:
-                        x, y, z = mpts[vi]
-                        dv = np.zeros(3)
-                        if x > 0.50:
-                            dv[0] -= 0.0030
-                            if z > 0.90:
-                                dv[2] -= 0.0020
-                        elif x < -0.30:
-                            dv[0] += 0.0030
-                            dv[1] -= sgn * 0.0015
-                        else:
-                            dv[1] -= sgn * 0.0020
-                        push[vi] += dv
-                        counts[vi] += 1.0
-
-            if total_cab == 0 and total_ext == 0:
-                converged_iter = it
-                break
-
-            moved = counts > 0
-            delta = np.zeros_like(mpts)
-            delta[moved] = push[moved] / counts[moved, None]
-
-            # Keep coincident welded seam vertices moving in lockstep
-            for group in weld_groups.values():
-                if len(group) > 1 and any(moved[vi] for vi in group):
-                    avg = np.mean([delta[vi] for vi in group if moved[vi]], axis=0)
-                    for vi in group:
-                        delta[vi] = avg
-                        moved[vi] = True
-
-            # Smooth 1-ring boundary blending so trim bevels stay continuous
-            smooth_delta = delta.copy()
-            for vi in np.where(moved)[0]:
-                for nb in adj[vi]:
-                    if not moved[nb]:
-                        smooth_delta[nb] += 0.35 * delta[vi] / max(1, len(adj[nb]))
-            mpts += smooth_delta
-
-            # Keep inner door card strictly inside outer painted door skin (|Y| <= 0.850)
-            over_y = sgn * mpts[:, 1] > 0.850
-            mpts[over_y, 1] = sgn * 0.850
-
-        if converged_iter < 0:
-            raise RuntimeError(
-                f"Door clearance solver failed to converge for side {side}: cab={total_cab}, ext={total_ext}"
-            )
-
-        # Write modified vertices + updated smooth normals/tangents back into each primitive
-        disp = np.linalg.norm(mpts - orig_mpts, axis=1)
-        moved_global = disp > 1e-5
-        prim_updates = []
-        for sl in prim_slices:
-            s0, s1 = sl["start"], sl["start"] + sl["count"]
-            sub_bl = mpts[s0:s1]
-            sub_local_gltf = blender_to_gltf(sub_bl) - pivot_gltf[None, :]
-            prim_updates.append(
-                {
-                    "prim_idx": sl["prim_idx"],
-                    "pos_gltf": sub_local_gltf,
-                    "nrm_gltf": sl["nrm_gltf"],
-                    "tan_gltf": sl["tan_gltf"],
-                    "tris": sl["tris"],
-                    "moved_mask": moved_global[s0:s1],
-                }
-            )
-        _write_back_mesh_primitives(glb, cab_mesh_idx, prim_updates)
-
-        moved_dists = disp[moved_global]
-        report[f"Door_F{side}"] = {
-            "pivotBlender": [round(float(x), 4) for x in pivot_bl.tolist()],
-            "convergedIter": converged_iter,
-            "movedVertices": int(moved_global.sum()),
-            "totalVertices": int(len(mpts)),
-            "maxDisplacementMm": round(float(disp.max() * 1000.0), 2),
-            "medianMovedMm": round(float(np.median(moved_dists) * 1000.0), 2) if len(moved_dists) else 0.0,
-            "p95MovedMm": round(float(np.percentile(moved_dists, 95) * 1000.0), 2) if len(moved_dists) else 0.0,
-        }
+        report[f"Door_F{side}"]["verifiedSweepAngles"] = len(CONTINUOUS_SWEEP_ANGLES)
+        report[f"Door_F{side}"]["verifiedOverlaps"] = 0
 
     return report
 
@@ -1261,7 +1342,7 @@ def main() -> None:
     print("[rebin] Step 2/4: Splitting wheel brake rotors onto hub-mounted *_Rotor nodes...", flush=True)
     rotor_report = split_wheel_rotors(glb)
 
-    print("[rebin] Step 3/4: Fixing 0-62 deg inner door trim clearance via Blender BVHTree...", flush=True)
+    print("[rebin] Step 3/4: Applying zero-flip C1/affine door clearance & checking 87-angle sweep...", flush=True)
     door_report = fix_door_trim_clearance(glb)
 
     print("[rebin] Step 4/4: Compacting & exporting lossless glTF 2.0 binary...", flush=True)
@@ -1289,7 +1370,6 @@ def main() -> None:
         save_inspection_blend(out_path, args.blend)
         blend_sha = sha256_file(args.blend)
 
-    # Summarize exterior partId triangle totals
     ext_root = glb.find_node("Exterior")
     part_id_totals: dict[str, int] = collections.defaultdict(int)
     exterior_nodes_report: list[dict[str, Any]] = []
@@ -1318,17 +1398,18 @@ def main() -> None:
         "issue": "#2164",
         "vehicle": "valor_duelist",
         "variant": "v2-rebinned",
+        "blenderVersion": bpy.app.version_string,
         "source": {
-            "path": str(in_path),
+            "relativePath": "near/car.glb",
             "bytes": glb.source_bytes,
             "sha256": glb.source_sha256,
             "stats": before_stats,
         },
         "output": {
-            "glbPath": str(out_path),
+            "relativeGlbPath": "v2-rebinned/near/car.glb",
             "bytes": len(out_bytes),
             "sha256": out_sha,
-            "blendPath": str(args.blend) if not args.skip_blend else None,
+            "relativeBlendPath": "v2-rebinned/valor_v2.blend" if not args.skip_blend else None,
             "blendSha256": blend_sha,
             "stats": after_stats,
             "gltfValidation": {
@@ -1347,6 +1428,19 @@ def main() -> None:
         },
         "wheelRotorSplit": rotor_report,
         "doorClearanceFix": door_report,
+        "runtimeIntegrationNotes": {
+            "wheelRotorBoneDependency": (
+                "Each corner's rotor now sits under Wheel_<C>/<C>_Rotor (sibling of <C>_Roll and <C>_Fixed) "
+                "with detachableWithWheel=false and spin-axis metadata. The unified 28-bone runtime loader/rig "
+                "(W0.1b #2163 and W3.3 wheel detachment) must bind <C>_Rotor to a hub-spinning bone separate "
+                "from detachable <C>_Roll; the legacy 16-bone experiment decoder only binds <C>_Roll to the "
+                "spinning bone and blanks both wheel bones on detach."
+            ),
+            "outerDoorSealGrazing": (
+                "Door_FL/FR outer painted shell and glass grazing against stationary exterior weatherstrips at "
+                "0-8 deg is inherited unmodified from the original exterior sculpt and is intentionally untouched."
+            ),
+        },
     }
 
     args.manifest.parent.mkdir(parents=True, exist_ok=True)

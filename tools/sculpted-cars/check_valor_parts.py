@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Automated geometry, partId, wheel-rotor, and door-clearance verifier + Cycles GPU render harness (#2164).
+"""Automated geometry, partId, wheel-rotor, mesh-integrity, and door-clearance verifier + Cycles GPU renderer (#2164).
 
 Run via heavy.mjs (never raw Blender outside heavy.mjs):
   # Geometry checks only (CPU):
@@ -7,7 +7,7 @@ Run via heavy.mjs (never raw Blender outside heavy.mjs):
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_parts.py -- --no-render
 
-  # Full verification + 4 Cycles OptiX PNG shots (GPU):
+  # Full verification + Cycles OptiX PNG proof shots (GPU):
   node engine/heavy.mjs gpu --label valor-check-gpu -- \\
     blender -b --factory-startup --python-exit-code 1 \\
     -P tools/sculpted-cars/check_valor_parts.py
@@ -16,8 +16,10 @@ Run via heavy.mjs (never raw Blender outside heavy.mjs):
 from __future__ import annotations
 
 import argparse
+import collections
 import json
 import math
+import os
 import struct
 import subprocess
 import sys
@@ -30,12 +32,29 @@ import numpy as np
 from mathutils import Euler, Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
-DEFAULT_ROOT = Path("/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/v2-rebinned")
+DEFAULT_CACHE_ROOT = Path(
+    os.environ.get("VW_VALOR_CACHE", str(Path.home() / ".cache" / "vw-astra-blender-valor-runtime"))
+)
+DEFAULT_SOURCE_GLB = DEFAULT_CACHE_ROOT / "near" / "car.glb"
+DEFAULT_ROOT = DEFAULT_CACHE_ROOT / "v2-rebinned"
 DEFAULT_GLB = DEFAULT_ROOT / "near" / "car.glb"
 DEFAULT_RENDER_DIR = DEFAULT_ROOT / "renders"
 DEFAULT_REPORT = DEFAULT_ROOT / "check-report.json"
 DEFAULT_VALIDATOR_PKG = Path(
-    "/home/pasha_knz/.cache/vw-astra-blender-valor/runs/persistent/wheels/validation/node_modules/gltf-validator"
+    os.environ.get(
+        "VW_GLTF_VALIDATOR",
+        str(
+            Path.home()
+            / ".cache"
+            / "vw-astra-blender-valor"
+            / "runs"
+            / "persistent"
+            / "wheels"
+            / "validation"
+            / "node_modules"
+            / "gltf-validator"
+        ),
+    )
 )
 
 FORBIDDEN_MIXED_NODES = {
@@ -68,11 +87,23 @@ HOOD_FORBIDDEN_SUBSTRINGS = (
     "intake rolled edge",
 )
 
-CHECK_ANGLES = [0, 5, 10, 15, 20, 25, 45, 62]
+# Full continuous sweep: 0.25 deg steps 0..8 deg + 1 deg steps 9..62 deg (87 angles/side).
+CHECK_ANGLES = [i * 0.25 for i in range(33)] + list(range(9, 63))
 EXPECTED_TOTAL_TRIS = 802548
+MAX_SEAM_TEAR_MM = 0.20
+
+COMPONENT_DTYPE = {
+    5120: np.dtype("<i1"),
+    5121: np.dtype("<u1"),
+    5122: np.dtype("<i2"),
+    5123: np.dtype("<u2"),
+    5125: np.dtype("<u4"),
+    5126: np.dtype("<f4"),
+}
+TYPE_COMPONENTS = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
 
 
-def read_glb_json(path: Path) -> dict[str, Any]:
+def read_glb(path: Path) -> tuple[dict[str, Any], bytes]:
     raw = path.read_bytes()
     magic, version, total_len = struct.unpack_from("<4sII", raw, 0)
     if magic != b"glTF" or version != 2 or total_len != len(raw):
@@ -80,13 +111,37 @@ def read_glb_json(path: Path) -> dict[str, Any]:
     json_len, json_type = struct.unpack_from("<II", raw, 12)
     if json_type != 0x4E4F534A:
         raise ValueError("Invalid JSON chunk")
-    return json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    doc = json.loads(raw[20 : 20 + json_len].decode("utf-8"))
+    bin_off = 20 + json_len
+    bin_len, bin_type = struct.unpack_from("<II", raw, bin_off)
+    if bin_type != 0x004E4942:
+        raise ValueError("Invalid BIN chunk")
+    return doc, raw[bin_off + 8 : bin_off + 8 + bin_len]
+
+
+def read_accessor(doc: dict[str, Any], bin_data: bytes, acc_idx: int) -> np.ndarray:
+    acc = doc["accessors"][acc_idx]
+    bv = doc["bufferViews"][acc["bufferView"]]
+    off = bv.get("byteOffset", 0) + acc.get("byteOffset", 0)
+    dt = COMPONENT_DTYPE[acc["componentType"]]
+    comps = TYPE_COMPONENTS[acc["type"]]
+    cnt = int(acc["count"])
+    arr = np.frombuffer(bin_data, dtype=dt, count=cnt * comps, offset=off).copy()
+    return arr.reshape(cnt, comps) if comps > 1 else arr
+
+
+def gltf_to_blender(pts: np.ndarray) -> np.ndarray:
+    out = np.empty_like(pts)
+    out[:, 0] = pts[:, 0]
+    out[:, 1] = -pts[:, 2]
+    out[:, 2] = pts[:, 1]
+    return out
 
 
 def check_gltf_structure(glb_path: Path, validator_pkg: Path) -> tuple[list[str], dict[str, Any]]:
-    """Verify partId ownership, separable grille, hood detachment, wheel/rotor split, and Khronos validation."""
+    """Verify partId ownership, contiguous index ranges, separable grille, hood, wheel/rotor split, and validation."""
     errors: list[str] = []
-    doc = read_glb_json(glb_path)
+    doc, _ = read_glb(glb_path)
     nodes = doc["nodes"]
     meshes = doc["meshes"]
     accessors = doc["accessors"]
@@ -114,7 +169,7 @@ def check_gltf_structure(glb_path: Path, validator_pkg: Path) -> tuple[list[str]
     if total_tris != EXPECTED_TOTAL_TRIS:
         errors.append(f"Total placed triangles {total_tris} != expected {EXPECTED_TOTAL_TRIS}")
 
-    # 2. Exterior partId ownership (0 unowned breakaway triangles)
+    # 2. Exterior partId ownership & contiguous index-range coverage
     ext_idx = find_node("Exterior")
     if ext_idx is None:
         errors.append("Missing Exterior root node")
@@ -149,15 +204,32 @@ def check_gltf_structure(glb_path: Path, validator_pkg: Path) -> tuple[list[str]
             part_id_tris[node_pid] = part_id_tris.get(node_pid, 0) + node_tris
 
         if name == "Grille_FRONT":
-            grille_node_ok = (node_pid == 1 and extras.get("separable") is True)
+            grille_node_ok = node_pid == 1 and extras.get("separable") is True
             if not grille_node_ok:
                 errors.append(f"Grille_FRONT node extras invalid: {extras}")
 
         for pi, p in enumerate(mesh["primitives"]):
+            prim_index_count = int(accessors[p["indices"]]["count"])
             ranges = p.get("extras", {}).get("ranges", [])
             if not ranges:
                 errors.append(f"Exterior mesh '{name}' prim {pi} missing extras.ranges")
                 continue
+
+            # Verify ranges partition [0, prim_index_count) contiguously with zero gaps or overlaps
+            spans = sorted((int(r["firstIndex"]), int(r["firstIndex"]) + int(r["indexCount"])) for r in ranges)
+            cursor = 0
+            for start, end in spans:
+                if start != cursor or end <= start or (end - start) % 3 != 0:
+                    errors.append(
+                        f"Non-contiguous or invalid index range in '{name}' prim {pi}: expected start={cursor}, got [{start},{end})"
+                    )
+                    break
+                cursor = end
+            if cursor != prim_index_count:
+                errors.append(
+                    f"Incomplete range coverage in '{name}' prim {pi}: covered {cursor} != {prim_index_count} indices"
+                )
+
             for r in ranges:
                 r_pid = r.get("partId")
                 r_tris = int(r.get("indexCount", 0)) // 3
@@ -267,6 +339,116 @@ def check_gltf_structure(glb_path: Path, validator_pkg: Path) -> tuple[list[str]
     return errors, summary
 
 
+def check_mesh_integrity_vs_source(glb_path: Path, source_glb: Path) -> tuple[list[str], dict[str, Any]]:
+    """Compare modified interior meshes against source GLB: assert 0 flipped tris, 0 newly inverted normals, 0 seam tears."""
+    errors: list[str] = []
+    report: dict[str, Any] = {}
+    if not source_glb.exists():
+        return [f"Source GLB missing for mesh-integrity comparison: {source_glb}"], report
+
+    s_doc, s_bin = read_glb(source_glb)
+    o_doc, o_bin = read_glb(glb_path)
+
+    def node_world_origin(doc: dict[str, Any], name: str) -> tuple[int, np.ndarray]:
+        parents: dict[int, int] = {}
+        for i, n in enumerate(doc["nodes"]):
+            for c in n.get("children", []):
+                parents[c] = i
+        ni = next(i for i, n in enumerate(doc["nodes"]) if n.get("name") == name)
+        t = np.zeros(3, dtype=np.float64)
+        cur: int | None = ni
+        while cur is not None:
+            t += np.array(doc["nodes"][cur].get("translation", [0.0, 0.0, 0.0]), dtype=np.float64)
+            cur = parents.get(cur)
+        return ni, t
+
+    def load_node_world_mesh(doc: dict[str, Any], bin_data: bytes, name: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        ni, t = node_world_origin(doc, name)
+        mesh = doc["meshes"][doc["nodes"][ni]["mesh"]]
+        vs, ns, ts = [], [], []
+        off = 0
+        for p in mesh["primitives"]:
+            v = gltf_to_blender(read_accessor(doc, bin_data, p["attributes"]["POSITION"]).astype(np.float64) + t[None, :])
+            n = gltf_to_blender(read_accessor(doc, bin_data, p["attributes"]["NORMAL"]).astype(np.float64))
+            idx = read_accessor(doc, bin_data, p["indices"]).reshape(-1, 3).astype(np.int64)
+            vs.append(v)
+            ns.append(n)
+            ts.append(idx + off)
+            off += len(v)
+        return np.vstack(vs), np.vstack(ns), np.vstack(ts)
+
+    for nm in (
+        "Cabin.Fixed",
+        "Cabin.Door.L",
+        "Cabin.Release.L",
+        "Cabin.Key.Door.L",
+        "Cabin.Door.R",
+        "Cabin.Release.R",
+        "Cabin.Key.Door.R",
+    ):
+        v0, n0, t0 = load_node_world_mesh(s_doc, s_bin, nm)
+        v1, n1, t1 = load_node_world_mesh(o_doc, o_bin, nm)
+        if len(v0) != len(v1) or len(t0) != len(t1):
+            errors.append(f"Mesh topology changed on {nm}: verts {len(v0)}->{len(v1)}, tris {len(t0)}->{len(t1)}")
+            continue
+
+        # 1. Flipped triangles (>90 deg geometric normal reversal)
+        fn0 = np.cross(v0[t0[:, 1]] - v0[t0[:, 0]], v0[t0[:, 2]] - v0[t0[:, 0]])
+        fn1 = np.cross(v1[t1[:, 1]] - v1[t1[:, 0]], v1[t1[:, 2]] - v1[t1[:, 0]])
+        a0 = np.linalg.norm(fn0, axis=1)
+        a1 = np.linalg.norm(fn1, axis=1)
+        valid = (a0 > 1e-12) & (a1 > 1e-12)
+        gn0 = fn0[valid] / a0[valid, None]
+        gn1 = fn1[valid] / a1[valid, None]
+        geo_dots = np.sum(gn0 * gn1, axis=1)
+        flipped = int((geo_dots < 0.0).sum())
+
+        # 2. Shading normal agreement (geometric face normal vs averaged vertex normal)
+        avg0 = n0[t0[valid, 0]] + n0[t0[valid, 1]] + n0[t0[valid, 2]]
+        avg1 = n1[t1[valid, 0]] + n1[t1[valid, 1]] + n1[t1[valid, 2]]
+        inv0 = int((np.sum(gn0 * avg0, axis=1) < -1e-5).sum())
+        inv1 = int((np.sum(gn1 * avg1, axis=1) < -1e-5).sum())
+
+        # 3. Welded seam conservation (any coincident vertex pair in source must stay coincident in output)
+        quant = np.round(v0 * 10000.0).astype(np.int64)  # 0.1 mm spatial buckets
+        groups: dict[tuple[int, int, int], list[int]] = collections.defaultdict(list)
+        for vi, q in enumerate(quant):
+            groups[(int(q[0]), int(q[1]), int(q[2]))].append(vi)
+        max_seam_gap_mm = 0.0
+        torn_groups = 0
+        for g in groups.values():
+            if len(g) < 2:
+                continue
+            p0 = v0[g]
+            if float(np.linalg.norm(p0.max(axis=0) - p0.min(axis=0))) > 1e-4:
+                continue
+            p1 = v1[g]
+            gap_mm = float(np.linalg.norm(p1.max(axis=0) - p1.min(axis=0)) * 1000.0)
+            if gap_mm > max_seam_gap_mm:
+                max_seam_gap_mm = gap_mm
+            if gap_mm > MAX_SEAM_TEAR_MM:
+                torn_groups += 1
+
+        disp_mm = np.linalg.norm(v1 - v0, axis=1) * 1000.0
+        report[nm] = {
+            "flippedTriangles": flipped,
+            "minNormalDot": round(float(geo_dots.min()), 4) if len(geo_dots) else 1.0,
+            "invertedShadingNormals": inv1,
+            "sourceInvertedShadingNormals": inv0,
+            "maxSeamGapMm": round(max_seam_gap_mm, 4),
+            "tornSeamGroups": torn_groups,
+            "maxDisplacementMm": round(float(disp_mm.max()), 2),
+        }
+        if flipped > 0:
+            errors.append(f"{nm}: {flipped} flipped triangles (>90 deg), min_dot={geo_dots.min():.4f}")
+        if inv1 > inv0:
+            errors.append(f"{nm}: inverted shading normals regressed {inv0} -> {inv1}")
+        if torn_groups > 0:
+            errors.append(f"{nm}: {torn_groups} torn welded seam groups (max gap {max_seam_gap_mm:.2f} mm)")
+
+    return errors, report
+
+
 def make_bvh(obj: bpy.types.Object, xform: Matrix = Matrix.Identity(4)) -> BVHTree:
     m = xform @ obj.matrix_world
     verts = [m @ v.co for v in obj.data.vertices]
@@ -279,7 +461,7 @@ def meshes_under(node: bpy.types.Object) -> list[bpy.types.Object]:
 
 
 def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, Any]]:
-    """Re-import GLB in Blender and assert 0 door-trim vs cabin/body intersections at 0..62 deg on both sides."""
+    """Re-import GLB in Blender and assert 0 door-trim vs cabin/body overlaps across all 87 sweep angles."""
     errors: list[str] = []
     bpy.ops.wm.read_factory_settings(use_empty=True)
     res = bpy.ops.import_scene.gltf(filepath=str(glb_path))
@@ -302,7 +484,7 @@ def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, A
     fixed_cab_bvhs = {o.name: make_bvh(o) for o in fixed_cabin}
     fixed_ext_bvhs = {o.name: make_bvh(o) for o in fixed_exterior}
 
-    clearance_report: dict[str, Any] = {}
+    clearance_report: dict[str, Any] = {"testedAnglesCount": len(CHECK_ANGLES)}
 
     for side in ("L", "R"):
         rot_sgn = -1.0 if side == "L" else 1.0
@@ -313,7 +495,7 @@ def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, A
         cab_moving = meshes_under(cab_door)
         ext_moving = meshes_under(ext_door)
 
-        side_report: dict[str, Any] = {"pivot": [round(float(c), 4) for c in pivot], "angles": {}}
+        failed_angles: dict[str, Any] = {}
         for deg in CHECK_ANGLES:
             rot = (
                 Matrix.Translation(pivot)
@@ -342,11 +524,12 @@ def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, A
                     if n:
                         ext_door_cab_hits[f"{mo.name}<>{fn}"] = n
 
-            side_report["angles"][str(deg)] = {
-                "cabinDoorVsFixedCabin": cab_hits,
-                "exteriorDoorVsFixedCabin": ext_door_cab_hits,
-                "cabinDoorVsFixedExterior": cab_vs_ext_hits,
-            }
+            if cab_hits or ext_door_cab_hits or cab_vs_ext_hits:
+                failed_angles[str(deg)] = {
+                    "cabinDoorVsFixedCabin": cab_hits,
+                    "exteriorDoorVsFixedCabin": ext_door_cab_hits,
+                    "cabinDoorVsFixedExterior": cab_vs_ext_hits,
+                }
             if cab_hits:
                 errors.append(f"Side {side} deg={deg}: Cabin.Door vs fixed cabin overlap: {cab_hits}")
             if ext_door_cab_hits:
@@ -354,11 +537,14 @@ def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, A
             if cab_vs_ext_hits:
                 errors.append(f"Side {side} deg={deg}: Cabin.Door vs fixed exterior overlap: {cab_vs_ext_hits}")
 
-        clearance_report[f"Door_F{side}"] = side_report
+        clearance_report[f"Door_F{side}"] = {
+            "pivot": [round(float(c), 4) for c in pivot],
+            "failedAngleCount": len(failed_angles),
+            "failedAngles": failed_angles,
+        }
 
-    # Spatial floating-hood geometry check: hide all partId=3 exterior objects and verify
-    # no remaining exterior mesh has vertices inside the hood scoop/panel core volume.
-    doc = read_glb_json(glb_path)
+    # Spatial floating-hood geometry check
+    doc, _ = read_glb(glb_path)
     hood_names = {
         n["name"]
         for n in doc["nodes"]
@@ -374,8 +560,6 @@ def check_blender_door_clearance(glb_path: Path) -> tuple[list[str], dict[str, A
         if not len(polys):
             continue
         cent = verts[polys].mean(axis=1)
-        # Hood panel/scoop/extractor volume forward of windshield/cowl/wipers (X<=1.16),
-        # inboard of fenders (|Y|>=0.77), and behind nose fascia (X>=2.28).
         in_hood_core = (
             (cent[:, 0] > 1.18)
             & (cent[:, 0] < 2.24)
@@ -422,7 +606,6 @@ def _setup_cycles_studio(scene: bpy.types.Scene, samples: int = 48) -> None:
     scene.view_settings.view_transform = "AgX"
     scene.view_settings.exposure = -0.45
 
-    # Neutral studio world
     world = bpy.data.worlds.new("StudioWorld")
     scene.world = world
     world.use_nodes = True
@@ -434,7 +617,6 @@ def _setup_cycles_studio(scene: bpy.types.Scene, samples: int = 48) -> None:
     bg.inputs["Strength"].default_value = 0.70
     nt.links.new(bg.outputs["Background"], out.inputs["Surface"])
 
-    # Matte light-gray studio floor at Z=0
     bpy.ops.mesh.primitive_plane_add(size=40.0, location=(0.0, 0.0, 0.0))
     floor = bpy.context.active_object
     floor.name = "StudioFloor"
@@ -445,7 +627,14 @@ def _setup_cycles_studio(scene: bpy.types.Scene, samples: int = 48) -> None:
     bsdf.inputs["Roughness"].default_value = 0.72
     floor.data.materials.append(mat)
 
-    def add_area(name: str, loc: tuple[float, float, float], target: tuple[float, float, float], energy: float, sx: float, sy: float) -> bpy.types.Object:
+    def add_area(
+        name: str,
+        loc: tuple[float, float, float],
+        target: tuple[float, float, float],
+        energy: float,
+        sx: float,
+        sy: float,
+    ) -> bpy.types.Object:
         ldata = bpy.data.lights.new(name, type="AREA")
         ldata.shape = "RECTANGLE"
         ldata.size = sx
@@ -458,10 +647,11 @@ def _setup_cycles_studio(scene: bpy.types.Scene, samples: int = 48) -> None:
         lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
         return lobj
 
-    # Overhead softbox + front-left key + right rim + cabin/bay fill
     add_area("SoftboxTop", (0.2, 0.0, 4.2), (0.2, 0.0, 0.6), 750.0, 5.5, 2.8)
     add_area("KeyFL", (3.8, 3.6, 2.2), (0.4, 0.5, 0.6), 460.0, 2.8, 1.8)
-    add_area("FillDoorGap", (0.2, 2.8, 1.1), (0.45, 0.75, 0.55), 140.0, 1.6, 1.2)
+    add_area("KeyFR", (3.8, -3.6, 2.2), (0.4, -0.5, 0.6), 420.0, 2.8, 1.8)
+    add_area("FillDoorGapL", (0.2, 2.8, 1.1), (0.45, 0.75, 0.55), 140.0, 1.6, 1.2)
+    add_area("FillDoorGapR", (0.2, -2.8, 1.1), (0.45, -0.75, 0.55), 140.0, 1.6, 1.2)
     add_area("RimRear", (-3.5, -2.5, 2.4), (0.0, 0.0, 0.6), 280.0, 3.0, 1.6)
     add_area("WheelKey", (1.6, 2.6, 0.75), (1.554, 0.813, 0.36), 110.0, 1.2, 0.8)
     add_area("CabinFill", (0.12, -0.05, 1.22), (0.45, 0.78, 0.45), 65.0, 0.7, 0.7)
@@ -507,9 +697,9 @@ def _set_hide_recursive(obj: bpy.types.Object, hide: bool) -> None:
 
 
 def render_verification_shots(glb_path: Path, render_dir: Path, samples: int = 48) -> dict[str, Any]:
-    """Render all 4 required full-size PNG verification shots on the re-binned GLB."""
+    """Render the 4 required proof shots plus 62-deg L/R door-card inspection shots."""
     render_dir.mkdir(parents=True, exist_ok=True)
-    doc = read_glb_json(glb_path)
+    doc, _ = read_glb(glb_path)
     hood_node_names = {
         n["name"]
         for n in doc["nodes"]
@@ -526,50 +716,65 @@ def render_verification_shots(glb_path: Path, render_dir: Path, samples: int = 4
     _setup_cycles_studio(scene, samples=samples)
     objs = bpy.data.objects
 
-    door_fl = objs["Door_FL"]
-    cab_door_l = objs["Cabin.Door.L"]
-    orig_door_rot = door_fl.rotation_mode, door_fl.rotation_euler.copy(), door_fl.rotation_quaternion.copy()
-    orig_cab_rot = cab_door_l.rotation_mode, cab_door_l.rotation_euler.copy(), cab_door_l.rotation_quaternion.copy()
+    door_nodes = {
+        "L": (objs["Door_FL"], objs["Cabin.Door.L"]),
+        "R": (objs["Door_FR"], objs["Cabin.Door.R"]),
+    }
+    saved_rots = {
+        side: [(o.rotation_mode, o.rotation_euler.copy(), o.rotation_quaternion.copy()) for o in pair]
+        for side, pair in door_nodes.items()
+    }
 
-    def set_door_fl_deg(deg: float) -> None:
-        rad = math.radians(-deg)
-        for o in (door_fl, cab_door_l):
+    def set_door_deg(side: str, deg: float) -> None:
+        rad = math.radians((-deg) if side == "L" else deg)
+        for o in door_nodes[side]:
             o.rotation_mode = "XYZ"
             o.rotation_euler = Euler((0.0, 0.0, rad), "XYZ")
         bpy.context.view_layer.update()
 
-    def reset_door_fl() -> None:
-        door_fl.rotation_mode, door_fl.rotation_euler, door_fl.rotation_quaternion = (
-            orig_door_rot[0],
-            orig_door_rot[1].copy(),
-            orig_door_rot[2].copy(),
-        )
-        cab_door_l.rotation_mode, cab_door_l.rotation_euler, cab_door_l.rotation_quaternion = (
-            orig_cab_rot[0],
-            orig_cab_rot[1].copy(),
-            orig_cab_rot[2].copy(),
-        )
+    def reset_doors() -> None:
+        for side, pair in door_nodes.items():
+            for o, (mode, eul, quat) in zip(pair, saved_rots[side]):
+                o.rotation_mode = mode
+                o.rotation_euler = eul.copy()
+                o.rotation_quaternion = quat.copy()
         bpy.context.view_layer.update()
 
     shots_meta: dict[str, Any] = {}
 
-    # 1. door-open-10deg.png — interior cabin view directly across driver sill, dash end-cap & inner door trim
-    set_door_fl_deg(10.0)
+    # 1. door-open-10deg.png — interior clearance vantage across driver sill, dash end-cap & inner door trim
+    set_door_deg("L", 10.0)
     out_10 = render_dir / "door-open-10deg.png"
     dt = _render_view(scene, "CamDoor10", (0.02, -0.18, 0.92), (0.52, 0.80, 0.52), 24.0, out_10)
     shots_meta["door-open-10deg.png"] = {"path": str(out_10), "seconds": round(dt, 2)}
     print(f"[check] Rendered {out_10.name} in {dt:.1f}s", flush=True)
 
     # 2. door-open-20deg.png — same interior clearance vantage at 20 deg open
-    set_door_fl_deg(20.0)
+    set_door_deg("L", 20.0)
     out_20 = render_dir / "door-open-20deg.png"
     dt = _render_view(scene, "CamDoor20", (0.02, -0.18, 0.92), (0.52, 0.82, 0.52), 24.0, out_20)
     shots_meta["door-open-20deg.png"] = {"path": str(out_20), "seconds": round(dt, 2)}
     print(f"[check] Rendered {out_20.name} in {dt:.1f}s", flush=True)
 
-    reset_door_fl()
+    # 3. door-open-62deg-L.png — full-open left door card inspection (checks stitching, upper corner, skirt)
+    set_door_deg("L", 62.0)
+    out_62l = render_dir / "door-open-62deg-L.png"
+    dt = _render_view(scene, "CamDoor62L", (-0.65, 1.48, 0.86), (0.48, 1.28, 0.64), 34.0, out_62l)
+    shots_meta["door-open-62deg-L.png"] = {"path": str(out_62l), "seconds": round(dt, 2)}
+    print(f"[check] Rendered {out_62l.name} in {dt:.1f}s", flush=True)
 
-    # 3. hood-removed.png — hide all partId=3 exterior nodes (Paint_HOOD + Trim_HOOD)
+    reset_doors()
+
+    # 4. door-open-62deg-R.png — full-open right door card + dash end-cap + sill inspection
+    set_door_deg("R", 62.0)
+    out_62r = render_dir / "door-open-62deg-R.png"
+    dt = _render_view(scene, "CamDoor62R", (-0.65, -1.48, 0.86), (0.48, -1.28, 0.64), 34.0, out_62r)
+    shots_meta["door-open-62deg-R.png"] = {"path": str(out_62r), "seconds": round(dt, 2)}
+    print(f"[check] Rendered {out_62r.name} in {dt:.1f}s", flush=True)
+
+    reset_doors()
+
+    # 5. hood-removed.png — hide all partId=3 exterior nodes (Paint_HOOD + Trim_HOOD)
     hidden_hood: list[bpy.types.Object] = []
     for name in hood_node_names:
         if name in objs:
@@ -584,7 +789,7 @@ def render_verification_shots(glb_path: Path, render_dir: Path, samples: int = 4
         _set_hide_recursive(o, False)
     bpy.context.view_layer.update()
 
-    # 4. wheel-detached-fl.png — hide FL_Roll, confirm FL_Rotor + FL_Fixed caliper stay mounted
+    # 6. wheel-detached-fl.png — hide FL_Roll, confirm FL_Rotor + FL_Fixed caliper stay mounted
     fl_roll = objs["FL_Roll"]
     _set_hide_recursive(fl_roll, True)
     bpy.context.view_layer.update()
@@ -601,6 +806,7 @@ def parse_args() -> argparse.Namespace:
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     p = argparse.ArgumentParser(description="Verify Valor Duelist v2-rebinned GLB & render PNG proofs.")
     p.add_argument("--glb", type=Path, default=DEFAULT_GLB)
+    p.add_argument("--source-glb", type=Path, default=DEFAULT_SOURCE_GLB)
     p.add_argument("--render-dir", type=Path, default=DEFAULT_RENDER_DIR)
     p.add_argument("--report", type=Path, default=DEFAULT_REPORT)
     p.add_argument("--validator-pkg", type=Path, default=DEFAULT_VALIDATOR_PKG)
@@ -612,15 +818,17 @@ def parse_args() -> argparse.Namespace:
 def main() -> None:
     args = parse_args()
     glb_path = args.glb.resolve()
+    src_path = args.source_glb.resolve()
     print(f"[check] Verifying GLB: {glb_path}", flush=True)
 
     struct_errors, struct_summary = check_gltf_structure(glb_path, args.validator_pkg)
+    integrity_errors, integrity_summary = check_mesh_integrity_vs_source(glb_path, src_path)
     door_errors, door_summary = check_blender_door_clearance(glb_path)
-    all_errors = struct_errors + door_errors
+    all_errors = struct_errors + integrity_errors + door_errors
 
     renders_meta = {}
     if not args.no_render and not all_errors:
-        print(f"[check] Rendering 4 verification shots -> {args.render_dir}", flush=True)
+        print(f"[check] Rendering 6 verification shots -> {args.render_dir}", flush=True)
         renders_meta = render_verification_shots(glb_path, args.render_dir, samples=args.samples)
 
     report = {
@@ -629,6 +837,7 @@ def main() -> None:
         "errorCount": len(all_errors),
         "errors": all_errors,
         "structure": struct_summary,
+        "meshIntegrity": integrity_summary,
         "doorClearance": door_summary,
         "renders": renders_meta,
     }
@@ -644,9 +853,11 @@ def main() -> None:
         sys.exit(1)
 
     print(
-        f"[check] PASSED: 0 unowned tris, Grille_FRONT verified, 0 floating hood tris, "
-        f"4/4 wheel rotors split, 0 door-vs-cabin/body overlaps across {CHECK_ANGLES}, "
-        f"glTF 0 errors/0 warnings.",
+        f"[check] PASSED: 0 unowned tris (contiguous ranges verified), Grille_FRONT verified, "
+        f"0 floating hood tris, 4/4 wheel rotors split, 0 flipped tris, 0 newly inverted normals, "
+        f"0 seam tears, 0 Cabin.Door-vs-cabin/body and 0 exterior-door-vs-cabin overlaps across "
+        f"{len(CHECK_ANGLES)} sweep angles (0-8 deg @ 0.25 deg, 9-62 deg @ 1 deg; outer-door seal "
+        f"grazing inherited from source), glTF 0 errors/0 warnings.",
         flush=True,
     )
 
