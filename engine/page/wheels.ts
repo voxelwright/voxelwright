@@ -19,6 +19,7 @@ import { releaseBuffer } from './wasm.ts'
 import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
 import { huskStreet } from './husk-car.ts'
+import { ENV_PROBE_LOBE_WGSL } from './vehicle-pbr-interior.ts'
 
 export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, drawsWheels, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
@@ -188,6 +189,7 @@ fn wGgxSpec(rough: f32, nv: f32, nl: f32, nh: f32) -> f32 {
   return a2 / (PI_W * d * d) * 0.5 / max(gV + gL, 1e-5);
 }
 
+${ENV_PROBE_LOBE_WGSL}
 // Fallback procedural outdoor horizon when no city envProbeTex is bound (e.g. standalone viewer or unit tests).
 fn wheelEnvFallback(r: vec3f, skyUp: vec3f, solar: vec3f, l: vec3f, rough: f32, arch: f32) -> vec3f {
   let ground = 0.058 * (skyUp + solar * max(l.y, 0.0) / PI_W);
@@ -198,7 +200,7 @@ fn wheelEnvFallback(r: vec3f, skyUp: vec3f, solar: vec3f, l: vec3f, rough: f32, 
   let horizonBounce = mix(ground, building, smoothstep(0.0, 0.12, r.y));
   let skyVis = smoothstep(0.16, 0.84, r.y) * arch;
   let hemi = mix(horizonBounce, skyUp, arch);
-  return mix(horizonBounce, mix(skyUp * 1.35, hemi, clamp(rough * 1.35, 0.0, 1.0)), skyVis);
+  return mix(horizonBounce, mix(skyUp * 1.35, hemi, envProbeBlur(rough)), skyVis);
 }
 
 fn evalFs(in: Out) -> vec4f {
@@ -479,8 +481,11 @@ fn evalFs(in: Out) -> vec4f {
       let probeWeight = clamp(wheelEnvU.probe.x, 0.0, 1.0);
       let maxMip = wheelEnvU.probe.y;
       let probeExpo = wheelEnvU.probe.z;
-      let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, refl, rough * maxMip).rgb * probeExpo;
-      let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, refl, coatR * maxMip).rgb * probeExpo;
+      // The body's own mapping (#2212), so a rim and the door beside it blur the street alike.
+      let baseMip = envProbeMip(rough, maxMip);
+      let coatMip = envProbeMip(coatR, maxMip);
+      let probeBase = textureSampleLevel(envProbeTex, envProbeSampler, refl, baseMip).rgb * probeExpo;
+      let probeCoat = textureSampleLevel(envProbeTex, envProbeSampler, refl, coatMip).rgb * probeExpo;
       // Preserve legible metallic/alloy sky & street-horizon glints even when a vertical wheel faces shaded walls or night streets.
       let nightLift = mix(vec3f(0.040, 0.048, 0.068), vec3f(0.095, 0.105, 0.125), smoothstep(-0.15, 0.45, refl.y));
       let envFloor = max(skyUp * 0.38, nightLift) * select(0.15, 1.0, metal > 0.25 || coat > 0.30);

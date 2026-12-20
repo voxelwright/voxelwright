@@ -6,6 +6,42 @@
 //   - Spatially-aware cabin cavity / roof / footwell / window-aperture AO & smooth local-light shelter
 // All hooks execute in uniform control flow and remain single-exit for fast Metal AGX compilation.
 
+/**
+ * Angular radius (rad) of what each env-probe mip holds, from the 4 px mip up (#2212). The first six are env-probe.ts
+ * `PREFILTER_SPREAD_BY_SIZE` for 4, 8, 16, 32, 64 and 128 px faces; the last is mip 0 of the 256 px probe, which is
+ * traced and not filtered, so its width is its own texel's. `engine/test/env-probe-calibration.mjs` holds the two together.
+ */
+export const ENV_PROBE_RUNGS = [0.46, 0.24, 0.11, 0.045, 0.02, 0.009, 0.0045] as const
+
+const RUNG_LOG = ENV_PROBE_RUNGS.map((r) => Math.log2(r).toFixed(4))
+const RUNG_INV = ENV_PROBE_RUNGS.slice(1).map((r, i) => (1 / Math.log2(ENV_PROBE_RUNGS[i]! / r)).toFixed(4))
+
+/**
+ * GGX roughness to env-probe mip, shared by `litEnv` (husk-view.ts), the hero shader and the wheels (#2212). It lives in this file
+ * because this file imports nothing: none of those shaders should pull another in for a few lines.
+ *
+ * Half of a GGX lobe's normals lie within atan(alpha) of the middle one, so half of what it reflects lies within about
+ * 2 * alpha of the mirror direction. The mip is the one whose filter is that wide, counted up from the 4 px mip that
+ * every probe size ends at: the same roughness blurs by the same angle on 64, 128 and 256 px probes. A probe with no
+ * mip that sharp gives its mip 0. `rough * maxMip` read metallic paint (0.26) at under a degree: a mirror.
+ */
+export const ENV_PROBE_LOBE_WGSL = /* wgsl */ `
+fn envProbeLobe(rough: f32) -> f32 {
+  return 2.0 * rough * rough;
+}
+fn envProbeMip(rough: f32, maxMip: f32) -> f32 {
+  let lobe = log2(max(envProbeLobe(rough), 0.0001));
+  let wide = clamp((vec4f(${RUNG_LOG.slice(0, 4).join(', ')}) - vec4f(lobe)) * vec4f(${RUNG_INV.slice(0, 4).join(', ')}), vec4f(0.0), vec4f(1.0));
+  let tight = clamp((vec2f(${RUNG_LOG.slice(4, 6).join(', ')}) - vec2f(lobe)) * vec2f(${RUNG_INV.slice(4, 6).join(', ')}), vec2f(0.0), vec2f(1.0));
+  return max(maxMip - dot(wide, vec4f(1.0)) - dot(tight, vec2f(1.0)), 0.0);
+}
+// The same lobe as a share of the widest mip: how far a reflection with no probe has gone from the sky it points at
+// to the light from all about.
+fn envProbeBlur(rough: f32) -> f32 {
+  return clamp(envProbeLobe(rough) / ${ENV_PROBE_RUNGS[0].toFixed(2)}, 0.0, 1.0);
+}
+`
+
 export const VEHICLE_PBR_INTERIOR_WGSL = /* wgsl */ `
 struct InteriorBasis {
   t: vec3f,
@@ -249,6 +285,26 @@ fn vehiclePbrCabinShelter(light: vec3f, exposure: f32, panel: bool, crystal: boo
   let transmission = select(select(0.46, 0.22, panel), 0.085, crystal);
   let limit = select(select(0.32, 0.10, panel), 0.022, crystal);
   return light * (transmission / (1.0 + peak * (transmission / limit)));
+}
+
+// How far a cabin finish is from a polish, 0..1 (#2212): mirrors, piano black, display glass and bright trim (rough up
+// to 0.24) keep the street probe; hide, cloth and moulded plastic (from 0.42) lose it. Brushed metal, which has no
+// diffuse light to fall back on, loses half as much.
+fn vehiclePbrCabinSoftness(rough: f32, metal: f32) -> f32 {
+  return smoothstep(0.24, 0.42, rough) * (1.0 - 0.5 * clamp(metal, 0.0, 1.0));
+}
+
+// Light that has been round the cabin before it arrives: as bright, with a little of its colour left.
+fn vehiclePbrCabinNeutral(light: vec3f) -> vec3f {
+  return mix(vec3f(dot(light, vec3f(0.2126, 0.7152, 0.0722))), light, 0.18);
+}
+
+// The street probe stands outside the car: it has no roof, doors or tinted glass in it. A soft cabin surface's wide
+// lobe mostly sees those, so it takes the light from all about, through the glazing (half) and nearly grey.
+// vehiclePbrCabinOcclusion still darkens the result by where in the cabin it is.
+fn vehiclePbrCabinProbe(probe: vec3f, fill: vec3f, soft: f32) -> vec3f {
+  let bounce = vehiclePbrCabinNeutral(mix(probe, fill, 0.65)) * 0.5;
+  return mix(probe, bounce, soft);
 }
 
 // Spatially-aware cabin cavity AO (1.0 outside cabin):

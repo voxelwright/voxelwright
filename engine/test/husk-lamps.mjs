@@ -167,17 +167,17 @@ function runCpuChecks() {
   // (c) husk-view.ts tightens night diffuse ambient while preserving & boosting crisp low-mip Fresnel clearcoat (daytime unchanged).
   check(/fn litNightWeight\(\) -> f32 \{\s*let t = clamp\(1\.0 - g\.day \/ 0\.35, 0\.0, 1\.0\);\s*return t \* t;\s*\}/.test(HUSK_WORLD_WGSL),
     'husk-view.ts defines daytime-safe quadratic litNightWeight() (0 for g.day >= 0.35)')
-  const mipM = /let coatMip = clamp\(coatR \* maxMip \* mix\(1\.0, ([0-9.]+), nightW\)/.exec(HUSK_WORLD_WGSL)
+  const mipM = /let coatMip = envProbeMip\(coatR \* mix\(1\.0, ([0-9.]+), nightW\), maxMip\)/.exec(HUSK_WORLD_WGSL)
   const fillM = /let nightFillScale = mix\(1\.0, ([0-9.]+) \+ ([0-9.]+) \* max\(n\.y, 0\.0\), nightW\)/.exec(HUSK_WORLD_WGSL)
   const coatM = /let nightCoatBoost = mix\(1\.0, ([0-9.]+) \+ ([0-9.]+) \* graz, nightW\)/.exec(HUSK_WORLD_WGSL)
-  check(Boolean(mipM && fillM && coatM), 'litEnv parameterizes night coatMip tightening, nightFillScale, and Fresnel nightCoatBoost')
+  check(Boolean(mipM && fillM && coatM), 'litEnv parameterizes night coat roughness tightening, nightFillScale, and Fresnel nightCoatBoost')
   if (mipM && fillM && coatM) {
     const mipNight = Number(mipM[1])
     const flankFillNight = Number(fillM[1])
     const topFillNight = Number(fillM[1]) + Number(fillM[2])
     const coatHeadOn = Number(coatM[1])
     const coatGrazing = Number(coatM[1]) + Number(coatM[2])
-    check(mipNight > 0.3 && mipNight < 0.75, `litEnv tightens night clearcoat mip (${mipNight}x) for sharp streetlamp/neon streaks`)
+    check(mipNight > 0.3 && mipNight < 0.75, `litEnv tightens night clearcoat roughness (${mipNight}x) for sharp streetlamp/neon streaks`)
     check(flankFillNight < 0.65 && topFillNight < 0.80 && flankFillNight < topFillNight,
       `litEnv tightens night diffuse wash (flank=${flankFillNight.toFixed(2)}x, roof=${topFillNight.toFixed(2)}x, day=1.00x)`)
     check(coatHeadOn >= 1.25 && coatGrazing >= 1.75,
