@@ -99,6 +99,88 @@ export interface CockpitPose {
   wiperStarted?: boolean
 }
 
+export type WindshieldMaskPoint = readonly [number, number]
+/** Projected 2D polygon describing the visible windshield glass aperture in normalized viewport coordinates (`[0, 0]` top-left .. `[1, 1]` bottom-right). */
+export type WindshieldMaskPolygon = readonly WindshieldMaskPoint[]
+
+/** Even-odd ray-cast test for whether a normalized viewport point `(x, y)` lies inside a projected windshield mask polygon. */
+export function pointInWindshieldMask(x: number, y: number, poly: WindshieldMaskPolygon, count = poly.length): boolean {
+  if (count < 3) return false
+  let inside = false
+  for (let i = 0, j = count - 1; i < count; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1]
+    const xj = poly[j][0], yj = poly[j][1]
+    const crosses = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi
+    if (crosses) inside = !inside
+  }
+  return inside
+}
+
+/**
+ * Projects a 3D world-space windshield aperture loop through `view` and viewport `aspect` (`width / height`)
+ * into normalized viewport coordinates (`[0, 1] x [0, 1]`), clipping against the near plane so corners behind
+ * the driver's head never invert the polygon. Returns `[]` when the windshield is completely behind/outside view.
+ */
+export function projectWindshieldMask(
+  corners: readonly V3[],
+  view: View,
+  aspect: number,
+): WindshieldMaskPolygon {
+  if (corners.length < 3 || !Number.isFinite(aspect) || aspect <= 0 || !Number.isFinite(view.tanHalf) || view.tanHalf <= 0) {
+    return []
+  }
+  const nearZ = 0.05
+  // Convert corners into camera-local coordinates (cx right, cy up, cz forward).
+  const cam: [number, number, number][] = []
+  for (let i = 0; i < corners.length; i++) {
+    const c = corners[i]
+    const dx = c[0] - view.eye[0]
+    const dy = c[1] - view.eye[1]
+    const dz = c[2] - view.eye[2]
+    const cx = dx * view.right[0] + dy * view.right[1] + dz * view.right[2]
+    const cy = dx * view.up[0] + dy * view.up[1] + dz * view.up[2]
+    const cz = dx * view.forward[0] + dy * view.forward[1] + dz * view.forward[2]
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) return []
+    cam.push([cx, cy, cz])
+  }
+  // Sutherland-Hodgman clip against z >= nearZ.
+  const clipped: [number, number, number][] = []
+  for (let i = 0; i < cam.length; i++) {
+    const a = cam[i]
+    const b = cam[(i + 1) % cam.length]
+    const aIn = a[2] >= nearZ
+    const bIn = b[2] >= nearZ
+    if (aIn) clipped.push(a)
+    if (aIn !== bIn) {
+      const t = (nearZ - a[2]) / (b[2] - a[2])
+      clipped.push([
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        nearZ,
+      ])
+    }
+  }
+  if (clipped.length < 3) return []
+  const invTanY = 1 / view.tanHalf
+  const invTanX = invTanY / aspect
+  const out: [number, number][] = []
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+  for (let i = 0; i < clipped.length; i++) {
+    const [cx, cy, cz] = clipped[i]
+    const ndcX = (cx / cz) * invTanX
+    const ndcY = (cy / cz) * invTanY
+    const u = ndcX * 0.5 + 0.5
+    const v = 0.5 - ndcY * 0.5
+    out.push([u, v])
+    if (u < minX) minX = u
+    if (u > maxX) maxX = u
+    if (v < minY) minY = v
+    if (v > maxY) maxY = v
+  }
+  if (maxX <= 0 || minX >= 1 || maxY <= 0 || minY >= 1) return []
+  return out
+}
+
 export interface CockpitState {
   active: boolean
   canvasVisible: boolean
@@ -106,13 +188,24 @@ export interface CockpitState {
   wiperAngle: number
   wiperSweeping: boolean
   nightGlow: number
+  windshieldMaskActive: boolean
+  windshieldShattered: boolean
   pose: CockpitPose
 }
 
 export interface Cockpit {
   frame(input: CockpitInput): CockpitPose
   jolt(kind: 'land' | 'hit' | 'shift', strength: number, push?: readonly [number, number]): void
-  reset(): void
+  /**
+   * Installs a projected normalized-viewport windshield aperture polygon so 1st-person rain & wipers clip
+   * strictly inside the glass and never bleed onto A-pillars, headliner, or dashboard. Pass `null` to restore
+   * the default aperture curve; pass an empty/degenerate polygon when the windshield is out of view.
+   */
+  setWindshieldMask(poly: WindshieldMaskPolygon | null): void
+  /** Disables 1st-person windshield rain & wipers while the windshield is shattered (W3.2 hook). Cleared by full `reset()` on vehicle exit unless `{ preserveWindshield: true }` is passed for camera-mode switches. */
+  setWindshieldShattered(shattered: boolean): void
+  /** Resets springs, drops, and overlay state. Pass `{ preserveWindshield: true }` on in-vehicle view toggles to retain the current vehicle's windshield mask & shattered flag. */
+  reset(options?: { readonly preserveWindshield?: boolean }): void
   readonly state: CockpitState
 }
 
@@ -177,6 +270,16 @@ export function cockpit(hud: Hud): Cockpit {
   let ctx: CanvasRenderingContext2D | null = null
   let canvasVisible = false
   let backingW = 0, backingH = 0, backingDpr = 0
+
+  // Projected windshield aperture clip mask & shattered-windshield state (vehicle-agnostic, W2.1b / W3.2).
+  let maskMode: 'default' | 'polygon' | 'empty' = 'default'
+  const maskPoly: [number, number][] = []
+  let maskLen = 0
+  // Viewport-clamped bounds for drop spawning inside visible glass; raw unclamped bounds keep wiper geometry anchored to the glass when panning.
+  let maskMinX = 0.04, maskMaxX = 0.96, maskMinY = 0.115, maskMaxY = 0.57
+  let maskRawMinX = 0.04, maskRawMaxX = 0.96, maskRawMinY = 0.115, maskRawMaxY = 0.57
+  let maskCentroidX = 0.5, maskCentroidY = 0.34
+  let windshieldShattered = false
 
   // Rain & twin synchronized wiper state (allocated lazily on first rainy cockpit frame).
   let drops: Drop[] | null = null
@@ -245,9 +348,29 @@ export function cockpit(hud: Hud): Cockpit {
     for (let i = 0; i < MAX_DROPS; i++) {
       const d = pool[i]
       if (d.alive) continue
+      let x = 0.04 + rand() * 0.92
+      let y = 0.115 + rand() * 0.455
+      if (maskMode === 'polygon' && maskLen >= 3) {
+        let placed = false
+        const spanX = Math.max(0.01, maskMaxX - maskMinX)
+        const spanY = Math.max(0.01, maskMaxY - maskMinY)
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const cx = maskMinX + rand() * spanX
+          const cy = maskMinY + rand() * spanY
+          if (pointInWindshieldMask(cx, cy, maskPoly, maskLen)) {
+            x = cx
+            y = cy
+            placed = true
+            break
+          }
+        }
+        if (!placed) {
+          if (!pointInWindshieldMask(maskCentroidX, maskCentroidY, maskPoly, maskLen)) return
+          x = maskCentroidX
+          y = maskCentroidY
+        }
+      }
       const big = rand() < 0.28 + 0.18 * rain
-      const x = 0.04 + rand() * 0.92
-      const y = 0.115 + rand() * 0.455
       d.alive = true
       d.x = x; d.y = y
       d.r = big ? 2.9 + rand() * 2.5 : 1.4 + rand() * 1.6
@@ -264,6 +387,22 @@ export function cockpit(hud: Hud): Cockpit {
   }
 
   const wiperGeometry = (w: number, h: number) => {
+    if (maskMode === 'polygon' && maskLen >= 3) {
+      // Anchor pivots and lengths to unclamped glass bounds so wipers stay fixed to the windshield when partially off-screen.
+      const gx0 = maskRawMinX * w
+      const gx1 = maskRawMaxX * w
+      const gy0 = maskRawMinY * h
+      const gy1 = maskRawMaxY * h
+      const gw = Math.max(1, gx1 - gx0)
+      const gh = Math.max(1, gy1 - gy0)
+      const pivotY = gy1 + gh * 0.07
+      const lenL = Math.min(gh * 0.96, Math.max(gw * 0.44, gh * 0.72))
+      const lenR = Math.min(gh * 0.90, Math.max(gw * 0.40, gh * 0.66))
+      return [
+        { px: gx0 + gw * 0.45, py: pivotY, len: lenL },
+        { px: gx0 + gw * 0.80, py: pivotY, len: lenR },
+      ] as const
+    }
     const cy = cowlY(h)
     const pivotY = cy + h * 0.035
     const lenL = Math.min(h * 0.48, Math.max(w * 0.30, h * 0.36))
@@ -346,11 +485,15 @@ export function cockpit(hud: Hud): Cockpit {
     input: CockpitInput,
     night: number,
   ): boolean => {
+    if (maskMode === 'empty') {
+      wiperSweeping = false
+      return false
+    }
     const pool = ensureDrops()
     const rain = clamp(input.rain, 0, 1)
     const rainNorm = clamp((rain - RAIN_ON) / (1 - RAIN_ON), 0, 1)
     const kmh = Math.abs(input.fwdSpeed) * 0.36
-    const cy = cowlY(h)
+    const cy = maskMode === 'polygon' ? maskMaxY * h : cowlY(h)
     const wipers = wiperGeometry(w, h)
 
     // Pre-populate lightly on the very first rainy inside frame so the glass immediately feels wet.
@@ -410,16 +553,29 @@ export function cockpit(hud: Hud): Cockpit {
     const latPush = clamp(-input.latSpeed * 0.0018, -0.18, 0.18)
     const scale = Math.max(0.75, Math.min(1.35, h / 720))
 
-    // Clip windshield rain and wipers strictly to the glass aperture between roof header and dashboard cowl.
-    const hy = headY(h)
+    // Clip windshield rain and wipers strictly to the projected windshield aperture (never bleeding onto A-pillars/trim).
     g.save()
     g.beginPath()
-    g.moveTo(0, hy)
-    g.quadraticCurveTo(w * 0.5, hy - h * 0.012, w, hy)
-    g.lineTo(w, cy + h * 0.02)
-    g.quadraticCurveTo(w * 0.5, cy - h * 0.02, 0, cy + h * 0.02)
-    g.closePath()
+    if (maskMode === 'polygon' && maskLen >= 3) {
+      g.moveTo(maskPoly[0][0] * w, maskPoly[0][1] * h)
+      for (let i = 1; i < maskLen; i++) {
+        g.lineTo(maskPoly[i][0] * w, maskPoly[i][1] * h)
+      }
+      g.closePath()
+    } else {
+      const hy = headY(h)
+      g.moveTo(0, hy)
+      g.quadraticCurveTo(w * 0.5, hy - h * 0.012, w, hy)
+      g.lineTo(w, cy + h * 0.02)
+      g.quadraticCurveTo(w * 0.5, cy - h * 0.02, 0, cy + h * 0.02)
+      g.closePath()
+    }
     g.clip()
+
+    const minCullX = maskMode === 'polygon' ? maskMinX - 0.04 : -0.02
+    const maxCullX = maskMode === 'polygon' ? maskMaxX + 0.04 : 1.02
+    const minCullY = maskMode === 'polygon' ? maskMinY - 0.05 : 0.05
+    const maxCullY = maskMode === 'polygon' ? maskMaxY + 0.06 : 0.64
 
     // Subtle damp edge mist outside the central swept glass during heavier storms.
     if (rainNorm > 0.25) {
@@ -461,7 +617,7 @@ export function cockpit(hud: Hud): Cockpit {
         if (d.r > 3.2 && rand() < input.dt * 0.5) d.run = true
       }
 
-      if (d.x < -0.02 || d.x > 1.02 || d.y < 0.05 || d.y > 0.64) {
+      if (d.x < minCullX || d.x > maxCullX || d.y < minCullY || d.y > maxCullY) {
         d.alive = false
         dropCount--
         continue
@@ -645,11 +801,84 @@ export function cockpit(hud: Hud): Cockpit {
       }
     },
 
-    reset() {
+    setWindshieldMask(poly) {
+      if (poly === null) {
+        maskMode = 'default'
+        maskLen = 0
+        return
+      }
+      let valid = 0
+      let rawMinX = Infinity, rawMaxX = -Infinity, rawMinY = Infinity, rawMaxY = -Infinity
+      let sumX = 0, sumY = 0
+      for (let i = 0; i < poly.length; i++) {
+        const pt = poly[i]
+        if (!pt || pt.length < 2) continue
+        const x = pt[0], y = pt[1]
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+        if (valid < maskPoly.length) {
+          maskPoly[valid][0] = x
+          maskPoly[valid][1] = y
+        } else {
+          maskPoly.push([x, y])
+        }
+        valid++
+        if (x < rawMinX) rawMinX = x
+        if (x > rawMaxX) rawMaxX = x
+        if (y < rawMinY) rawMinY = y
+        if (y > rawMaxY) rawMaxY = y
+        sumX += x
+        sumY += y
+      }
+      if (valid < 3 || rawMaxX <= 0 || rawMinX >= 1 || rawMaxY <= 0 || rawMinY >= 1) {
+        maskMode = 'empty'
+        maskLen = 0
+        return
+      }
+      let area2 = 0
+      for (let i = 0, j = valid - 1; i < valid; j = i++) {
+        area2 += maskPoly[j][0] * maskPoly[i][1] - maskPoly[i][0] * maskPoly[j][1]
+      }
+      if (Math.abs(area2) * 0.5 < 1e-6) {
+        maskMode = 'empty'
+        maskLen = 0
+        return
+      }
+      maskLen = valid
+      maskMode = 'polygon'
+      maskRawMinX = rawMinX
+      maskRawMaxX = rawMaxX
+      maskRawMinY = rawMinY
+      maskRawMaxY = rawMaxY
+      maskMinX = clamp(rawMinX, 0, 1)
+      maskMaxX = clamp(rawMaxX, 0, 1)
+      maskMinY = clamp(rawMinY, 0, 1)
+      maskMaxY = clamp(rawMaxY, 0, 1)
+      maskCentroidX = clamp(sumX / valid, maskMinX, maskMaxX)
+      maskCentroidY = clamp(sumY / valid, maskMinY, maskMaxY)
+    },
+
+    setWindshieldShattered(shattered) {
+      const next = Boolean(shattered)
+      windshieldShattered = next
+      if (next) {
+        clearDrops()
+        wiperTimer = 0
+        wiperAngle = WIPER_PARK
+        prevWiperAngle = WIPER_PARK
+        wiperSweeping = false
+      }
+    },
+
+    reset(options) {
       active = false
       hasPrev = false
       prevVert = 0
       vibPhase = 0
+      if (!options?.preserveWindshield) {
+        maskMode = 'default'
+        maskLen = 0
+        windshieldShattered = false
+      }
       resetSpring(sFwd); resetSpring(sLat); resetSpring(sUp)
       resetSpring(sPitch); resetSpring(sRoll); resetSpring(sYaw)
       lastPose = { ...ZERO_POSE }
@@ -705,8 +934,8 @@ export function cockpit(hud: Hud): Cockpit {
         lastPose = { fwd, lat, up, pitch, roll, yaw }
       }
 
-      // 2. Windshield Rain & Wipers + Interior Night Dash Glow (only when driving & wet or dark).
-      const rainy = input.isDrive && input.rain > RAIN_ON
+      // 2. Windshield Rain & Wipers + Interior Night Dash Glow (only when driving & wet or dark; rain suppressed if shattered).
+      const rainy = input.isDrive && input.rain > RAIN_ON && !windshieldShattered
       const night = input.isDrive ? clamp(1 - input.day * 1.15, 0, 1) : 0
       const dark = night > NIGHT_ON
       nightGlowNow = dark ? night : 0
@@ -719,7 +948,7 @@ export function cockpit(hud: Hud): Cockpit {
         wiperSweeping = false
       }
 
-      if (!rainy && !dark) {
+      if ((!rainy || maskMode === 'empty') && !dark) {
         if (canvasVisible) hideCanvas()
         return lastPose
       }
@@ -762,6 +991,8 @@ export function cockpit(hud: Hud): Cockpit {
         wiperAngle,
         wiperSweeping,
         nightGlow: nightGlowNow,
+        windshieldMaskActive: maskMode !== 'default',
+        windshieldShattered,
         pose: { ...lastPose },
       }
     },

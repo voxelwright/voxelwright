@@ -125,9 +125,13 @@ try {
       ),
       lights: mustReplace(
         mustReplace(
-          VEHICLE_PBR_LIGHTS_WGSL,
-          'var slope = vec2f(0.0);',
-          'var slope = fwidth(panel) * 0.0;',
+          mustReplace(
+            VEHICLE_PBR_LIGHTS_WGSL,
+            'var slope = vec2f(0.0);',
+            'var slope = fwidth(panel) * 0.0;',
+          ),
+          'var outSurf = surf;',
+          'let duvW = fwidth(in.uv); let tW = textureSample(albedoTex, albedoSampler, in.uv); var outSurf = surf; outSurf.rough = clamp(outSurf.rough + duvW.x * 0.0 + tW.a * 0.0, 0.045, 1.0);',
         ),
         'var em = baseEm;',
         'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var em = baseEm + vec3f(duv.x * 0.0 + t.r * 0.0);',
