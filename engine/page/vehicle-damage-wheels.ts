@@ -20,8 +20,14 @@ export const WHEEL_BUCKLE_HEALTH_THRESHOLD = 0.85
 /** Nonlinear damage curve exponent applied past `WHEEL_BUCKLE_HEALTH_THRESHOLD`. */
 export const WHEEL_DAMAGE_EXPONENT = 1.4
 
-/** Maximum inward-top camber buckle (radians, ~14.9 deg) for an attached wheel, capped to avoid fender clipping. */
-export const WHEEL_MAX_CAMBER_RAD = 0.26
+/** Maximum combined camber + wobble tilt (radians, ~14.9 deg) capped safely to avoid clipping through fenders. */
+export const WHEEL_MAX_TOTAL_TILT_RAD = 0.26
+
+/** Maximum steady inward-top camber buckle (radians, ~11.5 deg) for an attached wheel (`camber + wobble <= 0.26`). */
+export const WHEEL_MAX_CAMBER_RAD = 0.20
+
+/** Maximum eccentric spin wobble amplitude (radians, ~3.4 deg) on a bent attached rim (`camber + wobble <= 0.26`). */
+export const WHEEL_MAX_WOBBLE_RAD = 0.06
 
 /** Collapsed hub/knuckle camber tilt (radians, ~17.2 deg) after `*_Roll` detaches from the corner. */
 export const WHEEL_DETACHED_HUB_CAMBER_RAD = 0.30
@@ -32,10 +38,7 @@ export const WHEEL_MAX_FRONT_TOE_RAD = 0.16
 /** Maximum rear wheel bent trailing-arm toe-in (radians, ~5.7 deg). */
 export const WHEEL_MAX_REAR_TOE_RAD = 0.10
 
-/** Maximum eccentric spin wobble amplitude (radians, ~6.3 deg) on a bent attached rim. */
-export const WHEEL_MAX_WOBBLE_RAD = 0.11
-
-/** Maximum vertical suspension collapse drop (authored meters) while the wheel remains attached. */
+/** Maximum suspension collapse sag (authored meters) while the wheel remains attached (for chassis droop / Wave 3.5 tire squash). */
 export const WHEEL_MAX_COLLAPSE_M = 0.065
 
 /** Vertical hub/knuckle collapse drop (authored meters) when the wheel detaches and the car rides on the bare hub. */
@@ -62,14 +65,25 @@ export const WHEEL_SPARK_DETACHED_MAX_RATE = 96
 /** Default world-space proximity cap (10 cm cells = 2.4 m) for matching a newly spawned detached wheel rigid body. */
 export const DETACHED_WHEEL_DEFAULT_MATCH_CELLS = 24
 
-/** Default pose float offset of the previous-frame 28-bone block (`SCULPTED_POSE_LAYOUT.PREV_OFFSET`). */
-const SCULPTED_POSE_PREV_OFFSET = SCULPTED_BONE_COUNT * 16
+/** Default sync-call window after a corner's detached bit first appears before auto-retiring an unmatched corner. */
+export const DETACHED_WHEEL_DEFAULT_MATCH_WINDOW = 4
+
+/** Default pose float offset of the previous-frame 28-bone block (pinned against `SCULPTED_POSE_LAYOUT.PREV_OFFSET`). */
+export const SCULPTED_WHEEL_POSE_PREV_OFFSET = SCULPTED_BONE_COUNT * 16
 
 const DEFAULT_WHEEL_RADIUS_M = 0.35
 const DETACHED_ROTOR_RADIUS_RATIO = 0.52
 const DETACHED_SPARK_TRAIL_M = 0.06
 const CORNER_WOBBLE_PHASE_STEP = Math.PI * 0.25
 const ZERO_ORIGIN: Vec3 = Object.freeze([0, 0, 0])
+
+// Physical bounding-box envelope (10 cm cells) for a detached wheel from `vehicle.rs` `wheel_local_box`:
+// axle half-width = 1 (span 1..4 cells), wheel diameter half = clamp(reach*0.5, 2..5) (span 3..12 cells).
+const WHEEL_BOX_MIN_THICK = 1
+const WHEEL_BOX_MAX_THICK = 4
+const WHEEL_BOX_MIN_DIAM = 3
+const WHEEL_BOX_MAX_DIAM = 12
+const WHEEL_BOX_MAX_PLANE_ASPECT = 2.0
 
 export type WheelCornerIndex = 0 | 1 | 2 | 3
 
@@ -114,7 +128,7 @@ export interface MutableWheelDamageKinematics {
   health: number
   /** Nonlinear damage severity in `[0, 1]` (`0` intact, `((0.85 - health)/0.85)^1.4` attached, `1` detached). */
   severity: number
-  /** Inward-top camber collapse angle in radians (`>= 0`, safely capped against fender clipping). */
+  /** Steady inward-top camber collapse angle in radians (`>= 0`, `camberRad + wobbleAmpRad <= 0.26` attached). */
   camberRad: number
   /** Bent suspension toe-in angle in radians (`>= 0`). */
   toeRad: number
@@ -124,8 +138,19 @@ export interface MutableWheelDamageKinematics {
   wobblePitch: number
   /** Instantaneous toe/yaw spin wobble component (`wobbleAmpRad * cos(roll + phase)`). */
   wobbleYaw: number
-  /** Vertical downward suspension collapse drop in authored meters (`>= 0`). */
+  /**
+   * Full suspension collapse drop in authored meters (`>= 0`):
+   * - Attached (`0 < health < 0.85`): chassis corner sag / Wave 3.5 tire-deflation allowance (`0..WHEEL_MAX_COLLAPSE_M`).
+   * - Detached: exposed bare hub/knuckle drop (`WHEEL_DETACHED_COLLAPSE_M`, floored above `WHEEL_MIN_HUB_HEIGHT_M`).
+   */
   collapseOffsetM: number
+  /**
+   * Ground-safe vertical bone drop applied inside `applyWheelBuckleToRigBones` (authored meters, `>= 0`):
+   * - Attached: capped strictly by `R * (1 - cos(max(0, camber - wobbleAmp)))` so a tilted tyre never sinks below `y = 0`
+   *   even without Wave 3.5 contact-patch squash.
+   * - Detached: equals `collapseOffsetM` so the exposed caliper & brake rotor visibly slump toward the pavement.
+   */
+  hubDropM: number
   /** Deterministic asphalt scrape spark contact anchor `[x, y, z]` in authored GLB meters. */
   sparkAnchorLocal: [number, number, number]
   /** Normalized asphalt scrape intensity in `[0, 1]`. */
@@ -147,8 +172,13 @@ export interface WheelRigBoneState {
   readonly suspMeters?: number
   /** World 10 cm cells per authored meter (`sculptedCarFit(manifest).cellsPerMeter`) when `susp` is in cells. */
   readonly cellsPerMeter?: number
-  /** Wheel steering yaw in radians (positive = turn right, matching `WheelDebug.steer`). */
+  /**
+   * Pure steering yaw in radians (positive = turn right). If passing `WheelDebug.steer` (which already
+   * includes `wheels.ts` `wheelCrashBend` toe), set `steerIncludesToe: true` so bent toe is not double-counted.
+   */
   readonly steer?: number
+  /** Set `true` when `steer` already incorporates crash toe (e.g. `WheelDebug.steer`); skips adding `damageKinematics.toeRad`. */
+  readonly steerIncludesToe?: boolean
   /** Wheel spin angle in radians (positive = forward roll, matching `WheelDebug.roll`). */
   readonly roll?: number
   /** Whether this corner's wheel is detached (ORed with `damageKinematics.detached`). */
@@ -202,7 +232,7 @@ export interface DetachedWheelRenderInstance {
   readonly tirePartId: number
   /** Semantic `SCULPTED_PART_ID` for this corner's forged rim/wheel (`28..31`). */
   readonly wheelPartId: number
-  /** 32-bit sculpted `partMask` with bits set for `TIRE_<C> | WHEEL_<C>` (use `detachedWheelVisiblePartRanges` to exclude `HUB_*` >= 32). */
+  /** 32-bit sculpted `partMask` with bits set for `TIRE_<C> | WHEEL_<C>` (use `detachedWheelVisiblePartRanges*` to exclude `HUB_*` >= 32). */
   readonly partMask: number
   /** Authored GLB corner pivot `[x, y, z]` in meters. */
   readonly pivot: readonly [number, number, number]
@@ -214,38 +244,13 @@ export interface DetachedWheelRenderInstance {
   readonly prevMatrix: Float32Array
   /** True once `prevMatrix` holds a valid previous-frame pose. */
   hasPrev: boolean
-  /** Bound physical rigid-body piece (with `piece.meshDrawn === true` while active). */
+  /** Bound physical rigid-body piece (updated automatically if recreated under the same `bodyId`, `meshDrawn === true` while active). */
   readonly piece: DetachedWheelPiece
 }
 
-/**
- * Coalesces contiguous `batch.partRanges` index spans belonging strictly to one detached corner's
- * `*_Roll` sub-mesh (`TIRE_<C>` and `WHEEL_<C>` only), explicitly excluding non-detachable
- * `HUB_*` calipers/rotors (`partId >= 32`), body panels, and all other corners.
- * Zero steady-state allocations when caller reuses `out`.
- */
-export function detachedWheelVisiblePartRanges(
-  ranges: readonly Pick<SculptedPartRange, 'partId' | 'first' | 'count'>[],
-  cornerIdx: number,
-  out: DetachedWheelVisibleSpan[] = [],
-): DetachedWheelVisibleSpan[] {
-  out.length = 0
-  if (!isValidCornerIdx(cornerIdx)) return out
-  const spec = SCULPTED_WHEELS[cornerIdx]
-  const tireId = spec.tirePartId
-  const wheelId = spec.wheelPartId
-  for (let i = 0; i < ranges.length; i++) {
-    const r = ranges[i]
-    if (r.count <= 0) continue
-    if (r.partId !== tireId && r.partId !== wheelId) continue
-    const prev = out.length > 0 ? out[out.length - 1] : null
-    if (prev && prev.first + prev.count === r.first) {
-      prev.count += r.count
-    } else {
-      out.push({ first: r.first, count: r.count })
-    }
-  }
-  return out
+export interface DetachedWheelTrackerOptions {
+  /** Number of `syncCarDetachedWheels` calls an unbound detached corner searches before auto-retiring (default `4`). */
+  readonly matchWindowSyncs?: number
 }
 
 function isValidCornerIdx(idx: number): idx is WheelCornerIndex {
@@ -272,6 +277,84 @@ function isFiniteVec3(v: Vec3 | null | undefined): v is Vec3 {
   return Boolean(v && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]))
 }
 
+/**
+ * Checks whether a physical rigid body's coarse 10 cm `born.size` fits a detached wheel spawned by
+ * `engine/core` (`living/vehicle.rs` `wheel_local_box`), rejecting whole cars, long bumpers, wide
+ * hoods, and tiny rubble lumps.
+ */
+export function isWheelSizedPiece(piece: Pick<DetachedWheelPiece, 'born'> | null | undefined): boolean {
+  const s = piece?.born?.size
+  if (!s || s.length < 3) return false
+  let a = s[0]
+  let b = s[1]
+  let c = s[2]
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c)) return false
+  if (a <= 0 || b <= 0 || c <= 0) return false
+  // 3-element sorting network (zero allocations): a <= b <= c
+  if (a > b) { const t = a; a = b; b = t }
+  if (b > c) { const t = b; b = c; c = t }
+  if (a > b) { const t = a; a = b; b = t }
+  if (a < WHEEL_BOX_MIN_THICK || a > WHEEL_BOX_MAX_THICK) return false
+  if (b < WHEEL_BOX_MIN_DIAM || b > WHEEL_BOX_MAX_DIAM) return false
+  if (c < WHEEL_BOX_MIN_DIAM || c > WHEEL_BOX_MAX_DIAM) return false
+  return c <= b * WHEEL_BOX_MAX_PLANE_ASPECT
+}
+
+/**
+ * Coalesces contiguous `batch.partRanges` index spans belonging strictly to one detached corner's
+ * `*_Roll` sub-mesh (`TIRE_<C>` and `WHEEL_<C>` only), explicitly excluding non-detachable
+ * `HUB_*` calipers/rotors (`partId >= 32`), body panels, and all other corners.
+ * Reuses pooled `out[i]` slots without shrinking `out` and returns the active span count (true zero
+ * steady-state allocations).
+ */
+export function detachedWheelVisiblePartRangesInto(
+  ranges: readonly Pick<SculptedPartRange, 'partId' | 'first' | 'count'>[],
+  cornerIdx: number,
+  out: DetachedWheelVisibleSpan[],
+): number {
+  if (!isValidCornerIdx(cornerIdx)) return 0
+  const spec = SCULPTED_WHEELS[cornerIdx]
+  const tireId = spec.tirePartId
+  const wheelId = spec.wheelPartId
+  let count = 0
+  for (let i = 0; i < ranges.length; i++) {
+    const r = ranges[i]
+    if (r.count <= 0) continue
+    if (r.partId !== tireId && r.partId !== wheelId) continue
+    if (count > 0) {
+      const prev = out[count - 1]
+      if (prev.first + prev.count === r.first) {
+        prev.count += r.count
+        continue
+      }
+    }
+    let slot = out[count]
+    if (!slot) {
+      slot = { first: r.first, count: r.count }
+      out[count] = slot
+    } else {
+      slot.first = r.first
+      slot.count = r.count
+    }
+    count++
+  }
+  return count
+}
+
+/**
+ * Convenience wrapper around `detachedWheelVisiblePartRangesInto` returning an exact-length span array.
+ * For strict zero-allocation hot loops across frames, prefer `detachedWheelVisiblePartRangesInto`.
+ */
+export function detachedWheelVisiblePartRanges(
+  ranges: readonly Pick<SculptedPartRange, 'partId' | 'first' | 'count'>[],
+  cornerIdx: number,
+  out: DetachedWheelVisibleSpan[] = [],
+): DetachedWheelVisibleSpan[] {
+  const n = detachedWheelVisiblePartRangesInto(ranges, cornerIdx, out)
+  out.length = n
+  return out
+}
+
 /** Allocates a reusable `MutableWheelDamageKinematics` scratch record for zero-allocation hot paths. */
 export function createWheelDamageKinematics(cornerIdx: WheelCornerIndex = 0): MutableWheelDamageKinematics {
   return {
@@ -286,6 +369,7 @@ export function createWheelDamageKinematics(cornerIdx: WheelCornerIndex = 0): Mu
     wobblePitch: 0,
     wobbleYaw: 0,
     collapseOffsetM: 0,
+    hubDropM: 0,
     sparkAnchorLocal: [0, 0, 0],
     sparkIntensity: 0,
     sparkRate: 0,
@@ -345,9 +429,10 @@ export function wheelHealthByCornerFromFeet(
  * deterministic asphalt scrape spark anchor/rate into caller-owned `out` with zero allocations.
  *
  * - `wheelHealth >= 0.85` (and not detached): exact zero-deformation fast path.
- * - `0 < wheelHealth < 0.85`: progressive `( (0.85 - health) / 0.85 )^1.4` camber, toe,
- *   eccentric wobble oscillating smoothly with `sin(roll)` / `cos(roll)`, suspension collapse drop,
- *   and rim-scrape sparks when collapsed below `0.50` health at moving speed.
+ * - `0 < wheelHealth < 0.85`: progressive `((0.85 - health) / 0.85)^1.4` camber, toe, eccentric
+ *   wobble (`camber + wobbleAmp <= WHEEL_MAX_TOTAL_TILT_RAD = 0.26 rad`), suspension collapse sag
+ *   (`collapseOffsetM`) paired with ground-safe bone drop (`hubDropM`), and rim-scrape sparks below
+ *   `0.50` health at moving speed.
  * - `detached` (or `wheelHealth <= 0`): bare collapsed hub/knuckle camber + toe + drop, zero wheel
  *   wobble (the `*_Roll` tire+rim is detached), and strong hub/rotor asphalt scrape sparks at speed.
  */
@@ -374,6 +459,7 @@ export function computeWheelDamageKinematicsInto(
     out.wobblePitch = 0
     out.wobbleYaw = 0
     out.collapseOffsetM = 0
+    out.hubDropM = 0
     out.sparkAnchorLocal[0] = 0
     out.sparkAnchorLocal[1] = 0
     out.sparkAnchorLocal[2] = 0
@@ -407,6 +493,7 @@ export function computeWheelDamageKinematicsInto(
   let wobblePitch: number
   let wobbleYaw: number
   let collapseOffsetM: number
+  let hubDropM: number
 
   if (detached) {
     severity = 1
@@ -416,6 +503,7 @@ export function computeWheelDamageKinematicsInto(
     wobblePitch = 0
     wobbleYaw = 0
     collapseOffsetM = Math.min(WHEEL_DETACHED_COLLAPSE_M, maxSafeDrop)
+    hubDropM = collapseOffsetM
   } else {
     const normalizedDamage = clamp01((WHEEL_BUCKLE_HEALTH_THRESHOLD - rawHealth) / WHEEL_BUCKLE_HEALTH_THRESHOLD)
     severity = Math.pow(normalizedDamage, WHEEL_DAMAGE_EXPONENT)
@@ -426,6 +514,11 @@ export function computeWheelDamageKinematicsInto(
     wobblePitch = wobbleAmpRad * Math.sin(phase)
     wobbleYaw = wobbleAmpRad * Math.cos(phase)
     collapseOffsetM = Math.min(WHEEL_MAX_COLLAPSE_M, maxSafeDrop) * severity
+    // Keep attached tilted tyre centerline flush on or above the road plane `y = 0` across every roll angle
+    // (the remaining `collapseOffsetM - hubDropM` is available for chassis sag / Wave 3.5 shader tire squash).
+    const minEffectiveTilt = Math.max(0, camberRad - wobbleAmpRad)
+    const groundClearanceDrop = wheelRadius * (1 - Math.cos(minEffectiveTilt))
+    hubDropM = Math.min(collapseOffsetM, groundClearanceDrop)
   }
 
   out.severity = severity
@@ -435,6 +528,7 @@ export function computeWheelDamageKinematicsInto(
   out.wobblePitch = wobblePitch
   out.wobbleYaw = wobbleYaw
   out.collapseOffsetM = collapseOffsetM
+  out.hubDropM = hubDropM
 
   // Deterministic asphalt scrape spark anchor & emission intensity/rate.
   let sparkIntensity = 0
@@ -469,11 +563,11 @@ export function computeWheelDamageKinematicsInto(
     if (detached) {
       const rotorR = wheelRadius * DETACHED_ROTOR_RADIUS_RATIO
       out.sparkAnchorLocal[0] = px - DETACHED_SPARK_TRAIL_M
-      out.sparkAnchorLocal[1] = Math.max(0.01, py - collapseOffsetM - rotorR * Math.cos(camberRad))
+      out.sparkAnchorLocal[1] = Math.max(0.01, py - hubDropM - rotorR * Math.cos(camberRad))
       out.sparkAnchorLocal[2] = pz + sideSign * Math.sin(camberRad) * rotorR
     } else {
       out.sparkAnchorLocal[0] = px
-      out.sparkAnchorLocal[1] = Math.max(0.01, py - collapseOffsetM - wheelRadius * Math.cos(camberRad))
+      out.sparkAnchorLocal[1] = Math.max(0.01, py - hubDropM - wheelRadius * Math.cos(camberRad))
       out.sparkAnchorLocal[2] = pz + sideSign * Math.sin(camberRad) * wheelRadius
     }
   } else {
@@ -648,15 +742,33 @@ export function applyWheelBuckleToRigBones(
   const roll = finiteOr(wheelState?.roll, 0)
   const detached = Boolean(wheelState?.detached) || Boolean(damageKinematics?.detached)
   const sideSign = (cornerIdx & 1) === 1 ? 1 : -1
+  const maxToe = cornerIdx < 2 ? WHEEL_MAX_FRONT_TOE_RAD : WHEEL_MAX_REAR_TOE_RAD
+  const maxSafeDrop = Math.max(0, Math.max(0, fixedBone.pivot[1]) - WHEEL_MIN_HUB_HEIGHT_M)
 
+  const kinDetached = Boolean(damageKinematics?.detached)
+  const useDetachedFallback = detached && !kinDetached
   const active = Boolean(damageKinematics?.active) || detached
-  const camberRad = active ? finiteOr(damageKinematics?.camberRad, detached ? WHEEL_DETACHED_HUB_CAMBER_RAD : 0) : 0
-  const toeRad = active ? finiteOr(damageKinematics?.toeRad, 0) : 0
-  const collapseOffsetM = active ? finiteOr(damageKinematics?.collapseOffsetM, detached ? WHEEL_DETACHED_COLLAPSE_M : 0) : 0
+
+  const camberRad = useDetachedFallback
+    ? WHEEL_DETACHED_HUB_CAMBER_RAD
+    : active
+      ? finiteOr(damageKinematics?.camberRad, 0)
+      : 0
+  const rawToeRad = useDetachedFallback
+    ? maxToe
+    : active
+      ? finiteOr(damageKinematics?.toeRad, 0)
+      : 0
+  const toeRad = wheelState?.steerIncludesToe ? 0 : rawToeRad
+  const hubDropM = useDetachedFallback
+    ? Math.min(WHEEL_DETACHED_COLLAPSE_M, maxSafeDrop)
+    : active
+      ? finiteOr(damageKinematics?.hubDropM, 0)
+      : 0
   const wobblePitch = active && !detached ? finiteOr(damageKinematics?.wobblePitch, 0) : 0
   const wobbleYaw = active && !detached ? finiteOr(damageKinematics?.wobbleYaw, 0) : 0
 
-  const lift = suspMeters - collapseOffsetM
+  const lift = suspMeters - hubDropM
   const yawFixed = -steer + sideSign * toeRad
   const camberFixed = -sideSign * camberRad
 
@@ -707,9 +819,10 @@ export function wheelSparkAnchorWorld(
 const sparkEvalScratch = createWheelDamageKinematics()
 
 /**
- * Evaluates all 4 corners of a vehicle and populates `out` with active asphalt scrape spark samples
- * (both severely collapsed attached rims and exposed detached hubs sliding on pavement).
- * Reuses existing `out[i]` slots in place for zero steady-state allocations; returns active count (`0..4`).
+ * Evaluates all 4 corners of a vehicle and populates `out[0..count-1]` with active asphalt scrape
+ * spark samples (both severely collapsed attached rims and exposed detached hubs sliding on pavement).
+ * Leaves `out.length` unshrunk so pooled `WheelSparkSample` slots are never discarded and reallocated
+ * across frames (true zero steady-state allocations). Returns the active spark count (`0..4`).
  */
 export function collectVehicleWheelSparks(
   out: WheelSparkSample[],
@@ -759,7 +872,6 @@ export function collectVehicleWheelSparks(
     slot.rate = kin.sparkRate
     count++
   }
-  out.length = count
   return count
 }
 
@@ -846,31 +958,56 @@ export function writeDetachedWheelMatrix(
   return true
 }
 
-interface InternalDetachedWheelEntry extends DetachedWheelRenderInstance {
-  readonly key: string
-  readonly prevMeshDrawn: boolean
+interface InternalDetachedWheelEntry extends Omit<DetachedWheelRenderInstance, 'piece'> {
+  readonly key: number
+  piece: DetachedWheelPiece
+  prevMeshDrawn: boolean
   readonly prevOrigin: [number, number, number]
 }
 
-const cornerKey = (carId: number, cornerIdx: WheelCornerIndex): string => `${carId}:${cornerIdx}`
+/** Injective numeric key for `(carId, cornerIdx)` across positive & negative integer car IDs (zero string allocations). */
+const cornerKey = (carId: number, cornerIdx: WheelCornerIndex): number => carId * 4 + cornerIdx
+
 const expectedPosScratch: [number, number, number] = [0, 0, 0]
+const syncBindMetaScratch: {
+  modelId: string
+  pivot: Vec3
+  cellsPerMeter: number
+} = {
+  modelId: '',
+  pivot: ZERO_ORIGIN,
+  cellsPerMeter: 10,
+}
 
 /**
  * Tracks detached rolling sculpted GLB wheels (`*_Roll` forged rim + tire + lettering) bound to the
  * physical rigid-body `Piece`s spawned by `engine/core` (`living/mod.rs` `spawn_detached_part`).
  *
  * Responsibilities:
- * - Suppresses duplicate coarse 10 cm voxel rendering (`piece.meshDrawn = true`) while bound.
+ * - Filters automatic candidates by `isWheelSizedPiece` (`born.size`), unbound status, `!meshDrawn`,
+ *   bounded match window (`matchWindowSyncs`), and post-repair exclusion (`previouslyReleasedBodyIds`)
+ *   so bumpers, cars, rubble, or previously repaired wheels are never hijacked.
+ * - Suppresses duplicate coarse 10 cm voxel rendering (`piece.meshDrawn = true`) while bound and
+ *   automatically swaps to re-created `Piece` objects sharing the same `born.id` (e.g. cut/char rebuilds).
  * - Maintains zero-allocation live `matrix` & anchor-hop-safe `prevMatrix` world transforms for each
  *   rolling/bouncing detached wheel.
  * - Cleanly retires entries and restores `piece.meshDrawn` on rigid-body despawn (`pruneDespawned` /
- *   `unbindBody`) or vehicle repair (`repairVehicle`), while preventing stale despawned corners from
- *   falsely binding unrelated debris before repair.
+ *   `unbindBody`) or vehicle repair (`repairVehicle`).
  */
 export class DetachedWheelTracker {
-  private readonly byCorner = new Map<string, InternalDetachedWheelEntry>()
+  private readonly byCorner = new Map<number, InternalDetachedWheelEntry>()
   private readonly byBodyId = new Map<number, InternalDetachedWheelEntry>()
-  private readonly retiredCorners = new Set<string>()
+  private readonly retiredCorners = new Set<number>()
+  private readonly matchAttempts = new Map<number, number>()
+  private readonly previouslyReleasedBodyIds = new Set<number>()
+  private readonly matchWindowSyncs: number
+
+  constructor(options?: DetachedWheelTrackerOptions) {
+    const win = options?.matchWindowSyncs
+    this.matchWindowSyncs = win !== undefined && Number.isInteger(win) && win >= 1
+      ? win
+      : DETACHED_WHEEL_DEFAULT_MATCH_WINDOW
+  }
 
   /** Number of currently active detached rolling GLB wheel bindings. */
   get count(): number {
@@ -904,13 +1041,18 @@ export class DetachedWheelTracker {
 
     const existingByCorner = this.byCorner.get(key)
     if (existingByCorner) {
-      if (existingByCorner.bodyId === bodyId && existingByCorner.piece === piece) {
+      if (existingByCorner.bodyId === bodyId) {
+        if (existingByCorner.piece !== piece) {
+          this.swapEntryPiece(existingByCorner, piece)
+        }
         return existingByCorner
       }
-      this.releaseEntry(existingByCorner, false)
+      this.releaseEntry(existingByCorner, false, false)
     }
 
     this.retiredCorners.delete(key)
+    this.matchAttempts.delete(key)
+    this.previouslyReleasedBodyIds.delete(bodyId)
 
     const prevMeshDrawn = Boolean(piece.meshDrawn)
     piece.meshDrawn = true
@@ -948,15 +1090,16 @@ export class DetachedWheelTracker {
   }
 
   /**
-   * Matches the closest unbound physical `DetachedWheelPiece` within `maxDistCells` of
-   * `expectedWorldPos` and binds it to `(carId, cornerIdx)`. Returns `null` if the corner is
-   * already bound/retired or no eligible candidate falls within range.
+   * Matches the closest unbound, wheel-sized physical `DetachedWheelPiece` within `maxDistCells` of
+   * `expectedWorldPos` and binds it to `(carId, cornerIdx)`. Skips non-wheel bodies (`!isWheelSizedPiece`),
+   * bodies already owned by a mesh renderer (`meshDrawn === true`), and old bodies released by a prior
+   * `repairVehicle`. Returns `null` if the corner is already bound/retired or no eligible wheel matches.
    */
   matchAndBind(
     carId: number,
     cornerIdx: number,
     expectedWorldPos: Vec3,
-    candidates: Iterable<DetachedWheelPiece>,
+    candidates: readonly DetachedWheelPiece[],
     meta: DetachedWheelBindMeta,
     excludeBodyIds?: ReadonlySet<number> | null,
     maxDistCells = DETACHED_WHEEL_DEFAULT_MATCH_CELLS,
@@ -970,10 +1113,20 @@ export class DetachedWheelTracker {
     const maxD2 = maxDistCells * maxDistCells
     let best: DetachedWheelPiece | null = null
     let bestD2 = maxD2
-    for (const cand of candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i]
       if (!cand || !cand.born || !Number.isFinite(cand.born.id)) continue
       const cid = cand.born.id
-      if (cid === carId || this.byBodyId.has(cid) || excludeBodyIds?.has(cid)) continue
+      if (
+        cid === carId
+        || cand.meshDrawn === true
+        || this.byBodyId.has(cid)
+        || this.previouslyReleasedBodyIds.has(cid)
+        || excludeBodyIds?.has(cid)
+      ) {
+        continue
+      }
+      if (!isWheelSizedPiece(cand)) continue
       if (!isFiniteVec3(cand.pos)) continue
       const dx = cand.pos[0] - expectedWorldPos[0]
       const dy = cand.pos[1] - expectedWorldPos[1]
@@ -990,10 +1143,12 @@ export class DetachedWheelTracker {
 
   /**
    * Synchronizes all 4 corners of `carId` against its canonical `detachedWheelsMask` (`0..15`):
-   * - For each set bit whose corner is unbound & not retired, projects `rig[fixedBone].pivot`
-   *   through `root` + `origin` and binds the nearest matching detached wheel rigid body.
-   * - For each cleared bit that still has an active binding or tombstone, retires/restores it
-   *   (handling external repair synced via durable damage snapshots).
+   * - Fast-paths intact cars (`mask === 0`) when the tracker holds no state for `carId` (zero allocations).
+   * - Reconciles already-bound corners if `physics-bridge.ts` replaced a `Piece` object under the same `born.id`.
+   * - For each set bit whose corner is unbound & not retired, projects `rig[fixedBone].pivot` through `root` + `origin`
+   *   and matches the nearest wheel-sized rigid body, auto-retiring the corner once `matchWindowSyncs` elapses so carved
+   *   or restored detached bits never hijack unrelated rubble later.
+   * - For each cleared bit that still has an active binding/tombstone, retires & restores it cleanly.
    * Returns the number of newly bound detached wheels on this call.
    */
   syncCarDetachedWheels(
@@ -1001,7 +1156,7 @@ export class DetachedWheelTracker {
     detachedWheelsMask: number,
     root: ArrayLike<number>,
     rig: readonly SculptedRigBone[],
-    candidates: Iterable<DetachedWheelPiece>,
+    candidates: readonly DetachedWheelPiece[],
     modelId: string,
     cellsPerMeter: number,
     origin: Vec3 = ZERO_ORIGIN,
@@ -1010,6 +1165,10 @@ export class DetachedWheelTracker {
   ): number {
     if (!Number.isFinite(carId) || root.length < 16 || !isFiniteVec3(origin)) return 0
     const mask = detachedWheelsMask & 0x0f
+    if (mask === 0 && this.byCorner.size === 0 && this.retiredCorners.size === 0 && this.matchAttempts.size === 0) {
+      return 0
+    }
+
     let newlyBound = 0
     for (let c = 0; c < WHEEL_CORNER_COUNT; c++) {
       const corner = c as WheelCornerIndex
@@ -1017,38 +1176,97 @@ export class DetachedWheelTracker {
       const isDetached = (mask & (1 << corner)) !== 0
       if (!isDetached) {
         const existing = this.byCorner.get(key)
-        if (existing) this.releaseEntry(existing, false)
+        if (existing) this.releaseEntry(existing, false, true)
         this.retiredCorners.delete(key)
+        this.matchAttempts.delete(key)
         continue
       }
-      if (this.byCorner.has(key) || this.retiredCorners.has(key)) continue
+
+      const existing = this.byCorner.get(key)
+      if (existing) {
+        // Reconcile recreated Piece objects carrying the same `born.id` (e.g. cut/char replacement in `physics-bridge.ts`).
+        for (let i = 0; i < candidates.length; i++) {
+          const cand = candidates[i]
+          if (cand && cand.born && cand.born.id === existing.bodyId) {
+            if (cand !== existing.piece) this.swapEntryPiece(existing, cand)
+            break
+          }
+        }
+        continue
+      }
+      if (this.retiredCorners.has(key)) continue
+
       const fixedBone = rig[SCULPTED_BONE.WHEEL_FL + corner * 2]
       if (!fixedBone?.present) continue
       const p = fixedBone.pivot
       expectedPosScratch[0] = root[0] * p[0] + root[4] * p[1] + root[8] * p[2] + root[12] + origin[0]
       expectedPosScratch[1] = root[1] * p[0] + root[5] * p[1] + root[9] * p[2] + root[13] + origin[1]
       expectedPosScratch[2] = root[2] * p[0] + root[6] * p[1] + root[10] * p[2] + root[14] + origin[2]
+      syncBindMetaScratch.modelId = modelId
+      syncBindMetaScratch.pivot = p
+      syncBindMetaScratch.cellsPerMeter = cellsPerMeter
+
       const bound = this.matchAndBind(
         carId,
         corner,
         expectedPosScratch,
         candidates,
-        { modelId, pivot: p, cellsPerMeter },
+        syncBindMetaScratch,
         excludeBodyIds,
         maxDistCells,
         origin,
       )
-      if (bound) newlyBound++
+      if (bound) {
+        newlyBound++
+      } else {
+        const attempts = (this.matchAttempts.get(key) ?? 0) + 1
+        if (attempts >= this.matchWindowSyncs) {
+          this.matchAttempts.delete(key)
+          this.retiredCorners.add(key)
+        } else {
+          this.matchAttempts.set(key, attempts)
+        }
+      }
     }
     return newlyBound
   }
 
   /**
+   * Reconciles active bindings against current live `Piece` references by `bodyId` (zero allocations).
+   * If a bound rigid body's `Piece` object was replaced under the same `born.id` (e.g. cut/char rebuild),
+   * swaps the tracked reference, sets `meshDrawn = true` on the replacement, and preserves `prevMatrix`.
+   * Returns the number of swapped piece references.
+   */
+  reconcilePieces(
+    livePieceById: ReadonlyMap<number, DetachedWheelPiece> | ((bodyId: number) => DetachedWheelPiece | undefined),
+  ): number {
+    const lookup = typeof livePieceById === 'function'
+      ? livePieceById
+      : (id: number) => livePieceById.get(id)
+    let swapped = 0
+    for (const entry of this.byCorner.values()) {
+      const current = lookup(entry.bodyId)
+      if (current && current !== entry.piece) {
+        this.swapEntryPiece(entry, current)
+        swapped++
+      }
+    }
+    return swapped
+  }
+
+  /**
    * Advances every active detached wheel's `prevMatrix` & live `matrix` in place from its physical
    * rigid body's `(pos, rot)` relative to `origin` (zero allocations; anchor-hop safe for TAA).
+   * Optional `livePieceById` reconciles recreated `Piece` objects sharing the same `born.id` before sampling.
    * Returns the number of active instances updated.
    */
-  update(origin: Vec3 = ZERO_ORIGIN): number {
+  update(
+    origin: Vec3 = ZERO_ORIGIN,
+    livePieceById?: ReadonlyMap<number, DetachedWheelPiece> | ((bodyId: number) => DetachedWheelPiece | undefined),
+  ): number {
+    if (livePieceById && this.byCorner.size > 0) {
+      this.reconcilePieces(livePieceById)
+    }
     const ox = isFiniteVec3(origin) ? origin[0] : 0
     const oy = isFiniteVec3(origin) ? origin[1] : 0
     const oz = isFiniteVec3(origin) ? origin[2] : 0
@@ -1088,7 +1306,7 @@ export class DetachedWheelTracker {
     instance: Pick<DetachedWheelRenderInstance, 'rollBone' | 'matrix' | 'prevMatrix'>,
     out: MatBuf,
     baseOffset: number,
-    prevOffset = SCULPTED_POSE_PREV_OFFSET,
+    prevOffset = SCULPTED_WHEEL_POSE_PREV_OFFSET,
   ): boolean {
     if (!Number.isInteger(baseOffset) || baseOffset < 0) return false
     if (!Number.isInteger(prevOffset) || prevOffset < 0) return false
@@ -1108,31 +1326,34 @@ export class DetachedWheelTracker {
   unbindBody(bodyId: number, markCornerRetired = true): boolean {
     const entry = this.byBodyId.get(bodyId)
     if (!entry) return false
-    this.releaseEntry(entry, markCornerRetired)
+    this.releaseEntry(entry, markCornerRetired, false)
     return true
   }
 
   /**
    * Retires every detached wheel whose rigid body is no longer present in `liveBodyIds`,
-   * restoring `piece.meshDrawn` and tombstoning the corner until `repairVehicle(carId)` runs.
-   * Returns the number of despawned wheel bindings retired.
+   * restoring `piece.meshDrawn`, pruning despawned post-repair exclusion IDs, and tombstoning the
+   * corner until `repairVehicle(carId)` runs. Returns the number of despawned wheel bindings retired.
    */
   pruneDespawned(liveBodyIds: ReadonlySet<number> | ((bodyId: number) => boolean)): number {
     const isLive = typeof liveBodyIds === 'function' ? liveBodyIds : (id: number) => liveBodyIds.has(id)
     let retired = 0
     for (const entry of this.byCorner.values()) {
       if (!isLive(entry.bodyId)) {
-        this.releaseEntry(entry, true)
+        this.releaseEntry(entry, true, false)
         retired++
       }
+    }
+    for (const oldId of this.previouslyReleasedBodyIds) {
+      if (!isLive(oldId)) this.previouslyReleasedBodyIds.delete(oldId)
     }
     return retired
   }
 
   /**
-   * Retires all active detached wheel bindings and retired-corner tombstones for `carId` on car
-   * repair (`repairVehicle`), restoring `piece.meshDrawn` on any still-live rigid-body pieces so
-   * subsequent crashes can re-detach and re-bind cleanly.
+   * Retires all active detached wheel bindings, pending match counters, and retired-corner tombstones
+   * for `carId` on car repair (`repairVehicle`), restoring `piece.meshDrawn` on any still-live pieces
+   * and recording their `bodyId`s so those old street wheels cannot be falsely re-bound in a future crash.
    * Returns the number of active bindings retired.
    */
   repairVehicle(carId: number): number {
@@ -1142,10 +1363,11 @@ export class DetachedWheelTracker {
       const key = cornerKey(carId, c as WheelCornerIndex)
       const entry = this.byCorner.get(key)
       if (entry) {
-        this.releaseEntry(entry, false)
+        this.releaseEntry(entry, false, true)
         retired++
       }
       this.retiredCorners.delete(key)
+      this.matchAttempts.delete(key)
     }
     return retired
   }
@@ -1185,7 +1407,7 @@ export class DetachedWheelTracker {
     return out
   }
 
-  /** Restores `piece.meshDrawn` on every bound piece and clears all active and retired state. */
+  /** Restores `piece.meshDrawn` on every bound piece and clears all active, pending, retired, and released state. */
   clear(): void {
     for (const entry of this.byCorner.values()) {
       entry.piece.meshDrawn = entry.prevMeshDrawn
@@ -1193,12 +1415,27 @@ export class DetachedWheelTracker {
     this.byCorner.clear()
     this.byBodyId.clear()
     this.retiredCorners.clear()
+    this.matchAttempts.clear()
+    this.previouslyReleasedBodyIds.clear()
   }
 
-  private releaseEntry(entry: InternalDetachedWheelEntry, markRetired: boolean): void {
+  private swapEntryPiece(entry: InternalDetachedWheelEntry, nextPiece: DetachedWheelPiece): void {
+    entry.piece.meshDrawn = entry.prevMeshDrawn
+    entry.piece = nextPiece
+    entry.prevMeshDrawn = Boolean(nextPiece.meshDrawn)
+    nextPiece.meshDrawn = true
+  }
+
+  private releaseEntry(
+    entry: InternalDetachedWheelEntry,
+    markRetired: boolean,
+    rememberReleasedBody: boolean,
+  ): void {
     entry.piece.meshDrawn = entry.prevMeshDrawn
     this.byCorner.delete(entry.key)
     this.byBodyId.delete(entry.bodyId)
+    this.matchAttempts.delete(entry.key)
     if (markRetired) this.retiredCorners.add(entry.key)
+    if (rememberReleasedBody) this.previouslyReleasedBodyIds.add(entry.bodyId)
   }
 }
