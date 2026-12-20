@@ -13,6 +13,8 @@ export type SculptedOpticalRole =
   | 'tail_continuous'
   | 'tail_moulded'
   | 'light_pipe'
+  | 'mirror'
+  | 'ceramic_frit'
 
 /** Numeric optical-role codes packed into `SculptedMaterial.flags.w` for WGSL shading. */
 export const SCULPTED_OPTICAL_ROLE_CODES: Readonly<Record<SculptedOpticalRole, number>> = Object.freeze({
@@ -22,6 +24,8 @@ export const SCULPTED_OPTICAL_ROLE_CODES: Readonly<Record<SculptedOpticalRole, n
   tail_continuous: 3,
   tail_moulded: 4,
   light_pipe: 5,
+  mirror: 6,
+  ceramic_frit: 7,
 })
 
 /** Serializable regex rule safe to structured-clone into the decode worker. */
@@ -456,6 +460,7 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
       { pattern: '^Ruby.*continuous', role: 'tail_continuous' },
       { pattern: '^Ruby.*moulded', role: 'tail_moulded' },
       { pattern: '^Light pipe', role: 'light_pipe' },
+      { pattern: '^Ceramic\\b.*screen border', role: 'ceramic_frit' },
     ],
   },
   rig: {

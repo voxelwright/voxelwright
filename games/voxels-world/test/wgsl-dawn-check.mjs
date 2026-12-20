@@ -93,8 +93,8 @@ try {
         'return surf;',
         'var s = surf; let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); s.wear = clamp(s.wear + duv.x * 0.0 + t.a * 0.0, 0.0, 1.0); return s;',
       ),
-      'return VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);',
-      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); return VehicleGlassCrackMod(duv * 0.0, t.a * 0.0, 0.0);',
+      'var outMod = VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);',
+      'let duv = fwidth(in.uv); let t = textureSample(albedoTex, albedoSampler, in.uv); var outMod = VehicleGlassCrackMod(duv * 0.0, t.a * 0.0, 0.0);',
     )
     const probePaint = mustReplace(
       mustReplace(

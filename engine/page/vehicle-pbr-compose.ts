@@ -116,7 +116,14 @@ fn vehicleDamagePrevPosition(
 }
 `
 
+export const SCULPTED_DAMAGE_TANGENT_FALLBACK_WGSL = /* wgsl */ `
+fn vehicleDamageTangent(t: vec3f, bentNormal: vec3f) -> vec3f {
+  return t;
+}
+`
+
 const HAS_PREV_VERTEX_FN_RE = /(?:^|\n)\s*fn\s+vehicleDamagePrevPosition\s*\(/
+const HAS_TANGENT_FN_RE = /(?:^|\n)\s*fn\s+vehicleDamageTangent\s*\(/
 
 // Note: uses the exact same `sculptedPose` and `sculptedCrashMeta` storage names as COLOR
 // (and `HUSK_SHADOW_WGSL` already declares `crashGrid` & `crashSampler`), so shared
@@ -239,13 +246,18 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   let pose = sculptedPose[car].bone[boneIdx];
   let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
   var point = p;
+  var restPoint = p;
   var restN = n.xyz;
+  var restT = t.xyz;
   var deformStrain = 0.0;
   if (deformOn) {
     let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
     point = deform.pos;
     restN = deform.normal;
     deformStrain = select(0.0, deform.strain, SCULPTED_CRASH_DEFORM);
+    if (SCULPTED_CRASH_DEFORM) {
+      restT = vehicleDamageTangent(t.xyz, restN);
+    }
   }
   var prevPoint = point;
   if (SCULPTED_CRASH_DEFORM && sculptedCrashMeta[car].crashFlags.z > 0.5) {
@@ -256,11 +268,13 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     let gear = sculptedPose[car].dash.x;
     if (ids.z == 6u && sculptedPose[car].bulbs.w > 0.5) {
       point = vec3f(0.0);
+      restPoint = vec3f(0.0);
       prevPoint = vec3f(0.0);
     }
     if (ids.z == 7u && modelParams.gearShift.w > 0.5) {
       let shift = modelParams.gearShift.xyz * gear;
       point += shift;
+      restPoint += shift;
       prevPoint += shift;
     }
     if (ids.z >= 8u && modelParams.glyphUv.w > 0.5) {
@@ -275,13 +289,13 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     vec4f(cur.xy - u.jitter * cur.w, cur.zw),
     w.xyz,
     (pose * vec4f(restN, 0.0)).xyz,
-    vec4f((pose * vec4f(t.xyz, 0.0)).xyz, n.w),
+    vec4f((pose * vec4f(restT, 0.0)).xyz, n.w),
     st,
     color,
     vec4u(boneIdx, ids.y, ids.z, ids.w),
     cur,
     prev,
-    point * modelParams.scale.x,
+    restPoint * modelParams.scale.x,
     car,
     deformStrain,
   );
@@ -566,6 +580,23 @@ export interface ComposedSculptedShaders {
   readonly shadow: string
 }
 
+function stripWgslFn(wgsl: string, fnName: string): string {
+  const re = new RegExp(`(?:^|\\n)\\s*fn\\s+${fnName}\\s*\\(`)
+  const m = re.exec(wgsl)
+  if (!m) return wgsl
+  const start = m.index
+  const open = wgsl.indexOf('{', m.index + m[0].length)
+  if (open < 0) return wgsl
+  let depth = 0
+  for (let i = open; i < wgsl.length; i++) {
+    if (wgsl[i] === '{') depth++
+    else if (wgsl[i] === '}' && --depth === 0) {
+      return wgsl.slice(0, start) + wgsl.slice(i + 1)
+    }
+  }
+  return wgsl
+}
+
 /**
  * Composes deterministic COLOR & SHADOW WGSL modules from the 6 Wave 1–3 PBR/damage hook files.
  * Optional `overrides` support unit-testing modular composition without mutating production WGSL.
@@ -574,13 +605,17 @@ export function composeSculptedCarShaders(
   overrides: Partial<SculptedShaderModules> = {},
 ): ComposedSculptedShaders {
   const damageVertex = overrides.damageVertex ?? VEHICLE_DAMAGE_VERTEX_WGSL
-  const damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  let damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  if (overrides.damagePrevVertex !== undefined && overrides.damage === undefined) {
+    damage = stripWgslFn(damage, 'vehicleDamagePrevPosition')
+  }
   const damagePrevVertex =
     overrides.damagePrevVertex !== undefined
       ? overrides.damagePrevVertex
       : HAS_PREV_VERTEX_FN_RE.test(damage)
         ? ''
         : SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL
+  const damageTangent = HAS_TANGENT_FN_RE.test(damage) ? '' : SCULPTED_DAMAGE_TANGENT_FALLBACK_WGSL
   const paint = overrides.paint ?? VEHICLE_PBR_PAINT_WGSL
   const interior = overrides.interior ?? VEHICLE_PBR_INTERIOR_WGSL
   const wheels = overrides.wheels ?? VEHICLE_PBR_WHEELS_WGSL
@@ -602,6 +637,7 @@ export function composeSculptedCarShaders(
     SCULPTED_COLOR_HEADER_WGSL +
     damage +
     damagePrevVertex +
+    damageTangent +
     paint +
     interior +
     wheels +

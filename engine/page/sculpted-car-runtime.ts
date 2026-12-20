@@ -1453,7 +1453,7 @@ export function createSculptedCarRuntime(
                   batch.partRanges,
                   partMask,
                   shattered,
-                  true,
+                  batch.glass || tier.tierKind === 'coarse',
                   visibleSpanScratch,
                 )
                 for (let si = 0; si < spans.length; si++) {
@@ -1476,7 +1476,7 @@ export function createSculptedCarRuntime(
                 batch.partRanges,
                 partMask,
                 shattered,
-                true,
+                batch.glass || tier.tierKind === 'coarse',
                 visibleSpanScratch,
               )
               for (let si = 0; si < spans.length; si++) {
@@ -1551,7 +1551,7 @@ export function createSculptedCarRuntime(
               batch.partRanges,
               partMask,
               shattered,
-              true,
+              batch.glass || tier.tierKind === 'coarse',
               visibleSpanScratch,
             )
             if (!spans.length) continue
@@ -1604,7 +1604,7 @@ export function createSculptedCarRuntime(
             batch.partRanges,
             partMask,
             shattered,
-            true,
+            batch.glass || tier.tierKind === 'coarse',
             visibleSpanScratch,
           )
           if (!spans.length) continue
@@ -1820,7 +1820,13 @@ export function createSculptedCarRuntime(
           for (let bi = 0; bi < tier.batches.length; bi++) {
             const batch = tier.batches[bi]
             if (batch.glass || batch.cabin) continue
-            const spans = sculptedVisiblePartRanges(batch.partRanges, partMask, shattered, true, visibleSpanScratch)
+            const spans = sculptedVisiblePartRanges(
+              batch.partRanges,
+              partMask,
+              shattered,
+              tier.tierKind === 'coarse',
+              visibleSpanScratch,
+            )
             for (let si = 0; si < spans.length; si++) {
               pass.drawIndexed(spans[si].count, 1, spans[si].first, 0, inst)
               draws++
