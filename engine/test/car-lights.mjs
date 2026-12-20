@@ -104,6 +104,7 @@ function runCpuChecks() {
   const mockTailLampAt = { head: null, tail: [[19.0, 9.5, -6.5], [19.0, 9.5, 6.5]] }
   const wetRev = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
   const wetRevFallback = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: null }).filter((l) => l.dx < 0)
+  const wetRevOneSided = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: { head: null, tail: [[19.0, 9.5, -6.5], null] } }).filter((l) => l.dx < 0)
   const wetRevLow = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, quality: 'low', lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
   const dayRev = emitOnce({ dark: 0.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0, lampAt: mockTailLampAt }).filter((l) => l.dx < 0)
   const revTotalCb = wetRev.reduce((s, l) => s + l.cb, 0)
@@ -112,8 +113,8 @@ function runCpuChecks() {
   const revFallbackSpan = wetRevFallback.length === 2 ? Math.abs(wetRevFallback[0].pz - wetRevFallback[1].pz) : 0
   const revAllCool = wetRev.length === 2 && wetRev.every((l) => l.cb >= l.cg && l.cg >= l.cr && l.cb > l.cr && l.dy <= -0.45 && l.cosOuter <= 0.02 && l.cosInner <= 0.55 && l.focus === 0)
   check(
-    wetRev.length === 2 && Math.abs(revPosSpan - 13.0) < 1e-3 && wetRevFallback.length === 2 && Math.abs(revFallbackSpan - 11.6) < 1e-3 && wetRevLow.length === 1,
-    `reverse emits paired L/R lamps at tail housings (n=${wetRev.length}, span=${revPosSpan.toFixed(1)}c), symmetric fallback (n=${wetRevFallback.length}, span=${revFallbackSpan.toFixed(1)}c), and 1 on low (n=${wetRevLow.length})`,
+    wetRev.length === 2 && Math.abs(revPosSpan - 13.0) < 1e-3 && wetRevFallback.length === 2 && Math.abs(revFallbackSpan - 11.6) < 1e-3 && wetRevOneSided.length === 1 && Math.abs(wetRevOneSided[0].pz - (-6.5)) < 1e-3 && wetRevLow.length === 1,
+    `reverse emits paired L/R lamps at tail housings (n=${wetRev.length}, span=${revPosSpan.toFixed(1)}c), symmetric fallback (n=${wetRevFallback.length}, span=${revFallbackSpan.toFixed(1)}c), one-sided tail map without phantom emitter (n=${wetRevOneSided.length}, pz=${wetRevOneSided[0]?.pz.toFixed(1)}), and 1 on low (n=${wetRevLow.length})`,
   )
   check(
     revAllCool && revTotalCb >= 12.0 && revTotalCb >= revTotalIdleCr * 8.0,
@@ -419,7 +420,8 @@ const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }, preCaptured
 
 try {
   const context = await browser.newContext({ viewport: { width: 1280, height: 720 } })
-  if (!IGPU && !has('headed')) await mirrorPage(context)
+  const mirrored = !IGPU && !has('headed')
+  if (mirrored) await mirrorPage(context)
   const page = await context.newPage()
   page.on('pageerror', (e) => { console.error('PAGEERROR:', e.message); errors.push(`pageerror: ${e.message}`) })
   page.on('console', (m) => {
@@ -564,23 +566,25 @@ try {
   await page.waitForTimeout(500)
   await saveShot(page, '02b-car-to-car-high.png')
 
-  // ── 3. Preset comparison (Low / Medium / High) + GPU timing ──
-  console.log('\n3. Graphics presets (Low / Medium / High) & GPU performance:')
+  // ── 3. Preset comparison (Low / Medium / High) + GPU timing (skipped on mirrored readback pages per mirror.mjs) ──
+  console.log('\n3. Graphics presets (Low / Medium / High) & light budgets:')
   const timings = {}
   for (const preset of ['low', 'medium', 'high']) {
     await page.evaluate((p) => { globalThis.engine.graphics.preset = p }, preset)
     await page.waitForTimeout(400)
     const st = await page.evaluate(() => ({ ...globalThis.engine.localLights }))
-    const ms = await page.evaluate(() => globalThis.engine.paced(undefined, true, false, true))
-    timings[preset] = { ms: Number(ms.toFixed(2)), ...st }
+    const ms = mirrored ? null : await page.evaluate(() => globalThis.engine.paced(undefined, true, false, true))
+    timings[preset] = { ms: ms === null ? null : Number(ms.toFixed(2)), ...st }
     await saveShot(page, `03-preset-${preset}.png`)
-    console.log(`  ${preset.padEnd(6)}: ${ms.toFixed(2)} ms | lights=${st.total} (car=${st.car}, street=${st.street}, extra=${st.extra}, budget=${st.budget})`)
+    console.log(`  ${preset.padEnd(6)}: ${ms === null ? 'mirrored (timing skipped)' : `${ms.toFixed(2)} ms`} | lights=${st.total} (car=${st.car}, street=${st.street}, extra=${st.extra}, budget=${st.budget})`)
   }
-  await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.off.add('lights') })
-  await page.waitForTimeout(300)
-  const msOff = await page.evaluate(() => globalThis.engine.paced(undefined, true, false, true))
-  await page.evaluate(() => globalThis.engine.off.delete('lights'))
-  console.log(`  high (lights OFF): ${msOff.toFixed(2)} ms | delta=${(timings.high.ms - msOff).toFixed(2)} ms`)
+  if (!mirrored) {
+    await page.evaluate(() => { globalThis.engine.graphics.preset = 'high'; globalThis.engine.off.add('lights') })
+    await page.waitForTimeout(300)
+    const msOff = await page.evaluate(() => globalThis.engine.paced(undefined, true, false, true))
+    await page.evaluate(() => globalThis.engine.off.delete('lights'))
+    console.log(`  high (lights OFF): ${msOff.toFixed(2)} ms | delta=${(timings.high.ms - msOff).toFixed(2)} ms`)
+  }
   check(timings.low.budget === 12 && timings.medium.budget === 28 && timings.high.budget === 48, 'Low/Medium/High light budgets scale 12 -> 28 -> 48')
 
   // ── 4. Wet road night shot on High (headlights, red brake lights, & street lamps reflecting on wet asphalt) ──

@@ -1078,17 +1078,16 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const full = rev * 8.4 * lampDayScale * wetRevBoost
         const spec = 1.65 * (1 + frameWet * 0.55 * nightFade)
         const revLat = Math.max(3.2, halfWide * 0.58)
+        const lone = tails ? !left !== !right : false
         if (twin) {
           for (let side = -1; side <= 1; side += 2) {
             const corner = side === -1 ? rl : rr
-            if (corner <= 0.02) continue
             const own = side === -1 ? left : right
-            const other = side === -1 ? right : left
-            const ref = own ?? other
-            const back = ref ? ref[0] + TAIL_STAND_OFF : halfLen + 1.2
-            const up = ref ? ref[1] : tailY
+            if (corner <= 0.02 || (tails && !own)) continue
+            const back = own ? own[0] + TAIL_STAND_OFF : halfLen + 1.2
+            const up = own ? own[1] : tailY
             const lat = own ? own[2] : revLat * side
-            const power = full * 0.5 * corner
+            const power = full * (lone ? Math.min(corner, tailMask) : 0.5 * corner)
             pushEmit(
               revUniform, revCluster,
               bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
