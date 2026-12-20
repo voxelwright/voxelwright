@@ -346,6 +346,15 @@ def normal_bake(bad):
     diag_ok = (zh.get('region_m2', 0) > 0 and 0 < zh.get('measured_share', 0) <= 1.0 and zh.get('turn_36mm_p95_deg') is not None)
     if not (ok16 and ok8 and diag_ok): bad.append(f'normal bake: 16-bit p99 {e16:.3f} deg from the high mesh, paint row {z16["edge_mm_p95"]} mm (want < 0.1 deg, <= 15); 8-bit {e8:.3f} deg, paint row {z8["edge_mm_p95"]} mm (want over 15); diag_ok={diag_ok}')
     else: print(f'  ok   normal bake of a sphere patch onto a flat-normal panel: 16-bit within {e16:.3f} deg of the high mesh (p99), paint row {z16["edge_mm_p95"]} mm; rounded to 8 bits {e8:.3f} deg, {z8["edge_mm_p95"]} mm fails; png16 round trip + Pillow exact')
+    # A high mesh whose normals never agree with the car's is not its source: the bake must stop and name both files (#2098: it died of a NameError
+    # while building that message), and write no map.
+    J, B = glbw.load(f'{d}/high.glb'); view = J['accessors'][J['meshes'][0]['primitives'][0]['attributes']['NORMAL']]['bufferView']
+    o, size = J['bufferViews'][view].get('byteOffset', 0), J['bufferViews'][view]['byteLength']
+    glbw.save(f'{d}/wrong.glb', J, B, {view: (-np.frombuffer(B, np.float32, size // 4, o)).tobytes()})
+    r = subprocess.run([sys.executable, '-I', '-B', f'{here}/normalbake.py', f'{d}/low.glb', f'{d}/wrong.glb', f'{d}/refused.glb'], capture_output=True, text=True, env=env)
+    if r.returncode == 0 or os.path.exists(f'{d}/refused.glb') or f'{d}/wrong.glb is not the source of {d}/low.glb' not in r.stderr:
+        bad.append(f'normal bake from the wrong high mesh exited {r.returncode} without naming both files: {r.stderr.strip()[-300:]}')
+    else: print('  ok   normal bake from the wrong high mesh stops, names both files and writes no map')
     # Non-orthonormal / mirrored-UV / partial-coverage / sharp-crease / singular-frame bake check (#976 review)
     import open3d as o3d, normalbake as NB, frames as FR
     pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0]], np.float64)

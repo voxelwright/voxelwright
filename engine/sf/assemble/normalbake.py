@@ -195,7 +195,7 @@ def bake_tiles(low, T, B, hs, hnf, W, H, pool):
     img = img.reshape(H, W, 3)
     return img[iy, ix], cv, float(used_miss.mean()), float(fast.mean())
 
-def bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp):
+def bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp, lowp):
     pitch = lambda: math.sqrt(area_mm2 / (uv_area * Wd * Hd))
     e1, e2 = low['pos'][low['idx'][:, 1]] - low['pos'][low['idx'][:, 0]], low['pos'][low['idx'][:, 2]] - low['pos'][low['idx'][:, 0]]
     area_mm2 = np.linalg.norm(np.cross(e1, e2), axis=1).sum() / 2 * mm ** 2
@@ -226,7 +226,7 @@ def bake_outside(highp, lowp, outp, high, scene, low, size):
     m['nrm'] /= np.maximum(np.linalg.norm(m['nrm'], axis=1, keepdims=True), 1e-12)
     mm = float(os.environ['CAR_MM']) / float(np.ptp(m['pos'][:, 0]))
     mark('load')
-    pixels, part = bake_part(m, scene, hnf, size, size, mm, mark, highp)
+    pixels, part = bake_part(m, scene, hnf, size, size, mm, mark, highp, lowp)
     np.save(outp, pixels, allow_pickle=False)
     mark('encode')
     report = {'in': lowp, 'high': highp, 'out': outp, 'parts': {'outside': part},
@@ -263,7 +263,7 @@ def main(lowp, highp, outp, only=None):
         from PIL import Image; import io
         Wd, Hd = Image.open(io.BytesIO(old)).size
         name = node.get('name', '')
-        pixels, rep['parts'][name] = bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp)
+        pixels, rep['parts'][name] = bake_part(low, hs, hnf, Wd, Hd, mm, mark, highp, lowp)
         if raw:
             np.save(outp, pixels, allow_pickle=False)
         else:
