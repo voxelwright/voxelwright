@@ -1167,6 +1167,7 @@ export function createHuskStreet(
       m.carvedDrawsList.length = 0
       m.carsSeen = 0; m.carsMeshed = 0; m.carsDamaged = 0
       if (!m.loaded) continue
+      poseScratch.length = 0
       const list = carsOf(m.name, poseScratch)
       m.carsSeen = list.length
       carsSeen += list.length

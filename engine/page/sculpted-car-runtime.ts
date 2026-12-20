@@ -8,7 +8,9 @@ import { VELOCITY_FORMAT, VIS_NORMAL_FORMAT } from './march.ts'
 import { createRenderPipelineAsync } from './pipeline-registry.ts'
 import type { createHuskGpu, HuskLoaded } from './husk-view.ts'
 import type { HuskStreetInput } from './husk-street.ts'
-import { huskCarHasHiddenRanges, type HuskPlanned } from './husk-car.ts'
+import type { HuskCarPose, HuskPlanned } from './husk-car.ts'
+import type { Wheels } from './wheels.ts'
+import { computeSculptedHiddenMask } from './vehicle-damage-map.ts'
 import {
   decodeSculptedGlb,
   SCULPTED_LOD_COUNT,
@@ -115,8 +117,11 @@ interface SculptedModelSlot {
   readonly shadowCap: number
   readonly shadowGroup: GPUBindGroup
   readonly sunCpu: Float32Array
+  readonly instPartMask: Uint32Array
+  readonly instShatteredGlass: Uint8Array
   readonly shadowLod: Uint8Array
   readonly shadowPartMask: Uint32Array
+  readonly shadowShatteredGlass: Uint8Array
   readonly history: Map<number, PoseHistory>
   readonly ordered: HuskPlanned[]
   readonly settledRanges: TierInstanceRange[]
@@ -429,8 +434,11 @@ export function createSculptedCarRuntime(
       shadowCap: maxInstances,
       shadowGroup: createShadowGroup(manifest.id, shadowBuf),
       sunCpu: new Float32Array(maxInstances * SCULPTED_POSE_WORDS),
+      instPartMask: new Uint32Array(maxInstances),
+      instShatteredGlass: new Uint8Array(maxInstances),
       shadowLod: new Uint8Array(maxInstances),
       shadowPartMask: new Uint32Array(maxInstances),
+      shadowShatteredGlass: new Uint8Array(maxInstances),
       history: new Map(),
       ordered: [],
       settledRanges: Array.from({ length: SCULPTED_LOD_COUNT }, () => ({ first: 0, count: 0 })),
@@ -462,6 +470,48 @@ export function createSculptedCarRuntime(
   const warnedShadowCap = new Set<string>()
   const warnedTrafficFallback = new Set<string>()
   const visibleSpanScratch: SculptedVisibleSpan[] = []
+  const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+
+  const hiddenMaskForCar = (
+    car: HuskCarPose,
+    tierKind: SculptedTierKind,
+    wheels: Wheels['state'] | undefined,
+  ) => {
+    let detachedWheels = 0
+    const st = wheels?.get(sculptedWheelKey(car.key))
+    const corners = st?.wheels
+    if (corners) {
+      for (let c = 0; c < 4; c++) {
+        if (corners[c]?.detached) detachedWheels |= 1 << c
+      }
+    }
+    let anyGlass = false
+    glassCrackScratch[0] = 0
+    glassCrackScratch[1] = 0
+    glassCrackScratch[2] = 0
+    glassCrackScratch[3] = 0
+    const hide = car.hide
+    for (let h = 0; h < hide.length; h++) {
+      const gc = hide[h]?.deform?.glassCrack
+      if (!gc) continue
+      for (let z = 0; z < 4; z++) {
+        const v = gc[z] ?? 0
+        if (Number.isFinite(v) && v > glassCrackScratch[z]) {
+          glassCrackScratch[z] = v
+          anyGlass = true
+        }
+      }
+    }
+    return computeSculptedHiddenMask(
+      {
+        partMask: car.partMask,
+        shatteredGlass: car.shatteredGlass,
+        detachedWheels,
+        glassCrack: anyGlass ? glassCrackScratch : null,
+      },
+      tierKind,
+    )
+  }
 
   const pipes: Partial<Record<SculptedPipeKey, GPURenderPipeline>> = {}
   let warmedFormat: GPUTextureFormat | null = null
@@ -878,13 +928,16 @@ export function createSculptedCarRuntime(
     const slot = byId.get(modelId)
     if (!slot || !slot.tiers[0]) return
     ownedWheelIds.add(sculptedWheelKey(planned.car.key))
-    const hasTraffic = slot.tiers[1] !== null
     const keepNear =
-      !hasTraffic ||
       (heroCarKey !== undefined && planned.car.key === heroCarKey) ||
       (planned.car.key > 0 && planned.d2 < 120 * 120) ||
       (planned.level === 0 && planned.px > 1150)
-    planned.level = keepNear ? 0 : 1
+    if (keepNear) {
+      planned.level = 0
+      return
+    }
+    const wanted = Math.max(1, Math.min(planned.level, SCULPTED_LOD_COUNT - 1))
+    planned.level = resolveLoadedTierIdx(slot, wanted)
   }
 
   function beginPrepare(input: HuskStreetInput, worldGroup: GPUBindGroup): void {
@@ -983,6 +1036,9 @@ export function createSculptedCarRuntime(
       const car = p.car
       const o = i * SCULPTED_POSE_WORDS
       const tier = slot.tiers[meta.tierIdx]!
+      const hiddenMask = hiddenMaskForCar(car, tier.tierKind, input.wheels)
+      slot.instPartMask[i] = hiddenMask.partMask
+      slot.instShatteredGlass[i] = hiddenMask.shatteredGlass
       const carDriver = driver && (driver.carKey === undefined || driver.carKey === car.key) ? driver : undefined
       fillSculptedRig(
         slot.cpu,
@@ -1056,8 +1112,10 @@ export function createSculptedCarRuntime(
           const batch = batches[bi]
           let run = 0
           for (let k = 0; k < range.count; k++) {
-            const car = slot.ordered[range.first + k].car
-            if (huskCarHasHiddenRanges(car)) {
+            const inst = range.first + k
+            const partMask = slot.instPartMask[inst]
+            const shattered = slot.instShatteredGlass[inst]
+            if (partMask !== 0xffffffff || shattered !== 0) {
               if (run > 0) {
                 slot.drawsNow++
                 if (!batch.glass) slot.solidDrawsNow++
@@ -1066,9 +1124,9 @@ export function createSculptedCarRuntime(
               }
               const spans = sculptedVisiblePartRanges(
                 batch.partRanges,
-                car.partMask ?? 0xffffffff,
-                car.shatteredGlass ?? 0,
-                batch.glass,
+                partMask,
+                shattered,
+                true,
                 visibleSpanScratch,
               )
               for (let si = 0; si < spans.length; si++) {
@@ -1133,14 +1191,15 @@ export function createSculptedCarRuntime(
 
       for (let k = 0; k < range.count; k++) {
         const inst = range.first + k
-        const car = slot.ordered[inst].car
-        if (huskCarHasHiddenRanges(car)) {
+        const partMask = slot.instPartMask[inst]
+        const shattered = slot.instShatteredGlass[inst]
+        if (partMask !== 0xffffffff || shattered !== 0) {
           flushIntact()
           const spans = sculptedVisiblePartRanges(
             batch.partRanges,
-            car.partMask ?? 0xffffffff,
-            car.shatteredGlass ?? 0,
-            batch.glass,
+            partMask,
+            shattered,
+            true,
             visibleSpanScratch,
           )
           if (!spans.length) continue
@@ -1225,8 +1284,10 @@ export function createSculptedCarRuntime(
     const lod = resolveLoadedTierIdx(slot, planned.level)
     if (lod < 0) return
     const tier = slot.tiers[lod]!
+    const hiddenMask = hiddenMaskForCar(planned.car, tier.tierKind, wheelsNow)
     slot.shadowLod[idx] = lod
-    slot.shadowPartMask[idx] = (planned.car.partMask ?? 0xffffffff) >>> 0
+    slot.shadowPartMask[idx] = hiddenMask.partMask
+    slot.shadowShatteredGlass[idx] = hiddenMask.shatteredGlass
     fillSculptedRig(
       slot.sunCpu,
       idx * SCULPTED_POSE_WORDS,
@@ -1279,7 +1340,8 @@ export function createSculptedCarRuntime(
           lastTier = tierIdx
         }
         const partMask = slot.shadowPartMask[inst]
-        if (partMask === 0xffffffff) {
+        const shattered = slot.shadowShatteredGlass[inst]
+        if (partMask === 0xffffffff && shattered === 0) {
           pass.drawIndexed(tier.shadowCount, 1, 0, 0, inst)
           draws++
           slot.shadowDrawsNow++
@@ -1287,7 +1349,7 @@ export function createSculptedCarRuntime(
           for (let bi = 0; bi < tier.batches.length; bi++) {
             const batch = tier.batches[bi]
             if (batch.glass || batch.cabin) continue
-            const spans = sculptedVisiblePartRanges(batch.partRanges, partMask, 0, false, visibleSpanScratch)
+            const spans = sculptedVisiblePartRanges(batch.partRanges, partMask, shattered, true, visibleSpanScratch)
             for (let si = 0; si < spans.length; si++) {
               pass.drawIndexed(spans[si].count, 1, spans[si].first, 0, inst)
               draws++
