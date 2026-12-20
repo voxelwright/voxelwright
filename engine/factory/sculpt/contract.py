@@ -7,6 +7,7 @@ from pathlib import Path
 import sys
 
 import bpy
+import numpy as np
 from mathutils.bvhtree import BVHTree
 
 if __name__ == "__main__":
@@ -27,6 +28,19 @@ def _sheen(tree):
     return False
 
 
+def _metallic_glass(tree):
+    for node in tree.nodes:
+        if node.type == 'BSDF_PRINCIPLED':
+            trans = node.inputs.get("Transmission Weight")
+            metal = node.inputs.get("Metallic")
+            if (trans and metal and not trans.is_linked and not metal.is_linked
+                    and trans.default_value > 0.05 and metal.default_value > 0.05):
+                return True
+        if node.type == 'GROUP' and node.node_tree and _metallic_glass(node.node_tree):
+            return True
+    return False
+
+
 def _finish(objects, issues):
     materials = set()
     for obj in objects:
@@ -34,30 +48,54 @@ def _finish(objects, issues):
         layers = [layer for layer in mesh.uv_layers if layer.active_render]
         if not layers:
             issues.append(f"{obj.name} has no render UVs")
-        for layer in layers:
-            for t in mesh.loop_triangles:
-                a, b, c = (layer.data[i].uv for i in t.loops)
-                area = abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x))
+        n_tris = len(mesh.loop_triangles)
+        if layers and n_tris:
+            loops = np.empty((n_tris, 3), np.int32)
+            mesh.loop_triangles.foreach_get("loops", loops.ravel())
+            for layer in layers:
+                uvs = np.empty((len(layer.data), 2), np.float32)
+                layer.data.foreach_get("uv", uvs.ravel())
+                tri_uvs = uvs[loops].astype(np.float64)
+                a, b, c = tri_uvs[:, 0], tri_uvs[:, 1], tri_uvs[:, 2]
+                area = np.abs((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
                 # Twice the UV area. Reject footprints below 1/1000
                 # of one texel at 4096 square, including tiny nonzero UVs.
-                if not math.isfinite(area) or area < 2e-3 / 4096**2:
-                    issues.append(f"{obj.name} has collapsed UVs at triangle {t.index}")
-                    break
+                bad = (~np.isfinite(area)) | (area < 2e-3 / 4096**2)
+                if bad.any():
+                    issues.append(f"{obj.name} has collapsed UVs at triangle {int(np.flatnonzero(bad)[0])}")
         for slot in obj.material_slots:
             material = slot.material
             if material and material not in materials:
                 materials.add(material)
                 if material.use_nodes and _sheen(material.node_tree):
                     issues.append(f"{material.name} needs unlinked zero Sheen Weight for glTF")
+                if material.use_nodes and _metallic_glass(material.node_tree):
+                    issues.append(f"{material.name} has transmissive glass with Metallic > 0.05 (causes milky glare)")
 
 
 def _rays(shell, seats, targets, issues):
-    vertices, faces = [], []
+    v_parts, f_parts = [], []
+    base = 0
     for obj in shell:
-        base = len(vertices)
-        vertices.extend(obj.matrix_world @ v.co for v in obj.data.vertices)
-        winding = -1 if obj.matrix_world.is_negative else 1
-        faces.extend(tuple(base+i for i in tuple(t.vertices)[::winding]) for t in obj.data.loop_triangles)
+        mesh = obj.data
+        nv, nt = len(mesh.vertices), len(mesh.loop_triangles)
+        if not nv or not nt:
+            continue
+        verts = np.empty((nv, 3), np.float32)
+        mesh.vertices.foreach_get("co", verts.ravel())
+        matrix = np.array(obj.matrix_world, dtype=np.float64)
+        verts = verts @ matrix[:3, :3].T + matrix[:3, 3]
+        tris = np.empty((nt, 3), np.int32)
+        mesh.loop_triangles.foreach_get("vertices", tris.ravel())
+        if obj.matrix_world.is_negative:
+            tris = tris[:, ::-1]
+        if base:
+            tris = tris + base
+        v_parts.append(verts)
+        f_parts.append(tris)
+        base += nv
+    vertices = np.vstack(v_parts).tolist() if v_parts else []
+    faces = np.vstack(f_parts).tolist() if f_parts else []
     tree = BVHTree.FromPolygons(vertices, faces, all_triangles=True)
     directions = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1)
                   for z in (-1, 0, 1) if x or y or z]
