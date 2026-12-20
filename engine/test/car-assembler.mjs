@@ -367,7 +367,7 @@ if (noPython) {
     )
     process.exit(1)
   }
-  for (const [file, ...args] of [['selftest.py'], ['detailtest.py'], ['interior.py', '--selftest']]) {
+  for (const [file, ...args] of [['selftest.py'], ['detailtest.py'], ['interior.py', '--selftest'], ['taillamp.py', '--selftest']]) {
     const r = spawnSync(python, ['-I', '-B', new URL(`../sf/assemble/${file}`, import.meta.url).pathname, ...args], { encoding: 'utf8' })
     if (r.stdout.trim()) process.stdout.write(r.stdout.trimEnd().replace(/^/gm, '  ') + '\n')
     if (r.error || r.status !== 0) {
