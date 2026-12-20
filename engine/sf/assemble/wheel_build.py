@@ -75,6 +75,7 @@ CALIPER_A_RAD = 2.34
 CALIPER_B_RAD = 3.16
 # The smallest tyre, in pixels across, that a standalone single-view crop may be built from (#2097).
 CROP_MIN_DIAMETER_PX = 175
+CALIPER_CHROMA, CALIPER_SAT = 0.08, 0.45   # sRGB max-min, and its share of the max, that a painted caliper's pixels must show
 # A caliper runs about 3 mm off the spokes and the barrel on a tight production wheel.
 MIN_CALIPER_GAP_MM = 3.0
 
@@ -331,17 +332,19 @@ def analyze_wheel_reference(
     cal_angle_mask = np.zeros(na, dtype=bool)
     caliper_rgb_lin = [0.10, 0.105, 0.11]
     caliper_vivid = False
+    # Paint has a colour of its own. Cavity shadow, brake dust and a tinted backdrop through the windows are drab, and lifting one
+    # to paint reflectance made a cream caliper that read as sky through the spokes (#2098).
     if int(np.sum(cal_mask)) >= 10:
         col_hits = np.sum(cal_mask, axis=0)
         smooth_hits = ndimage.uniform_filter1d(col_hits.astype(np.float32), size=11, mode="wrap")
         peak_col = int(np.argmax(smooth_hits))
-        if smooth_hits[peak_col] > 0.9:
+        px = cal_band[cal_mask]
+        px_sat = (px.max(axis=-1) - px.min(axis=-1)) / np.maximum(px.max(axis=-1), 1e-4)
+        med_srgb = np.median(px[px_sat >= np.percentile(px_sat, 65)], axis=0)
+        chroma = float(med_srgb.max() - med_srgb.min())
+        if smooth_hits[peak_col] > 0.9 and chroma >= CALIPER_CHROMA and chroma >= CALIPER_SAT * float(med_srgb.max()):
             dist_ang = np.minimum((np.arange(na) - peak_col) % na, (peak_col - np.arange(na)) % na)
             cal_angle_mask = dist_ang <= int(na * 0.11)
-            px = cal_band[cal_mask]
-            px_sat = (px.max(axis=-1) - px.min(axis=-1)) / np.maximum(px.max(axis=-1), 1e-4)
-            vivid_px = px[px_sat >= np.percentile(px_sat, 65)]
-            med_srgb = np.median(vivid_px, axis=0)
             lin = np.array([float(srgb_to_linear(c)) for c in np.clip(med_srgb, 0.0, 1.0)], dtype=np.float64)
             peak = float(np.max(lin))
             if peak > 1e-4:
@@ -1325,7 +1328,7 @@ def build_wheel_lod(analysis: dict, lod: int) -> dict:
         (r_lip_in * 0.98, z_back_plate, -1.0, 0.0, 1.0),
         (rim_r * 1.01, -half_w * 0.84, 0.0, -1.0, 1.0),
     ]
-    mb.add_lathe_strip(barrel_prof, segs, barrel_dark, met=0.25, rgh=0.58, kind=PLAIN)
+    mb.add_lathe_strip(barrel_prof, segs, barrel_dark, met=0.0, rgh=0.92, kind=PLAIN)   # matte: a glossier barrel mirrors the sky
     # Opaque rear dust shield / wheel-well backing so zero rays see through the wheel from any angle.
     mb.add_disc(0.0, r_lip_in * 0.99, z_back_plate + 0.02, 1.0, segs, barrel_dark, spins=0.0, met=0.15, rgh=0.72, kind=PLAIN)
     mb.add_disc(0.0, rim_r * 1.01, -half_w * 0.84, -1.0, segs, barrel_dark, spins=0.0, met=0.15, rgh=0.75, kind=PLAIN)

@@ -25,12 +25,18 @@ import tempfile
 import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import bpy
 import numpy as np
-from mathutils import Vector
-from mathutils.bvhtree import BVHTree
-from mathutils.geometry import delaunay_2d_cdt
+try:
+    import bpy
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    from mathutils.geometry import delaunay_2d_cdt
+except ImportError:   # --selftest of the shape rules runs without Blender
+    bpy = None
 import glbw
+
+RING_EDGE, RING_COVER = 2.0, 0.7   # red levels per mm at a lamp's rim, and the share of its turn that must show it
+
 
 DESIGN = {
     'gap_mm': 3.0,             # shut line between body and outer cover
@@ -343,8 +349,60 @@ def middle(lens):
     return np.array(ak), np.array(y)
 
 
-def analyze_shape(lens, n_loops):
-    """Classify a cutout contour as a circular pod, connected twin-ring capsule, or C-blade/bar cluster."""
+def find_rings(lens, rgb, lo):
+    """Two round red or amber lamps drawn side by side inside one cutout (round lamps sunk in a wide bezel): [(centre_ab, r)] left to
+    right, or [] when the picture shows no such pair. `rgb` is the lamp's colour [H, W, 3] at 1 mm, pixel (row, col) at lo + (col, row)
+    + 0.5. A circle counts when its rim is one edge (the red channel steps the same way) round RING_COVER of its turn, so straight
+    light bars, which only graze a circle, never do."""
+    R = blur(rgb[..., 0].astype(float), 1.5)
+    gy, gx = np.gradient(R)
+    span_b = float(np.ptp(lens[:, 1]))
+    r_lo, r_hi = max(18.0, 0.2 * span_b), 0.56 * span_b
+    if r_hi <= r_lo:
+        return []
+    a, b = lens.min(0), lens.max(0)
+    cand = np.stack(np.meshgrid(np.arange(a[0] + r_lo, b[0] - r_lo + 1, 4.0), np.arange(a[1] + r_lo, b[1] - r_lo + 1, 4.0)), -1).reshape(-1, 2)
+    if not len(cand):
+        return []
+    depth = -signed(lens, cand)
+    th = np.linspace(0, 2 * np.pi, 72, endpoint=False)
+    u = np.c_[np.cos(th), np.sin(th)]
+    found = []
+    for r in np.arange(r_lo, r_hi, 3.0):
+        c = cand[depth >= 0.85 * r]
+        if not len(c):
+            continue
+        best = np.zeros((len(c), len(u)))
+        for dr in (-2.0, 0.0, 2.0):
+            q = np.rint(c[:, None] + (r + dr) * u[None] - lo - 0.5).astype(int)
+            x, y = np.clip(q[..., 0], 0, R.shape[1] - 1), np.clip(q[..., 1], 0, R.shape[0] - 1)
+            d = gx[y, x] * u[:, 0] + gy[y, x] * u[:, 1]
+            best = np.where(np.abs(d) > np.abs(best), d, best)
+        cover = np.maximum((best > RING_EDGE).mean(1), (best < -RING_EDGE).mean(1))
+        found += [(float(cover[i]), float(r), c[i]) for i in np.flatnonzero(cover >= RING_COVER)]
+
+    def lit(c, r):
+        for radii in ((0.18, 0.42, 0.70), (0.78, 0.90, 0.97), (1.03, 1.12)):
+            q = np.rint(c + r * np.vstack([u * k for k in radii]) - lo - 0.5).astype(int)
+            m = rgb[np.clip(q[:, 1], 0, rgb.shape[0] - 1), np.clip(q[:, 0], 0, rgb.shape[1] - 1)].astype(float).mean(0)
+            if m[0] >= 40 and m[0] >= 1.25 * m[1] and m[0] >= 1.3 * m[2]:
+                return True
+        return False
+
+    rings = []
+    for cover, r, c in sorted(found, key=lambda f: (-f[0], -f[1])):
+        if all(np.linalg.norm(c - c2) >= 0.9 * (r + r2) for c2, r2 in rings) and lit(c, r):
+            rings.append((c, r))
+    for i, (c1, r1) in enumerate(rings):
+        for c2, r2 in rings[i + 1:]:
+            if max(r1, r2) <= 1.35 * min(r1, r2) and abs(c1[1] - c2[1]) <= 0.6 * min(r1, r2):
+                return sorted([(c1, r1), (c2, r2)], key=lambda x: x[0][0])
+    return []
+
+
+def analyze_shape(lens, n_loops, picture=None):
+    """Classify a cutout contour as a circular pod, connected twin-ring capsule, or C-blade/bar cluster. `picture` is (rgb, lo), the
+    lamp's colour on the 1 mm grid, which shows round lamps that a rectangular outline hides."""
     lo, hi = lens.min(0), lens.max(0)
     span_a, span_b = float(hi[0] - lo[0]), float(hi[1] - lo[1])
     aspect = span_a / max(span_b, 1.0)
@@ -392,6 +450,12 @@ def analyze_shape(lens, n_loops):
             dist = float(np.linalg.norm(c2 - c1))
             if waist <= 0.88 * min(r1, r2) and dist >= 1.1 * (r1 + r2) * 0.7:
                 return {'kind': 'twin_rings', 'r_max': r_max, 'lobes': [(c1, r1), (c2, r2)]}
+
+    # 3. Round lamps inside a rectangular bezel: the outline says bar, the picture says two rings.
+    if aspect >= 1.55 and picture is not None:
+        rings = find_rings(lens, *picture)
+        if rings:
+            return {'kind': 'twin_rings', 'r_max': r_max, 'lobes': rings}
 
     return {'kind': 'blade', 'r_max': r_max, 'lobes': [(gi[int(np.argmax(ri))], r_max)]}
 
@@ -1094,7 +1158,46 @@ def passthrough(src_path, dst_path, opt, reason):
     print('TAILLAMP', json.dumps(rep))
 
 
+def selftest():
+    """The shape rules on drawn lamps (no Blender): twin round lamps in a wide dark bezel, and a continuous bar that must stay one."""
+    lens = resample(np.array([[0.0, 0.0], [420.0, 0.0], [420.0, 180.0], [0.0, 180.0]]), 240)
+    lo = np.array([-30.0, -30.0])
+    yy, xx = np.mgrid[0:240, 0:480] + 0.5 + np.array([lo[1], lo[0]])[:, None, None]
+    field_rgb = np.full((240, 480, 3), (105.0, 6.0, 5.0))
+    rings = field_rgb.copy()
+    for cx in (115.0, 300.0):
+        d = np.hypot(xx - cx, yy - 90.0)
+        rings[d < 72] = (130, 8, 6)
+        rings[(d >= 66) & (d < 76)] = (28, 2, 2)
+    hollow = np.full((240, 480, 3), (20.0, 20.0, 20.0))
+    for cx in (115.0, 300.0):
+        d = np.hypot(xx - cx, yy - 90.0)
+        hollow[d < 54] = (30, 30, 30)
+        hollow[(d >= 54) & (d < 72)] = (220, 18, 12)
+    bar = field_rgb.copy()
+    bar[(yy > 75) & (yy < 105) & (xx > 20) & (xx < 400)] = (245, 20, 15)
+    slats = field_rgb.copy()
+    slats[(np.floor(yy / 28) % 2 == 0)] = (35, 3, 3)
+    ok = True
+    for name, rgb, kind in (('twin rings in a rectangular bezel', rings, 'twin_rings'),
+                            ('hollow red LED rings with dark centres', hollow, 'twin_rings'),
+                            ('one continuous LED bar', bar, 'blade'),
+                            ('horizontal slats', slats, 'blade'), ('plain red lens', field_rgb, 'blade')):
+        got = analyze_shape(lens, 1, (rgb, lo))
+        good = got['kind'] == kind
+        if kind == 'twin_rings' and good:
+            good = all(abs(c[0] - cx) <= 6 and abs(c[1] - 90) <= 6 and 60 <= r <= 80 for (c, r), cx in zip(got['lobes'], (115.0, 300.0)))
+        ok &= good
+        print(('ok  ' if good else 'FAIL'), f'{name}: {got["kind"]}')
+    old = analyze_shape(lens, 1)['kind']
+    print(('ok  ' if old == 'blade' else 'FAIL'), f'outline alone cannot tell them apart: {old}')
+    print('PASS' if ok and old == 'blade' else 'FAIL')
+    sys.exit(0 if ok and old == 'blade' else 1)
+
+
 def main(argv):
+    if argv == ['--selftest']:
+        return selftest()
     opt = {}
     pos = []
     it = iter(argv)
@@ -1148,7 +1251,9 @@ def main(argv):
     lo, hi = ab.min(0) - 30, ab.max(0) + 30
     shape = np.ceil((hi - lo) / 1.0).astype(int)[::-1]
     grid = np.stack(np.meshgrid(np.arange(shape[1]), np.arange(shape[0])), -1).reshape(-1, 2) + lo + 0.5
-    fields, sides, areas = [], {}, []
+    fields, sides, areas, pics = [], {}, [], []
+    base = (src.mat.get('pbrMetallicRoughness') or {}).get('baseColorTexture')
+    colour = None if base is None else decode(view_bytes(src.J, src.B, src.J['images'][src.J['textures'][base['index']]['source']]['bufferView']))
     for sign in (-1, 1):
         p, keep, tree = src.side(sign)
         w, t = cast(tree, frame, grid)
@@ -1163,6 +1268,11 @@ def main(argv):
         uv = src.uv[tri[:, 0]] * (1 - v - u)[:, None] + src.uv[tri[:, 1]] * v[:, None] + src.uv[tri[:, 2]] * u[:, None]
         pic = np.zeros(len(grid), bool)
         pic[on] = src.texel(uv, 2) > 127
+        if colour is not None:
+            h, wd = colour.shape[:2]
+            rgb = np.zeros((len(grid), 3))
+            rgb[on] = colour[np.clip((uv[:, 1] % 1 * h).astype(int), 0, h - 1), np.clip((uv[:, 0] % 1 * wd).astype(int), 0, wd - 1), :3]
+            pics.append(rgb.reshape(*shape, 3))
         region = clean_regions(pic.reshape(shape), D['min_component_mm2'])
         if region is None:
             return passthrough(pos[0], pos[2], opt, 'tail-lamp mask regions below minimum area')
@@ -1190,7 +1300,8 @@ def main(argv):
     if not cutouts:
         return passthrough(pos[0], pos[2], opt, 'no closed tail-lamp contour extracted')
 
-    shapes = [analyze_shape(lens, len(cutouts)) for lens, _, _ in cutouts]
+    picture = (sum(pics) / len(pics), lo) if pics else None
+    shapes = [analyze_shape(lens, len(cutouts), picture) for lens, _, _ in cutouts]
     report = {
         'present': True,
         'mask_from': opt.get('mask-from', 'the car'),

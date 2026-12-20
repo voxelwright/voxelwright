@@ -146,10 +146,12 @@ def finish(rows):
 BOX = (4400.0, 1400.0, 1800.0)   # length, height, width (mm; the GLB is in metres)
 
 
-def box_car(d, blind_rear=False):
+def box_car(d, blind_rear=False, wedge=False):
     """A box car in metres: each face a 24 x 24 grid with its own atlas cell (2 x 3 cells over a 512 px map), a white colour map, a flat 16-bit
     normal map, a mask map with glass on the upper third of the front and rear faces, head lamps on the front face and tail lamps on the rear one
-    at 0.55 of the height; wells front_is x>0. And a 64 px icon: a ring with a bar. blind_rear: the whole rear face is glass, so it has no mount."""
+    at 0.55 of the height; wells front_is x>0. And a 64 px icon: a ring with a bar. blind_rear: the whole rear face is glass, so it has no mount.
+    wedge: the front above 350 mm is laid back 1.9 mm per mm of height (a nose about 62 deg up) over an upright chin, its head lamps
+    at 0.36 of the height, on the slope."""
     import cutlamps as CL, glbw, png16, lampmask as LM
     from PIL import Image, ImageDraw
     Lm, Hm, Wm = (v / 1000 for v in BOX); g = 24; P, Nn, U, I = [], [], [], []
@@ -181,11 +183,22 @@ def box_car(d, blind_rear=False):
     mk = np.zeros((256, 256, 4), np.uint8); h = pt[:, 1] / Hm; end = np.abs(nr[:, 0]) > 0.9; zz = np.abs(pt[:, 2]) / (Wm / 2)
     glass = end & ((h > 0.7) | (blind_rear & (nr[:, 0] < 0)))
     mk[yy[glass], xx[glass], 0] = 255
-    lamp = end & (np.abs(h - 0.55) < 0.04) & (zz > 0.6)
+    lamp = end & (np.abs(h - np.where(wedge & (nr[:, 0] > 0), 0.36, 0.55)) < 0.04) & (zz > 0.6)
     mk[yy[lamp & (nr[:, 0] > 0)], xx[lamp & (nr[:, 0] > 0)], 1] = 255; mk[yy[lamp & (nr[:, 0] < 0)], xx[lamp & (nr[:, 0] < 0)], 2] = 255
     bb = io.BytesIO(); Image.fromarray(mk, 'RGBA').save(bb, 'PNG')
     J['materials'][0].setdefault('extras', {})['maskTexture'] = {'index': add(bb.getvalue(), 'outside_mask')}
-    glbw.save(f'{d}/car.glb', J, bytes(B), {})
+    rep = {}
+    if wedge:   # lay the front back above the chin, after the maps were painted on the upright faces
+        W = P.astype(np.float64); W[:, 0] -= 1.9 * np.maximum(W[:, 1] - 0.35, 0) * np.clip(W[:, 0] / (Lm / 2), 0, 1)
+        fnr = np.cross(W[I[:, 1]] - W[I[:, 0]], W[I[:, 2]] - W[I[:, 0]]); fnr *= np.where((fnr * Nn[I[:, 0]]).sum(1) < 0, -1.0, 1.0)[:, None]
+        vn = np.zeros_like(W)
+        for k in range(3): np.add.at(vn, I[:, k], fnr)
+        vn /= np.maximum(np.linalg.norm(vn, axis=1, keepdims=True), 1e-12)
+        at = J['meshes'][0]['primitives'][0]['attributes']
+        for key, arr in (('POSITION', W.astype(np.float32)), ('NORMAL', vn.astype(np.float32))):
+            rep[J['accessors'][at[key]]['bufferView']] = arr.tobytes()
+        J['accessors'][at['POSITION']].update(min=W.astype(np.float32).min(0).tolist(), max=W.astype(np.float32).max(0).tolist())
+    glbw.save(f'{d}/car.glb', J, bytes(B), rep)
     wells = f'{d}/wells.json'; json.dump({'front_is': 'x>0', 'end_heights_mm': {'x>0': BOX[1], 'x<0': BOX[1]}}, open(wells, 'w'))
     ic = Image.new('RGBA', (128, 128), (0, 0, 0, 0)); dr = ImageDraw.Draw(ic)
     dr.ellipse((12, 12, 115, 115), outline=(200, 205, 210, 255), width=12); dr.rectangle((28, 56, 99, 71), fill=(190, 160, 70, 255))
@@ -214,7 +227,8 @@ def selftest():
     fails, the stage's badges pass every row (twice the same bytes), emblems with sharp points pass at sizes where they once broke, and a picture on a flat backdrop is keyed and stamped while a busy one stops
     the stage. So does an end with no mount (unless --place turned it off). A long thin picture is loaded without its length squared in
     memory, a hollow ring passes every row, and a rim with no outline to walk is a failed row, not a crash. Faults made from the stage's output each fail their row: a repaintable badge, one sunk into the body, one lifted off it, one off
-    the centreline, one tilted to face the sky (view: frontal), and one with a bite out of its rim (view: rim)."""
+    the centreline, one tilted to face the sky (view: frontal), and one with a bite out of its rim (view: rim). A wedge-nosed car gets
+    its front badge on the sloped nose, not the chin, and passes; tipped on toward a flat deck, lifted or off centre it fails."""
     import tempfile, shutil, subprocess, hashlib, glbw
     from PIL import Image, ImageDraw
     d = tempfile.mkdtemp(prefix='vw-badge-'); bad = []
@@ -294,6 +308,24 @@ def selftest():
         print(f"  {'ok  ' if okh else 'BAD '} a picture too large to decode safely stops the stage ({r.stderr.strip()[-90:]})"); bad += [] if okh else ['huge picture']
         def check(ok, label, fault):
             print(f"  {'ok  ' if ok else 'BAD '} {label}"); bad.extend([] if ok else [fault])
+        # a wedge nose: no upright face at lamp height, and no --car or --place
+        os.mkdir(f'{d}/wedge'); wcar = box_car(f'{d}/wedge', wedge=True)[0]
+        w, _ = stage('wedgeb', '--badge', icon, on=wcar)
+        fs_ = json.load(open(f'{d}/wedgeb.json'))['sites']['front']
+        check(440 <= fs_['centre_mm'][1] <= 580 and 45 <= fs_['pitch_deg'] <= 68 and 90 <= fs_['size_mm'] <= 108 and abs(fs_['centre_mm'][2]) <= 10,
+              f"a wedge nose takes its front badge on the slope: y {fs_['centre_mm'][1]} mm, {fs_['pitch_deg']} deg, {fs_['size_mm']} mm", 'wedge placement')
+        def wjudge(glb, label, want, row=None):
+            g = judge(glb, wcar, wells, True, icon); ok = g['PASS'] == want and (row is None or not g['rows'][row]['pass'])
+            check(ok, f"badge gate: {label}: {'PASS' if g['PASS'] else 'FAIL'} ({g['why'][:140]})", f'wedge gate {label}')
+        wjudge(w, 'the sloped-nose badge', True)
+        def tip(m):   # 16 deg further back than the nose under it: toward a flat deck
+            P = m['pos'].copy(); f = P[:, 0] > 0; c = (P[f].min(0) + P[f].max(0)) / 2; t = np.radians(16)
+            R = np.array([[np.cos(t), -np.sin(t), 0], [np.sin(t), np.cos(t), 0], [0, 0, 1]])
+            P[f] = (P[f] - c) @ R.T + c + np.array([0, 0.012, 0]); m['nrm'][f] = m['nrm'][f] @ R.T; m['pos'] = P; return m
+        wjudge(edit_badge(w, f'{d}/wtip.glb', tip), 'a nose badge tipped toward a flat deck', False, 'view')
+        def shift(v): return lambda m: dict(m, pos=np.where((m['pos'][:, :1] > 0), m['pos'] + np.array(v), m['pos']))
+        wjudge(edit_badge(w, f'{d}/wlift.glb', shift([0.05, 0.1, 0])), 'a nose badge floating over the slope', False, 'mount')
+        wjudge(edit_badge(w, f'{d}/woff.glb', shift([0, 0, 0.25])), 'a nose badge off the centreline', False, 'sites')
         # an end with no mount stops the stage; an end turned off does not
         os.mkdir(f'{d}/blind'); blind = box_car(f'{d}/blind', blind_rear=True)[0]
         o, r = stage('blind', '--badge', icon, want=1, on=blind)

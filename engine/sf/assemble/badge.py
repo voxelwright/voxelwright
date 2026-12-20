@@ -36,9 +36,12 @@
 # Placement, per end: on the centreline at the height of that end's lamps in the mask map (0.55 of its height without them), searched
 # SEARCH_MM up and down. The badge faces the end, tilted at most PITCH_MAX_DEG to the surface behind it; its footprint must hit the body
 # everywhere within MAX_GAP_MM behind its frontmost point and touch no glass, lamp or reflector. The flattest, squarest spot nearest the
-# anchor wins. --place <json> overrides it: {"front": {"y_mm", "z_mm", "size_mm", "pitch_deg"} | false, "rear": ...} (y from the
-# body's lowest point, z across; false: no badge at that end). --car <in-game id> applies that car's photo-matched ends from
-# CAR_PLACE under --place; `height_mm` there is the height the badge's centre is to stand at, whatever the pitch.
+# anchor wins. A low wedge nose has no upright face at lamp height: when the best front spot has dropped CHIN_DROP_MM below the lamps
+# (onto a bumper lip) or none exists, and the nose at lamp height is laid back (nose_is_sloped), the badge goes on the sloped nose
+# instead, lying on its surface, up to SLOPED_PITCH_MAX_DEG up and a smaller size. --place <json> overrides it all:
+# {"front": {"y_mm", "z_mm", "size_mm", "pitch_deg"} | false, "rear": ...} (y from the body's lowest point, z across; false: no badge
+# at that end). --car <in-game id> applies that car's entry from CAR_PLACE under --place (none today: placement is a geometry rule);
+# `height_mm` is the height the badge's centre is to stand at, whatever the pitch.
 import sys, os, io, json, time, hashlib, shutil
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import numpy as np
@@ -58,12 +61,12 @@ TIP_BLUR_MM = 1.0   # the face's normals turn with the outline blurred this far 
 EDGE_STEP_MM, FILL_STEP_MM = 0.75, 7.0
 SEARCH_MM, STEP_MM, MAX_GAP_MM, PITCH_MAX_DEG, RAY_PAST = 220.0, 5.0, 35.0, 20.0, 1.5
 SIZE_SHARE, SIZE_MM, MIN_MM = 0.064, (100.0, 140.0), 70.0
+SLOPED_PITCH_MAX_DEG, SLOPED_SIZE_SHARE, SLOPED_SIZE_MM = 68.0, 0.052, (90.0, 108.0)
+CHIN_DROP_MM, LAID_BACK_DEG = 140.0, 30.0
 METAL = (0, 64, 255, 255); ENAMEL = (0, 31, 0, 255); PLINTH = (0, 115, 0, 255)   # material texels: roughness 0.25, 0.12, 0.45
 SATIN = (0, 77, 255, 255)
 CHROME_F0, PLINTH_RGB = (0.549, 0.556, 0.554), (0.025, 0.025, 0.028)              # linear; chromium head-on
-# Per car, where the photographs put the badges (badgegate.py still wants both ends and at most 30 deg off the end: a car that
-# differs does not pass it yet). toro_furia_60: a crest on the sloped nose hood, and at the tail a wordmark, no shield.
-CAR_PLACE = {'toro_furia_60': {'front': {'height_mm': 485.0, 'pitch_deg': 60.0, 'size_mm': 100.0}, 'rear': False}}
+CAR_PLACE = {}   # per-car overrides; empty: every car is placed by the rules below
 HEIGHT_TOL_MM = 20.0
 
 
@@ -287,9 +290,10 @@ def build(alpha, size):
 
 
 # ---------------------------------------------------------------- placement
-def site_at(S, end, y, z, size, pitch=None):
-    """The badge's frame at (y, z) on one end, facing the end (tilted to the surface, or `pitch` deg up), or (None, why)."""
-    L = np.ptp(S.P[:, 0]); c0 = np.array([end * L / 2, y, z])
+def site_at(S, end, y, z, size, pitch=None, at=None):
+    """The badge's frame at (y, z) on one end (or at the surface point `at`), facing the end (tilted to the surface, or `pitch` deg
+    up), or (None, why)."""
+    L = np.ptp(S.P[:, 0]); c0 = np.array([end * L / 2, y, z]) if at is None else np.asarray(at, float)
     def foot(n):
         r, u = site_axes(n); off = disc(0.5 * size * 1.04, rings=6, spokes=20)
         O = c0 + n * 300.0 + off[:, :1] * r + off[:, 1:] * u
@@ -331,6 +335,39 @@ def plate_lip(S, end, lamps):
     return None
 
 
+def nose_is_sloped(S, end, y):
+    """No upright face at height y on this end: most centreline rays there meet a surface laid back over LAID_BACK_DEG."""
+    L = np.ptp(S.P[:, 0]); yy, zz = np.meshgrid(y + np.array([-20.0, 0.0, 20.0, 40.0]), [-40.0, 0.0, 40.0])
+    O = np.c_[np.full(yy.size, end * (L / 2 + 300.0)), yy.ravel(), zz.ravel()]
+    hit, _, fn, _ = S.cast(O, np.tile([-end, 0.0, 0.0], (len(O), 1)))
+    if hit.sum() < 6: return False
+    fn = fn[hit] * np.where(fn[hit][:, :1] * end < 0, -1.0, 1.0)
+    return float((np.degrees(np.arctan2(fn[:, 1], fn[:, 0] * end)) > LAID_BACK_DEG).mean()) >= 0.6
+
+
+def sloped_site(S, end, anchor, size):
+    """The badge lying on a laid-back nose near lamp height, on the centreline, or None. Rays from above walk back from the tip; at each
+    point the footprint's own plane gives the pitch."""
+    L = np.ptp(S.P[:, 0]); xs = end * (L / 2 - np.arange(10.0, 0.15 * L, 10.0))   # the gate reads a piece past 0.35 L as this end
+    O = np.c_[xs, np.full(len(xs), S.P[:, 1].max() + 300.0), np.zeros(len(xs))]
+    hit, q, fn, _ = S.cast(O, np.tile([0.0, -1.0, 0.0], (len(O), 1)))
+    best = None
+    for p, f in zip(q[hit], fn[hit]):
+        if not anchor - 40.0 <= p[1] <= anchor + 120.0: continue
+        f = f * (1.0 if f[1] >= 0 else -1.0); n = unit(np.array([end * max(f[0] * end, 0.0), f[1], 0.0]))
+        r, u = site_axes(n); off = disc(0.5 * size * 1.04, rings=6, spokes=20)
+        h, qq, _, _ = S.cast(p + n * 300.0 + off[:, :1] * r + off[:, 1:] * u, np.tile(-n, (len(off), 1)))
+        if not h.all(): continue
+        _, _, vt = np.linalg.svd(qq - qq.mean(0), full_matrices=False); nf = vt[2] * np.sign(vt[2][1] or 1.0)
+        pitch = float(np.degrees(np.arctan2(nf[1], nf[0] * end)))
+        if not PITCH_MAX_DEG < pitch <= SLOPED_PITCH_MAX_DEG: continue
+        st, _ = site_at(S, end, float(p[1]), 0.0, size, pitch, at=p)
+        if st is None: continue
+        score = st['gap_mm'] + 0.2 * abs(st['centre_mm'][1] - anchor)
+        if best is None or score < best[0] - 1e-9: best = (score, st)
+    return best and best[1]
+
+
 def placement(car, override):
     """The per-end overrides: the car's own anchors, each end replaced by --place where it names that end."""
     return {**CAR_PLACE.get(car, {}), **override}
@@ -355,7 +392,7 @@ def place(S, end, name, width, end_height, override):
     lip = plate_lip(S, end, anchor) if name == 'rear' else None
     if anchor is None: anchor = 0.55 * end_height; how = 'end height'
     ys = anchor + np.r_[0.0, np.repeat(np.arange(STEP_MM, SEARCH_MM + 1e-6, STEP_MM), 2) * np.tile([1.0, -1.0], int(SEARCH_MM / STEP_MM))]
-    why = 'no spot'
+    why = 'no spot'; full = size; found = None
     while size >= MIN_MM - 1e-6:
         best = None
         for y in ys:
@@ -365,9 +402,17 @@ def place(S, end, name, width, end_height, override):
             if lip is not None and st['centre_mm'][1] - size / 2 < lip + 10: continue
             score = st['gap_mm'] + 0.5 * abs(st['pitch_deg']) + 0.05 * abs(y - anchor)   # 1 mm shallower is worth 20 mm nearer the anchor
             if best is None or score < best[0] - 1e-9: best = (score, st)
-        if best: return dict(best[1], anchor=f'{how} {anchor:.0f} mm'), None
+        if best: found = best[1]; break
         size *= 0.9
-    return None, f'no mount within {SEARCH_MM:.0f} mm of {how} ({why})'
+    # A front spot far below the lamps is a bumper lip: on a laid-back nose the badge belongs on the slope.
+    if name == 'front' and (found is None or found['centre_mm'][1] < anchor - CHIN_DROP_MM) and nose_is_sloped(S, end, anchor):
+        size = float(o.get('size_mm', np.clip(SLOPED_SIZE_SHARE * width, *SLOPED_SIZE_MM)))
+        while size >= MIN_MM - 1e-6:
+            st = sloped_site(S, end, anchor, size)
+            if st: return dict(st, anchor=f'sloped nose at {how} {anchor:.0f} mm'), None
+            size *= 0.9
+    if found: return dict(found, anchor=f'{how} {anchor:.0f} mm'), None
+    return None, f'no mount within {SEARCH_MM:.0f} mm of {how} of {full:.0f} mm or less ({why})'
 
 
 # ---------------------------------------------------------------- maps and the part

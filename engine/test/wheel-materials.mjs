@@ -26,6 +26,7 @@ const saveDir = saveIdx > 0 ? process.argv[saveIdx + 1] : null
 
 await cpuTyreShader()
 cpuArchBacking()
+cpuSpokeBacking()
 if (process.argv.includes('--cpu')) {
   console.log('wheel-materials: CPU half passed, GPU half not run (--cpu)')
   process.exit(0)
@@ -114,6 +115,69 @@ for level in (0, 1):
   const run = spawnSync(python, ['-I', '-B', '-c', script, fileURLToPath(new URL('../sf/assemble', import.meta.url))], { encoding: 'utf8' })
   assert.equal(run.status, 0, run.stderr || String(run.error))
   console.log('  ok   wheel_build: closed matte charcoal backing behind the spokes, mesh and caliper gates pass')
+}
+
+/** Behind open spokes: every ray into the rim's mouth ends on the wheel, the barrel is matte black, and a drab patch in the
+ *  rotor band stays dark steel where painted red stays red. */
+function cpuSpokeBacking() {
+  const python = assemblerPython()
+  if (!existsSync(python)) return
+  const script = `
+import sys, numpy as np, open3d as o3d
+sys.path.insert(0, sys.argv[1])
+import wheel_build as W
+c = 300
+Y, X = np.mgrid[0:600, 0:600]
+r = np.hypot(X - c, Y - c) / 260
+lum = np.where(r > .74, .1, np.where((r < .2) | (np.cos(5 * np.arctan2(Y - c, X - c)) > .6), .7, .18))
+def read(paint=None):
+    img = lum[..., None].repeat(3, 2)
+    if paint:
+        img[(r > .4) & (r < .6) & (np.abs(np.arctan2(Y - c, X - c) - 2.6) < .25)] = paint
+    img = (img * 255).astype(np.uint8)
+    return W.analyze_wheel_reference(W.sample_polar(img, c, c, 260), spoke_override=5, rim_share_override=.74)
+drab, red = read((.18, .17, .13))['caliper'], read((.45, .05, .05))['caliper']
+assert max(drab) < .15, f'a drab cavity patch became a bright caliper: {drab}'
+assert red[0] > .5 and red[0] > 4 * red[1], f'a red caliper was lost: {red}'
+an = read()
+for level in (0, 1):
+    lod = W.build_wheel_lod(an, level)
+    v = lod['vertices'].reshape(-1, W.VERT_FLOATS)
+    tri = lod['indices'].reshape(-1, 3).astype(np.uint32)
+    P = v[:, :3].astype(np.float32)
+    scene = o3d.t.geometry.RaycastingScene()
+    scene.add_triangles(o3d.core.Tensor(P), o3d.core.Tensor(tri))
+    fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
+    g = np.linspace(-.9, .9, 90) * an['rim_share']   # inside the rim's inner lip, at .915
+    gx, gy = np.meshgrid(g, g)
+    keep = np.hypot(gx, gy) < .9 * an['rim_share']
+    for yaw in (0, 25, 45, 60, -60):
+        a = np.radians(yaw)
+        d = -np.array([np.sin(a), 0, np.cos(a)])
+        o = np.c_[gx[keep], gy[keep], np.full(keep.sum(), .43)] - 3 * d
+        left = np.arange(len(o))
+        hit = np.zeros(len(o), bool)
+        for _ in range(12):   # the game culls back faces: march through those
+            res = scene.cast_rays(o3d.core.Tensor(np.c_[o[left], np.tile(d, (len(left), 1))].astype(np.float32)))
+            t = res['t_hit'].numpy()
+            f = res['primitive_ids'].numpy().astype(np.int64)
+            ok = np.isfinite(t)
+            front = np.zeros(len(left), bool)
+            front[ok] = fn[f[ok]] @ d < 0
+            hit[left[front]] = True
+            go = ok & ~front
+            o[left[go]] += d * (t[go][:, None] + 1e-4)
+            left = left[go]
+            if not len(left):
+                break
+        assert hit.all(), f'L{level}: {int((~hit).sum())} rays pass straight through the wheel at yaw {yaw}'
+    radial = (np.abs(v[:, 5]) < .01) & (np.hypot(v[:, 3], v[:, 4]) > .99) & (v[:, 6:9].max(1) <= .04)
+    inner = radial & ((v[:, 0] * v[:, 3] + v[:, 1] * v[:, 4]) < 0)
+    assert inner.any() and v[inner, 11].max() <= .05 and v[inner, 12].min() >= .85, f'L{level}: the barrel behind the spokes is not matte'
+`
+  const run = spawnSync(python, ['-I', '-B', '-c', script, fileURLToPath(new URL('../sf/assemble', import.meta.url))], { encoding: 'utf8' })
+  assert.equal(run.status, 0, run.stderr || String(run.error))
+  console.log('  ok   wheel_build: nothing sees through the spokes, the barrel is matte, a drab patch is no caliper')
 }
 
 const { url, page: open, check, finish } = await start()
