@@ -399,6 +399,7 @@ let checks = [
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],
   ['sculpted-car-layout', 'node', ['test/sculpted-car-layout.mjs'], false, here, { noCore: true }],
+  ['vehicle-pbr-wheels', 'node', ['test/vehicle-pbr-wheels.mjs'], false, here, { noCore: true }],
   ['vehicle-refraction-pass', 'node', ['test/vehicle-refraction-pass.mjs'], false, here, { noCore: true }],
   ['vehicle-pbr-paint', 'node', ['test/vehicle-pbr-paint.mjs'], false, here, { noCore: true }],
   ['sculpted-car-damage-continuity', 'node', ['test/sculpted-car-damage-continuity.mjs'], false, here],
