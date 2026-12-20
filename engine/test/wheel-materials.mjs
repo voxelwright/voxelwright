@@ -148,10 +148,10 @@ for level in (0, 1):
     scene = o3d.t.geometry.RaycastingScene()
     scene.add_triangles(o3d.core.Tensor(P), o3d.core.Tensor(tri))
     fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
-    g = np.linspace(-.8, .8, 80) * an['rim_share']
+    g = np.linspace(-.9, .9, 90) * an['rim_share']   # inside the rim's inner lip, at .915
     gx, gy = np.meshgrid(g, g)
-    keep = np.hypot(gx, gy) < .8 * an['rim_share']
-    for yaw in (0, 25, 45, -45):
+    keep = np.hypot(gx, gy) < .9 * an['rim_share']
+    for yaw in (0, 25, 45, 60, -60):
         a = np.radians(yaw)
         d = -np.array([np.sin(a), 0, np.cos(a)])
         o = np.c_[gx[keep], gy[keep], np.full(keep.sum(), .43)] - 3 * d

@@ -348,7 +348,7 @@ def nose_is_sloped(S, end, y):
 def sloped_site(S, end, anchor, size):
     """The badge lying on a laid-back nose near lamp height, on the centreline, or None. Rays from above walk back from the tip; at each
     point the footprint's own plane gives the pitch."""
-    L = np.ptp(S.P[:, 0]); xs = end * (L / 2 - np.arange(10.0, 0.3 * L, 10.0))
+    L = np.ptp(S.P[:, 0]); xs = end * (L / 2 - np.arange(10.0, 0.15 * L, 10.0))   # the gate reads a piece past 0.35 L as this end
     O = np.c_[xs, np.full(len(xs), S.P[:, 1].max() + 300.0), np.zeros(len(xs))]
     hit, q, fn, _ = S.cast(O, np.tile([0.0, -1.0, 0.0], (len(O), 1)))
     best = None
