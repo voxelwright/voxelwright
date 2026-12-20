@@ -142,7 +142,7 @@ The reference team uses [vehicle-reference-preparation](../../.agents/skills/veh
 
 > Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene and inspection tools are optional. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
 
-Adapt the scope for a cabin, wheels or a complete car. Keep the prep team's notes out of the prompt. [Blender troubleshooting](../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
+For a complete car, the lead follows [vehicle-sculpt-workflow](../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which splits the exterior, wheels and cabin between artists and supplies their briefs. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
 
 Use Node 25+ and Blender 4.2 (`VW_BLENDER` or `blender` on PATH) with trusted local files outside git. Paths in the plan are relative to the JSON file. The scene uses metres, +X forward, +Y left and +Z up. Convert workbook millimetres to metres.
 

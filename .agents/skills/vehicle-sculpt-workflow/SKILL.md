@@ -1,0 +1,95 @@
+---
+name: vehicle-sculpt-workflow
+description: Lead a complete Blender car sculpt with separate exterior, wheel and cabin artists, based on the Valor build. Load before splitting, briefing, launching, checking or merging a whole-car sculpt. Skip if you are the artist building a part, since your brief is complete without it, and for Factory queue jobs.
+---
+
+# Lead a vehicle sculpt
+
+For the lead only. Fix what the parts must share, leave the artists free to
+choose how to build, and have someone else judge the result. Keep this skill out
+of artist briefs. The Valor artists worked without project skills or AGENTS.md.
+
+[What happened on Valor](references/valor.md) separates what that build did from
+what was added afterwards. [The briefs](references/briefs.md) are ready to fill in.
+
+## 1. Settle the design
+
+Have the reference team follow
+[vehicle-reference-preparation](../vehicle-reference-preparation/SKILL.md). Before launch:
+
+- Show the owner the master sheet, including badge and lettering placement,
+  before making the views that depend on it.
+- Resolve contradictions between views. Choose one trim, exhaust shape, spoke
+  count and badge order, and write down each choice.
+- Supply the emblem and the make and model lettering as artwork files.
+- Use plain paint. Liveries are added in the game. Leave brakes unbadged so they
+  can be reused.
+- Write one dimensions file that every artist reads. Give the axes and units, body
+  bounds, axle positions, hub centres, tire and rim sizes, wheel offset, steering
+  and suspension range, door hinges and seat positions. Mark each value as measured,
+  designed, inferred or unknown. Settle every unknown the parts share, or name the
+  artist who will design and record it.
+- Copy the approved references, artwork and dimensions into `<run>/refs/`. Leave out
+  superseded images, so each view has one current file.
+
+## 2. Give each artist a clean workspace
+
+Make one private run folder outside git. Each part gets a subfolder for its working
+files, and the finished files sit at the top. The artist's checkout only supplies the
+tools. Give each artist a separate worktree based on a local throwaway commit without `AGENTS.md`,
+`.agents/skills` and `.claude/skills`. Make that commit in a new
+worktree, never in a checkout someone is using. Don't push or merge it. Check that
+the files are gone before launch.
+
+The brief must then carry the limits those files would have set: where to write,
+no repository changes, no outside requests and private references. The
+[sculpt tools](../../../engine/factory/README.md#sculpt-tools) still work there. Offer them as optional.
+
+## 3. Run the parts in this order
+
+| Step | Starts | Hands over |
+| --- | --- | --- |
+| Exterior | First | An early draft shell, then the finished shell, cabin-fit map, inner glass edges and door hinges |
+| Wheels, tires and brakes | With the exterior | Four placed corners and a reusable wheel for each size, with rolling and fixed parts separate |
+| Cabin and merge | After the exterior passes its check | The cabin alone and the complete car |
+
+Start with the exact dimensions, so the wheels can be built in parallel. Have the
+wheel artist try the draft shell early. The cabin artist treats the finished body
+and wheels as read-only. Send a fault back to the artist who owns that part, then
+repeat the checks on everything fitted to it.
+
+Choose the effort from the [Valor timings](references/valor.md#time-and-effort). A
+persistent part can take over an hour. That is an exception to the 20-minute
+implementer limit in AGENTS.md, so tell the owner the expected time before launch.
+Check `node engine/heavy.mjs status` first, because the artists render on the GPU.
+Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and records.
+
+## 4. Check each handoff
+
+Completion reports are claims. Open the saved files and render them yourself.
+
+- **Exterior, before the cabin starts.** Compare fitted cameras with the references.
+  Look at reflection strips, the empty cabin and the underside. Check tire clearance
+  through steering and suspension travel, and sweep the doors.
+- **Wheels.** Look straight on, at three-quarters and close to the hub, then inside
+  the real arches. Check brakes against the rotating parts.
+- **Cabin.** Look from the driver's seat and through the glass. Check it against the
+  body and wheels, and sweep the door trim with the doors.
+- **Complete car.** Reimport the GLB and compare it with the Blender file. Confirm
+  that the body and wheels match their approved versions.
+
+Use the same cameras, light and paint for every comparison. Exclude studio objects
+by collection, never by name. Someone who built none of it then lists visible faults
+at full size beside the references, before any score.
+
+## 5. Keep the source and the lessons
+
+Keep the packed Blender files, build scripts, approved references, reports and file
+hashes together. The detailed car is the master. Making game versions is separate
+work, done on copies.
+
+Ask each artist what went wrong, what they would change and what they lacked while
+their session is still available. Put a fault and its fix in
+[blender-troubleshooting](../blender-troubleshooting/SKILL.md), a missing view or
+measurement in the reference checklist, a repeatable check in the sculpt tools and a
+handoff problem here. Don't turn one artist's method into a rule for the next.
