@@ -2381,7 +2381,7 @@ const palmRot = new Float64Array(4)
 
 /** Keep the palm on the moving contact through the final blended pose. The
  * target is in world cells, the arm solve in unscaled model cells. */
-function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false, elbow?: readonly number[]): void {
+function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, dy: number, dz: number, weight: number, opening = false, elbow?: readonly number[], seated = false): void {
   if (weight < 1e-4) return
   const { asset, model: m, worldMats: wm, localT, localR, localS } = inst
   const rig = limbRigFor(asset)
@@ -2416,7 +2416,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   // A low handle needs a bend at the waist. Turn the torso only as far
   // as necessary, with a small reserve to keep the elbow unlocked.
   const spine = rig.spine[0]
-  if (spine !== undefined) {
+  if (!seated && spine !== undefined) {
     const h = spine * 16 + 12
     const sx = wm[a] - wm[h], sy = wm[a+1] - wm[h+1], sz = wm[a+2] - wm[h+2]
     const tx = x - wm[h], ty = y + drop - wm[h+1], tz = z - wm[h+2]
@@ -2445,7 +2445,7 @@ function reachForGrip(inst: CharacterAnimInstance, right: boolean, dx: number, d
   // original knee poles. Never stretch a bone to make up the difference.
   const rx = x - wm[a], ry = y + drop - wm[a+1], rz = z - wm[a+2]
   const distance = Math.hypot(rx, ry, rz)
-  if ((drop > 0 || distance > span - 0.05) && rig.hips >= 0 && rig.legL && rig.legR) {
+  if (!seated && (drop > 0 || distance > span - 0.05) && rig.hips >= 0 && rig.legL && rig.legR) {
     const k = weight * Math.max(0, Math.min(2.2 - drop, distance - span + 0.05)) / Math.max(distance, 1e-5)
     const dx = rx * k, dy = ry * k - drop * weight, dz = rz * k
     translateNodeModel(asset, wm, localT, rig.hips, dx, dy, dz)
@@ -3566,8 +3566,9 @@ export function stepCharacterAnim(
       // Fit both hands to the same rigid object after blending the reach and walk clips.
       const { left, right, weight } = p.carry, m = inst.model
       const x = anchor[0] + m[12], y = anchor[1] + m[13], z = anchor[2] + m[14]
-      reachForGrip(inst, true, right[0] - x, right[1] - y, right[2] - z, weight)
-      reachForGrip(inst, false, left[0] - x, left[1] - y, left[2] - z, weight)
+      const seatedGrip = Boolean(p.inCar)
+      reachForGrip(inst, true, right[0] - x, right[1] - y, right[2] - z, weight, false, undefined, seatedGrip)
+      reachForGrip(inst, false, left[0] - x, left[1] - y, left[2] - z, weight, false, undefined, seatedGrip)
     }
     if (p.carEntry?.steps || p.struck?.steps || p.struck?.catchAt) plantFeet(inst, p, anchor)
   }

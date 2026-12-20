@@ -49,7 +49,8 @@ export const OPEN_VEHICLE_STANDOFF_CELLS = 4.5
  * through a shoulder. */
 export const DOOR_OPEN_MAX_RAD = 1.22
 /** How far this door opens (radians): a long one less, or its pull is out of reach from the seat. */
-export const doorOpenRad = (door: { readonly length: number }): number => Math.min(DOOR_OPEN_MAX_RAD, Math.max(1.1, DOOR_OPEN_MAX_RAD - (door.length - 11.5) * 0.07))
+export const doorOpenRad = (door: { readonly length: number; readonly openRadians?: number }): number =>
+  Math.min(door.openRadians ?? DOOR_OPEN_MAX_RAD, DOOR_OPEN_MAX_RAD, Math.max(1.1, DOOR_OPEN_MAX_RAD - (door.length - 11.5) * 0.07))
 /** Horizontal arrival tolerance to the driver-door anchor before starting `open` (cells). */
 export const DOOR_APPROACH_ARRIVE_CELLS = 2.8
 /** Approach run speed (cells/s; 3.6 m/s), easing down to walk speed near the door. */
@@ -121,6 +122,7 @@ type Point = [number, number, number]
 export interface DriverDoor {
   readonly hinge: readonly [number, number, number]
   readonly length: number
+  readonly openRadians?: number
   readonly top: number
   /** From the hinge toward the rear, inboard from the skin, down from the top. */
   readonly outer: readonly [number, number, number]

@@ -1,6 +1,7 @@
 // HSK1 street-pack residency loop and load-window telemetry (`huskLoad` / `huskResidency`)
 // extracted from `tier2.ts` (#1883).
 import { huskCarsParam, huskPackUrls, huskStreet, type HuskVariant } from '../../../../../engine/page/husk-car.ts'
+import { hasSculptedCarManifest, sculptedCarsParam } from '../../../../../engine/page/sculpted-car-manifest.ts'
 import { createHuskResidency, expectedNeeds, isModelExpected, NEED_SUMMONED, onExpectModel } from '../../../../../engine/page/husk-residency.ts'
 import { starterIds } from '../../../../../engine/page/driver.ts'
 import type { HuskStreet } from '../../../../../engine/page/husk-street.ts'
@@ -147,7 +148,9 @@ export async function runHuskResidencyLoop(params: HuskResidencyParams): Promise
   stamps.startedAt = performance.now()
   // Packs load by need, nearest first, and the far ones make room (husk-residency.ts). The whole fleet would take
   // over a gigabyte. Models named in the URL are always wanted, so a check sees the car it asked for.
-  const named = huskCarsParam(query).concat(candidate ? [candidate.id] : [])
+  const named = huskCarsParam(query)
+    .concat(sculptedCarsParam(query).filter((id) => hasSculptedCarManifest(id)))
+    .concat(candidate ? [candidate.id] : [])
   const urls = new Map(huskModels.map((m) => [m.id, candidate?.id === m.id ? [candidate.pack(huskVariant)] : huskPackUrls(m.pack ?? m.id, huskVariant, location.href)] as const))
   const loadStarted = new Map<string, number>()
   const priorityScratch: string[] = []

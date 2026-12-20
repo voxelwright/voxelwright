@@ -342,6 +342,7 @@ export function createPersonShadow(deps: PersonShadowDeps): PersonShadowControll
     seated.cabinHalfW = r.cabinHalfW
     seated.move = { move: r.enclosed ? named.drive : named.sit, t: 10 }
     seated.look = me.carry ? { ...(me.limbs.look ?? {}), carry: me.carry } : me.limbs.look
+    seated.carry = r.steeringGrip ? { left: r.steeringGrip.left, right: r.steeringGrip.right, weight: 1 } : undefined
     return [seated]
   })
   const onFlyKey = () => { if (getResetInProgress()) return true; me.walk(!me.on); return true }

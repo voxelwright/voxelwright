@@ -311,6 +311,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     envProbe: null,
     skySh: null,
   }
+  const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
   const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
     world: huskWorldScratch,
   }
@@ -1083,6 +1084,18 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         h.world = huskWorldScratch
         h.wheels = carWheels?.state
         h.rain = march.rain
+        const riding = ph?.alive.riding
+        const telem = ph?.alive.telemetry
+        if (riding && telem) {
+          huskDriverScratch.carKey = riding.id
+          huskDriverScratch.rpm = telem.rpm
+          huskDriverScratch.kmh = telem.kmh
+          huskDriverScratch.gear = telem.gear
+          huskDriverScratch.throttle = ph?.alive.wheelDrive?.throttle ?? 0
+          h.driver = huskDriverScratch
+        } else {
+          h.driver = undefined
+        }
         drawHusk = husk.prepare(huskInputScratch as HuskStreetInput)
       }
       const drawSigns = !podiumActive && !indoors && !off.has('signs') && (neighborhood?.prepareSigns(to, v, march.sun.s, march.day, Math.max(march.rain, march.cloud, 0.2 * march.fog), farModel.depth, overlayTemporal) ?? false)

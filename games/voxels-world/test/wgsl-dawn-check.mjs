@@ -68,6 +68,7 @@ try {
     const { PAGED_PREDICT_WGSL } = await import('/page/paged-predict-wgsl.ts')
     const { DYNAMIC_SBV_CULL_WGSL, DYNAMIC_SBV_BIN_WGSL, DYNAMIC_SBV_TRACE_WGSL, DYNAMIC_SBV_SUN_WGSL } = await import('/page/dynamic-sbv-wgsl.ts')
     const { SHARD_COMPUTE_WGSL, SHARD_RENDER_WGSL, SHARD_RENDER_REACTIVE_WGSL } = await import('/page/debris-shards.ts')
+    const { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } = await import('/page/sculpted-car-shader.ts')
     const { HIZ_BUILD_WGSL, HIZ_MIP_WGSL } = await import('/page/hiz-cull.ts')
     const { PIECE_CULL_WGSL, PIECE_EXPAND_WGSL } = await import('/page/pieces-indirect.ts')
     const { PIECE_INDIRECT_WGSL } = await import('/page/pieces.ts')
@@ -117,6 +118,8 @@ try {
       HERO_SHADER,
       HERO_SHADOW_WGSL,
       HUSK_SHADOW_WGSL,
+      SCULPTED_CAR_COLOR: SCULPTED_CAR_COLOR_WGSL,
+      SCULPTED_CAR_SHADOW: SCULPTED_CAR_SHADOW_WGSL,
       // The wheels with the world's sun maps (#948).
       WHEELS: WHEELS_WGSL,
       NORMAL_OCT_BUILD: NORMAL_OCT_BUILD_WGSL,

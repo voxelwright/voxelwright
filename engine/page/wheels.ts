@@ -18,6 +18,7 @@ import { getCachedWheelPack, isValidWheelId, loadWheelPack, onWheelPackLoaded, t
 import { releaseBuffer } from './wasm.ts'
 import { LIP_OVER_SEAT, TYRE_CROWN } from './wheel-spec.ts'
 import { createRenderPipeline, createRenderPipelineAsync } from './pipeline-registry.ts'
+import { huskStreet } from './husk-car.ts'
 
 export { carveWheelWells, fillTyres, filterCarvedSurface, rimMetal, drawsWheels, rollsOnCarWheels, stripTyres, type FootProfile, type WheelProfile }
 
@@ -2237,6 +2238,8 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
             az0[2] * cc + bodyUp[2] * sc,
           ]
           const dropOff = 0
+          // Advance wheel physics/suspension normally, while skipping stock wheel rendering for active sculpted cars that render their own wheels (#2162).
+          if (huskStreet()?.ownsWheel?.(v.id)) continue
           const lodSet = meshSetOf(axleLook(v.look, foot))
 
           active.push({
