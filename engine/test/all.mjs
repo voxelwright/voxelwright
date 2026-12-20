@@ -404,6 +404,7 @@ let checks = [
   ['vehicle-pbr-paint', 'node', ['test/vehicle-pbr-paint.mjs'], false, here, { noCore: true }],
   ['sculpted-car-damage-continuity', 'node', ['test/sculpted-car-damage-continuity.mjs'], false, here],
   ['sculpted-car-living-continuity', 'node', ['../kits/test/sculpted-car-living-continuity.mjs'], false, here],
+  ['vehicle-pbr-interior', 'node', ['test/vehicle-pbr-interior.mjs'], false, here, { noCore: true }],
   ['patrol-car', 'node', ['../kits/test/patrol-car.mjs'], false, here, { noCore: true }],
   ['husk-residency', 'node', ['test/husk-residency.mjs'], false],
   ['zero-voxel-cars', 'node', ['../kits/test/zero-voxel-cars.mjs'], false],
