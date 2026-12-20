@@ -70,6 +70,22 @@
     "examples/jsm/tsl/display/": "Directories in the installed three package.",
     "src/nodes/": "Directories in the installed three package."
   },
+  ".agents/skills/vehicle-lod/SKILL.md": {
+    "sf-verify.md": "Lands with #2213; remove this entry once it is on main.",
+    "sf-verify.mjs": "Lands with #2213; remove this entry once it is on main.",
+    "engine/factory/sculpt/sf-verify.mjs": "Lands with #2213; remove this entry once it is on main.",
+    "wheel_lod.py": "Lands with #2214; remove this entry once it is on main.",
+    "wheel_lod.md": "Lands with #2214; remove this entry once it is on main."
+  },
+  ".agents/skills/vehicle-sculpt-workflow/SKILL.md": {
+    "sf-verify.md": "Lands with #2213; remove this entry once it is on main.",
+    "sf-verify.mjs": "Lands with #2213; remove this entry once it is on main.",
+    "engine/factory/sculpt/sf-verify.mjs": "Lands with #2213; remove this entry once it is on main.",
+    "contract.py": "Lands with #2214; remove this entry once it is on main.",
+    "contract.md": "Lands with #2214; remove this entry once it is on main.",
+    "fairness.py": "Lands with #2214; remove this entry once it is on main.",
+    "fairness.md": "Lands with #2214; remove this entry once it is on main."
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "FilmNode.js": "Installed Three.js addon.",
     "three/addons/tsl/display/BloomNode.js": "Installed Three.js addon."
@@ -77,6 +93,16 @@
   "README.md": {
     ".check/": "Generated directory under the build, evidence or installation root described on this page.",
     ".agents/dispatch-log.jsonl": "Local output written when an agent is dispatched."
+  },
+  "engine/factory/sculpt/README.md": {
+    "sf-verify.md": "Lands with #2213; remove this entry once it is on main.",
+    "sf-verify.mjs": "Lands with #2213; remove this entry once it is on main.",
+    "contract.py": "Lands with #2214; remove this entry once it is on main.",
+    "contract.md": "Lands with #2214; remove this entry once it is on main.",
+    "fairness.py": "Lands with #2214; remove this entry once it is on main.",
+    "fairness.md": "Lands with #2214; remove this entry once it is on main.",
+    "wheel_lod.py": "Lands with #2214; remove this entry once it is on main.",
+    "wheel_lod.md": "Lands with #2214; remove this entry once it is on main."
   },
   "services/deploy/README.md": {
     "404.html": "Generated site response.",

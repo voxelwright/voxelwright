@@ -21,6 +21,11 @@ Have the reference team follow
   before making the views that depend on it.
 - Resolve contradictions between views. Choose one trim, exhaust shape, spoke
   count and badge order, and write down each choice.
+- Settle every disagreement between the sheet and the dimensions file in the
+  workbook's [conflict list](../../../engine/factory/sculpt/refs.md#settle-sheet-vs-dimensions-conflicts).
+  Don't launch a sculptor while handoff refuses the pack.
+- Hold every car to one quality bar. Save cost with shared tools and reused
+  parts, such as the wheel library, never with a lower visual tier.
 - Compare the visible rim flange diameter to the tire diameter in the wheel
   study. Record any difference from the specified fit and agree on the static
   arch gap. Measure inboard and outboard extents separately so an actuator
@@ -47,7 +52,9 @@ the files are gone before launch.
 
 The brief must then carry the limits those files would have set: where to write,
 no repository changes, no outside requests and private references. The
-[sculpt tools](../../../engine/factory/sculpt/README.md) still work there. Offer them as optional.
+[sculpt tools](../../../engine/factory/sculpt/README.md) still work there. Artists run
+the checks their brief names before handoff, and you rerun the
+[gates](#gate-1-before-the-cabin-or-any-lod) yourself.
 
 ## 3. Run the parts in this order
 
@@ -55,22 +62,24 @@ no repository changes, no outside requests and private references. The
 | --- | --- | --- |
 | Exterior | First | An early draft shell, then the finished shell, cabin-fit map, inner glass edges and door hinges |
 | Wheels, tires and brakes | With the exterior | Four placed corners and a reusable wheel for each size, with rolling and fixed parts separate |
-| Cabin and merge | After the exterior passes its check | The cabin alone and the complete car |
+| Cabin and merge | After the exterior passes Gate 1 | The cabin alone and the complete car |
 
 Start with the exact dimensions, so the wheels can be built in parallel. Have the
 wheel artist try the draft shell early. Check the draft profile and reflection
 strips across panel joins before detailing the lamps. Share the inspection
 cameras, lighting and exposure. The cabin artist treats the finished body
-and wheels as read-only. Send a fault back to the artist who owns that part, then
+and wheels as read-only. Send a fault to a
+[fresh repair session](#repair-in-a-fresh-session) for the part that owns it, then
 repeat the checks on everything fitted to it.
 
-Use xhigh for wheels and persistent for the cabin and merge. For the exterior,
-weigh the [Valor comparison](references/valor.md#what-the-owner-preferred)
-against the time spent on repairs. Valor took 20 min at xhigh and 73 min at
-persistent. Marconi 3 took 31 min at xhigh for the first pass and 95 min
-including fixes. Use persistent for Caliber Hawk's exterior. A persistent part
-can take over an hour. That is an exception to the 20-minute implementer limit
-in AGENTS.md, so tell the owner the expected time before launch.
+Choose each artist's effort on purpose, the exterior and cabin above all, and
+record it with the elapsed time, tokens and cost. The evidence is single runs.
+Valor used xhigh for wheels and persistent for the cabin and merge. Its
+[exterior comparison](references/valor.md#what-the-owner-preferred) took 20 min
+at xhigh and 73 min at persistent. Marconi 3's exterior took 31 min at xhigh for
+the first pass and 95 min including fixes. A persistent part can take over an
+hour. That is an exception to the 20-minute implementer limit in AGENTS.md, so
+tell the owner the expected time before launch.
 Check `node engine/heavy.mjs status` first, because the artists render on the GPU.
 Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and records.
 
@@ -109,6 +118,48 @@ selector boot that earlier exports had added separately.
 Use the same cameras, light and paint for every comparison. Exclude studio objects
 by collection, never by name. Someone who built none of it then lists visible faults
 at full size beside the references, before any score.
+
+### Gate 1, before the cabin or any LOD
+
+Run these yourself on the frozen exterior and wheels. All three are mandatory,
+and each must pass before the cabin starts.
+
+1. **Contract** (`contract.py`, notes in `contract.md`). Part names, hinges,
+   hubs, UVs, sheen and door and tire sweeps. A selector that matches no part
+   is a failure.
+2. **Fairness** (`fairness.py`, notes in `fairness.md`). Numeric reflection
+   ripple across the body panels. Clean zebra stripes don't replace it.
+3. **San Francisco** (notes in `sf-verify.md`). Open every frame at full size
+   beside the references.
+
+   ```sh
+   node engine/factory/sculpt/sf-verify.mjs --gate1 <exterior.glb> --out <dir>
+   ```
+
+Rerun contract and fairness on the complete car before the levels of detail.
+The tools land with #2213 and #2214. A tool missing from your checkout means
+its gate has not run, so say that before launching the next step.
+
+### Repair in a fresh session
+
+Don't resume a build session to fix a gate or review fault. Resuming sessions of
+150k tokens replayed mostly cached context (53–74%) and cost $8.8–9.7 a repair
+turn, doubling the exterior and cabin cost. Launch the
+[repair brief](references/briefs.md#repair) in a new session with only the exact
+fault list, the kept rebuild scripts and the frozen master.
+
+### Three cold reviews
+
+A car gets one cold visual review at each of these points.
+
+1. The exterior in San Francisco at Gate 1, before the cabin.
+2. The assembled master, before the levels of detail.
+3. The finished car in the game.
+
+After a repair, check each listed fault yourself at full size and rerun the
+gates it touched instead of ordering another cold review. A fault that remains
+still blocks acceptance. Aim to keep the lead's own cost at $10–15 a car by
+running the single repo commands instead of writing per-car harnesses.
 
 ## 5. Prepare and review the game versions before sign-off
 

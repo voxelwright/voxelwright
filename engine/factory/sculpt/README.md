@@ -6,9 +6,20 @@ For a new Blender sculpt, start with the [adaptive vehicle shot list](../referen
 
 The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Give the artist a fresh workspace with the approved handoff and a short literal prompt such as this one.
 
-> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene and inspection tools are optional. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
+> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene is there to use. Run the inspections your brief names before handoff. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
 
 For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which splits the exterior, wheels and cabin between artists and supplies their briefs. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
+
+## Lead gates
+
+The lead runs `contract`, `fairness` and the SF check on the saved files. They are mandatory before the cabin or any level of detail starts, and an artist's report does not stand in for them. A tool that is not in your checkout has not run.
+
+| Tool | Notes | What it does |
+| --- | --- | --- |
+| `contract.py` | `contract.md` | Gate on part names, hinges, hubs, UVs, sheen, light leaks and door and tire sweeps. A selector that matches nothing fails (#2214). |
+| `fairness.py` | `fairness.md` | Gate on numeric reflection ripple across exterior body panels (#2214). |
+| `sf-verify.mjs` | `sf-verify.md` | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit (#2213). |
+| `wheel_lod.py` | `wheel_lod.md` | Makes the wheel levels of detail and a reusable library entry from the master wheel (#2214). |
 
 ## Running inspections
 
