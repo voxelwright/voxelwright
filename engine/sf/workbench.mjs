@@ -1310,19 +1310,17 @@ async function cmdLoad(opts = {}) {
     const sculptedName = String(id || basename(absVlod, '.vlod').replace(/_base$/i, '')).replace(/[^a-z0-9_-]/gi, '-')
     const baseInfo = inspectVlodFile(`${sculptedName}_base.vlod`, readFileSync(absVlod))
     const explicitHi = opts.hi ?? flag('hi')
-    const absHi = [
-      explicitHi ? resolve(explicitHi) : null,
-      join(dirname(absVlod), `${sculptedName}_hi.glb`),
-      join(dirname(absVlod), 'hi.glb'),
-    ].filter(Boolean).find((p) => existsSync(p))
+    if (explicitHi && !existsSync(resolve(explicitHi))) throw new Error(`--hi file not found: ${resolve(explicitHi)}`)
+    const absHi = explicitHi
+      ? resolve(explicitHi)
+      : [join(dirname(absVlod), `${sculptedName}_hi.glb`), join(dirname(absVlod), 'hi.glb')].find((p) => existsSync(p))
     if (!absHi) throw new Error(`missing L0 GLB (${sculptedName}_hi.glb): pass --hi <file.glb>`)
     const hiInfo = inspectSculptedGlbFile(`${sculptedName}_hi.glb`, readFileSync(absHi))
     const explicitUnder = opts.understructure ?? flag('understructure')
-    const absUnder = [
-      explicitUnder ? resolve(explicitUnder) : null,
-      join(dirname(absVlod), `${sculptedName}_understructure.glb`),
-      join(dirname(absVlod), 'understructure.glb'),
-    ].filter(Boolean).find((p) => existsSync(p))
+    if (explicitUnder && !existsSync(resolve(explicitUnder))) throw new Error(`--understructure file not found: ${resolve(explicitUnder)}`)
+    const absUnder = explicitUnder
+      ? resolve(explicitUnder)
+      : [join(dirname(absVlod), `${sculptedName}_understructure.glb`), join(dirname(absVlod), 'understructure.glb')].find((p) => existsSync(p))
     const underInfo = absUnder ? inspectSculptedGlbFile(`${sculptedName}_understructure.glb`, readFileSync(absUnder)) : null
     const wbDir = resolve(st.workbenchDir)
     mkdirSync(join(wbDir, 'sculpted'), { recursive: true })
@@ -1330,8 +1328,10 @@ async function cmdLoad(opts = {}) {
     copyFileSync(absHi, join(wbDir, 'sculpted', `${sculptedName}_hi.glb`))
     if (absUnder) copyFileSync(absUnder, join(wbDir, 'sculpted', `${sculptedName}_understructure.glb`))
     const explicitCore = opts.core ?? flag('core')
-    const sideCore = [explicitCore, join(dirname(absVlod), `${sculptedName}.json`), join(dirname(absVlod), 'car-core.json')]
-      .filter(Boolean).find((p) => existsSync(p))
+    if (explicitCore && !existsSync(resolve(explicitCore))) throw new Error(`--core file not found: ${resolve(explicitCore)}`)
+    const sideCore = explicitCore
+      ? resolve(explicitCore)
+      : [join(dirname(absVlod), `${sculptedName}.json`), join(dirname(absVlod), 'car-core.json')].find((p) => existsSync(p))
     const coreDest = join(wbDir, `${sculptedName}.json`)
     if (sideCore) {
       const core = JSON.parse(readFileSync(resolve(sideCore), 'utf8'))

@@ -48,8 +48,7 @@ export function checkWeight(id, motor) {
 
 export function addFactoryCar(lib, garage, id) {
   if (!isValidSculptedId(id)) throw new Error('Invalid Factory car id')
-  const sculptedPkg = resolveSculptedPackage(garage, id)
-  if (sculptedPkg) return addSculptedCar(lib, sculptedPkg.dir, id)
+  if (resolveSculptedPackage(garage, id)) return addSculptedCar(lib, garage, id)
   const dir = join(garage, id)
   const meta = json(join(dir, 'car-meta.json'))
   const record = json(join(dir, id + '.json'))
@@ -123,30 +122,39 @@ export function factoryAssets(lib, id, record) {
 
 /**
  * Locates a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb`, optional under-structure GLB
- * and core/manifest files) inside `sourceDir` or `sourceDir/<id>`. Returns `null` when no VLOD1 package is present.
+ * and core/manifest files) inside `sourceDir/<id>` (where generic names `base.vlod` / `hi.glb` are also accepted) or
+ * id-prefixed directly under `sourceDir`. Returns `null` when no VLOD1 package is present.
  */
 export function resolveSculptedPackage(sourceDir, id) {
   if (!sourceDir || !isValidSculptedId(id)) return null
-  const roots = [join(resolve(sourceDir), id), resolve(sourceDir)]
-  for (const dir of roots) {
-    const basePath = [`${id}_base.vlod`, 'base.vlod'].map((f) => join(dir, f)).find((p) => existsSync(p))
-    const hiPath = [`${id}_hi.glb`, 'hi.glb'].map((f) => join(dir, f)).find((p) => existsSync(p))
+  const candidates = [
+    { dir: join(resolve(sourceDir), id), allowGeneric: true },
+    { dir: resolve(sourceDir), allowGeneric: false },
+  ]
+  for (const { dir, allowGeneric } of candidates) {
+    const baseNames = allowGeneric ? [`${id}_base.vlod`, 'base.vlod'] : [`${id}_base.vlod`]
+    const hiNames = allowGeneric ? [`${id}_hi.glb`, 'hi.glb'] : [`${id}_hi.glb`]
+    const basePath = baseNames.map((f) => join(dir, f)).find((p) => existsSync(p))
+    const hiPath = hiNames.map((f) => join(dir, f)).find((p) => existsSync(p))
     if (!basePath && !hiPath) continue
     if (!basePath || !hiPath) {
       throw new Error(`${id}: incomplete sculpted package in ${dir} (needs both ${id}_base.vlod and ${id}_hi.glb)`)
     }
-    const corePath = [`${id}.json`, 'car-core.json'].map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
-    const metaPath = join(dir, 'car-meta.json')
-    const manifestPath = ['vlod-manifest.json', 'sculpted-manifest.json', `${id}-manifest.json`]
-      .map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
-    const understructurePath = [`${id}_understructure.glb`, 'understructure.glb']
-      .map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    const coreNames = allowGeneric ? [`${id}.json`, 'car-core.json'] : [`${id}.json`]
+    const corePath = coreNames.map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    const metaPath = allowGeneric ? join(dir, 'car-meta.json') : null
+    const manifestNames = allowGeneric
+      ? ['vlod-manifest.json', 'sculpted-manifest.json', `${id}-manifest.json`]
+      : [`${id}-manifest.json`]
+    const manifestPath = manifestNames.map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
+    const underNames = allowGeneric ? [`${id}_understructure.glb`, 'understructure.glb'] : [`${id}_understructure.glb`]
+    const understructurePath = underNames.map((f) => join(dir, f)).find((p) => existsSync(p)) ?? null
     return {
       dir,
       basePath,
       hiPath,
       corePath,
-      metaPath: existsSync(metaPath) ? metaPath : null,
+      metaPath: metaPath && existsSync(metaPath) ? metaPath : null,
       manifestPath,
       understructurePath,
     }
@@ -154,11 +162,17 @@ export function resolveSculptedPackage(sourceDir, id) {
   return null
 }
 
+/** True when a car record carries sculpted VLOD1 sidecars with no fallback HSK1/HMS1 exterior mesh. */
+export const isPureSculptedOnly = (record) => Boolean(record?.sculpted && !record?.husk && !record?.heroMesh)
+
 /**
  * Imports a checked 5-tier sculpted vehicle package (`<id>_base.vlod` + `<id>_hi.glb` + fitted core JSON, plus optional
  * `<id>_understructure.glb`) into an SF release `cars/` library directory, content-addressing each binary by SHA-256.
+ * By default (`dropHusk: false`), preserves an existing live record's `husk` pack alongside `sculpted` so traffic,
+ * Valet, and Car Podium stay playable until the VLOD1 runtime consumer (#2163) takes over; pass `{ dropHusk: true }`
+ * once that cutover is active.
  */
-export function addSculptedCar(lib, sourceDir, id) {
+export function addSculptedCar(lib, sourceDir, id, { dropHusk = false } = {}) {
   if (!isValidSculptedId(id)) throw new Error('Invalid sculpted car id')
   const pkg = resolveSculptedPackage(sourceDir, id)
   if (!pkg) throw new Error(`${id}: no sculpted package (${id}_base.vlod + ${id}_hi.glb) found in ${sourceDir}`)
@@ -226,7 +240,7 @@ export function addSculptedCar(lib, sourceDir, id) {
     tiers: baseInfo.tiers.map(({ level, triangles, draws, shadowTriangles }) => ({ level, triangles, draws, shadowTriangles })),
   }
 
-  const { husk: _dropHusk, heroMesh: _dropHero, heroLod1: _dropLod1, heroSurfaceMask: _dropMask, heroSubMeshes: _dropSubs, ...cleanRecord } = record
+  const { husk: recordHusk, heroMesh: _dropHero, heroLod1: _dropLod1, heroSurfaceMask: _dropMask, heroSubMeshes: _dropSubs, ...cleanRecord } = record
   cleanRecord.name = meta?.title || record.name || baseInfo.name || id
   cleanRecord.kind = cleanRecord.kind || 'car'
   cleanRecord.controls = cleanRecord.controls || 'drive'
@@ -236,11 +250,14 @@ export function addSculptedCar(lib, sourceDir, id) {
   const indexPath = join(lib, 'index.json'), index = json(indexPath)
   const path = `${id}.json`
   const live = index.cars.some((c) => c.id === id) ? json(join(lib, path)) : null
+  const preservedHusk = !dropHusk ? (live?.husk ?? recordHusk) : undefined
+  if (preservedHusk) cleanRecord.husk = preservedHusk
   let out = cleanRecord
   if (live && !live.motor) {
     if (live.kind !== cleanRecord.kind) throw new Error(`${id} is a ${live.kind} in the release, not a ${cleanRecord.kind}`)
-    const { sculpted: sc, kind, looks, variants, coreFrom, ...drive } = cleanRecord
-    out = { ...live, sculpted: sc, drive }
+    const { sculpted: sc, husk: _h, kind, looks, variants, coreFrom, ...drive } = cleanRecord
+    const { husk: liveHusk, ...liveBase } = live
+    out = { ...liveBase, ...(dropHusk ? {} : liveHusk ? { husk: liveHusk } : {}), sculpted: sc, drive }
   }
   const body = JSON.stringify(out)
   const row = {

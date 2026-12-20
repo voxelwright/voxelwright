@@ -4,9 +4,11 @@
 //   - `<id>_understructure.glb` (optional glTF 2.0 binary: mechanical under-structure revealed on crash, #2165)
 // Mirrors `sf/husk-read.mjs` so build, release, podium, and Valet tools validate sculpted cars without GPU or bundler deps.
 import { createHash } from 'node:crypto'
+import { inflateSync } from 'node:zlib'
 
 export const VLOD_MAGIC = 'VLOD'
 export const VLOD_VERSION = 1
+export const VLOD_VERTEX_STRIDE = 44
 export const GLB_MAGIC = 0x46546c67
 export const GLB_VERSION = 2
 export const GLB_CHUNK_JSON = 0x4e4f534a
@@ -67,6 +69,16 @@ export function inspectVlodFile(fileName, bytes, { release = false } = {}) {
   ) {
     throw new Error(`${fileName}: VLOD1 payload offsets exceed container payload (${payloadLen} bytes)`)
   }
+  const payloadStart = 20 + jsonLen
+  let inflated
+  try {
+    inflated = inflateSync(buf.subarray(payloadStart + geoDeflateOffset, payloadStart + geoDeflateOffset + geoDeflateBytes))
+  } catch (err) {
+    throw new Error(`${fileName}: failed to inflate VLOD1 geometry payload: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  if (inflated.byteLength !== geoRawBytes) {
+    throw new Error(`${fileName}: inflated VLOD1 geometry size (${inflated.byteLength}) differs from header.geoRawBytes (${geoRawBytes})`)
+  }
   if (!Array.isArray(header.tiers) || header.tiers.length < REQUIRED_VLOD_TIERS.length) {
     throw new Error(`${fileName}: VLOD1 must carry tiers L1-L4`)
   }
@@ -89,10 +101,10 @@ export function inspectVlodFile(fileName, bytes, { release = false } = {}) {
       !Number.isInteger(triangles) || triangles <= 0 ||
       !Array.isArray(tier.batches) || tier.batches.length === 0 ||
       !Number.isInteger(geoOffset) || geoOffset < 0 ||
-      !Number.isInteger(geoBytes) || geoBytes <= 0 ||
+      !Number.isInteger(geoBytes) || geoBytes < vertices * VLOD_VERTEX_STRIDE ||
       geoOffset + geoBytes > geoRawBytes ||
       !Number.isInteger(idxOffset) || idxOffset < 0 ||
-      !Number.isInteger(idxBytes) || idxBytes <= 0 ||
+      !Number.isInteger(idxBytes) || idxBytes < triangles * 12 ||
       idxOffset + idxBytes > geoRawBytes
     ) {
       throw new Error(`${fileName}: malformed VLOD1 tier L${level}`)

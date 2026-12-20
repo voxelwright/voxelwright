@@ -182,7 +182,10 @@ export function resolvePortraitTarget(
   const releaseRecord = join(resolve(assets), `${id}.json`)
   if (existsSync(releaseRecord)) {
     const parsed = JSON.parse(readFileSync(releaseRecord, 'utf8'))
-    if (parsed?.sculpted) {
+    const hasHuskDesktop = Boolean(parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url))
+    // When a transition release record carries both `husk` and `sculpted`, prefer `husk` unless the caller explicitly
+    // asked for sculpted (`--sculpted` / `--sculpted-dir`), until the workbench `setSculptedDisplay` hook (#2163) lands.
+    if (parsed?.sculpted && !hasHuskDesktop) {
       const sc = sculptedAssets(resolve(assets), id, parsed)
       if (!existsSync(sc.base.file)) throw new Error(`Missing release sculpted base pack for ${id}: ${sc.base.url}`)
       if (!existsSync(sc.hi.file)) throw new Error(`Missing release sculpted hi GLB for ${id}: ${sc.hi.url}`)
@@ -197,7 +200,7 @@ export function resolvePortraitTarget(
         corePath: explicitCore ? resolve(explicitCore) : releaseRecord,
       }
     }
-    if (parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url)) {
+    if (hasHuskDesktop) {
       // Release sidecars use content hashes. The workbench's named sibling
       // search only finds wheels in a loose Factory garage.
       const wheel = parsed.husk.wheel && factoryAssets(resolve(assets), id, parsed).find(a => a.wheel)

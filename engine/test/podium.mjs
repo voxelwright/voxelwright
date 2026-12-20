@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { all, carSidecars, copyCar } from '../podium/build.mjs'
 import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
 import { FINISHES, paintPickerHtml } from '../page/paint.ts'
@@ -79,11 +80,12 @@ try {
     const lib = join(work, 'sculpted-lib')
     mkdirSync(lib)
     const makeVlod = () => {
-      const payload = Buffer.from('deflated-geo')
+      const geoRawBytes = 10 * 44 + 5 * 12
+      const payload = deflateSync(Buffer.alloc(geoRawBytes))
       const headerObj = {
         name: 'Valor Duelist', format: 'VLOD1', rig: [], materialCount: 1, materialBytes: 96, images: [],
-        pngBytes: 0, geoRawBytes: 64, geoDeflateOffset: 0, geoDeflateBytes: payload.byteLength,
-        tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 3, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 3 }], geoOffset: 0, geoBytes: 32, idxOffset: 32, idxBytes: 32 })),
+        pngBytes: 0, geoRawBytes, geoDeflateOffset: 0, geoDeflateBytes: payload.byteLength,
+        tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 15, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 15 }], geoOffset: 0, geoBytes: 10 * 44, idxOffset: 10 * 44, idxBytes: 5 * 12 })),
       }
       const jr = Buffer.from(JSON.stringify(headerObj), 'utf8'), jp = Math.ceil(jr.length / 4) * 4, jb = Buffer.alloc(jp, 0x20)
       jr.copy(jb)

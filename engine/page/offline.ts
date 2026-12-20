@@ -69,7 +69,7 @@ function* cityFiles(manifest: Manifest, release: string, base: URL): Generator<R
   // The static build has sf/current.json and bay/ beside sf/. Deploy flattens sf/ into /.
   const root = new URL('../../', base)
   for (const r of extra.objects) {
-    if (!/^(bay|characters|page\/valet|races|kept|wheels|husk)\/[a-zA-Z0-9_.-]+$/.test(r.path)) throw new Error('Invalid city path')
+    if (!/^(bay|characters|page\/valet|races|kept|wheels|husk|sculpted)\/[a-zA-Z0-9_.-]+$/.test(r.path)) throw new Error('Invalid city path')
     const at = new URL(r.path, /^(bay|characters|page)\//.test(r.path) ? new URL('../', root) : root)
     // Separate changed assets from stale-while-revalidate responses at the same address.
     at.searchParams.set('offline', r.sha256)

@@ -117,6 +117,9 @@ function showroom(workbench: AssetWorkbench) {
     const data: unknown = await response.json()
     const id = idOf(item)
     const sc = resolveSculpted(item.sculpted)
+    if (sc && !workbench.setSculptedDisplay && !item.pack) {
+      throw new Error(`Sculpted 5-tier car display for ${id} is not wired on this podium build yet (#2163)`)
+    }
     if (sc && workbench.setSculptedDisplay) {
       await workbench.setHuskDisplay?.(false)
       await workbench.setSculptedDisplay(true, { name: id, ...sc })

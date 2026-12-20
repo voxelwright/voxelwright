@@ -11,6 +11,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { deflateSync } from 'node:zlib'
 import { writeContainer } from '../sf/oracle-diff.mjs'
 import { HUSK_MAGIC } from '../sf/husk-read.mjs'
 import {
@@ -93,11 +94,12 @@ try {
   // 3b. Sculpted 5-tier VLOD1 portrait target resolution (--sculpted, --sculpted-dir, and release sculpted record) + buildSculptedStageCore.
   const sculptedDir = join(tmp, 'sculpted')
   mkdirSync(join(sculptedDir, 'valor_duelist'), { recursive: true })
-  const vlodPayload = Buffer.from('deflated-geo')
+  const vlodRawBytes = 10 * 44 + 5 * 12
+  const vlodPayload = deflateSync(Buffer.alloc(vlodRawBytes))
   const vlodHeader = Buffer.from(JSON.stringify({
     name: 'Valor Duelist', format: 'VLOD1', rig: [], materialCount: 1, materialBytes: 96, images: [],
-    pngBytes: 0, geoRawBytes: 64, geoDeflateOffset: 0, geoDeflateBytes: vlodPayload.byteLength,
-    tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 3, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 3 }], geoOffset: 0, geoBytes: 32, idxOffset: 32, idxBytes: 32 })),
+    pngBytes: 0, geoRawBytes: vlodRawBytes, geoDeflateOffset: 0, geoDeflateBytes: vlodPayload.byteLength,
+    tiers: [1, 2, 3, 4].map((level) => ({ level, vertices: 10, triangles: 5, shadowCount: 15, batches: [{ glass: false, cabin: false, tex: [], first: 0, count: 15 }], geoOffset: 0, geoBytes: 10 * 44, idxOffset: 10 * 44, idxBytes: 5 * 12 })),
   }), 'utf8')
   const vlodPad = Math.ceil(vlodHeader.length / 4) * 4, vlodJson = Buffer.alloc(vlodPad, 0x20); vlodHeader.copy(vlodJson)
   const vlodHead = Buffer.alloc(20)

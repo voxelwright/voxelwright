@@ -18,7 +18,7 @@
 //
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
-import { addFactoryCar, addSculptedCar, resolveSculptedPackage } from './factory-car.mjs'
+import { addFactoryCar, addSculptedCar, isPureSculptedOnly, resolveSculptedPackage } from './factory-car.mjs'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -158,9 +158,20 @@ function main(argv) {
   }
   console.log('retired:', retire(lib).join(' ') || 'none left')
   for (const id of add) {
-    const sculptedMatch = sculptedDirs.map((dir) => resolveSculptedPackage(dir, id)).find(Boolean)
-    if (sculptedMatch) addSculptedCar(lib, sculptedMatch.dir, id)
+    const sculptedDir = sculptedDirs.find((dir) => resolveSculptedPackage(dir, id))
+    if (sculptedDir) addSculptedCar(lib, sculptedDir, id)
     else addFactoryCar(lib, garage, id)
+  }
+  if (doPin) {
+    const unrenderable = add.filter((id) => {
+      const p = join(lib, `${id}.json`)
+      return existsSync(p) && isPureSculptedOnly(JSON.parse(readFileSync(p, 'utf8')))
+    })
+    if (unrenderable.length) {
+      throw new Error(
+        `cannot --pin sculpted-only car(s) (${unrenderable.join(', ')}) without a fallback husk pack until the VLOD1 runtime consumer & workbench setSculptedDisplay hook (#2163) land; drop --pin to stage a candidate release or keep an existing husk pack alongside sculpted`,
+      )
+    }
   }
   // The same library restocked again is the release already staged (release.py refuses to overwrite it).
   const staged = spawnSync(PY, ['engine/sf/release.py', '--restock', '--cars', lib, '--base', pinHash, '-', PAINT], { cwd: repo, encoding: 'utf8' })

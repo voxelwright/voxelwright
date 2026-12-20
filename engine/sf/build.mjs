@@ -96,7 +96,7 @@ for (const dir of huskDirs) {
     if (/\.bin$/i.test(name)) huskPacks.push(join(dir, name))
   }
 }
-const sculptedPackages = []
+const localSculptedPackages = []
 for (const dir of sculptedDirs) {
   if (!existsSync(dir)) fail(`--sculpted-dir ${dir} does not exist`)
   const seenLocal = new Set()
@@ -106,15 +106,31 @@ for (const dir of sculptedDirs) {
     const pkg = resolveSculptedPackage(dir, id)
     if (!pkg) continue
     seenLocal.add(id)
-    sculptedPackages.push({
+    let fit
+    if (pkg.manifestPath) {
+      try {
+        const m = JSON.parse(readFileSync(pkg.manifestPath, 'utf8'))
+        if (Number.isFinite(Number(m?.fit)) && Number(m.fit) > 0) fit = Number(m.fit)
+      } catch { /* ignore unreadable manifest here; addSculptedCar enforces on release import */ }
+    }
+    if (fit === undefined && pkg.corePath) {
+      try {
+        const c = JSON.parse(readFileSync(pkg.corePath, 'utf8'))
+        if (Number.isFinite(Number(c?.sculpted?.fit)) && Number(c.sculpted.fit) > 0) fit = Number(c.sculpted.fit)
+      } catch { /* ignore */ }
+    }
+    localSculptedPackages.push({
       id,
+      source: 'local',
       format: 'vlod1',
+      ...(fit !== undefined ? { fit } : {}),
       base: { file: pkg.basePath, name: `${id}_base.vlod` },
       hi: { file: pkg.hiPath, name: `${id}_hi.glb` },
       ...(pkg.understructurePath ? { understructure: { file: pkg.understructurePath, name: `${id}_understructure.glb` } } : {}),
     })
   }
 }
+const pinnedSculptedPackages = []
 const wheelPackArgs = process.argv.flatMap((a, i) => (a === '--wheel' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const wheelDirs = process.argv.flatMap((a, i) => (a === '--wheels-dir' && process.argv[i + 1] ? [resolve(process.argv[i + 1])] : []))
 const defaultWheelsDir = join(root, 'page', 'wheels')
@@ -647,7 +663,7 @@ if (manifest.cars?.index && !streetManifest) {
       for (const part of [sc.base, sc.hi, ...(sc.understructure ? [sc.understructure] : [])]) {
         if (manifest.cars.objects[part.url]?.sha256 !== part.sha256) fail(`missing pinned sculpted asset ${part.name}`)
       }
-      sculptedPackages.push(sc)
+      pinnedSculptedPackages.push({ ...sc, source: 'pinned' })
     }
   }
 }
@@ -699,8 +715,12 @@ if (wheelPacks.length) {
   console.log(`  wheels library: ${realm.wheels.length} WHL1 packs (${realm.wheels.join(', ')})`)
 }
 // ── Shipped 5-tier sculpted VLOD1 vehicle packages (#2161, #2162): copied to `sf/sculpted/` and listed in `realm.sculpted` ──
+// Pinned packages load first; explicit `--sculpted-dir` entries override a pinned car for local `--fast` iteration,
+// while conflicting duplicates across multiple `--sculpted-dir` flags fail loudly.
+const sculptedPackages = [...pinnedSculptedPackages, ...localSculptedPackages]
 if (sculptedPackages.length) {
   const shippedSculpted = new Map()
+  const seenLocalById = new Map()
   mkdirSync(join(out, 'sf', 'sculpted'), { recursive: true })
   for (const pkg of sculptedPackages) {
     const baseBytes = readFileSync(pkg.base.file)
@@ -716,19 +736,28 @@ if (sculptedPackages.length) {
       const underBytes = readFileSync(pkg.understructure.file)
       try { underInfo = inspectSculptedGlbFile(pkg.understructure.name, underBytes, { release: !fast }) } catch (e) { fail(`sculpted ${pkg.id}: ${e.message}`) }
       if (pkg.understructure.sha256 && underInfo.sha256 !== pkg.understructure.sha256) fail(`sculpted ${pkg.id}: ${pkg.understructure.name} SHA-256 mismatch`)
-      copyFileSync(pkg.understructure.file, join(out, 'sf', 'sculpted', pkg.understructure.name))
     }
+    if (pkg.source === 'local') {
+      const prev = seenLocalById.get(pkg.id)
+      if (prev && (prev.baseSha !== baseInfo.sha256 || prev.hiSha !== hiInfo.sha256 || prev.underSha !== (underInfo?.sha256 ?? null))) {
+        fail(`duplicate --sculpted-dir package for ${pkg.id}: ${prev.file} and ${pkg.base.file}`)
+      }
+      seenLocalById.set(pkg.id, { file: pkg.base.file, baseSha: baseInfo.sha256, hiSha: hiInfo.sha256, underSha: underInfo?.sha256 ?? null })
+    }
+    const replacingPinned = pkg.source === 'local' && shippedSculpted.has(pkg.id)
+    if (underInfo) copyFileSync(pkg.understructure.file, join(out, 'sf', 'sculpted', pkg.understructure.name))
+    else if (replacingPinned) rmSync(join(out, 'sf', 'sculpted', `${pkg.id}_understructure.glb`), { force: true })
     copyFileSync(pkg.base.file, join(out, 'sf', 'sculpted', pkg.base.name))
     copyFileSync(pkg.hi.file, join(out, 'sf', 'sculpted', pkg.hi.name))
     shippedSculpted.set(pkg.id, {
       id: pkg.id,
       format: 'vlod1',
-      base: { url: `sculpted/${pkg.base.name}`, sha256: baseInfo.sha256, bytes: baseInfo.bytes },
-      hi: { url: `sculpted/${pkg.hi.name}`, sha256: hiInfo.sha256, bytes: hiInfo.bytes },
-      ...(underInfo ? { understructure: { url: `sculpted/${pkg.understructure.name}`, sha256: underInfo.sha256, bytes: underInfo.bytes } } : {}),
+      base: { url: `sculpted/${pkg.base.name}?v=${baseInfo.sha256.slice(0, 12)}`, sha256: baseInfo.sha256, bytes: baseInfo.bytes },
+      hi: { url: `sculpted/${pkg.hi.name}?v=${hiInfo.sha256.slice(0, 12)}`, sha256: hiInfo.sha256, bytes: hiInfo.bytes },
+      ...(underInfo ? { understructure: { url: `sculpted/${pkg.understructure.name}?v=${underInfo.sha256.slice(0, 12)}`, sha256: underInfo.sha256, bytes: underInfo.bytes } } : {}),
       ...(pkg.fit !== undefined ? { fit: pkg.fit } : {}),
     })
-    console.log(`  sculpted ${pkg.id}: base ${(baseInfo.bytes / 1048576).toFixed(2)} MiB + hi ${(hiInfo.bytes / 1048576).toFixed(2)} MiB${underInfo ? ` + understructure ${(underInfo.bytes / 1048576).toFixed(2)} MiB` : ''}`)
+    console.log(`  sculpted ${pkg.id}${replacingPinned ? ' (local override)' : ''}: base ${(baseInfo.bytes / 1048576).toFixed(2)} MiB + hi ${(hiInfo.bytes / 1048576).toFixed(2)} MiB${underInfo ? ` + understructure ${(underInfo.bytes / 1048576).toFixed(2)} MiB` : ''}`)
   }
   realm.sculpted = [...shippedSculpted.values()].sort((a, b) => a.id.localeCompare(b.id))
 }
