@@ -1329,26 +1329,36 @@ export async function createCombatTools(
 
     if (!muzzleHit) return true
     const flesh = muzzleHit.npcSeed !== undefined
-    const hard = muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS
+    const tireHit = !flesh && (muzzleHit.bodyId || muzzleHit.car)
+      ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null)
+      : null
+    const hard = !tireHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
     const bits = spec.impactCaliber >= 2 ? 16 : 10
     if (flesh) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [0.36, 0.035, 0.06], 36, 'flesh')
+    } else if (tireHit) {
+      // Pressurized air & road dust puff at the punctured tire sidewall (no steel sparks on rubber).
+      sparksOf(tireHit.hitWorld, tireHit.puffDir, bits + 4, [0.76, 0.75, 0.72], 42, 'dust')
+      cb.emitImpactDust?.(tireHit.hitWorld, tireHit.puffDir, MAT.ASPHALT, spec.impactCaliber)
+      audio?.tireDeflate?.({ at: tireHit.hitWorld, force: 0.88 })
     } else if (hard) {
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, [1, 0.75, 0.4], 50)
     } else {
       const dust: V3 = muzzleHit.material === MAT.BRICK ? [0.60, 0.29, 0.18] : [0.58, 0.51, 0.42]
       sparksOf(muzzleHit.pos, muzzleHit.normal, bits, dust, 28, 'dust')
     }
-    if (!flesh) {
+    if (!flesh && !tireHit) {
       cb.emitImpactDust?.(muzzleHit.pos, muzzleHit.normal, muzzleHit.material, spec.impactCaliber)
     }
-    audio?.bulletImpact?.(
-      muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
-      { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
-    )
+    if (!tireHit) {
+      audio?.bulletImpact?.(
+        muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
+        { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
+      )
+    }
     const along = unit(path)
     const grazing = Math.abs(dot(along, muzzleHit.normal)) < 0.35
-    if (muzzleHit.hard && grazing) {
+    if (hard && muzzleHit.hard && grazing) {
       ricochets++
       const out = unit(add(reflect(along, muzzleHit.normal), mul(muzzleHit.normal, 0.08)))
       const again = cb.raycast?.(add(muzzleHit.pos, mul(muzzleHit.normal, 0.2)), out, 600) ?? null

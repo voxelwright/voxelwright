@@ -101,10 +101,28 @@ pub extern "C" fn living_drive_aux(id: u32, boost: f32, wetness: f32, surface_gr
     INSTANCE.with_borrow_mut(|i| moving(i).drive_aux(id, boost, wetness, surface_grip) as u32)
 }
 
-/// Repairs a rolling vehicle's collision hull and wheels lost in crashes. Returns 1 if the vehicle exists.
+/// Repairs a rolling vehicle's collision hull, breakaway panels, tires, and wheels lost in crashes. Returns 1 if the vehicle exists.
 #[unsafe(no_mangle)]
 pub extern "C" fn living_repair(id: u32) -> u32 {
     INSTANCE.with_borrow_mut(|i| keeping(i, |b| b.repair(id)) as u32)
+}
+
+/// Punctures wheel `wheel_idx` (`0..4`, foot index) on rolling vehicle `id`, initiating deterministic pressure bleed (#2168).
+/// Returns 1 if the vehicle and attached wheel exist, 0 otherwise.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_puncture_tire(id: u32, wheel_idx: u32) -> u32 {
+    INSTANCE.with_borrow_mut(|i| moving(i).puncture_tire(id, wheel_idx as usize) as u32)
+}
+
+/// Tests world-space hit point `(wx, wy, wz)` against all attached wheels' rubber tire annuli on rolling vehicle `id` (#2168).
+/// Punctures the struck wheel and returns its foot index `0..3`, or `-1` if the shot missed every tire rubber annulus.
+#[unsafe(no_mangle)]
+pub extern "C" fn living_puncture_tire_at(id: u32, wx: f32, wy: f32, wz: f32) -> i32 {
+    INSTANCE.with_borrow_mut(|i| {
+        moving(i)
+            .puncture_tire_at(id, [wx, wy, wz])
+            .map_or(-1, |idx| idx as i32)
+    })
 }
 
 /// Whether a blow that would break a rolling vehicle spares it and marks it wrecked instead (#704, a race keeps its

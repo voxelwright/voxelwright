@@ -15,7 +15,7 @@
 //
 //   node ../kits/test/vehicle-damage-snapshot.mjs
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -655,6 +655,18 @@ try {
   const spawned = await clientA.alive.spawn(making)
   assert.ok(spawned.alive && spawned.ref, 'shared spawn succeeded')
 
+  // Also spawn a second car so we can verify M2 durable tire damage across restart + motor retune (#2168).
+  const tireLow = [760, gInfo.ground + 3, 4120]
+  const tireSnapIn = damageOf({
+    ...freshDamageSnapshot(2),
+    tire_pressure: [0, 1, 1, 0],
+    tire_punctured: 0b1001,
+    tire_shredded: 0b1000,
+  })
+  assert.ok(tireSnapIn, 'valid tire damage snapshot built')
+  const tireSpawned = await clientA.alive.spawn(car(tireLow))
+  assert.ok(tireSpawned.alive && tireSpawned.ref, 'tire-damaged shared vehicle spawn succeeded')
+
   // Verify shared spawn preserved HMS1 `hero` & HSK1 `husk` in `/world/things` AND mounted HMS1 on clientA.
   const thingsBefore = await (await fetch(`${server.url}/world/things`)).json()
   const recBefore = thingsBefore.find((t) => t.id === spawned.ref)
@@ -785,12 +797,25 @@ try {
   await waitFor(() => spawned.appliedDamageRev >= finalDurDmg.rev, 4000)
   const defPreStop = clientA.alive.damage(spawned)
 
-  // Stop live streams, restart the server from the SAME `world.log` file (full snapshot restore!), and verify!
+  // Stop live streams, append a durable world-owned tire-damage ECHO record for `tireSpawned` into `worldLog`,
+  // then restart the server from the SAME `world.log` file (full snapshot restore!) and verify!
+  const tireRecPreStop = thingsPreStop.find((t) => t.id === tireSpawned.ref)
+  assert.ok(tireRecPreStop?.controls, 'tire vehicle record exists before stop')
   streamA.abort()
   streamSlow.abort()
   await Promise.allSettled([pumpA, pumpSlow])
   server.stop()
   await wait(300)
+
+  const tireEchoPayload = Buffer.from(JSON.stringify({
+    by: 'the world',
+    thing: { id: tireSpawned.ref, controls: { ...tireRecPreStop.controls, damage: tireSnapIn } },
+  }), 'utf8')
+  const tireEchoHdr = Buffer.alloc(12)
+  tireEchoHdr.writeUInt32LE(ECHO, 0)
+  tireEchoHdr.writeUInt32LE(0, 4)
+  tireEchoHdr.writeUInt32LE(tireEchoPayload.length, 8)
+  appendFileSync(worldLog, Buffer.concat([tireEchoHdr, tireEchoPayload]))
 
   server = await serve('/dev/null', ['--world', worldLog])
   const thingsAfter = await (await fetch(`${server.url}/world/things`)).json()
@@ -799,6 +824,37 @@ try {
   assert.equal(recAfter?.controls?.hero?.descriptor?.sha256, SHA_A, 'restarted server kept HMS1 hero descriptor')
   assert.equal(recAfter?.controls?.husk?.id, 'toro_furia_60', 'restarted server kept HSK1 husk reference')
   assert.equal(recAfter?.controls?.motor?.mass?.mass, OWN_WEIGHT, 'restarted server kept the weight the car was given')
+  const tireRecAfter = thingsAfter.find((t) => t.id === tireSpawned.ref)
+  assert.ok(tireRecAfter?.controls?.damage, 'restarted server kept tire-damaged vehicle durable damage')
+  assert.deepEqual(
+    tireRecAfter.controls.damage.tire_pressure?.map((v) => +v.toFixed(2)),
+    [0, 1, 1, 0],
+    'restarted server preserved tire_pressure across restart (#2168)',
+  )
+  assert.equal(tireRecAfter.controls.damage.tire_punctured, 0b1001, 'restarted server preserved tire_punctured')
+  assert.equal(tireRecAfter.controls.damage.tire_shredded, 0b1000, 'restarted server preserved tire_shredded')
+
+  // Retune the restored tire-damaged vehicle's motor to verify `syncPhysicalIntoDamage` + `applyMotorWithDamage` + `compactDamage` keep all 3 tire fields!
+  const tireRetuneRes = await fetch(`${server.url}/world/ask`, {
+    method: 'POST',
+    body: JSON.stringify({
+      by: 'tester',
+      thing: {
+        id: tireSpawned.ref,
+        controls: { scheme: 'drive', motor: { ...car(tireLow).motor, power: 140 } },
+      },
+      wait: true,
+    }),
+  })
+  assert.equal(tireRetuneRes.status, 202, 'retuning tire-damaged vehicle controls accepted')
+  const tireAfterRetune = (await (await fetch(`${server.url}/world/things`)).json()).find((t) => t.id === tireSpawned.ref)
+  assert.deepEqual(
+    tireAfterRetune?.controls?.damage?.tire_pressure?.map((v) => +v.toFixed(2)),
+    [0, 1, 1, 0],
+    'motor retune preserved tire_pressure in world.mjs',
+  )
+  assert.equal(tireAfterRetune?.controls?.damage?.tire_punctured, 0b1001, 'motor retune preserved tire_punctured in world.mjs')
+  assert.equal(tireAfterRetune?.controls?.damage?.tire_shredded, 0b1000, 'motor retune preserved tire_shredded in world.mjs')
 
   const heroRestored = makeFakeHeroRenderer()
   const clientRestored = makeHeadlessClient({ baseUrl: server.url, heroRenderer: heroRestored.renderer })
@@ -837,6 +893,15 @@ try {
   })
   const liveAfterRestart = await waitFor(() => (restoredThing.state ? restoredThing.state : null), 4000)
   assert.ok(liveAfterRestart?.needsRepair === true, `restarted core.wasm applied physical hull/panel damage (LIVE needsRepair=${liveAfterRestart?.needsRepair})`)
+  const restoredTireThing = await waitFor(() => clientRestored.alive.things.find((x) => x.ref === tireSpawned.ref) ?? null, 5000)
+  assert.ok(restoredTireThing, 'restarted-server client saw tire-damaged vehicle')
+  restoredTireThing.state = undefined
+  await fetch(`${server.url}/world/drive`, {
+    method: 'POST',
+    body: JSON.stringify({ by: 'tester', id: tireSpawned.ref, go: 0.1, turn: 0, rise: 0, roll: false, jump: false }),
+  })
+  const liveTireAfterRestart = await waitFor(() => (restoredTireThing.state ? restoredTireThing.state : null), 4000)
+  assert.ok(liveTireAfterRestart?.needsRepair === true, `restarted core.wasm applied restored tire damage (LIVE needsRepair=${liveTireAfterRestart?.needsRepair})`)
   streamRestored.abort()
   await Promise.allSettled([pumpRestored])
   const defRestored = clientRestored.alive.damage(restoredThing)
@@ -848,7 +913,7 @@ try {
   assert.deepEqual(recAfter.controls.damage.hull_crush, finalDurDmg.hull_crush, 'restarted server preserved physical hull_crush')
   assert.equal(recAfter.controls.damage.detached_panels, finalDurDmg.detached_panels, 'restarted server preserved detached_panels')
   assert.equal(restoredThing.husk?.id, 'toro_furia_60', 'restarted-server client preserved HSK1 husk reference')
-  console.log('  ok   full server restart restored identical visual deformation, core LIVE needsRepair, breakaway partMask, hull_crush, and HMS1/HSK1 parity')
+  console.log('  ok   full server restart restored identical visual deformation, core LIVE needsRepair, tire damage, breakaway partMask, hull_crush, and HMS1/HSK1 parity')
 } finally {
   server.stop()
   await wait(250)

@@ -8,7 +8,7 @@
 import { BUS, type Play, type Sound } from './sound.ts'
 import type { Patch } from './patch.ts'
 import { tagCue, tagCues } from './ai.ts'
-import { MATERIALS } from './kinds.ts'
+import { MATERIALS, WORLD } from './kinds.ts'
 import { chance } from '../residents.ts'
 
 export type Vec3 = readonly [number, number, number]
@@ -1051,6 +1051,10 @@ export interface CombatSound {
   policeShotsFired(opts?: CombatPlayOpts & { force?: number; cooldown?: number }): boolean
   /** Metallic grazing ricochet zing with fast downward pitch chirp. */
   ricochet(opts?: CombatPlayOpts & { force?: number; pitch?: number; size?: number }): boolean
+  /** Pressurized vehicle tire puncture air-escape deflation hiss (#2168). */
+  tireDeflate(opts?: CombatPlayOpts & { force?: number; size?: number }): boolean
+  /** Bare-rim metallic asphalt scrape burst when rolling on a shredded tire (#2168). */
+  rimScrape(opts?: CombatPlayOpts & { force?: number; intensity?: number; pitch?: number; size?: number; dur?: number }): boolean
   /** Concussive shockwave boom: crisp crack + boom when open, low-pass muffled sub-thump when occluded (boolean or 0..1). */
   shockwaveBoom(opts?: CombatPlayOpts & { force?: number; radius?: number; occluded?: boolean | number }): boolean
   /** Continuous (`active: true/false`) or timed thermal laser hum and ablation sizzle. */
@@ -1478,6 +1482,36 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
         ...spatial(opts, 34, true),
         force,
         pitch: opts?.pitch !== undefined ? clamp(opts.pitch, 260, 3200, 840) : undefined,
+        size,
+      })
+    },
+
+    tireDeflate(opts) {
+      const force = clamp(opts?.force ?? 0.85, 0.12, 1, 0.85)
+      const size = clamp(opts?.size ?? 1, 0.65, 1.5, 1) * vary(0.05)
+      return voice.play(WORLD.tireDeflate, {
+        ...spatial(opts, 14, false),
+        force,
+        size,
+      })
+    },
+
+    rimScrape(opts) {
+      const rawIntensity = opts?.intensity
+      if (rawIntensity !== undefined && (!Number.isFinite(rawIntensity) || rawIntensity <= 0.02)) return false
+      const force = clamp(rawIntensity ?? opts?.force ?? 0.72, 0.1, 1, 0.72)
+      const size = clamp(opts?.size ?? 1, 0.6, 1.8, 1) * vary(0.06)
+      const rawPitch = opts?.pitch
+      const pitchHz = rawPitch === undefined
+        ? undefined
+        : rawPitch > 0 && rawPitch <= 4
+          ? clamp(WORLD.rimScrape.pitch * rawPitch, 240, 1400, WORLD.rimScrape.pitch)
+          : clamp(rawPitch, 240, 1400, WORLD.rimScrape.pitch)
+      return voice.play(WORLD.rimScrape, {
+        ...spatial(opts, 14, false),
+        force,
+        pitch: pitchHz,
+        dur: clamp(opts?.dur ?? 0.28, 0.08, 0.6, 0.28),
         size,
       })
     },

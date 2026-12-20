@@ -32,6 +32,42 @@ const MIN_PASSIVE_LONG_DENOM: f32 = 20.0;
 const MIN_LAT_DENOM: f32 = 10.0;
 /// Speed threshold (cells/s, ~5.4 km/h) above which ABS modulates service braking torque.
 const ABS_MIN_SPEED: f32 = 15.0;
+/// Tire deflation rate once punctured (pressure/s; `1.0 -> 0.0` in ~0.87 s at 120 Hz, deterministic).
+pub(crate) const TIRE_DEFLATE_RATE: f32 = 1.15;
+/// Corner suspension-reach drop when a tire is completely flat (cells; produces ~8–10 cm actual chassis-corner drop against the ARB & other 3 springs).
+pub(crate) const TIRE_FLAT_DROP_CELLS: f32 = 1.25;
+/// Additional suspension-reach drop once flat rubber shreds off the rim (cells; adds ~2 cm actual chassis-corner drop).
+pub(crate) const TIRE_SHRED_EXTRA_DROP_CELLS: f32 = 0.30;
+/// Tire pressure threshold at or below which fast rolling wears through the carcass toward shredding.
+pub(crate) const TIRE_FLAT_PRESSURE: f32 = 0.05;
+/// Minimum rolling speed (cells/s; 83.33 cells/s = 30 km/h) to accumulate flat-tire shred wear.
+pub(crate) const TIRE_SHRED_MIN_SPEED: f32 = 83.33;
+/// Cap on shred-wear accumulation rate (cells/s; ~47 km/h) so shredding takes ~4–6 s at >= 30 km/h.
+const TIRE_SHRED_RATE_CAP: f32 = 130.0;
+/// Accumulated flat-roll distance (cells; 500 cells = 50 m -> ~6.0 s at 30 km/h, ~4.5 s at 40 km/h, ~3.85 s at >= 47 km/h).
+pub(crate) const TIRE_SHRED_DIST_CELLS: f32 = 500.0;
+/// Inner alloy rim radius fraction of tire outer radius (`radial < TIRE_RIM_RATIO * r_outer` hits rim/hub, not rubber).
+pub(crate) const TIRE_RIM_RATIO: f32 = 0.62;
+/// Slight tread-crown outer tolerance multiplier for projectile tire-envelope hit detection.
+pub(crate) const TIRE_OUTER_MARGIN: f32 = 1.05;
+
+/// Deterministic zero-libm smooth periodic wave in `[-1, 1]` from phase in radians (used for speed-coupled flat wobble).
+#[inline]
+fn flat_wobble_wave(phase_rad: f32) -> f32 {
+    if !phase_rad.is_finite() {
+        return 0.0;
+    }
+    let turns = phase_rad * (0.5 / std::f32::consts::PI);
+    let u = turns - turns.floor(); // [0, 1)
+    // Smooth odd-symmetric quadratic sine approximation: 0 at 0/0.5/1, +1 at 0.25, -1 at 0.75.
+    if u < 0.5 {
+        let t = u * 2.0; // [0, 1)
+        4.0 * t * (1.0 - t)
+    } else {
+        let t = (u - 0.5) * 2.0; // [0, 1)
+        -4.0 * t * (1.0 - t)
+    }
+}
 
 /// Drivetrain layout derived from the vehicle's driving feet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -70,6 +106,8 @@ pub struct WheelDyn {
     last_vx: f32,
     /// What it carried in the last step over what it carries standing still (`0` off the ground, `4` at most).
     pub(crate) load: f32,
+    /// Accumulated angular roll phase in `[0, TAU)` (radians), integrated from `omega * h` so deflation never causes phase jumps (#2168).
+    pub(crate) wobble_phase: f32,
     /// The most of each since the page was last told.
     pub(crate) peak: WheelPeaks,
 }
@@ -163,6 +201,7 @@ impl WheelDyn {
             was_grounded: false,
             last_vx: 0.0,
             load: 0.0,
+            wobble_phase: 0.0,
             peak: WheelPeaks { ratio: 0.0, angle: 0.0, over: 0.0, slide: 0.0, land: 0.0, cut: 0.0 },
         }
     }
@@ -218,6 +257,7 @@ impl WheelDyn {
         self.was_grounded = false;
         self.last_vx = 0.0;
         self.load = 0.0;
+        self.wobble_phase = 0.0;
         self.peak = WheelPeaks::default();
     }
 }
@@ -297,6 +337,14 @@ pub struct VehicleState {
     pub(crate) carved_wheels: u8,
     /// What each of the first four wheels can still take (`1.0` whole, `0.0` sheared off).
     pub wheel_health: [f32; 4],
+    /// Per-wheel tire air pressure (`1.0` fully inflated -> `0.0` completely flat), indexed by foot index `0..4` (#2168).
+    pub tire_pressure: [f32; 4],
+    /// 4-bit mask of punctured tires (`1 << foot_idx`) actively bleeding pressure (#2168).
+    pub tire_punctured: u8,
+    /// 4-bit mask of shredded tires (`1 << foot_idx`) riding on the bare alloy rim (#2168).
+    pub tire_shredded: u8,
+    /// Accumulated flat-roll distance (cells) at speed >= 30 km/h toward shredding each tire (#2168).
+    pub(crate) tire_flat_dist: [f32; 4],
     /// Breakaway body panels detached (`0..5` bits: `0=frontBumper, 1=rearBumper, 2=hood, 3=trunk, 4=doorL, 5=doorR`, #584).
     pub detached_panels: u8,
     /// Breakaway panels permanently gone because a subsequent carve cropped away their mounting cells (#1141).
@@ -423,6 +471,10 @@ impl VehicleState {
             detached_wheels: 0,
             carved_wheels: 0,
             wheel_health: [1.0; 4],
+            tire_pressure: [1.0; 4],
+            tire_punctured: 0,
+            tire_shredded: 0,
+            tire_flat_dist: [0.0; 4],
             detached_panels: 0,
             carved_panels: 0,
             panel_health: [1.0; 6],
@@ -479,6 +531,10 @@ impl VehicleState {
         self.detached_wheels = 0;
         self.carved_wheels = 0;
         self.wheel_health = [1.0; 4];
+        self.tire_pressure = [1.0; 4];
+        self.tire_punctured = 0;
+        self.tire_shredded = 0;
+        self.tire_flat_dist = [0.0; 4];
         self.detached_panels = 0;
         self.panel_health = [1.0; 6];
         self.steer_rad = 0.0;
@@ -520,6 +576,119 @@ impl VehicleState {
     #[inline]
     pub fn wheel_detached(&self, index: usize) -> bool {
         index < 8 && (self.detached_wheels & (1u8 << index)) != 0
+    }
+
+    #[inline]
+    pub fn tire_punctured(&self, index: usize) -> bool {
+        index < 4 && (self.tire_punctured & (1u8 << index)) != 0
+    }
+
+    #[inline]
+    pub fn tire_shredded(&self, index: usize) -> bool {
+        index < 4 && (self.tire_shredded & (1u8 << index)) != 0
+    }
+
+    /// True while any attached punctured tire is still bleeding air toward `0.0` (keeps parked cars awake until settled).
+    #[inline]
+    pub fn has_deflating_tire(&self) -> bool {
+        for i in 0..4 {
+            if !self.wheel_detached(i) && self.tire_punctured(i) && self.tire_pressure[i] > 0.0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True if any tire has lost air, been punctured, or been shredded to the bare rim.
+    #[inline]
+    pub fn has_tire_damage(&self) -> bool {
+        self.tire_punctured != 0 || self.tire_shredded != 0 || self.tire_pressure.iter().any(|&p| p < 0.999)
+    }
+
+    /// Ride-height / effective outer-radius drop (cells) for wheel `index` due to deflation and shredding.
+    #[inline]
+    pub fn tire_radius_drop(&self, index: usize, nominal_reach: f32) -> f32 {
+        if index >= 4 || self.wheel_detached(index) {
+            return 0.0;
+        }
+        let shredded = self.tire_shredded(index);
+        let deflate = if shredded { 1.0 } else { (1.0 - self.tire_pressure[index]).clamp(0.0, 1.0) };
+        let drop = TIRE_FLAT_DROP_CELLS * deflate + if shredded { TIRE_SHRED_EXTRA_DROP_CELLS } else { 0.0 };
+        drop.min((nominal_reach - 1.5).max(0.0))
+    }
+
+    /// Effective suspension ray reach (cells) after accounting for tire deflation & bare-rim shredding.
+    #[inline]
+    pub fn effective_foot_reach(&self, index: usize, nominal_reach: f32) -> f32 {
+        (nominal_reach - self.tire_radius_drop(index, nominal_reach)).max(1.0)
+    }
+
+    /// Punctures intact wheel `index` (`0..4`). Returns `true` only on a new puncture; rejects detached,
+    /// already-punctured, already-flat, and already-shredded wheels so repeat shots never re-trigger deflation SFX.
+    pub fn puncture_tire(&mut self, index: usize, feet_len: usize) -> bool {
+        if index >= 4
+            || index >= feet_len
+            || self.wheel_detached(index)
+            || self.tire_shredded(index)
+            || self.tire_punctured(index)
+            || self.tire_pressure[index] <= 0.0
+        {
+            return false;
+        }
+        self.tire_punctured |= 1u8 << index;
+        true
+    }
+
+    /// Tests a point in chassis local grid coordinates against all attached wheels' rubber tire annuli
+    /// (`[TIRE_RIM_RATIO * r_outer, TIRE_OUTER_MARGIN * r_outer]`), returning the struck foot index `0..4`.
+    /// Hits inside the inner alloy rim radius (`< TIRE_RIM_RATIO * r_outer`), outside the tire crown,
+    /// on detached wheels, or on already-shredded bare rims return `None`.
+    pub fn tire_hit_local(&self, feet: &[super::Foot], front: u8, local_grid: V) -> Option<usize> {
+        if local_grid.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let local_fwd = FRONTS[(front & 3) as usize];
+        let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
+        let (st_sin, st_cos) = self.steer_rad.sin_cos();
+        let mut best: Option<(usize, f32)> = None;
+        for (i, foot) in feet.iter().enumerate().take(4) {
+            if self.wheel_detached(i) || self.tire_shredded(i) {
+                continue;
+            }
+            let r_outer = WheelDyn::radius_from_reach(foot.reach);
+            let r_rim = r_outer * TIRE_RIM_RATIO;
+            let half_width = (r_outer * 0.45).clamp(1.2, 2.6);
+            let susp_off = if foot.road.is_finite() {
+                foot.pressed - SAG * foot.reach
+            } else {
+                0.0
+            };
+            let hub = [foot.at[0], foot.at[1] + susp_off, foot.at[2]];
+            let d = sub(local_grid, hub);
+            let (wheel_fwd, wheel_axle) = if foot.steers {
+                (
+                    add(scale(local_fwd, st_cos), scale(local_right, st_sin)),
+                    sub(scale(local_right, st_cos), scale(local_fwd, st_sin)),
+                )
+            } else {
+                (local_fwd, local_right)
+            };
+            let axial = dot(d, wheel_axle).abs();
+            if axial > half_width {
+                continue;
+            }
+            let dx = dot(d, wheel_fwd);
+            let dy = d[1];
+            let radial = (dx * dx + dy * dy).sqrt();
+            if radial < r_rim || radial > r_outer * TIRE_OUTER_MARGIN {
+                continue;
+            }
+            let d2 = dot(d, d);
+            if best.is_none_or(|(_, prev_d2)| d2 < prev_d2) {
+                best = Some((i, d2));
+            }
+        }
+        best.map(|(i, _)| i)
     }
 
     #[inline]
@@ -1031,6 +1200,9 @@ struct WheelPatch {
     long_cap: f32,
     lat_cap: f32,
     lat_curve_cap: f32,
+    tire_long_mul: f32,
+    tire_lat_mul: f32,
+    tire_extra_rr: f32,
     braking_mode: bool,
     caliper_clamped: bool,
     steers: bool,
@@ -1074,6 +1246,9 @@ const EMPTY_WHEEL: WheelPatch = WheelPatch {
     long_cap: 0.0,
     lat_cap: 0.0,
     lat_curve_cap: 0.0,
+    tire_long_mul: 1.0,
+    tire_lat_mul: 1.0,
+    tire_extra_rr: 0.0,
     braking_mode: false,
     caliper_clamped: false,
     steers: false,
@@ -1118,6 +1293,19 @@ pub(super) fn step_vehicle(
     let right = [-flat[2], 0.0, flat[0]];
 
     let attached_count = (0..live.feet.len()).filter(|&i| !veh.wheel_detached(i)).count();
+
+    // Progressive deterministic deflation of punctured tires (`1.0 -> 0.0` at 120 Hz fixed step, zero RNG, #2168).
+    for idx in 0..live.feet.len().min(4) {
+        if veh.wheel_detached(idx) {
+            continue;
+        }
+        if veh.tire_shredded(idx) {
+            veh.tire_pressure[idx] = 0.0;
+            veh.tire_punctured |= 1u8 << idx;
+        } else if veh.tire_punctured(idx) && veh.tire_pressure[idx] > 0.0 {
+            veh.tire_pressure[idx] = (veh.tire_pressure[idx] - TIRE_DEFLATE_RATE * h).max(0.0);
+        }
+    }
 
     // Fit 2D road plane y = road_grade * along + road_cross * across + c through grounded attached feet.
     let (share_on, road_grade, road_cross) = {
@@ -1270,8 +1458,10 @@ pub(super) fn step_vehicle(
     let local_fwd = FRONTS[live.front as usize];
     let local_right = [-local_fwd[2], 0.0, local_fwd[0]];
 
-    // Damaged/detached front steering wheel alignment pull (#584).
+    // Damaged/detached or deflated/shredded front steering wheel alignment pull + speed-coupled shimmy (#584, #2168).
     let mut front_pull_asym = 0.0f32;
+    let mut front_wobble = 0.0f32;
+    let mut front_severe = false;
     if !flies {
         for (i, f) in live.feet.iter().enumerate().take(4) {
             if !f.steers {
@@ -1288,17 +1478,38 @@ pub(super) fn step_vehicle(
             if side_sign == 0.0 {
                 continue;
             }
-            let dmg = if veh.wheel_detached(i) {
+            let shredded = veh.tire_shredded(i);
+            let detached = veh.wheel_detached(i);
+            let deflate = if shredded { 1.0 } else { (1.0 - veh.tire_pressure[i]).clamp(0.0, 1.0) };
+            let flat_pull = if shredded { 1.05 } else { deflate * 0.88 };
+            if shredded || detached {
+                front_severe = true;
+            }
+            let dmg = if detached {
                 1.0
             } else {
-                (1.0 - veh.wheel_health[i]).clamp(0.0, 1.0)
+                (1.0 - veh.wheel_health[i]).clamp(0.0, 1.0).max(flat_pull)
             };
             front_pull_asym += side_sign * dmg;
+            if !detached && deflate > 0.05 {
+                let amp = if shredded { 1.0 } else { deflate };
+                front_wobble += side_sign * amp * flat_wobble_wave(veh.wheels[i].wobble_phase);
+            }
         }
-        front_pull_asym = front_pull_asym.clamp(-1.0, 1.0);
+        front_pull_asym = front_pull_asym.clamp(-1.05, 1.05);
+        front_wobble = front_wobble.clamp(-1.0, 1.0);
     }
     let pull_speed_scale = (rolls.abs() / 35.0).clamp(0.0, 1.0);
-    let steer_pull = front_pull_asym * 0.14 * pull_speed_scale;
+    // Bound steering pull + wobble to a share of the speed-limited steering authority so opposite lock
+    // always retains positive control at highway speeds (50-120 km/h) while keeping strong hands-off pull.
+    let steer_pull_for = |avail_steer: f32| -> f32 {
+        let avail = avail_steer.abs();
+        let base_cap = (avail * if front_severe { 0.46 } else { 0.36 }).min(0.14);
+        let wobble_cap = (avail * 0.12).min(0.035);
+        let base = (front_pull_asym * 0.14 * pull_speed_scale).clamp(-base_cap, base_cap);
+        let wobble = (front_wobble * 0.035 * pull_speed_scale).clamp(-wobble_cap, wobble_cap);
+        (base + wobble).clamp(-avail * 0.58, avail * 0.58)
+    };
 
     let (rear_sum, rear_n) = live
         .feet
@@ -1403,13 +1614,14 @@ pub(super) fn step_vehicle(
             if slides > 0.0 && steered * catch > 0.0 {
                 steered -= (steered.abs() - asked.abs().max(catch.abs())).max(0.0) * slides * catch.signum();
             }
-            let target = (steered + steer_pull).clamp(-rack, rack);
+            let target = (steered + steer_pull_for(angle)).clamp(-rack, rack);
             let slew = 7.0 * h;
             target.clamp(veh.steer_rad - slew, veh.steer_rad + slew)
         } else {
             let excess_slip = (rear_slip.abs() - 0.14).max(0.0);
             let assist = rear_slip.signum() * (excess_slip * 0.45).min(0.22) * speed_fade * hb_fade;
-            let target = (live.steer * veh.steer_now * curve + assist + steer_pull).clamp(-live.steer * 1.1, live.steer * 1.1);
+            let unassisted_avail = live.steer * curve;
+            let target = (unassisted_avail * veh.steer_now + assist + steer_pull_for(unassisted_avail)).clamp(-live.steer * 1.1, live.steer * 1.1);
             // A car that goes round past side on gets here with its wheels still turned to catch it. They take their time.
             if by_hand && pace > 20.0 && (lat_vel.abs() > rolls.abs() || veh.steer_rad.abs() > live.steer * 1.1) {
                 let slew = 7.0 * h;
@@ -1448,8 +1660,16 @@ pub(super) fn step_vehicle(
 
     // 1. Suspension ray casts, road-profile tracking, surface & wetness sampling.
     for (idx, foot) in live.feet.iter_mut().enumerate() {
+        let tire_drop = veh.tire_radius_drop(idx, foot.reach);
+        let eff_reach = (foot.reach - tire_drop).max(1.0);
+        let shredded = veh.tire_shredded(idx);
+        let tire_deflate = if idx < 4 && !veh.wheel_detached(idx) {
+            if shredded { 1.0 } else { (1.0 - veh.tire_pressure[idx]).clamp(0.0, 1.0) }
+        } else {
+            0.0
+        };
         let wd = &mut veh.wheels[idx.min(MAX_FEET - 1)];
-        let r_wheel = WheelDyn::radius_from_reach(foot.reach);
+        let r_wheel = (WheelDyn::radius_from_reach(foot.reach) - tire_drop * 0.70).max(1.4);
         wd.radius = r_wheel;
         wd.inertia = (0.042 * share * r_wheel * r_wheel).max(4.0);
 
@@ -1478,7 +1698,7 @@ pub(super) fn step_vehicle(
         let r = turn(b.rot, local_r);
         let start = add(b.pos, r);
         let refine = surveyed && down[1] < -0.7;
-        let cast = ray_hit(ground, o, start, down, foot.reach + if refine { 1.0 } else { 0.0 });
+        let cast = ray_hit(ground, o, start, down, eff_reach + if refine { 1.0 } else { 0.0 });
         let (mut fx, mut fz) = (0.0, 0.0);
         let mut surface = None;
         let hit = cast.and_then(|(mut far, cell)| {
@@ -1505,7 +1725,7 @@ pub(super) fn step_vehicle(
                     far = ((start[1] - y) / -down[1]).max(0.0);
                 }
             }
-            (far <= foot.reach).then_some((far, cell))
+            (far <= eff_reach).then_some((far, cell))
         });
         let Some((far, hit_cell)) = hit else {
             foot.pressed += (0.0 - foot.pressed) * (h * 30.0).min(1.0);
@@ -1526,6 +1746,7 @@ pub(super) fn step_vehicle(
             wd.tc_cut = 0.0;
             wd.was_grounded = false;
             foot.spun += wd.omega * r_wheel * h;
+            wd.wobble_phase = (wd.wobble_phase + wd.omega * h).rem_euclid(std::f32::consts::TAU);
             continue;
         };
         live.on += 1;
@@ -1592,8 +1813,22 @@ pub(super) fn step_vehicle(
             (foot.road, foot.rise) = (met, 0.0);
         }
         foot.relief = relief;
-        foot.pressed = (foot.reach - (start[1] - foot.road - relief) / -down[1].min(-0.2)).clamp(0.0, foot.reach);
+        // Speed-coupled rhythmic flat/rim thump (zero at standstill; oscillates at wheel revolution frequency when moving).
+        let wobble_bump = if tire_deflate > 0.05 {
+            let v_hub = b.speed_at(r);
+            let hub_spd = (v_hub[0] * v_hub[0] + v_hub[2] * v_hub[2]).sqrt();
+            let wobble_spd = (hub_spd / 25.0).clamp(0.0, 1.0);
+            if wobble_spd > 0.1 {
+                veh.road_pulse = veh.road_pulse.max(if shredded { 3 } else { 2 });
+            }
+            let amp = if shredded { 0.16 } else { 0.12 * tire_deflate };
+            amp * wobble_spd * flat_wobble_wave(wd.wobble_phase)
+        } else {
+            0.0
+        };
+        foot.pressed = (eff_reach - (start[1] - foot.road - relief) / -down[1].min(-0.2) + wobble_bump).clamp(0.0, eff_reach);
 
+        // Keep spring stiffness & critical damping anchored to nominal `foot.reach` (Rule 8: spring period unchanged).
         let made_for = sprung.as_ref().map_or(1.0, |(s, axles)| axles.carries(dot(foot.at, local_fwd), *s));
         let spring = weight * made_for / (n * SAG * foot.reach);
         let damp = 2.0 * DAMP * (spring * mass * made_for / n).sqrt();
@@ -1646,6 +1881,32 @@ pub(super) fn step_vehicle(
         foot.surf = w_surf;
         surf_base_sum += w_base;
         surf_sum += w_surf;
+        let (tire_long_mul, tire_lat_mul, tire_extra_rr, tire_slide_mul) = if shredded {
+            // Bare forged rim scraping on road: severe traction loss & high metallic drag (#2168).
+            (0.22f32, 0.18f32, 0.34f32, 0.65f32)
+        } else if tire_deflate > 0.0 {
+            // Deflated rubber sidewall: sharp lateral collapse + longitudinal grip loss + heavy rolling resistance.
+            (
+                1.0 - 0.50 * tire_deflate,
+                1.0 - 0.65 * tire_deflate,
+                0.24 * tire_deflate,
+                1.0 - 0.22 * tire_deflate,
+            )
+        } else {
+            (1.0, 1.0, 0.0, 1.0)
+        };
+        // Continuous bare-rim scrape telemetry for driven vehicles rolling on a shredded rim (#2168).
+        if shredded && tells && w_speed > 22.0 {
+            let rim_drag = (w_speed * 0.35).min(60.0);
+            if rim_drag > veh.rub.drag {
+                veh.rub = Rub {
+                    at: add(start, scale(down, far)),
+                    slid: w_speed,
+                    drag: rim_drag,
+                    kind: surface_kind_at(ground, hit_cell),
+                };
+            }
+        }
         if n_wheels < MAX_FEET {
             wheels[n_wheels] = WheelPatch {
                 foot_idx: idx as u8,
@@ -1679,11 +1940,14 @@ pub(super) fn step_vehicle(
                 inertia: wd.inertia,
                 slip_ratio: 0.0,
                 slip_angle: 0.0,
-                slide_ratio: surface_slide_ratio(foot.surf_class, foot_wet, paint_factor),
+                slide_ratio: (surface_slide_ratio(foot.surf_class, foot_wet, paint_factor) * tire_slide_mul).clamp(0.45, 0.98),
                 want_long: 0.0,
                 long_cap: 0.0,
                 lat_cap: 0.0,
                 lat_curve_cap: 0.0,
+                tire_long_mul,
+                tire_lat_mul,
+                tire_extra_rr,
                 braking_mode: false,
                 caliper_clamped: false,
                 steers: foot.steers,
@@ -1745,9 +2009,9 @@ pub(super) fn step_vehicle(
         let load_ratio = w.press / fz_nom;
         w.load_mu = load_sensitivity(load_ratio);
         veh.wheels[w.foot_idx as usize].load_mu = w.load_mu;
-        w.base_most = live.grip * w.surf * w.load_mu * w.press * h;
+        w.base_most = live.grip * w.surf * w.load_mu * w.press * h * w.tire_long_mul;
         w.long_cap = w.base_most;
-        w.lat_cap = w.base_most;
+        w.lat_cap = live.grip * w.surf * w.load_mu * w.press * h * w.tire_lat_mul;
     }
 
     veh.surf_base = if n_wheels > 0 {
@@ -2032,24 +2296,29 @@ pub(super) fn step_vehicle(
             // Compensate rotor inertia ratio so motor `power` delivers its calibrated chassis acceleration in adhesion.
             let rotor_comp = (m_rim + share) / share;
 
-            // Peak friction caps before Brush sliding drop-off.
+            // Peak friction caps before Brush sliding drop-off (lateral grip uses `tire_lat_mul` so flat sidewalls collapse laterally).
+            let lat_base = if w.tire_long_mul > 1e-4 {
+                w.base_most * (w.tire_lat_mul / w.tire_long_mul)
+            } else {
+                0.0
+            };
             let lat_cap_peak = if !w.steers {
                 if handbrake > 0.05 {
-                    w.base_most * (1.0 - 0.50 * handbrake)
+                    lat_base * (1.0 - 0.50 * handbrake)
                 } else if live.upright == 0.0
                     && w.drives
                     && go > 0.5
                     && veh.steer_now.abs() > 0.4
                     && rolls > 45.0 - 10.0 * sport
                 {
-                    w.base_most * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs() * power_slide * if by_hand { SLIDE_CUT } else { 1.0 })
+                    lat_base * (1.0 - (0.18 + 0.12 * sport) * (go - 0.5) * 2.0 * veh.steer_now.abs() * power_slide * if by_hand { SLIDE_CUT } else { 1.0 })
                 } else {
-                    w.base_most
+                    lat_base
                 }
             } else if w.along * go < 0.0 {
-                w.base_most * (1.0 + 0.06 * sport)
+                lat_base * (1.0 + 0.06 * sport)
             } else {
-                w.base_most * (1.0 + 0.08 * sport)
+                lat_base * (1.0 + 0.08 * sport)
             };
             let long_cap_peak = if go > 0.0 && w.drives && !in_burnout {
                 w.base_most * (1.0 + 0.45 * launch_surge)
@@ -2093,9 +2362,9 @@ pub(super) fn step_vehicle(
             let p_pred = v_pred * on_share;
             let v_pred_abs = v_pred.abs();
 
-            // 1. Rolling resistance + rough/curb/offroad drag + water displacement + damaged front alignment drag.
+            // 1. Rolling resistance + rough/curb/offroad drag + deflated/shredded tire drag + water displacement + damaged front alignment drag.
             let extra_rr = if veh.surface_grip > 0.0 { 0.0 } else { surface_extra_rr(w.surf_class) };
-            let j_rr = (ROLL_RESIST + extra_rr + w.water_drag) * w.press * h;
+            let j_rr = (ROLL_RESIST + extra_rr + w.tire_extra_rr + w.water_drag) * w.press * h;
             let j_dmg_drag = if w.steers && (w.foot_idx as usize) < 4 {
                 let dmg = (1.0 - veh.wheel_health[w.foot_idx as usize]).clamp(0.0, 1.0);
                 dmg * 0.22 * w.press * h * pull_speed_scale
@@ -2402,6 +2671,21 @@ pub(super) fn step_vehicle(
                 wd.note((v_w_new - v_x_new).hypot(v_y_new));
             }
             foot.spun += omega_new * w.radius * h;
+            wd.wobble_phase = (wd.wobble_phase + omega_new * h).rem_euclid(std::f32::consts::TAU);
+
+            // Tire shredding: sustained fast driving on a flat tire (`<= 0.05` pressure above ~30 km/h) shreds rubber off the rim (#2168).
+            let fi = w.foot_idx as usize;
+            if fi < 4 && !veh.tire_shredded(fi) && veh.tire_pressure[fi] <= TIRE_FLAT_PRESSURE {
+                let roll_speed = v_x_new.abs().max(v_w_new.abs());
+                if roll_speed >= TIRE_SHRED_MIN_SPEED {
+                    veh.tire_flat_dist[fi] += roll_speed.min(TIRE_SHRED_RATE_CAP) * h;
+                    if veh.tire_flat_dist[fi] >= TIRE_SHRED_DIST_CELLS {
+                        veh.tire_shredded |= 1u8 << fi;
+                        veh.tire_punctured |= 1u8 << fi;
+                        veh.tire_pressure[fi] = 0.0;
+                    }
+                }
+            }
         }
 
         #[cfg(test)]
@@ -2605,5 +2889,296 @@ pub(super) fn step_vehicle(
         if live.jump > 0.0 && touching && !aloft_now {
             b.vel[1] = b.vel[1].max(0.0) + live.jump;
         }
+    }
+}
+
+#[cfg(test)]
+mod tire_tests {
+    use super::super::tests::{car, fast_car, level, run, skidpad, the};
+    use super::super::{
+        LIVING_DAMAGE_TIRE_PRESSURE, LIVING_DAMAGE_TIRE_PUNCTURED, LIVING_DAMAGE_TIRE_SHREDDED,
+    };
+    use super::*;
+
+    /// Foot index of Front-Left on `car(...)` (`feet = [RL, RR, FL, FR]` with `front = +X`, left = `-Z`).
+    const CAR_FL: usize = 2;
+    const CAR_FR: usize = 3;
+
+    fn world_hub(bodies: &Bodies, id: u32, foot_idx: usize) -> V {
+        let b = the(bodies, id);
+        let f = &b.live.as_ref().unwrap().feet[foot_idx];
+        let susp = if f.road.is_finite() { f.pressed - SAG * f.reach } else { 0.0 };
+        let local = [f.at[0], f.at[1] + susp, f.at[2]];
+        bodies.origin.world(add(b.pos, turn(b.rot, sub(local, b.com)))).map(|v| v as f32)
+    }
+
+    fn world_corner(bodies: &Bodies, id: u32, foot_idx: usize) -> V {
+        let b = the(bodies, id);
+        let f = &b.live.as_ref().unwrap().feet[foot_idx];
+        bodies.origin.world(add(b.pos, turn(b.rot, sub(f.at, b.com)))).map(|v| v as f32)
+    }
+
+    #[test]
+    fn tire_annulus_hit_punctures_only_struck_corner_and_rejects_hub_or_body() {
+        let mut bodies = Bodies::new();
+        let low = level(&mut bodies);
+        let id = car(&mut bodies, low);
+        run(&mut bodies, 0.5, id, [0.0; 3]);
+
+        let fl_hub = world_hub(&bodies, id, CAR_FL);
+        let r_outer = WheelDyn::radius_from_reach(the(&bodies, id).live.as_ref().unwrap().feet[CAR_FL].reach);
+
+        // Shot directly at hub center (alloy rim/hub): must NOT puncture rubber.
+        assert_eq!(bodies.puncture_tire_at(id, fl_hub), None, "hub center shot must not puncture tire");
+        assert_eq!(bodies.puncture_tire_at(id, [fl_hub[0] + r_outer * 0.3, fl_hub[1], fl_hub[2]]), None, "inner alloy rim shot must not puncture tire");
+        // Shot outside tire outer crown (chassis body): must NOT puncture.
+        assert_eq!(bodies.puncture_tire_at(id, [fl_hub[0], fl_hub[1] + r_outer * 1.35, fl_hub[2]]), None, "fender shot must not puncture tire");
+        // NaN / invalid body / out-of-range wheel rejected safely.
+        assert_eq!(bodies.puncture_tire_at(id, [f32::NAN, fl_hub[1], fl_hub[2]]), None);
+        assert!(!bodies.puncture_tire(id, 4));
+        assert!(!bodies.puncture_tire(999_999, 0));
+
+        // Shot into FL rubber sidewall annulus (0.80 * r_outer above hub): punctures ONLY FL.
+        let hit_pt = [fl_hub[0] + r_outer * 0.80, fl_hub[1], fl_hub[2] - 0.5];
+        assert_eq!(bodies.puncture_tire_at(id, hit_pt), Some(CAR_FL), "rubber annulus shot must puncture FL");
+        // Repeat shot into an already-punctured tire returns None/false (no repeat hiss).
+        assert_eq!(bodies.puncture_tire_at(id, hit_pt), None, "repeat shot into punctured tire must not re-puncture");
+        assert!(!bodies.puncture_tire(id, CAR_FL), "repeat puncture_tire on punctured wheel returns false");
+        let veh = the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap();
+        assert_eq!(veh.tire_punctured, 1u8 << CAR_FL, "only FL punctured bit set");
+        assert_eq!(veh.tire_shredded, 0);
+    }
+
+    #[test]
+    fn tire_deflation_is_deterministic_tilts_chassis_and_recovers_on_repair() {
+        let sim_deflate = || {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = car(&mut bodies, low);
+            run(&mut bodies, 0.5, id, [0.0; 3]);
+            let fl_y_before = world_corner(&bodies, id, CAR_FL)[1];
+            let fr_y_before = world_corner(&bodies, id, CAR_FR)[1];
+            assert!((fl_y_before - fr_y_before).abs() < 0.05, "intact car stands level");
+
+            assert!(bodies.puncture_tire(id, CAR_FL));
+            // Mid-deflation check (~0.40 s): pressure strictly in (0, 1).
+            run(&mut bodies, 0.40, id, [0.0; 3]);
+            let p_mid = the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap().tire_pressure[CAR_FL];
+            assert!(p_mid > 0.25 && p_mid < 0.75, "progressive deflation mid-way expected in (0.25, 0.75), got {p_mid}");
+
+            // Complete deflation (~1.2 s total) + settle.
+            run(&mut bodies, 1.10, id, [0.0; 3]);
+            let veh = the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap();
+            let p_end = veh.tire_pressure[CAR_FL];
+            assert_eq!(p_end, 0.0, "deflation finishes at 0.0 within 1.5 s");
+            assert_eq!(veh.tire_pressure[CAR_FR], 1.0, "unpunctured FR stays 1.0");
+            let fl_y_after = world_corner(&bodies, id, CAR_FL)[1];
+            let fr_y_after = world_corner(&bodies, id, CAR_FR)[1];
+            (p_mid, fl_y_before - fl_y_after, fr_y_after - fl_y_after, bodies, id)
+        };
+
+        let (p_mid_a, fl_drop_a, tilt_a, mut bodies, id) = sim_deflate();
+        let (p_mid_b, fl_drop_b, tilt_b, _, _) = sim_deflate();
+        assert_eq!(p_mid_a.to_bits(), p_mid_b.to_bits(), "deflation must be bit-exact deterministic");
+        assert_eq!(fl_drop_a.to_bits(), fl_drop_b.to_bits(), "ride-height drop must be deterministic");
+        assert!(fl_drop_a >= 0.75 && fl_drop_a <= 1.20, "FL corner must drop ~8-10 cm when flat (dropped {fl_drop_a:.3} cells)");
+        assert!(tilt_a >= 0.45 && tilt_b >= 0.45, "chassis must visibly tilt toward flat FL (FR - FL = {tilt_a:.3} cells)");
+
+        // Snapshot round-trip & repair.
+        let snap = bodies.damage_snapshot(id).expect("damage_snapshot succeeds");
+        assert_eq!(f32::from_bits(snap[LIVING_DAMAGE_TIRE_PRESSURE + CAR_FL]), 0.0);
+        assert_eq!(snap[LIVING_DAMAGE_TIRE_PUNCTURED], 1u32 << CAR_FL);
+        assert_eq!(snap[LIVING_DAMAGE_TIRE_SHREDDED], 0);
+
+        let mut bad = snap;
+        bad[LIVING_DAMAGE_TIRE_PRESSURE] = f32::NAN.to_bits();
+        assert!(!bodies.restore_damage(id, &bad), "NaN tire_pressure must be rejected");
+
+        assert!(bodies.repair(id), "repair succeeds");
+        run(&mut bodies, 0.6, id, [0.0; 3]);
+        let veh = the(&bodies, id).live.as_ref().unwrap().vehicle().unwrap();
+        assert_eq!(veh.tire_pressure, [1.0; 4]);
+        assert_eq!(veh.tire_punctured, 0);
+        assert_eq!(veh.tire_shredded, 0);
+        let fl_y_rep = world_corner(&bodies, id, CAR_FL)[1];
+        let fr_y_rep = world_corner(&bodies, id, CAR_FR)[1];
+        assert!((fl_y_rep - fr_y_rep).abs() < 0.08, "repaired car stands level again (diff={:.3})", fl_y_rep - fr_y_rep);
+    }
+
+    #[test]
+    fn flat_tire_pulls_asymmetrically_loses_grip_and_shreds_at_speed() {
+        let drive_straight = |flat_fl: bool| -> (f32, f32, f32) {
+            let mut bodies = Bodies::new();
+            let low = level(&mut bodies);
+            let id = fast_car(&mut bodies, low, 2);
+            run(&mut bodies, 0.4, id, [0.0; 3]);
+            if flat_fl {
+                // `fast_car` feet are front-first: `[FL=0, FR=1, RL=2, RR=3]`.
+                assert!(bodies.puncture_tire(id, 0));
+                run(&mut bodies, 1.1, id, [0.0; 3]);
+            }
+            let z0 = the(&bodies, id).pos[2];
+            // Accelerate straight (turn = 0) for 2.0 s, then brake for 1.0 s.
+            run(&mut bodies, 2.0, id, [1.0, 0.0, 0.0]);
+            let z_after_drive = the(&bodies, id).pos[2] - z0;
+            let spd_drive = the(&bodies, id).vel[0];
+            run(&mut bodies, 1.0, id, [-1.0, 0.0, 0.0]);
+            let z_after_brake = the(&bodies, id).pos[2] - z0;
+            (z_after_drive, z_after_brake, spd_drive)
+        };
+
+        let (z_drv_ok, _, spd_ok) = drive_straight(false);
+        let (z_drv_flat, z_brk_flat, spd_flat) = drive_straight(true);
+        // Front = +X, right = +Z, left = -Z -> flat FL pulls strongly toward -Z (left)!
+        assert!(z_drv_ok.abs() < 1.5, "intact car drives straight (dz={z_drv_ok:.2})");
+        assert!(z_drv_flat < -4.0, "flat FL must pull left under throttle (dz={z_drv_flat:.2})");
+        assert!(z_brk_flat < z_drv_flat - 1.0, "flat FL must continue pulling left under braking (z_drv={z_drv_flat:.2}, z_brk={z_brk_flat:.2})");
+        assert!(spd_flat < spd_ok * 0.96, "flat FL rolling drag must reduce acceleration (flat={spd_flat:.1} vs ok={spd_ok:.1})");
+
+        // Sustained fast driving on flat FL shreds the rubber off the rim; slow limping does not!
+        let mut slow_b = Bodies::new();
+        let slow_low = level(&mut slow_b);
+        let slow_id = car(&mut slow_b, slow_low);
+        run(&mut slow_b, 0.4, slow_id, [0.0; 3]);
+        assert!(slow_b.puncture_tire(slow_id, CAR_FL));
+        run(&mut slow_b, 1.2, slow_id, [0.0; 3]);
+        run(&mut slow_b, 3.0, slow_id, [0.22, 0.0, 0.0]);
+        let slow_veh = the(&slow_b, slow_id).live.as_ref().unwrap().vehicle().unwrap();
+        assert_eq!(slow_veh.tire_shredded, 0, "slow limping (<30 km/h) must not shred flat tire");
+
+        let mut fast_b = Bodies::new();
+        let fast_low = skidpad(&mut fast_b);
+        let fast_id = fast_car(&mut fast_b, fast_low, 2);
+        run(&mut fast_b, 0.4, fast_id, [0.0; 3]);
+        assert!(fast_b.puncture_tire(fast_id, 0));
+        run(&mut fast_b, 1.1, fast_id, [0.0; 3]);
+        let fl_y_flat = world_corner(&fast_b, fast_id, 0)[1];
+        // Drive hard at speed (~4–6 s above 30 km/h, plus ~2 s acceleration from rest) on the wide skidpad so flat-roll distance reaches TIRE_SHRED_DIST_CELLS.
+        run(&mut fast_b, 6.5, fast_id, [0.95, 0.35, 0.0]);
+        let fast_b_ref = the(&fast_b, fast_id);
+        let fast_live = fast_b_ref.live.as_ref().unwrap();
+        let fast_veh = fast_live.vehicle().unwrap();
+        assert_ne!(
+            fast_veh.tire_shredded & 1,
+            0,
+            "sustained high-speed flat driving must shred FL tire (pos={:?}, vel={:?}, on={}, p={:?}, dist={:?})",
+            fast_b_ref.pos, fast_b_ref.vel, fast_live.on, fast_veh.tire_pressure, fast_veh.tire_flat_dist
+        );
+        // Step one more frame while rolling on the shredded rim and verify a real SCRAPE wire record is emitted with live surface kind.
+        fast_b.out.clear();
+        fast_b.drive(fast_id, 0.95, 0.35, 0.0, false, false);
+        fast_b.advance(1.0 / 60.0);
+        let mut saw_scrape = false;
+        let mut wi = 0usize;
+        while wi + 2 <= fast_b.out.len() {
+            let tag = fast_b.out[wi];
+            let len = fast_b.out[wi + 1] as usize;
+            if tag == SCRAPE && len >= SCRAPE_WORDS && fast_b.out[wi + 2] == fast_id {
+                let kind = fast_b.out[wi + 2 + 6] as u16;
+                assert_eq!(crate::kinds::material(kind), crate::kinds::ASPHALT, "asphalt skidpad rim scrape reports ASPHALT");
+                saw_scrape = true;
+            }
+            wi += 2 + len;
+        }
+        assert!(saw_scrape, "rolling on shredded bare rim must emit SCRAPE wire telemetry");
+        // Verify rolling on a shredded bare rim over GRASS reports GRASS (not hardcoded asphalt).
+        {
+            let mut grass_b = Bodies::new();
+            let grass_runs: Vec<crate::scratch::Run> = (2398..2400)
+                .flat_map(|y| (3800..4400).map(move |z| crate::scratch::Run { x0: 0, x1: 2000, y, z, kind: crate::kinds::kind(crate::kinds::GRASS, 0) }))
+                .collect();
+            grass_b.ground.push(crate::Edit::Runs(grass_runs), false, None);
+            let gid = fast_car(&mut grass_b, [200, 2403, 4100], 2);
+            run(&mut grass_b, 0.4, gid, [0.0; 3]);
+            let mut snap = grass_b.damage_snapshot(gid).unwrap();
+            snap[LIVING_DAMAGE_TIRE_PRESSURE] = 0.0f32.to_bits();
+            snap[LIVING_DAMAGE_TIRE_PUNCTURED] = 1;
+            snap[LIVING_DAMAGE_TIRE_SHREDDED] = 1;
+            assert!(grass_b.restore_damage(gid, &snap));
+            run(&mut grass_b, 1.5, gid, [1.0, 0.0, 0.0]);
+            grass_b.out.clear();
+            grass_b.drive(gid, 1.0, 0.0, 0.0, false, false);
+            grass_b.advance(1.0 / 60.0);
+            let mut saw_grass = false;
+            let mut gi = 0usize;
+            while gi + 2 <= grass_b.out.len() {
+                let tag = grass_b.out[gi];
+                let len = grass_b.out[gi + 1] as usize;
+                if tag == SCRAPE && len >= SCRAPE_WORDS && grass_b.out[gi + 2] == gid {
+                    let kind = grass_b.out[gi + 2 + 6] as u16;
+                    assert_eq!(crate::kinds::material(kind), crate::kinds::GRASS, "grass bare-rim scrape reports GRASS");
+                    saw_grass = true;
+                }
+                gi += 2 + len;
+            }
+            assert!(saw_grass, "rolling on shredded bare rim over grass must emit GRASS SCRAPE telemetry");
+        }
+        // Come to rest and check extra ~2 cm bare-rim radius drop vs flat rubber.
+        run(&mut fast_b, 3.0, fast_id, [0.0; 3]);
+        let fl_y_shred = world_corner(&fast_b, fast_id, 0)[1];
+        assert!(fl_y_shred < fl_y_flat - 0.14, "shredded bare rim must drop ~2 cm lower than flat rubber (flat={fl_y_flat:.3}, shred={fl_y_shred:.3})");
+        assert!(!fast_b.puncture_tire(fast_id, 0), "shredded bare rim rejects repeat puncture");
+
+        // Opposite lock (+0.9 right steer) with flat or shredded FL must STILL turn right (negative spin[1] in +X fwd/+Z right frame, i.e., yaw into +Z) at 80 km/h!
+        let check_opposite_lock_80kmh = |shredded: bool| -> f32 {
+            let mut b = Bodies::new();
+            let lo = skidpad(&mut b);
+            let id = fast_car(&mut b, lo, 2);
+            run(&mut b, 0.4, id, [0.0; 3]);
+            // Accelerate to ~80 km/h (~222 cells/s) intact first.
+            run(&mut b, 2.0, id, [1.0, 0.0, 0.0]);
+            let mut snap = b.damage_snapshot(id).unwrap();
+            snap[LIVING_DAMAGE_TIRE_PRESSURE] = 0.0f32.to_bits();
+            snap[LIVING_DAMAGE_TIRE_PUNCTURED] = 1;
+            snap[LIVING_DAMAGE_TIRE_SHREDDED] = u32::from(shredded);
+            assert!(b.restore_damage(id, &snap));
+            let z0 = the(&b, id).pos[2];
+            run(&mut b, 1.0, id, [0.6, 0.9, 0.0]);
+            the(&b, id).pos[2] - z0
+        };
+        let dz_opp_flat = check_opposite_lock_80kmh(false);
+        let dz_opp_shred = check_opposite_lock_80kmh(true);
+        assert!(dz_opp_flat > 8.0, "opposite lock at 80 km/h with flat FL must turn right (+z), got dz={dz_opp_flat:.2}");
+        assert!(dz_opp_shred > 2.0, "opposite lock at 80 km/h with shredded FL must still turn right (+z), got dz={dz_opp_shred:.2}");
+
+        // Compare sustained turning lateral acceleration (intact > flat front axle > shredded front axle).
+        let turn_lat_g = |flat_front: bool, shred_front: bool| -> f32 {
+            let mut b = Bodies::new();
+            let lo = skidpad(&mut b);
+            let id = fast_car(&mut b, lo, 2);
+            run(&mut b, 0.4, id, [0.0; 3]);
+            if flat_front || shred_front {
+                let mut snap = b.damage_snapshot(id).unwrap();
+                snap[LIVING_DAMAGE_TIRE_PRESSURE] = 0.0f32.to_bits();
+                snap[LIVING_DAMAGE_TIRE_PRESSURE + 1] = 0.0f32.to_bits();
+                snap[LIVING_DAMAGE_TIRE_PUNCTURED] = 0b0011;
+                snap[LIVING_DAMAGE_TIRE_SHREDDED] = if shred_front { 0b0011 } else { 0 };
+                assert!(b.restore_damage(id, &snap));
+            }
+            run(&mut b, 1.4, id, [0.85, 0.0, 0.0]);
+            run(&mut b, 1.2, id, [0.75, 0.85, 0.0]);
+            let body = the(&b, id);
+            let speed = (body.vel[0] * body.vel[0] + body.vel[2] * body.vel[2]).sqrt();
+            (speed * body.spin[1].abs()) / G
+        };
+        let g_intact = turn_lat_g(false, false);
+        let g_flat = turn_lat_g(true, false);
+        let g_shred = turn_lat_g(true, true);
+        assert!(
+            g_intact > g_flat + 0.08 && g_flat > g_shred + 0.04,
+            "cornering lateral grip must drop intact > flat > shredded (intact={g_intact:.3}g, flat={g_flat:.3}g, shredded={g_shred:.3}g)"
+        );
+
+        // Snapshot preserves shredded bit cleanly.
+        let snap = fast_b.damage_snapshot(fast_id).unwrap();
+        assert_eq!(snap[LIVING_DAMAGE_TIRE_SHREDDED], 1);
+        let mut fresh = Bodies::new();
+        let f_low = level(&mut fresh);
+        let f_id = fast_car(&mut fresh, f_low, 2);
+        assert!(fresh.restore_damage(f_id, &snap));
+        let rv = the(&fresh, f_id).live.as_ref().unwrap().vehicle().unwrap();
+        assert_eq!(rv.tire_shredded, 1);
+        assert_eq!(rv.tire_punctured, 1);
+        assert_eq!(rv.tire_pressure[0], 0.0);
     }
 }

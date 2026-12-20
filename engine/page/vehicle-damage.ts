@@ -33,7 +33,7 @@ import type { SkinClip } from './told.ts'
 import type { FootProfile, WheelProfile } from './wheel-carve.ts'
 
 /** Words in the Rust core `living_damage_get` / `living_damage_set` ABI (`abi_check.rs` + `test/ffi-abi.mjs`). */
-export const LIVING_DAMAGE_WORDS = 21
+export const LIVING_DAMAGE_WORDS = 27
 /** Word offsets for `living_damage_get` / `living_damage_set` (locked by `test/ffi-abi.mjs`). */
 export const LIVING_DAMAGE_LANES = {
   wear: 0,
@@ -44,6 +44,9 @@ export const LIVING_DAMAGE_LANES = {
   wheelHealth: 5,
   panelHealth: 9,
   hullCrush: 15,
+  tirePressure: 21,
+  tirePunctured: 25,
+  tireShredded: 26,
 } as const
 
 export const MAX_DURABLE_IMPACTS = 48
@@ -81,6 +84,12 @@ export interface PhysicalVehicleDamage {
   readonly wheel_health: readonly [number, number, number, number]
   readonly panel_health: readonly [number, number, number, number, number, number]
   readonly hull_crush: readonly [number, number, number, number, number, number]
+  /** Per-wheel tire air pressure (`1` inflated -> `0` flat), indexed by foot index `0..3` (#2168). */
+  readonly tire_pressure: readonly [number, number, number, number]
+  /** 4-bit mask of punctured tires (`1 << footIdx`, #2168). */
+  readonly tire_punctured: number
+  /** 4-bit mask of shredded tires riding on bare forged rims (`1 << footIdx`, #2168). */
+  readonly tire_shredded: number
 }
 
 /** Compact durable vehicle damage revision stored in `Controls.damage` and replicated via durable `ECHO`. */
@@ -102,6 +111,9 @@ export interface VehicleDamageSnapshot {
   readonly detached_panels?: number
   readonly panel_health?: readonly [number, number, number, number, number, number]
   readonly hull_crush?: readonly [number, number, number, number, number, number]
+  readonly tire_pressure?: readonly [number, number, number, number]
+  readonly tire_punctured?: number
+  readonly tire_shredded?: number
   readonly cuts?: readonly DurableVehicleCut[]
 }
 
@@ -125,7 +137,7 @@ export const round4 = (v: number): number => Math.round(v * 10000) / 10000
 const real = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(Math.fround(v))
 const finiteTuple = (v: unknown, n: number): v is number[] => Array.isArray(v) && v.length === n && v.every(real)
 
-/** Packs a damage snapshot's physical fields into the 21-word `living_damage_set` buffer. */
+/** Packs a damage snapshot's physical fields into the 27-word `living_damage_set` buffer. */
 export function packPhysicalDamage(d: Partial<PhysicalVehicleDamage> & Pick<VehicleDamageSnapshot, 'wheel_health'>): Uint32Array {
   const out = new Uint32Array(LIVING_DAMAGE_WORDS)
   const L = LIVING_DAMAGE_LANES
@@ -139,10 +151,23 @@ export function packPhysicalDamage(d: Partial<PhysicalVehicleDamage> & Pick<Vehi
   for (let i = 0; i < 6; i++) out[L.panelHealth + i] = f32ToBits(clamp(ph ? (ph[i] ?? 1) : 1))
   const hc = d.hull_crush
   for (let i = 0; i < 6; i++) out[L.hullCrush + i] = f32ToBits(Math.max(0, hc ? (hc[i] ?? 0) : 0))
+  const tp = d.tire_pressure
+  let punctured = (d.tire_punctured ?? 0) & 0x0f
+  const shredded = (d.tire_shredded ?? 0) & 0x0f
+  for (let i = 0; i < 4; i++) {
+    if ((shredded & (1 << i)) !== 0) {
+      out[L.tirePressure + i] = f32ToBits(0)
+      punctured |= 1 << i
+    } else {
+      out[L.tirePressure + i] = f32ToBits(clamp(tp ? (tp[i] ?? 1) : 1))
+    }
+  }
+  out[L.tirePunctured] = punctured & 0x0f
+  out[L.tireShredded] = shredded
   return out
 }
 
-/** Unpacks the 21-word `living_damage_get` buffer from `engine/core`. */
+/** Unpacks the 27-word `living_damage_get` buffer from `engine/core`. */
 export function unpackPhysicalDamage(words: ArrayLike<number>): PhysicalVehicleDamage | null {
   if (words.length < LIVING_DAMAGE_WORDS) return null
   const L = LIVING_DAMAGE_LANES
@@ -170,9 +195,29 @@ export function unpackPhysicalDamage(words: ArrayLike<number>): PhysicalVehicleD
     round3(Math.max(0, bitsToF32(words[L.hullCrush + 4]))),
     round3(Math.max(0, bitsToF32(words[L.hullCrush + 5]))),
   ]
-  if (!Number.isFinite(wear) || wh.some((v) => !Number.isFinite(v)) || ph.some((v) => !Number.isFinite(v)) || hc.some((v) => !Number.isFinite(v))) {
+  const rawTp = [
+    bitsToF32(words[L.tirePressure]),
+    bitsToF32(words[L.tirePressure + 1]),
+    bitsToF32(words[L.tirePressure + 2]),
+    bitsToF32(words[L.tirePressure + 3]),
+  ]
+  if (
+    !Number.isFinite(wear)
+    || wh.some((v) => !Number.isFinite(v))
+    || ph.some((v) => !Number.isFinite(v))
+    || hc.some((v) => !Number.isFinite(v))
+    || rawTp.some((v) => !Number.isFinite(v))
+  ) {
     return null
   }
+  const tireShredded = (words[L.tireShredded] >>> 0) & 0x0f
+  const tirePunctured = ((words[L.tirePunctured] >>> 0) | tireShredded) & 0x0f
+  const tp: [number, number, number, number] = [
+    (tireShredded & 1) !== 0 ? 0 : round4(clamp(rawTp[0])),
+    (tireShredded & 2) !== 0 ? 0 : round4(clamp(rawTp[1])),
+    (tireShredded & 4) !== 0 ? 0 : round4(clamp(rawTp[2])),
+    (tireShredded & 8) !== 0 ? 0 : round4(clamp(rawTp[3])),
+  ]
   return {
     wear: round4(clamp(wear)),
     wrecked: (flags & 1) !== 0,
@@ -184,6 +229,9 @@ export function unpackPhysicalDamage(words: ArrayLike<number>): PhysicalVehicleD
     wheel_health: wh,
     panel_health: ph,
     hull_crush: hc,
+    tire_pressure: tp,
+    tire_punctured: tirePunctured,
+    tire_shredded: tireShredded,
   }
 }
 
@@ -263,7 +311,27 @@ export function damageOf(raw: unknown): VehicleDamageSnapshot | null {
   const detached_wheels = optU8(r.detached_wheels, 0xff)
   const carved_wheels = optU8(r.carved_wheels, 0xff)
   const detached_panels = optU8(r.detached_panels, 0x3f)
-  if (detached_wheels === null || carved_wheels === null || detached_panels === null) return null
+  const rawTirePunctured = optU8(r.tire_punctured, 0x0f)
+  const tire_shredded = optU8(r.tire_shredded, 0x0f)
+  if (detached_wheels === null || carved_wheels === null || detached_panels === null || rawTirePunctured === null || tire_shredded === null) return null
+  let tire_pressure: [number, number, number, number] | undefined
+  if (r.tire_pressure !== undefined) {
+    if (!finiteTuple(r.tire_pressure, 4)) return null
+    tire_pressure = [
+      clamp(r.tire_pressure[0]),
+      clamp(r.tire_pressure[1]),
+      clamp(r.tire_pressure[2]),
+      clamp(r.tire_pressure[3]),
+    ]
+  }
+  let tire_punctured = rawTirePunctured
+  if (tire_shredded !== undefined && tire_shredded !== 0) {
+    tire_punctured = ((tire_punctured ?? 0) | tire_shredded) & 0x0f
+    if (!tire_pressure) tire_pressure = [1, 1, 1, 1]
+    for (let i = 0; i < 4; i++) {
+      if ((tire_shredded & (1 << i)) !== 0) tire_pressure[i] = 0
+    }
+  }
   if (r.wrecked !== undefined && typeof r.wrecked !== 'boolean') return null
   if (r.carved !== undefined && typeof r.carved !== 'boolean') return null
   if (r.hurt !== undefined && typeof r.hurt !== 'boolean') return null
@@ -284,6 +352,9 @@ export function damageOf(raw: unknown): VehicleDamageSnapshot | null {
     ...(detached_panels !== undefined && detached_panels !== 0 ? { detached_panels } : {}),
     ...(panel_health !== undefined ? { panel_health } : {}),
     ...(hull_crush !== undefined ? { hull_crush } : {}),
+    ...(tire_pressure !== undefined ? { tire_pressure } : {}),
+    ...(tire_punctured !== undefined && tire_punctured !== 0 ? { tire_punctured } : {}),
+    ...(tire_shredded !== undefined && tire_shredded !== 0 ? { tire_shredded } : {}),
     ...(cuts?.length ? { cuts } : {}),
   }
 }

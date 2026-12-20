@@ -576,11 +576,15 @@ impl Live {
     /// Where each of its feet looks for the ground as its body now lies: from where, which way, and how far.
     pub(in crate::bodies) fn foot_rays(&self, b: &Body) -> Vec<(V, V, f32)> {
         let down = turn(b.rot, [0.0, -1.0, 0.0]);
+        let veh = self.vehicle();
         self.feet
             .iter()
             .enumerate()
             .filter(|&(i, _)| !self.wheel_detached(i))
-            .map(|(_, f)| (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, f.reach))
+            .map(|(i, f)| {
+                let reach = veh.map_or(f.reach, |v| v.effective_foot_reach(i, f.reach));
+                (add(b.pos, turn(b.rot, sub(f.at, b.com))), down, reach)
+            })
             .collect()
     }
 
@@ -595,12 +599,14 @@ impl Live {
     pub(in crate::bodies) fn idle(&self) -> bool {
         let boost_ask = self.vehicle().is_some_and(|v| v.boost_ask);
         let launching = self.vehicle().is_some_and(|v| v.launch_timer > 0.0);
+        let deflating = self.vehicle().is_some_and(VehicleState::has_deflating_tire);
         let barrel_rolling = self.flight().is_some_and(|fl| fl.rolling != 0.0);
         (self.heard >= HOLD
             || (self.go == 0.0 && self.turn == 0.0 && self.rise == 0.0 && self.side == 0.0 && !boost_ask))
             && !self.hop
             && !barrel_rolling
             && !launching
+            && !deflating
     }
 
     /// One motor step on its body, dispatched by explicit `Archetype`.
@@ -711,8 +717,8 @@ fn road_load(rot: Q, inward: V, speed: f32) -> bool {
 }
 pub const STRUCK_MOST: usize = 8;
 
-/// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151).
-pub const LIVING_DAMAGE_WORDS: usize = 21;
+/// Words in the packed vehicle physical damage snapshot (`living_damage_get` / `living_damage_set`, #1151, #2168).
+pub const LIVING_DAMAGE_WORDS: usize = 27;
 pub const LIVING_DAMAGE_WEAR: usize = 0;
 pub const LIVING_DAMAGE_FLAGS: usize = 1;
 pub const LIVING_DAMAGE_DETACHED_WHEELS: usize = 2;
@@ -721,6 +727,9 @@ pub const LIVING_DAMAGE_DETACHED_PANELS: usize = 4;
 pub const LIVING_DAMAGE_WHEEL_HEALTH: usize = 5;
 pub const LIVING_DAMAGE_PANEL_HEALTH: usize = 9;
 pub const LIVING_DAMAGE_HULL_CRUSH: usize = 15;
+pub const LIVING_DAMAGE_TIRE_PRESSURE: usize = 21;
+pub const LIVING_DAMAGE_TIRE_PUNCTURED: usize = 25;
+pub const LIVING_DAMAGE_TIRE_SHREDDED: usize = 26;
 
 /// Floats in what a rolling vehicle was told it is (`living_spec_get`, #2017): what its motor, mass and controls came to
 /// in the core, read back so that a check can hold a record against the car that is really driven.
@@ -1122,6 +1131,10 @@ impl Bodies {
                 let veh = live.vehicle_mut().unwrap();
                 veh.detached_wheels = veh.carved_wheels;
                 veh.wheel_health = [1.0; 4];
+                veh.tire_pressure = [1.0; 4];
+                veh.tire_punctured = 0;
+                veh.tire_shredded = 0;
+                veh.tire_flat_dist = [0.0; 4];
                 veh.detached_panels = veh.carved_panels;
                 veh.panel_health = [1.0; 6];
                 veh.elec_stall = 0.0;
@@ -1501,7 +1514,49 @@ impl Bodies {
         true
     }
 
-    /// Reads a rolling vehicle's authoritative physical damage snapshot as `LIVING_DAMAGE_WORDS` packed u32 words (#1151).
+    /// Punctures wheel `wheel_idx` (`0..4`, foot index) on rolling vehicle `id`, waking the body so pressure bleeds out (#2168).
+    pub fn puncture_tire(&mut self, id: u32, wheel_idx: usize) -> bool {
+        let Some(b) = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides())) else {
+            return false;
+        };
+        let live = b.live.as_mut().unwrap();
+        let feet_len = live.feet.len();
+        let Some(veh) = live.vehicle_mut() else {
+            return false;
+        };
+        if !veh.puncture_tire(wheel_idx, feet_len) {
+            return false;
+        }
+        b.rouse();
+        true
+    }
+
+    /// Tests a world-space projectile impact point against all attached wheels' rubber tire annuli on rolling vehicle `id`.
+    /// Punctures the struck wheel and returns its foot index `0..4`, or `None` if the impact missed every tire annulus
+    /// (e.g. hit the inner alloy rim/hub, chassis body, a detached wheel, or an already-shredded bare rim, #2168).
+    pub fn puncture_tire_at(&mut self, id: u32, world_point: V) -> Option<usize> {
+        if world_point.iter().any(|v| !v.is_finite()) {
+            return None;
+        }
+        let local_origin_point = self.origin.heard(world_point);
+        let b = self.list.iter_mut().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))?;
+        let local_grid = add(back(b.rot, sub(local_origin_point, b.pos)), b.com);
+        let live = b.live.as_mut()?;
+        let front = live.front;
+        let hit_idx = {
+            let veh = live.vehicle()?;
+            veh.tire_hit_local(&live.feet, front, local_grid)
+        }?;
+        let feet_len = live.feet.len();
+        let veh = live.vehicle_mut()?;
+        if !veh.puncture_tire(hit_idx, feet_len) {
+            return None;
+        }
+        b.rouse();
+        Some(hit_idx)
+    }
+
+    /// Reads a rolling vehicle's authoritative physical damage snapshot as `LIVING_DAMAGE_WORDS` packed u32 words (#1151, #2168).
     pub fn damage_snapshot(&self, id: u32) -> Option<[u32; LIVING_DAMAGE_WORDS]> {
         let b = self.list.iter().find(|b| b.id == id && b.live.as_ref().is_some_and(|l| l.rides()))?;
         let live = b.live.as_ref()?;
@@ -1522,6 +1577,11 @@ impl Bodies {
         for i in 0..6 {
             out[LIVING_DAMAGE_HULL_CRUSH + i] = crush[i].max(0.0).to_bits();
         }
+        for i in 0..4 {
+            out[LIVING_DAMAGE_TIRE_PRESSURE + i] = veh.tire_pressure[i].clamp(0.0, 1.0).to_bits();
+        }
+        out[LIVING_DAMAGE_TIRE_PUNCTURED] = (veh.tire_punctured & 0x0f) as u32;
+        out[LIVING_DAMAGE_TIRE_SHREDDED] = (veh.tire_shredded & 0x0f) as u32;
         Some(out)
     }
 
@@ -1579,10 +1639,15 @@ impl Bodies {
         for i in 0..6 {
             hull_crush[i] = f32::from_bits(words[LIVING_DAMAGE_HULL_CRUSH + i]);
         }
+        let mut tire_pressure = [1.0f32; 4];
+        for i in 0..4 {
+            tire_pressure[i] = f32::from_bits(words[LIVING_DAMAGE_TIRE_PRESSURE + i]);
+        }
         if !wear.is_finite()
             || wheel_health.iter().any(|v| !v.is_finite())
             || panel_health.iter().any(|v| !v.is_finite())
             || hull_crush.iter().any(|v| !v.is_finite())
+            || tire_pressure.iter().any(|v| !v.is_finite())
         {
             return false;
         }
@@ -1593,6 +1658,8 @@ impl Bodies {
         let detached_wheels = (words[LIVING_DAMAGE_DETACHED_WHEELS] & 0xff) as u8;
         let carved_wheels = (words[LIVING_DAMAGE_CARVED_WHEELS] & 0xff) as u8;
         let detached_panels = (words[LIVING_DAMAGE_DETACHED_PANELS] & 0x3f) as u8;
+        let mut tire_punctured = (words[LIVING_DAMAGE_TIRE_PUNCTURED] & 0x0f) as u8;
+        let tire_shredded = (words[LIVING_DAMAGE_TIRE_SHREDDED] & 0x0f) as u8;
 
         let b = &mut self.list[at];
         b.wear = wear.clamp(0.0, 1.0);
@@ -1608,6 +1675,18 @@ impl Bodies {
                 veh.carved_wheels |= carved_wheels;
                 veh.detached_wheels = detached_wheels | veh.carved_wheels;
                 veh.detached_panels = detached_panels;
+                veh.tire_shredded = tire_shredded;
+                for i in 0..4 {
+                    if (tire_shredded & (1u8 << i)) != 0 {
+                        veh.tire_pressure[i] = 0.0;
+                        tire_punctured |= 1u8 << i;
+                        veh.tire_flat_dist[i] = vehicle::TIRE_SHRED_DIST_CELLS;
+                    } else {
+                        veh.tire_pressure[i] = tire_pressure[i].clamp(0.0, 1.0);
+                        veh.tire_flat_dist[i] = 0.0;
+                    }
+                }
+                veh.tire_punctured = tire_punctured;
                 for i in 0..4 {
                     if (veh.detached_wheels & (1u8 << i)) != 0 {
                         veh.wheel_health[i] = 0.0;
@@ -2478,7 +2557,11 @@ impl Bodies {
                 q = [veh.steer_rad, horizontal, pulse, 1.0];
                 if veh.boost_on { flags |= 2; }
                 if veh.launch_timer > 0.0 { flags |= 4; }
-                if veh.detached_wheels & !veh.carved_wheels != 0 || veh.detached_panels != 0 || hull_crushed {
+                if veh.detached_wheels & !veh.carved_wheels != 0
+                    || veh.detached_panels != 0
+                    || hull_crushed
+                    || veh.has_tire_damage()
+                {
                     flags |= 8;
                 }
                 if veh.is_stalled() { flags |= 16; }

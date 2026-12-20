@@ -513,6 +513,33 @@ console.log('5. CS firearm roster, mechanical foley, bullet impacts, NPC vocals 
     toolCalls.bulletCrack?.length === 1 && toolCalls.ak47?.length === 1 && toolCalls.bulletImpact?.[0]?.[0] === 12 && toolCalls.rocketLaunch?.length === 1,
     'combat-tools fires layered rifle (bulletCrack + ak47), material bulletImpact, and rocketLaunch',
   )
+
+  // combat-tools shootable tire hit wiring (#2168): triggers probeVehicleTire + tireDeflate + sidewall dust and suppresses steel ricochet.
+  const tireAudioCalls = {}
+  const tireDustCalls = []
+  const tireAudio = new Proxy({}, { get: (_, name) => (...args) => { (tireAudioCalls[name] ??= []).push(args); return true } })
+  const ctTire = await createCombatTools(null, 'rgba16float', {
+    combatAudio: tireAudio,
+    emitImpactDust: (...args) => tireDustCalls.push(args),
+    raycast: () => ({ pos: [10, 4, -20], normal: [0, 0, 1], dist: 20, bodyId: 77, material: 12, hard: true }),
+    probeVehicleTire: (hit) => ({
+      footIndex: 0,
+      corner: 0,
+      cornerName: 'FL',
+      hubWorld: [10, 4, -19],
+      hitWorld: [hit.pos[0], hit.pos[1], hit.pos[2]],
+      puffDir: [0, 0.2, 0.98],
+      radialNorm: 0.8,
+      outerRadius: 3.3,
+      rimRadius: 2.046,
+    }),
+  })
+  ctTire.select('rifle')
+  ctTire.primary([10, 4, 0], [0, 0, -1], true)
+  check(
+    tireAudioCalls.tireDeflate?.length === 1 && !tireAudioCalls.ricochet && !tireAudioCalls.bulletImpact && tireDustCalls.length === 1,
+    'combat-tools rifle hit on vehicle tire plays tireDeflate, emits sidewall dust puff, and suppresses ricochet & steel bulletImpact',
+  )
 }
 
 if (failures.length) {

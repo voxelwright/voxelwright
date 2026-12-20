@@ -140,6 +140,8 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
   const pairQuiet = new Map<number, { until: number; hard: number }>()
   /** When each scraping car's next stretch of the clip is due: each runs on under the one after it, so it is one sound. */
   const scrapeDue = new Map<number, number>()
+  /** Cooldown map per vehicle for continuous shredded bare-rim asphalt scraping (#2168). */
+  const rimScrapeDue = new Map<number, number>()
   /** Living things (driven cars, people) by when the solver last told of them as alive: their meetings are heard from
    * `struck`, so their own speeding up and braking must never be read as a blow (a driven car rang like a steel plate). */
   const living = new Map<number, number>()
@@ -486,6 +488,32 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
       }
       if (speed > 60) voice.play(BREAK.glass, { at, force: Math.min(0.85, (speed - 55) / 90), size: 0.95, reach: 16, travels: false, bus: BUS.impact })
       if (speed > 32 || f > 0.45) radio.duck(f, 0.28)
+    },
+    /** Plays a spatialized pressurized air-escape hiss when a vehicle tire is punctured (#2168). */
+    tireDeflate(at: readonly [number, number, number], force = 0.85) {
+      if (simPaused) return false
+      const f = Math.min(1, Math.max(0.18, Number.isFinite(force) ? force : 0.85)) * (0.94 + 0.12 * Math.random())
+      return voice.play(WORLD.tireDeflate, { at, force: f, size: 0.96 + 0.08 * Math.random(), reach: 14, travels: false, bus: BUS.impact })
+    },
+    /** Plays cooldown-throttled bare-rim metallic scrape SFX while a vehicle rolls on a shredded rim (#2168). */
+    rimScrape(id: number, at: readonly [number, number, number], intensity: number, pitch = 1) {
+      if (simPaused || !Number.isFinite(intensity) || intensity <= 0.05) return false
+      const now = audioNow()
+      if (now < (rimScrapeDue.get(id) ?? 0)) return false
+      rimScrapeDue.set(id, now + 0.22 + 0.06 * Math.random())
+      if (rimScrapeDue.size > 64) rimScrapeDue.clear()
+      const f = Math.min(1, Math.max(0.12, intensity)) * (0.92 + 0.16 * Math.random())
+      const pMul = Math.min(1.6, Math.max(0.65, Number.isFinite(pitch) ? pitch : 1))
+      return voice.play(WORLD.rimScrape, {
+        at,
+        force: 0.85 * f,
+        pitch: WORLD.rimScrape.pitch * pMul,
+        dur: 0.28,
+        size: 1.15 - 0.25 * f + 0.1 * Math.random(),
+        reach: 14,
+        travels: false,
+        bus: BUS.impact,
+      })
     },
     /** Holds or releases a car horn, or rings a metallic handlebar bell on an electric scooter. */
     horn(on: boolean, powertrain: VehiclePowertrain = 'combustion') {
