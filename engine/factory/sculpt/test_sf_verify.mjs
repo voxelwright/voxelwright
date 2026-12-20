@@ -11,6 +11,7 @@ import {
   buildFullPlan,
   buildGate1Plan,
   buildHeavyForwardArgs,
+  classifyPaintMaterials,
   makeTri,
   matchTriangles,
   measureHeadroomVertical,
@@ -456,6 +457,18 @@ test('patchGlbPaintCoat applies mirror and silver check coats while preserving B
 
   const noPaintGlb = buildSyntheticCarGlb({ paintOnlyGlass: true })
   assert.throws(() => patchGlbPaintCoat(noPaintGlb, 'mirror'), /0 exterior paint materials matched/)
+
+  const badgeAndTrimGltf = {
+    materials: [
+      { name: 'Lunar silver • metallic clearcoat', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.8, 0.82, 1] } },
+      { name: 'Jäger • fired enamel', pbrMetallicRoughness: { baseColorTexture: { index: 0 } } },
+      { name: 'Black piano lacquer', pbrMetallicRoughness: { baseColorFactor: [0.02, 0.02, 0.02, 1] } },
+      { name: 'Custom Textured Paint', extras: { vwRole: 'paint' }, pbrMetallicRoughness: { baseColorTexture: { index: 1 } } },
+    ],
+  }
+  // Explicit vwRole: 'paint' overrides textured heuristic; without explicit role, textured badges and piano trim are skipped.
+  assert.deepEqual(classifyPaintMaterials(badgeAndTrimGltf), [3])
+  assert.deepEqual(classifyPaintMaterials({ materials: badgeAndTrimGltf.materials.slice(0, 3) }), [0])
 })
 
 test('runGate1 --dry-run and runFullVerify --skip-gpu record exact SHA-256 provenance', async () => {
