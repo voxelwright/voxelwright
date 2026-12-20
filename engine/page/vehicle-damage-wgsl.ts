@@ -390,8 +390,10 @@ struct VehicleGlassCrackMod {
   frost: f32,
 }
 
-// Vehicle-agnostic 6-pane -> 4-zone durable glassCrack mapping (0: front/Windshield, 1: rear/Backlight,
-// 2: left/Door_FL+Quarter_L, 3: right/Door_FR+Quarter_R) from vertex ids and car-local normal/rest coords.
+// Vehicle-agnostic 6-pane -> 4-zone durable glassCrack mapping (0: front/Windshield+Sunroof,
+// 1: rear/Backlight, 2: left/Door_FL+Quarter_L, 3: right/Door_FR+Quarter_R).
+// Uses only sign-invariant abs(localN) and rest-space coordinates so both outer and inner shells
+// of two-sided glass panes always map to the exact same zone.
 fn vehicleGlassZoneFromVert(ids: vec4u, rest: vec3f, localN: vec3f) -> u32 {
   var zone = 0u;
   if (ids.x == 1u || ids.w == 5u || ids.w == 7u) {
@@ -402,12 +404,11 @@ fn vehicleGlassZoneFromVert(ids: vec4u, rest: vec3f, localN: vec3f) -> u32 {
     let absN = abs(localN);
     let isSidePane = absN.z > 0.58 && absN.z > absN.x * 1.25;
     if (isSidePane) {
-      let sideVal = select(rest.z, localN.z, abs(rest.z) < 0.5);
+      let sideVal = select(rest.z, localN.z, abs(rest.z) < 1e-4);
       zone = select(3u, 2u, sideVal < 0.0);
-    } else if (localN.x > 0.12) {
+    } else if (absN.y > 0.96 && rest.x > -24.0) {
+      // Horizontal glass roof / sunroof maps to front zone (matching sculptedPaneZone(SUNROOF) == 0).
       zone = 0u;
-    } else if (localN.x < -0.12) {
-      zone = 1u;
     } else {
       zone = select(1u, 0u, rest.x >= -4.0);
     }
@@ -456,7 +457,13 @@ fn vehicleDamageGlassCrack(
     let crack = clamp(rawCrack, 0.0, 1.0);
     if (crack > 0.001) {
       let zoneF = f32(zone);
-      let p2 = panelUV(in.rest, localN);
+      // Continuous zone-aligned 2D pane projection (no 45-deg panelUV axis switch seam, identical on outer & inner glass shells).
+      let rakeSign = select(0.57, -0.57, zone == 0u);
+      let p2 = select(
+        vec2f(in.rest.z, in.rest.y * 0.82 + in.rest.x * rakeSign),
+        in.rest.xy,
+        zone >= 2u,
+      );
       let cellSize = 22.0;
       let zoneOffset = vec2f(zoneF * 1.37 + 0.41, zoneF * 0.89 + 0.27);
       let q = p2 / cellSize + zoneOffset;
@@ -566,7 +573,9 @@ export const VEHICLE_GLASS_CRACK_SPEC = Object.freeze({
   voronoiJitter: 0.56,
   sideNormalMinZ: 0.58,
   sideNormalRatioX: 1.25,
-  frontBackNormalThreshX: 0.12,
+  sunroofMinAbsNy: 0.96,
+  sunroofMinRestX: -24.0,
+  frontRearSplitRestX: -4.0,
   normalAaStartFw: 0.14,
   normalAaEndFw: 0.44,
   veinAaStartFw: 0.16,

@@ -1,6 +1,6 @@
 // Vehicle-agnostic sculpted-car glass cracking, threshold pane shattering, ceramic-frit border
-// retention, tumbling tempered-glass shard emission, door-pane inheritance, and 1st-person cockpit
-// windshield rain-clip sync (#2186, Wave 3.2).
+// retention, decoded pane geometry extraction, tumbling tempered-glass shard emission, door-pane
+// inheritance, and 1st-person cockpit windshield rain-clip sync (#2186, Wave 3.2).
 // Zero DOM or WebGPU dependencies at module load (runs identically in Node, workers, and browser).
 import {
   projectWindshieldMask,
@@ -11,6 +11,8 @@ import type { View } from './march.ts'
 import {
   SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
+  SCULPTED_VERTEX_STRIDE,
+  type SculptedCarDecoded,
   type SculptedPartRange,
   type SculptedTierKind,
 } from './sculpted-car-decode.ts'
@@ -28,7 +30,6 @@ import {
   SCULPTED_GLASS_PANES,
   SCULPTED_GLASS_SHATTER_THRESHOLD,
   SCULPTED_GLASS_ZONE,
-  SCULPTED_PANEL_INDEX,
   type SculptedGlassPaneSpec,
   type SculptedHiddenMask,
 } from './vehicle-damage-map.ts'
@@ -51,6 +52,7 @@ export const VEHICLE_GLASS_FRIT_OPTICAL_ROLE = VEHICLE_PBR_GLASS_SPEC.fritOptica
 
 const ALL_GLASS_ZONES = 0x0f
 const DEFAULT_CAR_SIZE_CELLS: Vec3 = Object.freeze([44, 14, 19])
+const VERTEX_FLOATS = SCULPTED_VERTEX_STRIDE >> 2
 
 /** Frozen tempered-glass shard emission tuning shared across every sculpted vehicle. */
 export const VEHICLE_GLASS_SHARD_SPEC = Object.freeze({
@@ -64,7 +66,7 @@ export const VEHICLE_GLASS_SHARD_SPEC = Object.freeze({
   diceLifeSec: 1.6,
   shardFast: 0.62,
   diceFast: 0.78,
-  /** Per-pane shard/dice burst counts and spawn radius fraction of vehicle length. */
+  /** Per-pane shard/dice burst counts and fallback spawn radius in 10 cm world cells. */
   byPaneId: Object.freeze({
     [SCULPTED_PANE_ID.WINDSHIELD]: Object.freeze({ shards: 34, dice: 18, radiusCells: 4.8, sfxForce: 0.92 }),
     [SCULPTED_PANE_ID.BACKLIGHT]: Object.freeze({ shards: 28, dice: 14, radiusCells: 4.2, sfxForce: 0.84 }),
@@ -149,6 +151,29 @@ export interface VehicleGlassDamageResult {
   readonly hiddenMask: SculptedHiddenMask
 }
 
+export interface SculptedGlassRangeFilterOptions {
+  /** True for transmissive clear-glass batches (`batch.glass`); false for opaque batches carrying ceramic-frit borders. Defaults to `true`. */
+  readonly batchGlass?: boolean
+  /** LOD tier kind (`'coarse'` L2-L4 may bake opaque glass into `!batch.glass` and still skips shattered panes). */
+  readonly tierKind?: SculptedTierKind
+}
+
+export interface SculptedPaneBoundsMeters {
+  readonly paneId: number
+  readonly minMeters: readonly [number, number, number]
+  readonly maxMeters: readonly [number, number, number]
+  readonly centerMeters: readonly [number, number, number]
+  readonly radiusMeters: number
+  readonly triangles: number
+}
+
+/** Exact vehicle-agnostic glass pane geometry extracted from a decoded sculpted GLB (`extractSculptedPaneGeometry`). */
+export interface SculptedPaneGeometry {
+  readonly byPaneId: Readonly<Record<number, SculptedPaneBoundsMeters>>
+  /** Measured 4-corner windshield aperture loop `[BL, BR, TR, TL]` in authored GLB meters, or `null` if no windshield pane exists. */
+  readonly windshieldCornersMeters: readonly [Vec3, Vec3, Vec3, Vec3] | null
+}
+
 function clamp01(v: unknown): number {
   return typeof v === 'number' && Number.isFinite(v) ? (v < 0 ? 0 : v > 1 ? 1 : v) : 0
 }
@@ -171,13 +196,14 @@ function isGlassDamageResult(v: unknown): v is VehicleGlassDamageResult {
 /**
  * Evaluates per-pane glass crack, threshold shattering, door-pane inheritance (`doorL`/`doorR` ->
  * `Door_FL`/`Door_FR`), and single-fire shatter transitions across all 6 sculpted glass panes.
- * Pass the returned `shatteredPaneMask` back as `prevShatteredMask` on the next frame so each
- * shattered pane spawns shard particles and shatter SFX strictly once (zero duplicate bursts).
+ * Pass `prevShatteredMask = null` on the very first observation of a streamed-in or restored car to
+ * seed `shatteredPaneMask` without emitting false shatter bursts; on subsequent frames pass the
+ * previous frame's `shatteredPaneMask` (or `0` for an intact newly spawned car).
  */
 export function evaluateVehicleGlassDamage(
   state: VehicleGlassDamageInput | null | undefined,
   detachedPanels = 0,
-  prevShatteredMask = 0,
+  prevShatteredMask: number | null = 0,
   options: VehicleGlassEvalOptions = {},
 ): VehicleGlassDamageResult {
   const tierKind: SculptedTierKind = options.tierKind ?? 'hero'
@@ -215,7 +241,8 @@ export function evaluateVehicleGlassDamage(
 
   const fixedGlassCleared = ((hiddenMask.partMask >>> SCULPTED_PART_ID.GLASS_FIXED) & 1) === 0
   const effectiveZoneMask = (hiddenMask.shatteredGlass & ALL_GLASS_ZONES) >>> 0
-  const prevMask = (prevShatteredMask ?? 0) >>> 0
+  const seeding = prevShatteredMask === null
+  const prevMask = seeding ? 0 : (prevShatteredMask >>> 0)
 
   const panes: VehicleGlassPaneState[] = []
   const newlyShattered: VehicleGlassPaneState[] = []
@@ -238,7 +265,7 @@ export function evaluateVehicleGlassDamage(
     const shattered = !detachedWithDoor && zoneShattered
     const hidden = detachedWithDoor || shattered || ((hiddenMask.hiddenPaneMask >>> pane.paneId) & 1) !== 0
     const cracked = !hidden && crack > VEHICLE_GLASS_CRACK_EPS
-    const newly = shattered && (prevMask & paneBit) === 0
+    const newly = !seeding && shattered && (prevMask & paneBit) === 0
     const status: VehicleGlassPaneStatus = detachedWithDoor
       ? 'detached'
       : shattered
@@ -267,7 +294,7 @@ export function evaluateVehicleGlassDamage(
     }
   }
 
-  const repairedPaneMask = (prevMask & ~shatteredPaneMask & ~detachedPaneMask) >>> 0
+  const repairedPaneMask = seeding ? 0 : ((prevMask & ~shatteredPaneMask & ~detachedPaneMask) >>> 0)
   const windshieldShattered = ((shatteredPaneMask >>> SCULPTED_PANE_ID.WINDSHIELD) & 1) !== 0
 
   return {
@@ -291,18 +318,23 @@ export function isCeramicFritMaterial(opticalRole: number, extra0Z = 0): boolean
 }
 
 /**
- * Filters a glass batch's contiguous `(partId, paneId)` sub-ranges using `hiddenMask` (`computeSculptedHiddenMask`)
- * with zero fragment `discard`, skipping shattered clear panes while retaining ceramic-frit borders (`m.flags.w == 7.0`
- * or `paneId === 0`) around the window opening unless their owning door (`Door_FL`/`Door_FR`) detached.
+ * Filters a batch's contiguous `(partId, paneId)` sub-ranges using `hiddenMask` (`computeSculptedHiddenMask`)
+ * with zero fragment `discard`, skipping shattered clear panes (`batchGlass = true` or coarse opaque-glass
+ * tiers) while retaining opaque ceramic-frit borders (`m.flags.w == 7.0`, `paneId === 0`, or non-glass hero/traffic
+ * batches) around the window opening unless their owning door (`Door_FL`/`Door_FR`) detached.
  */
 export function filterSculptedGlassRanges(
   ranges: readonly SculptedPartRange[],
-  hiddenMask: Pick<SculptedHiddenMask, 'partMask' | 'shatteredGlass'>,
+  hiddenMask: Pick<SculptedHiddenMask, 'partMask' | 'shatteredGlass'> & { readonly tierKind?: SculptedTierKind },
   isFritRange?: (range: SculptedPartRange, index: number) => boolean,
   out: SculptedVisibleSpan[] = [],
+  options: SculptedGlassRangeFilterOptions = {},
 ): SculptedVisibleSpan[] {
+  const batchGlass = options.batchGlass ?? true
+  const tierKind = options.tierKind ?? hiddenMask.tierKind ?? 'hero'
+  const skipShatteredPanes = batchGlass || tierKind === 'coarse'
   if (!isFritRange) {
-    return sculptedVisiblePartRanges(ranges, hiddenMask.partMask, hiddenMask.shatteredGlass, true, out)
+    return sculptedVisiblePartRanges(ranges, hiddenMask.partMask, hiddenMask.shatteredGlass, skipShatteredPanes, out)
   }
   out.length = 0
   const mask = hiddenMask.partMask >>> 0
@@ -324,7 +356,7 @@ export function filterSculptedGlassRanges(
       if (!isDoorPart && r.partId !== SCULPTED_PART_ID.GLASS_FIXED && partHidden) continue
     } else {
       if (partHidden) continue
-      if (r.paneId > 0) {
+      if (skipShatteredPanes && r.paneId > 0) {
         if (!fixedGlassVisible) continue
         let paneZone = -1
         for (let p = 0; p < SCULPTED_GLASS_PANES.length; p++) {
@@ -351,6 +383,138 @@ export function filterSculptedGlassRanges(
   return out
 }
 
+// ── Decoded GLB Glass Pane Geometry Extraction (Vehicle-Agnostic) ────────────
+
+/**
+ * Extracts exact vehicle-agnostic glass pane bounds, centroids, and the 4-corner windshield aperture
+ * loop (`[BL, BR, TR, TL]` in authored GLB meters) directly from decoded `paneId` vertices.
+ * Prefers transmissive glass batches (`batch.glass === true`) and falls back to opaque batches carrying
+ * `paneId > 0` for coarse LOD tiers. Zero hardcoded vehicle dimensions.
+ */
+export function extractSculptedPaneGeometry(
+  decoded: Pick<SculptedCarDecoded, 'geo' | 'indices' | 'batches'>,
+): SculptedPaneGeometry {
+  const f32 = new Float32Array(decoded.geo)
+  const indices = decoded.indices
+  const hasGlassBatches = decoded.batches.some(
+    (b) => b.glass && b.partRanges.some((r) => r.paneId > 0 && r.count > 0),
+  )
+
+  interface PaneAcc {
+    minX: number; minY: number; minZ: number
+    maxX: number; maxY: number; maxZ: number
+    triangles: number
+  }
+  const accs = new Map<number, PaneAcc>()
+  const wsRanges: { first: number; count: number }[] = []
+
+  for (let bi = 0; bi < decoded.batches.length; bi++) {
+    const batch = decoded.batches[bi]
+    if (hasGlassBatches && !batch.glass) continue
+    for (let ri = 0; ri < batch.partRanges.length; ri++) {
+      const r = batch.partRanges[ri]
+      if (r.paneId <= 0 || r.count <= 0) continue
+      let acc = accs.get(r.paneId)
+      if (!acc) {
+        acc = {
+          minX: Infinity, minY: Infinity, minZ: Infinity,
+          maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity,
+          triangles: 0,
+        }
+        accs.set(r.paneId, acc)
+      }
+      acc.triangles += Math.floor(r.count / 3)
+      if (r.paneId === SCULPTED_PANE_ID.WINDSHIELD) {
+        wsRanges.push({ first: r.first, count: r.count })
+      }
+      const end = Math.min(indices.length, r.first + r.count)
+      for (let ii = r.first; ii < end; ii++) {
+        const base = indices[ii] * VERTEX_FLOATS
+        const x = f32[base], y = f32[base + 1], z = f32[base + 2]
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+        if (x < acc.minX) acc.minX = x
+        if (x > acc.maxX) acc.maxX = x
+        if (y < acc.minY) acc.minY = y
+        if (y > acc.maxY) acc.maxY = y
+        if (z < acc.minZ) acc.minZ = z
+        if (z > acc.maxZ) acc.maxZ = z
+      }
+    }
+  }
+
+  const byPaneId: Record<number, SculptedPaneBoundsMeters> = {}
+  for (const [paneId, acc] of accs) {
+    if (!Number.isFinite(acc.minX)) continue
+    const dx = acc.maxX - acc.minX
+    const dy = acc.maxY - acc.minY
+    const dz = acc.maxZ - acc.minZ
+    byPaneId[paneId] = Object.freeze({
+      paneId,
+      minMeters: Object.freeze([acc.minX, acc.minY, acc.minZ] as const),
+      maxMeters: Object.freeze([acc.maxX, acc.maxY, acc.maxZ] as const),
+      centerMeters: Object.freeze([
+        (acc.minX + acc.maxX) * 0.5,
+        (acc.minY + acc.maxY) * 0.5,
+        (acc.minZ + acc.maxZ) * 0.5,
+      ] as const),
+      radiusMeters: Math.max(0.12, Math.hypot(dx, dy, dz) * 0.42),
+      triangles: acc.triangles,
+    })
+  }
+
+  let windshieldCornersMeters: readonly [Vec3, Vec3, Vec3, Vec3] | null = null
+  const ws = byPaneId[SCULPTED_PANE_ID.WINDSHIELD]
+  if (ws && wsRanges.length > 0) {
+    const minY = ws.minMeters[1]
+    const maxY = ws.maxMeters[1]
+    const spanY = Math.max(1e-4, maxY - minY)
+    const botCut = minY + spanY * 0.14
+    const topCut = maxY - spanY * 0.14
+    let botXSum = 0, botCount = 0, botMinZ = Infinity, botMaxZ = -Infinity
+    let topXSum = 0, topCount = 0, topMinZ = Infinity, topMaxZ = -Infinity
+    for (let ri = 0; ri < wsRanges.length; ri++) {
+      const { first, count } = wsRanges[ri]
+      const end = Math.min(indices.length, first + count)
+      for (let ii = first; ii < end; ii++) {
+        const base = indices[ii] * VERTEX_FLOATS
+        const x = f32[base], y = f32[base + 1], z = f32[base + 2]
+        if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue
+        if (y <= botCut) {
+          botXSum += x
+          botCount++
+          if (z < botMinZ) botMinZ = z
+          if (z > botMaxZ) botMaxZ = z
+        }
+        if (y >= topCut) {
+          topXSum += x
+          topCount++
+          if (z < topMinZ) topMinZ = z
+          if (z > topMaxZ) topMaxZ = z
+        }
+      }
+    }
+    const xBot = botCount > 0 ? botXSum / botCount : ws.maxMeters[0]
+    const xTop = topCount > 0 ? topXSum / topCount : ws.minMeters[0]
+    const zBotMin = Number.isFinite(botMinZ) ? botMinZ : ws.minMeters[2]
+    const zBotMax = Number.isFinite(botMaxZ) ? botMaxZ : ws.maxMeters[2]
+    const zTopMin = Number.isFinite(topMinZ) ? topMinZ : ws.minMeters[2]
+    const zTopMax = Number.isFinite(topMaxZ) ? topMaxZ : ws.maxMeters[2]
+    if (zBotMax > zBotMin && zTopMax > zTopMin && maxY > minY) {
+      windshieldCornersMeters = Object.freeze([
+        Object.freeze([xBot, minY, zBotMin] as const),
+        Object.freeze([xBot, minY, zBotMax] as const),
+        Object.freeze([xTop, maxY, zTopMax] as const),
+        Object.freeze([xTop, maxY, zTopMin] as const),
+      ] as const)
+    }
+  }
+
+  return Object.freeze({
+    byPaneId: Object.freeze(byPaneId),
+    windshieldCornersMeters,
+  })
+}
+
 // ── Vehicle-Agnostic Pane Geometry & Tempered-Glass Shard Emitter ────────────
 
 export interface VehicleWorldPose {
@@ -362,6 +526,8 @@ export interface VehicleWorldPose {
   readonly size?: Vec3
   /** Optional sculpted car manifest for exact length/cabin scaling. */
   readonly manifest?: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'cabin' | 'door'> | null
+  /** Optional measured glass pane geometry extracted from the decoded GLB (`extractSculptedPaneGeometry`). */
+  readonly paneGeometry?: SculptedPaneGeometry | null
   /** `'bottom-center'` (sculpted GLB origin, default) or `'center'` (body COM at `size[1] * 0.5`). */
   readonly originMode?: 'bottom-center' | 'center'
   /** Suppresses particle bursts when `prefers-reduced-motion: reduce` is active. */
@@ -369,9 +535,11 @@ export interface VehicleWorldPose {
 }
 
 export interface GlassShatterAudioTarget {
-  /** Optional dedicated glass shatter SFX hook (world cells, 0..1 intensity). */
+  /** Dedicated glass shatter SFX hook (world cells, 0..1 intensity). */
   glassShatter?(at: Vec3, intensity: number): void
-  /** Optional fallback vehicle crash audio hook (`sound/world.ts` `carCrash`). */
+  /** Living-vehicle FX glass shatter hook (`kits/vehicles/living/damage.ts` `fx.shatterGlass`). */
+  shatterGlass?(at: Vec3, intensity: number): void
+  /** Legacy fallback vehicle crash audio hook (`sound/world.ts` `carCrash`; capped to at most 1 combined call per burst). */
   carCrash?(at: Vec3, force: number, speed: number): void
 }
 
@@ -419,13 +587,24 @@ function resolveCarSizeCells(
 
 /**
  * Computes a vehicle-agnostic local pane centroid in 10 cm cells (bottom-center origin:
- * `+x` forward, `+y` up from tyre bottom, `+z` right).
+ * `+x` forward, `+y` up from tyre bottom, `+z` right). Uses exact decoded GLB bounds when
+ * `paneGeometry` is supplied, falling back to manifest/size proportions otherwise.
  */
 export function paneLocalCenterCells(
   paneId: number,
   size?: Vec3 | null,
   manifest?: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'cabin' | 'door'> | null,
+  paneGeometry?: SculptedPaneGeometry | null,
 ): [number, number, number] {
+  const measured = paneGeometry?.byPaneId[paneId]
+  if (measured) {
+    const cellsPerMeter = manifest ? sculptedCarFit(manifest).cellsPerMeter : 10
+    return [
+      measured.centerMeters[0] * cellsPerMeter,
+      measured.centerMeters[1] * cellsPerMeter,
+      measured.centerMeters[2] * cellsPerMeter,
+    ]
+  }
   const [len, height, width] = resolveCarSizeCells(size, manifest)
   const glassY = manifest
     ? manifest.cabin.floorYMeters * sculptedCarFit(manifest).cellsPerMeter + manifest.cabin.ceilHeightCells * 0.72
@@ -452,7 +631,7 @@ export function paneLocalCenterCells(
 /** Transforms a local sculpted glass pane centroid into f64 world-space 10 cm cells. */
 export function paneWorldCenterCells(paneId: number, pose: VehicleWorldPose): [number, number, number] {
   const [len, height, width] = resolveCarSizeCells(pose.size, pose.manifest)
-  const local = paneLocalCenterCells(paneId, [len, height, width], pose.manifest)
+  const local = paneLocalCenterCells(paneId, [len, height, width], pose.manifest, pose.paneGeometry)
   const yOffset = pose.originMode === 'center' ? -height * 0.5 : 0
   const shifted: Vec3 = [local[0], local[1] + yOffset, local[2]]
   const worldOff = rotateByQuat(shifted, pose.rot)
@@ -466,7 +645,8 @@ export function paneWorldCenterCells(paneId: number, pose: VehicleWorldPose): [n
 /**
  * Spawns tumbling refractive tempered-glass shard particles (reusing `crumbs.ts`'s `burst(..., shard = true)`)
  * and fires shatter SFX strictly once per newly shattered pane returned by `evaluateVehicleGlassDamage`.
- * Returns exact emitted shard/SFX counts and world-space burst origins.
+ * Prefers dedicated `glassShatter` / `shatterGlass` audio hooks; if only `carCrash` is supplied, fires at most
+ * one combined crash call per invocation to avoid stacking multiple chassis crunches on multi-pane wrecks.
  */
 export function emitGlassShatterShards(
   crumbs: Pick<Crumbs, 'burst'> | null | undefined,
@@ -480,21 +660,29 @@ export function emitGlassShatterShards(
   const origins: [number, number, number][] = []
   let shardsEmitted = 0
   let sfxTriggered = 0
+  let maxFallbackForce = 0
   const S = VEHICLE_GLASS_SHARD_SPEC
   const suppressParticles = Boolean(pose.reducedMotion)
+  const cellsPerMeter = pose.manifest ? sculptedCarFit(pose.manifest).cellsPerMeter : 10
+  const hasDedicatedAudio = Boolean(
+    audio && (typeof audio.glassShatter === 'function' || typeof audio.shatterGlass === 'function'),
+  )
 
   for (let i = 0; i < panes.length; i++) {
     const entry = panes[i]
     if (!entry.newlyShattered) continue
     const spec = S.byPaneId[entry.pane.paneId] ?? S.byPaneId[SCULPTED_PANE_ID.DOOR_FL]
+    const measured = pose.paneGeometry?.byPaneId[entry.pane.paneId]
+    const radiusCells = measured ? Math.max(1.4, Math.min(7.0, measured.radiusMeters * cellsPerMeter)) : spec.radiusCells
     const origin = paneWorldCenterCells(entry.pane.paneId, pose)
     origins.push(origin)
+    if (spec.sfxForce > maxFallbackForce) maxFallbackForce = spec.sfxForce
 
     if (crumbs && !suppressParticles) {
       // Primary glossy tumbling tempered-glass shards (spinning flat crystals with crisp sun glints).
       crumbs.burst(
         origin,
-        spec.radiusCells,
+        radiusCells,
         spec.shards,
         S.shardColor,
         S.shardEdgeCells,
@@ -505,7 +693,7 @@ export function emitGlassShatterShards(
       // Secondary fine sparkling safety-glass dice/frost burst.
       crumbs.burst(
         origin,
-        spec.radiusCells * 0.72,
+        radiusCells * 0.72,
         spec.dice,
         S.diceColor,
         S.diceEdgeCells,
@@ -516,15 +704,27 @@ export function emitGlassShatterShards(
       shardsEmitted += spec.shards + spec.dice
     }
 
-    if (audio) {
+    if (hasDedicatedAudio && audio) {
       if (typeof audio.glassShatter === 'function') {
         audio.glassShatter(origin, spec.sfxForce)
         sfxTriggered++
-      } else if (typeof audio.carCrash === 'function') {
-        audio.carCrash(origin, spec.sfxForce, 72)
+      } else if (typeof audio.shatterGlass === 'function') {
+        audio.shatterGlass(origin, spec.sfxForce)
         sfxTriggered++
       }
     }
+  }
+
+  if (!hasDedicatedAudio && origins.length > 0 && audio && typeof audio.carCrash === 'function') {
+    let sx = 0, sy = 0, sz = 0
+    for (let i = 0; i < origins.length; i++) {
+      sx += origins[i][0]
+      sy += origins[i][1]
+      sz += origins[i][2]
+    }
+    const inv = 1 / origins.length
+    audio.carCrash([sx * inv, sy * inv, sz * inv], Math.min(0.65, maxFallbackForce * 0.72), 62)
+    sfxTriggered = 1
   }
 
   return {
@@ -551,8 +751,10 @@ export interface CockpitWindshieldSyncInput {
   readonly view?: View | null
   /** Viewport aspect ratio (`width / height`). */
   readonly aspect?: number
-  /** Vehicle world pose in 10 cm cells (`at`, `rot`, optional `size` & `manifest`). */
+  /** Vehicle world pose in 10 cm cells (`at`, `rot`, optional `size`, `manifest` & `paneGeometry`). */
   readonly pose?: VehicleWorldPose | null
+  /** Optional measured decoded glass pane geometry (`extractSculptedPaneGeometry`), overriding fallback derivation. */
+  readonly paneGeometry?: SculptedPaneGeometry | null
   /** Optional explicit windshield aperture loop in authored GLB meters (`[BL, BR, TR, TL]`). */
   readonly windshieldCornersMeters?: readonly Vec3[] | null
   /** Optional explicit windshield aperture loop already in world 10 cm cells. */
@@ -570,9 +772,9 @@ export interface CockpitWindshieldSyncResult {
 }
 
 /**
- * Derives a vehicle-agnostic 4-corner windshield glass aperture loop `[BL, BR, TR, TL]` in authored GLB
- * meters (`+x` forward, `+y` up from tyre bottom, `+z` right) strictly from `manifest` cabin/door dimensions
- * (or fallback `sizeCells` when no manifest is supplied). Zero vehicle-specific constants.
+ * Fallback vehicle-agnostic 4-corner windshield glass aperture loop `[BL, BR, TR, TL]` in authored GLB
+ * meters (`+x` forward, `+y` up from tyre bottom, `+z` right) derived from `manifest` cabin/door dimensions
+ * (or `fallbackSizeCells`) when decoded GLB `paneGeometry` (`extractSculptedPaneGeometry`) is unavailable.
  */
 export function deriveSculptedWindshieldCornersMeters(
   manifest?: Pick<SculptedCarManifest, 'lengthMm' | 'authoredLengthMeters' | 'cabin' | 'door'> | null,
@@ -584,18 +786,18 @@ export function deriveSculptedWindshieldCornersMeters(
     const seat = manifest.cabin.seatOffsetMeters
     const floorY = manifest.cabin.floorYMeters
     const ceilM = manifest.cabin.ceilHeightCells * invCpm
-    const roofHeaderY = floorY + ceilM * 0.92
-    const cowlY = Math.max(floorY + ceilM * 0.46, manifest.door.topMeters * 0.94)
-    const yBot = Math.min(cowlY, roofHeaderY - 0.18)
-    const yTop = Math.max(roofHeaderY, yBot + 0.22)
-    const xBot = seat[0] + Math.max(0.72, manifest.authoredLengthMeters * 0.21)
-    const xTop = seat[0] + Math.max(0.28, manifest.authoredLengthMeters * 0.08)
+    const roofHeaderY = floorY + ceilM * 1.0
+    const cowlY = Math.max(floorY + ceilM * 0.56, manifest.door.topMeters)
+    const yBot = Math.min(cowlY, roofHeaderY - 0.22)
+    const yTop = Math.max(roofHeaderY, yBot + 0.28)
+    const xBot = seat[0] + Math.max(0.76, manifest.authoredLengthMeters * 0.22)
+    const xTop = seat[0] + Math.max(0.24, manifest.authoredLengthMeters * 0.055)
     const halfWBot = Math.max(
-      0.56,
-      Math.abs(seat[2]) * 1.62,
-      manifest.cabin.halfWidthCells * invCpm * 1.85,
+      0.62,
+      Math.abs(seat[2]) * 1.85,
+      manifest.cabin.halfWidthCells * invCpm * 2.05,
     )
-    const halfWTop = halfWBot * 0.86
+    const halfWTop = halfWBot * 0.85
     return [
       [xBot, yBot, -halfWBot],
       [xBot, yBot, halfWBot],
@@ -608,11 +810,11 @@ export function deriveSculptedWindshieldCornersMeters(
   const hM = hC * 0.1
   const wM = wC * 0.1
   const xBot = lenM * 0.24
-  const xTop = lenM * 0.09
-  const yBot = hM * 0.62
-  const yTop = hM * 0.92
-  const halfWBot = wM * 0.36
-  const halfWTop = halfWBot * 0.86
+  const xTop = lenM * 0.06
+  const yBot = hM * 0.66
+  const yTop = hM * 0.96
+  const halfWBot = wM * 0.39
+  const halfWTop = halfWBot * 0.85
   return [
     [xBot, yBot, -halfWBot],
     [xBot, yBot, halfWBot],
@@ -649,9 +851,9 @@ function cornersMetersToWorldCells(
 
 /**
  * Bridges live sculpted-car windshield state into `cockpit.ts`'s `setWindshieldMask` & `setWindshieldShattered`
- * API: projects vehicle-agnostic windshield aperture corners into screen space for 1st-person rain clipping,
- * immediately calls `setWindshieldShattered(true)` when the windshield shatters, restores rain clipping cleanly
- * on repair, and resets both mask and shattered flag on vehicle exit.
+ * API: projects measured decoded-GLB (or fallback manifest/size) windshield aperture corners into screen space
+ * for 1st-person rain clipping, immediately calls `setWindshieldShattered(true)` when the windshield shatters,
+ * restores rain clipping cleanly on repair, and resets both mask and shattered flag on vehicle exit.
  */
 export function syncCockpitWindshieldDamage(
   target: CockpitWindshieldTarget,
@@ -675,7 +877,7 @@ export function syncCockpitWindshieldDamage(
   } else if (isGlassDamageResult(input.damage)) {
     shattered = input.damage.windshieldShattered
   } else if (input.damage) {
-    shattered = evaluateVehicleGlassDamage(input.damage, input.detachedPanels ?? 0).windshieldShattered
+    shattered = evaluateVehicleGlassDamage(input.damage, input.detachedPanels ?? 0, null).windshieldShattered
   }
 
   target.setWindshieldShattered(shattered)
@@ -684,10 +886,11 @@ export function syncCockpitWindshieldDamage(
   if (input.windshieldCornersWorld && input.windshieldCornersWorld.length >= 3) {
     worldCorners = input.windshieldCornersWorld
   } else if (input.pose) {
+    const geom = input.paneGeometry ?? input.pose.paneGeometry
     const meters =
       input.windshieldCornersMeters && input.windshieldCornersMeters.length >= 3
         ? input.windshieldCornersMeters
-        : deriveSculptedWindshieldCornersMeters(input.pose.manifest, input.pose.size)
+        : geom?.windshieldCornersMeters ?? deriveSculptedWindshieldCornersMeters(input.pose.manifest, input.pose.size)
     worldCorners = cornersMetersToWorldCells(meters, input.pose)
   }
 

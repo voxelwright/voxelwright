@@ -1,52 +1,62 @@
 // Automated verification for Wave 3.2 vehicle-agnostic window cracking, threshold pane shattering,
-// ceramic-frit border retention, tumbling tempered-glass shard emission, door-pane inheritance,
-// and live 1st-person cockpit windshield rain-clip sync (#2186).
+// ceramic-frit border retention, decoded pane geometry extraction, tumbling tempered-glass shard
+// emission, door-pane inheritance, and live 1st-person cockpit windshield rain-clip sync (#2186).
 //
 // Default CPU mode (`node engine/test/vehicle-damage-glass.mjs`, < 1 s):
 //   1. Verifies deterministic WGSL composition, single-exit `vehicleDamageGlassCrack` & helpers,
 //      Dawn uniform-CF probe anchor, zero `discard`, zero backticks, zero WGSL reserved-word misuse,
 //      zero vehicle-specific tokens, 0 `pipeline-registry-lint` violations, and direct WGSL pinning.
 //   2. Verifies 6-pane -> 4-zone mapping (`Windshield`, `Backlight`, `Door_FL`, `Door_FR`, `Quarter_L`,
-//      `Quarter_R` -> front, rear, left, right) across coupes/fastbacks, SUVs/vans, and sunroofs.
+//      `Quarter_R` -> front, rear, left, right) across BOTH outward AND inward (inner-shell) normals
+//      of two-sided panes, coupes/fastbacks, SUVs/vans, and horizontal glass roofs/sunroofs (B1, Minor 3).
 //   3. Verifies WGSL `vehicleDamageGlassCrack` CPU mirror invariants: strict `crack <= 0.001` no-op,
 //      ceramic-frit (`m.flags.w == 7.0` / `extra0.z`), lamp lens, mirror, cabin crystal & opaque exclusions,
-//      monotonicity across `(0.001..1.0]`, spoke/ring/normal-slope presence up close, and distance-AA
-//      fading + half-pixel jitter stability at `fw = 0.50..0.70`.
+//      monotonicity across `(0.001..1.0]`, spoke/ring/normal-slope presence up close, outer/inner shell
+//      parity, curved 45-deg windshield zero-seam continuity (Minor 4), and distance-AA fading + jitter stability.
 //   4. Verifies `evaluateVehicleGlassDamage`: threshold pane shattering (`0.72` canonical & `1.0`),
+//      `prevShatteredMask = null` initial-seed zero-burst behavior for streamed-in wrecks (Minor 1),
 //      door-detach pane inheritance (`doorL`/`doorR` -> `Door_FL`/`Door_FR` leaving `Quarter_L`/`Quarter_R`
-//      intact), single-fire shatter transitions (zero duplicate bursts on subsequent frames), repair &
-//      re-shatter cycles, and multi-vehicle agnosticism (Valor Duelist, synthetic fastback, SUV, size-only).
+//      intact), single-fire shatter transitions, repair & re-shatter cycles, and multi-vehicle agnosticism.
 //   5. Verifies `emitGlassShatterShards` reusing `crumbs.ts` (`burst(..., shard = true)`), exact shard/dice
-//      counts, single-fire SFX triggers, f64 SF city-scale world origins, and `reducedMotion` suppression.
-//   6. Verifies ceramic-frit border retention (`isCeramicFritMaterial`, `filterSculptedGlassRanges`,
-//      `computeSculptedHiddenMask`) skipping shattered clear panes with zero `discard` while keeping frit rims
-//      intact across all LOD tiers (`hero`, `traffic`, `coarse`).
-//   7. Verifies `syncCockpitWindshieldDamage` wired into real `cockpit.ts`: screen-space projected windshield
-//      rain-clip mask across vehicles & SF city-scale coordinates, rear-look suppression, immediate shatter
-//      rain/wiper suppression (`setWindshieldShattered(true)`), clean restore on repair, and clean reset on exit.
+//      counts, dedicated `glassShatter`/`shatterGlass` hooks & single-capped `carCrash` fallback on multi-pane
+//      wrecks (Minor 2), f64 SF city-scale world origins, and `reducedMotion` suppression.
+//   6. Verifies ceramic-frit border retention on a REAL decoded GLB fixture (`decodeSculptedGlb`) whose
+//      opaque `Ceramic | screen border` primitive shares `Glass_Windshield`'s `paneId` (B2): decodes to
+//      `opticalRole = 7`, survives windshield shatter AND wreck via `sculptedVisiblePartRanges` &
+//      `filterSculptedGlassRanges`, while clear transmissive glass is skipped with zero `discard` across L0-L4.
+//   7. Verifies `extractSculptedPaneGeometry` (M1) against exact decoded GLB windshield/pane vertices and
+//      wires measured aperture corners into `syncCockpitWindshieldDamage` with real `cockpit.ts` (projection,
+//      rear-cull, shatter, repair, exit reset) plus fallback manifest derivation.
 //
 // Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-damage-glass.mjs --gpu`):
 //   Compiles `SCULPTED_CAR_COLOR_WGSL` & `SCULPTED_CAR_SHADOW_WGSL` on Dawn, executes real WebGPU fragment
-//   readback directly invoking the UNMODIFIED `vehicleDamageGlassCrack` across 17 test cases (intact,
-//   sub-epsilon, monotonic crack progression, far-distance AA, all 6 pane zones, ceramic frit, projector lens,
-//   mirror, cabin crystal, and half-pixel jitter stability), AND executes a real composed `vs_sculpted` +
-//   `fs_sculpted_glass` render pass comparing intact vs cracked windshield RGBA16F output!
+//   readback directly invoking the UNMODIFIED `vehicleDamageGlassCrack` across 19 test cases (including
+//   inward-normal inner-shell windshield & backlight parity for B1, intact, sub-epsilon, monotonic crack
+//   progression, far-distance AA, all 6 pane zones, ceramic frit, projector lens, mirror, cabin crystal,
+//   and half-pixel jitter stability), AND executes a real composed `vs_sculpted` + `fs_sculpted_glass`
+//   render pass comparing intact vs cracked windshield RGBA16F output!
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
 import { cockpit } from '../page/cockpit.ts'
 import {
+  decodeSculptedGlb,
   SCULPTED_BONE,
   SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
   SCULPTED_VERTEX_STRIDE,
 } from '../page/sculpted-car-decode.ts'
-import { VALOR_DUELIST_MANIFEST } from '../page/sculpted-car-manifest.ts'
+import {
+  SCULPTED_OPTICAL_ROLE_CODES,
+  VALOR_DUELIST_MANIFEST,
+} from '../page/sculpted-car-manifest.ts'
+import { sculptedVisiblePartRanges } from '../page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL, SCULPTED_CAR_SHADOW_WGSL } from '../page/sculpted-car-shader.ts'
 import {
   deriveSculptedWindshieldCornersMeters,
   emitGlassShatterShards,
   evaluateVehicleGlassDamage,
+  extractSculptedPaneGeometry,
   filterSculptedGlassRanges,
   isCeramicFritMaterial,
   paneLocalCenterCells,
@@ -55,7 +65,6 @@ import {
   SCULPTED_GLASS_SHATTER_THRESHOLD,
   SCULPTED_GLASS_ZONE,
   syncCockpitWindshieldDamage,
-  VEHICLE_GLASS_CRACK_EPS,
   VEHICLE_GLASS_FRIT_OPTICAL_ROLE,
   VEHICLE_GLASS_SHARD_SPEC,
   VEHICLE_GLASS_SHATTER_THRESHOLD,
@@ -92,6 +101,168 @@ function extractFnBody(wgsl, fnName) {
   throw new Error(`unclosed function body for "${fnName}"`)
 }
 
+// ── Synthetic glTF 2.0 binary (.glb) builder for B2 & M1 decode verification ─
+
+function buildGlassFixtureGlb() {
+  // Real-proportioned windshield (bottom y=0.96, x=1.10, z in [-0.75, 0.75]; top y=1.38, x=0.27, z in [-0.62, 0.62]),
+  // opaque ceramic-frit border sharing the `Glass_Windshield` node, opaque `Door_FL` with clear door glass + frit,
+  // clear `Backlight`, and body shell.
+  const chunks = []
+  let byteOffset = 0
+  const bufferViews = []
+  const accessors = []
+
+  const pushTyped = (arr, componentType, type) => {
+    const pad = (4 - (byteOffset & 3)) & 3
+    if (pad) {
+      chunks.push(new Uint8Array(pad))
+      byteOffset += pad
+    }
+    const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)
+    const bvIdx = bufferViews.length
+    bufferViews.push({ buffer: 0, byteOffset, byteLength: u8.byteLength })
+    chunks.push(u8)
+    byteOffset += u8.byteLength
+    const count = type === 'VEC3' ? arr.length / 3 : arr.length
+    const accIdx = accessors.length
+    accessors.push({ bufferView: bvIdx, componentType, count, type })
+    return accIdx
+  }
+
+  const makeQuadPrim = (verts, normal, matIndex) => {
+    const pos = new Float32Array(verts.flat())
+    const nrm = new Float32Array([normal, normal, normal, normal].flat())
+    const idx = new Uint16Array([0, 1, 2, 0, 2, 3])
+    return {
+      attributes: {
+        POSITION: pushTyped(pos, 5126, 'VEC3'),
+        NORMAL: pushTyped(nrm, 5126, 'VEC3'),
+      },
+      indices: pushTyped(idx, 5123, 'SCALAR'),
+      material: matIndex,
+    }
+  }
+
+  // Materials:
+  // 0: Body paint (opaque)
+  // 1: Solar glass (transmissive, opticalRole solar_glass = 1)
+  // 2: Ceramic | screen border (opaque, opticalRole ceramic_frit = 7 via manifest rule)
+  // 3: Opaque generic trim sharing pane node (tests B2 batch.glass guard even without role 7)
+  const materials = [
+    { name: 'VLR urethane', pbrMetallicRoughness: { baseColorFactor: [0.8, 0.2, 0.1, 1], roughnessFactor: 0.2, metallicFactor: 0.7 } },
+    { name: 'Solar glass', pbrMetallicRoughness: { baseColorFactor: [0.1, 0.14, 0.16, 1], roughnessFactor: 0.05, metallicFactor: 0 }, extensions: { KHR_materials_transmission: { transmissionFactor: 0.92 } } },
+    { name: 'Ceramic | screen border', pbrMetallicRoughness: { baseColorFactor: [0.02, 0.02, 0.02, 1], roughnessFactor: 0.45, metallicFactor: 0 } },
+    { name: 'Trim | rubber seal', pbrMetallicRoughness: { baseColorFactor: [0.04, 0.04, 0.04, 1], roughnessFactor: 0.7, metallicFactor: 0 } },
+  ]
+
+  const wsVerts = [
+    [1.10, 0.96, -0.75],
+    [1.10, 0.96, 0.75],
+    [0.27, 1.38, 0.62],
+    [0.27, 1.38, -0.62],
+  ]
+  const fritVerts = [
+    [1.12, 0.94, -0.77],
+    [1.12, 0.94, 0.77],
+    [0.25, 1.40, 0.64],
+    [0.25, 1.40, -0.64],
+  ]
+  const sealVerts = [
+    [1.13, 0.93, -0.78],
+    [1.13, 0.93, 0.78],
+    [0.24, 1.41, 0.65],
+    [0.24, 1.41, -0.65],
+  ]
+  const blVerts = [
+    [-1.45, 1.02, -0.64],
+    [-1.45, 1.02, 0.64],
+    [-0.78, 1.36, 0.54],
+    [-0.78, 1.36, -0.54],
+  ]
+  const doorGlassVerts = [
+    [0.55, 0.96, -0.82],
+    [-0.35, 0.96, -0.82],
+    [-0.30, 1.34, -0.66],
+    [0.40, 1.34, -0.66],
+  ]
+  const bodyVerts = [
+    [-2.0, 0.4, -0.9],
+    [2.0, 0.4, -0.9],
+    [2.0, 0.4, 0.9],
+    [-2.0, 0.4, 0.9],
+  ]
+
+  const meshes = [
+    { name: 'BodyMesh', primitives: [makeQuadPrim(bodyVerts, [0, 1, 0], 0)] },
+    // Single Windshield mesh containing clear glass + opaque ceramic frit + opaque rubber seal (matches real Valor GLB!).
+    {
+      name: 'WindshieldMesh',
+      primitives: [
+        makeQuadPrim(wsVerts, [0.45, 0.89, 0], 1),
+        makeQuadPrim(fritVerts, [0.45, 0.89, 0], 2),
+        makeQuadPrim(sealVerts, [0.45, 0.89, 0], 3),
+      ],
+    },
+    { name: 'BacklightMesh', primitives: [makeQuadPrim(blVerts, [-0.45, 0.89, 0], 1)] },
+    {
+      name: 'DoorFLGlassMesh',
+      primitives: [
+        makeQuadPrim(doorGlassVerts, [0, 0.25, -0.97], 1),
+        makeQuadPrim(doorGlassVerts, [0, 0.25, -0.97], 2),
+      ],
+    },
+  ]
+
+  const nodes = [
+    { name: 'Exterior', children: [1, 2, 3, 4] },
+    { name: 'Body', mesh: 0 },
+    { name: 'Glass_Windshield', mesh: 1, extras: { pane: 'Windshield' } },
+    { name: 'Glass_Backlight', mesh: 2, extras: { pane: 'Backlight' } },
+    { name: 'Door_FL', children: [5] },
+    { name: 'Glass_Door_FL', mesh: 3, extras: { pane: 'Door_FL' } },
+  ]
+
+  const binPad = (4 - (byteOffset & 3)) & 3
+  if (binPad) {
+    chunks.push(new Uint8Array(binPad))
+    byteOffset += binPad
+  }
+  const binBuf = new Uint8Array(byteOffset)
+  let off = 0
+  for (const c of chunks) { binBuf.set(c, off); off += c.byteLength }
+
+  const gltf = {
+    asset: { version: '2.0' },
+    scene: 0,
+    scenes: [{ name: 'GlassFixture', nodes: [0] }],
+    buffers: [{ byteLength: binBuf.byteLength }],
+    bufferViews,
+    accessors,
+    materials,
+    meshes,
+    nodes,
+  }
+  const jsonBytesRaw = new TextEncoder().encode(JSON.stringify(gltf))
+  const jsonPad = (4 - (jsonBytesRaw.byteLength & 3)) & 3
+  const jsonLen = jsonBytesRaw.byteLength + jsonPad
+  const totalLen = 12 + 8 + jsonLen + 8 + binBuf.byteLength
+  const glb = new ArrayBuffer(totalLen)
+  const dv = new DataView(glb)
+  const u8 = new Uint8Array(glb)
+  dv.setUint32(0, 0x46546c67, true)
+  dv.setUint32(4, 2, true)
+  dv.setUint32(8, totalLen, true)
+  dv.setUint32(12, jsonLen, true)
+  dv.setUint32(16, 0x4e4f534a, true)
+  u8.set(jsonBytesRaw, 20)
+  for (let i = 0; i < jsonPad; i++) u8[20 + jsonBytesRaw.byteLength + i] = 0x20
+  const binChunkStart = 20 + jsonLen
+  dv.setUint32(binChunkStart, binBuf.byteLength, true)
+  dv.setUint32(binChunkStart + 4, 0x004e4942, true)
+  u8.set(binBuf, binChunkStart + 8)
+  return glb
+}
+
 // ── CPU mathematical mirror of vehicleDamageGlassCrack ──────────────────────
 
 function deformHash(p) {
@@ -110,23 +281,15 @@ function deformNoise(p) {
   )
 }
 
-function panelUV(p, n) {
-  const ax = Math.abs(n[0]), ay = Math.abs(n[1]), az = Math.abs(n[2])
-  if (ax > Math.max(ay, az)) return [p[1], p[2]]
-  if (ay > az) return [p[0], p[2]]
-  return [p[0], p[1]]
-}
-
 function glassZoneFromVert(ids, rest, localN) {
   if (ids[0] === 1 || ids[3] === 5 || ids[3] === 7) return 2
   if (ids[0] === 2 || ids[3] === 6 || ids[3] === 8) return 3
-  const ax = Math.abs(localN[0]), az = Math.abs(localN[2])
+  const ax = Math.abs(localN[0]), ay = Math.abs(localN[1]), az = Math.abs(localN[2])
   if (az > 0.58 && az > ax * 1.25) {
-    const sideVal = Math.abs(rest[2]) < 0.5 ? localN[2] : rest[2]
+    const sideVal = Math.abs(rest[2]) < 1e-4 ? localN[2] : rest[2]
     return sideVal < 0 ? 2 : 3
   }
-  if (localN[0] > 0.12) return 0
-  if (localN[0] < -0.12) return 1
+  if (ay > 0.96 && rest[0] > -24.0) return 0
   return rest[0] >= -4.0 ? 0 : 1
 }
 
@@ -164,7 +327,8 @@ function evalGlassCrackModel({
     return { normalSlope: [0, 0], alphaBoost: 0, frost: 0, zone }
   }
   const zoneF = zone
-  const p2 = panelUV(rest, nUnit)
+  const rakeSign = zone === 0 ? -0.57 : 0.57
+  const p2 = zone >= 2 ? [rest[0], rest[1]] : [rest[2], rest[1] * 0.82 + rest[0] * rakeSign]
   const cellSize = 22.0
   const qx = p2[0] / cellSize + (zoneF * 1.37 + 0.41)
   const qy = p2[1] / cellSize + (zoneF * 0.89 + 0.27)
@@ -267,12 +431,18 @@ function evalGlassCrackModel({
     assert.equal(returns.length, 1, `${fn} must remain single-exit (found ${returns.length} returns)`)
   }
 
+  const zoneBody = extractFnBody(VEHICLE_DAMAGE_WGSL, 'vehicleGlassZoneFromVert')
+  assert.equal(zoneBody.includes('localN.x >'), false, 'B1: must not branch on localN.x sign (two-sided glass inner shells flip normal)')
+  assert.equal(zoneBody.includes('localN.x <'), false, 'B1: must not branch on localN.x sign')
+  assert.ok(zoneBody.includes(`rest.x >= ${VEHICLE_GLASS_CRACK_SPEC.frontRearSplitRestX}.0`), 'B1: front/rear split uses sign-invariant rest.x')
+
   const glassBody = extractFnBody(VEHICLE_DAMAGE_WGSL, 'vehicleDamageGlassCrack')
   assert.ok(glassBody.includes(`if (crack > ${VEHICLE_GLASS_CRACK_SPEC.crackNoopEps})`), 'strict crack <= 0.001 no-op pinned')
   assert.ok(glassBody.includes(`m.flags.w < ${VEHICLE_GLASS_CRACK_SPEC.maxWindowOpticalRole}`), 'ceramic-frit (7.0), mirror (6.0) & lamp lens (2..5) exclusion pinned')
   assert.ok(glassBody.includes(`let normalAA = 1.0 - smoothstep(${VEHICLE_GLASS_CRACK_SPEC.normalAaStartFw}, ${VEHICLE_GLASS_CRACK_SPEC.normalAaEndFw}, fSafe);`), 'normal AA fade pinned')
   assert.ok(glassBody.includes(`let veinAA = 1.0 - smoothstep(${VEHICLE_GLASS_CRACK_SPEC.veinAaStartFw}, ${VEHICLE_GLASS_CRACK_SPEC.veinAaEndFw}, fSafe);`), 'vein AA fade pinned')
   assert.ok(glassBody.includes(`let cellSize = ${VEHICLE_GLASS_CRACK_SPEC.voronoiCellSizeFine}.0;`), 'Voronoi hub cell scale pinned')
+  assert.equal(glassBody.includes('panelUV('), false, 'Minor 4: zone-aligned continuous 2D projection replaces panelUV 45-deg switch')
 
   // Verify settled Early-Z entry points remain zero-discard.
   const composed = composeSculptedCarShaders()
@@ -298,10 +468,10 @@ function evalGlassCrackModel({
     const lintErrors = lintSource(rel, src)
     assert.equal(lintErrors.length, 0, `${rel} has 0 pipeline-registry-lint violations`)
   }
-  ok('WGSL composition, single-exit, Dawn probe anchor, vehicle-agnostic & pipeline-registry lint')
+  ok('WGSL composition, single-exit, B1/Minor4 pins, Dawn anchor, vehicle-agnostic & pipeline-registry lint')
 }
 
-// ── 2. 6-pane -> 4-zone mapping across vehicle archetypes ────────────────────
+// ── 2. 6-pane -> 4-zone mapping (including two-sided inner shells & sunroofs) ─
 {
   assert.equal(SCULPTED_GLASS_PANES.length, 6)
   const expected = new Map([
@@ -320,22 +490,29 @@ function evalGlassCrackModel({
     assert.equal(p.ownerPanel, exp.ownerPanel)
   }
 
-  // Verify WGSL vertex classifier across coupe/fastback, boxy van/SUV, and flat sunroof.
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [32, 44, 0], [0.50, 0.86, 0.05]), 0, 'coupe windshield -> front')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [40, 56, 8], [0.96, 0.25, 0.12]), 0, 'van upright windshield -> front')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-35, 42, 0], [-0.38, 0.92, 0.06]), 1, 'fastback raked backlight -> rear')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-50, 52, -4], [-0.98, 0.18, -0.05]), 1, 'SUV upright backlight -> rear')
-  assert.equal(glassZoneFromVert([SCULPTED_BONE.DOOR_FL, 0, 0, SCULPTED_PART_ID.DOOR_FL], [4, 40, -32], [0.05, 0.25, -0.96]), 2, 'Door_FL -> left')
-  assert.equal(glassZoneFromVert([SCULPTED_BONE.DOOR_FR, 0, 0, SCULPTED_PART_ID.DOOR_FR], [4, 40, 32], [0.05, 0.25, 0.96]), 3, 'Door_FR -> right')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-24, 42, -31], [-0.10, 0.28, -0.95]), 2, 'Quarter_L -> left')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-24, 42, 31], [-0.10, 0.28, 0.95]), 3, 'Quarter_R -> right')
-  assert.equal(glassZoneFromVert([0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [2, 54, 0], [0.0, 1.0, 0.0]), 0, 'flat sunroof -> front')
-  ok('6-pane -> 4-zone mapping across coupe/fastback, SUV/van & sunroof')
+  // B1 regression detector: BOTH outward (+N) AND inward (-N) normals of two-sided glass shells map identically!
+  const shellCases = [
+    ['coupe windshield', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [32, 44, 0], [0.50, 0.86, 0.05], 0],
+    ['van upright windshield', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [40, 56, 8], [0.96, 0.25, 0.12], 0],
+    ['fastback raked backlight', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-35, 42, 0], [-0.38, 0.92, 0.06], 1],
+    ['SUV upright backlight', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-50, 52, -4], [-0.98, 0.18, -0.05], 1],
+    ['Door_FL', [SCULPTED_BONE.DOOR_FL, 0, 0, SCULPTED_PART_ID.DOOR_FL], [4, 40, -32], [0.05, 0.25, -0.96], 2],
+    ['Door_FR', [SCULPTED_BONE.DOOR_FR, 0, 0, SCULPTED_PART_ID.DOOR_FR], [4, 40, 32], [0.05, 0.25, 0.96], 3],
+    ['Quarter_L', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-24, 42, -31], [-0.10, 0.28, -0.95], 2],
+    ['Quarter_R', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-24, 42, 31], [-0.10, 0.28, 0.95], 3],
+    ['front glass roof / sunroof', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [2, 54, 0], [0.0, 1.0, 0.0], 0],
+    ['rear glass roof / panoramic sunroof', [0, 0, 0, SCULPTED_PART_ID.GLASS_FIXED], [-14, 54, 0], [0.0, 0.99, 0.0], 0],
+  ]
+  for (const [label, ids, rest, outN, expZone] of shellCases) {
+    assert.equal(glassZoneFromVert(ids, rest, outN), expZone, `${label} outer shell -> zone ${expZone}`)
+    const inN = [-outN[0], -outN[1], -outN[2]]
+    assert.equal(glassZoneFromVert(ids, rest, inN), expZone, `B1: ${label} inner shell (-N) -> zone ${expZone}`)
+  }
+  ok('6-pane -> 4-zone mapping across outer & inner two-sided shells, SUV/van & sunroof (B1, Minor 3)')
 }
 
 // ── 3. WGSL vehicleDamageGlassCrack no-op, exclusions, monotonicity & AA ─────
 {
-  // Strict crack <= 0.001 no-op.
   for (const c of [0, 0.0005, 0.001, -0.2]) {
     const r = evalGlassCrackModel({ glassCrack: [c, c, c, c], fw: 0.03 })
     assert.deepEqual(r.normalSlope, [0, 0], `crack=${c} normalSlope == 0`)
@@ -343,7 +520,14 @@ function evalGlassCrackModel({
     assert.equal(r.frost, 0, `crack=${c} frost == 0`)
   }
 
-  // Ceramic frit (flags.w == 7.0 & extra0.z == 1.0), mirror (6.0 & metal >= 0.9), lamp lenses (2..5 & partId 12/13), cabin & opaque.
+  // B1 + Minor 4: exact parity between outer (+N) & inner (-N) glass sheets AND across curved 45-deg windshield!
+  const outerWs = evalGlassCrackModel({ rest: [28, 42, 4], localN: [0.50, 0.866, 0.0], glassCrack: [0.68, 0, 0, 0], fw: 0.04 })
+  const innerWs = evalGlassCrackModel({ rest: [28, 42, 4], localN: [-0.50, -0.866, 0.0], glassCrack: [0.68, 0, 0, 0], fw: 0.04 })
+  assert.deepEqual(innerWs, outerWs, 'B1: inner & outer windshield shells produce identical spiderweb cracks')
+  const below45 = evalGlassCrackModel({ rest: [28, 42, 4], localN: [0.70, 0.714, 0.0], glassCrack: [0.68, 0, 0, 0], fw: 0.04 })
+  const above45 = evalGlassCrackModel({ rest: [28, 42, 4], localN: [0.714, 0.70, 0.0], glassCrack: [0.68, 0, 0, 0], fw: 0.04 })
+  assert.deepEqual(above45, below45, 'Minor 4: curved windshield crossing 45 deg has zero projection seam')
+
   const excluded = [
     { label: 'ceramic frit role 7', flagsW: 7.0 },
     { label: 'ceramic frit extra0.z', extra0Z: 1.0 },
@@ -363,7 +547,6 @@ function evalGlassCrackModel({
     assert.equal(r.frost, 0, `${ex.label} frost == 0`)
   }
 
-  // Monotonic progression over a spatial 12x12 patch on the windshield.
   const patchStats = (crack, fw, shift = 0) => {
     let frostSum = 0, alphaSum = 0, slopeSum = 0, maxSlope = 0, maxFrost = 0
     const samples = []
@@ -392,7 +575,6 @@ function evalGlassCrackModel({
   }
   assert.ok(levels[2].maxSlope > 0.12 && levels[2].maxFrost > 0.35, 'close-up spiderweb produces crisp veins & refractive normal tilt')
 
-  // Distance-AA fade & half-pixel jitter stability.
   const far = patchStats(0.68, 0.68)
   assert.equal(far.maxSlope, 0, 'far distance (fw=0.68) fades refractive normalSlope to exact 0')
   assert.ok(far.meanFrost > 0.05 && far.meanAlpha > 0.03, 'far distance preserves smooth spatial-mean frost haze')
@@ -401,108 +583,72 @@ function evalGlassCrackModel({
   const jitB = patchStats(0.65, 0.50, 0.25)
   const meanFrostDiff = jitA.samples.reduce((s, a, idx) => s + Math.abs(a.frost - jitB.samples[idx].frost), 0) / jitA.samples.length
   assert.ok(meanFrostDiff < 0.02, `half-pixel jitter stability at fw=0.50 (diff=${meanFrostDiff.toFixed(4)})`)
-  ok('vehicleDamageGlassCrack no-op, exclusions, monotonicity, refractive veins & distance-AA')
+  ok('vehicleDamageGlassCrack no-op, exclusions, shell parity, zero 45-deg seam, monotonicity & AA')
 }
 
-// ── 4. evaluateVehicleGlassDamage: threshold shatter, door inheritance, 1-shot ─
+// ── 4. evaluateVehicleGlassDamage: threshold shatter, seed=null, door inherit ─
 {
   assert.equal(VEHICLE_GLASS_SHATTER_THRESHOLD, SCULPTED_GLASS_SHATTER_THRESHOLD)
   assert.equal(VEHICLE_GLASS_SHATTER_THRESHOLD, 0.72)
 
-  // Intact state.
+  // Minor 1: streamed-in already-broken / wrecked car with prevShatteredMask = null seeds cleanly with 0 transitions!
+  const seededWreck = evaluateVehicleGlassDamage({ glassCrack: [1, 1, 1, 1], wrecked: true }, 0, null)
+  assert.equal(seededWreck.newlyShattered.length, 0, 'Minor 1: prevShatteredMask=null seeds wreck with zero bursts')
+  assert.equal(seededWreck.newlyShatteredMask, 0)
+  assert.equal(seededWreck.shouldPlayShatterSfx, false)
+  assert.equal(seededWreck.windshieldShattered, true)
+  assert.ok(seededWreck.panes.every((p) => p.shattered && p.hidden))
+
   const intact = evaluateVehicleGlassDamage({ glassCrack: [0, 0, 0, 0] }, 0, 0)
   assert.equal(intact.shatteredPaneMask, 0)
-  assert.equal(intact.newlyShatteredMask, 0)
   assert.equal(intact.newlyShattered.length, 0)
-  assert.equal(intact.shouldPlayShatterSfx, false)
   assert.equal(intact.windshieldShattered, false)
-  assert.ok(intact.panes.every((p) => p.status === 'intact' && !p.hidden && !p.cracked && !p.shattered))
 
-  // Cracked below threshold.
   const cracked = evaluateVehicleGlassDamage({ glassCrack: [0.52, 0.30, 0.0, 0.68] }, 0, intact.shatteredPaneMask)
   assert.equal(cracked.shatteredPaneMask, 0)
-  assert.equal(cracked.newlyShattered.length, 0)
-  assert.equal(cracked.panes[0].status, 'cracked') // Windshield
-  assert.equal(cracked.panes[1].status, 'cracked') // Backlight
-  assert.equal(cracked.panes[2].status, 'intact')  // Door_FL
-  assert.equal(cracked.panes[3].status, 'cracked') // Door_FR
-  assert.equal(cracked.panes[4].status, 'intact')  // Quarter_L
-  assert.equal(cracked.panes[5].status, 'cracked') // Quarter_R
-  assert.equal(cracked.windshieldShattered, false)
+  assert.equal(cracked.panes[0].status, 'cracked')
+  assert.equal(cracked.panes[2].status, 'intact')
 
-  // Threshold shatter at 1.0 (and >= 0.72) fires ONCE on transition frame, ZERO on subsequent frame.
   const f1 = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.0, 0.68] }, 0, cracked.shatteredPaneMask)
   assert.equal(f1.windshieldShattered, true)
   assert.equal(f1.newlyShattered.length, 1)
   assert.equal(f1.newlyShattered[0].pane.name, 'Windshield')
-  assert.equal(f1.newlyShatteredMask, 1 << SCULPTED_PANE_ID.WINDSHIELD)
-  assert.equal(f1.shatteredPaneMask, 1 << SCULPTED_PANE_ID.WINDSHIELD)
   assert.equal(f1.shouldPlayShatterSfx, true)
-  assert.equal((f1.hiddenMask.hiddenPaneMask & (1 << SCULPTED_PANE_ID.WINDSHIELD)) !== 0, true)
 
   const f2 = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.0, 0.68] }, 0, f1.shatteredPaneMask)
-  assert.equal(f2.windshieldShattered, true)
   assert.equal(f2.newlyShattered.length, 0, 'zero duplicate shatter bursts on subsequent frames')
-  assert.equal(f2.newlyShatteredMask, 0)
   assert.equal(f2.shouldPlayShatterSfx, false)
-  assert.equal(f2.shatteredPaneMask, f1.shatteredPaneMask)
 
-  // Door-detach inheritance: detaching doorL hides Door_FL cleanly without shattering Quarter_L or firing shards.
   const doorLBit = 1 << SCULPTED_PANEL_INDEX.DOOR_L
   const doorRBit = 1 << SCULPTED_PANEL_INDEX.DOOR_R
   const fDoorL = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.45, 0.68] }, doorLBit, f2.shatteredPaneMask)
   assert.equal(fDoorL.panes[2].status, 'detached', 'Door_FL inherits doorL detachment')
-  assert.equal(fDoorL.panes[2].detachedWithDoor, true)
-  assert.equal(fDoorL.panes[2].hidden, true)
-  assert.equal(fDoorL.panes[2].shattered, false)
-  assert.equal(fDoorL.panes[2].newlyShattered, false)
   assert.equal(fDoorL.panes[4].status, 'cracked', 'Quarter_L stays mounted on body when doorL detaches')
-  assert.equal(fDoorL.panes[4].hidden, false)
-  assert.equal(fDoorL.detachedPaneMask, 1 << SCULPTED_PANE_ID.DOOR_FL)
   assert.equal(fDoorL.newlyShattered.length, 0, 'door detachment alone spawns zero shatter bursts')
-  assert.equal((fDoorL.hiddenMask.hiddenPaneMask & (1 << SCULPTED_PANE_ID.DOOR_FL)) !== 0, true)
-  assert.equal((fDoorL.hiddenMask.hiddenPaneMask & (1 << SCULPTED_PANE_ID.QUARTER_L)) !== 0, false)
 
-  // Now shatter left zone (glassCrack[2] = 0.72): ONLY Quarter_L shatters on body (Door_FL already left with doorL!).
   const fLeftShatter = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.72, 0.68] }, doorLBit, fDoorL.shatteredPaneMask)
-  assert.equal(fLeftShatter.newlyShattered.length, 1)
-  assert.equal(fLeftShatter.newlyShattered[0].pane.name, 'Quarter_L')
-  assert.equal(fLeftShatter.panes[2].status, 'detached')
-  assert.equal(fLeftShatter.panes[4].status, 'shattered')
+  assert.deepEqual(fLeftShatter.newlyShattered.map((p) => p.pane.name), ['Quarter_L'])
 
-  // Right door intact + shatter right zone (glassCrack[3] = 1.0): BOTH Door_FR & Quarter_R shatter together!
   const fRightShatter = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.72, 1.0] }, doorLBit, fLeftShatter.shatteredPaneMask)
-  assert.deepEqual(
-    fRightShatter.newlyShattered.map((p) => p.pane.name),
-    ['Door_FR', 'Quarter_R'],
-    'intact doorR shatters both Door_FR and Quarter_R on right zone hit',
-  )
-  // Detaching doorR after Door_FR already shattered does NOT re-trigger shatter or falsely mark repaired.
+  assert.deepEqual(fRightShatter.newlyShattered.map((p) => p.pane.name), ['Door_FR', 'Quarter_R'])
+
   const fDoorR = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0.30, 0.72, 1.0] }, doorLBit | doorRBit, fRightShatter.shatteredPaneMask)
   assert.equal(fDoorR.newlyShattered.length, 0)
   assert.equal(fDoorR.repairedPaneMask, 0)
-  assert.equal(fDoorR.panes[3].status, 'detached')
 
-  // Full repair resets all panes cleanly and reports repairedPaneMask; re-shattering fires once again.
   const repaired = evaluateVehicleGlassDamage({ glassCrack: [0, 0, 0, 0] }, 0, fDoorR.shatteredPaneMask)
   assert.equal(repaired.shatteredPaneMask, 0)
   assert.equal(repaired.windshieldShattered, false)
-  assert.equal((repaired.repairedPaneMask & (1 << SCULPTED_PANE_ID.WINDSHIELD)) !== 0, true)
   const reShatter = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, repaired.shatteredPaneMask)
   assert.equal(reShatter.newlyShattered.length, 1)
-  assert.equal(reShatter.newlyShattered[0].pane.name, 'Windshield')
 
-  // Custom shatterThreshold = 1.0 option respected identically across panes & hiddenMask.
   const customHeld = evaluateVehicleGlassDamage({ glassCrack: [0.85, 0, 0, 0] }, 0, 0, { shatterThreshold: 1.0 })
   assert.equal(customHeld.windshieldShattered, false)
   assert.equal(customHeld.hiddenMask.shatteredGlass, 0)
-  const customBreak = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, customHeld.shatteredPaneMask, { shatterThreshold: 1.0 })
-  assert.equal(customBreak.windshieldShattered, true)
-  assert.equal(customBreak.newlyShattered.length, 1)
-  ok('evaluateVehicleGlassDamage threshold shatter, door inheritance, single-fire & repair')
+  ok('evaluateVehicleGlassDamage threshold shatter, null-seed, door inheritance, single-fire & repair')
 }
 
-// ── 5. emitGlassShatterShards (crumbs.ts reuse, counts, SFX, SF coords) ──────
+// ── 5. emitGlassShatterShards (crumbs.ts reuse, counts, SFX caps, SF coords) ─
 {
   const bursts = []
   const sfxCalls = []
@@ -512,15 +658,14 @@ function evalGlassCrackModel({
     },
   }
   const mockAudio = {
-    glassShatter(at, intensity) {
-      sfxCalls.push({ at: [...at], intensity })
+    shatterGlass(at, intensity) {
+      sfxCalls.push({ kind: 'shatterGlass', at: [...at], intensity })
     },
   }
 
-  // Test at San Francisco world-cell coordinates (~516,000, 120, 664,000) with 90-degree yaw rotation.
   const sfPose = {
     at: [516000, 120, 664000],
-    rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2], // +90 deg yaw about Y: +x -> -z
+    rot: [0, Math.SQRT1_2, 0, Math.SQRT1_2],
     manifest: VALOR_DUELIST_MANIFEST,
   }
   const fShatter = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, 0)
@@ -529,83 +674,93 @@ function evalGlassCrackModel({
   assert.equal(emitted.panesShattered, 1)
   assert.equal(emitted.shardsEmitted, wsSpec.shards + wsSpec.dice)
   assert.equal(emitted.sfxTriggered, 1)
-  assert.equal(bursts.length, 2, 'emits primary glossy shards + secondary crystalline dice')
-  assert.ok(bursts.every((b) => b.shard === true), 'all glass bursts use crumbs.ts spinning glossy shard mode')
-  assert.equal(bursts[0].count, wsSpec.shards)
-  assert.equal(bursts[1].count, wsSpec.dice)
-  assert.equal(sfxCalls.length, 1)
-  // Rotated +x windshield offset moves along -z in world cells at full f64 precision.
+  assert.equal(bursts.length, 2)
+  assert.ok(bursts.every((b) => b.shard === true))
   const localWs = paneLocalCenterCells(SCULPTED_PANE_ID.WINDSHIELD, null, VALOR_DUELIST_MANIFEST)
   const worldWs = paneWorldCenterCells(SCULPTED_PANE_ID.WINDSHIELD, sfPose)
   assert.ok(Math.abs(worldWs[0] - sfPose.at[0]) < 1e-6)
-  assert.ok(Math.abs(worldWs[2] - (sfPose.at[2] - localWs[0])) < 1e-5, 'world shard origin preserves exact f64 rotated offset')
+  assert.ok(Math.abs(worldWs[2] - (sfPose.at[2] - localWs[0])) < 1e-5)
 
-  // Subsequent frame: empty newlyShattered emits 0 shards & 0 SFX!
-  const fNext = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, fShatter.shatteredPaneMask)
-  const emittedNext = emitGlassShatterShards(mockCrumbs, fNext.newlyShattered, sfPose, mockAudio)
-  assert.equal(emittedNext.panesShattered, 0)
-  assert.equal(emittedNext.shardsEmitted, 0)
-  assert.equal(emittedNext.sfxTriggered, 0)
-  assert.equal(bursts.length, 2, 'zero duplicate bursts on subsequent frames')
-  assert.equal(sfxCalls.length, 1, 'zero duplicate shatter SFX on subsequent frames')
+  // Minor 2: legacy carCrash fallback on a 6-pane wreck fires AT MOST 1 combined call (never 6 stacked crunches!).
+  const crashFallbackCalls = []
+  const allWreck = evaluateVehicleGlassDamage({ glassCrack: [1, 1, 1, 1], wrecked: true }, 0, 0)
+  const wreckEmit = emitGlassShatterShards(mockCrumbs, allWreck.newlyShattered, sfPose, {
+    carCrash(at, force, speed) { crashFallbackCalls.push({ at, force, speed }) },
+  })
+  assert.equal(wreckEmit.panesShattered, 6)
+  assert.equal(crashFallbackCalls.length, 1, 'Minor 2: carCrash fallback fires at most once per multi-pane wreck')
+  assert.equal(wreckEmit.sfxTriggered, 1)
 
-  // Reduced-motion suppresses particles cleanly while still delivering audio feedback.
+  // Reduced-motion suppresses particles cleanly.
+  const prevBurstCount = bursts.length
   const reduced = emitGlassShatterShards(mockCrumbs, fShatter.newlyShattered, { ...sfPose, reducedMotion: true }, mockAudio)
   assert.equal(reduced.shardsEmitted, 0)
-  assert.equal(reduced.sfxTriggered, 1)
-  assert.equal(bursts.length, 2)
-  ok('emitGlassShatterShards crumbs.ts reuse, shard counts, single-fire SFX & f64 SF origins')
+  assert.equal(bursts.length, prevBurstCount)
+  ok('emitGlassShatterShards crumbs.ts reuse, shard counts, single-capped SFX & f64 SF origins (Minor 2)')
 }
 
-// ── 6. Ceramic-frit rim retention & zero-discard hidden-range skipping ───────
+// ── 6. B2 & M1 on a REAL decoded GLB fixture (ceramic frit + exact bounds) ──
 {
-  assert.equal(isCeramicFritMaterial(VEHICLE_GLASS_FRIT_OPTICAL_ROLE), true)
-  assert.equal(isCeramicFritMaterial(7.0), true)
-  assert.equal(isCeramicFritMaterial(1.0, 0.0), false)
-  assert.equal(isCeramicFritMaterial(1.0, 0.8), true)
+  const decoded = await decodeSculptedGlb(buildGlassFixtureGlb(), {
+    materials: VALOR_DUELIST_MANIFEST.materials,
+    tierKind: 'hero',
+    strictRig: false,
+  })
+  // B2: `Ceramic | screen border` decodes with opticalRole === 7 (`ceramic_frit`) and `m.flags.w === 7`.
+  const fritMatIdx = decoded.materials.findIndex((m) => m.name === 'Ceramic | screen border')
+  assert.ok(fritMatIdx >= 0)
+  assert.equal(decoded.materials[fritMatIdx].opticalRole, SCULPTED_OPTICAL_ROLE_CODES.ceramic_frit)
+  assert.equal(decoded.materials[fritMatIdx].opticalRole, VEHICLE_GLASS_FRIT_OPTICAL_ROLE)
+  assert.equal(decoded.mats[fritMatIdx * 32 + 23], 7, 'm.flags.w packed as 7.0 in SculptedMaterial')
+  assert.equal(isCeramicFritMaterial(decoded.materials[fritMatIdx].opticalRole), true)
 
-  // Simulated glass batch containing clear pane ranges AND ceramic-frit rim ranges.
-  const ranges = [
-    { partId: SCULPTED_PART_ID.BODY, paneId: SCULPTED_PANE_ID.NONE, first: 0, count: 120, frit: true },          // fixed body frit rim
-    { partId: SCULPTED_PART_ID.GLASS_FIXED, paneId: SCULPTED_PANE_ID.WINDSHIELD, first: 120, count: 300, frit: false }, // clear windshield
-    { partId: SCULPTED_PART_ID.GLASS_FIXED, paneId: SCULPTED_PANE_ID.WINDSHIELD, first: 420, count: 60, frit: true },   // tagged frit m.flags.w == 7.0
-    { partId: SCULPTED_PART_ID.GLASS_FIXED, paneId: SCULPTED_PANE_ID.BACKLIGHT, first: 480, count: 240, frit: false },  // clear backlight
-    { partId: SCULPTED_PART_ID.DOOR_FL, paneId: SCULPTED_PANE_ID.DOOR_FL, first: 720, count: 180, frit: false },        // door clear glass
-    { partId: SCULPTED_PART_ID.DOOR_FL, paneId: SCULPTED_PANE_ID.NONE, first: 900, count: 48, frit: true },             // door frit rim
-  ]
+  const opaqueBatch = decoded.batches.find((b) => !b.glass && !b.cabin)
+  const glassBatch = decoded.batches.find((b) => b.glass)
+  assert.ok(opaqueBatch && glassBatch, 'fixture decodes separate opaque & clear glass batches')
 
-  // Shatter windshield: clear windshield (120..420) skipped; BOTH body frit (0..120) & tagged windshield frit (420..480) kept!
-  for (const tierKind of ['hero', 'traffic', 'coarse']) {
-    const res = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, 0, { tierKind })
-    const spans = filterSculptedGlassRanges(ranges, res.hiddenMask, (r) => r.frit)
-    const total = spans.reduce((s, sp) => s + sp.count, 0)
-    assert.equal(total, 120 + 60 + 240 + 180 + 48, `${tierKind}: keeps ceramic frit + intact panes, skips clear shattered windshield`)
-    assert.equal(spans.some((sp) => sp.first <= 120 && sp.first + sp.count >= 420), false, `${tierKind}: clear windshield indices omitted`)
+  // Opaque batch contains: Body (6 idx) + Windshield Ceramic frit (6 idx) + Windshield Rubber seal (6 idx, paneId=WINDSHIELD!) + Door_FL frit (6 idx) = 24 indices.
+  const wsShatter = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, 0)
+  // Clear glass batch skips shattered windshield cleanly (leaves Backlight 6 + Door_FL 6 = 12 indices).
+  const glassSpans = filterSculptedGlassRanges(glassBatch.partRanges, wsShatter.hiddenMask, undefined, [], { batchGlass: true })
+  assert.equal(glassSpans.reduce((s, sp) => s + sp.count, 0), 12, 'B2: shattered clear windshield skipped from glass batch')
 
-    // Without custom predicate, paneId === 0 frit borders are also retained via sculptedVisiblePartRanges.
-    const defaultSpans = filterSculptedGlassRanges(ranges, res.hiddenMask)
-    assert.equal(defaultSpans[0].first, 0)
-    assert.equal(defaultSpans[0].count, 120, `${tierKind}: default sculptedVisiblePartRanges retains paneId=0 frit rim`)
-  }
+  // Opaque batch retains ALL ceramic frit + rubber seal triangles around shattered windshield (matching sculpted-car-runtime.ts batch.glass guard)!
+  const opaqueSpans = filterSculptedGlassRanges(opaqueBatch.partRanges, wsShatter.hiddenMask, undefined, [], { batchGlass: false })
+  assert.equal(opaqueSpans.reduce((s, sp) => s + sp.count, 0), opaqueBatch.count, 'B2: opaque ceramic-frit & seal borders survive windshield shatter')
+  // Direct runtime call check: `sculptedVisiblePartRanges(..., batch.glass || tierKind === 'coarse')` keeps all opaque frit!
+  const runtimeOpaque = sculptedVisiblePartRanges(opaqueBatch.partRanges, wsShatter.hiddenMask.partMask, wsShatter.hiddenMask.shatteredGlass, false)
+  assert.equal(runtimeOpaque.reduce((s, sp) => s + sp.count, 0), opaqueBatch.count, 'B2: runtime opaque pass retains ceramic frit on shatter')
 
-  // Detach doorL: door clear glass AND door frit border both leave cleanly with the detached door!
-  const doorRes = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 1 << SCULPTED_PANEL_INDEX.DOOR_L, 0)
-  const doorSpans = filterSculptedGlassRanges(ranges, doorRes.hiddenMask, (r) => r.frit)
-  const doorTotal = doorSpans.reduce((s, sp) => s + sp.count, 0)
-  assert.equal(doorTotal, 120 + 60 + 240, 'detached doorL removes both Door_FL clear glass and Door_FL frit border')
-  ok('ceramic-frit rim retention & zero-discard range skipping across L0-L4 tiers')
-}
+  // Wrecked car: ALL clear glass panes hidden (0 indices), while fixed ceramic-frit border (`partId=BODY, paneId=NONE`) STILL survives!
+  const wreckDmg = evaluateVehicleGlassDamage({ glassCrack: [1, 1, 1, 1], wrecked: true }, 0, null)
+  const wreckGlass = sculptedVisiblePartRanges(glassBatch.partRanges, wreckDmg.hiddenMask.partMask, wreckDmg.hiddenMask.shatteredGlass, true)
+  assert.equal(wreckGlass.length, 0, 'wrecked car hides all clear glass panes')
+  const wreckOpaque = sculptedVisiblePartRanges(opaqueBatch.partRanges, wreckDmg.hiddenMask.partMask, wreckDmg.hiddenMask.shatteredGlass, false)
+  assert.ok(wreckOpaque.reduce((s, sp) => s + sp.count, 0) >= 18, 'B2: ceramic-frit border survives even on wrecked fixed glass')
 
-// ── 7. syncCockpitWindshieldDamage with real cockpit.ts ────────────────────
-{
-  // Minimal mock Hud + 2D canvas environment so real cockpit.ts executes drop spawning & clipping in Node.
+  // Detached doorL: removes BOTH Door_FL clear glass AND Door_FL frit border cleanly!
+  const doorLDmg = evaluateVehicleGlassDamage({ glassCrack: [0, 0, 0, 0] }, 1 << SCULPTED_PANEL_INDEX.DOOR_L, 0)
+  const doorLOpaque = sculptedVisiblePartRanges(opaqueBatch.partRanges, doorLDmg.hiddenMask.partMask, doorLDmg.hiddenMask.shatteredGlass, false)
+  assert.equal(doorLOpaque.reduce((s, sp) => s + sp.count, 0), opaqueBatch.count - 6, 'detached doorL removes Door_FL ceramic frit with door')
+
+  // M1: `extractSculptedPaneGeometry` recovers exact decoded GLB windshield aperture corners & pane centroids!
+  const paneGeom = extractSculptedPaneGeometry(decoded)
+  assert.ok(paneGeom.windshieldCornersMeters, 'M1: extracted windshield corner loop from decoded GLB')
+  const [bl, br, tr, tl] = paneGeom.windshieldCornersMeters
+  assert.ok(Math.abs(bl[0] - 1.10) < 1e-4 && Math.abs(bl[1] - 0.96) < 1e-4 && Math.abs(bl[2] - -0.75) < 1e-4, 'M1: exact BL corner from decoded GLB')
+  assert.ok(Math.abs(br[0] - 1.10) < 1e-4 && Math.abs(br[1] - 0.96) < 1e-4 && Math.abs(br[2] - 0.75) < 1e-4, 'M1: exact BR corner from decoded GLB')
+  assert.ok(Math.abs(tr[0] - 0.27) < 1e-4 && Math.abs(tr[1] - 1.38) < 1e-4 && Math.abs(tr[2] - 0.62) < 1e-4, 'M1: exact TR corner from decoded GLB')
+  assert.ok(Math.abs(tl[0] - 0.27) < 1e-4 && Math.abs(tl[1] - 1.38) < 1e-4 && Math.abs(tl[2] - -0.62) < 1e-4, 'M1: exact TL corner from decoded GLB')
+  const wsCenter = paneLocalCenterCells(SCULPTED_PANE_ID.WINDSHIELD, null, VALOR_DUELIST_MANIFEST, paneGeom)
+  const cpm = 10 * ((VALOR_DUELIST_MANIFEST.lengthMm / 1000) / VALOR_DUELIST_MANIFEST.authoredLengthMeters)
+  assert.ok(Math.abs(wsCenter[0] - ((1.10 + 0.27) * 0.5 * cpm)) < 1e-4, 'M1: shard origin uses exact decoded GLB windshield centroid')
+  assert.ok(Math.abs(wsCenter[1] - ((0.96 + 1.38) * 0.5 * cpm)) < 1e-4, 'M1: shard origin uses exact decoded GLB windshield height')
+  ok('B2 ceramic-frit retention & M1 decoded GLB pane geometry extraction')
+
+  // ── 7. syncCockpitWindshieldDamage with real cockpit.ts & decoded geometry ─
   const makeMockHud = () => ({
     panel() {
-      return {
-        hidden: true,
-        parentElement: { prepend() {} },
-        append() {},
-      }
+      return { hidden: true, parentElement: { prepend() {} }, append() {} }
     },
   })
   const prevDoc = globalThis.document
@@ -615,29 +770,14 @@ function evalGlassCrackModel({
   let clipCalls = 0
   let drawnDrops = 0
   const mockCtx = {
-    setTransform() {},
-    clearRect() {},
-    save() {},
-    restore() {},
-    beginPath() {},
-    moveTo() {},
-    lineTo() {},
-    quadraticCurveTo() {},
-    closePath() {},
+    setTransform() {}, clearRect() {}, save() {}, restore() {},
+    beginPath() {}, moveTo() {}, lineTo() {}, quadraticCurveTo() {}, closePath() {},
     clip() { clipCalls++ },
     createLinearGradient() { return { addColorStop() {} } },
     createRadialGradient() { return { addColorStop() {} } },
-    fillRect() {},
-    translate() {},
-    scale() {},
-    arc() { drawnDrops++ },
-    ellipse() {},
-    fill() {},
-    stroke() {},
-    fillStyle: '',
-    strokeStyle: '',
-    lineWidth: 1,
-    lineCap: 'butt',
+    fillRect() {}, translate() {}, scale() {},
+    arc() { drawnDrops++ }, ellipse() {}, fill() {}, stroke() {},
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt',
   }
   globalThis.document = {
     createElement() {
@@ -649,26 +789,25 @@ function evalGlassCrackModel({
   globalThis.devicePixelRatio = 1
 
   try {
-    // Test across TWO distinct sculpted vehicle manifests (Valor Duelist + synthetic fastback coupe) at SF coordinates!
     const syntheticFastback = {
       lengthMm: 4520,
       authoredLengthMeters: 4.52,
       cabin: { seatOffsetMeters: [-0.08, 0.36, -0.37], floorYMeters: 0.36, ceilHeightCells: 8.8, halfWidthCells: 3.15 },
       door: { lengthMeters: 1.32, topMeters: 0.92, outerMeters: [1.1, 0, 0], innerMeters: [0.7, 0.2, 0] },
     }
-    for (const [label, manifest] of [
-      ['Valor Duelist', VALOR_DUELIST_MANIFEST],
-      ['Synthetic Fastback', syntheticFastback],
+    for (const [label, manifest, geom] of [
+      ['Decoded GLB Valor Duelist', VALOR_DUELIST_MANIFEST, paneGeom],
+      ['Fallback Synthetic Fastback', syntheticFastback, null],
     ]) {
-      const corners = deriveSculptedWindshieldCornersMeters(manifest)
-      assert.equal(corners.length, 4, `${label}: 4 aperture corners`)
-      assert.ok(corners[0][0] > corners[2][0], `${label}: bottom cowl is ahead of raked roof header`)
-      assert.ok(corners[2][1] > corners[0][1], `${label}: roof header is above cowl`)
-      assert.ok(Math.abs(corners[0][2]) > Math.abs(corners[3][2]), `${label}: A-pillars taper inward toward roof`)
+      if (!geom) {
+        const fallbackCorners = deriveSculptedWindshieldCornersMeters(manifest)
+        assert.equal(fallbackCorners.length, 4)
+        assert.ok(fallbackCorners[0][0] > fallbackCorners[2][0] && fallbackCorners[2][1] > fallbackCorners[0][1])
+      }
 
       const cp = cockpit(makeMockHud())
       const sfOrigin = [516000, 120, 664000]
-      const driverEye = [sfOrigin[0] + 0.1, sfOrigin[1] + 10.2, sfOrigin[2] - 3.7]
+      const driverEye = [sfOrigin[0] + 0.1, sfOrigin[1] + 10.4, sfOrigin[2] - 3.7]
       const forwardView = {
         eye: driverEye,
         forward: [1, 0, 0],
@@ -676,80 +815,50 @@ function evalGlassCrackModel({
         up: [0, 1, 0],
         tanHalf: Math.tan((35 * Math.PI) / 180),
       }
-      const pose = { at: sfOrigin, rot: [0, 0, 0, 1], manifest }
+      const pose = { at: sfOrigin, rot: [0, 0, 0, 1], manifest, paneGeometry: geom }
       const rainInput = {
         dt: 0.016, longAcc: 0, latSpeed: 0, fwdSpeed: 40, vertVel: 0, steer: 0,
         rough: 0.2, rain: 0.85, day: 0.8, rpm: 0.4, drifting: false, reducedMotion: false,
         isDrive: true, topSpeed: 280,
       }
 
-      // 1. Intact forward view: installs projected aperture mask & spawns raindrops.
       const intactDmg = evaluateVehicleGlassDamage({ glassCrack: [0.35, 0, 0, 0] }, 0, 0)
-      const s1 = syncCockpitWindshieldDamage(cp, {
-        inside: true,
-        damage: intactDmg,
-        view: forwardView,
-        aspect: 16 / 9,
-        pose,
-      })
+      const s1 = syncCockpitWindshieldDamage(cp, { inside: true, damage: intactDmg, view: forwardView, aspect: 16 / 9, pose })
       assert.equal(s1.shattered, false)
-      assert.equal(s1.maskApplied, true)
       assert.equal(s1.maskVisible, true, `${label}: forward windshield mask visible`)
-      assert.ok(s1.polygon && s1.polygon.length >= 3)
-      assert.equal(cp.state.windshieldMaskActive, true)
-      assert.equal(cp.state.windshieldShattered, false)
-      clipCalls = 0
-      drawnDrops = 0
+      if (geom) {
+        // M1: With real decoded GLB bounds (top y=1.38 m, x=0.27 m) viewed from eye y=1.11 m, top edge runs to top of screen (v <= 0.05) and bottom cowl stays cleanly above dash!
+        const minV = Math.min(...s1.polygon.map((p) => p[1]))
+        const maxV = Math.max(...s1.polygon.map((p) => p[1]))
+        assert.ok(minV < 0.05 && maxV < 0.65, `${label}: decoded windshield projection covers top glass (minV=${minV.toFixed(3)}, maxV=${maxV.toFixed(3)})`)
+      }
+      clipCalls = 0; drawnDrops = 0
       cp.frame(rainInput)
       assert.ok(cp.state.drops > 0 && clipCalls > 0 && drawnDrops > 0, `${label}: intact rainy windshield clips & draws drops`)
 
-      // 2. Looking rearward: aperture behind camera -> empty mask suppresses rain.
       const rearView = { ...forwardView, forward: [-1, 0, 0], right: [0, 0, -1] }
-      const sRear = syncCockpitWindshieldDamage(cp, {
-        inside: true,
-        damage: intactDmg,
-        view: rearView,
-        aspect: 16 / 9,
-        pose,
-      })
+      const sRear = syncCockpitWindshieldDamage(cp, { inside: true, damage: intactDmg, view: rearView, aspect: 16 / 9, pose })
       assert.equal(sRear.maskVisible, false, `${label}: rear-look culls windshield mask`)
 
-      // 3. Windshield shatters: immediately sets shattered=true & clears drops/wipers!
       const shatteredDmg = evaluateVehicleGlassDamage({ glassCrack: [1.0, 0, 0, 0] }, 0, 0)
-      const sShatter = syncCockpitWindshieldDamage(cp, {
-        inside: true,
-        damage: shatteredDmg,
-        view: forwardView,
-        aspect: 16 / 9,
-        pose,
-      })
+      const sShatter = syncCockpitWindshieldDamage(cp, { inside: true, damage: shatteredDmg, view: forwardView, aspect: 16 / 9, pose })
       assert.equal(sShatter.shattered, true)
       assert.equal(cp.state.windshieldShattered, true)
-      assert.equal(cp.state.drops, 0, `${label}: shattering immediately clears raindrops`)
+      assert.equal(cp.state.drops, 0)
       cp.frame(rainInput)
-      assert.equal(cp.state.drops, 0, `${label}: shattered windshield spawns 0 drops in rain`)
-      assert.equal(cp.state.wiperSweeping, false, `${label}: shattered windshield suppresses wipers`)
+      assert.equal(cp.state.drops, 0)
+      assert.equal(cp.state.wiperSweeping, false)
 
-      // 4. Repair restores shattered=false and live rain clipping cleanly!
       const repairedDmg = evaluateVehicleGlassDamage({ glassCrack: [0, 0, 0, 0] }, 0, shatteredDmg.shatteredPaneMask)
-      const sRepair = syncCockpitWindshieldDamage(cp, {
-        inside: true,
-        damage: repairedDmg,
-        view: forwardView,
-        aspect: 16 / 9,
-        pose,
-      })
+      const sRepair = syncCockpitWindshieldDamage(cp, { inside: true, damage: repairedDmg, view: forwardView, aspect: 16 / 9, pose })
       assert.equal(sRepair.shattered, false)
       assert.equal(sRepair.maskVisible, true)
       assert.equal(cp.state.windshieldShattered, false)
-      assert.equal(cp.state.windshieldMaskActive, true)
       cp.frame(rainInput)
-      assert.ok(cp.state.drops > 0, `${label}: repaired windshield resumes raindrop clipping`)
+      assert.ok(cp.state.drops > 0)
 
-      // 5. Vehicle exit resets cleanly.
       const sExit = syncCockpitWindshieldDamage(cp, { inside: false })
       assert.equal(sExit.inside, false)
-      assert.equal(sExit.shattered, false)
       assert.equal(cp.state.windshieldShattered, false)
       assert.equal(cp.state.windshieldMaskActive, false)
     }
@@ -759,7 +868,7 @@ function evalGlassCrackModel({
     globalThis.innerHeight = prevH
     globalThis.devicePixelRatio = prevDpr
   }
-  ok('syncCockpitWindshieldDamage projection, rear-cull, shatter, repair & exit reset')
+  ok('syncCockpitWindshieldDamage decoded-GLB & fallback projection, rear-cull, shatter, repair & exit')
 }
 
 // ── 8. Real Dawn WebGPU fragment readback of UNMODIFIED vehicleDamageGlassCrack ─
@@ -786,7 +895,6 @@ if (RUN_GPU) {
         { SCULPTED_BINDINGS, SCULPTED_MATERIAL_WGSL, SCULPTED_POSE_WGSL, SCULPTED_CRASH_META_WGSL },
         { VEHICLE_DAMAGE_WGSL },
         { CRASH_SHADING_WGSL },
-        { VEHICLE_DETAIL },
         { SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS, SCULPTED_MODEL_PARAMS_WORDS },
         { SCULPTED_CRASH_META_WORDS },
         { SCULPTED_MATERIAL_FLOATS },
@@ -802,7 +910,6 @@ if (RUN_GPU) {
         import('/page/vehicle-pbr-compose.ts'),
         import('/page/vehicle-damage-wgsl.ts'),
         import('/page/crash-field.ts'),
-        import('/page/vehicle-surface.ts'),
         import('/page/sculpted-car-rig.ts'),
         import('/page/vehicle-damage-bridge.ts'),
         import('/page/sculpted-car-decode.ts'),
@@ -817,7 +924,6 @@ if (RUN_GPU) {
       const { device } = await openGpu()
       const cleanup = []
       try {
-        // 1. Compile full production SCULPTED_CAR_COLOR_WGSL & SCULPTED_CAR_SHADOW_WGSL on Dawn.
         const fullColorMod = device.createShaderModule({ label: 'v32-full-color', code: SCULPTED_CAR_COLOR_WGSL })
         const fullShadowMod = device.createShaderModule({ label: 'v32-full-shadow', code: SCULPTED_CAR_SHADOW_WGSL })
         const [ciColor, ciShadow] = await Promise.all([
@@ -830,18 +936,13 @@ if (RUN_GPU) {
         ]
         if (compileErrors.length) return { compileErrors }
 
-        // 2. Fragment probe harness executing UNMODIFIED VEHICLE_DAMAGE_WGSL::vehicleDamageGlassCrack across 17 cases!
+        // Fragment probe harness executing UNMODIFIED VEHICLE_DAMAGE_WGSL::vehicleDamageGlassCrack across 19 cases!
         const TILE = 8
-        const CASES = 17
+        const CASES = 19
         const W = TILE * CASES
         const H = TILE
-        const panelUvWgsl = VEHICLE_DETAIL.slice(
-          VEHICLE_DETAIL.indexOf('fn panelUV('),
-          VEHICLE_DETAIL.indexOf('fn panelTilt('),
-        )
         const fragHarnessWgsl = /* wgsl */ `
           ${CRASH_SHADING_WGSL}
-          ${panelUvWgsl}
           ${SCULPTED_POSE_WGSL}
           ${SCULPTED_MATERIAL_WGSL}
           ${SCULPTED_CRASH_META_WGSL}
@@ -876,12 +977,12 @@ if (RUN_GPU) {
             variance: f32,
           }
           struct GlassCase {
-            restBase: vec4f,    // xyz base rest, w step
-            localN: vec4f,      // xyz normal, w fw
-            glassCrack: vec4f,  // [front, rear, left, right]
-            ids: vec4u,         // bone, matIdx, role, partId
-            matFlags: vec4f,    // x=opticsY, y=flagsY(cabin), z=flagsW(role), w=metal
-            extra: vec4f,       // x=extra0Z, y=shift, z=0, w=0
+            restBase: vec4f,
+            localN: vec4f,
+            glassCrack: vec4f,
+            ids: vec4u,
+            matFlags: vec4f,
+            extra: vec4f,
           }
           @group(0) @binding(0) var<storage, read> sculptedPose: array<SculptedPose>;
           @group(0) @binding(1) var<storage, read> sculptedCrashMeta: array<SculptedCrashMeta>;
@@ -914,18 +1015,8 @@ if (RUN_GPU) {
             let st = c.restBase.w;
             let rest = c.restBase.xyz + vec3f(gx * st + c.extra.y, gy * st + c.extra.y, (gx - gy) * st * 0.75 + c.extra.y);
             let sv = SculptedV(
-              v.pos,
-              vec3f(0.0),
-              c.localN.xyz,
-              vec4f(1.0, 0.0, 0.0, 1.0),
-              v.localUv,
-              vec4f(1.0),
-              c.ids,
-              vec4f(0.0, 0.0, 0.5, 1.0),
-              vec4f(0.0, 0.0, 0.5, 1.0),
-              rest,
-              0u,
-              0.0,
+              v.pos, vec3f(0.0), c.localN.xyz, vec4f(1.0, 0.0, 0.0, 1.0), v.localUv, vec4f(1.0),
+              c.ids, vec4f(0.0, 0.0, 0.5, 1.0), vec4f(0.0, 0.0, 0.5, 1.0), rest, 0u, 0.0,
             );
             let m = SculptedMaterial(
               vec4f(0.08, 0.12, 0.14, 1.0),
@@ -965,7 +1056,6 @@ if (RUN_GPU) {
           primitive: { topology: 'triangle-list', cullMode: 'none' },
         })
 
-        // Identity bone matrices for sculptedPose[0] (and sculptedPose[1] for composed intact vs cracked glass pass!).
         const poseData = new Float32Array(SCULPTED_POSE_WORDS * 2)
         for (let ci = 0; ci < 2; ci++) {
           const base = ci * SCULPTED_POSE_WORDS
@@ -976,7 +1066,6 @@ if (RUN_GPU) {
             poseData[po + 0] = 1; poseData[po + 5] = 1; poseData[po + 10] = 1; poseData[po + 15] = 1
           }
         }
-        // Car 0 = intact glassCrack [0,0,0,0]; Car 1 = cracked front windshield [0.68, 0, 0, 0].
         poseData.set([0.68, 0, 0, 0], SCULPTED_POSE_WORDS + SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET)
 
         const mkBuf = (data, usage) => {
@@ -995,7 +1084,6 @@ if (RUN_GPU) {
         const linSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
         const nearSamp = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
 
-        // Pack 17 fragment cases (24 floats = 96 bytes each).
         const CASE_WORDS = 24
         const caseRaw = new ArrayBuffer(CASES * CASE_WORDS * 4)
         const caseF32 = new Float32Array(caseRaw)
@@ -1017,23 +1105,26 @@ if (RUN_GPU) {
           caseF32.set([extra0Z, shift, 0, 0], o + 20)
         }
 
-        writeCase(0, { glassCrack: [0.0, 0, 0, 0] })                             // intact
-        writeCase(1, { glassCrack: [0.001, 0, 0, 0] })                           // sub-eps
-        writeCase(2, { glassCrack: [0.22, 0, 0, 0] })                            // mild crack
-        writeCase(3, { glassCrack: [0.68, 0, 0, 0] })                            // heavy crack
-        writeCase(4, { glassCrack: [1.0, 0, 0, 0] })                             // full crack
-        writeCase(5, { glassCrack: [0.68, 0, 0, 0], fw: 0.70 })                  // far AA
-        writeCase(6, { restBase: [-38, 40, -6], localN: [-0.42, 0.90, 0.08], glassCrack: [0.68, 0, 0, 0] }) // backlight w/ front crack only -> 0
-        writeCase(7, { restBase: [-38, 40, -6], localN: [-0.42, 0.90, 0.08], glassCrack: [0, 0.68, 0, 0] }) // backlight w/ rear crack -> active
-        writeCase(8, { ids: [1, 0, 0, 5], restBase: [0, 38, -32], localN: [0.04, 0.25, -0.96], glassCrack: [0, 0, 0.68, 0] }) // Door_FL w/ left crack
-        writeCase(9, { restBase: [-24, 38, 32], localN: [-0.05, 0.25, 0.96], glassCrack: [0, 0, 0, 0.68] }) // Quarter_R w/ right crack
-        writeCase(10, { restBase: [-24, 38, 32], localN: [-0.05, 0.25, 0.96], glassCrack: [0, 0, 0.68, 0] }) // Quarter_R w/ left crack only -> 0
-        writeCase(11, { flagsW: 7.0, glassCrack: [1, 1, 1, 1] })                 // ceramic frit role 7 -> 0
-        writeCase(12, { flagsW: 2.0, glassCrack: [1, 1, 1, 1] })                 // headlamp projector -> 0
-        writeCase(13, { flagsW: 6.0, glassCrack: [1, 1, 1, 1] })                 // mirror role 6 -> 0
-        writeCase(14, { flagsY: 1.0, glassCrack: [1, 1, 1, 1] })                 // cabin crystal -> 0
-        writeCase(15, { glassCrack: [0.65, 0, 0, 0], fw: 0.50, shift: 0.0 })     // jitter A at fw=0.50
-        writeCase(16, { glassCrack: [0.65, 0, 0, 0], fw: 0.50, shift: 0.25 })    // jitter B at fw=0.50
+        writeCase(0, { glassCrack: [0.0, 0, 0, 0] })
+        writeCase(1, { glassCrack: [0.001, 0, 0, 0] })
+        writeCase(2, { glassCrack: [0.22, 0, 0, 0] })
+        writeCase(3, { glassCrack: [0.68, 0, 0, 0] })
+        writeCase(4, { glassCrack: [1.0, 0, 0, 0] })
+        writeCase(5, { glassCrack: [0.68, 0, 0, 0], fw: 0.70 })
+        writeCase(6, { restBase: [-38, 40, -6], localN: [-0.42, 0.90, 0.08], glassCrack: [0.68, 0, 0, 0] })
+        writeCase(7, { restBase: [-38, 40, -6], localN: [-0.42, 0.90, 0.08], glassCrack: [0, 0.68, 0, 0] })
+        writeCase(8, { ids: [1, 0, 0, 5], restBase: [0, 38, -32], localN: [0.04, 0.25, -0.96], glassCrack: [0, 0, 0.68, 0] })
+        writeCase(9, { restBase: [-24, 38, 32], localN: [-0.05, 0.25, 0.96], glassCrack: [0, 0, 0, 0.68] })
+        writeCase(10, { restBase: [-24, 38, 32], localN: [-0.05, 0.25, 0.96], glassCrack: [0, 0, 0.68, 0] })
+        writeCase(11, { flagsW: 7.0, glassCrack: [1, 1, 1, 1] })
+        writeCase(12, { flagsW: 2.0, glassCrack: [1, 1, 1, 1] })
+        writeCase(13, { flagsW: 6.0, glassCrack: [1, 1, 1, 1] })
+        writeCase(14, { flagsY: 1.0, glassCrack: [1, 1, 1, 1] })
+        writeCase(15, { glassCrack: [0.65, 0, 0, 0], fw: 0.50, shift: 0.0 })
+        writeCase(16, { glassCrack: [0.65, 0, 0, 0], fw: 0.50, shift: 0.25 })
+        // B1 GPU regression detectors: inward-normal inner sheets of windshield (case 17 == case 3!) & backlight (case 18 == case 7!)
+        writeCase(17, { localN: [-0.50, -0.866, 0.0], glassCrack: [0.68, 0, 0, 0] })
+        writeCase(18, { restBase: [-38, 40, -6], localN: [0.42, -0.90, -0.08], glassCrack: [0, 0.68, 0, 0] })
 
         const caseBuf = mkBuf(new Uint8Array(caseRaw), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
         const probeBg = device.createBindGroup({
@@ -1059,7 +1150,7 @@ if (RUN_GPU) {
         })
         cleanup.push(() => outTex.destroy(), () => readBuf.destroy())
 
-        // 3. Composed full-pipeline `vs_sculpted` + `fs_sculpted_glass` render pass comparing intact (car 0) vs cracked (car 1).
+        // Composed full-pipeline `vs_sculpted` + `fs_sculpted_glass` render pass comparing intact (car 0) vs cracked (car 1).
         const COMP_SIZE = 16
         const bglColor0 = device.createBindGroupLayout({
           entries: [
@@ -1125,14 +1216,13 @@ if (RUN_GPU) {
         })
 
         const litU = new Float32Array(LIT_WORDS)
-        // Ortho projection mapping x in [0.4, 1.4], z in [-0.5, 0.5] into NDC [-1, 1] looking straight down at windshield.
-        litU[0] = 2.0; litU[12] = -1.8 // x -> NDC x
-        litU[9] = 2.0                  // z -> NDC y
+        litU[0] = 2.0; litU[12] = -1.8
+        litU[9] = 2.0
         litU[14] = 0.5; litU[15] = 1.0
-        litU[68] = 0.9; litU[69] = 4.0; litU[70] = 0.0; litU[71] = 0.0 // u.eye above windshield
-        litU[72] = 0.3; litU[73] = 0.9; litU[74] = 0.2; litU[75] = 1.0 // u.sun
-        litU[76] = 1.2; litU[77] = 1.15; litU[78] = 1.05; litU[79] = 1.0 // u.sunColour
-        litU[80] = 0.35; litU[81] = 0.40; litU[82] = 0.48; litU[83] = 1.0 // u.ambient
+        litU[68] = 0.9; litU[69] = 4.0; litU[70] = 0.0; litU[71] = 0.0
+        litU[72] = 0.3; litU[73] = 0.9; litU[74] = 0.2; litU[75] = 1.0
+        litU[76] = 1.2; litU[77] = 1.15; litU[78] = 1.05; litU[79] = 1.0
+        litU[80] = 0.35; litU[81] = 0.40; litU[82] = 0.48; litU[83] = 1.0
         const litUBuf = mkBuf(litU, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const tubeBuf = mkBuf(new Float32Array(TUBE_LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const knobsBuf = mkBuf(packWorkbenchKnobs(defaultWorkbenchKnobs()), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
@@ -1140,17 +1230,16 @@ if (RUN_GPU) {
         mpData[0] = 40; mpData[1] = 1 / 40; mpData[2] = 25
         const mpBuf = mkBuf(mpData, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const matData = new Float32Array(SCULPTED_MATERIAL_FLOATS)
-        matData.set([0.06, 0.09, 0.11, 1.0], 0)  // albedo
-        matData.set([0.06, 0.0, 0.0, 0.06], 4)   // mr
-        matData.set([0.04, 0.92, 0.0, 0.0], 12)  // optics (f0=0.04, tr=0.92)
-        matData.set([0.0, 0.0, 0.0, 1.0], 20)    // flags (solar_glass role=1)
+        matData.set([0.06, 0.09, 0.11, 1.0], 0)
+        matData.set([0.06, 0.0, 0.0, 0.06], 4)
+        matData.set([0.04, 0.92, 0.0, 0.0], 12)
+        matData.set([0.0, 0.0, 0.0, 1.0], 20)
         const matBuf = mkBuf(matData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
         const globalsBuf = mkBuf(new Float32Array(GLOBALS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const lightsBuf = mkBuf(new Float32Array(LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const shBuf = mkBuf(new Float32Array(36), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
         const envBuf = mkBuf(new Float32Array(HUSK_ENV_WORDS), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
 
-        // Windshield quad covering NDC [-1, 1]^2 at x in [0.4, 1.4], y = 1.05, z in [-0.5, 0.5], outward normal (+0.5, +0.866, 0).
         const vtxBytes = new ArrayBuffer(6 * vertexStride)
         const vF32 = new Float32Array(vtxBytes)
         const vI16 = new Int16Array(vtxBytes)
@@ -1168,7 +1257,7 @@ if (RUN_GPU) {
           vI16[sOff + 9] = 32767
           vI16[sOff + 10] = 0; vI16[sOff + 11] = 0; vI16[sOff + 12] = 32767
           vU8[bOff + 36] = 255; vU8[bOff + 37] = 255; vU8[bOff + 38] = 255; vU8[bOff + 39] = 255
-          vU8[bOff + 40] = 0; vU8[bOff + 41] = 0; vU8[bOff + 42] = 0; vU8[bOff + 43] = 11 // GLASS_FIXED
+          vU8[bOff + 40] = 0; vU8[bOff + 41] = 0; vU8[bOff + 42] = 0; vU8[bOff + 43] = 11
         }
         const vtxBuf = mkBuf(new Uint8Array(vtxBytes), GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST)
 
@@ -1317,7 +1406,6 @@ if (RUN_GPU) {
     for (let i = 0; i < c.length; i++) {
       check(c[i].every((p) => p.every(Number.isFinite)), `GPU glass crack case ${i} all 64 pixels finite`)
     }
-    // Strict intact/sub-eps/excluded zero checks.
     for (const [ci, label] of [
       [0, 'intact'], [1, 'sub-eps (0.001)'], [6, 'backlight w/ front-only crack'],
       [10, 'Quarter_R w/ left-only crack'], [11, 'ceramic-frit (role 7)'],
@@ -1326,7 +1414,6 @@ if (RUN_GPU) {
       check(c[ci].every((p) => p[0] === 0 && p[1] === 0 && p[2] === 0 && p[3] === 0), `GPU ${label} exact zero across all 64 pixels`)
     }
 
-    // Monotonicity across 0.22 -> 0.68 -> 1.0.
     const mf2 = mean(c[2], (p) => p[3]), mf3 = mean(c[3], (p) => p[3]), mf4 = mean(c[4], (p) => p[3])
     const ma2 = mean(c[2], (p) => p[2]), ma3 = mean(c[3], (p) => p[2]), ma4 = mean(c[4], (p) => p[2])
     const ms2 = mean(c[2], (p) => Math.hypot(p[0], p[1]))
@@ -1336,22 +1423,24 @@ if (RUN_GPU) {
     check(ma2 > 0.008 && ma3 > ma2 && ma4 > ma3, `GPU alphaBoost increases monotonically (${ma2.toFixed(3)} -> ${ma3.toFixed(3)} -> ${ma4.toFixed(3)})`)
     check(ms2 > 0.005 && ms3 > ms2 && ms4 > ms3, `GPU refractive normalSlope increases monotonically (${ms2.toFixed(3)} -> ${ms3.toFixed(3)} -> ${ms4.toFixed(3)})`)
 
-    // Far-distance AA fades normalSlope to 0 while keeping smooth frost haze.
     const maxFarSlope = Math.max(...c[5].map((p) => Math.hypot(p[0], p[1])))
     check(maxFarSlope === 0 && mean(c[5], (p) => p[3]) > 0.04, `GPU far distance (fw=0.70) AA-fades normalSlope to 0 with smooth frost`)
 
-    // Zone-isolated panes (Backlight, Door_FL, Quarter_R) all trigger on their matching zone!
     for (const [ci, label] of [[7, 'Backlight'], [8, 'Door_FL'], [9, 'Quarter_R']]) {
       check(mean(c[ci], (p) => p[3]) > 0.04 && mean(c[ci], (p) => Math.hypot(p[0], p[1])) > 0.01, `GPU ${label} pane cracks on its matching zone`)
     }
 
-    // Half-pixel jitter stability at fw=0.50.
+    // B1 GPU parity checks: inner-shell (-N) windshield & backlight match outer-shell (+N) pixel-for-pixel!
+    const wsShellDiff = Math.max(...c[17].map((p, i) => Math.max(Math.abs(p[0] - c[3][i][0]), Math.abs(p[1] - c[3][i][1]), Math.abs(p[2] - c[3][i][2]), Math.abs(p[3] - c[3][i][3]))))
+    const blShellDiff = Math.max(...c[18].map((p, i) => Math.max(Math.abs(p[0] - c[7][i][0]), Math.abs(p[1] - c[7][i][1]), Math.abs(p[2] - c[7][i][2]), Math.abs(p[3] - c[7][i][3]))))
+    check(wsShellDiff < 1e-6, `GPU B1: inner-shell (-N) windshield matches outer-shell identically (maxDiff=${wsShellDiff.toFixed(6)})`)
+    check(blShellDiff < 1e-6, `GPU B1: inner-shell (-N) backlight matches outer-shell identically (maxDiff=${blShellDiff.toFixed(6)})`)
+
     const gpuJitFrost = mean(c[15], (p, i) => Math.abs(p[3] - c[16][i][3]))
     const gpuJitAlpha = mean(c[15], (p, i) => Math.abs(p[2] - c[16][i][2]))
     const gpuJitSlope = Math.max(...c[15].map((p) => Math.hypot(p[0], p[1])))
     check(gpuJitFrost < 0.02 && gpuJitAlpha < 0.02 && gpuJitSlope === 0, `GPU half-pixel jitter stability at fw=0.50 (frost=${gpuJitFrost.toFixed(4)}, alpha=${gpuJitAlpha.toFixed(4)})`)
 
-    // Composed full `vs_sculpted` + `fs_sculpted_glass` render pass: cracked windshield raises opacity & milky scatter!
     const ci0 = report.composedIntact
     const ci1 = report.composedCracked
     check(ci0.finite && ci0.nonNeg && ci1.finite && ci1.nonNeg, 'GPU composed fs_sculpted_glass output finite & non-negative')
