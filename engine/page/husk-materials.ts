@@ -41,8 +41,8 @@ const upholsteryCases = UPHOLSTERY.map(({ rgb, rough }, i) => {
 /** Linear RGBA8 fallback texel when a part has no material map: paintMask=1, rough=0.35 (89/255), metal=0, coat=1. */
 export const HUSK_MATERIAL_FALLBACK_RGBA = new Uint8Array([255, 89, 0, 255])
 
-/** Float32 words in `HuskEnv` uniform (`probe: vec4f`, `sky: vec4f`). */
-export const HUSK_ENV_WORDS = 8
+/** Float32 words in `HuskEnv` uniform (`probe: vec4f`, `sky: vec4f`, `sceneColor: vec4f`). */
+export const HUSK_ENV_WORDS = 12
 
 /** Float32 offset of reference paint luminance (`strobe.w`) inside `CarRec` (frees `lamps.z` at 34 for reverse lamps, #2096). */
 export const CAR_REC_REF_LUM_OFFSET = 83
@@ -220,13 +220,15 @@ export function writeCarPaintRec(
   }
 }
 
-/** WGSL uniform struct for city environment probe + sky SH parameters (`@group(1) @binding(6)`). */
+/** WGSL uniform struct for city environment probe + sky SH + scene-color refraction flags (`@group(1) @binding(6)`). */
 export const HUSK_ENV_STRUCT_WGSL = /* wgsl */ `
 struct HuskEnv {
   // x: probe weight (0..1, >0.01 enables envProbeTex sampling), y: maxMip, z: exposureScale, w: softboxGain
   probe: vec4f,
-  // x: sky SH exposure (hero-mesh scale), y: sky SH blend (0..1), z: reserved, w: reserved
+  // x: sky SH exposure (hero-mesh scale), y: sky SH blend (0..1), z: sceneColorEnabled (1.0 when opaque snapshot is valid, 0.0 on fallback), w: reserved
   sky: vec4f,
+  // xy: active viewport UV scale (size / allocSize), zw: half-texel-inset max UV ((size - 0.5) / allocSize) for dynamic-res linear sampling (#2181)
+  sceneColor: vec4f,
 }
 `
 
@@ -301,8 +303,16 @@ export interface HuskMaterialDefaults {
   readonly dummyEnvProbeView: GPUTextureView
   readonly dummyEnvSampler: GPUSampler
   readonly dummySkySh: GPUBuffer
+  readonly dummySceneColorView: GPUTextureView
+  readonly dummySceneColorSampler: GPUSampler
   readonly envUniform: GPUBuffer
-  writeEnv(probe?: HuskEnvProbe | null, skySh?: HuskSkySh | null): void
+  writeEnv(
+    probe?: HuskEnvProbe | null,
+    skySh?: HuskSkySh | null,
+    sceneColorEnabled?: boolean,
+    sceneColorUvScale?: readonly [number, number] | null,
+    sceneColorUvClamp?: readonly [number, number] | null,
+  ): void
   destroy(): void
 }
 
@@ -341,6 +351,23 @@ export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefau
     usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   })
 
+  // 1x1 fallback scene-color snapshot + linear clamp sampler when vehicle glass refraction is disabled (#2181).
+  const dummySceneColorTex = device.createTexture({
+    label: 'husk-dummy-scene-color',
+    size: [1, 1],
+    format: 'rgba16float',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  })
+  const dummySceneColorView = dummySceneColorTex.createView({ label: 'husk-dummy-scene-color-view' })
+  const dummySceneColorSampler = device.createSampler({
+    label: 'husk-dummy-scene-color-sampler',
+    magFilter: 'linear',
+    minFilter: 'linear',
+    mipmapFilter: 'nearest',
+    addressModeU: 'clamp-to-edge',
+    addressModeV: 'clamp-to-edge',
+  })
+
   const envUniform = device.createBuffer({
     label: 'husk-env-u',
     size: HUSK_ENV_WORDS * 4,
@@ -350,7 +377,13 @@ export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefau
   const lastWords = new Float32Array(HUSK_ENV_WORDS)
   lastWords.fill(NaN)
 
-  function writeEnv(probe?: HuskEnvProbe | null, skySh?: HuskSkySh | null): void {
+  function writeEnv(
+    probe?: HuskEnvProbe | null,
+    skySh?: HuskSkySh | null,
+    sceneColorEnabled = false,
+    sceneColorUvScale?: readonly [number, number] | null,
+    sceneColorUvClamp?: readonly [number, number] | null,
+  ): void {
     if (probe) {
       envWords[0] = Math.max(0, Math.min(1, probe.weight ?? 1))
       envWords[1] = Math.max(0, probe.maxMip)
@@ -365,7 +398,22 @@ export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefau
     } else {
       envWords[4] = 0; envWords[5] = 0
     }
-    envWords[6] = 0; envWords[7] = 0
+    envWords[6] = sceneColorEnabled ? 1 : 0
+    envWords[7] = 0
+    if (sceneColorEnabled && sceneColorUvScale) {
+      envWords[8] = Math.max(0, Math.min(1, sceneColorUvScale[0]))
+      envWords[9] = Math.max(0, Math.min(1, sceneColorUvScale[1]))
+    } else {
+      envWords[8] = 1
+      envWords[9] = 1
+    }
+    if (sceneColorEnabled && sceneColorUvClamp) {
+      envWords[10] = Math.max(0, Math.min(1, sceneColorUvClamp[0]))
+      envWords[11] = Math.max(0, Math.min(1, sceneColorUvClamp[1]))
+    } else {
+      envWords[10] = envWords[8]
+      envWords[11] = envWords[9]
+    }
     let dirty = false
     for (let i = 0; i < HUSK_ENV_WORDS; i++) {
       if (envWords[i] !== lastWords[i]) { dirty = true; break }
@@ -380,12 +428,15 @@ export function createHuskMaterialDefaults(device: GPUDevice): HuskMaterialDefau
     dummyEnvProbeView,
     dummyEnvSampler,
     dummySkySh,
+    dummySceneColorView,
+    dummySceneColorSampler,
     envUniform,
     writeEnv,
     destroy() {
       defaultMatTex.destroy()
       dummyEnvProbeTex.destroy()
       dummySkySh.destroy()
+      dummySceneColorTex.destroy()
       envUniform.destroy()
     },
   }

@@ -144,14 +144,14 @@ const manifest = { car_length_mm: 4600, wheels: { wheels: {
   assert.deepEqual(bound, [
     [0, 'g', 'Globals'], [1, 'sunMap', 'texture_2d_array<f32>'], [2, 'localLights', 'LocalLights'],
     [3, 'envProbeTex', 'texture_cube<f32>'], [4, 'envProbeSampler', 'sampler'], [5, 'skySh', 'array<vec4f, 9>'],
-    [6, 'huskEnv', 'HuskEnv'],
-  ], 'group 1 binds globals, sun maps, local lights, envProbe cubemap, sky SH, and huskEnv')
+    [6, 'huskEnv', 'HuskEnv'], [7, 'sceneColorTex', 'texture_2d<f32>'], [8, 'sceneColorSampler', 'sampler'],
+  ], 'group 1 binds globals, sun maps, local lights, envProbe cubemap, sky SH, huskEnv, and scene-color snapshot')
   assert.match(shader, /@group\(0\) @binding\(8\) var materialTex: texture_2d<f32>;/, 'materialTex is bound per draw in group 0 next to mask')
   assert.match(view, /\{ binding: 8, resource: d\.set\.material \}/, 'husk-view binds each part\'s material view in group 0')
   assert.match(pass, /\{ binding: 8, resource: set\.material \}/, 'husk-street binds each part\'s material view in group 0')
   assert.match(pass, /writeCarPaintRec\(recs, o, paintOverrides\.get\(car\.key\) \?\? car\.paint \?\? null, loaded\.paintRefLum\)/, 'husk-street writes per-instance paint and finish into CarRec')
   assert.match(view, /bindGroupLayouts: \[bindLayout, worldLayout\]/, 'the mesh pipelines carry group 1')
-  assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 3, [^\n]*sampleType: 'float', viewDimension: 'cube' \} \},\n\s+\{ binding: 4, [^\n]*sampler: \{ type: 'filtering' \} \},\n\s+\{ binding: 5, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 6, [^\n]*buffer: \{ type: 'uniform' \} \},/, 'the layout matches what the shader declares')
+  assert.match(view, /label: 'husk-world-bgl',\n\s+entries: \[\n\s+\{ binding: 0, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 1, [^\n]*sampleType: 'unfilterable-float', viewDimension: '2d-array' \} \},\n\s+\{ binding: 2, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 3, [^\n]*sampleType: 'float', viewDimension: 'cube' \} \},\n\s+\{ binding: 4, [^\n]*sampler: \{ type: 'filtering' \} \},\n\s+\{ binding: 5, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 6, [^\n]*buffer: \{ type: 'uniform' \} \},\n\s+\{ binding: 7, [^\n]*sampleType: 'float', viewDimension: '2d' \} \},\n\s+\{ binding: 8, [^\n]*sampler: \{ type: 'filtering' \} \},/, 'the layout matches what the shader declares')
   assert.match(view, /code: LIT_INSTANCED_SHADER_WGSL \+ HUSK_WORLD_WGSL \+ GLASS_WGSL/, 'the mesh module is built with the world hooks')
   // The engine's own rules, not a copy: sunlit (march.ts) and evalLocalLights (lights.ts), each defined once.
   assert.equal([...shader.matchAll(/\bfn sunlit\(/g)].length, 1)

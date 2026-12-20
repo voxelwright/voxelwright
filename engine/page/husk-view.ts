@@ -91,6 +91,8 @@ ${HUSK_ENV_STRUCT_WGSL}
 @group(1) @binding(4) var envProbeSampler: sampler;
 @group(1) @binding(5) var<uniform> skySh: array<vec4f, 9>;
 @group(1) @binding(6) var<uniform> huskEnv: HuskEnv;
+@group(1) @binding(7) var sceneColorTex: texture_2d<f32>;
+@group(1) @binding(8) var sceneColorSampler: sampler;
 ${SUNLIT}
 ${LIGHT}
 ${SKY_IRRADIANCE_WGSL}
@@ -365,13 +367,23 @@ fn litOccStatus(restPos: vec3f, n: vec3f, inst: u32) -> u32 {
 }
 `
 
-/** What group 1 binds: march globals, sun maps, local lights, and optional envProbe cubemap and sky SH. */
+/** What group 1 binds: march globals, sun maps, local lights, optional envProbe cubemap, sky SH, and read-only scene-color snapshot (#2181). */
 export interface HuskWorld {
   globals: GPUBuffer
   sunMap: GPUTextureView
   localLights: GPUBuffer
   envProbe?: HuskEnvProbe | null
   skySh?: HuskSkySh | null
+  /** Read-only opaque scene-color snapshot for vehicle glass screen-space refraction (#2181; 1×1 fallback when disabled). */
+  sceneColorTex?: GPUTextureView | null
+  /** Linear clamp-to-edge sampler for `sceneColorTex` (#2181). */
+  sceneColorSampler?: GPUSampler | null
+  /** True when `sceneColorTex` holds the current frame's copied opaque scene color (tier >= `med`, #2181). */
+  sceneColorEnabled?: boolean
+  /** Active viewport UV scale `[size / allocSize]` into grow-only `sceneColorTex` (default `[1, 1]`, #2181). */
+  sceneColorUvScale?: readonly [number, number] | null
+  /** Half-texel-inset max UV `[(size - 0.5) / allocSize]` preventing linear bleed past the active viewport (#2181). */
+  sceneColorUvClamp?: readonly [number, number] | null
 }
 
 export const GLASS_WGSL = /* wgsl */ `
@@ -851,26 +863,43 @@ export function createHuskGpu(device: GPUDevice) {
       { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
       { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
       { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float', viewDimension: '2d' } },
+      { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
     ],
   })
   const layout = device.createPipelineLayout({ label: 'husk-layout', bindGroupLayouts: [bindLayout, worldLayout] })
   const module = device.createShaderModule({ label: 'husk-lit', code: LIT_INSTANCED_SHADER_WGSL + HUSK_WORLD_WGSL + GLASS_WGSL })
   const matDefaults = createHuskMaterialDefaults(device)
-  // Group 1, made again only when a bound buffer or cubemap changes (resize, preset).
-  let world: { globals: GPUBuffer; sunMap: GPUTextureView; localLights: GPUBuffer; envTex: GPUTextureView; envSamp: GPUSampler; skySh: GPUBuffer; group: GPUBindGroup } | null = null
+  // Group 1, made again only when a bound buffer, cubemap, or scene-color snapshot view changes (resize, preset).
+  let world: {
+    globals: GPUBuffer
+    sunMap: GPUTextureView
+    localLights: GPUBuffer
+    envTex: GPUTextureView
+    envSamp: GPUSampler
+    skySh: GPUBuffer
+    sceneColorTex: GPUTextureView
+    sceneColorSamp: GPUSampler
+    group: GPUBindGroup
+  } | null = null
   const worldGroup = (w: HuskWorld) => {
-    matDefaults.writeEnv(w.envProbe, w.skySh)
+    const sceneColorEnabled = Boolean(w.sceneColorEnabled && w.sceneColorTex)
+    matDefaults.writeEnv(w.envProbe, w.skySh, sceneColorEnabled, w.sceneColorUvScale, w.sceneColorUvClamp)
     const envTex = w.envProbe?.texture ?? matDefaults.dummyEnvProbeView
     const envSamp = w.envProbe?.sampler ?? matDefaults.dummyEnvSampler
     const skySh = w.skySh?.shBuffer ?? matDefaults.dummySkySh
+    const sceneColorTex = w.sceneColorTex ?? matDefaults.dummySceneColorView
+    const sceneColorSamp = w.sceneColorSampler ?? matDefaults.dummySceneColorSampler
     if (!world || world.globals !== w.globals || world.sunMap !== w.sunMap || world.localLights !== w.localLights
-      || world.envTex !== envTex || world.envSamp !== envSamp || world.skySh !== skySh) {
+      || world.envTex !== envTex || world.envSamp !== envSamp || world.skySh !== skySh
+      || world.sceneColorTex !== sceneColorTex || world.sceneColorSamp !== sceneColorSamp) {
       world = {
-        globals: w.globals, sunMap: w.sunMap, localLights: w.localLights, envTex, envSamp, skySh,
+        globals: w.globals, sunMap: w.sunMap, localLights: w.localLights, envTex, envSamp, skySh, sceneColorTex, sceneColorSamp,
         group: device.createBindGroup({ label: 'husk-world-bg', layout: worldLayout, entries: [
           { binding: 0, resource: { buffer: w.globals } }, { binding: 1, resource: w.sunMap }, { binding: 2, resource: { buffer: w.localLights } },
           { binding: 3, resource: envTex }, { binding: 4, resource: envSamp }, { binding: 5, resource: { buffer: skySh } },
           { binding: 6, resource: { buffer: matDefaults.envUniform } },
+          { binding: 7, resource: sceneColorTex }, { binding: 8, resource: sceneColorSamp },
         ] }),
       }
     }

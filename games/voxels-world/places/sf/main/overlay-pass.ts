@@ -19,6 +19,13 @@ export interface OverlayPass {
    * `crumbsInline`, for a paired trace) `pass` goes on.
    */
   tail(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], inline: boolean): GPURenderPassEncoder
+  /**
+   * Clean opaque -> scene-color snapshot copy -> transparent vehicle glass boundary (#2181):
+   * ends `pass`, invokes `beforeGlass()` outside any render pass (e.g. `copyTextureToTexture` from the scene target
+   * into the read-only refraction snapshot), and begins `overlay-tbdr-glass` with colour, optional velocity, and depth
+   * all loaded over the same viewport/scissor.
+   */
+  glass(encoder: GPUCommandEncoder, pass: GPURenderPassEncoder, size: readonly [number, number], beforeGlass: () => void): GPURenderPassEncoder
 }
 
 export function createOverlayPass(): OverlayPass {
@@ -32,6 +39,7 @@ export function createOverlayPass(): OverlayPass {
   const depthTail: GPURenderPassDepthStencilAttachment = { view: NO_VIEW, depthLoadOp: 'load', depthStoreOp: 'store' }
   const first: GPURenderPassDescriptor = { label: 'overlay-tbdr', colorAttachments: color1, depthStencilAttachment: depthFirst }
   const tailDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-crumbs', colorAttachments: color1, depthStencilAttachment: depthTail }
+  const glassDesc: GPURenderPassDescriptor = { label: 'overlay-tbdr-glass', colorAttachments: color1, depthStencilAttachment: depthTail }
   const frame = (pass: GPURenderPassEncoder, size: readonly [number, number]) => {
     pass.setViewport(0, 0, size[0], size[1], 0, 1)
     pass.setScissorRect(0, 0, size[0], size[1])
@@ -45,12 +53,18 @@ export function createOverlayPass(): OverlayPass {
       depthFirst.depthLoadOp = clearDepth ? 'clear' : 'load'
       depthTail.view = depth
       tailDesc.colorAttachments = first.colorAttachments
+      glassDesc.colorAttachments = first.colorAttachments
       return frame(encoder.beginRenderPass(first), size)
     },
     tail(encoder, pass, size, inline) {
       if (inline) return pass
       pass.end()
       return frame(encoder.beginRenderPass(tailDesc), size)
+    },
+    glass(encoder, pass, size, beforeGlass) {
+      pass.end()
+      beforeGlass()
+      return frame(encoder.beginRenderPass(glassDesc), size)
     },
   }
 }

@@ -25,6 +25,7 @@ import { createPostOverlayFx } from './frame-post-fx.ts'
 import { createOverlayPass } from './overlay-pass.ts'
 import { createRenderGraph, type RenderGraph } from '../../../../../engine/page/render-graph.ts'
 import { createHiZPyramid, type HiZSnapshot, type HiZPyramid } from '../../../../../engine/page/hiz-cull.ts'
+import { createSceneColorCopy, isVehicleGlassRefractionEnabled } from '../../../../../engine/page/scene-color-copy.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
 import { STREET_WHEEL_ID } from '../../../../../engine/page/vehicle-surface.ts'
@@ -310,10 +311,25 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     localLights: march.localLights.buffer,
     envProbe: null,
     skySh: null,
+    sceneColorTex: null,
+    sceneColorSampler: null,
+    sceneColorEnabled: false,
+    sceneColorUvScale: null,
+    sceneColorUvClamp: null,
   }
   const huskDriverScratch = { carKey: 0, rpm: 0, kmh: 0, gear: 0, throttle: 0 }
   const huskInputScratch: { -readonly [K in keyof HuskStreetInput]?: HuskStreetInput[K] } = {
     world: huskWorldScratch,
+  }
+  const sceneColorCopy = createSceneColorCopy(device)
+  // Pre-allocated scratch args + callback so `overlayPass.glass(...)` allocates zero closures per frame.
+  let sceneColorCopyEncoder: GPUCommandEncoder | null = null
+  let sceneColorCopySrc: GPUTexture | null = null
+  let sceneColorCopySize: readonly [number, number] = [1, 1]
+  const runSceneColorCopy = (): void => {
+    if (sceneColorCopyEncoder && sceneColorCopySrc) {
+      sceneColorCopy.copyFrom(sceneColorCopyEncoder, sceneColorCopySrc, sceneColorCopySize)
+    }
   }
 
   // Reusable GPU render pass attachments and descriptors.
@@ -1050,7 +1066,13 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const heroFrame = mainHero?.frame
       const drawSource = showSource && prepareSourceDisplay(to, v, overlayTemporal, false)
       // Generated cars drawn as their HSK1 meshes on the street (#961, `?huskCar=` / `?huskCars=`): intact voxel looks were hidden in collectAll.
+      // Prepare the opaque scene-color snapshot for vehicle glass refraction on tier >= med (1x1 fallback + 0 copy cost on min/low, #2181).
       const husk = huskActive; let drawHusk = false
+      const wantSceneColorCopy = Boolean(
+        husk && !indoors && !podiumActive && !off.has('husk') && to.texture
+        && isVehicleGlassRefractionEnabled(qualityTier, off),
+      )
+      const sceneColorSnap = sceneColorCopy.prepare(to.size[0], to.size[1], to.format, wantSceneColorCopy, to.allocSize)
       if (husk && !indoors && !podiumActive && !off.has('husk')) {
         heroSunScratch[0] = march.sun.s[0]; heroSunScratch[1] = march.sun.s[1]; heroSunScratch[2] = march.sun.s[2]; heroSunScratch[3] = 1
         const h = huskInputScratch; h.width = to.size[0]; h.height = to.size[1]; h.format = to.format; h.view = v; h.cameraCut = taaReset
@@ -1081,7 +1103,17 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         } else {
           huskWorldScratch.skySh = null
         }
+        huskWorldScratch.sceneColorTex = sceneColorSnap.view
+        huskWorldScratch.sceneColorSampler = sceneColorSnap.sampler
+        huskWorldScratch.sceneColorEnabled = sceneColorSnap.enabled
+        huskWorldScratch.sceneColorUvScale = sceneColorSnap.uvScale
+        huskWorldScratch.sceneColorUvClamp = sceneColorSnap.uvClamp
         h.world = huskWorldScratch
+        h.sceneColorTex = sceneColorSnap.view
+        h.sceneColorSampler = sceneColorSnap.sampler
+        h.sceneColorEnabled = sceneColorSnap.enabled
+        h.sceneColorUvScale = sceneColorSnap.uvScale
+        h.sceneColorUvClamp = sceneColorSnap.uvClamp
         h.wheels = carWheels?.state
         h.rain = march.rain
         const riding = ph?.alive.riding
@@ -1171,9 +1203,10 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
       const anyOverlayAux = drawHeroAux || drawSourceAux || drawHuskAux || drawPeopleAux
       const drawVoxelGlass = Boolean(drawPieces && falling?.hasGlass)
       const hasHeroGlass = Boolean(mainHero && mainHero.glassSkins.length > 0 && !off.has('heroGlass'))
+      const copySceneColorForGlass = Boolean(sceneColorSnap.enabled && drawHusk && (husk?.hasGlass ?? true))
       const inlineCarplay = Boolean(overlayMask && !indoors && !off.has('pieces') && !off.has('carplay') && getCarplayUnit()?.prepareMips(encoder))
       // All active overlay-aux passes share `(march.surfaceAuxView, to.depth)` and auto-merge into 1 pass via RenderGraph (#1495).
-      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (anyOverlayAux ? 1 : 0)
+      overlayPasses.passes = (overlayMask ? 1 : 0) + (drawCrumbs && !off.has('crumbsInline') ? 1 : 0) + (copySceneColorForGlass ? 1 : 0) + (anyOverlayAux ? 1 : 0)
       // GPU-driven Reversed-Z Hi-Z pyramid + compute culling for pieces and HSK1 street cars (#1495).
       // Scheduled through the declarative Render Graph before `overlay-tbdr` opens so `hiz-build` orders strictly before cull dispatches.
       const runPiecesCull = Boolean(drawPieces && falling && !activeProbe)
@@ -1212,11 +1245,20 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
         if (drawWires && catenaryWires) catenaryWires.record(pass)
         if (drawBanners && clothBanners) clothBanners.record(pass)
         // The crumbs and all after them in a pass of their own, in the same order (main/overlay-pass.ts, #957).
-        const tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
+        let tail = drawCrumbs && debris ? overlayPass.tail(encoder, pass, to.size, off.has('crumbsInline')) : pass
         if (drawCrumbs && debris) debris.record(tail)
         if (drawSparks) sparkling?.record(tail)
         if (drawTubes) march.tubeLights.record(tail)
         if (drawBeacons) racing?.recordBeacons(tail)
+        // Opaque -> scene-color snapshot copy -> transparent vehicle glass split (#2181, tier >= med, 0 copy cost on min/low).
+        if (copySceneColorForGlass) {
+          sceneColorCopyEncoder = encoder
+          sceneColorCopySrc = to.texture
+          sceneColorCopySize = to.size
+          tail = overlayPass.glass(encoder, tail, to.size, runSceneColorCopy)
+          sceneColorCopyEncoder = null
+          sceneColorCopySrc = null
+        }
         // The glass last of all: it lays its nearest pane's depth, and whoever is behind it (the driver) is seen through it.
         if (drawSource && sourceDisplay) sourceDisplay.recordGlass?.(tail)
         if (drawHusk && husk) husk.recordGlass(tail)
@@ -1326,6 +1368,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     renderGraphStats: () => ({ ...overlayFrameStats }),
     carReflectionsStats: () => postFx.carReflectionsStats(),
     destroy() {
+      sceneColorCopy.destroy()
       postFx.destroy()
       hizPyramid.destroy()
       overlayGraph.destroy()
