@@ -15,7 +15,8 @@ test('private workbook to selected studies', t => {
     change(book)
     writeFileSync(join(root, 'book.json'), JSON.stringify(book))
   }
-  function fixture(file, data = file) {
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64')
+  function fixture(file, data = Buffer.concat([image, Buffer.from(file)])) {
     writeFileSync(join(root, file), data)
     return createHash('sha256').update(data).digest('hex')
   }
@@ -51,8 +52,12 @@ test('private workbook to selected studies', t => {
   assert.ok(row('W01').prompt.startsWith("Match image 1's shape. Replace all original marks. Full wheel,"))
   assert.throws(deliver, /approval/)
   function record(id, file, decision = 'approved', key = row(id).key) {
-    run('record', root, id, key, decision, file, fixture(file), '1024x1024', 'fixture review')
+    run('record', root, id, key, decision, file, fixture(file), '1x1', 'fixture review')
   }
+  assert.throws(() => run('record', root, 'W01', row('W01').key, 'approved', 'bad.png',
+    fixture('bad.png', 'not a picture'), '1x1', 'wrong format'), /image/)
+  assert.throws(() => run('record', root, 'W01', row('W01').key, 'approved', 'bad.png',
+    fixture('bad.png'), '2048x2048', 'wrong size'), /size/)
   record('W01', 'retry.png', 'rejected')
   plan()
   assert.equal(row('E01').status, 'blocked')
@@ -88,5 +93,5 @@ test('private workbook to selected studies', t => {
   assert.equal(brief.dimensions[0].mm, 2900)
   assert.deepEqual(brief.studies[0].obligations, ['Credit artist', 'none'])
   assert.doesNotMatch(JSON.stringify(brief), /SECRET|prompt|face.png/)
-  assert.equal(readFileSync(join(dest, 'E01.png'), 'utf8'), 'new-body.png')
+  assert.deepEqual(readFileSync(join(dest, 'E01.png')), readFileSync(join(root, 'new-body.png')))
 })

@@ -1,7 +1,8 @@
 // Offline only. The workbook records human decisions, never infers clearance from a file.
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { join, relative, sep } from 'node:path'
+import { imageDimensions } from '../agy.mjs'
 
 const hash = data => createHash('sha256').update(data).digest('hex')
 const filled = value => typeof value === 'string' && value.trim().length > 0
@@ -33,8 +34,13 @@ function candidate(file) {
 
 function asset(root, entry) {
   check(filled(entry.file), 'Missing filename')
-  const bytes = readFileSync(join(root, entry.file))
+  const path = realpathSync(join(root, entry.file))
+  check(relative(realpathSync(root), path).split(sep)[0] !== '..', 'Image outside private workbook')
+  const bytes = readFileSync(path)
   check(bytes.length && hash(bytes) === entry.sha256, 'Missing or changed file hash')
+  const dim = imageDimensions(bytes)
+  check(dim, 'Expected a PNG, JPEG or WebP image')
+  if (entry.pixels !== undefined) check(entry.pixels === dim.width + 'x' + dim.height, 'Incorrect image size')
   return bytes
 }
 
@@ -112,7 +118,7 @@ export function run(command, root, ...args) {
     check(row?.key && key === row.key, 'Blocked or changed request')
     check(['approved', 'rejected'].includes(decision) && filled(reason) && /^[1-9]\d*x[1-9]\d*$/.test(pixels),
       'Record decision, returned dimensions and review reason')
-    asset(root, { file, sha256 })
+    asset(root, { file, sha256, pixels })
     book.views[id].takes.push({ key, request: row.request, decision, file, sha256, pixels, reason })
     const temp = path + '.tmp'
     writeFileSync(temp, json(book), { mode: 0o600, flag: 'wx' })

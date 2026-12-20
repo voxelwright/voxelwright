@@ -408,6 +408,10 @@
     "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
     "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles"
   },
+  ".agents/skills/vehicle-reference-preparation/SKILL.md": {
+    "engine/factory/sculpt/refs.mjs": "lines:^const (rights|provenance)|^export function run|command ===|row.status =|ordered|^ +const request =",
+    "engine/factory/reference-views.md": "lines:^## |^2. \\*\\*Clear"
+  },
   ".agents/skills/village-home-stack/SKILL.md": {
     "guide/village.md": "lines:^## "
   },
