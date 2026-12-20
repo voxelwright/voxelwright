@@ -81,5 +81,13 @@ brief now asks for that care. The owner did not give these as the reasons.
 | Late Hoshi cabin changes existed only in preview renders | Accept saved files, never previews |
 | A comparison script dropped ten real parts with “floor” in their names | Exclude studio objects by collection |
 
-The added steps have not been tested on a full build. After the next car, update this
-page with what they caught and remove any that cost time without helping.
+## What the Marconi 3 handoff caught
+
+Fixed seam strips crossed the door skins during the first 5° of opening. Including
+the strips in the body check caught that. After the strips were recessed, each
+door cleared the body and both doors could open together at equal angles.
+
+A second check varied the two angles independently. The doors still touched
+with the front door open just 0.75° to 3.5°. Moving the rear pivots cleared all
+11,288 sampled combinations across both sides without changing the closed shape.
+The check took about four seconds with the rear door geometry cached per angle.
