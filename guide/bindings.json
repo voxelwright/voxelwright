@@ -18,6 +18,14 @@
     "engine/sf/assemble/canonical_import.py": "lines:^def (canonicalize|detect_canonical_basis|strip_inner_shell)",
     "engine/sf/assemble/rear_hardware.py": "lines:^def (detect_exhausts_and_diffuser|add_exhaust_pipe|add_diffuser_valance|append_hardware_glb|run_stage)"
   },
+  ".agents/skills/blender-troubleshooting/SKILL.md": {
+    ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",
+    ".agents/skills/blender-troubleshooting/references/upholstery.md": "lines:^# ",
+    ".agents/skills/blender-troubleshooting/references/light.md": "lines:^# ",
+    ".agents/skills/blender-troubleshooting/references/surface.md": "lines:^# ",
+    ".agents/skills/blender-troubleshooting/references/winding.md": "lines:^# ",
+    ".agents/skills/blender-troubleshooting/references/visibility.md": "lines:^# "
+  },
   ".agents/skills/brotli-decoder/SKILL.md": {
     "engine/core/brotli/Cargo.toml": "lines:brotli-decompressor|^opt-level|^lto|^panic",
     "engine/core/brotli/src/far.rs": "lines:pub extern \"C\" fn",
