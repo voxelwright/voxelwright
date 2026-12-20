@@ -536,7 +536,7 @@ function compilePatterns(rules: readonly SculptedPatternRule[] | undefined): Reg
 }
 
 function parseOpticalRoleExtra(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 5) return raw
+  if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 && raw <= 7) return raw
   if (typeof raw === 'string' && raw in SCULPTED_OPTICAL_ROLE_CODES) {
     return SCULPTED_OPTICAL_ROLE_CODES[raw as SculptedOpticalRole]
   }
@@ -1286,13 +1286,17 @@ export async function decodeSculptedGlb(
           group = { bucket, glass: m.glass, cabin: section === 'interior', tex: m.tex, items: [] }
           groups.set(key, group)
         }
-        group.items.push({ prim, worldMat, normalMat, bone, role, partId: resolvedPartId, paneId, name })
+        const isFrit = m.opticalRole === SCULPTED_OPTICAL_ROLE_CODES.ceramic_frit
+        const primPartId =
+          isFrit && resolvedPartId === SCULPTED_PART_ID.GLASS_FIXED ? SCULPTED_PART_ID.BODY : resolvedPartId
+        const primPaneId = isFrit ? SCULPTED_PANE_ID.NONE : paneId
+        group.items.push({ prim, worldMat, normalMat, bone, role, partId: primPartId, paneId: primPaneId, name })
         nverts += posAcc.count
         nidx += idxAcc.count
         const tris = idxAcc.count / 3
         counts[section] += tris
         if (m.glass) counts.glass += tris
-        parts.push({ name, material: matIndex, bone, role, partId: resolvedPartId, paneId, triangles: tris })
+        parts.push({ name, material: matIndex, bone, role, partId: primPartId, paneId: primPaneId, triangles: tris })
       }
     }
 

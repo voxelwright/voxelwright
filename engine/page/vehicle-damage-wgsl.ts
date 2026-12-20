@@ -390,14 +390,197 @@ struct VehicleGlassCrackMod {
   frost: f32,
 }
 
-// Per-zone glass fracture normal & frost hook (Wave 3.2, reads glassCrack [front, rear, left, right]).
-// Called in uniform control flow, safe for fwidth/textureSample.
+// Vehicle-agnostic 6-pane -> 4-zone durable glassCrack mapping (0: front/Windshield+Sunroof,
+// 1: rear/Backlight, 2: left/Door_FL+Quarter_L, 3: right/Door_FR+Quarter_R).
+// Uses only sign-invariant abs(localN) and rest-space coordinates so both outer and inner shells
+// of two-sided glass panes always map to the exact same zone.
+fn vehicleGlassZoneFromVert(ids: vec4u, rest: vec3f, localN: vec3f) -> u32 {
+  var zone = 0u;
+  if (ids.x == 1u || ids.w == 5u || ids.w == 7u) {
+    zone = 2u;
+  } else if (ids.x == 2u || ids.w == 6u || ids.w == 8u) {
+    zone = 3u;
+  } else {
+    let absN = abs(localN);
+    let isSidePane = absN.z > 0.58 && absN.z > absN.x * 1.25;
+    if (isSidePane) {
+      let sideVal = select(rest.z, localN.z, abs(rest.z) < 1e-4);
+      zone = select(3u, 2u, sideVal < 0.0);
+    } else if (absN.y > 0.96 && rest.x > -24.0) {
+      // Horizontal glass roof / sunroof maps to front zone (matching sculptedPaneZone(SUNROOF) == 0).
+      zone = 0u;
+    } else {
+      zone = select(1u, 0u, rest.x >= -4.0);
+    }
+  }
+  return zone;
+}
+
+// 2D hash returning deterministic [0, 1]^3 values for Voronoi spiderweb fracture hubs.
+fn vehicleGlassHash2(cell: vec2f, zoneF: f32) -> vec3f {
+  let p = vec3f(cell.x, cell.y, zoneF);
+  return vec3f(
+    deformHash(p + vec3f(1.7, 3.1, 0.5)),
+    deformHash(p + vec3f(7.3, 2.9, 4.1)),
+    deformHash(p + vec3f(5.9, 8.7, 2.3)),
+  );
+}
+
+// High-res refractive spiderweb glass cracking hook (Wave 3.2, #2186).
+// Maps all 6 sculpted panes onto glassCrack [front, rear, left, right] via in.ids & car-local geometry,
+// upgrades deformGlass with radial fracture spokes, staggered concentric tempered-glass rings,
+// impact bullseye scatter, Voronoi web seams, refractive normal perturbation along veins, and milky
+// white internal frost scatter with fw distance-AA fading (strict no-op when crack <= 0.001 or on
+// ceramic-frit borders m.flags.w == 7.0, lamp lenses, mirrors, cabin crystal, or opaque surfaces).
+// Single-exit, uniform control flow (safe for fwidth/textureSample).
 fn vehicleDamageGlassCrack(
   in: SculptedV,
   m: SculptedMaterial,
   glassCrack: vec4f,
   fw: f32,
 ) -> VehicleGlassCrackMod {
-  return VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);
+  var outMod = VehicleGlassCrackMod(vec2f(0.0), 0.0, 0.0);
+  let isWindowGlass = m.optics.y > 0.001 && m.flags.y < 0.5 && m.flags.w < 1.5 &&
+    m.mr.y < 0.9 && in.ids.w != 12u && in.ids.w != 13u;
+  let fritClear = 1.0 - clamp(m.extra0.z, 0.0, 1.0);
+  if (isWindowGlass && fritClear > 0.001) {
+    let pose = sculptedPose[in.car].bone[in.ids.x];
+    let rawLocalN = (vec4f(in.n, 0.0) * pose).xyz;
+    let nLen2 = dot(rawLocalN, rawLocalN);
+    let localN = select(vec3f(0.0, 1.0, 0.0), rawLocalN * inverseSqrt(nLen2), nLen2 > 1e-8);
+    let zone = vehicleGlassZoneFromVert(in.ids, in.rest, localN);
+    let rawCrack = select(
+      select(glassCrack.z, glassCrack.w, zone == 3u),
+      select(glassCrack.x, glassCrack.y, zone == 1u),
+      zone < 2u,
+    );
+    let crack = clamp(rawCrack, 0.0, 1.0);
+    if (crack > 0.001) {
+      let zoneF = f32(zone);
+      // Continuous zone-aligned 2D pane projection (no 45-deg panelUV axis switch seam, identical on outer & inner glass shells).
+      let rakeSign = select(0.57, -0.57, zone == 0u);
+      let p2 = select(
+        vec2f(in.rest.z, in.rest.y * 0.82 + in.rest.x * rakeSign),
+        in.rest.xy,
+        zone >= 2u,
+      );
+      let cellSize = 22.0;
+      let zoneOffset = vec2f(zoneF * 1.37 + 0.41, zoneF * 0.89 + 0.27);
+      let q = p2 / cellSize + zoneOffset;
+      let baseCell = floor(q);
+
+      // 3x3 seam-free Voronoi search for nearest tempered-glass impact hub & inter-web boundary.
+      var bestD2 = 1e9;
+      var secondD2 = 1e9;
+      var bestDelta = vec2f(0.0);
+      var hubSeed = 0.5;
+      for (var oy = -1; oy <= 1; oy = oy + 1) {
+        for (var ox = -1; ox <= 1; ox = ox + 1) {
+          let cellId = baseCell + vec2f(f32(ox), f32(oy));
+          let h = vehicleGlassHash2(cellId, zoneF);
+          let hubPos = cellId + vec2f(0.5) + (h.xy - vec2f(0.5)) * 0.56;
+          let delta = q - hubPos;
+          let d2 = dot(delta, delta);
+          if (d2 < bestD2) {
+            secondD2 = bestD2;
+            bestD2 = d2;
+            bestDelta = delta;
+            hubSeed = h.z;
+          } else if (d2 < secondD2) {
+            secondD2 = d2;
+          }
+        }
+      }
+
+      let bestVec = bestDelta * cellSize;
+      let radial = sqrt(max(bestD2, 0.0)) * cellSize;
+      let secondDist = sqrt(max(secondD2, bestD2)) * cellSize;
+      let edgeDist = max(secondDist - radial, 0.0);
+      let angle = atan2(bestVec.y, bestVec.x + 1e-5);
+
+      let fSafe = max(fw, 0.0);
+      let aaWidth = max(0.07, fSafe * 1.15);
+      let normalAA = 1.0 - smoothstep(0.14, 0.44, fSafe);
+      let veinAA = 1.0 - smoothstep(0.16, 0.52, fSafe);
+
+      // Progressive severity drive (full cobweb density approaching 0.72 shatter threshold, strictly monotonic on (0, 1]).
+      let sev = clamp(crack * (1.28 - 0.28 * crack), 0.0, 1.0);
+      let jag = (deformNoise(in.rest * 0.28 + vec3f(2.3, 5.1, 1.7)) - 0.5) * 0.42;
+
+      // Primary & secondary radial fracture spokes with constant physical vein thickness.
+      let spokeFreq = 9.0 + floor(hubSeed * 5.0);
+      let spokePhase = angle * spokeFreq + jag + sin(radial * 0.38 + hubSeed * 6.2831853) * 0.18;
+      let spokeSin = sin(spokePhase);
+      let spokeDist = abs(spokeSin) * max(radial, 1.2) / spokeFreq;
+      let primarySpoke = 1.0 - smoothstep(0.06, 0.19 + aaWidth, spokeDist);
+
+      let secFreq = spokeFreq * 2.0;
+      let secPhase = angle * secFreq - jag * 1.35 + cos(radial * 0.52 + hubSeed * 3.1415926) * 0.24;
+      let secDist = abs(sin(secPhase)) * max(radial, 1.5) / secFreq;
+      let secSpoke = (1.0 - smoothstep(0.04, 0.13 + aaWidth, secDist)) * smoothstep(0.24, 0.68, sev);
+      let spokes = max(primarySpoke, secSpoke * 0.74);
+
+      // Concentric staggered tempered-glass rings (locked in pane space so progressive impacts propagate without sliding).
+      let sector = floor((angle + 3.14159265) * (spokeFreq / 3.14159265));
+      let ringShift = deformHash(vec3f(sector, floor(hubSeed * 19.0), zoneF + 1.0)) * 3.14159265;
+      let ringFreq = 0.72;
+      let ringWave = sin(radial * ringFreq + ringShift + jag * 1.25);
+      let ringDist = abs(ringWave) / ringFreq;
+      let primaryRing = 1.0 - smoothstep(0.05, 0.16 + aaWidth, ringDist);
+      let secRingWave = sin(radial * (ringFreq * 2.0) + ringShift * 1.7 - jag * 0.9);
+      let secRingDist = abs(secRingWave) / (ringFreq * 2.0);
+      let secRing = (1.0 - smoothstep(0.04, 0.12 + aaWidth, secRingDist)) * smoothstep(0.32, 0.78, sev);
+      let rings = max(primaryRing, secRing * 0.72) * smoothstep(1.1, 2.8, radial);
+
+      // Crushed milky bullseye star at impact center & outer Voronoi web seams at higher severity.
+      let core = (1.0 - smoothstep(0.45, 2.2 + sev * 1.8, radial)) * smoothstep(0.06, 0.52, sev);
+      let reach = mix(11.5, 28.0, smoothstep(0.04, 0.88, sev));
+      let radialEnv = 1.0 - smoothstep(reach * 0.52, reach, radial);
+      let spider = clamp(max(max(spokes, rings * 0.86), core), 0.0, 1.0) * radialEnv;
+      let webSeam = (1.0 - smoothstep(0.07, 0.26 + aaWidth, edgeDist)) * smoothstep(0.32, 0.82, sev);
+      let vein = clamp(max(spider, webSeam * 0.78), 0.0, 1.0);
+
+      // Refractive facet normal perturbation across radial spokes and concentric rings (AA-faded before fw=0.44).
+      let invRad = inverseSqrt(max(dot(bestVec, bestVec), 1e-6));
+      let radDir = bestVec * invRad;
+      let tanDir = vec2f(-radDir.y, radDir.x);
+      let spokeSign = select(-1.0, 1.0, spokeSin >= 0.0);
+      let ringSign = select(-1.0, 1.0, ringWave >= 0.0);
+      let facetSlope = tanDir * (spokeSign * spokes * 0.52) + radDir * (ringSign * rings * 0.34);
+      let slopeScale = sev * radialEnv * normalAA * fritClear;
+      let normalSlope = clamp(facetSlope * slopeScale, vec2f(-0.55), vec2f(0.55));
+
+      // White milky internal scatter & opacity boost along fracture veins with distance-AA spatial mean fallback.
+      let meanVein = sev * radialEnv * 0.24;
+      let veinFiltered = mix(meanVein, vein * sev, veinAA);
+      let coreFiltered = mix(sev * radialEnv * 0.08, core * sev, veinAA);
+      let frost = clamp((veinFiltered * 0.88 + coreFiltered * 0.52 + sev * sev * 0.14 * radialEnv) * fritClear, 0.0, 1.0);
+      let alphaBoost = clamp((veinFiltered * 0.58 + coreFiltered * 0.40 + sev * 0.10 * radialEnv) * fritClear, 0.0, 0.85);
+      outMod = VehicleGlassCrackMod(normalSlope, alphaBoost, frost);
+    }
+  }
+  return outMod;
 }
 `
+
+/** Frozen physical & AA tuning constants mirroring `vehicleDamageGlassCrack` inside `VEHICLE_DAMAGE_WGSL` (#2186). */
+export const VEHICLE_GLASS_CRACK_SPEC = Object.freeze({
+  crackNoopEps: 0.001,
+  fritOpticalRole: 7.0,
+  mirrorMetalThreshold: 0.9,
+  maxWindowOpticalRole: 1.5,
+  voronoiCellSizeFine: 22.0,
+  voronoiJitter: 0.56,
+  sideNormalMinZ: 0.58,
+  sideNormalRatioX: 1.25,
+  sunroofMinAbsNy: 0.96,
+  sunroofMinRestX: -24.0,
+  frontRearSplitRestX: -4.0,
+  normalAaStartFw: 0.14,
+  normalAaEndFw: 0.44,
+  veinAaStartFw: 0.16,
+  veinAaEndFw: 0.52,
+  maxNormalSlope: 0.55,
+  maxAlphaBoost: 0.85,
+  maxFrost: 1.0,
+})
