@@ -278,6 +278,7 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'bay-cook': 'page/bay-cook.ts',
     'brotli-worker': 'page/brotli-worker.ts',
     'husk-decode': 'page/husk-decode.ts',
+    'sculpted-car-decode': 'page/sculpted-car-decode.ts',
     'music-worker': 'page/sound/music/worker.ts',
     kit: 'kit/src/index.js',
     'fonts-index': 'kit/src/core/fonts/index.js',

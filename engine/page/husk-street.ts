@@ -44,9 +44,12 @@ import {
   HUSK_BATCH_META_WORDS, HUSK_CULL_INST_WORDS, HUSK_DRAW_TEMPLATE_WORDS, HUSK_MAT_WORDS,
 } from './husk-cull.ts'
 import { FAR, NEAR } from '../probe/gpu.ts'
+import { createSculptedCarRuntime } from './sculpted-car-runtime.ts'
+import { sculptedCarsParam } from './sculpted-car-manifest.ts'
+import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
 
 type V3 = readonly [number, number, number]
-export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number }
+export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & { world: HuskWorld; wheels?: Wheels['state']; rain?: number; driver?: SculptedDriverTelemetry }
 
 export interface HuskLoadResult {
   name: string
@@ -268,7 +271,18 @@ function hasLevelNo(levels: readonly { level: number }[], targetLevel: number): 
   return false
 }
 
-export function createHuskStreet(device: GPUDevice, nameOrNames: string | readonly string[], opts: { variant?: HuskVariant; indirect?: boolean; warmShadows?: boolean; warmVelocity?: boolean } = {}): HuskStreet {
+export function createHuskStreet(
+  device: GPUDevice,
+  nameOrNames: string | readonly string[],
+  opts: {
+    variant?: HuskVariant
+    indirect?: boolean
+    warmShadows?: boolean
+    warmVelocity?: boolean
+    sculptedCars?: readonly string[]
+    sculptedQuery?: Pick<URLSearchParams, 'get' | 'has'> | null
+  } = {},
+): HuskStreet {
   const gpu = createHuskGpu(device)
   const variant: HuskVariant = opts.variant ?? 'desktop'
   const maxL0 = variant === 'phone' ? 0 : HUSK_MAX_L0
@@ -420,6 +434,21 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const eye: [number, number, number] = [0, 0, 0], prevEye: [number, number, number] = [0, 0, 0], origin: [number, number, number] = [0, 0, 0]
   // One shared uniform for the view and the sun; each model owns its own storage buffer of per-car records read by `instance_index`.
   const uniform = device.createBuffer({ label: 'husk-street-u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+  const pageQuery = opts.sculptedQuery !== undefined
+    ? opts.sculptedQuery
+    : (typeof location !== 'undefined' && typeof location.href === 'string' ? new URL(location.href).searchParams : null)
+  const sculptedIds = opts.sculptedCars !== undefined
+    ? opts.sculptedCars
+    : (pageQuery ? sculptedCarsParam(pageQuery) : [])
+  const sculpted = sculptedIds.length
+    ? createSculptedCarRuntime(device, gpu, uniform, sculptedIds, {
+      query: pageQuery,
+      baseHref: typeof location !== 'undefined' && typeof location.href === 'string' ? location.href : undefined,
+    })
+    : null
+  if (sculpted) {
+    for (const sid of sculpted.activeIds) if (!byName.has(sid)) makeSlot(sid)
+  }
   let tube: GPUBuffer | null = null, knobs: GPUBuffer | null = null
 
   const groupFor = (
@@ -802,6 +831,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     shadowCastersNow = 0
     shadowDrawsNow = 0
     shadowCascadeGroupsNow = null
+    sculpted?.beginCastShadows()
     if (unloaded || !carsMeshed) return false
     const st = shadows.stats()
     const [sx, sy, sz] = st.sunDir
@@ -848,6 +878,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         if (lvl1 >= 0 && span1 - rad <= r1 && !((mask & 1) && span0 + rad <= alone0)) mask |= 2
         if (!mask) continue
         shadowCastersNow++
+        if (sculpted?.handles(m.name)) {
+          sculpted.castShadow(m.name, m.planned[i], mask, shadowAnchor)
+          continue
+        }
         const needsCarved = huskCarNeedsCarved(car)
         const hasHidden = huskCarHasHiddenRanges(car)
         const crashEntry = crashEntryFor(m, carDeformOf(car), true)
@@ -903,6 +937,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
 
     if (!shadowCastersNow) return false
+    sculpted?.finishCast()
     gpu.writeShadowCascadeSel(0, shadowAnchor[0] - o0[0], shadowAnchor[1] - o0[1], shadowAnchor[2] - o0[2])
     gpu.writeShadowCascadeSel(1, shadowAnchor[0] - o1[0], shadowAnchor[1] - o1[1], shadowAnchor[2] - o1[2])
     shadowCascadeGroupsNow = gpu.shadowCascadeGroups(shadows.uniformBuffer)
@@ -912,6 +947,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   function recordShadow(pass: GPURenderPassEncoder, cascade: 0 | 1) {
     if (unloaded || !shadowCastersNow || !shadowCascadeGroupsNow) return
     let boundPipe: GPURenderPipeline | null = null
+    if (sculpted) shadowDrawsNow += sculpted.recordShadow(pass, cascade, shadowCascadeGroupsNow[cascade])
     let cascadeBound = false
     const usePipe = (p: GPURenderPipeline) => {
       if (boundPipe !== p) {
@@ -922,6 +958,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
+      if (sculpted?.handles(m.name)) continue
       const plan = m.shadowCascades[cascade]
       if (!m.loaded || !m.shadowCars || plan.level < 0) continue
       if (!plan.batchCount && !plan.solidRanges.length && !plan.carvedDraws.length) continue
@@ -1089,6 +1126,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     shadowCastersNow = 0; shadowDrawsNow = 0
     byLevel.fill(0)
     activePlanGroups.length = 0
+    sculpted?.resetFrame()
 
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
@@ -1124,6 +1162,18 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       // on the GPU, at the best ready level, so none ever pops back to voxels (#1141).
       for (let i = 0; i < m.planned.length; i++) {
         const p = m.planned[i]
+        if (sculpted?.handles(m.name)) {
+          sculpted.planCar(m.name, p)
+          m.carsMeshed++
+          carsMeshed++
+          for (let h = 0; h < p.car.hide.length; h++) { const piece = p.car.hide[h]; piece.meshDrawn = true; hidden.add(piece) }
+          if (!p.visible) continue
+          m.shown.push(p)
+          m.byLevel[p.level]++
+          byLevel[p.level]++
+          totalVisible++
+          continue
+        }
         const level = readyFrom(m, p.level)
         if (level < 0) continue
         p.level = level
@@ -1197,7 +1247,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         m.groups.clear()
         m.specialGroups = new WeakMap()
       }
-      if (!m.loaded || !m.shown.length) {
+      if (!m.loaded || !m.shown.length || sculpted?.handles(m.name)) {
         for (const [k, e] of m.occ) if (e.seen < occEpoch - 2) { e.texture.destroy(); m.occ.delete(k) }
         continue
       }
@@ -1429,6 +1479,21 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       glassCarved: gpu.pipelineFor('glass', input.format, input.writeVelocity),
       world: gpu.worldGroup(input.world),
     }
+    if (sculpted) {
+      sculpted.beginPrepare(input, active.world)
+      for (let mi = 0; mi < models.length; mi++) {
+        const m = models[mi]
+        if (!m.loaded || !sculpted.handles(m.name)) continue
+        const st = sculpted.prepareModel(m.name, m.shown, input, origin, input.driver)
+        m.drawsNow = st.draws
+        m.solidDrawsNow = st.solid
+        m.trianglesNow = st.triangles
+        drawsNow += st.draws
+        solidDrawsNow += st.solid
+        directDrawsNow += st.draws
+        trianglesNow += st.triangles
+      }
+    }
     drawInput = input
     return true
   }
@@ -1447,7 +1512,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     let totalBatchedCars = 0
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
-      if (!m.loaded || !m.shown.length) continue
+      if (!m.loaded || !m.shown.length || sculpted?.handles(m.name)) continue
       for (let l = 0; l < HUSK_LEVEL_COUNT; l++) totalBatchedCars += m.countOf[l]
     }
     if (totalBatchedCars <= 0) return false
@@ -1508,7 +1573,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
-      if (!m.loaded || !m.shown.length) continue
+      if (!m.loaded || !m.shown.length || sculpted?.handles(m.name)) continue
       let readyMask = 0
       for (let l = 0; l < HUSK_LEVEL_COUNT; l++) {
         if (isLevelReady(m, l)) readyMask |= 1 << l
@@ -1721,7 +1786,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     }
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
-      if (!m.loaded || !m.shown.length) continue
+      if (!m.loaded || !m.shown.length || sculpted?.handles(m.name)) continue
       pass.setVertexBuffer(0, m.loaded.vertex)
       pass.setVertexBuffer(1, m.loaded.frame)
       pass.setIndexBuffer(m.loaded.index, 'uint32')
@@ -1771,6 +1836,46 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   async function loadModel(modelName: string, urls: string | readonly string[]): Promise<HuskLoadResult> {
     const slot = byName.get(modelName) ?? makeSlot(modelName)
     slot.loadError = null
+    if (sculpted?.handles(modelName)) {
+      try {
+        const asset = await sculpted.loadModel(modelName)
+        if (unloaded) {
+          const error = new Error(`sculpted car ${modelName} arrived after its street was unloaded`)
+          error.name = 'AbortError'
+          throw error
+        }
+        slot.slice = null
+        slot.loaded = asset.loaded
+        slot.lampAt = huskLampAt(asset.loaded.header.lamps)
+        slot.url = asset.url
+        slot.packVariant = 'desktop'
+        slot.gpuBytes = loadedGpuBytes(asset.loaded) + (asset.secondary ? loadedGpuBytes(asset.secondary) : 0)
+        slot.queueBytes = 0
+        slot.shown.length = 0
+        slot.activeCars.length = 0
+        slot.planned.length = 0
+        slot.solidRangeDraws.length = 0
+        slot.carvedDrawsList.length = 0
+        slot.levelOf.clear()
+        slot.last.clear()
+        rebuildCachedNames()
+        const triangles = asset.loaded.levels[0]?.triangles ?? 0
+        return {
+          name: modelName,
+          url: asset.url,
+          variant: 'desktop',
+          bytes: asset.bytes,
+          gpuBytes: slot.gpuBytes,
+          triangles,
+          levelTriangles: asset.loaded.levels.map((l) => l.triangles),
+          uploadMs: asset.uploadMs,
+        }
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err))
+        if (!slot.loaded) slot.loadError = error.message
+        throw error
+      }
+    }
     const candidates = typeof urls === 'string' ? [urls] : urls
     let next: HuskSlices | null = null
     let chosenUrl = ''
@@ -1898,7 +2003,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   }
 
   function demoteToLod2(modelName: string): boolean {
-    if (isFleetLod2SlotName(modelName)) return false
+    if (isFleetLod2SlotName(modelName) || sculpted?.handles(modelName)) return false
     const slot = byName.get(modelName)
     if (!slot || !slot.loaded) return false
     // Preserve any real upload failure before `gpu.destroy` cancels the slice so `packError()` never loses it (#1645).
@@ -1935,6 +2040,10 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
 
   function unload() {
     unloaded = true
+    if (sculpted) {
+      for (const m of models) if (sculpted.handles(m.name)) m.loaded = null
+      sculpted.unload()
+    }
     for (const p of hidden) p.meshDrawn = false
     hidden.clear()
     active = null
@@ -2030,6 +2139,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     get hasVisible() { return totalVisible > 0 },
     ownsPiece(piece) { return hidden.has(piece) },
     clear() {
+      sculpted?.resetFrame()
       for (const p of hidden) p.meshDrawn = false
       hidden.clear()
       totalVisible = 0
@@ -2055,8 +2165,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         // Collect from `activeCars` (all nearby ready mesh poses, not just frustum-visible `shown`)
         // so cars just outside the camera frustum still cast reflections onto wet roads and glass.
         if (!m.loaded || !m.activeCars.length) continue
-        const fallbackPaint = factoryPaintForModel(m.name)
-        const cabinFrac = cabinFracForModel(m.name)
+        const fallbackPaint = sculpted?.paintFallbackFor(m.name) ?? factoryPaintForModel(m.name)
+        const cabinFrac = sculpted?.cabinFracFor(m.name) ?? cabinFracForModel(m.name)
         for (let ci = 0; ci < m.activeCars.length; ci++) {
           const car = m.activeCars[ci]
           const override = paintOverrides.get(car.key) ?? car.paint
@@ -2125,6 +2235,7 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
         gpu.warmPipelineFor('lit', format, false),
         gpu.warmPipelineFor('glass', format, false),
       ]
+      if (sculpted) tasks.push(sculpted.warm(format))
       if (withVelocity) tasks.push(warmVelocity(format))
       // shadowPipelineIfReady starts an asynchronous warm if shadows are enabled later.
       if (opts.warmShadows !== false) tasks.push(gpu.warmShadowPipelineFor('solid'), gpu.warmShadowPipelineFor('carved'))
@@ -2155,14 +2266,18 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     record(pass) {
       if (!active) return
       draw(pass, false, active.litSolid, active.litCarved)
+      sculpted?.draw(pass, 'solid')
     },
     recordGlass(pass) {
-      if (!active || !models.some((m) => m.shown.length > 0 && m.loaded?.levels.some((l) => l.draws.some((d) => d.glass)))) return
+      if (!active) return
+      sculpted?.draw(pass, 'glass')
+      if (!models.some((m) => !sculpted?.handles(m.name) && m.shown.length > 0 && m.loaded?.levels.some((l) => l.draws.some((d) => d.glass)))) return
       draw(pass, true, active.glassSolid, active.glassCarved)
     },
     recordAux(pass) {
       if (!active) return
       auxFrames++
+      sculpted?.draw(pass, 'aux')
       draw(pass, false, gpu.pipelineFor('aux', VIS_NORMAL_FORMAT, false), gpu.pipelineFor('aux-carved', VIS_NORMAL_FORMAT, false))
     },
     stats(): HuskStreetStats {
@@ -2245,6 +2360,8 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
       return { ...door, hinge: [size[0] / 2 + x, y, size[2] / 2 + z] }
     },
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
+    ownsWheel: (wheelId) => Boolean(sculpted?.ownsWheel(wheelId)),
+    get sculptedModels() { return sculpted?.activeIds ?? [] },
     warmDraw(encoder, ctx, world, format, tubeLights, knobs) {
       if (unloaded) return false
       return gpu.warmDrawPipelines(encoder, ctx, world, format, tubeLights, knobs)

@@ -23,6 +23,7 @@ import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './husk-candidate.ts'
 export { huskCandidate } from './husk-candidate.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
+import { hasSculptedCarManifest, sculptedCarsParam } from './sculpted-car-manifest.ts'
 
 export type { FleetArchetypeId, FleetLod2ReadyInfo }
 
@@ -520,6 +521,10 @@ export interface HuskStreetPass {
   driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */
   wheelIdOf?(name: string): string | undefined
+  /** True when an active sculpted-car GLB renders this vehicle's wheels itself (#2162). */
+  ownsWheel?(wheelId: number): boolean
+  /** Active opted-in sculpted-car model ids managed by this pass (#2162). */
+  readonly sculptedModels?: readonly string[]
   /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */
   dispatchCull?(encoder: GPUCommandEncoder, hiz?: HiZSnapshot | null): boolean
   /** Enables or disables GPU-driven culling + `drawIndexedIndirect` (default true when supported; false forces legacy direct path for A/B benchmarks). */
@@ -639,11 +644,16 @@ export function huskStreetModels(
   if (rawList === '0' || rawList === 'false') return []
   if (!rawList && (rawSingle === '0' || rawSingle === 'false')) return []
   const fromQuery = huskCarsParam(query)
+  const sculptedFromQuery = sculptedCarsParam(query).filter((id) => hasSculptedCarManifest(id))
   if (fromQuery.length) {
-    return fromQuery.map((id) => {
+    const out = fromQuery.map((id) => {
       const def = defaults.find((d) => d.id === id)
       return { id, pack: def?.pack ?? id, enabled: true }
     })
+    for (const sid of sculptedFromQuery) {
+      if (!out.some((entry) => entry.id === sid)) out.push({ id: sid, pack: sid, enabled: true })
+    }
+    return out
   }
   const out: HuskStreetModelConfig[] = []
   const seen = new Set<string>()
@@ -660,6 +670,11 @@ export function huskStreetModels(
     if (!hasVariant) continue
     seen.add(s.id)
     out.push({ id: s.id, pack: s.id, enabled: true })
+  }
+  for (const sid of sculptedFromQuery) {
+    if (seen.has(sid)) continue
+    seen.add(sid)
+    out.push({ id: sid, pack: sid, enabled: true })
   }
   return out
 }
