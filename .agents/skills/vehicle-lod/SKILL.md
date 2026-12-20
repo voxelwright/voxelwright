@@ -41,6 +41,9 @@ Judge each version at the distance where it appears and record actual costs.
 - Reopen every export. Check bounds, pivots, moving geometry and independent
   door sweeps with trim. Test full steering together with suspension travel.
   Fit the reduced wheels inside the reduced arches at each level.
+  Measure the lowest tire vertex at rest and both sidewall extremes relative
+  to the hub. A tire can keep its radius yet float after reduction removes
+  the bottom vertex. Check the spoke direction against the same side view.
   Compare wheel brightness at its actual screen size and check the badge
   openings with the game material.
   Render front, rear, side, overhead and reflection strips beside the master
@@ -69,6 +72,10 @@ Check the outline too. Equal area can hide a hole and an overlap.
 Check the assembled exports with their own reduced shells. Cast rays from the
 front and rear seats through the closed cabin, counting glass as a surface.
 Inspect misses at the pillars and window seals at full image resolution.
+Aim a second set of rays at the pillar ends, quarter window corners and
+cowl. On Caliber Hawk a broad sweep missed holes that a 0.45 mm grid
+found. Repeat on the shell alone to isolate gaps hidden by trim. Check
+each added seal through the first few degrees of door travel.
 On Marconi 3 the L2 cabin passed against the master shell, then six rays
 escaped through seams when the L2 shell replaced it.
 
@@ -76,8 +83,10 @@ escaped through seams when the L2 shell replaced it.
 
 - Load L1–L4 at boot in a VLOD1 base pack (VLOD magic, version 1). Include
   shared rig data, deduplicated materials and PNGs, per-level vertex and
-  index ranges, draw batches and shadow ranges. Serve it under a .pack path
-  where required. Keep L0 in a separate high-detail GLB.
+  index ranges, draw batches and shadow ranges. Use the loader's `.vlod`
+  path and keep L0 in a separate high-detail GLB. Check image
+  `byteOffset` and `byteLength` with `decodeSculptedVlod` in the target
+  checkout. A study reader accepted different field names on Caliber Hawk.
 - Save both SHA-256 hashes, loader configuration, level capabilities and
   rebuild commands. Decode the actual files. Test corrupt hashes and truncated
   chunks. Check that motion and material roles survive packing.
@@ -111,6 +120,10 @@ Count actual draws for the scene.
 2. Verify base-only startup, every settled level and its triangle count,
    and every adjacent transition in both directions. Inspect each half fade
    and the return to zero dither draws. Check for shader and console errors.
+   Before judging the paint, compare the exported finish with the live
+   repaint weight and overrides on the selected car. Capture the authored
+   finish in daylight with the override off in the isolated build. A
+   starter repaint can hide material changes between exports.
 3. Delay the high-detail fetch on a cold approach. Verify L1 stays visible,
    promotion completes and eviction returns high-detail GPU bytes to zero.
    Approach again. Check entry, hands, glass, lamps and driving from the seat.

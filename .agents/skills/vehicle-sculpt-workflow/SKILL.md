@@ -77,6 +77,10 @@ Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and rec
 ## 4. Check each handoff
 
 Completion reports are claims. Open the saved files and render them yourself.
+After a repair, tell the reduction artists which fixes moved into the
+master. Freeze fresh hashes and remove duplicate export adjustments before
+rebuilding. On Caliber Hawk the master gained window seals and a fitted
+selector boot that earlier exports had added separately.
 
 - **Exterior, before the cabin starts.** Compare fitted cameras with the references.
   Overlay the side profile and sample heights between the landmarks. Look along
