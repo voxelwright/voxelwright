@@ -11,6 +11,14 @@ vehicle axes, ground height, hinge and control pivots, wheel hubs, lamp position
 and material roles before splitting the parts. Use the current loader contract.
 A coupe's two doors and gauges won't suit every car.
 
+Pass on the build scripts, matching panel edges, paired trim surfaces and
+inspection cameras with the meshes. Record where the master already makes
+contact or leaks light before reducing it. Repeat the same tests after assembly.
+Keep the seat hip point separate from the character's animation origin.
+Test the skinned hands and shoes against the exported rim and pedal triangles
+at rest and in motion. A plane fitted before a pedal moved gave a false pass
+on Marconi 3.
+
 ## Build the five levels
 
 These are starting points from Valor. The smaller distance is the approach
@@ -32,6 +40,9 @@ Judge each version at the distance where it appears and record actual costs.
   than reducing a dense mesh to the same count. Check for filled wheel arches.
 - Reopen every export. Check bounds, pivots, moving geometry and independent
   door sweeps with trim. Test full steering together with suspension travel.
+  Fit the reduced wheels inside the reduced arches at each level.
+  Compare wheel brightness at its actual screen size and check the badge
+  openings with the game material.
   Render front, rear, side, overhead and reflection strips beside the master
   with matched cameras and lighting. Inspect at full size.
 
@@ -54,6 +65,12 @@ outer surface including its border. Valor kept faces with a dot product above
 corner normal to have a dot product of at least 0.50 with its face normal,
 and measured surface area within 94–106% of the corresponding outer L1 area.
 Check the outline too. Equal area can hide a hole and an overlap.
+
+Check the assembled exports with their own reduced shells. Cast rays from the
+front and rear seats through the closed cabin, counting glass as a surface.
+Inspect misses at the pillars and window seals at full image resolution.
+On Marconi 3 the L2 cabin passed against the master shell, then six rays
+escaped through seams when the L2 shell replaced it.
 
 ## Pack and stream two files
 
@@ -97,9 +114,16 @@ Count actual draws for the scene.
 3. Delay the high-detail fetch on a cold approach. Verify L1 stays visible,
    promotion completes and eviction returns high-detail GPU bytes to zero.
    Approach again. Check entry, hands, glass, lamps and driving from the seat.
+   Capture the driver partway through entry and inspect both grips from
+   the passenger side with the driver visible.
+   At the switch to opaque glass, compare front and rear views by day and at
+   night. A bright display can vanish through the back window in a single step.
+   If glare hides the lamps, repeat the pair from above the beam.
 4. Inspect full-size daylight and rainy-night captures with 50 traffic cars.
    Then measure the same route without capture hooks or HUD. Compare fleet
    on and off in alternating paired runs, then compare fixed L1 and fixed L0.
+   Check the starting position and heading against the road. Record distance
+   travelled on each leg so a blocked car is visible in the results.
    Record actual instance counts, frame times, stalls, GPU time and memory.
 5. Have an independent reviewer inspect matched reference, master and game
    frames. Fix visible faults, rerun affected checks and keep the results with

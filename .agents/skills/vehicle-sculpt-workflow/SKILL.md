@@ -21,6 +21,10 @@ Have the reference team follow
   before making the views that depend on it.
 - Resolve contradictions between views. Choose one trim, exhaust shape, spoke
   count and badge order, and write down each choice.
+- Compare the visible rim flange diameter to the tire diameter in the wheel
+  study. Record any difference from the specified fit and agree on the static
+  arch gap. Measure inboard and outboard extents separately so an actuator
+  behind the wheel doesn't inflate the clearance required at the fender.
 - Supply the emblem and the make and model lettering as artwork files.
 - Use plain paint. Liveries are added in the game. Leave brakes unbadged so they
   can be reused.
@@ -54,16 +58,19 @@ no repository changes, no outside requests and private references. The
 | Cabin and merge | After the exterior passes its check | The cabin alone and the complete car |
 
 Start with the exact dimensions, so the wheels can be built in parallel. Have the
-wheel artist try the draft shell early. The cabin artist treats the finished body
+wheel artist try the draft shell early. Check the draft profile and reflection
+strips across panel joins before detailing the lamps. Share the inspection
+cameras, lighting and exposure. The cabin artist treats the finished body
 and wheels as read-only. Send a fault back to the artist who owns that part, then
 repeat the checks on everything fitted to it.
 
-Start with xhigh for the exterior, xhigh for the wheels and persistent for the cabin
-and merge. The owner picked these from the
-[Valor renders](references/valor.md#what-the-owner-preferred). If one exterior area falls short,
-send that area back to the same
-artist before paying for a persistent exterior. A persistent part can take over an hour. That is an exception to the 20-minute
-implementer limit in AGENTS.md, so tell the owner the expected time before launch.
+Use xhigh for wheels and persistent for the cabin and merge. For the exterior,
+weigh the [Valor comparison](references/valor.md#what-the-owner-preferred)
+against the time spent on repairs. Valor took 20 min at xhigh and 73 min at
+persistent. Marconi 3 took 31 min at xhigh for the first pass and 95 min
+including fixes. Use persistent for Caliber Hawk's exterior. A persistent part
+can take over an hour. That is an exception to the 20-minute implementer limit
+in AGENTS.md, so tell the owner the expected time before launch.
 Check `node engine/heavy.mjs status` first, because the artists render on the GPU.
 Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and records.
 
@@ -75,7 +82,9 @@ Completion reports are claims. Open the saved files and render them yourself.
   Overlay the side profile and sample heights between the landmarks. Look along
   the fenders with reflection strips. Check that lenses and intakes have the depth
   the references show. Inspect the empty cabin and the underside. Check tire clearance
-  at each steering angle across the full suspension travel. Repeat on the finished
+  across the full steering and suspension travel together. Bound the motion
+  between samples. Marconi's tightest front clearance came at full compression
+  near −31.7°, short of steering lock. Repeat on the finished
   shell with the saved wheels. Sweep each door against the body, including fixed
   seam strips and seals. Check adjacent doors at independent angles on both sides.
   Include a barely open front door with the rear door wide open. Refine the steps
@@ -84,8 +93,14 @@ Completion reports are claims. Open the saved files and render them yourself.
   the real arches. Check brakes against the rotating parts.
 - **Cabin.** Look from the driver's seat and through the glass. Check it against the
   body and wheels. Repeat the door checks with the trim attached to the final hinges.
+  Check the pillar feet and rear window corners from both sides as soon as
+  the trim fits. Reimport a small upholstery sample under grazing light early.
+  Sweep the steering wheel and pedals through the game's travel. Check the arms and
+  pads against the column, floor mats and bulkhead. Record the axes and rest angles.
 - **Complete car.** Reimport the GLB and compare it with the Blender file. Confirm
-  that the body and wheels match their approved versions.
+  that the body and wheels match their approved versions. Compare the driver's view
+  and rear bench under identical light. If fabric brightens after export, check
+  [sheen weight and tint](../blender-troubleshooting/references/sheen.md).
 
 Use the same cameras, light and paint for every comparison. Exclude studio objects
 by collection, never by name. Someone who built none of it then lists visible faults
@@ -102,6 +117,10 @@ checks. Record each part's elapsed time including repairs, and token use where
 available. Count overlapping work only once in the total elapsed time.
 
 ## 6. Ship into the game
+
+Confirm the delivery target from the brief. For an isolated build, deliver the
+tested bytes, fitted core, manifest, hashes and local launch instructions privately.
+Record the loader revision and rig it used. Skip publication and continue to step 7.
 
 Once the 5-tier package (`<id>_base.vlod`, `<id>_hi.glb`, optional
 `<id>_understructure.glb`, fitted core JSON, and `<pkg>/<id>/vlod-manifest.json`) passes
