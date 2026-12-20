@@ -73,6 +73,7 @@ To regenerate the wordmark, favicon, app icons and social card from the approved
 | `/kit/voxelmorphism-*.css` | `public, max-age=31536000, immutable`: content-hashed Voxelmorphism stylesheet |
 | `/kit/fonts/*`, `/page/sound/ai/*` | `public, max-age=604800, stale-while-revalidate=2592000` |
 | `/husk/*` | `public, max-age=86400, stale-while-revalidate=604800`: shipped `HSK1` street mesh packs served directly from static assets without invoking the Worker |
+| `/sculpted/*` | `public, max-age=86400, stale-while-revalidate=604800`: shipped 5-tier sculpted `VLOD1` + `GLB2` car packages served directly from static assets without invoking the Worker |
 
 Normal release tile and pack requests bypass Cache Storage, including their Brotli variants. For explicit Place downloads, Background Fetch completion events temporarily stage the responses in Cache Storage until the game can verify them and import them into origin-private storage. The engine keeps them in origin-private storage by content hash, so changing the active release can clear the shell cache without discarding unchanged city data. A Place kept for offline play lives in that store too. Its release's wire.json, which lists each object's size as sent, is release metadata and stays in Cache Storage ([keeping a Place](/sf-release#keeping-a-place-on-the-device)). The [SF cold-drive check](/sf-release#loading-metrics-and-caching) counts requests reaching the simulated network through the service worker and engine storage fixtures.
 
@@ -93,7 +94,7 @@ A build is about 50 files and 5 MB, so a day of dev deploys stays far under the 
 
 ## Binary tiles and Brotli
 
-Factory car records pin both desktop and phone meshes and any reusable wheel by hash. The realm build keeps these streams out of `cars.pack` and stages them separately under `/husk/` and `/wheels/`.
+Factory car records pin both desktop and phone meshes and any reusable wheel by hash; 5-tier sculpted car records pin their `VLOD1` base pack, `L0` hero GLB, and optional under-structure GLB by hash. The realm build keeps these streams out of `cars.pack` and stages them separately under `/husk/`, `/sculpted/`, and `/wheels/`.
 
 The realm build writes a quality-11 Brotli copy (`<file>.br`) beside each release file. The Worker sends that copy byte for byte, so what crosses the wire is what the realm's checks measured. Static assets alone can't do this: an asset given `Content-Encoding: br` in `_headers` gets compressed a second time, and the edge sends `.bay`, `.far`, `.bin` and `.pack` files uncompressed.
 

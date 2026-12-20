@@ -1,6 +1,6 @@
 ---
 name: vehicle-sculpt-workflow
-description: Lead a complete Blender car sculpt with separate exterior, wheel and cabin artists, based on the Valor build. Load before splitting, briefing, launching, checking or merging a whole-car sculpt. Skip if you are the artist building a part, since your brief is complete without it.
+description: "Lead a complete Blender car sculpt with separate exterior, wheel and cabin artists, through LOD verification and shipping into San Francisco, the Car Podium, and Valet, based on the Valor build. Load before splitting, briefing, launching, checking, merging, or shipping a whole-car sculpt. Skip if you are the artist building a part, since your brief is complete without it."
 ---
 
 # Lead a vehicle sculpt
@@ -96,14 +96,35 @@ at full size beside the references, before any score.
 Keep the packed Blender files, build scripts, approved references, reports and file
 hashes together. Freeze the checked master. Follow [vehicle-lod](../vehicle-lod/SKILL.md)
 to prepare five levels of detail on copies and test the package in play.
-Have a reviewer who
-built none of it inspect the loaded car and transitions beside the master and
-references at full size. Fix visible faults and repeat the affected checks.
-Ship the verified files to the agreed destination. Record each part's elapsed
-time including repairs, and token use where available. Count overlapping work
-only once in the total elapsed time.
+Have a reviewer who built none of it inspect the loaded car and transitions beside
+the master and references at full size. Fix visible faults and repeat the affected
+checks. Record each part's elapsed time including repairs, and token use where
+available. Count overlapping work only once in the total elapsed time.
 
-## 6. Ask the builders after shipping
+## 6. Ship into the game
+
+Once the 5-tier package (`<id>_base.vlod`, `<id>_hi.glb`, optional
+`<id>_understructure.glb`, fitted core JSON, and `<pkg>/<id>/vlod-manifest.json`) passes
+sign-off, follow [references/shipping.md](references/shipping.md) to land it
+across all three player-facing surfaces:
+
+1. **San Francisco gameplay & release.** Register the car's runtime manifest in
+   `engine/page/sculpted-car-manifest.ts` and kerb weight in
+   `engine/page/living/motor.ts`, smoke-test in a local `--fast` build
+   (`--sculpted-dir`), then restock with
+   `node engine/sf/ship-cars.mjs --add <id> --sculpted-dir <dir>` (adding `--pin`
+   once the car's runtime path is active in the release).
+2. **Hosted Car Podium (`voxels.world/studio/podium`).** Build with
+   `node engine/podium/build.mjs --car <release>/cars/<id>.json ...`, verify
+   sidecar hashes (`<= 25 MiB`) and model switching (`test/podium.mjs`,
+   `test/podium-visit.mjs`), and publish with `node services/deploy/studio.mjs publish`.
+3. **Valet fleet & portraits.** Ensure `engine/page/valet-models.ts`,
+   `engine/page/valet/<id>.json`, all five palette WebPs (`600 x 273`), and
+   `engine/test/fixtures/valet-roles/<id>.png` generate and pass
+   `node engine/test/valet-portraits.mjs --ids <id>` and
+   `node engine/test/valet-pipeline.mjs`.
+
+## 7. Ask the builders after shipping
 
 Send each builder this prompt verbatim in their original session. Keep the
 answers with the run, separate from the build time and cost.

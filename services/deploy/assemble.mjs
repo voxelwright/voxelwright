@@ -44,7 +44,7 @@ const SENT_BY_WORKER = (path) => path.startsWith('releases/') || path.startsWith
 // Binary city tiles, far faces and road/map tables are only read by WebGPU browsers (all of which send
 // Accept-Encoding: br): drop their uncompressed copies when a quality-11 .br sibling exists so dist-world stays
 // compact (~800 MB / ~6,800 files instead of ~6.7 GB / ~12,400 files). Text and JSON keep both plain and .br.
-const BROTLI_ONLY_BINARY = (path) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pack)$/.test(path)
+const BROTLI_ONLY_BINARY = (path) => SENT_BY_WORKER(path) && /\.(bay|far|bin|pack|vlod|glb)$/.test(path)
 // releases/<pin>/graph/: the street graphs, plain and .br. No page code reads them (engine/page has no reference).
 const UNUSED = (path) => /^releases\/[^/]+\/graph\//.test(path)
 const worldFiles = new Map()
@@ -325,6 +325,9 @@ function assemble(folder, entries, headers, world) {
       '  Cache-Control: public, max-age=604800, stale-while-revalidate=2592000',
       '# Mesh car HSK1 packs (sf/build.mjs --husk): static assets served with zero Worker requests.',
       '/husk/*',
+      `  Cache-Control: ${BAY_CACHE}`,
+      '# Sculpted 5-tier VLOD1 car packages (sf/build.mjs --sculpted-dir): static assets served with zero Worker requests.',
+      '/sculpted/*',
       `  Cache-Control: ${BAY_CACHE}`,
       '/releases/*',
       `  Cache-Control: ${RELEASE_CACHE}`,

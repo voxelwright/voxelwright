@@ -1,12 +1,12 @@
-// The Valet's portraits of its mesh cars (#938, #1260), photographed on the workbench podium: the three-quarter shot,
-// once per Valet colour in the tint the car spawns with (hero-vehicle.ts `heroPaintFinish`: a Valet car's paint is a
-// plain palette colour, carColors in summon.ts), cropped and written where the Valet page loads them
+// The Valet's portraits of its mesh and sculpted cars (#938, #1260, #2161), photographed on the workbench podium: the
+// three-quarter shot, once per Valet colour in the tint the car spawns with (hero-vehicle.ts `heroPaintFinish`: a Valet
+// car's paint is a plain palette colour, carColors in summon.ts), cropped and written where the Valet page loads them
 // (page/valet/<id>-<Colour>.webp, 600 x 273). Beside them, the same view's role frame (lamps, glass, paint) goes to
-// test/fixtures/valet-roles/<id>.png, which test/valet-portraits.mjs reads the portraits against. Supports both HMS1
-// baked hero assets (`<id>.json`) and unified-pipeline HSK1 packs (`<id>.bin`). Cars with no mesh keep their cell
-// drawing (`sf/valet-portraits.mjs`).
+// test/fixtures/valet-roles/<id>.png, which test/valet-portraits.mjs reads the portraits against. Supports 5-tier
+// sculpted VLOD1 packages (`<id>_base.vlod` + `<id>_hi.glb` or release `sculpted` records) and HSK1 packs (`<id>.bin`).
+// Cars with no mesh keep their cell drawing (`sf/valet-portraits.mjs`).
 //
-//   node engine/sf/valet-podium.mjs [--assets <dir>] [--husk-dir <dir>] [--husk <file.bin>] [--missing] [--check] [id ...]
+//   node engine/sf/valet-podium.mjs [--assets <dir>] [--sculpted-dir <dir>] [--sculpted <dir|base.vlod>] [--husk-dir <dir>] [--husk <file.bin>] [--missing] [--check] [id ...]
 //
 // Auto-starts a workbench daemon (and stops it when done) if none is running (`--no-auto-serve` disables). Requires
 // ImageMagick (`magick`) or `ffmpeg` (the check does not).
@@ -19,7 +19,7 @@ import { readPng } from './detail.mjs'
 import { palette } from '../page/palette.ts'
 import { carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
-import { factoryAssets } from './factory-car.mjs'
+import { factoryAssets, resolveSculptedPackage, sculptedAssets } from './factory-car.mjs'
 
 export const DEFAULT_ASSETS_DIR = join(tmpdir(), 'vw-workbench')
 export const PORTRAIT = Object.freeze([600, 273])
@@ -126,13 +126,54 @@ function findSideCore(binPath, id) {
   return null
 }
 
-/** Resolves the HSK1 pack (`<id>.bin` or release `<id>.json` referencing `husk.desktop`) to photograph for `id`. */
-export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDirs = [], explicitHusk = null, explicitCore = null } = {}) {
+/** Resolves the 5-tier sculpted VLOD1 package or HSK1 pack to photograph for `id`. */
+export function resolvePortraitTarget(
+  id,
+  { assets = DEFAULT_ASSETS_DIR, huskDirs = [], sculptedDirs = [], explicitHusk = null, explicitSculpted = null, explicitCore = null } = {},
+) {
+  if (explicitSculpted) {
+    const abs = resolve(explicitSculpted)
+    if (!existsSync(abs)) throw new Error(`no sculpted package at ${abs}`)
+    if (statSync(abs).isDirectory()) {
+      const pkg = resolveSculptedPackage(abs, id)
+      if (!pkg) throw new Error(`no sculpted package (${id}_base.vlod + ${id}_hi.glb) in ${abs}`)
+      return {
+        kind: 'sculpted',
+        basePath: pkg.basePath,
+        hiPath: pkg.hiPath,
+        ...(pkg.understructurePath ? { understructurePath: pkg.understructurePath } : {}),
+        corePath: explicitCore ? resolve(explicitCore) : pkg.corePath,
+      }
+    }
+    const dir = dirname(abs)
+    const hiPath = [`${id}_hi.glb`, 'hi.glb'].map((f) => join(dir, f)).find((p) => existsSync(p))
+    if (!hiPath) throw new Error(`missing ${id}_hi.glb beside ${abs}`)
+    const understructurePath = [`${id}_understructure.glb`, 'understructure.glb'].map((f) => join(dir, f)).find((p) => existsSync(p))
+    return {
+      kind: 'sculpted',
+      basePath: abs,
+      hiPath,
+      ...(understructurePath ? { understructurePath } : {}),
+      corePath: explicitCore ? resolve(explicitCore) : findSideCore(abs, id),
+    }
+  }
   if (explicitHusk) {
     const binPath = resolve(explicitHusk)
     if (!existsSync(binPath)) throw new Error(`no HSK1 pack at ${binPath}`)
     const corePath = explicitCore ? resolve(explicitCore) : findSideCore(binPath, id)
     return { kind: 'husk', binPath, corePath }
+  }
+  for (const dir of sculptedDirs) {
+    const pkg = resolveSculptedPackage(dir, id)
+    if (pkg) {
+      return {
+        kind: 'sculpted',
+        basePath: pkg.basePath,
+        hiPath: pkg.hiPath,
+        ...(pkg.understructurePath ? { understructurePath: pkg.understructurePath } : {}),
+        corePath: explicitCore ? resolve(explicitCore) : pkg.corePath,
+      }
+    }
   }
   for (const dir of huskDirs) {
     const binPath = join(resolve(dir), `${id}.bin`)
@@ -141,7 +182,25 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
   const releaseRecord = join(resolve(assets), `${id}.json`)
   if (existsSync(releaseRecord)) {
     const parsed = JSON.parse(readFileSync(releaseRecord, 'utf8'))
-    if (parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url)) {
+    const hasHuskDesktop = Boolean(parsed?.husk?.desktop && /^[0-9a-f]{64}\.bin$/.test(parsed.husk.desktop.url))
+    // When a transition release record carries both `husk` and `sculpted`, prefer `husk` unless the caller explicitly
+    // asked for sculpted (`--sculpted` / `--sculpted-dir`), until the workbench `setSculptedDisplay` hook (#2163) lands.
+    if (parsed?.sculpted && !hasHuskDesktop) {
+      const sc = sculptedAssets(resolve(assets), id, parsed)
+      if (!existsSync(sc.base.file)) throw new Error(`Missing release sculpted base pack for ${id}: ${sc.base.url}`)
+      if (!existsSync(sc.hi.file)) throw new Error(`Missing release sculpted hi GLB for ${id}: ${sc.hi.url}`)
+      if (sc.understructure && !existsSync(sc.understructure.file)) {
+        throw new Error(`Missing release sculpted understructure GLB for ${id}: ${sc.understructure.url}`)
+      }
+      return {
+        kind: 'sculpted',
+        basePath: sc.base.file,
+        hiPath: sc.hi.file,
+        ...(sc.understructure ? { understructurePath: sc.understructure.file } : {}),
+        corePath: explicitCore ? resolve(explicitCore) : releaseRecord,
+      }
+    }
+    if (hasHuskDesktop) {
       // Release sidecars use content hashes. The workbench's named sibling
       // search only finds wheels in a loose Factory garage.
       const wheel = parsed.husk.wheel && factoryAssets(resolve(assets), id, parsed).find(a => a.wheel)
@@ -150,16 +209,27 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
         ...(wheel ? { wheelPath: wheel.file } : {}) }
     }
   }
+  const looseSculpted = resolveSculptedPackage(resolve(assets), id)
+  if (looseSculpted) {
+    return {
+      kind: 'sculpted',
+      basePath: looseSculpted.basePath,
+      hiPath: looseSculpted.hiPath,
+      ...(looseSculpted.understructurePath ? { understructurePath: looseSculpted.understructurePath } : {}),
+      corePath: explicitCore ? resolve(explicitCore) : looseSculpted.corePath,
+    }
+  }
   for (const cand of [join(resolve(assets), `${id}.bin`), join(resolve(assets), 'husk', `${id}.bin`)]) {
     if (existsSync(cand)) return { kind: 'husk', binPath: cand, corePath: explicitCore ? resolve(explicitCore) : findSideCore(cand, id) }
   }
-  if (existsSync(releaseRecord)) throw new Error(`${releaseRecord} has no husk.desktop pack and no ${id}.bin was found`)
-  throw new Error(`no HSK1 pack for ${id} in ${assets}: pass --husk / --husk-dir or provide an HSK1 car pack`)
+  if (existsSync(releaseRecord)) throw new Error(`${releaseRecord} has no sculpted package or husk.desktop pack and no ${id}.bin was found`)
+  throw new Error(`no sculpted package or HSK1 pack for ${id} in ${assets}: pass --sculpted / --sculpted-dir / --husk / --husk-dir`)
 }
 
 export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
   const huskDirs = []
-  let assets = DEFAULT_ASSETS_DIR, explicitHusk = null, explicitCore = null, explicitWheel = null
+  const sculptedDirs = []
+  let assets = DEFAULT_ASSETS_DIR, explicitHusk = null, explicitSculpted = null, explicitCore = null, explicitWheel = null
   let outDir = valetDir, rolesOutDir = rolesDir
   let missing = false, check = false, autoServe = true
   const ids = []
@@ -167,7 +237,9 @@ export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
     const a = argv[i]
     if (a === '--assets' && argv[i + 1]) assets = resolve(argv[++i])
     else if (a === '--husk-dir' && argv[i + 1]) huskDirs.push(resolve(argv[++i]))
+    else if (a === '--sculpted-dir' && argv[i + 1]) sculptedDirs.push(resolve(argv[++i]))
     else if (a === '--husk' && argv[i + 1]) explicitHusk = resolve(argv[++i])
+    else if (a === '--sculpted' && argv[i + 1]) explicitSculpted = resolve(argv[++i])
     else if (a === '--core' && argv[i + 1]) explicitCore = resolve(argv[++i])
     else if (a === '--wheel' && argv[i + 1]) explicitWheel = resolve(argv[++i])
     else if (a === '--out' && argv[i + 1]) outDir = resolve(argv[++i])
@@ -178,7 +250,7 @@ export function parseValetPodiumArgs(argv = process.argv.slice(2)) {
     else if (a.startsWith('--')) throw new Error(`unknown option ${a}`)
     else ids.push(a)
   }
-  return { assets, huskDirs, explicitHusk, explicitCore, explicitWheel, outDir, rolesOutDir, missing, check, autoServe, ids }
+  return { assets, huskDirs, sculptedDirs, explicitHusk, explicitSculpted, explicitCore, explicitWheel, outDir, rolesOutDir, missing, check, autoServe, ids }
 }
 
 function daemonRunning() {
@@ -239,8 +311,21 @@ async function withPodiumLock(scratch, fn, { timeoutMs = 180_000 } = {}) {
 }
 
 function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encoder }) {
-  const wheel = explicitWheel ?? target.wheelPath
-  wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(wheel ? ['--wheel', wheel] : []))
+  if (target.kind === 'sculpted') {
+    wb(
+      'load',
+      target.basePath,
+      '--id',
+      id,
+      '--hi',
+      target.hiPath,
+      ...(target.understructurePath ? ['--understructure', target.understructurePath] : []),
+      ...(target.corePath ? ['--core', target.corePath] : []),
+    )
+  } else {
+    const wheel = explicitWheel ?? target.wheelPath
+    wb('load', target.binPath, '--id', id, ...(target.corePath ? ['--core', target.corePath] : []), ...(wheel ? ['--wheel', wheel] : []))
+  }
   // The shader's knobs as they ship, whatever a tuning session left on this daemon.
   wb('knobs', '--reset')
   // The role frame with the floor's reflection off, so only the car is drawn in role colours.
@@ -267,7 +352,9 @@ function photograph(id, { target, explicitWheel, outDir, rolesOutDir, tmp, encod
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const opts = parseValetPodiumArgs(process.argv.slice(2))
   const requestedIds = opts.ids.length ? opts.ids : [...meshFleet]
-  if (opts.explicitHusk && requestedIds.length !== 1) throw new Error('--husk applies to one vehicle id')
+  if ((opts.explicitHusk || opts.explicitSculpted) && requestedIds.length !== 1) {
+    throw new Error('--husk and --sculpted apply to one vehicle id')
+  }
   let ids = requestedIds
   if (opts.missing) {
     const missing = findMissingValetPortraits({ models: ids, mesh: ids, outDir: opts.outDir, rolesOutDir: opts.rolesOutDir })

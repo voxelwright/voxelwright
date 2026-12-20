@@ -90,6 +90,21 @@ def hero_sidecars(car):
             if not isinstance(url, str) or not re.fullmatch(r"[0-9a-f]{64}\.bin", url) or url[:-4] != ref.get("sha256"):
                 raise ValueError(f"invalid Factory {key} pack: {url!r}")
             names.append(url)
+    sculpted = car.get("sculpted")
+    if isinstance(sculpted, dict):
+        for key, ext in (("base", ".vlod"), ("hi", ".glb"), ("understructure", ".glb")):
+            if key == "understructure" and key not in sculpted:
+                continue
+            ref = sculpted.get(key)
+            url = ref.get("url") if isinstance(ref, dict) else None
+            if (
+                not isinstance(url, str)
+                or not re.fullmatch(r"[0-9a-f]{64}" + re.escape(ext), url)
+                or url[: -len(ext)] != ref.get("sha256")
+            ):
+                raise ValueError(f"invalid sculpted {key} sidecar: {url!r}")
+            if url not in names:
+                names.append(url)
     for ref in refs:
         if ref is None:
             continue

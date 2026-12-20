@@ -78,6 +78,15 @@ export interface Local extends Realm {
   packs?: PackConfig
   /** Shipped HSK1 mesh car packs under `husk/` (sf/build.mjs --husk / --husk-dir, #961). */
   husk?: readonly { readonly id: string; readonly desktop?: boolean; readonly phone?: boolean }[]
+  /** Shipped 5-tier sculpted VLOD1 vehicle packages under `sculpted/` (sf/build.mjs --sculpted-dir, #2161). */
+  sculpted?: readonly {
+    readonly id: string
+    readonly format: 'vlod1'
+    readonly base: { readonly url: string; readonly sha256: string; readonly bytes: number }
+    readonly hi: { readonly url: string; readonly sha256: string; readonly bytes: number }
+    readonly understructure?: { readonly url: string; readonly sha256: string; readonly bytes: number }
+    readonly fit?: number
+  }[]
   /** Git commit SHA of this realm build (sf/build.mjs), for tying telemetry & feedback to a deployed commit. */
   commit?: string
 }

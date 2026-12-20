@@ -4,15 +4,16 @@
 //   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
 //
 // The car is a record from an SF release's `cars/` folder: its JSON and every content-named sidecar it names
-// (`<sha256>.bin`, `.hms`, `.png`), each checked against its name, copied to `car/`. A full mesh car's own wheel goes
-// to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
+// (`<sha256>.bin`, `.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A full mesh car's
+// own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
 import { createHash } from 'node:crypto'
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { bundlePage } from '../sf/bundle.mjs'
-import { factoryAssets } from '../sf/factory-car.mjs'
+import { factoryAssets, sculptedAssets } from '../sf/factory-car.mjs'
+import { inspectSculptedGlbFile, inspectVlodFile } from '../sf/vlod-read.mjs'
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
@@ -41,11 +42,11 @@ export function copyRadioIcons(out) {
   }
 }
 
-/** Every content-named sidecar a car's JSON names, wherever in it (husk, heroMesh, heroLod1, subMeshes, the mask). */
+/** Every content-named sidecar a car's JSON names, wherever in it (husk, sculpted VLOD1/GLB, heroMesh, heroLod1, subMeshes, the mask). */
 export function carSidecars(doc) {
   const found = new Set()
   const walk = (v) => {
-    if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(bin|hms|png)$/.test(v)) found.add(v) }
+    if (typeof v === 'string') { if (/^[0-9a-f]{64}\.(bin|hms|png|vlod|glb)$/.test(v)) found.add(v) }
     else if (Array.isArray(v)) v.forEach(walk)
     else if (v && typeof v === 'object') Object.values(v).forEach(walk)
   }
@@ -64,14 +65,18 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
   if (!doc.body || !doc.size || !doc.motor) throw new Error(`${carJson} is not a baked car (no body, size or motor)`)
   mkdirSync(dir, { recursive: true })
   const name = basename(carJson)
+  const id = basename(name, '.json')
   writeFileSync(join(dir, name), JSON.stringify(doc))
-  const wheel = factoryAssets(dirname(carJson), basename(name, '.json'), source).find((a) => a.wheel)
+  const wheel = factoryAssets(dirname(carJson), id, source).find((a) => a.wheel)
+  const sculpted = sculptedAssets(dirname(carJson), id, source)
   const files = carSidecars({ ...doc, husk: { ...doc.husk, wheel: undefined } })
   for (const file of files) {
     const from = join(dirname(carJson), file)
     if (!existsSync(from)) throw new Error(`${name} names ${file}, which is not beside it`)
     const bytes = readFileSync(from)
     if (createHash('sha256').update(bytes).digest('hex') !== file.slice(0, 64)) throw new Error(`${file} does not hash to its name`)
+    if (file.endsWith('.vlod')) inspectVlodFile(file, bytes, { release: true })
+    else if (file.endsWith('.glb')) inspectSculptedGlbFile(file, bytes, { release: true })
     writeFileSync(join(dir, file), bytes)
   }
   if (wheel) {
@@ -81,8 +86,23 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
     writeFileSync(join(wheels, wheel.name), bytes)
   }
   const title = doc.name ?? name.replace(/\.json$/, '')
-  return { file: name, name: title[0].toUpperCase() + title.slice(1), sidecars: files.length,
-    ...(doc.husk ? { pack: doc.husk.desktop.url, phonePack: doc.husk.phone.url } : {}) }
+  return {
+    file: name,
+    name: title[0].toUpperCase() + title.slice(1),
+    sidecars: files.length,
+    ...(doc.husk ? { pack: doc.husk.desktop.url, phonePack: doc.husk.phone.url } : {}),
+    ...(sculpted ? {
+      sculpted: {
+        format: sculpted.format,
+        base: sculpted.base.url,
+        baseSha256: sculpted.base.sha256,
+        hi: sculpted.hi.url,
+        hiSha256: sculpted.hi.sha256,
+        ...(sculpted.understructure ? { understructure: sculpted.understructure.url, understructureSha256: sculpted.understructure.sha256 } : {}),
+        ...(sculpted.fit !== undefined ? { fit: sculpted.fit } : {}),
+      },
+    } : {}),
+  }
 }
 
 async function main() {
@@ -104,8 +124,19 @@ async function main() {
   const cars = carFiles.map((source, i) => {
     const dir = i === 0 ? 'car' : `car/${i + 1}`
     const made = copyCar(source, join(out, dir), join(out, 'assets/wheels'))
-    return { car: `${dir}/${encodeURIComponent(made.file)}`, carName: made.name,
-      ...(made.pack ? { pack: `${dir}/${made.pack}`, phonePack: `${dir}/${made.phonePack}` } : {}) }
+    return {
+      car: `${dir}/${encodeURIComponent(made.file)}`,
+      carName: made.name,
+      ...(made.pack ? { pack: `${dir}/${made.pack}`, phonePack: `${dir}/${made.phonePack}` } : {}),
+      ...(made.sculpted ? {
+        sculpted: {
+          ...made.sculpted,
+          base: `${dir}/${made.sculpted.base}`,
+          hi: `${dir}/${made.sculpted.hi}`,
+          ...(made.sculpted.understructure ? { understructure: `${dir}/${made.sculpted.understructure}` } : {}),
+        },
+      } : {}),
+    }
   })
 
   const page = readFileSync(join(root, 'page/index.html'), 'utf8')

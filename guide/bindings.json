@@ -400,8 +400,11 @@
   ".agents/skills/vehicle-sculpt-workflow/SKILL.md": {
     ".agents/skills/vehicle-sculpt-workflow/references/briefs.md": "lines:^## |Outputs:",
     ".agents/skills/vehicle-lod/SKILL.md": "lines:^## ",
+    ".agents/skills/vehicle-sculpt-workflow/references/shipping.md": "lines:^## ",
     ".agents/skills/vehicle-sculpt-workflow/references/valor.md": "lines:^## ",
-    "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(studio|alignment|geometry|fit|delivery)`"
+    "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(studio|alignment|geometry|fit|delivery)`",
+    "engine/sf/vlod-read.mjs": "lines:^export (const|function) ",
+    "engine/sf/factory-car.mjs": "lines:^export function (addFactoryCar|addSculptedCar|resolveSculptedPackage|sculptedAssets)"
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "guide/village.md": "lines:^## "
@@ -656,7 +659,8 @@
   "engine/sf/release.md": {
     "engine/sf/release.py": "lines:cli.add_argument|receipt\\[\"release\"\\] != digest|\\(\"coreSha256\", core\\)|panel-floors.json|already exists",
     "engine/sf/build.mjs": "lines:^const STAGED =|pointer.release !== pinned.release|holds no release",
-    "engine/sf/ship-cars.mjs": "lines:^export function ensureStagedRelease|--no-fetch",
+    "engine/sf/ship-cars.mjs": "lines:^export function ensureStagedRelease|--no-fetch|--sculpted-dir",
+    "engine/sf/vlod-read.mjs": "lines:^export const (VLOD_MAGIC|SCULPTED_RELEASE_MAX_FILE_BYTES)|^export function inspect",
     "engine/bay/run-city.sh": "lines:release.py",
     "engine/bay/compact_store.py": "lines:parser.add_argument"
   },
@@ -1507,8 +1511,8 @@
     "engine/bay/earth.py": "lines:^LEVELS =",
     "scripts/world.mjs": "lines:^const home =|^step\\(",
     "engine/sf/valet-podium.mjs": "lines:^export (const PORTRAIT|function valetTint)|^const (valetDir|rolesDir|view) =|palette\\(\\), i = carColors|return \\[rgb\\[i \\* 4\\]|--paint', valetTint|resolvePortraitTarget|findMissingValetPortraits|daemonRunning|withPodiumLock",
-    "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack",
-    "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs",
+    "engine/sf/valet-fleet.mjs": "lines:findMissingValetPortraits|--portraits|--strict|hasHuskPack|hasSculptedPack|--sculpted-dir",
+    "engine/sf/ship-cars.mjs": "lines:planShipValet|valet-fleet\\.mjs|valet-podium\\.mjs|valet-portraits\\.mjs|--sculpted-dir",
     "engine/test/valet-portraits.mjs": "lines:^const \\[W, H\\] =|createImageBitmap|^const (dir|rolesDir) =|lit < 0.04|glassLuma > paintLuma",
     "engine/sf/valet-portraits.mjs": "lines:meshFleet|function encoderKind",
     "engine/sf/roof-profile-steps.mjs": "lines:^export const (ROOFS|MOST_BROKEN|MOST_LOST)",
@@ -1609,7 +1613,7 @@
     "services/deploy/studio-render.mjs": "file",
     "services/deploy/studio-optics.mjs": "file",
     "services/deploy/finish-page.mjs": "lines:^\\['(podium|audio|finish)'|STUDIO HUB · VW-00|SIGNAL DESK · SD-01|^const (colors|mats) =|HARDWARE FINISH",
-    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|setHuskDisplay"
+    "engine/sf/workbench.mjs": "lines:^export function parsePaint|--paint r,g,b|action: 'setPaint'|const parts = Array.isArray\\(raw\\)|const rgb = parts.map|const renderer = paint|rgb.length !== 3|if \\(paint \\|\\| renderer|hasFlag\\('paint'\\) && flag|parseLamps|buildHuskStageCore|buildSculptedStageCore|setHuskDisplay|setSculptedDisplay"
   },
   "guide/village.md": {
     "guide/project.md": "lines:^\\| "

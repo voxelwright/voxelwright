@@ -41,6 +41,7 @@ export interface Curb { mass: number; sport?: number; heavy?: number; front?: nu
  */
 export const CURB: Readonly<Record<string, Curb>> = {
   saloon: { mass: 1680, sport: 0.45, heavy: 0 },
+  marconi_3: { mass: 1680, sport: 0.45, heavy: 0 },
   coupe: { mass: 1450, sport: 0.9, heavy: 0 },
   suv: { mass: 2250, sport: 0.15, heavy: 0.25 },
   patrol: { mass: 1780, sport: 0.85, heavy: 0.1 },

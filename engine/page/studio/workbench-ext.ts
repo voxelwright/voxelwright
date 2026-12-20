@@ -690,6 +690,24 @@ export function makeAssetWorkbenchExtension(): StudioExtension {
             const active = await wb.setHuskDisplay(params.on !== false, typeof params.name === 'string' ? params.name : undefined, Boolean(params.reload))
             return { huskDisplay: active }
           }
+          if (act === 'setSculptedDisplay') {
+            if (!wb.setSculptedDisplay) throw new Error('Sculpted 5-tier car display is not wired on this stage yet (requires ?stage=workbench with the unified sculpted-car runtime, #2162)')
+            const on = params.on !== false
+            const spec = on && typeof params.name === 'string' && typeof params.base === 'string' && typeof params.hi === 'string'
+              ? {
+                name: params.name,
+                base: params.base,
+                ...(typeof params.baseSha256 === 'string' ? { baseSha256: params.baseSha256 } : {}),
+                hi: params.hi,
+                ...(typeof params.hiSha256 === 'string' ? { hiSha256: params.hiSha256 } : {}),
+                ...(typeof params.understructure === 'string' ? { understructure: params.understructure } : {}),
+                ...(typeof params.understructureSha256 === 'string' ? { understructureSha256: params.understructureSha256 } : {}),
+                ...(typeof params.fit === 'number' && Number.isFinite(params.fit) ? { fit: params.fit } : {}),
+              }
+              : undefined
+            const active = await wb.setSculptedDisplay(on, spec, Boolean(params.reload))
+            return { sculptedDisplay: active }
+          }
           return wb.action(act, params)
         },
       },
