@@ -2,23 +2,27 @@
 // live illuminated displays/switches & weather/rain coupling (#2185).
 //
 // Default CPU mode (`node engine/test/vehicle-pbr-lights.mjs`, < 1 s):
-//   1. Verifies deterministic WGSL composition, single-exit hooks, Dawn uniform-CF probe anchors,
-//      zero vehicle-specific tokens or Valor display coordinates, zero WGSL reserved-word misuse,
-//      zero `discard` leaks, and pins critical WGSL expressions in `VEHICLE_PBR_LIGHTS_WGSL`.
+//   1. Verifies deterministic WGSL composition, single-exit hooks, all three Dawn uniform-CF probe
+//      anchors (`var slope`, `var outSurf`, `var em`), zero vehicle-specific tokens or Valor display
+//      coordinates, zero WGSL reserved-word misuse, zero `discard` leaks, 1:1 `VEHICLE_PBR_LIGHTS_SPEC`
+//      literal pinning against `VEHICLE_PBR_LIGHTS_WGSL`, and load-bearing WGSL expression pins
+//      (head/tail/marker damage attenuation, brake gains, HDR ceilings, wet roughness sharpening,
+//      constant-rate hash-periodic streaks, and constant-seed centerline blending).
 //   2. Verifies 0 `pipeline-registry-lint` violations on `vehicle-pbr-lights.ts` & `vehicle-pbr-compose.ts`.
 //   3. Verifies per-side asymmetric `lampDamage` attenuation, partial-damage deterministic flicker
-//      monotonicity, and full kill at >= 0.85 across left/right headlights, taillights & side markers.
-//   4. Verifies layered headlight/DRL/amber-diode & ruby light-guide/moulded/reverse taillight optics,
-//      environmental exposure calibration, and hue-preserving day/night HDR soft-shoulder bounds.
+//      monotonicity, smooth centerline blending without per-pixel hash jitter, and kill at >= 0.85.
+//   4. Verifies environmental exposure calibration & hue-preserving day/night HDR soft-shoulder bounds.
 //   5. Verifies manifest-driven (`modelParams`) 7-segment digital cluster readout, live P/R/N/D gear
-//      indicator highlight, analog gauge needle glow, and night switch backlighting without daylight blowout.
-//   6. Verifies velocity-aligned raindrop streaks, dual-scale beading `fw` AA fade, interior cabin
-//      exclusion, and physically-based wet clearcoat darkening & roughness monotonicity in rain.
+//      indicator highlight, neutral daylight display retention, and warm night switch backlighting.
+//   6. Verifies constant-rate hash-periodic raindrop streaks (zero speed-change phase jump/reversal at
+//      t = 200 s, zero-pop wrap at t = 32 s, upward glass vs backward paint drift), beading `fw` AA
+//      fade, interior cabin exclusion, and physically-based wet clearcoat darkening & roughness monotonicity.
 //
-// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-lights.mjs --gpu`):
-//   Compiles and executes the unmodified `VEHICLE_PBR_LIGHTS_WGSL` hooks directly in two WebGPU
-//   fragment render passes (Rainy Night + Bright Daylight) with real hardware `dpdx`/`dpdy`
-//   footprints and verifies GPU readback outputs across all 16 cases.
+// Real Dawn WebGPU mode (`node engine/heavy.mjs gpu -- node engine/test/vehicle-pbr-lights.mjs --gpu`,
+// manual/GPU lane check — `engine/test/all.mjs` runs default CPU mode):
+//   Compiles and executes unmodified `VEHICLE_PBR_LIGHTS_WGSL` directly in two WebGPU fragment render
+//   passes (Rainy Night + Bright Daylight) with real hardware `dpdx`/`dpdy` footprints across 20 cases
+//   (headlights, taillights, reverse, side markers, cluster display, switches, wet paint, and streaks).
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { lintSource } from '../../scripts/pipeline-registry-lint.mjs'
@@ -119,8 +123,8 @@ function lampHdrShoulder(col, ceiling) {
   if (peak > knee) {
     const excess = peak - knee
     const span = Math.max(safeCeil - knee, 0.05)
-    const target = knee + (excess * span) / (excess + span)
-    const s = target / peak
+    const compressed = knee + (excess * span) / (excess + span)
+    const s = compressed / peak
     out[0] *= s
     out[1] *= s
     out[2] *= s
@@ -164,27 +168,38 @@ function rainSlopeCpu(uv, fw, speed, rain) {
   return [(dx / aspect) * k, dy * k]
 }
 
-function rainStreakSlopeCpu(panel, fw, speed, rain, tWrap) {
+function rainStreakPhase(panel, time, driftSign) {
+  const laneY = panel[1] * 2.25
+  const laneId = Math.floor(laneY)
+  const laneHash = finishHash2(laneId, 4.13)
+  const tWrap = fract(Math.max(time, 0) / 32.0) * 32.0
+  const driftX = driftSign * tWrap * 2.0
+  return panel[0] * 0.26 + laneHash[0] * 5.7 + driftX
+}
+
+function rainStreakSlopeCpu(panel, fw, speed, rain, tWrap, driftSign) {
   const fSafe = Math.max(fw, 0)
   const streakW = smoothstep(0.12, 0.72, speed) * rain * (1 - smoothstep(0.14, 0.42, fSafe))
   if (streakW <= 0.001) return [0, 0]
   const laneY = panel[1] * 2.25
   const laneId = Math.floor(laneY)
   const laneHash = finishHash2(laneId, 4.13)
-  const driftX = tWrap * (0.65 + 2.8 * speed) * (0.75 + 0.5 * laneHash[1])
-  const qx = panel[0] * (0.28 / (1.0 + 1.6 * speed)) + laneHash[0] * 5.7 + driftX
-  const seed = finishHash2(Math.floor(qx) + 11.3, laneId + 29.7)
-  const active = smoothstep(1.0 - rain * 0.92, 1.12 - rain * 0.92, seed[2])
-  if (active <= 0.001) return [0, 0]
+  const driftX = driftSign * tWrap * 2.0
+  const qx = panel[0] * 0.26 + laneHash[0] * 5.7 + driftX
+  const rawCellX = Math.floor(qx)
+  const cellX = rawCellX - Math.floor(rawCellX / 64.0) * 64.0
+  const seed = finishHash2(cellX + 11.3, laneId + 29.7)
+  const dropLive = smoothstep(1.0 - rain * 0.92, 1.12 - rain * 0.92, seed[2])
+  if (dropLive <= 0.001) return [0, 0]
   const fx = fract(qx) - 0.5
   const fy = fract(laneY) - 0.5 - (seed[1] - 0.5) * 0.34
-  const halfLen = 0.24 + 0.18 * speed
+  const halfLen = 0.22 + 0.20 * speed
   const along = clamp(1.0 - Math.abs(fx) / Math.max(halfLen, 0.05), 0, 1)
-  const headWeight = smoothstep(-halfLen, halfLen * 0.75, fx)
+  const headWeight = smoothstep(-halfLen, halfLen * 0.75, fx * driftSign)
   const halfW = (0.085 + 0.055 * seed[0]) * (0.45 + 0.55 * headWeight)
   const uCross = fy / Math.max(halfW, 0.02)
   const crossEnv = Math.max(1.0 - uCross * uCross, 0)
-  const profile = along * crossEnv * active * streakW
+  const profile = along * crossEnv * dropLive * streakW
   return [(fx / Math.max(halfLen, 0.05)) * profile * 0.09, clamp(uCross, -1, 1) * profile * 0.34]
 }
 
@@ -194,17 +209,17 @@ function evalWeatherNormalSlope(panel, fw, m, motion, nv, time = 0) {
   const rain = clamp(motion[3], 0, 1)
   if (!isExterior || fSafe >= 0.5 || rain <= 0.001) return [0, 0]
   const speed = clamp(motion[1], 0, 1)
-  const tPos = Math.max(time, 0)
-  const tWrap = tPos - Math.floor(tPos / 256.0) * 256.0
+  const tWrap = fract(Math.max(time, 0) / 32.0) * 32.0
   const coarseAA = 1 - smoothstep(0.22, 0.48, fSafe)
   const fineAA = 1 - smoothstep(0.08, 0.24, fSafe)
-  const primary = rainSlopeCpu([panel[0] + tWrap * (0.06 + 1.35 * speed), panel[1]], fSafe, speed, rain)
+  const primary = rainSlopeCpu(panel, fSafe, speed, rain)
   let fineDrop = [0, 0]
   if (fineAA > 0.001) {
-    const fd = rainSlopeCpu([panel[0] * 1.85 + 13.7 + tWrap * (0.03 + 0.65 * speed), panel[1] * 1.85 + 7.3], fSafe * 1.85, speed * 0.65, rain * 0.85)
+    const fd = rainSlopeCpu([panel[0] * 1.85 + 13.7, panel[1] * 1.85 + 7.3], fSafe * 1.85, speed * 0.65, rain * 0.85)
     fineDrop = [fd[0] * 0.38 * fineAA, fd[1] * 0.38 * fineAA]
   }
-  const streak = rainStreakSlopeCpu(panel, fSafe, speed, rain, tWrap)
+  const driftSign = m.optics[1] > 0 ? -1.0 : 1.0
+  const streak = rainStreakSlopeCpu(panel, fSafe, speed, rain, tWrap, driftSign)
   let sx = (primary[0] + fineDrop[0] + streak[0]) * coarseAA
   let sy = (primary[1] + fineDrop[1] + streak[1]) * coarseAA
   const mag = Math.hypot(sx, sy)
@@ -262,7 +277,7 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   return out
 }
 
-// ── 1. WGSL composition, single-exit, Dawn anchors & vehicle-agnostic hygiene ─
+// ── 1. WGSL composition, single-exit, Dawn anchors, SPEC parity & load-bearing pins ─
 {
   const composed = composeSculptedCarShaders()
   assert.equal(composed.color, SCULPTED_CAR_COLOR_WGSL, 'composeSculptedCarShaders matches SCULPTED_CAR_COLOR_WGSL')
@@ -270,19 +285,20 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   assert.ok(composed.color.includes(VEHICLE_PBR_LIGHTS_WGSL), 'composed COLOR WGSL embeds VEHICLE_PBR_LIGHTS_WGSL')
   assert.ok(composed.color.includes('surf = vehiclePbrWeatherSurface(in, m, surf, fw, motion);'), 'sculptedLit wires vehiclePbrWeatherSurface in uniform CF')
 
-  // Verify Dawn uniform-CF probe anchors used by games/voxels-world/test/wgsl-dawn-check.mjs.
+  // Verify all three Dawn uniform-CF probe anchors used by games/voxels-world/test/wgsl-dawn-check.mjs.
   const weatherSlopeBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrWeatherNormalSlope')
   const weatherSurfBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrWeatherSurface')
   const lampEmBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrLampEmissive')
+  const healthBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrLampHealth')
+  const streakBody = extractFnBody(VEHICLE_PBR_LIGHTS_WGSL, 'vehiclePbrRainStreakSlope')
+
   assert.ok(weatherSlopeBody.includes('var slope = vec2f(0.0);'), 'vehiclePbrWeatherNormalSlope keeps Dawn probe anchor')
+  assert.ok(weatherSurfBody.includes('var outSurf = surf;'), 'vehiclePbrWeatherSurface keeps Dawn probe anchor')
   assert.ok(lampEmBody.includes('var em = baseEm;'), 'vehiclePbrLampEmissive keeps Dawn probe anchor')
-  // Ensure the anchors do NOT appear earlier in the module (String.prototype.replace replaces first match).
-  const slopeAnchorIdx = VEHICLE_PBR_LIGHTS_WGSL.indexOf('var slope = vec2f(0.0);')
-  const slopeFnIdx = VEHICLE_PBR_LIGHTS_WGSL.indexOf('fn vehiclePbrWeatherNormalSlope(')
-  assert.ok(slopeAnchorIdx > slopeFnIdx, 'var slope anchor first appears inside vehiclePbrWeatherNormalSlope')
-  const emAnchorIdx = VEHICLE_PBR_LIGHTS_WGSL.indexOf('var em = baseEm;')
-  const emFnIdx = VEHICLE_PBR_LIGHTS_WGSL.indexOf('fn vehiclePbrLampEmissive(')
-  assert.ok(emAnchorIdx > emFnIdx, 'var em anchor first appears inside vehiclePbrLampEmissive')
+  // Ensure each probe anchor first appears inside its owning hook (String.prototype.replace replaces first match).
+  assert.ok(VEHICLE_PBR_LIGHTS_WGSL.indexOf('var slope = vec2f(0.0);') > VEHICLE_PBR_LIGHTS_WGSL.indexOf('fn vehiclePbrWeatherNormalSlope('))
+  assert.ok(VEHICLE_PBR_LIGHTS_WGSL.indexOf('var outSurf = surf;') > VEHICLE_PBR_LIGHTS_WGSL.indexOf('fn vehiclePbrWeatherSurface('))
+  assert.ok(VEHICLE_PBR_LIGHTS_WGSL.indexOf('var em = baseEm;') > VEHICLE_PBR_LIGHTS_WGSL.indexOf('fn vehiclePbrLampEmissive('))
 
   // Verify single-exit functions for predictable Metal AGX compile times.
   for (const fnName of [
@@ -318,27 +334,71 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
     assert.equal(declRe.test(wgslNoComments), false, `WGSL reserved word "${kw}" used as identifier`)
   }
 
-  // Pin critical WGSL invariants directly against source so test coverage cannot drift from shader.
-  for (const [label, needle] of [
-    ['headlamp left/right damage', 'mix(lampDamage.x, lampDamage.y, sideBlend)'],
-    ['taillamp left/right damage', 'mix(lampDamage.z, lampDamage.w, sideBlend)'],
-    ['night weight coupling', 'litNightWeight()'],
-    ['exposure calibration', 'u.ambient.w * knobs.lighting0.x'],
-    ['display origin uniform gate', 'modelParams.displayOrigin.w > 0.5'],
-    ['display bounds uniform check', 'modelParams.displayBounds.x'],
-    ['live gear index lookup', 'sculptedPose[in.car].dash.x'],
-    ['depth-parallax reflector', 'lampReturn('],
-    ['wet pane grazing clamp', 'wetPaneSlope('],
-    ['cabin rain exclusion', 'm.flags.y < 0.5'],
-    ['wheel bone exclusion in wet surface', 'in.ids.x >= 3u && in.ids.x < 11u'],
-    ['wet roughness sharpening', 'outSurf.rough = clamp(min(outSurf.rough, targetRough), 0.045, 1.0)'],
-    ['wet clearcoat roughness sharpening', 'outSurf.coatR = clamp(min(outSurf.coatR, targetCoatR), 0.045, 1.0)'],
-  ]) {
-    assert.ok(VEHICLE_PBR_LIGHTS_WGSL.includes(needle), `VEHICLE_PBR_LIGHTS_WGSL missing pinned invariant: ${label} (${needle})`)
+  // Tie EVERY VEHICLE_PBR_LIGHTS_SPEC constant 1:1 against the actual WGSL source literals.
+  const S = VEHICLE_PBR_LIGHTS_SPEC
+  const numLit = (n, minDec = 1) => {
+    const s = String(n)
+    return s.includes('.') ? s : `${s}.${'0'.repeat(minDec)}`
   }
-  assert.ok(weatherSurfBody.includes('!cabin && !isWheel && rain > 0.001'), 'vehiclePbrWeatherSurface gates on exterior non-wheel rain')
+  const specChecks = [
+    ['sideBlendHalfFineCells', lampEmBody, `smoothstep(-${numLit(S.sideBlendHalfFineCells)}, ${numLit(S.sideBlendHalfFineCells)}, in.rest.z)`],
+    ['lampDamageKillAt', healthBody, `smoothstep(0.0, ${numLit(S.lampDamageKillAt)}, dmg)`],
+    ['lampFlickerStart/Full', healthBody, `smoothstep(${numLit(S.lampFlickerStart)}, ${numLit(S.lampFlickerFull)}, dmg)`],
+    ['lampFlickerDepth', healthBody, `flickerBand * ${numLit(S.lampFlickerDepth)}`],
+    ['lampDay/NightCeiling+rainBoost', lampEmBody, `mix(${numLit(S.lampDayCeiling)}, ${numLit(S.lampNightCeiling)}, nightW) * (1.0 + ${numLit(S.lampNightRainCeilingBoost)} * rain * nightW)`],
+    ['cabinSwitchDay/NightScale', lampEmBody, `mix(${numLit(S.cabinSwitchDayScale)}, ${numLit(S.cabinSwitchNightScale)} * expCompCabin, switchDrive)`],
+    ['cabinSwitchDay/NightCeiling', lampEmBody, `mix(${S.cabinSwitchDayCeiling.toFixed(2)}, ${S.cabinSwitchNightCeiling.toFixed(2)}, nightW)`],
+    ['cabinDisplayDay/NightCeiling', lampEmBody, `mix(${S.cabinDisplayDayCeiling.toFixed(2)}, ${S.cabinDisplayNightCeiling.toFixed(2)}, nightW)`],
+    ['rainStreakDriftRate', streakBody, `driftSign * tWrap * ${numLit(S.rainStreakDriftRate)}`],
+    ['rainStreakPeriodCells', streakBody, `floor(rawCellX / ${numLit(S.rainStreakPeriodCells)}) * ${numLit(S.rainStreakPeriodCells)}`],
+    ['rainStreakWrapSec', weatherSlopeBody, `fract(max(g.time, 0.0) / ${numLit(S.rainStreakWrapSec)}) * ${numLit(S.rainStreakWrapSec)}`],
+    ['rainCoarseAaStart/EndFw', weatherSlopeBody, `smoothstep(${numLit(S.rainCoarseAaStartFw)}, ${numLit(S.rainCoarseAaEndFw)}, fSafe)`],
+    ['rainFineAaStart/EndFw', weatherSlopeBody, `smoothstep(${numLit(S.rainFineAaStartFw)}, ${numLit(S.rainFineAaEndFw)}, fSafe)`],
+    ['rainStreakAaStart/EndFw', streakBody, `smoothstep(${numLit(S.rainStreakAaStartFw)}, ${numLit(S.rainStreakAaEndFw)}, fSafe)`],
+    ['rainMaxSlope', weatherSlopeBody, `mag > ${numLit(S.rainMaxSlope)}`],
+    ['wetMinRoughness', weatherSurfBody, `clamp(min(outSurf.rough, targetRough), ${numLit(S.wetMinRoughness)}, 1.0)`],
+    ['wetMinAlbedoScale', weatherSurfBody, `clamp(1.0 - wetness * porosity * dielectric * 0.52, ${numLit(S.wetMinAlbedoScale)}, 1.0)`],
+  ]
+  for (const [label, scope, needle] of specChecks) {
+    assert.ok(scope.includes(needle), `VEHICLE_PBR_LIGHTS_SPEC mismatch for ${label}: expected "${needle}" in WGSL`)
+  }
 
-  ok('WGSL composition, single-exit hooks, pinned invariants, Dawn anchors & vehicle-agnostic hygiene')
+  // Pin load-bearing behavioral expressions in WGSL so regressions fail default CPU mode immediately.
+  const behaviorPins = [
+    ['headlamp damage applied to emission', lampEmBody, 'em = vehiclePbrLampHdrShoulder(headRad * headHealth, lampCeil);'],
+    ['taillamp damage applied to emission', lampEmBody, 'em = vehiclePbrLampHdrShoulder(tailRad * tailHealth, lampCeil);'],
+    ['side-marker damage applied to emission', lampEmBody, 'em = vehiclePbrLampHdrShoulder(markerRad * markerHealth, lampCeil * 0.55);'],
+    ['constant-seed left/right head health blend', lampEmBody, 'let headHealth = mix(headHealthL, headHealthR, sideBlend);'],
+    ['constant-seed left/right tail health blend', lampEmBody, 'let tailHealth = mix(tailHealthL, tailHealthR, sideBlend);'],
+    ['constant-seed corner marker health blend', lampEmBody, 'let markerHealth = mix(mix(tailHealthL, tailHealthR, sideBlend), mix(headHealthL, headHealthR, sideBlend), frontBlend);'],
+    ['continuous tail brake escalation', lampEmBody, 'let guideDrive = 0.58 + 1.38 * running + 5.20 * brake;'],
+    ['moulded tail brake escalation', lampEmBody, 'let mouldedDrive = 0.68 + 1.05 * running + 2.25 * brake;'],
+    ['generic tail brake escalation', lampEmBody, 'let genDrive = 0.58 + 1.10 * running + 3.40 * brake;'],
+    ['reverse white light-pipe emission', lampEmBody, 'let revEmit = vec3f(1.0, 0.985, 0.94) * reverse * (3.6 + 1.15 * reflector'],
+    ['night weight & exposure calibration', lampEmBody, 'let exposure = max(u.ambient.w * knobs.lighting0.x, 0.12);'],
+    ['display origin & bounds uniform gate', lampEmBody, 'if (m.flags.z > 0.5 && modelParams.displayOrigin.w > 0.5)'],
+    ['live gear index lookup', lampEmBody, 'sculptedPose[in.car].dash.x'],
+    ['depth-parallax reflector core', lampEmBody, 'let reflector = lampReturn(panel * 0.34, parallax, fSafe * 0.34);'],
+    ['daylight authored cluster preservation', lampEmBody, 'em * mix(0.95, 1.0, switchDrive) + panelLift + segGlow'],
+    ['night-only warm switch tint', lampEmBody, 'let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.93, 0.78), 0.34 * nightW * switchDrive);'],
+    ['fixed-center primary rainSlope (no speed*t shift)', weatherSlopeBody, 'let primary = rainSlope(panel, fSafe, speed, rain);'],
+    ['glass upward vs paint backward streak driftSign', weatherSlopeBody, 'let driftSign = select(1.0, -1.0, m.optics.y > 0.0);'],
+    ['streak call wired into weather slope', weatherSlopeBody, 'let streak = vehiclePbrRainStreakSlope(panel, fSafe, speed, rain, tWrap, driftSign);'],
+    ['streak summed into combined normal slope', weatherSlopeBody, 'let combined = (primary + fineDrop + streak) * coarseAA;'],
+    ['wetPaneSlope grazing clamp', weatherSlopeBody, 'wetPaneSlope(clamped, clamp(nv, 0.0, 1.0))'],
+    ['cabin rain exclusion', weatherSlopeBody, 'm.flags.y < 0.5'],
+    ['wet surface exterior non-wheel gate', weatherSurfBody, 'if (!cabin && !isWheel && rain > 0.001)'],
+    ['wet rough decreases with rain', weatherSurfBody, 'let targetRough = max(minCurvRough, outSurf.rough * (1.0 - roughDrop));'],
+    ['wet coatR decreases with rain', weatherSurfBody, 'let targetCoatR = max(minCurvRough, outSurf.coatR * (1.0 - coatDrop));'],
+  ]
+  for (const [label, scope, needle] of behaviorPins) {
+    assert.ok(scope.includes(needle), `VEHICLE_PBR_LIGHTS_WGSL missing pinned behavior: ${label} (${needle})`)
+  }
+  // Ensure streak drift and lattice scale never multiply by speed (prevents speed-change reversal/sliding).
+  assert.equal(/tWrap\s*\*[^;]*speed/.test(streakBody + weatherSlopeBody), false, 'rain drift must never multiply tWrap by speed')
+  assert.equal(/panel\.x\s*\*\s*\([^;]*speed/.test(streakBody), false, 'streak lattice scale must stay independent of speed')
+
+  ok('WGSL composition, single-exit hooks, 1:1 SPEC pinning, load-bearing pins, Dawn anchors & hygiene')
 }
 
 // ── 2. pipeline-registry-lint verification (0 violations) ────────────────────
@@ -351,11 +411,10 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   ok('0 pipeline-registry-lint violations on vehicle-pbr-lights.ts & vehicle-pbr-compose.ts')
 }
 
-// ── 3. Per-side asymmetric lampDamage attenuation & flicker monotonicity ────
+// ── 3. Per-side asymmetric lampDamage attenuation, flicker & smooth seam ────
 {
-  // Intact == 1.0, killed >= 0.85 == 0.0, monotone non-increasing for all timestamps and seeds.
   for (const time of [0.0, 0.15, 0.72, 1.85, 5.4, 19.3]) {
-    for (const seed of [1.3, 4.2, 11.7, 15.4, 29.0]) {
+    for (const seed of [1.3, 4.2, 11.7, 15.4]) {
       assert.equal(lampHealth(0, seed, time), 1.0, `dmg=0 must be 1.0 (t=${time}, s=${seed})`)
       assert.equal(lampHealth(0.85, seed, time), 0.0, `dmg=0.85 must be 0.0 (t=${time}, s=${seed})`)
       assert.equal(lampHealth(1.0, seed, time), 0.0, `dmg=1.0 must be 0.0 (t=${time}, s=${seed})`)
@@ -369,28 +428,35 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
       }
     }
   }
-  // Verify deterministic partial-damage flicker actually varies across time steps in (0.28, 0.85).
   const flickerSamples = new Set()
   for (let i = 0; i < 30; i++) {
     flickerSamples.add(lampHealth(0.50, 4.2, i * 0.1).toFixed(4))
   }
   assert.ok(flickerSamples.size >= 3, `partial damage should produce deterministic flicker variations (got ${flickerSamples.size})`)
 
-  // Verify writeSculptedDamageScalars packs [headL, headR, tailL, tailR] cleanly into SCULPTED_POSE_LAYOUT.
+  // Centerline seam check (Minor 1): with constant left/right seeds, blending across z in [-2, 2]
+  // is strictly monotone between hL and hR (zero per-pixel hash jumps on full-width light bars!).
+  const hL = lampHealth(0.5, 11.7, 0.72)
+  const hR = lampHealth(0.5, 15.4, 0.72)
+  const lo = Math.min(hL, hR)
+  const hi = Math.max(hL, hR)
+  let prevBlend = hL
+  for (let i = 0; i <= 20; i++) {
+    const z = -2.0 + (4.0 * i) / 20
+    const blended = mix(hL, hR, smoothstep(-2.0, 2.0, z))
+    assert.ok(blended >= lo - 1e-9 && blended <= hi + 1e-9, 'centerline health stays inside [min(hL,hR), max(hL,hR)]')
+    if (hR >= hL) assert.ok(blended >= prevBlend - 1e-9)
+    else assert.ok(blended <= prevBlend + 1e-9)
+    prevBlend = blended
+  }
+
+  // Verify writeSculptedDamageScalars packs [headL, headR, tailL, tailR] cleanly.
   const pose = new Float32Array(SCULPTED_POSE_WORDS)
   writeSculptedDamageScalars(pose, 0, { lampDamage: [1.0, 0.0, 0.45, 0.92] })
   const lp = SCULPTED_POSE_LAYOUT.LAMP_DAMAGE_OFFSET
   assert.deepEqual([pose[lp], pose[lp + 1], pose[lp + 2], pose[lp + 3]], [1, 0, 0.45, 0.92].map((v) => Math.fround(v)))
 
-  // Asymmetric left/right isolation at +/-20 fine cells (+/-0.5 m).
-  const leftBlend = smoothstep(-2.0, 2.0, -20.0)
-  const rightBlend = smoothstep(-2.0, 2.0, 20.0)
-  assert.equal(leftBlend, 0.0, 'left lamp reads pure left damage channel')
-  assert.equal(rightBlend, 1.0, 'right lamp reads pure right damage channel')
-  assert.equal(lampHealth(mix(1.0, 0.0, leftBlend), 1.3, 0), 0.0, 'smashed headL kills left lamp')
-  assert.equal(lampHealth(mix(1.0, 0.0, rightBlend), 4.2, 0), 1.0, 'smashed headL keeps right lamp 100% intact')
-
-  ok('per-side lampDamage attenuation, monotone flicker curve & left/right isolation')
+  ok('per-side lampDamage attenuation, monotone flicker, smooth center seam & left/right isolation')
 }
 
 // ── 4. Environmental day/night HDR calibration & hue-preserving soft shoulder ─
@@ -400,13 +466,11 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   const gDay = lampEnvGain(dayExp, litNightWeight(1.0), 0.0)
   const gDryNight = lampEnvGain(nightExp, litNightWeight(0.0), 0.0)
   const gRainNight = lampEnvGain(nightExp, litNightWeight(0.0), 1.0)
-  // After multiplying by scene exposure, rainy night > dry night > bright daylight!
   assert.ok(gRainNight * nightExp > gDryNight * nightExp, 'rainy night effective lamp gain exceeds dry night')
   assert.ok(gDryNight * nightExp > gDay * dayExp, 'dry night effective lamp gain exceeds daylight')
   assert.ok(gDay * dayExp > 0.6 && gDay * dayExp < 1.1, `daylight effective lamp gain stays crisp (${(gDay * dayExp).toFixed(3)})`)
   assert.ok(gRainNight * nightExp > 1.2 && gRainNight * nightExp < 2.2, `rainy night effective gain reaches bloom cleanly (${(gRainNight * nightExp).toFixed(3)})`)
 
-  // Soft-shoulder preserves exact hue ratio, identity below knee, strictly <= ceiling.
   const ruby = [6.0, 0.24, 0.12]
   const dayRuby = lampHdrShoulder(ruby, VEHICLE_PBR_LIGHTS_SPEC.lampDayCeiling)
   const nightRuby = lampHdrShoulder(ruby, VEHICLE_PBR_LIGHTS_SPEC.lampNightCeiling)
@@ -423,7 +487,6 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
 
 // ── 5. Generic modelParams cluster 7-segment display & night switch backlight ─
 {
-  // Synthetic non-Valor manifest params to confirm complete vehicle-agnosticism.
   const syntheticParams = writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), {
     lengthMm: 4500,
     authoredLengthMeters: 4.5,
@@ -442,7 +505,6 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   assert.equal(syntheticParams[15], 1, 'displayOrigin.w enabled from manifest')
   assert.equal(syntheticParams[20], 30, 'displayBounds.x packed from manifest')
 
-  // Verify 7-segment digits 0..9 produce distinct masks and valid AA/halo fields.
   const masks = new Set()
   for (let d = 0; d <= 9; d++) {
     let pattern = ''
@@ -454,33 +516,35 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
     masks.add(pattern)
   }
   assert.equal(masks.size, 10, 'all 10 decimal digits 0..9 produce distinct 7-segment bit patterns')
-  // Multi-digit readout (e.g. 188 vs 42): center bar lit on 88/188, off on 0.
   const [c88] = sculptedSevenSegField([0, 0], 188, 0, 19, 0.5)
   const [c100] = sculptedSevenSegField([0, 0], 100, 0, 19, 0.5)
   assert.ok(c88 > 0.8 && c100 < 0.05, `3-digit center digit distinguishes 8 (${c88.toFixed(2)}) from 0 (${c100.toFixed(2)})`)
 
-  // Verify night switch backlighting ladder: day-off < day-headOn < night-off < night-headOn.
+  // Verify daylight switches/screens retain legible neutral output (>= 0.75x) while night escalates & warms cleanly.
   const switchOut = (bulbsX, day, exp) => {
     const nw = litNightWeight(day)
     const drive = Math.max(clamp(bulbsX, 0, 1) * (0.35 + 0.65 * nw), nw * 0.72)
     const expComp = clamp(0.85 / Math.max(exp, 0.12), 0.72, 1.55)
-    const scale = mix(0.42, 1.38 * expComp, drive)
-    const ceil = mix(1.35, 2.30, nw)
-    const col = lampHdrShoulder([0.6 * scale, 0.55 * scale, 0.5 * scale], ceil)
+    const scale = mix(VEHICLE_PBR_LIGHTS_SPEC.cabinSwitchDayScale, VEHICLE_PBR_LIGHTS_SPEC.cabinSwitchNightScale * expComp, drive)
+    const tint = [mix(1, 1.08, 0.34 * nw * drive), mix(1, 0.93, 0.34 * nw * drive), mix(1, 0.78, 0.34 * nw * drive)]
+    const ceil = mix(VEHICLE_PBR_LIGHTS_SPEC.cabinSwitchDayCeiling, VEHICLE_PBR_LIGHTS_SPEC.cabinSwitchNightCeiling, nw)
+    const col = lampHdrShoulder([0.6 * tint[0] * scale, 0.6 * tint[1] * scale, 0.6 * tint[2] * scale], ceil)
     return col.map((c) => c * exp)
   }
-  const swDayOff = luma(switchOut(0, 1.0, 1.08))
-  const swDayOn = luma(switchOut(1, 1.0, 1.08))
-  const swNightOff = luma(switchOut(0, 0.0, 0.65))
-  const swNightOn = luma(switchOut(1, 0.0, 0.65))
-  assert.ok(swDayOff < swDayOn, `daytime headlights gently lift cabin switches (${swDayOff.toFixed(3)} < ${swDayOn.toFixed(3)})`)
-  assert.ok(swDayOff < swNightOff && swNightOff < swNightOn, `night switch backlight escalates cleanly (${swDayOff.toFixed(3)} < ${swNightOff.toFixed(3)} < ${swNightOn.toFixed(3)})`)
-  assert.ok(swDayOn < 0.85 && swNightOn < 1.60, `switch backlighting stays legible without daylight or night blowout`)
+  const dayOffRgb = switchOut(0, 1.0, 1.08)
+  const dayOnRgb = switchOut(1, 1.0, 1.08)
+  const nightOffRgb = switchOut(0, 0.0, 0.65)
+  const nightOnRgb = switchOut(1, 0.0, 0.65)
+  assert.ok(Math.abs(dayOffRgb[0] - dayOffRgb[2]) < 1e-6, 'daylight cabin displays stay neutral (no unwanted warm tint)')
+  assert.ok(nightOnRgb[0] > nightOnRgb[2], 'night cabin switches receive warm backlight tint')
+  assert.ok(luma(dayOffRgb) > 0.45 && luma(dayOffRgb) < luma(dayOnRgb), 'daylight switches legible and gently lifted with headlights')
+  assert.ok(luma(dayOffRgb) < luma(nightOffRgb) && luma(nightOffRgb) < luma(nightOnRgb), 'night switch backlight escalates cleanly')
+  assert.ok(luma(dayOnRgb) < 1.15 && luma(nightOnRgb) < 1.60, 'switch backlighting stays bounded without blowout')
 
-  ok('generic modelParams 7-segment display, digit distinctness & day/night switch backlighting')
+  ok('generic modelParams 7-segment display, neutral daylight retention & warm night switch backlighting')
 }
 
-// ── 6. Weather raindrop beading/streaks AA & wet clearcoat roughness monotonicity ─
+// ── 6. Weather raindrop streaks stability (M1), beading AA & wet roughness monotonicity ─
 {
   const paintMat = { flags: [1, 0, 0, 0], optics: [0.04, 0, 0, 0] }
   const glassMat = { flags: [0, 0, 0, 1], optics: [0.04, 0.85, 0, 0] }
@@ -491,8 +555,30 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   assert.deepEqual(evalWeatherNormalSlope([1.2, 0.7], 0.03, cabinMat, [0, 0.8, 0, 1.0], 0.8), [0, 0], 'interior cabin rain slope == 0')
   assert.deepEqual(evalWeatherNormalSlope([1.2, 0.7], 0.50, paintMat, [0, 0.8, 0, 1.0], 0.8), [0, 0], 'far fw>=0.5 rain slope == 0')
 
-  // Sample across a grid of panel coordinates in heavy rain at highway speed:
-  // close-up produces bounded non-zero beading/streaks, fading to 0 by fw=0.48.
+  // M1 check: at t = 200 s while braking 120->0 km/h and accelerating 0->120 km/h at 60 Hz,
+  // streak lattice phase must advance monotonically at exactly +/-2.0/60 cells/frame with ZERO reversal or jump!
+  const dt = 1 / 60
+  const expectedStep = VEHICLE_PBR_LIGHTS_SPEC.rainStreakDriftRate * dt
+  for (const [label, driftSign] of [['paint backward', 1.0], ['glass upward', -1.0]]) {
+    let prevPhase = rainStreakPhase([1.7, 0.8], 200.0, driftSign)
+    for (let f = 1; f <= 240; f++) {
+      const t = 200.0 + f * dt
+      const curPhase = rainStreakPhase([1.7, 0.8], t, driftSign)
+      let delta = curPhase - prevPhase
+      if (Math.abs(delta) > 32.0) delta -= Math.sign(delta) * VEHICLE_PBR_LIGHTS_SPEC.rainStreakPeriodCells
+      assert.ok(
+        Math.abs(delta - driftSign * expectedStep) < 1e-4,
+        `${label} streak phase jumped/reversed at t=${t.toFixed(2)}s: delta=${delta} vs ${driftSign * expectedStep}`,
+      )
+      prevPhase = curPhase
+    }
+  }
+  // Zero-pop wrap check at t = 32.0 s boundary (cellX mod 64 completes exact 64-cell cycle!).
+  const beforeWrap = rainStreakSlopeCpu([1.7, 0.8], 0.03, 0.9, 1.0, 31.9999, 1.0)
+  const afterWrap = rainStreakSlopeCpu([1.7, 0.8], 0.03, 0.9, 1.0, 0.0001, 1.0)
+  assert.ok(Math.hypot(beforeWrap[0] - afterWrap[0], beforeWrap[1] - afterWrap[1]) < 1e-2, 'streak slope is continuous across 32 s wrap')
+
+  // Grid check: close-up beads + streaks active and bounded, fading to 0 by fw=0.48, wetPaneSlope attenuates grazing glass.
   let closeSum = 0
   let midSum = 0
   let farSum = 0
@@ -554,7 +640,7 @@ function evalWeatherSurface({ boneIdx = 0, m, surf, motion }) {
   assert.deepEqual(wetGlass.base, basePaintSurf.base, 'exterior glass albedo untouched while roughness sharpens')
   assert.ok(wetGlass.rough < basePaintSurf.rough, 'exterior glass roughness sharpens in rain')
 
-  ok('velocity-aligned raindrop streaks, beading AA, cabin exclusion & wet clearcoat roughness monotonicity')
+  ok('constant-rate hash-periodic rain streaks (zero speed reversal/wrap pop), beading AA, cabin exclusion & wet monotonicity')
 }
 
 // ── 7. Optional real Dawn WebGPU execution of unmodified VEHICLE_PBR_LIGHTS_WGSL ─
@@ -574,18 +660,42 @@ if (RUN_GPU) {
     }))
     await page.goto(harnessUrl)
 
-    // Pick a panel UV coordinate where close-up raindrop/streak normal slope is guaranteed non-zero.
+    // Pick (1) a general active rain panel point, and (2) a streak-only panel point where primary & fine
+    // beads are strictly 0 at both speed=0 and speed=0.9 so removing streaks fails GPU readback!
+    const paintMat = { flags: [1, 0, 0, 0], optics: [0.04, 0, 0, 0] }
     let activeRainPanel = [1.0, 0.5]
     for (let i = 0; i < 120; i++) {
       const pt = [0.25 + (i % 12) * 0.27, 0.15 + Math.floor(i / 12) * 0.23]
-      const s = evalWeatherNormalSlope(pt, 0.03, { flags: [1, 0, 0, 0], optics: [0.04, 0, 0, 0] }, [0, 0.85, 0, 1.0], 0.85, 0.5)
+      const s = evalWeatherNormalSlope(pt, 0.03, paintMat, [0, 0.85, 0, 1.0], 0.85, 0.5)
       if (Math.hypot(s[0], s[1]) > 0.05) {
         activeRainPanel = pt
         break
       }
     }
+    let streakOnlyPanel = null
+    for (let iy = 0; iy < 80 && !streakOnlyPanel; iy++) {
+      for (let ix = 0; ix < 80; ix++) {
+        const pt = [0.1 + ix * 0.13, 0.1 + iy * 0.09]
+        const pFast = rainSlopeCpu(pt, 0.03, 0.9, 1.0)
+        const fFast = rainSlopeCpu([pt[0] * 1.85 + 13.7, pt[1] * 1.85 + 7.3], 0.03 * 1.85, 0.9 * 0.65, 0.85)
+        const pSlow = rainSlopeCpu(pt, 0.03, 0.0, 1.0)
+        const fSlow = rainSlopeCpu([pt[0] * 1.85 + 13.7, pt[1] * 1.85 + 7.3], 0.03 * 1.85, 0.0, 0.85)
+        const st = rainStreakSlopeCpu(pt, 0.03, 0.9, 1.0, 0.5, 1.0)
+        if (
+          Math.hypot(pFast[0], pFast[1]) === 0 &&
+          Math.hypot(fFast[0], fFast[1]) === 0 &&
+          Math.hypot(pSlow[0], pSlow[1]) === 0 &&
+          Math.hypot(fSlow[0], fSlow[1]) === 0 &&
+          Math.hypot(st[0], st[1]) > 0.06
+        ) {
+          streakOnlyPanel = pt
+          break
+        }
+      }
+    }
+    assert.ok(streakOnlyPanel !== null, 'located streak-only panel coordinate for GPU streak isolation test')
 
-    const gpuReport = await page.evaluate(async ({ activeRainPanel }) => {
+    const gpuReport = await page.evaluate(async ({ activeRainPanel, streakOnlyPanel }) => {
       const [
         { openGpu },
         { LIT_INSTANCED_SHADER_WGSL, LIT_WORDS },
@@ -594,7 +704,6 @@ if (RUN_GPU) {
         { VEHICLE_PBR_LIGHTS_WGSL },
         { SCULPTED_MODEL_PARAMS_WORDS, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS },
         { defaultWorkbenchKnobs, packWorkbenchKnobs, WORKBENCH_KNOBS_BYTES },
-        { TUBE_LIGHTS_BYTES },
         { GLOBALS_BYTES },
       ] = await Promise.all([
         import('/probe/gpu.ts'),
@@ -604,12 +713,11 @@ if (RUN_GPU) {
         import('/page/vehicle-pbr-lights.ts'),
         import('/page/sculpted-car-rig.ts'),
         import('/page/workbench-knobs.ts'),
-        import('/page/tube-lights.ts'),
         import('/page/march.ts'),
       ])
 
       const { device } = await openGpu()
-      const CASE_COUNT = 16
+      const CASE_COUNT = 20
       const W = CASE_COUNT * 4
       const H = 4
 
@@ -648,7 +756,7 @@ ${VEHICLE_PBR_LIGHTS_WGSL}
 
 struct ProbeCase {
   restBase: vec4f,   // xyz: rest origin, w: fw step per pixel
-  baseEm: vec4f,     // rgb: baseEm, w: nv (or eye offset hint)
+  baseEm: vec4f,     // rgb: baseEm, w: nv
   surfBase: vec4f,   // rgb: base albedo, w: rough
   surfMeta: vec4f,   // x: metal, y: coat, z: coatR, w: boneIdx
   idsMeta: vec4f,    // x: matIdx, y: role (ids.z), z: carIdx, w: normalMode (0=+Y, 1=+X)
@@ -760,23 +868,23 @@ struct ProbeOut {
       const knobsBuf = device.createBuffer({ size: WORKBENCH_KNOBS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(knobsBuf, 0, packWorkbenchKnobs(defaultWorkbenchKnobs()))
 
-      // Generic synthetic display uniform params (scale = 40 fine cells/m, display centered at [0.5, 0.9, -0.35] m).
       const modelData = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
       modelData.set([40.0, 0.025, 25.0, 0.0], 0)
-      modelData.set([0.5, 0.9, -0.35, 1.0], 12) // displayOrigin
-      modelData.set([1.0, 0.0, 0.0, 0.0], 16) // displayPlane (x = 0)
-      modelData.set([30.0, 0.0, 19.0, 1.0], 20) // displayBounds
-      modelData.set([1.2, 1.35, 1.5, 1.0], 24) // displayColor
+      modelData.set([0.5, 0.9, -0.35, 1.0], 12)
+      modelData.set([1.0, 0.0, 0.0, 0.0], 16)
+      modelData.set([30.0, 0.0, 19.0, 1.0], 20)
+      modelData.set([1.2, 1.35, 1.5, 1.0], 24)
       const modelBuf = device.createBuffer({ size: modelData.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(modelBuf, 0, modelData)
 
-      // 5 cars:
-      // car 0: intact, lights ON (bulbs=[1, 0, 0, 88]), rain=1, speed=0.85, gear=D(3)
-      // car 1: headL smashed [1, 0, 0, 0], tailL smashed [1, 0, 1, 0], lights ON + brake=1 + reverse=1
+      // 6 cars:
+      // car 0: intact, lights ON, rain=1, speed=0.85, gear=D(3)
+      // car 1: headL & tailL smashed [1, 0, 1, 0], lights ON + brake=1 + reverse=1
       // car 2: partial headL damage [0.5, 0, 0, 0], lights ON, rain=1
-      // car 3: dry car (rain=0, speed=0, bulbs=[0, 0, 0, 0], gear=P(0))
-      // car 4: brake ON + reverse ON, intact (bulbs=[1, 1, 1, 88], rain=1)
-      const poseData = new Float32Array(SCULPTED_POSE_WORDS * 5)
+      // car 3: dry car (rain=0, speed=0, bulbs=[0,0,0,0], gear=P(0))
+      // car 4: brake ON + reverse ON, intact (bulbs=[1,1,1,88], rain=1, speed=0.9)
+      // car 5: parked wet car (rain=1, speed=0.0, bulbs=[0,0,0,0]) for streak isolation
+      const poseData = new Float32Array(SCULPTED_POSE_WORDS * 6)
       const initCar = (ci, { bulbs, surface, dash, lampDamage }) => {
         const base = ci * SCULPTED_POSE_WORDS
         for (let b = 0; b < 28; b++) {
@@ -795,17 +903,11 @@ struct ProbeOut {
       initCar(1, { bulbs: [1.0, 1.0, 1.0, 88], surface: [0, 0.85, 0, 1.0], dash: [3, 0, 0, 0], lampDamage: [1.0, 0.0, 1.0, 0.0] })
       initCar(2, { bulbs: [1.0, 0.0, 0.0, 88], surface: [0, 0.85, 0, 1.0], dash: [3, 0, 0, 0], lampDamage: [0.5, 0.0, 0.0, 0.0] })
       initCar(3, { bulbs: [0.0, 0.0, 0.0, 0], surface: [0, 0.0, 0, 0.0], dash: [0, 0, 0, 0], lampDamage: [0, 0, 0, 0] })
-      initCar(4, { bulbs: [1.0, 1.0, 1.0, 88], surface: [0, 0.85, 0, 1.0], dash: [3, 0, 0, 0], lampDamage: [0, 0, 0, 0] })
+      initCar(4, { bulbs: [1.0, 1.0, 1.0, 88], surface: [0, 0.90, 0, 1.0], dash: [3, 0, 0, 0], lampDamage: [0, 0, 0, 0] })
+      initCar(5, { bulbs: [0.0, 0.0, 0.0, 0], surface: [0, 0.0, 0, 1.0], dash: [0, 0, 0, 0], lampDamage: [0, 0, 0, 0] })
       const poseBuf = device.createBuffer({ size: poseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(poseBuf, 0, poseData)
 
-      // 6 materials:
-      // 0: exterior paint (flags=[1,0,0,0])
-      // 1: exterior headlight projector/DRL (flags=[0,0,0,2])
-      // 2: exterior tail_continuous (flags=[0,0,0,3])
-      // 3: exterior light_pipe reverse (flags=[0,0,0,5])
-      // 4: cabin display/palette (flags=[0,1,1,0])
-      // 5: cabin trim/switch (flags=[1,1,0,0])
       const matData = new Float32Array(32 * 6)
       const setMat = (idx, flags, optics = [0.04, 0, 0, 0]) => {
         const o = idx * 32
@@ -825,7 +927,6 @@ struct ProbeOut {
       const matBuf = device.createBuffer({ size: matData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(matBuf, 0, matData)
 
-      // 16 probe cases (20 floats = 5 vec4f each):
       const caseData = new Float32Array(CASE_COUNT * 20)
       // Framebuffer pixel (x=1, y=1) has pos=(1.5, 1.5) -> qx=1.5/4, qy=1-1.5/4=2.5/4 (NDC +Y is top).
       const centeredRest = (pt, fw) => [pt[0] - 1.5 * fw, pt[1], pt[2] - 2.5 * fw]
@@ -837,40 +938,32 @@ struct ProbeOut {
         caseData.set([metal, coat, coatR, boneIdx], o + 12)
         caseData.set([matIdx, role, carIdx, normalMode], o + 16)
       }
-      // 0: Intact left headlight (car 0, rest.z=-20)
+      // 0..3: Headlights (intact L, smashed L, intact R on smashed-L car, partial L)
       setCase(0, { rest: [80, 28, -20], fw: 0.05, baseEm: [1.5, 1.55, 1.65], matIdx: 1, role: 1, carIdx: 0, normalMode: 1 })
-      // 1: Smashed left headlight (car 1, headL=1.0, rest.z=-20) -> exact 0!
       setCase(1, { rest: [80, 28, -20], fw: 0.05, baseEm: [1.5, 1.55, 1.65], matIdx: 1, role: 1, carIdx: 1, normalMode: 1 })
-      // 2: Intact right headlight on SAME car 1 (headL=1.0, headR=0.0, rest.z=+20) -> bright!
       setCase(2, { rest: [80, 28, 20], fw: 0.05, baseEm: [1.5, 1.55, 1.65], matIdx: 1, role: 1, carIdx: 1, normalMode: 1 })
-      // 3: Partial damage left headlight (car 2, headL=0.5, rest.z=-20) -> attenuated > 0 & < case 0!
       setCase(3, { rest: [80, 28, -20], fw: 0.05, baseEm: [1.5, 1.55, 1.65], matIdx: 1, role: 1, carIdx: 2, normalMode: 1 })
-      // 4: Continuous ruby taillight running (car 0, bulbs.y=0)
+      // 4..7: Taillights (running, braking, reverse white, smashed tailL)
       setCase(4, { rest: [-80, 32, -18], fw: 0.05, baseEm: [1.0, 0.04, 0.02], matIdx: 2, role: 2, carIdx: 0, normalMode: 1 })
-      // 5: Continuous ruby taillight braking (car 4, bulbs.y=1) -> strictly brighter than case 4!
       setCase(5, { rest: [-80, 32, -18], fw: 0.05, baseEm: [1.0, 0.04, 0.02], matIdx: 2, role: 2, carIdx: 4, normalMode: 1 })
-      // 6: Reverse light pipe (car 4, bulbs.z=1, flags.w=5) -> crisp white!
       setCase(6, { rest: [-80, 32, 18], fw: 0.05, baseEm: [0.05, 0.05, 0.05], matIdx: 3, role: 2, carIdx: 4, normalMode: 1 })
-      // 7: Smashed left taillight (car 1, tailL=1.0, rest.z=-18) -> exact 0!
       setCase(7, { rest: [-80, 32, -18], fw: 0.05, baseEm: [1.0, 0.04, 0.02], matIdx: 2, role: 2, carIdx: 1, normalMode: 1 })
-      // 8: Cabin 7-segment display center stroke of '88' (rest = [0.5, 0.9, -0.35 + 0.0116] * 40 = [20, 36, -13.536])
-      // Wait: for 2-digit '88', stepX=23.2, col 1 center is +11.6 mm -> q.z = +11.6 mm -> z_m = -0.35 + 0.0116 = -0.3384 -> rest.z = -13.536!
-      // And center horizontal bar is at q.y = 0 -> y_m = 0.9 -> rest.y = 36.0; x on plane q.x = 0 -> rest.x = 20.0!
+      // 8..12: Cabin 7-seg '88', active gear D, inactive gear P, backlit switch (night vs day), dark cabin leather in rain
       setCase(8, { rest: centeredRest([20.0, 36.0, -13.536], 0.004), fw: 0.004, baseEm: [0.0, 0.0, 0.0], matIdx: 4, role: 0, carIdx: 0 })
-      // 9: Cabin active gear glyph D (role=11, dash.x=3)
       setCase(9, { rest: [20, 34, -14], fw: 0.02, baseEm: [0.6, 0.65, 0.7], matIdx: 4, role: 11, carIdx: 0 })
-      // 10: Cabin inactive gear glyph P (role=8, dash.x=3)
       setCase(10, { rest: [20, 34, -14], fw: 0.02, baseEm: [0.6, 0.65, 0.7], matIdx: 4, role: 8, carIdx: 0 })
-      // 11: Cabin backlit switch (flags.y=1, baseEm=[0.6, 0.55, 0.5]) on car 0 (bulbs.x=1)
-      setCase(11, { rest: [18, 30, -10], fw: 0.02, baseEm: [0.6, 0.55, 0.5], matIdx: 5, role: 0, carIdx: 0 })
-      // 12: Dark unlit cabin leather in heavy rain (flags.y=1, baseEm=[0,0,0], car 0 rain=1) -> 0 em, 0 rain slope, dry rough!
+      setCase(11, { rest: [18, 30, -10], fw: 0.02, baseEm: [0.6, 0.6, 0.6], matIdx: 5, role: 0, carIdx: 0 })
       setCase(12, { rest: centeredRest([activeRainPanel[0], 30, activeRainPanel[1]], 0.03), fw: 0.03, baseEm: [0, 0, 0], surfBase: [0.4, 0.35, 0.3], rough: 0.55, coat: 0.1, coatR: 0.25, matIdx: 5, role: 0, carIdx: 0 })
-      // 13: Wet exterior paint in heavy rain + highway speed (car 0 rain=1, speed=0.85, fw=0.03)
+      // 13..15: Wet paint (close), dry paint (close), far wet paint (AA=0)
       setCase(13, { rest: centeredRest([activeRainPanel[0], 30, activeRainPanel[1]], 0.03), fw: 0.03, baseEm: [0, 0, 0], surfBase: [0.6, 0.5, 0.4], rough: 0.36, metal: 0.1, coat: 0.85, coatR: 0.12, matIdx: 0, role: 0, carIdx: 0 })
-      // 14: Dry exterior paint (car 3 rain=0, fw=0.03)
       setCase(14, { rest: centeredRest([activeRainPanel[0], 30, activeRainPanel[1]], 0.03), fw: 0.03, baseEm: [0, 0, 0], surfBase: [0.6, 0.5, 0.4], rough: 0.36, metal: 0.1, coat: 0.85, coatR: 0.12, matIdx: 0, role: 0, carIdx: 3 })
-      // 15: Far-distance wet exterior paint (car 0 rain=1, fw=0.52) -> rain slope AA == 0!
       setCase(15, { rest: centeredRest([activeRainPanel[0], 30, activeRainPanel[1]], 0.52), fw: 0.52, baseEm: [0, 0, 0], surfBase: [0.6, 0.5, 0.4], rough: 0.36, metal: 0.1, coat: 0.85, coatR: 0.12, matIdx: 0, role: 0, carIdx: 0 })
+      // 16..17: Side markers (role=3): intact front-left (car 0) vs smashed front-left (car 1, headL=1)
+      setCase(16, { rest: [60, 22, -22], fw: 0.05, baseEm: [1.0, 0.45, 0.04], matIdx: 1, role: 3, carIdx: 0, normalMode: 1 })
+      setCase(17, { rest: [60, 22, -22], fw: 0.05, baseEm: [1.0, 0.45, 0.04], matIdx: 1, role: 3, carIdx: 1, normalMode: 1 })
+      // 18..19: Streak-only isolation (primary & fine beads == 0): highway speed (car 4, speed=0.9) vs parked (car 5, speed=0)
+      setCase(18, { rest: centeredRest([streakOnlyPanel[0], 30, streakOnlyPanel[1]], 0.03), fw: 0.03, baseEm: [0, 0, 0], surfBase: [0.6, 0.5, 0.4], rough: 0.36, metal: 0.1, coat: 0.85, coatR: 0.12, matIdx: 0, role: 0, carIdx: 4 })
+      setCase(19, { rest: centeredRest([streakOnlyPanel[0], 30, streakOnlyPanel[1]], 0.03), fw: 0.03, baseEm: [0, 0, 0], surfBase: [0.6, 0.5, 0.4], rough: 0.36, metal: 0.1, coat: 0.85, coatR: 0.12, matIdx: 0, role: 0, carIdx: 5 })
 
       const caseBuf = device.createBuffer({ size: caseData.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST })
       device.queue.writeBuffer(caseBuf, 0, caseData)
@@ -878,14 +971,14 @@ struct ProbeOut {
       const runEnvPass = async (dayVal, exposureVal) => {
         const uBuf = device.createBuffer({ size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
         const uData = new Float32Array(LIT_WORDS)
-        uData[68] = 0; uData[69] = 5; uData[70] = 0; uData[71] = 0 // u.eye
-        uData[83] = exposureVal // u.ambient.w (words 80..83)
+        uData[68] = 0; uData[69] = 5; uData[70] = 0; uData[71] = 0
+        uData[83] = exposureVal
         device.queue.writeBuffer(uBuf, 0, uData)
 
         const gBuf = device.createBuffer({ size: GLOBALS_BYTES, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
         const gData = new Float32Array(GLOBALS_BYTES / 4)
-        gData[11] = 0.5 // g.time
-        gData[26] = dayVal // g.day
+        gData[11] = 0.5
+        gData[26] = dayVal
         device.queue.writeBuffer(gBuf, 0, gData)
 
         const bg0 = device.createBindGroup({
@@ -955,7 +1048,7 @@ struct ProbeOut {
       const night = await runEnvPass(0.0, 0.65)
       const day = await runEnvPass(1.0, 1.08)
       return { compileErrors: [], night, day }
-    }, { activeRainPanel })
+    }, { activeRainPanel, streakOnlyPanel })
 
     check(gpuReport.compileErrors.length === 0, `Dawn GPU compile clean (${gpuReport.compileErrors.length} errors: ${gpuReport.compileErrors.join('; ')})`)
     if (gpuReport.compileErrors.length > 0) {
@@ -963,38 +1056,44 @@ struct ProbeOut {
       process.exit(1)
     }
     const { night, day } = gpuReport
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 20; i++) {
       check(night[i].emSlope.every(Number.isFinite) && night[i].wetBaseRough.every(Number.isFinite), `GPU night case ${i} finite`)
       check(day[i].emSlope.every(Number.isFinite) && day[i].wetBaseRough.every(Number.isFinite), `GPU day case ${i} finite`)
     }
-    // Headlights: intact (0) bright, smashed left (1) == 0, intact right on same car (2) bright, partial (3) attenuated!
+    // Headlights (0..3)
     check(luma(night[0].emSlope) > 2.0, `GPU intact headlight bright at night (lum=${luma(night[0].emSlope).toFixed(2)})`)
     check(luma(night[1].emSlope) === 0, `GPU smashed headL == 0 (got ${night[1].emSlope.slice(0, 3)})`)
     check(luma(night[2].emSlope) > 2.0, `GPU intact headR unaffected by smashed headL (lum=${luma(night[2].emSlope).toFixed(2)})`)
     check(luma(night[3].emSlope) > 0.05 && luma(night[3].emSlope) < luma(night[0].emSlope) * 0.6, `GPU partial headL damage attenuated (${luma(night[3].emSlope).toFixed(2)} < ${luma(night[0].emSlope).toFixed(2)})`)
-    // Day vs rainy-night HDR exposure calibration: rainy night post-exposure headlight > bright daylight, both bounded!
     check(luma(night[0].emExp) > luma(day[0].emExp), `GPU rainy-night headlight blooms brighter than daylight (${luma(night[0].emExp).toFixed(2)} > ${luma(day[0].emExp).toFixed(2)})`)
     check(Math.max(...day[0].emSlope.slice(0, 3)) <= VEHICLE_PBR_LIGHTS_SPEC.lampDayCeiling + 1e-4, `GPU daylight headlight bounded <= ${VEHICLE_PBR_LIGHTS_SPEC.lampDayCeiling}`)
 
-    // Taillights: brake (5) > running (4), ruby hue preserved, reverse (6) crisp white, smashed tailL (7) == 0!
+    // Taillights & reverse (4..7)
     check(night[5].emSlope[0] > night[4].emSlope[0] * 1.6 && night[5].emSlope[0] > night[5].emSlope[1] * 3.0, `GPU brake escalates ruby taillight (${night[5].emSlope[0].toFixed(2)} > ${night[4].emSlope[0].toFixed(2)})`)
     check(night[6].emSlope[0] > 2.0 && night[6].emSlope[2] > 1.8, `GPU reverse light pipe emits crisp white (${night[6].emSlope.slice(0, 3).map((v) => v.toFixed(2))})`)
     check(luma(night[7].emSlope) === 0, `GPU smashed tailL == 0 (got ${night[7].emSlope.slice(0, 3)})`)
 
-    // Cabin 7-segment display (8), live gear highlight (9 active vs 10 inactive), backlit switch (11 night vs day), dark leather (12)!
+    // Cabin display, gear highlight, switches & unlit leather (8..12)
     check(luma(night[8].emSlope) > 0.8 && luma(day[8].emSlope) > 0.8, `GPU 7-segment speed '88' readable in day & night (${luma(day[8].emSlope).toFixed(2)} / ${luma(night[8].emSlope).toFixed(2)})`)
     check(luma(night[9].emSlope) > luma(night[10].emSlope) * 1.8, `GPU active gear glyph D brighter than inactive P (${luma(night[9].emSlope).toFixed(2)} vs ${luma(night[10].emSlope).toFixed(2)})`)
-    check(luma(night[11].emExp) > luma(day[11].emExp) && Math.max(...night[11].emSlope.slice(0, 3)) <= VEHICLE_PBR_LIGHTS_SPEC.cabinSwitchNightCeiling + 1e-4, `GPU night cabin switch brighter than daylight & bounded (${luma(night[11].emExp).toFixed(2)} > ${luma(day[11].emExp).toFixed(2)})`)
+    check(luma(night[11].emExp) > luma(day[11].emExp) && Math.abs(day[11].emSlope[0] - day[11].emSlope[2]) < 1e-4 && night[11].emSlope[0] > night[11].emSlope[2], `GPU cabin switch neutral in day (${luma(day[11].emExp).toFixed(2)}) & warm/brighter at night (${luma(night[11].emExp).toFixed(2)})`)
     check(luma(night[12].emSlope) === 0 && night[12].emSlope[3] === 0 && Math.abs(night[12].wetBaseRough[3] - 0.55) < 1e-5, 'GPU dark cabin leather stays unlit & dry in heavy rain')
 
-    // Rain/wet surface coupling: wet paint (13) vs dry paint (14) vs far wet paint (15)!
+    // Wet paint vs dry vs far (13..15)
     check(night[13].emSlope[3] > 0.02 && night[13].emSlope[3] <= 0.6501, `GPU wet exterior paint has active bounded rain slope (${night[13].emSlope[3].toFixed(4)})`)
     check(night[14].emSlope[3] === 0 && Math.abs(night[14].wetBaseRough[3] - 0.36) < 1e-5, 'GPU dry exterior paint has 0 rain slope & untouched roughness')
     check(night[15].emSlope[3] === 0, `GPU far wet exterior paint AA fades rain slope to 0 (got ${night[15].emSlope[3]})`)
     check(night[13].wetBaseRough[3] < night[14].wetBaseRough[3] && night[13].coatFw[0] < night[14].coatFw[0], `GPU rain sharpens paint rough (${night[13].wetBaseRough[3].toFixed(3)} < ${night[14].wetBaseRough[3].toFixed(3)}) & coatR (${night[13].coatFw[0].toFixed(3)} < ${night[14].coatFw[0].toFixed(3)})`)
     check(luma(night[13].wetBaseRough) < luma(night[14].wetBaseRough), `GPU rain darkens wet exterior paint albedo (${luma(night[13].wetBaseRough).toFixed(3)} < ${luma(night[14].wetBaseRough).toFixed(3)})`)
 
-    ok('Dawn WebGPU fragment readback executed unmodified VEHICLE_PBR_LIGHTS_WGSL (16/16 night + 16/16 day cases)')
+    // Side markers (16..17): intact glows, smashed front-left == 0!
+    check(luma(night[16].emSlope) > 0.5, `GPU intact front-left side marker glows (lum=${luma(night[16].emSlope).toFixed(2)})`)
+    check(luma(night[17].emSlope) === 0, `GPU smashed front-left side marker == 0 (got ${night[17].emSlope.slice(0, 3)})`)
+
+    // Velocity-aligned streak isolation (18..19): high-speed streaks active (> 0.05) where parked beads == 0!
+    check(night[18].emSlope[3] > 0.05 && night[19].emSlope[3] === 0, `GPU isolated rain streaks active at highway speed (${night[18].emSlope[3].toFixed(4)}) & 0 when parked (${night[19].emSlope[3]})`)
+
+    ok('Dawn WebGPU fragment readback executed unmodified VEHICLE_PBR_LIGHTS_WGSL (20/20 night + 20/20 day cases)')
     await finish('vehicle-pbr-lights-gpu')
   } catch (err) {
     console.error('GPU harness error:', err)

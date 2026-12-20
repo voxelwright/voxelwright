@@ -2,18 +2,19 @@
 // Wave 3.1:
 //   1. Layered headlight/DRL/amber-diode & ruby light-guide/moulded/reverse taillight optics with
 //      depth-parallax reflector cores (`lampReturn`), view-angle Fresnel halos, asymmetric per-side
-//      `lampDamage` attenuation + partial-damage deterministic electrical flicker, and exposure-calibrated
-//      day vs rainy-night HDR soft-shoulder emission.
+//      `lampDamage` attenuation + deterministic electrical flicker (`[headL, headR, tailL, tailR]`),
+//      and exposure-calibrated day vs rainy-night HDR soft-shoulder emission.
 //   2. Generic `modelParams`-driven cabin digital cluster display (anti-aliased 7-segment speed readout
 //      with soft OLED halo), live P/R/N/D gear indicator highlight, illuminated gauge needles, and warm
 //      night switch/dial backlighting driven by `bulbs.x` and `litNightWeight()`.
-//   3. Weather & rain surface coupling: velocity-aligned raindrop streaks, dual-scale beading micro-normals
-//      with smooth `fw` AA fade (strictly disabled on interior cabin surfaces), and physically-based wet
-//      clearcoat darkening & roughness sharpening (`vehiclePbrWeatherSurface`).
+//   3. Weather & rain surface coupling: velocity-aligned slipstream raindrop streaks (constant-rate
+//      hash-periodic drift so speed changes never slide or reverse droplets), fixed-center dual-scale
+//      beading micro-normals with smooth `fw` AA fade (strictly disabled on interior cabin surfaces),
+//      and physically-based wet clearcoat darkening & roughness sharpening (`vehiclePbrWeatherSurface`).
 // All hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`), use single exits
 // for predictable WebKit Metal AGX compile times, and contain zero vehicle-specific constants.
 
-/** Frozen physical, AA, damage & HDR tuning constants mirroring literals inside `VEHICLE_PBR_LIGHTS_WGSL`. */
+/** Frozen physical, AA, damage & HDR tuning constants pinned 1:1 against `VEHICLE_PBR_LIGHTS_WGSL`. */
 export const VEHICLE_PBR_LIGHTS_SPEC = Object.freeze({
   // Per-side lamp damage curve & centerline transition
   sideBlendHalfFineCells: 2.0,
@@ -25,13 +26,16 @@ export const VEHICLE_PBR_LIGHTS_SPEC = Object.freeze({
   lampDayCeiling: 4.2,
   lampNightCeiling: 11.5,
   lampNightRainCeilingBoost: 0.15,
-  cabinSwitchDayScale: 0.42,
-  cabinSwitchNightScale: 1.38,
-  cabinSwitchDayCeiling: 1.35,
+  cabinSwitchDayScale: 0.78,
+  cabinSwitchNightScale: 1.42,
+  cabinSwitchDayCeiling: 1.55,
   cabinSwitchNightCeiling: 2.30,
   cabinDisplayDayCeiling: 2.20,
   cabinDisplayNightCeiling: 2.60,
-  // Raindrop beading, velocity-aligned streaks & wet clearcoat bounds
+  // Raindrop beading, constant-rate hash-periodic streaks & wet clearcoat bounds
+  rainStreakDriftRate: 2.0,
+  rainStreakPeriodCells: 64.0,
+  rainStreakWrapSec: 32.0,
   rainCoarseAaStartFw: 0.22,
   rainCoarseAaEndFw: 0.48,
   rainFineAaStartFw: 0.08,
@@ -126,8 +130,18 @@ fn vehiclePbrLampEnvGain(exposure: f32, nightW: f32, rain: f32) -> f32 {
   return mix(0.76, expComp * nightRainBoost, 0.35 + 0.65 * nightW);
 }
 
-// Velocity-aligned slipstream raindrop streak normal slope in panel space (U runs along slipstream).
-fn vehiclePbrRainStreakSlope(panel: vec2f, fw: f32, speed: f32, rain: f32, tWrap: f32) -> vec2f {
+// Velocity-aligned slipstream raindrop streak normal slope in panel space.
+// Uses constant lattice scale and constant hash-periodic drift (2.0 cells/s over 64-cell period / 32 s)
+// so changing vehicle speed smoothly modulates streak stretch & opacity with zero sliding, reversal,
+// or wrap pops. driftSign = +1 flows backward across paint panels; -1 flows upward on steep windscreens.
+fn vehiclePbrRainStreakSlope(
+  panel: vec2f,
+  fw: f32,
+  speed: f32,
+  rain: f32,
+  tWrap: f32,
+  driftSign: f32,
+) -> vec2f {
   let fSafe = max(fw, 0.0);
   let streakW = smoothstep(0.12, 0.72, speed) * rain * (1.0 - smoothstep(0.14, 0.42, fSafe));
   var outSlope = vec2f(0.0);
@@ -135,18 +149,19 @@ fn vehiclePbrRainStreakSlope(panel: vec2f, fw: f32, speed: f32, rain: f32, tWrap
     let laneY = panel.y * 2.25;
     let laneId = floor(laneY);
     let laneHash = finishHash(vec2f(laneId, 4.13));
-    let driftX = tWrap * (0.65 + 2.8 * speed) * (0.75 + 0.5 * laneHash.y);
-    let qx = panel.x * (0.28 / (1.0 + 1.6 * speed)) + laneHash.x * 5.7 + driftX;
-    let cell = vec2f(floor(qx), laneId);
-    let seed = finishHash(cell + vec2f(11.3, 29.7));
+    let driftX = driftSign * tWrap * 2.0;
+    let qx = panel.x * 0.26 + laneHash.x * 5.7 + driftX;
+    let rawCellX = floor(qx);
+    let cellX = rawCellX - floor(rawCellX / 64.0) * 64.0;
+    let seed = finishHash(vec2f(cellX, laneId) + vec2f(11.3, 29.7));
     let dropLive = smoothstep(1.0 - rain * 0.92, 1.12 - rain * 0.92, seed.z);
     if (dropLive > 0.001) {
       let fx = fract(qx) - 0.5;
       let fy = fract(laneY) - 0.5 - (seed.y - 0.5) * 0.34;
-      // Tapered wind-driven rivulet: sharp leading head (+fx), long thin wake (-fx).
-      let halfLen = 0.24 + 0.18 * speed;
+      // Tapered wind-driven rivulet: speed stretches length & opacity around a fixed cell center.
+      let halfLen = 0.22 + 0.20 * speed;
       let along = clamp(1.0 - abs(fx) / max(halfLen, 0.05), 0.0, 1.0);
-      let headWeight = smoothstep(-halfLen, halfLen * 0.75, fx);
+      let headWeight = smoothstep(-halfLen, halfLen * 0.75, fx * driftSign);
       let halfW = (0.085 + 0.055 * seed.x) * (0.45 + 0.55 * headWeight);
       let uCross = fy / max(halfW, 0.02);
       let crossEnv = max(1.0 - uCross * uCross, 0.0);
@@ -159,8 +174,8 @@ fn vehiclePbrRainStreakSlope(panel: vec2f, fw: f32, speed: f32, rain: f32, tWrap
   return outSlope;
 }
 
-// Weather micro-detail normal slope in panel space (dual-scale raindrop beading & velocity-aligned
-// slipstream streaks, fading cleanly with fw AA and strictly disabled on interior cabin surfaces).
+// Weather micro-detail normal slope in panel space (fixed-center dual-scale raindrop beading &
+// velocity-aligned slipstream streaks, fading cleanly with fw AA and disabled on interior cabin).
 // Called in uniform control flow; gates output internally on exterior paint/glass flags.
 fn vehiclePbrWeatherNormalSlope(
   panel: vec2f,
@@ -175,19 +190,20 @@ fn vehiclePbrWeatherNormalSlope(
   let rain = clamp(motion.w, 0.0, 1.0);
   if (isExterior && fSafe < 0.5 && rain > 0.001) {
     let speed = clamp(motion.y, 0.0, 1.0);
-    let tWrap = max(g.time, 0.0) - floor(max(g.time, 0.0) / 256.0) * 256.0;
+    let tWrap = fract(max(g.time, 0.0) / 32.0) * 32.0;
     let coarseAA = 1.0 - smoothstep(0.22, 0.48, fSafe);
     let fineAA = 1.0 - smoothstep(0.08, 0.24, fSafe);
-    // Primary wind-stretched beads drifting softly along the slipstream with speed.
-    let flowPanel = vec2f(panel.x + tWrap * (0.06 + 1.35 * speed), panel.y);
-    let primary = rainSlope(flowPanel, fSafe, speed, rain);
+    // Keep bead centers fixed in panel space as speed changes (rainSlope stretches via fn_bead_aspect).
+    let primary = rainSlope(panel, fSafe, speed, rain);
     // Secondary fine micro-droplets between large beads (fades out earlier to stay TAA-quiet).
     var fineDrop = vec2f(0.0);
     if (fineAA > 0.001) {
-      let finePanel = panel * 1.85 + vec2f(13.7 + tWrap * (0.03 + 0.65 * speed), 7.3);
+      let finePanel = panel * 1.85 + vec2f(13.7, 7.3);
       fineDrop = rainSlope(finePanel, fSafe * 1.85, speed * 0.65, rain * 0.85) * (0.38 * fineAA);
     }
-    let streak = vehiclePbrRainStreakSlope(panel, fSafe, speed, rain, tWrap);
+    // Flip streak drift sign on glass so wind pushes streaks upward on steep windscreens.
+    let driftSign = select(1.0, -1.0, m.optics.y > 0.0);
+    let streak = vehiclePbrRainStreakSlope(panel, fSafe, speed, rain, tWrap, driftSign);
     let combined = (primary + fineDrop + streak) * coarseAA;
     let mag = length(combined);
     let clamped = select(combined, combined * (0.65 / max(mag, 1e-5)), mag > 0.65);
@@ -280,7 +296,7 @@ fn vehiclePbrLampEmissive(
         planeDist < modelParams.displayBounds.w
       ) {
         onDisplayPlane = true;
-        // Subtle OLED/VA cluster screen backlight lift at night.
+        // Subtle OLED/VA cluster screen backlight lift; authored cluster graphics stay crisp in daylight.
         let panelLift = displayAccent * (0.02 + 0.045 * switchDrive);
         var segGlow = vec3f(0.0);
         if (bulbs.w > 0.5) {
@@ -293,7 +309,7 @@ fn vehiclePbrLampEmissive(
           );
           segGlow = modelParams.displayColor.rgb * (seg.x + seg.y * 0.24) * displayGain;
         }
-        em = vehiclePbrLampHdrShoulder(em * mix(0.55, 0.95, switchDrive) + panelLift + segGlow, displayCeil);
+        em = vehiclePbrLampHdrShoulder(em * mix(0.95, 1.0, switchDrive) + panelLift + segGlow, displayCeil);
       }
     }
 
@@ -312,9 +328,10 @@ fn vehiclePbrLampEmissive(
       }
     } else if (!onDisplayPlane) {
       // 1c. Backlit cabin switches, console legends, gauges & analog instrument needles.
-      let switchScale = mix(0.42, 1.38 * expCompCabin, switchDrive);
-      let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.93, 0.78), 0.32 * switchDrive);
-      let switchCeil = mix(1.35, 2.30, nightW);
+      // Preserves legible neutral brightness in daylight while warming & lifting cleanly at night.
+      let switchScale = mix(0.78, 1.42 * expCompCabin, switchDrive);
+      let warmTint = mix(vec3f(1.0), vec3f(1.08, 0.93, 0.78), 0.34 * nightW * switchDrive);
+      let switchCeil = mix(1.55, 2.30, nightW);
       let isNeedle = in.ids.x == 12u || in.ids.x == 13u;
       if (emPeak > 0.002) {
         em = vehiclePbrLampHdrShoulder(baseEm * warmTint * switchScale, switchCeil);
@@ -348,17 +365,21 @@ fn vehiclePbrLampEmissive(
     let parallax = clamp(ray2 / max(nv, 0.25), vec2f(-0.85), vec2f(0.85));
     let reflector = lampReturn(panel * 0.34, parallax, fSafe * 0.34);
 
-    // Asymmetric per-side lamp damage lookup (Z < 0 = left, Z >= 0 = right; smooth 10 cm center seam).
+    // Asymmetric per-side lamp damage with constant per-side flicker seeds blended smoothly across Z=0
+    // (avoids per-pixel hash jitter across continuous full-width light bars).
     let sideBlend = smoothstep(-2.0, 2.0, in.rest.z);
-    let headDmg = mix(lampDamage.x, lampDamage.y, sideBlend);
-    let tailDmg = mix(lampDamage.z, lampDamage.w, sideBlend);
+    let carSeed = f32(in.car) * 3.7;
+    let headHealthL = vehiclePbrLampHealth(lampDamage.x, carSeed + 1.3);
+    let headHealthR = vehiclePbrLampHealth(lampDamage.y, carSeed + 4.2);
+    let tailHealthL = vehiclePbrLampHealth(lampDamage.z, carSeed + 11.7);
+    let tailHealthR = vehiclePbrLampHealth(lampDamage.w, carSeed + 15.4);
     let lampCeil = mix(4.2, 11.5, nightW) * (1.0 + 0.15 * rain * nightW);
     let emPeak = max(baseEm.r, max(baseEm.g, baseEm.b));
     let hasEm = smoothstep(0.002, 0.025, emPeak);
 
     if (in.ids.z == 1u) {
       // Headlights: projector core, arctic-white DRL diffuser, amber diode & view-angle Fresnel halo.
-      let headHealth = vehiclePbrLampHealth(headDmg, f32(in.car) * 3.7 + 1.3 + sideBlend * 2.9);
+      let headHealth = mix(headHealthL, headHealthR, sideBlend);
       let headPower = clamp(bulbs.x, 0.0, 2.0);
       let isAmber = baseEm.r > baseEm.b * 2.2 && baseEm.g > baseEm.b * 1.3 && emPeak > 0.01;
       var headRad = vec3f(0.0);
@@ -378,7 +399,7 @@ fn vehiclePbrLampEmissive(
       em = vehiclePbrLampHdrShoulder(headRad * headHealth, lampCeil);
     } else if (in.ids.z == 2u) {
       // Taillights: continuous ruby light guide, moulded ruby lens, reverse light pipe & generic fallback.
-      let tailHealth = vehiclePbrLampHealth(tailDmg, f32(in.car) * 5.1 + 11.7 + sideBlend * 3.7);
+      let tailHealth = mix(tailHealthL, tailHealthR, sideBlend);
       let running = clamp(bulbs.x, 0.0, 1.0);
       let brake = clamp(bulbs.y, 0.0, 1.5);
       let reverse = clamp(bulbs.z, 0.0, 1.0);
@@ -390,7 +411,7 @@ fn vehiclePbrLampEmissive(
         let brakeCoreTint = vec3f(1.0, 0.14, 0.03) * brake * (0.55 * coreFocus + 0.35 * reflector) * hasEm;
         tailRad = (baseEm * guideDrive * scatter + brakeCoreTint) * envGain * lampGlowGain;
       } else if (m.flags.w == 4.0) {
-        // Moulded ruby lens: faceted internal reflector return + Fresnel ruby rim wrap.
+        // Moulded ruby lens: faceted internal reflector scatter + Fresnel ruby rim wrap.
         let mouldedDrive = 0.68 + 1.05 * running + 2.25 * brake;
         let facetScatter = 0.80 + 0.34 * reflector + 0.36 * fresnel;
         let brakeHalo = vec3f(0.85, 0.05, 0.02) * brake * (0.28 * fresnel + 0.24 * reflector) * hasEm;
@@ -408,10 +429,9 @@ fn vehiclePbrLampEmissive(
       }
       em = vehiclePbrLampHdrShoulder(tailRad * tailHealth, lampCeil);
     } else {
-      // Side markers (role == 3u): front/rear corner damage aware, subtle Fresnel wrap glow.
+      // Side markers (role == 3u): front/rear corner damage aware with smooth blend across centerlines.
       let frontBlend = smoothstep(-2.0, 2.0, in.rest.x);
-      let markerDmg = mix(tailDmg, headDmg, frontBlend);
-      let markerHealth = vehiclePbrLampHealth(markerDmg, f32(in.car) * 6.3 + 23.1 + sideBlend * 1.9 + frontBlend * 4.3);
+      let markerHealth = mix(mix(tailHealthL, tailHealthR, sideBlend), mix(headHealthL, headHealthR, sideBlend), frontBlend);
       let markerDrive = 0.30 + 0.58 * headOn + 0.22 * nightW;
       let markerRad = baseEm * markerDrive * (0.86 + 0.32 * fresnel + 0.18 * reflector) * envGain * lampGlowGain;
       em = vehiclePbrLampHdrShoulder(markerRad * markerHealth, lampCeil * 0.55);

@@ -1,8 +1,8 @@
 // Modular vehicle-agnostic WGSL composer for sculpted cars (#2163).
 // Assembles deterministic COLOR & SHADOW WGSL from the frozen 28-bone `SculptedPose` layout,
 // 32-float `SculptedMaterial` record, guaranteed zero-`discard` settled Early-Z entry points
-// alongside separate `*_dither` cross-fade entry points, and the 6 subsystem hook modules so
-// Waves 1–3 each edit ONLY their own file with zero merge conflicts.
+// alongside separate `*_dither` cross-fade entry points, and the 6 subsystem hook modules
+// (including `vehiclePbrWeatherSurface` for wet-clearcoat surface coupling) in uniform control flow.
 // All fragment hooks execute in uniform control flow (safe for `fwidth`/`dpdx`/`textureSample`).
 // Zero vehicle-specific constants or runtime interpolations live here.
 import { HUSK_SHADOW_WGSL, HUSK_WORLD_WGSL } from './husk-view.ts'
