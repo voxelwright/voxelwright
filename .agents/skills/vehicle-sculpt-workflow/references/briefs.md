@@ -41,6 +41,10 @@ Put this at the end of all three briefs.
 > bulkheads, wheelhouses, underside, `<car-specific parts>` and the exterior branding.
 > Plain `<color>` paint with no livery.
 >
+> **Easy to underbuild:** give the mirrors and the rear as much care as the front. Match the
+> mirror's housing, stalk and foot, and how they join the door. At the rear, match the
+> surface changes below the lamps and how the lower trim and any exhausts fit the bumper.
+>
 > **Leave out:** wheels, tires, brakes and the cabin. Other artists build those. Leave
 > clear wheel openings and a hollow cabin. Nothing under the floor may show inside.
 >

@@ -38,8 +38,24 @@ Exterior and wheels overlap, so the total is the exterior plus the cabin and mer
 | Persistent | 73m 00s | 36m 16s | 82m 57s | 2h 35m 57s | $58 to $61 |
 
 Costs come from session token counts and leave out references, coordination, stopped
-launches and rendering. High was already close from a normal driving view. Persistent
-was clearest in the cabin, stitching, controls and brakes.
+launches and rendering. High was already close from a normal driving view.
+
+## What the owner preferred
+
+The owner compared the renders part by part on December 20, 2026.
+
+| Part | Best setting | Owner's note |
+| --- | --- | --- |
+| Body shape, headlights, windshield, windows | Xhigh | |
+| Side mirrors | Persistent | |
+| Rear | Persistent | A close call |
+| Cabin | Persistent | No contest |
+| Wheels | Xhigh | Amazing and polished, especially the badge. Medium is good, high is great, and persistent looks like a refined version of those two |
+
+The lead then compared the two areas where xhigh lost. The persistent mirrors had a
+slimmer stalk that blended into the housing and a smaller foot. The persistent rear had
+a shaped crease under the lamps, and exhaust tips set into the lower trim. The exterior
+brief now asks for that care. The owner did not give these as the reasons.
 
 ## What the persistent handoffs got right
 
