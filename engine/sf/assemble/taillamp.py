@@ -382,9 +382,12 @@ def find_rings(lens, rgb, lo):
         found += [(float(cover[i]), float(r), c[i]) for i in np.flatnonzero(cover >= RING_COVER)]
 
     def lit(c, r):
-        q = np.rint(c + 0.7 * r * np.vstack([u * k for k in (0.25, 0.6, 1.0)]) - lo - 0.5).astype(int)
-        m = rgb[np.clip(q[:, 1], 0, rgb.shape[0] - 1), np.clip(q[:, 0], 0, rgb.shape[1] - 1)].astype(float).mean(0)
-        return m[0] >= 40 and m[0] >= 1.25 * m[1] and m[0] >= 1.3 * m[2]
+        for radii in ((0.18, 0.42, 0.70), (0.78, 0.90, 0.97), (1.03, 1.12)):
+            q = np.rint(c + r * np.vstack([u * k for k in radii]) - lo - 0.5).astype(int)
+            m = rgb[np.clip(q[:, 1], 0, rgb.shape[0] - 1), np.clip(q[:, 0], 0, rgb.shape[1] - 1)].astype(float).mean(0)
+            if m[0] >= 40 and m[0] >= 1.25 * m[1] and m[0] >= 1.3 * m[2]:
+                return True
+        return False
 
     rings = []
     for cover, r, c in sorted(found, key=lambda f: (-f[0], -f[1])):
@@ -1166,12 +1169,19 @@ def selftest():
         d = np.hypot(xx - cx, yy - 90.0)
         rings[d < 72] = (130, 8, 6)
         rings[(d >= 66) & (d < 76)] = (28, 2, 2)
+    hollow = np.full((240, 480, 3), (20.0, 20.0, 20.0))
+    for cx in (115.0, 300.0):
+        d = np.hypot(xx - cx, yy - 90.0)
+        hollow[d < 54] = (30, 30, 30)
+        hollow[(d >= 54) & (d < 72)] = (220, 18, 12)
     bar = field_rgb.copy()
     bar[(yy > 75) & (yy < 105) & (xx > 20) & (xx < 400)] = (245, 20, 15)
     slats = field_rgb.copy()
     slats[(np.floor(yy / 28) % 2 == 0)] = (35, 3, 3)
     ok = True
-    for name, rgb, kind in (('twin rings in a rectangular bezel', rings, 'twin_rings'), ('one continuous LED bar', bar, 'blade'),
+    for name, rgb, kind in (('twin rings in a rectangular bezel', rings, 'twin_rings'),
+                            ('hollow red LED rings with dark centres', hollow, 'twin_rings'),
+                            ('one continuous LED bar', bar, 'blade'),
                             ('horizontal slats', slats, 'blade'), ('plain red lens', field_rgb, 'blade')):
         got = analyze_shape(lens, 1, (rgb, lo))
         good = got['kind'] == kind
