@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 import bpy
+import numpy as np
 from mathutils.bvhtree import BVHTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -101,7 +102,8 @@ def _face_metrics(meshes, radius):
 
 def _mesh(name, points, faces, material):
     mesh = bpy.data.meshes.new(name)
-    mesh.from_pydata(points, [], faces)
+    mesh.from_pydata(points, [], faces, shade_flat=False)
+    mesh.set_sharp_from_angle(angle=math.radians(50))
     mesh.materials.append(material)
     return mesh
 
@@ -117,10 +119,48 @@ def _lathe(role, profile, segments, material):
             points.append((radius*math.cos(a), y, radius*math.sin(a)))
         rings.append(ring)
     for a, b in zip(rings, rings[1:]):
+        if len(a) == len(b) == 1:  # A solid stretch of the bore lies on the axis.
+            continue
         for i in range(segments):
             face = [a[i % len(a)], b[i % len(b)], b[(i+1) % len(b)], a[(i+1) % len(a)]]
             faces.append(tuple(dict.fromkeys(face)))
     return _mesh(role, points, faces, material)
+
+
+def _sections(mesh):
+    """Trace both walls of each axial interval, retaining steps at equal Y."""
+    profile = [(round(math.hypot(v.co.x, v.co.z), 5), round(v.co.y, 5))
+               for v in mesh.vertices]
+    stations = sorted({y for _, y in profile})
+    spans = {}
+    for edge in mesh.edges:
+        (r, y), (s, z) = (profile[i] for i in edge.vertices)
+        if y > z:
+            r, y, s, z = s, z, r, y
+        if y < z:
+            spans.setdefault((y, z), set()).add((r, s))
+    outside, inside = [], []
+    for a, b in zip(stations, stations[1:]):
+        walls = [(r + (s-r)*(a-y)/(z-y), r + (s-r)*(b-y)/(z-y))
+                 for (y, z), pairs in spans.items() if y <= a and b <= z for r, s in pairs]
+        if not walls:
+            continue
+        for y, radii in zip((a, b), zip(*walls)):
+            hi, lo = max(radii), min(radii)
+            outside.append((hi, y))
+            inside.append((lo if hi-lo > .00001 else 0, y))
+    if not outside:
+        raise ValueError(f"{mesh.name} needs a rotor or hub with axial depth")
+    # Follow the bore back to the first station. A solid core just has
+    # radius zero. Skip repeated rings and redundant cuts along cylinders.
+    points = []
+    for r, y in [inside[0], *outside, *reversed(inside)]:
+        if points and (r, y) == points[-1]:
+            continue
+        if len(points) > 1 and points[-2][0] == points[-1][0] == r:
+            points.pop()
+        points.append((r, y))
+    return points
 
 
 def _reduce(mesh, budget):
@@ -166,10 +206,16 @@ def _build(groups, level, mean):
     flange = [(inner, left), (rim, left), (rim, right), (inner, right), (inner, left)]
     result = dict(tire=[tire], rim=[_lathe("Rim", flange, n, _material(groups["rim"][0]))])
     for role in ("rotor", "hub"):
-        radius, a, b, _ = _profile(groups[role])
-        result[role] = [_lathe(role, [(0, a), (radius, a), (radius, b), (0, b)],
-                               n, _material(groups[role][0]))]
+        sections = [_sections(m) for m in groups[role]]
+        # Divide a cylinder’s budget among the measured steps and bore.
+        cost = sum(int(r > 0) + int(s > 0) for profile in sections
+                   for (r, _), (s, _) in zip(profile, profile[1:]))
+        segments = max(8, 4*n // cost)
+        result[role] = [_lathe(role, profile, segments, _material(mesh))
+                        for mesh, profile in zip(groups[role], sections)]
     remaining = BUDGETS[level] - sum(len(m.loop_triangles) for group in result.values() for m in group)
+    if remaining <= 0:
+        raise ValueError(f"L{level} rotor and hub sections leave no room for spokes or calipers")
     for role, share in (("spoke", .8), ("caliper", .2)):
         meshes = groups[role]
         total = sum(len(m.loop_triangles) for m in meshes)
@@ -196,6 +242,87 @@ def _export(path, groups):
     if 'FINISHED' not in result:
         raise RuntimeError(f"Could not write {path}")
     return names
+
+
+def _triangles(meshes):
+    parts = []
+    for mesh in meshes:
+        vertices = np.array([v.co for v in mesh.vertices])
+        indices = np.array([t.vertices[:] for t in mesh.loop_triangles])
+        parts.append(vertices[indices])
+    return np.concatenate(parts)
+
+
+def _bounds(tris):
+    # Over a full turn the distance between two points reduces exactly to
+    # distance in (radius, Y). Bound each triangle in that plane. Radial
+    # minima can be inside an edge or on the axis, not just at vertices.
+    p = tris[:, :, ::2]
+    d = np.roll(p, -1, axis=1) - p
+    t = -(p*d).sum(2) / np.maximum((d*d).sum(2), 1e-30)
+    nearest = p + d*t.clip(0, 1)[:, :, None]
+    lo = np.linalg.norm(nearest, axis=2).min(1)
+    side = p[:, :, 0]*d[:, :, 1] - p[:, :, 1]*d[:, :, 0]
+    lo[(side.min(1) > 0) | (side.max(1) < 0)] = 0
+    hi = np.linalg.norm(p, axis=2).max(1)
+    y = tris[:, :, 1]
+    return np.column_stack((lo, hi, y.min(1), y.max(1)))
+
+
+def _bisect(tris):
+    # Split the edge with greatest axial span. At constant Y the radial
+    # interval already describes the swept triangle exactly.
+    rows = np.arange(len(tris))
+    order = tris[:, :, 1].argsort(axis=1)
+    a, b, c = (tris[rows, i] for i in order.T)
+    mid = (a+c)/2
+    return np.concatenate((np.stack((a, b, mid), 1), np.stack((mid, b, c), 1)))
+
+
+def _gaps(a, b):
+    dr = np.maximum(0, np.maximum(a[..., 0]-b[..., 1], b[..., 0]-a[..., 1]))
+    dy = np.maximum(0, np.maximum(a[..., 2]-b[..., 3], b[..., 2]-a[..., 3]))
+    return np.hypot(dr, dy)
+
+
+def _refine(a, b):
+    # Depth first in small batches. Test child pairs against their own
+    # counterpart only, avoiding a Cartesian product of subdivided faces.
+    if len(a) > 256:
+        for start in range(0, len(a), 256):
+            if not _refine(a[start:start+256], b[start:start+256]):
+                return False
+        return True
+    sa, sb = np.ptp(a[:, :, 1], axis=1), np.ptp(b[:, :, 1], axis=1)
+    if (np.maximum(sa, sb) < .00005).any():
+        return False  # Still ambiguous at 0.05 mm. Fail conservatively.
+    swap = (sa < sb)[:, None, None]
+    left = _bisect(np.where(swap, b, a))
+    right = np.tile(np.where(swap, a, b), (2, 1, 1))
+    near = _gaps(_bounds(left), _bounds(right)) < .001
+    return not near.any() or _refine(left[near], right[near])
+
+
+def _clearance(moving, fixed):
+    a, b = _bounds(moving), _bounds(fixed)
+    best = math.inf
+    for start in range(0, len(a), 64):
+        gaps = _gaps(a[start:start+64, None], b)
+        best = min(best, float(gaps.min()))
+        rows, cols = np.nonzero(gaps < .001)
+        for i in range(0, len(rows), 256):
+            if not _refine(moving[start+rows[i:i+256]], fixed[cols[i:i+256]]):
+                return 0.
+    return max(best, .001)
+
+
+def _visible(caliper, brakes):
+    # Catch complete enclosure too. A caliper inside a solid drum need
+    # never intersect the drum's surface. Exclude the rotating spokes.
+    vertices = brakes.reshape(-1, 3)
+    faces = np.arange(len(vertices)).reshape(-1, 3)
+    tree = BVHTree.FromPolygons(vertices.tolist(), faces.tolist(), all_triangles=True)
+    return any(tree.ray_cast(center, (0, 1, 0))[0] is None for center in caliper.mean(1))
 
 
 def _verify(path, level, names, master):
@@ -225,16 +352,14 @@ def _verify(path, level, names, master):
     if level < 4 and abs(_profile(groups["rim"])[0] - master["rim"]) > .0001:
         raise ValueError(f"L{level} rim radius changed")
     face = groups["cap" if level == 4 else "spoke"]
-    # Rotation about Y never changes axial separation. A positive bound
-    # proves clearance at every angle, including between sampled poses.
-    _, back, front, _ = _profile(groups["caliper"])
-    gaps = []
-    for mesh in face:
-        for tri in mesh.loop_triangles:
-            y = [mesh.vertices[i].co.y for i in tri.vertices]
-            gaps.append(max(min(y)-front, back-max(y)))
-    if min(gaps) < .001:
-        raise ValueError(f"L{level} cannot certify 1 mm caliper clearance")
+    fixed = _triangles(groups["caliper"])
+    gaps = {}
+    for role in (("spoke", "rotor", "hub") if level < 4 else ("cap",)):
+        gaps[role] = _clearance(_triangles(groups[role]), fixed)
+        if gaps[role] < .001:
+            raise ValueError(f"L{level} {role} cannot certify 1 mm caliper clearance")
+    if level < 4 and not _visible(fixed, _triangles(groups["rotor"] + groups["hub"])):
+        raise ValueError(f"L{level} rotor or hub hides the caliper")
     fill, brightness, _ = _face_metrics(face, master["rim"])
     area_ratio = fill/master["fill"]
     ratio = brightness/master["brightness"]
@@ -242,7 +367,8 @@ def _verify(path, level, names, master):
         raise ValueError(f"L{level} face fill or brightness changed too far")
     return dict(file=path.name, triangles=triangles, budget=BUDGETS[level],
                 ground_contact_radius_m=ground, tire_radius_m=radius, tread_width_m=hi-lo,
-                caliper_clearance_lower_bound_m=min(gaps), face="cap" if level == 4 else "spoke",
+                caliper_clearance_lower_bound_m=min(gaps.values()), clearance_by_role_m=gaps,
+                face="cap" if level == 4 else "spoke",
                 fill=fill, area_ratio=area_ratio, brightness_ratio=ratio,
                 **{k: sorted(v) for k, v in split.items()})
 

@@ -28,16 +28,25 @@ tire radius, rim flange radius, tire width across the sidewall extremes
 | L3 | 900 | 24 segments |
 | L4 | 120 | 12 segments, two solid caps and a fixed caliper box |
 
-L1–L3 turn measured tire, rim, rotor and hub dimensions into surfaces of
-revolution using the first material of each role. Spokes and calipers share
-the remaining budget by triangle count. L4 replaces the spokes with disks
+L1–L3 use the listed segment counts for the tire and rim. Each rotor and
+hub mesh gets its own section through the axle. Between consecutive Y
+stations, the builder traces the inner and outer radii of the crossing
+edges. This keeps raised hats and stepped bores. Separate disconnected
+drums into individual meshes. Segment counts for these parts decrease as
+the number of steps increases. Generated surfaces use the first material
+of their source and smooth normals with edges above 50° marked sharp.
+Spokes and calipers share the remaining budget by triangle count. L4 replaces the spokes with disks
 colored by their mean contribution over the rim opening.
 
 The verifier checks triangle count, part split, pivot, tire width, radius
-and lowest point at rest. The 1 mm caliper check uses the minimum axial
-separation of each spoke or cap triangle from the entire caliper's Y range.
-This bound holds throughout rotation. It can reject dished designs with
-overlapping Y ranges even when the parts miss radially.
+and lowest point at rest. During a full turn any moving point can line up
+with a fixed point at the same azimuth. The verifier compares triangle
+bounds in radius and Y, subdividing ambiguous pairs until it can certify
+1 mm of clearance. It fails conservatively if a pair is still ambiguous
+at 0.05 mm axial resolution. Read `clearance_by_role_m` for lower bounds
+for the spokes, rotor and hub at L0–L3 or the caps at L4. The verifier
+also requires a clear outboard ray from at least one caliper triangle
+center past the rotor and hub at L0–L3.
 
 A 128-square grid looking down −Y measures projected spoke coverage inside
 the flange and mean linear base-color luminance with black gaps. Each tier

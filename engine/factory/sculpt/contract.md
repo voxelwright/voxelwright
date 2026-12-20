@@ -41,13 +41,19 @@ Only hinges and hubs can select empties. Each requires one unique object
 whose evaluated world origin is the pivot. Review `matches` in the report.
 A missing pattern blocks the dependent checks. A malformed plan stops the run.
 
-* Every renderable evaluated mesh needs a render UV map with strictly
-  positive unsigned area on every triangle. Each assigned Principled
-  material needs zero unlinked Sheen Weight, including nested groups.
+* Every renderable evaluated mesh needs a render UV map. Each triangle must
+  cover at least 0.001 texel² on a 4096-square map. Each assigned Principled
+  material needs zero unlinked Sheen Weight, including nested groups. These
+  checks include collection instances. Realize parts before selecting them
+  for motion and shell checks.
 * Seat points must be in cabin air. The body, glass and door meshes form
   the shell. From each seat the check casts 4,096 distributed rays, 26
   axis and diagonal probes and a ray through each optional `targets_m`
-  point. Inspect `rays.first` for escaping directions. Aim at vulnerable
+  point. A seat fails if over half its untargeted rays hit within 10 cm or
+  over half hit back faces. Inspect `rays.seats` for counts and check that
+  the cabin-facing surfaces point into the cabin. The seat check can flag
+  a single outward-facing skin even when the shell is sealed.
+  Inspect `rays.first` for escaping directions. Aim at vulnerable
   pillar ends and window corners. A small gap between probes can escape detection.
 * List every moving door part together. Each door sweeps against the body
   and every other closed door. Each wheel sweeps against its arch. Include

@@ -29,6 +29,7 @@ def car():
     bm = bmesh.new()
     bm.from_mesh(shell.data)
     bm.faces.remove(max(bm.faces, key=lambda f: f.normal.z))
+    bmesh.ops.reverse_faces(bm, faces=list(bm.faces))  # Cabin-facing skin.
     bm.to_mesh(shell.data)
     bm.free()
     box("Glass", (0, 0, 1), (1.1, 1.1, .01))
@@ -98,4 +99,39 @@ inspect("Door.0 and Door.1 make contact at 90")
 spec = car()
 bpy.data.objects["Arch.FL"].location.y = 4.38
 inspect("Wheel.FL and Arch.FL make contact at 90")
-print("contract: clean car and 9 injected faults passed")
+
+failures = []
+
+
+def expect_issue(label):
+    report = contract.run(spec, None)
+    if not any(label in s for s in report["issues"]):
+        failures.append(label)
+
+
+spec = car()
+mesh = bpy.data.objects["Steering"].data
+for item in mesh.uv_layers.active.data:
+    item.uv *= 1e-6
+mesh.update()
+expect_issue("collapsed UVs")
+spec = car()
+box("ShellPillar", (0, 0, 0), (.22, .22, .22))
+expect_issue("back faces")
+spec = car()
+close = box("ShellPocket", (0, 0, 0), (.025, .025, .025))
+close.data.flip_normals()
+expect_issue("too close")
+spec = car()
+part = box("InstancedTrim", (0, 0, 0))
+part.data.uv_layers.remove(part.data.uv_layers.active)
+part.data.update()
+collection = bpy.data.collections.new("Extra trim")
+collection.objects.link(part)
+bpy.context.scene.collection.objects.unlink(part)
+bpy.ops.object.collection_instance_add(collection=collection.name)
+expect_issue("InstancedTrim has no render UVs")
+bpy.context.object.hide_render = True
+inspect()
+assert not failures, failures
+print("contract: clean car and 13 injected faults passed")

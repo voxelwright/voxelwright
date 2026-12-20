@@ -1,5 +1,6 @@
 """Lead's installed-car checks. See contract.md for selectors and motion."""
 import fnmatch
+from itertools import chain
 import json
 import math
 from pathlib import Path
@@ -37,7 +38,9 @@ def _finish(objects, issues):
             for t in mesh.loop_triangles:
                 a, b, c = (layer.data[i].uv for i in t.loops)
                 area = abs((b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x))
-                if not math.isfinite(area) or area == 0:
+                # Twice the UV area. Reject footprints below 1/1000
+                # of one texel at 4096 square, including tiny nonzero UVs.
+                if not math.isfinite(area) or area < 2e-3 / 4096**2:
                     issues.append(f"{obj.name} has collapsed UVs at triangle {t.index}")
                     break
         for slot in obj.material_slots:
@@ -53,7 +56,8 @@ def _rays(shell, seats, targets, issues):
     for obj in shell:
         base = len(vertices)
         vertices.extend(obj.matrix_world @ v.co for v in obj.data.vertices)
-        faces.extend(tuple(base+i for i in t.vertices) for t in obj.data.loop_triangles)
+        winding = -1 if obj.matrix_world.is_negative else 1
+        faces.extend(tuple(base+i for i in tuple(t.vertices)[::winding]) for t in obj.data.loop_triangles)
     tree = BVHTree.FromPolygons(vertices, faces, all_triangles=True)
     directions = [(x, y, z) for x in (-1, 0, 1) for y in (-1, 0, 1)
                   for z in (-1, 0, 1) if x or y or z]
@@ -61,17 +65,27 @@ def _rays(shell, seats, targets, issues):
         z = (i + .5) / 2048 - 1
         r, a = math.sqrt(1-z*z), i * math.pi * (3-math.sqrt(5))
         directions.append((r*math.cos(a), r*math.sin(a), z))
-    misses = []
+    misses, seat_checks = [], []
     for seat in seats:
         aimed = [tuple(t-s for t, s in zip(point, seat)) for point in targets]
-        for direction in directions + aimed:
+        close = backs = 0
+        for i, direction in enumerate(directions + aimed):
             if not any(direction):
                 raise ValueError("A ray target coincides with a seat")
-            if tree.ray_cast(seat, direction)[0] is None:
+            hit, normal, _, distance = tree.ray_cast(seat, direction)
+            if hit is None:
                 misses.append(dict(seat_m=seat, direction=direction))
+            elif i < len(directions):  # Extra targeted probes must not bias the seat check.
+                close += distance < .1
+                backs += sum(a*b for a, b in zip(normal, direction)) > 0
+        seat_checks.append(dict(seat_m=seat, close=close, back_faces=backs, samples=len(directions)))
+        if close > len(directions)/2:
+            issues.append(f"Seat {seat} is too close to the shell on {close} rays")
+        if backs > len(directions)/2:
+            issues.append(f"Seat {seat} sees mostly back faces ({backs} rays), check placement and winding")
     if misses:
         issues.append(f"{len(misses)} cabin rays escaped, first {misses[0]}")
-    return dict(samples=len(seats)*(len(directions)+len(targets)), escaped=len(misses), first=misses[:20])
+    return dict(seats=seat_checks, samples=len(seats)*(len(directions)+len(targets)), escaped=len(misses), first=misses[:20])
 
 
 def _points(values):
@@ -147,7 +161,20 @@ def run(config, out):
     result = dict(issues=issues, matches=matches)
     if issues:
         return result
-    _finish(meshes.values(), issues)
+    # Instance transforms are unnecessary for UV and material checks. Inspect
+    # each evaluated source once while the depsgraph iterator is valid.
+    def instances():
+        seen = {o.original for o in meshes.values()}
+        for item in graph.object_instances:
+            if not item.is_instance or item.parent.original not in visible:
+                continue
+            obj = item.object
+            if (obj.type == 'MESH' and obj.data.polygons and not obj.hide_render
+                    and obj.original not in seen):
+                seen.add(obj.original)
+                yield obj
+
+    _finish(chain(meshes.values(), instances()), issues)
     shell = set(parts["body"] + parts["glass"]).union(*doors)
     result["rays"] = _rays([meshes[n] for n in sorted(shell)], seats, _points(config.get("targets_m", [])), issues)
     report = fit.run(dict(pairs=pairs), out)

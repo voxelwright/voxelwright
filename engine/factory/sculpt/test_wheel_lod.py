@@ -26,10 +26,25 @@ def master(root):
                                          major_radius=major, minor_radius=minor,
                                          rotation=(math.pi/2, 0, 0), location=(0, .005, 0))
         part(role, gray)
-    for role, radius, y in [("hub", .055, .04), ("rotor", .16, -.02)]:
-        bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=radius, depth=.025,
-                                            location=(0, y, 0), rotation=(math.pi/2, 0, 0))
-        part(role, .3)
+    bpy.ops.mesh.primitive_cylinder_add(vertices=128, radius=.055, depth=.025,
+                                        location=(0, .04, 0), rotation=(math.pi/2, 0, 0))
+    hub = part("hub", .3)
+    # A single stepped rotor. The outer disc sits behind the caliper and
+    # only the narrower mounting hat projects through its Y band.
+    rings = [(.16, -.045), (.16, -.025), (.065, -.025), (.065, .026)]
+    points = [(r*math.cos(i*math.pi/64), y, r*math.sin(i*math.pi/64))
+              for r, y in rings for i in range(128)]
+    faces = [tuple(range(128)), tuple(reversed(range(384, 512)))]
+    for start in (0, 128, 256):
+        for i in range(128):
+            a, b = start+i, start+(i+1)%128
+            faces.append((a, a+128, b+128, b))
+    mesh = bpy.data.meshes.new("Stepped")
+    mesh.from_pydata(points, [], faces)
+    rotor = bpy.data.objects.new("Disc", mesh)
+    bpy.context.scene.collection.objects.link(rotor)
+    bpy.context.view_layer.objects.active = rotor
+    part("rotor", .3)
     for i in range(6):
         a = i*math.pi/3
         bpy.ops.mesh.primitive_cube_add(location=(.12*math.cos(a), .04, .12*math.sin(a)),
@@ -41,12 +56,30 @@ def master(root):
         bmesh.ops.subdivide_edges(bm, edges=list(bm.edges), cuts=4, use_grid_fill=True)
         bm.to_mesh(obj.data)
         bm.free()
-    bpy.ops.mesh.primitive_cube_add(location=(.15, -.02, 0))
+    bpy.ops.mesh.primitive_cube_add(location=(.141, .002, 0))
     fixed = part("caliper", .12)
-    fixed.scale = (.025, .035, .05)
+    fixed.scale = (.018, .012, .025)
     bpy.ops.wm.save_as_mainfile(filepath=str(root/"wheel.blend"))
     bpy.ops.export_scene.gltf(filepath=str(root/"wheel.glb"), export_format='GLB', export_extras=True)
-    fixed.location.y = .02
+    hub.scale = (3.5, 3.5, 1)
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"hidden.blend"))
+    hub.location.y = .002
+    hub.scale = (2.5, 2.5, 1)
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"hub-hit.blend"))
+    hub.scale, hub.location.y = (1, 1, 1), .04
+    # Only the outer tip dips into the caliper Y band, well outside
+    # its swept radius.
+    for o in bpy.context.scene.objects:
+        if o.get("wheel_role") == "spoke":
+            for v in o.data.vertices:
+                if v.co.x > .99:
+                    v.co.y -= 3.5
+            o.data.update()
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"dished.blend"))
+    fixed.location.y = -.025
+    bpy.ops.wm.save_as_mainfile(filepath=str(root/"disc-hit.blend"))
+    # Between two installed spokes, on the path swept during rotation.
+    fixed.location = (.12, .04, .07)
     bpy.ops.wm.save_as_mainfile(filepath=str(root/"bad.blend"))
 
 
@@ -72,6 +105,21 @@ def run(source, out, error=None):
         for o in objects:
             assert o.name in tier["fixed" if o["wheel_role"] == "caliper" else "rolling"]
             assert o.data.polygons and all(t.area > 0 for t in o.data.loop_triangles)
+        if i:
+            tire = next(o.data for o in objects if o["wheel_role"] == "tire")
+            # Look for interpolated tread normals on the delivered mesh.
+            assert any(abs(tire.corner_normals[k].vector.dot(poly.normal)) < .99999
+                       for poly in tire.polygons for k in poly.loop_indices), f"L{i} flat tread"
+        if 0 < i < 4:
+            rotor = next(o for o in objects if o["wheel_role"] == "rotor")
+            coords = [rotor.matrix_world @ v.co for v in rotor.data.vertices]
+            assert all(y <= -.02 or math.hypot(x, z) < .1 for x, y, z in coords), f"L{i} buried caliper"
+            assert any(y > .02 and math.hypot(x, z) > .06 for x, y, z in coords), f"L{i} missing hat"
+            # End caps must keep sharp normals at the disc shoulder.
+            end_caps = [f for f in rotor.data.polygons if abs(f.normal.y) > .9999]
+            assert end_caps and all(rotor.data.corner_normals[k].vector.dot(f.normal) > .9999
+                                    for f in end_caps for k in f.loop_indices)
+            assert set(tier["clearance_by_role_m"]) == {"hub", "spoke", "rotor"}
         ground = min((o.matrix_world @ v.co).z for o in objects if o["wheel_role"] == "tire" for v in o.data.vertices)
         assert abs(ground+.34) < .0001
         assert sum(len(o.data.loop_triangles) for o in objects) == tier["triangles"] <= [50000,12000,3500,900,120][i]
@@ -88,5 +136,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for path in (root/"first").iterdir():
         assert path.read_bytes() == (root/"repeat"/path.name).read_bytes(), path.name
     run(root/"wheel.glb", root/"glb")
-    run(root/"bad.blend", root/"rejected", "caliper clearance")
-    print("wheel_lod: deterministic blend and GLB tiers, contact, split, fill and collision control passed", counts)
+    run(root/"dished.blend", root/"dished")
+    run(root/"bad.blend", root/"rejected", "spoke cannot certify 1 mm caliper clearance")
+    run(root/"disc-hit.blend", root/"disc-hit", "rotor cannot certify 1 mm caliper clearance")
+    run(root/"hub-hit.blend", root/"hub-hit", "hub cannot certify 1 mm caliper clearance")
+    run(root/"hidden.blend", root/"hidden", "rotor or hub hides the caliper")
+    print("wheel_lod: deterministic tiers, dished spokes, stepped rotor, normals and 4 rejection controls passed", counts)
