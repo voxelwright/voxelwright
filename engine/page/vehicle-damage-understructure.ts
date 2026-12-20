@@ -25,12 +25,14 @@ import { HUSK_DOOR_OPEN_EPS } from './husk-car.ts'
 import { SCULPTED_BONE, SCULPTED_PART_ID } from './sculpted-car-decode.ts'
 import type { SculptedCarManifest, SculptedCarRigSpec, Vec3 } from './sculpted-car-manifest.ts'
 import {
+  detachedWheelCornersFromFeet,
   glbMetersToCrashFineCell,
   resolveSculptedScaleFit,
   SCULPTED_PANEL_INDEX,
   type SculptedScaleFitInput,
 } from './vehicle-damage-map.ts'
 import { PANEL_BUCKLE_START_HEALTH } from './vehicle-damage-panels.ts'
+import { wheelHealthByCornerFromFeet } from './vehicle-damage-wheels.ts'
 import { wasmPtr, wasmView } from './wasm.ts'
 
 // ── Canonical 8 Under-Structure Reveal Zones & Thresholds ──────────────────
@@ -402,7 +404,23 @@ export function parseUnderstructureGlbMetadata(buffer: ArrayBuffer | Uint8Array)
   const meshes = doc.meshes ?? []
   const accessors = doc.accessors ?? []
   const sceneIdx = doc.scene ?? 0
-  const rootIds = doc.scenes?.[sceneIdx]?.nodes ?? nodes.map((_, i) => i)
+  let rootIds: readonly number[]
+  if (doc.scenes?.[sceneIdx]?.nodes) {
+    rootIds = doc.scenes[sceneIdx].nodes!
+  } else {
+    const childIds = new Set<number>()
+    for (let i = 0; i < nodes.length; i++) {
+      const ch = nodes[i]?.children
+      if (ch) {
+        for (let j = 0; j < ch.length; j++) childIds.add(ch[j])
+      }
+    }
+    const roots: number[] = []
+    for (let i = 0; i < nodes.length; i++) {
+      if (!childIds.has(i)) roots.push(i)
+    }
+    rootIds = roots
+  }
 
   const submeshes: UnderstructureSubmeshSpec[] = []
   const seen = new Set<number>()
@@ -580,12 +598,14 @@ export interface UnderstructureRevealInput {
   readonly detached_panels?: number
   /** 4-bit canonical sculpted detached wheel corner bitmask (`0: FL, 1: FR, 2: RL, 3: RR`). */
   readonly detachedWheels?: number
-  /** Alias matching `PhysicalVehicleDamage.detached_wheels` (canonical corner bits `0: FL .. 3: RR`). */
+  /** Raw `PhysicalVehicleDamage.detached_wheels` bitmask indexed by `motor.feet` (remapped via `feet` when provided). */
   readonly detached_wheels?: number
-  /** Authoritative 4-corner wheel health `[FL, FR, RL, RR]` in `[0, 1]`. */
+  /** Canonical 4-corner wheel health `[FL, FR, RL, RR]` in `[0, 1]`. */
   readonly wheelHealth?: ArrayLike<number> | null
-  /** Alias matching `PhysicalVehicleDamage.wheel_health`. */
+  /** Raw `PhysicalVehicleDamage.wheel_health` indexed by `motor.feet` (remapped via `feet` when provided). */
   readonly wheel_health?: ArrayLike<number> | null
+  /** Optional `motor.feet` layout (`[{ at: [x, y, z] }]`) used to remap `motor.feet`-indexed `detached_wheels` / `wheel_health` into canonical `[FL, FR, RL, RR]` corners. */
+  readonly feet?: readonly { readonly at: readonly [number, number, number] }[] | null
   /** Front-left (driver) door open angle in radians (`0` closed). */
   readonly doorFL?: number
   /** Front-right (passenger) door open angle in radians (`0` closed). */
@@ -617,6 +637,8 @@ const finiteHealth = (arr: ArrayLike<number> | null | undefined, idx: number): n
 const finiteNonNeg = (v: number | undefined): number =>
   typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0
 
+const wheelHealthCornerScratch: [number, number, number, number] = [1, 1, 1, 1]
+
 /**
  * Evaluates the 8-bit mechanical under-structure reveal mask (`0`..`0xff`) from live vehicle state.
  * Zero allocations.
@@ -625,16 +647,36 @@ const finiteNonNeg = (v: number | undefined): number =>
  *   doors, and wheels are intact and closed.
  * - **Instant reveal:** Reveals `front`, `rear`, `door_L`, `door_R`, and `wheel_FL/FR/RL/RR` the moment
  *   the covering panel/wheel unlatches, buckles, opens, crushes past threshold, or detaches.
+ * - **Foot-order safety:** Raw `PhysicalVehicleDamage` snake_case fields (`detached_wheels`, `wheel_health`)
+ *   are indexed by `motor.feet` (which may be rear-first) and are remapped into canonical `[FL, FR, RL, RR]`
+ *   corners via `detachedWheelCornersFromFeet` / `wheelHealthByCornerFromFeet` whenever `feet` is provided.
  */
 export function computeUnderstructureRevealMask(
   input: UnderstructureRevealInput | null | undefined,
 ): number {
   if (!input) return UNDERSTRUCTURE_REVEAL_BIT.NONE
 
+  const frontAxis = (input.front ?? input.deform?.front ?? 0) & 3
+  const feet = input.feet ?? undefined
   const panelHealth = input.panelHealth ?? input.panel_health ?? null
   const detachedPanels = (((input.detachedPanels ?? 0) | (input.detached_panels ?? 0)) & 0x3f) >>> 0
-  const detachedWheels = (((input.detachedWheels ?? 0) | (input.detached_wheels ?? 0)) & 0x0f) >>> 0
-  const wheelHealth = input.wheelHealth ?? input.wheel_health ?? null
+  const rawDetachedFeet = (input.detached_wheels ?? 0) & 0x0f
+  const mappedDetachedFeet = rawDetachedFeet !== 0
+    ? detachedWheelCornersFromFeet(rawDetachedFeet, feet, frontAxis)
+    : 0
+  const detachedWheels = (((input.detachedWheels ?? 0) & 0x0f) | mappedDetachedFeet) >>> 0
+
+  let wheelHealth: ArrayLike<number> | null = input.wheelHealth ?? null
+  if (input.wheel_health) {
+    const mapped = wheelHealthByCornerFromFeet(wheelHealthCornerScratch, input.wheel_health, feet, frontAxis)
+    if (wheelHealth) {
+      for (let c = 0; c < 4; c++) {
+        const canonical = finiteHealth(wheelHealth, c)
+        if (canonical < mapped[c]) mapped[c] = canonical
+      }
+    }
+    wheelHealth = mapped
+  }
   const hullCrush = input.hullCrush ?? input.hull_crush ?? null
   const partMask = input.partMask !== undefined ? (input.partMask >>> 0) : (HERO_ALL_PARTS >>> 0)
   const partHidden = (~partMask) >>> 0
@@ -643,7 +685,6 @@ export function computeUnderstructureRevealMask(
   const doorFR = finiteNonNeg(input.doorFR)
   const hoodDamage = finiteNonNeg(input.hoodDamage ?? input.deform?.hoodDamage)
 
-  const frontAxis = (input.front ?? input.deform?.front ?? 0) & 3
   const frontFace = frontAxis === 0 ? 3 : frontAxis === 1 ? 0 : frontAxis === 2 ? 5 : 2
   const rearFace = frontAxis === 0 ? 0 : frontAxis === 1 ? 3 : frontAxis === 2 ? 2 : 5
   const frontCrush = Math.max(
@@ -740,6 +781,8 @@ export interface UnderstructureEffectAnchorInput {
   readonly pose: UnderstructurePoseLike
   /** Dimensionless `scaleFit`, `SculptedCarFit`, or manifest length pair (`lengthMm` / `authoredLengthMeters`). */
   readonly scaleFit: SculptedScaleFitInput
+  /** Optional pre-resolved `cellsPerMeter` (`10 * fit`) to skip `scaleFit` lookup on hot paths. */
+  readonly cellsPerMeter?: number
   /** Optional authored anchors from manifest or parsed GLB metadata (`+X` nose, `+Y` up, `-Z` driver left, meters). */
   readonly anchors?: {
     readonly radiatorAnchor?: Vec3 | null
@@ -790,6 +833,10 @@ export interface UnderstructureEffectAnchorsResult {
   stage: UnderstructureEngineEffectStage
   /** True when `stage !== 'none'` (`level >= 0.25`). */
   active: boolean
+  /** True when a live `crashGrid` was sampled and applied to the anchor positions (`false` when omitted). */
+  crashApplied: boolean
+  /** True when `pose.off` + `pose.size` box-center offset was applied to the world transform. */
+  boxOffsetApplied: boolean
 }
 
 /** Allocates one reusable scratch record for zero-allocation `computeUnderstructureEffectAnchorsInto`. */
@@ -806,6 +853,8 @@ export function createUnderstructureEffectAnchorsScratch(): UnderstructureEffect
     level: 0,
     stage: 'none',
     active: false,
+    crashApplied: false,
+    boxOffsetApplied: false,
   }
 }
 
@@ -862,10 +911,32 @@ function resolveFallbackBoundsMeters(
 const fallbackMinScratch: [number, number, number] = [0, 0, 0]
 const fallbackMaxScratch: [number, number, number] = [0, 0, 0]
 
+/** Zero-allocation scalar extraction of `cellsPerMeter` (`10 * fit`) from `SculptedScaleFitInput`. */
+function resolveCellsPerMeterFast(scaleFit: SculptedScaleFitInput, explicitCpm?: number): number {
+  if (explicitCpm !== undefined) {
+    if (!Number.isFinite(explicitCpm) || !(explicitCpm > 0)) {
+      throw new RangeError(`cellsPerMeter must be a finite positive number (got ${String(explicitCpm)})`)
+    }
+    return explicitCpm
+  }
+  let fit: number
+  if (typeof scaleFit === 'number') {
+    fit = scaleFit
+  } else if ('fit' in scaleFit) {
+    fit = scaleFit.fit
+  } else {
+    fit = (scaleFit.lengthMm / 1000) / scaleFit.authoredLengthMeters
+  }
+  if (!Number.isFinite(fit) || !(fit > 0)) {
+    throw new RangeError(`scaleFit must be a finite positive number (got ${String(fit)})`)
+  }
+  return 10 * fit
+}
+
 /**
  * Transforms one authored GLB meter point `[mx, my, mz]` into world 10 cm cells using the exact
  * `huskModelMatrix` + `fillSculptedRig` rigid-body convention (`pos - origin + R(rot) * (boxCenterOffset + m * cellsPerMeter)`).
- * Zero allocations.
+ * Zero allocations. Throws `RangeError` if `pose.off` is supplied without a valid `pose.size`.
  */
 export function transformGlbAnchorToWorldInto(
   pointMeters: Vec3,
@@ -875,11 +946,12 @@ export function transformGlbAnchorToWorldInto(
   origin: Vec3 = ZERO_ORIGIN,
 ): [number, number, number] {
   const q = pose.rot
-  const qLen = Math.hypot(q[0], q[1], q[2], q[3])
-  const x = qLen > 1e-8 ? q[0] / qLen : 0
-  const y = qLen > 1e-8 ? q[1] / qLen : 0
-  const z = qLen > 1e-8 ? q[2] / qLen : 0
-  const w = qLen > 1e-8 ? q[3] / qLen : 1
+  const q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3]
+  const qLen = Math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
+  const x = qLen > 1e-8 ? q0 / qLen : 0
+  const y = qLen > 1e-8 ? q1 / qLen : 0
+  const z = qLen > 1e-8 ? q2 / qLen : 0
+  const w = qLen > 1e-8 ? q3 / qLen : 1
 
   const xx = x * x, yy = y * y, zz = z * z
   const xy = x * y, xz = x * z, yz = y * z
@@ -888,10 +960,15 @@ export function transformGlbAnchorToWorldInto(
   const r01 = 2 * (xy - wz), r11 = 1 - 2 * (xx + zz), r21 = 2 * (yz + wx)
   const r02 = 2 * (xz + wy), r12 = 2 * (yz - wx), r22 = 1 - 2 * (xx + yy)
 
-  const hasBoxOffset = pose.off !== undefined && isFiniteVec3(pose.off) && pose.size !== undefined && isFiniteVec3(pose.size)
-  const tx = hasBoxOffset ? pose.size[0] * 0.5 - pose.off[0] : 0
-  const ty = hasBoxOffset ? -pose.off[1] : 0
-  const tz = hasBoxOffset ? pose.size[2] * 0.5 - pose.off[2] : 0
+  const hasOff = pose.off !== undefined
+  const hasSize = pose.size !== undefined && isFiniteVec3(pose.size)
+  if (hasOff && (!isFiniteVec3(pose.off) || !hasSize)) {
+    throw new RangeError('transformGlbAnchorToWorldInto: pose.off requires a valid finite pose.size')
+  }
+  const hasBoxOffset = hasOff && hasSize
+  const tx = hasBoxOffset ? pose.size![0] * 0.5 - pose.off![0] : 0
+  const ty = hasBoxOffset ? -pose.off![1] : 0
+  const tz = hasBoxOffset ? pose.size![2] * 0.5 - pose.off![2] : 0
 
   const lx = tx + pointMeters[0] * cellsPerMeter
   const ly = ty + pointMeters[1] * cellsPerMeter
@@ -905,23 +982,23 @@ export function transformGlbAnchorToWorldInto(
 
 function applyOptionalCrashGridOffset(
   meters: [number, number, number],
-  crashGrid: CrashGridShown | null | undefined,
+  crashGrid: CrashGridShown,
   cellsPerMeter: number,
-  coarseSize: Vec3 | undefined,
+  coarseSize: Vec3,
   per: number,
   low: Vec3,
-): void {
-  if (!crashGrid || !coarseSize || !(coarseSize[0] > 0 && coarseSize[1] > 0 && coarseSize[2] > 0)) return
+): boolean {
   // Exact match to `glbMetersToCrashFineCell` & `crashFineDeltaToGlbMeters` with zero allocations.
   anchorFinePtScratch[0] = (coarseSize[0] * 0.5 + meters[0] * cellsPerMeter - low[0]) * per
   anchorFinePtScratch[1] = (meters[1] * cellsPerMeter - low[1]) * per
   anchorFinePtScratch[2] = (coarseSize[2] * 0.5 + meters[2] * cellsPerMeter - low[2]) * per
   const disp = sampleCrashGrid(crashGrid, anchorFinePtScratch, anchorCrashScratch)
-  if (!Number.isFinite(disp[0] + disp[1] + disp[2])) return
+  if (!Number.isFinite(disp[0] + disp[1] + disp[2])) return false
   const invScale = 1 / (cellsPerMeter * per)
   meters[0] += disp[0] * invScale
   meters[1] += disp[1] * invScale
   meters[2] += disp[2] * invScale
+  return true
 }
 
 /**
@@ -934,7 +1011,7 @@ export function computeUnderstructureEffectAnchorsInto(
   input: UnderstructureEffectAnchorInput,
   out: UnderstructureEffectAnchorsResult,
 ): UnderstructureEffectAnchorsResult {
-  const { cellsPerMeter } = resolveSculptedScaleFit(input.scaleFit)
+  const cellsPerMeter = resolveCellsPerMeterFast(input.scaleFit, input.cellsPerMeter)
   const origin = input.origin ?? ZERO_ORIGIN
   const rawRad = input.anchors?.radiatorAnchor
   const rawEng = input.anchors?.engineBaySteamAnchor
@@ -978,25 +1055,33 @@ export function computeUnderstructureEffectAnchorsInto(
     out.engineBaySource = 'fallback'
   }
 
+  let crashApplied = false
   if (input.crashGrid) {
+    const coarse = input.coarseSize ?? input.pose.size
+    if (!coarse || !isFiniteVec3(coarse) || !(coarse[0] > 0 && coarse[1] > 0 && coarse[2] > 0)) {
+      throw new RangeError('computeUnderstructureEffectAnchorsInto: crashGrid requires positive coarseSize or pose.size')
+    }
     const per = input.per && Number.isFinite(input.per) && input.per > 0 ? input.per : FINE_LOOK_PER
     const low = input.low ?? ZERO_ORIGIN
-    const coarse = input.coarseSize ?? input.pose.size
-    applyOptionalCrashGridOffset(out.radiatorMeters, input.crashGrid, cellsPerMeter, coarse, per, low)
-    applyOptionalCrashGridOffset(out.engineBayMeters, input.crashGrid, cellsPerMeter, coarse, per, low)
+    const rOk = applyOptionalCrashGridOffset(out.radiatorMeters, input.crashGrid, cellsPerMeter, coarse, per, low)
+    const eOk = applyOptionalCrashGridOffset(out.engineBayMeters, input.crashGrid, cellsPerMeter, coarse, per, low)
+    crashApplied = rOk && eOk
   }
+  out.crashApplied = crashApplied
+  out.boxOffsetApplied = input.pose.off !== undefined && input.pose.size !== undefined
 
   transformGlbAnchorToWorldInto(out.radiatorMeters, input.pose, cellsPerMeter, out.radiatorWorld, origin)
   transformGlbAnchorToWorldInto(out.engineBayMeters, input.pose, cellsPerMeter, out.engineBayWorld, origin)
 
   // Horizontal outward nose vector (+X rotated by pose.rot, projected onto XZ for puffs.ts engine plume clearing).
   const q = input.pose.rot
-  const qLen = Math.hypot(q[0], q[1], q[2], q[3])
+  const q0 = q[0], q1 = q[1], q2 = q[2], q3 = q[3]
+  const qLen = Math.sqrt(q0 * q0 + q1 * q1 + q2 * q2 + q3 * q3)
   if (qLen > 1e-8) {
-    const x = q[0] / qLen, y = q[1] / qLen, z = q[2] / qLen, w = q[3] / qLen
+    const x = q0 / qLen, y = q1 / qLen, z = q2 / qLen, w = q3 / qLen
     const fx = 1 - 2 * (y * y + z * z)
     const fz = 2 * (x * z - w * y)
-    const hLen = Math.hypot(fx, fz)
+    const hLen = Math.sqrt(fx * fx + fz * fz)
     if (hLen > 1e-4) {
       out.outDir[0] = fx / hLen
       out.outDir[1] = 0
@@ -1060,6 +1145,8 @@ export interface OccupantSurvivalEnvelopeInput {
   readonly per?: number
   /** Optional coarse crop low offset in 10 cm body cells (defaults to `[0, 0, 0]`). */
   readonly low?: Vec3
+  /** Optional explicit fine-cell grid upper extent (e.g. `sculptedCrashRestBox().size` when cropped). */
+  readonly fineSize?: Vec3
   /** Optional authored cabin node AABBs; moving outer door trim nodes are explicitly excluded. */
   readonly cabinNodes?: readonly CabinNodeBoundsInput[] | null
 }
@@ -1069,18 +1156,22 @@ export interface OccupantSurvivalEnvelope {
   readonly cabinBox: CabinBox
   /** Same rigid occupant survival box in authored GLB meters (`+X` nose, `+Y` up, `-Z` driver left). */
   readonly boxMeters: { readonly min: readonly [number, number, number]; readonly max: readonly [number, number, number] }
-  /** Canonical driver/passenger/steering/footwell/head/cowl reference points strictly inside the envelope. */
+  /** Canonical driver/passenger/steering/footwell/head/cowl reference points (unclamped true occupant coordinates). */
   readonly referencePoints: readonly OccupantReferencePoint[]
   /** Rigid cabin core node names included when `cabinNodes` were supplied. */
   readonly includedCoreNodes: readonly string[]
   /** Moving outer door-trim node names explicitly excluded (e.g. `Cabin.Door.L`, `Cabin.Door.R`). */
   readonly excludedDoorTrimNodes: readonly string[]
+  /** Included core nodes whose authored bounds exceeded outer body/door clearance and had to be clipped (empty when every core node fits cleanly). */
+  readonly clippedCoreNodes: readonly string[]
+  /** Supplied `cabinNodes` that were neither excluded door trim nor matched occupant core nodes (e.g. `Cabin.Fixed` outer shell). */
+  readonly unmatchedCabinNodes: readonly string[]
 }
 
 const DOOR_TRIM_NAME_RE =
   /^(?:Cabin\.(?:Door|Release|Key\.Door)\b|Door_[FR][LR]\b|Interior[_.\s-]*Door\b|.*(?:DoorTrim|DoorPanel|DoorCard))/i
 const CORE_OCCUPANT_NODE_RE =
-  /\b(?:Seat|Steering|SteeringWheel|Pedal|Display|Dash|Cowl|Footwell|Console|Headrest|Paddle|Horn|Stalk|Tach|Speed|Gear)\b/i
+  /(?:Seat|Steering|Pedal|Display|Dash|Cowl|Footwell|Console|Headrest|Paddle|Horn|Stalk|Tach|Speed|Gear)/i
 
 /**
  * Returns `true` for moving outer door or interior door-trim nodes (`Cabin.Door.L/R`, `Door_FL/FR`,
@@ -1175,6 +1266,8 @@ export function computeOccupantSurvivalEnvelope(
   // Track inner face of any excluded door trim nodes so rigid cabin lateral bounds stay strictly clear of moving doors.
   const includedCoreNodes: string[] = []
   const excludedDoorTrimNodes: string[] = []
+  const unmatchedCabinNodes: string[] = []
+  const coreNodeRecords: CabinNodeBoundsInput[] = []
   let doorInnerAbsZ = Infinity
 
   if (input.cabinNodes) {
@@ -1189,8 +1282,12 @@ export function computeOccupantSurvivalEnvelope(
         }
         continue
       }
-      if (!CORE_OCCUPANT_NODE_RE.test(node.name)) continue
+      if (!CORE_OCCUPANT_NODE_RE.test(node.name)) {
+        unmatchedCabinNodes.push(node.name)
+        continue
+      }
       includedCoreNodes.push(node.name)
+      coreNodeRecords.push(node)
       if (node.minMeters[0] < minX) minX = node.minMeters[0]
       if (node.maxMeters[0] > maxX) maxX = node.maxMeters[0]
       if (node.minMeters[1] < minY) minY = node.minMeters[1]
@@ -1200,8 +1297,9 @@ export function computeOccupantSurvivalEnvelope(
     }
   }
 
-  // Keep front/rear crumple zones free (never let core bounds reach outer bumpers) and clamp strictly inboard of door trim.
-  const maxLongHalf = Math.max(0.6, bodyLengthMeters * 0.34)
+  // Keep bounds strictly inside the physical body shell (leaving at least a 0.12 m outer skin margin so cab-forward
+  // pedal boxes stay fully protected while never overflowing outside the vehicle) and strictly inboard of door trim.
+  const maxLongHalf = Math.max(0.6, bodyLengthMeters * 0.5 - 0.12)
   minX = Math.max(-maxLongHalf, minX)
   maxX = Math.min(maxLongHalf, maxX)
   if (Number.isFinite(doorInnerAbsZ)) {
@@ -1226,11 +1324,28 @@ export function computeOccupantSurvivalEnvelope(
     maxZ = 0.55
   }
 
+  // Record any included core node whose authored extent had to be clipped by outer shell / door clearance.
+  const clippedCoreNodes: string[] = []
+  const CLIP_EPS = 1e-4
+  for (let i = 0; i < coreNodeRecords.length; i++) {
+    const n = coreNodeRecords[i]
+    if (
+      n.minMeters[0] < minX - CLIP_EPS ||
+      n.maxMeters[0] > maxX + CLIP_EPS ||
+      n.minMeters[1] < minY - CLIP_EPS ||
+      n.maxMeters[1] > maxY + CLIP_EPS ||
+      n.minMeters[2] < minZ - CLIP_EPS ||
+      n.maxMeters[2] > maxZ + CLIP_EPS
+    ) {
+      clippedCoreNodes.push(n.name)
+    }
+  }
+
   const rawMinFine = glbMetersToCrashFineCell([minX, minY, minZ], fit, coarseSize, per, low)
   const rawMaxFine = glbMetersToCrashFineCell([maxX, maxY, maxZ], fit, coarseSize, per, low)
-  const fineMaxX = coarseSize[0] * per
-  const fineMaxY = coarseSize[1] * per
-  const fineMaxZ = coarseSize[2] * per
+  const fineMaxX = input.fineSize && isFiniteVec3(input.fineSize) ? input.fineSize[0] : Math.max(0, (coarseSize[0] - low[0]) * per)
+  const fineMaxY = input.fineSize && isFiniteVec3(input.fineSize) ? input.fineSize[1] : Math.max(0, (coarseSize[1] - low[1]) * per)
+  const fineMaxZ = input.fineSize && isFiniteVec3(input.fineSize) ? input.fineSize[2] : Math.max(0, (coarseSize[2] - low[2]) * per)
 
   const fineMin: [number, number, number] = [
     Math.max(0, Math.min(fineMaxX, rawMinFine[0])),
@@ -1245,19 +1360,15 @@ export function computeOccupantSurvivalEnvelope(
 
   const clampedMetersMin: [number, number, number] = [minX, minY, minZ]
   const clampedMetersMax: [number, number, number] = [maxX, maxY, maxZ]
-  const clampPointMeters = (p: Vec3): [number, number, number] => [
-    Math.max(minX + 0.02, Math.min(maxX - 0.02, p[0])),
-    Math.max(minY + 0.02, Math.min(maxY - 0.02, p[1])),
-    Math.max(minZ + 0.02, Math.min(maxZ - 0.02, p[2])),
-  ]
 
+  // Keep true unclamped occupant coordinates so any gap in survival-box coverage fails verification honestly.
   const seatZ = seat[2] !== 0 ? seat[2] : -0.35
   const rawRefs: readonly [string, Vec3][] = [
-    ['driver_seat_hip', [seat[0], Math.max(minY + 0.08, floorY + 0.06), seatZ]],
-    ['driver_head_clearance', [seat[0] - 0.12, Math.min(maxY - 0.06, seat[1] + 0.72), seatZ]],
-    ['passenger_seat_hip', [seat[0], Math.max(minY + 0.08, floorY + 0.06), -seatZ]],
+    ['driver_seat_hip', [seat[0], floorY + 0.06, seatZ]],
+    ['driver_head_clearance', [seat[0] - 0.12, Math.min(ceilY - 0.06, seat[1] + 0.72), seatZ]],
+    ['passenger_seat_hip', [seat[0], floorY + 0.06, -seatZ]],
     ['steering_wheel_center', sw ? sw.centerMeters : [seat[0] + 0.28, floorY + 0.48, seatZ]],
-    ['driver_footwell', [maxX - 0.08, minY + 0.08, seatZ * 0.85]],
+    ['driver_footwell', [maxX - 0.08, Math.max(minY + 0.04, floorY - 0.04), seatZ * 0.85]],
     ['cowl_dash_center', [
       manifest.display ? manifest.display.planeOriginMeters[0] : maxX - 0.12,
       manifest.display ? manifest.display.planeOriginMeters[1] : (minY + maxY) * 0.62,
@@ -1266,7 +1377,7 @@ export function computeOccupantSurvivalEnvelope(
   ]
 
   const referencePoints: OccupantReferencePoint[] = rawRefs.map(([name, pt]) => {
-    const m = clampPointMeters(pt)
+    const m: [number, number, number] = [pt[0], pt[1], pt[2]]
     const f = glbMetersToCrashFineCell(m, fit, coarseSize, per, low)
     return Object.freeze({
       name,
@@ -1287,6 +1398,8 @@ export function computeOccupantSurvivalEnvelope(
     referencePoints: Object.freeze(referencePoints),
     includedCoreNodes: Object.freeze(includedCoreNodes),
     excludedDoorTrimNodes: Object.freeze(excludedDoorTrimNodes),
+    clippedCoreNodes: Object.freeze(clippedCoreNodes),
+    unmatchedCabinNodes: Object.freeze(unmatchedCabinNodes),
   })
 }
 
@@ -1355,6 +1468,8 @@ export interface CabinCoherenceReport {
   readonly maxIntrusionMm: number
   readonly maxGridDisplacementFine: number
   readonly maxGridDisplacementMm: number
+  /** Whole-grid exterior sweep maximum penetration into `survivalBox` across every exterior texel (`0.0 mm` when clear). */
+  readonly maxGridExteriorIntrusionMm: number
   readonly failedPoints: readonly CabinCoherencePointResult[]
   readonly points: readonly CabinCoherencePointResult[]
   readonly grid: CrashGridShown
@@ -1405,17 +1520,151 @@ function inferCoarseSizeFromInputs(
   ]
 }
 
-const f16DecodeTable = new Float32Array(1 << 16)
-for (let h = 0; h < f16DecodeTable.length; h++) {
-  const e = (h >> 10) & 31, f = h & 1023, sign = h & 0x8000 ? -1 : 1
-  f16DecodeTable[h] = e === 0 ? sign * f * 2 ** -24 : e === 31 ? (f ? NaN : sign * Infinity) : sign * (1 + f / 1024) * 2 ** (e - 15)
+let f16DecodeTableLazy: Float32Array | null = null
+function getF16DecodeTable(): Float32Array {
+  if (!f16DecodeTableLazy) {
+    const t = new Float32Array(1 << 16)
+    for (let h = 0; h < t.length; h++) {
+      const e = (h >> 10) & 31, f = h & 1023, sign = h & 0x8000 ? -1 : 1
+      t[h] = e === 0 ? sign * f * 2 ** -24 : e === 31 ? (f ? NaN : sign * Infinity) : sign * (1 + f / 1024) * 2 ** (e - 15)
+    }
+    f16DecodeTableLazy = t
+  }
+  return f16DecodeTableLazy
+}
+
+/**
+ * Evaluates interior displacement and whole-grid + sampled exterior intrusion against `survivalBox`
+ * on an already-built `CrashGridShown` (used internally by `verifyCabinCoherence` and available for
+ * negative unclamped-grid comparison checks).
+ */
+export function evaluateCabinCoherenceOnGrid(
+  grid: CrashGridShown,
+  survivalBox: CabinBox,
+  samplePoints: readonly CabinCoherenceSampleInput[],
+  mmPerFineCell: number,
+  impactCount = 0,
+): CabinCoherenceReport {
+  if (!isValidBoundsMeters(survivalBox.min, survivalBox.max)) {
+    throw new RangeError('evaluateCabinCoherenceOnGrid: survivalBox min/max must be finite with min <= max')
+  }
+  if (!Array.isArray(samplePoints) || samplePoints.length === 0) {
+    throw new RangeError('evaluateCabinCoherenceOnGrid: samplePoints must contain at least one point')
+  }
+  if (!Number.isFinite(mmPerFineCell) || !(mmPerFineCell > 0)) {
+    throw new RangeError(`evaluateCabinCoherenceOnGrid: mmPerFineCell must be finite positive (got ${String(mmPerFineCell)})`)
+  }
+  const normalizedSamples: CabinCoherenceSamplePoint[] = samplePoints.map((entry, idx) => {
+    if (Array.isArray(entry)) {
+      if (!isFiniteVec3(entry)) {
+        throw new RangeError(`evaluateCabinCoherenceOnGrid: samplePoints[${idx}] must be a finite Vec3`)
+      }
+      const role: 'interior' | 'exterior' = pointInsideBox(entry, survivalBox) ? 'interior' : 'exterior'
+      return { name: `point_${idx}`, fine: entry, role }
+    }
+    const obj = entry as CabinCoherenceSamplePoint
+    if (!obj || !isFiniteVec3(obj.fine)) {
+      throw new RangeError(`evaluateCabinCoherenceOnGrid: samplePoints[${idx}].fine must be a finite Vec3`)
+    }
+    const role: 'interior' | 'exterior' = obj.role ?? (pointInsideBox(obj.fine, survivalBox) ? 'interior' : 'exterior')
+    return { name: obj.name || `point_${idx}`, fine: obj.fine, role }
+  })
+
+  const f16DecodeTable = getF16DecodeTable()
+  const packedCopy = grid.grid
+  const [nx, ny, nz] = grid.dims
+  const texel = grid.texel
+  let maxGridDispFine = 0
+  let maxGridExtIntrusionFine = 0
+  for (let z = 0, idx = 0; z < nz; z++) {
+    const cz = (z + 0.5) * texel
+    for (let y = 0; y < ny; y++) {
+      const cy = (y + 0.5) * texel
+      for (let x = 0; x < nx; x++, idx += 4) {
+        const dx = f16DecodeTable[packedCopy[idx]]
+        const dy = f16DecodeTable[packedCopy[idx + 1]]
+        const dz = f16DecodeTable[packedCopy[idx + 2]]
+        const mag = Math.sqrt(dx * dx + dy * dy + dz * dz)
+        if (mag > maxGridDispFine) maxGridDispFine = mag
+        if (mag > 0) {
+          const cx = (x + 0.5) * texel
+          if (!pointInsideBox([cx, cy, cz], survivalBox)) {
+            const pen = penetrationDepthIntoBox([cx + dx, cy + dy, cz + dz], survivalBox)
+            if (pen > maxGridExtIntrusionFine) maxGridExtIntrusionFine = pen
+          }
+        }
+      }
+    }
+  }
+
+  const scratch = [0, 0, 0, 0]
+  const points: CabinCoherencePointResult[] = []
+  const failedPoints: CabinCoherencePointResult[] = []
+  let maxInteriorDispFine = 0
+  let maxIntrusionFine = 0
+
+  for (let i = 0; i < normalizedSamples.length; i++) {
+    const sp = normalizedSamples[i]
+    const d = sampleCrashGrid(grid, sp.fine, scratch)
+    const dispFine = Math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+    const dispMm = dispFine * mmPerFineCell
+    const moved: Vec3 = [sp.fine[0] + d[0], sp.fine[1] + d[1], sp.fine[2] + d[2]]
+
+    let intrusionFine = 0
+    let clear = true
+    if (sp.role === 'interior') {
+      if (dispFine > maxInteriorDispFine) maxInteriorDispFine = dispFine
+      // Interior occupant points inside the survival envelope must remain strictly undeformed (`0.0 mm`).
+      intrusionFine = dispFine
+      clear = dispFine === 0
+    } else {
+      intrusionFine = penetrationDepthIntoBox(moved, survivalBox)
+      clear = intrusionFine === 0
+    }
+    if (intrusionFine > maxIntrusionFine) maxIntrusionFine = intrusionFine
+
+    const result: CabinCoherencePointResult = Object.freeze({
+      name: sp.name,
+      role: sp.role ?? 'interior',
+      restFine: Object.freeze([sp.fine[0], sp.fine[1], sp.fine[2]] as const),
+      displacementFine: Object.freeze([d[0], d[1], d[2]] as const),
+      displacementMm: dispMm,
+      intrusionFine,
+      intrusionMm: intrusionFine * mmPerFineCell,
+      strain: d[3],
+      clear,
+    })
+    points.push(result)
+    if (!clear) failedPoints.push(result)
+  }
+
+  const maxGridExtIntrusionMm = maxGridExtIntrusionFine * mmPerFineCell
+  if (maxGridExtIntrusionFine > maxIntrusionFine) maxIntrusionFine = maxGridExtIntrusionFine
+
+  return Object.freeze({
+    ok: failedPoints.length === 0 && maxGridExtIntrusionFine === 0,
+    dims: grid.dims,
+    texel,
+    impactCount,
+    maxInteriorDisplacementFine: maxInteriorDispFine,
+    maxInteriorDisplacementMm: maxInteriorDispFine * mmPerFineCell,
+    maxIntrusionFine,
+    maxIntrusionMm: maxIntrusionFine * mmPerFineCell,
+    maxGridDisplacementFine: maxGridDispFine,
+    maxGridDisplacementMm: maxGridDispFine * mmPerFineCell,
+    maxGridExteriorIntrusionMm: maxGridExtIntrusionMm,
+    failedPoints: Object.freeze(failedPoints),
+    points: Object.freeze(points),
+    grid,
+  })
 }
 
 /**
  * Deterministic `core.wasm` `crash_field.rs` cabin-coherence verifier.
  * Builds a real `core.wasm` 3D crash-field grid clamped by `survivalBox` across the supplied impacts
- * and proves **0.0 mm intrusion** into the occupant survival envelope (and exact 0.0 mm displacement
- * for every interior driver/seat/steering/footwell/head/cowl point).
+ * and proves **0.0 mm intrusion** into the occupant survival envelope (exact 0.0 mm displacement
+ * for every interior driver/seat/steering/footwell/head/cowl point and 0.0 mm exterior penetration
+ * across both sampled probes and a whole-grid exterior texel sweep).
  */
 export function verifyCabinCoherence(
   coreWasm: CrashFieldCoreWasm,
@@ -1563,71 +1812,7 @@ export function verifyCabinCoherence(
     rig: null,
   }
 
-  let maxGridDispFine = 0
-  for (let i = 0; i < texels * 4; i += 4) {
-    const dx = f16DecodeTable[packedCopy[i]]
-    const dy = f16DecodeTable[packedCopy[i + 1]]
-    const dz = f16DecodeTable[packedCopy[i + 2]]
-    const mag = Math.hypot(dx, dy, dz)
-    if (mag > maxGridDispFine) maxGridDispFine = mag
-  }
-
-  const scratch = [0, 0, 0, 0]
-  const points: CabinCoherencePointResult[] = []
-  const failedPoints: CabinCoherencePointResult[] = []
-  let maxInteriorDispFine = 0
-  let maxIntrusionFine = 0
-
-  for (let i = 0; i < normalizedSamples.length; i++) {
-    const sp = normalizedSamples[i]
-    const d = sampleCrashGrid(grid, sp.fine, scratch)
-    const dispFine = Math.hypot(d[0], d[1], d[2])
-    const dispMm = dispFine * mmPerFineCell
-    const moved: Vec3 = [sp.fine[0] + d[0], sp.fine[1] + d[1], sp.fine[2] + d[2]]
-
-    let intrusionFine = 0
-    let clear = true
-    if (sp.role === 'interior') {
-      if (dispFine > maxInteriorDispFine) maxInteriorDispFine = dispFine
-      // Interior occupant points inside the survival envelope must remain strictly undeformed (`0.0 mm`).
-      intrusionFine = dispFine
-      clear = dispFine === 0
-    } else {
-      intrusionFine = penetrationDepthIntoBox(moved, survivalBox)
-      clear = intrusionFine === 0
-    }
-    if (intrusionFine > maxIntrusionFine) maxIntrusionFine = intrusionFine
-
-    const result: CabinCoherencePointResult = Object.freeze({
-      name: sp.name,
-      role: sp.role ?? 'interior',
-      restFine: Object.freeze([sp.fine[0], sp.fine[1], sp.fine[2]] as const),
-      displacementFine: Object.freeze([d[0], d[1], d[2]] as const),
-      displacementMm: dispMm,
-      intrusionFine,
-      intrusionMm: intrusionFine * mmPerFineCell,
-      strain: d[3],
-      clear,
-    })
-    points.push(result)
-    if (!clear) failedPoints.push(result)
-  }
-
-  return Object.freeze({
-    ok: failedPoints.length === 0,
-    dims,
-    texel,
-    impactCount: impacts.length,
-    maxInteriorDisplacementFine: maxInteriorDispFine,
-    maxInteriorDisplacementMm: maxInteriorDispFine * mmPerFineCell,
-    maxIntrusionFine,
-    maxIntrusionMm: maxIntrusionFine * mmPerFineCell,
-    maxGridDisplacementFine: maxGridDispFine,
-    maxGridDisplacementMm: maxGridDispFine * mmPerFineCell,
-    failedPoints: Object.freeze(failedPoints),
-    points: Object.freeze(points),
-    grid,
-  })
+  return evaluateCabinCoherenceOnGrid(grid, survivalBox, normalizedSamples, mmPerFineCell, impacts.length)
 }
 
 export interface SevereCabinCrashScenario {
