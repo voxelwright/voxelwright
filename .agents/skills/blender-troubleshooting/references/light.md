@@ -1,5 +1,14 @@
 # Glass glare or washed-out paint
 
+**A wheel looks flat or chalky.** Hold the crop and exposure steady. Move a
+narrow light across the spokes with a glossy test sphere beside the rim.
+If neither catches a strip, check the light's visibility and placement. If
+only the sphere catches it, substitute the sphere material on a copy of the
+rim. A returning strip points to the original material's roughness, metallic
+input or texture color space. A broken strip on both rim materials warrants
+a normals check. The neutral inspection view overrides materials, so run
+this probe in a copy of the shaded scene.
+
 **A broad white reflection hides the instruments.** Toggle one softbox at a
 time. If the obstruction follows a fill, keep its diffuse contribution and
 exclude it from the reflection rig. Valor used these settings on selected

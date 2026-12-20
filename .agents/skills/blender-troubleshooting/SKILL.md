@@ -13,7 +13,7 @@ the new evidence. Compare the same crop or check before and after.
 | --- | --- |
 | Carpet or headliner goes bright only after GLB reimport | [Sheen](references/sheen.md) |
 | Upholstery or seat piping folds, bevels cross, or GLB reports non-unit tangents | [Upholstery](references/upholstery.md) |
-| Paint washes out, windshield goes white or instruments disappear in glare | [Studio reflections](references/light.md) |
+| Wheel looks flat or chalky, paint washes out, windshield goes white or instruments disappear in glare | [Studio reflections](references/light.md) |
 | A highlight kinks at a join, pinches near a lug or wanders across a rotor | [Surface sampling](references/surface.md) |
 | Shell disappears after cutting windows, half a panel is missing, or normals flip after winding changes | [Winding and coverage](references/winding.md) |
 | Headlamp halo, mirror or seat insert is hidden, trim pokes through, or exhaust shows inside | [Occlusion and clearance](references/visibility.md) |
