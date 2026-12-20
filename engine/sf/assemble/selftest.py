@@ -637,6 +637,45 @@ def glass_edge_check(bad):
         else: os.environ['CAR_MM'] = old_env
     if not bad:
         print(f'  ok   glass edge gate: ragged fails ({q_old["jaggy_ratio"]} jaggy), over-blurred fails (width {q_blur["aa_ramp_width_px"]}), clean passes ({q_new["jaggy_ratio"]} jaggy, width {q_new["aa_ramp_width_px"]}, 0 leak), render specks {r_speck["bright_speck_px"]}->0, pane guard ok')
+def shaded_panel_glb(path, ripple_mm, ripple_from, material):
+    """panel_glb as a car's painted panel under studio shading (#2098): the albedo is dark past u 0.6 (as glare or shade leaves it), a lamp
+    sits on the last 5% of its length, and the normal map holds a ripple of 2.5 deg with period ripple_mm from u ripple_from on. With
+    `material`, extras.materialTexture says the whole panel is paint (R 255)."""
+    import io, glbw
+    panel_glb(path, 0); J, B = glbw.load(path); B = bytearray(B)
+    png = lambda a: (lambda b: (Image.fromarray(a).save(b, 'PNG'), b.getvalue())[1])(io.BytesIO())
+    def add(a):
+        data = png(a)
+        while len(B) % 4: B.append(0)
+        J['bufferViews'].append({'buffer': 0, 'byteOffset': len(B), 'byteLength': len(data)}); B.extend(data)
+        J['images'].append({'bufferView': len(J['bufferViews']) - 1, 'mimeType': 'image/png'}); J['textures'].append({'source': len(J['images']) - 1})
+        return {'index': len(J['textures']) - 1}
+    u = (np.arange(1024) + 0.5) / 1024; row = lambda a: np.repeat(a[None], 8, 0).astype(np.uint8)
+    col = np.where((u < 0.6)[:, None], (209, 209, 207), (90, 90, 88))
+    tilt = np.where(u >= ripple_from, np.radians(2.5) * np.sin(2 * np.pi * u * 4600 / ripple_mm), 0)
+    nm = np.round(255 * np.stack([0.5 + 0.5 * np.sin(tilt), np.full(1024, 0.5), 0.5 + 0.5 * np.cos(tilt)], -1))
+    mask = np.zeros((1024, 4)); mask[u >= 0.95, 2] = 255   # RGBA: R glass, G head lamp, B tail lamp, A reflector
+    mat = J['materials'][0]; mat['pbrMetallicRoughness']['baseColorTexture'] = add(row(col)); mat['normalTexture'] = add(row(nm))
+    mat['extras'] = {'maskTexture': add(row(mask))}
+    if material: mat['extras']['materialTexture'] = add(row(np.tile((255, 90, 0, 255), (1024, 1))))
+    J['buffers'][0]['byteLength'] = len(B); glbw.save(path, J, bytes(B), {})
+def paint_mask_material(bad):
+    # #2098: zebra.py found paint by colour, so a shaded or glared part of the body, ripple and all, was never measured. With a material map
+    # the paint is its R channel (less glass and lamps); without one (the faired source) it stays the colour rule. And the 450 mm window must
+    # read a wave about as long as itself that the 150 mm gate window follows.
+    d = tempfile.mkdtemp(prefix='vw-paintmask-'); MADE.append(d); here = os.path.dirname(os.path.abspath(__file__)); env = {**os.environ, 'CAR_MM': '4600'}
+    def zebra(tag, *panel):
+        shaded_panel_glb(f'{d}/{tag}.glb', *panel)
+        subprocess.run([sys.executable, '-I', '-B', f'{here}/zebra.py', f'{d}/{tag}.glb', tag, d, '--views', 'side'], capture_output=True, text=True, env=env, check=True)
+        r = json.load(open(f'{d}/zebra-{tag}.json')); return r.get('paint_mask_source'), r['views']['side']['paint']
+    (cs, c), (ms, m), (_, w) = zebra('nomap', 130, 0.65, False), zebra('mapped', 130, 0.65, True), zebra('longwave', 450, 0.0, True)
+    say = lambda q: f'{q["region_m2"]} m2, {q["edge_mm_p95"]} mm'
+    if not (cs == 'colour' and c['edge_mm_p95'] <= 15 and ms == 'material' and m['region_m2'] > 1.4 * c['region_m2'] and m['edge_mm_p95'] > 15):
+        bad.append(f'material paint mask: without a map {cs} {say(c)} (want colour, the ripple unseen), with one {ms} {say(m)} (want material, the whole panel, over 15 mm)')
+    # the whole 4.6 x 1.15 m panel less the lamp's 5%, and the long wave
+    elif not (4.9 < m['region_m2'] < 5.15 and w.get('edge_450mm_p95') is not None and w['edge_450mm_p95'] > 2 * w['edge_mm_p95']):
+        bad.append(f'lamp exclusion or 450 mm diagnostic: region {m["region_m2"]} m2 (want 4.9 to 5.15); a 450 mm wave reads {w.get("edge_450mm_p95")} mm at 450 mm and {w["edge_mm_p95"]} mm at 150 mm')
+    else: print(f'  ok   paint from the material map: {say(m)} (colour alone {say(c)}); a 450 mm wave reads {w["edge_450mm_p95"]} mm at 450 mm, {w["edge_mm_p95"]} mm at 150 mm')
 def dark_paint_fair(bad):
     # #976: source fairing fairs only above the Otsu luminance split, which on a dark car leaves its paint with the generator's crumple (the patrol:
     # 36.9 / 40.9 mm of paint reflection stray on its source, zig-zag white streaks on every dark panel). A dark panel with a pale band and crumpled
@@ -1872,6 +1911,7 @@ def main():
     normal_bake(bad)
     paint_over_source(bad)
     dark_paint_fair(bad)
+    paint_mask_material(bad)
     seam_verdict(bad)
     seam_flat_runs(bad)
     seam_floor(bad)
@@ -1889,7 +1929,7 @@ def main():
     recessed_taillamp_stage(bad)
     delight_stage(bad)
     if bad: print('selftest FAIL\n  ' + '\n  '.join(bad)); sys.exit(1)
-    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
+    print('selftest pass: grey backdrop made white, two badge-free wheels a side within 1.5 px and 2%, split stops on a body with closed windows, the lamp gate fails no mask or one-sided lamps and passes both, and the uncut wheel gate fails the borrowed-ratio placement and passes the arch one, a squared flare included, and the normal bake draws the high mesh within 0.1 deg at 16 bits and passes the paint reflection row while the same bake rounded to 8 bits fails it, and the paint row fails a car that draws its lines more than a zebra pixel further astray than its source, and crumpled dark paint fails it until fairdark fairs it, and zebra takes paint from the material map through shading and reads a long wave at 450 mm, and zebra points its views and tyres at the front end wells.py names and keeps grazing mapped normals continuous across the horizon, and the seam gate fails a car that lost its creases or gaps or smoothed its creases away, one crease at a time, and a perfectly smooth gap of the Rove\'s shape passes its edge-stray row from exact normals and bilinear maps and fails it read nearest-texel, and the badge stage puts chrome with a bevel at both ends on the centreline, the same bytes twice, and its gate fails a badge on the side, a repaintable one, a flat one and one off the centreline')
 if __name__ == '__main__':
     import shutil
     try: main()
