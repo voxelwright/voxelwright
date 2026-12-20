@@ -9,8 +9,35 @@ if [[ "${SKIP_SHADER_GATE:-0}" == "1" ]] || [[ "${CI:-}" == "true" ]]; then
 fi
 
 ROOT="$(git rev-parse --show-toplevel)"
+GIT_DIR="$(git rev-parse --git-dir)"
 ZERO_SHA="0000000000000000000000000000000000000000"
 BASE_REF="origin/main"
+
+# Optional dual-provider pre-push review receipt check (#2161).
+# Activated only when VW_REQUIRE_DUAL_REVIEW=1 or a worktree sentinel exists at $GIT_DIR/vw-require-dual-review.
+if [[ "${VW_REQUIRE_DUAL_REVIEW:-0}" == "1" || -f "$GIT_DIR/vw-require-dual-review" ]]; then
+  RECEIPT="$GIT_DIR/vw-review-receipt.json"
+  HEAD_SHA="$(git rev-parse HEAD)"
+  node -e '
+    const fs = require("node:fs");
+    const receiptPath = process.argv[1];
+    const headSha = process.argv[2];
+    if (!fs.existsSync(receiptPath)) {
+      console.error("pre-push: missing dual-review receipt at " + receiptPath);
+      process.exit(1);
+    }
+    const r = JSON.parse(fs.readFileSync(receiptPath, "utf8"));
+    const ok = typeof r.reviewedSha === "string" && r.reviewedSha.length >= 7
+      && typeof r.astraLink === "string" && r.astraLink.includes("t3-thread://")
+      && typeof r.claudeLink === "string" && r.claudeLink.includes("t3-thread://")
+      && r.finalSha === headSha;
+    if (!ok) {
+      console.error("pre-push: invalid or stale dual-review receipt (expected finalSha=" + headSha + ", reviewedSha, astraLink, claudeLink)");
+      process.exit(1);
+    }
+    console.log("pre-push: dual-review receipt verified for " + headSha.slice(0, 12));
+  ' "$RECEIPT" "$HEAD_SHA"
+fi
 
 # Read pushed ref updates from stdin (`<local_ref> <local_sha> <remote_ref> <remote_sha>`) so subsequent
 # pushes that did not touch shader/render files since the remote branch head skip immediately.

@@ -188,6 +188,15 @@ The owner had been first to spot six visible faults in 14 days.
     (~100–250 LOC), runs fast CPU checks only, **never waits for GPU, CI, or
     reviews**, opens the PR with a short relay on the issue, and exits. If the
     plan does not match the code, stop and report instead of re-planning.
+  - **Pre-push dual-review implementer mode (owner, December 20, 2026):** When
+    a wave brief explicitly requires automatic pre-push dual review, the
+    implementer commits its candidate head locally, dispatches 2 parallel
+    read-only cross-provider `delegate_task` reviewers (e.g., `codex2` Astra +
+    `claudeAgent` Fable/Opus) once before `git push`, reconciles and fixes valid
+    findings, records the review receipt (`vw-review-receipt.json` in the
+    worktree's git dir, checked by `.githooks/pre-push` when enabled), pushes once, opens the PR with both
+    review links and dispositions, and exits. Never auto-loop a second review
+    round unless rejecting a `Blocker` or changing ABI/architecture.
   - **Verifier (15 min cap; Neon `high` or Astra `medium`):** dispatched only
     when `node engine/heavy.mjs status` shows a free GPU slot; runs GPU checks
     and cold visual looks on ready PR head(s), merges green PRs (or files
