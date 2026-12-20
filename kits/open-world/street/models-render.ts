@@ -216,10 +216,13 @@ export function createModelsRender(
     }
   }
 
+  const hasMeshPack = (m: Pick<RawModel, 'husk' | 'sculpted'> | null | undefined): boolean =>
+    Boolean(m?.husk?.desktop || m?.sculpted?.base)
+
   /** A service whose car has a full pack drives that car, in the operator's own paint. Without one it keeps the built model. */
   const robotaxiFromLibrary = async (svc: RobotaxiService) => {
     const raw = await carsJson<RawModel>(`${svc.id}.json`)
-    if (!raw?.husk?.desktop || !raw.motor) return
+    if (!hasMeshPack(raw) || !raw?.motor) return
     const done: Model = { ...modelFrom(svc.id, raw), name: svc.name, kind: 'robotaxi', serviceId: svc.id, variants: [] }
     robotaxiModels.set(svc.id, done)
     ready.set(svc.id, done)
@@ -545,7 +548,7 @@ export function createModelsRender(
     const p = paint >= 0 ? m.variants[paint].body : m.body.palette, roles = m.body.roles
     return roles ? p.map((k, j) => (roles[j] === 'paint' ? k | POLISHED : k)) : p
   }
-  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || m.husk?.desktop || huskStreet()?.names.includes(m.id) || huskStreet()?.sculptedModels?.includes(m.id))
+  const wakesCoarseHero = (m: Model): boolean => Boolean(m.heroMesh || hasMeshPack(m) || huskStreet()?.names.includes(m.id) || huskStreet()?.sculptedModels?.includes(m.id))
 
   const carveSpecOf = (m: Model, i: number): WorkerCarveSpec | undefined => {
     const l = m.looks[i]
@@ -1308,7 +1311,7 @@ export function createModelsRender(
   /** The mesh models traffic draws from now (#1861). Null while the fleet is small enough for all of them to stay loaded. */
   const castNow = (): readonly string[] | null => {
     // (The marked patrol car is no part of it: traffic never draws it, and a pursuit asks for its own.)
-    const ids = library.filter((c) => { const m = ready.get(c.id); return c.kind === 'car' && m?.husk?.desktop && !onlyPolice(m) }).map((c) => c.id)
+    const ids = library.filter((c) => { const m = ready.get(c.id); return c.kind === 'car' && hasMeshPack(m) && !onlyPolice(m!) }).map((c) => c.id)
     const size = STREET_CAST[DEVICE === 'phone' ? 'phone' : 'desktop']
     return ids.length > size ? streetCast(ids, size, (o.clock?.() ?? hooks.getSimTime()) * 1000) : null
   }
@@ -1317,7 +1320,7 @@ export function createModelsRender(
   const inCast = (m: Model): boolean => {
     const t = performance.now()
     if (t - castAt > 1000) { castAt = t; const c = castNow(); castKept = c && new Set(c) }
-    return !castKept || !m.husk?.desktop || castKept.has(m.id)
+    return !castKept || !hasMeshPack(m) || castKept.has(m.id)
   }
   /** Each model's nearest need in cells, for the pack residency (husk-residency.ts): cars on the street, then the cast. */
   const huskNeeds = (eye: readonly number[], out: Map<string, number>) => {
@@ -1331,7 +1334,7 @@ export function createModelsRender(
     for (const c of drawn) at(c)
     const cast = castNow()
     cast?.forEach((id, i) => need(id, NEED_CAST + i))
-    if (!cast) for (const c of library) if (ready.get(c.id)?.husk?.desktop) need(c.id, NEED_CAST)
+    if (!cast) for (const c of library) if (hasMeshPack(ready.get(c.id))) need(c.id, NEED_CAST)
   }
 
   const maybeTrimPhoneFineKept = (nowMs: number) => {

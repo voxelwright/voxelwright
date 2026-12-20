@@ -309,7 +309,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   // Any configured HSK1 packs (`?huskCar=`, `?huskCars=`, `HUSK_STREET_MODELS`, or `LOCAL.husk`) stream
   // on top and upgrade seamlessly to LOD0/LOD1 up close.
   const huskVariant = huskVariantFor(query, phone, budgetTier)
-  const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant)
+  const huskModels = huskStreetModels(query, undefined, LOCAL?.husk, huskVariant, LOCAL?.sculpted)
   const candidate = huskCandidate(location.href)
   if (candidate) {
     const i = huskModels.findIndex(m => m.id === candidate.id)
@@ -355,7 +355,7 @@ export async function bootTier2(ctx: EngineContext<GameServices>, gameplay: Game
   const bootHuskStreet = (dev: GPUDevice, sceneFormat: GPUTextureFormat) => {
     const gen = gpuSvc.gpuGeneration
     bootTier2HuskStreet({
-      device: dev, sceneFormat, huskModels, huskVariant, candidate, query, compat,
+      device: dev, sceneFormat, huskModels, shippedSculpted: LOCAL?.sculpted, huskVariant, candidate, query, compat,
       phoneMin, warmVelocity: warmVelocity(),
       warmShadows: !phone || pipelines.dynShadowsEnabled,
       stale: () => gpuSvc.gpuGeneration !== gen || ctx.signal.aborted,

@@ -19,7 +19,7 @@ Place one checked package folder per vehicle `<id>` under `<pkg>/<id>/` (generic
 
 Confirm these entries exist for the active roster id before shipping a new vehicle:
 
-- **Runtime manifest (`#2162`):** Register a `SculptedCarManifest` in `engine/page/sculpted-car-manifest.ts` (modeled on `VALOR_DUELIST_MANIFEST`, covering `lengthMm`, `authoredLengthMeters`, `wheelbaseMeters`, `materials`, `rig`, `door`, `cabin`, optional `display`, `lamps`, and `assets.near` / `assets.traffic`). On `main` today, the unified sculpted-car GLB runtime (`sculpted-car-runtime.ts` + `husk-street.ts`) activates opt-in via `?sculptedCar=<id>` reading `sculpted/<id>/near.glb` and `traffic.glb`; full `VLOD1` streaming from `realm.sculpted` and `setSculptedDisplay` land in `#2163` (W0.1b).
+- **Runtime manifest (`#2161`, `#2162`):** Register a `SculptedCarManifest` in `engine/page/sculpted-car-manifest.ts` (modeled on `VALOR_DUELIST_MANIFEST`, covering `lengthMm`, `authoredLengthMeters`, `wheelbaseMeters`, `materials`, `rig`, `door`, `cabin`, optional `display`, `lamps`, and `assets.near` / `assets.traffic`). Cars listed in `realm.sculpted` auto-activate their 5-tier `VLOD1` two-file streaming (`_base.vlod` at boot, on-demand `_hi.glb` at `24 m`, timer-driven complementary dither cross-fades, and `4.0 s` far-hold eviction beyond `40 m`) automatically with zero query flags; unregistered cars with embedded glTF `extras` fall back cleanly to `defaultSculptedCarManifest`. Pass `?sculptedCar=0` to disable shipped sculpted cars for A/B debugging.
 - **Kerb weight & traits:** `CURB` in `engine/page/living/motor.ts` (required — `addSculptedCar` refuses a car with no mass).
 - **Brand emblem:** `BRAND_IDS` / `brandForCar` in `engine/page/brands.ts` (maps prefix `valor`, `marconi`, `hoshi`, `caliber` to shipped icons and metallic badges in `engine/page/brands/`).
 - **Starter bay, stores, delivery & far fallback** (when the car joins those surfaces):
@@ -40,8 +40,7 @@ node engine/sf/build.mjs --fast --out /tmp/vw-sf-sculpted --sculpted-dir <pkg-ro
 
 Verify that `/tmp/vw-sf-sculpted/sf/sculpted/` holds `<id>_base.vlod` and `<id>_hi.glb` (plus `<id>_understructure.glb` if present) and that `realm.sculpted` in `/tmp/vw-sf-sculpted/sf/index.html` lists the cache-busted URLs (`?v=<sha12>`) and SHA-256 digests. Serve with `node engine/player/serve.mjs --dir /tmp/vw-sf-sculpted` and verify on GPU (`node engine/heavy.mjs gpu`):
 
-- With `#2162`'s GLB runtime (`?sculptedCar=<id>`), verify starter bay / garage selection, driving, door swings, cabin eye height, wet-road reflections (`#2160`), and coarse collision core.
-- Once `#2163` wires `VLOD1` streaming in `husk-street.ts`, also verify 5-tier `L0`–`L4` streaming from `realm.sculpted` and `node engine/test/play-gate.mjs` at target play settings.
+- Verify starter bay / garage selection, driving, door swings, cabin eye height, wet-road reflections (`#2160`), coarse collision core, 5-tier `L0`–`L4` streaming from `realm.sculpted` (with zero `?sculptedCar=` override), and `node engine/test/play-gate.mjs` at target play settings.
 
 ### Restock, pin, build, and bundle the SF release
 
@@ -51,7 +50,7 @@ flock ~/.village/heavy.lock node engine/sf/ship-cars.mjs --add <id> --sculpted-d
 
 What each step does:
 
-1. `engine/sf/factory-car.mjs` (`addSculptedCar`) validates `VLOD1` (inflated geometry, tiers `L1`–`L4`), `GLB2`, optional `understructure.glb`, `<= 25 MiB` release caps, manifest SHA-256s, kerb weight, and road clearance, then writes `<sha256>.vlod`, `<sha256>.glb`, `<id>.json`, and `index.json`. While `#2163` is landing, `addSculptedCar` preserves an existing live car's `husk` pack alongside `sculpted` so traffic (`ownsDetailedExterior`), Valet, and Car Podium stay playable; `ship-cars.mjs --pin` refuses pure sculpted-only records (no fallback `husk`) until the VLOD1 runtime and workbench `setSculptedDisplay` hook land.
+1. `engine/sf/factory-car.mjs` (`addSculptedCar`) validates `VLOD1` (inflated geometry, tiers `L1`–`L4`), `GLB2`, optional `understructure.glb`, `<= 25 MiB` release caps, manifest SHA-256s, kerb weight, and road clearance, then writes `<sha256>.vlod`, `<sha256>.glb`, `<id>.json`, and `index.json`. `ship-cars.mjs --pin` pins sculpted packages directly now that `VLOD1` streaming and `sculpted-view.ts` (`setSculptedDisplay`) are live.
 2. `engine/sf/release.py --restock --cars` records every `.vlod` and `.glb` sidecar in `manifest.json` (`hero_sidecars`) and prints the new release digest.
 3. `engine/sf/valet-fleet.mjs` updates `engine/page/valet/<id>.json` and `engine/page/valet-models.ts` (including `<id>` in `meshFleet`).
 4. `engine/sf/valet-podium.mjs` photographs all palette portraits and the role fixture, then `engine/test/valet-portraits.mjs` verifies them.
@@ -74,7 +73,7 @@ node engine/podium/build.mjs \
 ```
 
 - `engine/podium/build.mjs` copies each car's JSON and every content-addressed sidecar (`.vlod`, `.glb`, `.bin`, `.hms`, `.png`), verifies each file's SHA-256 against its filename, validates `VLOD1`/`GLB2` framing and `<= 25 MiB` asset caps, and writes `PodiumCar.sculpted` into `<script id="podium">` and `build.json`.
-- `engine/page/podium.ts` and `engine/page/podium-ui.ts` resolve the sculpted sidecar URLs (`podiumHost.sculpted` / `podiumHost.sculptedOf`), reset paint/finish state when switching models, drive `workbench.setSculptedDisplay` once wired (`#2163`), and fail loudly rather than silently drawing a coarse voxel body if a sculpted-only car is opened before `setSculptedDisplay` exists.
+- `engine/page/podium.ts`, `engine/page/sculpted-view.ts`, and `engine/page/podium-ui.ts` resolve the sculpted sidecar URLs (`podiumHost.sculpted` / `podiumHost.sculptedOf`), reset paint/finish state when switching models, and drive `workbench.setSculptedDisplay` with full L0 hero PBR, planar floor reflections, paint/door/lamp controls, and flat `role` debug views.
 - Run CPU check: `node engine/test/podium.mjs`.
 - Run GPU visit check on a served build (`node engine/heavy.mjs gpu`): `node engine/test/podium-visit.mjs <build-url> <shots-dir>` and inspect full-size shots across model switching, Paint & Finish, and studio light rigs.
 - Publish to `voxels.world/studio/podium` once verified:
@@ -109,7 +108,7 @@ node engine/test/valet-portraits.mjs --ids <id>
 node engine/test/valet-pipeline.mjs
 ```
 
-`valet-portraits.mjs` requires every palette colour to be `600 x 273`, at least `60%` of paint pixels to carry the requested colour, at most `25%` of glass or lamp pixels to bleed paint colour (and darker glass on White/Silver), and at least `4%` of lamp pixels lit. Co-hosted transition records (`sculpted` + `husk`) default to the working `husk` workbench path until `#2163` wires `setSculptedDisplay` with `role` debug view and paint tinting; passing `--sculpted` or `--sculpted-dir` targets the `VLOD1` workbench load path directly.
+`valet-portraits.mjs` requires every palette colour to be `600 x 273`, at least `60%` of paint pixels to carry the requested colour, at most `25%` of glass or lamp pixels to bleed paint colour (and darker glass on White/Silver), and at least `4%` of lamp pixels lit. Release records carrying `sculpted` automatically photograph via `sculpted-view.ts` (`setSculptedDisplay` + `fs_sculpted_role*` + live paint/lamp overrides).
 
 ## 6. Checks and commit checklist
 

@@ -426,6 +426,8 @@ export interface Model {
   heroLivery?: { variant?: string }
   /** The release's full mesh packs (HSK1), read by the pack residency. */
   husk?: { desktop?: { url: string; sha256: string }; phone?: { url: string; sha256: string }; wheel?: { url: string; sha256: string } }
+  /** The release's 5-tier sculpted VLOD1 package (`_base.vlod` + `_hi.glb`), read by the sculpted runtime (#2161). */
+  sculpted?: { format?: string; base?: { url: string; sha256: string }; hi?: { url: string; sha256: string }; understructure?: { url: string; sha256: string }; fit?: number }
   /** How a vehicle that keeps its own route (bus, tram) drives when a player takes one from the Valet. The street reads only its wheels. */
   drive?: Pick<Making, 'motor' | 'size'> & { wheelProfile?: unknown }
   id: string

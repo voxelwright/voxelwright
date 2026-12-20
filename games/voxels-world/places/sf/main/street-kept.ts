@@ -64,6 +64,7 @@ export type KeptLook = Runs & { size: [number, number, number]; per: number; low
 export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'> & {
   wheelProfile?: unknown
   husk?: Making['husk'] | { desktop: unknown; phone?: unknown; wheel?: unknown }
+  sculpted?: { format?: string; base?: unknown; hi?: unknown; understructure?: unknown; fit?: number }
   /** The body, motor and cabin of a route vehicle (bus, tram) when a player drives one. */
   drive?: Omit<Kept, 'drive'>
   body: Runs
@@ -277,7 +278,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   }
 
   const decodeKept = async (file: string, record: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
-    const { wheelProfile, husk, drive: _route, ...rest } = record
+    const { wheelProfile, husk, sculpted, drive: _route, ...rest } = record
     const m: typeof rest & Pick<Making, 'ownWheels' | 'husk'> = rest
     // Paint takes `paint`'s colour, and shines unless a garage sprayed it a matte finish (#711, paint.ts `coatOf`).
     const palette = (r: Runs, keepPolish = !matte) => r.palette.map((kind, i) => {
@@ -296,7 +297,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       if (!own || own.feet.length !== m.motor?.feet.length) throw new Error(`${file}: mismatched wheel profile`)
       m.ownWheels = own
     }
-    if (husk && 'desktop' in husk) {
+    if ((husk && 'desktop' in husk) || sculpted) {
       if (!m.modelId) throw new Error(`${file}: missing mesh vehicle ID`)
       const { huskFinishById } = await import('../../../../../engine/page/husk-materials.ts')
       const finish = huskFinishById(respray?.finish)
