@@ -426,9 +426,18 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let ibl = knobs.lamps0.w * studio;
   var sky = env.skyBase * env.specAO * ibl;
   var lacquer = env.skyCoat * env.coatAO * ibl;
+  var fill = env.fill;
   if (tubeLights.header.y > 0.15) {
     sky = ambient * ibl + (evalStudioSoftboxes(in.p, r, surf.rough) + vec3f(0.08 * surf.metal)) * knobs.lamps0.w * knobs.lighting0.w;
     lacquer = ambient * ibl + evalStudioSoftboxes(in.p, r, surf.coatR) * knobs.lamps0.w * knobs.lighting0.w;
+  } else if (cabin && !glass) {
+    // The street probe is traced outside the car. Shelter before the sheen and the spec lobes read it (#2212).
+    let soft = vehiclePbrCabinSoftness(surf.rough, surf.metal);
+    // A thin coat on hide or plastic is part of that finish; a thick one (piano black) is judged by its own roughness.
+    let softCoat = max(vehiclePbrCabinSoftness(surf.coatR, 0.0), soft * (1.0 - smoothstep(0.15, 0.45, surf.coat)));
+    sky = vehiclePbrCabinProbe(sky, env.fill * ibl, soft);
+    lacquer = vehiclePbrCabinProbe(lacquer, env.fill * ibl, softCoat);
+    fill = mix(env.fill, vehiclePbrCabinNeutral(env.fill), soft);
   }
   let exposure = u.ambient.w * knobs.lighting0.x;
   let reflGain = knobs.paint1.y;
@@ -457,7 +466,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     solar,
     sunlight,
     ambient,
-    env.fill,
+    fill,
     sky,
     lacquer,
     exposure,
@@ -491,7 +500,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     let occlusion = vehiclePbrCabinOcclusion(in, m) * surf.ao;
     let directTransmission = trans * (1.0 - surf.coat * schlickF(nl, vec3f(0.04)).r);
     let sunTerm = sunlight * ((diffuse * (1.0 - directF) / PI + directSpec * reflGain) * directTransmission + directCoat * reflGain);
-    let indirect = env.fill * diffuse * (1.0 - envF) * trans * (1.0 - surf.coat * 0.04);
+    let indirect = fill * diffuse * (1.0 - envF) * trans * (1.0 - surf.coat * 0.04);
     let sheen = vehiclePbrInteriorSheen(surf, litEnvState, m);
     let reflections = (skySpec * trans * trans + coatSpec) * reflGain;
     let tubes = evalTubeLights(in.p, n, -v, surf.base.rgb, surf.rough, surf.metal, 0.0, 0.0) * knobs.lighting0.w * 0.275;
