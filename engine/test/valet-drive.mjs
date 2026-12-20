@@ -3,11 +3,11 @@
 // are saved to look at: the vehicle from outside, and the view from its seat.
 //
 //   node test/valet-drive.mjs --dist <an SF build> [--only bus,kart] [--phone] [--shots <dir>]
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mirrorPage } from './lib/mirror.mjs'
+import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { mirrorPage } from './lib/mirror.mjs'
-import { arg, has, here, IGPU, launchChrome, shotBuffer, turn } from './kit.mjs'
+import { arg, has, here, launchChrome, turn } from './kit.mjs'
 import { plain } from '../player/serve.mjs'
 import { meshFleet } from '../page/valet-models.ts'
 
@@ -24,12 +24,13 @@ const browser = await launchChrome()
 const failed = []
 try {
   const context = await browser.newContext(phone ? { viewport: { width: 844, height: 390 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true } : { viewport: { width: 1280, height: 720 } })
-  if (!IGPU) await mirrorPage(context)
+  await mirrorPage(context)
   const page = await context.newPage()
   page.setDefaultTimeout(180_000)
-  page.on('pageerror', (e) => failed.push(`page error: ${e.message}`))
+  page.on('pageerror', (e) => { console.error(e.message); failed.push(`page error: ${e.message}`) })
   await page.goto(`${site.url}/sf/index.html?hour=13&intro=0&sound=0&seat=1${phone ? '&tier=phone&huskVariant=phone' : ''}`)
   await page.waitForFunction(() => globalThis.engine?.huskResidency && globalThis.engine?.carSummon && globalThis.engine?.explore?.state === 'in')
+  console.log('valet-drive: entered San Francisco')
   await page.evaluate(([x, z, yaw]) => { const e = globalThis.engine; if (e.me.on) e.me.walk(false); Object.assign(e.pose, { x, z, y: e.ground(x, z) + 3, yaw, pitch: -0.1 }) }, AT)
   await page.waitForFunction(() => { const s = globalThis.engine.world.stats; return s.wanted === 0 && s.stale === 0 && s.ready > 0 })
   for (const id of ids) {
@@ -59,7 +60,8 @@ try {
       return { expected, url: load?.url, tiers: load?.levelTriangles, drawn, wheels: e.wheels.state.get(thing.id)?.wheels.length ?? 0, name: thing.name, ready, y: w.at[1] - e.ground(w.at[0] / 10, w.at[2] / 10) * 10, tall: thing.size?.[1], error: e.huskLoad.error }
     }, { id, at: AT })
     if (got.why) { failed.push(`${id}: ${got.why}`); console.log(`FAIL ${id}: ${got.why}`); continue }
-    writeFileSync(join(shots, `${id}${phone ? '-phone' : ''}-out.png`), await shotBuffer(page, { requireCanvas: true }))
+    await page.evaluate(() => globalThis.__vwMirrorFlush())
+    await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-out.png`) })
     const run = await page.evaluate(async () => {
       const e = globalThis.engine, t = globalThis.__thing, sleep = (ms) => new Promise((r) => setTimeout(r, ms))
       const up = () => { const [x, , z] = e.alive.where(t).rot ?? t.rot ?? [0, 0, 0, 1]; return 1 - 2 * (x * x + z * z) }
@@ -76,7 +78,8 @@ try {
       await sleep(900)
       return { metres, upright: least, kmh: top }
     })
-    writeFileSync(join(shots, `${id}${phone ? '-phone' : ''}-seat.png`), await shotBuffer(page, { requireCanvas: true }))
+    await page.evaluate(() => globalThis.__vwMirrorFlush())
+    await page.screenshot({ path: join(shots, `${id}${phone ? '-phone' : ''}-seat.png`) })
     await page.evaluate(() => globalThis.engine.alive.view(false))
     const faults = []
     if (got.ready === null) faults.push(`its mesh never loaded${got.error ? ` (${got.error})` : ''}`)
@@ -92,7 +95,7 @@ try {
     console.log(`${faults.length ? 'FAIL' : 'ok  '} ${id} (${got.name}): mesh in ${got.ready} ms, ${run.metres.toFixed(1)} m, ${Math.round(run.kmh)} km/h, up ${run.upright.toFixed(2)}${faults.length ? `: ${faults.join('; ')}` : ''}`)
     for (const f of faults) failed.push(`${id}: ${f}`)
   }
-} finally { await browser.close(); back(); site.close?.() }
+} finally { await browser.close(); back(); site.stop() }
 if (failed.length) { console.error(`valet-drive: ${failed.length} faults\n${failed.join('\n')}`); process.exit(1) }
 console.log(`valet-drive: ${ids.length} vehicles delivered, drawn and driven`)
 process.exit(0)

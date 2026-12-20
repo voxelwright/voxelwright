@@ -342,6 +342,17 @@ function buildSyntheticCarGlb({
   assert.ok(valor)
   assert.deepEqual(validateSculptedCarManifest(valor), [])
 
+  const polygon = getSculptedCarManifest('polygon')
+  assert.deepEqual(validateSculptedCarManifest(polygon), [])
+  assert.equal(sculptedCarFit(polygon).fineCellsPerMeter, 40)
+  const pin = JSON.parse(readFileSync(new URL('../sf/pilot/current.json', import.meta.url)))
+  const release = JSON.parse(readFileSync(new URL('../sf/pilot/' + pin.manifest, import.meta.url)))
+  const digest = polygon.assets.near.sha256
+  assert.ok(release.cars.objects[digest + '.glb'], 'Polygon near asset must be present in the pin')
+  assert.deepEqual(polygon.assets.near.urls, ['sculpted/polygon_hi.glb?v=' + digest.slice(0, 12)])
+  assert.deepEqual(polygon.lamps.exhaustTipsMeters, [])
+  ok('Polygon registry, scale and pinned hero mesh')
+
   // Plugging in a second sculpted vehicle (e.g., marconi_3) requires only a manifest entry (zero WGSL edits).
   const marconi = {
     id: 'marconi_3',
@@ -766,13 +777,10 @@ function buildSyntheticCarGlb({
     assert.deepEqual(street.sculptedModels, ['valor_duelist'])
     await street.warm('rgba16float')
     const sculptedPipes = mock.pipelinesCreated.filter((l) => l.startsWith('sculpted-car-'))
-    assert.equal(
-      sculptedPipes.filter(label => !label.includes('Damaged')).length,
-      6,
-      `expected 6 default sculpted pipelines (5 zero-discard Early-Z + shadow), got ${sculptedPipes.join(',')}`,
-    )
+    const variants = ['solid0', 'solid1', 'glass0', 'glass1', 'aux', 'shadow',
+      'solidDamaged0', 'solidDamaged1', 'glassDamaged0', 'glassDamaged1', 'auxDamaged', 'shadowDamaged']
+    assert.deepEqual(sculptedPipes.sort(), variants.map(name => 'sculpted-car-' + name).sort())
 
-    assert.equal(sculptedPipes.filter(label => label.includes('Damaged')).length, 6)
     const loadRes = await street.loadModel('valor_duelist', ['unused-hsk.bin'])
     assert.equal(loadRes.name, 'valor_duelist')
     assert.ok(loadRes.triangles > 0 && loadRes.gpuBytes > 0)
