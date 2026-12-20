@@ -22,7 +22,9 @@
 //        bind-group churn and exact `SculptedCrashMeta` uploads.
 //      - Repair returns car to intact batch and destroys its 3D texture; `unload()` leaks 0 GPU textures.
 //   5. Optional `--gpu` mode: validates real Dawn WebGPU compilation & creation of ALL 22 intact + damaged
-//      color/velocity/glass/aux/dither/shadow pipelines and executes real color + shadow render passes with 0 errors.
+//      color/velocity/glass/aux/dither/shadow pipelines, validates a W1.3b-shaped `prevCrashGrid` override
+//      in COLOR + SHADOW, and executes real Dawn color/velocity/glass/aux/shadow render passes drawing both
+//      an intact car and a real `core.wasm`-damaged sculpted car with 0 validation errors.
 //
 //   node engine/test/vehicle-damage-bridge.mjs [--gpu]
 
@@ -52,6 +54,11 @@ import {
   SCULPTED_CAR_COLOR_WGSL,
   SCULPTED_CAR_SHADOW_WGSL,
 } from '../page/sculpted-car-shader.ts'
+import {
+  composeSculptedCarShaders,
+  SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL,
+} from '../page/vehicle-pbr-compose.ts'
+import { VEHICLE_DAMAGE_WGSL } from '../page/vehicle-damage-wgsl.ts'
 import {
   computeSculptedCrashTransform,
   createVehicleDamageBridge,
@@ -133,10 +140,65 @@ function parseWgslStructLayout(wgsl, structName) {
   assert.equal(SCULPTED_BINDINGS.SHADOW_POSE_STORAGE, 4)
   assert.equal(SCULPTED_BINDINGS.SHADOW_CRASH_META_STORAGE, 5)
 
+  // M1: COLOR-only `vehicleDamagePrevPosition` hook for W1.3b TAA crumple velocity (absent in SHADOW).
+  assert.ok(SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL.includes('fn vehicleDamagePrevPosition('))
+  assert.ok(SCULPTED_CAR_COLOR_WGSL.includes('fn vehicleDamagePrevPosition('), 'COLOR exposes vehicleDamagePrevPosition fallback stub')
+  assert.ok(
+    SCULPTED_CAR_COLOR_WGSL.includes('if (SCULPTED_CRASH_DEFORM && sculptedCrashMeta[car].crashFlags.z > 0.5)'),
+    'vs_sculpted gates vehicleDamagePrevPosition behind SCULPTED_CRASH_DEFORM && crashFlags.z > 0.5',
+  )
+  assert.ok(
+    SCULPTED_CAR_COLOR_WGSL.includes('let prev = u.prevVP * (sculptedPose[car].last[boneIdx] * vec4f(prevPoint, 1.0));'),
+    'vs_sculpted computes TAA previous clip position from prevPoint',
+  )
+  assert.equal(SCULPTED_CAR_SHADOW_WGSL.includes('prevCrashGrid'), false, 'SHADOW must never declare or reference prevCrashGrid')
+  assert.equal(SCULPTED_CAR_SHADOW_WGSL.includes('vehicleDamagePrevPosition'), false, 'SHADOW must never declare or call vehicleDamagePrevPosition')
+
+  // Verify W1.3b can define `fn vehicleDamagePrevPosition(` solely inside `VEHICLE_DAMAGE_WGSL`
+  // (without editing `vehicle-pbr-compose.ts`) and the composer suppresses the fallback stub automatically!
+  const w13bPrevFn = `
+fn vehicleDamagePrevPosition(
+  p: vec3f,
+  ids: vec4u,
+  car: u32,
+  bodyPose: mat4x4f,
+  bonePose: mat4x4f,
+  tireDamage: vec4f,
+  currentPos: vec3f,
+) -> vec3f {
+  let _meta = sculptedCrashMeta[car].prevDimsTexel;
+  let _s = textureSampleLevel(prevCrashGrid, crashSampler, vec3f(0.5), 0.0);
+  return currentPos + _s.xyz * 0.0 + vec3f(_meta.x * 0.0);
+}
+`
+  const composedW13b = composeSculptedCarShaders({ damage: VEHICLE_DAMAGE_WGSL + w13bPrevFn })
+  assert.equal(
+    (composedW13b.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
+    1,
+    'defining vehicleDamagePrevPosition in VEHICLE_DAMAGE_WGSL suppresses fallback stub cleanly (no duplicate symbol)',
+  )
+  assert.equal(composedW13b.shadow.includes('vehicleDamagePrevPosition'), false, 'W1.3b COLOR-only hook never leaks into SHADOW')
+  const composedOverride = composeSculptedCarShaders({ damagePrevVertex: w13bPrevFn })
+  assert.equal(
+    (composedOverride.color.match(/fn\s+vehicleDamagePrevPosition\s*\(/g) ?? []).length,
+    1,
+    'explicit damagePrevVertex override replaces fallback stub cleanly',
+  )
+
+  // m2: Intact cars with intact tires skip `vehicleDamageVertex` completely in both COLOR and SHADOW,
+  // and `vehicle-pbr-compose.ts` documents the `if (SCULPTED_CRASH_DEFORM)` contract for W1.3b crash sampling.
+  const colorVsBody = SCULPTED_CAR_COLOR_WGSL.slice(SCULPTED_CAR_COLOR_WGSL.indexOf('fn vs_sculpted('))
+  const shadowVsBody = SCULPTED_CAR_SHADOW_WGSL.slice(SCULPTED_CAR_SHADOW_WGSL.indexOf('fn vs_sculpted_shadow('))
+  assert.ok(colorVsBody.includes('if (deformOn) {\n    let deform = vehicleDamageVertex('), 'COLOR vs_sculpted skips vehicleDamageVertex when !deformOn')
+  assert.ok(shadowVsBody.includes('if (deformOn) {\n    let deform = vehicleDamageVertex('), 'SHADOW vs_sculpted_shadow skips vehicleDamageVertex when !deformOn')
+
   // Vehicle-agnostic hygiene + pipeline-registry-lint compliance.
   const banned = ['Valor Duelist', 'valor_duelist', 'Marconi', 'marconi_3', 'globalThis.valor', 'VD.I', 'VLR', '37.46512555', 'vs_valor', 'fs_valor']
   for (const rel of ['engine/page/vehicle-damage-bridge.ts', 'engine/page/sculpted-car-runtime.ts', 'engine/page/vehicle-pbr-compose.ts']) {
     const src = readFileSync(join(here, '../..', rel), 'utf8')
+    if (rel === 'engine/page/vehicle-pbr-compose.ts') {
+      assert.ok(src.includes('if (SCULPTED_CRASH_DEFORM)'), 'vehicle-pbr-compose.ts documents SCULPTED_CRASH_DEFORM guard for W1.3b crash sampling')
+    }
     for (const tok of banned) {
       assert.equal(src.includes(tok), false, `${rel} must remain vehicle-agnostic (found "${tok}")`)
     }
@@ -222,6 +284,19 @@ function parseWgslStructLayout(wgsl, structName) {
   assert.ok(Math.abs(metaBuf[o + 11] - 0.42) < 1e-5)
   assert.equal(metaBuf[o + 12], 1)
   assert.equal(metaBuf[o + 15], 1)
+
+  // Explicit `prevDiffersOverride = false` suppresses `crashFlags.z` and syncs `prevDimsTexel` to current dims/texel.
+  const wroteSuppressed = writeSculptedCrashMeta(
+    metaBuf,
+    o,
+    { dims: [48, 14, 21], texel: 4, detail: true, scuff: 0.42, prevDims: [1, 1, 1], prevTexel: 1, prevDiffers: true },
+    tr0,
+    false,
+  )
+  assert.equal(wroteSuppressed, true)
+  assert.equal(metaBuf[o + 10], 0, 'prevDiffersOverride=false clears crashFlags.z')
+  assert.equal(metaBuf[o + 12], 48, 'prevDiffersOverride=false syncs prevDims.x to current dims.x')
+  assert.equal(metaBuf[o + 15], 4, 'prevDiffersOverride=false syncs prevTexel to current texel')
 
   assert.equal(writeSculptedCrashMeta(metaBuf, o, { dims: [1, 1, 1], texel: 4, detail: true, scuff: 0, prevDims: [1, 1, 1], prevTexel: 1, prevDiffers: false }, tr0), false)
   assert.equal(metaBuf[o + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET], 0, 'failed meta write clears hasDamage to 0')
@@ -772,7 +847,7 @@ function buildMinimalSculptedGlb() {
     const dummyBuf = mock.device.createBuffer({ label: 'dummy', size: 256 })
     const dummyTex = mock.device.createTexture({ label: 'dummy-sun', size: [1, 1] })
     const dummySunView = dummyTex.createView()
-    const runFrame = (writeVelocity = false) => {
+    const runFrame = (writeVelocity = false, cameraCut = false) => {
       street.collectAll((id, out) => {
         const list = id === MODEL_A ? carsA : id === MODEL_B ? carsB : []
         for (const c of list) out.push(c)
@@ -790,7 +865,7 @@ function buildMinimalSculptedGlb() {
       const prepOk = street.prepare({
         width: 1920, height: 1080, format: 'rgba16float',
         view: cam, prevView: cam, prevAspect: 1920 / 1080,
-        ndcJitter: [0, 0], temporal: writeVelocity, writeVelocity, cameraCut: false,
+        ndcJitter: [0, 0], temporal: writeVelocity, writeVelocity, cameraCut,
         sun: [0.3, 0.85, 0.42, 1], sunColour: [1, 0.95, 0.9, 1], ambient: [0.2, 0.25, 0.3, 1],
         tubeLights: dummyBuf, knobs: dummyBuf,
         world: { globals: dummyBuf, sunMap: dummySunView, localLights: dummyBuf },
@@ -809,7 +884,8 @@ function buildMinimalSculptedGlb() {
       return { solidDraws, glassDraws, auxDraws, shadowDraws }
     }
 
-    // Frame 1 (non-velocity): check intact batching, damaged per-car distinct 3D textures across solid/glass/aux/shadow!
+    // Frame 1 (non-velocity, FIRST SIGHT of already-dented cars 101/102/201):
+    // Intact batching, distinct per-car 3D textures across solid/glass/aux/shadow, and NO false prevDiffers smear on first sight!
     const f1 = runFrame(false)
     assert.equal(mock.getPipelineCreateCount(), pipelinesAfterWarm, 'ZERO late pipeline compiles during draw or shadow passes')
 
@@ -833,9 +909,13 @@ function buildMinimalSculptedGlb() {
       assert.equal(v.texture.format, 'rgba16float')
       assert.ok(v.texture.width > 1)
     }
-    // On impact frame 1 (even after castShadows ran before prepare!), prevCrashGrid is STILL fallbackView (TAA velocity preserved)!
+    // m1: First sight of already-dented cars has no prior-frame TAA history -> prevCrashGrid === crashGrid (no false smear)!
     for (const d of damagedSolid) {
-      assert.equal(bindingOf(d.bg0, SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX), intactCrashTex, 'impact frame prevCrashGrid stays 1x1x1 fallback through castShadows -> prepare')
+      assert.equal(
+        bindingOf(d.bg0, SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX),
+        bindingOf(d.bg0, SCULPTED_BINDINGS.CRASH_GRID_TEX),
+        'first sight of already-dented car binds prevCrashGrid === crashGrid (no false TAA dent velocity)',
+      )
     }
 
     // Glass & aux passes ALSO route damaged cars through damaged pipelines with per-car crashGrid views!
@@ -856,7 +936,8 @@ function buildMinimalSculptedGlb() {
     assert.equal(shadowDmgViews.size, 3, '3 damaged shadow casters bind 3 distinct per-car crashGrid 3D views')
     for (const v of shadowDmgViews) assert.ok(damagedCrashViews.has(v), 'shadow pass binds exact same per-car crashGrid view as color pass')
 
-    // Verify uploaded SculptedCrashMeta storage buffer on MODEL_A (3 intact [hasDamage=0] followed by 2 damaged [hasDamage=1, prevDiffers=1]).
+    // Verify uploaded SculptedCrashMeta storage buffer on MODEL_A:
+    // 3 intact [hasDamage=0] followed by 2 first-sight damaged [hasDamage=1, prevDiffers=0].
     const metaA = mock.bufferUploads.get(`sculpted-crash-meta-${MODEL_A}`)
     assert.ok(metaA && metaA.length === 5 * SCULPTED_CRASH_META_WORDS)
     for (let i = 0; i < 3; i++) {
@@ -865,36 +946,80 @@ function buildMinimalSculptedGlb() {
     for (let i = 3; i < 5; i++) {
       const base = i * SCULPTED_CRASH_META_WORDS
       assert.equal(metaA[base + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET], 1, `damaged instance ${i} hasDamage=1`)
-      assert.equal(metaA[base + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 1, `impact frame damaged instance ${i} prevDiffers=1`)
+      assert.equal(metaA[base + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 0, `first-sight damaged instance ${i} prevDiffers=0`)
       assert.ok(metaA[base + 3] > 0, 'positive crashScale')
       assert.ok(metaA[base + 4] > 1, 'valid crashDims.x > 1')
     }
+    const car101ViewF1 = bindingOf(damagedSolid.find((d) => d.firstInstance === 3).bg0, SCULPTED_BINDINGS.CRASH_GRID_TEX)
+    assert.ok(car101ViewF1)
 
-    // Frame 2 (velocity ON): damaged cars use `solidDamaged1` / `glassDamaged1`, intact use `solid1` / `glass1`, prevDiffers -> 0!
-    const f2 = runFrame(true)
-    assert.ok(f2.solidDraws.some((d) => d.pipe === 'sculpted-car-solid1' && d.instanceCount === 3))
+    // Frame 2 (velocity ON): intact car 2 (seen in Frame 1 -> valid TAA history!) takes its FIRST impact!
+    // Ordering on MODEL_A becomes: intact [car 1 (inst 0), car 3 (inst 1)], damaged [car 101 (inst 2), car 2 (inst 3), car 102 (inst 4)].
+    const stDmgCar2 = recordTestImpact(dents, 2, [48, 14, 21], [47, 5, 11], [1, 0, 0], 90, 50000)
+    carsA[2].hide[0].deform = stDmgCar2
+    const f2 = runFrame(true, false)
+    assert.ok(f2.solidDraws.some((d) => d.pipe === 'sculpted-car-solid1' && d.instanceCount === 2))
     assert.ok(f2.solidDraws.some((d) => d.pipe === 'sculpted-car-solidDamaged1' && d.instanceCount === 1))
-    assert.ok(f2.glassDraws.some((d) => d.pipe === 'sculpted-car-glass1' && d.instanceCount === 3))
+    assert.ok(f2.glassDraws.some((d) => d.pipe === 'sculpted-car-glass1' && d.instanceCount === 2))
     assert.ok(f2.glassDraws.some((d) => d.pipe === 'sculpted-car-glassDamaged1' && d.instanceCount === 1))
     const metaA2 = mock.bufferUploads.get(`sculpted-crash-meta-${MODEL_A}`)
-    assert.equal(metaA2[3 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 0, 'steady frame prevDiffers=0')
+    assert.equal(metaA2[2 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 0, 'steady car 101 prevDiffers=0')
+    assert.equal(metaA2[3 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 1, 'newly-impacted car 2 with prior-frame history sets prevDiffers=1')
+    const car2DrawF2 = f2.solidDraws.find((d) => d.pipe === 'sculpted-car-solidDamaged1' && d.firstInstance === 3)
+    assert.ok(car2DrawF2)
+    assert.equal(
+      bindingOf(car2DrawF2.bg0, SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX),
+      intactCrashTex,
+      'newly-impacted car 2 binds 1x1x1 fallback as prevCrashGrid through castShadows -> prepare',
+    )
 
-    // Frame 3 (steady): ZERO new bind groups created for either intact OR damaged cars!
+    // Frame 3 (steady): car 2's prevDiffers -> 0 and prevCrashGrid -> crashGrid.
+    runFrame(true, false)
+    const metaA3 = mock.bufferUploads.get(`sculpted-crash-meta-${MODEL_A}`)
+    assert.equal(metaA3[3 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 0, 'steady frame car 2 prevDiffers=0')
+
+    // Frame 4 (steady): ZERO new bind groups created for either intact OR damaged cars!
     const bgCountBeforeSteady = mock.bindGroups.length
-    runFrame(true)
+    runFrame(true, false)
     assert.equal(mock.bindGroups.length, bgCountBeforeSteady, 'steady-state intact & damaged draws incur ZERO bind-group churn')
 
-    // Repair car 101 -> rejoins intact instanced batch (`instanceCount === 4`) and its 3D GPU texture is destroyed!
-    const car101View = damagedSolid.find((d) => d.firstInstance === 3)
-      ? bindingOf(damagedSolid.find((d) => d.firstInstance === 3).bg0, SCULPTED_BINDINGS.CRASH_GRID_TEX)
-      : null
-    assert.ok(car101View)
+    // Advance past rebuildGap (4 frames) and hit car 2 on a `cameraCut: true` frame -> prevDiffers suppressed to 0!
+    runFrame(true, false) // Frame 5
+    runFrame(true, false) // Frame 6 (6 - 2 >= 4)
+    recordTestImpact(dents, 2, [48, 14, 21], [2, 5, 10], [-1, 0, 0], 86, 46000)
+    const f7Cut = runFrame(true, true) // Frame 7 with cameraCut=true
+    const metaA7 = mock.bufferUploads.get(`sculpted-crash-meta-${MODEL_A}`)
+    assert.equal(metaA7[3 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 0, 'cameraCut suppresses prevDiffers to 0 on rebuild')
+    const car2DrawCut = f7Cut.solidDraws.find((d) => d.pipe === 'sculpted-car-solidDamaged1' && d.firstInstance === 3)
+    assert.equal(
+      bindingOf(car2DrawCut.bg0, SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX),
+      bindingOf(car2DrawCut.bg0, SCULPTED_BINDINGS.CRASH_GRID_TEX),
+      'cameraCut binds prevCrashGrid === crashGrid',
+    )
+
+    // Normal rebuild on car 101 (no cameraCut, past rebuildGap since Frame 1) -> prevDiffers=1 & prevCrashGrid === old 3D texture!
+    recordTestImpact(dents, 101, [48, 14, 21], [46, 6, 4], [0.9, 0, -0.4], 88, 48000)
+    const f8Rebuild = runFrame(true, false) // Frame 8
+    const metaA8 = mock.bufferUploads.get(`sculpted-crash-meta-${MODEL_A}`)
+    assert.equal(metaA8[2 * SCULPTED_CRASH_META_WORDS + SCULPTED_CRASH_META_LAYOUT.FLAGS_OFFSET + 2], 1, 'rebuild frame with prior history sets prevDiffers=1')
+    const car101DrawF8 = f8Rebuild.solidDraws.find((d) => d.pipe === 'sculpted-car-solidDamaged1' && d.firstInstance === 2)
+    assert.ok(car101DrawF8)
+    const car101ViewF8 = bindingOf(car101DrawF8.bg0, SCULPTED_BINDINGS.CRASH_GRID_TEX)
+    assert.notEqual(car101ViewF8, car101ViewF1, 'car 101 rebuild allocated updated 3D texture')
+    assert.equal(
+      bindingOf(car101DrawF8.bg0, SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX),
+      car101ViewF1,
+      'rebuild frame binds superseded prior 3D texture as prevCrashGrid for TAA velocity',
+    )
+
+    // Repair car 101 -> rejoins intact instanced batch (`instanceCount === 3`) and both its 3D GPU textures are destroyed!
     dents.repairVehicle(101)
-    const f4 = runFrame(false)
+    const f9 = runFrame(false, false)
     await mock.flushWork()
-    assert.equal(car101View.texture.destroyCount, 1, 'repaired car 101 3D texture destroyed immediately')
-    const intactAfterRepair = f4.solidDraws.filter((d) => d.pipe === 'sculpted-car-solid0')
-    assert.equal(intactAfterRepair.every((d) => d.instanceCount === 4), true, 'repaired car rejoins 4-car intact instanced batch')
+    assert.equal(car101ViewF1.texture.destroyCount, 1, 'car 101 previous 3D texture destroyed')
+    assert.equal(car101ViewF8.texture.destroyCount, 1, 'repaired car 101 active 3D texture destroyed immediately')
+    const intactAfterRepair = f9.solidDraws.filter((d) => d.pipe === 'sculpted-car-solid0')
+    assert.equal(intactAfterRepair.every((d) => d.instanceCount === 3), true, 'repaired car 101 rejoins 3-car intact instanced batch')
 
     // Unload street -> every sculpted crash texture & fallback texture destroyed cleanly (0 leaks)!
     street.unload()
@@ -904,16 +1029,17 @@ function buildMinimalSculptedGlb() {
   } finally {
     globalThis.fetch = origFetch
   }
-  ok('intact vs damaged partitioning, per-car color/velocity/glass/aux/shadow crashGrid binding, 0 late compiles & 0 leaks')
+  ok('intact vs damaged partitioning, per-car color/velocity/glass/aux/shadow crashGrid binding, TAA history guard, 0 late compiles & 0 leaks')
 }
 
-// ── 5. Optional `--gpu` real Dawn WebGPU pipeline creation & render validation (all 22 pipelines) ──
+// ── 5. Optional `--gpu` real Dawn WebGPU 22-pipeline creation, W1.3b prevCrashGrid probe & damaged-car draw validation ──
 if (runGpu) {
   const { start } = await import('./kit.mjs')
   const { url, page: open, check, finish } = await start()
   try {
     const page = await open()
     const harnessUrl = `${url}/vehicle-damage-bridge-gpu.html`
+    const syntheticGlb = Buffer.from(buildMinimalSculptedGlb())
     await page.route(harnessUrl, (route) => route.fulfill({
       contentType: 'text/html; charset=utf-8',
       headers: {
@@ -922,55 +1048,275 @@ if (runGpu) {
       },
       body: '<!doctype html><title>Vehicle Damage Bridge GPU Check</title>',
     }))
+    await page.route('**/sculpted/test_gpu_bridge/*.glb', (route) => route.fulfill({
+      contentType: 'model/gltf-binary',
+      headers: { 'Cross-Origin-Resource-Policy': 'same-origin' },
+      body: syntheticGlb,
+    }))
     await page.goto(harnessUrl)
 
     const gpuResult = await page.evaluate(async () => {
       const [
-        { openGpu },
+        { openGpu, DEPTH },
         { createHuskGpu },
+        { createHuskStreet },
         { createSculptedCarRuntime },
         { registerSculptedCar, VALOR_DUELIST_MANIFEST },
+        { composeSculptedCarShaders },
+        { VEHICLE_DAMAGE_WGSL },
+        { VehicleDeformation },
+        { useFineCore },
+        { sculptedCrashRestBox },
         { LIT_WORDS },
-        { VELOCITY_FORMAT, VIS_NORMAL_FORMAT },
-        { DEPTH },
+        { GLOBALS_BYTES, VELOCITY_FORMAT, VIS_NORMAL_FORMAT },
+        { LIGHTS_BYTES },
+        { TUBE_LIGHTS_BYTES },
+        { WORKBENCH_KNOBS_BYTES },
       ] = await Promise.all([
         import('/probe/gpu.ts'),
         import('/page/husk-view.ts'),
+        import('/page/husk-street.ts'),
         import('/page/sculpted-car-runtime.ts'),
         import('/page/sculpted-car-manifest.ts'),
+        import('/page/vehicle-pbr-compose.ts'),
+        import('/page/vehicle-damage-wgsl.ts'),
+        import('/page/crash-field.ts'),
+        import('/page/fine-core.ts'),
+        import('/page/vehicle-damage-map.ts'),
         import('/page/oracle-glb.ts'),
         import('/page/march.ts'),
-        import('/probe/gpu.ts'),
+        import('/page/lights.ts'),
+        import('/page/tube-lights.ts'),
+        import('/page/workbench-knobs.ts'),
       ])
+
+      const wasmResp = await fetch('/page/core.wasm')
+      if (!wasmResp.ok) throw new Error(`HTTP ${wasmResp.status} fetching /page/core.wasm`)
+      const core = (await WebAssembly.instantiate(await wasmResp.arrayBuffer(), {})).instance.exports
+      core.fine_cells(1)
+      useFineCore(core)
+
       const { device } = await openGpu()
       device.pushErrorScope('validation')
+      const cleanup = []
       try {
+        // 5a. Warm ALL 22 intact + damaged + dither + shadow pipelines on real Dawn WebGPU.
         const gpu = createHuskGpu(device)
         const uniform = device.createBuffer({ label: 'u', size: LIT_WORDS * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+        cleanup.push(() => uniform.destroy(), () => gpu.destroyShadow())
         const rt = createSculptedCarRuntime(device, gpu, uniform, ['valor_duelist'])
         if (!rt) throw new Error('createSculptedCarRuntime returned null')
-        // Warm ALL 22 intact + damaged + dither + shadow pipelines on real Dawn WebGPU!
         await rt.warm('rgba16float', true, true)
-        const bridgeStatsBefore = rt.damageBridgeStats()
         rt.unload()
-        const bridgeStatsAfter = rt.damageBridgeStats()
-        uniform.destroy()
-        gpu.destroyShadow()
+        const rtStatsAfter = rt.damageBridgeStats()
+
+        // 5b. Validate W1.3b-shaped shader overriding `vehicleDamagePrevPosition` inside `VEHICLE_DAMAGE_WGSL`
+        //     (sampling `prevCrashGrid` + `sculptedCrashMeta` in COLOR only) compiles cleanly on Dawn for both COLOR & SHADOW!
+        const w13bProbe = composeSculptedCarShaders({
+          damage: VEHICLE_DAMAGE_WGSL + `
+fn vehicleDamagePrevPosition(
+  p: vec3f,
+  ids: vec4u,
+  car: u32,
+  bodyPose: mat4x4f,
+  bonePose: mat4x4f,
+  tireDamage: vec4f,
+  currentPos: vec3f,
+) -> vec3f {
+  let meta = sculptedCrashMeta[car];
+  let invDims = 1.0 / max(meta.prevDimsTexel.xyz, vec3f(1.0));
+  let uv = clamp((meta.crashOriginScale.xyz + p * meta.crashOriginScale.w) / max(meta.prevDimsTexel.w, 1.0) * invDims, vec3f(0.0), vec3f(1.0));
+  let disp = textureSampleLevel(prevCrashGrid, crashSampler, uv, 0.0).xyz / max(meta.crashOriginScale.w, 1.0);
+  return p + disp;
+}
+`,
+        })
+        const probeColorMod = device.createShaderModule({ label: 'w13b-prev-color-probe', code: w13bProbe.color })
+        const probeShadowMod = device.createShaderModule({ label: 'w13b-prev-shadow-probe', code: w13bProbe.shadow })
+        const [colorInfo, shadowInfo] = await Promise.all([
+          probeColorMod.getCompilationInfo(),
+          probeShadowMod.getCompilationInfo(),
+        ])
+        const probeErrors = [...colorInfo.messages, ...shadowInfo.messages].filter((m) => m.type === 'error')
+        if (probeErrors.length) {
+          throw new Error(`W1.3b prevCrashGrid probe failed: ${probeErrors.map((e) => e.message).join(' | ')}`)
+        }
+
+        // 5c. Execute real Dawn offscreen shadow + color/velocity/glass + aux render passes drawing BOTH
+        //     an intact sculpted car AND a real `core.wasm`-damaged sculpted car with its 3D `rgba16float` crashGrid!
+        const MODEL_GPU = 'test_gpu_bridge'
+        registerSculptedCar({
+          ...VALOR_DUELIST_MANIFEST,
+          id: MODEL_GPU,
+          assets: {
+            near: { urls: [`/sculpted/${MODEL_GPU}/near.glb`] },
+            traffic: { urls: [`/sculpted/${MODEL_GPU}/traffic.glb`] },
+          },
+        })
+        const street = createHuskStreet(device, [MODEL_GPU], {
+          indirect: false,
+          warmShadows: true,
+          warmVelocity: true,
+          sculptedCars: [MODEL_GPU],
+        })
+        cleanup.push(() => street.unload())
+        await street.warm('rgba16float')
+        await street.loadModel(MODEL_GPU, ['unused.bin'])
+
+        const dents = new VehicleDeformation()
+        const rest = sculptedCrashRestBox([48, 14, 21])
+        const dmgState = dents.recordImpact(
+          777,
+          { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1 / rest.per, born: { com: [0, 0, 0], size: rest.size }, front: 0 },
+          [47, 5, 10],
+          [1, 0, 0],
+          95,
+          52000,
+        )
+        if (!dmgState || dmgState.impactCount <= 0) throw new Error('failed to record Dawn test impact')
+
+        const makePose = (key, x, deform) => ({
+          key,
+          pos: [x, 10, 0],
+          rot: [0, 0, 0, 1],
+          off: [24, 0, 10.5],
+          size: [48, 14, 21],
+          hide: [{ deform, meshDrawn: false }],
+          lamps: [0, 0, 1, 1],
+        })
+        const cars = [makePose(1, 40, undefined), makePose(777, 55, dmgState)]
+        const cam = { eye: [0, 16, 0], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], tanHalf: 0.5 }
+
+        const makeUniformBuf = (label, size) => {
+          const b = device.createBuffer({ label, size: Math.max(256, size), usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST })
+          cleanup.push(() => b.destroy())
+          return b
+        }
+        const globalsBuf = makeUniformBuf('gpu-globals', GLOBALS_BYTES)
+        const lightsBuf = makeUniformBuf('gpu-lights', LIGHTS_BYTES)
+        const tubeBuf = makeUniformBuf('gpu-tubes', TUBE_LIGHTS_BYTES)
+        const knobsBuf = makeUniformBuf('gpu-knobs', WORKBENCH_KNOBS_BYTES)
+        const shadowUniBuf = makeUniformBuf('gpu-shadow-u', 1024)
+
+        const sunMapTex = device.createTexture({
+          label: 'gpu-sunmap',
+          size: [1, 1, 2],
+          format: 'r32float',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        })
+        const colorTex = device.createTexture({
+          label: 'gpu-color',
+          size: [64, 64, 1],
+          format: 'rgba16float',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        })
+        const velTex = device.createTexture({
+          label: 'gpu-vel',
+          size: [64, 64, 1],
+          format: VELOCITY_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        })
+        const auxTex = device.createTexture({
+          label: 'gpu-aux',
+          size: [64, 64, 1],
+          format: VIS_NORMAL_FORMAT,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        })
+        const depthTex = device.createTexture({
+          label: 'gpu-depth',
+          size: [64, 64, 1],
+          format: DEPTH,
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        })
+        const shadowDepthTex = device.createTexture({
+          label: 'gpu-shadow-depth',
+          size: [64, 64, 1],
+          format: 'depth32float',
+          usage: GPUTextureUsage.RENDER_ATTACHMENT,
+        })
+        cleanup.push(
+          () => sunMapTex.destroy(),
+          () => colorTex.destroy(),
+          () => velTex.destroy(),
+          () => auxTex.destroy(),
+          () => depthTex.destroy(),
+          () => shadowDepthTex.destroy(),
+        )
+        const sunMapView = sunMapTex.createView({ dimension: '2d-array' })
+
+        street.collectAll((id, out) => {
+          if (id === MODEL_GPU) for (const c of cars) out.push(c)
+          return out
+        }, cam, 64, 64)
+        const castOk = street.castShadows({
+          uniformBuffer: shadowUniBuf,
+          stats: () => ({ sunDir: [0.3, 0.85, 0.42], snappedOrigins: [cam.eye, cam.eye], cascadeRadii: [6000, 12000], cascade0Alone: 6000 }),
+        })
+        const prepOk = street.prepare({
+          width: 64, height: 64, format: 'rgba16float',
+          view: cam, prevView: cam, prevAspect: 1,
+          ndcJitter: [0, 0], temporal: true, writeVelocity: true, cameraCut: false,
+          sun: [0.3, 0.85, 0.42, 1], sunColour: [1, 0.95, 0.9, 1], ambient: [0.2, 0.25, 0.3, 1],
+          tubeLights: tubeBuf, knobs: knobsBuf,
+          world: { globals: globalsBuf, sunMap: sunMapView, localLights: lightsBuf },
+          rain: 0,
+        })
+        const stats = street.stats()
+
+        const enc = device.createCommandEncoder({ label: 'vehicle-damage-bridge-gpu-frame' })
+        const shadowPass = enc.beginRenderPass({
+          colorAttachments: [],
+          depthStencilAttachment: { view: shadowDepthTex.createView(), depthLoadOp: 'clear', depthClearValue: 1.0, depthStoreOp: 'store' },
+        })
+        const shadowDraws = street.recordShadow(shadowPass, 0)
+        shadowPass.end()
+
+        const colorPass = enc.beginRenderPass({
+          colorAttachments: [
+            { view: colorTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 1 }, storeOp: 'store' },
+            { view: velTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
+          ],
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0.0, depthStoreOp: 'store' },
+        })
+        street.record(colorPass)
+        street.recordGlass(colorPass)
+        colorPass.end()
+
+        const auxPass = enc.beginRenderPass({
+          colorAttachments: [
+            { view: auxTex.createView(), loadOp: 'clear', clearValue: { r: 0, g: 0, b: 0, a: 0 }, storeOp: 'store' },
+          ],
+          depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'load', depthStoreOp: 'store' },
+        })
+        street.recordAux(auxPass)
+        auxPass.end()
+
+        device.queue.submit([enc.finish()])
+        await device.queue.onSubmittedWorkDone()
+
+        street.unload()
         const err = await device.popErrorScope()
         return {
           ok: !err,
           error: err?.message ?? null,
-          bridgeStatsBefore,
-          bridgeStatsAfter,
-          formats: { DEPTH, VELOCITY_FORMAT, VIS_NORMAL_FORMAT },
+          rtStatsAfter,
+          castOk,
+          prepOk,
+          shadowDraws,
+          stats,
         }
       } finally {
+        for (const fn of cleanup.reverse()) {
+          try { fn() } catch { /* ignore double cleanup */ }
+        }
         device.destroy()
       }
     })
-    check(gpuResult.ok, gpuResult.error ?? 'all 22 intact + damaged + dither + shadow sculpted-car pipelines created cleanly on Dawn WebGPU')
+    check(gpuResult.ok, gpuResult.error ?? 'all 22 pipelines + W1.3b prevCrashGrid probe + real Dawn intact & damaged color/velocity/glass/aux/shadow draws passed with 0 validation errors')
+    check(gpuResult.castOk && gpuResult.prepOk && gpuResult.shadowDraws >= 2, `real Dawn castShadows (${gpuResult.shadowDraws} draws) & prepare succeeded`)
+    check(gpuResult.stats.damagedCars === 1 && gpuResult.stats.damagedDraws > 0, `real Dawn drew 1 damaged car (${gpuResult.stats.damagedDraws} damaged draws, ${gpuResult.stats.draws} total draws)`)
     check(
-      gpuResult.bridgeStatsAfter.destroyed && gpuResult.bridgeStatsAfter.createdTextures === gpuResult.bridgeStatsAfter.destroyedTextures,
+      gpuResult.rtStatsAfter.destroyed && gpuResult.rtStatsAfter.createdTextures === gpuResult.rtStatsAfter.destroyedTextures,
       'GPU damage bridge destroyed fallback texture cleanly with 0 leaks',
     )
   } finally {

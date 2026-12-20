@@ -1349,9 +1349,20 @@ export function createSculptedCarRuntime(
       const hiddenMask = hiddenMaskForCar(car, tier.tierKind, input.wheels)
       slot.instPartMask[i] = hiddenMask.partMask
       slot.instShatteredGlass[i] = hiddenMask.shatteredGlass
-      if (meta.crash && meta.transform && writeSculptedCrashMeta(slot.crashMetaCpu, mo, meta.crash, meta.transform)) {
+      let prev = slot.history.get(car.key)
+      if (!prev) {
+        prev = { at: -1, m: new Float32Array(boneFloats), ox: 0, oy: 0, oz: 0 }
+        slot.history.set(car.key, prev)
+      }
+      const hasPrevPose = !input.cameraCut && prev.at === frameNo - 1
+      const effectivePrevDiffers = hasPrevPose && Boolean(meta.crash?.prevDiffers)
+      if (
+        meta.crash &&
+        meta.transform &&
+        writeSculptedCrashMeta(slot.crashMetaCpu, mo, meta.crash, meta.transform, effectivePrevDiffers)
+      ) {
         slot.instCrashViews[i] = meta.crash.view
-        slot.instPrevCrashViews[i] = meta.crash.prevView
+        slot.instPrevCrashViews[i] = effectivePrevDiffers ? meta.crash.prevView : meta.crash.view
         damagedKeysThisFrame.add(car.key)
       } else {
         writeIntactCrashMeta(slot.crashMetaCpu, mo)
@@ -1374,12 +1385,7 @@ export function createSculptedCarRuntime(
       )
       writeSculptedLodDither(slot.cpu, o, meta.cut, meta.mode, ditherPhase, meta.tierIdx)
 
-      let prev = slot.history.get(car.key)
-      if (!prev) {
-        prev = { at: -1, m: new Float32Array(boneFloats), ox: 0, oy: 0, oz: 0 }
-        slot.history.set(car.key, prev)
-      }
-      if (!input.cameraCut && prev.at === frameNo - 1) {
+      if (hasPrevPose) {
         slot.cpu.set(prev.m, o + prevOff)
         const dx = prev.ox - origin[0]
         const dy = prev.oy - origin[1]
@@ -1733,7 +1739,7 @@ export function createSculptedCarRuntime(
     const crash = damageBridge.acquire(carDeform, true)
     const transform = crash ? computeSculptedCrashTransform(slot.manifest, planned.car.size, carDeform) : null
     const mo = idx * SCULPTED_CRASH_META_WORDS
-    const hasCrash = Boolean(crash && transform && writeSculptedCrashMeta(slot.shadowCrashMetaCpu, mo, crash, transform))
+    const hasCrash = Boolean(crash && transform && writeSculptedCrashMeta(slot.shadowCrashMetaCpu, mo, crash, transform, false))
     if (hasCrash && crash) {
       slot.shadowCrashViews[idx] = crash.view
     } else {

@@ -236,6 +236,8 @@ export function writeIntactCrashMeta(out: Float32Array, offset: number): void {
 
 /**
  * Packs one active damaged car's 16-float `SculptedCrashMeta` record into `out[offset..offset+16)`.
+ * Optional `prevDiffersOverride` lets callers suppress `prevDiffers` (e.g. on camera cut or first
+ * sight of an already-dented car without prior-frame TAA history) with zero allocations.
  * Returns `false` (and writes intact zeros) if `binding` or `transform` carries invalid/non-positive dimensions.
  */
 export function writeSculptedCrashMeta(
@@ -243,6 +245,7 @@ export function writeSculptedCrashMeta(
   offset: number,
   binding: Pick<SculptedCrashBinding, 'dims' | 'texel' | 'detail' | 'scuff' | 'prevDims' | 'prevTexel' | 'prevDiffers'>,
   transform: SculptedCrashTransform | null,
+  prevDiffersOverride?: boolean,
 ): boolean {
   if (
     !transform ||
@@ -256,6 +259,7 @@ export function writeSculptedCrashMeta(
     return false
   }
   const L = SCULPTED_CRASH_META_LAYOUT
+  const prevDiffers = prevDiffersOverride !== undefined ? prevDiffersOverride : binding.prevDiffers
   out[offset + L.ORIGIN_SCALE_OFFSET + 0] = transform.crashOrigin[0]
   out[offset + L.ORIGIN_SCALE_OFFSET + 1] = transform.crashOrigin[1]
   out[offset + L.ORIGIN_SCALE_OFFSET + 2] = transform.crashOrigin[2]
@@ -268,13 +272,15 @@ export function writeSculptedCrashMeta(
 
   out[offset + L.FLAGS_OFFSET + 0] = 1
   out[offset + L.FLAGS_OFFSET + 1] = binding.detail ? 1 : 0
-  out[offset + L.FLAGS_OFFSET + 2] = binding.prevDiffers ? 1 : 0
+  out[offset + L.FLAGS_OFFSET + 2] = prevDiffers ? 1 : 0
   out[offset + L.FLAGS_OFFSET + 3] = clamp01(binding.scuff)
 
-  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 0] = binding.prevDims[0]
-  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 1] = binding.prevDims[1]
-  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 2] = binding.prevDims[2]
-  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 3] = binding.prevTexel > 0 && Number.isFinite(binding.prevTexel) ? binding.prevTexel : 1
+  const prevDims = prevDiffers ? binding.prevDims : binding.dims
+  const prevTexel = prevDiffers ? binding.prevTexel : binding.texel
+  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 0] = prevDims[0]
+  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 1] = prevDims[1]
+  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 2] = prevDims[2]
+  out[offset + L.PREV_DIMS_TEXEL_OFFSET + 3] = prevTexel > 0 && Number.isFinite(prevTexel) ? prevTexel : 1
   return true
 }
 
