@@ -47,6 +47,7 @@ import { FAR, NEAR } from '../probe/gpu.ts'
 import { createSculptedCarRuntime } from './sculpted-car-runtime.ts'
 import { sculptedCarsParam } from './sculpted-car-manifest.ts'
 import type { SculptedDriverTelemetry } from './sculpted-car-rig.ts'
+import { extractCarDeformState } from './vehicle-damage-bridge.ts'
 
 type V3 = readonly [number, number, number]
 export type HuskStreetInput = Pick<SourceDisplayInput, 'width' | 'height' | 'format' | 'view' | 'prevView' | 'prevAspect' | 'ndcJitter' | 'temporal' | 'writeVelocity' | 'cameraCut' | 'sun' | 'sunColour' | 'ambient' | 'tubeLights' | 'knobs'> & {
@@ -908,7 +909,7 @@ export function createHuskStreet(
         if (!mask) continue
         shadowCastersNow++
         if (sculpted?.handles(m.name)) {
-          sculpted.castShadow(m.name, m.planned[i], mask, shadowAnchor)
+          sculpted.castShadow(m.name, m.planned[i], mask, shadowAnchor, extractCarDeformState(car))
           continue
         }
         const needsCarved = huskCarNeedsCarved(car)
@@ -1126,6 +1127,7 @@ export function createHuskStreet(
   }
 
   function sweepExpiredOcc() {
+    sculpted?.sweepDamage()
     for (let mi = 0; mi < models.length; mi++) {
       const m = models[mi]
       for (const [k, e] of m.occ) {
@@ -1545,7 +1547,7 @@ export function createHuskStreet(
       for (let mi = 0; mi < models.length; mi++) {
         const m = models[mi]
         if (!m.loaded || !sculpted.handles(m.name)) continue
-        const st = sculpted.prepareModel(m.name, m.shown, input, origin, input.driver)
+        const st = sculpted.prepareModel(m.name, m.shown, input, origin, input.driver, undefined, extractCarDeformState)
         m.drawsNow = st.draws
         m.solidDrawsNow = st.solid
         m.trianglesNow = st.triangles

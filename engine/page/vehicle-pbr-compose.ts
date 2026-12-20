@@ -40,6 +40,7 @@ export const SCULPTED_BINDINGS = Object.freeze({
   SCENE_COLOR_TEX: 22,
   SCENE_DEPTH_TEX: 23,
   CRASH_META_STORAGE: 24,
+  PREV_CRASH_GRID_TEX: 25,
   // Shadow @group(1) bindings (active + reserved for deformed shadow casters)
   SHADOW_CRASH_GRID_TEX: 2,
   SHADOW_CRASH_SAMPLER: 3,
@@ -82,10 +83,24 @@ struct SculptedMaterial {
 }
 `
 
-// Note: uses the exact same `sculptedPose` storage name as COLOR (and `HUSK_SHADOW_WGSL` already
-// declares `crashGrid` & `crashSampler`), so shared `vehicleDamageVertex` compiles in both passes.
+/** Shared 16-float per-car crash metadata & pipeline specialization override (`#2179`). */
+export const SCULPTED_CRASH_META_WGSL = /* wgsl */ `
+override SCULPTED_CRASH_DEFORM: bool = false;
+
+struct SculptedCrashMeta {
+  crashOriginScale: vec4f,
+  crashDimsTexel: vec4f,
+  crashFlags: vec4f,
+  prevDimsTexel: vec4f,
+}
+`
+
+// Note: uses the exact same `sculptedPose` and `sculptedCrashMeta` storage names as COLOR
+// (and `HUSK_SHADOW_WGSL` already declares `crashGrid` & `crashSampler`), so shared
+// `vehicleDamageVertex` compiles identically in both passes.
 const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
 @group(1) @binding(4) var<storage, read> sculptedPose: array<SculptedPose>;
+@group(1) @binding(5) var<storage, read> sculptedCrashMeta: array<SculptedCrashMeta>;
 
 @vertex fn vs_sculpted_shadow(
   @location(0) p: vec3f,
@@ -96,7 +111,8 @@ const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
   let bodyPose = sculptedPose[car].bone[0u];
   let bonePose = sculptedPose[car].bone[boneIdx];
   let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, bodyPose, bonePose, sculptedPose[car].tireDamage);
-  let point = bonePose * vec4f(deform.pos, 1.0);
+  let shadowPos = select(p, deform.pos, SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0)));
+  let point = bonePose * vec4f(shadowPos, 1.0);
   return huskShadowProject(point.xyz);
 }
 `
@@ -119,6 +135,8 @@ struct SculptedModelParams {
 @group(0) @binding(19) var sheenTex: texture_2d<f32>;
 @group(0) @binding(20) var paletteSampler: sampler;
 @group(0) @binding(21) var<uniform> modelParams: SculptedModelParams;
+@group(0) @binding(24) var<storage, read> sculptedCrashMeta: array<SculptedCrashMeta>;
+@group(0) @binding(25) var prevCrashGrid: texture_3d<f32>;
 
 struct SculptedV {
   @builtin(position) position: vec4f,
@@ -188,8 +206,10 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   let bodyPose = sculptedPose[car].bone[0u];
   let pose = sculptedPose[car].bone[boneIdx];
   let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
-  var point = deform.pos;
-  let restN = deform.normal;
+  let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
+  var point = select(p, deform.pos, deformOn);
+  let restN = select(n.xyz, deform.normal, deformOn);
+  let deformStrain = select(0.0, deform.strain, SCULPTED_CRASH_DEFORM);
   var st = uv;
   if (ids.z >= 6u) {
     let gear = sculptedPose[car].dash.x;
@@ -219,7 +239,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     prev,
     point * modelParams.scale.x,
     car,
-    deform.strain,
+    deformStrain,
   );
 }
 
@@ -326,7 +346,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
   surf = vehiclePbrInteriorSurface(in, m, surf, fw);
   surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
-  if (!glass) {
+  if (!glass && SCULPTED_CRASH_DEFORM) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
   }
 
@@ -518,6 +538,7 @@ export function composeSculptedCarShaders(
   const shadow =
     HUSK_SHADOW_WGSL +
     SCULPTED_POSE_WGSL +
+    SCULPTED_CRASH_META_WGSL +
     damageVertex +
     SCULPTED_SHADOW_ENTRY_WGSL
 
@@ -525,6 +546,7 @@ export function composeSculptedCarShaders(
     LIT_INSTANCED_SHADER_WGSL +
     HUSK_WORLD_WGSL +
     SCULPTED_POSE_WGSL +
+    SCULPTED_CRASH_META_WGSL +
     SCULPTED_COLOR_HEADER_WGSL +
     damage +
     paint +
