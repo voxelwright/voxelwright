@@ -58,8 +58,11 @@ wheel artist try the draft shell early. The cabin artist treats the finished bod
 and wheels as read-only. Send a fault back to the artist who owns that part, then
 repeat the checks on everything fitted to it.
 
-Choose the effort from the [Valor timings](references/valor.md#time-and-effort). A
-persistent part can take over an hour. That is an exception to the 20-minute
+Start with xhigh for the exterior, xhigh for the wheels and persistent for the cabin
+and merge. The owner picked these from the
+[Valor renders](references/valor.md#what-the-owner-preferred), and the mix has not been
+run on a full car yet. If one exterior area falls short, send that area back to the same
+artist before paying for a persistent exterior. A persistent part can take over an hour. That is an exception to the 20-minute
 implementer limit in AGENTS.md, so tell the owner the expected time before launch.
 Check `node engine/heavy.mjs status` first, because the artists render on the GPU.
 Follow [lead-orchestration](../lead-orchestration/SKILL.md) for dispatch and records.
