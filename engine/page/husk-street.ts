@@ -31,7 +31,8 @@ import {
   type FleetArchetypeId, type FleetLod2ReadyInfo, type HuskCamera, type HuskCarCoarseLive, type HuskCarPose,
   type HuskModelStats, type HuskPlanGroup, type HuskPlanned, type HuskStreetPass, type HuskStreetStats, type HuskVariant,
 } from './husk-car.ts'
-import { FLEET_ARCHETYPES, uploadFleetLod2 } from './fleet-lod2.ts'
+import { FACTORY_BASE_PAINT, FLEET_ARCHETYPES, uploadFleetLod2 } from './fleet-lod2.ts'
+import type { CarReflBody } from './car-reflections.ts'
 import { STREET_WHEEL_ID, surfaceUnit, writeVehicleSurface } from './vehicle-surface.ts'
 import type { Wheels } from './wheels.ts'
 import type { VehicleLampAt } from './lights.ts'
@@ -338,6 +339,19 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
   const poseScratch: HuskCarPose[] = []
   const activePlanGroups: HuskPlanGroup[] = []
   const paintOverrides = new Map<number, HuskPaintOverride>()
+  type MutableCarReflBody = { -readonly [K in keyof CarReflBody]: CarReflBody[K] }
+  const reflBodyPool: MutableCarReflBody[] = []
+  const DEFAULT_REFL_PAINT: readonly [number, number, number] = [0.36, 0.38, 0.42]
+  const cabinFracForModel = (rawName: string): number => {
+    const id = rawName.startsWith('fleet:') ? rawName.slice(6) : rawName
+    if (id === 'bus' || id === 'trolley' || id === 'tram' || id === 'cable') return 0.62
+    if (id === 'suv' || id === 'van' || id === 'truck' || id === 'delivery') return 0.52
+    return 0.42
+  }
+  const factoryPaintForModel = (rawName: string): readonly [number, number, number] => {
+    const id = (rawName.startsWith('fleet:') ? rawName.slice(6) : rawName).toLowerCase()
+    return FACTORY_BASE_PAINT[id] ?? DEFAULT_REFL_PAINT
+  }
   const rangeScratch: { firstIndex: number; indexCount: number }[] = []
   let carsSeen = 0, carsMeshed = 0, carsDamaged = 0, totalVisible = 0
   let frameNo = 0
@@ -2032,6 +2046,54 @@ export function createHuskStreet(device: GPUDevice, nameOrNames: string | readon
     setCarPaint(key, paint) {
       if (paint) paintOverrides.set(key, paint)
       else paintOverrides.delete(key)
+    },
+    collectReflectionBodies(out, playerPos) {
+      let poolIdx = 0
+      const startLen = out.length
+      for (let mi = 0; mi < models.length; mi++) {
+        const m = models[mi]
+        // Collect from `activeCars` (all nearby ready mesh poses, not just frustum-visible `shown`)
+        // so cars just outside the camera frustum still cast reflections onto wet roads and glass.
+        if (!m.loaded || !m.activeCars.length) continue
+        const fallbackPaint = factoryPaintForModel(m.name)
+        const cabinFrac = cabinFracForModel(m.name)
+        for (let ci = 0; ci < m.activeCars.length; ci++) {
+          const car = m.activeCars[ci]
+          const override = paintOverrides.get(car.key) ?? car.paint
+          const paint = override?.color ?? fallbackPaint
+          const lamps = car.lamps
+          const strobe = car.strobe
+          let isPlayer = false
+          if (playerPos) {
+            const dx = car.pos[0] - playerPos[0], dy = car.pos[1] - playerPos[1], dz = car.pos[2] - playerPos[2]
+            if (dx * dx + dy * dy + dz * dz < 900) isPlayer = true
+          }
+          let rec = reflBodyPool[poolIdx]
+          if (!rec) {
+            rec = {
+              pos: car.pos, rot: car.rot, off: car.off, size: car.size, paint, cabinFrac,
+              headLamp: 0, brakeLamp: 0, revLamp: 0, strobeRed: 0, strobeBlue: 0, isPlayer: false,
+            }
+            reflBodyPool[poolIdx] = rec
+          } else {
+            rec.pos = car.pos
+            rec.rot = car.rot
+            rec.off = car.off
+            rec.size = car.size
+            rec.paint = paint
+            rec.cabinFrac = cabinFrac
+          }
+          rec.headLamp = lamps ? Math.max(0, lamps[2]) : 0
+          rec.brakeLamp = lamps ? Math.max(0, lamps[0]) : 0
+          rec.revLamp = lamps ? lamps[1] : 0
+          rec.strobeRed = strobe ? Math.max(0, strobe[0]) : 0
+          rec.strobeBlue = strobe ? Math.max(0, strobe[1]) : 0
+          rec.isPlayer = isPlayer
+          out.push(rec)
+          poolIdx++
+        }
+      }
+      return out.length - startLen
     },
     load(url) {
       const target = models[0]?.name ?? ''

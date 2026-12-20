@@ -9,7 +9,7 @@ import type { MarcherOptions, Marcher, TargetAux, PortalRenderTarget, Moon, Air,
 import { MarchState } from './march/state.ts'
 import { DEVICE, BUDGET, BUDGETS } from './bay.ts'
 import { detectQualityTier, parsePhase6GiQuery, TIER_NAMES } from './perf-mode.ts'
-import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
+import { gtaoQuery, giQuery, fastShadeQuery, autotileQuery, AUTOTILE_ON, SPLIT_REFL_ASKED, LIT_LETTERS, EDITS, TRIES, THROUGH, PANES, PANE_LIGHT, THROUGH_NUM, PANES_FORMAT, VELOCITY_FORMAT, VIS_NORMAL_FORMAT, SCREEN_SIZE, SUN_TILES_A_FRAME, GLOBALS_BYTES, GLOBALS_SKY_GAIN_F32, WHOLE_MOON, GLOBALS_LIGHT_SUN_F32, SHADE_EXTRA_SKY_REFLECT_F32, MAX_LEVELS, NEON_LIGHTS, SHADOWS, MIRRORS, UNDER } from './march/config.ts'
 import { GLOBALS, HANDOVER, EDITED, GLASS, lightWgsl, AIR, NOISE, sunlitText } from './march/wgsl-lib.ts'
 import { LANDMARK_LIGHT } from './march/materials.ts'
 import { createLayouts, bootPipelines, visKeyOf, warmShade, ensureReflNightPipelines, warmSparseVis, ensureReflPipelines, defaultSplitRefl, warmVis, buildModules, preferClusteredLights, expectLocalOcc, warmActiveShadeVariants } from './march/pipelines.ts'
@@ -43,6 +43,7 @@ export { DEFAULT_SKY_EXPOSURE }
 
 export async function marcher(device: GPUDevice, format: GPUTextureFormat, world: World, behind = false, deferMirrors = false, maxSize?: readonly [number, number], options?: MarcherOptions): Promise<Marcher> {
   const st = new MarchState()
+  const reflDimsScratch: [number, number] = [1, 1]
   st.device = device
   st.format = format
   st.world = world
@@ -767,6 +768,14 @@ export async function marcher(device: GPUDevice, format: GPUTextureFormat, world
     get vis1View() { return st.vis1View },
     get vis0Texture() { return st.vis0Tex },
     get vis1Texture() { return st.vis1Tex },
+    get reflView() { return st.lastReflRan && st.reflHistView ? st.reflHistView[st.reflPing] : null },
+    get reflDims(): readonly [number, number] {
+      reflDimsScratch[0] = st.prevReflW || 1
+      reflDimsScratch[1] = st.prevReflH || 1
+      return reflDimsScratch
+    },
+    get wetness() { return st.f[GLOBALS_LIGHT_SUN_F32 + 29] },
+    get rainMode() { return st.shadeExtraBuf[SHADE_EXTRA_SKY_REFLECT_F32 + 3] },
     get lookTheme() { return st.lookTheme },
     get motionBlur() { return st.motionBlurStrength },
     get dof() { return st.dofSettings },

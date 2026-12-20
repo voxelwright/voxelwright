@@ -5,7 +5,7 @@ import type { Input } from "../input.ts"
 import type { Marcher } from "../march.ts"
 import type { WindowEffect } from "../eggs-pictures.ts"
 import type { UpscaleMode, UpscalePreset, UpscalePresetSpec } from "../taa.ts"
-import { LIMIT_MAX, LIMIT_MIN, SETUPS, type FpsLimit, type GraphicsSetup, type QualityFeatures, type QualityTier } from "../perf-mode.ts"
+import { CAR_REFLECTION_QUALITIES, LIMIT_MAX, LIMIT_MIN, SETUPS, type CarReflectionQuality, type FpsLimit, type GraphicsSetup, type QualityFeatures, type QualityTier } from "../perf-mode.ts"
 import { LOOK_THEME_IDS, type LookThemeId } from "../looks.ts"
 import { faderFraction, SETTINGS_TABS, SLIDE_TOGGLE, limitFieldCh, type SettingsTabId } from "../settings-console.ts"
 import type { ActionGroup } from "../actions.ts"
@@ -84,6 +84,7 @@ export interface RealmPage extends RealmLookOptions {
         detected?: QualityTier
         base?: QualityTier
         features?: QualityFeatures
+        effective?: { readonly carReflections?: CarReflectionQuality }
         limit: FpsLimit
         fixed: boolean
         lockedFps?: number
@@ -199,13 +200,22 @@ export const SETUP_TITLES: Record<GraphicsSetup, string> = {
   ultra: 'Ultra: maximum shadow, fog and global illumination detail',
   custom: 'Your own graphics feature toggles',
 }
-const CUSTOM_TOGGLES: readonly { key: keyof QualityFeatures; label: string; title: string }[] = [
+export type BooleanQualityFeatureKey = 'shadows' | 'mirrors' | 'volumetrics' | 'gi' | 'fastShade'
+const CUSTOM_TOGGLES: readonly { key: BooleanQualityFeatureKey; label: string; title: string }[] = [
   { key: 'shadows', label: 'Shadows', title: 'Sun shadow maps and dynamic entity shadows' },
-  { key: 'mirrors', label: 'Reflections', title: 'Water and glass reflections' },
+  { key: 'mirrors', label: 'Reflections', title: 'Water, wet road and glass reflections' },
   { key: 'volumetrics', label: 'Clouds, fog & AO', title: 'Volumetric clouds, fog and ambient occlusion' },
   { key: 'gi', label: 'Global illumination', title: 'Voxel global illumination and local bounce lighting' },
   { key: 'fastShade', label: 'Fast mode (720p)', title: 'Cap resolution to 720p and use lightweight shading for integrated GPUs' },
 ]
+export const CAR_REFL_NAMES: Record<CarReflectionQuality, string> = { off: 'Off', low: 'Low', med: 'Med', high: 'High', ultra: 'Ultra' }
+export const CAR_REFL_TITLES: Record<CarReflectionQuality, string> = {
+  off: 'Off: no car reflections on wet streets or water',
+  low: 'Low: lightweight proxy car and lamp reflections on wet roads',
+  med: 'Medium: half-resolution screen-space car reflections on wet roads and puddles',
+  high: 'High: filtered screen-space car reflections on wet roads, puddles and water',
+  ultra: 'Ultra: full-resolution temporally stabilized car reflections on roads, water and storefront glass',
+}
 /** Screen's frame-rate limit keys: every refresh of the screen (a browser draws no faster than it shows), or a few common rates. */
 export const LIMIT_KEYS = [{ id: 'display', label: 'Match display', title: 'One frame for every refresh of your screen', wide: true }, { id: '30', label: '30', title: 'At most 30 frames a second' }, { id: '60', label: '60', title: 'At most 60 frames a second' }, { id: '120', label: '120', title: 'At most 120 frames a second' }] as const
 /** The limit key a limit is, or null when it is a typed number or still the preset's own lock. */
@@ -214,7 +224,7 @@ export const limitKeyOf = (l: FpsLimit): string | null => (l.from ? null : l.fps
 export const limitOfKey = (id: string): FpsLimit => (id === 'display' ? { fps: 0 } : { fps: Number(id) })
 export const LIMIT_PLACEHOLDER = `${LIMIT_MIN} to ${LIMIT_MAX}`
 /** What the preset bank, Custom toggles, and FPS limit read as in the panel: one place for the markup, so checks read what the panel draws. */
-export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; toggles: string; limit: string } {
+export function realmGraphicsMarkup(levels: readonly string[]): { setups: string; levels: string; toggles: string; carRefl: string; limit: string } {
   return {
     setups: `<div class="vx-toggle-group setups" role="radiogroup" aria-label="Graphics preset">
           ${SETUPS.map((m) => `<label${m === 'custom' ? ' class="wide"' : ''} title="${SETUP_TITLES[m]}"><input type="radio" name="realm-setup" value="${m}">${SETUP_NAMES[m]}</label>`).join('')}
@@ -228,6 +238,12 @@ export function realmGraphicsMarkup(levels: readonly string[]): { setups: string
             <input type="checkbox" role="switch" class="gfx-feature" data-feature="${t.key}">
             ${SLIDE_TOGGLE}
           </label>`).join('')}
+        </div>`,
+    carRefl: `<div class="gfx-car-refl">
+          <header class="sub g"><h3>Car reflections</h3></header>
+          <div class="vx-toggle-group car-refl" role="radiogroup" aria-label="Car reflections quality">
+            ${CAR_REFLECTION_QUALITIES.map((q) => `<label title="${CAR_REFL_TITLES[q]}"><input type="radio" name="realm-car-refl" value="${q}">${CAR_REFL_NAMES[q]}</label>`).join('')}
+          </div>
         </div>`,
     limit: `<div class="vx-toggle-group limits" role="radiogroup" aria-label="FPS limit">
           ${LIMIT_KEYS.map((k) => `<label${'wide' in k ? ' class="wide"' : ''} title="${k.title}"><input type="radio" name="realm-limit" value="${k.id}">${k.label}</label>`).join('')}

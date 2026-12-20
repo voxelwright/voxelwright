@@ -130,6 +130,7 @@ export const RULES = [
   [/^engine\/page\/dynamic-sbv(-desc|-wgsl)?\.ts$/, 'raytraced tile-binned Dynamic SBV rendering, 2-pass Hi-Z culling, pool-pressure LOD fallback, and moving sun shadows (#1776)', ['types', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'phase4c-gpu', 'sun-walls', 'wgsl-dawn-check']],
   [/^engine\/page\/debris-shards\.ts$/, 'cosmetic 3D instanced chipped GPU debris shards with SurfaceAttr, sun shadows, L0/paged bounce & sub-pixel cull (#1778)', ['types', 'phase4c-gpu', 'wgsl-dawn-check']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
+  [/^engine\/page\/car-reflections\.ts$/, 'multi-tier player and traffic car reflections pass', ['types', 'wgsl-dawn-check', 'car-reflections', 'quality-tier-matrix']],
   [/^engine\/page\/(wind-field(-wgsl)?|cloth-banners)\.ts$/, '3D wind/shockwave compute field, swaying voxel trees, and dynamic cloth/wire physics (#1561)', ['types', 'wgsl-dawn-check', 'wind-living-world', 'catenary-wires']],
   [/^engine\/page\/(driving-optics|driving-vfx|racing\/racing-line)\.ts$/, 'high-speed driving & street-racing shaders (#1567)', ['types', 'wgsl-dawn-check', 'driving-v4-shaders', 'racing-core']],
   [/^engine\/page\/(atmosphere-optics|sdf-sculpt|smoke-grid|water|gpu-particles)\.ts$/, 'GPU compute fluids, visual debris shards, coastal atmosphere & 120 fps GPU SDF sculpting (#1568, #1778)', ['types', 'wgsl-dawn-check', 'gpu-particles', 'fluids-debris-sculpt-v4', 'phase4c-gpu', 'smoke-grid']],

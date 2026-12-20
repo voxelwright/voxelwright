@@ -508,6 +508,14 @@ export interface Marcher {
   readonly vis0Texture: GPUTexture | null
   /** Underlying `vis1` texture (`COPY_SRC` enabled) for direct picking or inspection. */
   readonly vis1Texture: GPUTexture | null
+  /** Active split-reflection denoised history view when `reflRan` is true, else null. */
+  readonly reflView?: GPUTextureView | null
+  /** Active split-reflection target dimensions `[w, h]`. */
+  readonly reflDims?: readonly [number, number]
+  /** Effective road wetness (`max(rain, runoffFilm)`) uploaded to `g.weather.y` on the last draw. */
+  readonly wetness?: number
+  /** Active rain surface mode (`-1` simple/fastShade, `0` global wet puddles, `1` local runoff film). */
+  readonly rainMode?: number
   /** Optional active `SdfSculpt` live clay preview list. */
   readonly sdfSculpt: SdfSculpt | null
   /** Attaches or clears an `SdfSculpt` live clay preview rendered lazily over the scene when `count > 0`. */

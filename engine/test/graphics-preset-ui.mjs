@@ -195,10 +195,29 @@ try {
       const keys = [...sky.querySelectorAll('.setups > label')].map((el) => { const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect(); return { value: el.querySelector('input')?.value, w: Math.round(r.width * 10) / 10, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5 } })
       return { heads, looksLast: !!looks && part.lastElementChild !== null && custom.compareDocumentPosition(looks) === Node.DOCUMENT_POSITION_FOLLOWING, gaps, keys }
     })
-    check(gfxLay.heads.join('|') === 'Preset|Graphics features', `${size}: Graphics Custom groups ordered cleanly (${gfxLay.heads.join(', ')})`)
+    check(gfxLay.heads.join('|') === 'Preset|Graphics features|Car reflections', `${size}: Graphics Custom groups ordered cleanly (${gfxLay.heads.join(', ')})`)
     check(gfxLay.looksLast, `${size}: Look theme and Loading screen are after Custom groups`)
     check(gfxLay.gaps.every((g) => g >= 8), `${size}: Graphics groups stand >= 8 px apart (${gfxLay.gaps.join(', ')})`)
     check(gfxLay.keys.length === 5 && gfxLay.keys.every((k) => k.inside), `${size}: all 5 Preset keys keep words inside (${JSON.stringify(gfxLay.keys)})`)
+
+    const carReflKeys = await p.evaluate(() => [...document.querySelectorAll('#realm .car-refl > label')].map((el) => {
+      const r = el.getBoundingClientRect(), t = (el.querySelector('.vx-label') ?? el).getBoundingClientRect()
+      return { value: el.querySelector('input')?.value, inside: t.left >= r.left - 0.5 && t.right <= r.right + 0.5, disabled: Boolean(el.querySelector('input')?.disabled) }
+    }))
+    check(
+      carReflKeys.map((k) => k.value).join() === 'off,low,med,high,ultra' &&
+      carReflKeys.every((k) => k.inside && (size === 'phone' && k.value === 'ultra' ? k.disabled : !k.disabled)),
+      `${size}: Car reflections has 5 keys fitting inside (${size === 'phone' ? 'Ultra disabled on phone' : 'all enabled'}) (${JSON.stringify(carReflKeys)})`,
+    )
+    await p.evaluate(() => document.querySelector('#realm input[name=realm-car-refl][value=low]').click())
+    check(await p.evaluate(() => window.__features().carReflections === 'low' && window.__choice.setup === 'custom'), `${size}: selecting Car reflections Low updates Custom features`)
+    await p.evaluate(() => window.__finishApply())
+    await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=mirrors]').click())
+    await p.evaluate(() => window.__finishApply())
+    await p.waitForTimeout(40)
+    check(await p.evaluate(() => [...document.querySelectorAll('#realm input[name=realm-car-refl]')].every((el) => el.value === 'off' ? el.checked && !el.disabled : el.disabled)), `${size}: turning Reflections off locks Car reflections to Off`)
+    await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=mirrors]').click())
+    await p.evaluate(() => window.__finishApply())
 
     await p.evaluate(() => document.querySelector('#realm input.gfx-feature[data-feature=gi]').click())
     check(await p.evaluate(() => window.__features().gi === false && window.__choice.setup === 'custom' && !document.querySelector('#realm .esc-applying')?.hidden), `${size}: toggling GI off keeps Custom and shows applying notice immediately`)

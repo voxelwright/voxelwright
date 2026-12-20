@@ -19,6 +19,7 @@ import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { HiZSnapshot } from './hiz-cull.ts'
 import type { FleetArchetypeId, FleetLod2ReadyInfo } from './fleet-lod2.ts'
+import type { CarReflBody } from './car-reflections.ts'
 import { isValidName } from './husk-candidate.ts'
 export { huskCandidate } from './husk-candidate.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
@@ -513,6 +514,8 @@ export interface HuskStreetPass {
   lampAtFor(name: string): VehicleLampAt | null
   /** Exhaust flame anchors in world cells from box bottom middle (`[fwd, up, right]`), `[]` for EVs, or `null` for legacy packs. */
   exhaustTipsFor?(name: string): readonly V3[] | null
+  /** Appends all currently visible meshed street & player vehicles into `out` for car reflections (zero allocations). */
+  collectReflectionBodies?(out: CarReflBody[], playerPos?: readonly [number, number, number] | null): number
   /** Transform the loaded driver panel to the body's low-corner frame. */
   driverDoorFor?(name: string, size: V3, side?: 'fl' | 'fr'): import('./car-entry.ts').DriverDoor | undefined
   /** Reusable wheel asset ID recorded in a loaded HSK1 pack's header, if any (#1094). */

@@ -1311,6 +1311,7 @@ export function createOverlayRenderer(deps: OverlayRendererDeps): OverlayRendere
     },
     renderGraph: overlayGraph,
     renderGraphStats: () => ({ ...overlayFrameStats }),
+    carReflectionsStats: () => postFx.carReflectionsStats(),
     destroy() {
       postFx.destroy()
       hizPyramid.destroy()

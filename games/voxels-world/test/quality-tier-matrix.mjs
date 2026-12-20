@@ -808,4 +808,35 @@ check('5. every Track C knob is wired in engine/page/main/ and contactShadows/sp
     'pipelines.ts initializes heroSurfaceMaskOn from bootSpec.heroSurface so min boots disable the surface mask')
 })
 
+// ── 6. Car reflection quality tiers across desktop/phone presets, mirrors gate, and URL override ──
+check('6. carReflections progresses monotonically across desktop/phone tiers and honors mirrors/custom/query overrides', () => {
+  const rankCarRefl = (v) => ({ off: 0, low: 1, med: 2, high: 3, ultra: 4 })[v]
+  // Desktop presets: low -> med -> high -> ultra
+  assert.equal(qualitySpecFor('min', false).carReflections, 'low')
+  assert.equal(qualitySpecFor('med', false).carReflections, 'med')
+  assert.equal(qualitySpecFor('high', false).carReflections, 'high')
+  assert.equal(qualitySpecFor('ultra', false).carReflections, 'ultra')
+  // Phone presets: off -> low -> med -> high
+  assert.equal(qualitySpecFor('min', true).carReflections, 'off')
+  assert.equal(qualitySpecFor('med', true).carReflections, 'low')
+  assert.equal(qualitySpecFor('high', true).carReflections, 'med')
+  assert.equal(qualitySpecFor('ultra', true).carReflections, 'high')
+  for (const phone of [false, true]) {
+    const ranks = QUALITY_TIERS.map((t) => rankCarRefl(qualitySpecFor(t, phone).carReflections))
+    for (let i = 1; i < ranks.length; i++) {
+      assert.ok(ranks[i] > ranks[i - 1], `${phone ? 'phone' : 'desktop'} carReflections strictly increases ${QUALITY_TIERS[i - 1]} -> ${QUALITY_TIERS[i]}`)
+    }
+  }
+  // Mirrors off forces carReflections to 'off'; fastShade without explicit override drops to 'low' on desktop / 'off' on phone.
+  assert.equal(qualityProfileFor('ultra', { ...qualityFeaturesOf('ultra'), mirrors: false }).carReflections, 'off')
+  assert.equal(qualityProfileFor('high', { ...qualityFeaturesOf('high'), fastShade: true }, { phone: false }).carReflections, 'low')
+  assert.equal(qualityProfileFor('high', { ...qualityFeaturesOf('high'), fastShade: true }, { phone: true }).carReflections, 'off')
+  // Explicit Custom feature override & ?car_refl= query override (phone clamps Custom ultra -> high)
+  assert.equal(qualityProfileFor('med', { ...qualityFeaturesOf('med'), carReflections: 'ultra' }).carReflections, 'ultra')
+  assert.equal(qualityProfileFor('med', { ...qualityFeaturesOf('med'), carReflections: 'ultra' }, { phone: true }).carReflections, 'high')
+  assert.equal(qualityProfileFor('high', qualityFeaturesOf('high'), { query: new URLSearchParams('car_refl=low') }).carReflections, 'low')
+  assert.equal(qualityProfileFor('ultra', qualityFeaturesOf('ultra'), { query: new URLSearchParams('car_refl=off') }).carReflections, 'off')
+  assert.equal(qualityProfileFor('ultra', qualityFeaturesOf('ultra'), { hasCompute: false }).carReflections, 'off')
+})
+
 console.log(`quality-tier-matrix: ${passed} passed`)

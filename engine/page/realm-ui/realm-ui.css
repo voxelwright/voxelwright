@@ -528,6 +528,13 @@ html.first #realm-sky :is(.say, .ai, .esc-servers, .saved) { display: none !impo
   font: 600 11.5px/1.2 var(--vx-font);
   color: var(--vx-hw-ink);
 }
+#realm-sky .gfx-car-refl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}
+#realm-sky .car-refl { grid-auto-flow: column; grid-template-columns: repeat(5, minmax(0, 1fr)); }
 #realm-sky .limits { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #realm-sky .limits > label.wide { grid-column: 1 / -1; }
 #realm-sky .res-presets { grid-auto-flow: column; grid-template-columns: repeat(4, minmax(0, 1fr)); }
