@@ -29,7 +29,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** Defaults the patrol was checked with (see the vehicle-pipeline skill). */
+/** Defaults the patrol was checked with. */
 export const SOURCE_FAIR_DEFAULTS = Object.freeze({
   graph: Object.freeze({ iterations: 60, sigmaDeg: 5 }),
   ball: Object.freeze({ cell: 0.5, radius: 3, sigmaDeg: 12, passes: 2, tangentShare: 0.35 }),

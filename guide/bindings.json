@@ -13,11 +13,6 @@
   ".agents/skills/bay-sources/SKILL.md": {
     "engine/bay/fetch.py": "lines:^(EPT|DEM|NAIP|SF|LAYERS) ="
   },
-  ".agents/skills/blender-hard-surface/SKILL.md": {
-    "engine/sf/assemble/blender_clean.py": "lines:^def (clean_glb|_cap_boundary_loops_manifold|_symmetrize_bmesh)|export_image_format",
-    "engine/sf/assemble/canonical_import.py": "lines:^def (canonicalize|detect_canonical_basis|strip_inner_shell)",
-    "engine/sf/assemble/rear_hardware.py": "lines:^def (detect_exhausts_and_diffuser|add_exhaust_pipe|add_diffuser_valance|append_hardware_glb|run_stage)"
-  },
   ".agents/skills/blender-troubleshooting/SKILL.md": {
     ".agents/skills/blender-troubleshooting/references/sheen.md": "lines:^# ",
     ".agents/skills/blender-troubleshooting/references/upholstery.md": "lines:^# ",
@@ -34,10 +29,6 @@
     "engine/page/stored.ts": "lines:GIVE_UP|WIRE_HEADER|let decoder|NOT_BROTLI|EVICT_RELEASE_ASSET",
     "engine/sf/bundle.mjs": "lines:brotli",
     "engine/core/build.mjs": "lines:brotli"
-  },
-  ".agents/skills/car-assembler/SKILL.md": {
-    "engine/sf/assemble/requirements.txt": "file",
-    "engine/sf/assemble/run.mjs": "lines:\\[tools\\.python, '-I', '-B'|'-b', '-t'|VW_ASSEMBLE_PYTHON|VW_BLENDER"
   },
   ".agents/skills/cell-engine/SKILL.md": {
     "engine/core/src/tree.rs": "lines:^pub const (SIDE|UNIFORM)|^pub type Kind"
@@ -193,19 +184,9 @@
     ],
     "engine/door.mjs": "lines:^//"
   },
-  ".agents/skills/local-3d-generation/SKILL.md": {
-    "engine/sf/assemble/badgeview.py": "lines:^RIM_PX, EDGE_MM",
-    "engine/sf/assemble/canonical_import.py": "lines:add_argument\\('--(nose|strip-inner-shell)'",
-    "engine/sf/assemble/reduce_panels.mjs": "lines:panel packing cannot meet texel pitch"
-  },
   ".agents/skills/master-server/SKILL.md": {
     "services/master/src/config.rs": "lines:^#\\[arg|^pub \\w+:",
     "services/master/Cargo.toml": "lines:^(edition|axum|tokio|hyper|hyper-util|tower|tower-http|http-body-util|serde|serde_json|clap) ="
-  },
-  ".agents/skills/mesh-reduction/SKILL.md": {
-    "engine/sf/assemble/reduce_fast.py": "lines:^(PRE_FACTOR|CAGE, RAY|AGREE|NSMOOTH, FEAT|FIT_ITERS)|^(OUT_TRIS, CAB_TRIS)|po\\.padding|^def (fit|mikk|vertex_normals)",
-    "engine/sf/assemble/reduce_dec.mjs": "lines:NORMAL_WEIGHT|simplifyWithUpdate",
-    "engine/sf/assemble/requirements.txt": "lines:xatlas"
   },
   ".agents/skills/mintlify-docs/SKILL.md": {
     "guide/docs.json": [
@@ -408,13 +389,6 @@
     "engine/core/src/bodies/living/vehicle.rs": "lines:^pub const (PEAK_SLIP_RATIO|PEAK_SLIP_ANGLE):|pub\\(crate\\) fn (load_sensitivity|brush_tyre_envelope|step_vehicle)\\(",
     "engine/core/src/bodies/living/surface.rs": "lines:pub\\(crate\\) fn (material_base_grip|surface_slide_ratio|wet_surface_factor)\\(|GRASS \\| EARTH \\| SAND",
     "engine/page/mover.ts": "lines:living_(motor|mass|drive_aux)"
-  },
-  ".agents/skills/vehicle-pipeline/SKILL.md": {
-    "engine/sf/husk-pack.mjs": "lines:^export function ",
-    "engine/sf/valet-podium.mjs": "lines:^export function resolvePortraitTarget",
-    "engine/sf/wheel-rim.mjs": "lines:^export function bakeHeroRimCenter",
-    "engine/sf/workbench-suites.mjs": "lines:^export function resolveShotRoiCrops",
-    "engine/sf/hero-vehicles.mjs": "lines:^export const REQUIRED =|^export function defineHeroVehicles"
   },
   ".agents/skills/vehicle-reference-preparation/SKILL.md": {
     "engine/factory/sculpt/refs.mjs": "lines:^const (rights|provenance)|^export function run|command ===|row.status =|ordered|^ +const request =",

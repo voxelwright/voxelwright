@@ -17,7 +17,7 @@ const python = envPython || join(homedir(), '.village/engine/assemble/venv/bin/p
 if (!existsSync(python)) {
   console.error(
     `matmap: missing assembler Python at ${python}${envPython ? ' (from VW_ASSEMBLE_PYTHON)' : ''}; the self-tests did not run.\n` +
-    '  Create the venv (see .agents/skills/car-assembler/SKILL.md) or set VW_ASSEMBLE_PYTHON=<path>.',
+    '  Create the venv (see engine/sf/assemble/README.md) or set VW_ASSEMBLE_PYTHON=<path>.',
   )
   process.exit(1)
 }
