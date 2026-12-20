@@ -61,6 +61,7 @@ export interface PodiumHost {
   workbench(): Promise<typeof import('./workbench.ts')>
   vehicle(): Promise<typeof import('./workbench-vehicle.ts')>
   husk(): Promise<typeof import('./husk-view.ts')>
+  sculptedView(): Promise<typeof import('./sculpted-view.ts')>
   /** Where the named full mesh car's pack is, for this device. */
   packUrl(name: string): string
   /** The first car's pack name, when it is a full mesh car. */
@@ -121,11 +122,9 @@ function showroom(workbench: AssetWorkbench) {
       throw new Error(`Sculpted 5-tier car display for ${id} is not wired on this podium build yet (#2163)`)
     }
     if (sc && workbench.setSculptedDisplay) {
-      await workbench.setHuskDisplay?.(false)
       await workbench.setSculptedDisplay(true, { name: id, ...sc })
       await workbench.action('setPaint', { reset: true })
     } else if (item.pack) {
-      await workbench.setSculptedDisplay?.(false)
       await workbench.setHuskDisplay!(true, id)
       // Through the action, which also forgets the paint and finish the last car was given.
       await workbench.action('setPaint', { reset: true })
@@ -133,7 +132,6 @@ function showroom(workbench: AssetWorkbench) {
     await workbench.load({ url, data, type: 'vehicle', id, provenanceUrl: '' })
     // The body it stands on has just been placed, so the mesh is put over it again.
     if (sc && workbench.setSculptedDisplay) {
-      await workbench.setHuskDisplay?.(false)
       await workbench.setSculptedDisplay(true, { name: id, ...sc })
     } else {
       await workbench.setSculptedDisplay?.(false)
@@ -180,6 +178,7 @@ const host: PodiumHost = {
   workbench: () => import('./workbench.ts'),
   vehicle: () => import('./workbench-vehicle.ts'),
   husk: () => import('./husk-view.ts'),
+  sculptedView: () => import('./sculpted-view.ts'),
   packUrl(name) {
     const item = cars.find((c) => idOf(c) === name)
     if (!item?.pack) throw new Error(`no pack for ${name}`)

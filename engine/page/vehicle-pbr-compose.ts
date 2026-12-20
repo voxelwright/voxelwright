@@ -562,6 +562,55 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   if (sculptedLodDitherReject(in.position.xy, sculptedPose[in.car].lodDither)) { discard; }
   return out;
 }
+
+// ── Workbench / Car Podium reflected-floor clip & flat role-ID debug entry points ──
+@fragment fn fs_sculpted_clip(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, false);
+  if (in.p.y < u.clipState.x) { discard; }
+  return color;
+}
+
+@fragment fn fs_sculpted_glass_clip(in: SculptedV, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  let color = sculptedLit(in, front, true);
+  if (in.p.y < u.clipState.x) { discard; }
+  return color;
+}
+
+fn sculptedRoleColor(in: SculptedV, glass: bool) -> vec4f {
+  let m = sculptedFinish[in.ids.y];
+  let isCabin = m.flags.y > 0.5;
+  let isPaint = m.flags.x > 0.5 && !isCabin && m.optics.y <= 0.001;
+  let isWheel = (in.ids.x >= 3u && in.ids.x < 11u) || (in.ids.x >= 16u && in.ids.x < 20u);
+  let isLamp = !isCabin && (
+    (in.ids.z >= 1u && in.ids.z <= 3u) ||
+    (m.flags.w >= 2.0 && m.flags.w <= 5.0)
+  );
+  let isWindow = (glass || m.flags.w == 1.0) && !isLamp && m.flags.w != 6.0 && m.flags.w != 7.0;
+  var col = vec3f(0.23, 0.37, 0.71);
+  if (m.mr.y >= 0.5) { col = vec3f(0.54, 0.57, 0.65); }
+  if (isPaint) { col = vec3f(0.85, 0.21, 0.24); }
+  if (isWheel) { col = vec3f(0.34, 0.32, 0.30); }
+  if (isCabin) { col = vec3f(0.38, 0.24, 0.16); }
+  if (isLamp) { col = vec3f(1.0, 0.67, 0.13); }
+  if (isWindow) { col = vec3f(0.08, 0.65, 0.76); }
+  return vec4f(col, 1.0);
+}
+
+@fragment fn fs_sculpted_role(in: SculptedV) -> @location(0) vec4f {
+  return sculptedRoleColor(in, false);
+}
+
+@fragment fn fs_sculpted_role_vel(in: SculptedV) -> LitVelOut {
+  return LitVelOut(sculptedRoleColor(in, false), vec2f(0.0));
+}
+
+@fragment fn fs_sculpted_role_glass(in: SculptedV) -> @location(0) vec4f {
+  return sculptedRoleColor(in, true);
+}
+
+@fragment fn fs_sculpted_role_glass_vel(in: SculptedV) -> LitVelOut {
+  return LitVelOut(sculptedRoleColor(in, true), vec2f(0.0));
+}
 `
 
 export interface SculptedShaderModules {

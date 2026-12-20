@@ -335,6 +335,8 @@ export interface AssetWorkbench {
   setHuskDisplay?(on: boolean, name?: string, reload?: boolean): Promise<boolean>
   /** A 5-tier sculpted VLOD1 vehicle (`_base.vlod` + `_hi.glb`) drawn on the workbench stage (#2161, #2162). */
   getSculptedDisplay?(): boolean
+  getSculptedName?(): string
+  sculptedReady?(): boolean
   setSculptedDisplay?(
     on: boolean,
     spec?: {
@@ -1489,6 +1491,7 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       // The stage moves its core when changing scenes. Re-anchor the loaded
       // mesh to that core before posing the camera, keeping the same GPU data.
       if (workbench.getHuskDisplay?.()) await workbench.setHuskDisplay?.(true)
+      else if (workbench.getSculptedDisplay?.()) await workbench.setSculptedDisplay?.(true)
       if (resetCamera) {
         try { await applyCameraPose('three-quarter') } catch {}
       }
@@ -1813,14 +1816,15 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
       }
     },
     async action(name, params = {}) {
-      if (workbench.getHuskDisplay?.()) {
+      const meshMode = workbench.getSculptedDisplay?.() ? 'sculpted' : workbench.getHuskDisplay?.() ? 'husk' : null
+      if (meshMode) {
         if (name === 'setPaint') {
           if (params.reset) {
             huskPaintColor = null
             huskPaintFinish = null
             const ok = workbench.setHuskPaint?.(null) ?? false
             await nextFrames(2)
-            return { ok, painted: 0, husk: true }
+            return { ok, painted: 0, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
           }
           if ('colour' in params) {
             if (params.colour === null) {
@@ -1843,13 +1847,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
             }
           }
           if (!huskPaintColor && huskPaintFinish) {
-            throw new Error('HSK1 finish override requires a custom colour')
+            throw new Error('Finish override requires a custom colour')
           }
           const ok = workbench.setHuskPaint?.(
             huskPaintColor ? { color: huskPaintColor, ...(huskPaintFinish ? { finish: huskPaintFinish } : {}) } : null,
           ) ?? false
           await nextFrames(2)
-          return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: true }
+          return { ok, painted: ok && huskPaintColor ? 1 : 0, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
         }
         if (name === 'setDoors') {
           const left = Number(params.left ?? 0), right = Number(params.right ?? 0)
@@ -1858,13 +1862,13 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           }
           const ok = workbench.setHuskDoors?.(left, right) ?? false
           await nextFrames(2)
-          return { ok, left, right, husk: true }
+          return { ok, left, right, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
         }
         if (name === 'setLamps') {
           const head = Number(params.head ?? 0), brake = Number(params.brake ?? 0), reverse = Number(params.reverse ?? 0)
           const ok = workbench.setHuskLamps?.(head, brake, reverse) ?? false
           await nextFrames(2)
-          return { ok, head, brake, reverse, husk: true }
+          return { ok, head, brake, reverse, husk: meshMode === 'husk', sculpted: meshMode === 'sculpted' }
         }
       }
       if (!active) throw new Error('no asset loaded in workbench')
@@ -1930,7 +1934,23 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
           yawDeg: Number(((host.pose.yaw * 180) / Math.PI).toFixed(2)),
           pitchDeg: Number(((host.pose.pitch * 180) / Math.PI).toFixed(2)),
         },
-        asset: workbench.getHuskDisplay?.() ? {
+        asset: workbench.getSculptedDisplay?.() ? {
+          ...(active ? {
+            type: active.type,
+            id: active.id,
+            variant: active.variant,
+            variants: active.variants,
+            origin: active.origin,
+            boundsM: active.boundsM,
+            pieceCount: active.inspectPieces().length,
+            ...(active.meta?.() ?? {}),
+          } : {
+            type: 'vehicle',
+            id: workbench.getSculptedName?.() || 'sculpted',
+          }),
+          renderer: 'sculpted',
+          sculptedName: workbench.getSculptedName?.() || null,
+        } : workbench.getHuskDisplay?.() ? {
           ...(active ? {
             type: active.type,
             id: active.id,

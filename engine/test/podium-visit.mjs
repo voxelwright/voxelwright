@@ -10,7 +10,7 @@ const url = process.argv[2]
 if (!url) throw new Error('Pass the URL of the built podium folder')
 const pictures = process.argv[3]
 if (pictures) mkdirSync(pictures, { recursive: true })
-const isCarMesh = (u) => /\/car\/.*[0-9a-f]{64}\.(?:bin|hms)$/.test(u)
+const isCarMesh = (u) => /\/car\/.*[0-9a-f]{64}\.(?:bin|hms|glb|vlod)$/.test(u)
 const browser = await launchChrome()
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
@@ -37,14 +37,14 @@ try {
   assert.equal(initial.light, 'nfs-cyber')
   // The tier follows the GPU (an integrated one starts at no upscaler and 0.8), so it is reported, not asserted.
   console.log(`  graphics: ${initial.mode} ${initial.preset} ${initial.scale}`)
-  const husk = initial.asset.renderer === 'husk'
-  if (husk) assert.equal(meshes.length, 1, 'the first car alone is downloaded')
+  const meshView = initial.asset.renderer === 'husk' || initial.asset.renderer === 'sculpted'
+  if (meshView) assert.equal(meshes.length, 1, 'the first car alone is downloaded')
   else assert.equal(initial.asset.heroMesh.status, 'ready')
   assert.equal(await page.locator('.free-camera').isChecked(), false)
   await page.getByRole('button', { name: 'Open the inspector', exact: true }).click()
   assert.equal(await page.locator('.scenes').inputValue(), 'nfs-cyber')
   const variants = page.locator('input[name="podium-variant"]')
-  if (husk) assert.equal(await variants.count(), 0, 'a full mesh car is coloured by Paint & Finish')
+  if (meshView) assert.equal(await variants.count(), 0, 'a full mesh or sculpted car is coloured by Paint & Finish')
   else {
     await variants.nth(1).evaluate(input => input.click())
     const changed = await page.evaluate(() => engine.workbench.status().asset)
@@ -63,25 +63,27 @@ try {
       const onStage = engine.alive.things.filter(thing => thing.alive)
       const asset = engine.workbench.status().asset
       if (record.car !== car || onStage.length !== 1 || document.querySelector('.model').value !== car) return false
-      return record.pack ? asset?.renderer === 'husk' && asset.huskName === id && engine.workbench.huskWheelsDrawn()
-        : asset?.renderer !== 'husk' && asset?.heroMesh?.status === 'ready'
+      return record.sculpted ? asset?.renderer === 'sculpted' && asset.sculptedName === id && engine.workbench.sculptedReady()
+        : record.pack ? asset?.renderer === 'husk' && asset.huskName === id && engine.workbench.huskWheelsDrawn()
+        : asset?.renderer !== 'husk' && asset?.renderer !== 'sculpted' && asset?.heroMesh?.status === 'ready'
     }, [car, idOf(car)])
     // A colour and a finish given to one car are that car's: the next one, coloured, gets no finish with it.
-    const husks = await page.evaluate(() => engine.podium.record.cars.filter(c => c.pack).map(c => c.car))
-    if (husk && husks.length > 1) {
+    const meshCars = await page.evaluate(() => engine.podium.record.cars.filter(c => c.pack || c.sculpted).map(c => c.car))
+    if (meshView && meshCars.length > 1) {
       await page.evaluate(() => {
         const wb = engine.workbench, set = wb.setHuskPaint
         wb.setHuskPaint = paint => { globalThis.huskPaint = paint; return set(paint) }
         return wb.action('setPaint', { colour: [200, 20, 20], material: 2 })
       })
-      const next = husks.find(car => car !== original)
+      const next = meshCars.find(car => car !== original)
       assert.ok(await page.evaluate(() => huskPaint.finish), 'the first car took a finish')
       await models.selectOption(next)
       await waitForStaged(next)
       await page.evaluate(() => engine.workbench.action('setPaint', { colour: [20, 20, 200] }))
       assert.equal(await page.evaluate(() => huskPaint.finish), undefined, "a car does not wear the last one's finish")
       await page.evaluate(() => engine.workbench.action('setPaint', { reset: true }))
-      assert.equal(await page.locator('.reverse').isVisible(), false, 'a full mesh car has no reverse lamp to switch')
+      const nextIsHusk = await page.evaluate(() => engine.workbench.status().asset?.renderer === 'husk')
+      if (nextIsHusk) assert.equal(await page.locator('.reverse').isVisible(), false, 'a full mesh car has no reverse lamp to switch')
       await models.selectOption(original)
       await waitForStaged(original)
     }
@@ -130,8 +132,8 @@ try {
   await page.waitForFunction(() => document.querySelector('.rt-trig').classList.contains('playing'))
   assert.match(await page.locator('.rt-trig').getAttribute('aria-label'), /Bay Drive FM/)
   // A link to a car in the older mesh format, whatever the first car is.
-  const older = await page.evaluate(() => engine.podium.record.cars?.find(c => !c.pack)?.car)
-  if (husk && older) {
+  const older = await page.evaluate(() => engine.podium.record.cars?.find(c => !c.pack && !c.sculpted)?.car)
+  if (meshView && older) {
     const link = new URL(url); link.searchParams.set('model', older)
     await page.goto(link.href, { waitUntil: 'domcontentloaded' })
     await page.locator('#podium-load').waitFor({ state: 'detached' })

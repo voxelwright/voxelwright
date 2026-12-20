@@ -203,6 +203,8 @@ export interface SculptedCarManifest {
     /** Optional coarser LOD GLB tiers (L2..L4, up to 3 entries) for 5-tier LOD streaming. */
     readonly coarse?: readonly SculptedCarAssetSpec[]
   }
+  /** True when the vehicle's shipped `_base.vlod` pack has verified rig and L1–L4 paint flags for live street VLOD1 streaming. */
+  readonly vlodStreetReady?: boolean
   readonly materials: SculptedCarMaterialRules
   readonly rig?: SculptedCarRigSpec
   readonly door: SculptedCarDoorSpec
@@ -225,10 +227,25 @@ export interface ResolvedSculptedTierAsset {
   readonly sha256: string | null
 }
 
+/** Shipped 5-tier VLOD1 package descriptor emitted into `realm.sculpted` by `sf/build.mjs` (#2161, #2175). */
+export interface ShippedSculptedPackage {
+  readonly id: string
+  readonly format: 'vlod1'
+  readonly base: { readonly url: string; readonly sha256: string; readonly bytes: number }
+  readonly hi: { readonly url: string; readonly sha256: string; readonly bytes: number }
+  readonly lods?: readonly { readonly url: string; readonly sha256: string; readonly bytes: number }[]
+  readonly understructure?: { readonly url: string; readonly sha256: string; readonly bytes: number }
+  readonly fit?: number
+}
+
 export interface ResolvedSculptedCarAssets {
   readonly near: ResolvedSculptedTierAsset
   readonly traffic: ResolvedSculptedTierAsset | null
   readonly coarse: readonly ResolvedSculptedTierAsset[]
+  /** When non-null, two-file VLOD1 mode: load `vlodBase` (L1..L4) at boot and stream `near` (`_hi.glb`, L0) on demand. */
+  readonly vlodBase?: ResolvedSculptedTierAsset | null
+  /** Optional mechanical under-structure GLB revealed under damaged panels (#2165). */
+  readonly understructure?: ResolvedSculptedTierAsset | null
 }
 
 const SHA256_RE = /^[a-f0-9]{64}$/
@@ -399,14 +416,46 @@ export function sculptedCarsParam(query: Pick<URLSearchParams, 'get'>): string[]
 }
 
 /**
+ * Resolves all active sculpted car ids from shipped `realm.sculpted` packages plus explicit `?sculptedCar=` opt-ins.
+ * Explicit `?sculptedCar=0|false` disables shipped sculpted cars cleanly for A/B debugging.
+ */
+export function activeSculptedCarIds(
+  query?: Pick<URLSearchParams, 'get'> | null,
+  shipped?: readonly ShippedSculptedPackage[] | null,
+): string[] {
+  const raw = query?.get('sculptedCar')?.trim() ?? ''
+  if (raw === '0' || raw === 'false') return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  if (shipped) {
+    for (let i = 0; i < shipped.length; i++) {
+      const pkg = shipped[i]
+      if (!pkg || pkg.format !== 'vlod1' || !isValidName(pkg.id) || seen.has(pkg.id)) continue
+      seen.add(pkg.id)
+      out.push(pkg.id)
+    }
+  }
+  if (query) {
+    for (const id of sculptedCarsParam(query)) {
+      if (seen.has(id) || !hasSculptedCarManifest(id)) continue
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/**
  * Resolves ordered asset URLs and optional SHA-256 digests for a sculpted car manifest.
- * Supports optional safe relative/root-relative query overrides (`sculptedCarUrl`, `sculptedCarSha`,
- * `sculptedCarTrafficUrl`, `sculptedCarTrafficSha`, `sculptedCarNoTraffic=1`) with zero host lock.
+ * Supports shipped `realm.sculpted` two-file `VLOD1` packages (`base.vlod` + on-demand `hi.glb`) as well as
+ * optional safe relative/root-relative query overrides (`sculptedCarUrl`, `sculptedCarSha`, `sculptedBaseUrl`,
+ * `sculptedBaseSha`, `sculptedCarTrafficUrl`, `sculptedCarTrafficSha`, `sculptedCarNoTraffic=1`) with zero host lock.
  */
 export function resolveSculptedCarAssets(
   manifest: SculptedCarManifest,
   query?: Pick<URLSearchParams, 'get' | 'has'> | null,
   baseHref?: string,
+  shippedPkg?: ShippedSculptedPackage | null,
 ): ResolvedSculptedCarAssets {
   const baseOrigin = baseHref ? new URL(baseHref).origin : null
   const toUrl = (p: string): string => {
@@ -426,16 +475,37 @@ export function resolveSculptedCarAssets(
   }
   const overrideUrl = readParam('sculptedCarUrl')
   const overrideSha = readParam('sculptedCarSha')
+  const baseUrlOverride = readParam('sculptedBaseUrl')
+  const baseShaOverride = readParam('sculptedBaseSha')
   if (overrideUrl && !isSafeAssetUrl(overrideUrl)) {
     throw new Error(`Invalid sculptedCarUrl override: "${overrideUrl}"`)
   }
   if (overrideSha && !SHA256_RE.test(overrideSha)) {
     throw new Error('Invalid sculptedCarSha override: expected 64 lowercase hex chars')
   }
+  if (baseUrlOverride && !isSafeAssetUrl(baseUrlOverride)) {
+    throw new Error(`Invalid sculptedBaseUrl override: "${baseUrlOverride}"`)
+  }
+  if (baseShaOverride && !SHA256_RE.test(baseShaOverride)) {
+    throw new Error('Invalid sculptedBaseSha override: expected 64 lowercase hex chars')
+  }
+  const useShippedVlod = Boolean(shippedPkg && shippedPkg.format === 'vlod1' && !overrideUrl)
   const nearUrls = overrideUrl
     ? [toUrl(overrideUrl)]
-    : manifest.assets.near.urls.map(toUrl)
-  const nearSha = overrideSha || manifest.assets.near.sha256 || null
+    : useShippedVlod && shippedPkg
+      ? [toUrl(shippedPkg.hi.url)]
+      : manifest.assets.near.urls.map(toUrl)
+  const nearSha = overrideSha || (useShippedVlod && shippedPkg ? shippedPkg.hi.sha256 : manifest.assets.near.sha256 || null)
+
+  let vlodBase: ResolvedSculptedTierAsset | null = null
+  if (baseUrlOverride) {
+    vlodBase = { urls: [toUrl(baseUrlOverride)], sha256: baseShaOverride || null }
+  } else if (useShippedVlod && shippedPkg) {
+    vlodBase = { urls: [toUrl(shippedPkg.base.url)], sha256: shippedPkg.base.sha256 }
+  }
+  const understructure: ResolvedSculptedTierAsset | null = useShippedVlod && shippedPkg?.understructure
+    ? { urls: [toUrl(shippedPkg.understructure.url)], sha256: shippedPkg.understructure.sha256 }
+    : null
 
   const disableTraffic = query?.get('sculptedCarNoTraffic') === '1' || query?.get('sculptedCarNoTraffic') === 'true'
   const trafficUrlOverride = readParam('sculptedCarTrafficUrl')
@@ -447,7 +517,7 @@ export function resolveSculptedCarAssets(
     throw new Error('Invalid sculptedCarTrafficSha override: expected 64 lowercase hex chars')
   }
   let traffic: ResolvedSculptedTierAsset | null = null
-  if (!disableTraffic && (trafficUrlOverride || manifest.assets.traffic)) {
+  if (!disableTraffic && !vlodBase && (trafficUrlOverride || manifest.assets.traffic)) {
     const urls = trafficUrlOverride
       ? [toUrl(trafficUrlOverride)]
       : manifest.assets.traffic!.urls.map(toUrl)
@@ -455,13 +525,13 @@ export function resolveSculptedCarAssets(
     traffic = { urls, sha256 }
   }
   const coarse: ResolvedSculptedTierAsset[] = []
-  if (manifest.assets.coarse) {
+  if (!vlodBase && manifest.assets.coarse) {
     for (let i = 0; i < manifest.assets.coarse.length; i++) {
       const spec = manifest.assets.coarse[i]
       coarse.push({ urls: spec.urls.map(toUrl), sha256: spec.sha256 ?? null })
     }
   }
-  return { near: { urls: nearUrls, sha256: nearSha }, traffic, coarse }
+  return { near: { urls: nearUrls, sha256: nearSha }, traffic, coarse, vlodBase, understructure }
 }
 
 /** First built-in sculpted vehicle manifest: Valor Duelist (all Valor-specific metadata stays strictly here). */
@@ -582,6 +652,7 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
       [-2.365, 0.18, 0.66],
     ],
   },
+  vlodStreetReady: true,
 })
 
 const PIOUS_DRIVER: Vec3 = [0.14, 0.535, -0.359]
@@ -677,6 +748,58 @@ export function registerSculptedCar(manifest: SculptedCarManifest): SculptedCarM
 /** Returns the registered manifest for `id`, or `null` if unregistered. */
 export function getSculptedCarManifest(id: string): SculptedCarManifest | null {
   return registry.get(id) ?? null
+}
+
+/**
+ * Builds a vehicle-agnostic fallback manifest for any shipped or podium-loaded 5-tier sculpted
+ * vehicle that relies on embedded glTF `extras` rather than a static manifest registration.
+ */
+export function defaultSculptedCarManifest(id: string, fit = 1): SculptedCarManifest {
+  const safeFit = Number.isFinite(fit) && fit > 0 ? fit : 1
+  const authoredLengthMeters = 4.7
+  const lengthMm = Math.max(1000, Math.round(authoredLengthMeters * 1000 * safeFit))
+  return Object.freeze<SculptedCarManifest>({
+    id,
+    displayName: id,
+    lengthMm,
+    authoredLengthMeters,
+    wheelbaseMeters: 2.8,
+    paintFallbackRgb: [0.65, 0.68, 0.72],
+    cabinFrac: 0.36,
+    assets: {
+      near: {
+        urls: [`/workbench/asset/sculpted/${id}_hi.glb`],
+        sha256: null,
+      },
+    },
+    materials: {},
+    rig: {
+      doorNodes: { fl: 'Door_FL', fr: 'Door_FR' },
+      wheelPrefix: 'Wheel_',
+      rollSuffix: '_Roll',
+      rotorSuffix: '_Rotor',
+      cabinControls: DEFAULT_SCULPTED_CABIN_CONTROLS,
+      strictRig: false,
+    },
+    door: {
+      lengthMeters: 1.35,
+      topMeters: 0.96,
+      outerMeters: [1.25, 0.01, 0.05],
+      innerMeters: [0.7, 0.22, 0.14],
+      defaultOpenDegrees: 62,
+    },
+    cabin: {
+      seatOffsetMeters: [0, 0.38, -0.38],
+      floorYMeters: 0.38,
+      ceilHeightCells: 9.2,
+      halfWidthCells: 3.3,
+    },
+    lamps: {
+      headMeters: [2.25, 0.7, 0.65],
+      tailMeters: [-2.25, 0.8, 0.55],
+      exhaustTipsMeters: [],
+    },
+  })
 }
 
 /** Returns true when `id` has a registered sculpted car manifest. */
