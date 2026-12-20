@@ -90,6 +90,38 @@ def test(root):
     check("model", "Stale export")
 
 
+def closeup(root):
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    bar = block("Bar", (0, 0, 0), (1, .1, .1), (.6, .05, .03))
+    bpy.ops.object.empty_add()
+    bar.parent = bpy.context.object
+    bar.parent.scale = (2, 1, 1)
+    bar.rotation_euler.z = .785398
+    block("Base", (1.25, .6, -.25), (.5, .5, .05), (.5, .5, .5))
+    guide = block("Guide", (0, 0, 0), (2, 1, 1), (.4, .4, .4))
+    hidden = bpy.data.collections.new("Guides")
+    bpy.context.scene.collection.children.link(hidden)
+    guide.users_collection[0].objects.unlink(guide)
+    hidden.objects.link(guide)
+    hidden.hide_render = True
+    bpy.ops.object.camera_add(location=(1.25, .625, 3))
+    camera = bpy.context.object
+    camera.data.type, camera.data.ortho_scale = 'ORTHO', .2
+    source = str(root / 'bar.blend')
+    bpy.ops.wm.save_as_mainfile(filepath=source)
+    bpy.ops.export_scene.gltf(filepath=str(root / 'clean.glb'), use_renderable=True)
+    bar.active_material.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (.01, .01, .9, 1)
+    bpy.ops.export_scene.gltf(filepath=str(root / 'blue.glb'), use_renderable=True)
+    bpy.ops.export_scene.gltf(filepath=str(root / 'extra.glb'))
+    for name, expected in [('clean', None), ('blue', 'Visible material'), ('extra', 'Unexpected GLB part: Guide')]:
+        bpy.ops.wm.open_mainfile(filepath=source)
+        with TemporaryDirectory(dir=root) as temp:
+            report = delivery.run(dict(glb=str(root / (name + '.glb')), camera='Camera'), Path(temp))
+            issues = report['issues']
+            assert (not issues if not expected else any(expected in msg for msg in issues)), report
+
+
 with TemporaryDirectory() as temp:
     test(Path(temp))
-print("delivery: 11 checks passed")
+    closeup(Path(temp))
+print("delivery: 14 checks passed")

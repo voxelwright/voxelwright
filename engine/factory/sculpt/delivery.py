@@ -23,14 +23,24 @@ def _triangles(mesh):
     return rows[np.lexsort(rows.T)]
 
 
+def _renderable(collection):
+    if not collection.hide_render:
+        yield from collection.objects
+        for child in collection.children:
+            yield from _renderable(child)
+
+
 def _snapshot():
     # Freeze the same evaluated meshes for measurement and rendering. A new
     # scene keeps the file's lights, compositor and output settings out.
     stage = bpy.data.scenes.new("Delivery")
+    root = bpy.data.objects.new("World", None)
+    stage.collection.objects.link(root)
     graph = bpy.context.evaluated_depsgraph_get()
+    renderable = set(_renderable(bpy.context.scene.collection))
     parts, corners = {}, []
     for obj in graph.objects:
-        if obj.type != 'MESH' or obj.hide_render or not obj.data.polygons:
+        if obj.type != 'MESH' or obj.hide_render or obj.original not in renderable or not obj.data.polygons:
             continue
         if obj.name in parts:
             raise ValueError(f"ambiguous part name: {obj.name}")
@@ -40,7 +50,10 @@ def _snapshot():
             mesh.materials[i] = slot.material.original if slot.material else None
         copy = bpy.data.objects.new(obj.name, mesh)
         stage.collection.objects.link(copy)
-        copy.matrix_world = obj.matrix_world
+        # Store the full matrix without decomposing shear into rotation and
+        # scale. Local vertices stay intact for materials and face comparison.
+        copy.parent = root
+        copy.matrix_parent_inverse = obj.matrix_world
         parts[obj.name] = np.array(obj.matrix_world), _triangles(mesh)
         corners.extend(obj.matrix_world @ Vector(p) for p in obj.bound_box)
     if not parts:

@@ -20,7 +20,8 @@ names the source and GLB PNGs relative to `out`.
 
 - A newer source file fails even if the pictures match. Regardless of date,
   the check compares evaluated mesh faces in the active view layer, skipping
-  objects hidden from render. It checks world matrices and oriented local
+  objects hidden from render and those only in render-hidden collections.
+  It checks world matrices and oriented local
   triangles, allowing seam splits and reordered faces. Changed triangulation
   or baked transforms can fail. Use static, realized mesh parts with matching
   viewport and render modifiers.
