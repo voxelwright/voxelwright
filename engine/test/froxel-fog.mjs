@@ -44,6 +44,18 @@ function runCpuChecks() {
     )
   }
 
+  // Verify driftSmokeMask crimson boost is dialed back so night drift plumes keep 3D billow contrast instead of red clipping (#2096).
+  const driftMedMatch = FROXEL_INJECT_WGSL.match(/let\s+crimsonMedium\s*=[^\n]*driftSmokeMask\s*\*\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*nightVolWeight\s*\)/)
+  cpuCheck(Boolean(driftMedMatch), 'FROXEL_INJECT_WGSL declares driftSmokeMask crimson medium multiplier')
+  if (driftMedMatch) {
+    const a = Number(driftMedMatch[1]), b = Number(driftMedMatch[2])
+    const atFullNight = 1 + 0.95 * (a + b * 0.95)
+    cpuCheck(
+      a <= 0.95 && b <= 1.35 && atFullNight >= 2.2 && atFullNight <= 3.1,
+      `driftSmokeMask crimson medium boost dialed back (a=${a}, b=${b}, boost@night=${atFullNight.toFixed(2)}x in [2.2, 3.1])`,
+    )
+  }
+
   // Verify rainMist participates in strong crimson chromaLock and ambient washout suppression.
   const chromaRainMatch = FROXEL_INJECT_WGSL.match(/max\(\s*driftSmokeMask\s*,\s*rainMist\s*\*\s*([0-9.]+)\s*\)/)
   cpuCheck(

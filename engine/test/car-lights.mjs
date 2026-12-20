@@ -37,10 +37,10 @@ function runCpuChecks() {
   const lights = createLocalLights(mockDevice)
   const HEADER_FLOATS = 8, CELLS_U32 = 128, ITEMS_BASE = HEADER_FLOATS + CELLS_U32, STRIDE = 16
 
-  const emitOnce = ({ dark, wet, head, brake, boost, fx = 1, fy = 0, fz = 0, rx = 0, ry = 0, rz = 1, ux = 0, uy = 1, uz = 0, bx = 100, by = 0, bz = 0, exhaustTips = undefined }) => {
+  const emitOnce = ({ dark, wet, head, brake, rev = 0, boost, fx = 1, fy = 0, fz = 0, rx = 0, ry = 0, rz = 1, ux = 0, uy = 1, uz = 0, bx = 100, by = 0, bz = 0, exhaustTips = undefined }) => {
     writes.length = 0
     lights.beginFrame(view, 0, 0, 0, 'high', dark, wet)
-    lights.addVehicle(bx, by, bz, fx, fy, fz, rx, ry, rz, ux, uy, uz, 22, 10, 14, head, brake, 0, 0, boost, true, undefined, null, exhaustTips)
+    lights.addVehicle(bx, by, bz, fx, fy, fz, rx, ry, rz, ux, uy, uz, 22, 10, 14, head, brake, rev, 0, boost, true, undefined, null, exhaustTips)
     lights.finishFrame()
     if (lights.count === 0) return []
     const last = writes[writes.length - 1]
@@ -83,13 +83,32 @@ function runCpuChecks() {
   const minBrakeChromaRatio = Math.min(...wetTails.map((l) => l.cr / Math.max(l.cg + l.cb, 1e-6)))
   check(minBrakeRange >= 135 && minBrakeHalf >= 38, `wet night brake range=${minBrakeRange} (>= 135) & dHalf=${minBrakeHalf} (>= 38)`)
   check(minBrakeCr >= 3.2 && minBrakeSpec >= 3.0, `wet night brake radiance cr=${minBrakeCr.toFixed(2)} (>= 3.2) & spec=${minBrakeSpec.toFixed(2)} (>= 3.0)`)
+  const wetIdle = emitOnce({ dark: 1.0, wet: 0.85, head: 1.0, brake: 0, boost: 0 }).filter((l) => l.dx < 0)
+  const wetIdleCr = wetIdle.length ? Math.max(...wetIdle.map((l) => l.cr)) : 0
+  const wetBrakeIdleRatio = minBrakeCr / Math.max(wetIdleCr, 1e-6)
   check(
-    minBrakeDy >= -0.36 && maxBrakeDy <= -0.26 && maxBrakeCosOuter <= 0.18 && maxBrakeCosInner <= 0.70,
-    `shallower wider chase-cam brake cone (dy=${maxBrakeDy.toFixed(3)} in [-0.36, -0.26], cosOuter=${maxBrakeCosOuter.toFixed(2)} <= 0.18, cosInner=${maxBrakeCosInner.toFixed(2)} <= 0.70)`,
+    wetIdle.length === 2 && wetBrakeIdleRatio >= 6.0,
+    `wet night brake-vs-idle radiance ratio=${wetBrakeIdleRatio.toFixed(2)}x >= 6.0x (brake cr=${minBrakeCr.toFixed(2)} vs idle cr=${wetIdleCr.toFixed(2)})`,
+  )
+  check(
+    minBrakeDy >= -0.44 && maxBrakeDy <= -0.35 && maxBrakeCosOuter <= 0.10 && maxBrakeCosInner <= 0.58,
+    `steeper wider chase-cam brake cone (dy=${maxBrakeDy.toFixed(3)} in [-0.44, -0.35], cosOuter=${maxBrakeCosOuter.toFixed(2)} <= 0.10, cosInner=${maxBrakeCosInner.toFixed(2)} <= 0.58)`,
   )
   check(
     maxBrakeGRatio <= 0.015 && maxBrakeBRatio <= 0.005 && minBrakeChromaRatio >= 55,
     `saturated crimson brake colour (G/R=${maxBrakeGRatio.toFixed(4)} <= 0.015, B/R=${maxBrakeBRatio.toFixed(4)} <= 0.005, R/(G+B)=${minBrakeChromaRatio.toFixed(1)} >= 55)`,
+  )
+
+  // (a1b) Reverse lamp aims downward with wide focus=0 cool-white cone onto wet asphalt behind bumper; daytime stays restrained (#2096).
+  const wetRev = emitOnce({ dark: 1.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0 }).filter((l) => l.dx < 0)
+  const dayRev = emitOnce({ dark: 0.0, wet: 0.85, head: 0, brake: 0, rev: 1.0, boost: 0 }).filter((l) => l.dx < 0)
+  check(
+    wetRev.length === 1 && wetRev[0].dy <= -0.40 && wetRev[0].cosOuter <= 0.08 && wetRev[0].cosInner <= 0.60 && wetRev[0].focus === 0 && wetRev[0].cb >= wetRev[0].cr && wetRev[0].cr >= 8.0,
+    `wet night reverse lamp pitches down onto rear wet road (dy=${wetRev[0]?.dy.toFixed(3)} <= -0.40, cosOuter=${wetRev[0]?.cosOuter.toFixed(2)} <= 0.08, cosInner=${wetRev[0]?.cosInner.toFixed(2)} <= 0.60, focus=${wetRev[0]?.focus}, cr=${wetRev[0]?.cr.toFixed(2)} >= 8.0, cb=${wetRev[0]?.cb.toFixed(2)})`,
+  )
+  check(
+    dayRev.length === 1 && dayRev[0].cb < 2.5,
+    `daytime reverse lamp stays restrained (cb=${dayRev[0]?.cb.toFixed(2)} < 2.5)`,
   )
 
   const dryBrake = emitOnce({ dark: 1.0, wet: 0.0, head: 1.0, brake: 1.0, boost: 0 }).filter((l) => l.dx < 0)
@@ -187,6 +206,23 @@ function runCpuChecks() {
       sDry === 0 && sDamp > 0 && sSoak > sDamp * 2 && sExactPeak <= 0.78,
       `wetLightSheen dry=0, soaked>2x damp & soft-shouldered peak (dry=${sDry}, damp=${sDamp.toFixed(4)}, soak=${sSoak.toFixed(4)}, peak=${sExactPeak.toFixed(3)} <= 0.78)`,
     )
+    // Tall sedan rear bumper strip along-road reach (along2 = 0.5 & 0.65, across = 0, wet = 1.0): stretched ribbon reaches visible strip behind tall tail lamps (#2096).
+    const evalAlongOnly = (along2) => {
+      const lz = 1 - along2 * 0.5
+      const ly = Math.sqrt(Math.max(0, 1 - lz * lz))
+      return evalSheen({ x: 0, y: 0, z: 1 }, { x: 1, y: 0 }, { x: 0, y: ly, z: lz }, 0.0, 1.0)
+    }
+    const oldAlongOnly = (along2) => {
+      const raw = (Math.exp(-along2 * 4.4) * 0.40 + Math.exp(-along2 * 1.45) * 1.16) * 0.60
+      return raw / (1 + raw * 0.38)
+    }
+    const reach05 = evalAlongOnly(0.5)
+    const reach05RawGain = (reach05 / (1 - reach05 * 0.38)) / (oldAlongOnly(0.5) / (1 - oldAlongOnly(0.5) * 0.38))
+    const reach065Gain = evalAlongOnly(0.65) / oldAlongOnly(0.65)
+    check(
+      reach05 >= 0.45 && reach05RawGain >= 1.50 && reach065Gain >= 1.50,
+      `soaked wetLightSheen tall-sedan along-road reach boosted (along2=0.5 -> ${reach05.toFixed(4)} >= 0.45, pre-shoulder ${reach05RawGain.toFixed(2)}x >= 1.50x; along2=0.65 -> ${reach065Gain.toFixed(2)}x >= 1.50x)`,
+    )
 
     // 16 m soaked asphalt twin headlights profile (identical across uniform/clustered/ReSTIR): bounded peak + clear dark valley.
     const cam16 = { x: 0, y: 14, z: 160 }
@@ -242,16 +278,17 @@ function runCpuChecks() {
     const wetBrakeLvl = wetTireSmokeLevel(true, false, true, 0.80, 90, false)
     const wetCruiseLvl = wetTireSmokeLevel(true, false, true, 0.0, 120, false)
     const wetDriftLvl = wetTireSmokeLevel(true, true, true, 0.80, 90, false)
+    const dryBrakeLvl = wetTireSmokeLevel(false, false, true, 0.80, 90, false)
     const wetBrakeCol = wetTireSmokeColor(true, false, true)
     const wetDriftCol = wetTireSmokeColor(true, true, true)
     check(
-      wetBrakeLvl <= 0.25 && wetCruiseLvl <= 0.13 && wetDriftLvl >= 0.75 && wetBrakeCol[0] <= 0.55 && wetBrakeCol[3] <= 0.50 && wetDriftCol[0] >= 0.72 && wetDriftCol.length === 3,
-      `wet non-drift spray moderated (brake=${wetBrakeLvl.toFixed(2)} <= 0.25, cruise=${wetCruiseLvl.toFixed(2)} <= 0.13, col=[${wetBrakeCol.join(',')}]) while drift smoke stays full 3-channel (${wetDriftLvl.toFixed(2)} >= 0.75)`,
+      wetBrakeLvl === 0 && wetCruiseLvl === 0 && wetDriftLvl >= 0.75 && dryBrakeLvl >= 0.75 && wetBrakeCol[0] <= 0.55 && wetBrakeCol[3] <= 0.50 && wetDriftCol[0] >= 0.72 && wetDriftCol.length === 3,
+      `wet non-drift tireSmoke suppressed to 0 (brake=${wetBrakeLvl}, cruise=${wetCruiseLvl}) while wet drift (${wetDriftLvl.toFixed(2)} >= 0.75) & dry brake (${dryBrakeLvl.toFixed(2)} >= 0.75) stay full 3-channel`,
     )
   }
   check(
-    /const effectiveSlip = wet && !drifting \? wheelSlip \* 0\.28 : wheelSlip/.test(frameSrc) && /if \(!f\.steers && effectiveSlip > 0\.13/.test(frameSrc),
-    'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (no lift on suppressed wet spray)',
+    /const effectiveSlip = wet && !drifting \? 0 : wheelSlip/.test(frameSrc) && /if \(!f\.steers && effectiveSlip > 0\.13/.test(frameSrc),
+    'living/frame.ts derives chase-cam tyreSmoke from effective emitted slip (zero on wet non-drift braking)',
   )
   const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
   const coverMatch = puffsSrc.match(/tone\.set\(\[colour\[0\],\s*colour\[1\],\s*colour\[2\],\s*\(([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*k\)\s*\*\s*alphaScale\],\s*i\s*\*\s*4\)/)
@@ -325,6 +362,19 @@ const browser = await chromium.launch({ ...CHROME, headless: !has('headed') })
 
 const settle = (page) =>
   page.waitForFunction(() => { const s = globalThis.engine?.world?.stats; return s && s.wanted === 0 && s.stale === 0 }, null, { timeout: 60_000, polling: 250 }).catch(() => null)
+
+const waitShadeReady = async (page, expectLightsOff = false) => {
+  await page.waitForFunction(
+    (lightsOff) => {
+      const m = globalThis.engine?.march
+      const count = m?.localLights?.count ?? -1
+      return Boolean(m?.shadeDrawn?.wanted) && (lightsOff ? count === 0 : count > 0)
+    },
+    expectLightsOff,
+    { timeout: 45_000 },
+  )
+  await page.waitForTimeout(250)
+}
 
 /** Reads mean RGB and red-excess from a rectangular region of the canvas screenshot (0..1 fractions). */
 const sampleRegion = async (page, rect = { x: 0, y: 0, w: 1, h: 1 }) => {
@@ -430,16 +480,17 @@ try {
   check(statsHigh.street > 0, `active SF street lamps detected from .bay SFST (${statsHigh.street})`)
   check(statsHigh.extra > 0, `systemic LAMP=15 piece emitters active (LiDAR domes / signals / depots: ${statsHigh.extra})`)
 
+  await waitShadeReady(page, false)
   await page.screenshot({ path: join(shots, '01-front-high.png') })
   const frontOn = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 })
 
   // Compare with local lights disabled to prove measurable illumination on road, player & environment!
   await page.evaluate(() => globalThis.engine.off.add('lights'))
-  await page.waitForTimeout(300)
+  await waitShadeReady(page, true)
   await page.screenshot({ path: join(shots, '01-front-off.png') })
   const frontOff = await sampleRegion(page, { x: 0.2, y: 0.40, w: 0.6, h: 0.52 })
   await page.evaluate(() => globalThis.engine.off.delete('lights'))
-  await page.waitForTimeout(250)
+  await waitShadeReady(page, false)
   console.log(`  front road/player lum: ON=${frontOn.lum.toFixed(4)} vs OFF=${frontOff.lum.toFixed(4)} (+${((frontOn.lum - frontOff.lum) * 100).toFixed(2)}%)`)
   check(frontOn.lum > frontOff.lum + 0.025, `headlights + street lamps measurably illuminate front road, player & surroundings (${frontOn.lum.toFixed(3)} > ${frontOff.lum.toFixed(3)})`)
 
@@ -461,15 +512,16 @@ try {
   }, stuck)
   await settle(page)
   await page.waitForTimeout(600)
+  await waitShadeReady(page, false)
   await page.screenshot({ path: join(shots, '02-rear-high.png') })
   const rearOn = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 })
 
   await page.evaluate(() => globalThis.engine.off.add('lights'))
-  await page.waitForTimeout(300)
+  await waitShadeReady(page, true)
   await page.screenshot({ path: join(shots, '02-rear-off.png') })
   const rearOff = await sampleRegion(page, { x: 0.22, y: 0.25, w: 0.56, h: 0.65 })
   await page.evaluate(() => globalThis.engine.off.delete('lights'))
-  await page.waitForTimeout(250)
+  await waitShadeReady(page, false)
   console.log(`  rear lum: ON=${rearOn.lum.toFixed(4)} vs OFF=${rearOff.lum.toFixed(4)}; redExcess ON=${rearOn.redExcess.toFixed(4)} vs OFF=${rearOff.redExcess.toFixed(4)}`)
   check(rearOn.lum > rearOff.lum + 0.015, `rear lights & headlights illuminate street, player & queued cars (${rearOn.lum.toFixed(3)} > ${rearOff.lum.toFixed(3)})`)
   check(rearOn.redExcess > rearOff.redExcess + 0.008, `red taillight/brake splash lifts red channel on road, player & following car (${rearOn.redExcess.toFixed(4)} > ${rearOff.redExcess.toFixed(4)})`)

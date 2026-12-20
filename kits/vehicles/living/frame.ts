@@ -58,7 +58,7 @@ export function wetTireSmokeColor(wet: boolean, drifting: boolean, paved: boolea
   return wet ? (drifting ? WET_DRIFT_COL : WET_SPRAY_COL) : paved ? DRY_PAVED_COL : DIRT_DUST_COL
 }
 
-/** Zero-GC tire smoke/spray intensity: moderates non-drift wet braking/cruising spray while keeping full drift smoke (#2096). */
+/** Zero-GC tire smoke/spray intensity: suppresses non-drift wet braking/cruising puff veil (roosterTail handles wet tire spray) while keeping full drift and dry brake smoke (#2096). */
 export function wetTireSmokeLevel(
   wet: boolean,
   drifting: boolean,
@@ -74,7 +74,7 @@ export function wetTireSmokeLevel(
         wet && horizSpeed > 55 ? Math.min(0.32, (horizSpeed - 50) / 220) : 0,
         !paved && horizSpeed > 30 ? Math.min(0.65, horizSpeed / 120) : 0,
       )
-  return wet && !drifting ? raw * 0.28 : raw
+  return wet && !drifting ? 0 : raw
 }
 
 export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "frame"> {
@@ -652,8 +652,8 @@ export function createLivingFrame(ls: LivingShared): Pick<Living, "lights" | "fr
             else ls.o.fx.rubberLift?.(i)
             // Spray and dust come off the rear wheels only, as they did; wet non-drift spray stays subtle so crimson brake reflections remain clear (#2096).
             const puffLevel = wetTireSmokeLevel(wet, drifting, paved, wheelSlip, horizSpeed, Boolean(tyres && f.steers && !f.drives))
-            // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet brake spray does not lift the camera (#2096).
-            const effectiveSlip = wet && !drifting ? wheelSlip * 0.28 : wheelSlip
+            // The chase eye rises over the cloud a slide lays (#333): derive from effective emitted slip so suppressed wet non-drift braking does not lift the camera (#2096).
+            const effectiveSlip = wet && !drifting ? 0 : wheelSlip
             if (!f.steers && effectiveSlip > 0.13 && worldRate > 0) tyreSmoke = Math.max(tyreSmoke, effectiveSlip)
             if (emitSmoke && puffLevel > 0.13) ls.o.fx.smoke(p, [-ls.velSm[0] * 0.16, 4.2 + puffLevel * 9, -ls.velSm[2] * 0.16], puffLevel, smokeCol)
             // Volumetric 3D froxel drift-smoke haze lit from inside by red taillights & streetlights (#1567).

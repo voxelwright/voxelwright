@@ -1014,14 +1014,14 @@ export function createLocalLights(device: GPUDevice): LocalLights {
         const tail = Math.min(head, 1.0)
         const braking = stop > 0.05
         const wetTailBoost = 1 + frameWet * 0.65 * nightFade
-        const wetBrakeBoost = 1 + frameWet * 0.80 * nightFade
-        const full = Math.max(tail * 1.15 * wetTailBoost, stop * 6.0 * lampDayScale * wetBrakeBoost)
+        const wetBrakeBoost = 1 + frameWet * 0.90 * nightFade
+        const full = Math.max(tail * 0.85 * wetTailBoost, stop * 7.4 * lampDayScale * wetBrakeBoost)
         if (full * tailMask > 0.12) {
           const tails = lampAt?.tail
           const left = tails?.[0] ?? null, right = tails?.[1] ?? null
           const lone = !!tails && !(left && right)
           const loneCorner = !lone ? 1 : left ? rl : rr
-          const d0x = -fx - ux * 0.32, d0y = -fy - uy * 0.32, d0z = -fz - uz * 0.32
+          const d0x = -fx - ux * 0.42, d0y = -fy - uy * 0.42, d0z = -fz - uz * 0.42
           const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
           const green = 0.012
           const blue = 0.003
@@ -1042,7 +1042,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
                 bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
                 d0x * inv0, d0y * inv0, d0z * inv0,
                 power, green * power, blue * power,
-                brakeRange, brakeHalf, 0.16, 0.68,
+                brakeRange, brakeHalf, 0.08, 0.55,
                 0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL | sideBit(side), true,
               )
             }
@@ -1059,7 +1059,7 @@ export function createLocalLights(device: GPUDevice): LocalLights {
               bx - fx * back + ux * up + rx * lat, by - fy * back + uy * up + ry * lat, bz - fz * back + uz * up + rz * lat,
               d0x * inv0, d0y * inv0, d0z * inv0,
               power, green * power, blue * power,
-              brakeRange, brakeHalf, 0.16, 0.68,
+              brakeRange, brakeHalf, 0.08, 0.55,
               0.0, 0.0, spec, score, LIGHT_CAR, ROLE_TAIL, true,
             )
           }
@@ -1071,15 +1071,17 @@ export function createLocalLights(device: GPUDevice): LocalLights {
       const revCluster = inCluster && (player || dist < 1200)
       if (rev > 0.05 && (revUniform || revCluster)) {
         const backOff = halfLen + 1.4
-        const d0x = -fx - ux * 0.16, d0y = -fy - uy * 0.16, d0z = -fz - uz * 0.16
+        const d0x = -fx - ux * 0.48, d0y = -fy - uy * 0.48, d0z = -fz - uz * 0.48
         const inv0 = 1 / (Math.hypot(d0x, d0y, d0z) || 1)
-        const power = rev * 3.6 * lampDayScale
+        const wetRevBoost = 1 + frameWet * 0.65 * nightFade
+        const power = rev * 7.2 * lampDayScale * wetRevBoost
+        const spec = 1.55 * (1 + frameWet * 0.50 * nightFade)
         pushEmit(
           revUniform, revCluster,
           bx - fx * backOff + ux * (tailY - 0.8), by - fy * backOff + uy * (tailY - 0.8), bz - fz * backOff + uz * (tailY - 0.8),
           d0x * inv0, d0y * inv0, d0z * inv0,
-          0.92 * power, 0.96 * power, 1.0 * power,
-          150, 42, 0.22, 0.80, 0.3, 0.0, 1.1, baseScore * 1.0, LIGHT_CAR, ROLE_REVERSE, true,
+          0.94 * power, 0.97 * power, 1.0 * power,
+          175, 52, 0.05, 0.58, 0.0, 0.0, spec, baseScore * 1.0, LIGHT_CAR, ROLE_REVERSE, true,
         )
       }
 
