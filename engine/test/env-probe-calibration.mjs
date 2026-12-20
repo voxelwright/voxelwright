@@ -13,6 +13,7 @@ import { HERO_SHADER } from '../page/hero-mesh/shaders.ts'
 import { HUSK_WORLD_WGSL } from '../page/husk-view.ts'
 import { SCULPTED_CAR_COLOR_WGSL } from '../page/sculpted-car-shader.ts'
 import { ENV_PROBE_LOBE_WGSL, ENV_PROBE_RUNGS } from '../page/vehicle-pbr-interior.ts'
+import { WHEELS_WGSL } from '../page/wheels.ts'
 
 const ok = (name) => console.log(`  ok   ${name}`)
 const SIZES = [64, 128, 256]
@@ -137,14 +138,19 @@ const num = (re) => { const m = re.exec(probeSrc); assert.ok(m, `env-probe.ts: $
 const TAP = {
   centre: num(/n, srcMip\)\.rgb \* ([\d.]+);/), inner: num(/srcMip\)\.rgb \* (0\.9\d*);/), outer: num(/srcMip\)\.rgb \* (0\.5\d*);/), rInner: num(/rInner = spread \* ([\d.]+);/),
 }
-for (const [name, src] of [['husk-view', HUSK_WORLD_WGSL], ['hero-mesh', HERO_SHADER], ['sculpted car', SCULPTED_CAR_COLOR_WGSL]]) {
+// Any mip taken as a share of maxMip is the old fault, whichever way round and whatever the roughness is called.
+const LINEAR = /\*\s*maxMip\b|\bmaxMip\s*\*/
+for (const was of ['clamp(rough * maxMip, 0.0, maxMip)', 'clamp(m.rough * maxMip, 0.0, maxMip)', 'refl, coatR * maxMip)', 'maxMip * rough']) assert.match(was, LINEAR, `the guard knows ${was}`)
+for (const [name, src] of [['husk-view', HUSK_WORLD_WGSL], ['wheels', WHEELS_WGSL], ['hero-mesh', HERO_SHADER], ['sculpted car', SCULPTED_CAR_COLOR_WGSL]]) {
   assert.equal(src.split('fn envProbeMip(').length - 1, 1, `${name} has the shared mapping once`)
   assert.ok(src.includes(ENV_PROBE_LOBE_WGSL), `${name} has it unchanged`)
   assert.match(src, /let baseMip = envProbeMip\((m\.)?rough, maxMip\);/, `${name} base`)
   assert.match(src, /let coatMip = envProbeMip\(coatR( \* mix\(1\.0, 0\.55, nightW\))?, maxMip\);/, `${name} coat`)
-  assert.doesNotMatch(src, /(rough|coatR) \* maxMip/, `${name} has no linear mapping left`)
+  assert.doesNotMatch(src, LINEAR, `${name} has no linear mapping left`)
+  assert.match(src, /EnvProbe|envProbeTex/, `${name} reads the probe`)
+  assert.match(src, /envProbeSampler, r\w*, baseMip\)[\s\S]{0,160}envProbeSampler, r\w*, coatMip\)/, `${name} samples at those mips`)
 }
-ok('the shared mapping is in all three shaders and matches the prefilter table')
+ok('the shared mapping is in the mesh car, wheel, hero and sculpted shaders and matches the prefilter table')
 
 // ── 3. A made-up street, as a probe at each size ─────────────────────────────────────────────────
 const unit = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l) }

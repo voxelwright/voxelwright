@@ -17,8 +17,8 @@ const RUNG_LOG = ENV_PROBE_RUNGS.map((r) => Math.log2(r).toFixed(4))
 const RUNG_INV = ENV_PROBE_RUNGS.slice(1).map((r, i) => (1 / Math.log2(ENV_PROBE_RUNGS[i]! / r)).toFixed(4))
 
 /**
- * GGX roughness to env-probe mip, shared by `litEnv` (husk-view.ts) and the hero shader (#2212). It lives in this file
- * because this file imports nothing: neither of those lazily loaded shaders should pull the other in for a few lines.
+ * GGX roughness to env-probe mip, shared by `litEnv` (husk-view.ts), the hero shader and the wheels (#2212). It lives in this file
+ * because this file imports nothing: none of those shaders should pull another in for a few lines.
  *
  * Half of a GGX lobe's normals lie within atan(alpha) of the middle one, so half of what it reflects lies within about
  * 2 * alpha of the mirror direction. The mip is the one whose filter is that wide, counted up from the 4 px mip that
