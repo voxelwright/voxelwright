@@ -1,0 +1,201 @@
+{
+  "issue": "#2165",
+  "vehicle": "valor_duelist",
+  "variant": "v2-understructure",
+  "blenderVersion": "4.2.23 LTS",
+  "axes": "+X nose, +Y up, -Z driver left",
+  "units": "m",
+  "referenceCar": {
+    "relativePath": "v2-rebinned/near/car.glb",
+    "sha256": "4659e7effbc8a5846e4a1850aec6ae5cb6e760ad039d59c8d6e6c00eba247898"
+  },
+  "output": {
+    "relativeGlbPath": "v2-understructure/understructure.glb",
+    "bytes": 2691584,
+    "sha256": "de36f52fa5456108b955026b19ed4229d46f642142ffca5b3a3b8bebff467dc9",
+    "relativeBlendPath": "v2-understructure/understructure.blend",
+    "blendSha256": "c2f2f6e5be99f0a47b4d70585c64ffefde9d6e4836da0ff33a3afa9973056024",
+    "stats": {
+      "totalTriangles": 29320,
+      "trianglesByRevealZone": {
+        "door_L": 1156,
+        "door_R": 1156,
+        "front": 11536,
+        "rear": 2576,
+        "wheel_FL": 3188,
+        "wheel_FR": 3188,
+        "wheel_RL": 3260,
+        "wheel_RR": 3260
+      },
+      "meshNodes": [
+        {
+          "name": "DoorJamb_L",
+          "revealZone": "door_L",
+          "triangles": 1156,
+          "primitives": 5,
+          "extras": {
+            "revealZone": "door_L",
+            "deformWithCrashGrid": true,
+            "componentGroup": "door_jamb_l"
+          }
+        },
+        {
+          "name": "DoorJamb_R",
+          "revealZone": "door_R",
+          "triangles": 1156,
+          "primitives": 5,
+          "extras": {
+            "revealZone": "door_R",
+            "deformWithCrashGrid": true,
+            "componentGroup": "door_jamb_r"
+          }
+        },
+        {
+          "name": "Front_CrashBeam_And_Rails",
+          "revealZone": "front",
+          "triangles": 1820,
+          "primitives": 7,
+          "extras": {
+            "revealZone": "front",
+            "deformWithCrashGrid": true,
+            "componentGroup": "crash_beam_and_frame_rails"
+          }
+        },
+        {
+          "name": "Front_Radiator_And_CoreSupport",
+          "revealZone": "front",
+          "triangles": 3724,
+          "primitives": 9,
+          "extras": {
+            "revealZone": "front",
+            "deformWithCrashGrid": true,
+            "componentGroup": "radiator_and_core_support",
+            "radiatorAnchor": [
+              2.085,
+              0.56,
+              0.0
+            ]
+          }
+        },
+        {
+          "name": "Front_StrutTowers_Aprons_Firewall",
+          "revealZone": "front",
+          "triangles": 1780,
+          "primitives": 11,
+          "extras": {
+            "revealZone": "front",
+            "deformWithCrashGrid": true,
+            "componentGroup": "strut_towers_aprons_firewall"
+          }
+        },
+        {
+          "name": "Front_V8_Engine_And_Intake",
+          "revealZone": "front",
+          "triangles": 4212,
+          "primitives": 11,
+          "extras": {
+            "revealZone": "front",
+            "deformWithCrashGrid": true,
+            "componentGroup": "v8_engine_and_intake",
+            "engineBaySteamAnchor": [
+              1.6,
+              0.81,
+              0.0
+            ]
+          }
+        },
+        {
+          "name": "Rear_CrashBeam_And_TrunkTub",
+          "revealZone": "rear",
+          "triangles": 2576,
+          "primitives": 9,
+          "extras": {
+            "revealZone": "rear",
+            "deformWithCrashGrid": true,
+            "componentGroup": "rear_crash_beam_and_trunk_tub"
+          }
+        },
+        {
+          "name": "Suspension_FL",
+          "revealZone": "wheel_FL",
+          "triangles": 3188,
+          "primitives": 8,
+          "extras": {
+            "revealZone": "wheel_FL",
+            "deformWithCrashGrid": true,
+            "componentGroup": "suspension_fl"
+          }
+        },
+        {
+          "name": "Suspension_FR",
+          "revealZone": "wheel_FR",
+          "triangles": 3188,
+          "primitives": 8,
+          "extras": {
+            "revealZone": "wheel_FR",
+            "deformWithCrashGrid": true,
+            "componentGroup": "suspension_fr"
+          }
+        },
+        {
+          "name": "Suspension_RL",
+          "revealZone": "wheel_RL",
+          "triangles": 3260,
+          "primitives": 8,
+          "extras": {
+            "revealZone": "wheel_RL",
+            "deformWithCrashGrid": true,
+            "componentGroup": "suspension_rl"
+          }
+        },
+        {
+          "name": "Suspension_RR",
+          "revealZone": "wheel_RR",
+          "triangles": 3260,
+          "primitives": 8,
+          "extras": {
+            "revealZone": "wheel_RR",
+            "deformWithCrashGrid": true,
+            "componentGroup": "suspension_rr"
+          }
+        }
+      ],
+      "nodes": 14,
+      "meshes": 11,
+      "materials": 16,
+      "images": 6
+    },
+    "gltfValidation": {
+      "numErrors": 0,
+      "numWarnings": 0,
+      "numInfos": 96,
+      "numHints": 0
+    }
+  },
+  "anchors": {
+    "axes": "+X nose, +Y up, -Z driver left",
+    "engineBaySteamAnchor": [
+      1.6,
+      0.81,
+      0.0
+    ],
+    "radiatorAnchor": [
+      2.085,
+      0.56,
+      0.0
+    ],
+    "blenderAxes": {
+      "axes": "+X nose, +Y driver left, +Z up",
+      "engineBaySteamAnchor": [
+        1.6,
+        0.0,
+        0.81
+      ],
+      "radiatorAnchor": [
+        2.085,
+        0.0,
+        0.56
+      ]
+    }
+  }
+}
