@@ -1,6 +1,6 @@
 // Standalone alloy rim centre baker (`bakeHeroRimCenter`) and shared triangle-soup reduction/cache
 // helpers extracted from `sf/hero-modules.mjs` so `sf/wheel-pack.mjs` (used by `sf/build.mjs` and
-// Car Factory) does not transitively pull in the Gen 2 HMS1 hero-module pipeline.
+// WHL1 packing) does not transitively pull in the Gen 2 HMS1 hero-module pipeline.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'

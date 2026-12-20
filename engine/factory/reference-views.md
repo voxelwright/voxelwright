@@ -1,6 +1,6 @@
 # Vehicle references for a Blender sculpt
 
-Start with the [private workbook](sculpt/refs.md) and one consistent design. The [Factory queue](README.md) still makes its own mesh input sheets and masks. These studies guide an artist. Each request produces one full image.
+Start with the [private workbook](sculpt/refs.md) and [sculpt tools](sculpt/README.md) using one consistent design. These studies guide an artist. Each request produces one full image.
 
 ## Before generating
 
@@ -52,7 +52,7 @@ Keep approved master art for the emblem, make and model. For new artwork, resolv
 
 The following 60 rows preserve the original yellow Valor Duelist example and its dependencies for existing books. Use them as a menu for targeted additions. Replace example trim, inputs and checks in the private book. Skip generated identity rows B01–B03 and remove their branding instructions from clean studies. Use a concept image only if developing a new identity.
 
-Use Nano Banana 3 through the existing [Antigravity image adapter](agy.mjs). Request 1K at the listed aspect ratio. Attach the listed images in order. Send the planned prompt as the visual brief. The adapter supplies the model instruction and settings. Check actual pixel dimensions and framing. Request a larger take only when a required detail is unresolved.
+Use Nano Banana 3 via the Antigravity CLI (`agy`) or the Antigravity `image-generator` subagent (per `AGENTS.md`; use Codex Image Gen only when authorized and cleared). Request 1K at the listed aspect ratio. Attach the listed images in order. Send the planned prompt as the visual brief. Check actual pixel dimensions and framing. Request a larger take only when a required detail is unresolved.
 
 - **Mark** is the [approved crest](../sf/badges/valor.png). A separate concept study can supply a badge for a new make. **Grain** is the cleared leather diffuse map. A dash means no attachment. Every other ID means the accepted output of that row. Never substitute an unreviewed draw.
 - In the original catalogue the prompts describe a specific design. For a photo match, prepend one cleared view of the subject to the relevant first design row only, and prefix its prompt with `Match image 1's shape. Replace all original marks. ` Record that complete prompt and changed input order as a separate take. For example, a photo-matched W01 takes the cleared wheel face first, then Mark. Use approved art for the final lettering and emblems.

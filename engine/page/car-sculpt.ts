@@ -60,7 +60,7 @@ export function sculptCoupe(o: CoupeSpec): { cells: Uint16Array; size: [number, 
   return wasmSculptCoupe(o) ?? sculptCoupeScript(o)
 }
 
-/** The coupe as this file says it, never the core's port of it (fine.rs `sculpt_coupe`): the two are kept in agreement (test/wasm-parity.mjs). */
+/** The coupe as this file says it, never the core's port of it (fine.rs `sculpt_coupe`): the two are kept in agreement (test/car-rear.mjs). */
 export function sculptCoupeScript(o: CoupeSpec): { cells: Uint16Array; size: [number, number, number] } {
   const { L, H, W, per, wheels: [xr, xf], wheelY, wheelR: R, tyreW, paint } = o, K = COUPE_KINDS
   const S = per * 10, w = Math.ceil(L * S), h = Math.ceil(H * S), d = Math.ceil(W * S), zc = d / (2 * S)

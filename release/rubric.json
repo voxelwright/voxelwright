@@ -107,7 +107,8 @@
         "node engine/test/fleet-handling.mjs",
         "node engine/test/drive-lab.mjs",
         "node engine/test/car-lights.mjs",
-        "node engine/test/car-detail.mjs"
+        "node engine/test/car-detail.mjs",
+        "node engine/test/car-rear.mjs"
       ],
       "watchedPaths": [
         "engine/core/src/bodies/living/vehicle.rs",
@@ -130,12 +131,12 @@
         { "id": "cars-bespoke-wheels", "text": "Sculpted reference-matched reusable wheels and brakes rendered on par with car body materials & lighting", "done": false },
         { "id": "cars-reference-fit", "text": "Each Blender-sculpted car (#2153, #2154) matches the cleared reference pack proportions, clean reflections, and four-lamp optics. Every visible emblem and wordmark uses our own master artwork and in-game make/model name in the measured position.", "done": false },
         { "id": "cars-entry", "text": "Each sculpted body has a complete fitted cabin and door interiors, with independently opening front doors carrying windows, mirrors, handles, and trim. Verified through glass, during entry, and from cabin cameras across layouts, with branded steering wheels and stable per-car upholstery.", "done": false },
-        { "id": "cars-nearby-quality", "text": "Every nearby parked or moving car keeps its detailed sculpted exterior, paint, lamps, glass, and wheels in ordinary play, including mixed traffic, cold entry, and memory pressure. Verify day and night passes on iPhone 17 Pro Max without crude stand-ins or visible model swaps.", "done": false },
+        { "id": "cars-nearby-quality", "text": "Verify starter-bay and studio captures for stable reflections, accurate paint, clear glazing, clean panel seams, zero rippled reflections or flickering dark triangles, and cold Ultra startup (#1818). Every nearby parked or moving car keeps its detailed sculpted exterior, paint, lamps, glass, and wheels in ordinary play, including mixed traffic, cold entry, and memory pressure. Verify day and night passes on iPhone 17 Pro Max without crude stand-ins or visible model swaps.", "done": false },
         { "id": "cars-fleet-lineup", "text": "Independent review confirms consistent sculpted-car finish on paired desktop and phone packs across the launch fleet, including PayMo (Jäger T-Pose), scooter, kart, and transit bodies, compared in daylight and rainy night.", "done": false },
         { "id": "cars-lighting-bounce", "text": "Clearcoat IBL & animated taillights/headlights light paint, asphalt, cars & smoke", "done": false },
-        { "id": "cars-furia-60", "text": "Toro Furia 6.0 (toro_furia_60 fixed-headlight nose) built; pop-up model renamed Toro Furia Classic & held post-launch", "done": false },
+        { "id": "cars-furia-60", "text": "Toro Furia 6.0 (toro_furia_60 fixed-headlight nose) built; Toro Furia Classic ships in the current fleet alongside it (#1861), with articulated pop-up headlights deferred post-launch", "done": false },
         { "id": "cars-starters", "text": "3 starter cars built on unified pipeline with strictly in-game IDs: hoshi_wrt (blue), valor_duelist (yellow w/ black stripes), marconi_3 (red)", "done": false },
-        { "id": "cars-rename-hawk", "text": "Rename patrol/interceptor to Caliber Hawk (caliber_hawk) and verify zero real car brand names in repo/metadata", "done": false },
+        { "id": "cars-rename-hawk", "text": "Caliber Hawk (caliber_hawk) shipped alongside Caliber Interceptor police car, and zero real car brand names in repo/metadata", "done": false },
         { "id": "cars-sculpt-pbr-destruction", "text": "Unified vehicle-agnostic PBR material fidelity (paint, glass, interior, wheels/brakes, layered optics, rain) and physical destruction (crumple, scratches, glass shatter, breakaway panels/wheels, exposed under-structure, cabin survival) in husk-street.ts hold locked 60 fps on desktop (#2161)", "done": false },
         { "id": "cars-play-finish", "text": "From the chase camera in play, day and night: emblems where the references show them, clean silhouette and panel edges, paint, trim, glass and metal each with their own finish, every lamp's light on its own lamp, and boost flames at the car's own exhaust outlets (#2153, #2161)", "done": false }
       ],
