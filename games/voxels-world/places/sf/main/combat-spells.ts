@@ -1092,7 +1092,9 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           tireShredded,
           wheelProfile: th.wheelProfile ?? th.ownWheels ?? th.hero?.wheels,
           rimRatio: th.motor.wheels?.size,
-        }, hit.pos, origin, dir)
+          cells: th.cells,
+          size: th.size,
+        }, hit.pos, origin, dir, hit.normal)
         if (!tireHit) return null
         const nextPunctured = (tirePunctured | (1 << tireHit.footIndex)) & 0x0f
         th.tireState = {

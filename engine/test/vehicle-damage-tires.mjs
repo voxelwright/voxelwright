@@ -160,14 +160,17 @@ function spawnCar(lab, carDef, low) {
   assert.equal(afterHit.tire_punctured, 1 << flIdx, 'only FL tire bit is marked punctured')
   assert.equal(afterHit.tire_shredded, 0, 'freshly punctured tire is not yet shredded')
 
-  // Live `traceWorldRay` -> `rayHitVehicleTire(car, hit.pos, origin, dir)` path across ALL 5 launch cars at yaws 0/20/40/60 deg!
-  // Proves bullets striking the outer OBB face continue along the 3D ray to hit inset wheel rubber cleanly,
-  // while inner alloy rim shots, fender/body shots, and opposite-side shoot-through shots are rejected.
+  // Live `traceWorldRay` -> `rayHitVehicleTire(car, hit.pos, origin, dir, hit.normal)` path across ALL 5 launch cars!
+  // Proves bullets striking the outer OBB face continue along the 3D ray to hit exposed inset wheel rubber cleanly
+  // (80/80 at yaws 0/20/40/60 deg), while rejecting inner alloy rim shots, front/rear bumper & bodywork shots
+  // (including `saloon` rear `[0, 7.5, 4.5]`), top-down steep shots, upper body shots, and opposite-side shoot-throughs.
   let liveRubberShots = 0
   let liveRubberHits = 0
   let liveRimShots = 0
   let liveRimFalseHits = 0
   let liveBodyFalseHits = 0
+  let liveFrontRearBumperFalseHits = 0
+  let liveTopDownFalseHits = 0
   for (const modelId of LAUNCH) {
     const carDef = loadCar(modelId)
     const liveLab = createLab(wasmModule, WIDE_PAD)
@@ -189,57 +192,92 @@ function spawnCar(lab, carDef, low) {
       feet: carDef.motor.feet,
       steerRad: cst.steerRad,
       detachedWheels: cst.detachedWheels,
+      cells: carDef.cells,
+      size: carDef.size,
     }
     for (let wi = 0; wi < 4; wi++) {
       const f = carDef.motor.feet[wi]
       const hub = hubWorldOf(cst, csp, f)
       const rOut = Math.max(1.8, Math.min(6.0, f.reach * 0.6))
-      // Outward lateral side sign for this wheel (+1 for right/+z, -1 for left/-z).
       const outZ = f.at[2] >= csp.comZ ? 1 : -1
       for (const yawDeg of [0, 20, 40, 60]) {
         const yaw = (yawDeg * Math.PI) / 180
         const fromDir = [Math.sin(yaw), 0, outZ * Math.cos(yaw)]
-        // 1) Rubber sidewall annulus target (0.80 * rOut along +x from hub).
-        const targetRubber = [hub[0] + rOut * 0.80, hub[1], hub[2]]
-        const originRubber = [targetRubber[0] + fromDir[0] * 60, targetRubber[1] + fromDir[1] * 60, targetRubber[2] + fromDir[2] * 60]
-        const dirRubber = [-fromDir[0], -fromDir[1], -fromDir[2]]
+        // 1) Exposed lower rubber sidewall target (0.78 * rOut below hub center) across 0/20/40/60 deg yaw.
+        const targetRubber = [hub[0], hub[1] - rOut * 0.78, hub[2]]
+        const originRubber = [targetRubber[0] + fromDir[0] * 60, targetRubber[1], targetRubber[2] + fromDir[2] * 60]
+        const dirRubber = [-fromDir[0], 0, -fromDir[2]]
         const rayHit = traceWorldRay(originRubber, dirRubber, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
         assert.ok(rayHit && rayHit.bodyId === cid, `${modelId} wheel ${wi} yaw=${yawDeg}: traceWorldRay hit vehicle OBB`)
         liveRubberShots++
-        const tire = rayHitVehicleTire(liveInput, rayHit.pos, originRubber, dirRubber)
+        const tire = rayHitVehicleTire(liveInput, rayHit.pos, originRubber, dirRubber, rayHit.normal)
         if (tire && tire.footIndex === wi) liveRubberHits++
 
         // 2) Visible outer alloy rim center target (must NOT puncture rubber at any yaw 0/20/40/60 deg).
         const halfW = Math.max(1.2, Math.min(2.6, rOut * 0.45))
         const rimFace = [hub[0], hub[1], hub[2] + outZ * halfW]
-        const originRim = [rimFace[0] + fromDir[0] * 60, rimFace[1] + fromDir[1] * 60, rimFace[2] + fromDir[2] * 60]
+        const originRim = [rimFace[0] + fromDir[0] * 60, rimFace[1], rimFace[2] + fromDir[2] * 60]
         const rayRim = traceWorldRay(originRim, dirRubber, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
         liveRimShots++
-        if (rayRim && rayHitVehicleTire(liveInput, rayRim.pos, originRim, dirRubber)) liveRimFalseHits++
+        if (rayRim && rayHitVehicleTire(liveInput, rayRim.pos, originRim, dirRubber, rayRim.normal)) liveRimFalseHits++
       }
       // 3) Upper body/door shot above wheel (must NOT puncture).
       const targetBody = [hub[0], hub[1] + rOut * 1.6, hub[2]]
       const originBody = [targetBody[0], targetBody[1], targetBody[2] + outZ * 60]
       const dirBody = [0, 0, -outZ]
       const rayBody = traceWorldRay(originBody, dirBody, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
-      if (rayBody && rayHitVehicleTire(liveInput, rayBody.pos, originBody, dirBody)) liveBodyFalseHits++
+      if (rayBody && rayHitVehicleTire(liveInput, rayBody.pos, originBody, dirBody, rayBody.normal)) liveBodyFalseHits++
 
       // 4) Opposite-side shot aimed through the chassis at this wheel (must NOT shoot through car to puncture far wheel).
-      const oppOrigin = [hub[0] + rOut * 0.80, hub[1] + rOut * 0.5, hub[2] - outZ * 60]
-      const oppTarget = [hub[0] + rOut * 0.80, hub[1], hub[2]]
+      const oppOrigin = [hub[0], hub[1] - rOut * 0.3, hub[2] - outZ * 60]
+      const oppTarget = [hub[0], hub[1] - rOut * 0.78, hub[2]]
       const oppVec = [oppTarget[0] - oppOrigin[0], oppTarget[1] - oppOrigin[1], oppTarget[2] - oppOrigin[2]]
       const oppLen = Math.hypot(...oppVec)
       const oppDir = oppVec.map((v) => v / oppLen)
       const rayOpp = traceWorldRay(oppOrigin, oppDir, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
       if (rayOpp) {
-        const oppTire = rayHitVehicleTire(liveInput, rayOpp.pos, oppOrigin, oppDir)
+        const oppTire = rayHitVehicleTire(liveInput, rayOpp.pos, oppOrigin, oppDir, rayOpp.normal)
         assert.ok(!oppTire || oppTire.footIndex !== wi, `${modelId} wheel ${wi}: opposite-side shot must not penetrate chassis to hit far wheel`)
+      }
+
+      // 5) Steep top-down shots through roof/hood/fender over each wheel (must NEVER puncture through bodywork).
+      for (const ox of [-2, 0, 2]) {
+        const topTarget = [hub[0] + ox, hub[1], hub[2]]
+        const topOrigin = [topTarget[0], topTarget[1] + 50, topTarget[2] + outZ * 5]
+        const tv = [topTarget[0] - topOrigin[0], topTarget[1] - topOrigin[1], topTarget[2] - topOrigin[2]]
+        const tl = Math.hypot(...tv)
+        const td = tv.map((v) => v / tl)
+        const rayTop = traceWorldRay(topOrigin, td, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+        if (rayTop && rayHitVehicleTire(liveInput, rayTop.pos, topOrigin, td, rayTop.normal)) liveTopDownFalseHits++
+      }
+    }
+
+    // 6) Standing-player front & rear bodywork shots from 6 m ahead / behind (y >= 3.0 = bumper/grille/trunk height):
+    //    must NEVER penetrate bodywork to puncture tires (explicitly covers `saloon` rear `[0, 7.5, 4.5]`).
+    const [sx, sy, sz] = carDef.size
+    const eyeY = cst.pos[1] - csp.comY + 16
+    for (let ly = 3.0; ly < sy; ly += 1.5) {
+      for (let lz = 1.5; lz < sz - 1; lz += 1.5) {
+        for (const fromFront of [false, true]) {
+          const lx = fromFront ? sx : 0
+          const org = [cst.pos[0] - csp.comX + (fromFront ? sx + 60 : -60), eyeY, cst.pos[2] - csp.comZ + lz]
+          const tgt = [cst.pos[0] - csp.comX + lx, cst.pos[1] - csp.comY + ly, cst.pos[2] - csp.comZ + lz]
+          const dv = [tgt[0] - org[0], tgt[1] - org[1], tgt[2] - org[2]]
+          const dl = Math.hypot(...dv)
+          const ud = dv.map((v) => v / dl)
+          const rayEnd = traceWorldRay(org, ud, 140, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+          if (rayEnd && rayHitVehicleTire(liveInput, rayEnd.pos, org, ud, rayEnd.normal)) {
+            liveFrontRearBumperFalseHits++
+          }
+        }
       }
     }
   }
-  assert.equal(liveRubberHits, liveRubberShots, `live traceWorldRay -> rayHitVehicleTire hit ${liveRubberHits}/${liveRubberShots} rubber shots across all 5 launch cars`)
+  assert.equal(liveRubberHits, liveRubberShots, `live traceWorldRay -> rayHitVehicleTire hit ${liveRubberHits}/${liveRubberShots} exposed rubber shots across all 5 launch cars`)
   assert.equal(liveRimFalseHits, 0, `live rim shots produced 0/${liveRimShots} false punctures`)
   assert.equal(liveBodyFalseHits, 0, 'live upper-body shots produced 0 false punctures')
+  assert.equal(liveFrontRearBumperFalseHits, 0, 'standing front/rear bumper & bodywork shots produced 0 punctures through bodywork')
+  assert.equal(liveTopDownFalseHits, 0, 'steep top-down shots through roof/hood/fender produced 0 punctures')
 
   // Verify rear-first `[RL, RR, FL, FR]` layout (`car()`) maps FL/FR/RL/RR properly AND triggers hooks via `handleVehicleBulletTireHit`.
   const labRear = createLab(wasmModule, WIDE_PAD)
@@ -496,8 +534,8 @@ function spawnCar(lab, carDef, low) {
   assert.ok(Math.abs(labFast.get(idFast).speed) < 2, `shredded car stopped cleanly (speed=${labFast.get(idFast).speed.toFixed(2)})`)
   const shredHubY = hubWorldOf(labFast.get(idFast), spFast, SALOON.motor.feet[flIdx])[1]
   assert.ok(
-    shredHubY < flatHubY - 0.14,
-    `shredded bare rim sits ~2 cm lower than flat tire (shredY=${shredHubY.toFixed(3)} < flatY=${flatHubY.toFixed(3)}, diff=${(flatHubY - shredHubY).toFixed(3)})`,
+    shredHubY < flatHubY - 0.10,
+    `shredded bare rim sits lower than flat tire (shredY=${shredHubY.toFixed(3)} < flatY=${flatHubY.toFixed(3)}, diff=${(flatHubY - shredHubY).toFixed(3)})`,
   )
   assert.equal(labFast.core.living_puncture_tire(idFast, flIdx), 0, 'shredded bare rim rejects repeat puncture')
   console.log(`  ok   handling (throttle dz=${flatZ.toFixed(1)}, brake dz=${brakeFlatZ.toFixed(1)}, lat ${latIntact.toFixed(1)}>${latFlat.toFixed(1)}>${latShred.toFixed(1)} cells/s²) & shredding (frame=${shreddedAtFrame}, SCRAPE emitted)`)

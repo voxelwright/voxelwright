@@ -44,9 +44,9 @@ export const TIRE_OUTER_MARGIN = 1.05
 /** Progressive deflation rate in pressure/s (`1.0 -> 0.0` in ~0.87 s; matches Rust `TIRE_DEFLATE_RATE`). */
 export const TIRE_DEFLATE_RATE = 1.15
 /** Corner suspension-reach drop when flat (cells; matches Rust `vehicle.rs` `TIRE_FLAT_DROP_CELLS`, yields ~8–10 cm actual corner drop). */
-export const TIRE_FLAT_DROP_CELLS = 1.2
+export const TIRE_FLAT_DROP_CELLS = 1.25
 /** Additional suspension-reach drop once rubber shreds off the rim (cells; matches Rust `TIRE_SHRED_EXTRA_DROP_CELLS`, yields ~+2 cm drop). */
-export const TIRE_SHRED_EXTRA_DROP_CELLS = 0.28
+export const TIRE_SHRED_EXTRA_DROP_CELLS = 0.30
 /** Visual hub drop when completely flat (cells = 9 cm). */
 export const TIRE_VISUAL_FLAT_DROP_CELLS = 0.9
 /** Additional visual hub drop once rubber shreds off the rim (cells = +2 cm). */
@@ -141,6 +141,10 @@ export interface TireHitCarInput {
   }
   /** Optional vehicle-wide alloy rim radius ratio (`0.35..0.85`). */
   readonly rimRatio?: number
+  /** Optional coarse 10 cm voxel grid (`th.cells`, indexed `x + sx * (z + sz * y)`) for exact bodywork occlusion checks. */
+  readonly cells?: ArrayLike<number>
+  /** Coarse 10 cm voxel grid dimensions `[sx, sy, sz]` (`th.size`, required alongside `cells`). */
+  readonly size?: Vec3
 }
 
 /** Result of a projectile hitting one vehicle wheel's rubber tire annulus. */
@@ -426,10 +430,66 @@ function wheelLocalFrame(
 }
 
 /**
+ * Returns true if the local ray crosses solid vehicle bodywork voxels (outside the struck wheel's
+ * own arch cylinder) between `tStart` and `tEnd` before reaching the tire.
+ */
+function rayBlockedByBodyCells(
+  cells: ArrayLike<number>,
+  size: Vec3,
+  oLocal: Vec3,
+  dLocal: Vec3,
+  tStart: number,
+  tEnd: number,
+  hubLocal: Vec3,
+  wheelFwd: Vec3,
+  wheelAxle: Vec3,
+  rOuter: number,
+  halfWidth: number,
+): boolean {
+  const sx = Math.trunc(size[0])
+  const sy = Math.trunc(size[1])
+  const sz = Math.trunc(size[2])
+  if (sx <= 0 || sy <= 0 || sz <= 0 || cells.length < sx * sy * sz) return false
+  const span = tEnd - tStart
+  if (span <= 0.1) return false
+  const steps = Math.max(1, Math.ceil(span / 0.35))
+  const archAxial = halfWidth + 0.85
+  const archRadial = rOuter * 1.15
+  let lastCx = -1, lastCy = -1, lastCz = -1
+  let solidBodyHits = 0
+  for (let s = 0; s < steps; s++) {
+    const t = tStart + ((s + 0.5) / steps) * span
+    const px = oLocal[0] + dLocal[0] * t
+    const py = oLocal[1] + dLocal[1] * t
+    const pz = oLocal[2] + dLocal[2] * t
+    const cx = Math.floor(px)
+    const cy = Math.floor(py)
+    const cz = Math.floor(pz)
+    if (cx === lastCx && cy === lastCy && cz === lastCz) continue
+    lastCx = cx; lastCy = cy; lastCz = cz
+    if (cx < 0 || cx >= sx || cy < 0 || cy >= sy || cz < 0 || cz >= sz) continue
+    if (!cells[cx + sx * (cz + sz * cy)]) continue
+    // Ignore cells that belong to the struck wheel itself inside its wheel-well cylinder.
+    const dx = cx + 0.5 - hubLocal[0]
+    const dy = cy + 0.5 - hubLocal[1]
+    const dz = cz + 0.5 - hubLocal[2]
+    const axial = Math.abs(dx * wheelAxle[0] + dy * wheelAxle[1] + dz * wheelAxle[2])
+    const along = dx * wheelFwd[0] + dy * wheelFwd[1] + dz * wheelFwd[2]
+    const radial = Math.hypot(along, dy)
+    if (axial <= archAxial && radial <= archRadial) continue
+    solidBodyHits++
+    if (solidBodyHits >= 1) return true
+  }
+  return false
+}
+
+/**
  * Intersects a 3D projectile ray (`rayOrigin`, `rayDir`) directly with a vehicle's 4 steered wheel
  * cylinders (sidewall planes + tread cylinder). Picks the nearest wheel contact along the ray,
- * rejecting hits that strike the inner alloy rim face first (`radial < rimRadius`), detached wheels,
- * already-punctured tires, shredded bare rims, or hits occluded past `maxDist` / body depth.
+ * rejecting hits that strike the inner alloy rim face first (`radial < rimRadius`), solid bodywork
+ * (top-face/downward hood/roof entry, front/rear bumper entry above the lower valance, opposite-side
+ * shoot-through, or coarse body cells crossed before the wheel arch), detached wheels, already-punctured
+ * tires, shredded bare rims, or hits beyond `maxDist`.
  */
 export function raycastVehicleTire(
   car: TireHitCarInput,
@@ -437,6 +497,7 @@ export function raycastVehicleTire(
   rayDir: Vec3,
   maxDist = Infinity,
   obbHitDist?: number,
+  hitNormal?: Vec3,
 ): VehicleTireHit | null {
   if (
     !car.feet.length
@@ -457,6 +518,12 @@ export function raycastVehicleTire(
   ])
   const oLocal: Vec3 = [oCom[0] + car.com[0], oCom[1] + car.com[1], oCom[2] + car.com[2]]
   const dLocal = quatInvRotate(car.rot, dirWorld)
+  const nLocal = hitNormal && Number.isFinite(hitNormal[0]) && Number.isFinite(hitNormal[1]) && Number.isFinite(hitNormal[2])
+    ? quatInvRotate(car.rot, hitNormal)
+    : null
+
+  // Rays entering through the vehicle's top OBB face (roof, hood, trunk deck) hit bodywork first.
+  if (nLocal && nLocal[1] > 0.5) return null
 
   const front = (car.front ?? 0) & 3
   const localFwd = FRONTS[front]
@@ -474,7 +541,9 @@ export function raycastVehicleTire(
     hubLocal: [number, number, number]
     rOuter: number
     rRim: number
+    halfWidth: number
     radial: number
+    wheelFwd: Vec3
     wheelAxle: Vec3
     blocked: boolean
   } | null = null
@@ -538,7 +607,9 @@ export function raycastVehicleTire(
         hubLocal: wf.hubLocal,
         rOuter: wf.rOuter,
         rRim: wf.rRim,
+        halfWidth: wf.halfWidth,
         radial,
+        wheelFwd: wf.wheelFwd,
         wheelAxle: wf.wheelAxle,
         blocked,
       }
@@ -546,11 +617,56 @@ export function raycastVehicleTire(
   }
 
   if (!best || best.blocked) return null
-  // Reject shots that would have to travel deep through the opaque chassis body from the far side
-  // past the OBB entry point (`obbHitDist`) to reach a wheel on the opposite side of the vehicle.
+
   if (obbHitDist !== undefined && Number.isFinite(obbHitDist) && obbHitDist > 0) {
-    if (best.tHit - obbHitDist > best.rOuter * 3.8) return null
+    const depth = best.tHit - obbHitDist
+    if (depth > best.rOuter * 3.8) return null
+    const entryLocal: Vec3 = [
+      oLocal[0] + dLocal[0] * obbHitDist,
+      oLocal[1] + dLocal[1] * obbHitDist,
+      oLocal[2] + dLocal[2] * obbHitDist,
+    ]
+    // Reject any shot that entered the vehicle OBB above the wheel arch crown (roof, hood, trunk, upper fender).
+    if (entryLocal[1] > best.hubLocal[1] + best.rOuter * 1.05) return null
+    // Determine OBB entry face from explicit `hitNormal` when supplied, or infer from entry geometry.
+    const enteredFrontRear = nLocal
+      ? Math.abs(nLocal[0] * localFwd[0] + nLocal[2] * localFwd[2]) > 0.5
+      : (!car.cells && Math.abs((entryLocal[0] - best.hubLocal[0]) * localFwd[0] + (entryLocal[2] - best.hubLocal[2]) * localFwd[2]) > best.rOuter * 1.35)
+    if (enteredFrontRear) {
+      // From directly ahead or behind, bumpers & valance cover the wheel above the lower tread lip.
+      if (entryLocal[1] > best.hubLocal[1] - best.rOuter * 0.25) return null
+      if (depth > best.rOuter * 3.0) return null
+    }
+    const enteredSide = nLocal
+      ? Math.abs(nLocal[0] * localRight[0] + nLocal[2] * localRight[2]) > 0.5
+      : false
+    if (enteredSide) {
+      // Must enter on the same lateral side as the struck wheel (never shoot through the chassis from the far side).
+      const entryLat = (entryLocal[0] - car.com[0]) * localRight[0] + (entryLocal[2] - car.com[2]) * localRight[2]
+      const hubLat = (best.hubLocal[0] - car.com[0]) * localRight[0] + (best.hubLocal[2] - car.com[2]) * localRight[2]
+      if (entryLat * hubLat < -0.5) return null
+    }
+    // Exact coarse 10 cm bodywork voxel check: reject if ANY solid chassis/bumper/fender cell outside
+    // the struck wheel arch is crossed before reaching the tire!
+    if (car.cells && car.size && depth > 0.1) {
+      if (rayBlockedByBodyCells(
+        car.cells,
+        car.size,
+        oLocal,
+        dLocal,
+        obbHitDist,
+        best.tHit,
+        best.hubLocal,
+        best.wheelFwd,
+        best.wheelAxle,
+        best.rOuter,
+        best.halfWidth,
+      )) {
+        return null
+      }
+    }
   }
+
   const hitWorld: [number, number, number] = [
     rayOrigin[0] + dirWorld[0] * best.tHit,
     rayOrigin[1] + dirWorld[1] * best.tHit,
@@ -576,14 +692,15 @@ export function raycastVehicleTire(
  * `worldHitPoint` lies on the vehicle's outer OBB face rather than inset at the wheel plane), intersects
  * the full 3D ray with each wheel's sidewall planes and tread cylinder (`raycastVehicleTire`).
  * When omitted, tests `worldHitPoint` directly against the 4 wheel rubber annuli.
- * Rejects inner alloy rim/hub hits (`< rimRadius`), chassis body, detached wheels, already-punctured
- * tires, and shredded bare rims.
+ * Rejects inner alloy rim/hub hits (`< rimRadius`), bodywork struck first (top/front/rear/coarse cells),
+ * detached wheels, already-punctured tires, and shredded bare rims.
  */
 export function rayHitVehicleTire(
   car: TireHitCarInput,
   worldHitPoint: Vec3,
   rayOrigin?: Vec3,
   rayDir?: Vec3,
+  hitNormal?: Vec3,
 ): VehicleTireHit | null {
   if (
     !car.feet.length
@@ -603,7 +720,7 @@ export function rayHitVehicleTire(
       const obbDist = (worldHitPoint[0] - rayOrigin[0]) * dx
         + (worldHitPoint[1] - rayOrigin[1]) * dy
         + (worldHitPoint[2] - rayOrigin[2]) * dz
-      return raycastVehicleTire(car, rayOrigin, rayDir, Infinity, obbDist)
+      return raycastVehicleTire(car, rayOrigin, rayDir, Infinity, obbDist, hitNormal)
     }
   }
   const relWorld: Vec3 = [
@@ -703,8 +820,9 @@ export function handleVehicleBulletTireHit(
   hooks: VehicleTireHitHooks,
   rayOrigin?: Vec3,
   rayDir?: Vec3,
+  hitNormal?: Vec3,
 ): VehicleTireHit | null {
-  const hit = rayHitVehicleTire(car, worldHitPoint, rayOrigin, rayDir)
+  const hit = rayHitVehicleTire(car, worldHitPoint, rayOrigin, rayDir, hitNormal)
   if (!hit) return null
   if (!hooks.punctureTire(bodyId, hit.footIndex)) return null
   hooks.playTireDeflate?.(hit.hitWorld, 0.88)

@@ -35,9 +35,9 @@ const ABS_MIN_SPEED: f32 = 15.0;
 /// Tire deflation rate once punctured (pressure/s; `1.0 -> 0.0` in ~0.87 s at 120 Hz, deterministic).
 pub(crate) const TIRE_DEFLATE_RATE: f32 = 1.15;
 /// Corner suspension-reach drop when a tire is completely flat (cells; produces ~8–10 cm actual chassis-corner drop against the ARB & other 3 springs).
-pub(crate) const TIRE_FLAT_DROP_CELLS: f32 = 1.20;
+pub(crate) const TIRE_FLAT_DROP_CELLS: f32 = 1.25;
 /// Additional suspension-reach drop once flat rubber shreds off the rim (cells; adds ~2 cm actual chassis-corner drop).
-pub(crate) const TIRE_SHRED_EXTRA_DROP_CELLS: f32 = 0.28;
+pub(crate) const TIRE_SHRED_EXTRA_DROP_CELLS: f32 = 0.30;
 /// Tire pressure threshold at or below which fast rolling wears through the carcass toward shredding.
 pub(crate) const TIRE_FLAT_PRESSURE: f32 = 0.05;
 /// Minimum rolling speed (cells/s; 83.33 cells/s = 30 km/h) to accumulate flat-tire shred wear.
@@ -614,7 +614,7 @@ impl VehicleState {
         let shredded = self.tire_shredded(index);
         let deflate = if shredded { 1.0 } else { (1.0 - self.tire_pressure[index]).clamp(0.0, 1.0) };
         let drop = TIRE_FLAT_DROP_CELLS * deflate + if shredded { TIRE_SHRED_EXTRA_DROP_CELLS } else { 0.0 };
-        drop.min((nominal_reach * 0.42).max(0.0))
+        drop.min((nominal_reach - 1.5).max(0.0))
     }
 
     /// Effective suspension ray reach (cells) after accounting for tire deflation & bare-rim shredding.
