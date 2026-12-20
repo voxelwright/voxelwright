@@ -704,7 +704,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     // so dense plumes never glow like a lantern when headlights are off (#2096).
     let dm = clamp(driftSmokeMask, 0.0, 1.0);
     let envWakeBoost = mix(1.0 + wakeScatterBoost * 0.65, 1.0, dm);
-    let localWakeBoost = select(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, driftSmokeMask > 0.001);
+    let localWakeBoost = mix(1.0 + wakeScatterBoost * 0.65, 1.0 + wakeScatterBoost * 0.90, dm);
     let crimsonWakeBoost = mix(localWakeBoost, 1.0 + wakeScatterBoost * 0.95, clamp(nightVolWeight, 0.0, 1.0));
     let rawCrimsonScatter = albedo * crimsonLightAccum * sigmaT * crimsonWakeBoost;
     // Inside brake-lit night drift smoke or rain mist, suppress pale ambient/streetlamp green-blue lift so rear brake scatter reads deep crimson instead of milky pink (#2096).
