@@ -526,7 +526,9 @@ registerSculptedCar({
     ],
   },
 })
-assert.equal(isSculptedCarId(MODEL_ID), true)
+assert.equal(isSculptedCarId(MODEL_ID, []), false)
+assert.equal(isSculptedCarId('valor_duelist', []), false)
+assert.equal(isSculptedCarId(MODEL_ID, [MODEL_ID]), true)
 
 // Mock WebGPU device that records uploaded SculptedPose buffers & exact drawIndexed calls per vertex buffer.
 const hadShaderStage = 'GPUShaderStage' in globalThis
@@ -1062,8 +1064,9 @@ try {
       ],
     }],
   ])
-  if (thingA.state) thingA.state.detachedWheels = 1 << 3
-  if (thingB.state) thingB.state.detachedWheels = 1 << 3
+  // `car()` uses rear-first `motor.feet` ([RL=0, RR=1, FL=2, FR=3]): bit 1 is RR (corner 3) -> hides TIRE_RR/WHEEL_RR!
+  if (thingA.state) thingA.state.detachedWheels = 1 << 1
+  if (thingB.state) thingB.state.detachedWheels = 1 << 1
 
   // Also test structural carved + wrecked + dismount/remount continuity (ZERO voxel pop-back!).
   const liveBodyA = pieces.get(spawnedA.id)
@@ -1106,6 +1109,7 @@ try {
     assert.equal((poseA.partMask >>> SCULPTED_PART_ID.FRONT_BUMPER) & 1, 0, `${st.label}: summoned frontBumper hidden in partMask`)
     assert.equal((poseB.partMask >>> SCULPTED_PART_ID.FRONT_BUMPER) & 1, 0, `${st.label}: traffic frontBumper hidden in partMask`)
     assert.equal((poseA.partMask >>> SCULPTED_PART_ID.TIRE_RR) & 1, 0, `${st.label}: summoned RR tire hidden in partMask`)
+    assert.equal((poseA.partMask >>> SCULPTED_PART_ID.TIRE_FL) & 1, 1, `${st.label}: intact FL tire stays visible (rear-first foot 1 -> RR)`)
     assert.ok((poseA.shatteredGlass & (1 << SCULPTED_GLASS_ZONE.FRONT)) !== 0, `${st.label}: summoned windshield shattered`)
     assert.ok((poseB.shatteredGlass & (1 << SCULPTED_GLASS_ZONE.FRONT)) !== 0, `${st.label}: traffic windshield shattered`)
 
@@ -1179,8 +1183,11 @@ try {
   assert.deepEqual(repairedPhysA?.panel_health, [1, 1, 1, 1, 1, 1], 'core.living_repair restored all 6 panel_health slots to 1')
   assert.equal(repairedPhysA?.detached_panels, 0, 'core.living_repair cleared detached_panels')
 
-  // Repair Car B via clean durable snapshot (`reconcileDamage` path in a shared world) after first verifying
-  // that a damaged durable snapshot reconciles detached panels & shattered glass cleanly on `looks: []`.
+  // Verify non-monotonic durable snapshot replacement (Minor 2) & shared-world `alive.repair(thing)` (M2):
+  //   1. Rev 4 detaches frontBumper + hood and shatters front + rear glass on `looks: []`.
+  //   2. Rev 6 replaces with detached_panels=0, glassCrack=[0.1, 0, 0, 0] + light impact -> panels & shattered glass clear!
+  //   3. Rev 7 re-applies detached panels + shattered glass, then calling `alive.repair(thingB)` directly in shared-world
+  //      mode restores ALL panels, shattered glass, partMask=0xffffffff, and impactCount=0 (zero half-restored state).
   const dmgSnap = damageOf({
     ...freshDamageSnapshot(4),
     detached_panels: (1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER) | (1 << SCULPTED_PANEL_INDEX.HOOD),
@@ -1194,7 +1201,38 @@ try {
   assert.equal((reconciledPoseB.partMask >>> SCULPTED_PART_ID.HOOD) & 1, 0, 'reconcileDamage hides durable detached hood with looks: []')
   assert.equal((reconciledPoseB.shatteredGlass & (1 << SCULPTED_GLASS_ZONE.REAR)) !== 0, true, 'reconcileDamage shatters durable rear glass with looks: []')
 
-  const cleanSnap = damageOf(freshDamageSnapshot(5))
+  // Non-monotonic snapshot replacement (Minor 2): rev 6 heals panels & shattered glass while keeping a light dent.
+  const partialHealedSnap = damageOf({
+    ...freshDamageSnapshot(6),
+    detached_panels: 0,
+    partMask: HERO_ALL_PARTS,
+    glassCrack: [0.1, 0, 0, 0],
+    impacts: [{ at: [38, 4, 9], speed: 24, push: 2500 }],
+  })
+  assert.ok(partialHealedSnap)
+  made.heard({ by: 'the world', thing: { id: 'traffic-b', controls: { ...ctrlB, damage: partialHealedSnap } } }, true)
+  assert.equal(thingB.detachedPanels ?? 0, 0, 'non-monotonic rev 6 cleared stale detachedPanels')
+  assert.equal(thingB.shatteredGlass ?? 0, 0, 'non-monotonic rev 6 cleared stale shatteredGlass')
+  const partialHealedPoseB = collectCars(MODEL_ID, []).find((p) => p.key === spawnedB.id)
+  assert.equal((partialHealedPoseB?.partMask ?? HERO_ALL_PARTS) >>> 0, HERO_ALL_PARTS >>> 0, 'non-monotonic rev 6 restored hood & front bumper')
+
+  // Shared-world `alive.repair(thingB)` (M2): re-apply rev 7 panel/glass damage, then invoke `alive.repair(thingB)` directly!
+  const dmgSnap7 = damageOf({
+    ...freshDamageSnapshot(7),
+    detached_panels: (1 << SCULPTED_PANEL_INDEX.FRONT_BUMPER) | (1 << SCULPTED_PANEL_INDEX.HOOD),
+    glassCrack: [0.85, 0.82, 0, 0],
+    impacts: [{ at: [38, 4, 9], speed: 70, push: 18000 }],
+  })
+  assert.ok(dmgSnap7)
+  made.heard({ by: 'the world', thing: { id: 'traffic-b', controls: { ...ctrlB, damage: dmgSnap7 } } }, true)
+  assert.equal((collectCars(MODEL_ID, []).find((p) => p.key === spawnedB.id)?.partMask >>> SCULPTED_PART_ID.HOOD) & 1, 0)
+  alive.repair(thingB)
+  const localRepairedPoseB = collectCars(MODEL_ID, []).find((p) => p.key === spawnedB.id)
+  assert.equal((localRepairedPoseB?.partMask ?? HERO_ALL_PARTS) >>> 0, HERO_ALL_PARTS >>> 0, 'M2: shared-world alive.repair() restored all panels (zero half-restored state)')
+  assert.equal(localRepairedPoseB?.shatteredGlass ?? 0, 0, 'M2: shared-world alive.repair() cleared shatteredGlass')
+  assert.equal(alive.damage(thingB)?.impactCount ?? 0, 0, 'M2: shared-world alive.repair() cleared impacts')
+
+  const cleanSnap = damageOf(freshDamageSnapshot(8))
   assert.ok(cleanSnap)
   made.heard({ by: 'the world', thing: { id: 'traffic-b', controls: { ...ctrlB, damage: cleanSnap } } }, true)
 
@@ -1232,7 +1270,118 @@ try {
   assert.equal(restoredBoth.stats.damaged, 0, 'street.stats().damaged returns to 0 after repairing both cars')
   assert.equal(pieces.get(spawnedA.id)?.meshDrawn, true, 'summoned car meshDrawn === true after repair')
   assert.equal(pieces.get(spawnedB.id)?.meshDrawn, true, 'traffic car meshDrawn === true after repair')
-  ok('repair (core.living_repair + clean durable snapshot) restored all panels, glass, intact counts & meshDrawn === true')
+
+  // Minor 1 regression check: a permanently carved wheel (`detachedWheels = 1`, `needsRepair = false`)
+  // after repair must NOT resurrect the Repair button on remount/LIVE sync.
+  if (thingA.state) {
+    thingA.state.needsRepair = false
+    thingA.state.detachedWheels = 1
+  }
+  alive.mount(null)
+  alive.mount(thingA)
+  // Check via a fresh solo living() controller with an inspectable `living` HUD panel for exact Repair button hidden state,
+  // AND test the solo street `coarseMesh` / `wearHero` (`coarseHusk`) production shape + M1 stock build non-leak!
+  {
+    const soloPanels = new Map()
+    const soloPieces = new Map()
+    const soloAlive = living({
+      piece: (id) => soloPieces.get(id),
+      look: (kinds, size) => mkPiece({ id: 0, cells: kinds.length, size: [...size], com: [0, 0, 0], low: [0, 0, 0], faces: new Uint32Array(0) }),
+      pose: { x: 800, y: groundY + 4, z: 4074, yaw: 0, pitch: 0 },
+      ground: () => groundY,
+      solid: () => false,
+      send() {},
+      wake() {},
+      hud: {
+        panel: (name) => { const el = globalThis.document.createElement('div'); soloPanels.set(name, el); return el },
+        key: () => globalThis.document.createElement('button'),
+        cue: () => ({ remove() {} }), card() {}, notice() {}, badge() {},
+      },
+      input: { held: () => false, turn: () => [0, 0], push: () => () => {}, stick: [0, 0] },
+    })
+
+    // Solo street traffic `coarseMesh` -> `wearHero` (`coarseHusk` worn look) production shape for opted-in sculpted car!
+    const specC = car([800, groundY + 2, 4096])
+    const soloSpawnPromise = soloAlive.spawn({
+      ...specC,
+      modelId: MODEL_ID,
+      husk: { id: MODEL_ID },
+      coarseMesh: { size: [specC.size[0] * 4, specC.size[1] * 4, specC.size[2] * 4], per: 4, low: [0, 0, 0] },
+    })
+    const soloBorn = { id: 901, cells: specC.cells.length, size: [...specC.size], com: [specC.size[0] / 2, specC.size[1] / 2, specC.size[2] / 2], low: [...specC.low], faces: new Uint32Array(0) }
+    soloPieces.set(901, mkPiece(soloBorn))
+    soloAlive.heard({ words: new Uint32Array(0), ms: 0, bodies: 1, tried: 0, burning: 0, flowing: false, released: false, spawned: 901 }, {
+      edits: [], born: [soloBorn], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [],
+      live: [{ id: 901, speed: 0, feet: 4, touches: 4, go: 0, turn: 0, rise: 0, aloft: false, boosting: false, launching: false, needsRepair: false, wrecked: false, boost: 1, burnout: 0, detachedWheels: 1, wear: 0, frame: [0, 0, 0, 1] }],
+      figures: [], poses: [], skinClips: [],
+    })
+    const soloThing = await soloSpawnPromise
+    assert.equal(soloAlive.pieces(soloThing).worn.length, 1, 'solo coarseMesh sculpted car wears coarseHusk look via wearHero')
+
+    // Minor 1 check: mounted car with permanently carved wheel (`detachedWheels=1`, `needsRepair=false`) hides Repair button!
+    soloAlive.mount(soloThing)
+    const livingPanel = soloPanels.get('living')
+    const findBtn = (node, act) => {
+      if (node?.dataset?.act === act) return node
+      for (const ch of node?.children ?? []) { const hit = findBtn(ch, act); if (hit) return hit }
+      return null
+    }
+    const repairBtn = findBtn(livingPanel, 'repair')
+    assert.ok(repairBtn, 'mounted solo car created Repair button')
+    assert.equal(repairBtn.hidden, true, 'Minor 1: carved wheel with needsRepair=false keeps Repair button hidden')
+
+    // Inflict impact + detached panel SKIN_CLIP + carved BORN on the `coarseHusk` worn sculpted car -> stays collected & meshDrawn!
+    soloAlive.hit(soloThing, [800 + specC.size[0], groundY + 6, 4096 + specC.size[2] / 2], [-1, 0, 0], 85, 16000)
+    soloAlive.heard({ words: new Uint32Array(0), ms: 0, bodies: 1, tried: 0, burning: 0, flowing: false, released: false }, {
+      edits: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [],
+      born: [{ ...soloBorn, carved: true }],
+      skinClips: [{ childId: 901, parentId: 901, off: [0, 0, 0], size: specC.size, cutKind: 5, params: [0, 1, 0, 0, 0, 0, 0, 0], mask: new Uint32Array(1) }],
+    })
+    assert.equal(repairBtn.hidden, false, 'detached panel & dent reveals Repair button')
+    const soloPoses = soloAlive.huskCars(MODEL_ID, [])
+    assert.equal(soloPoses.length, 1, 'damaged carved coarseHusk sculpted car stays in huskCars')
+    assert.equal((soloPoses[0].partMask >>> SCULPTED_PART_ID.FRONT_BUMPER) & 1, 0, 'coarseHusk detached frontBumper hidden')
+    street.collectAll((id, out) => (id === MODEL_ID ? soloAlive.huskCars(id, out) : out), makeCam(soloPieces.get(901).pos, 60), 1920, 1080)
+    assert.equal(soloPieces.get(901).meshDrawn, true, 'coarseHusk sculpted body meshDrawn === true while carved/damaged')
+    assert.equal(soloAlive.pieces(soloThing).worn[0].meshDrawn, true, 'coarseHusk worn piece meshDrawn === true while carved/damaged')
+
+    // Repair via `heard({ repaired: 901 })` restores coarseHusk cleanly!
+    soloAlive.heard({ words: new Uint32Array(0), ms: 0, bodies: 1, tried: 0, burning: 0, flowing: false, released: false, repaired: 901 }, {
+      edits: [], born: [], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], skinClips: [],
+    })
+    assert.equal((soloAlive.huskCars(MODEL_ID, [])[0]?.partMask ?? HERO_ALL_PARTS) >>> 0, HERO_ALL_PARTS >>> 0, 'coarseHusk repair restored all panels')
+    assert.equal(repairBtn.hidden, true, 'coarseHusk repair re-hid Repair button')
+
+    // M1 regression test: in a stock HSK1 build (`sculptedCars: []`, so `sculptedModels === []`), a carved `valor_duelist`
+    // MUST keep legacy HSK1 exclusion (`alive.huskCars('valor_duelist', []).length === 0`, zero #1151 regression!).
+    const stockStreet = createHuskStreet(mockDevice, ['valor_duelist'], {
+      indirect: false, warmShadows: false, warmVelocity: false, sculptedCars: [],
+    })
+    try {
+      setHuskStreet(stockStreet)
+      assert.deepEqual(stockStreet.sculptedModels, [], 'stock street has empty sculptedModels')
+      const stockCarPromise = soloAlive.spawn({
+        ...specC,
+        modelId: 'valor_duelist',
+        husk: { id: 'valor_duelist' },
+      })
+      const stockBorn = { id: 902, cells: specC.cells.length, size: [...specC.size], com: [specC.size[0] / 2, specC.size[1] / 2, specC.size[2] / 2], low: [...specC.low], faces: new Uint32Array(0) }
+      soloPieces.set(902, mkPiece(stockBorn))
+      soloAlive.heard({ words: new Uint32Array(0), ms: 0, bodies: 2, tried: 0, burning: 0, flowing: false, released: false, spawned: 902 }, {
+        edits: [], born: [stockBorn], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], skinClips: [],
+      })
+      await stockCarPromise
+      assert.equal(soloAlive.huskCars('valor_duelist', []).length, 1, 'intact stock valor_duelist collected by HSK1 pass')
+      soloAlive.heard({ words: new Uint32Array(0), ms: 0, bodies: 2, tried: 0, burning: 0, flowing: false, released: false }, {
+        edits: [], born: [{ ...stockBorn, carved: true }], gone: [], dust: [], broke: [], fire: null, moves: [], water: null, bursts: [], struck: [], live: [], figures: [], poses: [], skinClips: [],
+      })
+      assert.equal(soloAlive.huskCars('valor_duelist', []).length, 0, 'M1: carved stock valor_duelist excluded from intact HSK1 pass when sculptedModels=[]')
+    } finally {
+      setHuskStreet(street)
+      stockStreet.unload()
+    }
+  }
+  ok('repair (core.living_repair, shared-world alive.repair, non-monotonic snapshots), coarseHusk solo path, carved-wheel button & M1 stock HSK1 isolation verified')
 
   console.log('sculpted-car-living-continuity ok')
 } finally {

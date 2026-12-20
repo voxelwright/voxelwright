@@ -2,7 +2,7 @@
 import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { clipHeroPlane, detachedPanelsPartMask, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { coarsePlaneToHeroPlane, damageOf } from "../../../engine/page/vehicle-damage.ts"
-import { computeSculptedHiddenMask, isSculptedCarId, parseDetachedPanelSkinClip } from "../../../engine/page/vehicle-damage-map.ts"
+import { isSculptedCarId, parseDetachedPanelSkinClip } from "../../../engine/page/vehicle-damage-map.ts"
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { NEED_RIDDEN, NEED_SUMMONED } from "../../../engine/page/husk-residency.ts"
@@ -20,16 +20,12 @@ import { BLOW_FROM, ONE_BLOW, blowForce, blowTo, changeOf, inFrame, moreOf, push
 import { hearTyres, restTyres } from "../../../engine/page/living/tyres.ts"
 import { hearScrape } from "../../../engine/page/living/scrape.ts"
 import { fitCabin, pickAmbientVictim } from "../../../engine/page/living/cabin.ts"
-import type { LivingShared } from "./state.ts"
+import { isSculptedThing, sculptedPoseMasks, type LivingShared } from "./state.ts"
 
 /** Slower than this (cells a second) for a second, a car its driver left rolling has come to rest. */
 const LEFT_STILL = 3
 
 export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> {
-  const isSculptedThing = (t: Thing): boolean => {
-    const active = huskStreet()?.sculptedModels
-    return isSculptedCarId(t.husk?.id, active) || isSculptedCarId(t.modelId, active)
-  }
   const __methods: Pick<Living, "huskCars" | "huskNeeds" | "chunks" | "forget" | "heard" | "asleep" | "damage" | "hit" | "repair" | "refit"> = {
     huskCars(id, out) {
       const isSculpted = isSculptedCarId(id, huskStreet()?.sculptedModels)
@@ -62,17 +58,9 @@ export function createLivingHeard(ls: LivingShared): Pick<Living, "huskCars" | "
         let partMask: number | undefined
         let shatteredGlass = w0?.shatteredGlass ?? 0
         if (isSculpted) {
-          const basePartMask = ((t.partMask ?? HERO_ALL_PARTS) & (w0?.heroPartMask ?? HERO_ALL_PARTS) & (dmg?.partMask ?? HERO_ALL_PARTS)) >>> 0
-          const hidden = computeSculptedHiddenMask({
-            partMask: basePartMask,
-            detachedPanels: (t.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0),
-            detachedWheels: (t.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0),
-            shatteredGlass: (t.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0),
-            glassCrack: deform?.glassCrack ?? body.deform?.glassCrack ?? dmg?.glassCrack,
-            wrecked: Boolean(t.state?.wrecked || dmg?.wrecked),
-          })
-          partMask = hidden.partMask !== (HERO_ALL_PARTS >>> 0) || t.partMask !== undefined || w0?.heroPartMask !== undefined ? hidden.partMask : undefined
-          shatteredGlass = hidden.shatteredGlass
+          const masks = sculptedPoseMasks(t, w0, deform, body.deform)
+          partMask = masks.partMask
+          shatteredGlass = masks.shatteredGlass
         } else {
           partMask = t.partMask !== undefined ? t.partMask : w0?.heroPartMask
         }

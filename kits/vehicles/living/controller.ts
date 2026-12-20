@@ -5,7 +5,7 @@ import { enteredVehicle, offerEnter, type Footprint } from "../../../engine/page
 import { brandForVehicle } from "../../../engine/page/brands.ts"
 import { heroControlsOf, huskControlsOf, resolveHeroControls } from "../../../engine/page/vehicle-damage.ts"
 import { HERO_ALL_PARTS } from "../../../engine/page/hero-limits.mjs"
-import { computeSculptedHiddenMask, isSculptedCarId } from "../../../engine/page/vehicle-damage-map.ts"
+import { computeSculptedHiddenMask } from "../../../engine/page/vehicle-damage-map.ts"
 import { createRadioWaveMarkup } from "../../../engine/page/radio-tuner.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
 import { standsBy } from "../../../engine/page/eye.ts"
@@ -30,7 +30,7 @@ import { createScrape, resetScrape } from "../../../engine/page/living/scrape.ts
 import { ONE_BLOW } from "../../../engine/page/living/blows.ts"
 import { withCurb } from "../../../engine/page/living/motor.ts"
 import { driveReadout } from "../../../engine/page/living/readout.ts"
-import type { Broke, ChunkSkin, LivingOptions, LivingShared, OrigSkin, Worn } from "./state.ts"
+import { isSculptedThing, sculptedPoseMasks, type Broke, type ChunkSkin, type LivingOptions, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 import { createLivingSkin } from "./skin.ts"
 import { createLivingDamage } from "./damage.ts"
 import { createLivingHeard } from "./heard.ts"
@@ -349,7 +349,7 @@ export function living(o: LivingOptions): Living {
   }
   const isDamaged = (thing: Thing | null) => {
     if (!thing) return false
-    if (pendingDents.has(thing) || thing.detachedPanels || thing.shatteredGlass || thing.state?.detachedWheels) return true
+    if (pendingDents.has(thing) || thing.detachedPanels || thing.shatteredGlass) return true
     const worn = looks.get(thing)
     if (!o.world && thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
@@ -736,9 +736,7 @@ export function living(o: LivingOptions): Living {
         seat: controls.seats?.[0] && controls.size ? [controls.seats[0][0] - controls.size[0] / 2, controls.seats[0][1] - controls.size[1] / 2, controls.seats[0][2] - controls.size[2] / 2] : undefined,
       }
       things.push(thing)
-      const activeSculpted = huskStreet()?.sculptedModels
-      const isSculpted = isSculptedCarId(thing.husk?.id, activeSculpted) || isSculptedCarId(thing.modelId, activeSculpted)
-      const hasSkin = Boolean(isSculpted || (o.look && (thing.hero || (thing.kept?.length && ls.canClipCarved(thing)))))
+      const hasSkin = Boolean(isSculptedThing(thing) || (o.look && (thing.hero || (thing.kept?.length && ls.canClipCarved(thing)))))
       if (ls.isCarved(thing) && !hasSkin) ls.cut(thing)
       const kept = thing.kept
       if (thing.hero && o.look) {
@@ -988,23 +986,13 @@ export function living(o: LivingOptions): Living {
       if (body && !w0 && deform && !body.deform) body.deform = deform
       const isStructCarved = carvedBodies.has(thing.id)
       const orig = isStructCarved ? origSkins.get(thing.id) : undefined
-      const activeSculpted = huskStreet()?.sculptedModels
-      const isSculpted = isSculptedCarId(thing.husk?.id, activeSculpted) || isSculptedCarId(thing.modelId, activeSculpted)
-      const dmg = thing.durableDamage
+      const isSculpted = isSculptedThing(thing)
       let partMask: number | undefined = w0?.heroPartMask
       let shatteredGlass = w0?.shatteredGlass ?? 0
       if (isSculpted) {
-        const basePartMask = ((thing.partMask ?? HERO_ALL_PARTS) & (w0?.heroPartMask ?? HERO_ALL_PARTS) & (dmg?.partMask ?? HERO_ALL_PARTS)) >>> 0
-        const hidden = computeSculptedHiddenMask({
-          partMask: basePartMask,
-          detachedPanels: (thing.detachedPanels ?? 0) | (w0?.strippedPanels ?? 0) | (dmg?.detached_panels ?? 0),
-          detachedWheels: (thing.state?.detachedWheels ?? 0) | (dmg?.detached_wheels ?? 0),
-          shatteredGlass: (thing.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0),
-          glassCrack: deform?.glassCrack ?? body?.deform?.glassCrack ?? dmg?.glassCrack,
-          wrecked: Boolean(thing.state?.wrecked || dmg?.wrecked),
-        })
-        partMask = hidden.partMask !== (HERO_ALL_PARTS >>> 0) || thing.partMask !== undefined || w0?.heroPartMask !== undefined ? hidden.partMask : undefined
-        shatteredGlass = hidden.shatteredGlass
+        const masks = sculptedPoseMasks(thing, w0, deform, body?.deform)
+        partMask = masks.partMask
+        shatteredGlass = masks.shatteredGlass
       } else if (thing.detachedPanels) {
         const hidden = computeSculptedHiddenMask({
           partMask: w0?.heroPartMask ?? HERO_ALL_PARTS,

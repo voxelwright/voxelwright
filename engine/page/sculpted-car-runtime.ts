@@ -10,7 +10,10 @@ import type { createHuskGpu, HuskLoaded } from './husk-view.ts'
 import type { HuskStreetInput } from './husk-street.ts'
 import type { HuskCarPose, HuskPlanned } from './husk-car.ts'
 import type { Wheels } from './wheels.ts'
-import { computeSculptedHiddenMask } from './vehicle-damage-map.ts'
+import {
+  computeSculptedHiddenMaskInto,
+  type MutableSculptedHiddenMask,
+} from './vehicle-damage-map.ts'
 import {
   decodeSculptedGlb,
   SCULPTED_LOD_COUNT,
@@ -471,6 +474,20 @@ export function createSculptedCarRuntime(
   const warnedTrafficFallback = new Set<string>()
   const visibleSpanScratch: SculptedVisibleSpan[] = []
   const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+  const hiddenMaskInputScratch: {
+    partMask?: number
+    shatteredGlass?: number
+    detachedWheels?: number
+    glassCrack?: ArrayLike<number> | null
+  } = {}
+  const hiddenMaskOutScratch: MutableSculptedHiddenMask = {
+    partMask: 0xffffffff,
+    hiddenPartMask: 0,
+    shatteredGlass: 0,
+    hiddenPaneMask: 0,
+    hasHidden: false,
+    tierKind: 'hero',
+  }
 
   const hiddenMaskForCar = (
     car: HuskCarPose,
@@ -502,15 +519,11 @@ export function createSculptedCarRuntime(
         }
       }
     }
-    return computeSculptedHiddenMask(
-      {
-        partMask: car.partMask,
-        shatteredGlass: car.shatteredGlass,
-        detachedWheels,
-        glassCrack: anyGlass ? glassCrackScratch : null,
-      },
-      tierKind,
-    )
+    hiddenMaskInputScratch.partMask = car.partMask
+    hiddenMaskInputScratch.shatteredGlass = car.shatteredGlass
+    hiddenMaskInputScratch.detachedWheels = detachedWheels
+    hiddenMaskInputScratch.glassCrack = anyGlass ? glassCrackScratch : null
+    return computeSculptedHiddenMaskInto(hiddenMaskInputScratch, tierKind, hiddenMaskOutScratch)
   }
 
   const pipes: Partial<Record<SculptedPipeKey, GPURenderPipeline>> = {}

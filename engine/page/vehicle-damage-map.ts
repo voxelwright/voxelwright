@@ -12,7 +12,6 @@ import {
 } from './sculpted-car-decode.ts'
 import {
   getSculptedCarManifest,
-  hasSculptedCarManifest,
   sculptedCarFit,
   type SculptedCarFit,
   type SculptedCarManifest,
@@ -209,7 +208,7 @@ export const SCULPTED_IN_PLACE_PARTS = Object.freeze({
   }),
 })
 
-/** Canonical 4-corner wheel detachment mapping (`vehicle.rs` `detached_wheels` bits `0..3` -> `TIRE_*`/`WHEEL_*` partIds while preserving `HUB_*` rotors/calipers). */
+/** Canonical 4-corner wheel detachment mapping (sculpted corner bits `0: FL, 1: FR, 2: RL, 3: RR` -> `TIRE_*`/`WHEEL_*` partIds while preserving `HUB_*` rotors/calipers). */
 export interface SculptedWheelCornerSpec {
   readonly corner: 0 | 1 | 2 | 3
   readonly name: 'FL' | 'FR' | 'RL' | 'RR'
@@ -280,10 +279,51 @@ export const SCULPTED_WHEELS: readonly [
   }),
 ])
 
-/** Returns the combined 32-bit `TIRE_* | WHEEL_*` mask for any detached wheel bits (`0..3`), leaving `HUB_*` untouched. */
-export function detachedWheelsPartMask(detachedWheels: number): number {
+/**
+ * Maps authoritative `vehicle.rs` `detached_wheels` foot-index bits (`1 << footIndex`, which may be front-first
+ * or rear-first depending on the vehicle's `motor.feet` layout) into canonical sculpted corner bits
+ * (`0: FL, 1: FR, 2: RL, 3: RR`), zero allocations. Falls back to identity when `feet` has fewer than 4 entries.
+ */
+export function detachedWheelCornersFromFeet(
+  detachedFootBits: number,
+  feet: readonly { readonly at: readonly [number, number, number] }[] | undefined,
+  front = 0,
+): number {
+  const bits = detachedFootBits & 0x0f
+  if (bits === 0) return 0
+  if (!feet || feet.length < 4) return bits
+  const f = front & 3
+  let minAlong = Infinity
+  let maxAlong = -Infinity
+  let minRight = Infinity
+  let maxRight = -Infinity
+  for (let i = 0; i < 4; i++) {
+    const p = feet[i].at
+    const along = f === 0 ? p[0] : f === 1 ? -p[0] : f === 2 ? p[2] : -p[2]
+    const right = f === 0 ? p[2] : f === 1 ? -p[2] : f === 2 ? -p[0] : p[0]
+    if (along < minAlong) minAlong = along
+    if (along > maxAlong) maxAlong = along
+    if (right < minRight) minRight = right
+    if (right > maxRight) maxRight = right
+  }
+  const midAlong = (minAlong + maxAlong) * 0.5
+  const midRight = (minRight + maxRight) * 0.5
+  let corners = 0
+  for (let i = 0; i < 4; i++) {
+    if ((bits & (1 << i)) === 0) continue
+    const p = feet[i].at
+    const along = f === 0 ? p[0] : f === 1 ? -p[0] : f === 2 ? p[2] : -p[2]
+    const right = f === 0 ? p[2] : f === 1 ? -p[2] : f === 2 ? -p[0] : p[0]
+    const corner = (along >= midAlong ? 0 : 2) + (right >= midRight ? 1 : 0)
+    corners |= 1 << corner
+  }
+  return corners & 0x0f
+}
+
+/** Returns the combined 32-bit `TIRE_* | WHEEL_*` mask for canonical sculpted corner bits (`0: FL, 1: FR, 2: RL, 3: RR`), leaving `HUB_*` untouched. */
+export function detachedWheelsPartMask(detachedWheelCorners: number): number {
   let mask = 0
-  const bits = detachedWheels >>> 0
+  const bits = detachedWheelCorners >>> 0
   for (let i = 0; i < SCULPTED_WHEELS.length; i++) {
     if ((bits & SCULPTED_WHEELS[i].wheelBit) !== 0) mask |= SCULPTED_WHEELS[i].partMask
   }
@@ -634,9 +674,9 @@ export interface SculptedDamageMaskInput {
   readonly detachedPanels?: number
   /** Alias matching `VehicleDamageSnapshot.detached_panels` / `PhysicalVehicleDamage.detached_panels`. */
   readonly detached_panels?: number
-  /** 4-bit authoritative `vehicle.rs` detached wheels bitmask (`0: FL, 1: FR, 2: RL, 3: RR`). */
+  /** 4-bit canonical sculpted detached wheel corner bitmask (`0: FL, 1: FR, 2: RL, 3: RR`; use `detachedWheelCornersFromFeet` for raw `vehicle.rs` foot indices). */
   readonly detachedWheels?: number
-  /** Alias matching `VehicleDamageSnapshot.detached_wheels` / `PhysicalVehicleDamage.detached_wheels`. */
+  /** Alias matching `VehicleDamageSnapshot.detached_wheels` / `PhysicalVehicleDamage.detached_wheels` (canonical corner bits `0: FL .. 3: RR`). */
   readonly detached_wheels?: number
   /** 4-bit shattered glass zone bitmask (`0: front, 1: rear, 2: left, 3: right`). */
   readonly shatteredGlass?: number
@@ -668,15 +708,20 @@ const EXTRA_GLASS_PANES: readonly { readonly paneId: number; readonly zone: Scul
   { paneId: SCULPTED_PANE_ID.SUNROOF, zone: SCULPTED_GLASS_ZONE.FRONT, ownerPartId: SCULPTED_PART_ID.GLASS_FIXED },
 ])
 
-/**
- * Computes the canonical LOD-invariant hidden-part & shattered-pane mask for a sculpted car
- * across ALL LOD tiers (`'hero'` L0, `'traffic'` L1, `'coarse'` L2–L4) so detached panels,
- * detached tires/rims (preserving `HUB_*` calipers/rotors), and shattered glass panes stay hidden
- * across every LOD transition and never regrow.
- */
-export function computeSculptedHiddenMask(
+export interface MutableSculptedHiddenMask {
+  partMask: number
+  hiddenPartMask: number
+  shatteredGlass: number
+  hiddenPaneMask: number
+  hasHidden: boolean
+  tierKind: SculptedTierKind
+}
+
+/** Zero-allocation version of `computeSculptedHiddenMask` writing into caller-owned `out` (hot render path). */
+export function computeSculptedHiddenMaskInto(
   damage: SculptedDamageMaskInput | null | undefined,
-  tierKind: SculptedTierKind = 'hero',
+  tierKind: SculptedTierKind,
+  out: MutableSculptedHiddenMask,
 ): SculptedHiddenMask {
   let partMask = (damage?.partMask !== undefined ? damage.partMask : HERO_ALL_PARTS) >>> 0
   const detachedPanels = (((damage?.detachedPanels ?? 0) | (damage?.detached_panels ?? 0)) & 0x3f) >>> 0
@@ -715,22 +760,44 @@ export function computeSculptedHiddenMask(
   }
 
   const hiddenPartMask = (~partMask) >>> 0
-  const hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0
-  return {
-    partMask,
-    hiddenPartMask,
-    shatteredGlass,
-    hiddenPaneMask: hiddenPaneMask >>> 0,
-    hasHidden,
-    tierKind,
-  }
+  out.partMask = partMask
+  out.hiddenPartMask = hiddenPartMask
+  out.shatteredGlass = shatteredGlass
+  out.hiddenPaneMask = hiddenPaneMask >>> 0
+  out.hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0
+  out.tierKind = tierKind
+  return out
 }
 
-/** Returns true when `id` belongs to a registered or currently active sculpted-car model. */
+/**
+ * Computes the canonical LOD-invariant hidden-part & shattered-pane mask for a sculpted car
+ * across ALL LOD tiers (`'hero'` L0, `'traffic'` L1, `'coarse'` L2–L4) so detached panels,
+ * detached tires/rims (preserving `HUB_*` calipers/rotors), and shattered glass panes stay hidden
+ * across every LOD transition and never regrow.
+ */
+export function computeSculptedHiddenMask(
+  damage: SculptedDamageMaskInput | null | undefined,
+  tierKind: SculptedTierKind = 'hero',
+): SculptedHiddenMask {
+  return computeSculptedHiddenMaskInto(damage, tierKind, {
+    partMask: HERO_ALL_PARTS >>> 0,
+    hiddenPartMask: 0,
+    shatteredGlass: 0,
+    hiddenPaneMask: 0,
+    hasHidden: false,
+    tierKind,
+  })
+}
+
+/**
+ * Returns true ONLY when `id` is actively opted into the sculpted-car renderer (`huskStreet()?.sculptedModels`).
+ * Never falls back to manifest registration alone so stock HSK1 builds without `?sculptedCar=<id>` keep exact
+ * legacy HSK1 damage behavior (#1151, #2166).
+ */
 export function isSculptedCarId(
   id: string | undefined,
   activeSculpted?: readonly string[] | null,
 ): boolean {
-  if (!id) return false
-  return hasSculptedCarManifest(id) || Boolean(activeSculpted?.includes(id))
+  if (!id || !activeSculpted || activeSculpted.length === 0) return false
+  return activeSculpted.includes(id)
 }

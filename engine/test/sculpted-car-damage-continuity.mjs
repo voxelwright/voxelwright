@@ -50,8 +50,10 @@ import { read as readTold } from '../page/told.ts'
 import { PANEL_PART_MASKS, unpackPhysicalDamage } from '../page/vehicle-damage.ts'
 import {
   computeSculptedHiddenMask,
+  computeSculptedHiddenMaskInto,
   crashFineCellToGlbMeters,
   crashFineDeltaToGlbMeters,
+  detachedWheelCornersFromFeet,
   detachedWheelsPartMask,
   glbMetersDeltaToCrashFineCell,
   glbMetersToCrashFineCell,
@@ -140,6 +142,32 @@ const ok = (msg) => console.log(`  ok   ${msg}`)
     assert.equal(detachedWheelsPartMask(1 << c), ((1 << w.tirePartId) | (1 << w.wheelPartId)) >>> 0)
     assert.ok(w.hubPartId >= 32)
   }
+  // Foot-index -> canonical sculpted corner mapping works for BOTH front-first and rear-first (`car()`/`fleet.mjs`) layouts.
+  const frontFirstFeet = [
+    { at: [35, 3, 1] }, { at: [35, 3, 17] },
+    { at: [7, 3, 1] }, { at: [7, 3, 17] },
+  ]
+  const rearFirstFeet = [
+    { at: [7, 3, 1] }, { at: [7, 3, 17] },
+    { at: [35, 3, 1] }, { at: [35, 3, 17] },
+  ]
+  assert.equal(detachedWheelCornersFromFeet(1 << 0, frontFirstFeet, 0), 1 << 0, 'front-first foot 0 -> FL')
+  assert.equal(detachedWheelCornersFromFeet(1 << 3, frontFirstFeet, 0), 1 << 3, 'front-first foot 3 -> RR')
+  assert.equal(detachedWheelCornersFromFeet(1 << 0, rearFirstFeet, 0), 1 << 2, 'rear-first foot 0 -> RL')
+  assert.equal(detachedWheelCornersFromFeet(1 << 1, rearFirstFeet, 0), 1 << 3, 'rear-first foot 1 -> RR')
+  assert.equal(detachedWheelCornersFromFeet(1 << 2, rearFirstFeet, 0), 1 << 0, 'rear-first foot 2 -> FL')
+  assert.equal(detachedWheelCornersFromFeet(1 << 3, rearFirstFeet, 0), 1 << 1, 'rear-first foot 3 -> FR')
+  // Strict opt-in check: registered manifests never leak into stock builds when activeSculpted is empty/absent (M1).
+  assert.equal(isSculptedCarId('valor_duelist', []), false, 'stock activeSculpted=[] must never treat valor_duelist as sculpted')
+  assert.equal(isSculptedCarId('valor_duelist', undefined), false, 'absent activeSculpted must return false')
+  assert.equal(isSculptedCarId('valor_duelist', ['valor_duelist']), true, 'explicit opt-in returns true')
+  // Zero-allocation computeSculptedHiddenMaskInto matches computeSculptedHiddenMask bit-for-bit.
+  const scratchMask = { partMask: 0, hiddenPartMask: 0, shatteredGlass: 0, hiddenPaneMask: 0, hasHidden: false, tierKind: 'hero' }
+  const dmgProbe = { detached_panels: 1 << 2, detached_wheels: 1 << 3, glassCrack: [0.8, 0, 0, 0] }
+  assert.deepEqual(
+    computeSculptedHiddenMaskInto(dmgProbe, 'coarse', scratchMask),
+    computeSculptedHiddenMask(dmgProbe, 'coarse'),
+  )
 
   // 6 canonical sculpted glass panes -> 4 durable DeformState.glassCrack zones.
   assert.equal(SCULPTED_GLASS_PANES.length, 6)
@@ -463,7 +491,8 @@ registerSculptedCar({
     ],
   },
 })
-assert.equal(isSculptedCarId(MODEL_ID), true)
+assert.equal(isSculptedCarId(MODEL_ID, []), false)
+assert.equal(isSculptedCarId(MODEL_ID, [MODEL_ID]), true)
 
 if (!('GPUShaderStage' in globalThis)) globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
 if (!('GPUBufferUsage' in globalThis)) globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 }

@@ -3,8 +3,7 @@ import type { PanelCrumbHeat } from "../../../engine/page/crumbs.ts"
 import { isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
-import { huskStreet } from "../../../engine/page/husk-car.ts"
-import { isSculptedCarId, SCULPTED_GLASS_SHATTER_THRESHOLD, sculptedCrashRestBox } from "../../../engine/page/vehicle-damage-map.ts"
+import { SCULPTED_GLASS_SHATTER_THRESHOLD } from "../../../engine/page/vehicle-damage-map.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, ENGINE_FIRE, engineLevel, type CrashWheel } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
@@ -24,7 +23,7 @@ import {
   type Thing,
 } from "../../../engine/page/living/types.ts"
 import { clearEye, fitCabin } from "../../../engine/page/living/cabin.ts"
-import type { Broke, LivingShared, OrigSkin, WearPart, Worn } from "./state.ts"
+import { isSculptedThing, recordSculptedNoLooksImpact, type Broke, type LivingShared, type OrigSkin, type WearPart, type Worn } from "./state.ts"
 
 export function createLivingDamage(ls: LivingShared) {
   const canClipCarved = (thing: Thing) => Boolean(thing.durableDamage || ls.pendingSelfClips.has(thing.id))
@@ -388,10 +387,6 @@ export function createLivingDamage(ls: LivingShared) {
       return
     }
   }
-  const isSculptedThing = (thing: Thing): boolean => {
-    const active = huskStreet()?.sculptedModels
-    return isSculptedCarId(thing.husk?.id, active) || isSculptedCarId(thing.modelId, active)
-  }
   const applyDent = (thing: Thing, hitAt: readonly [number, number, number], worldNormal: readonly [number, number, number] | undefined, speed: number, push: number, pose: Placed | undefined, broke?: Broke[]) => {
     const worn = ls.looks.get(thing), body = ls.o.piece(thing.id)
     if (!worn || !body) {
@@ -404,46 +399,12 @@ export function createLivingDamage(ls: LivingShared) {
       }
       // Sculpted cars with `looks: []` record impacts directly onto `DeformState` using coarse box / manifest rest dimensions (#2166).
       if (!worn && body && isSculptedThing(thing)) {
-        const pos = pose?.pos ?? body.pos, rot = pose?.rot ?? body.rot
-        const rest = sculptedCrashRestBox(thing.size, thing.coarseMesh, thing.husk?.id ?? thing.modelId)
-        const cell = 1 / rest.per
-        const b = body.born
-        const offV = turned(rot, [
-          rest.low[0] - (b.low[0] - thing.low[0]) - b.com[0],
-          rest.low[1] - (b.low[1] - thing.low[1]) - b.com[1],
-          rest.low[2] - (b.low[2] - thing.low[2]) - b.com[2],
-        ])
-        const at: [number, number, number] = [pos[0] + offV[0], pos[1] + offV[1], pos[2] + offV[2]]
-        const local = turned([-rot[0], -rot[1], -rot[2], rot[3]], [hitAt[0] - at[0], hitAt[1] - at[1], hitAt[2] - at[2]])
-        let normal: [number, number, number]
-        if (worldNormal && Math.hypot(worldNormal[0], worldNormal[1], worldNormal[2]) > 1e-6) {
-          normal = [worldNormal[0], worldNormal[1], worldNormal[2]]
-        } else {
-          const out = local.map((v, a) => { const d = Math.max(-1, Math.min(1, (v / cell - rest.size[a] / 2) / (rest.size[a] / 2))); return d * d * d * (a === 1 ? 0.5 : 1) })
-          if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
-          normal = turned(rot, out)
-        }
-        const eye = ls.eyeOf(thing), lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM], hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
-        for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
-          lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
-          hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
-        }
-        const cabin = { min: lo.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number], max: hi.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number] }
-        const state = ls.dents.recordImpact(
-          ls.dentId(thing, 0),
-          { pos: at, rot: [rot[0], rot[1], rot[2], rot[3]], cell, born: { com: [0, 0, 0], size: rest.size }, front: thing.motor.front as 0 | 1 | 2 | 3 },
-          hitAt,
-          normal,
-          speed,
-          push,
-          cabin,
-          crashWheels(thing, rest.low, rest.per),
-        )
-        if (!state) return
-        body.deform = state
+        const rec = recordSculptedNoLooksImpact(ls, thing, body, { worldHit: hitAt, normal: worldNormal, pose, speed, push })
+        if (!rec) return
+        const { state, localInBox } = rec
         const live = (thing.unmatchedLiveImpacts ??= [])
         if (live.length >= 96) live.shift()
-        live.push({ at: [local[0] + rest.low[0], local[1] + rest.low[1], local[2] + rest.low[2]], speed })
+        live.push({ at: localInBox, speed })
         for (let z = 0; z < 4; z++) {
           if (state.glassCrack[z] < SCULPTED_GLASS_SHATTER_THRESHOLD || ((thing.shatteredGlass ?? 0) & (1 << z)) !== 0) continue
           thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | (1 << z)) & 0x0f

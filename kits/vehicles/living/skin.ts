@@ -3,11 +3,8 @@ import { HERO_ALL_PARTS, HERO_PART_ID, isWornLook } from "../../../engine/page/h
 import { clipHeroPlane, detachedPanelsPartMask, mechanicalOwnership, panelPartMask, releaseWornHero, remapCoarseClip, updateHeroOccupancy, type CoarseOccupancyGrid, type HeroOwnership, type WornHero } from "../../../engine/page/hero-vehicle.ts"
 import { DEVICE } from "../../../engine/page/bay.ts"
 import { coarsePlaneToHeroPlane, damageOf, heroControlsOf, huskControlsOf, resolveHeroControls, type VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
-import { huskStreet } from "../../../engine/page/husk-car.ts"
 import {
-  isSculptedCarId,
   SCULPTED_GLASS_SHATTER_THRESHOLD,
-  sculptedCrashRestBox,
   shatteredGlassMaskFromCracks,
 } from "../../../engine/page/vehicle-damage-map.ts"
 import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
@@ -24,13 +21,9 @@ import { exposedFaces, glassCells, lookWork } from "../../../engine/page/look-ki
 import { releaseBuffer } from "../../../engine/page/wasm.ts"
 import { FINE_PARTS, HEAD_ROOM, SITTING_EYE, cachedOutsideAir, filterGlassCoords, powertrainOf, turned, type Motor, type Thing } from "../../../engine/page/living/types.ts"
 import { fitCabin } from "../../../engine/page/living/cabin.ts"
-import type { Broke, LivingShared, OrigSkin, Worn } from "./state.ts"
+import { isSculptedThing, recordSculptedNoLooksImpact, type Broke, type LivingShared, type OrigSkin, type Worn } from "./state.ts"
 
 export function createLivingSkin(ls: LivingShared) {
-  const isSculptedThing = (thing: Thing): boolean => {
-    const active = huskStreet()?.sculptedModels
-    return isSculptedCarId(thing.husk?.id, active) || isSculptedCarId(thing.modelId, active)
-  }
   const strippedTyres = (kinds: Uint16Array, size: [number, number, number], per: number, low: [number, number, number], motor: Motor, profile: WheelProfile) => {
     let out = ls.stripped.get(kinds)
     if (!out) ls.stripped.set(kinds, out = stripTyres(kinds, size, per, low, motor, profile))
@@ -423,7 +416,7 @@ export function createLivingSkin(ls: LivingShared) {
     thing.unmatchedLiveImpacts = undefined
     thing.detachedPanels = 0
     thing.shatteredGlass = 0
-    if (!ls.o.world) thing.durableDamage = undefined
+    thing.durableDamage = undefined
     if (thing.state) {
       thing.state.needsRepair = false
       thing.state.wrecked = false
@@ -720,36 +713,9 @@ export function createLivingSkin(ls: LivingShared) {
     const worn = ls.looks.get(thing), body = ls.o.piece(thing.id)
     if (!worn) {
       if (isSculptedThing(thing)) {
-        const rest = sculptedCrashRestBox(thing.size, thing.coarseMesh, thing.husk?.id ?? thing.modelId)
-        const cell = 1 / rest.per
-        const local: [number, number, number] = [localBox[0] - rest.low[0], localBox[1] - rest.low[1], localBox[2] - rest.low[2]]
-        let normal: [number, number, number]
-        if (localNormal && Math.hypot(localNormal[0], localNormal[1], localNormal[2]) > 1e-6) {
-          normal = [localNormal[0], localNormal[1], localNormal[2]]
-        } else {
-          const out = local.map((v, a) => { const d = Math.max(-1, Math.min(1, (v / cell - rest.size[a] / 2) / (rest.size[a] / 2))); return d * d * d * (a === 1 ? 0.5 : 1) })
-          if (Math.hypot(out[0], out[1], out[2]) < 1e-6) out[0] = 1
-          normal = [out[0], out[1], out[2]]
-        }
-        const eye = ls.eyeOf(thing), lo = [eye[0] - HEAD_ROOM, eye[1] - SITTING_EYE / 2, eye[2] - HEAD_ROOM], hi = [eye[0] + HEAD_ROOM, eye[1] + HEAD_ROOM, eye[2] + HEAD_ROOM]
-        for (const seat of thing.seats ?? []) for (let a = 0; a < 3; a++) {
-          lo[a] = Math.min(lo[a], seat[a] - (a === 1 ? 0 : HEAD_ROOM))
-          hi[a] = Math.max(hi[a], seat[a] + (a === 1 ? SITTING_EYE + HEAD_ROOM : HEAD_ROOM))
-        }
-        const cabin = { min: lo.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number], max: hi.map((v, a) => (v - rest.low[a]) * rest.per) as [number, number, number] }
-        const state = ls.dents.recordImpact(
-          dentId(thing, 0),
-          { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell, born: { com: [0, 0, 0], size: rest.size }, front: thing.motor.front as 0 | 1 | 2 | 3 },
-          local,
-          normal,
-          speed,
-          push,
-          cabin,
-          ls.crashWheels(thing, rest.low, rest.per),
-        )
-        if (state) {
-          if (body) body.deform = state
-          thing.shatteredGlass = shatteredGlassMaskFromCracks(state.glassCrack, thing.shatteredGlass ?? 0)
+        const rec = recordSculptedNoLooksImpact(ls, thing, body, { localBox, normal: localNormal, speed, push })
+        if (rec) {
+          thing.shatteredGlass = shatteredGlassMaskFromCracks(rec.state.glassCrack, thing.shatteredGlass ?? 0)
         }
         return
       }
@@ -848,6 +814,7 @@ export function createLivingSkin(ls: LivingShared) {
    * dropped transient `STATE`/`STRUCK` frames, late-joining clients, sleep/wake, and full server restarts.
    */
   const reconcileDamage = (thing: Thing, snap: VehicleDamageSnapshot) => {
+    const prevSnap = thing.durableDamage
     thing.durableDamage = snap
     if ((thing.appliedDamageRev ?? 0) >= snap.rev) return
     const worn = ls.looks.get(thing)
@@ -901,16 +868,22 @@ export function createLivingSkin(ls: LivingShared) {
       }
     }
     thing.appliedSnapImpacts = Math.max(startIdx, snap.impacts.length)
-    // Enforce durable `glassCrack` floor (e.g. if impacts hit MAX_DURABLE_IMPACTS or glass was cracked directly).
-    if (snap.glassCrack.some((g) => g > 0)) {
+    // Sync durable `glassCrack`: heal zones explicitly lowered between server revisions, otherwise enforce durable floor.
+    {
       const target = primaryWorn?.piece ?? ls.o.piece(thing.id)
       const state = ls.dents.get(dentId(thing, 0))
+      let healedZones = 0
+      for (let z = 0; z < 4; z++) {
+        if (prevSnap && snap.glassCrack[z] < prevSnap.glassCrack[z] - 1e-6) healedZones |= 1 << z
+      }
       if (state) {
-        let bumped = false
+        let changed = false
         for (let z = 0; z < 4; z++) {
-          if (snap.glassCrack[z] > state.glassCrack[z]) {
-            state.glassCrack[z] = snap.glassCrack[z]
-            bumped = true
+          const healed = (healedZones & (1 << z)) !== 0
+          const want = healed ? snap.glassCrack[z] : Math.max(state.glassCrack[z], snap.glassCrack[z])
+          if (Math.abs(want - state.glassCrack[z]) > 1e-6) {
+            state.glassCrack[z] = want
+            changed = true
           }
           if (primaryWorn && state.glassCrack[z] >= SCULPTED_GLASS_SHATTER_THRESHOLD && (primaryWorn.shatteredGlass & (1 << z)) === 0 && primaryWorn.glass.length) {
             primaryWorn.shatteredGlass |= 1 << z
@@ -920,13 +893,14 @@ export function createLivingSkin(ls: LivingShared) {
             broke.push({ w: primaryWorn, z: z as WindowZone, at: [p[0], p[1], p[2]], rot: [r[0], r[1], r[2], r[3]], speed: 60 })
           }
         }
-        if (bumped) state.revision++
+        if (changed) state.revision++
         if (target) target.deform = state
       }
-      const snapShattered = shatteredGlassMaskFromCracks(snap.glassCrack, thing.shatteredGlass ?? 0)
-      if (snapShattered !== (thing.shatteredGlass ?? 0)) thing.shatteredGlass = snapShattered
+      const retainedShattered = (thing.shatteredGlass ?? 0) & ~healedZones
+      const nextShattered = shatteredGlassMaskFromCracks(state ? state.glassCrack : snap.glassCrack, retainedShattered)
+      thing.shatteredGlass = nextShattered
       if (primaryWorn && !primaryWorn.glass.length && isSculptedThing(thing)) {
-        primaryWorn.shatteredGlass = (primaryWorn.shatteredGlass | snapShattered) & 0x0f
+        primaryWorn.shatteredGlass = ((primaryWorn.shatteredGlass & ~healedZones) | nextShattered) & 0x0f
       }
     }
     if (broke.length) {
@@ -961,8 +935,14 @@ export function createLivingSkin(ls: LivingShared) {
     }
 
     // 2. Sync `partMask` (breakaway panels), structural `cuts`, `planes`, and `charred` on the primary fine/hero skin.
-    if (snap.detached_panels) {
-      thing.detachedPanels = ((thing.detachedPanels ?? 0) | snap.detached_panels) & 0x3f
+    {
+      let snapPanels = (snap.detached_panels ?? 0) & 0x3f
+      const snapMask = snap.partMask >>> 0
+      for (let panelIdx = 0; panelIdx < 6; panelIdx++) {
+        const pBit = panelPartMask(panelIdx)
+        if (pBit && (snapMask & pBit) === 0) snapPanels |= 1 << panelIdx
+      }
+      thing.detachedPanels = snapPanels
     }
     const orig = ls.origSkins.get(thing.id)
     if (primaryWorn && orig) {
