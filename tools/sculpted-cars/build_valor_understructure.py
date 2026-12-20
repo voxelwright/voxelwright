@@ -36,10 +36,11 @@ cavities of v2-rebinned/near/car.glb (+X nose, +Y up, -Z driver left in glTF;
       steering tie rods + rubber rack boots; rear toe links + CV half-shaft
       axles with ribbed boots; anti-roll bar drop links.
   - Door jambs (revealZone="door_L|R"):
-      Inner sill box-section reinforcement beam; hinge-pillar structural box
-      with upper/lower door hinge brackets & wiring bellows; inner A-pillar
-      tubular reinforcement; inner B-pillar reinforcement channel + zinc-plated
-      door latch striker plate & U-loop.
+      Continuous inner sill box-section reinforcement beam seamlessly joined to
+      both the hinge-pillar structural U-channel (with upper/lower forged door
+      hinges, wiring bellows & lower A-pillar cowl gusset) and the inner
+      B-pillar reinforcement channel (with zinc-plated door latch striker plate
+      & U-loop).
 
 Outputs (outside git, under cache dir):
   - understructure.glb  (validated with Khronos gltf-validator: 0 errors, 0 warnings)
@@ -106,6 +107,20 @@ FRONT_HUB_Z = 0.3605
 REAR_HUB_X = -1.397
 REAR_HUB_Y = 0.809
 REAR_HUB_Z = 0.3605
+
+
+# Per-material UV tiling scale baked directly into TEXCOORD_0 (avoids KHR_texture_transform so
+# Voxelwright's engine/page/sculpted-car-decode.ts decodes understructure.glb with zero extensions).
+MAT_UV_SCALE: dict[str, float] = {
+    "brushed_alu": 4.0,
+    "cast_alu": 6.0,
+    "gunmetal_steel": 5.0,
+    "radiator_core": 3.0,
+    "braided": 6.0,
+    "heat_shield": 5.0,
+    "anodized_damper": 3.0,
+    "exhaust": 5.0,
+}
 
 
 def bl_to_gltf_vec(v: tuple[float, float, float]) -> list[float]:
@@ -218,7 +233,6 @@ def build_pbr_materials() -> dict[str, bpy.types.Material]:
         normal_img: bpy.types.Image | None = None,
         normal_strength: float = 0.5,
         color_img: bpy.types.Image | None = None,
-        uv_scale: float = 1.0,
     ) -> bpy.types.Material:
         mat = bpy.data.materials.new(name=name)
         mat.use_nodes = True
@@ -229,17 +243,13 @@ def build_pbr_materials() -> dict[str, bpy.types.Material]:
         bsdf.inputs["Roughness"].default_value = roughness
 
         coord = None
-        mapping = None
         if normal_img is not None or color_img is not None:
             coord = nt.nodes.new("ShaderNodeTexCoord")
-            mapping = nt.nodes.new("ShaderNodeMapping")
-            mapping.inputs["Scale"].default_value = (uv_scale, uv_scale, 1.0)
-            nt.links.new(coord.outputs["UV"], mapping.inputs["Vector"])
 
         if color_img is not None:
             tex_c = nt.nodes.new("ShaderNodeTexImage")
             tex_c.image = color_img
-            nt.links.new(mapping.outputs["Vector"], tex_c.inputs["Vector"])
+            nt.links.new(coord.outputs["UV"], tex_c.inputs["Vector"])
             nt.links.new(tex_c.outputs["Color"], bsdf.inputs["Base Color"])
 
         if normal_img is not None:
@@ -247,61 +257,29 @@ def build_pbr_materials() -> dict[str, bpy.types.Material]:
             tex_n.image = normal_img
             nmap = nt.nodes.new("ShaderNodeNormalMap")
             nmap.inputs["Strength"].default_value = normal_strength
-            nt.links.new(mapping.outputs["Vector"], tex_n.inputs["Vector"])
+            nt.links.new(coord.outputs["UV"], tex_n.inputs["Vector"])
             nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
             nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
         return mat
 
     mats = {
-        "brushed_alu": make_mat(
-            "US_BrushedAluminum", (0.62, 0.65, 0.68), 0.90, 0.27, img_brushed_n, 0.32, uv_scale=4.0
-        ),
-        "cast_alu": make_mat(
-            "US_CastAluminum", (0.42, 0.44, 0.46), 0.82, 0.42, img_cast_n, 0.35, uv_scale=6.0
-        ),
-        "ecoat_steel": make_mat(
-            "US_ECoatSteel", (0.036, 0.039, 0.045), 0.32, 0.44
-        ),
-        "gunmetal_steel": make_mat(
-            "US_GunmetalSteel", (0.11, 0.12, 0.135), 0.78, 0.36, img_cast_n, 0.22, uv_scale=5.0
-        ),
-        "radiator_core": make_mat(
-            "US_RadiatorCore", (0.55, 0.56, 0.58), 0.78, 0.34, img_rad_n, 0.85, img_rad_c, uv_scale=3.0
-        ),
-        "copper": make_mat(
-            "US_CopperAlloy", (0.68, 0.35, 0.17), 0.92, 0.30
-        ),
-        "rubber": make_mat(
-            "US_RubberEPDM", (0.015, 0.016, 0.018), 0.0, 0.66
-        ),
-        "composite": make_mat(
-            "US_MatteComposite", (0.024, 0.026, 0.030), 0.04, 0.48
-        ),
-        "braided": make_mat(
-            "US_BraidedSteel", (0.50, 0.53, 0.56), 0.88, 0.30, img_braid_n, 0.65, uv_scale=6.0
-        ),
-        "heat_shield": make_mat(
-            "US_HeatShield", (0.58, 0.60, 0.63), 0.92, 0.32, img_shield_n, 0.55, uv_scale=5.0
-        ),
-        "expansion_tank": make_mat(
-            "US_ExpansionPolymer", (0.64, 0.59, 0.48), 0.0, 0.38
-        ),
-        "anodized_damper": make_mat(
-            "US_AnodizedDamper", (0.24, 0.19, 0.13), 0.86, 0.28, img_brushed_n, 0.25, uv_scale=3.0
-        ),
-        "coil_spring": make_mat(
-            "US_CoilSpring", (0.075, 0.082, 0.095), 0.24, 0.30
-        ),
-        "chrome": make_mat(
-            "US_ChromeSteel", (0.76, 0.79, 0.82), 0.96, 0.14
-        ),
-        "exhaust": make_mat(
-            "US_ExhaustAlloy", (0.26, 0.22, 0.18), 0.78, 0.44, img_cast_n, 0.28, uv_scale=5.0
-        ),
-        "accent_red": make_mat(
-            "US_AccentRed", (0.48, 0.025, 0.022), 0.08, 0.32
-        ),
+        "brushed_alu": make_mat("US_BrushedAluminum", (0.62, 0.65, 0.68), 0.90, 0.27, img_brushed_n, 0.32),
+        "cast_alu": make_mat("US_CastAluminum", (0.42, 0.44, 0.46), 0.82, 0.42, img_cast_n, 0.35),
+        "ecoat_steel": make_mat("US_ECoatSteel", (0.036, 0.039, 0.045), 0.32, 0.44),
+        "gunmetal_steel": make_mat("US_GunmetalSteel", (0.11, 0.12, 0.135), 0.78, 0.36, img_cast_n, 0.22),
+        "radiator_core": make_mat("US_RadiatorCore", (0.55, 0.56, 0.58), 0.78, 0.34, img_rad_n, 0.85, img_rad_c),
+        "copper": make_mat("US_CopperAlloy", (0.68, 0.35, 0.17), 0.92, 0.30),
+        "rubber": make_mat("US_RubberEPDM", (0.015, 0.016, 0.018), 0.0, 0.66),
+        "composite": make_mat("US_MatteComposite", (0.024, 0.026, 0.030), 0.04, 0.48),
+        "braided": make_mat("US_BraidedSteel", (0.50, 0.53, 0.56), 0.88, 0.30, img_braid_n, 0.65),
+        "heat_shield": make_mat("US_HeatShield", (0.58, 0.60, 0.63), 0.92, 0.32, img_shield_n, 0.55),
+        "expansion_tank": make_mat("US_ExpansionPolymer", (0.64, 0.59, 0.48), 0.0, 0.38),
+        "anodized_damper": make_mat("US_AnodizedDamper", (0.24, 0.19, 0.13), 0.86, 0.28, img_brushed_n, 0.25),
+        "coil_spring": make_mat("US_CoilSpring", (0.075, 0.082, 0.095), 0.24, 0.30),
+        "chrome": make_mat("US_ChromeSteel", (0.76, 0.79, 0.82), 0.96, 0.14),
+        "exhaust": make_mat("US_ExhaustAlloy", (0.26, 0.22, 0.18), 0.78, 0.44, img_cast_n, 0.28),
+        "accent_red": make_mat("US_AccentRed", (0.48, 0.025, 0.022), 0.08, 0.32),
     }
     return mats
 
@@ -331,6 +309,7 @@ class PartBuilder:
     def _tag_faces(self, faces: list[bmesh.types.BMFace], mat_key: str, smooth: bool = True, uv_scale: float = 2.0) -> None:
         mi = self.mat_idx(mat_key)
         tl = self.tagged_layer
+        eff = uv_scale * MAT_UV_SCALE.get(mat_key, 1.0)
         for f in faces:
             if not f.is_valid:
                 continue
@@ -343,11 +322,11 @@ class PartBuilder:
             for loop in f.loops:
                 co = loop.vert.co
                 if az >= ax and az >= ay:
-                    u, v = co.x * uv_scale, co.y * uv_scale
+                    u, v = co.x * eff, co.y * eff
                 elif ax >= ay and ax >= az:
-                    u, v = co.y * uv_scale, co.z * uv_scale
+                    u, v = co.y * eff, co.z * eff
                 else:
-                    u, v = co.x * uv_scale, co.z * uv_scale
+                    u, v = co.x * eff, co.z * eff
                 loop[self.uv_layer].uv = (u, v)
 
     def add_box(
@@ -512,20 +491,21 @@ class PartBuilder:
             rings.append(ring)
 
         mi = self.mat_idx(mat_key)
+        eff = uv_scale * MAT_UV_SCALE.get(mat_key, 1.0)
         faces: list[bmesh.types.BMFace] = []
         cum_len = [0.0]
         for i in range(1, len(pts)):
             cum_len.append(cum_len[-1] + (pts[i] - pts[i - 1]).length)
         for i in range(len(rings) - 1):
             r0, r1 = rings[i], rings[i + 1]
-            v0_uv, v1_uv = cum_len[i] * uv_scale, cum_len[i + 1] * uv_scale
+            v0_uv, v1_uv = cum_len[i] * eff, cum_len[i + 1] * eff
             for s in range(segs):
                 sn = (s + 1) % segs
                 f = self.bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
                 f.material_index = mi
                 f.smooth = True
                 f[self.tagged_layer] = 1
-                u0_uv, u1_uv = (s / segs) * 2.0, ((s + 1) / segs) * 2.0
+                u0_uv, u1_uv = (s / segs) * 2.0 * MAT_UV_SCALE.get(mat_key, 1.0), ((s + 1) / segs) * 2.0 * MAT_UV_SCALE.get(mat_key, 1.0)
                 uvs = [(u0_uv, v0_uv), (u1_uv, v0_uv), (u1_uv, v1_uv), (u0_uv, v1_uv)]
                 for loop, uv in zip(f.loops, uvs):
                     loop[self.uv_layer].uv = uv
@@ -573,19 +553,21 @@ class PartBuilder:
             rings.append(ring)
 
         mi = self.mat_idx(mat_key)
+        eff = uv_scale * MAT_UV_SCALE.get(mat_key, 1.0)
+        ms = MAT_UV_SCALE.get(mat_key, 1.0)
         cum_len = [0.0]
         for i in range(1, len(pts)):
             cum_len.append(cum_len[-1] + (pts[i] - pts[i - 1]).length)
         for i in range(len(rings) - 1):
             r0, r1 = rings[i], rings[i + 1]
-            v0, v1 = cum_len[i] * uv_scale, cum_len[i + 1] * uv_scale
+            v0, v1 = cum_len[i] * eff, cum_len[i + 1] * eff
             for s in range(n_prof):
                 sn = (s + 1) % n_prof
                 f = self.bm.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
                 f.material_index = mi
                 f.smooth = False
                 f[self.tagged_layer] = 1
-                u0, u1 = (s / n_prof), ((s + 1) / n_prof)
+                u0, u1 = (s / n_prof) * ms, ((s + 1) / n_prof) * ms
                 for loop, uv in zip(f.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
                     loop[self.uv_layer].uv = uv
         if cap_ends:
@@ -956,14 +938,15 @@ def build_front_radiator_and_core_support(parent: bpy.types.Object, mats: dict[s
     upper_hose = [
         (2.055, +0.41, 0.715),
         (1.985, +0.39, 0.735),
-        (1.925, +0.30, 0.742),
-        (1.865, +0.18, 0.735),
-        (1.815, +0.08, 0.715),
+        (1.925, +0.29, 0.740),
+        (1.860, +0.17, 0.730),
+        (1.805, +0.085, 0.714),
+        (1.775, +0.070, 0.712),
     ]
     pb.add_tube(upper_hose, 0.022, "rubber", segs=10, cap_ends=True)
-    # Stainless worm-gear clamps on upper hose ends
+    # Stainless worm-gear clamps on upper hose ends (at radiator outlet & engine thermostat neck)
     pb.add_prism((2.042, +0.408, 0.718), (2.056, +0.410, 0.715), 0.025, 0.025, "chrome", segs=12)
-    pb.add_prism((1.815, +0.080, 0.715), (1.830, +0.105, 0.720), 0.025, 0.025, "chrome", segs=12)
+    pb.add_prism((1.782, +0.074, 0.713), (1.798, +0.082, 0.714), 0.025, 0.025, "chrome", segs=12)
 
     lower_hose = [
         (2.055, -0.41, 0.345),
@@ -1019,25 +1002,34 @@ def build_front_v8_engine_and_intake(parent: bpy.types.Object, mats: dict[str, b
     pb.add_prism((1.21, 0.0, 0.395), (1.155, 0.0, 0.395), 0.165, 0.135, "cast_alu", segs=16)
 
     # 3b. Left & Right 45-deg Cylinder Banks, Finned Valve Covers, Ignition Coils, Fuel Rails & Exhaust Headers
+    # Negative roll for +Y left bank tilts the bank top OUTWARD (+Y), forming a true upward-opening V8!
     for sgn in (1.0, -1.0):
-        roll = sgn * math.radians(38.0)
-        # Cylinder head casting
-        pb.add_box((1.50, sgn * 0.175, 0.585), (0.56, 0.145, 0.135), "cast_alu", rot_euler=(roll, 0.0, 0.0), bevel=0.008)
-        # Sculpted finned valve cover
-        pb.add_box((1.50, sgn * 0.232, 0.665), (0.54, 0.118, 0.072), "gunmetal_steel", rot_euler=(roll, 0.0, 0.0), bevel=0.010, bevel_segs=2)
-        # Brushed aluminum machined accent stripes along valve cover top
-        for dy_r in (-0.022, 0.022):
+        roll = -sgn * math.radians(38.0)
+        rot_m = Euler((roll, 0.0, 0.0), "XYZ").to_matrix()
+        head_c = Vector((1.50, sgn * 0.175, 0.585))
+        vc_c = Vector((1.50, sgn * 0.228, 0.658))
+
+        def vc_world(dx: float, ly: float, lz: float) -> tuple[float, float, float]:
+            p = vc_c + Vector((dx, 0.0, 0.0)) + (rot_m @ Vector((0.0, ly, lz)))
+            return (p.x, p.y, p.z)
+
+        # Cylinder head casting (outward-tilted bank)
+        pb.add_box((head_c.x, head_c.y, head_c.z), (0.56, 0.145, 0.135), "cast_alu", rot_euler=(roll, 0.0, 0.0), bevel=0.008)
+        # Sculpted finned valve cover sitting flush atop outward-tilted cylinder head
+        pb.add_box((vc_c.x, vc_c.y, vc_c.z), (0.54, 0.118, 0.072), "gunmetal_steel", rot_euler=(roll, 0.0, 0.0), bevel=0.010, bevel_segs=2)
+        # Brushed aluminum machined accent stripes computed in valve cover local frame (flush on both L & R banks!)
+        for ly_stripe in (-0.028, +0.028):
             pb.add_box(
-                (1.50, sgn * (0.258 + dy_r * 0.4), 0.700 - dy_r * 0.3 * sgn),
+                vc_world(0.0, ly_stripe, 0.038),
                 (0.50, 0.010, 0.008),
                 "brushed_alu",
                 rot_euler=(roll, 0.0, 0.0),
             )
-        # 4 Ignition coil packs along each V8 bank + red coil-boot accent caps
+        # 4 Ignition coil packs along each outward-angled V8 bank + red coil-boot accent caps
         for ci in range(4):
-            cx = 1.31 + ci * 0.125
-            pb.add_box((cx, sgn * 0.245, 0.708), (0.042, 0.044, 0.032), "composite", rot_euler=(roll, 0.0, 0.0), bevel=0.003)
-            pb.add_box((cx, sgn * 0.250, 0.724), (0.026, 0.024, 0.010), "accent_red", rot_euler=(roll, 0.0, 0.0))
+            dx = -0.19 + ci * 0.125
+            pb.add_box(vc_world(dx, 0.0, 0.046), (0.042, 0.044, 0.030), "composite", rot_euler=(roll, 0.0, 0.0), bevel=0.003)
+            pb.add_box(vc_world(dx, 0.0, 0.063), (0.026, 0.024, 0.009), "accent_red", rot_euler=(roll, 0.0, 0.0))
 
         # Billet aluminum fuel rail running along inner valley edge of each bank
         pb.add_prism((1.25, sgn * 0.155, 0.715), (1.76, sgn * 0.155, 0.715), 0.011, 0.011, "brushed_alu", segs=10)
@@ -1059,6 +1051,10 @@ def build_front_v8_engine_and_intake(parent: bpy.types.Object, mats: dict[str, b
             pb.add_tube(hdr_pts, 0.019, "exhaust", segs=8, cap_ends=True)
         # Exhaust collector & downpipe heading back along transmission tunnel
         pb.add_tube([coll, (1.26, sgn * 0.26, 0.315), (1.16, sgn * 0.20, 0.290)], [0.032, 0.028, 0.026], "exhaust", segs=10)
+
+    # Cast-aluminum thermostat housing & coolant outlet neck bolted to front of intake valley (meets upper_hose!)
+    pb.add_box((1.770, +0.065, 0.712), (0.056, 0.062, 0.052), "cast_alu", bevel=0.006)
+    pb.add_prism((1.770, +0.065, 0.712), (1.815, +0.088, 0.715), 0.024, 0.023, "cast_alu", segs=12)
 
     # Braided stainless fuel crossover line connecting L & R fuel rails at rear of intake
     fuel_cross = [
@@ -1084,9 +1080,9 @@ def build_front_v8_engine_and_intake(parent: bpy.types.Object, mats: dict[str, b
             pb.add_box((cx, sgn * 0.135, 0.752), (0.036, 0.048, 0.034), "cast_alu", bevel=0.004)
     # Center brushed-aluminum Valor V8 spine plate
     pb.add_box((1.51, 0.0, 0.812), (0.44, 0.056, 0.016), "brushed_alu", bevel=0.004)
-    # Billet aluminum oil filler cap on front-left valve cover
-    pb.add_prism((1.72, +0.225, 0.720), (1.72, +0.225, 0.752), 0.024, 0.024, "brushed_alu", segs=12)
-    pb.add_box((1.72, +0.225, 0.755), (0.044, 0.014, 0.010), "chrome", bevel=0.002)
+    # Billet aluminum oil filler cap mounted cleanly on front-left outward-tilted valve cover
+    pb.add_prism((1.72, +0.258, 0.688), (1.72, +0.280, 0.716), 0.022, 0.022, "brushed_alu", segs=12)
+    pb.add_box((1.72, +0.284, 0.720), (0.042, 0.014, 0.010), "chrome", rot_euler=(-math.radians(38.0), 0.0, 0.0), bevel=0.002)
 
     # Front electronic throttle body snout at X=1.79
     pb.add_prism((1.74, 0.0, 0.768), (1.825, 0.0, 0.762), 0.046, 0.044, "cast_alu", segs=16)
@@ -1194,9 +1190,11 @@ def build_front_strut_towers_aprons_firewall(parent: bpy.types.Object, mats: dic
         apron_prof = [(-0.036, -0.022), (+0.036, -0.022), (+0.040, +0.020), (-0.034, +0.020)]
         pb.add_swept_profile(apron_pts, apron_prof, "ecoat_steel", up_vec=(0.0, 0.0, 1.0), cap_ends=True)
 
-        # Inner wheelhouse skirt flange connecting strut tower forward & rearward to frame rail (strictly |Y|<=0.558)
-        pb.add_box((1.35, sgn * 0.532, 0.62), (0.24, 0.018, 0.34), "ecoat_steel", bevel=0.003)
-        pb.add_box((1.84, sgn * 0.532, 0.62), (0.34, 0.018, 0.34), "ecoat_steel", bevel=0.003)
+        # Inner wheelhouse skirt panels joining firewall -> strut tower -> radiator upright & rail -> apron (zero floating gap!)
+        pb.add_box((1.375, sgn * 0.532, 0.625), (0.315, 0.020, 0.415), "ecoat_steel", bevel=0.003)
+        pb.add_box((1.835, sgn * 0.525, 0.625), (0.495, 0.020, 0.390), "ecoat_steel", bevel=0.003)
+        # Inner gusset bridge tying rear apron skirt seamlessly to firewall outer edge (Y=±0.47..±0.54)
+        pb.add_box((1.235, sgn * 0.502, 0.625), (0.042, 0.072, 0.410), "ecoat_steel", bevel=0.002)
 
     # 4c. Brushed Aluminum Cross-Engine Strut Tower Brace (spanning L & R strut towers behind intake plenum)
     brace_pts = [
@@ -1342,15 +1340,27 @@ def build_rear_crash_beam_and_trunk_tub(parent: bpy.types.Object, mats: dict[str
     for rz in (0.42, 0.62, 0.74):
         pb.add_box((-2.132, 0.0, rz), (0.012, 0.70, 0.022), "ecoat_steel", bevel=0.002)
 
-    # 2d. Trunk Inner Tub Floor Pan + Recessed Spare/Battery Well + Side Quarter Inner Walls + Exhaust Heat Shield
-    # Main trunk floor deck (X=-2.11..-1.73, |Y|<=0.555 strictly clearing Trim_BODY rear wheelhouse liner |Y|=0.583!)
-    pb.add_box((-1.92, 0.0, 0.475), (0.39, 1.09, 0.022), "ecoat_steel", bevel=0.003)
-    # Raised stiffening floor beads
-    for ry in (-0.34, -0.17, 0.0, +0.17, +0.34):
-        pb.add_box((-1.92, ry, 0.490), (0.34, 0.022, 0.012), "ecoat_steel", bevel=0.002)
-    # Recessed lower spare/tool well pan (sits at Z=0.36..0.47, safely above underbody Z=0.29!)
-    pb.add_box((-1.93, 0.0, 0.410), (0.30, 0.54, 0.115), "ecoat_steel", bevel=0.014, bevel_segs=2)
-    # Dimpled aluminum rear muffler heat shield directly under trunk floor (Z=0.335, clearing underbody Z<=0.29)
+    # 2d. Trunk Inner Tub Floor Deck with True Open Recessed Spare-Wheel/Tool Well + Side Walls + Exhaust Heat Shield
+    # Perimeter trunk floor deck slabs around an actual open recessed well (X=[-2.05,-1.79], Y=[-0.23,+0.23])!
+    pb.add_box((-1.92, +0.390, 0.475), (0.39, 0.320, 0.022), "ecoat_steel", bevel=0.003)  # left deck
+    pb.add_box((-1.92, -0.390, 0.475), (0.39, 0.320, 0.022), "ecoat_steel", bevel=0.003)  # right deck
+    pb.add_box((-2.082, 0.0, 0.475), (0.068, 0.480, 0.022), "ecoat_steel", bevel=0.003)   # rear deck lip
+    pb.add_box((-1.758, 0.0, 0.475), (0.068, 0.480, 0.022), "ecoat_steel", bevel=0.003)   # forward deck lip
+    # Raised stiffening floor beads on L/R trunk floor decks
+    for ry in (-0.38, -0.29, +0.29, +0.38):
+        pb.add_box((-1.92, ry, 0.490), (0.34, 0.020, 0.010), "ecoat_steel")
+    # Actual open recessed spare/tool well pan (bottom at Z=0.365 + 4 vertical tub walls rising to deck Z=0.475!)
+    pb.add_box((-1.92, 0.0, 0.365), (0.275, 0.475, 0.016), "ecoat_steel")  # recessed bottom floor
+    for ry_w in (-0.12, 0.0, +0.12):
+        pb.add_box((-1.92, ry_w, 0.376), (0.22, 0.018, 0.008), "ecoat_steel")  # well floor ribs
+    pb.add_box((-2.052, 0.0, 0.420), (0.016, 0.475, 0.118), "ecoat_steel")  # well rear wall
+    pb.add_box((-1.788, 0.0, 0.420), (0.016, 0.475, 0.118), "ecoat_steel")  # well front wall
+    pb.add_box((-1.92, +0.232, 0.420), (0.275, 0.016, 0.118), "ecoat_steel")  # well left wall
+    pb.add_box((-1.92, -0.232, 0.420), (0.275, 0.016, 0.118), "ecoat_steel")  # well right wall
+    # Threaded central spare-tire hold-down boss at bottom of open well
+    pb.add_prism((-1.92, 0.0, 0.372), (-1.92, 0.0, 0.398), 0.020, 0.016, "gunmetal_steel", segs=10)
+    pb.add_prism((-1.92, 0.0, 0.396), (-1.92, 0.0, 0.415), 0.008, 0.008, "chrome", segs=8)
+    # Dimpled aluminum rear muffler heat shield directly under trunk floor (Z=0.338, clearing underbody Z<=0.29)
     pb.add_box((-2.02, 0.0, 0.338), (0.34, 0.88, 0.008), "heat_shield", uv_scale=4.0)
 
     # Trunk side inner walls & rear package-shelf/cabin bulkhead separator (at X=-1.725, clearing Cabin.Fixed X=-1.688)
@@ -1580,8 +1590,14 @@ def build_suspension_corner(
             (hx + 0.101, sgn * 0.650, hz - 0.065),
         ]
         pb.add_tube(boot_pts, [0.022, 0.017, 0.021, 0.015, 0.012], "rubber", segs=10, cap_ends=True)
-        # Front anti-roll bar drop link
-        pb.add_prism((hx + 0.088, sgn * 0.636, hz - 0.115), (hx + 0.115, sgn * 0.620, hz - 0.015), 0.007, 0.007, "gunmetal_steel", segs=8)
+        # Front anti-roll bar end-arm stub & drop link cleanly connecting lower A-arm front leg to ARB end ear (clears steering boot!)
+        arb_ear = (hx + 0.136, sgn * 0.626, hz - 0.018)
+        l_arm_tab = (hx + 0.116, sgn * 0.638, hz - 0.122)
+        pb.add_prism((hx + 0.136, sgn * 0.594, hz - 0.018), arb_ear, 0.011, 0.010, "coil_spring", segs=8)
+        pb.add_prism(l_arm_tab, arb_ear, 0.0065, 0.0065, "gunmetal_steel", segs=8)
+        # Ball-joint rod ends at both top (ARB ear) and bottom (lower A-arm tab)
+        pb.add_prism((l_arm_tab[0], l_arm_tab[1] - sgn * 0.008, l_arm_tab[2]), (l_arm_tab[0], l_arm_tab[1] + sgn * 0.008, l_arm_tab[2]), 0.011, 0.011, "gunmetal_steel", segs=8)
+        pb.add_prism((arb_ear[0], arb_ear[1] - sgn * 0.008, arb_ear[2]), (arb_ear[0], arb_ear[1] + sgn * 0.008, arb_ear[2]), 0.011, 0.011, "gunmetal_steel", segs=8)
     else:
         # Rear toe-control link on trailing -X side (opposite the leading +X rear caliper!)
         toe_out = (hx - 0.105, sgn * 0.722, hz - 0.055)
@@ -1603,8 +1619,13 @@ def build_suspension_corner(
         pb.add_tube(cv_pts, cv_rads, "rubber", segs=12, cap_ends=True)
         # Steel axle shaft visible between boots
         pb.add_prism((hx, sgn * 0.635, hz - 0.003), (hx, sgn * 0.672, hz - 0.002), 0.019, 0.019, "gunmetal_steel", segs=10)
-        # Rear sway bar drop link
-        pb.add_prism((hx - 0.075, sgn * 0.636, hz - 0.115), (hx - 0.095, sgn * 0.618, hz - 0.010), 0.007, 0.007, "gunmetal_steel", segs=8)
+        # Rear anti-roll bar end-arm stub & drop link cleanly connected at both ends
+        r_arb_ear = (hx - 0.122, sgn * 0.624, hz - 0.012)
+        r_arm_tab = (hx - 0.112, sgn * 0.636, hz - 0.122)
+        pb.add_prism((hx - 0.122, sgn * 0.594, hz - 0.012), r_arb_ear, 0.010, 0.009, "coil_spring", segs=8)
+        pb.add_prism(r_arm_tab, r_arb_ear, 0.0065, 0.0065, "gunmetal_steel", segs=8)
+        pb.add_prism((r_arm_tab[0], r_arm_tab[1] - sgn * 0.008, r_arm_tab[2]), (r_arm_tab[0], r_arm_tab[1] + sgn * 0.008, r_arm_tab[2]), 0.011, 0.011, "gunmetal_steel", segs=8)
+        pb.add_prism((r_arb_ear[0], r_arb_ear[1] - sgn * 0.008, r_arb_ear[2]), (r_arb_ear[0], r_arb_ear[1] + sgn * 0.008, r_arb_ear[2]), 0.011, 0.011, "gunmetal_steel", segs=8)
 
     return pb.finalize(
         parent,
@@ -1621,72 +1642,77 @@ def build_suspension_corner(
 # ---------------------------------------------------------------------------
 
 def build_door_jamb(parent: bpy.types.Object, mats: dict[str, bpy.types.Material], side: str) -> bpy.types.Object:
-    """Build inner sill box beam, hinge-pillar box + hinges + wiring bellows, A-pillar tube & B-pillar + striker."""
+    """Build continuous sill box beam seamlessly joined to hinge-pillar U-channel (+ hinges/bellows/cowl gusset) & B-pillar (+ striker)."""
     sgn = 1.0 if side == "L" else -1.0  # +Y = Left, -Y = Right
     pb = PartBuilder(f"DoorJamb_{side}", mats)
 
     # Exact clearance envelope verified from v2-rebinned/near/car.glb free-space scan:
-    # - Sill hollow rocker cavity: X=[-0.48, +0.84], Z=[0.224, 0.264], |Y|=[0.764, 0.832] (~44mm clear center!)
-    # - Hinge pillar hollow column: X=[0.930, 0.960], Z=[0.270, 0.840], |Y|=[0.775, 0.865] (~26mm clear center!)
-    # - Door-facing hinge jamb face: X=[0.855, 0.868], Z=[0.300, 0.780], |Y|=[0.785, 0.862] (~19mm clear pocket!)
-    # - B-pillar cavity: X=[-0.606, -0.570], Z=[0.274, 0.835], |Y|=[0.774, 0.874]
+    # - Sill hollow rocker cavity: X=[-0.595, +0.868], Z=[0.224, 0.264], |Y|=[0.764, 0.832]
+    #   (seamlessly bridges B-pillar foot at X=-0.588 to hinge-pillar foot at X=+0.863!)
+    # - Door-facing hinge-pillar U-channel: X=[0.856, 0.870], Z=[0.258, 0.822], |Y|=[0.774, 0.858]
+    # - B-pillar cavity: X=[-0.606, -0.570], Z=[0.258, 0.915], |Y|=[0.774, 0.874]
 
-    # 4a. Structural Sill Reinforcement Box Beam (centered inside the hollow rocker cavity)
-    pb.add_box((0.18, sgn * 0.798, 0.244), (1.28, 0.064, 0.034), "ecoat_steel", bevel=0.004)
-    # Brushed aluminum scuff-plate reinforcement top rail
-    pb.add_box((0.18, sgn * 0.798, 0.263), (1.18, 0.052, 0.005), "brushed_alu")
-    for rx in (-0.36, -0.10, +0.16, +0.42, +0.68):
-        pb.add_box((rx, sgn * 0.798, 0.244), (0.018, 0.068, 0.036), "gunmetal_steel", bevel=0.002)
+    # 4a. Continuous Structural Sill Reinforcement Box Beam (joined directly into both B-pillar & hinge-pillar feet!)
+    pb.add_box((0.136, sgn * 0.800, 0.244), (1.464, 0.064, 0.034), "ecoat_steel", bevel=0.004)
+    # Brushed aluminum scuff-plate reinforcement top rail along door threshold
+    pb.add_box((0.15, sgn * 0.800, 0.263), (1.26, 0.052, 0.005), "brushed_alu")
+    for rx in (-0.42, -0.14, +0.14, +0.42, +0.70):
+        pb.add_box((rx, sgn * 0.800, 0.244), (0.018, 0.068, 0.036), "gunmetal_steel")
 
-    # 4b. Hinge-Pillar Box Column (lower box strictly below wheelhouse diagonal Z<0.48 at X=0.945 + full-height jamb face at X=0.862)
-    pb.add_box((0.946, sgn * 0.816, 0.375), (0.026, 0.072, 0.190), "ecoat_steel", bevel=0.004)
-    # Full-height door-facing hinge-pillar structural channel strictly inside X=[0.856, 0.870] clear pocket
-    pb.add_box((0.863, sgn * 0.822, 0.545), (0.013, 0.076, 0.505), "ecoat_steel", bevel=0.002)
+    # 4b. Connected Hinge-Pillar Stamped U-Channel Column (welded onto sill top Z=0.258 up to cowl node Z=0.822!)
+    # Main jamb web
+    pb.add_box((0.863, sgn * 0.816, 0.538), (0.014, 0.082, 0.564), "ecoat_steel")
+    # Inboard & outboard stiffening return flanges turning the jamb face into a structural U-channel pillar
+    pb.add_box((0.861, sgn * 0.778, 0.538), (0.018, 0.012, 0.564), "ecoat_steel")
+    pb.add_box((0.861, sgn * 0.854, 0.538), (0.018, 0.012, 0.548), "ecoat_steel")
+    # Welded sill-to-hinge-pillar gusset collar at foot (Z=0.256..0.320)
+    pb.add_box((0.861, sgn * 0.806, 0.286), (0.018, 0.072, 0.064), "gunmetal_steel")
+
     # Upper & lower forged steel door hinge body-side leaves + vertical chrome hinge pins
     for hz in (0.415, 0.695):
-        pb.add_box((0.858, sgn * 0.824, hz), (0.008, 0.064, 0.088), "gunmetal_steel", bevel=0.002)
-        pb.add_box((0.857, sgn * 0.832, hz + 0.020), (0.012, 0.036, 0.014), "gunmetal_steel", bevel=0.002)
-        pb.add_box((0.857, sgn * 0.832, hz - 0.020), (0.012, 0.036, 0.014), "gunmetal_steel", bevel=0.002)
-        pb.add_prism((0.855, sgn * 0.844, hz - 0.032), (0.855, sgn * 0.844, hz + 0.032), 0.005, 0.005, "chrome", segs=10)
+        pb.add_box((0.858, sgn * 0.822, hz), (0.008, 0.064, 0.088), "gunmetal_steel", bevel=0.002)
+        pb.add_box((0.857, sgn * 0.830, hz + 0.020), (0.012, 0.036, 0.014), "gunmetal_steel", bevel=0.002)
+        pb.add_box((0.857, sgn * 0.830, hz - 0.020), (0.012, 0.036, 0.014), "gunmetal_steel", bevel=0.002)
+        pb.add_prism((0.855, sgn * 0.842, hz - 0.032), (0.855, sgn * 0.842, hz + 0.032), 0.005, 0.005, "chrome", segs=10)
         for dz_b in (-0.030, +0.030):
-            pb.add_prism((0.852, sgn * 0.806, hz + dz_b), (0.858, sgn * 0.806, hz + dz_b), 0.005, 0.005, "chrome", segs=6)
+            pb.add_prism((0.852, sgn * 0.804, hz + dz_b), (0.858, sgn * 0.804, hz + dz_b), 0.005, 0.005, "chrome", segs=6)
 
     # Rubber accordion door wiring harness bellows mounted at Z=0.555 on hinge jamb face
     bellows_pts = [
-        (0.866, sgn * 0.816, 0.555),
-        (0.862, sgn * 0.816, 0.555),
-        (0.858, sgn * 0.816, 0.555),
-        (0.854, sgn * 0.816, 0.555),
+        (0.866, sgn * 0.814, 0.555),
+        (0.862, sgn * 0.814, 0.555),
+        (0.858, sgn * 0.814, 0.555),
+        (0.854, sgn * 0.814, 0.555),
     ]
     pb.add_tube(bellows_pts, [0.018, 0.014, 0.017, 0.013], "rubber", segs=10, cap_ends=True)
 
-    # 4c. Inner A-Pillar Structural Reinforcement Gusset (connecting hinge-pillar top up into lower A-pillar cowl pocket Z=0.77..0.822)
-    pb.add_box((0.863, sgn * 0.818, 0.804), (0.012, 0.068, 0.036), "ecoat_steel", bevel=0.002)
-    pb.add_box((0.862, sgn * 0.818, 0.820), (0.010, 0.056, 0.010), "gunmetal_steel", bevel=0.001)
+    # 4c. Lower A-Pillar Cowl-Corner Gusset Cap (terminates cleanly below windshield cowl weatherstrip at Z=0.822)
+    pb.add_box((0.862, sgn * 0.812, 0.812), (0.014, 0.072, 0.022), "gunmetal_steel", bevel=0.002)
 
-    # 4d. Inner B-Pillar Structural Reinforcement Channel + Door Latch Striker Plate & U-Loop
-    # Lower/mid B-pillar box (X=-0.606..-0.570, |Y|=0.774..0.874, Z=0.274..0.810 — strictly clearing Trim_BODY & Paint_BODY!)
-    pb.add_box((-0.588, sgn * 0.824, 0.542), (0.036, 0.098, 0.534), "ecoat_steel", bevel=0.004)
+    # 4d. Inner B-Pillar Structural Reinforcement Channel (main column above Trim_BODY sill lip Z=0.272 + inner foot welded onto sill Z=0.256!)
+    pb.add_box((-0.588, sgn * 0.822, 0.542), (0.034, 0.094, 0.536), "ecoat_steel", bevel=0.004)
+    # Welded sill-to-B-pillar inner foot collar bridging cleanly from sill Z=0.255 into B-pillar base Z=0.310 (|Y|=0.774..0.828 clears Trim_BODY lip!)
+    pb.add_box((-0.586, sgn * 0.800, 0.282), (0.034, 0.056, 0.058), "gunmetal_steel")
     # Upper tapered B-pillar continuation following roofline tumblehome (Z=0.805..0.915, strictly inside Paint_BODY!)
     b_top_pts = [
-        (-0.588, sgn * 0.824, 0.805),
-        (-0.586, sgn * 0.810, 0.870),
+        (-0.588, sgn * 0.822, 0.805),
+        (-0.586, sgn * 0.808, 0.870),
         (-0.582, sgn * 0.790, 0.915),
     ]
-    b_top_prof = [(-0.015, -0.030), (+0.015, -0.030), (+0.015, +0.030), (-0.015, +0.030)]
+    b_top_prof = [(-0.015, -0.028), (+0.015, -0.028), (+0.015, +0.028), (-0.015, +0.028)]
     pb.add_swept_profile(b_top_pts, b_top_prof, "ecoat_steel", up_vec=(1.0, 0.0, 0.0), cap_ends=True)
 
-    # Zinc-plated / chrome Door Latch Striker Plate + U-Loop Striker Pin (mounted at Z=0.655, X=-0.568)
-    pb.add_box((-0.568, sgn * 0.832, 0.655), (0.008, 0.044, 0.072), "brushed_alu", bevel=0.002)
+    # Zinc-plated / chrome Door Latch Striker Plate + U-Loop Striker Pin (mounted at Z=0.655, X=-0.569)
+    pb.add_box((-0.569, sgn * 0.830, 0.655), (0.008, 0.044, 0.072), "brushed_alu", bevel=0.002)
     for dz_s in (-0.022, +0.022):
-        pb.add_prism((-0.570, sgn * 0.832, 0.655 + dz_s), (-0.562, sgn * 0.832, 0.655 + dz_s), 0.005, 0.005, "chrome", segs=8)
+        pb.add_prism((-0.571, sgn * 0.830, 0.655 + dz_s), (-0.563, sgn * 0.830, 0.655 + dz_s), 0.005, 0.005, "chrome", segs=8)
     # Chrome U-loop striker bar projecting forward slightly to X=-0.561 (clearing closed door X=-0.555!)
     pb.add_tube(
         [
-            (-0.568, sgn * 0.832, 0.643),
-            (-0.561, sgn * 0.832, 0.643),
-            (-0.561, sgn * 0.832, 0.667),
-            (-0.568, sgn * 0.832, 0.667),
+            (-0.569, sgn * 0.830, 0.643),
+            (-0.561, sgn * 0.830, 0.643),
+            (-0.561, sgn * 0.830, 0.667),
+            (-0.569, sgn * 0.830, 0.667),
         ],
         0.004,
         "chrome",
@@ -1912,7 +1938,6 @@ def main() -> None:
     val_issues = validate_glb_with_khronos(out_glb, args.validator_pkg, out_val)
 
     glb_sha = sha256_file(out_glb)
-    blend_sha = sha256_file(out_blend) if (not args.skip_blend and out_blend.exists()) else None
     ref_sha = sha256_file(args.ref_car_glb) if args.ref_car_glb.exists() else None
 
     manifest = {
@@ -1931,7 +1956,6 @@ def main() -> None:
             "bytes": out_glb.stat().st_size,
             "sha256": glb_sha,
             "relativeBlendPath": "v2-understructure/understructure.blend",
-            "blendSha256": blend_sha,
             "stats": stats,
             "gltfValidation": {
                 "numErrors": val_issues["numErrors"],

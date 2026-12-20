@@ -11,27 +11,26 @@
   },
   "output": {
     "relativeGlbPath": "v2-understructure/understructure.glb",
-    "bytes": 2691584,
-    "sha256": "de36f52fa5456108b955026b19ed4229d46f642142ffca5b3a3b8bebff467dc9",
+    "bytes": 2714328,
+    "sha256": "a8b21ecb606d55db2a4596ae9a98d8c5c49c41b6b8614107834da0bd93aeb527",
     "relativeBlendPath": "v2-understructure/understructure.blend",
-    "blendSha256": "c2f2f6e5be99f0a47b4d70585c64ffefde9d6e4836da0ff33a3afa9973056024",
     "stats": {
-      "totalTriangles": 29320,
+      "totalTriangles": 29400,
       "trianglesByRevealZone": {
-        "door_L": 1156,
-        "door_R": 1156,
-        "front": 11536,
-        "rear": 2576,
-        "wheel_FL": 3188,
-        "wheel_FR": 3188,
-        "wheel_RL": 3260,
-        "wheel_RR": 3260
+        "door_L": 924,
+        "door_R": 924,
+        "front": 11732,
+        "rear": 2588,
+        "wheel_FL": 3272,
+        "wheel_FR": 3272,
+        "wheel_RL": 3344,
+        "wheel_RR": 3344
       },
       "meshNodes": [
         {
           "name": "DoorJamb_L",
           "revealZone": "door_L",
-          "triangles": 1156,
+          "triangles": 924,
           "primitives": 5,
           "extras": {
             "revealZone": "door_L",
@@ -42,7 +41,7 @@
         {
           "name": "DoorJamb_R",
           "revealZone": "door_R",
-          "triangles": 1156,
+          "triangles": 924,
           "primitives": 5,
           "extras": {
             "revealZone": "door_R",
@@ -64,7 +63,7 @@
         {
           "name": "Front_Radiator_And_CoreSupport",
           "revealZone": "front",
-          "triangles": 3724,
+          "triangles": 3744,
           "primitives": 9,
           "extras": {
             "revealZone": "front",
@@ -80,7 +79,7 @@
         {
           "name": "Front_StrutTowers_Aprons_Firewall",
           "revealZone": "front",
-          "triangles": 1780,
+          "triangles": 1868,
           "primitives": 11,
           "extras": {
             "revealZone": "front",
@@ -91,7 +90,7 @@
         {
           "name": "Front_V8_Engine_And_Intake",
           "revealZone": "front",
-          "triangles": 4212,
+          "triangles": 4300,
           "primitives": 11,
           "extras": {
             "revealZone": "front",
@@ -107,7 +106,7 @@
         {
           "name": "Rear_CrashBeam_And_TrunkTub",
           "revealZone": "rear",
-          "triangles": 2576,
+          "triangles": 2588,
           "primitives": 9,
           "extras": {
             "revealZone": "rear",
@@ -118,7 +117,7 @@
         {
           "name": "Suspension_FL",
           "revealZone": "wheel_FL",
-          "triangles": 3188,
+          "triangles": 3272,
           "primitives": 8,
           "extras": {
             "revealZone": "wheel_FL",
@@ -129,7 +128,7 @@
         {
           "name": "Suspension_FR",
           "revealZone": "wheel_FR",
-          "triangles": 3188,
+          "triangles": 3272,
           "primitives": 8,
           "extras": {
             "revealZone": "wheel_FR",
@@ -140,7 +139,7 @@
         {
           "name": "Suspension_RL",
           "revealZone": "wheel_RL",
-          "triangles": 3260,
+          "triangles": 3344,
           "primitives": 8,
           "extras": {
             "revealZone": "wheel_RL",
@@ -151,7 +150,7 @@
         {
           "name": "Suspension_RR",
           "revealZone": "wheel_RR",
-          "triangles": 3260,
+          "triangles": 3344,
           "primitives": 8,
           "extras": {
             "revealZone": "wheel_RR",

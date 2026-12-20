@@ -16,6 +16,7 @@ Run via heavy.mjs (never raw Blender outside heavy.mjs):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -31,6 +32,7 @@ import numpy as np
 from mathutils import Euler, Matrix, Vector
 from mathutils.bvhtree import BVHTree
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CACHE_ROOT = Path(
     os.environ.get("VW_VALOR_CACHE", str(Path.home() / ".cache" / "vw-astra-blender-valor-runtime"))
 )
@@ -39,6 +41,8 @@ DEFAULT_UNDERSTRUCTURE_DIR = DEFAULT_CACHE_ROOT / "v2-understructure"
 DEFAULT_UNDERSTRUCTURE_GLB = DEFAULT_UNDERSTRUCTURE_DIR / "understructure.glb"
 DEFAULT_RENDER_DIR = DEFAULT_UNDERSTRUCTURE_DIR / "renders"
 DEFAULT_REPORT = DEFAULT_UNDERSTRUCTURE_DIR / "check-report.json"
+DEFAULT_MANIFEST = REPO_ROOT / "tools" / "sculpted-cars" / "valor-understructure-manifest.json"
+DEFAULT_DECODER_TS = REPO_ROOT / "engine" / "page" / "sculpted-car-decode.ts"
 DEFAULT_VALIDATOR_PKG = Path(
     os.environ.get(
         "VW_GLTF_VALIDATOR",
@@ -70,6 +74,22 @@ REQUIRED_REVEAL_ZONES = {
 MIN_TRIANGLES = 15000
 MAX_TRIANGLES = 35000
 DOOR_SWEEP_ANGLES = [0.0, 2.0, 5.0, 10.0, 20.0, 35.0, 50.0, 62.0]
+SUPPORTED_ENGINE_EXTENSIONS = {
+    "KHR_materials_clearcoat",
+    "KHR_materials_specular",
+    "KHR_materials_ior",
+    "KHR_materials_sheen",
+    "KHR_materials_transmission",
+    "KHR_materials_emissive_strength",
+}
+
+
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
 
 
 def read_glb_json(path: Path) -> dict[str, Any]:
@@ -83,8 +103,14 @@ def read_glb_json(path: Path) -> dict[str, Any]:
     return json.loads(raw[20 : 20 + json_len].decode("utf-8"))
 
 
-def check_gltf_contract(glb_path: Path, validator_pkg: Path) -> tuple[list[str], dict[str, Any]]:
-    """Verify gltf-validator 0 errors/warnings, triangle budget, revealZone extras, crashGrid flag & anchors."""
+def check_gltf_contract(
+    glb_path: Path,
+    car_glb_path: Path,
+    validator_pkg: Path,
+    manifest_path: Path | None,
+    decoder_ts: Path,
+) -> tuple[list[str], dict[str, Any]]:
+    """Verify gltf-validator, engine decodeSculptedGlb, zero texture extensions, budget, extras, anchors & manifest."""
     errors: list[str] = []
     doc = read_glb_json(glb_path)
     nodes = doc.get("nodes", [])
@@ -112,6 +138,49 @@ def check_gltf_contract(glb_path: Path, validator_pkg: Path) -> tuple[list[str],
             errors.append(f"Khronos gltf-validator failed: {val_issues}")
     else:
         errors.append(f"gltf-validator missing at {validator_pkg}")
+
+    # 1b. Engine glTF extension compatibility (reject KHR_texture_transform / unsupported extensions)
+    for ext_field in ("extensionsRequired", "extensionsUsed"):
+        bad_exts = [e for e in doc.get(ext_field, []) if e not in SUPPORTED_ENGINE_EXTENSIONS]
+        if bad_exts:
+            errors.append(f"GLB declares unsupported {ext_field}: {bad_exts}")
+    for mi, mat in enumerate(doc.get("materials", [])):
+        pbr = mat.get("pbrMetallicRoughness", {})
+        for tex_slot, info in (
+            ("baseColorTexture", pbr.get("baseColorTexture")),
+            ("metallicRoughnessTexture", pbr.get("metallicRoughnessTexture")),
+            ("normalTexture", mat.get("normalTexture")),
+            ("occlusionTexture", mat.get("occlusionTexture")),
+            ("emissiveTexture", mat.get("emissiveTexture")),
+        ):
+            if isinstance(info, dict) and (info.get("extensions") or info.get("texCoord")):
+                errors.append(
+                    f"Material[{mi}] '{mat.get('name')}' {tex_slot} uses unsupported texture extensions/texCoord: {info}"
+                )
+
+    # 1c. Run Voxelwright's actual decodeSculptedGlb() decoder via Node
+    engine_decode: dict[str, Any] = {}
+    if decoder_ts.exists():
+        decode_script = (
+            "import fs from 'node:fs';"
+            "import { pathToFileURL } from 'node:url';"
+            "const mod = await import(pathToFileURL(process.argv[1]).href);"
+            "const buf = fs.readFileSync(process.argv[2]);"
+            "const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);"
+            "const dec = await mod.decodeSculptedGlb(ab);"
+            "console.log(JSON.stringify({ ok: true, batches: dec.batches.length, triangles: Math.floor(dec.indices.length / 3), materials: dec.materials.length, images: dec.images.length }));"
+        )
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", decode_script, str(decoder_ts.resolve()), str(glb_path)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            errors.append(f"engine decodeSculptedGlb failed: {(proc.stderr or proc.stdout).strip()}")
+        else:
+            engine_decode = json.loads(proc.stdout.strip().splitlines()[-1])
+    else:
+        errors.append(f"Engine decoder missing at {decoder_ts}")
 
     # 2. Mesh nodes, triangle budget, revealZone & deformWithCrashGrid extras, UVs & normals
     total_tris = 0
@@ -170,6 +239,40 @@ def check_gltf_contract(glb_path: Path, validator_pkg: Path) -> tuple[list[str],
         errors.append(f"Missing or invalid engineBaySteamAnchor extra: {found_steam_anchor!r}")
     if not _valid_vec3(found_rad_anchor):
         errors.append(f"Missing or invalid radiatorAnchor extra: {found_rad_anchor!r}")
+    if engine_decode and engine_decode.get("triangles") != total_tris:
+        errors.append(
+            f"engine decodeSculptedGlb decoded {engine_decode.get('triangles')} tris != GLB {total_tris}"
+        )
+
+    # 3. Verify committed manifest hashes, counts & anchors match built files
+    manifest_ok = False
+    if manifest_path is not None:
+        if not manifest_path.exists():
+            errors.append(f"Manifest file missing at {manifest_path}")
+        else:
+            mdata = json.loads(manifest_path.read_text(encoding="utf-8"))
+            glb_sha = sha256_file(glb_path)
+            car_sha = sha256_file(car_glb_path)
+            m_out = mdata.get("output", {})
+            m_ref = mdata.get("referenceCar", {})
+            m_anc = mdata.get("anchors", {})
+            m_errs: list[str] = []
+            if m_out.get("sha256") != glb_sha:
+                m_errs.append(f"output.sha256 mismatch: manifest={m_out.get('sha256')} actual={glb_sha}")
+            if m_out.get("bytes") != glb_path.stat().st_size:
+                m_errs.append(f"output.bytes mismatch: manifest={m_out.get('bytes')} actual={glb_path.stat().st_size}")
+            if m_ref.get("sha256") != car_sha:
+                m_errs.append(f"referenceCar.sha256 mismatch: manifest={m_ref.get('sha256')} actual={car_sha}")
+            if m_out.get("stats", {}).get("totalTriangles") != total_tris:
+                m_errs.append("output.stats.totalTriangles mismatch vs GLB")
+            if m_anc.get("engineBaySteamAnchor") != found_steam_anchor:
+                m_errs.append("anchors.engineBaySteamAnchor mismatch vs GLB")
+            if m_anc.get("radiatorAnchor") != found_rad_anchor:
+                m_errs.append("anchors.radiatorAnchor mismatch vs GLB")
+            if m_errs:
+                errors.extend(f"Manifest mismatch ({manifest_path.name}): {me}" for me in m_errs)
+            else:
+                manifest_ok = True
 
     summary = {
         "totalTriangles": total_tris,
@@ -179,6 +282,8 @@ def check_gltf_contract(glb_path: Path, validator_pkg: Path) -> tuple[list[str],
         "trianglesByRevealZone": {k: zone_tris[k] for k in sorted(zone_tris)},
         "engineBaySteamAnchor": found_steam_anchor,
         "radiatorAnchor": found_rad_anchor,
+        "engineDecode": engine_decode,
+        "manifestVerified": manifest_ok,
         "gltfValidation": val_issues,
     }
     return errors, summary
@@ -257,27 +362,32 @@ def check_clearance_against_car(car_glb: Path, under_glb: Path) -> tuple[list[st
         jamb = bpy.data.objects.get(f"DoorJamb_{side}")
         ext_door = bpy.data.objects.get(f"Door_F{side}")
         cab_door = bpy.data.objects.get(f"Cabin.Door.{side}")
-        if jamb and ext_door and cab_door:
-            jbvh = under_bvhs[jamb.name]
-            pivot = ext_door.matrix_world.translation.copy()
-            rot_sgn = -1.0 if side == "L" else 1.0
-            moving = meshes_under(ext_door) + meshes_under(cab_door)
-            side_hits: dict[str, dict[str, int]] = {}
-            for deg in DOOR_SWEEP_ANGLES:
-                rot = (
-                    Matrix.Translation(pivot)
-                    @ Matrix.Rotation(math.radians(rot_sgn * deg), 4, "Z")
-                    @ Matrix.Translation(-pivot)
-                )
-                ang_hits: dict[str, int] = {}
-                for mo in moving:
-                    ov = jbvh.overlap(make_bvh(mo, rot))
-                    if ov:
-                        ang_hits[mo.name] = len(ov)
-                if ang_hits:
-                    side_hits[str(deg)] = ang_hits
-                    errors.append(f"DoorJamb_{side} overlaps swinging door at {deg} deg: {ang_hits}")
-            door_sweep_hits[f"DoorJamb_{side}"] = {"testedAngles": len(DOOR_SWEEP_ANGLES), "hits": side_hits}
+        if not (jamb and ext_door and cab_door):
+            errors.append(
+                f"Door swing clearance check missing required node(s) for side {side}: "
+                f"DoorJamb_{side}={bool(jamb)}, Door_F{side}={bool(ext_door)}, Cabin.Door.{side}={bool(cab_door)}"
+            )
+            continue
+        jbvh = under_bvhs[jamb.name]
+        pivot = ext_door.matrix_world.translation.copy()
+        rot_sgn = -1.0 if side == "L" else 1.0
+        moving = meshes_under(ext_door) + meshes_under(cab_door)
+        side_hits: dict[str, dict[str, int]] = {}
+        for deg in DOOR_SWEEP_ANGLES:
+            rot = (
+                Matrix.Translation(pivot)
+                @ Matrix.Rotation(math.radians(rot_sgn * deg), 4, "Z")
+                @ Matrix.Translation(-pivot)
+            )
+            ang_hits: dict[str, int] = {}
+            for mo in moving:
+                ov = jbvh.overlap(make_bvh(mo, rot))
+                if ov:
+                    ang_hits[mo.name] = len(ov)
+            if ang_hits:
+                side_hits[str(deg)] = ang_hits
+                errors.append(f"DoorJamb_{side} overlaps swinging door at {deg} deg: {ang_hits}")
+        door_sweep_hits[f"DoorJamb_{side}"] = {"testedAngles": len(DOOR_SWEEP_ANGLES), "hits": side_hits}
 
     # 3. Exterior envelope / underbody / silhouette protrusion check
     # Compute global exterior bounds and check no understructure vertex protrudes outside car silhouette or below underbody
@@ -398,9 +508,44 @@ def check_clearance_against_car(car_glb: Path, under_glb: Path) -> tuple[list[st
                         "carDist": round(float(c_hit[3]), 4) if c_hit[0] is not None else None,
                     }
                 )
-    # Bottom-up rays (sweeping underbody pan outside the 4 open wheel arches)
-    for x in np.linspace(-2.20, 2.20, 41):
-        for y in np.linspace(-0.55, 0.55, 19):
+    # Side rays (+Y and -Y looking inward across body, doors, fenders & quarter panels, excluding open wheel-arch apertures)
+    def _in_wheel_arch_side(xv: float, zv: float) -> bool:
+        for hx in (1.554, -1.397):
+            if math.hypot(xv - hx, zv - 0.3605) < 0.42:
+                return True
+        return False
+
+    for sgn_side, side_label in ((1.0, "left"), (-1.0, "right")):
+        for x in np.linspace(-2.35, 2.35, 47):
+            for z in np.linspace(0.22, 1.32, 23):
+                if _in_wheel_arch_side(float(x), float(z)):
+                    continue
+                orig = Vector((float(x), sgn_side * 2.2, float(z)))
+                direction = Vector((0.0, -sgn_side, 0.0))
+                u_hit = under_all_bvh.ray_cast(orig, direction)
+                if u_hit[0] is None:
+                    continue
+                c_hit = car_all_bvh.ray_cast(orig, direction)
+                if c_hit[0] is None or u_hit[3] + 1e-4 < c_hit[3]:
+                    poke_rays.append(
+                        {
+                            "dir": side_label,
+                            "origin": [round(orig.x, 3), round(orig.y, 3), round(orig.z, 3)],
+                            "underDist": round(float(u_hit[3]), 4),
+                            "carDist": round(float(c_hit[3]), 4) if c_hit[0] is not None else None,
+                        }
+                    )
+
+    # Bottom-up rays (full-width underbody sweep |Y|<=0.85, excluding only the 4 open wheel-well footprints)
+    def _in_wheel_well_bottom(xv: float, yv: float) -> bool:
+        if abs(yv) < 0.57:
+            return False
+        return (1.14 <= xv <= 1.96) or (-1.80 <= xv <= -0.99)
+
+    for x in np.linspace(-2.30, 2.30, 47):
+        for y in np.linspace(-0.85, 0.85, 29):
+            if _in_wheel_well_bottom(float(x), float(y)):
+                continue
             orig = Vector((float(x), float(y), -0.5))
             direction = Vector((0.0, 0.0, 1.0))
             u_hit = under_all_bvh.ray_cast(orig, direction)
@@ -582,6 +727,12 @@ def render_verification_shots(
     shots_meta["intact-check.png"] = {"path": str(out_intact), "seconds": round(dt, 2), "hiddenNodes": []}
     print(f"[check] Rendered {out_intact.name} in {dt:.1f}s", flush=True)
 
+    def _require_objs(names: list[str]) -> list[bpy.types.Object]:
+        missing = [n for n in names if n not in objs]
+        if missing:
+            raise RuntimeError(f"Expected car node(s) missing for verification render: {missing}")
+        return [objs[n] for n in names]
+
     # 2. hood-bumper-removed.png — hide hood, front bumper & grille
     front_hide_names = [
         "Paint_HOOD",
@@ -592,7 +743,7 @@ def render_verification_shots(
         "Light_marker_front_L",
         "Light_marker_front_R",
     ]
-    hidden_front = [objs[n] for n in front_hide_names if n in objs]
+    hidden_front = _require_objs(front_hide_names)
     for o in hidden_front:
         _set_hide_recursive(o, True)
     bpy.context.view_layer.update()
@@ -619,7 +770,7 @@ def render_verification_shots(
         "Light_reflex_L",
         "Light_reflex_R",
     ]
-    hidden_rear = [objs[n] for n in rear_hide_names if n in objs]
+    hidden_rear = _require_objs(rear_hide_names)
     for o in hidden_rear:
         _set_hide_recursive(o, True)
     bpy.context.view_layer.update()
@@ -636,7 +787,7 @@ def render_verification_shots(
     bpy.context.view_layer.update()
 
     # 4. wheel-fl-removed.png — closeup with FL_Roll hidden (shows caliper, rotor, knuckle, arms, strut, tie rod)
-    fl_roll = objs["FL_Roll"]
+    fl_roll = _require_objs(["FL_Roll"])[0]
     _set_hide_recursive(fl_roll, True)
     bpy.context.view_layer.update()
     out_wheel = render_dir / "wheel-fl-removed.png"
@@ -650,6 +801,23 @@ def render_verification_shots(
     _set_hide_recursive(fl_roll, False)
     bpy.context.view_layer.update()
 
+    # 5. door-fl-removed.png — door-off jamb view (shows continuous sill beam, hinge-pillar U-channel & hinges, B-pillar & striker)
+    hidden_door = _require_objs(["Door_FL", "Cabin.Door.L"])
+    for o in hidden_door:
+        _set_hide_recursive(o, True)
+    bpy.context.view_layer.update()
+    out_door = render_dir / "door-fl-removed.png"
+    dt = _render_view(scene, "CamDoorFLRemoved", (-0.15, 2.85, 0.85), (0.28, 0.78, 0.54), 38.0, out_door)
+    shots_meta["door-fl-removed.png"] = {
+        "path": str(out_door),
+        "seconds": round(dt, 2),
+        "hiddenNodes": sorted(o.name for o in hidden_door),
+    }
+    print(f"[check] Rendered {out_door.name} in {dt:.1f}s", flush=True)
+    for o in hidden_door:
+        _set_hide_recursive(o, False)
+    bpy.context.view_layer.update()
+
     return shots_meta
 
 
@@ -660,6 +828,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--understructure-glb", type=Path, default=DEFAULT_UNDERSTRUCTURE_GLB)
     p.add_argument("--render-dir", type=Path, default=DEFAULT_RENDER_DIR)
     p.add_argument("--report", type=Path, default=DEFAULT_REPORT)
+    p.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
+    p.add_argument("--decoder-ts", type=Path, default=DEFAULT_DECODER_TS)
     p.add_argument("--validator-pkg", type=Path, default=DEFAULT_VALIDATOR_PKG)
     p.add_argument("--samples", type=int, default=48)
     p.add_argument("--no-render", action="store_true")
@@ -672,13 +842,15 @@ def main() -> None:
     under_path = args.understructure_glb.resolve()
     print(f"[check] Verifying understructure GLB: {under_path} against {car_path}", flush=True)
 
-    contract_errors, contract_summary = check_gltf_contract(under_path, args.validator_pkg)
+    contract_errors, contract_summary = check_gltf_contract(
+        under_path, car_path, args.validator_pkg, args.manifest, args.decoder_ts
+    )
     clearance_errors, clearance_summary = check_clearance_against_car(car_path, under_path)
     all_errors = contract_errors + clearance_errors
 
     renders_meta: dict[str, Any] = {}
     if not args.no_render and not all_errors:
-        print(f"[check] Rendering 4 Cycles GPU verification shots -> {args.render_dir}", flush=True)
+        print(f"[check] Rendering 5 Cycles GPU verification shots -> {args.render_dir}", flush=True)
         renders_meta = render_verification_shots(car_path, under_path, args.render_dir, samples=args.samples)
 
     report = {
@@ -705,9 +877,11 @@ def main() -> None:
     print(
         f"[check] PASSED: {contract_summary['totalTriangles']:,} tris (budget {MIN_TRIANGLES:,}-{MAX_TRIANGLES:,}), "
         f"all 8 revealZones & anchors valid, gltf-validator 0 errors / 0 warnings, "
+        f"engine decodeSculptedGlb ok ({contract_summary['engineDecode'].get('batches')} batches), "
+        f"manifest sha256 verified={contract_summary['manifestVerified']}, "
         f"0 BVH overlaps across all {clearance_summary['testedCarMeshes']} intact car meshes "
         f"(exterior + wheels + 263K cabin), 0 door-swing overlaps across {len(DOOR_SWEEP_ANGLES)} angles, "
-        f"0 exterior poke-through rays.",
+        f"0 exterior poke-through rays (front/rear/sides/top/full-width-bottom).",
         flush=True,
     )
 
