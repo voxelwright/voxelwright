@@ -4,12 +4,17 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
   buildFullPlan,
   buildGate1Plan,
+  buildHeavyForwardArgs,
+  makeTri,
+  matchTriangles,
+  measureHeadroomVertical,
+  needsGpu,
   packGlbChunks,
   parseGlbChunks,
   parseSfVerifyArgs,
@@ -90,19 +95,20 @@ function buildSteeringRimRing(pivot, axis, radiusM = 0.17, tubeR = 0.016, segs =
 
 /**
  * Builds a valid glTF 2.0 binary GLB with exterior paint, glass, doors, wheels,
- * steering leather rim, accelerator & brake pedal quads, and roof headliner.
+ * steering leather rim, accelerator & brake pedal quads, and flat or sloped roof headliner.
  */
 function buildSyntheticCarGlb({
   steeringPivot = [0.42, 0.80, -0.38],
   steeringAxis = [-0.92, 0.39, 0],
   steeringRadius = 0.17,
-  accelFaceX = 0.815,
-  accelYRange = [0.22, 0.36],
-  accelZRange = [-0.26, -0.18],
-  brakeFaceX = 0.825,
-  brakeYRange = [0.24, 0.36],
-  brakeZRange = [-0.40, -0.32],
-  roofY = 1.40,
+  accelFaceX = 0.853,
+  accelYRange = [0.15, 0.34],
+  accelZRange = [-0.26, -0.12],
+  brakeFaceX = 0.885,
+  brakeYRange = [0.16, 0.32],
+  brakeZRange = [-0.42, -0.31],
+  roofY = 1.42,
+  roofRearY = null,
   includeRoof = true,
   includeAccel = true,
   paintOnlyGlass = false,
@@ -181,24 +187,19 @@ function buildSyntheticCarGlb({
   const mRoof = paintOnlyGlass ? 1 : 4
   const mTire = paintOnlyGlass ? 1 : 5
 
-  // Exterior body shell spanning 4.70 m x 1.44 m x 2.02 m
   addGeoNode('Body_Shell', buildQuad([[-2.35, 0.22, -1.01], [2.35, 0.22, -1.01], [2.35, 0.88, 1.01], [-2.35, 0.88, 1.01]], [0, 1, 0]), mPaint)
   addGeoNode('Glass_Windshield', buildQuad([[0.95, 0.90, -0.68], [0.95, 0.90, 0.68], [0.25, 1.38, 0.58], [0.25, 1.38, -0.58]], [0.6, 0.8, 0]), mGlass)
 
-  // Doors
   addGeoNode('Door_FL', buildQuad([[0.85, 0.30, -0.96], [-0.45, 0.30, -0.96], [-0.45, 0.92, -0.96], [0.85, 0.92, -0.96]], [0, 0, -1]), mPaint)
   addGeoNode('Door_FR', buildQuad([[0.85, 0.30, 0.96], [-0.45, 0.30, 0.96], [-0.45, 0.92, 0.96], [0.85, 0.92, 0.96]], [0, 0, 1]), mPaint)
 
-  // 4 Wheels
   for (const [tag, x, z] of [['FL', 1.45, -0.82], ['FR', 1.45, 0.82], ['RL', -1.40, -0.82], ['RR', -1.40, 0.82]]) {
     addGeoNode(`Wheel_${tag}`, buildQuad([[-0.35, -0.35, 0], [0.35, -0.35, 0], [0.35, 0.35, 0], [-0.35, 0.35, 0]], [0, 0, Math.sign(z)]), mTire, { translation: [x, 0.35, z] })
   }
 
-  // Steering wheel leather rim
   const rimGeo = buildSteeringRimRing(steeringPivot, steeringAxis, steeringRadius, 0.016, 24)
   addGeoNode('Cabin.Steering', rimGeo, mRim)
 
-  // Accelerator pedal face (vertical pad at accelFaceX facing -X toward driver)
   if (includeAccel) {
     addGeoNode(
       'Cabin.Pedal.Accelerator',
@@ -215,7 +216,6 @@ function buildSyntheticCarGlb({
     )
   }
 
-  // Brake pedal face
   addGeoNode(
     'Cabin.Pedal.Brake',
     buildQuad(
@@ -230,16 +230,16 @@ function buildSyntheticCarGlb({
     mPedal,
   )
 
-  // Roof headliner quad above driver
   if (includeRoof) {
+    const rearY = roofRearY ?? roofY
     addGeoNode(
       'Interior.Headliner',
       buildQuad(
         [
-          [-0.85, roofY, -0.65],
+          [-0.85, rearY, -0.65],
           [0.45, roofY, -0.65],
           [0.45, roofY, 0.65],
-          [-0.85, roofY, 0.65],
+          [-0.85, rearY, 0.65],
         ],
         [0, -1, 0],
       ),
@@ -261,22 +261,24 @@ function buildSyntheticCarGlb({
   }, bin)
 }
 
+/**
+ * Clean seated spec driving the REAL repo skinned `.chr` character (`engine/sf/characters/style-c.chr`)
+ * from `animOrigin = [0.12, 0.30, -0.38]`.
+ * At this origin:
+ *   - Real skinned right foot front reaches X = 0.843 m -> 10.0 mm clear of accelerator at X = 0.853 m.
+ *   - Real skinned hands reach the 16 mm steering leather rim via real 2-bone arm IK.
+ *   - Real skinned head crown sits at Y = 1.298 m -> 122 mm below roof at Y = 1.42 m.
+ */
 function makeCleanSpec(overrides = {}) {
   const base = {
     id: 'test_coupe',
     axes: { forward: '+X', up: '+Y', right: '+Z' },
     driver: {
-      seatHip: [0.02, 0.48, -0.38],
-      animOrigin: [0.12, 0.28, -0.38],
-      eye: [-0.12, 1.12, -0.38],
-      headTop: [-0.12, 1.24, -0.38],
-      ankles: {
-        left: [0.50, 0.30, -0.52],
-        right: [0.59, 0.30, -0.22],
-      },
-      // Horizontal sole (pitch=0): right shoe extends X = 0.59 + 0.215 = 0.805 m -> 10 mm clear of pedal at X=0.815 m!
-      shoePitch: [0, 0],
-      shoeSizeMeters: [0.275, 0.092, 0.098],
+      seatHip: [0.0, 0.51, -0.38],
+      animOrigin: [0.12, 0.30, -0.38],
+      eye: [-0.04, 1.15, -0.38],
+      cabinHeightMeters: 1.12,
+      cabinHalfWidthMeters: 0.35,
     },
     steering: {
       node: 'Cabin.Steering',
@@ -286,20 +288,20 @@ function makeCleanSpec(overrides = {}) {
       radiusMeters: 0.17,
       gripOffsetMeters: 0,
       gripAngleRad: 0.25,
+      checkTurnAngles: [0, 0.4, -0.4],
     },
     pedals: {
       accelerator: {
         node: 'Cabin.Pedal.Accelerator',
         materials: ['Interior.PedalPad'],
-        // Top-hung pivot at y=0.48; +Z rotation swings bottom of pedal FORWARD (+X, away from driver) when pressed.
-        pivot: [0.815, 0.48, -0.22],
+        pivot: [0.853, 0.48, -0.20],
         axis: [0, 0, 1],
         maxTravelRad: 0.32,
       },
       brake: {
         node: 'Cabin.Pedal.Brake',
         materials: ['Interior.PedalPad'],
-        pivot: [0.825, 0.48, -0.36],
+        pivot: [0.885, 0.48, -0.36],
         axis: [0, 0, 1],
         maxTravelRad: 0.24,
       },
@@ -322,30 +324,43 @@ function makeCleanSpec(overrides = {}) {
   return structuredClone({ ...base, ...overrides })
 }
 
-// ── 1. CLI Argument Validation & Heavy Queue Routing ──────────────────────────
+// ── 1. CLI Argument Validation, Queue Coupling & Path Resolution ──────────────
 
-test('parseSfVerifyArgs validates --gate1, --full, --check-driver, and rejects malformed inputs', () => {
+test('parseSfVerifyArgs validates modes, rejects GPU queue bypass flags on --gate1, and defaults --full to day+night', () => {
   assert.equal(parseSfVerifyArgs(['--help']).help, true)
 
   const g1 = parseSfVerifyArgs(['--gate1', 'ext.glb', '--out', '/tmp/out'])
   assert.equal(g1.mode, 'gate1')
   assert.equal(g1.paint, 'mirror')
-  assert.equal(g1.gate1, 'ext.glb')
-  assert.equal(g1.out, '/tmp/out')
+  assert.equal(needsGpu(g1), true)
 
-  const g1Silver = parseSfVerifyArgs(['--gate1=ext.glb', '--paint=silver', '--dry-run'])
-  assert.equal(g1Silver.paint, 'silver')
-  assert.equal(g1Silver.dryRun, true)
+  const g1Dry = parseSfVerifyArgs(['--gate1=ext.glb', '--paint=silver', '--dry-run'])
+  assert.equal(g1Dry.paint, 'silver')
+  assert.equal(needsGpu(g1Dry), false)
 
-  const full = parseSfVerifyArgs(['--full', 'pkg/', '--spec', 'rig.json', '--out', '/tmp/full', '--night', '--skip-gpu'])
-  assert.equal(full.mode, 'full')
-  assert.equal(full.paint, 'authored')
-  assert.equal(full.night, true)
-  assert.equal(full.skipGpu, true)
+  // Review finding #5: --skip-gpu / --check-driver MUST be rejected with --gate1 so GPU never bypasses heavy.mjs!
+  assert.throws(() => parseSfVerifyArgs(['--gate1', 'car.glb', '--out', 'out', '--skip-gpu']), /--skip-gpu cannot be combined with --gate1/)
+  assert.throws(() => parseSfVerifyArgs(['--gate1', 'car.glb', '--out', 'out', '--check-driver']), /--check-driver cannot be combined with --gate1/)
+
+  // Review finding #7: --full includes night captures by default, --day-only opts out, --night kept as alias.
+  const fullDefault = parseSfVerifyArgs(['--full', 'pkg/', '--spec', 'rig.json', '--out', '/tmp/full'])
+  assert.equal(fullDefault.mode, 'full')
+  assert.equal(fullDefault.night, true)
+  assert.equal(needsGpu(fullDefault), true)
+
+  const fullDayOnly = parseSfVerifyArgs(['--full', 'pkg/', '--spec', 'rig.json', '--out', '/tmp/full', '--day-only'])
+  assert.equal(fullDayOnly.night, false)
+
+  const fullNightAlias = parseSfVerifyArgs(['--full', 'pkg/', '--spec', 'rig.json', '--out', '/tmp/full', '--night', '--skip-gpu'])
+  assert.equal(fullNightAlias.night, true)
+  assert.equal(fullNightAlias.skipGpu, true)
+  assert.equal(needsGpu(fullNightAlias), false)
+
+  assert.throws(() => parseSfVerifyArgs(['--full', 'pkg/', '--spec', 'rig.json', '--out', 'o', '--night', '--day-only']), /Cannot combine --night and --day-only/)
 
   const drv = parseSfVerifyArgs(['--check-driver', 'car.glb', '--spec', 'rig.json'])
   assert.equal(drv.mode, 'check-driver')
-  assert.equal(drv.checkDriverTarget, 'car.glb')
+  assert.equal(needsGpu(drv), false)
 
   assert.throws(() => parseSfVerifyArgs([]), /Specify a mode/)
   assert.throws(() => parseSfVerifyArgs(['--gate1', 'a.glb', '--full', 'b.glb', '--spec', 'r.json', '--out', 'o']), /not both/)
@@ -356,7 +371,7 @@ test('parseSfVerifyArgs validates --gate1, --full, --check-driver, and rejects m
   assert.throws(() => parseSfVerifyArgs(['--bogus']), /Unknown option/)
 })
 
-test('shouldRouteThroughHeavyQueue routes GPU work through heavy.mjs and avoids double-queueing', () => {
+test('shouldRouteThroughHeavyQueue stays coupled to needsGpu and buildHeavyForwardArgs resolves relative paths', () => {
   const g1 = parseSfVerifyArgs(['--gate1', 'ext.glb', '--out', '/tmp/out'])
   assert.equal(shouldRouteThroughHeavyQueue(g1, {}), true)
   assert.equal(shouldRouteThroughHeavyQueue({ ...g1, noQueue: true }, {}), false)
@@ -367,13 +382,25 @@ test('shouldRouteThroughHeavyQueue routes GPU work through heavy.mjs and avoids 
   const fullSkip = parseSfVerifyArgs(['--full', 'pkg', '--spec', 'r.json', '--out', '/tmp/o', '--skip-gpu'])
   assert.equal(shouldRouteThroughHeavyQueue(fullSkip, {}), false)
 
-  const drv = parseSfVerifyArgs(['--check-driver', 'a.glb', '--spec', 'r.json'])
-  assert.equal(shouldRouteThroughHeavyQueue(drv, {}), false)
+  // Review finding #6: relative paths resolved against caller cwd before forwarding to heavy.mjs!
+  const fakeCwd = '/tmp/caller/subdir'
+  const fwdGate1 = buildHeavyForwardArgs(['--gate1', './ext.glb', '--out=../out-g1', '--paint', 'mirror'], 'gate1', fakeCwd)
+  const g1Idx = fwdGate1.indexOf('--gate1')
+  assert.equal(fwdGate1[g1Idx + 1], resolve(fakeCwd, './ext.glb'))
+  assert.ok(isAbsolute(fwdGate1[g1Idx + 1]))
+  const outEq = fwdGate1.find((a) => a.startsWith('--out='))
+  assert.equal(outEq, `--out=${resolve(fakeCwd, '../out-g1')}`)
+  assert.ok(fwdGate1.includes('--no-queue'))
+
+  const fwdFull = buildHeavyForwardArgs(['--full=pkg', '--spec', 'specs/rig.json', '--out', 'verify-out'], 'full', fakeCwd)
+  assert.ok(fwdFull.includes(`--full=${resolve(fakeCwd, 'pkg')}`))
+  assert.equal(fwdFull[fwdFull.indexOf('--spec') + 1], resolve(fakeCwd, 'specs/rig.json'))
+  assert.equal(fwdFull[fwdFull.indexOf('--out') + 1], resolve(fakeCwd, 'verify-out'))
 })
 
 // ── 2. Plan Generation, Paint Check-Coat Patching & SHA-256 Provenance ────────
 
-test('buildGate1Plan and buildFullPlan generate required fixed SF and studio frames', () => {
+test('buildGate1Plan and buildFullPlan generate required SF daylight, night, and studio frames', () => {
   const bounds = { min: [-2.35, 0, -1.01], max: [2.35, 1.44, 1.01], size: [4.7, 1.44, 2.02] }
   const g1 = buildGate1Plan(bounds, { paint: 'mirror' })
   assert.deepEqual(
@@ -384,18 +411,20 @@ test('buildGate1Plan and buildFullPlan generate required fixed SF and studio fra
   assert.equal(g1.shots.filter((s) => s.env === 'podium').length, 1)
 
   const spec = validateRigSpec(makeCleanSpec()).normalized
+  // Default full plan includes both daylight and night captures (9 shots).
+  const fDefault = buildFullPlan(bounds, spec)
+  assert.equal(fDefault.shots.length, 9)
+  assert.ok(fDefault.shots.some((s) => s.file === 'night-front.png' && s.hour === 22.5 && s.lamps.head > 0))
+  assert.ok(fDefault.shots.some((s) => s.file === 'night-rear.png' && s.lamps.brake > 0))
+  assert.ok(fDefault.shots.some((s) => s.file === 'night-cabin.png'))
+
+  // Day-only plan has the 6 daylight shots.
   const fDay = buildFullPlan(bounds, spec, { night: false })
   assert.deepEqual(
     fDay.shots.map((s) => s.file),
     ['tier-L0.png', 'detail-side.png', 'detail-rear.png', 'cabin-driving.png', 'driver-door-full.png', 'detail-window.png'],
   )
   assert.ok(fDay.shots.find((s) => s.name === 'driver-door-full').doors[0] > 0.5)
-
-  const fNight = buildFullPlan(bounds, spec, { night: true })
-  assert.equal(fNight.shots.length, 9)
-  assert.ok(fNight.shots.some((s) => s.file === 'night-front.png' && s.hour === 22.5 && s.lamps.head > 0))
-  assert.ok(fNight.shots.some((s) => s.file === 'night-rear.png' && s.lamps.brake > 0))
-  assert.ok(fNight.shots.some((s) => s.file === 'night-cabin.png'))
 })
 
 test('patchGlbPaintCoat applies mirror and silver check coats while preserving BIN bytes verbatim', () => {
@@ -415,7 +444,6 @@ test('patchGlbPaintCoat applies mirror and silver check coats while preserving B
   assert.equal(parsedMirror.gltf.materials[0].pbrMetallicRoughness.metallicFactor, 0.98)
   assert.equal(parsedMirror.gltf.materials[0].pbrMetallicRoughness.roughnessFactor, 0.035)
   assert.equal(parsedMirror.gltf.materials[0].extensions.KHR_materials_clearcoat.clearcoatFactor, 1.0)
-  // Glass & rubber stay untouched
   assert.equal(parsedMirror.gltf.materials[1].name, 'Solar_Glass')
   assert.equal(parsedMirror.gltf.materials[1].pbrMetallicRoughness.metallicFactor, undefined)
 
@@ -424,7 +452,6 @@ test('patchGlbPaintCoat applies mirror and silver check coats while preserving B
   assert.equal(parsedSilver.gltf.materials[0].pbrMetallicRoughness.metallicFactor, 0.85)
   assert.equal(parsedSilver.gltf.materials[0].pbrMetallicRoughness.roughnessFactor, 0.16)
 
-  // Zero-match paint coat fails closed instead of silently becoming a no-op
   const noPaintGlb = buildSyntheticCarGlb({ paintOnlyGlass: true })
   assert.throws(() => patchGlbPaintCoat(noPaintGlb, 'mirror'), /0 exterior paint materials matched/)
 })
@@ -449,11 +476,13 @@ test('runGate1 --dry-run and runFullVerify --skip-gpu record exact SHA-256 prove
     assert.equal(diskG1.input.sha256, sha256Buffer(glb))
 
     const fullReport = await runFullVerify(parseSfVerifyArgs(['--full', glbPath, '--spec', specPath, '--out', fullOut, '--skip-gpu']))
-    assert.equal(fullReport.ok, true)
+    assert.equal(fullReport.ok, true, JSON.stringify(fullReport.findings))
     assert.equal(fullReport.gpuExecuted, false)
+    assert.equal(fullReport.plan.shots.length, 9, 'default --full plan includes day + night')
     assert.equal(fullReport.inputs.hi.sha256, sha256Buffer(glb))
     assert.equal(fullReport.inputs.spec.sha256, sha256Buffer(readFileSync(specPath)))
     assert.equal(fullReport.driverFit.ok, true)
+    assert.equal(fullReport.driverFit.source, 'skinned-chr')
     const diskFull = JSON.parse(readFileSync(join(fullOut, 'sf-verify-report.json'), 'utf8'))
     assert.equal(diskFull.driverFit.ok, true)
   } finally {
@@ -461,103 +490,181 @@ test('runGate1 --dry-run and runFullVerify --skip-gpu record exact SHA-256 prove
   }
 })
 
-// ── 3. Rig Spec Validation Controls ───────────────────────────────────────────
+// ── 3. Rig Spec & Empty Selector Controls ─────────────────────────────────────
 
-test('validateRigSpec enforces axes, separate seatHip vs animOrigin, doors, and wheel pivots', () => {
+test('validateRigSpec enforces axes, separate seatHip vs animOrigin, doors, wheels, and rejects empty selectors', () => {
   const clean = makeCleanSpec()
   assert.equal(validateRigSpec(clean).ok, true)
 
   const badAxes = makeCleanSpec({ axes: { forward: '+X', up: '+Z', right: '-Y' } })
-  const rAxes = validateRigSpec(badAxes)
-  assert.equal(rAxes.ok, false)
-  assert.ok(rAxes.errors.some((e) => e.includes('spec.axes')))
+  assert.ok(validateRigSpec(badAxes).errors.some((e) => e.includes('spec.axes')))
 
   const sameOrigin = makeCleanSpec()
   sameOrigin.driver.animOrigin = [...sameOrigin.driver.seatHip]
-  const rSame = validateRigSpec(sameOrigin)
-  assert.equal(rSame.ok, false)
-  assert.ok(rSame.errors.some((e) => e.includes('seatHip') && e.includes('animOrigin')))
+  assert.ok(validateRigSpec(sameOrigin).errors.some((e) => e.includes('seatHip') && e.includes('animOrigin')))
 
   const badDoor = makeCleanSpec()
-  badDoor.doors.fl.pivot = [0.85, 0.55, 0.96] // wrong Z sign for left door!
-  const rDoor = validateRigSpec(badDoor)
-  assert.equal(rDoor.ok, false)
-  assert.ok(rDoor.errors.some((e) => e.includes('doors.fl.pivot')))
+  badDoor.doors.fl.pivot = [0.85, 0.55, 0.96]
+  assert.ok(validateRigSpec(badDoor).errors.some((e) => e.includes('doors.fl.pivot')))
 
   const badWheels = makeCleanSpec()
   badWheels.wheels.fl.pivot = [-2.0, 0.35, -0.82]
   badWheels.wheels.fr.pivot = [-2.0, 0.35, 0.82]
-  const rWheels = validateRigSpec(badWheels)
-  assert.equal(rWheels.ok, false)
-  assert.ok(rWheels.errors.some((e) => e.includes('front axle X')))
+  assert.ok(validateRigSpec(badWheels).errors.some((e) => e.includes('front axle X')))
+
+  // Review finding #4: empty selector `{}` on footrest MUST fail hard (never match all triangles!).
+  const emptyFootrest = makeCleanSpec()
+  emptyFootrest.pedals.footrest = {}
+  const rEmpty = validateRigSpec(emptyFootrest)
+  assert.equal(rEmpty.ok, false)
+  assert.ok(rEmpty.errors.some((e) => e.includes('footrest')))
+
+  const glb = buildSyntheticCarGlb()
+  const rFitEmpty = runDriverFitCheck(glb, emptyFootrest)
+  assert.equal(rFitEmpty.ok, false)
+  assert.ok(rFitEmpty.failures.some((f) => f.code === 'SPEC_INVALID' && f.message.includes('footrest')))
+
+  assert.throws(() => matchTriangles([], { nodes: [], materials: [], nodePattern: null, materialPattern: null }), /empty triangle selector/i)
 })
 
-// ── 4. Driver-vs-Exported-GLB-Triangle Fit Controls (Positive & Negative) ─────
+// ── 4. Real Skinned Driver vs Exported GLB Triangle Controls ──────────────────
 
-test('POSITIVE CONTROL: clean seated pose passes with exact mm distances against GLB triangles', () => {
+test('POSITIVE CONTROL: real skinned .chr driver passes with exact mm distances against GLB triangles', () => {
   const glb = buildSyntheticCarGlb()
   const spec = makeCleanSpec()
   const res = runDriverFitCheck(glb, spec)
   assert.equal(res.ok, true, JSON.stringify(res.failures))
+  assert.equal(res.source, 'skinned-chr')
   assert.ok(res.matchedTriangles.steeringRim > 100)
   assert.equal(res.matchedTriangles.accelerator, 2)
   assert.equal(res.matchedTriangles.brake, 2)
   assert.equal(res.matchedTriangles.roof, 2)
-  // Exact mm measurements:
-  // Right shoe front at X = 0.59 + 0.215 = 0.805 m, accelerator pad at X = 0.815 m -> 10.0 mm clearance at rest!
-  assert.ok(Math.abs(res.metricsMm.rightShoeToAcceleratorMinMm - 10.0) < 0.2, `expected ~10.0 mm accel gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
+  // Exact mm measurements from real skinned style-c.chr:
+  // Right foot front at X = 0.843 m vs accelerator pad at X = 0.853 m -> ~10.0 mm clearance at rest!
+  assert.ok(Math.abs(res.metricsMm.rightShoeToAcceleratorMinMm - 10.0) < 1.0, `expected ~10 mm accel gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
   assert.equal(res.metricsMm.shoeMaxPenetrationMm, 0)
-  // Hands placed on rim centerlines with 22mm box half-extent overlapping 16mm tube -> 0 mm gap!
-  assert.ok(res.metricsMm.leftHandToRimMaxMm < 1.0)
-  assert.ok(res.metricsMm.rightHandToRimMaxMm < 1.0)
-  // Roof at Y=1.40 m, headTop at Y=1.24 m -> exactly 160.0 mm headroom!
-  assert.ok(Math.abs(res.metricsMm.headToRoofVerticalMm - 160.0) < 0.2, `expected ~160.0 mm headroom, got ${res.metricsMm.headToRoofVerticalMm}`)
+  assert.ok(res.metricsMm.leftHandToRimMaxMm < 15.0)
+  assert.ok(res.metricsMm.rightHandToRimMaxMm < 15.0)
+  // Real skinned head crown at Y = 1.298 m vs roof at Y = 1.420 m -> ~122 mm headroom!
+  assert.ok(Math.abs(res.metricsMm.headToRoofVerticalMm - 122.0) < 3.0, `expected ~122 mm headroom, got ${res.metricsMm.headToRoofVerticalMm}`)
+})
+
+test('REGRESSION (Blocker #1): moving animOrigin to [10, 10, 10] FAILS hand, pedal, AND roof checks', () => {
+  const glb = buildSyntheticCarGlb()
+
+  // 1a. Real skinned .chr path (even if explicit ankles & headTop are still inside the cabin!)
+  const farChrSpec = makeCleanSpec()
+  farChrSpec.driver.animOrigin = [10, 10, 10]
+  farChrSpec.driver.ankles = { left: [0.50, 0.25, -0.50], right: [0.65, 0.25, -0.20] }
+  farChrSpec.driver.headTop = [0.05, 1.29, -0.36]
+  const resChr = runDriverFitCheck(glb, farChrSpec)
+  assert.equal(resChr.ok, false)
+  assert.ok(resChr.failures.some((f) => f.code === 'HAND_OFF_RIM'), 'hands from animOrigin=[10,10,10] must fail HAND_OFF_RIM')
+  assert.ok(resChr.metricsMm.leftHandToRimMaxMm > 10_000, `expected >10,000 mm hand gap, got ${resChr.metricsMm.leftHandToRimMaxMm}`)
+  assert.ok(resChr.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE'), 'feet from animOrigin=[10,10,10] must fail SHOE_PEDAL_UNREACHABLE')
+  assert.ok(resChr.failures.some((f) => f.code === 'HEAD_ROOF_OUTSIDE_FOOTPRINT'), 'skinned head from animOrigin=[10,10,10] must fail HEAD_ROOF_OUTSIDE_FOOTPRINT')
+
+  // 1b. Synthetic rig mode (offsets strictly relative to animOrigin)
+  const rigSpec = makeCleanSpec()
+  rigSpec.driver.rig = {
+    leftHandOffset: [0.30, 0.54, -0.165],
+    rightHandOffset: [0.30, 0.54, 0.165],
+    leftAnkleOffset: [0.38, -0.05, -0.14],
+    rightAnkleOffset: [0.508, -0.05, 0.18],
+    headTopOffset: [-0.10, 0.99, 0],
+  }
+  const resRigOk = runDriverFitCheck(glb, rigSpec)
+  assert.equal(resRigOk.source, 'synthetic-rig')
+  assert.equal(resRigOk.ok, true, JSON.stringify(resRigOk.failures))
+
+  rigSpec.driver.animOrigin = [10, 10, 10]
+  const resRigFar = runDriverFitCheck(glb, rigSpec)
+  assert.equal(resRigFar.ok, false)
+  assert.ok(resRigFar.failures.some((f) => f.code === 'HAND_OFF_RIM'))
+  assert.ok(resRigFar.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE'))
+  assert.ok(resRigFar.failures.some((f) => f.code === 'HEAD_ROOF_OUTSIDE_FOOTPRINT'))
+})
+
+test('REGRESSION (High #2): strokes=[0.5, 1] with far ankle FAILS accelerator reach check', () => {
+  const glb = buildSyntheticCarGlb()
+  const spec = makeCleanSpec()
+  spec.pedals.accelerator.strokes = [0.5, 1]
+  spec.driver.ankles = { left: [0.50, 0.25, -0.50], right: [-1.0, 0.25, -0.20] }
+  const res = runDriverFitCheck(glb, spec)
+  assert.equal(res.ok, false, 'far right ankle with strokes=[0.5, 1] must FAIL reach check')
+  assert.ok(res.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE' && f.pedal === 'accelerator'))
+  assert.ok(res.metricsMm.rightShoeToAcceleratorMinMm > 500, `expected >500 mm unreachable gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
+})
+
+test('REGRESSION (High #3): exact vertical ray-cast headroom (outside footprint, sloped roof, and penetration)', () => {
+  // 3a. Head outside roof horizontal footprint (`headTop = [4, 3, 0]`) MUST fail hard (no unsigned 3D fallback!)
+  const glbFlat = buildSyntheticCarGlb({ roofY: 1.42 })
+  const outsideSpec = makeCleanSpec()
+  outsideSpec.driver.headTop = [4, 3, 0]
+  const resOut = runDriverFitCheck(glbFlat, outsideSpec)
+  assert.equal(resOut.ok, false)
+  assert.ok(resOut.failures.some((f) => f.code === 'HEAD_ROOF_OUTSIDE_FOOTPRINT'))
+
+  // 3b. Sloped roof: front X=0.45 at Y=1.45, rear X=-0.85 at Y=1.20 (rear vertex is 90 mm BELOW headTop Y=1.29!).
+  // At skinned head X ~ 0.08, exact barycentric roof plane Y is ~1.379 m -> ~89 mm vertical clearance (>= 35 mm -> PASS!).
+  const glbSloped = buildSyntheticCarGlb({ roofY: 1.45, roofRearY: 1.20 })
+  const slopedSpec = makeCleanSpec()
+  const resSloped = runDriverFitCheck(glbSloped, slopedSpec)
+  assert.equal(resSloped.ok, true, `sloped roof should pass with exact barycentric clearance: ${JSON.stringify(resSloped.failures)}`)
+  assert.ok(resSloped.metricsMm.headToRoofVerticalMm > 75 && resSloped.metricsMm.headToRoofVerticalMm < 105,
+    `expected ~89 mm sloped clearance, got ${resSloped.metricsMm.headToRoofVerticalMm}`)
+
+  // Direct unit check of exact barycentric vertical ray intersection on a sloped triangle:
+  const slopedTri = makeTri([[0, 1.0, 0], [1, 2.0, 0], [0, 1.0, 1]])
+  const hit = measureHeadroomVertical([0.4, 1.2, 0.2], [slopedTri])
+  assert.equal(hit.covered, true)
+  assert.equal(hit.penetrated, false)
+  assert.ok(Math.abs(hit.roofYM - 1.4) < 1e-6)
+  assert.ok(Math.abs(hit.clearanceMm - 200.0) < 1e-4)
+
+  // 3c. Head poking through/above roof (`headTop.y = 1.48 > roofY = 1.42`) MUST fail with HEAD_ROOF_PENETRATION!
+  const pokeSpec = makeCleanSpec()
+  pokeSpec.driver.headTop = [0.05, 1.48, -0.36]
+  const resPoke = runDriverFitCheck(glbFlat, pokeSpec)
+  assert.equal(resPoke.ok, false)
+  assert.ok(resPoke.failures.some((f) => f.code === 'HEAD_ROOF_PENETRATION'))
 })
 
 test('NEGATIVE CONTROL: shoe intersecting a rotated accelerator pedal triangle FAILS with exact penetration', () => {
-  const glb = buildSyntheticCarGlb({ accelFaceX: 0.815 })
+  const glb = buildSyntheticCarGlb({ accelFaceX: 0.853 })
   const spec = makeCleanSpec()
   // Reverse the pedal rotation axis (-Z instead of +Z) so pressing the pedal swings the pad BACKWARD (-X)
-  // straight into the driver's right shoe (which is cleanly 10 mm clear at rest stroke=0)!
+  // straight into the real skinned right shoe (which is cleanly ~10 mm clear at rest stroke=0)!
   spec.pedals.accelerator.axis = [0, 0, -1]
   spec.pedals.accelerator.maxTravelRad = 0.25
   const res = runDriverFitCheck(glb, spec)
   assert.equal(res.ok, false, 'rotated pedal intersecting shoe must FAIL')
   const restPose = res.poses.find((p) => p.kind === 'accelerator' && p.stroke === 0)
   const fullPose = res.poses.find((p) => p.kind === 'accelerator' && p.stroke === 1)
-  assert.equal(restPose.rightHitPairs, 0, 'shoe is clear at rest stroke=0 (proves rotated triangle check!)')
-  assert.ok(Math.abs(restPose.rightClearanceMm - 10.0) < 0.2)
-  assert.ok(fullPose.rightHitPairs > 0, 'shoe collides when accelerator rotates into foot at stroke=1')
+  assert.equal(restPose.rightHitPairs, 0, 'real skinned shoe is clear at rest stroke=0')
+  assert.ok(restPose.rightClearanceMm > 8.0 && restPose.rightClearanceMm < 12.0)
+  assert.ok(fullPose.rightHitPairs > 0, 'real skinned shoe collides when accelerator rotates into foot at stroke=1')
   assert.ok(fullPose.rightPenetrationMm > 5.0, `expected > 5 mm exact penetration, got ${fullPose.rightPenetrationMm}`)
   assert.ok(res.failures.some((f) => f.code === 'SHOE_PEDAL_PENETRATION' && f.pedal === 'accelerator' && f.stroke === 1))
 })
 
 test('NEGATIVE CONTROL: hands off steering rim beyond threshold FAILS with exact mm distance', () => {
-  const glb = buildSyntheticCarGlb()
+  // Move the steering wheel 250 mm too far forward so real skinned arms cannot reach the rim!
+  const farPivot = [0.67, 0.80, -0.38]
+  const glb = buildSyntheticCarGlb({ steeringPivot: farPivot })
   const spec = makeCleanSpec()
-  // Pull hands 75 mm backward (-X) away from the steering wheel rim.
-  spec.driver.handOffsetMeters = [-0.075, 0, 0]
+  spec.steering.pivot = farPivot
   const res = runDriverFitCheck(glb, spec)
   assert.equal(res.ok, false)
   assert.ok(res.failures.some((f) => f.code === 'HAND_OFF_RIM' && f.side === 'left'))
   assert.ok(res.failures.some((f) => f.code === 'HAND_OFF_RIM' && f.side === 'right'))
-  // Tilted rim (axis [-0.92, 0.39, 0]) shifted -75 mm along -X -> ~29 mm exact 3D air gap (> 15 mm threshold)
-  assert.ok(res.metricsMm.leftHandToRimMaxMm > 25 && res.metricsMm.leftHandToRimMaxMm < 35, `got ${res.metricsMm.leftHandToRimMaxMm} mm`)
-})
-
-test('NEGATIVE CONTROL: head colliding with or too close to roof FAILS', () => {
-  const glb = buildSyntheticCarGlb({ roofY: 1.255 }) // only 15 mm above headTop (1.24 m), threshold is 35 mm
-  const spec = makeCleanSpec()
-  const res = runDriverFitCheck(glb, spec)
-  assert.equal(res.ok, false)
-  assert.ok(res.failures.some((f) => f.code === 'HEAD_ROOF_CLEARANCE'))
-  assert.ok(Math.abs(res.metricsMm.headToRoofVerticalMm - 15.0) < 0.2)
+  assert.ok(res.metricsMm.leftHandToRimMaxMm > 30, `got ${res.metricsMm.leftHandToRimMaxMm} mm`)
+  assert.ok(res.metricsMm.rightHandToRimMaxMm > 30, `got ${res.metricsMm.rightHandToRimMaxMm} mm`)
 })
 
 test('NEGATIVE CONTROL (ZERO-MATCH GUARD): missing or mismatched part names FAIL hard', () => {
   const glb = buildSyntheticCarGlb()
 
-  // 1. Mismatched steering rim material
   const badRim = makeCleanSpec()
   badRim.steering.rimMaterials = ['NonExistent.Leather']
   const rRim = runDriverFitCheck(glb, badRim)
@@ -565,14 +672,12 @@ test('NEGATIVE CONTROL (ZERO-MATCH GUARD): missing or mismatched part names FAIL
   assert.equal(rRim.matchedTriangles.steeringRim, 0)
   assert.ok(rRim.failures.some((f) => f.code === 'ZERO_TRIANGLES_MATCHED' && f.part === 'steeringRim'))
 
-  // 2. Missing accelerator mesh in exported GLB
   const glbNoAccel = buildSyntheticCarGlb({ includeAccel: false })
   const rAccel = runDriverFitCheck(glbNoAccel, makeCleanSpec())
   assert.equal(rAccel.ok, false)
   assert.equal(rAccel.matchedTriangles.accelerator, 0)
   assert.ok(rAccel.failures.some((f) => f.code === 'ZERO_TRIANGLES_MATCHED' && f.part === 'accelerator'))
 
-  // 3. Missing roof mesh in exported GLB
   const glbNoRoof = buildSyntheticCarGlb({ includeRoof: false })
   const rRoof = runDriverFitCheck(glbNoRoof, makeCleanSpec())
   assert.equal(rRoof.ok, false)
@@ -580,7 +685,7 @@ test('NEGATIVE CONTROL (ZERO-MATCH GUARD): missing or mismatched part names FAIL
   assert.ok(rRoof.failures.some((f) => f.code === 'ZERO_TRIANGLES_MATCHED' && f.part === 'roof'))
 })
 
-test('CLI subprocess exit codes: 0 on pass, 1 on driver-fit failure, 2 on usage error', () => {
+test('CLI subprocess exit codes: 0 on pass, 1 on driver-fit failure, 2 on usage/bypass error', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'sf-verify-cli-'))
   try {
     const glbPath = join(tmp, 'car.glb')
@@ -594,7 +699,7 @@ test('CLI subprocess exit codes: 0 on pass, 1 on driver-fit failure, 2 on usage 
 
     const helpRes = spawnSync(process.execPath, [CLI, '--help'], { encoding: 'utf8' })
     assert.equal(helpRes.status, 0)
-    assert.ok(helpRes.stdout.includes('--gate1') && helpRes.stdout.includes('--full'))
+    assert.ok(helpRes.stdout.includes('--gate1') && helpRes.stdout.includes('--day-only'))
 
     const okRes = spawnSync(process.execPath, [CLI, '--check-driver', glbPath, '--spec', okSpecPath], { encoding: 'utf8' })
     assert.equal(okRes.status, 0, okRes.stderr)
@@ -603,6 +708,12 @@ test('CLI subprocess exit codes: 0 on pass, 1 on driver-fit failure, 2 on usage 
     const failRes = spawnSync(process.execPath, [CLI, '--check-driver', glbPath, '--spec', badSpecPath], { encoding: 'utf8' })
     assert.equal(failRes.status, 1)
     assert.ok(failRes.stderr.includes('ZERO_TRIANGLES_MATCHED'))
+
+    const bypassRes = spawnSync(process.execPath, [CLI, '--gate1', glbPath, '--out', join(tmp, 'o'), '--skip-gpu'], { encoding: 'utf8' })
+    assert.equal(bypassRes.status, 2)
+
+    const bypassDrvRes = spawnSync(process.execPath, [CLI, '--gate1', glbPath, '--out', join(tmp, 'o'), '--check-driver'], { encoding: 'utf8' })
+    assert.equal(bypassDrvRes.status, 2)
 
     const usageRes = spawnSync(process.execPath, [CLI, '--unknown-flag'], { encoding: 'utf8' })
     assert.equal(usageRes.status, 2)

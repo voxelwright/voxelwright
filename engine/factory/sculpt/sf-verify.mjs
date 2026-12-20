@@ -2,11 +2,11 @@
 // Single repo SF verification and Gate 1 CLI for sculpted vehicles (#2213).
 // Serves directly from this repository checkout (zero private engine forks),
 // routes GPU captures through `node engine/heavy.mjs` (never private locks),
-// and runs exact GLB-triangle driver-fit checks with hard zero-match guards.
+// and runs exact skinned-driver-vs-exported-GLB-triangle fit checks with hard zero-match guards.
 //
 // Usage:
 //   node engine/factory/sculpt/sf-verify.mjs --gate1 <exterior.glb> --out <dir> [--paint mirror|silver|authored]
-//   node engine/factory/sculpt/sf-verify.mjs --full <pkg-or-glb> --spec <rig.json> --out <dir> [--night] [--skip-gpu]
+//   node engine/factory/sculpt/sf-verify.mjs --full <pkg-or-glb> --spec <rig.json> --out <dir> [--day-only] [--skip-gpu]
 //   node engine/factory/sculpt/sf-verify.mjs --check-driver <glb-or-pkg> --spec <rig.json> [--out <dir>]
 
 import { spawn, spawnSync } from 'node:child_process'
@@ -27,6 +27,7 @@ import {
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { parseCharacterAuto } from '../../page/character-format.ts'
 import { decodeSculptedGlb, SCULPTED_VERTEX_STRIDE } from '../../page/sculpted-car-decode.ts'
 import { defaultSculptedCarManifest, getSculptedCarManifest } from '../../page/sculpted-car-manifest.ts'
 import {
@@ -49,6 +50,7 @@ export const ENGINE_ROOT = resolve(HERE, '../..')
 export const REPO_ROOT = resolve(ENGINE_ROOT, '..')
 const HEAVY_SCRIPT = join(ENGINE_ROOT, 'heavy.mjs')
 const WORKBENCH_SCRIPT = join(ENGINE_ROOT, 'sf', 'workbench.mjs')
+const DEFAULT_DRIVER_CHR = join(ENGINE_ROOT, 'sf', 'characters', 'style-c.chr')
 
 export const VALID_PAINTS = Object.freeze(['mirror', 'silver', 'authored'])
 export const DEFAULT_DRIVER_THRESHOLDS = Object.freeze({
@@ -62,6 +64,7 @@ const DEFAULT_SHOE_SIZE_M = Object.freeze([0.275, 0.092, 0.098]) // length (+X),
 const DEFAULT_STEER_CHECK_ANGLES = Object.freeze([0, 0.55, -0.55])
 const DEFAULT_THROTTLE_STROKES = Object.freeze([0, 0.5, 1.0])
 const DEFAULT_BRAKE_STROKES = Object.freeze([0, 1.0])
+const MAX_LEG_REACH_M = 1.05
 
 // ── Vector & Matrix Math ──────────────────────────────────────────────────────
 
@@ -124,6 +127,14 @@ function transformPoint(m, p) {
     m[0] * p[0] + m[4] * p[1] + m[8] * p[2] + m[12],
     m[1] * p[0] + m[5] * p[1] + m[9] * p[2] + m[13],
     m[2] * p[0] + m[6] * p[1] + m[10] * p[2] + m[14],
+  ]
+}
+
+function mulMat4Off(m, o, v) {
+  return [
+    m[o + 12] + m[o + 0] * v[0] + m[o + 4] * v[1] + m[o + 8] * v[2],
+    m[o + 13] + m[o + 1] * v[0] + m[o + 5] * v[1] + m[o + 9] * v[2],
+    m[o + 14] + m[o + 2] * v[0] + m[o + 6] * v[1] + m[o + 10] * v[2],
   ]
 }
 
@@ -513,7 +524,7 @@ export function readGlbTriangles(glbBytes) {
   }
 }
 
-// ── Exact BVH & Triangle-Triangle Distance / Intersection Engine ──────────────
+// ── Exact BVH & Triangle-Triangle Distance / Ray-Triangle Engine ──────────────
 
 function pointInTriPlane(p, t) {
   for (let i = 0; i < 3; i++) {
@@ -615,6 +626,66 @@ export function pointTriDistanceSq(p, t) {
   return dot3(d, d)
 }
 
+/**
+ * Exact vertical ray-triangle intersection along vehicle up (+Y) at horizontal `(x, z)`.
+ * Returns interpolated surface `yHit` if `(x, z)` lies inside triangle `t`'s XZ projection, else `null`.
+ */
+export function verticalRayHitRoofY(x, z, t) {
+  if (x < t.lo[0] - 1e-7 || x > t.hi[0] + 1e-7 || z < t.lo[2] - 1e-7 || z > t.hi[2] + 1e-7) return null
+  const [ax, ay, az] = t.p[0]
+  const [bx, by, bz] = t.p[1]
+  const [cx, cy, cz] = t.p[2]
+  const v0x = bx - ax, v0z = bz - az
+  const v1x = cx - ax, v1z = cz - az
+  const det = v0x * v1z - v1x * v0z
+  if (Math.abs(det) < 1e-12) return null
+  const px = x - ax, pz = z - az
+  const inv = 1 / det
+  const v = (px * v1z - v1x * pz) * inv
+  const w = (v0x * pz - px * v0z) * inv
+  const u = 1 - v - w
+  if (u < -1e-7 || v < -1e-7 || w < -1e-7) return null
+  return u * ay + v * by + w * cy
+}
+
+/**
+ * Evaluates vertical headroom along +Y from `headTop` against roof triangles using exact barycentric
+ * ray-triangle intersection. Fails when no roof covers `(headTop[0], headTop[2])` or when `headTop[1]`
+ * penetrates/pokes above the roof.
+ */
+export function measureHeadroomVertical(headTop, roofTris) {
+  const [hx, hy, hz] = headTop
+  const hits = []
+  for (const t of roofTris) {
+    const yHit = verticalRayHitRoofY(hx, hz, t)
+    if (yHit !== null) hits.push(yHit)
+  }
+  if (hits.length === 0) {
+    return { covered: false, penetrated: false, roofYM: null, clearanceMm: null }
+  }
+  const above = hits.filter((y) => y > hy)
+  const atOrBelow = hits.filter((y) => y <= hy)
+  const maxRoofY = Math.max(...hits)
+  if (above.length === 0) {
+    // Head crown is at or strictly above every roof surface at (hx, hz) -> poking through roof!
+    return {
+      covered: true,
+      penetrated: true,
+      roofYM: maxRoofY,
+      clearanceMm: (maxRoofY - hy) * 1000,
+    }
+  }
+  const minAbove = Math.min(...above)
+  // Check if any lower roof/headliner layer sits below headTop (between head base and crown):
+  const hitInsideHead = atOrBelow.some((y) => y >= hy - 0.22)
+  return {
+    covered: true,
+    penetrated: hitInsideHead,
+    roofYM: hitInsideHead ? Math.max(...atOrBelow) : minAbove,
+    clearanceMm: ((hitInsideHead ? Math.max(...atOrBelow) : minAbove) - hy) * 1000,
+  }
+}
+
 /** Measures penetration depth (meters) across an intersecting triangle pair `(queryTri, targetTri)`. */
 function pairPenetrationMeters(a, b) {
   let maxDepth = 0
@@ -625,7 +696,6 @@ function pairPenetrationMeters(a, b) {
     const minD = Math.min(...ds)
     const maxD = Math.max(...ds)
     if (minD < 0 && maxD > 0) {
-      // Straddling opposite face plane: penetration depth is the smaller excursion past the plane.
       const depth = Math.min(-minD, maxD)
       if (depth > maxDepth) maxDepth = depth
     }
@@ -710,7 +780,6 @@ export function bvhMeshContact(bvh, queryTris) {
     const visit = (node) => {
       if (!node) return
       const lb = boxBoxDistSq(q.lo, q.hi, node.lo, node.hi)
-      // Always visit overlapping boxes even after a hit so we capture full penetration depth!
       if (lb > 1e-12 && lb >= bestSq) return
       if (node.tris) {
         for (const t of node.tris) {
@@ -743,14 +812,355 @@ export function bvhMeshContact(bvh, queryTris) {
   }
 }
 
+// ── Pure Layer-1 Skinned Character Evaluator (parseCharacterAuto + FK + 2-Bone Arm IK) ──
+
+const CHR_CACHE = new Map()
+
+function rotBetweenVec3(from, to) {
+  const a = unit3(from)
+  const b = unit3(to)
+  const d = Math.max(-1, Math.min(1, dot3(a, b)))
+  if (d > 0.999999) return { axis: [0, 1, 0], angle: 0 }
+  if (d < -0.999999) {
+    const ortho = Math.abs(a[0]) < 0.9 ? cross3(a, [1, 0, 0]) : cross3(a, [0, 1, 0])
+    return { axis: unit3(ortho), angle: Math.PI }
+  }
+  return { axis: unit3(cross3(a, b)), angle: Math.acos(d) }
+}
+
+/** 4x4 rotation matrix around world-space `[pivot, unit(axis)]` by `angleRad`. */
+function rotMat4AroundPivot(pivot, axis, angleRad) {
+  if (Math.abs(angleRad) < 1e-10) return MAT4_ID
+  const [kx, ky, kz] = unit3(axis)
+  const c = Math.cos(angleRad), s = Math.sin(angleRad), t = 1 - c
+  const r00 = t * kx * kx + c, r01 = t * kx * ky - s * kz, r02 = t * kx * kz + s * ky
+  const r10 = t * kx * ky + s * kz, r11 = t * ky * ky + c, r12 = t * ky * kz - s * kx
+  const r20 = t * kx * kz - s * ky, r21 = t * ky * kz + s * kx, r22 = t * kz * kz + c
+  const [px, py, pz] = pivot
+  const tx = px - (r00 * px + r01 * py + r02 * pz)
+  const ty = py - (r10 * px + r11 * py + r12 * pz)
+  const tz = pz - (r20 * px + r21 * py + r22 * pz)
+  return [
+    r00, r10, r20, 0,
+    r01, r11, r21, 0,
+    r02, r12, r22, 0,
+    tx, ty, tz, 1,
+  ]
+}
+
+function loadSkinnedDriverAsset(chrPath = DEFAULT_DRIVER_CHR) {
+  if (CHR_CACHE.has(chrPath)) return CHR_CACHE.get(chrPath)
+  if (!existsSync(chrPath)) {
+    throw new Error(
+      `Missing skinned driver character asset (${chrPath}). ` +
+      `Ensure engine/sf/characters/style-c.chr exists or supply driver.characterChr.`,
+    )
+  }
+  const buf = readFileSync(chrPath)
+  const asset = parseCharacterAuto(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+  const driveIdx = asset.clipAliases.drive ?? asset.clips.findIndex((c) => /driv/i.test(c.name))
+  if (driveIdx < 0 || !asset.clips[driveIdx]) {
+    throw new Error(`Character asset "${chrPath}" is missing a "Driving" animation clip.`)
+  }
+
+  const nodeByShort = new Map()
+  const childrenOf = Array.from({ length: asset.nodes.length }, () => [])
+  for (let i = 0; i < asset.nodes.length; i++) {
+    const short = asset.nodes[i].name.replace(/^mixamorig:?/, '')
+    if (!nodeByShort.has(short)) nodeByShort.set(short, i)
+    const p = asset.nodes[i].parent
+    if (p >= 0 && p < asset.nodes.length) childrenOf[p].push(i)
+  }
+  const collectSubtree = (rootIdx) => {
+    const out = []
+    if (rootIdx === undefined || rootIdx < 0) return out
+    const stack = [rootIdx]
+    while (stack.length) {
+      const cur = stack.pop()
+      out.push(cur)
+      for (const ch of childrenOf[cur]) stack.push(ch)
+    }
+    return out
+  }
+
+  const groups = {
+    leftHand: new Set(),
+    rightHand: new Set(),
+    leftFoot: new Set(),
+    rightFoot: new Set(),
+    head: new Set(),
+    hips: new Set(),
+  }
+  for (let i = 0; i < asset.vertexCount; i++) {
+    let best = i * 4
+    for (let k = best + 1; k < i * 4 + 4; k++) {
+      if (asset.skinWeights[k] > asset.skinWeights[best]) best = k
+    }
+    const name = asset.nodes[asset.jointNodes[asset.skinJoints[best]]].name.replace(/^mixamorig:?/, '')
+    if (/^LeftHand/.test(name)) groups.leftHand.add(i)
+    else if (/^RightHand/.test(name)) groups.rightHand.add(i)
+    else if (/^Left(Foot|Toe)/.test(name)) groups.leftFoot.add(i)
+    else if (/^Right(Foot|Toe)/.test(name)) groups.rightFoot.add(i)
+    else if (/^Head$/.test(name)) groups.head.add(i)
+    else if (/^Hips$/.test(name)) groups.hips.add(i)
+  }
+  const facesFor = (vertSet) => {
+    const faces = []
+    const ix = asset.indices
+    for (let i = 0; i + 2 < ix.length; i += 3) {
+      if (vertSet.has(ix[i]) || vertSet.has(ix[i + 1]) || vertSet.has(ix[i + 2])) {
+        faces.push([ix[i], ix[i + 1], ix[i + 2]])
+      }
+    }
+    return faces
+  }
+  const armChain = (side) => {
+    const arm = nodeByShort.get(`${side}Arm`)
+    const foreArm = nodeByShort.get(`${side}ForeArm`)
+    const hand = nodeByShort.get(`${side}Hand`)
+    if (arm === undefined || foreArm === undefined || hand === undefined) return null
+    return { arm, foreArm, hand, armSubtree: collectSubtree(arm), foreArmSubtree: collectSubtree(foreArm) }
+  }
+  const bundle = {
+    asset,
+    driveClip: asset.clips[driveIdx],
+    groups,
+    arms: { left: armChain('Left'), right: armChain('Right') },
+    faces: {
+      leftHand: facesFor(groups.leftHand),
+      rightHand: facesFor(groups.rightHand),
+      leftFoot: facesFor(groups.leftFoot),
+      rightFoot: facesFor(groups.rightFoot),
+      head: facesFor(groups.head),
+    },
+  }
+  CHR_CACHE.set(chrPath, bundle)
+  return bundle
+}
+
+/**
+ * Analytical 2-bone arm IK in vehicle-meter world space (shoulder -> elbow -> wrist).
+ * Clamps strictly to physical arm reach `upperLen + lowerLen` (never teleports hands onto the rim).
+ */
+function applyTwoBoneArmIk(worldM, chain, targetM) {
+  if (!chain || !targetM) return
+  const posOf = (idx) => [worldM[idx][12], worldM[idx][13], worldM[idx][14]]
+  const applyDelta = (subtree, rotM) => {
+    for (const idx of subtree) worldM[idx] = mulMat4(rotM, worldM[idx])
+  }
+  const S = posOf(chain.arm)
+  const E = posOf(chain.foreArm)
+  const W = posOf(chain.hand)
+  const upperLen = dist3(S, E)
+  const lowerLen = dist3(E, W)
+  if (upperLen < 1e-4 || lowerLen < 1e-4) return
+
+  const toTarget = sub3(targetM, S)
+  const rawDist = len3(toTarget)
+  if (rawDist < 1e-4) return
+  const minDist = Math.abs(upperLen - lowerLen) + 1e-3
+  const maxDist = (upperLen + lowerLen) * 0.996
+  const wantDist = Math.max(minDist, Math.min(maxDist, rawDist))
+
+  // Step 1: bend/extend elbow so |W - S| equals `wantDist` (law of cosines).
+  const curDist = dist3(S, W)
+  const cosCur = Math.max(-1, Math.min(1, (upperLen * upperLen + lowerLen * lowerLen - curDist * curDist) / (2 * upperLen * lowerLen)))
+  const cosWant = Math.max(-1, Math.min(1, (upperLen * upperLen + lowerLen * lowerLen - wantDist * wantDist) / (2 * upperLen * lowerLen)))
+  const curAngle = Math.acos(cosCur)
+  const wantAngle = Math.acos(cosWant)
+  const dElbow = wantAngle - curAngle
+  if (Math.abs(dElbow) > 1e-5) {
+    const vU = sub3(S, E)
+    const vL = sub3(W, E)
+    let bendAxis = cross3(vU, vL)
+    if (len3(bendAxis) < 1e-6) bendAxis = [0, 0, 1]
+    const rotE = rotMat4AroundPivot(E, bendAxis, dElbow)
+    applyDelta(chain.foreArmSubtree, rotE)
+  }
+
+  // Step 2: swing the whole arm around shoulder `S` so the new shoulder->wrist ray points at `targetM`.
+  const W2 = posOf(chain.hand)
+  const curRay = sub3(W2, S)
+  const { axis, angle } = rotBetweenVec3(curRay, toTarget)
+  if (angle > 1e-5) {
+    const rotS = rotMat4AroundPivot(S, axis, angle)
+    applyDelta(chain.armSubtree, rotS)
+  }
+}
+
+/**
+ * Evaluates the real repo skinned `.chr` driver strictly from `spec.driver.animOrigin`
+ * using `parseCharacterAuto`, the native `Driving` clip, cabin scaling, and analytical 2-bone arm IK.
+ * Never synthesizes hand/foot/head coordinates from the steering rim or pedals.
+ */
+function evaluateSkinnedChrPose(spec, steeringGripTargets) {
+  const bundle = loadSkinnedDriverAsset(spec.driver.characterChr ?? DEFAULT_DRIVER_CHR)
+  const { asset, driveClip, groups, arms, faces } = bundle
+
+  // 1. Sample native `Driving` clip keyframes at t = 0.5 s.
+  const lt = asset.nodes.map((nd) => [...nd.translation])
+  const lr = asset.nodes.map((nd) => [...nd.rotation])
+  const ls = asset.nodes.map((nd) => [...nd.scale])
+  const sampleT = 0.5
+  for (const ch of driveClip.channels) {
+    const times = ch.times
+    let i0 = 0
+    for (let k = 0; k < times.length - 1; k++) if (times[k] <= sampleT) i0 = k
+    const i1 = Math.min(i0 + 1, times.length - 1)
+    const f = times[i1] > times[i0] ? (sampleT - times[i0]) / (times[i1] - times[i0]) : 0
+    if (ch.path === 'translation') {
+      for (let d = 0; d < 3; d++) lt[ch.node][d] = ch.values[i0 * 3 + d] * (1 - f) + ch.values[i1 * 3 + d] * f
+    } else if (ch.path === 'rotation') {
+      let d4 = 0
+      for (let d = 0; d < 4; d++) d4 += ch.values[i0 * 4 + d] * ch.values[i1 * 4 + d]
+      const sign = d4 < 0 ? -1 : 1
+      const q = [0, 1, 2, 3].map((d) => ch.values[i0 * 4 + d] * (1 - f) + sign * ch.values[i1 * 4 + d] * f)
+      const ql = Math.hypot(q[0], q[1], q[2], q[3]) || 1
+      lr[ch.node] = q.map((x) => x / ql)
+    }
+  }
+
+  // 2. Forward kinematics in character-local space.
+  const localWm = new Array(asset.nodes.length)
+  for (const idx of asset.evalOrder) {
+    const loc = trsToMat4(lt[idx], lr[idx], ls[idx])
+    localWm[idx] = asset.nodes[idx].parent >= 0 ? mulMat4(localWm[asset.nodes[idx].parent], loc) : loc
+  }
+
+  // 3. Vehicle-space placement strictly from `spec.driver.animOrigin` (facing +X, cabin-scaled, in meters).
+  const cabinH = spec.driver.cabinHeightMeters * 10
+  const cabinHalfW = spec.driver.cabinHalfWidthMeters * 10
+  const hScale = Math.max(0.62, Math.min(0.95, (cabinH - 0.8) / Math.max(8, asset.bounds.heightCells * 0.68)))
+  const wScale = Math.max(0.65, Math.min(1, (cabinHalfW - 0.25) / Math.max(2.2, asset.bounds.radiusCells * 0.72)))
+  const carScale = Math.min(hScale, wScale)
+  const yLiftM = -asset.bounds.seatHipYCells * carScale * 0.42 * 0.1
+  const sm = carScale * 0.1
+  const [ox, oy, oz] = spec.driver.animOrigin
+  // Character model -Z faces +X (yaw = PI/2), model +X maps to +Z, model +Y maps to +Y.
+  const modelM = [
+    0, 0, sm, 0,
+    0, sm, 0, 0,
+    -sm, 0, 0, 0,
+    ox, oy + yLiftM, oz, 1,
+  ]
+  const rootToWorldM = mulMat4(modelM, asset.rootNorm)
+  const worldM = localWm.map((m) => mulMat4(rootToWorldM, m))
+
+  // 4. Real 2-bone arm IK from skinned shoulders toward steering grip targets (physically reach-clamped!).
+  if (spec.driver.useArmIk && steeringGripTargets) {
+    applyTwoBoneArmIk(worldM, arms.left, steeringGripTargets.left)
+    applyTwoBoneArmIk(worldM, arms.right, steeringGripTargets.right)
+  }
+
+  // 5. Compute joint skinning matrices in vehicle meters and skin vertices on demand.
+  const jointMats = Array.from(asset.jointNodes, (ni, j) =>
+    mulMat4(worldM[ni], asset.inverseBindMatrices.subarray(j * 16, j * 16 + 16)),
+  )
+  const cache = new Map()
+  const skinMeters = (i) => {
+    if (cache.has(i)) return cache.get(i)
+    const v = [0, 0, 0]
+    for (let k = i * 4; k < i * 4 + 4; k++) {
+      const w = asset.skinWeights[k] / 65535
+      if (!w) continue
+      const b = mulMat4Off(jointMats[asset.skinJoints[k]], 0, asset.staticVertices.subarray(i * 12, i * 12 + 3))
+      v[0] += w * b[0]
+      v[1] += w * b[1]
+      v[2] += w * b[2]
+    }
+    cache.set(i, v)
+    return v
+  }
+
+  const trisFor = (faceList, offset = [0, 0, 0]) =>
+    faceList.map(([a, b, c]) =>
+      makeTri([
+        add3(skinMeters(a), offset),
+        add3(skinMeters(b), offset),
+        add3(skinMeters(c), offset),
+      ]),
+    )
+
+  const hipPts = [...groups.hips].map(skinMeters)
+  const hipCenter = hipPts.length
+    ? [
+        hipPts.reduce((s, v) => s + v[0], 0) / hipPts.length,
+        hipPts.reduce((s, v) => s + v[1], 0) / hipPts.length,
+        hipPts.reduce((s, v) => s + v[2], 0) / hipPts.length,
+      ]
+    : [...spec.driver.animOrigin]
+
+  const headPts = [...groups.head].map(skinMeters)
+  let headTop = headPts[0] ?? [...spec.driver.animOrigin]
+  for (const pt of headPts) {
+    if (pt[1] > headTop[1]) headTop = pt
+  }
+
+  const adjustShoe = (faceList, vertSet, targetAnkle, pitchDeltaRad) => {
+    const baseTris = trisFor(faceList)
+    if (!targetAnkle) return baseTris
+    const pts = [...vertSet].map(skinMeters)
+    const rawMinX = Math.min(...pts.map((v) => v[0]))
+    const rawMinY = Math.min(...pts.map((v) => v[1]))
+    const rawAvgZ = pts.reduce((s, v) => s + v[2], 0) / Math.max(1, pts.length)
+    const rawAnkle = [rawMinX + 0.06, rawMinY + 0.075, rawAvgZ]
+    const legVec = sub3(targetAnkle, hipCenter)
+    const legDist = len3(legVec)
+    const effectiveAnkle = legDist > MAX_LEG_REACH_M
+      ? add3(hipCenter, scale3(unit3(legVec), MAX_LEG_REACH_M))
+      : targetAnkle
+    const delta = sub3(effectiveAnkle, rawAnkle)
+    return baseTris.map((t) => {
+      const shifted = t.p.map((v) => add3(v, delta))
+      if (Math.abs(pitchDeltaRad) < 1e-9) return makeTri(shifted)
+      return makeTri(shifted.map((v) => rotatePointAroundAxis(v, effectiveAnkle, [0, 0, 1], pitchDeltaRad)))
+    })
+  }
+
+  return {
+    source: 'skinned-chr',
+    hipCenter,
+    headTop,
+    headTris: trisFor(faces.head),
+    leftHandTris: trisFor(faces.leftHand, spec.driver.handOffsetMeters),
+    rightHandTris: trisFor(faces.rightHand, spec.driver.handOffsetMeters),
+    buildShoes(throttlePitchDelta = 0) {
+      return {
+        leftShoeTris: adjustShoe(faces.leftFoot, groups.leftFoot, spec.driver.ankles?.left ?? null, spec.driver.shoePitch[0]),
+        rightShoeTris: adjustShoe(
+          faces.rightFoot,
+          groups.rightFoot,
+          spec.driver.ankles?.right ?? null,
+          spec.driver.shoePitch[1] + throttlePitchDelta,
+        ),
+      }
+    },
+  }
+}
+
 // ── Rig Spec Validation ───────────────────────────────────────────────────────
+
+export function isNonEmptySelector(sel) {
+  if (!sel || typeof sel !== 'object') return false
+  return (
+    (Array.isArray(sel.nodes) && sel.nodes.length > 0) ||
+    (Array.isArray(sel.materials) && sel.materials.length > 0) ||
+    Boolean(sel.nodePattern) ||
+    Boolean(sel.materialPattern)
+  )
+}
 
 function normalizeSelector(sel, fallbackNode = null) {
   if (!sel && !fallbackNode) return null
-  if (typeof sel === 'string') return { nodes: [sel], materials: [], nodePattern: null, materialPattern: null }
+  if (typeof sel === 'string') {
+    const trimmed = sel.trim()
+    return trimmed ? { nodes: [trimmed], materials: [], nodePattern: null, materialPattern: null, boxMeters: null } : null
+  }
+  if (typeof sel !== 'object' || Array.isArray(sel)) return null
   const nodes = []
   if (typeof sel.node === 'string' && sel.node.trim()) nodes.push(sel.node.trim())
   if (Array.isArray(sel.nodes)) for (const s of sel.nodes) if (typeof s === 'string' && s.trim()) nodes.push(s.trim())
+  if (Array.isArray(sel.names)) for (const s of sel.names) if (typeof s === 'string' && s.trim()) nodes.push(s.trim())
   if (Array.isArray(sel.rimNodes)) for (const s of sel.rimNodes) if (typeof s === 'string' && s.trim()) nodes.push(s.trim())
   if (typeof sel.rimNode === 'string' && sel.rimNode.trim()) nodes.push(sel.rimNode.trim())
   if (nodes.length === 0 && typeof fallbackNode === 'string' && fallbackNode.trim()) nodes.push(fallbackNode.trim())
@@ -759,12 +1169,18 @@ function normalizeSelector(sel, fallbackNode = null) {
   if (Array.isArray(sel.materials)) for (const s of sel.materials) if (typeof s === 'string' && s.trim()) materials.push(s.trim())
   if (Array.isArray(sel.rimMaterials)) for (const s of sel.rimMaterials) if (typeof s === 'string' && s.trim()) materials.push(s.trim())
   if (typeof sel.rimMaterial === 'string' && sel.rimMaterial.trim()) materials.push(sel.rimMaterial.trim())
+  const nodePattern = typeof sel.nodePattern === 'string' && sel.nodePattern.trim() ? sel.nodePattern.trim() : null
+  const materialPattern = typeof sel.materialPattern === 'string' && sel.materialPattern.trim() ? sel.materialPattern.trim() : null
+  const boxMeters =
+    Array.isArray(sel.boxMeters) && sel.boxMeters.length === 2 && isVec3(sel.boxMeters[0]) && isVec3(sel.boxMeters[1])
+      ? sel.boxMeters
+      : null
   return {
     nodes: [...new Set(nodes)],
     materials: [...new Set(materials)],
-    nodePattern: typeof sel.nodePattern === 'string' ? sel.nodePattern : null,
-    materialPattern: typeof sel.materialPattern === 'string' ? sel.materialPattern : null,
-    boxMeters: Array.isArray(sel.boxMeters) && sel.boxMeters.length === 2 ? sel.boxMeters : null,
+    nodePattern,
+    materialPattern,
+    boxMeters,
   }
 }
 
@@ -780,18 +1196,18 @@ export function validateRigSpec(rawSpec, glbData = null) {
   const axes = rawSpec.axes
   if (!axes || typeof axes !== 'object') {
     errors.push('Missing spec.axes: declare {"forward":"+X","up":"+Y","right":"+Z"} explicitly.')
-  } else {
-    if (axes.forward !== '+X' || axes.up !== '+Y' || axes.right !== '+Z') {
-      errors.push(
-        `Invalid spec.axes ${JSON.stringify(axes)}: Voxelwright sculpted GLBs require {"forward":"+X","up":"+Y","right":"+Z"}.`,
-      )
-    }
+  } else if (axes.forward !== '+X' || axes.up !== '+Y' || axes.right !== '+Z') {
+    errors.push(
+      `Invalid spec.axes ${JSON.stringify(axes)}: Voxelwright sculpted GLBs require {"forward":"+X","up":"+Y","right":"+Z"}.`,
+    )
   }
 
   // 2. Driver seat/hip datum separate from animation origin.
   const driver = rawSpec.driver
   const seatHip = driver?.seatHip ?? rawSpec.seatHip ?? rawSpec.seat
   const animOrigin = driver?.animOrigin ?? driver?.origin
+  let leftAnkle = null
+  let rightAnkle = null
   if (!driver || typeof driver !== 'object') {
     errors.push('Missing spec.driver section.')
   } else {
@@ -811,10 +1227,12 @@ export function validateRigSpec(rawSpec, glbData = null) {
         )
       }
     }
-    const leftAnkle = driver.ankles?.left ?? (Array.isArray(driver.ankles) ? driver.ankles[0] : null)
-    const rightAnkle = driver.ankles?.right ?? (Array.isArray(driver.ankles) ? driver.ankles[1] : null)
-    if (!isVec3(leftAnkle) || !isVec3(rightAnkle)) {
-      errors.push('Missing or invalid spec.driver.ankles (expected { left: [x,y,z], right: [x,y,z] } in meters).')
+    if (driver.ankles !== undefined && driver.ankles !== null) {
+      leftAnkle = driver.ankles?.left ?? (Array.isArray(driver.ankles) ? driver.ankles[0] : null)
+      rightAnkle = driver.ankles?.right ?? (Array.isArray(driver.ankles) ? driver.ankles[1] : null)
+      if (!isVec3(leftAnkle) || !isVec3(rightAnkle)) {
+        errors.push('Invalid spec.driver.ankles (expected { left: [x,y,z], right: [x,y,z] } in meters).')
+      }
     }
     if (driver.eye !== undefined && !isVec3(driver.eye)) {
       errors.push('Invalid spec.driver.eye (expected [x, y, z] meters).')
@@ -822,10 +1240,17 @@ export function validateRigSpec(rawSpec, glbData = null) {
     if (driver.headTop !== undefined && !isVec3(driver.headTop)) {
       errors.push('Invalid spec.driver.headTop (expected [x, y, z] meters).')
     }
+    if (driver.rig !== undefined) {
+      const r = driver.rig
+      if (!r || typeof r !== 'object' || !isVec3(r.leftHandOffset) || !isVec3(r.rightHandOffset) || !isVec3(r.leftAnkleOffset) || !isVec3(r.rightAnkleOffset) || !isVec3(r.headTopOffset)) {
+        errors.push('Invalid spec.driver.rig: requires leftHandOffset, rightHandOffset, leftAnkleOffset, rightAnkleOffset, headTopOffset as [x,y,z] offsets from animOrigin.')
+      }
+    }
   }
 
   // 3. Steering leather centreline & pivot.
   const steering = rawSpec.steering
+  let steeringSel = null
   if (!steering || typeof steering !== 'object') {
     errors.push('Missing spec.steering section (pivot, axis, radiusMeters, and rim mesh/material selector).')
   } else {
@@ -837,14 +1262,15 @@ export function validateRigSpec(rawSpec, glbData = null) {
     if (!Number.isFinite(r) || r < 0.10 || r > 0.28) {
       errors.push(`Invalid spec.steering.radiusMeters (${steering.radiusMeters}): expected 0.10..0.28 m.`)
     }
-    const rimSel = normalizeSelector(steering, steering.node ?? null)
-    if (!rimSel || (rimSel.nodes.length === 0 && rimSel.materials.length === 0 && !rimSel.nodePattern && !rimSel.materialPattern)) {
-      errors.push('Missing steering leather rim selector (set steering.node, steering.rimNodes, or steering.rimMaterials).')
+    steeringSel = normalizeSelector(steering, steering.node ?? null)
+    if (!isNonEmptySelector(steeringSel)) {
+      errors.push('Missing or empty steering leather rim selector (set steering.node, steering.rimNodes, steering.rimMaterials, or pattern).')
     }
   }
 
-  // 4. Final exported pedal meshes (accelerator & brake required).
+  // 4. Final exported pedal meshes (accelerator & brake required; optional footrest must have non-empty selector).
   const pedals = rawSpec.pedals
+  const pedalSels = {}
   if (!pedals || typeof pedals !== 'object') {
     errors.push('Missing spec.pedals section (accelerator and brake entries with pivot, axis, maxTravelRad, and mesh selector).')
   } else {
@@ -860,21 +1286,35 @@ export function validateRigSpec(rawSpec, glbData = null) {
       if (!Number.isFinite(tr) || tr <= 0 || tr > 1.2) {
         errors.push(`Invalid spec.pedals.${key}.maxTravelRad (${p.maxTravelRad}): expected (0, 1.2] radians.`)
       }
-      const sel = normalizeSelector(p)
-      if (!sel || (sel.nodes.length === 0 && sel.materials.length === 0 && !sel.nodePattern && !sel.materialPattern)) {
-        errors.push(`Missing mesh selector on spec.pedals.${key} (set node, nodes, or materials).`)
+      if (p.strokes !== undefined) {
+        if (!Array.isArray(p.strokes) || p.strokes.length === 0 || p.strokes.some((s) => typeof s !== 'number' || !Number.isFinite(s) || s < 0 || s > 1)) {
+          errors.push(`Invalid spec.pedals.${key}.strokes: expected non-empty array of numbers in [0, 1].`)
+        }
       }
+      const sel = normalizeSelector(p)
+      if (!isNonEmptySelector(sel)) {
+        errors.push(`Empty or missing mesh selector on spec.pedals.${key} (set node, nodes, materials, or pattern).`)
+      }
+      pedalSels[key] = sel
+    }
+    if (pedals.footrest !== undefined && pedals.footrest !== null) {
+      const fSel = normalizeSelector(pedals.footrest)
+      if (!isNonEmptySelector(fSel)) {
+        errors.push('Empty selector on spec.pedals.footrest: declare at least one non-empty match criterion (node, nodes, materials, or pattern).')
+      }
+      pedalSels.footrest = fSel
     }
   }
 
   // 5. Roof / headliner selector.
   const roof = rawSpec.roof
+  let roofSel = null
   if (!roof || typeof roof !== 'object') {
     errors.push('Missing spec.roof section (node, nodes, or materials selector for exported roof/headliner mesh).')
   } else {
-    const rsel = normalizeSelector(roof)
-    if (!rsel || (rsel.nodes.length === 0 && rsel.materials.length === 0 && !rsel.nodePattern && !rsel.materialPattern)) {
-      errors.push('Missing mesh selector on spec.roof (set node, nodes, or materials).')
+    roofSel = normalizeSelector(roof)
+    if (!isNonEmptySelector(roofSel)) {
+      errors.push('Empty or missing mesh selector on spec.roof (set node, nodes, materials, or pattern).')
     }
   }
 
@@ -953,9 +1393,14 @@ export function validateRigSpec(rawSpec, glbData = null) {
     return { ok: false, errors, warnings, normalized: null }
   }
 
-  const leftAnkle = driver.ankles.left ?? driver.ankles[0]
-  const rightAnkle = driver.ankles.right ?? driver.ankles[1]
   const thresholds = { ...DEFAULT_DRIVER_THRESHOLDS, ...(rawSpec.thresholds ?? {}) }
+  const normalizedAccelStrokes = Array.isArray(pedals.accelerator.strokes) && pedals.accelerator.strokes.length
+    ? [...new Set([0, ...pedals.accelerator.strokes.map(Number)])].sort((a, b) => a - b)
+    : [...DEFAULT_THROTTLE_STROKES]
+  const normalizedBrakeStrokes = Array.isArray(pedals.brake.strokes) && pedals.brake.strokes.length
+    ? [...new Set([0, ...pedals.brake.strokes.map(Number)])].sort((a, b) => a - b)
+    : [...DEFAULT_BRAKE_STROKES]
+
   const normalized = {
     id: String(rawSpec.id ?? 'sculpted_car'),
     axes: { ...axes },
@@ -964,21 +1409,29 @@ export function validateRigSpec(rawSpec, glbData = null) {
       seatHip: [...seatHip],
       animOrigin: [...animOrigin],
       eye: isVec3(driver.eye) ? [...driver.eye] : [seatHip[0] - 0.14, seatHip[1] + 0.64, seatHip[2]],
-      headTop: isVec3(driver.headTop)
-        ? [...driver.headTop]
-        : isVec3(driver.eye)
-          ? [driver.eye[0], driver.eye[1] + 0.11, driver.eye[2]]
-          : [seatHip[0] - 0.14, seatHip[1] + (Number(driver.seatedHeadHeightMeters) || 0.78), seatHip[2]],
-      ankles: { left: [...leftAnkle], right: [...rightAnkle] },
+      explicitHeadTop: isVec3(driver.headTop) ? [...driver.headTop] : null,
+      ankles: leftAnkle && rightAnkle ? { left: [...leftAnkle], right: [...rightAnkle] } : null,
       shoePitch: [
-        Number(driver.shoePitch?.[0] ?? driver.shoePitch?.left ?? 0.35),
-        Number(driver.shoePitch?.[1] ?? driver.shoePitch?.right ?? 0.35),
+        Number(driver.shoePitch?.[0] ?? driver.shoePitch?.left ?? 0),
+        Number(driver.shoePitch?.[1] ?? driver.shoePitch?.right ?? 0),
       ],
       shoeSizeMeters: isVec3(driver.shoeSizeMeters) ? [...driver.shoeSizeMeters] : [...DEFAULT_SHOE_SIZE_M],
       handOffsetMeters: isVec3(driver.handOffsetMeters) ? [...driver.handOffsetMeters] : [0, 0, 0],
-      leftHandMeters: isVec3(driver.leftHandMeters) ? [...driver.leftHandMeters] : null,
-      rightHandMeters: isVec3(driver.rightHandMeters) ? [...driver.rightHandMeters] : null,
       throttleFollowRad: Number(driver.throttleFollowRad ?? 0),
+      cabinHeightMeters: Number(driver.cabinHeightMeters ?? 1.12),
+      cabinHalfWidthMeters: Number(driver.cabinHalfWidthMeters ?? 0.35),
+      useArmIk: driver.useArmIk !== false,
+      characterChr: typeof driver.characterChr === 'string' ? driver.characterChr : null,
+      donorChr: typeof driver.donorChr === 'string' ? driver.donorChr : null,
+      rig: driver.rig
+        ? {
+            leftHandOffset: [...driver.rig.leftHandOffset],
+            rightHandOffset: [...driver.rig.rightHandOffset],
+            leftAnkleOffset: [...driver.rig.leftAnkleOffset],
+            rightAnkleOffset: [...driver.rig.rightAnkleOffset],
+            headTopOffset: [...driver.rig.headTopOffset],
+          }
+        : null,
     },
     steering: {
       node: steering.node ?? null,
@@ -990,7 +1443,7 @@ export function validateRigSpec(rawSpec, glbData = null) {
       checkTurnAngles: Array.isArray(steering.checkTurnAngles) && steering.checkTurnAngles.length
         ? steering.checkTurnAngles.map(Number)
         : [...DEFAULT_STEER_CHECK_ANGLES],
-      selector: normalizeSelector(steering, steering.node ?? null),
+      selector: steeringSel,
     },
     pedals: {
       accelerator: {
@@ -998,25 +1451,21 @@ export function validateRigSpec(rawSpec, glbData = null) {
         pivot: [...pedals.accelerator.pivot],
         axis: unit3(pedals.accelerator.axis),
         maxTravelRad: Number(pedals.accelerator.maxTravelRad),
-        strokes: Array.isArray(pedals.accelerator.strokes) && pedals.accelerator.strokes.length
-          ? pedals.accelerator.strokes.map(Number)
-          : [...DEFAULT_THROTTLE_STROKES],
-        selector: normalizeSelector(pedals.accelerator),
+        strokes: normalizedAccelStrokes,
+        selector: pedalSels.accelerator,
       },
       brake: {
         node: pedals.brake.node ?? null,
         pivot: [...pedals.brake.pivot],
         axis: unit3(pedals.brake.axis),
         maxTravelRad: Number(pedals.brake.maxTravelRad),
-        strokes: Array.isArray(pedals.brake.strokes) && pedals.brake.strokes.length
-          ? pedals.brake.strokes.map(Number)
-          : [...DEFAULT_BRAKE_STROKES],
-        selector: normalizeSelector(pedals.brake),
+        strokes: normalizedBrakeStrokes,
+        selector: pedalSels.brake,
       },
-      footrest: pedals.footrest ? { selector: normalizeSelector(pedals.footrest) } : null,
+      footrest: pedalSels.footrest ? { selector: pedalSels.footrest } : null,
     },
     roof: {
-      selector: normalizeSelector(roof),
+      selector: roofSel,
     },
     doors: {
       fl: { node: doors.fl.node ?? 'Door_FL', pivot: [...doors.fl.pivot], axis: unit3(doors.fl.axis), openRadians: Number(doors.fl.openRadians) },
@@ -1035,8 +1484,10 @@ export function validateRigSpec(rawSpec, glbData = null) {
 
 // ── Driver-vs-Exported-GLB-Triangle Fit Checker ───────────────────────────────
 
-function matchTriangles(triangles, selector) {
-  if (!selector) return []
+export function matchTriangles(triangles, selector) {
+  if (!isNonEmptySelector(selector)) {
+    throw new Error(`Invalid empty triangle selector: ${JSON.stringify(selector)}`)
+  }
   const nodeSet = new Set(selector.nodes)
   const matSet = new Set(selector.materials)
   const nodeRe = selector.nodePattern ? new RegExp(selector.nodePattern) : null
@@ -1067,7 +1518,7 @@ function matchTriangles(triangles, selector) {
   })
 }
 
-/** Builds a closed 12-triangle oriented 3D box mesh (for shoes, hands, head crown). */
+/** Builds a closed 12-triangle oriented 3D box mesh (used for explicit synthetic test rigs). */
 function buildBoxTris(center, halfExtents, rotAxis = [0, 0, 1], rotAngle = 0, pivot = center) {
   const [hx, hy, hz] = halfExtents
   const raw = [
@@ -1095,12 +1546,11 @@ function buildBoxTris(center, halfExtents, rotAxis = [0, 0, 1], rotAngle = 0, pi
 }
 
 /**
- * Builds an articulated shoe mesh anchored at `ankle` (heel slightly behind/below ankle, toe forward along +X),
+ * Builds an articulated shoe mesh anchored strictly at `ankle` (heel behind/below ankle, toe forward along +X),
  * pitched around lateral +Z axis by `pitchRad`.
  */
 export function buildDriverShoeMesh(ankle, pitchRad, sizeMeters = DEFAULT_SHOE_SIZE_M) {
   const [lenM, heightM, widthM] = sizeMeters
-  // Heel sits ~60 mm behind ankle, toe extends forward ~215 mm ahead of ankle; sole sits ~75 mm below ankle.
   const center = [
     ankle[0] + (lenM * 0.5 - 0.06),
     ankle[1] - (0.075 - heightM * 0.5),
@@ -1112,7 +1562,6 @@ export function buildDriverShoeMesh(ankle, pitchRad, sizeMeters = DEFAULT_SHOE_S
 /** Computes canonical 9-and-3 steering grip targets in vehicle meters on the steering rim plane. */
 export function steeringGripPoints(steering, steerAngleRad = 0) {
   const axis = unit3(steering.axis)
-  // Build orthonormal basis (rightDir, upDir) in the steering wheel rim plane perpendicular to column `axis`.
   let refUp = [0, 1, 0]
   if (Math.abs(dot3(axis, refUp)) > 0.95) refUp = [1, 0, 0]
   let sideDir = unit3(cross3(axis, refUp))
@@ -1130,7 +1579,41 @@ export function steeringGripPoints(steering, steerAngleRad = 0) {
 }
 
 /**
- * Evaluates exact skinned/articulated driver geometry against exported GLB triangles.
+ * Evaluates a synthetic rig pose strictly from `animOrigin + rig joint offsets` (NEVER from steering.pivot).
+ */
+function evaluateSyntheticRigPose(spec, steerAngleRad = 0) {
+  const o = spec.driver.animOrigin
+  const r = spec.driver.rig
+  const handHalf = [0.022, 0.022, 0.022]
+  const baseLeftHand = add3(add3(o, r.leftHandOffset), spec.driver.handOffsetMeters)
+  const baseRightHand = add3(add3(o, r.rightHandOffset), spec.driver.handOffsetMeters)
+  // Rotate hands around their own neutral midpoint (still anchored strictly to animOrigin, never steering.pivot!)
+  const handsMid = scale3(add3(baseLeftHand, baseRightHand), 0.5)
+  const leftHandCenter = rotatePointAroundAxis(baseLeftHand, handsMid, spec.steering.axis, steerAngleRad)
+  const rightHandCenter = rotatePointAroundAxis(baseRightHand, handsMid, spec.steering.axis, steerAngleRad)
+  const leftAnkle = add3(o, r.leftAnkleOffset)
+  const rightAnkle = add3(o, r.rightAnkleOffset)
+  const headTop = add3(o, r.headTopOffset)
+  const headCenter = [headTop[0], headTop[1] - 0.085, headTop[2]]
+  return {
+    source: 'synthetic-rig',
+    hipCenter: [...o],
+    headTop,
+    headTris: buildBoxTris(headCenter, [0.09, 0.085, 0.075]),
+    leftHandTris: buildBoxTris(leftHandCenter, handHalf),
+    rightHandTris: buildBoxTris(rightHandCenter, handHalf),
+    buildShoes(throttlePitchDelta = 0) {
+      return {
+        leftShoeTris: buildDriverShoeMesh(leftAnkle, spec.driver.shoePitch[0], spec.driver.shoeSizeMeters),
+        rightShoeTris: buildDriverShoeMesh(rightAnkle, spec.driver.shoePitch[1] + throttlePitchDelta, spec.driver.shoeSizeMeters),
+      }
+    },
+  }
+}
+
+/**
+ * Evaluates exact skinned driver geometry (from `animOrigin` via real repo `.chr` animation + IK,
+ * or explicit `driver.rig` offsets relative to `animOrigin`) against exported GLB triangles.
  * Hard-fails if any required part (steering rim, accelerator, brake, roof) matches 0 triangles.
  */
 export function runDriverFitCheck(glbBytes, rawSpec) {
@@ -1140,6 +1623,7 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     return {
       ok: false,
       specValid: false,
+      source: null,
       specErrors: specCheck.errors,
       specWarnings: specCheck.warnings,
       matchedTriangles: { steeringRim: 0, accelerator: 0, brake: 0, roof: 0, footrest: 0 },
@@ -1191,6 +1675,7 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     return {
       ok: false,
       specValid: true,
+      source: null,
       specErrors: [],
       specWarnings: specCheck.warnings,
       matchedTriangles,
@@ -1201,23 +1686,24 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
   }
 
   const poses = []
+  const evalPose = (steerAngle) =>
+    spec.driver.rig
+      ? evaluateSyntheticRigPose(spec, steerAngle)
+      : evaluateSkinnedChrPose(spec, steeringGripPoints(spec.steering, steerAngle))
 
-  // 1. Steering hand-to-rim distance across steering angles (actual rotated rim triangles).
+  // Neutral pose evaluated strictly from `animOrigin` (used for pedals & headroom).
+  const neutralPose = evalPose(0)
+  const poseSource = neutralPose.source
+
+  // 1. Steering hand-to-rim distance across steering angles (real skinned hands vs rotated rim triangles).
   let leftHandMaxMm = 0
   let rightHandMaxMm = 0
-  const handHalf = [0.022, 0.022, 0.022]
   for (const steerAngle of spec.steering.checkTurnAngles) {
+    const pose = Math.abs(steerAngle) < 1e-9 ? neutralPose : evalPose(steerAngle)
     const rotatedRim = rimTris.map((t) => rotateTriAroundAxis(t, spec.steering.pivot, spec.steering.axis, steerAngle))
     const rimBvh = buildBvh(rotatedRim)
-    const computedGrips = steeringGripPoints(spec.steering, steerAngle)
-    const leftCenter = spec.driver.leftHandMeters
-      ? rotatePointAroundAxis(spec.driver.leftHandMeters, spec.steering.pivot, spec.steering.axis, steerAngle)
-      : add3(computedGrips.left, spec.driver.handOffsetMeters)
-    const rightCenter = spec.driver.rightHandMeters
-      ? rotatePointAroundAxis(spec.driver.rightHandMeters, spec.steering.pivot, spec.steering.axis, steerAngle)
-      : add3(computedGrips.right, spec.driver.handOffsetMeters)
-    const leftDistMm = bvhMeshContact(rimBvh, buildBoxTris(leftCenter, handHalf)).minDistM * 1000
-    const rightDistMm = bvhMeshContact(rimBvh, buildBoxTris(rightCenter, handHalf)).minDistM * 1000
+    const leftDistMm = bvhMeshContact(rimBvh, pose.leftHandTris).minDistM * 1000
+    const rightDistMm = bvhMeshContact(rimBvh, pose.rightHandTris).minDistM * 1000
     if (leftDistMm > leftHandMaxMm) leftHandMaxMm = leftDistMm
     if (rightDistMm > rightHandMaxMm) rightHandMaxMm = rightDistMm
     poses.push({
@@ -1248,8 +1734,9 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     }
   }
 
-  // 2. Shoe-to-pedal clearance & exact triangle-triangle penetration across rotated pedal strokes.
-  const leftShoe = buildDriverShoeMesh(spec.driver.ankles.left, spec.driver.shoePitch[0], spec.driver.shoeSizeMeters)
+  // 2. Shoe-to-pedal clearance, reach, & exact triangle-triangle penetration across rotated pedal strokes.
+  // Note: `spec.pedals.accelerator.strokes` always includes rest stroke `0` so reach cannot be bypassed.
+  const restShoes = neutralPose.buildShoes(0)
   let rightAccelMinMm = Infinity
   let rightAccelMaxMm = 0
   let rightAccelMaxPenMm = 0
@@ -1259,10 +1746,11 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     const angle = stroke * spec.pedals.accelerator.maxTravelRad
     const rotAccel = accelTris.map((t) => rotateTriAroundAxis(t, spec.pedals.accelerator.pivot, spec.pedals.accelerator.axis, angle))
     const accelBvh = buildBvh(rotAccel)
-    const rightPitch = spec.driver.shoePitch[1] + stroke * spec.driver.throttleFollowRad
-    const rightShoe = buildDriverShoeMesh(spec.driver.ankles.right, rightPitch, spec.driver.shoeSizeMeters)
-    const rightRes = bvhMeshContact(accelBvh, rightShoe)
-    const leftRes = bvhMeshContact(accelBvh, leftShoe)
+    const { leftShoeTris, rightShoeTris } = stroke === 0
+      ? restShoes
+      : neutralPose.buildShoes(stroke * spec.driver.throttleFollowRad)
+    const rightRes = bvhMeshContact(accelBvh, rightShoeTris)
+    const leftRes = bvhMeshContact(accelBvh, leftShoeTris)
     const rDistMm = rightRes.minDistM * 1000
     const rPenMm = rightRes.maxPenetrationM * 1000
     const lPenMm = leftRes.maxPenetrationM * 1000
@@ -1317,16 +1805,25 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
       })
     }
   }
+  if (rightAccelMinMm > th.maxPedalReachMm && !failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE')) {
+    failures.push({
+      code: 'SHOE_PEDAL_UNREACHABLE',
+      side: 'right',
+      pedal: 'accelerator',
+      clearanceMm: Number(rightAccelMinMm.toFixed(3)),
+      limitMm: th.maxPedalReachMm,
+      message: `Right shoe cannot reach accelerator pedal across any stroke (min gap ${rightAccelMinMm.toFixed(2)} mm > ${th.maxPedalReachMm} mm).`,
+    })
+  }
 
   let rightBrakeMinMm = Infinity
   let leftBrakeMinMm = Infinity
-  const rightShoeRest = buildDriverShoeMesh(spec.driver.ankles.right, spec.driver.shoePitch[1], spec.driver.shoeSizeMeters)
   for (const stroke of spec.pedals.brake.strokes) {
     const angle = stroke * spec.pedals.brake.maxTravelRad
     const rotBrake = brakeTris.map((t) => rotateTriAroundAxis(t, spec.pedals.brake.pivot, spec.pedals.brake.axis, angle))
     const brakeBvh = buildBvh(rotBrake)
-    const rRes = bvhMeshContact(brakeBvh, rightShoeRest)
-    const lRes = bvhMeshContact(brakeBvh, leftShoe)
+    const rRes = bvhMeshContact(brakeBvh, restShoes.rightShoeTris)
+    const lRes = bvhMeshContact(brakeBvh, restShoes.leftShoeTris)
     const rDistMm = rRes.minDistM * 1000
     const lDistMm = lRes.minDistM * 1000
     const rPenMm = rRes.maxPenetrationM * 1000
@@ -1371,7 +1868,7 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
 
   if (footrestTris.length > 0) {
     const restBvh = buildBvh(footrestTris)
-    const lRes = bvhMeshContact(restBvh, leftShoe)
+    const lRes = bvhMeshContact(restBvh, restShoes.leftShoeTris)
     const lPenMm = lRes.maxPenetrationM * 1000
     shoeMaxPenMm = Math.max(shoeMaxPenMm, lPenMm)
     if (lRes.hitPairs > 0) {
@@ -1385,49 +1882,82 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     }
   }
 
-  // 3. Head-to-roof clearance & intersection check against exported roof/headliner triangles.
+  // 3. Head-to-roof clearance via exact vertical (+Y) ray-triangle intersection against exported roof triangles.
+  // Evaluates the real skinned head crown from `animOrigin` AND any explicit `driver.headTop` datum (both must pass).
   const roofBvh = buildBvh(roofTris)
-  const headTop = spec.driver.headTop
-  const headCenter = [headTop[0], headTop[1] - 0.085, headTop[2]]
-  const headMesh = buildBoxTris(headCenter, [0.09, 0.085, 0.075])
-  const headRes = bvhMeshContact(roofBvh, headMesh)
-  const headCrownDistMm = bvhPointMinDist(roofBvh, headTop) * 1000
-  // Vertical headroom above the head footprint (minimum roof Y among roof triangles overlapping head X/Z).
-  let minRoofYAboveHead = Infinity
-  for (const t of roofTris) {
-    if (t.hi[0] < headTop[0] - 0.12 || t.lo[0] > headTop[0] + 0.12) continue
-    if (t.hi[2] < headTop[2] - 0.12 || t.lo[2] > headTop[2] + 0.12) continue
-    const triMinY = Math.min(t.p[0][1], t.p[1][1], t.p[2][1])
-    if (triMinY < minRoofYAboveHead) minRoofYAboveHead = triMinY
+  const headMeshRes = bvhMeshContact(roofBvh, neutralPose.headTris)
+  const headChecks = [{ label: 'skinned', pt: neutralPose.headTop }]
+  if (spec.driver.explicitHeadTop) {
+    headChecks.push({ label: 'spec.driver.headTop', pt: spec.driver.explicitHeadTop })
   }
-  const headVerticalMm = Number.isFinite(minRoofYAboveHead)
-    ? (minRoofYAboveHead - headTop[1]) * 1000
-    : headCrownDistMm
 
-  poses.push({
-    kind: 'headroom',
-    headTopMeters: headTop,
-    headToRoofDistMm: Number(headCrownDistMm.toFixed(3)),
-    headToRoofVerticalMm: Number(headVerticalMm.toFixed(3)),
-    headHitPairs: headRes.hitPairs,
-  })
-
-  if (headRes.hitPairs > 0 || headVerticalMm < th.minHeadroomMm || headCrownDistMm < th.minHeadroomMm) {
+  let worstVerticalMm = Infinity
+  let worstRoofDistMm = Infinity
+  for (const hc of headChecks) {
+    const ray = measureHeadroomVertical(hc.pt, roofTris)
+    const dist3dMm = bvhPointMinDist(roofBvh, hc.pt) * 1000
+    poses.push({
+      kind: 'headroom',
+      source: hc.label,
+      headTopMeters: hc.pt.map((v) => Number(v.toFixed(4))),
+      coveredByRoof: ray.covered,
+      penetrated: ray.penetrated,
+      roofYMeters: ray.roofYM !== null ? Number(ray.roofYM.toFixed(4)) : null,
+      headToRoofVerticalMm: ray.clearanceMm !== null ? Number(ray.clearanceMm.toFixed(3)) : null,
+      headToRoof3dMm: Number(dist3dMm.toFixed(3)),
+      headHitPairs: hc.label === 'skinned' ? headMeshRes.hitPairs : 0,
+    })
+    if (!ray.covered) {
+      worstVerticalMm = Math.min(worstVerticalMm, -Infinity)
+      failures.push({
+        code: 'HEAD_ROOF_OUTSIDE_FOOTPRINT',
+        source: hc.label,
+        headTopMeters: hc.pt,
+        message:
+          `Head crown (${hc.label} at [${hc.pt.map((v) => v.toFixed(3)).join(', ')}]) lies outside the exported roof ` +
+          `horizontal (X, Z) footprint — 0 roof triangles cover it vertically.`,
+      })
+      continue
+    }
+    worstVerticalMm = Math.min(worstVerticalMm, ray.clearanceMm)
+    worstRoofDistMm = Math.min(worstRoofDistMm, dist3dMm)
+    if (ray.penetrated || ray.clearanceMm <= 0) {
+      failures.push({
+        code: 'HEAD_ROOF_PENETRATION',
+        source: hc.label,
+        headTopMeters: hc.pt,
+        roofYMeters: Number(ray.roofYM.toFixed(4)),
+        headToRoofVerticalMm: Number(ray.clearanceMm.toFixed(3)),
+        message:
+          `Head crown (${hc.label} at Y=${hc.pt[1].toFixed(3)} m) penetrates/pokes through roof ` +
+          `(roof Y=${ray.roofYM.toFixed(3)} m, vertical clearance=${ray.clearanceMm.toFixed(2)} mm).`,
+      })
+    } else if (ray.clearanceMm < th.minHeadroomMm) {
+      failures.push({
+        code: 'HEAD_ROOF_CLEARANCE',
+        source: hc.label,
+        headTopMeters: hc.pt,
+        roofYMeters: Number(ray.roofYM.toFixed(4)),
+        headToRoofVerticalMm: Number(ray.clearanceMm.toFixed(3)),
+        limitMm: th.minHeadroomMm,
+        message:
+          `Insufficient head-to-roof vertical clearance (${hc.label}): ${ray.clearanceMm.toFixed(2)} mm < ${th.minHeadroomMm} mm.`,
+      })
+    }
+  }
+  if (headMeshRes.hitPairs > 0 && !failures.some((f) => f.code === 'HEAD_ROOF_PENETRATION')) {
     failures.push({
-      code: 'HEAD_ROOF_CLEARANCE',
-      headToRoofDistMm: Number(headCrownDistMm.toFixed(3)),
-      headToRoofVerticalMm: Number(headVerticalMm.toFixed(3)),
-      hitPairs: headRes.hitPairs,
-      limitMm: th.minHeadroomMm,
-      message:
-        `Insufficient head-to-roof clearance: vertical=${headVerticalMm.toFixed(2)} mm, ` +
-        `3D=${headCrownDistMm.toFixed(2)} mm, hitPairs=${headRes.hitPairs} (require >= ${th.minHeadroomMm} mm and 0 hits).`,
+      code: 'HEAD_ROOF_PENETRATION',
+      source: 'skinned',
+      hitPairs: headMeshRes.hitPairs,
+      message: `Skinned head mesh intersects exported roof triangles (hitPairs=${headMeshRes.hitPairs}).`,
     })
   }
 
   return {
     ok: failures.length === 0,
     specValid: true,
+    source: poseSource,
     specErrors: [],
     specWarnings: specCheck.warnings,
     matchedTriangles,
@@ -1440,8 +1970,8 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
       rightShoeToBrakeMinMm: Number(rightBrakeMinMm.toFixed(3)),
       leftShoeToBrakeMinMm: Number(leftBrakeMinMm.toFixed(3)),
       shoeMaxPenetrationMm: Number(shoeMaxPenMm.toFixed(3)),
-      headToRoofClearanceMm: Number(headCrownDistMm.toFixed(3)),
-      headToRoofVerticalMm: Number(headVerticalMm.toFixed(3)),
+      headToRoofClearanceMm: Number.isFinite(worstRoofDistMm) ? Number(worstRoofDistMm.toFixed(3)) : null,
+      headToRoofVerticalMm: Number.isFinite(worstVerticalMm) ? Number(worstVerticalMm.toFixed(3)) : null,
     },
     poses,
     failures,
@@ -1560,8 +2090,8 @@ export function buildGate1Plan(bounds, { paint = 'mirror' } = {}) {
   }
 }
 
-/** Builds deterministic camera & lighting shot plan for Full Verify (SF daylight + optional night). */
-export function buildFullPlan(bounds, spec, { night = false } = {}) {
+/** Builds deterministic camera & lighting shot plan for Full Verify (SF daylight + night by default). */
+export function buildFullPlan(bounds, spec, { night = true } = {}) {
   const L = Math.max(2.5, bounds?.size?.[0] || 4.7)
   const H = Math.max(1.0, bounds?.size?.[1] || 1.45)
   const W = Math.max(1.4, bounds?.size?.[2] || 2.0)
@@ -1812,6 +2342,59 @@ export function assertRepoRendererReady(engineRoot = ENGINE_ROOT) {
   }
 }
 
+async function queryRenderProbe(st) {
+  const readProbe = async () => {
+    const res = await invokeStudioOp(
+      st,
+      'eval',
+      {
+        expression: `(async () => {
+          const eng = globalThis.engine ?? null;
+          const wb = eng?.workbench?.status?.() ?? null;
+          const sc = (await eng?.sculpted?.()) ?? null;
+          const ep = eng?.envProbe?.stats?.() ?? null;
+          return {
+            environment: wb?.environment ?? null,
+            renderer: wb?.asset?.renderer ?? null,
+            sculpted: sc ? {
+              on: Boolean(sc.on),
+              loaded: Boolean(sc.loaded),
+              hiReady: Boolean(sc.hiReady),
+              draws: Number(sc.draws ?? 0),
+              triangles: Number(sc.triangles ?? 0),
+              name: sc.name ?? null,
+            } : null,
+            envProbe: ep ? {
+              active: Boolean(ep.active),
+              warmed: Boolean(ep.warmed),
+              size: ep.size,
+              mips: ep.mips,
+              warmups: ep.warmups,
+              faceUpdates: ep.faceUpdates,
+              lastTraceFaces: ep.lastTraceFaces,
+            } : null,
+          };
+        })()`,
+        awaitPromise: true,
+      },
+      'observe',
+    )
+    return res?.value ?? null
+  }
+  let probe = await readProbe()
+  // Allow up to ~20 animation frames for sculptedView draw & city envProbe warmup after switching to env=city.
+  for (let attempt = 0; attempt < 10 && (!probe?.sculpted?.hiReady || (probe?.envProbe && !probe.envProbe.warmed)); attempt++) {
+    await invokeStudioOp(
+      st,
+      'eval',
+      { expression: 'new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))', awaitPromise: true },
+      'observe',
+    )
+    probe = await readProbe()
+  }
+  return probe
+}
+
 async function captureShotsInRepoRenderer({
   stagedGlbBytes,
   stagedGlbSha256,
@@ -1833,6 +2416,7 @@ async function captureShotsInRepoRenderer({
 
   let daemon = null
   const frames = []
+  let renderProbe = null
   let sessionErrors = {
     ok: true,
     pageErrors: 0,
@@ -1892,7 +2476,6 @@ async function captureShotsInRepoRenderer({
     mkdirSync(outDir, { recursive: true })
 
     for (const shot of shots) {
-      // Stage environment & lighting first so we read the active environment's car origin cleanly.
       const envStatus = await invokeStudioTool(st, 'game_ext_workbench_stage_shot', {
         env: shot.env,
         hour: shot.hour,
@@ -1919,7 +2502,6 @@ async function captureShotsInRepoRenderer({
             params: { left, right },
           })
         } else {
-          // Reset doors cleanly (ignore false return on bare exterior GLBs without Door_FL/Door_FR bones).
           await invokeStudioTool(st, 'game_ext_workbench_action', {
             action: 'setDoors',
             params: { left: 0, right: 0 },
@@ -1931,6 +2513,11 @@ async function captureShotsInRepoRenderer({
         lookAt,
         fov: shot.fov,
       })
+
+      // Verify SF street environment, sculpted WebGPU draw readiness, and envProbe warmup state before capturing.
+      if (shot.env === 'city' && renderProbe === null) {
+        renderProbe = await queryRenderProbe(st)
+      }
 
       const captureFrame = () => invokeStudioOp(st, 'frame', { mode: 'color' }, 'observe')
       const frame = await captureFrame().catch((err) => {
@@ -1958,7 +2545,6 @@ async function captureShotsInRepoRenderer({
       })
     }
 
-    // Strict zero WebGPU/shader/console/page/HTTP error check.
     const assertRes = await invokeStudioOp(
       st,
       'assert',
@@ -2000,7 +2586,7 @@ async function captureShotsInRepoRenderer({
     rmSync(scratchDir, { recursive: true, force: true })
   }
 
-  return { frames, sessionErrors }
+  return { frames, sessionErrors, renderProbe }
 }
 
 // ── CLI Parsing & Heavy Queue Forwarding ──────────────────────────────────────
@@ -2013,22 +2599,25 @@ export function formatUsage() {
     '  --gate1 <exterior.glb> --out <dir> [--paint mirror|silver|authored]',
     '      Load a bare exterior master GLB in the repo SF/workbench renderer,',
     '      capture 4 SF daylight street frames + 1 neutral studio swatch frame,',
-    '      and write gate1-report.json. Default --paint: mirror.',
+    '      verify SF street envProbe warmup, and write gate1-report.json.',
+    '      Default --paint: mirror.',
     '',
-    '  --full <package-dir-or-glb> --spec <rig.json> --out <dir> [--night] [--skip-gpu]',
-    '      Validate rig spec, run exact GLB-triangle driver-fit checks (hard-failing',
-    '      on zero matched triangles or pedal/roof collisions), capture SF verification',
-    '      frames when GPU is enabled, and write sf-verify-report.json.',
+    '  --full <package-dir-or-glb> --spec <rig.json> --out <dir> [--day-only] [--skip-gpu]',
+    '      Validate rig spec, run exact skinned-driver-vs-exported-GLB-triangle fit',
+    '      checks (hard-failing on zero matched triangles or pedal/roof collisions),',
+    '      capture SF daylight + night verification frames by default (opt out with',
+    '      --day-only), and write sf-verify-report.json.',
     '',
     '  --check-driver [<glb-or-pkg>] --spec <rig.json> [--out <dir>]',
-    '      Run offline rig spec + GLB-triangle driver-fit checks only (no GPU).',
+    '      Run offline rig spec + skinned GLB-triangle driver-fit checks only (no GPU).',
     '',
     'Options:',
     '  --paint <mirror|silver|authored>   Exterior check coat (Gate 1 default: mirror)',
     '  --spec <rig.json>                  Rig/delivery JSON spec (required for --full / --check-driver)',
     '  --out <dir>                        Output directory for PNG frames and JSON report',
-    '  --night                            Include SF night street + cabin lamp frames in --full',
-    '  --skip-gpu                         Skip WebGPU browser captures in --full',
+    '  --day-only                         Skip SF night lamp & cabin captures in --full',
+    '  --night                            Include SF night captures in --full (default; kept as alias)',
+    '  --skip-gpu                         Skip WebGPU browser captures in --full (disallowed with --gate1)',
     '  --dry-run                          Validate inputs, compute hashes & capture plan without GPU',
     '  --no-queue                         Run directly without routing through node engine/heavy.mjs gpu',
     '  --viewport <W,H>                   Capture viewport size (default: 1280,720)',
@@ -2048,7 +2637,8 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
     spec: null,
     out: null,
     paint: null,
-    night: false,
+    night: null,
+    dayOnly: false,
     skipGpu: false,
     dryRun: false,
     noQueue: false,
@@ -2067,6 +2657,7 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
     const a = argv[i]
     if (a === '-h' || a === '--help') { opts.help = true; continue }
     if (a === '--night') { opts.night = true; continue }
+    if (a === '--day-only') { opts.dayOnly = true; continue }
     if (a === '--skip-gpu') { opts.skipGpu = true; continue }
     if (a === '--dry-run') { opts.dryRun = true; continue }
     if (a === '--no-queue') { opts.noQueue = true; continue }
@@ -2095,12 +2686,22 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
   if (positionals.length > 0) {
     throw new Error(`Unexpected positional argument(s): ${positionals.join(', ')}. Use --gate1, --full, or --check-driver.`)
   }
+  if (opts.night === true && opts.dayOnly) {
+    throw new Error('Cannot combine --night and --day-only.')
+  }
   if (opts.gate1 && opts.full) {
     throw new Error('Choose either --gate1 or --full, not both.')
   }
   if (opts.gate1) {
+    if (opts.skipGpu) {
+      throw new Error('--skip-gpu cannot be combined with --gate1 (Gate 1 is a WebGPU visual gate; use --dry-run to inspect the plan).')
+    }
+    if (opts.checkDriver) {
+      throw new Error('--check-driver cannot be combined with --gate1 (bare exterior masters have no cabin; use --full or --check-driver alone).')
+    }
     opts.mode = 'gate1'
     opts.paint = opts.paint ?? 'mirror'
+    opts.night = false
     if (!VALID_PAINTS.includes(opts.paint)) {
       throw new Error(`Invalid --paint "${opts.paint}". Expected one of: ${VALID_PAINTS.join(', ')}.`)
     }
@@ -2110,6 +2711,7 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
   } else if (opts.full) {
     opts.mode = 'full'
     opts.paint = opts.paint ?? 'authored'
+    opts.night = !opts.dayOnly
     if (!VALID_PAINTS.includes(opts.paint)) {
       throw new Error(`Invalid --paint "${opts.paint}". Expected one of: ${VALID_PAINTS.join(', ')}.`)
     }
@@ -2119,6 +2721,7 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
     }
   } else if (opts.checkDriver) {
     opts.mode = 'check-driver'
+    opts.night = false
     if (!opts.checkDriverTarget) throw new Error('--check-driver requires a <glb-or-pkg> path (or combine with --full <path>).')
     if (!opts.spec) throw new Error('--check-driver requires --spec <rig.json>.')
   } else {
@@ -2132,24 +2735,57 @@ export function parseSfVerifyArgs(argv = process.argv.slice(2)) {
   return opts
 }
 
+/** Single source of truth for whether a parsed CLI invocation executes WebGPU browser capture. */
+export function needsGpu(opts) {
+  if (!opts || opts.dryRun) return false
+  if (opts.mode === 'gate1') return true
+  if (opts.mode === 'full') return !opts.skipGpu && !opts.checkDriver
+  return false
+}
+
 export function shouldRouteThroughHeavyQueue(opts, env = process.env) {
-  if (opts.noQueue || opts.dryRun || opts.skipGpu || opts.checkDriver) return false
-  if (opts.mode !== 'gate1' && opts.mode !== 'full') return false
+  if (!needsGpu(opts) || opts.noQueue) return false
   if (env.ENGINE_TURN || env.VW_WORKBENCH_STATE || env.VW_IN_HEAVY_QUEUE === '1') return false
   return true
 }
 
-function forwardToHeavyQueue(rawArgv, mode) {
-  const args = [
+const PATH_FLAGS = new Set(['--gate1', '--full', '--spec', '--out'])
+
+/** Resolves all CLI file/directory paths relative to `cwd` before forwarding to `heavy.mjs` (which runs in REPO_ROOT). */
+export function buildHeavyForwardArgs(rawArgv, mode, cwd = process.cwd()) {
+  const resolved = []
+  for (let i = 0; i < rawArgv.length; i++) {
+    const a = rawArgv[i]
+    if (a === '--no-queue') continue
+    if (PATH_FLAGS.has(a) && rawArgv[i + 1] !== undefined) {
+      resolved.push(a, resolve(cwd, rawArgv[++i]))
+      continue
+    }
+    if (a === '--check-driver' && rawArgv[i + 1] !== undefined && !rawArgv[i + 1].startsWith('--')) {
+      resolved.push(a, resolve(cwd, rawArgv[++i]))
+      continue
+    }
+    const eqIdx = a.indexOf('=')
+    if (eqIdx > 0 && PATH_FLAGS.has(a.slice(0, eqIdx))) {
+      resolved.push(`${a.slice(0, eqIdx)}=${resolve(cwd, a.slice(eqIdx + 1))}`)
+      continue
+    }
+    resolved.push(a)
+  }
+  return [
     HEAVY_SCRIPT,
     'gpu',
     '--label', `sf-verify-${mode}`,
     '--',
     process.execPath,
     fileURLToPath(import.meta.url),
-    ...rawArgv,
+    ...resolved,
     '--no-queue',
   ]
+}
+
+function forwardToHeavyQueue(rawArgv, mode) {
+  const args = buildHeavyForwardArgs(rawArgv, mode, process.cwd())
   const res = spawnSync(process.execPath, args, {
     cwd: REPO_ROOT,
     stdio: 'inherit',
@@ -2225,14 +2861,16 @@ export async function runGate1(opts) {
     },
     geometry: geom,
     plan,
+    renderProbe: null,
     frames: [],
     sessionErrors: null,
     findings: [],
+    warnings: [],
     git: gitStamp(REPO_ROOT),
     timestamp: new Date().toISOString(),
   }
 
-  if (opts.dryRun) {
+  if (!needsGpu(opts)) {
     if (opts.out) writeJsonAtomic(join(resolve(opts.out), 'gate1-report.json'), baseReport)
     return baseReport
   }
@@ -2240,7 +2878,7 @@ export async function runGate1(opts) {
   const outDir = resolve(opts.out)
   mkdirSync(outDir, { recursive: true })
   const stageName = `sfv_g1_${baseName}`.slice(0, 48)
-  const { frames, sessionErrors } = await captureShotsInRepoRenderer({
+  const { frames, sessionErrors, renderProbe } = await captureShotsInRepoRenderer({
     stagedGlbBytes: patched.bytes,
     stagedGlbSha256: patched.sha256,
     stageName,
@@ -2252,8 +2890,32 @@ export async function runGate1(opts) {
   })
 
   const findings = []
+  const warnings = []
   if (frames.length !== plan.shots.length) {
     findings.push({ code: 'MISSING_FRAME', message: `Captured ${frames.length}/${plan.shots.length} Gate 1 frames.` })
+  }
+  if (!renderProbe || renderProbe.environment !== 'city') {
+    findings.push({
+      code: 'CITY_ENV_NOT_ACTIVE',
+      renderProbe,
+      message: `Expected SF street environment "city" during capture, got ${JSON.stringify(renderProbe?.environment ?? null)}.`,
+    })
+  }
+  if (!renderProbe?.sculpted?.hiReady || !(renderProbe?.sculpted?.draws > 0) || !(renderProbe?.sculpted?.triangles > 0)) {
+    findings.push({
+      code: 'SCULPTED_RENDER_NOT_READY',
+      renderProbe,
+      message: `Sculpted WebGPU renderer did not draw a frame (sculpted=${JSON.stringify(renderProbe?.sculpted ?? null)}).`,
+    })
+  }
+  if (!renderProbe?.envProbe?.warmed || !(renderProbe?.envProbe?.faceUpdates > 0)) {
+    warnings.push({
+      code: 'ENV_PROBE_UNWARMED_ON_WORKBENCH',
+      envProbe: renderProbe?.envProbe ?? null,
+      message:
+        'SF street cubemap envProbe reported warmed=false / faceUpdates=0 on standalone sculptedView ' +
+        '(upstream stage-boot.ts / frame-overlays.ts do not yet anchor envProbe to standalone sculptedView; reflections use sky LUT).',
+    })
   }
   if (!sessionErrors.ok) {
     for (const msg of sessionErrors.failures) findings.push({ code: 'WEBGPU_OR_CONSOLE_ERROR', message: msg })
@@ -2262,9 +2924,11 @@ export async function runGate1(opts) {
   const report = {
     ...baseReport,
     ok: findings.length === 0,
+    renderProbe,
     frames,
     sessionErrors,
     findings,
+    warnings,
   }
   writeJsonAtomic(join(outDir, 'gate1-report.json'), report)
   return report
@@ -2294,11 +2958,13 @@ export async function runFullVerify(opts) {
   const driverFit = runDriverFitCheck(hiBytes, rawSpec)
   const normalizedSpec = validateRigSpec(rawSpec).normalized
   const plan = buildFullPlan(geom.bounds, normalizedSpec, { night: opts.night })
-  const gpuRequested = opts.mode === 'full' && !opts.skipGpu && !opts.checkDriver && !opts.dryRun
+  const gpuRequested = needsGpu(opts)
 
   const findings = [...driverFit.failures]
+  const warnings = []
   let frames = []
   let sessionErrors = null
+  let renderProbe = null
 
   if (gpuRequested) {
     const outDir = resolve(opts.out)
@@ -2319,8 +2985,32 @@ export async function runFullVerify(opts) {
     })
     frames = captureRes.frames
     sessionErrors = captureRes.sessionErrors
+    renderProbe = captureRes.renderProbe
     if (frames.length !== plan.shots.length) {
       findings.push({ code: 'MISSING_FRAME', message: `Captured ${frames.length}/${plan.shots.length} SF verification frames.` })
+    }
+    if (!renderProbe || renderProbe.environment !== 'city') {
+      findings.push({
+        code: 'CITY_ENV_NOT_ACTIVE',
+        renderProbe,
+        message: `Expected SF street environment "city" during capture, got ${JSON.stringify(renderProbe?.environment ?? null)}.`,
+      })
+    }
+    if (!renderProbe?.sculpted?.hiReady || !(renderProbe?.sculpted?.draws > 0) || !(renderProbe?.sculpted?.triangles > 0)) {
+      findings.push({
+        code: 'SCULPTED_RENDER_NOT_READY',
+        renderProbe,
+        message: `Sculpted WebGPU renderer did not draw a frame (sculpted=${JSON.stringify(renderProbe?.sculpted ?? null)}).`,
+      })
+    }
+    if (!renderProbe?.envProbe?.warmed || !(renderProbe?.envProbe?.faceUpdates > 0)) {
+      warnings.push({
+        code: 'ENV_PROBE_UNWARMED_ON_WORKBENCH',
+        envProbe: renderProbe?.envProbe ?? null,
+        message:
+          'SF street cubemap envProbe reported warmed=false / faceUpdates=0 on standalone sculptedView ' +
+          '(upstream stage-boot.ts / frame-overlays.ts do not yet anchor envProbe to standalone sculptedView; reflections use sky LUT).',
+      })
     }
     if (!sessionErrors.ok) {
       for (const msg of sessionErrors.failures) findings.push({ code: 'WEBGPU_OR_CONSOLE_ERROR', message: msg })
@@ -2341,9 +3031,11 @@ export async function runFullVerify(opts) {
     geometry: geom,
     driverFit,
     plan,
+    renderProbe,
     frames,
     sessionErrors,
     findings,
+    warnings,
     git: gitStamp(REPO_ROOT),
     timestamp: new Date().toISOString(),
   }
@@ -2385,7 +3077,9 @@ async function main() {
     dryRun: report.dryRun,
     frames: report.frames?.length ?? 0,
     findings: report.findings?.length ?? 0,
-    ...(report.driverFit ? { driverFitOk: report.driverFit.ok, matchedTriangles: report.driverFit.matchedTriangles, metricsMm: report.driverFit.metricsMm } : {}),
+    ...(report.renderProbe ? { renderProbe: report.renderProbe } : {}),
+    ...(report.warnings?.length ? { warnings: report.warnings.length } : {}),
+    ...(report.driverFit ? { driverFitOk: report.driverFit.ok, driverSource: report.driverFit.source, matchedTriangles: report.driverFit.matchedTriangles, metricsMm: report.driverFit.metricsMm } : {}),
     ...(opts.out ? { reportPath: join(resolve(opts.out), report.mode === 'gate1' ? 'gate1-report.json' : 'sf-verify-report.json') } : {}),
   }, null, 2))
 

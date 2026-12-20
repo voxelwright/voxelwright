@@ -1,6 +1,6 @@
 # `sf-verify` — Repo SF Verification & Gate 1 CLI
 
-`engine/factory/sculpt/sf-verify.mjs` loads bare exterior masters and finished sculpted vehicle packages directly into this repository's real San Francisco / Workbench WebGPU renderer (no private engine forks) and runs exact GLB-triangle driver-fit checks offline.
+`engine/factory/sculpt/sf-verify.mjs` loads bare exterior masters and finished sculpted vehicle packages directly into this repository's real San Francisco / Workbench WebGPU renderer (no private engine forks) and runs exact skinned-driver-vs-exported-GLB-triangle fit checks offline.
 
 ## Quick start
 
@@ -11,11 +11,11 @@ node engine/factory/sculpt/sf-verify.mjs --gate1 /private/exterior.glb --out /tm
 # Offline driver-fit & rig spec check only (no GPU / Chrome)
 node engine/factory/sculpt/sf-verify.mjs --check-driver /private/car_hi.glb --spec /private/rig.json
 
-# Full verification: spec + triangle driver-fit + SF daylight (& optional night) captures
-node engine/factory/sculpt/sf-verify.mjs --full /private/delivery/ --spec /private/rig.json --out /tmp/verify --night
+# Full verification: spec + skinned triangle driver-fit + SF daylight & night captures
+node engine/factory/sculpt/sf-verify.mjs --full /private/delivery/ --spec /private/rig.json --out /tmp/verify
 ```
 
-All GPU capture runs automatically route through `node engine/heavy.mjs gpu` so they respect machine VRAM/GPU slots without private locks. Pass `--no-queue` when already running inside `heavy.mjs`.
+All GPU capture runs automatically resolve input/output paths to absolute paths and route through `node engine/heavy.mjs gpu` so they respect machine VRAM/GPU slots without private locks. Pass `--no-queue` when already running inside `heavy.mjs`.
 
 ## Modes
 
@@ -30,22 +30,22 @@ Catches panel waviness, fender steps, floating trim, and specular breaks on a ba
   - `gate1-rear34.png` — SF daylight street, rear three-quarter
   - `gate1-rear-shoulder.png` — SF daylight street, elevated rear shoulder along the beltline
   - `gate1-swatch.png` — Neutral studio podium (`overcast`) matched three-quarter comparison
-- **Report (`gate1-report.json`):** records input & staged SHA-256 hashes, patched paint material list, decoded geometry bounds/counts, per-frame luma & PNG SHA-256 stats, and browser/WebGPU error counts. Exits non-zero on any WebGPU, shader, console, page, HTTP, or blank/missing frame error.
+- **Report (`gate1-report.json`):** records input & staged SHA-256 hashes, patched paint material list, decoded geometry bounds/counts, `renderProbe` stats (`environment: "city"`, sculpted WebGPU `hiReady`/`draws`/`triangles`, and `envProbe` warmup stats), per-frame luma & PNG SHA-256 stats, and browser/WebGPU error counts. Exits non-zero on any WebGPU, shader, console, page, HTTP, inactive `city` environment, missing sculpted draw, or blank/missing frame error.
 
 ### Full Verify (`--full <package-dir-or-glb> --spec <rig.json> --out <dir>`)
 
 Accepts either a single hero `.glb` or a delivery directory containing `*_hi.glb` (or `L0.glb` / `car.glb`) plus optional `*_base.vlod` and `*_understructure.glb`.
 
-1. **Rig spec validation:** checks explicit right-handed axes (`+X` forward, `+Y` up, `+Z` right), separate `driver.seatHip` and `driver.animOrigin` datums, steering leather centreline & pivot, exported accelerator/brake pedal pivots and travel limits, roof selector, door pivots, and 4-corner wheel pivots.
-2. **Exact GLB-triangle driver-fit check:** reads exported GLB triangles directly in pure Node (full node transform hierarchy + BVH) and measures:
-   - Hand-to-rim distance across rotated steering wheel angles (`[0, +0.55, -0.55]` rad).
-   - Shoe-to-pedal clearance and triangle-triangle penetration across rotated accelerator (`0 / 0.5 / 1.0`) and brake (`0 / 1.0`) strokes — testing actual rotated exported pedal triangles rather than static planes.
-   - Head-to-roof clearance and collision against exported roof/headliner triangles.
+1. **Rig spec validation:** checks explicit right-handed axes (`+X` forward, `+Y` up, `+Z` right), separate `driver.seatHip` and `driver.animOrigin` datums, steering leather centreline & pivot, exported accelerator/brake pedal pivots and travel limits, non-empty mesh selectors (including optional `pedals.footrest`), roof selector, door pivots, and 4-corner wheel pivots.
+2. **Exact skinned-driver-vs-exported-GLB-triangle fit check:** evaluates the real repo skinned donor rig (`engine/sf/characters/style-c.chr` via `engine/page/character-format.ts`, native `Driving` clip, cabin scaling, and analytical 2-bone arm IK from shoulders, anchored strictly at `driver.animOrigin` — or an explicit `driver.rig` offset spec relative to `animOrigin`) against exported GLB triangles:
+   - Hand-to-rim distance across rotated steering wheel angles.
+   - Shoe-to-pedal clearance, reach (always including rest stroke `0` and enforcing reach across strokes), and triangle-triangle penetration across rotated accelerator and brake strokes.
+   - Head-to-roof clearance via exact vertical (`+Y`) barycentric ray-triangle intersection against exported roof/headliner triangles (hard-failing if the head lies outside the roof footprint or pokes through the roof, while accurately measuring sloped roofs).
    - **Zero-match hard fail:** matching `0` triangles for steering rim, accelerator, brake, roof (or declared footrest) fails immediately with `ZERO_TRIANGLES_MATCHED` — never a silent pass.
 3. **SF verification captures** (unless `--skip-gpu`, `--check-driver`, or `--dry-run` is passed):
    - Daylight (`hour: 13.5`): `tier-L0.png`, `detail-side.png`, `detail-rear.png`, `cabin-driving.png`, `driver-door-full.png` (front-left door articulated open), `detail-window.png`.
-   - With `--night` (`hour: 22.5`, lamps lit): adds `night-front.png`, `night-rear.png`, `night-cabin.png`.
-   - Writes `sf-verify-report.json` with SHA-256 hashes for all inputs and outputs, driver-fit metrics in millimetres, and any findings.
+   - Night (`hour: 22.5`, lamps lit, **included by default**; opt out with `--day-only`): `night-front.png`, `night-rear.png`, `night-cabin.png`.
+   - Verifies `renderProbe` (`environment: "city"`, sculpted WebGPU draw readiness, and records `envProbe` warmup stats) and writes `sf-verify-report.json` with SHA-256 hashes for all inputs and outputs, driver-fit metrics in millimetres, and any findings.
 
 ## Rig spec schema (`--spec <rig.json>`)
 
@@ -54,13 +54,11 @@ Accepts either a single hero `.glb` or a delivery directory containing `*_hi.glb
   "id": "example_coupe",
   "axes": { "forward": "+X", "up": "+Y", "right": "+Z" },
   "driver": {
-    "seatHip": [0.02, 0.48, -0.38],
-    "animOrigin": [0.12, 0.28, -0.38],
-    "eye": [-0.12, 1.12, -0.38],
-    "headTop": [-0.12, 1.24, -0.38],
-    "ankles": { "left": [0.50, 0.30, -0.52], "right": [0.59, 0.30, -0.22] },
-    "shoePitch": [0.0, 0.0],
-    "shoeSizeMeters": [0.275, 0.092, 0.098]
+    "seatHip": [0.0, 0.51, -0.38],
+    "animOrigin": [0.12, 0.30, -0.38],
+    "eye": [-0.04, 1.15, -0.38],
+    "cabinHeightMeters": 1.12,
+    "cabinHalfWidthMeters": 0.35
   },
   "steering": {
     "node": "Cabin.Steering",
@@ -75,14 +73,14 @@ Accepts either a single hero `.glb` or a delivery directory containing `*_hi.glb
     "accelerator": {
       "node": "Cabin.Pedal.Accelerator",
       "materials": ["Interior.PedalPad"],
-      "pivot": [0.815, 0.48, -0.22],
+      "pivot": [0.873, 0.48, -0.20],
       "axis": [0, 0, 1],
       "maxTravelRad": 0.32
     },
     "brake": {
       "node": "Cabin.Pedal.Brake",
       "materials": ["Interior.PedalPad"],
-      "pivot": [0.825, 0.48, -0.36],
+      "pivot": [0.885, 0.48, -0.36],
       "axis": [0, 0, 1],
       "maxTravelRad": 0.24
     }
@@ -106,8 +104,9 @@ Accepts either a single hero `.glb` or a delivery directory containing `*_hi.glb
 | Option | Description |
 | --- | --- |
 | `--paint <mirror\|silver\|authored>` | Exterior reflection coat (Gate 1 default: `mirror`; Full default: `authored`) |
-| `--night` | Add SF night lamp & cabin shots to `--full` |
-| `--skip-gpu` | Run spec + triangle driver-fit + VLOD checks in `--full` without launching Chrome |
+| `--day-only` | Omit SF night lamp & cabin shots from `--full` (night is included by default) |
+| `--night` | Compatible alias for the default day+night `--full` capture |
+| `--skip-gpu` | Run spec + triangle driver-fit + VLOD checks in `--full` without launching Chrome (disallowed with `--gate1`) |
 | `--dry-run` | Validate inputs, compute SHA-256 provenance, and emit capture plan without GPU |
 | `--no-queue` | Run directly without re-dispatching through `node engine/heavy.mjs gpu` |
 | `--viewport <W,H>` | Capture viewport resolution (default `1280,720`) |
