@@ -14,7 +14,9 @@ function writeJsonAtomic(path, value, mode) {
 }
 
 const worker = fileURLToPath(new URL('worker.py', import.meta.url))
+const extraWorker = fileURLToPath(new URL('contract.py', import.meta.url))
 const modules = ['geometry', 'fit', 'studio', 'alignment', 'delivery']
+const available = [...modules, 'fairness', 'contract']
 const object = v => v && typeof v === 'object' && !Array.isArray(v)
 const read = p => JSON.parse(readFileSync(p, 'utf8'))
 const model = p => ['.glb', '.blend'].includes(extname(p).toLowerCase())
@@ -37,7 +39,7 @@ function plan(file) {
   if (!Array.isArray(inputs)) throw Error('Expected an array of extra input files')
   inputs.forEach(input)
   for (const [name, config] of Object.entries(checks)) {
-    if (!modules.includes(name) || !object(config)) throw Error('Expected options for one of ' + modules.join(', '))
+    if (!available.includes(name) || !object(config)) throw Error('Expected options for one of ' + available.join(', '))
   }
   const prepare = checks.studio?.mode === 'prepare'
   if (prepare && (job.source !== undefined || Object.keys(checks).length !== 1)) throw Error('Prepare the reference scene separately, without a source')
@@ -71,13 +73,13 @@ async function digest(path) {
   return hash.digest('hex')
 }
 
-function blender(dir, cwd, signal) {
+function blender(dir, cwd, signal, extra) {
   const log = join(dir, 'blender.log')
   const fd = openSync(log, 'wx', 0o600)
   return new Promise((accept, reject) => {
     try {
       const child = spawn(process.env.VW_BLENDER || 'blender', ['-b', '-t', '4', '--factory-startup', '--disable-autoexec',
-        '--python-exit-code', '2', '-P', worker, '--', dir], { cwd, signal, stdio: ['ignore', fd, fd] })
+        '--python-exit-code', '2', '-P', worker, ...extra, '--', dir], { cwd, signal, stdio: ['ignore', fd, fd] })
       child.once('error', reject)
       child.once('close', code => code === 0 ? accept() : reject(Error('Blender inspection failed. See ' + log)))
     } finally { closeSync(fd) }
@@ -92,8 +94,15 @@ export async function inspectSculpt(file, { out, signal } = {}) {
   const root = out ? resolve(out) : join(dirname(job.path), '.sculpt-checks')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const dir = mkdtempSync(join(root, 'run-'))
-  writeJsonAtomic(join(dir, 'request.json'), job, 0o600)
-  await blender(dir, dirname(job.path), signal)
+  // The original worker accepts a closed list of checks. Append the extra
+  // checks in the same Blender process, reopening the source for each.
+  const request = { ...job, checks: {}, additional: {} }
+  for (const [name, config] of Object.entries(job.checks)) {
+    const group = modules.includes(name) ? request.checks : request.additional
+    group[name] = config
+  }
+  writeJsonAtomic(join(dir, 'request.json'), request, 0o600)
+  await blender(dir, dirname(job.path), signal, Object.keys(request.additional).length ? ['-P', extraWorker] : [])
   const results = read(join(dir, 'results.json'))
   const issues = []
   for (const name of Object.keys(job.checks)) {
@@ -135,7 +144,7 @@ async function main() {
     watch: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   } })
   if (!file || extra.length || values.help) {
-    console.log('node engine/factory/sculpt/inspect.mjs [--watch] <scene.blend | car.glb | checks.json>\nChecks: ' + modules.join(', '))
+    console.log('node engine/factory/sculpt/inspect.mjs [--watch] <scene.blend | car.glb | checks.json>\nChecks: ' + available.join(', '))
     if (!values.help) process.exitCode = 2
     return
   }

@@ -119,3 +119,22 @@ test('an edit during a check discards it and watch inspects the last save once',
     await watch
   }
 })
+
+test('fairness and contract findings share the report with standard checks', async () => {
+  const motion = { parts: 'Second', axis: [0, 0, 1], degrees: [0, 30], samples: 3, clearance_m: .001 }
+  const wheels = Object.fromEntries(['FL', 'FR', 'RL', 'RR'].map(corner =>
+    [corner, { ...motion, hub: 'Hub.' + corner, arch: 'Cube' }]))
+  save({ geometry: {}, fairness: { objects: ['Cube'] }, contract: {
+    body: 'Cube', glass: 'Second', cabin_trim: 'Cube', steering: 'Cube', pedals: 'Pedal*',
+    seats_m: [[0, 0, 0]], doors: [{ ...motion, hinge: 'Hinge' }], wheels,
+  } })
+  const result = await inspectSculpt(plan)
+  const { results } = read(result.report)
+  assert.equal(result.status, 'findings')
+  assert.deepEqual(results.geometry.issues, [])
+  assert.equal(results.fairness.objects.Cube.patches, 0)
+  assert.deepEqual(results.contract.matches.pedals, [])
+  assert.match(result.issues.join(' '), /contract: pedals: no match/)
+  save({ fairness: { objects: ['Cube'] } })
+  assert.equal(cli(plan).status, 1)
+})
