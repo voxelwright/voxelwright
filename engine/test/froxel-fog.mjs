@@ -1,6 +1,8 @@
 // Real headless Chrome WebGPU verification for engine/page/froxel-fog.ts (#165).
 //
 //   node engine/test/froxel-fog.mjs [--cpu] [--headed]
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { has, start } from './kit.mjs'
 import {
   DEFAULT_FROXEL_DIMS,
@@ -66,6 +68,58 @@ function runCpuChecks() {
   cpuCheck(
     Boolean(supprMatch) && Number(supprMatch[1]) >= 0.5,
     `crimsonMistMask suppresses pale ambient washout in rain braking (weight=${supprMatch?.[1] ?? 'missing'} >= 0.5)`,
+  )
+
+  // Verify tightened crimson per-meter HDR soft-shoulder prevents 3-5 m drift smoke integration from clipping flat at R>=250 (#2096).
+  const crCapMatch = FROXEL_INJECT_WGSL.match(
+    /if\s*\(\s*crPeak\s*>\s*([0-9.]+)\s*\)\s*\{\s*crScale\s*=\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*\(\s*1\.0\s*-\s*exp\(-\(crPeak\s*-\s*([0-9.]+)\)\s*\*\s*([0-9.]+)\)\s*\)\s*\)\s*\/\s*crPeak;/,
+  )
+  cpuCheck(Boolean(crCapMatch), 'FROXEL_INJECT_WGSL declares C1 crimson per-meter soft-shoulder cap')
+  if (crCapMatch) {
+    const knee = Number(crCapMatch[1]), knee2 = Number(crCapMatch[2]), head = Number(crCapMatch[3]), knee3 = Number(crCapMatch[4]), k = Number(crCapMatch[5])
+    const ceil = knee + head
+    const slope = head * k
+    const evalCap = (x) => (x > knee ? knee + head * (1 - Math.exp(-(x - knee) * k)) : x)
+    const heavy = evalCap(1.6)
+    cpuCheck(
+      Math.abs(knee - knee2) < 1e-6 && Math.abs(knee - knee3) < 1e-6 && Math.abs(slope - 1.0) <= 0.05 && knee <= 0.24 && ceil >= 0.38 && ceil <= 0.55 && heavy <= 0.50,
+      `froxel crimson HDR soft-shoulder keeps billow headroom (knee=${knee} <= 0.24, ceiling=${ceil.toFixed(2)} in [0.38, 0.55], slope=${slope.toFixed(2)}, at 1.6 -> ${heavy.toFixed(3)} <= 0.50)`,
+    )
+  }
+
+  // Verify puffs.ts modulates local light by billow folds and applies a chromaticity-preserving soft-shoulder cap (#2096).
+  const puffsSrc = readFileSync(fileURLToPath(new URL('../page/puffs.ts', import.meta.url)), 'utf8')
+  const puffCapMatch = puffsSrc.match(/fn\s+puffLocalSoftCap\s*\([^)]*\)\s*->\s*vec3f\s*\{([\s\S]*?)\n\}/)
+  cpuCheck(Boolean(puffCapMatch), 'puffs.ts defines puffLocalSoftCap WGSL helper for dense brake-lit drift puffs')
+  if (puffCapMatch) {
+    const body = puffCapMatch[1]
+    const hasNanGuard = /\/\s*max\(\s*peak\s*,\s*1e-4\s*\)/.test(body)
+    const jsBody = body
+      .replace(/\/\/[^\n]*/g, '')
+      .replace(/\blet\s+/g, 'const ')
+      .replace(/vec3f\(([^)]+)\)/g, 'v3($1)')
+      .replace(/return\s+c\s*\*\s*scale;/g, 'return v3(c.r * scale, c.g * scale, c.b * scale);')
+    const evalPuffCap = new Function(
+      'rgb',
+      `const v3 = (a, b = a, c = a) => ({ r: a, g: b, b: c });
+       const max = (a, b) => (typeof a === 'number' ? Math.max(a, b) : v3(Math.max(a.r, b.r), Math.max(a.g, b.g), Math.max(a.b, b.b)));
+       const select = (f, t, c) => (c ? t : f);
+       const exp = Math.exp;
+       ${jsBody}`,
+    )
+    const zero = evalPuffCap({ r: 0, g: 0, b: 0 })
+    const dim = evalPuffCap({ r: 0.25, g: 0.15, b: 0.05 })
+    const heavy = evalPuffCap({ r: 2.0, g: 0.1, b: 0.05 })
+    const mid = evalPuffCap({ r: 0.8, g: 0.04, b: 0.02 })
+    const rgRatio = heavy.r / Math.max(heavy.g, 1e-6)
+    cpuCheck(
+      hasNanGuard && Number.isFinite(zero.r) && Math.abs(dim.r - 0.25) < 1e-5 && heavy.r <= 0.82 && heavy.r > mid.r + 0.05 && Math.abs(rgRatio - 20.0) < 1e-3,
+      `puffLocalSoftCap preserves dim light (0.25->${dim.r.toFixed(2)}), chroma (R/G=${rgRatio.toFixed(1)}), and billow headroom (0.8->${mid.r.toFixed(2)} < 2.0->${heavy.r.toFixed(2)} <= 0.82)`,
+    )
+  }
+  cpuCheck(
+    /let\s+localBillow\s*=[^\n]*billow[^\n]*round\.z/.test(puffsSrc) && /smoke\s*\+=\s*puffLocalSoftCap\s*\(\s*in\.lit\s*\*\s*localBillow/.test(puffsSrc),
+    'puffs.ts modulates local light by billow/round.z folds and passes through puffLocalSoftCap',
   )
 
   return cpuFailures

@@ -674,7 +674,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Boost saturated crimson taillights/brakes & twin headlights inside night rain curtains and kind==3 drift-smoke wakes (#2095, #2096).
       // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
       let nightScale = clamp(nightVolWeight, 0.0, 1.0);
-      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (0.85 + 1.25 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
+      let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (0.70 + 1.00 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
       let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.45 + 0.80 * nightVolWeight));
       let mediumBoost = 1.0 + crimsonMedium + headMedium;
 
@@ -708,11 +708,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       envSuppr = mix(1.0, 0.38, crDom);
       nonCrimsonTint = vec3f(mix(1.0, 0.78, crDom), mix(1.0, 0.28, crDom), mix(1.0, 0.22, crDom));
     }
-    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.36 -> ceiling ~0.92 m^-1) keeps dense drift-smoke brake glow moody crimson instead of orange fire or cream-white.
+    // Uniform-RGB soft-shoulder on crimson per-meter radiance (knee 0.20 -> ceiling ~0.46 m^-1) keeps dense drift-smoke brake glow moody crimson with visible billow folds instead of flat R=255 clipping (#2096).
     let crPeak = max(rawCrimsonScatter.r, max(rawCrimsonScatter.g, rawCrimsonScatter.b));
     var crScale = 1.0;
-    if (crPeak > 0.36) {
-      crScale = (0.36 + 0.56 * (1.0 - exp(-(crPeak - 0.36) * 1.78))) / crPeak;
+    if (crPeak > 0.20) {
+      crScale = (0.20 + 0.26 * (1.0 - exp(-(crPeak - 0.20) * 3.85))) / crPeak;
     }
     inScatter = albedo * (envLightAccum * envWakeBoost * envSuppr + localLightAccum * localWakeBoost) * nonCrimsonTint * sigmaT + rawCrimsonScatter * crScale;
   }

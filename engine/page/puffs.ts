@@ -235,6 +235,14 @@ fn smokeScatter(wrap: vec3f, rim: vec3f, glow: vec3f, roundZ: f32, body: f32, bi
   let peak = max(sum.r, max(sum.g, sum.b));
   return sum / (1.0 + max(peak - 0.55, 0.0) * 0.85);
 }
+// Chromaticity-preserving C1 soft-shoulder on local-light smoke radiance (knee 0.34 -> ceiling ~0.78 linear)
+// so dense brake-lit night drift plumes preserve volumetric billow folds instead of flat R=255 clipping (#2096).
+fn puffLocalSoftCap(rgb: vec3f) -> vec3f {
+  let c = max(rgb, vec3f(0.0));
+  let peak = max(c.r, max(c.g, c.b));
+  let scale = select(1.0, (0.34 + 0.44 * (1.0 - exp(-(peak - 0.34) * 2.27))) / max(peak, 1e-4), peak > 0.34);
+  return c * scale;
+}
 
 // How far out from a puff's middle its light is read, in radii: on the disc, where the smoke is.
 const LIT_AT = 0.6;
@@ -449,8 +457,10 @@ fn evalPuffFs(in: Out) -> PuffShade {
   let shadowTint = mix(skyAmbient, max(skyAmbient * 1.45, vec3f(0.28, 0.32, 0.38) * mix(0.06, 1.0, u.day)), scatter * 0.65);
   let sunTint = sunRadiance * (sunFace * 0.85 + rim * 0.28 + sunFwdScatter * 0.62) * worldSun;
   var smoke = baseCol * (shadowTint + sunTint);
-  // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights (the corners').
-  smoke += in.lit + smokeScatter(in.wrap, in.rim, in.glow, round.z, body, billow) * in.tint;
+  // Warm local light reception on smoke from nearby fires, blasts, street lamps, and car headlights (the corners'),
+  // modulated by billow density/curvature and soft-shouldered so heavy crimson brake light retains 3D folds (#2096).
+  let localBillow = (0.48 + 0.52 * billow) * (0.65 + 0.35 * round.z);
+  smoke += puffLocalSoftCap(in.lit * localBillow + smokeScatter(in.wrap, in.rim, in.glow, round.z, body, billow) * in.tint);
   // Keep non-emissive smoke below aggressive bloom threshold so bright steam never blooms into a glowing orb.
   smoke = min(smoke, vec3f(1.75));
   // Fire in linear HDR: deep red-orange skirts climbing into incandescent gold-white cores that bloom smoothly under AgX.
