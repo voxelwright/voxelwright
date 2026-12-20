@@ -33,26 +33,27 @@ thread_local! {
 /// Runs in O(runs_in_sector + bricks_touched) so `Removable::cover` checks overlapping ownership in O(1) per brick.
 pub(super) fn fill_written_masks(key: Key, edits: &[Edit], masks: &mut [u64; 4096]) {
     masks.fill(0);
-    let ox = 64 * key.x;
-    let oy = 64 * key.y;
-    let oz = 64 * key.z;
+    let ox = 64i64 * key.x as i64;
+    let oy = 64i64 * key.y as i64;
+    let oz = 64i64 * key.z as i64;
     for e in edits {
         match e {
             Edit::Rows(r) | Edit::Runs(r) => {
                 // Linear scan over runs keeps exact ownership even for unsorted solver/streamed chunks (~0.01 ms for 15k runs).
                 for b in r {
-                    if b.y < oy || b.y >= oy + 64 || b.z < oz || b.z >= oz + 64 {
+                    let (by_i, bz_i) = (b.y as i64, b.z as i64);
+                    if by_i < oy || by_i >= oy + 64 || bz_i < oz || bz_i >= oz + 64 {
                         continue;
                     }
-                    let x0 = b.x0.max(ox);
-                    let x1 = b.x1.min(ox + 64);
+                    let x0 = (b.x0 as i64).max(ox);
+                    let x1 = (b.x1 as i64).min(ox + 64);
                     if x0 >= x1 {
                         continue;
                     }
                     let lx0 = (x0 - ox) as usize;
                     let lx1 = (x1 - ox) as usize;
-                    let ly = (b.y - oy) as usize;
-                    let lz = (b.z - oz) as usize;
+                    let ly = (by_i - oy) as usize;
+                    let lz = (bz_i - oz) as usize;
                     let by = ly >> 2;
                     let bz = lz >> 2;
                     let row_shift = 16 * (ly & 3) + 4 * (lz & 3);
@@ -68,12 +69,12 @@ pub(super) fn fill_written_masks(key: Key, edits: &[Edit], masks: &mut [u64; 409
             }
             Edit::Boxes(boxes) => {
                 for b in boxes {
-                    let x0 = b.x0.max(ox);
-                    let x1 = b.x1.min(ox + 64);
-                    let y0 = b.y0.max(oy);
-                    let y1 = b.y1.min(oy + 64);
-                    let z0 = b.z0.max(oz);
-                    let z1 = b.z1.min(oz + 64);
+                    let x0 = (b.x0 as i64).max(ox);
+                    let x1 = (b.x1 as i64).min(ox + 64);
+                    let y0 = (b.y0 as i64).max(oy);
+                    let y1 = (b.y1 as i64).min(oy + 64);
+                    let z0 = (b.z0 as i64).max(oz);
+                    let z1 = (b.z1 as i64).min(oz + 64);
                     if x0 >= x1 || y0 >= y1 || z0 >= z1 {
                         continue;
                     }

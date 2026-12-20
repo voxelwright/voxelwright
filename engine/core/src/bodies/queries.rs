@@ -1476,18 +1476,25 @@ impl Ground {
         true
     }
 
+    /// Exact ECMAScript `Math.round` (half toward `+Infinity`) without the `0.49999999999999994 + 0.5 == 1.0` drift.
+    #[inline]
+    pub(crate) fn js_round(v: f64) -> i32 {
+        if !v.is_finite() {
+            return 0;
+        }
+        let f = v.floor();
+        let r = if v - f >= 0.5 { f + 1.0 } else { f };
+        r as i32
+    }
+
     /// Batched pedestrian clearance check matching `pedVoxelBlocked(px, fy, pz, pad)` bit-for-bit (#2120):
     /// checks the center column across `fy + 3..=fy + 17`, then the 4 cardinal `±pad` columns at
     /// `fy + 6, fy + 12, fy + 16`. Uses `bay::solid_column_range`/`solid_column_3` on unedited Bay columns
     /// and `kind_no_alloc` on edited or non-Bay columns without crossing JS↔Wasm 27 times per point.
     #[inline]
     pub fn ped_blocked(&mut self, px: f64, fy: i32, pz: f64, pad: f64) -> bool {
-        #[inline]
-        fn js_round(v: f64) -> i32 {
-            if !v.is_finite() { 0 } else { (v + 0.5).floor() as i32 }
-        }
-        let ix = js_round(px);
-        let iz = js_round(pz);
+        let ix = Self::js_round(px);
+        let iz = Self::js_round(pz);
         let y0 = fy.saturating_add(3);
         let y1 = fy.saturating_add(17);
         let center_blocked = if self.unedited_bay_span(ix, iz, y0, y1) {
@@ -1503,8 +1510,8 @@ impl Ground {
             let py1 = fy.saturating_add(12);
             let py2 = fy.saturating_add(16);
             for (ox, oz) in [(pad, 0.0), (-pad, 0.0), (0.0, pad), (0.0, -pad)] {
-                let sx = js_round(px + ox);
-                let sz = js_round(pz + oz);
+                let sx = Self::js_round(px + ox);
+                let sz = Self::js_round(pz + oz);
                 if sx == ix && sz == iz {
                     continue;
                 }

@@ -1673,11 +1673,21 @@ console.log('13. The marked car flashes its lenses and throws its light together
 // #2120: pedVoxelBlocked dispatches through batched world_ped_blocked when available instead of 27 world_kind calls/point,
 // and obstructed pedestrians reuse a clear avoidance heading across steady frames instead of running the 10-ray fan every frame.
 {
+  // Place an obstacle pillar directly in front of the spawned LOD-1 pedestrians' walking path so `fwdClear < ahead`
+  // triggers the full 10-ray avoidance fan on encounter, then reuses the selected clear heading across the cooldown window.
   const curbWalk = [20, 21, 0, 240, 0, 260, 76, 540, 76]
-  const inPillar = (x, y, z) => x >= 390 && x <= 415 && z >= 64 && z <= 88 && y >= 41 && y <= 65
   const runScenario = async (withBatched) => {
     let kindCalls = 0
     let batchedCalls = 0
+    let pillars = []
+    const inPillar = (x, y, z) => {
+      if (y < 41 || y > 65) return false
+      for (const p of pillars) {
+        if (x >= p[0] && x <= p[1] && z >= p[2] && z <= p[3]) return true
+      }
+      return false
+    }
+    const perFrameBatched = []
     const land = {
       ground_at: () => 40,
       feet_at: () => 41,
@@ -1710,20 +1720,41 @@ console.log('13. The marked car flashes its lenses and throws its light together
     }, ({ st, view, step }) => {
       view.eye = [400, 56, 76]
       let simSec = 0
-      for (let i = 0; i < 60; i++) { simSec += 1 / 60; step(1 / 60); st.folk(view, simSec) }
+      // Warm up 2 ticks so walkers spawn and establish heading, then drop narrow pillars 8 cells ahead of them.
+      for (let i = 0; i < 2; i++) { simSec += 1 / 60; step(1 / 60); st.folk(view, simSec) }
+      const near = st.people.filter((p) => Math.hypot(p.at[0] - view.eye[0], p.at[2] - view.eye[2]) < 150)
+      if (near.length) {
+        view.eye = [near[0].at[0], 56, near[0].at[2]]
+        pillars = near.slice(0, 4).flatMap((p) => [
+          [p.at[0] + 6, p.at[0] + 12, p.at[2] - 4, p.at[2] + 4],
+          [p.at[0] - 12, p.at[0] - 6, p.at[2] - 4, p.at[2] + 4],
+        ])
+      }
+      kindCalls = 0
+      batchedCalls = 0
+      for (let i = 0; i < 60; i++) {
+        const before = batchedCalls
+        simSec += 1 / 60
+        step(1 / 60)
+        st.folk(view, simSec)
+        perFrameBatched.push(batchedCalls - before)
+      }
       peds = st.people.length
     })
-    return { peds, kindCalls, batchedCalls }
+    return { peds, kindCalls, batchedCalls, perFrameBatched }
   }
   const unbatched = await runScenario(false)
   const batched = await runScenario(true)
+  const peakFrame = Math.max(...batched.perFrameBatched)
+  const meanFrame = batched.batchedCalls / batched.perFrameBatched.length
+  const calmFrames = batched.perFrameBatched.filter((n) => n > 0 && n < peakFrame * 0.5).length
   check(
     batched.peds > 0 && batched.batchedCalls > 0 && unbatched.kindCalls - batched.kindCalls >= batched.batchedCalls * 10,
     `pedVoxelBlocked batches through world_ped_blocked (peds=${batched.peds}, batched=${batched.batchedCalls}, kind=${unbatched.kindCalls}->${batched.kindCalls})`,
   )
   check(
-    batched.batchedCalls / Math.max(1, batched.peds * 60) < 25,
-    `staggered avoidance-fan reuse keeps batched ped probes well below unthrottled 110/ped/frame (${(batched.batchedCalls / Math.max(1, batched.peds * 60)).toFixed(1)}/ped/frame)`,
+    peakFrame >= 40 && calmFrames >= 30 && meanFrame < peakFrame * 0.6,
+    `avoidance fan triggers on obstacles and reuses clear heading across cooldown frames (peak=${peakFrame}/f, mean=${meanFrame.toFixed(1)}/f, calmFrames=${calmFrames}/60)`,
   )
 }
 

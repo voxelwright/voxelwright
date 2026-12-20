@@ -69,9 +69,18 @@ check(
   'play-hud/hud.ts gates lensUp() on lensDirty / MutationObserver instead of polling every 250 ms',
 )
 const controlsSrc = readFileSync(new URL('../page/realm-ui/controls.ts', import.meta.url), 'utf8')
+const shownHourDeclIdx = controlsSrc.indexOf('let shownHour = NaN')
+const syncFnDeclIdx = controlsSrc.indexOf('function syncPanelControls()')
+const foldedDeclIdx = controlsSrc.indexOf('const folded = (on: boolean) =>')
+const watchIdx = controlsSrc.indexOf('page.watch((gap) =>')
+const toolSyncIdx = controlsSrc.indexOf('const t = page.tool()', watchIdx)
 check(
-  controlsSrc.includes('if (!panel.hidden) syncPanelControls()') && controlsSrc.includes('if (isOpen) syncPanelControls()'),
-  'realm-ui/controls.ts skips hidden Settings DOM/string sync per frame and syncs immediately when Settings opens',
+  shownHourDeclIdx > 0 && syncFnDeclIdx > shownHourDeclIdx && foldedDeclIdx > syncFnDeclIdx,
+  `realm-ui/controls.ts declares cached sync state & syncPanelControls() before folded() so desktop init never hits TDZ (${shownHourDeclIdx} < ${syncFnDeclIdx} < ${foldedDeclIdx})`,
+)
+check(
+  controlsSrc.includes('if (!panel.hidden) syncPanelControls()') && controlsSrc.includes('if (isOpen) syncPanelControls()') && toolSyncIdx > watchIdx,
+  'realm-ui/controls.ts skips hidden Settings DOM/string sync per frame, syncs immediately on open, and keeps external tool radios synced every frame',
 )
 
 console.log(failures.length ? `hud-style-reads: ${failures.length} failed` : 'hud-style-reads: ok')

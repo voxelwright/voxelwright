@@ -1663,17 +1663,15 @@ export function createWalkInManager(opts: WalkInManagerOptions): WalkInManager {
       j.furnitureReady = stageFurniture(j, paced)
       if (paced) return null
     }
+    if (!opts.shopWindows && paced && needsShell(j.key) && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
+      cancelJob()
+      return null
+    }
     if (!evictFor(keep, false)) {
       cancelJob()
       return null
     }
-    if (!opts.shopWindows) {
-      if (paced && needsShell(j.key) && opts.shellReady && !opts.shellReady(j.edit?.box ?? j.fit.box)) {
-        cancelJob()
-        return null
-      }
-      layShell(j)
-    }
+    if (!opts.shopWindows) layShell(j)
     job = null
     lastWork.furnished++
     return furnish(j)

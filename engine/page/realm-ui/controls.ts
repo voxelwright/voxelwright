@@ -1356,6 +1356,35 @@ export function realmControls(page: RealmPage) {
     page.say?.()
   })
 
+  // ── Cached panel sync state (declared before initial `folded()` call so desktop open never hits TDZ, #2120) ──
+  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null
+  let stickFx = NaN, stickFy = NaN, stickDx = NaN, stickDy = NaN, stickOn: boolean | null = null
+  function syncPanelControls() {
+    if (mode && mode.showing !== shownMode) { shownMode = mode.showing; for (const m of modeKeys) m.checked = m.value === shownMode }
+    const h = sky.hour ?? (mode ? OWN_HOUR : UNSET)
+    if (!dragging && h !== shownHour && !(h === 0 && hourIn.value === '24')) {
+      hourIn.value = String(h)
+      shownHour = h
+      syncSliderVisual(hourIn)
+    }
+    const said = clock(Number(hourIn.value))
+    if (hourOut.value !== said || hourOut.dataset.time !== said) {
+      hourOut.value = said
+      hourOut.dataset.time = said
+      hourOut.style.setProperty('--clock-digits', clockFace(said))
+    }
+    if (sky.weather !== shownWeather) { shownWeather = sky.weather; for (const w of weathers) w.checked = w.value === sky.weather }
+    const g = page.graphics?.get() ?? ''
+    if (g !== shownGraphics) { shownGraphics = g; for (const el of graphics) el.checked = el.value === g }
+    const fx = page.windowEffect?.get() ?? ''
+    if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
+    const es = page.engineSound?.get() ?? ''
+    if (es !== shownEngineSound) { shownEngineSound = es; for (const el of engineSounds) el.checked = el.value === es }
+    const bl = page.graphics?.motionBlur?.get() ?? null
+    if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl) }
+    syncRes()
+  }
+
   // ── Open / Close with critically damped single entrance, focus trap & focus restore ──
   let previousFocus: HTMLElement | null = null
   let leaveSettings: (() => void) | null = null
@@ -1592,35 +1621,6 @@ export function realmControls(page: RealmPage) {
   bindTap($('.aim'), () => page.controls.secondary?.())
 
   // Every frame: advance sky and sync visible controls from authoritative page state (#2120: skip hidden Settings DOM sync).
-  let shownHour = NaN, shownTool = -1, shownWeather = '', shownGraphics = '', shownWindowFx = '', shownEngineSound = '', shownBlur: number | null = null, shownMode: Mode | null | undefined, night: boolean | null = null
-  let stickFx = NaN, stickFy = NaN, stickDx = NaN, stickDy = NaN, stickOn: boolean | null = null
-  function syncPanelControls() {
-    if (mode && mode.showing !== shownMode) { shownMode = mode.showing; for (const m of modeKeys) m.checked = m.value === shownMode }
-    const h = sky.hour ?? (mode ? OWN_HOUR : UNSET)
-    if (!dragging && h !== shownHour && !(h === 0 && hourIn.value === '24')) {
-      hourIn.value = String(h)
-      shownHour = h
-      syncSliderVisual(hourIn)
-    }
-    const said = clock(Number(hourIn.value))
-    if (hourOut.value !== said || hourOut.dataset.time !== said) {
-      hourOut.value = said
-      hourOut.dataset.time = said
-      hourOut.style.setProperty('--clock-digits', clockFace(said))
-    }
-    if (sky.weather !== shownWeather) { shownWeather = sky.weather; for (const w of weathers) w.checked = w.value === sky.weather }
-    const t = page.tool()
-    if (t !== shownTool) { shownTool = t; tools.forEach((el, i) => { el.checked = i === t }) }
-    const g = page.graphics?.get() ?? ''
-    if (g !== shownGraphics) { shownGraphics = g; for (const el of graphics) el.checked = el.value === g }
-    const fx = page.windowEffect?.get() ?? ''
-    if (fx !== shownWindowFx) { shownWindowFx = fx; for (const el of windowFx) el.checked = el.value === fx }
-    const es = page.engineSound?.get() ?? ''
-    if (es !== shownEngineSound) { shownEngineSound = es; for (const el of engineSounds) el.checked = el.value === es }
-    const bl = page.graphics?.motionBlur?.get() ?? null
-    if (blurIn && bl !== null && bl !== shownBlur) { shownBlur = bl; showBlur(bl) }
-    syncRes()
-  }
   syncPanelControls()
   page.watch((gap) => {
     // Keep the Settings console mutually exclusive with Phone OS without stealing focus from Phone.
@@ -1631,6 +1631,9 @@ export function realmControls(page: RealmPage) {
     sky.step(gap / 1000)
     mode?.step(gap / 1000)
     if (!panel.hidden) syncPanelControls()
+    // The tool radio bank lives outside the Settings panel (context/quiet HUD modes), so keep it synced while Settings is closed.
+    const t = page.tool()
+    if (t !== shownTool) { shownTool = t; tools.forEach((el, i) => { el.checked = i === t }) }
     const h = sky.hour ?? (mode ? OWN_HOUR : UNSET)
     const dark = mode?.showing === 'sf' ? page.march.day < 0.5 : h < 6.5 || h >= 18.5
     if (dark !== night) { night = dark; html.dataset.theme = dark ? 'dark' : 'light' }

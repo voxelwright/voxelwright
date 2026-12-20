@@ -2337,7 +2337,19 @@ fn ped_blocked_matches_27_call_kind_loop_and_populates_solid_cache_without_fills
     runs.push(Run { x0: 108, x1: 109, y: 36, z: 104, kind: brick });
     g.push(Edit::Runs(runs), false, None);
 
-    let js_round = |v: f64| (v + 0.5).floor() as i32;
+    let js_round = |v: f64| -> i32 {
+        let f = v.floor();
+        (if v - f >= 0.5 { f + 1.0 } else { f }) as i32
+    };
+    assert_eq!(Ground::js_round(0.49999999999999994), 0);
+    assert_eq!(Ground::js_round(0.5), 1);
+    assert_eq!(Ground::js_round(-0.5), 0);
+    assert_eq!(Ground::js_round(-0.5000000000000001), -1);
+    assert_eq!(Ground::js_round(509881.49999999994), 509881);
+    // Place a single cell at x=1, y=23, z=0 so 0.49999999999999994 (rounds to 0 in JS) stays clear with pad=0.
+    g.push(Edit::Runs(vec![Run { x0: 1, x1: 2, y: 23, z: 0, kind: brick }]), false, None);
+    assert!(!g.ped_blocked(0.49999999999999994, 20, 0.0, 0.0), "0.49999999999999994 rounds to 0, must not hit obstacle at x=1");
+    assert!(g.ped_blocked(0.5, 20, 0.0, 0.0), "0.5 rounds to 1, must hit obstacle at x=1");
     let reference = |ground: &mut Ground, px: f64, fy: i32, pz: f64, pad: f64| -> bool {
         let ix = js_round(px);
         let iz = js_round(pz);

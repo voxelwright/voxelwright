@@ -465,7 +465,7 @@ pub extern "C" fn world_solid(x: i32, y: i32, z: i32) -> u32 {
 pub extern "C" fn world_ped_blocked(px: f64, fy: i32, pz: f64, pad: f64) -> u32 {
     INSTANCE.with_borrow_mut(|i| {
         if i.last_focus_xz.is_none() && px.is_finite() && pz.is_finite() {
-            i.last_focus_xz = Some([(px + 0.5).floor() as i32, (pz + 0.5).floor() as i32]);
+            i.last_focus_xz = Some([bodies::Ground::js_round(px), bodies::Ground::js_round(pz)]);
         }
         moving(i).ground.ped_blocked(px, fy, pz, pad) as u32
     })

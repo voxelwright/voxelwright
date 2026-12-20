@@ -1737,3 +1737,24 @@ fn cold_l0_mutation_prefilters_l1_identically_to_resident_l0() {
         }
     }
 }
+
+#[test]
+fn overlapping_runs_cover_handles_i32_max_positive_sector_boundary_without_overflow() {
+    let mut s = Store::new(4 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let x = i32::MAX - 1; // 2_147_483_646: sector origin + 64 would overflow i32
+    let y = 8192;
+    let key = |level| Key { x: x >> (6 + level), y: y >> (6 + level), z: 0, level };
+    for l in 0..=2 {
+        seed(&mut s, key(l), 0x1107);
+    }
+    let row = |kind| [1, 1, x, x + 1, y, 0, kind];
+    s.mutate(1, 17, &mut scratch, &row(0x2208), &mut packet).unwrap();
+    s.mutate(2, 18, &mut scratch, &row(0x4409), &mut packet).unwrap();
+    assert_eq!(s.kind(x, y, 0), 0x4409);
+    s.retire(3, 17, &mut packet).unwrap();
+    assert_eq!(s.kind(x, y, 0), 0x4409, "retiring group 17 must keep group 18 at i32::MAX - 1");
+    s.retire(4, 18, &mut packet).unwrap();
+    assert_eq!(s.kind(x, y, 0), 0x1107, "retiring group 18 must restore base at i32::MAX - 1");
+}

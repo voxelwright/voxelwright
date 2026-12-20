@@ -964,5 +964,52 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(laidCount > 0 && mgr.isWalkInReady(shops[0].id), 'streamed walk-in shell lays and hydrates once shellReady turns true')
 }
 
+// #2120: if shellReady drops to false after furniture staging begins on a full hydration budget,
+// cancel the job BEFORE evicting any existing hydrated shop.
+{
+  let ready = true
+  let seq = 0
+  let laidCount = 0
+  const line = Array.from({ length: walkIn.MAX_HYDRATED + 1 }, (_, i) => ({
+    ...shops[0],
+    id: `evict-guard-${i}`,
+    x: shops[0].x + along[0] * i * 5.5,
+    z: shops[0].z + along[1] * i * 5.5,
+  }))
+  const lineInBldg = (cx, cy, cz) => cy >= 400 && cy <= 500 && line.some((s) => {
+    const dx = cx / 10 - s.x, dz = cz / 10 - s.z
+    const across = dx * along[0] + dz * along[1], depth = -(dx * nx + dz * nz)
+    return Math.abs(across) < 2.6 && depth > 0 && depth < 15
+  })
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land: { ground_at: () => 400, top_at: () => 7, world_kind: (cx, cy, cz) => (lineInBldg(cx, cy, cz) ? 8 : 0) },
+    lay: () => { laidCount++; return ++seq },
+    shellRetained: () => true,
+    shellReady: () => ready,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  // Hydrate MAX_HYDRATED shops via ensureShop so the hydration budget is full.
+  for (let i = 0; i < walkIn.MAX_HYDRATED; i++) mgr.ensureShop(line[i])
+  const newcomer = line[walkIn.MAX_HYDRATED]
+  const laidBefore = laidCount
+  // Stand right outside newcomer so it becomes the top-priority job and starts staging.
+  const at = out(newcomer, 4)
+  mgr.frame(0.25, { x: at.x, y: 40.2, z: at.z, yaw: Math.atan2(-nx, nz), onFoot: true, driving: false }, line, null)
+  // Drop shellReady before newcomer can publish; advance several frames until cancellation runs.
+  ready = false
+  for (let f = 0; f < 40; f++) {
+    mgr.frame(0.05, { x: at.x, y: 40.2, z: at.z, yaw: Math.atan2(-nx, nz), onFoot: true, driving: false }, line, null)
+  }
+  const stillReady = line.slice(0, walkIn.MAX_HYDRATED).filter((s) => mgr.isWalkInReady(s.id)).length
+  check(
+    stillReady === walkIn.MAX_HYDRATED && !mgr.isWalkInReady(newcomer.id) && laidCount === laidBefore,
+    `cancelling a staged job when shellReady drops preserves all ${walkIn.MAX_HYDRATED} hydrated shops (stillReady=${stillReady}, laidDelta=${laidCount - laidBefore})`,
+  )
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')

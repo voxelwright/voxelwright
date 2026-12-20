@@ -1429,7 +1429,7 @@ export class World {
     return st === READY || st === STALE || st === STALE_FLYING
   }
 
-  /** Whether every voxel sector intersecting world-cell AABB `[x0, y0, z0, x1, y1, z1]` (exclusive max) at `levelIndex` is uploaded (#2120). */
+  /** Whether every voxel sector intersecting world-cell AABB `[x0, y0, z0, x1, y1, z1]` (exclusive max) at `levelIndex` is authoritatively resident (non-provisional, matching `paged/mutation.rs`, #2120). */
   isBoxReady(levelIndex: number, box: readonly [number, number, number, number, number, number]): boolean {
     const level = this.levels[levelIndex]
     if (!level || !Number.isFinite(level.origin[0])) return false
@@ -1446,8 +1446,9 @@ export class World {
       for (let sz = sz0; sz <= sz1; sz++) {
         for (let sx = sx0; sx <= sx1; sx++) {
           if (!level.holds(sx, sy, sz)) return false
-          const st = level.state[level.slot(sx, sy, sz)]
-          if (st !== READY && st !== STALE && st !== STALE_FLYING) return false
+          const slot = level.slot(sx, sy, sz)
+          const st = level.state[slot]
+          if ((st !== READY && st !== STALE && st !== STALE_FLYING) || level.provisional[slot] !== 0) return false
         }
       }
     }

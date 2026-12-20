@@ -1656,3 +1656,18 @@ test('one answer of upload capacity goes to the nearest road column first', asyn
     await drain(world)
   } finally { world.destroy() }
 })
+
+test('World.isBoxReady rejects provisional L0 sectors (provisional=1 and 2) and accepts authoritative residency (#2120)', async () => {
+  const { world, l } = setup()
+  try {
+    await drain(world)
+    const slot = l.slot(0, 8, 0)
+    const box = [0, 512, 0, 64, 576, 64]
+    l.publish(slot, 0, 0, 1)
+    assert.equal(world.isBoxReady(0, box), false, 'provisional=1 skipped-column sector must not count as box-ready')
+    l.publish(slot, 0, 0, 2)
+    assert.equal(world.isBoxReady(0, box), false, 'provisional=2 missing-tile sector must not count as box-ready')
+    l.publish(slot, 0, 0, 0)
+    assert.equal(world.isBoxReady(0, box), true, 'authoritative provisional=0 resident sector is box-ready')
+  } finally { world.destroy() }
+})
