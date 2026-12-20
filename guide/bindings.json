@@ -394,9 +394,12 @@
     "engine/factory/sculpt/refs.mjs": "lines:^const (rights|provenance)|^export function run|command ===|row.status =|ordered|^ +const request =|layout|adaptiveRows",
     "engine/factory/reference-views.md": "lines:^##+ |^\\| (All|Rear seats|Rear doors) |^2. \\*\\*Clear"
   },
+  ".agents/skills/vehicle-lod/SKILL.md": {
+    "release/v1-vision.md": "lines:Sculpted car sign-off"
+  },
   ".agents/skills/vehicle-sculpt-workflow/SKILL.md": {
     ".agents/skills/vehicle-sculpt-workflow/references/briefs.md": "lines:^## |Outputs:",
-    ".agents/skills/vehicle-sculpt-workflow/references/lods.md": "lines:^## ",
+    ".agents/skills/vehicle-lod/SKILL.md": "lines:^## ",
     ".agents/skills/vehicle-sculpt-workflow/references/valor.md": "lines:^## ",
     "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(studio|alignment|geometry|fit|delivery)`"
   },
