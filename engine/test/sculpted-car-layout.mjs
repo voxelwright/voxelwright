@@ -519,6 +519,7 @@ function assertPartRangesValid(decoded, label) {
     SCULPTED_BINDINGS.SCENE_COLOR_TEX,
     SCULPTED_BINDINGS.SCENE_DEPTH_TEX,
     SCULPTED_BINDINGS.CRASH_META_STORAGE,
+    SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX,
   ]
   assert.equal(new Set(colorGroup0Bindings).size, colorGroup0Bindings.length, 'group(0) bindings must have zero collisions')
 
@@ -531,6 +532,7 @@ function assertPartRangesValid(decoded, label) {
     '../page/vehicle-pbr-wheels.ts',
     '../page/vehicle-pbr-lights.ts',
     '../page/vehicle-damage-wgsl.ts',
+    '../page/vehicle-damage-bridge.ts',
     '../page/sculpted-car-decode.ts',
     '../page/sculpted-car-rig.ts',
     '../page/sculpted-car-shader.ts',
@@ -873,31 +875,42 @@ function assertPartRangesValid(decoded, label) {
     assert.equal(poseBuf?.size, expectedPoseBytes, 'dynamic pose buffer sized for 256 instances')
     assert.equal(shadowPoseBuf?.size, expectedPoseBytes, 'shadow pose buffer sized for 256 instances')
 
-    // Default warm() builds ONLY the 5 zero-discard Early-Z pipelines + shadow (no unused dither overhead).
+    // Default warm() prewarms all 10 zero-discard Early-Z color pipelines (5 intact + 5 damaged) + 2 shadow pipelines (intact + damaged).
     await runtime.warm('rgba16float', true, false)
-    assert.equal(pipelineDescs.size, 6, 'default warm builds 5 Early-Z + 1 shadow pipeline')
+    assert.equal(pipelineDescs.size, 12, 'default warm builds 5 intact + 5 damaged Early-Z + 2 shadow pipelines')
     for (const [k, entry] of [
       ['solid0', 'fs_sculpted'],
       ['solid1', 'fs_sculpted_vel'],
       ['glass0', 'fs_sculpted_glass'],
       ['glass1', 'fs_sculpted_glass_vel'],
       ['aux', 'fs_sculpted_aux'],
+      ['solidDamaged0', 'fs_sculpted'],
+      ['solidDamaged1', 'fs_sculpted_vel'],
+      ['glassDamaged0', 'fs_sculpted_glass'],
+      ['glassDamaged1', 'fs_sculpted_glass_vel'],
+      ['auxDamaged', 'fs_sculpted_aux'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
       assert.ok(desc, `missing settled Early-Z pipeline sculpted-car-${k}`)
       assert.equal(desc.fragment.entryPoint, entry, `settled pipeline ${k} uses zero-discard ${entry}`)
     }
-    assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing shadow pipeline')
+    assert.ok(pipelineDescs.has('sculpted-car-shadow'), 'missing intact shadow pipeline')
+    assert.ok(pipelineDescs.has('sculpted-car-shadowDamaged'), 'missing damaged shadow pipeline')
 
-    // Opt-in warmDither = true adds the 5 dedicated *_dither cross-fade pipelines cleanly.
+    // Opt-in warmDither = true adds the 10 dedicated *_dither cross-fade pipelines (5 intact + 5 damaged) cleanly.
     await runtime.warm('rgba16float', true, true)
-    assert.equal(pipelineDescs.size, 11, 'warmDither adds 5 cross-fade pipelines')
+    assert.equal(pipelineDescs.size, 22, 'warmDither adds 5 intact + 5 damaged cross-fade pipelines')
     for (const [k, entry] of [
       ['solidDither0', 'fs_sculpted_dither'],
       ['solidDither1', 'fs_sculpted_vel_dither'],
       ['glassDither0', 'fs_sculpted_glass_dither'],
       ['glassDither1', 'fs_sculpted_glass_vel_dither'],
       ['auxDither', 'fs_sculpted_aux_dither'],
+      ['solidDamagedDither0', 'fs_sculpted_dither'],
+      ['solidDamagedDither1', 'fs_sculpted_vel_dither'],
+      ['glassDamagedDither0', 'fs_sculpted_glass_dither'],
+      ['glassDamagedDither1', 'fs_sculpted_glass_vel_dither'],
+      ['auxDamagedDither', 'fs_sculpted_aux_dither'],
     ]) {
       const desc = pipelineDescs.get(`sculpted-car-${k}`)
       assert.ok(desc, `missing dither cross-fade pipeline sculpted-car-${k}`)

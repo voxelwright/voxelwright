@@ -40,6 +40,7 @@ export const SCULPTED_BINDINGS = Object.freeze({
   SCENE_COLOR_TEX: 22,
   SCENE_DEPTH_TEX: 23,
   CRASH_META_STORAGE: 24,
+  PREV_CRASH_GRID_TEX: 25,
   // Shadow @group(1) bindings (active + reserved for deformed shadow casters)
   SHADOW_CRASH_GRID_TEX: 2,
   SHADOW_CRASH_SAMPLER: 3,
@@ -82,10 +83,52 @@ struct SculptedMaterial {
 }
 `
 
-// Note: uses the exact same `sculptedPose` storage name as COLOR (and `HUSK_SHADOW_WGSL` already
-// declares `crashGrid` & `crashSampler`), so shared `vehicleDamageVertex` compiles in both passes.
+/** Shared 16-float per-car crash metadata & pipeline specialization override (`#2179`). */
+export const SCULPTED_CRASH_META_WGSL = /* wgsl */ `
+override SCULPTED_CRASH_DEFORM: bool = false;
+
+struct SculptedCrashMeta {
+  crashOriginScale: vec4f,
+  crashDimsTexel: vec4f,
+  crashFlags: vec4f,
+  prevDimsTexel: vec4f,
+}
+`
+
+/**
+ * COLOR-only previous-frame crumple position fallback stub (`#2179`).
+ * Wave 1.3b defines `fn vehicleDamagePrevPosition(...)` in the COLOR-only tail of
+ * `VEHICLE_DAMAGE_WGSL` (`vehicle-damage-wgsl.ts`), at which point the composer suppresses
+ * this fallback automatically with zero edits to `vehicle-pbr-compose.ts`.
+ * This is the ONLY hook allowed to sample `prevCrashGrid` (declared only in COLOR).
+ */
+export const SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL = /* wgsl */ `
+fn vehicleDamagePrevPosition(
+  p: vec3f,
+  ids: vec4u,
+  car: u32,
+  bodyPose: mat4x4f,
+  bonePose: mat4x4f,
+  tireDamage: vec4f,
+  currentPos: vec3f,
+) -> vec3f {
+  return currentPos;
+}
+`
+
+const HAS_PREV_VERTEX_FN_RE = /(?:^|\n)\s*fn\s+vehicleDamagePrevPosition\s*\(/
+
+// Note: uses the exact same `sculptedPose` and `sculptedCrashMeta` storage names as COLOR
+// (and `HUSK_SHADOW_WGSL` already declares `crashGrid` & `crashSampler`), so shared
+// `vehicleDamageVertex` compiles identically in both passes.
+// Contract for Wave 1.3b: all `crashGrid` / `sculptedCrashMeta` sampling inside
+// `vehicleDamageVertex` MUST be guarded by `if (SCULPTED_CRASH_DEFORM) { ... }` so intact
+// pipelines (`SCULPTED_CRASH_DEFORM = false`, even with deflated tires) perform zero 3D fetches.
+// Never sample `prevCrashGrid` inside `vehicleDamageVertex` (SHADOW has no `prevCrashGrid` binding);
+// use the COLOR-only `vehicleDamagePrevPosition` hook instead.
 const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
 @group(1) @binding(4) var<storage, read> sculptedPose: array<SculptedPose>;
+@group(1) @binding(5) var<storage, read> sculptedCrashMeta: array<SculptedCrashMeta>;
 
 @vertex fn vs_sculpted_shadow(
   @location(0) p: vec3f,
@@ -95,8 +138,13 @@ const SCULPTED_SHADOW_ENTRY_WGSL = /* wgsl */ `
   let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
   let bodyPose = sculptedPose[car].bone[0u];
   let bonePose = sculptedPose[car].bone[boneIdx];
-  let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, bodyPose, bonePose, sculptedPose[car].tireDamage);
-  let point = bonePose * vec4f(deform.pos, 1.0);
+  let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
+  var shadowPos = p;
+  if (deformOn) {
+    let deform = vehicleDamageVertex(p, vec3f(0.0, 1.0, 0.0), ids, car, bodyPose, bonePose, sculptedPose[car].tireDamage);
+    shadowPos = deform.pos;
+  }
+  let point = bonePose * vec4f(shadowPos, 1.0);
   return huskShadowProject(point.xyz);
 }
 `
@@ -119,6 +167,8 @@ struct SculptedModelParams {
 @group(0) @binding(19) var sheenTex: texture_2d<f32>;
 @group(0) @binding(20) var paletteSampler: sampler;
 @group(0) @binding(21) var<uniform> modelParams: SculptedModelParams;
+@group(0) @binding(24) var<storage, read> sculptedCrashMeta: array<SculptedCrashMeta>;
+@group(0) @binding(25) var prevCrashGrid: texture_3d<f32>;
 
 struct SculptedV {
   @builtin(position) position: vec4f,
@@ -187,17 +237,31 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   let boneIdx = min(ids.x, SCULPTED_MAX_BONE_U);
   let bodyPose = sculptedPose[car].bone[0u];
   let pose = sculptedPose[car].bone[boneIdx];
-  let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
-  var point = deform.pos;
-  let restN = deform.normal;
+  let deformOn = SCULPTED_CRASH_DEFORM || any(sculptedPose[car].tireDamage > vec4f(0.0));
+  var point = p;
+  var restN = n.xyz;
+  var deformStrain = 0.0;
+  if (deformOn) {
+    let deform = vehicleDamageVertex(p, n.xyz, ids, car, bodyPose, pose, sculptedPose[car].tireDamage);
+    point = deform.pos;
+    restN = deform.normal;
+    deformStrain = select(0.0, deform.strain, SCULPTED_CRASH_DEFORM);
+  }
+  var prevPoint = point;
+  if (SCULPTED_CRASH_DEFORM && sculptedCrashMeta[car].crashFlags.z > 0.5) {
+    prevPoint = vehicleDamagePrevPosition(p, ids, car, bodyPose, pose, sculptedPose[car].tireDamage, point);
+  }
   var st = uv;
   if (ids.z >= 6u) {
     let gear = sculptedPose[car].dash.x;
     if (ids.z == 6u && sculptedPose[car].bulbs.w > 0.5) {
       point = vec3f(0.0);
+      prevPoint = vec3f(0.0);
     }
     if (ids.z == 7u && modelParams.gearShift.w > 0.5) {
-      point += modelParams.gearShift.xyz * gear;
+      let shift = modelParams.gearShift.xyz * gear;
+      point += shift;
+      prevPoint += shift;
     }
     if (ids.z >= 8u && modelParams.glyphUv.w > 0.5) {
       let activeGlyph = f32(ids.z - 8u) == gear;
@@ -206,7 +270,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
   }
   let w = pose * vec4f(point, 1.0);
   let cur = u.vp * w;
-  let prev = u.prevVP * (sculptedPose[car].last[boneIdx] * vec4f(point, 1.0));
+  let prev = u.prevVP * (sculptedPose[car].last[boneIdx] * vec4f(prevPoint, 1.0));
   return SculptedV(
     vec4f(cur.xy - u.jitter * cur.w, cur.zw),
     w.xyz,
@@ -219,7 +283,7 @@ const SCULPTED_COLOR_ENTRYPOINTS_WGSL = /* wgsl */ `
     prev,
     point * modelParams.scale.x,
     car,
-    deform.strain,
+    deformStrain,
   );
 }
 
@@ -326,7 +390,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   surf = vehiclePbrPaintSurface(in, m, surf, fw, paintColor, paintFinish);
   surf = vehiclePbrInteriorSurface(in, m, surf, fw);
   surf = vehiclePbrWheelSurface(in, m, surf, fw, motion, rotorHeat, tireDamage);
-  if (!glass) {
+  if (!glass && SCULPTED_CRASH_DEFORM) {
     surf = vehicleDamagePaintWear(in, m, surf, fw);
   }
 
@@ -488,6 +552,7 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
 export interface SculptedShaderModules {
   readonly damageVertex: string
   readonly damage: string
+  readonly damagePrevVertex?: string
   readonly paint: string
   readonly interior: string
   readonly wheels: string
@@ -509,6 +574,12 @@ export function composeSculptedCarShaders(
 ): ComposedSculptedShaders {
   const damageVertex = overrides.damageVertex ?? VEHICLE_DAMAGE_VERTEX_WGSL
   const damage = overrides.damage ?? VEHICLE_DAMAGE_WGSL
+  const damagePrevVertex =
+    overrides.damagePrevVertex !== undefined
+      ? overrides.damagePrevVertex
+      : HAS_PREV_VERTEX_FN_RE.test(damage)
+        ? ''
+        : SCULPTED_DAMAGE_PREV_VERTEX_FALLBACK_WGSL
   const paint = overrides.paint ?? VEHICLE_PBR_PAINT_WGSL
   const interior = overrides.interior ?? VEHICLE_PBR_INTERIOR_WGSL
   const wheels = overrides.wheels ?? VEHICLE_PBR_WHEELS_WGSL
@@ -518,6 +589,7 @@ export function composeSculptedCarShaders(
   const shadow =
     HUSK_SHADOW_WGSL +
     SCULPTED_POSE_WGSL +
+    SCULPTED_CRASH_META_WGSL +
     damageVertex +
     SCULPTED_SHADOW_ENTRY_WGSL
 
@@ -525,8 +597,10 @@ export function composeSculptedCarShaders(
     LIT_INSTANCED_SHADER_WGSL +
     HUSK_WORLD_WGSL +
     SCULPTED_POSE_WGSL +
+    SCULPTED_CRASH_META_WGSL +
     SCULPTED_COLOR_HEADER_WGSL +
     damage +
+    damagePrevVertex +
     paint +
     interior +
     wheels +
