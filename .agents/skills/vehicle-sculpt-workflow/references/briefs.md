@@ -52,7 +52,8 @@ Put this at the end of all three briefs.
 > your comparisons.
 >
 > **Doors:** make each opening door a separate assembly with its hinge at `<position, or
-> "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body.
+> "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
+> seals or adjacent doors. Test unequal opening angles, including one door barely open.
 >
 > **References:** `<sheet, views, close-ups>`. **Branding:** `<artwork files and placement>`.
 >
@@ -77,7 +78,7 @@ Put this at the end of all three briefs.
 > **Leave out:** the body and cabin.
 >
 > **Fit:** when `<run>/exterior/draft.blend` appears, test a copy of your wheels in its
-> arches, through `<steering degrees>` and `<suspension travel>`. Report problems with the
+> arches, combining `<steering degrees>` with `<suspension travel>`. Report problems with the
 > body without changing it. Don't wait for the draft.
 >
 > **References:** `<wheel face, wheel depth, brakes, side view>`.
@@ -104,8 +105,8 @@ Launch after the exterior passes its check. Give the hashes of the approved file
 > `<car-specific parts>` and the cabin branding from `<artwork files and placement>`.
 >
 > **Fit:** nothing may pass through the body or glass. Attach door trim to the body's
-> hinges and check it through the full opening. Look from the driver's seat and from
-> outside through the glass.
+> hinges and check the full opening, including adjacent doors at different angles.
+> Look from the driver's seat and from outside through the glass.
 >
 > **References:** `<cabin, seats, rear bench, door openings, controls>`.
 >

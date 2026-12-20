@@ -60,8 +60,8 @@ repeat the checks on everything fitted to it.
 
 Start with xhigh for the exterior, xhigh for the wheels and persistent for the cabin
 and merge. The owner picked these from the
-[Valor renders](references/valor.md#what-the-owner-preferred), and the mix has not been
-run on a full car yet. If one exterior area falls short, send that area back to the same
+[Valor renders](references/valor.md#what-the-owner-preferred). If one exterior area falls short,
+send that area back to the same
 artist before paying for a persistent exterior. A persistent part can take over an hour. That is an exception to the 20-minute
 implementer limit in AGENTS.md, so tell the owner the expected time before launch.
 Check `node engine/heavy.mjs status` first, because the artists render on the GPU.
@@ -73,11 +73,15 @@ Completion reports are claims. Open the saved files and render them yourself.
 
 - **Exterior, before the cabin starts.** Compare fitted cameras with the references.
   Look at reflection strips, the empty cabin and the underside. Check tire clearance
-  through steering and suspension travel, and sweep the doors.
+  at each steering angle across the full suspension travel. Repeat on the finished
+  shell with the saved wheels. Sweep each door against the body, including fixed
+  seam strips and seals. Check adjacent doors at independent angles on both sides.
+  Include a barely open front door with the rear door wide open. Refine the steps
+  near contact and record the sampled angles.
 - **Wheels.** Look straight on, at three-quarters and close to the hub, then inside
   the real arches. Check brakes against the rotating parts.
 - **Cabin.** Look from the driver's seat and through the glass. Check it against the
-  body and wheels, and sweep the door trim with the doors.
+  body and wheels. Repeat the door checks with the trim attached to the final hinges.
 - **Complete car.** Reimport the GLB and compare it with the Blender file. Confirm
   that the body and wheels match their approved versions.
 
