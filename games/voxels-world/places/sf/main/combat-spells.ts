@@ -1072,12 +1072,14 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       emitImpactDust: (at, normal, material, caliber) => smoke.combatImpactDust(at, normal, material, caliber),
-      probeVehicleTire: (hit) => {
+      probeVehicleTire: (hit, origin, dir) => {
         if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
         const th = alive.things.find((t) => t.id === hit.bodyId)
         if (!th || (th.controls ?? 'drive') !== 'drive' || !th.motor?.feet?.length) return null
         const piece = moving.get(hit.bodyId)
         if (!piece) return null
+        const tirePunctured = th.tireState?.punctured ?? th.durableDamage?.tire_punctured ?? 0
+        const tireShredded = th.tireState?.shredded ?? th.durableDamage?.tire_shredded ?? 0
         const tireHit = rayHitVehicleTire({
           pos: piece.pos,
           rot: piece.rot,
@@ -1086,11 +1088,18 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           feet: th.motor.feet,
           steerRad: th.state?.frame?.[0],
           detachedWheels: th.state?.detachedWheels,
-          tireShredded: th.durableDamage?.tire_shredded,
+          tirePunctured,
+          tireShredded,
           wheelProfile: th.wheelProfile ?? th.ownWheels ?? th.hero?.wheels,
           rimRatio: th.motor.wheels?.size,
-        }, hit.pos)
+        }, hit.pos, origin, dir)
         if (!tireHit) return null
+        const nextPunctured = (tirePunctured | (1 << tireHit.footIndex)) & 0x0f
+        th.tireState = {
+          pressure: th.tireState ? [...th.tireState.pressure] : [1, 1, 1, 1],
+          punctured: nextPunctured,
+          shredded: tireShredded,
+        }
         mover.postMessage({ punctureTire: { id: hit.bodyId, wheel: tireHit.footIndex } } satisfies Ask)
         wakeBodies()
         return tireHit

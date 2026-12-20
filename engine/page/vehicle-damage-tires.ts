@@ -43,10 +43,14 @@ export const TIRE_RIM_RATIO = 0.62
 export const TIRE_OUTER_MARGIN = 1.05
 /** Progressive deflation rate in pressure/s (`1.0 -> 0.0` in ~0.87 s; matches Rust `TIRE_DEFLATE_RATE`). */
 export const TIRE_DEFLATE_RATE = 1.15
-/** Corner ride-height / outer-radius drop when completely flat (cells = 9 cm; matches Rust `TIRE_FLAT_DROP_CELLS`). */
-export const TIRE_FLAT_DROP_CELLS = 0.9
-/** Additional drop once rubber shreds off the rim (cells = +2 cm; matches Rust `TIRE_SHRED_EXTRA_DROP_CELLS`). */
-export const TIRE_SHRED_EXTRA_DROP_CELLS = 0.2
+/** Corner suspension-reach drop when flat (cells; matches Rust `vehicle.rs` `TIRE_FLAT_DROP_CELLS`, yields ~8–10 cm actual corner drop). */
+export const TIRE_FLAT_DROP_CELLS = 1.2
+/** Additional suspension-reach drop once rubber shreds off the rim (cells; matches Rust `TIRE_SHRED_EXTRA_DROP_CELLS`, yields ~+2 cm drop). */
+export const TIRE_SHRED_EXTRA_DROP_CELLS = 0.28
+/** Visual hub drop when completely flat (cells = 9 cm). */
+export const TIRE_VISUAL_FLAT_DROP_CELLS = 0.9
+/** Additional visual hub drop once rubber shreds off the rim (cells = +2 cm). */
+export const TIRE_VISUAL_SHRED_EXTRA_DROP_CELLS = 0.2
 /** Minimum speed (km/h) to accumulate flat-tire shredding wear (matches Rust `TIRE_SHRED_MIN_SPEED = 83.33 cells/s`). */
 export const TIRE_SHRED_MIN_SPEED_KMH = 30
 /** Minimum speed (km/h) for a shredded bare rim to emit sparks and metallic scrape SFX (0 sparks when stopped). */
@@ -122,6 +126,8 @@ export interface TireHitCarInput {
   readonly steerRad?: number
   /** Detached wheel bitmask indexed by foot index (`1 << footIndex`). */
   readonly detachedWheels?: number
+  /** Already-punctured tire bitmask indexed by foot index (`1 << footIndex`, rejected to prevent repeat hisses). */
+  readonly tirePunctured?: number
   /** Shredded tire bitmask indexed by foot index (`1 << footIndex`). */
   readonly tireShredded?: number
   /** Optional measured wheel profile (`wheelProfile.feet[i]`) for exact radius/width/hub coordinates. */
@@ -313,7 +319,7 @@ export function computeTireVisualState(pressure: number, shredded: boolean, roll
   const squashCurve = deflation * (0.65 + 0.35 * deflation)
   const contactSquash = hideTireMesh ? 0 : 0.36 * squashCurve
   const sidewallBulge = hideTireMesh ? 0 : 0.28 * squashCurve
-  const hubDropCells = TIRE_FLAT_DROP_CELLS * deflation + (hideTireMesh ? TIRE_SHRED_EXTRA_DROP_CELLS : 0)
+  const hubDropCells = TIRE_VISUAL_FLAT_DROP_CELLS * deflation + (hideTireMesh ? TIRE_VISUAL_SHRED_EXTRA_DROP_CELLS : 0)
   const wobbleAmp = hideTireMesh ? 0.095 : 0.065 * deflation
   const wobbleOffset = wobbleAmp > 0 && Number.isFinite(roll) ? Math.sin(roll) * wobbleAmp : 0
   return {
@@ -338,12 +344,247 @@ function footHalfWidth(car: TireHitCarInput, foot: TireHitFoot, idx: number, rOu
   return clamp(rOuter * 0.45, 1.2, 2.6)
 }
 
+function buildTireHitResult(
+  car: TireHitCarInput,
+  front: number,
+  footIndex: TireCornerIndex,
+  hubLocal: [number, number, number],
+  hitWorld: [number, number, number],
+  rOuter: number,
+  rRim: number,
+  radial: number,
+  wheelAxle: Vec3,
+  localRight: Vec3,
+): VehicleTireHit {
+  const hubLat = (hubLocal[0] - car.com[0]) * localRight[0] + (hubLocal[2] - car.com[2]) * localRight[2]
+  const outwardSign = hubLat >= 0 ? 1 : -1
+  const hubRelWorld = quatRotate(car.rot, [
+    hubLocal[0] - car.com[0],
+    hubLocal[1] - car.com[1],
+    hubLocal[2] - car.com[2],
+  ])
+  const hubWorld: [number, number, number] = [
+    car.pos[0] + hubRelWorld[0],
+    car.pos[1] + hubRelWorld[1],
+    car.pos[2] + hubRelWorld[2],
+  ]
+  const axleWorld = quatRotate(car.rot, [
+    wheelAxle[0] * outwardSign,
+    wheelAxle[1] * outwardSign,
+    wheelAxle[2] * outwardSign,
+  ])
+  const puffDir = unitV(
+    [
+      (hitWorld[0] - hubWorld[0]) * 0.55 + axleWorld[0] * 1.4,
+      (hitWorld[1] - hubWorld[1]) * 0.55 + 0.35,
+      (hitWorld[2] - hubWorld[2]) * 0.55 + axleWorld[2] * 1.4,
+    ],
+    axleWorld,
+  )
+  const corner = tireCornerIndex(footIndex, car.feet, front)
+  return {
+    footIndex,
+    corner,
+    cornerName: TIRE_CORNER_NAMES[corner],
+    hubWorld,
+    hitWorld,
+    puffDir,
+    radialNorm: radial / rOuter,
+    outerRadius: rOuter,
+    rimRadius: rRim,
+  }
+}
+
+function wheelLocalFrame(
+  car: TireHitCarInput,
+  foot: TireHitFoot,
+  idx: number,
+  front: number,
+  localFwd: Vec3,
+  localRight: Vec3,
+  stSin: number,
+  stCos: number,
+) {
+  const prof = car.wheelProfile?.feet[idx]
+  const rOuter = footOuterRadius(car, foot, idx)
+  const rimRatio = clamp(foot.rimRatio ?? car.rimRatio ?? TIRE_RIM_RATIO, 0.35, 0.85)
+  const rRim = rOuter * rimRatio
+  const halfWidth = footHalfWidth(car, foot, idx, rOuter)
+  const suspOff = foot.pressed !== undefined && Number.isFinite(foot.pressed) ? foot.pressed - SUSPENSION_SAG * foot.reach : 0
+  const alongX = (front & 2) === 0
+  const hubX = alongX ? foot.at[0] : (prof?.centerLat !== undefined && Number.isFinite(prof.centerLat) ? prof.centerLat : foot.at[0])
+  const hubY = (prof?.restHubY !== undefined && Number.isFinite(prof.restHubY) ? prof.restHubY : foot.at[1]) + suspOff
+  const hubZ = alongX ? (prof?.centerLat !== undefined && Number.isFinite(prof.centerLat) ? prof.centerLat : foot.at[2]) : foot.at[2]
+  const hubLocal: [number, number, number] = [hubX, hubY, hubZ]
+  const wheelFwd: Vec3 = foot.steers
+    ? [localFwd[0] * stCos + localRight[0] * stSin, 0, localFwd[2] * stCos + localRight[2] * stSin]
+    : localFwd
+  const wheelAxle: Vec3 = foot.steers
+    ? [localRight[0] * stCos - localFwd[0] * stSin, 0, localRight[2] * stCos - localFwd[2] * stSin]
+    : localRight
+  return { hubLocal, rOuter, rRim, halfWidth, wheelFwd, wheelAxle }
+}
+
 /**
- * Tests a world-space projectile hit point against a vehicle's 4 wheel tire rubber annuli
- * (`[rimRadius, outerRadius * TIRE_OUTER_MARGIN]` within the tire's lateral width).
- * Rejects shots hitting the inner alloy rim/hub (`< rimRadius`), chassis body, detached wheels, or shredded bare rims.
+ * Intersects a 3D projectile ray (`rayOrigin`, `rayDir`) directly with a vehicle's 4 steered wheel
+ * cylinders (sidewall planes + tread cylinder). Picks the nearest wheel contact along the ray,
+ * rejecting hits that strike the inner alloy rim face first (`radial < rimRadius`), detached wheels,
+ * already-punctured tires, shredded bare rims, or hits occluded past `maxDist` / body depth.
  */
-export function rayHitVehicleTire(car: TireHitCarInput, worldHitPoint: Vec3): VehicleTireHit | null {
+export function raycastVehicleTire(
+  car: TireHitCarInput,
+  rayOrigin: Vec3,
+  rayDir: Vec3,
+  maxDist = Infinity,
+  obbHitDist?: number,
+): VehicleTireHit | null {
+  if (
+    !car.feet.length
+    || !Number.isFinite(rayOrigin[0]) || !Number.isFinite(rayOrigin[1]) || !Number.isFinite(rayOrigin[2])
+    || !Number.isFinite(rayDir[0]) || !Number.isFinite(rayDir[1]) || !Number.isFinite(rayDir[2])
+    || !Number.isFinite(car.pos[0]) || !Number.isFinite(car.pos[1]) || !Number.isFinite(car.pos[2])
+  ) {
+    return null
+  }
+  const dirLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2])
+  if (dirLen <= 1e-6) return null
+  const dirWorld: Vec3 = [rayDir[0] / dirLen, rayDir[1] / dirLen, rayDir[2] / dirLen]
+
+  const oCom = quatInvRotate(car.rot, [
+    rayOrigin[0] - car.pos[0],
+    rayOrigin[1] - car.pos[1],
+    rayOrigin[2] - car.pos[2],
+  ])
+  const oLocal: Vec3 = [oCom[0] + car.com[0], oCom[1] + car.com[1], oCom[2] + car.com[2]]
+  const dLocal = quatInvRotate(car.rot, dirWorld)
+
+  const front = (car.front ?? 0) & 3
+  const localFwd = FRONTS[front]
+  const localRight: Vec3 = [-localFwd[2], 0, localFwd[0]]
+  const steerRad = Number.isFinite(car.steerRad) ? (car.steerRad as number) : 0
+  const stSin = Math.sin(steerRad)
+  const stCos = Math.cos(steerRad)
+  const detached = (car.detachedWheels ?? 0) & 0xff
+  const punctured = (car.tirePunctured ?? 0) & 0x0f
+  const shredded = (car.tireShredded ?? 0) & 0x0f
+
+  let best: {
+    tHit: number
+    footIndex: TireCornerIndex
+    hubLocal: [number, number, number]
+    rOuter: number
+    rRim: number
+    radial: number
+    wheelAxle: Vec3
+    blocked: boolean
+  } | null = null
+
+  const count = Math.min(4, car.feet.length)
+  for (let i = 0; i < count; i++) {
+    if ((detached & (1 << i)) !== 0) continue
+    const wf = wheelLocalFrame(car, car.feet[i], i, front, localFwd, localRight, stSin, stCos)
+    const rHit = wf.rOuter * TIRE_OUTER_MARGIN
+    const rx = oLocal[0] - wf.hubLocal[0]
+    const ry = oLocal[1] - wf.hubLocal[1]
+    const rz = oLocal[2] - wf.hubLocal[2]
+
+    const a0 = rx * wf.wheelAxle[0] + ry * wf.wheelAxle[1] + rz * wf.wheelAxle[2]
+    const da = dLocal[0] * wf.wheelAxle[0] + dLocal[1] * wf.wheelAxle[1] + dLocal[2] * wf.wheelAxle[2]
+    let tAxMin = -Infinity
+    let tAxMax = Infinity
+    if (Math.abs(da) < 1e-7) {
+      if (Math.abs(a0) > wf.halfWidth) continue
+    } else {
+      const t1 = (-wf.halfWidth - a0) / da
+      const t2 = (wf.halfWidth - a0) / da
+      tAxMin = Math.min(t1, t2)
+      tAxMax = Math.max(t1, t2)
+    }
+
+    const f0 = rx * wf.wheelFwd[0] + ry * wf.wheelFwd[1] + rz * wf.wheelFwd[2]
+    const df = dLocal[0] * wf.wheelFwd[0] + dLocal[1] * wf.wheelFwd[1] + dLocal[2] * wf.wheelFwd[2]
+    const y0 = ry
+    const dy = dLocal[1]
+    const A = df * df + dy * dy
+    const B = 2 * (f0 * df + y0 * dy)
+    const C = f0 * f0 + y0 * y0 - rHit * rHit
+    let tCylMin = -Infinity
+    let tCylMax = Infinity
+    if (A < 1e-8) {
+      if (C > 0) continue
+    } else {
+      const disc = B * B - 4 * A * C
+      if (disc < 0) continue
+      const s = Math.sqrt(disc)
+      tCylMin = (-B - s) / (2 * A)
+      tCylMax = (-B + s) / (2 * A)
+    }
+
+    const tEnter = Math.max(tAxMin, tCylMin)
+    const tExit = Math.min(tAxMax, tCylMax)
+    if (tExit < 0 || tEnter > tExit) continue
+    const tHit = tEnter >= 0 ? tEnter : 0
+    if (tHit > maxDist) continue
+
+    const radial = Math.hypot(f0 + tHit * df, y0 + tHit * dy)
+    const blocked = radial < wf.rRim
+      || (shredded & (1 << i)) !== 0
+      || (punctured & (1 << i)) !== 0
+
+    if (!best || tHit < best.tHit) {
+      best = {
+        tHit,
+        footIndex: i as TireCornerIndex,
+        hubLocal: wf.hubLocal,
+        rOuter: wf.rOuter,
+        rRim: wf.rRim,
+        radial,
+        wheelAxle: wf.wheelAxle,
+        blocked,
+      }
+    }
+  }
+
+  if (!best || best.blocked) return null
+  // Reject shots that would have to travel deep through the opaque chassis body from the far side
+  // past the OBB entry point (`obbHitDist`) to reach a wheel on the opposite side of the vehicle.
+  if (obbHitDist !== undefined && Number.isFinite(obbHitDist) && obbHitDist > 0) {
+    if (best.tHit - obbHitDist > best.rOuter * 3.8) return null
+  }
+  const hitWorld: [number, number, number] = [
+    rayOrigin[0] + dirWorld[0] * best.tHit,
+    rayOrigin[1] + dirWorld[1] * best.tHit,
+    rayOrigin[2] + dirWorld[2] * best.tHit,
+  ]
+  return buildTireHitResult(
+    car,
+    front,
+    best.footIndex,
+    best.hubLocal,
+    hitWorld,
+    best.rOuter,
+    best.rRim,
+    best.radial,
+    best.wheelAxle,
+    localRight,
+  )
+}
+
+/**
+ * Tests a projectile hit against a vehicle's 4 wheel tire rubber annuli.
+ * When `rayOrigin` and `rayDir` are supplied (the live `traceWorldRay` / `firearmRaycast` path where
+ * `worldHitPoint` lies on the vehicle's outer OBB face rather than inset at the wheel plane), intersects
+ * the full 3D ray with each wheel's sidewall planes and tread cylinder (`raycastVehicleTire`).
+ * When omitted, tests `worldHitPoint` directly against the 4 wheel rubber annuli.
+ * Rejects inner alloy rim/hub hits (`< rimRadius`), chassis body, detached wheels, already-punctured
+ * tires, and shredded bare rims.
+ */
+export function rayHitVehicleTire(
+  car: TireHitCarInput,
+  worldHitPoint: Vec3,
+  rayOrigin?: Vec3,
+  rayDir?: Vec3,
+): VehicleTireHit | null {
   if (
     !car.feet.length
     || !Number.isFinite(worldHitPoint[0])
@@ -354,6 +595,16 @@ export function rayHitVehicleTire(car: TireHitCarInput, worldHitPoint: Vec3): Ve
     || !Number.isFinite(car.pos[2])
   ) {
     return null
+  }
+  if (rayOrigin && rayDir) {
+    const dLen = Math.hypot(rayDir[0], rayDir[1], rayDir[2])
+    if (dLen > 1e-6) {
+      const dx = rayDir[0] / dLen, dy = rayDir[1] / dLen, dz = rayDir[2] / dLen
+      const obbDist = (worldHitPoint[0] - rayOrigin[0]) * dx
+        + (worldHitPoint[1] - rayOrigin[1]) * dy
+        + (worldHitPoint[2] - rayOrigin[2]) * dz
+      return raycastVehicleTire(car, rayOrigin, rayDir, Infinity, obbDist)
+    }
   }
   const relWorld: Vec3 = [
     worldHitPoint[0] - car.pos[0],
@@ -373,6 +624,7 @@ export function rayHitVehicleTire(car: TireHitCarInput, worldHitPoint: Vec3): Ve
   const stSin = Math.sin(steerRad)
   const stCos = Math.cos(steerRad)
   const detached = (car.detachedWheels ?? 0) & 0xff
+  const punctured = (car.tirePunctured ?? 0) & 0x0f
   const shredded = (car.tireShredded ?? 0) & 0x0f
 
   let best: {
@@ -382,95 +634,51 @@ export function rayHitVehicleTire(car: TireHitCarInput, worldHitPoint: Vec3): Ve
     rOuter: number
     rRim: number
     radial: number
-    outwardSign: number
     wheelAxle: Vec3
   } | null = null
 
   const count = Math.min(4, car.feet.length)
   for (let i = 0; i < count; i++) {
-    if ((detached & (1 << i)) !== 0 || (shredded & (1 << i)) !== 0) continue
-    const foot = car.feet[i]
-    const prof = car.wheelProfile?.feet[i]
-    const rOuter = footOuterRadius(car, foot, i)
-    const rimRatio = clamp(foot.rimRatio ?? car.rimRatio ?? TIRE_RIM_RATIO, 0.35, 0.85)
-    const rRim = rOuter * rimRatio
-    const halfWidth = footHalfWidth(car, foot, i, rOuter)
-    const suspOff = foot.pressed !== undefined && Number.isFinite(foot.pressed) ? foot.pressed - SUSPENSION_SAG * foot.reach : 0
-    const alongX = (front & 2) === 0
-    const hubX = alongX ? foot.at[0] : (prof?.centerLat !== undefined && Number.isFinite(prof.centerLat) ? prof.centerLat : foot.at[0])
-    const hubY = (prof?.restHubY !== undefined && Number.isFinite(prof.restHubY) ? prof.restHubY : foot.at[1]) + suspOff
-    const hubZ = alongX ? (prof?.centerLat !== undefined && Number.isFinite(prof.centerLat) ? prof.centerLat : foot.at[2]) : foot.at[2]
-    const hubLocal: [number, number, number] = [hubX, hubY, hubZ]
-    const dx = localGrid[0] - hubLocal[0]
-    const dy = localGrid[1] - hubLocal[1]
-    const dz = localGrid[2] - hubLocal[2]
+    if ((detached & (1 << i)) !== 0 || (shredded & (1 << i)) !== 0 || (punctured & (1 << i)) !== 0) continue
+    const wf = wheelLocalFrame(car, car.feet[i], i, front, localFwd, localRight, stSin, stCos)
+    const dx = localGrid[0] - wf.hubLocal[0]
+    const dy = localGrid[1] - wf.hubLocal[1]
+    const dz = localGrid[2] - wf.hubLocal[2]
 
-    const wheelFwd: Vec3 = foot.steers
-      ? [localFwd[0] * stCos + localRight[0] * stSin, 0, localFwd[2] * stCos + localRight[2] * stSin]
-      : localFwd
-    const wheelAxle: Vec3 = foot.steers
-      ? [localRight[0] * stCos - localFwd[0] * stSin, 0, localRight[2] * stCos - localFwd[2] * stSin]
-      : localRight
+    const axial = dx * wf.wheelAxle[0] + dy * wf.wheelAxle[1] + dz * wf.wheelAxle[2]
+    if (Math.abs(axial) > wf.halfWidth) continue
 
-    const axial = dx * wheelAxle[0] + dy * wheelAxle[1] + dz * wheelAxle[2]
-    if (Math.abs(axial) > halfWidth) continue
-
-    const along = dx * wheelFwd[0] + dy * wheelFwd[1] + dz * wheelFwd[2]
+    const along = dx * wf.wheelFwd[0] + dy * wf.wheelFwd[1] + dz * wf.wheelFwd[2]
     const radial = Math.hypot(along, dy)
-    if (radial < rRim || radial > rOuter * TIRE_OUTER_MARGIN) continue
+    if (radial < wf.rRim || radial > wf.rOuter * TIRE_OUTER_MARGIN) continue
 
     const distSq = dx * dx + dy * dy + dz * dz
     if (!best || distSq < best.distSq) {
-      const hubLat = (hubLocal[0] - car.com[0]) * localRight[0] + (hubLocal[2] - car.com[2]) * localRight[2]
       best = {
         distSq,
         footIndex: i as TireCornerIndex,
-        hubLocal,
-        rOuter,
-        rRim,
+        hubLocal: wf.hubLocal,
+        rOuter: wf.rOuter,
+        rRim: wf.rRim,
         radial,
-        outwardSign: hubLat >= 0 ? 1 : -1,
-        wheelAxle,
+        wheelAxle: wf.wheelAxle,
       }
     }
   }
 
   if (!best) return null
-  const hubRelWorld = quatRotate(car.rot, [
-    best.hubLocal[0] - car.com[0],
-    best.hubLocal[1] - car.com[1],
-    best.hubLocal[2] - car.com[2],
-  ])
-  const hubWorld: [number, number, number] = [
-    car.pos[0] + hubRelWorld[0],
-    car.pos[1] + hubRelWorld[1],
-    car.pos[2] + hubRelWorld[2],
-  ]
-  const axleWorld = quatRotate(car.rot, [
-    best.wheelAxle[0] * best.outwardSign,
-    best.wheelAxle[1] * best.outwardSign,
-    best.wheelAxle[2] * best.outwardSign,
-  ])
-  const puffDir = unitV(
-    [
-      (worldHitPoint[0] - hubWorld[0]) * 0.55 + axleWorld[0] * 1.4,
-      (worldHitPoint[1] - hubWorld[1]) * 0.55 + 0.35,
-      (worldHitPoint[2] - hubWorld[2]) * 0.55 + axleWorld[2] * 1.4,
-    ],
-    axleWorld,
+  return buildTireHitResult(
+    car,
+    front,
+    best.footIndex,
+    best.hubLocal,
+    [worldHitPoint[0], worldHitPoint[1], worldHitPoint[2]],
+    best.rOuter,
+    best.rRim,
+    best.radial,
+    best.wheelAxle,
+    localRight,
   )
-  const corner = tireCornerIndex(best.footIndex, car.feet, front)
-  return {
-    footIndex: best.footIndex,
-    corner,
-    cornerName: TIRE_CORNER_NAMES[corner],
-    hubWorld,
-    hitWorld: [worldHitPoint[0], worldHitPoint[1], worldHitPoint[2]],
-    puffDir,
-    radialNorm: best.radial / best.rOuter,
-    outerRadius: best.rOuter,
-    rimRadius: best.rRim,
-  }
 }
 
 /** Side-effect hooks for wiring a projectile tire hit into core physics, audio hiss, and air/dust puff FX. */
@@ -484,16 +692,19 @@ export interface VehicleTireHitHooks {
 }
 
 /**
- * Full bullet-to-tire handler: runs `rayHitVehicleTire`, invokes `living_puncture_tire`, and emits
- * deflation air-escape hiss SFX + sidewall air/dust puff when a tire rubber annulus is struck.
+ * Full bullet-to-tire handler: runs `rayHitVehicleTire` (using full 3D ray intersection when `rayOrigin` & `rayDir`
+ * are passed), invokes `living_puncture_tire`, and emits deflation air-escape hiss SFX + sidewall air/dust puff
+ * when an intact tire rubber annulus is struck.
  */
 export function handleVehicleBulletTireHit(
   car: TireHitCarInput,
   bodyId: number,
   worldHitPoint: Vec3,
   hooks: VehicleTireHitHooks,
+  rayOrigin?: Vec3,
+  rayDir?: Vec3,
 ): VehicleTireHit | null {
-  const hit = rayHitVehicleTire(car, worldHitPoint)
+  const hit = rayHitVehicleTire(car, worldHitPoint, rayOrigin, rayDir)
   if (!hit) return null
   if (!hooks.punctureTire(bodyId, hit.footIndex)) return null
   hooks.playTireDeflate?.(hit.hitWorld, 0.88)
@@ -534,7 +745,7 @@ export function computeRimSparkState(
     const foot = car.feet[i]
     const prof = car.wheelProfile?.feet[i]
     const rOuter = footOuterRadius(car, foot, i)
-    const rimDrop = Math.min(TIRE_FLAT_DROP_CELLS + TIRE_SHRED_EXTRA_DROP_CELLS, foot.reach * 0.35)
+    const rimDrop = Math.min(TIRE_VISUAL_FLAT_DROP_CELLS + TIRE_VISUAL_SHRED_EXTRA_DROP_CELLS, foot.reach * 0.35)
     const rBareRim = Math.max(1.2, rOuter - rimDrop)
     const suspOff = foot.pressed !== undefined && Number.isFinite(foot.pressed) ? foot.pressed - SUSPENSION_SAG * foot.reach : 0
     const alongX = (front & 2) === 0

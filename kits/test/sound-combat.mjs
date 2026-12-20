@@ -537,8 +537,8 @@ console.log('5. CS firearm roster, mechanical foley, bullet impacts, NPC vocals 
   ctTire.select('rifle')
   ctTire.primary([10, 4, 0], [0, 0, -1], true)
   check(
-    tireAudioCalls.tireDeflate?.length === 1 && !tireAudioCalls.ricochet && tireDustCalls.length === 1,
-    'combat-tools rifle hit on vehicle tire plays tireDeflate, emits sidewall dust puff, and suppresses ricochet',
+    tireAudioCalls.tireDeflate?.length === 1 && !tireAudioCalls.ricochet && !tireAudioCalls.bulletImpact && tireDustCalls.length === 1,
+    'combat-tools rifle hit on vehicle tire plays tireDeflate, emits sidewall dust puff, and suppresses ricochet & steel bulletImpact',
   )
 }
 

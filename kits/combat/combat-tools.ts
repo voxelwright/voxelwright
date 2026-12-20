@@ -1350,10 +1350,12 @@ export async function createCombatTools(
     if (!flesh && !tireHit) {
       cb.emitImpactDust?.(muzzleHit.pos, muzzleHit.normal, muzzleHit.material, spec.impactCaliber)
     }
-    audio?.bulletImpact?.(
-      muzzleHit.material ?? (flesh ? 'flesh' : tireHit ? 'asphalt' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
-      { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
-    )
+    if (!tireHit) {
+      audio?.bulletImpact?.(
+        muzzleHit.material ?? (flesh ? 'flesh' : muzzleHit.car ? 'steel' : muzzleHit.mirror ? 'glass' : muzzleHit.hard ? 'steel' : 'concrete'),
+        { at: muzzleHit.pos, dist: muzzleHit.dist, caliber: spec.impactCaliber },
+      )
+    }
     const along = unit(path)
     const grazing = Math.abs(dot(along, muzzleHit.normal)) < 0.35
     if (hard && muzzleHit.hard && grazing) {

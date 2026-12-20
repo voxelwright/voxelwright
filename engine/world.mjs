@@ -337,6 +337,9 @@ const cloneDamage = (d) => ({
   detached_panels: d.detached_panels ?? 0,
   panel_health: d.panel_health ? [...d.panel_health] : [1, 1, 1, 1, 1, 1],
   hull_crush: d.hull_crush ? [...d.hull_crush] : [0, 0, 0, 0, 0, 0],
+  tire_pressure: d.tire_pressure ? [...d.tire_pressure] : [1, 1, 1, 1],
+  tire_punctured: (d.tire_punctured ?? 0) & 0x0f,
+  tire_shredded: (d.tire_shredded ?? 0) & 0x0f,
   cuts: d.cuts ? d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) : [],
 })
 /** Serializes mutable server-side damage state into an isolated immutable `VehicleDamageSnapshot` copy. */
@@ -357,13 +360,18 @@ const compactDamage = (d) => ({
   ...(d.detached_panels ? { detached_panels: d.detached_panels } : {}),
   ...(d.panel_health.some((v) => v < 1) ? { panel_health: [...d.panel_health] } : {}),
   ...(d.hull_crush.some((v) => v > 0) ? { hull_crush: [...d.hull_crush] } : {}),
+  ...(d.tire_pressure.some((v) => v < 1) ? { tire_pressure: d.tire_pressure.map(round4) } : {}),
+  ...(d.tire_punctured ? { tire_punctured: d.tire_punctured & 0x0f } : {}),
+  ...(d.tire_shredded ? { tire_shredded: d.tire_shredded & 0x0f } : {}),
   ...(d.cuts.length ? { cuts: d.cuts.map((c) => ({ kind: c.kind, params: [...c.params] })) } : {}),
 })
 const hasPhysicalDamage = (p) =>
   p.wear > 0 || p.wrecked || p.carved || p.hurt || p.detached_wheels !== 0 || p.carved_wheels !== 0 || p.detached_panels !== 0
   || p.wheel_health.some((v) => v < 1) || p.panel_health.some((v) => v < 1) || p.hull_crush.some((v) => v > 0)
+  || (p.tire_punctured ?? 0) !== 0 || (p.tire_shredded ?? 0) !== 0 || (p.tire_pressure?.some((v) => v < 0.999) ?? false)
 const physicalBitsOf = (p) => {
-  const needsRepair = ((p.detached_wheels & ~p.carved_wheels) !== 0 || p.detached_panels !== 0 || p.hull_crush.some((v) => v > 0)) ? 1 : 0
+  const hasTireDamage = (p.tire_punctured ?? 0) !== 0 || (p.tire_shredded ?? 0) !== 0 || (p.tire_pressure?.some((v) => v < 0.999) ?? false)
+  const needsRepair = ((p.detached_wheels & ~p.carved_wheels) !== 0 || p.detached_panels !== 0 || p.hull_crush.some((v) => v > 0) || hasTireDamage) ? 1 : 0
   const wearBucket = Math.round(Math.max(0, Math.min(1, p.wear ?? 0)) * 15) & 15
   return needsRepair | (p.wrecked ? 2 : 0) | (((p.detached_wheels ?? 0) & 15) << 2) | (wearBucket << 6)
 }
@@ -428,6 +436,9 @@ function syncPhysicalIntoDamage(a) {
   setArr('wheel_health', phys.wheel_health)
   setArr('panel_health', phys.panel_health)
   setArr('hull_crush', phys.hull_crush)
+  setArr('tire_pressure', phys.tire_pressure)
+  set('tire_punctured', phys.tire_punctured)
+  set('tire_shredded', phys.tire_shredded)
   const masked = (d.partMask & ~detachedPanelsPartMask(phys.detached_panels)) >>> 0
   if (masked !== d.partMask) { d.partMask = masked; changed = true }
   // Wrecked vehicles carry durable charring so late/restored clients show identical scorched state.
@@ -444,11 +455,19 @@ function applyMotorWithDamage(a, motor, scheme = a.controls.scheme) {
     const wheelMask = wheelCount >= 4 ? 0xf : ((1 << wheelCount) - 1)
     const prevDet = a.damage.detached_wheels ?? 0
     const prevCarved = a.damage.carved_wheels ?? 0
+    const prevPunc = a.damage.tire_punctured ?? 0
+    const prevShred = a.damage.tire_shredded ?? 0
     a.damage.detached_wheels &= wheelMask
     a.damage.carved_wheels &= wheelMask
-    trimmed = a.damage.detached_wheels !== prevDet || a.damage.carved_wheels !== prevCarved
+    a.damage.tire_punctured = prevPunc & wheelMask
+    a.damage.tire_shredded = prevShred & wheelMask
+    trimmed = a.damage.detached_wheels !== prevDet
+      || a.damage.carved_wheels !== prevCarved
+      || a.damage.tire_punctured !== prevPunc
+      || a.damage.tire_shredded !== prevShred
     for (let w = wheelCount; w < 4; w++) {
       if (a.damage.wheel_health[w] !== 1) { a.damage.wheel_health[w] = 1; trimmed = true }
+      if (a.damage.tire_pressure[w] !== 1) { a.damage.tire_pressure[w] = 1; trimmed = true }
     }
     writeCoreDamage(a.body, a.damage)
     a.lastPhysBits = physicalBitsOf(a.damage)
@@ -763,6 +782,8 @@ function heed(words) {
       if (!a || !a.body) continue
       const prevPanels = a.damage?.detached_panels ?? 0
       const prevWheels = a.damage?.detached_wheels ?? 0
+      const prevPunctured = a.damage?.tire_punctured ?? 0
+      const prevShredded = a.damage?.tire_shredded ?? 0
       const prevWrecked = a.damage?.wrecked ?? false
       const physChanged = syncPhysicalIntoDamage(a)
       if (a.damage && (physChanged || impactChanged.has(id) || clipDirty.has(id))) {
@@ -770,6 +791,8 @@ function heed(words) {
           || a.damage.rev === 0
           || a.damage.detached_panels !== prevPanels
           || a.damage.detached_wheels !== prevWheels
+          || a.damage.tire_punctured !== prevPunctured
+          || a.damage.tire_shredded !== prevShredded
           || a.damage.wrecked !== prevWrecked
         if (structural || now - (a.lastDamageCommit ?? -Infinity) >= DAMAGE_COMMIT_GAP_MS) {
           commitDamage(id, a, now)

@@ -35,6 +35,7 @@ import {
   type MoverProxy,
   type V3,
 } from './physics-bridge-contract.ts'
+import { computeRimSparkState } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { PreparedImpact } from '../../../../../engine/page/paged-effects.ts'
 import { createPagedSbvBridge } from './physics-sbv-bridge.ts'
 import {
@@ -991,6 +992,45 @@ export async function createMoverBridge(deps: MoverBridgeDeps): Promise<MoverBri
       const rideAt = speed > 0 && rideBefore ? told.moves.find(({ id }) => id === rideBefore.id)?.pos ?? alive.where(rideBefore)?.at : undefined
       const lapLiving = streamOn() ? performance.now() : 0
       alive.heard(answer, told)
+      if (answer.tires?.length) {
+        for (const t of answer.tires) {
+          const th = alive.things.find((x) => x.id === t.id)
+          if (!th) continue
+          if (t.punctured === 0 && t.shredded === 0 && t.pressure.every((p) => p >= 0.999)) {
+            th.tireState = undefined
+          } else {
+            th.tireState = { pressure: [...t.pressure], punctured: t.punctured, shredded: t.shredded }
+          }
+        }
+      }
+      if (answer.repaired !== undefined) {
+        const rep = alive.things.find((x) => x.id === answer.repaired)
+        if (rep) rep.tireState = undefined
+      }
+      if (step) {
+        for (const th of alive.things) {
+          const shredded = th.tireState?.shredded ?? th.durableDamage?.tire_shredded ?? 0
+          if (!shredded || !th.motor?.feet?.length) continue
+          const piece = moving.get(th.id)
+          if (!piece) continue
+          const speedKmh = (th.state?.speed ?? 0) * 0.36
+          const rimSparks = computeRimSparkState({
+            pos: piece.pos,
+            rot: piece.rot,
+            com: piece.born.com,
+            front: th.motor.front,
+            feet: th.motor.feet,
+            detachedWheels: th.state?.detachedWheels,
+            wheelProfile: th.wheelProfile ?? th.ownWheels ?? th.hero?.wheels,
+          }, shredded, speedKmh)
+          if (!rimSparks.active) continue
+          for (const c of rimSparks.corners) {
+            debris.spark(c.contactWorld, c.sparkCount, { dir: c.sparkDir, speed: 46, spread: 0.65, lasts: 0.32, size: 0.14 })
+          }
+          const first = rimSparks.corners[0]
+          if (first) getEars()?.rimScrape(th.id, first.contactWorld, rimSparks.scrapeIntensity, rimSparks.scrapePitch)
+        }
+      }
       // Body damage needs the pose at impact. Drawing and motion history
       // must never put the car back at that old position.
       if (placed.length) {

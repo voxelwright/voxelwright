@@ -1493,7 +1493,6 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
         ...spatial(opts, 14, false),
         force,
         size,
-        synth: true,
       })
     },
 
@@ -1514,7 +1513,6 @@ export function combatSound(voice: CombatVoice, options: CombatSoundOptions = {}
         pitch: pitchHz,
         dur: clamp(opts?.dur ?? 0.28, 0.08, 0.6, 0.28),
         size,
-        synth: true,
       })
     },
 

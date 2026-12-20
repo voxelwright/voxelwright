@@ -493,7 +493,7 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
     tireDeflate(at: readonly [number, number, number], force = 0.85) {
       if (simPaused) return false
       const f = Math.min(1, Math.max(0.18, Number.isFinite(force) ? force : 0.85)) * (0.94 + 0.12 * Math.random())
-      return voice.play(WORLD.tireDeflate, { at, force: f, size: 0.96 + 0.08 * Math.random(), reach: 14, travels: false, bus: BUS.impact, synth: true })
+      return voice.play(WORLD.tireDeflate, { at, force: f, size: 0.96 + 0.08 * Math.random(), reach: 14, travels: false, bus: BUS.impact })
     },
     /** Plays cooldown-throttled bare-rim metallic scrape SFX while a vehicle rolls on a shredded rim (#2168). */
     rimScrape(id: number, at: readonly [number, number, number], intensity: number, pitch = 1) {
@@ -513,7 +513,6 @@ export function hearing(voice: Sound, scene: Scene, { music: withMusic, query, d
         reach: 14,
         travels: false,
         bus: BUS.impact,
-        synth: true,
       })
     },
     /** Holds or releases a car horn, or rings a metallic handlebar bell on an electric scooter. */

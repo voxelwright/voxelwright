@@ -18,9 +18,10 @@
 //
 //   node engine/test/vehicle-damage-tires.mjs
 import assert from 'node:assert/strict'
-import { createLab, DT, KMH, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
+import { createLab, DT, KMH, LAUNCH, loadCar, openCore, PAD_Y, rotate, WIDE_PAD } from './lib/drive-lab.mjs'
 import { car } from '../page/living/car-preset.ts'
 import { read as readTold } from '../page/told.ts'
+import { traceWorldRay } from '../page/ray-hit.ts'
 import { SCULPTED_PART_ID } from '../page/sculpted-car-decode.ts'
 import { SCULPTED_POSE_LAYOUT } from '../page/sculpted-car-rig.ts'
 import {
@@ -37,11 +38,11 @@ import {
   handleVehicleBulletTireHit,
   packTireDamageScalars,
   rayHitVehicleTire,
-  TIRE_FLAT_DROP_CELLS,
   TIRE_RIM_RATIO,
   TIRE_SCALAR_FLAT,
   TIRE_SCALAR_SHREDDED,
-  TIRE_SHRED_EXTRA_DROP_CELLS,
+  TIRE_VISUAL_FLAT_DROP_CELLS,
+  TIRE_VISUAL_SHRED_EXTRA_DROP_CELLS,
   tireCornerIndex,
   tireFootMaskToCornerMask,
 } from '../page/vehicle-damage-tires.ts'
@@ -145,12 +146,100 @@ function spawnCar(lab, carDef, low) {
     'already shredded bare rim cannot be punctured again',
   )
 
-  // Verify `living_puncture_tire_at` in real `core.wasm` hits ONLY FL.
+  // Verify `living_puncture_tire_at` in real `core.wasm` hits ONLY FL, and repeat shots return -1 / 0 (no repeat hiss).
   const wasmHitIdx = lab.core.living_puncture_tire_at(id, ...flRubberHit)
   assert.equal(wasmHitIdx, flIdx, `core.living_puncture_tire_at returned FL footIndex ${flIdx}`)
+  assert.equal(lab.core.living_puncture_tire_at(id, ...flRubberHit), -1, 'repeat living_puncture_tire_at on punctured FL returns -1')
+  assert.equal(lab.core.living_puncture_tire(id, flIdx), 0, 'repeat living_puncture_tire on punctured FL returns 0')
+  assert.equal(
+    rayHitVehicleTire({ ...carInput, tirePunctured: 1 << flIdx }, flRubberHit),
+    null,
+    'already-punctured tire rejected by rayHitVehicleTire (no repeat hiss)',
+  )
   const afterHit = readPhys(lab.core, id)
   assert.equal(afterHit.tire_punctured, 1 << flIdx, 'only FL tire bit is marked punctured')
   assert.equal(afterHit.tire_shredded, 0, 'freshly punctured tire is not yet shredded')
+
+  // Live `traceWorldRay` -> `rayHitVehicleTire(car, hit.pos, origin, dir)` path across ALL 5 launch cars at yaws 0/20/40/60 deg!
+  // Proves bullets striking the outer OBB face continue along the 3D ray to hit inset wheel rubber cleanly,
+  // while inner alloy rim shots, fender/body shots, and opposite-side shoot-through shots are rejected.
+  let liveRubberShots = 0
+  let liveRubberHits = 0
+  let liveRimShots = 0
+  let liveRimFalseHits = 0
+  let liveBodyFalseHits = 0
+  for (const modelId of LAUNCH) {
+    const carDef = loadCar(modelId)
+    const liveLab = createLab(wasmModule, WIDE_PAD)
+    const cid = spawnCar(liveLab, carDef, [600, PAD_Y + 4, 4500])
+    const cst = liveLab.get(cid)
+    const csp = liveLab.spec(cid)
+    const pieceStub = {
+      pos: cst.pos,
+      rot: cst.rot,
+      cell: 1,
+      born: { size: carDef.size, com: [csp.comX, csp.comY, csp.comZ], faces: new Uint32Array(0) },
+    }
+    const movingMap = new Map([[cid, pieceStub]])
+    const liveInput = {
+      pos: cst.pos,
+      rot: cst.rot,
+      com: [csp.comX, csp.comY, csp.comZ],
+      front: carDef.motor.front,
+      feet: carDef.motor.feet,
+      steerRad: cst.steerRad,
+      detachedWheels: cst.detachedWheels,
+    }
+    for (let wi = 0; wi < 4; wi++) {
+      const f = carDef.motor.feet[wi]
+      const hub = hubWorldOf(cst, csp, f)
+      const rOut = Math.max(1.8, Math.min(6.0, f.reach * 0.6))
+      // Outward lateral side sign for this wheel (+1 for right/+z, -1 for left/-z).
+      const outZ = f.at[2] >= csp.comZ ? 1 : -1
+      for (const yawDeg of [0, 20, 40, 60]) {
+        const yaw = (yawDeg * Math.PI) / 180
+        const fromDir = [Math.sin(yaw), 0, outZ * Math.cos(yaw)]
+        // 1) Rubber sidewall annulus target (0.80 * rOut along +x from hub).
+        const targetRubber = [hub[0] + rOut * 0.80, hub[1], hub[2]]
+        const originRubber = [targetRubber[0] + fromDir[0] * 60, targetRubber[1] + fromDir[1] * 60, targetRubber[2] + fromDir[2] * 60]
+        const dirRubber = [-fromDir[0], -fromDir[1], -fromDir[2]]
+        const rayHit = traceWorldRay(originRubber, dirRubber, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+        assert.ok(rayHit && rayHit.bodyId === cid, `${modelId} wheel ${wi} yaw=${yawDeg}: traceWorldRay hit vehicle OBB`)
+        liveRubberShots++
+        const tire = rayHitVehicleTire(liveInput, rayHit.pos, originRubber, dirRubber)
+        if (tire && tire.footIndex === wi) liveRubberHits++
+
+        // 2) Visible outer alloy rim center target (must NOT puncture rubber at any yaw 0/20/40/60 deg).
+        const halfW = Math.max(1.2, Math.min(2.6, rOut * 0.45))
+        const rimFace = [hub[0], hub[1], hub[2] + outZ * halfW]
+        const originRim = [rimFace[0] + fromDir[0] * 60, rimFace[1] + fromDir[1] * 60, rimFace[2] + fromDir[2] * 60]
+        const rayRim = traceWorldRay(originRim, dirRubber, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+        liveRimShots++
+        if (rayRim && rayHitVehicleTire(liveInput, rayRim.pos, originRim, dirRubber)) liveRimFalseHits++
+      }
+      // 3) Upper body/door shot above wheel (must NOT puncture).
+      const targetBody = [hub[0], hub[1] + rOut * 1.6, hub[2]]
+      const originBody = [targetBody[0], targetBody[1], targetBody[2] + outZ * 60]
+      const dirBody = [0, 0, -outZ]
+      const rayBody = traceWorldRay(originBody, dirBody, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+      if (rayBody && rayHitVehicleTire(liveInput, rayBody.pos, originBody, dirBody)) liveBodyFalseHits++
+
+      // 4) Opposite-side shot aimed through the chassis at this wheel (must NOT shoot through car to puncture far wheel).
+      const oppOrigin = [hub[0] + rOut * 0.80, hub[1] + rOut * 0.5, hub[2] - outZ * 60]
+      const oppTarget = [hub[0] + rOut * 0.80, hub[1], hub[2]]
+      const oppVec = [oppTarget[0] - oppOrigin[0], oppTarget[1] - oppOrigin[1], oppTarget[2] - oppOrigin[2]]
+      const oppLen = Math.hypot(...oppVec)
+      const oppDir = oppVec.map((v) => v / oppLen)
+      const rayOpp = traceWorldRay(oppOrigin, oppDir, 120, { worldKind: () => 0, moving: movingMap, isVehicleBody: () => true })
+      if (rayOpp) {
+        const oppTire = rayHitVehicleTire(liveInput, rayOpp.pos, oppOrigin, oppDir)
+        assert.ok(!oppTire || oppTire.footIndex !== wi, `${modelId} wheel ${wi}: opposite-side shot must not penetrate chassis to hit far wheel`)
+      }
+    }
+  }
+  assert.equal(liveRubberHits, liveRubberShots, `live traceWorldRay -> rayHitVehicleTire hit ${liveRubberHits}/${liveRubberShots} rubber shots across all 5 launch cars`)
+  assert.equal(liveRimFalseHits, 0, `live rim shots produced 0/${liveRimShots} false punctures`)
+  assert.equal(liveBodyFalseHits, 0, 'live upper-body shots produced 0 false punctures')
 
   // Verify rear-first `[RL, RR, FL, FR]` layout (`car()`) maps FL/FR/RL/RR properly AND triggers hooks via `handleVehicleBulletTireHit`.
   const labRear = createLab(wasmModule, WIDE_PAD)
@@ -236,11 +325,11 @@ function spawnCar(lab, carDef, low) {
   const flDrop = runA.beforeHubFL[1] - runA.afterHubFL[1]
   const tiltDiff = runA.afterHubFR[1] - runA.afterHubFL[1]
   assert.ok(
-    flDrop >= 0.45 && flDrop <= 1.4,
+    flDrop >= 0.72 && flDrop <= 1.15,
     `flat FL corner ride height drops ~8-10 cm (drop=${flDrop.toFixed(3)} cells)`,
   )
   assert.ok(
-    tiltDiff >= 0.35,
+    tiltDiff >= 0.45,
     `car visibly tilts toward flat FL corner (FR_y=${runA.afterHubFR[1].toFixed(3)} > FL_y=${runA.afterHubFL[1].toFixed(3)}, diff=${tiltDiff.toFixed(3)} cells)`,
   )
   console.log(`  ok   deterministic progressive deflation (0.50s p=${mid.pressure[runA.flIdx].toFixed(3)} -> 0.0) & corner drop/tilt (${flDrop.toFixed(2)} cells)`)
@@ -296,37 +385,68 @@ function spawnCar(lab, carDef, low) {
   assert.ok(Math.abs(brakeIntactZ) < 1.5, `intact car brakes straight (dz=${brakeIntactZ.toFixed(2)})`)
   assert.ok(brakeFlatZ < -2.5, `flat FL pulls asymmetrically left (-z) under hard braking (dz=${brakeFlatZ.toFixed(2)})`)
 
-  // 3c. Lateral cornering grip: accelerate identically, then turn right (+0.9, loading outside FL)
-  //     and measure steady centripetal lateral acceleration `v * yawRate` (intact > flat > shredded).
-  const runCorner = (mode) => {
+  // 3c. Lateral cornering grip & opposite-lock control at 50 km/h and 80 km/h:
+  //     (i) Single-corner FL flat/shredded across all 5 launch cars: opposite lock (+0.9 right) NEVER reverses
+  //         steering (positive yawDeg > 8°/s at both 50 and 80 km/h) while clearly degrading cornering vs intact.
+  //     (ii) Symmetric front-axle cornering grip cleanly isolates bare-rim traction loss: intact > flat > shredded!
+  const runCornerAtSpeed = (carDef, targetKmh, mode, bothFront = false) => {
+    const cFlIdx = findCornerFoot(carDef.motor, 0)
+    const cFrIdx = findCornerFoot(carDef.motor, 1)
     const lab = createLab(wasmModule, WIDE_PAD)
-    const id = spawnCar(lab, SALOON, [600, PAD_Y + 4, 4500])
-    for (let f = 0; f < 100; f++) lab.step(id, 0.85, 0)
+    const id = spawnCar(lab, carDef, [600, PAD_Y + 4, 4500])
+    for (let f = 0; f < 220; f++) {
+      const st = lab.step(id, 1.0, 0)
+      if (st.speed * KMH >= targetKmh) break
+    }
     if (mode !== 'intact') {
       const phys = readPhys(lab.core, id)
-      phys.tire_pressure[flIdx] = 0
-      phys.tire_punctured |= 1 << flIdx
-      if (mode === 'shredded') phys.tire_shredded |= 1 << flIdx
+      const targets = bothFront ? [cFlIdx, cFrIdx] : [cFlIdx]
+      for (const ti of targets) {
+        phys.tire_pressure[ti] = 0
+        phys.tire_punctured |= 1 << ti
+        if (mode === 'shredded') phys.tire_shredded |= 1 << ti
+      }
       writePhys(lab.core, id, phys)
     }
     let sumLatAccel = 0
+    let sumYaw = 0
     let count = 0
-    for (let f = 0; f < 90; f++) {
-      const st = lab.step(id, 0.75, 0.9)
-      if (f >= 30) {
+    for (let f = 0; f < 75; f++) {
+      const st = lab.step(id, 0.55, 0.9)
+      if (f >= 20) {
         sumLatAccel += st.speed * st.yawRate
+        sumYaw += st.yawRate
         count++
       }
     }
-    return sumLatAccel / Math.max(1, count)
+    return { lat: sumLatAccel / Math.max(1, count), yawDeg: (sumYaw / Math.max(1, count)) * (180 / Math.PI) }
   }
-  const latIntact = runCorner('intact')
-  const latFlat = runCorner('flat')
-  const latShred = runCorner('shredded')
+  for (const modelId of LAUNCH) {
+    const carDef = loadCar(modelId)
+    for (const targetKmh of [50, 80]) {
+      const cInt = runCornerAtSpeed(carDef, targetKmh, 'intact', false)
+      const cFlat = runCornerAtSpeed(carDef, targetKmh, 'flat', false)
+      const cShred = runCornerAtSpeed(carDef, targetKmh, 'shredded', false)
+      assert.ok(
+        cFlat.yawDeg > 8 && cShred.yawDeg > 8,
+        `${modelId} ${targetKmh} km/h opposite lock stays positive (flat=${cFlat.yawDeg.toFixed(1)}°/s, shredded=${cShred.yawDeg.toFixed(1)}°/s)`,
+      )
+      assert.ok(
+        cFlat.lat < cInt.lat * 0.75 && cShred.lat < cInt.lat * 0.78,
+        `${modelId} ${targetKmh} km/h flat/shred FL reduces cornering vs intact (${cInt.lat.toFixed(1)} -> ${cFlat.lat.toFixed(1)} / ${cShred.lat.toFixed(1)})`,
+      )
+    }
+  }
+  const axleIntact = runCornerAtSpeed(SALOON, 60, 'intact', true)
+  const axleFlat = runCornerAtSpeed(SALOON, 60, 'flat', true)
+  const axleShred = runCornerAtSpeed(SALOON, 60, 'shredded', true)
   assert.ok(
-    latIntact > latFlat + 15 && latFlat > latShred + 5,
-    `cornering lateral grip degrades intact (${latIntact.toFixed(1)} cells/s²) > flat (${latFlat.toFixed(1)}) > shredded (${latShred.toFixed(1)})`,
+    axleIntact.lat > axleFlat.lat + 25 && axleFlat.lat > axleShred.lat + 10 && axleShred.lat > 0,
+    `front-axle bare-rim traction degrades intact (${axleIntact.lat.toFixed(1)}) > flat (${axleFlat.lat.toFixed(1)}) > shredded (${axleShred.lat.toFixed(1)})`,
   )
+  const latIntact = axleIntact.lat
+  const latFlat = axleFlat.lat
+  const latShred = axleShred.lat
 
   // 3d. Tire shredding: slow limping (< 30 km/h) does NOT shred; sustained fast flat driving shreds ONLY FL & emits SCRAPE.
   const labSlow = createLab(wasmModule, WIDE_PAD)
@@ -376,9 +496,10 @@ function spawnCar(lab, carDef, low) {
   assert.ok(Math.abs(labFast.get(idFast).speed) < 2, `shredded car stopped cleanly (speed=${labFast.get(idFast).speed.toFixed(2)})`)
   const shredHubY = hubWorldOf(labFast.get(idFast), spFast, SALOON.motor.feet[flIdx])[1]
   assert.ok(
-    shredHubY < flatHubY - 0.08,
-    `shredded bare rim sits lower than flat tire (shredY=${shredHubY.toFixed(3)} < flatY=${flatHubY.toFixed(3)})`,
+    shredHubY < flatHubY - 0.14,
+    `shredded bare rim sits ~2 cm lower than flat tire (shredY=${shredHubY.toFixed(3)} < flatY=${flatHubY.toFixed(3)}, diff=${(flatHubY - shredHubY).toFixed(3)})`,
   )
+  assert.equal(labFast.core.living_puncture_tire(idFast, flIdx), 0, 'shredded bare rim rejects repeat puncture')
   console.log(`  ok   handling (throttle dz=${flatZ.toFixed(1)}, brake dz=${brakeFlatZ.toFixed(1)}, lat ${latIntact.toFixed(1)}>${latFlat.toFixed(1)}>${latShred.toFixed(1)} cells/s²) & shredding (frame=${shreddedAtFrame}, SCRAPE emitted)`)
 }
 
@@ -422,14 +543,14 @@ function spawnCar(lab, carDef, low) {
   assert.equal(visFlat.damageScalar, TIRE_SCALAR_FLAT)
   assert.equal(visFlat.hideTireMesh, false)
   assert.ok(visFlat.contactSquash > 0.30 && visFlat.sidewallBulge > 0.24)
-  assert.ok(Math.abs(visFlat.hubDropCells - TIRE_FLAT_DROP_CELLS) < 1e-6)
+  assert.ok(Math.abs(visFlat.hubDropCells - TIRE_VISUAL_FLAT_DROP_CELLS) < 1e-6)
   assert.ok(visFlat.wobbleOffset > 0.05, 'flat tire produces roll-coupled wobble')
 
   assert.equal(visShred.damageScalar, TIRE_SCALAR_SHREDDED)
   assert.equal(visShred.hideTireMesh, true, 'shredded tire sets hideTireMesh=true so *_Tire hides while *_Forging stays visible')
   assert.equal(visShred.contactSquash, 0)
   assert.equal(visShred.sidewallBulge, 0)
-  assert.ok(Math.abs(visShred.hubDropCells - (TIRE_FLAT_DROP_CELLS + TIRE_SHRED_EXTRA_DROP_CELLS)) < 1e-6)
+  assert.ok(Math.abs(visShred.hubDropCells - (TIRE_VISUAL_FLAT_DROP_CELLS + TIRE_VISUAL_SHRED_EXTRA_DROP_CELLS)) < 1e-6)
 
   // PartMask hides ONLY `TIRE_FL` while preserving `WHEEL_FL` (`*_Forging`) and all other tires/rims.
   const allParts = 0xffffffff >>> 0
