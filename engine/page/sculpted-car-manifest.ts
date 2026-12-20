@@ -571,3 +571,52 @@ export function listSculptedCarManifests(): SculptedCarManifest[] {
 }
 
 registerSculptedCar(VALOR_DUELIST_MANIFEST)
+
+// The release also carries L1–L4 in a VLOD1 pack. The GLB-only loader reads L0.
+export const MARCONI_POLYGON_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'polygon',
+  displayName: 'Marconi Polygon',
+  lengthMm: 5600,
+  authoredLengthMeters: 5.6,
+  wheelbaseMeters: 3.532483,
+  paintFallbackRgb: [0.48, 0.49, 0.50],
+  cabinFrac: 0.5,
+  assets: {
+    near: {
+      urls: ['sculpted/polygon_hi.glb?v=67981c9a094f'],
+      sha256: '67981c9a094f6468a66e3742eef59cfbb40d4979335f78f17912b3c218e5db6c',
+    },
+  },
+  materials: {
+    paintPatterns: [{ pattern: '^Inox' }],
+    cabinPatterns: [{ pattern: '^Cabin' }],
+    opticalRoles: [
+      { pattern: '^(Solar|Laminated)', role: 'solar_glass' },
+      { pattern: '^Optics', role: 'projector_lens' },
+      { pattern: '^Optic • oxblood', role: 'tail_continuous' },
+      { pattern: '^Polycarbonate • ruby', role: 'tail_moulded' },
+      { pattern: '^Light guide', role: 'light_pipe' },
+      { pattern: '^Mirror • silvered', role: 'mirror' },
+      { pattern: '^Ceramic • edge', role: 'ceramic_frit' },
+    ],
+  },
+  rig: {
+    doorNodes: { fl: 'Door_FL', fr: 'Door_FR' },
+    cabinControls: DEFAULT_SCULPTED_CABIN_CONTROLS,
+    // The centre display replaces the two mechanical dial needles.
+    strictRig: false,
+  },
+  door: {
+    lengthMeters: 1.058, topMeters: 1.73, defaultOpenDegrees: 65,
+    outerMeters: [1.058, 0.012, 0.056], innerMeters: [0.74, 0.22, 0.139],
+  },
+  cabin: {
+    seatOffsetMeters: [0.429, 0.46, -0.42], floorYMeters: 0.46,
+    ceilHeightCells: 12.4, halfWidthCells: 3.32,
+    steeringWheel: {
+      centerMeters: [0.813, 1.121, -0.42], radiusMeters: 0.167,
+      tiltSin: 0.40673664, tiltCos: 0.91354543, baseAngleRad: 0, maxTurnRad: 0.62, steerRatio: 7,
+    },
+  },
+  lamps: { headMeters: [2.713, 0.942, 0.516], tailMeters: [-2.772, 1.18, 0.288], exhaustTipsMeters: [] },
+})

@@ -1,6 +1,7 @@
 // Exercise a packaged podium with real cars on a WebGPU host. Pass the URL of its build folder, and a folder to keep a
 // picture of each car in: `node test/podium-visit.mjs <url> [pictures]`.
 import assert from 'node:assert/strict'
+import { mirrorPage } from './lib/mirror.mjs'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { launchChrome } from './kit.mjs'
@@ -13,6 +14,7 @@ const isCarMesh = (u) => /\/car\/.*[0-9a-f]{64}\.(?:bin|hms)$/.test(u)
 const browser = await launchChrome()
 try {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } })
+  if (pictures) await mirrorPage(page)
   page.setDefaultTimeout(45000)
   let allowMesh
   const release = new Promise(resolve => { allowMesh = resolve })
@@ -94,6 +96,7 @@ try {
       if (pictures) {
         // Past the camera's flight, with the history settled.
         await page.waitForTimeout(1500)
+        await page.evaluate(() => globalThis.__vwMirrorFlush())
         await page.screenshot({ path: join(pictures, `${idOf(car)}.png`) })
       }
     }

@@ -122,3 +122,9 @@ $PY engine/bay/compact_store.py MANIFEST DESTINATION [--object PATH]
 ```
 
 The store shares zstd geometry bases and `SFPT` rows across releases. Every hash still describes the decoded bytes, so the public files are the ordinary static format.
+
+### Marconi Polygon
+
+The roster key is `polygon`. Its record pairs the original VLOD1 and high-detail GLB with desktop and phone HSK1 meshes built from the sculpt's traffic geometry. Until the default street and workbench renderers consume VLOD1, they use those HSK1 meshes, the existing Marconi Polygon wheel pack and the new 10 cm core. The GLB loader can select the hero separately with `?sculptedCar=polygon`. Keep its digest in the registered manifest aligned with the release. Use the combined record for Podium and Valet so they use the same fallback as the street.
+
+For a visual check, run `node engine/test/valet-drive.mjs --only polygon` on the built release and pass a pictures directory to `engine/test/podium-visit.mjs`. Both use GPU readback for headless screenshots. Check that the rims are present in the Valet previews as well as the glass and lit front strip.
