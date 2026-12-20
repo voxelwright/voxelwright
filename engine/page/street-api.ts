@@ -170,6 +170,8 @@ export interface Ground {
   bay_bridge_y?(x: number, z: number, layer: number): number
   bay_tunnel_y?(x: number, z: number): number
   world_kind(x: number, y: number, z: number): number
+  /** Batched pedestrian voxel clearance check (`1` blocked, `0` clear, #2120). */
+  world_ped_blocked?(px: number, fy: number, pz: number, pad: number): number
   world_under?(x: number, y: number, z: number, depth: number): number
   /** 1 where nothing solid stands between two points (glass, leaves and water are seen through). */
   world_los?(ax: number, ay: number, az: number, bx: number, by: number, bz: number): number

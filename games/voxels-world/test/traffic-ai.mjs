@@ -1670,6 +1670,63 @@ console.log('13. The marked car flashes its lenses and throws its light together
   setHuskStreet(null)
 }
 
+// #2120: pedVoxelBlocked dispatches through batched world_ped_blocked when available instead of 27 world_kind calls/point,
+// and obstructed pedestrians reuse a clear avoidance heading across steady frames instead of running the 10-ray fan every frame.
+{
+  const curbWalk = [20, 21, 0, 240, 0, 260, 76, 540, 76]
+  const inPillar = (x, y, z) => x >= 390 && x <= 415 && z >= 64 && z <= 88 && y >= 41 && y <= 65
+  const runScenario = async (withBatched) => {
+    let kindCalls = 0
+    let batchedCalls = 0
+    const land = {
+      ground_at: () => 40,
+      feet_at: () => 41,
+      top_at: (_x, z) => (z >= 75 ? 7 : 6),
+      world_kind(x, y, z) {
+        kindCalls++
+        return inPillar(x, y, z) ? 9 : y < 41 ? (z >= 75 ? 7 : 6) : 0
+      },
+      ...(withBatched ? {
+        world_ped_blocked(px, fy, pz, pad) {
+          batchedCalls++
+          const ix = Math.round(px), iz = Math.round(pz)
+          for (let h = 3; h <= 17; h++) if (inPillar(ix, fy + h, iz)) return 1
+          if (pad > 0) {
+            for (const [ox, oz] of [[pad, 0], [-pad, 0], [0, pad], [0, -pad]]) {
+              const sx = Math.round(px + ox), sz = Math.round(pz + oz)
+              if (sx === ix && sz === iz) continue
+              if (inPillar(sx, fy + 6, sz) || inPillar(sx, fy + 12, sz) || inPillar(sx, fy + 16, sz)) return 1
+            }
+          }
+          return 0
+        },
+      } : {}),
+    }
+    let peds = 0
+    await runHeadlessStreet({
+      square: buildTestSquare({ r2Lanes: 2, walk: [curbWalk] }),
+      land,
+      startClock: 1_760_000_040,
+    }, ({ st, view, step }) => {
+      view.eye = [400, 56, 76]
+      let simSec = 0
+      for (let i = 0; i < 60; i++) { simSec += 1 / 60; step(1 / 60); st.folk(view, simSec) }
+      peds = st.people.length
+    })
+    return { peds, kindCalls, batchedCalls }
+  }
+  const unbatched = await runScenario(false)
+  const batched = await runScenario(true)
+  check(
+    batched.peds > 0 && batched.batchedCalls > 0 && unbatched.kindCalls - batched.kindCalls >= batched.batchedCalls * 10,
+    `pedVoxelBlocked batches through world_ped_blocked (peds=${batched.peds}, batched=${batched.batchedCalls}, kind=${unbatched.kindCalls}->${batched.kindCalls})`,
+  )
+  check(
+    batched.batchedCalls / Math.max(1, batched.peds * 60) < 25,
+    `staggered avoidance-fan reuse keeps batched ped probes well below unthrottled 110/ped/frame (${(batched.batchedCalls / Math.max(1, batched.peds * 60)).toFixed(1)}/ped/frame)`,
+  )
+}
+
 if (failures.length) {
   console.error(`\nFAILED (${failures.length}):\n  ${failures.join('\n  ')}`)
   process.exit(1)

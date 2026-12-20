@@ -936,5 +936,33 @@ check(madeBoth && paints - paintsBefore2 === signsOf(shops[0]) + signsOf(shops[1
   check(mgr.isWalkInReady(occupied.id), 'an occupied shop stays hydrated even when it has worst shopPriority and onFoot briefly toggles off')
 }
 
+// #2120: streamed walk-in shells wait for `shellReady(box)` so cold L0 sectors never get `lay` mutations.
+{
+  let ready = false
+  let laidCount = 0
+  let seq = 0
+  const mgr = createWalkInManager({
+    device, format: 'rgba16float',
+    pieces: { add() { return { pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, destroy() {} } } },
+    hud: { panel: () => ({ hidden: true, append() {} }), notice() {}, cue: () => ({ remove() {} }) },
+    input: { push: () => () => {} },
+    land,
+    lay: () => { laidCount++; return ++seq },
+    shellRetained: () => true,
+    shellReady: () => ready,
+    blueprintFor: (place, q) => synthesizeInteriorBlueprint(place, q),
+  })
+  const at = out(shops[0], 10)
+  for (let f = 0; f < 40; f++) {
+    mgr.frame(0.1, { x: at.x, y: 40.2, z: at.z, yaw: 0, onFoot: true, driving: false }, [shops[0]], null)
+  }
+  check(laidCount === 0 && !mgr.isWalkInReady(shops[0].id), 'streamed walk-in shell does not lay while shellReady is false')
+  ready = true
+  for (let f = 0; f < 200 && !mgr.isWalkInReady(shops[0].id); f++) {
+    mgr.frame(0.1, { x: at.x, y: 40.2, z: at.z, yaw: 0, onFoot: true, driving: false }, [shops[0]], null)
+  }
+  check(laidCount > 0 && mgr.isWalkInReady(shops[0].id), 'streamed walk-in shell lays and hydrates once shellReady turns true')
+}
+
 if (failures.length) { console.error(`\nFAILED\n  ${failures.join('\n  ')}`); process.exit(1) }
 console.log('\nwalkin-offframe: ok')

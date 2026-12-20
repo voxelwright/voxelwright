@@ -1622,3 +1622,118 @@ fn direct_maker_rejects_bad_levels_before_generation_and_never_stages_a_tree() {
     assert!(ffi::paged_make_sector(-1, 0, 0, 0, 1) >= 0);
     crate::ffi::instance((), |i| assert_eq!(i.tree, [123]));
 }
+
+#[test]
+fn overlapping_runs_cover_preserves_exact_ownership_on_unsorted_large_runs() {
+    let mut s = Store::new(8 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut packet = vec![];
+    let y0 = 8192;
+    let key0 = Key { x: 0, y: y0 >> 6, z: 0, level: 0 };
+    seed(&mut s, key0, 0x1107);
+    // Group 17 paints a dense checkerboard of single-cell runs across 16x16x16.
+    let mut g17 = vec![1, 0];
+    let mut n17 = 0;
+    for y in (0..16).rev() {
+        for z in 0..16 {
+            for x in (0..16).step_by(2) {
+                g17.extend_from_slice(&[x, x + 1, y0 + y, z, 0x2208]);
+                n17 += 1;
+            }
+        }
+    }
+    g17[1] = n17;
+    s.mutate(1, 17, &mut scratch, &g17, &mut packet).unwrap();
+    // Group 18 overlaps half of group 17's cells and adds new cells in the same bricks,
+    // intentionally unsorted in y and z to prove `fill_written_masks` handles arbitrary run order.
+    let mut g18 = vec![1, 0];
+    let mut n18 = 0;
+    for y in (0..16).rev() {
+        for z in (0..16).rev() {
+            for x in (0..16).step_by(4) {
+                g18.extend_from_slice(&[x, x + 2, y0 + y, z, 0x4409]);
+                n18 += 1;
+            }
+        }
+    }
+    g18[1] = n18;
+    s.mutate(2, 18, &mut scratch, &g18, &mut packet).unwrap();
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let want = if x % 4 < 2 { 0x4409 } else if x % 2 == 0 { 0x2208 } else { 0x1107 };
+                assert_eq!(s.kind(x, y0 + y, z), want, "both active at ({x},{y},{z})");
+            }
+        }
+    }
+    // Retiring group 17 must keep group 18's overlapping cells and restore group 17's exclusive cells.
+    s.retire(3, 17, &mut packet).unwrap();
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                let want = if x % 4 < 2 { 0x4409 } else { 0x1107 };
+                assert_eq!(s.kind(x, y0 + y, z), want, "after retiring 17 at ({x},{y},{z})");
+            }
+        }
+    }
+    // Retiring group 18 must restore everything to the seeded base and empty the removable table.
+    s.retire(4, 18, &mut packet).unwrap();
+    while !s.pending.is_empty() {
+        s.advance(1).unwrap();
+    }
+    for y in 0..16 {
+        for z in 0..16 {
+            for x in 0..16 {
+                assert_eq!(s.kind(x, y0 + y, z), 0x1107, "after retiring 18 at ({x},{y},{z})");
+            }
+        }
+    }
+    assert_eq!(s.overlay.bricks, 0);
+}
+
+#[test]
+fn cold_l0_mutation_prefilters_l1_identically_to_resident_l0() {
+    let mut cold = Store::new(8 << 20);
+    let mut warm = Store::new(8 << 20);
+    let mut scratch = crate::Scratch::new();
+    let mut p_cold = vec![];
+    let mut p_warm = vec![];
+    let y0 = 0;
+    let key0 = Key { x: 0, y: 0, z: 0, level: 0 };
+    let key1 = Key { x: 0, y: 0, z: 0, level: 1 };
+    // Seed warm's L0 and both stores' L1 from the exact same `crate::fill()` base.
+    crate::fill(&mut scratch, key0.x, key0.y, key0.z, 0, &[]);
+    let p0 = snapshot(key0, &scratch.cells);
+    apply(&mut warm, p0);
+
+    crate::fill(&mut scratch, key1.x, key1.y, key1.z, 1, &[]);
+    let p1 = snapshot(key1, &scratch.cells);
+    apply(&mut cold, p1.clone());
+    apply(&mut warm, p1);
+
+    // Apply an identical multi-brick run edit (both solid fills and air carves) to cold vs warm L0.
+    let mut edit = vec![1, 0];
+    let mut count = 0;
+    for y in 16..28 {
+        for z in 10..26 {
+            let kind = if (y + z) % 3 == 0 { 0 } else { 0x6609 };
+            edit.extend_from_slice(&[8, 24, y0 + y, z, kind]);
+            count += 1;
+        }
+    }
+    edit[1] = count;
+    cold.mutate(1, 11, &mut scratch, &edit, &mut p_cold).unwrap();
+    warm.mutate(1, 11, &mut scratch, &edit, &mut p_warm).unwrap();
+
+    for y in 0..32 {
+        for z in 0..32 {
+            for x in 0..32 {
+                assert_eq!(
+                    get(&cold, key1, [x, y, z]),
+                    get(&warm, key1, [x, y, z]),
+                    "cold vs warm L1 mismatch at ({x},{y},{z})",
+                );
+            }
+        }
+    }
+}

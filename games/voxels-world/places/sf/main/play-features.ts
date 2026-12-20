@@ -86,7 +86,7 @@ export interface PlayFeaturesDeps {
   readonly core: Pick<Core, 'memory' | 'town_shop_front' | 'ground_at' | 'top_at' | 'world_kind' | 'feet_at' | 'bay_bridge_y' | 'bay_street_faces_local' | 'bay_street_face_count'>
   readonly getInner: () => object
   readonly getMoverWorker: () => Worker | null
-  readonly world: Pick<World, 'done' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
+  readonly world: Pick<World, 'done' | 'paged' | 'isBoxReady' | 'editCount' | 'submittedEditCount' | 'editsSince' | 'walkInCutSurvives' | 'retireWalkIns' | 'hasLiveEdit' | 'recoverWalkIn'>
   readonly mover: { readonly shopWindows: boolean; postMessage(ask: Ask): void }
   readonly getShadow: () => { postMessage(ask: unknown): void } | null
   readonly prepareLanding: (x: number, z: number, radius: number) => Promise<(() => void) | null>
@@ -433,6 +433,10 @@ export function createPlayFeatures(deps: PlayFeaturesDeps): PlayFeaturesControll
       input: controls,
       land: walkInLand(core, BAY_ON),
       terrainReady: (p) => holds(deps.getInner(), Math.floor(p.x * M) - 260, Math.floor(p.z * M) - 260, Math.ceil(p.x * M) + 260, Math.ceil(p.z * M) + 260, 1),
+      shellReady: (box) => {
+        const w = activeWorld()
+        return !w.paged || w.isBoxReady(0, box)
+      },
       lay: (edit, first, covers) => {
         const room = recoverShop(deps, edit, first, covers)
         return room && commitCells({ ...room, walkInShell: true })

@@ -62,5 +62,17 @@ check(
 )
 check(hudSrc.includes('place(cues, drawX, drawY, cueZoom)'), 'play-hud.ts passes cached cueZoom into place(cues, ...) to avoid post-write currentCSSZoom read')
 
+// #2120: touch lens decoration is triggered by DOM additions / mode transitions rather than polling querySelectorAll every 250 ms,
+// and Settings-only DOM/string sync in realm-ui/controls.ts is skipped while panel.hidden is true (re-synced immediately on open).
+check(
+  !hudSrc.includes('now - lensAt >= 250') && hudSrc.includes('lensDirty') && hudSrc.includes('lensObs?.takeRecords()'),
+  'play-hud/hud.ts gates lensUp() on lensDirty / MutationObserver instead of polling every 250 ms',
+)
+const controlsSrc = readFileSync(new URL('../page/realm-ui/controls.ts', import.meta.url), 'utf8')
+check(
+  controlsSrc.includes('if (!panel.hidden) syncPanelControls()') && controlsSrc.includes('if (isOpen) syncPanelControls()'),
+  'realm-ui/controls.ts skips hidden Settings DOM/string sync per frame and syncs immediately when Settings opens',
+)
+
 console.log(failures.length ? `hud-style-reads: ${failures.length} failed` : 'hud-style-reads: ok')
 process.exit(failures.length ? 1 : 0)

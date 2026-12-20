@@ -70,7 +70,7 @@ impl Key {
         Self { x: self.x >> 1, y: self.y >> 1, z: self.z >> 1, level: self.level + 1 }
     }
 
-    fn parent_brick(self, id: usize) -> usize {
+    pub(super) fn parent_brick(self, id: usize) -> usize {
         let offset = [self.x, self.y, self.z].map(|n| (n as usize & 1) * 8);
         let p = brick_xyz(id);
         brick_id(std::array::from_fn(|a| offset[a] + p[a] / 2))
@@ -157,7 +157,7 @@ impl Store {
         changes.iter().find(|c| c.key == key).map(|c| &c.resident).or_else(|| self.active.get(&key))
     }
 
-    fn filter(id: usize, read: impl Fn(usize) -> [Kind; 64]) -> [Kind; 64] {
+    pub(super) fn filter(id: usize, read: impl Fn(usize) -> [Kind; 64]) -> [Kind; 64] {
         let mut cells = [0; 64];
         // Each child brick contributes eight parent cells. Decode its
         // directory once, preserving lane order for ties in most().
@@ -182,11 +182,26 @@ impl Store {
         cells
     }
 
-    fn rebuild(&mut self, changes: &mut Vec<Change>, staged: &mut Layer, key: Key, dirty: Dirty) -> Result<usize, Error> {
-        REBUILD.with_borrow_mut(|work| self.rebuild_with(changes, staged, key, dirty, work))
+    fn rebuild(
+        &mut self,
+        changes: &mut Vec<Change>,
+        staged: &mut Layer,
+        key: Key,
+        dirty: Dirty,
+        pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+    ) -> Result<usize, Error> {
+        REBUILD.with_borrow_mut(|work| self.rebuild_with(changes, staged, key, dirty, work, pre_filtered))
     }
 
-    fn rebuild_with(&mut self, changes: &mut Vec<Change>, staged: &mut Layer, key: Key, dirty: Dirty, work: &mut Rebuild) -> Result<usize, Error> {
+    fn rebuild_with(
+        &mut self,
+        changes: &mut Vec<Change>,
+        staged: &mut Layer,
+        key: Key,
+        dirty: Dirty,
+        work: &mut Rebuild,
+        pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+    ) -> Result<usize, Error> {
         let parent = self.newest(changes, key).cloned();
         let Rebuild { cold, records, ordered } = work;
         records.clear();
@@ -200,7 +215,10 @@ impl Store {
             }
             let child = key.child(xyz(m).map(|v| v >> 1));
             let source = self.newest(changes, child).filter(|r| !r.provisional);
-            let scratch = if source.is_none() {
+            let all_prefiltered = source.is_none()
+                && !pre_filtered.is_empty()
+                && bits(dirty.0[m]).all(|bit| pre_filtered.contains_key(&(key, m * 64 + bit)));
+            let scratch = if source.is_none() && !all_prefiltered {
                 // Sample pristine ground plus absolute changes for a cold or provisional child.
                 if !staged.contains_key(&child) && !self.overlay.sectors.contains_key(&child) {
                     continue;
@@ -228,6 +246,8 @@ impl Store {
                 let id = m * 64 + bit;
                 let cells = if let Some(r) = source {
                     Self::filter(id, |b| r.sector.cells(&self.arena, b))
+                } else if let Some(&pre) = pre_filtered.get(&(key, id)) {
+                    pre
                 } else if let Some(s) = scratch {
                     Self::filter(id, |b| std::array::from_fn(|bit| s.cells[index(b, bit)]))
                 } else {
@@ -351,7 +371,12 @@ impl Store {
     }
 
     // The pending queue is changed only after both synchronous stages succeed.
-    pub(super) fn propagate(&mut self, changes: &mut Vec<Change>, staged: &mut Layer) -> Result<(), Error> {
+    pub(super) fn propagate(
+        &mut self,
+        changes: &mut Vec<Change>,
+        staged: &mut Layer,
+        pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
+    ) -> Result<(), Error> {
         let live = self.overlay.live || !staged.is_empty();
         let mut derived = [0; 6];
         let mut next = FastMap::<Key, Dirty>::default();
@@ -392,7 +417,7 @@ impl Store {
             }
             for (key, dirty) in next.drain() {
                 if level <= 2 {
-                    derived[level as usize] += self.rebuild(changes, staged, key, dirty)?;
+                    derived[level as usize] += self.rebuild(changes, staged, key, dirty, pre_filtered)?;
                 } else {
                     self.queue(key, dirty);
                 }
@@ -419,7 +444,7 @@ impl Store {
         }
         let mut changes = Vec::new();
         let mut staged = Layer::default();
-        let count = self.rebuild(&mut changes, &mut staged, key, slice)?;
+        let count = self.rebuild(&mut changes, &mut staged, key, slice, &FastMap::default())?;
         let job = &mut self.pending[0];
         for (m, remove) in job.dirty.0.iter_mut().zip(slice.0) {
             *m &= !remove;
@@ -479,7 +504,7 @@ fn cold_octants_are_contiguous_and_reuse_one_sector() {
     }
     let mut changes = Vec::new();
     let run = |s: &mut Store, layer: &mut Layer, changes: &mut Vec<Change>| {
-        assert_eq!(s.rebuild(changes, layer, key, dirty), Ok(64));
+        assert_eq!(s.rebuild(changes, layer, key, dirty, &FastMap::default()), Ok(64));
         REBUILD.with_borrow(|w| w.cold.as_ref().unwrap().cells.as_ptr())
     };
     let first = run(&mut store, &mut staged, &mut changes);

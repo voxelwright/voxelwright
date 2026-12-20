@@ -385,6 +385,7 @@ impl Store {
         let mut patches = Layer::default();
         let mut damage = FastMap::<Key, Vec<u64>>::default();
         let mut undo = super::retire::Writes::default();
+        let mut cold_l1 = FastMap::<(Key, usize), [Kind; 64]>::default();
         for (key, dirty) in keys {
             let hidden = if group == 0 {
                 match self.removable.underlay(key, &dirty, s, &edits, &mut undo) {
@@ -456,29 +457,56 @@ impl Store {
             if s.refused != 0 {
                 return self.refuse(packet);
             }
-            for (id, old) in prior {
-                let mut after = Image::read(s, id);
-                let cell_diff = old.difference(&after);
-                after.preserve_untouched(&old, cell_diff);
-                let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
-                if group != 0 {
-                    let previous = self.overlay.sectors.get(&key).and_then(|b| b.get(&id));
-                    if previous.is_none_or(|b| b.retention == Retention::Temporary) {
-                        after.retention = Retention::Temporary;
+            let mut sector_dirty = Dirty::default();
+            if group != 0 {
+                self.removable.with_written_masks(key, &edits, |written_masks| {
+                    for (id, old) in prior {
+                        let mut after = Image::read(s, id);
+                        let cell_diff = old.difference(&after);
+                        after.preserve_untouched(&old, cell_diff);
+                        let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                        let previous = self.overlay.sectors.get(&key).and_then(|b| b.get(&id));
+                        if previous.is_none_or(|b| b.retention == Retention::Temporary) {
+                            after.retention = Retention::Temporary;
+                        }
+                        let written = written_masks.map_or(0, |m| m[id]);
+                        self.removable.cover(group, (key, id), old, changed, written, &mut undo);
+                        if changed != 0 {
+                            sector_dirty.add(id);
+                            patches.entry(key).or_default().insert(id, after);
+                        }
                     }
-                    self.removable.cover(group, (key, id), old, changed, &edits, &mut undo);
-                }
-                if changed != 0 {
-                    // dirty.ids() and the patch map both enumerate ascending
-                    // brick ids. A removable layer is support, not damage.
-                    if group == 0 {
+                });
+            } else {
+                for (id, old) in prior {
+                    let mut after = Image::read(s, id);
+                    let cell_diff = old.difference(&after);
+                    after.preserve_untouched(&old, cell_diff);
+                    let changed = cell_diff | hidden.get(&id).copied().unwrap_or(0);
+                    if changed != 0 {
+                        // dirty.ids() and the patch map both enumerate ascending
+                        // brick ids. A removable layer is support, not damage.
                         damage.entry(key).or_default().push(changed);
+                        sector_dirty.add(id);
+                        patches.entry(key).or_default().insert(id, after);
                     }
-                    patches.entry(key).or_default().insert(id, after);
+                }
+            }
+            // Reuse the post-edit `Scratch` already filled for a cold L0 sector to pre-filter its dirty
+            // L1 parent bricks directly, avoiding a second full `crate::fill()` in `Store::propagate`.
+            if resident.is_none() && self.filter_to >= 1 && !sector_dirty.empty() {
+                let parent = key.parent();
+                let mut parent_dirty = Dirty::default();
+                for id in sector_dirty.ids() {
+                    parent_dirty.add(key.parent_brick(id));
+                }
+                for p_id in parent_dirty.ids() {
+                    let cells = Self::filter(p_id, |b| std::array::from_fn(|bit| s.cells[index(b, bit)]));
+                    cold_l1.insert((parent, p_id), cells);
                 }
             }
         }
-        self.publish(intent, patches, damage, packet)?;
+        self.publish_with_prefiltered(intent, patches, damage, packet, &cold_l1)?;
         self.removable.commit(undo);
         Ok(())
     }
@@ -489,6 +517,17 @@ impl Store {
         patches: Layer,
         damage: FastMap<Key, Vec<u64>>,
         packet: &mut Vec<u32>,
+    ) -> Result<(), Error> {
+        self.publish_with_prefiltered(intent, patches, damage, packet, &FastMap::default())
+    }
+
+    fn publish_with_prefiltered(
+        &mut self,
+        intent: u32,
+        patches: Layer,
+        damage: FastMap<Key, Vec<u64>>,
+        packet: &mut Vec<u32>,
+        pre_filtered: &FastMap<(Key, usize), [Kind; 64]>,
     ) -> Result<(), Error> {
         let mut cold = Vec::new();
         let mut cold_damage = Vec::new();
@@ -522,7 +561,7 @@ impl Store {
         if !patches.is_empty() {
             // Only the resident subset needs GPU slots. The staging layer
             // also supplies changes beyond the box to the near reductions.
-            self.apply_changes(packet, patches, false)?;
+            self.apply_changes_with_prefiltered(packet, patches, false, pre_filtered)?;
         } else {
             // Even a no-op (e.g. a second cut in air) acknowledges its
             // sequence. There is no empty sector on the BMD2 wire.

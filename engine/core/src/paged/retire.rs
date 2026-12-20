@@ -22,6 +22,94 @@ struct Saved {
 pub(super) struct Removable {
     saved: FastMap<Address, Vec<Saved>>,
     groups: FastMap<u32, FastMap<Address, ()>>,
+    sectors: FastMap<Key, usize>,
+}
+
+thread_local! {
+    static WRITTEN_MASKS: std::cell::RefCell<Box<[u64; 4096]>> = std::cell::RefCell::new(Box::new([0; 4096]));
+}
+
+/// Computes per-brick 64-bit masks of cells in sector `key` explicitly written by `Edit::Rows`/`Runs`/`Boxes`.
+/// Runs in O(runs_in_sector + bricks_touched) so `Removable::cover` checks overlapping ownership in O(1) per brick.
+pub(super) fn fill_written_masks(key: Key, edits: &[Edit], masks: &mut [u64; 4096]) {
+    masks.fill(0);
+    let ox = 64 * key.x;
+    let oy = 64 * key.y;
+    let oz = 64 * key.z;
+    for e in edits {
+        match e {
+            Edit::Rows(r) | Edit::Runs(r) => {
+                // Linear scan over runs keeps exact ownership even for unsorted solver/streamed chunks (~0.01 ms for 15k runs).
+                for b in r {
+                    if b.y < oy || b.y >= oy + 64 || b.z < oz || b.z >= oz + 64 {
+                        continue;
+                    }
+                    let x0 = b.x0.max(ox);
+                    let x1 = b.x1.min(ox + 64);
+                    if x0 >= x1 {
+                        continue;
+                    }
+                    let lx0 = (x0 - ox) as usize;
+                    let lx1 = (x1 - ox) as usize;
+                    let ly = (b.y - oy) as usize;
+                    let lz = (b.z - oz) as usize;
+                    let by = ly >> 2;
+                    let bz = lz >> 2;
+                    let row_shift = 16 * (ly & 3) + 4 * (lz & 3);
+                    let bx0 = lx0 >> 2;
+                    let bx1 = (lx1 - 1) >> 2;
+                    for bx in bx0..=bx1 {
+                        let lo = if bx == bx0 { lx0 & 3 } else { 0 };
+                        let hi = if bx == bx1 { (lx1 - 1) & 3 } else { 3 };
+                        let x_bits = ((1u64 << (hi - lo + 1)) - 1) << lo;
+                        masks[brick_id([bx, by, bz])] |= x_bits << row_shift;
+                    }
+                }
+            }
+            Edit::Boxes(boxes) => {
+                for b in boxes {
+                    let x0 = b.x0.max(ox);
+                    let x1 = b.x1.min(ox + 64);
+                    let y0 = b.y0.max(oy);
+                    let y1 = b.y1.min(oy + 64);
+                    let z0 = b.z0.max(oz);
+                    let z1 = b.z1.min(oz + 64);
+                    if x0 >= x1 || y0 >= y1 || z0 >= z1 {
+                        continue;
+                    }
+                    let (lx0, lx1) = ((x0 - ox) as usize, (x1 - ox) as usize);
+                    let (ly0, ly1) = ((y0 - oy) as usize, (y1 - oy) as usize);
+                    let (lz0, lz1) = ((z0 - oz) as usize, (z1 - oz) as usize);
+                    let (bx0, bx1) = (lx0 >> 2, (lx1 - 1) >> 2);
+                    let (by0, by1) = (ly0 >> 2, (ly1 - 1) >> 2);
+                    let (bz0, bz1) = (lz0 >> 2, (lz1 - 1) >> 2);
+                    for by in by0..=by1 {
+                        let y_lo = if by == by0 { ly0 & 3 } else { 0 };
+                        let y_hi = if by == by1 { (ly1 - 1) & 3 } else { 3 };
+                        for bz in bz0..=bz1 {
+                            let z_lo = if bz == bz0 { lz0 & 3 } else { 0 };
+                            let z_hi = if bz == bz1 { (lz1 - 1) & 3 } else { 3 };
+                            for bx in bx0..=bx1 {
+                                let x_lo = if bx == bx0 { lx0 & 3 } else { 0 };
+                                let x_hi = if bx == bx1 { (lx1 - 1) & 3 } else { 3 };
+                                let x_bits = ((1u64 << (x_hi - x_lo + 1)) - 1) << x_lo;
+                                let mut xz = 0u64;
+                                for dz in z_lo..=z_hi {
+                                    xz |= x_bits << (4 * dz);
+                                }
+                                let mut xyz_mask = 0u64;
+                                for dy in y_lo..=y_hi {
+                                    xyz_mask |= xz << (16 * dy);
+                                }
+                                masks[brick_id([bx, by, bz])] |= xyz_mask;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 #[derive(Default)]
@@ -115,23 +203,26 @@ impl Removable {
         Ok(changed)
     }
 
-    pub fn cover(&self, group: u32, address: Address, before: Image, mut mask: u64, edits: &[Edit], writes: &mut Writes) {
+    #[inline]
+    pub fn has_sector(&self, key: Key) -> bool {
+        self.sectors.get(&key).is_some_and(|&n| n > 0)
+    }
+
+    pub fn with_written_masks<T>(&self, key: Key, edits: &[Edit], f: impl FnOnce(Option<&[u64; 4096]>) -> T) -> T {
+        if !self.has_sector(key) {
+            return f(None);
+        }
+        WRITTEN_MASKS.with_borrow_mut(|masks| {
+            fill_written_masks(key, edits, masks);
+            f(Some(masks))
+        })
+    }
+
+    pub fn cover(&self, group: u32, address: Address, before: Image, mut mask: u64, written_mask: u64, writes: &mut Writes) {
         if let Some(stack) = self.saved.get(&address) {
             // A later explicit row or box also takes ownership when its
             // colour happens to match the temporary cell it covers.
-            let (key, id) = address;
-            let [bx, by, bz] = brick_xyz(id).map(|c| 4 * c as i32);
-            for i in bits(stack.iter().fold(0, |m, s| m | s.mask) & !mask) {
-                let [dx, dy, dz] = xyz(i).map(|c| c as i32);
-                let (x, y, z) = (64 * key.x + bx + dx, 64 * key.y + by + dy, 64 * key.z + bz + dz);
-                if edits.iter().any(|e| match e {
-                    Edit::Rows(r) | Edit::Runs(r) => r.iter().any(|b| b.y == y && b.z == z && x >= b.x0 && x < b.x1),
-                    Edit::Boxes(r) => r.iter().any(|b| x >= b.x0 && x < b.x1 && y >= b.y0 && y < b.y1 && z >= b.z0 && z < b.z1),
-                    _ => false,
-                }) {
-                    mask |= 1 << i;
-                }
-            }
+            mask |= stack.iter().fold(0, |m, s| m | s.mask) & written_mask;
         }
         if mask != 0 {
             writes.covers.push((address, Saved { group, mask, before }));
@@ -146,9 +237,13 @@ impl Removable {
                 saved.before = after;
             }
         }
-        for (key, saved) in writes.covers {
-            self.groups.entry(saved.group).or_default().insert(key, ());
-            self.saved.entry(key).or_default().push(saved);
+        for (address, saved) in writes.covers {
+            self.groups.entry(saved.group).or_default().insert(address, ());
+            let entry = self.saved.entry(address).or_default();
+            if entry.is_empty() {
+                *self.sectors.entry(address.0).or_default() += 1;
+            }
+            entry.push(saved);
         }
     }
 }
@@ -199,7 +294,14 @@ impl Store {
         self.removable.groups.remove(&group);
         for (address @ (key, id), next, release) in changes {
             if next.is_empty() {
-                self.removable.saved.remove(&address);
+                if self.removable.saved.remove(&address).is_some()
+                    && let Some(count) = self.removable.sectors.get_mut(&key)
+                {
+                    *count = count.saturating_sub(1);
+                    if *count == 0 {
+                        self.removable.sectors.remove(&key);
+                    }
+                }
                 if release {
                     self.release_overlay(key, id);
                 }
