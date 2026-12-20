@@ -154,7 +154,7 @@ export function resolvePortraitTarget(id, { assets = DEFAULT_ASSETS_DIR, huskDir
     if (existsSync(cand)) return { kind: 'husk', binPath: cand, corePath: explicitCore ? resolve(explicitCore) : findSideCore(cand, id) }
   }
   if (existsSync(releaseRecord)) throw new Error(`${releaseRecord} has no husk.desktop pack and no ${id}.bin was found`)
-  throw new Error(`no HSK1 pack for ${id} in ${assets}: pass --husk / --husk-dir or build in Car Factory`)
+  throw new Error(`no HSK1 pack for ${id} in ${assets}: pass --husk / --husk-dir or provide an HSK1 car pack`)
 }
 
 export function parseValetPodiumArgs(argv = process.argv.slice(2)) {

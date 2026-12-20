@@ -8,25 +8,20 @@
 //   5. All 8 shipped bespoke WHL1 wheel packs load via WheelLibrary, render with `cullMode: 'back'` on left & right sides,
 //      zero WebGPU validation errors, zero NaNs, and non-trivial visual contrast.
 //
-// A CPU half runs first (#2097): the matte arch backing `wheel_build.py` puts behind the spokes, and the tyre's shader
-// terms read off the WGSL `wheels()` compiles. `--cpu` stops there, on a host with no GPU.
+// A CPU half runs first (#2097): the tyre's shader terms read off the WGSL `wheels()` compiles. `--cpu` stops there,
+// on a host with no GPU.
 //
 // Run with: node engine/test/wheel-materials.mjs [--save-dir <out-dir>] [--cpu]
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { start } from './kit.mjs'
 import { writePng } from '../sf/detail.mjs'
-import { assemblerPython } from '../sf/wheel-pack.mjs'
 
 const saveIdx = process.argv.indexOf('--save-dir')
 const saveDir = saveIdx > 0 ? process.argv[saveIdx + 1] : null
 
 await cpuTyreShader()
-cpuArchBacking()
-cpuSpokeBacking()
 if (process.argv.includes('--cpu')) {
   console.log('wheel-materials: CPU half passed, GPU half not run (--cpu)')
   process.exit(0)
@@ -71,113 +66,6 @@ async function cpuTyreShader() {
   assert.match(fs, /let sheen = 1\.0 \+ select\(rubberSheen, 0\.0, charred\) \* graze/, 'grazing sheen, none on a charred tyre')
   assert.match(fs, /let iblBaseSpec = [^;]*\* sheen;/, 'the sheen scales the specular term')
   console.log('  ok   tyre shader: matte-band grain, shoulder contrast and grazing sheen in clean WGSL')
-}
-
-/** Off the built mesh: a closed matte charcoal disc behind the caliper, in front of the dust shield, clear of the gate. */
-function cpuArchBacking() {
-  const python = assemblerPython()
-  if (!existsSync(python)) {
-    console.log(`  skip arch backing: no assembler Python at ${python} (engine/sf/assemble/README.md)`)
-    return
-  }
-  const script = `
-import sys, numpy as np
-sys.path.insert(0, sys.argv[1])
-import wheel_build as W
-c = 300
-Y, X = np.mgrid[0:600, 0:600]
-r = np.hypot(X - c, Y - c) / 260
-lum = np.where(r > .74, .1, np.where((r < .2) | (np.cos(5 * np.arctan2(Y - c, X - c)) > .6), .7, .18))
-img = (lum[..., None].repeat(3, 2) * 255).astype(np.uint8)
-an = W.analyze_wheel_reference(W.sample_polar(img, c, c, 260), spoke_override=5, rim_share_override=.74)
-fit = {'wheels': {'front_left': {'default': {'radius_mm': 330, 'width_mm': 245}}}}
-for level in (0, 1):
-    lod = W.build_wheel_lod(an, level)
-    v = lod['vertices'].reshape(-1, W.VERT_FLOATS)
-    tri = lod['indices'].reshape(-1, 3).astype(int)
-    matte = (v[:, 5] > .999) & (v[:, 11] == 0) & (v[:, 12] >= .85) & (v[:, 6:9].max(1) <= .06) & (np.round(v[:, 13]) == W.PLAIN)
-    disc = matte[tri].all(1)
-    assert disc.any(), f'L{level}: no matte charcoal backing'
-    d = v[np.unique(tri[disc])]
-    z = float(d[0, 2])
-    rad = np.hypot(d[:, 0], d[:, 1])
-    p = v[tri[disc]][:, :, :2]
-    a, b = p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]
-    area = float(np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0]).sum() / 2)
-    assert np.ptp(d[:, 2]) == 0 and rad.min() == 0 and rad.max() >= an['rim_share'] * .875, f'L{level}: the backing is not closed to the barrel'
-    assert area >= .97 * np.pi * rad.max() ** 2, f'L{level}: the backing has a hole'
-    rotor = v[np.round(v[:, 13]) == W.ROTOR]
-    assert -.37 < z < float(rotor[:, 2].min()) - .10, f'L{level}: the backing at {z} is not between dust shield and caliper'
-    assert W.audit_lods([W.build_wheel_lod(an, k) for k in (0, 1, 2)])['ok']
-    clear = W.wheel_clearance(lod, fit)
-    assert clear['ok'], f'L{level}: {clear}'
-`
-  const run = spawnSync(python, ['-I', '-B', '-c', script, fileURLToPath(new URL('../sf/assemble', import.meta.url))], { encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr || String(run.error))
-  console.log('  ok   wheel_build: closed matte charcoal backing behind the spokes, mesh and caliper gates pass')
-}
-
-/** Behind open spokes: every ray into the rim's mouth ends on the wheel, the barrel is matte black, and a drab patch in the
- *  rotor band stays dark steel where painted red stays red. */
-function cpuSpokeBacking() {
-  const python = assemblerPython()
-  if (!existsSync(python)) return
-  const script = `
-import sys, numpy as np, open3d as o3d
-sys.path.insert(0, sys.argv[1])
-import wheel_build as W
-c = 300
-Y, X = np.mgrid[0:600, 0:600]
-r = np.hypot(X - c, Y - c) / 260
-lum = np.where(r > .74, .1, np.where((r < .2) | (np.cos(5 * np.arctan2(Y - c, X - c)) > .6), .7, .18))
-def read(paint=None):
-    img = lum[..., None].repeat(3, 2)
-    if paint:
-        img[(r > .4) & (r < .6) & (np.abs(np.arctan2(Y - c, X - c) - 2.6) < .25)] = paint
-    img = (img * 255).astype(np.uint8)
-    return W.analyze_wheel_reference(W.sample_polar(img, c, c, 260), spoke_override=5, rim_share_override=.74)
-drab, red = read((.18, .17, .13))['caliper'], read((.45, .05, .05))['caliper']
-assert max(drab) < .15, f'a drab cavity patch became a bright caliper: {drab}'
-assert red[0] > .5 and red[0] > 4 * red[1], f'a red caliper was lost: {red}'
-an = read()
-for level in (0, 1):
-    lod = W.build_wheel_lod(an, level)
-    v = lod['vertices'].reshape(-1, W.VERT_FLOATS)
-    tri = lod['indices'].reshape(-1, 3).astype(np.uint32)
-    P = v[:, :3].astype(np.float32)
-    scene = o3d.t.geometry.RaycastingScene()
-    scene.add_triangles(o3d.core.Tensor(P), o3d.core.Tensor(tri))
-    fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
-    g = np.linspace(-.9, .9, 90) * an['rim_share']   # inside the rim's inner lip, at .915
-    gx, gy = np.meshgrid(g, g)
-    keep = np.hypot(gx, gy) < .9 * an['rim_share']
-    for yaw in (0, 25, 45, 60, -60):
-        a = np.radians(yaw)
-        d = -np.array([np.sin(a), 0, np.cos(a)])
-        o = np.c_[gx[keep], gy[keep], np.full(keep.sum(), .43)] - 3 * d
-        left = np.arange(len(o))
-        hit = np.zeros(len(o), bool)
-        for _ in range(12):   # the game culls back faces: march through those
-            res = scene.cast_rays(o3d.core.Tensor(np.c_[o[left], np.tile(d, (len(left), 1))].astype(np.float32)))
-            t = res['t_hit'].numpy()
-            f = res['primitive_ids'].numpy().astype(np.int64)
-            ok = np.isfinite(t)
-            front = np.zeros(len(left), bool)
-            front[ok] = fn[f[ok]] @ d < 0
-            hit[left[front]] = True
-            go = ok & ~front
-            o[left[go]] += d * (t[go][:, None] + 1e-4)
-            left = left[go]
-            if not len(left):
-                break
-        assert hit.all(), f'L{level}: {int((~hit).sum())} rays pass straight through the wheel at yaw {yaw}'
-    radial = (np.abs(v[:, 5]) < .01) & (np.hypot(v[:, 3], v[:, 4]) > .99) & (v[:, 6:9].max(1) <= .04)
-    inner = radial & ((v[:, 0] * v[:, 3] + v[:, 1] * v[:, 4]) < 0)
-    assert inner.any() and v[inner, 11].max() <= .05 and v[inner, 12].min() >= .85, f'L{level}: the barrel behind the spokes is not matte'
-`
-  const run = spawnSync(python, ['-I', '-B', '-c', script, fileURLToPath(new URL('../sf/assemble', import.meta.url))], { encoding: 'utf8' })
-  assert.equal(run.status, 0, run.stderr || String(run.error))
-  console.log('  ok   wheel_build: nothing sees through the spokes, the barrel is matte, a drab patch is no caliper')
 }
 
 const { url, page: open, check, finish } = await start()

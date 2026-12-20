@@ -18,7 +18,6 @@
 // Without `--add` it restocks the pinned library minus the retired cars. `--lib` keeps the library somewhere you name
 // (default: a fresh folder under ~/.cache/vw-ship-cars); a folder that already holds an index.json is used as it is.
 import { addFactoryCar } from './factory-car.mjs'
-import { DEFAULT_DATA } from '../factory/store.mjs'
 import { spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -26,6 +25,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 import { carColors } from '../page/summon.ts'
+
+const DEFAULT_DATA = process.env.VW_FACTORY_DIR ? resolve(process.env.VW_FACTORY_DIR) : join(homedir(), '.village/engine/factory')
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repo = resolve(here, '..', '..')
@@ -125,7 +126,7 @@ function main(argv) {
   const argsAll = (name) => argv.flatMap((a, i) => (a === `--${name}` && argv[i + 1] ? [resolve(argv[i + 1])] : []))
   const add = (arg('add') ?? '').split(',').filter(Boolean)
   const garage = resolve(arg('garage') ?? join(DEFAULT_DATA, 'garage'))
-  if (arg('baked')) throw new Error('--add reads reviewed Car Factory cars. Use --garage <dir> for a different garage.')
+  if (arg('baked')) throw new Error('--add reads reviewed HSK1 car packs from a garage folder. Use --garage <dir> for a different garage.')
   const huskDirs = argsAll('husk-dir')
   const portraitsFlag = argv.find((a) => a === '--portraits' || a.startsWith('--portraits='))
   const portraitsArg = portraitsFlag === '--portraits' ? 'all'

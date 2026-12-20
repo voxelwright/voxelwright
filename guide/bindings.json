@@ -398,7 +398,7 @@
     ".agents/skills/vehicle-sculpt-workflow/references/briefs.md": "lines:^## |Outputs:",
     ".agents/skills/vehicle-sculpt-workflow/references/lods.md": "lines:^## ",
     ".agents/skills/vehicle-sculpt-workflow/references/valor.md": "lines:^## ",
-    "engine/factory/README.md": "lines:^## Sculpt tools|^\\| `(studio|alignment|geometry|fit|delivery)`"
+    "engine/factory/sculpt/README.md": "lines:^## Running inspections|^\\| `(studio|alignment|geometry|fit|delivery)`"
   },
   ".agents/skills/village-home-stack/SKILL.md": {
     "guide/village.md": "lines:^## "
@@ -547,11 +547,7 @@
     "engine/ears/compare.py": "file",
     "engine/test/judged.mjs": "lines:^run\\(|^const hard|^const fresh|^check\\(|--accept"
   },
-  "engine/factory/README.md": {
-    "engine/factory/server.mjs": "lines:^port: \\{|^python: \\{|^offline: \\{|const PAGE_CSP",
-    "engine/factory/workflow.mjs": "lines:^'[a-z0-9/.-]+': \\{ label|^export const (EDITABLE|KINDS)",
-    "engine/factory/runner.mjs": "lines:slots = \\{|^const SECRET_ENV",
-    "engine/factory/mcp.mjs": "lines:^\\{ name: 'factory_",
+  "engine/factory/sculpt/README.md": {
     "engine/factory/sculpt/inspect.mjs": "lines:^const modules|^export async function|watch:|[.]sculpt-checks"
   },
   "engine/kit/BUILDING.md": {
@@ -645,10 +641,6 @@
   },
   "engine/podium/README.md": {
     "engine/podium/build.mjs": "lines:^export function|^//   node podium/build\\.mjs"
-  },
-  "engine/sf/assemble/README.md": {
-    "engine/sf/assemble/run.mjs": "lines:^  '?[a-z-]+'?: \\{ type: |^export function (listFaults|staleBecause)",
-    "engine/sf/assemble/nodes.json": "lines:\"name\": \"\\w+\"|\"when\": \"\\w+\""
   },
   "engine/sf/far/README.md": {
     "engine/sf/far/check.mjs": "lines:arg\\('only'",

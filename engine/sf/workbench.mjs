@@ -1229,7 +1229,7 @@ export function bakeNodeProblem(version = process.versions.node, f16round = Math
 async function cmdBake() {
   const nodeProblem = bakeNodeProblem()
   if (nodeProblem) throw new Error(nodeProblem)
-  throw new Error('workbench bake (Gen 2 HMS1 bake-mesh) is retired (#1601); build HSK1 cars in Car Factory (engine/factory/)')
+  throw new Error('workbench bake (Gen 2 HMS1 bake-mesh) is retired (#1601); use the Blender sculpt workflow (engine/factory/sculpt/) and HSK1 packs')
 }
 
 /** Minimal vehicle core record derived from an HSK1 `.bin` header so the workbench stages its dimensions and presets. */

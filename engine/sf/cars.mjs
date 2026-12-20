@@ -252,7 +252,7 @@ function runCli(argv = process.argv.slice(2)) {
   function kept(id, file, name, kind, colours) {
     if (!wantsCar(id)) return
     if (bakedDir) {
-      throw new Error(`${id}: --baked Gen 2 HMS1 baking is retired (#1601); build HSK1 mesh cars in Car Factory (engine/factory/)`)
+      throw new Error(`${id}: --baked Gen 2 HMS1 baking is retired (#1601); use the Blender sculpt workflow (engine/factory/sculpt/) and HSK1 packs`)
     }
     if (!existsSync(file)) { missingShelf.push(id); console.error(`  ${id}: ${file} is not on this machine: left out`); return }
     const record = JSON.parse(readFileSync(file, 'utf8')), t = read(record.made, { joined: true })

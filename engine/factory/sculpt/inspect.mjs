@@ -1,12 +1,17 @@
 // One private output directory per run. A partial run never has a report.json.
 import { spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
-import { closeSync, createReadStream, mkdirSync, mkdtempSync, openSync, readFileSync, statSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { closeSync, createReadStream, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
-import { writeJsonAtomic } from '../store.mjs'
+
+function writeJsonAtomic(path, value, mode) {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(tmp, JSON.stringify(value, null, 1) + '\n', mode ? { mode } : undefined)
+  renameSync(tmp, path)
+}
 
 const worker = fileURLToPath(new URL('worker.py', import.meta.url))
 const modules = ['geometry', 'fit', 'studio', 'alignment', 'delivery']

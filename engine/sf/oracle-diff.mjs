@@ -95,7 +95,7 @@ export function glbBaseColorPng(glbBytes) {
  * GLB's hash and the pose.
  */
 export async function buildOraclePack() {
-  throw new Error('buildOraclePack (Gen 2 HMS1 bake-mesh) is retired (#1601); use Car Factory HSK1 packs')
+  throw new Error('buildOraclePack (Gen 2 HMS1 bake-mesh) is retired (#1601); use sculpted HSK1 packs')
 }
 
 /** The reduced game-weight copies of a source (#947), by level name: `<source dir>/../gameweight/body-<level>-2k.glb`. */
@@ -235,7 +235,7 @@ export function vertexTangentFrames(positions, normals, uvs, indices) {
  * normal map (`normalPng`, linear, glTF +Y up). No wheel flags: the copies are body only.
  */
 export async function buildLevelPack() {
-  throw new Error('buildLevelPack (Gen 2 HMS1 bake-mesh) is retired (#1601); use Car Factory HSK1 packs')
+  throw new Error('buildLevelPack (Gen 2 HMS1 bake-mesh) is retired (#1601); use sculpted HSK1 packs')
 }
 
 /** Fine cells a coarse cell (the car's frame, `motor.feet`, `heroWheels`, is coarse; a pack is fine). */

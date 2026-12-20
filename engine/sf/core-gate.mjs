@@ -1,6 +1,6 @@
 // Coarse-core output gate (#1213, Option A-Lean #1141).
 //
-// Reads the built output itself (hero `<id>.json` + `.hms` sidecar, or assembled/factory `car-core.json` +
+// Reads the built output itself (hero `<id>.json` + `.hms` sidecar, or HSK1 `car-core.json` +
 // `car.glb` / `car.bin`) and verifies all Option A-Lean invariants:
 //   1. `no_fine_skin`     — zero 2.5 cm fine voxel looks (`per >= 2`), zero fine `detail` atlas, zero 2.5 cm `mechanical` bitset.
 //                           Guaranteed to FAIL on every pre-#1141 car record and PASS on rebuilt coarse-only cars.
@@ -729,7 +729,7 @@ export function gateHeroCar(bakeDirOrOpts, idArg, limitsArg = CORE_GATE_LIMITS) 
   return evaluateCoarseCoreGate({ record, meshPts, wheels, limits, skin: { hmsBytes, restBox } })
 }
 
-/** Gates an assembled / Car Factory car (`car-core.json` + either `car.glb` & `car.json` or `car.bin`). */
+/** Gates an HSK1 car (`car-core.json` + either `car.glb` & `car.json` or `car.bin`). */
 export function gateAssembledCar({
   recordPath = null,
   record: recordIn = null,

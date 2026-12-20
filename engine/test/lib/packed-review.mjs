@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { applyTailClearInsert, checkTailClearInsert, compare, inspectFrames, judgeTailClearInsert, pictures, projectRearTailClasses } from '../../sf/packed-review.mjs'
 import { cutWindows, setWindowNormals, windowFields } from '../../sf/husk-windows.mjs'
 import { HERO_PART_ID } from '../../page/hero-limits.mjs'
-import { collectFrames } from '../../sf/assemble/game.mjs'
 import { writePng } from '../../sf/detail.mjs'
 
 export async function checkPackedReview() {
@@ -156,20 +155,4 @@ export async function checkPackedReview() {
   setWindowNormals(roof, [0,1,2], [0], fields, () => assert.fail('no shared paint vertex'))
   assert.ok(Math.abs(roof[3]-.1) < 1e-6)
   console.log('  ok   masked pane clipping preserves shared edges and hinge ids, fitted normals leave the adjacent paint alone')
-
-  const origin = 'http://127.0.0.1:19755', saved = []
-  const sink = await collectFrames(origin, (n,b) => saved.push([n,b]))
-  try {
-    const body = writePng(1,1,new Uint8Array([10,20,30,255]))
-    const name = pictures[0]
-    const post = (path, source = origin, data = body) =>
-      fetch(sink.url + path, { method:'POST', headers:{origin:source}, body:data }).then(r=>r.status)
-    assert.equal(await post('junk.png'), 403)
-    assert.equal(await post(name, 'https://elsewhere.invalid'), 403)
-    assert.equal(await post(name, origin, 'garbage'), 400)
-    assert.equal(await post(name), 204)
-    assert.equal(await post(name), 403)
-    assert.deepEqual(saved, [[name,Buffer.from(body)]])
-  } finally { sink.stop() }
-  console.log('  ok   private capture accepts one PNG per pose from its own loopback workbench')
 }

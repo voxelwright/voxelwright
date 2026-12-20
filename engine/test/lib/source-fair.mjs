@@ -1,10 +1,8 @@
 // node engine/test/lib/source-fair.mjs  (offline core built, Cargo installed)
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { bodyData, fairSourceGlb, paintClasses, parseGlb, publishFair, sourcePose, SOURCE_FAIR_DEFAULTS, SOURCE_FAIR_UNIFIED, thinProtrusions, verifiedFair, weldUvSplits, writeGlb } from '../../sf/source-fair.mjs'
 import { checkMovement, scanPanels, rejectPanels } from '../../sf/fair-shape.mjs'
 import { filterSource } from '../../sf/fair-native.mjs'
@@ -50,18 +48,13 @@ function block() {
 
 const dir = mkdtempSync(join(tmpdir(), 'car-fair-'))
 try {
-  const raw = block(), input = join(dir, 'raw.glb'), bright = join(dir, 'bright.glb')
-  const combined = join(dir, 'both.glb'), result = join(dir, 'result.glb'), report = join(dir, 'report.json')
+  const raw = block()
+  const combined = join(dir, 'both.glb')
   assert.throws(() => publishFair(dir, raw), /EISDIR|ENOTDIR|EPERM/)
   assert.equal(existsSync(`${dir}.${process.pid}.part`), false)
-  writeFileSync(input, raw)
-  const cli = (path, ...args) => execFileSync(process.execPath, [fileURLToPath(new URL('../../' + path, import.meta.url)), ...args],
-    { env: { ...process.env, CAR_MM: '4595' }, stdio: 'pipe' })
-  const dark = (path) => cli('sf/assemble/fairdark.mjs', path, result, report)
-  cli('factory/programs/fair.mjs', input, combined, '4595')
-  dark(combined)
-  assert.deepEqual(readFileSync(result), readFileSync(combined))
-  assert.equal(JSON.parse(readFileSync(report)).combined, true)
+  const pose = sourcePose({ long: Math.round(4595 / 25) })
+  const { bytes: combBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, pose, fair: SOURCE_FAIR_DEFAULTS })
+  publishFair(combined, combBytes)
   const { json, bin } = parseGlb(readFileSync(combined))
   assert.equal(verifiedFair(json, bin, 4595).darkVertices, 4)
   assert.throws(() => verifiedFair(json, bin, 4600), /stale/)
@@ -70,18 +63,10 @@ try {
   assert.throws(() => verifiedFair(json, corrupt, 4595), /damaged/)
   json.asset.extras.voxelwrightFair.fair.graph.iterations++
   assert.throws(() => verifiedFair(json, bin, 4595), /damaged/)
-  const damaged = join(dir, 'damaged.glb')
-  writeFileSync(damaged, writeGlb(json, bin))
-  assert.throws(() => dark(damaged), /damaged combined fairing/)
-  assert.deepEqual(readFileSync(result), readFileSync(combined))
   const { bytes } = await fairSourceGlb({ glbBytes: raw, pose: sourcePose({ long: 184 }) })
-  writeFileSync(bright, bytes)
-  dark(bright)
-  assert.equal(JSON.parse(readFileSync(report)).combined, false)
-  const data = (bytes) => { const { json, bin } = parseGlb(bytes); return bodyData(json, bin) }
-  assert.notDeepEqual(data(bytes).normalsLocal, data(readFileSync(result)).normalsLocal)
-  assert.deepEqual(data(readFileSync(combined)), data(readFileSync(result)))
-  assert.deepEqual(data(raw).local, data(readFileSync(combined)).local)
+  const data = (b) => { const { json: j, bin: bn } = parseGlb(b); return bodyData(j, bn) }
+  assert.notDeepEqual(data(bytes).normalsLocal, data(combBytes).normalsLocal)
+  assert.deepEqual(data(raw).local, data(combBytes).local)
   assert.throws(() => parseGlb(raw.subarray(0, raw.length - 1)), /GLB/)
   const shared = parseGlb(raw)
   shared.json.meshes[0].primitives[0].attributes.NORMAL = 0
@@ -95,16 +80,9 @@ try {
   invalid.bin.writeUInt16LE(0, invalid.json.bufferViews[3].byteOffset)
   invalid.bin.writeFloatLE(NaN, 0)
   assert.throws(() => bodyData(invalid.json, invalid.bin), /invalid position/)
-  // Unified single-class combined fairing: verified by fairdark without refiltering, rejects tampering & --continuous mix.
-  const unified = join(dir, 'unified.glb'), unifiedRes = join(dir, 'unified-res.glb'), unifiedRep = join(dir, 'unified-rep.json')
-  cli('factory/programs/fair.mjs', input, unified, '4595', '--unified')
-  cli('sf/assemble/fairdark.mjs', unified, unifiedRes, unifiedRep)
-  assert.deepEqual(readFileSync(unifiedRes), readFileSync(unified))
-  const uRep = JSON.parse(readFileSync(unifiedRep))
-  assert.equal(uRep.combined, true)
-  assert.equal(uRep.unified, true)
-  assert.deepEqual(uRep.fair, SOURCE_FAIR_UNIFIED)
-  const uGlb = parseGlb(readFileSync(unified))
+  // Unified single-class combined fairing: verifiedFair accepts valid mark and rejects tampering.
+  const { bytes: uniBytes } = await fairSourceGlb({ glbBytes: raw, lengthMm: 4595, preflight: true, unified: true, pose, fair: SOURCE_FAIR_UNIFIED })
+  const uGlb = parseGlb(uniBytes)
   const uMark = verifiedFair(uGlb.json, uGlb.bin, 4595)
   assert.equal(uMark.unified, true)
   assert.equal(uMark.darkVertices, 0)
@@ -144,8 +122,7 @@ try {
         `vertex ${i / 3} normal failed GLB-local round-trip: [${outRotNrm.subarray(i, i + 3)}]`)
     }
   }
-  assert.throws(() => cli('factory/programs/fair.mjs', input, unified, '4595', '--unified', '--continuous'))
-  console.log('ok  combined, unified and standalone CLI, metadata, unchanged positions, malformed meshes')
+  console.log('ok  combined and unified fairing, metadata, unchanged positions, malformed meshes')
 } finally { rmSync(dir, { recursive: true, force: true }) }
 
 // Dense side envelopes, one-cell samples. Change one thing per failure.

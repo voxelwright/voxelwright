@@ -1227,39 +1227,6 @@ const faceSet = (index) => {
   const plan0 = huskDrawPlan(combined.header, 0)
   assert.equal(plan0.draws.find((d) => d.parts.includes('outside')).edges, true, 'outside draws with distance-field edges')
   assert.equal(plan0.draws.find((d) => d.parts.includes('lamp_head')).edges, false, 'lamp_head draws with swatch texels')
-  const headlampSrc = readFileSync(join(here, 'sf/assemble/headlamp.py'), 'utf8')
-  assert.match(headlampSrc, /'pad_mm':\s*2\.0\b/, 'headlamp.py aligns its 2 mm lens border pad with #2007 distance maps')
-  assert.match(headlampSrc, /'proxy':\s*\(/, 'headlamp.py defines the flush LOD1+ emissive proxy swatch')
-  assert.match(headlampSrc, /'lodFallbackFor':\s*'lamp_head'/, 'headlamp.py emits the lamp_head_lod fallback node')
-  // Behavioral Python check on headlamp.py repaint_distance_field + rear-lamp coexistence (#2012 review).
-  const pyBin = [process.env.VW_ASSEMBLE_PYTHON, join(process.env.HOME || '', '.village/engine/assemble/venv/bin/python'), 'python3'].find((p) => p && (p === 'python3' || existsSync(p)))
-  if (pyBin) {
-    const pyCheck = spawnSync(pyBin, ['-c', `
-import sys, types, numpy as np
-sys.modules['bpy'] = types.ModuleType('bpy')
-mu = types.ModuleType('mathutils'); mu.Vector = object
-mub = types.ModuleType('mathutils.bvhtree'); mub.BVHTree = object
-mug = types.ModuleType('mathutils.geometry'); mug.delaunay_2d_cdt = object
-sys.modules.update({'mathutils': mu, 'mathutils.bvhtree': mub, 'mathutils.geometry': mug})
-sys.path.insert(0, ${JSON.stringify(join(here, 'sf/assemble'))})
-import headlamp as H
-m = np.zeros((16, 16, 4), np.uint8)
-m[:, :8, 0] = 255; m[:, :8, 1:] = [90, 0, 255]
-m[:, 8:10, 0] = 40; m[:, 8:10, 1:] = [20, 0, 255]
-m[:, 10:, 0] = 0; m[:, 10:, 1:] = [160, 0, 30]
-paint = m[..., 0] > 200
-fix = np.zeros((16, 16), bool); fix[:, 8:10] = True
-out = H.repaint_distance_field(m, paint, fix, texel_mm=8.0)
-assert (out[:, 10:, 0] == 0).all(), f'unrelated dark texel modified: {out[0, 10:, 0]}'
-# At texel_mm=8.0, 1-texel-deep boundary inside fix has signed_mm = 0.5*8 = 4 mm -> (0.5 + 4/32)*255 = 159 (not 4mm/px hardcoded 144).
-assert int(out[0, 9, 0]) == round((0.5 + 4.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 159, got {out[0, 9, 0]}'
-assert int(out[0, 8, 0]) == round((0.5 + 12.0 / 32.0) * 255.0), f'expected physical mm/32 encoding 223, got {out[0, 8, 0]}'
-assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'lamp_tail'}, {'name': 'pane_lamp_tail_left'}, {'name': 'pane_lamp_tail_right'}]) is False
-assert H.has_front_recessed_nodes([{'name': 'outside'}, {'name': 'pane_lamp_left'}]) is True
-print('headlamp_behavioral_ok')
-`], { encoding: 'utf8' })
-    assert.equal(pyCheck.status, 0, `headlamp.py behavioral check failed: ${pyCheck.stderr || pyCheck.stdout}`)
-  }
   ok(`recessed headlamps (#2096): phone outside ${phoneOutside.triangles} tris (>= 40k), lamp_head ${deskLamp0.triangles}/${phoneLamp1.triangles} tris (<= 1800/800), LOD1+ emissive proxy & #2007/#2049 round-trip`)
 }
 
@@ -1743,3 +1710,5 @@ print('headlamp_behavioral_ok')
     ok(`${file}: ${pack.parts.length} parts (${pack.parts.filter((p) => p.kind === 'glass').length} panes); ${pack.header.wheels.map((w, i) => `${w.name} dx ${fits[i].dx} dy ${fits[i].dy} gap ${fits[i].clearance} floor ${fits[i].bottom}`).join('; ')} (cm)`)
   }
 }
+
+await (await import('./lib/packed-review.mjs')).checkPackedReview()

@@ -15,16 +15,9 @@
 //   - at night each tail lamp glows as a round lens, not a strip, and over more while the brakes are held;
 //   - at night the paint away from the lamps is dark, as the street it stands in is, braking or not.
 //
-// Without a page, on the car factory (#2095): car-local builds the rear hardware, and badge.py's per-car placement and
-// its night reflectance hold (needs the assembler's Python).
-//
 //   node test/car-rear.mjs [--out dir]
-//   node test/car-rear.mjs --cpu     only the factory checks above, without a browser
-import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { coarser, COUPE_KINDS, GT_COUPE, sculptCoupe, sculptCoupeScript } from '../page/car-sculpt.ts'
 import { arg, start, still } from './kit.mjs'
 
@@ -40,68 +33,11 @@ const LAMP_HIGH = 0.09, PIPE_WIDE = 0.11, VALANCE_ACROSS = 0.85, ROOF_SAT = 0.53
 const NIGHT_PAINT = 0.15
 
 const K = COUPE_KINDS, LAMP = 15, PAINT = 12 | (16 << 8) | 128
-/** Chromium's reflectance head-on (linear; Real-Time Rendering's table of metals): a badge brighter than that, or one
- * with much diffuse colour under its shine, reads as white chalk under the night's ambient light. */
-const CHROMIUM = 0.561, CHALK_DIFFUSE = 0.05   // 0.556 and a byte of the colour map's rounding; the diffuse bound is provisional, until a night look
-
-const BADGE_CHECKS = `
-import sys, json
-sys.path.insert(0, sys.argv[1])
-import numpy as np, badge as B
-rows = []
-def check(ok, what): rows.append([bool(ok), what])
-# A white emblem, the worst case: what the maps make of its face and of the chrome round its edge.
-colour, mat, coat, share = B.maps(np.ones((256, 256)), np.ones((256, 256, 3)))
-for name, (x, y) in (('face', (B.ICON_PX // 2, B.ICON_PX // 2)), ('edge', ((B.CHROME_PATCH[0] + B.CHROME_PATCH[2]) // 2, (B.CHROME_PATCH[1] + B.CHROME_PATCH[3]) // 2))):
-    base = float(B.lin(colour[y, x] / 255.0).max()); metallic = float(mat[y, x, 2]) / 255
-    check(base <= float(sys.argv[2]) and base * (1 - metallic) <= float(sys.argv[3]),
-          f'a white emblem\\'s {name} is dark chrome: base {base:.3f} (at most {sys.argv[2]}), diffuse {base * (1 - metallic):.3f} (at most {sys.argv[3]})')
-# A gold emblem keeps its hue under the cap.
-gold = np.array([0.9, 0.6, 0.25])
-colour = B.maps(np.ones((256, 256)), np.ones((256, 256, 3)) * gold)[0]
-got = B.lin(colour[B.ICON_PX // 2, B.ICON_PX // 2] / 255.0)
-check(np.abs(got / got.max() - gold / gold.max()).max() < 0.02, f'a gold emblem stays gold: {np.round(got, 2).tolist()} from {gold.tolist()}')
-# Placement: a car's own anchors, under an explicit --place.
-o = B.placement('toro_furia_60', {})
-check(o.get('rear') is False and o.get('front', {}).get('height_mm', 0) >= 470, f'toro_furia_60: a nose crest at least 470 mm up and no rear shield: {o}')
-o = B.placement('toro_furia_60', {'rear': {'y_mm': 640}, 'front': False})
-check(o == {'rear': {'y_mm': 640}, 'front': False}, f'an explicit --place wins at each end: {o}')
-check(B.placement(None, {}) == {} and B.placement('some_other_car', {}) == {}, 'a car with no anchors keeps the search')
-# A low nose: a 330 mm bumper face, then a hood sloping back at 60 degrees from facing forward.
-P = np.array([[x, y, z] for x, y in ((2250, 0), (2250, 330), (1800, 590), (-2250, 590)) for z in (-900, 900)], float)
-idx = np.array([t for k in range(3) for t in ((2 * k, 2 * k + 3, 2 * k + 1), (2 * k, 2 * k + 2, 2 * k + 3))])
-S = B.Surface(P, idx, np.zeros((len(P), 2)), np.zeros((4, 4, 4), np.uint8))
-st, why = B.place(S, 1.0, 'front', 1800.0, 590.0, B.placement('toro_furia_60', {})['front'])
-y = None if st is None else float(st['centre_mm'][1])
-check(y is not None and abs(y - 485) <= 20, f'the anchor lifts the nose badge onto the sloped hood: centre {y} mm ({why or st["anchor"]})')
-st, why = B.place(S, -1.0, 'front', 1800.0, 590.0, {'height_mm': 3000, 'pitch_deg': 60, 'size_mm': 100})
-check(st is not None and 'no spot at 3000' in st['anchor'], f'an anchor with no mount falls back to the search and says so: {why or st["anchor"]}')
-print(json.dumps(rows))
-`
-
-function factoryChecks(check) {
-  const root = fileURLToPath(new URL('..', import.meta.url))
-  const workflow = JSON.parse(readFileSync(join(root, 'factory/workflows/car-local.json'), 'utf8'))
-  check(workflow.nodes.find((n) => n.id === 'assemble').args.includes('--rear-hardware'), 'car-local builds the rear hardware: its assemble step passes --rear-hardware')
-  const python = process.env.VW_ASSEMBLE_PYTHON ?? join(homedir(), '.village/engine/assemble/venv/bin/python')
-  if (!existsSync(python)) return check(false, `the badge checks did NOT RUN: no assembler Python at ${python}`)
-  const run = spawnSync(python, ['-I', '-B', '-c', BADGE_CHECKS, join(root, 'sf/assemble'), String(CHROMIUM), String(CHALK_DIFFUSE)], { encoding: 'utf8', timeout: 60_000 })
-  if (run.status !== 0) return check(false, `the badge checks did not run: ${run.stderr.trim().split('\n').at(-1) ?? run.error?.message}`)
-  for (const [ok, what] of JSON.parse(run.stdout)) check(ok, what)
-}
-
-if (process.argv.includes('--cpu')) {
-  let failed = 0
-  factoryChecks((ok, what) => { console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++ })
-  console.log(failed ? `car-rear --cpu: ${failed} FAILED` : 'car-rear --cpu: ok (the page checks did not run)')
-  process.exit(failed ? 1 : 0)
-}
 
 const out = arg('out', '') && resolve(arg('out', ''))
 if (out) mkdirSync(out, { recursive: true })
 const kit = await start()
 const { check } = kit
-factoryChecks(check)
 
 // ── The cells ──
 {

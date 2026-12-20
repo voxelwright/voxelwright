@@ -1,5 +1,5 @@
-// Zero-dependency binary glTF 2.0 (`.glb`) reader, shared by the Car Factory (`source-fair.mjs`,
-// `generate-car-glb.mjs`), hero module/wheel packers, and the legacy GLB baker (`bake-mesh.mjs`).
+// Zero-dependency binary glTF 2.0 (`.glb`) reader, shared by `source-fair.mjs`,
+// hero module/wheel packers, and mesh helpers.
 import { readPng } from './detail.mjs'
 
 function mat4Mul(a, b) {

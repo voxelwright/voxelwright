@@ -4,7 +4,7 @@
 //
 // models-render.ts takes such a car out of the spawn pool once its record loads. This check fails when that rule is
 // gone, or when pruning leaves traffic with fewer than MIN_SPAWNABLE detailed models; cars it prunes are listed as
-// needing a detailed model (the Car Factory builds one).
+// needing a detailed model (sculpted HSK1 packs provide one).
 //
 //   node kits/test/street-car-detail.mjs            fails if the pruning rule is gone or too few detailed cars remain
 //   node kits/test/street-car-detail.mjs --strict   also fails on any pruned car

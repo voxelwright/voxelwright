@@ -2,7 +2,69 @@
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join, relative, sep } from 'node:path'
-import { imageDimensions } from '../agy.mjs'
+
+function sniffImage(bytes) {
+  const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+  if (b.length >= 8 && b.readUInt32BE(0) === 0x89504e47 && b.readUInt32BE(4) === 0x0d0a1a0a) return 'png'
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'jpeg'
+  if (b.length >= 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'webp'
+  return null
+}
+
+function imageDimensions(bytes, kind = sniffImage(bytes)) {
+  const b = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes)
+  if (kind === 'png') {
+    if (b.length < 29 || b.toString('ascii', 12, 16) !== 'IHDR') return null
+    if (b.readUInt32BE(8) < 13) return null
+    const width = b.readUInt32BE(16), height = b.readUInt32BE(20)
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (kind === 'jpeg') {
+    if (b.length < 4 || b[0] !== 0xff || b[1] !== 0xd8) return null
+    let i = 2
+    while (i + 1 < b.length) {
+      if (b[i] !== 0xff) return null
+      while (i + 1 < b.length && b[i + 1] === 0xff) i++
+      if (i + 1 >= b.length) return null
+      const marker = b[i + 1]
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) { i += 2; continue }
+      if (marker === 0xda) break
+      if (i + 3 >= b.length) return null
+      const segLen = b.readUInt16BE(i + 2)
+      if (segLen < 2 || i + 2 + segLen > b.length) return null
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        if (segLen < 7 || i + 8 >= b.length) return null
+        const height = b.readUInt16BE(i + 5), width = b.readUInt16BE(i + 7)
+        return width > 0 && height > 0 ? { width, height } : null
+      }
+      i += 2 + segLen
+    }
+    return null
+  }
+  if (kind === 'webp') {
+    if (b.length < 20 || b.toString('latin1', 0, 4) !== 'RIFF' || b.toString('latin1', 8, 12) !== 'WEBP') return null
+    const chunk = b.toString('latin1', 12, 16)
+    if (chunk === 'VP8 ') {
+      if (b.length < 30 || b[23] !== 0x9d || b[24] !== 0x01 || b[25] !== 0x2a) return null
+      const width = b.readUInt16LE(26) & 0x3fff, height = b.readUInt16LE(28) & 0x3fff
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (chunk === 'VP8L') {
+      if (b.length < 25 || b[20] !== 0x2f) return null
+      const bits = b.readUInt32LE(21)
+      const width = (bits & 0x3fff) + 1, height = ((bits >> 14) & 0x3fff) + 1
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (chunk === 'VP8X') {
+      if (b.length < 30) return null
+      const width = 1 + (b[24] | (b[25] << 8) | (b[26] << 16))
+      const height = 1 + (b[27] | (b[28] << 8) | (b[29] << 16))
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    return null
+  }
+  return null
+}
 
 const hash = data => createHash('sha256').update(data).digest('hex')
 const filled = value => typeof value === 'string' && value.trim().length > 0
