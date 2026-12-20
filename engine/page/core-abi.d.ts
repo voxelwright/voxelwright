@@ -151,6 +151,8 @@ export interface CoreBrowserExports {
   living_drive(id: number, go: number, turn: number, rise: number, roll: number, jump: number): number
   living_drive_aux(id: number, boost: number, wetness: number, surface_grip: number): number
   living_repair(id: number): number
+  living_puncture_tire(id: number, wheel_idx: number): number
+  living_puncture_tire_at(id: number, wx: number, wy: number, wz: number): number
   living_keep(id: number, on: number): number
   living_pilot(id: number, count: number, offset: number, speed: number): number
   living_follow(id: number, lead: number, gap: number): number

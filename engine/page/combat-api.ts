@@ -111,6 +111,12 @@ export interface CombatToolCallbacks {
   igniteCell?(cell: Vec3): void
   /** Launches the physical round and hands the host the same contact used for tracer and impact foley. */
   ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null): number
+  /**
+   * Optional vehicle tire-puncture probe called when a firearm ray hits a vehicle (`bodyId` or `car`, #2168).
+   * Return the struck tire's world hit position and outward air-puff direction when the bullet punctures
+   * a rubber tire annulus (suppressing metallic ricochet & triggering air-escape hiss SFX + dust puff).
+   */
+  probeVehicleTire?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly puffDir: Vec3; readonly footIndex: number } | null
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
   /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */

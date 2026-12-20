@@ -123,7 +123,7 @@ type Core = DisplayCore & CoreSubset<
   | 'world_edit_transient' | 'world_page_retires_edits' | 'world_retire_edits'
   | 'world_podium' | 'world_set_focus' | 'world_memory_budget' | 'world_regrow'
   | 'world_budget' | 'bodies_keep_settle_region' | 'living_traits' | 'living_mass' | 'living_drive_aux'
-  | 'living_keep' | 'living_slides' | 'living_breaks' | 'living_refill' | 'living_wear' | 'bodies_hanging' | 'bodies_asleep_unsupported'
+  | 'living_keep' | 'living_slides' | 'living_breaks' | 'living_refill' | 'living_wear' | 'living_puncture_tire' | 'bodies_hanging' | 'bodies_asleep_unsupported'
   | 'bodies_asleep_unsupported_at' | 'bodies_asleep_unsupported_some'
   | 'bodies_asleep_unjudged' | 'bodies_cleft_cells' | 'joints_remove'
   | 'ragdoll_enable_reflexes' | 'ragdoll_blast_cover' | 'ragdoll_try_grab'
@@ -621,6 +621,7 @@ async function handle(data: MoverMessage, received: number): Promise<void> {
     if (ask.ways) core.living_ways(ask.ways.id, ask.ways.fall, ask.ways.climb)
     if (ask.down) core.living_down(ask.down.id, ask.down.way[0], ask.down.way[1], ask.down.way[2], ask.down.cling ? 1 : 0)
     if (ask.kick) core.living_kick(ask.kick.id, ask.kick.speed[0], ask.kick.speed[1], ask.kick.speed[2])
+    if (ask.punctureTire) core.living_puncture_tire?.(ask.punctureTire.id, ask.punctureTire.wheel)
     if (ask.place) core.living_place(ask.place.id, ask.place.at[0], ask.place.at[1], ask.place.at[2], ask.place.rot[0], ask.place.rot[1], ask.place.rot[2], ask.place.rot[3])
     // The Cleave's own orders (#226): like a living thing's they are answered by the next step. What hangs is moved on
     // by the wall's clock, and the step it comes with (`tick`, or one of no time if it comes alone) tells where it is

@@ -68,6 +68,7 @@ import type {
   resolveShotImpact as resolveShotImpactFn,
 } from '../../../../../engine/page/ragdoll-live.ts'
 import { traceFirearmImpact, type RayWorldInput, type traceWorldRay as traceWorldRayFn } from '../../../../../engine/page/ray-hit.ts'
+import { rayHitVehicleTire } from '../../../../../engine/page/vehicle-damage-tires.ts'
 import type { Pose } from '../../../../../engine/page/realms.ts'
 import type { Recorder } from '../../../../../engine/page/recorder.ts'
 import type { Shock } from '../../../../../engine/page/residents.ts'
@@ -1071,6 +1072,29 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
       combatAudio: combatEars,
       emitSparks: (at, dir, count, colour) => smoke.emitMoltenSparks(at, count, dir, colour),
       emitImpactDust: (at, normal, material, caliber) => smoke.combatImpactDust(at, normal, material, caliber),
+      probeVehicleTire: (hit) => {
+        if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
+        const th = alive.things.find((t) => t.id === hit.bodyId)
+        if (!th || (th.controls ?? 'drive') !== 'drive' || !th.motor?.feet?.length) return null
+        const piece = moving.get(hit.bodyId)
+        if (!piece) return null
+        const tireHit = rayHitVehicleTire({
+          pos: piece.pos,
+          rot: piece.rot,
+          com: piece.born.com,
+          front: th.motor.front,
+          feet: th.motor.feet,
+          steerRad: th.state?.frame?.[0],
+          detachedWheels: th.state?.detachedWheels,
+          tireShredded: th.durableDamage?.tire_shredded,
+          wheelProfile: th.wheelProfile ?? th.ownWheels ?? th.hero?.wheels,
+          rimRatio: th.motor.wheels?.size,
+        }, hit.pos)
+        if (!tireHit) return null
+        mover.postMessage({ punctureTire: { id: hit.bodyId, wheel: tireHit.footIndex } } satisfies Ask)
+        wakeBodies()
+        return tireHit
+      },
       raycast: rayHit,
       firearmRaycast,
       groundAt: (x, z) => core.ground_at(Math.round(x), Math.round(z)),

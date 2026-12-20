@@ -227,12 +227,13 @@ fn path_json(s: &mut String) {
 fn living_damage_json(s: &mut String) {
     use crate::bodies::{
         LIVING_DAMAGE_CARVED_WHEELS, LIVING_DAMAGE_DETACHED_PANELS, LIVING_DAMAGE_DETACHED_WHEELS,
-        LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH, LIVING_DAMAGE_WEAR,
-        LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
+        LIVING_DAMAGE_FLAGS, LIVING_DAMAGE_HULL_CRUSH, LIVING_DAMAGE_PANEL_HEALTH,
+        LIVING_DAMAGE_TIRE_PRESSURE, LIVING_DAMAGE_TIRE_PUNCTURED, LIVING_DAMAGE_TIRE_SHREDDED,
+        LIVING_DAMAGE_WEAR, LIVING_DAMAGE_WHEEL_HEALTH, LIVING_DAMAGE_WORDS,
     };
     let _ = write!(
         s,
-        "\"LivingDamage\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"wear\":{},\"flags\":{},\"detached_wheels\":{},\"carved_wheels\":{},\"detached_panels\":{},\"wheel_health\":{},\"panel_health\":{},\"hull_crush\":{}}}}},",
+        "\"LivingDamage\":{{\"size\":{},\"floats\":{},\"offsets\":{{\"wear\":{},\"flags\":{},\"detached_wheels\":{},\"carved_wheels\":{},\"detached_panels\":{},\"wheel_health\":{},\"panel_health\":{},\"hull_crush\":{},\"tire_pressure\":{},\"tire_punctured\":{},\"tire_shredded\":{}}}}},",
         LIVING_DAMAGE_WORDS * 4,
         LIVING_DAMAGE_WORDS,
         LIVING_DAMAGE_WEAR * 4,
@@ -243,6 +244,9 @@ fn living_damage_json(s: &mut String) {
         LIVING_DAMAGE_WHEEL_HEALTH * 4,
         LIVING_DAMAGE_PANEL_HEALTH * 4,
         LIVING_DAMAGE_HULL_CRUSH * 4,
+        LIVING_DAMAGE_TIRE_PRESSURE * 4,
+        LIVING_DAMAGE_TIRE_PUNCTURED * 4,
+        LIVING_DAMAGE_TIRE_SHREDDED * 4,
     );
 }
 

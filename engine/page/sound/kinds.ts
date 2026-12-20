@@ -78,6 +78,10 @@ export const WORLD: Record<string, Patch> = {
   carCrunch: { how: 'struck', hard: 0.72, rough: 0.95, shape: 'plate', pitch: 155, ring: 0.16, damp: 0.82, bend: -0.2, pieces: { count: 6, over: 0.22, spread: 0.45 }, air: { from: 2400, to: 260, for: 0.22, gain: 0.85, q: 0.5 }, gain: 0.88 },
   // The body rubbing along a wall, made again while it goes on. It plays the metal scrape clip the blades have, lower (#2017).
   carScrape: { how: 'rubbed', hard: 0.7, rough: 0.95, shape: 'plate', pitch: 240, ring: 0.12, damp: 0.8, air: { from: 1900, to: 700, for: 0.35, gain: 0.6, q: 0.7 }, gain: 0.5 },
+  // Pressurized rubber tire puncture air-escape hiss: sharp valve/sidewall burst + sustained filtered high-frequency air jet (#2168).
+  tireDeflate: { how: 'struck', hard: 0.42, rough: 0.95, shape: 'hollow', pitch: 180, ring: 0.06, damp: 0.92, air: { from: 6200, to: 1850, for: 0.95, gain: 0.92, q: 1.6 }, gain: 0.72 },
+  // Bare alloy/steel wheel rim grinding asphalt after flat tire rubber shreds off (#2168).
+  rimScrape: { how: 'rubbed', hard: 0.92, rough: 0.98, shape: 'plate', pitch: 520, ring: 0.16, damp: 0.72, air: { from: 4200, to: 1400, for: 0.32, gain: 0.72, q: 1.1 }, gain: 0.58 },
   carHorn: { how: 'blown', hard: 0.9, rough: 0.15, shape: 'tube', pitch: 415, ring: 0.08, damp: 0.28, gain: 0.55 },
   policeSiren: { how: 'blown', hard: 0.72, rough: 0.08, shape: 'tube', pitch: 680, ring: 0.12, damp: 0.3, gain: 0.42 },
   // Electric cars (EV) foley & motor surges: soft power-latch door, welcome chime + contactor click, electric torque surge.
@@ -114,3 +118,5 @@ tagCues(HIT, (k) => `hit_${k}`)
 for (const [k, p] of Object.entries(BREAK)) if (!cueOf(p)) tagCues({ [k]: p }, () => `break_${k}`)
 tagCues(WORLD, (k) => `world_${camelToSnake(k)}`)
 tagCue(WORLD.carScrape, 'combat_blade_scrape')
+tagCue(WORLD.tireDeflate, 'world_waymo_brake_sigh')
+tagCue(WORLD.rimScrape, 'combat_blade_scrape')
