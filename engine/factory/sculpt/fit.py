@@ -11,6 +11,8 @@ CONTACT_M = 1e-7
 _HASH_P1 = np.int64(2_000_003)
 _HASH_P2 = np.int64(2_000_029)
 _CLOSEST_BATCH = 16384
+_QUERY_CELL_BUDGET = 262_144
+_QUERY_CELL_CAP_MAX = 4096
 
 
 def _dot(a, b):
@@ -230,10 +232,13 @@ def _aabb_overlap_pairs(alo, ahi, blo, bhi, b_cols=None):
 class Grid:
     """Uniform spatial hash grid over static float64 triangles with an overflow cap."""
 
-    def __init__(self, triangles, max_cells_per_tri=64):
+    def __init__(self, triangles, max_cells_per_tri=64, min_cell_size=0.0):
         if type(max_cells_per_tri) is not int or max_cells_per_tri < 1:
             raise ValueError("max_cells_per_tri must be a positive integer")
+        if not _number(min_cell_size) or min_cell_size < 0:
+            raise ValueError("min_cell_size must be a finite nonnegative distance")
         self.max_cells_per_tri = max_cells_per_tri
+        self.last_fallback_queries = 0
         triangles = np.asarray(triangles, dtype=np.float64)
         self.n = len(triangles)
         if not self.n:
@@ -261,7 +266,7 @@ class Grid:
         self.gmin = self.lo.min(axis=0)
         self.gmax = self.hi.max(axis=0)
         ext = (self.hi - self.lo).max(axis=1)
-        self.h = max(float(np.quantile(ext, 0.9)), 1e-6)
+        self.h = max(float(np.quantile(ext, 0.9)), float(min_cell_size), 1e-6)
         self.origin = self.gmin
 
         f0 = np.floor((self.lo - self.origin) / self.h)
@@ -325,8 +330,32 @@ class Grid:
             keys = (cx * _HASH_P1 + cy) * _HASH_P2 + cz
         return out_ids, keys
 
+    def _lookup_cells(self, c0, c1, ids, qlo, qhi, static_mask, parts_a, parts_b):
+        ia, keya = self._expand(c0, c1, ids)
+        if not len(keya):
+            return
+        s = np.searchsorted(self.keys, keya, "left")
+        e = np.searchsorted(self.keys, keya, "right")
+        n = e - s
+        total = int(n.sum())
+        if not total:
+            return
+        pa = np.repeat(ia, n)
+        off = (np.arange(total, dtype=np.int64)
+               - np.repeat(np.cumsum(n, dtype=np.int64) - n, n))
+        pb = self.ids[np.repeat(s, n) + off]
+        if static_mask is not None:
+            keep = static_mask[pb]
+            pa, pb = pa[keep], pb[keep]
+        if len(pa):
+            ok = ((qlo[pa] <= self.hi[pb]) & (qhi[pa] >= self.lo[pb])).all(axis=1)
+            if ok.any():
+                parts_a.append(pa[ok])
+                parts_b.append(pb[ok])
+
     def query(self, triangles, r, static_mask=None, bounds=None):
         """Return deduplicated (qa, sb) indices whose r-inflated and static AABBs overlap."""
+        self.last_fallback_queries = 0
         if bounds is not None:
             alo, ahi = bounds
             n_q = len(alo)
@@ -359,31 +388,31 @@ class Grid:
                 gc0 = np.maximum(np.floor((clo - self.origin) / self.h).astype(np.int64), self.min_cell)
                 gc1 = np.minimum(np.floor((chi - self.origin) / self.h).astype(np.int64), self.max_cell)
                 span = gc1 - gc0 + 1
-                big = ((span > self.max_cells_per_tri).any(axis=1)
-                       | (span[:, 0].astype(np.float64) * span[:, 1] * span[:, 2] > self.max_cells_per_tri))
+                query_cell_cap = max(self.max_cells_per_tri, min(_QUERY_CELL_CAP_MAX, self.n // 16))
+                big = ((span > query_cell_cap).any(axis=1)
+                       | (span[:, 0].astype(np.float64) * span[:, 1] * span[:, 2] > query_cell_cap))
                 if (~big).any():
                     norm = ~big
-                    ia, keya = self._expand(gc0[norm], gc1[norm], gi[norm])
-                    if len(keya):
-                        s = np.searchsorted(self.keys, keya, "left")
-                        e = np.searchsorted(self.keys, keya, "right")
-                        n = e - s
-                        total = int(n.sum())
-                        if total:
-                            pa = np.repeat(ia, n)
-                            off = (np.arange(total, dtype=np.int64)
-                                   - np.repeat(np.cumsum(n, dtype=np.int64) - n, n))
-                            pb = self.ids[np.repeat(s, n) + off]
-                            if static_mask is not None:
-                                keep = static_mask[pb]
-                                pa, pb = pa[keep], pb[keep]
-                            if len(pa):
-                                ok = ((qlo[pa] <= self.hi[pb]) & (qhi[pa] >= self.lo[pb])).all(axis=1)
-                                if ok.any():
-                                    parts_a.append(pa[ok])
-                                    parts_b.append(pb[ok])
+                    nc0, nc1, nids = gc0[norm], gc1[norm], gi[norm]
+                    ncells = span[norm, 0] * span[norm, 1] * span[norm, 2]
+                    if int(ncells.sum()) <= _QUERY_CELL_BUDGET:
+                        self._lookup_cells(nc0, nc1, nids, qlo, qhi, static_mask, parts_a, parts_b)
+                    else:
+                        cum = np.cumsum(ncells, dtype=np.int64)
+                        pos = 0
+                        while pos < len(nids):
+                            limit = (int(cum[pos - 1]) if pos else 0) + _QUERY_CELL_BUDGET
+                            end = int(np.searchsorted(cum, limit, side="right"))
+                            if end <= pos:
+                                end = pos + 1
+                            self._lookup_cells(
+                                nc0[pos:end], nc1[pos:end], nids[pos:end],
+                                qlo, qhi, static_mask, parts_a, parts_b,
+                            )
+                            pos = end
                 if big.any():
                     bi = gi[big]
+                    self.last_fallback_queries = len(bi)
                     big_local[bi] = True
                     pa_b, pb_b = _aabb_overlap_pairs(qlo[bi], qhi[bi], self.lo, self.hi, self._cols)
                     if static_mask is not None and len(pb_b):
@@ -478,7 +507,7 @@ def _format_issue(a, b, minimum, pose, hits, gap):
     return None
 
 
-def _build_static(names, mesh_cache):
+def _build_static(names, mesh_cache, min_cell_size=0.0):
     tris = np.concatenate([mesh_cache[n] for n in names])
     counts = np.array([len(mesh_cache[n]) for n in names], dtype=np.int64)
     owners = np.repeat(np.arange(len(names), dtype=np.int64), counts)
@@ -488,15 +517,16 @@ def _build_static(names, mesh_cache):
         pts = mesh_cache[n].reshape(-1, 3)
         slo[k] = pts.min(axis=0)
         shi[k] = pts.max(axis=0)
-    grid = Grid(tris)
+    grid = Grid(tris, min_cell_size=min_cell_size)
     name_to_idx = {n: k for k, n in enumerate(names)}
     return tris, owners, slo, shi, grid, name_to_idx
 
 
 def _run_near_pair(pair_index, moving, fixed, minimum, near_m, sweep, swap,
-                   static_names, mesh_cache, grid_cache, issues, measurements, summary, stats):
+                   static_names, min_cell_size, mesh_cache, grid_cache,
+                   issues, measurements, summary, stats):
     if static_names not in grid_cache:
-        grid_cache[static_names] = _build_static(static_names, mesh_cache)
+        grid_cache[static_names] = _build_static(static_names, mesh_cache, min_cell_size=min_cell_size)
         stats["grid_builds"] += 1
     S, so, slo, shi, grid, s_name_to_idx = grid_cache[static_names]
 
@@ -577,6 +607,7 @@ def _run_near_pair(pair_index, moving, fixed, minimum, near_m, sweep, swap,
             s_active = ok.any(axis=0)
             static_mask = None if s_active.all() else s_active[so]
             iq_local, is_ = grid.query(None, r_pad, static_mask=static_mask, bounds=(tlo[kq], thi[kq]))
+            stats["fallback_queries"] += grid.last_fallback_queries
             iq = kq[iq_local]
             keep = ok[qo[iq], so[is_]]
             iq, is_ = iq[keep], is_[keep]
@@ -697,8 +728,30 @@ def run(config, out):
             union_key = frozenset(moving) | frozenset(fixed)
             union_fixed_sets.setdefault(union_key, set()).add(frozenset(fixed))
 
+    # Plan static grid keys and max 2*r cell-size floor across pairs sharing each grid.
+    pair_plans = {}
+    static_min_cell = {}
+    for pair_index, pair, moving, fixed, minimum, near_m, sweep in parsed:
+        if near_m is None:
+            continue
+        m_tris = sum(len(mesh_cache[n]) for n in moving)
+        f_tris = sum(len(mesh_cache[n]) for n in fixed)
+        swap = m_tris > f_tris
+        if swap:
+            static_names = tuple(sorted(moving))
+        else:
+            union_key = frozenset(moving) | frozenset(fixed)
+            if len(union_fixed_sets[union_key]) > 1:
+                static_names = tuple(sorted(union_key))
+            else:
+                static_names = tuple(sorted(fixed))
+        r = float(max(near_m, minimum, CONTACT_M))
+        pair_plans[pair_index] = (swap, static_names)
+        if 2.0 * r > static_min_cell.get(static_names, 0.0):
+            static_min_cell[static_names] = 2.0 * r
+
     issues, measurements, summary = [], [], []
-    stats = dict(grid_builds=0, rows_checked=0, aabb_survivors=0, candidate_pairs=0)
+    stats = dict(grid_builds=0, rows_checked=0, aabb_survivors=0, candidate_pairs=0, fallback_queries=0)
     grid_cache = {}
 
     for pair_index, pair, moving, fixed, minimum, near_m, sweep in parsed:
@@ -717,20 +770,11 @@ def run(config, out):
                             issues.append(issue)
             continue
 
-        m_tris = sum(len(mesh_cache[n]) for n in moving)
-        f_tris = sum(len(mesh_cache[n]) for n in fixed)
-        swap = m_tris > f_tris
-        if swap:
-            static_names = tuple(sorted(moving))
-        else:
-            union_key = frozenset(moving) | frozenset(fixed)
-            if len(union_fixed_sets[union_key]) > 1:
-                static_names = tuple(sorted(union_key))
-            else:
-                static_names = tuple(sorted(fixed))
+        swap, static_names = pair_plans[pair_index]
         _run_near_pair(
             pair_index, moving, fixed, minimum, near_m, sweep, swap,
-            static_names, mesh_cache, grid_cache, issues, measurements, summary, stats,
+            static_names, static_min_cell[static_names], mesh_cache, grid_cache,
+            issues, measurements, summary, stats,
         )
 
     if any_near:

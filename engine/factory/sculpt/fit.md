@@ -25,7 +25,7 @@ Read `issues` and `measurements` in the returned report. Each row names both par
 When any pair sets `near_m`, the report also includes:
 
 - `summary`: one entry per `(pair, pose)` for pairs using `near_m`, with `pair` (0-based index), pose keys (if swept), `checked` (`len(a) * len(b)`), `near` (emitted row count), and either `min_distance_m` (when `near > 0`) or `beyond_m` (the effective search radius when `near == 0`).
-- `stats`: broad-phase counters `grid_builds`, `rows_checked`, `aabb_survivors`, and `candidate_pairs` across all `near_m` pairs.
+- `stats`: broad-phase counters `grid_builds`, `rows_checked`, `aabb_survivors`, `candidate_pairs`, and `fallback_queries` (query triangles whose widened cell span exceeded the grid cap and fell back to direct AABB overlap) across all `near_m` pairs.
 
 The check copies evaluated faces once across all pairs. It leaves transforms untouched and writes no files. Realize instances first. Invalid options, repeated names within a pair, unavailable meshes and empty or degenerate surfaces raise `ValueError`.
 

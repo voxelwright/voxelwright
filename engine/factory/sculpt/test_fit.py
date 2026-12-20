@@ -504,11 +504,22 @@ class FitNear(unittest.TestCase):
         self.assertAlmostEqual(rep_a["measurements"][0]["distance_m"], 0.003, places=6)
         self.assertEqual(len(rep_a["issues"]), 1)
 
-        # Case B: static = Small100k, query = Huge4m (oversized query triangle -> direct AABB path!).
+        # Case B: static = Small100k, query = Huge4m (oversized query triangle).
         rep_b = self.run_pairs([dict(a="Huge4m", b="Small100k", clearance_m=0.005, near_m=0.01)])
         self.assertEqual(len(rep_b["measurements"]), 1)
         self.assertAlmostEqual(rep_b["measurements"][0]["distance_m"], 0.004, places=6)
         self.assertEqual(len(rep_b["issues"]), 1)
+
+        # Case C: huge 4 m query spanning > query_cell_cap cells triggers direct AABB fallback.
+        rep_c = self.run_pairs([dict(a="Huge4m", b="Small100k", clearance_m=0.005, near_m=0.0005)])
+        # With r=0.005, min_cell_size=0.01 -> 50x40=2000 <= 4096; test smaller r=0.001 where span > 4096.
+        self.assertEqual(len(rep_c["measurements"]), 1)
+        self.assertAlmostEqual(rep_c["measurements"][0]["distance_m"], 0.004, places=6)
+        grid_small = fit.Grid(t_small, max_cells_per_tri=64)
+        qa, sb = grid_small.query(t_huge, 0.005)
+        self.assertEqual(grid_small.last_fallback_queries, 1)
+        self.assertEqual(len(qa), 100_000)
+        self.assertEqual(len(sb), 100_000)
 
     def test_near_shared_grid_option_f(self):
         # Two doors sharing the exact same {Body, DoorL, DoorR} union with Body larger than each door.
@@ -569,6 +580,10 @@ class FitNear(unittest.TestCase):
         arch_v, arch_f = _cylinder_shell(100, 20, 0.36, 0.30, wheel_center)
         self.assertEqual(len(arch_f), 4_000)
         self.add_mesh("StressArch", arch_v, arch_f)
+        # Also test a denser 16k-tri arch to verify grid scaling without brute-force fallback.
+        arch16_v, arch16_f = _cylinder_shell(200, 40, 0.36, 0.30, wheel_center)
+        self.assertEqual(len(arch16_f), 16_000)
+        self.add_mesh("StressArch16k", arch16_v, arch16_f)
         bpy.context.view_layer.update()
 
         pairs = [
@@ -582,11 +597,21 @@ class FitNear(unittest.TestCase):
         elapsed = time.perf_counter() - t0
 
         self.assertLessEqual(report["stats"]["grid_builds"], 2)
+        self.assertEqual(report["stats"]["fallback_queries"], 0)
         self.assertEqual(report["stats"]["candidate_pairs"], 0)
         self.assertEqual(report["issues"], [])
         self.assertEqual(report["measurements"], [])
         self.assertEqual(len(report["summary"]), 52)
-        self.assertLess(elapsed, 15.0, f"stress clear took {elapsed:.2f}s")
+        self.assertLess(elapsed, 5.0, f"stress clear took {elapsed:.2f}s")
+
+        # Denser 16k-tri arch against 230k-tri wheel must also stay on the grid with zero fallbacks.
+        t16 = time.perf_counter()
+        rep16 = self.run_pairs([dict(pairs[1], b="StressArch16k")])
+        elapsed16 = time.perf_counter() - t16
+        self.assertEqual(rep16["stats"]["grid_builds"], 1)
+        self.assertEqual(rep16["stats"]["fallback_queries"], 0)
+        self.assertEqual(rep16["stats"]["candidate_pairs"], 0)
+        self.assertLess(elapsed16, 5.0, f"16k arch stress took {elapsed16:.2f}s")
 
         # Verify contact detection also fires on the stress scene when a lug intersects the wheel.
         self.add_tri(
@@ -603,13 +628,14 @@ class FitNear(unittest.TestCase):
         elapsed_hit = time.perf_counter() - t1
 
         self.assertLessEqual(hit_report["stats"]["grid_builds"], 2)
+        self.assertEqual(hit_report["stats"]["fallback_queries"], 0)
         self.assertGreater(len(hit_report["issues"]), 0)
         self.assertTrue(any(
             m["a"] == "StressWheel" and m["b"] == "StressLug"
             and m["intersections"] > 0 and m["distance_m"] == 0.0
             for m in hit_report["measurements"]
         ))
-        self.assertLess(elapsed_hit, 15.0, f"stress hit took {elapsed_hit:.2f}s")
+        self.assertLess(elapsed_hit, 5.0, f"stress hit took {elapsed_hit:.2f}s")
 
 
 if __name__ == "__main__":
