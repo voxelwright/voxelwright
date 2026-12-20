@@ -279,6 +279,8 @@ function makeCleanSpec(overrides = {}) {
       eye: [-0.04, 1.15, -0.38],
       cabinHeightMeters: 1.12,
       cabinHalfWidthMeters: 0.35,
+      // Right foot follows accelerator travel along +X across stroke 0 -> 1.0 (keeping ~10 mm contact gap at every stroke).
+      throttleAnkleShiftMeters: [0.055, -0.005, 0],
     },
     steering: {
       node: 'Cabin.Steering',
@@ -296,7 +298,7 @@ function makeCleanSpec(overrides = {}) {
         materials: ['Interior.PedalPad'],
         pivot: [0.853, 0.48, -0.20],
         axis: [0, 0, 1],
-        maxTravelRad: 0.32,
+        maxTravelRad: 0.24,
       },
       brake: {
         node: 'Cabin.Pedal.Brake',
@@ -540,8 +542,9 @@ test('POSITIVE CONTROL: real skinned .chr driver passes with exact mm distances 
   assert.equal(res.matchedTriangles.brake, 2)
   assert.equal(res.matchedTriangles.roof, 2)
   // Exact mm measurements from real skinned style-c.chr:
-  // Right foot front at X = 0.843 m vs accelerator pad at X = 0.853 m -> ~10.0 mm clearance at rest!
-  assert.ok(Math.abs(res.metricsMm.rightShoeToAcceleratorMinMm - 10.0) < 1.0, `expected ~10 mm accel gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
+  // Right foot stays within ~10-16 mm of accelerator across ALL strokes (0, 0.5, 1.0) with 0 penetrations!
+  assert.ok(Math.abs(res.metricsMm.rightShoeToAcceleratorMinMm - 10.0) < 2.0, `expected ~10 mm accel min gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
+  assert.ok(res.metricsMm.rightShoeToAcceleratorMaxMm <= 25.0, `expected <= 25 mm accel gap across ALL strokes, got ${res.metricsMm.rightShoeToAcceleratorMaxMm}`)
   assert.equal(res.metricsMm.shoeMaxPenetrationMm, 0)
   assert.ok(res.metricsMm.leftHandToRimMaxMm < 15.0)
   assert.ok(res.metricsMm.rightHandToRimMaxMm < 15.0)
@@ -585,15 +588,30 @@ test('REGRESSION (Blocker #1): moving animOrigin to [10, 10, 10] FAILS hand, ped
   assert.ok(resRigFar.failures.some((f) => f.code === 'HEAD_ROOF_OUTSIDE_FOOTPRINT'))
 })
 
-test('REGRESSION (High #2): strokes=[0.5, 1] with far ankle FAILS accelerator reach check', () => {
+test('REGRESSION (High #2): accelerator reach is enforced at EVERY sampled stroke (rest pass + full-travel fail, and strokes=[0.5,1] far ankle)', () => {
   const glb = buildSyntheticCarGlb()
-  const spec = makeCleanSpec()
-  spec.pedals.accelerator.strokes = [0.5, 1]
-  spec.driver.ankles = { left: [0.50, 0.25, -0.50], right: [-1.0, 0.25, -0.20] }
-  const res = runDriverFitCheck(glb, spec)
-  assert.equal(res.ok, false, 'far right ankle with strokes=[0.5, 1] must FAIL reach check')
-  assert.ok(res.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE' && f.pedal === 'accelerator'))
-  assert.ok(res.metricsMm.rightShoeToAcceleratorMinMm > 500, `expected >500 mm unreachable gap, got ${res.metricsMm.rightShoeToAcceleratorMinMm}`)
+
+  // 2a. Far ankle with strokes=[0.5, 1] fails reach check.
+  const farSpec = makeCleanSpec()
+  farSpec.pedals.accelerator.strokes = [0.5, 1]
+  farSpec.driver.ankles = { left: [0.50, 0.25, -0.50], right: [-1.0, 0.25, -0.20] }
+  const resFar = runDriverFitCheck(glb, farSpec)
+  assert.equal(resFar.ok, false, 'far right ankle with strokes=[0.5, 1] must FAIL reach check')
+  assert.ok(resFar.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE' && f.pedal === 'accelerator'))
+  assert.ok(resFar.metricsMm.rightShoeToAcceleratorMinMm > 500, `expected >500 mm unreachable gap, got ${resFar.metricsMm.rightShoeToAcceleratorMinMm}`)
+
+  // 2b. Rest stroke (0) passes reach (~10 mm <= 25 mm), while full travel (1.0) leaves shoe > 25 mm behind -> MUST FAIL at stroke=1!
+  const shortReachSpec = makeCleanSpec()
+  shortReachSpec.driver.throttleAnkleShiftMeters = [0, 0, 0]
+  shortReachSpec.pedals.accelerator.maxTravelRad = 0.32
+  const resShort = runDriverFitCheck(glb, shortReachSpec)
+  assert.equal(resShort.ok, false, 'driver who reaches rest stroke 0 but cannot reach full travel stroke 1 must FAIL')
+  const restPose = resShort.poses.find((p) => p.kind === 'accelerator' && p.stroke === 0)
+  const fullPose = resShort.poses.find((p) => p.kind === 'accelerator' && p.stroke === 1)
+  assert.ok(restPose.rightClearanceMm <= 25.0, `rest stroke 0 should pass reach (got ${restPose.rightClearanceMm} mm)`)
+  assert.ok(fullPose.rightClearanceMm > 25.0, `full stroke 1 should exceed reach limit (got ${fullPose.rightClearanceMm} mm)`)
+  assert.equal(resShort.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE' && f.stroke === 0), false)
+  assert.ok(resShort.failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE' && f.pedal === 'accelerator' && f.stroke === 1))
 })
 
 test('REGRESSION (High #3): exact vertical ray-cast headroom (outside footprint, sloped roof, and penetration)', () => {

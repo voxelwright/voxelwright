@@ -1096,19 +1096,21 @@ function evaluateSkinnedChrPose(spec, steeringGripTargets) {
     if (pt[1] > headTop[1]) headTop = pt
   }
 
-  const adjustShoe = (faceList, vertSet, targetAnkle, pitchDeltaRad) => {
+  const adjustShoe = (faceList, vertSet, targetAnkle, pitchDeltaRad, strokeShiftM = [0, 0, 0]) => {
     const baseTris = trisFor(faceList)
-    if (!targetAnkle) return baseTris
+    const hasShift = strokeShiftM[0] !== 0 || strokeShiftM[1] !== 0 || strokeShiftM[2] !== 0
+    if (!targetAnkle && !hasShift && Math.abs(pitchDeltaRad) < 1e-9) return baseTris
     const pts = [...vertSet].map(skinMeters)
     const rawMinX = Math.min(...pts.map((v) => v[0]))
     const rawMinY = Math.min(...pts.map((v) => v[1]))
     const rawAvgZ = pts.reduce((s, v) => s + v[2], 0) / Math.max(1, pts.length)
     const rawAnkle = [rawMinX + 0.06, rawMinY + 0.075, rawAvgZ]
-    const legVec = sub3(targetAnkle, hipCenter)
+    const desiredAnkle = add3(targetAnkle ?? rawAnkle, strokeShiftM)
+    const legVec = sub3(desiredAnkle, hipCenter)
     const legDist = len3(legVec)
     const effectiveAnkle = legDist > MAX_LEG_REACH_M
       ? add3(hipCenter, scale3(unit3(legVec), MAX_LEG_REACH_M))
-      : targetAnkle
+      : desiredAnkle
     const delta = sub3(effectiveAnkle, rawAnkle)
     return baseTris.map((t) => {
       const shifted = t.p.map((v) => add3(v, delta))
@@ -1124,7 +1126,9 @@ function evaluateSkinnedChrPose(spec, steeringGripTargets) {
     headTris: trisFor(faces.head),
     leftHandTris: trisFor(faces.leftHand, spec.driver.handOffsetMeters),
     rightHandTris: trisFor(faces.rightHand, spec.driver.handOffsetMeters),
-    buildShoes(throttlePitchDelta = 0) {
+    buildShoes(stroke = 0) {
+      const throttlePitchDelta = stroke * spec.driver.throttleFollowRad
+      const throttleShift = scale3(spec.driver.throttleAnkleShiftMeters, stroke)
       return {
         leftShoeTris: adjustShoe(faces.leftFoot, groups.leftFoot, spec.driver.ankles?.left ?? null, spec.driver.shoePitch[0]),
         rightShoeTris: adjustShoe(
@@ -1132,6 +1136,7 @@ function evaluateSkinnedChrPose(spec, steeringGripTargets) {
           groups.rightFoot,
           spec.driver.ankles?.right ?? null,
           spec.driver.shoePitch[1] + throttlePitchDelta,
+          throttleShift,
         ),
       }
     },
@@ -1418,6 +1423,7 @@ export function validateRigSpec(rawSpec, glbData = null) {
       shoeSizeMeters: isVec3(driver.shoeSizeMeters) ? [...driver.shoeSizeMeters] : [...DEFAULT_SHOE_SIZE_M],
       handOffsetMeters: isVec3(driver.handOffsetMeters) ? [...driver.handOffsetMeters] : [0, 0, 0],
       throttleFollowRad: Number(driver.throttleFollowRad ?? 0),
+      throttleAnkleShiftMeters: isVec3(driver.throttleAnkleShiftMeters) ? [...driver.throttleAnkleShiftMeters] : [0, 0, 0],
       cabinHeightMeters: Number(driver.cabinHeightMeters ?? 1.12),
       cabinHalfWidthMeters: Number(driver.cabinHalfWidthMeters ?? 0.35),
       useArmIk: driver.useArmIk !== false,
@@ -1602,10 +1608,13 @@ function evaluateSyntheticRigPose(spec, steerAngleRad = 0) {
     headTris: buildBoxTris(headCenter, [0.09, 0.085, 0.075]),
     leftHandTris: buildBoxTris(leftHandCenter, handHalf),
     rightHandTris: buildBoxTris(rightHandCenter, handHalf),
-    buildShoes(throttlePitchDelta = 0) {
+    buildShoes(stroke = 0) {
+      const throttlePitchDelta = stroke * spec.driver.throttleFollowRad
+      const throttleShift = scale3(spec.driver.throttleAnkleShiftMeters, stroke)
+      const activeRightAnkle = add3(rightAnkle, throttleShift)
       return {
         leftShoeTris: buildDriverShoeMesh(leftAnkle, spec.driver.shoePitch[0], spec.driver.shoeSizeMeters),
-        rightShoeTris: buildDriverShoeMesh(rightAnkle, spec.driver.shoePitch[1] + throttlePitchDelta, spec.driver.shoeSizeMeters),
+        rightShoeTris: buildDriverShoeMesh(activeRightAnkle, spec.driver.shoePitch[1] + throttlePitchDelta, spec.driver.shoeSizeMeters),
       }
     },
   }
@@ -1748,7 +1757,7 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
     const accelBvh = buildBvh(rotAccel)
     const { leftShoeTris, rightShoeTris } = stroke === 0
       ? restShoes
-      : neutralPose.buildShoes(stroke * spec.driver.throttleFollowRad)
+      : neutralPose.buildShoes(stroke)
     const rightRes = bvhMeshContact(accelBvh, rightShoeTris)
     const leftRes = bvhMeshContact(accelBvh, leftShoeTris)
     const rDistMm = rightRes.minDistM * 1000
@@ -1793,7 +1802,7 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
         message: `Left shoe intersects accelerator pedal at stroke=${stroke} (hitPairs=${leftRes.hitPairs}, penetration=${lPenMm.toFixed(2)} mm).`,
       })
     }
-    if (stroke === 0 && rDistMm > th.maxPedalReachMm) {
+    if (rDistMm > th.maxPedalReachMm) {
       failures.push({
         code: 'SHOE_PEDAL_UNREACHABLE',
         side: 'right',
@@ -1801,19 +1810,9 @@ export function runDriverFitCheck(glbBytes, rawSpec) {
         stroke,
         clearanceMm: Number(rDistMm.toFixed(3)),
         limitMm: th.maxPedalReachMm,
-        message: `Right shoe at rest is ${rDistMm.toFixed(2)} mm away from accelerator pedal (limit <= ${th.maxPedalReachMm} mm).`,
+        message: `Right shoe at stroke=${stroke} is ${rDistMm.toFixed(2)} mm away from accelerator pedal (limit <= ${th.maxPedalReachMm} mm).`,
       })
     }
-  }
-  if (rightAccelMinMm > th.maxPedalReachMm && !failures.some((f) => f.code === 'SHOE_PEDAL_UNREACHABLE')) {
-    failures.push({
-      code: 'SHOE_PEDAL_UNREACHABLE',
-      side: 'right',
-      pedal: 'accelerator',
-      clearanceMm: Number(rightAccelMinMm.toFixed(3)),
-      limitMm: th.maxPedalReachMm,
-      message: `Right shoe cannot reach accelerator pedal across any stroke (min gap ${rightAccelMinMm.toFixed(2)} mm > ${th.maxPedalReachMm} mm).`,
-    })
   }
 
   let rightBrakeMinMm = Infinity
