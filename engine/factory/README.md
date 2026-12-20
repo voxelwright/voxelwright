@@ -2,7 +2,7 @@
 
 The Car Factory turns photos of a car into a game car (#1028). It is one process on the workstation that owns a queue of car jobs. It has a page for people and MCP tools for agents, and both call the same HTTP API. A car asked for on the page and a car an agent adds go through the same queue, the same workflow and the same stage programs. A fix to a stage reaches every car, however it was asked for.
 
-For a new Blender sculpt, start with the [Nano Banana 3 reference checklist](reference-views.md). It covers source permissions, the exact images and prompt for each shot, and what to check before sending the set to the artist. This is a separate preparation task. Running the queue below does not order these images.
+For a new Blender sculpt, start with the [Nano Banana 3 reference checklist](reference-views.md) and [private workbook](sculpt/refs.md). They cover source permissions, the exact prompts and which images the artist can use. The [sculpt tools](#sculpt-tools) work on local files independently of the queue. They never order images.
 
 ## Run it
 
@@ -39,7 +39,7 @@ The first two use the green roundel. The last is the separate leaping stag for t
 
 ## The MCP tools
 
-`voxelwright-factory` (`node engine/factory/mcp.mjs`, stdio) is registered in `.mcp.json`, `.claude/settings.json` and `.codex/config.toml`. If the factory is not running, the tools start it: from the main checkout when that has the factory, otherwise from the agent's own checkout.
+`voxelwright-factory` (`node engine/factory/mcp.mjs`, stdio) is registered in `.mcp.json`, `.claude/settings.json` and `.codex/config.toml`. Queue tools start the factory if needed, from the main checkout when available or the agent's own checkout.
 
 | Tool | What it does |
 | --- | --- |
@@ -48,6 +48,7 @@ The first two use the green roundel. The last is the separate leaping stag for t
 | `factory_job_retry`, `factory_job_cancel`, `factory_job_add` | Retry (from a step, or on the latest workflow), stop, and add a reviewed car to the game. |
 | `factory_job_portraits` | Photograph podium Valet portraits (5 colours + role fixture) for an added factory car (`sf/valet-podium.mjs`). |
 | `factory_job_refinement` | Copy the completed car and its references into a private Blender workspace for Astra. |
+| `factory_sculpt_inspect` | Pass an absolute `file` path to a saved sculpt or inspection plan. Runs once locally without starting the factory. |
 | `factory_step_import` | Drop a file into a step, such as a sheet made with a subscription image model. |
 | `factory_workflows`, `factory_workflow`, `factory_workflow_edit`, `factory_workflow_fork` | Read, edit and fork workflows. |
 | `factory_status`, `factory_brands` | Tools found, queue counts, and brands. |
@@ -134,6 +135,57 @@ The factory listens on this machine only. Requests must name one of its own host
 | `programs/` | The stage programs the car workflow runs. Every other stage is in `engine/sf`. |
 
 `node engine/test/factory.mjs` (check `factory`) runs one job through a small workflow ([test/fixtures/factory](../test/fixtures/factory)) with fal mocked. It covers reuse, edits, versions and forks, a failing stage, a request fal fails, an answer whose file did not come down, a send whose answer was lost, Stop then Retry, the spend, a restart in both paid states, Add, the API's refusals, one job per intent and the MCP tools. It needs no fal key, Blender or GPU. The sheet cutter's part runs only when the assembler's Python is present.
+
+## Sculpt tools
+
+The reference team uses [vehicle-reference-preparation](../../.agents/skills/vehicle-reference-preparation/SKILL.md). Give the artist a fresh workspace with the approved handoff and a short literal prompt such as this one.
+
+> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene and inspection tools are optional. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
+
+Adapt the scope for a cabin, wheels or a complete car. Keep the prep team's notes out of the prompt. [Blender troubleshooting](../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
+
+Use Node 25+ and Blender 4.2 (`VW_BLENDER` or `blender` on PATH) with trusted local files outside git. Paths in the plan are relative to the JSON file. The scene uses metres, +X forward, +Y left and +Z up. Convert workbook millimetres to metres.
+
+```sh
+inspect=engine/factory/sculpt/inspect.mjs
+node "$inspect" /private/sculpt.blend
+node "$inspect" /private/checks.json
+node "$inspect" --watch /private/checks.json
+```
+
+A bare `.blend` or `.glb` checks visible mesh geometry. For GLB topology only, the importer ignores split normals and merges matching vertices, so inspect the editable source for original connectivity. For a plan, select any combination of checks. Replace the sample names with the exact names in your scene.
+
+```json
+{
+  "source": "sculpt.blend",
+  "checks": {
+    "geometry": {"objects": ["Rim", "Caliper"], "sections": {"X": [1.3]}},
+    "fit": {"pairs": [{"a": "Rim", "b": "Caliper", "clearance_m": 0.003}]},
+    "studio": {"mode": "render"}
+  }
+}
+```
+
+| Key | Options and outputs |
+| --- | --- |
+| `studio` | [Reference setup or inspection](sculpt/studio.md). To start from scratch put the prepare example under `checks.studio` alone and omit `source`. This writes studio/reference.blend in the run directory. Render mode gives matched neutral and zebra PNGs. |
+| `alignment` | [Perspective match](sculpt/alignment.md) from measured landmarks, saved camera, silhouette overlay and errors in pixels. Reserve separate profile points to test the fit. |
+| `geometry` | [Topology and bounds](sculpt/geometry.md), with optional sections as SVG. Name deliberate open sheets in `allow_open`. |
+| `fit` | [Clearance and motion](sculpt/fit.md) for installed pairs, including sampled rotations and translations. Review contacts in context. A badge touching its mount may be intentional. |
+| `delivery` | [Export comparison](sculpt/delivery.md) with `{"glb":"car.glb"}` and a saved `.blend` source. Checks freshness, names, transforms, geometry and paired renders after reimport. |
+
+Pack external data or list extra watched dependencies beside `checks` as `"inputs":["paint.png"]`. Watch waits for two stable samples, runs one inspection at a time and retries only on a new save. Each check reopens the saved file. Keep the plan, source and `.sculpt-checks/run-*` folders private. Scene files can contain packed photos.
+
+Open the returned report.json for input hashes, every finding and artifacts under each check's subdirectory. The command prints the first 20 findings and the total. One run exits 0 for complete, 1 for findings and 2 for errors. Interrupted or superseded runs publish no report. A clean report covers only the requested samples. Look at the renders and compare against the references.
+
+Run the offline exercises from the repository root with Blender installed.
+
+```sh
+node --test engine/factory/sculpt/test_*.mjs
+for test in engine/factory/sculpt/test_*.py; do
+  blender -b -t 2 --factory-startup --python-exit-code 1 -P "$test" || exit 1
+done
+```
 
 ## Refining a car in Blender
 

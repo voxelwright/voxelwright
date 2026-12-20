@@ -664,6 +664,12 @@ try {
   const daemon = { url: `${base}/`, token }
   const list = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, {})
   assert.ok(list.result.tools.some((t) => t.name === 'factory_car_create'))
+  assert.ok(list.result.tools.some((t) => t.name === 'factory_sculpt_inspect'))
+  const invalid = await handle({ id: 2, method: 'tools/call', params: {
+    name: 'factory_sculpt_inspect', arguments: { file: join(data, 'photo.png') },
+  } }, { data, daemon: {}, fetchImpl: () => assert.fail('sculpt checks are local') })
+  assert.ok(invalid.result.isError)
+  assert.match(invalid.result.content[0].text, /Expected a Blender file/)
   const wf = await callTool('factory_workflow', { id: 'tiny' }, { data, daemon })
   assert.equal(wf.nodes.find((n) => n.id === 'mesh').params.textureQuality, 'detailed')
   const agentJob = await callTool('factory_job', { id }, { data, daemon })

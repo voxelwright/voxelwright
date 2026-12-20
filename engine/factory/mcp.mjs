@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // The Car Factory's MCP tools (`voxelwright-factory`, MCP 2025-03-26 over stdio, #1028). An agent asked to add a car
 // uses these, and they call the same factory process the page uses (server.mjs), so the car goes through the same
-// queue, workflow and stage programs. This process runs nothing itself: it finds the factory from
+// queue, workflow and stage programs. Private sculpt checks run locally. For queued work it finds the factory from
 // <data>/daemon.json and starts it when it is not running: from the main checkout when it has the factory (a worktree
 // comes and goes; the factory and its jobs outlive it), else from this checkout.
 import { execFileSync, spawn } from 'node:child_process'
@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_DATA } from './store.mjs'
 import { prepareRefinement } from './refinement.mjs'
+import { inspectSculpt } from './sculpt/inspect.mjs'
 
 export const PROTOCOL = '2025-03-26'
 export const SERVER_INFO = { name: 'voxelwright-factory', version: '1.0.0' }
@@ -20,6 +21,8 @@ const obj = (properties, required = []) => ({ type: 'object', properties, requir
 const str = (description) => ({ type: 'string', description })
 
 export const TOOLS = [
+  { name: 'factory_sculpt_inspect', description: 'Inspect a trusted local sculpt in Blender. A .blend or .glb checks visible mesh topology. A JSON plan selects geometry, fit, studio, alignment or delivery. Returns findings and a private report path. No job or upload.',
+    inputSchema: obj({ file: str('absolute path to the saved scene or inspection plan') }, ['file']) },
   { name: 'factory_job_refinement', description: 'Prepare the private Blender inputs and brief for GPT-6.3 Astra from one completed car. This local copy costs nothing. Give the returned brief to a fresh persistent Astra task in T3.', inputSchema: obj({
     id: str('job id'),
     markings: { type: 'array', items: str('approved in-game lettering and position') },
@@ -136,6 +139,7 @@ function forAgent(job, data) {
 }
 
 export async function callTool(name, args = {}, { data = DEFAULT_DATA, fetchImpl = fetch, daemon } = {}) {
+  if (name === 'factory_sculpt_inspect') return inspectSculpt(args.file)
   const d = daemon ?? await ensureDaemon(data)
   const { call, upload } = client(d, fetchImpl)
   const by = 'mcp'
