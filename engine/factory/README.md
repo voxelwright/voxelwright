@@ -2,6 +2,8 @@
 
 The Car Factory turns photos of a car into a game car (#1028). It is one process on the workstation that owns a queue of car jobs. It has a page for people and MCP tools for agents, and both call the same HTTP API. A car asked for on the page and a car an agent adds go through the same queue, the same workflow and the same stage programs. A fix to a stage reaches every car, however it was asked for.
 
+For a new Blender sculpt, start with the [Nano Banana 3 reference checklist](reference-views.md). It covers source permissions, the exact images and prompt for each shot, and what to check before sending the set to the artist. This is a separate preparation task. Running the queue below does not order these images.
+
 ## Run it
 
 ```sh
