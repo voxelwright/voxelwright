@@ -176,7 +176,8 @@ export function classifyGpuPassLabel(label: string | undefined): number {
       if (label === 'catenary-wire-sim' || label === 'cloth-banners-sim') return B_WIND_FIELD
       if (label.startsWith('catenary-wire-shadows')) return B_DYN_SHADOWS
       if (
-        label.startsWith('char-')
+        label.startsWith('car-refl')
+        || label.startsWith('char-')
         || label.startsWith('combat-tools')
         || label.startsWith('cleave')
         || label.startsWith('clear-world-panes')

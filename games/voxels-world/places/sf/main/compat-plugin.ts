@@ -45,6 +45,7 @@ export function buildCompatHarnessPlugin(): EnginePlugin<GameServices> {
           march: gpuSvc.pipelines?.march.renderGraphStats?.() ?? null,
           overlay: gpuSvc.overlayRenderer?.renderGraphStats?.() ?? gpuSvc.overlayRenderer?.renderGraph?.stats() ?? null,
         }),
+        carReflectionsStats: () => gpuSvc.overlayRenderer?.carReflectionsStats?.() ?? null,
         recoveryCount: () => gpuSvc.deviceLoss?.recoveryCount() ?? 0,
         drawnFrames: () => gpuSvc.frameLoop?.drawnFrames ?? 0,
       })

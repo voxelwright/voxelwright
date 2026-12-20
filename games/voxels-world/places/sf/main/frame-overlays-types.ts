@@ -10,6 +10,8 @@ import type { World } from '../../../../../engine/page/world.ts'
 import type { RacingRibbonPass } from '../../../../../engine/page/racing/racing-line.ts'
 import type { QualitySpec, QualityTier } from '../../../../../engine/page/perf-mode.ts'
 import type { CarPlay } from '../../../../../engine/page/carplay.ts'
+import type { CarReflectionQuality } from '../../../../../engine/page/perf-mode.ts'
+import type { CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
 import type { CatenaryWires } from '../../../../../engine/page/catenary-wires.ts'
 import type { ClothBanners } from '../../../../../engine/page/cloth-banners.ts'
 import type { WindFieldPass } from '../../../../../engine/page/wind-field.ts'
@@ -157,6 +159,7 @@ export interface OverlayRendererDeps {
   readonly march: Marcher
   readonly farModel: Pick<Far, 'depth'>
   readonly billowsAsked: boolean
+  readonly initialCarReflections?: CarReflectionQuality
   readonly podiumHost: boolean
   readonly pluginDraws: Pick<Passes, 'draw'>
   readonly getHeroRenderer: () => HeroRenderer | undefined
@@ -213,6 +216,7 @@ export interface OverlayRenderer {
   readonly lastCatenaryActive: boolean
   readonly renderGraph?: RenderGraph
   renderGraphStats?(): ReturnType<RenderGraph['stats']>
+  carReflectionsStats?(): CarReflectionsStats
   resetStats(): void
   draw(frame: OverlayFrameInput): OverlayDrawResult
   destroy?(): void

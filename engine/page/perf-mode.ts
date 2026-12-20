@@ -96,6 +96,12 @@ export const SETUPS: readonly GraphicsSetup[] = ['min', 'med', 'high', 'ultra', 
 export const parseSetup = (said: unknown): GraphicsSetup | null =>
   said === 'custom' ? 'custom' : parseQualityTier(said)
 
+/** Wet-road, puddle, water & storefront-glass reflection quality for player and traffic cars. */
+export type CarReflectionQuality = 'off' | 'low' | 'med' | 'high' | 'ultra'
+export const CAR_REFLECTION_QUALITIES: readonly CarReflectionQuality[] = ['off', 'low', 'med', 'high', 'ultra']
+export const parseCarReflectionQuality = (said: unknown): CarReflectionQuality | null =>
+  said === 'off' || said === 'low' || said === 'med' || said === 'high' || said === 'ultra' ? said : null
+
 /** Individual visual feature toggles configurable in `Custom` and preset per quality tier. */
 export interface QualityFeatures {
   /** Sun shadow maps & dynamic entity shadows. */
@@ -108,6 +114,8 @@ export interface QualityFeatures {
   readonly gi: boolean
   /** 720p canvas pixel cap, `FAST_SHADE`, and coarser raymarch LOD (`1.75`) for integrated/low-power GPUs. */
   readonly fastShade: boolean
+  /** Optional explicit Custom override for player & traffic car reflections (`'off' | 'low' | 'med' | 'high' | 'ultra'`). */
+  readonly carReflections?: CarReflectionQuality
 }
 
 /** Track C pass scaling levels for GPU-budgeted surface/compute passes (#1600). */
@@ -179,6 +187,8 @@ export interface QualitySpec extends QualityFeatures, TrackCSpec {
   readonly restir: boolean
   readonly sparseVis: boolean
   readonly splitRefl: boolean
+  /** Multi-tier wet-road, puddle, water & glass reflections for player and traffic cars. */
+  readonly carReflections: CarReflectionQuality
   readonly upscale: 'tsr' | 'off'
   readonly taaSharp: boolean
   readonly taaMeta: boolean
@@ -217,6 +227,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     restir: false,
     sparseVis: false,
     splitRefl: false,
+    carReflections: 'low',
     upscale: 'off',
     taaSharp: false,
     taaMeta: false,
@@ -258,6 +269,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     restir: false,
     sparseVis: true,
     splitRefl: true,
+    carReflections: 'med',
     upscale: 'tsr',
     taaSharp: true,
     taaMeta: false,
@@ -298,6 +310,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     restir: true,
     sparseVis: true,
     splitRefl: true,
+    carReflections: 'high',
     upscale: 'tsr',
     taaSharp: true,
     taaMeta: true,
@@ -338,6 +351,7 @@ export const QUALITY_SPECS: Readonly<Record<QualityTier, QualitySpec>> = {
     restir: true,
     sparseVis: true,
     splitRefl: true,
+    carReflections: 'ultra',
     upscale: 'tsr',
     taaSharp: true,
     taaMeta: true,
@@ -399,6 +413,7 @@ export function qualitySpecFor(tier: QualityTier, phone = false): QualitySpec {
     // Keep 2x2 sparse visibility enabled on phones so Pass 1 never falls back to full-res raymarch (#1600).
     sparseVis: true,
     splitRefl: false,
+    carReflections: phoneMin ? 'off' : phoneMed ? 'low' : tier === 'ultra' ? 'high' : 'med',
     envProbeSize: 64,
     motionBlur: false,
     // Keep 3x DPR phones in the sharp ~1.3–1.6M px (~2x Retina) band: med caps canvas to 1.44M px (0.95x -> 1.30M px),
@@ -585,6 +600,11 @@ export function qualityProfileFor(tier: QualityTier, features: QualityFeatures =
   const fastShade = override('fast_shade', features.fastShade)
   const effects = environmentEffects(spec, fastShade, query, phone, environmentLimits(query, phone, hasCompute, stageWorkbench))
   const mirrors = features.mirrors && query.get('mirrors') !== '0'
+  const rawCarRefl = query.get('car_refl')
+  const carReflQuery = parseCarReflectionQuality(rawCarRefl) ?? (rawCarRefl === '0' ? 'off' : null)
+  const carReflWanted = carReflQuery ?? features.carReflections ?? (fastShade ? qualitySpecFor('min', phone).carReflections : spec.carReflections)
+  const carReflClamped: CarReflectionQuality = phone && carReflWanted === 'ultra' ? 'high' : carReflWanted
+  const carReflections: CarReflectionQuality = !hasCompute || !mirrors ? 'off' : carReflClamped
   const volumetrics = features.volumetrics && !fastShade && !phone
   const forcedVol = volumetrics && !spec.volumetrics
   const gtao = phone || features.volumetrics === spec.volumetrics ? spec.gtao : volumetrics
@@ -611,6 +631,7 @@ export function qualityProfileFor(tier: QualityTier, features: QualityFeatures =
     upperWindow: !fastShade && override('upperparallax', spec.upperWindow),
     sparseVis: spec.sparseVis && (!fastShade || phone),
     splitRefl: query.get('split_refl') !== '0' && spec.splitRefl && mirrors && !fastShade,
+    carReflections,
     taaMeta: spec.taaMeta && !fastShade,
     taaSharp: spec.taaSharp && !fastShade,
   }
@@ -619,10 +640,12 @@ export function qualityProfileFor(tier: QualityTier, features: QualityFeatures =
 export const parseQualityFeatures = (said: unknown): Partial<QualityFeatures> | undefined => {
   if (!said || typeof said !== 'object') return undefined
   const o = said as Record<string, unknown>
-  const out: { shadows?: boolean; mirrors?: boolean; volumetrics?: boolean; gi?: boolean; fastShade?: boolean } = {}
+  const out: { shadows?: boolean; mirrors?: boolean; volumetrics?: boolean; gi?: boolean; fastShade?: boolean; carReflections?: CarReflectionQuality } = {}
   for (const k of ['shadows', 'mirrors', 'volumetrics', 'gi', 'fastShade'] as const) {
     if (typeof o[k] === 'boolean') out[k] = o[k]
   }
+  const carRefl = parseCarReflectionQuality(o.carReflections)
+  if (carRefl) out.carReflections = carRefl
   return Object.keys(out).length ? out : undefined
 }
 

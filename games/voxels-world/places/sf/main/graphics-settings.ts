@@ -22,6 +22,7 @@ import {
   qualityProfileFor,
   type QualityProfile,
   type BudgetTier,
+  type CarReflectionQuality,
   type CharPbrLod,
   type FpsLimit,
   type GraphicsSetup,
@@ -94,6 +95,7 @@ export interface GraphicsResolutionSnapshot {
     giRan: boolean | null
     restirRan: boolean | null
     reflectionsRan: boolean | null
+    carReflections: CarReflectionQuality
     shade: Marcher['shadeDrawn'] | null
   }
   scale: number
@@ -421,7 +423,7 @@ export function createGraphicsSettings(deps: GraphicsSettingsDeps): GraphicsSett
     froxelFogActive: getLastFroxelFogActive(), volumetricCloudsActive: getLastVolCloudsActive(),
     sharpness: taaEnabled ? effectiveSharpness() : 0, steps: QUALITY_STEPS.filter(shedByGovernor),
     gtaoRan: march.gtaoRan ?? null, giRan: march.giRan ?? null, restirRan: march.restirRan ?? null,
-    reflectionsRan: march.reflRan ?? null, shade: march.shadeDrawn ?? null,
+    reflectionsRan: march.reflRan ?? null, carReflections: applied.carReflections, shade: march.shadeDrawn ?? null,
   })
   let reported: QualityProfile | null = null
   let reportedReason: PinReason | null = null

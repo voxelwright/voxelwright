@@ -7,7 +7,7 @@ import { modes, MODES, type Mode } from "../modes.ts"
 import { bindUseButton, clampMouseSensitivity, clampZoomSensitivity, DEFAULT_MOUSE_SENSITIVITY, DEFAULT_ZOOM_SENSITIVITY } from "../input.ts"
 import type { UpscaleMode, UpscalePreset } from "../taa.ts"
 import type { WindowEffect } from "../eggs-pictures.ts"
-import { LIMIT_MAX, LIMIT_MIN, SETUPS, clampLimit, type FpsLimit, type GraphicsSetup, type QualityFeatures, type QualityTier } from "../perf-mode.ts"
+import { LIMIT_MAX, LIMIT_MIN, SETUPS, clampLimit, qualitySpecFor, type CarReflectionQuality, type FpsLimit, type GraphicsSetup, type QualityFeatures, type QualityTier } from "../perf-mode.ts"
 import { LOOK_THEME_IDS, loadSavedLookTheme, saveLookTheme, type LookThemeId } from "../looks.ts"
 import { legends } from "../typeface.ts"
 import { loaderChoice } from "../loaders/choice.ts"
@@ -21,7 +21,7 @@ import { cue as kitCue, sound as kitSound, volume as soundVolume } from "../../k
 import {
   FOCUSABLE_SEL, HOLD_RESET_MS, LIMIT_KEYS, LIMIT_PLACEHOLDER, SETUP_NAMES, SETUP_TITLES, TABS,
   ACTION_GROUPS, GROUP_LABELS, UI_FINISHES, UI_FINISH_PREF, VISION_OPTIONS, clock, isReducedMotion, isUiFinish, limitKeyOf, limitOfKey, loadSavedFinish, realmCaptureActions, realmGraphicsMarkup, realmLookOptions, realmPostFx, ENGINE_SOUND_NAMES, ENGINE_SOUND_TITLES, FINISH_LABELS, MANUAL_PRESETS, MODE_NAMES, MODE_TITLES, NAMES, UPSCALE_NAMES, UPSCALE_TITLES, WINDOW_FX_NAMES, WINDOW_FX_TITLES, syncSliderVisual,
-  type EngineSound, type KitApi, type RealmLookOptions, type RealmPage, type TabId, type UiFinish,
+  type BooleanQualityFeatureKey, type EngineSound, type KitApi, type RealmLookOptions, type RealmPage, type TabId, type UiFinish,
 } from "./options.ts"
 
 export function realmControls(page: RealmPage) {
@@ -155,6 +155,7 @@ export function realmControls(page: RealmPage) {
                   ${page.graphics.resolution ? `<div class="gfx-level">
                     <header class="sub g"><h3>Graphics features</h3></header>
                     ${gfx.toggles}
+                    ${gfx.carRefl}
                   </div>` : `<div class="gfx-level">
                     <header class="sub g"><h3>Graphics quality</h3></header>
                     ${gfx.levels}
@@ -532,6 +533,7 @@ export function realmControls(page: RealmPage) {
   const autoDetectBtn = root.querySelector<HTMLButtonElement>('button.auto-detect')
   const setupAutoOut = root.querySelector<HTMLOutputElement>('output.setup-auto')
   const featureToggles = [...root.querySelectorAll<HTMLInputElement>('input.gfx-feature')]
+  const carReflKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-car-refl]')]
   const limitKeys = [...root.querySelectorAll<HTMLInputElement>('input[name=realm-limit]')]
   const limitIn = root.querySelector<HTMLInputElement>('input.limit-fps')
   const customBox = root.querySelector<HTMLElement>('.part.gfx .custom')
@@ -1246,7 +1248,10 @@ export function realmControls(page: RealmPage) {
     const here = r.lockedFps ? `${Math.round(r.lockedFps)} fps on this display` : ''
     if (fpsOut && here !== shownFps) { shownFps = here; fpsOut.value = here }
     const limitKey = limitKeyOf(r.limit)
-    const featKey = r.features ? `${Number(r.features.shadows)}${Number(r.features.mirrors)}${Number(r.features.volumetrics)}${Number(r.features.gi)}${Number(r.features.fastShade)}` : ''
+    const carReflNow = r.effective?.carReflections
+      ?? r.features?.carReflections
+      ?? (r.base ? qualitySpecFor(r.base, isCoarse).carReflections : '')
+    const featKey = r.features ? `${Number(r.features.shadows)}${Number(r.features.mirrors)}${Number(r.features.volumetrics)}${Number(r.features.gi)}${Number(r.features.fastShade)},${carReflNow}` : ''
     const key = `${at},${r.auto},${r.setup},${r.autoDetected ?? ''},${featKey},${limitKey},${r.limit.fps},${r.limit.from ?? ''},${r.fixed},${u?.preset ?? ''}`
     if (key !== shownRes) {
       const toggled = resManual.hidden !== r.auto
@@ -1255,9 +1260,16 @@ export function realmControls(page: RealmPage) {
       if (setupAutoOut) setupAutoOut.value = r.autoDetected && r.setup !== 'custom' ? `Auto (${SETUP_NAMES[r.setup]})` : ''
       if (r.features) {
         for (const el of featureToggles) {
-          const k = el.dataset.feature as keyof QualityFeatures | undefined
+          const k = el.dataset.feature as BooleanQualityFeatureKey | undefined
           if (k) el.checked = r.features[k]
         }
+      }
+      const mirrorsOff = r.features?.mirrors === false
+      const forcedOff = !mirrorsOff && r.effective?.carReflections === 'off' && r.features?.carReflections !== undefined && r.features.carReflections !== 'off'
+      for (const el of carReflKeys) {
+        const phoneBlocked = isCoarse && el.value === 'ultra'
+        el.checked = el.value === (mirrorsOff || forcedOff ? 'off' : carReflNow)
+        el.disabled = ((mirrorsOff || forcedOff) && el.value !== 'off') || phoneBlocked
       }
       for (const el of limitKeys) el.checked = el.value === limitKey
       if (limitIn && document.activeElement !== limitIn) limitIn.value = !limitKey && !r.limit.from && r.limit.fps ? String(r.limit.fps) : ''
@@ -1336,8 +1348,17 @@ export function realmControls(page: RealmPage) {
   })
   for (const el of featureToggles) {
     el.addEventListener('change', () => {
-      const k = el.dataset.feature as keyof QualityFeatures | undefined
+      const k = el.dataset.feature as BooleanQualityFeatureKey | undefined
       if (k) runApplying(() => { res?.set({ features: { [k]: el.checked } }); syncRes() })
+    })
+  }
+  for (const el of carReflKeys) {
+    el.addEventListener('change', () => {
+      if (el.checked) runApplying(() => {
+        res?.set({ features: { carReflections: el.value as CarReflectionQuality } })
+        shownRes = ''
+        syncRes()
+      })
     })
   }
   for (const el of limitKeys) el.addEventListener('change', () => { if (el.checked) { res?.set({ limit: limitOfKey(el.value) }); syncRes() } })

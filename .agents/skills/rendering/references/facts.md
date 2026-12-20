@@ -33,8 +33,7 @@ reflections `cs_refl_classify` -> indirect `cs_refl_trace` -> `cs_refl_denoise`,
 colour, velocity, normals, panes) + auto-merged `march-neon`/`march-sdf-clay`; far model, cloud composite, marine fog,
 water, grass, rubble; pre-overlay `overlayGraph` GPU culling (`hiz-build` conservative Reversed-Z `r32float` min-depth pyramid from `to.depth` -> `pieces-gpu-cull` mega-slab `drawIndirect` + `husk-gpu-cull` mega-slab `drawIndexedIndirect` with storage-buffer material tables and baseline-safe `firstInstance = 0` + dynamic storage offsets); one overlay pass (`OVERLAY_STAGES`: under, tracks, wheels, pieces, signs, people, catenary-wires,
 crumbs, then glass — with podium reflections recorded into the same main encoder via ring/dynamic uniform offsets and
-zero mid-frame `queue.submit()`); auto-merged `runOverlayAux` and `post-overlay` (`post-puffs`, `post-combat`,
-`post-froxel`) via `overlayGraph`; spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map,
+zero mid-frame `queue.submit()`); auto-merged `runOverlayAux` and `post-overlay` (`post-contact-shadows`, `post-car-reflections` from `car-reflections.ts` at `off|low|med|high|ultra` via `QualitySpec.carReflections`, `post-puffs`, `post-combat`, `post-froxel`) via `overlayGraph`; spells; velocity patch and TAA (output at canvas size); `glow.ts` bloom, tone map,
 grade; rain on the swapchain. All render passes + `RenderGraph` + `World` expose unified `destroy()` so `main.ts`
 recovers in-place from `device.lost` without reloading the page (`?gpuRecover=0` opts out to the modal reload card).
 

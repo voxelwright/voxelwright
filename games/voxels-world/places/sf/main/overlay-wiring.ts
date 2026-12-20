@@ -24,6 +24,7 @@ export function wireOverlayRenderer(ctx: EngineContext<GameServices>, probe: Ret
     march,
     farModel,
     billowsAsked: env.query.get('billows') !== '0',
+    initialCarReflections: graphics.activeSpec.carReflections,
     podiumHost: !!env.podiumHost,
     pluginDraws: env.pluginDraws,
     getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer,

@@ -8,8 +8,10 @@ import { AERO_VORTEX_MIN_KMH, type DrivingVfxExhaust, type DrivingVfxInput } fro
 import type { ShardSunLighting, VoxelCollisionWorld } from '../../../../../engine/page/gpu-particles.ts'
 import { SUN_AROUND, SUN_SIDE, SUN_TILE } from '../../../../../engine/page/sun.ts'
 import { createContactShadowPass } from '../../../../../engine/page/gtao.ts'
+import { createCarReflections, type CarReflBody, type CarReflectionsInput, type CarReflectionsStats } from '../../../../../engine/page/car-reflections.ts'
+import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { isReducedMotion } from '../../../../../engine/page/hud-shell.ts'
-import type { View } from '../../../../../engine/page/march.ts'
+import { MIRRORS, type View } from '../../../../../engine/page/march.ts'
 import { qualitySpecFor } from '../../../../../engine/page/perf-mode.ts'
 import type { RacingRibbonInput } from '../../../../../engine/page/racing/racing-line.ts'
 import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'
@@ -98,6 +100,55 @@ export function createPostOverlayFx(
   }
 
   const contactShadows = createContactShadowPass(device, sceneFormat)
+  const carReflections = createCarReflections(device, sceneFormat)
+  if (deps.initialCarReflections && deps.initialCarReflections !== 'off') {
+    void carReflections.warm(deps.initialCarReflections)
+  }
+  const carReflBodiesScratch: CarReflBody[] = []
+  type MutableCarReflBody = {
+    pos: readonly [number, number, number]
+    rot: readonly [number, number, number, number]
+    off: [number, number, number]
+    size: [number, number, number]
+    paint: readonly [number, number, number]
+    cabinFrac: number
+    headLamp: number
+    brakeLamp: number
+    revLamp: number
+    strobeRed: number
+    strobeBlue: number
+    isPlayer: boolean
+  }
+  const extraCarBodyPool: MutableCarReflBody[] = []
+  const DEFAULT_EXTRA_PAINT: readonly [number, number, number] = [0.42, 0.44, 0.48]
+  const DEFAULT_REFL_DIMS: readonly [number, number] = [1, 1]
+  const carReflInputScratch: { -readonly [K in keyof CarReflectionsInput]: CarReflectionsInput[K] } = {
+    encoder: null as unknown as GPUCommandEncoder,
+    quality: 'off',
+    view: null as unknown as View,
+    size: [1, 1],
+    allocSize: [1, 1],
+    sceneColorView: null as unknown as GPUTextureView,
+    sceneDepthView: null as unknown as GPUTextureView,
+    vis0View: null as unknown as GPUTextureView,
+    vis1View: null as unknown as GPUTextureView,
+    staticReflView: null,
+    staticReflDims: DEFAULT_REFL_DIMS,
+    bodies: carReflBodiesScratch,
+    rain: 0,
+    wetness: 0,
+    nightDark: 0,
+    day: 1,
+    rainMode: 0,
+    time: 0,
+    sunDir: ZERO_V3,
+    shownDirect: 1,
+    sunColor: [1, 1, 1],
+    ambientColor: [0.3, 0.35, 0.45],
+    ndcJitter: NDC_ZERO,
+    cameraCut: false,
+    writeReactive: false,
+  }
   const contactQuery = query.get('contact')
   const contactProjScratch = {
     tanHalfFovY: 0.7,
@@ -219,8 +270,8 @@ export function createPostOverlayFx(
     record(frameInput: OverlayFrameInput, result: OverlayDrawResult): void {
       const {
         encoder, to, view: v, overlayTemporal, seconds, dt, worldRate = 1, qualityTier = 'high', groundY,
-        groundSlope = 0, aspect, indoors, podiumActive, studioDarkBackdrop, isDebugOrPlain, cameraCut, taaActive,
-        jitter, fogLvl, overcast, shownDirect,
+        groundSlope = 0, aspect, flags, indoors, podiumActive, studioDarkBackdrop, isDebugOrPlain, cameraCut, taaActive,
+        taaReset, jitter, fogLvl, overcast, shownDirect, streetMeshCars,
       } = frameInput
       const falling = getFalling()
       const smoke = getSmoke()
@@ -239,6 +290,130 @@ export function createPostOverlayFx(
       // fallback for when it cannot: off on this tier, or not loaded yet (#2095).
       const dv = ph?.alive.drivingVisuals ?? null
       const activeSpec = frameInput.qualitySpec ?? qualitySpecFor(qualityTier, phone)
+      const carReflQuality = activeSpec.carReflections
+      let drawCarRefl = false
+      const wantCarRefl = Boolean(
+        carReflQuality !== 'off'
+        && !indoors && !podiumActive && !studioDarkBackdrop && !isDebugOrPlain && !march.under
+        && !off.has('carRefl') && (flags & MIRRORS) !== 0
+        && (falling?.debugView ?? 'beauty') === 'beauty'
+        && march.vis0View && march.vis1View && to.color && to.depth,
+      )
+      if (wantCarRefl) {
+        carReflBodiesScratch.length = 0
+        const riddenAt = ph?.alive.riding !== null && ph?.alive.riding !== undefined ? ph.alive.where(ph.alive.riding)?.at : null
+        const husk = !off.has('husk') ? huskStreet() : null
+        husk?.collectReflectionBodies?.(carReflBodiesScratch, riddenAt)
+        let extraIdx = 0
+        const pushExtra = (
+          pos: readonly [number, number, number],
+          rot: readonly [number, number, number, number],
+          com: readonly [number, number, number],
+          bornSize: readonly [number, number, number],
+          cell: number,
+          lamps: readonly [number, number, number, number] | undefined,
+          strobesOn: boolean,
+          paint: readonly [number, number, number] = DEFAULT_EXTRA_PAINT,
+        ) => {
+          // Guard against duplicating a car already collected by `huskStreet` at the same world position.
+          for (let j = 0; j < carReflBodiesScratch.length; j++) {
+            const existing = carReflBodiesScratch[j]
+            const ex = existing.pos[0] - pos[0], ey = existing.pos[1] - pos[1], ez = existing.pos[2] - pos[2]
+            if (ex * ex + ey * ey + ez * ez < 16) return
+          }
+          let isPlayer = false
+          if (riddenAt) {
+            const dx = pos[0] - riddenAt[0], dy = pos[1] - riddenAt[1], dz = pos[2] - riddenAt[2]
+            if (dx * dx + dy * dy + dz * dz < 900) isPlayer = true
+          }
+          let rec = extraCarBodyPool[extraIdx]
+          if (!rec) {
+            rec = {
+              pos,
+              rot,
+              off: [com[0] * cell, com[1] * cell, com[2] * cell],
+              size: [bornSize[0] * cell, bornSize[1] * cell, bornSize[2] * cell],
+              paint,
+              cabinFrac: 0.42,
+              headLamp: 0,
+              brakeLamp: 0,
+              revLamp: 0,
+              strobeRed: 0,
+              strobeBlue: 0,
+              isPlayer: false,
+            }
+            extraCarBodyPool[extraIdx] = rec
+          } else {
+            rec.pos = pos
+            rec.rot = rot
+            rec.off[0] = com[0] * cell; rec.off[1] = com[1] * cell; rec.off[2] = com[2] * cell
+            rec.size[0] = bornSize[0] * cell; rec.size[1] = bornSize[1] * cell; rec.size[2] = bornSize[2] * cell
+            rec.paint = paint
+          }
+          rec.headLamp = lamps ? Math.max(0, lamps[2]) : 0
+          rec.brakeLamp = lamps ? Math.max(0, lamps[0]) : 0
+          rec.revLamp = lamps ? lamps[1] : 0
+          if (strobesOn) {
+            const phase = Math.sin(seconds * 16) >= 0
+            rec.strobeRed = phase ? 1 : 0
+            rec.strobeBlue = phase ? 0 : 1
+          } else {
+            rec.strobeRed = 0
+            rec.strobeBlue = 0
+          }
+          rec.isPlayer = isPlayer
+          carReflBodiesScratch.push(rec)
+          extraIdx++
+        }
+        const fallingList = falling ? falling.list() : null
+        if (fallingList && !off.has('pieces')) {
+          for (let i = 0; i < fallingList.length; i++) {
+            const p = fallingList[i]
+            if (!p.cell || !p.lamps || p.meshDrawn) continue
+            const c = p.cell
+            pushExtra(p.pos, p.rot, p.born.com, p.born.size, c, p.lamps, Boolean(p.strobes))
+          }
+        }
+        if (streetMeshCars.length && !off.has('streetCars')) {
+          for (let i = 0; i < streetMeshCars.length; i++) {
+            const sc = streetMeshCars[i]
+            const c = sc.cell > 0 ? sc.cell : 1
+            pushExtra(sc.pos, sc.rot, sc.born.com, sc.born.size, c, sc.lamps, Boolean(sc.strobes))
+          }
+        }
+        if (carReflBodiesScratch.length > 0) {
+          carReflInputScratch.encoder = encoder
+          carReflInputScratch.quality = carReflQuality
+          carReflInputScratch.view = v
+          carReflInputScratch.size = to.size
+          carReflInputScratch.allocSize = to.allocSize ?? to.size
+          carReflInputScratch.sceneColorView = to.color
+          carReflInputScratch.sceneDepthView = to.depth
+          carReflInputScratch.vis0View = march.vis0View!
+          carReflInputScratch.vis1View = march.vis1View!
+          carReflInputScratch.staticReflView = march.reflView ?? null
+          carReflInputScratch.staticReflDims = march.reflDims ?? DEFAULT_REFL_DIMS
+          carReflInputScratch.bodies = carReflBodiesScratch
+          carReflInputScratch.rain = march.rain
+          carReflInputScratch.wetness = march.wetness ?? march.rain
+          carReflInputScratch.nightDark = march.lights
+          carReflInputScratch.day = march.day
+          carReflInputScratch.rainMode = march.rainMode ?? 0
+          carReflInputScratch.time = seconds
+          carReflInputScratch.sunDir = march.sun.s
+          carReflInputScratch.shownDirect = shownDirect
+          carReflInputScratch.sunColor = march.overlaySun
+          carReflInputScratch.ambientColor = march.overlayAmbient
+          carReflInputScratch.ndcJitter = overlayTemporal?.ndcJitter ?? NDC_ZERO
+          carReflInputScratch.cameraCut = cameraCut || taaReset
+          carReflInputScratch.writeReactive = reactiveView !== null
+          drawCarRefl = carReflections.prepare(carReflInputScratch)
+        } else {
+          carReflections.markInactive(carReflQuality)
+        }
+      } else {
+        carReflections.markInactive(off.has('carRefl') ? 'off' : carReflQuality)
+      }
       const drivingVfx = getDrivingVfx?.() ?? null
       const drivingOpticsMode = activeSpec.drivingOptics
       const drivingVfxShown = drivingOpticsMode !== 'off' && !indoors && !podiumActive && !march.under && !off.has('drivingVfx')
@@ -531,15 +706,32 @@ export function createPostOverlayFx(
         drawGpuSdf = true
       }
 
-      if (drawContact || drawRacingRibbon || drawShallowWater || drawPuffs || drawDebrisGpu || drawGpuSmoke || drawRooster || drawDrivingVfx || drawAmbientAir || drawCombat || drawGpuSdf || drawFroxel) {
-        // Declarative Render Graph preserves contact -> racing-line -> shallow-water -> puffs -> debris-shards -> gpu-smoke -> rooster-tails -> driving-vfx -> ambient-air -> combat -> sdf-preview -> froxel
-        // while auto-merging adjacent passes sharing `(scene-color, taa-reactive)` into ONE TBDR render pass (#1182, #1492, #1495, #1557, #1558, #1567, #1568).
+      if (drawContact || drawCarRefl || drawRacingRibbon || drawShallowWater || drawPuffs || drawDebrisGpu || drawGpuSmoke || drawRooster || drawDrivingVfx || drawAmbientAir || drawCombat || drawGpuSdf || drawFroxel) {
+        // Declarative Render Graph preserves car-reflections -> contact -> racing-line -> shallow-water -> puffs -> debris-shards -> gpu-smoke -> rooster-tails -> driving-vfx -> ambient-air -> combat -> sdf-preview -> froxel
+        // Running car-reflections BEFORE multiplicative contact shadows ensures Ultra's exact-replacement composite reads the exact pre-contact `to.color` and contact shadows ground both the wet road and car reflections under tires.
         overlayGraph.beginFrame()
         // Store scene colour for presentation and the optional reactive mask for TAA. History updates run in prepare.
         const depthReads = [overlayGraph.importTexture('scene-depth', null, to.depth)]
         const colH = overlayGraph.importOutput('scene-color', null, to.color)
         const reactH = reactiveView ? overlayGraph.importOutput('taa-reactive', null, reactiveView) : null
         const useReact = reactH !== null
+        if (drawCarRefl) {
+          const loadReact: GPULoadOp = reactiveWritten ? 'load' : 'clear'
+          overlayGraph.addPass({
+            name: 'post-car-reflections',
+            kind: 'render',
+            colorAttachments: useReact
+              ? [
+                  { texture: colH, loadOp: 'load', storeOp: 'store' },
+                  { texture: reactH!, loadOp: loadReact, storeOp: 'store', clearValue: [0, 0, 0, 0] },
+                ]
+              : [{ texture: colH, loadOp: 'load', storeOp: 'store' }],
+            viewport: to.size,
+            reads: depthReads,
+            execute: ({ pass }) => carReflections.record(pass, useReact),
+          })
+          if (useReact) reactiveWritten = true
+        }
         if (drawContact) {
           overlayGraph.addPass({
             name: 'post-contact-shadows',
@@ -771,8 +963,12 @@ export function createPostOverlayFx(
       }
       taaPass?.setFrameReactive(reactiveWritten)
     },
+    carReflectionsStats(): CarReflectionsStats {
+      return carReflections.stats
+    },
     destroy() {
       contactShadows.destroy()
+      carReflections.destroy()
     },
   }
 }
