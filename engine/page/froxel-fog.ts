@@ -442,6 +442,11 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       }
     }
   }
+  // Clamp overlapping donut/drift wake accumulations so repeated passes through residual smoke cannot
+  // scale envWakeBoost/localWakeBoost or sigmaT unboundedly (#2096).
+  wakeScatterBoost = min(wakeScatterBoost, 2.2);
+  wakeRimBoost = min(wakeRimBoost, 2.0);
+  driftSmokeSigmaT = min(driftSmokeSigmaT, 0.45);
 
   // 1. Procedural SF marine-layer height fog + orographic lift/wrap + animated 3D FBM wisps + ambient haze.
   var sigmaT = max(u.depthBase.w, 0.0);
@@ -653,7 +658,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Coloured neon, crimson taillight/brake & crisp twin headlight volumetric scattering (#1568, #2095).
       let cMax = max(l.colSpot.r, max(l.colSpot.g, l.colSpot.b));
       let cMin = min(l.colSpot.r, min(l.colSpot.g, l.colSpot.b));
-      let sat = select(0.0, (cMax - cMin) / cMax, cMax > 1e-4);
+      let sat = select(0.0, (cMax - cMin) / max(cMax, 1e-4), cMax > 1e-4);
       let gbMax = max(l.colSpot.g, l.colSpot.b);
       let isCrimson = smoothstep(0.55, 0.88, sat) * smoothstep(2.6, 5.0, l.colSpot.r / max(gbMax, 1e-4));
       let isHeadlight = select(0.0, 1.0, l.dirCone.w > 0.25 && l.params.y >= 0.62) * (1.0 - smoothstep(0.30, 0.55, sat));
@@ -663,8 +668,10 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       let cosLight = dot(lightToFroxel, -rd);
       var lPhase = dualPhase(cosLight, l.params.y);
       if (driftSmokeMask > 0.001) {
-        // Multiple-scattering isotropic fill inside dense kind==3 tire smoke so plumes glow from within at any view angle.
-        lPhase = mix(lPhase, max(lPhase, 0.32), driftSmokeMask * 0.85);
+        // Multiple-scattering isotropic fill inside dense kind==3 tire smoke so plumes glow from within at any view angle;
+        // keep bright headlights gentler (0.14) than crimson taillights/streetlamps (0.32) so nose-in-smoke reads volumetric (#2096).
+        let smokeIso = mix(0.32, 0.14, isHeadlight);
+        lPhase = mix(lPhase, max(lPhase, smokeIso), driftSmokeMask * 0.85);
       }
       if (isHeadlight > 0.01 && rainMist > 0.001) {
         // Falling raindrops backscatter player-forward twin headlight cones so beams cut crisply through rain curtains.
@@ -675,7 +682,7 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
       // Gate amplification and chroma lock by darkness (nightScale) so daylight scattering stays un-tinted.
       let nightScale = clamp(nightVolWeight, 0.0, 1.0);
       let crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (0.70 + 1.00 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight));
-      let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.45 + 0.80 * nightVolWeight));
+      let headMedium = isHeadlight * nightScale * (rainMist * (0.65 + 1.45 * nightVolWeight) + driftSmokeMask * (0.15 + 0.25 * nightVolWeight));
       let mediumBoost = 1.0 + crimsonMedium + headMedium;
 
       var emitCol = l.colSpot.xyz;
@@ -714,7 +721,27 @@ fn cs_inject(@builtin(global_invocation_id) gid: vec3u) {
     if (crPeak > 0.20) {
       crScale = (0.20 + 0.26 * (1.0 - exp(-(crPeak - 0.20) * 3.85))) / crPeak;
     }
-    inScatter = albedo * (envLightAccum * envWakeBoost * envSuppr + localLightAccum * localWakeBoost) * nonCrimsonTint * sigmaT + rawCrimsonScatter * crScale;
+    let rawLocalScatter = albedo * localLightAccum * localWakeBoost * nonCrimsonTint * sigmaT;
+    // Uniform-RGB C1 soft-shoulder on non-crimson local-light per-meter radiance (knee 0.22 -> ceiling ~0.48 m^-1)
+    // keeps twin rain-curtain headlight cones crisp (< 0.22 m^-1) while preventing dense kind==3 drift smoke
+    // from erupting into a clipped white headlight fireball (#2096).
+    let locPeak = max(rawLocalScatter.r, max(rawLocalScatter.g, rawLocalScatter.b));
+    var locScale = 1.0;
+    if (locPeak > 0.22) {
+      locScale = (0.22 + 0.26 * (1.0 - exp(-(locPeak - 0.22) * 3.8461538))) / max(locPeak, 1e-4);
+    }
+    let cappedLocalScatter = rawLocalScatter * locScale;
+    let cappedCrimsonScatter = rawCrimsonScatter * crScale;
+    // Bound combined local + crimson per-meter radiance (knee 0.48 -> ceiling ~0.62 m^-1) so overlapping
+    // headlights, streetlamps, boost, and crimson brakes inside thick smoke cannot stack past safe HDR
+    // headroom while leaving single-source crimson (<= 0.46) and local (<= 0.48) scatter untouched (#2096).
+    var combLocalCrimson = cappedLocalScatter + cappedCrimsonScatter;
+    let combPeak = max(combLocalCrimson.r, max(combLocalCrimson.g, combLocalCrimson.b));
+    if (combPeak > 0.48) {
+      let combScale = (0.48 + 0.14 * (1.0 - exp(-(combPeak - 0.48) * 7.1428571))) / max(combPeak, 1e-4);
+      combLocalCrimson *= combScale;
+    }
+    inScatter = albedo * envLightAccum * envWakeBoost * envSuppr * nonCrimsonTint * sigmaT + combLocalCrimson;
   }
 
   var result = vec4f(inScatter, sigmaT);

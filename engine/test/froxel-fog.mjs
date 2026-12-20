@@ -111,16 +111,194 @@ function runCpuChecks() {
     const dim = evalPuffCap({ r: 0.25, g: 0.15, b: 0.05 })
     const heavy = evalPuffCap({ r: 2.0, g: 0.1, b: 0.05 })
     const mid = evalPuffCap({ r: 0.8, g: 0.04, b: 0.02 })
+    const headWhite = evalPuffCap({ r: 8.4, g: 7.8, b: 6.8 })
     const rgRatio = heavy.r / Math.max(heavy.g, 1e-6)
+    const headRg = headWhite.r / Math.max(headWhite.g, 1e-6)
     cpuCheck(
       hasNanGuard && Number.isFinite(zero.r) && Math.abs(dim.r - 0.25) < 1e-5 && heavy.r <= 0.82 && heavy.r > mid.r + 0.05 && Math.abs(rgRatio - 20.0) < 1e-3,
       `puffLocalSoftCap preserves dim light (0.25->${dim.r.toFixed(2)}), chroma (R/G=${rgRatio.toFixed(1)}), and billow headroom (0.8->${mid.r.toFixed(2)} < 2.0->${heavy.r.toFixed(2)} <= 0.82)`,
+    )
+    cpuCheck(
+      headWhite.r <= 0.80 && Math.abs(headRg - 8.4 / 7.8) < 1e-3 && /dstFactor:\s*'one-minus-src-alpha'/.test(puffsSrc),
+      `puffs.ts caps bright white headlights (8.4->${headWhite.r.toFixed(3)} <= 0.80, R/G=${headRg.toFixed(3)}) with premultiplied over-compositing`,
     )
   }
   cpuCheck(
     /let\s+localBillow\s*=[^\n]*billow[^\n]*round\.z/.test(puffsSrc) && /smoke\s*\+=\s*puffLocalSoftCap\s*\(\s*in\.lit\s*\*\s*localBillow/.test(puffsSrc),
     'puffs.ts modulates local light by billow/round.z folds and passes through puffLocalSoftCap',
   )
+
+  // Verify non-crimson local-light (headlight) HDR soft-shoulder & drift-smoke moderation prevent white fireball flare (#2096).
+  const headMedMatch = FROXEL_INJECT_WGSL.match(
+    /let\s+headMedium\s*=\s*isHeadlight\s*\*\s*nightScale\s*\*\s*\(\s*rainMist\s*\*\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*nightVolWeight\s*\)\s*\+\s*driftSmokeMask\s*\*\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*nightVolWeight\s*\)\s*\);/,
+  )
+  cpuCheck(Boolean(headMedMatch), 'FROXEL_INJECT_WGSL declares headMedium rainMist + driftSmokeMask multipliers')
+  const locCapMatch = FROXEL_INJECT_WGSL.match(
+    /if\s*\(\s*locPeak\s*>\s*([0-9.]+)\s*\)\s*\{\s*locScale\s*=\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*\(\s*1\.0\s*-\s*exp\(-\(locPeak\s*-\s*([0-9.]+)\)\s*\*\s*([0-9.]+)\)\s*\)\s*\)\s*\/\s*max\(\s*locPeak\s*,\s*1e-4\s*\);/,
+  )
+  cpuCheck(Boolean(locCapMatch), 'FROXEL_INJECT_WGSL declares C1 local-light soft-shoulder with max(locPeak, 1e-4) guard')
+  const combCapMatch = FROXEL_INJECT_WGSL.match(
+    /if\s*\(\s*combPeak\s*>\s*([0-9.]+)\s*\)\s*\{\s*let\s+combScale\s*=\s*\(\s*([0-9.]+)\s*\+\s*([0-9.]+)\s*\*\s*\(\s*1\.0\s*-\s*exp\(-\(combPeak\s*-\s*([0-9.]+)\)\s*\*\s*([0-9.]+)\)\s*\)\s*\)\s*\/\s*max\(\s*combPeak\s*,\s*1e-4\s*\);/,
+  )
+  cpuCheck(Boolean(combCapMatch), 'FROXEL_INJECT_WGSL declares combined local+crimson C1 soft-shoulder with max(combPeak, 1e-4) guard')
+  const hasWakeClamps =
+    /wakeScatterBoost\s*=\s*min\(\s*wakeScatterBoost\s*,\s*[0-9.]+\s*\);/.test(FROXEL_INJECT_WGSL) &&
+    /driftSmokeSigmaT\s*=\s*min\(\s*driftSmokeSigmaT\s*,\s*[0-9.]+\s*\);/.test(FROXEL_INJECT_WGSL)
+  cpuCheck(hasWakeClamps, 'FROXEL_INJECT_WGSL clamps overlapping drift-smoke wakeScatterBoost and driftSmokeSigmaT')
+
+  if (headMedMatch) {
+    const rainA = Number(headMedMatch[1]), rainB = Number(headMedMatch[2])
+    const driftA = Number(headMedMatch[3]), driftB = Number(headMedMatch[4])
+    cpuCheck(
+      Math.abs(rainA - 0.65) < 1e-6 && Math.abs(rainB - 1.45) < 1e-6,
+      `headMedium rain-curtain beam boost untouched (a=${rainA}, b=${rainB})`,
+    )
+    cpuCheck(
+      driftA <= 0.20 && driftB <= 0.35,
+      `headMedium driftSmokeMask boost moderated (a=${driftA} <= 0.20, b=${driftB} <= 0.35)`,
+    )
+    const smokeIsoMix = FROXEL_INJECT_WGSL.match(/let\s+smokeIso\s*=\s*mix\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*isHeadlight\s*\);/)
+    const isoNonHead = smokeIsoMix ? Number(smokeIsoMix[1]) : 0.32
+    const isoHead = smokeIsoMix ? Number(smokeIsoMix[2]) : 0.32
+    const locKnee = locCapMatch ? Number(locCapMatch[1]) : Infinity
+    const locKnee2 = locCapMatch ? Number(locCapMatch[2]) : Infinity
+    const locHead = locCapMatch ? Number(locCapMatch[3]) : 0
+    const locKnee3 = locCapMatch ? Number(locCapMatch[4]) : Infinity
+    const locK = locCapMatch ? Number(locCapMatch[5]) : 0
+    if (locCapMatch) {
+      const locSlope = locHead * locK
+      const locCeil = locKnee + locHead
+      cpuCheck(
+        Math.abs(locKnee - locKnee2) < 1e-6 && Math.abs(locKnee - locKnee3) < 1e-6 && Math.abs(locSlope - 1.0) <= 0.05 && locKnee >= 0.20 && locCeil <= 0.60,
+        `froxel local-light C1 soft-shoulder well-formed (knee=${locKnee} >= 0.20, ceiling=${locCeil.toFixed(2)} <= 0.60, slope=${locSlope.toFixed(2)})`,
+      )
+    }
+    const combKnee = combCapMatch ? Number(combCapMatch[1]) : Infinity
+    const combHead = combCapMatch ? Number(combCapMatch[3]) : 0
+    const combK = combCapMatch ? Number(combCapMatch[5]) : 0
+    const crKnee = crCapMatch ? Number(crCapMatch[1]) : Infinity
+    const crHead = crCapMatch ? Number(crCapMatch[3]) : 0
+    const crK = crCapMatch ? Number(crCapMatch[5]) : 0
+
+    // Evaluate the extracted WGSL local + crimson scatter math for headlights in dense kind==3 tire smoke,
+    // normal night rain curtains, and overlapping headlight + crimson brake smoke (#2096).
+    const smoothstep = (e0, e1, x) => {
+      const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)))
+      return t * t * (3 - 2 * t)
+    }
+    const dualPhase = (cosT, g) => 0.85 * henyeyGreenstein(cosT, g) + 0.15 * henyeyGreenstein(cosT, -0.3)
+    const evalExtractedFroxelScatter = ({ driftSmokeMask, sigmaT, wakeScatterBoost, rainMist, nightVolWeight, lights }) => {
+      const albedo = [0.9, 0.9, 0.9]
+      const nightScale = Math.max(0, Math.min(1, nightVolWeight))
+      const local = [0, 0, 0]
+      const crimson = [0, 0, 0]
+      for (const l of lights) {
+        const d2 = l.dist * l.dist
+        const rNorm = d2 / (l.range * l.range)
+        const win = 1 - rNorm * rNorm
+        const falloff = (win * win) / (1 + d2 / (l.halfDist * l.halfDist))
+        const cMax = Math.max(l.col[0], l.col[1], l.col[2])
+        const cMin = Math.min(l.col[0], l.col[1], l.col[2])
+        const sat = cMax > 1e-4 ? (cMax - cMin) / cMax : 0
+        const gbMax = Math.max(l.col[1], l.col[2])
+        const isCrimson = smoothstep(0.55, 0.88, sat) * smoothstep(2.6, 5.0, l.col[0] / Math.max(gbMax, 1e-4))
+        const isHeadlight = (l.cosOuter > 0.25 && l.aniso >= 0.62 ? 1 : 0) * (1 - smoothstep(0.30, 0.55, sat))
+        const bleedBoost = 1 + sat * sat * nightVolWeight * (0.45 + 0.55 * (1 - rNorm))
+        let lPhase = dualPhase(l.cosLight, l.aniso)
+        if (driftSmokeMask > 0.001) {
+          const smokeIso = isoNonHead + (isoHead - isoNonHead) * isHeadlight
+          lPhase += (Math.max(lPhase, smokeIso) - lPhase) * (driftSmokeMask * 0.85)
+        }
+        if (isHeadlight > 0.01 && rainMist > 0.001) {
+          lPhase += isHeadlight * rainMist * (0.045 + 0.075 * nightVolWeight)
+        }
+        const crimsonMedium = isCrimson * nightScale * (driftSmokeMask * (0.70 + 1.00 * nightVolWeight) + rainMist * (0.95 + 1.55 * nightVolWeight))
+        const headMedium = isHeadlight * nightScale * (rainMist * (rainA + rainB * nightVolWeight) + driftSmokeMask * (driftA + driftB * nightVolWeight))
+        const mediumBoost = 1 + crimsonMedium + headMedium
+        const emitCol = [...l.col]
+        if (isCrimson > 0.01 && nightScale > 0.001 && (driftSmokeMask > 0.001 || rainMist > 0.001)) {
+          const chromaLock = isCrimson * nightScale * Math.max(0, Math.min(1, Math.max(driftSmokeMask, rainMist * 0.95)))
+          emitCol[1] *= 1 + (0.25 - 1) * chromaLock
+          emitCol[2] *= 1 + (0.18 - 1) * chromaLock
+        }
+        const m = falloff * l.cone * lPhase * l.volScale * bleedBoost * mediumBoost
+        const dst = isCrimson > 0.01 ? crimson : local
+        for (let c = 0; c < 3; c++) dst[c] += emitCol[c] * m
+      }
+      const localWakeBoost = driftSmokeMask > 0.001 ? 1 + wakeScatterBoost * 0.90 : 1 + wakeScatterBoost * 0.65
+      const crimsonWakeBoost = localWakeBoost + (1 + wakeScatterBoost * 0.95 - localWakeBoost) * nightScale
+      const rawCrimson = crimson.map((v, i) => albedo[i] * v * sigmaT * crimsonWakeBoost)
+      const crimsonMistMask = Math.max(driftSmokeMask, rainMist * 0.65)
+      let nonCrimsonTint = [1, 1, 1]
+      if (crimsonMistMask > 0.001 && crimson[0] > 0.05 && nightScale > 0.001) {
+        const crDom = Math.max(0, Math.min(1, crimsonMistMask * smoothstep(0.05, 0.35, crimson[0]) * nightScale))
+        nonCrimsonTint = [1 + (0.78 - 1) * crDom, 1 + (0.28 - 1) * crDom, 1 + (0.22 - 1) * crDom]
+      }
+      const crPeak = Math.max(rawCrimson[0], rawCrimson[1], rawCrimson[2])
+      const crScale = crPeak > crKnee ? (crKnee + crHead * (1 - Math.exp(-(crPeak - crKnee) * crK))) / crPeak : 1
+      const rawLocal = local.map((v, i) => albedo[i] * v * localWakeBoost * nonCrimsonTint[i] * sigmaT)
+      const locPeak = Math.max(rawLocal[0], rawLocal[1], rawLocal[2])
+      const locScale = locPeak > locKnee ? (locKnee + locHead * (1 - Math.exp(-(locPeak - locKnee) * locK))) / Math.max(locPeak, 1e-4) : 1
+      let comb = [0, 1, 2].map((i) => rawLocal[i] * locScale + rawCrimson[i] * crScale)
+      const combPeak = Math.max(comb[0], comb[1], comb[2])
+      if (combPeak > combKnee) {
+        const combScale = (combKnee + combHead * (1 - Math.exp(-(combPeak - combKnee) * combK))) / Math.max(combPeak, 1e-4)
+        comb = comb.map((v) => v * combScale)
+      }
+      return { rgb: comb, peak: Math.max(comb[0], comb[1], comb[2]), locScale, rawLocPeak: locPeak }
+    }
+
+    const pairedHeadlights = [
+      { col: [8.4, 7.8, 6.8], dist: 15, range: 1000, halfDist: 82, cosOuter: 0.77, aniso: 0.72, volScale: 1.45, cone: 1.0, cosLight: -0.95 },
+      { col: [8.4, 7.8, 6.8], dist: 15, range: 1000, halfDist: 82, cosOuter: 0.77, aniso: 0.72, volScale: 1.45, cone: 1.0, cosLight: -0.95 },
+    ]
+    const brakeLight = [
+      { col: [2.85, 0.12, 0.034], dist: 12, range: 56, halfDist: 14, cosOuter: 0.44, aniso: 0.56, volScale: 0.72, cone: 1.0, cosLight: 0.9 },
+    ]
+
+    const denseSmokeHead = evalExtractedFroxelScatter({
+      driftSmokeMask: 1.0, sigmaT: 1.8, wakeScatterBoost: 1.0, rainMist: 0.85, nightVolWeight: 0.95, lights: pairedHeadlights,
+    })
+    const denseHeadRg = denseSmokeHead.rgb[0] / Math.max(denseSmokeHead.rgb[1], 1e-6)
+    cpuCheck(
+      Number.isFinite(denseSmokeHead.peak) && denseSmokeHead.peak <= 0.62 && denseSmokeHead.peak >= 0.20 && Math.abs(denseHeadRg - 8.4 / 7.8) < 1e-3,
+      `paired headlights in dense kind==3 smoke bounded (raw=${denseSmokeHead.rawLocPeak.toFixed(1)} -> peak=${denseSmokeHead.peak.toFixed(3)} m^-1 <= 0.62, R/G=${denseHeadRg.toFixed(3)})`,
+    )
+
+    const rainCurtainHead = evalExtractedFroxelScatter({
+      driftSmokeMask: 0.0, sigmaT: 0.008, wakeScatterBoost: 0.0, rainMist: 0.85, nightVolWeight: 0.95, lights: pairedHeadlights,
+    })
+    const dryClearHead = evalExtractedFroxelScatter({
+      driftSmokeMask: 0.0, sigmaT: 0.008, wakeScatterBoost: 0.0, rainMist: 0.0, nightVolWeight: 0.95, lights: pairedHeadlights,
+    })
+    const rainVsDry = rainCurtainHead.peak / Math.max(dryClearHead.peak, 1e-6)
+    cpuCheck(
+      rainCurtainHead.locScale === 1 && rainCurtainHead.peak > 0.04 && rainCurtainHead.peak < 0.20 && rainVsDry > 2.5,
+      `normal rain-curtain headlight beams untouched (peak=${rainCurtainHead.peak.toFixed(4)} m^-1, locScale=${rainCurtainHead.locScale}, rain/dry=${rainVsDry.toFixed(1)}x > 2.5x)`,
+    )
+
+    const overlapHeadBrake = evalExtractedFroxelScatter({
+      driftSmokeMask: 1.0, sigmaT: 0.45, wakeScatterBoost: 2.0, rainMist: 0.85, nightVolWeight: 0.95, lights: [...pairedHeadlights, ...brakeLight],
+    })
+    cpuCheck(
+      Number.isFinite(overlapHeadBrake.peak) && overlapHeadBrake.peak <= 0.62,
+      `overlapping headlights + crimson brakes in thick smoke capped (peak=${overlapHeadBrake.peak.toFixed(3)} m^-1 <= 0.62)`,
+    )
+
+    const crimsonOnlySmoke = evalExtractedFroxelScatter({
+      driftSmokeMask: 1.0, sigmaT: 0.45, wakeScatterBoost: 2.0, rainMist: 0.85, nightVolWeight: 0.95, lights: brakeLight,
+    })
+    const crimsonRg = crimsonOnlySmoke.rgb[0] / Math.max(crimsonOnlySmoke.rgb[1], 1e-6)
+    cpuCheck(
+      crimsonOnlySmoke.rgb[0] <= 0.465 && crimsonRg > 20.0,
+      `crimson-only drift smoke R/G & soft-shoulder preserved (R=${crimsonOnlySmoke.rgb[0].toFixed(3)} <= 0.465, R/G=${crimsonRg.toFixed(1)}x > 20x)`,
+    )
+
+    const zeroLight = evalExtractedFroxelScatter({
+      driftSmokeMask: 1.0, sigmaT: 1.8, wakeScatterBoost: 1.0, rainMist: 0.85, nightVolWeight: 0.95, lights: [],
+    })
+    cpuCheck(Number.isFinite(zeroLight.peak) && zeroLight.peak === 0, 'zero local lights stay finite 0.0 (no NaN)')
+  }
 
   return cpuFailures
 }
