@@ -2165,11 +2165,12 @@ export function createHuskStreet(
         // Collect from `activeCars` (all nearby ready mesh poses, not just frustum-visible `shown`)
         // so cars just outside the camera frustum still cast reflections onto wet roads and glass.
         if (!m.loaded || !m.activeCars.length) continue
+        const isSculpted = Boolean(sculpted?.handles(m.name))
         const fallbackPaint = sculpted?.paintFallbackFor(m.name) ?? factoryPaintForModel(m.name)
         const cabinFrac = sculpted?.cabinFracFor(m.name) ?? cabinFracForModel(m.name)
         for (let ci = 0; ci < m.activeCars.length; ci++) {
           const car = m.activeCars[ci]
-          const override = paintOverrides.get(car.key) ?? car.paint
+          const override = isSculpted ? null : (paintOverrides.get(car.key) ?? car.paint)
           const paint = override?.color ?? fallbackPaint
           const lamps = car.lamps
           const strobe = car.strobe
@@ -2235,7 +2236,7 @@ export function createHuskStreet(
         gpu.warmPipelineFor('lit', format, false),
         gpu.warmPipelineFor('glass', format, false),
       ]
-      if (sculpted) tasks.push(sculpted.warm(format))
+      if (sculpted) tasks.push(sculpted.warm(format, opts.warmShadows !== false))
       if (withVelocity) tasks.push(warmVelocity(format))
       // shadowPipelineIfReady starts an asynchronous warm if shadows are enabled later.
       if (opts.warmShadows !== false) tasks.push(gpu.warmShadowPipelineFor('solid'), gpu.warmShadowPipelineFor('carved'))
@@ -2361,6 +2362,8 @@ export function createHuskStreet(
     },
     wheelIdOf: (modelName) => byName.get(modelName)?.loaded?.header.wheelId ?? undefined,
     ownsWheel: (wheelId) => Boolean(sculpted?.ownsWheel(wheelId)),
+    driverCabinFor: (modelName, size, baseCabin) => sculpted?.driverCabinFor(modelName, size, baseCabin),
+    steeringGripLocalFor: (modelName, size, steerRad) => sculpted?.steeringGripLocalFor(modelName, size, steerRad) ?? null,
     get sculptedModels() { return sculpted?.activeIds ?? [] },
     warmDraw(encoder, ctx, world, format, tubeLights, knobs) {
       if (unloaded) return false

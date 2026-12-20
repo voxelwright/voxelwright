@@ -125,8 +125,13 @@ export function createWorkbenchHandler({ root, workbenchDir, studioOn, workbench
       let rawRel = ''
       try { rawRel = decodeURIComponent(url.pathname.slice('/workbench/asset/'.length)) } catch { send(res, 400, 'bad path'); return true }
       if (!rawRel || rawRel.includes('..') || rawRel.startsWith('/') || rawRel.startsWith('\\')) { send(res, 403, 'forbidden path'); return true }
-      const ext = extname(rawRel)
-      const mime = ext === '.json' ? MIME_TYPES['.json'] : ext === '.png' ? 'image/png' : ext === '.bin' ? 'application/octet-stream' : ext === '.hms' ? MIME_TYPES['.hms'] : null
+      const ext = extname(rawRel).toLowerCase()
+      const mime = ext === '.json' ? MIME_TYPES['.json']
+        : ext === '.png' ? 'image/png'
+        : ext === '.bin' ? 'application/octet-stream'
+        : ext === '.hms' ? MIME_TYPES['.hms']
+        : ext === '.glb' ? MIME_TYPES['.glb']
+        : null
       if (!mime) { send(res, 403, 'unsupported asset type'); return true }
       let filePath = null
       if (rawRel.startsWith('sf/')) {

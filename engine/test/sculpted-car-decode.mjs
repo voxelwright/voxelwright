@@ -4,8 +4,11 @@
 // and additionally validates the real cached Valor GLB when present on disk.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
+import { createWorkbenchHandler } from '../serve/workbench.mjs'
 import {
   getSculptedCarManifest,
   hasSculptedCarManifest,
@@ -115,7 +118,18 @@ function packGlb(gltfJson, binBytes) {
 }
 
 /** Builds a valid synthetic glTF 2.0 `.glb` containing PBR extensions, embedded PNGs, and optional full 16-bone rig. */
-function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype', customRotation = false } = {}) {
+function buildSyntheticCarGlb({
+  fullRig = true,
+  sceneName = 'Synthetic Prototype',
+  customRotation = false,
+  omitRollNodes = false,
+  prefixedRollNames = false,
+  nestedScaleRotate = false,
+  frontWheelX = 1.4,
+  rearWheelX = -1.4,
+  extensionsRequired = undefined,
+  badIndex = false,
+} = {}) {
   const chunks = []
   const bufferViews = []
   let byteOffset = 0
@@ -133,7 +147,7 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   const norData = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1])
   const tanData = new Float32Array([1, 0, 0, 1, 1, 0, 0, 1, 1, 0, 0, 1])
   const uvData = new Float32Array([0, 0, 1, 0, 0, 1])
-  const idxData = new Uint16Array([0, 1, 2])
+  const idxData = new Uint16Array(badIndex ? [0, 1, 99] : [0, 1, 2])
 
   const posBv = pushView(posData)
   const norBv = pushView(norData)
@@ -219,11 +233,26 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   const nodes = []
   const addNode = (n) => { const id = nodes.length; nodes.push(n); return id }
 
-  const bodyId = addNode({
-    name: 'Body_Shell',
-    mesh: 0,
-    ...(customRotation ? { rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2], translation: [1, 0.5, 0] } : {}),
-  })
+  let bodyId
+  if (nestedScaleRotate) {
+    // Parent scale [2, 1, 1] wrapping child 90° Z rotation (tests exact glTF affine mat4 composition).
+    const childId = addNode({
+      name: 'Body_Shell',
+      mesh: 0,
+      rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+    })
+    bodyId = addNode({
+      name: 'Scaled_Parent',
+      scale: [2, 1, 1],
+      children: [childId],
+    })
+  } else {
+    bodyId = addNode({
+      name: 'Body_Shell',
+      mesh: 0,
+      ...(customRotation ? { rotation: [0, Math.SQRT1_2, 0, Math.SQRT1_2], translation: [1, 0.5, 0] } : {}),
+    })
+  }
   const glassId = addNode({ name: 'Windshield', mesh: 1 })
   const headId = addNode({ name: 'Light_head_L', mesh: 0 })
   const tailId = addNode({ name: 'Light_tail_L', mesh: 0 })
@@ -239,17 +268,22 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
       addNode({ name: 'Door_FR', translation: [0.8, 0.6, 0.9], extras: { anim: 'DOOR_FR', openDegrees: 60 }, mesh: 0 }),
     )
     const wheelDefs = [
-      ['FL', [1.4, 0.35, -0.8], undefined],
-      ['FR', [1.4, 0.35, 0.8], [0, 1, 0, 0]],
-      ['RL', [-1.4, 0.35, -0.8], undefined],
-      ['RR', [-1.4, 0.35, 0.8], [0, 1, 0, 0]],
+      ['FL', [frontWheelX, 0.35, -0.8], undefined],
+      ['FR', [frontWheelX, 0.35, 0.8], [0, 1, 0, 0]],
+      ['RL', [rearWheelX, 0.35, -0.8], undefined],
+      ['RR', [rearWheelX, 0.35, 0.8], [0, 1, 0, 0]],
     ]
     for (const [c, t, r] of wheelDefs) {
-      const tire = addNode({ name: `${c} | Tire`, mesh: 3, extras: { role: 'tire', spins: true } })
-      const rotor = addNode({ name: `${c} | Rotor`, mesh: 3, extras: { role: 'rotor', spins: true } })
-      const roll = addNode({ name: `${c}_Roll`, children: [tire, rotor] })
       const cal = addNode({ name: `${c} | Brake`, mesh: 3, extras: { role: 'fixed', spins: false } })
-      const root = addNode({ name: `Wheel_${c}`, translation: t, ...(r ? { rotation: r } : {}), children: [roll, cal], extras: { corner: c } })
+      const children = [cal]
+      if (!omitRollNodes) {
+        const tire = addNode({ name: `${c} | Tire`, mesh: 3, extras: { role: 'tire', spins: true } })
+        const rotor = addNode({ name: `${c} | Rotor`, mesh: 3, extras: { role: 'rotor', spins: true } })
+        const rollName = prefixedRollNames ? `Wheel_${c}_Roll` : `${c}_Roll`
+        const roll = addNode({ name: rollName, children: [tire, rotor] })
+        children.unshift(roll)
+      }
+      const root = addNode({ name: `Wheel_${c}`, translation: t, ...(r ? { rotation: r } : {}), children, extras: { corner: c } })
       wheelChildren.push(root)
     }
     intChildren.push(
@@ -273,6 +307,7 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
 
   const gltf = {
     asset: { version: '2.0' },
+    ...(extensionsRequired ? { extensionsRequired } : {}),
     scene: 0,
     scenes: [{ name: sceneName, nodes: [extRoot, wheelRoot, intRoot] }],
     buffers: [{ byteLength: binBytes.byteLength }],
@@ -355,12 +390,57 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   )
   assert.deepEqual(huskStreetModels(new URLSearchParams('huskCars=0&sculptedCar=valor_duelist')), [], 'huskCars=0 stays authoritative')
 
-  // Asset resolution works without any 127.0.0.1 host lock and rejects unsafe overrides.
+  // Asset resolution works without any 127.0.0.1 host lock and rejects unsafe / cross-origin backslash overrides.
   const resolved = resolveSculptedCarAssets(valor, new URLSearchParams(''), 'https://voxels.world/sf/')
-  assert.ok(resolved.near.urls[0].startsWith('https://voxels.world/sf/sculpted/valor_duelist/near.glb'))
+  assert.ok(resolved.near.urls[0].startsWith('https://voxels.world/workbench/asset/sculpted/valor_duelist/near.glb'))
+  assert.ok(resolved.near.urls[1].startsWith('https://voxels.world/sf/sculpted/valor_duelist/near.glb'))
   assert.throws(() => resolveSculptedCarAssets(valor, new URLSearchParams('sculptedCarUrl=http://evil.invalid/a.glb')))
+  assert.throws(() => resolveSculptedCarAssets(valor, new URLSearchParams('sculptedCarUrl=/\\evil.invalid/a.glb'), 'https://voxels.world/sf/'))
+  assert.throws(() => resolveSculptedCarAssets(valor, new URLSearchParams('sculptedCarUrl=\\\\evil.invalid/a.glb'), 'https://voxels.world/sf/'))
+  assert.throws(() => resolveSculptedCarAssets(valor, new URLSearchParams('sculptedCarTrafficUrl=/\\evil.invalid/t.glb'), 'https://voxels.world/sf/'))
   assert.throws(() => resolveSculptedCarAssets(valor, new URLSearchParams('sculptedCarSha=abc')))
-  ok('manifest registry, validation, multi-vehicle params & opt-in query switches')
+  // Multi-car scoped overrides isolate per-vehicle URLs cleanly.
+  const multiQ = new URLSearchParams('sculptedCar=valor_duelist,marconi_3&sculptedCarUrl.marconi_3=/workbench/asset/sculpted/marconi_3/custom.glb')
+  const multiMarconi = resolveSculptedCarAssets(marconi, multiQ, 'https://voxels.world/sf/')
+  assert.equal(multiMarconi.near.urls[0], 'https://voxels.world/workbench/asset/sculpted/marconi_3/custom.glb')
+
+  // Verify the actual dev workbench router serves `.glb` on the registered path and rejects bad extensions/traversal.
+  const tmpWb = mkdtempSync(join(tmpdir(), 'vw-sculpted-wb-'))
+  try {
+    const stagedDir = join(tmpWb, 'sculpted', 'valor_duelist')
+    mkdirSync(stagedDir, { recursive: true })
+    const synthGlb = new Uint8Array(buildSyntheticCarGlb({ fullRig: true }))
+    writeFileSync(join(stagedDir, 'near.glb'), synthGlb)
+    const responses = []
+    const wb = createWorkbenchHandler({
+      root: tmpWb,
+      workbenchDir: tmpWb,
+      studioOn: true,
+      workbenchOn: true,
+      send: (_res, code, body, type) => responses.push({ code, body, type }),
+      readJsonBody: async () => ({}),
+      isLoopbackReq: () => true,
+    })
+    const handledOk = await wb.handleWorkbenchRoute(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL('http://127.0.0.1:5740/workbench/asset/sculpted/valor_duelist/near.glb'),
+    )
+    assert.equal(handledOk, true)
+    assert.equal(responses[0].code, 200)
+    assert.equal(responses[0].type, 'model/gltf-binary')
+    assert.equal(responses[0].body.byteLength, synthGlb.byteLength)
+
+    await wb.handleWorkbenchRoute(
+      { method: 'GET', headers: {}, socket: { remoteAddress: '127.0.0.1' } },
+      {},
+      new URL('http://127.0.0.1:5740/workbench/asset/sculpted/valor_duelist/secret.txt'),
+    )
+    assert.equal(responses[1].code, 403, 'unsupported extension remains blocked')
+  } finally {
+    rmSync(tmpWb, { recursive: true, force: true })
+  }
+  ok('manifest registry, validation, multi-vehicle params, workbench .glb router & opt-in query switches')
 }
 
 // ── 2. Vehicle-agnostic module hygiene (ZERO Valor-specific shaders/decoders/globals) ──
@@ -441,7 +521,35 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   assert.ok(Math.abs(f32[11] - 1.0) < 1e-4 && Math.abs(f32[12] - 0.5) < 1e-4 && Math.abs(f32[13] - (-0.2)) < 1e-4, 'arbitrary node quaternion rotation applied')
   // Partial rig rejects when strictRig: true.
   await assert.rejects(() => decodeSculptedGlb(rotGlb, { strictRig: true }), /missing required rig bones/)
-  ok('synthetic in-memory glTF 2.0 decode, PBR extensions, PNG mips & node rotation')
+
+  // Nested non-uniform parent scale [2,1,1] + child 90° Z rotation preserves exact glTF affine order.
+  const nestedGlb = buildSyntheticCarGlb({ fullRig: false, nestedScaleRotate: true })
+  const nestedDecoded = await decodeSculptedGlb(nestedGlb, { strictRig: false })
+  const nf = new Float32Array(nestedDecoded.geo)
+  // Local vertex 1 = [0.2, 0, 0] -> Rz(+90°) -> [0, 0.2, 0] -> S(2,1,1) -> [0, 0.2, 0].
+  // Local vertex 2 = [0, 0.2, 0] -> Rz(+90°) -> [-0.2, 0, 0] -> S(2,1,1) -> [-0.4, 0, 0].
+  assert.ok(Math.abs(nf[11] - 0) < 1e-4 && Math.abs(nf[12] - 0.2) < 1e-4, 'nested S*R vertex 1 exact')
+  assert.ok(Math.abs(nf[22] - (-0.4)) < 1e-4 && Math.abs(nf[23] - 0) < 1e-4, 'nested S*R vertex 2 exact (X scaled after Z rot)')
+
+  // Strict rig rejects missing wheel-roll nodes (hubs present, zero roll bones).
+  const noRollGlb = buildSyntheticCarGlb({ fullRig: true, omitRollNodes: true })
+  await assert.rejects(() => decodeSculptedGlb(noRollGlb, { strictRig: true }), /missing required rig bones/)
+  // Prefixed roll node names (`Wheel_FL_Roll`) are recognized cleanly too.
+  const prefixedRollGlb = buildSyntheticCarGlb({ fullRig: true, prefixedRollNames: true })
+  const prefixedDecoded = await decodeSculptedGlb(prefixedRollGlb, { strictRig: true })
+  assert.equal(prefixedDecoded.info.rigPresentMask, 0xffff)
+
+  // Wheelbase validation, out-of-bounds index rejection, and unsupported extensionsRequired rejection.
+  assert.ok(Math.abs(decoded.info.wheelbaseMeters - 2.8) < 1e-4)
+  await assert.rejects(
+    () => decodeSculptedGlb(fullGlb, { expectedWheelbaseMeters: 4.5 }),
+    /wheelbase mismatch/,
+  )
+  const badIdxGlb = buildSyntheticCarGlb({ fullRig: false, badIndex: true })
+  await assert.rejects(() => decodeSculptedGlb(badIdxGlb), /out of vertex bounds/)
+  const dracoGlb = buildSyntheticCarGlb({ fullRig: false, extensionsRequired: ['KHR_draco_mesh_compression'] })
+  await assert.rejects(() => decodeSculptedGlb(dracoGlb), /unsupported required glTF extension/)
+  ok('synthetic in-memory glTF 2.0 decode, affine S*R, strict roll rig, wheelbase & bounds checks')
 }
 
 // ── 4. Rig matrix math (doors, wheel susp/steer/roll/detach, cabin controls & anchors) ──
@@ -531,7 +639,16 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   const ident = new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1])
   pivotBoneMatrix(m, 0, ident, [0, 0, 0], [0, 1, 0], Math.PI / 2)
   assert.ok(Math.abs(m[0]) < 1e-5 && Math.abs(m[2] - (-1)) < 1e-5)
-  ok('16-bone rig matrix math, door/wheel/cabin kinematics & anchor helpers')
+  // Reversing driven vehicle alongside a stationary second instance: keyed driver telemetry affects only the driven car.
+  const twoCarBuf = new Float32Array(SCULPTED_POSE_WORDS * 2)
+  const parkedCar = { ...car, key: 99, lamps: [0, 0, 0, 1] }
+  const revDriver = { carKey: 42, rpm: 0.4, kmh: -24, gear: -1, throttle: 0.5 }
+  fillSculptedRig(twoCarBuf, 0, car, [64, 0, 0], decoded.rig, manifest, wheelState, 0, null, revDriver)
+  fillSculptedRig(twoCarBuf, SCULPTED_POSE_WORDS, parkedCar, [64, 0, 0], decoded.rig, manifest, undefined, 0, null, undefined)
+  assert.equal(twoCarBuf[524], 1, 'reversing driven car selects Reverse gear (1)')
+  assert.equal(twoCarBuf[SCULPTED_POSE_WORDS + 524], 0, 'stationary second car stays in Park (0)')
+  assert.ok(twoCarBuf[515] > 0 && twoCarBuf[SCULPTED_POSE_WORDS + 515] === 0, 'digital speed applies only to driven car')
+  ok('16-bone rig matrix math, door/wheel/cabin kinematics, keyed telemetry & anchor helpers')
 }
 
 // ── 5. Unified `husk-street.ts` integration & `#2160` reflection inclusion ──
@@ -604,7 +721,7 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
   stockStreet.unload()
 
   // Opted-in sculpted car street: loads GLB, draws solid/glass/aux/shadow, ownsWheel, and feeds collectReflectionBodies!
-  const glbBytes = buildSyntheticCarGlb({ fullRig: true, sceneName: 'Valor Mock' })
+  const glbBytes = buildSyntheticCarGlb({ fullRig: true, sceneName: 'Valor Mock', frontWheelX: 1.554, rearWheelX: -1.397 })
   const origFetch = globalThis.fetch
   globalThis.fetch = async (url) => ({
     ok: true,
@@ -644,6 +761,8 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
     assert.equal(street.ownsWheel?.(999), false)
 
     // CRITICAL (#2160): shared reflection collector automatically includes sculpted cars!
+    // Per-car paint overrides do not diverge reflection paint from visible sculpted albedo until repainting lands.
+    street.setCarPaint(77, { color: [0.05, 0.9, 0.1], finish: 0, metallic: 0, roughness: 0.2, coat: 1 })
     const reflBodies = []
     const added = street.collectReflectionBodies?.(reflBodies, [10, 0, 0]) ?? 0
     assert.equal(added, 1, 'sculpted car automatically collected for wet-road reflections (#2160)')
@@ -651,6 +770,12 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
     assert.equal(reflBodies[0].cabinFrac, VALOR_DUELIST_MANIFEST.cabinFrac)
     assert.equal(reflBodies[0].isPlayer, true)
     assert.ok(Math.abs(reflBodies[0].headLamp - 1.2) < 1e-5)
+
+    // Cabin & steering grip hooks exposed cleanly via HuskStreetPass (zero globalThis).
+    const cabinAdj = street.driverCabinFor?.('valor_duelist', [48, 14, 21], { seat: [24, 2, 10.5], floorY: 2, ceilY: 11, halfW: 3 })
+    assert.ok(cabinAdj && cabinAdj.halfW === VALOR_DUELIST_MANIFEST.cabin.halfWidthCells)
+    const gripAdj = street.steeringGripLocalFor?.('valor_duelist', [48, 14, 21], 0.15)
+    assert.ok(gripAdj && gripAdj.left[2] < gripAdj.right[2])
 
     // Prepare + draw solid/glass/aux + shadow passes cleanly.
     const dummyBuf = mock.device.createBuffer({ label: 'dummy', size: 256 })
@@ -699,8 +824,9 @@ function buildSyntheticCarGlb({ fullRig = true, sceneName = 'Synthetic Prototype
 }
 
 // ── 6. Optional real cached Valor GLB validation (skipped cleanly in CI) ─────
-const CACHED_VALOR_NEAR = '/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/near/car.glb'
-const CACHED_VALOR_TRAFFIC = '/home/pasha_knz/.cache/vw-astra-blender-valor-runtime/traffic/car.glb'
+const CACHE_BASE = join(homedir(), '.cache', 'vw-astra-blender-valor-runtime')
+const CACHED_VALOR_NEAR = join(CACHE_BASE, 'near', 'car.glb')
+const CACHED_VALOR_TRAFFIC = join(CACHE_BASE, 'traffic', 'car.glb')
 if (existsSync(CACHED_VALOR_NEAR)) {
   const bytes = readFileSync(CACHED_VALOR_NEAR)
   const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
@@ -711,6 +837,7 @@ if (existsSync(CACHED_VALOR_NEAR)) {
     rig: VALOR_DUELIST_MANIFEST.rig,
     display: VALOR_DUELIST_MANIFEST.display,
     defaultDoorOpenDegrees: VALOR_DUELIST_MANIFEST.door.defaultOpenDegrees,
+    expectedWheelbaseMeters: VALOR_DUELIST_MANIFEST.wheelbaseMeters,
     strictRig: true,
   })
   assert.equal(decoded.info.rigPresentMask, 0xffff, 'real Valor near GLB has all 16 rig bones')

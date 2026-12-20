@@ -1003,13 +1003,23 @@ export function living(o: LivingOptions): Living {
       const at = ls.riding && where(ls.riding)
       if (!ls.riding || !at) return null
       // On the seat where the body is now (its middle of mass is where the core found it, not the box's middle, #333).
-      const cabin = ls.riding.cabin
+      const hs = huskStreet()
+      const cabin = (ls.riding.modelId && ls.riding.cabin && hs?.driverCabinFor?.(ls.riding.modelId, ls.riding.size, ls.riding.cabin)) || ls.riding.cabin
       const localSeat: readonly [number, number, number] = cabin
         ? cabin.seat
         : ls.riding.seats?.[0] ?? [ls.riding.size[0] / 2, Math.max(0, ls.riding.size[1] / 2 - 3), ls.riding.size[2] / 2]
       const placed = placeOf(ls.riding, localSeat)
       const fallbackOff = placed ? null : turned(at.rot, ls.riding.seat ?? [0, -3, 0])
       const worldAt: [number, number, number] = placed ?? [at.at[0] + fallbackOff![0], at.at[1] + fallbackOff![1], at.at[2] + fallbackOff![2]]
+      let steeringGrip: { readonly left: [number, number, number]; readonly right: [number, number, number] } | undefined
+      if (ls.riding.modelId && hs?.steeringGripLocalFor) {
+        const localGrips = hs.steeringGripLocalFor(ls.riding.modelId, ls.riding.size, ls.wheelDriveNow?.steer ?? 0)
+        if (localGrips) {
+          const left = placeOf(ls.riding, localGrips.left)
+          const right = placeOf(ls.riding, localGrips.right)
+          if (left && right) steeringGrip = { left, right }
+        }
+      }
       const lf = FRONTS[ls.riding.motor.front] ?? FRONTS[0]
       return {
         at: worldAt,
@@ -1018,6 +1028,7 @@ export function living(o: LivingOptions): Living {
         frame: [...at.rot] as [number, number, number, number],
         enclosed: cabin?.enclosed ?? false,
         ...(cabin?.enclosed ? { cabinHeight: +(cabin.ceilY - cabin.floorY).toFixed(2), cabinHalfW: cabin.halfW } : {}),
+        ...(steeringGrip ? { steeringGrip } : {}),
       }
     },
     get near() { return ls.near },

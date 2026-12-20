@@ -26,8 +26,26 @@ const GLB_CHUNK_BIN = 0x004e4942 // 'BIN\0'
 const PNG_MAGIC = 0x89504e47
 const PNG_IDAT = 0x49444154
 const CORNERS = ['FL', 'FR', 'RL', 'RR'] as const
+const SUPPORTED_EXTENSIONS = new Set([
+  'KHR_materials_clearcoat',
+  'KHR_materials_specular',
+  'KHR_materials_ior',
+  'KHR_materials_sheen',
+  'KHR_materials_transmission',
+  'KHR_materials_emissive_strength',
+])
 
-type Quat = readonly [number, number, number, number]
+type Mat4 = readonly [
+  number, number, number, number,
+  number, number, number, number,
+  number, number, number, number,
+  number, number, number, number,
+]
+type Mat3 = readonly [
+  number, number, number,
+  number, number, number,
+  number, number, number,
+]
 type TextureKind = 'srgb' | 'linear' | 'normal'
 type SectionKind = 'exterior' | 'wheels' | 'interior'
 
@@ -132,6 +150,7 @@ interface GltfSamplerJson {
 }
 
 interface GltfDocumentJson {
+  readonly extensionsRequired?: readonly string[]
   readonly scene?: number
   readonly scenes?: readonly { readonly name?: string; readonly nodes?: readonly number[] }[]
   readonly buffers?: readonly { readonly uri?: string; readonly byteLength?: number }[]
@@ -158,6 +177,8 @@ export interface SculptedCarDecodeOptions {
   readonly defaultDoorOpenDegrees?: number
   /** Require all 16 rig bones to be discovered in the GLB (overrides `rig.strictRig`). */
   readonly strictRig?: boolean
+  /** Optional manifest wheelbase (meters); validated against decoded front/rear wheel hubs when all 4 hubs exist. */
+  readonly expectedWheelbaseMeters?: number
 }
 
 export interface SculptedRigBone {
@@ -221,6 +242,7 @@ export interface SculptedDecodedInfo {
   readonly textures: number
   readonly rigPresentMask: number
   readonly missingBones: readonly string[]
+  readonly wheelbaseMeters: number | null
   readonly geometryMs: number
   readonly decodeMs: number
 }
@@ -372,27 +394,71 @@ function parseOpticalRoleExtra(raw: unknown): number | null {
   return null
 }
 
-function rotateVecByQuat(q: Quat, vx: number, vy: number, vz: number): [number, number, number] {
-  const [qx, qy, qz, qw] = q
-  const tx = 2 * (qy * vz - qz * vy)
-  const ty = 2 * (qz * vx - qx * vz)
-  const tz = 2 * (qx * vy - qy * vx)
+const MAT4_IDENTITY: Mat4 = [
+  1, 0, 0, 0,
+  0, 1, 0, 0,
+  0, 0, 1, 0,
+  0, 0, 0, 1,
+]
+
+function trsToMat4(
+  t: readonly number[] | undefined,
+  r: readonly number[] | undefined,
+  s: readonly number[] | undefined,
+): Mat4 {
+  const tx = t?.[0] ?? 0, ty = t?.[1] ?? 0, tz = t?.[2] ?? 0
+  const sx = s?.[0] ?? 1, sy = s?.[1] ?? 1, sz = s?.[2] ?? 1
+  const qx = r?.[0] ?? 0, qy = r?.[1] ?? 0, qz = r?.[2] ?? 0, qw = r?.[3] ?? 1
+  const qLen = Math.hypot(qx, qy, qz, qw) || 1
+  const x = qx / qLen, y = qy / qLen, z = qz / qLen, w = qw / qLen
+  const xx = x * x, yy = y * y, zz = z * z
+  const xy = x * y, xz = x * z, yz = y * z
+  const wx = w * x, wy = w * y, wz = w * z
   return [
-    vx + qw * tx + (qy * tz - qz * ty),
-    vy + qw * ty + (qz * tx - qx * tz),
-    vz + qw * tz + (qx * ty - qy * tx),
+    (1 - 2 * (yy + zz)) * sx, (2 * (xy + wz)) * sx, (2 * (xz - wy)) * sx, 0,
+    (2 * (xy - wz)) * sy, (1 - 2 * (xx + zz)) * sy, (2 * (yz + wx)) * sy, 0,
+    (2 * (xz + wy)) * sz, (2 * (yz - wx)) * sz, (1 - 2 * (xx + yy)) * sz, 0,
+    tx, ty, tz, 1,
   ]
 }
 
-function mulQuat(a: Quat, b: Quat): Quat {
-  const [ax, ay, az, aw] = a
-  const [bx, by, bz, bw] = b
-  const rx = aw * bx + ax * bw + ay * bz - az * by
-  const ry = aw * by - ax * bz + ay * bw + az * bx
-  const rz = aw * bz + ax * by - ay * bx + az * bw
-  const rw = aw * bw - ax * bx - ay * by - az * bz
-  const len = Math.hypot(rx, ry, rz, rw) || 1
-  return [rx / len, ry / len, rz / len, rw / len]
+function mulMat4(a: Mat4, b: Mat4): Mat4 {
+  const out = new Array<number>(16)
+  for (let col = 0; col < 4; col++) {
+    const b0 = b[col * 4], b1 = b[col * 4 + 1], b2 = b[col * 4 + 2], b3 = b[col * 4 + 3]
+    out[col * 4] = a[0] * b0 + a[4] * b1 + a[8] * b2 + a[12] * b3
+    out[col * 4 + 1] = a[1] * b0 + a[5] * b1 + a[9] * b2 + a[13] * b3
+    out[col * 4 + 2] = a[2] * b0 + a[6] * b1 + a[10] * b2 + a[14] * b3
+    out[col * 4 + 3] = a[3] * b0 + a[7] * b1 + a[11] * b2 + a[15] * b3
+  }
+  return out as unknown as Mat4
+}
+
+/** Upper-3x3 determinant and exact inverse-transpose normal matrix (cofactor matrix divided by det). */
+function normalMat3FromMat4(m: Mat4): { readonly det: number; readonly normalMat: Mat3 } {
+  const m00 = m[0], m10 = m[1], m20 = m[2]
+  const m01 = m[4], m11 = m[5], m21 = m[6]
+  const m02 = m[8], m12 = m[9], m22 = m[10]
+  const c00 = m11 * m22 - m12 * m21
+  const c10 = m02 * m21 - m01 * m22
+  const c20 = m01 * m12 - m02 * m11
+  const c01 = m12 * m20 - m10 * m22
+  const c11 = m00 * m22 - m02 * m20
+  const c21 = m02 * m10 - m00 * m12
+  const c02 = m10 * m21 - m11 * m20
+  const c12 = m01 * m20 - m00 * m21
+  const c22 = m00 * m11 - m01 * m10
+  const det = m00 * c00 + m01 * c01 + m02 * c02
+  const invDet = Math.abs(det) > 1e-12 ? 1 / det : 0
+  // Column-major inverse-transpose = cofactor matrix columns * (1 / det).
+  return {
+    det,
+    normalMat: [
+      c00 * invDet, c10 * invDet, c20 * invDet,
+      c01 * invDet, c11 * invDet, c21 * invDet,
+      c02 * invDet, c12 * invDet, c22 * invDet,
+    ],
+  }
 }
 
 function isVec3(v: unknown): v is Vec3 {
@@ -532,6 +598,11 @@ export async function decodeSculptedGlb(
 
   const sceneIndex = doc.scene ?? 0
   const scene = doc.scenes?.[sceneIndex]
+  if (Array.isArray(doc.extensionsRequired)) {
+    for (const ext of doc.extensionsRequired) {
+      need(SUPPORTED_EXTENSIONS.has(ext), `unsupported required glTF extension "${ext}"`)
+    }
+  }
   need(scene && Array.isArray(scene.nodes), 'missing default glTF scene')
   need(
     Array.isArray(doc.buffers) && doc.buffers.length === 1 && !doc.buffers[0]?.uri,
@@ -706,9 +777,8 @@ export async function decodeSculptedGlb(
 
   interface BatchItem {
     readonly prim: GltfPrimitiveJson
-    readonly pos: Vec3
-    readonly rot: Quat
-    readonly scale: Vec3
+    readonly worldMat: Mat4
+    readonly normalMat: Mat3
     readonly bone: number
     readonly role: number
     readonly name: string
@@ -747,8 +817,9 @@ export async function decodeSculptedGlb(
     if (currentBone !== 3 && currentBone !== 5 && currentBone !== 7 && currentBone !== 9) return false
     if (extras?.spins === true) return true
     if (name.endsWith(rollSuffix)) {
-      const prefix = name.slice(0, -rollSuffix.length)
-      return (CORNERS as readonly string[]).includes(prefix)
+      const stem = name.slice(0, -rollSuffix.length)
+      const corner = stem.startsWith(wheelPrefix) ? stem.slice(wheelPrefix.length) : stem
+      return (CORNERS as readonly string[]).includes(corner)
     }
     return false
   }
@@ -774,16 +845,13 @@ export async function decodeSculptedGlb(
   function walk(
     id: number,
     parentSection: SectionKind,
-    parentPos: Vec3,
-    parentRot: Quat,
-    parentScale: Vec3,
+    parentMat: Mat4,
     parentBone: number,
   ): void {
     need(!seenNodes.has(id), `cycle or duplicate node reference at node ${id}`)
     seenNodes.add(id)
     const n = doc.nodes![id]
     need(n, `missing node ${id}`)
-    need(!n.matrix, `node "${n.name ?? id}": matrix transform is not supported; use TRS`)
     const name = n.name ?? `node_${id}`
     const extras = n.extras
 
@@ -792,27 +860,21 @@ export async function decodeSculptedGlb(
     else if (name === 'Wheels' || extras?.section === 'wheels') section = 'wheels'
     else if (name === 'Interior' || extras?.section === 'interior') section = 'interior'
 
-    const lt = n.translation
-    const ls = n.scale
-    const lr = n.rotation
-    const localScale: Vec3 = ls ? [ls[0] ?? 1, ls[1] ?? 1, ls[2] ?? 1] : [1, 1, 1]
-    need(
-      localScale[0] > 0 && localScale[1] > 0 && localScale[2] > 0,
-      `node "${name}": non-positive scale is unsupported`,
-    )
-    const scaledT: [number, number, number] = lt
-      ? [(lt[0] ?? 0) * parentScale[0], (lt[1] ?? 0) * parentScale[1], (lt[2] ?? 0) * parentScale[2]]
-      : [0, 0, 0]
-    const rotT = rotateVecByQuat(parentRot, scaledT[0], scaledT[1], scaledT[2])
-    const pos: Vec3 = [parentPos[0] + rotT[0], parentPos[1] + rotT[1], parentPos[2] + rotT[2]]
-    const rot: Quat = lr
-      ? mulQuat(parentRot, [lr[0] ?? 0, lr[1] ?? 0, lr[2] ?? 0, lr[3] ?? 1])
-      : parentRot
-    const scale: Vec3 = [
-      parentScale[0] * localScale[0],
-      parentScale[1] * localScale[1],
-      parentScale[2] * localScale[2],
-    ]
+    let localMat: Mat4
+    if (n.matrix) {
+      need(
+        n.matrix.length === 16 && n.matrix.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
+          Math.abs(n.matrix[3]) < 1e-6 && Math.abs(n.matrix[7]) < 1e-6 && Math.abs(n.matrix[11]) < 1e-6 && Math.abs(n.matrix[15] - 1) < 1e-6,
+        `node "${name}": invalid affine 4x4 matrix`,
+      )
+      localMat = n.matrix as unknown as Mat4
+    } else {
+      localMat = trsToMat4(n.translation, n.rotation, n.scale)
+    }
+    const worldMat = mulMat4(parentMat, localMat)
+    const { det, normalMat } = normalMat3FromMat4(worldMat)
+    need(det > 1e-12, `node "${name}": zero or negative-determinant transform is unsupported`)
+    const pos: Vec3 = [worldMat[12], worldMat[13], worldMat[14]]
 
     let bone = parentBone
     const animExtra = typeof extras?.anim === 'string' ? extras.anim : ''
@@ -843,10 +905,11 @@ export async function decodeSculptedGlb(
           pivot: pos,
           axis: [0, 0, -1],
           openRadians: 0,
-          present: true,
+          present: false,
         }
       } else if (isRollNode(name, extras, bone)) {
         bone += 1
+        rig[bone] = { ...rig[bone], present: true }
       } else {
         let ctrlIdx = cabinControls.indexOf(name)
         if (ctrlIdx < 0 && typeof extras?.cabinControl === 'number' && Number.isInteger(extras.cabinControl)) {
@@ -887,7 +950,7 @@ export async function decodeSculptedGlb(
           group = { bucket, glass: m.glass, cabin: section === 'interior', tex: m.tex, items: [] }
           groups.set(key, group)
         }
-        group.items.push({ prim, pos, rot, scale, bone, role, name })
+        group.items.push({ prim, worldMat, normalMat, bone, role, name })
         nverts += posAcc.count
         nidx += idxAcc.count
         const tris = idxAcc.count / 3
@@ -898,12 +961,12 @@ export async function decodeSculptedGlb(
     }
 
     for (const childId of n.children ?? []) {
-      walk(childId, section, pos, rot, scale, bone)
+      walk(childId, section, worldMat, bone)
     }
   }
 
   for (const rootId of scene.nodes!) {
-    walk(rootId, 'exterior', [0, 0, 0], [0, 0, 0, 1], [1, 1, 1], 0)
+    walk(rootId, 'exterior', MAT4_IDENTITY, 0)
   }
 
   let rigPresentMask = 0
@@ -915,6 +978,18 @@ export async function decodeSculptedGlb(
   const strictRig = options.strictRig ?? options.rig?.strictRig ?? false
   if (strictRig) {
     need(missingBones.length === 0, `missing required rig bones: ${missingBones.join(', ')}`)
+  }
+  let decodedWheelbase: number | null = null
+  if (rig[3].present && rig[5].present && rig[7].present && rig[9].present) {
+    const frontX = (rig[3].pivot[0] + rig[5].pivot[0]) * 0.5
+    const rearX = (rig[7].pivot[0] + rig[9].pivot[0]) * 0.5
+    decodedWheelbase = Math.abs(frontX - rearX)
+    if (options.expectedWheelbaseMeters !== undefined && Number.isFinite(options.expectedWheelbaseMeters)) {
+      need(
+        Math.abs(decodedWheelbase - options.expectedWheelbaseMeters) <= 0.15,
+        `wheelbase mismatch: decoded ${decodedWheelbase.toFixed(3)} m vs manifest ${options.expectedWheelbaseMeters.toFixed(3)} m`,
+      )
+    }
   }
   need(nverts > 0 && nidx > 0, 'GLB contains no renderable triangles')
 
@@ -932,7 +1007,7 @@ export async function decodeSculptedGlb(
 
   const batches: SculptedDecodedBatch[] = sortedGroups.map((group) => {
     const first = ii
-    for (const { prim, pos, rot, scale, bone, role, name } of group.items) {
+    for (const { prim, worldMat, normalMat, bone, role, name } of group.items) {
       const attrs = prim.attributes
       const xyz = readAccessorValues(doc, buffer, binOffset, binLen, attrs.POSITION, 3)
       const nor = readAccessorValues(doc, buffer, binOffset, binLen, attrs.NORMAL, 3)
@@ -949,18 +1024,32 @@ export async function decodeSculptedGlb(
         : null
       const ix = readAccessorValues(doc, buffer, binOffset, binLen, prim.indices!, 1)
 
+      const vertCount = xyz.length / 3
+      need(nor.length === vertCount * 3, `node "${name}": NORMAL count does not match POSITION`)
+      if (tan) need(tan.length === vertCount * 4, `node "${name}": TANGENT count does not match POSITION`)
+      if (uv) need(uv.length === vertCount * 2, `node "${name}": TEXCOORD_0 count does not match POSITION`)
+      if (col) need(col.length === vertCount * colComp, `node "${name}": COLOR_0 count does not match POSITION`)
+
       const uvScale = uv instanceof Uint16Array ? 1 / 65535 : uv instanceof Uint8Array ? 1 / 255 : 1
       const matIndex = prim.material ?? 0
       need(matIndex <= 255, `material index ${matIndex} exceeds uint8 vertex attribute limit`)
 
       for (let i = 0; i < ix.length; i++) {
-        indices[ii++] = vi + ix[i]
+        const localIdx = ix[i]
+        need(localIdx < vertCount, `node "${name}": index ${localIdx} out of vertex bounds (${vertCount})`)
+        indices[ii++] = vi + localIdx
       }
 
-      const vertCount = xyz.length / 3
       const matchDisplay = Boolean(displaySpec && name === displaySpec.nodeName)
       const zeroBounds = matchDisplay ? displaySpec!.zeroGlyphBounds : undefined
       const gearBounds = matchDisplay ? displaySpec!.gearBarBounds : undefined
+      const m0 = worldMat[0], m1 = worldMat[1], m2 = worldMat[2]
+      const m4 = worldMat[4], m5 = worldMat[5], m6 = worldMat[6]
+      const m8 = worldMat[8], m9 = worldMat[9], m10 = worldMat[10]
+      const m12 = worldMat[12], m13 = worldMat[13], m14 = worldMat[14]
+      const n0 = normalMat[0], n1 = normalMat[1], n2 = normalMat[2]
+      const n3 = normalMat[3], n4 = normalMat[4], n5 = normalMat[5]
+      const n6 = normalMat[6], n7 = normalMat[7], n8 = normalMat[8]
 
       for (let i = 0; i < vertCount; i++, vi++) {
         const byteOff = vi * SCULPTED_VERTEX_STRIDE
@@ -970,23 +1059,28 @@ export async function decodeSculptedGlb(
         const lx = xyz[i * 3]
         const ly = xyz[i * 3 + 1]
         const lz = xyz[i * 3 + 2]
-        const rp = rotateVecByQuat(rot, lx * scale[0], ly * scale[1], lz * scale[2])
-        f32[fOff] = pos[0] + rp[0]
-        f32[fOff + 1] = pos[1] + rp[1]
-        f32[fOff + 2] = pos[2] + rp[2]
+        f32[fOff] = m0 * lx + m4 * ly + m8 * lz + m12
+        f32[fOff + 1] = m1 * lx + m5 * ly + m9 * lz + m13
+        f32[fOff + 2] = m2 * lx + m6 * ly + m10 * lz + m14
 
-        const rn = rotateVecByQuat(rot, nor[i * 3] / scale[0], nor[i * 3 + 1] / scale[1], nor[i * 3 + 2] / scale[2])
-        const nLen = Math.hypot(rn[0], rn[1], rn[2]) || 1
-        i16[sOff + 6] = packSnorm16(rn[0] / nLen)
-        i16[sOff + 7] = packSnorm16(rn[1] / nLen)
-        i16[sOff + 8] = packSnorm16(rn[2] / nLen)
+        const nx0 = nor[i * 3], ny0 = nor[i * 3 + 1], nz0 = nor[i * 3 + 2]
+        const rnx = n0 * nx0 + n3 * ny0 + n6 * nz0
+        const rny = n1 * nx0 + n4 * ny0 + n7 * nz0
+        const rnz = n2 * nx0 + n5 * ny0 + n8 * nz0
+        const nLen = Math.hypot(rnx, rny, rnz) || 1
+        i16[sOff + 6] = packSnorm16(rnx / nLen)
+        i16[sOff + 7] = packSnorm16(rny / nLen)
+        i16[sOff + 8] = packSnorm16(rnz / nLen)
 
         if (tan) {
-          const rt = rotateVecByQuat(rot, tan[i * 4] * scale[0], tan[i * 4 + 1] * scale[1], tan[i * 4 + 2] * scale[2])
-          const tLen = Math.hypot(rt[0], rt[1], rt[2]) || 1
-          i16[sOff + 10] = packSnorm16(rt[0] / tLen)
-          i16[sOff + 11] = packSnorm16(rt[1] / tLen)
-          i16[sOff + 12] = packSnorm16(rt[2] / tLen)
+          const tx0 = tan[i * 4], ty0 = tan[i * 4 + 1], tz0 = tan[i * 4 + 2]
+          const rtx = m0 * tx0 + m4 * ty0 + m8 * tz0
+          const rty = m1 * tx0 + m5 * ty0 + m9 * tz0
+          const rtz = m2 * tx0 + m6 * ty0 + m10 * tz0
+          const tLen = Math.hypot(rtx, rty, rtz) || 1
+          i16[sOff + 10] = packSnorm16(rtx / tLen)
+          i16[sOff + 11] = packSnorm16(rty / tLen)
+          i16[sOff + 12] = packSnorm16(rtz / tLen)
           i16[sOff + 9] = packSnorm16(tan[i * 4 + 3])
         } else {
           i16[sOff + 9] = 0
@@ -1056,6 +1150,7 @@ export async function decodeSculptedGlb(
       textures: images.length,
       rigPresentMask,
       missingBones,
+      wheelbaseMeters: decodedWheelbase,
       geometryMs,
       decodeMs: performance.now() - start,
     },

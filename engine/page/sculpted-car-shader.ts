@@ -123,20 +123,23 @@ fn sculptedDigitBits(val: u32) -> u32 {
   return (word >> ((val & 3u) * 7u)) & 127u;
 }
 
-// Generic 7-segment numeric readout in display-local millimetres (centered around displayBounds.y).
-fn sculptedSevenSeg(xy: vec2f, value: u32, centerY: f32, footprint: f32) -> f32 {
+// Generic 7-segment numeric readout in display-local millimetres, scaled to manifest display height.
+fn sculptedSevenSeg(xy: vec2f, value: u32, centerY: f32, halfHeight: f32, footprint: f32) -> f32 {
   let digits = select(select(1u, 2u, value > 9u), 3u, value > 99u);
+  let scale = 19.0 / max(halfHeight, 1.0);
+  let sx = xy.x * scale;
+  let sy = (xy.y - centerY) * scale;
   let stepX = select(23.2, 16.2, digits == 3u);
-  let col = clamp(i32(floor(xy.x / stepX + f32(digits) * 0.5)), 0, i32(digits) - 1);
+  let col = clamp(i32(floor(sx / stepX + f32(digits) * 0.5)), 0, i32(digits) - 1);
   let place = digits - 1u - u32(col);
   let val = (value / select(select(1u, 10u, place == 1u), 100u, place == 2u)) % 10u;
   let bits = sculptedDigitBits(val);
   let center = (f32(col) + 0.5 - f32(digits) * 0.5) * stepX;
-  let x = xy.x - center;
-  let y = xy.y - centerY;
+  let x = sx - center;
+  let y = sy;
   let hw = stepX * 0.316;
   let r = select(1.94, 1.62, digits == 3u);
-  let a = max(0.16, min(2.2, footprint * 0.5));
+  let a = max(0.16, min(2.2, footprint * scale * 0.5));
   let hmask = select(select(8u, 1u, y > 0.0), 64u, abs(y) < 7.4);
   let vmask = select(select(16u, 4u, x > 0.0), select(32u, 2u, x > 0.0), y > 0.0);
   let dh = length(vec2f(max(abs(x) - hw + 0.68, 0.0), min(abs(y), abs(abs(y) - 14.8))));
@@ -272,7 +275,13 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
         abs(q.y - modelParams.displayBounds.y) < modelParams.displayBounds.z &&
         planeDist < modelParams.displayBounds.w
       ) {
-        em += modelParams.displayColor.rgb * sculptedSevenSeg(q.zy, u32(bulbs.w), modelParams.displayBounds.y, fw * modelParams.scale.z);
+        em += modelParams.displayColor.rgb * sculptedSevenSeg(
+          q.zy,
+          u32(bulbs.w),
+          modelParams.displayBounds.y,
+          modelParams.displayBounds.z,
+          fw * modelParams.scale.z,
+        );
       }
     }
     if (in.ids.z == 1u) {

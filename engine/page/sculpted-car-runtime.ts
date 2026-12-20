@@ -126,7 +126,7 @@ export interface SculptedCarRuntime {
   manifestFor(modelId: string): SculptedCarManifest | null
   paintFallbackFor(modelId: string): Vec3 | null
   cabinFracFor(modelId: string): number | null
-  warm(format: GPUTextureFormat): Promise<void>
+  warm(format: GPUTextureFormat, warmShadows?: boolean): Promise<void>
   loadModel(modelId: string): Promise<SculptedLoadAssetResult>
   resetFrame(): void
   planCar(modelId: string, planned: HuskPlanned, heroCarKey?: number): void
@@ -242,6 +242,7 @@ async function fetchAndDecodeTier(
     rig: manifest.rig,
     display: manifest.display,
     defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
+    expectedWheelbaseMeters: manifest.wheelbaseMeters,
   }
   const decoded = await decodeBytesOffThread(bytes, decodeOptions)
   const decodeMs = performance.now() - decodeStart
@@ -390,6 +391,9 @@ export function createSculptedCarRuntime(
   let wheelsNow: HuskStreetInput['wheels']
   let rainNow = 0
   const ownedWheelIds = new Set<number>()
+  const warnedCap = new Set<string>()
+  const warnedShadowCap = new Set<string>()
+  const warnedTrafficFallback = new Set<string>()
 
   const pipes: Partial<Record<'solid0' | 'solid1' | 'glass0' | 'glass1' | 'aux' | 'shadow', GPURenderPipeline>> = {}
   let warmedFormat: GPUTextureFormat | null = null
@@ -405,16 +409,18 @@ export function createSculptedCarRuntime(
     return module
   }
 
-  async function warm(format: GPUTextureFormat): Promise<void> {
+  async function warm(format: GPUTextureFormat, warmShadows = true): Promise<void> {
     if (unloaded) return
-    if (warmedFormat === format && pipes.shadow && pipes.solid0 && pipes.glass0 && pipes.aux) return
+    if (warmedFormat === format && pipes.solid0 && pipes.glass0 && pipes.aux && (!warmShadows || pipes.shadow)) return
     if (warmInFlight) return warmInFlight
 
     warmInFlight = (async () => {
-      const [colorModule, shadowModule] = await Promise.all([
-        compileShaderModule(SCULPTED_CAR_COLOR_WGSL, 'sculpted-car-pbr'),
-        compileShaderModule(SCULPTED_CAR_SHADOW_WGSL, 'sculpted-car-shadow'),
-      ])
+      const [colorModule, shadowModule]: [GPUShaderModule, GPUShaderModule | null] = warmShadows
+        ? await Promise.all([
+          compileShaderModule(SCULPTED_CAR_COLOR_WGSL, 'sculpted-car-pbr'),
+          compileShaderModule(SCULPTED_CAR_SHADOW_WGSL, 'sculpted-car-shadow'),
+        ])
+        : [await compileShaderModule(SCULPTED_CAR_COLOR_WGSL, 'sculpted-car-pbr'), null]
       if (unloaded) return
 
       const reg = (
@@ -455,36 +461,40 @@ export function createSculptedCarRuntime(
         })
       }
 
-      const shadowTask = gpu.warmShadowPipelineFor('solid').then((standard) =>
-        reg('shadow', {
-          layout: device.createPipelineLayout({
-            label: 'sculpted-car-cascade',
-            bindGroupLayouts: [standard.getBindGroupLayout(0), shadowModelLayout],
-          }),
-          vertex: {
-            module: shadowModule,
-            entryPoint: 'vs_sculpted_shadow',
-            buffers: [SHADOW_VERTEX_LAYOUT],
-          },
-          primitive: { cullMode: 'none' },
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'less',
-            depthBias: 1,
-            depthBiasSlopeScale: 1.5,
-          },
-        }),
-      )
-
-      await Promise.all([
+      const tasks: Promise<unknown>[] = [
         makeColor(false, false),
         makeColor(false, true),
         makeColor(true, false),
         makeColor(true, true),
         makeColor(false, false, true),
-        shadowTask,
-      ])
+      ]
+      if (warmShadows && shadowModule) {
+        tasks.push(
+          gpu.warmShadowPipelineFor('solid').then((standard) =>
+            reg('shadow', {
+              layout: device.createPipelineLayout({
+                label: 'sculpted-car-cascade',
+                bindGroupLayouts: [standard.getBindGroupLayout(0), shadowModelLayout],
+              }),
+              vertex: {
+                module: shadowModule,
+                entryPoint: 'vs_sculpted_shadow',
+                buffers: [SHADOW_VERTEX_LAYOUT],
+              },
+              primitive: { cullMode: 'none' },
+              depthStencil: {
+                format: 'depth32float',
+                depthWriteEnabled: true,
+                depthCompare: 'less',
+                depthBias: 1,
+                depthBiasSlopeScale: 1.5,
+              },
+            }),
+          ),
+        )
+      }
+
+      await Promise.all(tasks)
       if (!unloaded) warmedFormat = format
     })().finally(() => {
       warmInFlight = null
@@ -625,6 +635,9 @@ export function createSculptedCarRuntime(
       secondary = uploadTier(slot, trafficData.decoded, trafficData.fetchMs, trafficData.decodeMs, trafficData.url, 1)
       slot.tiers.push(secondary)
       primary.model.levels.push({ level: 1, triangles: secondary.info.triangles, draws: [] })
+    } else if (slot.assets.traffic && !warnedTrafficFallback.has(slot.id)) {
+      warnedTrafficFallback.add(slot.id)
+      console.warn(`[SculptedCar] "${slot.id}": optional traffic GLB unavailable; rendering all distances with near tier`)
     }
     await device.queue.onSubmittedWorkDone()
     if (unloaded) {
@@ -643,26 +656,36 @@ export function createSculptedCarRuntime(
     }
   }
 
-  function ensureDynamicCapacity(slot: SculptedModelSlot, count: number): void {
-    if (count > MAX_SCULPTED_CARS) {
-      throw new Error(`SculptedCar "${slot.id}": visible count ${count} exceeds capacity ${MAX_SCULPTED_CARS}`)
+  function ensureDynamicCapacity(slot: SculptedModelSlot, count: number): number {
+    let clamped = count
+    if (clamped > MAX_SCULPTED_CARS) {
+      if (!warnedCap.has(slot.id)) {
+        warnedCap.add(slot.id)
+        console.warn(`[SculptedCar] "${slot.id}": clamping visible count ${count} to capacity ${MAX_SCULPTED_CARS}`)
+      }
+      clamped = MAX_SCULPTED_CARS
     }
-    if (count <= slot.dynamicCap) return
+    if (clamped <= slot.dynamicCap) return clamped
     let nextCap = slot.dynamicCap
-    while (nextCap < count) nextCap = Math.min(MAX_SCULPTED_CARS, nextCap * 2)
+    while (nextCap < clamped) nextCap = Math.min(MAX_SCULPTED_CARS, nextCap * 2)
     const oldBuf = slot.dynamicBuf
     void device.queue.onSubmittedWorkDone().then(() => oldBuf.destroy(), () => oldBuf.destroy())
     slot.dynamicBuf = createPoseBuffer(`sculpted-poses-${slot.id}`, nextCap)
     slot.dynamicCap = nextCap
     slot.dynamicVersion++
     slot.cpu = new Float32Array(nextCap * SCULPTED_POSE_WORDS)
+    return clamped
   }
 
-  function ensureShadowCapacity(slot: SculptedModelSlot, count: number): void {
+  function ensureShadowCapacity(slot: SculptedModelSlot, count: number): boolean {
     if (count > MAX_SCULPTED_CARS) {
-      throw new Error(`SculptedCar "${slot.id}": shadow count ${count} exceeds capacity ${MAX_SCULPTED_CARS}`)
+      if (!warnedShadowCap.has(slot.id)) {
+        warnedShadowCap.add(slot.id)
+        console.warn(`[SculptedCar] "${slot.id}": clamping shadow casters to capacity ${MAX_SCULPTED_CARS}`)
+      }
+      return false
     }
-    if (count <= slot.shadowCap) return
+    if (count <= slot.shadowCap) return true
     let nextCap = slot.shadowCap
     while (nextCap < count) nextCap = Math.min(MAX_SCULPTED_CARS, nextCap * 2)
     const oldBuf = slot.shadowBuf
@@ -676,6 +699,7 @@ export function createSculptedCarRuntime(
     slot.shadowGroup = createShadowGroup(slot.id, slot.shadowBuf)
     slot.sunCpu = nextSunCpu
     slot.shadowLod = nextLod
+    return true
   }
 
   function bindSlot(slot: SculptedModelSlot, input: HuskStreetInput): void {
@@ -789,7 +813,8 @@ export function createSculptedCarRuntime(
       if (shown[i].level !== 0) slot.ordered.push(shown[i])
     }
 
-    ensureDynamicCapacity(slot, slot.totalCount)
+    slot.totalCount = ensureDynamicCapacity(slot, slot.ordered.length)
+    slot.nearCount = Math.min(slot.nearCount, slot.totalCount)
     bindSlot(slot, input)
 
     for (let i = 0; i < slot.totalCount; i++) {
@@ -899,7 +924,7 @@ export function createSculptedCarRuntime(
     const slot = byId.get(modelId)
     if (!slot || !slot.tiers.length) return
     const idx = slot.casts
-    ensureShadowCapacity(slot, idx + 1)
+    if (!ensureShadowCapacity(slot, idx + 1)) return
     const lod = Math.min(planned.level, slot.tiers.length - 1)
     slot.shadowLod[idx] = lod
     fillSculptedRig(

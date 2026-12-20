@@ -523,6 +523,14 @@ export interface HuskStreetPass {
   wheelIdOf?(name: string): string | undefined
   /** True when an active sculpted-car GLB renders this vehicle's wheels itself (#2162). */
   ownsWheel?(wheelId: number): boolean
+  /** Manifest-driven driver cabin seat bounds in local vehicle cells for an active sculpted car (#2162). */
+  driverCabinFor?<T extends { readonly seat: V3; readonly floorY: number; readonly ceilY: number; readonly halfW: number }>(
+    name: string,
+    size: V3,
+    baseCabin: T,
+  ): T | undefined
+  /** Manifest-driven left/right steering-wheel palm targets in local vehicle cells (#2162). */
+  steeringGripLocalFor?(name: string, size: V3, steerRad: number): { readonly left: V3; readonly right: V3 } | null
   /** Active opted-in sculpted-car model ids managed by this pass (#2162). */
   readonly sculptedModels?: readonly string[]
   /** Dispatches GPU frustum + Reversed-Z Hi-Z culling and mega-slab sync before `record` (#1495). */

@@ -215,7 +215,7 @@ const isFiniteV3 = (v: unknown): v is Vec3 =>
 
 const isSafeAssetUrl = (u: string): boolean => {
   const trimmed = u.trim()
-  if (!trimmed || /[\s\r\n]/.test(trimmed)) return false
+  if (!trimmed || /[\s\r\n\\]/.test(trimmed)) return false
   if (trimmed.startsWith('//')) return false
   if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false
   return !trimmed.includes('..')
@@ -349,9 +349,24 @@ export function resolveSculptedCarAssets(
   query?: Pick<URLSearchParams, 'get' | 'has'> | null,
   baseHref?: string,
 ): ResolvedSculptedCarAssets {
-  const toUrl = (p: string): string => (baseHref ? new URL(p, baseHref).href : p)
-  const overrideUrl = query?.get('sculptedCarUrl')?.trim() ?? ''
-  const overrideSha = query?.get('sculptedCarSha')?.trim() ?? ''
+  const baseOrigin = baseHref ? new URL(baseHref).origin : null
+  const toUrl = (p: string): string => {
+    if (!baseHref) return p
+    const resolved = new URL(p, baseHref)
+    if (resolved.origin !== baseOrigin) {
+      throw new Error(`SculptedCar asset URL escapes page origin: "${p}"`)
+    }
+    return resolved.href
+  }
+  const optedIn = query ? sculptedCarsParam(query) : []
+  const allowGlobalOverride = optedIn.length <= 1 || optedIn[0] === manifest.id
+  const readParam = (baseName: string): string => {
+    const scoped = query?.get(`${baseName}.${manifest.id}`)?.trim() ?? ''
+    if (scoped) return scoped
+    return allowGlobalOverride ? (query?.get(baseName)?.trim() ?? '') : ''
+  }
+  const overrideUrl = readParam('sculptedCarUrl')
+  const overrideSha = readParam('sculptedCarSha')
   if (overrideUrl && !isSafeAssetUrl(overrideUrl)) {
     throw new Error(`Invalid sculptedCarUrl override: "${overrideUrl}"`)
   }
@@ -364,8 +379,8 @@ export function resolveSculptedCarAssets(
   const nearSha = overrideSha || manifest.assets.near.sha256 || null
 
   const disableTraffic = query?.get('sculptedCarNoTraffic') === '1' || query?.get('sculptedCarNoTraffic') === 'true'
-  const trafficUrlOverride = query?.get('sculptedCarTrafficUrl')?.trim() ?? ''
-  const trafficShaOverride = query?.get('sculptedCarTrafficSha')?.trim() ?? ''
+  const trafficUrlOverride = readParam('sculptedCarTrafficUrl')
+  const trafficShaOverride = readParam('sculptedCarTrafficSha')
   if (trafficUrlOverride && !isSafeAssetUrl(trafficUrlOverride)) {
     throw new Error(`Invalid sculptedCarTrafficUrl override: "${trafficUrlOverride}"`)
   }
@@ -395,17 +410,15 @@ export const VALOR_DUELIST_MANIFEST: SculptedCarManifest = Object.freeze<Sculpte
   assets: {
     near: {
       urls: [
-        'sculpted/valor_duelist/near.glb',
         '/workbench/asset/sculpted/valor_duelist/near.glb',
-        '/workbench/asset/valor_near.glb',
+        'sculpted/valor_duelist/near.glb',
       ],
       sha256: null,
     },
     traffic: {
       urls: [
-        'sculpted/valor_duelist/traffic.glb',
         '/workbench/asset/sculpted/valor_duelist/traffic.glb',
-        '/workbench/asset/valor_traffic.glb',
+        'sculpted/valor_duelist/traffic.glb',
       ],
       sha256: null,
     },
