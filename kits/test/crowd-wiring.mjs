@@ -752,7 +752,7 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
       return Buffer.from(bytes).toString('base64')
     }
     const saloon = {
-      name: 'grey saloon', kind: 'car', size: [44, 15, 18],
+      name: 'grey saloon', kind: 'car', size: [44, 15, 18], sculpted: { base: 'x' },
       body: { palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) },
       motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] },
       looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: encodeSingleRun(44 * 15 * 18) }],

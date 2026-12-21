@@ -388,6 +388,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     name: 'blue saloon',
     kind: 'car',
     size: [44, 15, 20],
+    sculpted: { base: 'x' },
     body: { palette: [0, 1], runs: '13200:0' },
     looks: [{ size: [44, 15, 20], per: 1, low: [0, 0, 0], palette: [0, 1], runs: '13200:0' }],
     variants: [],
@@ -398,6 +399,7 @@ console.log('4. PlaceManifest activityProfile, speedUnit & Left-Hand Drive (LHD)
     name: 'red coupe',
     kind: 'car',
     size: [44, 15, 20],
+    sculpted: { base: 'x' },
     // Base64 varint RLE: count=13200 (0x90, 0x67), paletteIdx=1 (0x01)
     body: { palette: [0, 1], runs: Buffer.from([0x90, 0x67, 0x01]).toString('base64') },
     looks: [],

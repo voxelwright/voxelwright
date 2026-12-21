@@ -40,7 +40,7 @@ const mockCarJson = (name, kind = 'car', long = 47, wide = 21, tall = 16) => {
   do { let b = v & 127; v >>>= 7; if (v) b |= 128; bytes.push(b) } while (v)
   bytes.push(1)
   return {
-    name, kind, size: [long, tall, wide],
+    name, kind, size: [long, tall, wide], sculpted: { base: 'x' },
     body: { palette, runs: Buffer.from(bytes).toString('base64') },
     variants: [{ name: 'black', body: { palette, runs: Buffer.from(bytes).toString('base64') } }],
   }
