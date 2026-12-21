@@ -85,6 +85,12 @@ export interface WeaponHolder {
   yaw: number
 }
 
+/** What the rifle's vehicle probes found for one round, resolved once before damage and effects (#2266). */
+export interface VehicleShotResolution {
+  /** `'hit'`: a mounted pane took the round (already applied); `'miss'`: probed, body steel; absent: not probed. */
+  readonly glass?: 'hit' | 'miss'
+}
+
 export interface CombatToolCallbacks {
   /** Third-person holder when the player's character figure is drawn; null in first-person or flying mode. */
   holder?(): WeaponHolder | null
@@ -109,8 +115,12 @@ export interface CombatToolCallbacks {
   /** The swept blade this frame, for loose bodies it passes through (core `bodies_carve_capsule`). */
   carveCapsule?(a: Vec3, b: Vec3, radius: number): void
   igniteCell?(cell: Vec3): void
-  /** Launches the physical round and hands the host the same contact used for tracer and impact foley. */
-  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null): number
+  /**
+   * Launches the physical round and hands the host the same contact used for tracer and impact foley.
+   * `shot` says what the vehicle probes already resolved for this contact (#2266): a glass hit was
+   * applied once already, so the host must not dent the body for the same round.
+   */
+  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null, shot?: VehicleShotResolution): number
   /**
    * Optional vehicle tire-puncture probe called when a firearm ray hits a vehicle (`bodyId` or `car`, #2168).
    * Return the struck tire's world hit position and outward air-puff direction when the bullet punctures

@@ -1246,7 +1246,14 @@ export async function createCombatTools(
     const muzzleHit = blocked ? obstruction : (raycast?.(origin, shotDir, shotReach) ?? null)
     const end = muzzleHit?.pos ?? add(origin, mul(shotDir, shotReach))
 
-    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit)
+    // Resolve the round against vehicle tire and glass once, before damage, so the host never also dents the
+    // body for a pane the probe already broke (#2266); the same result feeds the impact effects below.
+    const flesh = muzzleHit ? muzzleHit.npcSeed !== undefined : false
+    const onVehicle = Boolean(muzzleHit && !flesh && (muzzleHit.bodyId || muzzleHit.car))
+    const tireHit = muzzleHit && onVehicle ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null) : null
+    const glassHit = muzzleHit && onVehicle && !tireHit ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null) : null
+    const glassProbed = Boolean(muzzleHit?.bodyId && !tireHit && cb.probeVehicleGlass)
+    cb.ballisticsFire?.(spec.ballisticCaliber, origin, shotDir, muzzleHit, glassHit ? { glass: 'hit' } : glassProbed ? { glass: 'miss' } : {})
     if (activeKind === 'rifle') {
       audio?.bulletCrack?.({ at: origin, speed: spec.muzzleSpeed / 10 })
       audio?.ak47?.({ at: origin, crack: false })
@@ -1328,13 +1335,6 @@ export async function createCombatTools(
     }
 
     if (!muzzleHit) return true
-    const flesh = muzzleHit.npcSeed !== undefined
-    const tireHit = !flesh && (muzzleHit.bodyId || muzzleHit.car)
-      ? (cb.probeVehicleTire?.(muzzleHit, origin, shotDir) ?? null)
-      : null
-    const glassHit = !flesh && !tireHit && (muzzleHit.bodyId || muzzleHit.car)
-      ? (cb.probeVehicleGlass?.(muzzleHit, origin, shotDir) ?? null)
-      : null
     const hard = !tireHit && !glassHit && (muzzleHit.hard || muzzleHit.mirror || muzzleHit.material === MAT.GLASS)
     const bits = spec.impactCaliber >= 2 ? 16 : 10
     if (flesh) {

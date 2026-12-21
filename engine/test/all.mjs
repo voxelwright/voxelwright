@@ -271,6 +271,7 @@ let checks = [
   ['auto-stores-card', 'node', ['../games/voxels-world/test/auto-stores-card.mjs'], false, here, { noCore: true, ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['police', 'node', ['../games/voxels-world/test/police.mjs'], false, here, { noCore: true }],
   ['combat-aim-rig', 'node', ['../games/voxels-world/test/combat-aim-rig.mjs'], false, here, { noCore: true }],
+  ['combat-vehicle-hits', 'node', ['../games/voxels-world/test/combat-vehicle-hits.mjs'], false, here, { noCore: true }],
   ['player-recovery', 'node', ['--test', '../games/voxels-world/test/player-recovery.mjs'], false, here, { noCore: true }],
   ['police-hud', 'node', ['../games/voxels-world/test/police-hud.mjs'], false, here, { ciSkip: 'launches Playwright Chromium (CI skips browser download)' }],
   ['boot-honest-gate', 'node', ['../games/voxels-world/test/boot-honest-gate.mjs'], false, here, { noCore: true }],

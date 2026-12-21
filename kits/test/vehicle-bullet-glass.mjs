@@ -26,7 +26,8 @@ import { createCombatTools } from '../combat/combat-tools.ts'
 import { VehicleDeformation } from '../../engine/page/crash-field.ts'
 import { DECAL_WGSL } from '../../engine/page/decals.ts'
 import { decodeSculptedGlb, SCULPTED_PANE_ID, SCULPTED_VERTEX_STRIDE } from '../../engine/page/sculpted-car-decode.ts'
-import { VALOR_DUELIST_MANIFEST } from '../../engine/page/sculpted-car-manifest.ts'
+import { sculptedCarFit, VALOR_DUELIST_MANIFEST } from '../../engine/page/sculpted-car-manifest.ts'
+import { streetShotLander } from '../open-world/street/street-shot.ts'
 import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS } from '../../engine/page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL } from '../../engine/page/sculpted-car-shader.ts'
 import * as glassDmg from '../../engine/page/vehicle-damage-glass.ts'
@@ -258,6 +259,7 @@ ok('pane glass types resolved from sculpted package roles and geometric forward-
   }
 
   let activeTarget = null
+  let dentCount = 0
   const tools = await createCombatTools(null, 'rgba16float', {
     combatAudio: {
       bulletImpact(mat, info) { glassImpactAudio.push({ mat, info }) },
@@ -295,10 +297,12 @@ ok('pane glass types resolved from sculpted package roles and geometric forward-
         shattered: res.shattered,
       }
     },
-    ballisticsFire: (_cal, _from, _dir, hit) => {
-      // Mirrors legacy origin/main combat-spells.ts:547 when glass probe did not intercept the hit.
+    ballisticsFire: (_cal, _from, _dir, hit, shot) => {
+      // The host's contract (combat-vehicle-hits.ts): the body takes the rifle's 38/2400 dent unless the glass
+      // probe already resolved this very round on a pane (#2266). Resolved after the fact, it would dent too.
       if (!hit || !activeTarget) return 0
-      if (typeof glassDmg.rayHitVehicleGlass !== 'function') {
+      if (shot?.glass !== 'hit') {
+        dentCount++
         dents.recordImpact(
           CAR_ID,
           { pos: carPose.at, rot: carPose.rot, cell: 0.25, born: { com: [94, 0, 40], size: [188, 56, 80] }, front: 0 },
@@ -378,7 +382,9 @@ ok('pane glass types resolved from sculpted package roles and geometric forward-
   // C. Shoot laminated front windscreen (Windshield) 4 times — MUST stay intact with growing crack web!
   const wsWorld = glassDmg.paneWorldCenterCells(SCULPTED_PANE_ID.WINDSHIELD, carPose)
   const burstsBeforeWs = shardBursts.length
+  const dentsBeforeWs = dentCount
   shootAt(wsWorld, [0.45, 0.89, 0], true)
+  assert.equal(dentCount - dentsBeforeWs, 0, 'a windscreen round is resolved once: glass, and no body dent for the same round')
   const ws1 = evalNow().panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.WINDSHIELD)
   assert.equal(ws1.glassType, 'laminated', 'Windshield is laminated')
   assert.equal(ws1.shattered, false, 'laminated Windshield stays intact (not shattered) on bullet hit 1')
@@ -431,6 +437,41 @@ ok('pane glass types resolved from sculpted package roles and geometric forward-
   assert.equal(poseBuf[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3], 0, 'SculptedPose.dash.w resets to 0 on repair')
   tools.destroy()
   ok('combat check: tempered panes shatter via #2186; laminated windscreen keeps glass with growing crack web')
+}
+
+// ── 2b. A parked car woken by a rifle round tests its panes along the real shot ray (#2266) ──
+{
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const parked = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: paneGeom, originMode: 'bottom-center' }
+  const y = 1.17 * cpm
+  // The street's outer box, entered from behind: 23.5 cells back, ~10 cells short of the rear pane.
+  const boxFace = [-23.5, y, 0]
+  const origin = [-300, y, 0]
+  assert.equal(glassDmg.rayHitVehicleGlass(parked, boxFace, undefined, [1, 0, 0], [-1, 0, 0]), null, 'precondition: the box face alone is too far from the rear pane to count')
+  const seen = []
+  let streetDents = 0
+  const alive = {
+    hitGlass: (_thing, at, n, o, d) => {
+      const g = glassDmg.rayHitVehicleGlass(parked, at, o, d, n)
+      seen.push(g)
+      return g
+    },
+    hit: () => { streetDents++ },
+  }
+  const shot = { origin: [...origin] }
+  const land = streetShotLander(alive, 'rifle', boxFace, [-1, 0, 0], [1, 0, 0], 38, 2400, shot)
+  shot.origin[0] = 0 // the round is long gone when the car wakes: the street keeps its own copy
+  land({ id: 7, alive: true }) // the woken body of a parked car (it had no bodyId when shot)
+  assert.equal(seen[0]?.paneId, SCULPTED_PANE_ID.BACKLIGHT, `a parked car shot from behind at 1.17 m reports Backlight (got ${seen[0]?.paneName ?? 'null'})`)
+  assert.equal(streetDents, 0, 'its glass hit leaves no body dent')
+
+  // A live car's round the shooter's probe already applied is not applied again; one on steel dents once.
+  seen.length = 0
+  streetShotLander(alive, 'rifle', boxFace, [-1, 0, 0], [1, 0, 0], 38, 2400, { origin, glass: 'hit' })({ id: 7, alive: true })
+  assert.equal(seen.length + streetDents, 0, 'a round resolved on glass by the probe: no second glass test, no dent')
+  streetShotLander(alive, 'rifle', boxFace, [-1, 0, 0], [1, 0, 0], 38, 2400, { origin, glass: 'miss' })({ id: 7, alive: true })
+  assert.equal(seen.length === 0 && streetDents === 1, true, 'a round the probe put on steel dents once, untested again')
+  ok('parked-car rounds keep the shot ray through the wake; each round lands on glass or body once')
 }
 
 // ── 3. WGSL bullet-hole & metal bare-ring hygiene + CPU-mirror contrast ──────

@@ -1066,7 +1066,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
         litAt = now
         mover.postMessage({ ignite: [cell[0], cell[1], cell[2]], radius: 2, tick: 0 } satisfies Ask)
       },
-      ballisticsFire: (caliber, from, dir, hit) => {
+      ballisticsFire: (caliber, from, dir, hit, shot) => {
         if (far || isResetInProgress() || blockIfShielded()) return 0
         fight({ op: 'ballistics', caliber, from: [...from], dir: [...dir] })
         const impactCal = caliber === 5 ? 0 : caliber === 6 ? 2 : caliber
@@ -1077,7 +1077,7 @@ export function createCombatAndSpells(deps: CombatSpellsDeps): CombatSpellsContr
           if (person && applyFolkShot({
             person, bone: hit.npcBone, pos: [...hit.pos], dist: hit.dist, alreadyRagdoll: hit.npcAlreadyRagdoll ?? false,
           }, dir, 'rifle', { caliber })) return 0
-        } else if (!hitVehicleBody(hit, dir, 'rifle')) {
+        } else if (!hitVehicleBody(hit, dir, 'rifle', from, shot)) {
           if (hit.bodyId) triggerHitmarker()
           else {
             pillars?.onBulletHit(hit.pos, hit.normal, hit.material, impactCal)

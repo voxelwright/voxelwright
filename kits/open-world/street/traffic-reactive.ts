@@ -8,6 +8,7 @@ import { enterGap, offerEnter } from '../../../engine/page/hud-enter.ts'
 import { huskStreet } from '../../../engine/page/husk-car.ts'
 import { blowForce } from '../../../engine/page/living/blows.ts'
 import { intersectRayObb, MAT, obbFromBottomCenter, type StreetCarHit } from '../../../engine/page/ray-hit.ts'
+import { streetShotLander } from './street-shot.ts'
 import { chance } from '../../../engine/page/residents.ts'
 import { SF_SPECIALIST_SKINS } from '../../../engine/page/sf-resident-roster.ts'
 import type { Struck } from '../../../engine/page/told.ts'
@@ -932,7 +933,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     return hit
   }
 
-  const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal) => {
+  const hitCar: Street['hitCar'] = (carId, at, dir, weapon, normal, shot) => {
     const simTime = tc.simTimeNow()
     const c = tc.vehicles.getById(carId)
     if (!c || isEvicted(c.lifecycle)) return false
@@ -958,13 +959,7 @@ export function createTrafficReactive(tc: TrafficShared) {
     const soundSpeed = isHeavy ? 95 : glassHit ? 65 : 34
     c.beamFlash = Math.max(c.beamFlash ?? 0, simTime + (isHeavy ? 2.0 : weapon === 'rifle' ? 1.2 : 0.6))
 
-    const applyStreetHit = (thing: Thing) => {
-      if (weapon === 'rifle') {
-        const glassRes = tc.o.alive.hitGlass?.(thing, hitAt, norm, undefined, d) ?? null
-        if (glassRes) return
-      }
-      tc.o.alive.hit(thing, hitAt, norm, hitSpeed, hitPush)
-    }
+    const applyStreetHit = streetShotLander(tc.o.alive, weapon, hitAt, norm, d, hitSpeed, hitPush, shot)
 
     const th = vehicleThingOf(c.lifecycle)
     if (th?.alive) {

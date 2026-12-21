@@ -1,6 +1,6 @@
 // What a shot does to a vehicle: the body dent a weapon leaves, and the rifle's tire and glass probes
 // (split out of `combat-spells.ts` to keep it under its line cap, #2266). Tier 2, like its parent.
-import type { RayHit } from '../../../../../engine/page/combat-api.ts'
+import type { RayHit, VehicleShotResolution } from '../../../../../engine/page/combat-api.ts'
 import type { Living, Thing } from '../../../../../engine/page/living.ts'
 import type { Ask } from '../../../../../engine/page/mover.ts'
 import type { Piece } from '../../../../../engine/page/pieces.ts'
@@ -31,19 +31,20 @@ export interface CombatVehicleHitsDeps {
 export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
   const { alive, moving, mover, far, getStreetLife, getPoliceFeat, isResetInProgress, blockIfShielded, wakeBodies, nowMs, markShot, triggerHitmarker } = deps
   const livingLaserAt = new WeakMap<Thing, number>()
-  let lastBulletGlassHit: RayHit | null = null
   const driven = (bodyId: number | undefined): Thing | null => {
     if (!bodyId) return null
     const th = alive.things.find((t) => t.id === bodyId)
     return th && (th.controls ?? 'drive') === 'drive' ? th : null
   }
 
-  const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: VehicleWeapon) => {
+  /** `origin` and `shot` (rifle only) carry the round's start and what the glass probe already did with it (#2266). */
+  const hitVehicleBody = (hit: RayHit, dir: readonly number[], weapon: VehicleWeapon, origin?: readonly number[], shot?: VehicleShotResolution) => {
+    const glass = weapon === 'rifle' ? shot?.glass : undefined
     const streetLife = getStreetLife()
     const policeFeat = getPoliceFeat()
     if (hit.car) {
       const isPoliceCar = hit.car.emergency === 'police' || (streetLife?.snapshot(hit.pos[0], hit.pos[2], 90).some((c) => c.id === hit.car!.id && c.emergency === 'police') ?? false)
-      streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal)
+      streetLife?.hitCar(hit.car.id, hit.pos, dir, weapon, hit.normal, weapon === 'rifle' ? { origin, glass } : undefined)
       policeFeat?.onVehicleHit(hit.car.id, isPoliceCar, weapon, hit.pos)
       markShot(weapon === 'laser' ? 'laser' : 'rifle', false)
       return true
@@ -51,8 +52,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     if (!hit.bodyId) return false
     const th = driven(hit.bodyId)
     if (!th) return false
-    if (weapon === 'rifle' && hit === lastBulletGlassHit) {
-      lastBulletGlassHit = null
+    if (glass === 'hit') {
       triggerHitmarker(false)
       return true
     }
@@ -109,10 +109,7 @@ export function createCombatVehicleHits(deps: CombatVehicleHitsDeps) {
     if (far || isResetInProgress() || blockIfShielded() || !hit.bodyId) return null
     const th = driven(hit.bodyId)
     if (!th) return null
-    const glassHit = alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null
-    if (!glassHit) return null
-    lastBulletGlassHit = hit
-    return glassHit
+    return alive.hitGlass?.(th, hit.pos, hit.normal, origin, dir) ?? null
   }
 
   return { hitVehicleBody, probeVehicleTire, probeVehicleGlass }
