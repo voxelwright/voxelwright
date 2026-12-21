@@ -294,13 +294,15 @@ def robust_deck_top(lane_top, across_tops, offsets=None, over=VEHICLE_OVER_M, fi
     """The road surface (m) on the deck's line from the top there and the tops across it (at signed `offsets`, m):
     the tops more than `over` from their median are dropped (a vehicle on the line, or a gap beside it). A deck is
     banked, so with offsets the height is the line fitted across the deck through the rest, read at the deck's line,
-    refitted once without any top `fit_dev` off it; without offsets, the median of the rest. None when nothing was read."""
+    refitted once without any top `fit_dev` off it; without offsets, the median of the rest. None if no top survives."""
     pts = [(0.0, lane_top)] + list(zip(offsets if offsets is not None else [None] * len(across_tops), across_tops))
-    pts = [(o, t) for o, t in pts if t is not None]
+    pts = [(o, t) for o, t in pts if t is not None and math.isfinite(t)]
     if not pts:
         return None
     med = float(np.median([t for _, t in pts]))
     keep = [(o, t) for o, t in pts if abs(t - med) <= over]
+    if not keep:
+        return None
     if offsets is None or len(keep) < 3:
         return float(np.median([t for _, t in keep]))
     for _ in range(2):
@@ -331,7 +333,7 @@ def sample_deck_top(sampler, xm, zm, tx, tz, hl, hr):
     return g, lane, across
 
 
-def despike_profile(s, tops, max_dev=0.5, window=25.0):
+def despike_profile(s, tops, max_dev=0.5, window=25.0, pinned=()):
     """Along-track: a vertex whose robust top stands more than `max_dev` off the line through its neighbours within
     `window` m (a wide load, a gantry, a gap the across read could not reject) takes that line's height instead. The
     worst vertex goes first and the lines are refitted after each, so one spike does not drag its neighbours."""
@@ -348,7 +350,7 @@ def despike_profile(s, tops, max_dev=0.5, window=25.0):
     for _ in range(n):
         worst = None
         for i in range(n):
-            if out[i] is None:
+            if out[i] is None or i in pinned:
                 continue
             f = fit_at(i)
             if f is not None and abs(out[i] - f) > max_dev and (worst is None or abs(out[i] - f) > worst[0]):
@@ -366,7 +368,12 @@ def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, across_offs=No
     is more than `seed` m under it, or `grow` m under it beside a vertex that moved (so a run ends without a step);
     a drop over `max_drop` m is a gap or the ground through the deck, not a vehicle, and is left alone."""
     n = len(s)
-    robust = despike_profile(s, [robust_deck_top(lane_tops[i], across_tops[i], None if across_offs is None else across_offs[i]) for i in range(n)])
+    tops = [robust_deck_top(lane_tops[i], across_tops[i], None if across_offs is None else across_offs[i])
+            for i in range(n)]
+    # A crest confirmed across the deck and by the old profile need not lie on its neighbours' chord.
+    supported = {i for i, top in enumerate(tops) if top is not None and abs(old_y[i] - top) <= grow
+                 and any(t is not None for t in across_tops[i])}
+    robust = despike_profile(s, tops, pinned=supported)
     drop = [None] * n
     for i in range(n):
         r = robust[i]
@@ -1074,7 +1081,7 @@ def reheight(args):
             proposals[f"{p[0]},{p[1]},{p[2]}"].append(y4[i])
     if args.samples:
         with open(args.samples, "w") as f:
-            json.dump(cache, f)
+            json.dump(cache, f, allow_nan=False)
 
     # A vertex two spans share moves only as far as the span that moves it least, so the joint stays one height.
     joint = {k: max(ys) for k, ys in proposals.items()}
@@ -1129,7 +1136,7 @@ def reheight(args):
     if args.dry_run:
         print("Dry run: survey not written")
         return
-    out = json.dumps(survey, separators=(",", ":")).encode("utf-8")
+    out = json.dumps(survey, separators=(",", ":"), allow_nan=False).encode("utf-8")
     with open(args.out, "wb") as f:
         f.write(_brotli(out))
     print(f"Wrote {args.out}")
@@ -1158,8 +1165,8 @@ def main():
     if not any(e["bridge"] != "no" for e in edges):
         raise SystemExit(
             f"bridges_survey: no bridge tags in {args.graphs} (the packs/graph and cloud-backup copies are untagged). "
-            "Pass --graphs <release>/graph from a city build (node engine/sf/build.mjs --fast writes one under "
-            "dist-sf/sf/releases/<id>/graph), or re-read the committed survey's heights with --reheight."
+            "Run node engine/sf/build.mjs --fast --out <scratch> and pass --graphs <scratch>/sf/releases/<id>/graph, "
+            "or re-read the committed survey's heights with --reheight."
         )
     print(f"Loaded {len(edges)} unique undirected road edges from {args.graphs}")
 
@@ -1326,29 +1333,23 @@ def main():
 
             nom_hw = nominal_half_width(c["hw"], c["lanes"], c["two_way"])
             for i, (xm, zm) in enumerate(pts):
-                samp = sampler.sample(xm, zm, win=2)
-                if samp is None:
+                tx, tz = tangent_at(pts, i)
+                g, lane_tv, across_tv = sample_deck_top(sampler, xm, zm, tx, tz, nom_hw, nom_hw)
+                if g is None:
                     dems.append(0.0)
                     y_raw.append(0.0)
                     valid.append(False)
                     y_ceil.append(None)
                     continue
                 any_sampled = True
-                g, tv, mr, in_bldg = samp
                 dems.append(g)
-                # The deck height rule (#2265): the line's top and the tops across the deck, vehicles dropped.
-                tx, tz = tangent_at(pts, i)
-                _, lane_tv, across_tv = sample_deck_top(sampler, xm, zm, tx, tz, nom_hw, nom_hw)
-                road_tv = robust_deck_top(lane_tv, across_tv, across_offsets(nom_hw, nom_hw))
-                if road_tv is not None:
-                    tv, mr, in_bldg = road_tv, 0.0, False
+                hard_tv = robust_deck_top(lane_tv, across_tv, across_offsets(nom_hw, nom_hw))
 
                 # Check if an UNCONNECTED higher-layer bridge occludes this column:
                 #   1. Connected continuations at a shared OSM node stay flush instead of plunging 4.8 m (#249).
                 #   2. If hard-surface LiDAR at this point is strictly ABOVE `uy + 2.0 m` (e.g. OSM mis-tagged an
                 #      overpass as L=1 when it physically flies ABOVE an L=2/L=3 ramp, like 27652284 at Alemany!),
                 #      this deck is ABOVE `pay`, not occluded underneath it!
-                hard_tv = tv if (tv is not None and not in_bldg and mr < 0.30) else None
                 upper_y = None
                 for ax, az, bx, bz, pad, pay in ribbon_grid.query_point(xm, zm):
                     if pay["layer"] > c["layer"]:
@@ -1983,7 +1984,7 @@ def main():
         "spans": out_spans,
         "piers": out_piers,
     }
-    raw = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+    raw = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     if args.out.endswith(".br"):
         comp = subprocess.run(
