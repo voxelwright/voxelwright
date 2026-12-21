@@ -31,6 +31,8 @@ import {
 import { decodeSculptedGlbOffThread } from './sculpted-car-runtime.ts'
 import { renderMaterials } from './sculpted-car-runtime/upload.ts'
 import { SCULPTED_BINDINGS, SCULPTED_CAR_COLOR_WGSL } from './sculpted-car-shader.ts'
+import { plateAtlasView } from './vehicle-plate-atlas.ts'
+import { plates } from './vehicle-plates.ts'
 import { SCULPTED_CRASH_META_WORDS, writeIntactCrashMeta } from './vehicle-damage-bridge.ts'
 import type { Piece } from './pieces.ts'
 
@@ -422,13 +424,13 @@ export function createSculptedView(
         const idx = b.tex[slotIdx]
         return idx >= 0 && idx < stage.views.length ? stage.views[idx] : white
       }
-      const primaryClamp = b.tex[0] >= 0 && stage.clamp[b.tex[0]]
+      const primaryClamp = b.plate || (b.tex[0] >= 0 && stage.clamp[b.tex[0]])
       return device.createBindGroup({
         label: `sculpted-view-bg-${si}-${bi}`,
         layout: drawLayout,
         entries: [
           { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: slot.uniform } },
-          { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: tex(0) },
+          { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: b.plate ? plateAtlasView(device) : tex(0) },
           { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: primaryClamp ? clampSampler : repeatSampler },
           { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: tubeLights } },
           { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: knobs } },
@@ -471,6 +473,7 @@ export function createSculptedView(
       defaultDoorOpenDegrees: manifest.door.defaultOpenDegrees,
       tierKind: 'hero',
       expectedWheelbaseMeters: manifest.wheelbaseMeters,
+      plates: manifest.plates,
     })
     if (!current()) {
       return {
@@ -599,6 +602,7 @@ export function createSculptedView(
       'hero',
     )
     const L = SCULPTED_POSE_LAYOUT
+    if (loaded.manifest.plates) plates.write(poseCpu, L.PLATE_OFFSET, { key: carPose.key, plate: 'podium' }, loaded.manifest.id, loaded.manifest.plates.kind)
     if (usePrev && prevOrigin) {
       const dx = prevOrigin[0] - ox
       const dy = prevOrigin[1] - oy

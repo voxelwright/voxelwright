@@ -3,6 +3,7 @@ import type { HuskStreetInput } from '../husk-street.ts'
 import type { VehicleDamageBridge } from '../vehicle-damage-bridge.ts'
 import { SCULPTED_LOD_COUNT } from '../sculpted-car-decode.ts'
 import { SCULPTED_BINDINGS } from '../sculpted-car-shader.ts'
+import { plateAtlasView } from '../vehicle-plate-atlas.ts'
 import { type RuntimeBatch, type SculptedTierMesh, type SculptedModelSlot, hasAnyLoadedTier } from './model.ts'
 
 export function createCarBindings(
@@ -104,13 +105,15 @@ export function createCarBindings(
       resource: idx >= 0 && idx < tier.views.length ? tier.views[idx] : fallbackView,
     })
     const albedoIdx = batch.tex[0]
-    const albedoSampler = albedoIdx >= 0 && tier.clamp[albedoIdx] ? clampSampler : repeatSampler
+    const albedoSampler = batch.plate || (albedoIdx >= 0 && tier.clamp[albedoIdx]) ? clampSampler : repeatSampler
     return device.createBindGroup({
       layout: drawLayout,
       label: `sculpted-bg-${slot.id}-${batch.first}-${tag}`,
       entries: [
         { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: uniform } },
-        texEntry(SCULPTED_BINDINGS.ALBEDO_TEX, batch.tex[0]),
+        batch.plate
+          ? { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: plateAtlasView(device) }
+          : texEntry(SCULPTED_BINDINGS.ALBEDO_TEX, batch.tex[0]),
         { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: albedoSampler },
         { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: tubeLights } },
         { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: knobs } },

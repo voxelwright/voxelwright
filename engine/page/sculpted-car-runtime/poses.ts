@@ -10,6 +10,7 @@ import {
 } from '../vehicle-damage-bridge.ts'
 import type { DetachedWheelRenderInstance } from '../vehicle-damage-wheels.ts'
 import { sculptedCarFit, type Vec3 } from '../sculpted-car-manifest.ts'
+import { plates } from '../vehicle-plates.ts'
 import {
   fillSculptedRig,
   SCULPTED_POSE_LAYOUT,
@@ -111,6 +112,9 @@ export function createPoseStaging(state: RuntimeState, damage: RigDamage, effect
         damageScalars,
       )
       writeSculptedLodDither(slot.cpu, o, meta.cut, meta.mode, ditherPhase, meta.tierIdx)
+      if (slot.manifest.plates) {
+        plates.write(slot.cpu, o + SCULPTED_POSE_LAYOUT.PLATE_OFFSET, car, slot.id, slot.manifest.plates.kind)
+      }
 
       if (!processedEventsThisFrame.has(car.key)) {
         processedEventsThisFrame.add(car.key)

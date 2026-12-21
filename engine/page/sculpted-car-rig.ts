@@ -57,7 +57,7 @@ const SCALAR_START = BONE_FLOATS * 2 // 896 floats (3584 bytes)
 
 /**
  * Frozen single-owner float32 layout matching WGSL `struct SculptedPose` (16-byte aligned).
- * Total record width: 936 floats (3744 bytes per car instance).
+ * Total record width: 940 floats (3760 bytes per car instance).
  */
 export const SCULPTED_POSE_LAYOUT = Object.freeze({
   BONE_FLOATS,
@@ -72,10 +72,11 @@ export const SCULPTED_POSE_LAYOUT = Object.freeze({
   LAMP_DAMAGE_OFFSET: SCALAR_START + 28,
   TIRE_DAMAGE_OFFSET: SCALAR_START + 32,
   LOD_DITHER_OFFSET: SCALAR_START + 36,
-  TOTAL_WORDS: SCALAR_START + 40,
+  PLATE_OFFSET: SCALAR_START + 40,
+  TOTAL_WORDS: SCALAR_START + 44,
 })
 
-/** Per-car pose storage record width in 32-bit floats (`SCULPTED_POSE_LAYOUT.TOTAL_WORDS = 936`). */
+/** Per-car pose storage record width in 32-bit floats (`SCULPTED_POSE_LAYOUT.TOTAL_WORDS = 940`). */
 export const SCULPTED_POSE_WORDS = SCULPTED_POSE_LAYOUT.TOTAL_WORDS
 /** Per-model uniform parameters width in 32-bit floats: 7 x vec4f = 28 (112 bytes). */
 export const SCULPTED_MODEL_PARAMS_WORDS = 28
@@ -863,7 +864,7 @@ export function fillSculptedRig(
   out[offset + L.BULBS_OFFSET + 2] = car.lamps?.[1] ?? 0
   writeVehicleSurface(out, offset + L.SURFACE_OFFSET, st?.surface, rain)
   // Pack primary laminated windscreen bullet-hole hub `(paneU, paneV, hitCount)` into unused `dash.yzw`
-  // (preserving `dash.x = gear` and the frozen 936-float `SculptedPose` ABI, #2266).
+  // (preserving `dash.x = gear` and the frozen 940-float `SculptedPose` ABI, #2266).
   out[offset + L.DASH_OFFSET + 1] = (deformBits & 8) !== 0 ? bulletGlassScratch[0] : 0
   out[offset + L.DASH_OFFSET + 2] = (deformBits & 8) !== 0 ? bulletGlassScratch[1] : 0
   out[offset + L.DASH_OFFSET + 3] = (deformBits & 8) !== 0 ? bulletGlassScratch[2] : 0
@@ -899,12 +900,14 @@ export function fillSculptedRig(
     out[lp + i] = lampDamage ? clamp01(lampDamage[i]) : 0
   }
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
+  // No plate until the caller asks the register for one (`vehicle-plates.ts`).
+  out.fill(0, offset + L.PLATE_OFFSET, offset + L.PLATE_OFFSET + 4)
 }
 
 const DEAD_LAMPS: readonly [number, number, number, number] = Object.freeze([1, 1, 1, 1])
 
 /**
- * Populates a full 936-float `SculptedPose` record for a detached sculpted panel sub-mesh retargeted
+ * Populates a full 940-float `SculptedPose` record for a detached sculpted panel sub-mesh retargeted
  * onto its `living/mod.rs:1271` physical rigid body so callers can render it with the parent vehicle's
  * high-detail GLB geometry, `paint` override, and `binding.partMask` via `sculptedVisiblePartRanges`.
  * Detached panels lose electrical power (`bulbs = 0`, `lampDamage = [1, 1, 1, 1]`).
@@ -949,6 +952,7 @@ export function fillDetachedPanelPose(
   damageScalarsScratch.tireDamage = undefined
   writeSculptedDamageScalars(out, offset, damageScalarsScratch)
   writeSculptedLodDither(out, offset, 0, 0, 0, 0)
+  out.fill(0, offset + L.PLATE_OFFSET, offset + L.PLATE_OFFSET + 4)
   return true
 }
 

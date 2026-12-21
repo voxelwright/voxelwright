@@ -305,6 +305,7 @@ export interface Making {
   /** Optional portable HSK1 pack reference preserved across shared/replayed spawns (#1151). */ husk?: SharedHuskRef
   /** Optional explicit powertrain class (defaults via `powertrainOf(thing)` from name). */ powertrain?: Powertrain
   /** Its look in finer cells, drawn riding on the body in place of the body's own cells (until it breaks). */ fine?: Fine[]
+  /** Whose license plate it wears (`HuskCarPose.plate`): a name keeps one plate on a car made again; null leaves the mounts bare (#2326). */ plate?: string | null
   /** Off-thread sculpted look that swaps in over the coarse stand-in body as soon as the worker finishes (#255). */ finePending?: Promise<Fine[]>
   /** Where its riders sit, and the driver's eye, in its own cells from its low corner (as `Controls` has them). */ seats?: [number, number, number][]; eye?: [number, number, number]
   /** The same when it is drawn as its own cells, cut (#332), if not where its look has them. */ bare?: Bare
