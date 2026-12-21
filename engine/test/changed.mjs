@@ -268,6 +268,8 @@ export const OUTSIDE_RUNNERS = {
   // Tools, benchmarks, visual capture and model-backed scripts (not pass/fail suite checks)
   'bench.mjs': { kind: 'tool', reason: 'GPU frame-time benchmark (requires exclusive GPU)' },
   'clip.mjs': { kind: 'tool', reason: 'real-time video capture tool for visual inspection' },
+  'bullet-glass-photo-measure.mjs': { kind: 'tool', reason: 're-measures the bullet-hole photo bounds from private reference photos (#2266): node kits/test/bullet-glass-photo-measure.mjs <photo-dir> [--write]' },
+  'bullet-hole-measure.mjs': { kind: 'helper', reason: 'the one bullet-hole measurement (#2266), imported by vehicle-bullet-glass.mjs and bullet-glass-photo-measure.mjs' },
   'character-light.mjs': { kind: 'tool', reason: 'frames and luminance of a skinned character beside a voxel figure in four lights (#1066), for before/after looks, failing when a body glows in the dark where the GI runs' },
   'core-time.mjs': { kind: 'tool', reason: 'wasm sector-generation benchmark' },
   'crash-perf.mjs': { kind: 'tool', reason: 'crash physics benchmark' },

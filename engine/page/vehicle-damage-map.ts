@@ -393,12 +393,16 @@ export const SCULPTED_GLASS_ZONE = Object.freeze({
 
 export type SculptedGlassZone = 0 | 1 | 2 | 3
 export type SculptedGlassZoneName = 'front' | 'rear' | 'left' | 'right'
+/** Automotive glazing construction: laminated (front windscreen, holds with hole + crack web) vs tempered (side/rear, shatters whole pane). */
+export type VehicleGlassType = 'laminated' | 'tempered'
 
 export interface SculptedGlassPaneSpec {
   readonly name: 'Windshield' | 'Backlight' | 'Door_FL' | 'Door_FR' | 'Quarter_L' | 'Quarter_R'
   readonly paneId: number
   readonly zone: SculptedGlassZone
   readonly zoneName: SculptedGlassZoneName
+  /** Automotive glazing type (`'laminated'` for front windscreen; `'tempered'` for side & rear glass). */
+  readonly glassType: VehicleGlassType
   /** Part ID physically carrying this glass pane (`GLASS_FIXED` for fixed body glass, `DOOR_FL`/`DOOR_FR` for door glass). */
   readonly ownerPartId: number
   /** Authoritative panel index if mounted on a detachable door (`4` for `Door_FL`, `5` for `Door_FR`), else `null`. */
@@ -407,10 +411,10 @@ export interface SculptedGlassPaneSpec {
 
 /**
  * The 6 canonical sculpted glass panes mapped onto the 4 durable `DeformState.glassCrack` zones:
- * - `0: front` -> `Windshield`
- * - `1: rear`  -> `Backlight`
- * - `2: left`  -> `Door_FL` + `Quarter_L`
- * - `3: right` -> `Door_FR` + `Quarter_R`
+ * - `0: front` -> `Windshield` (laminated)
+ * - `1: rear`  -> `Backlight` (tempered)
+ * - `2: left`  -> `Door_FL` + `Quarter_L` (tempered)
+ * - `3: right` -> `Door_FR` + `Quarter_R` (tempered)
  */
 export const SCULPTED_GLASS_PANES: readonly [
   SculptedGlassPaneSpec,
@@ -425,6 +429,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.WINDSHIELD,
     zone: SCULPTED_GLASS_ZONE.FRONT,
     zoneName: 'front',
+    glassType: 'laminated',
     ownerPartId: SCULPTED_PART_ID.GLASS_FIXED,
     ownerPanel: null,
   }),
@@ -433,6 +438,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.BACKLIGHT,
     zone: SCULPTED_GLASS_ZONE.REAR,
     zoneName: 'rear',
+    glassType: 'tempered',
     ownerPartId: SCULPTED_PART_ID.GLASS_FIXED,
     ownerPanel: null,
   }),
@@ -441,6 +447,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.DOOR_FL,
     zone: SCULPTED_GLASS_ZONE.LEFT,
     zoneName: 'left',
+    glassType: 'tempered',
     ownerPartId: SCULPTED_PART_ID.DOOR_FL,
     ownerPanel: SCULPTED_PANEL_INDEX.DOOR_L,
   }),
@@ -449,6 +456,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.DOOR_FR,
     zone: SCULPTED_GLASS_ZONE.RIGHT,
     zoneName: 'right',
+    glassType: 'tempered',
     ownerPartId: SCULPTED_PART_ID.DOOR_FR,
     ownerPanel: SCULPTED_PANEL_INDEX.DOOR_R,
   }),
@@ -457,6 +465,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.QUARTER_L,
     zone: SCULPTED_GLASS_ZONE.LEFT,
     zoneName: 'left',
+    glassType: 'tempered',
     ownerPartId: SCULPTED_PART_ID.GLASS_FIXED,
     ownerPanel: null,
   }),
@@ -465,6 +474,7 @@ export const SCULPTED_GLASS_PANES: readonly [
     paneId: SCULPTED_PANE_ID.QUARTER_R,
     zone: SCULPTED_GLASS_ZONE.RIGHT,
     zoneName: 'right',
+    glassType: 'tempered',
     ownerPartId: SCULPTED_PART_ID.GLASS_FIXED,
     ownerPanel: null,
   }),
@@ -682,6 +692,8 @@ export interface SculptedDamageMaskInput {
   readonly shatteredGlass?: number
   /** Per-zone glass crack severity `[front, rear, left, right]` in `[0, 1]` (`>= 0.72` shatters that zone). */
   readonly glassCrack?: ArrayLike<number> | null
+  /** Single panes shattered by bullets, bit `SCULPTED_PANE_ID` (`DeformState.shatteredPanes`, #2266). */
+  readonly shatteredPanes?: number
   /** True when the vehicle is wrecked (hides all glass panes, matching hero wreck semantics). */
   readonly wrecked?: boolean
 }
@@ -695,6 +707,8 @@ export interface SculptedHiddenMask {
   readonly shatteredGlass: number
   /** Bitmask indexed by `SCULPTED_PANE_ID` (`bit paneId = 1` when that pane is hidden by shatter, wreck, or door detachment). */
   readonly hiddenPaneMask: number
+  /** Single panes shattered by bullets, bit `SCULPTED_PANE_ID` (also set in `hiddenPaneMask`; pass to `sculptedVisiblePartRanges`). */
+  readonly shatteredPanes: number
   /** True when any panel, wheel, or glass pane is hidden (drives `partRanges` skipping vs fast intact batching). */
   readonly hasHidden: boolean
   /** LOD tier class this mask applies to (`'hero'` L0, `'traffic'` L1, `'coarse'` L2–L4). */
@@ -713,6 +727,7 @@ export interface MutableSculptedHiddenMask {
   hiddenPartMask: number
   shatteredGlass: number
   hiddenPaneMask: number
+  shatteredPanes: number
   hasHidden: boolean
   tierKind: SculptedTierKind
 }
@@ -759,12 +774,16 @@ export function computeSculptedHiddenMaskInto(
     }
   }
 
+  const shatteredPanes = ((damage?.shatteredPanes ?? 0) & ~1) >>> 0
+  hiddenPaneMask |= shatteredPanes
+
   const hiddenPartMask = (~partMask) >>> 0
   out.partMask = partMask
   out.hiddenPartMask = hiddenPartMask
   out.shatteredGlass = shatteredGlass
   out.hiddenPaneMask = hiddenPaneMask >>> 0
-  out.hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0
+  out.shatteredPanes = shatteredPanes
+  out.hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0 || shatteredPanes !== 0
   out.tierKind = tierKind
   return out
 }
@@ -784,6 +803,7 @@ export function computeSculptedHiddenMask(
     hiddenPartMask: 0,
     shatteredGlass: 0,
     hiddenPaneMask: 0,
+    shatteredPanes: 0,
     hasHidden: false,
     tierKind,
   })

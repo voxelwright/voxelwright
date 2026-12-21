@@ -23,7 +23,7 @@ const TIER2_ONLY = new Set([
   'realms-making.ts', 'combat-spells.ts', 'tools-api.ts', 'street-kept.ts',
   'local-ui.ts', 'play-features.ts', 'telemetry.ts', 'racing-boot.ts', 'stage-boot.ts',
   // Split out of Tier 2 modules (#1674, #1883), so they are Tier 2 too.
-  'combat-optics-feed.ts', 'combat-knockback.ts', 'person-shadow.ts',
+  'combat-optics-feed.ts', 'combat-knockback.ts', 'combat-vehicle-hits.ts', 'person-shadow.ts',
   'physics-bridge-contract.ts', 'physics-sbv-bridge.ts', 'physics-mover-effects.ts',
   'tier2-boot-gate.ts', 'tier2-husk-residency.ts', 'tier2-recovery.ts',
 ])

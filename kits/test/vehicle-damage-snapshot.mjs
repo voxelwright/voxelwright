@@ -24,6 +24,11 @@ import { deflateRawSync } from 'node:zlib'
 import { here, serve } from '../../engine/test/kit.mjs'
 import { living } from '../vehicles/living/controller.ts'
 import { car, controlsOf } from '../../engine/page/living.ts'
+import { setHuskStreet } from '../../engine/page/husk-car.ts'
+import { SCULPTED_PANE_ID } from '../../engine/page/sculpted-car-decode.ts'
+import { defaultSculptedCarManifest } from '../../engine/page/sculpted-car-manifest.ts'
+import { createRigDamage } from '../../engine/page/sculpted-car-runtime/damage.ts'
+import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS } from '../../engine/page/sculpted-car-rig.ts'
 import { mechanicalOwnership } from '../../engine/page/hero-vehicle.ts'
 import { things as makeThings } from '../../engine/page/things.ts'
 import { read as readTold } from '../../engine/page/told.ts'
@@ -639,6 +644,88 @@ try {
   await wait(800)
   const pos = clientA.alive.where(spawned)
   assert.ok(pos, 'spawned car has live pose')
+
+  // #2266: a pane hit has no STRUCK, dent or structural cut. Restore it from controls alone.
+  setHuskStreet({ sculptedModels: [SAMPLE_HUSK.id] })
+  const observer = await waitFor(() => clientSlow.alive.things.find((t) => t.ref === spawned.ref))
+  assert.ok(observer)
+  const shoot = (dx, dz, normal) => {
+    const { at } = clientA.alive.where(spawned)
+    return clientA.alive.hitGlass(spawned, [at[0] + dx, at[1] + 5, at[2] + dz], normal)
+  }
+  const sideBit = 1 << SCULPTED_PANE_ID.DOOR_FL
+  assert.equal(shoot(3, -8, [0, 0, -1])?.paneId, SCULPTED_PANE_ID.DOOR_FL)
+  assert.ok(await waitFor(() => clientSlow.alive.damage(observer)?.shatteredPanes === sideBit, 3000),
+    'a side shot alone hides exactly the struck pane on the second client')
+  assert.equal(shoot(8, -2, [1, 0, 0])?.paneId, SCULPTED_PANE_ID.WINDSHIELD)
+  const hub = clientA.alive.damage(spawned).bulletGlassHits[0].paneUv
+  assert.equal(shoot(9, 3, [1, 0, 0])?.crackWebCount, 2)
+  assert.ok(await waitFor(() => observer.durableDamage?.bulletGlass?.[1] === 2 && spawned.durableDamage?.bulletGlass?.[1] === 2))
+  const rigDamage = createRigDamage({})
+  const manifest = defaultSculptedCarManifest(SAMPLE_HUSK.id)
+  const checkDraw = (client, thing, bits, web) => {
+    const pose = client.alive.huskCars(SAMPLE_HUSK.id, []).find((p) => p.key === thing.id)
+    assert.equal(rigDamage.hiddenMaskForCar(pose, 'hero').hiddenPaneMask, bits)
+    const words = new Float32Array(SCULPTED_POSE_WORDS)
+    fillSculptedRig(words, 0, pose, pose.pos, [], manifest, undefined, 0)
+    const start = SCULPTED_POSE_LAYOUT.DASH_OFFSET + 1
+    assert.deepEqual(words.slice(start, start + 3), Float32Array.from(web), 'same hub and count reach the rig')
+  }
+  const checkGlass = (client, thing) => {
+    const d = client.alive.damage(thing)
+    checkDraw(client, thing, sideBit, [...hub, 2])
+    assert.deepEqual(thing.durableDamage.bulletGlass, [sideBit, 2, ...hub])
+    assert.equal(d.shatteredPanes, sideBit)
+    assert.equal(thing.shatteredPaneMask, sideBit)
+    assert.equal(d.bulletGlassHits.length, 2)
+    assert.deepEqual(d.bulletGlassHits[0].paneUv, hub)
+    assert.ok(Math.abs(d.glassCrack[0] - 0.42) < 1e-6)
+    assert.equal(d.impactCount, 0)
+  }
+  checkGlass(clientA, spawned)
+  checkGlass(clientSlow, observer)
+  const joining = makeHeadlessClient({ baseUrl: server.url })
+  for (const f of await readStreamSnapshot(server.url)) joining.applyFrame(f.kind, f.payload)
+  const joined = joining.alive.things.find((t) => t.ref === spawned.ref)
+  checkGlass(joining, joined)
+
+  // A glass repair on an otherwise damaged car must shed only the web and pane bits.
+  const collision = [0.21, 0, 0.31, 0]
+  const mixed = { ...joined.durableDamage, glassCrack: collision, rev: joined.appliedDamageRev + 1 }
+  for (const damage of [mixed, { ...mixed, rev: mixed.rev + 1, bulletGlass: undefined }]) {
+    joining.made.heard({ by: 'the world', thing: { id: joined.ref, controls: { ...recBefore.controls, damage } } }, true)
+  }
+  checkDraw(joining, joined, 0, [0, 0, 0])
+  assert.deepEqual([...joining.alive.damage(joined).glassCrack], collision)
+
+  // A second shooter can add panes and hits, but cannot replace the web or bypass its cap.
+  const postGlass = (bulletGlass, as) => fetch(`${server.url}/world/ask`, {
+    method: 'POST', body: JSON.stringify({ by: 'visitor', thing: { id: spawned.ref, bulletGlass }, as }),
+  })
+  assert.equal((await postGlass([1, 2, 3])).status, 400, 'a shooter cannot supply a count')
+  assert.equal((await postGlass(SCULPTED_PANE_ID.WINDSHIELD)).status, 400, 'the windscreen cannot be shattered by id')
+  assert.equal((await postGlass('repair', { own: true })).status, 403, 'glass respects ownership limits')
+  assert.equal((await postGlass(SCULPTED_PANE_ID.DOOR_RR)).status, 202)
+  for (let i = 0; i < 16; i++) assert.equal((await postGlass([i, -i])).status, 202)
+  assert.ok(await waitFor(() => observer.durableDamage?.bulletGlass?.[1] === 16))
+  checkDraw(clientSlow, observer, sideBit | (1 << SCULPTED_PANE_ID.DOOR_RR), [...hub, 16])
+  for (const bulletGlass of [[0], [1 << SCULPTED_PANE_ID.WINDSHIELD], [0, 1], [0, 17, 1, 2], [0, 1, NaN, 2]]) {
+    assert.equal(damageOf({ ...freshDamageSnapshot(1), bulletGlass }), null, 'invalid pane mask, hit count or hub rejected')
+  }
+
+  clientA.alive.repair(spawned)
+  assert.ok(await waitFor(() => clientSlow.alive.damage(observer)?.shatteredPanes === 0 && clientA.alive.damage(spawned)?.shatteredPanes === 0))
+  for (const [client, thing] of [[clientA, spawned], [clientSlow, observer]]) {
+    const d = client.alive.damage(thing)
+    checkDraw(client, thing, 0, [0, 0, 0])
+    assert.equal(thing.durableDamage.bulletGlass, undefined)
+    assert.equal(d.shatteredPanes, 0)
+    assert.equal(d.bulletGlassHits.length, 0)
+    assert.equal(d.glassCrack[0], 0)
+    assert.equal(thing.shatteredPaneMask, 0)
+  }
+  setHuskStreet(null)
+  console.log('  ok   bullet pane, first windscreen hub, two hits and repair agree across clients and late join')
 
   // Build a solid steel crash wall 110 cells east of the car and drive straight into it at ~120 cells/s:
   // `other == NONE` triggers BOTH `STRUCK` (crash dents + glassCrack) AND `apply_vehicle_impact` (hull_crush +

@@ -8,6 +8,7 @@ import {
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type SculptedCarManifest, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
+import { extractSculptedPaneGeometry, tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 
 /** The podium, Valet and every street tier must expose the same surfaces to a paint override.
@@ -56,6 +57,8 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     tierIdx: number,
   ): SculptedTierMesh {
     const stageStart = performance.now()
+    // Unlabelled window glass gets per-pane draw ranges before the index buffer leaves the CPU (#2266).
+    tagInferredGlassPanes(decoded)
     const { info, images, geo, indices, rig, batches, shadowCount } = decoded
     const mats = renderMaterials(slot.manifest, decoded)
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
@@ -244,6 +247,9 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
       const vbo = alloc(`l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
+      tagInferredGlassPanes(td)
+      // The street boots on the base package alone: bullets hit the L1 panes' own triangles until L0 streams in (#2266).
+      if (td.level === 1) slot.paneGeometry = extractSculptedPaneGeometry(td)
       const ibo = alloc(`l${td.level}-index`, td.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {

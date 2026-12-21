@@ -618,6 +618,21 @@ export interface Living {
   damage(thing: Thing): DeformState | null
   /** Applies an impact directly to a vehicle's look (#61), or queues it until its look arrives: used when crashing into street cars. `by`: what it did to the vehicle's speed (world axes, cells a second), where the caller did that and no contact of the core's will tell of it. Its driver feels that (#2017). */
   hit(thing: Thing, worldHit: readonly [number, number, number], worldNormal: readonly [number, number, number], speed: number, push?: number, by?: readonly [number, number, number]): void
+  /** Resolves a firearm bullet strike on a vehicle's mounted glass panes (#2266): shatters tempered side/rear glass via #2186 or opens a growing laminated windscreen hole + crack web. Returns null if the shot hit body steel or an already-shattered pane. */
+  hitGlass?(
+    thing: Thing,
+    worldHit: readonly [number, number, number],
+    worldNormal?: readonly [number, number, number],
+    rayOrigin?: readonly [number, number, number],
+    rayDir?: readonly [number, number, number],
+  ): {
+    readonly paneId: number
+    readonly glassType: 'laminated' | 'tempered'
+    readonly shattered: boolean
+    readonly crackWebCount: number
+    readonly hitWorld: readonly [number, number, number]
+    readonly normalWorld: readonly [number, number, number]
+  } | null
   /** Restores the look and, on this page's solver, repairs its hull and wheels lost in crashes. */
   repair(thing: Thing): void
   /** A repair that leaves `wear` (0..1) of the chassis' crumple reserve spent (#704: a racer's car put back on the

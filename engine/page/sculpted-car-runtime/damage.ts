@@ -20,6 +20,7 @@ export function createRigDamage(frame: RuntimeState['frame']) {
   const hiddenMaskInputScratch: {
     partMask?: number
     shatteredGlass?: number
+    shatteredPanes?: number
     detachedPanels?: number
     detachedWheels?: number
     wrecked?: boolean
@@ -30,6 +31,7 @@ export function createRigDamage(frame: RuntimeState['frame']) {
     hiddenPartMask: 0,
     shatteredGlass: 0,
     hiddenPaneMask: 0,
+    shatteredPanes: 0,
     hasHidden: false,
     tierKind: 'hero',
   }
@@ -97,7 +99,9 @@ export function createRigDamage(frame: RuntimeState['frame']) {
     glassCrackScratch[2] = 0
     glassCrackScratch[3] = 0
     const hide = car.hide
+    let shatteredPanes = 0
     for (let h = 0; h < hide.length; h++) {
+      shatteredPanes |= hide[h]?.deform?.shatteredPanes ?? 0
       const gc = hide[h]?.deform?.glassCrack
       if (!gc) continue
       for (let z = 0; z < 4; z++) {
@@ -112,6 +116,7 @@ export function createRigDamage(frame: RuntimeState['frame']) {
     hiddenMaskInputScratch.partMask =
       shredded !== 0 ? applyShreddedTiresToPartMask(car.partMask ?? 0xffffffff, shredded) : car.partMask
     hiddenMaskInputScratch.shatteredGlass = car.shatteredGlass
+    hiddenMaskInputScratch.shatteredPanes = shatteredPanes
     hiddenMaskInputScratch.detachedPanels = car.detachedPanels
     hiddenMaskInputScratch.detachedWheels = detachedWheels
     hiddenMaskInputScratch.wrecked = Boolean(car.wrecked)
