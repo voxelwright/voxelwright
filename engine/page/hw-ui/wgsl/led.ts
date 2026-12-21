@@ -58,10 +58,11 @@ fn shadeLed(p: Prim, amb: vec3f, isRound: bool) -> Shaded {
     dark = mix(dark, second, 0.5 + 0.5 * along);
   }
 
-  // The slot: a wall all round, the upper one in its own shade, the lower one turned to the light.
+  // The slot: a wall all round, the upper one in its own shade, the lower one turned to the light. It is the nearest
+  // thing to a burning lens, so it is never darker than the plate beyond it.
   let wall = clamp(short * 0.24, 0.4, 1.1 * p.scale);
   let facing = clamp(0.35 + 0.65 * (g.y * 0.85 + g.x * 0.5), 0.0, 1.0);
-  let slot = (T.plate.rgb * mix(0.035, 0.16, facing) + vec3f(0.002)) * key + lit * (power * 0.30 * white);
+  let slot = (T.plate.rgb * mix(0.035, 0.16, facing) + vec3f(0.002)) * key + lit * (power * 0.52 * white);
 
   let inner = sd + wall;
   let reach = max(min(short - wall, 4.0 * p.scale), 0.5);
@@ -79,9 +80,9 @@ fn shadeLed(p: Prim, amb: vec3f, isRound: bool) -> Shaded {
   o.col = mix(slot, lens, coverage(inner));
   o.cov = coverage(sd);
 
-  // The plate's own edge: a dark seam, and the far lip catching the light.
+  // The plate's own edge: a dark seam the lamp fills when it burns, and the far lip catching the light.
   let out = max(sd, 0.0) / p.scale;
-  o.shade = 0.34 * (1.0 - smoothstep(0.2, 1.3, out));
+  o.shade = 0.34 * (1.0 - 0.7 * power) * (1.0 - smoothstep(0.2, 1.3, out));
   o.glow = vec3f(0.045 * key * (1.0 - smoothstep(0.0, 0.7, abs(out - 0.7))) * max(0.0, g.y * 0.9 + g.x * 0.3)) * (1.0 - 0.5 * power);
   spillOnPlate(&o, lit, power, lampSpill(sd, p.scale));
   return o;
