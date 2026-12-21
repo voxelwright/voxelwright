@@ -290,15 +290,26 @@ def across_offsets(hl, hr, step=ACROSS_STEP_M, inset=ACROSS_INSET_M, cap=ACROSS_
     return out
 
 
-def robust_deck_top(lane_top, across_tops, over=VEHICLE_OVER_M):
-    """The road surface (m) from the top on the deck's line and the tops across it: the median of those within `over` of
-    their middle, so a vehicle on (or a gap beside) the line does not set the height. None when nothing was read."""
-    vals = [t for t in [lane_top, *across_tops] if t is not None]
-    if not vals:
+def robust_deck_top(lane_top, across_tops, offsets=None, over=VEHICLE_OVER_M, fit_dev=0.5):
+    """The road surface (m) on the deck's line from the top there and the tops across it (at signed `offsets`, m):
+    the tops more than `over` from their median are dropped (a vehicle on the line, or a gap beside it). A deck is
+    banked, so with offsets the height is the line fitted across the deck through the rest, read at the deck's line,
+    refitted once without any top `fit_dev` off it; without offsets, the median of the rest. None when nothing was read."""
+    pts = [(0.0, lane_top)] + list(zip(offsets if offsets is not None else [None] * len(across_tops), across_tops))
+    pts = [(o, t) for o, t in pts if t is not None]
+    if not pts:
         return None
-    med = float(np.median(vals))
-    keep = [t for t in vals if abs(t - med) <= over]
-    return float(np.median(keep))
+    med = float(np.median([t for _, t in pts]))
+    keep = [(o, t) for o, t in pts if abs(t - med) <= over]
+    if offsets is None or len(keep) < 3:
+        return float(np.median([t for _, t in keep]))
+    for _ in range(2):
+        a, b = np.polyfit([o for o, _ in keep], [t for _, t in keep], 1)
+        tight = [(o, t) for o, t in keep if abs(t - (a * o + b)) <= fit_dev]
+        if len(tight) < 3 or len(tight) == len(keep):
+            return float(b)
+        keep = tight
+    return float(np.polyfit([o for o, _ in keep], [t for _, t in keep], 1)[1])
 
 
 def hard_top(sampler, xm, zm):
@@ -348,14 +359,14 @@ def despike_profile(s, tops, max_dev=0.5, window=25.0):
     return out
 
 
-def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, seed=0.25, grow=0.05, max_drop=2.5):
+def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, across_offs=None, seed=0.25, grow=0.05, max_drop=2.5):
     """New deck heights (m) for one span: the robust road top along it (across, then along), written only where it is
     LOWER than the stored height. A vehicle only ever lifts a deck, and the stored heights also carry the survey's
     smoothing, grade limits, pins and upper-deck ceilings, which a raw read must not undo. A vertex moves when the road
     is more than `seed` m under it, or `grow` m under it beside a vertex that moved (so a run ends without a step);
     a drop over `max_drop` m is a gap or the ground through the deck, not a vehicle, and is left alone."""
     n = len(s)
-    robust = despike_profile(s, [robust_deck_top(lane_tops[i], across_tops[i]) for i in range(n)])
+    robust = despike_profile(s, [robust_deck_top(lane_tops[i], across_tops[i], None if across_offs is None else across_offs[i]) for i in range(n)])
     drop = [None] * n
     for i in range(n):
         r = robust[i]
@@ -1019,6 +1030,12 @@ def reheight(args):
         e, n_ = E0 + sp["v"][0][0] / 10.0, N0 - sp["v"][0][1] / 10.0
         return (int(math.floor((e - 700.0) / 1000.0)), int(math.floor((n_ - 500.0) / 1000.0)))
 
+    # Spans a hand fix in sf/bridges.mjs names keep their heights: those fixes name vertices by exact height and
+    # refuse a survey that moved them. What the rule would have done there is printed for whoever redoes the fix.
+    held = set()
+    if args.hold_fixed and os.path.exists(args.hold_fixed):
+        import re
+        held = set(re.findall(r"'(\d{5,})'", open(args.hold_fixed).read()))
     order = sorted((i for i, sp in enumerate(spans) if only is None or str(sp["wid"]) in only), key=lambda i: (tile_of(spans[i]), i))
     cache = {}
     if args.samples and os.path.exists(args.samples):
@@ -1044,8 +1061,14 @@ def reheight(args):
         rows = cache[key]
         s = polyline_arc(pts)
         old = [p[2] / 40.0 for p in v]
-        new = reheight_profile(s, old, [r[1] for r in rows], [r[2] for r in rows], dems=[r[0] for r in rows])
+        offs = [across_offsets(p[3] / 10.0, p[4] / 10.0) for p in v]
+        new = reheight_profile(s, old, [r[1] for r in rows], [r[2] for r in rows], dems=[r[0] for r in rows], across_offs=offs)
         y4 = [int(round(y * 40.0)) if y != old[i] else v[i][2] for i, y in enumerate(new)]
+        if str(sp["wid"]) in held:
+            would = min((a - b[2]) / 40.0 for a, b in zip(y4, v))
+            if would < 0:
+                print(f"  held span {idx:4d} way {sp['wid']} (named by a fix): the rule would lower it up to {would:+.2f} m")
+            y4 = [p[2] for p in v]
         per_span[idx] = y4
         for i, p in enumerate(v):
             proposals[f"{p[0]},{p[1]},{p[2]}"].append(y4[i])
@@ -1122,6 +1145,7 @@ def main():
     ap.add_argument("--wids", default="", help="--reheight: only these OSM way ids (comma-separated)")
     ap.add_argument("--max-open", type=int, default=4, help="lidar squares held in memory at once (~280 MB each)")
     ap.add_argument("--samples", default="", help="--reheight: cache of the lidar reads (JSON), reused when present")
+    ap.add_argument("--hold-fixed", default=os.path.join(os.path.dirname(__file__), "../sf/bridges.mjs"), help="--reheight: leave the spans this file's fixes name (by way id) at their heights")
     ap.add_argument("--dry-run", action="store_true", help="--reheight: print the changes without writing the survey")
     args = ap.parse_args()
     if args.reheight:
@@ -1315,7 +1339,7 @@ def main():
                 # The deck height rule (#2265): the line's top and the tops across the deck, vehicles dropped.
                 tx, tz = tangent_at(pts, i)
                 _, lane_tv, across_tv = sample_deck_top(sampler, xm, zm, tx, tz, nom_hw, nom_hw)
-                road_tv = robust_deck_top(lane_tv, across_tv)
+                road_tv = robust_deck_top(lane_tv, across_tv, across_offsets(nom_hw, nom_hw))
                 if road_tv is not None:
                     tv, mr, in_bldg = road_tv, 0.0, False
 

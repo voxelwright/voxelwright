@@ -33,11 +33,18 @@ class DeckHeightRule(unittest.TestCase):
         tops = [robust_deck_top(l, a) for l, a in zip(lane, across)]
         self.assertLess(max(abs(t - r) for t, r in zip(tops, road)), 0.05)
 
+    def test_a_banked_deck_is_read_on_its_line(self):
+        # 3% across: the truck hides the line and the low side next to it, so the median of the rest leans uphill.
+        offs = across_offsets(7.8, 7.8)
+        across = [10.0 + 0.03 * o + (4.0 if -1.3 <= o <= 0 else 0.0) for o in offs]
+        self.assertGreater(robust_deck_top(14.0, across) - 10.0, 0.03)
+        self.assertLess(abs(robust_deck_top(14.0, across, offs) - 10.0), 0.005)
+
     def test_reheight_lowers_a_lifted_deck_to_the_road(self):
         s, road, lane, across = truck_profile()
         # The surveyed deck climbed up to 1.45 m to meet the truck.
         old = [r + (1.45 if 40.0 <= x <= 65.0 else 0.35 if 30.0 <= x <= 75.0 else 0.0) for x, r in zip(s, road)]
-        new = reheight_profile(s, old, lane, across)
+        new = reheight_profile(s, old, lane, across, across_offs=[across_offsets(7.8, 7.8)] * len(s))
         self.assertLess(max(abs(n - r) for n, r in zip(new, road)), 0.05)
         # The line alone: the along-track check cannot take out a 25 m truck, and the deck stays up.
         before = reheight_profile(s, old, lane, [[] for _ in s])
