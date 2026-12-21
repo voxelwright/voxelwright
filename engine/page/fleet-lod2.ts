@@ -116,6 +116,7 @@ export const FACTORY_BASE_PAINT: Readonly<Record<string, readonly [number, numbe
   adler: [0.406, 0.415, 0.432],
   hoshi_wrt: [0.108, 0.185, 0.401],
   caliber_hawk: [0.299, 0.308, 0.328],
+  jager_t_pose: [0.540, 0.563, 0.600],
   coupe: [0.391, 0.120, 0.119],
   toro_furia_60: [0.606, 0.182, 0.050],
   valor_duelist: [0.715, 0.397, 0.057],

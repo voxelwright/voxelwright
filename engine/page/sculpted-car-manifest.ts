@@ -1155,3 +1155,88 @@ export const HOSHI_WRT_MANIFEST: SculptedCarManifest = registerSculptedCar({
   },
   vlodStreetReady: true,
 })
+
+export const JAGER_T_POSE_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'jager_t_pose',
+  displayName: 'Jäger T-Pose',
+  lengthMm: 4682,
+  authoredLengthMeters: 4.682,
+  wheelbaseMeters: 2.99,
+  paintFallbackRgb: [0.54, 0.563, 0.6],
+  cabinFrac: 0.46,
+  assets: {
+    near: {
+      urls: [
+        '/workbench/asset/sculpted/jager_t_pose_hi.glb',
+        'sculpted/jager_t_pose_hi.glb',
+      ],
+      sha256: null,
+    },
+  },
+  materials: {
+    paintPatterns: [{ pattern: '^Lunar silver' }],
+  },
+  rig: {
+    doorNodes: {
+      fl: 'Door_FL',
+      fr: 'Door_FR',
+      rl: 'Door_RL',
+      rr: 'Door_RR',
+    },
+    wheelPrefix: 'Wheel_',
+    rollSuffix: '_Roll',
+    rotorSuffix: '_Rotor',
+    cabinControls: [
+      'Cabin.Steering',
+      null,
+      null,
+      'Cabin.Pedal.Accelerator',
+      'Cabin.Pedal.Brake',
+    ],
+    dialSweepDeg: 273,
+    maxSpeedMph: 149.13,
+    maxRpm: 9000,
+    idleRpm: 800,
+    steerRatio: 10.83,
+    accelTravelRad: 0.23,
+    brakeTravelRad: 0.18,
+    strictRig: true,
+  },
+  door: {
+    lengthMeters: 1.06,
+    topMeters: 1.48,
+    outerMeters: [0.963, 0.04, 0.034],
+    innerMeters: [0.71, 0.035, 0.177],
+    defaultOpenDegrees: 65,
+  },
+  cabin: {
+    seatOffsetMeters: [-0.103, 0.331, -0.35],
+    seatsMeters: [
+      [-0.18, 0.565, -0.385],
+      [-0.18, 0.565, 0.385],
+      [-1.05, 0.595, -0.385],
+      [-1.05, 0.595, 0.385],
+      [-1.05, 0.605, 0],
+    ],
+    eyeMeters: [-0.279, 1.238, -0.385],
+    floorYMeters: 0.295,
+    ceilHeightCells: 11.2,
+    halfWidthCells: 3.5,
+    steeringWheel: {
+      centerMeters: [0.22, 0.895, -0.385],
+      radiusMeters: 0.165,
+      tiltSin: 0.37460657954216003,
+      tiltCos: 0.9271838665008545,
+      baseAngleRad: -0.35,
+      gripOffsetMeters: 0.092,
+      maxTurnRad: 0.58,
+      steerRatio: 10.83,
+    },
+  },
+  lamps: {
+    headMeters: [2.218, 0.755, 0.67],
+    tailMeters: [-2.236, 0.951, 0.682],
+    exhaustTipsMeters: [],
+  },
+  vlodStreetReady: true,
+})

@@ -58,6 +58,7 @@ export const CURB: Readonly<Record<string, Curb>> = {
   hoshi_wrt: { mass: 1490, sport: 0.7, heavy: 0.16 },
   valor_duelist: { mass: 1780, sport: 0.58, heavy: 0.76 },
   paymo: { mass: 2050, sport: 0.25, heavy: 0.1 },
+  jager_t_pose: { mass: 2050, sport: 0.25, heavy: 0.1 },
   kart: { mass: 190, sport: 0, heavy: 0 },
   /** With its rider, who is about half of it. */
   scooter: { mass: 190, sport: 0, heavy: 0 },
