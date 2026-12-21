@@ -36,6 +36,7 @@ import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS, sculptedVis
 import { SCULPTED_CAR_COLOR_WGSL } from '../../engine/page/sculpted-car-shader.ts'
 import * as glassDmg from '../../engine/page/vehicle-damage-glass.ts'
 import { VEHICLE_DAMAGE_WGSL } from '../../engine/page/vehicle-damage-wgsl.ts'
+import { SCULPTED_PANEL_INDEX } from '../../engine/page/vehicle-damage-map.ts'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
 // Review-fix checks (#2266) record their failure and carry on, so one run reports every broken item.
@@ -73,7 +74,7 @@ const PHOTO = JSON.parse(readFileSync(new URL('./vehicle-bullet-glass-photo-boun
 const PHOTO_MIN_HOLE_COLLAR_MICHELSON = PHOTO.bounds.minMichelson
 const PHOTO_MIN_COLLAR_TO_GLASS_RATIO = PHOTO.bounds.minCollarToGlass
 
-function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {}) {
+function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null, doorSkins = false } = {}) {
   const chunks = []
   let byteOffset = 0
   const bufferViews = []
@@ -140,6 +141,11 @@ function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {
     { name: 'QtrLMesh', primitives: [makeQuadPrim(qtrLVerts, [0, 0.25, -0.97], 1)] },
     { name: 'QtrRMesh', primitives: [makeQuadPrim(qtrRVerts, [0, 0.25, 0.97], 1)] },
   ]
+  // Optional lower door steel below both side windows (the beltline-to-sill skin a round meets first).
+  if (doorSkins) {
+    meshes.push({ name: 'DoorSkinLMesh', primitives: [makeQuadPrim([[-1.2, 0.42, -0.84], [0.5, 0.42, -0.84], [0.5, 0.95, -0.84], [-1.2, 0.95, -0.84]], [0, 0, -1], 0)] })
+    meshes.push({ name: 'DoorSkinRMesh', primitives: [makeQuadPrim([[-1.2, 0.42, 0.84], [0.5, 0.42, 0.84], [0.5, 0.95, 0.84], [-1.2, 0.95, 0.84]], [0, 0, 1], 0)] })
+  }
 
   const nodes = omitPaneRoles
     ? [
@@ -164,6 +170,14 @@ function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {
         { name: 'Glass_Door_FL', mesh: 3, extras: { pane: 'Door_FL' } },
         { name: 'Glass_Door_FR', mesh: 4, extras: { pane: 'Door_FR' } },
       ].map((n) => (keepRoles && n.extras && !keepRoles.includes(n.extras.pane) ? { name: `Glazing_${n.mesh}`, mesh: n.mesh } : n))
+  if (doorSkins) {
+    // Each skin hangs under its door node, so it leaves with the door.
+    for (const [door, mesh] of [['Door_FL', meshes.length - 2], ['Door_FR', meshes.length - 1]]) {
+      const di = nodes.findIndex((n) => n.name === door)
+      nodes[di] = { ...nodes[di], children: [...nodes[di].children, nodes.length] }
+      nodes.push({ name: `${door}_Skin`, mesh })
+    }
+  }
 
   const binPad = (4 - (byteOffset & 3)) & 3
   if (binPad) { chunks.push(new Uint8Array(binPad)); byteOffset += binPad }
@@ -664,6 +678,102 @@ await review('authored sunroof and rear-door panes are hit test targets', () => 
   assert.equal(res.shattered, true, 'the rear-door pane shatters')
   assert.equal(res.glassEval.shatteredPaneMask, 1 << SCULPTED_PANE_ID.DOOR_RL, 'only the rear-door pane bit is set')
   assert.equal(res.glassEval.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FL).status, 'intact', 'Door_FL in the same zone stays intact')
+})
+
+await review('a rear-door pane shot through the hooks bursts shards and plays the shatter sound once', () => {
+  const geom = { windshieldCornersMeters: null, byPaneId: {
+    [SCULPTED_PANE_ID.DOOR_RL]: {
+      paneId: SCULPTED_PANE_ID.DOOR_RL, glassType: 'tempered', glassTypeSource: 'pane-role', minMeters: [-1.0, 0.98, -0.82], maxMeters: [-0.35, 1.32, -0.78],
+      centerMeters: [-0.675, 1.15, -0.8], normalMeters: [0, 0.2, -1], radiusMeters: 0.4, triangles: 2,
+    },
+  } }
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [10, 2, 4], front: 0, paneGeometry: geom, originMode: 'bottom-center' }
+  const rl = glassDmg.rayHitVehicleGlass(car, [-7, 11.5, -9], [-7, 11.5, -60], [0, 0, 1], [0, 0, -1])
+  assert.equal(rl?.paneName, 'Door_RL', `side hit reports Door_RL (got ${rl?.paneName ?? 'null'})`)
+  let bursts = 0
+  let sounds = 0
+  const hooks = { crumbs: { burst: () => { bursts++ } }, audio: { glassShatter: () => { sounds++ } } }
+  const deform = new VehicleDeformation().ensureVehicle(4, 0)
+  const res = glassDmg.applyVehicleBulletGlassHit(car, deform, rl, 0, hooks)
+  assert.equal(res.glassEval.newlyShattered.map((p) => p.pane.name).join(','), 'Door_RL', 'Door_RL is in newlyShattered')
+  assert.equal(res.emitResult?.panesShattered, 1, `one pane burst (got ${res.emitResult?.panesShattered ?? 'no emit'})`)
+  assert.ok(bursts >= 1 && sounds === 1, `shards burst and one shatter sound (bursts ${bursts}, sounds ${sounds})`)
+  const again = glassDmg.applyVehicleBulletGlassHit(car, deform, rl, res.glassEval.shatteredPaneMask, hooks)
+  assert.equal(again.emitResult, null, 'a second round on the broken pane bursts nothing')
+  assert.equal(sounds, 1, 'no second shatter sound')
+})
+
+// ── 2f. Steel in front of a pane stops the round (#2266 review 2, blocker 2) ──
+const skinned = await decodeSculptedGlb(buildSculptedSixPaneGlb({ doorSkins: true }), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'hero', strictRig: false })
+const skinnedGeom = glassDmg.extractSculptedPaneGeometry(skinned)
+await review('a shot entering the lower left door does not break the opposite window', () => {
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const fr = skinnedGeom.byPaneId[SCULPTED_PANE_ID.DOOR_FR].centerMeters
+  const entry = [0, 0.45 * cpm, -1.0 * cpm]
+  const target = fr.map((v) => v * cpm)
+  const len = Math.hypot(...target.map((v, i) => v - entry[i]))
+  const dir = target.map((v, i) => (v - entry[i]) / len)
+  const origin = entry.map((v, i) => v - dir[i] * 40)
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: skinnedGeom, originMode: 'bottom-center' }
+  assert.ok((skinnedGeom.bodyTrianglesMeters?.length ?? 0) >= 4 * 9, `door steel is extracted as body triangles (got ${(skinnedGeom.bodyTrianglesMeters?.length ?? 0) / 9})`)
+  const hit = glassDmg.rayHitVehicleGlass(car, entry, origin, dir, [0, 0, -1])
+  assert.equal(hit, null, `the lower door stops the round (got ${hit?.paneName ?? 'null'})`)
+  // With the left door gone the same round crosses the cabin and does break the far window.
+  const open = glassDmg.rayHitVehicleGlass({ ...car, detachedPanels: 1 << SCULPTED_PANEL_INDEX.DOOR_L }, entry, origin, dir, [0, 0, -1])
+  assert.equal(open?.paneName, 'Door_FR', `with the left door off the round reaches Door_FR (got ${open?.paneName ?? 'null'})`)
+})
+await review('steel occluders still let every pane shot from outside through', () => {
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: skinnedGeom, originMode: 'bottom-center' }
+  for (const [name, id] of [['Windshield', SCULPTED_PANE_ID.WINDSHIELD], ['Backlight', SCULPTED_PANE_ID.BACKLIGHT], ['Door_FL', SCULPTED_PANE_ID.DOOR_FL], ['Door_FR', SCULPTED_PANE_ID.DOOR_FR], ['Quarter_L', SCULPTED_PANE_ID.QUARTER_L], ['Quarter_R', SCULPTED_PANE_ID.QUARTER_R]]) {
+    const b = skinnedGeom.byPaneId[id]
+    const c = b.centerMeters.map((v) => v * cpm)
+    const o = c.map((v, i) => v + b.normalMeters[i] * 60)
+    const d = b.normalMeters.map((v) => -v)
+    const hit = glassDmg.rayHitVehicleGlass(car, c, o, d, b.normalMeters)
+    assert.equal(hit?.paneName, name, `a shot down ${name}'s normal hits ${name} (got ${hit?.paneName ?? 'null'})`)
+  }
+})
+
+// ── 2g. A VLOD base package alone gives bullets the L1 panes' own triangles (#2266 review 2, blocker 1) ──
+await review('a VLOD base upload fills slot pane geometry and a windscreen hit lands inside the pane', async () => {
+  globalThis.GPUBufferUsage ??= { VERTEX: 0x20, INDEX: 0x10, STORAGE: 0x80 }
+  globalThis.GPUTextureUsage ??= { COPY_DST: 0x02, TEXTURE_BINDING: 0x04 }
+  const { createTierStorage } = await import('../../engine/page/sculpted-car-runtime/upload.ts')
+  const stubBuffer = (size) => ({ size, getMappedRange: () => new ArrayBuffer(size), unmap() {}, destroy() {} })
+  const device = {
+    createBuffer: ({ size }) => stubBuffer(size),
+    createTexture: () => ({ createView: () => ({}), destroy() {} }),
+    queue: { writeTexture() {} },
+  }
+  const l1 = await decodeSculptedGlb(buildSculptedSixPaneGlb(), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'traffic', strictRig: false })
+  const vlod = {
+    kind: 'vlod',
+    info: { sha256: 'stub', name: 'stub', bytes: 0, geometryMs: 0, decodeMs: 0, materials: l1.info.materials, textures: 0 },
+    rig: l1.rig,
+    mats: l1.mats,
+    materials: l1.materials,
+    images: [],
+    tiers: [{
+      level: 1, tierKind: 'traffic', vertices: l1.info.vertices, triangles: l1.info.triangles, shadowCount: l1.shadowCount,
+      counts: { exterior: 1, interior: 0, wheels: 0, glass: 1 }, batches: l1.batches, geo: l1.geo, indices: l1.indices,
+    }],
+  }
+  const slot = { id: 'stub', manifest: VALOR_DUELIST_MANIFEST, tiers: [null, null, null, null, null], paneGeometry: null }
+  createTierStorage(device, { destroy() {} }).uploadVlodBase(slot, vlod, 0, 0, 'stub.vlod')
+  const ws = slot.paneGeometry?.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]
+  assert.ok((ws?.trianglesMeters?.length ?? 0) >= 9, `slot carries the L1 windscreen triangles (got ${ws?.trianglesMeters?.length ?? 'no pane geometry'})`)
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: slot.paneGeometry, originMode: 'bottom-center' }
+  const y = 1.17 * cpm
+  const hit = glassDmg.rayHitVehicleGlass(car, [23.5, y, 0], [300, y, 0], [-1, 0, 0], [1, 0, 0])
+  assert.equal(hit?.paneId, SCULPTED_PANE_ID.WINDSHIELD, `front shot reports Windshield (got ${hit?.paneName ?? 'null'})`)
+  let vMin = Infinity, vMax = -Infinity
+  for (let k = 0; k < ws.trianglesMeters.length; k += 3) {
+    const v = glassDmg.paneUvFromLocalMeters([ws.trianglesMeters[k], ws.trianglesMeters[k + 1], ws.trianglesMeters[k + 2]], hit.zone, VALOR_DUELIST_MANIFEST)[1]
+    vMin = Math.min(vMin, v); vMax = Math.max(vMax, v)
+  }
+  assert.ok(hit.paneUv[1] >= vMin && hit.paneUv[1] <= vMax, `hole V ${hit.paneUv[1].toFixed(2)} lies on the pane (${vMin.toFixed(2)}..${vMax.toFixed(2)})`)
 })
 
 // ── 2e. The hole sits at the aim point and the web keeps its first hub (#2266 review, blocker 5) ──

@@ -79,6 +79,13 @@ export const VEHICLE_BULLET_GLASS_SPEC = Object.freeze({
 const ALL_GLASS_ZONES = 0x0f
 /** Bits of the panes with no crash spec (`Door_RL`, `Door_RR`, `Sunroof`): only bullets shatter them. */
 const EXTRA_BULLET_PANE_BITS = ((1 << SCULPTED_PANE_ID.DOOR_RL) | (1 << SCULPTED_PANE_ID.DOOR_RR) | (1 << SCULPTED_PANE_ID.SUNROOF)) >>> 0
+/** A bullet-only pane (`Door_RL`, `Door_RR`, `Sunroof`): mounted like the crash panes but with no crash zone of its own. */
+export type VehicleExtraGlassPaneSpec = Omit<SculptedGlassPaneSpec, 'name'> & { readonly name: 'Door_RL' | 'Door_RR' | 'Sunroof' }
+const EXTRA_BULLET_PANES: readonly VehicleExtraGlassPaneSpec[] = Object.freeze([
+  Object.freeze({ name: 'Door_RL', paneId: SCULPTED_PANE_ID.DOOR_RL, zone: SCULPTED_GLASS_ZONE.LEFT, zoneName: 'left', glassType: 'tempered', ownerPartId: SCULPTED_PART_ID.DOOR_RL, ownerPanel: null } as const),
+  Object.freeze({ name: 'Door_RR', paneId: SCULPTED_PANE_ID.DOOR_RR, zone: SCULPTED_GLASS_ZONE.RIGHT, zoneName: 'right', glassType: 'tempered', ownerPartId: SCULPTED_PART_ID.DOOR_RR, ownerPanel: null } as const),
+  Object.freeze({ name: 'Sunroof', paneId: SCULPTED_PANE_ID.SUNROOF, zone: SCULPTED_GLASS_ZONE.FRONT, zoneName: 'front', glassType: 'tempered', ownerPartId: SCULPTED_PART_ID.GLASS_FIXED, ownerPanel: null } as const),
+])
 const DEFAULT_CAR_SIZE_CELLS: Vec3 = Object.freeze([44, 14, 19])
 const VERTEX_FLOATS = SCULPTED_VERTEX_STRIDE >> 2
 
@@ -136,7 +143,8 @@ export interface VehicleGlassEvalOptions {
 }
 
 export interface VehicleGlassPaneState {
-  readonly pane: SculptedGlassPaneSpec
+  /** The six crash panes in `panes`; bullet-only panes (`VehicleExtraGlassPaneSpec`) appear only in `newlyShattered`. */
+  readonly pane: SculptedGlassPaneSpec | VehicleExtraGlassPaneSpec
   /** Automotive glazing type for this pane (`'laminated'` windscreen vs `'tempered'` side/rear). */
   readonly glassType: VehicleGlassType
   /** Bit `1 << pane.paneId` matching `SCULPTED_PANE_ID` and `SculptedHiddenMask.hiddenPaneMask`. */
@@ -220,6 +228,10 @@ export interface SculptedPaneGeometry {
   readonly byPaneId: Readonly<Record<number, SculptedPaneBoundsMeters>>
   /** Measured 4-corner windshield aperture loop `[BL, BR, TR, TL]` in authored GLB meters, or `null` if no windshield pane exists. */
   readonly windshieldCornersMeters: readonly [Vec3, Vec3, Vec3, Vec3] | null
+  /** Opaque exterior bodywork triangles in authored meters, 9 floats each: steel a round meets before a pane stops it. */
+  readonly bodyTrianglesMeters?: Float32Array
+  /** `SCULPTED_PART_ID` per body triangle, so a hidden part (a detached door) no longer shields the glass behind it. */
+  readonly bodyTrianglePartIds?: Uint8Array
 }
 
 /** Canonical automotive glass type for a semantic `SCULPTED_PANE_ID` (windscreen laminated; side and rear tempered). */
@@ -429,7 +441,27 @@ export function evaluateVehicleGlassDamage(
   // Rear-door and sunroof panes have no crash spec: they shatter only by bullet, so their bits pass straight through.
   const extraShot = (hiddenMask.shatteredPanes & EXTRA_BULLET_PANE_BITS & ~detachedPaneMask) >>> 0
   shatteredPaneMask = (shatteredPaneMask | extraShot) >>> 0
-  if (!seeding) newlyShatteredMask = (newlyShatteredMask | (extraShot & ~prevMask)) >>> 0
+  const extraNew = seeding ? 0 : ((extraShot & ~prevMask) >>> 0)
+  newlyShatteredMask = (newlyShatteredMask | extraNew) >>> 0
+  // Their shard burst and shatter sound fire through `newlyShattered` like any other pane's.
+  for (let i = 0; i < EXTRA_BULLET_PANES.length && extraNew; i++) {
+    const pane = EXTRA_BULLET_PANES[i]
+    const paneBit = (1 << pane.paneId) >>> 0
+    if ((extraNew & paneBit) === 0) continue
+    newlyShattered.push({
+      pane,
+      glassType: options.paneGeometry?.byPaneId[pane.paneId]?.glassType ?? pane.glassType,
+      paneBit,
+      crack: zoneCracks[pane.zone],
+      crackWebCount: 0,
+      status: 'shattered',
+      cracked: false,
+      shattered: true,
+      detachedWithDoor: false,
+      hidden: true,
+      newlyShattered: true,
+    })
+  }
   const repairedPaneMask = seeding ? 0 : ((prevMask & ~shatteredPaneMask & ~detachedPaneMask) >>> 0)
   const windshieldShattered = ((shatteredPaneMask >>> SCULPTED_PANE_ID.WINDSHIELD) & 1) !== 0
 
@@ -645,6 +677,8 @@ export function extractSculptedPaneGeometry(
     glassTypeSource: GlassTypeSource
   }
   const accs = new Map<number, PaneAcc>()
+  const bodyTris: number[] = []
+  const bodyParts: number[] = []
   const wsRanges: { first: number; count: number }[] = []
   const getOrCreateAcc = (paneId: number, glassType: VehicleGlassType, glassTypeSource: GlassTypeSource): PaneAcc => {
     let acc = accs.get(paneId)
@@ -685,6 +719,20 @@ export function extractSculptedPaneGeometry(
 
   for (let bi = 0; bi < decoded.batches.length; bi++) {
     const batch = decoded.batches[bi]
+    if (!batch.glass && !batch.cabin) {
+      // Exterior steel, lamps and trim: a round hitting these first never reaches the glass behind them.
+      // Ceramic frit (`paneId > 0` in an opaque batch) lies on the glass itself and is left out.
+      for (let ri = 0; ri < batch.partRanges.length; ri++) {
+        const r = batch.partRanges[ri]
+        if (r.count <= 0 || r.paneId > 0) continue
+        const end = Math.min(indices.length, r.first + r.count)
+        for (let ii = r.first; ii + 2 < end; ii += 3) {
+          const b0 = indices[ii] * VERTEX_FLOATS, b1 = indices[ii + 1] * VERTEX_FLOATS, b2 = indices[ii + 2] * VERTEX_FLOATS
+          bodyTris.push(f32[b0], f32[b0 + 1], f32[b0 + 2], f32[b1], f32[b1 + 1], f32[b1 + 2], f32[b2], f32[b2 + 1], f32[b2 + 2])
+          bodyParts.push(r.partId)
+        }
+      }
+    }
     if (hasGlassBatches && !batch.glass) continue
     if (!hasGlassBatches && hasAnyGlassBatch && !batch.glass) continue
     for (let ri = 0; ri < batch.partRanges.length; ri++) {
@@ -788,6 +836,8 @@ export function extractSculptedPaneGeometry(
   return Object.freeze({
     byPaneId: Object.freeze(byPaneId),
     windshieldCornersMeters,
+    bodyTrianglesMeters: new Float32Array(bodyTris),
+    bodyTrianglePartIds: new Uint8Array(bodyParts),
   })
 }
 
@@ -1326,10 +1376,24 @@ function intersectRayAabb(
 /** Barycentric slack for a round grazing a pane's edge (fraction of the triangle). */
 const PANE_EDGE_EPS = 0.02
 
-/** Nearest two-sided ray hit on packed triangles (9 floats each), or `null`. */
-function intersectRayTriangles(o: Vec3, d: Vec3, tris: Float32Array, maxT: number): number | null {
+/** Steel this close in front of the glass (meters along the ray) is the pane's own frame, not cover. */
+const BODY_OCCLUDER_SLACK_METERS = 0.03
+
+/**
+ * Nearest two-sided ray hit on packed triangles (9 floats each), or `null`. `skip(tri)` drops a triangle;
+ * `edgeEps` widens each triangle by that barycentric fraction.
+ */
+function intersectRayTriangles(
+  o: Vec3,
+  d: Vec3,
+  tris: Float32Array,
+  maxT: number,
+  edgeEps = PANE_EDGE_EPS,
+  skip?: (tri: number) => boolean,
+): number | null {
   let best: number | null = null
   for (let k = 0; k + 8 < tris.length; k += 9) {
+    if (skip && skip(k / 9)) continue
     const e1x = tris[k + 3] - tris[k], e1y = tris[k + 4] - tris[k + 1], e1z = tris[k + 5] - tris[k + 2]
     const e2x = tris[k + 6] - tris[k], e2y = tris[k + 7] - tris[k + 1], e2z = tris[k + 8] - tris[k + 2]
     const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x
@@ -1338,10 +1402,10 @@ function intersectRayTriangles(o: Vec3, d: Vec3, tris: Float32Array, maxT: numbe
     const inv = 1 / det
     const sx = o[0] - tris[k], sy = o[1] - tris[k + 1], sz = o[2] - tris[k + 2]
     const u = (sx * px + sy * py + sz * pz) * inv
-    if (u < -PANE_EDGE_EPS || u > 1 + PANE_EDGE_EPS) continue
+    if (u < -edgeEps || u > 1 + edgeEps) continue
     const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x
     const v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv
-    if (v < -PANE_EDGE_EPS || u + v > 1 + PANE_EDGE_EPS) continue
+    if (v < -edgeEps || u + v > 1 + edgeEps) continue
     const t = (e2x * qx + e2y * qy + e2z * qz) * inv
     if (t >= 0 && t <= maxT && (best === null || t < best)) best = t
   }
@@ -1440,6 +1504,17 @@ export function rayHitVehicleGlass(
           bestOnSurface = Boolean(tris && tris.length >= 9)
           bestLocalHit = [oLocal[0] + dLocal[0] * t, oLocal[1] + dLocal[1] * t, oLocal[2] + dLocal[2] * t]
         }
+      }
+      // The search runs a car length past the reported hit, so it can pass through steel: a round that meets
+      // visible bodywork before the pane stops there (a lower-door shot never breaks the far window).
+      const body = geom.bodyTrianglesMeters
+      if (bestPane && body && body.length >= 9 && bestDist > BODY_OCCLUDER_SLACK_METERS) {
+        const parts = geom.bodyTrianglePartIds
+        const partMask = hiddenMask.partMask >>> 0
+        const skip = parts && parts.length * 9 === body.length
+          ? (tri: number) => parts[tri] < 32 && ((partMask >>> parts[tri]) & 1) === 0
+          : undefined
+        if (intersectRayTriangles(oLocal, dLocal, body, bestDist - BODY_OCCLUDER_SLACK_METERS, 0, skip) !== null) return null
       }
     } else {
       for (let i = 0; i < BULLET_PANES.length; i++) {
