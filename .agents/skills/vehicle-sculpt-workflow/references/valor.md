@@ -55,7 +55,7 @@ The owner compared the renders part by part on December 20, 2026.
 The lead then compared the two areas where xhigh lost. The persistent mirrors had a
 slimmer stalk that blended into the housing and a smaller foot. The persistent rear had
 a shaped crease under the lamps, and exhaust tips set into the lower trim. The exterior
-brief now asks for that care. The owner did not give these as the reasons.
+brief asked for that care until December 20. The owner did not give these as the reasons.
 
 ## What the persistent handoffs got right
 
@@ -80,6 +80,15 @@ brief now asks for that care. The owner did not give these as the reasons.
 | The wheel brief asked for lettering on the brakes | Leave brakes plain, as the owner asked afterwards |
 | Late Hoshi cabin changes existed only in preview renders | Accept saved files, never previews |
 | A comparison script dropped ten real parts with “floor” in their names | Exclude studio objects by collection |
+
+## What the later cars showed
+
+December 20, 2026. Five cars followed, on exterior briefs that had grown with every
+addition in the table above. The owner found their exteriors further from their
+references than Valor's, after more rounds of fixes. The exterior brief has gone back to
+the prompt he wrote for Valor. The camera, early-draft, mirror and rear lines are no
+longer in it, and hinges, names and checks moved to a fit-out session that starts once the
+shape is accepted. The workflow has [the comparison](../SKILL.md#the-shape-look).
 
 ## What the Marconi 3 handoff caught
 

@@ -1,21 +1,23 @@
 # Artist briefs
 
-Adapted from the briefs the Valor artists received, with the fixes listed in
-[the Valor record](valor.md#what-went-wrong-and-what-this-workflow-adds). Replace every
-`<...>` and delete lines that don't apply. Use absolute paths. Name required parts and
-limits. Apart from ruling out 3D generators, leave the modeling method out. The four traps in the shared
-section are delivery requirements, so keep them in every brief. Don't add other lessons, skills or earlier
-artists' techniques.
+Replace every `<...>` and delete lines that don't apply. Use absolute paths. Apart from
+ruling out 3D generators, leave the modeling method out. Don't add lessons, skills or
+earlier artists' techniques.
+
+The [exterior shape brief](#exterior-shape) is the owner's own prompt from Valor and goes
+out as written. The other briefs were adapted from Valor's with the fixes in
+[the Valor record](valor.md#what-went-wrong-and-what-this-workflow-adds).
 
 ## Shared section
 
-Put this at the end of every brief, repairs included.
+Put this at the end of every brief except the [exterior shape brief](#exterior-shape),
+which is complete without it.
 
 > **Frame and dimensions.** Read `<run>/refs/dimensions.md`. Metres, +X toward the nose,
 > +Y vehicle left, +Z up, ground at Z = 0. Length `<m>`, body width `<m>`, width with
 > mirrors `<m>`, height `<m>`. Hub centres: FL `<x, y, z>`, FR `<x, y, z>`, RL `<x, y, z>`,
-> RR `<x, y, z>`. Tire `<diameter × width>`. Dimensions override images. Design choices
-> already made: `<list>`. Report anything you had to infer.
+> RR `<x, y, z>`. Tire `<diameter × width>`. These are the maker's published figures.
+> Everything else comes from the references. Report anything you had to infer.
 >
 > **Goal.** Match the shape, proportions, surfaces, materials and branding as closely as
 > you can. Choose how to build it. There is no triangle limit. Model directly in Blender
@@ -52,29 +54,77 @@ Put this at the end of every brief, repairs included.
 > object and material counts, checks with their results, the renders you inspected and
 > anything unfinished.
 
-## Exterior
+## Exterior shape
 
-> Build the best and most accurate exterior you can for the car in these references.
+This is the prompt the owner wrote for Valor, with this car's paths, names and figures in
+the gaps. Send it as it is (owner, December 20, 2026).
+
+- Fill the gaps and add nothing: no checks, sidecar files, part names, door or hinge
+  work, traps or tools. Those belong to the [fit-out](#exterior-fit-out).
+- Don't describe the car in words. List the parts the references show and let the
+  pictures say what they look like. On Jäger T-Pose the lead wrote a grille pattern and
+  diffuser fins into the brief, and the review failed the car for both.
+- Give only the maker's published figures. If the wheelbase, track or tire size isn't
+  published, delete that line and let the artist read it from the references.
+
+> Create the best and most accurate 3D exterior body model possible of the car shown in
+> the reference images below, directly in Blender (without using any 3D AI mesh generator).
 >
-> **Build:** body panels, glass, shutlines, lamps, grilles, mirrors, handles, trim, floor,
-> bulkheads, wheelhouses, underside, `<car-specific parts>` and the exterior branding.
-> Plain `<color>` paint with no livery.
+> Scope of this pass:
+> - Build the complete exterior only (body panels, roof, pillars, glass, panel shutlines,
+>   front and rear fascias, grilles, headlights, taillights, mirrors, door handles,
+>   underbody and wheel-well liners, `<other parts the references show>`, and all
+>   `<make and model>` badges and lettering shown in the references).
+> - Do not model wheels, tires or brakes (those are built in a separate parallel pass and
+>   merged later) and do not model the interior cabin (that is built in a later pass using
+>   your saved `exterior.blend` as the exact fit shell). Leave clean, accurate wheel-arch
+>   openings and a hollow cabin volume inside the glass, pillars and floor pan.
+> - Keep the body paint clean solid glossy `<color>` (no stripes or livery). Match all
+>   badges and model lettering exactly in placement, proportions and style (using
+>   `<artwork files>` and the reference sheets).
+>
+> Reference images:
+> - `<absolute path>` (`<which view>`)
+>
+> Reference measurements and coordinate frame (so the parallel wheels pass and the later
+> interior pass fit cleanly):
+> - Units: metres. +X forward (nose), +Y left, +Z up, ground plane at Z = 0.
+> - Overall length `<m>` (rear bumper X = `<m>`, front bumper X = `<m>`); width `<m>`
+>   (`<m>` with mirrors); height `<m>`.
+> - Wheelbase `<m>`: front axle centre at X = `<m>` (track `<m>`, hub Z = `<m>`); rear axle
+>   centre at X = `<m>` (track `<m>`, hub Z = `<m>`); tire outer diameter `<m>`, width `<m>`.
+>
+> Goal:
+> Match the shape, form, proportions, surface quality, materials, badges and lettering,
+> and all observable exterior properties as closely and faithfully as possible. You may
+> use as many triangles as you need.
+>
+> Environment and outputs:
+> - Blender `<version and path>` with `<GPU>`. Use the GPU (Cycles with OptiX) whenever
+>   rendering.
+> - Put all exterior car objects inside a collection named `Exterior` (no studio lights,
+>   cameras or floor planes inside it).
+> - Write all scripts, renders and outputs strictly inside `<run>/exterior/`.
+> - Save the final Blender file to `<run>/exterior.blend` (with external resources packed)
+>   and export `<run>/exterior.glb`.
+> - Do not modify any repository files or anything outside that folder. The references are
+>   private: don't send anything to an outside service. When finished, report paths,
+>   triangle, object and material counts, exact bounding dimensions and the renders you
+>   inspected.
+
+## Exterior fit-out
+
+Launch in a new session once the shape has passed its
+[look beside the references](../SKILL.md#the-shape-look). Give the hash of the accepted shell.
+
+> Make this finished car body ready for the game without changing how it looks.
+>
+> **Start from:** `<run>/exterior.blend` (`<hash>`, frozen). Its shape was accepted beside
+> the references. Don't move an outer surface, lamp, opening or proportion. If a
+> requirement below cannot be met without doing so, stop and report it.
 >
 > **Names:** body meshes `Body.<detail>`, glass `Glass.<detail>` and one wheelhouse
 > liner mesh for each corner, `Arch_FL`, `Arch_FR`, `Arch_RL` and `Arch_RR`.
->
-> **Checks:** `geometry` on your meshes, `fairness` on the painted panels and a
-> `fit` sweep of each door.
->
-> **Easy to underbuild:** give the mirrors and the rear as much care as the front. Match the
-> mirror's housing, stalk and foot, and how they join the door. At the rear, match the
-> surface changes below the lamps and how the lower trim and any exhausts fit the bumper.
->
-> **Leave out:** wheels, tires, brakes and the cabin. Other artists build those. Leave
-> clear wheel openings and a hollow cabin. Nothing under the floor may show inside.
->
-> **Cameras:** fit cameras to the main reference views before detailing, and keep them for
-> your comparisons.
 >
 > **Doors:** make each opening door a separate assembly: an empty at its hinge named
 > exactly `Door_FL` or `Door_FR` (`Door_RL` and `Door_RR` for rear doors), with the
@@ -82,15 +132,19 @@ Put this at the end of every brief, repairs included.
 > `<position, or "design a plausible hinge and record it">`. It must open to `<degrees>` without hitting the body,
 > seals or adjacent doors. Test unequal opening angles, including one door barely open.
 >
-> **References:** `<sheet, views, close-ups>`. **Branding:** `<artwork files and placement>`.
+> **Inside:** nothing under the floor may show inside the hollow cabin.
 >
-> **Early handoff:** once the proportions, wheel openings and glass are right, save
-> `<run>/exterior/draft.blend`, then carry on. The wheel artist will test against it.
+> **Checks:** `geometry` on your meshes, `fairness` on the painted panels and a
+> `fit` sweep of each door. A panel that fails fairness may be smoothed inside its
+> outline.
 >
-> **Outputs:** `<run>/exterior.blend` and `<run>/exterior.glb` with collection `Exterior`.
+> **Leave out:** wheels, tires, brakes and the cabin.
+>
+> **Outputs:** `<run>/exterior-fit.blend` and `<run>/exterior-fit.glb` with collection `Exterior`.
 > `<run>/exterior/cabin-fit.json` with the measured inner surfaces of the roof, floor,
 > sides and bulkheads. `<run>/exterior/glass-edges.json` with the inner edge of every pane.
 > `<run>/exterior/hinges.json` with each door's parts, pivot, axis and opening angle.
+> Renders of the frozen shell and your result from the same cameras.
 
 ## Wheels, tires and brakes
 
@@ -112,9 +166,9 @@ Put this at the end of every brief, repairs included.
 >
 > **Leave out:** the body and cabin.
 >
-> **Fit:** when `<run>/exterior/draft.blend` appears, test a copy of your wheels in its
+> **Fit:** when `<run>/exterior.blend` appears, test a copy of your wheels in its
 > arches, combining `<steering degrees>` with `<suspension travel>`. Report problems with the
-> body without changing it. Don't wait for the draft.
+> body without changing it. Don't wait for it.
 >
 > **References:** `<wheel face, wheel depth, brakes, side view>`.
 >
@@ -132,12 +186,12 @@ Put this at the end of every brief, repairs included.
 
 ## Cabin and merge
 
-Launch after the exterior passes Gate 1. Give the hashes of the approved files.
+Launch after the fitted-out exterior passes Gate 1. Give the hashes of the approved files.
 
 > Build the best and most accurate cabin you can for the car in these references, fitted
 > inside the finished body. Then merge the complete car.
 >
-> **Read-only inputs:** `<run>/exterior.blend` (`<hash>`), `<run>/wheels.blend` (`<hash>`),
+> **Read-only inputs:** `<run>/exterior-fit.blend` (`<hash>`), `<run>/wheels.blend` (`<hash>`),
 > `<run>/exterior/cabin-fit.json`, `<run>/exterior/glass-edges.json` and
 > `<run>/exterior/hinges.json`. If the body or wheels need a change, report it.
 >
@@ -207,15 +261,16 @@ check. Every pattern must match a mesh.
 
 ## Repair
 
+For fit and delivery faults only: a door that collides, a missing name, a failed check,
+a leak into the cabin. A fault in shape, proportion or lamps gets no fault list (owner,
+December 20, 2026). See [the shape look](../SKILL.md#the-shape-look).
 Launch in a new session. Give it nothing from the build session.
 
 > Fix these faults in the `<part>` and nothing else: `<numbered list, each with the part name,
-> what is seen or measured, the reference or frame that shows it and the check that must pass>`.
+> what is measured, the frame that shows it and the check that must pass>`.
 >
 > **Start from:** `<run>/<part>.blend` (`<hash>`, frozen) and the rebuild scripts in
 > `<run>/<part>/`. Keep the frozen file unchanged and keep the scripts able to rebuild your result.
->
-> **References:** `<only the views these faults need>`.
 >
 > **Outputs:** `<run>/<part>-r<n>.blend` and `<run>/<part>-r<n>.glb`, with renders of each fault
 > before and after.
