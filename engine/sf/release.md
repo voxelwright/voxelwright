@@ -137,8 +137,14 @@ Ship the complete packages for `steiner`, `polygon` and `pious`. Keep the hero d
 
 Run `node engine/test/valet-drive.mjs --dist <build> --only steiner,polygon,pious --shots <private-directory>` on the GPU queue and repeat with `--phone`. The desktop check verifies the hero URL and all five triangle counts. Inspect the paint, wheels, glass and lamps in both sets of captures.
 
-### City Bus and Cable Car
+### Toro Furia 6.0 and the polished Polygon
 
-Keep the original route body and leave the top-level motor absent for `bus` and `cable-car`. The fitted player vehicle belongs in `drive`. Valet and Car Podium use that body with the same `sculpted` assets as the route. The cable car's wheelsets roll but their steering limits stay at zero, including in the packed tiers.
+Ship `toro_furia_60` with its two-door rig and fitted motor (power 190, top 675 cells/s, grip 1.66). Keep the fleet table and the upgrade for older stock motors in sync. Inspect the Polygon’s panel seams, clear coat, dark roof glass and continuous smoked rear light under the stock Podium lights.
 
-Both vehicles keep their livery when a player chooses a colour. Run `node engine/test/valet-portraits.mjs --ids bus,cable-car` to check all five swatches for the bus's silver panels and red ribbon, the cable car's maroon and cream panels, dark glass and lit lamps.
+### City Bus, Trolleybus, Streetcar and Cable Car
+
+Keep each route body and leave the top-level motor absent for `bus`, `trolley`, `streetcar` and `cable-car`. The fitted player vehicle belongs in `drive`. Valet and Car Podium use that body with the same `sculpted` assets as the route. Both rail vehicles have rolling wheelsets with zero steering, including in the packed tiers.
+
+Run `node engine/test/valet-portraits.mjs --ids bus,cable-car,trolley,streetcar` to check all five swatches for fixed colours, dark glass and lit lamps. Keep both 6.30 m trolley pole tips in frame above the silver and red 5712 coach. Check its 1 CALIFORNIA signs and the cream and maroon 1051 streetcar’s F Market destination.
+
+Run `node engine/test/valet-drive.mjs --only toro_furia_60,trolley,streetcar,polygon` on the GPU queue and repeat with `--phone`. The desktop run checks all five GLBs. On phone, each vehicle loads its packed base.

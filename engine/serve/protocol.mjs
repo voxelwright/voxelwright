@@ -6,6 +6,7 @@ import { CARRIED, WORN } from "../page/wear.ts"
 import { OWN } from "../page/keys.ts"
 import { RULES_MOST, SOURCE_MOST } from "../rules/run.mjs"
 import { text } from "../text.mjs"
+import { isBulletGlassEvent } from "../page/vehicle-damage.ts"
 import { controlsOf } from "../page/living.ts"
 import { ballCovers, blocksOf, compactLogEntries, worldRows } from "../anchor-zones.mjs"
 
@@ -70,6 +71,7 @@ POST /world/ask           {"by": name, "edit": [1, rows, ...], "release": [x, y,
                           {"by": name, "hold": id}   pick up a made thing: its cells leave the world and it is in your right hand (one thing at a time: a hand that is full puts down what it held, at your feet; not a thing that lives)
                           {"by": name, "throw": true, "to": [dx, dy, dz]}   throw what you hold that way: it leaves your hand as a body of its own cells and lies where it stops. Every rule hears thrown and landed
                           {"by": name, "put": true, "at": [x, y, z]}   put down what you hold, there (or at your feet with no at): it stands on what is there, and nothing of the world is written over
+                          {"by": name, "thing": {"id": id, "bulletGlass": paneId | [u, v] | "repair"}}   shatter one tempered pane, hit the windscreen in pane-local fine cells, or clear bullet damage. Only the resulting controls.damage is kept.
                           {"by": name, "thing": {"id": id, "sounds": ...}}   sets parts, behaviour, controls, seats or sounds of a thing that is there (each at most ${FIELD_MOST} UTF-8 bytes of JSON, controls up to ${CONTROLS_MOST} UTF-8 bytes, facts up to ${FACTS_MOST} UTF-8 bytes), or at and facing when it has come to rest somewhere else. Every change is kept and told to every page that joins: it is not for where a moving thing is from moment to moment
                           {"by": name, "gone": id}   forgets a thing's record; its cells are left as they are (empty them with an edit). A living thing is taken out whole, wherever it has gone (whoever rides it is set down); with "wait": true the reply comes once it is
 
@@ -362,6 +364,12 @@ export function allowed(body) {
     // In place of another (`gone`: its id): that one is taken out on this same ask (`ask` below).
     if (body.gone !== undefined && !(typeof body.gone === 'string' && ID.test(body.gone))) return 'what a thing is made in place of is a thing, by its id'
     return { by, edit: e, box, release: body.release, thing, ...(body.gone !== undefined ? { gone: body.gone } : {}) }
+  }
+  // A command on an existing thing, subject to the same ownership and change limits as other updates.
+  if (body.thing?.bulletGlass !== undefined) {
+    const { id, bulletGlass } = body.thing
+    if (typeof id !== 'string' || !ID.test(id) || !isBulletGlassEvent(bulletGlass)) return 'invalid vehicle glass hit or repair'
+    return { by, thing: { id, bulletGlass } }
   }
   if (body.thing !== undefined) { const thing = record(body.thing, by, false); return typeof thing === 'string' ? thing : { by, thing } }
   // A thing gone: its record alone, or (with a place to ask what that leaves unheld) its cells with it, which the

@@ -85,6 +85,8 @@ export interface SculptedModelSlot {
   readonly sunCpu: Float32Array
   readonly instPartMask: Uint32Array
   readonly instShatteredGlass: Uint8Array
+  /** Per-instance bullet-shattered pane bits (`SCULPTED_PANE_ID`), skipped beside the zone bits in `instShatteredGlass`. */
+  readonly instShatteredPanes: Uint16Array
   readonly instUnderstructureMask: Uint8Array
   readonly instCrashViews: (GPUTextureView | null)[]
   readonly instPrevCrashViews: (GPUTextureView | null)[]

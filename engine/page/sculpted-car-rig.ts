@@ -16,6 +16,7 @@ import type { DriverDoor } from './car-entry.ts'
 import {
   SCULPTED_BONE,
   SCULPTED_BONE_COUNT,
+  SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
   sculptedPaneZone,
   type SculptedPartRange,
@@ -320,10 +321,14 @@ export function writeSculptedDamageScalars(
   }
 }
 
+// Tally, colour and shadow passes each reuse an output array. Keep its spare spans when a
+// smaller batch shortens the active list, without sharing mutable spans between callers.
+const visibleSpanPools = new WeakMap<SculptedVisibleSpan[], SculptedVisibleSpan[]>()
+
 /**
  * Coalesces visible `(partId, paneId)` index sub-ranges into minimal contiguous spans, skipping
- * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set)
- * with zero fragment `discard` in Early-Z pipelines.
+ * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set, or the
+ * pane's own `shatteredPanes` bit for a bullet shatter) with zero fragment `discard` in Early-Z pipelines.
  */
 export function sculptedVisiblePartRanges(
   ranges: readonly SculptedPartRange[],
@@ -331,10 +336,14 @@ export function sculptedVisiblePartRanges(
   shatteredGlass: number,
   skipShatteredPanes = true,
   out: SculptedVisibleSpan[] = [],
+  shatteredPanes = 0,
 ): SculptedVisibleSpan[] {
-  out.length = 0
+  let pool = visibleSpanPools.get(out)
+  if (!pool) visibleSpanPools.set(out, pool = [])
+  let used = 0
   const mask = partMask >>> 0
   const glassBits = shatteredGlass >>> 0
+  const paneBits = shatteredPanes >>> 0
   const fixedGlassVisible = ((mask >>> SCULPTED_PART_ID.GLASS_FIXED) & 1) !== 0
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]
@@ -345,18 +354,24 @@ export function sculptedVisiblePartRanges(
       if (!fixedGlassVisible) continue
       const zone = sculptedPaneZone(r.paneId)
       if (zone >= 0 && ((glassBits >>> zone) & 1) !== 0) continue
+      if (r.paneId < 32 && ((paneBits >>> r.paneId) & 1) !== 0) continue
     }
-    const prev = out.length > 0 ? out[out.length - 1] : null
+    const prev = used > 0 ? out[used - 1] : null
     if (prev && prev.first + prev.count === r.first) {
       prev.count += r.count
     } else {
-      out.push({ first: r.first, count: r.count })
+      const span = pool[used] ??= { first: 0, count: 0 }
+      span.first = r.first
+      span.count = r.count
+      out[used++] = span
     }
   }
+  out.length = used
   return out
 }
 
 const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+const bulletGlassScratch: [number, number, number] = [0, 0, 0]
 const cornerDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
 const lampDamageScratch: [number, number, number, number] = [0, 0, 0, 0]
 const deformListScratch: Partial<DeformDamageLike>[] = []
@@ -434,7 +449,10 @@ const wheelBoneStateScratch: {
 }
 
 function mergeOneDeformIntoScratch(
-  deform: (Partial<DeformDamageLike> & { readonly glassCrack?: ArrayLike<number> }) | null | undefined,
+  deform: (Partial<DeformDamageLike> & {
+    readonly glassCrack?: ArrayLike<number>
+    readonly bulletGlassHits?: readonly { readonly paneId?: number; readonly zone: number; readonly paneUv: readonly [number, number] }[]
+  }) | null | undefined,
   mask: number,
 ): number {
   if (!deform) return mask
@@ -447,6 +465,29 @@ function mergeOneDeformIntoScratch(
         glassCrackScratch[z] = v
         mask |= 1
       }
+    }
+  }
+  const bh = deform.bulletGlassHits
+  if (bh && bh.length > 0) {
+    // The web grows around the first windscreen hole: later rounds add count, never move the hub.
+    let frontCount = 0
+    let hubU = 0
+    let hubV = 0
+    for (let i = 0; i < bh.length; i++) {
+      const onWindscreen = bh[i].paneId !== undefined ? bh[i].paneId === SCULPTED_PANE_ID.WINDSHIELD : bh[i].zone === 0
+      if (onWindscreen) {
+        if (frontCount === 0) {
+          hubU = bh[i].paneUv[0]
+          hubV = bh[i].paneUv[1]
+        }
+        frontCount++
+      }
+    }
+    if (frontCount > bulletGlassScratch[2]) {
+      bulletGlassScratch[0] = hubU
+      bulletGlassScratch[1] = hubV
+      bulletGlassScratch[2] = frontCount
+      mask |= 8
     }
   }
   const cd = deform.cornerDamage
@@ -472,6 +513,9 @@ function fillDeformScratchFromCar(car: HuskCarPose, explicitDeform?: Partial<Def
   glassCrackScratch[1] = 0
   glassCrackScratch[2] = 0
   glassCrackScratch[3] = 0
+  bulletGlassScratch[0] = 0
+  bulletGlassScratch[1] = 0
+  bulletGlassScratch[2] = 0
   cornerDamageScratch[0] = 0
   cornerDamageScratch[1] = 0
   cornerDamageScratch[2] = 0
@@ -818,9 +862,11 @@ export function fillSculptedRig(
   out[offset + L.BULBS_OFFSET + 1] = car.lamps?.[0] ?? 0
   out[offset + L.BULBS_OFFSET + 2] = car.lamps?.[1] ?? 0
   writeVehicleSurface(out, offset + L.SURFACE_OFFSET, st?.surface, rain)
-  out[offset + L.DASH_OFFSET + 1] = 0
-  out[offset + L.DASH_OFFSET + 2] = 0
-  out[offset + L.DASH_OFFSET + 3] = 0
+  // Pack primary laminated windscreen bullet-hole hub `(paneU, paneV, hitCount)` into unused `dash.yzw`
+  // (preserving `dash.x = gear` and the frozen 936-float `SculptedPose` ABI, #2266).
+  out[offset + L.DASH_OFFSET + 1] = (deformBits & 8) !== 0 ? bulletGlassScratch[0] : 0
+  out[offset + L.DASH_OFFSET + 2] = (deformBits & 8) !== 0 ? bulletGlassScratch[1] : 0
+  out[offset + L.DASH_OFFSET + 3] = (deformBits & 8) !== 0 ? bulletGlassScratch[2] : 0
   writeSculptedPaintOverride(out, offset, damage?.paintOverride !== undefined ? damage.paintOverride : (car.paint ?? null))
 
   const glassCrack = damage?.glassCrack ?? ((deformBits & 1) !== 0 ? glassCrackScratch : undefined)

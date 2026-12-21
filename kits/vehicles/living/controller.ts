@@ -150,7 +150,7 @@ export function living(o: LivingOptions): Living {
     cut: () => {}, partAt: () => [0, 0, 0], crashWheels: () => [],
     paneJob: () => ({ steps: null, found: null }), panesNow: () => null, tendPanes: () => {},
     replayDents: () => 0, breakWindow: () => {}, breakOwedWindow: () => {},
-    applyDent: () => {}, dent: () => {}, panelHeatAt: () => undefined,
+    applyDent: () => {}, sendBulletGlass: () => {}, applyBulletGlass: () => null, dent: () => {}, panelHeatAt: () => undefined,
     setLamps: () => {}, headlightLevel: () => 1, cycleLights: () => {},
     follow: () => {}, fetchKinds: async () => null, keep: async () => null,
     offered: () => false, eyeOf: () => [0, 0, 0], view: () => {}, nextView: () => {},
@@ -356,7 +356,7 @@ export function living(o: LivingOptions): Living {
     if (!o.world && thing.state?.needsRepair) return true
     for (let i = 0; i < (worn?.length ?? 1); i++) {
       const d = dents.get(ls.dentId(thing, i))
-      if (d && (d.impactCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
+      if (d && (d.shatteredPanes || d.impactCount > 0 || d.scuff > 0.05 || d.hoodDamage > 0.05 || d.glassCrack.some((c) => c > 0.05))) return true
     }
     return false
   }

@@ -35,6 +35,28 @@ done
 
 The interior step combines the exterior and wheel masters with the cabin and saves `car.blend` and `car.glb`. Keep Steiner's `wheel_preview` directory until assembly finishes. It contains the baked wheel finishes.
 
+## Rebuild Toro Furia 6.0, Streetcar and Trolleybus
+
+Run from this folder with Blender 4.2 LTS and OptiX. Set `OUT` to a scratch directory and `BUS` to the clean City Bus master (`car.blend`). The trolley script adds `Mod_trolley` to that coach and writes a separate `car-trolley.blend` and `car-trolley.glb`. The other two builds start empty and produce `car.blend` and `car.glb`.
+
+The Streetcar’s printed textures use Liberation Sans and Liberation Serif. The Toro scripts read the crest from `engine/page/brands/`. The following commands use a Python 3.11 environment for the image and geometry libraries.
+
+```sh
+uv venv --python 3.11 "${OUT:?Set OUT}/py"
+uv pip install --python "$OUT/py/bin/python" numpy==1.24.3 scipy==1.14.1 shapely==2.0.7 \
+  triangle==20250106 opencv-python-headless==4.10.0.84 pillow==13.0.0
+export TORO_PY_LIB="$OUT/py/lib/python3.11/site-packages"
+"$OUT/py/bin/python" streetcar/printing.py "$OUT/streetcar"
+for car in toro_furia_60 streetcar; do
+  for part in exterior wheel_unit interior; do
+    flock ~/.village/heavy.lock blender -b --factory-startup -t 2 --python-exit-code 1 \
+      -P "$car/$part.py" -- "$OUT/$car" || exit 1
+  done
+done
+flock ~/.village/heavy.lock blender -b "${BUS:?Set BUS}" -t 2 --python-exit-code 1 \
+  -P trolley/trolley.py -- "$OUT/trolley"
+```
+
 ## Post-run curation rule
 
 Review each run's `.py` scripts **separately after the run finishes**:

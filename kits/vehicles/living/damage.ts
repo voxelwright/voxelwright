@@ -4,7 +4,13 @@ import { isWornLook } from "../../../engine/page/hero-limits.mjs"
 import { releaseWornHero, updateHeroOccupancy } from "../../../engine/page/hero-vehicle.ts"
 import { damageOf } from "../../../engine/page/vehicle-damage.ts"
 import { SCULPTED_GLASS_SHATTER_THRESHOLD } from "../../../engine/page/vehicle-damage-map.ts"
-import { emitGlassShatterShards, evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import {
+  applyVehicleBulletGlassHit,
+  emitGlassShatterShards,
+  evaluateVehicleGlassDamage,
+  rayHitVehicleGlass,
+  restoreVehicleBulletGlass,
+} from "../../../engine/page/vehicle-damage-glass.ts"
 import { computeOccupantSurvivalEnvelope } from "../../../engine/page/vehicle-damage-understructure.ts"
 import { getSculptedCarManifest } from "../../../engine/page/sculpted-car-manifest.ts"
 import { huskStreet } from "../../../engine/page/husk-car.ts"
@@ -417,6 +423,7 @@ export function createLivingDamage(ls: LivingShared) {
           {
             glassCrack: state.glassCrack,
             shatteredGlass: thing.shatteredGlass ?? 0,
+            shatteredPanes: state.shatteredPanes ?? 0,
             partMask: thing.partMask,
             detachedPanels: thing.detachedPanels ?? 0,
             wrecked: Boolean(thing.state?.wrecked),
@@ -537,6 +544,7 @@ export function createLivingDamage(ls: LivingShared) {
           {
             glassCrack: state.glassCrack,
             shatteredGlass: (thing.shatteredGlass ?? 0) | w.shatteredGlass,
+            shatteredPanes: state.shatteredPanes ?? 0,
             partMask: thing.partMask,
             detachedPanels: thing.detachedPanels ?? 0,
             wrecked: Boolean(thing.state?.wrecked),
@@ -569,6 +577,95 @@ export function createLivingDamage(ls: LivingShared) {
     if (thing === ls.riding) ls.syncRepairBtn()
   }
   const dent = (thing: Thing, s: Struck, pose: Placed | undefined) => applyDent(thing, s.at, undefined, s.speed, s.push, pose)
+  // Separate requests can overtake each other. Preserve first-hole and repair order per vehicle.
+  const glassRequests = new WeakMap<Thing, Promise<void>>()
+  const sendBulletGlass: LivingShared['sendBulletGlass'] = (thing, bulletGlass) => {
+    const world = ls.o.world, id = thing.ref
+    if (!world || !id) return
+    const send = async () => {
+      const accepted = await world.ask({ thing: { id, bulletGlass } }).catch(() => false)
+      if (accepted || !thing.alive) return
+      // Undo local prediction when the host refuses a change (e.g. ownership limits).
+      const d = ls.dents.get(ls.dentId(thing, 0))
+      if (!d) return
+      const snap = thing.durableDamage
+      restoreVehicleBulletGlass(d, snap?.bulletGlass, d.frontCollisionCrack)
+      thing.shatteredPaneMask = evaluateVehicleGlassDamage(d, thing.detachedPanels ?? 0, null).shatteredPaneMask
+      if (thing === ls.riding) ls.syncRepairBtn()
+    }
+    const previous = glassRequests.get(thing)
+    glassRequests.set(thing, previous ? previous.then(send) : send())
+  }
+  const applyBulletGlass: LivingShared['applyBulletGlass'] = (thing, hitAt, worldNormal, rayOrigin, rayDir) => {
+    if (!thing.alive || (thing.controls ?? 'drive') !== 'drive') return null
+    const body = ls.o.piece(thing.id)
+    if (!body) return null
+    const worn = ls.looks.get(thing)
+    const w0 = worn?.[0]
+    const sculptedId = thing.husk?.id ?? thing.modelId
+    const manifest = sculptedId ? getSculptedCarManifest(sculptedId) : null
+    const paneGeometry = sculptedId ? (huskStreet()?.paneGeometryFor?.(sculptedId) ?? null) : null
+    const boxBottom = ls.placeOf(thing, [thing.size[0] * 0.5, 0, thing.size[2] * 0.5])
+    const carInput = {
+      at: boxBottom ?? body.pos,
+      rot: body.rot,
+      size: thing.size,
+      front: (thing.motor.front & 3) as 0 | 1 | 2 | 3,
+      manifest,
+      paneGeometry,
+      originMode: (boxBottom ? 'bottom-center' : 'center') as 'bottom-center' | 'center',
+      shatteredGlass: ((thing.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0)) & 0x0f,
+      shatteredPanes: ls.dents.get(ls.dentId(thing, 0))?.shatteredPanes ?? 0,
+      detachedPanels: thing.detachedPanels ?? 0,
+      partMask: thing.partMask,
+      wrecked: Boolean(thing.state?.wrecked),
+      reducedMotion: ls.reducedMotion.matches,
+    }
+    const glassHit = rayHitVehicleGlass(carInput, hitAt, rayOrigin, rayDir, worldNormal)
+    if (!glassHit) return null
+
+    const deform = ls.dents.ensureVehicle(ls.dentId(thing, 0), (thing.motor.front & 3) as 0 | 1 | 2 | 3)
+    if (body && !body.deform) body.deform = deform
+    if (w0 && !w0.piece.deform) w0.piece.deform = deform
+
+    const prevPaneMask = thing.shatteredPaneMask ?? 0
+    const res = applyVehicleBulletGlassHit(
+      carInput,
+      deform,
+      glassHit,
+      prevPaneMask,
+      ls.o.fx ? { audio: { shatterGlass: ls.o.fx.shatterGlass } } : null,
+    )
+    sendBulletGlass(thing, res.glassType === 'laminated' ? glassHit.paneUv : glassHit.paneId)
+    if (res.shattered) {
+      thing.shatteredGlass = ((thing.shatteredGlass ?? 0) | res.glassEval.shatteredZoneMask) & 0x0f
+      thing.shatteredPaneMask = res.glassEval.shatteredPaneMask
+      if (w0) {
+        w0.shatteredGlass = (w0.shatteredGlass | res.glassEval.shatteredZoneMask) & 0x0f
+        if (w0.glass.length && !isSculptedThing(thing)) {
+          const at = partAt(thing, body, w0, body.pos, body.rot)
+          const struck: Broke = {
+            w: w0,
+            z: glassHit.zone as WindowZone,
+            at,
+            rot: [body.rot[0], body.rot[1], body.rot[2], body.rot[3]],
+            speed: 90,
+          }
+          if (ls.windowBrokeAt === ls.frameCount) ls.windowsOwed.push({ thing, ...struck })
+          else { ls.windowBrokeAt = ls.frameCount; breakWindow(thing, struck) }
+        }
+      }
+    }
+    if (thing === ls.riding) ls.syncRepairBtn()
+    return {
+      paneId: glassHit.paneId,
+      glassType: res.glassType,
+      shattered: res.shattered,
+      crackWebCount: res.crackWebCount,
+      hitWorld: glassHit.hitWorld,
+      normalWorld: glassHit.normalWorld,
+    }
+  }
   const panelHeatAt = (thing: Thing, at: readonly [number, number, number]): PanelCrumbHeat | undefined => {
     const piece = ls.looks.get(thing)?.[0]?.piece
     if (!piece?.hero || !piece.cell) return undefined
@@ -584,6 +681,6 @@ export function createLivingDamage(ls: LivingShared) {
   return {
     canClipCarved, wear, unwear, cut, partAt, crashWheels,
     paneJob, panesNow, tendPanes, replayDents, breakWindow, breakOwedWindow,
-    applyDent, dent, panelHeatAt,
+    applyDent, sendBulletGlass, applyBulletGlass, dent, panelHeatAt,
   }
 }

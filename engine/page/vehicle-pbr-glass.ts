@@ -131,10 +131,10 @@ fn vehiclePbrGlassShade(
   skySpec: vec3f,
   coatSpec: vec3f,
   bulbs: vec4f,
-  glassCrack: vec4f,
+  crack: VehicleGlassCrackMod,
+  bulletHole: VehicleGlassBulletHoleMod,
   lampDamage: vec4f,
 ) -> vec4f {
-  let crack = vehicleDamageGlassCrack(in, m, glassCrack, fw);
   let cabin = m.flags.y > 0.5;
   let window = m.flags.w == 1.0;
   let projector = m.flags.w == 2.0;
@@ -194,8 +194,11 @@ fn vehiclePbrGlassShade(
   let reflInner = select(dual.reflInner * (1.0 - fritMask), vec3f(0.0), interiorCrystal);
   let clearTransmit = select(dual.transmit, (1.0 - fOuter) * beerT, interiorCrystal);
 
-  // Effective optical transmittance through the slab (0 for opaque frit borders and mirrors).
-  let crackOpac = clamp(crack.alphaBoost + crack.frost * 0.55, 0.0, 0.92);
+  // Effective optical transmittance through the slab (0 for opaque frit borders, mirrors, and bullet bore).
+  let holeCore = bulletHole.holeCore;
+  let holeFrost = clamp(bulletHole.holeRim * 0.94 + bulletHole.webVein * 0.86, 0.0, 1.0);
+  let holeOpac = clamp(holeCore * 0.97 + bulletHole.holeRim * 0.84 + bulletHole.webVein * 0.64, 0.0, 0.97);
+  let crackOpac = clamp(max(crack.alphaBoost + crack.frost * 0.55, holeOpac), 0.0, 0.97);
   let trFactor = clamp(m.optics.y, 0.0, 1.0);
   let transRgb = select(
     clearTransmit * (trFactor * (1.0 - fritMask) * (1.0 - crackOpac)),
@@ -212,15 +215,20 @@ fn vehiclePbrGlassShade(
   let sunOuter = litEnv.sunlight * schlickF(litEnv.vh, vec3f(effF0)) * sunGgx;
   let sunInner = litEnv.sunlight * reflInner * sunGgx;
   let cabinGlassOcc = select(1.0, vehiclePbrCabinOcclusion(in, m), interiorCrystal);
-  let glassRefl = (outerEnv + innerEnv + sunOuter + sunInner + tubeOuter) * (litEnv.reflGain * cabinGlassOcc);
+  let holeReflKeep = 1.0 - holeCore * 0.94;
+  let glassRefl = (outerEnv + innerEnv + sunOuter + sunInner + tubeOuter) * (litEnv.reflGain * cabinGlassOcc * holeReflKeep);
 
-  // Tinted glass substrate, baked dark ceramic-frit border, and frosted fracture scatter.
+  // Tinted glass substrate, baked dark ceramic-frit border, crisp bullet bore, and frosted fracture scatter.
   let glassTint = mix(vec3f(0.017, 0.025, 0.031), surf.base.rgb * 0.08, select(0.28, 1.0, projector));
   let fritColor = vec3f(0.014, 0.016, 0.019);
-  let bodyColor = mix(glassTint, fritColor, fritMask);
+  let boreColor = vec3f(0.006, 0.007, 0.009);
+  let bodyColor = mix(mix(glassTint, fritColor, fritMask), boreColor, holeCore);
   let bodyWeight = clamp(1.0 - transLuma, 0.04, 1.0);
-  let frostScatter = vec3f(0.76, 0.81, 0.86) * (crack.frost * (litEnv.ambient + litEnv.sunlight / PI) * 0.55);
-  let glassBody = bodyColor * (litEnv.ambient + litEnv.sunlight / PI) * bodyWeight * (1.0 - fOuter) + frostScatter;
+  let lightIrrad = litEnv.ambient + litEnv.sunlight / PI;
+  let crackScatter = vec3f(0.76, 0.81, 0.86) * (crack.frost * lightIrrad * 0.55);
+  let bulletScatter = vec3f(0.90, 0.94, 0.98) * (holeFrost * lightIrrad * 0.78);
+  let frostScatter = max(crackScatter, bulletScatter) * (1.0 - holeCore * 0.96);
+  let glassBody = bodyColor * lightIrrad * bodyWeight * (1.0 - fOuter * holeReflKeep) + frostScatter;
 
   // Refractive headlamp / projector optical lens beam (attenuated by matching front-corner lamp damage).
   let headDmg = clamp(select(lampDamage.y, lampDamage.x, in.rest.z < 0.0), 0.0, 1.0);
