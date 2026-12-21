@@ -36,7 +36,7 @@
   .fit-modes > .vx-craft-seg { min-block-size: 38px; }
   .fit-apply { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
   .fit-apply label { display: grid; gap: 5px; }
-  .fit-apply select { min-block-size: 44px; padding-inline: 10px; font: 400 0.8125rem/1.2 var(--vx-font); }
+  .fit-apply .vx-craft-picker > select { min-block-size: 44px; }
   .fit-apply > .fit-hear { min-inline-size: 84px; min-block-size: 44px; font-size: 0.8125rem; }
   .fit-apply > #apply { --vx-craft-facet: 7px; grid-column: 1 / -1; min-block-size: 54px; font-size: 0.875rem; }
   .fit-apply > p { grid-column: 1 / -1; margin: 0; min-block-size: 1.3em; color: var(--vx-craft-quiet); font-size: 0.8125rem; }
@@ -50,7 +50,7 @@
     .fit-face { gap: 10px; padding: 12px; }
     .fit-lamps { gap: 6px; }
     .fit-lamps > .vx-craft-key { --vx-craft-facet: 6px; min-block-size: 62px; font-size: 0.8125rem; }
-    .fit-apply select { font-size: 1rem; }
+    .fit-apply .vx-craft-picker > select { font-size: 1rem; }
   }
   @media (pointer: coarse) { .fit-dial-row kbd { display: none; } }
 }

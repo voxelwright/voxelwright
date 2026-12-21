@@ -185,7 +185,8 @@ main:focus { outline: 0; }
 
     .rack-hero { margin: 0 calc(var(--gap) * -1) 16px; padding: 0; background: none; box-shadow: none; }
     .rack-hero::before, .rack-hero::after { content: none; }
-    .rack-hero > .vx-craft-window { aspect-ratio: auto; min-block-size: 0; max-block-size: none; border-radius: 0; outline: 0; }
+    .rack-hero > .vx-craft-window { aspect-ratio: auto; min-block-size: 0; max-block-size: none; border: 0; border-radius: 0; }
+    .rack-hero > .vx-craft-window::after { border-width: 1px 0 0; border-radius: 0; }
     .rack-hero picture { position: relative; aspect-ratio: 3 / 2; }
     .rack-hero picture + .rack-hero-words { margin-block-start: -64px; }
     .rack-hero-words { position: relative; flex-direction: column; align-items: stretch; padding: 20px var(--gap) 18px; }

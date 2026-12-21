@@ -2,11 +2,21 @@
    Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-display {
-    color: #f2f3f4;
-    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
+    /* Smoked glass in a machined bezel, the same in every finish: the bezel's upper face turned from the lamp, its
+       lower one toward it. The glass shows one soft window of the room, right of where a readout starts. */
+    --vx-light-well: #000000c4;
+    --vx-light-foot: #00000080;
     --vx-depth: 5px;
+    color: #f2f3f4;
+    background:
+      linear-gradient(#040506, #0b0d10) 0 0 / 100% 2px no-repeat,
+      linear-gradient(#79828d, #4a5159) 0 100% / 100% 2px no-repeat,
+      linear-gradient(90deg, #0b0d10, #1b1f24) 0 0 / 2px 100% no-repeat,
+      linear-gradient(90deg, #4d545d, #2f343a) 100% 0 / 2px 100% no-repeat,
+      linear-gradient(112deg, transparent 46%, #ffffff06 53%, #ffffff10 64%, #ffffff12 70%, #ffffff0d 78%, #ffffff05 88%, transparent 96%),
+      linear-gradient(172deg, #181c22, #0d1014 45%, #090b0d);
     box-shadow: var(--vx-sunk);
-    border-radius: 3px;
+    border-radius: 4px;
   }
 
   /* The frame never scrolls. Its end lips sit above the clipped scrollport. */

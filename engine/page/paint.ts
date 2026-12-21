@@ -274,7 +274,7 @@ ${s} .paint-key { position: relative; display: inline-flex; align-items: center;
 ${s} .paint-key:disabled { opacity: 0.55; cursor: default; }
 ${s} .paint-key:active:not(:disabled) { transform: translateY(1px); }
 ${s} .paint-key:focus-visible { outline: 2px solid var(--vx-hw-focus, #f4f7fa); outline-offset: 1px; }
-${s} :is(.paint-key, .finishes > label) > .led { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); inline-size: min(22px, 56%); block-size: 2.5px; border-radius: 1.5px; background: rgb(0 0 0 / 0.55); box-shadow: 0 1px 0 rgb(255 255 255 / 0.1), 0 0.5px 1px rgb(0 0 0 / 0.7) inset; pointer-events: none; transition: background-color 120ms var(--vx-ease-out, ease-out), box-shadow 120ms var(--vx-ease-out, ease-out); }
+${s} :is(.paint-key, .finishes > label) > .led { position: absolute; left: 50%; bottom: 3px; transform: translateX(-50%); inline-size: min(22px, 56%); block-size: 2.5px; border-radius: 1.5px; background: color-mix(in srgb, var(--paint-accent) 26%, #07080a); box-shadow: 0 1px 0 rgb(255 255 255 / 0.1), 0 0.5px 1px rgb(0 0 0 / 0.7) inset; pointer-events: none; transition: background-color 120ms var(--vx-ease-out, ease-out), box-shadow 120ms var(--vx-ease-out, ease-out); }
 ${s} .paint-key[aria-pressed="true"] > .led,
 ${s} .finishes > label:has(> input:checked) > .led { background: var(--paint-accent); box-shadow: 0 0 7px color-mix(in srgb, var(--paint-accent) 70%, transparent), 0 1px 0 rgb(255 255 255 / 0.12); }
 ${s} .paint-key[aria-pressed="true"] { color: var(--vx-craft-cap-ink, var(--vx-hw-ink, #fff)); }
@@ -351,7 +351,7 @@ ${s} .paint-families { padding-block-end: 0; }
 ${s} .paint-family { block-size: var(--g-tab, 40px); min-block-size: 0; padding: 0 2px 10px; font-size: 10.5px; font-weight: 700; letter-spacing: 0.02em; }
 ${s} .paint-family-more { block-size: var(--g-tab, 40px); min-block-size: 0; font-size: 17px; }
 ${s} .paint-family[aria-pressed="true"] { box-shadow: inset 0 2px 5px rgb(0 0 0 / 0.6), 0 3px 9px -2px var(--paint-accent); }
-${s} :is(.paint-family, .finishes > label) > .led { inline-size: 54%; block-size: 4px; bottom: 5px; border-radius: 2px; background: #08090b; box-shadow: inset 0 1px 2px #000, 0 1px 0 rgb(255 255 255 / 0.22); }
+${s} :is(.paint-family, .finishes > label) > .led { inline-size: 54%; block-size: 4px; bottom: 5px; border-radius: 2px; background: color-mix(in srgb, var(--paint-accent) 26%, #07080a); box-shadow: inset 0 1px 2px #000, 0 1px 0 rgb(255 255 255 / 0.22); }
 ${s} .paint-family[aria-pressed="true"] > .led,
 ${s} .finishes > label:has(> input:checked) > .led { background: var(--paint-accent); box-shadow: inset 0 0 2px rgb(255 255 255 / 0.65), 0 0 8px var(--paint-accent); }
 ${s} .paint-readout-row { gap: 12px; }

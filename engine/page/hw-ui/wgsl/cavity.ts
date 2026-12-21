@@ -33,7 +33,30 @@ fn coverLight(y: f32) -> f32 {
   return select(1.0, 1.09 - 0.52 * smoothstep(0.12, 0.79, height), F.caseHeight > 0.0);
 }
 
+/** A well cut in a module (.vx-craft-well): its floor in the finish's own colour, shaded by the walls near the lamp. */
+fn shadeRackWell(p: Prim, amb: vec3f) -> Shaded {
+  let sd = sdShape(p.q, p.b, p.r, 0.0);
+  let deep = -sd / p.scale;
+  let ground = select(T.plate.rgb * 0.3, p.color.rgb, p.color.a > 0.5);
+  let pale = paleness(ground);
+  let inset = (p.q + p.b) / p.scale;
+  let shade = (1.0 - mix(0.75, 0.44, pale) * exp(-inset.y / 2.4)) * (1.0 - mix(0.40, 0.16, pale) * exp(-inset.x / 2.0));
+  var col = ground * shade;
+  if (deep < 3.0) {
+    // The walls lean in, so the far one is turned to the lamp and the cut ends in a lit lip.
+    let toLamp = -dot(sdGrad(p.q, p.b, p.r, 0.0), KEY_N_XY);
+    let wall = mix(ground * mix(0.22, 0.52, pale), mix(ground * mix(1.7, 0.80, pale), vec3f(1.0), 0.012), smoothstep(-0.5, 0.9, toLamp));
+    col = mix(col, wall, clamp((1.6 - deep) * p.scale + 0.5, 0.0, 1.0));
+    let lip = clamp((0.75 - deep) * p.scale + 0.5, 0.0, 1.0) * smoothstep(0.25, 0.85, toLamp);
+    col = mix(col, vec3f(1.0), lip * mix(0.055, 0.85, pale));
+  }
+  opticalOffset = vec2f(0.0);
+  transmissionWeight = 0.0;
+  return Shaded(underLamp(col, amb), coverage(sd), vec3f(0.0), 0.0);
+}
+
 fn shadeCavity(p: Prim, amb: vec3f) -> Shaded {
+  if ((p.flags & RACK) != 0u) { return shadeRackWell(p, amb); }
   transmissionWeight = 0.086 * T.plate.a;
   var o: Shaded;
   let sd = sdShape(p.q, p.b, p.r, p.ch);

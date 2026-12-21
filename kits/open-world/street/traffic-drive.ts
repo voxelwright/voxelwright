@@ -50,9 +50,16 @@ import {
   trafficObstacleGap,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
+import { LANE_REACH, LANE_SMOOTH, YAW_RATE_MAX, turnAboutPose } from './lane-path.ts'
 
 /** Cells ahead that a car looks for the next crossing, over as many pieces of road as that takes. */
 const APPROACH = 400
+/** How fast the lean into a sideways move may change its rate (rad/s²), and the slowest a sharp bend makes a car go (cells/s). */
+const STEER_ACC = 8, BEND_CREEP = 12
+/** The cells a car rolls for each radian it leans, at the least. */
+const LEAN_ROLL = 15
+/** How fast a falling speed limit may slow a turn (rad/s²). */
+const YAW_SLOW = 30
 /** A vehicle this long does not enter a crossing it cannot leave. Cars do: held back, they starve the short blocks behind them. */
 const LONG_VEHICLE = 80
 /** Seconds in one place, longer than a whole light cycle, after which a car nobody sees goes back to the street's pool. */
@@ -213,6 +220,16 @@ export function createTrafficDrive(tc: TrafficShared) {
     }
     return best
   }
+  /** Before a car leaves its road: the road before it goes onto `Car.passed`, as far back as its bend is drawn from. */
+  const rememberPassed = (c: Car) => {
+    if (!c.prev) { c.passed = undefined; return }
+    // A new list each time: a step taken back (`prevPose`, `imagine`) puts the old one back.
+    const list = [{ road: c.prev, lane: c.fromLane ?? c.lane! }, ...(c.passed ?? [])]
+    let reach = 0, k = 0
+    while (k < list.length && reach < LANE_REACH) reach += list[k++].road.len
+    list.length = k
+    c.passed = list
+  }
   /** The road a car may back onto from the start of its own. A bus keeps to its line, and a car with a plan to the road it is on. */
   const backOnto = (c: Car, r: Road, i = c.route?.i): Road | undefined => {
     if (c.macro) return undefined
@@ -240,15 +257,18 @@ export function createTrafficDrive(tc: TrafficShared) {
       R.i--; R.served = from.len; R.dwell = undefined
     }
     // Asked while it is still on the road ahead: after that, "the road before" would be the one it is on.
-    c.prev = backOnto(c, from) ?? null
+    const was = c.passed?.[0], before = was && was.road.b === from.a && !c.route ? was : undefined
+    c.prev = before?.road ?? backOnto(c, from) ?? null
+    c.passed = before ? c.passed!.slice(1) : undefined
+    c.plan = c.next && !c.route && !c.macro ? [{ from: r.key, to: c.next.key }, ...(c.plan ?? [])] : c.plan
     c.next = r; c.road = from
-    c.lane = lane; c.fromLane = undefined
+    c.lane = lane; c.fromLane = before?.lane
     c.s! += from.len - by
     return true
   }
   /** Runs `look` with a car moved along its way, and puts it back as it was. */
   const imagine = <T>(c: Car, look: () => T): T => {
-    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane }, route = c.route && { ...c.route, past: c.route.past }
+    const was = { x: c.x, z: c.z, heading: c.heading, s: c.s, road: c.road, prev: c.prev, next: c.next, lane: c.lane, fromLane: c.fromLane, passed: c.passed, plan: c.plan }, route = c.route && { ...c.route, past: c.route.past }
     const seen = look()
     Object.assign(c, was); if (route) Object.assign(c.route!, route)
     return seen
@@ -334,12 +354,11 @@ export function createTrafficDrive(tc: TrafficShared) {
     return next === to ? d : Infinity
   }
   /**
-   * The road (cells) to `c` before it has to stand for a long vehicle that runs into the same lane, or for anybody if it is one
-   * itself; how fast and who is in `MERGE`. A bus that comes into line swings its tail out, so side by side the guard between
+   * The road (cells) to `c` before it has to stand for another vehicle that runs into the same lane; how fast and who is in `MERGE`. A bus that comes into line swings its tail out, so side by side the guard between
    * bodies stops both for good. One of them goes first, and the other stays clear of the turn and the tail until there is room
    * behind. They settle it once, when they first see each other, and keep to it (`Car.after`): judged anew at every step, it
-   * turned round halfway through a bend. Between two cars this did harm: the place lies past the stop line, and who waits
-   * there stands in the way of the street that crosses. It asks for no harder stop than the street's hardest.
+   * turned round halfway through a bend. Two cars settle it too: side by side round a corner they wedged as a bus and a car
+   * do, and stood in the crossing far longer than who waits for the other. It asks for no harder stop than the street's hardest.
    */
   const mergeAhead = (c: Car, left: number, now: number): number => {
     MERGE.room = Infinity
@@ -348,13 +367,13 @@ export function createTrafficDrive(tc: TrafficShared) {
     near.length = 0
     for (let k = 0; k < count; k++) {
       const o = tc.vehicles.records[tc.trIdxScratch[k]]
-      if (!o || o === c || !o.road || !(long || o.model.long > LONG_VEHICLE) || o.kind !== 'traffic') continue
+      if (!o || o === c || !o.road || o.kind !== 'traffic') continue
       if (!isEvicted(o.lifecycle) && !tc.isOffLane(o) && !tc.standsAside(o) && !partingFrom(c, o, now)) near.push(o)
     }
     // `from` ends where the lanes meet: our road, or one past the short pieces that most streets have before a light.
     let from = c.road!, to: Road | undefined = c.next, end = left, lane = c.lane!
     for (; near.length && to && end < MERGE_LOOK; from = to, to = onward(to), end += from.len) {
-      const into = tc.laneInto(c, to, lane), turns = -Math.min(CURVE, from.len / 2), mine = c.model.long / 2 - end
+      const into = tc.laneInto(c, to, lane), turns = -Math.min(LANE_SMOOTH, from.len / 2), mine = c.model.long / 2 - end
       for (const o of near) {
         // Both noses in cells past the end of `from`, and how far each may come while the other turns.
         const half = o.model.long / 2, meets = o.model.long > LONG_VEHICLE ? turns - half : turns
@@ -598,13 +617,7 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (uturn) {
         uturn.t += dt
         const f = Math.min(1, uturn.t / uturn.dur)
-        const e = f * f * (3 - 2 * f)
-        let dH = uturn.toHeading - uturn.fromHeading
-        while (dH > Math.PI) dH -= Math.PI * 2
-        while (dH < -Math.PI) dH += Math.PI * 2
-        c.x = uturn.fromX + (uturn.toX - uturn.fromX) * e
-        c.z = uturn.fromZ + (uturn.toZ - uturn.fromZ) * e
-        c.heading = uturn.fromHeading + dH * e
+        turnAboutPose(uturn, f, c)
         c.v = 0; c.stuck = 0; c.wait = 'queue'
         settle(c)
         tc.syncVehicle(c)
@@ -935,7 +948,9 @@ export function createTrafficDrive(tc: TrafficShared) {
       const effV0 = pullingOut ? Math.min(v0, 42) : v0
       const want = minGap + c.v * (pullingOut ? Math.min(headway, 0.35) : headway) + (c.v * (c.v - lead)) / (2 * Math.sqrt(effGather * effBrake))
       const acc = effGather * (1 - (c.v / Math.max(0.01, effV0)) ** 4 - (gap < Infinity ? (Math.max(0, want) / Math.max(1, gap)) ** 2 : 0))
-      c.v = Math.max(0, Math.min(effV0 * 1.05, c.v + Math.max(-effBrake * 3, acc) * dt))
+      // A limit that falls takes the speed at once, but in a bend only as fast as the turn may slow with it: it would jerk round.
+      const topV = c.bendRate ? Math.max(effV0 * 1.05, c.v - (YAW_SLOW * dt) / c.bendRate) : effV0 * 1.05
+      c.v = Math.max(0, Math.min(topV, c.v + Math.max(-effBrake * 3, acc) * dt))
       if (pullingOut && gap > 6 && c.v < 16) {
         c.v = Math.min(16, effV0 * 1.05, c.v + effGather * 1.15 * dt)
       }
@@ -944,10 +959,15 @@ export function createTrafficDrive(tc: TrafficShared) {
       if (why === 'oncoming' && left >= turnAt - 5 && left - c.v * dt < turnAt - 5) {
         c.v = Math.min(c.v, Math.max(0, (left - turnAt + 4.8) / Math.max(dt, 1e-3)))
       }
+      // It takes a sharp bend slower: no faster than turns it at YAW_RATE_MAX, going by how much the bend turned it last frame.
+      if (c.bendRate) {
+        c.v = Math.min(c.v, Math.max(BEND_CREEP, YAW_RATE_MAX / c.bendRate))
+      }
       const prevPose = tc.prevPoseScratch
       prevPose.x = c.x; prevPose.z = c.z; prevPose.y = c.y
       prevPose.heading = c.heading; prevPose.pitch = c.pitch; prevPose.roll = c.roll
       prevPose.s = c.s!; prevPose.road = c.road; prevPose.prev = c.prev; prevPose.next = c.next; prevPose.lane = c.lane; prevPose.fromLane = c.fromLane
+      prevPose.passed = c.passed; prevPose.plan = c.plan
       prevPose.laneShift = c.laneShift ?? 0; prevPose.overtakeShift = c.overtakeShift ?? 0; prevPose.sirenYieldShift = c.sirenYieldShift ?? 0
       prevPose.laneShiftVel = c.laneShiftVel ?? 0; prevPose.overtakeShiftVel = c.overtakeShiftVel ?? 0; prevPose.sirenYieldVel = c.sirenYieldVel ?? 0; prevPose.steerYaw = c.steerYaw ?? 0
       if (c.route) {
@@ -1077,13 +1097,13 @@ export function createTrafficDrive(tc: TrafficShared) {
       }
 
       const reactDelay = isEmergencyActive ? 0.2 : 0.25 + (1 - profile.laneChangeWillingness) * 0.95
-      const inStartTurn = !!(c.prev && c.s! < Math.min(CURVE, r.len / 2) && tc.turning(c.prev, r) !== 0)
-      const inEndTurn = !!(c.next && left < Math.min(CURVE, r.len / 2) && tc.turning(r, c.next) !== 0)
+      const inStartTurn = !!(c.prev && c.s! < LANE_SMOOTH && tc.turning(c.prev, r) !== 0)
+      const inEndTurn = !!(c.next && left < LANE_SMOOTH && tc.turning(r, c.next) !== 0)
       const nearControlledStop = busyJunction(r.b) && left < 40
       const onStraightSegment = !inStartTurn && !inEndTurn && !nearControlledStop
       // In the bend between two roads a car is drawn between its lane on each, so it can change lanes there only where both have one.
-      const bendFrom = c.prev && c.s! < Math.min(CURVE, r.len / 2) ? c.prev : undefined
-      const bendTo = c.next && left < Math.min(CURVE, r.len / 2) ? c.next : undefined
+      const bendFrom = c.prev && c.s! < LANE_SMOOTH ? c.prev : undefined
+      const bendTo = c.next && left < LANE_SMOOTH ? c.next : undefined
       const fromLane = c.fromLane ?? c.lane!
       let triedBypass = false
       let shifted = false
@@ -1214,9 +1234,13 @@ export function createTrafficDrive(tc: TrafficShared) {
         ? Math.max(-0.28, Math.min(0.28, Math.atan2(latVel, Math.max(c.v, 18)) * closeSteerScale))
         : 0
       const curSteerYaw = c.steerYaw ?? 0
-      const maxYawDelta = 1.8 * dt
-      const yawStep = Math.max(-maxYawDelta, Math.min(maxYawDelta, (targetSteerYaw - curSteerYaw) * Math.min(1, dt * 7.5)))
-      c.steerYaw = Math.abs(curSteerYaw + yawStep) < 1e-4 && targetSteerYaw === 0 ? 0 : curSteerYaw + yawStep
+      // The wheel is turned, not set: the lean's own rate changes at STEER_ACC at most.
+      // It leans only as it rolls: a car that stands does not turn on its spot, but keeps its lean until it drives on.
+      const mostYawVel = Math.min(1, Math.max(0, c.v) / LEAN_ROLL)
+      const wantYawVel = Math.max(-1, Math.min(1, (targetSteerYaw - curSteerYaw) * 5)), yawVel = c.steerYawVel ?? 0
+      c.steerYawVel = Math.max(-mostYawVel, Math.min(mostYawVel, yawVel + Math.max(-STEER_ACC * dt, Math.min(STEER_ACC * dt, wantYawVel - yawVel))))
+      const yawStep = c.steerYawVel * dt
+      c.steerYaw = Math.abs(curSteerYaw + yawStep) < 1e-4 && targetSteerYaw === 0 && Math.abs(c.steerYawVel) < 1e-3 ? 0 : curSteerYaw + yawStep
 
       if (isResolvingBlock(c.lifecycle) && !isBlockedByObstruction(c.lifecycle) && c.v > 16 && Math.abs(c.laneShift ?? 0) < 4 && !c.overtake) {
         tc.setDrivingFlags(c, isQueued(c.lifecycle), undefined, false)
@@ -1341,6 +1365,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (!c.next) break
         const prevLen = c.road!.len
         c.s! -= prevLen
+        rememberPassed(c)
         c.fromLane = c.lane
         c.prev = c.road!; c.road = c.next; c.lane = tc.laneInto(c, c.road, c.lane!)
         if (c.overtake && c.overtake.roadKey !== c.road.key) {
@@ -1361,6 +1386,7 @@ export function createTrafficDrive(tc: TrafficShared) {
         if (c.macro && !planned) { planned = true; tc.streetMacro?.keep(c.macro) }
         c.next = tc.nextOf(c, c.road)
       }
+      tc.settleAhead(c)
       if (c.prev && c.s! > 80) { const h = tc.holds.get(c.prev.b); if (h?.delete(c) && !h.size) tc.holds.delete(c.prev.b) }
       const d = Math.hypot(c.x - view.eye[0], c.z - view.eye[2])
       c.stood = c.v < 2 ? (c.stood ?? 0) + dt : 0
@@ -1385,7 +1411,12 @@ export function createTrafficDrive(tc: TrafficShared) {
         || (c.sirenYieldShift ?? 0) !== prevPose.sirenYieldShift || (c.steerYaw ?? 0) !== prevPose.steerYaw
         || Math.abs(c.latVel ?? 0) >= 1e-4
         || c.y === 0 || c.y <= -25 || !tc.vehicles.hasFlag(c, VF_HAS_GROUND) || changedNear(c.x, c.z)
-      if (movedPose) tc.pose(c)
+      if (movedPose) {
+        const ds = c.v * dt, was = prevPose.heading - prevPose.steerYaw
+        tc.pose(c)
+        const turned = c.heading - (c.steerYaw ?? 0) - was
+        if (ds > 0.05) c.bendRate = Math.abs(Math.atan2(Math.sin(turned), Math.cos(turned))) / ds
+      }
 
       // Corner-sweep & lateral-shift OBB guard (spatially queried via liveVehicleGrid)
       if (movedPose) {
@@ -1429,6 +1460,7 @@ export function createTrafficDrive(tc: TrafficShared) {
           c.x = prevPose.x; c.z = prevPose.z; c.y = prevPose.y
           c.heading = prevPose.heading; c.pitch = prevPose.pitch; c.roll = prevPose.roll
           c.s = prevPose.s; c.road = prevPose.road; c.prev = prevPose.prev; c.next = prevPose.next; c.lane = prevPose.lane; c.fromLane = prevPose.fromLane
+          c.passed = prevPose.passed; c.plan = prevPose.plan; c.steerYawVel = 0
           c.laneShift = prevPose.laneShift; c.overtakeShift = prevPose.overtakeShift; c.sirenYieldShift = prevPose.sirenYieldShift
           c.laneShiftVel = 0; c.overtakeShiftVel = 0; c.sirenYieldVel = 0; c.steerYaw = prevPose.steerYaw; c.latVel = 0
           if (prevPose.route) {

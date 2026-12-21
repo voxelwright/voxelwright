@@ -144,8 +144,8 @@ Each part has a sheet of its own in `css/`, and `HARDWARE_CSS_FILES` in `tools/c
 | --- | --- |
 | `hardware-light.css` | The one light: what a height, a press and a driven lamp look like |
 | `hardware-craft.css`, `hardware-case.css` | What each enclosure, cap and mat is made of |
-| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner` |
-| `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link` |
+| `hardware-key.css` | The keycap `.vx-craft-key` and its etched `.vx-craft-corner`, which has a column of its own so a long shortcut never meets the legend |
+| `hardware-segments.css` | Banks `.vx-craft-strip` > `.vx-craft-seg` and rail keys `.vx-craft-link`, a link with `aria-current` or a button with `aria-pressed` |
 | `hardware-lamp.css` | Domes, states, meters and the LED |
 | `hardware-dial.css`, `hardware-slide.css` | The knob, and the toggle, fader and roller |
 | `hardware-octagon.css` | The phone's thumb key |
@@ -159,8 +159,12 @@ border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints
 `engine/test/hardware-light.mjs` fails one that does, and fails a glow without a dark lens.
 
 To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
-picture a part and finish, with the CSS on the left and the WebGPU pass on the right. Add a new
-part or state to its `PARTS`.
+picture a part and finish, with the CSS on the left and the WebGPU pass on the right. It also measures
+every legend against the pixels drawn under it (`tools/drawn-contrast.mjs`) and exits 1 below 4.5:1.
+Add a new part or state to its `PARTS`.
+
+What stands on dark glass (`.vx-code`, `.vx-craft-display`, `.vx-craft-window`) takes the dark case's
+light even in a pale case, so a key's bore has no white lip there.
 
 - Assemble `.vx-craft-mat`, `.vx-craft-deck` and `.vx-craft-plate` in that order. Use
   `.vx-craft-display` for the smoked glass readout on any enclosure, including ceramic.
@@ -175,20 +179,24 @@ part or state to its `PARTS`.
   to register the continuous Ridgeline print. Call `adopt(root)` for tab behavior.
 - Give list rows and the native checkbox in `.vx-craft-toggle` their own smoked fitting.
   The same `.vx-craft-led` marks a row via `aria-current="true"` or `aria-selected="true"`
-  and follows the checked paddle of a toggle. Use `aria-hidden="true"` for a lens whose
+  and stands beside the toggle's nut, lit when the bat is thrown right. Use `aria-hidden="true"` for a lens whose
   state is already available through its control.
 - `mountStereoVu(host)` fills a `.vx-craft-vu` host with two accessible meter rows.
   The returned updater takes left and right dBFS. The pinholes are spaced every 2 dB
   from −24 to 0, with amber starting at −8 and Vermilion at −2. Pass `-Infinity` for silence.
   The signal colors work even with the build's accent lighting off.
 - `bindHardwareRange(input)` drives the painted mechanism of a labeled range input.
-  Use `.vx-craft-dial` for a rotary with angular or vertical drag, a smoked
-  `.vx-craft-track` with `.vx-craft-segments` and a chamfered thumb for the scrub fader,
-  and `.vx-craft-roller` for the knurled roller. Call its `sync()` after changing a value
+  Use `.vx-craft-dial` for a rotary with angular or vertical drag, a
+  `.vx-craft-track` with a `.vx-craft-fader-thumb` for a fader, and `.vx-craft-roller` for the
+  knurled roller. A track paints the lamps along its slot itself. Add `.vx-craft-segments` only
+  when the page needs to light them one by one. Put `aria-orientation="vertical"` on the input to
+  stand a fader or roller up. Call its `sync()` after changing a value
   or bounds from code and `dispose()` on teardown. The aperture uses the kit's
   `.vx-scroll.vx-craft-aperture` and `.vx-scroll-bar[data-vx-fader]` with `adopt(root)`.
   Its fixed lips frame native wheel, touch and keyboard scrolling. `kbd.vx-craft-kbd` is
   the raised cap for a shortcut named in running text, never one inside a key.
+- `<span class="vx-craft-picker"><select class="vx-craft-well">` seats a browser's own list in a well and
+  draws its chevron. The page sets only its size. The pass draws the well.
 - With UI clicks enabled, `adopt(root)` connects hardware keys and toggles to the selected
   synthesized press and release sounds.
   Call `auditionSwitchSound(id)` from an explicit gesture to hear both strokes at the current
@@ -203,7 +211,9 @@ also keep the CSS. A measured modal layer shares the scene's viewport even when 
 Its adapter reads the craft and machined classes above, or an explicit `data-vx-hw="<role>"`, inside
 roots that opt in with `data-vx-gpu-ready`, and sets `data-vx-gpu="1"` on each root it draws. `css/hardware-gpu.css` then removes only the painted
 fills, borders, shadows and blur inside that root, so the markup, text and layout stay the same
-with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. A
+with or without the pass. A part that must stay CSS takes `data-vx-hw="none"`. The pass draws
+`.vx-craft-module` with its corner screws, `.vx-craft-well` and `.vx-craft-display`. It leaves a
+`dialog`, `.vx-craft-window` with its `.vx-craft-cheeks`, and `.vx-craft-swatch` to the CSS. A
 `data-vx-surface="software"` boundary stops both the pass and the strip rules.
 
 ## 1. Principles

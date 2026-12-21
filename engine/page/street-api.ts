@@ -510,6 +510,9 @@ export interface Car {
   overlapTime?: number
   /** The lane it came onto this road from: a narrower road renumbers it, and the bend is still drawn from the old one. */
   fromLane?: number
+  /** The roads it drove before `prev`, the last first, with the lane it kept on each: as far back as the bend it is drawn on
+   * reaches (lane-path.ts `LANE_SMOOTH`), so that leaving a short road moves nothing it has already been drawn round. */
+  passed?: { road: Road; lane: number }[]
   /** The street's own car it is held up by, if any: these links are how a circle of waiting cars is found. */
   waitsOn?: Car
   /** Seconds it has stood, for whatever reason. */
@@ -522,6 +525,8 @@ export interface Car {
   after?: { car: Car; until: number }
   /** The way out of the next crossing that a long vehicle waits for room on, and then takes: from the last road before it. */
   exit?: { from: string; to: string }
+  /** The ways through the crossings ahead that it has settled on, as far as the bend it is drawn on reaches (lane-path.ts). */
+  plan?: { from: string; to: string }[]
   /** Cells left to back up, and until when it then gives way. */
   backing?: number
   givesWay?: number
@@ -569,6 +574,10 @@ export interface Car {
   sirenYieldVel?: number
   latVel?: number
   steerYaw?: number
+  /** How fast that lean changes (rad/s): it is turned, not set. */
+  steerYawVel?: number
+  /** How much the bend it is on turned it last frame (radians per cell of road): a sharp one is driven slower. */
+  bendRate?: number
 
   // Emergency & racing
   emergency?: EmergencyKind

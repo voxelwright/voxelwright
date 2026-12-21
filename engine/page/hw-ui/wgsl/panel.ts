@@ -12,8 +12,91 @@ fn wingedPanel(q: vec2f, b: vec2f, r: f32) -> f32 {
   return min(spine, arms) - h * h / (4.0 * k);
 }
 
+/** The light a surface gives back to show as y, its colour in the finish's CSS, under the studio's lamp; more by day. */
+fn underLamp(y: vec3f, amb: vec3f) -> vec3f {
+  // DEFAULT_DISPLAY_WGSL's curve, turned round.
+  let a = 2.51 - 2.43 * y;
+  let h = 0.59 * y - 0.03;
+  return (h + sqrt(h * h + 0.56 * a * y)) / (2.0 * a) * (keyLevel(amb) / STUDIO_KEY);
+}
+
+/** How pale a finish is: a pale plate's far edge is its darker one, a dark plate's is a lighter line. */
+fn paleness(c: vec3f) -> f32 { return smoothstep(0.20, 0.70, hwLuma(c)); }
+
+/** The metal of a finish's screws, as --vx-craft-bolt: brass in resin and bronze, gunmetal in graphite, else steel. */
+fn boltMetal() -> vec3f {
+  let resin = T.plate.a > 0.5;
+  let brass = (resin && T.trace.r > T.trace.b) || (!resin && T.plate.r > 1.6 * T.plate.b);
+  let bright = mix(vec3f(0.24, 0.27, 0.31), vec3f(0.27, 0.255, 0.215), paleness(T.plate.rgb));
+  let steel = select(vec3f(0.044, 0.053, 0.069), bright, resin || hwLuma(T.cheek.rgb) > 0.3);
+  return select(steel, vec3f(0.39, 0.265, 0.105), brass);
+}
+
+/** A hex socket screw seated in its countersink, q from its centre in CSS px. The same drawing as the CSS's. */
+fn rackScrew(under: vec3f, q: vec2f, scale: f32) -> vec3f {
+  let r = length(q);
+  let toLamp = dot(q / max(r, 0.01), KEY_N_XY);
+  let bolt = boltMetal();
+  // The cone falls away from the plate, so its far side is the one turned to the lamp.
+  var col = under * mix(0.16, 0.55, smoothstep(0.9, -0.2, toLamp)) + vec3f(0.16 * smoothstep(0.0, -1.0, toLamp));
+  let head = bolt * (1.0 + 0.55 * toLamp * smoothstep(1.0, 4.6, r)) + vec3f(0.11 * max(toLamp, 0.0) * smoothstep(1.6, 4.4, r));
+  let seam = 1.0 - 0.62 * clamp((0.35 - abs(r - 4.6)) * scale + 0.5, 0.0, 1.0);
+  col = mix(col, head, clamp((4.6 - r) * scale + 0.5, 0.0, 1.0)) * seam;
+  let hex = max(abs(q.x), dot(abs(q), vec2f(0.5, 0.8660254))) - 2.1;
+  let lit = clamp((0.35 - abs(hex)) * scale + 0.5, 0.0, 1.0) * max(-toLamp, 0.0);
+  col = mix(col, bolt * 0.07, clamp(0.5 - hex * scale, 0.0, 1.0));
+  col += (bolt + vec3f(0.12)) * (0.55 * lit);
+  return mix(col, under, clamp((r - 6.3) * scale + 0.5, 0.0, 1.0));
+}
+
+/** A module's plate (.vx-craft-module): milled flat, a lit chamfer round it, laid on the rack by four screws. */
+fn shadeRackPlate(p: Prim, amb: vec3f) -> Shaded {
+  var o: Shaded;
+  let sd = sdShape(p.q, p.b, p.r, 0.0);
+  let tile = select(T.plate.rgb, p.color.rgb, p.color.a > 0.5);
+  let pale = paleness(tile);
+  o.glow = vec3f(0.0);
+  if (sd > -1.0) {
+    let contact = castShadow(sdShape(p.q - vec2f(0.0, p.depth * 0.22), p.b, p.r, 0.0), p.depth * 0.6, mix(0.62, 0.40, pale));
+    let soft = castShadow(sdShape(p.q - vec2f(0.0, p.depth * 0.7), p.b, p.r, 0.0), p.depth * 1.3, mix(0.42, 0.22, pale));
+    o.shade = 1.0 - (1.0 - contact) * (1.0 - soft);
+    if (sd >= 0.5) { return o; }
+  }
+  let deep = -sd / p.scale;
+  let uv = p.q / p.b * 0.5 + 0.5;
+  let dark = mix(0.80 + 0.28 * T.plate.a, 0.42, smoothstep(0.0, 0.80, uv.y));
+  var face = tile * mix(vec3f(dark), mix(vec3f(0.96, 0.955, 0.94), vec3f(0.88, 0.86, 0.825), uv.y), pale)
+    * (1.03 - 0.06 * uv.x + (hash21(floor(p.q)) - 0.5) * mix(0.05, 0.012, pale));
+  if (T.plate.a < 0.5 && pale < 0.5 && hwLuma(T.cheek.rgb) > 0.3) {
+    // Forged carbon keeps its weave.
+    face += vec3f(0.0016 * smoothstep(-0.4, 0.4, sin((p.q.x - p.q.y) / p.scale * 1.1107)));
+  }
+  if (deep < 4.0) {
+    let g = sdGrad(p.q, p.b, p.r, 0.0);
+    let toLamp = dot(g, KEY_N_XY);
+    let away = mix(mix(tile, vec3f(1.0), 0.045), tile * 0.62, pale);
+    let edge = mix(away, mix(tile, vec3f(1.0), mix(0.15, 0.8, pale)), smoothstep(-0.55, 0.85, toLamp));
+    // Under the chamfer the face starts with a hairline: light below the upper one, shade above the lower one.
+    let line = clamp((0.5 - abs(deep - 1.7)) * p.scale + 0.5, 0.0, 1.0);
+    face = mix(face, vec3f(1.0), line * max(-g.y, 0.0) * mix(0.018, 0.7, pale));
+    face *= 1.0 - line * max(g.y, 0.0) * mix(0.55, 0.10, pale);
+    face = mix(face, edge, clamp((1.2 - deep) * p.scale + 0.5, 0.0, 1.0));
+  }
+  if ((p.flags & 64u) != 0u) {
+    let cq = (abs(p.q) - p.b) / p.scale + vec2f(13.0);
+    // The mirrored corner turns back, so every screw has the lamp on the same side.
+    if (max(abs(cq.x), abs(cq.y)) < 7.5) { face = rackScrew(face, cq * select(vec2f(-1.0), vec2f(1.0), p.q >= vec2f(0.0)), p.scale); }
+  }
+  opticalOffset = vec2f(0.0);
+  transmissionWeight = 0.0;
+  o.col = underLamp(face, amb);
+  o.cov = coverage(sd);
+  return o;
+}
+
 fn shadePanel(p: Prim, amb: vec3f) -> Shaded {
   if (!BAKE && (p.flags & 1024u) != 0u) { return shadeWheel(p, amb); }
+  if ((p.flags & RACK) != 0u) { return shadeRackPlate(p, amb); }
   var o: Shaded;
   // A spun ring with a curved section. The dial face and its moving
   // needle stay in the DOM, visible through the centre.

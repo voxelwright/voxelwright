@@ -37,12 +37,18 @@ async function measure({ shot, within }) {
       const [r, g, b, a] = dot.getImageData(0, 0, 1, 1).data, ink = alpha * a / 255
       const range = document.createRange(); range.selectNodeContents(node)
       const ratios = []
-      for (const box of range.getClientRects()) {
+      // the part of a line its wells let through
+      const wells = []
+      for (let e = el; e && e !== document.body; e = e.parentElement) if (getComputedStyle(e).overflowX !== 'visible') wells.push(e.getBoundingClientRect())
+      for (const line of range.getClientRects()) {
+        const left = Math.max(line.left, ...wells.map((c) => c.left)), right = Math.min(line.right, ...wells.map((c) => c.right))
+        const top = Math.max(line.top, ...wells.map((c) => c.top)), bottom = Math.min(line.bottom, ...wells.map((c) => c.bottom))
+        const box = { x: left, y: top, width: right - left, height: bottom - top }
         const x = Math.round(box.x * scale), y = Math.round(box.y * scale), w = Math.round(box.width * scale), h = Math.round(box.height * scale)
         if (w < 2 || h < 2 || x < 0 || y < 0 || x + w > img.width || y + h > img.height) continue
         // a word scrolled out of its well, or under something else, is not on show
-        const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
-        if (!top || !(top.contains(el) || el.contains(top))) continue
+        const over = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)
+        if (!over || !(over.contains(el) || el.contains(over))) continue
         const { data } = under.getImageData(x, y, w, h)
         for (let i = 0; i < data.length; i += 4) {
           const back = lum(data[i], data[i + 1], data[i + 2]), front = lum(...[r, g, b].map((v, k) => v * ink + data[i + k] * (1 - ink)))

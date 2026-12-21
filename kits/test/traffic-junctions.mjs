@@ -212,7 +212,7 @@ for (const seed of (process.env.SEEDS ?? '1,2,3').split(',').map(Number)) {
 console.log('1b. A knot in the crossing comes undone')
 // Cars from three sides meet in the middle, as they did on the way to the garage. It stood for five minutes before whoever
 // backs up got clear of the other's way.
-await corner(33, async ({ step, cars }) => {
+await corner(13, async ({ step, cars }) => {
   const still = new Map(), was = new Map(), back = new Map(), came = new Set()
   let longest = 0, touch = Infinity
   for (let tick = 0; tick < 7200; tick++) {
@@ -509,7 +509,7 @@ console.log('7. Backing up')
     }, { roads, bus: null, things, bodies, ground: (x, z) => (parked && !there && Math.hypot(x - spot(parked)[0], z - spot(parked)[1]) < 3 ? -99 : 40), park: parked ? [...spot(parked).map(Math.round), Math.round(Math.atan2(uz, ux) * 100), 1] : [], wall: walls, eye: [CX + 300, 90, CZ - 300] })
     return { back, near }
   }
-  const round = await bend(), foot = await bend({ person: [-45, 0] }), kerb = await bend({ parked: [-49, 27] })
+  const round = await bend(), foot = await bend({ person: [-50, 0] }), kerb = await bend({ parked: [-49, 27] })
   check(round.back > 45, `a car backs up round the bend it came by (${round.back.toFixed(0)} cells)`)
   check(foot.back > 5 && foot.near > 2 && foot.near < 20, `and stops for a person who stands behind the bend (after ${foot.back.toFixed(0)} cells, ${foot.near.toFixed(1)} between them)`)
   check(kerb.back < round.back - 5 && kerb.near > 0 && kerb.near < 20, `and does not back into a car parked in the corner (${kerb.back.toFixed(0)} cells, ${kerb.near.toFixed(1)} between them)`)

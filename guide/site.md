@@ -33,6 +33,7 @@ npm run build           # the production build into dist/, drafts left out
 npm test                # the unit tests in test/
 npm run check           # builds production and a drafts-included copy, checks both, runs the tests
 npm run check-home      # the front page at / in a browser: links, no-script, reduced motion, focus, 390 px
+npm run check-legends   # every page in every finish: words too faint for the pixels under them, and code under its Copy key
 npm run session -- find "words from the first prompt"   # also import, review and cut (below)
 npm run flag-proof -- main                               # a flag-off change leaves the built site identical
 npm run cards           # paints the share cards in static/og/ (needs Chrome and Playwright)

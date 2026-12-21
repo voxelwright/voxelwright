@@ -44,7 +44,7 @@ const runs = (n) => { const bytes = []; let v = n; do { let b = v & 127; v >>>= 
 const COUPE_COLOURS = ['white', 'black', 'silver', 'blue', 'green']
 const model = (kind, name) => {
   const r = runs(44 * 15 * 18)
-  return { name, kind, size: [44, 15, 18], body: { palette: [0, 12], runs: r }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: r }], variants: (kind === 'coupe' ? COUPE_COLOURS : ['navy']).map((n) => ({ name: n, body: [0, 12], looks: [[0, 12]] })) }
+  return { name, kind, size: [44, 15, 18], body: { palette: [0, 12], runs: r }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: r }], variants: (kind === 'coupe' ? COUPE_COLOURS : ['navy']).map((n) => ({ name: n, body: [0, 12], looks: [[0, 12]] })), sculpted: { base: 'x' } }
 }
 const lifeIndex = JSON.parse(readFileSync(join(lifeDir, 'index.json'), 'utf8'))
 delete lifeIndex.transit

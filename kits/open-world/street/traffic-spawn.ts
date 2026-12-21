@@ -17,7 +17,6 @@ import {
   ASPHALT_TOP,
   PAVEMENT_TOP,
   BROADWAY_BORE_WAY,
-  CURVE,
   FAST,
   GRID,
   LINE_LAYER,
@@ -53,6 +52,10 @@ import {
   raceLineNear,
 } from './geometry.ts'
 import { type TrafficShared } from './traffic-state.ts'
+import { LANE_REACH, LANE_SMOOTH, smoothLanePose, type LanePose, type PathPiece } from './lane-path.ts'
+
+/** The most pieces of road a bend is drawn over to either side: some of the map's are under a metre long. */
+const MOST_PIECES = 32
 
 /** The car a parking spot holds: the highest draw among those offered, so a spot keeps its car while that model stays in the cast. */
 export function pickStable<T extends { readonly id: string }>(seed: number, cars: readonly T[]): T {
@@ -433,6 +436,40 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return n && !n.blocked && !civilHeld(c, n) && open(n) ? n : null
   }
 
+  /** The way on from `r` that the car settled on before it got there (`settleAhead`), while it may still be taken. */
+  const plannedOf = (c: Car, r: Road): Road | null => {
+    // A new list, never the old one changed: a step taken back puts the old one back.
+    const at = c.plan?.findIndex((e) => e.from === r.key) ?? -1
+    if (at < 0) return null
+    const e = c.plan![at]
+    c.plan = c.plan!.slice(at + 1)
+    const n = roads.get(e.to)
+    return n && n.a === r.b && !n.blocked && !civilHeld(c, n) && open(n) ? n : null
+  }
+  /**
+   * A car settles on its way through the crossings ahead as far as the bend it is drawn on reaches (lane-path.ts), so that
+   * the bend already turns where it will go: decided when it got there, a short road's way on would swing the car round
+   * in a frame. Only for a car that picks its way as it goes; a plan, a race line or the junction graph decide for the rest.
+   */
+  const settleAhead = (c: Car) => {
+    if (c.route || c.macro || c.racerLine || !c.next || !c.road) { c.plan = undefined; return }
+    let reach = c.road.len - (c.s ?? 0) + c.next.len, at: Road | undefined = c.next
+    if (reach >= LANE_REACH) return
+    const known = c.plan?.findIndex((e) => e.from === at!.key) ?? -1
+    const plan = c.plan = known > 0 ? c.plan!.slice(known) : known === 0 ? c.plan! : []
+    for (let k = 0; reach < LANE_REACH && at && k < MOST_PIECES; k++) {
+      let e = plan[k]
+      if (!e || e.from !== at.key) {
+        plan.length = k
+        const n = exitOf(c, at) ?? choose(at, c.model.kind)
+        if (!n) break
+        plan.push(e = { from: at.key, to: n.key })
+      }
+      at = roads.get(e.to)
+      reach += at?.len ?? Infinity
+    }
+  }
+
   const nextOf = (c: Car, r: Road): Road | null => {
     if (c.macro && tc.streetMacro) {
       tc.probes = Math.max(tc.probes, 2)
@@ -440,7 +477,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (n) return n as Road
     }
     if (c.racerLine) return alongLine(r, c.racerLine) ?? choose(r, c.model.kind)
-    if (!c.route) return exitOf(c, r) ?? choose(r, c.model.kind)
+    if (!c.route) return exitOf(c, r) ?? plannedOf(c, r) ?? choose(r, c.model.kind)
     const n = roads.get(c.route.piece.keys[c.route.i + 1] ?? '')
     // A race or a chase holds the road its line runs on: it drives another way and is no longer on the line.
     if (civilHeld(c, n)) { c.route = undefined; return exitOf(c, r) ?? choose(r, c.model.kind) }
@@ -459,46 +496,79 @@ export function createTrafficSpawn(tc: TrafficShared) {
   /** The lane a car gets onto `to` in from `lane` of the road before: its own, as far as there is one, and a bus the one at the kerb. */
   const laneInto = (c: Car, to: Road, lane: number) => (c.route ? to.lanes - 1 : Math.min(lane, to.lanes - 1))
 
-  /** Where a car is drawn for the road, lane and place it is at. Only its position and heading: `pose` also settles it on the ground. */
+  const pathPieces: { p: ArrayLike<number>; cum: ArrayLike<number>; len: number; off: number }[] = []
+  const pathPose: LanePose = { x: 0, z: 0, heading: 0, pace: 1 }
+  const pathScratch: PathPiece[] = [], pathRoads: Road[] = [], pathLanes: number[] = []
+  const endDir = (r: Road, atEnd: boolean) => { along(r.p, r.cum, atEnd ? r.len : 0, tc.Q); return tc.Q }
+  /** The road on from `r` (or before it, `back`) that bends least: where a car will most likely go, or came from. */
+  const straightest = (r: Road, back: boolean): Road | undefined => {
+    const d = endDir(r, !back), tx = d.tx, tz = d.tz
+    let best: Road | undefined, most = 0.3
+    for (const n of (back ? roadsTo.get(r.a) : roadsFrom.get(r.b)) ?? []) {
+      if (n === r || (back ? n.a === r.b || !n.next.includes(r.key) : n.b === r.a || !r.next.includes(n.key))) continue
+      const e = endDir(n, back), dot = e.tx * tx + e.tz * tz
+      if (dot > most) { most = dot; best = n }
+    }
+    return best
+  }
+  /** The road a car will take after `next`, as far as it is known before it gets there: its plan, its race line, the way out it
+   * has settled on (`c.exit`, which `nextOf` then keeps to), or else the one that bends least. Reads; never chooses. */
+  const peekAfter = (c: Car, next: Road): Road | undefined => {
+    // In the order `nextOf` asks them. A car the junction graph steers (`macro`) is asked only when it gets there.
+    let n: Road | null | undefined
+    if (c.macro) n = undefined
+    else if (c.racerLine) n = alongLine(next, c.racerLine)
+    else if (c.route) { const keys = c.route.piece.keys, at = keys.indexOf(next.key, c.route.i); n = at >= 0 ? roads.get(keys[at + 1] ?? '') : undefined }
+    else if (c.exit?.from === next.key) n = roads.get(c.exit.to)
+    else n = roads.get(c.plan?.find((e) => e.from === next.key)?.to ?? '')
+    return n && n.a === next.b ? n : straightest(next, false)
+  }
+  /** Where a car is drawn for the road, lane and place it is at. Only its position and heading: `pose` also settles it on the ground.
+   * The roads behind, its own and the roads ahead, laid end to end and smoothed (lane-path.ts): the heading is the way the car's
+   * point moves, and turns at an even rate through every bend and junction, never in a jump. */
   const place = (c: Car) => {
     const r = c.road!, s = c.s!, lane = c.lane!
     const totalShift = (c.laneShift ?? 0) + (c.overtakeShift ?? 0) + (c.sirenYieldShift ?? 0)
-    const steerYaw = c.steerYaw ?? 0
-    const bend = (from: Road, to: Road, u: number) => {
-      const lf = Math.min(from === c.prev ? c.fromLane ?? lane : lane, from.lanes - 1), lt = to === r ? lane : laneInto(c, to, lane), cf = Math.min(CURVE, from.len / 2), ct = Math.min(CURVE, to.len / 2)
-      lanePoint(from, lf, from.len - cf, tc.P); const ax = tc.P.x, az = tc.P.z
-      lanePoint(from, lf, from.len, tc.P); const ex = tc.P.x, ez = tc.P.z, ftx = tc.P.tx, ftz = tc.P.tz
-      lanePoint(to, lt, 0, tc.Q); const sx = tc.Q.x, sz = tc.Q.z, ttx = tc.Q.tx, ttz = tc.Q.tz
-      lanePoint(to, lt, ct, tc.Q); const bx = tc.Q.x, bz = tc.Q.z
-      let cx = (ex + sx) / 2, cz = (ez + sz) / 2
-      const det = ftx * ttz - ftz * ttx
-      if (Math.abs(det) > 0.35) {
-        const ti = ((sx - ex) * ttz - (sz - ez) * ttx) / det
-        const ix = ex + ftx * ti, iz = ez + ftz * ti
-        if (Math.hypot(ix - cx, iz - cz) < 90 && (ix - ax) * ftx + (iz - az) * ftz >= -5 && (bx - ix) * ttx + (bz - iz) * ttz >= -5) {
-          cx = ix; cz = iz
-        }
-      }
-      const v = 1 - u
-      c.x = v * v * ax + 2 * u * v * cx + u * u * bx; c.z = v * v * az + 2 * u * v * cz + u * u * bz
-      const dx = 2 * v * (cx - ax) + 2 * u * (bx - cx), dz = 2 * v * (cz - az) + 2 * u * (bz - cz)
-      if (Math.hypot(dx, dz) > 1e-3) c.heading = Math.atan2(dz, dx)
-      if (totalShift !== 0) {
-        const ch = Math.cos(c.heading), sh = Math.sin(c.heading)
-        c.x += -sh * totalShift
-        c.z += ch * totalShift
-      }
-      if (steerYaw) c.heading += steerYaw * 0.5
+    const w = LANE_SMOOTH
+    // Behind: as far as the window reaches back from `s`. The road before, then those the car remembers passing (`Car.passed`),
+    // or else the ones that bend least into it.
+    pathRoads.length = 0; pathLanes.length = 0
+    let back = s, first = r, firstLane = lane, k = 0
+    const passed = c.passed
+    for (let guard = 0; back < LANE_REACH && guard < MOST_PIECES; guard++) {
+      let before: Road | undefined, beforeLane = firstLane
+      if (guard === 0 && c.prev) { before = c.prev; beforeLane = c.fromLane ?? lane }
+      else if (guard > 0 && c.prev && passed && k < passed.length && passed[k].road.b === first.a) { before = passed[k].road; beforeLane = passed[k].lane; k++ }
+      else if (guard > 0 || !c.prev) { before = straightest(first, true); k = Infinity }
+      if (!before) break
+      pathRoads.push(before); pathLanes.push(beforeLane)
+      back += before.len; first = before; firstLane = beforeLane
     }
-    const cf = Math.min(CURVE, r.len / 2)
-    if (c.next && s > r.len - cf) bend(r, c.next, (s - (r.len - cf)) / (cf + Math.min(CURVE, c.next.len / 2)))
-    else if (c.prev && s < Math.min(CURVE, r.len / 2)) { const cp = Math.min(CURVE, c.prev.len / 2), cr = Math.min(CURVE, r.len / 2); bend(c.prev, r, (cp + s) / (cp + cr)) }
-    else {
-      lanePoint(r, lane, s, tc.P)
-      c.x = tc.P.x - tc.P.tz * totalShift
-      c.z = tc.P.z + tc.P.tx * totalShift
-      c.heading = Math.atan2(tc.P.tz, tc.P.tx) + steerYaw
+    pathScratch.length = 0
+    const start = s - back
+    for (let i = pathRoads.length - 1; i >= 0; i--) pathScratch.push(pieceOf(pathScratch.length, pathRoads[i], pathLanes[i]))
+    pathScratch.push(pieceOf(pathScratch.length, r, lane))
+    // Ahead: as far as the window reaches on from `s`. The next road, the one after it as far as it is known (`peekAfter`), then
+    // the ones that bend least. Each is added only once the window reaches it, so adding one moves nothing.
+    let ahead = r.len - s, on: Road | undefined = r, onLane = lane
+    for (let guard = 0; ahead < LANE_REACH && on && guard < MOST_PIECES; guard++) {
+      const n: Road | undefined = guard === 0 ? c.next ?? undefined : peekAfter(c, on)
+      if (!n) break
+      onLane = laneInto(c, n, onLane)
+      pathScratch.push(pieceOf(pathScratch.length, n, onLane))
+      ahead += n.len; on = n
     }
+    pathPose.heading = c.heading
+    smoothLanePose(pathScratch, start, s, w, pathPose)
+    const h = pathPose.heading
+    c.x = pathPose.x - Math.sin(h) * totalShift
+    c.z = pathPose.z + Math.cos(h) * totalShift
+    c.heading = h + (c.steerYaw ?? 0)
+  }
+  const pieceOf = (k: number, r: Road, lane: number): PathPiece => {
+    const q = (pathPieces[k] ??= { p: r.p, cum: r.cum, len: r.len, off: 0 })
+    q.p = r.p; q.cum = r.cum; q.len = r.len; q.off = laneOff(r, Math.min(lane, r.lanes - 1))
+    return q
   }
   const pose = (c: Car, keepGridClean = false) => {
     place(c)
@@ -867,7 +937,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     isSolidBuildingMat, isLateralPathClearOfWalls, open, ensureProfile,
     roadLookup, leadsToClosedTunnel, leadsToDeadEnd, isImmediateTunnelMouth,
     loadJunctions, raceWay, raceNode, marshalled, turning, raceMarshal,
-    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, place, pose,
+    roadHeld, civilHeld, asphaltAt, choose, alongLine, exitOf, nextOf, settleAhead, place, pose,
     limit, unseen, testAxis, obbOverlap, taken, parkedFill, park,
     spawn, laneInto, standsAside, oncoming, busSpawn,
   }

@@ -81,7 +81,7 @@ export interface KeycapSpec {
 /** Keycap materials, keyed as `HARDWARE_OPTIONS.keycapMaterial`. */
 export const KEYCAPS: Readonly<Record<string, KeycapSpec>> = Object.freeze({
   'sculpted-pbt': { cap: '#28282c', primary: '#ff4726', translucency: 0, roughness: 0.62, rise: 4 },
-  'clear-poly': { cap: '#74949c', primary: '#74949c', translucency: 0.85, roughness: 0.12, rise: 4 },
+  'clear-poly': { cap: '#74949c', primary: '#ff4726', translucency: 0.85, roughness: 0.12, rise: 4 },
   'ridgeline-pbt': { cap: '#d8c29c', primary: '#c77858', translucency: 0, roughness: 0.6, rise: 4 },
   'low-profile-pbt': { cap: '#252a30', primary: '#ff4726', translucency: 0, roughness: 0.58, rise: 2 },
   'glazed-ceramic': { cap: '#fefbef', primary: '#ff5b37', translucency: 0, roughness: 0.08, rise: 5 },
@@ -117,7 +117,7 @@ export const WALL_THICKNESS = 1
 export const LED_GAIN = 4
 
 /** vec4s in the `Theme` uniform (wgsl.ts). */
-export const THEME_VEC4S = 12
+export const THEME_VEC4S = 13
 export const THEME_BYTES = THEME_VEC4S * 16
 
 export interface HwTheme {
@@ -163,7 +163,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([enc.ior, enc.roughness, CENTER_THICKNESS, WALL_THICKNESS], 4)
   data.set([...sigma, enc.translucency > 0 ? 1 : 0], 8)
   data.set([...trace, enc.translucency > 0 ? 1 : 0], 12)
-  data.set([...cheek, 0], 16)
+  // What slides or is thrown is gunmetal beside the default brass, and the build's own metal otherwise.
+  data.set([...cheek, build.hardwareFinish === 'brass-gunmetal' ? 1 : 0], 16)
   data.set([...f0, fin.roughness], 20)
   data.set([...capRgb, cap.translucency], 24)
   data.set([cap.roughness, cap.rise, cap.translucency > 0 ? 1.49 : 1.5, fin.brushed ? 1 : 0], 28)
@@ -171,6 +172,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([...led, mode], 36)
   data.set([...second, bounce], 40)
   data.set([...capSigma, build.keycapMaterial === 'glazed-ceramic' || build.enclosure === 'glazed-ceramic' ? 1 : 0], 44)
+  // Dark, a lens still has its colour, so it does not come from the powered LED above.
+  data.set([...hexToLinear(build.lightingColor), power], 48)
   const transmitsLight = power > 0 && enc.translucency > 0 && cap.translucency > 0
   return { build, translucent: enc.translucency > 0 || cap.translucency > 0, transmitsLight, sigma, data }
 }

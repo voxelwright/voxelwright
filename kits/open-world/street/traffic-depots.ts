@@ -15,6 +15,7 @@ import {
   type Model,
   type Road,
 } from './types.ts'
+import { YAW_RATE_MAX, turnAboutAngle } from './lane-path.ts'
 import { isEntryHeld, isEvicted, vehicleDepotOf } from './vehicles.ts'
 import { mulQ, turnOf } from './models-render.ts'
 import { HEAD_FRONT, PUT_RINGS, type DepotState, type TrafficShared } from './traffic-state.ts'
@@ -530,13 +531,19 @@ export function createTrafficDepots(tc: TrafficShared) {
     c.next = c.macro ? tc.nextOf(c, back) : tc.choose(back, c.model.kind)
     c.stuck = 0; c.holdStall = 0; c.blockedAheadTime = 0
     tc.letGo(c)
-    lanePoint(back, backLane, ns, tc.Q)
-    const toX = tc.Q.x, toZ = tc.Q.z, toHeading = Math.atan2(tc.Q.tz, tc.Q.tx)
+    // Where it joins the other side is where it is drawn once it drives there: the turn ends in that pose, not beside it.
+    c.passed = undefined; c.plan = undefined; c.bendRate = 0; c.steerYawVel = 0
+    tc.settleAhead(c)
+    tc.place(c)
+    const toX = c.x, toZ = c.z, toHeading = c.heading
     if (tc.unseen(fromX, fromZ, view) && tc.unseen(toX, toZ, view)) {
       tc.vehicles.transition(c, { kind: 'driving', queued: false, blockedByObstruction: false, resolvingBlock: false })
       tc.pose(c)
     } else {
-      tc.vehicles.transition(c, { kind: 'uturn', uturn: { fromX, fromZ, fromHeading, toX, toZ, toHeading, t: 0, dur: 1.8 } })
+      const uturn = { fromX, fromZ, fromHeading, toX, toZ, toHeading, t: 0, dur: 1.8 }
+      // The heading eases in and out, so it turns at most half as fast again as on average.
+      uturn.dur = Math.max(1.8, 1.5 * Math.abs(turnAboutAngle(uturn)) / YAW_RATE_MAX)
+      tc.vehicles.transition(c, { kind: 'uturn', uturn })
       c.x = fromX; c.z = fromZ; c.heading = fromHeading
       c.wait = 'queue'
       tc.syncVehicle(c)

@@ -221,6 +221,12 @@ await check('the seven presets map to their optics and lighting', () => {
   }
   const off = themeFromBuild({ ...HARDWARE_PRESETS['atomic-purple'].build, lightingMode: 'off' })
   assert.deepEqual([...off.data.slice(36, 40)], [0, 0, 0, 0])
+  // With the light off every lens keeps its own colour and takes no power, so a dark LED is never grey or gone.
+  hexToLinear(off.build.lightingColor).forEach((v, i) => close(off.data[48 + i], v, 1e-5))
+  assert.equal(off.data[51], 0)
+  close(themeFromBuild(HARDWARE_PRESETS['carbon-low-pro'].build).data[51], 0.55, 1e-5)
+  assert.match(wgslFn('shadeLed'), /var dark = fullHue\(select\(T\.lens\.rgb, p\.color\.rgb, zoned\)\)/)
+  assert.doesNotMatch(wgslFn('lampLens').match(/let smoked = [^;]*;/)[0], /power|drive/, 'the dark lens does not wait for power')
 })
 
 console.log('hw-ui-gpu: WGSL')
@@ -427,6 +433,22 @@ await check('an OFF toggle keeps its dark bezel separate from the reflective han
   assert.equal(ends.length, 4)
   for (const e of ends) { const k = Math.abs(Number(/(-?[\d.]+) \* R/.exec(e)[1])); assert.ok(k <= 0.6, `bat end ${e}`) }
   assert.doesNotMatch(wgslFn('quadMargin'), /short \* 0\.9/, 'no quad padding for a bat outside the collar')
+})
+
+await check('a cast shadow is gone before the edge of its quad', () => {
+  // An exponential tail was cut off square round every knob on a pale plate (#2305).
+  assert.match(wgslFn('castShadow'), /clamp\(1\.0 - max\(sd, 0\.0\) \/ max\(reach, 1\.0\), 0\.0, 1\.0\)/)
+  for (const name of ['shadeKnob', 'shadeToggle', 'shadeFader']) assert.doesNotMatch(wgslFn(name), /dropShadow\(/, name)
+  const margin = UI.slice(UI.indexOf('fn quadMargin('), UI.indexOf('@vertex fn vsUi('))
+  assert.match(margin, new RegExp(`\\b${HW_KIND.knob}u[^{]*\\{ m = depth \\* 2\\.0 \\+ 2\\.0 \\* scale; \\}`))
+  const [, drop, reach] = /castShadow\(length\(p\.q - vec2f\(0\.0, p\.depth \* ([\d.]+)\)\) - R, p\.depth \* ([\d.]+) \+ p\.scale,/.exec(wgslFn('shadeKnob'))
+  assert.ok(Number(drop) + Number(reach) <= 2, 'the knob\'s shadow stays inside its padding')
+})
+
+await check('a toggle with a lamp of its own lights only that one', () => {
+  assert.match(wgslFn('shadeToggle'), /let ringed = \(p\.flags & GUIDED\) == 0u;/)
+  assert.match(wgslFn('shadeToggle'), /o\.glow = [^;]*select\(0\.0, 1\.0, ringed\)/)
+  assert.match(wgslFn('shadeToggle'), /select\(ringOff, ringOn, on\), select\(0\.0, [^;]*, ringed\)/)
 })
 
 await check('quads are padded only where a part draws outside its rect', () => {
@@ -731,6 +753,7 @@ class Input extends El {
   get min() { return this.getAttribute('min') ?? '' }
   get max() { return this.getAttribute('max') ?? '' }
   get checked() { return this.hasAttribute('checked') }
+  get disabled() { return this.hasAttribute('disabled') }
 }
 function makeDoc() {
   const body = new El('body'); body.isDocRoot = true
@@ -809,6 +832,61 @@ await check('the stereo meter follows data-on and keeps its dBFS colour in spect
   } finally { a.destroy(); delete globalThis.getComputedStyle }
 })
 
+await check('the thumb octagon is drawn with eight sides, its ring lamp and its unusable state', () => {
+  const { doc, canvas, rail } = scenePage()
+  const key = new El('a', { class: 'vx-craft-octagon', 'data-vx-hw': 'touch-glass' }, [640, 80, 60, 60])
+  const lens = new El('span', { 'data-vx-hw': 'touch-glass' }, [720, 80, 60, 60])
+  rail.append(key, lens)
+  globalThis.getComputedStyle = () => ({ getPropertyValue: name => name === '--vx-lamp' ? '#ff4f24' : '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const read = () => a.sync().filter(p => p.kind === 'touchGlass')
+    let [oct, plain] = read()
+    close(oct.chamfer, Math.min(oct.w, oct.h) * (1 - Math.SQRT1_2), 1e-6)
+    assert.ok(oct.flags & HW_FLAG.ring)
+    assert.deepEqual(oct.color, cssColorToLinear('#ff4f24'))
+    assert.equal(oct.led, 0)
+    assert.ok(!(plain.flags & (HW_FLAG.ring | HW_FLAG.disabled)), "the game's own lens stays plain glass")
+    assert.equal(plain.chamfer, 0)
+    key.setAttribute('data-lit', ''); key.setAttribute('aria-disabled', 'true')
+    ;[oct] = read()
+    assert.equal(oct.led, 1)
+    assert.ok(oct.flags & HW_FLAG.disabled)
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+})
+
+await check('a rack module and its well are drawn once, in the finish\'s colours, and a dialog keeps its CSS', () => {
+  const { doc, canvas, rail } = scenePage()
+  const module = new El('section', { class: 'vx-craft-module' }, [640, 80, 200, 120])
+  const bare = new El('div', { class: 'vx-craft-module' }, [640, 210, 90, 30])
+  const well = new El('div', { class: 'vx-craft-well' }, [650, 100, 180, 40])
+  module.append(well)
+  const both = new El('div', { class: 'vx-craft-plate vx-craft-module' }, [640, 250, 90, 30])
+  // The top layer is over the canvas, so what a dialog holds cannot be drawn under it.
+  const dialog = new El('dialog', { class: 'vx-craft-module' }, [620, 300, 200, 100])
+  dialog.append(new El('div', { class: 'vx-craft-well' }, [630, 320, 100, 30]), new El('div', { class: 'vx-craft-module' }, [630, 360, 60, 20]))
+  rail.append(module, bare, both, dialog)
+  const tokens = { '--vx-craft-tile': '#252a31', '--vx-craft-well': '#0f1115', '--vx-depth': '9px' }
+  globalThis.getComputedStyle = (el, pseudo) => ({ content: pseudo && el !== bare ? '""' : 'none', getPropertyValue: name => tokens[name] ?? '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const list = a.sync(), rack = list.filter(p => p.flags & HW_FLAG.rack)
+    assert.deepEqual(rack.map(p => p.kind), ['panel', 'cavity', 'panel', 'panel'], 'one plate a module, painted before its well')
+    const [plate, cut, plain] = rack
+    assert.deepEqual([plate.color, cut.color], [cssColorToLinear('#252a31'), cssColorToLinear('#0f1115')])
+    assert.equal(plate.depth, 9)
+    assert.ok(plate.flags & HW_FLAG.mounted, 'held by its screws')
+    assert.ok(!(plain.flags & HW_FLAG.mounted), 'a page that takes the screws out has none')
+    assert.equal(list.filter(p => p.kind === 'panel' && !(p.flags & HW_FLAG.rack)).length, 1, 'the console keeps its own case')
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+})
+
+await check('the lamp of a disabled control fades with it, and a readout is the same glass in every finish', () => {
+  assert.match(UI.slice(UI.indexOf('fn shadeLed('), UI.indexOf('fn shadeLed(') + 4500), /return rested\(o, p\);/)
+  const pane = UI.slice(UI.indexOf('fn shadeAperture('), UI.indexOf('fn primitive('))
+  assert.doesNotMatch(pane, /T\.(?:plate\.rgb|cap|cheek|metal)/, 'no part of a readout takes the case\'s colour')
+})
+
 await check('a raised overlay paints only its own controls and returns the underlying rail to CSS', () => {
   const { doc, canvas, rail } = scenePage()
   const modal = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [20, 30, 400, 200])
@@ -874,6 +952,62 @@ await check('rects map through the canvas box and its drawing buffer; state and 
   assert.equal(again[2].led, 0)
   assert.equal(again[7].value, 0)
   assert.ok(track)
+})
+
+await check('a toggle says it has its own lamp, a fader draws its own segments, and a page-turned knob has a value', () => {
+  const { doc, canvas } = makeDoc()
+  const root = new El('div', { 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '' }, [100, 100, 500, 300])
+  const label = new El('label', { class: 'vx-craft-toggle' }, [120, 120, 90, 44])
+  const box = new Input('input', { type: 'checkbox', checked: '', disabled: '' })
+  const slot = new El('span', { class: 'vx-craft-toggle-slot' }, [120, 128, 44, 28])
+  slot.append(new El('i', { class: 'vx-craft-led' }, [156, 128, 6, 6])); label.append(box, slot)
+  const track = new El('span', { class: 'vx-craft-track' }, [120, 200, 200, 8]), range = new El('span', { class: 'vx-craft-range' }, [120, 190, 200, 44])
+  const segments = new El('span', { class: 'vx-craft-segments' }, [120, 202, 200, 3])
+  segments.append(new El('i', { class: 'vx-craft-led' }, [120, 202, 14, 3])); track.append(segments); range.append(track)
+  const knob = new El('span', { class: 'vx-craft-knob' }, [400, 120, 31, 31])
+  knob.style = { getPropertyValue: (name) => name === '--vx-craft-position' ? '.86' : '' }
+  root.append(label, range, knob); doc.body.append(root)
+  const a = createHwUiAdapter({ canvas, doc }), list = a.sync()
+  assert.deepEqual(list.map(p => p.kind), ['metalToggle', 'pinholeLed', 'fader', 'knob'], 'the lamps under a fader cap are not laid over it')
+  assert.ok(list[0].flags & HW_FLAG.emitter, 'the collar carries no second lamp')
+  assert.ok(list[0].flags & HW_FLAG.disabled)
+  assert.equal(list[0].value, 1)
+  close(list[3].value, 0.86)
+  a.destroy()
+})
+
+await check('a keycap carries its plastic, its slot, its state and its travel to the shader (#2305)', () => {
+  const { doc, canvas, rail, tab } = scenePage()
+  const heard = {}
+  doc.addEventListener = (type, fn) => { heard[type] = fn }
+  doc.removeEventListener = () => {}
+  const key = (attrs, at) => { const k = new El('button', { class: 'vx-craft-key', ...attrs }, [at, 440, 40, 30]), c = new El('span', { class: 'vx-craft-cap' }, [at + 3, 443, 34, 24]); k.append(c); rail.append(k); return [k, c] }
+  const [tide, tideCap] = key({ 'data-cap': '' }, 610), [off] = key({ disabled: '' }, 660), [link] = key({ 'aria-disabled': 'true', 'data-vx-press': '1' }, 710), [down] = key({ 'data-vx-press': '1' }, 760)
+  off.activeState = true
+  const style = new Map([[tide, { '--cap': '#3a95ac' }], [tideCap, { '--vx-craft-rise': '4px' }]])
+  let translate = '0px'
+  globalThis.getComputedStyle = (el) => ({ overflowX: 'visible', overflowY: 'visible', borderTopLeftRadius: '9px', backgroundColor: '', paddingBottom: el === tab ? '9px' : '3px', translate, getPropertyValue: (name) => style.get(el)?.[name] ?? '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const at = (el) => a.sync().find(p => p.kind === 'keycap' && p.x === el.rect[0] * 2 && p.y === el.rect[1] * 2)
+    assert.deepEqual(at(tide).color, cssColorToLinear('#3a95ac'), 'the colour it is moulded in')
+    assert.equal(at(tide).flags & HW_FLAG.lampTint, 0, 'which is not the colour of a lamp')
+    assert.ok(at(tab).flags & HW_FLAG.slot, 'the cap ends above its lamp')
+    assert.equal(at(tide).flags & HW_FLAG.slot, 0)
+    for (const el of [off, link]) { assert.ok(at(el).flags & HW_FLAG.disabled); assert.equal(at(el).press, 0, 'a dead key does not travel') }
+    assert.equal(at(down).press, 1)
+    assert.equal(at(tide).press, 0)
+    // The legend rides the CSS transition, so the drawn cap is where the transition has it.
+    heard.transitionrun({ target: tideCap })
+    translate = '0px 2px'
+    assert.equal(at(tide).press, 0.5, 'half way down with its legend')
+    heard.transitionend({ target: tideCap })
+    assert.equal(at(tide).press, 0)
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+  const fn = wgslFn('shadeKeycap')
+  for (const bit of ['HOVER', 'DISABLED', 'SLOT', 'LAMP_TINT']) assert.match(fn, new RegExp(`p\\.flags & ${bit}\\) != 0u`), bit)
+  assert.match(fn, /let csd = max\(max\(sdShape\(cq, cb, cr, cch\), under\), sd \+ s\)/, 'a pressed cap goes under the lip of its bore')
+  assert.match(UI, /select\(vec4f\(0\.0\), p\.color, !primary && \(flags & LAMP_TINT\) != 0u\)/, 'a coloured cap does not tint the light field')
 })
 
 await check('a hardware root that has not opted in with data-vx-gpu-ready keeps its CSS whole', () => {
@@ -986,7 +1120,8 @@ await check('the Car Podium gives the canvas the whole viewport while the pass d
   const panel = new El('div', { id: 'podium-panel', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [700, 20, 250, 500])
   panel.append(new El('button', { class: 'vx-hw-key' }, [710, 40, 80, 30]))
   doc.body.append(panel)
-  assert.match(podium, /html\[data-vx-hwui="1"\] body:has\(#podium-panel:not\(\[hidden\]\)\) > canvas:first-of-type \{ height: 100dvh;/, 'the phone shelf also samples the stage')
+  // On a phone the canvas starts one shelf above the window (#2324) and still ends at its foot, so the shelf lies on it.
+  assert.match(podium, /html\[data-vx-hwui="1"\] body:has\(#podium-panel:not\(\[hidden\]\)\) > canvas:first-of-type \{\s*top: calc\(-1 \* var\(--podium-shelf, 0px\)\);\s*height: calc\(var\(--app-h, 100dvh\) \+ var\(--podium-shelf, 0px\)\);/, 'the phone shelf also samples the stage')
   // Narrowed canvas (the rail beside it): the panel stays CSS. Whole viewport: the panel is drawn and marked.
   const narrow = { ...canvas, width: 1300, getBoundingClientRect: () => ({ left: 0, top: 0, width: 650, height: 540, right: 650, bottom: 540 }) }
   const a = createHwUiAdapter({ canvas: narrow, doc }); assert.equal(a.sync().length, 0); a.destroy()

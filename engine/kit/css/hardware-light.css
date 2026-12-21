@@ -40,6 +40,14 @@
     --vx-light-well: #28262066;
     --vx-light-seam: #6a665c;
   }
+  /* what stands on dark glass stands in the dark, whatever case the glass is set in */
+  :scope[data-vx-enclosure="glazed-ceramic"] :is(.vx-code, .vx-craft-display, .vx-craft-window) > * {
+    --vx-light-lip: #ffffff24;
+    --vx-light-foot: #00000080;
+    --vx-light-cast: #00000080;
+    --vx-light-well: #000000c4;
+    --vx-light-seam: #07080a;
+  }
 
   :scope, .vx-recess, .vx-table, [class*="vx-craft-"], [class*="vx-craft-"]::before, [class*="vx-craft-"]::after {
     --vx-raised: inset 0 1px var(--vx-light-lip), inset 0 -1px var(--vx-light-foot), 0 0 0 1px var(--vx-light-foot),

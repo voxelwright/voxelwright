@@ -422,11 +422,13 @@ try {
         js.includes('bindHardwareRange') &&
         css.includes('[data-vx-enclosure="glazed-ceramic"]') &&
         /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\{[^}]*--lit-legend:\s*#211f19/.test(cleanCss) &&
-        /:root\[data-vx-enclosure="glazed-ceramic"\]\s*\.vx-select[\s\S]*?color:\s*var\(--select-ink\)/.test(cleanCss) &&
+        !/vx-select/.test(cleanCss + js) &&
+        js.includes("class: 'vx-craft-picker'") &&
+        !/\.vx-craft-led\s*\{[^}]*background/.test(cleanCss) &&
         !/\btransition(?:-property)?\s*:[^;{}]*(?<![-\w])all(?![-\w])/i.test(cleanCss) &&
         !/#ff4fa0/i.test(css + js) &&
         !/#6ef7e6|#4ee6d4|110 247 230|92 242 224/i.test(cleanCss + js),
-      'styles.css and app.js inherit #1351 9-axis runtime, enforce ceramic select contrast, zero transition:all, and zero legacy pink/cyan',
+      'styles.css and app.js inherit #1351 9-axis runtime, leave the dropdowns and the lamps to the kit, zero transition:all, and zero legacy pink/cyan',
     )
 
     // 3) Aperture + milled vertical fader scrollbar, discrete circular pinhole VU, 4 Monitor Trim encoders, VOL roller, slotted scrub fader, 3D <kbd>
@@ -441,13 +443,14 @@ try {
         html.includes('vx-craft-roller') &&
         html.includes('id="pb-vol-wrap"') &&
         html.includes('vx-craft-kbd') &&
+        /etched: 'R'/.test(js) && !/'vx-craft-kbd'[^)]*\}, 'R'\)/.test(js) &&
         js.includes('vx-craft-row') &&
         js.includes('vx-craft-led') &&
         js.includes('row-play-socket') &&
         js.includes('row-mini-wave') &&
         js.includes("pb.volWrap?.addEventListener('wheel'") &&
         /@media\s*\(pointer:\s*coarse\)\s*,\s*\(hover:\s*none\)\s*,\s*\(max-width:\s*760px\)\s*,\s*\(max-height:\s*520px\)\s*and\s*\(orientation:\s*landscape\)\s*and\s*\(max-width:\s*960px\)\s*\{[\s\S]*?:root\[data-vx-surface="hardware"\]\s+kbd\.vx-craft-kbd[\s\S]*?display:\s*none/.test(cleanCss),
-      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, and touch/mobile hidden 3D <kbd> present',
+      'cue aperture with milled fader scrollbar, unlit/lit LED grooves, play sockets, discrete VU, VOL roller with wheel, slotted scrub fader, the shortcut etched on Regenerate itself, and touch/mobile hidden 3D <kbd> present',
     )
 
     // 4) Desktop bottom transport clearance & >=16px mobile inputs
@@ -979,7 +982,7 @@ console.log(JSON.stringify({ cueOpensByKey, stationOpensByKey, cv0, cv1, tipCanv
             break
           }
         }
-        for (const part of document.querySelectorAll('.vx-craft-tabs, .vx-tabs, .vx-toggle-group, .vx-select')) {
+        for (const part of document.querySelectorAll('.vx-craft-tabs, .vx-tabs, .vx-toggle-group, .vx-craft-picker')) {
           if (part.offsetParent === null) continue
           const r = part.getBoundingClientRect()
           const host = (part.closest('#detail, #sidebar, .deck, .transport, dialog') ?? de).getBoundingClientRect()
