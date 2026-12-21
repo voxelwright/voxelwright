@@ -46,6 +46,13 @@ const LINK_REACH: f32 = 5.0;
 /// The most spans one span keeps as linked; past that it counts as linked to every span (blends with all).
 const MAX_LINKS: usize = 8;
 const NO_SPAN: u16 = u16::MAX;
+/// How far (cells) into a span's grounded ramp-in tail its deck comes fully down onto the ground road under it, from
+/// nothing where the tail begins (#2265). Over it the deck's say fades in, so the yield adds no step of its own.
+const YIELD_BLEND: f32 = 40.0;
+/// A ramp-in deck at most this far (quarter cells, 2.5 m) over the ground surface gives way to it entirely; from there
+/// its say fades out to nothing at `YIELD_REACH`, so a deck standing over another road at a real clearance keeps it.
+const YIELD_LOW4: f32 = 100.0;
+const YIELD_REACH4: f32 = 140.0;
 
 #[derive(Clone, Copy)]
 struct BridgeVert {
@@ -60,6 +67,10 @@ struct BridgeVert {
     vflags: u8,
     /// Cumulative arc length from span start in 10 cm cells (for continuous dashed lane stripes).
     arc: f32,
+    /// Signed arc distance (cells) into the span's ramp-in tail: positive inside it, negative outside, 0 midway along
+    /// the segment where the flag changes (where `eval_seg_into` switches `ramp_in`). Interpolated along a segment it
+    /// is continuous, so the yield to the ground fades in rather than switching.
+    ramp: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -114,6 +125,8 @@ pub struct BridgeSegEval {
     hr_b: f32,
     vf_a: u8,
     vf_b: u8,
+    ramp_a: f32,
+    ramp_b: f32,
     arc_a: f32,
     flags: u16,
     thick: i32,
@@ -167,6 +180,9 @@ pub struct BridgeHit {
     pub out_z: f32,
     /// The span this deck came from (the owner's, or the base's where decks blended).
     pub span: u16,
+    /// How much this deck gives way to the ground road it lands on (0..1): 1 a few metres into a grounded ramp-in
+    /// tail, 0 off it, blended by weight where decks share a level (see `ColumnBridges::yield_to_ground`).
+    pub yields: f32,
 }
 
 impl BridgeHit {
@@ -268,6 +284,90 @@ impl ColumnBridges {
     pub fn has_deck(&self) -> bool {
         self.deck_n > 0
     }
+
+    /// True when a deck here lies on a grounded ramp-in tail and may give way to the ground (`yield_to_ground`).
+    #[inline]
+    pub fn any_yield(&self) -> bool {
+        self.decks[..self.deck_n as usize].iter().flatten().any(|d| d.yields > 0.0)
+    }
+
+    /// A grounded ramp-in tail gives way to the ground road it lands on (#2265). The survey carries a deck some 9 to
+    /// 12 m past its bridge way's ends at the road's centre-line height, flat across, while the road under it is on
+    /// grade and banked: the deck's low side stood 0.2 to 0.6 m over the lanes as a slab. A real approach is an
+    /// embankment that meets the road at grade, so where such a deck is close over the ground (`surface4`, the
+    /// ground's top in quarter cells, as `surface4` in `bay::query`) it comes down onto it, by its `yields` (which
+    /// fades in over `YIELD_BLEND` from where the tail begins) and by how near it is (all of it up to 2.5 m over, none
+    /// from 3.5 m: a deck over another road at a real clearance keeps it). A deck below the ground is left alone.
+    pub fn yield_to_ground(&mut self, surface4: i32) {
+        let n = self.deck_n as usize;
+        for slot in self.decks[..n].iter_mut() {
+            let Some(d) = slot.as_mut() else { continue };
+            if d.yields <= 0.0 {
+                continue;
+            }
+            let over4 = d.y4 + 4.0 - surface4 as f32;
+            if over4 <= 0.0 {
+                continue;
+            }
+            let near = ((YIELD_REACH4 - over4) / (YIELD_REACH4 - YIELD_LOW4)).clamp(0.0, 1.0);
+            let drop4 = over4 * d.yields * near;
+            if drop4 <= 0.0 {
+                continue;
+            }
+            let y4 = d.y4 - drop4;
+            let top_g = (y4 * 0.25 + 0.5).floor() as i32;
+            d.soffit -= d.top_g - top_g;
+            d.top_g = top_g;
+            d.top4 = (y4 + 4.0).round() as i32;
+            d.y4 = y4;
+        }
+        // Keep the stack bottom-to-top.
+        for i in 1..n {
+            let mut k = i;
+            while k > 0 && self.decks[k].map_or(0, |d| d.top_g) < self.decks[k - 1].map_or(0, |d| d.top_g) {
+                self.decks.swap(k, k - 1);
+                k -= 1;
+            }
+        }
+    }
+
+    /// The driving surface cell top (`top_g + 1`) of the deck here matching `layer_hint`, and how many layers off the
+    /// hint it is (see `Bridges::deck_for_layer`).
+    pub fn deck_for_layer(&self, layer_hint: i32) -> Option<(i32, i32)> {
+        let mut best_y = i32::MIN;
+        let mut best_diff = i32::MAX;
+        for d in self.decks[..self.deck_n as usize].iter().flatten() {
+            let dl = d.layer();
+            // For ground-level roads (layer_hint == 0), ONLY match layer <= 0 untagged overpasses (never snap up
+            // onto a layer >= 1 bridge hanging overhead!).
+            if layer_hint <= 0 && dl > 0 {
+                continue;
+            }
+            let diff = (dl - layer_hint).abs();
+            if diff < best_diff || (diff == best_diff && d.top_g > best_y) {
+                best_diff = diff;
+                best_y = d.top_g + 1;
+            }
+        }
+        (best_y != i32::MIN).then_some((best_y, best_diff))
+    }
+}
+
+/// Fill each vertex's `ramp`: its signed arc distance into the span's ramp-in tail, measured to the nearest point
+/// where the flag changes (the middle of the segment between a flagged and an unflagged vertex). A span flagged
+/// throughout is deep inside its tail everywhere; one never flagged is far outside it.
+fn ramp_depths(verts: &mut [BridgeVert]) {
+    let flagged = |v: &BridgeVert| v.vflags & VFLAG_RAMP_IN != 0;
+    let mut changes = Vec::new();
+    for w in verts.windows(2) {
+        if flagged(&w[0]) != flagged(&w[1]) {
+            changes.push(0.5 * (w[0].arc + w[1].arc));
+        }
+    }
+    for v in verts.iter_mut() {
+        let far = changes.iter().map(|c| (v.arc - c).abs()).fold(1.0e4f32, f32::min);
+        v.ramp = if flagged(v) { far } else { -far };
+    }
 }
 
 #[derive(Default)]
@@ -350,7 +450,7 @@ impl Bridges {
             let pad0 = ((hl0.max(hr0) as i32) * 3) / 2 + 24;
             record_box(x - pad0, z - pad0, x + pad0, z + pad0, &mut min_bx, &mut max_bx, &mut min_bz, &mut max_bz);
             let mut arc = 0.0f32;
-            verts.push(BridgeVert { x, z, y4, hl: hl0, hr: hr0, vflags: vf0, arc });
+            verts.push(BridgeVert { x, z, y4, hl: hl0, hr: hr0, vflags: vf0, arc, ramp: 0.0 });
             for _ in 1..m {
                 let dx = rd_i16(off) as i32;
                 let dz = rd_i16(off + 2) as i32;
@@ -365,8 +465,9 @@ impl Bridges {
                 arc += ((dx * dx + dz * dz) as f32).sqrt();
                 let pad = ((hl.max(hr) as i32) * 3) / 2 + 24;
                 record_box(x - pad, z - pad, x + pad, z + pad, &mut min_bx, &mut max_bx, &mut min_bz, &mut max_bz);
-                verts.push(BridgeVert { x, z, y4, hl, hr, vflags: vf, arc });
+                verts.push(BridgeVert { x, z, y4, hl, hr, vflags: vf, arc, ramp: 0.0 });
             }
+            ramp_depths(&mut verts[first as usize..]);
             spans.push(BridgeSpan { first, count: m as u16, flags, thick, links: [NO_SPAN; MAX_LINKS], links_all: false });
         }
 
@@ -702,6 +803,8 @@ impl Bridges {
             hr_b: b.hr as f32,
             vf_a: a.vflags,
             vf_b: b.vflags,
+            ramp_a: a.ramp,
+            ramp_b: b.ramp,
             arc_a: a.arc,
             flags: sp.flags,
             thick: sp.thick as i32,
@@ -822,28 +925,7 @@ impl Bridges {
 
     /// `deck_y_for_layer`'s answer with how many layers off the hint the deck it found is (0: the road's own).
     pub fn deck_for_layer(&self, x: i32, z: i32, layer_hint: i32) -> Option<(i32, i32)> {
-        let cb = self.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1);
-        if cb.deck_n == 0 {
-            return None;
-        }
-        let mut best_y = i32::MIN;
-        let mut best_diff = i32::MAX;
-        for i in 0..cb.deck_n as usize {
-            if let Some(d) = cb.decks[i] {
-                let dl = d.layer();
-                // For ground-level roads (layer_hint == 0), ONLY match layer <= 0 untagged overpasses (never snap up
-                // onto a layer >= 1 bridge hanging overhead!).
-                if layer_hint <= 0 && dl > 0 {
-                    continue;
-                }
-                let diff = (dl - layer_hint).abs();
-                if diff < best_diff || (diff == best_diff && d.top_g > best_y) {
-                    best_diff = diff;
-                    best_y = d.top_g + 1;
-                }
-            }
-        }
-        (best_y != i32::MIN).then_some((best_y, best_diff))
+        self.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).deck_for_layer(layer_hint)
     }
 }
 
@@ -991,6 +1073,11 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
     let weight = edge_dist * fade(d_a, e.ext_start) * fade(d_b, e.ext_end);
     let vf = if t < 0.5 { e.vf_a } else { e.vf_b };
     let ramp_in = (vf & VFLAG_RAMP_IN) != 0;
+    let depth = e.ramp_a + (e.ramp_b - e.ramp_a) * t;
+    let yields = {
+        let u = (depth / YIELD_BLEND).clamp(0.0, 1.0);
+        u * u * (3.0 - 2.0 * u)
+    };
     let left_open = (vf & VFLAG_LEFT_OPEN) != 0 || (e.flags & FLAG_BARRIER_L == 0);
     let right_open = (vf & VFLAG_RIGHT_OPEN) != 0 || (e.flags & FLAG_BARRIER_R == 0);
     let side_open = if signed >= 0.0 { left_open } else { right_open };
@@ -1028,6 +1115,7 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
         out_x: if signed >= 0.0 { e.nx } else { -e.nx },
         out_z: if signed >= 0.0 { e.nz } else { -e.nz },
         span: e.span,
+        yields,
     };
 
     // Merge with an existing deck hit at the same vertical level (within 1.8 m = 18 cells) so curved joints and
@@ -1088,6 +1176,8 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 // it overlaps by 3 m still banks 17% there. Two edges at once: the higher.
                 let weight = prev.weight + hit.weight;
                 let y4 = if weight > 1e-3 { (prev.y4 * prev.weight + hit.y4 * hit.weight) / weight } else { prev.y4.max(hit.y4) };
+                // A tail's yield counts as its height does: a mainline beside another span's ramp-in keeps its own.
+                let yields = if weight > 1e-3 { (prev.yields * prev.weight + hit.yields * hit.weight) / weight } else { prev.yields.min(hit.yields) };
                 // The paint, lanes and arc are the deck's the column is deeper inside (a motorway's over a street's).
                 let keep_new = if hit.is_motorway() != prev.is_motorway() { hit.is_motorway() } else { hit.weight > prev.weight };
                 let base = if keep_new { hit } else { prev };
@@ -1102,6 +1192,7 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                     on_sidewalk: merged_sidewalk && !merged_barrier,
                     ramp_in: merged_ramp,
                     walled: prev.walled && hit.walled,
+                    yields,
                     ..base
                 });
                 return;
@@ -1430,7 +1521,7 @@ mod tests {
         BridgeHit {
             top_g: 100, top4: 400, soffit: 88, thick: 12, edge_dist: edge, signed, hl: 120.0, hr: 120.0, along,
             on_barrier: false, on_sidewalk: false, ramp_in: false, flags: FLAG_MOTORWAY | (5 << 6) | flags, y4: 400.0,
-            weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side, span: 0,
+            weight: edge, walled: true, out_x: n.0 * side, out_z: n.1 * side, span: 0, yields: 0.0,
         }
     }
 
@@ -1539,6 +1630,83 @@ mod tests {
             b.extend([r, nx as u8, nz as u8, 0, cl, cr, 0, 0]);
         }
         b
+    }
+
+    /// A five-lane southbound road along z = 500 on a 3% grade, banked 4.3% down toward +z, with its bridge span
+    /// along the same line: a grounded ramp-in tail (flagged) from x = 0 to 120 at the road's centre-line height, flat
+    /// across, then the deck rising off the road from x = 200. `lift` stands the whole span that far (cells) over the
+    /// road; `flag` is the tail's vflags.
+    fn banked_landing(lift: i32, flag: u8) -> (Bridges, impl Fn(i32, i32) -> i32) {
+        let h = |x: f32, z: f32| 100.0 + 0.03 * x - 0.043 * (z - 500.0);
+        let y4 = |x: i32, up: i32| (h(x as f32, 500.0) * 4.0).round() as i32 + up + lift * 4;
+        let f = FLAG_MOTORWAY | FLAG_BARRIER_L | FLAG_BARRIER_R | (5 << 6) | (3 << 9);
+        let br = Bridges::parse(&make_test_bin(
+            &[(f, 14, &[
+                (0, 500, y4(0, 0), 90, 90, flag),
+                (120, 500, y4(120, 0), 90, 90, flag),
+                (200, 500, y4(200, 20), 90, 90, 0),
+                (600, 500, y4(600, 400), 90, 90, 0),
+            ])],
+            &[],
+        ))
+        .unwrap();
+        // The ground's top in quarter cells, as `bay::query::surface4` (deck `y4` matches it less 4).
+        (br, move |x: i32, z: i32| ((h(x as f32 + 0.5, z as f32 + 0.5) + 1.0) * 4.0).round() as i32)
+    }
+
+    /// The deck surface drawn at `(x, z)` once the ground there has had its say, in quarter cells (`top4`).
+    fn landed(br: &Bridges, surface4: &impl Fn(i32, i32) -> i32, x: i32, z: i32) -> Option<i32> {
+        let mut cb = br.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1);
+        cb.yield_to_ground(surface4(x, z));
+        cb.decks[0].map(|d| d.top4)
+    }
+
+    const LANE_CENTRES: [i32; 5] = [-70, -35, 0, 35, 70];
+
+    #[test]
+    fn a_ramp_in_tail_comes_down_onto_the_banked_road_it_lands_on() {
+        // Hwy 101 southbound by Cortland (#2265): the survey's tail sits at the road's centre-line height, flat across,
+        // over a road banked 4.3%, so its low side stood 0.2-0.4 m over the outer lanes. The tail must lie on the road.
+        let (br, surface4) = banked_landing(0, VFLAG_RAMP_IN);
+        for x in (0..=120).step_by(5) {
+            for off in LANE_CENTRES {
+                let z = 500 + off;
+                let ground = surface4(x, z);
+                let top4 = landed(&br, &surface4, x, z).expect("the tail covers every lane");
+                assert!(top4 - ground <= 1, "the tail stands {} quarter cells over the lane at x {x}, {off} cells across", top4 - ground);
+            }
+        }
+    }
+
+    #[test]
+    fn a_ramp_in_tail_comes_down_without_a_step_of_its_own() {
+        // Along every lane centre, 10 cm at a time through where the tail begins and the deck rises off the road:
+        // the surface a wheel meets (the deck, or the road where the deck is under it) never steps.
+        let (br, surface4) = banked_landing(0, VFLAG_RAMP_IN);
+        for off in LANE_CENTRES {
+            let z = 500 + off;
+            let meets = |x: i32| landed(&br, &surface4, x, z).map_or(surface4(x, z), |t| t.max(surface4(x, z)));
+            for x in 60..260 {
+                let (here, next) = (meets(x), meets(x + 1));
+                assert!((next - here).abs() <= 2, "a step of {} quarter cells at x {x}, {off} cells across", next - here);
+            }
+        }
+    }
+
+    #[test]
+    fn a_deck_over_another_road_keeps_its_height() {
+        // A deck crossing a different road 5 m beneath it keeps its clearance, flagged as a ramp-in tail or not; and a
+        // deck close over the ground but not on a tail (a merge, a fork, the span proper) is left as surveyed.
+        for (lift, flag) in [(50, VFLAG_RAMP_IN), (50, 0), (3, 0)] {
+            let (br, surface4) = banked_landing(lift, flag);
+            for x in (0..=200).step_by(10) {
+                for off in LANE_CENTRES {
+                    let z = 500 + off;
+                    let surveyed = br.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1).decks[0].unwrap().top4;
+                    assert_eq!(landed(&br, &surface4, x, z), Some(surveyed), "lift {lift} flag {flag} at x {x}, {off} across");
+                }
+            }
+        }
     }
 
     #[test]
