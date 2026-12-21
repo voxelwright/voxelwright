@@ -89,7 +89,7 @@ export function living(o: LivingOptions): Living {
 
   const ls: LivingShared = {
     o, M, things, waiting, struck,
-    riding: null, left: null, leftStill: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
+    riding: null, left: null, leftStill: 0, leftBrakeIn: 0, advanced: 0, near: null, room: 1, was: null, stands, reducedMotion,
     roadPulse: 0, seatRoll: 0, boostFovPunch: 0, boostEnergyPunch: 0,
     tune, race, keptId: 0, gripTold: null, gripToldK: 1, slidesOld: null, breaksOld: null, balanceOld: null,
     cam: undefined as unknown as LivingShared["cam"],
@@ -836,6 +836,7 @@ export function living(o: LivingOptions): Living {
     if (was !== ls.riding) {
       ls.left = !ls.riding && !o.world && was && (was.controls ?? 'drive') === 'drive' ? was : null
       ls.leftStill = 0
+      ls.leftBrakeIn = 0
       ls.roadPulse = 0
       o.input.rumble?.(null)
       ls.clearEntryNotice?.(); ls.clearEntryNotice = undefined

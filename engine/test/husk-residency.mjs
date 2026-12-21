@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict'
 import { mock } from 'node:test'
 import { huskStreet, setHuskStreet } from '../page/husk-car.ts'
+import { streetSculptIds } from '../page/sculpted-car-release.ts'
 import { createCarSummon } from '../page/summon.ts'
 import {
   CAST_TURN_MS, HUSK_RESIDENT_CAP, HUSK_RETRY_MS, NEED_CAST, NEED_RIDDEN, NEED_SUMMONED, STREET_CAST,
@@ -14,10 +15,114 @@ let count = 0
 const check = async (name, run) => { await run(); count++; console.log(`ok ${name}`) }
 const wants = (o) => new Map(Object.entries(o))
 const fleet = Array.from({ length: 20 }, (_, i) => `car_${i}`)
+// #2267. Drive the real placement path on foot over a clear road and a phone release.
+// A renderer slot can exist even for a model the release cannot draw.
+await check('four Valet calls park four cars within 10 s and report every outcome', async () => {
+  const previous = huskStreet()
+  const models = streetSculptIds(null, 'phone', ['saloon', 'bus'], ['saloon', 'bus'].map(id => ({
+    id, format: 'vlod1', base: { url: id + '.vlod' },
+  })))
+  assert.deepEqual(models, ['saloon'])
+  setHuskStreet({ sculptedModels: models, knowsModel: () => true, hasFullPackReady: () => true })
+  let now = 0, intro = false, road = true, stage = true, stalled = false, failLoad = false
+  const events = [], notices = [], parked = [], things = []
+  const alive = {
+    things, riding: null,
+    where: t => t.at && { at: t.at },
+    spawn(data) {
+      const t = { ...data, alive: stage }
+      things.push(t)
+      return stalled ? new Promise(resolve => setTimeout(() => resolve(t), 11_000)) : t
+    },
+    place(t, at) { t.at = at; parked.push(t) },
+    vanish(t) { t.alive = false },
+  }
+  mock.timers.enable({ apis: ['setTimeout'] })
+  mock.method(performance, 'now', () => now)
+  const tick = async ms => {
+    now += ms
+    mock.timers.tick(ms)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  try {
+    const valet = createCarSummon({
+      land: { top_at: () => road ? 6 : 0, ground_at: () => 0, feet_at: () => 0, world_kind: () => 0 },
+      alive, origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
+      hud: { notice(message) { notices.push(message) } },
+      event: (kind, data) => events.push({ kind, data }),
+      introGate: () => intro, requireSculpted: true,
+      async loadFleetCar(id) {
+        if (failLoad) throw new Error('offline')
+        return { husk: { id }, size: [44, 15, 19], cells: [], motor: { front: 0, feet: [] } }
+      },
+    })
+    const call = async (reason, model = 'saloon', color = 'Red') => {
+      await tick(600)
+      const start = now, n = events.length, messages = notices.length
+      const car = await valet.summon({ model, color })
+      const result = events[n + 1]
+      assert.equal(result?.kind, 'summon_result', 'missing summon_result')
+      assert.equal(events[n].kind, 'summon')
+      assert.equal(events.length, n + 2)
+      assert.deepEqual(result.data, { ok: reason === 'delivered', reason, ms: now - start })
+      assert.ok(now - start <= 10_000)
+      assert.equal(notices.length, messages + 1)
+      if (reason === 'delivered') {
+        assert.ok(car?.alive && car === parked.at(-1) && car === valet.car)
+        assert.equal(parked.filter(t => t.alive).length, 1)
+      } else {
+        assert.equal(car, null)
+        assert.ok(valet.failure && valet.failure === notices.at(-1))
+      }
+    }
+    for (let i = 0; i < 4; i++) await call('delivered')
+    assert.equal(parked.length, 4)
+    assert.deepEqual(valet.models, models)
+    assert.equal(await valet.summon(), null)
+    assert.equal(events.at(-1).data.reason, 'cooldown')
+    await call('model_not_drawable', 'bus')
+    intro = true
+    await call('intro_gate')
+    intro = false
+    alive.riding = valet.car
+    await call('already_riding')
+    alive.riding = null
+    road = false
+    await call('no_landing_spot')
+    road = true
+    stage = false
+    await call('staging_failed')
+    stage = true
+    failLoad = true
+    await call('load_failed', 'saloon', 'Blue')
+    failLoad = false
+    stalled = true
+    await tick(600)
+    const late = valet.summon()
+    await tick(0)
+    assert.equal(await valet.summon(), null)
+    assert.equal(events.at(-1).data.reason, 'busy')
+    await tick(10_000)
+    assert.equal(await late, null)
+    assert.deepEqual(events.at(-1), { kind: 'summon_result', data: { ok: false, ms: 10_000, reason: 'timeout' } })
+    stalled = false
+    await call('delivered')
+    await tick(1000)
+    assert.equal(parked.length, 5, 'a late spawn must never land')
+    assert.deepEqual(things.filter(t => t.alive), [valet.car])
+    assert.equal(events.at(-1).data.reason, 'delivered')
+    assert.equal(events.filter(e => e.kind === 'summon_result').length, events.filter(e => e.kind === 'summon').length)
+  } finally {
+    setHuskStreet(previous)
+    mock.restoreAll()
+    mock.timers.reset()
+  }
+})
+
 // Exercise the actual Valet path. Advance the upload clock without a browser or wall-clock sleeps.
 async function coldSummon(run) {
   const id = 'toro_furia_60'
-  const state = { ready: false, failed: false, deliveries: 0, notices: [], pinnedAtLoad: false, polls: 0 }
+  const state = { ready: false, failed: false, deliveries: 0, results: [], notices: [], pinnedAtLoad: false, polls: 0 }
   const previous = huskStreet()
   let now = 0
   mock.timers.enable({ apis: ['setTimeout'] })
@@ -42,6 +147,7 @@ async function coldSummon(run) {
       land: { top_at: () => 6, ground_at: () => 0, feet_at: () => 0, world_kind: () => 0 },
       origin: () => ({ x: 0, z: 0, yaw: 0 }), street: () => null,
       hud: { notice(message) { state.notices.push(message) } },
+      event(kind, data) { if (kind === 'summon_result') state.results.push(data) },
       alive: {
         things: [], where: () => null, place() {},
         spawn(data) { state.deliveries++; return { ...data, alive: true } },
@@ -73,6 +179,7 @@ await check('Valet delivers once after 31 cold ticks', () => coldSummon(async ({
   state.ready = true
   await tick()
   assert.equal(await result, valet.car)
+  assert.deepEqual(state.results, [{ ok: true, reason: 'delivered', ms: 512 }])
   assert.equal(state.deliveries, 1)
 }))
 
@@ -83,15 +190,18 @@ await check('clearing Valet cancels even on the tick the upload finishes', () =>
   assert.equal(await result, null)
   assert.equal(state.deliveries, 0)
   assert.deepEqual(state.notices, [])
+  assert.deepEqual(state.results, [{ ok: false, reason: 'cancelled', ms: 16 }])
 }))
 
 for (const failure of ['upload error', 'timeout']) {
   await check(`Valet reports ${failure} without spawning a stand-in`, () => coldSummon(async ({ state, tick, result }) => {
     state.failed = failure === 'upload error'
-    await tick(state.failed ? 16 : 15_000)
+    const ms = state.failed ? 16 : 10_000
+    await tick(ms)
     assert.equal(await result, null)
     assert.equal(state.deliveries, 0)
     assert.equal(state.notices.length, 1)
+    assert.deepEqual(state.results, [{ ok: false, reason: state.failed ? 'upload_failed' : 'timeout', ms }])
   }))
 }
 
