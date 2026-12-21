@@ -27,7 +27,7 @@ export function streetSculptIds(
     const hasFullLods = s.lods?.length === 4
     if (hasFullLods && variant !== 'phone' && hasSculptedCarManifest(s.id)) {
       add(s.id)
-    } else if (hasVlod && !s.lods && getSculptedCarManifest(s.id)?.vlodStreetReady) {
+    } else if (hasVlod && (!s.lods || variant === 'phone') && getSculptedCarManifest(s.id)?.vlodStreetReady) {
       add(s.id)
     }
   }

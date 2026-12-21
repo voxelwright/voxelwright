@@ -27,6 +27,11 @@ import { buildSculptedStageCore, parseLamps } from '../sf/workbench.mjs'
 import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
+import { carPaintOverrideFor } from '../page/car-paint.ts'
+import { PAYMO_MANIFEST, CALIBER_HAWK_PATROL_MANIFEST } from '../page/sculpted-car-manifest.ts'
+import { SCULPTED_MATERIAL_LAYOUT } from '../page/sculpted-car-decode.ts'
+import { renderMaterials } from '../page/sculpted-car-runtime/upload.ts'
+import { onlyPolice } from '../page/traffic-ai.ts'
 import { unrunCells } from '../page/workbench.ts'
 
 const here = fileURLToPath(new URL('.', import.meta.url))
@@ -43,6 +48,24 @@ try {
     rolesOutDir: join(engineRoot, 'test/fixtures/valet-roles'),
   })
   assert.deepEqual(repoMissing.missingFiles, [], `missing shipped Valet portrait/role files: ${repoMissing.missingFiles.join(', ')}`)
+
+  // Paymo's fleet pack has fixed colours. An explicit respray reaches only the two body finishes.
+  const { TOTAL_FLOATS, FLAGS_OFFSET } = SCULPTED_MATERIAL_LAYOUT
+  const materials = ['Paymo • pearl white', 'Paymo • white returns', 'Paymo • porcelain pearl'].map(name => ({ name }))
+  const mats = new Float32Array(materials.length * TOTAL_FLOATS)
+  const painted = renderMaterials(PAYMO_MANIFEST, { materials, mats })
+  assert.deepEqual(materials.map((_, i) => painted[i * TOTAL_FLOATS + FLAGS_OFFSET]), [1, 1, 0])
+  assert.ok(mats.every(v => v === 0))
+  const { body } = JSON.parse(readFileSync(join(engineRoot, 'page/valet/paymo.json')))
+  assert.deepEqual(carPaintOverrideFor({ id: 'paymo', body }, -1).color, PAYMO_MANIFEST.paintFallbackRgb)
+  for (const colour of Object.values(carColors)) {
+    const coat = (colour << 8) | 12
+    const expected = carPaintOverrideFor({ body: { palette: [coat], roles: ['paint'] } }, -1)
+    assert.deepEqual(carPaintOverrideFor({ id: 'paymo', coat, body }, -1).color, expected.color)
+  }
+  assert.equal(renderMaterials(CALIBER_HAWK_PATROL_MANIFEST, { materials, mats }), mats)
+  assert.ok(onlyPolice(CALIBER_HAWK_PATROL_MANIFEST))
+  assert.ok(!meshFleet.includes('caliber_hawk_patrol') && !Object.hasOwn(carModels, 'caliber_hawk_patrol'))
 
   // 2. findMissingValetPortraits detects missing .webp and missing role fixture separately.
   const outDir = join(tmp, 'valet'), rolesDir = join(tmp, 'roles')

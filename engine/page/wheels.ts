@@ -2159,7 +2159,9 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
           const gF = groundUnder(restW[0] + bodyFwd[0] * footSpan, rayY, restW[2] + bodyFwd[2] * footSpan)
           const gB = groundUnder(restW[0] - bodyFwd[0] * footSpan, rayY, restW[2] - bodyFwd[2] * footSpan)
           const groundY = Math.max(gC, Math.min(gC + 0.45, Math.max(gF, gB)))
-          const minDroop = -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
+          // A profiled tandem pair seats on its true radius and has short travel in both directions.
+          const tandem = prof !== undefined && v.feet.length === 2 && wheelLat === latSpan * 0.5
+          const minDroop = tandem ? -maxBump : -Math.min(1.35, Math.max(0.85, Math.min(radius * 0.34, foot.reach * 0.24)))
           const tireShredded = ((v.tireShredded ?? 0) & (1 << i)) !== 0
           const rawPressure = v.tirePressure && i < v.tirePressure.length ? v.tirePressure[i] : 1
           const tirePressure = Number.isFinite(rawPressure) ? Math.max(0, Math.min(1, rawPressure)) : 1
@@ -2170,7 +2172,7 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
               : 0
           ws.tireDropCells = tireDropCells
           const effectiveRadius = Math.max(0.5, radius - tireDropCells)
-          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + 0.04 - restW[1]) / bodyUp[1] : 0
+          const rawDelta = bodyUp[1] > 0.35 ? (groundY + effectiveRadius + (tandem ? 0 : 0.04) - restW[1]) / bodyUp[1] : 0
           const clampedDelta = Math.max(minDroop, Math.min(maxBump, rawDelta))
           if (!ws.init) {
             ws.susp = clampedDelta
@@ -2184,9 +2186,10 @@ export async function wheels(device: GPUDevice, format: GPUTextureFormat, localL
 
           // Roll integration: road speed + rear burnout/drift wheelspin + handbrake rear lockup.
           // During a burnout the core pins front steering brakes and spins only the rear wheels (#333).
-          let omega = fwdSpeed / Math.max(1.5, radius)
+          const rollRadius = tandem ? radius : Math.max(1.5, radius)
+          let omega = fwdSpeed / rollRadius
           if (v.rims && i < v.rims.length) {
-            omega = v.rims[i] / Math.max(1.5, radius)
+            omega = v.rims[i] / rollRadius
           } else if (pinned && foot.steers) {
             // The core holds the steering wheels still whenever it is in a burnout, whatever the burnout look says.
             omega = 0

@@ -573,6 +573,13 @@ function makeMockGpuDevice() {
     ['valor_duelist'],
     'phone auto-activates registered VLOD1 (L1-L4 cap) and keeps 5-GLB pious / unregistered polygon on HSK1',
   )
+  const batch = ['paymo', 'caliber_hawk_patrol', 'scooter']
+  const packages = batch.map(id => ({ ...mixedShipped[2], id }))
+  for (const device of ['desktop', 'phone']) {
+    assert.deepEqual(streetSculptIds(null, device, batch, packages), batch, `${device} activates all three deliveries with loose tiers`)
+  }
+  const partial = { ...packages[0], lods: packages[0].lods.slice(0, 3) }
+  assert.deepEqual(streetSculptIds(null, 'desktop', batch, [partial]), [], 'a partial desktop GLB set cannot activate')
   assert.deepEqual(
     streetSculptIds(new URLSearchParams('sculptedCar=polygon'), 'desktop', allNames, mixedShipped),
     ['valor_duelist', 'pious', 'polygon'],
@@ -647,6 +654,16 @@ function makeMockGpuDevice() {
       hi: { url: '/sf/sculpted/valor_duelist_hi.glb', sha256: hiSha },
       fit: 0.9366,
     }]
+    // A release can carry separate GLBs for desktop and a verified packed base for phones.
+    const phone = createHuskStreet(makeMockGpuDevice().device, ['paymo'], {
+      variant: 'phone',
+      shippedSculpted: [{ ...shipped[0], id: 'paymo', lods: Array(4).fill(shipped[0].hi) }],
+    })
+    await phone.loadModel('paymo', [])
+    assert.deepEqual(fetchedUrls, [shipped[0].base.url], 'phone loads the packed base alone')
+    assert.equal(phone.sculptedStreamStats('paymo').hiGpuBytes, 0)
+    phone.unload()
+    fetchedUrls.length = fetchCaches.length = 0
     const street = createHuskStreet(mock.device, ['valor_duelist'], {
       indirect: false,
       warmShadows: true,
