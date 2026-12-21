@@ -13,14 +13,14 @@ Start with the [private workbook](sculpt/refs.md) and [sculpt tools](sculpt/READ
 
 Reuse a cleared front, rear and two-profile sheet when legible. Otherwise request one sheet at 2K or better, with a common scale, neutral backdrop and straight wheels. Check actual pixels. Aim for at least 2048 px across the sheet and 500 px across each end view. If a crop hides a feature, request just that view. Check hub spacing against the published wheelbase as described below.
 
-The workbook reads this table for new layouts. Use the exact input order. Review W01, E01, E02 and I01 first. Adapt the private prompts and checks to the chosen trim, including seat and pedal counts, side-specific design, spoke count and cabin materials. Keep the geometry studies and brakes free of lettering and logos. Use opaque glass in exterior views to avoid introducing a second cabin design.
+The workbook reads this table for new layouts. Use the exact input order. Review W01, E01, E02 and I01 first. Adapt the private prompts and checks to the chosen trim, including seat and pedal counts, side-specific design, spoke count and cabin materials. Put the in-game brand, master badge, and model name directly in place of the original car's badges across the reference views (hood/nose roundel, tailgate badge and model/brand lettering, wheel center caps, and steering wheel hub) so the sculptor sees exact branding right on the car — never include real-world brand logos or license plates. Use opaque glass in exterior views to avoid introducing a second cabin design.
 
 | Layout | ID | Inputs | Ratio | Prompt | Check |
 |---|---|---|---|---|---|
-| All | W01 | Sheet | 1:1 | Isolate one entire wheel exactly face-on, plain center cap and tire, neutral grey studio. | Round tire, spoke roots, lug count and clear rim lip |
-| All | E01 | Sheet, W01 | 16:9 | Whole car, front left three-quarter, nose left, these wheels, dark opaque glass, grey studio. No marks or plates. | Stance, front optics, door count and wheel match |
-| All | E02 | Sheet, E01, W01 | 16:9 | Same whole car rear left three-quarter, nose left, same wheels, dark opaque glass, grey studio. No marks or plates. | Rear lamps, ports, rear valance and wheel match |
-| All | I01 | E01 | 16:9 | From rear center looking forward, show dashboard, steering, pedals and both front door panels. Plain hub, no lettering. | Steering side, pedal count, consistent trim and controls |
+| All | W01 | Sheet | 1:1 | Isolate one entire wheel exactly face-on, in-game master badge on center cap and plain tire, neutral grey studio. | Round tire, spoke roots, lug count, upright master badge and clear rim lip |
+| All | E01 | Sheet, W01 | 16:9 | Whole car, front left three-quarter, nose left, these wheels, in-game badge on nose and wheel caps, dark opaque glass, grey studio. No plates or real-world marks. | Stance, front optics, in-game badge, door count and wheel match |
+| All | E02 | Sheet, E01, W01 | 16:9 | Same whole car rear left three-quarter, nose left, same wheels, in-game badge and model/brand lettering in place of originals, dark opaque glass, grey studio. No plates or real-world marks. | Rear lamps, ports, rear valance, in-game badge/model/brand lettering and wheel match |
+| All | I01 | E01 | 16:9 | From rear center looking forward, show dashboard, steering with in-game badge on center hub, pedals and both front door panels. No real-world marks. | Steering side, pedal count, upright hub badge, consistent trim and controls |
 | All | W02 | W01 | 1:1 | Turn this wheel 45 degrees. Show tread, rim depth and full tire on grey. | Same spokes, cap, shoulder and lip |
 | All | O05 | Sheet, E01, E02 | 16:9 | Direct overhead, nose left. Include both ends and mirrors, opaque dark glass, no markings, grey studio. | Roof seams, hood, cowl, mirrors and rear taper |
 | All | D02 | E01 | 16:9 | Close oblique left headlight, unlit. Show optics and seams through clear lens. | Inner optics, housing and perimeter |
@@ -46,7 +46,7 @@ Label any generated section as illustrative. Use verified dimensions and real se
 
 ### Exact identity
 
-Keep approved master art for the emblem, make and model. For new artwork, resolve the design with the owner before treating it as approved. Place the actual assets locally on the approved views. Inspect the nose, rear, wheel caps, steering hub and any trim marks at full size. Verify the embedded badge against the master by hash and compare lettering paths with the original vectors. Compare the source files and vector outlines, lettering, orientation, finish, relief and seam clearance. Include the separate model designation where specified. Hand off the masters and placement guides with the clean studies. Keep local layouts separate from provider takes.
+Keep approved master art for the emblem, make and model (`engine/page/brands/`). Put the in-game badge, brand, and model name directly in place of the original car's badges on the reference views (hood/nose, tailgate/deck, wheel center caps, and steering wheel hub) so the sculptor builds directly from branded references, and also include the master badge asset in the pack's brand folder. Inspect every placed badge and lettering run at full size against the master artwork for orientation, proportions, finish, and seam clearance.
 
 ## Full catalogue for extra views and existing workbooks
 

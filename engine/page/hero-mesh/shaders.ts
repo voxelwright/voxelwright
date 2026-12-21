@@ -870,33 +870,46 @@ fn plateColour(uv: vec2f, footprint: vec2f, paper: vec3f) -> vec3f {
   let border = aaEdge(abs(boxDist(uv - .5, vec2f(.48, .45))) - .012, max(footprint.x, footprint.y));
   return mix(paper, vec3f(.015, .024, .057), max(ink, border * .46));
 }
+fn roundelSegDist(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let ab = b - a;
+  let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return length(p - (a + ab * t));
+}
 struct Roundel { colour: vec3f, metal: f32, rough: f32, ring: f32, disc: f32 }
 fn roundel(uv: vec2f, aa: f32) -> Roundel {
+  // Richter seismograph roundel (matches engine/page/brands/richter-badge.webp).
   let p = (uv - .5) * 2.5;
   let r = length(p);
-  let outerRing = aaEdge(abs(r - .900) - .056, aa);
-  let innerRing = aaEdge(abs(r - .755) - .026, aa);
-  let ring = max(outerRing, innerRing);
-  let bevelGroove = max(
-    aaEdge(abs(r - .845) - .016, aa),
-    max(aaEdge(abs(r - .718) - .014, aa), aaEdge(abs(r - .305) - .014, aa)),
-  );
-  // Both front hood and rear hatch badge charts have +u pointing screen-left; placing the cutout at +p.x
-  // puts the thick cobalt crescent on screen-right and opens to screen-left (matching Ref-1).
-  let crescent = aaEdge(r - .70, aa) * (1.0 - aaEdge(length(p + vec2f(-.20, .015)) - .65, aa));
-  let hub = aaEdge(r - .29, aa);
-  // Radial CNC machining sheen across the anodized enamel and concentric brushed chrome rings.
+  let outerRing = aaEdge(abs(r - .895) - .060, aa);
+  let arcBand = aaEdge(abs(r - .730) - .046, aa);
+  let blueArc = arcBand * aaEdge(.12 - p.y, aa);
+  let redArc = arcBand * aaEdge(.12 + p.y, aa);
+  var wd = roundelSegDist(p, vec2f(-.80, .0), vec2f(-.42, .0));
+  wd = min(wd, roundelSegDist(p, vec2f(-.42, .0), vec2f(-.34, .14)));
+  wd = min(wd, roundelSegDist(p, vec2f(-.34, .14), vec2f(-.26, -.18)));
+  wd = min(wd, roundelSegDist(p, vec2f(-.26, -.18), vec2f(-.17, .28)));
+  wd = min(wd, roundelSegDist(p, vec2f(-.17, .28), vec2f(-.08, -.34)));
+  wd = min(wd, roundelSegDist(p, vec2f(-.08, -.34), vec2f(.00, .60)));
+  wd = min(wd, roundelSegDist(p, vec2f(.00, .60), vec2f(.09, -.56)));
+  wd = min(wd, roundelSegDist(p, vec2f(.09, -.56), vec2f(.18, .32)));
+  wd = min(wd, roundelSegDist(p, vec2f(.18, .32), vec2f(.26, -.20)));
+  wd = min(wd, roundelSegDist(p, vec2f(.26, -.20), vec2f(.34, .14)));
+  wd = min(wd, roundelSegDist(p, vec2f(.34, .14), vec2f(.41, -.06)));
+  wd = min(wd, roundelSegDist(p, vec2f(.41, -.06), vec2f(.46, .0)));
+  wd = min(wd, roundelSegDist(p, vec2f(.46, .0), vec2f(.80, .0)));
+  let wave = aaEdge(wd - .036, aa) * aaEdge(r - .82, aa);
+  let metalMask = max(outerRing, wave);
   let polar = p / max(r, .01);
   let spun = .76 + .24 * (polar.x * polar.x);
   let lathe = .90 + .10 * abs(polar.y * .75 + polar.x * .66);
-  let darkAnod = vec3f(.024, .030, .038) * (1.0 - .45 * bevelGroove);
-  let cobalt = vec3f(.038, .21, .78) * spun;
-  let ruby = vec3f(.74, .028, .048) * spun;
+  let darkGloss = vec3f(.020, .024, .030);
+  let blue = vec3f(.09, .38, .86) * spun;
+  let red = vec3f(.78, .07, .09) * spun;
   let chrome = vec3f(.97, .98, 1.0) * lathe;
-  var colour = mix(darkAnod, cobalt, crescent);
-  colour = mix(colour, ruby, hub);
-  colour = mix(colour, chrome, ring);
-  return Roundel(colour, mix(.14, .97, ring), mix(.26, .10, ring), ring, aaEdge(r - .955, aa));
+  var colour = mix(darkGloss, blue, blueArc);
+  colour = mix(colour, red, redArc);
+  colour = mix(colour, chrome, metalMask);
+  return Roundel(colour, mix(.14, .97, metalMask), mix(.24, .08, metalMask), metalMask, aaEdge(r - .955, aa));
 }
 fn crackMask(p: vec2f, scale: f32, seed: f32, aa: f32) -> f32 {
   let q = p * 0.72;
