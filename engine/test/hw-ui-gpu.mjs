@@ -18,7 +18,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HARDWARE_OPTIONS, HARDWARE_PRESETS } from '../kit/src/core/hardware-theme.js'
@@ -278,10 +278,12 @@ if (nagaPath) {
 console.log('hw-ui-gpu: Layer 1 is DOM-free')
 
 await check('the renderer core names no DOM', () => {
-  for (const file of ['primitives.ts', 'theme.ts', 'board.ts', 'wgsl.ts', 'gpu.ts']) {
+  const sections = readdirSync(new URL('../page/hw-ui/wgsl/', import.meta.url))
+    .filter(file => file.endsWith('.ts')).map(file => `wgsl/${file}`)
+  for (const file of ['primitives.ts', 'theme.ts', 'board.ts', 'wgsl.ts', 'gpu.ts', ...sections]) {
     const src = read(`page/hw-ui/${file}`).replace(/^\s*\/\/.*$/gm, '').replace(/\/\*\*[\s\S]*?\*\//g, '')
     assert.doesNotMatch(src, /\b(document|window|HTMLElement|HTMLCanvasElement|getBoundingClientRect|querySelector|localStorage|matchMedia|MutationObserver|getComputedStyle)\b/, file)
-    assert.doesNotMatch(src, /from '\.\/(dom|mount)\.ts'/, `${file} imports no Layer 2`)
+    assert.doesNotMatch(src, /from ['"]\.\.?\/(dom|mount)\.ts['"]/, `${file} imports no Layer 2`)
   }
 })
 
