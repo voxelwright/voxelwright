@@ -111,6 +111,9 @@ their line numbers move daily. When a fact here and the code disagree, the code 
   `acc = a·(1 − (v/v0)^4 − (want/gap)^2)`, then
   `v = max(0, min(1.05·v0, v + max(−3b, acc)·dt))`, and `if (gap < 5) v = min(v, 2·gap)`. Semi-implicit Euler
   on the frame `dt` (velocity first, then `s += v·dt`); a clamped stop adds nothing to `s`. Trams use the same law with `GATHER * 0.6`.
+- **A car's pose is a pure function of its roads, lanes and `s`** (`lane-path.ts`, #2323): the lane's mitred line averaged
+  with a triangle of ±90 cells; heading is the direction that point moves. Roads must be known 180 cells either way
+  (`Car.passed`, `Car.plan`), or a road coming into reach moves the car. `bendRate` caps speed so yaw stays under 1.6 rad/s.
 - **Lane changes are not MOBIL.** They start when the lane is blocked (crater, stalled car or robotaxi) for a
   per-driver reaction time; `isLaneClear` checks the target lane with oriented-box gaps and a time to
   collision, `stepLateralShift` slides across with Ackermann forward-speed coupling (`<= 0.40 * v`), lateral velocity

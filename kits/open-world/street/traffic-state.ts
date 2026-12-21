@@ -225,6 +225,7 @@ export interface TrafficShared {
     s: number; road: Road | undefined; prev: Road | null | undefined; next: Road | null | undefined; lane: number | undefined; fromLane: number | undefined
     laneShift: number; overtakeShift: number; sirenYieldShift: number
     laneShiftVel: number; overtakeShiftVel: number; sirenYieldVel: number; steerYaw: number
+    passed: Car['passed']; plan: Car['plan']
     route: Car["route"] | undefined; overtake: Car["overtake"]
   }
   aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[]
@@ -276,6 +277,7 @@ export interface TrafficShared {
   choose: (r: Road, kind?: string) => Road | null
   alongLine: (r: Road, line: ArrayLike<number>) => Road | null
   exitOf: (c: Car, r: Road) => Road | null
+  settleAhead: (c: Car) => void
   nextOf: (c: Car, r: Road) => Road | null
   place: (c: Car) => void
   pose: (c: Car, keepGridClean?: boolean) => void
@@ -451,6 +453,7 @@ export function createTrafficShared(
     s: 0, road: undefined as Road | undefined, prev: null as Road | null | undefined, next: null as Road | null | undefined, lane: 0 as number | undefined, fromLane: undefined as number | undefined,
     laneShift: 0, overtakeShift: 0, sirenYieldShift: 0,
     laneShiftVel: 0, overtakeShiftVel: 0, sirenYieldVel: 0, steerYaw: 0,
+    passed: undefined as Car['passed'], plan: undefined as Car['plan'],
     route: undefined as Car["route"] | undefined, overtake: undefined as Car["overtake"],
   }
   const aliveBoxes: { x: number; y: number; z: number; heading: number; halfL: number; halfW: number }[] = []
@@ -526,7 +529,7 @@ export function createTrafficShared(
     loadJunctions: async () => "off", raceWay: () => 0, raceNode: () => false,
     marshalled: () => false, turning: () => 0, raceMarshal: () => "",
     roadHeld: () => false, civilHeld: () => false, asphaltAt: () => true,
-    choose: () => null, alongLine: () => null, exitOf: () => null, nextOf: () => null, place: () => {}, pose: () => {},
+    choose: () => null, alongLine: () => null, exitOf: () => null, settleAhead: () => {}, nextOf: () => null, place: () => {}, pose: () => {},
     limit: () => 60, unseen: () => false, testAxis: () => 0, obbOverlap: () => 0,
     taken: () => false, parkedFill: () => 0, park: () => {}, drivenCar: () => undefined,
     wakeReady: () => false, buildFineParts: () => [], wake: async () => false,

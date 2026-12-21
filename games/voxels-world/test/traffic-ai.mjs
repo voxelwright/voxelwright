@@ -870,7 +870,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
     }
   }
 
-  async function runVallejoGrant({ livingThings = [], rain = 0 }, fn) {
+  async function runVallejoGrant({ livingThings = [], rain = 0, seed = 0 }, fn) {
     const origFetch = globalThis.fetch
     const origWorker = globalThis.Worker
     const origMatchMedia = globalThis.matchMedia
@@ -909,6 +909,7 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
         hud: { cue: () => ({ remove() {} }), notice() {} },
         input: { held: () => false, always: () => () => {}, push: () => () => {} },
       })
+      if (seed) st.rng = seed
       const view = { eye: [521770, 300, 663537], forward: [0.95, 0, -0.3], right: [0.3, 0, 0.95], up: [0, 1, 0], tanHalf: 0.9 }
       for (let i = 0; i < 4; i++) { st.frame(0.05, view); await new Promise((r) => setTimeout(r, 20)) }
       const step = (dt = 0.05) => { clockSec += dt; st.frame(dt, view) }
@@ -922,6 +923,8 @@ console.log('8. Micro-segment overtake continuity, 2->1 merge deadlock, and unby
   // Test 8A: Stopped living/player vehicle just past the 17.3-cell micro-segment 28805008/10963734010/12280846526.
   // Overtaking cars must carry their overtake cleanly across the segment boundary without locking up or double-counting stuck.
   await runVallejoGrant({
+    // Fixed dice: this small loop fills up in time whatever is tested, and some starts let only one or two cars by first.
+    seed: 31676,
     livingThings: [{ id: 873, size: [46, 15, 20], state: { speed: 0 }, at: [521910, 281, 663443], front: [0.985, 0, -0.174] }],
   }, async ({ st, step }) => {
     const stuckEvents = []

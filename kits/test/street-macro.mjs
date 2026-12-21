@@ -390,7 +390,7 @@ console.log('5. City routing in street()')
   const runs = (n) => { const bytes = []; let v = n; do { let b = v & 127; v >>>= 7; if (v) b |= 128; bytes.push(b) } while (v); bytes.push(0); return Buffer.from(bytes).toString('base64') }
   const model = (kind) => {
     const r = runs(44 * 15 * 18)
-    return { name: `grey ${kind}`, kind, size: [44, 15, 18], body: { palette: [0, 12], runs: r }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: r }], variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }] }
+    return { name: `grey ${kind}`, kind, size: [44, 15, 18], body: { palette: [0, 12], runs: r }, motor: { front: 0, power: 100, top: 180, grip: 1, steer: 0.5, feet: [] }, looks: [{ size: [44, 15, 18], per: 1, low: [0, 0, 0], palette: [0, 12], runs: r }], variants: [{ name: 'navy', body: [0, 12], looks: [[0, 12]] }], sculpted: { base: 'x' } }
   }
   const lifeIndex = JSON.parse(readFileSync(join(lifeDir, 'index.json'), 'utf8'))
   delete lifeIndex.transit
