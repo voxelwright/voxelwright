@@ -276,6 +276,8 @@ VEHICLE_OVER_M = 1.5
 ACROSS_STEP_M = 1.25
 ACROSS_INSET_M = 0.5
 ACROSS_MAX_M = 8.0
+MAX_DROP_M = 2.5
+MOTORWAY_GRADE = 0.11
 
 
 def across_offsets(hl, hr, step=ACROSS_STEP_M, inset=ACROSS_INSET_M, cap=ACROSS_MAX_M):
@@ -361,7 +363,7 @@ def despike_profile(s, tops, max_dev=0.5, window=25.0, pinned=()):
     return out
 
 
-def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, across_offs=None, seed=0.25, grow=0.05, max_drop=2.5):
+def reheight_profile(s, old_y, lane_tops, across_tops, dems=None, across_offs=None, seed=0.25, grow=0.05, max_drop=MAX_DROP_M):
     """New deck heights (m) for one span: the robust road top along it (across, then along), written only where it is
     LOWER than the stored height. A vehicle only ever lifts a deck, and the stored heights also carry the survey's
     smoothing, grade limits, pins and upper-deck ceilings, which a raw read must not undo. A vertex moves when the road
@@ -775,7 +777,7 @@ def walk_approach(node_id, from_pt, node_edges, sampler=None, hero_boxes=(), max
     return out, stopped_at_tunnel
 
 
-def interpolate_profile(s, y_raw, valid, dem, y_ceil=None, max_grade=0.11, pin_start=False, pin_end=False):
+def interpolate_profile(s, y_raw, valid, dem, y_ceil=None, max_grade=MOTORWAY_GRADE, pin_start=False, pin_end=False):
     """Fit a silky-smooth, grade-constrained longitudinal bridge deck profile from noisy LiDAR samples."""
     n = len(s)
     idx_v = [i for i in range(n) if valid[i]]
@@ -1023,31 +1025,8 @@ def _brotli(raw, decompress=False):
     return subprocess.run(["node", "-e", js], input=raw, capture_output=True, check=True).stdout
 
 
-def reconcile_heights(spans, per_span, held):
-    """Reconcile all copies of each original (x, z, y4) and enforce grades in packed units."""
-    joint = {}
-    pinned = set()
-    edges = []
-    for idx, sp in enumerate(spans):
-        keys = [tuple(p[:3]) for p in sp["v"]]
-        if idx not in per_span or str(sp["wid"]) in held:
-            pinned.update(keys)
-            continue
-        for k, height in zip(keys, per_span[idx]):
-            joint[k] = max(joint.get(k, height), height)
-        for a, b in zip(keys, keys[1:]):
-            # Horizontal distances are cells, heights quarter-cells. Round toward a shallower grade.
-            limit = math.floor(4 * 0.11 * math.dist(a[:2], b[:2]))
-            if sp["hw"] not in MOTORWAY_HW:
-                # Surface streets can already be steeper. Never steepen those segments.
-                limit = max(limit, abs(a[2] - b[2]))
-            edges.append((a, b, limit))
-    for k in pinned:
-        joint[k] = k[2]
-
-    # Some original motorway segments already exceed 11%. Find the highest legal profile below
-    # the original, carrying each correction through every incident span until no edge changes.
-    ceiling = {k: k[2] for k in joint}
+def lower_steep_runs(ceiling, edges):
+    """Highest legal profile below the original, propagating corrections across shared joints."""
     changed = True
     while changed:
         changed = False
@@ -1057,8 +1036,66 @@ def reconcile_heights(spans, per_span, held):
             if ceiling[a] > ceiling[b] + limit:
                 ceiling[a] = ceiling[b] + limit
                 changed = True
+
+
+def follow_merges(spans, ceiling):
+    """Carry a grade repair along open, overlapping decks that join the repaired run."""
+    drops = {k: k[2] - y for k, y in ceiling.items()}
+    for sp in spans:
+        v = sp["v"]
+        keys = {tuple(p[:3]) for p in v}
+        if not any(drops[k] for k in keys):
+            continue
+        for other in spans:
+            if other is sp or sp["layer"] != other["layer"] or not any(tuple(p[:3]) in keys for p in other["v"]):
+                continue
+            for p in other["v"]:
+                if not p[5] & 3:
+                    continue
+                segments = ((a, b, *seg_dist_2d(*p[:2], *a[:2], *b[:2])) for a, b in zip(v, v[1:]))
+                a, b, d, t = min(segments, key=lambda seg: seg[2])
+                near = a if t < 0.5 else b
+                if not near[5] & 3 or d > max(near[3:5]) + max(p[3:5]):
+                    continue
+                if abs(p[2] - ((1 - t) * a[2] + t * b[2])) > MAX_DROP_M * 40:
+                    continue
+                drop = round((1 - t) * drops[tuple(a[:3])] + t * drops[tuple(b[:3])])
+                key = tuple(p[:3])
+                ceiling[key] = min(ceiling[key], p[2] - drop)
+
+
+def reconcile_heights(spans, per_span, held):
+    """Reconcile all copies of each original (x, z, y4) and enforce grades in packed units."""
+    joint = {}
+    pinned = set()
+    edges = []
+    selected = []
+    for idx, sp in enumerate(spans):
+        keys = [tuple(p[:3]) for p in sp["v"]]
+        if idx not in per_span or str(sp["wid"]) in held:
+            pinned.update(keys)
+            continue
+        selected.append(sp)
+        for k, height in zip(keys, per_span[idx]):
+            joint[k] = max(joint.get(k, height), height)
+        for a, b in zip(keys, keys[1:]):
+            # Horizontal distances are cells, heights quarter-cells. Round toward a shallower grade.
+            limit = math.floor(4 * MOTORWAY_GRADE * math.dist(a[:2], b[:2]))
+            if sp["hw"] not in MOTORWAY_HW:
+                # Surface streets can already be steeper. Never steepen those segments.
+                limit = max(limit, abs(a[2] - b[2]))
+            edges.append((a, b, limit))
+    for k in pinned:
+        joint[k] = k[2]
+
+    # Correct pre-existing motorway grades before limiting new drops. A merge may cover the
+    # same road for several vertices before its first exact joint. Move that open stretch too.
+    ceiling = {k: k[2] for k in joint}
+    lower_steep_runs(ceiling, edges)
+    follow_merges(selected, ceiling)
+    lower_steep_runs(ceiling, edges)
     for k, height in ceiling.items():
-        if height < k[2] - 100 or (k in pinned and height != k[2]):
+        if height < k[2] - MAX_DROP_M * 40 or (k in pinned and height != k[2]):
             raise ValueError("Motorway grade conflicts with a pinned joint or the 2.5 m drop limit")
         joint[k] = min(joint[k], height)
 
@@ -1439,7 +1476,7 @@ def main():
                 y_raw[-1] = dems[-1]
                 valid[-1] = True
 
-            max_gr = 0.11 if c["hw"] in MOTORWAY_HW else 0.15
+            max_gr = MOTORWAY_GRADE if c["hw"] in MOTORWAY_HW else 0.15
             ys = interpolate_profile(s, y_raw, valid, dems, y_ceil=y_ceil, max_grade=max_gr, pin_start=pin_start, pin_end=pin_end)
 
             # Guarantee bridge deck never dips below bare-earth DEM
@@ -1602,7 +1639,7 @@ def main():
                 lo = pre if pre is not None else a0
                 hi = post if post is not None else b1
                 # Give short portal overpasses extra horizontal ramp distance along pts if needed so grade stays <= max_gr (#249)
-                max_gr = 0.11 if is_mw else 0.15
+                max_gr = MOTORWAY_GRADE if is_mw else 0.15
                 while lo > 0 and valid[i] and tops[i] is not None and (tops[i] - dems[lo]) / max(1.0, s[i] - s[lo]) > max_gr * 0.95:
                     lo -= 1
                 while hi < n - 1 and valid[j - 1] and tops[j - 1] is not None and (tops[j - 1] - dems[hi]) / max(1.0, s[hi] - s[j - 1]) > max_gr * 0.95:

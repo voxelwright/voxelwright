@@ -10,7 +10,6 @@ import unittest
 from unittest.mock import patch
 
 import bridges_survey as survey
-
 from bridges_survey import across_offsets, despike_profile, reheight_profile, robust_deck_top
 
 
@@ -104,23 +103,54 @@ class SurveyOutput(unittest.TestCase):
             if sp["hw"] in ("motorway", "motorway_link"):
                 self.assert_grades(sp)
 
-    def test_targeted_run_pins_a_joint_to_the_unselected_way(self):
-        ways = [next(sp for sp in self.spans if sp["wid"] == wid) for wid in ("24548324", "8915027")]
-        self.assertEqual(ways[0]["v"][0][:3], ways[1]["v"][0][:3])
+    def test_grade_repair_keeps_the_open_merge_together(self):
+        # On the approach to their shared run these vertex centres are less than half a metre apart.
+        a, b = [next(sp for sp in self.spans if sp["wid"] == wid) for wid in ("661905443", "661905445")]
+        self.assertLess(math.dist(a["v"][12][:2], b["v"][10][:2]), 5)
+        self.assertLessEqual(abs(a["v"][12][2] - b["v"][10][2]), 2)
+
+    def run_reheight(self, ways, rows, wid):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "survey.br"
             raw = json.dumps({"spans": ways, "piers": []}, separators=(",", ":")).encode()
             out.write_bytes(survey._brotli(raw))
-            # A uniform 1.925 m drop would take the selected side of the joint with it.
-            rows = [(None, p[2] / 40 - 1.925, []) for p in ways[0]["v"]]
-            with patch("sys.argv", ["survey", "--reheight", "--wids", "24548324", "--out", str(out),
+            with patch("sys.argv", ["survey", "--reheight", "--wids", wid, "--out", str(out),
                                     "--inputs", tmp, "--hold-fixed", ""]), \
                     patch.object(survey, "sample_deck_top", side_effect=rows), contextlib.redirect_stdout(io.StringIO()):
                 survey.main()
-            selected, other = json.loads(survey._brotli(out.read_bytes(), decompress=True))["spans"]
-            self.assertEqual(other, ways[1])
-            self.assertEqual(selected["v"][0][2], other["v"][0][2])
-            self.assertLess(selected["v"][-1][2], ways[0]["v"][-1][2])
+            return json.loads(survey._brotli(out.read_bytes(), decompress=True))["spans"]
+
+    def test_limit_drops_in_both_directions_after_rounding(self):
+        # Rounded segment lengths and proposed changes from the three regressions, in packed units.
+        for wid, length, rise, drops in [("1034687990", 29, -5, (0, 46)),
+                                         ("23874736", 176, 57, (57, 0)),
+                                         ("23874736", 176, -47, (0, 51))]:
+            with self.subTest(wid=wid, rise=rise):
+                v = [[0, 0, 400, 40, 40, 0], [length, 0, 400 + rise, 40, 40, 0]]
+                way = {"wid": wid, "hw": "motorway", "v": v, "thick": 12, "layer": 1}
+                rows = [(None, (p[2] - drop) / 40, []) for p, drop in zip(v, drops)]
+                updated, = self.run_reheight([way], rows, wid)
+                self.assert_grades(updated)
+                for p, q, drop in zip(v, updated["v"], drops):
+                    self.assertTrue(0 <= p[2] - q[2] <= drop)
+
+    def test_impossible_grade_cannot_force_a_pinned_joint_down(self):
+        joint = [0, 0, 400, 40, 40, 0]
+        road = {"wid": "1", "hw": "motorway", "layer": 1, "thick": 12,
+                "v": [joint, [30, 0, 370, 40, 40, 0]]}
+        neighbour = {**road, "wid": "2", "v": [joint, [0, 30, 400, 40, 40, 0]]}
+        with self.assertRaisesRegex(ValueError, "pinned joint"):
+            self.run_reheight([road, neighbour], [(None, None, [])] * 2, "1")
+
+    def test_targeted_run_pins_a_joint_to_the_unselected_way(self):
+        ways = [next(sp for sp in self.spans if sp["wid"] == wid) for wid in ("24548324", "8915027")]
+        self.assertEqual(ways[0]["v"][0][:3], ways[1]["v"][0][:3])
+        # A uniform 1.925 m drop would take the selected side of the joint with it.
+        rows = [(None, p[2] / 40 - 1.925, []) for p in ways[0]["v"]]
+        selected, other = self.run_reheight(ways, rows, "24548324")
+        self.assertEqual(other, ways[1])
+        self.assertEqual(selected["v"][0][2], other["v"][0][2])
+        self.assertLess(selected["v"][-1][2], ways[0]["v"][-1][2])
 
     def test_refuse_nonfinite_survey_before_writing(self):
         with tempfile.TemporaryDirectory() as tmp:
