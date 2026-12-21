@@ -346,10 +346,10 @@ The assembled output serves Audio Studio’s bundled UI, public fallback catalog
 
 The Studio Worker answers cold visits and reloads of `/studio/*` from the Studio assembly (instant semantic HTML+CSS fallback with zero SF world packs), while the game page carries the unified [app shell](/engine-page#the-app-shell) (#1367, on by default; `?appshell=0` disables) so in-engine Game ↔ Studio transitions (`/` ↔ `/studio`, `/studio/podium`, `/studio/audio`, `/studio/finish`, `/studio/ui-kit`) run same-origin with `history.pushState()`, delta pack loading, SF world resource teardown, and VWS-01 map-zoom entry. On the local dev server (`engine/serve.mjs`), those five Studio routes serve the unified page directly (cold-booting Studio without SF world packs) while keeping `/studio/bootstrap` free for the Studio bridge.
 
-Publish from a machine with the pinned SF release, whose folder of car records has each record and its sidecars (`cars` below). Repeat `--car` in the order the models should appear.
+Publish from a machine with the pinned SF release, whose folder of car records has each record and its sidecars (`cars` below). `--cars` publishes every sculpted vehicle in that folder. To publish only some, pass `--car <record.json>` for each in the order the models should appear.
 
 ```sh
-node services/deploy/studio.mjs publish --car "$cars/suv.json" --car "$cars/patrol.json" --car "$cars/steiner.json"
+node services/deploy/studio.mjs publish --cars "$cars"
 ```
 
 Publishing checks the commit and uploads the `studio-<12 hex>` prerelease. By default it requests the staging deploy. The `studio` workflow runs on explicit dispatch with `STUDIO_SITE=on`. A merge cannot start it. Production requires the staged archive tag and digest, then checks the Hub, Podium, Finish & Fittings, public Audio, live VPS and configured MCP. Deploys can roll back the Worker version if those checks fail. Use `node services/deploy/studio.mjs assemble --local <folder of builds>` to assemble from disk.

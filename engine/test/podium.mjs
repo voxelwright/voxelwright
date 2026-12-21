@@ -4,17 +4,18 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { all, carSidecars, copyCar } from '../podium/build.mjs'
+import { all, carSidecars, carsFrom, copyCar } from '../podium/build.mjs'
 import { PODIUM_STYLE, podiumSceneOptions } from '../page/podium-ui.ts'
 import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { podiumFrame } from '../page/podium-frame.ts'
 import { shotTransition } from '../page/podium-camera.ts'
 import { attachOrbitControls } from '../page/workbench.ts'
+import { showroomCars } from '../serve/studio.mjs'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -39,6 +40,29 @@ try {
 
   check('a missing --car argument fails the build', () => {
     assert.throws(() => all('--car', ['--car', 'one.json', '--car', '--branch', 'main']), /needs a value/)
+  })
+  check('--cars takes every sculpted vehicle in a release folder, the lead models first, and no other record', () => {
+    const lib = join(work, 'fleet')
+    mkdirSync(lib)
+    const put = (id, name, sculpted) => writeFileSync(join(lib, `${id}.json`), JSON.stringify({ name, ...(sculpted ? { sculpted: { format: 'vlod1' } } : {}) }))
+    writeFileSync(join(lib, 'index.json'), '[]')
+    put('trolley', 'trolleybus', true); put('paymo', 'Paymo', true); put('bus', 'city bus', true); put('kart', 'Racing kart', false)
+    put('hoshi_wrt', 'Hoshi WRT', true); put('valor_duelist', 'Valor Duelist', true)
+    assert.deepEqual(carsFrom(['--cars', lib]), ['valor_duelist', 'hoshi_wrt', 'bus', 'paymo', 'trolley'].map((id) => join(lib, `${id}.json`)))
+    assert.deepEqual(carsFrom(['--car', 'one.json', '--car', 'two.json']), ['one.json', 'two.json'])
+    assert.throws(() => carsFrom(['--cars', lib, '--car', 'one.json']), /not both/)
+    assert.throws(() => carsFrom(['--cars']), /needs a value/)
+    assert.throws(() => carsFrom(['--cars', bake]), /no sculpted cars/)
+    // The dev server's Podium asks for the same fleet.
+    const dev = showroomCars(here, lib)
+    assert.deepEqual(dev, ['--cars', lib, '--link'])
+    for (const file of carsFrom(showroomCars(here, join(lib, 'absent')))) assert.ok(existsSync(file), file)
+  })
+  check('copyCar can link the sidecars for a local build', () => {
+    const out = join(work, 'linked')
+    copyCar(join(bake, 'car.json'), out, undefined, { link: true })
+    assert.ok(lstatSync(join(out, meshName)).isSymbolicLink())
+    assert.deepEqual(readFileSync(join(out, meshName)), mesh)
   })
   check('carSidecars finds every content-named file the car names, once, and nothing else', () => {
     assert.deepEqual(carSidecars(doc), [meshName, maskName].sort())
@@ -185,13 +209,20 @@ try {
   })
 
   check('the projected car centre clears the inspector and the mobile camera strip', () => {
-    for (const [w, h, right, bottom] of [[1440, 810, 328, 0], [390, 844, 0, 456]]) {
-      const { tanHalf, pan, tilt } = podiumFrame(w, h, 0.38, { right, bottom })
-      const x = (w - h * Math.tan(pan) / tanHalf) / 2
-      const y = h * (1 - Math.tan(tilt) / tanHalf) / 2
-      assert.ok(Math.abs(x - (w - right) / 2) < 0.08 * w)
-      assert.ok(Math.abs(y - (h - bottom) / 2) < 1)
-      assert.ok((w - right) * tanHalf / h >= 0.68)
+    const { tanHalf, pan } = podiumFrame(1440, 810, 0.38, { right: 328, clear: 0 })
+    assert.ok(Math.abs((1440 - 810 * Math.tan(pan) / tanHalf) / 2 - (1440 - 328) / 2) < 1)
+    assert.ok((1440 - 328) * tanHalf / 810 >= 0.68)
+    // A phone's canvas reaches above the window by the shelf, so its middle is the middle of the clear part.
+    assert.match(PODIUM_STYLE, /html\[data-vx-hwui="1"\][^{]*canvas:first-of-type \{\s*top: calc\(-1 \* var\(--podium-shelf, 0px\)\);\s*height: calc\(var\(--app-h, 100dvh\) \+ var\(--podium-shelf, 0px\)\);/)
+  })
+
+  check('opening the phone shelf keeps the car in proportion and its size (#2324)', () => {
+    for (const [w, h, shelf] of [[390, 677, 366], [390, 844, 454], [360, 560, 305]]) {
+      const closed = podiumFrame(w, h, 0.38), open = podiumFrame(w, h + shelf, 0.38, { right: 0, clear: h - shelf })
+      // Off the lens's axis a flat picture stretches what it shows by 1 / cos of the angle.
+      assert.ok(!('tilt' in open) && open.pan === 0, 'the car stays on the axis of the lens')
+      const perPixel = (f, tall) => f.tanHalf / tall
+      assert.ok(Math.abs(perPixel(open, h + shelf) / perPixel(closed, h) - 1) < 1e-9, `${w}x${h}: the car changed size`)
     }
   })
 

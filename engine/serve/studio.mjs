@@ -18,6 +18,15 @@ export function pilotDirectory(root, component) {
   return existsSync(join(staged, component)) ? staged : join(root, 'dist-sf', 'sf', release)
 }
 
+/**
+ * The Podium's cars on the dev server: the pinned release's whole sculpted fleet, linked rather than copied (it is
+ * ~600 MB and the folder is in /tmp). A machine without the release shows a few of the small Valet bodies.
+ */
+export function showroomCars(root, cars) {
+  if (existsSync(cars)) return ['--cars', cars, '--link']
+  return ['valor_duelist', 'hoshi_wrt', 'saloon'].flatMap(id => ['--car', join(root, 'page/valet', id + '.json')])
+}
+
 // Snapshotting all the waveforms uses synchronous decoders. Keep them off the
 // dev server's event loop so leaving Audio never stalls another route.
 function buildInstrument(script, out, args = []) {
@@ -56,15 +65,9 @@ async function buildStudioUi() {
 export function createStudioHandler({ root, send }) {
   let studioUi, studioAudio, studioPodium
 
-  // Keep the dev inspector on the current checkout, even when a previous
-  // packaged showroom is still on disk. Prefer the pilot's full-detail bakes.
+  // Keep the dev inspector on the current checkout, even when a previous packaged showroom is still on disk.
   function buildShowroom(dir) {
-    const cars = join(pilotDirectory(root, 'cars'), 'cars')
-    const args = ['suv', 'furia', 'adler'].flatMap(id => {
-      const file = id + '.json'
-      const source = existsSync(join(cars, file)) ? cars : join(root, 'page/valet')
-      return ['--car', join(source, file)]
-    })
+    const args = showroomCars(root, join(pilotDirectory(root, 'cars'), 'cars'))
     return buildInstrument(join(root, 'podium/build.mjs'), join(dir, 'podium'), args)
   }
 
