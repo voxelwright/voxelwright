@@ -673,8 +673,8 @@ const GPU_IMPORTS = [
   ['page/sculpted-car-shader.ts', ['SCULPTED_CAR_COLOR_WGSL']],
   ['page/vehicle-pbr-compose.ts', ['SCULPTED_BINDINGS']],
   ['page/oracle-glb.ts', ['LIT_WORDS']],
-  ['page/husk-materials.ts', ['HUSK_ENV_WORDS']],
-  ['page/march.ts', ['GLOBALS_BYTES']],
+  ['page/march/globals.ts', ['colours']],
+  ['page/march/config.ts', ['GLOBALS_BYTES', 'GLOBALS_LIGHT_SUN_F32', 'GLOBALS_SKY_GAIN_F32']],
   ['page/lights.ts', ['LIGHTS_BYTES']],
   ['page/tube-lights.ts', ['TUBE_LIGHTS_BYTES']],
   ['page/workbench-knobs.ts', ['defaultWorkbenchKnobs', 'packWorkbenchKnobs']],
@@ -762,6 +762,28 @@ if (RUN_GPU) {
   const holeRadiusPx = (0.47 / (40 * sculptedCarFit(VALOR_DUELIST_MANIFEST).fit) * cpm) / (2 * h) * GPU_SIZE
   const controlWgsl = SCULPTED_CAR_COLOR_WGSL.replace(HOLE_CALL, HOLE_OFF)
 
+  // Light the glass the way the street does (#2266): the march's own `colours()` fills the Globals light block for a
+  // clear noon (day 1, sun 1, no weather), `g.day`/`g.low`/`g.sun`/sky gain are written as `tell()` and march.ts write
+  // them, and the lit uniform takes its sun colour and ambient from that block (`march.overlaySun`/`overlayAmbient`).
+  // Zeroed Globals read as full night (`g.day` 0) with no sky fill; that drew intact glass at luminance 1.50.
+  const { colours } = await import('../../engine/page/march/globals.ts')
+  const { GLOBALS_BYTES: G_BYTES, GLOBALS_LIGHT_SUN_F32: LS, GLOBALS_SKY_GAIN_F32 } = await import('../../engine/page/march/config.ts')
+  const gpuSun = norm([-0.2, 0.9, 0.8])
+  const flatSun = norm([gpuSun[0], 0, gpuSun[2]])
+  const gst = {
+    f: new Float32Array(G_BYTES / 4), day: 1, low: 0, direct: 1, rain: 0, cloud: 0, fog: 0, roofed: 0,
+    moon: { light: 0, sun: [0, 1, 0], disc: -1, fade: 0 }, air: {}, world: { options: { surveyedWalls: false } },
+    sunMaps: { s: gpuSun, u: flatSun, v: cross(gpuSun, flatSun) },
+  }
+  colours(gst)
+  gst.f.set(gpuSun, 16); gst.f[26] = gst.day; gst.f[27] = gst.low
+  gst.f.set([1, 1, 1, 1], GLOBALS_SKY_GAIN_F32)
+  const globalsWords = gst.f
+  const sunColour = Array.from(globalsWords.subarray(LS, LS + 4))
+  const ambient = [...globalsWords.subarray(LS + 4, LS + 7), 1] // w: exposure 1, as overlayAmbient
+  // HuskEnv as `writeEnv(null, null, false)` writes it on a street with no probe and refraction off (min/low glass path).
+  const envWords = [0, 4, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1]
+
   const { check, finish, page: openPage, url } = await start()
   try {
     const page = await openPage()
@@ -769,8 +791,6 @@ if (RUN_GPU) {
     const report = await page.evaluate(async (args) => {
       const { SCULPTED_BINDINGS } = await import('/page/vehicle-pbr-compose.ts')
       const { LIT_WORDS } = await import('/page/oracle-glb.ts')
-      const { HUSK_ENV_WORDS } = await import('/page/husk-materials.ts')
-      const { GLOBALS_BYTES } = await import('/page/march.ts')
       const { LIGHTS_BYTES } = await import('/page/lights.ts')
       const { TUBE_LIGHTS_BYTES } = await import('/page/tube-lights.ts')
       const { defaultWorkbenchKnobs, packWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
@@ -851,8 +871,9 @@ if (RUN_GPU) {
         lit.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 48)
         lit.set([...args.eye, 1], 68)
         lit.set([...args.sun, 1.0], 72) // sun direction: high and to the side, not mirrored into the camera
-        lit.set([1.2, 1.15, 1.05, 1.0], 76) // sun colour
-        lit.set([0.35, 0.40, 0.48, 1.0], 80) // ambient
+        lit.set(args.sunColour, 76) // the march's noon sun colour (overlaySun)
+        lit.set(args.ambient, 80) // the march's noon sky fill (overlayAmbient), w = exposure 1
+        lit.set([-1e9, 0.35, 1.0, 0.04, 1, 1], 84) // clipBelowY and the clip/material words, as husk-street.ts writes them
         const tex1 = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
         device.queue.writeTexture({ texture: tex1 }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
         const tex3 = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
@@ -868,8 +889,8 @@ if (RUN_GPU) {
           lit: mkBuf(lit, U.UNIFORM), tube: mkBuf(new Float32Array(TUBE_LIGHTS_BYTES / 4), U.UNIFORM),
           knobs: mkBuf(packWorkbenchKnobs(defaultWorkbenchKnobs()), U.UNIFORM), mp: mkBuf(new Float32Array(args.mp), U.UNIFORM),
           mats: mkBuf(new Float32Array(args.mats), U.STORAGE), meta: mkBuf(new Float32Array(64), U.STORAGE),
-          globals: mkBuf(new Float32Array(GLOBALS_BYTES / 4), U.UNIFORM), lights: mkBuf(new Float32Array(LIGHTS_BYTES / 4), U.UNIFORM),
-          sh: mkBuf(new Float32Array(36), U.UNIFORM), env: mkBuf(new Float32Array(HUSK_ENV_WORDS), U.UNIFORM),
+          globals: mkBuf(new Float32Array(args.globals), U.UNIFORM), lights: mkBuf(new Float32Array(LIGHTS_BYTES / 4), U.UNIFORM),
+          sh: mkBuf(new Float32Array(36), U.UNIFORM), env: mkBuf(new Float32Array(args.env), U.UNIFORM),
         }
         const vtxBuf = mkBuf(new Uint8Array(args.vtx), U.VERTEX)
         const bg1 = device.createBindGroup({ layout: bgl1, entries: [
@@ -931,7 +952,7 @@ if (RUN_GPU) {
       size: GPU_SIZE, stride: SCULPTED_VERTEX_STRIDE, vertexCount: wsIdx.length,
       wgsl: SCULPTED_CAR_COLOR_WGSL, controlWgsl,
       vtx: Array.from(vtx), mats: Array.from(decoded.mats), mp: Array.from(mp),
-      vp: Array.from(vp), eye, sun: norm([-0.2, 0.9, 0.8]),
+      vp: Array.from(vp), eye, sun: gpuSun, sunColour, ambient, globals: Array.from(globalsWords), env: envWords,
       poses: [p0, p1, p3].map((p) => Array.from(p.pose)),
       background: { r: 0.03, g: 0.03, b: 0.03, a: 1 }, // a dark cabin seen through the glass
     })
@@ -955,6 +976,7 @@ if (RUN_GPU) {
       console.log(`  frames in ${dir}`)
       // Intact glass must be lit, not black or blown out, or any ratio against it means nothing.
       const intactMid = lumaOf(f0)(mid, mid)
+      console.log(`  light: sunColour=${sunColour.map((v) => v.toFixed(3))} ambient=${ambient.map((v) => v.toFixed(3))}; intact rgb at centre=${[0, 1, 2].map((k) => f0[(mid * GPU_SIZE + mid) * 3 + k].toFixed(4))}`)
       check(intactMid > 0.005 && intactMid < 0.6, `intact windscreen at the hole centre has a sane linear luminance (0.005..0.6, got ${intactMid.toFixed(4)})`)
       const m1 = measureBulletHole(lumaOf(f1), GPU_SIZE, GPU_SIZE, mid, mid, search)
       check(m1 && m1.radius > holeRadiusPx * 0.5 && m1.radius < holeRadiusPx * 2, `GPU 1-hit bore found near the projected hit (R=${m1?.radius.toFixed(1)} px, expected ~${holeRadiusPx.toFixed(1)} px)`)
