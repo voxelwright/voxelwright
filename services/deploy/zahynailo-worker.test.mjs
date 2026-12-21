@@ -219,4 +219,21 @@ test('zahynailo-worker fails closed without valid Access JWT, serves drafts/edit
   const statusJson = await deployStatus.json()
   assert.equal(statusJson.status, 'completed')
   assert.equal(statusJson.conclusion, 'success')
+
+  // 7. Reserved slugs (drafts/edit/api) cannot be created as posts
+  const reservedRes = await worker.fetch(
+    new Request('https://zahynailo.dev/blog/api/posts', {
+      method: 'POST',
+      headers: {
+        'Cf-Access-Jwt-Assertion': ownerJwt,
+        Origin: 'https://zahynailo.dev',
+        'Sec-Fetch-Site': 'same-origin',
+        'X-VW-Blog-Editor': '1',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ title: 'Drafts', slug: 'drafts' }),
+    }),
+    env,
+  )
+  assert.equal(reservedRes.status, 422)
 })

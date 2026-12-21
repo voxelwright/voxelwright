@@ -31,10 +31,10 @@ const here = dirname(fileURLToPath(import.meta.url)), repo = dirname(dirname(her
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return resolve(repo, at > 0 ? process.argv[at + 1] : fallback) }
 const flag = (name) => process.argv.includes(`--${name}`)
 const dev = flag('dev'), worldOnly = flag('world-only'), siteOnly = flag('site-only')
-if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
 const raw = (name) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : null }
 const realm = arg('realm', 'engine/dist-sf'), site = arg('site', 'services/site/dist')
 const fail = (why) => { console.error(`assemble: ${why}`); process.exit(1) }
+if (worldOnly && siteOnly) fail('pass at most one of --world-only and --site-only')
 const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]))
 
 if (!siteOnly && !existsSync(join(realm, 'sf', 'index.html'))) fail(`${relative(repo, realm)} holds no realm: node engine/sf/build.mjs`)

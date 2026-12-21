@@ -58,9 +58,14 @@ function js(body) {
   });
 }
 
+function isLoopbackHost(hostname) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+}
+
 function isSameOriginWrite(request, url) {
+  if (!isLoopbackHost(url.hostname)) return false;
   const origin = request.headers.get("Origin");
-  if (origin && origin.toLowerCase() !== url.origin.toLowerCase()) return false;
+  if (!origin || origin.toLowerCase() !== url.origin.toLowerCase()) return false;
   if (request.headers.get("X-VW-Blog-Editor") !== "1") return false;
   return true;
 }
@@ -245,10 +250,11 @@ export async function handleLocalEditorRequest(request, { postsDir }) {
     }
     if (method === "PUT") {
       if (!isSameOriginWrite(request, url)) return json(403, { error: "Cross-origin write refused" });
-      const base = request.headers.get("If-Match") || "";
+      const base = String(request.headers.get("If-Match") || "").trim();
+      if (!base) return json(428, { error: "If-Match SHA header is required" });
       const current = fs.readFileSync(file, "utf8");
       const currentSha = sha256(current);
-      if (base && base !== currentSha) {
+      if (base !== currentSha) {
         return json(409, { error: "Post changed on disk since you opened it", sha: currentSha });
       }
       const next = await request.text();
@@ -277,8 +283,9 @@ export async function handleLocalEditorRequest(request, { postsDir }) {
     }
     const current = fs.readFileSync(file, "utf8");
     const currentSha = sha256(current);
-    const base = request.headers.get("If-Match") || body?.sha || "";
-    if (base && base !== currentSha) {
+    const base = String(request.headers.get("If-Match") || body?.sha || "").trim();
+    if (!base) return json(428, { error: "Base SHA is required" });
+    if (base !== currentSha) {
       return json(409, { error: "Post changed on disk since you opened it", sha: currentSha });
     }
     const targetDraft = action === "unpublish";

@@ -203,11 +203,15 @@ async function putGithubPost(fetcher, cfg, slug, source, { sha = '', message }) 
     ...(sha ? { sha } : {}),
   }
   const res = await ghJson(fetcher, fileUrl, { token: cfg.token, method: 'PUT', body: payload })
-  if (res.status === 409 || (res.status === 422 && /sha|does not match|already exists/i.test(String(res.data?.message || '')))) {
+  const ghMsg = String(res.data?.message || '')
+  const isShaConflict =
+    (res.status === 409 && /does not match|sha|conflict|reference/i.test(ghMsg)) ||
+    (res.status === 422 && /does not match|already exists/i.test(ghMsg))
+  if (isShaConflict) {
     return { ok: false, status: 409, error: 'Post changed in GitHub since you opened it.' }
   }
   if (!res.ok) {
-    return { ok: false, status: res.status >= 500 ? 502 : res.status, error: res.data?.message || `GitHub write failed (${res.status})` }
+    return { ok: false, status: res.status >= 500 ? 502 : res.status, error: ghMsg || `GitHub write failed (${res.status})` }
   }
   return {
     ok: true,

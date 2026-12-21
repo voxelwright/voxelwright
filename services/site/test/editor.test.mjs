@@ -8,9 +8,11 @@ import { test } from "node:test";
 import {
   countWords,
   formatFrontMatter,
+  isValidSlug,
   newDraftTemplate,
   parseFrontMatter,
   renderEditorBody,
+  renderInlineMarkdown,
   setDraftFlag,
   validatePostSource,
 } from "../lib/editor/markdown.mjs";
@@ -140,4 +142,33 @@ test("local editor handler lists, creates, edits, detects 409 conflicts, serves 
   assert.equal(img.headers.get("Content-Type"), "image/jpeg");
   const blocked = await handleLocalEditorRequest(req("/blog/api/asset/why-a-60-dollar-car-cost-243/index.md"), { postsDir: tmp });
   assert.equal(blocked.status, 400);
+
+  // Hardening: missing Origin, missing If-Match, and reserved slugs rejected
+  const noOrigin = await handleLocalEditorRequest(
+    req("/blog/api/posts", { method: "POST", headers: { "X-VW-Blog-Editor": "1", "Content-Type": "application/json" }, body: JSON.stringify({ title: "No Origin", slug: "no-origin" }) }),
+    { postsDir: tmp },
+  );
+  assert.equal(noOrigin.status, 403);
+  const noIfMatch = await handleLocalEditorRequest(
+    req("/blog/api/post/new-story", { method: "PUT", headers: { ...writeHeaders, "Content-Type": "text/markdown" }, body: updatedMd }),
+    { postsDir: tmp },
+  );
+  assert.equal(noIfMatch.status, 428);
+  for (const reserved of ["drafts", "edit", "api"]) {
+    assert.equal(isValidSlug(reserved), false, `${reserved} must be rejected`);
+  }
+});
+
+test("review regressions: unquoted YAML mapping syntax rejected, bold around code & multi-line embeds preserved", () => {
+  const badYaml = "---\ntitle: Foo: bar\ndate: 2026-12-20\nsummary: \"ok\"\ntags: [ai]\ndraft: true\n---\n\nHi.\n";
+  const checked = validatePostSource(badYaml);
+  assert.equal(checked.ok, false);
+  assert.match(checked.errors.join("; "), /must be quoted in YAML/);
+
+  assert.equal(renderInlineMarkdown("Check **fix `rough` here** now."), "Check <strong>fix <code>rough</code> here</strong> now.");
+
+  const multiEmbed = renderEditorBody('<engine-scene\n  src="scene.json"\n  alt="A scene">\n\nAfter.');
+  assert.match(multiEmbed.html, /data-block="raw"/);
+  assert.match(multiEmbed.html, /alt=&quot;A scene&quot;/);
+  assert.match(multiEmbed.html, /<p>After\.<\/p>/);
 });

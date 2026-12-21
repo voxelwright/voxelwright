@@ -1006,7 +1006,7 @@ export function renderEditorPage({
   <p id="pub-desc" style="margin:0;color:var(--muted);font-size:0.9375rem">
     ${mode === "local"
       ? "This sets draft: false in services/site/posts/" + escapeHtml(slug) + "/index.md on disk."
-      : "This commits draft: false to main and deploys zahynailo.dev (~1 minute to go live)."}
+      : "This commits draft: false to main and deploys zahynailo.dev (~2 minutes to go live)."}
   </p>
   <div class="pub-summary">
     <strong id="pub-preview-title"></strong>
@@ -1142,7 +1142,7 @@ function serializeBlock(el) {
   }
   if (kind === "ul" || kind === "ol") {
     const items = Array.from(el.querySelectorAll(":scope > li"))
-      .map((li) => inlineMd(li).trim())
+      .map((li) => inlineMd(li).replace(/\\n+/g, " ").trim())
       .filter(Boolean);
     return items.map((t, i) => (kind === "ol" ? (i + 1) + ". " : "- ") + t).join("\\n");
   }
@@ -1294,12 +1294,25 @@ function checkLocalRecovery() {
     const saved = JSON.parse(raw);
     if (!saved?.dirty || !saved.text || saved.text === lastSavedText) return;
     const when = saved.updatedAt ? new Date(saved.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "earlier";
-    $("#recovery-text").textContent = "Unsaved local edits from " + when + " found in this browser.";
+    const diverged = Boolean(saved.baseSha && revision && saved.baseSha !== revision);
+    $("#recovery-text").textContent = diverged
+      ? "Unsaved local edits from " + when + " were based on an older revision — newer changes exist in the repo. Restore into Markdown to merge safely, or discard."
+      : "Unsaved local edits from " + when + " found in this browser.";
+    $("#recovery-apply").textContent = diverged ? "Open in Markdown" : "Restore";
     recoveryBanner.hidden = false;
     $("#recovery-apply").onclick = () => {
-      applyMarkdownToEditor(saved.text);
       recoveryBanner.hidden = true;
-      setStatus("Restored local edits · unsaved", "warn");
+      if (diverged) {
+        // Keep the older baseSha so saving cannot silently clobber newer repo commits.
+        revision = saved.baseSha;
+        setView("markdown");
+        mdArea.value = saved.text;
+        mdDirty = true;
+        setStatus("Older local draft loaded in Markdown · merge before saving", "warn");
+      } else {
+        applyMarkdownToEditor(saved.text);
+        setStatus("Restored local edits · unsaved", "warn");
+      }
     };
     $("#recovery-discard").onclick = () => {
       writeLocalBackup("", false);
@@ -1511,7 +1524,7 @@ async function submitPublish(targetDraft) {
       const actions = data.workflowUrl ? [{ label: "Build log ↗", href: data.workflowUrl }] : [];
       showDeployBanner(
         data.deployTriggered
-          ? (isDraft ? "Unpublished in GitHub. Deploying zahynailo.dev…" : "Committed to main! Deploying zahynailo.dev (~1 min)…")
+          ? (isDraft ? "Unpublished in GitHub. Deploying zahynailo.dev…" : "Committed to main! Deploying zahynailo.dev (~2 min)…")
           : "Committed to main (deploy workflow could not be dispatched automatically).",
         data.deployTriggered ? "" : "error",
         actions

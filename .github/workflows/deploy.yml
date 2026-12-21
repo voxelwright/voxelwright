@@ -36,7 +36,7 @@ env:
   BINARYEN_SHA256: 1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd
 
 concurrency:
-  group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') || 'dev' }}
+  group: deploy-${{ github.event_name == 'workflow_dispatch' && (inputs.target || 'production') != 'dev' && 'production' || 'dev' }}
   cancel-in-progress: false
 
 jobs:

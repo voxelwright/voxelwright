@@ -2,6 +2,7 @@
 // Zero node: or npm imports so the same module runs in Cloudflare Workers, Node, and tests.
 
 const ALLOWED_FIELDS = new Set(["title", "date", "summary", "tags", "draft"]);
+export const RESERVED_SLUGS = new Set(["drafts", "edit", "api", "tags", "og", "vendor", "fonts", "landing", "lost", "support", "front"]);
 const EMBED_NAMES = ["engine-scene", "model-compare", "model-note", "ai-session"];
 const EMBED_OPEN = new RegExp(`^<(${EMBED_NAMES.join("|")})(?=[\\s>/]|$)`);
 const SCRIPT_LINE = /^<script\b[^>]*>[\s\S]*?<\/script>\s*$/i;
@@ -18,7 +19,7 @@ export function slugify(text) {
 }
 
 export function isValidSlug(slug) {
-  return typeof slug === "string" && slug.length > 0 && slug.length <= 80 && SLUG_RE.test(slug);
+  return typeof slug === "string" && slug.length > 0 && slug.length <= 80 && SLUG_RE.test(slug) && !RESERVED_SLUGS.has(slug);
 }
 
 export function escapeHtml(s) {
@@ -29,20 +30,35 @@ export function escapeHtml(s) {
     .replace(/"/g, "&quot;");
 }
 
-function unquoteYaml(raw) {
+function parseYamlScalar(raw, key) {
   const s = raw.trim();
-  if (!s) return "";
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
+  if (!s) return { ok: true, value: "" };
+  if (s.startsWith('"')) {
+    if (!s.endsWith('"') || s.length < 2) return { ok: false, error: `${key} has an unterminated double-quoted string` };
     try {
-      return JSON.parse(s);
+      const parsed = JSON.parse(s);
+      if (typeof parsed !== "string") return { ok: false, error: `${key} must be a string` };
+      return { ok: true, value: parsed };
     } catch {
-      return s.slice(1, -1).replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+      return { ok: false, error: `${key} is not a valid quoted YAML string` };
     }
   }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    return s.slice(1, -1).replace(/''/g, "'");
+  if (s.startsWith("'")) {
+    if (!s.endsWith("'") || s.length < 2) return { ok: false, error: `${key} has an unterminated single-quoted string` };
+    const inner = s.slice(1, -1);
+    if (/(^|[^'])'(?!')/.test(inner)) return { ok: false, error: `${key} has an unescaped single quote` };
+    return { ok: true, value: inner.replace(/''/g, "'") };
   }
-  return s;
+  // Reject unquoted values that YAML parsers treat as nested mappings, comments, anchors, or block scalars.
+  if (/(?:^|\s)#|:\s|:$|^[-?:,[\]{}#&*!|>'"%@`]/.test(s)) {
+    return { ok: false, error: `${key} must be quoted in YAML (contains special syntax)` };
+  }
+  return { ok: true, value: s };
+}
+
+function unquoteYaml(raw) {
+  const res = parseYamlScalar(raw, "value");
+  return res.ok ? res.value : raw.trim();
 }
 
 function parseInlineList(raw) {
@@ -123,7 +139,9 @@ export function parseFrontMatter(source) {
       else if (valRaw === "false") data.draft = false;
       else data.draft = valRaw;
     } else {
-      data[key] = unquoteYaml(valRaw);
+      const scalar = parseYamlScalar(valRaw, key);
+      if (!scalar.ok) return { data: null, rawFront, body, error: scalar.error };
+      data[key] = scalar.value;
     }
   }
   return { data, rawFront, body, error: null };
@@ -245,24 +263,24 @@ function safeHref(url, assetBase) {
 
 /** Renders inline Markdown (`code`, **bold**, *italic*, [text](href)) to safe HTML. */
 export function renderInlineMarkdown(text, assetBase = "./") {
-  // Split on inline code spans first so formatting inside backticks is untouched.
-  const parts = String(text ?? "").split(/(`[^`\n]+`)/g);
-  return parts
-    .map((part, idx) => {
-      if (idx % 2 === 1) {
-        return `<code>${escapeHtml(part.slice(1, -1))}</code>`;
-      }
-      // Extract links so bold/italic can live inside link labels and URLs stay unmangled.
-      const tokens = [];
-      let s = part.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) => {
-        const key = `\u0000L${tokens.length}\u0000`;
-        tokens.push(`<a href="${escapeHtml(safeHref(href, assetBase))}" data-href="${escapeHtml(href)}">${formatEm(escapeHtml(label))}</a>`);
-        return key;
-      });
-      s = formatEm(escapeHtml(s));
-      return s.replace(/\u0000L(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
-    })
-    .join("");
+  // Tokenize inline code and links first so bold/italic can wrap inline code (e.g. **`foo`**)
+  // without mangling backticks or link URLs.
+  const tokens = [];
+  const stash = (html) => {
+    const key = `\u0000T${tokens.length}\u0000`;
+    tokens.push(html);
+    return key;
+  };
+  let s = String(text ?? "").replace(/`([^`\n]+)`/g, (_, code) => stash(`<code>${escapeHtml(code)}</code>`));
+  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, label, href) =>
+    stash(`<a href="${escapeHtml(safeHref(href, assetBase))}" data-href="${escapeHtml(href)}">${formatEm(escapeHtml(label))}</a>`),
+  );
+  s = formatEm(escapeHtml(s));
+  // Expand twice in case a link label contained a code token.
+  for (let pass = 0; pass < 2; pass++) {
+    s = s.replace(/\u0000T(\d+)\u0000/g, (_, i) => tokens[Number(i)]);
+  }
+  return s;
 }
 
 function formatEm(escaped) {
@@ -370,7 +388,13 @@ export function renderEditorBody(body, { assetBase = "./" } = {}) {
       const closing = `</${name}>`;
       const embedLines = [line];
       const bodiless = name !== "model-note";
-      const selfClosing = trimmed.endsWith("/>") || trimmed.includes(closing);
+      // Read multi-line opening tags until the closing '>' appears.
+      while (!embedLines.join("\n").includes(">") && i + 1 < lines.length) {
+        i++;
+        embedLines.push(lines[i]);
+      }
+      const openText = embedLines.join("\n");
+      const selfClosing = openText.trimEnd().endsWith("/>") || openText.includes(closing);
       if (!bodiless && !selfClosing) {
         i++;
         while (i < lines.length) {
