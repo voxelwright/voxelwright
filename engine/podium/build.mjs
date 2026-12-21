@@ -1,13 +1,16 @@
 // The hosted Car Podium as a static folder (voxels.world/studio): the engine's page bundled from this checkout
 // (sf/bundle.mjs) with page/podium.ts in front of it, and the published cars beside it. Any host of plain files serves it.
 //
-//   node podium/build.mjs --car <baked car json> [--car <another bake>] [--out dist-podium] [--commit <sha>] [--branch <name>]
+//   node podium/build.mjs --cars <release>/cars [--out dist-podium] [--commit <sha>] [--branch <name>]
+//   node podium/build.mjs --car <baked car json> [--car <another bake>] [...]
 //
+// `--cars` takes the whole launch fleet: every record in the folder with a sculpted package. `--car` picks single records.
+// `--link` symlinks the big sidecars in place of copying them: for this machine only (the dev server), never to publish.
 // The car is a record from an SF release's `cars/` folder: its JSON and every content-named sidecar it names
 // (`<sha256>.hms`, `.png`, `.vlod`, `.glb`), each checked against its name, copied to `car/`. A car's
 // own wheel goes to `assets/wheels/<id>.bin`, where the page looks for it. deploy/studio.mjs publishes the folder for one commit.
 import { createHash } from 'node:crypto'
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -33,6 +36,29 @@ export function all(option, argv = process.argv.slice(2)) {
   return values
 }
 
+/** The models at the head of the Model list, the first of them on the stage at opening. The rest follow by name. */
+const LEAD = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', 'jager_t_pose']
+
+/** Every sculpted vehicle in a release's `cars/` folder, in display order. Records without a sculpted package are left out. */
+export function fleetCars(dir) {
+  const rank = (id) => (LEAD.includes(id) ? LEAD.indexOf(id) : LEAD.length)
+  const found = readdirSync(dir).filter((file) => file.endsWith('.json') && file !== 'index.json').flatMap((file) => {
+    const doc = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+    return doc.sculpted ? [{ id: basename(file, '.json'), name: doc.name ?? file, file: join(dir, file) }] : []
+  })
+  if (!found.length) throw new Error(`${dir} has no sculpted cars`)
+  return found.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name, 'en')).map((car) => car.file)
+}
+
+/** The car records a command line asks for: the fleet in `--cars <folder>`, or each `--car <file>`. */
+export function carsFrom(argv = process.argv.slice(2)) {
+  if (!argv.includes('--cars')) return all('--car', argv)
+  if (argv.includes('--car')) throw new Error('pass --cars or --car, not both')
+  const dirs = all('--cars', argv)
+  if (dirs.length > 1) throw new Error('pass one --cars folder')
+  return fleetCars(dirs[0])
+}
+
 /** The radio uses these site-root URLs for its lock-screen artwork (page/pwa.ts). */
 export function copyRadioIcons(out) {
   const dir = join(out, 'icons')
@@ -56,9 +82,10 @@ export function carSidecars(doc) {
 
 /**
  * Copies a car's JSON and its sidecars into `dir`, each sidecar checked against the hash it is named by, and its wheel
- * into `wheels`. A bus or tram keeps the body a player drives in `drive` (factory-car.mjs): the stage shows that one.
+ * into `wheels`. With `link` the sidecars are symlinks, for a local build. A bus or tram keeps the body a player drives
+ * in `drive` (factory-car.mjs): the stage shows that one.
  */
-export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
+export function copyCar(carJson, dir, wheels = join(dir, 'wheels'), { link = false } = {}) {
   const source = JSON.parse(readFileSync(carJson, 'utf8'))
   const { drive, ...record } = source
   const doc = drive ? { ...record, ...drive, looks: [] } : source
@@ -78,7 +105,8 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
     if (createHash('sha256').update(bytes).digest('hex') !== file.slice(0, 64)) throw new Error(`${file} does not hash to its name`)
     if (file.endsWith('.vlod')) inspectVlodFile(file, bytes, { release: true })
     else if (file.endsWith('.glb')) inspectSculptedGlbFile(file, bytes, { release: true })
-    writeFileSync(join(dir, file), bytes)
+    if (link) symlinkSync(resolve(from), join(dir, file))
+    else writeFileSync(join(dir, file), bytes)
   }
   if (wheel) {
     const bytes = readFileSync(wheel.file)
@@ -107,7 +135,7 @@ export function copyCar(carJson, dir, wheels = join(dir, 'wheels')) {
 
 async function main() {
   const out = resolve(root, arg('out', 'dist-podium'))
-  const carFiles = all('--car')
+  const carFiles = carsFrom()
   if (!existsSync(join(root, 'page/core.wasm'))) fail('page/core.wasm is not built: npm run core -- --release')
   if (!existsSync(join(root, 'page/brotli.wasm'))) fail('page/brotli.wasm is not built: npm run core -- --release')
   const esbuild = await import('esbuild')
@@ -123,7 +151,7 @@ async function main() {
   cpSync(join(root, 'page/wheels'), join(out, 'assets/wheels'), { recursive: true })
   const cars = carFiles.map((source, i) => {
     const dir = i === 0 ? 'car' : `car/${i + 1}`
-    const made = copyCar(source, join(out, dir), join(out, 'assets/wheels'))
+    const made = copyCar(source, join(out, dir), join(out, 'assets/wheels'), { link: process.argv.includes('--link') })
     return {
       car: `${dir}/${encodeURIComponent(made.file)}`,
       carName: made.name,

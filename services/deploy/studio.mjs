@@ -1,7 +1,7 @@
 // voxels.world/studio: the hub and the latest podium build,
 // each the engine's page from its own commit with that commit's car bake (engine/podium/build.mjs).
 //
-//   node deploy/studio.mjs publish --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
+//   node deploy/studio.mjs publish --cars <release>/cars | --car <baked car json> [--allow-dirty] [--allow-unpushed] [--replace] [--no-deploy] [--dry-run]
 //   node deploy/studio.mjs assemble [--out deploy/dist-studio] [--cache <dir>] [--local <builds> | --release <tag> --sha256 <digest>] [--no-waveforms]
 //
 // The car is baked on the machine that has its sources (the workbench, ~/.village), never in CI, so a build is
@@ -16,7 +16,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { all, copyRadioIcons } from '../../engine/podium/build.mjs'
+import { carsFrom, copyRadioIcons } from '../../engine/podium/build.mjs'
 import { finishHtml } from './finish-page.mjs'
 import { UI_KIT_PATH, uiKitHtml } from './ui-kit-page.mjs'
 import { paintBayCss, paintPickerCss } from '../../engine/page/paint.ts'
@@ -962,7 +962,8 @@ const flag = (name) => process.argv.includes(`--${name}`)
 const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], ...opts }).trim()
 
 async function publish() {
-  const cars = all('--car').map((file) => resolve(file))
+  if (!flag('cars') && !flag('car')) throw new Error('pass --cars <release>/cars for the whole fleet, or --car <baked car json> for each model')
+  const cars = carsFrom().map((file) => resolve(file))
   const dry = flag('dry-run')
   const commit = run('git', ['rev-parse', 'HEAD'])
   const branch = run('git', ['rev-parse', '--abbrev-ref', 'HEAD'])
@@ -1054,7 +1055,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     if (what === 'publish') await publish()
     else if (what === 'assemble') await assemble()
-    else { console.log('usage: node deploy/studio.mjs publish --car <baked car json> | assemble [--out dir] [--local dir]'); process.exit(what ? 1 : 0) }
+    else { console.log('usage: node deploy/studio.mjs publish --cars <release>/cars | --car <baked car json> | assemble [--out dir] [--local dir]'); process.exit(what ? 1 : 0) }
   } catch (err) {
     console.error(`studio: ${err instanceof Error ? err.message : String(err)}`)
     process.exit(1)
