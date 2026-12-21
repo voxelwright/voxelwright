@@ -1048,7 +1048,7 @@ fn eval_seg_into(e: &BridgeSegEval, px: f32, pz: f32, size: i32, out: &mut Colum
                 // branches leaving one node can still overlap with their lines 6.8 m apart (spans 71 and 72), and a
                 // split there stepped the outer lane by 0.85 m. They keep the blend.
                 let linked = e.links_all || prev.span == e.span || e.links.contains(&prev.span);
-                if let Some(a_owns) = (!linked).then(|| parallel_split(&prev, &hit)).flatten() {
+                if let Some(a_owns) = if linked { None } else { parallel_split(&prev, &hit) } {
                     let owner = if a_owns { prev } else { hit };
                     out.decks[i] = Some(BridgeHit { soffit: prev.soffit.min(hit.soffit), ..owner });
                     return;
