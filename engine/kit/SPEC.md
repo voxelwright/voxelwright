@@ -195,6 +195,8 @@ light even in a pale case, so a key's bore has no white lip there.
   `.vx-scroll.vx-craft-aperture` and `.vx-scroll-bar[data-vx-fader]` with `adopt(root)`.
   Its fixed lips frame native wheel, touch and keyboard scrolling. `kbd.vx-craft-kbd` is
   the raised cap for a shortcut named in running text, never one inside a key.
+- `<span class="vx-craft-picker"><select class="vx-craft-well">` seats a browser's own list in a well and
+  draws its chevron. The page sets only its size. The pass draws the well.
 - With UI clicks enabled, `adopt(root)` connects hardware keys and toggles to the selected
   synthesized press and release sounds.
   Call `auditionSwitchSound(id)` from an explicit gesture to hear both strokes at the current

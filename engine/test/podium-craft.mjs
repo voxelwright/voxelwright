@@ -153,7 +153,7 @@ check('the markup: family keys with unlit grooves, ›, the shade readout with R
 check('the CSS: milled grooves always drawn, accent from the #1351 build, finish-aware sheen on every chip, 2×6 desktop and 1×6 phone rows', () => {
   const css = stripComments(paintPickerCss('#x'))
   assert.match(css, /#x \.paint-picker \{ --paint-accent: var\(--vx-craft-light, var\(--vx-vermilion, #ff4f24\)\)/)
-  assert.match(css, /#x :is\(\.paint-key, \.finishes > label\) > \.led \{[^}]*background: rgb\(0 0 0 \/ 0\.55\)/, 'an unlit groove is dark, not absent')
+  assert.match(css, /#x :is\(\.paint-key, \.finishes > label\) > \.led \{[^}]*background: color-mix\(in srgb, var\(--paint-accent\) 26%, #07080a\)/, 'an unlit groove is a dark lens in its own colour')
   assert.match(css, /#x \.paint-key\[aria-pressed="true"\] > \.led,\s*#x \.finishes > label:has\(> input:checked\) > \.led \{ background: var\(--paint-accent\)/)
   for (const slug of ['metallic', 'pearl', 'satin', 'matte', 'brushed']) assert.match(css, new RegExp(`#x \\.paint-picker\\[data-finish="${slug}"\\] \\{ --paint-sheen:`), slug)
   assert.match(css, /#x \.paint-swatch i \{[^}]*background: var\(--paint-sheen\), var\(--paint\)/)

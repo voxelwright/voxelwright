@@ -65,7 +65,7 @@ export function landingHtml(kitCss) {
   const pushbutton = (id, label) => `<button class="vx-craft-lamp" type="button" data-${id} aria-pressed="false" disabled>
     <span class="vx-craft-dome" aria-hidden="true"><i></i></span>${label}</button>`
   const bay = (id, title, copy, shortCopy, preview, actions) => `<article class="vws-bay vws-${id} vx-craft-module">
-    <div class="vws-window vx-craft-well">${preview}</div><div class="vws-bay-copy"><h2>${title}</h2><p>${copy}</p><p>${shortCopy}</p></div>
+    <div class="vws-window vx-craft-window">${preview}</div><div class="vws-bay-copy"><h2>${title}</h2><p>${copy}</p><p>${shortCopy}</p></div>
     <div class="vws-cavity">${actions}</div></article>`
   const escape = value => String(value).replace(/[&<>"]/g, char => `&#${char.charCodeAt(0)};`)
   return `<!doctype html><html lang="en" data-theme="dark" data-vx-plain><head>
@@ -83,7 +83,7 @@ export function landingHtml(kitCss) {
     </span><span class="vx-craft-label">Light</span></label></div></header>
   <main class="vws-content">
     <section class="vws-hero" aria-label="San Francisco">
-      <div class="vws-map vx-craft-well" data-map aria-label="San Francisco map" role="region" aria-describedby="vws-map-help">
+      <div class="vws-map vx-craft-window" data-map aria-label="San Francisco map" role="region" aria-describedby="vws-map-help">
         <span id="vws-map-help" class="vws-visually-hidden">Use arrow keys to pan, plus or minus to zoom, and Home to recenter.</span>
         <canvas data-map-lite aria-hidden="true"></canvas><canvas data-map-gpu aria-hidden="true" hidden></canvas>
         <i class="vws-beacon" data-beacon aria-hidden="true" hidden></i><span class="vws-coordinates" data-coordinates hidden></span>
@@ -132,19 +132,16 @@ export const hubStyle = `
 .vws-controls .vx-craft-label { color: var(--vx-craft-ink); font: 500 clamp(.625rem, .8vw, .72rem)/1 var(--vx-font, system-ui); }
 .vws-content { display: grid; gap: clamp(10px, 1.4vw, 22px); padding: clamp(10px, 1.5vw, 24px) var(--vws-gutter) 0; }
 .vws-hero { position: relative; min-width: 0; }
-.vws-map, .vws-window { position: relative; isolation: isolate; min-width: 0; overflow: hidden; }
-.vws .vws-map {
-  height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y;
-  background: repeating-linear-gradient(90deg,#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#638d9a54 0 1px,transparent 1px var(--vws-grid, 32px)), #0c171d;
-}
+.vws-map, .vws-window { min-width: 0; }
+.vws .vws-map { height: clamp(190px, 16vw, 308px); cursor: grab; touch-action: pan-y; background: #0c171d; }
 .vws-map:active { cursor: grabbing; }
 .vws-map canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.vws-map::after, .vws-window::after {
+/* The chart's ruled lines, over the map and under the glass; it darkens toward the words at its foot. */
+.vws-map::before {
   content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
-  background: linear-gradient(160deg,#d7edff1b, #a8cbe205 31%, transparent 31.2%); 
+  background: linear-gradient(transparent 58%,#0a111978),
+    repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px));
 }
-.vws-map::after { background: linear-gradient(160deg,#cadaec20, #a8cbe210 33%, transparent 33.2%), linear-gradient(transparent 58%,#0a111978),
-  repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
 .vws-beacon, .vws-coordinates { position: absolute; pointer-events: none; z-index: 2; }
 .vws-beacon { width: 10px; height: 10px; border-radius: 50%; translate: -50% -50%; background: #ffba8a; box-shadow: 0 0 0 2px var(--vws-vermilion), 0 0 12px 5px #ff472690; }
 .vws-beacon::before { content: ''; position: absolute; inset: -5px; border: 1px solid #ff7456; border-radius: 50%; animation: vws-pulse 2.3s ease-out infinite; }
@@ -173,7 +170,6 @@ export const hubStyle = `
   background: repeating-linear-gradient(90deg,#92bec957 0 1px,transparent 1px 10%), repeating-linear-gradient(#7db6be40 0 1px,transparent 1px 33%),#060d12;
   background-origin: content-box; background-color: #050c10; }
 .vws-audio .audio-wave { stroke-width: 1.25; filter: drop-shadow(0 0 2.5px #51d6ffad); }
-.vws-audio .vws-window::after { background: linear-gradient(156deg,#c9eafe25, #a1c3d915 38%,transparent 38.3%); }
 .vws-scale span:nth-child(even) { display: none; }
 .vws-scale { display: flex; justify-content: space-between; gap: 3px; color: #a8c4c8; font: 500 clamp(.5rem,.8vw,.7rem)/1 ui-monospace, monospace; }
 .vws .vws-finish .vws-window { display: grid; place-items: center; background: radial-gradient(ellipse at 42% 0,#3b3e43,#131519 72%); }
@@ -205,6 +201,8 @@ export const hubStyle = `
 }
 .vws-audio .audio-wave { stroke-width: 1.9; stroke: #5fb8cd; filter: drop-shadow(0 0 3px #41b5cd85); }
 .vws-podium img { transform: scaleX(-1); }
+/* No words stand on this picture, so nothing darkens its foot. */
+.vws .vws-podium .vws-window::before { content: none; }
 .vws-samples { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; text-align: center; }
 /* A picture of four chips: nothing here can be chosen, so the bores have no lamp. */
 .vws-samples .vx-craft-swatch-bore { block-size: clamp(16px, 2.15vw, 29px); padding: 3px; border-radius: 4px; }
@@ -235,7 +233,7 @@ export const hubStyle = `
   .vws-controls :is(.vx-craft-lamp, .vx-craft-label) { font-size: max(11px,.72cqi); }
   .vws-controls .vx-craft-dome { inline-size: max(40px,2.9cqi); }
   .vws-content { gap: 1.5cqi; padding-top: 1.3cqi; }
-  .vws .vws-map { height: 17.6cqi; border-radius: 1.15cqi; }
+  .vws .vws-map { height: 17.6cqi; }
   .vws-beacon { width: .76cqi; height: .76cqi; box-shadow: 0 0 0 4px #ff4726bf, 0 0 0 6px #f8724d33, 0 0 0 17px #ff472612, 0 0 0 18px #ff927499, 0 0 0 27px #ff472610, 0 0 0 28px #ff92747a, 0 0 17px 10px #ff47264c; }
   .vws-coordinates { font-size: max(10px,.82cqi); font-weight: 390; letter-spacing: -.022em; margin-inline: .58cqi; }
   .vws-hero-controls { padding: 1.45cqi 1.62cqi; grid-template-columns: minmax(0,1fr) 13.4cqi; }
@@ -243,7 +241,6 @@ export const hubStyle = `
   .vws-world p { font-size: max(12px,1cqi); text-shadow: 0 1px 4px #000; }
   .vws-bays { gap: 2.08cqi; }
   .vws .vws-bay { gap: .81cqi; padding: 1.5cqi 2.04cqi 1.3cqi; }
-  .vws .vws-window { border-radius: .91cqi; }
   .vws-scale { font-size: .75cqi; }
   .vws-scale span:nth-child(even) { display: inline; }
   .vws-signal { width: 72%; padding: .38cqi .88cqi; gap: .25cqi; }
@@ -294,8 +291,7 @@ export const hubStyle = `
   .vws .vws-finish .vws-window { aspect-ratio: auto; }
   .vws .vws-bezel { padding-top: 4px; }
   .vws .vws-map { height: auto; aspect-ratio: 3.08; }
-  .vws-map::after { --vws-grid: 3.2vw; background: linear-gradient(156deg,#d7edff23,#bcd9f618 34%,transparent 34.4%),
-    repeating-linear-gradient(90deg,#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)), repeating-linear-gradient(#70959f55 0 1px,transparent 1px var(--vws-grid, 32px)); }
+  .vws-map::before { --vws-grid: 3.2vw; }
   .vws-coordinates { font: 430 clamp(6px,1.57vw,9px)/1.2 ui-monospace,monospace; max-width: none; padding: 1px 2px; letter-spacing: -.025em; transform-origin: left center; }
   .vws-coordinates[data-left] { transform-origin: right center; }
   .vws-coordinates[data-wrap] { white-space: normal; text-wrap: balance; }
@@ -310,7 +306,7 @@ export const hubStyle = `
   .vws-finish .vws-bay-copy { grid-row: 1; }
   .vws-finish .vws-signal { display: contents; }
   .vws-signal > :not(.vws-samples) { display: none; }
-  .vws .vws-finish .vws-window { background: transparent; box-shadow: none; overflow: visible; }
+  .vws .vws-finish .vws-window { background: transparent; border: 0; box-shadow: none; overflow: visible; }
   .vws-finish .vws-window::after { content: none; }
   .vws-samples { width: 100%; gap: 2vw; font: 400 clamp(10px, 2.6vw, 12px)/1.15 var(--vx-font, system-ui); color: var(--vx-craft-quiet); }
   .vws-samples span + span { display: block; }

@@ -3,7 +3,7 @@
 // hardware build settings, and adopts Voxelmorphism controls served from /kit/.
 //
 // Kit lifecycle: adopt() wires .vx-craft-tabs, .vx-craft-key switch sounds, .vx-scroll.vx-craft-aperture,
-// and adopts .vx-tooltip / .vx-well / .vx-select / #mcp-dialog. The cue list rows are plain
+// and adopts .vx-tooltip / .vx-well / #mcp-dialog. The cue list rows are plain
 // .vx-craft-row elements inside the aperture so 100+ cues cost zero GPU canvases.
 
 import {
@@ -331,7 +331,7 @@ function setTooltipText(targetEl, text) {
 }
 
 // #1351 hardware craft control builders.
-function key(label, { kind, onClick, disabled, title, id, busyOff, cls, pressed, ...rest } = {}) {
+function key(label, { kind, onClick, disabled, title, id, busyOff, cls, pressed, etched, ...rest } = {}) {
   return el('button', {
     class: `vx-craft-key${cls ? ` ${cls}` : ''}`,
     type: 'button',
@@ -345,6 +345,7 @@ function key(label, { kind, onClick, disabled, title, id, busyOff, cls, pressed,
     ...rest,
   },
     el('span', { class: 'vx-craft-cap' },
+      etched ? el('span', { class: 'vx-craft-corner', 'aria-hidden': 'true' }, etched) : null,
       el('span', { class: 'vx-craft-legend' }, label),
     ),
     el('span', { class: 'vx-craft-led', 'aria-hidden': 'true' }),
@@ -359,11 +360,17 @@ function well(input, { label, hint, cls, prefix } = {}) {
   )
 }
 
+/** The browser's own list, seated in the kit's well. */
+function picker(select) {
+  select.classList.add('vx-craft-well')
+  return el('span', { class: 'vx-craft-picker' }, select)
+}
+
 function selectKey(select, label) {
   select.id ||= nextId('s')
   return el('div', { class: 'ctl' },
     el('label', { class: 'ctl-label', for: select.id }, label),
-    el('span', { class: 'vx-select' }, select),
+    picker(select),
   )
 }
 
@@ -525,7 +532,7 @@ function tabs(label, items, current, onPick, { cls = 'workshop-tabs' } = {}) {
     // The pick rebuilds the pane, this bank included, so focus follows to the new bank's key.
     if (held) queueMicrotask(() => document.querySelector(`[role="tablist"][aria-label="${CSS.escape(label)}"] [data-value="${CSS.escape(picked)}"]`)?.focus())
   })
-  return el('div', { class: 'workshop-tabs-well' }, list)
+  return el('div', { class: 'workshop-tabs-well vx-craft-well' }, list)
 }
 
 const lampBadge = (light, text, title) =>
@@ -1136,6 +1143,8 @@ function updateTopBar() {
   if (state.saveAllState === 'idle') setActionLabel(saveAll, saveAllIdleText())
 
   const showProviders = editable
+  // The well they stand in goes with them: an empty one is a hole in the plate.
+  $('.provider-pill').hidden = !showProviders
   $('#pill-fal').hidden = !showProviders
   $('#pill-gemini').hidden = !showProviders
   if (mcpBtn.hidden) mcpBtn.hidden = false
@@ -1256,8 +1265,8 @@ function renderLibraryHead() {
   mount($('#sidebar-head'),
     el('div', { class: 'search-row' }, well(search, { cls: 'search-well', prefix: el('span', { class: 'search-glyph', 'aria-hidden': 'true' }, '⌕') }), unsavedKey),
     el('div', { class: 'filter-row' },
-      el('span', { class: 'vx-select' }, cat),
-      el('span', { class: 'vx-select' }, prov),
+      picker(cat),
+      picker(prov),
     ),
   )
   cat.setAttribute('aria-label', 'Category')
@@ -1377,12 +1386,12 @@ function renderItemDetail() {
       key(state.generating ? 'Generating…' : 'Regenerate', {
         id: 'btn-regenerate',
         kind: 'main',
+        etched: 'R',
         busyOff: editable && Boolean(item.prompt),
         disabled: !editable || state.busy || !item.prompt,
         title: editable ? 'Regenerate now with the same prompt and settings (R)' : 'Owner sign-in required to regenerate',
         onClick: () => editable && void runRegenerate(item.id, {}),
       }),
-      el('kbd', { class: 'vx-craft-kbd', 'aria-hidden': 'true' }, 'R'),
     ),
   )
 

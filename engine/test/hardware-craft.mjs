@@ -166,6 +166,16 @@ test('dark fittings are present on inactive tabs, unselected rows and unchecked 
   assert.match(rule('.vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led'), /--vx-on: var\(--vx-craft-power\)/)
 })
 
+test('a lamp that is off is still a lens in its own colour, wherever a page styles one', () => {
+  const paint = [...read('../page/paint.ts').matchAll(/> \.led(?:,[^{]*)? \{([^}]*(?:\}[^}`]*)?)/g)].map(([, body]) => body)
+    .filter((body) => /background:/.test(body))
+  assert.ok(paint.length >= 4, 'the paint picker styles its lamps, lit and unlit')
+  for (const body of paint) assert.match(/background: ([^;]+);/.exec(body)[1], /--paint-accent/)
+  const audio = read('../sound/workbench/public/styles.css').replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const [, selector, body] of audio.matchAll(/([^{}]+)\{([^{}]*)\}/g))
+    if (/\.vx-craft-led\s*$/.test(selector.trim())) assert.doesNotMatch(body, /background/, `${selector.trim()} leaves its lens to the kit`)
+})
+
 test('only a physical press moves the cap, behind the fixed plate lip', () => {
   assert.match(rule('.vx-craft-key'), /box-shadow: var\(--vx-bore\)/)
   assert.match(rule('.vx-craft-cap'), /border-color: var\(--vx-face\)/)

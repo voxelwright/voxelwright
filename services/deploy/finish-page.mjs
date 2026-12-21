@@ -55,7 +55,7 @@ function swatches(field, items, face = chip) {
   return entries(items, (id, label) => `<button type="button" class="vx-craft-swatch" data-field="${field}" value="${id}" aria-pressed="false">${face(id)}<span>${label}</span></button>`)
 }
 function select(id, label, items) {
-  return `<label><span class="vx-craft-label">${label}</span><span class="picker"><select id="${id}" class="vx-craft-well">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></span></label>`
+  return `<label><span class="vx-craft-label">${label}</span><span class="vx-craft-picker"><select id="${id}" class="vx-craft-well">${entries(items, (id, name) => `<option value="${id}">${name}</option>`)}</select></span></label>`
 }
 const segment = (label, attrs) => `<button type="button" class="vx-craft-seg" ${attrs} aria-pressed="false">${label}</button>`
 export function finishHtml(kitCss) {

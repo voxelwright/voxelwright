@@ -33,8 +33,6 @@
   --cavity-bg: #101216;
   --cavity-ink: #f2eee6;
   --cavity-ink-dim: rgb(232 227 218 / 0.62);
-  --select-bg: #15171c;
-  --select-ink: #f2eee6;
   --row-hover: rgb(255 255 255 / 0.06);
   --mono: var(--vx-mono, "IBM Plex Mono", ui-monospace, monospace);
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -52,8 +50,6 @@
   --signal-ink: #b83214;
   --lit-legend: #211f19;
   --panel-edge: rgb(33 31 25 / 0.14);
-  --select-bg: linear-gradient(180deg, #faf8f0 0%, #eae6da 100%);
-  --select-ink: #211f19;
   --row-hover: rgb(0 0 0 / 0.04);
   color-scheme: light;
 }
@@ -254,6 +250,7 @@ code { font-family: var(--mono); font-size: 0.85em; }
 .status-strip .vx-craft-legend { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .finish-short { display: none; }
 
+.provider-pill[hidden] { display: none !important; }
 .provider-pill {
   display: grid;
   gap: 3px;
@@ -299,7 +296,7 @@ a.vx-craft-key { color: inherit; }
   text-decoration: none;
 }
 
-/* Recessed cavity wells, inputs & selects (high contrast in every enclosure) */
+/* Recessed cavity wells and inputs (high contrast in every enclosure) */
 .vx-well:not([data-vx-live]),
 .craft-cavity {
   display: flex;
@@ -333,63 +330,6 @@ a.vx-craft-key { color: inherit; }
   outline-offset: 1px;
 }
 .search-glyph { color: var(--cavity-ink-dim); font-size: 0.875rem; line-height: 1; flex: none; }
-
-.vx-select:not([data-vx-live]) {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  min-block-size: 32px;
-  border-radius: 4px;
-  background: var(--select-bg);
-  color: var(--select-ink);
-  border: 1px solid rgb(255 255 255 / 0.08);
-  box-shadow: inset 0 1.5px 4px rgb(0 0 0 / 0.65), 0 1px var(--vx-craft-bevel);
-}
-:root[data-vx-enclosure="glazed-ceramic"] .vx-select:not([data-vx-live]) {
-  border-color: rgb(33 31 25 / 0.18);
-  box-shadow: inset 0 1px 0 #fff, 0 2px 0 #b8b3a6;
-}
-.vx-select:not([data-vx-live]) select {
-  appearance: none;
-  width: 100%;
-  min-width: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--select-ink);
-  font: 500 0.8125rem/1.2 var(--vx-font, system-ui);
-  padding: 6px 24px 6px 9px;
-  cursor: pointer;
-}
-.vx-select:not([data-vx-live]) select option {
-  background: #17191f;
-  color: #f2eee6;
-}
-/* Live kit selects inherit color from --lit-legend; keep Ceramic dark ink on pale caps. */
-:root[data-vx-enclosure="glazed-ceramic"] .vx-select,
-:root[data-vx-enclosure="glazed-ceramic"] .vx-select select:not(:disabled) {
-  color: var(--select-ink);
-}
-:root[data-vx-enclosure="glazed-ceramic"] .vx-select select:disabled {
-  color: var(--vx-ink-quiet);
-}
-:root[data-vx-enclosure="glazed-ceramic"] .vx-select select option {
-  background: #faf8f0;
-  color: #211f19;
-}
-.vx-select:not([data-vx-live])::after {
-  content: "▾";
-  position: absolute;
-  right: 8px;
-  pointer-events: none;
-  font-size: 0.75rem;
-  color: currentColor;
-  opacity: 0.72;
-}
-.vx-select:has(select:focus-visible) {
-  outline: 2px solid var(--vx-focus);
-  outline-offset: 1px;
-}
 
 /* ── Workspace: Sidebar Aperture | Milled Groove | Detail ───────────────── */
 
@@ -452,7 +392,7 @@ a.vx-craft-key { color: inherit; }
 .search-well .vx-well { inline-size: 100%; min-height: 34px; }
 .search-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 7px; align-items: center; }
 .filter-row { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 7px; align-items: center; }
-.filter-row .vx-select { inline-size: 100%; min-inline-size: 0; }
+.filter-row .vx-craft-picker > select { min-block-size: 32px; }
 .unsaved-key {
   min-block-size: 34px;
   height: 34px;
@@ -791,8 +731,6 @@ a.vx-craft-key { color: inherit; }
   display: inline-block;
   padding: 3px;
   border-radius: 6px;
-  background: #0d0f13;
-  box-shadow: inset 0 2px 5px #000d, 0 1px var(--vx-craft-bevel);
   max-inline-size: 100%;
 }
 .workshop-tabs .vx-craft-key {
@@ -831,20 +769,10 @@ a.vx-craft-key { color: inherit; }
 }
 .ctl-label output, .dial-label output { color: var(--signal-ink); font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
 .ctl { display: grid; gap: 6px; min-width: 0; align-content: start; }
-.ctl .vx-select { inline-size: 100%; min-inline-size: 0; margin-block-start: 2px; }
+.ctl .vx-craft-picker { display: grid; margin-block-start: 2px; }
+.ctl .vx-craft-picker > select { min-block-size: 32px; }
 .ctl-fader .vx-craft-range { inline-size: 100%; min-block-size: 34px; }
 .ctl-bank .vx-craft-tabs { justify-self: start; max-inline-size: 100%; }
-
-/* Keep fader troughs dark smoked acrylic even on Glossy White Ceramic */
-.seek-fader .vx-craft-track,
-.ctl-fader .vx-craft-track {
-  background: linear-gradient(180deg, #101216 0%, #191c22 100%);
-  box-shadow: inset 0 2px 5px #000d, inset 0 -1px rgb(255 255 255 / 0.09), 0 1px var(--vx-craft-bevel);
-}
-.seek-fader .vx-craft-segments > .vx-craft-led,
-.ctl-fader .vx-craft-segments > .vx-craft-led {
-  background: #0b0d11;
-}
 
 /* The rack: source, dials, master. */
 .rack { display: grid; grid-template-columns: minmax(0, 1.35fr) auto minmax(0, 1fr); gap: 14px; align-items: start; }
@@ -1048,6 +976,7 @@ a.vx-craft-key { color: inherit; }
 
   .detail { padding: 12px var(--pad-r) 28px var(--pad-l); scroll-padding-bottom: 28px; gap: 11px; }
   .detail .workshop-tabs { display: grid; inline-size: 100%; }
+  .workshop-tabs .vx-craft-cap { padding-inline: 4px; }
   .workshop-tabs-well { display: block; width: 100%; }
   .inspector-title { font-size: 1.1875rem; }
   .station-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

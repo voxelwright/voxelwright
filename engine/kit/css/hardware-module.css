@@ -4,6 +4,7 @@
      .vx-craft-module            a plate held by four screws. A dialog can be one
      .vx-craft-bar               the rack's top plate, screwed at its corners
      .vx-craft-well              a recess in a plate: a field, a tray of parts, a table
+     .vx-craft-picker            a browser's own list, seated in a well: <span><select class="vx-craft-well">
      .vx-craft-badge             a picture under glass in a bezel
      .vx-craft-title/-label/-value/-tag   etched words, and a word in a pocket
      .vx-craft-toast             a small plate that arrives with a lamp lit
@@ -50,6 +51,29 @@
     box-shadow: var(--vx-sunk);
     color: var(--vx-craft-ink);
   }
+  .vx-craft-picker { position: relative; display: inline-grid; min-inline-size: 0; color: var(--vx-craft-quiet); }
+  .vx-craft-picker::after {
+    content: "";
+    position: absolute;
+    inset: calc(50% - 5px) 13px auto auto;
+    inline-size: 6px;
+    block-size: 6px;
+    border: solid;
+    border-width: 0 1.5px 1.5px 0;
+    rotate: 45deg;
+    pointer-events: none;
+  }
+  .vx-craft-picker > select {
+    appearance: none;
+    min-inline-size: 0;
+    min-block-size: 36px;
+    padding-inline: 11px 28px;
+    font: 500 .8125rem/1.2 var(--vx-font, system-ui);
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  /* the browser draws the list itself, on its own ground */
+  .vx-craft-picker option { color: CanvasText; background: Canvas; }
   .vx-craft-badge {
     --vx-depth: 5px;
     display: grid;

@@ -82,10 +82,7 @@ body { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) en
 .rail .apply-bar { padding-bottom: 26px; }
 .apply-bar { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: end; gap: 10px; }
 .apply-bar label { display: grid; gap: 5px; min-width: 0; }
-.picker { position: relative; display: grid; }
-.picker::after { content: ''; position: absolute; inset: calc(50% - 5px) 14px auto auto; width: 6px; height: 6px; border: solid var(--vx-craft-quiet); border-width: 0 1.5px 1.5px 0; rotate: 45deg; pointer-events: none; }
-.apply-bar select { appearance: none; min-width: 0; min-block-size: 44px; padding-inline: 12px 28px; font-size: .8125rem; text-overflow: ellipsis; }
-.apply-bar option { color: CanvasText; background: Canvas; }
+.apply-bar .vx-craft-picker > select { min-block-size: 44px; }
 .apply-bar > .audition { width: 48px; min-height: 44px; }
 .audition svg { display: block; width: 14px; fill: currentColor; }
 .apply-bar > #apply { --vx-craft-facet: 7px; grid-column: 1 / -1; min-height: 54px; font-size: .9rem; }

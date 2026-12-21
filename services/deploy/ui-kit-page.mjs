@@ -20,7 +20,7 @@ const modes = [
 ]
 const views = [['components', 'Components'], ['tokens', 'Tokens'], ['themes', 'Themes'], ['lab', 'Lab']]
 const themeOptions = Object.entries(HARDWARE_PRESETS).map(([id, { name }]) => `<option value="${id}">${escape(name)}</option>`).join('')
-const picker = (attributes, options) => `<span class="ui-picker"><select class="vx-craft-well" ${attributes}>${options}</select></span>`
+const picker = (attributes, options) => `<span class="vx-craft-picker"><select class="vx-craft-well" ${attributes}>${options}</select></span>`
 const themeSelector = () => picker('data-ui-theme aria-label="Hardware finish"', `<option value="" hidden>Workspace build</option>${themeOptions}`)
 const compactTitles = {
   keycaps: 'Mobile Switches &amp; LEDs',

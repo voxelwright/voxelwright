@@ -327,7 +327,7 @@ ${group("lightingMode", "Case lighting", `<div class="vx-craft-strip fit-modes">
 <div class="swatches fit-lenses" data-across="6">${swatches("lightingColor", LENSES, lens)}</div>`)}
 ${group("deskMat", "Desk mat", `<div class="swatches" data-across="5">${swatches("deskMat", MATS)}</div>`, `<label class="vx-craft-toggle"><input id="match" type="checkbox" role="switch" checked>Match enclosure<span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span></label>`)}
 <footer class="fit-apply">
-<label><span class="vx-craft-label">Switch sound</span><select class="vx-craft-well" id="switch-sound">${Object.entries(SWITCH_SOUNDS).map(([id, name]) => `<option value="${id}">${name}</option>`).join("")}</select></label>
+<label><span class="vx-craft-label">Switch sound</span><span class="vx-craft-picker"><select class="vx-craft-well" id="switch-sound">${Object.entries(SWITCH_SOUNDS).map(([id, name]) => `<option value="${id}">${name}</option>`).join("")}</select></span></label>
 ${key("Listen", { className: "fit-hear audition" })}
 ${key("Apply to workspace", { main: true, attrs: 'id="apply"' })}
 <p id="result" role="status"></p>

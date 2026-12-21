@@ -57,7 +57,7 @@ test('VWS-01 has a playable hero, three recessed tool bays and five canonical de
   assert.match(html, /Open world sandbox in San Francisco with cars, guns, and fully destructible environment/)
   assert.match(html, /data-map[\s\S]+data-map-lite[\s\S]+data-map-gpu[\s\S]+data-beacon[\s\S]+data-coordinates/)
   assert.equal((html.match(/<article /g) || []).length, 3)
-  assert.equal((html.match(/class="vws-window vx-craft-well"/g) || []).length, 3)
+  assert.equal((html.match(/class="vws-window vx-craft-window"/g) || []).length, 3)
   const links = [...html.matchAll(/data-shortcut="(.)" href="([^"]+)"[^>]*>\s*<span class="vx-craft-cap"><span class="vx-craft-corner" aria-hidden="true">(.)<\/span>/g)]
   assert.deepEqual(links.map(([, key, href, legend]) => [key, href, legend]), [
     ['p', '/', 'P'], ['1', '/studio/podium', '1'], ['2', '/studio/audio', '2'], ['3', '/studio/finish', '3'], ['4', '/studio/ui-kit', '4'],
@@ -322,10 +322,10 @@ test('FF-03 exposes all seven presets, nine build controls and SD-01 fittings', 
   assert.equal(new Set(choices('lightingColor')).size, 7)
   assert.deepEqual(choices('deskMat').sort(), [...HARDWARE_OPTIONS.deskMat].sort())
   for (const material of HARDWARE_OPTIONS.keycapMaterial) assert.ok(choices('keycapMaterial').includes(capFamily(material)))
-  const metal = html.match(/<label><span class="vx-craft-label">Hardware finish<\/span><span class="picker"><select id="hardware-finish" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
+  const metal = html.match(/<label><span class="vx-craft-label">Hardware finish<\/span><span class="vx-craft-picker"><select id="hardware-finish" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
   assert.ok(metal)
   assert.deepEqual([...metal[1].matchAll(/<option value="([^"]+)"/g)].map(m => m[1]), HARDWARE_OPTIONS.hardwareFinish)
-  const sound = html.match(/<label><span class="vx-craft-label">Switch sound<\/span><span class="picker"><select id="switch-sound" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
+  const sound = html.match(/<label><span class="vx-craft-label">Switch sound<\/span><span class="vx-craft-picker"><select id="switch-sound" class="vx-craft-well">([\s\S]+?)<\/select><\/span><\/label>/)
   assert.ok(sound)
   const sounds = [...sound[1].matchAll(/<option value="[^"]+">([^<]+)/g)].map(m => m[1])
   assert.deepEqual(sounds, ['Tactile Brown', 'Linear Red', 'Clicky Blue', 'Silent Thock'])
@@ -388,7 +388,7 @@ test('Finish & Fittings keeps safe areas, keyboard hints and touch-sized selects
   const mobile = studioStyle.split('@media (max-width: 760px)')[1]
   assert.match(mobile, /\.stage \{ position: sticky; top: 0;/)
   assert.match(mobile, /@media \(max-height: 520px\)[^{]*\{\s*\.stage \{ position: static;/)
-  assert.match(studioStyle, /\.apply-bar select \{[^}]*min-block-size: 44px/)
+  assert.match(studioStyle, /\.apply-bar \.vx-craft-picker > select \{[^}]*min-block-size: 44px/)
   assert.match(studioStyle, /\.lenses, \.mats \{[^}]*repeat\(7, minmax\(/)
 })
 
@@ -738,7 +738,8 @@ test('WebGPU keeps the round CSS lamps and the opaque mobile navigation rail', (
 
 test('mobile workbench headings clear the top-left screw even when they wrap', () => {
   const css = readFileSync(new URL('./ui-kit.css', import.meta.url), 'utf8')
-  const plate = /\.vx-craft-bar\)::before \{\s*--_s: (\d+)px;[\s\S]*?inset: (\d+)px;/.exec(hardwareCss())
+  // The kit lays one screw in each corner of a plate: a tile as wide as the screw, set in by the inset.
+  const plate = /--_tile: 0 0 \/ calc\(100% - (\d+)px\)[\s\S]*?inset: (\d+)px;/.exec(hardwareCss())
   assert.ok(plate, "the kit's top-left screw")
   const [, width, inset] = plate.map(Number)
   const mobile = css.slice(css.indexOf('@media (max-width: 720px)'))

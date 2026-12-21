@@ -2,16 +2,26 @@
 // its deployed instruments, and the pixels returned by the compositor.
 import { join } from 'node:path'
 import { start } from '../../engine/test/kit.mjs'
+import { mirrorPage } from '../../engine/test/lib/mirror.mjs'
 import { HARDWARE_PRESETS } from '../../engine/kit/src/core/hardware-theme.js'
 
 const shots = process.argv.indexOf('--shots')
 const out = shots > 0 && process.argv[shots + 1]
+// --only kit,audio runs those pages alone; the whole set takes minutes, and the podium needs the built core.
+const only = process.argv.indexOf('--only')
+const wanted = only > 0 && process.argv[only + 1].split(',')
 const { url, page, check, finish } = await start()
 const lit = '[data-vx-gpu="1"]'
 const settle = p => p.evaluate(async () => {
   await document.fonts.ready
   for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
 })
+// A photograph of what stands now: the mirrored canvas (mirrorPage) lags the page by a readback, in each frame.
+const shoot = async (p, path) => {
+  await Promise.all(p.frames().map(f => f.evaluate(() => globalThis.__vwMirrorFlush?.(2000)).catch(() => {})))
+  await settle(p)
+  await p.screenshot({ path })
+}
 
 // Measure from the screenshot, including the GPU underlay and CSS paint.
 // Sampling an element's computed colour misses a black or missing GPU layer.
@@ -145,7 +155,10 @@ async function exerciseKit(p) {
 
 for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
   for (const [name, path] of Object.entries({ hub: '', finish: 'finish/', kit: 'ui-kit', audio: 'audio/', podium: 'podium/' })) {
+    if (wanted && !wanted.includes(name)) continue
     const p = await page({ size: [width, height], dpr: width === 390 ? 2 : 1, phone: width < 1000 })
+    // Headless Chrome on an NVIDIA card photographs a WebGPU canvas as nothing at all.
+    await mirrorPage(p.context())
     const missing = new Set()
     p.on('response', r => {
       const path = new URL(r.url()).pathname
@@ -181,7 +194,7 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
               Math.abs(cameras.bottom - badge.bottom) < 2
           }), 'the open inspector leaves a strip of the showroom beyond it and clears the two lower banks')
         }
-        if (out) await p.screenshot({ path: join(out, name + width + '.png') })
+        if (out) await shoot(p, join(out, name + width + '.png'))
         await panel.getByRole('tab', { name: 'Optics' }).click()
         check(await panel.locator('select.quality').isVisible(), label + ' opens optics')
         await panel.getByRole('button', { name: 'Collapse the inspector' }).click()
@@ -212,7 +225,7 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
           'the wide Hub encloses its 1628 × 300 map between the walnut cheeks ' + JSON.stringify({ deck, banner }))
           check(await p.locator('.vws-scale span:visible').count() === 9,
             'the full-size audio preview has all nine scale markings')
-          if (out) await p.screenshot({ path: join(out, 'hub2000.png') })
+          if (out) await shoot(p, join(out, 'hub2000.png'))
           await p.setViewportSize({ width, height })
           await settle(p)
           const preview = await pixels(p, '.vws-instrument')
@@ -314,7 +327,7 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         await search.blur()
         await settle(p)
       }
-      if (out) await p.screenshot({ path: join(out, name + width + '.png') })
+      if (out) await shoot(p, join(out, name + width + '.png'))
       if (name === 'kit' && width === 1440) {
         check(await p.locator('.ui-toolbar [data-ui-theme]').evaluate(el => {
           const r = el.getBoundingClientRect()
@@ -332,7 +345,7 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
         check(Math.abs(rail.width - 302) <= 2 && Math.abs(cards.x - 333) <= 2 && Math.abs(cards.y - 217) <= 3 &&
           Math.abs(touch.x - 1263) < 9 && cards.y + cards.height <= 1032,
         'the Kit keeps the reference rail, header and wide touch window ' + JSON.stringify({ rail, cards, touch }))
-        if (out) await p.screenshot({ path: join(out, 'kit2000-content.png') })
+        if (out) await shoot(p, join(out, 'kit2000-content.png'))
         await p.setViewportSize({ width: 2000, height: 1125 })
         await settle(p)
         for (const group of ['.ui-category-list', '.ui-desktop-modes']) {
@@ -348,7 +361,7 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
             bottom >= innerHeight * .92 && bottom <= innerHeight &&
             canvas.width === innerWidth * devicePixelRatio && canvas.height === innerHeight * devicePixelRatio
         }), 'the large desktop kit fills the screen with a full-resolution canvas and keeps both rows in view')
-        if (out) await p.screenshot({ path: join(out, 'kit2000.png') })
+        if (out) await shoot(p, join(out, 'kit2000.png'))
         await p.setViewportSize({ width, height })
         await settle(p)
         await exerciseKit(p)
