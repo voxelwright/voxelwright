@@ -41,7 +41,7 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
   `.cargo/config.toml`. Do not move it to `RUSTFLAGS`: an environment variable replaces those flags and SIMD goes with them.
 - Release profile: `opt-level 3`, `lto`, one codegen unit, `panic = "abort"`, `strip = true`; `fast-wasm` inherits it with `opt-level 2`,
   no LTO, 16 codegen units and incremental builds (the wasm is a little bigger and slower; same code, same panic mode).
-- Layouts and binary streams shared with TypeScript (`RoomSignature`, `PathSignature`, `CrashImpact`/`CrashWheel`/`CrashRig`/`LivingDamage`, `StreetFace`, BVH and cluster-light structs, plus `MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` and peer `told` streams) are locked by `core/src/abi_check.rs` (exported JSON table) and `test/ffi-abi.mjs`; exported Wasm signatures are generated into `engine/page/core-abi.d.ts` by `node engine/core/gen-abi.mjs` (checked in CI by `node core/gen-abi.mjs --check` and against the built Wasm binary by `test/ffi-abi.mjs`, #1499). The remaining Rust/JS mirror (`car-sculpt.ts`/`fine.rs`) is held by `test/wasm-parity.mjs`. With SF packs, heroes, living vehicles, and `fine.rs` meshing/sculpting, `engine/page/core.wasm` is ~983 kB raw.
+- Layouts and binary streams shared with TypeScript (`RoomSignature`, `PathSignature`, `CrashImpact`/`CrashWheel`/`CrashRig`/`LivingDamage`, `StreetFace`, BVH and cluster-light structs, plus `MOVES`/`BORN`/`LIVE`/`EDIT`/`FLOW`/`POSE` and peer `told` streams) are locked by `core/src/abi_check.rs` (exported JSON table) and `test/ffi-abi.mjs`; exported Wasm signatures are generated into `engine/page/core-abi.d.ts` by `node engine/core/gen-abi.mjs` (checked in CI by `node core/gen-abi.mjs --check` and against the built Wasm binary by `test/ffi-abi.mjs`, #1499). There is no Rust/JS mirror left: the procedural car sculptors and their parity check were retired in #2239. With SF packs, heroes, living vehicles, and `fine.rs` meshing, `engine/page/core.wasm` is ~983 kB raw.
 - Clippy is configured in `engine/core/Cargo.toml` (`[lints.rust]` + `[lints.clippy]`) and enforced in CI (`engine-core-clippy` running `cargo clippy --locked --all-targets -- -D warnings` and `--no-default-features --lib -- -D warnings`, #1499).
 
 ## How it is called
@@ -63,7 +63,7 @@ The page's Brotli decoder is a separate crate beside it (`engine/core/brotli`, o
 - Loading: the page compiles the Wasm core once via `WebAssembly.compileStreaming(fetch(url))`
   (with `WebAssembly.compile(arrayBuffer)` fallback) in `engine/page/bay.ts` (`compileCore`), instantiates
   via `WebAssembly.instantiate(module, {})`, and shares the compiled `WebAssembly.Module` to `worker.ts`,
-  `mover.ts`, `streetfaces.ts`, and `robotaxi-maker.ts` (`share` / `shareCore` / `recore`) so workers
+  `mover.ts` and `streetfaces.ts` (`share` / `shareCore` / `recore`) so workers
   instantiate with zero re-fetch and zero re-compile; Node loads `WebAssembly.instantiate(bytes, {})`.
 
 ## What belongs in Rust first (and what does not)
@@ -73,12 +73,12 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
 
 **Always write in Rust (`engine/core`) from day one:**
 
-- **Dense 3D voxel/grid kernels (≥ ~50K cells)**: procedural sculptors (`sculptCoupe`,
-  `sculptKart`, `sculptOjai`), 3D flood fills and BFS (`outside_air`, `support/mod.rs`),
+- **Dense 3D voxel/grid kernels (≥ ~50K cells)**: procedural sculptors (the retired
+  car sculptors were the first, #2239), 3D flood fills and BFS (`outside_air`, `support/mod.rs`),
   morphological sealing/coarsening, greedy face meshing, and 3D prefix sums / smooth-normal
   baking. Flat linear memory, zero GC pauses, and `wasm32` `simd128` beat V8 by 4×–7.5×.
 - **Packed binary codecs and multi-stage pipelines**: RLE/LEB128/base64 decode and encode plus
-  chained steps (`unrun` → `facesWithSmooth`, `sculptOjai` → `coarser` → `encodeRuns`). Keeping
+  chained steps (`unrun` → `facesWithSmooth`, `outside_air` → `coarser`). Keeping
   intermediate grids inside Wasm linear memory eliminates repeated JS typed-array allocations
   and JS↔Wasm marshaling copies.
 - **Deterministic world, tree, and simulation rules** shared across browser Web Workers and
@@ -99,8 +99,8 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
 
 - **Never call `powf`/`exp`/`sin`/`hypot` per voxel in `wasm32`.** Rust on
   `wasm32-unknown-unknown` links software `libm`, which is slower than V8's native C++ libm
-  inside 3D loops (naive Rust `sculptOjai` took 981 ms vs TS 616 ms). Precompute 1D/2D
-  analytical profile tables along X, XY, or XZ outside the inner loop: `sculptOjai` dropped
+  inside 3D loops (a naive Rust car sculptor took 981 ms vs TS 616 ms). Precompute 1D/2D
+  analytical profile tables along X, XY, or XZ outside the inner loop: that sculptor dropped
   from 981 ms to 99.8 ms (**10×** faster than naive Rust, **6.2×** faster than TS).
 - **Reuse `thread_local!` scratch buffers (`RefCell<Scratch>`)** for every repeated per-sector
   or per-blast call (`tree.rs`, `support/mod.rs`, `fine.rs`), and reset large arrays sparsely
@@ -131,7 +131,7 @@ from TypeScript to `engine/core/src/fine.rs` gave 3.6× to 7.5× speedups with b
 | Make one sector of the city (64 cells a side) and encode its tree | 0.78 to 1.61 ms (lod 0..8) |
 | A sector's tree | 19 to 72 kB mean by coarseness, 204 kB at most |
 | Which sectors of a column are worth making (`sector_span`) | 0.03 to 0.26 ms |
-| Fine meshing (`facesWithSmooth`, coupe / Ojai) & sculptors (`fine.rs`) | 32–48 ms smooth, 46–100 ms sculpt |
+| Fine meshing (`facesWithSmooth`, a car-sized shell, `fine.rs`) | 32–48 ms smooth |
 
 `node test/core-time.mjs` prints the sector figures.
 

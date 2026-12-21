@@ -121,7 +121,7 @@ export const BAY = (() => {
   parts.push('wasm=1')
   return `?${parts.join('&')}`
 })()
-/** Query string for standalone fine-core workers (`streetfaces.ts`, `robotaxi-maker.ts`) receiving the page's compiled Wasm module. */
+/** Query string for standalone fine-core workers (`streetfaces.ts`) receiving the page's compiled Wasm module. */
 export const WASM_SHARED_QUERY = '?wasm=1'
 
 /** `&ll=latitude,longitude`: where on Earth the page starts; the Bay where it does not say. */

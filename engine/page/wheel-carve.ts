@@ -1,6 +1,6 @@
 // Pure CPU wheel-well carving and tyre-cylinder helpers (#27, #584, #731): zero GPU/DOM dependencies so workers
 // (`streetfaces.ts`) and Node tests/bakers can run them off the main thread.
-import { outsideAir } from './car-sculpt.ts'
+import { outsideAir } from './voxel-shell.ts'
 import type { Foot, Motor, WheelLook } from './living.ts'
 import { releaseBuffer } from './wasm.ts'
 

@@ -80,7 +80,6 @@ const BOOL_FLAGS = new Set([
   'static',
   'primary-only',
   'allow-blank',
-  'no-surface-mask',
   'sculpted',
 ])
 
@@ -116,7 +115,7 @@ export function formatUsage() {
     '  serve [--port 0] [--workbench-dir <dir>] [--viewport 1280,720] [--quality high] [--idle 1800] [--detached] [--state <file>] [--log <file>]',
     '  reload [--wait] [--restore] [--timeout <ms>] [--state <file>]',
     '  load <fileOrUrl> [--id <id>] [--type vehicle|piece] [--variant <v>] [--core <car-core.json>] [--hi <car_hi.glb>] [--understructure <under.glb>]',
-    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--no-surface-mask] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--doors leftRad,rightRad] [--allow-blank]',
+    '  shot <out.png> [--preset <name>] [--debug beauty|role|material|atlas|normal|deform] [--light <preset>] [--rig-yaw <deg>] [--env podium|city] [--hour <h>] [--scenario <name>] [--variant <v>] [--crop u0,v0,u1,v1|px:x,y,w,h] [--crops] [--baseline <dir|png>] [--probe-size 64|128|256] [--crash-mode field] [--strobe off|red|blue|both] [--paint r,g,b] [--lamps head,brake] [--doors leftRad,rightRad] [--allow-blank]',
     '  knobs [<json|@file>|--reset|--get]',
     '  sweep --knob <name> --values v1,v2,v3 --shot <shotName> [--crop u0,v0,u1,v1|px:x,y,w,h] --out <dir>',
     '  light <preset|json> [--rig-yaw <deg>] [--sun-az <deg>] [--sun-el <deg>] [--gloss <0..1>] [--void <0..1>] [--overcast <0..1>]',
@@ -975,7 +974,7 @@ async function startDetachedDaemon({ workbenchDir = DEFAULT_ASSETS_DIR, viewport
 
 /**
  * Whether daemon `st` would bake with code older than this checkout's: its own modules (`daemonCodeStale`), or the page
- * modules and core Wasm the bake imports (sf/bake-mesh.mjs loads page/fine-core.ts, car-sculpt.ts and the rest), which
+ * modules and core Wasm the bake imports (sf/bake-mesh.mjs loads page/fine-core.ts, voxel-shell.ts and the rest), which
  * a page reload does not refresh in the daemon's process. `startedMs` is when the daemon began loading; a daemon from
  * before it was recorded counts as stale.
  */
@@ -1622,10 +1621,6 @@ async function cmdShot(opts = {}) {
   if (crashMode !== 'field') throw new Error(`--crash-mode must be field (legacy 6-dent mode removed in #1147; got ${crashMode})`)
   const crashSet = await invokeOp(st, 'eval', { expression: `engine.setCrashMode(${JSON.stringify(crashMode)})` }, 'act')
   if (crashSet?.value !== crashMode) throw new Error(`engine.setCrashMode(${crashMode}) returned ${JSON.stringify(crashSet?.value)} (reload the page?)`)
-  // The hero's per-pixel paint/trim mask (#584), likewise set on every shot: an A/B without it never sticks.
-  const surfaceMask = Boolean(opts.surfaceMask ?? !hasFlag('no-surface-mask'))
-  const maskSet = await invokeOp(st, 'eval', { expression: `engine.setSurfaceMask(${surfaceMask})` }, 'act')
-  if (maskSet?.value !== surfaceMask) throw new Error(`engine.setSurfaceMask(${surfaceMask}) returned ${JSON.stringify(maskSet?.value)} (reload the page?)`)
   // The strobes (#584), pinned on every shot like the two above: the page draws this mask, never the clock's, so a
   // frame does not depend on when it was taken. A spec that names none pins them dark.
   const strobe = strobePhase(opts.strobe ?? flag('strobe'))
@@ -1644,7 +1639,7 @@ async function cmdShot(opts = {}) {
   // A shot that stages nothing gets no status back: ask for it, so its hero's paint is put back all the same.
   const renderer = (stagedStatus ?? await invokeTool(st, 'game_ext_workbench_status', {}))?.asset?.renderer
   const isMeshRenderer = renderer === 'sculpted'
-  if (paint || renderer === 'hero-mesh' || isMeshRenderer) {
+  if (paint || isMeshRenderer) {
     const painted = await invokeTool(st, 'game_ext_workbench_action', { action: 'setPaint', params: paint ? { colour: paint, material: null } : { reset: true } })
     if (paint && !painted?.ok) throw new Error(`setPaint ${JSON.stringify(paint)} painted nothing: ${JSON.stringify(painted)}`)
   }
@@ -1764,7 +1759,6 @@ async function cmdShot(opts = {}) {
     out: outFile,
     mode: frame.mode,
     crashMode,
-    surfaceMask,
     strobe: { phase: strobe, mask: lampMask },
     ...(preset ? { preset } : {}),
     ...(variant !== undefined ? { variant: typeof variant === 'number' ? stagedStatus?.asset?.variants?.[variant] ?? variant : variant } : {}),
@@ -1923,7 +1917,6 @@ async function cmdCheck() {
     })
   const health = await checkSessionHealth(st, 'check')
   const asset = (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
-  if (asset?.heroMesh && asset.renderer !== 'hero-mesh' && asset.renderer !== 'sculpted') throw new Error(`Hero mesh inactive: ${JSON.stringify(asset.heroMesh)}`)
 
   let staticChecks = null
   if (hasFlag('static')) {
@@ -2006,8 +1999,6 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
   }
 
   await cmdLoad({ st, file: assetPath, id: resolved.assetId, hotSwap: false, quiet: true })
-  const expectedHero = JSON.parse(readFileSync(assetPath, 'utf8')).heroMesh
-  if (Object.hasOwn(WORKBENCH_SUITES, resolved.suite) && !expectedHero) throw new Error(`${resolved.suite} requires an existing asset with a heroMesh descriptor.`)
 
   if (knobsArg) {
     await cmdKnobs({ st, patch: loadJsonArg(knobsArg), quiet: true })
@@ -2078,7 +2069,6 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
       paint: shot.paint,
       strobe: shot.strobe,
       probeSize: shot.probeSize,
-      surfaceMask: shot.surfaceMask,
       debug: shot.debug,
       crop: shot.crop ?? cropSpec,
       crops: wantAutoCrops,
@@ -2096,8 +2086,7 @@ async function runWith(st, { t0, resolved, outDir, wantAutoCrops, refsArg, glbPa
     }
     const health = await checkSessionHealth(st, `run:${shot.name}`)
     const asset = _stagedAsset ?? (await invokeTool(st, 'game_ext_workbench_status', {}))?.asset
-    if (expectedHero && asset?.renderer !== 'hero-mesh') throw new Error(`Hero renderer inactive after ${shot.name}: ${JSON.stringify(asset?.heroMesh)}`)
-    rendered.push({ name: shot.name, ...info, health, renderer: asset?.renderer, heroMesh: asset?.heroMesh })
+    rendered.push({ name: shot.name, ...info, health, renderer: asset?.renderer })
     saveRun()
     console.error(`Captured ${shot.name} (${rendered.length}/${resolved.shots.length})`)
   }

@@ -545,7 +545,6 @@ if (isMain && !browserOnly) {
         bodies: () => [],
         feet: () => null,
         shocks: [],
-        robotaxis: Promise.resolve([]),
         facePool: { attach: () => ({ get: () => ({ postMessage() {} }), touch() {}, end() {}, live: false }) },
       })
       const view = { eye: [500, 45, 50], forward: [1, 0, 0], right: [0, 0, 1], up: [0, 1, 0], aspect: 1.5, tanHalf: 0.6 }
@@ -728,7 +727,6 @@ if (isMain && !browserOnly) {
         bodies: () => [],
         feet: () => null,
         shocks: [],
-        robotaxis: Promise.resolve([]),
         facePool: { attach: () => ({ get: () => ({ postMessage() {} }), touch() {}, end() {}, live: false }) },
       })
       const view = { eye: [550, 45, 700], forward: [0, 0, 1], right: [1, 0, 0], up: [0, 1, 0], aspect: 1.5, tanHalf: 0.6 }

@@ -209,6 +209,8 @@ async function runHeadlessStreet(opts, fn) {
     saloon: createMockCarModel('saloon', 'car', 44, 18, 15),
     suv: createMockCarModel('suv', 'car', 46, 19, 17),
     van: createMockCarModel('van', 'van', 50, 19, 20),
+    // The robotaxi service drives its record's car only when that ships a sculpted package (#2239): no procedural stand-in.
+    paymo: createMockCarModel('paymo', 'robotaxi', 46, 19, 17),
   }
   if (opts.transit) cars.streetcar = createMockCarModel('streetcar', 'tram', 142, 27, 34)
   Object.assign(cars, opts.extraCars)

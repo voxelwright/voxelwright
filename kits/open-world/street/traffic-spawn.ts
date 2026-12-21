@@ -99,6 +99,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
   } = tc.world
   const {
     ready,
+    drawable,
     patrolCar,
     serviceById,
     robotaxiModels,
@@ -111,7 +112,6 @@ export function createTrafficSpawn(tc: TrafficShared) {
     askedAhead,
     preFallbackKeys,
     KITS_ON,
-    streetMesh,
     isHuskModel,
     ownWheelsOf,
     huskWheelsOf,
@@ -149,7 +149,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
     return best
   }
   const carModels = () => {
-    const only = tc.o.onlyModel ? ready.get(tc.o.onlyModel) : undefined
+    const only = tc.o.onlyModel ? drawable(ready.get(tc.o.onlyModel)) : undefined
     if (only) return [only]
     return tc.models.library
       .filter((c) => c.kind === 'car')
@@ -157,7 +157,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       .filter((m): m is Model => Boolean(m && tc.models.inCast(m) && !onlyPolice(m)))
   }
   const mixOf = (r: Road, cars: Model[]): Model => {
-    const only = tc.o.onlyModel ? ready.get(tc.o.onlyModel) : undefined
+    const only = tc.o.onlyModel ? drawable(ready.get(tc.o.onlyModel)) : undefined
     if (only) return only
     let totalW = 0
     const weights: [Model, number][] = []
@@ -176,7 +176,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
         return weights[weights.length - 1][0]
       }
     }
-    const roll = tc.random(), get = (id: string) => ready.get(id)
+    const roll = tc.random(), get = (id: string) => drawable(ready.get(id))
     if (r.cls >= 1 && !(r.flags & 4)) {
       if (roll > 0.88 && get('van')) return get('van')!
       if (roll > 0.85 && get('truck')) return get('truck')!
@@ -641,7 +641,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
             }
             const g = tc.o.land.ground_at(Math.round(s.x), Math.round(s.z))
             if (g <= -25) continue
-            const van = tc.o.onlyModel ? undefined : ready.get('van')
+            const van = tc.o.onlyModel ? undefined : drawable(ready.get('van'))
             const m = van && chance(s.seed, 8) < 0.08 ? van : pickStable(s.seed, cars)
             const paint = pickCivilianPaint(m, () => chance(s.seed, 5), () => chance(s.seed, 6))
             if (tc.parkLiveBoxes.length && overlapsLiveVehicle({ x: s.x, z: s.z, yaw: s.yaw, long: m.long, wide: m.wide }, tc.parkLiveBoxes)) continue
@@ -751,7 +751,7 @@ export function createTrafficSpawn(tc: TrafficShared) {
       if (m.kind !== 'robotaxi' && m.kind !== 'truck' && emergencyShare > 0 && tc.random() < emergencyShare && activeEmergencyCount < maxAmbientEmergency) {
         const isPolice = policeScale > 0 && tc.random() < policeShare / (policeShare + ambShare)
         emergency = isPolice ? 'police' : 'ambulance'
-        if (emergency === 'ambulance' && ready.get('van')) m = ready.get('van')!
+        if (emergency === 'ambulance') m = drawable(ready.get('van')) ?? m
         else if (emergency === 'police') m = patrolCar() ?? m
         activeEmergencyCount++
       }

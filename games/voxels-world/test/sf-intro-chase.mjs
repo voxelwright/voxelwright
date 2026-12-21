@@ -2,7 +2,7 @@
 // Chrome with WebGPU. Three legs on one page:
 //
 //   pack      the K3 is driven for the player from `--from` to the handover (`--handover`); every sample, every police
-//             car on the street is the Caliber Interceptor (`patrol`), the pack keeps up behind the K3 (each car within
+//             car on the street is the release's police model (`street.policeModel()`), the pack keeps up behind the K3 (each car within
 //             its gap and PACK_SLACK_M), the K3 holds its lane, and the handover happens.
 //   roadblock the K3 is put on 101 South before the block and driven into it by the check (standing in for the player:
 //             the same input the player has, the core's own steering); the block must wreck it, and it must be put back

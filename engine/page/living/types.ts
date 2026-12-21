@@ -13,11 +13,11 @@ import type { DeformState, VehicleDeformation } from "../crash-field.ts"
 import { actions, type ActionId } from "../actions.ts"
 import type { Footprint } from "../hud-enter.ts"
 import { exposedFaces, kitStats, lookWork, type LookKit } from "../look-kit.ts"
-import { outsideAir } from "../car-sculpt.ts"
+import { outsideAir } from "../voxel-shell.ts"
 import type { Answer } from "../mover.ts"
 import type { CockpitState } from "../cockpit.ts"
 import type { DriveTouch } from "../drive-touch.ts"
-import type { HeroPlane, HeroRenderer } from "../hero-mesh.ts"
+import type { HeroPlane } from "../hero-vehicle.ts"
 import type { WheelProfile } from "../wheel-carve.ts"
 
 export const DRIVE_CAM_MODES = ['close', 'far', 'hood', 'bumper', 'seat', 'cinema'] as const
@@ -290,7 +290,7 @@ export function powertrainOf(thing: { name?: string; powertrain?: Powertrain } |
   const n = (thing?.name ?? '').toLowerCase()
   if (/\bj[äa]ger t-pose\b/.test(n.normalize('NFC'))) return 'electric'
   if (/\b(e-?scooter|scooter|voltzip|kick ?scooter)\b/.test(n)) return 'scooter'
-  if (/\b(paymo|robotaxi|ojai|electric|ev|pious|hybrid|marconi)\b/.test(n)) return 'electric'
+  if (/\b(paymo|robotaxi|electric|ev|pious|hybrid|marconi)\b/.test(n)) return 'electric'
   return 'combustion'
 }
 
@@ -560,7 +560,7 @@ export interface Living {
   driverDoor?(thing: Thing): import('../car-entry.ts').DriverDoor | undefined
   heroStatus(thing: Thing): { status: string; error?: string }
   /** The looks worn lately and what each was (#958, `wear`), and the street's kits made ahead (look-kit.ts `kitStats`): read by the play gate. */
-  readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats; readonly occupancy: ReturnType<HeroRenderer['occupancyWrites']> | null }
+  readonly arrivals: { worn: readonly { kit: boolean; late: boolean; ms: number; at: number; scans: number; cells: number; faces: number; glass: number; dents: number; windows: number }[]; kits: typeof kitStats; readonly occupancy: null }
   /** Takes a thing out of the world at once, leaving nothing (a parked car that is drawn again where it stood, #450). On this page's own solver only. */
   vanish(thing: Thing, opts?: { suppressDismount?: boolean }): void
   /** Whether a thing was cut and lives on (#332), as the core said on its last birth: drawn as its own cells, never its look. */

@@ -7,56 +7,19 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { SIDE, World } from '../page/world.ts'
 import { rows } from '../page/edits.ts'
-import { setStreetMesh, STREET_MESH_CONSTRAINED_DIST, STREET_MESH_DIST, STREET_MESH_HYSTERESIS, streetMeshWanted } from '../page/street-mesh.ts'
 import { readSource } from './lib/page-source.mjs'
 
 const read = (rel) => readSource(new URL(rel, import.meta.url), 'utf8')
 
-test('sleeping mesh cars default on for all devices (160 m unconstrained, 100 m constrained iOS/iPadOS/mobile) with hysteresis', () => {
-  const mainSrc = read('../../games/voxels-world/places/sf/main.ts')
-  assert.match(
-    mainSrc,
-    /initialStreetMeshOn:\s*query\.get\('streetMesh'\)\s*!==\s*'0'/,
-    'streetMesh defaults on for all devices (including constrained iOS/iPadOS/mobile) so sleeping hero cars match awake hero cars',
-  )
-  assert.match(
-    mainSrc,
-    /HERO_GLASS_MAX\s*=\s*Math\.max\(0,\s*Number\(query\.get\('heroGlassMax'\)\s*\?\?\s*\(phone \? 3 : 6\)\)/,
-    'HERO_GLASS_MAX caps see-through glass target copies to 3 on constrained devices and 6 on desktop',
-  )
-  assert.ok(STREET_MESH_DIST >= 1600, `STREET_MESH_DIST (${STREET_MESH_DIST}) should cover at least 160 m on unconstrained desktop`)
-  assert.ok(STREET_MESH_CONSTRAINED_DIST >= 1000, `STREET_MESH_CONSTRAINED_DIST (${STREET_MESH_CONSTRAINED_DIST}) should cover at least 100 m on constrained iOS/iPadOS/mobile`)
-  assert.ok(STREET_MESH_HYSTERESIS > 1, 'STREET_MESH_HYSTERESIS prevents mesh<->voxel boundary flicker')
-  setStreetMesh(true)
-  try {
-    for (const max of [STREET_MESH_DIST, STREET_MESH_CONSTRAINED_DIST]) {
-      assert.equal(streetMeshWanted(true, max - 1, max, false), true)
-      assert.equal(streetMeshWanted(true, max + 1, max, false), false)
-      assert.equal(
-        streetMeshWanted(true, Math.floor(max * 1.1), max, true),
-        true,
-        'an already-drawn sleeping mesh car stays a mesh through the hysteresis margin',
-      )
-      assert.equal(
-        streetMeshWanted(true, Math.ceil(max * STREET_MESH_HYSTERESIS) + 1, max, true),
-        false,
-      )
-    }
-  } finally {
-    setStreetMesh(false)
-  }
-})
-
-test('non-mesh sleeping cars carve wheel wells on their finest exterior LOD on all devices and always feed 3D wheels', () => {
+test('sleeping voxel cars carve wheel wells on their finest exterior LOD on all devices and always feed 3D wheels', () => {
   const streetSrc = read('../../kits/open-world/street/models-render.ts')
   const streetfacesSrc = read('../page/streetfaces.ts')
   const livingWiringSrc = read('../../games/voxels-world/places/sf/main/living-wiring.ts')
-  assert.match(streetSrc, /carveSleeping\s*=\s*!m\.heroMesh\s*&&\s*ext\.length > 0/, 'street.ts carves finest sleeping non-mesh LOD on all devices')
+  assert.match(streetSrc, /carveSleeping\s*=\s*ext\.length > 0/, 'street.ts carves the finest sleeping LOD on all devices')
   assert.match(streetSrc, /carvedProfiles\.set\(e.data.key, e.data.wheelProfile\)/, 'retain the carved profile')
   assert.match(read('../../kits/open-world/street/traffic-wake.ts'), /got\.wheelProfile && carvedProfiles\.has\(/, 'waking a car respects the carved profile')
-  assert.match(streetSrc, /meshMaxDist\s*=\s*DEVICE === 'phone' \? STREET_MESH_CONSTRAINED_DIST : STREET_MESH_DIST/, 'street.ts uses 100 m constrained / 160 m unconstrained mesh reach')
   assert.match(streetfacesSrc, /if\s*\(data\.carve\)/, 'streetfaces.ts supports wheel-well carving during face meshing')
-  assert.match(livingWiringSrc, /for\s*\(const w of streetLife \? streetLife\.meshWheels\(\) : \[\]\)/, 'living-wiring.ts feeds streetLife.meshWheels() even when no hero mesh cars are active')
+  assert.match(livingWiringSrc, /for\s*\(const w of streetLife \? streetLife\.meshWheels\(\) : \[\]\)/, 'living-wiring.ts always feeds streetLife.meshWheels()')
 })
 
 test('finer-level lacking columns stay MISSING (never hiding coarser buildings behind empty water) and wake immediately on tile arrival', () => {

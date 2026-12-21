@@ -4,7 +4,7 @@ import type { Footprint } from "../../../engine/page/hud-enter.ts"
 import type { CoarseOccupancyGrid, VehicleHero, HeroOwnership, HeroSubMeshDescriptor, WornHero } from "../../../engine/page/hero-vehicle.ts"
 import type { cockpit } from "../../../engine/page/cockpit.ts"
 import type { VehicleDamageSnapshot } from "../../../engine/page/vehicle-damage.ts"
-import type { HeroPlane, HeroRenderer, HeroSkin } from "../../../engine/page/hero-mesh.ts"
+import type { HeroPlane, HeroSkin } from "../../../engine/page/hero-vehicle.ts"
 import type { CrashWheel, DeformState, VehicleDeformation } from "../../../engine/page/crash-field.ts"
 import type { DriveCamMode, createDriveCam } from "../drive-cam.ts"
 import type { DriveTouch } from "../../../engine/page/drive-touch.ts"
@@ -286,7 +286,6 @@ export interface LivingShared {
   origBorns: Map<number, [number, number, number]>
   origSkins: Map<number, OrigSkin>
   heroGeneration: number
-  heroRenderer: HeroRenderer | undefined
   heroStatus: WeakMap<Thing, { status: "loading" | "ready" | "failed"; error?: string }>
   chunkSkins: Map<number, ChunkSkin>
   smolderingWrecks: Map<number, { age: number; maxAge: number; hoodFromCom: [number, number, number] }>

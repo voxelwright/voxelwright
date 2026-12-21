@@ -1,6 +1,6 @@
-import { releaseBuffer } from "../wasm.ts"
+import { releaseBuffer } from "./wasm.ts"
 // Hero mesh thermal/burn glow accumulation and slab diffusion (#1500).
-import type { V3 } from "./format.ts"
+type V3 = readonly [number, number, number]
 
 export class HeroHeat {
   /** Backing 3D grid resolution (coarse 10 cm for hero vehicles, or 1:1 when `scale === 1`). */

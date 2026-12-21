@@ -1,7 +1,6 @@
 // Thin zero-dependency bridge to the Rust/Wasm fine-voxel operations in `core.wasm` (#139):
 // face meshing (`fine.ts`), smooth corner normals (`fine.ts`), base64/LEB128 RLE decode/encode (`runs.ts`,
-// `robotaxi.ts`), shell-preserving coarsening (`car-sculpt.ts`), and procedural vehicle sculptors
-// (`car-sculpt.ts`, `ojai-sculpt.ts`).
+// `robotaxi.ts`), and shell-preserving coarsening and outside air (`voxel-shell.ts`).
 //
 // Works on the main page (reusing `main.ts`'s already-instantiated `core.wasm` via `useFineCore`), in Web Workers
 // (`loadFineCore` fetching `./core.wasm`), and synchronously in Node (`getFineCore` via `process.getBuiltinModule`
@@ -16,12 +15,12 @@ export type FineCore = CoreSubset<
   | 'fine_cells_room' | 'fine_cells_ptr' | 'fine_out_cells_ptr'
   | 'fine_bytes_room' | 'fine_bytes_ptr' | 'fine_bytes_len'
   | 'fine_palette_room' | 'fine_palette_ptr' | 'fine_palette_len'
-  | 'fine_params_room' | 'fine_faces_ptr' | 'fine_smooth_ptr' | 'fine_filled'
+  | 'fine_faces_ptr' | 'fine_smooth_ptr' | 'fine_filled'
   | 'fine_swap_out_to_cells' | 'fine_unrun_b64' | 'fine_encode_runs'
   | 'fine_faces' | 'fine_faces_smooth'
   | 'fine_surface_room' | 'fine_surface_ptr' | 'fine_surface_len'
   | 'fine_faces_smooth_baked' | 'fine_decode_surface_b64' | 'fine_encode_surface_b64'
-  | 'fine_coarser' | 'fine_sculpt_coupe' | 'fine_sculpt_kart' | 'fine_sculpt_ojai'
+  | 'fine_coarser'
   | 'bake_verts_room' | 'bake_indices_room' | 'bake_uvs_room' | 'bake_tex_room' | 'bake_mr_room'
   | 'bake_mesh' | 'bake_posed_verts_ptr' | 'bake_normal_axes_ptr' | 'bake_metrics_ptr'
   | 'bake_raster_views' | 'bake_views_rgba_ptr' | 'bake_views_mr_ptr'
@@ -33,35 +32,6 @@ export type FineCore = CoreSubset<
   | 'bake_error_ptr' | 'bake_error_len' | 'source_max_vertices' | 'source_max_triangles'
 >
 
-export interface FineCoupeParams {
-  L: number
-  H: number
-  W: number
-  per: number
-  wheels: readonly [number, number]
-  wheelY: number
-  wheelR: number
-  tyreW: number
-  eye: readonly [number, number, number]
-  paint: number
-}
-
-export interface FineOjaiParams {
-  livery: { body: number; roof: number; accent: number; text: number; trim: number }
-  badge?: string
-  spec: {
-    L: number
-    H: number
-    W: number
-    per: number
-    wheels: readonly [number, number]
-    wheelY: number
-    wheelR: number
-    tyreW: number
-    domeOffset: readonly [number, number, number]
-  }
-}
-
 let active: FineCore | null = null
 let loading: Promise<FineCore | null> | null = null
 let nodeTried = false
@@ -70,7 +40,7 @@ const asciiDecoder = new TextDecoder('ascii')
 
 function hasFineExports(x: unknown): x is FineCore {
   const c = x as Partial<FineCore> | null | undefined
-  return !!c && typeof c.fine_faces === 'function' && typeof c.fine_sculpt_ojai === 'function' && c.memory instanceof WebAssembly.Memory
+  return !!c && typeof c.fine_faces === 'function' && typeof c.fine_coarser === 'function' && c.memory instanceof WebAssembly.Memory
 }
 
 /** Reports whether fine-voxel operations are running on `core.wasm` or fell back to TypeScript, plus any load error (#392). */
@@ -170,23 +140,6 @@ function readEncodedRuns(c: FineCore, b64Len: number): { palette: number[]; runs
   return { palette, runs }
 }
 
-function writeCoupeParams(c: FineCore, o: FineCoupeParams): void {
-  const ptr = c.fine_params_room(13)
-  wasmView(Float64Array, c.memory, ptr, 13).set([
-    o.L, o.H, o.W, o.per, o.wheels[0], o.wheels[1], o.wheelY, o.wheelR, o.tyreW, o.eye[0], o.eye[1], o.eye[2], o.paint,
-  ])
-}
-
-function writeOjaiParams(c: FineCore, o: FineOjaiParams): void {
-  const s = o.spec, l = o.livery
-  const ptr = c.fine_params_room(16)
-  wasmView(Float64Array, c.memory, ptr, 16).set([
-    s.L, s.H, s.W, s.per, s.wheels[0], s.wheels[1], s.wheelY, s.wheelR, s.tyreW,
-    s.domeOffset[0], s.domeOffset[1],
-    l.body, l.roof, l.accent, l.text, l.trim,
-  ])
-  writeAscii(c, o.badge ?? '')
-}
 
 export function wasmFaces(cells: Uint16Array, [w, h, d]: readonly [number, number, number]): Uint32Array<ArrayBuffer> | null {
   const c = getFineCore()
@@ -317,94 +270,6 @@ export function wasmCoarser(kinds: ArrayLike<number>, [w, h, d]: readonly [numbe
   return { kinds: out, size }
 }
 
-export function wasmSculptCoupe(o: FineCoupeParams): { cells: Uint16Array<ArrayBuffer>; size: [number, number, number] } | null {
-  const c = getFineCore()
-  if (!c) return null
-  writeCoupeParams(c, o)
-  const packed = c.fine_sculpt_coupe()
-  if (!packed) return null
-  const size = unpackSize(packed)
-  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
-  return { cells, size }
-}
-
-/** Worker fast-path for `summon.ts`: sculpts the coupe, builds its coarse 10 cm body, and bakes smooth faces in one Wasm pass. */
-export function wasmSculptCoupeBundle(o: FineCoupeParams, coarserBy: number, reach = 5): {
-  cells: Uint16Array<ArrayBuffer>
-  size: [number, number, number]
-  coarseKinds: Uint16Array<ArrayBuffer>
-  coarseSize: [number, number, number]
-  faces: Uint32Array<ArrayBuffer>
-  smooth: Uint32Array<ArrayBuffer>
-  filled: number
-} | null {
-  const c = getFineCore()
-  if (!c) return null
-  writeCoupeParams(c, o)
-  const packed = c.fine_sculpt_coupe()
-  if (!packed) return null
-  const size = unpackSize(packed)
-  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
-  const cPacked = c.fine_coarser(size[0], size[1], size[2], coarserBy)
-  const coarseSize = unpackSize(cPacked)
-  const coarseKinds = wasmView(Uint16Array, c.memory, c.fine_out_cells_ptr(), coarseSize[0] * coarseSize[1] * coarseSize[2]).slice()
-  const count = c.fine_faces_smooth(size[0], size[1], size[2], reach)
-  const faces = wasmView(Uint32Array, c.memory, c.fine_faces_ptr(), count * 2).slice()
-  const smooth = wasmView(Uint32Array, c.memory, c.fine_smooth_ptr(), count * 4).slice()
-  return { cells, size, coarseKinds, coarseSize, faces, smooth, filled: c.fine_filled() }
-}
-
-export function wasmSculptKart(paint: number, per = 4): { cells: Uint16Array<ArrayBuffer>; size: [number, number, number] } | null {
-  const c = getFineCore()
-  if (!c) return null
-  const packed = c.fine_sculpt_kart(paint, per)
-  if (!packed) return null
-  const size = unpackSize(packed)
-  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
-  return { cells, size }
-}
-
-export function wasmSculptOjai(o: FineOjaiParams): { cells: Uint16Array<ArrayBuffer>; size: [number, number, number] } | null {
-  const c = getFineCore()
-  if (!c) return null
-  writeOjaiParams(c, o)
-  const packed = c.fine_sculpt_ojai()
-  if (!packed) return null
-  const size = unpackSize(packed)
-  const cells = wasmView(Uint16Array, c.memory, c.fine_cells_ptr(), size[0] * size[1] * size[2]).slice()
-  return { cells, size }
-}
-
-/** Zero-copy Wasm pipeline for `buildRobotaxiModel`: sculpts the Ojai and RLE-encodes all three LODs (per=4, 2, 1) in Wasm memory. */
-export function wasmBuildOjaiLods(o: FineOjaiParams): {
-  size4: [number, number, number]
-  look4: { palette: number[]; runs: string }
-  size2: [number, number, number]
-  look2: { palette: number[]; runs: string }
-  size1: [number, number, number]
-  look1: { palette: number[]; runs: string }
-} | null {
-  const c = getFineCore()
-  if (!c) return null
-  writeOjaiParams(c, o)
-  const p4 = c.fine_sculpt_ojai()
-  if (!p4) return null
-  const size4 = unpackSize(p4)
-  const b4 = c.fine_encode_runs(size4[0] * size4[1] * size4[2], 0)
-  const look4 = readEncodedRuns(c, b4)
-
-  const p2 = c.fine_coarser(size4[0], size4[1], size4[2], 2)
-  const size2 = unpackSize(p2)
-  const b2 = c.fine_encode_runs(size2[0] * size2[1] * size2[2], 1)
-  const look2 = readEncodedRuns(c, b2)
-
-  const p1 = c.fine_coarser(size4[0], size4[1], size4[2], 4)
-  const size1 = unpackSize(p1)
-  const b1 = c.fine_encode_runs(size1[0] * size1[1] * size1[2], 1)
-  const look1 = readEncodedRuns(c, b1)
-
-  return { size4, look4, size2, look2, size1, look1 }
-}
 
 export interface BakeMeshOptions {
   long?: number

@@ -14,12 +14,9 @@ import type { Born } from './told.ts'
 import type { Shock } from './residents.ts'
 import type { LodStats } from '../sf-walks.mjs'
 import type { SharedLent } from './lent.ts'
-import type { RobotaxiModel } from './robotaxi.ts'
 import type { DriverProfile, EmergencyKind, PedestrianNearMissCue, TrafficAiStats } from './traffic-ai.ts'
 import type { JunctionRouter, MacroArchetype, RouterOptions } from './junction-graph.ts'
 import type { RivalState } from './race-ai.ts'
-import type { StreetMeshCar } from './street-mesh.ts'
-import type { HeroRenderer } from './hero-mesh.ts'
 import type { WheelVehicle } from './wheels.ts'
 import type { HuskCarPose } from './husk-car.ts'
 // ── Generational Entity Handles ──────────────────────────────────────────────
@@ -415,14 +412,9 @@ export interface Look {
 }
 
 export interface Model {
-  heroMesh?: VehicleHero['descriptor']
-  heroCharts?: VehicleHero['charts']
   heroRestBox?: { size: [number, number, number]; per: number; low: [number, number, number] }
-  mechanical?: unknown
   heroWheels?: unknown
   wheelProfile?: unknown
-  heroSubMeshes?: unknown
-  heroCockpit?: unknown
   heroLivery?: { variant?: string }
   /** The release's full mesh packs (HSK1), read by the pack residency. */
   husk?: { desktop?: { url: string; sha256: string }; phone?: { url: string; sha256: string }; wheel?: { url: string; sha256: string } }
@@ -694,9 +686,10 @@ export interface Street {
    * keep traffic moving but defer reactions against the old body poses. */
   frame(dt: number, view: View, solverPending?: boolean): void
   readonly parkedCars?: ReadonlyMap<number, Car>
-  meshCars(view: View): readonly StreetMeshCar[]
   /** Cars within `r` cells of `eye`, nearest first, with what drew each on the last frame (feedback reports, #1679). */
   nearCars?(eye: readonly number[], r?: number): NearCarFact[]
+  /** Once a frame, after `frame`: which cars the mesh pass draws and the wheels drawn under them. */
+  meshFrame(): void
   meshWheels(): readonly WheelVehicle[]
   huskCars(id: string, out: HuskCarPose[]): HuskCarPose[]
   /** Writes each car model's nearest need (cells from `eye`) into `out`, for husk-residency.ts. */
@@ -815,7 +808,6 @@ export interface StreetOptions {
   hud: Hud
   input: Input
   faces?: (kinds: Uint16Array, size: readonly [number, number, number], born: Born) => void
-  robotaxis?: Promise<readonly RobotaxiModel[]>
   onNearMiss?: (info: NearMiss) => void
   onCrash?: (info: StreetCrash) => void
   onPlayerCollision?: (speed: number, at: readonly number[], inVehicle: boolean) => void
@@ -830,6 +822,5 @@ export interface StreetOptions {
   suppressEnter?: () => boolean
   velocity?: () => readonly [number, number]
   junctions?: (opts: RouterOptions) => Promise<JunctionRouter>
-  heroRenderer?: () => Promise<HeroRenderer>
   onlyModel?: string
 }

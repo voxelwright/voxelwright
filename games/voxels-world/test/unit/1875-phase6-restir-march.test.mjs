@@ -304,7 +304,6 @@ test('Phase 6 GI is quarantined for post-v1 with 0 VRAM, 0 pipelines, and 0 lega
       getGrass: () => null,
       getFolk: () => ({ hasSkinned: true, prepare: () => true, castShadows() {}, characters: { recordGiProbe(_e, p) { probed.push(p) } } }),
       getFalling: () => null,
-      getHeroRenderer: () => undefined,
       getShaderProbeGpu: () => null,
       getPortalDraw: () => null,
       getPillars: () => null,

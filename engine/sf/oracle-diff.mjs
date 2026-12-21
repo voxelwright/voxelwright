@@ -899,45 +899,6 @@ export function reflectionStraightness(normals, paint, W, H, ss = 1, opts = {}) 
   return weight ? { wobbleDeg: +(sum / weight).toFixed(2), weight: +(weight / (ss * ss)).toFixed(0) } : { wobbleDeg: null, weight: 0 }
 }
 
-// ── Pick blame ──
-
-/** The exterior HMS1 (for a triangle's part) and the surface mask (for its texel), read once per asset. */
-export async function loadHeroLookup(assetPath) {
-  const { dirname: dir } = await import('node:path')
-  const { decodeMesh } = await import('../page/hero-mesh.ts')
-  const { readPng } = await import('./detail.mjs')
-  const record = JSON.parse(readFileSync(assetPath, 'utf8'))
-  const base = dir(assetPath)
-  let mesh = null, mask = null
-  try {
-    const bytes = readFileSync(join(base, record.heroMesh.url))
-    const m = decodeMesh(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
-    mesh = { vertices: m.vertices, indices: new Uint16Array(m.indices.buffer, m.indices.byteOffset, m.indices.byteLength / 2) }
-  } catch { mesh = null }
-  try { if (record.heroSurfaceMask?.url) mask = readPng(readFileSync(join(base, record.heroSurfaceMask.url))) } catch { mask = null }
-  return { mesh, mask }
-}
-
-/** Raw pick metadata for a blob: layer, part, subrole, uv, rest, and the surface-mask texel when there is one. */
-export function summarizePick(res, lookup = {}) {
-  const h = res?.hero
-  if (!h) return { hit: Boolean(res?.hit), label: res?.label ?? null }
-  const out = { hit: true, label: res.label, layer: ORACLE_LAYERS[h.layer] ?? h.layer, subrole: h.subrole, uv: h.uv, rest: h.rest,
-    triangle: h.triangle, distanceCells: h.distanceCells, part: null, maskTexel: null }
-  const { mesh, mask } = lookup
-  // The triangle indexes the exterior skin only if its corner's tags agree with the pick's own layer and subrole.
-  if (mesh && Number.isInteger(h.triangle) && h.triangle * 3 + 2 < mesh.indices.length) {
-    const v = mesh.indices[h.triangle * 3] * 20
-    if (mesh.vertices[v + 16] === h.layer && mesh.vertices[v + 18] === h.subrole) out.part = mesh.vertices[v + 19]
-  }
-  if (mask && out.part !== null && Array.isArray(h.uv)) {
-    const x = Math.max(0, Math.min(mask.width - 1, Math.floor(h.uv[0] * mask.width)))
-    const y = Math.max(0, Math.min(mask.height - 1, Math.floor(h.uv[1] * mask.height)))
-    out.maskTexel = Array.from(mask.data.subarray((y * mask.width + x) * 4, (y * mask.width + x) * 4 + 4))
-  }
-  return out
-}
-
 // ── Overlays ──
 
 const CHANNEL_COLOUR = { albedo: [255, 70, 200], normal: [60, 200, 255], silhouette: [255, 190, 40] }

@@ -15,8 +15,6 @@ import type { Grass } from '../../../../../engine/page/grass.ts'
 import type { GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import type { BrickSurfacePass } from '../../../../../engine/page/brick-surface.ts'
 import type { World } from '../../../../../engine/page/world.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
-import type { HeroPosed } from '../../../../../engine/page/hero-vehicle.ts'
 import type { Marcher, MarcherDrawExtra, OverlayTemporal, View } from '../../../../../engine/page/march.ts'
 import type { People, Person } from '../../../../../engine/page/people.ts'
 import type { BudgetTier, QualityFeatures, QualityProfile } from '../../../../../engine/page/perf-mode.ts'
@@ -126,7 +124,6 @@ export interface SceneRendererDeps {
   readonly ensureShallowWaterWakes?: () => Promise<void> | void
   readonly getFolk: () => People | null
   readonly getFalling: () => Pieces | null
-  readonly getHeroRenderer: () => HeroRenderer | undefined
   readonly getShaderProbeGpu: () => ShaderProbeGpu | null
   readonly getPortalDraw: () => ((encoder: GPUCommandEncoder, to: Offscreen, v: View, time: number, timing?: GPURenderPassTimestampWrites, velocity?: GPUTextureView | null) => boolean) | null
   readonly getPillars: () => PillarsLoop | null
@@ -147,7 +144,6 @@ export interface ScenePassInput {
   timedPhase: number
   timedBase: boolean
   timedPace: boolean
-  streetMeshCars?: readonly HeroPosed[]
   resetInProgress?: boolean
 }
 
@@ -187,7 +183,6 @@ export interface ScenePassOut {
   restirRan: boolean
   contactShadowsActive: boolean
   windowed: boolean
-  readonly heroPieces: readonly Piece[]
 }
 
 export interface SceneRenderer {

@@ -1395,7 +1395,7 @@ function writeAnchoredViewProj(out: Float32Array, offset: number, c: View, eyeLo
   const ty = -(ux * ex + uy * ey + uz * ez)
   const tz = -(bx * ex + by * ey + bz * ez)
   const fx = f / aspect
-  // Column-major infinite reversed-Z VP = P * V matching frame-hero-view.ts writeViewProjection.
+  // Column-major infinite reversed-Z VP = P * V (the same layout the retired hero renderer used).
   out[offset + 0] = fx * rx; out[offset + 1] = f * ux; out[offset + 2] = 0; out[offset + 3] = -bx
   out[offset + 4] = fx * ry; out[offset + 5] = f * uy; out[offset + 6] = 0; out[offset + 7] = -by
   out[offset + 8] = fx * rz; out[offset + 9] = f * uz; out[offset + 10] = 0; out[offset + 11] = -bz

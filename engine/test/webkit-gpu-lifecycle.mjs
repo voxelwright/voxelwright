@@ -773,132 +773,14 @@ console.log('\n5. WebKit fragment output / color-target compatibility (#1267)')
 // ── 6. WebKit #1573 Metal compile-queue stall & boot-probe guards ───────────────────────────────────────────────────
 console.log('\n6. WebKit #1573 Metal compile-queue stall & boot-probe guards')
 {
-  // 6a: createHeroRenderer with WebKit active-mode HeroWarmOptions compiles <= 16 pipelines (not 69),
-  // keeps maxInFlight === 1, includes active-mode damage/cap/clipped-glass variants (no cold sync stall on first crash),
-  // skips unused mirrored/detailAtlas/inactive velocityMode/background secondary storm, and upgrades cleanly via warmMode().
-  const { createHeroRenderer } = await import('../page/hero-mesh.ts')
-  let inFlight = 0
-  let maxInFlight = 0
-  const compiledDescs = []
-  const heroDev = {
-    lost: new Promise(() => {}),
-    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
-    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createBindGroupLayout: () => ({}),
-    createPipelineLayout: () => ({}),
-    createSampler: () => ({}),
-    createBindGroup: () => ({}),
-    createBuffer: (d) => ({ ...d, destroy() {} }),
-    createTexture: (d) => ({ ...d, createView: () => ({}), destroy() {} }),
-    createRenderPipeline: () => { throw new Error('sync createRenderPipeline forbidden in hero warmup') },
-    createRenderPipelineAsync: async (desc) => {
-      inFlight++
-      if (inFlight > maxInFlight) maxInFlight = inFlight
-      compiledDescs.push(desc)
-      await new Promise((r) => setTimeout(r, 1))
-      inFlight--
-      return { label: desc.label }
-    },
-    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
-  }
-  const fetchStub = async () => new Response(new Uint8Array(0), { status: 404 })
-  // Parse `hero-${kind}/${format}/${mirrored}/${cap}/${debug}/${sceneLighting}/${side}/${detailAtlas}...`
-  const parseHeroLabel = (label) => {
-    const parts = String(label ?? '').replace(/^hero-/, '').split('/')
-    return {
-      kind: parts[0],
-      format: parts[1],
-      mirrored: parts[2] === 'true',
-      cap: parts[3] === 'true',
-      side: Number(parts[6] ?? 0),
-      detailAtlas: parts[7] === 'true',
-    }
-  }
-  const hero = await createHeroRenderer(heroDev, fetchStub, 'rg11b10ufloat', {
-    velocityMode: 'colour',
-    aux: false,
-    mirrored: false,
-    detailAtlas: false,
-    damageEager: true,
-    backgroundSecondary: false,
-  })
-  await new Promise((r) => setTimeout(r, 60))
-  const bootParsed = compiledDescs.map((d) => parseHeroLabel(d.label))
-  check(compiledDescs.length === 12,
-    `WebKit min-tier hero-mesh warmup compiles exact 12 active+damage pipelines (got ${compiledDescs.length}, down from 69)`)
-  check(maxInFlight === 1, `WebKit hero-mesh compiles strictly 1 pipeline at a time (maxInFlight=${maxInFlight})`)
-  check(bootParsed.every((p) => p.format === 'rg11b10ufloat'),
-    'WebKit warmup binds real rg11b10ufloat format in pipeline keys')
-  check(bootParsed.some((p) => p.kind === 'colour' && p.cap === true),
-    'WebKit warmup includes cut-surface cap:true variant (no sync stall on first car cut)')
-  check(bootParsed.some((p) => p.kind === 'colour' && p.side === 1) && bootParsed.some((p) => p.kind === 'colour' && p.side === 2),
-    'WebKit warmup includes clipped-glass side 1 & 2 variants (no sync stall on first broken pane)')
-  check(bootParsed.every((p) => !p.mirrored),
-    'WebKit street warmup compiles 0 podium mirrored:true pipelines')
-  check(bootParsed.every((p) => !p.detailAtlas),
-    'WebKit phone warmup compiles 0 detailAtlas:true pipelines when disabled')
-  check(bootParsed.every((p) => p.kind !== 'colourVel'),
-    'WebKit min-tier warmup compiles 0 colourVel pipelines')
-  check(bootParsed.every((p) => p.kind !== 'aux'),
-    'WebKit fastShade warmup compiles 0 aux pipelines')
-
-  const beforeUpgrade = compiledDescs.length
-  await hero.warmMode({ velocityMode: 'colourVel', aux: true, mirrored: true, detailAtlas: true })
-  const upgradedParsed = compiledDescs.slice(beforeUpgrade).map((d) => parseHeroLabel(d.label))
-  check(upgradedParsed.some((p) => p.kind === 'colourVel' && p.cap === true),
-    'hero.warmMode() warms upgraded colourVel damage cap:true variant')
-  check(upgradedParsed.some((p) => p.kind === 'aux' && p.cap === true),
-    'hero.warmMode() warms upgraded aux intact + cap:true variants')
-  check(upgradedParsed.some((p) => p.mirrored === true && p.cap === true),
-    'hero.warmMode() warms full Podium mirrored variants including mirrored cap')
-  check(upgradedParsed.some((p) => p.kind === 'colourVel' && p.detailAtlas === true),
-    'hero.warmMode() warms detailAtlas:true variants when enabled')
-
-  // Verify Mac/iPad Safari with detailAtlas:true still warms active detailAtlas variants even when backgroundSecondary:false.
-  const detailBefore = compiledDescs.length
-  const heroDetail = await createHeroRenderer(heroDev, fetchStub, 'rg11b10ufloat', {
-    velocityMode: 'colourVel',
-    aux: false,
-    mirrored: false,
-    detailAtlas: true,
-    damageEager: true,
-    backgroundSecondary: false,
-  })
-  await new Promise((r) => setTimeout(r, 80))
-  const detailParsed = compiledDescs.slice(detailBefore).map((d) => parseHeroLabel(d.label))
-  check(detailParsed.some((p) => p.kind === 'colourVel' && p.detailAtlas === true),
-    'WebKit with detailAtlas:true prewarms active surface-mask variants even when backgroundSecondary:false')
-  hero.destroy()
-  heroDetail.destroy()
-
-  // 6b-6d: Structural source guards for pipelines.ts, tier2.ts, and pieces.ts WebKit pacing (#1573).
+  // 6b-6d: Structural source guards for tier2.ts and pieces.ts WebKit pacing (#1573).
   const engineRoot = fileURLToPath(new URL('..', import.meta.url))
-  const pipelinesSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/pipelines.ts'), 'utf8')
-  check(/createHeroRenderer\([\s\S]{0,600}backgroundSecondary:\s*(?:!isWebKitUa|false)/.test(pipelinesSrc),
-    'main/pipelines.ts disables hero-mesh 41-variant background secondary storm')
-  check(/createHeroRenderer\([\s\S]{0,600}damageEager:\s*true/.test(pipelinesSrc),
-    'main/pipelines.ts keeps active-mode damageEager:true so first crash/broken pane never sync-compiles')
-  check(/velocityMode:\s*(?:isWebKitUa\s*\?|tsrOn\s*\?)/.test(pipelinesSrc),
-    'main/pipelines.ts restricts hero-mesh warmup to active velocityMode')
-  check(/const tsrOn\s*=\s*\(.*?\)\s*===\s*'tsr'/.test(pipelinesSrc),
-    'main/pipelines.ts selects colourVel only for TSR (not EASU, #1796)')
-  const lazySrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/lazy-passes.ts'), 'utf8')
-  check(/const ensureTaa[\s\S]{0,400}warmHeroVelocity\(want\s*===\s*'tsr'\s*\?\s*'colourVel'\s*:\s*'colour'\)/.test(lazySrc)
-    && /const warmHeroVelocity[\s\S]{0,300}heroRenderer\.warmMode/.test(lazySrc)
-    && !/const warmHeroVelocity[\s\S]{0,120}isWebKitUa/.test(lazySrc),
-    'main/lazy-passes.ts warms hero velocityMode for TSR-only on all browsers (not WebKit-only, #1796)')
-  const gfxWiringSrc = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/graphics-wiring.ts'), 'utf8')
-  check(/onUpscaleModeChanged:\s*\(mode\)\s*=>[\s\S]{0,300}mode\s*===\s*'tsr'\s*\?\s*'colourVel'\s*:\s*'colour'/.test(gfxWiringSrc),
-    'main/graphics-wiring.ts warms hero velocityMode on runtime upscaleMode transitions (#1796)')
-
   const tier2Src = readFileSync(join(engineRoot, '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')
   const overlayIdx = tier2Src.indexOf('const overlaySlices')
   check(overlayIdx > 0 && /runPacedSlices\(overlaySlices/.test(tier2Src.slice(overlayIdx, overlayIdx + 1200)),
     'main/tier2.ts paces overlay module loads through runPacedSlices instead of Promise.allSettled stampedes')
   check(!/Promise\.allSettled\(\[\s*import\('\.\.\/pieces\.ts'\)/.test(tier2Src),
     'main/tier2.ts contains no simultaneous Promise.allSettled overlay burst')
-  check(/setPodiumActive[\s\S]{0,300}heroRenderer\?\.warmMode/.test(tier2Src),
-    'main/tier2.ts warms mirrored hero variants when entering Podium')
 
   const piecesSrc = readSource(join(engineRoot, 'page/pieces.ts'), 'utf8')
   check(/if\s*\(isWebKitBrowser\)\s*\{[\s\S]{0,400}await compile\(/.test(piecesSrc),
@@ -1560,7 +1442,8 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     rejPred.destroy()
   }
 
-  // 7i. Review Finding #6: husk-view async completion never overwrites sync fallback or resurrects destroyed shadows;
+  // 7i. Review Finding #6: husk-view async completion never resurrects destroyed shadows (its HSK1 draw-pipeline warm-up
+  //     was retired in #2239);
   //     tier2.ts awaits hs.warm() before setHuskStreet(hs).
   {
     const { createHuskGpu } = await import('../page/husk-view.ts')
@@ -1574,14 +1457,10 @@ console.log('\n7. #1796 paged bootMirrorsOnly, clustered night prewarm, async pa
     }
     initPipelineRegistry(huskDev, { activeTier: 'med', mode: 'play' })
     const hg = createHuskGpu(huskDev)
-    const warmP = hg.warmPipelineFor('rg11b10ufloat', false)
-    const syncPipe = hg.pipelineFor('rg11b10ufloat', false)
     const warmShadowP = hg.warmShadowPipelineFor()
     hg.destroyShadow()
     for (const h of held) h.resolve()
-    await Promise.all([warmP, warmShadowP])
-    check(hg.pipelineFor('rg11b10ufloat', false) === syncPipe,
-      'husk-view async warmPipelineFor does not overwrite synchronous fallback pipeline')
+    await warmShadowP
     check(hg.shadowPipelineIfReady(false) === null && hg.shadowPipelineIfReady(true) === null,
       'husk-view async warmShadowPipelineFor does not resurrect pipelines after destroyShadow()')
     const tier2Src7 = readFileSync(join(fileURLToPath(new URL('..', import.meta.url)), '../games/voxels-world/places/sf/main/tier2.ts'), 'utf8')

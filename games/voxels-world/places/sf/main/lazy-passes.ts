@@ -278,11 +278,6 @@ export function createLazyPasses(context: LazyPassesContext) {
   // ── TAA: its mode is the latest one chosen, read when the pass arrives (not the one that asked for it) ──
   let taaFailed = false
   const upscaleMode = (): UpscaleMode => deps.getUpscaleMode?.() ?? ctrl().pendingUpscaleMode
-  const warmHeroVelocity = (velocityMode: 'colour' | 'colourVel') => {
-    const c = ctrl()
-    if (!c.heroRenderer?.warmMode) return
-    void c.heroRenderer.warmMode({ velocityMode, detailAtlas: c.heroSurfaceMaskOn && !phone && tierSpec().heroSurface === 'full' })
-  }
   const taa = own('taa', {
     wanted: () => (!taaFailed && hasCompute && upscaleMode() !== 'off' ? tierSpec().taaMeta && !deps.getActiveFeatures().fastShade : null),
     installed: () => ctrl().taaPass?.stats().depthHistory ?? null,
@@ -306,14 +301,12 @@ export function createLazyPasses(context: LazyPassesContext) {
       taaFailed = true
       ctrl().upscaleMode = 'off'
       ctrl().taaEnabled = false
-      warmHeroVelocity('colour')
       deps.onTaaFailed?.()
     },
   }, true)
   const ensureTaa = (want: UpscaleMode): Promise<void> => {
     if (destroyed()) return Promise.resolve()
     ctrl().pendingUpscaleMode = want
-    warmHeroVelocity(want === 'tsr' ? 'colourVel' : 'colour')
     return taa.ensure()
   }
 

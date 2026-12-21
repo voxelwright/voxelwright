@@ -104,27 +104,6 @@ export function wireGraphicsSettings(ctx: EngineContext<GameServices>, mountHwUi
       onTierChanged: (tier, spec) => {
         mountHwUiIfWanted(ctx)
         gpuSvc.pipelines?.updatePhase6Tier(tier)
-        if (env.query.get('surfaceMask') !== '0') gpuSvc.pipelines?.applyHeroSurfaceMask(spec.heroSurface !== 'basic')
-        const hr = gpuSvc.pipelines?.heroRenderer
-        if (hr?.warmMode && gpuSvc.graphics) {
-          const tsrOn = gpuSvc.graphics.upscaleMode === 'tsr'
-          void hr.warmMode({
-            velocityMode: tsrOn ? 'colourVel' : 'colour',
-            aux: !gpuSvc.graphics.activeFeatures.fastShade,
-            mirrored: env.podiumActive,
-            detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone && spec.heroSurface === 'full',
-          })
-        }
-      },
-      onUpscaleModeChanged: (mode) => {
-        const hr = gpuSvc.pipelines?.heroRenderer
-        if (hr?.warmMode && gpuSvc.graphics) {
-          const spec = qualitySpecFor(gpuSvc.graphics.activeTier, env.phone)
-          void hr.warmMode({
-            velocityMode: mode === 'tsr' ? 'colourVel' : 'colour',
-            detailAtlas: gpuSvc.pipelines!.heroSurfaceMaskOn && !env.phone && spec.heroSurface === 'full',
-          })
-        }
       },
     })
   } else {

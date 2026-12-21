@@ -71,7 +71,6 @@ new ResizeObserver(() => {
 
 const phone = DEVICE === 'phone'
 setCrashTier(phone)
-const HERO_GLASS_MAX = Math.max(0, Number(query.get('heroGlassMax') ?? (phone ? 3 : 6)) || 0)
 try { if (query.has('crashMode')) setCrashMode(query.get('crashMode') ?? 'field') } catch (error) { console.warn(String(error)) }
 
 // Single unified App/Input/Pause HSM & monotonic SimClock (#1493), owned at runtime level before any UI or input attaches.
@@ -241,7 +240,6 @@ function buildRenderStackPlugin(): EnginePlugin<GameServices> {
       ensureShallowWaterWakes: () => (gpuSvc.pipelines?.shaders.ready ? gpuSvc.pipelines.ensureShallowWaterWakes() : undefined),
       getFolk: () => gpuSvc.pipelines!.folk,
       getFalling: () => gpuSvc.pipelines!.falling,
-      getHeroRenderer: () => gpuSvc.pipelines!.heroRenderer,
       getShaderProbeGpu: probe.gpu,
       getPortalDraw: () => worldUi.portalDraw,
       getPillars: () => worldUi.pillars,
@@ -371,7 +369,6 @@ function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
       canvas,
       laid,
       phone,
-      heroGlassMax: HERO_GLASS_MAX,
       keys,
       controls,
       over,
@@ -400,7 +397,6 @@ function pageServices(place: PlaceManifest | null, fromColdStudio: boolean) {
       flags: 0,
     },
     compat,
-    initialStreetMeshOn: query.get('streetMesh') !== '0',
   })
   activeServices = services
 

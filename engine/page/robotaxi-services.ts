@@ -1,15 +1,30 @@
 // Declarative registry of San Francisco autonomous robotaxi services (#57).
 // Core street/traffic/depot/crowd mechanics read from `ROBOTAXI_SERVICES` with zero hardcoded service names,
 // so renaming a brand or adding competing robotaxi services is a single-file config change here.
-import type { OjaiLivery } from './ojai-sculpt.ts'
 
 const STEEL = 12, ROOFING = 14, LAMP = 15
 const k = (material: number, colour = 0) => material | (colour << 8)
 const hue = (h: number, tone: number) => 16 + (h % 24) * 10 + (tone % 10)
 const grey = (step: number) => 1 + Math.max(0, Math.min(14, step))
 
-/** Smooth electric AWD Ojai robotaxi handling archetype (10 cm cells/s; 1 cell/s = 0.36 km/h -> 158 km/h top). */
+/** Smooth electric AWD robotaxi handling archetype (10 cm cells/s; 1 cell/s = 0.36 km/h -> 158 km/h top). */
 export const ROBOTAXI_HANDLING = { power: 108, top: 440, grip: 1.52, steer: 0.58, tough: 400, sport: 0.25, heavy: 0.1 } as const
+
+/** Brand livery colors for any robotaxi service. */
+export interface RobotaxiLivery {
+  /** Main lower/mid body clearcoat paint (e.g. pearl white). */
+  body: number
+  /** Roof cap clearcoat above the dark glazed band. */
+  roof: number
+  /** Brand accent stripe & rocker badge color. */
+  accent: number
+  /** Emissive accent used by the service’s spinning roof sensor and station. */
+  accentLamp: number
+  /** High-contrast door badge lettering color. */
+  text: number
+  /** Lower rocker & wheel-arch surround cladding color. */
+  trim: number
+}
 
 export interface StationBay {
   id: number
@@ -75,14 +90,14 @@ export interface RobotaxiService {
   readonly name: string
   /** Make and model of the car supplied to this operator. */
   readonly vehicleName?: string
-  /** Short uppercase badge painted onto both sliding doors of the Ojai. */
+  /** Short uppercase badge painted onto both sliding doors of the robotaxi. */
   readonly badge: string
   /** Base citywide share of traffic cars (0..1). */
   readonly share: number
   /** Additional local spawn share around this service's station (0..1). */
   readonly stationBoost: number
-  /** Livery palette shared between the Ojai bodywork, roof LiDAR accent, and charging station trim. */
-  readonly livery: OjaiLivery
+  /** Livery palette shared between the robotaxi bodywork, roof LiDAR accent, and charging station trim. */
+  readonly livery: RobotaxiLivery
   /** Secondary bright LED accent for station gantry wings & active charging halos. */
   readonly stationGlow: number
   /** Dedicated charging & dispatch station geometry and map pin. */

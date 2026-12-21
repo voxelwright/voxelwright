@@ -1,6 +1,6 @@
-// Instant street-level sports car summon (G key on foot): finds the nearest clear street asphalt spot
-// within ~60 m at true street level (never on a building roof) and delivers a high-detail 2.5 cm drivable
-// sports coupe aligned with the road, capping to 1 unmounted summoned car so it never leaks bodies.
+// Instant street-level car summon (G key on foot): finds the nearest clear street asphalt spot within ~60 m at true
+// street level (never on a building roof) and delivers the chosen release car (a sculpted car, #2239) aligned with the
+// road, capping to 1 unmounted summoned car so it never leaks bodies.
 import { huskStreet } from './husk-car.ts'
 import { expectModel } from './husk-residency.ts'
 import { actions } from './actions.ts'
@@ -9,21 +9,9 @@ import type { Starter } from './driver.ts'
 import { headingOf, LEFT_NEAR } from './homecoming.ts'
 import { coatOf, type Coat, type Respray } from './paint.ts'
 import { POLISHED } from './spells.ts'
-import { coarser, GT_COUPE, sculptCoupe, sculptKart } from './car-sculpt.ts'
-import type { Foot, Living, Making, Thing, WheelLook } from './living.ts'
-import { CURB } from './living/motor.ts'
+import type { Living, Making, Thing, WheelLook } from './living.ts'
 import type { Hud } from './hud.ts'
 import type { Street } from './street-api.ts'
-
-export interface BakedCar {
-  cells: Uint16Array
-  size: [number, number, number]
-  coarseKinds: Uint16Array
-  coarseSize: [number, number, number]
-  faces?: Uint32Array<ArrayBuffer>
-  smooth?: Uint32Array<ArrayBuffer>
-  filled?: number
-}
 
 export interface SummonLand {
   ground_at(x: number, z: number): number
@@ -44,12 +32,6 @@ export interface SummonOptions {
   ways?(at: readonly [number, number], radius: number): Promise<{ ways: { line: readonly (readonly [number, number])[] }[] }[]>
   /** Loads the requested street or courier model with its original handling and cabin; `paint` is a kind whose colour its paint takes, and a `matte` one does not shine. */
   loadFleetCar(model: keyof typeof fleetModels, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>>
-  /** Whether this realm ships `model` as a full mesh car. The coupe and kart are sculpted where it does not. */
-  hasMesh?(model: CarModel): boolean
-  /** Off-thread sculpt and smooth face bake for the coupe and kart. */
-  bakeCar?(model: 'coupe' | 'kart', paint: number): Promise<BakedCar>
-  /** Optional hook called once when the sculpted sports coupe data is pre-warmed (lets caller register or pre-build smooth faces off-thread). */
-  onPrewarm?(data: Omit<Making, 'low'>, prebaked?: BakedCar): void
 }
 
 /**
@@ -82,7 +64,7 @@ export interface CarSummon {
   showcase(car: Remade, front: Front): Promise<Shown | null>
   /** Makes a car shown by `showcase` the one this keeps: the player took it. The car kept before goes. */
   adopt(thing: Thing): void
-  /** Pre-sculpts and caches the sports coupe off-thread (or on an idle tick) for the default selection. */
+  /** Loads and caches the default selection's car on an idle tick. */
   prewarm(): void
   /** Clears any stale "delivered nearby" notice as soon as the player mounts a vehicle. */
   sync(): void
@@ -105,29 +87,7 @@ export const BRONZE_WHEELS: WheelLook = {
   rim: [0.84, 0.56, 0.28], cap: [0.18, 0.13, 0.1], caliper: [0.13, 0.62, 0.52], rimFinish: [0.76, 0.33],
 }
 
-export const defaultCar: CarChoice = { model: 'coupe', color: 'Red' }
-
-function assembleCoupe(cells: Uint16Array, size: [number, number, number], bodyKinds: Uint16Array, bodySize: [number, number, number]): Omit<Making, 'low'> {
-  const [, , bd] = bodySize, [ex, ey, ez] = GT_COUPE.eye
-  const foot = (x: number, z: number, front: boolean): Foot => ({ at: [x, 3.0, z], reach: 5.5, steers: front, drives: !front })
-  const [xr, xf] = GT_COUPE.wheels.map((x) => x * 10)
-  return {
-    name: 'sports coupe',
-    cells: Int32Array.from(bodyKinds),
-    size: bodySize,
-    controls: 'drive',
-    // Blistering & drift-happy sports coupe handling (212 km/h top, matches sf/fleet.mjs HANDLING.coupe).
-    motor: {
-      front: 0, grip: 1.24, power: 142, top: 590, steer: 0.62,
-      hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 420,
-      sport: 0.90, heavy: 0, mass: { mass: CURB.coupe.mass },
-      feet: [foot(xr, 1, false), foot(xr, bd - 1, false), foot(xf, 1, true), foot(xf, bd - 1, true)],
-    },
-    seats: [[ex * 10 + 0.5, 2.3, ez * 10], [ex * 10 + 0.5, 2.3, bd - ez * 10]],
-    eye: [ex * 10, ey * 10, ez * 10],
-    fine: [{ size, per: GT_COUPE.per, low: [0, 0, 0], cells }],
-  }
-}
+export const defaultCar: CarChoice = { model: 'saloon', color: 'Red' }
 
 export function createCarSummon(opts: SummonOptions): CarSummon {
   // Keep one sculpt, including an in-flight prewarm, regardless of how many paints the player tries.
@@ -317,26 +277,10 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
     return null
   }
 
-  const buildCar = async (model: CarModel, paint: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
-    if ((model !== 'coupe' && model !== 'kart') || opts.hasMesh?.(model)) return opts.loadFleetCar(model, paint, matte, respray)
-    const baked = await opts.bakeCar?.(model, paint).catch(() => null)
-    const { cells, size } = baked ?? (model === 'kart' ? sculptKart({ paint }) : sculptCoupe({ ...GT_COUPE, paint }))
-    const body = baked ? { kinds: baked.coarseKinds, size: baked.coarseSize } : coarser(cells, size, 4)
-    let data: Omit<Making, 'low'>
-    if (model === 'kart') {
-      const foot = (x: number, z: number, front: boolean): Foot => ({ at: [x, 3, z], reach: 6, steers: front, drives: !front })
-      data = {
-        name: 'kart', controls: 'drive', size: body.size, cells: Int32Array.from(body.kinds),
-        seats: [[9, 4, 7]], eye: [9.5, 11, 7], fine: [{ cells, size, per: 4, low: [0, 0, 0] }],
-        motor: { front: 0, grip: 1.6, power: 70, top: 140, steer: 0.7, hover: 0, lift: 0, upright: 0, turns: 0, jump: 0, tough: 300, mass: { mass: CURB.kart.mass },
-          feet: [foot(5, 1, false), foot(5, 13, false), foot(19, 1, true), foot(19, 13, true)] },
-      }
-    } else {
-      data = assembleCoupe(cells, size, body.kinds, body.size)
-    }
-    opts.onPrewarm?.(data, baked ?? undefined)
-    return data
-  }
+  // Every car is a release record now (#2239): the procedural coupe and kart sculptors are retired, so a model the
+  // release does not ship cannot be made, and the summon says so.
+  const buildCar = (model: CarModel, paint: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> =>
+    opts.loadFleetCar(model, paint, matte, respray)
 
   const loadCar = ({ model, color }: CarChoice = defaultCar) => {
     const key = model + color
@@ -399,10 +343,6 @@ export function createCarSummon(opts: SummonOptions): CarSummon {
   const prewarm = () => {
     if (prewarmed) return
     prewarmed = true
-    if (opts.bakeCar) {
-      void loadCar().catch(() => {})
-      return
-    }
     const run = () => { void loadCar().catch(() => {}) }
     const ric = (globalThis as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback
     if (ric) ric(run, { timeout: 600 })

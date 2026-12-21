@@ -59,7 +59,7 @@ try {
     } = await import('/page/decals.ts')
     const { puffs: createPuffs, evalSoftDepthFade } = await import('/page/puffs.ts')
     const { createCombatTools } = await import('/kits/combat/combat-tools.ts')
-    const { HeroHeat } = await import('/page/hero-mesh/heat.ts')
+    const { HeroHeat } = await import('/page/heat-field.ts')
 
     const gpu = await openGpu()
     const { device } = gpu

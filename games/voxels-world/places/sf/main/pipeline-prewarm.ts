@@ -150,7 +150,6 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
         ctrl.falling?.warm?.(),
         ctrl.carWheels?.warm?.(),
         ctrl.folk?.warm?.(),
-        ctrl.heroRenderer?.whenWarm?.(),
         ctrl.drivingVfx ? Promise.resolve() : ensureDrivingVfx(),
         // Made here rather than by the idle queue after the loader, so their warm draws are in the hidden frames.
         deps.recover ? Promise.resolve() : makeTierPasses(),
@@ -392,7 +391,6 @@ export function createFirst5mPrewarm(context: WarmupContext, isWebKitUa: boolean
             runSafely('characters', () => charsMod?.warmDrawCharacterPipelines(device, ctx.encoder, gpu.sceneFormat, march, ctx))
             runSafely('wheels', () => ctrl.carWheels?.warmDraw?.(ctx.encoder, ctx))
             runSafely('people', () => ctrl.folk?.warmDraw?.(ctx.encoder, ctx))
-            runSafely('hero-mesh', () => ctrl.heroRenderer?.warmDraw?.(ctx.encoder, ctx, gpu.sceneFormat))
             runSafely('far', () => farModel.warmDraw?.(ctx.encoder, ctx))
             ranOnce.sceneVel = any
             return any

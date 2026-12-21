@@ -1,11 +1,10 @@
-import { heroAppearance, heroEyeDist, heroInstance, heroSubMeshInstances, vehicleHero, type VehicleHero } from './hero-vehicle.ts'
+import { heroAppearance, type VehicleHero } from './hero-vehicle.ts'
 // Vehicle Workbench adapter (#630): specialized vehicle inspection, destruction staging,
 // camera presets, and lighting states built atop the generalized Asset Workbench (`workbench.ts`).
 // Uses strictly erasable TypeScript syntax (Node stripTypeScriptTypes).
 import { SEAT_FOV } from './workbench-camera.ts'
 import { LIGHT_CAR, type LocalLightSink } from './lights.ts'
 import { HERO_ALL_PARTS, HERO_SUBROLES } from './hero-limits.mjs'
-import type { HeroInstance } from './hero-mesh.ts'
 import { decodeSurface } from './fine.ts'
 import type { Living, Making, Motor, Thing } from './living.ts'
 import { wornLooks } from './living.ts'
@@ -30,32 +29,6 @@ import {
   type RunsData,
 } from './workbench.ts'
 
-/** Spill from the lens just outside its housing. Positions arrive in baked fine cells,
- * the instance matrix places them in 10 cm world cells for the local-light grid. */
-export function emitWorkbenchLamps(instance: HeroInstance, sink: LocalLightSink, phases: number, glowGain: number): void {
-  if (glowGain <= 0 || instance.ejected || instance.wrecked) return
-  const m = instance.worldMat
-  const partMask = instance.partMask ?? HERO_ALL_PARTS
-  // Place the light 10 cm outside the housing, independent of the mesh resolution.
-  const clearance = 1 / Math.hypot(m[0], m[1], m[2])
-  const role = HERO_SUBROLES.LAMP
-  for (const lamp of instance.skin.lampSources) {
-    if (((partMask >>> lamp.part) & 1) === 0) continue
-    const [lx, ly, lz] = lamp.position
-    if (instance.planes?.some(([x,y,z,w]) => x*lx + y*ly + z*lz + w < 0)) continue
-    const strobe = lamp.sub > role.RR
-    const level = strobe ? ((phases >>> lamp.phase) & 1) * 7 : (instance.lampMask?.[lamp.sub-role.FL] ?? 0) * 1.7
-    const gain = level * glowGain
-    if (gain <= 0) continue
-    const [r, g, b] = lamp.colour
-    const [nx, ny, nz] = lamp.normal
-    const x = lx + clearance*nx, y = ly + clearance*ny, z = lz + clearance*nz
-    sink.addPoint(m[0]*x + m[4]*y + m[8]*z + m[12], m[1]*x + m[5]*y + m[9]*z + m[13], m[2]*x + m[6]*y + m[10]*z + m[14],
-      r * gain, g * gain, b * gain,
-      strobe ? 13 : 9, strobe ? 4 : 3, 1, 180, LIGHT_CAR)
-  }
-}
-
 interface VehicleLookSpec {
   size: [number, number, number]
   per: number
@@ -77,15 +50,8 @@ interface VehicleAssetDoc {
   seats?: [number, number, number][]
   eye?: [number, number, number]
   detail?: { png?: string }
-  heroMesh?: VehicleHero['descriptor']
-  heroCharts?: VehicleHero['charts']
   heroRestBox?: VehicleHero['restBox']
-  mechanical?: unknown
   heroWheels?: unknown
-  heroSubMeshes?: unknown
-  heroCockpit?: unknown
-  heroLod1?: unknown
-  heroLod1Charts?: unknown
   looks?: VehicleLookSpec[]
   fine?: VehicleLookSpec[]
   variants?: { name: string; body: number[]; looks: number[][] }[]
@@ -212,18 +178,7 @@ function buildMakingFromDoc(
     }
   })
 
-  // Fine-skin-free mesh cars (`looks: []`, #1213) resolve hero appearance from their 10 cm coarse `body` palette.
-  let heroPaintSource: Uint16Array | undefined = primaryKinds
-  if (!heroPaintSource && doc.heroMesh) {
-    const rawPal = bodyRuns.palette
-    const roles = doc.body.roles
-    const paintedPal = roles ? rawPal.map((v, i) => (v && roles[i] === 'paint' ? v | 128 : v)) : rawPal
-    heroPaintSource = unrunCells({ palette: paintedPal, runs: doc.body.runs }, doc.size[0] * doc.size[1] * doc.size[2], Uint16Array, exteriorCounts)
-  }
-
-  const hero = vehicleHero(doc, url, variant ? { variant: variant.name } : undefined, heroPaintSource)
   const making: Making = {
-    hero,
     name: doc.name || doc.id || 'vehicle',
     cells,
     size: [...doc.size] as [number, number, number],
@@ -240,22 +195,6 @@ function buildMakingFromDoc(
 /** Creates the specialized Vehicle Workbench adapter layered on top of `AssetWorkbench`. */
 export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): AssetWorkbenchAdapter {
   const { alive, send, wake } = deps
-
-  const requireHero = async (thing: Thing) => {
-    if (!thing.hero) return
-    // The Marconi Polygon (#584), the longest hero, took over 10 s to load on a shared iGPU.
-    const deadline = performance.now() + 30_000
-    let status = alive.heroStatus(thing)
-    while (performance.now() < deadline) {
-      status = alive.heroStatus(thing)
-      if (status.status === 'ready') return
-      if (status.status === 'failed') throw new Error(status.error)
-      if (!thing.alive) break
-      await sleep(30)
-    }
-    const why = thing.alive ? `still ${status.status} after 30 s` : `the car left the world while ${status.status}`
-    throw new Error(`Hero mesh unavailable for ${thing.name} (${thing.hero.descriptor.sha256}): ${why}`)
-  }
 
   const spawnDoc = async (
     doc: VehicleAssetDoc,
@@ -289,14 +228,14 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
     if (!thing.alive || thing.id === 0) throw new Error(`failed to spawn vehicle "${doc.name || spec.id || 'vehicle'}"`)
 
     // Wait until its exterior shell (coarse-hero `worn[0]` or fine voxel piece) wears cleanly.
-    // Assembled coarse-only HSK1 cars (`looks: []`, no `heroMesh`) have no hero mesh or fine skin to wait for.
-    const expectsWear = Boolean(doc.heroMesh || doc.looks?.length || doc.fine?.length)
+    // Coarse-only mesh cars (`looks: []`) have no fine skin to wait for.
+    const expectsWear = Boolean(doc.looks?.length || doc.fine?.length)
     let primaryPiece: Piece | null = null
     let cabinPiece: Piece | null = null
     const deadline = performance.now() + 2500
     while (performance.now() < deadline) {
       const worn = alive.pieces?.(thing)?.worn ?? []
-      if (worn.length > 0 && (doc.heroMesh || worn[0].meshDrawn)) {
+      if (worn.length > 0 && worn[0].meshDrawn) {
         primaryPiece = worn[0] ?? null
         cabinPiece = worn.length > 1 ? worn[1] : null
         break
@@ -326,7 +265,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       }
       lastY = curY
     }
-    try { await requireHero(thing) } catch (error) { alive.vanish(thing); throw error }
     return { thing, primaryPiece, cabinPiece, primarySurface, primaryKinds }
   }
 
@@ -357,11 +295,9 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       const looks = (doc.looks?.length ? doc.looks : doc.fine) ?? []
       const primaryLook = looks.find((l) => l.per >= 4) ?? looks[0]
       const restBox = doc.heroRestBox
-      const counts = deps.previewPaint && doc.heroMesh ? new Uint32Array((primaryLook?.palette ?? doc.body.palette).length) : undefined
+      const counts: Uint32Array | undefined = undefined
       const spawned = await spawnDoc(doc, spec, variantIdx, detailId, host, null, counts)
 
-      // Resolve the lazy mesh analysis while the car loads, before a visitor sees it.
-      if (deps.previewPaint) void spawned.primaryPiece?.hero?.skin.lampSources
 
       const frontAxis = (doc.motor.front ?? 0) & 3
       const lampZero: [number, number, number, number] = [0, 0, 0, frontAxis + 1]
@@ -461,24 +397,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
           return out
         },
 
-        emitLampLights(sink, phases) {
-          if (!st.disposed && st.thing.alive && st.primaryPiece) {
-            const instance = heroInstance(st.primaryPiece, [0, 0, 0])
-            if (instance) emitWorkbenchLamps(instance, sink, phases, host.knobs?.values.lampGlowGain ?? 1)
-          }
-        },
-
-        inspectHero() {
-          // The skins main.ts draws from the current eye: the coarse far exterior at HERO_LOD1_DIST or more (#584).
-          const eye = host.view().eye
-          const insideCabin = alive.inside && alive.riding === st.thing
-          return [st.primaryPiece, ...alive.chunks().filter(c => c.parentId === st.thing.id).map(c => c.piece)].flatMap(piece => {
-            const cameraDistCells = piece ? heroEyeDist(piece, eye) : 0
-            const instance = piece && heroInstance(piece, [0, 0, 0], { cameraDistCells, insideCabin })
-            return instance ? [instance, ...heroSubMeshInstances(piece, [0, 0, 0], { parent: instance, cameraDistCells, insideCabin })] : []
-          })
-        },
-
         async setVariant(v) {
           if (!variants.length || st.disposed) return
           const nextIdx = typeof v === 'number'
@@ -525,18 +443,7 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
         },
 
         meta: () => ({
-          renderer: handle.inspectHero?.().length ? 'hero-mesh' : 'voxel',
-          ...(doc.heroMesh !== undefined ? { heroMesh: {
-            descriptor: doc.heroMesh, ...(doc.heroLod1 !== undefined ? { lod1: doc.heroLod1 } : {}), ...alive.heroStatus(st.thing),
-            instances: handle.inspectHero?.().map(h => ({
-              id: h.skin.id, generation: h.skin.generation, size: h.live?.size ?? st.primarySize,
-              bytes: h.skin.bytes, occupancyRevision: h.live?.revision ?? 0,
-              occupancyBytes: h.live?.kinds.length ?? 0,
-              lastDirtyBytes: h.live?.dirty?.size.reduce((a, b) => a * b, 1) ?? h.live?.kinds.length ?? 0,
-              ...(h.livery ? { livery: h.livery.variant, liveryOn: !!h.liveryOn } : {}),
-              ...(h.partMask !== undefined ? { partMask: h.partMask } : {}),
-            })),
-          } } : {}),
+          renderer: 'voxel',
           thingId: st.thing.id,
           alive: st.thing.alive,
           carved: alive.carved(st.thing),
@@ -585,16 +492,8 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
       // The Richter front emblem sits on the sloping bonnet, the rear one on the hatch.
       const badge = (front: boolean) => {
         const side = front ? 1 : -1
-        const instance = handle.id === 'suv' && st.primaryPiece && heroInstance(st.primaryPiece, [0,0,0])
-        if (!instance) return { offset: off(side * (len * 0.5 + 12),front ? 0.5 : 1.5,0),
+        return { offset: off(side * (len * 0.5 + 12),front ? 0.5 : 1.5,0),
           lookOffset: off(side * len * 0.42,-0.5,0), fov: 35 }
-        // Centers in the reviewed real-GLB hero mesh's fine-cell coordinate system.
-        const [x,y,z] = front ? [182.2,36.1,45] : [5.6,43.55,45]
-        const matrix = instance.worldMat
-        const center = handle.origin
-        const target: [number,number,number] = [0,1,2].map(i =>
-          matrix[i]*x + matrix[4+i]*y + matrix[8+i]*z + matrix[12+i] - center[i]) as [number,number,number]
-        return { offset: front ? off(6.55,6.55,0) : off(-9.1,0.45,0), lookOffset: target, fov: 23 }
       }
       // The hosted podium can frame the driver's eye without mounting the car or transferring input to driving.
       const eye = st.doc.eye ?? st.doc.seats?.[0]?.map((v, i) => v + (i === 1 ? 12 : 0)) ?? st.doc.size.map(v => v / 2)
@@ -636,19 +535,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
 
   const paintOriginal = new WeakMap<object, { tint: VehicleHero['tint']; paintMaterialId: number | undefined }>()
   const actions: NonNullable<AssetWorkbenchAdapter['actions']> = {
-      /** Inspect road effects without moving the car, its camera or its physics body. */
-      async setSurface(handle, params, host) {
-        const hero = (handle as LoadedAssetHandle & { __state: VehicleInternalState }).__state.primaryPiece?.hero
-        if (!hero) throw new Error('setSurface requires a hero mesh')
-        const speedKmh = Number(params.speedKmh ?? 0), heat = Number(params.heat ?? 0), grime = Number(params.grime ?? 0)
-        const rain = params.rain === undefined ? undefined : Number(params.rain)
-        if (!Number.isFinite(speedKmh) || speedKmh < 0 || [heat, grime, rain ?? 0].some(v => !Number.isFinite(v) || v < 0 || v > 1)) {
-          throw new Error('setSurface requires a nonnegative speedKmh and heat, grime and rain in 0..1')
-        }
-        hero.surfacePreview = params.reset ? undefined : { speedKmh, heat, grime, rain }
-        host.resetTaa?.()
-        return { ok: true }
-      },
       /** Live paint override for the viewer: `colour` is linear RGB 0..1 (omit for the variant's own),
        *  `material` an OEM paint id (0 fine flake, 1 pearl, 2 satin wrap, 3 brushed alloy, 4 solid gloss, 10 matte wrap) or null for the default. */
       async setPaint(handle, params, host) {
@@ -847,7 +733,6 @@ export function createVehicleWorkbenchAdapter(deps: VehicleWorkbenchDeps): Asset
             lastY = curY
           }
           await nextFrames(3)
-          await requireHero(st.thing)
           return { ok: true, method: 'in-place', alive: st.thing.alive }
         }
         // Respawn cleanly when cleaved/shattered into a non-living wreck — clear all leftover chunks/craters first!

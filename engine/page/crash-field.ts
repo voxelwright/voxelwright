@@ -310,7 +310,7 @@ export function setCrashTier(phone: boolean): void {
 /** The rig (#584 stage 2, `crash_field.rs` `Field::rig`): four rigid groups (kidney low and high side, headlamp subroles
  * 1 and 2) of centre and half extent, then the hood (hinge along, front along, lateral low, lateral high, top, axis
  * code), then the front fenders' rear edge along and the doors' rear edge along (NaN for none), all in the field's fine
- * cells. Out: `CRASH_RIG_OUT_FLOATS`, the hero shader's `rig: array<vec4f, 24>`. Held against the core by
+ * cells. Out: `CRASH_RIG_OUT_FLOATS` (24 vec4s). Held against the core by
  * `test/ffi-abi.mjs`. */
 export const CRASH_RIG_GROUPS = 4
 export const CRASH_RIG_GROUP_IN = 6

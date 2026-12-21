@@ -50,9 +50,7 @@ import {
 } from '../../../kits/characters/character-anim.ts'
 import { BORROWED_CLIPS, borrowClips } from '../../../kits/characters/character-borrow.ts'
 import { CHR_STATIC_FLOATS, detectRightHandBasis, parseCharacterPack } from '../../../engine/page/character-format.ts'
-import { HERO_LAYER_BYTE, HERO_PART_ID } from '../../../engine/page/hero-limits.mjs'
 import { limbRigFor } from '../../../kits/characters/character-ik.ts'
-import { attachDriverGlass, driverDoorOf, heroDoorFLHinge } from '../../../engine/page/hero-mesh.ts'
 import { NAMED } from '../../../engine/page/moves.ts'
 import { createCarEntryRuntime, ENTRY_CAM_OVER } from '../places/sf/main/car-entry-runtime.ts'
 import { createSocial } from '../../../engine/page/social.ts'
@@ -389,81 +387,8 @@ console.log('\n2. Fleet door-anchor alignment, OBB-aware approach, sloped 3D ali
   }
   ok('enter 3D frame matches turned & sloped San Francisco vehicle cabins across all 4 front axes')
 
-  // Synthetic hero DOOR_FL mesh hinge check (all 4 front axes).
-  const writeHalf = (val) => {
-    const f32 = new Float32Array([val])
-    const u32 = new Uint32Array(f32.buffer)[0]
-    const sign = (u32 >>> 16) & 0x8000
-    let exp = ((u32 >>> 23) & 0xff) - 127 + 15
-    let frac = (u32 >>> 13) & 0x3ff
-    if (exp <= 0) return sign
-    if (exp >= 31) return sign | 0x7c00
-    return sign | (exp << 10) | frac
-  }
-  const VERTEX_BYTES = 20
-  const makeDoorMesh = (pts) => {
-    const buf = new Uint8Array(pts.length * VERTEX_BYTES)
-    const dv = new DataView(buf.buffer)
-    pts.forEach(([x, y, z], i) => {
-      const o = i * VERTEX_BYTES
-      dv.setUint16(o + 0, writeHalf(x), true)
-      dv.setUint16(o + 2, writeHalf(y), true)
-      dv.setUint16(o + 4, writeHalf(z), true)
-      dv.setUint8(o + 19, HERO_PART_ID.DOOR_FL)
-    })
-    return { vertices: buf }
-  }
-  const doorPts = []
-  for (const x of [70, 120]) for (const y of [12, 40]) for (const z of [4, 6]) doorPts.push([x, y, z])
-  const hinge0 = heroDoorFLHinge(makeDoorMesh(doorPts), [184, 60, 80], false, false)
-  assert.ok(hinge0 && hinge0[0] > 115 && hinge0[2] <= 4.1, `DOOR_FL hinge at front-outer corner (${JSON.stringify(hinge0)})`)
-  const hingeNeg = heroDoorFLHinge(makeDoorMesh(doorPts), [184, 60, 80], false, true)
-  assert.ok(hingeNeg && hingeNeg[0] < 75 && hingeNeg[2] <= 4.1, `DOOR_FL hinge mirrors cleanly for frontNegative (${JSON.stringify(hingeNeg)})`)
-  ok('heroDoorFLHinge resolves front-outer A-pillar pivot for DOOR_FL vertices')
-  // Curved rear lip. The outer bounds do not form a vertex at the upper rear corner.
-  const curved = makeDoorMesh([[84, 12, 4], [128, 12, 4], [128, 46, 9], [90, 46, 10],
-    [85, 22, 5], [88, 41, 8], [104, 42, 12], [118, 36, 10]])
-  const door = driverDoorOf(curved, [188, 72, 92], 0, [0, 0, 0], 4)
-  assert.ok(door)
-  // Driver pane, rear side pane, opposite door, and a windshield which
-  // overlaps the door in side view. Re-tag only the first complete pane.
-  const panes = makeDoorMesh([[88, 46, 12], [122, 46, 12], [105, 60, 16],
-    [45, 46, 12], [75, 46, 12], [55, 60, 16],
-    [88, 46, 80], [122, 46, 80], [105, 60, 76],
-    [114, 60, 16], [114, 60, 76], [128, 46, 12]])
-  const n = curved.vertices.length / VERTEX_BYTES
-  const vertices = new Uint8Array([...curved.vertices, ...panes.vertices])
-  const indices = Uint16Array.from({ length: 12 }, (_, i) => n + i)
-  for (const i of indices) {
-    vertices[i * VERTEX_BYTES + 16] = HERO_LAYER_BYTE.GLASS
-    vertices[i * VERTEX_BYTES + 19] = HERO_PART_ID.GLASS_FIXED
-  }
-  const gpu = vertices.slice()
-  attachDriverGlass({ vertices, indices: new Uint8Array(indices.buffer),
-    ranges: [{ first: 0, count: indices.length, layer: HERO_LAYER_BYTE.GLASS }] }, [188, 72, 92], gpu)
-  for (const i of indices) {
-    assert.equal(vertices[i * VERTEX_BYTES + 19], HERO_PART_ID.GLASS_FIXED)
-    assert.equal(gpu[i * VERTEX_BYTES + 19], i < n + 3 ? HERO_PART_ID.DOOR_FL : HERO_PART_ID.GLASS_FIXED)
-  }
-  ok('#1405 driver glass swings with its panel without pulling the other panes or modifying the source mesh')
-  // A strip emitted back to front used to build a chain one link per
-  // triangle. Count map reads on a synchronous call, independent of CPU speed.
-  const count = 1024
-  const strip = makeDoorMesh(Array.from({ length: count }, (_, i) => [90 + i % 32, 46 + (i >> 5), 12]))
-  for (let i = 0; i < count; i++) strip.vertices[i * VERTEX_BYTES + 19] = HERO_PART_ID.GLASS_FIXED
-  const joined = new Uint8Array([...curved.vertices, ...strip.vertices])
-  const desc = Uint16Array.from({ length: (count - 2) * 3 }, (_, k) => n + count - 1 - Math.floor(k / 3) - k % 3)
-  const moved = joined.slice()
-  let reads = 0
-  const get = Map.prototype.get
-  try {
-    Map.prototype.get = function(key) { reads++; return get.call(this, key) }
-    attachDriverGlass({ vertices: joined, indices: new Uint8Array(desc.buffer),
-      ranges: [{ first: 0, count: desc.length, layer: HERO_LAYER_BYTE.GLASS }] }, [188, 72, 92], moved)
-  } finally { Map.prototype.get = get }
-  for (let i = n; i < n + count; i++) assert.equal(moved[i * VERTEX_BYTES + 19], HERO_PART_ID.DOOR_FL)
-  assert.ok(reads < count * 40, `long glass parent chains (${reads} reads)`)
-  ok('#1405 a descending strip of glass stays together with bounded parent lookups')
+  // A driver door as a measured panel gives it, in body cells (a curved rear lip on a 188 x 72 x 92 fine-cell body).
+  const door = { hinge: [31.625, 7.25, 1], length: 10.625, top: 11.5, outer: [9.625, 1, 1.25], inner: [5.625, 2, 1] }
   const hinge = door.hinge
   const donor = loadPack('style-c.chr')
   let gap = 0, clearance = Infinity, frames = 0, rigs = 0, drift = 0
@@ -927,20 +852,24 @@ console.log('\n3. Full state-machine transitions: empty car, occupied car, dupli
       [103, 4, 1, 2, 0x30, [100, 2], 0, 100, 700, 100, 100],
     ]
     const sq = { walk: [], roads, park: [], rail: [], heads: [] }
-    const saloonDoc = testModel('saloon', 'grey saloon', 'car', [46, 15, 20])
+    // Only a sculpted package draws a car, so a record without one never spawns (#2239).
+    const saloonDoc = { ...testModel('saloon', 'grey saloon', 'car', [46, 15, 20]), sculpted: { base: 'x' } }
     const rtDoc = {
       ...testModel('paymo', 'PayMo robotaxi', 'robotaxi', [46, 16, 20]),
       long: 46,
       wide: 20,
       serviceId: 'paymo',
+      // A robotaxi service drives a car only when the release ships its sculpted pack (#2239).
+      sculpted: { base: 'x' },
     }
 
     globalThis.fetch = async (url) => {
       const s = String(url)
       if (s.endsWith('life/index.json')) return new Response(JSON.stringify({ life: { '500.0_4250.0': { path: 'sq.json' } } }), { status: 200 })
       if (s.endsWith('life/sq.json')) return new Response(JSON.stringify(sq), { status: 200 })
-      if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }] }), { status: 200 })
+      if (s.endsWith('cars/index.json')) return new Response(JSON.stringify({ cars: [{ id: 'saloon', kind: 'car' }, { id: 'paymo', kind: 'robotaxi' }] }), { status: 200 })
       if (s.endsWith('cars/saloon.json')) return new Response(JSON.stringify(saloonDoc), { status: 200 })
+      if (s.endsWith('cars/paymo.json')) return new Response(JSON.stringify(rtDoc), { status: 200 })
       return new Response('{}', { status: 404 })
     }
 

@@ -304,9 +304,6 @@ if (wasmMod) {
     fine_faces: () => 1,
     fine_faces_smooth: () => 1,
     fine_coarser: () => 1,
-    fine_sculpt_coupe: () => 1,
-    fine_sculpt_kart: () => 1,
-    fine_sculpt_ojai: () => 1,
   }
   useFineCore(fakeFineCore)
   let fineOk = false

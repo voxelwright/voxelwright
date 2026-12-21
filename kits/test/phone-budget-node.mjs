@@ -538,7 +538,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
       alive: fakeAlive,
       hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
       input: { held: () => false, push: () => () => {} },
-      robotaxis: Promise.resolve([]),
+
       facePool,
     })
 
@@ -662,7 +662,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         alive: n3Alive,
         hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
         input: { held: () => false, push: () => () => {} },
-        robotaxis: Promise.resolve([]),
+
         facePool,
       })
       const tick3 = async (n = 8, ms = 10) => {
@@ -747,7 +747,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
         alive: n4Alive,
         hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
         input: { held: () => false, push: () => () => {} },
-        robotaxis: Promise.resolve([]),
+
         facePool,
       })
       const tick5 = async (n = 8, ms = 10) => {
@@ -843,7 +843,7 @@ console.log('\n3. N-S2 & N-S3: Real street() eviction + reload (no duplicates, n
           },
           hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
           input: { held: () => false, push: () => () => {} },
-          robotaxis: Promise.resolve([]),
+
           facePool,
         })
         st4.warmAt(s4Eye[0], s4Eye[2])
@@ -1149,7 +1149,7 @@ console.log('\n8. #544 Gap #2: street.ts heavyCap prevents self-eviction loop an
       },
       hud: { card() {}, cue() { return { remove() {} } }, note() {}, notice() {}, panel: () => makeEl() },
       input: { held: () => false, push: () => () => {} },
-      robotaxis: Promise.resolve([]),
+
       facePool: pool8,
     })
     const eye8 = [ex0, 30, ez0]
@@ -1192,7 +1192,7 @@ console.log('\n9. #544 jsPageBacking: VXPK pack eviction detaches backing buffer
 {
   const { isPackCached, readPackedBytes, readPackedJson, setPackBudget } = await import('../../engine/page/pack.ts')
   const { filterCarvedSurface } = await import('../../engine/page/wheels.ts')
-  const { outsideAir } = await import('../../engine/page/car-sculpt.ts')
+  const { outsideAir } = await import('../../engine/page/voxel-shell.ts')
 
   const buildVxpk = (entries) => {
     const enc = new TextEncoder()

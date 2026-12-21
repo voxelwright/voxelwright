@@ -8,7 +8,6 @@ import {
   shatteredGlassMaskFromCracks,
 } from "../../../engine/page/vehicle-damage-map.ts"
 import { evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
-import type { HeroPlane } from "../../../engine/page/hero-mesh.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, pushCrashImpact, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
 import type { SkinClip } from "../../../engine/page/told.ts"
@@ -110,137 +109,13 @@ export function createLivingSkin(ls: LivingShared) {
     w.surface = decodeOrigSurface(orig)
     return w.surface
   }
-  const releaseHero = (id: number, orig: OrigSkin | undefined) => {
-    if (orig?.heroGeneration !== undefined) {
-      ls.heroRenderer?.releaseSkin(rootId(id), orig.heroGeneration)
-      ls.heroRenderer?.releaseSkin(lod1RootId(id), orig.heroGeneration)
-      for (const subId of orig.heroSubIds ?? []) ls.heroRenderer?.releaseSkin(subId, orig.heroGeneration)
-    }
+  // The HMS1 hero renderer that drew worn hero skins was retired (#2239): nothing sets `orig.hero` now, so these only
+  // clear what an old record left and keep the damage paths that call them unchanged.
+  const releaseHero: LivingShared['releaseHero'] = (_id, orig) => {
     if (orig) { orig.hero = undefined; orig.heroGeneration = undefined; orig.heroSubIds = undefined }
   }
-  const attachHero = (
-    piece: Piece,
-    orig: OrigSkin,
-    id: number,
-    ejected = false,
-    planes: HeroPlane[] = [],
-    parent?: WornHero,
-    partMask?: number,
-    hulk = false,
-    coarseLive?: { readonly kinds: ArrayLike<number>; readonly size: readonly [number, number, number]; readonly origin: readonly [number, number, number] },
-  ) => {
-    if (!orig.hero || !ls.heroRenderer || (!orig.coarseHero && !piece.skin)) return
-    releaseWornHero(piece.hero)
-    piece.hero = undefined
-    const renderer = ls.heroRenderer
-    const skin = renderer.forkSkin(parent?.skin ?? orig.hero.root, id, ++ls.heroGeneration)
-    // Each sub-mesh forks beside the exterior with the same generation lifecycle (#584).
-    const subs = orig.hero.subs.map(({ sub, root }, i) => ({ sub,
-      skin: renderer.forkSkin(parent?.subs?.find(s => s.sub.id === sub.id)?.skin ?? root, subPieceId(id, i), ++ls.heroGeneration) }))
-    const lod1Root = parent?.lod1 ?? orig.hero.lod1
-    const lod1 = lod1Root ? renderer.forkSkin(lod1Root, lod1PieceId(id), ++ls.heroGeneration) : undefined
-    piece.hero = { skin, ...(subs.length ? { subs } : {}), ...(lod1 ? { lod1 } : {}), original: orig.hero.original, front: orig.front, ...orig.hero.paint, ejected, hulk, partMask, planes }
-    // Burned wreck hulks and intact/ejected-panel coarse mesh cars skip occupancy cropping and stay on Early-Z solid (#1141).
-    if (orig.coarseHero) {
-      if (coarseLive) updateHeroOccupancy(piece, coarseLive.kinds, coarseLive.size, undefined, undefined, 1 / orig.per, coarseLive.origin)
-    } else if (!hulk && piece.skin) {
-      updateHeroOccupancy(piece, piece.skin, piece.born.size)
-    }
-    if (piece.charred) {
-      skin.heat.seedBlast(orig.front)
-      // Sub-mesh skins keep their own heat fields: scorch the cockpit and engine bay with the shell.
-      for (const s of subs) s.skin.heat.seedBlast(orig.front)
-      // The coarse far skin has its own heat field too: a burning car stays burnt at racing distance.
-      lod1?.heat.seedBlast(orig.front)
-    }
-  }
-  const loadHero = (thing: Thing, orig: OrigSkin) => {
-    const config = thing.hero
-    if (!config) return
-    releaseHero(thing.id, orig)
-    const generation = ++ls.heroGeneration
-    orig.heroGeneration = generation
-    // Rims draw through the wheel mesh (`WheelLook.rimMesh`), not as HMS1 sub-skins.
-    // On phones, omit all sub-meshes on ambient traffic and omit interior/bay sub-meshes (`cockpit`/`engineBay`)
-    // on non-ridden police/racer cars while preserving exterior `boltOn` assemblies (lightbars/pushbars); mounting loads the rest (#544, #1595).
-    const phoneTier = DEVICE === 'phone'
-    const subConfigs = (config.subMeshes ?? []).filter((sub) => {
-      if (sub.slot === 'rim') return false
-      if (!phoneTier || thing === ls.riding) return true
-      return !thing.ambient && sub.slot === 'boltOn'
-    })
-    orig.heroSubIds = subConfigs.map((_, i) => subRootId(thing.id, i))
-    ls.heroStatus.set(thing, { status: 'loading' })
-    const current = () => ls.origSkins.get(thing.id) === orig && orig.heroGeneration === generation
-    void (async () => {
-      try {
-        if (!ls.o.heroRenderer) throw new Error('Hero renderer unavailable')
-        const [renderer, mechanical] = await Promise.all([
-          ls.o.heroRenderer(),
-          orig.coarseHero ? Promise.resolve(() => false) : mechanicalOwnership(config.mechanical, orig.size),
-        ])
-        if (!current()) return
-        ls.heroRenderer = renderer
-        // Coarse mesh cars pass only the ~15 KiB 10 cm body core + restBox metadata (zero 2.5 cm fine skin, #1141).
-        const baseline = orig.coarseHero
-          ? { kinds: orig.kinds, size: orig.coarseSize, restSize: orig.size, per: orig.per, origin: orig.low }
-          : orig
-        const lod1Config = phoneTier ? undefined : config.lod1
-        const settled = await Promise.allSettled([
-          renderer.loadSkin(rootId(thing.id), generation, { descriptor: config.descriptor, charts: config.charts, baseline,
-            ...(config.surfaceMask ? { surfaceMask: config.surfaceMask } : {}) }),
-          ...subConfigs.map((sub, i) => renderer.loadSkin(subRootId(thing.id, i), generation, { descriptor: sub.descriptor, baseline })),
-          ...(lod1Config ? [renderer.loadSkin(lod1RootId(thing.id), generation, { descriptor: lod1Config, charts: config.lod1Charts, baseline })] : []),
-        ])
-        const loaded = settled.flatMap(r => r.status === 'fulfilled' ? [r.value] : [])
-        const failed = settled.find(r => r.status === 'rejected')
-        if (!current() || failed) {
-          for (const skin of loaded) skin.release()
-          if (failed) throw failed.reason
-          return
-        }
-        const lod1 = lod1Config ? loaded.pop() : undefined
-        const [root, ...subRoots] = loaded
-        const cabinSill = thing.eye ? (thing.eye[1] - orig.low[1] - 2.5) * orig.per : 0
-        // Compute outsideAir lazily only if a voxel fallback / carve actually inspects heroFaceCovered (#929).
-        const origShift = orig.coarseHero ? fineShiftOf(orig, thing.id) : null
-        orig.hero = {
-          root,
-          subs: subConfigs.map((sub, i) => ({ sub, root: subRoots[i] })),
-          ...(lod1 ? { lod1 } : {}),
-          paint: { tint: config.tint, paintMaterialId: config.paintMaterialId, livery: config.livery, liveryOn: config.liveryOn, lamps: config.lamps },
-          original: {
-            kinds: orig.kinds,
-            size: orig.coarseHero ? orig.coarseSize : orig.size,
-            ...(origShift ? { origin: [-origShift[0], -origShift[1], -origShift[2]] as const } : {}),
-            mechanical,
-            get exteriorAir() { return (orig.exteriorAir ??= cachedOutsideAir(orig.kinds, orig.coarseHero ? orig.coarseSize : orig.size)) },
-            cabinSill,
-          },
-        }
-        const worn = ls.looks.get(thing)?.[0]
-        if (config.wheels && orig.motor.feet.length === config.wheels.feet.length) {
-          orig.wheelProfile = config.wheels
-          thing.wheelProfile = config.wheels
-        }
-        if (worn) attachHero(worn.piece, orig, thing.id, false, worn.heroPlanes ??= [], undefined, worn.heroPartMask, false, worn.coarseLive)
-        for (const [id, chunk] of ls.chunkSkins) if (chunk.parentId === thing.id && !chunk.piece.hero) {
-          const shift = fineShiftOf(orig, thing.id)
-          const coarseLive = orig.coarseHero && (chunk.cutKind <= 3 || chunk.coarseCarved)
-            ? { kinds: chunk.kinds, size: chunk.size, origin: [chunk.off[0] - shift[0], chunk.off[1] - shift[1], chunk.off[2] - shift[2]] as const }
-            : undefined
-          attachHero(chunk.piece, orig, id, chunk.cutKind !== 4, chunk.heroPlanes, undefined, chunk.heroPartMask, chunk.cutKind === 4, coarseLive)
-        }
-        ls.heroStatus.set(thing, { status: 'ready' })
-      } catch (error) {
-        if (!current()) return
-        releaseHero(thing.id, orig)
-        const message = `${thing.name} (${config.descriptor.sha256}): ${String(error)}`
-        ls.heroStatus.set(thing, { status: 'failed', error: message })
-        console.warn(message)
-      }
-    })()
-  }
+  const attachHero: LivingShared['attachHero'] = () => {}
+  const loadHero: LivingShared['loadHero'] = () => {}
   const maybePruneOrigSkin = (parentId: number) => {
     if (ls.things.some((t) => t.id === parentId)) return
     for (const c of ls.chunkSkins.values()) if (c.parentId === parentId) return

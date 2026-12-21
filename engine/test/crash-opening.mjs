@@ -6,8 +6,7 @@
 //   node test/crash-opening.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { crashOpening } from '../page/crash-opening.ts'
-import { COUPE_KINDS } from '../page/car-sculpt.ts'
+import { crashOpening, OPENING_KINDS } from '../page/crash-opening.ts'
 
 const PAINT = 1
 const far = new Float64Array([900, 900, 900, 901, 901, 901])
@@ -28,7 +27,7 @@ function walls(cells, size, opening) {
     const q = faced(opening.walls[i], opening.walls[i + 1])
     const material = opening.walls[i + 1] >>> 16
     if (!opening.removed.has(pack(...q))) onNothingTaken++
-    else if (material !== COUPE_KINDS.liner && !solid(q)) onAir++
+    else if (material !== OPENING_KINDS.liner && !solid(q)) onAir++
   }
   return { onNothingTaken, onAir, count: opening.walls.length / 2 }
 }

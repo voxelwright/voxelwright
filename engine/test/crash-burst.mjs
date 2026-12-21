@@ -2,38 +2,29 @@
 // ROG Ally a crash was eleven frames of 55 to 92 ms. Each check here counts the work done on the frames it was moved
 // from (cells written, fields built), never times.
 //
-// A crashed car's live occupancy is filled ahead of the blow: the blow's frame packed and sent the whole car
-// (`packVolumeBytes` 8.7 ms of a 92 ms frame). With the intact kinds filled a slab a frame while the car is near
-// (`HeroRenderer.warmLive`), the blow's frame sends only the box the glass left, and the texture the car then draws from
-// holds exactly the cells a whole write would have.
-//
-// A car's crash field is built on its first blow's frame, and the blows after it are gathered into one build every few
-// frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of the eleven.
+// A voxel car's crash field is built on its first blow's frame, and the blows after it are gathered into one build
+// every few frames: a chase's crash lands a blow a frame, and each build (2.3 to 7.5 ms on the Ally) ran in seven of
+// the eleven.
 //
 // Dent rebuilds and hero-filtered voxel faces sort in slices and share a frame's face writes with refits.
 // Keep drawing a complete mesh while its replacement is pending, and only advance it in the main view.
 //
 // A blow's scorch on a burning car (`HeroHeat.owe`) is laid a third of its rows a drawn frame, oldest blow first and
-// before any burn that reaches the same rows, where laying it whole on the car's exterior, sub-meshes and far skin
-// held the blow's frame 11 ms on the Ally; the char it leaves is main's to the byte.
+// before any burn that reaches the same rows, where laying it whole held the blow's frame 11 ms on the Ally; the char
+// it leaves is main's to the byte.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { VehicleDeformation } from '../page/crash-field.ts'
-import { crashGridShown } from '../page/crash-field.ts'
-import * as heroMesh from '../page/hero-mesh.ts'
-import { HeroHeat, settleHeroHeat } from '../page/hero-mesh.ts'
+import { HeroHeat, settleHeroHeat } from '../page/heat-field.ts'
 import { updateHeroOccupancy } from '../page/hero-vehicle.ts'
-import { GT_COUPE, outsideAir, sculptCoupeScript } from '../page/car-sculpt.ts'
+import { outsideAir } from '../page/voxel-shell.ts'
+import { GT_COUPE, sculptCoupeScript } from './fixtures/coupe-shell.ts'
 import { faces as fineFaces } from '../page/fine.ts'
 import { createHeroFaceCoverer } from '../page/hero-vehicle.ts'
 import { pieces as createPieces, sortFaces } from '../page/pieces.ts'
-import { packHeroMesh } from '../sf/hero-mesh.mjs'
 
-const { createHeroRenderer, heroOccupancyWrites } = heroMesh
 const SIZE = [40, 24, 30], [W, H, D] = SIZE, CELLS = W * H * D
-// What a frame ahead may fill: the brief's 1.5 ms a frame on the Ally, where packing a 905,000-cell patrol car took 8.7 ms.
-const AHEAD_CELLS = 131_072
 // How often one car's crash field may be built after its first blow: once in four frames, 67 ms at 60 Hz.
 const FIELD_EVERY = 4
 // What a frame may ask a hero's coverer: 25,000 cells, about half a millisecond on an M1 Pro and 1.2 on the Ally.
@@ -77,183 +68,6 @@ function struck(kinds) {
   for (let y = 12; y < 18; y++) for (let x = 10; x < 30; x++) after[at(x, y, 3)] = 0
   return { after, dirty: { low: [10, 12, 3], size: [20, 6, 1] } }
 }
-const binary = (kinds) => Uint8Array.from(kinds, (k) => (k ? 1 : 0))
-
-/** A device that keeps what each 3D texture was given, cell by cell, and counts the cells sent to each. */
-function recordingDevice() {
-  const made = [], written = new Map(), writes = new Map()
-  const syncPipelines = [], warmed = []
-  let cellsSent = 0
-  const device = {
-    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
-    lost: new Promise(() => {}),
-    pushErrorScope() {}, popErrorScope: async () => null,
-    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createBindGroupLayout: () => ({}), createPipelineLayout: () => ({}), createSampler: () => ({}), createBindGroup: () => ({}),
-    createBuffer: ({ size, label }) => ({ size, label, destroy() {} }),
-    createTexture: (desc) => {
-      const texture = { ...desc, createView: () => ({}), destroy() { texture.destroyed = true } }
-      if (desc.dimension === '3d' && desc.format === 'r8uint') { texture.cells = new Uint8Array(desc.size[0] * desc.size[1] * desc.size[2]); made.push(texture) }
-      return texture
-    },
-    createRenderPipeline: ({ label }) => { syncPipelines.push(label); return { label } },
-    createRenderPipelineAsync: async ({ label }) => { warmed.push(label); return { label } },
-    queue: {
-      writeBuffer(buffer, offset, data) { written.set(buffer, new Uint32Array((data.buffer ?? data).slice(data.byteOffset ?? 0, (data.byteOffset ?? 0) + (data.byteLength ?? data.length)))) },
-      writeTexture({ texture, origin = [0, 0, 0] }, data, { bytesPerRow, rowsPerImage }, size) {
-        writes.set(texture.label, (writes.get(texture.label) ?? 0) + 1)
-        if (!texture.cells) return
-        const [w, h, d] = size, [tw, th] = texture.size
-        cellsSent += w * h * d
-        for (let z = 0; z < d; z++) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-          texture.cells[((z + origin[2]) * th + y + origin[1]) * tw + x + origin[0]] = data[z * rowsPerImage * bytesPerRow + y * bytesPerRow + x]
-        }
-      },
-      onSubmittedWorkDone: () => new Promise(() => {}),
-    },
-  }
-  return { device, made, written, syncPipelines, warmed, sent: () => cellsSent, writes: (label) => writes.get(label) ?? 0 }
-}
-/** A texture's cells in the kinds' own order (x fastest, then z, then y), to set beside `binary(kinds)`. */
-function asKinds(texture) {
-  const out = new Uint8Array(CELLS), [tw, th] = texture.size
-  for (let y = 0; y < H; y++) for (let z = 0; z < D; z++) for (let x = 0; x < W; x++) out[at(x, y, z)] = texture.cells[(z * th + y) * tw + x]
-  return out
-}
-
-async function withRenderer(run) {
-  const prev = { GPUShaderStage: globalThis.GPUShaderStage, GPUBufferUsage: globalThis.GPUBufferUsage, GPUTextureUsage: globalThis.GPUTextureUsage, GPUColorWrite: globalThis.GPUColorWrite }
-  globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 }
-  globalThis.GPUBufferUsage = { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128 }
-  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 }
-  globalThis.GPUColorWrite = { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 }
-  try {
-    const rec = recordingDevice()
-    const vertices = [0, 0, 0, 0, 0, -1, 0, 0, 1, 0, 0, 0, 0, -1, .1, 0, 0, 1, 0, 0, 0, -1, 0, .1]
-    // One solid range, one mixing body and double-sided liner, and a pane.
-    const tags = new Uint8Array(12 * 4)
-    for (let i = 6; i < 9; i++) tags[i * 4 + 1] = 4
-    for (let i = 9; i < 12; i++) tags[i * 4] = 1
-    const mesh = packHeroMesh({ vertices: Float32Array.from([...vertices, ...vertices, ...vertices, ...vertices]), tags,
-      ranges: Uint32Array.of(0, 3, 0, 0, 3, 6, 0, 0, 9, 3, 1, 0), indices: Uint16Array.from({ length: 12 }, (_, i) => i), atlas: new Uint8Array(128 * 128 * 4) })
-    const sha = createHash('sha256').update(mesh).digest('hex')
-    const payload = mesh.buffer.slice(mesh.byteOffset, mesh.byteOffset + mesh.byteLength)
-    const renderer = await createHeroRenderer(rec.device, async () => ({ ok: true, status: 200, arrayBuffer: async () => payload }), 'rgba16float')
-    const kinds = intactKinds()
-    const root = await renderer.loadSkin('model', 1, { descriptor: { version: 1, url: '/car.hms', sha256: sha, byteLength: mesh.byteLength }, baseline: { size: SIZE, kinds }, charts: [[0, 0, 0, 0, 1, 1]] })
-    const loaded = rec.made.length
-    const skin = renderer.forkSkin(root, 'car:1', 2)
-    const view = { vp: new Float32Array(16), eye: [0, 0, 0], sun: [0, 1, 0, 1], sunColour: [1, 1, 1, 1],
-      ambient: [.2, .2, .2, 1], tubeAnchor: [0, 0, 0], tubeLights: {}, knobs: {}, lighting: { globals: {}, sunMap: {}, localLights: {} } }
-    const prepare = (live, more, writeVelocity = true) => {
-      const instance = { skin, worldMat: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 5, 1], ...(live ? { live } : {}), ...more }
-      return renderer.prepare(view, { width: 64, height: 64, format: 'rgba16float' }, { ndcJitter: [0, 0], writeVelocity, main: true }, [instance])
-    }
-    // `inFlight`: the frame is submitted and the GPU never says it is done, as in a page where the next frame is
-    // prepared before the last has finished; otherwise it is let go at once.
-    const frame = (live, more, inFlight = false) => {
-      const before = rec.sent()
-      const made = prepare(live, more)
-      if (inFlight) made.submitted(); else made.discard()
-      return rec.sent() - before
-    }
-    try { await run({ renderer, skin, kinds, frame, prepare, rec, liveTextures: () => rec.made.slice(loaded) }) }
-    finally { renderer.destroy() }
-  } finally {
-    Object.assign(globalThis, prev)
-  }
-}
-
-test('the first car, broken pane and cut surface draw without synchronous compilation in either velocity mode (#1457)', async (t) => {
-  // The browser releases the skin after the essential pipelines. Without rAF, Node would wait for every variant.
-  const raf = globalThis.requestAnimationFrame
-  globalThis.requestAnimationFrame = (cb) => setImmediate(cb)
-  t.after(() => { if (raf) globalThis.requestAnimationFrame = raf; else delete globalThis.requestAnimationFrame })
-  await withRenderer(({ kinds, prepare, rec }) => {
-    const { after, dirty } = struck(kinds)
-    const damage = { kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }
-    // TAA can start or stop between the skin loading and the first frame. Draw both before another warm-up turn.
-    for (const live of [undefined, damage]) {
-      for (const writeVelocity of [false, true]) {
-        const draws = []
-        let pipeline
-        const pass = {
-          setPipeline(p) { pipeline = p }, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
-          drawIndexed() { draws.push(pipeline.label) },
-        }
-        const frame = prepare(live, undefined, writeVelocity)
-        frame.recordOpaque(pass)
-        frame.recordGlass(pass, undefined, 1)
-        frame.recordGlass(pass, undefined, 2)
-        assert.equal(draws.length, 6, 'two body ranges and the multiply/add pair for both sides of the glass')
-        assert.equal(draws.filter(label => !label.includes('/solid/')).length, live ? 6 : 1, 'only the mixed range needs clipping until the pane breaks')
-        frame.recordAux(pass)
-        assert.equal(draws.length, 9, 'the auxiliary pass draws each range once')
-        frame.discard()
-      }
-    }
-    for (const writeVelocity of [false, true]) {
-      const cut = prepare(damage, { planes: [[1, 0, 0, -0.5]] }, writeVelocity)
-      let caps = 0
-      const pass = { setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {}, drawIndexed() {}, draw() { caps++ } }
-      cut.recordOpaque(pass)
-      cut.recordAux(pass)
-      assert.equal(caps, 2, 'the cut draws a cap in both colour and auxiliary passes')
-      cut.discard()
-    }
-    assert.deepEqual(rec.syncPipelines, [], 'the first visible car must not stall the GPU process compiling pipelines')
-    assert.ok(!rec.warmed.some(label => label.includes('/merged')), 'the first skin can use range draws before optional pipelines finish')
-  })
-})
-
-test('intact cars allocate zero pre-warmed occupancy textures; carved cars upload coarse occupancy on demand and update dirty boxes in place (#1141)', async () => {
-  await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
-    renderer.warmLive?.(skin, kinds)
-    const ahead = []
-    for (let i = 0; i < 6; i++) ahead.push(frame(undefined))
-    assert.ok(ahead.every((n) => n === 0), `intact cars never pre-warm 3D occupancy textures (${ahead.join(', ')})`)
-    assert.equal(liveTextures().length, 0, 'zero live 3D textures allocated before carve')
-    const { after, dirty } = struck(kinds)
-    const writes = heroOccupancyWrites?.()
-    frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds })
-    if (writes) assert.equal(heroOccupancyWrites().whole - writes.whole, 1, 'first carve allocates and writes occupancy once on demand')
-    const live = liveTextures().filter((t) => !t.destroyed)
-    assert.equal(live.length, 1, 'the car draws from one live texture')
-    // Non-zero values are 1 (intact live) or 2 (carved crater rim); binary mask matches `after`.
-    assert.deepEqual(binary(asKinds(live[0])), binary(after), 'it holds exactly the struck live cells (with rim tags on carved edges)')
-    // The next blows write only their expanded dirty box (cell + 1-cell rim neighborhood) into the same texture.
-    frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: kinds }, undefined, true)
-    const again = after.slice(); again[at(20, 19, 15)] = 0
-    const next = frame({ kinds: again, size: SIZE, origin: [0, 0, 0], revision: 2, dirty: { low: [20, 19, 15], size: [1, 1, 1] } }, undefined, true)
-    assert.ok(next <= 27, `a second blow, its last frame still on the GPU, sends only its dirty cell + 1-cell rim box (sent ${next})`)
-    assert.deepEqual(binary(asKinds(liveTextures().filter((t) => !t.destroyed)[0])), binary(again))
-  })
-})
-
-test('an intact car draws as intact with zero occupancy texture reads', async () => {
-  await withRenderer(async ({ renderer, skin, kinds, frame, rec }) => {
-    renderer.warmLive?.(skin, kinds)
-    for (let i = 0; i < 4; i++) frame(undefined)
-    // The instance's mode word (171): its first bit says the car reads live occupancy. Unset until a revision exists.
-    const words = [...rec.written.entries()].filter(([b]) => b.label === 'hero-instance-uniforms').map(([, w]) => w)
-    assert.ok(words.length > 0)
-    for (const w of words) assert.equal(w[171] & 1, 0, 'no live occupancy is read before the blow')
-  })
-})
-
-test('a blow allocates one live texture on demand and keeps exact live coverage', async () => {
-  for (const [why, warmFrames, base] of [['the blow came first', 1, 'intact'], ['the kinds were not the ones filled', 4, 'other']]) {
-    await withRenderer(async ({ renderer, skin, kinds, frame, liveTextures }) => {
-      renderer.warmLive?.(skin, kinds)
-      for (let i = 0; i < warmFrames; i++) frame(undefined)
-      const { after, dirty } = struck(kinds)
-      frame({ kinds: after, size: SIZE, origin: [0, 0, 0], revision: 1, dirty, base: base === 'intact' ? kinds : kinds.slice() })
-      const live = liveTextures().filter((t) => !t.destroyed)
-      assert.equal(live.length, 1, `${why}: one live texture on demand`)
-      assert.deepEqual(binary(asKinds(live[0])), binary(after), `${why}: it holds the struck kinds`)
-    })
-  }
-})
 
 test('updateHeroOccupancy carries the blow box from the intact kinds, and only from them', () => {
   const kinds = intactKinds(), { after, dirty } = struck(kinds)
@@ -269,37 +83,6 @@ test('updateHeroOccupancy carries the blow box from the intact kinds, and only f
   const other = piece()
   updateHeroOccupancy(other, after, SIZE, dirty, kinds.slice())
   assert.equal(other.hero.live.base, undefined, 'a box measured from other kinds is not passed as from the intact ones')
-})
-
-test('a car struck on frame after frame builds its crash field on the first blow, then at most once in four frames, and ends with every blow', async () => {
-  await withRenderer(async ({ frame, rec }) => {
-    const tracker = new VehicleDeformation()
-    const body = { pos: [5, 0, 5], rot: [0, 0, 0, 1], cell: 1, born: { com: [0, 0, 0], size: SIZE }, front: 0 }
-    const cabin = { min: [14, 8, 10], max: [26, 16, 20] }
-    const built = () => rec.writes('hero-crash-field')
-    const builds = []
-    let deform
-    for (let i = 0; i < 12; i++) {
-      deform = tracker.recordImpact(1, body, [5 + 39 - i * 0.4, 10, 5 + 15], [1, 0, 0], 120 + i, 4000, cabin)
-      const before = built()
-      frame(undefined, { deform })
-      builds.push(built() - before)
-    }
-    assert.equal(builds[0], 1, 'the first blow builds its field on its own frame')
-    // The CPU (wheels, picking, the engine vent) reads the grid the renderer uploaded, a revision behind while a
-    // rebuild waits, just as the picture is (#1147).
-    const shownGrid = crashGridShown(deform)
-    assert.ok(shownGrid, 'the upload shows its grid to the CPU')
-    assert.ok(shownGrid.revision <= deform.revision, `the grid shown is from a blow already struck (${shownGrid.revision} of ${deform.revision})`)
-    const total = builds.reduce((a, b) => a + b, 0)
-    assert.ok(total <= Math.ceil(builds.length / FIELD_EVERY), `twelve blows on twelve frames build at most ${Math.ceil(builds.length / FIELD_EVERY)} fields (built ${total}: ${builds.join('')})`)
-    // The blows since the last build are not lost: the field is built again from them within four frames, then rests.
-    const after = []
-    for (let i = 0; i < FIELD_EVERY + 2; i++) { const before = built(); frame(undefined, { deform }); after.push(built() - before) }
-    assert.equal(after.slice(0, FIELD_EVERY).reduce((a, b) => a + b, 0), 1, `the last blows are built within ${FIELD_EVERY} frames (${after.join('')})`)
-    assert.equal(after.slice(FIELD_EVERY).reduce((a, b) => a + b, 0), 0, 'and nothing is built once the field holds every blow')
-    assert.equal(crashGridShown(deform)?.revision, deform.revision, 'and the CPU reads the grid that holds every blow')
-  })
 })
 
 test('a voxel car rebuilds in slices and draws a complete mesh through repeated blows', async () => {

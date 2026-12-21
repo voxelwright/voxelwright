@@ -65,7 +65,6 @@ function rig({ tier = 'high', phone = false, query = new URLSearchParams(), hasC
     catenaryWires: null, catenaryEnabled: true, groundTrails: null, brickSurface: null, windField: null, clothBanners: null,
     ambientAir: null, drivingVfx: null, racingRibbon: null, roosterParticles: null, shallowWaterWakes: null,
     debrisParticles: null, gpuSmokeGrid: null, gpuSdfSculpt: null, planet: null, skyEggs: null,
-    heroRenderer: undefined, heroSurfaceMaskOn: false,
   }
   const march = {
     setExternalPasses: (p) => { wired.push(p); events.push(['wire', p]) },
@@ -496,7 +495,6 @@ test('the game builds its lazy passes through this owner and hands each caller\'
   const pipelines = main('pipelines.ts')
   assert.match(pipelines, /createLazyPasses\(/)
   assert.doesNotMatch(pipelines, /\b(?!furniture)\w+(?:Opening|Growing)\b[^\n]*Promise/, 'no second pending slot beside the owner')
-  assert.match(pipelines, /if \(destroyed\) \{ renderer\.destroy\(\); throw new Error\('pipeline controller destroyed'\) \}\s*return \(ctrl\.heroRenderer = renderer\)/, 'heroRenderer checks destroyed immediately before assignment')
   assert.match(main('graphics-wiring.ts'), /ensureFroxelFog: \(dims\) => gpuSvc\.pipelines!\.ensureFroxelFog\(dims\)/)
   for (const f of ['pipeline-prewarm.ts', 'pipeline-warmup.ts']) {
     assert.doesNotMatch(main(f), /ensure(?:DynShadows|FroxelFog)\((?:bootSpec|qualitySpecFor)/, `${f}: a queued task asks for the tier's size when it runs, not when it was listed`)

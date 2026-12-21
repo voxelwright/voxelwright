@@ -117,9 +117,6 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
     ensureMoverCollision: (x, z, vel) => moverBridge.waitMoverCollision(x, z, vel, phone ? 30_000 : 20_000),
     awaitHuskWarm: () => huskWarmPromise,
     ensureStreetReady: (x, z) => streetKept.ensureStreetReady(x, z),
-    ensureHeroWarm: streetKept.streetMeshOn() && !stageWorkbench
-      ? () => pipelines.loadHeroRenderer('warm').then((hr) => hr.whenWarm ? hr.whenWarm().then(() => true) : true, () => false)
-      : undefined,
     ensureKeptCars: LOCAL?.kept?.length && !far
       ? () => streetKept.ensureKeptReady()
       : undefined,
@@ -165,7 +162,6 @@ export function wireTier2BootGate(deps: Tier2BootGateDeps): Tier2BootGateHandle 
       query,
       off,
       phone,
-      dynShadows: pipelines.dynShadowsEnabled,
       gi: Boolean(shell.hasCompute && shell.giParam !== '0' && (pipelines.giOverride ?? graphics.activeSpec.gi)),
     })) {
       bootGate.registerShaderProvider(provider)

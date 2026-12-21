@@ -825,7 +825,6 @@ export function createHuskStreet(
           understructureDraws: sculptedTotals.understructureDraws,
           detachedWheelDraws: sculptedTotals.detachedWheelDraws,
         } : {}),
-        pipelines: gpu.pipelines.size,
         triangles: trianglesNow,
         velocity,
         auxFrames,

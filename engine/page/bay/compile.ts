@@ -97,7 +97,7 @@ export function createCoreCache(env: StreamContext, requests: Requests) {
   const compiledCore = (url?: string): Promise<WebAssembly.Module> | null =>
     url ? (compiledModules.get(url) ?? null) : defaultCoreModule
 
-  /** Sends the page's compiled `WebAssembly.Module` to a standalone fine-core worker (`streetfaces.ts`, `robotaxi-maker.ts`). */
+  /** Sends the page's compiled `WebAssembly.Module` to a standalone fine-core worker (`streetfaces.ts`). */
   function shareCore(worker: Worker): Worker {
     const modPromise = defaultCoreModule
     if (modPromise) {

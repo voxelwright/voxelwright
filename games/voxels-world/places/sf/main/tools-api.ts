@@ -144,7 +144,6 @@ export interface ToolsApiDeps {
   readonly getDriveFov: () => number
   readonly getLampPhaseOverride: () => number | null
   readonly setLampPhaseOverride: (mask: number | null) => number | null
-  readonly applyHeroSurfaceMask: (on: boolean) => boolean
   readonly getPaused: () => boolean
   readonly setPaused: (on: boolean) => void
   readonly isMenuPaused: () => boolean
@@ -477,7 +476,7 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
     streaks, pluginDraws, shades, groundUnder, groundSample,
     off, overlayPasses, spent, laps, pacing, engineGraphics,
     getScale, setScale, getFlags, setFlags, getHour, setHour, getFov, getDriveFov,
-    getLampPhaseOverride, setLampPhaseOverride, applyHeroSurfaceMask, getPaused, setPaused, isMenuPaused,
+    getLampPhaseOverride, setLampPhaseOverride, getPaused, setPaused, isMenuPaused,
     getGpuMs, getTotalGpuMs, getGpuPassMs, getFrameCost, getDrawnFrames, getDrawnAt, getWindowMs, getCpuMs, getFrameMs,
     getTaaEnabled, getTaaSharpness, getTaaPass, getTaaMs,
     getUpscaleMode, setUpscaleMode, setUpscaleSharpness, currentUpscalePreset, setUpscalePreset, resetTaa,
@@ -1045,7 +1044,6 @@ export async function createToolsAndApi(deps: ToolsApiDeps): Promise<ToolsApiCon
       /** Always `field` (the 10 cm crash field, #584; legacy 6-dent mode removed in #1147). */
       setCrashMode,
       /** Draw hero exteriors with their per-pixel paint/trim mask or without it (#584). */
-      setSurfaceMask: applyHeroSurfaceMask,
       /** Pins the patrol's strobes to a 4-bit mask (bits 0-1 red, 2-3 blue) or, with null, frees them to the clock; returns the mask in force (#584). */
       setLampPhases: (mask: number | null) => setLampPhaseOverride(mask === null ? null : mask & 15),
       /** The camera a capture was taken with, and the screen it was taken on (#584): the eye, its angles, the lens and the viewport, pixel ratio and canvas that must not change a shot. */

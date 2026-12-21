@@ -24,7 +24,7 @@
 //   node kits/test/traffic-junctions.mjs
 import { boxGap, laneOffset, street } from '../open-world/street/index.ts'
 import { stepDeepensOverlap } from '../open-world/street/geometry.ts'
-import { ROBOTAXI_SERVICES, buildRobotaxiModel } from '../../engine/page/robotaxi.ts'
+import { ROBOTAXI_SERVICES } from '../../engine/page/robotaxi.ts'
 import { buildStationGeometry } from '../../engine/page/robotaxi-services.ts'
 import { CYCLE, buildSignalAxes, chance, idSeed, lightFor } from '../../engine/sf-walks.mjs'
 
@@ -79,11 +79,18 @@ const model = (id, kind, long, wide = 19) => {
     ...(kind === 'bus' ? {} : { sculpted: { base: 'x' } }),
   }
 }
-const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49), van: model('van', 'van', 57), bus: model('bus', 'bus', 122) }
+/** The robotaxi as the retired procedural one stood (47 x 19 x 22 cells, its own motor): the scenarios' seeds were set with it. */
+function robotaxiModel() {
+  const m = model(ROBOTAXI_SERVICES[0].id, 'robotaxi', 47, 22), size = [47, 19, 22], cells = runs(47 * 19 * 22)
+  const foot = (x, z, steers) => ({ at: [x, 3.4, z], reach: 6.2, drives: true, steers })
+  return { ...m, size, body: { palette: [0, 12], runs: cells }, looks: [{ size, per: 1, low: [0, 0, 0], palette: [0, 12], runs: cells }], motor: { front: 0, power: 108, top: 440, grip: 1.52, steer: 0.58, tough: 400, sport: 0.25, heavy: 0.1, mass: { mass: 2050 }, feet: [foot(8.4, 1, false), foot(8.4, 21, false), foot(38.4, 1, true), foot(38.4, 21, true)] } }
+}
+// A robotaxi service drives the car its release ships (a sculpted pack, #2239): a stand-in record under its id.
+const MODELS = { saloon: model('saloon', 'car', 47), suv: model('suv', 'car', 49), van: model('van', 'van', 57), bus: model('bus', 'bus', 122), [ROBOTAXI_SERVICES[0].id]: robotaxiModel() }
 
 const BUS = { roads: BUS_ROADS, stops: BUS_STOPS }
 
-async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], models = MODELS, robotaxis, late = null, cuts = [], park = [], ground = () => 40, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
+async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = ROADS, bus = BUS, bodies = [], trams = [], models = MODELS, late = null, cuts = [], park = [], ground = () => 40, wall = () => false, eye: at = [CX + 120, 90, CZ - 120] } = {}) {
   const kept = { fetch: globalThis.fetch, Worker: globalThis.Worker, matchMedia: globalThis.matchMedia, document: globalThis.document, random: Math.random }
   let state = seed
   Math.random = () => { state = (state + 0x6d2b79f5) | 0; let t = Math.imul(state ^ (state >>> 15), 1 | state); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296 }
@@ -106,7 +113,7 @@ async function corner(seed, fn, { things = [], from = 1000 + seed * 17, roads = 
   const view = { eye: at, forward: [-0.7, 0, 0.7], right: [0.7, 0, 0.7], up: [0, 1, 0], tanHalf: 0.9 }
   try {
     const st = street({
-      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'), robotaxis,
+      life: new URL('http://local/life/'), cars: new URL('http://local/cars/'),
       land: { ground_at: ground, feet_at: () => 41, world_kind: (x, y, z) => (y < 41 ? 6 : y < 120 && wall(x, z) ? 8 : 0), top_at: () => 6 },
       hour: () => 13, rain: () => 0, clock: () => clock, shocks: [], cuts, bodies: () => bodies, feet: () => null,
       pieces: { add: () => ({ pos: [0, 0, 0], rot: [0, 0, 0, 1], cell: 1, born: { low: [0, 0, 0], com: [0, 0, 0], size: [1, 1, 1], faces: new Uint32Array(0), cells: 0 }, destroy() {} }), refit() {} },
@@ -630,7 +637,7 @@ console.log('7. Backing up')
   // Two driverless cars meet before the way into their charging station, which takes one in as soon as it is free: also one
   // that waits for the other, or that backs up for it.
   const service = ROBOTAXI_SERVICES[0], station = service.station
-  const robotaxis = Promise.resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)), things = []
+  const things = [], robotaxiModels = { bus: MODELS.bus, [service.id]: MODELS[service.id] }
   let entered = 0, reversing = 0
   const broke = []
   service.station = buildStationGeometry({ ...station, ux, uz, wx: -uz, wz: ux, cx: CX + ux * 50 - uz * 295, cz: CZ + uz * 50 + ux * 295 })
@@ -659,7 +666,7 @@ console.log('7. Backing up')
             back.set(c.id, moved < -0.1 && moved > -5); was.set(c.id, c)
           }
         }
-      }, { models: { bus: MODELS.bus }, robotaxis, roads, bus: null, things, wall, eye: [CX + 300, 90, CZ - 300] })
+      }, { models: robotaxiModels, roads, bus: null, things, wall, eye: [CX + 300, 90, CZ - 300] })
     } catch (e) { broke.push(e) }
   }
   service.station = station

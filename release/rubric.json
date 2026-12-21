@@ -107,20 +107,17 @@
         "node engine/test/fleet-handling.mjs",
         "node engine/test/drive-lab.mjs",
         "node engine/test/car-lights.mjs",
-        "node engine/test/car-detail.mjs",
-        "node engine/test/car-rear.mjs"
+        "node engine/test/car-detail.mjs"
       ],
       "watchedPaths": [
         "engine/core/src/bodies/living/vehicle.rs",
         "engine/core/src/bodies/living/vehicle/",
         "engine/page/car-paint.ts",
-        "engine/page/street-mesh.ts",
         "kits/open-world/street/models-render.ts",
         "engine/page/husk-car.ts",
         "engine/page/husk-street.ts",
-        "engine/page/hero-mesh.ts",
-        "engine/page/hero-mesh/",
         "engine/page/hero-vehicle.ts",
+        "engine/page/sculpted-car-runtime.ts",
         "engine/page/valet-models.ts",
         "engine/sf/cars.mjs"
       ],
@@ -241,9 +238,7 @@
         "kits/vehicles/living/",
         "kits/open-world/street/index.ts",
         "kits/open-world/street/",
-        "engine/page/hero-mesh.ts",
-        "engine/page/hero-mesh/",
-        "engine/page/street-mesh.ts",
+        "engine/page/sculpted-car-runtime.ts",
         "engine/page/husk-view.ts",
         "engine/page/husk-street.ts",
         "engine/page/told.ts",

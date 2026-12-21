@@ -271,7 +271,6 @@ export async function bundlePage({ root, out, esbuild, extra = {}, landing = fal
     'paged-worker': 'page/paged-worker.ts',
     mover: 'page/mover.ts',
     streetfaces: 'page/streetfaces.ts',
-    'robotaxi-maker': 'page/robotaxi-maker.ts',
     'junction-maker': 'page/junction-maker.ts',
     'far-unpack': 'page/far-unpack.ts',
     'sign-words': 'page/sign-words.ts',

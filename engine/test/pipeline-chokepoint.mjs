@@ -4,7 +4,7 @@
 //   2. Behavioral zero-sync-compile regression checks with chokepoint-wrapped mock devices across:
 //      march.ts (underwater canReuseLast, ownedDecals, probeShade), glow.ts (ensureLookAsync),
 //      pieces.ts (rgba16float alphaPipes), wheels.ts (rgba16float alphaPipeline),
-//      decals.ts, froxel-fog.ts, and hero-mesh.ts.
+//      decals.ts and froxel-fog.ts.
 //
 //   node engine/test/pipeline-chokepoint.mjs
 import test from 'node:test'
@@ -29,8 +29,6 @@ const { pieces } = await import('../page/pieces.ts')
 const { wheels } = await import('../page/wheels.ts')
 const { createDecalSystem } = await import('../page/decals.ts')
 const { createFroxelFog } = await import('../page/froxel-fog.ts')
-const { createHeroRenderer } = await import('../page/hero-mesh.ts')
-const { packHeroMesh } = await import('../sf/hero-mesh.mjs')
 const { createHash } = await import('node:crypto')
 
 function makeMockDevice(opts = {}) {
@@ -292,6 +290,6 @@ test('installPipelineChokepoint: boot concurrency, post-boot FIFO queue, allow-l
   assert.equal(tracker.snapshot().syncOffenders.length, 64, 'syncOffenders ring is capped at 64 entries')
 })
 
-// The checks that march, glow, pieces, wheels, decals, froxel-fog and hero-mesh make no sync compile where async is to be
+// The checks that march, glow, pieces, wheels, decals and froxel-fog make no sync compile where async is to be
 // had went with those changes to feature/942-async-pipelines (#942): on main those files still compile in the frame, and
 // the tracker above is what counts it.

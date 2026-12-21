@@ -7,7 +7,7 @@ import { DEPTH, depthFor, FAR, NEAR, shader, type Target } from '../probe/gpu.ts
 import { writeFrustumPlanesFromCamera, type GpuCamera } from './gpu-particles.ts'
 import { HERO_SOOT } from './hero-constants.ts'
 import { LIGHTS_BYTES, LOCAL_LIGHTS_STRUCT, localLightsEval } from './lights.ts'
-import type { HeroHeat } from './hero-mesh.ts'
+import type { HeroHeat } from './heat-field.ts'
 import { VELOCITY_FORMAT, type OverlayTemporal, type View } from './march.ts'
 import { createComputePipelineAsync, createRenderPipelineAsync } from './pipeline-registry.ts'
 

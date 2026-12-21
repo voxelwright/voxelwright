@@ -11,7 +11,6 @@ import type { RacingMixFeature } from '../../../../../engine/page/features/racin
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { TireRubberFeature } from '../../../../../engine/page/features/tire-rubber.ts'
 import type { thing as thingFn } from '../../../../../engine/page/fine.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import { loadExperimentalDriverCam } from '../../../../../engine/page/hud-shell.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
@@ -90,7 +89,6 @@ export interface LivingWiringDeps {
   readonly tireRubber: TireRubberFeature
   readonly racingMix: RacingMixFeature
   readonly hue: (kind: number) => ArrayLike<number>
-  readonly heroRenderer: () => Promise<HeroRenderer>
   readonly wake: () => void
   readonly worldPace: () => number
   readonly setDriveLens: (fovAdd: number, rollAdd: number, energy: number, driftBlur: number) => void
@@ -176,7 +174,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
     tireRubber,
     racingMix,
     hue,
-    heroRenderer,
     wake,
     worldPace,
     setDriveLens,
@@ -226,7 +223,6 @@ export function createLivingWiring(deps: LivingWiringDeps): LivingWiringControll
   }
 
   const alive = living({
-    heroRenderer,
     body: () => { const f = getMe().feet; return f ? [f.at[0], f.at[1] + 10, f.at[2]] : null },
     person: (id) => id !== 0 && id === getMe().id,
     onEnter: onEnterThing,

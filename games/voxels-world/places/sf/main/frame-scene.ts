@@ -7,8 +7,6 @@ import type { Grass } from '../../../../../engine/page/grass.ts'
 import { GROUND_TRAIL_HIGH_DIM, GROUND_TRAIL_LOW_DIM, type GroundTrails } from '../../../../../engine/page/ground-trails.ts'
 import { patrolPulseMask } from '../../../../../engine/page/hero-constants.ts'
 import { HERO_ALL_PARTS } from '../../../../../engine/page/hero-limits.mjs'
-import type { HeroShadowCaster } from '../../../../../engine/page/hero-mesh.ts'
-import { hasHeroEngineBay, type HeroPosed } from '../../../../../engine/page/hero-vehicle.ts'
 import { huskStreet, type HuskStreetPass } from '../../../../../engine/page/husk-car.ts'
 import { furniture, furnitureView } from '../../../../../engine/page/street-furniture.ts'
 import { lightBudgetFor, setLightBudget } from '../../../../../engine/page/light-budget.ts'
@@ -118,7 +116,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     ensureShallowWaterWakes,
     getFolk,
     getFalling,
-    getHeroRenderer,
     getShaderProbeGpu,
     getPortalDraw,
     getPillars,
@@ -153,7 +150,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     writeVelocity: boolean
   } = { ndcJitter: ndcJitterScratch, textureScale: 1, prevView: null, prevAspect: 1, writeVelocity: false }
 
-  const heroPiecesScratch: Piece[] = []
   const planetOverScratch: [number, number] = [0, 0]
   const pxCoordPool: [number, number][] = []
   const pxCoordsScratch: [number, number][] = []
@@ -187,9 +183,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
   )
   const prevWindVehPos = new Map<number, [number, number, number]>()
   const prevWindVehSeen = new Set<number>()
-  const prevStreetCarCount = { n: 0 }
-  const prevStreetCarPos = new Float64Array(48) // 16 x (x, y, z)
-  const curStreetCarPos = new Float64Array(48)
   const windParamsScratch: {
     eye: readonly [number, number, number]
     marchAnchor: readonly [number, number, number]
@@ -243,7 +236,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     eye: readonly [number, number, number],
     dtSec: number,
     wheelVehicles: () => readonly import('../../../../../engine/page/wheels.ts').WheelVehicle[],
-    streetCars: readonly HeroPosed[] | undefined,
   ): number => {
     const invDt = dtSec > 1e-4 ? 1 / Math.max(dtSec, 1 / 240) : 0
     prevWindVehSeen.clear()
@@ -276,46 +268,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       slot.x = x; slot.y = y + 9; slot.z = z
       slot.vx = vx; slot.vy = vy; slot.vz = vz
       slot.radius = 28
-    }
-    if (streetCars) {
-      let curN = 0
-      for (let i = 0; i < streetCars.length && curN < 16; i++) {
-        const sc = streetCars[i]
-        if (sc.parked) continue
-        const x = sc.pos[0], y = sc.pos[1], z = sc.pos[2]
-        const dx = x - eye[0], dy = y - eye[1], dz = z - eye[2]
-        if (dx * dx + dz * dz > 420 * 420 || Math.abs(dy) > 180) continue
-        curStreetCarPos[curN * 3] = x
-        curStreetCarPos[curN * 3 + 1] = y
-        curStreetCarPos[curN * 3 + 2] = z
-        curN++
-        // Nearest-neighbor match against previous frame's moving street cars (max 8 m/frame).
-        if (invDt > 0 && count < windVehScratch.length) {
-          let bestIdx = -1
-          let bestD2 = 80 * 80
-          for (let j = 0; j < prevStreetCarCount.n; j++) {
-            const px = prevStreetCarPos[j * 3], py = prevStreetCarPos[j * 3 + 1], pz = prevStreetCarPos[j * 3 + 2]
-            const d2 = (x - px) * (x - px) + (y - py) * (y - py) + (z - pz) * (z - pz)
-            if (d2 < bestD2) { bestD2 = d2; bestIdx = j }
-          }
-          if (bestIdx >= 0) {
-            const vx = (x - prevStreetCarPos[bestIdx * 3]) * invDt
-            const vy = (y - prevStreetCarPos[bestIdx * 3 + 1]) * invDt
-            const vz = (z - prevStreetCarPos[bestIdx * 3 + 2]) * invDt
-            const speedSq = vx * vx + vy * vy + vz * vz
-            if (speedSq >= 15 * 15 && speedSq <= 800 * 800) {
-              const slot = windVehScratch[count++]
-              slot.x = x; slot.y = y + 9; slot.z = z
-              slot.vx = vx; slot.vy = vy; slot.vz = vz
-              slot.radius = 25
-            }
-          }
-        }
-      }
-      prevStreetCarPos.set(curStreetCarPos.subarray(0, curN * 3))
-      prevStreetCarCount.n = curN
-    } else {
-      prevStreetCarCount.n = 0
     }
     if (prevWindVehPos.size > 96) {
       for (const [k, tup] of prevWindVehPos) {
@@ -571,89 +523,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     aerialExposure: DEFAULT_SKY_EXPOSURE,
     atmoHazeFloor: DEFAULT_ATMO_HAZE_FLOOR,
   }
-  interface MutableHeroShadowCaster {
-    skin: HeroShadowCaster['skin']
-    worldMat: Float32Array
-    deform: HeroShadowCaster['deform']
-    deformOrigin: HeroShadowCaster['deformOrigin']
-    frontZ: boolean
-    frontNegative: boolean
-    doorFLOpen: number
-    partMask: number
-    ejected: boolean
-    planes: HeroShadowCaster['planes']
-    live: HeroShadowCaster['live']
-    hasEngineBay: boolean
-  }
-  const heroShadowPool: MutableHeroShadowCaster[] = []
-  const heroShadowCastersScratch: MutableHeroShadowCaster[] = []
-  const pushHeroShadowCaster = (p: HeroPosed): void => {
-    const hero = p.hero
-    if (!hero || !(p.cell > 0)) return
-    const idx = heroShadowCastersScratch.length
-    let slot = heroShadowPool[idx]
-    if (!slot) {
-      slot = {
-        skin: hero.skin,
-        worldMat: new Float32Array(16),
-        deform: undefined,
-        deformOrigin: undefined,
-        frontZ: false,
-        frontNegative: false,
-        doorFLOpen: 0,
-        partMask: HERO_ALL_PARTS >>> 0,
-        ejected: false,
-        planes: undefined,
-        live: undefined,
-        hasEngineBay: false,
-      }
-      heroShadowPool[idx] = slot
-    }
-    const [x, y, z, w] = p.rot
-    const s = p.cell
-    const ax = (1 - 2 * (y * y + z * z)) * s, ay = 2 * (x * y + w * z) * s, az = 2 * (x * z - w * y) * s
-    const bx = 2 * (x * y - w * z) * s, by = (1 - 2 * (x * x + z * z)) * s, bz = 2 * (y * z + w * x) * s
-    const cx = 2 * (x * z + w * y) * s, cy = 2 * (y * z - w * x) * s, cz = (1 - 2 * (x * x + y * y)) * s
-    const crop = p.texOffset
-    const tx = p.born.com[0] + (crop ? crop[0] : 0)
-    const ty = p.born.com[1] + (crop ? crop[1] : 0)
-    const tz = p.born.com[2] + (crop ? crop[2] : 0)
-    const m = slot.worldMat
-    m[0] = ax; m[1] = ay; m[2] = az; m[3] = 0
-    m[4] = bx; m[5] = by; m[6] = bz; m[7] = 0
-    m[8] = cx; m[9] = cy; m[10] = cz; m[11] = 0
-    m[12] = p.pos[0] - (ax * tx + bx * ty + cx * tz)
-    m[13] = p.pos[1] - (ay * tx + by * ty + cy * tz)
-    m[14] = p.pos[2] - (az * tx + bz * ty + cz * tz)
-    m[15] = 1
-    const doorOpen = (p.doorFL ?? 0) > 0.005
-    const intact = !doorOpen && !hero.hulk && !hero.ejected && hero.planes.length === 0 && !hero.live
-      && !(p.deform?.impactCount)
-      && (hero.partMask === undefined || (hero.partMask >>> 0) === (HERO_ALL_PARTS >>> 0))
-    slot.skin = intact && hero.lod1 ? hero.lod1 : hero.skin
-    slot.deform = p.deform
-    slot.deformOrigin = crop
-    slot.frontZ = hero.front >= 2
-    slot.frontNegative = (hero.front & 1) !== 0
-    slot.doorFLOpen = doorOpen ? (p.doorFL ?? 0) : 0
-    let partMask = (hero.partMask ?? HERO_ALL_PARTS) >>> 0
-    if (hero.livery && !hero.liveryOn) partMask = (partMask & ~hero.livery.equipmentParts) >>> 0
-    slot.partMask = partMask
-    slot.ejected = Boolean(hero.ejected)
-    slot.planes = hero.planes.length ? hero.planes : undefined
-    slot.live = hero.live
-    slot.hasEngineBay = hasHeroEngineBay(hero)
-    heroShadowCastersScratch.push(slot)
-  }
-
   let shadowPiecesThisFrame = false
-  let shadowHeroThisFrame = false
   let shadowHuskThisFrame = false
   let shadowHuskPass: HuskStreetPass | null = null
   let shadowSkinnedThisFrame = false
   const recordShadowCastersCb = (shadowPass: GPURenderPassEncoder, cascade: 0 | 1) => {
     if (shadowPiecesThisFrame) getFalling()?.recordShadowMeshes(shadowPass, cascade)
-    if (shadowHeroThisFrame) getHeroRenderer()?.recordShadow(shadowPass, cascade)
     if (shadowHuskThisFrame) shadowHuskPass?.recordShadow?.(shadowPass, cascade)
     if (shadowSkinnedThisFrame) getFolk()?.characters?.recordShadow(shadowPass, cascade)
   }
@@ -693,7 +568,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
     restirRan: false,
     contactShadowsActive: false,
     windowed: false,
-    heroPieces: heroPiecesScratch,
   }
 
   const state: SceneRenderer = {
@@ -823,7 +697,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         out.drawPeople = false
         out.catenaryWanted = false
         out.studioDarkBackdrop = false
-        heroPiecesScratch.length = 0
         // Where the page starts is the land's middle (land.rs HOME), 70 m east and 407 m south of the world's corner.
         const planet = getPlanet()
         if (planet) {
@@ -874,7 +747,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
       const catenaryWires = getCatenaryWires()
       const ph = getPlayHooks()
       const folkRef = getFolk()
-      const heroRenderer = getHeroRenderer()
       const pillars = getPillars()
       const portalDraw = getPortalDraw()
       const skyEggs = getSkyEggs()
@@ -1090,31 +962,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         dynShadows.updateView(v.eye, march.sun.s)
         const carShadowsOn = !off.has('pieces') && !off.has('pieceShadows')
         const hasShadowMeshes = Boolean(fallingRef && carShadowsOn && fallingRef.castShadows(dynShadows, v))
-        const heroRef = getHeroRenderer()
-        heroShadowCastersScratch.length = 0
-        if (heroRef && carShadowsOn) {
-          if (fallingRef && !off.has('hero')) {
-            const list = fallingRef.list()
-            for (let i = 0; i < list.length; i++) {
-              const p = list[i]
-              if (p.hero && p.cell > 0) pushHeroShadowCaster(p)
-            }
-          }
-          const streetCars = input.streetMeshCars
-          if (streetCars && !off.has('streetCars')) {
-            for (let i = 0; i < streetCars.length; i++) pushHeroShadowCaster(streetCars[i])
-          }
-        }
-        let hasHeroShadows = false
-        try {
-          hasHeroShadows = Boolean(heroRef && heroRef.castShadows(dynShadows, heroShadowCastersScratch))
-        } finally {
-          for (let i = 0; i < heroShadowCastersScratch.length; i++) {
-            const s = heroShadowCastersScratch[i]
-            s.deform = undefined; s.deformOrigin = undefined; s.planes = undefined; s.live = undefined
-          }
-          heroShadowCastersScratch.length = 0
-        }
         const huskActive = carShadowsOn && !off.has('husk') && !input.resetInProgress ? huskStreet() : null
         const hasHuskShadows = Boolean(huskActive?.castShadows?.(dynShadows))
         if (drawPeople && folkRef) folkRef.castShadows(dynShadows)
@@ -1122,13 +969,12 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         // Skinned people cast their own bodies (#1066); a street with no pieces still needs the cascade passes for them.
         const hasSkinnedCasters = Boolean(drawPeople && folkRef?.hasSkinned && folkRef.characters?.castShadows(dynShadows))
         shadowPiecesThisFrame = Boolean(hasShadowMeshes && fallingRef)
-        shadowHeroThisFrame = hasHeroShadows
         shadowHuskThisFrame = hasHuskShadows
         shadowHuskPass = hasHuskShadows ? huskActive : null
         shadowSkinnedThisFrame = hasSkinnedCasters
         dynShadows.render(
           encoder,
-          shadowPiecesThisFrame || shadowHeroThisFrame || shadowHuskThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
+          shadowPiecesThisFrame || shadowHuskThisFrame || hasSkinnedCasters ? recordShadowCastersCb : undefined,
           timedBase ? dynTimingScratch : undefined,
         )
         const dynLive = dynShadows.stats().active
@@ -1181,7 +1027,7 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         windField.setSuppressed(suppressWind)
         if (!suppressWind) {
           const vehCount = ph && worldRate > 0
-            ? collectWindVehicles(v.eye, dt * worldRate, ph.wheelVehicles, input.streetMeshCars)
+            ? collectWindVehicles(v.eye, dt * worldRate, ph.wheelVehicles)
             : 0
           const groundY = ph ? ph.groundSample(v.eye[0], v.eye[2], groundSampleScratch).y : v.eye[1] - 18
           // Mobile/Low reduces tree ray-warp to trunk-rigid gentle shimmer (`foliageWarpScale = 0`).
@@ -1492,14 +1338,6 @@ export function createSceneRenderer(deps: SceneRendererDeps): SceneRenderer {
         grass.draw(encoder, to, v, undefined, taaActive ? march.velocityView : null, overlayTemporal)
       }
       if (!off.has('carplay')) carplay.unit?.frame(now, seconds, v.eye)
-      heroPiecesScratch.length = 0
-      if (heroRenderer && fallingRef && !off.has('pieces') && !off.has('hero')) {
-        const list = fallingRef.list()
-        for (let i = 0; i < list.length; i++) {
-          const p = list[i]
-          if (p.hero && p.cell > 0) heroPiecesScratch.push(p)
-        }
-      }
 
       out.isDebugOrPlain = isDebugOrPlain
       out.fogLvl = fogLvl

@@ -1,4 +1,3 @@
-import type { HeroHit, HeroInstance } from './hero-mesh.ts'
 import { getActiveAppHsm } from '../runtime/app-hsm.ts'
 import { heroFaceCovered } from './hero-vehicle.ts'
 // Generalized Asset Workbench runtime (#630): hot-swappable inspection, false-color shader views,
@@ -176,7 +175,6 @@ export interface AssetPickResult {
     rule: string
     neighbors3x3: string[][]
   } | null
-  hero?: HeroHit
   shader?: ShaderProbeBreakdown | null
 }
 
@@ -229,7 +227,6 @@ export interface LoadedAssetHandle {
   yaw: number
   boundsM: [number, number, number]
   emitLampLights?(sink: LocalLightSink, phases: number): void
-  inspectHero?(): readonly HeroInstance[]
   inspectPieces(): readonly InspectablePiece[]
   setVariant?(v: number | string): Promise<void> | void
   dispose(): Promise<void> | void
@@ -322,11 +319,6 @@ export interface AssetWorkbench {
   resetKnobs(): Promise<WorkbenchKnobs>
   status(): Record<string, unknown>
   presets(): readonly AssetCameraPreset[]
-  getSourceDisplay?(): boolean
-  /** The drawn copy: `full`, `300k`, `150k`, `60k`, or `url` for a pack URL override (#947). */
-  getSourceLevel?(): string
-  /** `choice` is a level (`full`, `300k`, `150k`, `60k`) or a pack URL; absent keeps the current level. */
-  setSourceDisplay?(on: boolean, choice?: string): Promise<boolean>
   /** A 5-tier sculpted VLOD1 vehicle (`_base.vlod` + `_hi.glb`) drawn on the workbench stage (#2161, #2162). */
   getSculptedDisplay?(): boolean
   getSculptedName?(): string
@@ -1509,25 +1501,17 @@ export function createAssetWorkbench(host: AssetWorkbenchHost): AssetWorkbench {
     const cam = host.view()
     const aspect = host.canvas.width > 0 && host.canvas.height > 0 ? host.canvas.width / host.canvas.height : 16 / 9
     const inspectList = active ? active.inspectPieces() : []
-    const heroes = active?.inspectHero?.() ?? []
     const rayPickOne = (u: number, v: number): AssetPickResult => {
       const cu = clamp(u, 0, 1)
       const cv = clamp(v, 0, 1)
-      if (!inspectList.length && !heroes.length) return { hit: false, u: r4(cu), v: r4(cv) }
+      if (!inspectList.length) return { hit: false, u: r4(cu), v: r4(cv) }
       const ndcX = cu * 2 - 1
       const ndcY = 1 - cv * 2
       const dx = cam.forward[0] + cam.right[0] * (ndcX * cam.tanHalf * aspect) + cam.up[0] * (ndcY * cam.tanHalf)
       const dy = cam.forward[1] + cam.right[1] * (ndcX * cam.tanHalf * aspect) + cam.up[1] * (ndcY * cam.tanHalf)
       const dz = cam.forward[2] + cam.right[2] * (ndcX * cam.tanHalf * aspect) + cam.up[2] * (ndcY * cam.tanHalf)
       const dir: [number, number, number] = [dx, dy, dz]
-      let res = pickFinePieces(cam.eye, dir, inspectList)
-      for (const instance of heroes) {
-        const hero = instance.skin.pick(instance, cam.eye, dir, (res.distanceM ?? Infinity) * 10)
-        if (!hero) continue
-        const len = Math.hypot(...dir)
-        res = { hit: true, label: hero.layer === 1 ? 'hero-glass' : 'hero-solid', distanceM: hero.distanceCells / 10, hero,
-          worldPos: [cam.eye[0] + dx / len * hero.distanceCells, cam.eye[1] + dy / len * hero.distanceCells, cam.eye[2] + dz / len * hero.distanceCells] }
-      }
+      const res = pickFinePieces(cam.eye, dir, inspectList)
       return { ...res, u: r4(cu), v: r4(cv) }
     }
 

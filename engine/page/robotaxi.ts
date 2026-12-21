@@ -1,14 +1,8 @@
-// Procedural robotaxi model, spinning roof LiDAR dome, and charging-station builders (#57).
-// Parameterized entirely by `RobotaxiService` (page/robotaxi-services.ts) so zero brand names are hardcoded here:
-// renaming a service or registering rival services automatically builds each service's sculpted Waymo Ojai
-// (page/ojai-sculpt.ts), roof LiDAR turret, and illuminated depot architecture.
-import { coarser } from './car-sculpt.ts'
+// Robotaxi spinning roof LiDAR dome and charging-station builders (#57). Parameterized entirely by `RobotaxiService`
+// (page/robotaxi-services.ts) so zero brand names are hardcoded here. The procedural robotaxi car itself was retired
+// with the other procedural car sculptors (#2239): a service drives a car only when the release ships its sculpted pack.
 import { faces as facesOf } from './fine.ts'
-import { wasmBuildOjaiLods } from './fine-core.ts'
-import type { Foot, Making, Motor } from './living.ts'
-import { CURB } from './living/motor.ts'
-import { FONT_5X7, OJAI_KINDS, OJAI_SPEC, sculptOjai } from './ojai-sculpt.ts'
-import { ROBOTAXI_HANDLING, type RobotaxiService } from './robotaxi-services.ts'
+import type { RobotaxiService } from './robotaxi-services.ts'
 import { POLISHED } from './spells.ts'
 import type { Born } from './told.ts'
 
@@ -37,33 +31,49 @@ const ST_WARM_LAMP = k(LAMP, hue(3, 1))
 const ST_PAD = k(CONCRETE, grey(11))
 const ST_SOLAR = k(STEEL, hue(15, 6))
 
-/** Minimal street.ts-compatible Model descriptor generated procedurally for any robotaxi service. */
-export interface RobotaxiLook {
-  size: [number, number, number]
-  per: number
-  low: [number, number, number]
-  palette: number[]
-  runs: string
-  roles?: string[]
-}
-
-export interface RobotaxiModel {
-  id: string
-  name: string
-  kind: 'robotaxi'
-  serviceId: string
-  domeOffset: readonly [number, number, number]
-  size: [number, number, number]
-  body: { palette: number[]; runs: string; roles?: string[] }
-  motor: Motor
-  controls: Making['controls']
-  seats: [number, number, number][]
-  eye: [number, number, number]
-  looks: RobotaxiLook[]
-  variants: { name: string; body: number[]; looks: number[][] }[]
-  front: number
-  long: number
-  wide: number
+/** Full uppercase 5x7 voxel pixel font so any service name or station sign renders crisply. */
+export const FONT_5X7: Record<string, readonly string[]> = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+  C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+  D: ['11110', '10001', '10001', '10001', '10001', '10001', '11110'],
+  E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+  F: ['11111', '10000', '10000', '11110', '10000', '10000', '10000'],
+  G: ['01110', '10001', '10000', '10111', '10001', '10001', '01110'],
+  H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+  I: ['01110', '00100', '00100', '00100', '00100', '00100', '01110'],
+  J: ['00111', '00010', '00010', '00010', '10010', '10010', '01100'],
+  K: ['10001', '10010', '10100', '11000', '10100', '10010', '10001'],
+  L: ['10000', '10000', '10000', '10000', '10000', '10000', '11111'],
+  M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+  N: ['10001', '11001', '10101', '10011', '10001', '10001', '10001'],
+  O: ['01110', '10001', '10001', '10001', '10001', '10001', '01110'],
+  P: ['11110', '10001', '10001', '11110', '10000', '10000', '10000'],
+  Q: ['01110', '10001', '10001', '10001', '10101', '10010', '01101'],
+  R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+  S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+  T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+  U: ['10001', '10001', '10001', '10001', '10001', '10001', '01110'],
+  V: ['10001', '10001', '10001', '10001', '10001', '01010', '00100'],
+  W: ['10001', '10001', '10001', '10101', '10101', '11011', '01010'],
+  X: ['10001', '10001', '01010', '00100', '01010', '10001', '10001'],
+  Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+  Z: ['11111', '00001', '00010', '00100', '01000', '10000', '11111'],
+  '0': ['01110', '10011', '10101', '10101', '11001', '10001', '01110'],
+  '1': ['00100', '01100', '00100', '00100', '00100', '00100', '01110'],
+  '2': ['01110', '10001', '00001', '00110', '01000', '10000', '11111'],
+  '3': ['11110', '00001', '00001', '01110', '00001', '00001', '11110'],
+  '4': ['00010', '00110', '01010', '10010', '11111', '00010', '00010'],
+  '5': ['11111', '10000', '11110', '00001', '00001', '10001', '01110'],
+  '6': ['01110', '10000', '11110', '10001', '10001', '10001', '01110'],
+  '7': ['11111', '00001', '00010', '00100', '01000', '01000', '01000'],
+  '8': ['01110', '10001', '10001', '01110', '10001', '10001', '01110'],
+  '9': ['01110', '10001', '10001', '01111', '00001', '00001', '01110'],
+  '?': ['01110', '10001', '00001', '00110', '00100', '00000', '00100'],
+  '!': ['00100', '00100', '00100', '00100', '00100', '00000', '00100'],
+  '-': ['00000', '00000', '00000', '11111', '00000', '00000', '00000'],
+  '.': ['00000', '00000', '00000', '00000', '00000', '01100', '01100'],
+  ' ': ['00000', '00000', '00000', '00000', '00000', '00000', '00000'],
 }
 
 // ── Voxel Grid Helpers (for modular station architecture) ──
@@ -135,137 +145,6 @@ function drawTextZ(g: VoxelGrid, text: string, x0: number, x1: number, yTop: num
 }
 
 // ── RLE Packing (exact match with sf/cars.mjs & page/runs.ts) ──
-function encodeRuns(cells: Uint16Array): { palette: number[]; runs: string } {
-  const kinds = [0]
-  const index = new Map<number, number>([[0, 0]])
-  const bytes: number[] = []
-  const leb = (v: number) => {
-    do {
-      let b = v & 127
-      v = Math.floor(v / 128)
-      if (v) b |= 128
-      bytes.push(b)
-    } while (v)
-  }
-  for (let i = 0; i < cells.length;) {
-    const kk = cells[i]
-    let j = i + 1
-    while (j < cells.length && cells[j] === kk) j++
-    let idx = index.get(kk)
-    if (idx === undefined) { idx = kinds.length; index.set(kk, idx); kinds.push(kk) }
-    leb(j - i)
-    leb(idx)
-    i = j
-  }
-  let bin = ''
-  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.slice(i, i + 8192))
-  return { palette: kinds, runs: btoa(bin) }
-}
-
-function rolesOf(palette: number[], paintKinds: Set<number>): string[] {
-  return palette.map((kk) => {
-    if (!kk) return ''
-    const mat = kk & 15
-    if (mat === GLASS) return 'glass'
-    if (mat === LAMP) return 'lamp'
-    if (paintKinds.has(kk)) return 'paint'
-    if (kk === OJAI_KINDS.tyre) return 'tyre'
-    return 'trim'
-  })
-}
-
-// ── 1. Sculpted Waymo Ojai Robotaxi Builder (cached per service) ──
-const modelCache = new Map<string, RobotaxiModel>()
-
-/** (#83) Adopts models sculpted in a worker (`robotaxi-maker.ts`) so `buildRobotaxiModel` answers immediately. */
-export function adoptRobotaxiModels(made: readonly RobotaxiModel[]): void {
-  for (const m of made) if (!modelCache.has(m.id)) modelCache.set(m.id, m)
-}
-
-export function buildRobotaxiModel(service: RobotaxiService): RobotaxiModel {
-  const existing = modelCache.get(service.id)
-  if (existing) return existing
-
-  const paintKinds = new Set([service.livery.body, service.livery.roof, service.livery.accent, service.livery.text])
-
-  // Build 2.5 cm (per=4), 5 cm (per=2), and 10 cm (per=1) shell-preserving LODs (zero-copy in core.wasm when loaded).
-  const fast = wasmBuildOjaiLods({ livery: service.livery, badge: service.badge, spec: OJAI_SPEC })
-  let size4: [number, number, number], size2: [number, number, number], bSize: [number, number, number]
-  let look4: { palette: number[]; runs: string }, look2: { palette: number[]; runs: string }, look1: { palette: number[]; runs: string }
-  if (fast) {
-    ;({ size4, look4, size2, look2, size1: bSize, look1 } = fast)
-  } else {
-    const sculpted = sculptOjai({ livery: service.livery, badge: service.badge, spec: OJAI_SPEC })
-    size4 = sculpted.size
-    look4 = encodeRuns(sculpted.cells)
-    const c2 = coarser(sculpted.cells, sculpted.size, 2)
-    size2 = c2.size
-    look2 = encodeRuns(c2.kinds)
-    const c1 = coarser(sculpted.cells, sculpted.size, 4)
-    bSize = c1.size
-    look1 = encodeRuns(c1.kinds)
-  }
-
-  const looks: RobotaxiLook[] = [
-    { size: size4, per: 4, low: [0, 0, 0], ...look4, roles: rolesOf(look4.palette, paintKinds) },
-    { size: size2, per: 2, low: [0, 0, 0], ...look2, roles: rolesOf(look2.palette, paintKinds) },
-    { size: bSize, per: 1, low: [0, 0, 0], ...look1, roles: rolesOf(look1.palette, paintKinds) },
-  ]
-  const body = { ...look1, roles: rolesOf(look1.palette, paintKinds) }
-
-  // Electric AWD motor matched to Ojai 3.00 m wheelbase (`wheels: [0.84, 3.84]` -> x = 8.4 and 38.4 in 10 cm body cells).
-  const foot = (x: number, z: number, steers: boolean): Foot => ({
-    at: [x, 3.4, z],
-    reach: 6.2,
-    drives: true,
-    steers,
-  })
-  const [wx0, wx1] = OJAI_SPEC.wheels
-  const motor: Motor = {
-    front: 0,
-    power: ROBOTAXI_HANDLING.power,
-    top: ROBOTAXI_HANDLING.top,
-    grip: ROBOTAXI_HANDLING.grip,
-    steer: ROBOTAXI_HANDLING.steer,
-    hover: 0,
-    lift: 0,
-    upright: 0,
-    turns: 0,
-    jump: 0,
-    tough: ROBOTAXI_HANDLING.tough,
-    sport: ROBOTAXI_HANDLING.sport,
-    heavy: ROBOTAXI_HANDLING.heavy,
-    mass: { mass: CURB.paymo.mass },
-    feet: [
-      foot(wx0 * 10, 1, false),
-      foot(wx0 * 10, bSize[2] - 1, false),
-      foot(wx1 * 10, 1, true),
-      foot(wx1 * 10, bSize[2] - 1, true),
-    ],
-  }
-
-  const built: RobotaxiModel = {
-    id: service.id,
-    name: service.name,
-    kind: 'robotaxi',
-    serviceId: service.id,
-    domeOffset: OJAI_SPEC.domeOffset,
-    size: bSize,
-    body,
-    motor,
-    controls: 'drive',
-    seats: OJAI_SPEC.seats.map((s) => [s[0], s[1], s[2]]),
-    eye: [OJAI_SPEC.eye[0], OJAI_SPEC.eye[1], OJAI_SPEC.eye[2]],
-    looks,
-    variants: [],
-    front: 0,
-    long: bSize[0],
-    wide: bSize[2],
-  }
-  modelCache.set(service.id, built)
-  return built
-}
-
 // ── 2. Spinning 360° Roof LiDAR Dome (cached per service: brand-accent normal vs bright amber stuck beacon) ──
 const domeCache = new Map<string, { normal: Born; stuck: Born }>()
 
@@ -274,7 +153,7 @@ export function buildLidarDomeBorns(service: RobotaxiService): { normal: Born; s
   if (existing) return existing
 
   const make = (alert: boolean): Born => {
-    // 2.5 cm cells -> 18 x 12 x 18 = 45 cm x 30 cm x 45 cm sleek streamlined Ojai 6th-gen LiDAR dome.
+    // 2.5 cm cells -> 18 x 12 x 18 = 45 cm x 30 cm x 45 cm sleek streamlined LiDAR dome.
     const W = 18, H = 12, D = 18
     const cells = new Uint16Array(W * H * D)
     const set = (x: number, y: number, z: number, v: number) => {

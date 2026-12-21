@@ -1,6 +1,6 @@
 // Procedural mechanical interior & breakaway panel zone geometry for SF cars (#584).
 //
-// Fills the shut interior air behind a car's exterior voxel skin (`outsideAir` from page/car-sculpt.ts)
+// Fills the shut interior air behind a car's exterior voxel skin (`outsideAir` from page/voxel-shell.ts)
 // with structural steel frame rails, front/rear crash beams, strut towers, firewall, steel A/B/C pillar cores,
 // and powertrain-specific hardware (combustion engine/valve cover/intake/radiator OR electric frunk tub,
 // front inverter/heat pump, orange HV cables, and flat structural skateboard battery pack).
@@ -15,7 +15,7 @@
 // `engine/core/src/bodies/living.rs` `panel_local_box` so fine-grid breakaway panel clipping aligns
 // cell-for-cell with the solver's coarse 10 cm panels.
 
-import { outsideAir } from '../page/car-sculpt.ts'
+import { outsideAir } from '../page/voxel-shell.ts'
 
 const PLASTER = 9
 const GLASS = 11

@@ -128,7 +128,6 @@ function wiringDeps() {
     tireRubber: { lay() {}, lift() {} },
     racingMix: { crash() {} },
     hue: () => [0.5, 0.5, 0.5],
-    heroRenderer: async () => ({}),
     wake() {},
     worldPace: () => 1,
     setDriveLens() {},

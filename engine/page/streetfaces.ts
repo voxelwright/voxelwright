@@ -6,11 +6,8 @@
 // fine.ts `facesWithSmooth`): an outside look's, and the kept cars' finer look of their cabin (sf/cabin.mjs). Asked
 // with `cells` and `kit`, the cells come with their look kit (look-kit.ts, #958): what a woken car's look needs found
 // in them, found here rather than on the page's thread as the car is struck.
-import { coarser, sculptCoupe, sculptKart, type CoupeSpec } from './car-sculpt.ts'
 import { decodeSurface, faces, facesWithSmooth } from './fine.ts'
-import { loadFineCore, wasmSculptCoupeBundle, wasmUnrunAndFaces } from './fine-core.ts'
-import { buildRobotaxiModel } from './robotaxi.ts'
-import { ROBOTAXI_SERVICES } from './robotaxi-services.ts'
+import { loadFineCore, wasmUnrunAndFaces } from './fine-core.ts'
 import { unrun } from './runs.ts'
 import { sortFaces } from './sort-faces.ts'
 import { kitBuffers, makeLookKit, type LookKit } from './look-kit.ts'
@@ -41,10 +38,6 @@ type AskMsg = {
   reach?: number
   /** With `reach`: the faces sorted for the GPU as well (sort-faces.ts), for a look the page refits pieces to (#958). */
   sort?: boolean
-  kartPaint?: number
-  sculptCoupe?: CoupeSpec
-  coarserBy?: number
-  buildRobotaxis?: boolean
   /** With `cells`: the look's kit too (look-kit.ts), for a car of `front` whose look this is an `outside` part of. */
   kit?: { per: number; front: number; outside: boolean }
 }
@@ -63,31 +56,6 @@ let chain: Promise<void> = boot.then(() => {})
 
 function handle(data: AskMsg) {
   const { key } = data
-  // Phone tier shares this single lent Wasm worker for robotaxi sculpting too so two fine-core instances never overlap (#255).
-  if (data.buildRobotaxis) {
-    worker.postMessage({ key, robotaxis: ROBOTAXI_SERVICES.map(buildRobotaxiModel) })
-    return
-  }
-  // Off-thread sports coupe sculpt + coarse body + smooth faces in one Wasm pass (#139, summon.ts).
-  if (data.sculptCoupe || data.kartPaint !== undefined) {
-    const by = data.coarserBy ?? data.sculptCoupe?.per ?? 4
-    const reach = data.reach ?? 5
-    const fast = data.sculptCoupe && wasmSculptCoupeBundle(data.sculptCoupe, by, reach)
-    if (fast) {
-      worker.postMessage({ key, ...fast }, [fast.cells.buffer, fast.coarseKinds.buffer, fast.faces.buffer, fast.smooth.buffer])
-      return
-    }
-    const { cells, size } = data.sculptCoupe ? sculptCoupe(data.sculptCoupe) : sculptKart({ paint: data.kartPaint! })
-    const body = coarser(cells, size, by)
-    let filled = 0
-    for (let i = 0; i < cells.length; i++) if (cells[i]) filled++
-    const made = facesWithSmooth(cells, size, reach)
-    const cBuf = (cells.buffer instanceof ArrayBuffer ? cells : cells.slice()).buffer
-    const bBuf = (body.kinds.buffer instanceof ArrayBuffer ? body.kinds : body.kinds.slice()).buffer
-    worker.postMessage({ key, cells, size, coarseKinds: body.kinds, coarseSize: body.size, faces: made.faces, smooth: made.smooth, filled }, [cBuf, bBuf, made.faces.buffer, made.smooth.buffer])
-    return
-  }
-
   const { runs, kinds, size } = data
   if (!size) { worker.postMessage({ key, error: 'asked with no size' }); return }
   // Zero-copy Wasm decode + face meshing when runs are sent and neither raw cells nor wheel-well carving are requested.

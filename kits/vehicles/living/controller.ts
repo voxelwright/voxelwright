@@ -124,7 +124,7 @@ export function living(o: LivingOptions): Living {
     seat: null, repairBtn: null, flipBtn: null, disposeRadioBtn: null, beside: null,
     where: () => null,
     EMPTY_GLASS, EMPTY_FINE_CELLS, glassCache, filledCache, facesCache, stripped, carvedSurfaces,
-    dents, looks, origBorns, origSkins, heroGeneration: 0, heroRenderer: undefined,
+    dents, looks, origBorns, origSkins, heroGeneration: 0,
     heroStatus, chunkSkins, smolderingWrecks, lampClock: 0, rimSparkAcc: 0,
     carvedBodies, lampsOf, pendingSelfClips, PENDING_IMPACTS, pendingDents, arrivalsWorn,
     panes, windowsOwed, frameCount: 0, windowBrokeAt: -1, fetched,
@@ -1162,8 +1162,7 @@ export function living(o: LivingOptions): Living {
     unpilot(thing) { if (o.world) return; o.send({ pilot: { id: thing.id, offset: 0, speed: -1 } }); o.wake() },
     driverDoor: (thing) => {
       if (thing.husk) return huskStreet()?.driverDoorFor?.(thing.husk.id, thing.size)
-      const orig = origSkins.get(thing.id)
-      return orig?.hero?.root.driverDoor?.(thing.motor.front, orig.low, orig.per)
+      return undefined
     },
     heroStatus: (thing) => {
       // Restored vehicles can carry a secondary HSK1 reference beside a
@@ -1176,7 +1175,7 @@ export function living(o: LivingOptions): Living {
       }
       return heroStatus.get(thing) ?? { status: thing.hero ? 'waiting for fine skin' : 'legacy' }
     },
-    arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return ls.heroRenderer?.occupancyWrites() ?? null } },
+    arrivals: { worn: arrivalsWorn, kits: kitStats, get occupancy() { return null } },
     vanish(thing, opts) {
       if (o.world || !things.includes(thing)) return
       if (ls.riding === thing) mount(null, opts)

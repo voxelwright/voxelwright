@@ -1,9 +1,7 @@
-// Off-thread smooth-normal and fine-car look worker pool (`streetfaces.ts`) extracted from `engine/page/main.ts` (#38, #129, #255, #330).
+// Off-thread smooth-normal worker pool (`streetfaces.ts`) extracted from `engine/page/main.ts` (#38, #129, #255, #330).
 import { DEVICE, shareCore, WASM_SHARED_QUERY } from '../../../../../engine/page/bay.ts'
 import type { Lent, SharedLent, lent as lentFn, sharedLent as sharedLentFn } from '../../../../../engine/page/lent.ts'
-import type { FINE_CAR_SPEC } from '../../../../../engine/page/living.ts'
 import type { Piece, SortedFaces } from '../../../../../engine/page/pieces.ts'
-import type { RobotaxiModel } from '../../../../../engine/page/robotaxi.ts'
 import { HELD, streamHeld, streamOn } from '../../../../../engine/page/stream-probe.ts'
 import type { Born } from '../../../../../engine/page/told.ts'
 
@@ -15,10 +13,7 @@ export type FaceAnswer = {
   sortedFaces?: SortedFaces
   cells?: Uint16Array
   size?: [number, number, number]
-  coarseKinds?: Uint16Array
-  coarseSize?: [number, number, number]
   filled?: number
-  robotaxis?: RobotaxiModel[]
   error?: string
 }
 
@@ -39,10 +34,6 @@ export interface SmootherDeps {
   readonly lent: typeof lentFn
   readonly sharedLent: typeof sharedLentFn
   readonly refit: (piece: Piece, faces: Uint32Array<ArrayBuffer>, smooth?: Uint32Array<ArrayBuffer>, sorted?: SortedFaces) => void
-  readonly fineCarSpec: typeof FINE_CAR_SPEC
-  readonly adoptFineCarLook: (cells: Uint16Array, size: [number, number, number]) => void
-  readonly setFineCarLoader?: (loader: () => Promise<{ cells: Uint16Array; size: [number, number, number] }>) => void
-  readonly firstPicture?: Promise<void>
 }
 
 export interface SmootherController {
@@ -57,7 +48,6 @@ export interface SmootherController {
   askSmoother(msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]): Promise<FaceAnswer>
   prebakeLook(kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string): Promise<Born>
   smoothen(kinds: Uint16Array, size: readonly [number, number, number], born: Born, timeoutMs?: number, surface?: Uint32Array, onDrop?: () => void): void
-  bakeFineCar(): Promise<{ cells: Uint16Array; size: [number, number, number] }>
 }
 
 /**
@@ -322,34 +312,6 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
     }
   }
 
-  let fineCarPromise: Promise<{ cells: Uint16Array; size: [number, number, number] }> | null = null
-  /** Sculpts and pre-meshes the default `fineCar` coupe off the main thread in `streetfaces.ts` (#255). */
-  const bakeFineCar = (): Promise<{ cells: Uint16Array; size: [number, number, number] }> => (
-    fineCarPromise ??= askSmoother({ sculptCoupe: deps.fineCarSpec, coarserBy: 4, reach: 5 }, 10_000).then((ans) => {
-      const cells = ans.cells, size = ans.size
-      if (!cells || !size) throw new Error('streetfaces returned no coupe cells')
-      if (ans.faces) {
-        const born: Born = {
-          id: 0, cells: ans.filled ?? 0, low: [0, 0, 0],
-          size: [size[0], size[1], size[2]],
-          com: [size[0] / 2, size[1] / 2, size[2] / 2],
-          faces: ans.faces,
-          ...(ans.smooth ? { smooth: ans.smooth } : {}),
-        }
-        let by = lookFaces.get(cells); if (!by) lookFaces.set(cells, by = new Map())
-        by.set(size.join(), born)
-      }
-      deps.adoptFineCarLook(cells, size)
-      return { cells, size }
-    }, (err) => {
-      fineCarPromise = null
-      throw err
-    })
-  )
-
-  deps.setFineCarLoader?.(bakeFineCar)
-  if (deps.firstPicture) void deps.firstPicture.then(() => { setTimeout(() => void bakeFineCar().catch(() => {}), 250) })
-
   return {
     lookFaces,
     smoothing,
@@ -362,6 +324,5 @@ export function createSmoother(deps: SmootherDeps): SmootherController {
     askSmoother,
     prebakeLook,
     smoothen,
-    bakeFineCar,
   }
 }

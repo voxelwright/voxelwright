@@ -3,7 +3,7 @@
 import { behind, headway } from './behind-loader.ts'
 import { offscreen, pace, type Gpu } from '../../../../../engine/probe/gpu.ts'
 import { introPlant } from '../intro/plant.ts'
-import { bayFile, DEVICE, holds, ON as BAY_ON, placesData, shareCore, STREAM, WASM_SHARED_QUERY } from '../../../../../engine/page/bay.ts'
+import { bayFile, DEVICE, holds, ON as BAY_ON, placesData, STREAM } from '../../../../../engine/page/bay.ts'
 import { names as streets } from '../bay.ts'
 import { boardsHere, planesHere } from '../../../../../engine/page/boards-gate.ts'
 import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
@@ -15,8 +15,7 @@ import type { PoliceFeature } from '../features/police.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { First } from '../../../../../engine/page/first.ts'
 import { footGroundAt } from '../../../../../engine/page/foot-ground.ts'
-import type { HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
-import type { VehicleHero } from '../../../../../engine/page/hero-vehicle.ts'
+import { parseHeroWheels, type VehicleHero } from '../../../../../engine/page/hero-vehicle.ts'
 import { tell } from '../../../../../engine/page/host.ts'
 import type { Hud } from '../../../../../engine/page/hud.ts'
 import type { Input } from '../../../../../engine/page/input.ts'
@@ -40,7 +39,6 @@ import { hexToPaint } from '../../../../../engine/page/paint.ts'
 import { huskStreet } from '../../../../../engine/page/husk-car.ts'
 import { streetSculptIds } from '../../../../../engine/page/sculpted-car-release.ts'
 import { isSculptedCarId } from '../../../../../engine/page/vehicle-damage-map.ts'
-import type { RobotaxiModel } from '../../../../../engine/page/robotaxi.ts'
 import type { CarKind } from '../../../../../engine/page/save.ts'
 import type { Signs } from '../../../../../engine/page/signs.ts'
 import type { Patch } from '../../../../../engine/page/sound/patch.ts'
@@ -74,15 +72,7 @@ export type Kept = Omit<Making, 'low' | 'cells' | 'fine' | 'husk' | 'ownWheels'>
   detail?: { png: string }
   fine?: KeptLook[]
   looks?: KeptLook[]
-  heroMesh?: VehicleHero['descriptor']
-  heroCharts?: VehicleHero['charts']
   heroRestBox?: VehicleHero['restBox']
-  mechanical?: unknown
-  heroWheels?: unknown
-  heroSubMeshes?: unknown
-  heroCockpit?: unknown
-  heroLod1?: VehicleHero['lod1']
-  heroLod1Charts?: VehicleHero['lod1Charts']
 }
 
 export interface SignPassesResult {
@@ -138,7 +128,6 @@ export interface StreetKeptDeps {
   readonly inTheWay: () => readonly (readonly [number, number, number])[]
   readonly lookFaces: WeakMap<Uint16Array, Map<string, Born>>
   readonly facePool: SharedLent | null
-  readonly loadHeroRenderer: (mode?: 'warm') => Promise<HeroRenderer>
   readonly askSmoother: (msg: Record<string, unknown>, timeoutMs?: number, transfer?: Transferable[]) => Promise<FaceAnswer>
   readonly prebakeLook: (kinds: Uint16Array, size: readonly [number, number, number], smooth: boolean, surface?: string) => Promise<Born>
   readonly detailImage: typeof detailImageFn
@@ -168,8 +157,6 @@ export interface StreetKeptDeps {
   readonly getEars: () => ReturnType<typeof rawHearingFn> | null
   readonly getRacing: () => RacingFeature | null
   readonly getPoliceFeat: () => PoliceFeature | null
-  readonly getHeroVehicleMod: () => typeof import('../../../../../engine/page/hero-vehicle.ts') | null
-  readonly setHeroVehicleMod: (mod: typeof import('../../../../../engine/page/hero-vehicle.ts')) => void
   readonly markGrassNeedsRefresh: () => void
   readonly put: () => void
   readonly change: (edit: Edit, farToo?: boolean) => void
@@ -188,8 +175,6 @@ export interface StreetKeptController {
   readonly boardsWanted: boolean
   readonly boardsPromise: Promise<Signboards | null>
   readonly carKinds: WeakMap<Thing, CarKind>
-  streetMeshOn(): boolean
-  setStreetMesh(on: boolean): void
   decodeKept(file: string, m: Kept, paint?: number, matte?: boolean, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>>
   kerbside(x: number, z: number, size: readonly [number, number, number]): Promise<[number, number, number] | null>
   kerbSpotOf(k: { file: string; at: readonly [number, number, number] }, size: readonly [number, number, number]): Promise<[number, number, number] | null>
@@ -225,16 +210,9 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     arrivalAsked, stageWorkbench, garagesWanted, localRagdolls, isBeforeGarageDoor,
     alive, me, falling, debris, smoke, folk, observeNpcFolk, folkClock, shocks,
     takenOff, shotFolkSeeds, limp, cuts, inTheWay, lookFaces, facePool,
-    loadHeroRenderer, askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
+    askSmoother, prebakeLook, detailImage, wornLooks, fleetModels,
     signs, engineFrame, ensurePlacesPayload, nearPicture, afterNearPaint, afterDissolve,
   } = deps
-
-  // Sleeping street cars of a mesh model draw their hero mesh by default on all devices (#584, street-mesh.ts; `?streetMesh=0` opts out).
-  // Unconstrained desktops draw them out to 160 m (`STREET_MESH_DIST`); constrained iOS/iPadOS/mobile devices draw them out to 100 m (`STREET_MESH_CONSTRAINED_DIST`).
-  let streetMeshFlag = query.get('streetMesh') !== '0'
-  let streetMeshMod: typeof import('../../../../../engine/page/street-mesh.ts') | null = null
-  const streetMeshOn = () => (streetMeshMod ? streetMeshMod.streetMeshOn() : streetMeshFlag)
-  const setStreetMesh = (on: boolean) => { streetMeshFlag = on; streetMeshMod?.setStreetMesh(on) }
 
   let streetLife: Street | null = null
   let neighborhood: Neighborhood | null = null
@@ -271,15 +249,6 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     return out
   }
 
-  const heroModule = async () => {
-    let hv = deps.getHeroVehicleMod()
-    if (!hv) {
-      hv = await import('../../../../../engine/page/hero-vehicle.ts')
-      deps.setHeroVehicleMod(hv)
-    }
-    return hv
-  }
-
   const decodeKept = async (file: string, record: Kept, paint?: number, matte = false, respray?: { hex?: string | null; finish?: number | null }): Promise<Omit<Making, 'low'>> => {
     const { wheelProfile, husk, sculpted, drive: _route, ...rest } = record
     const m: typeof rest & Pick<Making, 'ownWheels' | 'husk'> = rest
@@ -296,7 +265,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     // The release stores a foot array and file descriptors. The live renderer
     // consumes a validated profile and a model ID shared with the street pass.
     if (wheelProfile !== undefined) {
-      const own = (await heroModule()).parseHeroWheels(wheelProfile, file)
+      const own = parseHeroWheels(wheelProfile, file)
       if (!own || own.feet.length !== m.motor?.feet.length) throw new Error(`${file}: mismatched wheel profile`)
       m.ownWheels = own
     }
@@ -316,41 +285,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       m.husk = { id: m.modelId, ...(color ? { paint: { color, ...(finish ? { finish } : {}) } } : {}) }
       m.coarseMesh = m.heroRestBox ?? { size: [m.size[0] * 4, m.size[1] * 4, m.size[2] * 4], per: 4, low: [0, 0, 0] }
     } else if (husk) m.husk = husk
-    const rawLooks = m.fine ?? (m.heroMesh ? (m.looks ? wornLooks(m.looks) : undefined) : undefined)
-    let hero: VehicleHero | undefined
-    if (m.heroMesh && !far) {
-      // Local solo mesh cars keep only the 10 cm coarse `cells` core; skip decoding/baking 2.5 cm fine & 1.25 cm cabin voxel skins (#1141).
-      const hv = await heroModule()
-      try {
-        // Keep POLISHED_BIT intact when sampling hero factory paint so Satin/Brushed resprays preserve factory colour when no custom colour is chosen (#930).
-        const heroCells = matte ? unrun({ ...m.body, palette: palette(m.body, true) }, m.size[0] * m.size[1] * m.size[2], Int32Array) : cells
-        // Pass undefined paint only when Factory colour is kept without an explicit coat so factory livery & colour stay intact (#930).
-        hero = hv.vehicleHero(m, file, paint === undefined && !respray?.hex ? undefined : {}, heroCells)
-        if (hero && respray) {
-          const [r, g, b] = respray.hex ? hexToPaint(respray.hex) : [0, 0, 0]
-          const finish = respray.finish
-          // Match hero-mesh ALPINE_WHITE when applying a finish-only override to an untinted factory car so
-          // HAS_PAINT_TINT stays enabled instead of falling back to OEM_MATERIALS[id].baseColor (#930).
-          const tint = respray.hex
-            ? [Math.min(r, 0.999), g, b, 1] as const
-            : finish !== null && finish !== undefined && hero.tint === undefined
-              ? [0.80, 0.81, 0.82, 1] as const
-              : hero.tint
-          hero = {
-            ...hero,
-            ...(tint !== undefined ? { tint } : {}),
-            ...(finish !== null && finish !== undefined ? { paintMaterialId: finish } : {}),
-          }
-        }
-        if (hero && !hero.restBox) {
-          const primaryMeta = rawLooks?.[0]
-          if (primaryMeta) {
-            hero.restBox = { size: [...primaryMeta.size], per: primaryMeta.per, low: [...primaryMeta.low] }
-          }
-        }
-      } catch (error) { console.warn(`${file}: ${String(error)}`) }
-      if (hero) return { ...m, cells, fine: undefined, hero }
-    }
+    const rawLooks = m.fine
     const detailId = m.detail?.png ? await detailImage(m.detail.png).then((img) => falling.detail(file, img), () => 0) : 0
     const fine = rawLooks ? await Promise.all(rawLooks.map(async (f, idx) => {
       const polished = f.roles ? palette(f) : f.palette
@@ -360,7 +295,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
       await prebakeLook(fineCells, f.size, Boolean(f.surface) || !(idx > 0 && f.per > 4), f.surface).catch(() => null)
       return { size: f.size, per: f.per, low: f.low, cells: fineCells, ...(detailId && idx === 0 ? { detail: detailId } : {}), ...(f.surface ? { surface: f.surface } : {}) }
     })) : undefined
-    return { ...m, cells, fine, hero }
+    return { ...m, cells, fine }
   }
 
   const keptFiles = new Map<string, Promise<Omit<Making, 'low'> | null>>()
@@ -472,28 +407,10 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
   if (LOCAL?.street && lively && !far && !globalThis.VW_LANDING) {
     // Start the serial car pipeline queue after the first near view, alongside the other Tier 2 passes.
     // The street's assets still wait for the dissolve, and the loader never waits on the queue (#1457).
-    if (streetMeshFlag && !stageWorkbench) {
-      void afterNearPaint.then(() => loadHeroRenderer('warm')).catch((error: unknown) => { console.warn('Street car pipelines failed:', error) })
-    }
     const streetCfg = LOCAL.street
     const nearMissWhoosh: Patch = { how: 'struck', hard: 0.1, rough: 1, shape: 'lump', pitch: 95, ring: 0.04, damp: 0.95, air: { from: 1800, to: 220, for: 0.28, gain: 0.9, q: 1.1 }, gain: 0.55 }
-    // Load street life and sculpt robotaxis dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
-    streetInitPromise = behind('street life', afterDissolve.then(() => Promise.all([deps.loadStreet(), import('../../../../../engine/page/robotaxi.ts'), import('../../../../../engine/page/street-mesh.ts')])).then(([{ street: streetOf }, { adoptRobotaxiModels, buildRobotaxiModel, ROBOTAXI_SERVICES }, sm]) => {
-      streetMeshMod = sm
-      sm.setStreetMesh(streetMeshFlag)
-      // On phones (`facePool`), reuse the single shared lent `streetfaces.ts` Wasm worker instead of spawning a
-      // second concurrent fine-core instance (`-100 MB` peak Wasm at first view, #255).
-      const robotaxis: Promise<readonly RobotaxiModel[]> = facePool
-        ? askSmoother({ buildRobotaxis: true }, 20_000).then((ans) => {
-            const models = ans.robotaxis ?? ROBOTAXI_SERVICES.map(buildRobotaxiModel)
-            adoptRobotaxiModels(models)
-            return models
-          }, () => ROBOTAXI_SERVICES.map(buildRobotaxiModel))
-        : new Promise<readonly RobotaxiModel[]>((resolve) => {
-            const w = shareCore(new Worker(new URL(`../../../../../engine/page/robotaxi-maker.ts${WASM_SHARED_QUERY}`, import.meta.url), { type: 'module' }))
-            w.onmessage = (e: MessageEvent<RobotaxiModel[]>) => { w.terminate(); adoptRobotaxiModels(e.data); resolve(e.data) }
-            w.onerror = () => { w.terminate(); resolve(ROBOTAXI_SERVICES.map(buildRobotaxiModel)) }
-          })
+    // Load street life dynamically after the loader dissolve so street.ts (~170 KB) stays out of initial boot (#840).
+    streetInitPromise = behind('street life', afterDissolve.then(() => deps.loadStreet()).then(({ street: streetOf }) => {
       const junctionsFile = streetCfg.junctions
       const life = streetOf({
         ignoreRacerLayers: introPlant('layerblind'),
@@ -504,9 +421,7 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
         pushOutProps: (x, y, z, radius, out) => neighborhood?.pushOutFoot(x, y, z, radius, out) ?? null,
         faces: (kinds, size, born) => { let by = lookFaces.get(kinds); if (!by) lookFaces.set(kinds, by = new Map()); by.set(size.join(), born) },
         facePool,
-        heroRenderer: loadHeroRenderer,
         ...(query.get('streetModel') ? { onlyModel: query.get('streetModel')! } : {}),
-        robotaxis,
         // Street life loads and keeps the squares ahead of a fast eye too (#651), and routes the cars the game steers on
         // the city's junction graph (#669, guide/macro-routing.md), which the build folds from the release's street graphs
         // (sf/build.mjs, `bay/junctions.bin`). Only a race asks for it (`macro.load`): free roam never fetches it.
@@ -713,8 +628,6 @@ export function createStreetAndKept(deps: StreetKeptDeps): StreetKeptController 
     boardsWanted,
     boardsPromise,
     carKinds,
-    streetMeshOn,
-    setStreetMesh,
     decodeKept,
     kerbside,
     kerbSpotOf,

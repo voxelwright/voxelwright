@@ -20,7 +20,6 @@ import type { Crumbs } from '../../../../../engine/page/crumbs.ts'
 import type { Far } from '../../../../../engine/page/far.ts'
 import type { RacingFeature } from '../../../../../engine/page/features/racing.ts'
 import type { FroxelFogPass } from '../../../../../engine/page/froxel-fog.ts'
-import type { HeroFrame, HeroRenderer } from '../../../../../engine/page/hero-mesh.ts'
 import type { Marcher, OverlayTemporal, View } from '../../../../../engine/page/march.ts'
 import type { Neighborhood } from '../../../src/neighborhood.ts'
 import type { SourceDisplayPass } from '../../../../../engine/page/oracle-glb.ts'
@@ -33,7 +32,6 @@ import type { RenderGraph } from '../../../../../engine/page/render-graph.ts'
 import type { QualityStep } from '../../../../../engine/page/res-governor.ts'
 import type { ShaderProbeGpu } from '../../../../../engine/page/shader-probe.ts'
 import type { SkyLut } from '../../../../../engine/page/sky-lut.ts'
-import type { StreetMeshCar } from '../../../../../engine/page/street-mesh.ts'
 import type { TaaPass } from '../../../../../engine/page/taa.ts'
 import type { UpscaleMode } from '../../../../../engine/page/taa-config.ts'
 import type { Tracks } from '../../../../../engine/page/tracks.ts'
@@ -54,18 +52,6 @@ export interface OverlayPasses {
 }
 
 export interface OverlayCensus {
-  /** Sleeping street cars posed as meshes, and awake cars' hero meshes. */
-  streetCars: number
-  heroCars: number
-  /** Hero-mesh instances left after the frustum cull (sub-meshes count apart), and those drawn with see-through glass. */
-  heroInstances: number
-  heroGlassy: number
-  /** Hero-mesh car bodies drawn with their coarse far skin (LOD1), and with the full one. */
-  heroLod1: number
-  heroLod0: number
-  /** Hero-mesh draw calls and triangles in the main picture, every pass (opaque, glass, aux). */
-  heroCalls: number
-  heroTriangles: number
   /** Fine-voxel pieces alive, in view, and their faces (each face one instanced quad). */
   pieces: number
   piecesVisible: number
@@ -131,14 +117,10 @@ export interface OverlayFrameInput {
   readonly contactShadowsActive?: boolean
   readonly timedBase: boolean
   readonly timedPace: boolean
-  readonly streetMeshCars: readonly StreetMeshCar[]
   readonly activeProbe: OverlayProbeTarget | null
 }
 
 export interface OverlayDrawResult {
-  heroFrame: HeroFrame | undefined
-  /** Reflected podium hero frame recorded into the main encoder via ring/dynamic offsets; call `submitted()` after main `queue.submit()` (#1495). */
-  reflectedHeroFrame?: HeroFrame | undefined
   drewPieces: boolean
   lastCatenaryActive: boolean
   froxelFogRan: boolean
@@ -152,7 +134,6 @@ export interface OverlayRendererDeps {
   readonly canvas: Pick<HTMLCanvasElement, 'width' | 'height'>
   readonly phone: boolean
   readonly query: Pick<URLSearchParams, 'get'>
-  readonly heroGlassMax?: number
   readonly off: ReadonlySet<string>
   readonly march: Marcher
   readonly farModel: Pick<Far, 'depth'>
@@ -160,10 +141,7 @@ export interface OverlayRendererDeps {
   readonly initialCarReflections?: CarReflectionQuality
   readonly podiumHost: boolean
   readonly pluginDraws: Pick<Passes, 'draw'>
-  readonly getHeroRenderer: () => HeroRenderer | undefined
-  readonly getHeroVehicleMod: () => typeof import('../../../../../engine/page/hero-vehicle.ts') | null
   readonly getSourceDisplay?: () => SourceDisplayPass | null
-  readonly getStreetMeshOn: () => boolean
   readonly getFalling: () => Pieces | null
   readonly getCarWheels: () => Wheels | null
   readonly getShade: () => Under | null

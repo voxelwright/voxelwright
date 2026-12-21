@@ -118,7 +118,6 @@ export interface CoreBrowserExports {
   fine_palette_room(n: number): number
   fine_palette_ptr(): number
   fine_palette_len(): number
-  fine_params_room(n: number): number
   fine_faces_ptr(): number
   fine_smooth_ptr(): number
   fine_filled(): number
@@ -137,9 +136,6 @@ export interface CoreBrowserExports {
   fine_decode_surface_b64(): number
   fine_encode_surface_b64(): number
   fine_coarser(w: number, h: number, d: number, by: number): number
-  fine_sculpt_coupe(): number
-  fine_sculpt_kart(paint: number, per: number): number
-  fine_sculpt_ojai(): number
   // ffi/living.rs
   living_spawn(sx: number, sy: number, sz: number, x: number, y: number, z: number, take: number): number
   living_last(): number

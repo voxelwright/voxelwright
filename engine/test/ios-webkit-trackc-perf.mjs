@@ -2,8 +2,7 @@
 //   1. Track C lazy pipeline pacing (`buildSecondarySlices`) and `!phone` / `!fastShade` gating across
 //      `pipelines.ts`, `frame-scene.ts`, `frame-loop.ts`, `frame-overlays.ts`, `combat-spells.ts`, and `main.ts`.
 //   2. Zero synchronous `createComputePipeline` in `combat-optics.ts` / `driving-optics.ts` (async compile +
-//      clean pending/failed skip), and zero synchronous `createRenderPipeline` when `hero-mesh/renderer.ts`
-//      draws opaque or glass passes under `nearFade === true` (camera inside `VEHICLE_NEAR_FADE_START`).
+//      clean pending/failed skip).
 //   3. WGSL `override` constants (`USE_FOLIAGE_WARP`, `USE_BRICK_SURFACE`, `USE_GROUND_TRAILS`,
 //      `USE_FOLIAGE_SHADE`, `USE_LAYERED_ASPHALT`) compile out Track C shader blocks on phones & `fastShade`,
 //      and `deferNonCritical: true` keeps `road-runoff` out of Frame-1 boot modules.
@@ -38,7 +37,6 @@ const readPage = (rel) => readSource(join(engineRoot, rel.startsWith('main') ? '
 
 const { createCombatOptics } = await import('../page/combat-optics.ts')
 const { createDrivingOptics } = await import('../page/driving-optics.ts')
-const { createHeroRenderer } = await import('../page/hero-mesh.ts')
 const { marcher } = await import('../page/march.ts')
 const {
   AUTODETECT_STORAGE_KEY,
@@ -142,7 +140,7 @@ check('1b. frame-scene.ts, frame-loop.ts, frame-overlays.ts, combat-spells.ts, a
   }
 })
 
-// ── 2. Async combat/driving optics & prewarmed hero nearFade ─────────────────
+// ── 2. Async combat/driving optics ───────────────────────────────────────────
 await checkAsync('2a. combat-optics.ts compiles all 3 compute pipelines async and skips pending/failed frames cleanly', async () => {
   const src = readPage('combat-optics.ts')
   assert.doesNotMatch(src, /device\.createComputePipeline\(/, 'combat-optics.ts has zero sync createComputePipeline calls')
@@ -258,127 +256,6 @@ await checkAsync('2b. driving-optics.ts compiles all 3 compute pipelines async a
   } finally {
     console.warn = origWarn
   }
-})
-
-await checkAsync('2c. hero-mesh/renderer.ts draws camera-near dithered opaque & glass passes with ZERO sync createRenderPipeline calls', async () => {
-  const syncCompiled = []
-  const heroDev = {
-    lost: new Promise(() => {}),
-    limits: { maxTextureDimension3D: 2048, minUniformBufferOffsetAlignment: 256 },
-    createShaderModule: () => ({ getCompilationInfo: async () => ({ messages: [] }) }),
-    createBindGroupLayout: () => ({}),
-    createPipelineLayout: () => ({}),
-    createSampler: () => ({}),
-    createBindGroup: () => ({}),
-    createBuffer: (d) => makeMockBuf(d?.size ?? 64),
-    createTexture: () => makeMockTex(),
-    pushErrorScope() {},
-    popErrorScope: async () => null,
-    createRenderPipeline(desc) {
-      syncCompiled.push(desc?.label ?? 'unknown')
-      throw new Error(`unexpected sync createRenderPipeline: ${desc?.label}`)
-    },
-    createRenderPipelineAsync: async (desc) => ({ label: desc.label }),
-    queue: { writeBuffer() {}, writeTexture() {}, submit() {}, onSubmittedWorkDone: async () => {} },
-  }
-
-  // Build a minimal HMS1 asset containing BOTH an opaque body range (layer=0) AND a glass pane range (layer=1) in pure JS.
-  const atlasSide = 128
-  const vertexCount = 6
-  const indexCount = 6
-  const rangeCount = 2
-  const vertexBytes = 20
-  const vertexOffset = 32 + rangeCount * 16
-  const indexOffset = vertexOffset + vertexCount * vertexBytes
-  const indexEnd = indexOffset + indexCount * 2
-  const atlasOffset = (indexEnd + 3) & ~3
-  const total = atlasOffset + atlasSide * atlasSide * 4
-  const payload = new ArrayBuffer(total)
-  const dv = new DataView(payload)
-  dv.setUint32(0, 0x31534d48, true) // 'HMS1'
-  dv.setUint32(4, total, true)
-  dv.setUint32(8, vertexCount, true)
-  dv.setUint32(12, indexCount, true)
-  dv.setUint32(16, rangeCount, true)
-  dv.setUint32(20, atlasSide, true)
-  dv.setUint32(24, atlasSide, true)
-  dv.setUint32(28, 0, true)
-  // Range 0: opaque body (first=0, count=3, layer=0, subrole=0)
-  dv.setUint32(32, 0, true); dv.setUint32(36, 3, true); dv.setUint32(40, 0, true); dv.setUint32(44, 0, true)
-  // Range 1: glass pane (first=3, count=3, layer=1, subrole=0)
-  dv.setUint32(48, 3, true); dv.setUint32(52, 3, true); dv.setUint32(56, 1, true); dv.setUint32(60, 0, true)
-  const coords = [
-    [0, 0, 0], [0x3c00, 0, 0], [0, 0x3c00, 0],
-    [0, 0x3c00, 0], [0x3c00, 0x3c00, 0], [0x3c00, 0, 0x3c00],
-  ]
-  for (let i = 0; i < vertexCount; i++) {
-    const p = vertexOffset + i * vertexBytes
-    dv.setUint16(p + 0, coords[i][0], true)
-    dv.setUint16(p + 2, coords[i][1], true)
-    dv.setUint16(p + 4, coords[i][2], true)
-    dv.setUint16(p + 6, 0x3c00, true)
-    dv.setUint8(p + 16, i >= 3 ? 1 : 0) // layer: 0 opaque, 1 glass
-    dv.setUint16(indexOffset + i * 2, i, true)
-  }
-  new Uint8Array(payload, atlasOffset).fill(200)
-  const sha = createHash('sha256').update(new Uint8Array(payload)).digest('hex')
-
-  const renderer = await createHeroRenderer(
-    heroDev,
-    async () => ({ ok: true, status: 200, arrayBuffer: async () => payload.slice(0) }),
-    'rg11b10ufloat',
-    { velocityMode: 'colour', aux: false, mirrored: false, detailAtlas: false, damageEager: true, backgroundSecondary: false },
-  )
-  await new Promise((r) => setTimeout(r, 30))
-
-  const coarseSize = [24, 16, 12]
-  const kinds = new Uint16Array(24 * 16 * 12).fill(1)
-  const skin = await renderer.loadSkin('nearfade-test-car', 1, {
-    descriptor: { version: 1, url: '/nearfade.hms', sha256: sha, byteLength: payload.byteLength },
-    baseline: { size: coarseSize, kinds, restSize: coarseSize, per: 1, origin: [0, 0, 0] },
-  })
-  const skinEjected = await renderer.loadSkin('nearfade-ejected-car', 1, {
-    descriptor: { version: 1, url: '/nearfade.hms', sha256: sha, byteLength: payload.byteLength },
-    baseline: { size: coarseSize, kinds, restSize: coarseSize, per: 1, origin: [0, 0, 0] },
-  })
-
-  // Place camera eye right next to the car box (distance < VEHICLE_NEAR_FADE_START) so draw.nearFade === true.
-  const worldMat = new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1])
-  const vp = new Float32Array([1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1])
-  const view = {
-    eye: [12, 8, 6],
-    vp,
-    sun: [0.4, 0.8, 0.4, 1],
-    sunColour: [1, 1, 1, 1],
-    ambient: [0.3, 0.35, 0.4, 1],
-    tubeAnchor: [0, 0, 0],
-    lighting: {
-      globals: makeMockBuf(256),
-      sunMap: { __view: true },
-      localLights: makeMockBuf(256),
-      tubeLights: makeMockBuf(256),
-    },
-    detailAtlas: false,
-  }
-  const target = { format: 'rg11b10ufloat', width: 440, height: 755 }
-  const pass = {
-    setPipeline() {}, setBindGroup() {}, setVertexBuffer() {}, setIndexBuffer() {},
-    draw() {}, drawIndexed() {},
-  }
-
-  const temporal = { prevVP: vp, ndcJitter: [0, 0] }
-  // Test BOTH an intact car AND an ejected car (per-range opaque nearFadePipe + glass carvedPipe) under nearFade === true.
-  const frame = renderer.prepare(view, target, temporal, [
-    { skin, worldMat },
-    { skin: skinEjected, worldMat, ejected: true },
-  ])
-  frame.recordOpaque(pass)
-  frame.recordGlass(pass, undefined, 1)
-  frame.recordGlass(pass, undefined, 2)
-  assert.equal(syncCompiled.length, 0, `nearFade opaque + ejected + far/near glass triggered 0 sync compiles (got ${syncCompiled.join(', ')})`)
-  assert.ok(frame.drawn.calls >= 10, `expected >= 10 draw calls across intact & ejected cars (got ${frame.drawn.calls})`)
-  frame.discard()
-  renderer.destroy()
 })
 
 // ── 3. Track C WGSL override constants in cs_vis & march-shade.ts ────────────

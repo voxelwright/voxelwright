@@ -1,10 +1,9 @@
 // Render the phone's WebP portraits from the actual vehicle cells, for the cars with no mesh. A mesh car's portrait
 // is photographed on the podium (sf/valet-podium.mjs, #938). Uses ImageMagick (`magick`) or `ffmpeg`.
-// node engine/sf/valet-portraits.mjs [coupe kart saloon scooter ...]
+// node engine/sf/valet-portraits.mjs [scooter ...]
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
-import { GT_COUPE, sculptCoupe, sculptKart } from '../page/car-sculpt.ts'
 import { unrun } from '../page/runs.ts'
 import { carModels, carColors } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
@@ -23,8 +22,6 @@ for (const model of models) if (meshFleet.includes(model)) throw new Error(`${mo
 for (const model of models.length ? models : Object.keys(carModels).filter((m) => !meshFleet.includes(m))) render(model)
 
 function vehicle(model) {
-  if (model === 'coupe') return sculptCoupe({ ...GT_COUPE, paint: 12 | paintMarker })
-  if (model === 'kart') return sculptKart({ paint: 12 | paintMarker })
   const rec = JSON.parse(readFileSync(new URL(model + '.json', folder)))
   const look = rec.fine?.[0]
   const { runs, palette, roles } = look ?? rec.body

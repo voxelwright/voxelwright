@@ -11,7 +11,6 @@ import {
   type SpeedUnit,
 } from '../../../engine/runtime/place-manifest.ts'
 import { DEVICE } from '../../../engine/page/bay.ts'
-import { STREET_MESH_DIST, type StreetMeshCar } from '../../../engine/page/street-mesh.ts'
 import type { VehicleHandle, PedHandle, StreetPlaceConfig, StreetPlaceInput, VehicleLifecycleKind, Ring, Model } from '../../../engine/page/street-api.ts'
 export type * from '../../../engine/page/street-api.ts'
 
@@ -165,7 +164,8 @@ export const DRAWN = 3600
 export const DRIVEN = 2600
 export const PARKED = DEVICE === 'phone' ? 2200 : 2800
 export const CURVE = 60
-export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : STREET_MESH_DIST
+/** How far a car is drawn, in cells (160 m off a phone). */
+export const CAR_DRAWN = DEVICE === 'phone' ? 1400 : 1600
 /**
  * Whether a vehicle `d` cells off is near enough to draw (`most`), with a tenth more for one already drawn: one that keeps
  * pace with the player at the line blinked in and out of a clear view, up to five times a minute (#1924).

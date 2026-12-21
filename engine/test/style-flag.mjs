@@ -97,7 +97,7 @@ check('a Style C insert that is empty with the switch off leaves no blank line i
   // A line that holds only `${STYLE_C ? ... : ''}` and a newline adds an empty line to the legacy WGSL, so the
   // shader is no longer byte-identical to main's. Put the newline inside the insert instead. far.ts:368 predates this and is
   // not this check's to change.
-  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts', 'hero-mesh.ts']) {
+  for (const file of ['march.ts', 'march-shade.ts', 'march-trace.ts', 'lights.ts', 'style.ts']) {
     const src = readSource(join(here, 'page', file), 'utf8'), lines = src.split('\n')
     let at = 0
     for (let i = 0; i < lines.length; i++) {
@@ -133,13 +133,7 @@ check('the rain night\'s wall terms follow the rain amount and the car\'s GI-off
   const march = readSource(join(here, 'page/march.ts'), 'utf8')
   assert.match(march, /let rain = clamp\(g\.weather\.x, 0\.0, 1\.0\); return .*\(nightGlowW\.x \* \(1\.0 \+ \$\{NIGHT_RAIN_GLOW\.toFixed\(2\)\} \* rain \* nightRed\) \+ nightGlowW\.y \* rain \* nightRed\)/, 'the rain gain and the rain floor and spill are both multiplied by the rain amount and kept to red-dominant paint')
   assert.match(march, /nightRed = smoothstep\(0\.35, 0\.6, \(albedo\.r - max\(albedo\.g, albedo\.b\)\) \/ max\(albedo\.r, 1e-4\)\)/, 'grey walls (concrete, stone, steel) take none of the rain terms')
-  for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL', 'HERO_NIGHT_NO_GI']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
-  const hero = readFileSync(join(here, 'page/hero-mesh/format.ts'), 'utf8') + readFileSync(join(here, 'page/hero-mesh/shaders.ts'), 'utf8') + readFileSync(join(here, 'page/hero-mesh/renderer.ts'), 'utf8')
-  assert.match(hero, /export const HERO_VIEW_BYTES = STYLE_C \? 288 : 272/, 'the view grows by exactly the Style C `night` vec4f')
-  assert.match(hero, /localLampFrame: vec4f,\$\{STYLE_C \? ' night: vec4f,' : ''\}/, 'the `night` vec4f is the view\'s last field, under Style C only')
-  assert.match(hero, /viewWords\[68\] = view\.giActive === false \? 0 : 1/, 'GI counts as on unless a caller says it is off (workbench and podium keep today\'s car)')
-  assert.match(hero, /select\(\$\{HERO_NIGHT_NO_GI\.toFixed\(2\)\}, 1\.0, view\.night\.x > 0\.5\)/, 'the GI-off boost fires only where the frame says GI is off')
-  assert.match(readFileSync(join(here, '../games/voxels-world/places/sf/main/frame-overlays.ts'), 'utf8'), /heroViewScratch\.giActive = giActive/, 'the street car takes the frame\'s GI state')
+  for (const k of ['NIGHT_RAIN_GLOW', 'NIGHT_RAIN_FLOOR', 'NIGHT_RAIN_SPILL']) assert.ok(Number.isFinite(styleMod[k]) && styleMod[k] > 0, `${k} is a positive number`)
 })
 
 check('fadeSkyControls: today\'s values at k = 0, the style\'s at k = 1, and the switch off is untouched at every k (#1051)', () => {
@@ -344,7 +338,6 @@ async function captureMarcher(search) {
   try {
     const { BAY, prepare } = await import('../page/bay.ts')
     const { getSkyControls } = await import('../page/style.ts')
-    const { HERO_SHADER } = await import('../page/hero-mesh.ts')
     let coreStyle
     await prepare({ bay_style(on) { coreStyle = on } })
     const {
@@ -430,7 +423,7 @@ async function captureMarcher(search) {
     const reflShader = shaders.find((s) => s.code.includes('fn reflSkyBasePhys('))
     return {
       constants: { GLOBALS, GLOBALS_BYTES, GLOBALS_LIGHT_SUN_F32, GLOBALS_SKY_GAIN_F32, SHADE_EXTRA_BYTES, SHADE_EXTRA_SKY_EXPOSURES_F32, SHADE_EXTRA_SKY_REFLECT_F32, AIR, LIGHT, DEFAULT_SKY_EXPOSURE },
-      workerStyle: new URLSearchParams(BAY).get('style'), coreStyle, sky: getSkyControls(), hero: HERO_SHADER,
+      workerStyle: new URLSearchParams(BAY).get('style'), coreStyle, sky: getSkyControls(),
       shadeCode: shadeShader?.code ?? '',
       reflCode: reflShader?.code ?? '',
       defaultDraw,
@@ -451,7 +444,7 @@ check('launch and explicit Style C agree on the sky, workers, core and shaders, 
     assert.equal(run.workerStyle, on ? 'c' : 'default')
     assert.equal(run.coreStyle, on ? 1 : 0)
     assert.deepEqual(run.sky, on ? styleMod.STYLE_C_SKY_CONTROLS : styleMod.DEFAULT_SKY_CONTROLS)
-    for (const code of [run.constants.LIGHT, run.shadeCode, run.hero]) {
+    for (const code of [run.constants.LIGHT, run.shadeCode]) {
       assert.equal(/nightLift|nightGlow|nightNoGiSky|nightAmb/.test(code), on, 'Style C night shading')
     }
   }

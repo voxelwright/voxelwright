@@ -18,8 +18,7 @@ import type { LampPair, LampPoint, VehicleLampAt } from './lights.ts'
 import type { HuskPaintOverride } from './husk-materials.ts'
 import type { DynamicShadows } from './dynamic-shadows.ts'
 import type { CarReflBody } from './car-reflections.ts'
-import { isValidName } from './husk-candidate.ts'
-export { huskCandidate } from './husk-candidate.ts'
+import { isValidName } from './model-name.ts'
 import { HERO_PART_ID, NEAR_CAR_CELLS } from './hero-limits.mjs'
 import { activeSculptedCarIds, type ShippedSculptedPackage } from './sculpted-car-manifest.ts'
 
@@ -477,7 +476,6 @@ export interface HuskStreetStats {
   damagedDraws?: number
   understructureDraws?: number
   detachedWheelDraws?: number
-  pipelines: number
   triangles: number
   velocity: boolean
   auxFrames: number

@@ -1,9 +1,10 @@
 // Refresh the portable Valet fleet from the pinned SF cars folder and the free Delivery Scooter (#1087, #1260, #2161).
-// node engine/sf/valet-fleet.mjs <release>/cars [--husk-dir <dir>] [--sculpted-dir <dir>] [--assets <dir>] [--portraits[=missing|all]] [--strict]
+// node engine/sf/valet-fleet.mjs <release>/cars [--sculpted-dir <dir>] [--assets <dir>] [--portraits[=missing|all]] [--strict]
 //
-// A mesh or sculpted car (one whose record names a `heroMesh`, #584, an HSK1 `husk` / `<id>.bin` pack, #961, or a
-// 5-tier sculpted VLOD1 `sculpted` package, #2161) is listed in `meshFleet`: the page summons it from the release's own
-// cars folder (or shipped pack), while its copy here holds its coarse body and handling for solo/offline fallback.
+// A mesh car (one whose record names a 5-tier sculpted VLOD1 `sculpted` package, #2161, or still a retired HMS1 `heroMesh`
+// or HSK1 `husk` pack) is listed in `meshFleet`: the page summons it from the release's own cars folder (or shipped
+// pack), while its copy here holds its coarse body and handling for solo/offline fallback. Only the sculpted ones draw
+// since #2239; the rest stay listed because the opening and the Auto Stores name them until they are sculpted.
 // With `--portraits` (or `--portraits=all`), missing (or all) mesh/sculpted cars are photographed on the podium
 // (`sf/valet-podium.mjs`) and any non-mesh vehicles are drawn by `sf/valet-portraits.mjs`. `--strict` fails if any
 // Valet portrait or mesh role fixture is still missing.
@@ -21,13 +22,11 @@ import { resolveSculptedPackage } from './factory-car.mjs'
 import { findMissingValetPortraits } from './valet-podium.mjs'
 
 export function parseValetFleetArgs(argv = process.argv.slice(2)) {
-  const huskDirs = []
   const sculptedDirs = []
   let cars = null, assets = null, portraits = null, strict = false
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
-    if (a === '--husk-dir' && argv[i + 1]) huskDirs.push(resolve(argv[++i]))
-    else if (a === '--sculpted-dir' && argv[i + 1]) sculptedDirs.push(resolve(argv[++i]))
+    if (a === '--sculpted-dir' && argv[i + 1]) sculptedDirs.push(resolve(argv[++i]))
     else if (a === '--assets' && argv[i + 1]) assets = resolve(argv[++i])
     else if (a === '--portraits') portraits = 'missing'
     else if (a.startsWith('--portraits=')) portraits = a.slice('--portraits='.length) || 'missing'
@@ -38,16 +37,12 @@ export function parseValetFleetArgs(argv = process.argv.slice(2)) {
   }
   if (!cars) throw new Error('Pass the pinned SF release cars directory')
   if (portraits && portraits !== 'missing' && portraits !== 'all') throw new Error(`--portraits must be missing or all (got ${portraits})`)
-  return { cars, huskDirs, sculptedDirs, assets, portraits, strict }
+  return { cars, sculptedDirs, assets, portraits, strict }
 }
 
 const here = fileURLToPath(new URL('.', import.meta.url))
 const valetPath = fileURLToPath(new URL('../page/valet/', import.meta.url))
 const rolesPath = fileURLToPath(new URL('../test/fixtures/valet-roles/', import.meta.url))
-
-function hasHuskPack(id, huskDirs) {
-  return huskDirs.some((dir) => existsSync(join(dir, `${id}.bin`)))
-}
 
 function hasSculptedPack(id, sculptedDirs) {
   return sculptedDirs.some((dir) => Boolean(resolveSculptedPackage(dir, id)))
@@ -73,7 +68,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
     const service = ROBOTAXI_SERVICES.find(s => s.id === id && s.name === rec.name)
     const name = service?.vehicleName ?? rec.drive?.name ?? rec.name
     if (controls !== 'drive' || onlyPolice({ ...rec, id })) continue
-    if (heroMesh || husk || sculpted || hasHuskPack(id, opts.huskDirs) || hasSculptedPack(id, opts.sculptedDirs)) {
+    if (heroMesh || husk || sculpted || hasSculptedPack(id, opts.sculptedDirs)) {
       mesh.push(id)
       keep(id, { name, controls, ...(powertrain ? { powertrain } : {}), size, motor, seats, eye, body })
       continue
@@ -88,10 +83,10 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   }
 
   // Always include the Delivery Scooter as a free Valet vehicle (#1087). If the pinned release
-  // already provides a unified-pipeline mesh scooter, keep that entry; otherwise check --husk-dir or pack fallback.
+  // already provides a sculpted scooter, keep that entry; otherwise check --sculpted-dir, else the cell-drawn scooter.
   if (!models[DELIVERY_SCOOTER_ID]) {
     // Only mark the fallback scooter as mesh when <cars>/scooter.json exists too (local-ui fetches meshFleet from cars/).
-    const scooterHasMesh = existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`)) && hasHuskPack(DELIVERY_SCOOTER_ID, opts.huskDirs)
+    const scooterHasMesh = existsSync(join(opts.cars, `${DELIVERY_SCOOTER_ID}.json`)) && hasSculptedPack(DELIVERY_SCOOTER_ID, opts.sculptedDirs)
     const { cells, fine, ...data } = buildDeliveryScooter(defaultUpgrades())
     if (scooterHasMesh) {
       mesh.push(DELIVERY_SCOOTER_ID)
@@ -127,7 +122,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
       const podiumArgs = [
         join(here, 'valet-podium.mjs'),
         '--assets', opts.assets ?? opts.cars,
-        ...opts.huskDirs.flatMap((d) => ['--husk-dir', d]),
         ...opts.sculptedDirs.flatMap((d) => ['--sculpted-dir', d]),
         ...meshTodo,
       ]
