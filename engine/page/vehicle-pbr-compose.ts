@@ -315,7 +315,14 @@ fn sculptedLodDitherReject(pix: vec2f, lodDither: vec4f) -> bool {
   return reject;
 }
 
-fn sculptedNormal(in: SculptedV, front: bool, m: SculptedMaterial, fw: f32) -> vec3f {
+fn sculptedNormal(
+  in: SculptedV,
+  front: bool,
+  m: SculptedMaterial,
+  fw: f32,
+  crackMod: VehicleGlassCrackMod,
+  bulletHoleMod: VehicleGlassBulletHoleMod,
+) -> vec3f {
   let viewDir = normalize(u.eye.xyz - in.p);
   var n = normalize(in.n);
   let raw = textureSampleBias(normalTex, albedoSampler, in.uv, u.albedoBias).xyz * 2.0 - 1.0;
@@ -332,9 +339,9 @@ fn sculptedNormal(in: SculptedV, front: bool, m: SculptedMaterial, fw: f32) -> v
   let panel = panelUV(in.rest, localN);
   let paintSlope = vehiclePbrPaintNormalSlope(panel, fw, m, motion);
   let weatherSlope = vehiclePbrWeatherNormalSlope(panel, fw, m, motion, dot(n, viewDir));
-  let crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
   if ((m.flags.x > 0.0 || m.optics.y > 0.0) && fw < 0.5 && m.flags.y < 0.5) {
-    let slope = paintSlope + weatherSlope + select(vec2f(0.0), crackMod.normalSlope, m.optics.y > 0.0);
+    let glassSlope = clamp(crackMod.normalSlope + bulletHoleMod.normalSlope, vec2f(-0.55), vec2f(0.55));
+    let slope = paintSlope + weatherSlope + select(vec2f(0.0), glassSlope, m.optics.y > 0.0);
     n = panelTilt(n, localN, pose, slope);
   }
   return n;
@@ -363,7 +370,11 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
     m.flags.z > 0.5,
   );
   let fw = max(length(dpdx(in.rest)), length(dpdy(in.rest)));
-  let n0 = sculptedNormal(in, front, m, fw);
+  // Glass damage is evaluated once per fragment and shared by the normal tilt and the glass shade (#2266).
+  // Each helper returns its zero mod at once on undamaged or non-window surfaces (crack < eps, dash.w < 0.5).
+  let crackMod = vehicleDamageGlassCrack(in, m, sculptedPose[in.car].glassCrack, fw);
+  let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);
+  let n0 = sculptedNormal(in, front, m, fw, crackMod, bulletHoleMod);
   let dx = dpdx(n0);
   let dy = dpdy(n0);
   let variance = min(0.003, (dot(dx, dx) + dot(dy, dy)) * 0.07);
@@ -396,7 +407,6 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
   let rotorHeat = sculptedPose[in.car].rotor;
   let paintColor = sculptedPose[in.car].paintColor;
   let paintFinish = sculptedPose[in.car].paintFinish;
-  let glassCrack = sculptedPose[in.car].glassCrack;
   let lampDamage = sculptedPose[in.car].lampDamage;
   let tireDamage = sculptedPose[in.car].tireDamage;
 
@@ -487,7 +497,8 @@ fn sculptedLit(in: SculptedV, front: bool, glass: bool) -> vec4f {
       skySpec,
       coatSpec,
       bulbs,
-      glassCrack,
+      crackMod,
+      bulletHoleMod,
       lampDamage,
     );
   } else {

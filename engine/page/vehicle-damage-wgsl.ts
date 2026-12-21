@@ -638,6 +638,102 @@ fn vehicleDamageGlassCrack(
   }
   return outMod;
 }
+
+struct VehicleGlassBulletHoleMod {
+  holeCore: f32,
+  holeRim: f32,
+  webVein: f32,
+  normalSlope: vec2f,
+}
+
+// Crisp laminated windscreen bullet entry hole + milky crushed-PVB collar + growing radial & concentric
+// spiderweb cracks (#2266). Reads primary bullet hub (dash.yz in continuous pane p2 fine units) and
+// hit count (dash.w >= 1.0). Strict no-op when dash.w < 0.5, on non-windshield panes, or on frit/mirrors.
+// Single-exit, uniform control flow (safe for fwidth/textureSample).
+fn vehicleDamageGlassBulletHole(
+  in: SculptedV,
+  m: SculptedMaterial,
+  dash: vec4f,
+  fw: f32,
+) -> VehicleGlassBulletHoleMod {
+  var outHole = VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0));
+  let hitCount = dash.w;
+  let isWindowGlass = m.optics.y > 0.001 && m.flags.y < 0.5 && m.flags.w < 1.5 &&
+    m.mr.y < 0.9 && in.ids.w != 12u && in.ids.w != 13u;
+  let fritClear = 1.0 - clamp(m.extra0.z, 0.0, 1.0);
+  if (hitCount >= 0.5 && isWindowGlass && fritClear > 0.001) {
+    let pose = sculptedPose[in.car].bone[in.ids.x];
+    let rawLocalN = (vec4f(in.n, 0.0) * pose).xyz;
+    let nLen2 = dot(rawLocalN, rawLocalN);
+    let localN = select(vec3f(0.0, 1.0, 0.0), rawLocalN * inverseSqrt(nLen2), nLen2 > 1e-8);
+    let zone = vehicleGlassZoneFromVert(in.ids, in.rest, localN);
+    if (zone == 0u) {
+      let p2 = vec2f(in.rest.z, in.rest.y * 0.82 - in.rest.x * 0.57);
+      let delta = p2 - dash.yz;
+      let dist = length(delta);
+      let ang = atan2(delta.y, delta.x + 1e-5);
+
+      let fSafe = max(fw, 0.0);
+      let aaWidth = max(0.05, fSafe * 1.1);
+      let normalAA = 1.0 - smoothstep(0.14, 0.44, fSafe);
+      let veinAA = 1.0 - smoothstep(0.16, 0.52, fSafe);
+
+      let jag = (deformNoise(in.rest * 0.45 + vec3f(3.7, 1.9, 6.1)) - 0.5) * 0.36;
+      let rHole = dist + jag * 0.14;
+
+      // Crisp dark bullet puncture bore (~1.3 cm radius in 2.5 cm fine units).
+      let holeCore = (1.0 - smoothstep(0.36, 0.58 + aaWidth, rHole)) * fritClear;
+
+      // Bright pulverized PVB laminated-glass collar ringing the dark bore: in shot-windscreen photos a broad, even,
+      // near-white diffuse band that holds full strength out to ~3 bore radii (~1.4 fine units) and fades by ~4.5
+      // radii, well inside the clear pane. Kept uniform (the scatter is diffuse); the glints ride on facet normals.
+      let extraHits = clamp(hitCount - 1.0, 0.0, 5.0);
+      let rimPlateau = 1.4 + extraHits * 0.12;
+      let rimOuter = 2.1 + extraHits * 0.18;
+      let holeRim = smoothstep(0.34, 0.56, rHole) *
+        (1.0 - smoothstep(rimPlateau, rimOuter + aaWidth, rHole)) * fritClear;
+      // Crushed-glass facets: per-cell hashed tilts over the collar catch the sun as sharp glints (AA-faded).
+      let facetCell = floor(p2 * 5.5);
+      let facetA = deformHash(vec3f(facetCell, 7.1)) * 6.2831853;
+      let facetTilt = deformHash(vec3f(facetCell, 2.9)) * 0.42;
+      let facetSlope = vec2f(cos(facetA), sin(facetA)) * (facetTilt * holeRim * normalAA);
+
+      // Radial fracture spokes & staggered concentric spiderweb rings growing with hit count.
+      let growth = clamp(extraHits * 0.28, 0.0, 1.0);
+      let reach = mix(6.5, 20.0, growth);
+      let radialEnv = (1.0 - smoothstep(reach * 0.48, reach, dist)) * smoothstep(0.42, 0.72, dist);
+
+      let spokeFreq = 12.0;
+      let spokeSin = sin(ang * spokeFreq + jag * 1.6 + sin(dist * 0.55) * 0.16);
+      let spokeDist = abs(spokeSin) * max(dist, 0.9) / spokeFreq;
+      let primarySpoke = 1.0 - smoothstep(0.035, 0.12 + aaWidth, spokeDist);
+      let secDist = abs(sin(ang * 24.0 - jag * 1.9)) * max(dist, 1.2) / 24.0;
+      let secSpoke = (1.0 - smoothstep(0.025, 0.09 + aaWidth, secDist)) * smoothstep(0.15, 0.75, growth);
+      let spokes = max(primarySpoke, secSpoke * 0.78);
+
+      let sector = floor((ang + 3.14159265) * (spokeFreq / 3.14159265));
+      let ringShift = deformHash(vec3f(sector, floor(hitCount), 1.3)) * 3.14159265;
+      let ringFreq = 1.15;
+      let ringWave = sin(dist * ringFreq + ringShift + jag * 1.1);
+      let ringDist = abs(ringWave) / ringFreq;
+      let rings = (1.0 - smoothstep(0.03, 0.11 + aaWidth, ringDist)) * smoothstep(0.85, 1.65, dist);
+
+      let rawWeb = clamp(max(spokes, rings * 0.90), 0.0, 1.0) * radialEnv;
+      let webVein = mix(radialEnv * 0.22, rawWeb, veinAA) * fritClear;
+
+      let invDist = inverseSqrt(max(dot(delta, delta), 1e-6));
+      let rDir = delta * invDist;
+      let tDir = vec2f(-rDir.y, rDir.x);
+      let spokeSign = select(-1.0, 1.0, spokeSin >= 0.0);
+      let ringSign = select(-1.0, 1.0, ringWave >= 0.0);
+      let rawSlope = (rDir * (holeRim * 0.20 + ringSign * rings * 0.30 * radialEnv) +
+        tDir * (spokeSign * spokes * 0.45 * radialEnv)) * normalAA * fritClear + facetSlope * fritClear;
+      let normalSlope = clamp(rawSlope, vec2f(-0.55), vec2f(0.55));
+      outHole = VehicleGlassBulletHoleMod(holeCore, holeRim, webVein, normalSlope);
+    }
+  }
+  return outHole;
+}
 `
 
 /** Frozen physical & AA tuning constants mirroring `vehicleDamageGlassCrack` inside `VEHICLE_DAMAGE_WGSL` (#2186). */

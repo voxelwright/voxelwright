@@ -7,7 +7,7 @@ import {
   SCULPTED_GLASS_SHATTER_THRESHOLD,
   shatteredGlassMaskFromCracks,
 } from "../../../engine/page/vehicle-damage-map.ts"
-import { evaluateVehicleGlassDamage } from "../../../engine/page/vehicle-damage-glass.ts"
+import { evaluateVehicleGlassDamage, restoreVehicleBulletGlass } from "../../../engine/page/vehicle-damage-glass.ts"
 import { CRASH_IMPACT_FLOATS, CRASH_WHEEL_FLOATS, pushCrashImpact, type DeformState } from "../../../engine/page/crash-field.ts"
 import type { Piece } from "../../../engine/page/pieces.ts"
 import type { SkinClip } from "../../../engine/page/told.ts"
@@ -230,6 +230,7 @@ export function createLivingSkin(ls: LivingShared) {
       health: src.health,
       hoodDamage: src.hoodDamage,
       glassCrack: new Float64Array(src.glassCrack),
+      frontCollisionCrack: src.frontCollisionCrack,
       cornerDamage: new Float32Array(src.cornerDamage),
       scuff: src.scuff,
       cabin: new Float64Array([
@@ -260,6 +261,7 @@ export function createLivingSkin(ls: LivingShared) {
           hoodDamage: 1,
           scuff: 1,
           glassCrack: new Float64Array([1, 1, 1, 1]),
+          frontCollisionCrack: 1,
           cornerDamage: new Float32Array([1, 1, 1, 1]),
           cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
           fineSize: new Float64Array([rw, rh, rd]),
@@ -271,6 +273,7 @@ export function createLivingSkin(ls: LivingShared) {
           health: 0,
           hoodDamage: 1,
           glassCrack: new Float64Array([1, 1, 1, 1]),
+          frontCollisionCrack: 1,
           cornerDamage: new Float32Array([1, 1, 1, 1]),
           scuff: 1,
           cabin: new Float64Array([0, 0, 0, 0, 0, 0]),
@@ -396,6 +399,11 @@ export function createLivingSkin(ls: LivingShared) {
   const chassisOf = (thing: Thing) => (thing === ls.riding ? thing.state : undefined)
   const repairCar = (thing: Thing, wear?: number) => {
     if (!thing.alive) return
+    const glass = ls.dents.get(dentId(thing, 0))
+    if (ls.o.world && thing.ref && (thing.durableDamage?.bulletGlass || glass?.shatteredPanes || glass?.bulletGlassHits?.length)) {
+      ls.sendBulletGlass(thing, 'repair')
+      return
+    }
     const { feet, steer, upright } = thing.motor
     if (!ls.o.world && feet.length > 0 && !(steer === 0 && upright > 0)) {
       ls.o.send(wear === undefined ? { repair: thing.id } : { repair: thing.id, wear: { id: thing.id, wear } })
@@ -706,6 +714,7 @@ export function createLivingSkin(ls: LivingShared) {
       && snap.planes.length === 0
       && !(snap.cuts?.length)
       && snap.charred <= 0
+      && !snap.bulletGlass
       && snap.glassCrack.every((g) => g <= 0)
       && !(snap.detached_panels)
       && !(snap.detached_wheels)
@@ -751,7 +760,9 @@ export function createLivingSkin(ls: LivingShared) {
     // Sync durable `glassCrack`: heal zones explicitly lowered between server revisions, otherwise enforce durable floor.
     {
       const target = primaryWorn?.piece ?? ls.o.piece(thing.id)
-      const state = ls.dents.get(dentId(thing, 0))
+      const state = snap.bulletGlass
+        ? ls.dents.ensureVehicle(dentId(thing, 0), (thing.motor.front & 3) as VehicleFront)
+        : ls.dents.get(dentId(thing, 0))
       let healedZones = 0
       for (let z = 0; z < 4; z++) {
         if (prevSnap && snap.glassCrack[z] < prevSnap.glassCrack[z] - 1e-6) healedZones |= 1 << z
@@ -760,9 +771,16 @@ export function createLivingSkin(ls: LivingShared) {
         let changed = false
         for (let z = 0; z < 4; z++) {
           const healed = (healedZones & (1 << z)) !== 0
-          const want = healed ? snap.glassCrack[z] : Math.max(state.glassCrack[z], snap.glassCrack[z])
-          if (Math.abs(want - state.glassCrack[z]) > 1e-6) {
-            state.glassCrack[z] = want
+          const collision = z === 0 ? state.frontCollisionCrack : state.glassCrack[z]
+          const want = healed ? snap.glassCrack[z] : Math.max(collision, snap.glassCrack[z])
+          if (z === 0) {
+            state.frontCollisionCrack = want
+            if (snap.bulletGlass || prevSnap?.bulletGlass) restoreVehicleBulletGlass(state, snap.bulletGlass, want)
+          }
+          // Keep the visible web above the collision floor, including shots still awaiting acknowledgement.
+          const visible = z === 0 && state.bulletGlassHits?.length ? Math.max(want, state.glassCrack[z]) : want
+          if (Math.abs(visible - state.glassCrack[z]) > 1e-6) {
+            state.glassCrack[z] = visible
             changed = true
           }
           if (primaryWorn && state.glassCrack[z] >= SCULPTED_GLASS_SHATTER_THRESHOLD && (primaryWorn.shatteredGlass & (1 << z)) === 0 && primaryWorn.glass.length) {
@@ -786,6 +804,7 @@ export function createLivingSkin(ls: LivingShared) {
           {
             glassCrack: state ? state.glassCrack : snap.glassCrack,
             shatteredGlass: nextShattered,
+            shatteredPanes: state?.shatteredPanes ?? 0,
             partMask: snap.partMask,
             detachedPanels: snap.detached_panels ?? 0,
             wrecked: Boolean(snap.wrecked),

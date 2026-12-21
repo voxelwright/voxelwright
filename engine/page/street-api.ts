@@ -1,3 +1,4 @@
+import type { VehicleShotResolution } from './combat-api.ts'
 import type { DrivingSide, GameplayLoopId, PlaceActivityProfile, PlaceManifest, SpeedUnit } from '../runtime/place-manifest.ts'
 import type { VehicleHero } from './hero-vehicle.ts'
 import type { StreetCarHit } from './ray-hit.ts'
@@ -672,6 +673,21 @@ export interface SignalHead {
   curbed?: boolean
 }
 
+/** The round behind a `Street.hitCar` strike (#2266). */
+export interface StreetShot extends VehicleShotResolution {
+  readonly origin?: readonly number[]
+}
+
+/** A pane a round would take on a street car (#2266): `Street.glassAt`'s read-only answer, with nothing applied. */
+export interface StreetGlassHit {
+  readonly paneId: number
+  readonly glassType: 'laminated' | 'tempered'
+  /** Tempered glass shatters on its first hit; laminated opens a hole and a crack web. */
+  readonly shattered: boolean
+  readonly hitWorld: readonly [number, number, number]
+  readonly normalWorld: readonly [number, number, number]
+}
+
 export interface Street {
   /** The people to draw, for people.ts `from`. Omit `seconds` to evaluate at the current sim clock without advancing it. */
   folk(view: View, seconds?: number): readonly Person[]
@@ -698,7 +714,18 @@ export interface Street {
   raycast(from: readonly number[], dir: readonly number[], maxDist: number): StreetCarHit | null
   /** The cars only the street moves that are near any of these places, for the solver's next step (`Ask.cars`, #1405). */
   drawnCars(near: readonly (readonly number[])[]): Float32Array<ArrayBuffer>
-  hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[]): boolean
+  /**
+   * A weapon strikes a street car. `shot.origin` is the round's start, kept through a parked car's wake so its
+   * glass is tested along the real ray (#2266); `shot.glass` is what the caller's own glass probe already did
+   * for a live car (`'hit'`: applied, so no dent; `'miss'`: body steel, so no second probe).
+   */
+  hitCar(carId: number, at: readonly number[], dir: readonly number[], weapon: 'rifle' | 'rocket' | 'laser' | 'cannon', normal?: readonly number[], shot?: StreetShot): boolean
+  /**
+   * Whether a rifle round along `origin` to `dir` takes a pane of a street car that has no live body yet (a
+   * parked one), read from its street pose with nothing applied or woken (#2266). Null for a woken car (its
+   * own glass probe answers), a missing car, body steel, or a pane already shattered.
+   */
+  glassAt?(carId: number, at: readonly number[], normal: readonly number[], origin: readonly number[], dir: readonly number[]): StreetGlassHit | null
   carOfThing(thingId: number): { id: number; kind: Car['kind']; emergency?: EmergencyKind } | null
   entryTargetForThing?(thing: Thing): CarEntryTarget | null
   onNearMiss?: (info: NearMiss) => void

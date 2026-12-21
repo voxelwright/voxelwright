@@ -85,6 +85,14 @@ export interface WeaponHolder {
   yaw: number
 }
 
+/** What the rifle's vehicle probes found for one round, resolved once before damage and effects (#2266). */
+export interface VehicleShotResolution {
+  /** A punctured tire consumed the round before the glass probe. */
+  readonly tire?: 'hit'
+  /** `'hit'`: a mounted pane took the round (already applied); `'miss'`: probed, body steel; absent: not probed. */
+  readonly glass?: 'hit' | 'miss'
+}
+
 export interface CombatToolCallbacks {
   /** Third-person holder when the player's character figure is drawn; null in first-person or flying mode. */
   holder?(): WeaponHolder | null
@@ -109,14 +117,24 @@ export interface CombatToolCallbacks {
   /** The swept blade this frame, for loose bodies it passes through (core `bodies_carve_capsule`). */
   carveCapsule?(a: Vec3, b: Vec3, radius: number): void
   igniteCell?(cell: Vec3): void
-  /** Launches the physical round and hands the host the same contact used for tracer and impact foley. */
-  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null): number
+  /**
+   * Launches the physical round and hands the host the same contact used for tracer and impact foley.
+   * `shot` says what the vehicle probes already resolved for this contact (#2266): a glass hit was
+   * applied once already, so the host must not dent the body for the same round.
+   */
+  ballisticsFire?(caliber: number, origin: Vec3, dir: Vec3, hit: RayHit | null, shot?: VehicleShotResolution): number
   /**
    * Optional vehicle tire-puncture probe called when a firearm ray hits a vehicle (`bodyId` or `car`, #2168).
    * Return the struck tire's world hit position and outward air-puff direction when the bullet punctures
    * a rubber tire annulus (suppressing metallic ricochet & triggering air-escape hiss SFX + dust puff).
    */
   probeVehicleTire?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly puffDir: Vec3; readonly footIndex: number } | null
+  /**
+   * Optional vehicle glass-pane probe called when a firearm ray hits a vehicle (`bodyId` or `car`, #2266).
+   * Return the struck pane hit when the bullet hits a mounted, unshattered glass pane (shattering tempered
+   * side/rear panes via #2186 or opening a laminated windscreen hole + crack web, suppressing steel sparks).
+   */
+  probeVehicleGlass?(hit: RayHit, origin: Vec3, dir: Vec3): { readonly hitWorld: Vec3; readonly normalWorld: Vec3; readonly glassType: 'laminated' | 'tempered'; readonly shattered: boolean; /** A parked car's pane, read from its street pose: the wake applies it, so the round is not yet resolved (#2266). */ readonly deferred?: boolean } | null
   /** core `shockwave_blast`. */
   shockwaveBlast?(at: Vec3, radius: number, pressure: number, shrapnel: number): number
   /** Called when a rocket detonates against a raycast hit (`hit`, incoming `dir`). */

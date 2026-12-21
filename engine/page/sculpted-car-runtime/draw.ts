@@ -41,8 +41,9 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
             const inst = range.first + k
             const partMask = slot.instPartMask[inst]
             const shattered = slot.instShatteredGlass[inst]
+            const panes = slot.instShatteredPanes[inst]
             if (perCarDamaged) {
-              if (partMask === 0xffffffff && shattered === 0) {
+              if (partMask === 0xffffffff && shattered === 0 && panes === 0) {
                 slot.drawsNow++
                 slot.damagedDrawsNow++
                 if (!batch.glass) slot.solidDrawsNow++
@@ -54,6 +55,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
                   shattered,
                   batch.glass || tier.tierKind === 'coarse',
                   visibleSpanScratch,
+                  panes,
                 )
                 for (let si = 0; si < spans.length; si++) {
                   slot.drawsNow++
@@ -64,7 +66,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
               }
               continue
             }
-            if (partMask !== 0xffffffff || shattered !== 0) {
+            if (partMask !== 0xffffffff || shattered !== 0 || panes !== 0) {
               if (run > 0) {
                 slot.drawsNow++
                 if (!batch.glass) slot.solidDrawsNow++
@@ -77,6 +79,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
                 shattered,
                 batch.glass || tier.tierKind === 'coarse',
                 visibleSpanScratch,
+                panes,
               )
               for (let si = 0; si < spans.length; si++) {
                 slot.drawsNow++
@@ -172,7 +175,8 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
           if (!bg) continue
           const partMask = slot.instPartMask[inst]
           const shattered = slot.instShatteredGlass[inst]
-          if (partMask === 0xffffffff && shattered === 0) {
+          const panes = slot.instShatteredPanes[inst]
+          if (partMask === 0xffffffff && shattered === 0 && panes === 0) {
             if (!boundPipeRef.bound) {
               pass.setPipeline(pipe)
               pass.setBindGroup(1, frame.worldGroup!)
@@ -192,6 +196,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
               shattered,
               batch.glass || tier.tierKind === 'coarse',
               visibleSpanScratch,
+              panes,
             )
             if (!spans.length) continue
             if (!boundPipeRef.bound) {
@@ -237,7 +242,8 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
         const inst = range.first + k
         const partMask = slot.instPartMask[inst]
         const shattered = slot.instShatteredGlass[inst]
-        if (partMask !== 0xffffffff || shattered !== 0) {
+        const panes = slot.instShatteredPanes[inst]
+        if (partMask !== 0xffffffff || shattered !== 0 || panes !== 0) {
           flushIntact()
           const spans = sculptedVisiblePartRanges(
             batch.partRanges,
@@ -245,6 +251,7 @@ export function createColorPass(state: RuntimeState, pipes: CarPipelines, bindin
             shattered,
             batch.glass || tier.tierKind === 'coarse',
             visibleSpanScratch,
+            panes,
           )
           if (!spans.length) continue
           if (!boundPipeRef.bound) {

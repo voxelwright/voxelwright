@@ -539,7 +539,10 @@ pub fn bridge_y(x: i32, z: i32, layer: i32) -> i32 {
     // A surveyed deck of the road's own layer is the answer. One of another layer is the answer only where no hero
     // bridge has a deck: at the Bay Bridge's west end the surveyed lower roadway runs a metre further under the hero's
     // upper one than the surveyed upper roadway reaches, and a road on the upper one must not be given it (#712).
-    let surveyed = STATE.with(|st| state_with_ref(&st.bridges, |b| b.deck_for_layer(x, z, layer)));
+    let mut cb = STATE.with(|st| state_with_ref(&st.bridges, |b| b.eval_point(x as f32 + 0.5, z as f32 + 0.5, 1)));
+    // A grounded ramp-in tail gives way to the road it lands on, as it is drawn (#2265); the ground is read only then.
+    cb.yield_to_ground(x, z, super::query::surface4);
+    let surveyed = cb.deck_for_layer(layer);
     if let Some((by, 0)) = surveyed {
         return by;
     }

@@ -1754,7 +1754,7 @@ pub(super) fn grade_samples([nw, n, w, c]: [f32; 4]) -> [f32; 4] {
 pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice: &[Hero], marks: &[[i32; 4]], kerbs: &[KerbEval], bridges_slice: &[BridgeSegEval], piers_slice: &[BridgePier], near_motorway: bool, x: i32, z: i32, size: i32, least: i32) -> OwnedColumn {
     let (heroes, hero_n) = heroes_from_slice(heroes_slice, x, z, size);
     let half = to_middle(size);
-    let bridges = bridges::eval_slice(bridges_slice, piers_slice, x as f32 + half, z as f32 + half, size);
+    let mut bridges = bridges::eval_slice(bridges_slice, piers_slice, x as f32 + half, z as f32 + half, size);
     let picked = pack_indices.iter().copied().find(|&pi| packs[pi].gstep >= least && packs[pi].holds(x, z))
         .or_else(|| pack_indices.iter().copied().find(|&pi| packs[pi].holds(x, z)));
     let Some(pi) = picked else {
@@ -1764,6 +1764,9 @@ pub(super) fn owned_column(packs: &[Pack], pack_indices: &[usize], heroes_slice:
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
+    // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
+    let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
+    bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_sdf = p.resolve_kerb_slice(kerbs, x, z);
     let (mut class, tint, kerb_sdf) = p.surface_with_kerbs(x, z, raw_sdf);
     if class & 7 == ROAD && heroes[..hero_n as usize].iter().flatten().any(|(h, u, w)| {
@@ -2471,13 +2474,16 @@ pub(super) fn column_for_min_y<'a>(packs: &'a [Pack], x: i32, z: i32, size: i32,
     crate::bodies::stats::built_a_column();
     let (heroes, hero_n) = heroes_at(x, z, size);
     let half = to_middle(size);
-    let (bridges, near_motorway) = STATE.with(|st| state_with_ref(&st.bridges, |b| (b.eval_point(x as f32 + half, z as f32 + half, size), b.near_motorway(x, z))));
+    let (mut bridges, near_motorway) = STATE.with(|st| state_with_ref(&st.bridges, |b| (b.eval_point(x as f32 + half, z as f32 + half, size), b.near_motorway(x, z))));
     let Some(p) = pick(packs, x, z, size) else {
         return (Column { g: BED, road_top4: None, ground: kind(SAND, OWN), kerb: 0, fixtures: Vec::new(), what: What::Open, heroes, hero_n, bridges }, false);
     };
     let tread = tread_ground(&heroes[..hero_n as usize]);
     let ground_height = tread.unwrap_or_else(|| p.ground_height(x, z));
     let g = p.ground_cells(x, z, ground_height);
+    // A grounded ramp-in tail lies on the road it lands on (#2265): the ground's top as `road_top4` reads it.
+    let here4 = ((ground_height + 1.0) * 4.0).round() as i32;
+    bridges.yield_to_ground(x, z, |qx, qz| if (qx, qz) == (x, z) { here4 } else { ((p.ground_height(qx, qz) + 1.0) * 4.0).round() as i32 });
     let raw_class = p.cell(x, z).map_or(GRASS_HERE, |here| p.class[here]);
     let kerb_eligible = size <= 4 && matches!(raw_class & 7, ROAD | PAVEMENT);
     let facade = p.facade_idx(x, z, size);

@@ -43,6 +43,7 @@ export function createDamageEffects(detachedWheelTracker: DetachedWheelTracker) 
       {
         glassCrack: deform?.glassCrack ?? null,
         shatteredGlass: hiddenMask.shatteredGlass,
+        shatteredPanes: hiddenMask.shatteredPanes,
         partMask: hiddenMask.partMask,
         detachedPanels: car.detachedPanels,
         wrecked: car.wrecked,

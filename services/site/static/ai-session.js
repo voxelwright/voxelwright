@@ -2,7 +2,6 @@
 //   "Expand all" opens every fold in the block, and closes them again (a latching key: down
 //   while everything is open).
 //   "Tool activity" hides or shows the tool-call lines (remembered per reader).
-// Its two keys are the kit's toggle buttons; the kit hears aria-pressed change by itself.
 //   Following a link to a turn opens the folds around it and scrolls it into view.
 const KEY = "ais-tools";
 
@@ -31,19 +30,29 @@ function setup(block) {
   const tools = controls.querySelector("[data-ais-tools]");
   const folds = () => block.querySelectorAll("details");
 
-  // the keys are the kit's toggle buttons: a press flips aria-pressed and sends vx-change
-  expand.addEventListener("vx-change", (event) => {
-    for (const d of folds()) d.open = event.detail.pressed;
+  const press = (key) => {
+    const on = key.getAttribute("aria-pressed") !== "true";
+    key.setAttribute("aria-pressed", String(on));
+    return on;
+  };
+  expand.addEventListener("click", () => {
+    const open = press(expand);
+    for (const d of folds()) d.open = open;
   });
+  // its lamp says everything is open, so it goes out when one fold is closed by hand
+  block.addEventListener("toggle", () => {
+    expand.setAttribute("aria-pressed", String([...folds()].every((d) => d.open)));
+  }, true);
 
   const applyTools = (on) => {
     block.dataset.tools = on ? "on" : "off";
     tools.setAttribute("aria-pressed", String(on));
   };
   applyTools(remembered() !== "off");
-  tools.addEventListener("vx-change", (event) => {
-    applyTools(event.detail.pressed);
-    remember(event.detail.pressed ? "on" : "off");
+  tools.addEventListener("click", () => {
+    const on = press(tools);
+    applyTools(on);
+    remember(on ? "on" : "off");
   });
 }
 

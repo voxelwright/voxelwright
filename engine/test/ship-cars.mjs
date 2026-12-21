@@ -274,6 +274,11 @@ test('addSculptedCar / addFactoryCar / sculptedAssets / retire / release.py hand
     addSculptedCar(lib, join(work, 'pkg'), 'bus', { dropHusk: true })
     const busCutover = JSON.parse(readFileSync(join(lib, 'bus.json'), 'utf8'))
     assert.equal(busCutover.husk, undefined, 'dropHusk strips live.husk on route vehicles too')
+    assert.equal(busCutover.motor, undefined, 'top-level motors take vehicles off their routes')
+    assert.deepEqual(busCutover.size, [90, 30, 24])
+    assert.deepEqual(busCutover.body, { runs: 'route' })
+    assert.deepEqual(busCutover.drive.size, core.size)
+    assert.equal(busCutover.drive.motor.mass.mass, 12000)
     assert.equal(isPureSculptedOnly(busCutover), true)
 
     // Regression: replacing a legacy car that had husk.wheel with a pure VLOD1 car whose motor.wheels is empty

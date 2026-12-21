@@ -31,7 +31,7 @@ export function tellMass(core: MotorCore, id: number, mass: MassSpec | undefined
  * of its weight its front axle carries. Left out, its weight is where its cells are, near half and half on every car:
  * right for one with its engine ahead of its driver, wrong for one with it behind.
  */
-export interface Curb { mass: number; sport?: number; heavy?: number; front?: number }
+export interface Curb { mass: number; sport?: number; heavy?: number; front?: number; yawMoment?: number }
 
 /**
  * The cars by model id. A car is drawn as a shell of 10 cm cells and, told no mass, weighs what those cells would: 40 to
@@ -53,7 +53,9 @@ export const CURB: Readonly<Record<string, Curb>> = {
   polygon: { mass: 3050, sport: 0.3, heavy: 0.7 },
   /** Both carry their engine between the driver and the rear axle (#2017). */
   furia: { mass: 1590, sport: 1, heavy: 0.05, front: 0.46 },
-  toro_furia_60: { mass: 1590, sport: 1, heavy: 0.05, front: 0.46 },
+  // The fitted shell alone puts 44% on the front axle and spins too readily
+  // under the handbrake. Keep the mid-engine rear bias and yaw inertia (kg·m²).
+  toro_furia_60: { mass: 1590, sport: 1, heavy: 0.05, front: 0.40, yawMoment: 3800 },
   adler: { mass: 1630, sport: 0.8, heavy: 0.15 },
   hoshi_wrt: { mass: 1490, sport: 0.7, heavy: 0.16 },
   valor_duelist: { mass: 1780, sport: 0.58, heavy: 0.76 },
@@ -90,7 +92,7 @@ const HAWK_UPGRADE: PinnedMotorUpgrade = {
 const PINNED_MOTOR_UPGRADES: Readonly<Record<string, PinnedMotorUpgrade>> = {
   toro_furia_60: {
     was: { power: 165, top: 625, grip: 1.45, steer: 0.56, tough: 380, sport: 1, heavy: 0.05, mass: 1590, front: 0.46 },
-    now: { power: 190, top: 625, grip: 1.66, steer: 0.56, sport: 1, heavy: 0.05 },
+    now: { power: 190, top: 675, grip: 1.66, steer: 0.56, sport: 1, heavy: 0.05 },
   },
   caliber_hawk: HAWK_UPGRADE,
   caliber_hawk_patrol: HAWK_UPGRADE,
@@ -131,7 +133,15 @@ export function withCurb(motor: Motor, modelId: string | undefined): Motor {
   const sport = base.sport ?? curb.sport, heavy = base.heavy ?? curb.heavy, told = base.mass
   // A record may say what it weighs and not where (a car a world saved before there was a share to say), or the other way round.
   const placed = curb.front === undefined || told?.front !== undefined || told?.com !== undefined
-  const mass = told?.mass !== undefined && placed ? told : { ...told, mass: told?.mass ?? curb.mass, ...(placed ? {} : { front: curb.front }) }
+  let mass = told
+  if (told?.mass === undefined || !placed) {
+    mass = { ...told, mass: told?.mass ?? curb.mass }
+    if (!placed) {
+      mass.front = curb.front
+      // Only supply inertia for the stock weight and placement. Zero keeps the other axes cell-derived.
+      if (curb.yawMoment && mass.mass === curb.mass && !mass.moments) mass.moments = [0, curb.yawMoment, 0]
+    }
+  }
   if (base === motor && sport === motor.sport && heavy === motor.heavy && mass === motor.mass) return motor
   return { ...base, ...(sport !== undefined ? { sport } : {}), ...(heavy !== undefined ? { heavy } : {}), mass }
 }

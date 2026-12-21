@@ -1,7 +1,7 @@
 // Unit & integration checks for the vehicle-agnostic sculpted-car GLB loader, manifest registry,
 // 16-bone rig evaluator, WGSL shader contract, and unified `husk-street.ts` reflection integration (#2162).
 // Runs in CI with zero `.cache` dependency using synthetic in-memory glTF 2.0 `.glb` payloads,
-// and additionally validates the real cached Valor GLB when present on disk.
+// and additionally validates the cached Valor GLB and staged transit records when present on disk.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -23,6 +23,8 @@ import {
 } from '../page/sculpted-car-manifest.ts'
 import {
   decodeSculptedGlb,
+  decodeSculptedVlod,
+  SCULPTED_BONE,
   SCULPTED_BONE_COUNT,
   SCULPTED_MATERIAL_FLOATS,
   SCULPTED_VERTEX_STRIDE,
@@ -352,7 +354,62 @@ function buildSyntheticCarGlb({
   assert.ok(release.cars.objects[digest + '.glb'], 'Polygon near asset must be present in the pin')
   assert.deepEqual(polygon.assets.near.urls, ['sculpted/polygon_hi.glb?v=' + digest.slice(0, 12)])
   assert.deepEqual(polygon.lamps.exhaustTipsMeters, [])
-  ok('Polygon registry, scale and pinned hero mesh')
+  const lamp = name => polygon.materials.lampNodes.find(rule => new RegExp(rule.pattern).test(name))?.role
+  for (const name of ['Signature • diffuser', 'L.Headlamp • tile 6', 'R.Headlamp • diode array', 'L.Headlamp • flute band']) {
+    assert.equal(lamp(name), 'head')
+  }
+  for (const name of ['Stop • lightpipe', 'Stop • core']) assert.equal(lamp(name), 'tail')
+  for (const name of ['L.Headlamp • shroud', 'Signature • collector', 'Stop • end R polished rim']) assert.equal(lamp(name), undefined)
+  assert.deepEqual(polygon.rig.cabinControls.slice(1, 3), [null, null])
+  assert.equal(polygon.rig.strictRig, true)
+  assert.deepEqual([polygon.rig.doorNodes.rl, polygon.rig.doorNodes.rr], ['Door_RL', 'Door_RR'])
+  ok('Polygon registry, scale, pinned hero mesh, lamps and digital cluster')
+
+  for (const id of ['toro_furia_60', 'trolley', 'streetcar']) {
+    const model = getSculptedCarManifest(id)
+    assert.deepEqual(validateSculptedCarManifest(model), [])
+    assert.equal(model.rig.strictRig, id === 'toro_furia_60')
+    const { near, traffic, coarse } = model.assets
+    assert.equal(coarse.length, 3)
+    for (const asset of [near, traffic, ...coarse]) {
+      assert.ok(release.cars.objects[asset.sha256 + '.glb'], id + ' GLB missing from the pin')
+    }
+  }
+  ok('Toro Furia 6.0, Trolleybus and Streetcar rigs and pinned GLBs')
+
+  // The route body stays in service. Only the player's copy gets a motor.
+  const cars = join(homedir(), '.village/engine/bay/450-city-paint/sf/releases', pin.release, 'cars')
+  for (const id of ['trolley', 'streetcar']) {
+    const file = join(cars, id + '.json')
+    if (!existsSync(file)) continue
+    const { sculpted, drive, motor, husk } = JSON.parse(readFileSync(file))
+    assert.ok(drive?.motor && !motor && !husk && !drive.husk, id + ' must keep its route and a separate drive body')
+    const model = getSculptedCarManifest(id)
+    assert.deepEqual([sculpted.hi, ...sculpted.lods].map(asset => asset.sha256),
+      [model.assets.near, model.assets.traffic, ...model.assets.coarse].map(asset => asset.sha256))
+    if (id !== 'streetcar') continue
+
+    // All four packed tiers share one rig. Desktop decodes each GLB separately.
+    const read = asset => new Uint8Array(readFileSync(join(cars, asset.url))).buffer
+    const packed = await decodeSculptedVlod(read(sculpted.base), { expectedSha256: sculpted.base.sha256 })
+    assert.deepEqual(packed.tiers.map(t => t.level), [1, 2, 3, 4])
+    const { WHEEL_FL, WHEEL_FR, WHEEL_RL, WHEEL_RR } = SCULPTED_BONE
+    const checkHubs = (rig, label) => {
+      for (const hub of [WHEEL_FL, WHEEL_FR, WHEEL_RL, WHEEL_RR]) {
+        assert.ok(rig[hub].present && rig[hub + 1].present, label + ' missing rail wheel')
+        assert.equal(rig[hub].steerLimitRad, 0, label + ' unlocked rail wheel')
+      }
+    }
+    checkHubs(packed.rig, 'Streetcar VLOD1')
+    for (const [level, asset] of [sculpted.hi, ...sculpted.lods].entries()) {
+      const decoded = await decodeSculptedGlb(read(asset), {
+        expectedSha256: asset.sha256, rig: model.rig, materials: model.materials,
+        tierKind: level === 0 ? 'hero' : level === 1 ? 'traffic' : 'coarse',
+      })
+      checkHubs(decoded.rig, 'Streetcar L' + level)
+    }
+    ok('Streetcar rail wheels roll with zero steering on desktop and phone')
+  }
 
   // Plugging in a second sculpted vehicle (e.g., marconi_3) requires only a manifest entry (zero WGSL edits).
   const marconi = {
