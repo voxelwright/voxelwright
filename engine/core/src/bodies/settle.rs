@@ -41,6 +41,23 @@ impl Pour {
 /// made every heap one flat grey, navy under the night sky, whatever the building's colour).
 const DUST_GREY_PERCENT: u32 = 15;
 
+/// Roll down even a single cell. Two-cell steps can catch a walker's leading corners (#2268).
+/// Keep rolling in the same direction where possible, turning only when blocked.
+fn downhill([x, y, z]: [i32; 3], direction: &mut usize, mut full: impl FnMut([i32; 3]) -> bool) -> Option<[i32; 3]> {
+    // Directions are paired by axis. Try either side before reversing, breaking ties by position.
+    let forward = *direction;
+    let side = ((forward & 2) ^ 2) | (hash3(x, y, z, 77) & 1) as usize;
+    for next in [forward, side, side ^ 1, forward ^ 1] {
+        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][next];
+        let step = [x + dx, y - 1, z + dz];
+        if !full([x + dx, y, z + dz]) && !full(step) {
+            *direction = next;
+            return Some(step);
+        }
+    }
+    None
+}
+
 impl Bodies {
     /// A body of masonry that has stopped askew cannot lie as cells of the world, which are square to it: cut along
     /// them it was a slab of stairs with holes in it. It is rubble. Each of its cells, the lowest first, comes down
@@ -388,6 +405,7 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
+                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
                 let mut deflections = 0u8;
                 loop {
                     let ci = (c[0] - gx0) as usize + gw * (c[2] - gz0) as usize;
@@ -431,25 +449,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let h = hash3(c[0], c[1], c[2], 77);
-                    let lazy = h >> 8 & 3 == 0;
-                    let mut slid = false;
-                    for d in 0..4 {
-                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
-                        let s = [c[0] + dx, c[1], c[2] + dz];
-                        if in_grid(s[0], s[2])
-                            && !full(&cols, ground, s)
-                            && !full(&cols, ground, [s[0], s[1] - 1, s[2]])
-                            && (lazy || !full(&cols, ground, [s[0], s[1] - 2, s[2]]))
-                        {
-                            c = [s[0], s[1] - 1, s[2]];
-                            slid = true;
-                            break;
-                        }
-                    }
-                    if !slid {
-                        break;
-                    }
+                    let Some(next) = downhill(c, &mut direction, |s| full(&cols, ground, s)) else { break };
+                    c = next;
                     slide += 1;
                 }
                 // Never commit rubble inside a solid/body cell, on top of a protected body, or floating in empty air.
@@ -547,6 +548,7 @@ impl Bodies {
                 }
                 let floor = c[1] - FALLS;
                 let mut slide = 0usize;
+                let mut direction = (hash3(at[0], at[1], at[2], 77) & 3) as usize;
                 let mut deflections = 0u8;
                 loop {
                     while c[1] > floor && !full(&put, [c[0], c[1] - 1, c[2]]) {
@@ -580,21 +582,8 @@ impl Bodies {
                     if slide == SLIDES {
                         break;
                     }
-                    let h = hash3(c[0], c[1], c[2], 77);
-                    let lazy = h >> 8 & 3 == 0;
-                    let mut slid = false;
-                    for d in 0..4 {
-                        let (dx, dz) = [(1, 0), (-1, 0), (0, 1), (0, -1)][((h + d) % 4) as usize];
-                        let s = [c[0] + dx, c[1], c[2] + dz];
-                        if !full(&put, s) && !full(&put, [s[0], s[1] - 1, s[2]]) && (lazy || !full(&put, [s[0], s[1] - 2, s[2]])) {
-                            c = [s[0], s[1] - 1, s[2]];
-                            slid = true;
-                            break;
-                        }
-                    }
-                    if !slid {
-                        break;
-                    }
+                    let Some(next) = downhill(c, &mut direction, |s| full(&put, s)) else { break };
+                    c = next;
                     slide += 1;
                 }
                 let below = [c[0], c[1] - 1, c[2]];
