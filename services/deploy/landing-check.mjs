@@ -1,0 +1,128 @@
+// Does zahynailo.dev's "/" hold everything its first view asks for (#2288)? Reads an assembled folder (deploy/dist,
+// before the upload) or the live origin (after it), the way the page asks:
+//
+// - the landing's code: from the bundle the gate imports, every emitted asset a file names (`./<name>-<hash>.js`,
+//   `.wasm`, `.css`) and theirs, each answering with itself and not the host's 404 page (#1500's stylesheets were
+//   left out of the landing's folder and the settings panel came unstyled);
+// - the city: the release's manifest, the far model's landing cut (its pack, or its tiles), and the bay's road marks,
+//   kerbs and landmarks, each asked as page/stored.ts asks, on the page and in every worker alike: the `.br` copy
+//   first, the plain address when there is none. A binary file must answer as its copy (#974 moved the far tiles into
+//   a worker that never saw the landing's own `.gz` copies: every far tile 404'd until the page gave up, ~75 s);
+// - the eggs' lists, when the page has the eggs' media.
+//
+//   node landing-check.mjs <folder> | <https://origin>
+//
+// Node's own modules only (publish.sh runs it from this folder). Exits 1 on any miss, listing them.
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { extname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+/** Emitted assets as the bundles name them (sf/bundle.mjs: `[name]-[hash]` and the hashed stylesheets). */
+const ASSET = /["'`(]\.\/([A-Za-z0-9_.-]+-[0-9a-f]{8}\.(?:js|wasm|css))(?![A-Za-z0-9_.-])/g
+/** What page/stored.ts asks for as a copy first, and what must come only as one. */
+const STORED = /^(?:releases|bay)\//
+const BINARY = /\.(bay|far|bin|pack)$/
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.wasm': 'application/wasm' }
+
+/** A reader of a folder laid out as the origin's root: `get(path)` answers `{ status, type, text() }`. */
+export function folderHost(dir) {
+  const root = resolve(dir)
+  return {
+    name: root,
+    async get(path) {
+      const file = join(root, path.replace(/^\//, '').replace(/(^|\/)$/, '$1index.html'))
+      if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) return { status: 404, type: 'text/html', text: async () => '' }
+      return { status: 200, type: TYPES[extname(file)] ?? 'application/octet-stream', text: async () => readFileSync(file, 'utf8') }
+    },
+  }
+}
+
+/** A reader of a live origin, asking a missing file again a few times while a new deploy reaches the edge. */
+export function originHost(origin, { tries = 4, wait = 3000 } = {}) {
+  return {
+    name: origin,
+    async get(path) {
+      for (let i = 1; ; i++) {
+        const r = await fetch(new URL(path, origin), { headers: { 'Cache-Control': 'no-cache' } }).catch((e) => ({ status: 0, headers: new Headers(), text: async () => String(e) }))
+        if ((r.status === 200 || i >= tries)) return { status: r.status, type: r.headers.get('content-type') ?? '', text: () => r.text() }
+        await new Promise((ok) => setTimeout(ok, wait))
+      }
+    },
+  }
+}
+
+/** Checks `host`; answers `{ ok, lines }`, one line a check. */
+export async function checkLanding(host) {
+  const lines = [], misses = []
+  const note = (ok, what) => { lines.push(`${ok ? 'ok  ' : 'MISS'} ${what}`); if (!ok) misses.push(what) }
+  const answers = (a) => a.status === 200 && !/^text\/html/.test(a.type)
+
+  const front = await host.get('/')
+  const page = front.status === 200 ? await front.text() : ''
+  const entry = /import\("\.\/assets\/(landing-[0-9a-f]{8}\.js)"\)/.exec(page)?.[1]
+  note(!!entry, `/ holds the landing and its gate imports its bundle${entry ? ` (${entry})` : ''}`)
+  if (!entry) return { ok: false, lines }
+
+  // ── The code ──
+  const seen = new Set([entry]), todo = [entry], missing = []
+  while (todo.length) {
+    const file = todo.pop(), a = await host.get(`/assets/${file}`)
+    if (!answers(a)) { missing.push(`${file} (${a.status} ${a.type})`); continue }
+    if (!file.endsWith('.js')) continue
+    for (const [, name] of (await a.text()).matchAll(ASSET)) if (!seen.has(name)) { seen.add(name); todo.push(name) }
+  }
+  const css = [...seen].filter((f) => f.endsWith('.css')).length
+  note(!missing.length, `every asset the landing's code names answers: ${seen.size} files, ${css} stylesheets${missing.length ? `; missing ${missing.length}: ${missing.slice(0, 6).join(', ')}` : ''}`)
+
+  // ── The city, asked as page/stored.ts asks ──
+  const stored = async (path) => {
+    if (STORED.test(path)) {
+      const copy = await host.get(`/${path}.br`)
+      if (answers(copy)) return 'copy'
+      if (BINARY.test(path)) return `no .br copy (${copy.status})`
+    }
+    const plain = await host.get(`/${path}`)
+    return answers(plain) ? 'plain' : `missing (${plain.status} ${plain.type})`
+  }
+  const pointerAnswer = await host.get('/current.json')
+  const pointer = answers(pointerAnswer) ? JSON.parse(await pointerAnswer.text()) : null
+  note(!!pointer?.manifest, `/current.json names the release${pointer?.manifest ? ` (${pointer.manifest})` : ''}`)
+  const realm = JSON.parse(/<script type="application\/json" id="realm">([\s\S]*?)<\/script>/.exec(page)?.[1] ?? 'null')
+  note(!!realm, 'the page holds the realm\'s record')
+  if (pointer?.manifest) {
+    const rel = pointer.manifest.replace(/\/[^/]+$/, '')
+    const how = await stored(pointer.manifest)
+    note(how === 'copy' || how === 'plain', `${pointer.manifest}: ${how}`)
+    let manifest = null
+    if (how === 'plain' || how === 'copy') {
+      const plain = await host.get(`/${pointer.manifest}`)
+      if (answers(plain)) manifest = JSON.parse(await plain.text())
+    }
+    const cut = realm?.packs?.landing ? [`${rel}/${realm.packs.landing}`] : Object.values(manifest?.far?.landing?.tiles ?? {}).map((t) => `${rel}/${t.path}`)
+    note(cut.length > 0, `the far model's landing cut is listed (${realm?.packs?.landing ? 'one pack' : `${cut.length} tiles`})`)
+    const cutMiss = []
+    for (const path of cut) { const h = await stored(path); if (h !== 'copy') cutMiss.push(`${path}: ${h}`) }
+    if (cut.length) note(!cutMiss.length, `the far model's landing cut comes as its .br copy${cutMiss.length ? `; ${cutMiss.length} not: ${cutMiss.slice(0, 4).join(', ')}` : ''}`)
+  }
+  for (const path of ['bay/marks.bin', 'bay/kerbs.bin', 'bay/landmarks.bin']) {
+    const h = await stored(path)
+    note(h === 'copy', `${path}: ${h}`)
+  }
+
+  // ── The eggs' lists ──
+  if (/<body[^>]*\sdata-egg-media/.test(page)) {
+    for (const path of ['/eggs/lockers.json', '/eggs/memes.json']) note(answers(await host.get(path)), `${path} answers`)
+  }
+  return { ok: !misses.length, lines }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+  const where = process.argv[2]
+  if (!where) { console.error('usage: node landing-check.mjs <folder> | <https://origin>'); process.exit(2) }
+  const host = /^https?:\/\//.test(where) ? originHost(where) : folderHost(where)
+  const { ok, lines } = await checkLanding(host)
+  console.log(`landing-check ${host.name}`)
+  for (const l of lines) console.log(`  ${l}`)
+  if (!ok) { console.log('landing-check: the landing misses files it asks for (#2288)'); process.exit(1) }
+  console.log('landing-check: all answered')
+}
