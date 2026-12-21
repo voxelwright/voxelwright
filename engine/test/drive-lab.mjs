@@ -95,13 +95,18 @@ for (const [id, curb] of Object.entries(CURB)) {
   check(filled({ mass })?.front === front && filled({ mass: 900 }).mass === 900, 'a car saved with its weight and not where that is, is told where')
   check([{ mass, front: 0.6 }, { mass, com: [20, 5, 11] }].every((m) => filled(m) === m), 'one that says where keeps that')
   check(filled({ front: 0.6 }).mass === mass && filled({ front: 0.6 }).front === 0.6 && filled({ com: [20, 5, 11] }).mass === mass, 'one that says where and not how much weighs what its model does')
+  const moments = [700, 2800, 2200]
+  check(filled({ mass }).moments[1] === CURB.toro_furia_60.yawMoment && filled({ mass, moments }).moments === moments
+    && !filled({ mass: 900 }).moments, 'Toro yaw inertia applies only to stock ballast')
   const back = controlsOf(JSON.parse(JSON.stringify({ scheme: 'drive', motor: withCurb(toro, 'toro_furia_60') })))
   check(back?.motor.mass?.front === front && back.motor.mass.com === undefined, 'where its weight is comes through a shared world')
   check([0, 1, -0.2, 'x', null].every((bad) => controlsOf({ scheme: 'drive', motor: { ...toro, mass: { mass, front: bad } } })?.motor.mass.front === undefined), 'a share that is none is not taken')
   check(withCurb(motor, 'no-such-car') === motor && withCurb(motor, undefined) === motor && withCurb(motor, 'constructor') === motor, 'a car no table names is left as it is')
   const legacyToro = { ...toro, power: 165, top: 625, grip: 1.45, steer: 0.56, sport: 1, heavy: 0.05 }
   const upToro = withCurb(legacyToro, 'toro_furia_60')
-  check(upToro.power === HANDLING.toro_furia_60.power && upToro.grip === HANDLING.toro_furia_60.grip && upToro.steer === HANDLING.toro_furia_60.steer, 'pinned pre-tuning Toro record upgrades to HANDLING')
+  for (const key of ['power', 'top', 'grip', 'steer']) {
+    check(toro[key] === HANDLING.toro_furia_60[key] && upToro[key] === toro[key], `delivered and upgraded Toro ${key} agree with HANDLING`)
+  }
   const customToro = { ...legacyToro, grip: 1.2, mass: { mass: 1590, front: 0.46 } }
   check(withCurb(customToro, 'toro_furia_60') === customToro, 'custom or Race-Tuner Toro motor is kept untouched')
   const hawkMotor = loadCar('caliber_hawk', { curb: false }).motor
