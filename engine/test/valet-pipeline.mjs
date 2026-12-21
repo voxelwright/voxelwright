@@ -28,7 +28,7 @@ import { covering } from './changed.mjs'
 import { carColors, carModels } from '../page/summon.ts'
 import { meshFleet } from '../page/valet-models.ts'
 import { carPaintOverrideFor } from '../page/car-paint.ts'
-import { BUS_MANIFEST, CABLE_CAR_MANIFEST, PAYMO_MANIFEST, CALIBER_HAWK_PATROL_MANIFEST } from '../page/sculpted-car-manifest.ts'
+import { BUS_MANIFEST, CABLE_CAR_MANIFEST, STREETCAR_MANIFEST, TROLLEY_MANIFEST, PAYMO_MANIFEST, CALIBER_HAWK_PATROL_MANIFEST } from '../page/sculpted-car-manifest.ts'
 import { SCULPTED_MATERIAL_LAYOUT } from '../page/sculpted-car-decode.ts'
 import { renderMaterials } from '../page/sculpted-car-runtime/upload.ts'
 import { onlyPolice } from '../page/traffic-ai.ts'
@@ -68,7 +68,7 @@ try {
   assert.ok(!meshFleet.includes('caliber_hawk_patrol') && !Object.hasOwn(carModels, 'caliber_hawk_patrol'))
 
   // A blank or repainted transit portrait must fail even with no paint in the role mask.
-  for (const manifest of [BUS_MANIFEST, CABLE_CAR_MANIFEST]) {
+  for (const manifest of [BUS_MANIFEST, CABLE_CAR_MANIFEST, STREETCAR_MANIFEST, TROLLEY_MANIFEST]) {
     const { id } = manifest
     assert.ok(meshFleet.includes(id))
     assert.deepEqual(manifest.materials.paintPatterns, [])
@@ -76,7 +76,8 @@ try {
     const img = { rgb: new Uint8Array(PORTRAIT[0] * PORTRAIT[1] * 3) }
     const masks = { paint: [], glass: [0], lamp: [1] }
     const { faults } = portraitFaults(img, 'Blue', masks, { id })
-    assert.ok(faults.some(f => f.includes(id === 'bus' ? 'red ribbon' : 'maroon panel')))
+    assert.ok(faults.some(f => f.includes(id === 'bus' || id === 'trolley' ? 'red ribbon' : 'maroon panel')))
+    if (id === 'trolley') assert.ok(faults.includes('missing or clipped trolley poles'))
     assert.ok(faults.some(f => f.includes('lamps dark')))
     img.rgb.fill(255)
     masks.paint.push(2)

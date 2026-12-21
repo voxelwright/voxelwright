@@ -164,7 +164,7 @@ export const HANDLING = {
   // The kart (page/summon.ts) and the cars with their own body/pursuit tuning since #1861 / #2017.
   kart:     { power: 70,  top: 140, grip: 1.60, steer: 0.70, tough: 300, sport: 0.0,  heavy: 0.0,  mass: 190 },
   valor_duelist: { power: 145, top: 565, grip: 1.12, steer: 0.57, tough: 460, sport: 0.58, heavy: 0.76, mass: 1780 },
-  toro_furia_60: { power: 190, top: 625, grip: 1.66, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
+  toro_furia_60: { power: 190, top: 675, grip: 1.66, steer: 0.56, tough: 380, sport: 1.0, heavy: 0.05, mass: 1590 },
   caliber_hawk:  { power: 164, top: 605, grip: 1.44, steer: 0.60, tough: 460, sport: 0.75, heavy: 0.12, mass: 1780 },
 }
 

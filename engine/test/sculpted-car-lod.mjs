@@ -537,6 +537,7 @@ function makeMockGpuDevice() {
 // ── 4. realm.sculpted auto-activation, streetSculptIds gating, huskStreetModels, and asset resolution ──
 const readyWithLods = [
   'jager_t_pose', 'suv', 'paymo', 'caliber_hawk_patrol', 'scooter', 'steiner', 'cable-car', 'bus', 'polygon', 'pious',
+  'toro_furia_60', 'trolley', 'streetcar',
 ]
 const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', ...readyWithLods]
 const fleet = allNames.map(id => {

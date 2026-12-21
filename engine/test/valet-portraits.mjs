@@ -3,7 +3,7 @@
 // same podium view (test/fixtures/valet-roles/<id>.png, written by sf/valet-podium.mjs beside the portraits) says
 // which pixels are paint, glass and lamp; this reads every portrait (page/valet/<id>-<Colour>.webp) against it:
 //   - the car is where the frame has it: its paint pixels are painted (the colour's hue, or a neutral white or silver);
-//   - the bus and cable car have no paint slots and keep their two-tone liveries in every colour;
+//   - the transit vehicles have no paint slots and keep their two-tone liveries in every colour;
 //   - its glass is not paint: in a coloured car, at most a quarter of the glass is the paint's hue, and in a white or
 //     silver one the glass is darker than the paint;
 //   - its lamps are not paint: in a coloured car, at most a quarter of the lamp pixels are the paint's hue. A white or
@@ -84,11 +84,10 @@ async function decode(page, path) {
 const HUE = { Red: 0, Green: 1, Blue: 2 }
 const luma = (p, i) => 0.2126 * p[i * 3] + 0.7152 * p[i * 3 + 1] + 0.0722 * p[i * 3 + 2]
 // The scooter has working lamps and no glass. The kart lacks both.
-// The streetcar's one headlamp is part of its painted nose.
-const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass'], streetcar: ['lamp'] }
+const LACKS = { kart: ['glass', 'lamp'], scooter: ['glass'] }
 // Lamps that are there and do not glow in the model as it was made (#1861): nothing else may join them unseen.
 const UNLIT = ['furia']
-const FIXED_LIVERY = ['bus', 'cable-car']
+const FIXED_LIVERY = ['bus', 'trolley', 'cable-car', 'streetcar']
 const ENOUGH = { paint: 5000, glass: 300, lamp: 40 }
 // Only the narrow frame, guards and deck take paint. The delivery bag stays red.
 const SCOOTER_ENOUGH = { ...ENOUGH, paint: 1250 }
@@ -104,17 +103,24 @@ function coverage(rgb, x, y, w, h, matches) {
   return hits / (w * h)
 }
 
-// Fixed three-quarter crops. Check the red ribbon and silver body on the bus,
-// and the maroon panel and cream band above the cable car's saloon windows.
+// Sample the colour bands on the side of each vehicle in the fixed podium view.
 function checkLivery(id, rgb, masks, faults, measured) {
   const red = (r, g, b) => r > 40 && r > 1.7 * Math.max(g, b)
-  if (id === 'bus') {
-    measured.ribbon = coverage(rgb, 139, 135, 52, 23, red)
-    measured.silver = coverage(rgb, 140, 121, 42, 12, (r, g, b) => Math.min(r, g, b) > 50 && Math.max(r, g, b) - Math.min(r, g, b) < 25)
+  if (id === 'bus' || id === 'trolley') {
+    const silver = (r, g, b) => Math.min(r, g, b) > 50 && Math.max(r, g, b) - Math.min(r, g, b) < 25
+    measured.ribbon = id === 'bus' ? coverage(rgb, 139, 135, 52, 23, red) : coverage(rgb, 198, 174, 38, 19, red)
+    measured.silver = id === 'bus' ? coverage(rgb, 140, 121, 42, 12, silver) : coverage(rgb, 295, 180, 25, 13, silver)
     if (measured.ribbon < 0.2 || measured.silver < 0.8) faults.push('missing red ribbon or silver body')
+    if (id === 'trolley') {
+      // Both pickup heads must be visible with at least ten pixels of sky above them.
+      const visible = (r, g, b) => Math.max(r, g, b) > 40
+      if (coverage(rgb, 107, 12, 20, 17, visible) < 0.05 || coverage(rgb, 128, 12, 15, 17, visible) < 0.05 ||
+          coverage(rgb, 95, 0, 69, 10, visible) > 0) faults.push('missing or clipped trolley poles')
+    }
   } else {
+    const cream = (r, g, b) => r > g && g > b && b > 75 && r - b > 15
     measured.maroon = coverage(rgb, 170, 147, 74, 14, red)
-    measured.cream = coverage(rgb, 177, 86, 22, 6, (r, g, b) => r > g && g > b && b > 75 && r - b > 15)
+    measured.cream = id === 'streetcar' ? coverage(rgb, 170, 55, 45, 8, cream) : coverage(rgb, 177, 86, 22, 6, cream)
     if (measured.maroon < 0.75 || measured.cream < 0.7) faults.push('missing maroon panel or cream band')
   }
   if (masks.paint.length) faults.push('fixed livery has repaintable pixels')
