@@ -380,7 +380,9 @@ Run `node scripts/fleet-factory.mjs` to find the target name, then `node scripts
 
 ### Sculpted street cars
 
-Each sculpted package carries a VLOD1 base for L1–L4 and a high-detail GLB for L0. If shipping separate lower-detail GLBs, include `<id>_traffic.glb` and `<id>_L2.glb` through `<id>_L4.glb` together. Desktop uses all five GLBs when present. Phones load just the packed base for models marked `vlodStreetReady`, even when the release also includes the separate tiers. The loader checks each asset’s digest as it loads. The Kensho Pious keeps its existing `pious` id in the Auto Store, Valet, traffic and saved cars. The HSK1 phone and desktop packs and the procedural backup fleet were retired (#2239), so `?sculptedCar=0` leaves only HMS1 street meshes.
+Desktop streets load all five GLBs together when a registered car ships `<id>_hi.glb`, `<id>_traffic.glb` and `<id>_L2.glb` through `<id>_L4.glb`. Otherwise desktop loads a verified VLOD1 base and streams the high-detail GLB on approach. The loader checks each file against its release digest.
+
+Phones load only `<id>_base.vlod` (L1–L4), even when all five GLBs ship alongside it. Automatic base loading requires `vlodStreetReady` in the car manifest on both platforms. The Kensho Pious keeps its `pious` id in the Auto Store, Valet, traffic and saved cars. It uses the desktop GLBs while its base awaits a rig update. HSK1 street packs were retired in #2239. Use `?sculptedCar=0` to disable sculpted street cars.
 
 Car Podium and Valet show the high-detail model. A player can recolour Paymo’s body or the Delivery Scooter’s frame while their equipment keeps its own finish. The scooter portraits use overhead lighting to keep the rear wheel visible. The portrait test requires more than 1,250 paint pixels for its narrow frame and more than 5,000 for cars. All five colours are checked. Caliber Hawk Patrol is available to police and on Car Podium. Civilian traffic and Valet exclude it.
 

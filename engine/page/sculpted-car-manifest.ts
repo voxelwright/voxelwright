@@ -477,6 +477,7 @@ export function resolveSculptedCarAssets(
   query?: Pick<URLSearchParams, 'get' | 'has'> | null,
   baseHref?: string,
   shippedPkg?: ShippedSculptedPackage | null,
+  baseOnly = false,
 ): ResolvedSculptedCarAssets {
   const baseOrigin = baseHref ? new URL(baseHref).origin : null
   const toUrl = (p: string): string => {
@@ -510,7 +511,8 @@ export function resolveSculptedCarAssets(
   if (baseShaOverride && !SHA256_RE.test(baseShaOverride)) {
     throw new Error('Invalid sculptedBaseSha override: expected 64 lowercase hex chars')
   }
-  const useShippedVlod = Boolean(shippedPkg && shippedPkg.format === 'vlod1' && !overrideUrl)
+  // A hero URL can switch desktop inspections to GLB mode. Phones still need the packed L1–L4.
+  const useShippedVlod = Boolean(shippedPkg && shippedPkg.format === 'vlod1' && (baseOnly || !overrideUrl))
   const nearUrls = overrideUrl
     ? [toUrl(overrideUrl)]
     : useShippedVlod && shippedPkg
