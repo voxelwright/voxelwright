@@ -7,6 +7,7 @@ import {
 } from '../sculpted-car-decode.ts'
 import { sculptedCarFit, type Vec3 } from '../sculpted-car-manifest.ts'
 import { sculptedDriverDoor } from '../sculpted-car-rig.ts'
+import { tagInferredGlassPanes } from '../vehicle-damage-glass.ts'
 import type { RuntimeBatch, TierTiming, SculptedTierMesh, SculptedModelSlot } from './model.ts'
 
 export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof createHuskGpu>) {
@@ -42,6 +43,8 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     tierIdx: number,
   ): SculptedTierMesh {
     const stageStart = performance.now()
+    // Unlabelled window glass gets per-pane draw ranges before the index buffer leaves the CPU (#2266).
+    tagInferredGlassPanes(decoded)
     const { info, images, geo, indices, mats, rig, batches, shadowCount } = decoded
     const tierTag = tierIdx === 0 ? '' : tierIdx === 1 ? 'traffic-' : `lod${tierIdx}-`
     const prefix = `sculpted-${slot.id}-${tierTag}`
@@ -229,6 +232,7 @@ export function createTierStorage(device: GPUDevice, gpu: ReturnType<typeof crea
     for (const td of decoded.tiers) {
       const ownsShared = td.level === 1
       const vbo = alloc(`l${td.level}-vertex`, td.geo, GPUBufferUsage.VERTEX)
+      tagInferredGlassPanes(td)
       const ibo = alloc(`l${td.level}-index`, td.indices.buffer as ArrayBuffer, GPUBufferUsage.INDEX)
       totalGeomBytes += vbo.size + ibo.size
       const model: HuskLoaded = {

@@ -28,12 +28,38 @@ import { DECAL_WGSL } from '../../engine/page/decals.ts'
 import { decodeSculptedGlb, SCULPTED_PANE_ID, SCULPTED_VERTEX_STRIDE } from '../../engine/page/sculpted-car-decode.ts'
 import { sculptedCarFit, VALOR_DUELIST_MANIFEST } from '../../engine/page/sculpted-car-manifest.ts'
 import { streetShotLander } from '../open-world/street/street-shot.ts'
-import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS } from '../../engine/page/sculpted-car-rig.ts'
+import { fillSculptedRig, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS, sculptedVisiblePartRanges } from '../../engine/page/sculpted-car-rig.ts'
 import { SCULPTED_CAR_COLOR_WGSL } from '../../engine/page/sculpted-car-shader.ts'
 import * as glassDmg from '../../engine/page/vehicle-damage-glass.ts'
 import { VEHICLE_DAMAGE_WGSL } from '../../engine/page/vehicle-damage-wgsl.ts'
 
 const ok = (msg) => console.log(`  ok   ${msg}`)
+// Review-fix checks (#2266) record their failure and carry on, so one run reports every broken item.
+const reviewFailures = []
+const review = async (name, fn) => {
+  try {
+    await fn()
+    ok(name)
+  } catch (err) {
+    reviewFailures.push(name)
+    console.error(`  FAIL ${name}: ${err?.message ?? err}`)
+  }
+}
+/** Glass-batch index count the runtime would draw for `glassEval` (the spans `draw.ts` issues). */
+const drawnGlassIndices = (dec, glassEval, extra = {}) => {
+  const batch = dec.batches.find((b) => b.glass)
+  const hm = glassEval.hiddenMask
+  const spans = sculptedVisiblePartRanges(batch.partRanges, hm.partMask, hm.shatteredGlass, true, [], hm.shatteredPanes ?? 0)
+  const drawn = new Set()
+  for (const sp of spans) for (let i = sp.first; i < sp.first + sp.count; i++) drawn.add(i)
+  const byPane = {}
+  for (const r of batch.partRanges) {
+    let n = 0
+    for (let i = r.first; i < r.first + r.count; i++) if (drawn.has(i)) n++
+    byPane[r.paneId] = (byPane[r.paneId] ?? 0) + n
+  }
+  return { total: drawn.size, byPane, ...extra }
+}
 const RUN_GPU = process.argv.includes('--gpu')
 
 const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
@@ -52,7 +78,7 @@ const smoothstep = (e0, e1, x) => {
 const PHOTO_MIN_HOLE_COLLAR_MICHELSON = 0.60
 const PHOTO_MIN_COLLAR_TO_GLASS_RATIO = 2.2
 
-function buildSculptedSixPaneGlb({ omitPaneRoles = false } = {}) {
+function buildSculptedSixPaneGlb({ omitPaneRoles = false, keepRoles = null } = {}) {
   const chunks = []
   let byteOffset = 0
   const bufferViews = []
@@ -135,7 +161,7 @@ function buildSculptedSixPaneGlb({ omitPaneRoles = false } = {}) {
         { name: 'Glass_Quarter_R', mesh: 6, extras: { pane: 'Quarter_R' } },
         { name: 'Glass_Door_FL', mesh: 3, extras: { pane: 'Door_FL' } },
         { name: 'Glass_Door_FR', mesh: 4, extras: { pane: 'Door_FR' } },
-      ]
+      ].map((n) => (keepRoles && n.extras && !keepRoles.includes(n.extras.pane) ? { name: `Glazing_${n.mesh}`, mesh: n.mesh } : n))
 
   const binPad = (4 - (byteOffset & 3)) & 3
   if (binPad) { chunks.push(new Uint8Array(binPad)); byteOffset += binPad }
@@ -228,6 +254,48 @@ for (const temperedId of [
   assert.equal(unlabelledGeom.byPaneId[temperedId]?.glassTypeSource, 'geometry', `unlabelled paneId ${temperedId} reports geometry source`)
 }
 ok('pane glass types resolved from sculpted package roles and geometric forward-axis fallback')
+
+// ── 1b. Inferred panes hide in the draw, not only in the bounds (#2266 review, blocker 3) ──
+const shootRearAt = (geom, dec) => {
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: geom, originMode: 'bottom-center' }
+  const y = 1.17 * cpm
+  const hit = glassDmg.rayHitVehicleGlass(car, [-23.5, y, 0], [-300, y, 0], [1, 0, 0], [-1, 0, 0])
+  assert.equal(hit?.paneId, SCULPTED_PANE_ID.BACKLIGHT, `rear shot reports Backlight (got ${hit?.paneName ?? 'null'})`)
+  const res = glassDmg.applyVehicleBulletGlassHit(car, new VehicleDeformation().ensureVehicle(1, 0), hit, 0, null)
+  return drawnGlassIndices(dec, res.glassEval)
+}
+await review('unlabelled package: a rear hit removes exactly the rear pane\'s glass indices from the draw', () => {
+  const glassBatch = decodedUnlabelled.batches.find((b) => b.glass)
+  assert.equal(glassBatch.count, 36, 'fixture: six glass quads')
+  const tagged = new Set(glassBatch.partRanges.map((r) => r.paneId))
+  for (const id of [1, 2, 3, 4, 5, 6]) assert.ok(tagged.has(id), `unlabelled glass draw ranges carry inferred paneId ${id} (got ${[...tagged].join(',')})`)
+  const d = shootRearAt(unlabelledGeom, decodedUnlabelled)
+  assert.equal(d.byPane[SCULPTED_PANE_ID.BACKLIGHT] ?? 0, 0, `shattered unlabelled Backlight draws 0 indices (got ${d.byPane[SCULPTED_PANE_ID.BACKLIGHT]})`)
+  assert.equal(d.total, 30, `the other five panes stay drawn (30 of 36 indices, got ${d.total})`)
+})
+await review('mixed package: unlabelled panes beside an authored windscreen are tagged and hide', async () => {
+  const decodedMixed = await decodeSculptedGlb(buildSculptedSixPaneGlb({ keepRoles: ['Windshield'] }), {
+    materials: VALOR_DUELIST_MANIFEST.materials,
+    tierKind: 'hero',
+    strictRig: false,
+  })
+  const mixedGeom = glassDmg.extractSculptedPaneGeometry(decodedMixed)
+  assert.equal(mixedGeom.byPaneId[SCULPTED_PANE_ID.WINDSHIELD]?.glassTypeSource, 'pane-role', 'authored windscreen keeps its pane-role source')
+  assert.equal(mixedGeom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT]?.glassTypeSource, 'geometry', 'unlabelled Backlight beside it is inferred')
+  const d = shootRearAt(mixedGeom, decodedMixed)
+  assert.equal(d.byPane[SCULPTED_PANE_ID.BACKLIGHT] ?? 0, 0, 'shattered inferred Backlight draws 0 indices')
+  assert.equal(d.total, 30, `the other five panes stay drawn (got ${d.total})`)
+})
+await review('labelled package: tagging leaves its draw ranges and bounds unchanged', async () => {
+  const fresh = await decodeSculptedGlb(buildSculptedSixPaneGlb(), { materials: VALOR_DUELIST_MANIFEST.materials, tierKind: 'hero', strictRig: false })
+  const before = JSON.stringify(fresh.batches.map((b) => b.partRanges))
+  const idxBefore = Array.from(fresh.indices)
+  const geom = glassDmg.extractSculptedPaneGeometry(fresh)
+  assert.equal(JSON.stringify(fresh.batches.map((b) => b.partRanges)), before, 'labelled ranges untouched')
+  assert.deepEqual(Array.from(fresh.indices), idxBefore, 'labelled indices untouched')
+  assert.deepEqual(geom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT].minMeters, paneGeom.byPaneId[SCULPTED_PANE_ID.BACKLIGHT].minMeters, 'labelled bounds unchanged')
+})
 
 // ── 2. Headless combat check: shoot every pane type of one sculpted car ──────
 {
@@ -835,4 +903,8 @@ if (RUN_GPU) {
   }
 }
 
+if (reviewFailures.length > 0) {
+  console.error(`vehicle-bullet-glass: ${reviewFailures.length} review check(s) failed`)
+  process.exit(1)
+}
 console.log('vehicle-bullet-glass ok')

@@ -506,6 +506,95 @@ export function filterSculptedGlassRanges(
   return out
 }
 
+// ── Inferred Pane Tagging For Packages Without Authored Pane Roles (#2266) ───
+
+/** Parts whose unlabelled transmissive triangles may be window glass (lamp lenses, mirrors and cabin glass are not). */
+const TAGGABLE_GLASS_PART_IDS: ReadonlySet<number> = new Set([
+  SCULPTED_PART_ID.BODY,
+  SCULPTED_PART_ID.TAILGATE,
+  SCULPTED_PART_ID.DOOR_FL,
+  SCULPTED_PART_ID.DOOR_FR,
+  SCULPTED_PART_ID.DOOR_RL,
+  SCULPTED_PART_ID.DOOR_RR,
+  SCULPTED_PART_ID.GLASS_FIXED,
+])
+
+/** A decoded package after `tagInferredGlassPanes`: bit `paneId` set for panes classified from geometry. */
+export type SculptedDecodedWithInferredPanes = Pick<SculptedCarDecoded, 'geo' | 'indices' | 'batches'> & {
+  inferredPaneMask?: number
+}
+
+/**
+ * Splits every unlabelled (`paneId === 0`) window-glass draw range into contiguous runs tagged with the pane
+ * each triangle belongs to (position and outward normal against the car's `+X` forward axis), reordering
+ * indices only inside that range. Labelled ranges are left as they are, so mixed packages keep their
+ * authored panes and still get the rest tagged. Must run before the index buffer is uploaded; idempotent.
+ * Returns the bitmask of inferred pane IDs, also stored as `decoded.inferredPaneMask`.
+ */
+export function tagInferredGlassPanes(decoded: SculptedDecodedWithInferredPanes): number {
+  let inferred = decoded.inferredPaneMask ?? 0
+  const f32 = new Float32Array(decoded.geo)
+  const i16 = new Int16Array(decoded.geo)
+  const indices = decoded.indices
+  const halfStride = SCULPTED_VERTEX_STRIDE >> 1
+  for (let bi = 0; bi < decoded.batches.length; bi++) {
+    const batch = decoded.batches[bi]
+    if (!batch.glass || batch.cabin) continue
+    let changed = false
+    const out: SculptedPartRange[] = []
+    for (let ri = 0; ri < batch.partRanges.length; ri++) {
+      const r = batch.partRanges[ri]
+      const end = Math.min(indices.length, r.first + r.count)
+      if (r.paneId > 0 || end - r.first < 3 || !TAGGABLE_GLASS_PART_IDS.has(r.partId)) {
+        out.push(r)
+        continue
+      }
+      const buckets = new Map<number, number[]>()
+      const triEnd = r.first + Math.floor((end - r.first) / 3) * 3
+      for (let ii = r.first; ii < triEnd; ii += 3) {
+        const i0 = indices[ii], i1 = indices[ii + 1], i2 = indices[ii + 2]
+        const b0 = i0 * VERTEX_FLOATS, b1 = i1 * VERTEX_FLOATS, b2 = i2 * VERTEX_FLOATS
+        const cx = (f32[b0] + f32[b1] + f32[b2]) / 3
+        const cy = (f32[b0 + 1] + f32[b1 + 1] + f32[b2 + 1]) / 3
+        const cz = (f32[b0 + 2] + f32[b1 + 2] + f32[b2 + 2]) / 3
+        let paneId = SCULPTED_PANE_ID.NONE as number
+        if (Number.isFinite(cx + cy + cz)) {
+          const n0 = i0 * halfStride + 6, n1 = i1 * halfStride + 6, n2 = i2 * halfStride + 6
+          let nx = (i16[n0] + i16[n1] + i16[n2]) / (3 * 32767)
+          let ny = (i16[n0 + 1] + i16[n1 + 1] + i16[n2 + 1]) / (3 * 32767)
+          let nz = (i16[n0 + 2] + i16[n1 + 2] + i16[n2 + 2]) / (3 * 32767)
+          // Orient double-sided inner-shell normals outward relative to cabin interior center [0, 0.9, 0].
+          if (nx * cx + ny * (cy - 0.9) + nz * cz < 0) {
+            nx = -nx; ny = -ny; nz = -nz
+          }
+          paneId = deriveGlassTypeFromGeometry([cx, cy, cz], [nx, ny, nz]).paneId
+        }
+        let list = buckets.get(paneId)
+        if (!list) buckets.set(paneId, (list = []))
+        list.push(ii)
+      }
+      const tmp = indices.slice(r.first, triEnd)
+      let w = r.first
+      for (const [paneId, tris] of buckets) {
+        const start = w
+        for (let t = 0; t < tris.length; t++) {
+          const src = tris[t] - r.first
+          indices[w++] = tmp[src]
+          indices[w++] = tmp[src + 1]
+          indices[w++] = tmp[src + 2]
+        }
+        out.push({ partId: r.partId, paneId, first: start, count: w - start })
+        if (paneId > 0) inferred |= 1 << paneId
+      }
+      if (triEnd < end) out.push({ partId: r.partId, paneId: SCULPTED_PANE_ID.NONE, first: triEnd, count: end - triEnd })
+      changed = true
+    }
+    if (changed) (batch as { partRanges: readonly SculptedPartRange[] }).partRanges = out
+  }
+  decoded.inferredPaneMask = inferred >>> 0
+  return decoded.inferredPaneMask
+}
+
 // ── Decoded GLB Glass Pane Geometry Extraction (Vehicle-Agnostic) ────────────
 
 /**
@@ -515,8 +604,9 @@ export function filterSculptedGlassRanges(
  * `paneId > 0` for coarse LOD tiers. Zero hardcoded vehicle dimensions.
  */
 export function extractSculptedPaneGeometry(
-  decoded: Pick<SculptedCarDecoded, 'geo' | 'indices' | 'batches'>,
+  decoded: SculptedDecodedWithInferredPanes,
 ): SculptedPaneGeometry {
+  const inferredPaneMask = tagInferredGlassPanes(decoded)
   const f32 = new Float32Array(decoded.geo)
   const i16 = new Int16Array(decoded.geo)
   const indices = decoded.indices
@@ -535,7 +625,6 @@ export function extractSculptedPaneGeometry(
   }
   const accs = new Map<number, PaneAcc>()
   const wsRanges: { first: number; count: number }[] = []
-  const wsGeoVerts: number[] = []
   const getOrCreateAcc = (paneId: number, glassType: VehicleGlassType, glassTypeSource: GlassTypeSource): PaneAcc => {
     let acc = accs.get(paneId)
     if (!acc) {
@@ -581,40 +670,13 @@ export function extractSculptedPaneGeometry(
       if (r.count <= 0) continue
       const end = Math.min(indices.length, r.first + r.count)
       if (r.paneId > 0) {
-        const acc = getOrCreateAcc(r.paneId, glassTypeForPaneId(r.paneId), 'pane-role')
+        const inferredPane = ((inferredPaneMask >>> r.paneId) & 1) !== 0
+        const acc = getOrCreateAcc(r.paneId, glassTypeForPaneId(r.paneId), inferredPane ? 'geometry' : 'pane-role')
         acc.triangles += Math.floor(r.count / 3)
         if (r.paneId === SCULPTED_PANE_ID.WINDSHIELD) {
           wsRanges.push({ first: r.first, count: r.count })
         }
         for (let ii = r.first; ii < end; ii++) addVert(acc, indices[ii])
-      } else if (batch.glass && !hasGlassBatches) {
-        // Fallback when a sculpted package carries no authored pane role on its glass nodes:
-        // classify each glass triangle from position and outward normal relative to the car's +X forward axis.
-        for (let ii = r.first; ii + 2 < end; ii += 3) {
-          const i0 = indices[ii], i1 = indices[ii + 1], i2 = indices[ii + 2]
-          const b0 = i0 * VERTEX_FLOATS, b1 = i1 * VERTEX_FLOATS, b2 = i2 * VERTEX_FLOATS
-          const cx = (f32[b0] + f32[b1] + f32[b2]) / 3
-          const cy = (f32[b0 + 1] + f32[b1 + 1] + f32[b2 + 1]) / 3
-          const cz = (f32[b0 + 2] + f32[b1 + 2] + f32[b2 + 2]) / 3
-          if (!Number.isFinite(cx + cy + cz)) continue
-          const n0 = i0 * (SCULPTED_VERTEX_STRIDE >> 1) + 6
-          const n1 = i1 * (SCULPTED_VERTEX_STRIDE >> 1) + 6
-          const n2 = i2 * (SCULPTED_VERTEX_STRIDE >> 1) + 6
-          let nx = (i16[n0] + i16[n1] + i16[n2]) / (3 * 32767)
-          let ny = (i16[n0 + 1] + i16[n1 + 1] + i16[n2 + 1]) / (3 * 32767)
-          let nz = (i16[n0 + 2] + i16[n1 + 2] + i16[n2 + 2]) / (3 * 32767)
-          // Orient double-sided inner-shell normals outward relative to cabin interior center [0, 0.9, 0].
-          if (nx * cx + ny * (cy - 0.9) + nz * cz < 0) {
-            nx = -nx; ny = -ny; nz = -nz
-          }
-          const derived = deriveGlassTypeFromGeometry([cx, cy, cz], [nx, ny, nz])
-          const acc = getOrCreateAcc(derived.paneId, derived.glassType, 'geometry')
-          acc.triangles++
-          addVert(acc, i0); addVert(acc, i1); addVert(acc, i2)
-          if (derived.paneId === SCULPTED_PANE_ID.WINDSHIELD) {
-            wsGeoVerts.push(i0, i1, i2)
-          }
-        }
       }
     }
   }
@@ -650,7 +712,7 @@ export function extractSculptedPaneGeometry(
 
   let windshieldCornersMeters: readonly [Vec3, Vec3, Vec3, Vec3] | null = null
   const ws = byPaneId[SCULPTED_PANE_ID.WINDSHIELD]
-  if (ws && (wsRanges.length > 0 || wsGeoVerts.length > 0)) {
+  if (ws && wsRanges.length > 0) {
     const minY = ws.minMeters[1]
     const maxY = ws.maxMeters[1]
     const spanY = Math.max(1e-4, maxY - minY)
@@ -680,7 +742,6 @@ export function extractSculptedPaneGeometry(
       const end = Math.min(indices.length, first + count)
       for (let ii = first; ii < end; ii++) visitWsVert(indices[ii])
     }
-    for (let i = 0; i < wsGeoVerts.length; i++) visitWsVert(wsGeoVerts[i])
     const xBot = botCount > 0 ? botXSum / botCount : ws.maxMeters[0]
     const xTop = topCount > 0 ? topXSum / topCount : ws.minMeters[0]
     const zBotMin = Number.isFinite(botMinZ) ? botMinZ : ws.minMeters[2]
