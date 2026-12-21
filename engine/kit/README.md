@@ -20,6 +20,7 @@ recordings under MIT; `NOTICE` lists all three.
 | `src/engine.js` | Re-exports the engine's WebGPU renderer from `../blocks/renderer.ts` |
 | `css/` | `_kit.css` (tokens and the first parts) and one sheet per part |
 | `voxelmorphism.css` | Generated from `css/` by `tools/css.mjs`. Never edit it by hand |
+| `voxelmorphism/hardware-css` | `tools/css.mjs` as an export: `HARDWARE_CSS_FILES` and `hardwareCss()`, for a build that wants the hardware sheets alone (Studio, the blog) |
 | `fonts/` | IBM Plex, the Vox faces, and the faces the type study compared |
 | `tools/` | The local server and the checks |
 | `browser.mjs` | `copyModules(out)`, for static hosts and `npm pack` |

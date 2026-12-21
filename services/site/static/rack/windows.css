@@ -1,0 +1,40 @@
+/* The windows over a page: the search palette and the page's words for machines. Fetched with their
+   scripts, the first time one is asked for (static/rack.js). */
+@scope (.vx-rack) {
+  .rack-dialog { inset: 0; margin: min(18dvh, 150px) auto auto; padding: 0; inline-size: min(100% - 24px, 706px); max-inline-size: none; max-block-size: min(76dvh, 40rem); overflow: hidden; }
+  .rack-dialog[open] { display: flex; flex-direction: column; }
+  .find-head { display: flex; align-items: center; gap: 14px; padding: 26px 28px 18px; border-block-end: 1px solid var(--vx-craft-line); }
+  .find-head > input { flex: 1; min-inline-size: 0; box-sizing: border-box; min-block-size: 54px; padding: 0 16px; font: 400 1.25rem/1.2 var(--vx-font); }
+  .find-head > input::placeholder { color: var(--vx-craft-dim); opacity: 1; }
+  .find-list { flex: 1; min-block-size: 0; overflow-y: auto; margin: 0; padding: 6px 28px 18px; scrollbar-width: thin; }
+  .find-group > p { display: flex; align-items: center; gap: 12px; margin: 12px 0 8px; }
+  .find-group > p::after { content: ""; flex: 1; border-block-start: 1px solid var(--vx-craft-line); }
+  .find-group > div { overflow: hidden; }
+  .find-group .vx-craft-option { display: flex; align-items: center; gap: 12px; min-block-size: 44px; padding: 8px 16px 8px 18px; cursor: pointer; }
+  .find-group .vx-craft-option:first-child { border-block-start: 0; }
+  .vx-craft-option > span:nth-last-child(2) { flex: 1; min-inline-size: 0; }
+  .vx-craft-option b { display: block; font-size: 0.9375rem; font-weight: 600; line-height: 1.35; }
+  .vx-craft-option > i { flex: none; inline-size: 17px; aspect-ratio: 1; border-radius: 4px; }
+  .find-none { margin: 22px 0 10px; color: var(--vx-craft-quiet); }
+  .find-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px 20px; padding: 14px 28px 20px; border-block-start: 1px solid var(--vx-craft-line); }
+  .find-foot kbd { font: inherit; }
+  .rack-dialog .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 104px; min-block-size: 50px; font-size: 0.875rem; }
+
+  .export { max-block-size: min(80dvh, 44rem); margin-block-start: min(12dvh, 96px); }
+  .export-head, .export-foot { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 26px 28px 18px; }
+  .export-foot { padding: 16px 28px 26px; }
+  .export-head .vx-craft-seg { min-block-size: 38px; padding-inline: 17px; font-size: 0.875rem; }
+  .export > pre { flex: 1; min-block-size: 8rem; margin: 0 28px; padding: 16px; overflow: auto; color: var(--vx-ink); font: 400 0.8125rem/1.55 var(--vx-mono); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+  .export > pre b { color: var(--vx-craft-accent-ink); font-weight: 600; }
+  .export-foot > .vx-craft-key { min-inline-size: 172px; }
+
+  @media (max-width: 45rem) {
+    .rack-dialog { margin-block-start: 12px; max-block-size: calc(100dvh - 24px); }
+    .find-head, .export-head, .export-foot { padding: 20px; gap: 10px; }
+    .find-head > input { font-size: 1rem; }
+    .find-list { padding: 0 20px 14px; }
+    .find-foot, .vx-craft-option time { display: none; }
+    .export-head { flex-wrap: wrap; }
+    .export > pre { margin-inline: 20px; }
+  }
+}

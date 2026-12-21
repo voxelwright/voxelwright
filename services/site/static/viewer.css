@@ -1,0 +1,172 @@
+/* A picture viewer on the rack (static/viewer.js): banks of keys over a picture set in a machined
+   bezel, a divider that runs across it, a readout under it. The parts are the kit's
+   (engine/kit/css/hardware-*.css), lit by its one light; this sheet places them. */
+@scope (.vx-rack) {
+  .viewer-home { margin-block: 28px; }
+  .viewer {
+    --bezel: 9px;
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 16px;
+    padding: 21px 22px 19px; font-family: var(--vx-font, system-ui); font-size: 0.8125rem; line-height: 1.4;
+  }
+  .viewer:focus { outline: 0; }
+  .viewer :is(button, input) { margin: 0; }
+  .viewer [hidden] { display: none; }
+
+  /* ---- the banks: a row of caps that slides in its slot when there are more than fit ---- */
+  .viewer-bank { grid-column: 1; display: flex; align-items: center; gap: 12px; min-inline-size: 0; }
+  .viewer-bank > .vx-craft-label { flex: none; inline-size: 56px; white-space: nowrap; }
+  .viewer-bank > .vx-craft-strip { flex: 0 1 auto; min-inline-size: 0; }
+  .viewer-run { position: relative; display: flex; gap: 2px; min-inline-size: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; border-radius: 5px; }
+  .viewer-run::-webkit-scrollbar { display: none; }
+  .viewer-run[data-before] { --from: transparent; }
+  .viewer-run[data-after] { --to: transparent; }
+  .viewer-run:is([data-before], [data-after]) { mask-image: linear-gradient(90deg, var(--from, #000), #000 30px calc(100% - 30px), var(--to, #000)); }
+  .viewer-run > .vx-craft-seg { flex: 1 0 auto; padding-inline: 10px; }
+  .viewer-run > .vx-craft-seg:focus-visible { outline-offset: -3px; }
+  .viewer-bank[data-bank="left"] { --vx-craft-seg-lamp: #38d6f0; }
+  /* a bank with no name on the plate has the whole width of it */
+  .viewer-bank:not(:has(> .vx-craft-label)):not(.viewer[data-steps] *) { grid-column: 1 / -1; }
+  .viewer-bank:not(:has(> .vx-craft-label)):not(.viewer[data-steps] *) > .vx-craft-strip { flex: 1; }
+  .viewer-bank:not(:has(> .vx-craft-label)):not(.viewer[data-steps] *) .viewer-run { flex: 1; }
+  .viewer-wide { grid-column: 2; grid-row: 1; }
+  .viewer-compare { grid-column: 2; grid-row: 2 / span 2; }
+
+  .viewer .vx-craft-key { --vx-craft-facet: 5px; min-block-size: 44px; font-size: 0.8125rem; }
+  :is(.viewer-wide, .viewer-compare) > .vx-craft-key { inline-size: 100%; min-inline-size: 118px; }
+  .viewer-zoom > .vx-craft-key { min-inline-size: 50px; }
+  .viewer-zoom > .vx-craft-key[data-does="reset"] { min-inline-size: 62px; }
+  .viewer-steps > .vx-craft-key { min-inline-size: 76px; }
+  .viewer .vx-craft-legend { font-variant-numeric: tabular-nums; }
+
+  /* ---- the picture: a slot cut in the plate, a bevelled ring in the slot, glass in the ring ---- */
+  .viewer-stage { grid-column: 1 / -1; min-inline-size: 0; margin-block: 4px; }
+  .viewer-bezel { --vx-depth: 8px; padding: 3px; border-radius: 12px; background: var(--vx-light-seam); }
+  .viewer-ring {
+    position: relative; container-type: inline-size; box-sizing: border-box; border: var(--bezel) solid; border-color: var(--vx-face); border-radius: 9px;
+    background: linear-gradient(#30353c, #1b1e23) border-box;
+  }
+  .viewer-glass {
+    /* dark in every finish, so what is on it takes a dark case's light */
+    --vx-light-lip: #ffffff24; --vx-light-foot: #00000080; --vx-light-well: #000000c4;
+    position: relative; isolation: isolate; aspect-ratio: 16 / 10; overflow: hidden; border-radius: 3px;
+    /* some of the pictures are cut out: a studio wall behind them, light enough for a black tyre */
+    --wall: radial-gradient(#42464d, #26292e);
+    background: var(--wall);
+    touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  /* the ring's shade falls on the picture */
+  .viewer-glass::after { content: ""; position: absolute; z-index: 3; inset: 0; border-radius: inherit; box-shadow: var(--vx-sunk); pointer-events: none; }
+  .viewer-side { position: absolute; inset: 0; overflow: hidden; }
+  .viewer-side[data-side="left"] { clip-path: inset(0 calc(100% - var(--split, 50) * 1%) 0 0); background: var(--wall); }
+  .viewer-side > img { position: absolute; inset: 0; display: block; inline-size: 100%; block-size: 100%; max-inline-size: none; object-fit: contain; }
+  /* a badge is on its own picture, so the divider wipes it away with it */
+  .viewer-badge, .viewer-word { position: absolute; z-index: 1; background: #0d1015d9; color: #f4f3ef; pointer-events: none; }
+  .viewer-badge { inset-block-start: 11px; padding: 5px 9px; }
+  .viewer-side[data-side="left"] > .viewer-badge { inset-inline-start: 11px; }
+  .viewer-side[data-side="right"] > .viewer-badge { inset-inline-end: 11px; }
+  .viewer-word { z-index: 2; inset: auto auto 11px 11px; box-sizing: border-box; max-inline-size: calc(50% - 24px); white-space: normal; }
+  .viewer:not([data-wait]) .viewer-word { display: none; }
+  .viewer-side { transition: opacity 120ms; }
+  .viewer[data-wait="loading"] .viewer-side { opacity: 0.45; }
+
+  /* ---- the divider: a lit wire and a turned handle, 44 px wide to the finger ---- */
+  .viewer-divider {
+    position: absolute; z-index: 4; inset-block: 0; left: 0; inline-size: 44px; translate: calc(var(--split, 50) * 1cqi - 50%) 0;
+    display: grid; place-items: center; cursor: ew-resize; touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .viewer-divider > input { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; opacity: 0; pointer-events: none; }
+  /* always the same vermilion: it is the divider's colour, not the case light's */
+  .viewer-line {
+    --vx-lamp: var(--vx-lamp-accent); --vx-craft-light: var(--vx-lamp-accent); --vx-craft-secondary: var(--vx-lamp-accent); --vx-craft-power: 1; --vx-spread: 5px;
+    position: absolute; inset: 0 calc(50% - 1.5px); border-radius: 0;
+  }
+  .viewer-grip {
+    --vx-depth: 5px;
+    position: relative; inset: auto; translate: none; inline-size: 17px; block-size: 58px; clip-path: none; border-radius: 6px;
+    /* a turned bar: round across, a collar at each end, knurled between them */
+    background:
+      linear-gradient(90deg, #000000b3, #0000 26%, #ffffff8c 38%, #0000 54%, #0000 66%, #000000a6),
+      linear-gradient(#0000 9px, #000000b3 9px 10px, #ffffff59 10px 11px, #0000 11px calc(100% - 11px), #000000b3 calc(100% - 11px) calc(100% - 10px), #ffffff59 calc(100% - 10px) calc(100% - 9px), #0000 calc(100% - 9px)),
+      repeating-linear-gradient(45deg, #0000 0 1.5px, #00000061 1.5px 2.5px) center / 100% calc(100% - 22px) no-repeat,
+      repeating-linear-gradient(-45deg, #0000 0 1.5px, #00000061 1.5px 2.5px) center / 100% calc(100% - 22px) no-repeat,
+      var(--vx-craft-metal);
+    box-shadow: var(--vx-raised);
+    transition: scale 120ms;
+  }
+  .viewer-divider:active > .viewer-grip { scale: 1.06; }
+  .viewer:not([data-pointer]) .viewer-divider:has(> input:focus-visible) > .viewer-grip { outline: 2px solid #fff; outline-offset: 2px; }
+
+  /* ---- the readout, and the keys beside or under it ---- */
+  .viewer-readout { grid-column: 1; box-sizing: border-box; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); min-block-size: 46px; border-radius: 6px; font: 400 0.71875rem/1.5 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+  .viewer-readout > div { --lamp: #ff7a55; display: flex; flex-wrap: wrap; align-content: center; column-gap: 0.8em; padding: 7px 14px; color: #c9d2dc; }
+  .viewer-readout > div[data-side="left"] { --lamp: #67dcf2; }
+  .viewer-readout > div + div { border-inline-start: 1px solid #ffffff1f; }
+  .viewer-readout b { color: var(--lamp); font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+  .viewer[data-steps] b { inline-size: 100%; }
+  .viewer-steps, .viewer-zoom { display: flex; gap: 4px; }
+  .viewer-zoom { grid-column: 2; justify-content: end; }
+  .viewer[data-steps] .viewer-readout { grid-column: 1 / -1; min-block-size: 50px; }
+  /* a viewer that only ever shows one picture has the room for its few words between the keys */
+  .viewer:not([data-pair]) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .viewer:not([data-pair]) > .viewer-bank { grid-column: 1 / 3; }
+  .viewer:not([data-pair]) > :is(.viewer-wide, .viewer-zoom) { grid-column: 3; }
+  .viewer:not([data-pair]) > :is(.viewer-steps, .viewer-readout, .viewer-zoom) { grid-row: calc(var(--banks) + 2); }
+  .viewer:not([data-pair]) > .viewer-readout { grid-column: 2; }
+
+  /* ---- wide: the plate is the window, and the picture takes what the keys leave ---- */
+  .viewer-window { box-sizing: border-box; margin: 0; padding: 0; border: 0; inline-size: 100%; block-size: 100%; max-inline-size: none; max-block-size: none; background: var(--vx-craft-chassis); overscroll-behavior: contain; }
+  .viewer-window::backdrop { background: #05070a; }
+  .viewer[data-wide] {
+    inline-size: 100%; block-size: 100%; min-block-size: 100%; border-radius: 0; overflow: auto;
+    background: var(--vx-craft-panel), var(--vx-craft-chassis);
+    grid-template-rows: repeat(var(--banks), auto) minmax(0, 1fr);
+  }
+  .viewer[data-wide] .viewer-stage { align-self: stretch; container-type: size; display: grid; place-items: center; }
+  .viewer[data-wide] .viewer-bezel { --rim: calc(2 * var(--bezel) + 6px); box-sizing: border-box; inline-size: min(100cqi, (100cqb - var(--rim)) * 1.6 + var(--rim)); }
+
+  /* ---- a picture in the words, zoomed where it stands ---- */
+  .viewer-loose > img { display: block; inline-size: 100%; block-size: auto; border-radius: 4px; }
+  .viewer-loose > img:focus-visible { outline: 2px solid var(--vx-focus); outline-offset: -3px; }
+  .viewer-tray { display: flex; gap: 4px; padding: 5px; line-height: 1.2; background: var(--vx-craft-panel), var(--vx-craft-chassis); }
+  .viewer-tray::before { content: none; }
+  .viewer-tray > .vx-craft-key { min-inline-size: 46px; min-block-size: 42px; }
+
+  /* ---- a phone: the keys go under the picture, by the thumb ---- */
+  @media (max-width: 45rem) {
+    .viewer { --bezel: 5px; display: flex; flex-wrap: wrap; gap: 8px; padding: 10px; }
+    .viewer::before { content: none; }
+    .viewer > * { order: 3; }
+    .viewer > :is(.viewer-compare, .viewer-wide) { order: 4; }
+    .viewer-bank { order: 1; flex: 1 0 100%; }
+    .viewer-bank > .vx-craft-label { inline-size: 46px; }
+    .viewer-bank > .vx-craft-strip, .viewer-bank .viewer-run { flex: 1; }
+    .viewer-stage { order: 2; flex: 1 0 100%; margin-block: 2px; }
+    .viewer-readout { flex: 1 0 100%; font-size: 0.75rem; }
+    .viewer-readout > div { padding: 7px 10px; }
+    .viewer > :is(.viewer-steps, .viewer-zoom, .viewer-compare, .viewer-wide) { flex: 1 0 auto; }
+    .viewer :is(.viewer-steps, .viewer-zoom) > .vx-craft-key { flex: 1; min-inline-size: 48px; }
+    .viewer :is(.viewer-wide, .viewer-compare) > .vx-craft-key { min-inline-size: 104px; }
+    .viewer-badge { inset-block-start: 8px; padding: 4px 7px; }
+    .viewer[data-wide] { align-content: center; padding-block: max(10px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-bottom)); }
+    .viewer[data-wide] .viewer-stage { container-type: normal; }
+    .viewer[data-wide] .viewer-bezel { inline-size: 100%; }
+  }
+  /* a low window: the picture keeps a size worth looking at, and the plate scrolls */
+  @media (max-height: 34rem) and (min-width: 45.01rem) {
+    .viewer[data-wide] { grid-template-rows: none; }
+    .viewer[data-wide] .viewer-stage { block-size: 88dvh; }
+  }
+  @media (pointer: coarse) {
+    .viewer .vx-craft-key { min-block-size: 48px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .viewer-side, .viewer-grip { transition: none; }
+  }
+  @media (forced-colors: active) {
+    .viewer-run > .vx-craft-seg[aria-checked="true"] { outline-offset: -4px; }
+    .viewer-line { forced-color-adjust: none; background: Highlight; }
+    .viewer-line::after { background: Highlight; }
+    .viewer-grip { background: ButtonFace; border: 2px solid ButtonText; }
+    .viewer-ring, .viewer-readout, .viewer-badge, .viewer-word { border: 1px solid CanvasText; }
+  }
+}

@@ -1,0 +1,63 @@
+/* A note: its plate, its words, and its keys. The words are the kit's prose. */
+@scope (.vx-rack) {
+  .post-progress { position: fixed; inset: 0 0 auto; z-index: 20; block-size: 3px; pointer-events: none; }
+  .post-progress > i { display: block; block-size: 100%; background: var(--vx-craft-accent); transform: scaleX(var(--read, 0)); transform-origin: 0 0; }
+  .post { display: grid; grid-template-columns: minmax(max-content, 1fr) minmax(0, var(--measure)) minmax(0, 1fr); gap: 0 20px; padding: 24px 22px 28px; }
+  .post > * { grid-column: 2; }
+  .post > .post-back { grid-column: 1; grid-row: 1; }
+  .post-back > .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 92px; min-block-size: 50px; }
+  .post-head { grid-row: 1; padding-block-end: 16px; border-block-end: 1px solid var(--vx-craft-line); }
+  .post-meta { margin: 6px 0 8px; font-size: 0.75rem; }
+  .post-meta a { color: inherit; text-underline-offset: 0.25em; text-decoration-color: var(--vx-craft-line); }
+  .post-meta a:hover { color: var(--vx-craft-ink); text-decoration-color: currentColor; }
+  .post-title { margin: 0; font-size: clamp(1.625rem, 2.6vw, 2.125rem); font-weight: 700; line-height: 1.16; letter-spacing: -0.025em; text-wrap: balance; }
+  .post-standfirst { margin: 10px 0 0; color: var(--vx-craft-quiet); font-size: 1.0625rem; line-height: 1.55; text-wrap: pretty; }
+  .post-body { --vx-measure: var(--measure); padding-block-start: 22px; font-size: 1.0625rem; line-height: 1.72; }
+  .post-body h2 { font-size: 1.4375rem; }
+  .post-body h3 { font-size: 1.1875rem; }
+  .post-steps { display: flex; justify-content: space-between; gap: 16px; margin-block-start: 40px; padding-block-start: 20px; border-block-start: 1px solid var(--vx-craft-line); }
+  .post-steps > .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 118px; min-block-size: 50px; font-size: 0.875rem; }
+  /* a model's words read as not the author's: a callout, in the text face at a smaller size */
+  .post-body > .model-note { display: block; margin-block-start: calc(var(--vx) * 5); }
+  .model-note .vx-callout::before { background: var(--vx-craft-cool-ink); }
+  .model-note .vx-callout { font-size: 0.9375rem; }
+  .model-note .vx-callout > :not(.vx-callout-title, .vx-canvas) { margin: calc(var(--vx) * 2) 0 0; }
+  .model-note .vx-callout-title { font-weight: 400; color: var(--vx-ink-quiet); }
+  .model-note .vx-callout-title strong { color: var(--vx-ink); font-weight: 650; }
+  /* an AI session in an article: set apart from the words as code and pictures are */
+  .post-body > ai-session { margin-block-start: calc(var(--vx) * 10); }
+  .post-body > ai-session + * { margin-block-start: calc(var(--vx) * 10); }
+  /* a window of code: its Copy key (static/rack.js) stands on the glass */
+  .code-copy { position: absolute; z-index: 1; inset: 6px 6px auto auto; min-inline-size: 64px; min-block-size: 36px; }
+
+  /* ---- a note's keys under the thumb ---- */
+  .rack-dock { display: none; }
+  .rack-sheet { inset: auto 0 calc(96px + env(safe-area-inset-bottom)); margin: 0 auto; padding: 16px; inline-size: min(100% - 24px, 24rem); box-sizing: border-box; }
+  .rack-sheet:not(:popover-open) { display: none; }
+  .rack-sheet::before { content: none; }
+  .rack-sheet p { margin: 0 0 10px; }
+  .rack-sheet p:last-child { margin: 12px 0 0; }
+  .rack-sheet a { color: var(--vx-link); }
+  .rack-sheet-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+  @media (max-width: 60rem) {
+    .rack-dock { position: fixed; z-index: 9; inset: auto 0 0; display: block; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--vx-craft-top); border-block-start: 1px solid var(--vx-craft-line); }
+    .rack-dock ul { display: flex; justify-content: space-between; max-inline-size: 24rem; margin: 0 auto; padding: 0; list-style: none; }
+    .site-foot { padding-block-end: calc(100px + env(safe-area-inset-bottom)); }
+  }
+  /* the Back key leaves its column when there is no room beside the words */
+  @media (max-width: 78rem) {
+    .post { grid-template-columns: minmax(0, var(--measure)); justify-content: center; }
+    .post > *, .post > .post-back { grid-column: 1; grid-row: auto; }
+    .post-back { margin-block-end: 14px; }
+  }
+  @media (max-width: 45rem) {
+    /* a note has its finishes in the dock */
+    .rack-tools { display: none; }
+    .post { margin: -16px calc(var(--gap) * -1) 0; padding: 20px var(--gap) 26px; border-radius: 0; }
+    .post::before { content: none; }
+    .post-back { display: none; }
+    .post-title { font-size: 1.625rem; }
+    .post-body { font-size: 1rem; line-height: 1.65; }
+  }
+}

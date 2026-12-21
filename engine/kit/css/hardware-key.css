@@ -1,0 +1,177 @@
+/* ---------- The keycap ----------
+   A sculpted cap in a bore. The body is a truncated pyramid: its four faces are the cap's border,
+   mitred where a real cap's are, and the light (hardware-light.css) shades them whatever the cap is
+   moulded in. The top is a shallow dish, so it is brightest at the far side from the lamp. A press
+   sinks the cap behind the bore's lower lip. One key, one cap: a shortcut is etched in the cap's top
+   left corner (.vx-craft-corner), never a second key beside it.
+
+     <button class="vx-craft-key" data-vx-kind="main">
+       <span class="vx-craft-cap"><span class="vx-craft-corner">P</span><span class="vx-craft-legend">Play now</span></span>
+       <i class="vx-craft-led"></i>       a lamp for a key that stays chosen: dark in its slot until it is
+     </button> */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-key {
+    --vx-depth: 5px;
+    --vx-press: 0;
+    --_facet: var(--vx-craft-facet, 5px);
+    appearance: none;
+    position: relative;
+    isolation: isolate;
+    display: inline-grid;
+    grid-template-rows: 1fr;
+    place-items: stretch;
+    box-sizing: border-box;
+    min-block-size: 38px;
+    padding: 3px;
+    border: 0;
+    border-radius: calc(var(--_facet) + 4px);
+    background: var(--vx-light-seam);
+    box-shadow: var(--vx-bore);
+    font: 600 .8rem/1.15 var(--vx-font, system-ui);
+    text-decoration: none;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .vx-craft-key:active:not(:disabled, [aria-disabled="true"]) { --vx-press: 1; }
+  .vx-craft-cap {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    place-items: center;
+    padding: 2px 3px;
+    border: solid;
+    border-width: calc(var(--_facet) * .6) var(--_facet) calc(var(--_facet) * 1.5);
+    border-color: var(--vx-face);
+    border-radius: calc(var(--_facet) + 1px);
+    background: var(--vx-craft-cap) border-box border-box;
+    color: var(--vx-craft-cap-ink);
+    box-shadow: var(--vx-seated);
+    translate: 0 calc(var(--vx-press) * var(--vx-craft-rise));
+    /* the part of the cap that has gone under the lip */
+    clip-path: inset(-3px -3px calc(var(--vx-press) * (var(--vx-craft-rise) - 2px) - 3px * (1 - var(--vx-press))));
+    filter: brightness(calc(1 - var(--vx-press) * .12));
+    transition: translate 125ms cubic-bezier(.2,.85,.32,1.2), clip-path 125ms cubic-bezier(.2,.85,.32,1.2), filter 125ms;
+  }
+  .vx-craft-key:active > .vx-craft-cap { transition-duration: 40ms; }
+  /* the dish */
+  .vx-craft-cap::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: -1px;
+    border-radius: calc(var(--_facet) * .7);
+    background: var(--_stem, none) center / 46% 76% no-repeat, radial-gradient(ellipse 85% 100% at 78% 88%, var(--_dish, #ffffff26), transparent 72%), linear-gradient(var(--_top, #ffffff0d) 0 0);
+    border: 1px solid;
+    border-color: var(--_rim, #ffffff38 #ffffff2e #ffffff2e #ffffff24);
+    pointer-events: none;
+  }
+  .vx-craft-legend { position: relative; }
+  .vx-craft-corner {
+    position: absolute;
+    inset: 3px auto auto 5px;
+    font: 500 .625rem/1 var(--vx-mono, ui-monospace, monospace);
+    opacity: .68;
+    pointer-events: none;
+  }
+  /* the legend keeps clear of what is etched above it */
+  .vx-craft-cap:has(> .vx-craft-corner) { padding: 9px 14px 2px; }
+
+  .vx-craft-key[data-vx-kind="main"] > .vx-craft-cap {
+    background: var(--vx-craft-primary) border-box border-box;
+    color: var(--vx-craft-primary-ink);
+  }
+  /* a cap moulded in a colour of its own */
+  .vx-craft-key[data-cap] {
+    --vx-craft-cap: linear-gradient(color-mix(in srgb, var(--cap) 88%, #fff), var(--cap) 55%, color-mix(in srgb, var(--cap) 82%, #000));
+    --vx-craft-cap-ink: #fff;
+  }
+  .vx-craft-key:is(:disabled, [aria-disabled="true"]) { cursor: default; }
+  .vx-craft-key:is(:disabled, [aria-disabled="true"]) > .vx-craft-cap { opacity: .5; }
+  @media (hover: hover) and (pointer: fine) {
+    .vx-craft-key:hover:not(:disabled, [aria-disabled="true"], :active) > .vx-craft-cap { filter: brightness(1.16); }
+  }
+
+  /* chosen: the lamp says so. With the lamps off the legend is underlined instead. */
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], [aria-current="true"]) .vx-craft-legend {
+    text-decoration: underline solid 2px;
+    text-decoration-color: color-mix(in srgb, currentColor clamp(0%, 100% - var(--vx-craft-power) * 1000%, 100%), transparent);
+    text-underline-offset: .16em;
+  }
+  .vx-craft-key:has(> .vx-craft-led) { padding-block-end: 9px; }
+  .vx-craft-key > .vx-craft-led { position: absolute; z-index: 1; inset: auto 16% 3px; block-size: 3px; }
+  .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"], :active:not(:disabled)) { --vx-craft-key-power: var(--vx-craft-power); }
+
+  .vx-craft-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 3px; --vx-craft-tab-count: 1; }
+
+  /* ---- what the materials do that a colour alone does not ---- */
+  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key { --_facet: var(--vx-craft-facet, 3px); }
+  :scope[data-vx-keycap-material="low-profile-pbt"] .vx-craft-key[aria-selected="true"] .vx-craft-legend { color: color-mix(in srgb, var(--vx-craft-light) 44%, white); }
+  :scope:is([data-vx-keycap-material="glazed-ceramic"], [data-vx-keycap-material="ridgeline-pbt"]) .vx-craft-key:not([data-vx-kind="main"], [data-cap]) {
+    /* pale caps: less light left to add, softer shade */
+    --vx-light-up: #ffffffb8;
+    --vx-light-left: #ffffff70;
+    --vx-light-right: #3a352829;
+    --vx-light-down: #3a352859;
+    --_dish: #ffffff8c;
+    --_rim: #ffffffd9 #ffffff99 #ffffff80 #ffffffb3;
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-cap {
+    background-image: var(--vx-cap-ridge, none), var(--vx-cap-inlay, none), var(--vx-craft-cap);
+    background-size: calc(100% * var(--vx-craft-tab-count)) 100%, calc(100% * var(--vx-craft-tab-count)) 94%, 100% 100%;
+    background-position-x: var(--vx-craft-tab-position, 0%);
+    background-repeat: no-repeat;
+  }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n+2) { --vx-craft-cap: linear-gradient(#ead2ad, #cbb18b); }
+  :scope[data-vx-keycap-material="ridgeline-pbt"] .vx-craft-tabs .vx-craft-key:nth-child(3n) { --vx-craft-cap: linear-gradient(#e49877, #bd7355); }
+  /* the switch stem, seen through a clear cap and blurred through a frosted one */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::before { --_stem: linear-gradient(90deg, #11161ee0 0 27%, #343941e0 28% 72%, #171d23e0 73%); }
+  :scope:is([data-vx-keycap-material="frosted-jade"], [data-vx-keycap-material="frosted-purple"]) .vx-craft-cap::before { --_stem: radial-gradient(closest-side, #080b1159 40%, transparent); }
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-legend {
+    color: #fff;
+    background: var(--vx-craft-clear-legend-bed);
+    border-radius: 2px;
+    padding: 0 2px;
+  }
+  /* light led into the cap from its edge. Both emitters end well before the legend's centreline. */
+  :scope[data-vx-keycap-material="clear-poly"] .vx-craft-cap::after {
+    content: "";
+    pointer-events: none;
+    position: absolute;
+    inset: 0 8% auto;
+    block-size: 23%;
+    opacity: var(--vx-craft-key-power, 0);
+    background: radial-gradient(ellipse at 30% 12%, var(--vx-craft-light), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="clear-poly"] [data-vx-emitter="south"] .vx-craft-cap::after {
+    inset-block: auto 0;
+    background: radial-gradient(ellipse at 70% 88%, var(--vx-craft-secondary), transparent 63%);
+  }
+  :scope[data-vx-keycap-material="frosted-purple"] [data-vx-kind="alt"] { --vx-craft-cap: linear-gradient(#247685, #205869); }
+
+  /* A key named in a line of help, where there is no cap to etch it on. */
+  kbd.vx-craft-kbd {
+    display: inline-block;
+    padding: 3px 5px;
+    margin: 0 1px;
+    border-radius: 3px;
+    background: var(--vx-craft-cap);
+    color: var(--vx-craft-cap-ink);
+    font: 600 .85em/1 var(--vx-mono, monospace);
+    border-block-end: 3px solid var(--vx-craft-skirt);
+    --vx-depth: 2px;
+    box-shadow: var(--vx-raised);
+  }
+
+  .vx-craft-key:focus-visible { outline: 2px solid var(--vx-craft-ink); outline-offset: 2px; }
+  @media (pointer: coarse) {
+    .vx-craft-corner { display: none; }
+    .vx-craft-cap:has(> .vx-craft-corner) { padding: 2px 8px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .vx-craft-cap { transition: none; }
+  }
+  @media (forced-colors: active) {
+    .vx-craft-key, .vx-craft-cap, kbd.vx-craft-kbd { border: 1px solid ButtonText; }
+    .vx-craft-key:is([aria-selected="true"], [aria-pressed="true"]) .vx-craft-legend { text-decoration-color: currentColor; }
+  }
+}

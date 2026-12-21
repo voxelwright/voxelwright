@@ -8,6 +8,16 @@ import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** The hardware parts, in the order they are laid on: what a build is made of, the light, then one sheet a part. */
+export const HARDWARE_CSS_FILES = [
+  'hardware-case.css', 'hardware-craft.css', 'hardware-dial.css', 'hardware-display.css', 'hardware-gpu.css', 'hardware-key.css',
+  'hardware-lamp.css', 'hardware-light.css', 'hardware-module.css', 'hardware-octagon.css', 'hardware-segments.css',
+  'hardware-slide.css', 'hardware-swatch.css', 'hardware-window.css',
+];
+
+/** Those sheets as one text, for a page that carries them itself and for the checks that read them. */
+export const hardwareCss = (dir = new URL('../css/', import.meta.url)) => HARDWARE_CSS_FILES.map((name) => readFileSync(new URL(name, dir), 'utf8')).join('\n');
+
 /**
  * Subset of `kit/css/` used by the 3D game & Car Podium (`dist-sf` / `dist-podium`): core tokens,
  * fonts, hardware-v2/craft/gpu surfaces, and the interactive primitives referenced by `engine/page/`.
@@ -17,8 +27,7 @@ export const GAME_CSS_FILES = [
   '_kit.css',
   'badge.css',
   'checkbox.css',
-  'hardware-craft.css',
-  'hardware-gpu.css',
+  ...HARDWARE_CSS_FILES,
   'hardware-v2.css',
   'instrument.css',
   'kbd.css',

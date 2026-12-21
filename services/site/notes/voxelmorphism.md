@@ -8,6 +8,9 @@ the build.
 
 ## Runtime contract
 
+This is the contract of the standalone home page (`base: "/"`), the one page that draws voxels. The
+blog's pages are rack hardware in the kit's CSS, worked by `static/rack.js` ([the guide](../../../guide/site.md)).
+
 - `/vendor/village/kit/src/index.js` exports `adopt`, `use`, `release`, `ready`, `live`, `refresh`,
   `getStage`, `fitInstrument`, `toast`, `LIGHTS` and `sound`. One module instance per document.
 - Each page's `<html>` names its fitting (`data-vx-look="lit" data-shell="walnut" data-caps="field"

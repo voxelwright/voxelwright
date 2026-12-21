@@ -1,0 +1,59 @@
+/* ---------- Displays and apertures ----------
+   Dark glass let into a plate: a readout, and a scrolling view behind a frame. */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-display {
+    color: #f2f3f4;
+    background: linear-gradient(158deg, #1d2226, #101216 23%, #080a0b);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+    border-radius: 3px;
+  }
+
+  /* The frame never scrolls. Its end lips sit above the clipped scrollport. */
+  .vx-craft-aperture {
+    --vx: 2px;
+    /* The frame is dark in every build, so its focus ring stays light on ceramic too. */
+    --vx-focus: #f5f0e8;
+    grid-template-columns: minmax(0, 1fr) 18px;
+    gap: 5px;
+    padding: 4px;
+    direction: ltr;
+    background: #17181b;
+    border-radius: 4px;
+    --vx-depth: 5px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-aperture .vx-scroll-well { position: relative; overflow: hidden; }
+  .vx-craft-aperture .vx-scroll-view { padding: 4px 2px; }
+  .vx-craft-aperture .vx-scroll-well::before,
+  .vx-craft-aperture .vx-scroll-well::after {
+    content: "";
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: 6px;
+    background: linear-gradient(#111216 0 2px, #0b0c0e9c 3px, transparent);
+    pointer-events: none;
+  }
+  .vx-craft-aperture .vx-scroll-well::after { inset-block: auto 0; rotate: 180deg; }
+  .vx-craft-aperture[data-vx-on] .vx-scroll-bar { visibility: visible; }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live]) {
+    background:
+      linear-gradient(90deg, transparent 0 38%, #0a0c10 39% 61%, transparent 62%),
+      repeating-linear-gradient(#a6a3a773 0 1px, transparent 1px 12px) center / 100% 100%,
+      #25272d;
+    border-radius: 2px;
+    --vx-depth: 3px;
+    box-shadow: var(--vx-sunk);
+  }
+  .vx-craft-aperture .vx-scroll-bar:not([data-vx-live])::after {
+    inset-inline: 2px;
+    border-radius: 2px;
+    clip-path: polygon(2px 0, calc(100% - 2px) 0, 100% 2px, 100% calc(100% - 2px), calc(100% - 2px) 100%, 2px 100%, 0 calc(100% - 2px), 0 2px);
+    background: repeating-linear-gradient(#0003 0 1px, #fff4 1px 2px, transparent 2px 4px), var(--vx-craft-carriage);
+    box-shadow: var(--vx-seated);
+  }
+
+  .vx-craft-aperture .vx-scroll-well:has(.vx-scroll-view:focus-visible) { outline: 2px solid var(--vx-focus); outline-offset: 1px; }
+  @media (forced-colors: active) { .vx-craft-aperture .vx-scroll-bar::after { forced-color-adjust: none; } }
+}

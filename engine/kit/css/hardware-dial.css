@@ -1,0 +1,75 @@
+/* ---------- Dials ----------
+   A turned metal knob in a well with its ticks engraved round it. The native range above it keeps the
+   drag, the keys and the focus (bindHardwareRange sets --vx-craft-position, 0 to 1).
+
+     .vx-craft-range.vx-craft-dial    the control: a range, .vx-craft-dial-face, .vx-craft-dial-well > .vx-craft-knob
+     .vx-craft-knob-mount             a small knob on a header, turned by the page */
+@scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
+  .vx-craft-dial {
+    justify-items: center;
+    min-inline-size: 54px;
+    --vx-craft-thumb: 14px;
+  }
+  .vx-craft-dial > input { cursor: ns-resize; touch-action: none; }
+
+  .vx-craft-dial-face {
+    box-sizing: border-box;
+    display: grid;
+    place-items: center;
+    inline-size: 52px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: repeating-conic-gradient(from -136deg, #9b9893 0 2deg, transparent 2deg 27deg);
+    /* Leave the turned face and its witness line clear of the ticks. */
+    mask-image: radial-gradient(closest-side, transparent 82%, #000 83%),
+      conic-gradient(from -138deg, #000 0 276deg, transparent 276deg 360deg);
+    mask-composite: intersect;
+  }
+  .vx-craft-dial-well {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    inline-size: 42px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: #14161b;
+    --vx-depth: 6px;
+    box-shadow: var(--vx-sunk);
+    pointer-events: none;
+  }
+  .vx-craft-knob {
+    display: block;
+    position: relative;
+    inline-size: 34px;
+    aspect-ratio: 1;
+    border-radius: 50%;
+    rotate: calc(-135deg + 270deg * var(--vx-craft-position, 0));
+    background:
+      repeating-radial-gradient(circle, #0000 0 1px, #0002 1px 1.5px) center / 100% 100%,
+      conic-gradient(from -40deg, #fff0, #fff9, #0006, #fff3, #0005, #fff0),
+      var(--vx-craft-metal);
+    --vx-depth: 5px;
+    box-shadow: var(--vx-raised);
+  }
+  .vx-craft-knob::after {
+    content: "";
+    position: absolute;
+    inset: 3px calc(50% - 1px) auto;
+    block-size: 6px;
+    border-radius: 1px;
+    background: #14161b;
+    --vx-depth: 1px;
+    box-shadow: var(--vx-sunk);
+  }
+
+  .vx-craft-knob-mount { position: relative; display: grid; place-items: center; inline-size: 44px; block-size: 38px; }
+  .vx-craft-knob-mount > .vx-craft-dial-face { position: absolute; inline-size: 46px; }
+  .vx-craft-knob-mount > .vx-craft-knob { inline-size: 31px; transition: rotate 220ms cubic-bezier(.3, .8, .3, 1); }
+
+  .vx-craft-dial:has(input:focus-visible) .vx-craft-dial-well { outline: 2px solid var(--vx-craft-ink); outline-offset: 1px; }
+  @media (prefers-reduced-motion: reduce) { .vx-craft-knob-mount > .vx-craft-knob { transition: none; } }
+  @media (forced-colors: active) {
+    .vx-craft-dial-well { border: 1px solid ButtonText; }
+    .vx-craft-knob { forced-color-adjust: none; }
+  }
+}

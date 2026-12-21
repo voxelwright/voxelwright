@@ -1,0 +1,56 @@
+/* Finish & Fittings: the desk on its mat, and the tray of materials beside it. */
+@scope (.vx-rack) {
+  .fittings { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, 372px); grid-template-rows: auto 1fr; gap: 18px 20px; align-items: start; }
+  .fit-intro > p { margin: 4px 0 0; color: var(--vx-craft-quiet); font-size: 0.9375rem; }
+  .fit-builds { margin-block-start: 14px; }
+  .fit-build { display: inline-flex; align-items: center; gap: 8px; }
+  .fit-build > i { inline-size: 11px; aspect-ratio: 1; border-radius: 50%; }
+  .fit-stage { grid-column: 1; }
+  .fit-mat { display: grid; justify-items: center; align-content: center; gap: 22px; min-block-size: min(66dvh, 34rem); border-radius: 18px; }
+  .fit-desk { inline-size: min(100%, 33rem); }
+  .fit-face { display: grid; gap: 15px; padding: 18px 20px 20px; border-block-end: 2px solid var(--vx-craft-light); }
+  .fit-face-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block-end: 10px; border-block-end: 1px solid var(--vx-craft-line); }
+  .fit-face-head strong { font: 600 0.9375rem/1.3 var(--vx-mono); letter-spacing: 0.02em; text-transform: uppercase; }
+  .fit-face-head > .vx-craft-key { min-inline-size: 108px; min-block-size: 50px; }
+  .fit-instrument { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 18px; }
+  .fit-scope { padding: 8px 11px; }
+  .fit-scope p { display: flex; justify-content: space-between; margin: 0; color: var(--trace); font: 500 0.6875rem/1.5 var(--vx-mono); letter-spacing: 0.08em; text-transform: uppercase; }
+  .fit-scope svg { display: block; inline-size: 100%; block-size: 74px; fill: none; stroke: var(--trace); stroke-width: 1.1; }
+  .fit-dial { display: grid; justify-items: center; gap: 2px; }
+  .fit-dial output { display: inline-block; min-inline-size: 4ch; text-align: end; }
+  .fit-dial-row { display: flex; align-items: center; gap: 4px; }
+  .fit-dial-row kbd { color: var(--vx-craft-dim); font: 500 0.6875rem/1 var(--vx-mono); }
+  .fit-fader { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 14px; }
+  .fit-lamps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+  .fit-lamps > .vx-craft-key { --vx-craft-facet: 9px; min-block-size: 82px; font-size: 0.875rem; }
+  .fit-inspector { grid-column: 2; grid-row: 1 / 3; padding: 8px 0 0; }
+  .fit-inspector > * { padding: 14px 20px 15px; }
+  .fit-inspector > * + * { border-block-start: 1px solid var(--vx-craft-line); }
+  .fit-inspector section > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-block-size: 24px; margin-block-end: 11px; }
+  .fit-inspector h2 { margin: 0; font-size: 0.8125rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+  .fit-inspector output, .fit-inspector .vx-craft-toggle { color: var(--vx-craft-quiet); font-size: 0.75rem; }
+  .swatches { display: grid; grid-template-columns: repeat(var(--across), minmax(0, 1fr)); gap: 10px 8px; }
+  .swatches[data-across="3"] { --across: 3; } .swatches[data-across="4"] { --across: 4; } .swatches[data-across="5"] { --across: 5; } .swatches[data-across="6"] { --across: 6; }
+  .fit-lenses { margin-block-start: 13px; }
+  .fit-modes { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .fit-modes > .vx-craft-seg { min-block-size: 38px; }
+  .fit-apply { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 10px; }
+  .fit-apply label { display: grid; gap: 5px; }
+  .fit-apply select { min-block-size: 44px; padding-inline: 10px; font: 400 0.8125rem/1.2 var(--vx-font); }
+  .fit-apply > .fit-hear { min-inline-size: 84px; min-block-size: 44px; font-size: 0.8125rem; }
+  .fit-apply > #apply { --vx-craft-facet: 7px; grid-column: 1 / -1; min-block-size: 54px; font-size: 0.875rem; }
+  .fit-apply > p { grid-column: 1 / -1; margin: 0; min-block-size: 1.3em; color: var(--vx-craft-quiet); font-size: 0.8125rem; }
+  @media (max-width: 60rem) {
+    .fittings { grid-template-columns: minmax(0, 1fr); }
+    .fit-inspector { grid-column: 1; grid-row: auto; }
+    .fit-mat { min-block-size: 0; }
+  }
+  @media (max-width: 45rem) {
+    .fit-mat { padding: 14px 10px; }
+    .fit-face { gap: 10px; padding: 12px; }
+    .fit-lamps { gap: 6px; }
+    .fit-lamps > .vx-craft-key { --vx-craft-facet: 6px; min-block-size: 62px; font-size: 0.8125rem; }
+    .fit-apply select { font-size: 1rem; }
+  }
+  @media (pointer: coarse) { .fit-dial-row kbd { display: none; } }
+}
