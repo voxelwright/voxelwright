@@ -1,67 +1,89 @@
 export const LED_WGSL = /* wgsl */ `
+/** A colour at full strength: its hue, whatever power was on it. */
+fn fullHue(c: vec3f) -> vec3f { return c / max(max(c.r, max(c.g, c.b)), 1e-4); }
+
+/**
+ * An emitter behind its lens. e runs from 0 at the lens's edge to 1 over the die, n is the lens's own curve.
+ * Dark, it is smoked in the lamp's colour and still catches the room. Lit, the edge is the pure colour and the die
+ * burns through it. Levels are shares of the display's white, so a lamp reads the same by day and by night.
+ */
+fn lampLens(dark: vec3f, lit: vec3f, power: f32, e: f32, n: vec3f, amb: vec3f) -> vec3f {
+  let white = 1.0 / max(F.exposure, 1e-3);
+  let key = keyLevel(amb);
+  let smoked = (dark * mix(0.080, 0.140, e) + vec3f(0.009)) * (0.45 + 0.75 * max(dot(n, KEY_N), 0.0)) * key;
+  let sheen = keySpec(n, 0.42, vec3f(0.04)) * (0.14 * key);
+  // The eye takes half the power for most of the light.
+  let drive = power * (1.6 - 0.6 * power);
+  let die = e * e;
+  // The display's curve pales a bright colour, so the dye is a little purer than the lamp's name. Green and cyan are
+  // bright at less power than red: driven as hard they would clip toward white.
+  let bright = hwLuma(lit);
+  let burn = pow(lit, vec3f(1.12)) * mix(0.95 - 0.40 * bright, 2.0 - 1.3 * bright, die) + vec3f(0.12 * die * die);
+  return smoked * (1.0 - 0.6 * drive) + sheen + burn * (drive * white);
+}
+
+/** How much of a lamp's light lands sd px outside its slot: near, soft, and gone inside the quad's margin. */
+fn lampSpill(sd: f32, scale: f32) -> f32 {
+  let d = max(sd, 0.0) / scale;
+  return (0.62 * exp(-d / 1.3) + 0.38 * exp(-d / 3.6)) * (1.0 - smoothstep(4.0, 8.6, d));
+}
+
+/** Adds the light a lamp throws on its plate. A pale plate cannot get brighter, so there the light colours it. */
+fn spillOnPlate(o: ptr<function, Shaded>, lit: vec3f, power: f32, fall: f32) {
+  let white = 1.0 / max(F.exposure, 1e-3);
+  let pale = (1.0 - T.plate.a) * smoothstep(0.25, 0.75, hwLuma(T.plate.rgb));
+  (*o).glow += lit * (power * fall * mix(0.13, 0.17, pale) * white);
+  (*o).shade = max((*o).shade, power * fall * 0.34 * pale);
+}
+
 fn shadeLed(p: Prim, amb: vec3f, isRound: bool) -> Shaded {
   var o: Shaded;
-  let rr = select(p.r, min(p.b.x, p.b.y), isRound);
+  let short = min(p.b.x, p.b.y);
+  let rr = select(p.r, short, isRound);
   let sd = sdShape(p.q, p.b, rr, 0.0);
   let g = sdGrad(p.q, p.b, rr, 0.0);
-  let lc = ledColor(p.color, p.flags, p.px);
-  // A milled channel: always there, dark when off.
-  let across = select(abs(p.q.y) / max(p.b.y, 0.5), abs(p.q.x) / max(p.b.x, 0.5), p.b.y > p.b.x);
-  let core = select(exp(-across * across * 3.0), exp(-dot(p.q, p.q) / max(rr * rr * 0.6, 0.25)), isRound);
-  var col = shadeSocket(p, sd, g, amb, 0.0) * 0.26;
-  // A smoked diffuser and one polished cut remain with the power off.
-  let edge = smoothstep(0.45, 0.95, across);
-  col += vec3f(0.020 + 0.007 * core) * (1.0 - edge) / max(F.exposure, 1e-3);
-  col += vec3f(0.085) * (1.0 - smoothstep(0.0, 0.9, abs(sd + 0.55))) * max(0.0, g.y + 0.45 * g.x);
+  let key = keyLevel(amb);
+  let white = 1.0 / max(F.exposure, 1e-3);
+
+  // A meter's zone or a health bar keeps its colour and its power; the rest take the case's light.
+  let zoned = p.color.a > 0.5;
+  let power = clamp(p.led * select(T.lens.a, 1.0, zoned), 0.0, 1.0);
+  var dark = fullHue(select(T.lens.rgb, p.color.rgb, zoned));
+  var lit = dark;
+  if (!zoned && T.led.a > 1.5) {
+    // Two dies share a spectrum lens, one toward each end. The light drifts between them; the dark lens does not.
+    let along = 0.5 * (p.q.x / max(p.b.x, 0.5) + p.q.y / max(p.b.y, 0.5));
+    let second = fullHue(T.led2.rgb);
+    lit = mix(dark, second, 0.5 + 0.5 * sin(F.time * 1.3 + (p.px.x + p.px.y) * 0.004 + along * 2.4));
+    dark = mix(dark, second, 0.5 + 0.5 * along);
+  }
+
+  // The slot: a wall all round, the upper one in its own shade, the lower one turned to the light.
+  let wall = clamp(short * 0.24, 0.4, 1.1 * p.scale);
+  let facing = clamp(0.35 + 0.65 * (g.y * 0.85 + g.x * 0.5), 0.0, 1.0);
+  let slot = (T.plate.rgb * mix(0.035, 0.16, facing) + vec3f(0.002)) * key + lit * (power * 0.30 * white);
+
+  let inner = sd + wall;
+  let reach = max(min(short - wall, 4.0 * p.scale), 0.5);
+  let e = clamp(-inner / reach, 0.0, 1.0);
+  let n = normalize(vec3f(g * ((1.0 - e) * 0.85), 1.0));
+  var lens = lampLens(dark, lit, power, smoothstep(0.0, 1.0, e), n, amb);
+  // The upper lip shades the lens under it.
+  let lip = 1.0 - smoothstep(0.0, 1.6 * p.scale, p.q.y + p.b.y - wall);
+  lens *= 1.0 - 0.5 * lip * (1.0 - power);
   if (isRound) {
-    // An unpowered pinhole still catches the softbox on its domed lens.
-    let uv = p.q / max(rr, 0.5);
-    let glint = uv + vec2f(0.29, 0.38);
-    col += (vec3f(0.016 + 0.026 * core) + vec3f(0.21 * exp(-dot(glint, glint) * 15.0))) * keyLevel(amb);
+    // A dome shows the window it faces, lit or not.
+    let glint = p.q / max(short, 0.5) + vec2f(0.28, 0.36);
+    lens += vec3f(0.24 * exp(-dot(glint, glint) * 22.0) * key);
   }
-  // Wide diffusers spread the current across the entire rectangular lens.
-  let broad = !isRound && min(p.b.x, p.b.y) > 5.0 * p.scale;
-  let drive = select(mix(0.13, 0.74, core), mix(0.24, 0.38, core), broad);
-  let intensity = min(1.0, hwLuma(lc));
-  // A deep channel has a dark retaining wall even under power.
-  let slot = !isRound && p.b.y > 2.5 * p.b.x;
-  let diffuser = select(1.0, 1.0 - smoothstep(0.58, select(1.06, 1.18, TRANSLUCENT), across), slot);
-  let phosphor = select(0.09, 0.48, slot && TRANSLUCENT);
-  if (slot && TRANSLUCENT) {
-    // Smoked dark glass capsule when unlit; bright creamy white-gold core
-    // into rich tangerine edges when powered.
-    let power = clamp(intensity * p.led, 0.0, 1.0);
-    let smokedBody = vec3f(0.022, 0.025, 0.026) * (0.86 + 0.22 * (1.0 - edge)) / max(F.exposure, 1e-3);
-    col = mix(smokedBody, col * 0.36, power);
-    // Tiny crisp specular bead on the top cap of the unlit smoked glass lens.
-    let topCap = 1.0 - smoothstep(0.0, 0.72, abs((p.q.y + p.b.y) / p.scale - 0.95));
-    col += vec3f(0.045, 0.054, 0.058) * topCap * (1.0 - power) * (1.0 - edge) / max(F.exposure, 1e-3);
-    // Warm amber diffuser body with saturated tangerine edges.
-    col += lc * vec3f(0.26, 0.23, 0.12) * p.led * diffuser;
-  }
-  let filament = select(core * core, core * core * core, slot && TRANSLUCENT);
-  col += (lc * p.led * drive * select(vec3f(1.0), vec3f(0.32, 0.26, 0.11), slot && TRANSLUCENT) + select(vec3f(1.0, 0.84, 0.40), vec3f(1.0, 0.94, 0.74), slot && TRANSLUCENT) * (phosphor * filament * p.led * intensity)) * diffuser;
-  let glint = 1.0 - smoothstep(0.0, 0.85, abs(sd + 0.8));
-  col += vec3f(0.024 * glint * max(0.0, -g.x - g.y));
-  o.col = col;
+  o.col = mix(slot, lens, coverage(inner));
   o.cov = coverage(sd);
-  // Local bounce onto the walls and plate round the groove.
-  // finishSurface weights the spill by uncovered area. A second hard cutoff at
-  // the lens boundary leaves a dark line when it crosses a pixel centre.
-  if (slot && TRANSLUCENT) {
-    // Sleek recessed pocket rim around the smoked capsule; soft amber diffusion when lit.
-    let ring = 1.0 - smoothstep(0.0, 0.56, sd / p.scale);
-    let bevel = 1.0 - smoothstep(0.0, 0.55, abs(sd / p.scale - 0.48));
-    let power = clamp(intensity * p.led, 0.0, 1.0);
-    let collarOff = vec3f(0.008, 0.013, 0.013) + vec3f(0.022, 0.032, 0.032) * bevel * max(0.0, g.y + 0.4 * g.x);
-    let collarOn = lc * p.led * vec3f(0.22, 0.16, 0.08);
-    let collar = mix(collarOff, collarOn, power);
-    let coreCov = 1.0 - smoothstep(-0.65, 0.30, sd / p.scale);
-    o.col = mix(collar, col, coreCov);
-    o.cov = max(o.cov, ring * mix(0.76, 0.56, power));
-  }
-  o.glow = lc * p.led * T.led2.a * select(0.30, 0.19, slot && TRANSLUCENT) * exp(-max(sd, 0.0) / (select(2.05, 2.4, slot && TRANSLUCENT) * p.scale)) * (1.0 - smoothstep(3.6, 7.6, sd / p.scale));
-  o.shade = 0.0;
+
+  // The plate's own edge: a dark seam, and the far lip catching the light.
+  let out = max(sd, 0.0) / p.scale;
+  o.shade = 0.34 * (1.0 - smoothstep(0.2, 1.3, out));
+  o.glow = vec3f(0.045 * key * (1.0 - smoothstep(0.0, 0.7, abs(out - 0.7))) * max(0.0, g.y * 0.9 + g.x * 0.3)) * (1.0 - 0.5 * power);
+  spillOnPlate(&o, lit, power, lampSpill(sd, p.scale));
   return o;
 }
 `

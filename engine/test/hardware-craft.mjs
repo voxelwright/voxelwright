@@ -114,7 +114,7 @@ test('changing one axis preserves every other axis and the independent mat choic
   assert.equal(root.getAttribute('data-vx-mat'), 'dove-felt')
   assert.equal(root.getAttribute('data-vx-desk-mat'), 'plum')
   assert.match(rule(':scope[data-vx-lighting-mode="off"]'), /--vx-craft-power: 0;/)
-  assert.match(rule('.vx-craft-led::after'), /var\(--vx-craft-secondary\)/, 'spectrum works without a smoke enclosure')
+  assert.match(rule('.vx-craft-led::after'), /var\(--vx-lamp-2/, 'spectrum works without a smoke enclosure')
 })
 
 test('missing or broken storage falls back and bad axes normalize independently', () => {
@@ -159,9 +159,10 @@ test('BayOS and the world map keep software styling even when nested under a bui
 })
 
 test('dark fittings are present on inactive tabs, unselected rows and unchecked toggles', () => {
-  assert.match(rule('.vx-craft-led'), /background: linear-gradient\(90deg, var\(--vx-lens-dark\)/)
+  assert.match(rule('.vx-craft-led::before'), /background: [^;]*var\(--vx-lens-dark\)/)
   assert.match(rule('.vx-craft-led'), /--vx-on: 0;/)
-  assert.match(rule('.vx-craft-led::after'), /opacity: var\(--vx-on\);/)
+  assert.match(rule('.vx-craft-led'), /--_drive: var\(--vx-on\);/)
+  assert.match(rule('.vx-craft-led::after'), /opacity: calc\(var\(--_drive\) \*/)
   assert.match(rule('.vx-craft-toggle > input:checked + .vx-craft-toggle-slot .vx-craft-led'), /--vx-on: var\(--vx-craft-power\)/)
 })
 

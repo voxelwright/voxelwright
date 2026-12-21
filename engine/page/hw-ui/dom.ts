@@ -71,8 +71,11 @@ export const CRAFT_ROLES: readonly (readonly [string, string])[] = Object.freeze
   ['.vx-oled', 'aperture'],
   ['.vx-swatch', 'paint-chip'],
   ['.paint-swatch', 'paint-chip'],
+  ['.vx-craft-octagon', 'touch-glass'],
 ] as const)
 
+/** The kit's thumb key: a regular octagon with a lamp round its rim (hardware-octagon.css). */
+const OCTAGON = '.vx-craft-octagon'
 const PART_SELECTOR = ['[data-vx-hw]', ...CRAFT_ROLES.map(([sel]) => sel)].join(', ')
 const STATE_HOLDER = '[data-vx-hw="keycap"], .vx-craft-key, .vx-craft-row, .vx-craft-toggle, [aria-selected], [aria-pressed], [aria-checked], [aria-current]'
 /**
@@ -280,7 +283,7 @@ function valueOf(part: Part, isOn: (el: Element | null) => boolean): number {
 
 function ledOf(part: Part, isOn: (el: Element | null) => boolean): number {
   const own = part.el.getAttribute('data-vx-led')
-  if (own === null && part.el.hasAttribute('data-on')) return 1
+  if (own === null && (part.el.hasAttribute('data-on') || part.el.hasAttribute('data-lit'))) return 1
   if (own === null && part.kind === 'cavity') return 0
   if (own === 'on') return 1
   if (own === 'off') return 0
@@ -337,7 +340,7 @@ const STYLE_STRUCTURE_ATTRS = new Set(['class', 'style'])
 const LAYOUT_ATTRS = new Set(['hidden', 'open', 'data-open', 'data-vx-modal-open'])
 const STATE_ATTRS = new Set([
   'aria-selected', 'aria-pressed', 'aria-checked', 'aria-current', 'aria-valuenow',
-  'data-on', 'data-vx-led', 'data-vx-value', 'data-vx-press',
+  'data-on', 'data-lit', 'aria-disabled', 'data-vx-led', 'data-vx-value', 'data-vx-press',
   'data-vx-flush', 'data-vx-low', 'data-vx-wings', 'data-vx-wheel', 'data-vx-mounted', 'data-vx-rails',
 ])
 
@@ -544,7 +547,8 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     const zone = el.hasAttribute('data-vx-zone') ? style?.getPropertyValue('--vx-craft-light') : null
     const touch = kind === 'touchGlass' ? el.parentElement?.getAttribute('data-act') ?? el.getAttribute('data-touch') : null
     const accent = touch === 'gas' ? '#2ee578' : touch === 'brake' || touch === 'radio' ? '#ff4726' : touch === 'boost' ? '#4be8ff' : null
-    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
+    const lamp = el.matches(OCTAGON) ? style?.getPropertyValue('--vx-lamp') : null
+    const found = cssColorToLinear(zone ?? el.getAttribute('data-vx-color') ?? accent ?? lamp) ?? (kind === 'paintChip' ? chipColor(el, style, noteStyleRead) : null)
     if (found) lastColor.set(el, found)
     return found ?? lastColor.get(el) ?? null
   }
@@ -588,10 +592,10 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
         clipEl: clips.find(c => c.matches(CLIP_HOLDER)) ?? null,
         clips,
         radius: num(style?.borderTopLeftRadius),
-        ring: el.hasAttribute('data-vx-ring'),
+        ring: el.hasAttribute('data-vx-ring') || el.matches(OCTAGON),
         emitter: kind === 'keycap' ? el.querySelector('[data-vx-hw="groove-led"], .vx-craft-led, .vx-groove, .led') : null,
         // `.vx-machined` keeps its chamfer in `--_c` (hardware-v2.css).
-        chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
+        chamfer: el.getAttribute('data-vx-chamfer') === 'octagon' || el.matches(OCTAGON) ? -1 : num(el.getAttribute('data-vx-chamfer') ?? style?.getPropertyValue(kind === 'touchGlass' ? '--lens-c' : '--_c')),
         depth: el.hasAttribute('data-vx-depth') ? num(el.getAttribute('data-vx-depth')) : undefined,
         color: colorOf(el, kind, style),
         finish: (HW_FINISH as readonly string[]).includes(el.getAttribute('data-vx-paint-finish') ?? '') ? el.getAttribute('data-vx-paint-finish') as HwFinish : 'gloss',
@@ -618,6 +622,7 @@ export function createHwUiAdapter({ canvas, doc = canvas.ownerDocument, instrume
     // A second additive halo here washes the edge of a clear cap to white.
     p.flags = (part.primary ? HW_FLAG.primary : 0) | (on ? HW_FLAG.active : 0) | (part.vertical ? HW_FLAG.vertical : 0)
       | (part.ring ? HW_FLAG.ring : 0)
+    if (part.kind === 'touchGlass' && part.el.getAttribute('aria-disabled') === 'true') p.flags |= HW_FLAG.disabled
     if (part.el.hasAttribute('data-vx-flush')) p.flags |= HW_FLAG.flush
     if (part.el.hasAttribute('data-vx-low')) p.flags |= HW_FLAG.low
     if (part.el.hasAttribute('data-vx-wings')) p.flags |= HW_FLAG.wings

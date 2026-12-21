@@ -221,6 +221,12 @@ await check('the seven presets map to their optics and lighting', () => {
   }
   const off = themeFromBuild({ ...HARDWARE_PRESETS['atomic-purple'].build, lightingMode: 'off' })
   assert.deepEqual([...off.data.slice(36, 40)], [0, 0, 0, 0])
+  // With the light off every lens keeps its own colour and takes no power, so a dark LED is never grey or gone.
+  hexToLinear(off.build.lightingColor).forEach((v, i) => close(off.data[48 + i], v, 1e-5))
+  assert.equal(off.data[51], 0)
+  close(themeFromBuild(HARDWARE_PRESETS['carbon-low-pro'].build).data[51], 0.55, 1e-5)
+  assert.match(wgslFn('shadeLed'), /var dark = fullHue\(select\(T\.lens\.rgb, p\.color\.rgb, zoned\)\)/)
+  assert.doesNotMatch(wgslFn('lampLens').match(/let smoked = [^;]*;/)[0], /power|drive/, 'the dark lens does not wait for power')
 })
 
 console.log('hw-ui-gpu: WGSL')
@@ -806,6 +812,29 @@ await check('the stereo meter follows data-on and keeps its dBFS colour in spect
     assert.match(wgslFn('ledColor'), /c\.a < 0\.5 &&/)
     pin.removeAttribute('data-on')
     assert.equal(readPin().led, 0)
+  } finally { a.destroy(); delete globalThis.getComputedStyle }
+})
+
+await check('the thumb octagon is drawn with eight sides, its ring lamp and its unusable state', () => {
+  const { doc, canvas, rail } = scenePage()
+  const key = new El('a', { class: 'vx-craft-octagon', 'data-vx-hw': 'touch-glass' }, [640, 80, 60, 60])
+  const lens = new El('span', { 'data-vx-hw': 'touch-glass' }, [720, 80, 60, 60])
+  rail.append(key, lens)
+  globalThis.getComputedStyle = () => ({ getPropertyValue: name => name === '--vx-lamp' ? '#ff4f24' : '' })
+  const a = createHwUiAdapter({ canvas, doc })
+  try {
+    const read = () => a.sync().filter(p => p.kind === 'touchGlass')
+    let [oct, plain] = read()
+    close(oct.chamfer, Math.min(oct.w, oct.h) * (1 - Math.SQRT1_2), 1e-6)
+    assert.ok(oct.flags & HW_FLAG.ring)
+    assert.deepEqual(oct.color, cssColorToLinear('#ff4f24'))
+    assert.equal(oct.led, 0)
+    assert.ok(!(plain.flags & (HW_FLAG.ring | HW_FLAG.disabled)), "the game's own lens stays plain glass")
+    assert.equal(plain.chamfer, 0)
+    key.setAttribute('data-lit', ''); key.setAttribute('aria-disabled', 'true')
+    ;[oct] = read()
+    assert.equal(oct.led, 1)
+    assert.ok(oct.flags & HW_FLAG.disabled)
   } finally { a.destroy(); delete globalThis.getComputedStyle }
 })
 

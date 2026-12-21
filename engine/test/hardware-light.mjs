@@ -38,8 +38,9 @@ test('a lamp that is off is still there: a dark lens in its own colour, behind t
     const css = read(name)
     if (/var\(--vx-glow\)/.test(css)) assert.match(css, /var\(--vx-lens(-dark)?\)/, `${name} glows but has no dark lens`)
   }
-  assert.match(lamp, /\.vx-craft-led \{[^}]*background: linear-gradient\(90deg, var\(--vx-lens-dark\)/)
-  assert.doesNotMatch(lamp.match(/\.vx-craft-led \{[^}]*\}/)[0], /opacity|visibility|display: none/)
+  const lens = lamp.match(/\.vx-craft-led::before \{[^}]*\}/)[0]
+  assert.match(lens, /background: [^;]*var\(--vx-lens-dark\)/)
+  for (const part of [lens, lamp.match(/\.vx-craft-led \{[^}]*\}/)[0]]) assert.doesNotMatch(part, /opacity|visibility|display: none/)
   // the mix keeps the lens apart from the black of its slot, in every lamp colour the builds offer
   const share = Number(light.match(/--vx-lens-dark: color-mix\(in srgb, var\(--vx-lamp, #\w+\) (\d+)%, #07080a\)/)[1]) / 100
   const linear = (c) => c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4

@@ -54,6 +54,8 @@ export const HW_FLAG = Object.freeze({
   opal: 16384,
   /** Broad, low travel navigation key with a shallow skirt. */
   low: 32768,
+  /** Cannot be used: the part is there, dimmed whole. */
+  disabled: 65536,
 })
 
 /** Lacquer finishes a paint chip can wear (`PrimIn.meta.z`). Order is part of the ABI. */

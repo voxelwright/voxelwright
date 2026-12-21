@@ -11,6 +11,8 @@ const LED_GAIN = ${floatLiteral(LED_GAIN)};
 const PRIMARY = ${HW_FLAG.primary}u;
 const GUIDED = ${HW_FLAG.emitter}u;
 const UPRIGHT = ${HW_FLAG.upright}u;
+const RINGED = ${HW_FLAG.ring}u;
+const DISABLED = ${HW_FLAG.disabled}u;
 const LOW_KEY = ${HW_FLAG.low}u;
 const CENTER_T = ${floatLiteral(CENTER_THICKNESS)};
 const WALL_T = ${floatLiteral(WALL_THICKNESS)};
@@ -64,6 +66,7 @@ struct Theme {
   led: vec4f,        // rgb HDR LED, a = mode (0 off, 1 steady, 2 spectrum)
   led2: vec4f,       // spectrum second hue, a = wall bounce
   capSigma: vec4f,   // cap Beer-Lambert, a = glaze clear coat
+  lens: vec4f,       // the LED's own colour with no power on it, a = how hard the case drives it
 };
 
 @group(0) @binding(0) var<uniform> F: Frame;

@@ -11,11 +11,11 @@
       .vx-craft-led, .vx-groove, .vx-led-pip, .vx-craft-dial-well, .vx-craft-knob, .vx-craft-toggle-slot,
       .vx-craft-paddle, .vx-slide-toggle, .vx-slide-toggle-paddle, .vx-craft-track, .vx-craft-fader-thumb,
       .vx-craft-cylinder, .vx-fader, .vx-fader-thumb, .vx-craft-aperture, .vx-craft-display, .vx-oled, .vx-swatch,
-      .paint-swatch, .paint-swatch > i, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
+      .paint-swatch, .paint-swatch > i, .vx-craft-octagon, .vx-craft-octagon > span, [data-vx-hw]:not([data-vx-hw="none"]), [data-vx-hw="toggle"] > *),
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
-      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::before,
+      .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::before,
   :is(.vx-craft-key, .vx-craft-cap, .vx-craft-led, .vx-craft-knob, .vx-craft-cylinder, .vx-hw-key, .vx-machined, .vx-fader, .vx-fader-thumb, .vx-craft-toggle-slot,
-      .vx-craft-track, .paint-swatch, [data-vx-hw]:not([data-vx-hw="none"]))::after {
+      .vx-craft-track, .paint-swatch, .vx-craft-octagon, [data-vx-hw]:not([data-vx-hw="none"]))::after {
     background: transparent !important;
     border-color: transparent !important;
     box-shadow: none !important;

@@ -117,7 +117,7 @@ export const WALL_THICKNESS = 1
 export const LED_GAIN = 4
 
 /** vec4s in the `Theme` uniform (wgsl.ts). */
-export const THEME_VEC4S = 12
+export const THEME_VEC4S = 13
 export const THEME_BYTES = THEME_VEC4S * 16
 
 export interface HwTheme {
@@ -171,6 +171,8 @@ export function themeFromBuild(choices?: unknown): HwTheme {
   data.set([...led, mode], 36)
   data.set([...second, bounce], 40)
   data.set([...capSigma, build.keycapMaterial === 'glazed-ceramic' || build.enclosure === 'glazed-ceramic' ? 1 : 0], 44)
+  // Dark, a lens still has its colour, so it does not come from the powered LED above.
+  data.set([...hexToLinear(build.lightingColor), power], 48)
   const transmitsLight = power > 0 && enc.translucency > 0 && cap.translucency > 0
   return { build, translucent: enc.translucency > 0 || cap.translucency > 0, transmitsLight, sigma, data }
 }

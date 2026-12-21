@@ -1,13 +1,18 @@
 /* ---------- The octagon ----------
-   A thumb's key on a phone: eight sides, a lens round its rim, a cap inside. data-lit drives the rim;
-   without it the rim is a dark lens. A key that cannot be used is dimmed whole.
+   A thumb's key on a phone: a chamfered bezel with eight sides, a lamp set in it as a ring, a pane of
+   dark glass inside. data-lit drives the ring, which then lights the pane from its edge; without it
+   the ring is a dark lens. A key that cannot be used is dimmed whole.
 
      <a class="vx-craft-octagon"><span>Index</span></a> */
 @scope ([data-vx-surface="hardware"]:not([data-vx-surface="software"] *)) to ([data-vx-surface="software"], :scope [data-vx-surface="hardware"]) {
   .vx-craft-octagon {
-    --_cut: 28%;
+    /* a regular one: the pass cuts the same corner (engine/page/hw-ui/dom.ts) */
+    --_cut: 29.29%;
+    --_eight: polygon(var(--_cut) 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% calc(100% - var(--_cut)), calc(100% - var(--_cut)) 100%, var(--_cut) 100%, 0 calc(100% - var(--_cut)), 0 var(--_cut));
     --vx-lamp: var(--vx-lamp-accent);
     --vx-on: 0;
+    --vx-spread: 6px;
+    isolation: isolate;
     display: grid;
     place-items: center;
     box-sizing: border-box;
@@ -15,26 +20,38 @@
     aspect-ratio: 1;
     padding: 0;
     border: 0;
-    background: var(--vx-light-seam);
-    clip-path: polygon(var(--_cut) 0, calc(100% - var(--_cut)) 0, 100% var(--_cut), 100% calc(100% - var(--_cut)), calc(100% - var(--_cut)) 100%, var(--_cut) 100%, 0 calc(100% - var(--_cut)), 0 var(--_cut));
+    /* round, so what it throws leaves by its corners; the eight sides are cut in the layers over it */
+    border-radius: 50%;
+    background: none;
+    box-shadow: var(--vx-glow);
     color: var(--vx-craft-cap-ink);
     font: 600 .78rem/1 var(--vx-font, system-ui);
     text-decoration: none;
     -webkit-tap-highlight-color: transparent;
   }
-  .vx-craft-octagon::before { content: ""; grid-area: 1 / 1; inline-size: calc(100% - 3px); aspect-ratio: 1; clip-path: inherit; background: linear-gradient(160deg, color-mix(in srgb, var(--vx-lens) 82%, #fff), var(--vx-lens) 45%); }
+  .vx-craft-octagon::before, .vx-craft-octagon::after, .vx-craft-octagon > span { grid-area: 1 / 1; aspect-ratio: 1; clip-path: var(--_eight); }
+  .vx-craft-octagon::after {
+    content: "";
+    z-index: -2;
+    inline-size: 100%;
+    background: linear-gradient(152deg, color-mix(in srgb, var(--vx-craft-tile) 72%, #fff), var(--vx-craft-tile) 34%, color-mix(in srgb, var(--vx-craft-tile) 45%, #000) 74%);
+  }
+  .vx-craft-octagon::before {
+    content: "";
+    z-index: -1;
+    inline-size: calc(100% - 4.5px);
+    background: linear-gradient(152deg, #ffffff2e, #fff0 42%), var(--vx-lens);
+  }
   .vx-craft-octagon > span {
-    grid-area: 1 / 1;
     display: grid;
     place-items: center;
-    inline-size: calc(100% - 9px);
-    aspect-ratio: 1;
-    clip-path: inherit;
-    background: linear-gradient(150deg, var(--vx-light-left), transparent 45%, var(--vx-light-right)), var(--vx-craft-cap), var(--vx-craft-chassis);
+    inline-size: calc(100% - 9.5px);
+    background: radial-gradient(closest-side, #0000 48%, color-mix(in srgb, var(--vx-lamp) calc(var(--vx-on) * 46%), transparent) 108%),
+      linear-gradient(162deg, #ffffff24, #fff0 46%), linear-gradient(#0000, #0003), var(--vx-craft-cap), var(--vx-craft-chassis);
   }
   .vx-craft-octagon[data-lit] { --vx-on: 1; }
   .vx-craft-octagon[aria-disabled="true"] { opacity: .45; }
-  .vx-craft-octagon:active:not([aria-disabled="true"]) > span { scale: .95; filter: brightness(1.2); }
+  .vx-craft-octagon:active:not([aria-disabled="true"]) > span { scale: .97; filter: brightness(.88); }
   .vx-craft-octagon:focus-visible { outline: 0; }
   .vx-craft-octagon:focus-visible::before { background: var(--vx-craft-ink); }
   @media (forced-colors: active) { .vx-craft-octagon { forced-color-adjust: none; } }
