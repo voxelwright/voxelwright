@@ -344,7 +344,9 @@ machines that need access are already connected, or ask the owner.
   `preserve.py restore` before downloading or processing anything again.
 - `assets/` — non-git engine source assets: `audio-packs/`, `audio-research/`,
   `characters/` (`style-c.chr`), `landing/`, `neural-clips/`, `studio/`, and
-  `vehicles/` (`asset-bench/`, `kept-cars/`).
+  `vehicles/` (`<car_id>/latest/{refs,masters}/` latest workable car masters &
+  private references synced via `engine/factory/sculpt/drive-sync.mjs`, plus
+  `asset-bench/`, `kept-cars/`).
 - `ui-designs/` — latest approved UI v1 mocks organized by surface and device (`game/<surface>/{desktop,mobile}/`, `studio/<surface>/{desktop,mobile}/`, plus `INDEX.md`; supersedes earlier iterations kept in `dev-blog/`).
 - `private-refs/` — `eggs-and-references.tar.gz` (plus `.sha256`), holding
   production Easter egg media (`~/.village/engine/sf/eggs/`), sound calibration

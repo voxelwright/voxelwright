@@ -4,21 +4,21 @@ Local reference preparation and Blender inspection tools for direct 3-artist veh
 
 For a new Blender sculpt, start with the [adaptive vehicle shot list](../reference-views.md) and [private workbook](refs.md). Choose a seating and door layout, establish measurements and add studies for details the starting views miss. Supply the exact emblem and model lettering separately.
 
-The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Give the artist a fresh workspace with the approved handoff and a short literal prompt such as this one.
+The reference team uses [vehicle-reference-preparation](../../../.agents/skills/vehicle-reference-preparation/SKILL.md). Generate the static sculptor prompts deterministically with `node engine/factory/sculpt/render-prompts.mjs <run>` (never let an agent rewrite or bloat them), and sync latest workable masters and private references to Google Drive with `node engine/factory/sculpt/drive-sync.mjs push|pull <car_id> <dir>`.
 
-> Build the best exterior you can for the supplied vehicle. The reference pack gives its design, dimensions and identity. Choose how to construct it. Compare multiple views and iterate. The prepared scene is there to use. Run the inspections your brief names before handoff. Deliver the editable Blender source and GLB in the specified coordinates with the requested parts separate.
+For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which runs `persistent` exterior and `high` wheels in parallel followed by `xhigh` interior + merge with no visual reviewers or fix passes. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
 
-For a complete car, the lead follows [vehicle-sculpt-workflow](../../../.agents/skills/vehicle-sculpt-workflow/SKILL.md), which splits the exterior, wheels and cabin between artists and supplies their briefs. Keep that skill and the prep team's notes out of the artists' prompts. [Blender troubleshooting](../../../.agents/skills/blender-troubleshooting/SKILL.md) is a lookup for a specific observed problem.
+## Optional inspection and LOD tools
 
-## Lead gates
-
-The lead runs these on the saved files, and an artist's report does not stand in for them. Before the cabin starts, the exterior must pass `fairness` and the San Francisco Gate 1. Before any level of detail, the assembled car must pass `contract`, which needs the cabin, steering and pedals and so cannot run earlier.
+These local tools are optional utilities for inspection, LOD generation, and SF verification (never inject them into sculptor prompts):
 
 | Tool | Notes | What it does |
 | --- | --- | --- |
-| `fairness.py` | [Panel ripple](fairness.md) | Gate on numeric reflection ripple across painted panels. Runs as a check in an `inspect.mjs` plan. |
+| `render-prompts.mjs` | [Static templates](templates/) | Deterministically renders `exterior`, `wheels`, `interior`, and additive `variant` prompts plus a dispatch manifest. |
+| `drive-sync.mjs` | Google Drive sync | Pushes/pulls latest workable `.blend`/`.glb` masters and private references under `assets/vehicles/<car_id>/latest/`. |
+| `fairness.py` | [Panel ripple](fairness.md) | Numeric reflection ripple check across painted panels (`inspect.mjs` plan). |
 | `sf-verify.mjs` | [SF verification](sf-verify.md) | `--gate1` draws the bare exterior in San Francisco. `--full` checks the finished car and driver fit. |
-| `contract.py` | [Assembled car](contract.md) | Gate on part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps. Runs as a check in an `inspect.mjs` plan. |
+| `contract.py` | [Assembled car](contract.md) | Checks part selectors, pivots, UVs, sheen, cabin light leaks and door and tire sweeps (`inspect.mjs` plan). |
 | `wheel_lod.py` | [Wheel levels of detail](wheel_lod.md) | Makes the wheel levels of detail and a reusable library entry from the master wheel. |
 
 ## Running inspections
@@ -69,7 +69,3 @@ for test in engine/factory/sculpt/test_*.py; do
   blender -b -t 2 --factory-startup --python-exit-code 1 -P "$test" || exit 1
 done
 ```
-
-### Kensho Pious rig check
-
-Run `node engine/factory/sculpt/test_pious.mjs <lod-directory>` with the private handoff containing the JSON configuration in the package folder and `L0.glb` through `L4.glb` in the inputs folder. The six tests check the registered cabin, geometry counts, material roles, door pivots and wheel motion. For a repacked release, use a copy of the handoff with the actual release GLBs and their corresponding SHA-256 digests. Without a directory only the manifest test runs.

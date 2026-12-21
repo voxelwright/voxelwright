@@ -1,0 +1,16 @@
+Read-only base car (do not modify any existing meshes):
+- Base car: {{BASE_BLEND}}
+
+Scope:
+- Build only the added variant parts shown in the references in Blender inside a new collection named `{{VARIANT_COLLECTION}}`, mounted cleanly onto the base car without altering existing meshes.
+
+Reference images:
+{{REFERENCES}}{{SHARED_HELPERS_BLOCK}}
+
+Goal:
+Match the shape, mounting fit, proportions, materials, and all observable details of the variant add-ons as closely and faithfully as possible. You may use as many triangles as you need.
+
+Outputs:
+- Blender: {{BLENDER_ENV}}
+- Save the packed Blender file (base car + `{{VARIANT_COLLECTION}}`) to: {{OUTPUT_BLEND}}
+- Export the complete variant to: {{OUTPUT_GLB}}

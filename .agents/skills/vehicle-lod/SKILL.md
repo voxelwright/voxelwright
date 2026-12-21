@@ -5,8 +5,7 @@ description: Prepare five levels of detail from a checked vehicle sculpt. Use fo
 
 # Prepare a sculpted vehicle for play
 
-Start after the [master checks](../vehicle-sculpt-workflow/SKILL.md#4-check-each-handoff),
-including the [contract check](../vehicle-sculpt-workflow/SKILL.md#gate-1-before-the-cabin-or-any-lod).
+Start after the owner approves the master `car.blend` from [vehicle-sculpt-workflow](../vehicle-sculpt-workflow/SKILL.md).
 Freeze the approved Blender file, GLB and hashes. Work on copies. Agree on
 vehicle axes, ground height, hinge and control pivots, wheel hubs, lamp positions
 and material roles before splitting the parts. Use the current loader contract.
@@ -172,10 +171,9 @@ those from a local build of your checkout with `--sculpted-dir`, as in the
    Check the starting position and heading against the road. Record distance
    travelled on each leg so a blocked car is visible in the results.
    Record actual instance counts, frame times, stalls, GPU time and memory.
-5. Have an independent reviewer inspect matched reference, master and game
-   frames. This is the [final cold review](../vehicle-sculpt-workflow/SKILL.md#three-cold-reviews).
+5. Inspect matched reference, master and game frames at full size before sign-off.
    Fix visible faults, rerun affected checks and keep the results with
-   the package. Return to the sculpt workflow for sign-off and interviews.
+   the package, then proceed to [shipping](../vehicle-sculpt-workflow/references/shipping.md).
 
 ### Valor comparison, December 20, 2026
 

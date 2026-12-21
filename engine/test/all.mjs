@@ -396,6 +396,7 @@ let checks = [
   ['oracle-level-wheels', 'node', ['test/oracle-level-wheels.mjs'], false],
   ['source-fair', 'node', ['test/lib/source-fair.mjs'], false],
   ['sculpt-refs', 'node', ['--test', 'factory/sculpt/test_refs.mjs'], false, here, { noCore: true }],
+  ['sculpt-prompts', 'node', ['--test', 'factory/sculpt/test_prompts.mjs'], false, here, { noCore: true }],
   ['husk-pack', 'node', ['test/husk-pack.mjs'], false],
   ['husk-car', 'node', ['test/husk-car.mjs'], false],
   ['sculpted-car-decode', 'node', ['test/sculpted-car-decode.mjs'], false, here, { noCore: true }],

@@ -1,0 +1,18 @@
+Scope:
+- Build the complete exterior only in Blender.
+- Do not model wheels, tires, or brakes (built in a separate parallel pass) and do not model the interior cabin (built in a later pass using your saved `exterior.blend`). Leave clean wheel-arch openings and a hollow cabin volume.
+- Put all exterior car objects inside a collection named `Exterior` (no studio lights, cameras, or floor planes inside `Exterior`).
+
+Reference images:
+{{REFERENCES}}
+
+Coordinate frame and measurements:
+{{DIMENSIONS_BLOCK}}{{SHARED_HELPERS_BLOCK}}
+
+Goal:
+Match the shape, form, proportions, surface quality, materials, badges, lettering, and all observable exterior details as closely and faithfully as possible. You may use as many triangles as you need.
+
+Outputs:
+- Blender: {{BLENDER_ENV}}
+- Save the packed Blender file to: {{OUTPUT_BLEND}}
+- Export the exterior mesh to: {{OUTPUT_GLB}}
