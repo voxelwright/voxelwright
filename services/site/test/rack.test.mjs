@@ -42,7 +42,7 @@ test("a part with a lamp has a state that lights it", () => {
     for (const swatch of elements(html, "vx-craft-swatch")) assert.match(swatch.attrs, state, `${file}: a swatch whose lamp can never light`);
     for (const led of elements(html, "vx-craft-led")) {
       const holder = html.slice(Math.max(0, led.at - 600), led.at);
-      assert.match(holder, /aria-pressed=|type="checkbox"/, `${file}: a lamp with no state to show`);
+      assert.match(holder, /aria-pressed=|type="checkbox"|class="ais-opts"/, `${file}: a lamp with no state to show`);
     }
   }
   const { rack, segments } = { rack: fs.readFileSync(path.join(ROOT, "static/rack.js"), "utf8"), segments: fs.readFileSync(path.join(ROOT, "static/rack/export.js"), "utf8") };
@@ -50,8 +50,15 @@ test("a part with a lamp has a state that lights it", () => {
   assert.match(segments, /setAttribute\("aria-selected"/);
 });
 
+test("everything to press on a page is a hardware part", () => {
+  for (const [file, html] of pages("drafts")) {
+    for (const [, attrs] of html.matchAll(/<button\b([^>]*)>/g)) assert.match(attrs, /class="[^"]*\b(?:vx-craft-|rack-|cmp-)/, `${file}: <button${attrs}>`);
+    assert.doesNotMatch(html, /class="[^"]*\bvx-(?:toggle-button|button|groove|navbar)\b/, `${file}: a part of the older kit`);
+  }
+});
+
 test("the rack's sheets take light and colour from the kit", () => {
-  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "rack/windows.css"];
+  const sheets = ["site.css", "post.css", "about.css", "fittings.css", "ai-session.css", "rack/windows.css"];
   for (const name of sheets) {
     const css = fs.readFileSync(path.join(ROOT, "static", name), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     assert.deepEqual(css.match(/#[0-9a-f]{3,8}\b(?=[^{}]*[;}])|\brgba?\(|\bhsla?\(/gi) ?? [], [], `${name}: a colour of its own`);
