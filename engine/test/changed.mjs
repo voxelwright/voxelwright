@@ -86,7 +86,7 @@ export const RULES = [
   [/^engine\/test\/workbench-determinism\.mjs$/, "the check that a workbench shot depends on the car and its spec alone", ['workbench-determinism']],
   [/^engine\/(heavy\.mjs|test\/heavy-queue\.mjs)$/, "the machine's heavy-job queue", ['heavy-queue']],
   [/^engine\/test\/workbench-daemon\.mjs$/, "the workbench daemon's life (orphans, second daemons, stale code)", ['workbench-daemon']],
-  [/^engine\/factory\/(?:sculpt\/|reference-views\.md$)/, 'local Blender sculpt inspection & reference workbook tools (#2153, #2154)', ['sculpt-refs']],
+  [/^engine\/factory\/(?:sculpt\/|reference-views\.md$)/, 'local Blender sculpt inspection & reference workbook tools (#2153, #2154, #2234)', ['sculpt-refs', 'sculpt-prompts']],
   [/^engine\/sf\/(sketchfab-fetch\.mjs|weapons\/)/, 'Sketchfab weapon importer, normalizer, and normalized GLB weapon packs (#1084)', ['sketchfab-fetch']],
   [/^engine\/(?:sf\/(?:source-fair|fair-(?:native|shape|topology))|test\/lib\/source-fair)\.mjs$/, "source fairing and hero gates", ['source-fair', 'source-gate', 'workbench-tooling']],
   [/^engine\/sf\/glb-read\.mjs$/, 'shared binary GLB v2 reader (source-fair, wheel-rim)', ['source-fair', 'wheel-pack']],

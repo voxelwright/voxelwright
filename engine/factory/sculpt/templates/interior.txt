@@ -1,0 +1,22 @@
+Read-only inputs (do not alter `Exterior` or `Wheel`):
+- Exterior: {{EXTERIOR_BLEND}}
+- Wheel unit: {{WHEEL_UNIT_BLEND}}
+
+Scope:
+- Build the interior cabin in Blender fitted cleanly inside `Exterior` without poking through, place mirrored instances of `Wheel` at the four wheel arches inside a `Wheels` collection, and merge all three collections (`Exterior`, `Wheels`, `Interior`) into the final car.
+- Put all interior objects inside a collection named `Interior` (no studio lights, cameras, or floor planes inside `Exterior`, `Wheels`, or `Interior`).
+
+Reference images:
+{{REFERENCES}}
+
+Coordinate frame and measurements:
+{{DIMENSIONS_BLOCK}}{{SHARED_HELPERS_BLOCK}}
+
+Goal:
+Match the cabin layout, proportions, seats, controls, steering wheel, dashboard, trim, materials, badges, lettering, and all observable interior details as closely and faithfully as possible. You may use as many triangles as you need.
+
+Outputs:
+- Blender: {{BLENDER_ENV}}
+- Save the standalone interior Blender file (`Interior` collection) to: {{OUTPUT_INTERIOR_BLEND}}
+- Save the merged car Blender file (`Exterior` + `Wheels` + `Interior`, packed) to: {{OUTPUT_CAR_BLEND}}
+- Export the merged car (`Exterior` + `Wheels` + `Interior`) to: {{OUTPUT_CAR_GLB}}

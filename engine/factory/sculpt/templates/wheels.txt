@@ -1,0 +1,18 @@
+Scope:
+- Build one complete, reusable wheel, tire, and brake assembly centered at the origin `(0, 0, 0)` with the outer face toward `+Y` and `+Z` up in Blender (build a front and rear unit only if the references show different front/rear wheel, tire, or brake sizes).
+- Do not model the car body, interior cabin, or place four separate corners.
+- Put all wheel, tire, and brake objects inside a collection named `Wheel` (no studio lights, cameras, or floor planes inside `Wheel`).
+
+Reference images:
+{{REFERENCES}}
+
+Coordinate frame and measurements:
+{{DIMENSIONS_BLOCK}}{{SHARED_HELPERS_BLOCK}}
+
+Goal:
+Match the wheel spoke geometry, concavity, tire tread and sidewall, center cap badge, brake rotor, caliper, and materials as closely and faithfully as possible. You may use as many triangles as you need.
+
+Outputs:
+- Blender: {{BLENDER_ENV}}
+- Save the packed Blender file to: {{OUTPUT_BLEND}}
+- Export the origin-centered wheel unit to: {{OUTPUT_GLB}}
