@@ -1960,12 +1960,8 @@ export function attachOrbitControls(canvas: HTMLCanvasElement, workbench: Pick<A
     if (!hosted) workbench.orbit({ reset: touches.size === 1 })
   }
   const move = (e: PointerEvent) => {
-    if (!touches.has(e.pointerId)) {
-      if (hosted && !touches.size && onCanvas(e) && e.pointerType === 'mouse' && (e.movementX || e.movementY)) {
-        workbench.orbit({ dAzimuthDeg: e.movementX * 0.22, dElevationDeg: e.movementY * 0.16 })
-      }
-      return
-    }
+    // Only a held press orbits; a mouse merely passing over the canvas leaves the camera alone.
+    if (!touches.has(e.pointerId)) return
     swallow(e)
     touches.set(e.pointerId, [e.clientX, e.clientY])
     if (touches.size >= 2) {

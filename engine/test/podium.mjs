@@ -14,6 +14,7 @@ import { FINISHES, paintPickerHtml } from '../page/paint.ts'
 import { STUDIO_LIGHT_PRESETS } from '../page/workbench-lights.ts'
 import { podiumFrame } from '../page/podium-frame.ts'
 import { shotTransition } from '../page/podium-camera.ts'
+import { attachOrbitControls } from '../page/workbench.ts'
 import { here } from './kit.mjs'
 
 const failures = []
@@ -157,6 +158,30 @@ try {
     for (const [key, wanted] of Object.entries({ x: 1.8, y: 0.6, z: 1.9, fov: 23 })) assert.ok(Math.abs(end[key] - wanted) < 1e-6, key)
     const wrap = shotTransition({ ...start, yaw: Math.PI - 0.1 }, [0, 0, 0], { lookOffset: [0, 0, 0], offset: [1, 0, -50] })
     assert.ok(Math.abs(wrap.sample(1).yaw - wrap.sample(0).yaw) < 0.2, 'crossing ±180° travels the short way')
+  })
+
+  check('the podium camera orbits only while the mouse button is held, not on hover', () => {
+    const listeners = new Map()
+    const saved = { add: globalThis.addEventListener, remove: globalThis.removeEventListener }
+    globalThis.addEventListener = (type, fn) => listeners.set(type, fn)
+    globalThis.removeEventListener = (type) => listeners.delete(type)
+    try {
+      const canvas = { style: {}, setPointerCapture() {} }
+      const calls = []
+      const detach = attachOrbitControls(canvas, { orbit: (o) => { calls.push(o); return {} } }, true)
+      const ev = (type, extra) => listeners.get(type)({ target: canvas, pointerId: 1, pointerType: 'mouse', button: 0,
+        shiftKey: false, preventDefault() {}, stopImmediatePropagation() {}, ...extra })
+      ev('pointermove', { clientX: 10, clientY: 10, movementX: 40, movementY: 20 })
+      assert.equal(calls.length, 0, 'hovering the canvas must not turn the camera')
+      ev('pointerdown', { clientX: 10, clientY: 10 })
+      ev('pointermove', { clientX: 30, clientY: 14, movementX: 20, movementY: 4 })
+      assert.ok(calls.some((o) => o.dAzimuthDeg > 0), 'a held drag orbits')
+      ev('pointerup', {})
+      const afterDrag = calls.length
+      ev('pointermove', { clientX: 60, clientY: 20, movementX: 30, movementY: 6 })
+      assert.equal(calls.length, afterDrag, 'after release, hover is still ignored')
+      detach()
+    } finally { globalThis.addEventListener = saved.add; globalThis.removeEventListener = saved.remove }
   })
 
   check('the projected car centre clears the inspector and the mobile camera strip', () => {
