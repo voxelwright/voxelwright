@@ -8,20 +8,21 @@
 // themselves (kit/src/engine.js), so they run here as they are: /kit/showcase/.
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
-import { stripTypeScriptTypes } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { foreign, named } from '../guard.mjs'
+import { mimeOf, readStrippedTs } from '../http-util.mjs'
 
 const arg = (name, fallback) => { const at = process.argv.indexOf(`--${name}`); return at > 0 ? process.argv[at + 1] : fallback }
 const root = dirname(dirname(fileURLToPath(import.meta.url)))
 const reports = resolve(arg('reports', join(homedir(), '.village', 'engine', 'blocks', 'reports.jsonl')))
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.ts': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.woff2': 'font/woff2', '.wav': 'audio/wav', '.png': 'image/png', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.mp4': 'video/mp4' }
+/** The engine servers' types (http-util.mjs), and the clips the kit's pages play. */
+const typeOf = (file) => mimeOf(file) ?? (extname(file).toLowerCase() === '.mp4' ? 'video/mp4' : undefined)
 
 export function serve(port = 5990, host = '127.0.0.1') {
   mkdirSync(dirname(reports), { recursive: true })
-  const server = createServer((req, res) => {
+  const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x'), no = (status, why) => { res.writeHead(status, { 'Content-Type': 'text/plain' }); res.end(why) }
     if (!named(req.headers.host)) return no(403, 'not by that name')
     if (req.method === 'POST' && url.pathname === '/report') {
@@ -43,10 +44,10 @@ export function serve(port = 5990, host = '127.0.0.1') {
     if (path.endsWith('/')) path += 'index.html'
     const rel = normalize(path).replace(/^[/\\]+/, ''), file = join(root, rel)
     // Of the engine only what the proof's pages and the kit's load.
-    if (!['blocks', 'probe', 'kit', 'landing', 'page', 'core'].includes(rel.split(sep)[0]) || rel.split(sep).some((p) => p === '..' || p === 'node_modules' || p.startsWith('.')) || !(extname(rel) in TYPES) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found') }
-    let body = readFileSync(file)
-    if (extname(rel) === '.ts') { try { body = stripTypeScriptTypes(body.toString('utf8')) } catch (e) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end(`${rel}: ${e.message}`) } }
-    res.writeHead(200, { 'Content-Type': TYPES[extname(rel)], 'Cache-Control': 'no-store' })
+    if (!['blocks', 'probe', 'kit', 'landing', 'page', 'core'].includes(rel.split(sep)[0]) || rel.split(sep).some((p) => p === '..' || p === 'node_modules' || p.startsWith('.')) || !typeOf(rel) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('not found') }
+    let body
+    try { body = extname(rel) === '.ts' ? await readStrippedTs(file) : readFileSync(file) } catch (e) { res.writeHead(500, { 'Content-Type': 'text/plain' }); return res.end(`${rel}: ${e.message}`) }
+    res.writeHead(200, { 'Content-Type': typeOf(rel), 'Cache-Control': 'no-store' })
     res.end(body)
   })
   return new Promise((done) => server.listen(port, host, () => done({ url: `http://${host}:${server.address().port}`, reports, stop: () => server.close() })))
