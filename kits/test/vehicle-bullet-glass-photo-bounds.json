@@ -1,0 +1,125 @@
+{
+  "about": "Reference bullet entry holes in a laminated vehicle windscreen, measured by kits/test/bullet-glass-photo-measure.mjs with kits/test/bullet-hole-measure.mjs (#2266). Photos are not in the repo. Luminance is linear light (sRGB pixels linearised). Rings are in hole radii R: core r<=0.5R, collar 1.25R..2.5R, glass 6R..9R; statistic is the median. Bounds = smallest measured value x margin. Bounds use the outside views only: the gate renders the pane from outside, and an inside view is lit from behind (recorded for comparison).",
+  "photos": [
+    {
+      "file": "66486485.jpg",
+      "url": "https://commons.wikimedia.org/w/index.php?curid=66486485",
+      "author": "shankar s. from Dubai, United Arab Emirates (Flickr)",
+      "license": "CC BY 2.0",
+      "subject": "Front view of a shot UN light utility vehicle's laminated windscreen in a war museum, several rifle entry holes",
+      "size": [
+        4288,
+        2848
+      ],
+      "holes": [
+        {
+          "approx": [
+            2517,
+            304
+          ],
+          "search": 22,
+          "measured": {
+            "cx": 2517.0083,
+            "cy": 303.2,
+            "radius": 6.1804,
+            "core": 0.0044,
+            "collar": 0.4174,
+            "glass": 0.1022,
+            "michelson": 0.9792,
+            "collarToGlass": 4.0824
+          }
+        },
+        {
+          "approx": [
+            3093,
+            465
+          ],
+          "search": 26,
+          "measured": {
+            "cx": 3094.3056,
+            "cy": 466.9618,
+            "radius": 13.5406,
+            "core": 0.0085,
+            "collar": 0.4688,
+            "glass": 0.0172,
+            "michelson": 0.9642,
+            "collarToGlass": 27.2055
+          }
+        },
+        {
+          "approx": [
+            1916,
+            639
+          ],
+          "search": 24,
+          "measured": {
+            "cx": 1917.3095,
+            "cy": 645.2321,
+            "radius": 10.5399,
+            "core": 0.0421,
+            "collar": 0.3508,
+            "glass": 0.0152,
+            "michelson": 0.7855,
+            "collarToGlass": 23.1356
+          }
+        },
+        {
+          "approx": [
+            2398,
+            637
+          ],
+          "search": 22,
+          "measured": {
+            "cx": 2400.1925,
+            "cy": 638.3789,
+            "radius": 7.1588,
+            "core": 0.0095,
+            "collar": 0.5184,
+            "glass": 0.0515,
+            "michelson": 0.9641,
+            "collarToGlass": 10.0678
+          }
+        }
+      ],
+      "view": "outside"
+    },
+    {
+      "file": "66486494.jpg",
+      "url": "https://commons.wikimedia.org/w/index.php?curid=66486494",
+      "author": "shankar s. from Dubai, United Arab Emirates (Flickr)",
+      "license": "CC BY 2.0",
+      "subject": "The same windscreen seen from the driver's side, one entry hole against the bright hall behind it",
+      "view": "inside",
+      "size": [
+        4288,
+        2848
+      ],
+      "holes": [
+        {
+          "approx": [
+            2260,
+            825
+          ],
+          "search": 22,
+          "measured": {
+            "cx": 2261.618,
+            "cy": 830.3567,
+            "radius": 10.6451,
+            "core": 0.0188,
+            "collar": 0.3524,
+            "glass": 0.2895,
+            "michelson": 0.8985,
+            "collarToGlass": 1.2173
+          }
+        }
+      ]
+    }
+  ],
+  "bounds": {
+    "margin": 0.75,
+    "measuredMinMichelson": 0.7855,
+    "measuredMinCollarToGlass": 4.0824,
+    "minMichelson": 0.589,
+    "minCollarToGlass": 3.062
+  }
+}
