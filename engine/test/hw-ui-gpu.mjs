@@ -1120,7 +1120,8 @@ await check('the Car Podium gives the canvas the whole viewport while the pass d
   const panel = new El('div', { id: 'podium-panel', 'data-vx-surface': 'hardware', 'data-vx-gpu-ready': '', class: 'vx-machined' }, [700, 20, 250, 500])
   panel.append(new El('button', { class: 'vx-hw-key' }, [710, 40, 80, 30]))
   doc.body.append(panel)
-  assert.match(podium, /html\[data-vx-hwui="1"\] body:has\(#podium-panel:not\(\[hidden\]\)\) > canvas:first-of-type \{ height: 100dvh;/, 'the phone shelf also samples the stage')
+  // On a phone the canvas starts one shelf above the window (#2324) and still ends at its foot, so the shelf lies on it.
+  assert.match(podium, /html\[data-vx-hwui="1"\] body:has\(#podium-panel:not\(\[hidden\]\)\) > canvas:first-of-type \{\s*top: calc\(-1 \* var\(--podium-shelf, 0px\)\);\s*height: calc\(var\(--app-h, 100dvh\) \+ var\(--podium-shelf, 0px\)\);/, 'the phone shelf also samples the stage')
   // Narrowed canvas (the rail beside it): the panel stays CSS. Whole viewport: the panel is drawn and marked.
   const narrow = { ...canvas, width: 1300, getBoundingClientRect: () => ({ left: 0, top: 0, width: 650, height: 540, right: 650, bottom: 540 }) }
   const a = createHwUiAdapter({ canvas: narrow, doc }); assert.equal(a.sync().length, 0); a.destroy()
