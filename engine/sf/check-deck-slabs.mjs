@@ -9,124 +9,162 @@
 // stops against it. check-highway-grades.mjs never sees it: it skips every lane sample with a deck over it and reads
 // only the #1824 corridor.
 //
-// For each ground motorway way (bridge=no, tunnel=no, layer 0) in the release's street graphs, sample its lanes every
-// metre along and at five offsets across, and ask the core for any layer-1..4 deck there (the road rides any layer-0
-// deck under it, so that counts as its ground). A deck whose driving
-// surface is 2..25 cells (20 cm to 2.5 m) over the ground is a slab sample. A tile fails with SLAB_MIN or more. Lane
-// samples within LANDING cells of a bridge way's end are left out, where a ground road meets its own bridge's deck.
+// For each ground motorway way (bridge=no, tunnel=no, layer 0) in the release's street graphs, sample it every metre
+// along at the centre of each of its lanes (LANE cells wide, so a five-lane carriageway is read at 0, ±3.5 and ±7 m),
+// and ask the core for any layer-1..4 deck there (the road rides any layer-0 deck under it, so that counts as its
+// ground). A deck whose driving surface is 2..25 cells (20 cm to 2.5 m) over the ground is a slab sample. A tile fails
+// with SLAB_MIN or more. Lane samples within LANDING cells of a bridge way's end are left out, where a ground road
+// meets its own bridge's deck. A way's segment is read once, whichever way round and whichever square's graph lists it.
 import { parseArgs } from 'node:util'
 import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const here = new URL('..', import.meta.url).pathname
-const { values: options } = parseArgs({
-  options: { dist: { type: 'string' }, core: { type: 'string' }, tiles: { type: 'string' }, json: { type: 'string' } },
-})
-const TILE = 2500
-const SLAB_LO = 2, SLAB_HI = 25, SLAB_MIN = 20, LANDING = 60
+export const TILE = 2500
+export const LANE = 35
+export const SLAB_LO = 2, SLAB_HI = 25, SLAB_MIN = 20, LANDING = 60
 
-const dist = resolve(options.dist ?? join(here, 'dist-sf'))
-const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
-const release = join(dist, 'sf', 'releases', pointer.release)
-const l0 = join(release, 'tiles', '0')
-const only = options.tiles ? new Set(options.tiles.split(',').map((t) => t.trim())) : null
-
-const { instance } = await WebAssembly.instantiate(readFileSync(resolve(options.core ?? join(here, 'page/core.wasm'))), {})
-const api = instance.exports
-if (!api.surface4_at || !api.bay_bridge_y) throw Error('core.wasm lacks surface4_at or bay_bridge_y (npm --prefix engine run core)')
-const give = (bytes, fn, what) => {
-  const at = api.bay_room(bytes.length)
-  new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
-  if (!(fn() > 0)) throw Error(`${what}: rejected by the core`)
+/** Signed offsets (cells) of each lane's centre across a carriageway of `lanes` lanes. */
+export const laneOffsets = (lanes) => {
+  const n = Math.max(1, Math.round(Number(lanes) || 1))
+  return Array.from({ length: n }, (_, k) => (k - (n - 1) / 2) * LANE)
 }
-api.bay_begin()
-give(readFileSync(join(dist, 'bay', 'kerbs.bin')), api.bay_kerbs, 'kerbs.bin')
-give(readFileSync(join(dist, 'bay', 'bridges.bin')), api.bay_bridges, 'bridges.bin')
 
-// Ground motorway segments, one per (way, node pair); a way split across two squares' graphs is counted once.
-const segs = new Map()
-const landings = []
-for (const f of readdirSync(join(release, 'graph')).filter((f) => f.endsWith('.json'))) {
-  const g = JSON.parse(readFileSync(join(release, 'graph', f), 'utf8'))
-  for (const r of g.roads ?? []) {
-    if (r.bridge === 'yes' && r.line?.length >= 2) landings.push(r.line[0], r.line.at(-1))
-    if (!/^motorway(_link)?$/.test(r.highway ?? '') || r.bridge === 'yes' || r.tunnel === 'yes' || Number(r.layer ?? 0) !== 0) continue
-    if (!r.line || r.line.length < 2) continue
-    const [way, n0, n1] = String(r.id).split('/')
-    const key = n0 < n1 ? `${way}/${n0}/${n1}` : `${way}/${n1}/${n0}`
-    if (!segs.has(key)) segs.set(key, { way, name: r.name ?? '', lanes: r.lanes || 1, hw: r.highway, line: r.line })
+/** One key for a way's segment whichever way round its graph lists the two nodes (ids compared as numbers). */
+export const segmentKey = (id) => {
+  const [way, a, b] = String(id).split('/')
+  const [lo, hi] = BigInt(a) <= BigInt(b) ? [a, b] : [b, a]
+  return `${way}/${lo}/${hi}`
+}
+
+/** Ground motorway segments, and the ends of every bridge way, from street graphs (each with a `roads` array). */
+export function groundSegments(graphs) {
+  const segs = new Map()
+  const landings = []
+  for (const g of graphs) {
+    for (const r of g.roads ?? []) {
+      if (r.bridge === 'yes' && r.line?.length >= 2) landings.push(r.line[0], r.line.at(-1))
+      if (!/^motorway(_link)?$/.test(r.highway ?? '') || r.bridge === 'yes' || r.tunnel === 'yes' || Number(r.layer ?? 0) !== 0) continue
+      if (!r.line || r.line.length < 2) continue
+      const key = segmentKey(r.id)
+      if (!segs.has(key)) segs.set(key, { way: key.split('/')[0], name: r.name ?? '', lanes: r.lanes || 1, hw: r.highway, line: r.line })
+    }
   }
+  return { segs, landings }
 }
 
-// Tiles are loaded lazily, at most HELD at a time, oldest dropped first.
-const HELD = 24
-const held = new Map()
-const tileOf = (x, z) => `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
-const load = (key) => {
-  if (held.has(key)) return true
-  const path = join(l0, key + '.bay')
-  if (!existsSync(path)) return false
-  if (held.size >= HELD) {
-    const [k, a] = held.entries().next().value
-    api.bay_drop(...a)
-    held.delete(k)
-  }
-  const bytes = readFileSync(path)
-  const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
-  give(bytes, api.bay_load, key)
-  held.set(key, [h[6], h[7], h[4]])
-  return true
-}
-
-const perTile = new Map()
-let samples = 0
-for (const s of segs.values()) {
-  for (let i = 0; i + 1 < s.line.length; i++) {
-    const [a, b] = [s.line[i], s.line[i + 1]]
-    const len = Math.hypot(b[0] - a[0], b[1] - a[1])
-    if (len < 1) continue
-    const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len
-    const half = Math.max(17, s.lanes * 17.5 * 0.5) - 8
-    for (let d = 0; d <= len; d += 10) {
-      const cx = a[0] + ux * d, cz = a[1] + uz * d
-      if (landings.some(([lx, lz]) => Math.abs(lx - cx) < LANDING && Math.abs(lz - cz) < LANDING && Math.hypot(lx - cx, lz - cz) < LANDING)) continue
-      for (const f of [-1, -0.5, 0, 0.5, 1]) {
-        const x = Math.round(a[0] + ux * d - uz * half * f)
-        const z = Math.round(a[1] + uz * d + ux * half * f)
-        const key = tileOf(x, z)
-        if (only && !only.has(key)) continue
-        if (!load(key)) continue
-        // A layer-0 deck under the lane (an untagged overpass or an approach span) is the road the lane rides.
-        const own = api.bay_bridge_y(x, z, 0)
-        const ground = Math.max(api.surface4_at(x, z) / 4, own > -1e8 ? own : -Infinity)
-        if (!Number.isFinite(ground) || ground < -1e6) continue
-        samples++
-        const t = perTile.get(key) ?? { tile: key, samples: 0, slabs: 0, worst: null }
-        t.samples++
-        let slab = null
-        for (let layer = 1; layer <= 4; layer++) {
-          const y = api.bay_bridge_y(x, z, layer)
-          if (y < -1e8) continue
-          const over = y - ground
-          if (over >= SLAB_LO && over <= SLAB_HI && (!slab || over > slab.over)) slab = { over, x, z, way: s.way, name: s.name }
+/**
+ * Slab samples per tile. `probe(x, z, tile)` returns null where nothing is loaded, else `{ ground, decks }`: the
+ * ground height and the driving-surface height of each layer-1..4 deck there, in cells.
+ */
+export function countSlabs(segs, landings, probe, only = null) {
+  const perTile = new Map()
+  let samples = 0
+  for (const s of segs.values()) {
+    const offsets = laneOffsets(s.lanes)
+    for (let i = 0; i + 1 < s.line.length; i++) {
+      const [a, b] = [s.line[i], s.line[i + 1]]
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (len < 1) continue
+      const ux = (b[0] - a[0]) / len, uz = (b[1] - a[1]) / len
+      for (let d = 0; d <= len; d += 10) {
+        const cx = a[0] + ux * d, cz = a[1] + uz * d
+        if (landings.some(([lx, lz]) => Math.abs(lx - cx) < LANDING && Math.abs(lz - cz) < LANDING && Math.hypot(lx - cx, lz - cz) < LANDING)) continue
+        for (const off of offsets) {
+          const x = Math.round(cx - uz * off)
+          const z = Math.round(cz + ux * off)
+          const key = `${Math.floor(x / TILE)}_${Math.floor(z / TILE)}`
+          if (only && !only.has(key)) continue
+          const at = probe(x, z, key)
+          if (!at || !Number.isFinite(at.ground)) continue
+          samples++
+          const t = perTile.get(key) ?? { tile: key, samples: 0, slabs: 0, worst: null }
+          t.samples++
+          let slab = null
+          for (const y of at.decks) {
+            const over = y - at.ground
+            if (over >= SLAB_LO && over <= SLAB_HI && (!slab || over > slab.over)) slab = { over, x, z, off, way: s.way, name: s.name }
+          }
+          if (slab) {
+            t.slabs++
+            if (!t.worst || slab.over > t.worst.over) t.worst = slab
+          }
+          perTile.set(key, t)
         }
-        if (slab) {
-          t.slabs++
-          if (!t.worst || slab.over > t.worst.over) t.worst = slab
-        }
-        perTile.set(key, t)
       }
     }
   }
+  return { samples, tiles: [...perTile.values()].sort((p, q) => q.slabs - p.slabs) }
 }
 
-const tiles = [...perTile.values()].sort((p, q) => q.slabs - p.slabs)
-const failing = tiles.filter((t) => t.slabs >= SLAB_MIN)
-console.log(`check-deck-slabs (release ${pointer.release.slice(0, 12)}): ${segs.size} ground motorway segments, ${tiles.length} tiles, ${samples} lane samples`)
-for (const t of tiles.filter((t) => t.slabs > 0).slice(0, 25)) {
-  const w = t.worst
-  console.log(`  ${t.slabs >= SLAB_MIN ? 'FAIL' : 'ok  '} 0/${t.tile}: ${t.slabs}/${t.samples} lane samples under a deck ${SLAB_LO * 10}-${SLAB_HI * 10} cm up; worst ${(w.over * 10).toFixed(0)} cm on way ${w.way} (${w.name})`)
+async function main() {
+  const here = new URL('..', import.meta.url).pathname
+  const { values: options } = parseArgs({
+    options: { dist: { type: 'string' }, core: { type: 'string' }, tiles: { type: 'string' }, json: { type: 'string' } },
+  })
+  const dist = resolve(options.dist ?? join(here, 'dist-sf'))
+  const pointer = JSON.parse(readFileSync(join(dist, 'sf', 'current.json'), 'utf8'))
+  const release = join(dist, 'sf', 'releases', pointer.release)
+  const l0 = join(release, 'tiles', '0')
+  const only = options.tiles ? new Set(options.tiles.split(',').map((t) => t.trim())) : null
+
+  const { instance } = await WebAssembly.instantiate(readFileSync(resolve(options.core ?? join(here, 'page/core.wasm'))), {})
+  const api = instance.exports
+  if (!api.surface4_at || !api.bay_bridge_y) throw Error('core.wasm lacks surface4_at or bay_bridge_y (npm --prefix engine run core)')
+  const give = (bytes, fn, what) => {
+    const at = api.bay_room(bytes.length)
+    new Uint8Array(api.memory.buffer, at, bytes.length).set(bytes)
+    if (!(fn() > 0)) throw Error(`${what}: rejected by the core`)
+  }
+  api.bay_begin()
+  give(readFileSync(join(dist, 'bay', 'kerbs.bin')), api.bay_kerbs, 'kerbs.bin')
+  give(readFileSync(join(dist, 'bay', 'bridges.bin')), api.bay_bridges, 'bridges.bin')
+
+  const graphs = readdirSync(join(release, 'graph')).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(release, 'graph', f), 'utf8')))
+  const { segs, landings } = groundSegments(graphs)
+
+  // Tiles are loaded lazily, at most HELD at a time, oldest dropped first.
+  const HELD = 24
+  const held = new Map()
+  const load = (key) => {
+    if (held.has(key)) return true
+    const path = join(l0, key + '.bay')
+    if (!existsSync(path)) return false
+    if (held.size >= HELD) {
+      const [k, a] = held.entries().next().value
+      api.bay_drop(...a)
+      held.delete(k)
+    }
+    const bytes = readFileSync(path)
+    const h = new Int32Array(bytes.buffer, bytes.byteOffset, 16)
+    give(bytes, api.bay_load, key)
+    held.set(key, [h[6], h[7], h[4]])
+    return true
+  }
+  const probe = (x, z, key) => {
+    if (!load(key)) return null
+    // A layer-0 deck under the lane (an untagged overpass or an approach span) is the road the lane rides.
+    const own = api.bay_bridge_y(x, z, 0)
+    const ground = Math.max(api.surface4_at(x, z) / 4, own > -1e8 ? own : -Infinity)
+    if (!Number.isFinite(ground) || ground < -1e6) return null
+    const decks = []
+    for (let layer = 1; layer <= 4; layer++) {
+      const y = api.bay_bridge_y(x, z, layer)
+      if (y > -1e8) decks.push(y)
+    }
+    return { ground, decks }
+  }
+
+  const { samples, tiles } = countSlabs(segs, landings, probe, only)
+  const failing = tiles.filter((t) => t.slabs >= SLAB_MIN)
+  console.log(`check-deck-slabs (release ${pointer.release.slice(0, 12)}): ${segs.size} ground motorway segments, ${tiles.length} tiles, ${samples} lane samples`)
+  for (const t of tiles.filter((t) => t.slabs > 0).slice(0, 40)) {
+    const w = t.worst
+    console.log(`  ${t.slabs >= SLAB_MIN ? 'FAIL' : 'ok  '} 0/${t.tile}: ${t.slabs}/${t.samples} lane samples under a deck ${SLAB_LO * 10}-${SLAB_HI * 10} cm up; worst ${(w.over * 10).toFixed(0)} cm on way ${w.way} (${w.name})`)
+  }
+  if (options.json) writeFileSync(options.json, JSON.stringify({ release: pointer.release, samples, tiles }, null, 2))
+  console.log(`${failing.length ? 'FAIL' : 'pass'}: ${failing.length} tiles with ${SLAB_MIN}+ slab samples over ground motorway lanes`)
+  process.exit(failing.length ? 1 : 0)
 }
-if (options.json) writeFileSync(options.json, JSON.stringify({ release: pointer.release, samples, tiles }, null, 2))
-console.log(`${failing.length ? 'FAIL' : 'pass'}: ${failing.length} tiles with ${SLAB_MIN}+ slab samples over ground motorway lanes`)
-process.exit(failing.length ? 1 : 0)
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main()
