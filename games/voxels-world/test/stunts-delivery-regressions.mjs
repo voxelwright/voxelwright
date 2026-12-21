@@ -14,6 +14,7 @@
 //
 //   node games/voxels-world/test/stunts-delivery-regressions.mjs
 import assert from 'node:assert/strict'
+import { getEventListeners } from 'node:events'
 
 // Minimal browser-event & DOM shim for `delivery.ts` and `stunts.ts` in Node.
 const eventBus = new EventTarget()
@@ -836,6 +837,28 @@ console.log('13. Delivery: browsing upgrades while driving never shrinks CargoBa
   const want = (n) => Math.max(0, Math.round(n)).toLocaleString('en-US')
   ok(cases.every((n) => fmtScore(n) === want(n)), `stunt scores read as en-US writes them (${cases.map(fmtScore).join(' ')})`)
   ok(!/Intl/.test(String(fmtScore)) && String(fmtScore).indexOf('toLocaleString') > String(fmtScore).indexOf('1e21'), 'and a score under 1e21 is written without Intl')
+}
+
+// The public controller can generate a preview off shift. Dispatch clears it
+// on the next frame, and a new shift must use the current order list (#2240).
+{
+  const beforeKeys = getEventListeners(eventBus, 'keydown')
+  const { ctrl } = makeDeliveryHarness()
+  const preview = ctrl.generateOffer({ pizza: true })
+  ctrl.frame(1 / 60, 0)
+  ok(!ctrl.offers.length && !ctrl.acceptOffer(preview.id), 'off-shift previews expire on the next frame')
+  ctrl.startShift({ focus: 'supermarkets' })
+  const market = ctrl.offers[0]
+  assert.ok(market.isSupermarket && ctrl.acceptOffer(market.id))
+  ctrl.resetProgress()
+  ctrl.startShift({ focus: 'restaurants' })
+  const fresh = ctrl.offers[0]
+  assert.ok(ctrl.shift.focus === 'restaurants' && ctrl.acceptOffer(fresh.id))
+  ok(ctrl.activeOrders.length === 1 && ctrl.activeOrders[0] === fresh &&
+    ctrl.routeStops.length === 2 && ctrl.routeStops.every(stop => stop.orderId === fresh.id) &&
+    ctrl.orderRemainingSeconds(market.id) === 0, 'dispatch, clocks and GPS agree after reset and clock-in')
+  ctrl.destroy()
+  assert.deepEqual(getEventListeners(eventBus, 'keydown'), beforeKeys, 'destroy detaches the fallback interact key')
 }
 
 console.log(`stunts-delivery-regressions: ${passed} checks passed`)
