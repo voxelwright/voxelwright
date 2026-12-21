@@ -367,6 +367,10 @@ export function mountWorkbench(doc, win, { signal, openGpu, mountMap, playSound 
   for (const event of ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'keyup', 'input', 'focusin', 'focusout', 'change', 'scroll']) {
     body.addEventListener(event, () => schedule(320), { capture: true, passive: true, signal })
   }
+  // The light on a hovered key is drawn, so a resting page needs a frame to show it.
+  for (const event of ['pointerover', 'pointerout']) {
+    body.addEventListener(event, e => { if (e.target.closest('.vx-craft-key, .vx-hw-key')) schedule(320) }, { passive: true, signal })
+  }
   // a toggle's words click its input too: the cue is for the input, once
   listen(body, 'click', event => { if (event.target.closest('button, a, input[type="checkbox"]')) cue() })
   listen(win, 'scroll', () => schedule(50))

@@ -292,7 +292,7 @@
   .ui-kit[data-preview="desktop"] .ui-card[data-card="paint"] .ui-specimen { padding-block: 8px; }
   .ui-kit[data-preview="desktop"] .ui-card[data-card="tachometer"] .ui-specimen { padding: 8px; }
   .ui-kit[data-preview="desktop"] .ui-card .dh-dial { width: 247px; }
-  .ui-kit[data-preview="desktop"] .paint-bay { --g-chip: 44px; }
+  .ui-kit[data-preview="desktop"] .paint-bay { --g-chip: 44px; --g-tab: 27px; --g-finish: 27px; }
 }
 @media (min-width: 721px) {
   /* a narrow card has no room for its tag beside its name */

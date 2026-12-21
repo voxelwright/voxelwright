@@ -16,17 +16,18 @@ const settle = p => p.evaluate(async () => {
   await document.fonts.ready
   for (let i = 0; i < 4; i++) await new Promise(requestAnimationFrame)
 })
-// A photograph of what stands now: the mirrored canvas (mirrorPage) lags the page by a readback, in each frame.
-const shoot = async (p, path) => {
-  await Promise.all(p.frames().map(f => f.evaluate(() => globalThis.__vwMirrorFlush?.(2000)).catch(() => {})))
+// The mirrored canvas (mirrorPage) lags the page by a readback, in each frame of it.
+const caughtUp = async p => {
+  await Promise.all(p.frames().map(f => f.evaluate(() => globalThis.__vwMirrorFlush?.(500)).catch(() => {})))
   await settle(p)
-  await p.screenshot({ path })
 }
+const shoot = async (p, path) => { await caughtUp(p); await p.screenshot({ path }) }
 
 // Measure from the screenshot, including the GPU underlay and CSS paint.
 // Sampling an element's computed colour misses a black or missing GPU layer.
 async function pixels(p, selector) {
   const part = typeof selector === 'string' ? p.locator(selector).first() : selector
+  await caughtUp(p)
   const png = await part.screenshot()
   return p.evaluate(async data => {
     const img = new Image()
@@ -116,7 +117,7 @@ async function exerciseKit(p) {
   await p.mouse.up()
   await p.waitForTimeout(400)
   const back = await pixels(p, key)
-  check(delta(up, down) > 2 && delta(up, back) < 1, 'the raised cap sinks and returns to its original pixels')
+  check(delta(up, down) > 2 && delta(up, back) < 1, 'the raised cap sinks and returns to its original pixels (' + delta(up, down).toFixed(2) + ' down, ' + delta(up, back).toFixed(2) + ' back)')
   const paints = new Set()
   for (const preset of Object.keys(HARDWARE_PRESETS)) {
     await p.locator('[data-ui-theme]').first().selectOption(preset)
@@ -360,7 +361,8 @@ for (const [width, height] of [[1440, 828], [390, 740], [844, 390]]) {
           return rail.width >= innerWidth * .13 && rail.width <= innerWidth * .17 &&
             bottom >= innerHeight * .92 && bottom <= innerHeight &&
             canvas.width === innerWidth * devicePixelRatio && canvas.height === innerHeight * devicePixelRatio
-        }), 'the large desktop kit fills the screen with a full-resolution canvas and keeps both rows in view')
+        }), 'the large desktop kit fills the screen with a full-resolution canvas and keeps both rows in view ' +
+          JSON.stringify(await p.locator('.ui-cards').boundingBox()))
         if (out) await shoot(p, join(out, 'kit2000.png'))
         await p.setViewportSize({ width, height })
         await settle(p)
