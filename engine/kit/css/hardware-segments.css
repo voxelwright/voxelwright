@@ -88,6 +88,8 @@
   }
   .vx-craft-link[aria-current] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
   .vx-craft-count { margin-inline-start: auto; color: var(--vx-craft-dim); font: 500 .75rem/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+  /* on the lit row it is read against the lamp's light, so it takes the row's own ink */
+  .vx-craft-link[aria-current] .vx-craft-count { color: inherit; }
 
   @media (hover: hover) and (pointer: fine) {
     .vx-craft-seg:hover:not(:disabled) { filter: brightness(1.12); }

@@ -116,7 +116,7 @@ fn shadeKeycap(p: Prim, amb: vec3f) -> Shaded {
   let light = amb * mix(0.55, 0.40 - 0.30 * max(slope.y, 0.0), wall) + vec3f((facesKey + bounce) * keyLvl);
   let env = envSpec(p.px, n, rough, p.depth + 10.0 * s, amb) * frCap * (1.0 - rough * 0.6);
   // A dyed plastic is deeper where less light reaches it. Without this the display curve bleaches a vivid cap.
-  let vivid = select(vec3f(1.0), mix(vec3f(1.45, 1.0, 0.78), vec3f(1.12, 0.66, 0.95), glaze), primary && !moulded);
+  let vivid = select(vec3f(1.0), mix(vec3f(1.56, 1.30, 0.92), vec3f(1.12, 0.66, 0.95), glaze), primary && !moulded);
   var cap = (capBase * vivid * light * (vec3f(1.0) - frCap) + env + keySpec(n, max(rough, 0.42), vec3f(0.04)) * keyLvl) * ao;
   if (TRANSLUCENT && capTrans > 0.05) {
     let clear = capTrans > 0.7;

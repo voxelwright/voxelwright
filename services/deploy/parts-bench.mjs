@@ -2,6 +2,7 @@
 // WebGPU pass on the right, in the finishes asked for. One picture a part, at twice size, to hold beside a design.
 //   node services/deploy/parts-bench.mjs --out <dir> [--part key,lamp] [--finish obsidian-walnut,glossy-white-ceramic]
 //   node services/deploy/parts-bench.mjs --out <dir> --html      only the page, to open in a browser
+// It also measures every legend against the pixels drawn under it, on both sides, and exits 1 under 4.5:1.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -33,7 +34,7 @@ export const PARTS = {
 <div class="row"><span class="vx-craft-meter" style="inline-size:210px">${Array.from({ length: 12 }, (_, i) => `<i${i < 8 ? ' data-on' : ''}></i>`).join('')}</span><span class="vx-craft-meter" style="inline-size:120px">${'<i></i>'.repeat(12)}</span></div>`,
   segments: `<div class="row"><div class="vx-craft-strip">${['Off', 'Steady', 'Spectrum'].map((s, i) => `<button type="button" class="vx-craft-seg" aria-pressed="${i === 1}">${s}</button>`).join('')}</div></div>
 <div class="row"><div class="vx-craft-strip">${Object.entries({ 'obsidian-walnut': 'Obsidian', 'atomic-purple': 'Purple', 'atomic-jade': 'Jade', 'glossy-white-ceramic': 'Ceramic' }).map(([v, s], i) => `<button type="button" class="vx-craft-seg" value="${v}" aria-pressed="${!i}">${s}</button>`).join('')}</div></div>
-<div class="row"><div style="inline-size:190px"><a class="vx-craft-link" aria-current="page">All Notes<span class="vx-craft-count">5</span></a><a class="vx-craft-link">Hardware UI</a></div></div>`,
+<div class="row"><div style="inline-size:190px"><a class="vx-craft-link" aria-current="page">All Notes<span class="vx-craft-count">5</span></a><a class="vx-craft-link">Hardware UI<span class="vx-craft-count">3</span></a></div></div>`,
   dial: `<div class="row">${dial(0)}${dial(0.5)}${dial(1)}<span class="vx-craft-knob-mount"><span class="vx-craft-dial-face"></span><span class="vx-craft-knob" style="--vx-craft-position:.86"></span></span>
 <span style="zoom:2.4">${dial(0.4)}</span></div>`,
   slide: `<div class="row">${toggle(true)}${toggle(false)}${toggle(true, 'disabled')}<span style="zoom:2.4">${toggle(true)}</span></div>
@@ -60,6 +61,44 @@ body { margin: 0; display: grid; grid-template-columns: 560px 560px; background:
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; } .wide > * { inline-size: 320px; }
 .row > .vx-craft-key { min-inline-size: 100px; min-block-size: 50px; --vx-craft-facet: 6px; } .tiny > .vx-craft-key { min-block-size: 28px; min-inline-size: 54px; --vx-craft-facet: 3px; } .big > .vx-craft-key { min-inline-size: 160px; min-block-size: 82px; --vx-craft-facet: 9px; }
 </style><body>${board(false)}${board(true)}<script type="module" src="gpu.js"></script>`
+}
+
+/**
+ * In the page: every printed word of a part that can be used, with its contrast against what is drawn under it.
+ * `shot` is the page with its words hidden, so a gradient, a lamp or a shader counts as the eye gets it. The figure
+ * is the tenth percentile over the word's own box: a highlight a few pixels wide does not decide it.
+ */
+async function legendContrast(shot) {
+  const img = new Image(); img.src = shot; await img.decode()
+  const canvas = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), c = canvas.getContext('2d', { willReadFrequently: true })
+  c.drawImage(img, 0, 0)
+  const dot = Object.assign(document.createElement('canvas'), { width: 1, height: 1 }).getContext('2d', { willReadFrequently: true })
+  const lin = (v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
+  const lum = (r, g, b) => 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  const scale = img.width / innerWidth, found = []
+  for (const board of document.querySelectorAll('.board')) {
+    const words = document.createTreeWalker(board, NodeFilter.SHOW_TEXT)
+    for (let node; (node = words.nextNode());) {
+      const el = node.parentElement, text = node.data.trim()
+      if (!text || el.closest(':disabled, [aria-disabled="true"], label:has(:disabled)')) continue
+      const range = document.createRange(); range.selectNodeContents(node)
+      const box = range.getBoundingClientRect(), style = getComputedStyle(el)
+      if (box.width < 1 || style.visibility === 'hidden') continue
+      let alpha = 1
+      for (let e = el; e && e !== board; e = e.parentElement) alpha *= +getComputedStyle(e).opacity
+      dot.clearRect(0, 0, 1, 1); dot.fillStyle = style.color; dot.fillRect(0, 0, 1, 1)
+      const [r, g, b, a] = dot.getImageData(0, 0, 1, 1).data, ink = alpha * a / 255
+      const { data } = c.getImageData(Math.round(box.x * scale), Math.round((box.y + scrollY) * scale), Math.max(1, Math.round(box.width * scale)), Math.max(1, Math.round(box.height * scale)))
+      const ratios = []
+      for (let i = 0; i < data.length; i += 4) {
+        const under = lum(data[i], data[i + 1], data[i + 2]), over = lum(...[r, g, b].map((v, k) => v * ink + data[i + k] * (1 - ink)))
+        ratios.push((Math.max(under, over) + 0.05) / (Math.min(under, over) + 0.05))
+      }
+      ratios.sort((x, y) => x - y)
+      found.push({ side: board.hasAttribute('data-vx-gpu-ready') ? 'WebGPU' : 'CSS', part: el.closest('[data-part]').dataset.part, text, where: el.className || el.tagName.toLowerCase(), ratio: ratios[Math.floor(ratios.length / 10)] })
+    }
+  }
+  return found
 }
 
 const arg = (name) => { const i = process.argv.indexOf('--' + name); return i > 0 ? process.argv[i + 1] : undefined }
@@ -133,7 +172,13 @@ document.documentElement.dataset.gpu = root.getAttribute('data-vx-gpu') ?? 'off'
         const box = await page.locator(`[data-part="${p}"]`).first().boundingBox()
         await page.screenshot({ path: join(out, `${f}-${p}.png`), clip: { x: 0, y: box.y, width: 1120, height: box.height } })
       }
-      console.log(`${f}: ${parts.length} parts, WebGPU ${gpu === '1' ? 'on' : gpu}`)
+      const hide = await page.addStyleTag({ content: '.board * { -webkit-text-fill-color: transparent !important; text-decoration-color: transparent !important; text-shadow: none !important; }' })
+      const shot = 'data:image/png;base64,' + (await page.screenshot()).toString('base64')
+      await hide.evaluate((e) => e.remove())
+      const words = await page.evaluate(legendContrast, shot), faint = words.filter((w) => w.ratio < 4.5)
+      console.log(`${f}: ${parts.length} parts, WebGPU ${gpu === '1' ? 'on' : gpu}, ${words.length} legends, faintest ${Math.min(...words.map((w) => w.ratio)).toFixed(2)}:1`)
+      for (const w of faint) console.log(`  FAINT ${w.ratio.toFixed(2)}:1  ${w.side} ${w.part} "${w.text}" (${w.where})`)
+      if (faint.length) process.exitCode = 1
     }
   } finally { await browser.close(); server.close() }
 }

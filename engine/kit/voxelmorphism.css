@@ -2924,7 +2924,7 @@ p > span.vx-figure:only-child { display: grid; }
     --vx-craft-bounce: 12%;
     --vx-craft-cap: linear-gradient(#414147, #28282c 40%, #1e1e22);
     --vx-craft-cap-ink: #fff;
-    --vx-craft-primary-ink: #220b08;
+    --vx-craft-primary-ink: #1c0a05;
     --vx-craft-primary: linear-gradient(#ff8c73, #ff4726 48%, #dc3417);
     --vx-craft-skirt: #101014;
     --vx-craft-rise: 4px;
@@ -4123,6 +4123,8 @@ canvas.vx-instrument-gpu[hidden] { display: none; }
   }
   .vx-craft-link[aria-current] { --vx-on: 1; color: var(--vx-craft-ink); font-weight: 600; background: linear-gradient(color-mix(in srgb, var(--vx-craft-tile) 92%, #fff), var(--vx-craft-tile)); box-shadow: var(--vx-raised); }
   .vx-craft-count { margin-inline-start: auto; color: var(--vx-craft-dim); font: 500 .75rem/1 var(--vx-mono, ui-monospace, monospace); font-variant-numeric: tabular-nums; }
+  /* on the lit row it is read against the lamp's light, so it takes the row's own ink */
+  .vx-craft-link[aria-current] .vx-craft-count { color: inherit; }
 
   @media (hover: hover) and (pointer: fine) {
     .vx-craft-seg:hover:not(:disabled) { filter: brightness(1.12); }
