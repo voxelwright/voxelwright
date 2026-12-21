@@ -384,6 +384,8 @@ Desktop streets load all five GLBs together when a registered car ships `<id>_hi
 
 Phones load only `<id>_base.vlod` (L1–L4), even when all five GLBs ship alongside it. Automatic base loading requires `vlodStreetReady` in the car manifest on both platforms. The Kensho Pious keeps its `pious` id in the Auto Store, Valet, traffic and saved cars. It uses the desktop GLBs while its base awaits a rig update. HSK1 street packs were retired in #2239. Use `?sculptedCar=0` to disable sculpted street cars.
 
+Car Podium and Valet show the high-detail model. A player can recolour Paymo’s body or the Delivery Scooter’s frame while their equipment keeps its own finish. The scooter portraits use overhead lighting to keep the rear wheel visible. The portrait test requires more than 1,250 paint pixels for its narrow frame and more than 5,000 for cars. All five colours are checked. Caliber Hawk Patrol is available to police and on Car Podium. Civilian traffic and Valet exclude it.
+
 ## How a release stays fixed
 
 <Warning>

@@ -195,6 +195,8 @@ export interface SculptedCarManifest {
   readonly wheelbaseMeters: number
   /** Linear base paint RGB fallback used by car reflections when no paint override is active. */
   readonly paintFallbackRgb: Vec3
+  /** Exact body finishes that accept a player respray even when the fleet package has fixed paint. */
+  readonly resprayMaterials?: readonly string[]
   /** Cabin height fraction used by car reflections proxy (`0.38` sports/coupe, `0.52` SUV/van). */
   readonly cabinFrac: number
   readonly assets: {
@@ -990,6 +992,30 @@ export const CALIBER_HAWK_MANIFEST: SculptedCarManifest = registerSculptedCar({
   vlodStreetReady: true,
 })
 
+export const CALIBER_HAWK_PATROL_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  ...CALIBER_HAWK_MANIFEST,
+  id: 'caliber_hawk_patrol',
+  displayName: 'Caliber Hawk Patrol',
+  paintFallbackRgb: [0.006512, 0.008023, 0.009721],
+  assets: {
+    near: {
+      urls: [
+        '/workbench/asset/sculpted/caliber_hawk_patrol_hi.glb',
+        'sculpted/caliber_hawk_patrol_hi.glb',
+      ],
+      sha256: 'ff31ed53d4df29dfb598bf449fb1334b6a493f941c294cc32cd4bae444e058a9',
+    },
+  },
+  materials: {
+    ...CALIBER_HAWK_MANIFEST.materials,
+    paintPatterns: [],
+    lampNodes: [
+      { pattern: '^Patrol[.]Signal[.]Red[.]', role: 'marker', emissiveRgb: [2.1, 0.013, 0.009] },
+      { pattern: '^Patrol[.]Signal[.]Blue[.]', role: 'marker', emissiveRgb: [0.016, 0.12, 2.35] },
+    ],
+  },
+})
+
 export const MARCONI_3_MANIFEST: SculptedCarManifest = registerSculptedCar({
   id: 'saloon',
   displayName: 'Marconi 3',
@@ -1243,6 +1269,21 @@ export const JAGER_T_POSE_MANIFEST: SculptedCarManifest = registerSculptedCar({
   vlodStreetReady: true,
 })
 
+export const PAYMO_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  ...JAGER_T_POSE_MANIFEST,
+  id: 'paymo',
+  displayName: 'Paymo',
+  paintFallbackRgb: [0.801, 0.812, 0.821],
+  resprayMaterials: ['Paymo • pearl white', 'Paymo • white returns'],
+  assets: {
+    near: {
+      urls: ['/workbench/asset/sculpted/paymo_hi.glb', 'sculpted/paymo_hi.glb'],
+      sha256: '4c41ef68a6523a51e919b00b75300b82462d8ee99b5f29d3c8cc410754c3365d',
+    },
+  },
+  materials: { paintPatterns: [] },
+})
+
 export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
   id: 'suv',
   displayName: 'Richter K3',
@@ -1343,5 +1384,41 @@ export const RICHTER_K3_MANIFEST: SculptedCarManifest = registerSculptedCar({
       [-2.41, 0.338, 0.64],
     ],
   },
+  vlodStreetReady: true,
+})
+
+export const SCOOTER_MANIFEST: SculptedCarManifest = registerSculptedCar({
+  id: 'scooter',
+  displayName: 'Delivery Scooter',
+  lengthMm: 1259,
+  authoredLengthMeters: 1.259,
+  wheelbaseMeters: 0.97,
+  paintFallbackRgb: [0.630757, 0.002732, 0.014444],
+  cabinFrac: 0.45,
+  assets: {
+    near: { urls: ['/workbench/asset/sculpted/scooter_hi.glb', 'sculpted/scooter_hi.glb'], sha256: null },
+  },
+  materials: {
+    paintPatterns: [{ pattern: '^Vermilion • (candy clearcoat|shadow line)$' }],
+    lampNodes: [
+      { pattern: '^Light_head_', role: 'head', emissiveRgb: [3.6, 3.9, 4.3] },
+      { pattern: '^Light_tail_', role: 'tail', emissiveRgb: [3, 0.012, 0.003] },
+      { pattern: '^Light_marker_', role: 'marker', emissiveRgb: [0.8, 0.18, 0.005] },
+    ],
+  },
+  rig: {
+    wheelPrefix: 'Wheel_', rollSuffix: '_Roll', rotorSuffix: '_Rotor',
+    cabinControls: ['Handlebar.Steering', null, null, null, null],
+    strictRig: false, steerRatio: 1,
+  },
+  door: {
+    lengthMeters: 0.59, topMeters: 0.183, outerMeters: [0, 0.183, 0.091],
+    innerMeters: [0, 0.183, 0.077], defaultOpenDegrees: 0,
+  },
+  cabin: {
+    seatOffsetMeters: [-0.095, 0.18295, 0], seatsMeters: [[-0.095, 0.18295, 0]],
+    eyeMeters: [-0.035, 1.72, 0], floorYMeters: 0.18295, ceilHeightCells: 19, halfWidthCells: 2.82,
+  },
+  lamps: { headMeters: [0.331, 1.13, 0], tailMeters: [-0.615, 0.278, 0], exhaustTipsMeters: [] },
   vlodStreetReady: true,
 })

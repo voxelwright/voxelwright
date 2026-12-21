@@ -531,12 +531,13 @@ function makeMockGpuDevice() {
 }
 
 // ── 4. realm.sculpted auto-activation, streetSculptIds gating, huskStreetModels, and asset resolution ──
-const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'polygon', 'pious', 'caliber_hawk', 'jager_t_pose', 'suv']
-const phoneIds = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', 'jager_t_pose', 'suv']
+const readyWithLods = ['jager_t_pose', 'suv', 'paymo', 'caliber_hawk_patrol', 'scooter']
+const allNames = ['valor_duelist', 'hoshi_wrt', 'saloon', 'polygon', 'pious', 'caliber_hawk', ...readyWithLods]
+const phoneIds = ['valor_duelist', 'hoshi_wrt', 'saloon', 'caliber_hawk', ...readyWithLods]
 const fleet = allNames.map(id => {
   const asset = suffix => ({ url: '/sf/sculpted/' + id + suffix, sha256: sha256Hex(id + suffix) })
   const pkg = { id, format: 'vlod1', base: asset('_base.vlod'), hi: asset('_hi.glb') }
-  if (['pious', 'jager_t_pose', 'suv'].includes(id)) {
+  if (id === 'pious' || readyWithLods.includes(id)) {
     pkg.lods = ['_traffic.glb', '_L2.glb', '_L3.glb', '_L4.glb'].map(asset)
   }
   return pkg
@@ -550,7 +551,7 @@ const fleet = allNames.map(id => {
     understructure: { url: 'sculpted/valor_duelist_understructure.glb', sha256: 'c'.repeat(64) },
     fit: 0.9366,
   }]
-  const desktop = ['valor_duelist', 'hoshi_wrt', 'saloon', 'pious', 'caliber_hawk', 'jager_t_pose', 'suv']
+  const desktop = ['valor_duelist', 'hoshi_wrt', 'saloon', 'pious', 'caliber_hawk', ...readyWithLods]
   assert.deepEqual(streetSculptIds(null, 'desktop', allNames, fleet), desktop,
     'desktop accepts verified bases and complete GLB sets, including Pious')
   assert.deepEqual(streetSculptIds(null, 'phone', allNames, fleet), phoneIds,
@@ -578,6 +579,10 @@ const fleet = allNames.map(id => {
   assert.deepEqual(streetSculptIds(null, 'phone', allNames, [{ ...suv, base: undefined }]), [],
     'a GLB set alone cannot activate a phone model')
   const partial = { ...suv, lods: suv.lods.slice(0, 2) }
+  assert.deepEqual(streetSculptIds(null, 'desktop', allNames, [partial]), ['suv'],
+    'an incomplete desktop GLB set can still activate through a verified base')
+  assert.deepEqual(streetSculptIds(null, 'desktop', allNames, [{ ...partial, base: undefined }]), [],
+    'incomplete GLBs alone cannot activate')
   const partialStreet = createHuskStreet(makeMockGpuDevice().device, allNames, { shippedSculpted: [partial] })
   assert.equal(partialStreet.sculptedStreamStats(suv.id).vlodMode, true, 'incomplete desktop GLBs use the verified base')
   partialStreet.unload()
@@ -857,6 +862,7 @@ const fleet = allNames.map(id => {
       const stats = phone.sculptedStreamStats(pkg.id)
       assert.equal(stats.vlodMode, true)
       assert.equal(stats.hiState, 'unloaded')
+      assert.equal(stats.hiGpuBytes, 0)
       assert.equal(stats.byTier[1], 1)
       assert.deepEqual(fetchedUrls.slice(start), [pkg.base.url], pkg.id + ' phone fetched only L1–L4')
     }
