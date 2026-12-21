@@ -48,10 +48,11 @@ test("without a script the sign still reads and its ways out are real links", ()
   assert.match(html, /<canvas class="lost-fog" hidden>/);
 });
 
-test("the night fog is declared for the system's dark and for the Night key, as the kit does", () => {
+test("the fog is night in the dark finishes and day in Ceramic, whatever the system says", () => {
   const css = fs.readFileSync(path.join(ROOT, "static/lost/lost.css"), "utf8");
-  assert.match(css, /@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme="light"\]\) \.lost \{/);
-  assert.match(css, /:root\[data-theme="dark"\] \.lost \{/);
+  assert.match(css, /\.lost \{\s*--fog: #2c3651;/);
+  assert.match(css, /:root\[data-theme="light"\] \.lost \{\s*--fog: #dbe0e5;/);
+  assert.doesNotMatch(css, /prefers-color-scheme/);
 });
 
 test("the fog has the same shape every visit, and its puffs drift left and wrap", () => {

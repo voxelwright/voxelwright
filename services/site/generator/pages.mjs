@@ -223,11 +223,15 @@ const between = (base, home) => {
   const stand = (el) => { if (!seen(el)) return; for (const t of document.querySelectorAll(".page-title, .post-title")) name(t, "none"); name(el, "page-title"); };
   // a bar or title off screen would fly in from above the window; it fades with the page instead
   const settle = () => { for (const el of travellers()) if (!named.has(el) && !seen(el)) name(el, "none"); };
-  let pressed = null;
+  let pressed = null, leaving = false;
   addEventListener("click", (e) => { pressed = e.target.closest?.("a[href]") ?? null; }, true);
   addEventListener("pageswap", (e) => {
     const vt = e.viewTransition, to = at(e.activation?.entry.url ?? pressed?.href ?? "");
     if (!vt) return;
+    // left while still arriving: what the arrival named is let go, and its end must not clear what is named now
+    leaving = true;
+    forget();
+    vt.ready.catch(() => {});
     ${hasCityLanding ? 'if (city(to) && e.activation?.navigationType === "traverse") return skip(vt);\n    ' : ""}if (still.matches || !to) return;
     ${hasCityLanding ? 'if (pressed?.matches(".park-sign a[data-hit]") && at(pressed.href)?.pathname === to.pathname) stand(pressed);\n    else ' : ""}stand(row(to));
     settle();
@@ -238,9 +242,11 @@ const between = (base, home) => {
     ${hasCityLanding ? 'if (city(at(location.href)) && a?.navigationType === "traverse") return skip(vt);\n    ' : ""}if (still.matches) return;
     ${hasCityLanding ? 'if (city(from)) vt.types?.add("from-city");\n    else if (city(at(location.href))) vt.types?.add("to-city");\n    ' : ""}if (from && from.pathname !== location.pathname) stand(row(from));
     settle();
-    vt.finished.finally(forget);
+    // a browser may drop a transition (a page left early, a window hidden): that is no error of the page's
+    vt.ready.catch(() => {});
+    vt.finished.catch(() => {}).then(() => { if (!leaving) forget(); });
   });
-  addEventListener("pageshow", forget);
+  addEventListener("pageshow", () => { leaving = false; forget(); });
 ${home ? CATCH_UP : ""}}
 </script>
 `;

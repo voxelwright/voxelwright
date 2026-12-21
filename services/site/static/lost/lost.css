@@ -9,13 +9,14 @@
    night, lit orange from the city below). The sign's are the park directory's enamel, brass and
    cream from landing/sign-paint.js. */
 
+/* Night, as the dark finishes have it; the Ceramic finish is day. */
 .lost {
-  --fog: #dbe0e5;
-  --fog-crest: #f6f6f3;
-  --fog-deep: #c9d0d7;
-  --glow: rgb(255 214 170 / 0);
-  --city: saturate(0.72) brightness(1.04) contrast(0.92);
-  --sky: rgb(222 226 230 / 0.55);
+  --fog: #2c3651;
+  --fog-crest: #1c2337;
+  --fog-deep: #6e4a33;
+  --glow: rgb(255 124 32 / 0.46);
+  --city: brightness(0.3) saturate(0.5) contrast(1.2);
+  --sky: rgb(12 16 34 / 0.62);
 
   --enamel: #123d39;
   --enamel-lit: #21524a;
@@ -31,24 +32,13 @@
   --post: #2b3530;
   --post-lit: #56665b;
 }
-/* night: the system's, unless the Night key said day; or the Night key's */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .lost {
-    --fog: #2c3651;
-    --fog-crest: #1c2337;
-    --fog-deep: #6e4a33;
-    --glow: rgb(255 124 32 / 0.46);
-    --city: brightness(0.3) saturate(0.5) contrast(1.2);
-    --sky: rgb(12 16 34 / 0.62);
-  }
-}
-:root[data-theme="dark"] .lost {
-  --fog: #2c3651;
-  --fog-crest: #1c2337;
-  --fog-deep: #6e4a33;
-  --glow: rgb(255 124 32 / 0.46);
-  --city: brightness(0.3) saturate(0.5) contrast(1.2);
-  --sky: rgb(12 16 34 / 0.62);
+:root[data-theme="light"] .lost {
+  --fog: #dbe0e5;
+  --fog-crest: #f6f6f3;
+  --fog-deep: #c9d0d7;
+  --glow: rgb(255 214 170 / 0);
+  --city: saturate(0.72) brightness(1.04) contrast(0.92);
+  --sky: rgb(222 226 230 / 0.55);
 }
 
 /* ---- the page: bar on top, the sign standing low, the foot on the ground ---- */

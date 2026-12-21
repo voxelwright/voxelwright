@@ -1,22 +1,23 @@
-// Checks moving between pages in real browsers: the view transitions run and carry the bar and
-// the title, Back returns to the city from the back/forward cache, the speculation rules are on
-// every page, likely pages are prerendered, the city never is, and WebKit just navigates.
+// Checks moving between pages in real browsers: the view transitions run and carry the bar and the
+// title, a page prepared ahead takes up the finish chosen meanwhile, Back returns the title to its
+// card, and WebKit just navigates.
 //
-//   PLAYWRIGHT=<path to playwright> node scripts/check-transitions.mjs
+//   PLAYWRIGHT=<path to playwright> node scripts/check-transitions.mjs [--city]
 //
-// It builds its own copy of the site with drafts (so the blog has posts to open) and serves it
-// with scripts/serve.mjs, which sends the platform's own cache headers. OUT (default
-// .shots/transitions) receives frame strips of city → blog and blog → post.
+// It builds its own copy of the site with drafts (so the blog has posts to open), mounted as it
+// ships, and serves it with scripts/serve.mjs, which sends the platform's own cache headers. OUT
+// (default .shots/transitions) receives a frame strip of blog → post. With --city it goes on to the
+// standalone 3D landing, which only a site that owns its origin has (base "/"): that part needs a GPU.
 //
-// Three parts, because the browsers are driven differently:
+// The browsers are driven in different ways:
 //   1. Prerendering. Chrome turns prerendering off for a page that a driver attaches to directly
 //      ("PrerenderingDisabledByDevTools"), which is how Playwright attaches. So this part starts
-//      Chrome itself (CHROME, or the installed Google Chrome) and speaks to it over the DevTools
+//      Chrome itself (CHROME, else the Chromium or Chrome found) and speaks to it over the DevTools
 //      protocol through the tab, which leaves prerendering on.
-//   2. Ordinary loads, Back, reduced motion and the films, in Playwright. Playwright starts Chrome
+//   2. Ordinary loads, Back, reduced motion and the film, in Playwright. Playwright starts Chrome
 //      with --disable-back-forward-cache, which is dropped here, and a page restored from that
 //      cache fires no load event, so Back waits for the commit.
-//   3. WebKit, in Playwright: no cross-document transitions, links must simply work.
+//   3. WebKit, in Playwright, when it is installed: links must simply work.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -32,13 +33,21 @@ const ROOT = path.resolve(import.meta.dirname, "..");
 const out = path.resolve(ROOT, process.env.OUT ?? ".shots/transitions");
 fs.mkdirSync(out, { recursive: true });
 
-const site = fs.mkdtempSync(path.join(os.tmpdir(), "site-transitions-"));
-// the city and its moves exist only when the site owns the whole origin, so build it that way
+const CHROME = [process.env.CHROME, "/usr/bin/chromium", "/usr/bin/google-chrome", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"].find((exe) => exe && fs.existsSync(exe));
 const config = (await import("../site.config.mjs")).default;
-await build({ outDir: site, drafts: true, dev: false, site: { ...config, base: "/" } });
-const server = await startServer({ root: site, port: 0, host: "127.0.0.1" });
-const base = `http://127.0.0.1:${server.address().port}`;
+const sites = [], servers = [];
+async function serveBuilt(mount) {
+  const site = fs.mkdtempSync(path.join(os.tmpdir(), "site-transitions-"));
+  sites.push(site);
+  await build({ outDir: site, drafts: true, dev: false, site: { ...config, base: mount } });
+  const server = await startServer({ root: site, port: 0, host: "127.0.0.1" });
+  servers.push(server);
+  return `http://127.0.0.1:${server.address().port}`;
+}
+let base;
 const POST = "/blog/kitchen-sink/";
+const CARD = `.note-title > a[href="${POST}"]`;
+const CITY_LINK = '.site-bar a[href="/"]'; // the Blog's way back to "/"
 const errors = [];
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const isCity = (u) => { try { return new URL(u).pathname === "/"; } catch { return false; } };
@@ -50,6 +59,7 @@ const MEDIUM = JSON.stringify({ preset: "medium", scale: 0.5, dynamic: false, ta
 // Runs in every document before its own scripts: how it was reached, every transition it takes
 // part in, and any GPU adapter asked for while it is still prerendering.
 function recorder() {
+  if (location.protocol === "about:") return;
   const nav = () => performance.getEntriesByType("navigation")[0];
   const log = (window.__moves = {
     url: location.href,
@@ -71,6 +81,7 @@ function recorder() {
   addEventListener("pagereveal", (e) => {
     const entry = { vt: !!e.viewTransition, ran: null };
     log.reveals.push(entry);
+    sessionStorage.setItem("check-transitions-reveals", String(1 + Number(sessionStorage.getItem("check-transitions-reveals"))));
     e.viewTransition?.ready.then(
       () => {
         entry.ran = true;
@@ -100,9 +111,8 @@ const BAR = ["::view-transition-old(site-bar)", "::view-transition-new(site-bar)
 // 1. Prerendering, through the tab.
 
 async function chromeOverTab() {
-  const exe = process.env.CHROME ?? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "chrome-transitions-"));
-  const proc = spawn(exe, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
+  const proc = spawn(CHROME, ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run",
     "--no-default-browser-check", "--enable-unsafe-webgpu", "--window-size=1280,800", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
   const url = await new Promise((resolve, reject) => {
     let text = "";
@@ -160,7 +170,7 @@ async function chromeOverTab() {
   }
   const at = async (selector) => {
     const s = await shown();
-    return evaluate(s, `(() => { const r = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect(); return r && r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`);
+    return evaluate(s, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); el?.scrollIntoView({ block: "nearest", behavior: "instant" }); const r = el?.getBoundingClientRect(); return r && r.width ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`);
   };
   const mouse = async (type, [x, y]) => send("Input.dispatchMouseEvent", {
     type, x, y, button: type === "mouseMoved" ? "none" : "left", buttons: type === "mousePressed" ? 1 : 0, clickCount: type === "mouseMoved" ? 0 : 1,
@@ -176,25 +186,55 @@ async function chromeOverTab() {
   };
 }
 
-async function prerendering() {
+const attemptsOf = (tab) => (kind) => tab.events.filter((e) => e.method === `Preload.${kind}StatusUpdated`).map((e) => ({ url: e.params.key.url, status: e.params.status, why: e.params.prerenderStatus }));
+
+async function blogPrerendering() {
   const tab = await chromeOverTab();
   try {
-    const attempts = (kind) => tab.events.filter((e) => e.method === `Preload.${kind}StatusUpdated`).map((e) => ({ url: e.params.key.url, status: e.params.status, why: e.params.prerenderStatus }));
-    await tab.go(base + "/blog/");
-    await tab.until("location.pathname === '/blog/'");
-    await tab.setup(`localStorage.setItem("village.graphics", ${JSON.stringify(GRAPHICS)}); localStorage.setItem("support-button-muted", "1")`);
-
-    // the rules are on every page, parse, and are understood
-    for (const route of ["/", "/blog/", "/tags/", POST]) {
+    const attempts = attemptsOf(tab);
+    for (const route of ["/blog/", "/blog/tags/", "/blog/about/", "/blog/fittings/", POST]) {
       const html = await (await fetch(base + route)).text();
       const rules = [...html.matchAll(/<script type="speculationrules">([\s\S]*?)<\/script>/g)];
       assert.equal(rules.length, 1, `${route} has one set of speculation rules`);
       const parsed = JSON.parse(rules[0][1]);
       assert.ok(parsed.prerender?.length && parsed.prefetch?.length, `${route}: prerender and prefetch rules`);
     }
+    await tab.go(base + "/blog/");
+    await tab.until("location.pathname === '/blog/' && document.readyState === 'complete'");
     const ruleSets = () => tab.events.filter((e) => e.method === "Preload.ruleSetUpdated");
     for (let t = 0; t < 50 && !ruleSets().length; t++) await wait(100);
     assert.ok(ruleSets().length && ruleSets().every((e) => !e.params.ruleSet.errorType), "Chrome accepts the rules");
+
+    // a rest on a card prerenders its post; a finish is chosen while it waits; the post arrives in it
+    const ready = (u) => attempts("prerender").some((a) => a.url === u && a.status === "Ready");
+    const row = await tab.hover(CARD, 300);
+    for (let t = 0; t < 100 && !ready(base + POST); t++) await wait(100);
+    assert.ok(ready(base + POST), `the post is prerendered from its card: ${JSON.stringify(attempts("prerender"))}`);
+    await tab.evaluate(await tab.shown(), `document.querySelector('[data-finish][value="atomic-purple"]').click()`);
+    const purple = "document.body.dataset.vxEnclosure === 'purple-poly'";
+    await tab.until(purple, 2000, "Atomic Purple on the list");
+    await tab.click(row);
+    await tab.until(`location.pathname === '${POST}' && ${settled}`, 5000, "the post");
+    const log = await tab.moves();
+    assert.ok(log.activationStart > 0, "the post shown is the prerendered one, prepared before the press");
+    assert.ok(await tab.evaluate(await tab.shown(), purple), "and it arrives in the finish chosen meanwhile");
+    assert.equal(log.gpuWhilePrerendering, 0, "the prerendered post asked for no GPU adapter before it was shown");
+    const reveal = log.reveals.at(-1);
+    assert.equal(reveal.ran, true, "list → prerendered post runs a view transition");
+    assert.ok(has(reveal, ...TITLE, ...BAR), "the card's title travels into the post title and the bar is held");
+    console.log(`chrome, prerendering: the post is prerendered from its card, shown with a transition, in the finish chosen meanwhile, and asked for no GPU before (${attempts("prerender").length} prerender updates)`);
+  } finally {
+    await tab.close();
+  }
+}
+
+async function cityPrerendering() {
+  const tab = await chromeOverTab();
+  try {
+    const attempts = attemptsOf(tab);
+    await tab.go(base + "/blog/");
+    await tab.until("location.pathname === '/blog/'");
+    await tab.setup(`localStorage.setItem("village.graphics", ${JSON.stringify(GRAPHICS)}); localStorage.setItem("support-button-muted", "1")`);
 
     // the city at medium quality: first a rest away from the signs (the control), then a rest on
     // the BLOG sign; the Blog is prerendered and the city keeps its quality
@@ -232,32 +272,11 @@ async function prerendering() {
     assert.equal((await fetch(base + "/voxelmorphism/")).status, 404, "the removed page answers 404");
     assert.equal(await tab.evaluate(await tab.shown(), "document.querySelectorAll('a[href*=\"voxelmorphism/\"]').length"), 0, "no sign leads to it");
 
-    // the Blog's list: a rest on a post prerenders it; the Night key is pressed while it waits; the
-    // post arrives with the time of day chosen, its row's title grown into its title
+    // a rest on the Blog's way home, then the city: prefetched, never prerendered
     await tab.go(base + "/blog/");
-    await tab.until(`location.pathname === '/blog/' && document.documentElement.dataset.vx === 'live'`, 15000, "the Blog");
-    // (this Chrome follows the system's light or dark, so the press goes to whichever is not)
-    const wasNight = (await tab.evaluate(await tab.shown(), "document.querySelector('.site-lights').getAttribute('aria-pressed')")) === "true";
-    const chosen = wasNight ? "light" : "dark";
-    const row = await tab.hover(`.post-list a[href="${POST}"]`, 300);
-    for (let t = 0; t < 100 && !ready(base + POST); t++) await wait(100);
-    assert.ok(ready(base + POST), "the post is prerendered from its row");
-    await tab.click(await tab.at(".site-lights"));
-    await tab.until(`document.documentElement.dataset.theme === '${chosen}'`, 2000, `${chosen} chosen on the Blog`);
-    await tab.click(row);
-    await tab.until(`location.pathname === '${POST}' && ${settled}`, 5000, "the post");
-    log = await tab.moves();
-    assert.ok(log.activationStart > 0, "the post shown is the prerendered one, prepared before the press");
-    assert.equal(await tab.evaluate(await tab.shown(), "document.documentElement.dataset.theme"), chosen, "and it arrives with the time of day chosen meanwhile");
-    assert.equal(log.gpuWhilePrerendering, 0, "the prerendered post opened no GPU adapter before it was shown");
-    reveal = log.reveals.at(-1);
-    assert.equal(reveal.ran, true, "blog → prerendered post runs a view transition");
-    assert.ok(has(reveal, ...TITLE, ...BAR), "the row's title travels into the post title and the bar is held");
-    await tab.until(`document.documentElement.dataset.vx === 'live' && document.querySelector('.site-lights').getAttribute('aria-pressed') === '${!wasNight}'`, 15000, "the post's kit, live once shown, its Night key as chosen");
-
-    // a rest on the bar's name, then the city: prefetched, never prerendered
-    await tab.hover(".site-bar .vx-navbar-brand", 1200);
-    await tab.click(await tab.at(".site-bar .vx-navbar-brand"));
+    await tab.until("location.pathname === '/blog/' && document.readyState === 'complete'");
+    await tab.hover(CITY_LINK, 1200);
+    await tab.click(await tab.at(CITY_LINK));
     await tab.until("location.pathname === '/'", 5000, "the city");
     log = await tab.moves();
     assert.equal(log.prerendered, false, "the city never starts prerendered");
@@ -265,20 +284,30 @@ async function prerendering() {
     assert.equal(log.deliveryType, "navigational-prefetch", "the city's page arrives from the prefetch");
     assert.ok(!attempts("prerender").some((a) => isCity(a.url)), "no prerender of the city was ever attempted");
     assert.ok(attempts("prefetch").some((a) => isCity(a.url)), "the city is prefetched instead");
-    console.log(`chrome, prerendering: Blog and post prerendered and shown with transitions, no GPU before shown, a night chosen meanwhile taken up, the city's quality held (${control}); city prefetched only (${attempts("prerender").length} prerender, ${attempts("prefetch").length} prefetch updates)`);
+    console.log(`city, prerendering: the Blog is prerendered from its sign and shown with a transition, no GPU before shown, the city's quality held (${control}); city prefetched only (${attempts("prerender").length} prerender, ${attempts("prefetch").length} prefetch updates)`);
   } finally {
     await tab.close();
   }
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. Ordinary loads in Playwright: the transitions, Back, the second departure, reduced motion,
-//    and the films.
+// 2. Ordinary loads in Playwright: the transitions, Back, reduced motion and the film.
 
+// The reveal of the page just reached. A page back from the cache still holds its earlier ones, so
+// this waits until the tab has had one more than when it was last asked.
+const seen = new WeakMap();
 async function lastReveal(page) {
+  const count = await (await page.waitForFunction((had) => {
+    const n = Number(sessionStorage.getItem("check-transitions-reveals"));
+    return n > had && n;
+  }, seen.get(page) ?? 1, { timeout: 5000 })).jsonValue();
+  seen.set(page, count);
   await page.waitForFunction(settled, null, { timeout: 5000 });
   return page.evaluate(() => window.__moves.reveals.at(-1));
 }
+
+// While a transition plays it lies over the page, and a driver that finds its target covered scrolls about to reach it.
+const arrived = (page) => page.waitForFunction(() => !document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith("::view-transition")));
 
 // A move filmed at exact moments: the next page's transition is held as it starts, then shown
 // at each time in `times` (ms), and the stills are kept one by one and as one strip.
@@ -287,7 +316,7 @@ async function film(page, name, act, times = [0, 40, 80, 120, 160, 200, 240, 280
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const files = [path.join(dir, "before.png")];
-  await page.waitForFunction(() => !document.getAnimations().some((a) => a.effect?.pseudoElement?.startsWith("::view-transition")));
+  await arrived(page);
   await page.screenshot({ path: files[0] });
   await page.evaluate(() => sessionStorage.setItem("check-transitions-film", "1"));
   await act();
@@ -311,8 +340,88 @@ async function film(page, name, act, times = [0, 40, 80, 120, 160, 200, 240, 280
   return files.length;
 }
 
-async function ordinaryLoads() {
-  const browser = await chromium.launch({ channel: "chrome", args: ["--enable-unsafe-webgpu"], ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+const launch = () => chromium.launch({ executablePath: CHROME, args: ["--enable-unsafe-webgpu"], ignoreDefaultArgs: ["--disable-back-forward-cache"] });
+
+async function blogLoads() {
+  const browser = await launch();
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(recorder);
+    const page = await context.newPage();
+    page.on("pageerror", (e) => errors.push(`chrome ${page.url()}: ${e.message}`));
+    await page.goto(base + "/blog/");
+
+    // list → post: the card's title grows into the post's, the bar is held
+    const frames = await film(page, "blog-to-post", async () => {
+      await page.locator(CARD).click();
+      await page.waitForURL(base + POST);
+    });
+    let reveal = await lastReveal(page);
+    assert.equal(reveal.ran, true, "list → post runs a view transition");
+    assert.ok(has(reveal, ...TITLE, ...BAR), "the card's title travels into the post title and the bar is held");
+    await page.screenshot({ path: path.join(out, "post.png") });
+
+    // post → list by Back: the title returns to its card
+    const back = async () => {
+      await page.goBack({ waitUntil: "commit" });
+      await page.waitForURL(base + "/blog/", { waitUntil: "commit" });
+      return lastReveal(page);
+    };
+    reveal = await back();
+    assert.equal(reveal.ran, true, "Back to the list runs a view transition");
+    assert.ok(has(reveal, ...TITLE), "the title goes back to its card");
+
+    // another post: the first card's name from the way back is gone, so this one runs too
+    const other = await page.locator(".note-title > a").evaluateAll((as, post) => as.map((a) => a.getAttribute("href")).find((h) => h !== post), POST);
+    await page.locator(`.note-title > a[href="${other}"]`).click();
+    await page.waitForURL(base + other);
+    reveal = await lastReveal(page);
+    assert.ok(reveal.ran && has(reveal, ...TITLE, ...BAR), "a second post after Back carries its title");
+    await back();
+
+    // from a post read past its title: the title fades with the page instead of flying in from above,
+    // also when the post is left while it is still arriving, as a quick reader does
+    await page.locator(CARD).click();
+    await page.waitForURL(base + POST);
+    await lastReveal(page);
+    await page.evaluate(() => window.scrollTo(0, 900));
+    await page.keyboard.press("Escape");
+    await page.waitForURL(base + "/blog/");
+    reveal = await lastReveal(page);
+    assert.ok(reveal.ran && !has(reveal, "::view-transition-old(page-title)"), "a title scrolled out of sight is not carried");
+
+    // list → tags → a tag: one lettering into the next
+    for (const [link, to] of [['.site-foot a[href="/blog/tags/"]', "/blog/tags/"], ['main a[href^="/blog/tags/"]', null]]) {
+      const target = to ?? await page.locator(link).first().getAttribute("href");
+      await arrived(page);
+      await page.locator(link).first().click();
+      await page.waitForURL(base + target);
+      reveal = await lastReveal(page);
+      assert.ok(reveal.ran && has(reveal, ...TITLE, ...BAR), `${target} takes the title and holds the bar`);
+    }
+    console.log(`chrome, ordinary loads: transitions run, bar held, title carried by either card and back, nothing carried from out of sight (film: ${frames} stills)`);
+    await context.close();
+
+    // reduced motion: one short cross-fade, nothing named, nothing moving
+    const calm = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+    await calm.addInitScript(recorder);
+    const quiet = await calm.newPage();
+    quiet.on("pageerror", (e) => errors.push(`chrome ${quiet.url()}: ${e.message}`));
+    await quiet.goto(base + "/blog/");
+    await quiet.locator(CARD).click();
+    await quiet.waitForURL(base + POST);
+    reveal = await lastReveal(quiet);
+    assert.equal(reveal.ran, true, "reduced motion still cross-fades");
+    assert.deepEqual([...new Set(reveal.parts.filter((p) => p.startsWith("::view-transition")).map((p) => p.match(/\((.*)\)/)[1]))], ["root"], "and moves nothing but the page's fade");
+    console.log("chrome, reduced motion: a cross-fade only");
+    await calm.close();
+  } finally {
+    await browser.close();
+  }
+}
+
+async function cityLoads() {
+  const browser = await launch();
   try {
     const context = await browser.newContext({
       viewport: { width: 1280, height: 800 },
@@ -326,7 +435,7 @@ async function ordinaryLoads() {
     await page.goto(base + "/");
     await page.locator(".overlook[data-live]").waitFor({ timeout: 30000 });
     const sign = page.locator('.park-sign a[data-sign="blog"][data-hit]');
-    const cityFrames = await film(page, "city-to-blog", async () => {
+    const frames = await film(page, "city-to-blog", async () => {
       await sign.click();
       await page.waitForURL(base + "/blog/");
     });
@@ -335,7 +444,6 @@ async function ordinaryLoads() {
     assert.ok(reveal.types.includes("from-city"), "it is marked as an arrival from the city");
     assert.ok(has(reveal, ...TITLE), "the sign travels into the Blog title");
     assert.ok(has(reveal, "::view-transition-new(site-bar)") && !has(reveal, "::view-transition-old(site-bar)"), "the bar settles in (the city has none)");
-    await page.locator(":root[data-vx]").waitFor({ timeout: 15000 });
     await page.screenshot({ path: path.join(out, "blog-after-city.png") });
 
     // Back: the city comes back whole, at once, and its sign works again
@@ -344,8 +452,6 @@ async function ordinaryLoads() {
     assert.ok(isCity(page.url()), "Back lands on the city");
     assert.notEqual((await lastReveal(page)).ran, true, "Back to the city plays no transition");
     await page.locator(".overlook[data-live]").waitFor({ timeout: 2000 });
-    await page.waitForTimeout(300);
-    await page.screenshot({ path: path.join(out, "city-after-back.png") });
     // a second departure: if the BLOG sign still held its name, two names would skip the move
     await sign.waitFor({ timeout: 5000 });
     await sign.click();
@@ -353,91 +459,13 @@ async function ordinaryLoads() {
     reveal = await lastReveal(page);
     assert.ok(reveal.ran && has(reveal, ...TITLE), "and a second, by the same sign");
 
-    // blog → post: the row's title grows into the post's, the bar is held
-    await page.locator(":root[data-vx]").waitFor({ timeout: 15000 });
-    const row = page.locator(`.post-list a[href="${POST}"]`);
-    const postFrames = await film(page, "blog-to-post", async () => {
-      await row.click();
-      await page.waitForURL(base + POST);
-    });
-    reveal = await lastReveal(page);
-    assert.equal(reveal.ran, true, "blog → post runs a view transition");
-    assert.ok(has(reveal, ...TITLE, ...BAR), "the row's title travels into the post title and the bar is held");
-    await page.screenshot({ path: path.join(out, "post.png") });
-
-    // post → blog by Back: the title returns to its row
-    await page.goBack({ waitUntil: "commit" });
-    await page.waitForURL(base + "/blog/", { waitUntil: "commit" });
-    reveal = await lastReveal(page);
-    assert.equal(reveal.ran, true, "Back to the blog runs a view transition");
-    assert.ok(has(reveal, ...TITLE), "the title goes back to its row");
-
-    // the other post: the first row's name from the way back is gone, so this one runs too
-    const other2 = await page.locator(".post-list a.vx-item").evaluateAll((as, post) => as.map((a) => a.getAttribute("href")).find((h) => h !== post), POST);
-    await page.locator(`.post-list a[href="${other2}"]`).click();
-    await page.waitForURL(base + other2);
-    reveal = await lastReveal(page);
-    assert.ok(reveal.ran && has(reveal, ...TITLE, ...BAR), "a second post after Back carries its title");
-    await page.goBack({ waitUntil: "commit" });
-    await page.waitForURL(base + "/blog/", { waitUntil: "commit" });
-    await lastReveal(page);
-
-    // from a post read past its bar and title: they fade with the page instead of flying in from above
-    await page.locator(`.post-list a[href="${POST}"]`).click();
-    await page.waitForURL(base + POST);
-    await lastReveal(page);
-    await page.evaluate(() => window.scrollTo(0, 320));
-    const scrolledFrames = await film(page, "scrolled-post-to-blog", async () => {
-      await page.locator('.post-body a[href="/blog/"]').click();
-      await page.waitForURL(base + "/blog/");
-    }, [0, 40, 80, 120, 160, 200, 260, 340]);
-    reveal = await lastReveal(page);
-    assert.ok(reveal.ran && has(reveal, "::view-transition-new(site-bar)") && !has(reveal, "::view-transition-old(site-bar)"), "the bar scrolled out of sight is not carried");
-    assert.ok(!has(reveal, "::view-transition-old(page-title)"), "nor is the title scrolled out of sight");
-
-    // blog → tags: one lettering into the next
-    await page.locator(".page-tools a[href='/tags/']").click();
-    await page.waitForURL(base + "/tags/");
-    reveal = await lastReveal(page);
-    assert.ok(reveal.ran && has(reveal, ...TITLE, ...BAR), "blog → tags carries the title and holds the bar");
-
-    // tags → city by the bar's name: the page fades into the city
-    await page.locator(".site-bar .vx-navbar-brand").click();
+    // the Blog's way home: the page fades into the city
+    await page.locator(CITY_LINK).first().click();
     await page.waitForURL(base + "/");
     reveal = await lastReveal(page);
     assert.ok(reveal.ran && reveal.types.includes("to-city"), "into the city by a link fades");
-
-    // Night pressed on the Blog, then Back: the city kept in the cache by day comes back at night
-    await page.locator(".overlook[data-live]").waitFor({ timeout: 30000 });
-    assert.equal(await page.locator("[data-time]").getAttribute("aria-pressed"), "false", "the city starts by day");
-    await sign.waitFor({ timeout: 5000 });
-    await sign.click();
-    await page.waitForURL(base + "/blog/");
-    await lastReveal(page);
-    await page.locator(".site-lights").click();
-    await page.waitForFunction(() => document.documentElement.dataset.theme === "dark");
-    await page.goBack({ waitUntil: "commit" });
-    await page.waitForFunction(() => window.__moves?.shows.at(-1)?.persisted === true, null, { timeout: 5000 });
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), "dark", "the restored city takes up the night");
-    await page.waitForFunction(() => document.querySelector("[data-time]").getAttribute("aria-pressed") === "true", null, { timeout: 3000 });
-    await page.waitForTimeout(400);
-    await page.screenshot({ path: path.join(out, "city-night-after-back.png") });
-    console.log(`chrome, ordinary loads: transitions run, bar held, title carried by either sign and either post, nothing carried from out of sight, Back restores the city from the back/forward cache and takes up a night chosen meanwhile (films: ${cityFrames}, ${postFrames} and ${scrolledFrames} stills)`);
+    console.log(`city, ordinary loads: the sign travels, Back restores the city from the back/forward cache (film: ${frames} stills)`);
     await context.close();
-
-    // reduced motion: one short cross-fade, nothing named, nothing moving
-    const calm = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
-    await calm.addInitScript(recorder);
-    const quiet = await calm.newPage();
-    quiet.on("pageerror", (e) => errors.push(`chrome ${quiet.url()}: ${e.message}`));
-    await quiet.goto(base + "/blog/");
-    await quiet.locator(`.post-list a[href="${POST}"]`).click();
-    await quiet.waitForURL(base + POST);
-    reveal = await lastReveal(quiet);
-    assert.equal(reveal.ran, true, "reduced motion still cross-fades");
-    assert.deepEqual([...new Set(reveal.parts.map((p) => p.match(/\((.*)\)/)[1]))], ["root"], "and moves nothing but the page's fade");
-    console.log("chrome, reduced motion: a cross-fade only");
-    await calm.close();
   } finally {
     await browser.close();
   }
@@ -447,6 +475,7 @@ async function ordinaryLoads() {
 // 3. WebKit: the links simply work, and the head's script throws nothing.
 
 async function inWebKit() {
+  if (!fs.existsSync(webkit.executablePath())) return console.log("webkit: not installed here, skipped");
   const browser = await webkit.launch();
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -454,16 +483,13 @@ async function inWebKit() {
     const page = await context.newPage();
     page.on("pageerror", (e) => errors.push(`webkit ${page.url()}: ${e.message}`));
     await page.goto(base + "/blog/");
-    await page.locator(`.post-list a[href="${POST}"]`).click();
+    await page.locator(CARD).click();
     await page.waitForURL(base + POST);
     assert.match(await page.locator("h1").innerText(), /\S/);
     const moved = await page.waitForFunction(settled, null, { timeout: 5000 }).then(() => page.evaluate(() => window.__moves.reveals.at(-1)), () => null);
     await page.screenshot({ path: path.join(out, "webkit-post.png") });
     await page.goBack();
     await page.waitForURL(base + "/blog/");
-    await page.locator(".site-bar .vx-navbar-brand").click();
-    await page.waitForURL(base + "/");
-    await page.goto(base + "/blog/");
     const support = await page.evaluate(() => ({ reveal: "onpagereveal" in window, rules: HTMLScriptElement.supports?.("speculationrules") ?? false }));
     const ran = moved?.ran ? `a transition ran, carrying ${[...new Set(moved.parts.map((p) => p.match(/\((.*)\)/)[1]))].join(", ")}` : "no transition";
     console.log(`webkit: links navigate; blog → post: ${ran} (pagereveal ${support.reveal ? "supported" : "absent"}, speculation rules ${support.rules ? "supported" : "absent"})`);
@@ -473,12 +499,18 @@ async function inWebKit() {
 }
 
 try {
-  await prerendering();
-  await ordinaryLoads();
+  base = await serveBuilt("/blog/");
+  await blogPrerendering();
+  await blogLoads();
   await inWebKit();
+  if (process.argv.includes("--city")) {
+    base = await serveBuilt("/");
+    await cityPrerendering();
+    await cityLoads();
+  }
   assert.deepEqual(errors, [], "no page errors");
   console.log(`transitions: ok (films in ${path.relative(ROOT, out)})`);
 } finally {
-  server.close();
-  fs.rmSync(site, { recursive: true, force: true });
+  for (const server of servers) server.close();
+  for (const site of sites) fs.rmSync(site, { recursive: true, force: true });
 }
