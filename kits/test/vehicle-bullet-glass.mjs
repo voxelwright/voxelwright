@@ -17,9 +17,9 @@
 //      fragment, `decals.ts` bare-metal ring on `metalSlag`, and that the photo bounds follow from their samples.
 //
 // Real Dawn WebGPU mode (`node engine/heavy.mjs submit gpu -- node kits/test/vehicle-bullet-glass.mjs --gpu`):
-//   Compiles `SCULPTED_CAR_COLOR_WGSL` on Dawn and executes `vs_sculpted` + `fs_sculpted_glass` over
-//   intact, 1-hit laminated bullet-hole, and 3-hit laminated bullet-hole windshields, asserting
-//   real-photo-derived Michelson & collar-to-glass contrast bounds and monotonic web growth.
+//   Draws the decoded windscreen with `vs_sculpted` + `fs_sculpted_glass` after 0, 1 and 3 real hits at one fixed
+//   crash severity, measures the rendered hole with `bullet-hole-measure.mjs` against the photo bounds in
+//   `vehicle-bullet-glass-photo-bounds.json`, and fails if the same frame with the bullet-hole term off still passes.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createCombatTools } from '../combat/combat-tools.ts'
@@ -662,303 +662,316 @@ await review('separated windscreen hits keep the first hub, past the record cap 
   ok(`WGSL single-exit bullet hole, shared damage evaluation, photo bounds (Michelson >= ${PHOTO_MIN_HOLE_COLLAR_MICHELSON}, collar/glass >= ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO})`)
 }
 
-// ── 4. Optional real Dawn WebGPU frame-contrast check (--gpu) ────────────────
+// ── 4. Real Dawn WebGPU frame-contrast check (--gpu) ─────────────────────────
+// Renders the decoded sculpted car's windscreen with `vs_sculpted` + `fs_sculpted_glass` at a fixed orthographic camera
+// looking down the pane normal at the first hole, after 0, 1 and 3 real rifle hits (`applyVehicleBulletGlassHit` +
+// `fillSculptedRig`), with the crash severity held at one fixed value in every frame so only the bullet term differs.
+// The rendered pixels are measured by `measureBulletHole`, the same function run on the reference photos, against the
+// photo bounds. Negative control: the same pose drawn with the bullet-hole term replaced by its zero result must fail.
+// Modules the page imports (from the harness origin) and the exports it reads; CPU mode checks they resolve.
+const GPU_IMPORTS = [
+  ['page/sculpted-car-shader.ts', ['SCULPTED_CAR_COLOR_WGSL']],
+  ['page/vehicle-pbr-compose.ts', ['SCULPTED_BINDINGS']],
+  ['page/oracle-glb.ts', ['LIT_WORDS']],
+  ['page/husk-materials.ts', ['HUSK_ENV_WORDS']],
+  ['page/march.ts', ['GLOBALS_BYTES']],
+  ['page/lights.ts', ['LIGHTS_BYTES']],
+  ['page/tube-lights.ts', ['TUBE_LIGHTS_BYTES']],
+  ['page/workbench-knobs.ts', ['defaultWorkbenchKnobs', 'packWorkbenchKnobs']],
+]
+const HOLE_CALL = 'let bulletHoleMod = vehicleDamageGlassBulletHole(in, m, sculptedPose[in.car].dash, fw);'
+const HOLE_OFF = 'let bulletHoleMod = VehicleGlassBulletHoleMod(0.0, 0.0, 0.0, vec2f(0.0));'
+const GPU_SIZE = 256
+const GPU_FIXED_CRACK = 0.3 // crash severity in the front zone, the same in every frame
+const GPU_HALF_WIDTH_CELLS = 2.5 // ortho half-width: a 0.47-fine-unit bore is ~6 px in radius at 256 px
+{
+  for (const [path, names] of GPU_IMPORTS) {
+    const mod = await import(`../../engine/${path}`)
+    for (const n of names) assert.ok(mod[n] !== undefined, `GPU path import ${path} exports ${n}`)
+  }
+  assert.equal(SCULPTED_CAR_COLOR_WGSL.split(HOLE_CALL).length - 1, 1, 'negative control finds the one bullet-hole call to switch off')
+  ok(`GPU path imports resolve (${GPU_IMPORTS.length} modules) and the negative-control switch applies once`)
+}
+
 if (RUN_GPU) {
   const { start } = await import('../../engine/test/kit.mjs')
-  const { check, finish, page: openPage } = await start()
+  const { measureBulletHole } = await import('./bullet-hole-measure.mjs')
+  const { writeSculptedModelParams, SCULPTED_MODEL_PARAMS_WORDS } = await import('../../engine/page/sculpted-car-rig.ts')
+  const { mkdirSync, writeFileSync } = await import('node:fs')
+  const { execFileSync } = await import('node:child_process')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: paneGeom, originMode: 'bottom-center' }
+  const shotZ = [0, 0.35, -0.3]
+  const shotPose = (n, key) => {
+    const deform = new VehicleDeformation().ensureVehicle(key, 0)
+    let first = null
+    for (let i = 0; i < n; i++) {
+      const y = 1.17 * cpm, z = shotZ[i] * cpm
+      const hit = glassDmg.rayHitVehicleGlass(car, [23.5, y, z], [300, y, z], [-1, 0, 0], [1, 0, 0])
+      assert.equal(hit?.paneId, SCULPTED_PANE_ID.WINDSHIELD, `GPU setup shot ${i} lands on the windscreen`)
+      glassDmg.applyVehicleBulletGlassHit(car, deform, hit, 0, null)
+      first ??= hit
+    }
+    const pose = new Float32Array(SCULPTED_POSE_WORDS)
+    const mock = { key, pos: car.at, rot: car.rot, size: car.size, off: [car.size[0] * 0.5, 0, car.size[2] * 0.5], hide: [{ deform }] }
+    fillSculptedRig(pose, 0, mock, car.at, decoded.rig, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined)
+    pose.fill(0, SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET, SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET + 4)
+    pose[SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET] = GPU_FIXED_CRACK
+    return { pose, hit: first }
+  }
+  const p0 = shotPose(0, 31)
+  const p1 = shotPose(1, 32)
+  const p3 = shotPose(3, 33)
+  assert.equal(p1.pose[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3], 1, 'GPU 1-hit pose carries one hole')
+  assert.equal(p3.pose[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3], 3, 'GPU 3-hit pose carries three holes')
+
+  // The windscreen's glass triangles, unindexed, exactly as decoded.
+  const glassBatch = decoded.batches.find((b) => b.glass)
+  const wsRanges = glassBatch.partRanges.filter((r) => r.paneId === SCULPTED_PANE_ID.WINDSHIELD)
+  const srcBytes = new Uint8Array(decoded.geo)
+  const wsIdx = wsRanges.flatMap((r) => Array.from(decoded.indices.subarray(r.first, r.first + r.count)))
+  assert.ok(wsIdx.length >= 3, 'decoded windscreen has glass triangles')
+  const vtx = new Uint8Array(wsIdx.length * SCULPTED_VERTEX_STRIDE)
+  wsIdx.forEach((vi, k) => vtx.set(srcBytes.subarray(vi * SCULPTED_VERTEX_STRIDE, (vi + 1) * SCULPTED_VERTEX_STRIDE), k * SCULPTED_VERTEX_STRIDE))
+  // World positions of the first triangle (the shader's `pose * vec4(p, 1)`) give the pane normal for the camera.
+  const vdv = new DataView(vtx.buffer)
+  const bone = vtx[40]
+  const world = (k) => {
+    const q = [0, 4, 8].map((o) => vdv.getFloat32(k * SCULPTED_VERTEX_STRIDE + o, true))
+    const m = p1.pose.subarray(bone * 16, bone * 16 + 16)
+    return [0, 1, 2].map((r) => m[r] * q[0] + m[4 + r] * q[1] + m[8 + r] * q[2] + m[12 + r])
+  }
+  const [a0, a1, a2] = [world(0), world(1), world(2)]
+  const sub = (x, y) => x.map((v, i) => v - y[i])
+  const cross = (x, y) => [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+  const norm = (x) => { const l = Math.hypot(...x); return x.map((v) => v / l) }
+  const dot = (x, y) => x[0] * y[0] + x[1] * y[1] + x[2] * y[2]
+  let nrm = norm(cross(sub(a1, a0), sub(a2, a0)))
+  if (nrm[0] < 0) nrm = nrm.map((v) => -v) // face the shooter (+X, ahead of the car)
+  const right = norm(cross([0, 1, 0], nrm))
+  const up = cross(nrm, right)
+  const c = p1.hit.hitWorld
+  const h = GPU_HALF_WIDTH_CELLS
+  const vp = new Float32Array(16)
+  vp.set([right[0] / h, up[0] / h, 0, 0, right[1] / h, up[1] / h, 0, 0, right[2] / h, up[2] / h, 0, 0, -dot(c, right) / h, -dot(c, up) / h, 0.5, 1])
+  const eye = c.map((v, i) => v + nrm[i] * 40)
+  const mp = writeSculptedModelParams(new Float32Array(SCULPTED_MODEL_PARAMS_WORDS), VALOR_DUELIST_MANIFEST)
+  const holeRadiusPx = (0.47 / (40 * sculptedCarFit(VALOR_DUELIST_MANIFEST).fit) * cpm) / (2 * h) * GPU_SIZE
+  const controlWgsl = SCULPTED_CAR_COLOR_WGSL.replace(HOLE_CALL, HOLE_OFF)
+
+  const { check, finish, page: openPage, url } = await start()
   try {
     const page = await openPage()
-    const report = await page.evaluate(async ({ vertexStride }) => {
-      const { SCULPTED_CAR_COLOR_WGSL } = await import('/page/sculpted-car-shader.ts')
+    await page.goto(`${url}/__bullet-glass-harness__`) // any same-origin page: root-relative imports resolve against it
+    const report = await page.evaluate(async (args) => {
       const { SCULPTED_BINDINGS } = await import('/page/vehicle-pbr-compose.ts')
-      const { SCULPTED_MATERIAL_FLOATS } = await import('/page/sculpted-car-decode.ts')
-      const { SCULPTED_MODEL_PARAMS_WORDS, SCULPTED_POSE_LAYOUT, SCULPTED_POSE_WORDS } = await import('/page/sculpted-car-rig.ts')
-      const { SCULPTED_CRASH_META_WORDS } = await import('/page/vehicle-damage-bridge.ts')
-      const { HUSK_ENV_WORDS, LIT_WORDS } = await import('/page/husk-view.ts')
+      const { LIT_WORDS } = await import('/page/oracle-glb.ts')
+      const { HUSK_ENV_WORDS } = await import('/page/husk-materials.ts')
       const { GLOBALS_BYTES } = await import('/page/march.ts')
       const { LIGHTS_BYTES } = await import('/page/lights.ts')
       const { TUBE_LIGHTS_BYTES } = await import('/page/tube-lights.ts')
       const { defaultWorkbenchKnobs, packWorkbenchKnobs } = await import('/page/workbench-knobs.ts')
-      const { DEPTH } = await import('/probe/gpu.ts')
-
+      const S = args.size
       const adapter = await navigator.gpu?.requestAdapter()
       if (!adapter) return { error: 'no WebGPU adapter' }
       const device = await adapter.requestDevice()
       const cleanup = []
       try {
         device.pushErrorScope('validation')
-        const mod = device.createShaderModule({ code: SCULPTED_CAR_COLOR_WGSL })
-        const info = await mod.getCompilationInfo()
-        const errs = info.messages.filter((m) => m.type === 'error').map((m) => `L${m.lineNum}:${m.message}`)
-        if (errs.length) return { error: errs.join(' | ') }
-
         const mkBuf = (data, usage) => {
-          const b = device.createBuffer({ size: Math.max(16, data.byteLength), usage })
+          const b = device.createBuffer({ size: Math.max(16, Math.ceil(data.byteLength / 16) * 16), usage: usage | GPUBufferUsage.COPY_DST })
           device.queue.writeBuffer(b, 0, data)
           cleanup.push(() => b.destroy())
           return b
         }
-
-        const poseData = new Float32Array(SCULPTED_POSE_WORDS * 3)
-        for (let ci = 0; ci < 3; ci++) {
-          const base = ci * SCULPTED_POSE_WORDS
-          for (let b = 0; b < 28; b++) {
-            for (const off of [0, SCULPTED_POSE_LAYOUT.PREV_OFFSET]) {
-              const m = base + off + b * 16
-              poseData[m] = 1; poseData[m + 5] = 1; poseData[m + 10] = 1; poseData[m + 15] = 1
-            }
-          }
+        const modules = []
+        for (const code of [args.wgsl, args.controlWgsl]) {
+          const mod = device.createShaderModule({ code })
+          const errs = (await mod.getCompilationInfo()).messages.filter((m) => m.type === 'error').map((m) => `L${m.lineNum}:${m.message}`)
+          if (errs.length) return { error: errs.join(' | ') }
+          modules.push(mod)
         }
-        const hubU = 0.0
-        const hubV = 42.0 * 0.82 - 36.0 * 0.57
-        poseData[SCULPTED_POSE_WORDS * 1 + SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET] = 0.28
-        poseData[SCULPTED_POSE_WORDS * 1 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 1] = hubU
-        poseData[SCULPTED_POSE_WORDS * 1 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 2] = hubV
-        poseData[SCULPTED_POSE_WORDS * 1 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3] = 1.0
-
-        poseData[SCULPTED_POSE_WORDS * 2 + SCULPTED_POSE_LAYOUT.GLASS_CRACK_OFFSET] = 0.56
-        poseData[SCULPTED_POSE_WORDS * 2 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 1] = hubU
-        poseData[SCULPTED_POSE_WORDS * 2 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 2] = hubV
-        poseData[SCULPTED_POSE_WORDS * 2 + SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3] = 3.0
-
-        const poseBuf = mkBuf(poseData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
-        const metaBuf = mkBuf(new Float32Array(SCULPTED_CRASH_META_WORDS * 3), GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
-        const fallback3d = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-        cleanup.push(() => fallback3d.destroy())
-        const linSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
-        const nearSamp = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
-
-        const bgl0 = device.createBindGroupLayout({
-          entries: [
-            { binding: SCULPTED_BINDINGS.UNIFORM, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: SCULPTED_BINDINGS.ALBEDO_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: SCULPTED_BINDINGS.KNOBS, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: SCULPTED_BINDINGS.NORMAL_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.MATERIAL_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.CRASH_GRID_TEX, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, texture: { viewDimension: '3d' } },
-            { binding: SCULPTED_BINDINGS.CRASH_SAMPLER, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, sampler: {} },
-            { binding: SCULPTED_BINDINGS.POSE_STORAGE, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-            { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.SHEEN_TEX, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: SCULPTED_BINDINGS.CRASH_META_STORAGE, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
-            { binding: SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX, visibility: GPUShaderStage.VERTEX, texture: { viewDimension: '3d' } },
-          ],
-        })
-        const bgl1 = device.createBindGroupLayout({
-          entries: [
-            { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: '2d-array', sampleType: 'unfilterable-float' } },
-            { binding: 2, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: 'cube' } },
-            { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-            { binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: {} },
-            { binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-            { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
-          ],
-        })
-        const pipe = await device.createRenderPipelineAsync({
-          layout: device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] }),
-          vertex: {
-            module: mod,
-            entryPoint: 'vs_sculpted',
-            constants: { SCULPTED_CRASH_DEFORM: 0 },
-            buffers: [{
-              arrayStride: vertexStride,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x3' },
-                { shaderLocation: 1, offset: 12, format: 'snorm16x4' },
-                { shaderLocation: 2, offset: 20, format: 'snorm16x4' },
-                { shaderLocation: 3, offset: 28, format: 'float32x2' },
-                { shaderLocation: 4, offset: 36, format: 'unorm8x4' },
-                { shaderLocation: 5, offset: 40, format: 'uint8x4' },
-              ],
-            }],
-          },
-          fragment: {
-            module: mod,
-            entryPoint: 'fs_sculpted_glass',
-            constants: { SCULPTED_CRASH_DEFORM: 0 },
-            targets: [{ format: 'rgba32float' }],
-          },
+        const B = SCULPTED_BINDINGS
+        const F = GPUShaderStage.FRAGMENT, V = GPUShaderStage.VERTEX
+        const bgl0 = device.createBindGroupLayout({ entries: [
+          { binding: B.UNIFORM, visibility: V | F, buffer: {} },
+          { binding: B.ALBEDO_TEX, visibility: F, texture: {} },
+          { binding: B.ALBEDO_SAMPLER, visibility: F, sampler: {} },
+          { binding: B.TUBE_LIGHTS, visibility: F, buffer: {} },
+          { binding: B.KNOBS, visibility: F, buffer: {} },
+          { binding: B.NORMAL_TEX, visibility: F, texture: {} },
+          { binding: B.MATERIAL_TEX, visibility: F, texture: {} },
+          { binding: B.CRASH_GRID_TEX, visibility: V | F, texture: { viewDimension: '3d' } },
+          { binding: B.CRASH_SAMPLER, visibility: V | F, sampler: {} },
+          { binding: B.POSE_STORAGE, visibility: V | F, buffer: { type: 'read-only-storage' } },
+          { binding: B.MATERIAL_STORAGE, visibility: F, buffer: { type: 'read-only-storage' } },
+          { binding: B.EMISSIVE_TEX, visibility: F, texture: {} },
+          { binding: B.COAT_ROUGH_TEX, visibility: F, texture: {} },
+          { binding: B.SHEEN_TEX, visibility: F, texture: {} },
+          { binding: B.PALETTE_SAMPLER, visibility: F, sampler: {} },
+          { binding: B.MODEL_PARAMS, visibility: V | F, buffer: {} },
+          { binding: B.CRASH_META_STORAGE, visibility: V | F, buffer: { type: 'read-only-storage' } },
+          { binding: B.PREV_CRASH_GRID_TEX, visibility: V, texture: { viewDimension: '3d' } },
+        ] })
+        const bgl1 = device.createBindGroupLayout({ entries: [
+          { binding: 0, visibility: F, buffer: {} },
+          { binding: 1, visibility: F, texture: { viewDimension: '2d-array', sampleType: 'unfilterable-float' } },
+          { binding: 2, visibility: F, buffer: {} },
+          { binding: 3, visibility: F, texture: { viewDimension: 'cube' } },
+          { binding: 4, visibility: F, sampler: {} },
+          { binding: 5, visibility: F, buffer: {} },
+          { binding: 6, visibility: F, buffer: {} },
+          { binding: 7, visibility: F, texture: {} },
+          { binding: 8, visibility: F, sampler: {} },
+        ] })
+        const layout = device.createPipelineLayout({ bindGroupLayouts: [bgl0, bgl1] })
+        // Premultiplied glass over a stated background, as the runtime composites its glass pass.
+        const blend = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } }
+        const pipes = await Promise.all(modules.map((module) => device.createRenderPipelineAsync({
+          layout,
+          vertex: { module, entryPoint: 'vs_sculpted', constants: { SCULPTED_CRASH_DEFORM: 0 }, buffers: [{ arrayStride: args.stride, attributes: [
+            { shaderLocation: 0, offset: 0, format: 'float32x3' },
+            { shaderLocation: 1, offset: 12, format: 'snorm16x4' },
+            { shaderLocation: 2, offset: 20, format: 'snorm16x4' },
+            { shaderLocation: 3, offset: 28, format: 'float32x2' },
+            { shaderLocation: 4, offset: 36, format: 'unorm8x4' },
+            { shaderLocation: 5, offset: 40, format: 'uint8x4' },
+          ] }] },
+          fragment: { module, entryPoint: 'fs_sculpted_glass', constants: { SCULPTED_CRASH_DEFORM: 0 }, targets: [{ format: 'rgba16float', blend }] },
           primitive: { topology: 'triangle-list', cullMode: 'none' },
-          depthStencil: { format: DEPTH, depthWriteEnabled: false, depthCompare: 'greater-equal' },
-        })
+        })))
 
-        const litU = new Float32Array(LIT_WORDS)
-        litU[0] = 2.0; litU[12] = -1.8
-        litU[9] = 2.0
-        litU[14] = 0.5; litU[15] = 1.0
-        litU[68] = 0.9; litU[69] = 4.0; litU[70] = 0.0; litU[71] = 0.0
-        litU[72] = 0.3; litU[73] = 0.9; litU[74] = 0.2; litU[75] = 1.0
-        litU[76] = 1.2; litU[77] = 1.15; litU[78] = 1.05; litU[79] = 1.0
-        litU[80] = 0.35; litU[81] = 0.40; litU[82] = 0.48; litU[83] = 1.0
-        const litUBuf = mkBuf(litU, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const tubeBuf = mkBuf(new Float32Array(TUBE_LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const knobsBuf = mkBuf(packWorkbenchKnobs(defaultWorkbenchKnobs()), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const mpData = new Float32Array(SCULPTED_MODEL_PARAMS_WORDS)
-        mpData[0] = 40; mpData[1] = 1 / 40; mpData[2] = 25
-        const mpBuf = mkBuf(mpData, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const matData = new Float32Array(SCULPTED_MATERIAL_FLOATS)
-        matData.set([0.06, 0.09, 0.11, 1.0], 0)
-        matData.set([0.06, 0.0, 0.0, 0.06], 4)
-        matData.set([0.04, 0.92, 0.0, 0.0], 12)
-        matData.set([0.0, 0.0, 0.0, 1.0], 20)
-        const matBuf = mkBuf(matData, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST)
-        const globalsBuf = mkBuf(new Float32Array(GLOBALS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const lightsBuf = mkBuf(new Float32Array(LIGHTS_BYTES / 4), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const shBuf = mkBuf(new Float32Array(36), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-        const envBuf = mkBuf(new Float32Array(HUSK_ENV_WORDS), GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST)
-
-        const vtxBytes = new ArrayBuffer(6 * vertexStride)
-        const vF32 = new Float32Array(vtxBytes)
-        const vI16 = new Int16Array(vtxBytes)
-        const vU8 = new Uint8Array(vtxBytes)
-        const qVerts = [
-          [0.4, 1.05, -0.5], [1.4, 1.05, -0.5], [1.4, 1.05, 0.5],
-          [0.4, 1.05, -0.5], [1.4, 1.05, 0.5], [0.4, 1.05, 0.5],
-        ]
-        for (let vi = 0; vi < 6; vi++) {
-          const bOff = vi * vertexStride, fOff = bOff >> 2, sOff = bOff >> 1
-          vF32[fOff] = qVerts[vi][0]; vF32[fOff + 1] = qVerts[vi][1]; vF32[fOff + 2] = qVerts[vi][2]
-          vI16[sOff + 6] = Math.round(0.5 * 32767)
-          vI16[sOff + 7] = Math.round(0.866 * 32767)
-          vI16[sOff + 8] = 0; vI16[sOff + 9] = 32767
-          vI16[sOff + 10] = 0; vI16[sOff + 11] = 0; vI16[sOff + 12] = 32767
-          vU8[bOff + 36] = 255; vU8[bOff + 37] = 255; vU8[bOff + 38] = 255; vU8[bOff + 39] = 255
-          vU8[bOff + 40] = 0; vU8[bOff + 41] = 0; vU8[bOff + 42] = 0; vU8[bOff + 43] = 11
-        }
-        const vtxBuf = mkBuf(new Uint8Array(vtxBytes), GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST)
-
-        const tex1x1 = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-        device.queue.writeTexture({ texture: tex1x1 }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+        const lit = new Float32Array(LIT_WORDS)
+        lit.set(args.vp, 0)
+        lit.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 16)
+        lit.set(args.vp, 32)
+        lit.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 48)
+        lit.set([...args.eye, 1], 68)
+        lit.set([0.3, 0.9, 0.2, 1.0], 72) // sun direction
+        lit.set([1.2, 1.15, 1.05, 1.0], 76) // sun colour
+        lit.set([0.35, 0.40, 0.48, 1.0], 80) // ambient
+        const tex1 = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        device.queue.writeTexture({ texture: tex1 }, new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1])
+        const tex3 = device.createTexture({ size: [1, 1, 1], dimension: '3d', format: 'rgba16float', usage: GPUTextureUsage.TEXTURE_BINDING })
         const sunTex = device.createTexture({ size: [1, 1, 2], format: 'r32float', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-        const cubeTex = device.createTexture({ size: [1, 1, 6], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
-        cleanup.push(() => tex1x1.destroy(), () => sunTex.destroy(), () => cubeTex.destroy())
-
-        const bg0 = device.createBindGroup({
-          layout: bgl0,
-          entries: [
-            { binding: SCULPTED_BINDINGS.UNIFORM, resource: { buffer: litUBuf } },
-            { binding: SCULPTED_BINDINGS.ALBEDO_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.ALBEDO_SAMPLER, resource: linSamp },
-            { binding: SCULPTED_BINDINGS.TUBE_LIGHTS, resource: { buffer: tubeBuf } },
-            { binding: SCULPTED_BINDINGS.KNOBS, resource: { buffer: knobsBuf } },
-            { binding: SCULPTED_BINDINGS.NORMAL_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.MATERIAL_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.CRASH_GRID_TEX, resource: fallback3d.createView({ dimension: '3d' }) },
-            { binding: SCULPTED_BINDINGS.CRASH_SAMPLER, resource: linSamp },
-            { binding: SCULPTED_BINDINGS.POSE_STORAGE, resource: { buffer: poseBuf } },
-            { binding: SCULPTED_BINDINGS.MATERIAL_STORAGE, resource: { buffer: matBuf } },
-            { binding: SCULPTED_BINDINGS.EMISSIVE_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.COAT_ROUGH_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.SHEEN_TEX, resource: tex1x1.createView() },
-            { binding: SCULPTED_BINDINGS.PALETTE_SAMPLER, resource: nearSamp },
-            { binding: SCULPTED_BINDINGS.MODEL_PARAMS, resource: { buffer: mpBuf } },
-            { binding: SCULPTED_BINDINGS.CRASH_META_STORAGE, resource: { buffer: metaBuf } },
-            { binding: SCULPTED_BINDINGS.PREV_CRASH_GRID_TEX, resource: fallback3d.createView({ dimension: '3d' }) },
-          ],
-        })
-        const bg1 = device.createBindGroup({
-          layout: bgl1,
-          entries: [
-            { binding: 0, resource: { buffer: globalsBuf } },
-            { binding: 1, resource: sunTex.createView({ dimension: '2d-array' }) },
-            { binding: 2, resource: { buffer: lightsBuf } },
-            { binding: 3, resource: cubeTex.createView({ dimension: 'cube' }) },
-            { binding: 4, resource: linSamp },
-            { binding: 5, resource: { buffer: shBuf } },
-            { binding: 6, resource: { buffer: envBuf } },
-            { binding: 7, resource: tex1x1.createView() },
-            { binding: 8, resource: linSamp },
-          ],
-        })
-
-        const SIZE = 64
-        const rowBytes = Math.ceil((SIZE * 16) / 256) * 256
-        const depthTex = device.createTexture({ size: [SIZE, SIZE], format: DEPTH, usage: GPUTextureUsage.RENDER_ATTACHMENT })
-        cleanup.push(() => depthTex.destroy())
-        const texs = [0, 1, 2].map(() => {
-          const t = device.createTexture({ size: [SIZE, SIZE], format: 'rgba32float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
-          cleanup.push(() => t.destroy())
-          return t
-        })
-        const bufs = [0, 1, 2].map(() => {
-          const b = device.createBuffer({ size: rowBytes * SIZE, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ })
-          cleanup.push(() => b.destroy())
-          return b
-        })
-
+        device.queue.writeTexture({ texture: sunTex }, new Float32Array([1e9, 1e9]), { bytesPerRow: 4, rowsPerImage: 1 }, [1, 1, 2])
+        const cube = device.createTexture({ size: [1, 1, 6], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
+        for (let f = 0; f < 6; f++) device.queue.writeTexture({ texture: cube, origin: [0, 0, f] }, new Uint8Array([150, 165, 185, 255]), { bytesPerRow: 4 }, [1, 1, 1])
+        cleanup.push(() => tex1.destroy(), () => tex3.destroy(), () => sunTex.destroy(), () => cube.destroy())
+        const lin = device.createSampler({ magFilter: 'linear', minFilter: 'linear' })
+        const near = device.createSampler({ magFilter: 'nearest', minFilter: 'nearest' })
+        const U = GPUBufferUsage
+        const shared = {
+          lit: mkBuf(lit, U.UNIFORM), tube: mkBuf(new Float32Array(TUBE_LIGHTS_BYTES / 4), U.UNIFORM),
+          knobs: mkBuf(packWorkbenchKnobs(defaultWorkbenchKnobs()), U.UNIFORM), mp: mkBuf(new Float32Array(args.mp), U.UNIFORM),
+          mats: mkBuf(new Float32Array(args.mats), U.STORAGE), meta: mkBuf(new Float32Array(64), U.STORAGE),
+          globals: mkBuf(new Float32Array(GLOBALS_BYTES / 4), U.UNIFORM), lights: mkBuf(new Float32Array(LIGHTS_BYTES / 4), U.UNIFORM),
+          sh: mkBuf(new Float32Array(36), U.UNIFORM), env: mkBuf(new Float32Array(HUSK_ENV_WORDS), U.UNIFORM),
+        }
+        const vtxBuf = mkBuf(new Uint8Array(args.vtx), U.VERTEX)
+        const bg1 = device.createBindGroup({ layout: bgl1, entries: [
+          { binding: 0, resource: { buffer: shared.globals } }, { binding: 1, resource: sunTex.createView({ dimension: '2d-array' }) },
+          { binding: 2, resource: { buffer: shared.lights } }, { binding: 3, resource: cube.createView({ dimension: 'cube' }) },
+          { binding: 4, resource: lin }, { binding: 5, resource: { buffer: shared.sh } }, { binding: 6, resource: { buffer: shared.env } },
+          { binding: 7, resource: tex1.createView() }, { binding: 8, resource: lin },
+        ] })
+        const bg0For = (poseBuf) => device.createBindGroup({ layout: bgl0, entries: [
+          { binding: B.UNIFORM, resource: { buffer: shared.lit } }, { binding: B.ALBEDO_TEX, resource: tex1.createView() },
+          { binding: B.ALBEDO_SAMPLER, resource: lin }, { binding: B.TUBE_LIGHTS, resource: { buffer: shared.tube } },
+          { binding: B.KNOBS, resource: { buffer: shared.knobs } }, { binding: B.NORMAL_TEX, resource: tex1.createView() },
+          { binding: B.MATERIAL_TEX, resource: tex1.createView() }, { binding: B.CRASH_GRID_TEX, resource: tex3.createView({ dimension: '3d' }) },
+          { binding: B.CRASH_SAMPLER, resource: lin }, { binding: B.POSE_STORAGE, resource: { buffer: poseBuf } },
+          { binding: B.MATERIAL_STORAGE, resource: { buffer: shared.mats } }, { binding: B.EMISSIVE_TEX, resource: tex1.createView() },
+          { binding: B.COAT_ROUGH_TEX, resource: tex1.createView() }, { binding: B.SHEEN_TEX, resource: tex1.createView() },
+          { binding: B.PALETTE_SAMPLER, resource: near }, { binding: B.MODEL_PARAMS, resource: { buffer: shared.mp } },
+          { binding: B.CRASH_META_STORAGE, resource: { buffer: shared.meta } }, { binding: B.PREV_CRASH_GRID_TEX, resource: tex3.createView({ dimension: '3d' }) },
+        ] })
+        // Frames: intact, 1 hit, 3 hits, and the 1-hit pose with the bullet term switched off.
+        const frames = [[args.poses[0], 0], [args.poses[1], 0], [args.poses[2], 0], [args.poses[1], 1]]
+        const rowBytes = S * 8
         const enc = device.createCommandEncoder()
-        for (let inst = 0; inst < 3; inst++) {
-          const gp = enc.beginRenderPass({
-            colorAttachments: [{ view: texs[inst].createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }],
-            depthStencilAttachment: { view: depthTex.createView(), depthLoadOp: 'clear', depthClearValue: 0.0, depthStoreOp: 'store' },
-          })
-          gp.setPipeline(pipe)
-          gp.setBindGroup(0, bg0)
-          gp.setBindGroup(1, bg1)
-          gp.setVertexBuffer(0, vtxBuf)
-          gp.draw(6, 1, 0, inst)
-          gp.end()
-          enc.copyTextureToBuffer({ texture: texs[inst] }, { buffer: bufs[inst], bytesPerRow: rowBytes }, [SIZE, SIZE])
-        }
+        const outs = frames.map(([pose, pipeIdx]) => {
+          const t = device.createTexture({ size: [S, S], format: 'rgba16float', usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC })
+          const rb = device.createBuffer({ size: rowBytes * S, usage: U.COPY_DST | U.MAP_READ })
+          cleanup.push(() => t.destroy(), () => rb.destroy())
+          const pass = enc.beginRenderPass({ colorAttachments: [{ view: t.createView(), loadOp: 'clear', storeOp: 'store', clearValue: args.background }] })
+          pass.setPipeline(pipes[pipeIdx])
+          pass.setBindGroup(0, bg0For(mkBuf(new Float32Array(pose), U.STORAGE)))
+          pass.setBindGroup(1, bg1)
+          pass.setVertexBuffer(0, vtxBuf)
+          pass.draw(args.vertexCount, 1, 0, 0)
+          pass.end()
+          enc.copyTextureToBuffer({ texture: t }, { buffer: rb, bytesPerRow: rowBytes }, [S, S])
+          return rb
+        })
         device.queue.submit([enc.finish()])
-
-        const read = async (b) => {
-          await b.mapAsync(GPUMapMode.READ)
-          const copy = new Float32Array(b.getMappedRange().slice(0))
-          b.unmap()
-          return copy
+        const half = (h) => {
+          const e = (h >> 10) & 31, f = h & 1023, sgn = h >> 15 ? -1 : 1
+          return sgn * (e === 0 ? f * 2 ** -24 : e === 31 ? (f ? NaN : Infinity) : (1 + f / 1024) * 2 ** (e - 15))
         }
-        const [raw0, raw1, raw2] = await Promise.all(bufs.map(read))
+        const rgb = []
+        for (const rb of outs) {
+          await rb.mapAsync(GPUMapMode.READ)
+          const h16 = new Uint16Array(rb.getMappedRange().slice(0))
+          rb.unmap()
+          const out = new Array(S * S * 3)
+          for (let i = 0; i < S * S; i++) for (let k = 0; k < 3; k++) out[i * 3 + k] = half(h16[i * 4 + k])
+          rgb.push(out)
+        }
         const err = await device.popErrorScope()
-        const stride = rowBytes / 4
-        const lumaAt = (arr, x, y) => {
-          const o = y * stride + x * 4
-          return 0.2126 * arr[o] + 0.7152 * arr[o + 1] + 0.0722 * arr[o + 2]
-        }
-        const stats = (arr, ref) => {
-          const mid = SIZE >> 1
-          const coreLuma = lumaAt(arr, mid, mid)
-          let maxCollar = 0
-          let changed = 0
-          for (let y = 0; y < SIZE; y++) {
-            for (let x = 0; x < SIZE; x++) {
-              const r = Math.hypot(x - mid, y - mid)
-              const l = lumaAt(arr, x, y)
-              if (r >= 1.5 && r <= 6.0 && l > maxCollar) maxCollar = l
-              if (ref && Math.abs(l - lumaAt(ref, x, y)) > 0.02) changed++
-            }
-          }
-          const glassLuma = lumaAt(ref ?? arr, 4, 4)
-          return { coreLuma, maxCollar, glassLuma, changed }
-        }
-        return {
-          error: err?.message ?? null,
-          s0: stats(raw0, null),
-          s1: stats(raw1, raw0),
-          s2: stats(raw2, raw0),
-        }
+        return { error: err?.message ?? null, rgb }
       } finally {
         for (const fn of cleanup.reverse()) { try { fn() } catch { /* ignore */ } }
         device.destroy()
       }
-    }, { vertexStride: SCULPTED_VERTEX_STRIDE })
+    }, {
+      size: GPU_SIZE, stride: SCULPTED_VERTEX_STRIDE, vertexCount: wsIdx.length,
+      wgsl: SCULPTED_CAR_COLOR_WGSL, controlWgsl,
+      vtx: Array.from(vtx), mats: Array.from(decoded.mats), mp: Array.from(mp),
+      vp: Array.from(vp), eye,
+      poses: [p0, p1, p3].map((p) => Array.from(p.pose)),
+      background: { r: 0.03, g: 0.03, b: 0.03, a: 1 }, // a dark cabin seen through the glass
+    })
 
-    check(!report.error, `Dawn GPU compile & validation clean (${report.error ?? '0 errors'})`)
+    check(!report.error, `Dawn GPU compile & validation clean, both shader variants (${report.error ?? '0 errors'})`)
     if (!report.error) {
-      const m1 = (report.s1.maxCollar - report.s1.coreLuma) / Math.max(1e-6, report.s1.maxCollar + report.s1.coreLuma)
-      const ratio1 = report.s1.maxCollar / Math.max(1e-6, report.s1.glassLuma)
-      check(m1 >= PHOTO_MIN_HOLE_COLLAR_MICHELSON, `GPU laminated bullet hole Michelson contrast >= ${PHOTO_MIN_HOLE_COLLAR_MICHELSON} (got ${m1.toFixed(3)})`)
-      check(ratio1 >= PHOTO_MIN_COLLAR_TO_GLASS_RATIO, `GPU laminated PVB collar/glass contrast ratio >= ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO} (got ${ratio1.toFixed(2)})`)
-      check(report.s2.changed > report.s1.changed, `GPU 3-hit crack web covers strictly more pixels than 1-hit (${report.s1.changed} -> ${report.s2.changed})`)
+      const [f0, f1, f3, fOff] = report.rgb
+      const lumaOf = (f) => (x, y) => { const o = (y * GPU_SIZE + x) * 3; return 0.2126 * f[o] + 0.7152 * f[o + 1] + 0.0722 * f[o + 2] }
+      const mid = GPU_SIZE / 2
+      const search = Math.max(4, holeRadiusPx * 3)
+      // Keep the frames to look at: sRGB PNGs (or PPMs when ImageMagick is missing) under the OS temp dir.
+      const dir = join(tmpdir(), 'vw-bullet-glass-gpu')
+      mkdirSync(dir, { recursive: true })
+      for (const [name, f] of [['intact', f0], ['hit1', f1], ['hit3', f3], ['hit1-term-off', fOff]]) {
+        const enc8 = (v) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)))
+        const ppm = Buffer.concat([Buffer.from(`P6 ${GPU_SIZE} ${GPU_SIZE} 255\n`), Buffer.from(f.map(enc8))])
+        const ppmPath = join(dir, `${name}.ppm`)
+        writeFileSync(ppmPath, ppm)
+        try { execFileSync('magick', [ppmPath, join(dir, `${name}.png`)]) } catch { /* the PPM stays */ }
+      }
+      console.log(`  frames in ${dir}`)
+      // Intact glass must be lit, not black or blown out, or any ratio against it means nothing.
+      const intactGlass = measureBulletHole(lumaOf(f0), GPU_SIZE, GPU_SIZE, mid, mid, 1)
+      const intactMid = lumaOf(f0)(mid, mid)
+      check(intactMid > 0.005 && intactMid < 0.6, `intact windscreen at the hole centre has a sane linear luminance (0.005..0.6, got ${intactMid.toFixed(4)})`)
+      void intactGlass
+      const m1 = measureBulletHole(lumaOf(f1), GPU_SIZE, GPU_SIZE, mid, mid, search)
+      check(m1 && m1.radius > holeRadiusPx * 0.5 && m1.radius < holeRadiusPx * 2, `GPU 1-hit bore found near the projected hit (R=${m1?.radius.toFixed(1)} px, expected ~${holeRadiusPx.toFixed(1)} px)`)
+      if (m1) {
+        console.log(`  GPU 1 hit: core=${m1.core.toFixed(4)} collar=${m1.collar.toFixed(4)} glass=${m1.glass.toFixed(4)}`)
+        check(m1.michelson >= PHOTO_MIN_HOLE_COLLAR_MICHELSON, `GPU bullet hole Michelson >= ${PHOTO_MIN_HOLE_COLLAR_MICHELSON} (photo bound; got ${m1.michelson.toFixed(3)})`)
+        check(m1.collarToGlass >= PHOTO_MIN_COLLAR_TO_GLASS_RATIO, `GPU collar/glass >= ${PHOTO_MIN_COLLAR_TO_GLASS_RATIO} (photo bound; got ${m1.collarToGlass.toFixed(2)})`)
+      }
+      const mOff = measureBulletHole(lumaOf(fOff), GPU_SIZE, GPU_SIZE, mid, mid, search)
+      const offPasses = !!mOff && mOff.michelson >= PHOTO_MIN_HOLE_COLLAR_MICHELSON && mOff.collarToGlass >= PHOTO_MIN_COLLAR_TO_GLASS_RATIO
+      check(!offPasses, `negative control: with the bullet-hole term off the same frame fails the photo bounds (Michelson ${mOff?.michelson.toFixed(3) ?? 'n/a'}, collar/glass ${mOff?.collarToGlass.toFixed(2) ?? 'n/a'})`)
+      // Web growth with crash severity fixed: more pixels differ from the intact frame after 3 hits than after 1.
+      const changed = (f) => { let n = 0; for (let y = 0; y < GPU_SIZE; y++) for (let x = 0; x < GPU_SIZE; x++) if (Math.abs(lumaOf(f)(x, y) - lumaOf(f0)(x, y)) > 0.01) n++; return n }
+      const c1 = changed(f1), c3 = changed(f3)
+      check(c3 > c1 && c1 > 0, `GPU 3-hit web covers more pixels than 1-hit at a fixed crash severity ${GPU_FIXED_CRACK} (${c1} -> ${c3})`)
     }
     await finish('vehicle-bullet-glass-gpu')
   } catch (err) {
