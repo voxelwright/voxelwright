@@ -16,6 +16,7 @@ import type { DriverDoor } from './car-entry.ts'
 import {
   SCULPTED_BONE,
   SCULPTED_BONE_COUNT,
+  SCULPTED_PANE_ID,
   SCULPTED_PART_ID,
   sculptedPaneZone,
   type SculptedPartRange,
@@ -440,7 +441,7 @@ const wheelBoneStateScratch: {
 function mergeOneDeformIntoScratch(
   deform: (Partial<DeformDamageLike> & {
     readonly glassCrack?: ArrayLike<number>
-    readonly bulletGlassHits?: readonly { readonly zone: number; readonly paneUv: readonly [number, number] }[]
+    readonly bulletGlassHits?: readonly { readonly paneId?: number; readonly zone: number; readonly paneUv: readonly [number, number] }[]
   }) | null | undefined,
   mask: number,
 ): number {
@@ -458,19 +459,23 @@ function mergeOneDeformIntoScratch(
   }
   const bh = deform.bulletGlassHits
   if (bh && bh.length > 0) {
+    // The web grows around the first windscreen hole: later rounds add count, never move the hub.
     let frontCount = 0
-    let lastU = 0
-    let lastV = 0
+    let hubU = 0
+    let hubV = 0
     for (let i = 0; i < bh.length; i++) {
-      if (bh[i].zone === 0) {
+      const onWindscreen = bh[i].paneId !== undefined ? bh[i].paneId === SCULPTED_PANE_ID.WINDSHIELD : bh[i].zone === 0
+      if (onWindscreen) {
+        if (frontCount === 0) {
+          hubU = bh[i].paneUv[0]
+          hubV = bh[i].paneUv[1]
+        }
         frontCount++
-        lastU = bh[i].paneUv[0]
-        lastV = bh[i].paneUv[1]
       }
     }
     if (frontCount > bulletGlassScratch[2]) {
-      bulletGlassScratch[0] = lastU
-      bulletGlassScratch[1] = lastV
+      bulletGlassScratch[0] = hubU
+      bulletGlassScratch[1] = hubV
       bulletGlassScratch[2] = frontCount
       mask |= 8
     }

@@ -593,6 +593,44 @@ await review('authored sunroof and rear-door panes are hit test targets', () => 
   assert.equal(res.glassEval.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FL).status, 'intact', 'Door_FL in the same zone stays intact')
 })
 
+// ── 2e. The hole sits at the aim point and the web keeps its first hub (#2266 review, blocker 5) ──
+await review('a horizontal shot at the windscreen midpoint (y=1.17 m, z=0) lands at x=0.685 m', () => {
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: paneGeom, originMode: 'bottom-center' }
+  const y = 1.17 * cpm
+  const hit = glassDmg.rayHitVehicleGlass(car, [23.5, y, 0], [300, y, 0], [-1, 0, 0], [1, 0, 0])
+  assert.equal(hit?.paneId, SCULPTED_PANE_ID.WINDSHIELD, `front shot reports Windshield (got ${hit?.paneName ?? 'null'})`)
+  assert.ok(Math.abs(hit.localMeters[0] - 0.685) < 0.01, `hit x=${hit.localMeters[0].toFixed(3)} m, want 0.685 m (on the glass, not the padded box face)`)
+  assert.ok(Math.abs(hit.localMeters[1] - 1.17) < 0.01 && Math.abs(hit.localMeters[2]) < 0.01, `hit stays on the aim line (y=${hit.localMeters[1].toFixed(3)}, z=${hit.localMeters[2].toFixed(3)})`)
+})
+await review('separated windscreen hits keep the first hub, past the record cap too', () => {
+  const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [47, 14, 20], front: 0, manifest: VALOR_DUELIST_MANIFEST, paneGeometry: paneGeom, originMode: 'bottom-center' }
+  const dents = new VehicleDeformation()
+  const deform = dents.ensureVehicle(9, 0)
+  const shoot = (zM) => {
+    const y = 1.17 * cpm, z = zM * cpm
+    const hit = glassDmg.rayHitVehicleGlass(car, [23.5, y, z], [300, y, z], [-1, 0, 0], [1, 0, 0])
+    assert.equal(hit?.paneId, SCULPTED_PANE_ID.WINDSHIELD, 'windscreen hit')
+    glassDmg.applyVehicleBulletGlassHit(car, deform, hit, 0, null)
+    return hit
+  }
+  const first = shoot(-0.4)
+  shoot(0.45)
+  const poseBuf = new Float32Array(SCULPTED_POSE_WORDS)
+  const mockCar = { key: 9, pos: car.at, rot: car.rot, size: car.size, off: [car.size[0] * 0.5, 0, car.size[2] * 0.5], hide: [{ deform }] }
+  const hub = () => {
+    fillSculptedRig(poseBuf, 0, mockCar, car.at, decoded.rig, VALOR_DUELIST_MANIFEST, undefined, 0, null, undefined)
+    return [poseBuf[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 1], poseBuf[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 2], poseBuf[SCULPTED_POSE_LAYOUT.DASH_OFFSET + 3]]
+  }
+  const [u2, v2, n2] = hub()
+  assert.equal(n2, 2, 'two holes counted')
+  assert.ok(Math.abs(u2 - first.paneUv[0]) < 1e-3 && Math.abs(v2 - first.paneUv[1]) < 1e-3, `hub stays at the first hole (${first.paneUv.map((v) => v.toFixed(2))}), got (${u2.toFixed(2)}, ${v2.toFixed(2)})`)
+  for (let i = 0; i < glassDmg.VEHICLE_BULLET_GLASS_SPEC.maxBulletGlassHits + 2; i++) shoot(i % 2 ? 0.3 : -0.1)
+  const [u3, v3] = hub()
+  assert.ok(Math.abs(u3 - first.paneUv[0]) < 1e-3 && Math.abs(v3 - first.paneUv[1]) < 1e-3, `hub survives the record cap, got (${u3.toFixed(2)}, ${v3.toFixed(2)})`)
+})
+
 // ── 2c. A shattered pane's shard burst comes from the pane the round hit, on any front axis (#2266) ──
 {
   const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter

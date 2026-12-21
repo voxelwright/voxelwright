@@ -210,6 +210,8 @@ export interface SculptedPaneBoundsMeters {
   readonly normalMeters: readonly [number, number, number]
   readonly radiusMeters: number
   readonly triangles: number
+  /** The pane's triangles in authored meters, 9 floats each (`a.xyz b.xyz c.xyz`): the bullet hit point is taken on these. */
+  readonly trianglesMeters?: Float32Array
 }
 
 /** Exact vehicle-agnostic glass pane geometry extracted from a decoded sculpted GLB (`extractSculptedPaneGeometry`). */
@@ -637,6 +639,7 @@ export function extractSculptedPaneGeometry(
     maxX: number; maxY: number; maxZ: number
     normX: number; normY: number; normZ: number
     triangles: number
+    tris: number[]
     glassType: VehicleGlassType
     glassTypeSource: GlassTypeSource
   }
@@ -650,6 +653,7 @@ export function extractSculptedPaneGeometry(
         maxX: -Infinity, maxY: -Infinity, maxZ: -Infinity,
         normX: 0, normY: 0, normZ: 0,
         triangles: 0,
+        tris: [],
         glassType,
         glassTypeSource,
       }
@@ -694,6 +698,10 @@ export function extractSculptedPaneGeometry(
           wsRanges.push({ first: r.first, count: r.count })
         }
         for (let ii = r.first; ii < end; ii++) addVert(acc, indices[ii])
+        for (let ii = r.first; ii + 2 < end; ii += 3) {
+          const b0 = indices[ii] * VERTEX_FLOATS, b1 = indices[ii + 1] * VERTEX_FLOATS, b2 = indices[ii + 2] * VERTEX_FLOATS
+          acc.tris.push(f32[b0], f32[b0 + 1], f32[b0 + 2], f32[b1], f32[b1 + 1], f32[b1 + 2], f32[b2], f32[b2 + 1], f32[b2 + 2])
+        }
       }
     }
   }
@@ -724,6 +732,7 @@ export function extractSculptedPaneGeometry(
       normalMeters: Object.freeze([nx, ny, nz] as const),
       radiusMeters: Math.max(0.12, Math.hypot(dx, dy, dz) * 0.42),
       triangles: acc.triangles,
+      trianglesMeters: new Float32Array(acc.tris),
     })
   }
 
@@ -1313,6 +1322,31 @@ function intersectRayAabb(
   return tMin >= 0 && tMin <= maxT ? tMin : null
 }
 
+/** Barycentric slack for a round grazing a pane's edge (fraction of the triangle). */
+const PANE_EDGE_EPS = 0.02
+
+/** Nearest two-sided ray hit on packed triangles (9 floats each), or `null`. */
+function intersectRayTriangles(o: Vec3, d: Vec3, tris: Float32Array, maxT: number): number | null {
+  let best: number | null = null
+  for (let k = 0; k + 8 < tris.length; k += 9) {
+    const e1x = tris[k + 3] - tris[k], e1y = tris[k + 4] - tris[k + 1], e1z = tris[k + 5] - tris[k + 2]
+    const e2x = tris[k + 6] - tris[k], e2y = tris[k + 7] - tris[k + 1], e2z = tris[k + 8] - tris[k + 2]
+    const px = d[1] * e2z - d[2] * e2y, py = d[2] * e2x - d[0] * e2z, pz = d[0] * e2y - d[1] * e2x
+    const det = e1x * px + e1y * py + e1z * pz
+    if (Math.abs(det) < 1e-12) continue
+    const inv = 1 / det
+    const sx = o[0] - tris[k], sy = o[1] - tris[k + 1], sz = o[2] - tris[k + 2]
+    const u = (sx * px + sy * py + sz * pz) * inv
+    if (u < -PANE_EDGE_EPS || u > 1 + PANE_EDGE_EPS) continue
+    const qx = sy * e1z - sz * e1y, qy = sz * e1x - sx * e1z, qz = sx * e1y - sy * e1x
+    const v = (d[0] * qx + d[1] * qy + d[2] * qz) * inv
+    if (v < -PANE_EDGE_EPS || u + v > 1 + PANE_EDGE_EPS) continue
+    const t = (e2x * qx + e2y * qy + e2z * qz) * inv
+    if (t >= 0 && t <= maxT && (best === null || t < best)) best = t
+  }
+  return best
+}
+
 function paneSpecById(paneId: number): VehicleBulletPaneSpec | null {
   for (let i = 0; i < BULLET_PANES.length; i++) {
     if (BULLET_PANES[i].paneId === paneId) return BULLET_PANES[i]
@@ -1377,13 +1411,15 @@ export function rayHitVehicleGlass(
     let bestPane: SculptedPaneBoundsMeters | null = null
     let bestDist = Infinity
     let bestLocalHit: [number, number, number] = hitLocalM
+    let bestOnSurface = false
 
     const hasRay = Boolean(rayOrigin && rayDir && Math.hypot(rayDir[0], rayDir[1], rayDir[2]) > 1e-6)
     if (hasRay && rayOrigin && rayDir) {
       const oLocal = toLocalMeters(rayOrigin)
       const dLocal = unit3(vecToLocal(rayDir), [1, 0, 0])
       const hitDistM = Math.hypot(hitLocalM[0] - oLocal[0], hitLocalM[1] - oLocal[1], hitLocalM[2] - oLocal[2])
-      const maxT = hitDistM + Math.min(1.8, lenCells * invCpm * 0.45)
+      // The outer box face can sit a whole bonnet ahead of the glass: search the car's full length past it.
+      const maxT = hitDistM + lenCells * invCpm
       for (let i = 0; i < BULLET_PANES.length; i++) {
         const spec = BULLET_PANES[i]
         if (paneHidden(spec.paneId)) continue
@@ -1391,10 +1427,16 @@ export function rayHitVehicleGlass(
         if (!bounds) continue
         const minB: Vec3 = [bounds.minMeters[0] - margin, bounds.minMeters[1] - margin, bounds.minMeters[2] - margin]
         const maxB: Vec3 = [bounds.maxMeters[0] + margin, bounds.maxMeters[1] + margin, bounds.maxMeters[2] + margin]
-        const t = intersectRayAabb(oLocal, dLocal, minB, maxB, maxT)
+        // The padded box only rejects misses; the hit point is on the pane's own triangles (boxes overlap and
+        // their faces sit off the glass, so a box entry would move the hole away from the aim point).
+        const tBox = intersectRayAabb(oLocal, dLocal, minB, maxB, maxT)
+        if (tBox === null) continue
+        const tris = bounds.trianglesMeters
+        const t = tris && tris.length >= 9 ? intersectRayTriangles(oLocal, dLocal, tris, maxT) : tBox
         if (t !== null && t < bestDist) {
           bestDist = t
           bestPane = bounds
+          bestOnSurface = Boolean(tris && tris.length >= 9)
           bestLocalHit = [oLocal[0] + dLocal[0] * t, oLocal[1] + dLocal[1] * t, oLocal[2] + dLocal[2] * t]
         }
       }
@@ -1419,7 +1461,7 @@ export function rayHitVehicleGlass(
     if (!bestPane) return null
     const spec = paneSpecById(bestPane.paneId)
     if (!spec) return null
-    const clampedLocal: [number, number, number] = [
+    const clampedLocal: [number, number, number] = bestOnSurface ? bestLocalHit : [
       Math.max(bestPane.minMeters[0], Math.min(bestPane.maxMeters[0], bestLocalHit[0])),
       Math.max(bestPane.minMeters[1], Math.min(bestPane.maxMeters[1], bestLocalHit[1])),
       Math.max(bestPane.minMeters[2], Math.min(bestPane.maxMeters[2], bestLocalHit[2])),
@@ -1495,7 +1537,8 @@ export function applyVehicleBulletGlassHit(
     deform.revision++
   } else {
     const list = (deform.bulletGlassHits ??= [])
-    if (list.length >= S.maxBulletGlassHits) list.shift()
+    // At the cap drop the oldest later hit, never the first: it is the hub the crack web grows around.
+    if (list.length >= S.maxBulletGlassHits) list.splice(list.length > 1 ? 1 : 0, 1)
     list.push({
       paneId: hit.paneId,
       zone: hit.zone,
