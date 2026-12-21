@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readSource } from './lib/page-source.mjs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
@@ -465,7 +466,7 @@ function buildSyntheticCarGlb({
   ]
   const banned = ['Valor Duelist', 'valor_duelist', 'globalThis.valor', 'VD.I', 'VLR', '37.46512555', 'vs_valor', 'fs_valor']
   for (const rel of genericFiles) {
-    const src = readFileSync(new URL(rel, import.meta.url), 'utf8')
+    const src = readSource(new URL(rel, import.meta.url), 'utf8')
     for (const token of banned) {
       assert.equal(src.includes(token), false, `${rel} must remain vehicle-agnostic (found "${token}")`)
     }

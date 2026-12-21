@@ -30,6 +30,7 @@
 
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
+import { readSource } from './lib/page-source.mjs'
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -202,7 +203,7 @@ fn vehicleDamagePrevPosition(
   // Vehicle-agnostic hygiene + pipeline-registry-lint compliance.
   const banned = ['Valor Duelist', 'valor_duelist', 'Marconi', 'marconi_3', 'globalThis.valor', 'VD.I', 'VLR', '37.46512555', 'vs_valor', 'fs_valor']
   for (const rel of ['engine/page/vehicle-damage-bridge.ts', 'engine/page/sculpted-car-runtime.ts', 'engine/page/vehicle-pbr-compose.ts']) {
-    const src = readFileSync(join(here, '../..', rel), 'utf8')
+    const src = readSource(join(here, '../..', rel), 'utf8')
     if (rel === 'engine/page/vehicle-pbr-compose.ts') {
       assert.ok(src.includes('if (SCULPTED_CRASH_DEFORM)'), 'vehicle-pbr-compose.ts documents SCULPTED_CRASH_DEFORM guard for W1.3b crash sampling')
     }

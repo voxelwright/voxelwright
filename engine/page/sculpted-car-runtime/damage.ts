@@ -1,0 +1,190 @@
+import type { HuskCarPose } from '../husk-car.ts'
+import type { HuskPaintOverride } from '../husk-materials.ts'
+import type { Wheels } from '../wheels.ts'
+import type { DeformState } from '../crash-field.ts'
+import { computeSculptedHiddenMaskInto, type MutableSculptedHiddenMask } from '../vehicle-damage-map.ts'
+import {
+  createPanelSpringState,
+  hasActivePanelDamage,
+  resetPanelSpringState,
+  type PanelSpringState,
+} from '../vehicle-damage-panels.ts'
+import { applyShreddedTiresToPartMask } from '../vehicle-damage-tires.ts'
+import { computeUnderstructureRevealMask, UNDERSTRUCTURE_REVEAL_BIT } from '../vehicle-damage-understructure.ts'
+import type { SculptedTierKind } from '../sculpted-car-decode.ts'
+import { sculptedWheelKey, type SculptedDamageScalars } from '../sculpted-car-rig.ts'
+import type { SculptedModelSlot, RuntimeState } from './model.ts'
+
+export function createRigDamage(frame: RuntimeState['frame']) {
+  const glassCrackScratch: [number, number, number, number] = [0, 0, 0, 0]
+  const hiddenMaskInputScratch: {
+    partMask?: number
+    shatteredGlass?: number
+    detachedPanels?: number
+    detachedWheels?: number
+    wrecked?: boolean
+    glassCrack?: ArrayLike<number> | null
+  } = {}
+  const hiddenMaskOutScratch: MutableSculptedHiddenMask = {
+    partMask: 0xffffffff,
+    hiddenPartMask: 0,
+    shatteredGlass: 0,
+    hiddenPaneMask: 0,
+    hasHidden: false,
+    tierKind: 'hero',
+  }
+  const rigKinScratch: {
+    speedKmh?: number
+    dtSec?: number
+    simTimeSec?: number
+    frameNo?: number
+  } = {}
+  const rigDamageScratch: {
+    panelHealth?: readonly number[] | null
+    detachedPanels?: number
+    wheelHealth?: readonly number[] | null
+    detachedWheels?: number
+    tirePressure?: readonly number[] | null
+    tireShredded?: number
+    front?: 0 | 1 | 2 | 3
+    wrecked?: boolean
+    speedMps?: number
+    grounded?: boolean
+    paintOverride?: HuskPaintOverride | null
+    kinematics?: typeof rigKinScratch
+    simTimeSec?: number
+    frameNo?: number
+    springState?: PanelSpringState | null
+  } = {}
+  const underRevealInputScratch: {
+    panelHealth?: readonly number[] | null
+    detachedPanels?: number
+    detachedWheels?: number
+    wheelHealth?: readonly number[] | null
+    doorFL?: number
+    doorFR?: number
+    hoodDamage?: number
+    hullCrush?: readonly number[] | null
+    front?: 0 | 1 | 2 | 3
+    deform?: DeformState | null
+    partMask?: number
+  } = {}
+
+  const detachedWheelsMaskForCar = (
+    car: HuskCarPose,
+    wheels: Wheels['state'] | undefined,
+  ): number => {
+    let mask = (car.detachedWheels ?? 0) & 0x0f
+    const st = wheels?.get(sculptedWheelKey(car.key))
+    const corners = st?.wheels
+    if (corners) {
+      for (let c = 0; c < 4; c++) {
+        if (corners[c]?.detached) mask |= 1 << c
+      }
+    }
+    return mask & 0x0f
+  }
+
+  const hiddenMaskForCar = (
+    car: HuskCarPose,
+    tierKind: SculptedTierKind,
+    wheels: Wheels['state'] | undefined,
+  ) => {
+    const detachedWheels = detachedWheelsMaskForCar(car, wheels)
+    let anyGlass = false
+    glassCrackScratch[0] = 0
+    glassCrackScratch[1] = 0
+    glassCrackScratch[2] = 0
+    glassCrackScratch[3] = 0
+    const hide = car.hide
+    for (let h = 0; h < hide.length; h++) {
+      const gc = hide[h]?.deform?.glassCrack
+      if (!gc) continue
+      for (let z = 0; z < 4; z++) {
+        const v = gc[z] ?? 0
+        if (Number.isFinite(v) && v > glassCrackScratch[z]) {
+          glassCrackScratch[z] = v
+          anyGlass = true
+        }
+      }
+    }
+    const shredded = (car.tireShredded ?? 0) & 0x0f
+    hiddenMaskInputScratch.partMask =
+      shredded !== 0 ? applyShreddedTiresToPartMask(car.partMask ?? 0xffffffff, shredded) : car.partMask
+    hiddenMaskInputScratch.shatteredGlass = car.shatteredGlass
+    hiddenMaskInputScratch.detachedPanels = car.detachedPanels
+    hiddenMaskInputScratch.detachedWheels = detachedWheels
+    hiddenMaskInputScratch.wrecked = Boolean(car.wrecked)
+    hiddenMaskInputScratch.glassCrack = anyGlass ? glassCrackScratch : null
+    return computeSculptedHiddenMaskInto(hiddenMaskInputScratch, tierKind, hiddenMaskOutScratch)
+  }
+
+  function populateRigDamage(
+    slot: SculptedModelSlot,
+    car: HuskCarPose,
+    detachedWheelsMask: number,
+    paintOverride: HuskPaintOverride | null | undefined,
+    updateSprings: boolean,
+  ): SculptedDamageScalars {
+    let springState: PanelSpringState | null = null
+    if (updateSprings && hasActivePanelDamage(car.panelHealth, car.detachedPanels)) {
+      springState = slot.panelSprings.get(car.key) ?? null
+      if (!springState) {
+        springState = createPanelSpringState()
+        slot.panelSprings.set(car.key, springState)
+      }
+    } else if (updateSprings) {
+      const existing = slot.panelSprings.get(car.key)
+      if (existing) resetPanelSpringState(existing)
+    }
+    rigKinScratch.dtSec = frame.dtSec
+    rigKinScratch.simTimeSec = frame.simTimeSec
+    rigKinScratch.frameNo = frame.number
+    rigDamageScratch.panelHealth = car.panelHealth ?? null
+    rigDamageScratch.detachedPanels = car.detachedPanels
+    rigDamageScratch.wheelHealth = car.wheelHealth ?? null
+    rigDamageScratch.detachedWheels = detachedWheelsMask
+    rigDamageScratch.tirePressure = car.tirePressure ?? null
+    rigDamageScratch.tireShredded = car.tireShredded
+    rigDamageScratch.front = car.front
+    rigDamageScratch.wrecked = car.wrecked
+    rigDamageScratch.speedMps = car.speedMps
+    rigDamageScratch.grounded = car.grounded
+    rigDamageScratch.paintOverride = paintOverride
+    rigDamageScratch.kinematics = rigKinScratch
+    rigDamageScratch.simTimeSec = frame.simTimeSec
+    rigDamageScratch.frameNo = frame.number
+    rigDamageScratch.springState = springState
+    return rigDamageScratch
+  }
+
+  function revealUnderstructure(
+    slot: SculptedModelSlot,
+    i: number,
+    car: HuskCarPose,
+    detachedWheelsMask: number,
+    deform: DeformState | null,
+    hiddenMask: MutableSculptedHiddenMask,
+  ): void {
+    if (slot.understructure) {
+      underRevealInputScratch.panelHealth = car.panelHealth ?? null
+      underRevealInputScratch.detachedPanels = car.detachedPanels
+      underRevealInputScratch.detachedWheels = detachedWheelsMask
+      underRevealInputScratch.wheelHealth = car.wheelHealth ?? null
+      underRevealInputScratch.doorFL = car.doorFL
+      underRevealInputScratch.doorFR = car.doorFR
+      underRevealInputScratch.hoodDamage = deform?.hoodDamage
+      underRevealInputScratch.hullCrush = car.hullCrush ?? null
+      underRevealInputScratch.front = car.front ?? deform?.front
+      underRevealInputScratch.deform = deform
+      underRevealInputScratch.partMask = hiddenMask.partMask
+      slot.instUnderstructureMask[i] = computeUnderstructureRevealMask(underRevealInputScratch)
+    } else {
+      slot.instUnderstructureMask[i] = UNDERSTRUCTURE_REVEAL_BIT.NONE
+    }
+  }
+
+  return { detachedWheelsMaskForCar, hiddenMaskForCar, populateRigDamage, revealUnderstructure }
+}
+
+export type RigDamage = ReturnType<typeof createRigDamage>

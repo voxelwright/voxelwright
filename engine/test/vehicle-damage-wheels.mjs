@@ -836,6 +836,7 @@ function buildMinimalSplitWheelGlb() {
     '37.46512555',
     "from './sculpted-car-rig.ts'",
     "from './sculpted-car-runtime.ts'",
+    "from './sculpted-car-runtime/",
     'document.',
     'window.',
     'GPUBuffer',
