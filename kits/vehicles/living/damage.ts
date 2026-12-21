@@ -422,6 +422,7 @@ export function createLivingDamage(ls: LivingShared) {
           {
             glassCrack: state.glassCrack,
             shatteredGlass: thing.shatteredGlass ?? 0,
+            shatteredPanes: state.shatteredPanes ?? 0,
             partMask: thing.partMask,
             detachedPanels: thing.detachedPanels ?? 0,
             wrecked: Boolean(thing.state?.wrecked),
@@ -542,6 +543,7 @@ export function createLivingDamage(ls: LivingShared) {
           {
             glassCrack: state.glassCrack,
             shatteredGlass: (thing.shatteredGlass ?? 0) | w.shatteredGlass,
+            shatteredPanes: state.shatteredPanes ?? 0,
             partMask: thing.partMask,
             detachedPanels: thing.detachedPanels ?? 0,
             wrecked: Boolean(thing.state?.wrecked),
@@ -593,6 +595,7 @@ export function createLivingDamage(ls: LivingShared) {
       paneGeometry,
       originMode: (boxBottom ? 'bottom-center' : 'center') as 'bottom-center' | 'center',
       shatteredGlass: ((thing.shatteredGlass ?? 0) | (w0?.shatteredGlass ?? 0)) & 0x0f,
+      shatteredPanes: ls.dents.get(ls.dentId(thing, 0))?.shatteredPanes ?? 0,
       detachedPanels: thing.detachedPanels ?? 0,
       partMask: thing.partMask,
       wrecked: Boolean(thing.state?.wrecked),

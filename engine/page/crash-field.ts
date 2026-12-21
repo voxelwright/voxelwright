@@ -91,6 +91,8 @@ export interface DeformState {
   readonly glassCrack: Float64Array
   /** Localized bullet hits on laminated vehicle glass panes (crack-web hubs; cleared on repair, #2266). */
   bulletGlassHits?: BulletGlassHitRecord[]
+  /** Panes a bullet shattered, bit `SCULPTED_PANE_ID` (one pane, not its whole zone; cleared on repair, #2266). */
+  shatteredPanes?: number
   /** Per-corner damage intensity [FL, FR, RL, RR] in 0..1 (relative to motor.front). */
   readonly cornerDamage: Float32Array
   scuff: number
@@ -209,6 +211,7 @@ export class VehicleDeformation {
     s.scuff = 0
     s.glassCrack.fill(0)
     if (s.bulletGlassHits) s.bulletGlassHits.length = 0
+    s.shatteredPanes = 0
     s.cornerDamage.fill(0)
     s.cabin.fill(0)
     shown.delete(s)

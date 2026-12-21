@@ -322,8 +322,8 @@ export function writeSculptedDamageScalars(
 
 /**
  * Coalesces visible `(partId, paneId)` index sub-ranges into minimal contiguous spans, skipping
- * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set)
- * with zero fragment `discard` in Early-Z pipelines.
+ * detached panels (`partMask` bit cleared) and shattered windows (`shatteredGlass` zone bit set, or the
+ * pane's own `shatteredPanes` bit for a bullet shatter) with zero fragment `discard` in Early-Z pipelines.
  */
 export function sculptedVisiblePartRanges(
   ranges: readonly SculptedPartRange[],
@@ -331,10 +331,12 @@ export function sculptedVisiblePartRanges(
   shatteredGlass: number,
   skipShatteredPanes = true,
   out: SculptedVisibleSpan[] = [],
+  shatteredPanes = 0,
 ): SculptedVisibleSpan[] {
   out.length = 0
   const mask = partMask >>> 0
   const glassBits = shatteredGlass >>> 0
+  const paneBits = shatteredPanes >>> 0
   const fixedGlassVisible = ((mask >>> SCULPTED_PART_ID.GLASS_FIXED) & 1) !== 0
   for (let i = 0; i < ranges.length; i++) {
     const r = ranges[i]
@@ -345,6 +347,7 @@ export function sculptedVisiblePartRanges(
       if (!fixedGlassVisible) continue
       const zone = sculptedPaneZone(r.paneId)
       if (zone >= 0 && ((glassBits >>> zone) & 1) !== 0) continue
+      if (r.paneId < 32 && ((paneBits >>> r.paneId) & 1) !== 0) continue
     }
     const prev = out.length > 0 ? out[out.length - 1] : null
     if (prev && prev.first + prev.count === r.first) {

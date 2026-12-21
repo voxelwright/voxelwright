@@ -786,6 +786,7 @@ export function createLivingSkin(ls: LivingShared) {
           {
             glassCrack: state ? state.glassCrack : snap.glassCrack,
             shatteredGlass: nextShattered,
+            shatteredPanes: state?.shatteredPanes ?? 0,
             partMask: snap.partMask,
             detachedPanels: snap.detached_panels ?? 0,
             wrecked: Boolean(snap.wrecked),

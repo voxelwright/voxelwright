@@ -348,7 +348,7 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
       if (typeof glassDmg.rayHitVehicleGlass !== 'function' || typeof glassDmg.applyVehicleBulletGlassHit !== 'function') {
         return null
       }
-      const carState = { ...carPose, shatteredGlass: carShatteredZones }
+      const carState = { ...carPose, shatteredGlass: carShatteredZones, shatteredPanes: dents.get(CAR_ID)?.shatteredPanes ?? 0 }
       const glassHit = glassDmg.rayHitVehicleGlass(carState, hit.pos, origin, dir, hit.normal)
       if (!glassHit) return null
       const deform = dents.ensureVehicle(CAR_ID, 0)
@@ -400,6 +400,7 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
         glassCrack: d?.glassCrack ?? null,
         bulletGlassHits: d?.bulletGlassHits ?? null,
         shatteredGlass: carShatteredZones,
+        shatteredPanes: d?.shatteredPanes ?? 0,
       },
       0,
       carShatteredPaneMask,
@@ -435,17 +436,40 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
   assert.equal(shatterSfx.length, sfxBeforeRepeat, 're-shooting shattered Backlight emits 0 duplicate SFX')
 
   // B. Shoot left & right tempered side windows (Door_FL, Door_FR -> zones LEFT & RIGHT).
+  // Each round shatters only the pane it hit (blocker 4): Quarter_L shares Door_FL's zone but stays whole.
   const flWorld = glassDmg.paneWorldCenterCells(SCULPTED_PANE_ID.DOOR_FL, carPose)
+  const burstsBeforeFl = shardBursts.length
+  const sfxBeforeFl = shatterSfx.length
+  const prevMaskBeforeFl = carShatteredPaneMask
   shootAt(flWorld, [0, 0.25, -0.97], true)
   const afterLeft = evalNow()
   assert.equal(afterLeft.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FL).status, 'shattered', 'tempered Door_FL shatters on bullet hit')
-  assert.equal(afterLeft.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.QUARTER_L).status, 'shattered', 'tempered Quarter_L in left zone shatters')
+  await review('a Door_FL round leaves Quarter_L drawn and fires one burst', () => {
+    const qL = afterLeft.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.QUARTER_L)
+    assert.equal(qL.status, 'intact', `Quarter_L beside a shot Door_FL stays intact (got ${qL.status})`)
+    assert.equal(shatterSfx.length - sfxBeforeFl, 1, 'one shatter sound for one pane')
+    assert.ok(shardBursts.length - burstsBeforeFl <= 2, `one pane's burst (shards + dice), not two (got ${shardBursts.length - burstsBeforeFl} bursts)`)
+    const drawn = drawnGlassIndices(decoded, afterLeft)
+    assert.equal(drawn.byPane[SCULPTED_PANE_ID.DOOR_FL] ?? 0, 0, 'Door_FL glass removed from the draw')
+    assert.equal(drawn.byPane[SCULPTED_PANE_ID.QUARTER_L], 6, `Quarter_L glass still drawn (got ${drawn.byPane[SCULPTED_PANE_ID.QUARTER_L]})`)
+    // The renderer's own per-frame evaluation (effects.ts: no hooks, pane bits read from the deform) sees one new pane.
+    const d = dents.get(CAR_ID)
+    const frame = glassDmg.evaluateVehicleGlassDamage(
+      { glassCrack: d.glassCrack, shatteredGlass: 0, shatteredPanes: d.shatteredPanes ?? 0 },
+      0,
+      prevMaskBeforeFl,
+    )
+    assert.deepEqual(frame.newlyShattered.map((p) => p.pane.name), ['Door_FL'], `frame evaluation bursts Door_FL only (got ${frame.newlyShattered.map((p) => p.pane.name).join(',')})`)
+  })
 
   const frWorld = glassDmg.paneWorldCenterCells(SCULPTED_PANE_ID.DOOR_FR, carPose)
   shootAt(frWorld, [0, 0.25, 0.97], true)
   const afterRight = evalNow()
   assert.equal(afterRight.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FR).status, 'shattered', 'tempered Door_FR shatters on bullet hit')
-  assert.equal(afterRight.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.QUARTER_R).status, 'shattered', 'tempered Quarter_R in right zone shatters')
+  await review('a Door_FR round leaves Quarter_R intact', () => {
+    const qR = afterRight.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.QUARTER_R)
+    assert.equal(qR.status, 'intact', `Quarter_R beside a shot Door_FR stays intact (got ${qR.status})`)
+  })
 
   // C. Shoot laminated front windscreen (Windshield) 4 times — MUST stay intact with growing crack web!
   const wsWorld = glassDmg.paneWorldCenterCells(SCULPTED_PANE_ID.WINDSHIELD, carPose)
@@ -541,6 +565,33 @@ await review('labelled package: tagging leaves its draw ranges and bounds unchan
   assert.equal(seen.length === 0 && streetDents === 1, true, 'a round the probe put on steel dents once, untested again')
   ok('parked-car rounds keep the shot ray through the wake; each round lands on glass or body once')
 }
+
+// ── 2d. Sunroof, rear-door panes and top-down hits (#2266 review, blocker 4) ──
+await review('a top-down hit at [0,14,0] on a 14-cell car without measured panes is not Backlight', () => {
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [44, 14, 19], front: 0, originMode: 'bottom-center' }
+  const hit = glassDmg.rayHitVehicleGlass(car, [0, 14, 0], [0, 60, 0], [0, -1, 0], [0, 1, 0])
+  assert.equal(hit, null, `no measured sunroof: the roof is steel (got ${hit?.paneName ?? 'null'})`)
+})
+await review('authored sunroof and rear-door panes are hit test targets', () => {
+  const box = (paneId, min, max, n) => ({
+    paneId, glassType: 'tempered', glassTypeSource: 'pane-role', minMeters: min, maxMeters: max,
+    centerMeters: min.map((v, i) => (v + max[i]) / 2), normalMeters: n, radiusMeters: 0.4, triangles: 2,
+  })
+  const geom = { windshieldCornersMeters: null, byPaneId: {
+    [SCULPTED_PANE_ID.SUNROOF]: box(SCULPTED_PANE_ID.SUNROOF, [-0.4, 1.38, -0.35], [0.2, 1.4, 0.35], [0, 1, 0]),
+    [SCULPTED_PANE_ID.DOOR_RL]: box(SCULPTED_PANE_ID.DOOR_RL, [-1.0, 0.98, -0.82], [-0.35, 1.32, -0.78], [0, 0.2, -1]),
+  } }
+  const car = { at: [0, 0, 0], rot: [0, 0, 0, 1], size: [10, 2, 4], front: 0, paneGeometry: geom, originMode: 'bottom-center' }
+  const top = glassDmg.rayHitVehicleGlass(car, [0, 14, 0], [0, 60, 0], [0, -1, 0], [0, 1, 0])
+  assert.equal(top?.paneName, 'Sunroof', `top-down hit on an authored sunroof reports Sunroof (got ${top?.paneName ?? 'null'})`)
+  const rl = glassDmg.rayHitVehicleGlass(car, [-7, 11.5, -9], [-7, 11.5, -60], [0, 0, 1], [0, 0, -1])
+  assert.equal(rl?.paneName, 'Door_RL', `side hit on an authored rear door reports Door_RL (got ${rl?.paneName ?? 'null'})`)
+  const deform = new VehicleDeformation().ensureVehicle(3, 0)
+  const res = glassDmg.applyVehicleBulletGlassHit(car, deform, rl, 0, null)
+  assert.equal(res.shattered, true, 'the rear-door pane shatters')
+  assert.equal(res.glassEval.shatteredPaneMask, 1 << SCULPTED_PANE_ID.DOOR_RL, 'only the rear-door pane bit is set')
+  assert.equal(res.glassEval.panes.find((p) => p.pane.paneId === SCULPTED_PANE_ID.DOOR_FL).status, 'intact', 'Door_FL in the same zone stays intact')
+})
 
 // ── 2c. A shattered pane's shard burst comes from the pane the round hit, on any front axis (#2266) ──
 {

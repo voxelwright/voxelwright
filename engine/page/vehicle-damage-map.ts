@@ -692,6 +692,8 @@ export interface SculptedDamageMaskInput {
   readonly shatteredGlass?: number
   /** Per-zone glass crack severity `[front, rear, left, right]` in `[0, 1]` (`>= 0.72` shatters that zone). */
   readonly glassCrack?: ArrayLike<number> | null
+  /** Single panes shattered by bullets, bit `SCULPTED_PANE_ID` (`DeformState.shatteredPanes`, #2266). */
+  readonly shatteredPanes?: number
   /** True when the vehicle is wrecked (hides all glass panes, matching hero wreck semantics). */
   readonly wrecked?: boolean
 }
@@ -705,6 +707,8 @@ export interface SculptedHiddenMask {
   readonly shatteredGlass: number
   /** Bitmask indexed by `SCULPTED_PANE_ID` (`bit paneId = 1` when that pane is hidden by shatter, wreck, or door detachment). */
   readonly hiddenPaneMask: number
+  /** Single panes shattered by bullets, bit `SCULPTED_PANE_ID` (also set in `hiddenPaneMask`; pass to `sculptedVisiblePartRanges`). */
+  readonly shatteredPanes: number
   /** True when any panel, wheel, or glass pane is hidden (drives `partRanges` skipping vs fast intact batching). */
   readonly hasHidden: boolean
   /** LOD tier class this mask applies to (`'hero'` L0, `'traffic'` L1, `'coarse'` L2–L4). */
@@ -723,6 +727,7 @@ export interface MutableSculptedHiddenMask {
   hiddenPartMask: number
   shatteredGlass: number
   hiddenPaneMask: number
+  shatteredPanes: number
   hasHidden: boolean
   tierKind: SculptedTierKind
 }
@@ -769,12 +774,16 @@ export function computeSculptedHiddenMaskInto(
     }
   }
 
+  const shatteredPanes = ((damage?.shatteredPanes ?? 0) & ~1) >>> 0
+  hiddenPaneMask |= shatteredPanes
+
   const hiddenPartMask = (~partMask) >>> 0
   out.partMask = partMask
   out.hiddenPartMask = hiddenPartMask
   out.shatteredGlass = shatteredGlass
   out.hiddenPaneMask = hiddenPaneMask >>> 0
-  out.hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0
+  out.shatteredPanes = shatteredPanes
+  out.hasHidden = hiddenPartMask !== 0 || shatteredGlass !== 0 || shatteredPanes !== 0
   out.tierKind = tierKind
   return out
 }
@@ -794,6 +803,7 @@ export function computeSculptedHiddenMask(
     hiddenPartMask: 0,
     shatteredGlass: 0,
     hiddenPaneMask: 0,
+    shatteredPanes: 0,
     hasHidden: false,
     tierKind,
   })

@@ -76,6 +76,8 @@ export const VEHICLE_BULLET_GLASS_SPEC = Object.freeze({
 })
 
 const ALL_GLASS_ZONES = 0x0f
+/** Bits of the panes with no crash spec (`Door_RL`, `Door_RR`, `Sunroof`): only bullets shatter them. */
+const EXTRA_BULLET_PANE_BITS = ((1 << SCULPTED_PANE_ID.DOOR_RL) | (1 << SCULPTED_PANE_ID.DOOR_RR) | (1 << SCULPTED_PANE_ID.SUNROOF)) >>> 0
 const DEFAULT_CAR_SIZE_CELLS: Vec3 = Object.freeze([44, 14, 19])
 const VERTEX_FLOATS = SCULPTED_VERTEX_STRIDE >> 2
 
@@ -111,6 +113,8 @@ export interface VehicleGlassDamageInput {
   readonly bulletGlassHits?: readonly BulletGlassHitRecord[] | null
   /** Existing 4-bit shattered glass zone bitmask (`0..0xf`). */
   readonly shatteredGlass?: number
+  /** Single panes shattered by bullets, bit `SCULPTED_PANE_ID` (`DeformState.shatteredPanes`, #2266). */
+  readonly shatteredPanes?: number
   /** Optional 32-bit visibility partMask (`1 = visible, 0 = hidden`). */
   readonly partMask?: number
   /** 6-bit authoritative `vehicle.rs` detached panels bitmask (`0: frontBumper .. 5: doorR`). */
@@ -346,6 +350,7 @@ export function evaluateVehicleGlassDamage(
       ...(state?.partMask !== undefined ? { partMask: state.partMask } : {}),
       detachedPanels: mergedDetachedPanels,
       shatteredGlass: thresholdZoneMask,
+      shatteredPanes: state?.shatteredPanes ?? 0,
       ...(useCanonicalThreshold ? { glassCrack: zoneCracks } : {}),
       wrecked: Boolean(state?.wrecked),
     },
@@ -377,7 +382,8 @@ export function evaluateVehicleGlassDamage(
     const detachedWithDoor = ownerPanelDetached || ownerPartHidden
 
     const zoneShattered = ((effectiveZoneMask >>> pane.zone) & 1) !== 0 || fixedGlassCleared
-    const shattered = !detachedWithDoor && zoneShattered
+    const paneShot = ((hiddenMask.shatteredPanes >>> pane.paneId) & 1) !== 0
+    const shattered = !detachedWithDoor && (zoneShattered || paneShot)
     const hidden = detachedWithDoor || shattered || ((hiddenMask.hiddenPaneMask >>> pane.paneId) & 1) !== 0
     const cracked = !hidden && crack > VEHICLE_GLASS_CRACK_EPS
     let crackWebCount = 0
@@ -417,6 +423,10 @@ export function evaluateVehicleGlassDamage(
     }
   }
 
+  // Rear-door and sunroof panes have no crash spec: they shatter only by bullet, so their bits pass straight through.
+  const extraShot = (hiddenMask.shatteredPanes & EXTRA_BULLET_PANE_BITS & ~detachedPaneMask) >>> 0
+  shatteredPaneMask = (shatteredPaneMask | extraShot) >>> 0
+  if (!seeding) newlyShatteredMask = (newlyShatteredMask | (extraShot & ~prevMask)) >>> 0
   const repairedPaneMask = seeding ? 0 : ((prevMask & ~shatteredPaneMask & ~detachedPaneMask) >>> 0)
   const windshieldShattered = ((shatteredPaneMask >>> SCULPTED_PANE_ID.WINDSHIELD) & 1) !== 0
 
@@ -448,7 +458,10 @@ export function isCeramicFritMaterial(opticalRole: number, extra0Z = 0): boolean
  */
 export function filterSculptedGlassRanges(
   ranges: readonly SculptedPartRange[],
-  hiddenMask: Pick<SculptedHiddenMask, 'partMask' | 'shatteredGlass'> & { readonly tierKind?: SculptedTierKind },
+  hiddenMask: Pick<SculptedHiddenMask, 'partMask' | 'shatteredGlass'> & {
+    readonly tierKind?: SculptedTierKind
+    readonly shatteredPanes?: number
+  },
   isFritRange?: (range: SculptedPartRange, index: number) => boolean,
   out: SculptedVisibleSpan[] = [],
   options: SculptedGlassRangeFilterOptions = {},
@@ -457,8 +470,11 @@ export function filterSculptedGlassRanges(
   const tierKind = options.tierKind ?? hiddenMask.tierKind ?? 'hero'
   const skipShatteredPanes = batchGlass || tierKind === 'coarse'
   if (!isFritRange) {
-    return sculptedVisiblePartRanges(ranges, hiddenMask.partMask, hiddenMask.shatteredGlass, skipShatteredPanes, out)
+    return sculptedVisiblePartRanges(
+      ranges, hiddenMask.partMask, hiddenMask.shatteredGlass, skipShatteredPanes, out, hiddenMask.shatteredPanes ?? 0,
+    )
   }
+  const paneBits = (hiddenMask.shatteredPanes ?? 0) >>> 0
   out.length = 0
   const mask = hiddenMask.partMask >>> 0
   const glassBits = hiddenMask.shatteredGlass >>> 0
@@ -494,6 +510,7 @@ export function filterSculptedGlassRanges(
           else if (r.paneId === SCULPTED_PANE_ID.DOOR_RR) paneZone = SCULPTED_GLASS_ZONE.RIGHT
         }
         if (paneZone >= 0 && ((glassBits >>> paneZone) & 1) !== 0) continue
+        if (r.paneId < 32 && ((paneBits >>> r.paneId) & 1) !== 0) continue
       }
     }
     const prev = out.length > 0 ? out[out.length - 1] : null
@@ -1172,6 +1189,8 @@ export function syncCockpitWindshieldDamage(
 export interface VehicleBulletGlassCarInput extends VehicleWorldPose {
   /** Existing 4-bit shattered glass zone bitmask (`0..0xf`). */
   readonly shatteredGlass?: number
+  /** Single panes already shattered by bullets, bit `SCULPTED_PANE_ID` (`DeformState.shatteredPanes`). */
+  readonly shatteredPanes?: number
   /** 6-bit authoritative detached panel bitmask (`0..0x3f`). */
   readonly detachedPanels?: number
   /** Optional 32-bit visibility partMask. */
@@ -1180,9 +1199,24 @@ export interface VehicleBulletGlassCarInput extends VehicleWorldPose {
   readonly wrecked?: boolean
 }
 
+/** A pane a bullet can hit: the six crash panes plus the optional rear-door and sunroof panes. */
+export interface VehicleBulletPaneSpec {
+  readonly name: SculptedGlassPaneSpec['name'] | 'Door_RL' | 'Door_RR' | 'Sunroof'
+  readonly paneId: number
+  readonly zone: SculptedGlassZone
+  readonly glassType: VehicleGlassType
+}
+
+const BULLET_PANES: readonly VehicleBulletPaneSpec[] = Object.freeze([
+  ...SCULPTED_GLASS_PANES,
+  Object.freeze({ name: 'Door_RL', paneId: SCULPTED_PANE_ID.DOOR_RL, zone: SCULPTED_GLASS_ZONE.LEFT, glassType: 'tempered' } as const),
+  Object.freeze({ name: 'Door_RR', paneId: SCULPTED_PANE_ID.DOOR_RR, zone: SCULPTED_GLASS_ZONE.RIGHT, glassType: 'tempered' } as const),
+  Object.freeze({ name: 'Sunroof', paneId: SCULPTED_PANE_ID.SUNROOF, zone: SCULPTED_GLASS_ZONE.FRONT, glassType: 'tempered' } as const),
+])
+
 export interface VehicleBulletGlassHit {
   readonly paneId: number
-  readonly paneName: SculptedGlassPaneSpec['name']
+  readonly paneName: VehicleBulletPaneSpec['name']
   readonly zone: SculptedGlassZone
   readonly glassType: VehicleGlassType
   readonly glassTypeSource: GlassTypeSource
@@ -1279,11 +1313,11 @@ function intersectRayAabb(
   return tMin >= 0 && tMin <= maxT ? tMin : null
 }
 
-function paneSpecById(paneId: number): SculptedGlassPaneSpec {
-  for (let i = 0; i < SCULPTED_GLASS_PANES.length; i++) {
-    if (SCULPTED_GLASS_PANES[i].paneId === paneId) return SCULPTED_GLASS_PANES[i]
+function paneSpecById(paneId: number): VehicleBulletPaneSpec | null {
+  for (let i = 0; i < BULLET_PANES.length; i++) {
+    if (BULLET_PANES[i].paneId === paneId) return BULLET_PANES[i]
   }
-  return SCULPTED_GLASS_PANES[1]
+  return null
 }
 
 /**
@@ -1330,6 +1364,7 @@ export function rayHitVehicleGlass(
     ...(car.partMask !== undefined ? { partMask: car.partMask } : {}),
     detachedPanels: car.detachedPanels ?? 0,
     shatteredGlass: car.shatteredGlass ?? 0,
+    shatteredPanes: car.shatteredPanes ?? 0,
     wrecked: false,
   })
   const paneHidden = (paneId: number): boolean => ((hiddenMask.hiddenPaneMask >>> paneId) & 1) !== 0
@@ -1349,8 +1384,8 @@ export function rayHitVehicleGlass(
       const dLocal = unit3(vecToLocal(rayDir), [1, 0, 0])
       const hitDistM = Math.hypot(hitLocalM[0] - oLocal[0], hitLocalM[1] - oLocal[1], hitLocalM[2] - oLocal[2])
       const maxT = hitDistM + Math.min(1.8, lenCells * invCpm * 0.45)
-      for (let i = 0; i < SCULPTED_GLASS_PANES.length; i++) {
-        const spec = SCULPTED_GLASS_PANES[i]
+      for (let i = 0; i < BULLET_PANES.length; i++) {
+        const spec = BULLET_PANES[i]
         if (paneHidden(spec.paneId)) continue
         const bounds = geom.byPaneId[spec.paneId]
         if (!bounds) continue
@@ -1364,8 +1399,8 @@ export function rayHitVehicleGlass(
         }
       }
     } else {
-      for (let i = 0; i < SCULPTED_GLASS_PANES.length; i++) {
-        const spec = SCULPTED_GLASS_PANES[i]
+      for (let i = 0; i < BULLET_PANES.length; i++) {
+        const spec = BULLET_PANES[i]
         if (paneHidden(spec.paneId)) continue
         const bounds = geom.byPaneId[spec.paneId]
         if (!bounds) continue
@@ -1383,6 +1418,7 @@ export function rayHitVehicleGlass(
 
     if (!bestPane) return null
     const spec = paneSpecById(bestPane.paneId)
+    if (!spec) return null
     const clampedLocal: [number, number, number] = [
       Math.max(bestPane.minMeters[0], Math.min(bestPane.maxMeters[0], bestLocalHit[0])),
       Math.max(bestPane.minMeters[1], Math.min(bestPane.maxMeters[1], bestLocalHit[1])),
@@ -1415,8 +1451,10 @@ export function rayHitVehicleGlass(
     ? unit3(vecToLocal(hitNormal), [0, 1, 0])
     : unit3([hitLocalM[0], Math.max(0.2, hitLocalM[1] - beltlineMeters), hitLocalM[2]], [1, 0, 0])
   const derived = deriveGlassTypeFromGeometry(hitLocalM, localN)
+  // Without measured panes nothing says this car has a sunroof: a top-down hit on the roof is steel.
+  if (derived.paneId === SCULPTED_PANE_ID.SUNROOF) return null
   const spec = paneSpecById(derived.paneId)
-  if (paneHidden(spec.paneId)) return null
+  if (!spec || paneHidden(spec.paneId)) return null
   const nWorld = hitNormal && Math.hypot(hitNormal[0], hitNormal[1], hitNormal[2]) > 1e-6
     ? unit3(hitNormal, [0, 1, 0])
     : vecToWorld(localN)
@@ -1443,17 +1481,17 @@ export function rayHitVehicleGlass(
  */
 export function applyVehicleBulletGlassHit(
   car: VehicleBulletGlassCarInput,
-  deform: Pick<DeformState, 'glassCrack' | 'bulletGlassHits' | 'revision'>,
+  deform: Pick<DeformState, 'glassCrack' | 'bulletGlassHits' | 'revision' | 'shatteredPanes'>,
   hit: VehicleBulletGlassHit,
   prevShatteredMask: number | null = 0,
   hooks?: VehicleBulletGlassHooks | null,
 ): VehicleBulletGlassApplyResult {
   const S = VEHICLE_BULLET_GLASS_SPEC
-  let nextShatteredZones = (car.shatteredGlass ?? 0) & ALL_GLASS_ZONES
+  const nextShatteredZones = (car.shatteredGlass ?? 0) & ALL_GLASS_ZONES
 
   if (hit.glassType === 'tempered') {
-    deform.glassCrack[hit.zone] = 1.0
-    nextShatteredZones = (nextShatteredZones | (1 << hit.zone)) & ALL_GLASS_ZONES
+    // A round shatters the one pane it hit; its zone neighbours (Door_FL beside Quarter_L) stay whole.
+    deform.shatteredPanes = ((deform.shatteredPanes ?? 0) | (1 << hit.paneId)) >>> 0
     deform.revision++
   } else {
     const list = (deform.bulletGlassHits ??= [])
@@ -1483,6 +1521,7 @@ export function applyVehicleBulletGlassHit(
       glassCrack: deform.glassCrack,
       bulletGlassHits: deform.bulletGlassHits,
       shatteredGlass: nextShatteredZones,
+      shatteredPanes: ((deform.shatteredPanes ?? 0) | (car.shatteredPanes ?? 0)) >>> 0,
       partMask: car.partMask,
       detachedPanels: car.detachedPanels ?? 0,
       wrecked: Boolean(car.wrecked),
@@ -1506,7 +1545,7 @@ export function applyVehicleBulletGlassHit(
   return {
     hit,
     glassType: hit.glassType,
-    shattered: Boolean(paneState?.shattered),
+    shattered: paneState ? paneState.shattered : ((glassEval.shatteredPaneMask >>> hit.paneId) & 1) !== 0,
     crackWebCount: paneState?.crackWebCount ?? 0,
     glassEval,
     emitResult,

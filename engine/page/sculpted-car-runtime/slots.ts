@@ -94,6 +94,7 @@ export function createModelSlots(
       sunCpu: new Float32Array(maxInstances * SCULPTED_POSE_WORDS),
       instPartMask: new Uint32Array(maxInstances),
       instShatteredGlass: new Uint8Array(maxInstances),
+      instShatteredPanes: new Uint16Array(maxInstances),
       instUnderstructureMask: new Uint8Array(maxInstances),
       instCrashViews: Array.from({ length: maxInstances }, () => null),
       instPrevCrashViews: Array.from({ length: maxInstances }, () => null),
