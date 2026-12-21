@@ -52,8 +52,8 @@
 }
 
 /* ---- the page: bar on top, the sign standing low, the foot on the ground ---- */
-body[data-page="not-found"] .vx-page-column { grid-template-rows: auto 1fr auto; }
-body[data-page="not-found"] main { align-content: end; }
+body[data-page="not-found"] { display: grid; grid-template-rows: auto 1fr auto; }
+body[data-page="not-found"] main { display: grid; align-content: end; padding-inline: var(--gap, 22px); }
 .lost {
   display: grid;
   align-items: end;
@@ -244,24 +244,16 @@ body[data-page="not-found"] main { align-content: end; }
   .lost-city { transition: none; }
 }
 
-/* ---- the foot stands on the ground, the fog thinning into it ---- */
-body[data-page="not-found"] .site-foot { position: relative; z-index: 1; border-block-start: 0; }
-body[data-page="not-found"] .site-foot::before,
-body[data-page="not-found"] .site-foot::after {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  /* the foot is centred in the page, so this spans the screen */
-  inset-inline: calc(50% - 50vw);
-  pointer-events: none;
+/* ---- the foot is the case's lower plate, the fog thinning into it ---- */
+body[data-page="not-found"] .site-foot {
+  position: relative; z-index: 1;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px;
+  padding: 10px var(--gap, 22px) calc(10px + env(safe-area-inset-bottom));
+  background: var(--vx-craft-side), var(--vx-craft-chassis);
+  border-block-start: 1px solid var(--vx-craft-line);
 }
-body[data-page="not-found"] .site-foot::before {
-  inset-block-end: 100%;
-  block-size: calc(var(--vx) * 16);
-  background: linear-gradient(transparent, var(--vx-ground));
-}
-/* down to the column's own bottom padding, so nothing scrolls */
-body[data-page="not-found"] .site-foot::after { inset-block: 0 calc(var(--vx) * -8); background: var(--vx-ground); }
+body[data-page="not-found"] .site-foot ul { display: flex; flex-wrap: wrap; }
+body[data-page="not-found"] .site-foot p { margin: 0; padding: 0; border: 0; }
 
 @media (max-width: 35rem) {
   .lost-sign { padding: calc(var(--vx) * 8) calc(var(--vx) * 6) calc(var(--vx) * 7); }

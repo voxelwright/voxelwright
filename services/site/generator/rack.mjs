@@ -77,14 +77,14 @@ export const WEAR = `<script>
  * is static/rack.js's (data-press), or the bench's for Space. A key with neither is a picture of one, for a card that is
  * itself the link.
  */
-export function key(label, { href, corner, main = false, attrs = "", plain = false, off = false } = {}) {
+export function key(label, { href, corner, main = false, attrs = "", className = "", plain = false, off = false } = {}) {
   const cap = `<span class="vx-craft-cap">${corner ? `<span class="vx-craft-corner" aria-hidden="true">${e(corner)}</span>` : ""}<span class="vx-craft-legend">${label}</span></span>`;
   const kind = main ? ' data-vx-kind="main"' : "";
   const press = corner && !plain ? `${corner === "Space" ? "" : ` data-press="${e(corner)}"`} aria-keyshortcuts="${e(corner === "Esc" ? "Escape" : corner)}"` : "";
   if (off) return `<span class="vx-craft-key" aria-disabled="true"${attrs ? " " + attrs : ""}>${cap}</span>`;
   if (plain) return `<span class="vx-craft-key"${kind} aria-hidden="true"${attrs ? " " + attrs : ""}>${cap}</span>`;
   if (href) return `<a class="vx-craft-key"${kind} href="${e(href)}"${press}${attrs ? " " + attrs : ""}>${cap}</a>`;
-  return `<button class="vx-craft-key"${kind} type="button"${press}${attrs ? " " + attrs : ""}>${cap}</button>`;
+  return `<button class="vx-craft-key${className ? " " + className : ""}"${kind} type="button"${press}${attrs ? " " + attrs : ""}>${cap}</button>`;
 }
 
 const away = 'rel="noopener"';
@@ -328,7 +328,7 @@ ${group("lightingMode", "Case lighting", `<div class="vx-craft-strip fit-modes">
 ${group("deskMat", "Desk mat", `<div class="swatches" data-across="5">${swatches("deskMat", MATS)}</div>`, `<label class="vx-craft-toggle"><input id="match" type="checkbox" role="switch" checked>Match enclosure<span class="vx-craft-toggle-slot"><span class="vx-craft-paddle"><i class="vx-craft-led"></i></span></span></label>`)}
 <footer class="fit-apply">
 <label><span class="vx-craft-label">Switch sound</span><select class="vx-craft-well" id="switch-sound">${Object.entries(SWITCH_SOUNDS).map(([id, name]) => `<option value="${id}">${name}</option>`).join("")}</select></label>
-<button class="vx-craft-seg fit-hear audition" type="button">Listen</button>
+${key("Listen", { className: "fit-hear audition" })}
 ${key("Apply to workspace", { main: true, attrs: 'id="apply"' })}
 <p id="result" role="status"></p>
 </footer>

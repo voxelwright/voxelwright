@@ -6,7 +6,6 @@
   .post > * { grid-column: 2; }
   .post > .post-back { grid-column: 1; grid-row: 1; }
   .post-back > .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 92px; min-block-size: 50px; }
-  .post-back .vx-craft-legend { translate: 0 5px; }
   .post-head { grid-row: 1; padding-block-end: 16px; border-block-end: 1px solid var(--vx-craft-line); }
   .post-meta { margin: 6px 0 8px; font-size: 0.75rem; }
   .post-meta a { color: inherit; text-underline-offset: 0.25em; text-decoration-color: var(--vx-craft-line); }
@@ -19,7 +18,8 @@
   .post-steps { display: flex; justify-content: space-between; gap: 16px; margin-block-start: 40px; padding-block-start: 20px; border-block-start: 1px solid var(--vx-craft-line); }
   .post-steps > .vx-craft-key { --vx-craft-facet: 6px; min-inline-size: 118px; min-block-size: 50px; font-size: 0.875rem; }
   /* a model's words read as not the author's: a callout, in the text face at a smaller size */
-  .model-note { display: block; }
+  .post-body > .model-note { display: block; margin-block-start: calc(var(--vx) * 5); }
+  .model-note .vx-callout::before { background: var(--vx-craft-cool-ink); }
   .model-note .vx-callout { font-size: 0.9375rem; }
   .model-note .vx-callout > :not(.vx-callout-title, .vx-canvas) { margin: calc(var(--vx) * 2) 0 0; }
   .model-note .vx-callout-title { font-weight: 400; color: var(--vx-ink-quiet); }
@@ -28,7 +28,7 @@
   .post-body > ai-session { margin-block-start: calc(var(--vx) * 10); }
   .post-body > ai-session + * { margin-block-start: calc(var(--vx) * 10); }
   /* a window of code: its Copy key (static/rack.js) stands on the glass */
-  .code-copy { position: absolute; z-index: 1; inset: 6px 6px auto auto; }
+  .code-copy { position: absolute; z-index: 1; inset: 6px 6px auto auto; min-inline-size: 64px; min-block-size: 36px; }
 
   /* ---- a note's keys under the thumb ---- */
   .rack-dock { display: none; }

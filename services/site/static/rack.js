@@ -147,6 +147,11 @@ addEventListener("keydown", (event) => {
   const key = [...all("[data-press]")].find((el) => el.dataset.press === name && !el.closest("dialog"));
   if (!key) return;
   event.preventDefault();
+  // the cap goes down for a shortcut as it does for a finger
+  const cap = key.closest(".note-card")?.querySelector(".vx-craft-key") ?? key;
+  cap.style.setProperty("--vx-press", "1");
+  setTimeout(() => cap.style.removeProperty("--vx-press"), 140);
+  if (wanted()) cue("press", { target: cap });
   key.click();
 });
 
@@ -189,8 +194,8 @@ addEventListener("pageshow", (e) => { if (e.persisted) showRead(); });
 for (const code of all(".post-body .vx-code pre")) {
   const button = document.createElement("button");
   button.type = "button";
-  button.className = "vx-craft-seg code-copy";
-  button.textContent = "Copy";
+  button.className = "vx-craft-key code-copy";
+  button.innerHTML = '<span class="vx-craft-cap"><span class="vx-craft-legend">Copy</span></span>';
   button.addEventListener("click", () => copy(code.textContent));
   code.after(button);
 }

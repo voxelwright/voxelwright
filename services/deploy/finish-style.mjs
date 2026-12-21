@@ -138,9 +138,9 @@ body { padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) en
 .audition { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid #151519; border-radius: 6px; background: #303135; }
 .audition i { display: grid; place-items: center; width: 24px; height: 24px; border: 4px outset #d5c8af; background: #8f5941; color:#38251b; }
 .audition i::before { content: '+'; font: bold 18px/1 monospace; }
-.hints, .open kbd.vx-craft-kbd { display: none; }
+.hints { display: none; }
 @media (hover: hover) and (pointer: fine) {
-  .hints { display: block; } .open kbd.vx-craft-kbd { display: grid; place-items: center; padding: 0 12px; }
+  .hints { display: block; }
 }
 @media (max-width: 760px) {
   .hub .hub-mat { padding: 8px; }

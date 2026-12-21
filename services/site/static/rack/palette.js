@@ -1,6 +1,7 @@
 // The search palette: notes by any word in them (notes.json), the finishes, and the blog's pages.
 import { setFinish } from "../rack.js";
 import { HARDWARE_PRESETS } from "../vendor/village/kit/src/hardware.js";
+import { search } from "./search.js";
 
 const el = (tag, props = {}, ...children) => {
   const node = Object.assign(document.createElement(tag), props);
@@ -9,22 +10,6 @@ const el = (tag, props = {}, ...children) => {
   return node;
 };
 let dialog, input, list, notes = [], failed = false, chosen = 0;
-
-/** Notes that hold every word of the query, the ones with it in the title first. */
-export function search(all, query) {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return all;
-  const rank = (note) => {
-    let sum = 0;
-    for (const word of words) {
-      const at = [note.title, note.tags.join(" "), note.summary, note.text].findIndex((field) => field.toLowerCase().includes(word));
-      if (at < 0) return Infinity;
-      sum += at;
-    }
-    return sum;
-  };
-  return all.map((note) => [rank(note), note]).filter(([r]) => r < Infinity).sort((a, b) => a[0] - b[0]).map(([, note]) => note);
-}
 
 function build() {
   input = el("input", { type: "text", className: "vx-craft-well", placeholder: "Search notes…", autocomplete: "off", spellcheck: false, enterKeyHint: "go",

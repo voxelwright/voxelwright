@@ -13,6 +13,8 @@
   .about-links { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: 10px; margin: 0; padding: 0; list-style: none; }
   .about-links .vx-craft-key { --vx-craft-facet: 9px; inline-size: 100%; min-block-size: 82px; font-size: 0.9375rem; }
   .about-links .vx-craft-cap { place-items: end start; padding: 22px 9px 9px; }
+  /* the one main key runs the width of the bank */
+  .about-links > li:last-child { grid-column: 1 / -1; }
   .about-links .vx-craft-corner { inset: 8px auto auto 9px; font-size: 0.8125rem; }
   @media (max-width: 78rem) { .about-specs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 45rem) {

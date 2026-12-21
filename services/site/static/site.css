@@ -29,7 +29,7 @@
 main { min-inline-size: 0; }
 main:focus { outline: 0; }
 /* what only a script can work is shown once a script has said it is there */
-:root:not([data-js]) [data-live] { display: none; }
+:root:not([data-js]) [data-live], :root:not([data-js]) .vx-craft-corner { display: none; }
 .aloud { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-mac] .on-pc, :root:not([data-mac]) .on-mac { display: none; }
 
@@ -166,6 +166,8 @@ main:focus { outline: 0; }
   @media (max-width: 45rem) {
     :scope { --bar: 68px; --gap: 14px; }
     .site-bar { position: relative; gap: 10px; padding-inline: 12px; }
+    /* no room for screws beside the badge */
+    .site-bar::before { content: none; }
     .vx-craft-badge { inline-size: 42px; }
     .vx-craft-badge > img { inline-size: 32px; block-size: 32px; }
     .rack-brand { gap: 10px; }
@@ -178,7 +180,7 @@ main:focus { outline: 0; }
     .rack-finishes > .vx-craft-label, .rack-find { display: none; }
     .rack-finishes, .rack-finishes > .vx-craft-strip { inline-size: 100%; box-sizing: border-box; }
     .rack-finishes > .vx-craft-strip { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
-    .rack-finishes .vx-craft-seg { flex: 1 0 auto; }
+    .rack-finishes .vx-craft-seg { flex: 1 0 auto; padding-inline: 9px; font-size: 0.75rem; }
     .page-head { margin-block-start: 0; }
 
     .rack-hero { margin: 0 calc(var(--gap) * -1) 16px; padding: 0; background: none; box-shadow: none; }
