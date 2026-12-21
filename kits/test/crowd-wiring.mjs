@@ -668,11 +668,12 @@ console.log('7. Local-origin SF RVO, SoA view ordering, fleeing-in-lane car brak
     let list = []
     for (let f = 0; f < 5; f++) { tSf += 0.05; list = st.folk(view, tSf) }
     const allInSf = list.length >= 10 && list.every((p) => Math.abs(p.at[0] - sfX) < 1400 && Math.abs(p.at[2] - sfZ) < 1400)
-    const streetSrc = readFileSync(new URL('../open-world/street/ped-system.ts', import.meta.url), 'utf8')
+    const crowdSrc = readFileSync(new URL('../open-world/street/ped-crowd.ts', import.meta.url), 'utf8')
+    const flowSrc = readFileSync(new URL('../open-world/street/ped-flow.ts', import.meta.url), 'utf8')
     const hasUnsignedPtrs =
-      /wasmView\([^)]*crowd_agents_ptr/.test(streetSrc) &&
-      /wasmView\([^)]*nav_flow_vec_ptr/.test(streetSrc) &&
-      !/new\s+Float32Array\s*\(\s*(?:o\.land\.memory!?|mem)\.buffer/.test(streetSrc)
+      /wasmView\([^)]*crowd_agents_ptr/.test(crowdSrc) &&
+      /wasmView\([^)]*nav_flow_vec_ptr/.test(flowSrc) &&
+      !/new\s+Float32Array\s*\(\s*(?:o\.land\.memory!?|mem)\.buffer/.test(crowdSrc + flowSrc)
     check(
       sawStep && grewOnce && originSet?.[0] === expOx && originSet?.[1] === expOz &&
         addObstAfterPtr === 0 && maxLocalObst < 600 && maxLocalSoa < 1400 && allInSf && hasUnsignedPtrs,

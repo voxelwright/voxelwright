@@ -268,6 +268,8 @@ console.log('3. sf-walks.mjs & street.ts never average unloaded BED=-30 across t
   const topAtDyn = (x, _z) => (isUnloaded(x) ? 4 : 6)
   const seamLand = {
     ...core,
+    // Query the synthetic street below for clearance. The native probe sees the unrelated Wasm terrain.
+    world_ped_blocked: undefined,
     memory: core.memory,
     ground_at: (x, z) => groundAtDyn(x, z),
     feet_at: (x, z) => feetAtDyn(x, z),
