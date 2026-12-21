@@ -2,11 +2,11 @@
 // frame between two answers drew the same pose and a falling slab stepped. `drawAhead` now carries it on along the
 // line of its last two answers, as `Piece` poses are. Pure node: the bridge with a stand-in renderer.
 //
-//   node engine/test/sbv-draw-ahead.mjs
+//   node games/voxels-world/test/sbv-draw-ahead.mjs
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID, SBV_WORD_FLAGS_LOD, SBV_WORD_POOL_ROOT, SBV_WORD_POS_X, SBV_WORD_POS_Y, SBV_WORD_QUAT_W } from '../page/dynamic-sbv-desc.ts'
-import { createPagedSbvBridge } from '../../games/voxels-world/places/sf/main/physics-sbv-bridge.ts'
+import { DYNAMIC_SBV_DESC_WORDS, SBV_WORD_BODY_ID, SBV_WORD_FLAGS_LOD, SBV_WORD_POOL_ROOT, SBV_WORD_POS_X, SBV_WORD_POS_Y, SBV_WORD_QUAT_W } from '../../../engine/page/dynamic-sbv-desc.ts'
+import { createPagedSbvBridge } from '../places/sf/main/physics-sbv-bridge.ts'
 
 const ACTIVE = 1 << 4, SLEEPING = 1 << 9
 const STEP = 1 / 60

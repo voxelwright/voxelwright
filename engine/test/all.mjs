@@ -179,7 +179,7 @@ let checks = [
   ['brickmap-paged', 'node', ['test/brickmap-paged.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['brickmap-predict', 'node', ['test/brickmap-predict.mjs'], true, here, { ciSkip: 'requires staged SF tiles and WebGPU' }],
   ['dynamic-sbv-abi', 'node', ['test/dynamic-sbv-abi.mjs'], false, here, { noCore: true }],
-  ['sbv-draw-ahead', 'node', ['test/sbv-draw-ahead.mjs'], false, here, { noCore: true }],
+  ['sbv-draw-ahead', 'node', ['../games/voxels-world/test/sbv-draw-ahead.mjs'], false, here, { noCore: true }],
   ['dynamic-sbv-gpu', 'node', ['test/dynamic-sbv-gpu.mjs'], true, here, { noCore: true }],
   ['phase4c-gpu', 'node', ['test/phase4c-gpu.mjs'], true],
   ['phase5-surfaces-gpu', 'node', ['test/phase5-surfaces-gpu.mjs'], true],
