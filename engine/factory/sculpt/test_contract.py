@@ -65,7 +65,12 @@ def inspect(expected=None):
 
 
 spec = car()
-assert len(inspect()["measurements"]) == 24
+clean = inspect()
+assert clean["measurements"] == []
+assert len(clean["summary"]) == 18
+assert sum(s["checked"] for s in clean["summary"]) == 24
+assert clean["stats"]["fallback_queries"] == 0
+assert clean["stats"]["grid_builds"] <= 5
 spec["pedals"] = ["Pedal_*", "Missing"]
 inspect("no match")
 spec = car()
@@ -150,5 +155,17 @@ a = mesh.loop_triangles[0].loops[0]
 mesh.uv_layers.active.data[a].uv.x = float("nan")
 mesh.update()
 expect_issue("collapsed UVs")
+spec = car()
+box("ShellGap", (2, .901, 0), (.05, .05, .05))
+gap_report = inspect("gap at 90°, below 0.002 m.")
+assert len(gap_report["measurements"]) == 1, gap_report["measurements"]
+gap_row = gap_report["measurements"][0]
+assert gap_row["a"] == "Door.0" and gap_row["b"] == "ShellGap"
+assert gap_row["intersections"] == 0
+assert abs(gap_row["distance_m"] - 0.001) < 1e-6, gap_row
+assert any(
+    s.startswith("Door.0 and ShellGap have a ") and "0.001" in s and s.endswith(" m gap at 90°, below 0.002 m.")
+    for s in gap_report["issues"]
+), gap_report["issues"]
 assert not failures, failures
-print("contract: clean car, mirrored shell, and 15 injected faults passed")
+print("contract: clean car, mirrored shell, and 16 injected faults passed")
