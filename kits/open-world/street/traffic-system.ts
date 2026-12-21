@@ -848,6 +848,7 @@ export function createTrafficSystem(
     raycast: tc.raycast,
     drawnCars: createDrawnCars(tc),
     hitCar: tc.hitCar,
+    glassAt: tc.glassAt,
     lights(sink: LocalLightSink) {
       if (!hooks.isEnabled()) return
       const nowSec = simTimeNow()
