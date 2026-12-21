@@ -699,7 +699,7 @@ if (RUN_GPU) {
   const { writeSculptedModelParams, SCULPTED_MODEL_PARAMS_WORDS } = await import('../../engine/page/sculpted-car-rig.ts')
   const { mkdirSync, writeFileSync } = await import('node:fs')
   const { execFileSync } = await import('node:child_process')
-  const { tmpdir } = await import('node:os')
+  const { homedir } = await import('node:os')
   const { join } = await import('node:path')
 
   const cpm = sculptedCarFit(VALOR_DUELIST_MANIFEST).cellsPerMeter
@@ -765,7 +765,7 @@ if (RUN_GPU) {
   const { check, finish, page: openPage, url } = await start()
   try {
     const page = await openPage()
-    await page.goto(`${url}/__bullet-glass-harness__`) // any same-origin page: root-relative imports resolve against it
+    await page.goto(`${url}/page/oracle-glb.ts`) // a same-origin file: the page's root-relative imports resolve against it
     const report = await page.evaluate(async (args) => {
       const { SCULPTED_BINDINGS } = await import('/page/vehicle-pbr-compose.ts')
       const { LIT_WORDS } = await import('/page/oracle-glb.ts')
@@ -850,7 +850,7 @@ if (RUN_GPU) {
         lit.set(args.vp, 32)
         lit.set([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], 48)
         lit.set([...args.eye, 1], 68)
-        lit.set([0.3, 0.9, 0.2, 1.0], 72) // sun direction
+        lit.set([...args.sun, 1.0], 72) // sun direction: high and to the side, not mirrored into the camera
         lit.set([1.2, 1.15, 1.05, 1.0], 76) // sun colour
         lit.set([0.35, 0.40, 0.48, 1.0], 80) // ambient
         const tex1 = device.createTexture({ size: [1, 1], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST })
@@ -931,7 +931,7 @@ if (RUN_GPU) {
       size: GPU_SIZE, stride: SCULPTED_VERTEX_STRIDE, vertexCount: wsIdx.length,
       wgsl: SCULPTED_CAR_COLOR_WGSL, controlWgsl,
       vtx: Array.from(vtx), mats: Array.from(decoded.mats), mp: Array.from(mp),
-      vp: Array.from(vp), eye,
+      vp: Array.from(vp), eye, sun: norm([-0.2, 0.9, 0.8]),
       poses: [p0, p1, p3].map((p) => Array.from(p.pose)),
       background: { r: 0.03, g: 0.03, b: 0.03, a: 1 }, // a dark cabin seen through the glass
     })
@@ -942,8 +942,8 @@ if (RUN_GPU) {
       const lumaOf = (f) => (x, y) => { const o = (y * GPU_SIZE + x) * 3; return 0.2126 * f[o] + 0.7152 * f[o + 1] + 0.0722 * f[o + 2] }
       const mid = GPU_SIZE / 2
       const search = Math.max(4, holeRadiusPx * 3)
-      // Keep the frames to look at: sRGB PNGs (or PPMs when ImageMagick is missing) under the OS temp dir.
-      const dir = join(tmpdir(), 'vw-bullet-glass-gpu')
+      // Keep the frames to look at: sRGB PNGs (or PPMs when ImageMagick is missing), outside the job's temp dir.
+      const dir = process.env.VW_BULLET_GLASS_FRAMES ?? join(homedir(), '.cache', 'vw-bullet-glass-gpu')
       mkdirSync(dir, { recursive: true })
       for (const [name, f] of [['intact', f0], ['hit1', f1], ['hit3', f3], ['hit1-term-off', fOff]]) {
         const enc8 = (v) => Math.round(255 * Math.min(1, Math.max(0, v <= 0.0031308 ? v * 12.92 : 1.055 * v ** (1 / 2.4) - 0.055)))
@@ -954,10 +954,8 @@ if (RUN_GPU) {
       }
       console.log(`  frames in ${dir}`)
       // Intact glass must be lit, not black or blown out, or any ratio against it means nothing.
-      const intactGlass = measureBulletHole(lumaOf(f0), GPU_SIZE, GPU_SIZE, mid, mid, 1)
       const intactMid = lumaOf(f0)(mid, mid)
       check(intactMid > 0.005 && intactMid < 0.6, `intact windscreen at the hole centre has a sane linear luminance (0.005..0.6, got ${intactMid.toFixed(4)})`)
-      void intactGlass
       const m1 = measureBulletHole(lumaOf(f1), GPU_SIZE, GPU_SIZE, mid, mid, search)
       check(m1 && m1.radius > holeRadiusPx * 0.5 && m1.radius < holeRadiusPx * 2, `GPU 1-hit bore found near the projected hit (R=${m1?.radius.toFixed(1)} px, expected ~${holeRadiusPx.toFixed(1)} px)`)
       if (m1) {
