@@ -1196,3 +1196,72 @@ test('the built core names the compiler that made it (#1924)', { skip: !existsSy
   assert.match(stamp?.rustc ?? 'no stamp: rebuild with `npm --prefix engine run core`', /^rustc \d+\.\d+/)
   assert.equal(stamp.wasmOpt === null, stamp.optFlags === null, 'flags are named exactly when the optimiser ran')
 })
+
+test('release_gone probe cools down after same-pin or failed answers and detects a later pin change (#2264)', async () => {
+  const relA = 'a'.repeat(64)
+  const relB = 'b'.repeat(64)
+
+  // 1. Same-pin answer cools down across repeated 200 ms failure samples, then detects a later pin change.
+  let fails = 0
+  let live = relA
+  let probes = 0
+  const envSame = makeDeps({
+    release: async () => relA,
+    liveRelease: async () => { probes++; return live },
+    tileFails: () => fails,
+    tileLastError: () => `/releases/${relA}/tiles/0/10_20.bay: 404`,
+  })
+  const recSame = createRecorder({ ...envSame.deps, autoAttach: false })
+  await Promise.resolve()
+  for (let i = 0; i < 10; i++) {
+    fails = i + 1
+    recSame.frame(0.016, 8.3, 1000 + i * 200)
+    await new Promise((r) => setImmediate(r))
+  }
+  assert.equal(probes, 1, 'same-pin negative probe result must cool down instead of retrying every 200 ms')
+  assert.equal(recSame.snapshotSync().anomalies.some((a) => a.detail.reason === 'release_gone'), false)
+
+  // After the 30 s cooldown expires and the live pin advances, a new 404 probes again and tags release_gone.
+  live = relB
+  fails = 11
+  recSame.frame(0.016, 8.3, 35_000)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(probes, 2, 'probe runs again after cooldown expires')
+  const detected = recSame.snapshotSync().anomalies.find((a) => a.kind === 'tile_load_failure' && a.detail.reason === 'release_gone')
+  assert.ok(detected, 'later pin change is detected and tagged release_gone')
+  assert.equal(detected.detail.liveRelease, relB)
+  recSame.dispose()
+
+  // 2. Rejected probe also cools down and recovers after cooldown expires.
+  let errFails = 0
+  let shouldReject = true
+  let errProbes = 0
+  const envErr = makeDeps({
+    release: async () => relA,
+    liveRelease: async () => {
+      errProbes++
+      if (shouldReject) throw new Error('network down')
+      return relB
+    },
+    tileFails: () => errFails,
+    tileLastError: () => `/releases/${relA}/tiles/0/10_20.bay: 404`,
+  })
+  const recErr = createRecorder({ ...envErr.deps, autoAttach: false })
+  await Promise.resolve()
+  for (let i = 0; i < 5; i++) {
+    errFails = i + 1
+    recErr.frame(0.016, 8.3, 1000 + i * 200)
+    await new Promise((r) => setImmediate(r))
+  }
+  assert.equal(errProbes, 1, 'failed probe must cool down instead of retrying every 200 ms')
+
+  shouldReject = false
+  errFails = 6
+  recErr.frame(0.016, 8.3, 35_000)
+  await new Promise((r) => setImmediate(r))
+  assert.equal(errProbes, 2, 'probe retries after cooldown once liveRelease recovers')
+  const recovered = recErr.snapshotSync().anomalies.find((a) => a.kind === 'tile_load_failure' && a.detail.reason === 'release_gone')
+  assert.ok(recovered, 'pin change detected after earlier failed probe cools down')
+  assert.equal(recovered.detail.liveRelease, relB)
+  recErr.dispose()
+})

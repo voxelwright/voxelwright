@@ -614,6 +614,8 @@ export interface RecorderDeps {
   tileFails: () => number
   /** Optional last tile fetch/ingest failure reason for `tile_load_failure` detail (#392). */
   tileLastError?: () => string
+  /** Optional probe for the live release SHA when a release tile returns 404 (defaults to `/current.json`, #2264). */
+  liveRelease?: () => Promise<string | null>
   /** `targetFps`: frames a second the pacer aims at (absent or 0: every refresh, judged against 60). */
   perf: () => { frameMs: number; gpuMs: number; totalGpuMs?: number; cpuMs: number; targetFps?: number; rawCpuMs?: number; laps?: Readonly<Record<string, number>>; workCpuMs?: number; presentWaitMs?: number; scale: number; bodies: number; loose: number; burning: number; resting: boolean; paused: boolean; mapOpen: boolean; firstStill: boolean; /** Bodies asleep with nothing under them, as the mover's core last counted them (#370). */ asleepUnsupported?: { count: number; id: number; at: readonly [number, number, number]; unjudged?: number } | null }
   settings: () => { hour: number | null; rain: number; fog: number; graphics: string; hud: string | null }
@@ -910,6 +912,21 @@ export function createRecorder(deps: RecorderDeps): Recorder {
   let seenSmoothersLost = 0
   let seenTileFails = 0
   let seenPoolFull = 0
+  const RELEASE_GONE_PROBE_COOLDOWN_MS = 30_000
+  let releaseGoneLive: string | null = null
+  let releaseGoneProbe: Promise<void> | null = null
+  let releaseGoneCooldownUntil = -Infinity
+  const RELEASE_404_RE = /(?:^|\/)releases\/([A-Za-z0-9._-]+)\/[^:]+:\s*404$/
+  const probeLiveRelease = async (): Promise<string | null> => {
+    if (deps.liveRelease) return deps.liveRelease()
+    if (typeof fetch !== 'function' || typeof location === 'undefined') return null
+    try {
+      const res = await fetch('/current.json', { cache: 'no-store' })
+      if (!res.ok) return null
+      const data = await res.json() as { release?: unknown }
+      return typeof data?.release === 'string' && data.release ? data.release : null
+    } catch { return null }
+  }
 
   let lastKeyMs = -Infinity
   let lastFastMs = -Infinity
@@ -1224,7 +1241,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
     return { origin: [cx, cy, cz] as [number, number, number], solid, below, above, ahead }
   }
 
-  const checkAnomalies = (dt: number, worldDt = dt) => {
+  const checkAnomalies = (dt: number, worldDt = dt, now = hotNum[4]) => {
     const p = deps.perf()
     const stats = deps.worldStats()
     const mend = deps.mended()
@@ -1350,15 +1367,60 @@ export function createRecorder(deps: RecorderDeps): Recorder {
       const delta = tFails - seenTileFails
       seenTileFails = tFails
       const lastError = deps.tileLastError?.() || undefined
-      pushAnomaly(
+      const failedRelease = lastError ? RELEASE_404_RE.exec(lastError)?.[1] ?? null : null
+      const releaseGone = !!(failedRelease && releaseGoneLive && failedRelease !== releaseGoneLive)
+      const pushed = pushAnomaly(
         'tile_load_failure',
         'medium',
-        `Tile load failed (${tFails} total${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
-        { failed: tFails, delta, ...(lastError ? { lastError } : {}) },
+        releaseGone
+          ? `Tile load failed (${tFails} total, release_gone${lastError ? `: ${lastError.slice(0, 100)}` : ''})`
+          : `Tile load failed (${tFails} total${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+        {
+          failed: tFails,
+          delta,
+          ...(lastError ? { lastError } : {}),
+          ...(releaseGone ? { reason: 'release_gone', liveRelease: releaseGoneLive } : {}),
+        },
         center,
-        'tile_load_failure',
+        releaseGone ? 'tile_load_failure:release_gone' : 'tile_load_failure',
         8000,
       )
+      const pushedAnomaly = pushed ? anomalies[anomalies.length - 1] : null
+      if (failedRelease && !releaseGoneLive && !releaseGoneProbe && now >= releaseGoneCooldownUntil) {
+        const probeStartedAt = now
+        releaseGoneProbe = probeLiveRelease().then((live) => {
+          if (live && live !== failedRelease && (!releaseSha || live !== releaseSha)) {
+            releaseGoneLive = live
+            if (pushedAnomaly && pushedAnomaly.kind === 'tile_load_failure') {
+              pushedAnomaly.detail.reason = 'release_gone'
+              pushedAnomaly.detail.liveRelease = live
+              pushedAnomaly.summary = `Tile load failed (${tFails} total, release_gone${lastError ? `: ${lastError.slice(0, 100)}` : ''})`
+            } else {
+              pushAnomaly(
+                'tile_load_failure',
+                'medium',
+                `Tile load failed (${tFails} total, release_gone${lastError ? `: ${lastError.slice(0, 100)}` : ''})`,
+                {
+                  failed: tFails,
+                  delta,
+                  ...(lastError ? { lastError } : {}),
+                  reason: 'release_gone',
+                  liveRelease: live,
+                },
+                center,
+                'tile_load_failure:release_gone',
+                8000,
+              )
+            }
+          } else {
+            releaseGoneCooldownUntil = Math.max(probeStartedAt, hotNum[4]) + RELEASE_GONE_PROBE_COOLDOWN_MS
+            releaseGoneProbe = null
+          }
+        }, () => {
+          releaseGoneCooldownUntil = Math.max(probeStartedAt, hotNum[4]) + RELEASE_GONE_PROBE_COOLDOWN_MS
+          releaseGoneProbe = null
+        })
+      }
     }
 
     // 5. NaN / non-finite state check
@@ -1727,7 +1789,7 @@ export function createRecorder(deps: RecorderDeps): Recorder {
           })
           if (keyframes.length > KEYFRAMES_MAX) keyframes.shift()
 
-          checkAnomalies(watchDt, worldDt)
+          checkAnomalies(watchDt, worldDt, now)
         }
       }
 
