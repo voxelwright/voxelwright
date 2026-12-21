@@ -241,6 +241,11 @@ fn paneBand(in: Out, dx: vec3f, dy: vec3f) -> f32 {
   let dt = detailAt(in.tex, in.own, dx, dy);
   return dt.band * smoothstep(0.5, 0.9, dt.pane) * dt.colour.a;
 }
+fn segDist2(p: vec2f, a: vec2f, b: vec2f) -> f32 {
+  let ab = b - a;
+  let t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+  return length(p - (a + ab * t));
+}
 struct ProcBadge { hit: f32, albedo: vec3f, rough: f32 }
 fn evalRichterRoundel(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> ProcBadge {
   let code = u32(u.detail);
@@ -264,7 +269,7 @@ fn evalRichterRoundel(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> ProcBadge
   let center = vec3f(round(m1.g) * 256.0 + round(m1.b), round(m2.r) * 256.0 + round(m2.g), round(m2.b) * 256.0 + round(m3.r));
   let d = p - center;
   if (abs(dot(d, bN)) > rad * 1.45) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
-  // Tangent plane basis: viewer looking at front sees -z on right, rear sees +z on right; v runs upward along hood/tailgate!
+  // Tangent plane basis: viewer looking at front sees -z on right, rear sees +z on right; v runs upward along hood/tailgate.
   let uAxis = vec3f(0.0, 0.0, select(1.0, -1.0, isFront));
   let vAxis = select(vec3f(bN2.y, -bN2.x, 0.0), vec3f(-bN2.y, bN2.x, 0.0), isFront);
   let cp = vec2f(dot(d, uAxis), dot(d, vAxis)) / rad;
@@ -273,34 +278,40 @@ fn evalRichterRoundel(tex: vec3f, own: vec3f, dx: vec3f, dy: vec3f) -> ProcBadge
   let aa = clamp(dpx * 1.25, 0.010, 0.12);
   let outerMask = 1.0 - smoothstep(0.985 - aa, 0.985 + aa, cr);
   if (outerMask <= 0.001) { return ProcBadge(0.0, vec3f(0.0), 0.25); }
-  // Ref-1 Richter CNC metallic roundel: tight dark anodized outer groove, razor-sharp double concentric brushed-silver
-  // rings, dark gunmetal satin field, luminous anodized cobalt crescent, and radial-brushed metallic crimson cone!
+  // Richter seismograph roundel (matches engine/page/brands/richter-badge.webp):
+  // chrome outer ring, dark gloss disc, blue upper arc, red lower arc, brushed-silver seismic needle across midline.
   let ang = atan2(cp.y, cp.x);
-  let sheen = 0.5 + 0.5 * clamp((cp.x * 0.72 + cp.y * 0.92), -1.0, 1.0);
-  let radialAniso = 0.62 + 0.38 * pow(abs(sin(ang * 2.0 + 0.62)), 1.6);
-  let brush = 0.94 + 0.06 * sin(cr * 68.0);
-  var col = mix(vec3f(0.024, 0.030, 0.040), vec3f(0.088, 0.102, 0.128), sheen * radialAniso) * brush;
-  let outerArc = 1.0 - smoothstep(0.73 - aa, 0.73 + aa, cr);
-  let innerCut = smoothstep(0.60 - aa, 0.60 + aa, length(cp - vec2f(-0.155, 0.0)));
-  let rightSide = smoothstep(-0.34, -0.08, cp.x);
-  let crescent = outerArc * innerCut * rightSide;
-  let blueCol = mix(vec3f(0.06, 0.28, 0.86), vec3f(0.28, 0.64, 1.00), sheen * 0.62 + radialAniso * 0.38);
-  col = mix(col, blueCol, crescent);
-  let redRim = 1.0 - smoothstep(0.365 - aa, 0.365 + aa, cr);
-  let redCore = 1.0 - smoothstep(0.32 - aa, 0.32 + aa, cr);
-  let coneHighlight = pow(abs(sin(ang * 2.0 + 0.58)), 2.2);
-  let redSheen = (0.36 + 0.64 * coneHighlight) * (0.68 + 0.32 * sheen);
-  let redCol = mix(vec3f(0.36, 0.018, 0.016), vec3f(1.00, 0.11, 0.075), redSheen);
-  col = mix(col, vec3f(0.008, 0.009, 0.012), redRim);
-  col = mix(col, redCol, redCore);
-  let ringOut = (1.0 - smoothstep(0.945 - aa, 0.945 + aa, cr)) * smoothstep(0.865 - aa, 0.865 + aa, cr);
-  let ringIn = (1.0 - smoothstep(0.82 - aa, 0.82 + aa, cr)) * smoothstep(0.755 - aa, 0.755 + aa, cr);
-  let chromeCol = mix(vec3f(0.58, 0.62, 0.68), vec3f(1.00, 1.00, 1.00), sheen * 0.60 + radialAniso * 0.40);
-  let rings = max(ringOut, ringIn * 0.96);
-  col = mix(col, chromeCol, rings);
-  let darkEdge = smoothstep(0.938 - aa, 0.972 + aa, cr);
+  let sheen = 0.5 + 0.5 * clamp((cp.x * 0.65 + cp.y * 0.90), -1.0, 1.0);
+  let radialAniso = 0.65 + 0.35 * pow(abs(sin(ang * 2.0 + 0.62)), 1.6);
+  var col = mix(vec3f(0.016, 0.020, 0.026), vec3f(0.075, 0.085, 0.100), sheen * 0.72);
+  let arcBand = (1.0 - smoothstep(0.775 - aa, 0.775 + aa, cr)) * smoothstep(0.680 - aa, 0.680 + aa, cr);
+  let blueArc = arcBand * smoothstep(0.12 - aa, 0.12 + aa, cp.y);
+  let redArc = arcBand * smoothstep(0.12 - aa, 0.12 + aa, -cp.y);
+  let blueCol = mix(vec3f(0.07, 0.30, 0.78), vec3f(0.24, 0.58, 0.96), sheen * 0.65 + radialAniso * 0.35);
+  let redCol = mix(vec3f(0.48, 0.03, 0.04), vec3f(0.88, 0.11, 0.12), sheen * 0.55 + radialAniso * 0.45);
+  col = mix(col, blueCol, blueArc);
+  col = mix(col, redCol, redArc);
+  var wd = segDist2(cp, vec2f(-0.80, 0.0), vec2f(-0.42, 0.0));
+  wd = min(wd, segDist2(cp, vec2f(-0.42, 0.0), vec2f(-0.34, 0.14)));
+  wd = min(wd, segDist2(cp, vec2f(-0.34, 0.14), vec2f(-0.26, -0.18)));
+  wd = min(wd, segDist2(cp, vec2f(-0.26, -0.18), vec2f(-0.17, 0.28)));
+  wd = min(wd, segDist2(cp, vec2f(-0.17, 0.28), vec2f(-0.08, -0.34)));
+  wd = min(wd, segDist2(cp, vec2f(-0.08, -0.34), vec2f(0.00, 0.60)));
+  wd = min(wd, segDist2(cp, vec2f(0.00, 0.60), vec2f(0.09, -0.56)));
+  wd = min(wd, segDist2(cp, vec2f(0.09, -0.56), vec2f(0.18, 0.32)));
+  wd = min(wd, segDist2(cp, vec2f(0.18, 0.32), vec2f(0.26, -0.20)));
+  wd = min(wd, segDist2(cp, vec2f(0.26, -0.20), vec2f(0.34, 0.14)));
+  wd = min(wd, segDist2(cp, vec2f(0.34, 0.14), vec2f(0.41, -0.06)));
+  wd = min(wd, segDist2(cp, vec2f(0.41, -0.06), vec2f(0.46, 0.0)));
+  wd = min(wd, segDist2(cp, vec2f(0.46, 0.0), vec2f(0.80, 0.0)));
+  let wave = (1.0 - smoothstep(0.036 - aa, 0.036 + aa, wd)) * (1.0 - smoothstep(0.82 - aa, 0.82 + aa, cr));
+  let ringOut = (1.0 - smoothstep(0.955 - aa, 0.955 + aa, cr)) * smoothstep(0.840 - aa, 0.840 + aa, cr);
+  let chromeCol = mix(vec3f(0.62, 0.66, 0.72), vec3f(1.00, 1.00, 1.00), sheen * 0.60 + radialAniso * 0.40);
+  let metalMask = max(ringOut, wave);
+  col = mix(col, chromeCol, metalMask);
+  let darkEdge = smoothstep(0.945 - aa, 0.975 + aa, cr);
   col = mix(col, vec3f(0.012, 0.014, 0.018), darkEdge * 0.92);
-  return ProcBadge(outerMask, col, mix(0.13, 0.06, rings));
+  return ProcBadge(outerMask, col, mix(0.13, 0.06, metalMask));
 }
 fn evalFrontProjectorGlow(tex: vec3f, own: vec3f) -> f32 {
   let code = u32(u.detail);

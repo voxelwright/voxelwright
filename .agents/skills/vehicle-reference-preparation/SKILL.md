@@ -28,10 +28,10 @@ Every car meets the same quality bar, and players and NPCs can drive any of them
 
 Use the layout option at initialization. Trial starting sets are **10 views for two seats, 11 for a 2+2 and 12 for four doors**, plus a sheet if needed. These are coverage targets. Count actual requests separately.
 
-1. Approve the axial wheel W01, front and rear perspectives E01/E02 and cabin I01 before ordering the remaining views. Keep geometry unbranded and exterior glass opaque. Use the planned attachment order and save each request key.
+1. Approve the axial wheel W01, front and rear perspectives E01/E02 and cabin I01 before ordering the remaining views. Put the in-game brand, master badge, and model name directly in place of the original car's badges on every view where they appear (hood/nose, tailgate/deck, wheel center caps, steering wheel hub, and tailgate model/brand lettering), and keep exterior glass opaque. Use the planned attachment order and save each request key.
 2. Check the overhead, oblique wheel, lamp details, entry and seat studies. Finalize the bench I04 before the rear opening I17. Compare hinge and latch edges with the closed opening. Check controls, pedal count, headrests, belts and buckles. Verify clearance and handedness before mirroring any symmetric detail.
 3. Inspect outputs at full size beside their sources. Use the [extra-view criteria](../../../engine/factory/reference-views.md#when-to-add-a-view) for occlusion, resolution, lighting, asymmetry and missing components. Reuse matching cleared assets and crops first. Add only the unresolved view and its necessary inputs.
-4. Default to Nano Banana 3. Stop that route on quota errors. After two rejections for the same reason, change the input or route. Use Codex Image Gen when authorized and cleared for those files. Replan with the correct model before ordering. Record failed and interrupted requests separately from visual rejects.
+4. Default to Nano Banana 3. On capacity/503 or quota errors, switch directly to Codex Image Gen. After two rejections for the same reason, change the input or route. Replan with the correct model before ordering. Record failed and interrupted requests separately from visual rejects.
 
 ## Check the handoff
 
