@@ -16,6 +16,7 @@ const REALM = ['sf', 'sf-junctions', 'sf-grid', 'sf-golden-gate', 'sf-recovery',
 export const RULES = [
   [/^(?:kits\/test\/motion\/|scripts\/motion-lab\.mjs$)/, 'offline street harness and motion diagnostics', ['motion-lab', 'character-street', 'character-turns', 'character-motion']],
   [/(^|\/)[^/]+\.mdx?$|^docs\/|^\.agents\/|^\.claude\/|^CREDITS|^DESIGN/, 'words', []],
+  [/^(?:engine|kits|games\/voxels-world)\/test\/(unit\/[\w./-]+|[\w./-]+\/[\w.-]+\.test)\.mjs$/, 'nested test script', (m) => m[1]],
   [/^games\/voxels-world\/test\/intro-sim\.mjs$/, "the opening's stand-in street", ['intro-chase', 'intro-pacing']],
   [/^(?:kits|games\/voxels-world)\/test\/([a-z0-9.-]+)\.mjs$/, 'gameplay integration check', (m) => m[1]],
   [/^kits\/characters\//, 'skeletal animation and avatars', ['types', 'character-skin', 'character-motion', 'character-street', 'character-turns', 'motion-lab', 'character-graph', 'character-rise', 'character-fall', 'car-bailout', 'folk-rise', 'folk-off-car', 'car-entry-clips', 'car-entry', 'character-gpu', 'character-shadow', 'people', 'phone-streaming-lifecycle', 'wgsl-dawn-check']],
@@ -125,7 +126,7 @@ export const RULES = [
   [/^engine\/shader\//, 'the bespoke shader language compiler, examples, and regression corpus (#1527)', ['types', 'shader-compiler', 'shader-studio', 'shader-material', 'shader-authoring', 'shader-gpu-parity', 'shader-fragment', 'shader-trials', 'shader-effect']],
   [/^engine\/page\/(paged-(bricks|runtime|worker)|world(-dispatch|-ingest)?)\.ts$/, 'the paged world worker: bounded turns, watchdog and recovery (#1658/#1924)', ['types', 'brickmap-bmd2', 'paged-turns', 'paged-watchdog']],
   [/^engine\/page\/(paged-cascade-mips(-wgsl)?|deferred-surface-material)\.ts$/, 'Phase 5 GPU directional SGGX cascade mips and compiled .vxshader Pass 2 deferred surface module (#1767)', ['types', 'phase5-surfaces-gpu', 'brickmap-bmd2', 'brickmap-paged', 'wgsl-dawn-check']],
-  [/^engine\/page\/(secondary-accel(-wgsl)?|secondary-rays(-wgsl)?|sharc-gi(-wgsl)?|phase6-gi)\.ts$/, 'Phase 6 wavefront secondary-ray sorting, 6-axis NAADF acceleration, and 32-bit WebGPU SHaRC / Split Radiance Cascades (#1768)', ['types', 'phase6-gi-rays-gpu', 'restir-reprojection', 'wgsl-dawn-check']],
+  [/^engine\/page\/(secondary-accel(-wgsl)?|secondary-rays(-wgsl)?|sharc-gi(-wgsl)?|phase6-gi)\.ts$/, 'Phase 6 wavefront secondary-ray sorting, 6-axis NAADF acceleration, and 32-bit WebGPU SHaRC / Split Radiance Cascades (#1768)', ['types', 'phase6-restir-march', 'restir-reprojection', 'wgsl-dawn-check']],
   [/^engine\/page\/dynamic-sbv(-desc|-wgsl)?\.ts$/, 'raytraced tile-binned Dynamic SBV rendering, 2-pass Hi-Z culling, pool-pressure LOD fallback, and moving sun shadows (#1776)', ['types', 'dynamic-sbv-abi', 'dynamic-sbv-gpu', 'phase4c-gpu', 'sun-walls', 'wgsl-dawn-check']],
   [/^engine\/page\/debris-shards\.ts$/, 'cosmetic 3D instanced chipped GPU debris shards with SurfaceAttr, sun shadows, L0/paged bounce & sub-pixel cull (#1778)', ['types', 'phase4c-gpu', 'wgsl-dawn-check']],
   [/^engine\/page\/ambient-air\.ts$/, 'camera-wrapped toroidal GPU ambient-life volumes (#1558)', ['types', 'wgsl-dawn-check', 'ambient-air']],
@@ -136,7 +137,7 @@ export const RULES = [
   [/^engine\/page\/(street-furniture(-mesh|-view)?|street-names|street-sparks|wire-ties)\.ts$/, 'street lamps, stop signs, poles, the names on the corners and the sparks of a fallen one (#1450; driven into in the realm: sf-knock)', ['types', 'street-furniture', 'catenary-wires', 'wgsl-dawn-check', 'sf-knock']],
   [/^engine\/page\/(wheels|people)\.ts$/, 'wheels and voxel figures, with the motion vectors of their spin and limbs (#1682)', ['types', 'wgsl-dawn-check', 'temporal-velocity', 'people', 'people-night', 'wheel-lod', 'wheel-materials', 'wheel', 'brake-heat', 'mesh-car-wheels', 'ragdoll-live', 'upright', 'driving-v4-shaders', 'env-probe-calibration']],
   [/^engine\/page\/(gi-world|gi|gi\/inject)\.ts$/, 'GI world sampling, slice injection and tracing (#1867)', ['types', 'gi-mass', 'gi-demand', 'gi-stall', 'rooms-gi', 'wgsl-dawn-check']],
-  [/^engine\/page\/(restir|march\/draw-lighting)\.ts$/, "ReSTIR-DI many-light sampling, its scene denoiser and the history each keeps, and the march's GI and ReSTIR passes that write the shade's light layers (#1681, #1768; restir.mjs is its standalone check)", ['types', 'wgsl-dawn-check', 'restir-reprojection', 'phase6-gi-rays-gpu', 'device-lost-recovery']],
+  [/^engine\/page\/(restir(-lights|-spatial-wgsl|-wgsl)?|march\/draw-lighting)\.ts$/, "ReSTIR-DI many-light sampling, its scene denoiser and the history each keeps, and the march's GI and ReSTIR passes that write the shade's light layers (#1681, #1768; restir.mjs is its standalone check)", ['types', 'wgsl-dawn-check', 'restir-reprojection', 'phase6-restir-march', 'device-lost-recovery']],
   [/^engine\/page\/storefront-signs\.ts$/, 'storefront lettering and wall-relative motion (#1844)', ['types', 'wgsl-dawn-check', 'sign-words', 'storefront-slots', 'temporal-velocity']],
   [/^engine\/(test\/shader-isa(-lib|-parse)?\.mjs|shader-isa-baseline\.json)$/, "the Intel shader statistics gate, its reader and its baseline (#1880)", ['shader-isa-parse', 'shader-isa']],
   [/^engine\/page\/taa(-[a-z-]+)?\.ts$/, 'temporal reconstruction, camera motion, reactive surfaces and scale changes (#1844)', ['types', 'wgsl-dawn-check', 'shader-isa', 'tsr-motion', 'temporal-velocity', 'governor-upscaler-gpu', 'postfx-themes', 'sf-look']],
@@ -153,9 +154,8 @@ export const RULES = [
 const PART = { boards: ['sf-boards', 'sf-logos', 'banner-fleet', 'neon'], 'boards-gate': ['boards-gate', 'sf-boards-gate', 'sf-boards', 'sf-logos'], neon: ['neon', 'sf-boards', 'sf-explore'], 'boards-edit': 'sf-boards', 'banner-fleet': ['banner-fleet', 'sf-boards', 'sf-eggs'], 'banner-eggs': ['banner-fleet', 'sf-eggs'], eggs: 'sf-eggs', 'eggs-pictures': 'sf-eggs', logos: ['sf-boards', 'sf-logos'], first: ['sf-explore', 'sf-sky'], explore: ['entry-explore', 'sf-explore'], entry: ['entry-explore', 'sf-entry', 'sf-explore', 'sf-arrival', 'arrival-ready'], homecoming: ['homecoming', 'sf-arrival', 'arrival-ready'], garages: ['garages', 'sf-garage', 'sf-garage-doors'], 'garage-sites': 'sf-garage-doors', 'garage-ui': 'sf-garage', paint: ['garages', 'podium', 'sf-garage'], heroes: ['sf-towers', 'landmark-audit'], landmark: ['sf-towers', 'landmark-audit'], 'roof-profile': 'landmark-audit', far: ['sf-towers', 'far-ground'], street: 'sf-life', cars: ['sf-life', 'sculpt-cars', 'smooth-cars', 'made-cars'], life: 'sf-life', 'pilot-life': 'sf-life' }
 
 /**
- * Every `engine/test/*.mjs` file intentionally outside `all.mjs`, `sf-suite.mjs` and `lobby-suite.mjs`, with its kind
- * and reason. `test/runners.test.mjs` fails if any script in `engine/test/` is missing from both the runners and this
- * manifest, so new regression suites cannot silently become orphans.
+ * Engine, kit and game test scripts intentionally outside all three runners, with a kind and reason for each.
+ * runners.test.mjs checks the top-level scripts, nested unit scripts and other .test.mjs files against this list.
  */
 export const OUTSIDE_RUNNERS = {
   // Runners

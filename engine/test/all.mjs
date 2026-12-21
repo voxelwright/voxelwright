@@ -47,6 +47,8 @@ let checks = [
   ['core', 'cargo', ['test', '--release', '--quiet'], false, `${here}core`, { noCore: true, ciSkip: 'covered by CI engine-core job' }],
   ['types', 'npx', ['tsc', '--noEmit'], false, here, { noCore: true, ciSkip: 'covered by CI engine-types job' }],
   ['runners', 'node', ['--test', 'test/runners.test.mjs'], false, here, { noCore: true }],
+  ['phase6-restir-march', 'node', ['--test', '../games/voxels-world/test/unit/1875-phase6-restir-march.test.mjs'], false, here, { noCore: true }],
+  ['play-gate-crash', 'node', ['--test', '../games/voxels-world/test/unit/play-gate-crash.mjs'], false, here, { noCore: true }],
   ['brand-ui', 'node', ['../games/voxels-world/test/brand-ui.mjs'], false, here, { noCore: true }],
   ['sketchfab-fetch', 'node', ['--test', 'test/sketchfab-fetch.mjs'], false, here, { noCore: true }],
   ['main-structure', 'node', ['--test', '../games/voxels-world/test/main-structure.mjs'], false, here, { noCore: true }],
@@ -631,8 +633,9 @@ if (only) checks = checks.filter((c) => only.includes(c[0]))
 let elsewhere = []
 if (has('changed')) {
   const scriptOf = ([name, , args]) => {
-    const found = args.find((a) => /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+)\.mjs$/.test(a))
-    return [name, found ? /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([a-z0-9.-]+)\.mjs$/.exec(found)[1] : name]
+    const script = /^(?:\.\.\/(?:kits|games\/voxels-world)\/)?test\/([\w./-]+)\.mjs$/
+    const found = args.find((a) => script.test(a))
+    return [name, found ? script.exec(found)[1] : name]
   }
   const picked = pick(checks.map(scriptOf), arg('base', 'origin/main'))
   elsewhere = picked.elsewhere
