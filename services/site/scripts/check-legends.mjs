@@ -32,6 +32,12 @@ try {
       await page.setViewportSize({ width: 1344, height: 900 });
       await page.goto(new URL(path, base).href, { waitUntil: "networkidle" });
       const { words, faint } = await drawnContrast(page);
+      const covered = await page.evaluate(() => [...document.querySelectorAll(".vx-code > .code-copy")].filter((key) => {
+        const [k, c] = [key, key.parentElement.querySelector("pre")].map((el) => el.getBoundingClientRect());
+        return k.left < c.right && k.right > c.left && k.top < c.bottom && k.bottom > c.top;
+      }).length);
+      if (covered) console.log(`COVERED  ${finish} ${path}: the Copy key stands on the words of ${covered} blocks of code`);
+      bad += covered;
       count += words.length;
       faintest = Math.min(faintest, ...words.map((w) => w.ratio));
       for (const w of faint) console.log(`FAINT ${w.ratio.toFixed(2)}:1 (needs ${w.need})  ${finish} ${path} "${w.text}" (${w.el}, ${w.where})`);

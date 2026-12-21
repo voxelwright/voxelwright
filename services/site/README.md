@@ -17,6 +17,7 @@ Node 24 or later. Run `npm ci` once.
 | `npm test` | The unit tests in `test/`. |
 | `npm run check` | Builds production and a drafts-included copy, checks both outputs, then runs the tests. |
 | `npm run check-home` | Checks the front page at `/` in a browser. |
+| `npm run check-legends` | Reads every page of the built blog in all seven finishes and names the words too faint for what is drawn under them. |
 | `npm run session -- <command>` | Imports and trims an AI session (below). |
 | `npm run flag-proof -- <base>` | Proves a change behind a flag that is off leaves the build identical. See [features/README.md](features/README.md). |
 | `npm run cards` | Paints the share cards into `static/og/` (committed). Needs Chrome and Playwright (`PLAYWRIGHT=/path/to/node_modules/playwright`). |

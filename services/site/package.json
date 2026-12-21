@@ -18,6 +18,7 @@
     "flag-proof": "node scripts/flag-proof.mjs",
     "check": "node scripts/check.mjs && node --test \"test/*.test.mjs\"",
     "check-home": "node scripts/check-home.mjs",
+    "check-legends": "node scripts/check-legends.mjs",
     "test": "node --test \"test/*.test.mjs\""
   },
   "dependencies": {

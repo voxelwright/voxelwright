@@ -159,8 +159,12 @@ border colors of a bevel, and `--vx-lens` with `--vx-glow` for a lamp. It paints
 `engine/test/hardware-light.mjs` fails one that does, and fails a glow without a dark lens.
 
 To look at a part, run `node services/deploy/parts-bench.mjs --out <dir> --part key,lamp`. It writes one
-picture a part and finish, with the CSS on the left and the WebGPU pass on the right. Add a new
-part or state to its `PARTS`.
+picture a part and finish, with the CSS on the left and the WebGPU pass on the right. It also measures
+every legend against the pixels drawn under it (`tools/drawn-contrast.mjs`) and exits 1 below 4.5:1.
+Add a new part or state to its `PARTS`.
+
+What stands on dark glass (`.vx-code`, `.vx-craft-display`, `.vx-craft-window`) takes the dark case's
+light even in a pale case, so a key's bore has no white lip there.
 
 - Assemble `.vx-craft-mat`, `.vx-craft-deck` and `.vx-craft-plate` in that order. Use
   `.vx-craft-display` for the smoked glass readout on any enclosure, including ceramic.

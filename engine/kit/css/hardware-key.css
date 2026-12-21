@@ -70,7 +70,7 @@
     position: absolute;
     inset: 3px auto auto 5px;
     font: 500 .625rem/1 var(--vx-mono, ui-monospace, monospace);
-    opacity: .8;
+    opacity: .92;
     pointer-events: none;
   }
   /* the legend keeps clear of what is etched above it */

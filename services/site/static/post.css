@@ -29,6 +29,9 @@
   .post-body > ai-session + * { margin-block-start: calc(var(--vx) * 10); }
   /* a window of code: its Copy key (static/rack.js) stands on the glass */
   .code-copy { position: absolute; z-index: 1; inset: 6px 6px auto auto; min-inline-size: 64px; min-block-size: 36px; }
+  /* the key has room of its own, so no word runs under it: a column beside the code, a strip above it on a phone */
+  .vx-code:has(> .code-copy) pre { margin-inline-end: 76px; }
+  @media (max-width: 40rem) { .vx-code:has(> .code-copy) pre { margin: 40px 0 0; } }
 
   /* ---- a note's keys under the thumb ---- */
   .rack-dock { display: none; }
